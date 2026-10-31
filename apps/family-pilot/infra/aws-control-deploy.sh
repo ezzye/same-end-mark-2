@@ -1,0 +1,46 @@
+#!/bin/bash
+# Prepare by default; --deploy requires an explicitly selected private artifact bucket.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mode="${1:---prepare}"
+work="$(mktemp -d "${TMPDIR:-/tmp}/semk2-package.XXXXXX")"
+trap 'rm -rf "$work"' EXIT
+npm run build >/dev/null
+./node_modules/.bin/esbuild infra/aws-control.mjs --bundle --platform=node --format=esm --target=node22 --external:@aws-sdk/* --banner:js="import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" --outfile="$work/aws-control.mjs" >/dev/null
+cp index.html "$work/index.html"
+cp dist/app.js "$work/app.js"
+(cd "$work" && zip -q control.zip aws-control.mjs index.html app.js)
+if [[ "$mode" == "--prepare" ]]; then
+  out="${2:-$PWD/infra/aws-control-package.zip}"
+  cp "$work/control.zip" "$out"
+  echo "Prepared $out. No AWS resources were changed."
+  exit 0
+fi
+if [[ "$mode" != "--deploy" || "$#" != 5 ]]; then
+  echo "Usage: $0 --prepare [package.zip] | --deploy REGION STACK PRIVATE_BUCKET SECRET_FILE" >&2; exit 2
+fi
+region="$2"; stack="$3"; bucket="$4"; secretfile="$5"
+[[ -f "$secretfile" ]] || { echo 'A private secret file is required.' >&2; exit 2; }
+block="$(aws s3api get-public-access-block --bucket "$bucket" --region "$region" --query 'PublicAccessBlockConfiguration.[BlockPublicAcls,IgnorePublicAcls,BlockPublicPolicy,RestrictPublicBuckets]' --output text)"
+[[ "$block" == $'True\tTrue\tTrue\tTrue' ]] || { echo 'The artifact bucket must block all public access.' >&2; exit 2; }
+key="semk2-control/$(openssl rand -hex 16).zip"
+aws s3api put-object --region "$region" --bucket "$bucket" --key "$key" --body "$work/control.zip" --server-side-encryption AES256 >/dev/null
+# Secret is passed through a mode-600 temporary file, not CLI arguments or command output.
+python3 - "$bucket" "$key" "$secretfile" "$work/params.json" <<'PY'
+import json,sys
+bucket,key,secretfile,out=sys.argv[1:]
+secret=open(secretfile).read().strip()
+assert len(secret)>=43 and all(c.isalnum() or c in '_-' for c in secret), 'Invalid host access key'
+with open(out,'w') as f:
+ json.dump([{'ParameterKey':'ArtifactBucket','ParameterValue':bucket},{'ParameterKey':'ArtifactKey','ParameterValue':key},{'ParameterKey':'CreateSecret','ParameterValue':secret}],f)
+PY
+chmod 600 "$work/params.json"
+args=(--region "$region" --stack-name "$stack" --template-body "file://$PWD/infra/aws-control-template.json" --parameters "file://$work/params.json" --capabilities CAPABILITY_IAM)
+if aws cloudformation describe-stacks --region "$region" --stack-name "$stack" >/dev/null 2>&1; then
+  aws cloudformation update-stack "${args[@]}" >/dev/null
+  aws cloudformation wait stack-update-complete --region "$region" --stack-name "$stack"
+else
+  aws cloudformation create-stack "${args[@]}" >/dev/null
+  aws cloudformation wait stack-create-complete --region "$region" --stack-name "$stack"
+fi
+aws cloudformation describe-stacks --region "$region" --stack-name "$stack" --query 'Stacks[0].Outputs' --output json

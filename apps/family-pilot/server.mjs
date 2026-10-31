@@ -1,0 +1,117 @@
+import http from 'node:http';
+import {readFile} from 'node:fs/promises';
+import {randomBytes,createHash,timingSafeEqual} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
+import {WebSocketServer,WebSocket} from 'ws';
+
+const encode=n=>randomBytes(n).toString('base64url');
+const hash=s=>createHash('sha256').update(s).digest();
+const equal=(value,expected)=>typeof value==='string'&&value.length<128&&timingSafeEqual(hash(value),expected);
+const exact=(obj,keys)=>obj&&typeof obj==='object'&&!Array.isArray(obj)&&Object.keys(obj).every(k=>keys.includes(k));
+const safeKey=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{43}$/.test(s);
+const integer=(n,min,max)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
+const send=(ws,value)=>{if(ws.readyState===WebSocket.OPEN&&ws.bufferedAmount<512*1024)ws.send(JSON.stringify(value));else ws.close(1013,'Control queue full')};
+
+export function validateHead(h,roomId){
+ if(!exact(h,['version','roomId','epochId','sequence','issuedAtMs','expiresAtMs','ended','objects','signature'])||h.version!=='semk2-pilot/1'||h.roomId!==roomId||!safeKey(h.epochId)||!integer(h.sequence,0,Number.MAX_SAFE_INTEGER)||!integer(h.issuedAtMs,0,Number.MAX_SAFE_INTEGER)||!integer(h.expiresAtMs,h.issuedAtMs,h.issuedAtMs+60000)||Math.abs(Date.now()-h.issuedAtMs)>60000||h.expiresAtMs<Date.now()||typeof h.ended!=='boolean'||typeof h.signature!=='string'||!/^[A-Za-z0-9_-]{86}$/.test(h.signature)||!Array.isArray(h.objects)||h.objects.length>128)throw Error('Invalid live metadata');
+ for(const o of h.objects){
+  if(!exact(o,['kind','track','sequence','mediaStartMs','durationMs','mime','codecConfigId','lengthBytes','infoHash','sha256'])||!['init','media'].includes(o.kind)||o.track!=='muxed'||!integer(o.sequence,0,Number.MAX_SAFE_INTEGER)||!integer(o.mediaStartMs,0,Number.MAX_SAFE_INTEGER)||!integer(o.durationMs,o.kind==='init'?0:1,o.kind==='init'?0:6000)||!integer(o.lengthBytes,1,8*1024*1024)||typeof o.mime!=='string'||o.mime.length>180||!/^video\/mp4;\s*codecs=/.test(o.mime)||typeof o.codecConfigId!=='string'||o.codecConfigId.length>128||!/^[a-f0-9]{40}$/.test(o.infoHash)||!/^[a-f0-9]{64}$/.test(o.sha256))throw Error('Invalid object metadata');
+ }
+ return h;
+}
+
+
+// SDP and ICE remain peer-supplied data; shape and size limits cannot prevent steganography.
+export function validSignal(data){
+ if(!data||typeof data!=='object'||Array.isArray(data))return false;
+ if(exact(data,['description'])&&data.description){const d=data.description;return exact(d,['type','sdp'])&&['offer','answer'].includes(d.type)&&typeof d.sdp==='string'&&d.sdp.length<=24576&&d.sdp.startsWith('v=0\r\n')&&/\r\nm=application /.test(d.sdp)&&!/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(d.sdp)&&!/(^|\r\n)m=(audio|video) /.test(d.sdp)&&d.sdp.split('\r\n').every(line=>!line||/^[a-z]=[^\r\n]*$/.test(line));}
+ if(exact(data,['candidate'])&&data.candidate){const c=data.candidate;return exact(c,['candidate','sdpMid','sdpMLineIndex','usernameFragment'])&&typeof c.candidate==='string'&&c.candidate.length<=2048&&/^candidate:[A-Za-z0-9+/=_-]+ [1-9][0-9]* (?:udp|tcp) [0-9]+ [A-Za-z0-9.:%_-]+ [0-9]+ typ (?:host|srflx|prflx|relay)(?: [A-Za-z0-9.:_%+\/-]+)*$/i.test(c.candidate)&&(c.sdpMid==null||typeof c.sdpMid==='string'&&c.sdpMid.length<=64)&&(c.sdpMLineIndex==null||integer(c.sdpMLineIndex,0,255))&&(c.usernameFragment==null||typeof c.usernameFragment==='string'&&/^[A-Za-z0-9+/=_-]{1,256}$/.test(c.usernameFragment));}
+ return false;
+}
+
+export function createControlServer(options={}){
+ const rooms=new Map(),limiter=new Map();
+ const testMode=Boolean(options.testMode??process.env.PILOT_TEST_MODE==='1');
+ const createSecret=options.createSecret??process.env.PILOT_CREATE_SECRET;
+ if(!testMode && (typeof createSecret!=='string'||createSecret.length<16))throw Error('PILOT_CREATE_SECRET of at least 16 characters is required');
+ const createHashValue=createSecret?hash(createSecret):null;
+ const pendingTtlMs=options.pendingTtlMs??120000, creationLimit=options.creationLimit??8;
+ const maxPendingSockets=options.maxPendingSockets??64, maxPendingPerIp=options.maxPendingPerIp??16;
+ let pendingSockets=0; const pendingByIp=new Map();
+ const maxRooms=options.maxRooms??32, maxPeers=options.maxPeers??8;
+ const iceServers=options.iceServers??JSON.parse(process.env.PILOT_ICE_SERVERS||'[{"urls":"stun:stun.l.google.com:19302"}]');
+ const allowedOrigins=new Set(options.allowedOrigins??(process.env.PILOT_ALLOWED_ORIGINS||'').split(',').filter(Boolean));
+ const security={ 'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Cache-Control':'no-store','Permissions-Policy':'camera=(), microphone=(self), display-capture=(self)','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; connect-src 'self' ws: wss:; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"};
+ const isLoopback=req=>['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+ const allowed=(req)=>{const address=server.address();if(!address||typeof address==='string')return false;const port=address.port;const host=req.headers.host;if(typeof host!=='string')return false;const validHosts=new Set([`127.0.0.1:${port}`,`localhost:${port}`,`[::1]:${port}`]);for(const origin of allowedOrigins){try{validHosts.add(new URL(origin).host)}catch{}}if(!validHosts.has(host))return false;const origin=req.headers.origin;if(!origin)return true;return allowedOrigins.has(origin)||((host===`127.0.0.1:${port}`||host===`localhost:${port}`||host===`[::1]:${port}`)&&origin===`http://${host}`);};
+ const limit=(req)=>{const key=req.socket.remoteAddress||'unknown',now=Date.now();const old=limiter.get(key)||{at:now,n:0};if(now-old.at>60000){old.at=now;old.n=0}old.n++;limiter.set(key,old);if(limiter.size>10000)limiter.clear();return old.n<=creationLimit};
+ const expireRooms=()=>{const now=Date.now();for(const [id,room]of rooms)if(room.expiresAtMs<=now||(room.pendingUntil&&room.pendingUntil<=now)){for(const p of room.members.values())p.ws.close(1008,'Room expired');rooms.delete(id)};for(const [ip,item] of limiter)if(now-item.at>60000)limiter.delete(ip)};
+ const reply=(res,status,data)=>{res.writeHead(status,{...security,'Content-Type':'application/json'});res.end(JSON.stringify(data))};
+ const server=http.createServer(async(req,res)=>{
+  try{
+   if(!allowed(req))return reply(res,403,{error:'Origin denied'});
+   if(req.method==='GET'&&req.url==='/health')return reply(res,200,{ok:true,mediaServer:false});
+   if(req.method==='GET'&&req.url==='/api/config')return reply(res,200,{testMode,signalPath:'/signal',maxPeers});
+   if(req.method==='POST'&&req.url==='/api/rooms'){
+    const trustedTest=testMode&&isLoopback(req);if(!trustedTest&&(!createHashValue||!equal(req.headers['x-create-key'],createHashValue)))return reply(res,403,{error:'Host access key required'});
+    expireRooms();if(!limit(req)||rooms.size>=maxRooms)return reply(res,429,{error:'Please retry later'});
+    let bytes=0;const chunks=[];for await(const chunk of req){bytes+=chunk.length;if(bytes>2048)return reply(res,413,{error:'Request too large'});chunks.push(chunk)}
+    const body=JSON.parse(Buffer.concat(chunks).toString());if(!exact(body,['sourceKey'])||!safeKey(body.sourceKey))return reply(res,400,{error:'A valid source key is required'});expireRooms();if(rooms.size>=maxRooms)return reply(res,429,{error:'Please retry later'});
+    const roomId=encode(16),hostToken=encode(32),viewerToken=encode(32),expiresAtMs=Date.now()+4*3600000;
+    rooms.set(roomId,{roomId,hostHash:hash(hostToken),viewerHash:hash(viewerToken),sourceKey:body.sourceKey,expiresAtMs,pendingUntil:Date.now()+pendingTtlMs,members:new Map(),head:null,lastHeadSequence:-1,epochId:null});
+    return reply(res,201,{roomId,hostToken,viewerToken,sourceKey:body.sourceKey,expiresAtMs});
+   }
+   if(req.method==='GET'&&['/','/app.js'].includes(req.url)){
+    const js=req.url==='/app.js';const body=await readFile(new URL(js?'./dist/app.js':'./index.html',import.meta.url));res.writeHead(200,{...security,'Content-Type':js?'text/javascript; charset=utf-8':'text/html; charset=utf-8'});res.end(body);return;
+   }
+   return reply(res,404,{error:'Not found'});
+  }catch{return reply(res,400,{error:'Request rejected'})}
+ });
+ const wss=new WebSocketServer({noServer:true,maxPayload:192*1024,perMessageDeflate:false});
+ server.on('upgrade',(req,socket,head)=>{if(req.url!=='/signal'||!allowed(req)){socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');socket.destroy();return}const ip=req.socket.remoteAddress||'unknown';if(pendingSockets>=maxPendingSockets||(pendingByIp.get(ip)||0)>=maxPendingPerIp){socket.write('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');socket.destroy();return}pendingSockets++;pendingByIp.set(ip,(pendingByIp.get(ip)||0)+1);let reserved=true;const release=()=>{if(!reserved)return;reserved=false;pendingSockets--;const n=(pendingByIp.get(ip)||1)-1;if(n)pendingByIp.set(ip,n);else pendingByIp.delete(ip)};socket.once('close',release);try{wss.handleUpgrade(req,socket,head,ws=>wss.emit('connection',ws,req,release))}catch{release();socket.destroy()}});
+ wss.on('connection',(ws,req,release)=>{
+  let member=null,room=null,count=0,controlBytes=0,windowAt=Date.now();
+  const authDeadline=setTimeout(()=>ws.terminate(),10000);
+  ws.on('error',()=>{});
+  ws.on('message',(raw,binary)=>{
+   try{
+    if(binary)throw Error('Binary control is prohibited');
+    if(Date.now()-windowAt>1000){windowAt=Date.now();count=0;controlBytes=0}controlBytes+=raw.length;if(++count>100||controlBytes>128*1024)throw Error('Rate limit');
+    const m=JSON.parse(raw.toString());
+    if(!member){
+     if(!exact(m,['type','roomId','token','sourceKey','forwarding'])||m.type!=='auth'||typeof m.roomId!=='string'||!safeKey(m.sourceKey))throw Error('Invalid join');
+     expireRooms();room=rooms.get(m.roomId);if(!room||room.expiresAtMs<=Date.now()||m.sourceKey!==room.sourceKey)throw Error('Invitation unavailable');
+     const role=equal(m.token,room.hostHash)?'host':equal(m.token,room.viewerHash)?'viewer':null;
+     if(!role||room.members.size>=maxPeers||role==='host'&&[...room.members.values()].some(p=>p.role==='host'))throw Error('Join unavailable');
+     if(role==='host'){room.pendingUntil=null;room.started=true;}release();member={id:encode(12),role,forwarding:role==='host'||m.forwarding===true,ws};
+     const peers=[...room.members.values()].map(({id,role,forwarding})=>({id,role,forwarding}));room.members.set(member.id,member);clearTimeout(authDeadline);
+     send(ws,{type:'welcome',roomId:room.roomId,selfId:member.id,role,sourceKey:room.sourceKey,expiresAtMs:room.expiresAtMs,peers,iceServers,head:room.head});
+     for(const p of room.members.values())if(p!==member)send(p.ws,{type:'peer-joined',peer:{id:member.id,role,forwarding:member.forwarding}});
+     return;
+    }
+    if(room.expiresAtMs<=Date.now())throw Error('Room expired');
+    if(m.type==='signal'){
+     if(!exact(m,['type','to','data'])||typeof m.to!=='string'||!validSignal(m.data))throw Error('Invalid signal');
+     const target=room.members.get(m.to);if(target&&target!==member)send(target.ws,{type:'signal',from:member.id,data:m.data});return;
+    }
+    if(m.type==='head'&&member.role==='host'){
+     if(!exact(m,['type','head']))throw Error('Invalid head');const head=validateHead(m.head,room.roomId);
+     if(head.sequence<=room.lastHeadSequence||room.epochId&&room.epochId!==head.epochId)throw Error('Stale live metadata');
+     room.head=head;room.epochId=head.epochId;room.lastHeadSequence=head.sequence;
+     for(const p of room.members.values())if(p!==member)send(p.ws,{type:'head',head});return;
+    }
+    if(m.type==='ping'&&exact(m,['type'])){send(ws,{type:'pong'});return}
+    throw Error('Operation denied');
+   }catch{send(ws,{type:'error',message:'Control request rejected'});ws.close(1008,'Request rejected')}
+  });
+  ws.on('close',()=>{release();clearTimeout(authDeadline);if(member&&room){room.members.delete(member.id);for(const p of room.members.values())send(p.ws,{type:'peer-left',id:member.id});if(room.started&&room.members.size===0)rooms.delete(room.roomId)}});
+ });
+ const sweep=setInterval(expireRooms,10000);sweep.unref();
+ server.on('close',()=>{clearInterval(sweep);for(const ws of wss.clients)ws.terminate();wss.close()});
+ return {server,close:async()=>{for(const ws of wss.clients)ws.terminate();await new Promise(resolve=>server.close(resolve))},rooms};
+}
+if(process.argv[1]===fileURLToPath(import.meta.url)){
+ const port=Number(process.env.PORT||4180),bind=process.env.BIND||'127.0.0.1';
+ const control=createControlServer();control.server.listen(port,bind,()=>console.log(`Same End pilot ready on port ${port}; metadata control only`));
+ for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>control.close().then(()=>process.exit(0)));
+}

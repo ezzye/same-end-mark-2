@@ -2,7 +2,11 @@
 
 This repository is an architecture and specification baseline. The current request authorizes documentation, evidence analysis, contracts and document validation; it does not authorize implementing or deploying the application.
 
+**Follow-up authorization, 31 October 2026:** the owner's subsequent request to investigate and see what can be built authorizes the isolated local experiment under `experiments/transport-spike`. The paragraph above records the original documentation task. This follow-up does not deploy a service, resume Mark 1 operations, qualify the full application, or change the product constraints below. Record narrow experimental evidence separately from release qualification.
+
 ## Product constraints
+
+**Family-pilot authorization, 31 October 2026:** the owner subsequently explicitly requested continued implementation and testing until real browser screen/audio sharing can be used across family networks, including bounded AWS/cloud browser test resources. This authorizes the isolated `apps/family-pilot` build, test-only cloud participants and metadata-only control deployment. It supersedes the original documentation-only and local-experiment scope statements; it does not authorize CDN/HTTP media, a cloud media origin or changes to Mark 1/router services. Test participants remain ordinary peers and must be labelled separately from physical family devices. Qualification and owner acceptance remain evidence-based.
 
 - Media distribution is strictly peer-to-peer. Do not introduce an HTTP/HTTPS origin, CDN, media-download fallback or central media server.
 - TURN-assisted encrypted peer links remain part of the network traversal design, consistent with the owner's prior TURN requirement. State this definition explicitly; do not present a TURN route as a direct route.
