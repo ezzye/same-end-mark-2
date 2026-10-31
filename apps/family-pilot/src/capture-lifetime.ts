@@ -22,14 +22,32 @@ export interface CaptureLifetime {
   dispose(): void;
 }
 
-/** Observe the two encoded tracks without taking ownership of stopping them. */
+/** Freeze the initially selected tracks so later additions cannot change the cast profile. */
+export function selectCaptureTracks(stream: MediaStream): MediaStream {
+  const video = stream.getVideoTracks()[0], audio = stream.getAudioTracks()[0];
+  return new MediaStream([...(video ? [video] : []), ...(audio ? [audio] : [])]);
+}
+
+/** Own initially returned, event-observed and currently present tracks until release. */
+export function ownCaptureTracks(stream: MediaStream): () => void {
+  const tracks = new Set(stream.getTracks());
+  const added = (event: MediaStreamTrackEvent) => tracks.add(event.track);
+  stream.addEventListener('addtrack', added);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    for (const track of stream.getTracks()) tracks.add(track);
+    stream.removeEventListener('addtrack', added);
+    for (const track of tracks) track.stop();
+  };
+}
+
+/** Observe the selected tracks without taking ownership of stopping them. */
 export function createCaptureLifetime(stream: MediaStream, parent: AbortSignal): CaptureLifetime {
   const video = stream.getVideoTracks()[0],
     audio = stream.getAudioTracks()[0];
-  if (!video || !audio)
-    throw new Error(
-      'A screen and shared sound are required. Choose a browser tab and enable its sound-sharing option.',
-    );
+  if (!video) throw new Error('A screen or tab video track is required.');
   const controller = new AbortController();
   let disposed = false;
   const endedVideo = () => cancel(new CaptureEndedError('video'));
@@ -39,7 +57,7 @@ export function createCaptureLifetime(stream: MediaStream, parent: AbortSignal):
     if (disposed) return;
     disposed = true;
     video.removeEventListener('ended', endedVideo);
-    audio.removeEventListener('ended', endedAudio);
+    audio?.removeEventListener('ended', endedAudio);
     parent.removeEventListener('abort', parentAborted);
   }
   function cancel(reason: Error = new DOMException('Cancelled', 'AbortError')) {
@@ -52,16 +70,16 @@ export function createCaptureLifetime(stream: MediaStream, parent: AbortSignal):
     if (disposed) throw new DOMException('Capture observation was released', 'AbortError');
     if (parent.aborted) cancel(abortReason(parent));
     else if (video.readyState !== 'live') cancel(new CaptureEndedError('video'));
-    else if (audio.readyState !== 'live') cancel(new CaptureEndedError('audio'));
+    else if (audio && audio.readyState !== 'live') cancel(new CaptureEndedError('audio'));
     if (controller.signal.aborted) throw abortReason(controller.signal);
   };
   video.addEventListener('ended', endedVideo);
-  audio.addEventListener('ended', endedAudio);
+  audio?.addEventListener('ended', endedAudio);
   parent.addEventListener('abort', parentAborted, {once: true});
   // Recheck after registration, including an already-aborted parent.
   if (parent.aborted) cancel(abortReason(parent));
   else if (video.readyState !== 'live') cancel(new CaptureEndedError('video'));
-  else if (audio.readyState !== 'live') cancel(new CaptureEndedError('audio'));
+  else if (audio && audio.readyState !== 'live') cancel(new CaptureEndedError('audio'));
   const wait = <T>(operation: Promise<T>, label: string, timeoutMs = 15000): Promise<T> =>
     new Promise((resolve, reject) => {
       let settled = false;

@@ -1,6 +1,16 @@
 # Same End and the Mark 2 family pilot — 31 October 2026
 
-This compares implemented code, not the complete proposed Mark 2 architecture. Mark 1 was tested from `762cf3dc667afa4377e3b559cd3218c83084d42a`; its public watch page reported matching build `762cf3dc667a`. Mark 2 is the family pilot released through [PR 1](https://github.com/ezzye/same-end-mark-2/pull/1). Final deployment identity and postdeployment observations belong to the release receipt. Separate independent reviewers tested the two codebases. Owner/family acceptance remains pending.
+This retains the initial implemented-code comparison, not the complete proposed Mark 2 architecture. Mark 1 was tested from `762cf3dc667afa4377e3b559cd3218c83084d42a`; its public watch page reported matching build `762cf3dc667a`. The original Mark 2 baseline below is the family pilot released through PRs 1–3 at `2451e9e948c4740f331b08ff7beb44d79cafcb9c`. Separate independent reviewers tested the two codebases. Owner/family acceptance remains pending.
+
+## Later Mark 2 progress, retained separately from the baseline
+
+The deployed Mark 2 revision is now `f3b67ef13ccc150a81c3706b21b480be5e06d822` ([PR 9](https://github.com/ezzye/same-end-mark-2/pull/9)). Subsequent gated slices fixed forced audio conversion and cold video startup, capture-ended cancellation and fragment-boundary drift; added portable viewer source-signature verification; and improved startup/device guidance and old-session cleanup. Each slice received independent adversarial review. The final nineteen-check local suite passed, including ninety healthy playback intervals and faults, pause and final drain. The latest public smoke passed 11/12 A/V and 12/12 source-health samples with clean Stop, timeout and teardown; its first tone sample missed the threshold and waiting durations were not measured. It is not an uninterrupted-playback result.
+
+The separate-network follow-up at the earlier runtime `a87f741` completed three minutes with two remote Linux Chrome peers: 89/89 and 85/85 healthy steady intervals, plus a successful rejoin. This does not qualify the later revision across family devices. See [playback](playback-stability-2026-10-31.md), [network qualification](network-qualification-2026-10-31.md), [capture/device guidance](device-guidance-2026-10-31.md), [fragment timing](fragment-timing-2026-10-31.md) and [receiver verification](portable-receiver-2026-10-31.md) for the scoped evidence and retained failures.
+
+The original empty-buffer defect was diagnosed and corrected; the original failures below remain historical evidence. The additional desktop WebKit live-audio probe failed its sound gate and physical Apple-device sound remains unqualified. Mark 1 has not been retested for these later slices. Product gaps remain: one media quality, no independent audio fallback, automatic network recovery, common-start policy or social features. The programme includes those features, but neither test counts nor these fixes establish overall superiority to Mark 1.
+
+## Original baseline comparison
 
 ## Operation and function
 
