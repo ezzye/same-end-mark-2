@@ -1,3 +1,4 @@
+import {trace} from './pipeline-trace';
 import type { ObjectDescriptor, Playout, PlayoutOptions } from './contracts';
 
 const MAX_OBJECT_BYTES = 16 * 1024 * 1024;
@@ -21,9 +22,27 @@ export function createPlayout(options: PlayoutOptions): Playout {
   let sourceType = '';
   let source: SourceBuffer | undefined, closed = false, ended = false, fatal: unknown;
   let mime = '', config = '', lastSequence: number | undefined, lastStart = -1;
-  let queuedBytes = 0, firstMedia = true, presentedFrames = 0, lastFrameTime = 0;
+  let queuedBytes = 0, firstMedia = true, presentedFrames = 0, lastFrameTime = 0, playRequested = false;
+  let playAttempt = 0;
   let frameCallback: number | undefined;
   let chain = Promise.resolve();
+  const mediaEvent = (event: 'waiting'|'playing') => () => {
+    trace(event, {time: element.currentTime, buffer: Number(stats().bufferedSeconds)});
+    if (!closed && !fatal && playRequested && !element.paused && !element.ended) {
+      options.onState(event === 'waiting' ? 'buffering' : 'playing', event === 'waiting' ? 'Buffering. Waiting for the next verified video.' : undefined);
+      emit();
+    }
+  };
+  const waiting = mediaEvent('waiting'), playing = mediaEvent('playing');
+  const nativePlay = () => { if (!closed && !element.paused) playRequested = true; };
+  const nativePause = () => {
+    playRequested = false; playAttempt++;
+    if (!closed && !fatal && !element.ended) { options.onState('paused'); emit(); }
+  };
+  const finished = () => { if (!closed && !fatal) { playRequested = false; options.onState('ended'); emit(); } };
+  element.addEventListener('waiting', waiting); element.addEventListener('playing', playing);
+  element.addEventListener('ended', finished);
+  element.addEventListener('play', nativePlay); element.addEventListener('pause', nativePause);
   const emit = () => options.onStats?.(stats());
   const frame = (_now: number, metadata: VideoFrameCallbackMetadata) => {
     if (closed) return; presentedFrames++; lastFrameTime = metadata.mediaTime; emit();
@@ -54,6 +73,7 @@ export function createPlayout(options: PlayoutOptions): Playout {
   };
   const fail = (e: unknown) => { if (!fatal) { fatal = e; options.onState('error', e instanceof Error ? e.message : String(e)); } };
   const append = (descriptor: ObjectDescriptor, bytes: Uint8Array): Promise<void> => {
+    trace('append-start',{seq:descriptor.sequence,bytes:bytes.length});
     if (closed || ended) return Promise.reject(new Error('Playout is closed or ended'));
     if (!(bytes instanceof Uint8Array) || bytes.length !== descriptor.lengthBytes || bytes.length === 0 || bytes.length > MAX_OBJECT_BYTES) return Promise.reject(new Error('Invalid media object length'));
     if (descriptor.track !== 'muxed' || !descriptor.codecConfigId || !descriptor.mime || !Number.isSafeInteger(descriptor.sequence) || descriptor.sequence < 0 || !Number.isFinite(descriptor.mediaStartMs) || descriptor.mediaStartMs < 0 || !Number.isFinite(descriptor.durationMs) || descriptor.durationMs < 0) return Promise.reject(new Error('Invalid media descriptor'));
@@ -85,6 +105,7 @@ export function createPlayout(options: PlayoutOptions): Playout {
         if (source.buffered.start(0) < until) await update(() => source!.remove(0, until));
       }
       await update(() => source!.appendBuffer(copy));
+      trace('update-end',{seq:descriptor.sequence,buffer:Number(stats().bufferedSeconds),time:element.currentTime});
       if (descriptor.kind === 'media') {
         lastSequence = descriptor.sequence; lastStart = descriptor.mediaStartMs;
         if (firstMedia && element.buffered.length) { firstMedia = false; const start = element.buffered.start(0); if (element.currentTime < start) element.currentTime = start; }
@@ -92,15 +113,24 @@ export function createPlayout(options: PlayoutOptions): Playout {
       emit();
     });
     chain = job.catch(e => { fail(e); });
-    return job.finally(() => { queuedBytes -= copy.length; });
+    return job.then(() => {trace('append-end',{seq:descriptor.sequence,buffer:Number(stats().bufferedSeconds),time:element.currentTime});}).finally(() => { queuedBytes -= copy.length; });
   };
-  const end = () => { if (closed || ended) return; ended = true; void chain.then(async () => { if (closed || fatal) return; if (mediaSource?.readyState === 'open' && !source?.updating) mediaSource.endOfStream(); options.onState('ended'); emit(); }).catch(fail); };
+  const end = () => { if (closed || ended) return; ended = true; void chain.then(async () => { if (closed || fatal) return; if (mediaSource?.readyState === 'open' && !source?.updating) mediaSource.endOfStream(); options.onState(element.ended ? 'ended' : 'ending', 'The source stopped; finishing the remaining buffer.'); emit(); }).catch(fail); };
   return {
     append,
-    play: async () => { if (closed) throw new Error('Playout is closed'); try { await element.play(); options.onState('playing'); emit(); } catch (e) { options.onState('play-blocked', e instanceof Error ? e.message : String(e)); throw e; } },
-    pause: () => { element.pause(); options.onState('paused'); emit(); },
+    play: async () => {
+      if (closed) throw new Error('Playout is closed');
+      const attempt = ++playAttempt; playRequested = true;
+      try { await element.play(); if (!closed && attempt === playAttempt) emit(); }
+      catch (e) {
+        // A deliberate pause/close invalidates an outstanding play request.
+        if (closed || attempt !== playAttempt) return;
+        playRequested = false; options.onState('play-blocked', e instanceof Error ? e.message : String(e)); throw e;
+      }
+    },
+    pause: () => { playRequested = false; playAttempt++; element.pause(); options.onState('paused'); emit(); },
     end,
-    close: async () => { if (closed) return; closed = true; element.pause(); if (frameCallback !== undefined && 'cancelVideoFrameCallback' in element) element.cancelVideoFrameCallback(frameCallback); try { if (source?.updating) source.abort(); } catch {} element.removeAttribute('src'); element.load(); if (url) URL.revokeObjectURL(url); await Promise.race([chain, new Promise<void>(resolve => setTimeout(resolve, OP_TIMEOUT_MS))]); },
+    close: async () => { if (closed) return; closed = true; playRequested = false; playAttempt++; element.removeEventListener('waiting', waiting); element.removeEventListener('playing', playing); element.removeEventListener('ended', finished); element.removeEventListener('play', nativePlay); element.removeEventListener('pause', nativePause); element.pause(); if (frameCallback !== undefined && 'cancelVideoFrameCallback' in element) element.cancelVideoFrameCallback(frameCallback); try { if (source?.updating) source.abort(); } catch {} element.removeAttribute('src'); element.load(); if (url) URL.revokeObjectURL(url); await Promise.race([chain, new Promise<void>(resolve => setTimeout(resolve, OP_TIMEOUT_MS))]); },
     stats
   };
 }

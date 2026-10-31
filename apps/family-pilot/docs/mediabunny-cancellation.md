@@ -1,0 +1,13 @@
+# Pinned Mediabunny cancellation fix
+
+The browser pilot imports Mediabunny's ESM build. Version 1.65.0 can construct a native video or audio encoder after its source has already been closed: a pending browser capability query, or audio priming query, resolves late. Independent browser faults reproduced both encoders remaining open after Cancel. Track ownership and the absence of delivered media did not prove encoder cleanup.
+
+`scripts/patch-mediabunny.mjs` adds a closed-state guard at native video/audio encoder construction and checks the closed state before asserting initialization after an asynchronous wait. It runs on installation and before the application build. The version and exact unmodified source hashes are checked; an unknown version or changed source stops the operation for review. Repeated execution reconstructs and verifies the upstream files before reapplying the same changes. The ESM runtime and its matching TypeScript source are patched together. CommonJS bundles are not used by this application and are not patched.
+
+The shared AAC priming measurement also has one ten-second deadline spanning its encoder and decoder flushes. A held-flush browser fault previously left both codecs open indefinitely. Timeout enters the existing `finally` cleanup, closes both codecs and clears the timer; the existing rejected-promise eviction allows a later publisher to retry. Cancelling one publisher does not cancel this shared measurement for other publishers, so temporary blank-media preparation may continue up to that resource deadline after the caller leaves. This is distinct from capture consent: caller-owned capture tracks are stopped immediately by the app.
+
+The dependency remains pinned to 1.65.0 with its original MPL-2.0 license and attribution. This script publishes the exact reproducible source modifications; the rest of the dependency is obtained from the pinned package. No upstream issue or external message has been submitted by this programme.
+
+On an upgrade, review the upstream implementation and run `checks/live-encoder-late-browser.mjs` for both video and audio. Abort while the actual live capability check is held, release it, and require no newly open encoder, delivered media or unhandled rejection. Remove this patch only when those faults and the playback/audio-format regression gates pass against the replacement dependency.
+
+Also run `checks/audio-priming-cancel-browser.mjs`: hold the shared priming flush, cancel, require both codecs to close within the overall resource deadline, then release the held operation and start another publisher. No late codec use or unhandled error is allowed, and the new publisher must successfully initialize.

@@ -1,3 +1,4 @@
+import {enableTrace, trace, traceSnapshot} from './pipeline-trace';
 import {createPeerEngine} from './peer-engine';
 import {startPublisher} from './media-source';
 import {createPlayout} from './playout';
@@ -104,10 +105,11 @@ async function acceptHead(head:LiveHead){
  if(head.sequence<=acceptedSequence)return;
  if(acceptedEpoch&&head.epochId!==acceptedEpoch)throw Error('The source session changed. Rejoin with a new invitation.');
  acceptedSequence=head.sequence;acceptedEpoch=head.epochId;latestHead=head;
+ trace('head-accept',{head:head.sequence,seq:Math.max(0,...head.objects.filter(o=>o.kind==='media').map(o=>o.sequence))});
  void processMedia().catch(failure);
 }
 async function maybePlay(){
- if(!wantsPlay||!playout||playing||Number(playout.stats().bufferedSeconds)<1)return;
+ if(!wantsPlay||!playout||playing||!player.paused||Number(playout.stats().bufferedSeconds)<1)return;
  playing=true;try{await limit(playout.play(),'Playback start',8000)}catch(error){message('Press Enable sound and play to start playback. '+(error instanceof Error?error.message:''),true)}finally{playing=false}
 }
 async function processMedia(){
@@ -138,7 +140,7 @@ async function publishHead(ended=false){
  const work=headChain.catch(()=>{}).then(async()=>{
   if(generation!==session||!sourcePrivate)return;
   const now=Date.now();const head=await signHead({version:'semk2-pilot/1',roomId,epochId:sourceEpoch,sequence:headSequence++,issuedAtMs:now,expiresAtMs:now+45000,ended,objects:[...sourceObjects]},sourcePrivate);
-  if(generation===session)send({type:'head',head});
+  if(generation===session){trace('head-send',{head:head.sequence,seq:Math.max(0,...head.objects.filter(o=>o.kind==='media').map(o=>o.sequence))});send({type:'head',head});}
  });
  headChain=work.catch(()=>{});await work;
 }
@@ -227,8 +229,11 @@ $('cancel-action').onclick=()=>{void leave().catch(failure);message('Cancelling 
 $('play').onclick=()=>{wantsPlay=true;if(testAudio)void testAudio.resume();void maybePlay()};
 $('pause').onclick=()=>{wantsPlay=false;playout?.pause()};
 $('rejoin').onclick=()=>void ui(()=>joinInvitation(lastInvitation,$<HTMLInputElement>('forwarding').checked));
-function bindPlayerIntent(){player.addEventListener('pause',()=>{if(player.readyState>1&&playbackState==='playing')wantsPlay=false})}
+function bindPlayerIntent(){
+ player.addEventListener('pause',()=>{if(!player.ended)wantsPlay=false});
+ player.addEventListener('play',()=>{if(!player.paused&&!player.ended)wantsPlay=true});
+}
 bindPlayerIntent();
 window.addEventListener('pagehide',()=>{captureRequest++;session++;capture?.getTracks().forEach(t=>t.stop());controller.abort();engine?.close();ws?.close();syntheticCleanup?.()});
 setInterval(()=>{if(role){display();if(wantsPlay)void maybePlay();if(latestHead&&!processing)void processMedia().catch(failure)}},1000);
-void(async()=>{const {response,data}=await roomRequest('/api/config',{},controller.signal);if(!response.ok)throw Error('The room service is unavailable. Please reload.');config=data;for(const id of ['start','join'])$<HTMLButtonElement>(id).disabled=false;const params=new URLSearchParams(location.hash.slice(1));if(params.has('join')){$<HTMLInputElement>('invite-input').value=location.href;message('Your private invitation is ready. Press Join private room.')}if(config.testMode){(window as any).sameEndPilotTest={createAndPublish:async()=>{await leave();return beginPublishing(await synthetic())},join:(invite:string,options:{forwarding?:boolean}={})=>joinInvitation(invite,options.forwarding!==false),snapshot,leave,pause:()=>{wantsPlay=false;playout?.pause()},play:async()=>{wantsPlay=true;await maybePlay()},stopPublisher:stopPublishing};}})().catch(failure);
+void(async()=>{const {response,data}=await roomRequest('/api/config',{},controller.signal);if(!response.ok)throw Error('The room service is unavailable. Please reload.');config=data;for(const id of ['start','join'])$<HTMLButtonElement>(id).disabled=false;const params=new URLSearchParams(location.hash.slice(1));if(params.has('join')){$<HTMLInputElement>('invite-input').value=location.href;message('Your private invitation is ready. Press Join private room.')}if(config.testMode){(window as any).sameEndPilotTest={enableTrace,traceSnapshot,createAndPublish:async()=>{await leave();return beginPublishing(await synthetic())},join:(invite:string,options:{forwarding?:boolean}={})=>joinInvitation(invite,options.forwarding!==false),snapshot,leave,pause:()=>{wantsPlay=false;playout?.pause()},play:async()=>{wantsPlay=true;await maybePlay()},stopPublisher:stopPublishing};}})().catch(failure);
