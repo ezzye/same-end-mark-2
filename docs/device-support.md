@@ -2,6 +2,10 @@
 
 All rows below are **candidate tiers, unverified for Mark 2**. A release names exact hardware, OS and browser versions, build, codec profile and tested role. A stock browser is not guaranteed to publish, relay, play in the background, or work on all networks. The owner has decided that all publisher and viewer experiences are browser-only; companion apps and external receiver devices are outside the product scope. Operator-managed native backend peers are permitted. An unsupported combination gets an actionable explanation, not a silent media fallback.
 
+The implemented muxed family pilot is a separate, limited profile. Its [local stability](playback-stability-2026-10-31.md), [direct cross-network](network-qualification-2026-10-31.md), [fragment timing](fragment-timing-2026-10-31.md) and [receiver verification](portable-receiver-2026-10-31.md) records do not complete the wider matrix. Current local checks ran on one arm64 Mac with macOS 26.6.2 and Chrome 156.0.8078.74; decoded generated tone/frame measurements do not establish physical speaker output. Linux remote viewers and the separate failed WebKit A/V probe retain their own exact scopes. Physical iPhone/iPad/Android/Windows family acceptance remains open.
+
+The pilot now gives [startup and capability guidance](device-guidance-2026-10-31.md) instead of relying on a successful API probe as proof of support. It checks the signed actual MIME before requesting programme objects and retains the invitation on an unsupported-format exit. A static fallback survives main-script loading or evaluation failure, including failures before a runtime capability check can execute.
+
 | Candidate environment | View | Publish | Forward/relay | Conditions and gaps |
 |---|---|---|---|---|
 | Desktop Chrome/Edge | Candidate foreground web viewer | Candidate only after separate capture/encode/mux tests | Candidate voluntary foreground peer with explicit bandwidth and battery limits | Probe WebRTC, selected container, decode configuration and playback gesture; Chrome and Chromium codec builds differ. |

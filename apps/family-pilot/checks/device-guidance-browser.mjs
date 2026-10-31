@@ -1,0 +1,367 @@
+// Local-only startup and capability checks; no personal media or external services.
+import { build } from "esbuild";
+import { chromium } from "playwright";
+import { createControlServer } from "../server.mjs";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+const bundle = (
+  await build({
+    entryPoints: ["src/app.ts"],
+    bundle: true,
+    write: false,
+    platform: "browser",
+    format: "iife",
+  })
+).outputFiles[0].text;
+const helper = (
+  await build({
+    stdin: {
+      contents: "export {selectMediaSource} from './src/viewing-capability.ts'",
+      resolveDir: process.cwd(),
+    },
+    bundle: true,
+    write: false,
+    platform: "browser",
+    format: "iife",
+    globalName: "cap",
+  })
+).outputFiles[0].text;
+const control = createControlServer({ testMode: true, iceServers: [] });
+await new Promise((r) => control.server.listen(0, "127.0.0.1", r));
+const base = `http://127.0.0.1:${control.server.address().port}`;
+let browser;
+try {
+  browser = await chromium.launch({ channel: "chrome", headless: true });
+  for (const mode of [
+    "blocked",
+    "syntax",
+    "evaluation",
+    "config",
+    "missing",
+    "normal",
+    "cloud",
+  ]) {
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+    });
+    try {
+      await context.route("**/app.js", (r) =>
+        mode === "blocked"
+          ? r.abort()
+          : r.fulfill({
+              contentType: "text/javascript",
+              body:
+                mode === "syntax"
+                  ? "const ="
+                  : mode === "evaluation"
+                    ? "throw Error('failed')"
+                    : bundle,
+            }),
+      );
+      if (mode === "cloud")
+        await context.route("**/api/config", (r) =>
+          r.fulfill({
+            contentType: "application/json",
+            body: JSON.stringify({
+              testMode: false,
+              signalUrl: "wss://example.invalid",
+              socketAuth: "ticket",
+              maxPeers: 8,
+            }),
+          }),
+        );
+      if (mode === "config")
+        await context.route("**/api/config", (r) =>
+          r.fulfill({ status: 503, body: "{}" }),
+        );
+      const page = await context.newPage();
+      if (mode === "missing")
+        await page.addInitScript(() => {
+          Object.defineProperty(window, "MediaSource", { value: undefined });
+          Object.defineProperty(window, "ManagedMediaSource", {
+            value: undefined,
+          });
+          window.__sockets = 0;
+          window.WebSocket = class {
+            constructor() {
+              window.__sockets++;
+            }
+          };
+        });
+      await page.goto(base + "/#room=private&join=private&source=private");
+      if (["blocked", "syntax", "evaluation", "config"].includes(mode)) {
+        await page.waitForTimeout(300);
+        assert(await page.locator("#startup-guidance").isVisible());
+        assert(await page.locator("#join").isDisabled());
+      } else {
+        await page.locator("#join").waitFor({ state: "visible" });
+        await page.waitForFunction(
+          () => !document.querySelector("#join").disabled,
+        );
+        assert(!(await page.locator("#startup-guidance").isVisible()));
+        if (mode === "missing") {
+          await page.locator("#join").click();
+          await page
+            .getByText("This browser cannot join the cast.", { exact: false })
+            .waitFor();
+          assert.equal(await page.evaluate(() => window.__sockets), 0);
+          assert(
+            !(await page.locator("#message").innerText()).includes("private&"),
+          );
+        }
+      }
+      assert.equal(
+        await page.locator("#startup-guidance").getAttribute("role"),
+        "status",
+      );
+      assert(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth,
+        ),
+      );
+      if (mode === "config") {
+        await page.reload();
+        assert.equal(
+          new URL(page.url()).hash,
+          "#room=private&join=private&source=private",
+        );
+      }
+    } finally {
+      await context.close();
+    }
+  }
+  // Remove each API after boot so module loading is unaffected.
+  for (const missing of [
+    "rtc",
+    "socket",
+    "digest",
+    "uuid",
+    "random",
+    "secure",
+  ]) {
+    const context = await browser.newContext();
+    try {
+      await context.route("**/app.js", (r) =>
+        r.fulfill({ contentType: "text/javascript", body: bundle }),
+      );
+      const page = await context.newPage();
+      await page.goto(base);
+      await page.waitForFunction(
+        () => !document.querySelector("#join").disabled,
+      );
+      await page.evaluate((missing) => {
+        window.__attempts = 0;
+        const fetchOriginal = window.fetch.bind(window);
+        window.fetch = (url, ...args) => {
+          if (String(url).includes("socket-ticket")) window.__attempts++;
+          return fetchOriginal(url, ...args);
+        };
+        const Socket = window.WebSocket;
+        window.WebSocket = class extends Socket {
+          constructor(...args) {
+            window.__attempts++;
+            super(...args);
+          }
+        };
+        if (missing === "rtc")
+          Object.defineProperty(window, "RTCPeerConnection", {
+            value: undefined,
+          });
+        if (missing === "socket")
+          Object.defineProperty(window, "WebSocket", { value: undefined });
+        if (missing === "digest")
+          Object.defineProperty(crypto.subtle, "digest", { value: undefined });
+        if (missing === "uuid")
+          Object.defineProperty(crypto, "randomUUID", { value: undefined });
+        if (missing === "random")
+          Object.defineProperty(crypto, "getRandomValues", {
+            value: undefined,
+          });
+        if (missing === "secure")
+          Object.defineProperty(window, "isSecureContext", { value: false });
+      }, missing);
+      await page
+        .locator("#invite-input")
+        .fill("private-fixture-should-not-be-echoed");
+      await page.locator("#join").click();
+      const text = await page.locator("#message").innerText();
+      assert.match(text, /This browser cannot join the cast/);
+      assert(!text.includes("private-fixture"));
+      assert.equal(await page.evaluate(() => window.__attempts), 0);
+    } finally {
+      await context.close();
+    }
+  }
+  // Exercise the actual boot gate with local and AWS-shaped configurations.
+  for (const [name, config, valid] of [
+    ["local", { testMode: false, signalPath: "/signal", maxPeers: 8 }, true],
+    [
+      "cloud",
+      {
+        testMode: false,
+        signalUrl: "wss://signal.example.invalid/socket",
+        socketAuth: "ticket",
+        maxPeers: 8,
+      },
+      true,
+    ],
+    ["empty", { testMode: false, signalUrl: "", maxPeers: 8 }, false],
+    [
+      "protocol",
+      { testMode: false, signalUrl: "https://example.invalid", maxPeers: 8 },
+      false,
+    ],
+    [
+      "credentials",
+      { testMode: false, signalUrl: "wss://u:p@example.invalid", maxPeers: 8 },
+      false,
+    ],
+    [
+      "fragment",
+      {
+        testMode: false,
+        signalUrl: "wss://example.invalid/#private",
+        maxPeers: 8,
+      },
+      false,
+    ],
+    ["path-empty", { testMode: false, signalPath: "", maxPeers: 8 }, false],
+    [
+      "path-external",
+      { testMode: false, signalPath: "//example.invalid/signal", maxPeers: 8 },
+      false,
+    ],
+    [
+      "path-fragment",
+      { testMode: false, signalPath: "/signal#private", maxPeers: 8 },
+      false,
+    ],
+    [
+      "auth",
+      {
+        testMode: false,
+        signalPath: "/signal",
+        socketAuth: "bad",
+        maxPeers: 8,
+      },
+      false,
+    ],
+    ["peers", { testMode: false, signalPath: "/signal", maxPeers: 0 }, false],
+  ]) {
+    const context = await browser.newContext();
+    try {
+      await context.route("**/app.js", (r) =>
+        r.fulfill({ contentType: "text/javascript", body: bundle }),
+      );
+      await context.route("**/api/config", (r) =>
+        r.fulfill({
+          contentType: "application/json",
+          body: JSON.stringify(config),
+        }),
+      );
+      const page = await context.newPage();
+      await page.goto(base);
+      await page.waitForTimeout(100);
+      assert.equal(await page.locator("#join").isEnabled(), valid, name);
+      assert.equal(
+        await page.locator("#startup-guidance").isVisible(),
+        !valid,
+        name,
+      );
+    } finally {
+      await context.close();
+    }
+  }
+  const secure = await browser.newContext();
+  try {
+    const html = await readFile("index.html", "utf8");
+    await secure.route("https://pilot.example.test/**", (r) => {
+      const u = new URL(r.request().url());
+      return r.fulfill(
+        u.pathname === "/app.js"
+          ? { contentType: "text/javascript", body: bundle }
+          : u.pathname === "/api/config"
+            ? {
+                contentType: "application/json",
+                body: JSON.stringify({
+                  testMode: false,
+                  signalUrl: "ws://example.invalid/socket",
+                  maxPeers: 8,
+                }),
+              }
+            : { contentType: "text/html", body: html },
+      );
+    });
+    const page = await secure.newPage();
+    await page.goto("https://pilot.example.test/");
+    await page.waitForTimeout(100);
+    assert(await page.locator("#join").isDisabled());
+    assert(await page.locator("#startup-guidance").isVisible());
+  } finally {
+    await secure.close();
+  }
+  const page = await browser.newPage();
+  await page.goto(base);
+  await page.evaluate(helper);
+  const selections = await page.evaluate(() => {
+    class Managed {
+      static isTypeSupported(m) {
+        return m === "managed";
+      }
+    }
+    class Regular {
+      static isTypeSupported(m) {
+        return m === "regular";
+      }
+    }
+    Object.defineProperty(window, "ManagedMediaSource", {
+      value: Managed,
+      configurable: true,
+    });
+    Object.defineProperty(window, "MediaSource", {
+      value: Regular,
+      configurable: true,
+    });
+    const managed = cap.selectMediaSource("managed") === Managed,
+      fallback = cap.selectMediaSource("regular") === Regular;
+    Managed.isTypeSupported = () => {
+      throw Error("broken");
+    };
+    const throwingFallback = cap.selectMediaSource("regular") === Regular;
+    Managed.isTypeSupported = (m) => m === "managed";
+    Object.defineProperty(window, "ManagedMediaSource", {
+      value: undefined,
+      configurable: true,
+    });
+    const regular = cap.selectMediaSource("regular") === Regular;
+    Object.defineProperty(window, "ManagedMediaSource", {
+      value: Managed,
+      configurable: true,
+    });
+    Object.defineProperty(window, "MediaSource", {
+      value: undefined,
+      configurable: true,
+    });
+    const onlyManaged = cap.selectMediaSource("managed") === Managed;
+    let rejected = false;
+    try {
+      cap.selectMediaSource("unknown");
+    } catch (e) {
+      rejected = !e.message.includes("unknown");
+    }
+    return {
+      managed,
+      fallback,
+      throwingFallback,
+      regular,
+      onlyManaged,
+      rejected,
+    };
+  });
+  assert(Object.values(selections).every(Boolean));
+  await page.close();
+  console.log("Device guidance startup and constructor checks passed.");
+} finally {
+  await browser?.close();
+  await new Promise((r) => control.server.close(r));
+}

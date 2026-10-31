@@ -3,6 +3,8 @@ import {spawnSync} from 'node:child_process';
 import {mkdir, writeFile} from 'node:fs/promises';
 
 const checks = [
+  ['device-guidance-browser.mjs'],
+  ['device-guidance-adversarial.mjs'],
   ['portable-receiver-browser.mjs'],
   ['fragment-boundary-browser.mjs'],
   ['capture-lifetime-browser.mjs'],
@@ -42,6 +44,7 @@ for (const key of [
   'FRAGMENT_EXPECT_BASELINE',
   'RECEIVER_BASELINE_BUNDLE',
   'RECEIVER_ENGINE',
+  'GUIDANCE_CASE',
 ])
   delete environment[key];
 const results = [];

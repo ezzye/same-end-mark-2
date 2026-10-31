@@ -1,3 +1,4 @@
+import {checkViewerCapabilities,selectMediaSource,ViewingUnavailableError} from './viewing-capability';
 import {enableTrace, trace, traceSnapshot} from './pipeline-trace';
 import {createPeerEngine} from './peer-engine';
 import {startPublisher} from './media-source';
@@ -17,7 +18,15 @@ async function roomRequest(path:string,init:RequestInit,signal:AbortSignal){
  catch(error){if(signal.aborted)throw abortReason(signal);throw error}
  finally{clearTimeout(timer);signal.removeEventListener('abort',onAbort)}
 }
-type Config={testMode:boolean;signalPath:string;signalUrl?:string;socketAuth?:'ticket';maxPeers:number};
+type Config={testMode:boolean;signalPath?:string;signalUrl?:string;socketAuth?:'ticket';maxPeers:number};
+function validConfig(value:unknown): value is Config {
+ if(!value || typeof value!=='object')return false;
+ const c=value as Record<string,unknown>;
+ if(typeof c.testMode!=='boolean' || !Number.isInteger(c.maxPeers) || (c.maxPeers as number)<1 || (c.maxPeers as number)>8 || (c.socketAuth!==undefined && c.socketAuth!=='ticket'))return false;
+ const validUrl=()=>{if(typeof c.signalUrl!=='string' || !c.signalUrl.trim())return false;try{const u=new URL(c.signalUrl);return (u.protocol==='wss:' || (u.protocol==='ws:' && location.protocol!=='https:')) && !!u.hostname && !u.username && !u.password && !u.hash}catch{return false}};
+ const validPath=()=>{if(typeof c.signalPath!=='string' || !c.signalPath.startsWith('/') || c.signalPath.startsWith('//') || c.signalPath.includes('#') || c.signalPath.includes('\\'))return false;try{return new URL(c.signalPath,location.origin).origin===location.origin}catch{return false}};
+ return (c.signalUrl===undefined || validUrl()) && (c.signalPath===undefined || validPath()) && (validUrl() || validPath());
+}
 let config:Config;
 let role:'host'|'viewer'|null=null,roomId='',selfId='',token='',sourceKey='',lastInvitation='';
 let ws:WebSocket|undefined,engine:PeerEngine|undefined,publisher:Publisher|undefined,playout:Playout|undefined;
@@ -63,7 +72,7 @@ async function linkPeer(peer:PeerInfo){
 async function connectRoom(info:{roomId:string;token:string;sourceKey:string},newRole:'host'|'viewer',forwarding=true,signal=controller.signal){
  if(signal.aborted)throw abortReason(signal);
  const generation=session;role=newRole;roomId=info.roomId;token=info.token;sourceKey=info.sourceKey;
- const url=config.signalUrl||new URL(config.signalPath,location.href).href.replace(/^http/,'ws');
+ const url=config.signalUrl || new URL(config.signalPath!,location.href).href.replace(/^http/,'ws');
  let ticket:string|undefined,socket:WebSocket|undefined,joined=false;
  try{
  if(config.socketAuth==='ticket'){
@@ -84,10 +93,11 @@ async function connectRoom(info:{roomId:string;token:string;sourceKey:string},ne
    const m=JSON.parse(event.data);if(m.type==='error'){lastControlError=m.message==='Control request rejected'?'Control request rejected':'other';throw Error(m.message||'Room request rejected')}
    if(m.type==='welcome'){
     if(m.sourceKey!==sourceKey||m.roomId!==roomId||m.role!==newRole)throw Error('The invitation does not match this source');
-    selfId=m.selfId;engine=createPeerEngine({selfId,roomId,iceServers:m.iceServers,canServe:()=>newRole==='host'||forwarding,sendSignal:(to,data)=>{if(generation===session)send({type:'signal',to,data})},onState:(id,state,detail)=>{if(generation!==session)return;peerStates.set(id,state);const states=['new','connecting','connected','disconnected','failed','closed'],reasons=['closed','duplicate control','control closed','control error','failed','offer failed','signalling failed','transfer failed','slot unavailable','unexpected ack','unexpected generation','bad frame','slot closed','object unavailable','peer timeout'];peerEvents.push((states.includes(state)?state:'other')+(detail?':'+(reasons.includes(detail)?detail:'other'):''));if(peerEvents.length>32)peerEvents.shift();display();if(state==='connected')void processMedia().catch(failure)},onStats:()=>display(),maxObjectBytes:8*1024*1024,maxCacheBytes:64*1024*1024});
-    if(newRole==='viewer')playout=createPlayout({element:player,onState:(state,detail)=>{if(generation!==session)return;playbackState=state;$('playback-state').textContent=detail||state;if(state==='error')message(detail||'Playback failed. Use Rejoin live.',true);display()},onStats:()=>display()});
-    peers=new Map((m.peers||[]).map((p:PeerInfo)=>[p.id,p]));for(const p of peers.values())void linkPeer(p).catch(failure);
-    showSession();joined=true;resolve();if(m.head)await acceptHead(m.head);return;
+    selfId=m.selfId;engine=createPeerEngine({selfId,roomId,iceServers:m.iceServers,canServe:()=>newRole==='host'||forwarding,sendSignal:(to,data)=>{if(generation===session)send({type:'signal',to,data})},onState:(id,state,detail)=>{if(generation!==session)return;peerStates.set(id,state);const states=['new','connecting','connected','disconnected','failed','closed'],reasons=['closed','duplicate control','control closed','control error','failed','offer failed','signalling failed','transfer failed','slot unavailable','unexpected ack','unexpected generation','bad frame','slot closed','object unavailable','peer timeout'];peerEvents.push((states.includes(state)?state:'other')+(detail?':'+(reasons.includes(detail)?detail:'other'):''));if(peerEvents.length>32)peerEvents.shift();display();if(state==='connected')void processMedia().catch(error=>{if(generation===session)failure(error)})},onStats:()=>{if(generation===session)display()},maxObjectBytes:8*1024*1024,maxCacheBytes:64*1024*1024});
+    if(newRole==='viewer')playout=createPlayout({element:player,onState:(state,detail)=>{if(generation!==session)return;playbackState=state;$('playback-state').textContent=detail||state;if(state==='error')message(detail||'Playback failed. Use Rejoin live.',true);display()},onStats:()=>{if(generation===session)display()}});
+    if(m.head)await acceptHead(m.head);if(generation!==session)return;
+    peers=new Map((m.peers||[]).map((p:PeerInfo)=>[p.id,p]));for(const p of peers.values())void linkPeer(p).catch(error=>{if(generation===session)failure(error)});
+    showSession();joined=true;resolve();return;
    }
    if(m.type==='peer-joined'){await linkPeer(m.peer);return}
    if(m.type==='peer-left'){peers.delete(m.id);peerStates.delete(m.id);forgetPending(m.id);engine?.closePeer(m.id);display();return}
@@ -98,7 +108,7 @@ async function connectRoom(info:{roomId:string;token:string;sourceKey:string},ne
     await engine?.handleSignal(m.from,m.data);return;
    }
    if(m.type==='head')await acceptHead(m.head);
-  })().catch(error=>{failure(error);reject(error)})};
+  })().catch(error=>{if(generation!==session)return;if(error instanceof ViewingUnavailableError && joined){void leave().catch(()=>{}).then(()=>{if(session===generation+1)failure(error)});}else if(joined)failure(error);reject(error)})};
  }), 'Room join').finally(()=>signal.removeEventListener('abort',abortJoin));}catch(error){
   const reason=signal.aborted?abortReason(signal):error;
   if(socket){socket.onmessage=null;socket.onclose=null;socket.onerror=null;socket.close()}
@@ -112,13 +122,14 @@ async function acceptHead(head:LiveHead){
  await verifyHead(head,roomId,sourceKey);if(generation!==session)return;
  if(head.sequence<=acceptedSequence)return;
  if(acceptedEpoch&&head.epochId!==acceptedEpoch)throw Error('The source session changed. Rejoin with a new invitation.');
+ const init=head.objects.find(o=>o.kind==='init');if(init)selectMediaSource(init.mime);
  acceptedSequence=head.sequence;acceptedEpoch=head.epochId;latestHead=head;
  trace('head-accept',{head:head.sequence,seq:Math.max(0,...head.objects.filter(o=>o.kind==='media').map(o=>o.sequence))});
- void processMedia().catch(failure);
+ void processMedia().catch(error=>{if(generation===session)failure(error)});
 }
 async function maybePlay(){
  if(!wantsPlay||!playout||playing||!player.paused||Number(playout.stats().bufferedSeconds)<1)return;
- playing=true;try{await limit(playout.play(),'Playback start',8000)}catch(error){message('Press Enable sound and play to start playback. '+(error instanceof Error?error.message:''),true)}finally{playing=false}
+ const generation=session;playing=true;try{await limit(playout.play(),'Playback start',8000)}catch(error){if(generation===session)message('Press Enable sound and play to start playback. '+(error instanceof Error?error.message:''),true)}finally{if(generation===session)playing=false}
 }
 async function processMedia(){
  if(processing||role!=='viewer'||!latestHead||!engine||!playout)return;
@@ -200,17 +211,31 @@ function stopPublishing():Promise<void>{
  return stoppingPublisher;
 }
 async function leave(){
- leaving=true;session++;captureRequest++;forgetPending();controller.abort();if(publishTimer)clearInterval(publishTimer);publishTimer=undefined;
- captureLifetime?.cancel(abortReason(controller.signal));captureLifetime?.dispose();captureLifetime=undefined;$<HTMLInputElement>('invite-output').value='';
+ leaving=true;session++;const generation=session;captureRequest++;forgetPending();
+ const oldController=controller,oldPublisher=publisher,oldSocket=ws,oldEngine=engine,oldPlayout=playout,oldAudio=testAudio,oldPlayer=player;
+ const oldUrl=oldPlayer.currentSrc || oldPlayer.src;
+ controller=new AbortController();publisher=undefined;ws=undefined;engine=undefined;playout=undefined;testAudio=undefined;analyser=undefined;audioSignalPeak=0;audioToneDb=-120;
+ oldController.abort();if(publishTimer)clearInterval(publishTimer);publishTimer=undefined;
+ captureLifetime?.cancel(abortReason(oldController.signal));captureLifetime?.dispose();captureLifetime=undefined;$<HTMLInputElement>('invite-output').value='';
  capture?.getTracks().forEach(t=>t.stop());capture=undefined;syntheticCleanup?.();syntheticCleanup=undefined;
- const current=publisher;publisher=undefined;await current?.stop().catch(()=>{});
- ws?.close();ws=undefined;engine?.close();engine=undefined;await playout?.close();playout=undefined;
- await testAudio?.close().catch(()=>{});testAudio=undefined;analyser=undefined;audioSignalPeak=0;audioToneDb=-120;
- const oldPlayer=player;player=oldPlayer.cloneNode(false) as HTMLVideoElement;oldPlayer.replaceWith(player);bindPlayerIntent();
- role=null;sourcePrivate=undefined;sourceObjects=[];sourceEpoch='';headSequence=0;headChain=Promise.resolve();stoppingPublisher=undefined;latestHead=undefined;acceptedSequence=-1;acceptedEpoch='';peers.clear();peerStates.clear();peerEvents=[];lastControlError='';processing=false;nextSequence=undefined;initAppended=false;wantsPlay=false;playing=false;receivedObjects=0;lastError='';controller=new AbortController();preview.srcObject=null;
- $('welcome').classList.remove('hidden');for(const id of ['host-panel','viewer-panel','session-panel'])$(id).classList.add('hidden');leaving=false;display();
+ oldSocket?.close();oldEngine?.close();try{oldPlayer.pause()}catch{}
+ // Detach the old element before awaiting cleanup, so a replacement session owns a different player.
+ player=oldPlayer.cloneNode(false) as HTMLVideoElement;player.removeAttribute('src');player.srcObject=null;oldPlayer.replaceWith(player);bindPlayerIntent();
+ role=null;sourcePrivate=undefined;sourceObjects=[];sourceEpoch='';headSequence=0;headChain=Promise.resolve();stoppingPublisher=undefined;latestHead=undefined;acceptedSequence=-1;acceptedEpoch='';peers.clear();peerStates.clear();peerEvents=[];lastControlError='';processing=false;nextSequence=undefined;initAppended=false;wantsPlay=false;playing=false;receivedObjects=0;lastError='';analyser=undefined;audioSignalPeak=0;audioToneDb=-120;preview.srcObject=null;
+ $('welcome').classList.remove('hidden');for(const id of ['host-panel','viewer-panel','session-panel'])$(id).classList.add('hidden');display();
+ try {
+  await oldPublisher?.stop().catch(()=>{});
+  try { await oldPlayout?.close(); } catch { /* Finish teardown even if playback cleanup fails. */ }
+  await oldAudio?.close().catch(()=>{});
+ } finally {
+  // Best effort applies only to the detached element and its old object URL.
+  try { oldPlayer.pause();oldPlayer.srcObject=null;oldPlayer.removeAttribute('src');oldPlayer.load(); } catch {}
+  if(oldUrl.startsWith('blob:'))URL.revokeObjectURL(oldUrl);
+  if(generation===session)leaving=false;
+ }
 }
 async function joinInvitation(invitation:string,forwarding=true){
+ checkViewerCapabilities();
  const url=new URL(invitation);if(url.origin!==location.origin)throw Error('Open this invitation in its original website.');
  const p=new URLSearchParams(url.hash.slice(1)),id=p.get('room'),join=p.get('join'),key=p.get('source');
  if(!id||!join||!key||!/^[A-Za-z0-9_-]{43}$/.test(join)||!/^[A-Za-z0-9_-]{43}$/.test(key))throw Error('The private invitation is incomplete');
@@ -234,7 +259,7 @@ async function synthetic(){
 }
 let uiBusy=false;
 async function ui(action:()=>Promise<unknown>){if(uiBusy)return;uiBusy=true;message('');$('cancel-action').classList.remove('hidden');for(const id of ['start','join'])$<HTMLButtonElement>(id).disabled=true;try{await action()}catch(error){if(error instanceof CaptureEndedError)message(error.message);else if(!(error instanceof DOMException&&error.name==='AbortError'))failure(error)}finally{uiBusy=false;$('cancel-action').classList.add('hidden');for(const id of ['start','join'])$<HTMLButtonElement>(id).disabled=false}}
-$('start').onclick=()=>void ui(async()=>{const request=++captureRequest;const generation=session;const stream=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:30},audio:true});if(request!==captureRequest||generation!==session){stream.getTracks().forEach(t=>t.stop());return}try{await leave();await beginPublishing(stream)}catch(error){stream.getTracks().forEach(t=>t.stop());throw error}});
+$('start').onclick=()=>void ui(async()=>{if(typeof navigator.mediaDevices?.getDisplayMedia!=='function')throw Error('Screen sharing is unavailable here. Use a computer with an up-to-date regular browser to start the cast.');const request=++captureRequest;const generation=session;const stream=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:30},audio:true});if(request!==captureRequest||generation!==session){stream.getTracks().forEach(t=>t.stop());return}try{await leave();await beginPublishing(stream)}catch(error){stream.getTracks().forEach(t=>t.stop());throw error}});
 $('join').onclick=()=>void ui(()=>joinInvitation($<HTMLInputElement>('invite-input').value,$<HTMLInputElement>('forwarding').checked));
 $('copy').onclick=()=>void ui(async()=>{await navigator.clipboard.writeText(lastInvitation);message('Invitation copied. Send it privately to your family.')});
 $('stop').onclick=()=>void ui(stopPublishing);
@@ -244,10 +269,11 @@ $('play').onclick=()=>{wantsPlay=true;if(testAudio)void testAudio.resume();void 
 $('pause').onclick=()=>{wantsPlay=false;playout?.pause()};
 $('rejoin').onclick=()=>void ui(()=>joinInvitation(lastInvitation,$<HTMLInputElement>('forwarding').checked));
 function bindPlayerIntent(){
- player.addEventListener('pause',()=>{if(!player.ended)wantsPlay=false});
- player.addEventListener('play',()=>{if(!player.paused&&!player.ended)wantsPlay=true});
+ const boundPlayer=player,generation=session;
+ boundPlayer.addEventListener('pause',()=>{if(generation===session&&boundPlayer===player&&!boundPlayer.ended)wantsPlay=false});
+ boundPlayer.addEventListener('play',()=>{if(generation===session&&boundPlayer===player&&!boundPlayer.paused&&!boundPlayer.ended)wantsPlay=true});
 }
 bindPlayerIntent();
 window.addEventListener('pagehide',()=>{captureRequest++;session++;capture?.getTracks().forEach(t=>t.stop());controller.abort();engine?.close();ws?.close();syntheticCleanup?.()});
-setInterval(()=>{if(role){display();if(wantsPlay)void maybePlay();if(latestHead&&!processing)void processMedia().catch(failure)}},1000);
-void(async()=>{const {response,data}=await roomRequest('/api/config',{},controller.signal);if(!response.ok)throw Error('The room service is unavailable. Please reload.');config=data;for(const id of ['start','join'])$<HTMLButtonElement>(id).disabled=false;const params=new URLSearchParams(location.hash.slice(1));if(params.has('join')){$<HTMLInputElement>('invite-input').value=location.href;message('Your private invitation is ready. Press Join private room.')}if(config.testMode){(window as any).sameEndPilotTest={enableTrace,traceSnapshot,createAndPublish:async()=>{await leave();return beginPublishing(await synthetic())},join:(invite:string,options:{forwarding?:boolean}={})=>joinInvitation(invite,options.forwarding!==false),snapshot,leave,pause:()=>{wantsPlay=false;playout?.pause()},play:async()=>{wantsPlay=true;await maybePlay()},stopPublisher:stopPublishing};}})().catch(failure);
+setInterval(()=>{if(role){display();if(wantsPlay)void maybePlay();if(latestHead&&!processing){const generation=session;void processMedia().catch(error=>{if(generation===session)failure(error)})}}},1000);
+void(async()=>{const {response,data}=await roomRequest('/api/config',{},controller.signal);if(!response.ok)throw Error('The room service is unavailable. Please reload.');if(!validConfig(data))throw Error('The room service could not be prepared. Refresh and try again.');config=data;$('startup-guidance').classList.add('hidden');for(const id of ['start','join'])$<HTMLButtonElement>(id).disabled=false;const params=new URLSearchParams(location.hash.slice(1));if(params.has('join')){$<HTMLInputElement>('invite-input').value=location.href;message('Your private invitation is ready. Press Join private room.')}if(config.testMode){(window as any).sameEndPilotTest={enableTrace,traceSnapshot,createAndPublish:async()=>{await leave();return beginPublishing(await synthetic())},join:(invite:string,options:{forwarding?:boolean}={})=>joinInvitation(invite,options.forwarding!==false),snapshot,leave,pause:()=>{wantsPlay=false;playout?.pause()},play:async()=>{wantsPlay=true;await maybePlay()},stopPublisher:stopPublishing};}})().catch(()=>{failure(Error('The room service could not be prepared. Refresh and try again, or try another device.'));});
