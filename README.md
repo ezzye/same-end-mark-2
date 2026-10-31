@@ -1,10 +1,18 @@
 # Same End Mark 2
 
-A separate architecture and build specification for reliable, live BitTorrent video sharing between browsers. It carries forward the evidence from Same End Mark 1 and defines a maintainable replacement. **This repository contains documentation, contracts and documentation checks; it does not contain or deploy the Mark 2 application.**
+A separate architecture, specification and limited browser family pilot for live peer video sharing. It carries forward evidence from Same End Mark 1. **The implemented family pilot is in `apps/family-pilot`; the wider Mark 2 specification remains a qualification target.**
+
+The owner's subsequent 31 October investigation/build request also produced an [isolated local transport experiment](experiments/transport-spike/README.md) and a [research and evidence addendum](docs/investigation-2026-10-31.md). The experiment is synthetic and is not the Mark 2 application or a completed T033 qualification. The original documentation baseline remains separately identifiable at commit `589be3ea5dfa1988278e5df15844f9c6a1ae0cea`.
 
 The owner chose **strict peer-to-peer media** and **browser-only publishers/viewers** on 31 October 2026. There is no HTTP/HTTPS media origin, CDN, web seed, companion app or external receiver fallback. TURN is retained as an encrypted, relay-assisted peer path, consistent with the owner's earlier TURN requirement; it is always labeled separately from direct connectivity. HTTPS/WSS may carry application assets, authentication, signaling and signed metadata. Operator seeders are ordinary peer participants, not media URL servers.
 
-“Any internet device with a screen” is the product ambition. Browsers lacking the required peer transport, codecs or playback facilities, and networks that block every permitted peer route, cannot be covered under these constraints. The [device matrix](docs/device-support.md) makes that boundary explicit. No Mark 2 device or performance claim has been qualified yet.
+“Any internet device with a screen” is the product ambition. Browsers lacking the required peer transport, codecs or playback facilities, and networks that block every permitted peer route, cannot be covered under these constraints. The [device matrix](docs/device-support.md) makes that boundary explicit. Pilot evidence is configuration-specific; the full device matrix and performance targets remain unqualified.
+
+## Family pilot implementation
+
+The owner subsequently requested a usable live screen/audio pilot and cross-network test suite. [`apps/family-pilot`](apps/family-pilot/README.md) contains that separate, limited browser implementation and an isolated metadata-only AWS coordinator. It uses the explicitly versioned [muxed pilot profile](docs/decisions/007-family-pilot.md); the full baseline and T033 qualification remain separate. Physical-platform, long-run and owner acceptance claims must follow current recorded evidence. Mark 1 services and routers are unchanged.
+
+See the [implemented Mark 1 / Mark 2 comparison and current test limits](docs/mark1-mark2-comparison-2026-10-31.md).
 
 ## Start here
 

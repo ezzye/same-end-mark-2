@@ -10,3 +10,5 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 | [ADR-004](004-connectivity.md) | Health-gated ICE and capacity-based admission | R017–R023 |
 | [ADR-005](005-playout.md) | Low-latency continuous buffer and state-preserving recovery | R022–R028 |
 | [ADR-006](006-capability-and-trust.md) | Tested capabilities, separated security profiles | R004, R013–R014, R028–R038 |
+
+- [007 — Isolated muxed family-pilot profile](007-family-pilot.md): a separately versioned implementation slice; not completion of the wider baseline.

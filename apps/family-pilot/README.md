@@ -1,0 +1,53 @@
+# Private family live-casting pilot
+
+Browser publishers capture a user-selected tab/screen and shared audio, encode one H.264/AAC fragmented-MP4 timeline, and seed complete immutable BitTorrent objects over persistent WebRTC data channels. Viewers verify source-signed metadata, piece hashes and the whole-object digest before appending or forwarding. There is no HTTP programme-media handler, web seed, CDN or native-client fallback.
+
+This is a limited pilot profile, not the fully qualified Mark 2 baseline. See [the pilot profile decision](../../docs/decisions/007-family-pilot.md). Qualification claims are configuration-specific; failed tests are retained. A public URL or a successful ICE connection alone is not playback evidence.
+
+## Use
+
+The owner uses the separately supplied private hosting shortcut. It contains the host-creation capability and must stay private. Choose a browser **tab**, enable its audio sharing option, start the cast, and copy the room invitation privately to family. Viewers open their invitation, join, and press **Enable sound and play** if needed. A missing captured audio track is an explicit failure. Protected content is not bypassed.
+
+Keep the publisher open and awake. Browser/device/network compatibility is tested separately. Viewers may opt out of forwarding with the upload checkbox; when opted out, this app refuses peer media requests even from a connected room member. Forwarding consumes the viewer's upload. Pause is preserved. Rejoin live explicitly returns to retained current video after an extended pause or a failed path. Stop ends the capture tracks immediately, then finalizes and declares the stream ended.
+
+Room configuration, creation and socket-ticket requests have a 15-second deadline including response-body reading. Cancel pending action aborts startup/join and ends returned capture tracks. A browser's open sharing picker must be closed in the browser UI; a late result is stopped and cannot revive a cancelled cast.
+
+Default pilot parameters: at most eight room participants, four-hour room validity, candidate 1280×720 at 30 fps and 1.8 Mbit/s video plus 96 kbit/s audio, approximately two-second complete fragments, source metadata for about 100 seconds, and a 64 MiB encoded-object cache per browser. They are bounds/configuration, not measured HD-quality, room-capacity or availability promises. There is one muxed A/V quality, no independently prioritized audio-only adaptation or watch-together clock policy yet.
+
+## Build and local checks
+
+Node.js, npm and an installed Google Chrome are required for the current browser harnesses:
+
+```sh
+npm ci
+npm run build
+npm run verify
+npm run test:stress
+npm run test:media
+npm run test:startup
+```
+
+The core and peer checks create their own bounded local test surfaces. `test:media` runs a short continuous synthetic source. For `test:app` and `test:capture`, separately start `PILOT_TEST_MODE=1 PORT=4180 npm start` on loopback. The capture check selects only its named synthetic tab through Chromium testing flags. It never authorizes arbitrary personal screen capture. **Never expose test mode through a public reverse proxy.** Production defaults to test mode off and requires a private create key.
+
+```sh
+npm run test:app
+npm run test:capture
+```
+
+`checks/network-matrix.mjs` orchestrates disposable browser peers from private state supplied by `infra/network-nodes.py`; it does not create resources just by being imported. Read its options and use a separately budgeted, time-bounded run. `PILOT_PUBLIC_UI=1` exercises the production hosting/joining controls. By default the test browser supplies a synthetic media stream; this is test-only and is not injected into the public service. Never put host capabilities, viewer invitations, raw SDP, private addresses, temporary state or service identifiers in tracked evidence.
+
+For a controlled cross-network capture-path check, `PILOT_REAL_CAPTURE=1` makes the local Chrome host capture a named synthetic browser tab through the real `getDisplayMedia` API; it does not select or record a personal screen. Remote viewers remain disposable synthetic test peers.
+
+## Cloud control and operating limits
+
+`infra/aws-control-template.json` creates an isolated Lambda HTTPS endpoint, API Gateway WebSocket endpoint and one DynamoDB state table. HTTPS serves the application and control metadata; WebSocket carries authentication, signed live metadata and bounded SDP/ICE. Browser programme objects travel only over peer data channels. A private S3 object is a deployment artifact, not a runtime media origin. Google STUN is configured only for address discovery; it receives connection metadata, not programme media. No TURN relay is currently configured in this pilot.
+
+After deploying a clean merged revision, `npm run test:release` compares served application bytes with that local build and exercises actual controlled-tab capture and public hosting/joining with two local Chrome contexts. It reads `.local/pilot/deployment.json` and `.local/pilot/host-secret.txt` (or the `PILOT_DEPLOYMENT_FILE` / `PILOT_SECRET_FILE` paths), prints no capabilities, and saves a private report. It is a public-control/local-peer smoke test, not separate-network or physical-device acceptance.
+
+The public control path uses a private host-creation key, scoped room capabilities and single-use short-lived socket tickets in a WebSocket subprotocol. Room state uses compare-and-swap transactions, expiration checks and participant limits. Signaling parsers restrict normal protocol data but cannot cryptographically eliminate covert data within valid-looking fields. In-memory local control is an operator/test alternative with the same media boundary, not shared production state.
+
+Build an artifact without changing AWS using `bash infra/aws-control-deploy.sh --prepare`. Deployment requires an explicitly selected private artifact bucket, region, isolated stack and mode-0600 secret file. Public deployment is metered. HTTP reserved concurrency and WebSocket throttles reduce exposure; they are not a hard spending cap or a production DDoS service. Keep host-key files private and rotate the CloudFormation NoEcho parameter if it leaks. Do not change Mark 1 resources or routers as part of this pilot.
+
+## Evidence limits
+
+Chrome synthetic source/decoder tests, a real controlled-tab `getDisplayMedia` check, and direct cross-IP Mac/Linux runs have passed in their documented scopes. Separate physical iPhone and Windows device-grid runs initially failed before verified media; a serving-slot race was later reproduced and fixed. Later retests must be recorded as new evidence rather than rewriting those failures. ManagedMediaSource constructor selection tests are not proof of iPhone playback. Full T033 (three video renditions plus separate audio, long churn, forced TURN and deadlines) and a full-event physical family trial remain separate gates.
