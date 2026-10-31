@@ -24,7 +24,7 @@ Default pilot parameters: at most eight room participants, four-hour room validi
 
 ## Build and local checks
 
-Node.js, npm and an installed Google Chrome are required for the current browser harnesses:
+Node.js 20.19 or newer, npm and an installed Google Chrome are required for the current browser harnesses:
 
 ```sh
 npm ci
@@ -34,6 +34,8 @@ npm run test:stress
 npm run test:media
 npm run test:startup
 ```
+
+Viewers verify source signatures with a bundled, pinned portable Ed25519 verifier, so native WebCrypto Ed25519 is required only for hosting. All receivers use the same explicit strict verification policy; source binding, freshness and the app's replay checks remain separate. This removes one capability barrier without establishing support for an older OS or browser. See the [receiver verification record](../../docs/portable-receiver-2026-10-31.md) for the policy, dependency audit limits and device prerequisites. `npm test` includes published signature vectors and independent malformed/edge-case checks; the stability suite includes a receiver with native Ed25519 deliberately denied.
 
 The core and peer checks create their own bounded local test surfaces. `test:media` runs a short continuous synthetic source. For `test:app` and `test:capture`, separately start `PILOT_TEST_MODE=1 PORT=4180 npm start` on loopback. The capture check selects only its named synthetic tab through Chromium testing flags. It never authorizes arbitrary personal screen capture. **Never expose test mode through a public reverse proxy.** Production defaults to test mode off and requires a private create key.
 
