@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "postinstall": "node scripts/patch-mediabunny.mjs",
     "build": "node build.mjs",
     "start": "node server.mjs",
     "check": "tsc --noEmit",
@@ -15,6 +16,7 @@
     "test:app": "node checks/app-browser.mjs",
     "verify": "npm run check && npm test && npm run test:peers",
     "test:startup": "node checks/startup-browser.mjs",
+    "test:stability": "node checks/stability-suite.mjs",
     "test:release": "node checks/release-browser.mjs"
   },
   "dependencies": {

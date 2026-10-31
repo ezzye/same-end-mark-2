@@ -1,0 +1,33 @@
+# Mark 2 improvement programme
+
+Owner instruction, 31 October 2026: improve robustness, maintainability and clarity beyond Mark 1; add functional and social capabilities one at a time. Each feature must pass an independent adversarial gate, with findings corrected before starting the next feature. Existing browser-only and peer-media constraints remain binding. Mark 1 is the comparison baseline, not a codebase to modify.
+
+## Order and release rule
+
+1. **Playback stability:** reproduce and trace the six-second empty-buffer interruption, correct its cause, make buffering/recovery explicit, and preserve pause/Stop/Leave intent. This is the active feature.
+2. **Maintainable session and recovery boundaries:** isolate capture, media scheduling, control lifecycle and user intent behind small typed interfaces; deterministic fault tests before changing recovery behaviour.
+3. **Audio resilience:** independently verifiable audio delivery, soundless-source support and continuity when picture delivery is delayed.
+4. **Quality adaptation:** bounded lower-data renditions, measured downgrade and fresh-video recovery; no unsupported quality promises.
+5. **Participant/network resilience:** phone receive-only defaults, bounded capacity/forwarding policy, reconnect and fresh signaling; explicitly labelled optional operator TURN only after actual route/media proof. No router or Mark 1 runtime changes.
+6. **Watch-together policy:** optional group delay/common start with separate local buffer and playback intent.
+7. **Private room chat:** authenticated membership, encrypted peer messages, bounded history and lifecycle tests.
+8. **Persistent clubs and planning:** clear storage boundary, invitations, event/calendar workflow, privacy and restoration tests.
+9. **Optional community/accounts/feedback:** scoped identity and moderation services, reviewed permissions, pagination/rate/resource bounds; explicit distinction from private viewing rooms. Opt-in analytics only if carried forward as a deliberate feature.
+
+These are sequential slices, not permission to start parallel feature implementations. Refine a slice into smaller features when it exceeds a reviewable change. Social features are authorized, but cannot justify weakening the playback gates. Existing useful code may be adapted only with its tests and assumptions understood; do not copy Mark 1's entire application into Mark 2.
+
+For each feature: record the failure/need, define a measurable gate and comparison baseline, implement one bounded change, run regressions, have a separate critic challenge it, resolve findings, then record the exact release revision and evidence. A failed gate keeps the current feature open. A deployed pilot is not owner acceptance.
+
+## First feature gate
+
+Trace monotonic per-sequence milestones from muxer callback through object storage, head send/receipt, fetch and MSE append. Preserve source, transfer, decoder/output and user-intent state separately. Reproduce the original underrun before selecting a fix. Source audio RMS and publisher status alone do not locate delivery delay.
+
+Require a predefined healthy observation window of at least 30 seconds, repeated three times, after an explicitly measured startup transition. Record every gap, startup latency and added live delay; do not change a pass threshold to rescue a failing run. Challenge with separately injected head/object delays, late/corrupt data, deliberate pause, cancellation and stopped sources. If the reserve cannot cover a delay, show buffering and resume safely when valid data returns. Expired retention must lead to an explicit recovery state rather than an infinite wait. Cache/queue bounds and forwarding opt-out remain tested.
+
+## Measuring better stability
+
+Use matching source, quality, participants and fault conditions when comparing applications. Track crashes/unhandled errors, playback interruptions and durations, audio continuity, recovery success/time, startup/live delay, resource bounds and teardown completion. Test counts and feature counts do not rank stability. Local fixtures, public-control tests, cross-network browsers, physical speakers/devices and owner trials are distinct evidence scopes. Keep failed attempts and uncertainties.
+
+## Code quality
+
+Prefer small named modules, typed state transitions and explicit ownership/cancellation. Keep pure scheduling/policy logic separate from browser/network effects. Bound queues, retries, timers and cached data. Add tests for observable behaviour and failure boundaries, not implementation mirroring. Avoid broad refactors in the same change as an unmeasured media fix. Keep protocol/version changes explicit and documented.

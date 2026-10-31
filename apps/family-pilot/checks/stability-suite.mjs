@@ -1,0 +1,74 @@
+// Sequential synthetic-browser regression gate; no paid nodes or personal capture.
+import {spawnSync} from 'node:child_process';
+import {mkdir, writeFile} from 'node:fs/promises';
+
+const checks = [
+  ['publisher-startup-browser.mjs'],
+  ['encoder-preparation-browser.mjs'],
+  ['encoder-capability-late-browser.mjs'],
+  ['live-encoder-late-browser.mjs'],
+  ['audio-priming-cancel-browser.mjs', {PRIMING_CASE: 'encoder'}],
+  ['audio-priming-cancel-browser.mjs', {PRIMING_CASE: 'decoder'}],
+  ['audio-priming-shared-browser.mjs'],
+  ['audio-priming-constructor-browser.mjs'],
+  ['encoder-failure-browser.mjs'],
+  ['publisher-format-change-browser.mjs'],
+  ['playout-intent-browser.mjs'],
+  ['audio-native-browser.mjs'],
+  ['playback-stability-browser.mjs'],
+];
+const directory = '.local/improvements/suite-' + new Date().toISOString().replace(/[:.]/g, '-');
+await mkdir(directory, {recursive: true});
+const reports = {
+  AUDIO_NATIVE_REPORT: directory + '/audio-native.json',
+  PLAYBACK_STABILITY_REPORT: directory + '/playback-stability.json',
+};
+const environment = {...process.env};
+// Diagnostic selectors must never silently narrow the release gate.
+for (const key of [
+  'PUBLISHER_START_CASE',
+  'PREP_CASE',
+  'LIVE_CASE',
+  'AUDIO_MONO_REVERSED',
+  'PRIMING_CASE',
+])
+  delete environment[key];
+const results = [];
+for (const [file, variables = {}] of checks) {
+  const started = Date.now();
+  console.log(
+    `Stability check: ${file}${variables.PRIMING_CASE ? ' (' + variables.PRIMING_CASE + ')' : ''}`,
+  );
+  const child = spawnSync(process.execPath, ['checks/' + file], {
+    stdio: 'inherit',
+    env: {...environment, ...reports, ...variables},
+    timeout: 360000,
+  });
+  const passed = child.status === 0 && !child.error;
+  results.push({
+    file,
+    variables,
+    elapsedMs: Date.now() - started,
+    passed,
+    signal: child.signal,
+    error: child.error?.message,
+  });
+  if (!passed) {
+    process.exitCode = 1;
+    break;
+  }
+}
+await writeFile(
+  directory + '/result.json',
+  JSON.stringify(
+    {
+      scope: 'Local generated browser media only',
+      passed: results.length === checks.length && results.every((r) => r.passed),
+      results,
+    },
+    null,
+    2,
+  ) + '\n',
+  {mode: 0o600},
+);
+console.log('Stability evidence: ' + directory + '/result.json');
