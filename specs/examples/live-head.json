@@ -1,0 +1,33 @@
+{
+  "version": "semk2/1",
+  "domain": "same-end.live-head.v1",
+  "signatureAlgorithm": "Ed25519",
+  "roomId": "room_example0001",
+  "epochId": "epoch_example001",
+  "sequence": 0,
+  "issuedAtMs": 1793448000000,
+  "expiresAtMs": 1793448015000,
+  "previousHeadHash": null,
+  "sourceKeyId": "public_test_key01",
+  "earliestAvailableMs": 0,
+  "liveEdgeMs": 2000,
+  "ended": false,
+  "discontinuity": true,
+  "objects": [
+    {
+      "kind": "media",
+      "renditionId": "video_360p00",
+      "track": "muxed",
+      "sequence": 0,
+      "mediaStartMs": 0,
+      "durationMs": 2000,
+      "lengthBytes": 256000,
+      "infoHash": "1212121212121212121212121212121212121212",
+      "infoHashVersion": "v1",
+      "sha256": "3434343434343434343434343434343434343434343434343434343434343434",
+      "codecConfigId": "5656565656565656565656565656565656565656565656565656565656565656",
+      "initObjectSha256": null
+    }
+  ],
+  "signature": "DtE_kGLCwJ73P29pfQMOcebF_zcemSD2cecryvrSkQEcnBDocJMKCe8ojql6fyiXYJ-aCxhO9jF7WkpPCsV9Ag"
+}

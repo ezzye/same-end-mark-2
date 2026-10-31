@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://spec.same-end.invalid/semk2/1/rendition-config.schema.json",
+  "type": "object",
+  "properties": {
+    "version": {
+      "const": "semk2/1"
+    },
+    "renditionId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{8,64}$"
+    },
+    "container": {
+      "const": "fragmented-mp4"
+    },
+    "track": {
+      "enum": [
+        "audio",
+        "video",
+        "muxed"
+      ]
+    },
+    "video": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "codec": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9.]{1,64}$"
+            },
+            "width": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 7680
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4320
+            },
+            "frameRateNumerator": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 240000
+            },
+            "frameRateDenominator": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1001
+            }
+          },
+          "required": [
+            "codec",
+            "width",
+            "height",
+            "frameRateNumerator",
+            "frameRateDenominator"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "audio": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "codec": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9.]{1,64}$"
+            },
+            "sampleRateHz": {
+              "type": "integer",
+              "minimum": 8000,
+              "maximum": 192000
+            },
+            "channels": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 8
+            }
+          },
+          "required": [
+            "codec",
+            "sampleRateHz",
+            "channels"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "selfContainedObjects": {
+      "type": "boolean"
+    },
+    "maxObjectDurationMs": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4000
+    },
+    "nominalBitRateBitsPerSecond": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    }
+  },
+  "required": [
+    "version",
+    "renditionId",
+    "container",
+    "track",
+    "video",
+    "audio",
+    "selfContainedObjects",
+    "maxObjectDurationMs",
+    "nominalBitRateBitsPerSecond"
+  ],
+  "additionalProperties": false
+}

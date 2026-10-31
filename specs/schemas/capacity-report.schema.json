@@ -1,0 +1,170 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://spec.same-end.invalid/semk2/1/capacity-report.schema.json",
+  "type": "object",
+  "properties": {
+    "version": {
+      "const": "semk2/1"
+    },
+    "sampleId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{8,64}$"
+    },
+    "measuredAtMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "windowMs": {
+      "type": "integer",
+      "minimum": 1000,
+      "maximum": 60000
+    },
+    "networkGeneration": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "role": {
+      "enum": [
+        "source",
+        "forwarder",
+        "viewer",
+        "operator-peer"
+      ]
+    },
+    "foreground": {
+      "type": "boolean"
+    },
+    "rooted": {
+      "enum": [
+        "verified",
+        "unverified",
+        "not-applicable"
+      ]
+    },
+    "goodputUploadBitsPerSecond": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "goodputDownloadBitsPerSecond": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "activePeerSessions": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 64
+    },
+    "pendingPeerSessions": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 64
+    },
+    "reservedUploadBitsPerSecond": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "reservedDownloadBitsPerSecond": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "queueBytes": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 268435456
+    },
+    "memoryBytes": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "cpuPercent": {
+      "anyOf": [
+        {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "coverage": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "renditionId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{8,64}$"
+          },
+          "startMs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "endMs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "renditionId",
+          "startMs",
+          "endMs"
+        ],
+        "additionalProperties": false
+      },
+      "maxItems": 32
+    }
+  },
+  "required": [
+    "version",
+    "sampleId",
+    "measuredAtMs",
+    "windowMs",
+    "networkGeneration",
+    "role",
+    "foreground",
+    "rooted",
+    "goodputUploadBitsPerSecond",
+    "goodputDownloadBitsPerSecond",
+    "activePeerSessions",
+    "pendingPeerSessions",
+    "reservedUploadBitsPerSecond",
+    "reservedDownloadBitsPerSecond",
+    "queueBytes",
+    "memoryBytes",
+    "cpuPercent",
+    "coverage"
+  ],
+  "additionalProperties": false
+}

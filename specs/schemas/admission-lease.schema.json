@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://spec.same-end.invalid/semk2/1/admission-lease.schema.json",
+  "type": "object",
+  "properties": {
+    "version": {
+      "const": "semk2/1"
+    },
+    "leaseId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{8,64}$"
+    },
+    "resourceId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{8,64}$"
+    },
+    "networkGeneration": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "state": {
+      "enum": [
+        "pending",
+        "active",
+        "released",
+        "expired",
+        "denied"
+      ]
+    },
+    "issuedAtMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "expiresAtMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "reservationUploadBitsPerSecond": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "reservationDownloadBitsPerSecond": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "allocationLimit": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 16
+    },
+    "healthSampleId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{8,64}$"
+    },
+    "healthMeasuredAtMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "idempotencyKey": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{8,64}$"
+    },
+    "reasonCode": {
+      "type": "string",
+      "pattern": "^[A-Z][A-Z0-9_]{0,63}$"
+    }
+  },
+  "required": [
+    "version",
+    "leaseId",
+    "resourceId",
+    "networkGeneration",
+    "state",
+    "issuedAtMs",
+    "expiresAtMs",
+    "reservationUploadBitsPerSecond",
+    "reservationDownloadBitsPerSecond",
+    "allocationLimit",
+    "healthSampleId",
+    "healthMeasuredAtMs",
+    "idempotencyKey",
+    "reasonCode"
+  ],
+  "additionalProperties": false
+}

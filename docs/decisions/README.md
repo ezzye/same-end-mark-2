@@ -1,0 +1,12 @@
+# Architecture decisions
+
+These decisions are proposed for Mark 2. “Accepted baseline” means the documentation chooses a direction; it is not proof of implementation, production readiness, device compatibility or owner acceptance of unresolved product questions. Change a decision with a superseding record, update requirements, contracts and tests together, and preserve historical rationale.
+
+| ID | Decision | Requirements |
+|---|---|---|
+| [ADR-001](001-peer-media.md) | Immutable microtorrents over actual BitTorrent, qualified peer bridge | R001–R003, R007–R010 |
+| [ADR-002](002-signed-head.md) | Source-signed mutable live head and epochs | R008, R011–R014, R016 |
+| [ADR-003](003-seeders.md) | Operator seeders as P2P peers | R001–R003, R006, R015 |
+| [ADR-004](004-connectivity.md) | Health-gated ICE and capacity-based admission | R017–R023 |
+| [ADR-005](005-playout.md) | Low-latency continuous buffer and state-preserving recovery | R022–R028 |
+| [ADR-006](006-capability-and-trust.md) | Tested capabilities, separated security profiles | R004, R013–R014, R028–R038 |

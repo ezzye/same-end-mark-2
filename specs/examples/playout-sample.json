@@ -1,0 +1,22 @@
+{
+  "version": "semk2/1",
+  "sampleId": "sample_example02",
+  "measuredAtMs": 1793448010000,
+  "networkGeneration": 1,
+  "intent": "play",
+  "visibility": "visible",
+  "membership": "authorized",
+  "connectivity": "useful",
+  "route": "turn-tls",
+  "playout": "rebuffering",
+  "videoState": "fetching",
+  "audioState": "progressing",
+  "mediaTimeMs": 4000,
+  "liveLagMs": 6000,
+  "videoContiguousMs": 0,
+  "audioContiguousMs": 8100,
+  "presentedFrameCount": 0,
+  "audioProgressMs": 3000,
+  "renditionId": null,
+  "reasonCode": "VIDEO_BUFFER_EMPTY"
+}

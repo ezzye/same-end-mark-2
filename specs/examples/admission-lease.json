@@ -1,0 +1,16 @@
+{
+  "version": "semk2/1",
+  "leaseId": "lease_example001",
+  "resourceId": "relay_example001",
+  "networkGeneration": 1,
+  "state": "pending",
+  "issuedAtMs": 1793448000000,
+  "expiresAtMs": 1793448030000,
+  "reservationUploadBitsPerSecond": 4000000,
+  "reservationDownloadBitsPerSecond": 4000000,
+  "allocationLimit": 2,
+  "healthSampleId": "health_example01",
+  "healthMeasuredAtMs": 1793447999000,
+  "idempotencyKey": "request_example1",
+  "reasonCode": "RESERVED_PENDING"
+}

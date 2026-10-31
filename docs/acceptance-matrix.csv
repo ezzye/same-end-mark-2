@@ -1,0 +1,41 @@
+requirement_id,test_ids,status,evidence
+R001,T005 T007 T019 T024 T033,planned,Not run; future sanitized evidence required
+R002,T006,planned,Not run; future sanitized evidence required
+R003,T007,planned,Not run; future sanitized evidence required
+R004,T007 T012 T019,planned,Not run; future sanitized evidence required
+R005,T010,planned,Not run; future sanitized evidence required
+R006,T020,planned,Not run; future sanitized evidence required
+R007,T011,planned,Not run; future sanitized evidence required
+R008,T008 T033,planned,Not run; future sanitized evidence required
+R009,T005 T008 T033,planned,Not run; future sanitized evidence required
+R010,T008,conditional,T008 native bridge portion required only if operator-managed native backend is deployed; otherwise not applicable. Not run.
+R011,T002,planned,Not run; future sanitized evidence required
+R012,T002 T003,planned,Not run; future sanitized evidence required
+R013,T002 T004,planned,Not run; future sanitized evidence required
+R014,T003,planned,Not run; future sanitized evidence required
+R015,T011 T024,planned,Not run; future sanitized evidence required
+R016,T002 T020,planned,Not run; future sanitized evidence required
+R017,T006 T009 T033,planned,Not run; future sanitized evidence required
+R018,T009 T033,planned,Not run; future sanitized evidence required
+R019,T011 T015 T024 T025,planned,Not run; future sanitized evidence required
+R020,T006 T028 T029 T031 T033,planned,Not run; future sanitized evidence required
+R021,T028 T030 T031,planned,Not run; future sanitized evidence required
+R022,T017 T021 T024 T026,planned,Not run; future sanitized evidence required
+R023,T009 T010 T022 T026 T033,planned,Not run; future sanitized evidence required
+R024,T005 T013 T016,planned,Not run; future sanitized evidence required
+R025,T014 T016 T020 T021 T033,planned,Not run; future sanitized evidence required
+R026,T016,planned,Not run; future sanitized evidence required
+R027,T015,planned,Not run; future sanitized evidence required
+R028,T018,planned,Not run; future sanitized evidence required
+R029,T012,planned,Not run; future sanitized evidence required
+R030,T012 T018 T019 T027,planned,Not run; future sanitized evidence required
+R031,T013 T025 T032 T033,planned,Not run; future sanitized evidence required
+R032,T014 T023 T029 T032,planned,Not run; future sanitized evidence required
+R033,T002 T003 T004 T008,planned,Not run; future sanitized evidence required
+R034,T007 T017 T018 T021 T027 T032,planned,Not run; future sanitized evidence required
+R035,T013 T014 T015 T017 T025 T033,planned,Not run; future sanitized evidence required
+R036,T001 T022,planned,Not run; future sanitized evidence required
+R037,T001 T003 T004 T022 T030,planned,Not run; future sanitized evidence required
+R038,T004 T023 T030 T031,planned,Not run; future sanitized evidence required
+R039,T010,planned,Not run; future sanitized evidence required
+R040,T032,planned,Not run; future sanitized evidence required

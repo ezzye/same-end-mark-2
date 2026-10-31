@@ -1,0 +1,16 @@
+{
+  "version": "semk2/1",
+  "roomId": "room_example0001",
+  "sessionId": "session_example1",
+  "networkGeneration": 1,
+  "negotiationId": "negotiation_ex01",
+  "initiatorId": "participant_ex01",
+  "responderId": "participant_ex02",
+  "issuedAtMs": 1793448000000,
+  "expiresAtMs": 1793448030000,
+  "transport": "webrtc-bt-session/1",
+  "role": "viewer",
+  "authorizationBindingSha256": "abababababababababababababababababababababababababababababababab",
+  "objectSlotCount": 8,
+  "maxDataChannelMessageBytes": 16384
+}

@@ -1,0 +1,26 @@
+{
+  "version": "semk2/1",
+  "sampleId": "sample_example01",
+  "measuredAtMs": 1793448005000,
+  "windowMs": 10000,
+  "networkGeneration": 1,
+  "role": "forwarder",
+  "foreground": true,
+  "rooted": "verified",
+  "goodputUploadBitsPerSecond": 12000000,
+  "goodputDownloadBitsPerSecond": 20000000,
+  "activePeerSessions": 2,
+  "pendingPeerSessions": 0,
+  "reservedUploadBitsPerSecond": 6000000,
+  "reservedDownloadBitsPerSecond": 3000000,
+  "queueBytes": 0,
+  "memoryBytes": null,
+  "cpuPercent": null,
+  "coverage": [
+    {
+      "renditionId": "video_360p00",
+      "startMs": 0,
+      "endMs": 6000
+    }
+  ]
+}

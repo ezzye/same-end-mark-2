@@ -1,0 +1,142 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://spec.same-end.invalid/semk2/1/test-result.schema.json",
+  "type": "object",
+  "properties": {
+    "version": {
+      "const": "semk2/1"
+    },
+    "runId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{8,64}$"
+    },
+    "testIds": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^T[0-9]{3}$"
+      }
+    },
+    "status": {
+      "enum": [
+        "planned",
+        "pass",
+        "fail",
+        "unknown",
+        "blocked"
+      ]
+    },
+    "recordedAtMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "revision": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{40}$"
+    },
+    "configurationSha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "environment": {
+      "type": "string",
+      "maxLength": 1024
+    },
+    "route": {
+      "enum": [
+        "direct",
+        "turn-udp",
+        "turn-tcp",
+        "turn-tls",
+        "mixed",
+        "unknown"
+      ]
+    },
+    "measurements": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,63}$"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unit": {
+            "enum": [
+              "ms",
+              "bytes",
+              "bits/s",
+              "count",
+              "percent",
+              "ratio"
+            ]
+          },
+          "sampleSize": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "method": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          }
+        },
+        "required": [
+          "name",
+          "value",
+          "unit",
+          "sampleSize",
+          "method"
+        ],
+        "additionalProperties": false
+      },
+      "maxItems": 64
+    },
+    "limitations": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 1024
+      },
+      "maxItems": 32
+    },
+    "evidencePaths": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_./-]{1,256}$"
+      },
+      "maxItems": 32
+    }
+  },
+  "required": [
+    "version",
+    "runId",
+    "testIds",
+    "status",
+    "recordedAtMs",
+    "revision",
+    "configurationSha256",
+    "environment",
+    "route",
+    "measurements",
+    "limitations",
+    "evidencePaths"
+  ],
+  "additionalProperties": false
+}

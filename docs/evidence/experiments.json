@@ -1,0 +1,669 @@
+{
+  "schemaVersion": 1,
+  "baseline": "Mark1 762cf3dc667afa4377e3b559cd3218c83084d42a",
+  "evidence": [
+    {
+      "evidenceId": "E001",
+      "title": "Capture and codec",
+      "date": "2026-10-31",
+      "sourceCommit": "762cf3dc667afa4377e3b559cd3218c83084d42a",
+      "sourceRefs": [
+        {
+          "path": "docs/standard-hls.md",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/docs/standard-hls.md",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": "resilience-capture.js",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/resilience-capture.js",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": ".local/windows-capacity-20261030/physical-network-r8-checkpoint.json",
+          "kind": "private Mark1 artifact; not published"
+        }
+      ],
+      "method": "coordinated operator report",
+      "vantage": "Physical Windows source and Mac source",
+      "outcome": "Windows source encoding unavailable was diagnosed; generated HLS source ran on the Mac. Earlier stopped-source/empty-cache reports did not by themselves establish the producer failure.",
+      "limitations": "No identified universal Windows codec cause or protected-content capture acceptance.",
+      "lessons": "Probe actual source encoder capabilities and progress; keep capture, encode and output production independent of connectivity.",
+      "Mark2Implication": "Probe actual source encoder capabilities and progress; keep capture, encode and output production independent of connectivity."
+    },
+    {
+      "evidenceId": "E002",
+      "title": "Preview and unobscured recovery",
+      "date": "2026-10-31",
+      "sourceCommit": "762cf3dc667afa4377e3b559cd3218c83084d42a",
+      "sourceRefs": [
+        {
+          "path": "docs/user-guide.md",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/docs/user-guide.md",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": "tests/source-preview-browser.test.mjs",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/tests/source-preview-browser.test.mjs",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": "client-delivery-ui.js",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/client-delivery-ui.js",
+          "kind": "versioned Mark1 source"
+        }
+      ],
+      "method": "code and fixture",
+      "vantage": "Browser UI",
+      "outcome": "Muted source preview and scheduled countdown provide visible source/start feedback; recovery status was moved outside the picture in PRs 52 and 63.",
+      "limitations": "Fixture/code evidence is not physical user acceptance.",
+      "lessons": "Expose source preview and start countdown; status must not hide the picture.",
+      "Mark2Implication": "Expose source preview and start countdown; status must not hide the picture."
+    },
+    {
+      "evidenceId": "E003",
+      "title": "Short default and legacy delay",
+      "date": "2026-10-31",
+      "sourceCommit": "762cf3dc667afa4377e3b559cd3218c83084d42a",
+      "sourceRefs": [
+        {
+          "path": "docs/user-guide.md",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/docs/user-guide.md",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": "initial-delay.js",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/initial-delay.js",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": "docs/measured-common-start.md",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/docs/measured-common-start.md",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": ".local/windows-capacity-20261030/physical-network-checkpoint-final.json",
+          "kind": "private Mark1 artifact; not published"
+        }
+      ],
+      "method": "recorded test artifact",
+      "vantage": "Generated source/viewer, both builds",
+      "outcome": "New shares defaulted to 10 seconds in PR 59; existing room timing retained. Earlier measured-start mode retained a 300-second fallback and history; longer options remained optional.",
+      "limitations": "Generated capture/frame progress is not a guarantee of a short-start outcome across networks.",
+      "lessons": "Make delay explicit and selectable; separate desired delay, buffered reserve and actual lag; do not impose five minutes.",
+      "Mark2Implication": "Make delay explicit and selectable; separate desired delay, buffered reserve and actual lag; do not impose five minutes."
+    },
+    {
+      "evidenceId": "E004",
+      "title": "Audio reserve is not picture readiness",
+      "date": "2026-10-31",
+      "sourceCommit": "762cf3dc667afa4377e3b559cd3218c83084d42a",
+      "sourceRefs": [
+        {
+          "path": "docs/resilient-delivery.md",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/docs/resilient-delivery.md",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": "resilience-player.js",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/resilience-player.js",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": "tests/resilience-media-browser.test.mjs",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/tests/resilience-media-browser.test.mjs",
+          "kind": "versioned Mark1 source"
+        }
+      ],
+      "method": "code and fixture",
+      "vantage": "Isolated browser and local media tests",
+      "outcome": "Separate tracks and playback reports expose audio and video independently. Total ranges include behind-playhead data; playable-ahead is distinct. PR 63 corrected the audio label.",
+      "limitations": "Audio reserve, mute state or an active clock does not establish decoded or rendered video or audible sound.",
+      "lessons": "Gate picture readiness on verified video, decoder readiness and advancing frames; report audio separately.",
+      "Mark2Implication": "Gate picture readiness on verified video, decoder readiness and advancing frames; report audio separately."
+    },
+    {
+      "evidenceId": "E005",
+      "title": "Decoder recovery",
+      "date": "2026-10-30",
+      "sourceCommit": "762cf3dc667afa4377e3b559cd3218c83084d42a",
+      "sourceRefs": [
+        {
+          "path": "docs/adaptive-playback.md",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/docs/adaptive-playback.md",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": "docs/standard-hls.md",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/docs/standard-hls.md",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": "hls-player.js",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/hls-player.js",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": ".local/windows-capacity-20261030/manual-continuity-checkpoint.json",
+          "kind": "private Mark1 artifact; not published"
+        }
+      ],
+      "method": "recorded test artifact",
+      "vantage": "Controlled synthetic browser recovery",
+      "outcome": "PR 58 reset a fatal HLS media error before a controlled recovery seek; generated frames advanced while the upstream stayed connected. One physical report recorded recovery and a generic fatal HLS label.",
+      "limitations": "Fatal callback label does not establish hardware decoder fault or the cause of that physical failure.",
+      "lessons": "Model decoder faults and media gaps independently; preserve upstream and player intent while recovering and verify actual frames.",
+      "Mark2Implication": "Model decoder faults and media gaps independently; preserve upstream and player intent while recovering and verify actual frames."
+    },
+    {
+      "evidenceId": "E006",
+      "title": "ICE configuration and roles",
+      "date": "2026-10-31",
+      "sourceCommit": "762cf3dc667afa4377e3b559cd3218c83084d42a",
+      "sourceRefs": [
+        {
+          "path": "magnet-transport.js",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/magnet-transport.js",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": "tests/turn-media-browser.test.mjs",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/tests/turn-media-browser.test.mjs",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": "docs/edge-turn.md",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/docs/edge-turn.md",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": ".local/windows-capacity-20261030/physical-network-r8-checkpoint.json",
+          "kind": "private Mark1 artifact; not published"
+        }
+      ],
+      "method": "coordinated operator report",
+      "vantage": "Controlled two-device diagnostic",
+      "outcome": "An early forced-relay attempt failed before descriptor, checking or selected pair; later diagnostic separated client ICE configuration, bounded offers and signalling/error counters. Source STUN-only versus relay-enabled offers and forwarding role affect whether a candidate pair is possible.",
+      "limitations": "An ICE credential or offer alone does not prove a negotiated relay or connected media path.",
+      "lessons": "Apply ICE configuration to every relevant connection before offer creation; test initiator/answerer, source and forwarding roles independently.",
+      "Mark2Implication": "Apply ICE configuration to every relevant connection before offer creation; test initiator/answerer, source and forwarding roles independently."
+    },
+    {
+      "evidenceId": "E007",
+      "title": "Fan-out is policy, not hardware capacity",
+      "date": "2026-10-30",
+      "sourceCommit": "762cf3dc667afa4377e3b559cd3218c83084d42a",
+      "sourceRefs": [
+        {
+          "path": "docs/resilient-delivery.md",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/docs/resilient-delivery.md",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": "docs/delivery-recovery.md",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/docs/delivery-recovery.md",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": ".local/windows-capacity-20261030/checkpoint.json",
+          "kind": "private Mark1 artifact; not published"
+        }
+      ],
+      "method": "recorded test artifact",
+      "vantage": "Controlled four-peer browser fixture and separate reports",
+      "outcome": "Source declared two children; desktop forwarding policy and phone leaf role constrained topology. Controlled four-peer fixture produced a late decoded picture through a helper while source slots were occupied.",
+      "limitations": "The declared ceiling is not a measured physical uplink or CPU limit; reports at different times cannot identify the full supplier or establish Windows-to-helper ICE.",
+      "lessons": "Use explicit role and capacity admission; measure queue, acknowledged payload, host resources and physical end-to-end forwarding separately.",
+      "Mark2Implication": "Use explicit role and capacity admission; measure queue, acknowledged payload, host resources and physical end-to-end forwarding separately."
+    },
+    {
+      "evidenceId": "E008",
+      "title": "Manual invitation lifecycle",
+      "date": "2026-10-30",
+      "sourceCommit": "762cf3dc667afa4377e3b559cd3218c83084d42a",
+      "sourceRefs": [
+        {
+          "path": "tests/manual-files.test.mjs",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/tests/manual-files.test.mjs",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": "tests/manual-files-browser.test.mjs",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/tests/manual-files-browser.test.mjs",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": "app.html",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/app.html",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": ".local/windows-capacity-20261030/manual-continuity-checkpoint.json",
+          "kind": "private Mark1 artifact; not published"
+        }
+      ],
+      "method": "code and fixture",
+      "vantage": "Generated WebRTC and browser controls",
+      "outcome": "PRs 56\u201357 reopen pending file invitations, report local progress and reset rejected input so the same file can be retried. Hybrid reply, downstream closure and shortened expiry controls retained picture in the fixture.",
+      "limitations": "Actual Windows file result and whether a real reply expired at acceptance were unknown; shortened timer is not a real 15-minute trial.",
+      "lessons": "Specify offer/reply identity, expiry, retry, cancellation and idempotent file selection; manual media path does not imply persistent chat.",
+      "Mark2Implication": "Specify offer/reply identity, expiry, retry, cancellation and idempotent file selection; manual media path does not imply persistent chat."
+    },
+    {
+      "evidenceId": "E009",
+      "title": "Discovery and rendezvous",
+      "date": "2026-10-30",
+      "sourceCommit": "762cf3dc667afa4377e3b559cd3218c83084d42a",
+      "sourceRefs": [
+        {
+          "path": "docs/direct-peer-discovery.md",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/docs/direct-peer-discovery.md",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": "docs/resilient-delivery.md",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/docs/resilient-delivery.md",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": "docs/automatic-reconnection.md",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/docs/automatic-reconnection.md",
+          "kind": "versioned Mark1 source"
+        }
+      ],
+      "method": "code and fixture",
+      "vantage": "Controlled tracker and generated WebRTC",
+      "outcome": "Tracker introduces peers; coordinator stores short-lived topology and capacity hints, and neither supplies programme media. A local controlled discovery fixture showed a helper join after bounded refresh.",
+      "limitations": "Controlled discovery does not prove public tracker reliability, other networks or real-world capacity.",
+      "lessons": "Treat discovery as a bounded renewable job with explicit expiry, retry and cancellation; authenticated connections and verified pieces establish delivery.",
+      "Mark2Implication": "Treat discovery as a bounded renewable job with explicit expiry, retry and cancellation; authenticated connections and verified pieces establish delivery."
+    },
+    {
+      "evidenceId": "E010",
+      "title": "Direct controls",
+      "date": "2026-10-31",
+      "sourceCommit": "762cf3dc667afa4377e3b559cd3218c83084d42a",
+      "sourceRefs": [
+        {
+          "path": "tests/turn-media-browser.test.mjs",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/tests/turn-media-browser.test.mjs",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": ".local/windows-capacity-20261030/windows-physical-evidence.json",
+          "kind": "private Mark1 artifact; not published"
+        },
+        {
+          "path": ".local/windows-capacity-20261030/physical-network-r10-checkpoint.json",
+          "kind": "private Mark1 artifact; not published"
+        }
+      ],
+      "method": "recorded test artifact",
+      "vantage": "Physical Windows Chrome/Edge plus one-computer control",
+      "outcome": "Physical direct controls exchanged offers/answers but no ICE check responses or data channels. A one-computer direct picture control reached picture in 10.1 seconds and advanced 99 frames.",
+      "limitations": "Different tests and vantages; direct success on one computer does not prove physical Windows connectivity or TURN.",
+      "lessons": "Record signalling, check request/response, selected pair, bytes, verified pieces and frames as separate milestones.",
+      "Mark2Implication": "Record signalling, check request/response, selected pair, bytes, verified pieces and frames as separate milestones."
+    },
+    {
+      "evidenceId": "E011",
+      "title": "Physical forced-relay picture",
+      "date": "2026-10-31",
+      "sourceCommit": "762cf3dc667afa4377e3b559cd3218c83084d42a",
+      "sourceRefs": [
+        {
+          "path": "docs/edge-turn.md",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/docs/edge-turn.md",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": ".local/windows-capacity-20261030/physical-network-r9-checkpoint.json",
+          "kind": "private Mark1 artifact; not published"
+        }
+      ],
+      "method": "coordinated operator report",
+      "vantage": "Physical Mac source to MSI, both forced relay, same LAN",
+      "outcome": "A 90-second trial reported frames 15 to 810, 59 verified pieces at 640\u00d7360, relay-to-relay UDP; allocations baseline 0, peak 3 and after cleanup 0.",
+      "limitations": "Reported bounded diagnostic; not normal automatic fallback, different-home/5G, sustained event, or current normal-room picture.",
+      "lessons": "Require a selected relay path and continuing verified pieces and frames, with allocation cleanup; repeat on independent networks.",
+      "Mark2Implication": "Require a selected relay path and continuing verified pieces and frames, with allocation cleanup; repeat on independent networks."
+    },
+    {
+      "evidenceId": "E012",
+      "title": "Ordinary relay remains unverified",
+      "date": "2026-10-31",
+      "sourceCommit": "762cf3dc667afa4377e3b559cd3218c83084d42a",
+      "sourceRefs": [
+        {
+          "path": "tests/turn-media-browser.test.mjs",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/tests/turn-media-browser.test.mjs",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": ".local/windows-capacity-20261030/physical-network-r10-checkpoint.json",
+          "kind": "private Mark1 artifact; not published"
+        },
+        {
+          "path": ".local/windows-capacity-20261030/physical-network-r11-checkpoint.json",
+          "kind": "private Mark1 artifact; not published"
+        }
+      ],
+      "method": "recorded test artifact and coordinated operator report",
+      "vantage": "One computer, isolated browsers, generated media",
+      "outcome": "Normal forced-viewer relay initial join failed at 45 and 120 seconds despite normal grants; a 90-second preloaded case also failed. Actual pair evidence recorded 239 checks, one request received and one response sent, zero responses received.",
+      "limitations": "A diagnostic pass or credential grant is not automatic direct-failure-to-relay recovery; product fallback is UNVERIFIED. The 90-second preloaded case and detailed pair counters are supplied operator-reported details; the underlying result artifact was not located in this bounded review.",
+      "lessons": "Test ordinary authenticated admission, both endpoint ICE configurations, direct failure, replacement relay, frames and cleanup as one end-to-end flow.",
+      "Mark2Implication": "Test ordinary authenticated admission, both endpoint ICE configurations, direct failure, replacement relay, frames and cleanup as one end-to-end flow."
+    },
+    {
+      "evidenceId": "E013",
+      "title": "Protocol probe and network vantage",
+      "date": "2026-10-31",
+      "sourceCommit": "762cf3dc667afa4377e3b559cd3218c83084d42a",
+      "sourceRefs": [
+        {
+          "path": "edge-turn/public-turn-check.mjs",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/edge-turn/public-turn-check.mjs",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": "docs/edge-turn.md",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/docs/edge-turn.md",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": ".local/windows-capacity-20261030/public-turn-small-reservation-proof.json",
+          "kind": "private Mark1 artifact; not published"
+        },
+        {
+          "path": ".local/windows-capacity-20261030/physical-network-r11-checkpoint.json",
+          "kind": "private Mark1 artifact; not published"
+        }
+      ],
+      "method": "recorded test artifact",
+      "vantage": "Same public IPv4/NAT path",
+      "outcome": "Strict TLS and deployed secret authenticated two 4,096 B/s allocations, two nonce directions and release. Independent ChannelBind/one-way ChannelData diagnostic passed with zero allocations after cleanup.",
+      "limitations": "Correction: these checks were not independent off-network tests; only two allocated ports were covered and the ChannelData diagnostic has limited reverse-direction coverage.",
+      "lessons": "Record exact vantage and ports; separately test external network, both directions and real browser media.",
+      "Mark2Implication": "Record exact vantage and ports; separately test external network, both directions and real browser media."
+    },
+    {
+      "evidenceId": "E014",
+      "title": "Router inventory and network identity",
+      "date": "2026-10-31",
+      "sourceCommit": "762cf3dc667afa4377e3b559cd3218c83084d42a",
+      "sourceRefs": [
+        {
+          "path": "edge-turn/upnp-mappings.mjs",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/edge-turn/upnp-mappings.mjs",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": "edge-turn/upnp-mappings.test.mjs",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/edge-turn/upnp-mappings.test.mjs",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": "docs/edge-turn.md",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/docs/edge-turn.md",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": ".local/windows-capacity-20261030/router-network-reconciliation-checkpoint.json",
+          "kind": "private Mark1 artifact; not published"
+        },
+        {
+          "path": ".local/windows-capacity-20261030/physical-network-r8-checkpoint.json",
+          "kind": "private Mark1 artifact; not published"
+        }
+      ],
+      "method": "coordinated operator report",
+      "vantage": "Owner-authenticated router and local host",
+      "outcome": "Mac initially used a different network from the router under inspection. UPnP 601/501 did not prove empty inventory; GENA count zero omitted known manual rules and was invalid as inventory. Manual forwards were subsequently saved and reopened.",
+      "limitations": "A reported zero count, wrong gateway or successful UI submission is not complete authoritative mapping evidence.",
+      "lessons": "Verify network identity and authoritative full inventory; fail closed on incomplete inventory and never overwrite unowned rules.",
+      "Mark2Implication": "Verify network identity and authoritative full inventory; fail closed on incomplete inventory and never overwrite unowned rules."
+    },
+    {
+      "evidenceId": "E015",
+      "title": "Certificates and forwarding",
+      "date": "2026-10-31",
+      "sourceCommit": "762cf3dc667afa4377e3b559cd3218c83084d42a",
+      "sourceRefs": [
+        {
+          "path": "docs/edge-turn.md",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/docs/edge-turn.md",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": "edge-turn/mac-supervisor.mjs",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/edge-turn/mac-supervisor.mjs",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": "tests/turn-media-browser.test.mjs",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/tests/turn-media-browser.test.mjs",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": ".local/windows-capacity-20261030/physical-network-r10-checkpoint.json",
+          "kind": "private Mark1 artifact; not published"
+        }
+      ],
+      "method": "recorded test artifact",
+      "vantage": "Operator-static route and physical TLS",
+      "outcome": "Strict chain, identity and expected leaf verification passed the reviewed public route; operator-static mode uses an owner assertion plus authenticated route checks. Static renewal was not automated or qualified and admission fails closed within 48 hours of expiry.",
+      "limitations": "A manifest is not a router inventory; local/same-NAT proof is not off-network reachability; production certificates must not use fixture trust bypasses.",
+      "lessons": "Specify renewal, identity rotation, forwarding ownership, trusted chain, readiness and fail-closed admission as operational contracts.",
+      "Mark2Implication": "Specify renewal, identity rotation, forwarding ownership, trusted chain, readiness and fail-closed admission as operational contracts."
+    },
+    {
+      "evidenceId": "E016",
+      "title": "TURN quota and health reservation",
+      "date": "2026-10-31",
+      "sourceCommit": "762cf3dc667afa4377e3b559cd3218c83084d42a",
+      "sourceRefs": [
+        {
+          "path": "edge-turn/public-turn-check.mjs",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/edge-turn/public-turn-check.mjs",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": "edge-turn/agent.mjs",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/edge-turn/agent.mjs",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": "docs/edge-turn.md",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/docs/edge-turn.md",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": ".local/windows-capacity-20261030/physical-network-r11-checkpoint.json",
+          "kind": "private Mark1 artifact; not published"
+        }
+      ],
+      "method": "recorded test artifact",
+      "vantage": "Deployed same-NAT small protocol probe",
+      "outcome": "PR 66 reduced each health-probe reservation from the default 256,000 to exactly 4,096 B/s and checks the grant. Two nonce directions and cleanup passed; server limits were unchanged.",
+      "limitations": "Reservation is capacity accounted in bytes per second, not observed throughput. A full budget may reject probes; a partial/missing/different grant cannot establish health. Existing credentials may remain usable until expiry.",
+      "lessons": "Test full, partial and exhausted reservations; gate on exact grants and cleanup, and enforce independent server-side bandwidth and allocation limits.",
+      "Mark2Implication": "Test full, partial and exhausted reservations; gate on exact grants and cleanup, and enforce independent server-side bandwidth and allocation limits."
+    },
+    {
+      "evidenceId": "E017",
+      "title": "Capacity measurements",
+      "date": "2026-10-31",
+      "sourceCommit": "762cf3dc667afa4377e3b559cd3218c83084d42a",
+      "sourceRefs": [
+        {
+          "path": "docs/edge-turn.md",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/docs/edge-turn.md",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": "docs/delivery-recovery.md",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/docs/delivery-recovery.md",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": "docs/resilient-delivery.md",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/docs/resilient-delivery.md",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": ".local/windows-capacity-20261030/physical-network-r9-checkpoint.json",
+          "kind": "private Mark1 artifact; not published"
+        }
+      ],
+      "method": "coordinated operator report",
+      "vantage": "Selected edge host, limited trial",
+      "outcome": "Configured relay budget was 5 Mbit/s and eight allocations, user quota four; trial peaked at three allocations. The host sampler reports CPU, memory and host-wide outbound traffic; receipts measure acknowledged payload.",
+      "limitations": "Declared 5 Mbit/s is not an ISP speed measurement, payload is not link capacity, host egress is not TURN-only and trial peak is not sustained capacity.",
+      "lessons": "Maintain distinct CPU, memory, egress, allocations, reservation and payload units; unknown or stale values deny new admission; perform representative load tests.",
+      "Mark2Implication": "Maintain distinct CPU, memory, egress, allocations, reservation and payload units; unknown or stale values deny new admission; perform representative load tests."
+    },
+    {
+      "evidenceId": "E018",
+      "title": "Observability and test pins",
+      "date": "2026-10-31",
+      "sourceCommit": "762cf3dc667afa4377e3b559cd3218c83084d42a",
+      "sourceRefs": [
+        {
+          "path": "docs/test-observability.md",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/docs/test-observability.md",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": "docs/edge-turn.md",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/docs/edge-turn.md",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": "tests/turn-media-browser.test.mjs",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/tests/turn-media-browser.test.mjs",
+          "kind": "versioned Mark1 source"
+        }
+      ],
+      "method": "code and fixture",
+      "vantage": "Browser and operator diagnostics",
+      "outcome": "Connection reports distinguish selected route, verified media, buffers, decoded frames and recovery; evidence must identify build, test configuration and timestamps. Test-only trust exceptions are scoped; PR 62 preserves real certificate validation.",
+      "limitations": "Local browser overrides or generated media cannot certify production trust, physical audibility or all devices. Individual reports are snapshots with potentially different times.",
+      "lessons": "Pin source/build/fixtures, record precise vantage and milestone states, sanitize reports, and include negative controls and cleanup.",
+      "Mark2Implication": "Pin source/build/fixtures, record precise vantage and milestone states, sanitize reports, and include negative controls and cleanup."
+    },
+    {
+      "evidenceId": "E019",
+      "title": "Latest Windows state and permission",
+      "date": "2026-10-31",
+      "sourceCommit": "762cf3dc667afa4377e3b559cd3218c83084d42a",
+      "sourceRefs": [
+        {
+          "path": "docs/test-observability.md",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/docs/test-observability.md",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": ".local/windows-capacity-20261030/physical-network-r11-checkpoint.json",
+          "kind": "private Mark1 artifact; not published"
+        },
+        {
+          "path": ".local/windows-capacity-20261030/physical-network-r12-checkpoint.json",
+          "kind": "private Mark1 artifact; not published"
+        }
+      ],
+      "method": "coordinated operator report",
+      "vantage": "Physical Windows normal room",
+      "outcome": "Latest coordinated report: direct route, config and clock ready, source sharing, paused/muted, one downstream recipient. Later observation recorded paused in all samples, time jumps, readyState 4, no media error, level timeout and unavailable frame counter. Native Chrome permission remained denied despite reported enabling.",
+      "limitations": "Time jumps while paused are not moving frames; later route and downstream were not freshly confirmed. Permission cause unknown; historical downstream is not a current assertion.",
+      "lessons": "Model permission, user intent, decoder state and frames independently; investigate without disrupting an existing recipient.",
+      "Mark2Implication": "Model permission, user intent, decoder state and frames independently; investigate without disrupting an existing recipient."
+    },
+    {
+      "evidenceId": "E020",
+      "title": "Rejected hypothesis and gaps",
+      "date": "2026-10-31",
+      "sourceCommit": "762cf3dc667afa4377e3b559cd3218c83084d42a",
+      "sourceRefs": [
+        {
+          "path": "docs/edge-turn.md",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/docs/edge-turn.md",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": "docs/backup-protocol.md",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/docs/backup-protocol.md",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": "docs/native-playback-windows.md",
+          "url": "https://github.com/ezzye/same-end/blob/762cf3dc667afa4377e3b559cd3218c83084d42a/docs/native-playback-windows.md",
+          "kind": "versioned Mark1 source"
+        },
+        {
+          "path": ".local/windows-capacity-20261030/physical-network-r11-checkpoint.json",
+          "kind": "private Mark1 artifact; not published"
+        }
+      ],
+      "method": "hypothesis refuted and unknown",
+      "vantage": "Interrupted diagnostic and historical documentation",
+      "outcome": "Duplicate tracker/magnet URL hypothesis was refuted; interrupted canonical fixture patch was preserved then restored. Source switch and decoder handoff are separate; native iPad path had a recorded decode failure.",
+      "limitations": "The interrupted fixture is not a passing test; no conclusion about all tracker implementations or devices. Automatic relay fallback, off-network physical media, native compatibility, source handover and unattended certificate renewal remain open.",
+      "lessons": "Keep failed hypotheses and unverified scenarios visible; require physical and independent-network acceptance before broad claims.",
+      "Mark2Implication": "Keep failed hypotheses and unverified scenarios visible; require physical and independent-network acceptance before broad claims."
+    },
+    {
+      "evidenceId": "E021",
+      "title": "Phone network handover",
+      "date": "2026-10-31",
+      "sourceCommit": null,
+      "sourceRefs": [
+        {
+          "path": "Owner report or screenshot in this chat; raw material not reproduced",
+          "kind": "owner report"
+        }
+      ],
+      "method": "Owner report in this chat",
+      "vantage": "Physical phone changing between Wi-Fi and mobile data",
+      "outcome": "Owner reported about a two-minute picture gap during Wi-Fi to 5G, followed by connection; return to Wi-Fi appeared unbroken.",
+      "limitations": "Carrier, independent network vantage, selected route, exact timing and cause were not independently verified. This does not prove that cache was the main cause.",
+      "lessons": "Test physical handover in both directions with confirmed network provenance, path and rendered frames; retain user intent and report interruption honestly.",
+      "Mark2Implication": "Test physical handover in both directions with confirmed network provenance, path and rendered frames; retain user intent and report interruption honestly."
+    },
+    {
+      "evidenceId": "E022",
+      "title": "Audio reserve and delayed phone picture",
+      "date": "2026-10-31",
+      "sourceCommit": null,
+      "sourceRefs": [
+        {
+          "path": "Owner report or screenshot in this chat; raw material not reproduced",
+          "kind": "owner report"
+        }
+      ],
+      "method": "Owner report and screenshot in this chat",
+      "vantage": "Phone viewing observation",
+      "outcome": "A 31 October screenshot showed audio-only, 8.1 seconds of reserve and a 4.0-second target; owner reported a phone picture appearing about ten minutes later.",
+      "limitations": "The displayed reserve was audio, as explained by E004. No ten-minute timer was established; end-to-end video-frame or audio output was not measured.",
+      "lessons": "Show audio and video readiness separately; keep progress understandable without implying that an audio reserve guarantees picture.",
+      "Mark2Implication": "Show audio and video readiness separately; keep progress understandable without implying that an audio reserve guarantees picture."
+    },
+    {
+      "evidenceId": "E023",
+      "title": "Manual reply and viewing interruption",
+      "date": "2026-10-31",
+      "sourceCommit": null,
+      "sourceRefs": [
+        {
+          "path": "Owner report or screenshot in this chat; raw material not reproduced",
+          "kind": "owner report"
+        }
+      ],
+      "method": "Owner report in this chat",
+      "vantage": "Windows manual reply, viewing Mac and phone",
+      "outcome": "After a fresh page opened, owner chose a Windows reply and accepted it on the viewing Mac; the current Windows picture did not appear and the viewing Mac picture stopped. The phone continued; a new incognito viewing-Mac session recovered.",
+      "limitations": "Owner observations do not prove file expiry, a common cause, or the reason the viewing Mac stopped. The separate E008 controls are fixtures and do not establish this physical outcome.",
+      "lessons": "Make safe diagnostics and invitation status automatic and classified; minimize repeated file tasks and preserve healthy viewer playback during connection attempts.",
+      "Mark2Implication": "Make safe diagnostics and invitation status automatic and classified; minimize repeated file tasks and preserve healthy viewer playback during connection attempts."
+    }
+  ]
+}

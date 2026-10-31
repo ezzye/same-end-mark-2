@@ -1,0 +1,25 @@
+{
+  "version": "semk2/1",
+  "domain": "same-end.membership.v1",
+  "signatureAlgorithm": "Ed25519",
+  "issuerKeyId": "test_authority01",
+  "capabilityId": "test_capability1",
+  "roomId": "room_example0001",
+  "epochId": "epoch_example001",
+  "participantId": "participant_ex01",
+  "participantPublicKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "sourceKeyId": "public_test_key01",
+  "sourcePublicKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "roles": [
+    "viewer"
+  ],
+  "scopes": [
+    "head:read",
+    "peer:introduce",
+    "media:receive",
+    "lease:request"
+  ],
+  "issuedAtMs": 1793448000000,
+  "expiresAtMs": 1793448300000,
+  "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+}

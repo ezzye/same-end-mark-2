@@ -1,0 +1,10 @@
+{
+  "warning": "PUBLIC RFC8032 TEST KEY. Not a media, authority or production credential fixture. Descriptor hashes are synthetic.",
+  "profile": "semk2/1",
+  "publicKeyHex": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+  "canonicalUnsignedUtf8": "{\"discontinuity\":true,\"domain\":\"same-end.live-head.v1\",\"earliestAvailableMs\":0,\"ended\":false,\"epochId\":\"epoch_example001\",\"expiresAtMs\":1793448015000,\"issuedAtMs\":1793448000000,\"liveEdgeMs\":2000,\"objects\":[{\"codecConfigId\":\"5656565656565656565656565656565656565656565656565656565656565656\",\"durationMs\":2000,\"infoHash\":\"1212121212121212121212121212121212121212\",\"infoHashVersion\":\"v1\",\"initObjectSha256\":null,\"kind\":\"media\",\"lengthBytes\":256000,\"mediaStartMs\":0,\"renditionId\":\"video_360p00\",\"sequence\":0,\"sha256\":\"3434343434343434343434343434343434343434343434343434343434343434\",\"track\":\"muxed\"}],\"previousHeadHash\":null,\"roomId\":\"room_example0001\",\"sequence\":0,\"signatureAlgorithm\":\"Ed25519\",\"sourceKeyId\":\"public_test_key01\",\"version\":\"semk2/1\"}",
+  "canonicalUnsignedSha256": "a01b205131a4a524222acaceb162d7295efcf01bacb01fe0e5cefd2e8b5de123",
+  "fullHeadSha256": "4ad35b10cc8c111ec440853f4c4c1b3d0b4eba77ab1982db5098371ccb62539d",
+  "signatureBase64url": "DtE_kGLCwJ73P29pfQMOcebF_zcemSD2cecryvrSkQEcnBDocJMKCe8ojql6fyiXYJ-aCxhO9jF7WkpPCsV9Ag",
+  "fixture": "../examples/live-head.json"
+}

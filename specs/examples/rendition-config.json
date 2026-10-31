@@ -1,0 +1,21 @@
+{
+  "version": "semk2/1",
+  "renditionId": "video_360p00",
+  "container": "fragmented-mp4",
+  "track": "muxed",
+  "video": {
+    "codec": "avc1.42E01E",
+    "width": 640,
+    "height": 360,
+    "frameRateNumerator": 30,
+    "frameRateDenominator": 1
+  },
+  "audio": {
+    "codec": "mp4a.40.2",
+    "sampleRateHz": 48000,
+    "channels": 2
+  },
+  "selfContainedObjects": true,
+  "maxObjectDurationMs": 2000,
+  "nominalBitRateBitsPerSecond": 1024000
+}

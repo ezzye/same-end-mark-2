@@ -1,0 +1,19 @@
+{
+  "version": "semk2/1",
+  "runId": "planned_example1",
+  "testIds": [
+    "T006",
+    "T033"
+  ],
+  "status": "planned",
+  "recordedAtMs": 1793448000000,
+  "revision": "0000000000000000000000000000000000000000",
+  "configurationSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "environment": "Synthetic contract example. No network or media test has run.",
+  "route": "unknown",
+  "measurements": [],
+  "limitations": [
+    "A schema-valid result does not establish that any test was executed."
+  ],
+  "evidencePaths": []
+}
