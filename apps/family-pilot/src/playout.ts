@@ -1,3 +1,4 @@
+import {selectMediaSource} from './viewing-capability';
 import {trace} from './pipeline-trace';
 import type { ObjectDescriptor, Playout, PlayoutOptions } from './contracts';
 
@@ -10,12 +11,6 @@ const MAX_FORWARD_SECONDS = 60;
 /** One MSE source buffer per session; the caller verifies signed descriptors and digests. */
 export function createPlayout(options: PlayoutOptions): Playout {
   const element = options.element;
-  // iPhone Safari exposes ManagedMediaSource; its fMP4 SourceBuffer API is the
-  // same path used for MediaSource. Pick a constructor only after the MIME is known.
-  type MediaSourceConstructor = {new(): MediaSource; isTypeSupported(mime: string): boolean};
-  const managed = (window as unknown as {ManagedMediaSource?: MediaSourceConstructor}).ManagedMediaSource;
-  const regular = (window as unknown as {MediaSource?: MediaSourceConstructor}).MediaSource;
-  if (!managed && !regular) throw new Error('Media Source Extensions are unavailable.');
   element.disableRemotePlayback = true;
   element.playsInline = true;
   let mediaSource: MediaSource | undefined, url: string | undefined;
@@ -83,9 +78,8 @@ export function createPlayout(options: PlayoutOptions): Playout {
       if (fatal) throw fatal; if (closed) throw new Error('Playout is closed');
       if (descriptor.kind === 'init') {
         if (source || descriptor.sequence !== 0 || descriptor.durationMs !== 0) throw new Error('Unexpected initialization object');
-        const Constructor = [managed, regular].find(candidate => candidate?.isTypeSupported(descriptor.mime));
-        if (!Constructor) throw new Error('Muxed media type is unsupported');
-        sourceType = Constructor === managed ? 'managed' : 'standard';
+        const Constructor = selectMediaSource(descriptor.mime);
+        sourceType = Constructor === (window as unknown as {ManagedMediaSource?: typeof Constructor}).ManagedMediaSource ? 'managed' : 'standard';
         mediaSource = new Constructor();
         const ready = waitEvent(mediaSource, 'sourceopen', ['sourceclose'], 'Media source opening');
         url = URL.createObjectURL(mediaSource); element.src = url;

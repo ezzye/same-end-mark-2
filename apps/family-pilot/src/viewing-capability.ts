@@ -1,0 +1,51 @@
+export type MediaSourceConstructor = {
+  new (): MediaSource;
+  isTypeSupported(mime: string): boolean;
+};
+
+function constructors(): MediaSourceConstructor[] {
+  const w = window as unknown as {
+    ManagedMediaSource?: MediaSourceConstructor;
+    MediaSource?: MediaSourceConstructor;
+  };
+  return [w.ManagedMediaSource, w.MediaSource].filter(
+    (candidate): candidate is MediaSourceConstructor =>
+      typeof candidate === "function" &&
+      typeof candidate.isTypeSupported === "function",
+  );
+}
+
+export class ViewingUnavailableError extends Error {
+  constructor() {
+    super(
+      "This device or browser cannot play this cast’s video format. Update your browser or try another device.",
+    );
+  }
+}
+
+export function checkViewerCapabilities(): void {
+  if (
+    !constructors().length ||
+    typeof RTCPeerConnection !== "function" ||
+    typeof WebSocket !== "function" ||
+    !globalThis.isSecureContext ||
+    typeof globalThis.crypto?.subtle?.digest !== "function" ||
+    typeof globalThis.crypto.randomUUID !== "function" ||
+    typeof globalThis.crypto.getRandomValues !== "function"
+  ) {
+    throw new Error(
+      "This browser cannot join the cast. Update your device and browser, open the invitation in a regular browser, or try another device.",
+    );
+  }
+}
+
+export function selectMediaSource(mime: string): MediaSourceConstructor {
+  for (const candidate of constructors()) {
+    try {
+      if (candidate.isTypeSupported(mime)) return candidate;
+    } catch {
+      // Try the other implementation.
+    }
+  }
+  throw new ViewingUnavailableError();
+}
