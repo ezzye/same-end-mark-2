@@ -2,6 +2,7 @@
 export type TraceEvent =
   | 'audio-config'
   | 'video-packet'
+  | 'video-key'
   | 'audio-packet'
   | 'moof'
   | 'mdat'
@@ -21,6 +22,7 @@ type Fields = {
   seq?: number;
   bytes?: number;
   mediaMs?: number;
+  durationMs?: number;
   buffer?: number;
   time?: number;
   head?: number;

@@ -1,4 +1,5 @@
 import {trace} from './pipeline-trace';
+import {fragmentMinimumSeconds} from './fragment-timing';
 import {prepareVideoEncoder} from './encoder-preparation';
 import {abortReason, CaptureEndedError, createCaptureLifetime} from './capture-lifetime';
 import { AppendOnlyStreamTarget, MediaStreamAudioTrackSource, MediaStreamVideoTrackSource, Mp4OutputFormat, Output, canEncodeVideo } from 'mediabunny';
@@ -86,7 +87,7 @@ async function startCapturePublisher(stream: MediaStream, options: PublisherOpti
     });
     void delivery.catch(fail);
   };
-  const format = new Mp4OutputFormat({fastStart: 'fragmented', minimumFragmentDuration: fragmentSeconds,
+  const format = new Mp4OutputFormat({fastStart: 'fragmented', minimumFragmentDuration: fragmentMinimumSeconds(fragmentSeconds, frameRate),
     onFtyp(data) { ftyp = box(data, 'ftyp'); },
     onMoov(data) { if (!ftyp) throw new Error('Missing ftyp before moov'); enqueue('init', concat(ftyp, box(data, 'moov')), 0, 0); ftyp = undefined; },
     onMoof(data, _position, timestamp) { trace('moof', {mediaMs: Math.round(timestamp * 1000), bytes: data.length}); if (moof || !Number.isFinite(timestamp)) throw new Error('Invalid fragment order'); moof = {bytes: box(data, 'moof'), timestamp}; },
@@ -102,8 +103,9 @@ async function startCapturePublisher(stream: MediaStream, options: PublisherOpti
   output = new Output({format, target});
   // The muxer shifts each fragmented track by its first timestamp when it is negative
   // (notably AAC encoder priming). Match that shift when measuring the final end.
-  const packetObserver = (kind: 'video-packet'|'audio-packet') => { let offset: number | undefined, lastSecond = -1; return (packet: {timestamp: number; duration: number}) => {
-    const second = Math.floor(packet.timestamp); if (second > lastSecond) { lastSecond = second; trace(kind, {mediaMs: Math.round(packet.timestamp * 1000)}); }
+  const packetObserver = (kind: 'video-packet'|'audio-packet') => { let offset: number | undefined, lastSecond = -1; return (packet: {timestamp: number; duration: number; type?: 'key'|'delta'}) => {
+    if (kind === 'video-packet' && packet.type === 'key') trace('video-key', {mediaMs: packet.timestamp * 1000, durationMs: packet.duration * 1000});
+    const second = Math.floor(packet.timestamp); if (second > lastSecond) { lastSecond = second; trace(kind, {mediaMs: packet.timestamp * 1000}); }
     offset ??= Math.min(packet.timestamp, 0);
     if (Number.isFinite(packet.timestamp) && Number.isFinite(packet.duration)) lastEnd = Math.max(lastEnd, packet.timestamp + packet.duration - offset);
   }; };

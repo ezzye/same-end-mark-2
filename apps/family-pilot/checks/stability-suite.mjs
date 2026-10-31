@@ -3,6 +3,7 @@ import {spawnSync} from 'node:child_process';
 import {mkdir, writeFile} from 'node:fs/promises';
 
 const checks = [
+  ['fragment-boundary-browser.mjs'],
   ['capture-lifetime-browser.mjs'],
   ['join-failure-browser.mjs'],
   ['publisher-startup-browser.mjs'],
@@ -22,6 +23,7 @@ const checks = [
 const directory = '.local/improvements/suite-' + new Date().toISOString().replace(/[:.]/g, '-');
 await mkdir(directory, {recursive: true});
 const reports = {
+  FRAGMENT_REPORT: directory + '/fragment-boundary.json',
   AUDIO_NATIVE_REPORT: directory + '/audio-native.json',
   PLAYBACK_STABILITY_REPORT: directory + '/playback-stability.json',
   CAPTURE_LIFETIME_REPORT: directory + '/capture-lifetime.json',
@@ -34,6 +36,8 @@ for (const key of [
   'LIVE_CASE',
   'AUDIO_MONO_REVERSED',
   'PRIMING_CASE',
+  'FRAGMENT_REPLAY_ONLY',
+  'FRAGMENT_EXPECT_BASELINE',
 ])
   delete environment[key];
 const results = [];
