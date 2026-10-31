@@ -1,3 +1,4 @@
+import {abortReason} from './capture-lifetime';
 /** Prepare the browser's H.264 path before starting the live capture clock.
  * Own the native encoder so cancellation can close it even if flush stalls. */
 export async function prepareVideoEncoder(signal: AbortSignal): Promise<void> {
@@ -12,7 +13,7 @@ export async function prepareVideoEncoder(signal: AbortSignal): Promise<void> {
     latencyMode: 'realtime',
     avc: {format: 'avc'},
   };
-  const cancelled = () => new DOMException('Aborted', 'AbortError');
+  const cancelled = () => abortReason(signal);
   let encoder: VideoEncoder | undefined, frame: VideoFrame | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let abort: () => void = () => {};

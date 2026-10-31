@@ -3,6 +3,8 @@ import {spawnSync} from 'node:child_process';
 import {mkdir, writeFile} from 'node:fs/promises';
 
 const checks = [
+  ['capture-lifetime-browser.mjs'],
+  ['join-failure-browser.mjs'],
   ['publisher-startup-browser.mjs'],
   ['encoder-preparation-browser.mjs'],
   ['encoder-capability-late-browser.mjs'],
@@ -22,6 +24,7 @@ await mkdir(directory, {recursive: true});
 const reports = {
   AUDIO_NATIVE_REPORT: directory + '/audio-native.json',
   PLAYBACK_STABILITY_REPORT: directory + '/playback-stability.json',
+  CAPTURE_LIFETIME_REPORT: directory + '/capture-lifetime.json',
 };
 const environment = {...process.env};
 // Diagnostic selectors must never silently narrow the release gate.

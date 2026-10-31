@@ -1,5 +1,6 @@
 import {trace} from './pipeline-trace';
 import {prepareVideoEncoder} from './encoder-preparation';
+import {abortReason, CaptureEndedError, createCaptureLifetime} from './capture-lifetime';
 import { AppendOnlyStreamTarget, MediaStreamAudioTrackSource, MediaStreamVideoTrackSource, Mp4OutputFormat, Output, canEncodeVideo } from 'mediabunny';
 import type {VideoEncodingConfig} from 'mediabunny';
 import type { MediaInput, Publisher, PublisherOptions } from './contracts';
@@ -15,7 +16,7 @@ function box(data: Uint8Array, expected: string): Uint8Array {
 }
 function deadline<T>(p: Promise<T>, ms: number, label: string, signal?: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
-    const abort = () => finish(new DOMException('Aborted', 'AbortError'));
+    const abort = () => finish(signal ? abortReason(signal) : new DOMException('Aborted', 'AbortError'));
     const timer = setTimeout(() => finish(new Error(`${label} timed out`)), ms);
     function finish(error?: unknown, value?: T) {
       clearTimeout(timer); signal?.removeEventListener('abort', abort);
@@ -29,9 +30,23 @@ function deadline<T>(p: Promise<T>, ms: number, label: string, signal?: AbortSig
 
 /** Captures the caller-owned stream once, producing one muxed H.264/AAC fMP4 timeline. */
 export async function startPublisher(stream: MediaStream, options: PublisherOptions): Promise<Publisher> {
+  const lifetime = createCaptureLifetime(stream, options.signal);
+  try {
+    lifetime.assertLive();
+    const publisher = await startCapturePublisher(stream, {...options, signal: lifetime.signal});
+    lifetime.assertLive();
+    return {stop: async () => { try { await publisher.stop(); } finally { lifetime.dispose(); } }};
+  } catch (error) {
+    lifetime.dispose();
+    if (error instanceof CaptureEndedError) options.onState('capture-ended', error.message);
+    throw error;
+  }
+}
+
+async function startCapturePublisher(stream: MediaStream, options: PublisherOptions): Promise<Publisher> {
   const video = stream.getVideoTracks()[0], audio = stream.getAudioTracks()[0];
   if (!video || video.readyState !== 'live' || !audio || audio.readyState !== 'live') throw new Error('A live video track and a live audio track are required for this A/V profile.');
-  if (options.signal.aborted) throw new DOMException('Aborted', 'AbortError');
+  if (options.signal.aborted) throw abortReason(options.signal);
   const settings = video.getSettings();
   const width = options.width ?? settings.width ?? 1280, height = options.height ?? settings.height ?? 720;
   const frameRate = options.frameRate ?? 20, videoBitrate = options.videoBitrate ?? 1800000, audioBitrate = options.audioBitrate ?? 128000;
@@ -44,7 +59,7 @@ export async function startPublisher(stream: MediaStream, options: PublisherOpti
   await prepareVideoEncoder(options.signal);
   // The audio encoder checks the first actual AudioData format. Track settings
   // can be missing or differ from the browser's audio capture path.
-  if (options.signal.aborted) throw new DOMException('Aborted', 'AbortError');
+  if (options.signal.aborted) throw abortReason(options.signal);
   let ftyp: Uint8Array | undefined, moof: {bytes: Uint8Array; timestamp: number} | undefined;
   let previous: {bytes: Uint8Array; timestamp: number} | undefined;
   let lastEnd = 0, sequence = 0, queuedBytes = 0, error: unknown, stopping: Promise<void> | undefined;
@@ -97,13 +112,13 @@ export async function startPublisher(stream: MediaStream, options: PublisherOpti
   // Mediabunny's five-second batch resampler, starving this live muxed stream.
   const a = new MediaStreamAudioTrackSource(audio, {codec: 'aac', bitrate: audioBitrate, onEncoderConfig: config => trace('audio-config', {sampleRate: config.sampleRate, channels: config.numberOfChannels}), onEncodedPacket: packetObserver('audio-packet')}, {timestampBase: 'synced-zero'});
   output.addVideoTrack(v, {frameRate}); output.addAudioTrack(a);
-  const ended = () => fail(new Error('A required capture track ended.'));
   const abort = () => {
-    const reason = new DOMException('Aborted', 'AbortError');
+    const reason = abortReason(options.signal);
     error ||= reason; // Cancellation must not queue graceful finalization behind a stalled start.
+    if (reason instanceof CaptureEndedError) options.onState('capture-ended', reason.message);
     rejectStartup(reason); void stop().catch(() => {});
   };
-  const cleanup = () => { video.removeEventListener('ended', ended); audio.removeEventListener('ended', ended); options.signal.removeEventListener('abort', abort); };
+  const cleanup = () => { options.signal.removeEventListener('abort', abort); };
   const stop = (): Promise<void> => {
     if (stopping) return stopping;
     stopping = (async () => { cleanup();
@@ -117,18 +132,18 @@ export async function startPublisher(stream: MediaStream, options: PublisherOpti
       } catch (e) { if (!error) { error = e; options.onState('error', e instanceof Error ? e.message : String(e)); } try { await deadline(output.cancel(), 10000, 'Encoder cancellation'); } catch {} throw e; }
     })(); return stopping;
   };
-  video.addEventListener('ended', ended); audio.addEventListener('ended', ended); options.signal.addEventListener('abort', abort, {once: true});
+  options.signal.addEventListener('abort', abort, {once: true});
   void v.errorPromise.catch(fail); void a.errorPromise.catch(fail);
   try {
     options.onState('starting', 'Checking captured audio and video');
     await deadline(output.start(), 15000, 'Encoder start', options.signal);
-    if (options.signal.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (options.signal.aborted) throw abortReason(options.signal);
     await deadline(startup, 15000, 'Live encoder startup', options.signal);
-    if (options.signal.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (options.signal.aborted) throw abortReason(options.signal);
     options.onState('encoding'); return {stop};
   } catch (e) {
     cleanup(); rejectStartup(e);
-    if (!error) { error = e; if (!(e instanceof DOMException && e.name === 'AbortError')) options.onState('error', e instanceof Error ? e.message : String(e)); }
+    if (!error) { error = e; if (!(e instanceof CaptureEndedError) && !(e instanceof DOMException && e.name === 'AbortError')) options.onState('error', e instanceof Error ? e.message : String(e)); }
     // A browser operation may remain pending after cancellation. Release the
     // caller now; cancellation closes the encoder and any eventual work is
     // prevented from delivering more objects by the error guard above.

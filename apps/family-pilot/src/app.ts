@@ -2,6 +2,7 @@ import {enableTrace, trace, traceSnapshot} from './pipeline-trace';
 import {createPeerEngine} from './peer-engine';
 import {startPublisher} from './media-source';
 import {createPlayout} from './playout';
+import {abortReason,CaptureEndedError,createCaptureLifetime,type CaptureLifetime} from './capture-lifetime';
 import {createSourceIdentity,randomKey,signHead,verifyHead} from './authority';
 import type {PeerEngine,PeerInfo,Publisher,Playout,LiveHead,ObjectDescriptor,MediaInput} from './contracts';
 
@@ -13,6 +14,7 @@ async function roomRequest(path:string,init:RequestInit,signal:AbortSignal){
  const request=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined,onAbort:()=>void=()=>{};
  const cancelled=new Promise<never>((_,reject)=>{onAbort=()=>{request.abort();reject(new DOMException('Room request cancelled','AbortError'))};signal.addEventListener('abort',onAbort,{once:true});if(signal.aborted)onAbort();timer=setTimeout(()=>{request.abort();reject(Error('The room request timed out. Please try again.'))},15000)});
  try{return await Promise.race([(async()=>{const response=await fetch(path,{...init,signal:request.signal});const data=await response.json();return {response,data}})(),cancelled])}
+ catch(error){if(signal.aborted)throw abortReason(signal);throw error}
  finally{clearTimeout(timer);signal.removeEventListener('abort',onAbort)}
 }
 type Config={testMode:boolean;signalPath:string;signalUrl?:string;socketAuth?:'ticket';maxPeers:number};
@@ -20,6 +22,7 @@ let config:Config;
 let role:'host'|'viewer'|null=null,roomId='',selfId='',token='',sourceKey='',lastInvitation='';
 let ws:WebSocket|undefined,engine:PeerEngine|undefined,publisher:Publisher|undefined,playout:Playout|undefined;
 let capture:MediaStream|undefined,session=0,captureRequest=0,controller=new AbortController(),leaving=false,sourcePrivate:CryptoKey|undefined;
+let captureLifetime:CaptureLifetime|undefined;
 let sourceEpoch='',headSequence=0,sourceObjects:ObjectDescriptor[]=[],latestHead:LiveHead|undefined,acceptedSequence=-1,acceptedEpoch='';
 let peers=new Map<string,PeerInfo>(),peerStates=new Map<string,string>(),processing=false,nextSequence:number|undefined,initAppended=false,wantsPlay=false,playing=false;
 const pendingSignals=new Map<string,{items:unknown[];bytes:number;timer:ReturnType<typeof setTimeout>}>();
@@ -57,30 +60,34 @@ async function linkPeer(peer:PeerInfo){
  if(pending)for(const data of pending.items)await engine.handleSignal(peer.id,data);
  display();
 }
-async function connectRoom(info:{roomId:string;token:string;sourceKey:string},newRole:'host'|'viewer',forwarding=true){
+async function connectRoom(info:{roomId:string;token:string;sourceKey:string},newRole:'host'|'viewer',forwarding=true,signal=controller.signal){
+ if(signal.aborted)throw abortReason(signal);
  const generation=session;role=newRole;roomId=info.roomId;token=info.token;sourceKey=info.sourceKey;
  const url=config.signalUrl||new URL(config.signalPath,location.href).href.replace(/^http/,'ws');
- let ticket:string|undefined,socket:WebSocket|undefined;
+ let ticket:string|undefined,socket:WebSocket|undefined,joined=false;
  try{
  if(config.socketAuth==='ticket'){
-  const {response,data}=await roomRequest('/api/socket-ticket',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({roomId,token,sourceKey,forwarding})},controller.signal);
+  const {response,data}=await roomRequest('/api/socket-ticket',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({roomId,token,sourceKey,forwarding})},signal);
   if(!response.ok)throw Error(data.error||'The room invitation is unavailable');ticket=data.ticket;
   if(generation!==session)throw new DOMException('Join cancelled','AbortError');
  }
  const activeSocket=socket=ws=new WebSocket(url,ticket?['semk2',ticket]:undefined);
+ let abortJoin=()=>{};
  await limit(new Promise<void>((resolve,reject)=>{
-  activeSocket.onopen=()=>activeSocket.send(JSON.stringify({type:'auth',roomId,token,sourceKey,forwarding}));
+  abortJoin=()=>{reject(abortReason(signal));activeSocket.close()};
+  signal.addEventListener('abort',abortJoin,{once:true});if(signal.aborted)abortJoin();
+  activeSocket.onopen=()=>{if(signal.aborted){abortJoin();return}activeSocket.send(JSON.stringify({type:'auth',roomId,token,sourceKey,forwarding}))};
   activeSocket.onerror=()=>reject(Error('Cannot reach the private room coordinator'));
-  activeSocket.onclose=()=>{if(generation!==session||leaving){reject(new DOMException('Join cancelled','AbortError'));return}message('The room connection was interrupted. Existing verified playback may continue; use Rejoin live if it stops.',true);reject(Error('The room connection closed'))};
+  activeSocket.onclose=()=>{if(!joined&&signal.aborted){reject(abortReason(signal));return}if(generation!==session||leaving){reject(new DOMException('Join cancelled','AbortError'));return}message('The room connection was interrupted. Existing verified playback may continue; use Rejoin live if it stops.',true);reject(Error('The room connection closed'))};
   activeSocket.onmessage=event=>{void(async()=>{
-   if(generation!==session)return;
+   if(generation!==session||(!joined&&signal.aborted))return;
    const m=JSON.parse(event.data);if(m.type==='error'){lastControlError=m.message==='Control request rejected'?'Control request rejected':'other';throw Error(m.message||'Room request rejected')}
    if(m.type==='welcome'){
     if(m.sourceKey!==sourceKey||m.roomId!==roomId||m.role!==newRole)throw Error('The invitation does not match this source');
     selfId=m.selfId;engine=createPeerEngine({selfId,roomId,iceServers:m.iceServers,canServe:()=>newRole==='host'||forwarding,sendSignal:(to,data)=>{if(generation===session)send({type:'signal',to,data})},onState:(id,state,detail)=>{if(generation!==session)return;peerStates.set(id,state);const states=['new','connecting','connected','disconnected','failed','closed'],reasons=['closed','duplicate control','control closed','control error','failed','offer failed','signalling failed','transfer failed','slot unavailable','unexpected ack','unexpected generation','bad frame','slot closed','object unavailable','peer timeout'];peerEvents.push((states.includes(state)?state:'other')+(detail?':'+(reasons.includes(detail)?detail:'other'):''));if(peerEvents.length>32)peerEvents.shift();display();if(state==='connected')void processMedia().catch(failure)},onStats:()=>display(),maxObjectBytes:8*1024*1024,maxCacheBytes:64*1024*1024});
     if(newRole==='viewer')playout=createPlayout({element:player,onState:(state,detail)=>{if(generation!==session)return;playbackState=state;$('playback-state').textContent=detail||state;if(state==='error')message(detail||'Playback failed. Use Rejoin live.',true);display()},onStats:()=>display()});
     peers=new Map((m.peers||[]).map((p:PeerInfo)=>[p.id,p]));for(const p of peers.values())void linkPeer(p).catch(failure);
-    showSession();resolve();if(m.head)await acceptHead(m.head);return;
+    showSession();joined=true;resolve();if(m.head)await acceptHead(m.head);return;
    }
    if(m.type==='peer-joined'){await linkPeer(m.peer);return}
    if(m.type==='peer-left'){peers.delete(m.id);peerStates.delete(m.id);forgetPending(m.id);engine?.closePeer(m.id);display();return}
@@ -92,10 +99,11 @@ async function connectRoom(info:{roomId:string;token:string;sourceKey:string},ne
    }
    if(m.type==='head')await acceptHead(m.head);
   })().catch(error=>{failure(error);reject(error)})};
- }), 'Room join');}catch(error){
+ }), 'Room join').finally(()=>signal.removeEventListener('abort',abortJoin));}catch(error){
+  const reason=signal.aborted?abortReason(signal):error;
   if(socket){socket.onmessage=null;socket.onclose=null;socket.onerror=null;socket.close()}
   if(generation===session)await leave();
-  throw error;
+  throw reason;
  }
 }
 function suppliers(){return [...peers.values()].sort((a,b)=>(a.role==='host'?1:0)-(b.role==='host'?1:0)||a.id.localeCompare(b.id)).filter(p=>p.role==='host'||p.forwarding).map(p=>p.id)}
@@ -134,44 +142,48 @@ async function processMedia(){
   }
  }finally{if(generation===session)processing=false}
 }
-async function publishHead(ended=false){
- if(role!=='host'||!sourcePrivate)return;
- const generation=session;
+async function publishHead(ended=false,generation=session,signal?:AbortSignal){
+ if(generation!==session||role!=='host'||!sourcePrivate)return;
+ if(!ended&&signal?.aborted)throw abortReason(signal);
  const work=headChain.catch(()=>{}).then(async()=>{
   if(generation!==session||!sourcePrivate)return;
+  if(!ended&&signal?.aborted)throw abortReason(signal);
   const now=Date.now();const head=await signHead({version:'semk2-pilot/1',roomId,epochId:sourceEpoch,sequence:headSequence++,issuedAtMs:now,expiresAtMs:now+45000,ended,objects:[...sourceObjects]},sourcePrivate);
-  if(generation===session){trace('head-send',{head:head.sequence,seq:Math.max(0,...head.objects.filter(o=>o.kind==='media').map(o=>o.sequence))});send({type:'head',head});}
+  if(generation===session){if(!ended&&signal?.aborted)throw abortReason(signal);trace('head-send',{head:head.sequence,seq:Math.max(0,...head.objects.filter(o=>o.kind==='media').map(o=>o.sequence))});send({type:'head',head});}
  });
  headChain=work.catch(()=>{});await work;
 }
-async function publishObject(object:MediaInput){
- const generation=session;if(!engine)throw Error('The peer engine is unavailable');
- const descriptor=await engine.put(object);if(generation!==session)return;
+async function publishObject(object:MediaInput,generation:number,signal:AbortSignal){
+ if(generation!==session||signal.aborted)throw abortReason(signal);
+ if(!engine)throw Error('The peer engine is unavailable');
+ const descriptor=await engine.put(object);if(generation!==session||signal.aborted)throw abortReason(signal);
  sourceObjects.push(descriptor);
  const newest=descriptor.mediaStartMs;sourceObjects=sourceObjects.filter(o=>o.kind==='init'||newest-o.mediaStartMs<100000).slice(-128);
- await publishHead();
+ await publishHead(false,generation,signal);
 }
 async function beginPublishing(stream:MediaStream){
  const generation=session;
- const current=()=>{if(generation!==session)throw new DOMException('Share cancelled','AbortError')};
+ const lifetime=createCaptureLifetime(stream,controller.signal);captureLifetime=lifetime;
+ const current=()=>{if(generation!==session)throw new DOMException('Share cancelled','AbortError');lifetime.assertLive()};
  try{
+ current();
  if(!stream.getVideoTracks().some(t=>t.readyState==='live')||!stream.getAudioTracks().some(t=>t.readyState==='live'))throw Error('No shared audio or video track was returned. Choose a browser tab and enable Share tab audio.');
  capture=stream;preview.srcObject=stream;
- const identity=await createSourceIdentity();current();sourcePrivate=identity.privateKey;sourceKey=identity.publicKey;sourceEpoch=randomKey();
+ const identity=await lifetime.wait(createSourceIdentity(),'Source identity creation');current();sourcePrivate=identity.privateKey;sourceKey=identity.publicKey;sourceEpoch=randomKey();
  const hostAccess=new URLSearchParams(location.hash.slice(1)).get('host')||'';
- const {response,data:created}=await roomRequest('/api/rooms',{method:'POST',headers:{'Content-Type':'application/json',...(hostAccess?{'X-Create-Key':hostAccess}:{})},body:JSON.stringify({sourceKey})},controller.signal);
+ const {response,data:created}=await roomRequest('/api/rooms',{method:'POST',headers:{'Content-Type':'application/json',...(hostAccess?{'X-Create-Key':hostAccess}:{})},body:JSON.stringify({sourceKey})},lifetime.signal);
  current();if(!response.ok)throw Error(created.error||'Cannot create a room. Open your private hosting link.');
- await connectRoom({roomId:created.roomId,token:created.hostToken,sourceKey},'host');current();
+ await connectRoom({roomId:created.roomId,token:created.hostToken,sourceKey},'host',true,lifetime.signal);current();
+ const started=await startPublisher(stream,{signal:lifetime.signal,onObject:object=>publishObject(object,generation,lifetime.signal),onState:(state,detail)=>{if(generation!==session)return;publisherState=state;$('publisher-state').textContent=detail||state;if(state==='error'){failure(Error(detail||'The source stopped producing video'));void stopPublishing().catch(error=>{if(generation===session)failure(error)})}else if(state==='capture-ended'){message(detail||'Screen sharing ended.');if(publisher)void stopPublishing().catch(error=>{if(generation===session)failure(error)})}display()},width:1280,height:720,frameRate:30,videoBitrate:1800000,audioBitrate:96000,fragmentSeconds:2});
+ try{current()}catch(error){await started.stop().catch(()=>{});throw error}publisher=started;
  const invite=new URL(location.origin+'/');invite.hash=new URLSearchParams({room:created.roomId,join:created.viewerToken,source:sourceKey}).toString();lastInvitation=invite.href;$<HTMLInputElement>('invite-output').value=lastInvitation;
- const started=await startPublisher(stream,{signal:controller.signal,onObject:publishObject,onState:(state,detail)=>{if(generation!==session)return;publisherState=state;$('publisher-state').textContent=detail||state;if(state==='error'){failure(Error(detail||'The source stopped producing video'));void stopPublishing().catch(failure)}display()},width:1280,height:720,frameRate:30,videoBitrate:1800000,audioBitrate:96000,fragmentSeconds:2});
- if(generation!==session){await started.stop().catch(()=>{});current()}publisher=started;
- for(const track of stream.getTracks())track.addEventListener('ended',()=>{if(role==='host')void stopPublishing().catch(failure)});
- publishTimer=setInterval(()=>{void publishHead().catch(failure)},10000);
+ publishTimer=setInterval(()=>{if(generation===session)void publishHead(false,generation,lifetime.signal).catch(error=>{if(generation===session&&!lifetime.signal.aborted)failure(error)})},10000);
  return {inviteUrl:lastInvitation};
- }catch(error){stream.getTracks().forEach(t=>t.stop());if(generation===session)await leave();throw error}
+ }catch(error){lifetime.dispose();if(captureLifetime===lifetime)captureLifetime=undefined;stream.getTracks().forEach(t=>t.stop());if(generation===session)await leave();throw error}
 }
 function stopPublishing():Promise<void>{
  if(stoppingPublisher)return stoppingPublisher;
+ const generation=session,lifetime=captureLifetime;lifetime?.dispose();
  // End capture immediately; encoder finalization must not prolong sharing consent.
  capture?.getTracks().forEach(t=>t.stop());capture=undefined;preview.srcObject=null;syntheticCleanup?.();syntheticCleanup=undefined;
  stoppingPublisher=(async()=>{
@@ -179,15 +191,17 @@ function stopPublishing():Promise<void>{
  let error:unknown;
  try{if(publisher){const current=publisher;publisher=undefined;await current.stop()}}catch(e){error=e}
  finally{
-  try{if(role==='host')await publishHead(true)}catch(e){error=error||e}
-  publisherState='stopped';$('publisher-state').textContent='Cast stopped';
+  try{if(generation===session&&role==='host')await publishHead(true,generation,lifetime?.signal)}catch(e){error=error||e}
+  if(generation===session){publisherState='stopped';$('publisher-state').textContent='Cast stopped'}
+  if(captureLifetime===lifetime)captureLifetime=undefined;
  }
- if(error)throw error;
+ if(error&&!(error instanceof CaptureEndedError))throw error;
  })();
  return stoppingPublisher;
 }
 async function leave(){
  leaving=true;session++;captureRequest++;forgetPending();controller.abort();if(publishTimer)clearInterval(publishTimer);publishTimer=undefined;
+ captureLifetime?.cancel(abortReason(controller.signal));captureLifetime?.dispose();captureLifetime=undefined;$<HTMLInputElement>('invite-output').value='';
  capture?.getTracks().forEach(t=>t.stop());capture=undefined;syntheticCleanup?.();syntheticCleanup=undefined;
  const current=publisher;publisher=undefined;await current?.stop().catch(()=>{});
  ws?.close();ws=undefined;engine?.close();engine=undefined;await playout?.close();playout=undefined;
@@ -219,7 +233,7 @@ async function synthetic(){
  const stream=canvas.captureStream(20);stream.addTrack(dest.stream.getAudioTracks()[0]);syntheticCleanup=()=>{clearInterval(draw);osc.stop();void audio.close()};return stream;
 }
 let uiBusy=false;
-async function ui(action:()=>Promise<unknown>){if(uiBusy)return;uiBusy=true;message('');$('cancel-action').classList.remove('hidden');for(const id of ['start','join'])$<HTMLButtonElement>(id).disabled=true;try{await action()}catch(error){if(!(error instanceof DOMException&&error.name==='AbortError'))failure(error)}finally{uiBusy=false;$('cancel-action').classList.add('hidden');for(const id of ['start','join'])$<HTMLButtonElement>(id).disabled=false}}
+async function ui(action:()=>Promise<unknown>){if(uiBusy)return;uiBusy=true;message('');$('cancel-action').classList.remove('hidden');for(const id of ['start','join'])$<HTMLButtonElement>(id).disabled=true;try{await action()}catch(error){if(error instanceof CaptureEndedError)message(error.message);else if(!(error instanceof DOMException&&error.name==='AbortError'))failure(error)}finally{uiBusy=false;$('cancel-action').classList.add('hidden');for(const id of ['start','join'])$<HTMLButtonElement>(id).disabled=false}}
 $('start').onclick=()=>void ui(async()=>{const request=++captureRequest;const generation=session;const stream=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:30},audio:true});if(request!==captureRequest||generation!==session){stream.getTracks().forEach(t=>t.stop());return}try{await leave();await beginPublishing(stream)}catch(error){stream.getTracks().forEach(t=>t.stop());throw error}});
 $('join').onclick=()=>void ui(()=>joinInvitation($<HTMLInputElement>('invite-input').value,$<HTMLInputElement>('forwarding').checked));
 $('copy').onclick=()=>void ui(async()=>{await navigator.clipboard.writeText(lastInvitation);message('Invitation copied. Send it privately to your family.')});
