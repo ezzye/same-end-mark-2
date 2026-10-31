@@ -3,6 +3,7 @@ import {spawnSync} from 'node:child_process';
 import {mkdir, writeFile} from 'node:fs/promises';
 
 const checks = [
+  ['portable-receiver-browser.mjs'],
   ['fragment-boundary-browser.mjs'],
   ['capture-lifetime-browser.mjs'],
   ['join-failure-browser.mjs'],
@@ -23,6 +24,7 @@ const checks = [
 const directory = '.local/improvements/suite-' + new Date().toISOString().replace(/[:.]/g, '-');
 await mkdir(directory, {recursive: true});
 const reports = {
+  PORTABLE_RECEIVER_REPORT: directory + '/portable-receiver.json',
   FRAGMENT_REPORT: directory + '/fragment-boundary.json',
   AUDIO_NATIVE_REPORT: directory + '/audio-native.json',
   PLAYBACK_STABILITY_REPORT: directory + '/playback-stability.json',
@@ -38,6 +40,8 @@ for (const key of [
   'PRIMING_CASE',
   'FRAGMENT_REPLAY_ONLY',
   'FRAGMENT_EXPECT_BASELINE',
+  'RECEIVER_BASELINE_BUNDLE',
+  'RECEIVER_ENGINE',
 ])
   delete environment[key];
 const results = [];

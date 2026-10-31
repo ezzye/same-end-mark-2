@@ -4,15 +4,18 @@ Owner instruction, 31 October 2026: improve robustness, maintainability and clar
 
 ## Order and release rule
 
-1. **Playback stability:** reproduce and trace the six-second empty-buffer interruption, correct its cause, make buffering/recovery explicit, and preserve pause/Stop/Leave intent. This is the active feature.
-2. **Maintainable session and recovery boundaries:** isolate capture, media scheduling, control lifecycle and user intent behind small typed interfaces; deterministic fault tests before changing recovery behaviour.
-3. **Audio resilience:** independently verifiable audio delivery, soundless-source support and continuity when picture delivery is delayed.
-4. **Quality adaptation:** bounded lower-data renditions, measured downgrade and fresh-video recovery; no unsupported quality promises.
-5. **Participant/network resilience:** phone receive-only defaults, bounded capacity/forwarding policy, reconnect and fresh signaling; explicitly labelled optional operator TURN only after actual route/media proof. No router or Mark 1 runtime changes.
-6. **Watch-together policy:** optional group delay/common start with separate local buffer and playback intent.
-7. **Private room chat:** authenticated membership, encrypted peer messages, bounded history and lifecycle tests.
-8. **Persistent clubs and planning:** clear storage boundary, invitations, event/calendar workflow, privacy and restoration tests.
-9. **Optional community/accounts/feedback:** scoped identity and moderation services, reviewed permissions, pagination/rate/resource bounds; explicit distinction from private viewing rooms. Opt-in analytics only if carried forward as a deliberate feature.
+1. **Playback stability:** reproduce and trace the six-second empty-buffer interruption, correct its cause, make buffering/recovery explicit, and preserve pause/Stop/Leave intent. This feature is released in PR 4.
+2. **Maintainable session and recovery boundaries (capture slice released in PR 6):** isolate capture, media scheduling, control lifecycle and user intent behind small typed interfaces; deterministic fault tests before changing recovery behaviour.
+3. **Receiver compatibility (active):** remove the native Ed25519 verification dependency without changing host signing or trust policy; qualify media and physical devices separately, especially older iPads and Macs. This priority follows the owner’s stated device mix.
+4. **Audio resilience:** independently verifiable audio delivery, soundless-source support and continuity when picture delivery is delayed.
+5. **Quality adaptation:** bounded lower-data renditions, measured downgrade and fresh-video recovery; no unsupported quality promises.
+6. **Participant/network resilience:** phone receive-only defaults, bounded capacity/forwarding policy, reconnect and fresh signaling; explicitly labelled optional operator TURN only after actual route/media proof. No router or Mark 1 runtime changes.
+7. **Watch-together policy:** optional group delay/common start with separate local buffer and playback intent.
+8. **Private room chat:** authenticated membership, encrypted peer messages, bounded history and lifecycle tests.
+9. **Persistent clubs and planning:** clear storage boundary, invitations, event/calendar workflow, privacy and restoration tests.
+10. **Optional community/accounts/feedback:** scoped identity and moderation services, reviewed permissions, pagination/rate/resource bounds; explicit distinction from private viewing rooms. Opt-in analytics only if carried forward as a deliberate feature.
+
+Playback follow-up PR 7 separately corrected fragment-boundary phase drift after the receiver gate exposed it. Its regression, actual-fragment critic and release gates closed before receiver work resumed.
 
 These are sequential slices, not permission to start parallel feature implementations. Refine a slice into smaller features when it exceeds a reviewable change. Social features are authorized, but cannot justify weakening the playback gates. Existing useful code may be adapted only with its tests and assumptions understood; do not copy Mark 1's entire application into Mark 2.
 
