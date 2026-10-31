@@ -10,6 +10,8 @@ The owner uses the separately supplied private hosting shortcut. It contains the
 
 Keep the publisher open and awake. Browser/device/network compatibility is tested separately. Viewers may opt out of forwarding with the upload checkbox; when opted out, this app refuses peer media requests even from a connected room member. Forwarding consumes the viewer's upload. Pause is preserved. Rejoin live explicitly returns to retained current video after an extended pause or a failed path. Stop ends the capture tracks immediately, then finalizes and declares the stream ended.
 
+Room configuration, creation and socket-ticket requests have a 15-second deadline including response-body reading. Cancel pending action aborts startup/join and ends returned capture tracks. A browser's open sharing picker must be closed in the browser UI; a late result is stopped and cannot revive a cancelled cast.
+
 Default pilot parameters: at most eight room participants, four-hour room validity, candidate 1280×720 at 30 fps and 1.8 Mbit/s video plus 96 kbit/s audio, approximately two-second complete fragments, source metadata for about 100 seconds, and a 64 MiB encoded-object cache per browser. They are bounds/configuration, not measured HD-quality, room-capacity or availability promises. There is one muxed A/V quality, no independently prioritized audio-only adaptation or watch-together clock policy yet.
 
 ## Build and local checks
@@ -22,6 +24,7 @@ npm run build
 npm run verify
 npm run test:stress
 npm run test:media
+npm run test:startup
 ```
 
 The core and peer checks create their own bounded local test surfaces. `test:media` runs a short continuous synthetic source. For `test:app` and `test:capture`, separately start `PILOT_TEST_MODE=1 PORT=4180 npm start` on loopback. The capture check selects only its named synthetic tab through Chromium testing flags. It never authorizes arbitrary personal screen capture. **Never expose test mode through a public reverse proxy.** Production defaults to test mode off and requires a private create key.
@@ -38,6 +41,8 @@ For a controlled cross-network capture-path check, `PILOT_REAL_CAPTURE=1` makes 
 ## Cloud control and operating limits
 
 `infra/aws-control-template.json` creates an isolated Lambda HTTPS endpoint, API Gateway WebSocket endpoint and one DynamoDB state table. HTTPS serves the application and control metadata; WebSocket carries authentication, signed live metadata and bounded SDP/ICE. Browser programme objects travel only over peer data channels. A private S3 object is a deployment artifact, not a runtime media origin. Google STUN is configured only for address discovery; it receives connection metadata, not programme media. No TURN relay is currently configured in this pilot.
+
+After deploying a clean merged revision, `npm run test:release` compares served application bytes with that local build and exercises actual controlled-tab capture and public hosting/joining with two local Chrome contexts. It reads `.local/pilot/deployment.json` and `.local/pilot/host-secret.txt` (or the `PILOT_DEPLOYMENT_FILE` / `PILOT_SECRET_FILE` paths), prints no capabilities, and saves a private report. It is a public-control/local-peer smoke test, not separate-network or physical-device acceptance.
 
 The public control path uses a private host-creation key, scoped room capabilities and single-use short-lived socket tickets in a WebSocket subprotocol. Room state uses compare-and-swap transactions, expiration checks and participant limits. Signaling parsers restrict normal protocol data but cannot cryptographically eliminate covert data within valid-looking fields. In-memory local control is an operator/test alternative with the same media boundary, not shared production state.
 

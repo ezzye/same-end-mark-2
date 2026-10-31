@@ -12,6 +12,8 @@ The owner chose **strict peer-to-peer media** and **browser-only publishers/view
 
 The owner subsequently requested a usable live screen/audio pilot and cross-network test suite. [`apps/family-pilot`](apps/family-pilot/README.md) contains that separate, limited browser implementation and an isolated metadata-only AWS coordinator. It uses the explicitly versioned [muxed pilot profile](docs/decisions/007-family-pilot.md); the full baseline and T033 qualification remain separate. Physical-platform, long-run and owner acceptance claims must follow current recorded evidence. Mark 1 services and routers are unchanged.
 
+See the [implemented Mark 1 / Mark 2 comparison and current test limits](docs/mark1-mark2-comparison-2026-10-31.md).
+
 ## Start here
 
 | Document | Purpose |

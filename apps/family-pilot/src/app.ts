@@ -8,6 +8,12 @@ const $=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(
 let player=$<HTMLVideoElement>('player');const preview=$<HTMLVideoElement>('preview');
 const wait=(ms:number)=>new Promise<void>(r=>setTimeout(r,ms));
 const limit=<T>(p:Promise<T>,label:string,ms=15000)=>new Promise<T>((resolve,reject)=>{const timer=setTimeout(()=>reject(Error(label+' timed out')),ms);p.then(v=>{clearTimeout(timer);resolve(v)},e=>{clearTimeout(timer);reject(e)})});
+async function roomRequest(path:string,init:RequestInit,signal:AbortSignal){
+ const request=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined,onAbort:()=>void=()=>{};
+ const cancelled=new Promise<never>((_,reject)=>{onAbort=()=>{request.abort();reject(new DOMException('Room request cancelled','AbortError'))};signal.addEventListener('abort',onAbort,{once:true});if(signal.aborted)onAbort();timer=setTimeout(()=>{request.abort();reject(Error('The room request timed out. Please try again.'))},15000)});
+ try{return await Promise.race([(async()=>{const response=await fetch(path,{...init,signal:request.signal});const data=await response.json();return {response,data}})(),cancelled])}
+ finally{clearTimeout(timer);signal.removeEventListener('abort',onAbort)}
+}
 type Config={testMode:boolean;signalPath:string;signalUrl?:string;socketAuth?:'ticket';maxPeers:number};
 let config:Config;
 let role:'host'|'viewer'|null=null,roomId='',selfId='',token='',sourceKey='',lastInvitation='';
@@ -53,18 +59,19 @@ async function linkPeer(peer:PeerInfo){
 async function connectRoom(info:{roomId:string;token:string;sourceKey:string},newRole:'host'|'viewer',forwarding=true){
  const generation=session;role=newRole;roomId=info.roomId;token=info.token;sourceKey=info.sourceKey;
  const url=config.signalUrl||new URL(config.signalPath,location.href).href.replace(/^http/,'ws');
- let ticket:string|undefined;
+ let ticket:string|undefined,socket:WebSocket|undefined;
+ try{
  if(config.socketAuth==='ticket'){
-  const response=await fetch('/api/socket-ticket',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({roomId,token,sourceKey,forwarding})});
-  const data=await response.json();if(!response.ok)throw Error(data.error||'The room invitation is unavailable');ticket=data.ticket;
+  const {response,data}=await roomRequest('/api/socket-ticket',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({roomId,token,sourceKey,forwarding})},controller.signal);
+  if(!response.ok)throw Error(data.error||'The room invitation is unavailable');ticket=data.ticket;
   if(generation!==session)throw new DOMException('Join cancelled','AbortError');
  }
- const socket=ws=new WebSocket(url,ticket?['semk2',ticket]:undefined);
- try{await limit(new Promise<void>((resolve,reject)=>{
-  socket.onopen=()=>socket.send(JSON.stringify({type:'auth',roomId,token,sourceKey,forwarding}));
-  socket.onerror=()=>reject(Error('Cannot reach the private room coordinator'));
-  socket.onclose=()=>{if(generation!==session||leaving)return;message('The room connection was interrupted. Existing verified playback may continue; use Rejoin live if it stops.',true);reject(Error('The room connection closed'))};
-  socket.onmessage=event=>{void(async()=>{
+ const activeSocket=socket=ws=new WebSocket(url,ticket?['semk2',ticket]:undefined);
+ await limit(new Promise<void>((resolve,reject)=>{
+  activeSocket.onopen=()=>activeSocket.send(JSON.stringify({type:'auth',roomId,token,sourceKey,forwarding}));
+  activeSocket.onerror=()=>reject(Error('Cannot reach the private room coordinator'));
+  activeSocket.onclose=()=>{if(generation!==session||leaving){reject(new DOMException('Join cancelled','AbortError'));return}message('The room connection was interrupted. Existing verified playback may continue; use Rejoin live if it stops.',true);reject(Error('The room connection closed'))};
+  activeSocket.onmessage=event=>{void(async()=>{
    if(generation!==session)return;
    const m=JSON.parse(event.data);if(m.type==='error'){lastControlError=m.message==='Control request rejected'?'Control request rejected':'other';throw Error(m.message||'Room request rejected')}
    if(m.type==='welcome'){
@@ -85,8 +92,8 @@ async function connectRoom(info:{roomId:string;token:string;sourceKey:string},ne
    if(m.type==='head')await acceptHead(m.head);
   })().catch(error=>{failure(error);reject(error)})};
  }), 'Room join');}catch(error){
-  socket.onmessage=null;socket.onclose=null;socket.onerror=null;socket.close();
-  if(generation===session&&ws===socket)await leave();
+  if(socket){socket.onmessage=null;socket.onclose=null;socket.onerror=null;socket.close()}
+  if(generation===session)await leave();
   throw error;
  }
 }
@@ -150,8 +157,8 @@ async function beginPublishing(stream:MediaStream){
  capture=stream;preview.srcObject=stream;
  const identity=await createSourceIdentity();current();sourcePrivate=identity.privateKey;sourceKey=identity.publicKey;sourceEpoch=randomKey();
  const hostAccess=new URLSearchParams(location.hash.slice(1)).get('host')||'';
- const response=await fetch('/api/rooms',{method:'POST',headers:{'Content-Type':'application/json',...(hostAccess?{'X-Create-Key':hostAccess}:{})},body:JSON.stringify({sourceKey})});
- const created=await response.json();current();if(!response.ok)throw Error(created.error||'Cannot create a room. Open your private hosting link.');
+ const {response,data:created}=await roomRequest('/api/rooms',{method:'POST',headers:{'Content-Type':'application/json',...(hostAccess?{'X-Create-Key':hostAccess}:{})},body:JSON.stringify({sourceKey})},controller.signal);
+ current();if(!response.ok)throw Error(created.error||'Cannot create a room. Open your private hosting link.');
  await connectRoom({roomId:created.roomId,token:created.hostToken,sourceKey},'host');current();
  const invite=new URL(location.origin+'/');invite.hash=new URLSearchParams({room:created.roomId,join:created.viewerToken,source:sourceKey}).toString();lastInvitation=invite.href;$<HTMLInputElement>('invite-output').value=lastInvitation;
  const started=await startPublisher(stream,{signal:controller.signal,onObject:publishObject,onState:(state,detail)=>{if(generation!==session)return;publisherState=state;$('publisher-state').textContent=detail||state;if(state==='error'){failure(Error(detail||'The source stopped producing video'));void stopPublishing().catch(failure)}display()},width:1280,height:720,frameRate:30,videoBitrate:1800000,audioBitrate:96000,fragmentSeconds:2});
@@ -210,12 +217,13 @@ async function synthetic(){
  const stream=canvas.captureStream(20);stream.addTrack(dest.stream.getAudioTracks()[0]);syntheticCleanup=()=>{clearInterval(draw);osc.stop();void audio.close()};return stream;
 }
 let uiBusy=false;
-async function ui(action:()=>Promise<unknown>){if(uiBusy)return;uiBusy=true;message('');for(const id of ['start','join'])$<HTMLButtonElement>(id).disabled=true;try{await action()}catch(error){failure(error)}finally{uiBusy=false;for(const id of ['start','join'])$<HTMLButtonElement>(id).disabled=false}}
+async function ui(action:()=>Promise<unknown>){if(uiBusy)return;uiBusy=true;message('');$('cancel-action').classList.remove('hidden');for(const id of ['start','join'])$<HTMLButtonElement>(id).disabled=true;try{await action()}catch(error){if(!(error instanceof DOMException&&error.name==='AbortError'))failure(error)}finally{uiBusy=false;$('cancel-action').classList.add('hidden');for(const id of ['start','join'])$<HTMLButtonElement>(id).disabled=false}}
 $('start').onclick=()=>void ui(async()=>{const request=++captureRequest;const generation=session;const stream=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:30},audio:true});if(request!==captureRequest||generation!==session){stream.getTracks().forEach(t=>t.stop());return}try{await leave();await beginPublishing(stream)}catch(error){stream.getTracks().forEach(t=>t.stop());throw error}});
 $('join').onclick=()=>void ui(()=>joinInvitation($<HTMLInputElement>('invite-input').value,$<HTMLInputElement>('forwarding').checked));
 $('copy').onclick=()=>void ui(async()=>{await navigator.clipboard.writeText(lastInvitation);message('Invitation copied. Send it privately to your family.')});
 $('stop').onclick=()=>void ui(stopPublishing);
 $('leave').onclick=()=>void ui(leave);
+$('cancel-action').onclick=()=>{void leave().catch(failure);message('Cancelling the pending action. Close the browser sharing picker if it is still open.')};
 $('play').onclick=()=>{wantsPlay=true;if(testAudio)void testAudio.resume();void maybePlay()};
 $('pause').onclick=()=>{wantsPlay=false;playout?.pause()};
 $('rejoin').onclick=()=>void ui(()=>joinInvitation(lastInvitation,$<HTMLInputElement>('forwarding').checked));
@@ -223,4 +231,4 @@ function bindPlayerIntent(){player.addEventListener('pause',()=>{if(player.ready
 bindPlayerIntent();
 window.addEventListener('pagehide',()=>{captureRequest++;session++;capture?.getTracks().forEach(t=>t.stop());controller.abort();engine?.close();ws?.close();syntheticCleanup?.()});
 setInterval(()=>{if(role){display();if(wantsPlay)void maybePlay();if(latestHead&&!processing)void processMedia().catch(failure)}},1000);
-void(async()=>{config=await (await fetch('/api/config')).json();const params=new URLSearchParams(location.hash.slice(1));if(params.has('join')){$<HTMLInputElement>('invite-input').value=location.href;message('Your private invitation is ready. Press Join private room.')}if(config.testMode){(window as any).sameEndPilotTest={createAndPublish:async()=>{await leave();return beginPublishing(await synthetic())},join:(invite:string,options:{forwarding?:boolean}={})=>joinInvitation(invite,options.forwarding!==false),snapshot,leave,pause:()=>{wantsPlay=false;playout?.pause()},play:async()=>{wantsPlay=true;await maybePlay()},stopPublisher:stopPublishing};}})().catch(failure);
+void(async()=>{const {response,data}=await roomRequest('/api/config',{},controller.signal);if(!response.ok)throw Error('The room service is unavailable. Please reload.');config=data;for(const id of ['start','join'])$<HTMLButtonElement>(id).disabled=false;const params=new URLSearchParams(location.hash.slice(1));if(params.has('join')){$<HTMLInputElement>('invite-input').value=location.href;message('Your private invitation is ready. Press Join private room.')}if(config.testMode){(window as any).sameEndPilotTest={createAndPublish:async()=>{await leave();return beginPublishing(await synthetic())},join:(invite:string,options:{forwarding?:boolean}={})=>joinInvitation(invite,options.forwarding!==false),snapshot,leave,pause:()=>{wantsPlay=false;playout?.pause()},play:async()=>{wantsPlay=true;await maybePlay()},stopPublisher:stopPublishing};}})().catch(failure);

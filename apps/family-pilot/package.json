@@ -13,7 +13,9 @@
     "test:media": "node checks/media-continuous.mjs",
     "test:capture": "node checks/capture-browser.mjs",
     "test:app": "node checks/app-browser.mjs",
-    "verify": "npm run check && npm test && npm run test:peers"
+    "verify": "npm run check && npm test && npm run test:peers",
+    "test:startup": "node checks/startup-browser.mjs",
+    "test:release": "node checks/release-browser.mjs"
   },
   "dependencies": {
     "bencode": "4.0.1",

@@ -2,8 +2,10 @@ import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
 import {writeFile} from 'node:fs/promises';
 const browser=await chromium.launch({channel:'chrome',headless:true,args:['--autoplay-policy=no-user-gesture-required','--disable-background-timer-throttling','--disable-renderer-backgrounding']});
+const contexts=[];
+const bounded=(promise,label)=>new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error(label+' timed out')),10000);promise.then(value=>{clearTimeout(timer);resolve(value)},error=>{clearTimeout(timer);reject(error)})});
 try{
- const contexts=await Promise.all([0,1,2].map(()=>browser.newContext()));
+ contexts.push(...await Promise.all([0,1,2].map(()=>browser.newContext())));
  const pages=await Promise.all(contexts.map(c=>c.newPage()));const failures=[];
  for(const p of pages){p.on('pageerror',e=>failures.push(e.name));await p.goto('http://127.0.0.1:4180/');await p.waitForFunction(()=>!!window.sameEndPilotTest)}
  const {inviteUrl}=await pages[0].evaluate(()=>window.sameEndPilotTest.createAndPublish());
@@ -18,4 +20,4 @@ try{
  const summary={scope:'three isolated Chromium contexts on one Mac',browser:await browser.version(),viewers:samples.at(-1).slice(1).map(s=>({frames:s.presentedFrames,receivedObjects:s.receivedObjects,audioSignalPeak:s.audioSignalPeak,audioToneDb:s.audioToneDb,routes:s.routes,peerStats:s.peerStats,errorCount:s.errors.length})),pausePreserved:true,sourceStop:true,pageErrors:failures};
  assert.deepEqual(failures,[]);for(const p of pages)await p.evaluate(()=>window.sameEndPilotTest.leave());
  await writeFile('../../.local/pilot/app-browser-result.json',JSON.stringify(summary,null,2));console.log(JSON.stringify(summary,null,2));
-}finally{await browser.close()}
+}finally{try{await bounded(Promise.all(contexts.map(context=>context.close())),'Context cleanup')}finally{await bounded(browser.close(),'Browser cleanup')}}
