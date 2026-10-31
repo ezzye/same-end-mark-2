@@ -12,3 +12,4 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 | [ADR-006](006-capability-and-trust.md) | Tested capabilities, separated security profiles | R004, R013–R014, R028–R038 |
 
 - [007 — Isolated muxed family-pilot profile](007-family-pilot.md): a separately versioned implementation slice; not completion of the wider baseline.
+- [008 — Explicit picture-only capture](008-picture-only-pilot.md): the pilot can omit initially absent audio while retaining declared codecs, consent ownership and separate A/V qualification.

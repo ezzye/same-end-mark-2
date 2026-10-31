@@ -1,9 +1,10 @@
+import {declaredSoundProfile,profileNotice} from './capture-profile';
 import {checkViewerCapabilities,selectMediaSource,ViewingUnavailableError} from './viewing-capability';
 import {enableTrace, trace, traceSnapshot} from './pipeline-trace';
 import {createPeerEngine} from './peer-engine';
 import {startPublisher} from './media-source';
 import {createPlayout} from './playout';
-import {abortReason,CaptureEndedError,createCaptureLifetime,type CaptureLifetime} from './capture-lifetime';
+import {abortReason,CaptureEndedError,createCaptureLifetime,selectCaptureTracks,ownCaptureTracks,type CaptureLifetime} from './capture-lifetime';
 import {createSourceIdentity,randomKey,signHead,verifyHead} from './authority';
 import type {PeerEngine,PeerInfo,Publisher,Playout,LiveHead,ObjectDescriptor,MediaInput} from './contracts';
 
@@ -30,8 +31,8 @@ function validConfig(value:unknown): value is Config {
 let config:Config;
 let role:'host'|'viewer'|null=null,roomId='',selfId='',token='',sourceKey='',lastInvitation='';
 let ws:WebSocket|undefined,engine:PeerEngine|undefined,publisher:Publisher|undefined,playout:Playout|undefined;
-let capture:MediaStream|undefined,session=0,captureRequest=0,controller=new AbortController(),leaving=false,sourcePrivate:CryptoKey|undefined;
-let captureLifetime:CaptureLifetime|undefined;
+let session=0,captureRequest=0,controller=new AbortController(),leaving=false,sourcePrivate:CryptoKey|undefined;
+let captureLifetime:CaptureLifetime|undefined,captureCleanup:(()=>void)|undefined;
 let sourceEpoch='',headSequence=0,sourceObjects:ObjectDescriptor[]=[],latestHead:LiveHead|undefined,acceptedSequence=-1,acceptedEpoch='';
 let peers=new Map<string,PeerInfo>(),peerStates=new Map<string,string>(),processing=false,nextSequence:number|undefined,initAppended=false,wantsPlay=false,playing=false;
 const pendingSignals=new Map<string,{items:unknown[];bytes:number;timer:ReturnType<typeof setTimeout>}>();
@@ -124,6 +125,7 @@ async function acceptHead(head:LiveHead){
  if(acceptedEpoch&&head.epochId!==acceptedEpoch)throw Error('The source session changed. Rejoin with a new invitation.');
  const init=head.objects.find(o=>o.kind==='init');if(init)selectMediaSource(init.mime);
  acceptedSequence=head.sequence;acceptedEpoch=head.epochId;latestHead=head;
+ if(init)$('viewer-profile').textContent=profileNotice(declaredSoundProfile(init.mime),false);
  trace('head-accept',{head:head.sequence,seq:Math.max(0,...head.objects.filter(o=>o.kind==='media').map(o=>o.sequence))});
  void processMedia().catch(error=>{if(generation===session)failure(error)});
 }
@@ -172,14 +174,15 @@ async function publishObject(object:MediaInput,generation:number,signal:AbortSig
  const newest=descriptor.mediaStartMs;sourceObjects=sourceObjects.filter(o=>o.kind==='init'||newest-o.mediaStartMs<100000).slice(-128);
  await publishHead(false,generation,signal);
 }
-async function beginPublishing(stream:MediaStream){
+async function beginPublishing(stream:MediaStream,ownedStream:MediaStream=stream,releaseCapture=ownCaptureTracks(ownedStream)){
+ stream=selectCaptureTracks(stream);
  const generation=session;
  const lifetime=createCaptureLifetime(stream,controller.signal);captureLifetime=lifetime;
  const current=()=>{if(generation!==session)throw new DOMException('Share cancelled','AbortError');lifetime.assertLive()};
  try{
  current();
- if(!stream.getVideoTracks().some(t=>t.readyState==='live')||!stream.getAudioTracks().some(t=>t.readyState==='live'))throw Error('No shared audio or video track was returned. Choose a browser tab and enable Share tab audio.');
- capture=stream;preview.srcObject=stream;
+ $('host-profile').textContent=profileNotice(stream.getAudioTracks().length?'sound-track':'soundless',true);
+ captureCleanup=releaseCapture;preview.srcObject=new MediaStream(stream.getTracks());
  const identity=await lifetime.wait(createSourceIdentity(),'Source identity creation');current();sourcePrivate=identity.privateKey;sourceKey=identity.publicKey;sourceEpoch=randomKey();
  const hostAccess=new URLSearchParams(location.hash.slice(1)).get('host')||'';
  const {response,data:created}=await roomRequest('/api/rooms',{method:'POST',headers:{'Content-Type':'application/json',...(hostAccess?{'X-Create-Key':hostAccess}:{})},body:JSON.stringify({sourceKey})},lifetime.signal);
@@ -190,13 +193,13 @@ async function beginPublishing(stream:MediaStream){
  const invite=new URL(location.origin+'/');invite.hash=new URLSearchParams({room:created.roomId,join:created.viewerToken,source:sourceKey}).toString();lastInvitation=invite.href;$<HTMLInputElement>('invite-output').value=lastInvitation;
  publishTimer=setInterval(()=>{if(generation===session)void publishHead(false,generation,lifetime.signal).catch(error=>{if(generation===session&&!lifetime.signal.aborted)failure(error)})},10000);
  return {inviteUrl:lastInvitation};
- }catch(error){lifetime.dispose();if(captureLifetime===lifetime)captureLifetime=undefined;stream.getTracks().forEach(t=>t.stop());if(generation===session)await leave();throw error}
+ }catch(error){lifetime.dispose();if(captureLifetime===lifetime)captureLifetime=undefined;releaseCapture();if(generation===session)await leave();throw error}
 }
 function stopPublishing():Promise<void>{
  if(stoppingPublisher)return stoppingPublisher;
  const generation=session,lifetime=captureLifetime;lifetime?.dispose();
  // End capture immediately; encoder finalization must not prolong sharing consent.
- capture?.getTracks().forEach(t=>t.stop());capture=undefined;preview.srcObject=null;syntheticCleanup?.();syntheticCleanup=undefined;
+ captureCleanup?.();captureCleanup=undefined;preview.srcObject=null;syntheticCleanup?.();syntheticCleanup=undefined;
  stoppingPublisher=(async()=>{
  if(publishTimer){clearInterval(publishTimer);publishTimer=undefined}
  let error:unknown;
@@ -217,10 +220,11 @@ async function leave(){
  controller=new AbortController();publisher=undefined;ws=undefined;engine=undefined;playout=undefined;testAudio=undefined;analyser=undefined;audioSignalPeak=0;audioToneDb=-120;
  oldController.abort();if(publishTimer)clearInterval(publishTimer);publishTimer=undefined;
  captureLifetime?.cancel(abortReason(oldController.signal));captureLifetime?.dispose();captureLifetime=undefined;$<HTMLInputElement>('invite-output').value='';
- capture?.getTracks().forEach(t=>t.stop());capture=undefined;syntheticCleanup?.();syntheticCleanup=undefined;
+ captureCleanup?.();captureCleanup=undefined;syntheticCleanup?.();syntheticCleanup=undefined;
  oldSocket?.close();oldEngine?.close();try{oldPlayer.pause()}catch{}
  // Detach the old element before awaiting cleanup, so a replacement session owns a different player.
  player=oldPlayer.cloneNode(false) as HTMLVideoElement;player.removeAttribute('src');player.srcObject=null;oldPlayer.replaceWith(player);bindPlayerIntent();
+ $('host-profile').textContent='';$('viewer-profile').textContent='Waiting for the source profile.';
  role=null;sourcePrivate=undefined;sourceObjects=[];sourceEpoch='';headSequence=0;headChain=Promise.resolve();stoppingPublisher=undefined;latestHead=undefined;acceptedSequence=-1;acceptedEpoch='';peers.clear();peerStates.clear();peerEvents=[];lastControlError='';processing=false;nextSequence=undefined;initAppended=false;wantsPlay=false;playing=false;receivedObjects=0;lastError='';analyser=undefined;audioSignalPeak=0;audioToneDb=-120;preview.srcObject=null;
  $('welcome').classList.remove('hidden');for(const id of ['host-panel','viewer-panel','session-panel'])$(id).classList.add('hidden');display();
  try {
@@ -259,7 +263,7 @@ async function synthetic(){
 }
 let uiBusy=false;
 async function ui(action:()=>Promise<unknown>){if(uiBusy)return;uiBusy=true;message('');$('cancel-action').classList.remove('hidden');for(const id of ['start','join'])$<HTMLButtonElement>(id).disabled=true;try{await action()}catch(error){if(error instanceof CaptureEndedError)message(error.message);else if(!(error instanceof DOMException&&error.name==='AbortError'))failure(error)}finally{uiBusy=false;$('cancel-action').classList.add('hidden');for(const id of ['start','join'])$<HTMLButtonElement>(id).disabled=false}}
-$('start').onclick=()=>void ui(async()=>{if(typeof navigator.mediaDevices?.getDisplayMedia!=='function')throw Error('Screen sharing is unavailable here. Use a computer with an up-to-date regular browser to start the cast.');const request=++captureRequest;const generation=session;const stream=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:30},audio:true});if(request!==captureRequest||generation!==session){stream.getTracks().forEach(t=>t.stop());return}try{await leave();await beginPublishing(stream)}catch(error){stream.getTracks().forEach(t=>t.stop());throw error}});
+$('start').onclick=()=>void ui(async()=>{if(typeof navigator.mediaDevices?.getDisplayMedia!=='function')throw Error('Screen sharing is unavailable here. Use a computer with an up-to-date regular browser to start the cast.');const request=++captureRequest;const generation=session;const returned=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:30},audio:true});const stream=selectCaptureTracks(returned),releaseCapture=ownCaptureTracks(returned);if(request!==captureRequest||generation!==session){releaseCapture();return}try{await leave();await beginPublishing(stream,returned,releaseCapture)}catch(error){releaseCapture();throw error}});
 $('join').onclick=()=>void ui(()=>joinInvitation($<HTMLInputElement>('invite-input').value,$<HTMLInputElement>('forwarding').checked));
 $('copy').onclick=()=>void ui(async()=>{await navigator.clipboard.writeText(lastInvitation);message('Invitation copied. Send it privately to your family.')});
 $('stop').onclick=()=>void ui(stopPublishing);
@@ -274,6 +278,6 @@ function bindPlayerIntent(){
  boundPlayer.addEventListener('play',()=>{if(generation===session&&boundPlayer===player&&!boundPlayer.paused&&!boundPlayer.ended)wantsPlay=true});
 }
 bindPlayerIntent();
-window.addEventListener('pagehide',()=>{captureRequest++;session++;capture?.getTracks().forEach(t=>t.stop());controller.abort();engine?.close();ws?.close();syntheticCleanup?.()});
+window.addEventListener('pagehide',()=>{captureRequest++;session++;captureCleanup?.();controller.abort();engine?.close();ws?.close();syntheticCleanup?.()});
 setInterval(()=>{if(role){display();if(wantsPlay)void maybePlay();if(latestHead&&!processing){const generation=session;void processMedia().catch(error=>{if(generation===session)failure(error)})}}},1000);
 void(async()=>{const {response,data}=await roomRequest('/api/config',{},controller.signal);if(!response.ok)throw Error('The room service is unavailable. Please reload.');if(!validConfig(data))throw Error('The room service could not be prepared. Refresh and try again.');config=data;$('startup-guidance').classList.add('hidden');for(const id of ['start','join'])$<HTMLButtonElement>(id).disabled=false;const params=new URLSearchParams(location.hash.slice(1));if(params.has('join')){$<HTMLInputElement>('invite-input').value=location.href;message('Your private invitation is ready. Press Join private room.')}if(config.testMode){(window as any).sameEndPilotTest={enableTrace,traceSnapshot,createAndPublish:async()=>{await leave();return beginPublishing(await synthetic())},join:(invite:string,options:{forwarding?:boolean}={})=>joinInvitation(invite,options.forwarding!==false),snapshot,leave,pause:()=>{wantsPlay=false;playout?.pause()},play:async()=>{wantsPlay=true;await maybePlay()},stopPublisher:stopPublishing};}})().catch(()=>{failure(Error('The room service could not be prepared. Refresh and try again, or try another device.'));});

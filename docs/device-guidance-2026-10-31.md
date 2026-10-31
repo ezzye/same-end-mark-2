@@ -29,3 +29,11 @@ The frozen final candidate passed all nineteen checks at `.local/improvements/su
 The independent critic recomputed all ninety healthy playback intervals: at least 29 frames and 0.99864 seconds of playhead advancement, tone above -53.752 dB and no window waiting events. Head/object delivery faults recovered; pause held exactly while six objects arrived; Stop drained for 14.275 seconds to actual ended, with both capture tracks ended and no page or cleanup error. Source checking, twenty-two core tests and four peer checks passed as well. The earlier nineteen-check candidate is retained separately and is not substituted for this later ownership fix.
 
 The final critic found no open reproduced blocker within this slice. Exact merged/deployed-asset and public-smoke evidence remain separate release checks. Existing physical Apple-device sound remains [unqualified](portable-receiver-2026-10-31.md#additional-webkit-probe-av-not-qualified); these messages do not resolve that separate test result.
+
+## Release evidence
+
+[PR 9](https://github.com/ezzye/same-end-mark-2/pull/9) merged as `f3b67ef13ccc150a81c3706b21b480be5e06d822`. The downloaded Lambda archive contained exactly the reviewed handler, HTML and browser bundle. Independent reconstruction and public response hashes matched those files, including the bundled license notices.
+
+The public generated-tab smoke passed 11 of 12 A/V samples and all 12 source-health samples, with zero sampled viewer errors or unexpected HTTP requests. The first tone sample was -62.603 dB, below its -60 dB threshold, despite 60 frames and 2.0027 seconds of playhead advancement. That miss remains recorded. Objects advanced by twelve; Stop, the 14.998-second room-start timeout, capture-track termination and normal cleanup passed. The waiting counter was already one at the first sample and remained one; its duration was not measured. This proves the stated smoke gate, not uninterrupted playback.
+
+The release critic found no open blocker within this slice. Its scope is one generated captured tab and two Chrome contexts on one Mac, using the public control service. It does not repeat the earlier separate-network qualification or establish physical Apple-device sound. The owner could not yet try the optional iPhone test; physical-device acceptance remains pending.

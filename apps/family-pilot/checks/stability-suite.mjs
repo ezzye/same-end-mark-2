@@ -8,6 +8,10 @@ const checks = [
   ['portable-receiver-browser.mjs'],
   ['fragment-boundary-browser.mjs'],
   ['capture-lifetime-browser.mjs'],
+  ['soundless-capture-browser.mjs'],
+  ['soundless-adversarial-browser.mjs'],
+  ['soundless-mp4-adversarial.mjs'],
+  ['soundless-profile-adversarial.mjs'],
   ['join-failure-browser.mjs'],
   ['publisher-startup-browser.mjs'],
   ['encoder-preparation-browser.mjs'],
@@ -31,6 +35,7 @@ const reports = {
   AUDIO_NATIVE_REPORT: directory + '/audio-native.json',
   PLAYBACK_STABILITY_REPORT: directory + '/playback-stability.json',
   CAPTURE_LIFETIME_REPORT: directory + '/capture-lifetime.json',
+  SOUNDLESS_REPORT: directory + '/soundless-capture.json',
 };
 const environment = {...process.env};
 // Diagnostic selectors must never silently narrow the release gate.

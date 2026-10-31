@@ -29,3 +29,7 @@ Track availability, connectivity, verified media, decode readiness, presented fr
 ## Network boundary
 
 An encrypted WebRTC peer link may be direct or TURN-assisted; TURN is a logical peer transport and its server forwards encrypted packets, so it is not direct. Secure HTTPS/WSS may carry application assets, signaling and control, but never media objects. TURN/TCP or TURN/TLS on 443 may help some networks; it cannot traverse a firewall that blocks or intercepts those connections, disallows UDP between relay and peer, or blocks its destination. If UDP is unavailable, a usable TURN configuration still depends on both client-to-TURN and TURN-to-peer legs. An additional WSS media tunnel would be a separate protocol and explicit owner decision; none is assumed. No HTTP/HTTPS origin, CDN, web seed or central media-download fallback is allowed. No reachable peer or permitted traversal route means an honest unavailable state.
+
+## Pilot picture-only capture
+
+The family pilot also supports a separately labelled H.264/fMP4 cast when the initial browser capture returns no audio track. This path requires no audio encoder or synthetic audio clock. A/V still requires the selected AAC path and independent output qualification. A declared sound track is not proof of audibility, and picture-only success is not counted as A/V success. See [soundless capture](soundless-capture-2026-11-01.md) for the exact local test scope; this does not extend physical iPhone/iPad or older-browser qualification.

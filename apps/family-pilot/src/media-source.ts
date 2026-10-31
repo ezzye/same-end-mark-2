@@ -1,7 +1,7 @@
 import {trace} from './pipeline-trace';
 import {fragmentMinimumSeconds} from './fragment-timing';
 import {prepareVideoEncoder} from './encoder-preparation';
-import {abortReason, CaptureEndedError, createCaptureLifetime} from './capture-lifetime';
+import {abortReason, CaptureEndedError, createCaptureLifetime, selectCaptureTracks} from './capture-lifetime';
 import { AppendOnlyStreamTarget, MediaStreamAudioTrackSource, MediaStreamVideoTrackSource, Mp4OutputFormat, Output, canEncodeVideo } from 'mediabunny';
 import type {VideoEncodingConfig} from 'mediabunny';
 import type { MediaInput, Publisher, PublisherOptions } from './contracts';
@@ -29,8 +29,9 @@ function deadline<T>(p: Promise<T>, ms: number, label: string, signal?: AbortSig
   });
 }
 
-/** Captures the caller-owned stream once, producing one muxed H.264/AAC fMP4 timeline. */
+/** Captures the caller-owned stream once, producing one muxed H.264 fMP4 timeline, with AAC when selected. */
 export async function startPublisher(stream: MediaStream, options: PublisherOptions): Promise<Publisher> {
+  stream = selectCaptureTracks(stream);
   const lifetime = createCaptureLifetime(stream, options.signal);
   try {
     lifetime.assertLive();
@@ -46,7 +47,7 @@ export async function startPublisher(stream: MediaStream, options: PublisherOpti
 
 async function startCapturePublisher(stream: MediaStream, options: PublisherOptions): Promise<Publisher> {
   const video = stream.getVideoTracks()[0], audio = stream.getAudioTracks()[0];
-  if (!video || video.readyState !== 'live' || !audio || audio.readyState !== 'live') throw new Error('A live video track and a live audio track are required for this A/V profile.');
+  if (!video || video.readyState !== 'live' || (audio && audio.readyState !== 'live')) throw new Error('The selected capture tracks must be live.');
   if (options.signal.aborted) throw abortReason(options.signal);
   const settings = video.getSettings();
   const width = options.width ?? settings.width ?? 1280, height = options.height ?? settings.height ?? 720;
@@ -112,8 +113,8 @@ async function startCapturePublisher(stream: MediaStream, options: PublisherOpti
   const v = new MediaStreamVideoTrackSource(video, {...videoConfig, onEncodedPacket: packetObserver('video-packet')}, {frameRate, timestampBase: 'synced-zero'});
   // Preserve the live input format. Forcing a format transform here activates
   // Mediabunny's five-second batch resampler, starving this live muxed stream.
-  const a = new MediaStreamAudioTrackSource(audio, {codec: 'aac', bitrate: audioBitrate, onEncoderConfig: config => trace('audio-config', {sampleRate: config.sampleRate, channels: config.numberOfChannels}), onEncodedPacket: packetObserver('audio-packet')}, {timestampBase: 'synced-zero'});
-  output.addVideoTrack(v, {frameRate}); output.addAudioTrack(a);
+  const a = audio ? new MediaStreamAudioTrackSource(audio, {codec: 'aac', bitrate: audioBitrate, onEncoderConfig: config => trace('audio-config', {sampleRate: config.sampleRate, channels: config.numberOfChannels}), onEncodedPacket: packetObserver('audio-packet')}, {timestampBase: 'synced-zero'}) : undefined;
+  output.addVideoTrack(v, {frameRate}); if (a) output.addAudioTrack(a);
   const abort = () => {
     const reason = abortReason(options.signal);
     error ||= reason; // Cancellation must not queue graceful finalization behind a stalled start.
@@ -135,9 +136,9 @@ async function startCapturePublisher(stream: MediaStream, options: PublisherOpti
     })(); return stopping;
   };
   options.signal.addEventListener('abort', abort, {once: true});
-  void v.errorPromise.catch(fail); void a.errorPromise.catch(fail);
+  void v.errorPromise.catch(fail); if (a) void a.errorPromise.catch(fail);
   try {
-    options.onState('starting', 'Checking captured audio and video');
+    options.onState('starting', audio ? 'Checking captured audio and video' : 'Checking captured video');
     await deadline(output.start(), 15000, 'Encoder start', options.signal);
     if (options.signal.aborted) throw abortReason(options.signal);
     await deadline(startup, 15000, 'Live encoder startup', options.signal);
