@@ -5,6 +5,8 @@ import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
 export const independentUnitFiles = [
+  'signal-queue.test.mjs',
+  'signal-ownership.test.mjs',
   'forwarding-default.test.mjs',
   'mobile-leaf-transform.test.mjs',
   'mobile-latejoin-observer.test.mjs',

@@ -75,7 +75,7 @@ export function createPeerEngineV2(options: PeerOptionsV2): PeerEngineV2 {
     pieceWindow: 4,
     maxObjectBytes: limits[track],
     maxCacheBytes: track === 'audio' ? audioCache : muxedCache,
-    sendSignal: (id, signal) => options.sendSignal(id, {track, signal}),
+    sendSignal: (id, signal, current) => options.sendSignal(id, {track, signal}, current),
     onStats: emitStats,
     onState: (id, state, detail) => {
       if (closed || !peers.has(id)) return;

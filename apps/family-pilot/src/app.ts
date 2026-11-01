@@ -1,3 +1,4 @@
+import {createSignalQueue,classifyUntypedMessage,SIGNAL_BUSY} from './signal-queue';
 import {defaultForwarding} from './forwarding-default';
 import {picturePreset,type PicturePreset} from './picture-presets';
 import {declaredSoundProfile,profileNotice} from './capture-profile';
@@ -100,7 +101,7 @@ async function connectRoom(info:{roomId:string;token:string;sourceKey:string;pro
  if(signal.aborted)throw abortReason(signal);
  const generation=session;role=newRole;roomId=info.roomId;token=info.token;sourceKey=info.sourceKey;roomProfile=info.profile;
  const url=config.signalUrl || new URL(config.signalPath!,location.href).href.replace(/^http/,'ws');
- let ticket:string|undefined,socket:WebSocket|undefined,joined=false,welcomeSeen=false,joinFailed=false,headFlushing=false;
+ let disposeOutgoing=()=>{};let ticket:string|undefined,socket:WebSocket|undefined,joined=false,welcomeSeen=false,joinFailed=false,headFlushing=false;
  // Before welcome the cloud may deliver control messages out of order. Bound
  // storage to 64 messages and 1 MiB (14 lane signals plus signed heads), while
  // the existing 15-second join deadline bounds how long it can remain owned.
@@ -116,23 +117,26 @@ async function connectRoom(info:{roomId:string;token:string;sourceKey:string;pro
   if(!response.ok)throw Error(data.error||'The room invitation is unavailable');ticket=data.ticket;
   if(generation!==session)throw new DOMException('Join cancelled','AbortError');
  }
- const activeSocket=socket=ws=new WebSocket(url,ticket?['semk2',ticket]:undefined);
+ const activeSocket=socket=ws=new WebSocket(url,ticket?['semk2',ticket]:undefined),sessionSignal=controller.signal;
+ const outgoing=createSignalQueue({signal,current:()=>generation===session&&ws===activeSocket&&peersEnabled,send:wire=>{if(activeSocket.readyState!==WebSocket.OPEN)throw Error('closed');activeSocket.send(wire)},error:text=>{if(generation===session&&ws===activeSocket)failure(Error(text))}});
+ sessionSignal.addEventListener('abort',outgoing.dispose,{once:true});disposeOutgoing=()=>{outgoing.dispose();sessionSignal.removeEventListener('abort',outgoing.dispose)};
  let abortJoin=()=>{};
  await limit(new Promise<void>((resolve,reject)=>{
   abortJoin=()=>{if(!joined)joinFailed=true;reject(abortReason(signal));activeSocket.close()};
   signal.addEventListener('abort',abortJoin,{once:true});if(signal.aborted)abortJoin();
   activeSocket.onopen=()=>{if(signal.aborted){abortJoin();return}activeSocket.send(JSON.stringify({type:'auth',roomId,token,sourceKey,forwarding,...(roomProfile?{profile:roomProfile}:{})}))};
   activeSocket.onerror=()=>{if(!joined)joinFailed=true;reject(Error('Cannot reach the private room coordinator'))};
-  activeSocket.onclose=()=>{if(!joined)joinFailed=true;if(!joined&&signal.aborted){reject(abortReason(signal));return}if(generation!==session||leaving){reject(new DOMException('Join cancelled','AbortError'));return}message('The room connection was interrupted. Existing verified playback may continue; use Rejoin live if it stops.',true);reject(Error('The room connection closed'))};
+  activeSocket.onclose=()=>{disposeOutgoing();if(!joined)joinFailed=true;if(!joined&&signal.aborted){reject(abortReason(signal));return}if(generation!==session||leaving){reject(new DOMException('Join cancelled','AbortError'));return}message('The room connection was interrupted. Existing verified playback may continue; use Rejoin live if it stops.',true);reject(Error('The room connection closed'))};
   activeSocket.onmessage=event=>{void(async()=>{
    if(generation!==session||(!joined&&signal.aborted))return;
    const m=JSON.parse(event.data);if(!m||typeof m!=='object'||Array.isArray(m))throw Error('Invalid room message');if(m.type==='error'){lastControlError=m.message==='Control request rejected'?'Control request rejected':'other';throw Error(m.message||'Room request rejected')}
+   if(m.type===undefined)throw Error(classifyUntypedMessage(m));
    if(!welcomeSeen&&m.type!=='welcome'){queueBeforeWelcome(m,sizeOf(m));return;}
    if(m.type==='welcome'){
     if(welcomeSeen)throw Error('Duplicate room welcome. Rejoin live.');welcomeSeen=true;
     if(m.sourceKey!==sourceKey||m.roomId!==roomId||m.role!==newRole)throw Error('The invitation does not match this source');
     if(m.profile!==roomProfile)throw Error('This invitation uses a different sound mode. Open its original invitation.');
-    selfId=m.selfId;roomIceServers=m.iceServers;const peerOptions:PeerOptions={selfId,roomId,iceServers:m.iceServers,canServe:()=>newRole==='host'||forwarding,sendSignal:(to,data)=>{if(generation===session&&ws===activeSocket&&peersEnabled&&peers.has(to))send({type:'signal',to,data})},onState:(id,state,detail)=>{if(generation!==session||!peers.has(id))return;peerStates.set(id,state);const states=['new','connecting','connected','disconnected','failed','closed'],reasons=['closed','duplicate control','control closed','control error','failed','offer failed','signalling failed','transfer failed','slot unavailable','unexpected ack','unexpected generation','bad frame','slot closed','object unavailable','peer timeout'];peerEvents.push((states.includes(state)?state:'other')+(detail?':'+(reasons.includes(detail)?detail:'other'):''));if(peerEvents.length>32)peerEvents.shift();display();if(state==='connected')void processActiveMedia().catch(error=>{if(generation===session)failure(error)})},onStats:()=>{if(generation===session)display()},maxObjectBytes:8*1024*1024,maxCacheBytes:64*1024*1024};
+    selfId=m.selfId;roomIceServers=m.iceServers;const peerOptions:PeerOptions={selfId,roomId,iceServers:m.iceServers,canServe:()=>newRole==='host'||forwarding,onSignalError:()=>{if(generation===session&&ws===activeSocket)failure(Error(SIGNAL_BUSY))},sendSignal:(to,data,current)=>{const member=peers.get(to);if(generation===session&&ws===activeSocket&&peersEnabled&&member)outgoing.enqueue(to,data,()=>peers.get(to)===member&&(!current||current()))},onState:(id,state,detail)=>{if(generation!==session||!peers.has(id))return;peerStates.set(id,state);const states=['new','connecting','connected','disconnected','failed','closed'],reasons=['closed','duplicate control','control closed','control error','failed','offer failed','signalling failed','transfer failed','slot unavailable','unexpected ack','unexpected generation','bad frame','slot closed','object unavailable','peer timeout'];peerEvents.push((states.includes(state)?state:'other')+(detail?':'+(reasons.includes(detail)?detail:'other'):''));if(peerEvents.length>32)peerEvents.shift();display();if(state==='connected')void processActiveMedia().catch(error=>{if(generation===session)failure(error)})},onStats:()=>{if(generation===session)display()},maxObjectBytes:8*1024*1024,maxCacheBytes:64*1024*1024};
     if(roomProfile)independentEngine=createPeerEngineV2(peerOptions);else engine=createPeerEngine(peerOptions);
     if(newRole==='viewer'&&roomProfile){independentViewer=createIndependentViewer({element:player,engine:independentEngine!,roomId,sourceKey,signal:controller.signal,isCurrent:()=>generation===session,suppliers,onState:(state,detail)=>{if(generation!==session)return;playbackState=state;$('playback-state').textContent=detail||state;display()},onStats:()=>{if(generation===session)display()},onError:error=>{if(generation===session)failure(error)}});$('viewer-profile').textContent='Sound priority preview. Use the buttons below to play or pause picture and sound together.';}
     else if(newRole==='viewer')playout=createPlayout({element:player,onState:(state,detail)=>{if(generation!==session)return;playbackState=state;$('playback-state').textContent=detail||state;if(state==='error')message(detail||'Playback failed. Use Rejoin live.',true);display()},onStats:()=>{if(generation===session)display()}});
@@ -168,7 +172,7 @@ async function connectRoom(info:{roomId:string;token:string;sourceKey:string;pro
    if(m.type==='head'){if(headFlushing)enqueueHead(m.head);else await acceptHead(m.head);}
   })().catch(error=>{if(generation!==session)return;if(!joined)joinFailed=true;if(error instanceof ViewingUnavailableError && joined){void leave().catch(()=>{}).then(()=>{if(session===generation+1)failure(error)});}else if(joined)failure(error);reject(error)})};
  }), 'Room join').finally(()=>signal.removeEventListener('abort',abortJoin));}catch(error){
-  const reason=signal.aborted?abortReason(signal):error;
+  disposeOutgoing();const reason=signal.aborted?abortReason(signal):error;
   if(socket){socket.onmessage=null;socket.onclose=null;socket.onerror=null;socket.close()}
   if(generation===session)await leave();
   throw reason;
