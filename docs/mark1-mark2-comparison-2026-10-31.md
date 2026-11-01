@@ -12,6 +12,14 @@ The separate-network follow-up at the earlier runtime `a87f741` completed three 
 
 The original empty-buffer defect was diagnosed and corrected; the original failures below remain historical evidence. The additional desktop WebKit live-audio probe failed its sound gate and physical Apple-device sound remains unqualified. Mark 1 has not been retested for these later slices. Product gaps remain: one media quality, no independent audio fallback, automatic network recovery, common-start policy or social features. The programme includes those features, but neither test counts nor these fixes establish overall superiority to Mark 1.
 
+## Independent-audio release update — 1 November
+
+The current deployed Mark 2 runtime is `fb42b8dbd230834afc468fd065bf2a6936b310d9` (PR 14), with the runtime-identical PR 15 verification correction on main `71f4a9476caf27def2c304a23e2c5dbeb2818e16`. An opt-in sound-priority room now signs and transfers audio separately and uses a native sound clock with muted-picture recovery. This reuses encoded AAC and retains the muxed picture stream; physical uplink and some duplicate AAC work remain. Standard invitations retain the v1 path. The preview currently needs standard MediaSource; ManagedMediaSource-only Apple devices remain unqualified.
+
+Its final local gate passed 272 unit checks and all 65 regression entries, current real-capture playback, three-case fresh-audio/recovery controls, paused-tail playback, sampled rolling/late-join resources and both peer profiles. The normal peer timing-change interval reached +48.3 ms against a 50 ms gate, only 1.7 ms margin; the negative-control timing summaries were inconclusive. All three public-control profiles passed 12/12 measured playback and source-health samples with exact served/archive bytes, source shutdown, timeout and audited cleanup. V2 and picture-only have native-end receipts; default A/V public evidence establishes source Stop rather than a new native-drain proof. These are generated local-browser tests, not a full event or family-device acceptance. [The evidence record](independent-audio-peer-2026-11-01.md) preserves failures and limitations.
+
+Mark 1 still has broader quality, traversal, common-start and social functions. Mark 2 now has a separately qualified peer-audio preview and more explicit lifecycle/integrity boundaries; that is progress in one area, not evidence of overall superiority. Current v2 has not been retested across separate family networks. The earlier baseline table and failures below remain historical. Manual lower-data presets are the next bounded feature; chat and clubs remain in the authorised programme.
+
 ## Original baseline comparison
 
 ## Operation and function

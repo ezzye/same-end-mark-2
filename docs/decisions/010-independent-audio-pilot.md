@@ -1,6 +1,6 @@
 # 010 — Independent audio in an opt-in family-pilot profile
 
-Date: 1 November 2026. Status: local implementation and adversarial gates passed; merge, deployment and public-service checks pending. This extends the isolated pilot, not the complete `semk2/1` baseline or physical-device qualification.
+Date: 1 November 2026. Status: released as an opt-in invited-alpha preview in [PR 14](https://github.com/ezzye/same-end-mark-2/pull/14), runtime `fb42b8d`, after local, independent critic and exact public-service release gates. [PR 15](https://github.com/ezzye/same-end-mark-2/pull/15) fixes only verification bookkeeping and builds the same runtime. This extends the isolated pilot, not the complete `semk2/1` baseline or physical-device qualification.
 
 A muxed media element can stop sound when its selected picture buffer runs out. The pilot therefore adds an explicitly negotiated `independent-audio-v2` room and invitation mode with `semk2-pilot/2` signed heads. Standard invitations keep `semk2-pilot/1`. Unknown or mixed profiles fail explicitly. The host chooses the preview; it remains off by default.
 
