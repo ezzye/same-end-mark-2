@@ -105,3 +105,17 @@ test('v1 and v2 create a passive host link before a delayed offer',async()=>{
   }finally{await f.close()}
  }}finally{globalThis.RTCPeerConnection=previousPC;if(previousCrypto===undefined)delete globalThis.crypto}
 });
+for(const [profile,capability,expectBatch] of [[true,true,true],[true,false,false],[false,true,false]]){
+ test(`signal capability is ${expectBatch?'used':'not used'} for ${profile?'v2':'v1'}`,async()=>{
+  const f=await setup(profile);try{
+   f.api.setConfig({testMode:false,maxPeers:4,signalPath:'/signal',signalBatchV2:capability});
+   // The queue is created during connectRoom; this setup's join has already
+   // started, so start a fresh owned session with the selected config.
+   await f.api.leave();const join=f.api.connectRoom(f.info,'viewer');void join.catch(()=>{});const socket=Socket.instances.at(-1);
+   socket.emit(welcome(f,[peer(A)],false));await join;const engine=f.engines.at(-1);
+   for(const track of ['audio','muxed'])engine.options.sendSignal(A,{track,signal:{description:{type:'offer',sdp:'x'}}},()=>true);
+   await new Promise(r=>setTimeout(r,200));const messages=socket.sent.filter(m=>m.type==='signal'||m.type==='signal-batch');
+   assert.equal(messages[0]?.type,expectBatch?'signal-batch':'signal');if(expectBatch)assert.equal(messages[0].items.length,2);
+  }finally{await f.close()}
+ });
+}

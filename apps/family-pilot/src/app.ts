@@ -34,11 +34,11 @@ async function roomRequest(path:string,init:RequestInit,signal:AbortSignal){
  catch(error){if(signal.aborted)throw abortReason(signal);throw error}
  finally{clearTimeout(timer);signal.removeEventListener('abort',onAbort)}
 }
-type Config={testMode:boolean;signalPath?:string;signalUrl?:string;socketAuth?:'ticket';maxPeers:number};
+type Config={testMode:boolean;signalPath?:string;signalUrl?:string;socketAuth?:'ticket';signalBatchV2?:boolean;maxPeers:number};
 function validConfig(value:unknown): value is Config {
  if(!value || typeof value!=='object')return false;
  const c=value as Record<string,unknown>;
- if(typeof c.testMode!=='boolean' || !Number.isInteger(c.maxPeers) || (c.maxPeers as number)<1 || (c.maxPeers as number)>8 || (c.socketAuth!==undefined && c.socketAuth!=='ticket'))return false;
+ if(typeof c.testMode!=='boolean' || !Number.isInteger(c.maxPeers) || (c.maxPeers as number)<1 || (c.maxPeers as number)>8 || (c.socketAuth!==undefined && c.socketAuth!=='ticket') || (c.signalBatchV2!==undefined && typeof c.signalBatchV2!=='boolean'))return false;
  const validUrl=()=>{if(typeof c.signalUrl!=='string' || !c.signalUrl.trim())return false;try{const u=new URL(c.signalUrl);return (u.protocol==='wss:' || (u.protocol==='ws:' && location.protocol!=='https:')) && !!u.hostname && !u.username && !u.password && !u.hash}catch{return false}};
  const validPath=()=>{if(typeof c.signalPath!=='string' || !c.signalPath.startsWith('/') || c.signalPath.startsWith('//') || c.signalPath.includes('#') || c.signalPath.includes('\\'))return false;try{return new URL(c.signalPath,location.origin).origin===location.origin}catch{return false}};
  return (c.signalUrl===undefined || validUrl()) && (c.signalPath===undefined || validPath()) && (validUrl() || validPath());
@@ -118,7 +118,7 @@ async function connectRoom(info:{roomId:string;token:string;sourceKey:string;pro
   if(generation!==session)throw new DOMException('Join cancelled','AbortError');
  }
  const activeSocket=socket=ws=new WebSocket(url,ticket?['semk2',ticket]:undefined),sessionSignal=controller.signal;
- const outgoing=createSignalQueue({signal,current:()=>generation===session&&ws===activeSocket&&peersEnabled,send:wire=>{if(activeSocket.readyState!==WebSocket.OPEN)throw Error('closed');activeSocket.send(wire)},error:text=>{if(generation===session&&ws===activeSocket)failure(Error(text))}});
+ const outgoing=createSignalQueue({signal,batch:roomProfile===INDEPENDENT_AUDIO_PROFILE&&config.signalBatchV2===true,current:()=>generation===session&&ws===activeSocket&&peersEnabled,send:wire=>{if(activeSocket.readyState!==WebSocket.OPEN)throw Error('closed');activeSocket.send(wire)},error:text=>{if(generation===session&&ws===activeSocket)failure(Error(text))}});
  sessionSignal.addEventListener('abort',outgoing.dispose,{once:true});disposeOutgoing=()=>{outgoing.dispose();sessionSignal.removeEventListener('abort',outgoing.dispose)};
  let abortJoin=()=>{};
  await limit(new Promise<void>((resolve,reject)=>{

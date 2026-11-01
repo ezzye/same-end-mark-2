@@ -4,6 +4,8 @@ export const GATEWAY_ERROR = 'The room service could not deliver a connection up
 export const GATEWAY_BUSY = 'The room service is busy. Use Rejoin live to retry.';
 
 const SEND_INTERVAL_MS = 500;
+const COALESCE_MS = 150;
+const MAX_BATCH = 8;
 const MAX_AGE_MS = 10_000;
 const MAX_PENDING = 64;
 const MAX_PENDING_BYTES = 512 * 1024;
@@ -37,9 +39,10 @@ function isRoutedCandidate(value: unknown): boolean {
   return kind==='srflx' || kind==='prflx' || kind==='relay';
 }
 
-type Job = {wire: string; bytes: number; priority: number; created: number; current: () => boolean};
+type Job = {to: string; wire: string; bytes: number; priority: number; created: number; current: () => boolean};
 type Options = {
   signal: AbortSignal;
+  batch?: boolean;
   current: () => boolean;
   send: (wire: string) => void;
   error: (message: string) => void;
@@ -92,13 +95,29 @@ export function createSignalQueue(options: Options) {
         timer = schedule(pump, Math.min(delay, expiry));
         return;
       }
-      // Stable within each class: descriptions, routed ICE, then other signals.
-      const best = Math.min(...jobs.map(job => job.priority));
-      const priorityIndex = jobs.findIndex(job => job.priority === best);
-      const job = jobs.splice(priorityIndex, 1)[0];
-      pendingBytes -= job.bytes;
+      // Preserve each target’s priority order; unrelated targets need not block a batch.
+      const ordered = jobs.map((job,index)=>({job,index})).sort((a,b)=>a.job.priority-b.job.priority||a.index-b.index);
+      const first = ordered[0].job;
+      if(options.batch && time-first.created<COALESCE_MS){
+        timer=schedule(pump,Math.min(COALESCE_MS-(time-first.created),MAX_AGE_MS-(time-first.created)));
+        return;
+      }
+      const selected: Job[] = [first];
+      let wire=first.wire;
+      if(options.batch){
+        for(const {job} of ordered.slice(1)){
+          if(selected.length>=MAX_BATCH)break;
+          if(job.to!==first.to)continue;
+          const candidate=[...selected,job];
+          const packed=JSON.stringify({type:'signal-batch',to:first.to,items:candidate.map(item=>JSON.parse(item.wire).data)});
+          if(new TextEncoder().encode(packed).length>MAX_MESSAGE_BYTES)break;
+          selected.push(job);wire=packed;
+        }
+      }
+      const chosen=new Set(selected);jobs=jobs.filter(job=>!chosen.has(job));
+      for(const job of selected)pendingBytes-=job.bytes;
       try {
-        options.send(job.wire);
+        options.send(wire);
         lastSent = now();
       } catch {
         // The socket's outcome is unknown. Do not retry or send later jobs.
@@ -126,7 +145,7 @@ export function createSignalQueue(options: Options) {
         const value = JSON.parse(wire).data as {description?: unknown; candidate?:unknown; signal?:{description?:unknown; candidate?:unknown}} | null;
         const description = !!(value?.description || value?.signal?.description);
         const routed = isRoutedCandidate(value?.candidate) || isRoutedCandidate(value?.signal?.candidate);
-        jobs.push({wire, bytes, priority:description?0:routed?1:2, created:now(), current});
+        jobs.push({to, wire, bytes, priority:description?0:routed?1:2, created:now(), current});
         pendingBytes += bytes;
         if (timer === undefined) pump();
       } catch { reportBusy(); }

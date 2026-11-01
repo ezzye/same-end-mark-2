@@ -1,6 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {makeAdapter} from '../infra/aws-control.mjs';
 const sourceKey='A'.repeat(43),origin='https://example.lambda-url.eu-west-2.on.aws',secret='S'.repeat(43);
-function fixture(){let time=Date.now(),hook;const db=new Map(),sent=[],disconnected=[];const store={async get(k){return structuredClone(db.get(k)||null)},async transact(ops){if(hook)await hook(ops);if(ops.some(o=>(db.get(o.key)?.version)!==o.expected))return false;for(const o of ops)if(o.remove)db.delete(o.key);else db.set(o.key,{version:(o.expected??0)+1,data:structuredClone(o.data)});return true}};const run=makeAdapter({store,secret,signalUrl:'wss://example.execute-api.eu-west-2.amazonaws.com/pilot',post:async(id,data)=>sent.push([id,JSON.parse(data)]),disconnect:async id=>disconnected.push(id),readAsset:async()=>'<html></html>',now:()=>time});const http=async(path,body,extra={})=>run({rawPath:path,requestContext:{domainName:new URL(origin).host,http:{method:body?'POST':'GET'}},headers:{origin,...extra},...(body?{body:JSON.stringify(body)}:{})});const create=async()=>{const r=await http('/api/rooms',{sourceKey},{'x-create-key':secret});return JSON.parse(r.body)};const ticket=async(room,token)=>{const r=await http('/api/socket-ticket',{roomId:room.roomId,token,sourceKey,forwarding:true});return JSON.parse(r.body).ticket};const connect=async(id,t)=>run({requestContext:{routeKey:'$connect',connectionId:id},headers:{origin,'sec-websocket-protocol':`semk2, ${t}`}});const message=async(id,m)=>run({requestContext:{routeKey:'$default',connectionId:id},body:JSON.stringify(m)});const auth=(id,r,t)=>message(id,{type:'auth',roomId:r.roomId,token:t,sourceKey,forwarding:true});return {db,sent,disconnected,run,http,create,ticket,connect,message,auth,setHook:x=>hook=x,advance:ms=>time+=ms}}
+function fixture(){let time=Date.now(),hook,postHook;const db=new Map(),sent=[],disconnected=[];const store={async get(k){return structuredClone(db.get(k)||null)},async transact(ops){if(hook)await hook(ops);if(ops.some(o=>(db.get(o.key)?.version)!==o.expected))return false;for(const o of ops)if(o.remove)db.delete(o.key);else db.set(o.key,{version:(o.expected??0)+1,data:structuredClone(o.data)});return true}};const run=makeAdapter({store,secret,signalUrl:'wss://example.execute-api.eu-west-2.amazonaws.com/pilot',post:async(id,data)=>{const value=JSON.parse(data);sent.push([id,value]);if(postHook)await postHook(id,value)},disconnect:async id=>disconnected.push(id),readAsset:async()=>'<html></html>',now:()=>time});const http=async(path,body,extra={})=>run({rawPath:path,requestContext:{domainName:new URL(origin).host,http:{method:body?'POST':'GET'}},headers:{origin,...extra},...(body?{body:JSON.stringify(body)}:{})});const create=async()=>{const r=await http('/api/rooms',{sourceKey},{'x-create-key':secret});return JSON.parse(r.body)};const ticket=async(room,token)=>{const r=await http('/api/socket-ticket',{roomId:room.roomId,token,sourceKey,forwarding:true});return JSON.parse(r.body).ticket};const connect=async(id,t)=>run({requestContext:{routeKey:'$connect',connectionId:id},headers:{origin,'sec-websocket-protocol':`semk2, ${t}`}});const message=async(id,m)=>run({requestContext:{routeKey:'$default',connectionId:id},body:JSON.stringify(m)});const auth=(id,r,t)=>message(id,{type:'auth',roomId:r.roomId,token:t,sourceKey,forwarding:true});return {db,sent,disconnected,run,http,create,ticket,connect,message,auth,setHook:x=>hook=x,setPostHook:x=>postHook=x,advance:ms=>time+=ms}}
 
 test('ticket single use, origin, token and room capacity are enforced atomically',async()=>{const f=fixture(),room=await f.create();assert.equal((await f.http('/api/socket-ticket',{roomId:room.roomId,sourceKey,token:'bad'})).statusCode,403);const t=await f.ticket(room,room.hostToken);assert.equal((await f.connect('h',t)).statusCode,200);assert.equal((await f.connect('replay',t)).statusCode,403);await f.auth('h',room,room.hostToken);assert.equal(f.sent.at(-1)[1].type,'welcome');const tickets=await Promise.all(Array.from({length:8},()=>f.ticket(room,room.viewerToken)));const results=await Promise.all(tickets.map((t,i)=>f.connect(`v${i}`,t)));assert.equal(results.filter(x=>x.statusCode===200).length,7);const other=await f.ticket(room,room.hostToken);assert.equal(other,undefined);});
 
@@ -27,3 +27,69 @@ function v2Head(roomId,n){const now=Date.now(),map={timescale:48000,firstPtsTick
 async function v2Session(){const f=fixture(),profile='independent-audio-v2',r=JSON.parse((await f.http('/api/rooms',{sourceKey,profile},{'x-create-key':secret})).body);for(const [id,token] of [['h',r.hostToken],['v',r.viewerToken]]){const body={roomId:r.roomId,token,sourceKey,forwarding:true,profile};const ticket=JSON.parse((await f.http('/api/socket-ticket',body)).body).ticket;assert.equal((await f.connect(id,ticket)).statusCode,200);assert.equal((await f.message(id,{type:'auth',...body})).statusCode,200);}return {f,r};}
 test('v2 delayed CAS loser is ignored without writing or broadcasting and host continues',async()=>{const {f,r}=await v2Session(),h1=v2Head(r.roomId,1),h2=v2Head(r.roomId,2),h3=v2Head(r.roomId,3);let release,started;const waiting=new Promise(resolve=>release=resolve),seen=new Promise(resolve=>started=resolve);let delayed=false;f.setHook(async ops=>{if(!delayed&&ops.some(o=>o.data?.head?.sequence===1)){delayed=true;started();await waiting}});const old=f.message('h',{type:'head',head:h1});await seen;assert.equal((await f.message('h',{type:'head',head:h2})).statusCode,200);const committed=structuredClone(f.db.get('ROOM#0')),sent=f.sent.length;release();assert.equal((await old).statusCode,200);assert.deepEqual(f.db.get('ROOM#0'),committed);assert.equal(f.sent.length,sent);assert.equal(f.disconnected.includes('h'),false);assert.ok(f.db.has('CONN#h'));assert.equal(committed.data.members.h.ready,true);assert.equal((await f.message('h',{type:'head',head:h3})).statusCode,200);assert.equal(f.db.get('ROOM#0').data.head.sequence,3);assert.deepEqual(f.sent.filter(([id,m])=>id==='v'&&m.type==='head').map(([,m])=>m.head.sequence),[2,3]);});
 test('v2 same sequence conflict, epoch change and malformed stale heads reject',async()=>{for(const kind of ['conflict','epoch','malformed']){const {f,r}=await v2Session(),head=v2Head(r.roomId,2);assert.equal((await f.message('h',{type:'head',head})).statusCode,200);const bad=structuredClone(head);if(kind==='conflict')bad.signature='B'.repeat(85)+'A';if(kind==='epoch'){bad.epochId='B'.repeat(42)+'A';bad.sequence=1}if(kind==='malformed'){bad.sequence=1;delete bad.tracks.audio.init}assert.equal((await f.message('h',{type:'head',head:bad})).statusCode,403,kind);assert.ok(f.disconnected.includes('h'),kind);}});
+
+test('authenticated v2 batch validates every item before forwarding ordinary signals',async()=>{
+ const {f}=await v2Session();const viewer=f.sent.find(([id,m])=>id==='v'&&m.type==='welcome')[1].selfId;
+ const data=track=>({track,signal:{candidate:{candidate:'candidate:1 1 udp 1 192.0.2.1 4 typ host'}}});
+ const items=[data('audio'),data('muxed')],before=f.sent.length;
+ assert.equal((await f.message('h',{type:'signal-batch',to:viewer,items})).statusCode,200);
+ assert.deepEqual(f.sent.slice(before).map(([id,m])=>({id,type:m.type,data:m.data})),items.map(data=>({id:'v',type:'signal',data})));
+ const beforeInvalid=f.sent.filter(([id,m])=>id==='v'&&m.type==='signal').length;
+ assert.equal((await f.message('h',{type:'signal-batch',to:viewer,items:[data('audio'),{track:'bad'}]})).statusCode,403);
+ assert.equal(f.sent.filter(([id,m])=>id==='v'&&m.type==='signal').length,beforeInvalid);
+});
+test('batch rejects non-v2 and unauthenticated senders',async()=>{
+ const f=fixture(),old=await f.create(),ticket=await f.ticket(old,old.hostToken);await f.connect('h',ticket);await f.auth('h',old,old.hostToken);
+ const message={type:'signal-batch',to:'missing',items:[{track:'audio',signal:{description:{type:'offer',sdp:'x'}}}]};
+ assert.equal((await f.message('h',message)).statusCode,403);assert.equal((await f.message('not-connected',message)).statusCode,403);
+});
+test('v2 rejects oversize count, extra fields and late invalid signals before forwarding',async()=>{
+ const signal={track:'audio',signal:{candidate:{candidate:'candidate:1 1 udp 1 192.0.2.1 4 typ host'}}};
+ for(const items of [[],Array(9).fill(signal),[signal,{...signal,extra:true}]]){
+  const {f}=await v2Session(),viewer=f.sent.find(([id,m])=>id==='v'&&m.type==='welcome')[1].selfId,before=f.sent.filter(([id,m])=>id==='v'&&m.type==='signal').length;
+  assert.equal((await f.message('h',{type:'signal-batch',to:viewer,items})).statusCode,403);
+  assert.equal(f.sent.filter(([id,m])=>id==='v'&&m.type==='signal').length,before);
+ }
+});
+
+test('batch rechecks membership between independently delivered signal frames',async()=>{
+ for(const departed of ['h','v']){
+  const {f}=await v2Session(),viewer=f.sent.find(([id,m])=>id==='v'&&m.type==='welcome')[1].selfId;
+  f.setPostHook(async(id,value)=>{if(id==='v'&&value.type==='signal')delete f.db.get('ROOM#0').data.members[departed]});
+  const signal={track:'audio',signal:{candidate:{candidate:'candidate:1 1 udp 1 192.0.2.1 4 typ host'}}},before=f.sent.filter(([id,m])=>id==='v'&&m.type==='signal').length;
+  assert.equal((await f.message('h',{type:'signal-batch',to:viewer,items:[signal,signal]})).statusCode,200);
+  assert.equal(f.sent.filter(([id,m])=>id==='v'&&m.type==='signal').length-before,1);
+ }
+});
+
+test('actual paced queue and authenticated handler deliver two-peer two-lane startup sooner with capability',async()=>{
+ const {build}=await import('esbuild');
+ const built=await build({entryPoints:['src/signal-queue.ts'],bundle:true,write:false,format:'esm',platform:'node'});
+ const {createSignalQueue}=await import(`data:text/javascript;base64,${Buffer.from(built.outputFiles[0].contents).toString('base64')}`);
+ async function run(batch){
+  const {f,r}=await v2Session(),profile='independent-audio-v2';
+  const body={roomId:r.roomId,token:r.viewerToken,sourceKey,forwarding:true,profile};
+  const ticket=JSON.parse((await f.http('/api/socket-ticket',body)).body).ticket;
+  assert.equal((await f.connect('w',ticket)).statusCode,200);assert.equal((await f.message('w',{type:'auth',...body})).statusCode,200);
+  const targets=['v','w'].map(id=>f.sent.find(([who,m])=>who===id&&m.type==='welcome')[1].selfId);
+  let time=0,nextId=0;const timers=new Map(),pending=[],writes=[],controller=new AbortController();
+  const queue=createSignalQueue({batch,signal:controller.signal,current:()=>true,now:()=>time,
+   send:wire=>{writes.push(time);pending.push(f.message('h',JSON.parse(wire)))},error:()=>assert.fail('unexpected queue failure'),
+   schedule:(fn,delay)=>{const id=++nextId;timers.set(id,{fn,at:time+delay});return id},cancel:id=>timers.delete(id)});
+  async function advance(end){while(true){const next=[...timers.entries()].sort((a,b)=>a[1].at-b[1].at)[0];if(!next||next[1].at>end)break;timers.delete(next[0]);time=next[1].at;next[1].fn();for(const result of await Promise.all(pending.splice(0)))assert.equal(result.statusCode,200)}time=end;}
+  const sdp='v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n';
+  for(const track of ['audio','muxed'])for(const to of targets)queue.enqueue(to,{track,signal:{description:{type:'offer',sdp}}},()=>true);
+  await advance(50);
+  for(const track of ['audio','muxed'])for(const to of targets)queue.enqueue(to,{track,signal:{candidate:{candidate:'candidate:1 1 udp 1 192.0.2.1 4 typ srflx'}}},()=>true);
+  await advance(1000);const delivered=f.sent.filter(([id,message])=>['v','w'].includes(id)&&message.type==='signal');
+  controller.abort();return {writes,delivered};
+ }
+ const legacy=await run(false),batched=await run(true);
+ assert.ok(legacy.delivered.length<8);assert.equal(batched.delivered.length,8);
+ assert.deepEqual(batched.writes,[150,650]);
+ for(const id of ['v','w']){
+  const items=batched.delivered.filter(([to])=>to===id).map(([,message])=>message.data);
+  assert.equal(items.length,4);assert.deepEqual(items.map(x=>x.track),['audio','muxed','audio','muxed']);
+  assert.equal(items.filter(x=>x.signal.description).length,2);assert.equal(items.filter(x=>x.signal.candidate).length,2);
+ }
+});

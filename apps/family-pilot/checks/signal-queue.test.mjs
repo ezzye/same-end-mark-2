@@ -6,12 +6,13 @@ const result = await build({entryPoints:['src/signal-queue.ts'], bundle:true, wr
 const source = Buffer.from(result.outputFiles[0].contents).toString('base64');
 const {createSignalQueue, classifyUntypedMessage, SIGNAL_BUSY, GATEWAY_ERROR, GATEWAY_BUSY} = await import(`data:text/javascript;base64,${source}`);
 
-function fixture({throwAt = Infinity} = {}) {
+function fixture({throwAt = Infinity, batch = false} = {}) {
   let time = 0, nextId = 0, attempts = 0, valid = true;
   const timers = new Map(), sent = [], errors = [];
   const controller = new AbortController();
   const queue = createSignalQueue({
     signal: controller.signal,
+    batch,
     current: () => valid,
     send: wire => {
       if (++attempts === throwAt) throw Error('private detail');
@@ -209,4 +210,29 @@ test('stale routed candidates are discarded and queued hosts can expire visibly'
   assert.equal(f.sent.some(([,m])=>m.data.candidate?.candidate===ice('srflx','8').candidate),false);
   assert.equal(f.sent.some(([,m])=>m.data.candidate?.candidate===ice('host','1').candidate),false);
   assert.ok(f.errors.includes(SIGNAL_BUSY));
+});
+
+test('eight v2 signals batch after 150 ms with 500 ms between actual writes',()=>{
+ const f=fixture({batch:true});for(let i=0;i<8;i++)f.queue.enqueue('peer',{track:i%2?'audio':'muxed',signal:{description:{type:'offer',n:i}}},()=>true);
+ f.advance(149);assert.equal(f.sent.length,0);f.advance(1);assert.equal(f.sent.length,1);assert.equal(f.sent[0][1].type,'signal-batch');assert.deepEqual(f.sent[0][1].items.map(x=>x.signal.description.n),[0,1,2,3,4,5,6,7]);
+ for(let i=0;i<2;i++)f.queue.enqueue('peer',{track:'audio',signal:{description:{type:'answer',n:i}}},()=>true);
+ f.advance(499);assert.equal(f.sent.length,1);f.advance(1);assert.deepEqual(f.sent.map(x=>x[0]),[150,650]);
+});
+test('batch preserves target order, rejects stale work and bounds envelope bytes',()=>{
+ const f=fixture({batch:true});let live=true;
+ f.queue.enqueue('a',{track:'audio',signal:{description:{type:'offer',n:1}}},()=>true);
+ f.queue.enqueue('b',{track:'audio',signal:{description:{type:'offer',n:2}}},()=>true);
+ f.queue.enqueue('a',{track:'audio',signal:{description:{type:'offer',n:3}}},()=>true);
+ f.queue.enqueue('a',{track:'audio',signal:{description:{type:'offer',n:4}}},()=>live);live=false;
+ f.advance(2000);assert.deepEqual(f.sent.map(x=>x[1].to),['a','b']);assert.equal(f.sent.length,2);assert.deepEqual(f.sent[0][1].items.map(x=>x.signal.description.n),[1,3]);
+ const g=fixture({batch:true});for(let i=0;i<4;i++)g.queue.enqueue('a',{track:'audio',signal:{description:{type:'offer',s:'x'.repeat(14000),n:i}}},()=>true);g.advance(1000);
+ assert.equal(g.sent.length,2);for(const [,value] of g.sent)assert.ok(Buffer.byteLength(JSON.stringify(value))<=30*1024);
+});
+test('batch abort and send exceptions retire queued jobs without retry',()=>{
+ const f=fixture({batch:true});for(let i=0;i<5;i++)f.queue.enqueue('a',{track:'audio',signal:{description:{type:'offer'}}},()=>true);f.controller.abort();f.advance(2000);assert.equal(f.sent.length,0);
+ const g=fixture({batch:true,throwAt:1});for(let i=0;i<9;i++)g.queue.enqueue('a',{track:'audio',signal:{description:{type:'offer'}}},()=>true);g.advance(2000);assert.equal(g.attempts(),1);assert.deepEqual(g.errors,[SIGNAL_BUSY]);
+});
+test('batch never exceeds eight jobs and expired jobs remain visible as busy',()=>{
+ const f=fixture({batch:true});for(let i=0;i<9;i++)f.queue.enqueue('a',{track:'audio',signal:{description:{type:'offer',n:i}}},()=>true);f.advance(650);assert.equal(f.sent[0][1].items.length,8);assert.equal(f.sent[1][1].type,'signal');assert.equal(f.sent[1][1].data.signal.description.n,8);
+ const g=fixture({batch:true});for(let i=0;i<64;i++)g.queue.enqueue('a',{track:'audio',signal:{description:{type:'offer',s:'x'.repeat(14000),n:i}}},()=>true);g.advance(12000);assert.ok(g.errors.includes(SIGNAL_BUSY));assert.ok(g.sent.every(([,value])=>Buffer.byteLength(JSON.stringify(value))<=30*1024));
 });
