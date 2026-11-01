@@ -27,10 +27,44 @@ RTCDataChannel.prototype.send = function(data: any) {
   return (nativeSend as any).call(this,data);
 };
 let socket: WebSocket | undefined, engine: any, latest: any, profile: string | null = null;
+// Bounded diagnostic-only channel state; no SDP, addresses or payloads.
+const nativePC = globalThis.RTCPeerConnection;
+const observedPCs: {pc: RTCPeerConnection; channels: RTCDataChannel[]}[] = [];
+let pcOverflow = false;
+if (nativePC) {
+  globalThis.RTCPeerConnection = class extends nativePC {
+    constructor(config?: RTCConfiguration) {
+      super(config);
+      const entry = {pc:this as RTCPeerConnection,channels:[] as RTCDataChannel[]};
+      if(observedPCs.length<32) observedPCs.push(entry); else pcOverflow=true;
+      this.addEventListener('datachannel',event=>{if(entry.channels.length<16)entry.channels.push(event.channel);else pcOverflow=true;});
+    }
+    createDataChannel(label:string, options?:RTCDataChannelInit) {
+      const channel=super.createDataChannel(label,options);
+      const entry=observedPCs.find(item=>item.pc===this);
+      if(entry){if(entry.channels.length<16)entry.channels.push(channel);else pcOverflow=true;}
+      return channel;
+    }
+  };
+}
+const safeReason=(value:unknown)=>{
+  const text=value instanceof Error?value.message:String(value||'');
+  return ['peer timeout','object unavailable','control unavailable','control closed','control error','signalling failed','transfer failed','peer closed','addressed fetch timed out','no supplier available'].includes(text)?text:(text?'other':'none');
+};
+const diagnostic=(target?:string)=>({
+  ready:!!engine, stopped, error:safeReason(error), backlog, backlogBytes, pcOverflow,
+  members:members.size, targetLanes:target ? laneStates.get(target) ?? {} : {}, peerStates:[...states.values()].map(value=>['new','connecting','connected','disconnected','failed','closed','lane-closed'].includes(value)?value:'other').slice(0,32),
+  stats:Object.fromEntries(Object.entries(engine?.stats() ?? {}).filter(([key,value])=>/^(?:(?:audio|muxed)\.)?(?:pcCreated|activePC|channels|offers|staleIceCandidates)$/.test(key)&&typeof value==='number')),
+  pcs:observedPCs.map(({pc,channels})=>({state:pc.connectionState,signalingState:pc.signalingState,channels:channels.map(channel=>({label:/^(?:v2-(?:audio|muxed)-)?(?:control|slot-[01])$/.test(channel.label)?channel.label:'other',state:channel.readyState}))})),
+  wire:wire.snapshot().records.map(record=>({track:record.track,channel:record.channel,request:!!record.request,response:record.response,openAcknowledged:record.openAcknowledged})),
+  unexpectedCount:wire.snapshot().unexpected.length,
+});
+
 let selfId = '', stopped = false, error = '', backlog = 0, backlogBytes = 0;
 let startupTimer: ReturnType<typeof setTimeout> | undefined, startupReady = false;
 const lifetime = new AbortController();
 const members = new Map<string, any>(), states = new Map<string, string>();
+const laneStates = new Map<string, Record<string,string>>();
 let serial: Promise<void> = Promise.resolve();
 const ensure = () => { if (stopped) throw new DOMException('Closed', 'AbortError'); };
 const send = (message: unknown) => { ensure(); if (socket?.readyState !== WebSocket.OPEN) throw Error('Control socket unavailable'); socket.send(JSON.stringify(message)); };
@@ -39,6 +73,7 @@ async function accept(head: any, roomId: string, key: string) {
   else { await verifyHead(head, roomId, key); if (!latest || head.sequence > latest.sequence) latest = head; }
 }
 async function link(peer: any) {
+  if(members.get(peer.id)!==peer)laneStates.delete(peer.id);
   members.set(peer.id, peer);
   if (selfId < peer.id) await engine.connect(peer.id, true);
 }
@@ -68,14 +103,14 @@ async function start(invitation: string) {
       if (m.type === 'welcome') {
         if (engine || m.roomId !== roomId || m.sourceKey !== key || m.role !== 'viewer' || (m.profile ?? null) !== profile) throw Error('Invalid welcome');
         selfId = m.selfId;
-        const options = {selfId,roomId,iceServers:m.iceServers,canServe:false,sendSignal:(to:string,data:unknown)=>send({type:'signal',to,data}),onState:(id:string,state:string)=>states.set(id,state)};
+        const options = {selfId,roomId,iceServers:m.iceServers,canServe:false,sendSignal:(to:string,data:unknown)=>send({type:'signal',to,data}),onState:(id:string,state:string)=>states.set(id,state),onLaneState:(id:string,track:string,state:string)=>{const current=laneStates.get(id)??{};if(track==='audio'||track==='muxed')current[track]=['new','connecting','connected','disconnected','failed','closed'].includes(state)?state:'other';laneStates.set(id,current)}};
         engine = profile ? createPeerEngineV2(options) : createPeerEngine(options);
         if (m.head) await accept(m.head,roomId,key);
         ensure(); startupReady = true; clearTimeout(startupTimer); startupTimer = undefined;
         for (const peer of m.peers || []) await link(peer);
       } else if (!engine) throw Error('Control before welcome');
       else if (m.type === 'peer-joined') await link(m.peer);
-      else if (m.type === 'peer-left') { members.delete(m.id); engine.closePeer(m.id); }
+      else if (m.type === 'peer-left') { members.delete(m.id); laneStates.delete(m.id); engine.closePeer(m.id); }
       else if (m.type === 'signal') { if (!members.has(m.from)) throw Error('Signal from unknown member'); await engine.handleSignal(m.from,m.data); }
       else if (m.type === 'head') await accept(m.head,roomId,key);
       else if (m.type === 'error') throw Error('Control rejected');
@@ -87,8 +122,10 @@ async function start(invitation: string) {
 const has = (d: any) => profile ? engine.has(d.infoHash,d.track) : engine.has(d.infoHash);
 (window as any).mobileRequester = {
   start,
+  diagnostic,
+  readyFor: (id:string) => !!engine && members.has(id) && !!profile && laneStates.get(id)?.audio==='connected' && laneStates.get(id)?.muxed==='connected',
   has: (descriptor: any) => !!engine && has(descriptor),
   state: () => ({ready:!!engine, selfId, error, peers:[...members.values()].map(p=>({id:p.id,role:p.role,forwarding:p.forwarding,state:states.get(p.id)})), candidates:latest ? (profile ? [...latest.tracks.audio.media,...latest.tracks.muxed.media] : latest.objects.filter((x:any)=>x.kind==='media')).map((d:any)=>({descriptor:d,present:has(d)})) : [], stats:engine?.stats() ?? null, wire:wire.snapshot()}),
   async request(descriptor:any, peer:string) { ensure(); if (!engine || !members.has(peer) || has(descriptor)) throw Error('Requester lacks eligible uncached request'); const signed = latest && (profile ? [...latest.tracks.audio.media,...latest.tracks.muxed.media] : latest.objects).some((d:any)=>JSON.stringify(d)===JSON.stringify(descriptor)); if (!signed) throw Error('Descriptor not in verified latest head'); wire.begin(peer, descriptor.track, descriptor.infoHash, !!profile); try {const bytes=await engine.fetch(descriptor,[peer]); return {length:bytes.length,sha256:Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes as BufferSource)),x=>x.toString(16).padStart(2,'0')).join(''),present:has(descriptor)};} finally {wire.end();} },
-  close() { stopped=true; lifetime.abort(); clearTimeout(startupTimer); engine?.close(); socket?.close(); RTCDataChannel.prototype.send = nativeSend; },
+  close() { stopped=true; lifetime.abort(); clearTimeout(startupTimer); engine?.close(); socket?.close(); RTCDataChannel.prototype.send = nativeSend; if(nativePC)globalThis.RTCPeerConnection=nativePC; },
 };

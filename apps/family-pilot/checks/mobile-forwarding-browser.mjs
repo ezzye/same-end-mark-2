@@ -301,7 +301,7 @@ async function runCase(spec) {
     assert(identity.selfId && identity.profile === (spec.v2 ? "independent-audio-v2" : null));
     await requester.goto(base + "/");
     await requester.evaluate(invite => window.mobileRequester.start(invite), invitation);
-    await wait(async () => {const state=await requester.evaluate(()=>window.mobileRequester.state()); if(state.error) throw Error("requester: "+state.error); return state.ready && state.peers.some(p=>p.id===identity.selfId && p.state==="connected");}, "requester connected", 30000);
+    await wait(async () => {const state=await requester.evaluate(()=>window.mobileRequester.state()); if(state.error) throw Error("requester: "+state.error); return state.ready && state.peers.some(p=>p.id===identity.selfId && p.state==="connected") && (!spec.v2 || await requester.evaluate(id=>window.mobileRequester.readyFor(id),identity.selfId));}, "requester connected", 30000);
     const transfers=[];
     for (const track of spec.v2 ? ["audio","muxed"] : ["muxed"]) {
       const candidate = await wait(async () => {
@@ -321,6 +321,10 @@ async function runCase(spec) {
       let received, rejection;
       try {received=await bound(requester.evaluate(([d,id])=>window.mobileRequester.request(d,id),[candidate,identity.selfId]),"addressed fetch",15000);} catch(e) {rejection=e.message;}
       const afterWire=await requester.evaluate(()=>window.mobileRequester.state());
+      // Save before assertions so a missing response retains bounded evidence.
+      record.requestDiagnostic={track,rejection:rejection ? (rejection.match(/(?:^|Error: )(peer timeout|object unavailable|control unavailable|control closed|control error|signalling failed|transfer failed|peer closed|addressed fetch timed out|no supplier available)(?:$|[\r\n])/)?.[1]||'other') : 'none'};
+      try{record.requestDiagnostic.requester=await bound(requester.evaluate(id=>window.mobileRequester.diagnostic(id),identity.selfId),'requester diagnostics',3000);}
+      catch{record.requestDiagnostic.requester={unavailable:true};}
       const entries=afterWire.wire.records.slice(beforeWire.wire.records.length);
       assert.deepEqual(afterWire.wire.unexpected,[]);
       assert.equal(entries.length,1,"exactly one actual metadata request required");
@@ -414,6 +418,10 @@ async function runCase(spec) {
     caseErrors.push(stage + ": " + String(e.message).replace(/https?:\/\/\S+/g, "<redacted>"));
     record.failureStage = stage;
     record.failure = {};
+    if(requester && !requester.isClosed()){
+      try{record.failure.requester=await bound(requester.evaluate(()=>window.mobileRequester?.diagnostic()),'requester failure evidence',3000);}
+      catch{record.failure.requester={unavailable:true};}
+    }
     for (const [name, p] of [["host", host], ["viewer", viewer]]) {
       if (!p || p.isClosed()) continue;
       try {record.failure[name] = await bound(name === "host" ? hostInspect(p) : inspect(p), "failure evidence", 3e3);}

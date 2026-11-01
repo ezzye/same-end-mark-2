@@ -22,7 +22,9 @@ export interface PeerInfo {id: string; role: 'host' | 'viewer'; forwarding: bool
 export interface PeerOptions {
   selfId: string; roomId: string; iceServers: RTCIceServer[];
   canServe?: boolean | (() => boolean);
-  sendSignal: (peerId: string, data: unknown) => void;
+  // Local-only ownership check; never part of the signaling wire payload.
+  sendSignal: (peerId: string, data: unknown, current?: () => boolean) => void;
+  onSignalError?: () => void;
   onState: (peerId: string, state: string, detail?: string) => void;
   onStats?: (stats: Record<string, number | string>) => void;
   maxObjectBytes?: number; maxCacheBytes?: number;

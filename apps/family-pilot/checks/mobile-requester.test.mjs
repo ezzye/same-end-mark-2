@@ -18,9 +18,9 @@ function environment() {
   let release; const gate = new Promise(r=>release=r), sockets=[];
   class Channel { send(data) { this.last=data; } addEventListener(){} }
   class Socket { static OPEN=1; readyState=1; constructor(){sockets.push(this)} send(x){this.sent=x} close(){this.closed=true} emit(x){this.onmessage({data:JSON.stringify(x)})} }
-  let cached=false; const engine={connect:async()=>{},handleSignal:async()=>{},closePeer(){},close(){},has:()=>cached,stats:()=>({}),async fetch(){cached=true; return new Uint8Array([1,2,3]);}};
-  const realm={window:{},location:{origin:'http://local',href:'http://local/'},WebSocket:Socket,RTCDataChannel:Channel,fetch:async()=>({ok:true,json:async()=>({signalPath:'/ws'})}),URL,URLSearchParams,TextEncoder,AbortController,DOMException,setTimeout,clearTimeout,crypto:globalThis.crypto,verifyGate:gate,makeEngine:()=>engine};
-  runInNewContext(result.outputFiles[0].text,realm); return {api:realm.window.mobileRequester,sockets,release};
+  let callbacks; let cached=false; const engine={connect:async()=>{},handleSignal:async()=>{},closePeer(){},close(){},has:()=>cached,stats:()=>({}),async fetch(){cached=true; return new Uint8Array([1,2,3]);}};
+  const realm={window:{},location:{origin:'http://local',href:'http://local/'},WebSocket:Socket,RTCDataChannel:Channel,fetch:async()=>({ok:true,json:async()=>({signalPath:'/ws'})}),URL,URLSearchParams,TextEncoder,AbortController,DOMException,setTimeout,clearTimeout,crypto:globalThis.crypto,verifyGate:gate,makeEngine:options=>{callbacks=options;return engine}};
+  runInNewContext(result.outputFiles[0].text,realm); return {api:realm.window.mobileRequester,sockets,release,callbacks:()=>callbacks};
 }
 const tick=()=>new Promise(r=>setTimeout(r,0));
 test('messages arriving during held head verification queue and retain membership',async()=>{
@@ -40,4 +40,38 @@ test('requester rejects unsigned and locally cached objects before transport',as
   await assert.rejects(api.request({...descriptor,infoHash:'b'.repeat(40)},'b'),/not in verified/);
   const bytes=await api.request(descriptor,'b');assert.equal(bytes.length,3);assert.equal(bytes.present,true);
   await assert.rejects(api.request(descriptor,'b'),/uncached/);api.close();
+});
+
+test('diagnostics keep unexpected control text and peer IDs out of snapshots',async()=>{
+  const {api,sockets}=environment();
+  await api.start('http://local/#room=r&join=t&source=k');
+  sockets[0].emit({type:'private-control-secret'});await tick();
+  const result=api.diagnostic('private-peer-id');
+  assert.equal(result.error,'other');
+  assert.equal(JSON.stringify(result).includes('private-control-secret'),false);
+  assert.equal(JSON.stringify(result).includes('private-peer-id'),false);
+  api.close();
+});
+
+
+test('v2 target readiness requires both lanes for that participant',async()=>{
+  const {api,sockets,callbacks}=environment();
+  await api.start('http://local/#room=r&join=t&source=k&mode=independent-audio-v2');
+  sockets[0].emit({type:'welcome',roomId:'r',sourceKey:'k',role:'viewer',profile:'independent-audio-v2',selfId:'z',iceServers:[],peers:[{id:'a',role:'viewer'},{id:'b',role:'viewer'}]});
+  await tick();await tick();
+  const lane=callbacks().onLaneState;
+  lane('a','audio','connected');lane('b','muxed','connected');
+  assert.equal(api.readyFor('a'),false);
+  assert.equal(api.readyFor('b'),false);
+  assert.equal(api.readyFor('missing'),false);
+  lane('a','muxed','connected');
+  assert.equal(api.readyFor('a'),true);
+  assert.equal(api.readyFor('b'),false);
+  lane('a','audio','disconnected');
+  assert.equal(api.readyFor('a'),false);
+  lane('a','audio','connected');
+  sockets[0].emit({type:'peer-left',id:'a'});await tick();
+  sockets[0].emit({type:'peer-joined',peer:{id:'a',role:'viewer'}});await tick();
+  assert.equal(api.readyFor('a'),false);
+  api.close();
 });

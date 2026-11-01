@@ -1,14 +1,17 @@
 // Generated tab, real display capture and ordinary local peer paths; no personal capture.
 import { build } from 'esbuild';
-import { chromium } from 'playwright';
+import { launchOwnedBrowser } from './owned-browser.mjs';
+import { soundlessBrowserOptions } from './soundless-browser-options.mjs';
+import { recordCleanupFailure, closeSoundlessBrowser } from './soundless-cleanup-ledger.mjs';
 import { createControlServer } from '../server.mjs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
+const selectedBrowser = soundlessBrowserOptions(process.argv.slice(2));
 const title = 'Same End soundless generated fixture';
 const bounded = (promise, label, ms = 15000) => { let timer; return Promise.race([promise, new Promise((_, reject) => timer = setTimeout(() => reject(Error(label + ' timed out')), ms))]).finally(() => clearTimeout(timer)); };
 const fixtureBundle = (await build({ entryPoints: ['src/app.ts'], bundle: true, platform: 'browser', format: 'iife', write: false, target: ['chrome120', 'safari17'] })).outputFiles[0].text;
 const control = createControlServer({ testMode: true, iceServers: [], creationLimit: 64 });
-let browser;
+let browser, owned;
 const contexts = [];
 let fixture;
 let stage = 'setup';
@@ -16,7 +19,8 @@ const result = { scope: 'Generated tab captured with real getDisplayMedia, three
 try {
     await bounded(new Promise((resolve, reject) => { control.server.once('error', reject); control.server.listen(0, '127.0.0.1', resolve); }), 'control startup');
     const base = `http://127.0.0.1:${control.server.address().port}`;
-    browser = await bounded(chromium.launch({ channel: 'chrome', headless: true, args: [`--auto-select-tab-capture-source-by-title=${title}`, '--autoplay-policy=no-user-gesture-required', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows'] }), 'browser startup');
+    owned = await launchOwnedBrowser({...selectedBrowser, label:'soundless-capture', args:[`--auto-select-tab-capture-source-by-title=${title}`]});
+    browser = owned.browser;
     contexts.push(...await Promise.all([0, 1, 2].map(() => browser.newContext())));
     await Promise.all(contexts.map(context => context.route(base + '/app.js', route => route.fulfill({status: 200, contentType: 'text/javascript', body: fixtureBundle}))));
     fixture = await contexts[0].newPage();
@@ -42,6 +46,7 @@ try {
         await page.waitForFunction(() => !!window.sameEndPilotTest);
     }
     stage = 'capture';
+    await owned.checkpoint('before-real-capture');
     await host.click('#start');
     await host.waitForFunction(() => window.sameEndPilotTest.snapshot().publisherState === 'encoding', null, { timeout: 35000 });
     const capture = await host.evaluate(() => { const s = document.querySelector('#preview').srcObject; window.capturedTracks = s.getTracks(); return { video: s.getVideoTracks().length, audio: s.getAudioTracks().length, surface: s.getVideoTracks()[0].getSettings().displaySurface, mimes: window.initMimes, notice: document.querySelector('#host-profile').textContent }; });
@@ -102,54 +107,26 @@ try {
     Object.assign(result, { browser: browser.version(), capture, first: first.map(x => ({ frames: x.presentedFrames, objects: x.receivedObjects })), last: last.map(x => ({ frames: x.presentedFrames, objects: x.receivedObjects, routes: x.routes, peerStats: x.peerStats })), pause: true, rejoin: true, stopDrain: drained, sourceTracksEnded: true, errors });
 }
 catch (e) {
+    if (e.audit) result.browserAudit = e.audit;
     result.failure = { stage, message: e.message };
     process.exitCode = 1;
 }
 finally {
-    for (const page of contexts.flatMap(c => c.pages()))
-        if (!page.isClosed())
-            try {
-                await bounded(page.evaluate(() => window.sameEndPilotTest?.leave()), 'page cleanup');
-            }
-            catch (e) {
-                result.cleanupError = e.message;
-                result.passed = false;
-                process.exitCode = 1;
-            }
-    if (fixture && !fixture.isClosed())
-        try {
-            await bounded(fixture.evaluate(() => clearInterval(window.timer)), 'fixture cleanup');
-        }
-        catch (e) {
-            result.cleanupError = e.message;
-            result.passed = false;
-            process.exitCode = 1;
-        }
-    for (const context of contexts)
-        try {
-            await bounded(context.close(), 'context cleanup');
-        }
-        catch (e) {
-            result.cleanupError = e.message;
-            result.passed = false;
-            process.exitCode = 1;
-        }
-    try {
-        await bounded(browser?.close(), 'browser cleanup');
+    for (const page of contexts.flatMap(c => c.pages())) if (!page.isClosed()) {
+        try {await bounded(page.evaluate(() => window.sameEndPilotTest?.leave()), 'page cleanup');}
+        catch (e) {recordCleanupFailure(result, 'page cleanup', e); process.exitCode = 1;}
     }
-    catch (e) {
-        result.cleanupError = e.message;
-        result.passed = false;
-        process.exitCode = 1;
+    if (fixture && !fixture.isClosed()) {
+        try {await bounded(fixture.evaluate(() => clearInterval(window.timer)), 'fixture cleanup');}
+        catch (e) {recordCleanupFailure(result, 'fixture cleanup', e); process.exitCode = 1;}
     }
-    try {
-        await bounded(control.close(), 'control cleanup');
+    for (const context of contexts) {
+        try {await bounded(context.close(), 'context cleanup');}
+        catch (e) {recordCleanupFailure(result, 'context cleanup', e); process.exitCode = 1;}
     }
-    catch (e) {
-        result.cleanupError = e.message;
-        result.passed = false;
-        process.exitCode = 1;
-    }
+    if (!await closeSoundlessBrowser(result, owned, bounded)) process.exitCode = 1;
+    try {await bounded(control.close(), 'control cleanup');}
+    catch (e) {recordCleanupFailure(result, 'control cleanup', e); process.exitCode = 1;}
     await mkdir('.local/pilot', { recursive: true });
     await writeFile(process.env.SOUNDLESS_REPORT || '.local/pilot/soundless-result.json', JSON.stringify(result, null, 2) + '\n', { mode: 0o600 });
     console.log(JSON.stringify({ scope: result.scope, passed: result.passed, minima: result.minima, failure: result.failure, cleanupError: result.cleanupError }));

@@ -1,0 +1,166 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {build} from 'esbuild';
+
+const result = await build({entryPoints:['src/signal-queue.ts'], bundle:true, write:false, format:'esm', platform:'node'});
+const source = Buffer.from(result.outputFiles[0].contents).toString('base64');
+const {createSignalQueue, classifyUntypedMessage, SIGNAL_BUSY, GATEWAY_ERROR, GATEWAY_BUSY} = await import(`data:text/javascript;base64,${source}`);
+
+function fixture({throwAt = Infinity} = {}) {
+  let time = 0, nextId = 0, attempts = 0, valid = true;
+  const timers = new Map(), sent = [], errors = [];
+  const controller = new AbortController();
+  const queue = createSignalQueue({
+    signal: controller.signal,
+    current: () => valid,
+    send: wire => {
+      if (++attempts === throwAt) throw Error('private detail');
+      sent.push([time, JSON.parse(wire)]);
+    },
+    error: message => errors.push(message),
+    now: () => time,
+    schedule: (fn, delay) => {
+      const id = ++nextId;
+      timers.set(id, {fn, at: time + delay});
+      return id;
+    },
+    cancel: id => timers.delete(id),
+  });
+  return {
+    queue, sent, errors, controller,
+    advance(ms) {
+      const end = time + ms;
+      while (true) {
+        const next = [...timers.entries()].sort((a, b) => a[1].at - b[1].at)[0];
+        if (!next || next[1].at > end) break;
+        timers.delete(next[0]);
+        time = next[1].at;
+        next[1].fn();
+      }
+      time = end;
+    },
+    invalidate: () => { valid = false; },
+    lateCallbacks: () => [...timers.values()].map(timer => timer.fn),
+    pendingTimers: () => timers.size,
+    attempts: () => attempts,
+  };
+}
+
+function burst(f, count) {
+  for (let i = 0; i < count; i++) {
+    const lane = i % 2 ? 'audio' : 'video';
+    const signal = i < 2 ? {description: {type: i ? 'answer' : 'offer'}} : {candidate: `candidate-${i}`};
+    f.queue.enqueue('peer', {track: lane, signal}, () => true);
+  }
+}
+function droppedByGateway(timestamps) {
+  let accepted = [];
+  for (const time of timestamps) {
+    if (accepted.filter(t => t > time - 1000).length < 2) accepted.push(time);
+  }
+  return timestamps.length - accepted.length;
+}
+
+test('two lane bursts are paced; 20 fit in age limit while 30 expire', () => {
+  for (const count of [10, 20, 30]) {
+    const f = fixture();
+    burst(f, count);
+    f.advance(16000);
+    assert.equal(droppedByGateway(Array(count).fill(0)), count - 2);
+    assert.equal(droppedByGateway(f.sent.map(item => item[0])), 0);
+    assert.equal(f.sent.length, Math.min(count, 20));
+    assert.deepEqual(f.sent.map(item => item[0]), Array.from({length:Math.min(count, 20)}, (_, i) => 500 * i));
+    assert.equal(f.errors.length > 0, count > 20);
+    assert.ok(f.sent[0][1].data.signal.description);
+    assert.ok(f.sent[1][1].data.signal.description);
+  }
+});
+
+test('descriptions overtake queued candidates for v1 and v2 without mutating payloads', () => {
+  const f = fixture();
+  f.queue.enqueue('peer', {candidate:'first'}, () => true);
+  const candidate = {candidate:'original'};
+  f.queue.enqueue('peer', candidate, () => true);
+  f.queue.enqueue('peer', {description:{type:'offer'}}, () => true);
+  f.queue.enqueue('peer', {signal:{description:{type:'answer'}}}, () => true);
+  candidate.candidate = 'changed';
+  f.advance(2000);
+  assert.ok(f.sent[1][1].data.description);
+  assert.ok(f.sent[2][1].data.signal.description);
+  assert.equal(f.sent[3][1].data.candidate, 'original');
+});
+
+test('large description backlog and candidate starvation expire visibly', () => {
+  const f = fixture();
+  f.queue.enqueue('peer', {candidate:'first'}, () => true);
+  f.queue.enqueue('peer', {candidate:'waiting'}, () => true);
+  for (let i = 0; i < 63; i++) f.queue.enqueue('peer', {description:{type:i % 2 ? 'offer' : 'answer', i}}, () => true);
+  f.advance(12000);
+  assert.equal(f.sent.length, 20);
+  assert.equal(f.sent.some(([, m]) => m.data.candidate === 'waiting'), false);
+  assert.equal(f.sent.filter(([, m]) => m.data.description).length, 19);
+  assert.ok(f.errors.includes(SIGNAL_BUSY));
+});
+
+test('count, UTF-8 byte and individual payload limits report busy', () => {
+  const count = fixture();
+  count.queue.enqueue('a', {}, () => true);
+  for (let i = 0; i < 65; i++) count.queue.enqueue('a', {}, () => true);
+  assert.equal(count.errors.length, 1);
+  const bytes = fixture();
+  bytes.queue.enqueue('a', {}, () => true);
+  for (let i = 0; i < 20; i++) bytes.queue.enqueue('a', {candidate:'é'.repeat(14000)}, () => true);
+  assert.ok(bytes.errors.length > 0);
+  const before = bytes.errors.length;
+  bytes.queue.enqueue('a', {candidate:'é'.repeat(16000)}, () => true);
+  bytes.queue.enqueue('a', {get description() { throw Error('private'); }}, () => true);
+  assert.equal(bytes.errors.length, before + 2);
+});
+
+test('stale member, session, abort and late callbacks cannot send', () => {
+  const f = fixture();
+  let member = {};
+  f.queue.enqueue('a', {}, () => true);
+  const original = member;
+  f.queue.enqueue('a', {}, () => member === original);
+  member = {};
+  f.queue.enqueue('b', {}, () => true);
+  f.advance(500);
+  assert.equal(f.sent.length, 2);
+  const aborted = fixture();
+  aborted.queue.enqueue('a', {}, () => true);
+  aborted.queue.enqueue('a', {}, () => true);
+  const late = aborted.lateCallbacks();
+  aborted.controller.abort();
+  late.forEach(fn => fn());
+  assert.equal(aborted.sent.length, 1);
+  assert.equal(aborted.pendingTimers(), 0);
+  const stale = fixture();
+  stale.queue.enqueue('a', {}, () => true);
+  stale.queue.enqueue('a', {}, () => true);
+  stale.invalidate();
+  stale.advance(500);
+  assert.equal(stale.sent.length, 1);
+});
+
+test('send failure after first send disposes all queued work and reports once', () => {
+  const f = fixture({throwAt:2});
+  for (let i = 0; i < 5; i++) f.queue.enqueue('a', {candidate:i}, () => true);
+  const late = f.lateCallbacks();
+  f.advance(500);
+  late.forEach(fn => fn());
+  f.advance(5000);
+  f.queue.enqueue('a', {}, () => true);
+  assert.equal(f.attempts(), 2);
+  assert.equal(f.sent.length, 1);
+  assert.deepEqual(f.errors, [SIGNAL_BUSY]);
+  assert.equal(f.pendingTimers(), 0);
+});
+
+test('untyped gateway errors use fixed text and never expose raw values', () => {
+  assert.equal(classifyUntypedMessage({message:'Internal server error', requestId:'secret', connectionId:'secret'}), GATEWAY_ERROR);
+  assert.equal(classifyUntypedMessage({message:'LimitExceededException'}), GATEWAY_BUSY);
+  for (const value of [{message:'secret', x:'value'}, {foo:'bar'}, null, {message:'x'.repeat(129)}]) {
+    assert.equal(classifyUntypedMessage(value), GATEWAY_ERROR);
+  }
+});

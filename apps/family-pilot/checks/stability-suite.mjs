@@ -3,7 +3,7 @@ import {spawnSync} from 'node:child_process';
 import {independentUnitFiles, assertIndependentUnitFiles} from './independent-unit-suite.mjs';
 import {mkdir, writeFile} from 'node:fs/promises';
 
-// C2 uses an explicitly selected operator test browser; original browser checks keep their defaults.
+// The C2 and soundless-capture checks use the explicitly selected operator browser; other browser checks keep their defaults.
 // C3 peer, real-capture and rolling-resource browser qualifications are separate.
 const c2Args=process.argv.slice(2);
 if(c2Args.length!==10 || !['--browser','--version','--label','--manifest','--digest'].every(name=>c2Args.includes(name)))throw Error('Require --browser PATH --version VERSION --label LABEL --manifest PATH --digest SHA256 for the C2 gate');
@@ -19,7 +19,9 @@ const checks = [
   ['portable-receiver-browser.mjs'],
   ['fragment-boundary-browser.mjs'],
   ['capture-lifetime-browser.mjs'],
-  ['soundless-capture-browser.mjs'],
+  ['soundless-browser-options.test.mjs'],
+  ['soundless-cleanup-ledger.test.mjs'],
+  ['soundless-capture-browser.mjs', {}, ['--browser', c2Args[c2Args.indexOf('--browser')+1], '--version', c2Args[c2Args.indexOf('--version')+1]]],
   ['soundless-adversarial-browser.mjs'],
   ['soundless-mp4-adversarial.mjs'],
   ['soundless-profile-adversarial.mjs'],

@@ -55,3 +55,24 @@ for(const v2 of [false,true])test(`${v2?'v2':'v1'} invalid welcome with concurre
 for(const v2 of [false,true])test(`${v2?'v2':'v1'} verified welcome followed by invalid staged head cannot activate peer work`,async()=>{const f=await setup(v2,false,false,true);try{f.socket.emit({type:'head',head:{sequence:2,epochId:'e',objects:[]}});const w=welcome(f,[peer(A)]);w.head.objects=[{kind:'init',mime:'video/mp4'},{kind:'media',sequence:1}];f.socket.emit(w);await tick();f.socket.emit({type:'peer-joined',peer:peer(B)});f.socket.emit({type:'signal',from:A,data:{candidate:'held'}});await tick();assert.equal(f.engines[0].connects.length,0);assert.equal(f.engines[0].fetches,0);assert.deepEqual(f.signals,[]);f.verify.reject(Error('invalid later head'));await assert.rejects(f.join,/invalid later head/);assert.equal(f.engines[0].connects.length,0);assert.equal(f.engines[0].fetches,0);assert.deepEqual(f.signals,[]);}finally{await f.close()}});
 test('unsupported v1 welcome cannot activate peer work',async()=>{const f=await setup(false);try{globalThis.__fixture.unsupported=true;const w=welcome(f,[peer(A)]);w.head.objects=[{kind:'init',mime:'video/unsupported'}];f.socket.emit(w);await tick();f.socket.emit({type:'peer-joined',peer:peer(B)});f.socket.emit({type:'signal',from:A,data:{candidate:'held'}});f.verify.resolve();await assert.rejects(f.join,/unsupported codec/);assert.equal(f.engines[0].connects.length,0);assert.equal(f.engines[0].fetches,0);assert.deepEqual(f.signals,[]);}finally{await f.close()}});
 test('unsupported v2 welcome cannot activate peer work',async()=>{const f=await setup(true);try{f.socket.emit(welcome(f,[peer(A)]));await tick();f.socket.emit({type:'peer-joined',peer:peer(B)});f.socket.emit({type:'signal',from:A,data:{candidate:'held'}});f.verify.reject(Error('unsupported sound'));await assert.rejects(f.join,/unsupported sound/);assert.equal(f.engines[0].connects.length,0);assert.equal(f.engines[0].fetches,0);assert.deepEqual(f.signals,[]);}finally{await f.close()}});
+
+test('untyped gateway error before welcome promptly rejects and cleans up',async()=>{
+ const f=await setup(false);
+ try{
+  f.socket.emit({message:'Internal server error',requestId:'private',connectionId:'private'});
+  await assert.rejects(f.join,/The room service could not deliver a connection update/);
+  assert.equal(f.socket.readyState,3);
+  assert.equal(f.engines.length,0);
+  assert.deepEqual(f.api.suppliers(),[]);
+ }finally{await f.close()}
+});
+test('untyped gateway error after join remains visible without closing media',async()=>{
+ const f=await setup(false);
+ try{
+  f.socket.emit(welcome(f,[peer(A)],false));await f.join;
+  f.socket.emit({message:'Internal server error',requestId:'private',connectionId:'private'});await tick();
+  assert.deepEqual(f.api.snapshot().errors,['The room service could not deliver a connection update. Use Rejoin live to retry.']);
+  assert.equal(f.engines[0].closed,false);
+  assert.deepEqual(f.api.suppliers(),[A]);
+ }finally{await f.close()}
+});
