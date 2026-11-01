@@ -31,7 +31,8 @@ for (const [path, file] of [['/', 'index.html'], ['/app.js', 'dist/app.js']]) {
 const notices = await Promise.all(['@noble/curves','@noble/hashes'].map(async name => { const license=await readFile(`node_modules/${name}/LICENSE`,'utf8');assert(!license.includes('*/'));return `/*!\n${name}\n${license}\n*/`; }));
 const cleanBuild=await build({entryPoints:['src/app.ts'],bundle:true,platform:'browser',format:'iife',write:false,target:['chrome120','safari17'],sourcemap:false,metafile:true,banner:{js:notices.join('\n')}});
 assert.equal(hash(cleanBuild.outputFiles[0].contents),assetHashes['/app.js'],'Deployed asset differs from clean source build');
-const inputs=[...new Set([...Object.keys(cleanBuild.metafile.inputs),'index.html','dist/app.js','build.mjs','checks/release-browser.mjs','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',executablePath,process.execPath])];
+const virtualInputs=Object.keys(cleanBuild.metafile.inputs).filter(path=>path.startsWith('(disabled):')).sort();
+const inputs=[...new Set([...Object.keys(cleanBuild.metafile.inputs).filter(path=>!path.startsWith('(disabled):')),'index.html','dist/app.js','build.mjs','checks/release-browser.mjs','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',executablePath,process.execPath])];
 const inputHashes=async()=>Object.fromEntries(await Promise.all(inputs.map(async p=>[p,hash(await readFile(p))])));
 const beforeHashes=await inputHashes();
 const title = 'Same End Release Capture Fixture 2c01';
@@ -193,7 +194,7 @@ finally {
         await bounded(c.close(), 'context cleanup', 10000).catch(() => { cleanupFailed = true; });
     if(owned) await bounded(owned.close(), 'owned browser cleanup', 30000).then(a=>{browserAudit=a;if(!a.passed)cleanupFailed=true}).catch(()=>{cleanupFailed=true});
     else cleanupFailed=true;
-    try{const after=await inputHashes();if(JSON.stringify(after)!==JSON.stringify(beforeHashes))cleanupFailed=true;if(result)result.provenance={before:beforeHashes,after};}catch{cleanupFailed=true;}
+    try{const after=await inputHashes();if(JSON.stringify(after)!==JSON.stringify(beforeHashes))cleanupFailed=true;if(result)result.provenance={before:beforeHashes,after,virtualInputs};}catch{cleanupFailed=true;}
 }
 if (cleanupFailed) {
     console.error('Browser cleanup did not complete normally');
