@@ -90,7 +90,7 @@ async function linkPeer(peer:PeerInfo){
  peers.set(peer.id,peer);peerStates.set(peer.id,'connecting');
  const current=()=>generation===session&&peersEnabled&&activeEngine()===transport&&peers.get(peer.id)===peer;
  try{
-  if(selfId<peer.id)await transport.connect(peer.id,true);
+  await transport.connect(peer.id,selfId<peer.id);
   if(!current())return;
   const pending=pendingSignals.get(peer.id);forgetPending(peer.id);
   if(pending)for(const data of pending.items){if(!current())return;await transport.handleSignal(peer.id,data);}

@@ -16,7 +16,7 @@ const stubs={
  './capture-lifetime':`export const abortReason=s=>s.reason;export class CaptureEndedError extends Error{};export function createCaptureLifetime(){};export function selectCaptureTracks(){};export function ownCaptureTracks(){}`,
  './authority':`export function createSourceIdentity(){};export function randomKey(){return ''};export function signHead(){};export const verifyHead=(...a)=>globalThis.__fixture.verifyHead(...a);`,
 };
-const built=await build({stdin:{contents:app+`\nwindow.__membershipTest={connectRoom,leave,suppliers,snapshot,setConfig:v=>config=v};`,resolveDir:process.cwd()+'/src',sourcefile:'app.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'app-boundaries',setup(b){b.onResolve({filter:/^\.\//},a=>stubs[a.path]?{path:a.path,namespace:'stub'}:undefined);b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}));}}]});
+const built=await build({stdin:{contents:app+`\nwindow.__membershipTest={connectRoom,leave,suppliers,snapshot,processMedia,setConfig:v=>config=v};`,resolveDir:process.cwd()+'/src',sourcefile:'app.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'app-boundaries',setup(b){b.onResolve({filter:/^\.\//},a=>stubs[a.path]?{path:a.path,namespace:'stub'}:undefined);b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}));}}]});
 const dataUrl='data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'),tick=()=>new Promise(r=>setTimeout(r,0)),defer=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject}};
 class Element extends EventTarget{constructor(){super();this.classList={add(){},remove(){},toggle(){}};this.textContent='';this.value='';this.paused=true;this.src='';this.srcObject=null;this.buffered={length:0};}cloneNode(){return new Element()}replaceWith(){}removeAttribute(){this.src=''}pause(){this.paused=true}load(){}}
 class Socket {static OPEN=1;static instances=[];constructor(){this.readyState=1;this.sent=[];Socket.instances.push(this)}send(value){this.sent.push(JSON.parse(value))}close(){this.readyState=3}emit(value){this.onmessage?.({data:JSON.stringify(value)})}}
@@ -75,4 +75,33 @@ test('untyped gateway error after join remains visible without closing media',as
   assert.equal(f.engines[0].closed,false);
   assert.deepEqual(f.api.suppliers(),[A]);
  }finally{await f.close()}
+});
+
+// The app handler is real; native peer connections and the v2 viewer are controlled.
+test('v1 and v2 create a passive host link before a delayed offer',async()=>{
+ const {outputFiles}=await build({stdin:{contents:"export {createPeerEngine} from './src/peer-engine';export {createPeerEngineV2} from './src/peer-engine-v2';",resolveDir:process.cwd(),sourcefile:'passive-peer.ts',loader:'ts'},bundle:true,platform:'node',format:'cjs',write:false});
+ const Module=(await import('node:module')).default,mod=new Module(process.cwd()+'/passive-peer-bundle.cjs');mod.filename=process.cwd()+'/passive-peer-bundle.cjs';mod.paths=Module._nodeModulePaths(process.cwd());mod._compile(outputFiles[0].text,mod.filename);const real=mod.exports;
+ const previousPC=globalThis.RTCPeerConnection, previousCrypto=globalThis.crypto;
+ if(!globalThis.crypto)globalThis.crypto=(await import('node:crypto')).webcrypto;
+ const pcs=[];class FakePC{constructor(){this.signalingState='stable';this.closed=false;pcs.push(this)}close(){this.closed=true}createDataChannel(){throw Error('passive peer must not offer')}}
+ globalThis.RTCPeerConnection=FakePC;
+ try{for(const v2 of [false,true]){
+  const f=await setup(v2);let fetchResult='not-started',transport,task;
+  try{
+   globalThis.__fixture.createEngine=options=>{transport=(v2?real.createPeerEngineV2:real.createPeerEngine)(options);transport.connection={resolve(){}};f.engines.push(transport);return transport};
+   const writer=(v2?real.createPeerEngineV2:real.createPeerEngine)({selfId:'aaaaaaaaaaaaaaaa',roomId:'room',iceServers:[],sendSignal(){},onState(){}});
+   const init=await writer.put({kind:'init',track:'muxed',sequence:0,mediaStartMs:0,durationMs:0,mime:'video/mp4',codecConfigId:'x',bytes:new Uint8Array([1]),...(v2?{startTicks:0,durationTicks:0}:{})});
+   if(v2)globalThis.__fixture.createViewer=options=>({acceptHead:async()=>{},pump(){if(task)return;task=(async()=>{for(let i=0;i<3;i++){try{await options.engine.fetch(init,options.suppliers(),options.signal);fetchResult='resolved';return}catch(e){if(options.signal.aborted)return;fetchResult=e.message;if(i<2)await new Promise(r=>setTimeout(r,500))}}})()},stats:()=>({}),pause(){},close:async()=>{},audioElement:()=>null});
+   const w=welcome(f,[peer('aaaaaaaaaaaaaaaa')]);w.selfId='zzzzzzzzzzzzzzzz';w.head={sequence:1,epochId:'e',expiresAtMs:Date.now()+60000,objects:[init,{...init,kind:'media',sequence:1,durationMs:1}]};
+   f.socket.emit(w);f.verify.resolve();await f.join;
+   if(!v2){task=f.api.processMedia().then(()=>{fetchResult='resolved'},e=>{fetchResult=e.message});}
+   await new Promise(r=>setTimeout(r,1750));
+   assert.equal(fetchResult,'not-started','fetch should wait for delayed offer, not exhaust suppliers');
+   const lanes=v2?2:1;assert.equal(pcs.length,lanes);assert.equal(pcs.every(pc=>!pc.closed),true);
+   f.socket.emit({type:'peer-left',id:'aaaaaaaaaaaaaaaa'});
+   f.socket.emit({type:'peer-joined',peer:peer('aaaaaaaaaaaaaaaa')});await tick();
+   assert.equal(pcs.length,lanes*2);assert.equal(pcs.slice(0,lanes).every(pc=>pc.closed),true);assert.equal(pcs.slice(lanes).every(pc=>!pc.closed),true);
+   await f.api.leave();await task;writer.close();pcs.length=0;
+  }finally{await f.close()}
+ }}finally{globalThis.RTCPeerConnection=previousPC;if(previousCrypto===undefined)delete globalThis.crypto}
 });
