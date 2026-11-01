@@ -19,7 +19,7 @@ function setup(handler,mode='valid'){
     encode(frame,options){this.frame=frame;this.options=options;globalThis.advancePreparationClock?.('encode');}
     flush(){globalThis.advancePreparationClock?.('flush');if(mode==='held'||mode==='held-close-failure')return this.held.promise;if(mode==='error')return Promise.reject(Error('flush failure'));if(mode!=='empty'){const chunk={type:mode==='invalid-key'?'delta':'key',byteLength:1},header=new Uint8Array([1,0x64,0,0x1f,0xff,0xe1,0]);let description=header;
       if(mode==='offset-view'){const padded=new Uint8Array(13);padded.set(header,3);description=new DataView(padded.buffer,3,7);}
-      if(mode==='array-buffer')description=header.buffer;if(mode==='detached-description'){const detached=new ArrayBuffer(7);structuredClone(detached,{transfer:[detached]});description=detached;}if(mode==='higher-level')description=new Uint8Array([1,0x64,0,0x20,0xff,0xe1,0]);if(mode==='observed-lower-level')description=new Uint8Array([1,0x64,0,0x0b,0xff,0xe1,0]);if(mode==='missing-description')description=undefined;if(mode==='empty-description')description=new Uint8Array();if(mode==='wrong-description')description='not bytes';if(mode==='large-description')description=new Uint8Array(65537);if(mode==='wrong-version')description=new Uint8Array([2,0x64,0,0x1f,0xff,0xe1,0]);if(mode==='wrong-profile')description=new Uint8Array([1,0x42,0,0x1f,0xff,0xe1,0]);
+      if(mode==='array-buffer')description=header.buffer;if(mode==='detached-description'){const detached=new ArrayBuffer(7);structuredClone(detached,{transfer:[detached]});description=detached;}if(mode==='higher-level')description=new Uint8Array([1,0x64,0,0x20,0xff,0xe1,0]);if(mode==='observed-level-3')description=new Uint8Array([1,0x64,0,0x1e,0xff,0xe1,0]);if(mode==='observed-lower-level')description=new Uint8Array([1,0x64,0,0x0b,0xff,0xe1,0]);if(mode==='missing-description')description=undefined;if(mode==='empty-description')description=new Uint8Array();if(mode==='wrong-description')description='not bytes';if(mode==='large-description')description=new Uint8Array(65537);if(mode==='wrong-version')description=new Uint8Array([2,0x64,0,0x1f,0xff,0xe1,0]);if(mode==='wrong-profile')description=new Uint8Array([1,0x42,0,0x1f,0xff,0xe1,0]);
       const decoderConfig={codec:mode==='wrong-codec'?'avc1.64000c':this.config.codec,codedWidth:mode==='wrong-width'?this.config.width+2:this.config.width,codedHeight:mode==='wrong-height'?this.config.height+2:this.config.height,description};this.callbacks.output(chunk,mode==='missing-config'?{}:{decoderConfig});}return Promise.resolve();}
     close(){this.state='closed';if(mode==='close-failure'||mode==='held-close-failure')throw Error('close failure');}
   };
@@ -57,3 +57,16 @@ test('user cancellation remains first cause when synchronous configuration overr
 
 test('observed small-frame lower level prepares while preserving the requested profile',async()=>{const small={width:160,height:90,frameRate:20,bitrate:200000},f=setup(support,'observed-lower-level');try{const result=await prepareVideoEncoder(new AbortController().signal,small);assert.equal(result.codec,'avc1.64000c');assert.equal(f.encoders[0].config.codec,'avc1.64000c');assert(f.frames[0].closed);assert.equal(f.encoders[0].state,'closed');}finally{f.restore();}});
 test('AVC header accepts only recognized levels within the exact supported profile and constraints',()=>{const h=(profile,flags,level)=>new Uint8Array([1,profile,flags,level,255,225,0]);assert(validAvcDescription(h(100,0,11),'avc1.64000c'));assert(validAvcDescription(h(100,0,12),'avc1.64000c'));assert(!validAvcDescription(h(100,0,13),'avc1.64000c'));assert(!validAvcDescription(h(100,0,14),'avc1.64000c'));assert(!validAvcDescription(h(100,0,11),'avc1.64000e'));assert(!validAvcDescription(h(66,0x40,11),'avc1.64000c'));assert(!validAvcDescription(h(100,0x10,11),'avc1.64000c'));assert(validAvcDescription(h(66,0x40,11),'avc1.42400c'));assert(!validAvcDescription(h(66,0x50,11),'avc1.42500c'));assert(!validAvcDescription(h(66,0x50,11),'avc1.42500b'));assert(!validAvcDescription(h(100,0,9),'avc1.64000c'));assert(!validAvcDescription(h(100,0,9),'avc1.640009'));});
+
+
+test('360p preparation requests and accepts the frame-rate-correct level 3.0',async()=>{
+  const input={width:640,height:360,frameRate:30,bitrate:700000},f=setup(support,'observed-level-3');
+  try {
+    const result=await prepareVideoEncoder(new AbortController().signal,input);
+    assert.equal(result.codec,'avc1.64001e');
+    assert.equal(f.calls[0].codec,result.codec);
+    assert.equal(f.encoders[0].config.codec,result.codec);
+    assert(f.frames[0].closed);
+    assert.equal(f.encoders[0].state,'closed');
+  } finally { f.restore(); }
+});

@@ -1,4 +1,5 @@
 // Intentional private API: scripts/patch-mediabunny.mjs pins this implementation and its dependencies.
+import {avcCodecForFrameRate} from './avc-level';
 import {buildVideoEncoderConfigs, Quality} from '../node_modules/mediabunny/dist/modules/src/encode.js';
 
 export interface EncoderProfile {width:number; height:number; frameRate:number; bitrate:number}
@@ -12,7 +13,7 @@ export function programmeEncoderConfig(profile:EncoderProfile):VideoEncoderConfi
   if(candidates.length!==1||candidates[0].quantizer!==null) throw Error('Unexpected pinned video encoder candidate');
   const config=candidates[0].config;
   if(config.width!==width||config.height!==height||config.displayWidth!==width||config.displayHeight!==height||config.bitrate!==bitrate||config.bitrateMode!=='variable'||config.alpha!=='discard'||config.framerate!==frameRate||config.latencyMode!=='realtime'||config.avc?.format!=='avc') throw Error('Invalid pinned video encoder candidate');
-  return Object.freeze({...config,avc:Object.freeze({...config.avc})});
+  return Object.freeze({...config,codec:avcCodecForFrameRate(config.codec,width,height,frameRate),avc:Object.freeze({...config.avc})});
 }
 
 /** Compare configured fields without treating optional browser-added defaults as a change. */

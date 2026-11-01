@@ -18,7 +18,8 @@
     "test:startup": "node checks/startup-browser.mjs",
     "test:independent:unit": "node checks/independent-unit-suite.mjs",
     "test:stability": "node checks/stability-suite.mjs",
-    "test:release": "node checks/release-browser.mjs"
+    "test:release": "node checks/release-browser.mjs",
+    "test:picture-presets": "node checks/picture-presets-browser.mjs"
   },
   "dependencies": {
     "@noble/curves": "2.4.0",

@@ -1,3 +1,4 @@
+import {mediaReadyForPair,observeAndAlignPicture} from './paced-picture-alignment';
 // A separate same-origin receiver realm. Test-only local bridge, not peer delivery.
 import {toneSpectrum} from './experimental-tone-spectrum';
 import {createNativeMarkerObserver} from './native-marker-observer';
@@ -9,10 +10,10 @@ const sleep = (ms:number) => new Promise(r=>setTimeout(r,ms));
   const audio = document.createElement('audio'), video = document.createElement('video');
   video.muted=true; video.playsInline=true; document.body.append(audio,video);
   let ac:AudioContext|undefined, analyser:AnalyserNode|undefined, graph:MediaElementAudioSourceNode|undefined, videoBuffer:SourceBuffer|undefined;
-  let a:ReturnType<typeof createExperimentalNativeAudio>|undefined, observer:Awaited<ReturnType<typeof createNativeMarkerObserver>>|undefined, url:string|undefined, callback=0, closed=false, cancelDrain:(()=>void)|undefined, cancelPendingPlay:(()=>void)|undefined, currentCorrection:AbortController|undefined;
+  let a:ReturnType<typeof createExperimentalNativeAudio>|undefined, observer:Awaited<ReturnType<typeof createNativeMarkerObserver>>|undefined, url:string|undefined, callback=0, closed=false, cancelDrain:(()=>void)|undefined, cancelPendingPlay:(()=>void)|undefined, currentCorrection:AbortController|undefined, currentAlignment:AbortController|undefined;
   const clockAnchors:ReturnType<Awaited<ReturnType<typeof createNativeMarkerObserver>>['sampleClock']>[]=[];const observerErrors:string[]=[];let clockTimer:ReturnType<typeof setInterval>|undefined;
   const cleanup=async()=>{
-    closed=true;currentCorrection?.abort();currentCorrection=undefined;cancelPendingPlay?.();cancelDrain?.();if(clockTimer)clearInterval(clockTimer);const errors:string[]=[];
+    closed=true;currentAlignment?.abort();currentAlignment=undefined;currentCorrection?.abort();currentCorrection=undefined;cancelPendingPlay?.();cancelDrain?.();if(clockTimer)clearInterval(clockTimer);const errors:string[]=[];
     const safe=async(label:string,fn:()=>unknown)=>{let timer:ReturnType<typeof setTimeout>|undefined;try{await Promise.race([Promise.resolve().then(fn),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('timeout')),3000);})]);}catch(e){errors.push(label+': '+String(e));}finally{clearTimeout(timer);}};
     await safe('frame cancellation',()=>{if(callback)video.cancelVideoFrameCallback(callback);});
     await safe('observer disposal',()=>observer?.dispose());
@@ -75,45 +76,65 @@ const sleep = (ms:number) => new Promise(r=>setTimeout(r,ms));
   const mark=(event:string)=>playLog.push({event,at:performance.now(),audioTime:audio.currentTime,videoTime:video.currentTime});
   const play=async(correction?:AbortController)=>{
     if(correction && currentCorrection!==correction)throw Error('Correction superseded');
+    if(!correction){currentAlignment?.abort();currentAlignment=undefined;}
     if(!correction && currentCorrection){currentCorrection.abort();currentCorrection=undefined;}
     cancelPendingPlay?.();const attempt=++playEpoch;playIntent=true;mark('invoke');let timer:ReturnType<typeof setTimeout>|undefined;
     const cancelled=new Promise<'cancelled'>(resolve=>{cancelPendingPlay=()=>resolve('cancelled');});
+    const cancelCorrection=()=>cancelPendingPlay?.();correction?.signal.addEventListener('abort',cancelCorrection,{once:true});
     const videoPromise=video.play();void videoPromise.then(()=>{if(closed||(attempt!==playEpoch&&!playIntent))video.pause();},()=>{});
-    try {const result=await Promise.race([Promise.all([a!.play(),videoPromise]),cancelled,new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(Error('video play timeout')),10000);})]);
+    try {const result=await Promise.race([Promise.all([a!.play(),videoPromise]),cancelled,new Promise<never>((_,reject)=>{if(!correction)timer=setTimeout(()=>reject(Error('video play timeout')),10000);})]);
       if(result!=='cancelled'&&!closed&&attempt===playEpoch)mark('settled');
     } catch(error) {if(attempt===playEpoch){playIntent=false;playEpoch++;a!.pause();video.pause();mark('failed');}throw error;}
-    finally {clearTimeout(timer);if(attempt===playEpoch)cancelPendingPlay=undefined;}
+    finally {clearTimeout(timer);correction?.signal.removeEventListener('abort',cancelCorrection);if(attempt===playEpoch)cancelPendingPlay=undefined;}
   };
-  const pause=()=>{playIntent=false;playEpoch++;currentCorrection?.abort();currentCorrection=undefined;cancelPendingPlay?.();cancelPendingPlay=undefined;a!.pause();video.pause();mark('pause');};
+  const pause=(forCorrection=false)=>{if(!forCorrection){currentAlignment?.abort();currentAlignment=undefined;}playIntent=false;playEpoch++;currentCorrection?.abort();currentCorrection=undefined;cancelPendingPlay?.();cancelPendingPlay=undefined;a!.pause();video.pause();mark('pause');};
   const seekVideoToAudio=(sourceOffsetDifference:number,maxJump=Infinity)=>{if(!Number.isFinite(sourceOffsetDifference)||!(maxJump>0))return false;const target=audio.currentTime+sourceOffsetDifference;if(Math.abs(target-video.currentTime)>maxJump)return false; const r=ranges(video); if(!video.muted || !a!.snapshot().intent || video.paused || !r.some(([s,e])=>target>=s&&target<e-.05))return false; video.currentTime=target;return true;};
   // Startup/resume correction freezes both media clocks while the muted video seeks.
   // It does not repeat a seek or resume after pause, close, failure or a missed target.
-  const primeVideoToAudio=async(sourceOffsetDifference:number,maxJump:number)=>{
-    if(closed||!playIntent||!Number.isFinite(sourceOffsetDifference)||!Number.isFinite(maxJump)||maxJump<=0)throw Error('Correction unavailable');
+  const primeVideoToAudio=async(sourceOffsetDifference:number,maxJump:number,signal:AbortSignal,isCurrent:()=>boolean)=>{
+    if(signal.aborted||!isCurrent()||closed||!playIntent||!Number.isFinite(sourceOffsetDifference)||!Number.isFinite(maxJump)||maxJump<=0)throw Error('Correction unavailable');
     const target=audio.currentTime+sourceOffsetDifference;
     if(Math.abs(target-video.currentTime)>maxJump || !ranges(video).some(([s,e])=>target>=s&&target<e-.05))throw Error('Correction target unavailable or too far');
-    pause();const attempt=playEpoch, cancellation=new AbortController();currentCorrection=cancellation;
+    pause(true);const attempt=playEpoch, cancellation=new AbortController();currentCorrection=cancellation;
+    const cancel=()=>cancellation.abort();signal.addEventListener('abort',cancel,{once:true});if(signal.aborted)cancel();
     const waitEvent=(events:string[],label:string)=>new Promise<void>((resolve,reject)=>{
-      let timer:ReturnType<typeof setTimeout>;
-      const done=(error?:Error)=>{clearTimeout(timer);events.forEach(e=>video.removeEventListener(e,ok));video.removeEventListener('error',bad);cancellation.signal.removeEventListener('abort',cancel);error?reject(error):resolve();};
+      const done=(error?:Error)=>{events.forEach(e=>video.removeEventListener(e,ok));video.removeEventListener('error',bad);cancellation.signal.removeEventListener('abort',cancel);error?reject(error):resolve();};
       const ok=()=>done(),bad=()=>done(Error(label+' failed')),cancel=()=>done(Error(label+' cancelled'));
-      if(cancellation.signal.aborted)return cancel();events.forEach(e=>video.addEventListener(e,ok,{once:true}));video.addEventListener('error',bad,{once:true});cancellation.signal.addEventListener('abort',cancel,{once:true});timer=setTimeout(()=>done(Error(label+' timeout')),3000);
+      if(cancellation.signal.aborted)return cancel();events.forEach(e=>video.addEventListener(e,ok,{once:true}));video.addEventListener('error',bad,{once:true});cancellation.signal.addEventListener('abort',cancel,{once:true});
     });
     try{
+      if(!isCurrent())throw Error('Correction cancelled');
       const seeked=waitEvent(['seeked'],'video seek');void seeked.catch(()=>{});video.currentTime=target;await seeked;
+      if(!isCurrent())throw Error('Correction cancelled');
       if(video.readyState<2)await waitEvent(['loadeddata','canplay'],'video data');
-      if(closed||cancellation.signal.aborted||attempt!==playEpoch)throw Error('Correction cancelled');
-      await play(cancellation);if(closed||currentCorrection!==cancellation||cancellation.signal.aborted||!playIntent)throw Error('Correction cancelled');
-      const frame=await new Promise<VideoFrameCallbackMetadata>((resolve,reject)=>{
-        let id=0,timer:ReturnType<typeof setTimeout>;
-        const done=(error?:Error,metadata?:VideoFrameCallbackMetadata)=>{clearTimeout(timer);if(id)video.cancelVideoFrameCallback(id);cancellation.signal.removeEventListener('abort',cancel);error?reject(error):resolve(metadata!);};
+      if(!isCurrent()||closed||cancellation.signal.aborted||attempt!==playEpoch)throw Error('Correction cancelled');
+      await play(cancellation);if(!isCurrent()||closed||currentCorrection!==cancellation||cancellation.signal.aborted||!playIntent)throw Error('Correction cancelled');
+      const frameStarted=performance.now();
+      const frame=await new Promise<{mediaTime:number;audioTime:number;presentationTime:number}>((resolve,reject)=>{
+        let id=0;
+        const done=(error?:Error,metadata?:{mediaTime:number;audioTime:number;presentationTime:number})=>{if(id)video.cancelVideoFrameCallback(id);cancellation.signal.removeEventListener('abort',cancel);error?reject(error):resolve(metadata!);};
         const cancel=()=>done(Error('Correction frame cancelled'));if(cancellation.signal.aborted)return cancel();
-        cancellation.signal.addEventListener('abort',cancel,{once:true});timer=setTimeout(()=>done(Error('Correction frame timeout')),3000);id=video.requestVideoFrameCallback((_now,metadata)=>done(undefined,metadata));
+        cancellation.signal.addEventListener('abort',cancel,{once:true});
+        const onFrame=(_now:number,metadata:VideoFrameCallbackMetadata)=>{
+          id=0;if(cancellation.signal.aborted||!isCurrent())return cancel();
+          const audioTime=audio.currentTime;
+          if(!mediaReadyForPair(video,audio)||!Number.isFinite(audioTime)||!Number.isFinite(metadata.mediaTime)||!Number.isFinite(metadata.presentationTime)||metadata.presentationTime<frameStarted){id=video.requestVideoFrameCallback(onFrame);return;}
+          done(undefined,{mediaTime:metadata.mediaTime,audioTime,presentationTime:metadata.presentationTime});
+        };
+        id=video.requestVideoFrameCallback(onFrame);
       });
-      if(closed||currentCorrection!==cancellation||cancellation.signal.aborted||!playIntent)throw Error('Correction cancelled');
-      if(Math.abs(frame.mediaTime-target)>.1)throw Error('Correction target frame missed');
-      return {target,presented:frame.mediaTime};
-    }catch(error){if(!closed&&currentCorrection===cancellation)pause();throw error;}finally{if(currentCorrection===cancellation)currentCorrection=undefined;}
+      if(!isCurrent()||closed||currentCorrection!==cancellation||cancellation.signal.aborted||!playIntent)throw Error('Correction cancelled');
+      if(Math.abs(frame.mediaTime-(frame.audioTime+sourceOffsetDifference))>.1)throw Error('Correction target frame missed');
+      return {target,presented:frame.mediaTime,pair:frame};
+    }catch(error){if(!closed&&currentCorrection===cancellation)pause(true);throw error;}finally{signal.removeEventListener('abort',cancel);if(currentCorrection===cancellation)currentCorrection=undefined;}
+  };
+  const alignPicture=async(offset:number)=>{
+    if(closed||!playIntent)throw Error('Picture alignment unavailable');
+    currentAlignment?.abort();const owner=new AbortController();currentAlignment=owner;
+    try{return await observeAndAlignPicture({video,audio,offset,signal:owner.signal,
+      isCurrent:()=>!closed&&currentAlignment===owner&&(playIntent||currentCorrection!==undefined),
+      prime:(signal,isCurrent)=>primeVideoToAudio(offset,.2,signal,isCurrent)});}
+    finally{if(currentAlignment===owner)currentAlignment=undefined;}
   };
   const drain=async()=>{
     const cancellation=new AbortController();cancelDrain=()=>cancellation.abort();
@@ -132,6 +153,6 @@ const sleep = (ms:number) => new Promise(r=>setTimeout(r,ms));
     catch(error){cancellation.abort();throw error;}finally{clearTimeout(timer);if(rejectCancellation)cancellation.signal.removeEventListener('abort',rejectCancellation);cancelDrain=undefined;}
   };
   const close=cleanup;
-  return {appendAudio,appendVideo,play,pause,stats,tone,spectrum,calibrate,startClockSampling,playHistory:()=>[...playLog],markerEvidence:()=>({clockAnchors:[...clockAnchors],observer:observer?.events(),errors:[...observerErrors],realmTimeOrigin:performance.timeOrigin}),seekVideoToAudio,primeVideoToAudio,drain,setVideoSourceOffset:(value:number)=>{if(!Number.isFinite(value))throw Error('Invalid video offset');videoSourceOffset=value;},close,decoderAbsent:typeof AudioDecoder==='undefined'};
+  return {appendAudio,appendVideo,play,pause,stats,tone,spectrum,calibrate,startClockSampling,playHistory:()=>[...playLog],markerEvidence:()=>({clockAnchors:[...clockAnchors],observer:observer?.events(),errors:[...observerErrors],realmTimeOrigin:performance.timeOrigin}),seekVideoToAudio,alignPicture,drain,setVideoSourceOffset:(value:number)=>{if(!Number.isFinite(value))throw Error('Invalid video offset');videoSourceOffset=value;},close,decoderAbsent:typeof AudioDecoder==='undefined'};
   } catch(error) { try { await cleanup(); } catch(cleanupError) { throw new AggregateError([error,cleanupError],'Receiver setup and cleanup failed'); } throw error; }
 };
