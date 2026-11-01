@@ -1,6 +1,6 @@
 # 009 — Local proof before independent audio delivery
 
-Date: 1 November 2026. Status: implemented opt-in experiment; local adversarial gate passed, release checks separate.
+Date: 1 November 2026. Status: released in PR 11 at `61917f545a42638bd6c50c32d88d87910ed71f62`; opt-in local experiment only.
 
 Independent sound delivery needs a common source timeline before adding separate signed tracks, transfer scheduling and playback. This stage reuses the primary publisher's encoded AAC packets, explicitly copying their data and configuration into one bounded auxiliary audio-only MP4 muxer. It adds no capture clock or audio encoder. Normal app publishing supplies no experimental handle and retains the existing muxed profile.
 
