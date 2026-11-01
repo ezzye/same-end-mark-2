@@ -1,6 +1,6 @@
 # Native audio-master playout investigation
 
-Status: frozen local and independent critic gates passed; merge and release checks pending. The deployed default app remains at `61917f545a42638bd6c50c32d88d87910ed71f62`. The experimental receiver and generated-source bridge are not a live peer-delivery feature. The earlier [same-AAC packaging slice](audio-remux-foundation-2026-11-01.md) is released separately.
+Status: released in [PR 12](https://github.com/ezzye/same-end-mark-2/pull/12) at `bb8b7a245fbbaac53ed83f79928cf12d8bfd6446` after frozen local, independent critic and exact release gates. Normal app playback does not enable the experiment. The experimental receiver and generated-source bridge are not a live peer-delivery feature. The earlier [same-AAC packaging slice](audio-remux-foundation-2026-11-01.md) is released separately.
 
 ## Scope and acceptance chosen before the trial
 
@@ -42,6 +42,12 @@ The withheld-audio control did not append the challenge-containing fragment unti
 
 The existing playback regression retained all ninety healthy one-second intervals, zero waiting events, at least thirty frames and 1.002666 seconds of playhead progress per healthy interval, with tone above -53.142 dB. Injected head/object delays, paused arrival and final drain passed with no recorded page or cleanup errors. The separate critic recomputed the final marker intervals, causal challenge chain, negative specificity, end states and manifest matches before clearing this local slice. The superseded preliminary constant-tone probe is archived privately instead of retained as a second, weaker maintained test. A shared manifest generator/verifier makes the declared frozen-input set reproducible.
 
+## Exact release evidence
+
+All 113 frozen inputs matched the merged source before deployment. The downloaded Lambda ZIP contained exactly the expected three entries, each equal to the reviewed build; the served index/application bytes matched both public profile receipts. The application SHA-256 remained `4e05714ee1074da206f5e90755ecc2c005fe13f3e715cb10b8eeb3763a90659e`, because the C2 experiment is off in the normal app.
+
+Both public-control profiles passed 12/12 picture/source-health intervals; A/V also passed all twelve decoded-sound intervals. The minimum progress was sixty frames and 2.004295 seconds for A/V, and sixty frames and 2.0037 seconds for picture-only. Objects advanced by twelve, with zero unexpected HTTP programme-media requests or sampled page errors. Both passed source Stop, the actual startup timeout and cleanup. Picture-only actually ended at 29.033333 seconds, equal to duration. The A/V waiting count stayed one from baseline to end; its duration was not measured. The separate critic verified archive hashes and both profile receipts before clearing release. These use two browser contexts on one Mac through the public control service, not separate networks or physical speaker/device evidence.
+
 ## Remaining boundary
 
-Merge and exact release qualification remain open. Separate signed tracks, bounded parallel peer delivery, long-event drift, quality adaptation and family-device qualification follow later. The optional iPhone trial is unavailable; work continues without treating that as acceptance or a reason to weaken a gate.
+This closes the C2 local proof only. Separate signed tracks, bounded parallel peer delivery, long-event drift, quality adaptation and family-device qualification follow later. The optional iPhone trial is unavailable; work continues without treating that as acceptance or a reason to weaken a gate.
