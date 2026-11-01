@@ -1,0 +1,23 @@
+# Prefer suppliers with open transfer channels
+
+The room deliberately lists forwarding viewers before the source, allowing participants to share upload work. Previously, the object engine tried that list serially. A connecting relay could therefore hold a request for roughly its twelve-second peer wait even when a later eligible supplier already had open control and transfer channels. Existing work in the selected slot could add queueing time. This is a controlled code-path defect; it has not been established as the cause of any paid-network failure.
+
+The engine now stably partitions the supplied eligible IDs by whether the control channel and the direction-specific transfer channel are already open. It tries that group first, preserving caller order within both groups. It does not introduce suppliers, override forwarding consent, change wire messages, race requests or alter integrity checks, timeouts, queue ownership or cancellation. When all suppliers are unready, the previous ordering remains.
+
+This is a readiness snapshot. A chosen open slot can still be busy, and a different supplier becoming ready later does not interrupt an existing wait. It is not a fastest-supplier guarantee or a complete solution to queue blocking.
+
+## Controlled evidence
+
+The actual engine, with controlled peer connections, reproduced the original failure before the change. Five of eleven new cases fail against the old engine. The candidate passes all eleven, covering standard mode, both preview tracks, stable order and refusal fallback, all-unready cancellation, connection replacement, and asymmetric transfer-slot readiness for both peer-ID orderings. Four pre-existing ownership cases also pass. The new tests share one named fixture and are registered in the explicit unit suite.
+
+The integrated candidate passes all 375 unit checks, 39 control/authority checks, type checking and building. The full suite now contains 47 unit files and 35 other entries, for 82 entries. The README count was corrected before freezing. Both app roots have the same 1,650 frozen inputs; only the engine, new test, unit registration, README count and rebuilt bundle differ from the preceding release. The candidate bundle SHA-256 is `d3991ccc0f4c265220d99af3a69f8121676c78263fb1364ee5c9c079c9195019`.
+
+That supplier-only candidate passed its fresh full suite, then its native gate stopped at an unsupported test-browser framework path before opening a browser. A separately reproduced [passive-peer startup race](passive-peer-startup-2026-11-01.md) prompted a combined candidate and a fresh full gate. The earlier 82-entry pass is retained for its original inputs. Release, public profiles and new-build separate-network acceptance remain pending at this checkpoint. The currently deployed app remains PR 21, `558171b` / bundle `3fb2bc4e`. The combined implementation is `af8f383cf5c521853967bdf9aebf693fb8f1238e`, bundle `4de30f3c`, with 376 unit checks and all fresh local full/native/UI/peer gates passed as recorded in the linked startup evidence.
+
+## Retained paid-network findings
+
+The seventh paid attempt used the preceding deployed build on two fixed nonburstable Linux peers. Ordinary A/V again passed 87/90 sampled windows for each viewer. The preview failed: the mobile-hint viewer passed 85/90 but had three consecutive unhealthy observations around Leave followed by Join; the desktop-hint viewer had a recorded error from the first sample, never verified a picture object and failed all 90 windows. It continued receiving audio objects but did not play. The actual error text was not retained, so its cause remains unknown. The complete attempt remains failed.
+
+The corrected source cadence passed 94 observations in each case; the earlier duplicate-measurement failure remains retained. The v2 timing diagnostic collected bounded observations but includes an unavailable initial read, so it is not a complete startup trace. Its first re-entry row may still describe the old media elements. No native append timestamps were recorded. Future error diagnostics use fixed categories and fingerprints, with element identities confined to the test, rather than publishing arbitrary messages or network addresses.
+
+Normal browser and service cleanup was recorded, including the failed preview viewer. Fresh independent cloud queries verified removal of all seven attempts' temporary computers, disks, groups and keys, and their local private keys. The same cumulative $3 allowance and explicitly extended time window still apply; actual invoice cost remains unavailable. These generated Linux-browser checks do not establish physical family-device playback, listening, full-event reliability or the dedicated Rejoin button across networks.
