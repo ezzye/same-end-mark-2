@@ -164,3 +164,49 @@ test('untyped gateway errors use fixed text and never expose raw values', () => 
     assert.equal(classifyUntypedMessage(value), GATEWAY_ERROR);
   }
 });
+
+const ice = (kind, foundation='1') => ({candidate:`candidate:${foundation} 1 udp 2122260223 192.0.2.1 54321 typ ${kind} generation 0`});
+test('pending routed candidates overtake hosts while preserving FIFO and description priority', () => {
+  const f=fixture();
+  f.queue.enqueue('peer',{candidate:ice('host','1')},()=>true); // First send remains immediate.
+  f.queue.enqueue('peer',{candidate:ice('host','2')},()=>true);
+  f.queue.enqueue('peer',{signal:{candidate:ice('srflx','3')}},()=>true);
+  f.queue.enqueue('peer',{candidate:ice('prflx','4')},()=>true);
+  f.queue.enqueue('peer',{signal:{candidate:ice('relay','5')}},()=>true);
+  f.queue.enqueue('peer',{signal:{description:{type:'offer'}}},()=>true);
+  f.advance(3000);
+  assert.ok(f.sent[0][1].data.candidate.candidate.includes('typ host'));
+  assert.ok(f.sent[1][1].data.signal.description);
+  assert.deepEqual(f.sent.slice(2).map(([,m])=>(m.data.signal?.candidate||m.data.candidate).candidate.match(/^candidate:(\d+)/)[1]),['3','4','5','2']);
+  assert.deepEqual(f.sent.map(([at])=>at),[0,500,1000,1500,2000,2500]);
+});
+
+test('malformed or forged candidate text cannot claim routed priority',()=>{
+  const f=fixture();f.queue.enqueue('peer',{},()=>true);
+  const bad=[
+    {candidate:'x typ srflx'},
+    {candidate:'candidate:1 1 udp 12 192.0.2.1 999 typ host x typ srflx'},
+    {candidate:'candidate:1 1 udp 12 192.0.2.1 999 typ srflx odd'},
+    {candidate:'candidate:1 1 udp 99999999999 192.0.2.1 999 typ relay'},
+    {candidate:'candidate:1 1 udp 12 192.0.2.1 70000 typ srflx'},
+    {candidate:'candidate:1 1 udp 12 192.0.2.1 999 typ srflx\n'},
+  ];
+  for(const item of bad)f.queue.enqueue('peer',{candidate:item},()=>true);
+  f.queue.enqueue('peer',{candidate:ice('relay','9')},()=>true);
+  f.advance(4000);
+  assert.equal(f.sent[1][1].data.candidate.candidate,ice('relay','9').candidate);
+  assert.deepEqual(f.sent.slice(2).map(([,m])=>m.data.candidate),bad);
+});
+
+test('stale routed candidates are discarded and queued hosts can expire visibly',()=>{
+  const f=fixture();let current=true;
+  f.queue.enqueue('peer',{},()=>true);
+  f.queue.enqueue('peer',{candidate:ice('srflx','8')},()=>current);
+  f.queue.enqueue('peer',{candidate:ice('host','1')},()=>true);
+  current=false;
+  for(let i=0;i<22;i++)f.queue.enqueue('peer',{candidate:ice('relay',String(i+20))},()=>true);
+  f.advance(12000);
+  assert.equal(f.sent.some(([,m])=>m.data.candidate?.candidate===ice('srflx','8').candidate),false);
+  assert.equal(f.sent.some(([,m])=>m.data.candidate?.candidate===ice('host','1').candidate),false);
+  assert.ok(f.errors.includes(SIGNAL_BUSY));
+});
