@@ -3,8 +3,8 @@ const test=(name,fn)=>nodeTest(name,{timeout:3000},fn);
 const stubs={
 './terminal-aac-fragment':`export class TerminalAacFragment { inspect(){return {}} }`,
 './video-mp4-timing':`export class MuxedVideoMp4Timing {hasVideo(b){return b[8]===1} inspect(){return {mapping:{},fragment:{startTicks:0,durationTicks:1},samples:[{}]}} } export function verifyVideoSamplePts(){}`,
-'./encoder-preparation':`export async function prepareVideoEncoder(){return {}}`,
-'./encoder-profile':`export function sameProgrammeConfig(){return true}`,
+'./encoder-preparation':`export async function prepareVideoEncoder(){return {codec:globalThis.testPreparedCodec||'avc1.64001f'}}`,
+'./encoder-profile':`export function sameProgrammeConfig(expected,actual){return expected.codec===actual.codec}`,
 './capture-lifetime':`export class CaptureEndedError extends Error{};export function abortReason(){return Error('abort')};export function selectCaptureTracks(s){return s};export function createCaptureLifetime(_s,signal){return {signal,assertLive(){},dispose(){}}}`,
 'mediabunny':`const box=(type,extra=0)=>{let a=new Uint8Array(extra?9:8);new DataView(a.buffer).setUint32(0,a.length);for(let i=0;i<4;i++)a[4+i]=type.charCodeAt(i);if(extra)a[8]=extra;return a};
  export class Mp4OutputFormat{constructor(o){this.o=o}};export class AppendOnlyStreamTarget{constructor(){}};
@@ -19,3 +19,15 @@ test('abort while earlier timing is held must not call terminal consumer',async(
 test('held prior timing success precedes terminal and settled finish',async()=>{let release,terminal=0;const p=await startPublisher(stream,{signal:new AbortController().signal,onObject:async()=>{},onState:()=>{},onMuxedTimingObject:()=>new Promise(resolve=>release=resolve),onMuxedTerminalAudioOnly:async()=>terminal++,onMuxedTimingError:()=>{}});mockOutput.emit(1,0);mockOutput.emit(1,2);await tick();await p.stop();assert.equal(terminal,0);release();await tick();release();const s=await p.muxedTimingSettled();assert.equal(s.state,'finished');assert.equal(terminal,1);});
 test('finalize failure cannot call terminal and cannot mark timing finished',async()=>{globalThis.mockFinalizeError=true;let terminal=0;try{const p=await startPublisher(stream,{signal:new AbortController().signal,onObject:async()=>{},onState:()=>{},onMuxedTimingObject:async()=>{},onMuxedTerminalAudioOnly:async()=>terminal++,onMuxedTimingError:()=>{}});mockOutput.emit(1,0);mockOutput.emit(1,2);await assert.rejects(p.stop(),/finalize failed/);assert.equal((await p.muxedTimingSettled()).state,'failed');assert.equal(terminal,0);}finally{globalThis.mockFinalizeError=false}});
 test('terminal consumer failure is surfaced as timing failure',async()=>{let terminal=0;const p=await startPublisher(stream,{signal:new AbortController().signal,onObject:async()=>{},onState:()=>{},onMuxedTimingObject:async()=>{},onMuxedTerminalAudioOnly:async()=>{terminal++;throw Error('terminal failed')},onMuxedTimingError:()=>{}});mockOutput.emit(1,0);mockOutput.emit(1,2);await p.stop();const s=await p.muxedTimingSettled();assert.equal(s.state,'failed');assert.match(s.detail,/terminal failed/);assert.equal(terminal,1);});
+
+
+test('publisher passes the prepared AVC codec to the live video source',async()=>{
+  globalThis.testPreparedCodec='avc1.64001e';
+  try {
+    const p=await startPublisher(stream,{signal:new AbortController().signal,width:640,height:360,frameRate:30,videoBitrate:700000,onObject:async()=>{},onState:()=>{}});
+    assert.equal(mockOutput.v.c.fullCodecString,'avc1.64001e');
+    assert.doesNotThrow(()=>mockOutput.v.c.onEncoderConfig({codec:'avc1.64001e'}));
+    assert.throws(()=>mockOutput.v.c.onEncoderConfig({codec:'avc1.640016'}),/differs from preparation/);
+    await p.stop();
+  } finally { delete globalThis.testPreparedCodec; }
+});

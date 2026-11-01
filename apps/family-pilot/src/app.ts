@@ -1,3 +1,4 @@
+import {picturePreset,type PicturePreset} from './picture-presets';
 import {declaredSoundProfile,profileNotice} from './capture-profile';
 import {checkViewerCapabilities,selectMediaSource,ViewingUnavailableError} from './viewing-capability';
 import {enableTrace, trace, traceSnapshot} from './pipeline-trace';
@@ -63,6 +64,7 @@ function message(text:string,error=false){const e=$('message');e.textContent=tex
 function failure(error:unknown){lastError=error instanceof Error?error.message:'The operation failed';message(lastError,true)}
 function send(value:unknown){if(ws?.readyState!==WebSocket.OPEN)throw Error('The room coordinator is unavailable');ws.send(JSON.stringify(value))}
 function display(){
+ const setting=$<HTMLSelectElement>('picture-preset');if(setting)setting.disabled=uiBusy||role==='host';
  const connected=[...peerStates.values()].filter(s=>s==='connected').length;
  $('connection-state').textContent=connected?`${connected} peer connection${connected===1?'':'s'}`:'Finding a usable peer path';
  const stats=activeStats();$('buffer-state').textContent=stats?`${Number(stats.bufferedSeconds||0).toFixed(1)} seconds`:'Waiting for video';
@@ -223,7 +225,7 @@ async function publishObject(object:MediaInput,generation:number,signal:AbortSig
  const newest=descriptor.mediaStartMs;sourceObjects=sourceObjects.filter(o=>o.kind==='init'||newest-o.mediaStartMs<100000).slice(-128);
  await publishHead(false,generation,signal);
 }
-async function beginPublishing(stream:MediaStream,ownedStream:MediaStream=stream,releaseCapture=ownCaptureTracks(ownedStream),profile?:typeof INDEPENDENT_AUDIO_PROFILE){
+async function beginPublishing(stream:MediaStream,ownedStream:MediaStream=stream,releaseCapture=ownCaptureTracks(ownedStream),profile?:typeof INDEPENDENT_AUDIO_PROFILE,picture:PicturePreset=picturePreset(undefined)){
  stream=selectCaptureTracks(stream);
  const generation=session;
  let productionError:unknown;
@@ -242,7 +244,7 @@ async function beginPublishing(stream:MediaStream,ownedStream:MediaStream=stream
  await connectRoom({roomId:created.roomId,token:created.hostToken,sourceKey,profile},'host',true,lifetime.signal);current();
  const source=profile?createIndependentSource({engine:independentEngine!,roomId,sourceKey,privateKey:sourcePrivate!,epochId:sourceEpoch,roomExpiresAtMs:created.expiresAtMs,iceServers:roomIceServers,signal:controller.signal,isCurrent:()=>generation===session,sendHead:head=>send({type:'head',head}),onError:error=>{if(generation===session){reportProductionError(error);if(publisher)void stopPublishing().catch(reportProductionError)}}}):undefined;
  independentSource=source;
- const started=await startPublisher(stream,{signal:lifetime.signal,onObject:source?source.onMuxedObject:object=>publishObject(object,generation,lifetime.signal),...(source?{experimentalAudio:source.audio,onMuxedTimingObject:source.onMuxedTimingObject,onMuxedTerminalAudioOnly:source.onMuxedTerminalAudioOnly,onMuxedTimingError:source.onMuxedTimingError}:{}),onState:(state,detail)=>{if(generation!==session)return;publisherState=state;$('publisher-state').textContent=detail||state;if(state==='error'){reportProductionError(Error(detail||'The source stopped producing video'));void stopPublishing().catch(reportProductionError)}else if(state==='capture-ended'){message(detail||'Screen sharing ended.');if(publisher)void stopPublishing().catch(error=>{if(generation===session)failure(error)})}display()},width:1280,height:720,frameRate:30,videoBitrate:1800000,audioBitrate:96000,fragmentSeconds:2});
+ const started=await startPublisher(stream,{signal:lifetime.signal,onObject:source?source.onMuxedObject:object=>publishObject(object,generation,lifetime.signal),...(source?{experimentalAudio:source.audio,onMuxedTimingObject:source.onMuxedTimingObject,onMuxedTerminalAudioOnly:source.onMuxedTerminalAudioOnly,onMuxedTimingError:source.onMuxedTimingError}:{}),onState:(state,detail)=>{if(generation!==session)return;publisherState=state;$('publisher-state').textContent=detail||state;if(state==='error'){reportProductionError(Error(detail||'The source stopped producing video'));void stopPublishing().catch(reportProductionError)}else if(state==='capture-ended'){message(detail||'Screen sharing ended.');if(publisher)void stopPublishing().catch(error=>{if(generation===session)failure(error)})}display()},...picture,fragmentSeconds:2});
  try{current()}catch(error){await started.stop().catch(()=>{});throw error}publisher=started;
  if(source){await lifetime.wait(limit(source.ready,'Sound priority startup'),'Sound priority startup');current()}
  const invite=new URL(location.origin+'/');invite.hash=new URLSearchParams({room:created.roomId,join:created.viewerToken,source:sourceKey,...(profile?{mode:profile}:{})}).toString();lastInvitation=invite.href;$<HTMLInputElement>('invite-output').value=lastInvitation;
@@ -331,8 +333,8 @@ async function synthetic(){
  const stream=canvas.captureStream(20);stream.addTrack(dest.stream.getAudioTracks()[0]);syntheticCleanup=()=>{clearInterval(draw);osc.stop();void audio.close()};return stream;
 }
 let uiBusy=false;
-async function ui(action:()=>Promise<unknown>){if(uiBusy)return;uiBusy=true;message('');$('cancel-action').classList.remove('hidden');for(const id of ['start','join'])$<HTMLButtonElement>(id).disabled=true;try{await action()}catch(error){if(error instanceof CaptureEndedError)message(error.message);else if(!(error instanceof DOMException&&error.name==='AbortError'))failure(error)}finally{uiBusy=false;$('cancel-action').classList.add('hidden');for(const id of ['start','join'])$<HTMLButtonElement>(id).disabled=false}}
-$('start').onclick=()=>void ui(async()=>{if(typeof navigator.mediaDevices?.getDisplayMedia!=='function')throw Error('Screen sharing is unavailable here. Use a computer with an up-to-date regular browser to start the cast.');const profile=$<HTMLInputElement>('independent-audio')?.checked?INDEPENDENT_AUDIO_PROFILE:undefined;const request=++captureRequest;const generation=session;const returned=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:30},audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});const stream=selectCaptureTracks(returned),releaseCapture=ownCaptureTracks(returned);if(request!==captureRequest||generation!==session){releaseCapture();return}try{await leave();await beginPublishing(stream,returned,releaseCapture,profile)}catch(error){releaseCapture();throw error}});
+async function ui(action:()=>Promise<unknown>){if(uiBusy)return;uiBusy=true;const setting=$<HTMLSelectElement>('picture-preset');if(setting)setting.disabled=true;message('');$('cancel-action').classList.remove('hidden');for(const id of ['start','join'])$<HTMLButtonElement>(id).disabled=true;try{await action()}catch(error){if(error instanceof CaptureEndedError)message(error.message);else if(!(error instanceof DOMException&&error.name==='AbortError'))failure(error)}finally{uiBusy=false;if(setting)setting.disabled=role==='host';$('cancel-action').classList.add('hidden');for(const id of ['start','join'])$<HTMLButtonElement>(id).disabled=false}}
+$('start').onclick=()=>void ui(async()=>{if(typeof navigator.mediaDevices?.getDisplayMedia!=='function')throw Error('Screen sharing is unavailable here. Use a computer with an up-to-date regular browser to start the cast.');const picture=picturePreset($<HTMLSelectElement>('picture-preset')?.value);const profile=$<HTMLInputElement>('independent-audio')?.checked?INDEPENDENT_AUDIO_PROFILE:undefined;const request=++captureRequest;const generation=session;const returned=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:30},audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});const stream=selectCaptureTracks(returned),releaseCapture=ownCaptureTracks(returned);if(request!==captureRequest||generation!==session){releaseCapture();return}try{await leave();await beginPublishing(stream,returned,releaseCapture,profile,picture)}catch(error){releaseCapture();throw error}});
 $('join').onclick=()=>void ui(()=>joinInvitation($<HTMLInputElement>('invite-input').value,$<HTMLInputElement>('forwarding').checked));
 $('copy').onclick=()=>void ui(async()=>{await navigator.clipboard.writeText(lastInvitation);message('Invitation copied. Send it privately to your family.')});
 $('stop').onclick=()=>void ui(stopPublishing);

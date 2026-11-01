@@ -65,7 +65,7 @@ const join=(a:Uint8Array,b:Uint8Array)=>{const out=new Uint8Array(a.length+b.len
         timelineOffset=ao-vo;receiver.setVideoSourceOffset(vo);events.push({type:'mapping-ready',audioOffset:ao,videoOffset:vo});
       }
       let s=receiver.stats();now=performance.now();
-      if(!started && ai>2 && vi>2){await receiver.play();started=true;s=receiver.stats();if(timelineOffset!==undefined && Math.abs(s.audio.currentTime+timelineOffset-s.video.time)>.02){const result=await receiver.primeVideoToAudio(timelineOffset,.2);events.push({type:'startup-align',aligned:true,result,before:s,s:receiver.stats()});}s=receiver.stats();now=performance.now();events.push({type:'started',s});}
+      if(!started && ai>2 && vi>2){await receiver.play();started=true;s=receiver.stats();if(timelineOffset===undefined)throw Error('Missing timeline mapping');const result=await receiver.alignPicture(timelineOffset);events.push({type:'startup-align',...result,before:s,s:receiver.stats()});s=receiver.stats();now=performance.now();events.push({type:'started',s});}
       if(started && !holdAt && s.video.time>=3){holding=true;holdAt=now;events.push({type:'hold',s,generatedFrames});}
       if(holding && !exhaustedAt && now-holdAt>=1000 && performance.timeOrigin+now-s.video.latestFrameAbsolute>600 && s.video.buffered.some((r:number[])=>s.video.time>=r[1]-.12)){
         exhaustedAt=now;const choices=[1700,1900,2100,2300];challenge={frequency:choices[crypto.getRandomValues(new Uint32Array(1))[0]%choices.length],selectedAt:now};events.push({type:'exhausted-challenge',s,challenge:{...challenge},generatedFrames});
@@ -77,7 +77,7 @@ const join=(a:Uint8Array,b:Uint8Array)=>{const out=new Uint8Array(a.length+b.len
       if(releasedAt && !seekedAt && vi===primary.length && timelineOffset!==undefined && receiver.seekVideoToAudio(timelineOffset)){seekedAt=performance.now();events.push({type:'seek',s:receiver.stats()});}
       if(seekedAt && !recovery && s.video.frames>(events.find(x=>x.type==='seek')?.s.video.frames||0))recovery={at:now,s};
       if(recovery && !pauseAt && s.audio.currentTime>=10){receiver.pause();pauseAt=now;pauseIndex=ai;pauseStart=receiver.stats();events.push({type:'pause',s:pauseStart});}
-      if(pauseAt && !pauseEnd && now-pauseAt>=1500){pauseEnd=receiver.stats();events.push({type:'pause-end',s:pauseEnd,arrivals:ai-pauseIndex});await receiver.play();const resumed=receiver.stats();if(timelineOffset!==undefined && Math.abs(resumed.audio.currentTime+timelineOffset-resumed.video.time)>.02){const result=await receiver.primeVideoToAudio(timelineOffset,.2);events.push({type:'resume-align',aligned:true,result,before:resumed,s:receiver.stats()});}}
+      if(pauseAt && !pauseEnd && now-pauseAt>=1500){pauseEnd=receiver.stats();events.push({type:'pause-end',s:pauseEnd,arrivals:ai-pauseIndex});await receiver.play();const resumed=receiver.stats();if(timelineOffset===undefined)throw Error('Missing timeline mapping');const result=await receiver.alignPicture(timelineOffset);events.push({type:'resume-align',...result,before:resumed,s:receiver.stats()});}
       Object.assign(partial,{challenge,challengeToneAt,challengeDb,wrongToneAt,wrongToneDb,holdAt,exhaustedAt,releasedAt,seekedAt,recovery,pauseStart,pauseEnd,generatedFrames,auxStatus:aux.status()});
       if(producerError)throw producerError;
       if(producerDone && finalSnapshot && aux.status().state === 'finished' && ai===lastObjectCount && vi===primary.length)break;

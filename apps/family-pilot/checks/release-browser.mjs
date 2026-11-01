@@ -7,6 +7,15 @@ import { build } from 'esbuild';
 import { readFile, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
+function parsePicture(value) {
+    switch (value) {
+        case undefined:
+        case 'standard': return { selection: 'standard', width: 1280, height: 720 };
+        case 'less-data': return { selection: 'less-data', width: 640, height: 360 };
+        default: throw Error('Unsupported PILOT_RELEASE_PICTURE');
+    }
+}
+const picture = parsePicture(process.env.PILOT_RELEASE_PICTURE);
 const profile = process.env.PILOT_RELEASE_PROFILE ?? 'av';
 assert(['av', 'video-only', 'independent-audio-v2'].includes(profile), 'Unsupported PILOT_RELEASE_PROFILE');
 const independent = profile === 'independent-audio-v2';
@@ -70,6 +79,10 @@ try {
         });
     }
     await host.goto(hostUrl.href);
+    assert.equal(await host.locator('#picture-preset').inputValue(), 'standard', 'default picture selection');
+    if (picture.selection === 'less-data')
+        await host.selectOption('#picture-preset', 'less-data');
+    assert.equal(await host.locator('#picture-preset').inputValue(), picture.selection, 'picture selection');
     if(independent) await host.check('#independent-audio');
     await owned.checkpoint('before-real-capture');
     await host.bringToFront();
@@ -103,15 +116,21 @@ try {
     if(independent) await viewer.waitForSelector('audio[data-role="independent-audio"]', {state:'attached',timeout:30000});
     if (!videoOnly)
         await viewer.evaluate(async independent => { window.probeAudio = new AudioContext(); window.probe = probeAudio.createAnalyser(); probeAudio.createMediaElementSource(document.querySelector(independent?'audio[data-role=\"independent-audio\"]':'#player')).connect(probe); probe.connect(probeAudio.destination); await probeAudio.resume(); window.waitingEvents = 0; window.stalledEvents = 0; document.querySelector('#player').addEventListener('waiting', () => waitingEvents++); document.querySelector('#player').addEventListener('stalled', () => stalledEvents++); },independent);
-    sample = videoOnly ? async () => { const [view, source] = await Promise.all([viewer.evaluate(() => { const d = JSON.parse(document.querySelector('#diagnostics').textContent), v = document.querySelector('#player'); return { frames: v.getVideoPlaybackQuality().totalVideoFrames, time: v.currentTime, objects: d.receivedObjects, errors: d.errors, routes: d.routes, paused: v.paused, readyState: v.readyState, bufferAhead: d.bufferedSeconds }; }), host.evaluate(() => { const d = JSON.parse(document.querySelector('#diagnostics').textContent); return { videoState: releaseTracks.find(t => t.kind === 'video')?.readyState, publisherState: d.publisherState, errorCount: d.errors.length, objectsServed: d.peerStats.objectsServed }; })]); return { ...view, source }; } : async () => { const [view, source, fixtureAudioState] = await Promise.all([viewer.evaluate(independent => { const d = JSON.parse(document.querySelector('#diagnostics').textContent), v = document.querySelector('#player'), audio = independent ? document.querySelector('audio[data-role=\"independent-audio\"]') : v, a = new Float32Array(probe.fftSize), f = new Float32Array(probe.frequencyBinCount); probe.getFloatTimeDomainData(a); probe.getFloatFrequencyData(f); return { frames: v.getVideoPlaybackQuality().totalVideoFrames, time: v.currentTime, audioTime:audio.currentTime, audioPaused:audio.paused, audioError:audio.error?.code??null, videoError:v.error?.code??null, profile:d.profile, audioVerified:d.peerStats['audio.objectsVerified'], videoVerified:d.peerStats['muxed.objectsVerified'], objects: d.receivedObjects, signal: Math.max(...a.map(Math.abs)), tone: f[Math.round(440 * probe.fftSize / probeAudio.sampleRate)], errors: d.errors, routes: d.routes, audioState: probeAudio.state, paused: v.paused, readyState: v.readyState, bufferAhead: d.bufferedSeconds, waitingEvents, stalledEvents }; },independent), host.evaluate(() => { const d = JSON.parse(document.querySelector('#diagnostics').textContent), a = new Float32Array(sourceProbe.fftSize); sourceProbe.getFloatTimeDomainData(a); return { rms: Math.sqrt(a.reduce((sum, v) => sum + v * v, 0) / a.length), audioState: sourceAudio.state, publisherState: d.publisherState, errorCount: d.errors.length, objectsServed: d.peerStats.objectsServed }; }), fixture.evaluate(() => audio.state)]); return { ...view, source, fixtureAudioState }; };
+    sample = videoOnly ? async () => { const [view, source] = await Promise.all([viewer.evaluate(() => { const d = JSON.parse(document.querySelector('#diagnostics').textContent), v = document.querySelector('#player'); return { width: v.videoWidth, height: v.videoHeight, frames: v.getVideoPlaybackQuality().totalVideoFrames, time: v.currentTime, objects: d.receivedObjects, errors: d.errors, routes: d.routes, paused: v.paused, readyState: v.readyState, bufferAhead: d.bufferedSeconds }; }), host.evaluate(() => { const d = JSON.parse(document.querySelector('#diagnostics').textContent); return { videoState: releaseTracks.find(t => t.kind === 'video')?.readyState, publisherState: d.publisherState, errorCount: d.errors.length, objectsServed: d.peerStats.objectsServed }; })]); return { ...view, source }; } : async () => { const [view, source, fixtureAudioState] = await Promise.all([viewer.evaluate(independent => { const d = JSON.parse(document.querySelector('#diagnostics').textContent), v = document.querySelector('#player'), audio = independent ? document.querySelector('audio[data-role=\"independent-audio\"]') : v, a = new Float32Array(probe.fftSize), f = new Float32Array(probe.frequencyBinCount); probe.getFloatTimeDomainData(a); probe.getFloatFrequencyData(f); return { width: v.videoWidth, height: v.videoHeight, frames: v.getVideoPlaybackQuality().totalVideoFrames, time: v.currentTime, audioTime:audio.currentTime, audioPaused:audio.paused, audioError:audio.error?.code??null, videoError:v.error?.code??null, profile:d.profile, audioVerified:d.peerStats['audio.objectsVerified'], videoVerified:d.peerStats['muxed.objectsVerified'], objects: d.receivedObjects, signal: Math.max(...a.map(Math.abs)), tone: f[Math.round(440 * probe.fftSize / probeAudio.sampleRate)], errors: d.errors, routes: d.routes, audioState: probeAudio.state, paused: v.paused, readyState: v.readyState, bufferAhead: d.bufferedSeconds, waitingEvents, stalledEvents }; },independent), host.evaluate(() => { const d = JSON.parse(document.querySelector('#diagnostics').textContent), a = new Float32Array(sourceProbe.fftSize); sourceProbe.getFloatTimeDomainData(a); return { rms: Math.sqrt(a.reduce((sum, v) => sum + v * v, 0) / a.length), audioState: sourceAudio.state, publisherState: d.publisherState, errorCount: d.errors.length, objectsServed: d.peerStats.objectsServed }; }), fixture.evaluate(() => audio.state)]); return { ...view, source, fixtureAudioState }; };
     stage = 'playback';
     await viewer.waitForFunction(() => document.querySelector('#player').getVideoPlaybackQuality().totalVideoFrames > 20, null, { timeout: 45000 });
     const first = await sample();
+    const assertPictureDimensions = sample => {
+        assert.equal(sample.width, picture.width, 'decoded picture width');
+        assert.equal(sample.height, picture.height, 'decoded picture height');
+    };
+    assertPictureDimensions(first);
     observations.push(first);
     let advancingAvSamples = 0, advancingVideoSamples = 0;
     for (let i = 0; i < 12; i++) {
         await new Promise(r => setTimeout(r, 2000));
         const current = await sample(), previous = observations.at(-1);
+        assertPictureDimensions(current);
         observations.push(current);
         if (videoOnly) {
             if (current.frames > previous.frames && current.time > previous.time + .5 && !current.paused)
@@ -160,7 +179,7 @@ try {
     assert.equal(await host.locator('#room-status').textContent(), 'No room joined');
     await host.unroute('**/api/rooms');
     assert.equal(unexpectedHttpRequests, 0);
-    const common = { passed: true, profile, scope: 'fresh deployed control and matching assets; actual getDisplayMedia generated tab; two Chrome contexts on one Mac', assetHashes, capture, first, last, observations, sourceHealthySamples, observationIntervals: 12, unexpectedHttpRequests, captureStopped: true, startupTimeoutVerified: true, timeoutObservedMs, separateNetworks: false };
+    const common = { passed: true, profile, picture: picture.selection, scope: 'fresh deployed control and matching assets; actual getDisplayMedia generated tab; two Chrome contexts on one Mac', assetHashes, capture, first, last, observations, sourceHealthySamples, observationIntervals: 12, unexpectedHttpRequests, captureStopped: true, startupTimeoutVerified: true, timeoutObservedMs, separateNetworks: false };
     result = videoOnly ? { ...common, advancingVideoSamples, requiredAdvancingVideoSamples: 10, stopDrain } : { ...common, advancingAvSamples, requiredAdvancingAvSamples: 10, physicalAudibility: false, ...(independent?{stopDrain}:{}) };
 }
 catch (error) {
@@ -171,7 +190,7 @@ catch (error) {
     }
     catch { }
     ;
-    result = { passed: false, profile, intentionalFailure: process.env.PILOT_RELEASE_ABORT_AFTER_CAPTURE === '1', stage, failureType: error?.name || 'Error', reason: ['frames', 'playhead', 'objects', 'signal', 'tone', 'viewer errors', 'repeated A/V', 'repeated video', 'video drain', 'source health'].includes(error?.message) ? error.message : 'other', observation, observations, assetHashes };
+    result = { passed: false, profile, picture: picture.selection, intentionalFailure: process.env.PILOT_RELEASE_ABORT_AFTER_CAPTURE === '1', stage, failureType: error?.name || 'Error', reason: ['frames', 'playhead', 'objects', 'signal', 'tone', 'viewer errors', 'repeated A/V', 'repeated video', 'video drain', 'source health', 'decoded picture width', 'decoded picture height'].includes(error?.message) ? error.message : 'other', observation, observations, assetHashes };
     console.error('Release browser check failed; ' + JSON.stringify(result));
     process.exitCode = 1;
 }

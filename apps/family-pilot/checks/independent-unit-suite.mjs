@@ -5,6 +5,13 @@ import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
 export const independentUnitFiles = [
+  'picture-presets.test.mjs',
+  'picture-presets-gates.test.mjs',
+  'picture-presets-frame-observer.test.mjs',
+  'picture-presets-host-observer.test.mjs',
+  'avc-level.test.mjs',
+  'paced-picture-alignment.test.mjs',
+  'experimental-receiver-correction-faults.mjs',
   'encoder-preparation-faults.mjs',
   'encoder-profile-guard.test.mjs',
   'avc-lower-level-muxer.test.mjs',
