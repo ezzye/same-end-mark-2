@@ -2,6 +2,9 @@
 import {spawnSync} from 'node:child_process';
 import {mkdir, writeFile} from 'node:fs/promises';
 
+// C2 uses an explicitly selected operator test browser; the original 27 keep their defaults.
+const c2Args=process.argv.slice(2);
+if(c2Args.length!==10 || !['--browser','--version','--label','--manifest','--digest'].every(name=>c2Args.includes(name)))throw Error('Require --browser PATH --version VERSION --label LABEL --manifest PATH --digest SHA256 for the C2 gate');
 const checks = [
   ['experimental-audio-faults.mjs'],
   ['experimental-timeline-browser.mjs'],
@@ -30,6 +33,13 @@ const checks = [
   ['playout-intent-browser.mjs'],
   ['audio-native-browser.mjs'],
   ['playback-stability-browser.mjs'],
+  ['experimental-native-audio-faults.mjs'],
+  ['experimental-receiver-correction-faults.mjs'],
+  ['experimental-mp4-map.test.mjs'],
+  ['experimental-paced-evidence.test.mjs'],
+  ['experimental-tone-spectrum.test.mjs'],
+  ['native-marker-math.test.mjs'],
+  ['experimental-paced-acceptance.mjs', {}, c2Args],
 ];
 const directory = '.local/improvements/suite-' + new Date().toISOString().replace(/[:.]/g, '-');
 await mkdir(directory, {recursive: true});
@@ -59,13 +69,14 @@ for (const key of [
   'EXPERIMENTAL_CLEANUP_ORDER',
 ])
   delete environment[key];
+for(const key of Object.keys(environment))if(key.startsWith('PACED_')||key.startsWith('C2_'))delete environment[key];
 const results = [];
-for (const [file, variables = {}] of checks) {
+for (const [file, variables = {}, argumentsForCheck = []] of checks) {
   const started = Date.now();
   console.log(
     `Stability check: ${file}${variables.PRIMING_CASE ? ' (' + variables.PRIMING_CASE + ')' : ''}`,
   );
-  const child = spawnSync(process.execPath, ['checks/' + file], {
+  const child = spawnSync(process.execPath, ['checks/' + file, ...argumentsForCheck], {
     stdio: 'inherit',
     env: {...environment, ...reports, ...variables},
     timeout: 360000,
@@ -74,6 +85,7 @@ for (const [file, variables = {}] of checks) {
   results.push({
     file,
     variables,
+    argumentsForCheck,
     elapsedMs: Date.now() - started,
     passed,
     signal: child.signal,

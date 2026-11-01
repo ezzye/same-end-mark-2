@@ -1,0 +1,151 @@
+// Deliberately held adapter operations; these do not establish native playback.
+import assert from 'node:assert/strict';
+import {build} from 'esbuild';
+const bundled = await build({entryPoints:['src/experimental-native-audio.ts'],bundle:true,write:false,platform:'node',format:'esm'});
+const {createExperimentalNativeAudio} = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].contents).toString('base64'));
+class FakeBuffer extends EventTarget {
+  updating = false; mode = ''; values = []; hold = false;
+  appendBuffer(bytes) { this.values.push([...bytes]); this.updating = true; if (!this.hold) queueMicrotask(() => this.finish()); }
+  finish() { this.updating = false; this.dispatchEvent(new Event('updateend')); }
+  abort() { this.updating = false; this.dispatchEvent(new Event('abort')); }
+}
+class FakeMedia extends EventTarget {
+  static latest; static initiallyOpen = false; static isTypeSupported() {return true;}
+  readyState = 'closed'; buffer = new FakeBuffer();
+  constructor() {super(); FakeMedia.latest = this; if (FakeMedia.initiallyOpen) this.readyState = 'open';}
+  open() {this.readyState = 'open'; this.dispatchEvent(new Event('sourceopen'));}
+  addSourceBuffer() {return this.buffer;}
+  endOfStream() {this.readyState = 'ended';}
+}
+class FakeElement extends EventTarget {
+  src = ''; currentTime = 0; buffered = {length: 0}; paused = true; disableRemotePlayback = false; loads = 0;
+  playImpl = async () => {}; async play() {this.paused = false; return this.playImpl();}
+  pause() {this.paused = true;} removeAttribute() {this.src = '';} load() {this.loads++;}
+}
+globalThis.MediaSource = FakeMedia;
+let serial = 0; const revoked = [];
+URL.createObjectURL = () => `blob:test-${++serial}`;
+URL.revokeObjectURL = value => revoked.push(value);
+const tick = () => new Promise(r => setTimeout(r, 0));
+const setup = () => {const el = new FakeElement(); return {el, audio:createExperimentalNativeAudio(el, 'audio/mp4; codecs="mp4a.40.2"')};};
+const init = async audio => {const pending = audio.append('init', 0, new Uint8Array([1])); await tick(); FakeMedia.latest.open(); await pending;};
+{
+  FakeMedia.initiallyOpen = true;
+  const {audio} = setup(); await audio.append('init',0,new Uint8Array([1])); await audio.close();
+  FakeMedia.initiallyOpen = false;
+}
+{
+  const {el,audio} = setup(); const pending = audio.append('init',0,new Uint8Array([1])); await tick();
+  await audio.close(); await assert.rejects(pending, /closed/); assert.equal(audio.snapshot().state,'closed'); assert.equal(el.src,'');
+}
+{
+  const {audio} = setup(); await init(audio); FakeMedia.latest.buffer.hold = true;
+  const pending = audio.append('media',1,new Uint8Array([2])); await tick(); await audio.close(); await assert.rejects(pending, /closed/); assert.equal(audio.snapshot().queuedBytes,0);
+}
+{
+  const {el,audio} = setup(); await init(audio); let rejectPlay;
+  el.playImpl = () => new Promise((_,reject) => rejectPlay = reject);
+  const pending = audio.play(); audio.pause(); rejectPlay(Error('late blocked')); await pending;
+  assert.equal(audio.snapshot().state,'paused'); assert.equal(audio.snapshot().intent,false); await audio.close();
+}
+{
+  const {el,audio} = setup(); await init(audio); let resolvePlay;
+  el.playImpl = () => new Promise(resolve => resolvePlay = resolve);
+  const pending = audio.play(); audio.pause(); await pending;
+  assert.equal(audio.snapshot().state,'paused'); resolvePlay(); await tick(); assert.equal(el.paused,true);
+  await audio.close();
+}
+{
+  const {el,audio} = setup(); await init(audio);
+  el.playImpl = () => new Promise(() => {});
+  const pending = audio.play(); await audio.close(); await pending; assert.equal(audio.snapshot().state,'closed');
+}
+{
+  const {el,audio} = setup(); await init(audio); let rejectOld;
+  el.playImpl = () => new Promise((_,reject)=>{rejectOld=reject;}); const old=audio.play();
+  el.playImpl = async () => {}; const next=audio.play(); await old; await next; rejectOld(Error('late rejection')); await tick();
+  assert.equal(audio.snapshot().state,'playing'); assert.equal(audio.snapshot().intent,true); assert.equal(el.paused,false); await audio.close();
+}
+{
+  const {el,audio} = setup(); await init(audio); el.playImpl = async () => {throw Error('gesture required');};
+  await assert.rejects(audio.play(),/gesture required/); assert.equal(audio.snapshot().state,'blocked'); await audio.close();
+}
+{
+  const {el,audio} = setup(); await init(audio); el.src = 'blob:replacement'; el.paused = false; const state = audio.snapshot().state; el.dispatchEvent(new Event('error')); el.dispatchEvent(new Event('ended')); audio.pause(); await assert.rejects(audio.play(),/cannot play/); assert.equal(audio.snapshot().state,state); assert.equal(el.paused,false); await audio.close();
+  assert.equal(el.src,'blob:replacement'); assert.equal(el.paused,false); assert.equal(el.loads,0);
+}
+{
+  const el = new FakeElement(), notifications = [];
+  const audio = createExperimentalNativeAudio(el, 'audio/mp4; codecs="mp4a.40.2"', x => notifications.push(x.state));
+  await init(audio); let resolvePlay; el.playImpl = () => new Promise(resolve => resolvePlay = resolve);
+  const pendingPlay = audio.play(); FakeMedia.latest.buffer.hold = true;
+  const pendingAppend = audio.append('media',1,new Uint8Array([2])); await tick();
+  el.src = 'blob:replacement'; const count = notifications.length; resolvePlay(); FakeMedia.latest.buffer.finish();
+  await pendingPlay; await assert.rejects(pendingAppend,/replaced/); await audio.close();
+  assert.equal(notifications.length,count); assert.equal(el.src,'blob:replacement');
+}
+{
+  const el = new FakeElement(), notifications = [];
+  const audio = createExperimentalNativeAudio(el, 'audio/mp4; codecs="mp4a.40.2"', x => notifications.push(x.state));
+  await init(audio); FakeMedia.latest.buffer.hold = true;
+  const pending = audio.append('media',1,new Uint8Array([2])); await tick();
+  const closing = audio.close(); const count = notifications.length; el.src = 'blob:replacement';
+  await closing; await assert.rejects(pending,/closed/); assert.equal(notifications.length,count); assert.equal(el.src,'blob:replacement');
+}
+{
+  const el = new FakeElement(), oldEvents = [];
+  const old = createExperimentalNativeAudio(el, 'audio/mp4; codecs="mp4a.40.2"', x => oldEvents.push(x.state));
+  const stale = old.append('init',0,new Uint8Array([1]));
+  const replacement = createExperimentalNativeAudio(el, 'audio/mp4; codecs="mp4a.40.2"');
+  await assert.rejects(stale,/closed/); assert.equal(el.src,''); assert.deepEqual(oldEvents,[]);
+  await init(replacement); const installed = el.src; await old.close(); assert.equal(el.src,installed); await replacement.close();
+}
+{
+  const el = new FakeElement(), events = [];
+  const old = createExperimentalNativeAudio(el, 'audio/mp4; codecs="mp4a.40.2"', x => events.push(x.state));
+  await init(old); await old.play(); assert.equal(el.paused,false); const count = events.length;
+  const replacement = createExperimentalNativeAudio(el, 'audio/mp4; codecs="mp4a.40.2"');
+  assert.equal(el.paused,true); assert.equal(el.src,''); assert.equal(events.length,count);
+  await init(replacement); await replacement.close();
+}
+{
+  const {el,audio} = setup(); await init(audio); audio.end(); await tick(); assert.equal(audio.snapshot().state,'ending');
+  await assert.rejects(audio.append('media',1,new Uint8Array([2])),/ending/); el.dispatchEvent(new Event('ended'));
+  assert.equal(audio.snapshot().state,'ended'); await audio.close();
+}
+{
+  const {el,audio} = setup(); await init(audio); el.dispatchEvent(new Event('error'));
+  assert.equal(audio.snapshot().state,'error'); await assert.rejects(audio.play(),/cannot play/); await audio.close();
+}
+{
+  const el = new FakeElement(); let audio;
+  audio=createExperimentalNativeAudio(el, 'audio/mp4; codecs="mp4a.40.2"', x=>{if(x.state==='opening')void audio.close();});
+  await assert.rejects(audio.append('init',0,new Uint8Array([1])),/closed/); assert.equal(el.src,''); assert.equal(audio.snapshot().state,'closed');
+}
+{
+  const el = new FakeElement(); let old,replacement;
+  old=createExperimentalNativeAudio(el, 'audio/mp4; codecs="mp4a.40.2"', x=>{if(x.state==='opening')replacement=createExperimentalNativeAudio(el, 'audio/mp4; codecs="mp4a.40.2"');});
+  await assert.rejects(old.append('init',0,new Uint8Array([1])),/closed|superseded/); assert.equal(el.src,''); await init(replacement); await replacement.close();
+}
+{
+  const {el,audio} = setup(); await init(audio); const old=el.src; el.load=()=>{throw Error('load failure');};
+  await assert.rejects(audio.close(),/Audio cleanup failed/);assert.equal(el.src,'');assert(revoked.includes(old));
+  await assert.rejects(audio.close(),/Audio cleanup failed/);
+}
+{
+  const el=new FakeElement(),audio=createExperimentalNativeAudio(el,'audio/mp4; codecs="mp4a.40.2"',x=>{if(x.state==='closed')throw Error('observer failure');});
+  await init(audio);const old=el.src;await assert.rejects(audio.close(),/Audio cleanup failed/);assert(revoked.includes(old));assert.match(audio.snapshot().observerError,/observer failure/);
+  const replacement=createExperimentalNativeAudio(el,'audio/mp4; codecs="mp4a.40.2"');await init(replacement);await replacement.close();
+}
+{
+  const el=new FakeElement(),old=createExperimentalNativeAudio(el,'audio/mp4; codecs="mp4a.40.2"',x=>{if(x.state==='opening')throw Error('observer opening');});
+  await init(old);assert.match(old.snapshot().observerError,/observer opening/);const replacement=createExperimentalNativeAudio(el,'audio/mp4; codecs="mp4a.40.2"');
+  await assert.rejects(old.close(),/Audio cleanup failed/);await init(replacement);await replacement.close();
+}
+{
+  const {audio} = setup(); await init(audio); const b = new Uint8Array([3]); const first = audio.append('media',1,b); b[0]=9;
+  const second = audio.append('media',2,new Uint8Array([4])); await Promise.all([first,second]);
+  assert.deepEqual(FakeMedia.latest.buffer.values,[[1],[3],[4]]); await assert.rejects(audio.append('media',4,new Uint8Array([5])),/sequence/); assert.equal(audio.snapshot().state,'error'); await audio.close();
+}
+assert.equal(revoked.length,23);
+console.log('experimental native audio held-adapter lifecycle checks passed');

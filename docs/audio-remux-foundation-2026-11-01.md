@@ -1,6 +1,6 @@
 # Experimental independent-audio packaging
 
-Status: opt-in local proof passed its frozen local and independent critic gates. Normal app publishing does not enable this path. Independent sound during picture loss remains a later protocol, transport and playback feature. Exact release qualification remains separate.
+Status: opt-in local proof passed its frozen local and independent critic gates. Normal app publishing does not enable this path. Independent sound during picture loss remains a later protocol, transport and playback feature. The foundation was merged and deployed in [PR 11](https://github.com/ezzye/same-end-mark-2/pull/11) at `61917f545a42638bd6c50c32d88d87910ed71f62`; the default app does not invoke it.
 
 ## Boundary
 
@@ -22,7 +22,7 @@ The [MSE ISO BMFF initialization requirements](https://www.w3.org/TR/mse-byte-st
 
 ## Isolation findings
 
-The critic identified and prompted fixes for waiting on auxiliary start and finish in the primary path, setup exceptions that could leave a false running status, incomplete buffer accounting and handles left idle when no audio or early source failure prevented startup. Independent regression probes challenge primary delivery under held auxiliary boundaries. Final frozen evidence and release checks are still pending.
+The critic identified and prompted fixes for waiting on auxiliary start and finish in the primary path, setup exceptions that could leave a false running status, incomplete buffer accounting and handles left idle when no audio or early source failure prevented startup. Independent regression probes challenge primary delivery under held auxiliary boundaries. The final frozen and release evidence below closes this packaging slice only.
 
 ## Resource and scope limits
 
@@ -45,3 +45,9 @@ The isolated publisher probe used five fresh Node/browser processes: no auxiliar
 Grouped diagnostics remain **failed**: running multiple contexts in one browser exceeded the ten-second browser-server shutdown deadline, including a three-session control that never created the experimental handle. One fully instrumented baseline identified updater descendants; those verified owned processes were terminated and then absent from the audit. Some earlier grouped runs retained survivor counts without identities, so their eventual cleanup cannot be confirmed. This supports a non-auxiliary-specific shutdown condition, not proof that every auxiliary lifecycle is leak-free. The isolated-case gate does not replace clean repeated-session or full-event qualification.
 
 The existing A/V regression passed 90/90 healthy intervals: at least 29 frames, 0.999575 seconds of playhead advancement, tone above -53.142 dB and zero waiting events. Head/object delays recovered, deliberate pause held while six objects arrived and Stop drained for 14.25 seconds to actual ended with both source tracks stopped. No page or cleanup errors occurred in that regression.
+
+## Release boundary
+
+The merged build, every entry in the downloaded three-file Lambda archive and the served application assets matched. The application bundle SHA-256 was `4e05714ee1074da206f5e90755ecc2c005fe13f3e715cb10b8eeb3763a90659e`. Fresh public-control browser checks exercised both existing profiles using actual generated-tab capture and two Chrome contexts on one Mac. A/V met its sampled gate in 11/12 intervals with 12/12 source-health samples; the first interval's tone was -62.012 dB despite sixty frames and 2.0052 seconds of playhead progress. One waiting event was present at baseline and remained one; its duration was not measured. Picture-only met 12/12 picture/source intervals and actually ended at 28.933333 seconds. Both profiles advanced by twelve objects, recorded no sampled page errors or unexpected HTTP programme-media requests, and passed capture Stop, the startup timeout and cleanup checks.
+
+These public checks used the unchanged default media path. They do not exercise the opt-in audio experiment, establish separate-network support for this revision, or prove uninterrupted playback or physical audibility. Separate native audio playback and actual independent peer delivery remain later gated work; see the [native-playout investigation](native-audio-playout-2026-11-01.md).
