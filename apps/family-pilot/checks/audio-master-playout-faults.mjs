@@ -169,3 +169,40 @@ test('automatic recovery does not clamp a clock just below a buffer start',async
 
 test('initial video seek accepts requested start one microsecond below first edge',async()=>{await edgeStartup({common:.018999,audioTime:.018999});});
 test('initial video seek rejects requested start more than two microseconds below first edge',async()=>{await edgeStartup({common:.018997,audioTime:.018997,shouldPass:false,error:/Playback target is not buffered/});});
+
+test('initial readiness uses the signed target in each actual range, not pre-seek clocks',async()=>{
+  const video=new Element(),audio=new Element();globalThis.document={createElement:()=>audio};
+  const ranges=(xs)=>({length:xs.length,start:i=>xs[i][0],end:i=>xs[i][1]});
+  audio.buffered=ranges([[10,14]]);video.buffered=ranges([[10,14]]);audio.currentTime=10;video.currentTime=0;
+  const player=createAudioMasterPlayout({element:video,audioMap:map,videoMap:map,startCommonSeconds:11,firstAudioSequence:10});
+  try{
+    assert.equal(player.readyToPlay(1),false,'sound adapter not initialized');await player.append(init,new Uint8Array([1]));
+    assert.equal(player.readyToPlay(1),true);assert.equal(video.currentTime,0,'readiness must not seek');assert.equal(audio.currentTime,10);
+    for(const gap of [[[10,10.5],[11.5,14]],[[0,5]]]){video.buffered=ranges(gap);assert.equal(player.readyToPlay(0),false);}
+    video.buffered=ranges([[11,12]]);assert.equal(player.readyToPlay(1),true);assert.equal(player.readyToPlay(1.001),false);
+    video.buffered=ranges([[11,11.05]]);assert.equal(player.readyToPlay(0),false,'initial seek retains 50ms end guard');
+    video.buffered=ranges([[10,14]]);audio.buffered=ranges([[10,10.5],[11.5,14]]);assert.equal(player.readyToPlay(0),false);
+    assert.equal(player.readyToPlay(NaN),false);assert.equal(player.readyToPlay(-1),false);
+  }finally{await player.close();}assert.equal(player.readyToPlay(0),false);
+});
+
+test('initial readiness retains only the existing two-microsecond first-video-edge allowance',async()=>{
+  for(const [edge,allowed] of [[1.000001,true],[1.000003,false]]){
+    const video=new Element(),audio=new Element();globalThis.document={createElement:()=>audio};video.buffered={length:1,start:()=>edge,end:()=>4};audio.buffered={length:1,start:()=>0,end:()=>4};
+    const player=createAudioMasterPlayout({element:video,audioMap:map,videoMap:map,startCommonSeconds:1,firstAudioSequence:1});try{await player.append(init,new Uint8Array([1]));assert.equal(player.readyToPlay(0),allowed);}finally{await player.close();}
+  }
+});
+
+test('initial readiness maps a shared target independently into audio and video clocks',async()=>{
+  const video=new Element(),audio=new Element();globalThis.document={createElement:()=>audio};
+  // Common 11 s maps to native audio 13 s and native video 8 s.
+  const audioMap={...map,firstCommonTicks:-2000};
+  const videoMap={...map,firstCommonTicks:3000};
+  audio.buffered={length:1,start:()=>13,end:()=>15};video.buffered={length:1,start:()=>8,end:()=>10};
+  const player=createAudioMasterPlayout({element:video,audioMap,videoMap,startCommonSeconds:11,firstAudioSequence:10});
+  try{
+    await player.append(init,new Uint8Array([1]));assert.equal(player.readyToPlay(1),true);
+    audio.buffered={length:1,start:()=>11,end:()=>12};assert.equal(player.readyToPlay(0),false);
+    audio.buffered={length:1,start:()=>13,end:()=>15};video.buffered={length:1,start:()=>11,end:()=>12};assert.equal(player.readyToPlay(0),false);
+  }finally{await player.close();}
+});

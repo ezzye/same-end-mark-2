@@ -43,6 +43,7 @@ async function fixture({intent = true, end = 20, held = false, outcomes = [], en
   let release;
   const gate = held ? new Promise(resolve => {release = resolve;}) : Promise.resolve();
   globalThis.__intentFixture = {timing:()=>({mapping:map,fragment:{startTicks:0,durationTicks:2000}}),createPlayer(options) {state.notify=options.onState;return {
+    readyToPlay: minimum => (state.audioEnded || state.audioRange > .5 && state.audioRange - .5 >= minimum) && (state.videoEnded || state.videoRange > .5 && state.videoRange - .5 >= minimum),
     audioElement: {buffered: {length:1,start:()=>0,end:()=>state.audioRange}},
     stats: () => ({intent: state.intent,audioEnded:state.audioEnded,videoEnded:state.videoEnded, audioTime: .5, videoTime: .5, video: {}}),
     play: async () => {

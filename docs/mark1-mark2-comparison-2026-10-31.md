@@ -26,6 +26,14 @@ Mark 2 runtime `13314bd563a129a73939f03c8ef8b4b2ae1d8320` ([PR 17](https://githu
 
 Its three local generated-tab modes passed 30 measured one-second windows with native 640×360 output, encoder settings, sound where present, pause/resume and native endings. The first full regression stopped at an inconclusive independent C2 timing measurement; a subsequent focused run with a reviewed test-fixture correction passed under the original limits. The fresh 71-entry frozen gate also passed, including a normal timing interval of [−10.6,+39.9001] ms under the original ±50 ms drift limit. The exact merged-build/archive checks and all six public picture/sound combinations passed; each had 12/12 sampled playback and source-health intervals and the selected native decoded dimensions. [The record](picture-presets-2026-11-01.md) retains failures, limited cleanup margin and measurement scope. This invited-alpha release establishes neither physical-device performance nor overall stability superiority to Mark 1. Ordinary A/V public cases prove source Stop rather than a new native-drain proof; picture-only and preview cases do have native-end receipts.
 
+## Phone forwarding and startup readiness — local qualification, 1 November
+
+The next Mark 2 slice defaults recognised phone/tablet and explicit Save-Data viewers to receive-only, preserving an explicit checkbox choice at Join and Rejoin. Unknown desktop hints retain forwarding on. These local hints establish a convenience setting, not identity, capacity or compatibility. The actual serving boundary still refuses programme-object requests when forwarding is off; control and acknowledgement traffic remain necessary.
+
+A separate controlled signed-metadata test found a readiness deadlock before the playback controller could seek to retained media. Readiness now checks that controller's separately mapped initial targets, then current clocks after startup, under the existing gap, edge, intent and cancellation limits. This fixes the controlled counterexample; the initiating cause of a retained earlier native startup failure remains unknown.
+
+The local gate passed 13 native-checkbox/authenticated-room cases, five generated-media cases with 50 strict playback windows and eight addressed forwarding requests, and all 77 frozen regression entries. The delayed case selected and first played both tracks at nine seconds. All 1,642 inputs stayed unchanged; the normal independent timing interval [−32.9001,+19.1001] ms met the fixed limit with 17.1 ms margin. [The evidence record](phone-forwarding-defaults-2026-11-01.md) retains earlier failures and the distinction between controlled, native-local and release evidence. Merge/public release and new separate-network testing are pending. Mark 1's original table remains historical, and these local checks do not establish overall stability superiority.
+
 ## Original baseline comparison
 
 ## Operation and function
