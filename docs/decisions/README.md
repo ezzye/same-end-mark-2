@@ -13,3 +13,4 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 
 - [007 — Isolated muxed family-pilot profile](007-family-pilot.md): a separately versioned implementation slice; not completion of the wider baseline.
 - [008 — Explicit picture-only capture](008-picture-only-pilot.md): the pilot can omit initially absent audio while retaining declared codecs, consent ownership and separate A/V qualification.
+- [009 — Local audio packaging proof](009-local-audio-packaging-proof.md): an opt-in same-packet timing experiment before separate signed delivery or playback.

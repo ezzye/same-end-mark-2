@@ -43,6 +43,10 @@ Viewers verify source signatures with a bundled, pinned portable Ed25519 verifie
 
 The core and peer checks create their own bounded local test surfaces. `test:media` runs a short continuous synthetic source. For `test:app` and `test:capture`, separately start `PILOT_TEST_MODE=1 PORT=4180 npm start` on loopback. The capture check selects only its named synthetic tab through Chromium testing flags. It never authorizes arbitrary personal screen capture. **Never expose test mode through a public reverse proxy.** Production defaults to test mode off and requires a private create key.
 
+The lower-level publisher has an explicit `experimentalAudio` option for a new, single-use `ExperimentalAudioRemux` handle. Normal app publishing supplies no handle. This local experiment copies the same encoded AAC packets into a bounded audio-only MP4 output; objects stay outside the v1 peer/signing path. Completion is observable separately from primary Stop. See [the foundation record](../../docs/audio-remux-foundation-2026-11-01.md) for configuration, finite output limits, exact timing evidence and cleanup limitations. It establishes packaging, not independent live audio playback.
+
+The stability suite includes `experimental-audio-faults.mjs`, `experimental-timeline-browser.mjs`, `experimental-audio-browser.mjs` and `experimental-audio-isolation-browser.mjs`. The latter normally runs every fault in a fresh browser process and requires normal exit for each. Explicit grouped diagnostics remain failed evidence, including a no-auxiliary control; they are not presented as clean repeated-session qualification. Process snapshots cover observed descendants, not every process over its lifetime, and inspection failure is a failed/unknown audit. Never infer native cleanup merely from settled experiment status.
+
 ```sh
 npm run test:app
 npm run test:capture

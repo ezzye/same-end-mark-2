@@ -2,6 +2,7 @@ import {trace} from './pipeline-trace';
 import {fragmentMinimumSeconds} from './fragment-timing';
 import {prepareVideoEncoder} from './encoder-preparation';
 import {abortReason, CaptureEndedError, createCaptureLifetime, selectCaptureTracks} from './capture-lifetime';
+import type {CaptureLifetime} from './capture-lifetime';
 import { AppendOnlyStreamTarget, MediaStreamAudioTrackSource, MediaStreamVideoTrackSource, Mp4OutputFormat, Output, canEncodeVideo } from 'mediabunny';
 import type {VideoEncodingConfig} from 'mediabunny';
 import type { MediaInput, Publisher, PublisherOptions } from './contracts';
@@ -31,15 +32,18 @@ function deadline<T>(p: Promise<T>, ms: number, label: string, signal?: AbortSig
 
 /** Captures the caller-owned stream once, producing one muxed H.264 fMP4 timeline, with AAC when selected. */
 export async function startPublisher(stream: MediaStream, options: PublisherOptions): Promise<Publisher> {
-  stream = selectCaptureTracks(stream);
-  const lifetime = createCaptureLifetime(stream, options.signal);
+  let lifetime: CaptureLifetime | undefined;
   try {
+    stream = selectCaptureTracks(stream);
+    lifetime = createCaptureLifetime(stream, options.signal);
     lifetime.assertLive();
     const publisher = await startCapturePublisher(stream, {...options, signal: lifetime.signal});
     lifetime.assertLive();
-    return {stop: async () => { try { await publisher.stop(); } finally { lifetime.dispose(); } }};
+    const activeLifetime = lifetime;
+    return {stop: async () => { try { await publisher.stop(); } finally { activeLifetime.dispose(); } }};
   } catch (error) {
-    lifetime.dispose();
+    options.experimentalAudio?.cancel();
+    lifetime?.dispose();
     if (error instanceof CaptureEndedError) options.onState('capture-ended', error.message);
     throw error;
   }
@@ -62,6 +66,10 @@ async function startCapturePublisher(stream: MediaStream, options: PublisherOpti
   // The audio encoder checks the first actual AudioData format. Track settings
   // can be missing or differ from the browser's audio capture path.
   if (options.signal.aborted) throw abortReason(options.signal);
+  if (!audio) options.experimentalAudio?.skipNoAudio();
+  const experimentalAudio = audio ? options.experimentalAudio : undefined;
+  if (experimentalAudio) void experimentalAudio.start().catch(() => {});
+  if (options.signal.aborted) { experimentalAudio?.cancel(); throw abortReason(options.signal); }
   let ftyp: Uint8Array | undefined, moof: {bytes: Uint8Array; timestamp: number} | undefined;
   let previous: {bytes: Uint8Array; timestamp: number} | undefined;
   let lastEnd = 0, sequence = 0, queuedBytes = 0, error: unknown, stopping: Promise<void> | undefined;
@@ -113,9 +121,11 @@ async function startCapturePublisher(stream: MediaStream, options: PublisherOpti
   const v = new MediaStreamVideoTrackSource(video, {...videoConfig, onEncodedPacket: packetObserver('video-packet')}, {frameRate, timestampBase: 'synced-zero'});
   // Preserve the live input format. Forcing a format transform here activates
   // Mediabunny's five-second batch resampler, starving this live muxed stream.
-  const a = audio ? new MediaStreamAudioTrackSource(audio, {codec: 'aac', bitrate: audioBitrate, onEncoderConfig: config => trace('audio-config', {sampleRate: config.sampleRate, channels: config.numberOfChannels}), onEncodedPacket: packetObserver('audio-packet')}, {timestampBase: 'synced-zero'}) : undefined;
+  const observeAudio = packetObserver('audio-packet');
+  const a = audio ? new MediaStreamAudioTrackSource(audio, {codec: 'aac', bitrate: audioBitrate, onEncoderConfig: config => trace('audio-config', {sampleRate: config.sampleRate, channels: config.numberOfChannels}), onEncodedPacket: (packet, meta) => { observeAudio(packet); experimentalAudio?.tap(packet, meta); }}, {timestampBase: 'synced-zero'}) : undefined;
   output.addVideoTrack(v, {frameRate}); if (a) output.addAudioTrack(a);
   const abort = () => {
+    experimentalAudio?.cancel();
     const reason = abortReason(options.signal);
     error ||= reason; // Cancellation must not queue graceful finalization behind a stalled start.
     if (reason instanceof CaptureEndedError) options.onState('capture-ended', reason.message);
@@ -128,11 +138,12 @@ async function startCapturePublisher(stream: MediaStream, options: PublisherOpti
       try {
         if (error) { await deadline(output.cancel(), 10000, 'Encoder cancellation'); throw error; }
         await deadline(output.finalize(), 15000, 'Encoder finalization');
+        void experimentalAudio?.finish();
         if (moof) throw new Error('Incomplete final fragment');
         if (previous) { const duration = lastEnd - previous.timestamp; if (!(duration > 0)) throw new Error(`Final fragment has no duration (end=${lastEnd}, start=${previous.timestamp})`); enqueue('media', previous.bytes, previous.timestamp, duration); previous = undefined; }
         await deadline(delivery, DELIVERY_TIMEOUT_MS, 'Final media delivery');
         options.onState('stopped');
-      } catch (e) { if (!error) { error = e; options.onState('error', e instanceof Error ? e.message : String(e)); } try { await deadline(output.cancel(), 10000, 'Encoder cancellation'); } catch {} throw e; }
+      } catch (e) { experimentalAudio?.cancel(); if (!error) { error = e; options.onState('error', e instanceof Error ? e.message : String(e)); } try { await deadline(output.cancel(), 10000, 'Encoder cancellation'); } catch {} throw e; }
     })(); return stopping;
   };
   options.signal.addEventListener('abort', abort, {once: true});
@@ -145,7 +156,7 @@ async function startCapturePublisher(stream: MediaStream, options: PublisherOpti
     if (options.signal.aborted) throw abortReason(options.signal);
     options.onState('encoding'); return {stop};
   } catch (e) {
-    cleanup(); rejectStartup(e);
+    cleanup(); experimentalAudio?.cancel(); rejectStartup(e);
     if (!error) { error = e; if (!(e instanceof CaptureEndedError) && !(e instanceof DOMException && e.name === 'AbortError')) options.onState('error', e instanceof Error ? e.message : String(e)); }
     // A browser operation may remain pending after cancellation. Release the
     // caller now; cancellation closes the encoder and any eventual work is

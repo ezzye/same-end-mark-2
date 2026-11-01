@@ -41,3 +41,16 @@ The final run is separate from the earlier focused example above. Each viewer ag
 The existing A/V regression passed 90/90 healthy intervals: at least 29 frames and 0.998075 seconds of playhead progress, tone above -53.742 dB and zero waiting events. Injected head/object delays recovered, pause held exactly while six objects arrived and Stop drained for 14.27 seconds to actual ended with both source tracks stopped. No page or cleanup errors occurred.
 
 Exact merged/deployed files and both public-service smoke profiles remain separate release gates. This is generated content in Chrome contexts on one Mac; no new physical-device or separate-network claim is made. The optional owner iPhone test could not yet be attempted; Apple-device sound remains unqualified.
+
+## Release qualification
+
+[PR 10](https://github.com/ezzye/same-end-mark-2/pull/10) merged as `277e08e20b276b1b0cc5bd34897f7e00bd35c0d9` and was deployed. An independent reconstruction of the handler, HTML and browser bundle, including complete bundled license notices, matched every file in the downloaded Lambda archive. The public HTML and JavaScript hashes matched those same files.
+
+The two release profiles ran separately against the deployed app:
+
+| Profile | Recorded gate | Result |
+|---|---|---|
+| A/V | At least 10/12 simultaneous picture/time/tone samples, independent source health, objects, Stop, startup deadline and cleanup | 11/12 A/V and 12/12 source health. The initial tone was -62.628 dB, below -60 dB, despite 60 frames and 2.0033 seconds of progress; that miss remains retained. Waiting counter 1→1, duration unmeasured. |
+| Picture only | Host audio APIs absent; one browser-video capture track, signed-profile notice, advancing picture/time, source health, native final drain, Stop, deadline and cleanup | 12/12 picture and 12/12 source health, twelve additional objects. Native `ended` at current time equal to duration, 28.933333 seconds. |
+
+Both profiles had zero sampled errors or observed unexpected HTTP requests; capture termination, timeout and normal cleanup passed. The independent release critic found no open blocker in this slice. The picture-only result is not an audio pass. Neither profile establishes uninterrupted full-event playback, physical Apple-device sound or a new separate-network qualification.
