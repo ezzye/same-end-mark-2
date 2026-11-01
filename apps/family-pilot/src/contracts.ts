@@ -1,3 +1,4 @@
+import type {ExperimentalAudioRemux} from './experimental-audio';
 export type Track = 'muxed';
 export interface MediaInput {
   kind: 'init' | 'media'; track: Track; sequence: number;
@@ -39,6 +40,8 @@ export interface PublisherOptions {
   onState: (state: string, detail?: string) => void;
   signal: AbortSignal; width?: number; height?: number; frameRate?: number;
   videoBitrate?: number; audioBitrate?: number; fragmentSeconds?: number;
+  /** Local opt-in experiment; auxiliary objects are never delivered through onObject. */
+  experimentalAudio?: ExperimentalAudioRemux;
 }
 export interface Publisher {stop(): Promise<void>}
 export interface PlayoutOptions {

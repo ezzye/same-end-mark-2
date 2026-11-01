@@ -3,6 +3,10 @@ import {spawnSync} from 'node:child_process';
 import {mkdir, writeFile} from 'node:fs/promises';
 
 const checks = [
+  ['experimental-audio-faults.mjs'],
+  ['experimental-timeline-browser.mjs'],
+  ['experimental-audio-browser.mjs'],
+  ['experimental-audio-isolation-browser.mjs'],
   ['device-guidance-browser.mjs'],
   ['device-guidance-adversarial.mjs'],
   ['portable-receiver-browser.mjs'],
@@ -50,6 +54,9 @@ for (const key of [
   'RECEIVER_BASELINE_BUNDLE',
   'RECEIVER_ENGINE',
   'GUIDANCE_CASE',
+  'VIDEO_ONLY',
+  'EXPERIMENTAL_ISOLATION_CASE',
+  'EXPERIMENTAL_CLEANUP_ORDER',
 ])
   delete environment[key];
 const results = [];

@@ -1,6 +1,6 @@
 # 008 — Explicit picture-only capture in the pilot
 
-Date: 31 October 2026. Status: implemented extension, local adversarial gate passed; release qualification remains separate.
+Date: 31 October 2026. Status: implemented extension; local and scoped public-service release gates passed in PR 10. Physical-device and full-event qualification remain separate.
 
 This extends [ADR 007](007-family-pilot.md) under the owner's staged robustness and feature-parity programme. A browser capture with live video and no initial audio track may publish a labelled picture-only H.264/fMP4 cast. It creates no artificial sound clock or audio encoder. A selected audio track that has ended still fails; quiet audio is not reclassified as missing audio. Later additions require a new cast to change the selected profile.
 
