@@ -14,7 +14,7 @@ The owner subsequently requested a usable live screen/audio pilot and cross-netw
 
 See the [implemented Mark 1 / Mark 2 comparison and current test limits](docs/mark1-mark2-comparison-2026-10-31.md).
 
-The [manual picture settings record](docs/picture-presets-2026-11-01.md) tracks the smaller-picture candidate, native encoder-level correction, adversarial findings and remaining release gates. A candidate test result is not a deployed-feature or family-device acceptance claim.
+The [manual picture settings record](docs/picture-presets-2026-11-01.md) records the released smaller-picture setting, native encoder-level correction, adversarial findings and exact local/public release gates. These scoped tests are not family-device acceptance.
 
 ## Start here
 
