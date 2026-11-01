@@ -57,21 +57,13 @@ export function createIndependentViewer(options: ViewerOptions) {
     if (descriptor.sequence === 1 && actual.mapping.firstPtsTicks !== expected.firstPtsTicks) throw Error('Received first timing anchor differs');
     if (actual.fragment.startTicks !== descriptor.startTicks || actual.fragment.durationTicks !== descriptor.durationTicks) throw Error('Received fragment differs from signed sample ticks');
   };
-  const bufferedAhead = (ranges: TimeRanges, point: number) => {
-    for (let i = 0; i < ranges.length; i++) if (point >= ranges.start(i) && point <= ranges.end(i)) return ranges.end(i) - point;
-    return 0;
-  };
   const maybePlay = async (userRequested = false) => {
     if (!active() || !wantsPlay || (!userRequested && (starting || playBlocked)) || !player || !head) return;
     const current = player.stats();
     // Intent can remain true when the browser suspends a native element.
     // Only an explicit Play request may resume it or retry delayed picture.
     if (!userRequested && current.intent) return;
-    const audioPoint = current.audioTime, videoPoint = current.videoTime;
-    const minimum = userRequested ? 0 : 1;
-    const audioAhead = bufferedAhead(player.audioElement.buffered, audioPoint);
-    const videoAhead = bufferedAhead(options.element.buffered, videoPoint);
-    if ((!current.audioEnded && (audioAhead <= 0 || audioAhead < minimum)) || (!current.videoEnded && (videoAhead <= 0 || videoAhead < minimum))) return;
+    if (!player.readyToPlay(userRequested ? 0 : 1)) return;
     const attempt = ++playAttempt;
     starting = true;
     try { await player.play(); }

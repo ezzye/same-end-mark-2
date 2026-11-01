@@ -5,6 +5,11 @@ import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
 export const independentUnitFiles = [
+  'forwarding-default.test.mjs',
+  'mobile-leaf-transform.test.mjs',
+  'mobile-latejoin-observer.test.mjs',
+  'mobile-requester.test.mjs',
+  'mobile-wire-observer.test.mjs',
   'picture-presets.test.mjs',
   'picture-presets-gates.test.mjs',
   'picture-presets-frame-observer.test.mjs',
@@ -25,6 +30,7 @@ export const independentUnitFiles = [
   'independent-source-ending.test.mjs',
   'independent-timeline.test.mjs',
   'independent-viewer-intent.test.mjs',
+  'independent-viewer-latejoin.test.mjs',
   'independent-viewer-order.test.mjs',
   'source-ending.test.mjs',
   'playout-cleanup-faults.mjs',

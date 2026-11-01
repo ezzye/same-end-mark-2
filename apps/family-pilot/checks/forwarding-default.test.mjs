@@ -1,0 +1,114 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {build} from 'esbuild';
+
+const stubs={
+ './capture-profile':`export const declaredSoundProfile=()=>'';export const profileNotice=()=>'';`,
+ './viewing-capability':`export function checkViewerCapabilities(){};export function selectMediaSource(mime){return globalThis.__fixture.selectMediaSource(mime)};export class ViewingUnavailableError extends Error{}`,
+ './pipeline-trace':`export function enableTrace(){};export function trace(){};export function traceSnapshot(){return []}`,
+ './peer-engine':`export const createPeerEngine=o=>globalThis.__fixture.createEngine(o);`,
+ './peer-engine-v2':`export const createPeerEngineV2=o=>globalThis.__fixture.createEngine(o);`,
+ './independent-source':`export function createIndependentSource(){}`,
+ './independent-viewer':`export const createIndependentViewer=o=>globalThis.__fixture.createViewer(o);`,
+ './contracts-v2':`export const INDEPENDENT_AUDIO_PROFILE='independent-audio-v2';`,
+ './source-ending':`export function classifyPictureEnding(){return 'finished'}`,
+ './media-source':`export function startPublisher(){}`,
+ './playout':`export function createPlayout(){return {stats:()=>({}),close:async()=>{},pause(){},append:async()=>{}}}`,
+ './capture-lifetime':`export const abortReason=s=>s.reason;export class CaptureEndedError extends Error{};export function createCaptureLifetime(){};export function selectCaptureTracks(){};export function ownCaptureTracks(){}`,
+ './authority':`export function createSourceIdentity(){};export function randomKey(){return ''};export function signHead(){};export const verifyHead=(...a)=>globalThis.__fixture.verifyHead(...a);`,
+};
+
+const source=await readFile('src/app.ts','utf8');
+const connectCall="await connectRoom({roomId:id,token:join,sourceKey:key,profile:mode===INDEPENDENT_AUDIO_PROFILE?INDEPENDENT_AUDIO_PROFILE:undefined},'viewer',forwarding)";
+const app=source.replace(connectCall,'await globalThis.__fixture.connect(forwarding,controller.signal)')
+  .replace('if(config.testMode)enableAudioMeasurement();','');
+assert.notEqual(app,source);
+const built=await build({stdin:{contents:app,resolveDir:process.cwd()+'/src',sourcefile:'app.ts',loader:'ts'},
+  bundle:true,platform:'node',format:'esm',write:false,
+  plugins:[{name:'app-boundaries',setup(b){
+    b.onResolve({filter:/^\.\//},a=>stubs[a.path]?{path:a.path,namespace:'stub'}:undefined);
+    b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}));
+  }}]});
+const policyBuilt=await build({entryPoints:['src/forwarding-default.ts'],bundle:true,platform:'node',format:'esm',write:false});
+const dataUrl=result=>'data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].contents).toString('base64');
+const {defaultForwarding}=await import(dataUrl(policyBuilt));
+const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
+globalThis.setInterval=()=>0;globalThis.clearInterval=()=>{};
+
+class Element extends EventTarget {
+  constructor(){super();this.classList={add(){},remove(){},toggle(){}};this.textContent='';this.value='';this.src='';this.currentSrc='';this.srcObject=null;this.buffered={length:0};}
+  cloneNode(){return new Element()} replaceWith(){} removeAttribute(){} pause(){} load(){}
+}
+// Models the checkbox dirty-checked contract for controlled app tests; browser QA verifies native behavior.
+class Checkbox extends Element {
+  constructor(){super();this._checked=true;this._defaultChecked=true;this.dirty=false;}
+  get checked(){return this._checked} set checked(value){this._checked=value;this.dirty=true}
+  get defaultChecked(){return this._defaultChecked} set defaultChecked(value){this._defaultChecked=value;if(!this.dirty)this._checked=value}
+}
+let serial=0;
+async function fixture({hints={},missing=false,beforeLoad,hold=false}={}){
+  const elements=new Map(), checkbox=new Checkbox(),calls=[];
+  if(beforeLoad)beforeLoad(checkbox);
+  globalThis.document={getElementById(id){if(id==='forwarding')return missing?null:checkbox;if(!elements.has(id))elements.set(id,new Element());return elements.get(id)}};
+  globalThis.window=new EventTarget();globalThis.location=new URL('http://localhost/');
+  Object.defineProperty(globalThis,'navigator',{configurable:true,value:hints});
+  globalThis.fetch=async()=>({ok:true,json:async()=>({testMode:true,maxPeers:4,signalPath:'/signal'})});
+  globalThis.__fixture={hold,connect(forwarding,signal){calls.push(forwarding);if(!this.hold)return Promise.resolve();return new Promise((_,reject)=>{if(signal.aborted)return reject(signal.reason);signal.addEventListener('abort',()=>reject(signal.reason),{once:true});});}};
+  await import(dataUrl(built)+'#'+(++serial));await tick();
+  const get=id=>document.getElementById(id);
+  get('invite-input').value='http://localhost/#'+new URLSearchParams({room:'room',join:'a'.repeat(43),source:'b'.repeat(43)});
+  return {get,checkbox,calls,api:window.sameEndPilotTest};
+}
+const phone={userAgent:'Mozilla/5.0 (Linux; Android 14; Pixel)'};
+
+test('phone, tablet, disguised iPad and strict Save-Data default to receive-only',()=>{
+  for(const hints of [phone,{userAgent:'Android Tablet'},{userAgent:'iPhone'},{userAgent:'iPad'},
+    {userAgent:'Generic Tablet'},{userAgent:'Generic Mobile'},{userAgent:'Kindle'},
+    {userAgent:'Mozilla/5.0 (Macintosh; Intel Mac OS X)',maxTouchPoints:5},
+    {userAgent:'desktop',connection:{saveData:true}}])assert.equal(defaultForwarding(hints),false);
+});
+test('desktop, absent and malformed hints preserve default forwarding',()=>{
+  for(const hints of [undefined,null,{}, {userAgent:'Macintosh',maxTouchPoints:1},
+    {userAgent:'Windows NT',connection:{saveData:'true'}},{userAgent:42},
+    {userAgent:'Android'.padEnd(1025,'x')},{userAgent:'Macintosh',maxTouchPoints:'5'}])assert.equal(defaultForwarding(hints),true);
+});
+test('throwing and proxy getters are contained independently',()=>{
+  const broken=new Proxy({},{get(){throw Error('blocked')}});
+  assert.equal(defaultForwarding(broken),true);
+  assert.equal(defaultForwarding({get userAgent(){throw Error('blocked')},connection:{saveData:true}}),false);
+  assert.equal(defaultForwarding({userAgent:'Android',get connection(){throw Error('blocked')}}),false);
+  assert.equal(defaultForwarding({userAgent:'desktop',connection:broken}),true);
+});
+test('phone default reaches Join and persists through Rejoin',async()=>{
+  const f=await fixture({hints:phone});assert.equal(f.checkbox.checked,false);
+  f.get('join').onclick();await tick();f.get('rejoin').onclick();await tick();
+  assert.deepEqual(f.calls,[false,false]);
+});
+test('explicit opt-in and opt-out win before Join and survive Rejoin',async()=>{
+  for(const [hints,choice] of [[phone,true],[{userAgent:'desktop'},false]]){
+    const f=await fixture({hints,beforeLoad:checkbox=>{checkbox.checked=choice}});
+    assert.equal(f.checkbox.checked,choice);f.get('join').onclick();await tick();f.get('rejoin').onclick();await tick();
+    assert.deepEqual(f.calls,[choice,choice]);
+  }
+});
+test('pre-load toggle back to original is still an explicit choice',async()=>{
+  const f=await fixture({hints:phone,beforeLoad:checkbox=>{checkbox.checked=false;checkbox.checked=true}});
+  assert.equal(f.checkbox.checked,true);f.get('join').onclick();await tick();assert.deepEqual(f.calls,[true]);
+});
+test('missing control safely follows the selected policy',async()=>{
+  for(const [hints,expected] of [[phone,false],[{userAgent:'desktop'},true]]){
+    const f=await fixture({hints,missing:true});f.get('join').onclick();await tick();f.get('rejoin').onclick();await tick();
+    assert.deepEqual(f.calls,[expected,expected]);
+  }
+});
+test('test API omitted choice follows UI while explicit booleans win',async()=>{
+  const f=await fixture({hints:phone});const invite=f.get('invite-input').value;
+  await f.api.join(invite);await f.api.join(invite,{forwarding:true});await f.api.join(invite,{forwarding:false});
+  assert.deepEqual(f.calls,[false,true,false]);
+});
+test('cancelled Join leaves choice intact for a later attempt',async()=>{
+  const f=await fixture({hints:phone,hold:true});f.checkbox.checked=true;f.get('join').onclick();await tick();
+  f.get('cancel-action').onclick();await tick();assert.equal(f.checkbox.checked,true);
+  globalThis.__fixture.hold=false;f.get('rejoin').onclick();await tick();assert.deepEqual(f.calls,[true,true]);
+});

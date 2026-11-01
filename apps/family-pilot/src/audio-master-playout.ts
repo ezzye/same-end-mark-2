@@ -119,6 +119,22 @@ export function createAudioMasterPlayout(options: AudioMasterOptions) {
     const edge=video.buffered.start(0),requested=nativeFromCommon(options.videoMap,options.startCommonSeconds);
     return target<edge && edge-target<=INITIAL_EDGE_TOLERANCE && Math.abs(requested-edge)<=INITIAL_EDGE_TOLERANCE ? edge : target;
   };
+  // Before the first play, native clocks may precede retained media. The
+  // existing owned startup seeks use these same signed-map targets.
+  const readyToPlay=(minimum:number):boolean=>{
+    if(closed || failure || completed || owners.get(video)!==owner || !audio || !Number.isFinite(minimum) || minimum<0)return false;
+    const ahead=(ranges:TimeRanges,point:number)=>{
+      if(!Number.isFinite(point))return false;
+      for(let i=0;i<ranges.length;i++)if(point>=ranges.start(i) && point<ranges.end(i)){
+        const remaining=ranges.end(i)-point;
+        return remaining>0 && remaining>=minimum && (started || contains(ranges,point));
+      }
+      return false;
+    };
+    const audioPoint=started?audioElement.currentTime:nativeFromCommon(options.audioMap,options.startCommonSeconds);
+    const videoPoint=started?video.currentTime:initialVideoEdge(nativeFromCommon(options.videoMap,options.startCommonSeconds));
+    return (audioEnded || ahead(audioElement.buffered,audioPoint)) && (videoEnded || ahead(video.buffered,videoPoint));
+  };
   const correct=async(mode:'startup'|'recovery',attempt:number,automatic=false)=>{
     const check=()=>{if(!audio||closed||!intent||attempt!==generation||owners.get(video)!==owner)throw Error('Correction cancelled');if(audioEnded||videoEnded)throw new LaneEndedDuringOperation('A lane ended during correction');};
     check();
@@ -273,5 +289,5 @@ export function createAudioMasterPlayout(options: AudioMasterOptions) {
     if(closing)return closing;closed=true;intent=false;invalidate();const errors:unknown[]=[];
     closing=(async()=>{for(const action of [()=>audio?.close(),()=>videoPlayer.close(),()=>audioElement.remove()])try{await action();}catch(e){errors.push(e);}if(owners.get(video)===owner)owners.delete(video);if(observerError)errors.push(Error(observerError));if(errors.length)throw new AggregateError(errors,'Playback cleanup failed');})();return closing;
   };
-  return {append,play,pause,end,close,stats,audioElement};
+  return {append,play,pause,end,close,stats,readyToPlay,audioElement};
 }
