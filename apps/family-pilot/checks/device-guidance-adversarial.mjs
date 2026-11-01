@@ -58,10 +58,11 @@ const head = (seq, objects = [init, media]) => {
 const peerStub = {
   name: "held-peer-fetch",
   setup(build) {
-    build.onResolve({ filter: /^\.\/peer-engine$/ }, () => ({
-      path: "peer",
-      namespace: "fault",
-    }));
+    // Replace only the app's v1 transport boundary; v2 imports the generic
+    // object engine from the same module and must keep that real export.
+    build.onResolve({ filter: /^\.\/peer-engine$/ }, (args) =>
+      args.importer.endsWith('/src/app.ts') ? {path: "peer", namespace: "fault"} : undefined,
+    );
     build.onLoad({ filter: /.*/, namespace: "fault" }, () => ({
       contents: `export function createPeerEngine(opts){let active=false;return {connect:async id=>{globalThis.__peerLinks++;active=true;globalThis.__activePeers++;setTimeout(()=>{if(active)opts.onState(id,'connected')},0)},handleSignal:async()=>{},closePeer(){},close(){globalThis.__engineCloses++;if(active){active=false;globalThis.__activePeers--}},stats(){return {}},fetch(){globalThis.__peerFetches++;if(globalThis.__faultKind==='append'||globalThis.__faultKind==='play')return Promise.resolve(new Uint8Array([0]));return new Promise((resolve,reject)=>{globalThis.__rejectHeldFetch=reject})}}}`,
       loader: "js",

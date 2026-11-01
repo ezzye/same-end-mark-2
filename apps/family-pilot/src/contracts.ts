@@ -1,4 +1,6 @@
 import type {ExperimentalAudioRemux} from './experimental-audio';
+import type {AudioTimebase} from './audio-mp4-timing';
+import type {VideoFragmentTime} from './video-mp4-timing';
 export type Track = 'muxed';
 export interface MediaInput {
   kind: 'init' | 'media'; track: Track; sequence: number;
@@ -35,6 +37,7 @@ export interface PeerEngine {
   stats(): Record<string, number | string>;
   close(): void;
 }
+export interface MuxedTimingObject {sequence:number; mapping:AudioTimebase; fragment:VideoFragmentTime}
 export interface PublisherOptions {
   onObject: (object: MediaInput) => Promise<void>;
   onState: (state: string, detail?: string) => void;
@@ -42,8 +45,13 @@ export interface PublisherOptions {
   videoBitrate?: number; audioBitrate?: number; fragmentSeconds?: number;
   /** Local opt-in experiment; auxiliary objects are never delivered through onObject. */
   experimentalAudio?: ExperimentalAudioRemux;
+  /** Optional C3 metadata side path; never blocks ordinary publisher delivery. */
+  onMuxedTimingObject?: (object:MuxedTimingObject)=>Promise<void>;
+  onMuxedTerminalAudioOnly?: (sequence:number)=>Promise<void>;
+  onMuxedTimingError?: (error:Error)=>void;
 }
-export interface Publisher {stop(): Promise<void>}
+export interface MuxedTimingStatus {state:'inactive'|'finished'|'failed'|'cancelled';detail?:string}
+export interface Publisher {stop(): Promise<void>; muxedTimingSettled?():Promise<MuxedTimingStatus>}
 export interface PlayoutOptions {
   element: HTMLVideoElement; onState: (state: string, detail?: string) => void;
   onStats?: (stats: Record<string, number | string | boolean>) => void;

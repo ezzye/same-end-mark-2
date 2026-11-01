@@ -1,0 +1,32 @@
+import {test} from 'node:test';import assert from 'node:assert/strict';import {validateNativeSnapshot,reconcileNative,readBeforeDeadline} from './owned-process-native-state.mjs';
+const parent={pid:10,ppid:9,uid:501,status:2,startSec:1700000000,startUsec:4,role:'other',updaterTainted:false,zombie:false};const item={pid:11,ppid:10,uid:501,status:2,startSec:1700000001,startUsec:5,role:'updater',updaterTainted:true,zombie:false};const run=(records,known=new Map([[10,parent],[11,item]]),exists=()=>false)=>reconcileNative({known,records,rootPid:10,exists});
+test('reject malformed, unknown, short-like and duplicate records',()=>{assert.throws(()=>validateNativeSnapshot({schema:1,recordSize:0,records:[]}));assert.throws(()=>validateNativeSnapshot({schema:1,recordSize:648,records:[{...item,status:9}]}));assert.throws(()=>validateNativeSnapshot({schema:1,recordSize:648,records:[item,item]}))});
+test('display role can change across exec but lifetime identity stays',()=>{const x=run([parent,{...item,role:'other'}]);assert.equal(x.present.find(x=>x.pid===11).updaterTainted,true)});
+test('same PID with changed microsecond start or uid fails',()=>{assert.throws(()=>run([parent,{...item,startUsec:6}]));assert.throws(()=>run([parent,{...item,uid:502}]))});
+test('zombie is present and never resurrects',()=>{const x=run([parent,{...item,status:5,role:'unknown'}]);assert.equal(x.present.find(x=>x.pid===11).zombie,true);assert.throws(()=>run([parent,item],x.known))});
+test('reparent to init requires previously known parent gone',()=>{assert.equal(run([{...item,ppid:1,status:5}]).present.length,1);assert.throws(()=>run([parent,{...item,ppid:1,status:5}]))});
+test('absent record with live PID fails and all absent yields zero',()=>{assert.throws(()=>run([],undefined,id=>id===11));assert.equal(run([]).present.length,0)});
+test('newly observed zombie is adopted only through its same-snapshot verified parent',()=>{
+ const child={pid:12,ppid:10,uid:501,status:5,startSec:1700000002,startUsec:7,role:'unknown'};
+ const x=run([parent,{...item,pid:12,ppid:10,status:5,startSec:child.startSec,startUsec:child.startUsec,role:'unknown'}]);
+ const adopted=x.known.get(12);assert.equal(adopted.zombie,true);assert.deepEqual(adopted.adoption,{parentPid:10,parentUid:501,parentStartSec:1700000000,parentStartUsec:4,kind:'verified-parent-zombie'});
+ assert.equal(x.present.find(r=>r.pid===12).zombie,true);assert.deepEqual(x.zombies[0].adoption,adopted.adoption);
+ const reparented=reconcileNative({known:x.known,records:[{...child,ppid:1}],rootPid:10,exists:()=>false});
+ assert.equal(reparented.present.find(r=>r.pid===12).zombie,true);assert.equal(reparented.known.get(12).startUsec,7);
+ assert.throws(()=>reconcileNative({known:reparented.known,records:[{...child,ppid:1,status:2}],rootPid:10,exists:()=>false}),/resurrected/);
+ assert.throws(()=>reconcileNative({known:reparented.known,records:[{...child,ppid:1,startUsec:8}],rootPid:10,exists:()=>false}),/identity changed/);
+});
+test('late synchronous snapshot cannot pass deadline',()=>{let now=1;assert.throws(()=>readBeforeDeadline(2,()=>{now=3;return []},()=>now))});
+test('role taint is monotonic after updater observed',()=>{let known=new Map([[10,parent],[11,{...item,role:'other',updaterTainted:false}]]);let x=run([parent,{...item,role:'updater'}],known);assert.equal(x.known.get(11).updaterTainted,true);x=run([parent,{...item,role:'unknown'}],x.known);assert.equal(x.known.get(11).updaterTainted,true)});
+test('untrusted parent or reused parent cannot justify reparent',()=>{const untrusted=new Map([[10,parent],[11,{...item,ppid:99}]]);assert.throws(()=>run([{...item,ppid:1,status:5}],untrusted));assert.throws(()=>run([{...parent,startUsec:6},{...item,ppid:1,status:5}]))});
+test('owned discovery requires a validated ancestor',()=>{const x=run([parent,item,{pid:12,ppid:11,uid:501,status:3,startSec:1700000002,startUsec:7,role:'other'}]);assert(x.known.has(12));assert.equal(x.present.length,3)});
+test('new zombie adoption rejects unknown or unsafe parent evidence and retains candidate detail',()=>{
+ const child={pid:12,ppid:11,uid:501,status:5,startSec:1700000002,startUsec:7,role:'unknown'};
+ const unknown=reconcileNative({known:new Map([[10,parent]]),records:[parent,{...child,ppid:99}],rootPid:10,exists:()=>false});assert.equal(unknown.known.has(12),false);
+ const assertCandidate=(records,known,message=/unverified newly observed/)=>assert.throws(()=>reconcileNative({known,records,rootPid:10,exists:()=>false}),e=>{assert.match(e.message,message);assert(e.identity?.candidate);return true;});
+ assertCandidate([parent,{pid:11,ppid:10,uid:502,status:2,startSec:1700000001,startUsec:5,role:'other'},child],new Map([[10,parent]]),/unverified newly observed child/);
+ assertCandidate([parent,{...item,startSec:1699999999},child],new Map([[10,parent]]),/unverified newly observed child/);
+ assertCandidate([parent,{...item,status:5},child],new Map([[10,parent],[11,item]]),/unverified newly observed zombie/);
+ assert.throws(()=>reconcileNative({known:new Map([[10,parent],[11,item]]),records:[{...parent,startUsec:6},item,child],rootPid:10,exists:()=>false}),/identity changed/);
+ assert.throws(()=>reconcileNative({known:new Map([[10,parent],[11,item]]),records:[parent,child],rootPid:10,exists:id=>id===11}),/present PID absent/);
+});

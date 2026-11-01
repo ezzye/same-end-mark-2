@@ -1,11 +1,15 @@
 // Sequential synthetic-browser regression gate; no paid nodes or personal capture.
 import {spawnSync} from 'node:child_process';
+import {independentUnitFiles, assertIndependentUnitFiles} from './independent-unit-suite.mjs';
 import {mkdir, writeFile} from 'node:fs/promises';
 
-// C2 uses an explicitly selected operator test browser; the original 27 keep their defaults.
+// C2 uses an explicitly selected operator test browser; original browser checks keep their defaults.
+// C3 peer, real-capture and rolling-resource browser qualifications are separate.
 const c2Args=process.argv.slice(2);
 if(c2Args.length!==10 || !['--browser','--version','--label','--manifest','--digest'].every(name=>c2Args.includes(name)))throw Error('Require --browser PATH --version VERSION --label LABEL --manifest PATH --digest SHA256 for the C2 gate');
+assertIndependentUnitFiles();
 const checks = [
+  ...independentUnitFiles.map(file => [file]),
   ['experimental-audio-faults.mjs'],
   ['experimental-timeline-browser.mjs'],
   ['experimental-audio-browser.mjs'],

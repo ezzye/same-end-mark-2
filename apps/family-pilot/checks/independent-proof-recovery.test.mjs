@@ -1,0 +1,14 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {evaluateRecovery} from './fixtures/independent-proof-recovery.mjs';
+const base={releaseCallStart:1000,releaseAt:1010,fixedFrame:40,baselineVideoTime:4,baselineAudioTime:8,ackAt:1050};
+const frame=(n,at,skew=0,video=4+n*.05,audio=8+n*.05)=>({frame:40+n,at,videoMediaTime:video,audioTime:audio,mappedSkew:skew});
+const check=(frames,extra={})=>evaluateRecovery({...base,frames,overflow:false,windowComplete:true,...extra});
+const early=()=>[frame(1,1100,-4),frame(2,1150,-.08),frame(3,1200,-.04),frame(4,1250,.01)];
+const healthy=()=>Array.from({length:60},(_,i)=>frame(i+1,1050+i*50,i===0?-4:.02));
+test('early aligned run stays pending until complete fixed tail',()=>{assert.equal(check(early(),{windowComplete:false}).status,'pending');const r=check(healthy());assert.equal(r.status,'pass');assert.equal(r.firstAlignedRun.first.frame,42);assert(r.tailCount>=5);assert(r.tailVideoAdvance>=.35);});
+test('early alignment followed by late tail outlier fails despite later good frames',()=>{const frames=healthy();frames[54].mappedSkew=.5;const r=check(frames);assert.equal(r.status,'fail');assert.match(r.reason,/out-of-sync/);});
+test('pre-tail predecessor must cover gap into the measured tail',()=>{const gap=[...early(),...Array.from({length:10},(_,i)=>frame(i+5,3520+i*50,.02))];assert.match(check(gap).reason,/predecessor/);});
+test('tail must span window with no excessive gaps or missing callbacks',()=>{assert.match(check(early()).reason,/insufficient/);const late=healthy().map(x=>({...x}));for(let i=50;i<late.length;i++)late[i].at=3620+(i-50)*40;assert.match(check(late).reason,/cover/);const gap=healthy().map(x=>({...x}));[3520,3570,3620,3670,3830,3860,3890,3920,3950,3980].forEach((at,i)=>gap[i+50].at=at);assert.match(check(gap).reason,/gap/);});
+test('tail requires advancing callbacks and sufficient video progress',()=>{const f=healthy().map(x=>({...x}));f[54].videoMediaTime=f[53].videoMediaTime;assert.match(check(f).reason,/non-advancing/);const short=healthy().map(x=>({...x}));for(let i=50;i<short.length;i++)short[i].videoMediaTime=6.55+(i-50)*.02;assert.match(check(short).reason,/advance insufficient/);});
+test('ack, deadline, nonfinite input, overflow and ordering stay strict',()=>{assert.match(check(healthy(),{ackAt:undefined}).reason,/no acknowledged/);const late=healthy().map(x=>({...x}));late[1].at=4050;assert.equal(check(late).status,'fail');assert.equal(check([frame(1,1100,NaN)]).status,'fail');assert.equal(check([],{overflow:true}).status,'fail');assert.equal(check([frame(1,1100),frame(3,1200)]).status,'fail');assert.equal(check([frame(1,999)]).status,'fail');});

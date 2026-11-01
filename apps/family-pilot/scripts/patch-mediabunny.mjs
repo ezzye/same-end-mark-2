@@ -68,6 +68,24 @@ const targets = [
     changes: edits('    ', false),
   },
 ];
+// The profile adapter intentionally calls one pinned internal pure configuration builder.
+// Verify both readable source and shipped modules before any dependency patch is applied.
+const profileInputs = {
+  'src/encode.ts': '36829c15c0ce79dc5bebcafde2f48bff41f48a19443448b81e237f09e7640c52',
+  'src/codec.ts': 'e1605c6fb2aef6d5ff04fbdade76ddb5391d31f8371ec6375498833feb486cb1',
+  'src/sample.ts': '0379cb0775df1ddba3620482da04c313f99991ab73741aafa545040ee82a76b1',
+  'src/misc.ts': '1e02075d0bc8a9c5c191e43f29b74e7fef972ca1b80e29ca9aafbcf8f830daa0',
+  'dist/modules/src/encode.js': '2337f3a7d176ac7f12663922b0201fff54f77d15bd0cce2348662eb9b63112ee',
+  'dist/modules/src/encode.d.ts': '660d16d0d35cfa1534a999dd6daf1f2030a78d330377d251cac2810fb789e94b',
+  'dist/modules/src/codec.js': '254dd424376e8ba95904319c2434ae878d4e009037fafb1071bb536b200898a8',
+  'dist/modules/src/sample.js': '07c719b7b5bd45d57baa7dd49e99e1bb7df84a49125a3de532c394f7221d4c14',
+  'dist/modules/src/misc.js': '2e9e518687b692a227e3220a8aa096079f314599e57c6582440ecce5c7a6a3d3',
+};
+for (const [path, expected] of Object.entries(profileInputs)) {
+  const bytes = await readFile(new URL(path, root));
+  if (createHash('sha256').update(bytes).digest('hex') !== expected)
+    throw Error(`Unexpected Mediabunny profile dependency at ${path}; review the encoder adapter.`);
+}
 const count = (text, needle) => text.split(needle).length - 1;
 const staged = [];
 for (const target of targets) {

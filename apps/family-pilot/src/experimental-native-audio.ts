@@ -1,15 +1,17 @@
-/** Isolated local experiment; never connected to the application or peer protocol. */
+/** Native AAC renderer for local C2 proofs and opt-in independent-audio rooms. */
 export type NativeAudioState = 'idle'|'opening'|'ready'|'playing'|'paused'|'blocked'|'ending'|'ended'|'error'|'closed';
 export type NativeAudioSnapshot = {state: NativeAudioState; intent: boolean; currentTime: number; buffered: [number, number][]; queuedBytes: number; detail?: string; observerError?: string};
+export type NativeAudioRollingOptions = {retainSeconds:number; maxForwardSeconds:number; firstMediaSequence?:number};
 const owners = new WeakMap<HTMLAudioElement, {supersede: () => void}>();
 const MAX_OBJECT = 2 * 1024 * 1024, MAX_QUEUE = 4 * 1024 * 1024, TIMEOUT = 10000;
 
 /** MIME must come from a validated AAC configuration. No JS AudioDecoder is used. */
-export function createExperimentalNativeAudio(element: HTMLAudioElement, mime: string, onState?: (state: NativeAudioSnapshot) => void) {
+export function createExperimentalNativeAudio(element: HTMLAudioElement, mime: string, onState?: (state: NativeAudioSnapshot) => void, rolling?: NativeAudioRollingOptions) {
+  if (rolling && (!Number.isFinite(rolling.retainSeconds)||rolling.retainSeconds<1||rolling.retainSeconds>120||!Number.isFinite(rolling.maxForwardSeconds)||rolling.maxForwardSeconds<1||rolling.maxForwardSeconds>120||!Number.isSafeInteger(rolling.firstMediaSequence??1)||(rolling.firstMediaSequence??1)<1)) throw Error('Invalid audio rolling limits');
   if (!/^audio\/mp4;\s*codecs="mp4a\.40\.2"$/i.test(mime) || !MediaSource.isTypeSupported(mime)) throw Error('Unsupported validated AAC MIME');
   let state: NativeAudioState = 'idle', detail: string | undefined, intent = false, closed = false, ending = false;
   let media: MediaSource | undefined, buffer: SourceBuffer | undefined, url: string | undefined;
-  let queuedBytes = 0, sequence = 0, epoch = 0;
+  let queuedBytes = 0, sequence = 0, epoch = 0, firstMedia = true;
   let observerError: string | undefined, closing: Promise<void> | undefined;
   let cancelPlay: (() => void) | undefined;
   const invalidatePlay = () => { epoch++; cancelPlay?.(); cancelPlay = undefined; };
@@ -70,15 +72,28 @@ export function createExperimentalNativeAudio(element: HTMLAudioElement, mime: s
         if (closed || !ownsElement()) throw Error('Audio closed or replaced');
         buffer = media.addSourceBuffer(mime); buffer.mode = 'segments';
       }
+      if (rolling && kind === 'media' && buffer?.buffered.length) {
+        const cutoff=element.currentTime-rolling.retainSeconds;
+        if (cutoff>0 && buffer.buffered.start(0)<cutoff) await update(()=>buffer!.remove(0,cutoff));
+        if (closed || !ownsElement()) throw Error('Audio closed or replaced');
+        if (!firstMedia && buffer.buffered.length && buffer.buffered.end(buffer.buffered.length-1)-element.currentTime>rolling.maxForwardSeconds) throw Error('Audio forward buffer limit exceeded; rejoin live');
+      }
       await update(() => buffer!.appendBuffer(copy));
       if (closed || !ownsElement()) throw Error('Audio closed or replaced');
-      sequence++; if (state === 'opening') set('ready'); else emit();
+      if (rolling && kind === 'media') {
+        if (firstMedia && buffer!.buffered.length && element.currentTime<buffer!.buffered.start(0)) element.currentTime=buffer!.buffered.start(0);
+        firstMedia=false;
+        if (buffer!.buffered.length && buffer!.buffered.end(buffer!.buffered.length-1)-element.currentTime>rolling.maxForwardSeconds) throw Error('Audio forward buffer limit exceeded; rejoin live');
+      }
+      sequence=index===0?(rolling?.firstMediaSequence??1):index+1; if (state === 'opening') set('ready'); else emit();
     });
     chain = job.catch(fail);
     return job.finally(() => { queuedBytes -= copy.length; });
   };
   const play = async () => {
-    if (closed || ending || state === 'error' || state === 'ended' || !ownsElement()) throw Error('Audio cannot play');
+    // A requested MediaSource EOS still permits playback of its retained tail.
+    // Native ended remains authoritative: never implicitly replay that tail.
+    if (closed || element.ended || state === 'error' || state === 'ended' || !ownsElement()) throw Error('Audio cannot play');
     invalidatePlay(); const attempt = epoch; intent = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const cancelled = new Promise<'cancelled'>(resolve => { cancelPlay = () => resolve('cancelled'); });
@@ -86,17 +101,17 @@ export function createExperimentalNativeAudio(element: HTMLAudioElement, mime: s
     try {
       const native = Promise.resolve(element.play());
       // Some native implementations may resolve after a pause. Never disturb a replacement or newer play intent.
-      void native.then(() => { if (attempt !== epoch && !intent && ownsElement()) element.pause(); }, () => {});
+      void native.then(() => { if (attempt !== epoch && !intent && ownsElement()) { try { element.pause(); } catch (error) { fail(error); } } }, () => {});
       const result = await Promise.race([native.then(() => 'played' as const), cancelled, timeout]);
       if (result === 'played' && !closed && ownsElement() && epoch === attempt && intent) set('playing');
     } catch (error) {
       if (closed || !ownsElement() || epoch !== attempt || !intent) return;
-      intent = false; invalidatePlay(); if (ownsElement()) element.pause();
+      intent = false; invalidatePlay(); if (ownsElement()) { try { element.pause(); } catch (pauseError) { observerError ??= String(pauseError); } }
       set('blocked', error instanceof Error ? error.message : String(error)); throw error;
     } finally { if (timer) clearTimeout(timer); if (attempt === epoch) cancelPlay = undefined; }
   };
   const pause = () => { if (closed || !ownsSession() || (url && !ownsElement())) return; intent = false; invalidatePlay(); if (ownsElement()) element.pause(); if (state !== 'error' && state !== 'ended') set('paused'); };
-  const end = () => { if (closed || ending || state === 'error') return; ending = true; void chain.then(() => { if (closed || state === 'error' || !ownsElement()) return; if (media?.readyState === 'open' && !buffer?.updating) media.endOfStream(); set('ending'); }).catch(fail); };
+  const end = () => { if (closed || ending || state === 'error') return; ending = true; void chain.then(() => { if (closed || state === 'error' || state === 'ended' || element.ended || !ownsElement()) return; if (media?.readyState === 'open' && !buffer?.updating) media.endOfStream(); if ((state as NativeAudioState) !== 'ended' && !element.ended) set('ending'); }).catch(fail); };
   const close = (): Promise<void> => {
     if (closing) return closing;
     if (closed) return Promise.resolve(); // Reentrant callback while synchronous cleanup is in progress.

@@ -11,3 +11,7 @@ The dependency remains pinned to 1.65.0 with its original MPL-2.0 license and at
 On an upgrade, review the upstream implementation and run `checks/live-encoder-late-browser.mjs` for both video and audio. Abort while the actual live capability check is held, release it, and require no newly open encoder, delivered media or unhandled rejection. Remove this patch only when those faults and the playback/audio-format regression gates pass against the replacement dependency.
 
 Also run `checks/audio-priming-cancel-browser.mjs`: hold the shared priming flush, cancel, require both codecs to close within the overall resource deadline, then release the held operation and start another publisher. No late codec use or unhandled error is allowed, and the new publisher must successfully initialize.
+
+## Programme encoder profile adapter
+
+The preparation step deliberately imports the pinned 1.65.0 internal `buildVideoEncoderConfigs` and `Quality` from the same installed ESM module as the live source. The postinstall/build guard checks their source and runtime dependencies, including codec selection and the square-pixel transform. A MediaBunny upgrade requires reviewing the transform, candidate selection, returned configuration, cancellation patch and corresponding guarded hashes together; do not update hashes alone. The warm-up encodes one blank frame at the transformed programme dimensions before capture starts. It is a separate temporary encoder, not a second programme lane.

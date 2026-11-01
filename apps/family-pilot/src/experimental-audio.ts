@@ -1,10 +1,15 @@
 import { AppendOnlyStreamTarget, EncodedAudioPacketSource, Mp4OutputFormat, Output } from 'mediabunny';
 import type { EncodedPacket } from 'mediabunny';
+import { AudioMp4Timing } from './audio-mp4-timing';
+import type { AudioTimebase, AudioFragmentTime } from './audio-mp4-timing';
 /** Local experiment only: these objects are not v1 media objects and must not be sent to peers. */
 export type ExperimentalAudioObject = {
     kind: 'init' | 'media';
     bytes: Uint8Array;
 };
+/** C3 opt-in: bytes are owned by the consumer and use exact parsed media ticks. */
+export type StreamingAudioObject = {kind:'init'|'media';sequence:number;bytes:Uint8Array;mapping:AudioTimebase;fragment?:AudioFragmentTime};
+export type StreamingAudioOptions = {onObject:(object:StreamingAudioObject)=>Promise<void>};
 export type ExperimentalAudioStatus = {
     state: 'idle' | 'running' | 'finished' | 'failed' | 'cancelled' | 'skipped';
     detail?: string;
@@ -53,6 +58,7 @@ function bounded<T>(p: Promise<T>, ms: number): Promise<T> {
 function join(a: Uint8Array, b: Uint8Array) { const out = new Uint8Array(a.length + b.length); out.set(a); out.set(b, a.length); return out; }
 /** A single-use handle. The publisher owns its lifecycle; callers may inspect snapshots and objects. */
 export class ExperimentalAudioRemux {
+    constructor(private readonly streaming?: StreamingAudioOptions) {}
     private output?: Output;
     private source?: EncodedAudioPacketSource;
     private queue: Item[] = [];
@@ -63,6 +69,16 @@ export class ExperimentalAudioRemux {
     private config?: Config;
     private objects: ExperimentalAudioObject[] = [];
     private objectBytes = 0;
+    private streamInit?: Uint8Array;
+    private streamInspector?: AudioMp4Timing;
+    private firstPacketTimestamp?: number;
+    private streamQueue: StreamingAudioObject[] = [];
+    private streamWorker?: Promise<void>;
+    private streamBytes = 0;
+    private streamCount = 0;
+    private streamSequence = 0;
+    private streamPacketTimes: {start:number; duration:number}[] = [];
+    private streamAgeTimer?: ReturnType<typeof setTimeout>;
     private ftyp?: Uint8Array;
     private moof?: Uint8Array;
     private stopping?: Promise<void>;
@@ -77,14 +93,58 @@ export class ExperimentalAudioRemux {
     skipNoAudio(): void { if (this.info.state !== 'idle')
         return; this.info.state = 'skipped'; this.info.detail = 'Capture has no audio track'; this.resolveSettled(this.status()); }
     /** Copies prevent a consumer mutating the retained evidence. */
-    getObjects(): ExperimentalAudioObject[] { return this.objects.map(o => ({ kind: o.kind, bytes: o.bytes.slice() })); }
+    getObjects(): ExperimentalAudioObject[] { if (this.streaming) throw Error('Streaming audio has no retained snapshot'); return this.objects.map(o => ({ kind: o.kind, bytes: o.bytes.slice() })); }
     private store(kind: 'init' | 'media', bytes: Uint8Array) {
         if (this.info.state !== 'running')
             return;
+        if (this.streaming) {
+            if (kind === 'init') {
+                if (this.streamInit || this.streamInspector || bytes.length > 256 * 1024 || this.firstPacketTimestamp === undefined || !this.config) throw Error('Invalid streaming audio init');
+                this.streamInit = bytes;
+                this.streamInspector = new AudioMp4Timing(bytes, this.firstPacketTimestamp, this.config.sampleRate);
+                this.streamBytes += bytes.length; // pinned init counts against the queue limit
+                return;
+            }
+            if (!this.streamInit || !this.streamInspector) throw Error('Streaming media before init');
+            const timing = this.streamInspector.inspect(bytes);
+            if (timing.samples.length > this.streamPacketTimes.length) throw Error('Fragment has unmatched AAC samples');
+            for (let i=0;i<timing.samples.length;i++) {
+                const sample=timing.samples[i], packet=this.streamPacketTimes[i], m=timing.mapping;
+                const position=(BigInt(sample.ptsTicks)-BigInt(m.firstPtsTicks))*BigInt(m.commonTimescale)-(BigInt(packet.start)-BigInt(m.firstCommonTicks))*BigInt(m.timescale);
+                const duration=BigInt(sample.durationTicks)*BigInt(m.commonTimescale)-BigInt(packet.duration)*BigInt(m.timescale);
+                const tolerance=2n*BigInt(m.timescale);
+                if ((position<0n?-position:position)>tolerance || (duration<0n?-duration:duration)>tolerance) throw Error('AAC sample and source packet timing disagree');
+            }
+            this.streamPacketTimes.splice(0,timing.samples.length);
+            if (!this.streamSequence) this.enqueueStream({kind:'init',sequence:0,bytes:this.streamInit,mapping:timing.mapping}, true);
+            this.enqueueStream({kind:'media',sequence:++this.streamSequence,bytes,mapping:timing.mapping,fragment:timing.fragment});
+            return;
+        }
         if (this.objectBytes + bytes.length > MAX_OUTPUT_BYTES)
             throw new Error('Experimental audio output limit exceeded');
         this.objectBytes += bytes.length;
         this.objects.push({ kind, bytes });
+    }
+    private enqueueStream(object:StreamingAudioObject, pinned = false) {
+        const extra = pinned ? 0 : object.bytes.length;
+        if (this.streamCount + 1 > 32 || this.streamBytes + extra > 2 * 1024 * 1024) throw Error('Streaming audio output queue exceeded');
+        this.streamBytes += extra; this.streamCount++;
+        this.streamQueue.push(object); this.pumpStream();
+    }
+    private pumpStream() {
+        if (this.streamWorker || this.info.state !== 'running' || !this.streaming) return;
+        this.streamWorker = (async () => {
+            while (this.info.state === 'running' && this.streamQueue.length) {
+                const item = this.streamQueue.shift()!;
+                clearTimeout(this.streamAgeTimer);
+                this.streamAgeTimer = setTimeout(() => this.fail(Error('Streaming audio consumer timed out')), MAX_AGE_MS);
+                // Consumer may mutate its copy; the init retained by this handle stays intact.
+                await this.streaming!.onObject({...item,bytes:item.bytes.slice(),mapping:{...item.mapping},fragment:item.fragment?{...item.fragment}:undefined});
+                if (this.info.state !== 'running') return;
+                clearTimeout(this.streamAgeTimer);this.streamCount--;
+                if (item.kind === 'media') this.streamBytes -= item.bytes.length;
+            }
+        })().catch(e => this.fail(e)).finally(() => {this.streamWorker=undefined;if(this.streamQueue.length && this.info.state==='running')this.pumpStream();});
     }
     async start(): Promise<void> {
         if (this.info.state !== 'idle')
@@ -93,18 +153,18 @@ export class ExperimentalAudioRemux {
         try {
             const format = new Mp4OutputFormat({ fastStart: 'fragmented', minimumFragmentDuration: 0.5,
                 onFtyp: data => { if (this.info.state !== 'running')
-                    return; if (this.objectBytes + data.byteLength > MAX_OUTPUT_BYTES)
+                    return; if (this.objectBytes + data.byteLength > MAX_OUTPUT_BYTES || this.streaming && data.byteLength > 256 * 1024)
                     throw new Error('Experimental audio output limit exceeded'); this.ftyp = data.slice(); },
                 onMoov: data => { if (this.info.state !== 'running')
                     return; if (!this.ftyp)
-                    throw new Error('Missing audio ftyp'); this.store('init', join(this.ftyp, data)); this.ftyp = undefined; },
+                    throw new Error('Missing audio ftyp'); if (this.streaming && this.ftyp.byteLength + data.byteLength > 256 * 1024) throw Error('Streaming audio init too large'); this.store('init', join(this.ftyp, data)); this.ftyp = undefined; },
                 onMoof: data => { if (this.info.state !== 'running')
                     return; if (this.moof)
-                    throw new Error('Overlapping audio fragments'); if (this.objectBytes + data.byteLength > MAX_OUTPUT_BYTES)
+                    throw new Error('Overlapping audio fragments'); if (this.objectBytes + data.byteLength > MAX_OUTPUT_BYTES || this.streaming && this.streamBytes + data.byteLength > 2 * 1024 * 1024)
                     throw new Error('Experimental audio output limit exceeded'); this.moof = data.slice(); },
                 onMdat: data => { if (this.info.state !== 'running')
                     return; if (!this.moof)
-                    throw new Error('Missing audio moof'); this.store('media', join(this.moof, data)); this.moof = undefined; }
+                    throw new Error('Missing audio moof'); if (this.streaming && this.streamBytes + this.moof.byteLength + data.byteLength > 2 * 1024 * 1024) throw Error('Streaming audio output queue exceeded'); this.store('media', join(this.moof, data)); this.moof = undefined; }
             });
             this.source = new EncodedAudioPacketSource('aac');
             this.output = new Output({ format, target: new AppendOnlyStreamTarget(new WritableStream<Uint8Array>({ write() { } })) });
@@ -143,6 +203,13 @@ export class ExperimentalAudioRemux {
             }
             if (!this.config)
                 throw new Error('First AAC packet lacks decoder configuration');
+            this.firstPacketTimestamp ??= packet.timestamp;
+            if (this.streaming) {
+                const rate=this.config.sampleRate,start=packet.timestamp*rate,duration=packet.duration*rate, startTicks=Math.round(start),durationTicks=Math.round(duration);
+                if (!Number.isSafeInteger(startTicks)||!Number.isSafeInteger(durationTicks)||durationTicks<=0||Math.abs(start-startTicks)>1e-4||Math.abs(duration-durationTicks)>1e-4) throw Error('AAC packet timing is not on the sample grid');
+                if (this.streamPacketTimes.length>=256) throw Error('Streaming audio timing queue exceeded');
+                this.streamPacketTimes.push({start:startTicks,duration:durationTicks});
+            }
             const copy = packet.clone({ data: packet.data.slice(), sideData: { ...side, alpha: side.alpha?.slice() } });
             this.queue.push({ packet: copy, meta, bytes, at: performance.now() });
             this.info.queuedPackets++;
@@ -199,6 +266,7 @@ export class ExperimentalAudioRemux {
     }
     private release() {
         clearTimeout(this.ageTimer);
+        clearTimeout(this.streamAgeTimer);this.streamQueue=[];this.streamInit=undefined;this.streamInspector=undefined;this.streamBytes=0;this.streamCount=0;this.firstPacketTimestamp=undefined;this.streamPacketTimes=[];
         this.config = undefined;
         this.queue = [];
         this.inFlight = undefined;
@@ -233,6 +301,12 @@ export class ExperimentalAudioRemux {
                     return;
                 if (this.moof)
                     throw new Error('Incomplete audio fragment');
+                if (this.streaming) {
+                    if (!this.streamSequence) throw Error('No streaming audio fragments');
+                    if (this.streamPacketTimes.length) throw Error('Unmatched AAC packets at end');
+                    while (this.streamWorker && this.info.state === 'running') await bounded(this.streamWorker, CLOSE_MS);
+                    if (this.info.state !== 'running') return;
+                }
                 this.info.state = 'finished';
                 this.release();
                 this.resolveSettled(this.status());
@@ -243,4 +317,9 @@ export class ExperimentalAudioRemux {
         })();
         return this.stopping;
     }
+}
+
+/** Explicit C3 handle; legacy ExperimentalAudioRemux remains snapshot-based by default. */
+export class StreamingAudioRemux extends ExperimentalAudioRemux {
+    constructor(options:StreamingAudioOptions) { super(options); }
 }

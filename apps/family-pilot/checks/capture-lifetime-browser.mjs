@@ -13,15 +13,15 @@ const bounded = (p, label, ms = 15000) => {
   ]).finally(() => clearTimeout(timer));
 };
 const title = 'Same End capture lifetime fixture';
-await build({
+const fixtureBundle = (await build({
   entryPoints: ['src/app.ts'],
   bundle: true,
   platform: 'browser',
   format: 'iife',
-  outfile: 'dist/app.js',
+  write: false,
   target: ['chrome120', 'safari17'],
   sourcemap: false,
-});
+})).outputFiles[0].text;
 const control = createControlServer({testMode: true, iceServers: [], creationLimit: 64});
 const results = [],
   cleanupErrors = [],
@@ -84,9 +84,10 @@ try {
   };
   const run = async ({kind, gate, real = false}) => {
     const {chrome, browser} = await openBrowser();
-    const context = await browser.newContext();
-    let fixture;
+    let context, fixture;
     try {
+      context = await browser.newContext();
+      await context.route(base + '/app.js', route => route.fulfill({status: 200, contentType: 'text/javascript', body: fixtureBundle}));
       if (real) {
         fixture = await context.newPage();
         await fixture.setContent(
@@ -349,7 +350,7 @@ try {
             await audio.close();
           }),
         );
-      for (const page of context.pages())
+      for (const page of context?.pages() || [])
         if (!page.isClosed())
           await clean('page resources', () =>
             page.evaluate(async () => {
@@ -363,7 +364,7 @@ try {
               for (const s of window.fixtureStreams || []) s.getTracks().forEach((t) => t.stop());
             }),
           );
-      await clean('context', () => context.close());
+      if (context) await clean('context', () => context.close());
       await closeBrowser(chrome, browser, kind + '-' + gate);
     }
   };
@@ -384,55 +385,57 @@ try {
   // A late ended event belonging to the previous cast must not stop a replacement cast.
   {
     const {chrome, browser} = await openBrowser();
-    const context = await browser.newContext();
-    const page = await context.newPage();
-    await page.addInitScript(() => {
-      window.testStreams = [];
-      window.testAudio = [];
-      const watch = (stream) => {
-        for (const t of stream.getTracks()) {
-          const add = t.addEventListener.bind(t),
-            remove = t.removeEventListener.bind(t),
-            listeners = new Set();
-          t.__endedListeners = listeners;
-          t.addEventListener = (type, fn, opts) => {
-            if (type === 'ended') listeners.add(fn);
-            return add(type, fn, opts);
-          };
-          t.removeEventListener = (type, fn, opts) => {
-            if (type === 'ended') listeners.delete(fn);
-            return remove(type, fn, opts);
-          };
-        }
-        return stream;
-      };
-      Object.defineProperty(navigator.mediaDevices, 'getDisplayMedia', {
-        configurable: true,
-        value: async () => {
-          const canvas = document.createElement('canvas');
-          canvas.width = 320;
-          canvas.height = 180;
-          const c = canvas.getContext('2d');
-          let n = 0;
-          const timer = setInterval(() => {
-            c.fillStyle = n++ % 2 ? '#224' : '#cc3';
-            c.fillRect(0, 0, 320, 180);
-          }, 50);
-          const stream = canvas.captureStream(20);
-          const audio = new AudioContext(),
-            osc = audio.createOscillator(),
-            dest = audio.createMediaStreamDestination();
-          osc.connect(dest);
-          osc.start();
-          await audio.resume();
-          stream.addTrack(dest.stream.getAudioTracks()[0]);
-          window.testStreams.push(stream);
-          window.testAudio.push({audio, osc, timer});
-          return watch(stream);
-        },
-      });
-    });
+    let context, page;
     try {
+      context = await browser.newContext();
+      await context.route(base + '/app.js', route => route.fulfill({status: 200, contentType: 'text/javascript', body: fixtureBundle}));
+      page = await context.newPage();
+      await page.addInitScript(() => {
+        window.testStreams = [];
+        window.testAudio = [];
+        const watch = (stream) => {
+          for (const t of stream.getTracks()) {
+            const add = t.addEventListener.bind(t),
+              remove = t.removeEventListener.bind(t),
+              listeners = new Set();
+            t.__endedListeners = listeners;
+            t.addEventListener = (type, fn, opts) => {
+              if (type === 'ended') listeners.add(fn);
+              return add(type, fn, opts);
+            };
+            t.removeEventListener = (type, fn, opts) => {
+              if (type === 'ended') listeners.delete(fn);
+              return remove(type, fn, opts);
+            };
+          }
+          return stream;
+        };
+        Object.defineProperty(navigator.mediaDevices, 'getDisplayMedia', {
+          configurable: true,
+          value: async () => {
+            const canvas = document.createElement('canvas');
+            canvas.width = 320;
+            canvas.height = 180;
+            const c = canvas.getContext('2d');
+            let n = 0;
+            const timer = setInterval(() => {
+              c.fillStyle = n++ % 2 ? '#224' : '#cc3';
+              c.fillRect(0, 0, 320, 180);
+            }, 50);
+            const stream = canvas.captureStream(20);
+            const audio = new AudioContext(),
+              osc = audio.createOscillator(),
+              dest = audio.createMediaStreamDestination();
+            osc.connect(dest);
+            osc.start();
+            await audio.resume();
+            stream.addTrack(dest.stream.getAudioTracks()[0]);
+            window.testStreams.push(stream);
+            window.testAudio.push({audio, osc, timer});
+            return watch(stream);
+          },
+        });
+      });
       await page.goto(base);
       await page.waitForFunction(() => !document.querySelector('#start').disabled);
       await page.click('#start');
@@ -477,7 +480,7 @@ try {
       assert(state.tracks.every((s) => s === 'live'));
       console.log(JSON.stringify({case: 'old-ended-after-new-cast', passed: true}));
     } finally {
-      await clean('old event resources', () =>
+      if (page) await clean('old event resources', () =>
         page.evaluate(async () => {
           await window.sameEndPilotTest?.leave();
           for (const x of window.testAudio || []) {
@@ -490,7 +493,7 @@ try {
           for (const s of window.testStreams || []) s.getTracks().forEach((t) => t.stop());
         }),
       );
-      await clean('old event context', () => context.close());
+      if (context) await clean('old event context', () => context.close());
       await closeBrowser(chrome, browser, 'old-event');
     }
   }

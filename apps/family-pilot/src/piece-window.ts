@@ -1,0 +1,30 @@
+/** Assemble one bounded object while limiting outstanding BEP 3 piece requests. */
+export async function fetchPieceWindow(
+  length: number,
+  pieceSize: number,
+  window: number,
+  request: (index:number, length:number, callback:(error:Error|null, bytes?:Uint8Array)=>void)=>void,
+  waitFor: (predicate:()=>boolean)=>Promise<void>,
+  check: ()=>void,
+): Promise<Uint8Array> {
+  if(!Number.isSafeInteger(length)||length<1||!Number.isSafeInteger(pieceSize)||pieceSize<1||!Number.isInteger(window)||window<1||window>4)throw Error('invalid piece window');
+  const bytes=new Uint8Array(length), count=Math.ceil(length/pieceSize);
+  let next=0,inflight=0,completed=0,active=true,failed:Error|undefined;
+  try {
+    while(completed<count){
+      check();if(failed)throw failed;
+      while(active && !failed && inflight<window && next<count){
+        check();const index=next++, size=Math.min(pieceSize,length-index*pieceSize);inflight++;let settled=false;
+        request(index,size,(error,block)=>{
+          if(!active||settled)return;settled=true;inflight--;
+          if(error){failed=error;return;}
+          if(!(block instanceof Uint8Array)||block.length!==size){failed=Error('short piece');return;}
+          bytes.set(block,index*pieceSize);completed++;
+        });
+      }
+      if(failed)throw failed;
+      if(completed<count){const before=completed;await waitFor(()=>completed!==before||!!failed);}
+    }
+    check();if(failed)throw failed;return bytes;
+  } finally {active=false;}
+}

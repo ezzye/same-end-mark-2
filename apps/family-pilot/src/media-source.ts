@@ -1,11 +1,15 @@
+import {TerminalAacFragment} from './terminal-aac-fragment';
+import {TerminalAudioGuard} from './terminal-audio-guard';
 import {trace} from './pipeline-trace';
+import {MuxedVideoMp4Timing,verifyVideoSamplePts} from './video-mp4-timing';
 import {fragmentMinimumSeconds} from './fragment-timing';
 import {prepareVideoEncoder} from './encoder-preparation';
+import {sameProgrammeConfig} from './encoder-profile';
 import {abortReason, CaptureEndedError, createCaptureLifetime, selectCaptureTracks} from './capture-lifetime';
 import type {CaptureLifetime} from './capture-lifetime';
-import { AppendOnlyStreamTarget, MediaStreamAudioTrackSource, MediaStreamVideoTrackSource, Mp4OutputFormat, Output, canEncodeVideo } from 'mediabunny';
+import { AppendOnlyStreamTarget, MediaStreamAudioTrackSource, MediaStreamVideoTrackSource, Mp4OutputFormat, Output } from 'mediabunny';
 import type {VideoEncodingConfig} from 'mediabunny';
-import type { MediaInput, Publisher, PublisherOptions } from './contracts';
+import type { MediaInput, Publisher, PublisherOptions, MuxedTimingObject, MuxedTimingStatus } from './contracts';
 
 const MAX_PENDING_BYTES = 24 * 1024 * 1024;
 const DELIVERY_TIMEOUT_MS = 15000;
@@ -40,7 +44,13 @@ export async function startPublisher(stream: MediaStream, options: PublisherOpti
     const publisher = await startCapturePublisher(stream, {...options, signal: lifetime.signal});
     lifetime.assertLive();
     const activeLifetime = lifetime;
-    return {stop: async () => { try { await publisher.stop(); } finally { activeLifetime.dispose(); } }};
+    return {stop: async () => { try { await publisher.stop(); } finally {
+      // Metadata callbacks may outlive stop(); keep parent cancellation wired
+      // until their bounded chain settles, without holding up the caller.
+      const settled = publisher.muxedTimingSettled?.();
+      if (settled) void settled.then(() => activeLifetime.dispose(), () => activeLifetime.dispose());
+      else activeLifetime.dispose();
+    } },muxedTimingSettled:publisher.muxedTimingSettled};
   } catch (error) {
     options.experimentalAudio?.cancel();
     lifetime?.dispose();
@@ -59,10 +69,11 @@ async function startCapturePublisher(stream: MediaStream, options: PublisherOpti
   const fragmentSeconds = options.fragmentSeconds ?? 2;
   if (![width, height, frameRate, videoBitrate, audioBitrate, fragmentSeconds].every(n => Number.isFinite(n) && n > 0) || fragmentSeconds > 10) throw new Error('Invalid encoding settings.');
   if (!Number.isInteger(width) || !Number.isInteger(height) || width > 3840 || height > 2160 || frameRate > 60) throw new Error('Video dimensions or frame rate exceed the supported capture limits.');
-  if (!await deadline(canEncodeVideo('avc', {width, height, frameRate, bitrate: videoBitrate}), 15000, 'Video encoder check', options.signal)) throw new Error('The requested H.264 encoding settings are not supported in this browser.');
-  const videoConfig: VideoEncodingConfig = {codec: 'avc', bitrate: videoBitrate, keyFrameInterval: fragmentSeconds, transform: {width, height, fit: 'contain'}};
   options.onState('starting', 'Preparing the live video encoder');
-  await prepareVideoEncoder(options.signal);
+  const preparedConfig = await prepareVideoEncoder(options.signal, {width,height,frameRate,bitrate:videoBitrate});
+  const videoConfig: VideoEncodingConfig = {codec: 'avc', bitrate: videoBitrate, keyFrameInterval: fragmentSeconds, transform: {width, height, fit: 'contain'}, onEncoderConfig: actual => {
+    if(!sameProgrammeConfig(preparedConfig,actual)) throw Error('Live video encoder profile differs from preparation');
+  }};
   // The audio encoder checks the first actual AudioData format. Track settings
   // can be missing or differ from the browser's audio capture path.
   if (options.signal.aborted) throw abortReason(options.signal);
@@ -71,16 +82,46 @@ async function startCapturePublisher(stream: MediaStream, options: PublisherOpti
   if (experimentalAudio) void experimentalAudio.start().catch(() => {});
   if (options.signal.aborted) { experimentalAudio?.cancel(); throw abortReason(options.signal); }
   let ftyp: Uint8Array | undefined, moof: {bytes: Uint8Array; timestamp: number} | undefined;
-  let previous: {bytes: Uint8Array; timestamp: number} | undefined;
+  let previous: {bytes: Uint8Array; timestamp: number; timing?: Omit<MuxedTimingObject,'sequence'>} | undefined;
   let lastEnd = 0, sequence = 0, queuedBytes = 0, error: unknown, stopping: Promise<void> | undefined;
   let output: Output;
+  let muxedInit:Uint8Array|undefined;const terminalGuard=new TerminalAudioGuard();let terminalCandidate=false;
+  let videoInspector:MuxedVideoMp4Timing|undefined,videoFirst:number|undefined,timingFailed=false,timingPending=0,timingChain=Promise.resolve();
+  let timingDone=false,resolveTiming!:(status:MuxedTimingStatus)=>void;
+  const timingSettled=new Promise<MuxedTimingStatus>(resolve=>{resolveTiming=resolve;});
+  const settleTiming=(status:MuxedTimingStatus)=>{if(timingDone)return;timingDone=true;resolveTiming(status);};
+  if(!options.onMuxedTimingObject)settleTiming({state:'inactive'});
+  const videoPackets:{timestamp:number}[]=[];
+  const timingError=(error:unknown)=>{if(timingFailed||timingDone)return;timingFailed=true;videoPackets.length=0;videoInspector=undefined;const reason=error instanceof Error?error:Error(String(error));settleTiming({state:'failed',detail:reason.message});try{options.onMuxedTimingError?.(reason);}catch{/* observer does not own the primary publisher */}};
+  // stop() removes the capture abort listener before awaiting finalization, so
+  // every queued observer must independently check the live session signal.
+  const timingCurrent=()=>{
+    if(options.signal.aborted&&!timingDone){timingFailed=true;videoPackets.length=0;videoInspector=undefined;settleTiming({state:'cancelled',detail:'Capture aborted'});}
+    return !timingFailed&&!timingDone&&!options.signal.aborted;
+  };
+  const observerFailure=(error:unknown)=>{if(!timingCurrent())return;timingError(error);};
+  const publishTiming=(object:MuxedTimingObject)=>{
+    if(!options.onMuxedTimingObject||timingFailed)return;
+    if(++timingPending>32){timingPending--;timingError(Error('Muxed timing queue exceeded'));return;}
+    timingChain=timingChain.then(async()=>{if(!timingCurrent())return;await deadline(Promise.resolve(options.onMuxedTimingObject!(object)),5000,'Muxed timing consumer',options.signal);timingCurrent();}).catch(observerFailure).finally(()=>{timingPending--;});
+  };
+  const inspectVideo=(bytes:Uint8Array):Omit<MuxedTimingObject,'sequence'>|undefined=>{
+    if(!options.onMuxedTimingObject||timingFailed)return;
+    try{
+      if(!videoInspector)throw Error('Muxed video initialization timing missing');
+      if(!videoInspector.hasVideo(bytes)){if(!muxedInit)throw Error('Muxed initialization missing');new TerminalAacFragment(muxedInit).inspect(bytes);terminalGuard.observe('audio-only');terminalCandidate=true;return;}
+      terminalGuard.observe('picture');const result=videoInspector.inspect(bytes),map=result.mapping;
+      verifyVideoSamplePts(map,result.samples,videoPackets);
+      videoPackets.splice(0,result.samples.length);return {mapping:map,fragment:result.fragment};
+    }catch(error){timingError(error);return;}
+  };
   let delivery = Promise.resolve();
   let resolveStartup!: () => void, rejectStartup!: (error: unknown) => void;
   const startup = new Promise<void>((resolve, reject) => { resolveStartup = resolve; rejectStartup = reject; });
   void startup.catch(() => {});
   const configId = crypto.randomUUID();
   const fail = (e: unknown) => { if (error) return; error = e; rejectStartup(e); options.onState('error', e instanceof Error ? e.message : String(e)); void stop().catch(() => {}); };
-  const enqueue = (kind: 'init' | 'media', bytes: Uint8Array, start: number, duration: number) => {
+  const enqueue = (kind: 'init' | 'media', bytes: Uint8Array, start: number, duration: number, timing?:Omit<MuxedTimingObject,'sequence'>) => {
     queuedBytes += bytes.length;
     if (queuedBytes > MAX_PENDING_BYTES) throw new Error('Media delivery queue exceeded its limit.');
     const currentSequence = kind === 'init' ? 0 : ++sequence;
@@ -91,20 +132,22 @@ async function startCapturePublisher(stream: MediaStream, options: PublisherOpti
       if (!MediaSource.isTypeSupported(mime)) throw new Error(`The muxed output MIME type is not supported: ${mime}`);
       const object: MediaInput = {kind, track: 'muxed', sequence: currentSequence, mediaStartMs: Math.max(0, Math.round(start * 1000)), durationMs: Math.max(0, Math.round(duration * 1000)), mime, codecConfigId: configId, bytes};
       await deadline(Promise.resolve(options.onObject(object)), DELIVERY_TIMEOUT_MS, 'Media delivery');
+      if(timing)publishTiming({sequence:currentSequence,...timing});
       queuedBytes -= bytes.length;
       if (kind === 'init') resolveStartup();
     });
     void delivery.catch(fail);
+    return currentSequence;
   };
   const format = new Mp4OutputFormat({fastStart: 'fragmented', minimumFragmentDuration: fragmentMinimumSeconds(fragmentSeconds, frameRate),
     onFtyp(data) { ftyp = box(data, 'ftyp'); },
-    onMoov(data) { if (!ftyp) throw new Error('Missing ftyp before moov'); enqueue('init', concat(ftyp, box(data, 'moov')), 0, 0); ftyp = undefined; },
+    onMoov(data) { if (!ftyp) throw new Error('Missing ftyp before moov'); const init=concat(ftyp, box(data, 'moov')); muxedInit=init; if(options.onMuxedTimingObject&&!timingFailed){try{if(videoFirst===undefined)throw Error('Missing first video packet');videoInspector=new MuxedVideoMp4Timing(init,videoFirst);}catch(error){timingError(error);}} enqueue('init', init, 0, 0); ftyp = undefined; },
     onMoof(data, _position, timestamp) { trace('moof', {mediaMs: Math.round(timestamp * 1000), bytes: data.length}); if (moof || !Number.isFinite(timestamp)) throw new Error('Invalid fragment order'); moof = {bytes: box(data, 'moof'), timestamp}; },
     onMdat(data) {
       if (!moof) throw new Error('Missing moof before mdat');
       trace('mdat', {mediaMs: Math.round(moof.timestamp * 1000), bytes: data.length});
-      const next = {bytes: concat(moof.bytes, box(data, 'mdat')), timestamp: moof.timestamp}; moof = undefined;
-      if (previous) { const duration = next.timestamp - previous.timestamp; if (!(duration > 0)) throw new Error('Non-monotonic fragment timestamps'); enqueue('media', previous.bytes, previous.timestamp, duration); }
+      const bytes=concat(moof.bytes, box(data, 'mdat'));const next = {bytes, timestamp: moof.timestamp, timing:inspectVideo(bytes)}; moof = undefined;
+      if (previous) { const duration = next.timestamp - previous.timestamp; if (!(duration > 0)) throw new Error('Non-monotonic fragment timestamps'); enqueue('media', previous.bytes, previous.timestamp, duration,previous.timing); }
       previous = next;
     }
   });
@@ -118,13 +161,15 @@ async function startCapturePublisher(stream: MediaStream, options: PublisherOpti
     offset ??= Math.min(packet.timestamp, 0);
     if (Number.isFinite(packet.timestamp) && Number.isFinite(packet.duration)) lastEnd = Math.max(lastEnd, packet.timestamp + packet.duration - offset);
   }; };
-  const v = new MediaStreamVideoTrackSource(video, {...videoConfig, onEncodedPacket: packetObserver('video-packet')}, {frameRate, timestampBase: 'synced-zero'});
+  const observeVideo=packetObserver('video-packet');
+  const v = new MediaStreamVideoTrackSource(video, {...videoConfig, onEncodedPacket: packet => { observeVideo(packet);if(options.onMuxedTimingObject&&!timingFailed){if(videoPackets.length>=512)timingError(Error('Muxed video timing queue exceeded'));else{videoFirst ??= packet.timestamp;videoPackets.push({timestamp:packet.timestamp});}} }}, {frameRate, timestampBase: 'synced-zero'});
   // Preserve the live input format. Forcing a format transform here activates
   // Mediabunny's five-second batch resampler, starving this live muxed stream.
   const observeAudio = packetObserver('audio-packet');
   const a = audio ? new MediaStreamAudioTrackSource(audio, {codec: 'aac', bitrate: audioBitrate, onEncoderConfig: config => trace('audio-config', {sampleRate: config.sampleRate, channels: config.numberOfChannels}), onEncodedPacket: (packet, meta) => { observeAudio(packet); experimentalAudio?.tap(packet, meta); }}, {timestampBase: 'synced-zero'}) : undefined;
   output.addVideoTrack(v, {frameRate}); if (a) output.addAudioTrack(a);
   const abort = () => {
+    if(options.onMuxedTimingObject&&!timingDone){timingFailed=true;videoPackets.length=0;videoInspector=undefined;settleTiming({state:'cancelled',detail:'Capture aborted'});}
     experimentalAudio?.cancel();
     const reason = abortReason(options.signal);
     error ||= reason; // Cancellation must not queue graceful finalization behind a stalled start.
@@ -137,13 +182,21 @@ async function startCapturePublisher(stream: MediaStream, options: PublisherOpti
     stopping = (async () => { cleanup();
       try {
         if (error) { await deadline(output.cancel(), 10000, 'Encoder cancellation'); throw error; }
+        if(options.onMuxedTimingObject&&!timingFailed)terminalGuard.beginFinalization();
         await deadline(output.finalize(), 15000, 'Encoder finalization');
+        if(options.onMuxedTimingObject&&!timingFailed)terminalGuard.finish(videoPackets.length);
         void experimentalAudio?.finish();
         if (moof) throw new Error('Incomplete final fragment');
-        if (previous) { const duration = lastEnd - previous.timestamp; if (!(duration > 0)) throw new Error(`Final fragment has no duration (end=${lastEnd}, start=${previous.timestamp})`); enqueue('media', previous.bytes, previous.timestamp, duration); previous = undefined; }
+        let finalSequence:number|undefined;
+        if (previous) { const duration = lastEnd - previous.timestamp; if (!(duration > 0)) throw new Error(`Final fragment has no duration (end=${lastEnd}, start=${previous.timestamp})`); finalSequence=enqueue('media', previous.bytes, previous.timestamp, duration,previous.timing); previous = undefined; }
         await deadline(delivery, DELIVERY_TIMEOUT_MS, 'Final media delivery');
+        if(options.onMuxedTimingObject&&!timingFailed){
+          if(terminalCandidate){if(finalSequence===undefined||!options.onMuxedTerminalAudioOnly)throw Error('Terminal AAC consumer unavailable');const sequence=finalSequence;timingChain=timingChain.then(async()=>{if(!timingCurrent())return;await deadline(Promise.resolve(options.onMuxedTerminalAudioOnly!(sequence)),5000,'Terminal AAC consumer',options.signal);timingCurrent();}).catch(observerFailure);}
+          if(videoPackets.length)timingError(Error('Unmatched video packets at end'));
+          else void timingChain.then(()=>{if(timingCurrent())settleTiming({state:'finished'});});
+        }
         options.onState('stopped');
-      } catch (e) { experimentalAudio?.cancel(); if (!error) { error = e; options.onState('error', e instanceof Error ? e.message : String(e)); } try { await deadline(output.cancel(), 10000, 'Encoder cancellation'); } catch {} throw e; }
+      } catch (e) { if(options.onMuxedTimingObject&&!timingDone)timingError(e); experimentalAudio?.cancel(); if (!error) { error = e; options.onState('error', e instanceof Error ? e.message : String(e)); } try { await deadline(output.cancel(), 10000, 'Encoder cancellation'); } catch {} throw e; }
     })(); return stopping;
   };
   options.signal.addEventListener('abort', abort, {once: true});
@@ -154,9 +207,9 @@ async function startCapturePublisher(stream: MediaStream, options: PublisherOpti
     if (options.signal.aborted) throw abortReason(options.signal);
     await deadline(startup, 15000, 'Live encoder startup', options.signal);
     if (options.signal.aborted) throw abortReason(options.signal);
-    options.onState('encoding'); return {stop};
+    options.onState('encoding'); return {stop,muxedTimingSettled:()=>timingSettled};
   } catch (e) {
-    cleanup(); experimentalAudio?.cancel(); rejectStartup(e);
+    cleanup(); if(options.onMuxedTimingObject&&!timingDone)timingError(e); experimentalAudio?.cancel(); rejectStartup(e);
     if (!error) { error = e; if (!(e instanceof CaptureEndedError) && !(e instanceof DOMException && e.name === 'AbortError')) options.onState('error', e instanceof Error ? e.message : String(e)); }
     // A browser operation may remain pending after cancellation. Release the
     // caller now; cancellation closes the encoder and any eventual work is

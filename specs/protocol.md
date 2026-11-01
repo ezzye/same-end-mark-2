@@ -2,6 +2,8 @@
 
 **Status:** a proposed build contract. These schemas and public fixtures validate the documentation, not a running media system. R001–R040 and the architecture decisions govern implementation. Changes to this profile need an ADR and updated vectors. The mandatory clients are browsers; operator peers may use qualified server-side software. There is no HTTP media path.
 
+The implemented family pilot uses separate profiles: [muxed v1](../docs/decisions/007-family-pilot.md) and the opt-in [independent-audio v2](../docs/decisions/010-independent-audio-pilot.md). Their executable pilot contracts are not interchangeable with this proposed baseline.
+
 ## Common rules
 
 - `version` is exactly `semk2/1`. Unknown versions, unknown fields, duplicate JSON keys, invalid UTF-8, non-finite numbers and unsafe integers are rejected. This first profile is deliberately strict: additions require a negotiated new profile rather than guessing forward compatibility.
