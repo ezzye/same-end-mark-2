@@ -22,7 +22,22 @@ export function classifyUntypedMessage(value: unknown): string {
   return GATEWAY_ERROR;
 }
 
-type Job = {wire: string; bytes: number; description: boolean; created: number; current: () => boolean};
+// Only structurally valid ICE candidates receive a queue ordering hint.
+function isRoutedCandidate(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const candidate = (value as {candidate?: unknown}).candidate;
+  if (typeof candidate !== 'string' || candidate.length > 4096 || !candidate) return false;
+  const fields = candidate.split(' ');
+  if (fields.length < 8 || fields.some(field => !field || field.length > 256) || (fields.length - 8) % 2 !== 0) return false;
+  const [foundation, component, transport, priority, address, port, marker, kind] = fields;
+  if (!/^candidate:[A-Za-z0-9+/]{1,32}$/.test(foundation) || !/^[12]$/.test(component) || !/^(udp|tcp)$/i.test(transport) ||
+      !/^\d{1,10}$/.test(priority) || Number(priority)>4294967295 || !/^[A-Za-z0-9.:%_-]{1,255}$/.test(address) ||
+      !/^\d{1,5}$/.test(port) || Number(port)>65535 || Number(port)===0 || marker!=='typ' ||
+      !fields.slice(8).every(field => /^[A-Za-z0-9.:%_+/-]+$/.test(field))) return false;
+  return kind==='srflx' || kind==='prflx' || kind==='relay';
+}
+
+type Job = {wire: string; bytes: number; priority: number; created: number; current: () => boolean};
 type Options = {
   signal: AbortSignal;
   current: () => boolean;
@@ -77,8 +92,10 @@ export function createSignalQueue(options: Options) {
         timer = schedule(pump, Math.min(delay, expiry));
         return;
       }
-      const priorityIndex = jobs.findIndex(job => job.description);
-      const job = jobs.splice(priorityIndex < 0 ? 0 : priorityIndex, 1)[0];
+      // Stable within each class: descriptions, routed ICE, then other signals.
+      const best = Math.min(...jobs.map(job => job.priority));
+      const priorityIndex = jobs.findIndex(job => job.priority === best);
+      const job = jobs.splice(priorityIndex, 1)[0];
       pendingBytes -= job.bytes;
       try {
         options.send(job.wire);
@@ -106,9 +123,10 @@ export function createSignalQueue(options: Options) {
           reportBusy();
           return;
         }
-        const value = data as {description?: unknown; signal?: {description?: unknown}} | null;
+        const value = JSON.parse(wire).data as {description?: unknown; candidate?:unknown; signal?:{description?:unknown; candidate?:unknown}} | null;
         const description = !!(value?.description || value?.signal?.description);
-        jobs.push({wire, bytes, description, created: now(), current});
+        const routed = isRoutedCandidate(value?.candidate) || isRoutedCandidate(value?.signal?.candidate);
+        jobs.push({wire, bytes, priority:description?0:routed?1:2, created:now(), current});
         pendingBytes += bytes;
         if (timer === undefined) pump();
       } catch { reportBusy(); }
