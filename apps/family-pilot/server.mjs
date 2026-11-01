@@ -1,17 +1,29 @@
 import http from 'node:http';
+import {isDeepStrictEqual} from 'node:util';
 import {readFile} from 'node:fs/promises';
 import {randomBytes,createHash,timingSafeEqual} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {WebSocketServer,WebSocket} from 'ws';
+import {PROFILE_V2,validateHeadV2,validateHeadTransitionV2,validateWelcomeCapacityV2,validSourceKeyV2} from './protocol-v2.mjs';
 
 const encode=n=>randomBytes(n).toString('base64url');
 const hash=s=>createHash('sha256').update(s).digest();
 const equal=(value,expected)=>typeof value==='string'&&value.length<128&&timingSafeEqual(hash(value),expected);
 const exact=(obj,keys)=>obj&&typeof obj==='object'&&!Array.isArray(obj)&&Object.keys(obj).every(k=>keys.includes(k));
+const exactV2=(o,k)=>exact(o,k)&&Object.keys(o).length===k.length;
 const safeKey=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{43}$/.test(s);
 const integer=(n,min,max)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
 const send=(ws,value)=>{if(ws.readyState===WebSocket.OPEN&&ws.bufferedAmount<512*1024)ws.send(JSON.stringify(value));else ws.close(1013,'Control queue full')};
 
+// Caller first validates structure, room and source. Same-epoch old heads are harmless;
+// an equivocation at the current sequence or an epoch change is a protocol error.
+export function shouldAcceptHeadV2(head,previous){
+ if(!previous)return true;
+ if(head.epochId!==previous.epochId)throw Error('Changed v2 epoch');
+ if(head.sequence<previous.sequence)return false;
+ if(head.sequence===previous.sequence){if(!isDeepStrictEqual(head,previous))throw Error('Conflicting v2 head');return false;}
+ return true;
+}
 export function validateHead(h,roomId){
  if(!exact(h,['version','roomId','epochId','sequence','issuedAtMs','expiresAtMs','ended','objects','signature'])||h.version!=='semk2-pilot/1'||h.roomId!==roomId||!safeKey(h.epochId)||!integer(h.sequence,0,Number.MAX_SAFE_INTEGER)||!integer(h.issuedAtMs,0,Number.MAX_SAFE_INTEGER)||!integer(h.expiresAtMs,h.issuedAtMs,h.issuedAtMs+60000)||Math.abs(Date.now()-h.issuedAtMs)>60000||h.expiresAtMs<Date.now()||typeof h.ended!=='boolean'||typeof h.signature!=='string'||!/^[A-Za-z0-9_-]{86}$/.test(h.signature)||!Array.isArray(h.objects)||h.objects.length>128)throw Error('Invalid live metadata');
  for(const o of h.objects){
@@ -27,6 +39,10 @@ export function validSignal(data){
  if(exact(data,['description'])&&data.description){const d=data.description;return exact(d,['type','sdp'])&&['offer','answer'].includes(d.type)&&typeof d.sdp==='string'&&d.sdp.length<=24576&&d.sdp.startsWith('v=0\r\n')&&/\r\nm=application /.test(d.sdp)&&!/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(d.sdp)&&!/(^|\r\n)m=(audio|video) /.test(d.sdp)&&d.sdp.split('\r\n').every(line=>!line||/^[a-z]=[^\r\n]*$/.test(line));}
  if(exact(data,['candidate'])&&data.candidate){const c=data.candidate;return exact(c,['candidate','sdpMid','sdpMLineIndex','usernameFragment'])&&typeof c.candidate==='string'&&c.candidate.length<=2048&&/^candidate:[A-Za-z0-9+/=_-]+ [1-9][0-9]* (?:udp|tcp) [0-9]+ [A-Za-z0-9.:%_-]+ [0-9]+ typ (?:host|srflx|prflx|relay)(?: [A-Za-z0-9.:_%+\/-]+)*$/i.test(c.candidate)&&(c.sdpMid==null||typeof c.sdpMid==='string'&&c.sdpMid.length<=64)&&(c.sdpMLineIndex==null||integer(c.sdpMLineIndex,0,255))&&(c.usernameFragment==null||typeof c.usernameFragment==='string'&&/^[A-Za-z0-9+/=_-]{1,256}$/.test(c.usernameFragment));}
  return false;
+}
+
+export function validSignalV2(data){
+ return exactV2(data,['track','signal'])&&['muxed','audio'].includes(data.track)&&validSignal(data.signal);
 }
 
 export function createControlServer(options={}){
@@ -56,10 +72,10 @@ export function createControlServer(options={}){
     const trustedTest=testMode&&isLoopback(req);if(!trustedTest&&(!createHashValue||!equal(req.headers['x-create-key'],createHashValue)))return reply(res,403,{error:'Host access key required'});
     expireRooms();if(!limit(req)||rooms.size>=maxRooms)return reply(res,429,{error:'Please retry later'});
     let bytes=0;const chunks=[];for await(const chunk of req){bytes+=chunk.length;if(bytes>2048)return reply(res,413,{error:'Request too large'});chunks.push(chunk)}
-    const body=JSON.parse(Buffer.concat(chunks).toString());if(!exact(body,['sourceKey'])||!safeKey(body.sourceKey))return reply(res,400,{error:'A valid source key is required'});expireRooms();if(rooms.size>=maxRooms)return reply(res,429,{error:'Please retry later'});
+    const body=JSON.parse(Buffer.concat(chunks).toString());if(!(exact(body,['sourceKey'])&&body.profile===undefined||exactV2(body,['sourceKey','profile'])&&body.profile===PROFILE_V2)||!safeKey(body.sourceKey)||body.profile===PROFILE_V2&&!validSourceKeyV2(body.sourceKey))return reply(res,400,{error:'A valid source key is required'});expireRooms();if(rooms.size>=maxRooms)return reply(res,429,{error:'Please retry later'});
     const roomId=encode(16),hostToken=encode(32),viewerToken=encode(32),expiresAtMs=Date.now()+4*3600000;
-    rooms.set(roomId,{roomId,hostHash:hash(hostToken),viewerHash:hash(viewerToken),sourceKey:body.sourceKey,expiresAtMs,pendingUntil:Date.now()+pendingTtlMs,members:new Map(),head:null,lastHeadSequence:-1,epochId:null});
-    return reply(res,201,{roomId,hostToken,viewerToken,sourceKey:body.sourceKey,expiresAtMs});
+    rooms.set(roomId,{roomId,hostHash:hash(hostToken),viewerHash:hash(viewerToken),sourceKey:body.sourceKey,profile:body.profile,expiresAtMs,pendingUntil:Date.now()+pendingTtlMs,members:new Map(),head:null,lastHeadSequence:-1,epochId:null});
+    return reply(res,201,{roomId,hostToken,viewerToken,sourceKey:body.sourceKey,expiresAtMs,...(body.profile?{profile:body.profile}:{})});
    }
    if(req.method==='GET'&&['/','/app.js'].includes(req.url)){
     const js=req.url==='/app.js';const body=await readFile(new URL(js?'./dist/app.js':'./index.html',import.meta.url));res.writeHead(200,{...security,'Content-Type':js?'text/javascript; charset=utf-8':'text/html; charset=utf-8'});res.end(body);return;
@@ -79,24 +95,24 @@ export function createControlServer(options={}){
     if(Date.now()-windowAt>1000){windowAt=Date.now();count=0;controlBytes=0}controlBytes+=raw.length;if(++count>100||controlBytes>128*1024)throw Error('Rate limit');
     const m=JSON.parse(raw.toString());
     if(!member){
-     if(!exact(m,['type','roomId','token','sourceKey','forwarding'])||m.type!=='auth'||typeof m.roomId!=='string'||!safeKey(m.sourceKey))throw Error('Invalid join');
-     expireRooms();room=rooms.get(m.roomId);if(!room||room.expiresAtMs<=Date.now()||m.sourceKey!==room.sourceKey)throw Error('Invitation unavailable');
+     if(!(exact(m,['type','roomId','token','sourceKey','forwarding'])&&m.profile===undefined||exactV2(m,['type','roomId','token','sourceKey','forwarding','profile'])&&m.profile===PROFILE_V2)||m.type!=='auth'||m.profile===PROFILE_V2&&typeof m.forwarding!=='boolean'||typeof m.roomId!=='string'||!safeKey(m.sourceKey))throw Error('Invalid join');
+     expireRooms();room=rooms.get(m.roomId);if(!room||room.expiresAtMs<=Date.now()||m.sourceKey!==room.sourceKey||m.profile!==room.profile)throw Error('Invitation unavailable');
      const role=equal(m.token,room.hostHash)?'host':equal(m.token,room.viewerHash)?'viewer':null;
      if(!role||room.members.size>=maxPeers||role==='host'&&[...room.members.values()].some(p=>p.role==='host'))throw Error('Join unavailable');
      if(role==='host'){room.pendingUntil=null;room.started=true;}release();member={id:encode(12),role,forwarding:role==='host'||m.forwarding===true,ws};
      const peers=[...room.members.values()].map(({id,role,forwarding})=>({id,role,forwarding}));room.members.set(member.id,member);clearTimeout(authDeadline);
-     send(ws,{type:'welcome',roomId:room.roomId,selfId:member.id,role,sourceKey:room.sourceKey,expiresAtMs:room.expiresAtMs,peers,iceServers,head:room.head});
+     send(ws,{type:'welcome',roomId:room.roomId,selfId:member.id,role,sourceKey:room.sourceKey,expiresAtMs:room.expiresAtMs,peers,iceServers,head:room.head,...(room.profile?{profile:room.profile}:{})});
      for(const p of room.members.values())if(p!==member)send(p.ws,{type:'peer-joined',peer:{id:member.id,role,forwarding:member.forwarding}});
      return;
     }
     if(room.expiresAtMs<=Date.now())throw Error('Room expired');
     if(m.type==='signal'){
-     if(!exact(m,['type','to','data'])||typeof m.to!=='string'||!validSignal(m.data))throw Error('Invalid signal');
+     if(!(room.profile===PROFILE_V2?exactV2(m,['type','to','data']):exact(m,['type','to','data']))||typeof m.to!=='string'||!(room.profile===PROFILE_V2?validSignalV2(m.data):validSignal(m.data)))throw Error('Invalid signal');
      const target=room.members.get(m.to);if(target&&target!==member)send(target.ws,{type:'signal',from:member.id,data:m.data});return;
     }
     if(m.type==='head'&&member.role==='host'){
-     if(!exact(m,['type','head']))throw Error('Invalid head');const head=validateHead(m.head,room.roomId);
-     if(head.sequence<=room.lastHeadSequence||room.epochId&&room.epochId!==head.epochId)throw Error('Stale live metadata');
+     if(!exact(m,['type','head']))throw Error('Invalid head');const head=room.profile===PROFILE_V2?validateHeadV2(m.head,room.roomId,room.sourceKey):validateHead(m.head,room.roomId);if(room.profile===PROFILE_V2){if(!shouldAcceptHeadV2(head,room.head))return;validateHeadTransitionV2(head,room.head);validateWelcomeCapacityV2(head,room.roomId,room.sourceKey,room.expiresAtMs,iceServers,maxPeers);}
+     else if(head.sequence<=room.lastHeadSequence||room.epochId&&room.epochId!==head.epochId)throw Error('Stale live metadata');
      room.head=head;room.epochId=head.epochId;room.lastHeadSequence=head.sequence;
      for(const p of room.members.values())if(p!==member)send(p.ws,{type:'head',head});return;
     }

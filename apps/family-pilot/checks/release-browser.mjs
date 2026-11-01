@@ -2,12 +2,16 @@
 // Gate: at least 10 of 12 foreground 2s intervals with simultaneous A/V progress,
 // plus healthy captured source. All gaps are retained; this is not continuity proof.
 // Credentials are read from private local files; never printed or embedded here.
-import { chromium } from 'playwright';
+import { launchOwnedBrowser } from './owned-browser.mjs';
+import { build } from 'esbuild';
 import { readFile, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 const profile = process.env.PILOT_RELEASE_PROFILE ?? 'av';
-assert(['av', 'video-only'].includes(profile), 'PILOT_RELEASE_PROFILE must be av or video-only');
+assert(['av', 'video-only', 'independent-audio-v2'].includes(profile), 'Unsupported PILOT_RELEASE_PROFILE');
+const independent = profile === 'independent-audio-v2';
+const executablePath=process.env.PILOT_RELEASE_BROWSER, version=process.env.PILOT_RELEASE_VERSION;
+assert(executablePath?.startsWith('/') && version, 'Set explicit PILOT_RELEASE_BROWSER and PILOT_RELEASE_VERSION');
 const videoOnly = profile === 'video-only';
 const hash = b => createHash('sha256').update(b).digest('hex');
 const outputs = JSON.parse(await readFile(process.env.PILOT_DEPLOYMENT_FILE || '.local/pilot/deployment.json', 'utf8'));
@@ -24,14 +28,21 @@ for (const [path, file] of [['/', 'index.html'], ['/app.js', 'dist/app.js']]) {
     assetHashes[path] = hash(await fetchBytes(path));
     assert.equal(assetHashes[path], hash(await readFile(file)), 'Deployed asset differs from merged source build');
 }
+const notices = await Promise.all(['@noble/curves','@noble/hashes'].map(async name => { const license=await readFile(`node_modules/${name}/LICENSE`,'utf8');assert(!license.includes('*/'));return `/*!\n${name}\n${license}\n*/`; }));
+const cleanBuild=await build({entryPoints:['src/app.ts'],bundle:true,platform:'browser',format:'iife',write:false,target:['chrome120','safari17'],sourcemap:false,metafile:true,banner:{js:notices.join('\n')}});
+assert.equal(hash(cleanBuild.outputFiles[0].contents),assetHashes['/app.js'],'Deployed asset differs from clean source build');
+const inputs=[...new Set([...Object.keys(cleanBuild.metafile.inputs),'index.html','dist/app.js','build.mjs','checks/release-browser.mjs','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',executablePath,process.execPath])];
+const inputHashes=async()=>Object.fromEntries(await Promise.all(inputs.map(async p=>[p,hash(await readFile(p))])));
+const beforeHashes=await inputHashes();
 const title = 'Same End Release Capture Fixture 2c01';
-const server = await chromium.launchServer({ channel: 'chrome', headless: true, ignoreDefaultArgs: ['--mute-audio'], args: [`--auto-select-tab-capture-source-by-title=${title}`, '--autoplay-policy=no-user-gesture-required', '--disable-background-timer-throttling', '--disable-renderer-backgrounding'] });
-let browser, host, viewer, fixture, sample;
+let owned,browserAudit,browser, host, viewer, fixture, sample;
 const contexts = [], observations = [];
 let stage = 'setup', result, cleanupFailed = false, unexpectedHttpRequests = 0;
 const bounded = (p, label, ms = 15000) => { let timer; return Promise.race([p, new Promise((_, reject) => timer = setTimeout(() => reject(Error(label + ' timed out')), ms))]).finally(() => clearTimeout(timer)); };
+const advancingAv=(current,previous,independent)=>current.frames>previous.frames&&current.time>previous.time+.5&&current.signal>.001&&current.tone> -60&&current.audioState==='running'&&!current.paused&&(!independent||current.audioTime>previous.audioTime+.5&&!current.audioPaused&&!current.audioError&&!current.videoError);
 try {
-    browser = await chromium.connect(server.wsEndpoint());
+    owned=await launchOwnedBrowser({executablePath,version,label:'release-browser',args:[`--auto-select-tab-capture-source-by-title=${title}`,'--autoplay-policy=no-user-gesture-required','--disable-background-timer-throttling','--disable-renderer-backgrounding']});
+    browser=owned.browser;
     for (let i = 0; i < 2; i++)
         contexts.push(await browser.newContext());
     fixture = await contexts[0].newPage();
@@ -58,6 +69,8 @@ try {
         });
     }
     await host.goto(hostUrl.href);
+    if(independent) await host.check('#independent-audio');
+    await owned.checkpoint('before-real-capture');
     await host.bringToFront();
     stage = 'capture';
     await host.click('#start');
@@ -76,6 +89,7 @@ try {
     if (process.env.PILOT_RELEASE_ABORT_AFTER_CAPTURE === '1')
         throw Error('Deliberate release-harness failure');
     const invitation = await host.locator('#invite-output').inputValue();
+    assert.equal(new URLSearchParams(new URL(invitation).hash.slice(1)).get('mode')==='independent-audio-v2',independent,'invitation profile');
     stage = 'join';
     await viewer.goto(base);
     await viewer.fill('#invite-input', invitation);
@@ -85,9 +99,10 @@ try {
     await viewer.click('#play');
     if (videoOnly)
         await viewer.waitForFunction(() => document.querySelector('#viewer-profile').textContent.includes('without a sound track'), null, { timeout: 30000 });
+    if(independent) await viewer.waitForSelector('audio[data-role="independent-audio"]', {state:'attached',timeout:30000});
     if (!videoOnly)
-        await viewer.evaluate(async () => { window.probeAudio = new AudioContext(); window.probe = probeAudio.createAnalyser(); probeAudio.createMediaElementSource(document.querySelector('#player')).connect(probe); probe.connect(probeAudio.destination); await probeAudio.resume(); window.waitingEvents = 0; window.stalledEvents = 0; document.querySelector('#player').addEventListener('waiting', () => waitingEvents++); document.querySelector('#player').addEventListener('stalled', () => stalledEvents++); });
-    sample = videoOnly ? async () => { const [view, source] = await Promise.all([viewer.evaluate(() => { const d = JSON.parse(document.querySelector('#diagnostics').textContent), v = document.querySelector('#player'); return { frames: v.getVideoPlaybackQuality().totalVideoFrames, time: v.currentTime, objects: d.receivedObjects, errors: d.errors, routes: d.routes, paused: v.paused, readyState: v.readyState, bufferAhead: d.bufferedSeconds }; }), host.evaluate(() => { const d = JSON.parse(document.querySelector('#diagnostics').textContent); return { videoState: releaseTracks.find(t => t.kind === 'video')?.readyState, publisherState: d.publisherState, errorCount: d.errors.length, objectsServed: d.peerStats.objectsServed }; })]); return { ...view, source }; } : async () => { const [view, source, fixtureAudioState] = await Promise.all([viewer.evaluate(() => { const d = JSON.parse(document.querySelector('#diagnostics').textContent), v = document.querySelector('#player'), a = new Float32Array(probe.fftSize), f = new Float32Array(probe.frequencyBinCount); probe.getFloatTimeDomainData(a); probe.getFloatFrequencyData(f); return { frames: v.getVideoPlaybackQuality().totalVideoFrames, time: v.currentTime, objects: d.receivedObjects, signal: Math.max(...a.map(Math.abs)), tone: f[Math.round(440 * probe.fftSize / probeAudio.sampleRate)], errors: d.errors, routes: d.routes, audioState: probeAudio.state, paused: v.paused, readyState: v.readyState, bufferAhead: d.bufferedSeconds, waitingEvents, stalledEvents }; }), host.evaluate(() => { const d = JSON.parse(document.querySelector('#diagnostics').textContent), a = new Float32Array(sourceProbe.fftSize); sourceProbe.getFloatTimeDomainData(a); return { rms: Math.sqrt(a.reduce((sum, v) => sum + v * v, 0) / a.length), audioState: sourceAudio.state, publisherState: d.publisherState, errorCount: d.errors.length, objectsServed: d.peerStats.objectsServed }; }), fixture.evaluate(() => audio.state)]); return { ...view, source, fixtureAudioState }; };
+        await viewer.evaluate(async independent => { window.probeAudio = new AudioContext(); window.probe = probeAudio.createAnalyser(); probeAudio.createMediaElementSource(document.querySelector(independent?'audio[data-role=\"independent-audio\"]':'#player')).connect(probe); probe.connect(probeAudio.destination); await probeAudio.resume(); window.waitingEvents = 0; window.stalledEvents = 0; document.querySelector('#player').addEventListener('waiting', () => waitingEvents++); document.querySelector('#player').addEventListener('stalled', () => stalledEvents++); },independent);
+    sample = videoOnly ? async () => { const [view, source] = await Promise.all([viewer.evaluate(() => { const d = JSON.parse(document.querySelector('#diagnostics').textContent), v = document.querySelector('#player'); return { frames: v.getVideoPlaybackQuality().totalVideoFrames, time: v.currentTime, objects: d.receivedObjects, errors: d.errors, routes: d.routes, paused: v.paused, readyState: v.readyState, bufferAhead: d.bufferedSeconds }; }), host.evaluate(() => { const d = JSON.parse(document.querySelector('#diagnostics').textContent); return { videoState: releaseTracks.find(t => t.kind === 'video')?.readyState, publisherState: d.publisherState, errorCount: d.errors.length, objectsServed: d.peerStats.objectsServed }; })]); return { ...view, source }; } : async () => { const [view, source, fixtureAudioState] = await Promise.all([viewer.evaluate(independent => { const d = JSON.parse(document.querySelector('#diagnostics').textContent), v = document.querySelector('#player'), audio = independent ? document.querySelector('audio[data-role=\"independent-audio\"]') : v, a = new Float32Array(probe.fftSize), f = new Float32Array(probe.frequencyBinCount); probe.getFloatTimeDomainData(a); probe.getFloatFrequencyData(f); return { frames: v.getVideoPlaybackQuality().totalVideoFrames, time: v.currentTime, audioTime:audio.currentTime, audioPaused:audio.paused, audioError:audio.error?.code??null, videoError:v.error?.code??null, profile:d.profile, audioVerified:d.peerStats['audio.objectsVerified'], videoVerified:d.peerStats['muxed.objectsVerified'], objects: d.receivedObjects, signal: Math.max(...a.map(Math.abs)), tone: f[Math.round(440 * probe.fftSize / probeAudio.sampleRate)], errors: d.errors, routes: d.routes, audioState: probeAudio.state, paused: v.paused, readyState: v.readyState, bufferAhead: d.bufferedSeconds, waitingEvents, stalledEvents }; },independent), host.evaluate(() => { const d = JSON.parse(document.querySelector('#diagnostics').textContent), a = new Float32Array(sourceProbe.fftSize); sourceProbe.getFloatTimeDomainData(a); return { rms: Math.sqrt(a.reduce((sum, v) => sum + v * v, 0) / a.length), audioState: sourceAudio.state, publisherState: d.publisherState, errorCount: d.errors.length, objectsServed: d.peerStats.objectsServed }; }), fixture.evaluate(() => audio.state)]); return { ...view, source, fixtureAudioState }; };
     stage = 'playback';
     await viewer.waitForFunction(() => document.querySelector('#player').getVideoPlaybackQuality().totalVideoFrames > 20, null, { timeout: 45000 });
     const first = await sample();
@@ -101,7 +116,7 @@ try {
             if (current.frames > previous.frames && current.time > previous.time + .5 && !current.paused)
                 advancingVideoSamples++;
         }
-        else if (current.frames > previous.frames && current.time > previous.time + .5 && current.signal > .001 && current.tone > -60 && current.audioState === 'running' && !current.paused)
+        else if (advancingAv(current,previous,independent))
             advancingAvSamples++;
     }
     const last = observations.at(-1), sourceHealthySamples = observations.slice(1).filter(s => videoOnly ? s.source.videoState === 'live' && s.source.publisherState === 'encoding' && s.source.errorCount === 0 : s.source.rms > .001 && s.source.audioState === 'running' && s.fixtureAudioState === 'running' && s.source.publisherState === 'encoding' && s.source.errorCount === 0).length;
@@ -114,8 +129,10 @@ try {
     else
         assert(advancingAvSamples >= 10, 'repeated A/V');
     assert(last.objects > first.objects + 4, 'objects');
+    if(independent){assert(observations.every(x=>x.profile==='independent-audio-v2'&&!x.audioError&&!x.videoError),'independent diagnostics');assert(last.audioVerified>0&&last.videoVerified>0,'independent verified objects');}
     assert(observations.every(s => s.errors.length === 0), 'viewer errors');
     stage = 'stop';
+    if(independent) await viewer.evaluate(()=>{window.releaseEnded=[];for(const [track,el] of [['video',document.querySelector('#player')],['audio',document.querySelector('audio[data-role=\"independent-audio\"]')]]){if(!el)throw Error('missing playback element');el.addEventListener('ended',()=>releaseEnded.push(track),{once:true})}});
     await host.click('#stop');
     assert(await host.evaluate(() => releaseTracks.every(t => t.readyState === 'ended')));
     let stopDrain;
@@ -124,6 +141,7 @@ try {
         stopDrain = await viewer.evaluate(() => { const v = document.querySelector('#player'); return { ended: v.ended, currentTime: v.currentTime, duration: v.duration }; });
         assert(stopDrain.ended && Number.isFinite(stopDrain.duration) && stopDrain.duration - stopDrain.currentTime < .25, 'video drain');
     }
+    if(independent){await viewer.waitForFunction(()=>{const a=document.querySelector('audio[data-role=\"independent-audio\"]'),v=document.querySelector('#player');return a?.ended&&v?.ended&&releaseEnded.includes('audio')&&releaseEnded.includes('video')},null,{timeout:45000});stopDrain=await viewer.evaluate(()=>({events:[...releaseEnded],audioEnded:document.querySelector('audio[data-role=\"independent-audio\"]').ended,videoEnded:document.querySelector('#player').ended}));}
     await viewer.click('#leave');
     await host.click('#leave');
     stage = 'startup deadline';
@@ -142,7 +160,7 @@ try {
     await host.unroute('**/api/rooms');
     assert.equal(unexpectedHttpRequests, 0);
     const common = { passed: true, profile, scope: 'fresh deployed control and matching assets; actual getDisplayMedia generated tab; two Chrome contexts on one Mac', assetHashes, capture, first, last, observations, sourceHealthySamples, observationIntervals: 12, unexpectedHttpRequests, captureStopped: true, startupTimeoutVerified: true, timeoutObservedMs, separateNetworks: false };
-    result = videoOnly ? { ...common, advancingVideoSamples, requiredAdvancingVideoSamples: 10, stopDrain } : { ...common, advancingAvSamples, requiredAdvancingAvSamples: 10, physicalAudibility: false };
+    result = videoOnly ? { ...common, advancingVideoSamples, requiredAdvancingVideoSamples: 10, stopDrain } : { ...common, advancingAvSamples, requiredAdvancingAvSamples: 10, physicalAudibility: false, ...(independent?{stopDrain}:{}) };
 }
 catch (error) {
     let observation;
@@ -173,9 +191,9 @@ finally {
         await bounded(host.evaluate(() => window.sourceAudio?.close()), 'source probe cleanup', 5000).catch(() => { cleanupFailed = true; });
     for (const c of contexts)
         await bounded(c.close(), 'context cleanup', 10000).catch(() => { cleanupFailed = true; });
-    if (browser)
-        await bounded(browser.close(), 'browser cleanup', 10000).catch(() => { cleanupFailed = true; });
-    await bounded(server.close(), 'browser server cleanup', 10000).catch(async () => { cleanupFailed = true; await server.kill(); });
+    if(owned) await bounded(owned.close(), 'owned browser cleanup', 30000).then(a=>{browserAudit=a;if(!a.passed)cleanupFailed=true}).catch(()=>{cleanupFailed=true});
+    else cleanupFailed=true;
+    try{const after=await inputHashes();if(JSON.stringify(after)!==JSON.stringify(beforeHashes))cleanupFailed=true;if(result)result.provenance={before:beforeHashes,after};}catch{cleanupFailed=true;}
 }
 if (cleanupFailed) {
     console.error('Browser cleanup did not complete normally');
@@ -184,6 +202,7 @@ if (cleanupFailed) {
 if (result) {
     result.passed = result.passed && !cleanupFailed;
     result.cleanupPassed = !cleanupFailed;
+    result.browserAudit=browserAudit??null;
     await writeFile(process.env.PILOT_RELEASE_REPORT || '.local/pilot/release-browser-result.json', JSON.stringify(result, null, 2) + '\n', { mode: 0o600 });
     console.log(JSON.stringify(result));
 }

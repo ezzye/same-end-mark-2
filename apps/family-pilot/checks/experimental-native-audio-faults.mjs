@@ -4,8 +4,10 @@ import {build} from 'esbuild';
 const bundled = await build({entryPoints:['src/experimental-native-audio.ts'],bundle:true,write:false,platform:'node',format:'esm'});
 const {createExperimentalNativeAudio} = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].contents).toString('base64'));
 class FakeBuffer extends EventTarget {
-  updating = false; mode = ''; values = []; hold = false;
+  updating = false; mode = ''; values = []; hold = false; ranges = []; removed = [];
+  buffered = {get length(){return this.owner.ranges.length;},start(i){return this.owner.ranges[i][0];},end(i){return this.owner.ranges[i][1];},owner:this};
   appendBuffer(bytes) { this.values.push([...bytes]); this.updating = true; if (!this.hold) queueMicrotask(() => this.finish()); }
+  remove(start,end) {this.removed.push([start,end]);this.ranges=this.ranges.map(([a,b])=>[Math.max(a,end),b]).filter(([a,b])=>a<b);this.updating=true;queueMicrotask(()=>this.finish());}
   finish() { this.updating = false; this.dispatchEvent(new Event('updateend')); }
   abort() { this.updating = false; this.dispatchEvent(new Event('abort')); }
 }
@@ -147,5 +149,13 @@ const init = async audio => {const pending = audio.append('init', 0, new Uint8Ar
   const second = audio.append('media',2,new Uint8Array([4])); await Promise.all([first,second]);
   assert.deepEqual(FakeMedia.latest.buffer.values,[[1],[3],[4]]); await assert.rejects(audio.append('media',4,new Uint8Array([5])),/sequence/); assert.equal(audio.snapshot().state,'error'); await audio.close();
 }
-assert.equal(revoked.length,23);
+{
+  const el=new FakeElement(),audio=createExperimentalNativeAudio(el,'audio/mp4; codecs="mp4a.40.2"',undefined,{retainSeconds:30,maxForwardSeconds:60,firstMediaSequence:7});
+  await init(audio); const buffer=FakeMedia.latest.buffer;buffer.ranges=[[100,103]];
+  await audio.append('media',7,new Uint8Array([2]));assert.equal(el.currentTime,100);
+  el.currentTime=145;buffer.ranges=[[100,150]];await audio.append('media',8,new Uint8Array([3]));assert.deepEqual(buffer.removed,[[0,115]]);
+  buffer.ranges=[[115,206]];await assert.rejects(audio.append('media',9,new Uint8Array([4])),/forward buffer limit/);assert.equal(audio.snapshot().state,'error');await audio.close();
+}
+assert.throws(()=>createExperimentalNativeAudio(new FakeElement(),'audio/mp4; codecs="mp4a.40.2"',undefined,{retainSeconds:0,maxForwardSeconds:60}),/rolling limits/);
+assert.equal(revoked.length,24);
 console.log('experimental native audio held-adapter lifecycle checks passed');

@@ -16,10 +16,8 @@ function constructors(): MediaSourceConstructor[] {
 }
 
 export class ViewingUnavailableError extends Error {
-  constructor() {
-    super(
-      "This device or browser cannot play this cast’s video format. Update your browser or try another device.",
-    );
+  constructor(message = "This device or browser cannot play this cast’s video format. Update your browser or try another device.") {
+    super(message);
   }
 }
 

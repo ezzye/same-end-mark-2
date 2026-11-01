@@ -1,0 +1,67 @@
+import {TerminalAacFragment} from '../../src/terminal-aac-fragment';
+import {TerminalAudioGuard} from '../../src/terminal-audio-guard';
+// Generated source for a future two-realm peer/native proof; no personal media.
+// Evidence is deliberately raw: the orchestration must validate every link and
+// MUST NOT convert a missing sample/descriptor/receiver observation into a pass.
+import {Output,Mp4OutputFormat,BufferTarget,CanvasSource,AudioSampleSource,AudioSample} from 'mediabunny';
+import {createIndependentSource} from '../../src/independent-source';
+import {createPeerEngineV2} from '../../src/peer-engine-v2';
+import {createSourceIdentity,randomKey} from '../../src/authority';
+import {MuxedVideoMp4Timing,verifyVideoSamplePts} from '../../src/video-mp4-timing';
+import {objectCommonRange} from '../../src/independent-timeline';
+import {createErrorLedger} from './independent-proof-errors.mjs';
+import {createBep3PieceObserver} from './independent-proof-bep3.mjs';
+const sleep=(ms:number)=>new Promise(r=>setTimeout(r,ms));
+const concat=(a:Uint8Array,b:Uint8Array)=>{const out=new Uint8Array(a.length+b.length);out.set(a);out.set(b,a.length);return out;};
+const clock=()=>Date.now();
+let source:any,engine:any,output:any,producer:Promise<void>|undefined,stop=false;
+let challenge:{frequency:number;mode:string;selectedAt:number;firstSampleAt?:number;sourceTime?:number}|undefined;
+const evidence:any={heads:[],packets:[],errors:[],errorOverflow:false,peerStates:[],challenge:null,sourceComplete:false};
+const errorLedger=createErrorLedger();
+const recordError=(message:string)=>{errorLedger.record(message,clock());const snapshot=errorLedger.snapshot();evidence.errors=snapshot.errors;evidence.errorOverflow=snapshot.overflow;};
+let holdArmed=false,heldBytes=0,heldAt=0,passedPayloads=0,passedGeneration:number|undefined,passedChannel:RTCDataChannel|undefined,held:any[]=[],audioHeld:any[]=[],audioHeldBytes=0,audioHoldReleased=false,audioTransfer:{slot:number;generation:number;infoHash:string;at:number}|undefined;
+let candidate:any,sequenceFloor=0,pieceParser:any,selectedTransfer:any;
+const send=RTCDataChannel.prototype.send;
+(RTCDataChannel.prototype as any).send=function(data:any){
+ const bytes=data instanceof ArrayBuffer?new Uint8Array(data):ArrayBuffer.isView(data)?new Uint8Array(data.buffer,data.byteOffset,data.byteLength):undefined;
+ if(challenge?.mode==='no-new-audio'&&!audioHoldReleased&&typeof data==='string'&&this.label==='v2-audio-control'){try{const m=JSON.parse(data);if(m.op==='OPEN_ACK'&&evidence.challengeDescriptor?.infoHash===m.hash)audioTransfer={slot:m.slot,generation:m.g,infoHash:m.hash,at:clock()};}catch{}}
+ if(challenge?.mode==='no-new-audio'&&!audioHoldReleased&&audioTransfer&&bytes&&this.label===`v2-audio-slot-${audioTransfer.slot}`&&bytes.length>=5&&new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength).getUint32(0)===audioTransfer.generation){if(audioHeldBytes+bytes.length>512*1024)throw Error('audio hold bound exceeded');audioHeld.push({channel:this,bytes:bytes.slice(),at:clock()});audioHeldBytes+=bytes.length;return;}
+ if(holdArmed&&candidate&&typeof data==='string'&&this.label==='v2-muxed-control'){try{const m=JSON.parse(data);if(m.op==='OPEN_ACK'&&m.hash===candidate.infoHash){selectedTransfer={slot:m.slot,generation:m.g,infoHash:m.hash,at:clock()};pieceParser=createBep3PieceObserver(candidate.infoHash);}}catch{}}
+ if(holdArmed&&selectedTransfer&&bytes&&this.label===`v2-muxed-slot-${selectedTransfer.slot}`&&bytes.length>=5&&new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength).getUint32(0)===selectedTransfer.generation){
+  if(passedPayloads){if(heldBytes+bytes.length>512*1024)throw Error('held frame bound exceeded');held.push({channel:this,bytes:bytes.slice()});heldBytes+=bytes.length;heldAt ||= clock();return;}
+  if(bytes[4]!==0)throw Error('selected transfer ended before first piece');const end=pieceParser.push(bytes.subarray(5));
+  if(end>=0){passedPayloads=1;passedGeneration=selectedTransfer.generation;passedChannel=this;evidence.firstPiece={at:clock(),bytes:16384,infoHash:selectedTransfer.infoHash,slot:selectedTransfer.slot,generation:selectedTransfer.generation};const first=bytes.slice(0,5+end);(send as any).call(this,first);if(end<bytes.length-5){const rest=new Uint8Array(5+bytes.length-5-end);rest.set(bytes.subarray(0,5));rest.set(bytes.subarray(5+end),5);held.push({channel:this,bytes:rest});heldBytes+=rest.length;heldAt ||=clock();}return;}
+ }
+ return (send as any).call(this,data);
+};
+(window as any).proofSource={
+ async init(){
+  const identity=await createSourceIdentity(),roomId=randomKey(),epochId=randomKey(),abort=new AbortController();
+  engine=createPeerEngineV2({selfId:'a',roomId,iceServers:[],sendSignal:(to:string,data:any)=>(window as any).proofBridge('signal',to,data),onState:(_id:string,state:string,detail?:string)=>{if(evidence.peerStates.length<1000)evidence.peerStates.push({at:clock(),state,detail});if(!stop&&['failed','closed','lane-closed'].includes(state))recordError('unexpected peer terminal '+state);}});
+  source=createIndependentSource({engine,roomId,sourceKey:identity.publicKey,privateKey:identity.privateKey,epochId,roomExpiresAtMs:Date.now()+3600000,iceServers:[],signal:abort.signal,isCurrent:()=>!stop,
+   sendHead:(head:any)=>{const a=head.tracks.audio,m=head.tracks.muxed;const item={at:clock(),sequence:head.sequence,audio:a.media.map((d:any)=>({sequence:d.sequence,sha256:d.sha256,infoHash:d.infoHash,startTicks:d.startTicks,durationTicks:d.durationTicks,range:objectCommonRange(a.map,d)})),muxed:m.media.map((d:any)=>({sequence:d.sequence,sha256:d.sha256,infoHash:d.infoHash,lengthBytes:d.lengthBytes})),audioState:a.state,muxedState:m.state};if(holdArmed&&!candidate){const d=item.muxed.find((x:any)=>x.sequence>=sequenceFloor);if(d){if(d.lengthBytes<=32768)throw Error('selected muxed object is not larger than two pieces');candidate={...d,headAt:item.at,headSequence:item.sequence};evidence.candidate=candidate;}}evidence.heads.push(item);if(challenge?.sourceTime!==undefined&&!evidence.challengeDescriptor){const d=item.audio.find((x:any)=>x.range[0]<=challenge!.sourceTime!&&x.range[1]>challenge!.sourceTime!);if(d)evidence.challengeDescriptor={...d,headAt:item.at,headSequence:item.sequence};}if(evidence.heads.length>1000)throw Error('head evidence limit');(window as any).proofBridge('head','b',head);},
+   onError:(error:Error)=>recordError(error.message)});
+  return {roomId,sourceKey:identity.publicKey};
+ },
+ signal(from:string,data:any){return engine.handleSignal(from,data);},connect(){return engine.connect('b',true);},
+ async start(){
+  const terminalGuard=new TerminalAudioGuard();let muxedInit:Uint8Array|undefined,terminalAudioBytes:Uint8Array|undefined;const canvas=document.createElement('canvas');canvas.width=320;canvas.height=180;const paint=canvas.getContext('2d')!,rate=48000,packets:{timestamp:number}[]=[];let firstVideo:number|undefined,inspector:MuxedVideoMp4Timing|undefined,init:Uint8Array|undefined,moof:Uint8Array|undefined,seq=0,mime='',pending=Promise.resolve(),mimeReady:Promise<void>=Promise.resolve();
+  const video=new CanvasSource(canvas,{codec:'avc',bitrate:1800000,keyFrameInterval:.5,onEncodedPacket:p=>{firstVideo??=p.timestamp;packets.push({timestamp:p.timestamp});}});
+  const audio=new AudioSampleSource({codec:'aac',bitrate:64000,onEncodedPacket:(p,m)=>{if(challenge?.sourceTime!==undefined&&p.timestamp+p.duration>=challenge.sourceTime&&p.timestamp<=challenge.sourceTime+.8)evidence.packets.push({at:clock(),timestamp:p.timestamp,duration:p.duration});if(!source.audio.tap(p,m))throw Error('AAC tap rejected');}});
+  const enqueue=(fn:()=>Promise<void>)=>{pending=pending.then(fn);void pending.catch((e:Error)=>recordError(e.message));};
+  const format=new Mp4OutputFormat({fastStart:'fragmented',minimumFragmentDuration:.5,onFtyp:b=>init=b.slice(),onMoov:b=>{if(!init||firstVideo===undefined)throw Error('video init or packet missing');const bytes=concat(init,b);muxedInit=bytes;inspector=new MuxedVideoMp4Timing(bytes,firstVideo);enqueue(async()=>{await mimeReady;await source.onMuxedObject({kind:'init',track:'muxed',sequence:0,mediaStartMs:0,durationMs:0,mime,codecConfigId:'generated',bytes});});},onMoof:b=>moof=b.slice(),onMdat:b=>{if(!moof||!inspector)throw Error('video fragment missing');const bytes=concat(moof,b);if(!inspector.hasVideo(bytes)){if(!muxedInit)throw Error('Muxed init missing');const result=new TerminalAacFragment(muxedInit).inspect(bytes);terminalGuard.observe('audio-only');evidence.terminalAudioCandidate={at:clock(),trackId:result.trackId,sampleCount:result.sampleCount};terminalAudioBytes=bytes;moof=undefined;return;}terminalGuard.observe('picture');const timing=inspector.inspect(bytes);verifyVideoSamplePts(timing.mapping,timing.samples,packets);packets.splice(0,timing.samples.length);const sequence=++seq;enqueue(async()=>{await mimeReady;await source.onMuxedObject({kind:'media',track:'muxed',sequence,mediaStartMs:Math.max(0,Math.round(timing.fragment.startTicks/timing.mapping.timescale*1000)),durationMs:Math.max(1,Math.ceil(timing.fragment.durationTicks/timing.mapping.timescale*1000)),mime,codecConfigId:'generated',bytes});await source.onMuxedTimingObject({sequence,mapping:timing.mapping,fragment:timing.fragment});});moof=undefined;}});
+  output=new Output({format,target:new BufferTarget()});output.addVideoTrack(video,{frameRate:20});output.addAudioTrack(audio);await source.audio.start();await output.start();mimeReady=output.getMimeType().then(value=>{mime=value;});
+  const start=performance.now();producer=(async()=>{try{for(let frame=0;frame<460&&!stop;frame++){
+   const delay=start+frame*50-performance.now();if(delay>0)await sleep(delay);const t=frame/20;const image=paint.createImageData(320,180);let rng=(frame+1)*0x9e3779b1;for(let i=0;i<image.data.length;i+=4){rng^=rng<<13;rng^=rng>>>17;rng^=rng<<5;image.data[i]=rng&255;image.data[i+1]=(rng>>>8)&255;image.data[i+2]=(rng>>>16)&255;image.data[i+3]=255;}paint.putImageData(image,0,0);if(t===2||t===18){paint.fillStyle='white';paint.fillRect(0,0,320,180);}for(let bit=0;bit<10;bit++){paint.fillStyle=frame&(1<<bit)?'white':'black';paint.fillRect(bit*30,157,30,23);}await video.add(t,.05,{keyFrame:frame%10===0});
+   const data=new Float32Array(2400);for(let i=0;i<data.length;i++){const at=t+i/rate;let f=(at>=2&&at<2.3)||(at>=18&&at<18.3)?1000:0;if(challenge&&challenge.sourceTime===undefined){challenge.sourceTime=at;challenge.firstSampleAt=clock();}if(challenge?.sourceTime!==undefined&&at>=challenge.sourceTime&&at<challenge.sourceTime+.8)f=challenge.mode==='wrong-frequency'?challenge.frequency+600:challenge.frequency;if(f)data[i]=.4*Math.sin(2*Math.PI*f*at);}
+   const sample=new AudioSample({data,format:'f32',numberOfChannels:1,sampleRate:rate,timestamp:t});try{await audio.add(sample);}finally{sample.close();}evidence.generatedFrames=frame+1;
+  }if(stop){await output.cancel();return;}terminalGuard.beginFinalization();await output.finalize();evidence.terminalAudioValidated=terminalGuard.finish(packets.length);if(evidence.terminalAudioValidated){if(!terminalAudioBytes)throw Error('Terminal AAC bytes missing');const bytes=terminalAudioBytes,sequence=++seq;enqueue(async()=>{await mimeReady;await source.onMuxedObject({kind:'media',track:'muxed',sequence,mediaStartMs:0,durationMs:1,mime,codecConfigId:'generated',bytes});await source.onMuxedTerminalAudioOnly(sequence);evidence.terminalAudioOmitted={at:clock(),sequence};});}await pending;await source.audio.finish();await source.finish({videoState:'finished'});evidence.sourceComplete=true;}catch(e){recordError(e instanceof Error?e.message:String(e));}})();
+ },
+ armHold(){const latest=evidence.heads.at(-1);if(!latest)throw Error('no signed source head');sequenceFloor=Math.max(0,...latest.muxed.map((x:any)=>x.sequence))+1;candidate=undefined;selectedTransfer=undefined;pieceParser=undefined;holdArmed=true;held=[];heldBytes=0;heldAt=0;passedPayloads=0;passedGeneration=undefined;passedChannel=undefined;return {sequenceFloor,at:clock()};},
+ release(){const callStart=clock();holdArmed=false;audioHoldReleased=true;const q=held,aq=audioHeld;held=[];audioHeld=[];let lastVideoSend=0,lastAudioSend=0,videoBytes=0,audioBytes=0;for(const x of q){(send as any).call(x.channel,x.bytes);videoBytes+=x.bytes.length;lastVideoSend=clock();}for(const x of aq){(send as any).call(x.channel,x.bytes);audioBytes+=x.bytes.length;lastAudioSend=clock();}if(!q.length||!lastVideoSend)throw Error('no held video frames released');return {callStart,lastVideoSend,lastAudioSend:lastAudioSend||null,returnedAt:clock(),count:q.length,videoBytes,audioCount:aq.length,audioBytes,infoHash:selectedTransfer?.infoHash,generation:selectedTransfer?.generation,slot:selectedTransfer?.slot};},
+ choose(frequency:number,mode:string){if(!heldAt||challenge||!Number.isInteger(frequency)||frequency<1500||frequency>2500||!['normal','wrong-frequency','no-new-audio'].includes(mode))throw Error('invalid challenge');challenge={frequency,mode,selectedAt:clock()};evidence.challenge=challenge;},
+ health(){return {sourceComplete:evidence.sourceComplete,...errorLedger.snapshot()};},
+ status(){return {heldAt,heldBytes,heldFrames:held.length,passedPayloads,passedGeneration,candidate,selectedTransfer,audioHeldBytes,audioHeldFrames:audioHeld.length,audioTransfer,stats:engine?.stats(),source:source?.stats(),evidence};},
+ beginClose(){stop=true;},
+ async close(){stop=true;source?.close();try{await output?.cancel()}catch{}await producer;engine?.close();}
+};

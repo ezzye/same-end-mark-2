@@ -6,7 +6,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 const title = 'Same End soundless generated fixture';
 const bounded = (promise, label, ms = 15000) => { let timer; return Promise.race([promise, new Promise((_, reject) => timer = setTimeout(() => reject(Error(label + ' timed out')), ms))]).finally(() => clearTimeout(timer)); };
-await build({ entryPoints: ['src/app.ts'], bundle: true, platform: 'browser', format: 'iife', outfile: 'dist/app.js', target: ['chrome120', 'safari17'] });
+const fixtureBundle = (await build({ entryPoints: ['src/app.ts'], bundle: true, platform: 'browser', format: 'iife', write: false, target: ['chrome120', 'safari17'] })).outputFiles[0].text;
 const control = createControlServer({ testMode: true, iceServers: [], creationLimit: 64 });
 let browser;
 const contexts = [];
@@ -18,6 +18,7 @@ try {
     const base = `http://127.0.0.1:${control.server.address().port}`;
     browser = await bounded(chromium.launch({ channel: 'chrome', headless: true, args: [`--auto-select-tab-capture-source-by-title=${title}`, '--autoplay-policy=no-user-gesture-required', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows'] }), 'browser startup');
     contexts.push(...await Promise.all([0, 1, 2].map(() => browser.newContext())));
+    await Promise.all(contexts.map(context => context.route(base + '/app.js', route => route.fulfill({status: 200, contentType: 'text/javascript', body: fixtureBundle}))));
     fixture = await contexts[0].newPage();
     await fixture.setContent(`<!doctype html><title>${title}</title><canvas width="640" height="360"></canvas><script>const c=document.querySelector('canvas').getContext('2d');let n=0;window.timer=setInterval(()=>{c.fillStyle=n++%2?'#195':'#e93';c.fillRect(0,0,640,360);c.fillStyle='#fff';c.fillText(String(n),30,30)},50)</script>`);
     const pages = await Promise.all(contexts.map(c => c.newPage()));
