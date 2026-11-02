@@ -10,6 +10,7 @@ import type {LiveHeadV2, ObjectDescriptorV2, TimelineMapV2, TrackV2} from './con
 import type {PeerEngineV2} from './peer-engine-v2';
 
 interface ViewerOptions {
+  initialWantsPlay?: boolean;
   element: HTMLVideoElement;
   engine: PeerEngineV2;
   roomId: string;
@@ -29,7 +30,7 @@ const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms
 /** Independent verified fetch/append workers; one blocked video request cannot own audio. */
 export function createIndependentViewer(options: ViewerOptions) {
   const lanes = {audio: lane(), muxed: lane()};
-  let head: LiveHeadV2|undefined, closed = false, wantsPlay = true, starting = false;
+  let head: LiveHeadV2|undefined, closed = false, wantsPlay = options.initialWantsPlay ?? true, starting = false;
   let playBlocked = false, playAttempt = 0;
   let player: ReturnType<typeof createAudioMasterPlayout>|undefined;
   let acceptChain = Promise.resolve(), pendingHeads = 0, receivedObjects = 0, lastError = '', firstLaneError = false;

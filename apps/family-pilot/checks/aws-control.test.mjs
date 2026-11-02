@@ -1,6 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {makeAdapter} from '../infra/aws-control.mjs';
 const sourceKey='A'.repeat(43),origin='https://example.lambda-url.eu-west-2.on.aws',secret='S'.repeat(43);
-function fixture(){let time=Date.now(),hook;const db=new Map(),sent=[],disconnected=[];const store={async get(k){return structuredClone(db.get(k)||null)},async transact(ops){if(hook)await hook(ops);if(ops.some(o=>(db.get(o.key)?.version)!==o.expected))return false;for(const o of ops)if(o.remove)db.delete(o.key);else db.set(o.key,{version:(o.expected??0)+1,data:structuredClone(o.data)});return true}};const run=makeAdapter({store,secret,signalUrl:'wss://example.execute-api.eu-west-2.amazonaws.com/pilot',post:async(id,data)=>sent.push([id,JSON.parse(data)]),disconnect:async id=>disconnected.push(id),readAsset:async()=>'<html></html>',now:()=>time});const http=async(path,body,extra={})=>run({rawPath:path,requestContext:{domainName:new URL(origin).host,http:{method:body?'POST':'GET'}},headers:{origin,...extra},...(body?{body:JSON.stringify(body)}:{})});const create=async()=>{const r=await http('/api/rooms',{sourceKey},{'x-create-key':secret});return JSON.parse(r.body)};const ticket=async(room,token)=>{const r=await http('/api/socket-ticket',{roomId:room.roomId,token,sourceKey,forwarding:true});return JSON.parse(r.body).ticket};const connect=async(id,t)=>run({requestContext:{routeKey:'$connect',connectionId:id},headers:{origin,'sec-websocket-protocol':`semk2, ${t}`}});const message=async(id,m)=>run({requestContext:{routeKey:'$default',connectionId:id},body:JSON.stringify(m)});const auth=(id,r,t)=>message(id,{type:'auth',roomId:r.roomId,token:t,sourceKey,forwarding:true});return {db,sent,disconnected,run,http,create,ticket,connect,message,auth,setHook:x=>hook=x,advance:ms=>time+=ms}}
+function fixture(){let time=Date.now(),hook,postHook;const db=new Map(),sent=[],disconnected=[];const store={async get(k){return structuredClone(db.get(k)||null)},async transact(ops){if(hook)await hook(ops);if(ops.some(o=>(db.get(o.key)?.version)!==o.expected))return false;for(const o of ops)if(o.remove)db.delete(o.key);else db.set(o.key,{version:(o.expected??0)+1,data:structuredClone(o.data)});return true}};const run=makeAdapter({store,secret,signalUrl:'wss://example.execute-api.eu-west-2.amazonaws.com/pilot',post:async(id,data)=>{const value=JSON.parse(data);if(postHook)await postHook(id,value);sent.push([id,value])},disconnect:async id=>disconnected.push(id),readAsset:async()=>'<html></html>',now:()=>time});const http=async(path,body,extra={})=>run({rawPath:path,requestContext:{domainName:new URL(origin).host,http:{method:body?'POST':'GET'}},headers:{origin,...extra},...(body?{body:JSON.stringify(body)}:{})});const create=async()=>{const r=await http('/api/rooms',{sourceKey},{'x-create-key':secret});return JSON.parse(r.body)};const ticket=async(room,token)=>{const r=await http('/api/socket-ticket',{roomId:room.roomId,token,sourceKey,forwarding:true});return JSON.parse(r.body).ticket};const connect=async(id,t)=>run({requestContext:{routeKey:'$connect',connectionId:id},headers:{origin,'sec-websocket-protocol':`semk2, ${t}`}});const message=async(id,m)=>run({requestContext:{routeKey:'$default',connectionId:id},body:JSON.stringify(m)});const auth=(id,r,t)=>message(id,{type:'auth',roomId:r.roomId,token:t,sourceKey,forwarding:true});return {db,sent,disconnected,run,http,create,ticket,connect,message,auth,setHook:x=>hook=x,setPostHook:x=>postHook=x,advance:ms=>time+=ms}}
 
 test('ticket single use, origin, token and room capacity are enforced atomically',async()=>{const f=fixture(),room=await f.create();assert.equal((await f.http('/api/socket-ticket',{roomId:room.roomId,sourceKey,token:'bad'})).statusCode,403);const t=await f.ticket(room,room.hostToken);assert.equal((await f.connect('h',t)).statusCode,200);assert.equal((await f.connect('replay',t)).statusCode,403);await f.auth('h',room,room.hostToken);assert.equal(f.sent.at(-1)[1].type,'welcome');const tickets=await Promise.all(Array.from({length:8},()=>f.ticket(room,room.viewerToken)));const results=await Promise.all(tickets.map((t,i)=>f.connect(`v${i}`,t)));assert.equal(results.filter(x=>x.statusCode===200).length,7);const other=await f.ticket(room,room.hostToken);assert.equal(other,undefined);});
 
@@ -27,3 +27,74 @@ function v2Head(roomId,n){const now=Date.now(),map={timescale:48000,firstPtsTick
 async function v2Session(){const f=fixture(),profile='independent-audio-v2',r=JSON.parse((await f.http('/api/rooms',{sourceKey,profile},{'x-create-key':secret})).body);for(const [id,token] of [['h',r.hostToken],['v',r.viewerToken]]){const body={roomId:r.roomId,token,sourceKey,forwarding:true,profile};const ticket=JSON.parse((await f.http('/api/socket-ticket',body)).body).ticket;assert.equal((await f.connect(id,ticket)).statusCode,200);assert.equal((await f.message(id,{type:'auth',...body})).statusCode,200);}return {f,r};}
 test('v2 delayed CAS loser is ignored without writing or broadcasting and host continues',async()=>{const {f,r}=await v2Session(),h1=v2Head(r.roomId,1),h2=v2Head(r.roomId,2),h3=v2Head(r.roomId,3);let release,started;const waiting=new Promise(resolve=>release=resolve),seen=new Promise(resolve=>started=resolve);let delayed=false;f.setHook(async ops=>{if(!delayed&&ops.some(o=>o.data?.head?.sequence===1)){delayed=true;started();await waiting}});const old=f.message('h',{type:'head',head:h1});await seen;assert.equal((await f.message('h',{type:'head',head:h2})).statusCode,200);const committed=structuredClone(f.db.get('ROOM#0')),sent=f.sent.length;release();assert.equal((await old).statusCode,200);assert.deepEqual(f.db.get('ROOM#0'),committed);assert.equal(f.sent.length,sent);assert.equal(f.disconnected.includes('h'),false);assert.ok(f.db.has('CONN#h'));assert.equal(committed.data.members.h.ready,true);assert.equal((await f.message('h',{type:'head',head:h3})).statusCode,200);assert.equal(f.db.get('ROOM#0').data.head.sequence,3);assert.deepEqual(f.sent.filter(([id,m])=>id==='v'&&m.type==='head').map(([,m])=>m.head.sequence),[2,3]);});
 test('v2 same sequence conflict, epoch change and malformed stale heads reject',async()=>{for(const kind of ['conflict','epoch','malformed']){const {f,r}=await v2Session(),head=v2Head(r.roomId,2);assert.equal((await f.message('h',{type:'head',head})).statusCode,200);const bad=structuredClone(head);if(kind==='conflict')bad.signature='B'.repeat(85)+'A';if(kind==='epoch'){bad.epochId='B'.repeat(42)+'A';bad.sequence=1}if(kind==='malformed'){bad.sequence=1;delete bad.tracks.audio.init}assert.equal((await f.message('h',{type:'head',head:bad})).statusCode,403,kind);assert.ok(f.disconnected.includes('h'),kind);}});
+
+test('handover reproduction: lost ready connections retain capacity without disconnect',async()=>{
+ const f=fixture(),r=await f.create();
+ const join=async(id,token)=>{const t=await f.ticket(r,token);assert.ok(t);assert.equal((await f.connect(id,t)).statusCode,200);assert.equal((await f.auth(id,r,token)).statusCode,200)};
+ await join('host',r.hostToken);
+ // The interface disappears: no $disconnect or GoneException reaches the coordinator.
+ for(let i=0;i<7;i++)await join(`viewer${i}`,r.viewerToken);
+ assert.equal(Object.keys(f.db.get('ROOM#0').data.members).length,8);
+ f.advance(60000);
+ const retry=await f.http('/api/socket-ticket',{roomId:r.roomId,token:r.viewerToken,sourceKey,forwarding:true});
+ assert.equal(retry.statusCode,403);
+ assert.equal(Object.keys(f.db.get('ROOM#0').data.members).length,8);
+ // Once the exact old connection is actually removed, the same invitation works.
+ await f.run({requestContext:{routeKey:'$disconnect',connectionId:'viewer0'}});
+ const recovered=await f.ticket(r,r.viewerToken);assert.ok(recovered);
+ assert.equal((await f.connect('replacement',recovered)).statusCode,200);
+ assert.equal((await f.auth('replacement',r,r.viewerToken)).statusCode,200);
+ assert.equal(Object.keys(f.db.get('ROOM#0').data.members).length,8);
+});
+
+
+test('handover reproduction: repeated ordinary rejoins consume multiple ready slots',async()=>{
+ const f=fixture(),r=await f.create();
+ const join=async(id,token)=>{const t=await f.ticket(r,token);assert.ok(t);assert.equal((await f.connect(id,t)).statusCode,200);assert.equal((await f.auth(id,r,token)).statusCode,200)};
+ await join('host',r.hostToken);
+ // Model one viewer reconnecting repeatedly before the lost sockets are reported.
+ for(let i=0;i<7;i++)await join(`old-path-${i}`,r.viewerToken);
+ assert.equal(Object.keys(f.db.get('ROOM#0').data.members).length,8);
+ assert.equal((await f.http('/api/socket-ticket',{roomId:r.roomId,token:r.viewerToken,sourceKey,forwarding:true})).statusCode,403);
+});
+
+for(const profile of [undefined,'independent-audio-v2'])test(`viewer resume replaces only its authenticated logical member at full capacity (${profile||'v1'})`,async()=>{
+ const f=fixture(),r=profile?JSON.parse((await f.http('/api/rooms',{sourceKey,profile},{'x-create-key':secret})).body):await f.create();
+ const key='K'.repeat(43),body=(token,extra={})=>({roomId:r.roomId,token,sourceKey,forwarding:true,...(profile?{profile}:{}),...extra});
+ const ticket=async(token,extra={})=>f.http('/api/socket-ticket',body(token,extra));
+ const join=async(id,token,extra={})=>{const response=await ticket(token,extra);assert.equal(response.statusCode,200);assert.equal((await f.connect(id,JSON.parse(response.body).ticket)).statusCode,200);assert.equal((await f.message(id,{type:'auth',...body(token)})).statusCode,200)};
+ await join('host',r.hostToken);await join('old',r.viewerToken,{viewerSessionKey:key});for(let i=0;i<6;i++)await join(`v${i}`,r.viewerToken);
+ const denied=await ticket(r.viewerToken,{viewerSessionKey:'X'.repeat(43)});assert.equal(denied.statusCode,403);
+ assert.equal((await ticket('bad',{viewerSessionKey:key})).statusCode,403);
+ const first=JSON.parse((await ticket(r.viewerToken,{viewerSessionKey:key})).body).ticket;
+ const second=JSON.parse((await ticket(r.viewerToken,{viewerSessionKey:key})).body).ticket;
+ assert.equal((await f.connect('replacement',first)).statusCode,200);assert.equal((await f.connect('race',second)).statusCode,403);assert.equal((await f.connect('replay',first)).statusCode,403);
+ assert.equal(Object.keys(f.db.get('ROOM#0').data.members).length,8);assert.equal(f.db.has('CONN#old'),false);assert.ok(f.disconnected.includes('old'));
+ await f.run({requestContext:{routeKey:'$disconnect',connectionId:'old'}});assert.ok(f.db.has('CONN#replacement'));
+ assert.equal((await f.message('old',{type:'ping'})).statusCode,403);
+ // Lost welcome / auth: a fresh ticket still finds the new logical member.
+ const retry=JSON.parse((await ticket(r.viewerToken,{viewerSessionKey:key})).body).ticket;
+ assert.equal((await f.connect('next',retry)).statusCode,200);assert.equal((await f.message('next',{type:'auth',...body(r.viewerToken)})).statusCode,200);
+ assert.equal(Object.keys(f.db.get('ROOM#0').data.members).length,8);
+ assert.equal(JSON.stringify([...f.db.values()]).includes(key),false);
+});
+
+test('stale resume ticket cannot resurrect a disconnected member',async()=>{
+ const f=fixture(),r=await f.create(),key='J'.repeat(43),body={roomId:r.roomId,token:r.viewerToken,sourceKey,forwarding:true,viewerSessionKey:key};
+ let t=JSON.parse((await f.http('/api/socket-ticket',body)).body).ticket;await f.connect('v',t);await f.auth('v',r,r.viewerToken);
+ t=JSON.parse((await f.http('/api/socket-ticket',body)).body).ticket;await f.run({requestContext:{routeKey:'$disconnect',connectionId:'v'}});
+ assert.equal((await f.connect('stale',t)).statusCode,403);
+});
+
+
+test('late old peer-joined carries an older revision than replacement departure',async()=>{
+ const f=fixture(),r=await f.create(),key='Q'.repeat(43),body={roomId:r.roomId,token:r.viewerToken,sourceKey,forwarding:true,viewerSessionKey:key};
+ let t=await f.ticket(r,r.hostToken);await f.connect('host',t);await f.auth('host',r,r.hostToken);
+ t=JSON.parse((await f.http('/api/socket-ticket',body)).body).ticket;await f.connect('old',t);
+ let release,started;const gate=new Promise(resolve=>release=resolve),seen=new Promise(resolve=>started=resolve);
+ f.setPostHook(async(id,m)=>{if(id==='host'&&m.type==='peer-joined'){f.setPostHook(null);started();await gate}});
+ const oldAuth=f.auth('old',r,r.viewerToken);await seen;
+ const replacement=JSON.parse((await f.http('/api/socket-ticket',body)).body).ticket;assert.equal((await f.connect('new',replacement)).statusCode,200);
+ const departed=f.sent.find(([id,m])=>id==='host'&&m.type==='peer-left')[1];release();await oldAuth;
+ const late=f.sent.find(([id,m])=>id==='host'&&m.type==='peer-joined')[1];assert.equal(late.peer.id,departed.id);assert.ok(late.revision<departed.revision);
+});

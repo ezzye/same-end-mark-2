@@ -16,3 +16,5 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [009 — Local audio packaging proof](009-local-audio-packaging-proof.md): an opt-in same-packet timing experiment before separate signed delivery or playback.
 
 - [010 — Independent audio pilot](010-independent-audio-pilot.md): an opt-in signed two-track peer profile, native sound clock, bounded picture recovery and separate qualification.
+
+- [011 — Viewer-session recovery](011-viewer-session-recovery.md): secret-bound place replacement and bounded state-preserving viewer reconnect; physical handover remains manual acceptance.

@@ -14,9 +14,9 @@ const stubs={
  './media-source':`export function startPublisher(){}`,
  './playout':`export function createPlayout(){return {stats:()=>({}),close:async()=>{},pause(){},append:async()=>{}}}`,
  './capture-lifetime':`export const abortReason=s=>s.reason;export class CaptureEndedError extends Error{};export function createCaptureLifetime(){};export function selectCaptureTracks(){};export function ownCaptureTracks(){}`,
- './authority':`export function createSourceIdentity(){};export function randomKey(){return ''};export function signHead(){};export const verifyHead=(...a)=>globalThis.__fixture.verifyHead(...a);`,
+ './authority':`export function createSourceIdentity(){};export function randomKey(){return 'K'.repeat(43)};export function signHead(){};export const verifyHead=(...a)=>globalThis.__fixture.verifyHead(...a);`,
 };
-const built=await build({stdin:{contents:app+`\nwindow.__membershipTest={connectRoom,leave,suppliers,snapshot,processMedia,setConfig:v=>config=v};`,resolveDir:process.cwd()+'/src',sourcefile:'app.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'app-boundaries',setup(b){b.onResolve({filter:/^\.\//},a=>stubs[a.path]?{path:a.path,namespace:'stub'}:undefined);b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}));}}]});
+const built=await build({stdin:{contents:app+`\nwindow.__membershipTest={connectRoom,leave,suppliers,snapshot,processMedia,setConfig:v=>config=v,prepareRecovery:()=>{config.viewerResume=true;viewerSessionKey='K'.repeat(43);lastInvitation='http://localhost/#room=room&join='+('J'.repeat(43))+'&source='+('A'.repeat(43));},scheduleRecovery,cancelRecovery,getIntent:()=>wantsPlay};`,resolveDir:process.cwd()+'/src',sourcefile:'app.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'app-boundaries',setup(b){b.onResolve({filter:/^\.\//},a=>stubs[a.path]?{path:a.path,namespace:'stub'}:undefined);b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}));}}]});
 const dataUrl='data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'),tick=()=>new Promise(r=>setTimeout(r,0)),defer=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject}};
 class Element extends EventTarget{constructor(){super();this.classList={add(){},remove(){},toggle(){}};this.textContent='';this.value='';this.paused=true;this.src='';this.srcObject=null;this.buffered={length:0};}cloneNode(){return new Element()}replaceWith(){}removeAttribute(){this.src=''}pause(){this.paused=true}load(){}}
 class Socket {static OPEN=1;static instances=[];constructor(){this.readyState=1;this.sent=[];Socket.instances.push(this)}send(value){this.sent.push(JSON.parse(value))}close(){this.readyState=3}emit(value){this.onmessage?.({data:JSON.stringify(value)})}}
@@ -104,4 +104,58 @@ test('v1 and v2 create a passive host link before a delayed offer',async()=>{
    await f.api.leave();await task;writer.close();pcs.length=0;
   }finally{await f.close()}
  }}finally{globalThis.RTCPeerConnection=previousPC;if(previousCrypto===undefined)delete globalThis.crypto}
+});
+
+for(const v2 of [false,true])test(`${v2?'v2':'v1'} delayed older membership cannot resurrect departed peer`,async()=>{
+ const f=await setup(v2);try{const w=welcome(f,[],false);w.revision=2;f.socket.emit(w);await f.join;
+ f.socket.emit({type:'peer-left',id:A,revision:5});f.socket.emit({type:'peer-joined',peer:peer(A),revision:4});await tick();assert.deepEqual(f.api.suppliers(),[]);
+ f.socket.emit({type:'peer-joined',peer:peer(B),revision:3});await tick();assert.deepEqual(f.api.suppliers(),[B]);
+ }finally{await f.close()}
+});
+
+
+test('network recovery preserves a pause made during debounce and forwarding choice',async()=>{
+ const f=await setup(false);try{f.socket.emit(welcome(f,[peer(A)],false));await f.join;f.api.prepareRecovery();document.getElementById('forwarding').checked=false;f.api.scheduleRecovery();document.getElementById('pause').onclick();
+ await new Promise(r=>setTimeout(r,2100));const socket=Socket.instances.at(-1);assert.notEqual(socket,f.socket);socket.onopen();assert.equal(socket.sent[0].forwarding,false);assert.equal(socket.sent[0].viewerSessionKey,'K'.repeat(43));
+ socket.emit({type:'welcome',roomId:'room',sourceKey:'A'.repeat(43),role:'viewer',selfId:'aaaaaaaaaaaaaaaa',iceServers:[],peers:[],head:null});await tick();assert.equal(f.api.getIntent(),false);
+ }finally{f.api.cancelRecovery();await f.close()}
+});
+
+test('manual leave cancels pending recovery before a replacement socket is made',async()=>{
+ const f=await setup(false);try{f.socket.emit(welcome(f,[peer(A)],false));await f.join;f.api.prepareRecovery();const before=Socket.instances.length;f.api.scheduleRecovery();f.api.cancelRecovery();await f.api.leave();await new Promise(r=>setTimeout(r,2100));assert.equal(Socket.instances.length,before);
+ }finally{await f.close()}
+});
+
+test('membership revision overflow stops peer work and ignores later deltas',async()=>{
+ const f=await setup(false);try{const w=welcome(f,[peer(A)],false);w.revision=1;f.socket.emit(w);await f.join;
+ for(let i=0;i<257;i++)f.socket.emit({type:'peer-left',id:i.toString().padStart(16,'0'),revision:i+2});await tick();assert.equal(f.engines[0].closed,true);assert.deepEqual(f.api.suppliers(),[]);
+ f.socket.emit({type:'peer-joined',peer:peer(B),revision:300});await tick();assert.deepEqual(f.api.suppliers(),[]);
+ }finally{await f.close()}
+});
+
+test('quality-only network changes leave a healthy supplier connected',async()=>{
+ const original=Object.getOwnPropertyDescriptor(globalThis,'navigator'),connection=new EventTarget();connection.type='wifi';Object.defineProperty(globalThis,'navigator',{configurable:true,value:{connection}});
+ const f=await setup(false);try{f.socket.emit(welcome(f,[peer(A)],false));await f.join;f.api.prepareRecovery();f.engines[0].options.onState(A,'connected');const before=Socket.instances.length;connection.dispatchEvent(new Event('change'));connection.dispatchEvent(new Event('change'));await new Promise(r=>setTimeout(r,2100));assert.equal(Socket.instances.length,before);
+ }finally{f.api.cancelRecovery();await f.close();if(original)Object.defineProperty(globalThis,'navigator',original);else delete globalThis.navigator}
+});
+
+test('Leave cancels an in-flight recovery and late welcome cannot restore it',async()=>{
+ const f=await setup(false);try{f.socket.emit(welcome(f,[peer(A)],false));await f.join;f.api.prepareRecovery();f.api.scheduleRecovery();await new Promise(r=>setTimeout(r,2100));const replacement=Socket.instances.at(-1);assert.notEqual(replacement,f.socket);document.getElementById('leave').onclick();replacement.emit({type:'welcome',roomId:'room',sourceKey:'A'.repeat(43),role:'viewer',selfId:'aaaaaaaaaaaaaaaa',iceServers:[],peers:[],head:null});await tick();assert.equal(f.api.snapshot().joined,false);assert.deepEqual(f.api.suppliers(),[]);
+ }finally{f.api.cancelRecovery();await f.close()}
+});
+
+test('failed recovery retries with the same viewer capability and play intent',async()=>{
+ const f=await setup(false);try{f.socket.emit(welcome(f,[peer(A)],false));await f.join;f.api.prepareRecovery();document.getElementById('play').onclick();f.api.scheduleRecovery();await new Promise(r=>setTimeout(r,2100));const first=Socket.instances.at(-1);first.onopen();first.onclose();await new Promise(r=>setTimeout(r,4100));const second=Socket.instances.at(-1);assert.notEqual(second,first);second.onopen();assert.equal(second.sent[0].viewerSessionKey,first.sent[0].viewerSessionKey);second.emit({type:'welcome',roomId:'room',sourceKey:'A'.repeat(43),role:'viewer',selfId:'aaaaaaaaaaaaaaaa',iceServers:[],peers:[],head:null});await tick();assert.equal(f.api.getIntent(),true);
+ }finally{f.api.cancelRecovery();await f.close()}
+});
+
+test('recovery with no supplier retries after its bounded path deadline',async()=>{
+ const f=await setup(false);try{f.socket.emit(welcome(f,[peer(A)],false));await f.join;f.api.prepareRecovery();f.api.scheduleRecovery();await new Promise(r=>setTimeout(r,2100));const first=Socket.instances.at(-1);first.onopen();first.emit({type:'welcome',roomId:'room',sourceKey:'A'.repeat(43),role:'viewer',selfId:'aaaaaaaaaaaaaaaa',iceServers:[],peers:[],head:null});await tick();await new Promise(r=>setTimeout(r,19200));assert.notEqual(Socket.instances.at(-1),first);
+ }finally{f.api.cancelRecovery();await f.close()}
+});
+
+test('reported interface change reconnects even if the old peer still appears connected',async()=>{
+ const original=Object.getOwnPropertyDescriptor(globalThis,'navigator'),connection=new EventTarget();connection.type='wifi';Object.defineProperty(globalThis,'navigator',{configurable:true,value:{connection}});
+ const f=await setup(false);try{f.socket.emit(welcome(f,[peer(A)],false));await f.join;f.api.prepareRecovery();f.engines[0].options.onState(A,'connected');const before=Socket.instances.length;connection.type='cellular';connection.dispatchEvent(new Event('change'));await new Promise(r=>setTimeout(r,2100));assert.equal(Socket.instances.length,before+1);
+ }finally{f.api.cancelRecovery();await f.close();if(original)Object.defineProperty(globalThis,'navigator',original);else delete globalThis.navigator}
 });
