@@ -13,7 +13,7 @@ export interface AudioMasterOptions {
   onStats?: (stats: AudioMasterStats) => void;
 }
 export interface AudioMasterStats {
-  intent: boolean; audioEnded: boolean; videoEnded: boolean; audioTime: number; videoTime: number; audioCommon: number; videoCommon: number;
+  failed: boolean; intent: boolean; audioEnded: boolean; videoEnded: boolean; audioTime: number; videoTime: number; audioCommon: number; videoCommon: number;
   skewSeconds: number; presentedVideoTime?: number; presentedSkewSeconds?: number;
   audio: ReturnType<ReturnType<typeof createExperimentalNativeAudio>['snapshot']> | undefined;
   video: Record<string, number | string | boolean>;
@@ -59,7 +59,7 @@ export function createAudioMasterPlayout(options: AudioMasterOptions) {
   const stats=():AudioMasterStats=>{
     const audioTime=audioElement.currentTime,videoTime=video.currentTime;
     const audioCommon=commonFromNative(options.audioMap,audioTime),videoCommon=commonFromNative(options.videoMap,videoTime);
-    return {intent,audioEnded,videoEnded,audioTime,videoTime,audioCommon,videoCommon,skewSeconds:videoCommon-audioCommon,presentedVideoTime,presentedSkewSeconds,audio:audio?.snapshot(),video:videoPlayer.stats(),recoveryTrace:[...recoveryTrace]};
+    return {failed:!!failure,intent,audioEnded,videoEnded,audioTime,videoTime,audioCommon,videoCommon,skewSeconds:videoCommon-audioCommon,presentedVideoTime,presentedSkewSeconds,audio:audio?.snapshot(),video:videoPlayer.stats(),recoveryTrace:[...recoveryTrace]};
   };
   function emit(){if(!closed)try{options.onStats?.(stats());}catch(e){observerError ||= String(e);}}
   const restoreRate=()=>{if(owners.get(video)===owner)try{video.playbackRate=1;}catch(e){observerError ||= String(e);}};
