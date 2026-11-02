@@ -151,6 +151,16 @@ try {
     assert(last.objects > first.objects + 4, 'objects');
     if(independent){assert(observations.every(x=>x.profile==='independent-audio-v2'&&!x.audioError&&!x.videoError),'independent diagnostics');assert(last.audioVerified>0&&last.videoVerified>0,'independent verified objects');}
     assert(observations.every(s => s.errors.length === 0), 'viewer errors');
+    const deliveryHealth = await viewer.locator('#delivery-report').textContent();
+    assert.match(deliveryHealth, /Received data rate: [0-9.]+ Mbps/, 'live peer-rate readout');
+    assert.match(deliveryHealth, /Cast payload rate: [0-9.]+ Mbps/, 'live cast-rate readout');
+    assert.match(deliveryHealth, /not network capacity/, 'capacity caveat');
+    assert(!deliveryHealth.includes(invitation), 'readout excludes invitation');
+    const deliveryMeasurements = {
+        receivedMbps: Number(deliveryHealth.match(/Received data rate: ([0-9.]+) Mbps/)[1]),
+        payloadMbps: Number(deliveryHealth.match(/Cast payload rate: ([0-9.]+) Mbps/)[1]),
+        capacityCaveat: true,
+    };
     stage = 'stop';
     if(independent) await viewer.evaluate(()=>{window.releaseEnded=[];for(const [track,el] of [['video',document.querySelector('#player')],['audio',document.querySelector('audio[data-role=\"independent-audio\"]')]]){if(!el)throw Error('missing playback element');el.addEventListener('ended',()=>releaseEnded.push(track),{once:true})}});
     await host.click('#stop');
@@ -179,7 +189,7 @@ try {
     assert.equal(await host.locator('#room-status').textContent(), 'No room joined');
     await host.unroute('**/api/rooms');
     assert.equal(unexpectedHttpRequests, 0);
-    const common = { passed: true, profile, picture: picture.selection, scope: 'fresh deployed control and matching assets; actual getDisplayMedia generated tab; two Chrome contexts on one Mac', assetHashes, capture, first, last, observations, sourceHealthySamples, observationIntervals: 12, unexpectedHttpRequests, captureStopped: true, startupTimeoutVerified: true, timeoutObservedMs, separateNetworks: false };
+    const common = { passed: true, profile, picture: picture.selection, scope: 'fresh deployed control and matching assets; actual getDisplayMedia generated tab; two Chrome contexts on one Mac', assetHashes, capture, first, last, observations, deliveryMeasurements, sourceHealthySamples, observationIntervals: 12, unexpectedHttpRequests, captureStopped: true, startupTimeoutVerified: true, timeoutObservedMs, separateNetworks: false };
     result = videoOnly ? { ...common, advancingVideoSamples, requiredAdvancingVideoSamples: 10, stopDrain } : { ...common, advancingAvSamples, requiredAdvancingAvSamples: 10, physicalAudibility: false, ...(independent?{stopDrain}:{}) };
 }
 catch (error) {
