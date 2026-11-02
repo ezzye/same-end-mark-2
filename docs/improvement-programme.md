@@ -1,12 +1,12 @@
 # Mark 2 improvement programme
 
-## Current focus: connected sound-priority picture recovery
+## Current focused release: connected sound-priority picture recovery
 
-The owner reports Sound priority preview was enabled, lower-data playback on 5G improved, and later picture reserve reached zero while sound continued; manual Rejoin restored the picture. This does not identify the cause. The follow-up candidate is described in [preview picture recovery](preview-picture-recovery-2026-11-02.md); controlled fault, review, release and physical-device evidence remain separate and pending.
+The owner reports Sound priority preview was enabled, lower-data playback on 5G improved, and later picture reserve reached zero while sound continued; manual Rejoin restored the picture. This does not identify the cause. The bounded recovery is deployed in PR 28 at `9c255ed`; [preview picture recovery](preview-picture-recovery-2026-11-02.md) records the controlled comparison, independent review, 412 units/46 core checks, matching 1,656-input merged build and public lower-data ordinary/preview checks. Physical phone acceptance of this release remains the next owner check.
 
 ## Previous focus: viewer delivery health
 
-The owner reports one fresh-page Android Wi-Fi-to-5G session recovered and also reports stuttering on a low-bandwidth connection. This single reported case does not establish a cause or qualify physical network handover generally. The viewer-local readout and optional copyable report were released in PR 27; see [delivery health](delivery-health-2026-11-02.md) for controlled and public checks. Owner acceptance remains separate.
+The owner reports one fresh-page Android Wi-Fi-to-5G session recovered and also reports stuttering while watching. This single reported case does not establish a cause or qualify physical network handover generally. The viewer-local readout and optional copyable report were released in PR 27; see [delivery health](delivery-health-2026-11-02.md) for controlled and public checks. Owner acceptance remains separate.
 
 ## Previous focused release: viewer network recovery
 
@@ -50,5 +50,3 @@ Use matching source, quality, participants and fault conditions when comparing a
 ## Code quality
 
 Prefer small named modules, typed state transitions and explicit ownership/cancellation. Keep pure scheduling/policy logic separate from browser/network effects. Bound queues, retries, timers and cached data. Add tests for observable behaviour and failure boundaries, not implementation mirroring. Avoid broad refactors in the same change as an unmeasured media fix. Keep protocol/version changes explicit and documented.
-
-Release follow-up, 2 November: the bounded [preview picture recovery](preview-picture-recovery-2026-11-02.md) is deployed in PR 28 at `9c255ed`. Its controlled connected-stall comparison, 412 units/46 core checks, exact 1,656-input merged release and lower-data public ordinary/preview checks passed, with separate adversarial source and receipt review. Physical phone acceptance is the next owner check; no blanket bandwidth diagnosis or full-event qualification is made.

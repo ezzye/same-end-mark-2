@@ -1,10 +1,10 @@
-# Connected sound-priority picture recovery candidate — 2 November 2026
+# Connected sound-priority picture recovery — 2 November 2026
 
 The owner reports that lower-data playback on 5G improved, then the sound-priority preview showed zero picture reserve and sound continued. Manual Rejoin restored picture. This is an individual observation, not evidence of a bandwidth cause or broad physical-device acceptance.
 
 The candidate watches only established, visible sound-priority preview sessions. After both sound and presented picture have advanced, it looks for 15 seconds without presented picture while sound continues to advance, a current authenticated running source continues to advertise both sound and picture and both lanes have a usable peer. Paused, hidden, startup, stopped, stale or failed sessions do not qualify. A timer rechecks the same conditions before requesting the existing authenticated whole-viewer rejoin. Sound can briefly stop during that rejoin. A maximum of three picture recovery episodes per invitation survives automatic replacements; an explicit manual join resets this limit. The existing network reconnection limit also applies. When the picture limit is reached the viewer is asked to use Rejoin live.
 
-This slice does not diagnose the cause, change media or quality settings, or add a transport. Controlled fault reproduction, independent review, native/public verification, deployment and owner acceptance remain pending and must be reported separately.
+This slice does not diagnose the cause, change media or quality settings, or add a transport. At candidate freeze, controlled fault reproduction, independent review, native/public verification, deployment and owner acceptance were pending and required separate evidence. The completed gates are recorded below; physical owner acceptance remains open.
 
 ## Controlled candidate gate
 
