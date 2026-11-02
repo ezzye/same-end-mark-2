@@ -44,8 +44,8 @@ async function fixture({intent = true, end = 20, held = false, outcomes = [], en
   const gate = held ? new Promise(resolve => {release = resolve;}) : Promise.resolve();
   globalThis.__intentFixture = {timing:()=>({mapping:map,fragment:{startTicks:0,durationTicks:2000}}),createPlayer(options) {state.notify=options.onState;return {
     readyToPlay: minimum => (state.audioEnded || state.audioRange > .5 && state.audioRange - .5 >= minimum) && (state.videoEnded || state.videoRange > .5 && state.videoRange - .5 >= minimum),
-    audioElement: {buffered: {length:1,start:()=>0,end:()=>state.audioRange}},
-    stats: () => ({intent: state.intent,audioEnded:state.audioEnded,videoEnded:state.videoEnded, audioTime: .5, videoTime: .5, video: {}}),
+    audioElement: {get paused(){return state.audioPaused}, buffered: {length:1,start:()=>0,end:()=>state.audioRange}},
+    stats: () => ({intent: state.intent,audioEnded:state.audioEnded,videoEnded:state.videoEnded, audioTime: .5, videoTime: .5, failed:!!state.failed, video: {presentedFrames:state.frames ?? 0}}),
     play: async () => {
       state.plays++; state.intent = true; state.audioPaused = false; state.videoPaused = false;
       const result = outcomes[state.plays - 1];
@@ -55,7 +55,7 @@ async function fixture({intent = true, end = 20, held = false, outcomes = [], en
     pause: () => {state.pauses++; state.intent = false; state.audioPaused = true; state.videoPaused = true;},
     append, end: track => {ended.push(track);}, close: async () => {state.closes++;},
   };}};
-  const viewer = createIndependentViewer({element: {buffered: {length:1,start:()=>0,end:()=>state.videoRange}}, engine: engine || {}, roomId: 'fixture', sourceKey: 'fixture',
+  const viewer = createIndependentViewer({element: {get paused(){return state.videoPaused}, buffered: {length:1,start:()=>0,end:()=>state.videoRange}}, engine: engine || {}, roomId: 'fixture', sourceKey: 'fixture',
     signal: abort.signal, isCurrent: () => true, suppliers: () => supplied ? ['peer'] : [], onStats: () => {},
     onState: (name, detail) => states.push({name, detail}), onError: error => {errors.push(error.message);if(errorThrows)throw Error('observer failure');},
   });
@@ -153,3 +153,26 @@ test('late fetch rejection after close cannot report a lane failure',async()=>{
 
 for(const lane of ['audio','video'])test(`viewer permits a remaining buffered tail after native ${lane} end`,async()=>{const f=await fixture();try{f.viewer.pause();f.state[lane+'Ended']=true;f.state[lane+'Range']=.5;await f.viewer.play();assert.equal(f.state.plays,1);assert.equal(f.states.some(s=>s.name==='play-blocked'),false);}finally{await f.close();}});
 test('ended notification invalidates an in-flight play rejection and later play',async()=>{let reject;const held=new Promise((_,r)=>reject=r);const f=await fixture({outcomes:[held]});try{f.viewer.pause();const playing=f.viewer.play();await tick();f.state.audioEnded=true;f.state.videoEnded=true;f.state.notify('ended');reject(Error('late rejection'));await playing;assert.equal(f.states.filter(s=>s.name==='ended').length,1);assert.equal(f.states.some(s=>s.name==='play-blocked'),false);await f.viewer.play();assert.equal(f.state.plays,1);}finally{reject?.(Error('cleanup'));await f.close();}});
+
+test('picture-watch snapshot rejects native pause, failed player and stopped or stale signed source',async()=>{
+ const f=await fixture();try{
+  f.state.audioPaused=false;f.state.videoPaused=false;f.state.frames=10;
+  assert.equal(f.viewer.pictureWatchSnapshot().eligible,true);
+  f.state.audioPaused=true;assert.equal(f.viewer.pictureWatchSnapshot().eligible,false);f.state.audioPaused=false;
+  f.state.videoPaused=true;assert.equal(f.viewer.pictureWatchSnapshot().eligible,false);f.state.videoPaused=false;
+  f.state.failed=true;assert.equal(f.viewer.pictureWatchSnapshot().eligible,false);f.state.failed=false;
+  head.tracks.muxed.state='ended';assert.equal(f.viewer.pictureWatchSnapshot().eligible,false);head.tracks.muxed.state='running';
+  const expiry=head.expiresAtMs;head.expiresAtMs=0;assert.equal(f.viewer.pictureWatchSnapshot().eligible,false);head.expiresAtMs=expiry;
+ }finally{head.tracks.muxed.state='running';await f.close()}
+});
+test('failed independent picture lane cannot qualify for watchdog recovery',async()=>{
+ const f=await fixture({supplied:true,engine:{fetch:async descriptor=>{if(descriptor.track==='muxed')throw Error('test fetch failure');return new Uint8Array([1])}}});
+ try{f.state.audioPaused=false;f.state.videoPaused=false;await new Promise(resolve=>setTimeout(resolve,1200));assert.equal(f.viewer.stats().videoFailed,true);assert.equal(f.viewer.pictureWatchSnapshot().eligible,false)}finally{await f.close()}
+});
+
+test('a stalled signed audio lane cannot be masked by fresh muxed metadata',async()=>{
+ const previous=globalThis.performance;let reads=0;
+ Object.defineProperty(globalThis,'performance',{configurable:true,value:{now:()=>reads++===0?0:reads===2?5000:13000}});
+ try{const f=await fixture();try{f.state.audioPaused=false;f.state.videoPaused=false;assert.equal(f.viewer.pictureWatchSnapshot().sourceRunning,false);assert.equal(f.viewer.pictureWatchSnapshot().eligible,false)}finally{await f.close()}}
+ finally{Object.defineProperty(globalThis,'performance',{configurable:true,value:previous})}
+});

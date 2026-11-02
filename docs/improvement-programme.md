@@ -1,8 +1,12 @@
 # Mark 2 improvement programme
 
-## Current focus: viewer delivery health
+## Current focus: connected sound-priority picture recovery
 
-The owner reports one fresh-page Android Wi-Fi-to-5G session recovered and also reports stuttering on a low-bandwidth connection. This single reported case does not establish a cause or qualify physical network handover generally. The current candidate adds a viewer-local readout and an optional copyable report; see [delivery health](delivery-health-2026-11-02.md). Checks and deployment are tracked separately from owner acceptance.
+The owner reports Sound priority preview was enabled, lower-data playback on 5G improved, and later picture reserve reached zero while sound continued; manual Rejoin restored the picture. This does not identify the cause. The follow-up candidate is described in [preview picture recovery](preview-picture-recovery-2026-11-02.md); controlled fault, review, release and physical-device evidence remain separate and pending.
+
+## Previous focus: viewer delivery health
+
+The owner reports one fresh-page Android Wi-Fi-to-5G session recovered and also reports stuttering on a low-bandwidth connection. This single reported case does not establish a cause or qualify physical network handover generally. The viewer-local readout and optional copyable report were released in PR 27; see [delivery health](delivery-health-2026-11-02.md) for controlled and public checks. Owner acceptance remains separate.
 
 ## Previous focused release: viewer network recovery
 

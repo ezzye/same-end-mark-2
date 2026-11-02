@@ -6,6 +6,8 @@ import {pathToFileURL} from 'node:url';
 
 export const independentUnitFiles = [
   'delivery-health.test.mjs',
+  'preview-picture-watchdog.test.mjs',
+  'preview-picture-app.test.mjs',
   'signal-queue.test.mjs',
   'signal-ownership.test.mjs',
   'forwarding-default.test.mjs',

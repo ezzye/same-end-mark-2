@@ -1,3 +1,4 @@
+import {createPreviewPictureWatchdog, type PictureObservation} from './preview-picture-watchdog';
 import {createDeliveryHealth, combinedDemand, droppedFrames, healthReport, type Health} from './delivery-health';
 import {createSignalQueue,classifyUntypedMessage,SIGNAL_BUSY} from './signal-queue';
 import {defaultForwarding} from './forwarding-default';
@@ -54,12 +55,15 @@ let roomProfile:typeof INDEPENDENT_AUDIO_PROFILE|undefined,roomIceServers:RTCIce
 const activeEngine=()=>independentEngine||engine;
 const activeStats=():Record<string,number|string|boolean>|undefined=>independentViewer?.stats()||playout?.stats();
 const processActiveMedia=async()=>{if(independentViewer)independentViewer.pump();else await processMedia();};
+const pictureWatchdog=createPreviewPictureWatchdog();
+let pictureEpisodes=0,pictureTimer=false,pictureJoining=false,pictureLimitNotified=false;
 let viewerSessionKey='',recoveryEpoch=0,recoveryTimer:ReturnType<typeof setTimeout>|undefined,stabilityTimer:ReturnType<typeof setTimeout>|undefined,recoveryAttempts=0,recoveryRunning=false,recoveryIntent=true,recoveryForwarding=true,recoveryAgain=false;
 let session=0,captureRequest=0,controller=new AbortController(),leaving=false,sourcePrivate:CryptoKey|undefined;
 let captureLifetime:CaptureLifetime|undefined,captureCleanup:(()=>void)|undefined;
 let sourceEpoch='',headSequence=0,sourceObjects:ObjectDescriptor[]=[],latestHead:LiveHead|undefined,acceptedSequence=-1,acceptedEpoch='';
 class MembershipOverflowError extends Error {}
 let membershipFloor=0,membershipRevisions=new Map<string,number>();
+let laneStates=new Map<string,Partial<Record<'audio'|'muxed',string>>>();
 let peers=new Map<string,PeerInfo>(),peerStates=new Map<string,string>(),peersEnabled=false,processing=false,nextSequence:number|undefined,initAppended=false,wantsPlay=false,playing=false;
 const pendingSignals=new Map<string,{items:unknown[];bytes:number;timer:ReturnType<typeof setTimeout>}>();
 function forgetPending(id?:string){for(const [key,pending] of pendingSignals)if(!id||key===id){clearTimeout(pending.timer);pendingSignals.delete(key)}}
@@ -152,8 +156,8 @@ async function connectRoom(info:{roomId:string;token:string;sourceKey:string;pro
     if(welcomeSeen)throw Error('Duplicate room welcome. Rejoin live.');welcomeSeen=true;
     if(m.sourceKey!==sourceKey||m.roomId!==roomId||m.role!==newRole)throw Error('The invitation does not match this source');
     if(m.profile!==roomProfile)throw Error('This invitation uses a different sound mode. Open its original invitation.');
-    selfId=m.selfId;roomIceServers=m.iceServers;const peerOptions:PeerOptions={selfId,roomId,iceServers:m.iceServers,canServe:()=>newRole==='host'||forwarding,onSignalError:()=>{if(generation===session&&ws===activeSocket)failure(Error(SIGNAL_BUSY))},sendSignal:(to,data,current)=>{const member=peers.get(to);if(generation===session&&ws===activeSocket&&peersEnabled&&member)outgoing.enqueue(to,data,()=>peers.get(to)===member&&(!current||current()))},onState:(id,state,detail)=>{if(generation!==session||!peers.has(id))return;peerStates.set(id,state);const states=['new','connecting','connected','disconnected','failed','closed'],reasons=['closed','duplicate control','control closed','control error','failed','offer failed','signalling failed','transfer failed','slot unavailable','unexpected ack','unexpected generation','bad frame','slot closed','object unavailable','peer timeout'];peerEvents.push((states.includes(state)?state:'other')+(detail?':'+(reasons.includes(detail)?detail:'other'):''));if(peerEvents.length>32)peerEvents.shift();display();if(state==='connected'&&hasUsablePeer()){cancelRecoveryTimer();markStableLater()}else if(newRole==='viewer'&&['failed','closed','disconnected'].includes(state)&&!hasUsablePeer())scheduleRecovery();if(state==='connected')void processActiveMedia().catch(error=>{if(generation===session)failure(error)})},onStats:()=>{if(generation===session)display()},maxObjectBytes:8*1024*1024,maxCacheBytes:64*1024*1024};
-    if(roomProfile)independentEngine=createPeerEngineV2(peerOptions);else engine=createPeerEngine(peerOptions);
+    selfId=m.selfId;roomIceServers=m.iceServers;const peerOptions:PeerOptions={selfId,roomId,iceServers:m.iceServers,canServe:()=>newRole==='host'||forwarding,onSignalError:()=>{if(generation===session&&ws===activeSocket)failure(Error(SIGNAL_BUSY))},sendSignal:(to,data,current)=>{const member=peers.get(to);if(generation===session&&ws===activeSocket&&peersEnabled&&member)outgoing.enqueue(to,data,()=>peers.get(to)===member&&(!current||current()))},onState:(id,state,detail)=>{if(generation!==session||!peers.has(id))return;peerStates.set(id,state);const states=['new','connecting','connected','disconnected','failed','closed'],reasons=['closed','duplicate control','control closed','control error','failed','offer failed','signalling failed','transfer failed','slot unavailable','unexpected ack','unexpected generation','bad frame','slot closed','object unavailable','peer timeout'];peerEvents.push((states.includes(state)?state:'other')+(detail?':'+(reasons.includes(detail)?detail:'other'):''));if(peerEvents.length>32)peerEvents.shift();display();if(state==='connected'&&hasUsablePeer()){if(!pictureTimer)cancelRecoveryTimer();markStableLater()}else if(newRole==='viewer'&&['failed','closed','disconnected'].includes(state)&&!hasUsablePeer())scheduleRecovery();if(state==='connected')void processActiveMedia().catch(error=>{if(generation===session)failure(error)})},onStats:()=>{if(generation===session)display()},maxObjectBytes:8*1024*1024,maxCacheBytes:64*1024*1024};
+    if(roomProfile)independentEngine=createPeerEngineV2({...peerOptions,onLaneState:(id,track,state)=>{if(generation!==session||!peers.has(id))return;const lanes=laneStates.get(id)||{};lanes[track]=state;laneStates.set(id,lanes);}});else engine=createPeerEngine(peerOptions);
     if(newRole==='viewer'&&roomProfile){independentViewer=createIndependentViewer({initialWantsPlay:wantsPlay,element:player,engine:independentEngine!,roomId,sourceKey,signal:controller.signal,isCurrent:()=>generation===session,suppliers,onState:(state,detail)=>{if(generation!==session)return;playbackState=state;$('playback-state').textContent=detail||state;display()},onStats:()=>{if(generation===session)display()},onError:error=>{if(generation===session)failure(error)}});$('viewer-profile').textContent='Sound priority preview. Use the buttons below to play or pause picture and sound together.';}
     else if(newRole==='viewer')playout=createPlayout({element:player,onState:(state,detail)=>{if(generation!==session)return;playbackState=state;$('playback-state').textContent=detail||state;if(state==='error')message(detail||'Playback failed. Use Rejoin live.',true);display()},onStats:()=>{if(generation===session)display()}});
     // Install the authenticated membership snapshot before asynchronous head
@@ -180,7 +184,7 @@ async function connectRoom(info:{roomId:string;token:string;sourceKey:string;pro
    }
    if((m.type==='peer-joined'||m.type==='peer-left')&&Number.isSafeInteger(m.revision)){const id=m.type==='peer-joined'?m.peer?.id:m.id;if(typeof id!=='string'||!Number.isSafeInteger(m.revision)||m.revision<0)throw Error('Invalid membership revision');if(m.revision<=membershipFloor||m.revision<=(membershipRevisions.get(id)||0))return;if(!membershipRevisions.has(id)&&membershipRevisions.size>=256)throw new MembershipOverflowError();membershipRevisions.set(id,m.revision);}
    if(m.type==='peer-joined'){if(!peersEnabled){peers.set(m.peer.id,m.peer);display();}else await linkPeer(m.peer);return}
-   if(m.type==='peer-left'){peers.delete(m.id);peerStates.delete(m.id);forgetPending(m.id);if(peersEnabled)activeEngine()?.closePeer(m.id);display();return}
+   if(m.type==='peer-left'){peers.delete(m.id);peerStates.delete(m.id);laneStates.delete(m.id);forgetPending(m.id);if(peersEnabled)activeEngine()?.closePeer(m.id);display();return}
    if(m.type==='signal'){
     // Cloud control invocations may deliver authenticated signal before peer-joined.
     // Wait for its room membership hint rather than creating an unbound peer.
@@ -312,6 +316,7 @@ function stopPublishing():Promise<void>{
  return stoppingPublisher;
 }
 async function leave(){
+ pictureWatchdog.reset();
  leaving=true;session++;const generation=session;captureRequest++;forgetPending();
  const oldController=controller,oldPublisher=publisher,oldSocket=ws,oldEngine=engine,oldPlayout=playout,oldAudio=testAudio,oldPlayer=player;
  const oldIndependentEngine=independentEngine,oldIndependentSource=independentSource,oldIndependentViewer=independentViewer;
@@ -327,7 +332,7 @@ async function leave(){
  player=oldPlayer.cloneNode(false) as HTMLVideoElement;player.controls=true;player.muted=false;player.removeAttribute('src');player.srcObject=null;oldPlayer.replaceWith(player);bindPlayerIntent();
  $('host-profile').textContent='';$('viewer-profile').textContent='Waiting for the source profile.';
  deliveryHealth.reset();demandSequence=-1;demandChangedAt=0;health={state:'Measuring',trend:'Unavailable'};$('delivery-report').textContent=healthReport(health);$('delivery-suggestion').classList.add('hidden');$('copy-delivery-status').textContent='';
- role=null;sourcePrivate=undefined;sourceObjects=[];sourceEpoch='';headSequence=0;headChain=Promise.resolve();stoppingPublisher=undefined;latestHead=undefined;acceptedSequence=-1;acceptedEpoch='';peers.clear();peerStates.clear();membershipFloor=0;membershipRevisions.clear();peersEnabled=false;peerEvents=[];lastControlError='';processing=false;nextSequence=undefined;initAppended=false;wantsPlay=false;playing=false;receivedObjects=0;lastError='';analyser=undefined;audioSignalPeak=0;audioToneDb=-120;preview.srcObject=null;
+ role=null;sourcePrivate=undefined;sourceObjects=[];sourceEpoch='';headSequence=0;headChain=Promise.resolve();stoppingPublisher=undefined;latestHead=undefined;acceptedSequence=-1;acceptedEpoch='';peers.clear();peerStates.clear();laneStates.clear();membershipFloor=0;membershipRevisions.clear();peersEnabled=false;peerEvents=[];lastControlError='';processing=false;nextSequence=undefined;initAppended=false;wantsPlay=false;playing=false;receivedObjects=0;lastError='';analyser=undefined;audioSignalPeak=0;audioToneDb=-120;preview.srcObject=null;
  $('welcome').classList.remove('hidden');for(const id of ['host-panel','viewer-panel','session-panel'])$(id).classList.add('hidden');display();
  try {
   await oldPublisher?.stop().catch(()=>{});
@@ -347,7 +352,7 @@ async function joinInvitation(invitation:string,forwarding=true,options:{recover
  const p=new URLSearchParams(url.hash.slice(1)),id=p.get('room'),join=p.get('join'),key=p.get('source');
  const mode=p.get('mode');if(mode!==null&&mode!==INDEPENDENT_AUDIO_PROFILE)throw Error('This invitation uses an unsupported sound mode. Open its original app.');
  if(!id||!join||!key||!/^[A-Za-z0-9_-]{43}$/.test(join)||!/^[A-Za-z0-9_-]{43}$/.test(key))throw Error('The private invitation is incomplete');
- if(!options.recovery){cancelRecovery();if(!viewerSessionKey||invitation!==lastInvitation)viewerSessionKey=config.viewerResume?randomKey():'';}
+ if(!options.recovery){cancelRecovery();pictureEpisodes=0;pictureLimitNotified=false;pictureWatchdog.reset();if(!viewerSessionKey||invitation!==lastInvitation)viewerSessionKey=config.viewerResume?randomKey():'';}
  const expected=session+1;await leave();if(session!==expected||(options.recovery&&options.epoch!==recoveryEpoch))throw new DOMException('Join cancelled','AbortError');lastInvitation=invitation;wantsPlay=options.recovery?recoveryIntent:true;
  await connectRoom({roomId:id,token:join,sourceKey:key,profile:mode===INDEPENDENT_AUDIO_PROFILE?INDEPENDENT_AUDIO_PROFILE:undefined},'viewer',forwarding);
  if(config.testMode)enableAudioMeasurement();
@@ -355,10 +360,12 @@ async function joinInvitation(invitation:string,forwarding=true,options:{recover
 // Recovery is viewer-only and uses one in-memory secret for this invitation.
 // Cancellation invalidates both pending timers and every awaited recovery step.
 function cancelRecoveryTimer(){
+ pictureTimer=false;
  if(recoveryTimer!==undefined)clearTimeout(recoveryTimer);
  recoveryTimer=undefined;
 }
 function cancelRecovery(){
+ pictureJoining=false;
  recoveryEpoch++;
  cancelRecoveryTimer();
  if(stabilityTimer!==undefined)clearTimeout(stabilityTimer);
@@ -387,23 +394,48 @@ function markStableLater(){
   if(!wantsPlay||pictureAdvanced)recoveryAttempts=0;
  },30000);
 }
-function scheduleRecovery(){
+function pictureObservation():PictureObservation {
+ const state=independentViewer?.pictureWatchSnapshot?.();
+ const usable=[...peers.values()].some(peer=>{const lanes=laneStates.get(peer.id);return (peer.role==='host'||peer.forwarding)&&lanes?.audio==='connected'&&lanes.muxed==='connected'});
+ return {time:performance.now(),eligible:role==='viewer'&&document.visibilityState==='visible'&&wantsPlay&&usable&&!!state?.eligible,
+  audioTime:typeof state?.audioTime==='number'?state.audioTime:NaN,
+  presentedFrames:typeof state?.presentedFrames==='number'?state.presentedFrames:NaN};
+}
+function cancelPictureRecovery(){
+ if(!pictureTimer&&!pictureJoining)return;
+ const joining=pictureJoining,attempts=recoveryAttempts;cancelRecovery();recoveryAttempts=attempts;pictureWatchdog.reset();
+ if(joining)controller.abort();
+}
+function samplePictureWatchdog(){
+ const observation=pictureObservation();
+ if(pictureTimer&&!pictureWatchdog.stillStalled(observation))cancelPictureRecovery();
+ if(pictureJoining)return;
+ if(pictureWatchdog.sample(observation)){
+  if(pictureEpisodes<3)scheduleRecovery('picture');
+  else if(!pictureLimitNotified){pictureLimitNotified=true;message('Picture recovery stopped. Use Rejoin live to try again.',true);}
+ }
+}
+function scheduleRecovery(reason:'network'|'picture'='network'){
  if(!config?.viewerResume||role!=='viewer'||!lastInvitation||!viewerSessionKey||leaving)return;
  if(stabilityTimer!==undefined)clearTimeout(stabilityTimer);
  stabilityTimer=undefined;
  if(recoveryAttempts>=3){if(!uiBusy)$('cancel-action').classList.add('hidden');message('Automatic reconnection stopped. Join the private room again to try.',true);return;}
- if(recoveryRunning){recoveryAgain=true;return;}
+ if(recoveryRunning){if(reason==='network')recoveryAgain=true;return;}
  if(recoveryTimer!==undefined)return;
- if(recoveryAttempts===0){recoveryIntent=wantsPlay;recoveryForwarding=selectedForwarding();}
+ if(reason==='picture'&&(pictureEpisodes>=3||!pictureWatchdog.stillStalled(pictureObservation())))return;
+ if(reason==='picture'||recoveryAttempts===0){recoveryIntent=wantsPlay;recoveryForwarding=selectedForwarding();}
  const epoch=recoveryEpoch,invitation=lastInvitation,delay=2000*2**recoveryAttempts;
+ pictureTimer=reason==='picture';
  recoveryTimer=setTimeout(()=>{
-  recoveryTimer=undefined;
+  recoveryTimer=undefined;pictureTimer=false;
   if(epoch!==recoveryEpoch||role!=='viewer')return;
+  if(reason==='picture'&&(pictureEpisodes>=3||!pictureWatchdog.stillStalled(pictureObservation())))return;
+  if(reason==='picture'){pictureEpisodes++;pictureJoining=true;}
   recoveryRunning=true;
   recoveryAgain=false;
   recoveryAttempts++;
   $('cancel-action').classList.remove('hidden');
-  message('Reconnecting to the private room…');
+  message(reason==='picture'?'Reconnecting picture. Sound may briefly stop.':'Reconnecting to the private room…');
   void joinInvitation(invitation,recoveryForwarding,{recovery:true,epoch}).then(()=>{
    if(epoch!==recoveryEpoch)return;
    if(!uiBusy)$('cancel-action').classList.add('hidden');
@@ -417,11 +449,12 @@ function scheduleRecovery(){
    }
   }).catch(()=>{
    if(epoch!==recoveryEpoch)return;
+   if(reason==='picture'){if(!uiBusy)$('cancel-action').classList.add('hidden');message('Picture reconnection did not finish. Use Rejoin live to try again.',true);return;}
    if(recoveryAttempts>=3){if(!uiBusy)$('cancel-action').classList.add('hidden');message('Automatic reconnection stopped. Join the private room again to try.',true);return;}
    recoveryRunning=false;
    role='viewer';
    scheduleRecovery();
-  }).finally(()=>{if(epoch===recoveryEpoch)recoveryRunning=false;});
+  }).finally(()=>{if(epoch===recoveryEpoch){recoveryRunning=false;pictureJoining=false;}});
  },delay);
 }
 // NetworkInformation may change merely because its quality estimate changed.
@@ -459,7 +492,7 @@ $('stop').onclick=()=>{cancelRecovery();void ui(stopPublishing)};
 $('leave').onclick=()=>{cancelRecovery();viewerSessionKey='';const epoch=recoveryEpoch;void leave().catch(error=>{if(epoch===recoveryEpoch)failure(error)})};
 $('cancel-action').onclick=()=>{cancelRecovery();viewerSessionKey='';void leave().catch(failure);message('Cancelling the pending action.')};
 $('play').onclick=()=>{wantsPlay=true;recoveryIntent=true;if(testAudio)void testAudio.resume();void maybePlay(true)};
-$('pause').onclick=()=>{wantsPlay=false;recoveryIntent=false;if(independentViewer)independentViewer.pause();else playout?.pause()};
+$('pause').onclick=()=>{cancelPictureRecovery();wantsPlay=false;recoveryIntent=false;if(independentViewer)independentViewer.pause();else playout?.pause()};
 $('rejoin').onclick=()=>{cancelRecovery();void ui(()=>joinInvitation(lastInvitation,selectedForwarding()))};
 function bindPlayerIntent(){
  const boundPlayer=player,generation=session;
@@ -467,8 +500,9 @@ function bindPlayerIntent(){
  boundPlayer.addEventListener('play',()=>{if(!roomProfile&&generation===session&&boundPlayer===player&&!boundPlayer.paused&&!boundPlayer.ended){wantsPlay=true;recoveryIntent=true}});
 }
 bindPlayerIntent();
+document.addEventListener?.('visibilitychange',()=>{if(document.visibilityState!=='visible'){cancelPictureRecovery();pictureWatchdog.reset()}});
 window.addEventListener('pagehide',()=>{cancelRecovery();viewerSessionKey='';captureRequest++;session++;captureCleanup?.();controller.abort();independentSource?.close();void independentViewer?.close().catch(()=>{});independentEngine?.close();engine?.close();ws?.close();syntheticCleanup?.()});
 $('copy-delivery').onclick=async()=>{try{await navigator.clipboard.writeText(healthReport(health));$('copy-delivery-status').textContent='Report copied.'}catch{$('copy-delivery-status').textContent='Copy unavailable. Select the report text to copy it.'}};
-setInterval(()=>{if(role==='viewer')sampleDeliveryHealth()},1100);
+setInterval(()=>{samplePictureWatchdog();if(role==='viewer')sampleDeliveryHealth()},1100);
 setInterval(()=>{if(role){display();if(wantsPlay)void maybePlay();if(independentViewer){independentViewer.pump();if(config.testMode)enableAudioMeasurement()}else if(latestHead&&!processing){const generation=session;void processMedia().catch(error=>{if(generation===session)failure(error)})}}},1000);
-void(async()=>{const {response,data}=await roomRequest('/api/config',{},controller.signal);if(!response.ok)throw Error('The room service is unavailable. Please reload.');if(!validConfig(data))throw Error('The room service could not be prepared. Refresh and try again.');config=data;$('startup-guidance').classList.add('hidden');for(const id of ['start','join'])$<HTMLButtonElement>(id).disabled=false;const params=new URLSearchParams(location.hash.slice(1));if(params.has('join')){$<HTMLInputElement>('invite-input').value=location.href;message('Your private invitation is ready. Press Join private room.')}if(config.testMode){(window as any).sameEndPilotTest={enableTrace,traceSnapshot,createAndPublish:async(options:{independentAudio?:boolean}={})=>{await leave();const stream=await synthetic();return beginPublishing(stream,stream,ownCaptureTracks(stream),options.independentAudio?INDEPENDENT_AUDIO_PROFILE:undefined)},join:(invite:string,options:{forwarding?:boolean}={})=>joinInvitation(invite,options.forwarding ?? selectedForwarding()),snapshot,resources:()=>{const source=independentSource?.stats(),engine=independentEngine?.stats();return {source:source?{pendingBytes:source.pendingBytes,pendingHeads:source.pendingHeads,pendingObjects:source.pendingObjects,audioObjects:source.audioObjects,muxedObjects:source.muxedObjects}:null,engine:engine?Object.fromEntries(Object.entries(engine).filter(([,value])=>typeof value==='number')):null,viewer:independentViewer?.resourceStats()??null}},leave,pause:()=>{wantsPlay=false;if(independentViewer)independentViewer.pause();else playout?.pause()},play:async()=>{wantsPlay=true;await maybePlay(true)},stopPublisher:stopPublishing};}})().catch(()=>{failure(Error('The room service could not be prepared. Refresh and try again, or try another device.'));});
+void(async()=>{const {response,data}=await roomRequest('/api/config',{},controller.signal);if(!response.ok)throw Error('The room service is unavailable. Please reload.');if(!validConfig(data))throw Error('The room service could not be prepared. Refresh and try again.');config=data;$('startup-guidance').classList.add('hidden');for(const id of ['start','join'])$<HTMLButtonElement>(id).disabled=false;const params=new URLSearchParams(location.hash.slice(1));if(params.has('join')){$<HTMLInputElement>('invite-input').value=location.href;message('Your private invitation is ready. Press Join private room.')}if(config.testMode){(window as any).sameEndPilotTest={enableTrace,traceSnapshot,createAndPublish:async(options:{independentAudio?:boolean}={})=>{await leave();const stream=await synthetic();return beginPublishing(stream,stream,ownCaptureTracks(stream),options.independentAudio?INDEPENDENT_AUDIO_PROFILE:undefined)},join:(invite:string,options:{forwarding?:boolean}={})=>joinInvitation(invite,options.forwarding ?? selectedForwarding()),snapshot,resources:()=>{const source=independentSource?.stats(),engine=independentEngine?.stats();return {source:source?{pendingBytes:source.pendingBytes,pendingHeads:source.pendingHeads,pendingObjects:source.pendingObjects,audioObjects:source.audioObjects,muxedObjects:source.muxedObjects}:null,engine:engine?Object.fromEntries(Object.entries(engine).filter(([,value])=>typeof value==='number')):null,viewer:independentViewer?.resourceStats()??null}},leave,pause:()=>{cancelPictureRecovery();wantsPlay=false;if(independentViewer)independentViewer.pause();else playout?.pause()},play:async()=>{wantsPlay=true;await maybePlay(true)},stopPublisher:stopPublishing};}})().catch(()=>{failure(Error('The room service could not be prepared. Refresh and try again, or try another device.'));});

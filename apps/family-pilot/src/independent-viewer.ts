@@ -188,6 +188,20 @@ export function createIndependentViewer(options: ViewerOptions) {
   };
   return {
     acceptHead, pump,
+    pictureWatchSnapshot: () => {
+      const value = player?.stats(), audioElement = player?.audioElement;
+      const sourceRunning = !!head && head.expiresAtMs >= Date.now() &&
+        head.tracks.audio.state === 'running' && head.tracks.muxed.state === 'running' &&
+        demandFreshness.fresh('audio', performance.now()) && demandFreshness.fresh('muxed', performance.now());
+      return {
+        sourceRunning,
+        eligible: !!value && !!audioElement && sourceRunning && wantsPlay && value.intent && !playBlocked &&
+          !audioElement.paused && !options.element.paused && !value.audioEnded && !value.videoEnded &&
+          !value.failed && !lanes.audio.failed && !lanes.muxed.failed,
+        audioTime: value?.audioTime,
+        presentedFrames: value?.video.presentedFrames,
+      };
+    },
     deliveryDemand: () => head && demandFreshness.fresh('audio',performance.now()) && demandFreshness.fresh('muxed',performance.now()) && head.expiresAtMs >= Date.now() && head.tracks.audio.state === 'running' && head.tracks.muxed.state === 'running' ? combinedDemand([head.tracks.audio.media, head.tracks.muxed.media]) : undefined,
     play: async () => { if(player?.stats().audioEnded&&player.stats().videoEnded)return; wantsPlay = true; playBlocked = false; await maybePlay(true); },
     pause: () => { wantsPlay = false; playAttempt++; starting = false; player?.pause(); },
