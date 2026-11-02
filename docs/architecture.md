@@ -69,3 +69,7 @@ A control operator can control admission and source-key binding; a compromised c
 A brief control outage need not tear down working edges while existing credentials and signed head validity permit operation. Expired authority, lack of new authenticated heads, loss of source, loss of all current holders, or inability to establish any peer route eventually stops live playback. Caches cover only their declared verified time range. Never invent future media or hide an outage behind a permanently advancing wall clock.
 
 Ordinary viewing proposes an initial target of roughly 3–10 seconds capture-to-render under qualified conditions, not an achieved service level. Object completion, GOP boundaries, encryption, network and buffer policy make this a hypothesis to benchmark. The player reports actual lag and buffer and can trade latency for stability. Optional group synchronisation is a distinct policy. No device coverage or scaling claim is made until representative evidence supports it.
+
+## Implemented family-pilot viewer recovery
+
+The isolated pilot’s [viewer recovery contract](network-handover-2026-11-02.md) adds authenticated exact-member replacement and bounded reconnect after a reported network/path failure. It remains limited to eight participants, bounded live caches and the existing peer media plane. This does not complete the wider traversal, disk-retention, large-swarm or seamless handover design.
