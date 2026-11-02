@@ -1,5 +1,13 @@
 # Mark 2 improvement programme
 
+## Current focused release: viewer network recovery
+
+Following the owner’s successful Android, Windows and MacBook manual playback, the next reported fault was Android losing its path on Wi-Fi-to-5G change while a fresh browser join worked. [Viewer-session recovery](network-handover-2026-11-02.md), PR 25 at `58a0974`, is now released: bounded reconnects preserve Pause/forwarding and securely reclaim the viewer’s old room place. Type/build, 386 units, 46 control/authority checks, independent source/receipt critique, a controlled native baseline/candidate comparison, exact merged/deployed payload and focused public-service checks passed. Physical network handover remains the next manual acceptance check; a connected-but-stalled path remains an explicit limit. Android, Windows and MacBook are the current device priorities.
+
+The room limit remains eight including the host. Sparse large-swarm topology, measured upload admission and optional whole-programme storage are later features; a 100-viewer claim is not made. Draft PR 23 remains separate and unreleased. No paid cloud-browser programme has resumed.
+
+## Earlier slices and remaining programme
+
 Owner instruction, 31 October 2026: improve robustness, maintainability and clarity beyond Mark 1; add functional and social capabilities one at a time. Each feature must pass an independent adversarial gate, with findings corrected before starting the next feature. Existing browser-only and peer-media constraints remain binding. Mark 1 is the comparison baseline, not a codebase to modify.
 
 ## Order and release rule

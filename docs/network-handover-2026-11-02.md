@@ -28,4 +28,8 @@ These are generated-media, injected-fault tests on one Mac with Android hints an
 
 ## Release and manual acceptance
 
-Merge, exact deployed payload and focused public-service checks are recorded after release. Refresh host and viewers, start a new ordinary-mode cast with preview off and use its new invitation. On Android, switch Wi-Fi to 5G without closing the tab; check that picture and sound return. Repeat while paused and try Leave during recovery. The private hosting link stays separate from room invitations.
+PR 25 merged as `58a097438ea84a628ce8aec416f7ce2d0cbca016` and is deployed to the existing metadata-only service. The clean merged build matched all 1,649 reviewed inputs using the frozen installed dependencies (not a fresh dependency installation). The actual downloaded Lambda archive matched all three reviewed runtime files; the served index and app matched, and config advertised `viewerResume: true` with the same eight-participant limit.
+
+The focused public metadata check replaced a still-open viewer twice using the same logical viewer key. Each replacement received a new member identity, saw only the host as its other peer, and the service closed its old socket; all owned sockets then closed. The ordinary public picture/sound check passed all twelve playback intervals and twelve source-health intervals, with zero unexpected HTTP requests and normal owned-browser cleanup. Its ordinary-mode ending establishes source Stop and capture cleanup, not an additional native-drain or physical-audibility claim. No paid browser computers were created.
+
+ Refresh host and viewers, start a new ordinary-mode cast with preview off and use its new invitation. On Android, switch Wi-Fi to 5G without closing the tab; check that picture and sound return. Repeat while paused and try Leave during recovery. The private hosting link stays separate from room invitations.
