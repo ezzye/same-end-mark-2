@@ -1,16 +1,16 @@
 # Mark 2 improvement programme
 
-## Current focus: connected sound-priority picture recovery
+## Current focused release: connected sound-priority picture recovery
 
-The owner reports Sound priority preview was enabled, lower-data playback on 5G improved, and later picture reserve reached zero while sound continued; manual Rejoin restored the picture. This does not identify the cause. The follow-up candidate is described in [preview picture recovery](preview-picture-recovery-2026-11-02.md); controlled fault, review, release and physical-device evidence remain separate and pending.
+The owner reports Sound priority preview was enabled, lower-data playback on 5G improved, and later picture reserve reached zero while sound continued; manual Rejoin restored the picture. This does not identify the cause. The bounded recovery is deployed in PR 28 at `9c255ed`; [preview picture recovery](preview-picture-recovery-2026-11-02.md) records the controlled comparison, independent review, 412 units/46 core checks, matching 1,656-input merged build and public lower-data ordinary/preview checks. Physical phone acceptance of this release remains the next owner check.
 
 ## Previous focus: viewer delivery health
 
-The owner reports one fresh-page Android Wi-Fi-to-5G session recovered and also reports stuttering on a low-bandwidth connection. This single reported case does not establish a cause or qualify physical network handover generally. The viewer-local readout and optional copyable report were released in PR 27; see [delivery health](delivery-health-2026-11-02.md) for controlled and public checks. Owner acceptance remains separate.
+The owner reports one fresh-page Android Wi-Fi-to-5G session recovered and also reports stuttering while watching. This single reported case does not establish a cause or qualify physical network handover generally. The viewer-local readout and optional copyable report were released in PR 27; see [delivery health](delivery-health-2026-11-02.md) for controlled and public checks. Owner acceptance remains separate.
 
 ## Previous focused release: viewer network recovery
 
-Following the owner’s successful Android, Windows and MacBook manual playback, the next reported fault was Android losing its path on Wi-Fi-to-5G change while a fresh browser join worked. [Viewer-session recovery](network-handover-2026-11-02.md), PR 25 at `58a0974`, is now released: bounded reconnects preserve Pause/forwarding and securely reclaim the viewer’s old room place. Type/build, 386 units, 46 control/authority checks, independent source/receipt critique, a controlled native baseline/candidate comparison, exact merged/deployed payload and focused public-service checks passed. A broader physical network handover acceptance check remains open; a connected-but-stalled path remains an explicit limit. Android, Windows and MacBook are the current device priorities.
+Following the owner’s successful Android, Windows and MacBook manual playback, the next reported fault was Android losing its path on Wi-Fi-to-5G change while a fresh browser join worked. [Viewer-session recovery](network-handover-2026-11-02.md), PR 25 at `58a0974`, is now released: bounded reconnects preserve Pause/forwarding and securely reclaim the viewer’s old room place. Type/build, 386 units, 46 control/authority checks, independent source/receipt critique, a controlled native baseline/candidate comparison, exact merged/deployed payload and focused public-service checks passed. A broader physical network handover acceptance check remains open; at that release, a connected-but-stalled path remained an explicit limit. Android, Windows and MacBook are the current device priorities.
 
 The room limit remains eight including the host. Sparse large-swarm topology, measured upload admission and optional whole-programme storage are later features; a 100-viewer claim is not made. Draft PR 23 remains separate and unreleased. No paid cloud-browser programme has resumed.
 
