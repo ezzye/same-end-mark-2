@@ -1,3 +1,4 @@
+import {combinedDemand, createTrackFreshness} from './delivery-health';
 import {verifyHeadV2} from './authority-v2';
 import {validateHeadTransitionV2} from '../protocol-v2.mjs';
 import canonicalize from 'canonicalize';
@@ -32,6 +33,11 @@ export function createIndependentViewer(options: ViewerOptions) {
   const lanes = {audio: lane(), muxed: lane()};
   let head: LiveHeadV2|undefined, closed = false, wantsPlay = options.initialWantsPlay ?? true, starting = false;
   let playBlocked = false, playAttempt = 0;
+  const demandFreshness = createTrackFreshness();
+  const rememberDemand = (next:LiveHeadV2) => {
+    for (const track of ['audio', 'muxed'] as TrackV2[])
+      demandFreshness.observe(track, next.tracks[track].media.at(-1)?.sequence, performance.now());
+  };
   let player: ReturnType<typeof createAudioMasterPlayout>|undefined;
   let acceptChain = Promise.resolve(), pendingHeads = 0, receivedObjects = 0, lastError = '', firstLaneError = false;
   const active = () => !closed && !options.signal.aborted && options.isCurrent();
@@ -156,7 +162,7 @@ export function createIndependentViewer(options: ViewerOptions) {
       if (!player) {
         const start = chooseIndependentStart(next);
         if (!start) {
-          head = next;
+          rememberDemand(next); head = next;
           if (next.tracks.audio.state !== 'running' || next.tracks.muxed.state !== 'running') throw Error('Cast ended before enough shared picture and sound arrived');
           return;
         }
@@ -174,7 +180,7 @@ export function createIndependentViewer(options: ViewerOptions) {
         // pause must not be interpreted as a new user pause by the legacy binder.
         options.element.controls = false;
       }
-      head = next;
+      rememberDemand(next); head = next;
       pump();
     });
     acceptChain = operation.catch(() => {});
@@ -182,6 +188,7 @@ export function createIndependentViewer(options: ViewerOptions) {
   };
   return {
     acceptHead, pump,
+    deliveryDemand: () => head && demandFreshness.fresh('audio',performance.now()) && demandFreshness.fresh('muxed',performance.now()) && head.expiresAtMs >= Date.now() && head.tracks.audio.state === 'running' && head.tracks.muxed.state === 'running' ? combinedDemand([head.tracks.audio.media, head.tracks.muxed.media]) : undefined,
     play: async () => { if(player?.stats().audioEnded&&player.stats().videoEnded)return; wantsPlay = true; playBlocked = false; await maybePlay(true); },
     pause: () => { wantsPlay = false; playAttempt++; starting = false; player?.pause(); },
     close: async () => { if (closed) return; closed = true; wantsPlay = false; playAttempt++; starting = false; await player?.close(); },

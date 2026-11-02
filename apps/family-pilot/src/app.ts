@@ -1,3 +1,4 @@
+import {createDeliveryHealth, combinedDemand, droppedFrames, healthReport, type Health} from './delivery-health';
 import {createSignalQueue,classifyUntypedMessage,SIGNAL_BUSY} from './signal-queue';
 import {defaultForwarding} from './forwarding-default';
 import {picturePreset,type PicturePreset} from './picture-presets';
@@ -72,6 +73,18 @@ let receivedObjects=0,publisherState='idle',playbackState='waiting',lastError=''
 let peerEvents:string[]=[],lastControlError='';
 let testAudio:AudioContext|undefined,analyser:AnalyserNode|undefined,audioSignalPeak=0,audioToneDb=-120,syntheticCleanup:(()=>void)|undefined;
 
+const deliveryHealth=createDeliveryHealth();
+let health:Health={state:'Measuring',trend:'Unavailable'};
+let demandSequence=-1,demandChangedAt=0;
+function sampleDeliveryHealth(){
+ if(role!=='viewer')return;
+ const stats=activeStats(),raw=activeEngine()?.stats();
+ const active=!!latestHead&&!latestHead.ended&&latestHead.expiresAtMs>=Date.now()&&performance.now()-demandChangedAt<=12000;
+ const demand=independentViewer?.deliveryDemand() ?? (active ? combinedDemand([latestHead!.objects]) : undefined);
+ health=deliveryHealth.sample({time:performance.now(),bytes:raw?.bytesReceived,buffer:stats?.bufferedSeconds,dropped:droppedFrames(player),paused:!wantsPlay,demand,sourceActive:!!independentViewer ? demand!==undefined : active});
+ $('delivery-report').textContent=healthReport(health);
+ $('delivery-suggestion').classList.toggle('hidden',health.state!=='Low and shrinking buffer');
+}
 function message(text:string,error=false){const e=$('message');e.textContent=text;e.classList.toggle('hidden',!text);e.classList.toggle('error',error)}
 function failure(error:unknown){lastError=error instanceof Error?error.message:'The operation failed';message(lastError,true)}
 function send(value:unknown){if(ws?.readyState!==WebSocket.OPEN)throw Error('The room coordinator is unavailable');ws.send(JSON.stringify(value))}
@@ -191,6 +204,8 @@ async function acceptHead(head:LiveHead){
  if(head.sequence<=acceptedSequence)return;
  if(acceptedEpoch&&head.epochId!==acceptedEpoch)throw Error('The source session changed. Rejoin with a new invitation.');
  const init=head.objects.find(o=>o.kind==='init');if(init)selectMediaSource(init.mime);
+ const newest=Math.max(-1,...head.objects.filter(o=>o.kind==='media').map(o=>o.sequence));
+ if(newest!==demandSequence){demandSequence=newest;demandChangedAt=performance.now()}
  acceptedSequence=head.sequence;acceptedEpoch=head.epochId;latestHead=head;
  if(init)$('viewer-profile').textContent=profileNotice(declaredSoundProfile(init.mime),false);
  trace('head-accept',{head:head.sequence,seq:Math.max(0,...head.objects.filter(o=>o.kind==='media').map(o=>o.sequence))});
@@ -311,6 +326,7 @@ async function leave(){
  // Detach the old element before awaiting cleanup, so a replacement session owns a different player.
  player=oldPlayer.cloneNode(false) as HTMLVideoElement;player.controls=true;player.muted=false;player.removeAttribute('src');player.srcObject=null;oldPlayer.replaceWith(player);bindPlayerIntent();
  $('host-profile').textContent='';$('viewer-profile').textContent='Waiting for the source profile.';
+ deliveryHealth.reset();demandSequence=-1;demandChangedAt=0;health={state:'Measuring',trend:'Unavailable'};$('delivery-report').textContent=healthReport(health);$('delivery-suggestion').classList.add('hidden');$('copy-delivery-status').textContent='';
  role=null;sourcePrivate=undefined;sourceObjects=[];sourceEpoch='';headSequence=0;headChain=Promise.resolve();stoppingPublisher=undefined;latestHead=undefined;acceptedSequence=-1;acceptedEpoch='';peers.clear();peerStates.clear();membershipFloor=0;membershipRevisions.clear();peersEnabled=false;peerEvents=[];lastControlError='';processing=false;nextSequence=undefined;initAppended=false;wantsPlay=false;playing=false;receivedObjects=0;lastError='';analyser=undefined;audioSignalPeak=0;audioToneDb=-120;preview.srcObject=null;
  $('welcome').classList.remove('hidden');for(const id of ['host-panel','viewer-panel','session-panel'])$(id).classList.add('hidden');display();
  try {
@@ -452,5 +468,7 @@ function bindPlayerIntent(){
 }
 bindPlayerIntent();
 window.addEventListener('pagehide',()=>{cancelRecovery();viewerSessionKey='';captureRequest++;session++;captureCleanup?.();controller.abort();independentSource?.close();void independentViewer?.close().catch(()=>{});independentEngine?.close();engine?.close();ws?.close();syntheticCleanup?.()});
+$('copy-delivery').onclick=async()=>{try{await navigator.clipboard.writeText(healthReport(health));$('copy-delivery-status').textContent='Report copied.'}catch{$('copy-delivery-status').textContent='Copy unavailable. Select the report text to copy it.'}};
+setInterval(()=>{if(role==='viewer')sampleDeliveryHealth()},1100);
 setInterval(()=>{if(role){display();if(wantsPlay)void maybePlay();if(independentViewer){independentViewer.pump();if(config.testMode)enableAudioMeasurement()}else if(latestHead&&!processing){const generation=session;void processMedia().catch(error=>{if(generation===session)failure(error)})}}},1000);
 void(async()=>{const {response,data}=await roomRequest('/api/config',{},controller.signal);if(!response.ok)throw Error('The room service is unavailable. Please reload.');if(!validConfig(data))throw Error('The room service could not be prepared. Refresh and try again.');config=data;$('startup-guidance').classList.add('hidden');for(const id of ['start','join'])$<HTMLButtonElement>(id).disabled=false;const params=new URLSearchParams(location.hash.slice(1));if(params.has('join')){$<HTMLInputElement>('invite-input').value=location.href;message('Your private invitation is ready. Press Join private room.')}if(config.testMode){(window as any).sameEndPilotTest={enableTrace,traceSnapshot,createAndPublish:async(options:{independentAudio?:boolean}={})=>{await leave();const stream=await synthetic();return beginPublishing(stream,stream,ownCaptureTracks(stream),options.independentAudio?INDEPENDENT_AUDIO_PROFILE:undefined)},join:(invite:string,options:{forwarding?:boolean}={})=>joinInvitation(invite,options.forwarding ?? selectedForwarding()),snapshot,resources:()=>{const source=independentSource?.stats(),engine=independentEngine?.stats();return {source:source?{pendingBytes:source.pendingBytes,pendingHeads:source.pendingHeads,pendingObjects:source.pendingObjects,audioObjects:source.audioObjects,muxedObjects:source.muxedObjects}:null,engine:engine?Object.fromEntries(Object.entries(engine).filter(([,value])=>typeof value==='number')):null,viewer:independentViewer?.resourceStats()??null}},leave,pause:()=>{wantsPlay=false;if(independentViewer)independentViewer.pause();else playout?.pause()},play:async()=>{wantsPlay=true;await maybePlay(true)},stopPublisher:stopPublishing};}})().catch(()=>{failure(Error('The room service could not be prepared. Refresh and try again, or try another device.'));});

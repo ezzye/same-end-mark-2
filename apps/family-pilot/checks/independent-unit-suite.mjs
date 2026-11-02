@@ -5,6 +5,7 @@ import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
 export const independentUnitFiles = [
+  'delivery-health.test.mjs',
   'signal-queue.test.mjs',
   'signal-ownership.test.mjs',
   'forwarding-default.test.mjs',
