@@ -30,7 +30,7 @@ export interface PeerOptions {
   onSignalError?: () => void;
   onState: (peerId: string, state: string, detail?: string) => void;
   onStats?: (stats: Record<string, number | string>) => void;
-  maxObjectBytes?: number; maxCacheBytes?: number;
+  maxObjectBytes?: number; maxCacheBytes?: number; cacheTtlMs?: number; expireInit?: boolean; canServeHash?: (hash:string)=>boolean;
 }
 export interface PeerEngine {
   connect(peerId: string, initiator: boolean): Promise<void>;
@@ -39,6 +39,7 @@ export interface PeerEngine {
   put(input: MediaInput): Promise<ObjectDescriptor>;
   fetch(descriptor: ObjectDescriptor, suppliers: string[], signal?: AbortSignal): Promise<Uint8Array>;
   has(infoHash: string): boolean;
+  drop(infoHash: string): void;
   closePeer(peerId: string): void;
   stats(): Record<string, number | string>;
   close(): void;

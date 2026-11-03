@@ -2,14 +2,17 @@
 import {spawnSync} from 'node:child_process';
 import {independentUnitFiles, assertIndependentUnitFiles} from './independent-unit-suite.mjs';
 import {mkdir, writeFile} from 'node:fs/promises';
+import {resolve} from 'node:path';
 
 // The C2 and soundless-capture checks use the explicitly selected operator browser; other browser checks keep their defaults.
 // C3 peer, real-capture and rolling-resource browser qualifications are separate.
 const c2Args=process.argv.slice(2);
 if(c2Args.length!==10 || !['--browser','--version','--label','--manifest','--digest'].every(name=>c2Args.includes(name)))throw Error('Require --browser PATH --version VERSION --label LABEL --manifest PATH --digest SHA256 for the C2 gate');
 assertIndependentUnitFiles();
+const directory = resolve('.local/improvements/suite-' + new Date().toISOString().replace(/[:.]/g, '-'));
 const checks = [
   ...independentUnitFiles.map(file => [file]),
+  ['selectable-clips-browser.mjs', {PILOT_BROWSER:c2Args[c2Args.indexOf('--browser')+1], PILOT_VERSION:c2Args[c2Args.indexOf('--version')+1], PILOT_REPORT:directory+'/selectable-clips.json', PILOT_PUBLIC:'0', PILOT_LEGACY_ROOT:''}],
   ['experimental-audio-faults.mjs'],
   ['experimental-timeline-browser.mjs'],
   ['experimental-audio-browser.mjs'],
@@ -46,7 +49,6 @@ const checks = [
   ['native-marker-math.test.mjs'],
   ['experimental-paced-acceptance.mjs', {}, c2Args],
 ];
-const directory = '.local/improvements/suite-' + new Date().toISOString().replace(/[:.]/g, '-');
 await mkdir(directory, {recursive: true});
 const reports = {
   PORTABLE_RECEIVER_REPORT: directory + '/portable-receiver.json',

@@ -22,3 +22,5 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [012 — Private room feed](012-private-room-feed.md): optional peer-to-peer text, bounded in-memory state and staged clip-and-chat design; acceptance remains separate.
 
 - [013 — Start a private chat room](013-private-chat-room.md): profile-bound chat without starting a cast; later clips remain separate.
+
+- [014 — Selectable room clips](014-selectable-room-clips.md): candidate signed cards and explicit peer retrieval; temporary disk storage is a later gated stage.

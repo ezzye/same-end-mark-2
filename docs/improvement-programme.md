@@ -62,3 +62,7 @@ The owner reports a better test and prioritises clip-and-chat over clubs or cale
 ## Released: start a private chat room
 
 [ADR-013](decisions/013-private-chat-room.md) records the released separate chat-room entry, the bounded viewer reconnect correction merged at `1985b95153a54317a6ce85d13ac3c9ca1122d7ad`, and its limits. A clean 1,666-input rebuild and deployed three-payload match accompanied 437 unit checks across 54 files, 51 coordinator/authority checks, and a corrected eight-check public chat-room run. Public ordinary and sound-priority cast regressions also passed: generated picture and decoded tone advanced in all 12 measured windows per mode, with a separate bidirectional chat exchange accepted while playback advanced. Both ran on one Mac; physical and separate-network acceptance remain distinct. The owner's 3 November report of improved casting and working chat, including a four-participant Android screenshot, is a narrow manual observation. No wider device or network acceptance is implied. A room supports at most eight participants and cannot be upgraded into a cast. Clip-card metadata is a separate next stage; clip capture, disk copies and AI remain future scope.
+
+## Candidate: selectable clips
+
+The owner confirmed the chat-only room works and requested selectable clips, followed by temporary laptop storage. [ADR-014](decisions/014-selectable-room-clips.md) records the first stage and its separate review, test and release gate. Storage is not part of this candidate and must not begin before that gate passes.

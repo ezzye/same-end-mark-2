@@ -77,3 +77,5 @@ The isolated pilot’s [viewer recovery contract](network-handover-2026-11-02.md
 The optional [private room feed](decisions/012-private-room-feed.md) uses a separate bounded channel on existing peer connections, with capability metadata only in control. It is released in the family pilot; this is not evidence of physical-device or separate-network acceptance.
 
 The released [private chat room profile](decisions/013-private-chat-room.md) starts the existing peer chat without capture or playout. Its identity and profile are bound through the metadata control path; no media head is permitted. This does not extend a room into a cast or implement clips.
+
+The [selectable room clip candidate](decisions/014-selectable-room-clips.md) adds bounded source-signed cards and explicitly selected peer retrieval to the chat-room profile. It introduces neither cloud media nor disk persistence; its verification and release remain separate.
