@@ -1,8 +1,8 @@
 # Mark 2 improvement programme
 
-## Current focus: private text room feed
+## Current focused release: private text room feed
 
-On 3 November the owner reports the cast seems to work better and prioritises clip-and-chat over clubs/calendars. This is a limited owner report, not a measured whole-device acceptance. The first bounded social slice is [private room text](decisions/012-private-room-feed.md), with later selectable clips, temporary laptop copies and sourced AI notes reviewed separately. The candidate passed independent review, 425 unit/49 control checks and the controlled mixed-version native cases; exact merged deployment/public evidence is the next gate.
+On 3 November the owner reports the cast seems to work better and prioritises clip-and-chat over clubs/calendars. This is a limited owner report, not a measured whole-device acceptance. The first bounded social slice is [private room text](decisions/012-private-room-feed.md), with later selectable clips, temporary laptop copies and sourced AI notes reviewed separately. PR 30 at `1f6bfef` passed independent review, 425 unit/49 control checks, controlled mixed-version native cases, a matching 1,660-input clean merged build and actual deployed/public ordinary+preview chat/media checks. The text feature is released; physical family acceptance and the next clip-card/storage stages remain open.
 
 ## Previous focused release: connected sound-priority picture recovery
 

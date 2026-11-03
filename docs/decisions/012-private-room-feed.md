@@ -1,6 +1,6 @@
 # ADR-012: private room feed and staged clip-and-chat
 
-Status: implementation candidate; release and owner acceptance pending.
+Status: text slice released in PR 30 at `1f6bfef`; owner acceptance and later clip/storage/AI slices remain open.
 
 The owner prioritised clip-and-chat over clubs and calendars on 3 November. Their later report that the cast tested better is an owner observation, not a diagnosis or a complete device/network qualification.
 
@@ -18,4 +18,12 @@ Four native setup/diagnostic attempts are retained as failures. Modern viewers p
 
 The final controlled native run passed both ordinary and preview profiles using four isolated Chrome contexts on one Mac: host and two updated viewers exchanged text while the prior-version viewer kept playing without a chat channel. It exercised application acceptance, withheld-ACK unknown status, one-of-two partial queueing, literal text and role labels, Pause, chat after source Stop, manual same-room Rejoin retention, explicit Leave clearing and no history replay. No synthetic text markers were observed in inspected WebSocket strings in either direction or HTTP URL/request bodies; this is bounded observation, not a proof against all content or infrastructure. A single emulated phone viewport had no horizontal overflow. Inputs stayed unchanged and owned browser cleanup completed normally.
 
-This is not physical Android/Windows/MacBook, separate-network, audibility, automatic recovery or full-event qualification. The subsequent public release smoke checks real ticketed capability and text exchange with advancing generated media; its evidence is pending. Clip/disk/AI functionality remains outside this release.
+This is not physical Android/Windows/MacBook, separate-network, audibility, automatic recovery or full-event qualification. At candidate freeze, the subsequent public release smoke for real ticketed capability, text exchange and advancing generated media was pending. Completed release evidence follows. Clip/disk/AI functionality remains outside this release.
+
+## Released evidence
+
+PR 30 merged at `1f6bfefa668786f5d091310498467fc63d3ecd7f` and is deployed to the existing metadata-only service. The clean merged build matched all 1,660 frozen application, dependency and check inputs, using the reviewed pin set rather than a fresh dependency install. Hosting capability, existing account and frontend were preserved. The actual downloaded three-payload package and served index/app matched; app SHA-256 is `a61546639a437ed216270edf102748020c69d8b8429789c191f2c5847e95649f`.
+
+Public ordinary and sound-priority lower-data checks each passed twelve advancing picture/sound windows with a healthy generated source, followed by bidirectional text application acceptance and playback advancement across the exchange. Neither inspected WebSocket direction nor HTTP URLs/request bodies contained the synthetic text marker; zero unexpected HTTP requests, successful capture stop and normal owned-browser cleanup were recorded. A separate critic reviewed source, native and public/deployment receipts. These are generated-media tests on one Mac; physical family-device, separate-network, audibility and long-event acceptance remain unverified. No paid test computers or AI provider calls were started.
+
+For manual testing, refresh participant pages and start/join a cast, then use Room chat. Pause and Stop without leaving should preserve chat while the peer paths remain available. Same-room Rejoin keeps this device's bounded local feed; explicit Leave clears it, and later joining does not fetch old conversation. Selectable clip cards, temporary laptop copies and sourced AI notes remain the next separate feature stages.
