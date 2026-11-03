@@ -38,7 +38,7 @@ globalThis.setInterval=()=>0;globalThis.clearInterval=()=>{};
 
 class Element extends EventTarget {
   constructor(){super();this.classList={add(){},remove(){},toggle(){}};this.textContent='';this.value='';this.src='';this.currentSrc='';this.srcObject=null;this.buffered={length:0};}
-  cloneNode(){return new Element()} replaceWith(){} removeAttribute(){} pause(){} load(){}
+  getBoundingClientRect(){return {top:0,bottom:100}} contains(){return false} append(){} focus(){} cloneNode(){return new Element()} replaceWith(){} removeAttribute(){} pause(){} load(){}
 }
 // Models the checkbox dirty-checked contract for controlled app tests; browser QA verifies native behavior.
 class Checkbox extends Element {

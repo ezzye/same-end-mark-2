@@ -37,6 +37,7 @@ export const independentUnitFiles = [
   'chat-keepalive.test.mjs',
   'selectable-clips.test.mjs',
   'clip-app-lifecycle.test.mjs',
+  'room-timeline.test.mjs',
   'clip-disk.test.mjs',
   'clip-storage-unit.test.mjs',
   'clip-peer-loader.test.mjs',

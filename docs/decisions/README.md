@@ -26,3 +26,5 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [014 — Selectable room clips](014-selectable-room-clips.md): candidate signed cards and explicit peer retrieval; temporary disk storage is a later gated stage.
 
 - [015 — Opt-in temporary browser clip copies](015-temporary-clip-storage.md): candidate scoped IndexedDB cache with fenced deletion and memory fallback.
+
+- [016 — Local room timeline](016-room-timeline.md): candidate unified local-order presentation of bounded chat and selectable clips.

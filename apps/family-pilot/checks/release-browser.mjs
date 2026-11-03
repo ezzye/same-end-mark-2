@@ -164,11 +164,11 @@ try {
     await viewer.waitForFunction(() => !document.querySelector('#chat-send').disabled, null, {timeout:15000});
     const beforeChatObservation = await sample();
     await host.fill('#chat-text', 'room-feed-release-fixture-host'); await host.click('#chat-send');
-    await viewer.waitForFunction(() => document.querySelector('#chat-entries').textContent.includes('room-feed-release-fixture-host'));
-    await host.waitForFunction(() => [...document.querySelectorAll('#chat-entries > p')].some(p => p.textContent.includes('room-feed-release-fixture-host') && p.textContent.includes('accepted by 1')));
+    await viewer.waitForFunction(() => document.querySelector('#room-timeline').textContent.includes('room-feed-release-fixture-host'));
+    await host.waitForFunction(() => [...document.querySelectorAll('#room-timeline > li[data-entry-type="text"]')].some(p => p.textContent.includes('room-feed-release-fixture-host') && p.textContent.includes('accepted by 1')));
     await viewer.fill('#chat-text', 'room-feed-release-fixture-viewer'); await viewer.click('#chat-send');
-    await host.waitForFunction(() => document.querySelector('#chat-entries').textContent.includes('room-feed-release-fixture-viewer'));
-    await viewer.waitForFunction(() => [...document.querySelectorAll('#chat-entries > p')].some(p => p.textContent.includes('room-feed-release-fixture-viewer') && p.textContent.includes('accepted by 1')));
+    await host.waitForFunction(() => document.querySelector('#room-timeline').textContent.includes('room-feed-release-fixture-viewer'));
+    await viewer.waitForFunction(() => [...document.querySelectorAll('#room-timeline > li[data-entry-type="text"]')].some(p => p.textContent.includes('room-feed-release-fixture-viewer') && p.textContent.includes('accepted by 1')));
     assert.equal(await host.evaluate(() => releaseChatLeaks), 0); assert.equal(await viewer.evaluate(() => releaseChatLeaks), 0);
     await new Promise(resolve => setTimeout(resolve,2000)); const afterChatObservation = await sample();
     assert(videoOnly ? afterChatObservation.frames > beforeChatObservation.frames && afterChatObservation.time > beforeChatObservation.time + .5 : advancingAv(afterChatObservation,beforeChatObservation,independent), 'playback during chat');

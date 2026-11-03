@@ -12,6 +12,7 @@ assertIndependentUnitFiles();
 const directory = resolve('.local/improvements/suite-' + new Date().toISOString().replace(/[:.]/g, '-'));
 const checks = [
   ...independentUnitFiles.map(file => [file]),
+  ['room-timeline-browser.mjs', {PILOT_BROWSER:c2Args[c2Args.indexOf('--browser')+1], PILOT_VERSION:c2Args[c2Args.indexOf('--version')+1], PILOT_REPORT:directory+'/room-timeline.json', PILOT_PUBLIC:'0', PILOT_CLIP_SOUNDLESS:'0'}],
   ['temporary-clip-storage-browser.mjs', {PILOT_BROWSER:c2Args[c2Args.indexOf('--browser')+1], PILOT_VERSION:c2Args[c2Args.indexOf('--version')+1], PILOT_REPORT:directory+'/temporary-clip-storage.json', PILOT_PUBLIC:'0', PILOT_LEGACY_ROOT:''}],
   ['clip-storage-browser.mjs', {PILOT_BROWSER:c2Args[c2Args.indexOf('--browser')+1], PILOT_VERSION:c2Args[c2Args.indexOf('--version')+1], PILOT_REPORT:directory+'/clip-storage.json'}],
   ['selectable-clips-browser.mjs', {PILOT_CLIP_SOUNDLESS:'0', PILOT_BROWSER:c2Args[c2Args.indexOf('--browser')+1], PILOT_VERSION:c2Args[c2Args.indexOf('--version')+1], PILOT_REPORT:directory+'/selectable-clips.json', PILOT_PUBLIC:'0', PILOT_LEGACY_ROOT:''}],

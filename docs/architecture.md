@@ -81,3 +81,5 @@ The released [private chat room profile](decisions/013-private-chat-room.md) sta
 The released [selectable room clip feature](decisions/014-selectable-room-clips.md) adds bounded source-signed cards and explicitly selected peer retrieval to the chat-room profile. Its initial release introduced neither cloud media nor disk persistence.
 
 The deployed [temporary clip-storage feature](decisions/015-temporary-clip-storage.md) adds explicit opt-in browser-managed copies scoped to a room and source. Verified on-demand peer serving remains P2P; the coordinator does not become a media origin. Browser eviction and cross-tab handle closure remain visible limitations.
+
+The [room timeline candidate](decisions/016-room-timeline.md) presents accepted chat and clip cards in local discovery order while retaining the existing separate source stores and explicit clip actions. It adds no global ordering protocol or chat persistence.
