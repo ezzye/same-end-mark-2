@@ -66,3 +66,7 @@ The owner reports a better test and prioritises clip-and-chat over clubs or cale
 ## Candidate: selectable clips
 
 The owner confirmed the chat-only room works and requested selectable clips, followed by temporary laptop storage. [ADR-014](decisions/014-selectable-room-clips.md) records the first stage and its separate review, test and release gate. Storage is not part of this candidate and must not begin before that gate passes.
+
+## Candidate: temporary browser clip copies
+
+After the selectable-clip release gate passed at `9ef460b`, the next stage is the opt-in, bounded browser cache in [ADR-015](decisions/015-temporary-clip-storage.md). It is a candidate pending separate review, real browser storage checks, release verification and owner acceptance; it does not add AI or scheduled capture.
