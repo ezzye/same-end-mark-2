@@ -78,6 +78,6 @@ The optional [private room feed](decisions/012-private-room-feed.md) uses a sepa
 
 The released [private chat room profile](decisions/013-private-chat-room.md) starts the existing peer chat without capture or playout. Its identity and profile are bound through the metadata control path; no media head is permitted. This does not extend a room into a cast or implement clips.
 
-The [selectable room clip candidate](decisions/014-selectable-room-clips.md) adds bounded source-signed cards and explicitly selected peer retrieval to the chat-room profile. It introduces neither cloud media nor disk persistence; its verification and release remain separate.
+The released [selectable room clip feature](decisions/014-selectable-room-clips.md) adds bounded source-signed cards and explicitly selected peer retrieval to the chat-room profile. Its initial release introduced neither cloud media nor disk persistence.
 
-The [temporary clip-storage candidate](decisions/015-temporary-clip-storage.md) adds explicit opt-in browser-managed copies scoped to a room and source. Verified on-demand peer serving remains P2P; the coordinator does not become a media origin. Browser eviction and cross-tab handle closure remain visible limitations.
+The deployed [temporary clip-storage feature](decisions/015-temporary-clip-storage.md) adds explicit opt-in browser-managed copies scoped to a room and source. Verified on-demand peer serving remains P2P; the coordinator does not become a media origin. Browser eviction and cross-tab handle closure remain visible limitations.
