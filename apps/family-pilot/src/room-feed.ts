@@ -20,10 +20,11 @@ export function createRoomFeed(send:(peer:string,raw:string)=>boolean,changed:()
   receive(peer:string,role:'host'|'viewer',raw:string){
    if(typeof raw!=='string'||raw.length>4096||!allowed(peer)||bytes(raw)>4096)return;
    let m:any;try{m=JSON.parse(raw)}catch{return}if(!m||typeof m!=='object'||Array.isArray(m)||!validId(m.id))return;
-   if(m.type==='ack'&&Object.keys(m).length===2){const e=entries.find(e=>e.own&&e.id===m.id);if(e&&e.queued.includes(peer)&&!e.accepted.includes(peer)){e.accepted.push(peer);changed()}return}
+   if(m.type==='ack'&&Object.keys(m).length===2){const e=entries.find(e=>e.own&&e.id===m.id);if(e&&e.queued.includes(peer)&&!e.accepted.includes(peer)){e.accepted.push(peer);changed();return true}return}
    if(m.type!=='text'||Object.keys(m).length!==4||typeof m.name!=='string'||m.name.length>40||typeof m.text!=='string'||!m.text.trim()||m.text.length>1000)return;
    const key=peer+':'+m.id;if(seen.has(key))return;remember(key);add({id:m.id,name:m.name,text:m.text,role,own:false,recipients:[],queued:[],accepted:[]});
    if(allowed('local'))send(peer,JSON.stringify({type:'ack',id:m.id}));
+   return true;
   },
   clear(){entries.length=0;seen.clear();seenOrder.length=0;rate.clear();changed()}
  };

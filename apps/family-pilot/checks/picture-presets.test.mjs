@@ -11,7 +11,7 @@ const app = original.replace("await connectRoom({roomId:created.roomId,token:cre
 assert.notEqual(app, original);
 const stubs = {
   "./capture-profile": `export const declaredSoundProfile=()=>'';export const profileNotice=()=>'';`,
-  "./viewing-capability": `export function checkViewerCapabilities(){};export function selectMediaSource(){};export class ViewingUnavailableError extends Error{}`,
+  "./viewing-capability": `export function checkRoomCapabilities(){};export function checkViewerCapabilities(){};export function selectMediaSource(){};export class ViewingUnavailableError extends Error{}`,
   "./pipeline-trace": `export function enableTrace(){};export function trace(){};export function traceSnapshot(){return []}`,
   "./peer-engine": `export function createPeerEngine(){}`,
   "./peer-engine-v2": `export function createPeerEngineV2(){}`,

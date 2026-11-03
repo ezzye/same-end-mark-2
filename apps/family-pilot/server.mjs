@@ -1,3 +1,4 @@
+import {CHAT_ROOM_PROFILE} from './room-profile.mjs';
 import http from 'node:http';
 import {isDeepStrictEqual} from 'node:util';
 import {readFile} from 'node:fs/promises';
@@ -11,7 +12,7 @@ const hash=s=>createHash('sha256').update(s).digest();
 const equal=(value,expected)=>typeof value==='string'&&value.length<128&&timingSafeEqual(hash(value),expected);
 const exact=(obj,keys)=>obj&&typeof obj==='object'&&!Array.isArray(obj)&&Object.keys(obj).every(k=>keys.includes(k));
 const exactV2=(o,k)=>exact(o,k)&&Object.keys(o).length===k.length;
-const joinV2=(o,required,optional)=>exact(o,[...required,...optional])&&required.every(k=>Object.hasOwn(o,k))&&o.profile===PROFILE_V2&&typeof o.forwarding==='boolean';
+const joinV2=(o,required,optional)=>exact(o,[...required,...optional])&&required.every(k=>Object.hasOwn(o,k))&&[PROFILE_V2,CHAT_ROOM_PROFILE].includes(o.profile)&&typeof o.forwarding==='boolean';
 const safeKey=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{43}$/.test(s);
 const integer=(n,min,max)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
 const send=(ws,value)=>{if(ws.readyState===WebSocket.OPEN&&ws.bufferedAmount<512*1024)ws.send(JSON.stringify(value));else ws.close(1013,'Control queue full')};
@@ -68,12 +69,12 @@ export function createControlServer(options={}){
   try{
    if(!allowed(req))return reply(res,403,{error:'Origin denied'});
    if(req.method==='GET'&&req.url==='/health')return reply(res,200,{ok:true,mediaServer:false});
-   if(req.method==='GET'&&req.url==='/api/config')return reply(res,200,{testMode,signalPath:'/signal',viewerResume:true,roomChatVersion:1,maxPeers});
+   if(req.method==='GET'&&req.url==='/api/config')return reply(res,200,{testMode,signalPath:'/signal',viewerResume:true,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers});
    if(req.method==='POST'&&req.url==='/api/rooms'){
     const trustedTest=testMode&&isLoopback(req);if(!trustedTest&&(!createHashValue||!equal(req.headers['x-create-key'],createHashValue)))return reply(res,403,{error:'Host access key required'});
     expireRooms();if(!limit(req)||rooms.size>=maxRooms)return reply(res,429,{error:'Please retry later'});
     let bytes=0;const chunks=[];for await(const chunk of req){bytes+=chunk.length;if(bytes>2048)return reply(res,413,{error:'Request too large'});chunks.push(chunk)}
-    const body=JSON.parse(Buffer.concat(chunks).toString());if(!(exact(body,['sourceKey'])&&body.profile===undefined||exactV2(body,['sourceKey','profile'])&&body.profile===PROFILE_V2)||!safeKey(body.sourceKey)||body.profile===PROFILE_V2&&!validSourceKeyV2(body.sourceKey))return reply(res,400,{error:'A valid source key is required'});expireRooms();if(rooms.size>=maxRooms)return reply(res,429,{error:'Please retry later'});
+    const body=JSON.parse(Buffer.concat(chunks).toString());if(!(exact(body,['sourceKey'])&&body.profile===undefined||exactV2(body,['sourceKey','profile'])&&[PROFILE_V2,CHAT_ROOM_PROFILE].includes(body.profile))||!safeKey(body.sourceKey)||body.profile!==undefined&&!validSourceKeyV2(body.sourceKey))return reply(res,400,{error:'A valid source key is required'});expireRooms();if(rooms.size>=maxRooms)return reply(res,429,{error:'Please retry later'});
     const roomId=encode(16),hostToken=encode(32),viewerToken=encode(32),expiresAtMs=Date.now()+4*3600000;
     rooms.set(roomId,{roomId,hostHash:hash(hostToken),viewerHash:hash(viewerToken),sourceKey:body.sourceKey,profile:body.profile,expiresAtMs,pendingUntil:Date.now()+pendingTtlMs,members:new Map(),head:null,lastHeadSequence:-1,epochId:null});
     return reply(res,201,{roomId,hostToken,viewerToken,sourceKey:body.sourceKey,expiresAtMs,...(body.profile?{profile:body.profile}:{})});
@@ -96,7 +97,7 @@ export function createControlServer(options={}){
     if(Date.now()-windowAt>1000){windowAt=Date.now();count=0;controlBytes=0}controlBytes+=raw.length;if(++count>100||controlBytes>128*1024)throw Error('Rate limit');
     const m=JSON.parse(raw.toString());
     if(!member){
-     if(!(exact(m,['type','roomId','token','sourceKey','forwarding','viewerSessionKey','roomChatVersion'])&&m.profile===undefined||joinV2(m,['type','roomId','token','sourceKey','forwarding','profile'],['viewerSessionKey','roomChatVersion']))||(m.roomChatVersion!==undefined&&m.roomChatVersion!==1)||(m.viewerSessionKey!==undefined&&!safeKey(m.viewerSessionKey))||m.type!=='auth'||m.profile===PROFILE_V2&&typeof m.forwarding!=='boolean'||typeof m.roomId!=='string'||!safeKey(m.sourceKey))throw Error('Invalid join');
+     if(!(exact(m,['type','roomId','token','sourceKey','forwarding','viewerSessionKey','roomChatVersion'])&&m.profile===undefined||joinV2(m,['type','roomId','token','sourceKey','forwarding','profile'],['viewerSessionKey','roomChatVersion']))||(m.roomChatVersion!==undefined&&m.roomChatVersion!==1)||(m.profile===CHAT_ROOM_PROFILE&&m.roomChatVersion!==1)||(m.viewerSessionKey!==undefined&&!safeKey(m.viewerSessionKey))||m.type!=='auth'||m.profile===PROFILE_V2&&typeof m.forwarding!=='boolean'||typeof m.roomId!=='string'||!safeKey(m.sourceKey))throw Error('Invalid join');
      expireRooms();room=rooms.get(m.roomId);if(!room||room.expiresAtMs<=Date.now()||m.sourceKey!==room.sourceKey||m.profile!==room.profile)throw Error('Invitation unavailable');
      const role=equal(m.token,room.hostHash)?'host':equal(m.token,room.viewerHash)?'viewer':null;
      const sessionHash=m.viewerSessionKey?hash(m.viewerSessionKey).toString('hex'):undefined;if(sessionHash&&role!=='viewer')throw Error('Join unavailable');const previous=sessionHash?[...room.members.values()].find(p=>p.role==='viewer'&&p.sessionHash===sessionHash):undefined;if(!role||room.members.size-(previous?1:0)>=maxPeers||role==='host'&&[...room.members.values()].some(p=>p.role==='host'))throw Error('Join unavailable');if(previous){room.members.delete(previous.id);for(const p of room.members.values())send(p.ws,{type:'peer-left',id:previous.id});previous.ws.close(1000,'Viewer replaced');}
@@ -111,7 +112,7 @@ export function createControlServer(options={}){
      if(!(room.profile===PROFILE_V2?exactV2(m,['type','to','data']):exact(m,['type','to','data']))||typeof m.to!=='string'||!(room.profile===PROFILE_V2?validSignalV2(m.data):validSignal(m.data)))throw Error('Invalid signal');
      const target=room.members.get(m.to);if(target&&target!==member)send(target.ws,{type:'signal',from:member.id,data:m.data});return;
     }
-    if(m.type==='head'&&member.role==='host'){
+    if(m.type==='head'&&member.role==='host'){if(room.profile===CHAT_ROOM_PROFILE)throw Error('Head prohibited');
      if(!exact(m,['type','head']))throw Error('Invalid head');const head=room.profile===PROFILE_V2?validateHeadV2(m.head,room.roomId,room.sourceKey):validateHead(m.head,room.roomId);if(room.profile===PROFILE_V2){if(!shouldAcceptHeadV2(head,room.head))return;validateHeadTransitionV2(head,room.head);validateWelcomeCapacityV2(head,room.roomId,room.sourceKey,room.expiresAtMs,iceServers,maxPeers);}
      else if(head.sequence<=room.lastHeadSequence||room.epochId&&room.epochId!==head.epochId)throw Error('Stale live metadata');
      room.head=head;room.epochId=head.epochId;room.lastHeadSequence=head.sequence;

@@ -33,6 +33,8 @@ export const independentUnitFiles = [
   'piece-window.test.mjs',
   'app-welcome-membership.test.mjs',
   'peer-link-identity.test.mjs',
+  'chat-room-capability.test.mjs',
+  'chat-keepalive.test.mjs',
   'peer-ready-supplier.test.mjs',
   'independent-source-faults.mjs',
   'independent-source-ending.test.mjs',
