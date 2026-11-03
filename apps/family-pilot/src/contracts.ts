@@ -18,9 +18,12 @@ export interface LiveHead {
   objects: ObjectDescriptor[]; signature: string;
 }
 export interface SignalMessage {type: 'signal'; to: string; data: unknown}
-export interface PeerInfo {id: string; role: 'host' | 'viewer'; forwarding: boolean}
+export interface PeerInfo {id: string; role: 'host' | 'viewer'; forwarding: boolean; roomChatVersion?: 1}
 export interface PeerOptions {
   selfId: string; roomId: string; iceServers: RTCIceServer[];
+  chatAllowed?: (peerId:string)=>boolean;
+  onChatState?: (peerId:string,ready:boolean)=>void;
+  onChatMessage?: (peerId:string,raw:string)=>void;
   canServe?: boolean | (() => boolean);
   // Local-only ownership check; never part of the signaling wire payload.
   sendSignal: (peerId: string, data: unknown, current?: () => boolean) => void;
@@ -31,6 +34,7 @@ export interface PeerOptions {
 }
 export interface PeerEngine {
   connect(peerId: string, initiator: boolean): Promise<void>;
+  sendChat(peerId:string,raw:string): boolean;
   handleSignal(peerId: string, data: unknown): Promise<void>;
   put(input: MediaInput): Promise<ObjectDescriptor>;
   fetch(descriptor: ObjectDescriptor, suppliers: string[], signal?: AbortSignal): Promise<Uint8Array>;

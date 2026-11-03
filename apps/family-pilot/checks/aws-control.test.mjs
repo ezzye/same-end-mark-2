@@ -98,3 +98,16 @@ test('late old peer-joined carries an older revision than replacement departure'
  const departed=f.sent.find(([id,m])=>id==='host'&&m.type==='peer-left')[1];release();await oldAuth;
  const late=f.sent.find(([id,m])=>id==='host'&&m.type==='peer-joined')[1];assert.equal(late.peer.id,departed.id);assert.ok(late.revision<departed.revision);
 });
+
+test('chat capability is optional and bound from ticket to authentication and membership',async()=>{
+ const f=fixture(),r=await f.create(),base={roomId:r.roomId,token:r.hostToken,sourceKey,forwarding:true};
+ assert.equal((await f.http('/api/socket-ticket',{...base,roomChatVersion:2})).statusCode,400);
+ const t=JSON.parse((await f.http('/api/socket-ticket',{...base,roomChatVersion:1})).body).ticket;assert.equal((await f.connect('mismatch',t)).statusCode,200);assert.equal((await f.message('mismatch',{type:'auth',...base})).statusCode,403);
+ const t2=JSON.parse((await f.http('/api/socket-ticket',{...base,roomChatVersion:1})).body).ticket;assert.equal((await f.connect('h',t2)).statusCode,200);assert.equal((await f.message('h',{type:'auth',...base,roomChatVersion:1})).statusCode,200);
+ const old={roomId:r.roomId,token:r.viewerToken,sourceKey,forwarding:false},t3=JSON.parse((await f.http('/api/socket-ticket',old)).body).ticket;await f.connect('v',t3);await f.message('v',{type:'auth',...old});
+ const welcome=f.sent.find(([id,m])=>id==='v'&&m.type==='welcome')[1];assert.equal(welcome.peers[0].roomChatVersion,1);const joined=f.sent.find(([id,m])=>id==='h'&&m.type==='peer-joined')[1];assert.equal(joined.peer.roomChatVersion,undefined);
+});
+test('v2 chat ticket rejects missing and extra fields',async()=>{
+ const f=fixture(),profile='independent-audio-v2',r=JSON.parse((await f.http('/api/rooms',{sourceKey,profile},{'x-create-key':secret})).body),body={roomId:r.roomId,token:r.hostToken,sourceKey,forwarding:true,profile,roomChatVersion:1};
+ assert.equal((await f.http('/api/socket-ticket',{...body,extra:1})).statusCode,400);const missing={...body};delete missing.forwarding;assert.equal((await f.http('/api/socket-ticket',missing)).statusCode,400);
+});
