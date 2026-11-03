@@ -2,6 +2,7 @@ import {CHAT_ROOM_PROFILE} from '../room-profile.mjs';
 // Isolated metadata coordinator. No media bytes are accepted or served.
 import {randomBytes, createHash, timingSafeEqual} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
+import {ASR_HTTP_ASSETS} from '../asr-assets.mjs';
 import {validateHead, validSignal, validSignalV2, shouldAcceptHeadV2} from '../server.mjs';
 import {PROFILE_V2,validateHeadV2,validateHeadTransitionV2,validateWelcomeCapacityV2,validSourceKeyV2} from '../protocol-v2.mjs';
 const random=n=>randomBytes(n).toString('base64url');
@@ -11,7 +12,7 @@ const exact=(o,k)=>!!o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).e
 const exactV2=(o,k)=>exact(o,k)&&Object.keys(o).length===k.length;
 const joinV2=(o,required,optional)=>exact(o,[...required,...optional])&&required.every(k=>Object.hasOwn(o,k))&&[PROFILE_V2,CHAT_ROOM_PROFILE].includes(o.profile)&&typeof o.forwarding==='boolean';
 const safeKey=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{43}$/.test(s);
-const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Permissions-Policy':'camera=(), microphone=(self), display-capture=(self)','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; connect-src 'self' wss:; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"};
+const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Permissions-Policy':'camera=(), microphone=(), display-capture=(self)','Content-Security-Policy':"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; connect-src 'self' wss:; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"};
 const response=(statusCode,body,extra={})=>({statusCode,headers:{...headers,...extra},body:typeof body==='string'?body:JSON.stringify(body)});
 const normalize=h=>Object.fromEntries(Object.entries(h||{}).map(([k,v])=>[k.toLowerCase(),v]));
 const keyForRoom=id=>/^([0-9]|[12][0-9]|3[01])-[A-Za-z0-9_-]{22}$/.test(id||'')?`ROOM#${id.split('-')[0]}`:null;
@@ -19,7 +20,7 @@ const available=(room,now)=>room&&room.expiresAtMs>now&&(!room.pendingUntil||roo
 const copy=x=>structuredClone(x);
 
 // Storage contract supports optimistic, multi-item compare-and-swap; tests inject a memory implementation.
-export function makeAdapter({store,post,disconnect,secret,signalUrl,iceServers=[],now=()=>Date.now(),readAsset}={}){
+export function makeAdapter({store,post,disconnect,secret,signalUrl,iceServers=[],now=()=>Date.now(),readAsset,readTranscriptionAsset}={}){
  if(!store||!post||!disconnect||typeof secret!=='string'||secret.length<32||!/^wss:\/\//.test(signalUrl||''))throw Error('Invalid coordinator configuration');
  const secretHash=hash(secret);
  async function getRoom(id){const key=keyForRoom(id);if(!key)return null;const item=await store.get(key);return item?.data?.roomId===id?item:null;}
@@ -33,6 +34,12 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,iceServers=[
   if(method==='GET'&&path==='/health')return response(200,{ok:true,mediaServer:false});
   if(method==='GET'&&path==='/api/config')return response(200,{testMode:false,signalUrl,socketAuth:'ticket',viewerResume:true,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers:8});
   if(method==='GET'&&(path==='/'||path==='/app.js')){const data=await readAsset(path);return response(200,data,{'Content-Type':path==='/'?'text/html; charset=utf-8':'text/javascript; charset=utf-8'});}
+  if(method==='GET'&&Object.hasOwn(ASR_HTTP_ASSETS,path)){
+   if(!readTranscriptionAsset)return response(404,{error:'Local transcription assets unavailable'});
+   const asset=ASR_HTTP_ASSETS[path],data=Buffer.from(await readTranscriptionAsset(path));
+   if(data.length>4*1024*1024||asset.bytes!==undefined&&data.length!==asset.bytes)return response(503,{error:'Local transcription asset incomplete'});
+   return {...response(200,data.toString('base64'),{'Content-Type':asset.mime}),isBase64Encoded:true};
+  }
   if(method==='POST'&&path==='/api/rooms'){if(!equal(h['x-create-key'],secretHash))return response(403,{error:'Host access key required'});if(!(exact(body,['sourceKey'])&&body.profile===undefined||exactV2(body,['sourceKey','profile'])&&[PROFILE_V2,CHAT_ROOM_PROFILE].includes(body.profile))||!safeKey(body.sourceKey)||body.profile!==undefined&&!validSourceKeyV2(body.sourceKey))return response(400,{error:'Invalid source key'});const nowMs=now(),hostToken=random(32),viewerToken=random(32);for(let slot=0;slot<32;slot++){const key=`ROOM#${slot}`,old=await store.get(key);if(old&&available(old.data,nowMs))continue;const roomId=`${slot}-${random(16)}`,expiresAtMs=nowMs+4*3600000,room={roomId,hostHash:hash(hostToken),viewerHash:hash(viewerToken),sourceKey:body.sourceKey,...(body.profile?{profile:body.profile}:{}),expiresAtMs,pendingUntil:nowMs+120000,members:{},head:null,lastHeadSequence:-1,epochId:null};if(await store.transact([{key,expected:old?.version,data:room,expiresAtMs}]))return response(201,{roomId,hostToken,viewerToken,sourceKey:body.sourceKey,expiresAtMs,...(body.profile?{profile:body.profile}:{})});}return response(429,{error:'Please retry later'});}
   if(method==='POST'&&path==='/api/socket-ticket'){
    if(!(exact(body,['roomId','token','sourceKey','forwarding','viewerSessionKey','roomChatVersion'])&&body.profile===undefined||joinV2(body,['roomId','token','sourceKey','forwarding','profile'],['viewerSessionKey','roomChatVersion']))||(body.roomChatVersion!==undefined&&body.roomChatVersion!==1)||(body.profile===CHAT_ROOM_PROFILE&&body.roomChatVersion!==1)||(body.viewerSessionKey!==undefined&&!safeKey(body.viewerSessionKey))||!safeKey(body.sourceKey)||body.profile===PROFILE_V2&&typeof body.forwarding!=='boolean'||typeof body.token!=='string')return response(400,{error:'Invalid join'});
@@ -91,6 +98,6 @@ async function production(){
  const [{DynamoDBClient,GetItemCommand,TransactWriteItemsCommand},{ApiGatewayManagementApiClient,PostToConnectionCommand,DeleteConnectionCommand}]=await Promise.all([import('@aws-sdk/client-dynamodb'),import('@aws-sdk/client-apigatewaymanagementapi')]);
  const db=new DynamoDBClient({}),api=new ApiGatewayManagementApiClient({endpoint:process.env.WS_ENDPOINT}),table=process.env.TABLE_NAME;
  const store={async get(key){const r=await db.send(new GetItemCommand({TableName:table,Key:{pk:{S:key}},ConsistentRead:true}));if(!r.Item)return null;return {version:Number(r.Item.version.N),data:JSON.parse(r.Item.data.S)};},async transact(ops){try{await db.send(new TransactWriteItemsCommand({TransactItems:ops.map(op=>{const expression=op.expected===undefined?'attribute_not_exists(pk)':'#v = :v';const condition={ConditionExpression:expression,...(op.expected===undefined?{}:{ExpressionAttributeNames:{'#v':'version'},ExpressionAttributeValues:{':v':{N:String(op.expected)}}})};if(op.remove)return {Delete:{TableName:table,Key:{pk:{S:op.key}},...condition}};return {Put:{TableName:table,Item:{pk:{S:op.key},version:{N:String((op.expected??0)+1)},data:{S:JSON.stringify(op.data)},ttl:{N:String(Math.ceil(op.expiresAtMs/1000))}},...condition}};})}));return true}catch(e){if(e.name==='TransactionCanceledException'||e.name==='ConditionalCheckFailedException')return false;throw e;}}};
- return makeAdapter({store,secret:process.env.PILOT_CREATE_SECRET,signalUrl:process.env.SIGNAL_URL,iceServers:JSON.parse(process.env.PILOT_ICE_SERVERS||'[]'),post:(id,data)=>api.send(new PostToConnectionCommand({ConnectionId:id,Data:Buffer.from(data)})),disconnect:id=>api.send(new DeleteConnectionCommand({ConnectionId:id})),readAsset:path=>readFile(new URL(path==='/'?'./index.html':'./app.js',import.meta.url),'utf8')});
+ return makeAdapter({store,secret:process.env.PILOT_CREATE_SECRET,signalUrl:process.env.SIGNAL_URL,iceServers:JSON.parse(process.env.PILOT_ICE_SERVERS||'[]'),post:(id,data)=>api.send(new PostToConnectionCommand({ConnectionId:id,Data:Buffer.from(data)})),disconnect:id=>api.send(new DeleteConnectionCommand({ConnectionId:id})),readAsset:path=>readFile(new URL(path==='/'?'./index.html':'./app.js',import.meta.url),'utf8'),readTranscriptionAsset:path=>readFile(new URL('.'+path,import.meta.url))});
 }
 export async function handler(event){cached??=production();return (await cached)(event);}

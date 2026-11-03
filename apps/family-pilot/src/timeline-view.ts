@@ -1,3 +1,4 @@
+import type {TranscriptEntry} from './transcript-room';
 import type {ClipCard} from './clip-contract';
 import type {FeedEntry} from './room-feed';
 import type {TimelineItem} from './room-timeline';
@@ -6,12 +7,13 @@ export type ClipAction='get'|'skip'|'play';
 export type ClipState={available:number;local:boolean;busy:boolean};
 type TextRow={type:'text';element:HTMLLIElement;who:HTMLElement;body:HTMLElement;receipt:HTMLElement};
 type ClipRow={type:'clip';element:HTMLLIElement;label:HTMLElement;buttons:Record<ClipAction,HTMLButtonElement>};
-type Row=TextRow|ClipRow;
+type TranscriptRow={type:'transcript';element:HTMLLIElement;label:HTMLElement;body:HTMLElement;correct:HTMLButtonElement};
+type Row=TextRow|ClipRow|TranscriptRow;
 const setText=(node:HTMLElement,text:string)=>{if(node.textContent!==text)node.textContent=text};
 
 /** Keyed updates keep existing controls and the reader's scroll anchor intact. */
 export function createTimelineView(container:HTMLOListElement, announce:HTMLElement, latest:HTMLButtonElement,
-  state:(id:string)=>ClipState, action:(id:string,kind:ClipAction)=>void) {
+  state:(id:string)=>ClipState, action:(id:string,kind:ClipAction)=>void, correct?:(id:string,text:string)=>void, canCorrect:()=>boolean=()=>false) {
   const rows=new Map<string,Row>();let announcementVersion=0;
   function textRow(entry:FeedEntry):TextRow {
     const element=document.createElement('li'), paragraph=document.createElement('p');
@@ -31,6 +33,9 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       buttons[kind]=button;element.append(button);
     }
     return {type:'clip',element,label,buttons};
+  }
+  function transcriptRow(e:TranscriptEntry):TranscriptRow {
+    const element=document.createElement('li'),label=document.createElement('strong'),body=document.createElement('span'),button=document.createElement('button');element.dataset.entryType='transcript';button.type='button';button.textContent='Correct transcript';button.addEventListener('click',()=>{const value=window.prompt('Correct automatic transcript',body.textContent||'');if(value!==null)correct?.(e.id,value)});element.append(label,body,button);return {type:'transcript',element,label,body,correct:button};
   }
   function updateText(row:TextRow,e:FeedEntry){
     setText(row.who,(e.own?'You':(e.role==='host'?'Host':'Participant')+(e.name?' · '+e.name:''))+': ');
@@ -53,14 +58,15 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     for(const [key,row] of rows)if(!keys.has(key)){if(active&&row.element.contains(active))removedFocus=true;row.element.remove();rows.delete(key)}
     for(const item of items){
       let row=rows.get(item.key);
-      if(!row){row=item.type==='text'?textRow(item.value):clipRow(item.value);rows.set(item.key,row);container.append(row.element);added=true}
+      if(!row){row=item.type==='text'?textRow(item.value):item.type==='clip'?clipRow(item.value):transcriptRow(item.value);rows.set(item.key,row);container.append(row.element);added=true}
       if(item.type==='text'&&row.type==='text')updateText(row,item.value);
       else if(item.type==='clip'&&row.type==='clip')updateClip(row,item.value);
+      else if(item.type==='transcript'&&row.type==='transcript'){setText(row.label,`Automatic transcript${item.value.revision?' · corrected by host':''} · shared audio offset ${(item.value.startMs/1000).toFixed(1)}–${(item.value.endMs/1000).toFixed(1)}s: `);setText(row.body,item.value.text);row.correct.hidden=!canCorrect()}
     }
     if(removedFocus){try{latest.focus({preventScroll:true})}catch{latest.focus()}setText(announce,'An item is no longer available.');}
     if(bottom&&added)container.scrollTop=container.scrollHeight;
     else if(anchor?.isConnected&&before!==undefined)container.scrollTop+=anchor.getBoundingClientRect().top-before;
   }
   latest.addEventListener('click',()=>{container.scrollTop=container.scrollHeight});
-  return {render,announce(kind:'text'|'clip'){const version=announcementVersion;queueMicrotask(()=>{if(version===announcementVersion){setText(announce,'');setText(announce,kind==='text'?'New message.':'New clip.')}})},clear(){announcementVersion++;for(const row of rows.values())row.element.remove();rows.clear();setText(announce,'');}};
+  return {render,announce(kind:'text'|'clip'|'transcript'){const version=announcementVersion;queueMicrotask(()=>{if(version===announcementVersion){setText(announce,'');setText(announce,kind==='text'?'New message.':kind==='clip'?'New clip.':'New automatic transcript.')}})},clear(){announcementVersion++;for(const row of rows.values())row.element.remove();rows.clear();setText(announce,'');}};
 }
