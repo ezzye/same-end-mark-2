@@ -1,6 +1,6 @@
 # ADR-016: local room timeline
 
-Status: implementation candidate; independent review, browser checks, deployment and owner acceptance are separate gates.
+Status: released in PR 38 at `8a714e37f6609aeb0744603d49ad0a3f6886faae`; owner acceptance remains separate.
 
 The owner reported that clips and temporary browser storage work and requested a single scrolling room conversation before optional regular clip rounds. This is a narrow owner report, not whole-device or long-event qualification.
 
@@ -10,4 +10,4 @@ Receipts and peer availability update existing rows without moving them or rebui
 
 Same-invitation Rejoin retains local timeline order and draft, while explicit Leave or a different room clears it. Clip expiry removes its row. Text history and timeline order are not persisted; optional signed clip storage remains governed by ADR-015. Chat continues in ordinary and sound-priority casts, and older peers retain their existing capability behavior. This presentation change adds no protocol, automatic clip retrieval, AI, scheduled capture or cloud media.
 
-The next proposed stage is optional regular clip rounds. It must not begin before this timeline passes its own review and release gates. Rooms remain limited to eight participants; controlled one-Mac tests do not prove physical-device, separate-network, accessibility-technology or full-event acceptance.
+The timeline passed independent review, a clean 1,683-input build and actual deployed package/served-payload matching. Controlled public checks passed for the timeline (14), temporary storage (13), selectable clips (10), and chat (8); ordinary and sound-priority casts each passed 12 advancing generated audio/video sample windows. Optional regular clip rounds are a separately gated next stage. Rooms remain limited to eight participants; controlled one-Mac tests do not prove physical-device, separate-network, accessibility-technology or full-event acceptance.
