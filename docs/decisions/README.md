@@ -18,3 +18,5 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [010 — Independent audio pilot](010-independent-audio-pilot.md): an opt-in signed two-track peer profile, native sound clock, bounded picture recovery and separate qualification.
 
 - [011 — Viewer-session recovery](011-viewer-session-recovery.md): secret-bound place replacement and bounded state-preserving viewer reconnect; physical handover remains manual acceptance.
+
+- [012 — Private room feed](012-private-room-feed.md): optional peer-to-peer text, bounded in-memory state and staged clip-and-chat design; acceptance remains separate.

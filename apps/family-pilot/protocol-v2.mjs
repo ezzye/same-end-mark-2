@@ -33,7 +33,7 @@ export function validateHeadTransitionV2(head,previous){
 }
 /** Account for a full late-join welcome, including real ICE configuration and max peers. */
 export function validateWelcomeCapacityV2(head,roomId,sourceKey,expiresAtMs,iceServers,maxPeers=8){
- const peers=Array.from({length:Math.max(0,maxPeers-1)},()=>({id:'x'.repeat(16),role:'viewer',forwarding:false}));
+ const peers=Array.from({length:Math.max(0,maxPeers-1)},()=>({id:'x'.repeat(16),role:'viewer',forwarding:false,roomChatVersion:1}));
  const welcome={type:'welcome',roomId,selfId:'x'.repeat(16),role:'viewer',sourceKey,expiresAtMs,peers,iceServers,head,profile:PROFILE_V2};
  if(utf8(JSON.stringify(welcome))>CONTROL_LIMIT_V2)throw Error('V2 welcome exceeds control limit');
 }

@@ -32,6 +32,7 @@ const health = JSON.parse(await fetchBytes('/health')), config = JSON.parse(awai
 assert.equal(health.mediaServer, false);
 assert.equal(config.testMode, false);
 assert.equal(config.socketAuth, 'ticket');
+assert.equal(config.roomChatVersion, 1);
 const assetHashes = {};
 for (const [path, file] of [['/', 'index.html'], ['/app.js', 'dist/app.js']]) {
     assetHashes[path] = hash(await fetchBytes(path));
@@ -55,6 +56,12 @@ try {
     browser=owned.browser;
     for (let i = 0; i < 2; i++)
         contexts.push(await browser.newContext());
+    for (const context of contexts) await context.addInitScript(() => {
+        window.releaseChatLeaks = 0;
+        const RealWS = WebSocket, send = WebSocket.prototype.send;
+        WebSocket.prototype.send = function(data) { if (typeof data === 'string' && data.includes('room-feed-release-fixture')) releaseChatLeaks++; return Reflect.apply(send, this, [data]); };
+        window.WebSocket = new Proxy(RealWS, {construct(target, args, newTarget) { const ws=Reflect.construct(target,args,newTarget);ws.addEventListener('message', event => { if (typeof event.data === 'string' && event.data.includes('room-feed-release-fixture')) releaseChatLeaks++; });return ws; }});
+    });
     fixture = await contexts[0].newPage();
     await fixture.setContent(`<!doctype html><title>${title}</title><canvas width="640" height="360"></canvas><script>const c=document.querySelector('canvas').getContext('2d');let n=0;window.draw=setInterval(()=>{c.fillStyle='#12372c';c.fillRect(0,0,640,360);c.fillStyle='#ffc139';c.fillRect((n++*7)%580,100,60,60)},50);${videoOnly ? '' : "window.audio=new AudioContext();window.osc=audio.createOscillator();const gain=audio.createGain();osc.frequency.value=440;gain.gain.value=.1;osc.connect(gain).connect(audio.destination);osc.start();audio.resume();"}</script>`);
     host = await contexts[0].newPage();
@@ -62,6 +69,7 @@ try {
     for (const p of [host, viewer])
         p.on('request', r => { try {
             const u = new URL(r.url());
+            if (r.url().includes('room-feed-release-fixture') || r.postData()?.includes('room-feed-release-fixture')) unexpectedHttpRequests++;
             if (['http:', 'https:'].includes(u.protocol) && (u.origin !== new URL(base).origin || u.search || !['/', '/app.js', '/api/config', '/api/rooms', '/api/socket-ticket'].includes(u.pathname)))
                 unexpectedHttpRequests++;
         }
@@ -151,6 +159,20 @@ try {
     assert(last.objects > first.objects + 4, 'objects');
     if(independent){assert(observations.every(x=>x.profile==='independent-audio-v2'&&!x.audioError&&!x.videoError),'independent diagnostics');assert(last.audioVerified>0&&last.videoVerified>0,'independent verified objects');}
     assert(observations.every(s => s.errors.length === 0), 'viewer errors');
+    stage = 'room text';
+    await host.waitForFunction(() => !document.querySelector('#chat-send').disabled, null, {timeout:15000});
+    await viewer.waitForFunction(() => !document.querySelector('#chat-send').disabled, null, {timeout:15000});
+    const beforeChatObservation = await sample();
+    await host.fill('#chat-text', 'room-feed-release-fixture-host'); await host.click('#chat-send');
+    await viewer.waitForFunction(() => document.querySelector('#chat-entries').textContent.includes('room-feed-release-fixture-host'));
+    await host.waitForFunction(() => [...document.querySelectorAll('#chat-entries > p')].some(p => p.textContent.includes('room-feed-release-fixture-host') && p.textContent.includes('accepted by 1')));
+    await viewer.fill('#chat-text', 'room-feed-release-fixture-viewer'); await viewer.click('#chat-send');
+    await host.waitForFunction(() => document.querySelector('#chat-entries').textContent.includes('room-feed-release-fixture-viewer'));
+    await viewer.waitForFunction(() => [...document.querySelectorAll('#chat-entries > p')].some(p => p.textContent.includes('room-feed-release-fixture-viewer') && p.textContent.includes('accepted by 1')));
+    assert.equal(await host.evaluate(() => releaseChatLeaks), 0); assert.equal(await viewer.evaluate(() => releaseChatLeaks), 0);
+    await new Promise(resolve => setTimeout(resolve,2000)); const afterChatObservation = await sample();
+    assert(videoOnly ? afterChatObservation.frames > beforeChatObservation.frames && afterChatObservation.time > beforeChatObservation.time + .5 : advancingAv(afterChatObservation,beforeChatObservation,independent), 'playback during chat');
+    const roomText = {bidirectionalAccepted:true,noObservedCoordinatorText:true,playbackAdvanced:true};
     const deliveryHealth = await viewer.locator('#delivery-report').textContent();
     assert.match(deliveryHealth, /Received data rate: [0-9.]+ Mbps/, 'live peer-rate readout');
     assert.match(deliveryHealth, /Cast payload rate: [0-9.]+ Mbps/, 'live cast-rate readout');
@@ -189,7 +211,7 @@ try {
     assert.equal(await host.locator('#room-status').textContent(), 'No room joined');
     await host.unroute('**/api/rooms');
     assert.equal(unexpectedHttpRequests, 0);
-    const common = { passed: true, profile, picture: picture.selection, scope: 'fresh deployed control and matching assets; actual getDisplayMedia generated tab; two Chrome contexts on one Mac', assetHashes, capture, first, last, observations, deliveryMeasurements, sourceHealthySamples, observationIntervals: 12, unexpectedHttpRequests, captureStopped: true, startupTimeoutVerified: true, timeoutObservedMs, separateNetworks: false };
+    const common = { passed: true, profile, picture: picture.selection, scope: 'fresh deployed control and matching assets; actual getDisplayMedia generated tab; two Chrome contexts on one Mac', assetHashes, capture, first, last, observations, roomText, deliveryMeasurements, sourceHealthySamples, observationIntervals: 12, unexpectedHttpRequests, captureStopped: true, startupTimeoutVerified: true, timeoutObservedMs, separateNetworks: false };
     result = videoOnly ? { ...common, advancingVideoSamples, requiredAdvancingVideoSamples: 10, stopDrain } : { ...common, advancingAvSamples, requiredAdvancingAvSamples: 10, physicalAudibility: false, ...(independent?{stopDrain}:{}) };
 }
 catch (error) {

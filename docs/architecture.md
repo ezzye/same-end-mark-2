@@ -73,3 +73,5 @@ Ordinary viewing proposes an initial target of roughly 3–10 seconds capture-to
 ## Implemented family-pilot viewer recovery
 
 The isolated pilot’s [viewer recovery contract](network-handover-2026-11-02.md) adds authenticated exact-member replacement and bounded reconnect after a reported network/path failure. It remains limited to eight participants, bounded live caches and the existing peer media plane. This does not complete the wider traversal, disk-retention, large-swarm or seamless handover design.
+
+The optional [private room feed](decisions/012-private-room-feed.md) uses a separate bounded channel on existing peer connections, with capability metadata only in control. It is an implementation candidate, not evidence of network or physical-device acceptance.

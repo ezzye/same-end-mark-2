@@ -1,6 +1,10 @@
 # Mark 2 improvement programme
 
-## Current focused release: connected sound-priority picture recovery
+## Current focus: private text room feed
+
+On 3 November the owner reports the cast seems to work better and prioritises clip-and-chat over clubs/calendars. This is a limited owner report, not a measured whole-device acceptance. The first bounded social slice is [private room text](decisions/012-private-room-feed.md), with later selectable clips, temporary laptop copies and sourced AI notes reviewed separately. The candidate passed independent review, 425 unit/49 control checks and the controlled mixed-version native cases; exact merged deployment/public evidence is the next gate.
+
+## Previous focused release: connected sound-priority picture recovery
 
 The owner reports Sound priority preview was enabled, lower-data playback on 5G improved, and later picture reserve reached zero while sound continued; manual Rejoin restored the picture. This does not identify the cause. The bounded recovery is deployed in PR 28 at `9c255ed`; [preview picture recovery](preview-picture-recovery-2026-11-02.md) records the controlled comparison, independent review, 412 units/46 core checks, matching 1,656-input merged build and public lower-data ordinary/preview checks. Physical phone acceptance of this release remains the next owner check.
 
@@ -50,3 +54,7 @@ Use matching source, quality, participants and fault conditions when comparing a
 ## Code quality
 
 Prefer small named modules, typed state transitions and explicit ownership/cancellation. Keep pure scheduling/policy logic separate from browser/network effects. Bound queues, retries, timers and cached data. Add tests for observable behaviour and failure boundaries, not implementation mirroring. Avoid broad refactors in the same change as an unmeasured media fix. Keep protocol/version changes explicit and documented.
+
+## Owner priority, 3 November
+
+The owner reports a better test and prioritises clip-and-chat over clubs or calendars. [ADR-012](decisions/012-private-room-feed.md) records the text-only first slice and later clip, storage and AI gates. The report does not establish a cause or replace physical-device acceptance.

@@ -41,3 +41,14 @@ test('ticketless viewer resume reclaims its own place at full capacity',async()=
   await new Promise(r=>setTimeout(r,10));assert.equal(f.c.rooms.get(room.roomId).members.size,8);assert.equal(next.readyState,WebSocket.OPEN);assert.equal(old.readyState,WebSocket.CLOSED);
  }finally{await f.end()}
 });
+
+test('local optional chat capability is advertised and v2 joins have exact fields',async()=>{
+ const f=await fixture();try{
+  const cfg=await (await fetch(f.base+'/api/config')).json();assert.equal(cfg.roomChatVersion,1);
+  const room=(await create(f)).body,host=await wsOpen(f),hw=receive(host);host.send(JSON.stringify({type:'auth',roomId:room.roomId,token:room.hostToken,sourceKey,forwarding:true,roomChatVersion:1}));await hw;
+  const event=receive(host),[old,w]=await join(f,room,room.viewerToken);assert.equal(w.peers[0].roomChatVersion,1);assert.equal((await event).peer.roomChatVersion,undefined);
+  const profile='independent-audio-v2',v2=await (await fetch(f.base+'/api/rooms',{method:'POST',body:JSON.stringify({sourceKey,profile})})).json();
+  for(const bad of [{type:'auth',roomId:v2.roomId,token:v2.hostToken,sourceKey,profile,roomChatVersion:1},{type:'auth',roomId:v2.roomId,token:v2.hostToken,sourceKey,profile,forwarding:true,roomChatVersion:1,extra:1},{type:'auth',roomId:v2.roomId,token:v2.hostToken,sourceKey,profile,forwarding:true,roomChatVersion:2}]){const socket=await wsOpen(f),closed=once(socket,'close');socket.send(JSON.stringify(bad));assert.equal((await closed)[0],1008)}
+  old.close();
+ }finally{await f.end()}
+});
