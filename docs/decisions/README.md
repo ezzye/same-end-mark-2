@@ -29,6 +29,6 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 
 - [016 — Local room timeline](016-room-timeline.md): released unified local-order presentation of bounded chat and selectable clips.
 
-- [017 — Regular clip rounds](017-recurring-clip-rounds.md): candidate one-picker, bounded recurring capture; independent browser and release gates remain pending.
+- [017 — Regular clip rounds](017-recurring-clip-rounds.md): released one-picker, bounded recurring capture; PR 39 public gate passed, physical acceptance remains separate.
 
-- [018 — Local shared-audio transcription](018-local-shared-audio-transcription.md): candidate opt-in local English transcript in the private room timeline; recognition and release gates remain pending.
+- [018 — Local shared-audio transcription](018-local-shared-audio-transcription.md): released opt-in local English transcript for regular clips; signed correctable text, bounded local recognition and controlled public gates passed.

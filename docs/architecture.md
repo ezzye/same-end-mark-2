@@ -84,4 +84,7 @@ The deployed [temporary clip-storage feature](decisions/015-temporary-clip-stora
 
 The released [room timeline](decisions/016-room-timeline.md) presents accepted chat and clip cards in local discovery order while retaining the existing separate source stores and explicit clip actions. It adds no global ordering protocol or chat persistence.
 
-The separately gated [regular clip rounds candidate](decisions/017-recurring-clip-rounds.md) reuses the existing signed clip and peer retrieval path. Capture remains visibly active between rounds until stopped; recipients still explicitly select clips.
+The released [regular clip rounds feature](decisions/017-recurring-clip-rounds.md) reuses the existing signed clip and peer retrieval path. Capture remains visibly active between rounds until stopped; recipients still explicitly select clips.
+
+
+The implemented [optional shared-audio transcript](decisions/018-local-shared-audio-transcription.md) applies only to regular clip rounds in the private chat-room profile, not ordinary live casts. Explicit host preparation downloads a pinned same-origin public English model; an independently owned audio clone is processed locally. No microphone, cloud speech service, programme-media origin or transcript persistence is added. Final bounded, source-signed text and host corrections use the existing private peer channel and the local-order timeline. Source-key verification authenticates the issuer, not the truth of recognition. A room has at most eight participants; displayed text is limited to 200 entries with a 2,000-ID session replay limit. The exact merged deployment and all seven controlled public gates passed; this does not establish physical-device, separate-network or full-match acceptance.
