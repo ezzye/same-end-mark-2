@@ -66,6 +66,7 @@ let session=0,captureRequest=0,controller=new AbortController(),leaving=false,so
 let captureLifetime:CaptureLifetime|undefined,captureCleanup:(()=>void)|undefined;
 let sourceEpoch='',headSequence=0,sourceObjects:ObjectDescriptor[]=[],latestHead:LiveHead|undefined,acceptedSequence=-1,acceptedEpoch='';
 class MembershipOverflowError extends Error {}
+class TicketUpgradeError extends Error {}
 let membershipFloor=0,membershipRevisions=new Map<string,number>();
 let laneStates=new Map<string,Partial<Record<'audio'|'muxed',string>>>();
 let chatReady=new Set<string>();
@@ -130,11 +131,11 @@ async function linkPeer(peer:PeerInfo){
   if(!current())return;display();independentViewer?.pump();
  }catch(error){if(current())throw error;}
 }
-async function connectRoom(info:{roomId:string;token:string;sourceKey:string;profile?:RoomProfile},newRole:'host'|'viewer',forwarding=true,signal=controller.signal){
+async function connectRoom(info:{roomId:string;token:string;sourceKey:string;profile?:RoomProfile},newRole:'host'|'viewer',forwarding=true,signal=controller.signal,retry?:{attempted:boolean;viewerKey:string}){
  if(signal.aborted)throw abortReason(signal);
- const generation=session;role=newRole;roomId=info.roomId;token=info.token;sourceKey=info.sourceKey;roomProfile=info.profile;
+ const generation=session,joinViewerKey=retry?.viewerKey??viewerSessionKey;role=newRole;roomId=info.roomId;token=info.token;sourceKey=info.sourceKey;roomProfile=info.profile;
  const url=config.signalUrl || new URL(config.signalPath!,location.href).href.replace(/^http/,'ws');
- let disposeOutgoing=()=>{},disposeKeepalive=()=>{};let ticket:string|undefined,socket:WebSocket|undefined,joined=false,welcomeSeen=false,joinFailed=false,headFlushing=false,membershipBroken=false;
+ let disposeOutgoing=()=>{},disposeKeepalive=()=>{};let ticket:string|undefined,socket:WebSocket|undefined,joined=false,welcomeSeen=false,joinFailed=false,headFlushing=false,membershipBroken=false,opened=false,receivedBeforeOpen=false;
  // Before welcome the cloud may deliver control messages out of order. Bound
  // storage to 64 messages and 1 MiB (14 lane signals plus signed heads), while
  // the existing 15-second join deadline bounds how long it can remain owned.
@@ -146,7 +147,7 @@ async function connectRoom(info:{roomId:string;token:string;sourceKey:string;pro
  const queueBeforeWelcome=(message:any,size:number)=>{if(!['peer-joined','peer-left','signal','head'].includes(message.type))throw Error('Unexpected room startup message. Rejoin live.');if(size>MAX_CONTROL_BYTES||staged.length>=MAX_STAGED_MESSAGES||stagedBytes+size>MAX_STAGED_BYTES)throw Error('Room startup control limit exceeded. Rejoin live.');staged.push({message,size});stagedBytes+=size;};
  try{
  if(config.socketAuth==='ticket'){
-  const {response,data}=await roomRequest('/api/socket-ticket',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({roomId,token,sourceKey,forwarding,...(config.roomChatVersion===1?{roomChatVersion:1}:{}),...(newRole==='viewer'&&config.viewerResume&&viewerSessionKey?{viewerSessionKey}:{}),...(roomProfile?{profile:roomProfile}:{})})},signal);
+  const {response,data}=await roomRequest('/api/socket-ticket',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({roomId,token,sourceKey,forwarding,...(config.roomChatVersion===1?{roomChatVersion:1}:{}),...(newRole==='viewer'&&config.viewerResume&&joinViewerKey?{viewerSessionKey:joinViewerKey}:{}),...(roomProfile?{profile:roomProfile}:{})})},signal);
   if(!response.ok)throw Error(data.error||'The room invitation is unavailable');ticket=data.ticket;
   if(generation!==session)throw new DOMException('Join cancelled','AbortError');
  }
@@ -157,11 +158,11 @@ async function connectRoom(info:{roomId:string;token:string;sourceKey:string;pro
  await limit(new Promise<void>((resolve,reject)=>{
   abortJoin=()=>{if(!joined)joinFailed=true;reject(abortReason(signal));activeSocket.close()};
   signal.addEventListener('abort',abortJoin,{once:true});if(signal.aborted)abortJoin();
-  activeSocket.onopen=()=>{if(signal.aborted){abortJoin();return}activeSocket.send(JSON.stringify({type:'auth',roomId,token,sourceKey,forwarding,...(config.roomChatVersion===1?{roomChatVersion:1}:{}),...(newRole==='viewer'&&config.viewerResume&&!config.socketAuth&&viewerSessionKey?{viewerSessionKey}:{}),...(roomProfile?{profile:roomProfile}:{})}))};
-  activeSocket.onerror=()=>{if(!joined)joinFailed=true;reject(Error('Cannot reach the private room coordinator'))};
-  activeSocket.onclose=()=>{disposeKeepalive();disposeOutgoing();if(!joined)joinFailed=true;if(!joined&&signal.aborted){reject(abortReason(signal));return}if(generation!==session||leaving){reject(new DOMException('Join cancelled','AbortError'));return}if(joined&&newRole==='viewer'&&config.viewerResume)scheduleRecovery();else message(roomProfile===CHAT_ROOM_PROFILE?'The room connection was interrupted. Leave and start a new room to invite people again.':'The room connection was interrupted. Existing verified playback may continue; use Rejoin live if it stops.',true);reject(Error('The room connection closed'))};
-  activeSocket.onmessage=event=>{void(async()=>{
-   if(generation!==session||membershipBroken||(!joined&&signal.aborted))return;
+  activeSocket.onopen=()=>{if(signal.aborted||generation!==session||ws!==activeSocket){abortJoin();return}opened=true;activeSocket.send(JSON.stringify({type:'auth',roomId,token,sourceKey,forwarding,...(config.roomChatVersion===1?{roomChatVersion:1}:{}),...(newRole==='viewer'&&config.viewerResume&&!config.socketAuth&&joinViewerKey?{viewerSessionKey:joinViewerKey}:{}),...(roomProfile?{profile:roomProfile}:{})}))};
+  activeSocket.onerror=()=>{if(ws!==activeSocket)return;if(!joined)joinFailed=true;reject(ticket&&!opened&&!receivedBeforeOpen?new TicketUpgradeError('Cannot reach the private room coordinator'):Error('Cannot reach the private room coordinator'))};
+  activeSocket.onclose=()=>{if(ws!==activeSocket)return;disposeKeepalive();disposeOutgoing();if(!joined)joinFailed=true;if(!joined&&signal.aborted){reject(abortReason(signal));return}if(generation!==session||leaving){reject(new DOMException('Join cancelled','AbortError'));return}if(!joined&&ticket&&!opened&&!receivedBeforeOpen){reject(new TicketUpgradeError('Cannot reach the private room coordinator'));return}if(joined&&newRole==='viewer'&&config.viewerResume)scheduleRecovery();else message(roomProfile===CHAT_ROOM_PROFILE?'The room connection was interrupted. Leave and start a new room to invite people again.':'The room connection was interrupted. Existing verified playback may continue; use Rejoin live if it stops.',true);reject(Error('The room connection closed'))};
+  activeSocket.onmessage=event=>{if(!opened)receivedBeforeOpen=true;void(async()=>{
+   if(generation!==session||ws!==activeSocket||membershipBroken||(!joined&&signal.aborted))return;
    const m=JSON.parse(event.data);if(!m||typeof m!=='object'||Array.isArray(m))throw Error('Invalid room message');if(m.type==='error'){lastControlError=m.message==='Control request rejected'?'Control request rejected':'other';throw Error(m.message||'Room request rejected')}
    if(m.type===undefined)throw Error(classifyUntypedMessage(m));
    if(!welcomeSeen&&m.type!=='welcome'){queueBeforeWelcome(m,sizeOf(m));return;}
@@ -206,10 +207,11 @@ async function connectRoom(info:{roomId:string;token:string;sourceKey:string;pro
     const member=peers.get(m.from),transport=activeEngine();try{await transport?.handleSignal(m.from,m.data);}catch(error){if(generation===session&&activeEngine()===transport&&peers.get(m.from)===member)throw error;}return;
    }
    if(m.type==='head'){if(roomProfile===CHAT_ROOM_PROFILE){activeSocket.close();throw Error('Unexpected media in chat room.');}if(headFlushing)enqueueHead(m.head);else await acceptHead(m.head);}
-  })().catch(error=>{if(generation!==session)return;if(error instanceof MembershipOverflowError&&joined){membershipBroken=true;peersEnabled=false;activeEngine()?.close();peers.clear();peerStates.clear();display();if(newRole==='viewer'&&config.viewerResume)scheduleRecovery();else message('Room membership changed too often. Use Rejoin live.',true);return}if(!joined)joinFailed=true;if(error instanceof ViewingUnavailableError && joined){void leave().catch(()=>{}).then(()=>{if(session===generation+1)failure(error)});}else if(joined)failure(error);reject(error)})};
+  })().catch(error=>{if(generation!==session||ws!==activeSocket)return;if(error instanceof MembershipOverflowError&&joined){membershipBroken=true;peersEnabled=false;activeEngine()?.close();peers.clear();peerStates.clear();display();if(newRole==='viewer'&&config.viewerResume)scheduleRecovery();else message('Room membership changed too often. Use Rejoin live.',true);return}if(!joined)joinFailed=true;if(error instanceof ViewingUnavailableError && joined){void leave().catch(()=>{}).then(()=>{if(session===generation+1)failure(error)});}else if(joined)failure(error);reject(error)})};
  }), 'Room join').finally(()=>signal.removeEventListener('abort',abortJoin));}catch(error){
   disposeKeepalive();disposeOutgoing();const reason=signal.aborted?abortReason(signal):error;
-  if(socket){socket.onmessage=null;socket.onclose=null;socket.onerror=null;socket.close()}
+  if(socket){socket.onopen=null;socket.onmessage=null;socket.onclose=null;socket.onerror=null;socket.close()}
+  if(reason instanceof TicketUpgradeError&&newRole==='viewer'&&!retry?.attempted&&!signal.aborted&&generation===session&&!leaving)return connectRoom(info,newRole,forwarding,signal,{attempted:true,viewerKey:joinViewerKey});
   if(generation===session)await leave();
   throw reason;
  }
