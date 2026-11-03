@@ -1,5 +1,7 @@
 import {build} from 'esbuild';
-import {readFile} from 'node:fs/promises';
+import {readFile, mkdir, writeFile, readdir} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
+import {ASR_MODEL, ASR_RUNTIME, ASR_HTTP_ASSETS} from './asr-assets.mjs';
 import './scripts/patch-mediabunny.mjs';
 
 // Distribute the complete notices with the bundled verifier, even when the
@@ -14,3 +16,28 @@ await build({
   outfile:'dist/app.js', target:['chrome120','safari17'], sourcemap:false,
   banner:{js:notices.join('\n')},
 });
+
+// The model is an explicit preparation step; ordinary source builds work without
+// its 31 MB download. Release packaging separately requires every pinned part.
+await mkdir('dist/asr', {recursive:true});
+const licenseRoot=new URL('../../transcription/',import.meta.url);
+const licenseFiles=['WHISPER-CPP-LICENSE.txt','OPENAI-WHISPER-LICENSE.txt',...(await readdir(new URL('runtime-licenses/',licenseRoot))).sort().map(name=>'runtime-licenses/'+name)];
+const transcriptionNotices=await Promise.all(licenseFiles.map(async name=>name+'\n\n'+await readFile(new URL(name,licenseRoot),'utf8')));
+await writeFile('dist/asr/NOTICE.txt',transcriptionNotices.join('\n\n------------------------------\n\n'));
+for (const [path, asset] of Object.entries(ASR_HTTP_ASSETS)) {
+  if (!asset.vendor) continue;
+  const bytes = await readFile(new URL('../../transcription/vendor/' + asset.vendor, import.meta.url));
+  if (createHash('sha256').update(bytes).digest('hex') !== asset.sha256) throw Error('Pinned transcription runtime changed.');
+  await writeFile('dist' + path, bytes);
+}
+for (const [entry, path] of [['src/transcription-worker.ts', ASR_RUNTIME.worker], ['src/transcription-audio-worklet.ts', ASR_RUNTIME.worklet]]) {
+  await build({entryPoints:[entry],bundle:true,platform:'browser',format:'iife',outfile:'dist'+path,target:['chrome120','safari17'],sourcemap:false});
+}
+let model;
+try { model = await readFile('.local/asr/ggml-tiny.en-q5_1.bin'); }
+catch (error) { if (error.code !== 'ENOENT') throw error; }
+if (model) {
+  if (model.length !== ASR_MODEL.bytes || createHash('sha256').update(model).digest('hex') !== ASR_MODEL.sha256) throw Error('Pinned transcription model changed.');
+  let offset=0;
+  for (const part of ASR_MODEL.parts) { await writeFile('dist'+part.path,model.subarray(offset,offset+part.bytes)); offset+=part.bytes; }
+}

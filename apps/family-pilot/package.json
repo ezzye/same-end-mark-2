@@ -8,7 +8,7 @@
     "build": "node build.mjs",
     "start": "node server.mjs",
     "check": "tsc --noEmit",
-    "test": "node --test checks/control.test.mjs checks/aws-control.test.mjs checks/network-cloud-routing.test.mjs checks/authority.test.mjs checks/authority-adversarial.test.mjs checks/authority-v2.test.mjs",
+    "test": "node --test checks/control.test.mjs checks/aws-control.test.mjs checks/network-cloud-routing.test.mjs checks/authority.test.mjs checks/authority-adversarial.test.mjs checks/authority-v2.test.mjs checks/asr-assets.test.mjs",
     "test:peers": "node checks/peer-browser.mjs && node checks/peer-lifecycle.mjs && node checks/peer-race.mjs && node checks/peer-signal-order.mjs",
     "test:stress": "node checks/peer-stress.mjs",
     "test:media": "node checks/media-continuous.mjs",
@@ -19,7 +19,8 @@
     "test:independent:unit": "node checks/independent-unit-suite.mjs",
     "test:stability": "node checks/stability-suite.mjs",
     "test:release": "node checks/release-browser.mjs",
-    "test:picture-presets": "node checks/picture-presets-browser.mjs"
+    "test:picture-presets": "node checks/picture-presets-browser.mjs",
+    "prepare:transcription": "node scripts/prepare-asr-model.mjs"
   },
   "dependencies": {
     "@noble/curves": "2.4.0",

@@ -2,6 +2,7 @@ import {CHAT_ROOM_PROFILE} from './room-profile.mjs';
 import http from 'node:http';
 import {isDeepStrictEqual} from 'node:util';
 import {readFile} from 'node:fs/promises';
+import {ASR_HTTP_ASSETS} from './asr-assets.mjs';
 import {randomBytes,createHash,timingSafeEqual} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {WebSocketServer,WebSocket} from 'ws';
@@ -59,7 +60,7 @@ export function createControlServer(options={}){
  const maxRooms=options.maxRooms??32, maxPeers=options.maxPeers??8;
  const iceServers=options.iceServers??JSON.parse(process.env.PILOT_ICE_SERVERS||'[{"urls":"stun:stun.l.google.com:19302"}]');
  const allowedOrigins=new Set(options.allowedOrigins??(process.env.PILOT_ALLOWED_ORIGINS||'').split(',').filter(Boolean));
- const security={ 'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Cache-Control':'no-store','Permissions-Policy':'camera=(), microphone=(self), display-capture=(self)','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; connect-src 'self' ws: wss:; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"};
+ const security={ 'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Cache-Control':'no-store','Permissions-Policy':'camera=(), microphone=(), display-capture=(self)','Content-Security-Policy':"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; connect-src 'self' ws: wss:; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"};
  const isLoopback=req=>['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
  const allowed=(req)=>{const address=server.address();if(!address||typeof address==='string')return false;const port=address.port;const host=req.headers.host;if(typeof host!=='string')return false;const validHosts=new Set([`127.0.0.1:${port}`,`localhost:${port}`,`[::1]:${port}`]);for(const origin of allowedOrigins){try{validHosts.add(new URL(origin).host)}catch{}}if(!validHosts.has(host))return false;const origin=req.headers.origin;if(!origin)return true;return allowedOrigins.has(origin)||((host===`127.0.0.1:${port}`||host===`localhost:${port}`||host===`[::1]:${port}`)&&origin===`http://${host}`);};
  const limit=(req)=>{const key=req.socket.remoteAddress||'unknown',now=Date.now();const old=limiter.get(key)||{at:now,n:0};if(now-old.at>60000){old.at=now;old.n=0}old.n++;limiter.set(key,old);if(limiter.size>10000)limiter.clear();return old.n<=creationLimit};
@@ -81,6 +82,11 @@ export function createControlServer(options={}){
    }
    if(req.method==='GET'&&['/','/app.js'].includes(req.url)){
     const js=req.url==='/app.js';const body=await readFile(new URL(js?'./dist/app.js':'./index.html',import.meta.url));res.writeHead(200,{...security,'Content-Type':js?'text/javascript; charset=utf-8':'text/html; charset=utf-8'});res.end(body);return;
+   }
+   if(req.method==='GET'&&Object.hasOwn(ASR_HTTP_ASSETS,req.url)){
+    const asset=ASR_HTTP_ASSETS[req.url],body=await readFile(new URL('./dist'+req.url,import.meta.url));
+    if(asset.bytes!==undefined&&body.length!==asset.bytes)throw Error('Transcription asset is incomplete');
+    res.writeHead(200,{...security,'Content-Type':asset.mime,'Content-Length':body.length});res.end(body);return;
    }
    return reply(res,404,{error:'Not found'});
   }catch{return reply(res,400,{error:'Request rejected'})}

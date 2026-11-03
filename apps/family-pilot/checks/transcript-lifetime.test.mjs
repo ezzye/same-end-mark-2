@@ -1,0 +1,9 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {build} from 'esbuild';
+const built=await build({entryPoints:['src/transcript-lifetime.ts'],bundle:true,platform:'node',format:'esm',write:false});
+const {createTranscriptLifetime}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
+const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve}};
+test('stopping a held start aborts immediately and stops a late handle',async()=>{const lifetime=createTranscriptLifetime(),source=new AbortController(),held=deferred();let signal,stops=0;const start=lifetime.start(source.signal,s=>{signal=s;return held.promise});assert.equal(signal.aborted,false);lifetime.stop();assert.equal(signal.aborted,true);assert.equal(source.signal.aborted,false);held.resolve({stop:async()=>{stops++}});assert.equal(await start,false);assert.equal(stops,1)});
+test('source end aborts a pending recognizer and stops its late handle',async()=>{const lifetime=createTranscriptLifetime(),source=new AbortController(),held=deferred();let signal,stops=0;const start=lifetime.start(source.signal,s=>{signal=s;return held.promise});source.abort();assert.equal(signal.aborted,true);held.resolve({stop:async()=>{stops++}});assert.equal(await start,false);assert.equal(stops,1)});
+test('replacement stops the old recognizer and leaves the new one independent',async()=>{const lifetime=createTranscriptLifetime(),source=new AbortController();let oldSignal,newSignal,stops=0;await lifetime.start(source.signal,async s=>{oldSignal=s;return {stop:async()=>{stops++}}});await lifetime.start(source.signal,async s=>{newSignal=s;return {stop:async()=>{stops++}}});assert.equal(oldSignal.aborted,true);assert.equal(newSignal.aborted,false);assert.equal(stops,1);lifetime.stop();assert.equal(newSignal.aborted,true);assert.equal(stops,2)});

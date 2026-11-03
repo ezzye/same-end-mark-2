@@ -9,7 +9,20 @@ npm run build >/dev/null
 ./node_modules/.bin/esbuild infra/aws-control.mjs --bundle --platform=node --format=esm --target=node22 --external:@aws-sdk/* --banner:js="import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" --outfile="$work/aws-control.mjs" >/dev/null
 cp index.html "$work/index.html"
 cp dist/app.js "$work/app.js"
-(cd "$work" && zip -q control.zip aws-control.mjs index.html app.js)
+# Every model part stays below the bounded Function URL response size. The
+# application serves public model/code assets; room audio never enters this ZIP.
+node --input-type=module - "$work" <<'JS'
+import {readFile,mkdir,writeFile} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
+import {ASR_HTTP_ASSETS} from './asr-assets.mjs';
+const output=process.argv[2];await mkdir(output+'/asr',{recursive:true});
+for(const [path,asset] of Object.entries(ASR_HTTP_ASSETS)){
+ const bytes=await readFile('dist'+path);
+ if(bytes.length>4*1024*1024||asset.bytes!==undefined&&bytes.length!==asset.bytes||asset.sha256&&createHash('sha256').update(bytes).digest('hex')!==asset.sha256)throw Error('Incomplete or changed local transcription asset: '+path);
+ await writeFile(output+path,bytes);
+}
+JS
+(cd "$work" && zip -qr control.zip aws-control.mjs index.html app.js asr)
 if [[ "$mode" == "--prepare" ]]; then
   out="${2:-$PWD/infra/aws-control-package.zip}"
   cp "$work/control.zip" "$out"

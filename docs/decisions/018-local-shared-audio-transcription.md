@@ -1,0 +1,13 @@
+# 018: Optional local shared-audio transcription
+
+Status: implementation and acceptance in progress. This decision is not evidence of a deployed or accepted feature.
+
+The host may opt into an English automatic transcript for regular clip rounds. The host explicitly prepares the local model before use; joining, enabling the option, or starting capture does not initiate its download. The recognizer observes a clone of the audio already selected for regular clips, including the gaps between clips. It does not request a microphone or another screen picker. Recognition failures and stopping transcription do not stop clip capture. A capture without shared sound reports that state.
+
+Only final transcript text is sent over the existing private peer connection. Entries and revisions are bounded, validated against the room and invitation source key and signed by the host. Participants see the text as an automatic transcript, which may be inaccurate; the host can issue a clearly marked correction. The feed orders entries by local arrival and retains text in memory only. Connected peers receive new entries; there is no transcript history catch-up. The visible store holds at most 200 entries, and a bounded 2,000-ID session replay set prevents evicted entries being reintroduced; new entries stop at that limit. This does not provide a read receipt, and text already received by another participant cannot be recalled. Older clients may ignore the new message type while continuing to use chat.
+
+Times are approximate shared-audio offsets from the start of the current capture, not a match clock or programme time. A transcript is not associated with a clip unless a reliable relationship is established; the initial implementation reports that association as unknown. No programme audio or transcript is sent to an ASR service. The local model is a same-origin application asset, not programme media; the download is explicit and may be cached on the device.
+
+Release requires actual shared-audio recognition and privacy/lifecycle checks, including capture ownership, no microphone, no media or transcript requests to remote recognition services, and clip/chat regressions. Simulated segments and signed-message tests do not prove recognition. Browser testing and later physical-device, network and long-session acceptance remain distinct.
+
+The current single-thread local engine test used approximately 650 MiB heap within a 768 MiB limit. Ten-second audio windows aim to improve processing margin; an initial lag of roughly 15–25 seconds is expected and varies by device. This is a local test observation, not a performance guarantee or broad-device acceptance.
