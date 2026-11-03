@@ -73,4 +73,6 @@ After the selectable-clip release gate passed at `9ef460b`, the next stage is th
 
 ## Released: unified room timeline
 
-The owner reports that clips and temporary browser copies work and requested a unified scrolling conversation, followed by optional regular clip rounds. [ADR-016](decisions/016-room-timeline.md) records the first stage released after independent review and its own public gate. Optional regular rounds are now a separate candidate in [ADR-017](decisions/017-recurring-clip-rounds.md).
+The owner reports that clips and temporary browser copies work and requested a unified scrolling conversation, followed by optional regular clip rounds. [ADR-016](decisions/016-room-timeline.md) records the first stage released after independent review and its own public gate. Optional regular rounds are now a separate released stage in [ADR-017](decisions/017-recurring-clip-rounds.md).
+
+The recurring-clips stage was merged in PR 39 at `31cd90c` after its separate local critic gate. ADR-017 records 518 unit and 51 coordinator checks, a real two-round native timing sample, and the seven-case deployed gate with matching reviewed payloads. The owner then supplied live-reporting examples with mixed chat, screen clips, scores, facts, AI commentary and transcripts, and selected shared audio-to-text next. That is a separately gated stage; those automatic feed functions are not claimed by this release.

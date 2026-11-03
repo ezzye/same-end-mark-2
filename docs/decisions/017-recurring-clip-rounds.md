@@ -1,6 +1,6 @@
 # ADR-017: optional regular clip rounds
 
-Status: implementation candidate. Independent review, actual browser capture, deployment, public checks and owner acceptance remain separate gates.
+Status: merged in PR 39 at `31cd90cbe870d64cecfaa28a35f294d6b9cdfb05` and deployed. The controlled public release gate passed; owner acceptance remains separate.
 
 After the separately released room timeline, a room host may choose a tab or screen once to start regular clips. The app targets 179 seconds per round with at least five minutes between round starts; timer delays may yield a slightly longer recording within the three-minute limit. Screen or tab sharing remains active between clips until Stop rounds, leaving the room, source ending or an error. The browser may suspend JavaScript; the app checks elapsed time when it resumes and discards an overlong partial clip. It does not promise that a suspended page can stop a track at an exact wall-clock instant. Missed rounds are skipped without backfill.
 
@@ -9,3 +9,15 @@ Each round clones the selected capture tracks for the existing lower-data publis
 The timing policy uses both monotonic and wall elapsed time to detect delayed callbacks conservatively. A recording that is observed at or beyond 180 seconds is discarded; a delayed gap starts only at a future interval, with a small scheduling tolerance. Existing browser indicators remain the source of truth for ongoing capture. Screen capture selection requires user activation and cloned tracks retain a shared source as described by the [Screen Capture specification](https://www.w3.org/TR/screen-capture/) and [Media Capture and Streams](https://www.w3.org/TR/mediacapture-streams/).
 
 Unit checks do not establish actual multi-round timing, picture or sound, hardware behaviour, separate-network use or event-length endurance. Those require the separate controlled browser and release gates and any later owner testing.
+
+## Controlled local gate
+
+Independent adversarial source and receipt review found no remaining concrete blocker. Typecheck and build passed, with 518 unit checks across 61 files and 51 coordinator checks. The initial coordinator attempt was blocked from opening loopback connections by the local execution restriction; the permitted rerun passed and both logs remain retained. A clean exact-merge build matched all 1,687 recorded app, dependency, fixture and bundle inputs. The deployed three-payload package and served index/app matched that release; the hosting capability and existing metadata-only stack were preserved.
+
+The native browser flow passed fifteen predefined checks. Two real recordings measured 178.956 and 179.026 seconds, with starts 300.0008 seconds apart. The viewer decoded generated video and a 440 Hz tone only after explicit Get/Play. The original capture stayed live between clips while completed recording clones ended. The flow separately injected a source-ended event in the real gap, delayed delivery of already selected capture streams after Stop/Leave, and advanced both elapsed clocks for an overdue-wake fault after the production timing sample. It verified capture cleanup, discarded unfinished work, continued chat, and observed no clip markers or media heads on the coordinator connection. Manual audio and picture-only clip regressions each passed eleven checks, including an older chat client.
+
+The flat generated clips were about 2.66 MB each. This does not measure worst-case bitrate or repeated high-data capacity endurance. Memory-only clips remain limited to 32 MiB and can fill after one or two large clips; opt-in storage on the affected device can offload verified copies, subject to its existing 128 MiB logical limit and browser availability. Refresh/rejoin clears memory and local text history. Physical device sound, Android/Windows/MacBook combinations, separate networks, actual native chooser cancellation, screen-reader behavior and full-event acceptance are distinct from this controlled one-Mac Chrome run.
+
+## Public release gate
+
+The seven sequential deployed checks passed with the frozen inputs unchanged after every case: regular rounds (15), timeline (14), temporary storage (13), selectable clips (10), and chat (8), plus ordinary and sound-priority casts with twelve advancing generated A/V sample windows each. Public rounds measured a 300.0012-second start interval and 178.956/179.026-second clips. Source/fixture errors were absent and owned browser cleanup passed. These use the existing public coordinator from browser contexts on one Mac; they do not establish separate household networks or physical device sound.
