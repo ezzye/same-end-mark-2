@@ -5,7 +5,7 @@ import {build} from 'esbuild';
 
 const stubs={
  './capture-profile':`export const declaredSoundProfile=()=>'';export const profileNotice=()=>'';`,
- './viewing-capability':`export function checkViewerCapabilities(){};export function selectMediaSource(mime){return globalThis.__fixture.selectMediaSource(mime)};export class ViewingUnavailableError extends Error{}`,
+ './viewing-capability':`export function checkRoomCapabilities(){};export function checkViewerCapabilities(){};export function selectMediaSource(mime){return globalThis.__fixture.selectMediaSource(mime)};export class ViewingUnavailableError extends Error{}`,
  './pipeline-trace':`export function enableTrace(){};export function trace(){};export function traceSnapshot(){return []}`,
  './peer-engine':`export const createPeerEngine=o=>globalThis.__fixture.createEngine(o);`,
  './peer-engine-v2':`export const createPeerEngineV2=o=>globalThis.__fixture.createEngine(o);`,
@@ -20,9 +20,9 @@ const stubs={
 };
 
 const source=await readFile('src/app.ts','utf8');
-const connectCall="await connectRoom({roomId:id,token:join,sourceKey:key,profile:mode===INDEPENDENT_AUDIO_PROFILE?INDEPENDENT_AUDIO_PROFILE:undefined},'viewer',forwarding)";
+const connectCall="await connectRoom({roomId:id,token:join,sourceKey:key,profile:mode===INDEPENDENT_AUDIO_PROFILE?INDEPENDENT_AUDIO_PROFILE:mode===CHAT_ROOM_PROFILE?CHAT_ROOM_PROFILE:undefined},'viewer',forwarding)";
 const app=source.replace(connectCall,'await globalThis.__fixture.connect(forwarding,controller.signal)')
-  .replace('if(config.testMode)enableAudioMeasurement();','');
+  .replace('if(config.testMode&&roomProfile!==CHAT_ROOM_PROFILE)enableAudioMeasurement();','');
 assert.notEqual(app,source);
 const built=await build({stdin:{contents:app,resolveDir:process.cwd()+'/src',sourcefile:'app.ts',loader:'ts'},
   bundle:true,platform:'node',format:'esm',write:false,

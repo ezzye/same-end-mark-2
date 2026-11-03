@@ -1,7 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';import {build} from 'esbuild';
 const stubs={
  './capture-profile':`export const declaredSoundProfile=()=>'';export const profileNotice=()=>'';`,
- './viewing-capability':`export function checkViewerCapabilities(){};export function selectMediaSource(mime){return globalThis.__fixture.selectMediaSource(mime)};export class ViewingUnavailableError extends Error{}`,
+ './viewing-capability':`export function checkRoomCapabilities(){};export function checkViewerCapabilities(){};export function selectMediaSource(mime){return globalThis.__fixture.selectMediaSource(mime)};export class ViewingUnavailableError extends Error{}`,
  './pipeline-trace':`export function enableTrace(){};export function trace(){};export function traceSnapshot(){return []}`,
  './peer-engine':`export const createPeerEngine=o=>globalThis.__fixture.createEngine(o);`,
  './peer-engine-v2':`export const createPeerEngineV2=o=>globalThis.__fixture.createEngine(o);`,
@@ -15,7 +15,7 @@ const stubs={
  './authority':`export function createSourceIdentity(){};export function randomKey(){return 'K'.repeat(43)};export function signHead(){};export const verifyHead=(...a)=>globalThis.__fixture.verifyHead(...a);`,
 };
 const original=await readFile('src/app.ts','utf8');
-const call="await connectRoom({roomId:id,token:join,sourceKey:key,profile:mode===INDEPENDENT_AUDIO_PROFILE?INDEPENDENT_AUDIO_PROFILE:undefined},'viewer',forwarding)";
+const call="await connectRoom({roomId:id,token:join,sourceKey:key,profile:mode===INDEPENDENT_AUDIO_PROFILE?INDEPENDENT_AUDIO_PROFILE:mode===CHAT_ROOM_PROFILE?CHAT_ROOM_PROFILE:undefined},'viewer',forwarding)";
 const app=original.replace(call,"await globalThis.__previewFixture.connect(controller.signal,forwarding)");assert.notEqual(app,original);
 const built=await build({stdin:{contents:app+`\nwindow.__previewTest={prepare:(viewer)=>{config={testMode:false,maxPeers:4,signalPath:'/signal',viewerResume:true};role='viewer';roomProfile=INDEPENDENT_AUDIO_PROFILE;viewerSessionKey='K'.repeat(43);lastInvitation='http://localhost/#room=room&join='+('J'.repeat(43))+'&source='+('A'.repeat(43))+'&mode=independent-audio-v2';wantsPlay=true;independentViewer=viewer;peers.set('p',{id:'p',role:'host',forwarding:true});peerStates.set('p','connected');laneStates.set('p',{audio:'connected',muxed:'connected'});},lane:(track,state)=>{laneStates.get('p')[track]=state;},sample:samplePictureWatchdog,stats:()=>({pictureEpisodes,pictureTimer,pictureJoining,recoveryAttempts,role,leaving,eligible:pictureObservation().eligible}),reset:()=>{cancelRecovery();pictureWatchdog.reset();pictureEpisodes=0;pictureLimitNotified=false;},networkReset:()=>{cancelRecoveryTimer();recoveryAttempts=0;},setAttempts:n=>{recoveryAttempts=n;},manual:()=>joinInvitation(lastInvitation,selectedForwarding()),pause:()=>$('pause').onclick?.(new MouseEvent('click')),leave:()=>$('leave').onclick?.(new MouseEvent('click'))};`,resolveDir:process.cwd()+'/src',sourcefile:'app.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'app-boundaries',setup(b){b.onResolve({filter:/^\.\//},a=>stubs[a.path]?{path:a.path,namespace:'stub'}:undefined);b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}));}}]});
 const data='data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64');

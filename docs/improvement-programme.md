@@ -58,3 +58,7 @@ Prefer small named modules, typed state transitions and explicit ownership/cance
 ## Owner priority, 3 November
 
 The owner reports a better test and prioritises clip-and-chat over clubs or calendars. [ADR-012](decisions/012-private-room-feed.md) records the text-only first slice and later clip, storage and AI gates. The report does not establish a cause or replace physical-device acceptance.
+
+## Next candidate: start a private chat room
+
+[ADR-013](decisions/013-private-chat-room.md) records the separate chat-room entry and its limits. The owner's 3 November report of improved casting and working chat, including a four-participant Android screenshot, is a narrow manual observation. No wider device or network acceptance is implied. Clips, disk copies and AI remain future scope.

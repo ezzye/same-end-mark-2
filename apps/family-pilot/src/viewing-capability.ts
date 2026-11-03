@@ -21,9 +21,8 @@ export class ViewingUnavailableError extends Error {
   }
 }
 
-export function checkViewerCapabilities(): void {
+export function checkRoomCapabilities(): void {
   if (
-    !constructors().length ||
     typeof RTCPeerConnection !== "function" ||
     typeof WebSocket !== "function" ||
     !globalThis.isSecureContext ||
@@ -32,9 +31,14 @@ export function checkViewerCapabilities(): void {
     typeof globalThis.crypto.getRandomValues !== "function"
   ) {
     throw new Error(
-      "This browser cannot join the cast. Update your device and browser, open the invitation in a regular browser, or try another device.",
+      "This browser cannot join the room. Update your device and browser, open the invitation in a regular browser, or try another device.",
     );
   }
+}
+
+export function checkViewerCapabilities(): void {
+  checkRoomCapabilities();
+  if (!constructors().length) throw new ViewingUnavailableError();
 }
 
 export function selectMediaSource(mime: string): MediaSourceConstructor {

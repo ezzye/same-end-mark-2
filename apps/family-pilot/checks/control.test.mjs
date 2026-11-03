@@ -52,3 +52,12 @@ test('local optional chat capability is advertised and v2 joins have exact field
   old.close();
  }finally{await f.end()}
 });
+
+test('chat rooms bind profile and chat capability and reject heads',async()=>{const f=await fixture();try{
+ const profile='semk2-room/1',cfg=await (await fetch(f.base+'/api/config')).json();assert.equal(cfg.chatRoomProfile,profile);
+ const createRoom=body=>fetch(f.base+'/api/rooms',{method:'POST',body:JSON.stringify(body)});
+ for(const body of [{sourceKey,profile:'unknown'},{sourceKey,profile,extra:1},{sourceKey:'B'.repeat(43),profile}])assert.equal((await createRoom(body)).status,400);
+ const room=await (await createRoom({sourceKey,profile})).json();
+ for(const body of [{type:'auth',roomId:room.roomId,token:room.hostToken,sourceKey,forwarding:true,profile},{type:'auth',roomId:room.roomId,token:room.hostToken,sourceKey,forwarding:true,profile,roomChatVersion:1,extra:1},{type:'auth',roomId:room.roomId,token:room.hostToken,sourceKey,forwarding:true,roomChatVersion:1}]){const ws=await wsOpen(f),closed=once(ws,'close');ws.send(JSON.stringify(body));assert.equal((await closed)[0],1008)}
+ const host=await wsOpen(f),welcome=receive(host);host.send(JSON.stringify({type:'auth',roomId:room.roomId,token:room.hostToken,sourceKey,forwarding:true,profile,roomChatVersion:1}));const w=await welcome;assert.equal(w.profile,profile);assert.equal(w.head,null);const closed=once(host,'close');host.send(JSON.stringify({type:'head',head:{}}));assert.equal((await closed)[0],1008);
+ }finally{await f.end()}});
