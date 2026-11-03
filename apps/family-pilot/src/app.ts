@@ -1,3 +1,5 @@
+import {createRoomTimeline} from './room-timeline';
+import {createTimelineView} from './timeline-view';
 import {createClipRoom} from './clip-room';
 import {CLIP_MAX_BYTES,CLIP_MAX_OBJECTS} from './clip-contract';
 import {startChatKeepalive} from './chat-keepalive';
@@ -74,25 +76,30 @@ class TicketUpgradeError extends Error {}
 let membershipFloor=0,membershipRevisions=new Map<string,number>();
 let laneStates=new Map<string,Partial<Record<'audio'|'muxed',string>>>();
 let chatReady=new Set<string>();
-const clips=createClipRoom();
-const feed=createRoomFeed((id,raw)=>activeEngine()?.sendChat(id,raw)??false,()=>renderFeed());
+const timeline=createRoomTimeline();
+const timelineView=createTimelineView($<HTMLOListElement>('room-timeline'),$('timeline-announcement'),$<HTMLButtonElement>('timeline-latest'),
+ id=>({available:clips.available(id),local:clips.has(id),busy:clips.busy||!!clipCapture}),
+ (id,action)=>{if(action==='skip'){clipNotice('Skipped. No clip was retrieved.');return}if(action==='play'){void playClip(id);return}void getClip(id)});
+const clips=createClipRoom(card=>{if(timeline.addClip(card))timelineView.announce('clip')});
+const feed=createRoomFeed((id,raw)=>activeEngine()?.sendChat(id,raw)??false,()=>renderFeed(),()=>Date.now(),entry=>{if(timeline.addText(entry))timelineView.announce('text')});
+function renderTimeline(){timelineView.render(timeline.reconcile(feed.entries,clips.list()))}
+
 
 type ClipCapture={generation:number;request:number;controller:AbortController;release?:()=>void;publisher?:Publisher;timer?:ReturnType<typeof setTimeout>;objects:MediaInput[];bytes:number;startedAt:number;finishing:boolean;failed?:Error};
 let clipCapture:ClipCapture|undefined;
 let lastClipCount=0,storageRequest=0,storageDeleting=false;
 let storageMessage='Temporary browser copies are off. Clips use memory only.';
 let clipDownload:AbortController|undefined,clipUrl='',clipExpiryTimer:ReturnType<typeof setTimeout>|undefined;
-function clearClipPlayer(){if(clipExpiryTimer)clearTimeout(clipExpiryTimer);clipExpiryTimer=undefined;const video=$<HTMLVideoElement>('clip-player');if(video){try{video.pause();video.removeAttribute('src');video.load()}catch{}video.classList.add('hidden')}if(clipUrl)URL.revokeObjectURL(clipUrl);clipUrl=''}
+function clearClipPlayer(){const playerHadFocus=!!$('clip-player')?.contains(document.activeElement);if(playerHadFocus){try{$('timeline-latest').focus({preventScroll:true})}catch{$('timeline-latest').focus()}}if(clipExpiryTimer)clearTimeout(clipExpiryTimer);clipExpiryTimer=undefined;const video=$<HTMLVideoElement>('clip-player');if(video){try{video.pause();video.removeAttribute('src');video.load()}catch{}video.classList.add('hidden')}if(clipUrl)URL.revokeObjectURL(clipUrl);clipUrl=''}
 function cancelClipOperation(){captureRequest++;const capture=clipCapture;clipCapture=undefined;if(capture){if(capture.timer)clearTimeout(capture.timer);capture.controller.abort();capture.release?.();void capture.publisher?.stop().catch(()=>{})}clipDownload?.abort();clipDownload=undefined;}
 function clipNotice(text:string){const e=$('clip-status');if(e)e.textContent=text}
 function renderClips(){
- const container=$('clip-cards');if(!container||typeof container.replaceChildren!=='function')return;container.replaceChildren();
- const visibleCards=clips.list();lastClipCount=visibleCards.length;for(const card of visibleCards){const item=document.createElement('div');item.dataset.clipId=card.clipId;const label=document.createElement('p');const available=clips.available(card.clipId),local=clips.has(card.clipId);label.textContent=`${card.caption} · ${(card.durationMs/1000).toFixed(1)} seconds · ${(card.totalBytes/1048576).toFixed(1)} MiB · ${local?'Ready on this device':available?`${available} peer${available===1?' reports':'s report'} a copy`:'Waiting for a peer copy'}`;item.append(label);
-  for(const action of ['get','skip','play'] as const){const button=document.createElement('button');button.dataset.action=action;button.textContent=action==='get'?'Get clip':action==='skip'?'Skip':'Play';button.disabled=action==='play'?!clips.has(card.clipId):action==='get'?(clips.busy||!!clipCapture||local||available===0):local;button.onclick=()=>{if(action==='skip'){clipNotice('Skipped. No clip was retrieved.');return}if(action==='play'){void playClip(card.clipId);return}void getClip(card.clipId)};item.append(button)}container.append(item)}
+ const visibleCards=clips.list();lastClipCount=visibleCards.length;renderTimeline();
  $('clip-download-cancel')?.classList.toggle('hidden',!clipDownload);const storageStatus=$('clip-storage-status');if(storageStatus)storageStatus.textContent=storageMessage;const storageBox=$<HTMLInputElement>('clip-storage-opt-in');if(storageBox)storageBox.disabled=storageDeleting;const deleteCopies=$<HTMLButtonElement>('clip-storage-delete');if(deleteCopies)deleteCopies.disabled=storageDeleting||!joinedRoom||roomProfile!==CHAT_ROOM_PROFILE;const record=$<HTMLButtonElement>('clip-record');if(record)record.disabled=!!clipCapture||clips.busy||role!=='host';$('clip-finish')?.classList.toggle('hidden',!clipCapture);const finish=$<HTMLButtonElement>('clip-finish');if(finish)finish.disabled=!clipCapture?.publisher||!!clipCapture?.finishing;if($('diagnostics'))display();$('clip-cancel')?.classList.toggle('hidden',!clipCapture);
 }
+
 async function getClip(id:string){if(clipDownload||roomProfile!==CHAT_ROOM_PROFILE)return;const generation=session,abort=clipDownload=new AbortController();renderClips();clipNotice('Getting selected clip…');try{await clips.download(id,abort.signal);if(generation===session&&!abort.signal.aborted)clipNotice('Clip ready. Press Play.')}catch(error){if(generation===session&&!abort.signal.aborted)clipNotice(error instanceof Error?error.message:'Clip could not be retrieved.')}finally{if(clipDownload===abort)clipDownload=undefined;renderClips()}}
-async function playClip(id:string){if(roomProfile!==CHAT_ROOM_PROFILE||!clips.has(id))return;const generation=session,abort=new AbortController();try{const chunks=await clips.download(id,abort.signal);if(generation!==session)return;clearClipPlayer();clipUrl=URL.createObjectURL(new Blob(chunks as BlobPart[],{type:'video/mp4'}));const video=$<HTMLVideoElement>('clip-player');video.src=clipUrl;video.classList.remove('hidden');const expires=clips.list().find(card=>card.clipId===id)?.expiresAtMs;if(!expires||expires<=Date.now()){clearClipPlayer();throw Error('Clip expired.')}clipExpiryTimer=setTimeout(()=>{clearClipPlayer();clips.list();renderClips();clipNotice('Clip expired.')},Math.max(0,expires-Date.now()));await video.play();clipNotice('Playing selected clip.')}catch(error){if(generation===session)clipNotice(error instanceof Error?error.message:'Clip could not play.')}}
+async function playClip(id:string){if(roomProfile!==CHAT_ROOM_PROFILE||!clips.has(id))return;const generation=session,abort=new AbortController(),requestedFocus=document.activeElement;try{const chunks=await clips.download(id,abort.signal);if(generation!==session)return;clearClipPlayer();clipUrl=URL.createObjectURL(new Blob(chunks as BlobPart[],{type:'video/mp4'}));const video=$<HTMLVideoElement>('clip-player');video.src=clipUrl;video.classList.remove('hidden');if(requestedFocus&&document.activeElement===requestedFocus&&$('room-timeline').contains(requestedFocus))video.scrollIntoView?.({block:'nearest'});const expires=clips.list().find(card=>card.clipId===id)?.expiresAtMs;if(!expires||expires<=Date.now()){clearClipPlayer();throw Error('Clip expired.')}clipExpiryTimer=setTimeout(()=>{clearClipPlayer();clips.list();renderClips();clipNotice('Clip expired.')},Math.max(0,expires-Date.now()));await video.play();clipNotice('Playing selected clip.')}catch(error){if(generation===session)clipNotice(error instanceof Error?error.message:'Clip could not play.')}}
 async function recordClip(){
  if(roomProfile!==CHAT_ROOM_PROFILE||role!=='host'||clipCapture||clips.busy)return;const caption=$<HTMLInputElement>('clip-caption').value.trim();if(!caption||caption.length>120){clipNotice('Enter a caption before recording.');return}if(typeof navigator.mediaDevices?.getDisplayMedia!=='function'){clipNotice('Screen capture is unavailable on this device.');return}
  const generation=session,request=++captureRequest,abort=new AbortController(),capture:ClipCapture={generation,request,controller:abort,objects:[],bytes:0,startedAt:0,finishing:false};clipCapture=capture;renderClips();clipNotice('Choose a tab or screen to record.');
@@ -109,8 +116,7 @@ $('clip-download-cancel').onclick=()=>{clipDownload?.abort();clipNotice('Downloa
 $('clip-record').onclick=()=>void recordClip();$('clip-finish').onclick=()=>void finishClip();$('clip-cancel').onclick=()=>{cancelClipOperation();clipNotice('Clip cancelled.');renderClips()};
 
 function renderFeed(){
- const entries=$('chat-entries');if(!entries||typeof entries.replaceChildren!=='function')return;entries.replaceChildren();
- for(const e of feed.entries){const row=document.createElement('p'),who=document.createElement('strong'),body=document.createElement('span'),receipt=document.createElement('small');who.textContent=(e.own?'You':(e.role==='host'?'Host':'Participant')+(e.name?' · '+e.name:''))+': ';body.textContent=e.text;receipt.textContent=e.own?` — queued for ${e.queued.length} of ${e.recipients.length} ready connections at send; accepted by ${e.accepted.length}; ${e.queued.length-e.accepted.length} not yet confirmed / unknown (not read receipts)`:'';row.append(who,body,receipt);entries.append(row)}
+ renderTimeline();
  const ready=[...chatReady].filter(id=>peers.has(id));$<HTMLButtonElement>('chat-send').disabled=!role||!ready.length;
  const unsupported=[...peers.values()].filter(p=>p.roomChatVersion!==1).length,waiting=[...peers.values()].filter(p=>p.roomChatVersion===1&&!chatReady.has(p.id)).length;
  $('chat-status').textContent=ready.length?`${ready.length} chat connection${ready.length===1?'':'s'} ready.${waiting?` ${waiting} connecting or unavailable.`:''}${unsupported?` ${unsupported} do not support chat.`:''}`:unsupported?'No chat connection ready; some participants do not support chat.':'Waiting for a chat connection.';
@@ -389,8 +395,10 @@ function stopPublishing():Promise<void>{
  return stoppingPublisher;
 }
 async function leave(preserveFeed=false,deleteDisk=false){
+ const timelineHadFocus=!!$('room-timeline')?.contains(document.activeElement)||!!$('clip-player')?.contains(document.activeElement);
+ const sessionHadFocus=!!$('session-panel')?.contains(document.activeElement);
  const previousRoom=joinedRoom,shouldDelete=!preserveFeed&&deleteDisk&&!!previousRoom,deleteId=previousRoom?.roomId??'',deleteKey=previousRoom?.sourceKey??'';let deletion:Promise<unknown>|undefined;if(!preserveFeed){storageDeleting=false;storageRequest++;$<HTMLInputElement>('clip-storage-opt-in').checked=false;storageMessage='Temporary browser copies are off. Clips use memory only.'}if(shouldDelete)deletion=clips.deleteStorage(deleteId,deleteKey).then(()=>null,error=>error)
- cancelClipOperation();if(preserveFeed)clips.detach();else clips.clear();clearClipPlayer();renderClips();
+ cancelClipOperation();if(preserveFeed)clips.detach();else{clips.clear();timeline.clear();timelineView.clear()}clearClipPlayer();renderClips();
  chatReady.clear();if(!preserveFeed){feed.clear();$<HTMLInputElement>('chat-text').value='';$<HTMLInputElement>('chat-name').value='';}
  pictureWatchdog.reset();
  leaving=true;session++;const generation=session;captureRequest++;forgetPending();
@@ -409,7 +417,7 @@ async function leave(preserveFeed=false,deleteDisk=false){
  $('host-profile').textContent='';$('viewer-profile').textContent='Waiting for the source profile.';
  deliveryHealth.reset();demandSequence=-1;demandChangedAt=0;health={state:'Measuring',trend:'Unavailable'};$('delivery-report').textContent=healthReport(health);$('delivery-suggestion').classList.add('hidden');$('copy-delivery-status').textContent='';
  role=null;sourcePrivate=undefined;sourceObjects=[];sourceEpoch='';headSequence=0;headChain=Promise.resolve();stoppingPublisher=undefined;latestHead=undefined;acceptedSequence=-1;acceptedEpoch='';peers.clear();peerStates.clear();laneStates.clear();membershipFloor=0;membershipRevisions.clear();peersEnabled=false;peerEvents=[];lastControlError='';processing=false;nextSequence=undefined;initAppended=false;wantsPlay=false;playing=false;receivedObjects=0;lastError='';analyser=undefined;audioSignalPeak=0;audioToneDb=-120;preview.srcObject=null;
- $('welcome').classList.remove('hidden');for(const id of ['host-panel','viewer-panel','session-panel'])$(id).classList.add('hidden');display();
+ $('welcome').classList.remove('hidden');for(const id of ['host-panel','viewer-panel','session-panel'])$(id).classList.add('hidden');if(!preserveFeed&&(timelineHadFocus||(deleteDisk&&sessionHadFocus))){try{$('join').focus({preventScroll:true})}catch{$('join').focus()}}display();
  try {
   await oldPublisher?.stop().catch(()=>{});
   try {await oldIndependentViewer?.close()}catch{/* Finish the remaining detached-session cleanup. */}

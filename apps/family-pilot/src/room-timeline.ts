@@ -1,0 +1,48 @@
+import type {FeedEntry} from './room-feed';
+import type {ClipCard} from './clip-contract';
+
+export type TimelineItem =
+  | {key:string; type:'text'; value:FeedEntry}
+  | {key:string; type:'clip'; value:ClipCard};
+
+/** Local discovery order only; the bounded source stores remain authoritative. */
+export function createRoomTimeline() {
+  let next = 0;
+  const textKeys = new Map<FeedEntry,string>();
+  const entries = new Map<string,TimelineItem>();
+  return {
+    addText(value:FeedEntry) {
+      if (textKeys.has(value)) return false;
+      if (textKeys.size>=200) {
+        const oldest=textKeys.keys().next().value as FeedEntry;
+        const key=textKeys.get(oldest)!;textKeys.delete(oldest);entries.delete(key);
+      }
+      const key = `text:${++next}`;
+      textKeys.set(value,key);
+      entries.set(key,{key,type:'text',value});
+      return true;
+    },
+    addClip(value:ClipCard) {
+      const key = `clip:${value.clipId}`;
+      if (entries.has(key)) return false;
+      const clips=[...entries.values()].filter(item=>item.type==='clip');
+      if (clips.length>=12) entries.delete(clips[0].key);
+      entries.set(key,{key,type:'clip',value});
+      return true;
+    },
+    reconcile(text:readonly FeedEntry[], clips:readonly ClipCard[]) {
+      const liveText = new Set(text), liveClips = new Map(clips.map(card=>[card.clipId,card]));
+      for (const [key,item] of entries) {
+        if (item.type==='text' && !liveText.has(item.value)) {
+          entries.delete(key);textKeys.delete(item.value);
+        } else if (item.type==='clip') {
+          const card = liveClips.get(item.value.clipId);
+          if (!card) entries.delete(key);
+          else item.value = card;
+        }
+      }
+      return [...entries.values()];
+    },
+    clear() { entries.clear();textKeys.clear();next=0; },
+  };
+}

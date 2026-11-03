@@ -2,12 +2,13 @@
 export type FeedEntry={id:string; name:string; text:string; role:'host'|'viewer'; own:boolean; recipients:string[]; queued:string[]; accepted:string[]};
 const bytes=(s:string)=>new TextEncoder().encode(s).length;
 const validId=(s:unknown):s is string=>typeof s==='string'&&/^[a-f0-9-]{36}$/.test(s);
-export function createRoomFeed(send:(peer:string,raw:string)=>boolean,changed:()=>void,now=()=>Date.now()) {
+export function createRoomFeed(send:(peer:string,raw:string)=>boolean,changed:()=>void,now=()=>Date.now(),added?:(entry:FeedEntry)=>void) {
  const entries:FeedEntry[]=[],seen=new Set<string>(),seenOrder:string[]=[];
  const rate=new Map<string,{at:number;n:number}>();
  const allowed=(key:string)=>{const t=now(),r=rate.get(key);if(!r||t-r.at>=1000){if(!r&&rate.size>=32)rate.delete(rate.keys().next().value!);rate.set(key,{at:t,n:1});return true}return ++r.n<=10};
  const remember=(key:string)=>{seen.add(key);seenOrder.push(key);if(seenOrder.length>400)seen.delete(seenOrder.shift()!)};
- const add=(e:FeedEntry)=>{entries.push(e);if(entries.length>200)entries.shift();changed()};
+ const notify=()=>{try{changed()}catch{/* An observer cannot undo accepted chat. */}};
+ const add=(e:FeedEntry)=>{entries.push(e);if(entries.length>200)entries.shift();try{added?.(e)}catch{/* An observer cannot undo accepted chat. */}notify()};
  return {
   entries,
   send(name:string,text:string,peers:string[],role:'host'|'viewer'){
@@ -20,12 +21,12 @@ export function createRoomFeed(send:(peer:string,raw:string)=>boolean,changed:()
   receive(peer:string,role:'host'|'viewer',raw:string){
    if(typeof raw!=='string'||raw.length>4096||!allowed(peer)||bytes(raw)>4096)return;
    let m:any;try{m=JSON.parse(raw)}catch{return}if(!m||typeof m!=='object'||Array.isArray(m)||!validId(m.id))return;
-   if(m.type==='ack'&&Object.keys(m).length===2){const e=entries.find(e=>e.own&&e.id===m.id);if(e&&e.queued.includes(peer)&&!e.accepted.includes(peer)){e.accepted.push(peer);changed();return true}return}
+   if(m.type==='ack'&&Object.keys(m).length===2){const e=entries.find(e=>e.own&&e.id===m.id);if(e&&e.queued.includes(peer)&&!e.accepted.includes(peer)){e.accepted.push(peer);notify();return true}return}
    if(m.type!=='text'||Object.keys(m).length!==4||typeof m.name!=='string'||m.name.length>40||typeof m.text!=='string'||!m.text.trim()||m.text.length>1000)return;
    const key=peer+':'+m.id;if(seen.has(key))return;remember(key);add({id:m.id,name:m.name,text:m.text,role,own:false,recipients:[],queued:[],accepted:[]});
    if(allowed('local'))send(peer,JSON.stringify({type:'ack',id:m.id}));
    return true;
   },
-  clear(){entries.length=0;seen.clear();seenOrder.length=0;rate.clear();changed()}
+  clear(){entries.length=0;seen.clear();seenOrder.length=0;rate.clear();notify()}
  };
 }

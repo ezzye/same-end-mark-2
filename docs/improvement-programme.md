@@ -70,3 +70,7 @@ The owner confirmed the chat-only room works and requested selectable clips, fol
 ## Deployed: temporary browser clip copies
 
 After the selectable-clip release gate passed at `9ef460b`, the next stage is the opt-in, bounded browser cache in [ADR-015](decisions/015-temporary-clip-storage.md). The storage stage was reviewed and deployed in PR 36 at `10d8a5dc7df1b993eace9d8c9160d82657b6e50e`; its clean build matched 1,679 inputs and the deployed three-payload package. The 486 unit tests, 51 coordinator/authority checks and local browser checks are recorded separately in ADR-015. The deployed storage UI passed thirteen controlled public checks, selectable clips passed ten and capture-free chat passed eight; ordinary and sound-priority casts each passed all twelve sampled advancing generated A/V windows. Owner acceptance remains separate. It does not add AI or scheduled capture.
+
+## Candidate: unified room timeline
+
+The owner reports that clips and temporary browser copies work and requested a unified scrolling conversation, followed by optional regular clip rounds. [ADR-016](decisions/016-room-timeline.md) records the first stage; the later rounds stage remains gated on separate review, tests and release of the timeline.

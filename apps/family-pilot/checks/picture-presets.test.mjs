@@ -60,6 +60,10 @@ class Element extends EventTarget {
     this.srcObject = null;
     this.buffered = { length: 0 };
   }
+  getBoundingClientRect() { return { top: 0, bottom: 100 }; }
+  contains() { return false; }
+  append() {}
+  focus() {}
   cloneNode() {
     return new Element();
   }
