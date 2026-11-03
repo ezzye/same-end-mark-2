@@ -30,7 +30,7 @@ export interface PeerOptions {
   onSignalError?: () => void;
   onState: (peerId: string, state: string, detail?: string) => void;
   onStats?: (stats: Record<string, number | string>) => void;
-  maxObjectBytes?: number; maxCacheBytes?: number; cacheTtlMs?: number; expireInit?: boolean; canServeHash?: (hash:string)=>boolean;
+  maxObjectBytes?: number; maxCacheBytes?: number; cacheTtlMs?: number; expireInit?: boolean; canServeHash?: (hash:string)=>boolean; authorizeObject?: (hash:string)=>Promise<boolean>; loadObject?: (hash:string)=>Promise<{descriptor:ObjectDescriptor;bytes:Uint8Array}|undefined>;
 }
 export interface PeerEngine {
   connect(peerId: string, initiator: boolean): Promise<void>;

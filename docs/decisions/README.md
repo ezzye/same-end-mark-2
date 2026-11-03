@@ -24,3 +24,5 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [013 — Start a private chat room](013-private-chat-room.md): profile-bound chat without starting a cast; later clips remain separate.
 
 - [014 — Selectable room clips](014-selectable-room-clips.md): candidate signed cards and explicit peer retrieval; temporary disk storage is a later gated stage.
+
+- [015 — Opt-in temporary browser clip copies](015-temporary-clip-storage.md): candidate scoped IndexedDB cache with fenced deletion and memory fallback.
