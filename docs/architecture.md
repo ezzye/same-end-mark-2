@@ -82,4 +82,6 @@ The released [selectable room clip feature](decisions/014-selectable-room-clips.
 
 The deployed [temporary clip-storage feature](decisions/015-temporary-clip-storage.md) adds explicit opt-in browser-managed copies scoped to a room and source. Verified on-demand peer serving remains P2P; the coordinator does not become a media origin. Browser eviction and cross-tab handle closure remain visible limitations.
 
-The [room timeline candidate](decisions/016-room-timeline.md) presents accepted chat and clip cards in local discovery order while retaining the existing separate source stores and explicit clip actions. It adds no global ordering protocol or chat persistence.
+The released [room timeline](decisions/016-room-timeline.md) presents accepted chat and clip cards in local discovery order while retaining the existing separate source stores and explicit clip actions. It adds no global ordering protocol or chat persistence.
+
+The separately gated [regular clip rounds candidate](decisions/017-recurring-clip-rounds.md) reuses the existing signed clip and peer retrieval path. Capture remains visibly active between rounds until stopped; recipients still explicitly select clips.

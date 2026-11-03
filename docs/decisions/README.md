@@ -27,4 +27,6 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 
 - [015 — Opt-in temporary browser clip copies](015-temporary-clip-storage.md): candidate scoped IndexedDB cache with fenced deletion and memory fallback.
 
-- [016 — Local room timeline](016-room-timeline.md): candidate unified local-order presentation of bounded chat and selectable clips.
+- [016 — Local room timeline](016-room-timeline.md): released unified local-order presentation of bounded chat and selectable clips.
+
+- [017 — Regular clip rounds](017-recurring-clip-rounds.md): candidate one-picker, bounded recurring capture; independent browser and release gates remain pending.

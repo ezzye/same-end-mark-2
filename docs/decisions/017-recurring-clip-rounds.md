@@ -1,0 +1,11 @@
+# ADR-017: optional regular clip rounds
+
+Status: implementation candidate. Independent review, actual browser capture, deployment, public checks and owner acceptance remain separate gates.
+
+After the separately released room timeline, a room host may choose a tab or screen once to start regular clips. The app targets 179 seconds per round with at least five minutes between round starts; timer delays may yield a slightly longer recording within the three-minute limit. Screen or tab sharing remains active between clips until Stop rounds, leaving the room, source ending or an error. The browser may suspend JavaScript; the app checks elapsed time when it resumes and discards an overlong partial clip. It does not promise that a suspended page can stop a track at an exact wall-clock instant. Missed rounds are skipped without backfill.
+
+Each round clones the selected capture tracks for the existing lower-data publisher; the original tracks remain active between rounds. Stop cancels unfinished work and releases the original and any clones. A late picker result is released. Capacity and capture failures stop rounds instead of repeatedly attempting capture. Existing signed cards, optional temporary browser storage, their 12-card room limit, 32 MiB memory and 128 MiB logical disk limits, and expiry remain unchanged. Recipients explicitly choose Get, Skip and Play; rounds never trigger automatic retrieval or playback. This adds neither text persistence nor cloud media, AI, or a new peer protocol.
+
+The timing policy uses both monotonic and wall elapsed time to detect delayed callbacks conservatively. A recording that is observed at or beyond 180 seconds is discarded; a delayed gap starts only at a future interval, with a small scheduling tolerance. Existing browser indicators remain the source of truth for ongoing capture. Screen capture selection requires user activation and cloned tracks retain a shared source as described by the [Screen Capture specification](https://www.w3.org/TR/screen-capture/) and [Media Capture and Streams](https://www.w3.org/TR/mediacapture-streams/).
+
+Unit checks do not establish actual multi-round timing, picture or sound, hardware behaviour, separate-network use or event-length endurance. Those require the separate controlled browser and release gates and any later owner testing.
