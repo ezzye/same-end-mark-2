@@ -1,13 +1,13 @@
 import {boundedRequest} from './ai-request';
 
 type Purpose='commentary'|'clip-caption';
-type Config={url:string;token:string;intervalMs:number;maxRequests:number;current:()=>boolean};
+type Config={url:string;token:string;intervalMs:number;maxRequests:number;current:()=>boolean;scope?:string};
 type Job={body:unknown;purpose:Purpose;signal:AbortSignal;resolve:(v:unknown)=>void;reject:(e:Error)=>void;cancel:()=>void};
 const cancelled=()=>new DOMException('AI request cancelled.','AbortError');
 
 /** One shared, text-only gateway. Captions take the next slot; neither queue can grow. */
 export function createAiRequestQueue(){
-  let config:Config|undefined,generation=0,last=-Infinity,count=0;
+  let config:Config|undefined,generation=0,last=-Infinity,count=0,budgetScope:string|undefined;
   let running:Job|undefined,abort:AbortController|undefined,timer:ReturnType<typeof setTimeout>|undefined;
   const pending=new Map<Purpose,Job>();
   const remove=(job:Job)=>job.signal.removeEventListener('abort',job.cancel);
@@ -21,7 +21,7 @@ export function createAiRequestQueue(){
     pending.delete(job.purpose);
     if(job.signal.aborted){remove(job);job.reject(cancelled());pump();return}
     if(count>=c.maxRequests){remove(job);job.reject(Error('AI request allowance reached.'));pump();return}
-    running=job;const v=generation,a=abort=new AbortController();count++;
+    running=job;const v=generation,a=abort=new AbortController();count++;last=performance.now();
     const timeout=setTimeout(()=>a.abort(),12000);
     void boundedRequest(c.url,{method:'POST',headers:{Authorization:'Bearer '+c.token,'Content-Type':'application/json'},body:JSON.stringify(job.body),credentials:'omit',redirect:'error'},a.signal)
       .then(value=>{if(v===generation&&!job.signal.aborted&&c.current())job.resolve(value);else job.reject(cancelled())},()=>job.reject(Error('AI request unavailable.')))
@@ -32,7 +32,8 @@ export function createAiRequestQueue(){
     if(running){remove(running);running.reject(cancelled());running=undefined}
     for(const job of pending.values()){remove(job);job.reject(cancelled())}pending.clear();config=undefined;
   }
-  return {attach(c:Config){detach();config=c;count=0;last=-Infinity},detach,
+  return {attach(c:Config){detach();if(!c.scope||c.scope!==budgetScope){count=0;last=-Infinity}budgetScope=c.scope;config={...c}},detach,
+    setInterval(ms:number){if(!config||!Number.isFinite(ms)||ms<30000||ms>300000)return;config.intervalMs=ms;stopTimer();pump()},
     request(body:unknown,signal:AbortSignal,purpose:Purpose):Promise<unknown>{
       if(!config||signal.aborted||!config.current())return Promise.reject(cancelled());
       return new Promise((resolve,reject)=>{
