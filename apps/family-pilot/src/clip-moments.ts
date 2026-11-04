@@ -1,3 +1,5 @@
+import { isScoreReportCue } from "./score-report-cue";
+import { isGoalEventCue } from "./goal-event-cue";
 import type { MediaInput, Publisher, PublisherOptions } from "./contracts";
 import { CLIP_MAX_AGE, CLIP_MAX_BYTES, CLIP_MAX_OBJECTS } from "./clip-contract";
 import { ownCaptureTracks, selectCaptureTracks } from "./capture-lifetime";
@@ -23,7 +25,7 @@ type Dependencies = {
   setTimer?: (fn: () => void, delay: number) => ReturnType<typeof setTimeout>;
   clearTimer?: (id: ReturnType<typeof setTimeout>) => void;
 };
-type Hint = "goal" | "penalty" | "red card" | "final whistle";
+type Hint = "score" | "goal" | "penalty" | "red card" | "final whistle";
 type Draft = {
   start: RoundClock;
   end: RoundClock;
@@ -72,8 +74,10 @@ const hintFor = (text: string): Hint | undefined =>
     ? "red card"
     : /\bpenalt(?:y|ies)\b/i.test(text)
     ? "penalty"
-    : /\bgoals?\b/i.test(text)
+    : isGoalEventCue(text)
     ? "goal"
+    : isScoreReportCue(text)
+    ? "score"
     : undefined;
 
 /** Local draft ring; only selected drafts are submitted to the room. */

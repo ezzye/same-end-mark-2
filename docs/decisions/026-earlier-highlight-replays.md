@@ -32,3 +32,10 @@ The first replay public batch passed its replay case but stopped at the combined
 ### Chat fixture wording correction
 
 The fresh test-revision run passed the first twelve public checks, then stopped at the chat fixture’s exact joined-status assertion. The app rendered `Joined a private match room`; the fixture still expected `Joined a private chat room`. Its retained failure receipt records an authenticated viewer with an open chat connection and healthy ping/pong. The test now expects the current exact wording and includes that status in its failure diagnostics. Message exchange, recovery, privacy and cleanup checks remain unchanged. This is a test-only correction; it does not change the deployed runtime. The release gate remains open pending chat and both continuous-casting checks, plus independent evidence review.
+
+
+### Final independent public gate
+
+All fifteen public cases passed against deployed runtime `3a66183b8bbc8e3f284de53e66e6d17c13e8dc15`. Twelve passed at test revision `983236a4d5b54d29d5c58308a77ded14380dfa0d`; every recorded before/after input, including binaries and each fixture, was independently recomputed against final test revision `6df5c765dea1e8fefe2f06df6b7a36ef9ba39b18` with zero mismatches. Chat and both continuous casting profiles passed fresh at that final test revision. Its 1,806 frozen inputs differ from the deployed runtime only in the two documented test fixtures. All seventeen unique ZIP file payloads match the actual downloaded deployed package. No deployment occurred at either test revision.
+
+The independent critic closed this replay gate. The earlier moments caption timeout remains unexplained and its failure receipt is retained; the stale chat-label failure is also retained. This gate establishes the bounded browser replay behavior, not football cue accuracy, physical devices, separate household networks or owner acceptance. The audible fictional-football semantic acceptance remains open for a separate goal-cue correction.
