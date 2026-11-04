@@ -1,0 +1,43 @@
+{
+  "generatedLocally": true,
+  "realProgrammeMedia": false,
+  "durationMs": 72000,
+  "scenes": [
+    {
+      "startMs": 0,
+      "endMs": 12000,
+      "tag": "level",
+      "fictionalText": "This is a fictional football match. Green United and Blue City are level at one goal each."
+    },
+    {
+      "startMs": 12000,
+      "endMs": 24000,
+      "tag": "save",
+      "fictionalText": "Green United are attacking. A pass into the box. The goalkeeper makes a save."
+    },
+    {
+      "startMs": 24000,
+      "endMs": 36000,
+      "tag": "goal",
+      "fictionalText": "Goal for Green United. Green United now lead Blue City by two goals to one."
+    },
+    {
+      "startMs": 36000,
+      "endMs": 48000,
+      "tag": "change",
+      "fictionalText": "The referee has stopped play for a substitution. Blue City are making a change."
+    },
+    {
+      "startMs": 48000,
+      "endMs": 60000,
+      "tag": "chance",
+      "fictionalText": "Blue City cross into the area. A header goes over the bar. Green United still lead."
+    },
+    {
+      "startMs": 60000,
+      "endMs": 72000,
+      "tag": "end",
+      "fictionalText": "The final whistle. Green United win two goals to one. This ends our fictional match."
+    }
+  ]
+}

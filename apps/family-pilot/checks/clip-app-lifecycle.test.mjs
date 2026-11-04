@@ -1,6 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';import {build} from 'esbuild';
 const source=await readFile('src/app.ts','utf8');
 const stubs={
+ './clip-replay-room':`export const createClipReplayRoom=()=>({attach(){},detach(){},clearLeave(){},list:()=>[],ready(){},receive:()=>false,forgetPeer(){},canSend:()=>false})`,
  './clip-still-room':`export const createClipStillRoom=()=>({attach(){},detach(){},clear(){},list:()=>[],request(){},ready(){},receive:()=>false,forgetPeer(){}})`,
  './clip-still-controller':`export const createClipStillController=()=>({attach(){},detach(){},enable(){},enqueue(){},resetSource(){}})`,
  './clip-picture-viewer':`export const createClipPictureViewer=()=>({clear(){},refresh(){},get(){},enableAuto(){},busy:false})`,

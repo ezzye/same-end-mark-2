@@ -114,6 +114,12 @@ Deliberate transfer cancellation uses bounded ordered cleanup to retain healthy 
 
 [ADR-024](../../docs/decisions/024-progressing-clip-downloads.md) records optional authenticated piece progress and automatic retrieval with a 45-second idle / five-minute total limit. Full-object SHA-256 and the complete clip are still required before play. Data use distinguishes partial piece checks, last completed retrieval and local copies; none measures line capacity. The source/native gate passed, including a real paced clip over two minutes with two objects individually over 45 seconds; the exact merged/public release passed all thirteen gates and independent review.
 
-### Automatic local match moments (candidate)
+### Automatic local match moments
 
-[ADR-025](../../docs/decisions/025-automatic-match-moments.md) records one chosen screen, a private bounded short-draft ring, optional local transcript audio hints, delayed selected-clip publication and a five-minute baseline. The selected source survives bounded same-room coordinator renewal. AI text pacing and local speech fairness are shared across purposes. 751 component checks, 74 coordinator checks and the nine-check source/native trial passed independent review. The exact deployed/public gate remains pending; no full-match or physical-device claim is made.
+[ADR-025](../../docs/decisions/025-automatic-match-moments.md) records one chosen screen, a private bounded short-draft ring, optional local transcript audio hints, delayed selected-clip publication and a five-minute baseline. The selected source survives bounded same-room coordinator renewal. AI text pacing and local speech fairness are shared across purposes. 751 component checks, 74 coordinator checks and the nine-check source/native trial passed independent review. The exact deployed/public gate passed all fourteen checks and independent review; no full-match or physical-device claim is made.
+
+### Earlier highlights in the story (candidate)
+
+[ADR-026](../../docs/decisions/026-earlier-highlight-replays.md) records host-authenticated cues to replay an existing clip without duplicating its media or original timeline entry. Auto highlights remains opt-in; Pictures and text can show its earlier still without video. Manual replay labels and original first-sharing times are preserved. The replay source/native slice passed 782 component checks, 74 coordinator checks and eight native browser checks with independent input matching. Exact deployed/public acceptance remains pending.
+
+The separate `checks/football-story-browser.mjs` acceptance uses the generated seventy-two-second corpus in `checks/fixtures/fictional-football-72s.*`. It checks goal clip timing and the captured speech as well as transport. This combined football-story test is currently unqualified: its first run timed out before a goal clip. Do not substitute replay/transport passes for that result.

@@ -103,3 +103,5 @@ The [automatic room-viewing feature](decisions/023-automatic-room-viewing.md) ar
 The [progress-aware clips](decisions/024-progressing-clip-downloads.md) exposes local authenticated piece progress without changing the wire format. Idle and total deadlines stay separate, and full SHA-256 verification and complete clip retention still precede playback.
 
 [Automatic match moments](decisions/025-automatic-match-moments.md) keep a bounded private draft ring separate from published clips, source capture separate from coordinator transport, and audio-cue selection separate from content-grounded descriptions.
+
+[Earlier-highlight replays](decisions/026-earlier-highlight-replays.md) bind a bounded authenticated presentation event to an existing signed clip. Presentation identity is separate from clip identity and from automatic retrieval deadlines; original timing and current score remain separate.
