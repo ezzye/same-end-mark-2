@@ -59,7 +59,7 @@ export function createClipPictureViewer(ctx:Context) {
       const url=URL.createObjectURL(blob);
       if(!valid(card,stamp,signal)){URL.revokeObjectURL(url);throw new DOMException('Picture cancelled.','AbortError')}
       revoke(card.clipId);cache.set(card.clipId,{cardKey:key(card),picture:{url,width:card.width,height:card.height}});
-      prune();notify();
+      prune();ctx.status('');notify();
     };
     workBusy=true;
     const operation=work();

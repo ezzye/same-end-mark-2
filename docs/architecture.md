@@ -97,3 +97,5 @@ The [sharer match context](decisions/021-sharer-match-context.md) adds source-on
 
 
 The [optional clip-picture feature](decisions/022-peer-clip-pictures.md) extracts one local frame from a completed verified clip and distributes a small signed JPEG companion over the existing peer object transport. It extends neither the live-media descriptor validator nor the cloud media path. Viewer consent, browser decode, retained copies, local URLs and source/expiry authorization are separate bounded states.
+
+The [automatic room-viewing candidate](decisions/023-automatic-room-viewing.md) arbitrates manual and optional automatic clips through a single retrieval/player owner. Complete verified clips precede playback; a rolling automatic video allowance and explicit gesture recovery preserve pictures and text when video is too costly. It changes neither peer transport nor the ordinary cast pipeline.
