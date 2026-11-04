@@ -39,4 +39,4 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 
 - [021 — Sharer match context](021-sharer-match-context.md): released source-supplied score and editorial updates in PR 48; nine public-service gates and independent deployed-artifact review passed.
 
-- [022 — Peer clip pictures](022-peer-clip-pictures.md): candidate source-created clip pictures, JPEG-only peer retrieval and bounded optional viewer loading.
+- [022 — Peer clip pictures](022-peer-clip-pictures.md): released source-created clip pictures, JPEG-only peer retrieval and bounded optional viewer loading; PRs 49–50, repaired eleven-area deployed gate and distinct timeline fixture correction.

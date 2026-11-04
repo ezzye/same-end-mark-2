@@ -94,4 +94,9 @@ The recurring-clips stage was merged in PR 39 at `31cd90c` after its separate lo
 
 ## Released: sharer score and editorial context
 
-[ADR-021](decisions/021-sharer-match-context.md) records PR 48 at `23c6a22`, released after 621 independent tests, 74 core checks, a twelve-gate native run, exact 1,767-input/seventeen-payload deployment, nine public-service gates and independent artifact review. Source-only context, replay/tombstone bounds, private draft reset and combined message backpressure are explicit. Picture implementation began only after that deployed gate passed; [ADR-022](decisions/022-peer-clip-pictures.md) records its separate candidate.
+[ADR-021](decisions/021-sharer-match-context.md) records PR 48 at `23c6a22`, released after 621 independent tests, 74 core checks, a twelve-gate native run, exact 1,767-input/seventeen-payload deployment, nine public-service gates and independent artifact review. Source-only context, replay/tombstone bounds, private draft reset and combined message backpressure are explicit. Picture implementation began only after that deployed gate passed; [ADR-022](decisions/022-peer-clip-pictures.md) records its separate released feature.
+
+
+## Released: peer-shared clip pictures
+
+[ADR-022](decisions/022-peer-clip-pictures.md) records PRs 49–50, the deterministic last-peer recovery correction and the actual deployed `15a5d85` gate. The 668 independent tests, 74 core checks, basic/combined native runs, exact 1,782-input/seventeen-payload rebuild and all eleven deployed acceptance areas passed independent review. The timeline fixture was corrected separately to distinguish an intended hidden picture from injected markup; its failed original receipt is retained. Images remain local/P2P, and a viewer may retrieve one without the full video. Only after closing this feature did work on automatic viewing and a simpler presentation begin. Physical-device, household-network and full-match acceptance remain separate.
