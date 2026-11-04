@@ -6,7 +6,7 @@ import {fetchPieceWindow} from './piece-window';
 import Wire from 'bittorrent-protocol';
 // @ts-ignore packages ship JavaScript without TypeScript declarations
 import bencode from 'bencode';
-import type {MediaInput, ObjectDescriptor, PeerEngine, PeerOptions} from './contracts';
+import type {MediaInput, ObjectDescriptor, ObjectFetchProgress, PeerEngine, PeerOptions} from './contracts';
 
 /** The wire protocol moves immutable objects; each instance owns exactly one media track. */
 export type ObjectTrack = 'muxed' | 'audio';
@@ -17,7 +17,7 @@ export interface ObjectPeerEngine<T extends ObjectTrack> {
  sendChat(peerId:string,raw:string): boolean;
  handleSignal(peerId: string, data: unknown): Promise<void>;
  put(input: WireInput<T>): Promise<WireDescriptor<T>>;
- fetch(descriptor: WireDescriptor<T>, suppliers: string[], signal?: AbortSignal): Promise<Uint8Array>;
+ fetch(descriptor: WireDescriptor<T>, suppliers: string[], signal?: AbortSignal, onProgress?: (progress:ObjectFetchProgress)=>void): Promise<Uint8Array>;
  has(infoHash: string): boolean;
  drop(infoHash: string): void;
  closePeer(peerId: string): void;
@@ -45,7 +45,7 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
  const pieceWindow=options.pieceWindow ?? 1;
  if(!Number.isInteger(pieceWindow)||pieceWindow<1||pieceWindow>4)throw Error('invalid piece window');
  const maxObject = options.maxObjectBytes ?? 8 * 1024 * 1024, maxCache = options.maxCacheBytes ?? 64 * 1024 * 1024;
- const links = new Map<string, Link>(), cache = new Map<string, Entry<T>>(); let closed = false, cacheBytes = 0; const pendingLoads=new Map<string,Promise<void>>();let loadTail:Promise<void>=Promise.resolve();
+ const links = new Map<string, Link>(), cache = new Map<string, Entry<T>>(); let closed = false, cacheBytes = 0, progressDigests = 0; const pendingLoads=new Map<string,Promise<void>>();let loadTail:Promise<void>=Promise.resolve();
  const counters: Record<string, number | string> = {pcCreated: 0, activePC: 0, channels: 0, offers: 0, bytesSent: 0, bytesReceived: 0, objectsVerified: 0, objectsServed: 0, integrityRejected: 0, staleFrames: 0, staleIceCandidates: 0, route: 'unknown'};
  const count = (k: string, n = 1) => { counters[k] = Number(counters[k] || 0) + n; };
  const report = () => options.onStats?.({...counters, cacheBytes});
@@ -226,11 +226,36 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
    return l.signalChain;
   },
   async put(input){trace('put-start',{seq:input.sequence,bytes:input.bytes.length});if(closed)throw Error('engine closed');const bytes=new Uint8Array(input.bytes);if(!bytes.length||bytes.length>maxObject)throw Error('object too large or empty');const {info,hashes}=await getInfo(bytes);ensureOpen();const descriptor: WireDescriptor<T>={kind:input.kind,track:input.track,sequence:input.sequence,mediaStartMs:input.mediaStartMs,durationMs:input.durationMs,mime:input.mime,codecConfigId:input.codecConfigId,lengthBytes:bytes.length,infoHash:hex(await digest('SHA-1',info)),sha256:hex(await digest('SHA-256',bytes))};ensureOpen();validateDescriptor(descriptor);store({bytes,info,hashes,descriptor:Object.freeze({...descriptor}),touched:Date.now()});ensureOpen();trace('put-end',{seq:input.sequence,bytes:bytes.length});return Object.freeze(descriptor);},
-  async fetch(d,suppliers,signal){trace('fetch-start',{seq:d.sequence,bytes:d.lengthBytes});ensureOpen();validateDescriptor(d);if(signal?.aborted)throw new DOMException('Aborted','AbortError');const own=get(d.infoHash);if(own){try{await verify(own.bytes,d,own.hashes);ensureOpen();trace('fetch-end',{seq:d.sequence,bytes:own.bytes.length});return own.bytes.slice();}catch(e){ensureOpen();count('integrityRejected');}}
+  async fetch(d,suppliers,signal,onProgress){trace('fetch-start',{seq:d.sequence,bytes:d.lengthBytes});ensureOpen();validateDescriptor(d);if(signal?.aborted)throw new DOMException('Aborted','AbortError');const own=get(d.infoHash);if(own){try{await verify(own.bytes,d,own.hashes);ensureOpen();trace('fetch-end',{seq:d.sequence,bytes:own.bytes.length});return own.bytes.slice();}catch(e){ensureOpen();count('integrityRejected');}}
    // Prefer links already ready at selection time; later readiness is not raced.
    const ordered=[...new Set(suppliers)],ready:string[]=[],waiting:string[]=[];
+   const reportedPieces = new Set<number>(); let verifiedBytes=0;
    for(const id of ordered){const l=links.get(id),slot=l?.slots[options.selfId<id?0:1];(l&&!l.closed&&l.control?.readyState==='open'&&slot?.channel?.readyState==='open'?ready:waiting).push(id);}
-   let last: Error=Error('no supplier available');for(const id of [...ready,...waiting]){ensureOpen();if(signal?.aborted)throw new DOMException('Aborted','AbortError');const l=links.get(id);if(!l||l.closed)continue;const slotIndex=options.selfId<id?0:1,s=l.slots[slotIndex];const task=async()=>{await until(()=>l.control?.readyState==='open'&&s.channel?.readyState==='open',l,undefined,signal);const req=crypto.randomUUID();let info: Uint8Array|undefined,metaError: Error|undefined; l.metas.set(req,{resolve:v=>{info=v},reject:e=>{metaError=e}}); try{sendControl(l,{op:'META_REQ',hash:d.infoHash,req});await until(()=>!!info||!!metaError,l,undefined,signal);if(metaError)throw metaError;}finally{l.metas.delete(req);}const hashes=await parseInfo(info!,d);ensureOpen();if(signal?.aborted)throw new DOMException('Aborted','AbortError');if(s.gen>=0xfffffffe)throw Error('generation exhausted');const gen=++s.gen,t=attach(id,l,slotIndex,gen,d.infoHash,false);try{sendControl(l,{op:'OPEN',slot:slotIndex,g:gen,hash:d.infoHash});await until(()=>t.ack,l,t,signal);startHandshake(t);await until(()=>t.handshake,l,t,signal);t.wire.interested();await until(()=>!t.wire.peerChoking,l,t,signal);const bytes=await fetchPieceWindow(d.lengthBytes,PIECE,pieceWindow,(index,length,callback)=>t.wire.request(index,0,length,callback),predicate=>until(predicate,l,t,signal),()=>{ensureOpen();if(signal?.aborted)throw new DOMException('Aborted','AbortError');if(l.closed)throw Error('peer closed');if(t.failed)throw t.failed;});try{await verify(bytes,d,hashes);}catch(e){count('integrityRejected');throw e;}await finish(l,s,t,signal);ensureOpen();if(signal?.aborted)throw new DOMException('Aborted','AbortError');store({bytes:bytes.slice(),info:info!,hashes,descriptor:Object.freeze({...d}),touched:Date.now()});count('objectsVerified');report();ensureOpen();trace('fetch-end',{seq:d.sequence,bytes:bytes.length});return bytes;}catch(e){if((e as Error)?.name==='AbortError' && signal?.aborted && !t.failed){try{await cancelTransfer(l,s,t);}catch{stop(id,'cancel cleanup failed',l);}}else{failure(t,e as Error);stop(id,'transfer failed',l);}throw e;}};try{return await enqueue(s,task,signal);}catch(e){ensureOpen();if(signal?.aborted)throw new DOMException('Aborted','AbortError');last=e as Error;}}
+   let last: Error=Error('no supplier available');for(const id of [...ready,...waiting]){ensureOpen();if(signal?.aborted)throw new DOMException('Aborted','AbortError');const l=links.get(id);if(!l||l.closed)continue;const slotIndex=options.selfId<id?0:1,s=l.slots[slotIndex];const task=async()=>{await until(()=>l.control?.readyState==='open'&&s.channel?.readyState==='open',l,undefined,signal);const req=crypto.randomUUID();let info: Uint8Array|undefined,metaError: Error|undefined; l.metas.set(req,{resolve:v=>{info=v},reject:e=>{metaError=e}}); try{sendControl(l,{op:'META_REQ',hash:d.infoHash,req});await until(()=>!!info||!!metaError,l,undefined,signal);if(metaError)throw metaError;}finally{l.metas.delete(req);}const hashes=await parseInfo(info!,d);ensureOpen();if(signal?.aborted)throw new DOMException('Aborted','AbortError');if(s.gen>=0xfffffffe)throw Error('generation exhausted');const gen=++s.gen,t=attach(id,l,slotIndex,gen,d.infoHash,false);try{sendControl(l,{op:'OPEN',slot:slotIndex,g:gen,hash:d.infoHash});await until(()=>t.ack,l,t,signal);startHandshake(t);await until(()=>t.handshake,l,t,signal);t.wire.interested();await until(()=>!t.wire.peerChoking,l,t,signal);const bytes=await fetchPieceWindow(d.lengthBytes,PIECE,pieceWindow,(index,length,callback)=>{
+     if(!onProgress){t.wire.request(index,0,length,callback);return;}
+     let received=false;
+     t.wire.request(index,0,length,(error:Error|null,block?:Uint8Array)=>{
+      if(received)return;received=true;
+      if(error || !(block instanceof Uint8Array) || block.length!==length){callback(error,block);return;}
+      // Retain a global permit until WebCrypto settles, even after cancellation.
+      // This bounds work across peers and repeated aborted generations.
+      const owned=block.slice();
+      void (async()=>{
+       while(true){
+        await until(()=>progressDigests<pieceWindow,l,t,signal);
+        if(closed || signal?.aborted || l.closed || links.get(id)!==l || s.transfer!==t || s.gen!==gen || t.failed)throw Error('stale piece');
+        // Several waiters can awaken together: recheck and acquire synchronously.
+        if(progressDigests<pieceWindow){progressDigests++;break;}
+       }
+       try{return await digest('SHA-1',owned);}finally{progressDigests--;}
+      })().then(hash=>{
+       if(closed || signal?.aborted || l.closed || links.get(id)!==l || s.transfer!==t || s.gen!==gen || t.failed)return;
+       if(hex(hash)!==hex(hashes.subarray(index*20,index*20+20))){count('integrityRejected');callback(Error('piece hash mismatch'));return;}
+       callback(null,owned);
+       if(!reportedPieces.has(index)){reportedPieces.add(index);verifiedBytes+=owned.length;try{onProgress({verifiedBytes,totalBytes:d.lengthBytes});}catch{}}
+      }).catch(error=>{if(!closed && !signal?.aborted && !l.closed && links.get(id)===l && s.transfer===t && s.gen===gen && !t.failed)callback(error instanceof Error?error:Error('piece digest failed'));});
+     });
+    },predicate=>until(predicate,l,t,signal),()=>{ensureOpen();if(signal?.aborted)throw new DOMException('Aborted','AbortError');if(l.closed)throw Error('peer closed');if(t.failed)throw t.failed;});try{await verify(bytes,d,hashes);}catch(e){count('integrityRejected');throw e;}await finish(l,s,t,signal);ensureOpen();if(signal?.aborted)throw new DOMException('Aborted','AbortError');store({bytes:bytes.slice(),info:info!,hashes,descriptor:Object.freeze({...d}),touched:Date.now()});count('objectsVerified');report();ensureOpen();trace('fetch-end',{seq:d.sequence,bytes:bytes.length});return bytes;}catch(e){if((e as Error)?.name==='AbortError' && signal?.aborted && !t.failed){try{await cancelTransfer(l,s,t);}catch{stop(id,'cancel cleanup failed',l);}}else{failure(t,e as Error);stop(id,'transfer failed',l);}throw e;}};try{return await enqueue(s,task,signal);}catch(e){ensureOpen();if(signal?.aborted)throw new DOMException('Aborted','AbortError');last=e as Error;}}
    throw last;},
   sendChat(id,raw){const l=links.get(id),ch=l?.chat;if(!l||l.closed||!options.chatAllowed?.(id)||!ch||ch.readyState!=='open'||typeof raw!=='string'||raw.length>4096)return false;const bytes=new TextEncoder().encode(raw).length;if(bytes>4096||!Number.isFinite(ch.bufferedAmount)||ch.bufferedAmount<0||ch.bufferedAmount+bytes>16384)return false;try{ch.send(raw);return true}catch{return false}},
   has(hash){return !closed && !!get(hash);},drop(hash){const e=cache.get(hash);if(e){cache.delete(hash);cacheBytes-=e.bytes.length;report()}},closePeer(id){stop(id);},stats(){purge();return {...counters,cacheBytes};},close(){if(closed)return;closed=true;for(const id of [...links.keys()])stop(id);cache.clear();cacheBytes=0;report();}

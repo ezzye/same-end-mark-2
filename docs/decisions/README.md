@@ -41,4 +41,6 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 
 - [022 — Peer clip pictures](022-peer-clip-pictures.md): released source-created clip pictures, JPEG-only peer retrieval and bounded optional viewer loading; PRs 49–50, repaired eleven-area deployed gate and distinct timeline fixture correction.
 
-- [023 — Automatic room viewing](023-automatic-room-viewing.md): candidate single-owner automatic/manual clip viewer, bounded automatic video allowance, honest observed transfer rate and explicit browser playback recovery.
+- [023 — Automatic room viewing](023-automatic-room-viewing.md): released single-owner automatic/manual clip viewer, bounded automatic video allowance, honest observed transfer rate and explicit browser playback recovery.
+
+- [024 — Progressing clip downloads](024-progressing-clip-downloads.md): candidate authenticated piece progress, bounded digest work, separate idle/total deadlines and honest retrieval observations.

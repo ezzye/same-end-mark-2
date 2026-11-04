@@ -35,6 +35,7 @@ export const independentUnitFiles = [
   'chat-empty-recovery.test.mjs',
   'peer-link-identity.test.mjs',
   'peer-cancel.test.mjs',
+  'peer-progress.test.mjs',
   'chat-room-capability.test.mjs',
   'chat-keepalive.test.mjs',
   'selectable-clips.test.mjs',
