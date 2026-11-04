@@ -9,7 +9,7 @@ import type {TimelineItem} from './room-timeline';
 export type ClipAction='get'|'skip'|'play';
 export type ClipState={available:number;local:boolean;busy:boolean;description?:ClipCaptionEntry;picture?:{url?:string;width?:number;height?:number;available:boolean;busy:boolean}};
 type TextRow={type:'text';element:HTMLLIElement;who:HTMLElement;body:HTMLElement;receipt:HTMLElement};
-type ClipRow={type:'clip';element:HTMLLIElement;label:HTMLElement;description:HTMLElement;picture:HTMLImageElement;pictureButton:HTMLButtonElement;figure:HTMLElement;buttons:Record<ClipAction,HTMLButtonElement>};
+type ClipRow={type:'clip';element:HTMLLIElement;label:HTMLElement;description:HTMLElement;provenance:HTMLElement;picture:HTMLImageElement;pictureButton:HTMLButtonElement;figure:HTMLElement;buttons:Record<ClipAction,HTMLButtonElement>};
 type TranscriptRow={type:'transcript';element:HTMLLIElement;label:HTMLElement;body:HTMLElement;correct:HTMLButtonElement};
 type CommentaryRow={type:'commentary';element:HTMLLIElement;label:HTMLElement;body:HTMLElement;quotes:HTMLElement;edit:HTMLButtonElement;remove:HTMLButtonElement};
 type MatchRow={type:'match';element:HTMLLIElement;label:HTMLElement;heading:HTMLElement;body:HTMLElement;edit:HTMLButtonElement;remove:HTMLButtonElement};
@@ -34,7 +34,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     return {type:'text',element,who,body,receipt};
   }
   function clipRow(card:ClipCard):ClipRow {
-    const element=document.createElement('li'),label=document.createElement('p'),description=document.createElement('p');description.className='small';
+    const element=document.createElement('li'),label=document.createElement('p'),description=document.createElement('p'),details=document.createElement('details'),summary=document.createElement('summary'),provenance=document.createElement('p');description.className='small';summary.textContent='Clip details';details.append(summary,provenance);
     element.dataset.entryType='clip';element.dataset.clipId=card.clipId;element.append(label);
     const buttons={} as Record<ClipAction,HTMLButtonElement>;
     for(const kind of ['get','skip','play'] as const){
@@ -43,8 +43,8 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       button.addEventListener('click',()=>{if(button.getAttribute('aria-disabled')!=='true')action(card.clipId,kind)});
       buttons[kind]=button;element.append(button);
     }
-    const picture=document.createElement('img'),pictureButton=document.createElement('button'),figure=document.createElement('figure'),caption=document.createElement('figcaption');figure.hidden=true;picture.loading='lazy';picture.decoding='async';picture.className='clip-picture';pictureButton.type='button';pictureButton.dataset.action='picture';pictureButton.textContent='Show picture';pictureButton.addEventListener('click',()=>{if(pictureButton.getAttribute('aria-disabled')!=='true')pictureAction?.(card.clipId)});caption.textContent='Picture from the recorded clip';figure.append(picture,caption);element.append(description,pictureButton,figure);
-    return {type:'clip',element,label,description,picture,pictureButton,figure,buttons};
+    const picture=document.createElement('img'),pictureButton=document.createElement('button'),figure=document.createElement('figure'),caption=document.createElement('figcaption');figure.hidden=true;picture.loading='lazy';picture.decoding='async';picture.className='clip-picture';pictureButton.type='button';pictureButton.dataset.action='picture';pictureButton.textContent='Show picture';pictureButton.addEventListener('click',()=>{if(pictureButton.getAttribute('aria-disabled')!=='true')pictureAction?.(card.clipId)});caption.textContent='Picture from the recorded clip';figure.append(picture,caption);element.append(description,pictureButton,figure,details);
+    return {type:'clip',element,label,description,provenance,picture,pictureButton,figure,buttons};
   }
   function transcriptRow(e:TranscriptEntry):TranscriptRow {
     const element=document.createElement('li'),label=document.createElement('strong'),body=document.createElement('span'),button=document.createElement('button');element.dataset.entryType='transcript';button.type='button';button.textContent='Correct transcript';button.addEventListener('click',()=>{const value=window.prompt('Correct automatic transcript',body.textContent||'');if(value!==null)correct?.(e.id,value)});element.append(label,body,button);return {type:'transcript',element,label,body,correct:button};
@@ -60,10 +60,12 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   }
   function updateClip(row:ClipRow,card:ClipCard){
     const {available,local,busy,description,picture}=state(card.clipId);
+    row.element.dataset.local=String(local);
     row.pictureButton.hidden=!picture;row.pictureButton.setAttribute('aria-disabled',String(!picture?.available||picture.busy||!!picture.url));row.pictureButton.setAttribute('aria-label',`Show picture: ${card.caption}`);row.figure.hidden=!picture?.url;if(picture?.url){if(row.picture.getAttribute('src')!==picture.url)row.picture.setAttribute('src',picture.url);row.picture.alt=`Picture from clip: ${card.caption}`;row.picture.width=picture.width||0;row.picture.height=picture.height||0}else row.picture.removeAttribute('src');
     setText(row.description,description?`Heard in sampled clip audio · ${description.evidence.map(p=>`${(p.transcript.sampleStartMs/1000).toFixed(1)}–${(p.transcript.sampleEndMs/1000).toFixed(1)}s`).join(', ')}: ${description.text} · AI description; speech recognition and AI can be wrong. This does not describe all the clip or verify visible action.`:'');
-    setText(row.label,`${card.caption} · ${(card.durationMs/1000).toFixed(1)} seconds · ${(card.totalBytes/1048576).toFixed(1)} MiB · ${local?'Ready on this device':available?`${available} peer${available===1?' reports':'s report'} a copy`:'Waiting for a peer copy'}`);
-    const disabled:Record<ClipAction,boolean>={get:busy||local||available===0,skip:local,play:!local};
+    setText(row.label,`${card.caption} · ${local?'Ready to play':available?'Available from a participant':'Waiting for a copy'}`);
+    setText(row.provenance,`${(card.durationMs/1000).toFixed(1)} seconds · ${(card.totalBytes/1048576).toFixed(1)} MiB · ${local?'Ready on this device':available?`${available} peer${available===1?' reports':'s report'} a copy`:'Waiting for a peer copy'}`);
+    const disabled:Record<ClipAction,boolean>={get:local||available===0,skip:false,play:!local&&available===0};
     for(const kind of ['get','skip','play'] as const){const button=row.buttons[kind],isDisabled=String(disabled[kind]),label=`${kind==='get'?'Get clip':kind==='skip'?'Skip':'Play'}: ${card.caption}`;if(button.getAttribute('aria-disabled')!==isDisabled)button.setAttribute('aria-disabled',isDisabled);if(button.getAttribute('aria-label')!==label)button.setAttribute('aria-label',label)}
   }
   function render(items:readonly TimelineItem[]){

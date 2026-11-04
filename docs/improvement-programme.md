@@ -100,3 +100,8 @@ The recurring-clips stage was merged in PR 39 at `31cd90c` after its separate lo
 ## Released: peer-shared clip pictures
 
 [ADR-022](decisions/022-peer-clip-pictures.md) records PRs 49–50, the deterministic last-peer recovery correction and the actual deployed `15a5d85` gate. The 668 independent tests, 74 core checks, basic/combined native runs, exact 1,782-input/seventeen-payload rebuild and all eleven deployed acceptance areas passed independent review. The timeline fixture was corrected separately to distinguish an intended hidden picture from injected markup; its failed original receipt is retained. Images remain local/P2P, and a viewer may retrieve one without the full video. Only after closing this feature did work on automatic viewing and a simpler presentation begin. Physical-device, household-network and full-match acceptance remain separate.
+
+
+## Candidate: automatic room viewing
+
+After the picture feature and its corrected timeline fixture passed all eleven deployed acceptance areas, [ADR-023](decisions/023-automatic-room-viewing.md) adds a separately gated automatic viewer and simpler feed presentation. Source/unit review is recorded; exact merged and public-service acceptance is pending. Short automatic match-moment source capture remains a subsequent feature.
