@@ -18,6 +18,7 @@ const safely=(fn:()=>void)=>{try{fn()}catch{/* Consumer callbacks do not own the
 export function createSharedSpeechWorker(model:Uint8Array): {readonly closed:boolean; acquire(priority:Priority, options?:{signal?:AbortSignal; onFatal?:(error:Error)=>void}):SpeechLease} {
   let worker:Worker|undefined, ready=false, dead=false, nextId=0;
   let running:Job|undefined, pendingLive:Job|undefined, pendingClip:Job|undefined;
+  let lastPriority:Priority='clip';
   let timer:ReturnType<typeof setTimeout>|undefined;
   let resolveReady!:()=>void, rejectReady!:(error:Error)=>void;
   let readiness:Promise<void>;
@@ -44,18 +45,12 @@ export function createSharedSpeechWorker(model:Uint8Array): {readonly closed:boo
       const copy=model.slice().buffer;instance.postMessage({type:'init',model:copy},[copy]);
     }catch(error){fatal(error instanceof Error?error:Error('Local transcription worker failed.'))}
   }
-  function preemptClip(){
-    if(!running||running.lease.priority!=='clip')return;
-    const interrupted=running;running=undefined;
-    terminate();ready=false;resetReadiness();startWorker();
-    rejectJob(interrupted,Error('Clip speech interrupted by live transcription.'));
-  }
   function pump(){
     if(dead||!ready||running)return;
-    const job=pendingLive||pendingClip;if(!job)return;
+    const job=pendingLive&&pendingClip?(lastPriority==='live'?pendingClip:pendingLive):pendingLive||pendingClip;if(!job)return;
     if(job===pendingLive)pendingLive=undefined;else pendingClip=undefined;
     if(!job.lease.active){rejectJob(job,cancelled());pump();return}
-    running=job;timer=setTimeout(()=>fatal(Error('Local transcription could not keep up.')),45000);
+    running=job;lastPriority=job.lease.priority;timer=setTimeout(()=>fatal(Error('Local transcription could not keep up.')),45000);
     try{worker!.postMessage({type:'chunk',id:job.id,pcm:job.pcm.buffer},[job.pcm.buffer])}catch(error){fatal(error instanceof Error?error:Error('Local transcription worker failed.'))}
   }
   function release(lease:Lease){
@@ -91,7 +86,6 @@ export function createSharedSpeechWorker(model:Uint8Array): {readonly closed:boo
     if(options.signal?.aborted)throw cancelled();
     const lease:Lease={priority,active:true,onFatal:options.onFatal||(()=>{}),signal:options.signal,rejectReady:()=>{}};
     lease.abort=()=>release(lease);leases.add(lease);options.signal?.addEventListener('abort',lease.abort,{once:true});
-    if(priority==='live')preemptClip();
     let rejectLeaseReady!:(error:Error)=>void;
     const leaseReady=new Promise<void>((resolve,reject)=>{rejectLeaseReady=reject;readiness.then(resolve,reject)});
     lease.rejectReady=rejectLeaseReady;
@@ -102,7 +96,7 @@ export function createSharedSpeechWorker(model:Uint8Array): {readonly closed:boo
       if(!lease.active||dead){safely(()=>callbacks.error(cancelled()));return}
       if(!(pcm instanceof Float32Array)||pcm.length<MIN_SAMPLES||pcm.length>MAX_SAMPLES||pcm.byteOffset!==0||pcm.byteLength!==pcm.buffer.byteLength||pcm.some(sample=>!Number.isFinite(sample)||Math.abs(sample)>1)){safely(()=>callbacks.error(Error('Invalid speech audio window.')));return}
       const job:Job={id:++nextId,lease,pcm,duration:pcm.length/16,result:callbacks.result,error:callbacks.error,cancelled:false};
-      if(priority==='live'){if(pendingLive)rejectJob(pendingLive,Error('Speech window superseded.'));pendingLive=job;preemptClip()}
+      if(priority==='live'){if(pendingLive)rejectJob(pendingLive,Error('Speech window superseded.'));pendingLive=job}
       else {if(pendingClip){rejectJob(job,Error('Clip speech queue is full.'));return}pendingClip=job}
       pump();
     }};

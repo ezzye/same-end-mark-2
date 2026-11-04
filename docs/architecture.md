@@ -100,4 +100,6 @@ The [optional clip-picture feature](decisions/022-peer-clip-pictures.md) extract
 
 The [automatic room-viewing feature](decisions/023-automatic-room-viewing.md) arbitrates manual and optional automatic clips through a single retrieval/player owner. Complete verified clips precede playback; a rolling automatic video allowance and explicit gesture recovery preserve pictures and text when video is too costly. It changes neither peer transport nor the ordinary cast pipeline.
 
-The [progress-aware clip candidate](decisions/024-progressing-clip-downloads.md) exposes local authenticated piece progress without changing the wire format. Idle and total deadlines stay separate, and full SHA-256 verification and complete clip retention still precede playback.
+The [progress-aware clips](decisions/024-progressing-clip-downloads.md) exposes local authenticated piece progress without changing the wire format. Idle and total deadlines stay separate, and full SHA-256 verification and complete clip retention still precede playback.
+
+[Automatic match moments](decisions/025-automatic-match-moments.md) keep a bounded private draft ring separate from published clips, source capture separate from coordinator transport, and audio-cue selection separate from content-grounded descriptions.

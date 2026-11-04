@@ -1,6 +1,10 @@
 # Mark 2 improvement programme
 
-## Current focused stage: optional shared-audio transcription — deployed; family trial pending
+## Current candidate: automatic local match moments
+
+[ADR-025](decisions/025-automatic-match-moments.md) adds bounded private short drafts, audio-cue selection, delayed publication, fair local speech processing and source-preserving same-room coordinator renewal. It is a candidate until its independent and exact deployed/public gates close. The preceding progress-aware retrieval release, PR 54, passed thirteen public gates and independent package review. Earlier timeline highlights remain selectable; deliberate automatic resurfacing is subsequent work.
+
+## Earlier focused stage: optional shared-audio transcription — deployed; family trial pending
 
 The owner selected shared audio-to-text alongside clips in the room timeline. [ADR-018](decisions/018-local-shared-audio-transcription.md) records PR 41 merged source `b5a4479a5be89cbaaf8a4e5fa11e0713d8507f53`, 537 unit and 54 core checks, the final 13-check local native run and 11-check manual/legacy A/V regression, and the matching 1,728-input clean rebuild. Earlier failed native attempts remain recorded; the unexpected stop in attempt 2 has no proven cause. The feature applies to regular clip rounds, not ordinary live casts. The exact merged release is deployed: all 16 downloaded package payloads and all served app/model assets match. Seven sequential public gates passed (transcription, timeline, storage, clips, chat and both A/V profiles) with frozen inputs unchanged after each. Independent review covered the source, local gates and package; owner acceptance is not asserted. Physical devices, separate networks and a full match remain separate acceptance work.
 

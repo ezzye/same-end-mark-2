@@ -1,0 +1,52 @@
+type Clock = {mono:number;wall:number};
+type Options = {
+ current:()=>boolean;
+ connected:()=>boolean;
+ hasParticipants:()=>boolean;
+ renew:()=>Promise<void>;
+ ended:(text:string)=>void;
+ status:(text:string)=>void;
+ now?:()=>Clock;
+ setTimer?:(fn:()=>void,ms:number)=>ReturnType<typeof setTimeout>;
+ clearTimer?:(id:ReturnType<typeof setTimeout>)=>void;
+};
+
+/** Owns only coordinator renewal. The independent capture owner keeps the screen. */
+export function createStoryConnection(options:Options){
+ const now=options.now??(()=>({mono:performance.now(),wall:Date.now()}));
+ const schedule=options.setTimer??((fn,ms)=>setTimeout(fn,ms));
+ const clear=options.clearTimer??(id=>clearTimeout(id));
+ let generation=0,start:Clock|undefined,renewed:Clock|undefined,expires=0;
+ let timer:ReturnType<typeof setTimeout>|undefined,running=false,again=false,attempts=0;
+ const elapsed=(from:Clock,to:Clock)=>Math.max(0,to.mono-from.mono,to.wall-from.wall);
+ const stopTimer=()=>{if(timer!==undefined)clear(timer);timer=undefined};
+ function stop(){generation++;stopTimer();start=renewed=undefined;running=false;again=false;attempts=0}
+ function end(text:string){stop();options.ended(text)}
+ function arm(ms:number){stopTimer();timer=schedule(()=>{timer=undefined;wake()},ms)}
+ function wake(lost=false){
+  if(!start||!renewed||!options.current()){stop();return}
+  const current=now();
+  if(current.wall>=expires||elapsed(start,current)>=4*60*60*1000)return end('This room has reached its time limit. Stop and start a new room to invite people again.');
+  if(running){again ||= lost;return}
+  if(!lost&&options.connected()&&elapsed(renewed,current)<90*60*1000)return arm(Math.min(60000,90*60*1000-elapsed(renewed,current)));
+  // Closing the last member would delete the room. Do not rotate an empty room.
+  if(options.connected()&&!options.hasParticipants())return arm(60000);
+  if(attempts>=3)return end('The match room could not reconnect. Recording stopped; start a new room to invite people again.');
+  const version=generation;running=true;again=false;attempts++;
+  options.status('Reconnecting the room. Your selected screen stays active.');
+  void options.renew().then(()=>{
+   if(version!==generation||!options.current())return;
+   renewed=now();attempts=0;
+   options.status('Room reconnected. The same screen is still selected.');
+  },()=>{
+   if(version!==generation||!options.current())return;
+   options.status('The room is still reconnecting. Your selected screen stays active.');
+  }).finally(()=>{
+   if(version!==generation)return;running=false;
+   if(!options.current()){stop();return}
+   const retry=again||!options.connected();again=false;
+   arm(retry?2000*2**Math.max(0,attempts-1):60000);
+  });
+ }
+ return {start(expiresAt:number){stop();start=renewed=now();expires=Number.isFinite(expiresAt)?expiresAt:start.wall;arm(60000)},stop,lost:()=>wake(true),wake:()=>wake(),get active(){return !!start}};
+}
