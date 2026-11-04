@@ -1,6 +1,6 @@
 # Goal event cues without score-recap selection
 
-Status: source/native accepted; exact public release gate pending.
+Status: released in PR 59 at `27e996811cc7835f1398a0607104579daaeb1068`; exact deployed release and all sixteen fresh public cases passed independent review.
 
 ## Observed problem
 
@@ -26,3 +26,12 @@ Automated success does not establish understanding of arbitrary football comment
 The focused suite passed 30 tests, the complete component suite passed 792, the core suite passed 74, and documentation validation passed. The original recap/cooldown regression failed against the old keyword rule as expected. Native fictional-story attempt eight passed all nine checks with all 123 recorded inputs unchanged and independently recomputed, no page errors and normal owned-browser cleanup.
 
 The selected recording covered 20.246–30.277 seconds of the source, overlapping the known scene at 24–36 seconds. Its signed, clip-bound audio sample supported the reported scene score; it did not recognize a goal announcement or new lead. The selection was labelled `audio hint: score`. The test also passed automatic video, picture-only reception, supplied score/editorial/chat, clip-bound captions, labelled older replay, layout, stopping and cleanup. Its three AI calls used deterministic local responses; actual DeepSeek and the deployed service remain a separate public gate. Phone and desktop browser screenshots were visually inspected, without claiming physical-device or household acceptance.
+
+
+## Exact deployed/public gate
+
+The clean merged release has 1,810 frozen inputs matching its reviewed candidate. The actual downloaded packages for both functions contain the same seventeen unique file payloads as the reviewed package. Served assets, public configuration, CSP and server-only provider-key isolation passed. An authorized fictional-text request returned HTTP 200 with supported evidence, and its duplicate returned HTTP 409. A bounded sample of 117 server log events across two groups contained neither the tested key nor generated transcript markers; more pages existed, so this is not an exhaustive log audit.
+
+All sixteen fresh public cases passed: fictional football story, earlier replay, automatic source moments, progressing clip retrieval, automatic viewing, peer pictures, pictures with AI, supplied match context, own-clip captions, commentary, combined timeline, temporary storage, selectable clips, chat recovery and both continuous casting profiles. The independent critic recomputed every recorded input, checked before/after stability, served identity, errors and cleanup with zero mismatches. No later documentation-only update changes those runtime files.
+
+The deployed fictional story selected a recording at 20.825–30.880 seconds, overlapping the known scene at 24–36 seconds. Its signed sampled audio supported the reported scene score; goal-announcement and new-lead observations were false. Three AI gateway posts were observed, not a provider invocation count. This is bounded fictional-scene evidence on one Mac, not proof of reliable semantic understanding, a real match, physical devices, household networks, long-run stability, a hundred-viewer room or owner acceptance.

@@ -1,6 +1,6 @@
 # 026: Earlier highlights in the match story
 
-Status: replay source/native gate passed independent review; exact merged deployment and public gates pending.
+Status: released in PR 56; exact deployed runtime and all fifteen public gates passed independent review after the test-only corrections in PRs 57–58.
 
 The sharer can choose Show again to the room on an available earlier clip. A new signed replay cue references the existing clip and exact manifest hash; it copies no programme bytes or caption text and does not change the original card. A separate timeline entry identifies the replay. The player retains the original first-sharing time and source caption, with any description clearly labelled as sampled-audio AI output. Current score and editorial context stay separate. First-sharing time is known; it is not relabelled as the recording time or the match clock.
 
