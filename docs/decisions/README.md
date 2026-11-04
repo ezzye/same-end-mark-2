@@ -36,3 +36,5 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [019 — Grounded AI commentary](019-grounded-ai-commentary.md): released opt-in DeepSeek text updates with signed evidence and isolated quotas; PRs 43–45, final source `2014f31`; local/public controlled gates and scope limits recorded.
 
 - [020 — Content-linked clip descriptions](020-content-linked-clip-descriptions.md): optional local decoded clip-audio sampling, source-bound text proofs and cautious AI descriptions; released in PR 46 after independent source and exact deployed/public gates, including two actual sampled ranges.
+
+- [021 — Sharer match context](021-sharer-match-context.md): candidate source-supplied score and editorial updates, bounded current-context replay, private drafts and shared message backpressure.

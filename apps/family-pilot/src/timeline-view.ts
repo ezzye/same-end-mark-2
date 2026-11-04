@@ -1,3 +1,4 @@
+import type {MatchUpdate} from './match-contract';
 import type {ClipCaptionEntry} from './clip-caption-room';
 import type {CommentaryEntry} from './commentary-room';
 import type {TranscriptEntry} from './transcript-room';
@@ -11,13 +12,20 @@ type TextRow={type:'text';element:HTMLLIElement;who:HTMLElement;body:HTMLElement
 type ClipRow={type:'clip';element:HTMLLIElement;label:HTMLElement;description:HTMLElement;buttons:Record<ClipAction,HTMLButtonElement>};
 type TranscriptRow={type:'transcript';element:HTMLLIElement;label:HTMLElement;body:HTMLElement;correct:HTMLButtonElement};
 type CommentaryRow={type:'commentary';element:HTMLLIElement;label:HTMLElement;body:HTMLElement;quotes:HTMLElement;edit:HTMLButtonElement;remove:HTMLButtonElement};
-type Row=TextRow|ClipRow|TranscriptRow|CommentaryRow;
+type MatchRow={type:'match';element:HTMLLIElement;label:HTMLElement;heading:HTMLElement;body:HTMLElement;edit:HTMLButtonElement;remove:HTMLButtonElement};
+type Row=TextRow|ClipRow|TranscriptRow|CommentaryRow|MatchRow;
 const setText=(node:HTMLElement,text:string)=>{if(node.textContent!==text)node.textContent=text};
 
 /** Keyed updates keep existing controls and the reader's scroll anchor intact. */
 export function createTimelineView(container:HTMLOListElement, announce:HTMLElement, latest:HTMLButtonElement,
-  state:(id:string)=>ClipState, action:(id:string,kind:ClipAction)=>void, correct?:(id:string,text:string)=>void, canCorrect:()=>boolean=()=>false, commentaryAction?:(id:string,kind:'edit'|'remove',text?:string)=>void, commentaryState:(entry:CommentaryEntry)=>'current'|'unknown'|'stale'=()=> 'unknown') {
+  state:(id:string)=>ClipState, action:(id:string,kind:ClipAction)=>void, correct?:(id:string,text:string)=>void, canCorrect:()=>boolean=()=>false, commentaryAction?:(id:string,kind:'edit'|'remove',text?:string)=>void, commentaryState:(entry:CommentaryEntry)=>'current'|'unknown'|'stale'=()=> 'unknown',matchAction?:(id:string,kind:'edit'|'remove',text?:string)=>void) {
   const rows=new Map<string,Row>();let announcementVersion=0;
+  function matchRow(entry:MatchUpdate):MatchRow {
+    const element=document.createElement('li'),label=document.createElement('small'),heading=document.createElement('strong'),body=document.createElement('p'),edit=document.createElement('button'),remove=document.createElement('button');
+    element.dataset.entryType='match';element.dataset.matchId=entry.id;edit.type=remove.type='button';edit.textContent='Edit note';remove.textContent='Remove note';
+    edit.addEventListener('click',()=>{const text=window.prompt('Edit your match note',body.textContent||'');if(text!==null)matchAction?.(entry.id,'edit',text)});remove.addEventListener('click',()=>matchAction?.(entry.id,'remove'));
+    element.append(label,heading,body,edit,remove);return {type:'match',element,label,heading,body,edit,remove};
+  }
   function textRow(entry:FeedEntry):TextRow {
     const element=document.createElement('li'), paragraph=document.createElement('p');
     element.dataset.entryType='text';
@@ -67,8 +75,9 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     for(const [key,row] of rows)if(!keys.has(key)){if(active&&row.element.contains(active))removedFocus=true;row.element.remove();rows.delete(key)}
     for(const item of items){
       let row=rows.get(item.key);
-      if(!row){row=item.type==='text'?textRow(item.value):item.type==='clip'?clipRow(item.value):item.type==='transcript'?transcriptRow(item.value):commentaryRow(item.value);rows.set(item.key,row);container.append(row.element);added=true}
-      if(item.type==='text'&&row.type==='text')updateText(row,item.value);
+      if(!row){row=item.type==='match'?matchRow(item.value):item.type==='text'?textRow(item.value):item.type==='clip'?clipRow(item.value):item.type==='transcript'?transcriptRow(item.value):commentaryRow(item.value);rows.set(item.key,row);container.append(row.element);added=true}
+      if(item.type==='match'&&row.type==='match'){const e=item.value;setText(row.label,`Sharer’s ${e.kind==='score'?'score update':'note'}${e.revision?' · Corrected':''} · Last received; may be out of date`);setText(row.heading,e.score?`${e.score.home} ${e.score.homeGoals} – ${e.score.awayGoals} ${e.score.away}`:e.editorial?.title||'');setText(row.body,e.score?(e.score.minute===null?'':`Minute reported by sharer: ${e.score.minute}`):e.editorial?.text||'');row.edit.hidden=row.remove.hidden=!canCorrect()||e.kind!=='editorial'||!!e.editorial?.removed;}
+      else if(item.type==='text'&&row.type==='text')updateText(row,item.value);
       else if(item.type==='clip'&&row.type==='clip')updateClip(row,item.value);
       else if(item.type==='commentary'&&row.type==='commentary'){const e=item.value,state=commentaryState(e),stale=state==='stale';setText(row.label,`AI commentary · DeepSeek${e.edited?' · Edited by sharer':''}${e.withdrawn?' · Removed':stale?' · Stale: transcript corrected':state==='unknown'?' · Signed excerpt; current transcript unknown':''} · AI can be wrong, even with exact quotes`);setText(row.body,e.withdrawn?'Commentary removed':e.text);row.quotes.replaceChildren(...e.evidence.map(p=>{const q=document.createElement('p');q.textContent=`“${p.quote}” — signed transcript excerpt; this quote does not verify the claim`;return q}));row.edit.hidden=!canCorrect()||e.withdrawn||stale;row.remove.hidden=!canCorrect()||e.withdrawn;}
       else if(item.type==='transcript'&&row.type==='transcript'){setText(row.label,`Automatic transcript${item.value.revision?' · corrected by host':''} · shared audio offset ${(item.value.startMs/1000).toFixed(1)}–${(item.value.endMs/1000).toFixed(1)}s: `);setText(row.body,item.value.text);row.correct.hidden=!canCorrect()}
