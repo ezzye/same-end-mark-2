@@ -1,6 +1,9 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';import {build} from 'esbuild';
 const source=await readFile('src/app.ts','utf8');
 const stubs={
+ './match-room':`export const createMatchRoom=()=>({attach(){},detach(){},clearLeave(){},list:()=>[],score:()=>undefined,ready(){},receive:()=>false,forgetPeer(){}})`,
+ './match-context-view':`export const createMatchContextView=()=>({render(){},reset(){},destroy(){}})`,
+ './room-message-budget':`export const createRoomMessageBudget=send=>({send,clear(){},forget(){}})`,
  './clip-caption-controller':`export const createClipCaptionController=()=>({attach(){},detach(){},resetSource(){},enqueue(){},enable(){}})`,
  './clip-caption-room':`export const createClipCaptionRoom=()=>({attach(){},detach(){},clear(){},list:()=>[],request(){},ready(){},receive:()=>false,forgetPeer(){}})`,
  './ai-request-queue':`export const createAiRequestQueue=()=>({attach(){},detach(){},request(){}})`,

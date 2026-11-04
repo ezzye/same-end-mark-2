@@ -1,0 +1,57 @@
+import canonicalize from 'canonicalize';
+import { b64, verifySourceSignature } from './authority';
+
+export type MatchScore = { home: string; away: string; homeGoals: number; awayGoals: number; minute: number | null };
+export type MatchEditorial = { title: string; text: string; removed: boolean };
+export type MatchUpdate = {
+  type: 'match-update'; version: 'semk2-match/1'; roomId: string; sourceKey: string;
+  id: string; revision: number; sequence: number; issuedAtMs: number; expiresAtMs: number;
+  kind: 'score' | 'editorial'; score: MatchScore | null; editorial: MatchEditorial | null;
+  signature: string;
+};
+export type MatchEntry = MatchUpdate;
+export type ScoreSnapshot = MatchScore;
+export type UnsignedMatchUpdate = Omit<MatchUpdate, 'signature'>;
+export const MATCH_LIFETIME_MS = 4 * 60 * 60 * 1000;
+export const matchBytes = (value: string) => new TextEncoder().encode(value).length;
+const exact = (value: unknown, keys: string[]) => !!value && typeof value === 'object' && !Array.isArray(value) &&
+  Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+const integer = (n: unknown, min: number, max: number): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= min && n <= max;
+const text = (s: unknown, chars: number, bytes: number, multiline = false): s is string =>
+  typeof s === 'string' && !!s.trim() && [...s].length <= chars && matchBytes(s) <= bytes &&
+  !(multiline ? /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/ : /[\u0000-\u001f\u007f]/).test(s);
+const key = (s: unknown): s is string => typeof s === 'string' && /^[A-Za-z0-9_-]{43}$/.test(s);
+export const matchPayload = (entry: UnsignedMatchUpdate): Uint8Array<ArrayBuffer> =>
+  new TextEncoder().encode(canonicalize({ domain: 'same-end.match-update.v1', entry }) || '');
+
+/** A signature identifies the sharer, and does not verify the facts in an update. */
+export function validateMatchUpdate(value: unknown, roomId: string, sourceKey: string, now = Date.now()): MatchUpdate {
+  const e = value as MatchUpdate;
+  if (!exact(e, ['type','version','roomId','sourceKey','id','revision','sequence','issuedAtMs','expiresAtMs','kind','score','editorial','signature']) ||
+      e.type !== 'match-update' || e.version !== 'semk2-match/1' || e.roomId !== roomId || e.sourceKey !== sourceKey ||
+      !key(e.id) || !integer(e.revision, 0, 99) || !integer(e.sequence, 0, 1999) ||
+      !integer(e.issuedAtMs, 0, Number.MAX_SAFE_INTEGER - MATCH_LIFETIME_MS) ||
+      !integer(e.expiresAtMs, e.issuedAtMs + 1, e.issuedAtMs + MATCH_LIFETIME_MS) ||
+      e.issuedAtMs > now + 60000 || e.expiresAtMs <= now || matchBytes(JSON.stringify(e)) > 4096) throw Error('Invalid match update');
+  if (e.kind === 'score') {
+    const s = e.score;
+    if (e.revision !== 0 || e.editorial !== null || !exact(s, ['home','away','homeGoals','awayGoals','minute']) ||
+        !text(s?.home, 40, 80) || !text(s?.away, 40, 80) || s.home.trim().toLowerCase() === s.away.trim().toLowerCase() ||
+        !integer(s.homeGoals, 0, 30) || !integer(s.awayGoals, 0, 30) ||
+        !(s.minute === null || integer(s.minute, 0, 150))) throw Error('Invalid score');
+  } else if (e.kind === 'editorial') {
+    const d = e.editorial;
+    if (e.score !== null || !exact(d, ['title','text','removed']) || typeof d?.removed !== 'boolean' ||
+        (d.removed ? (e.revision === 0 || d.title !== '' || d.text !== '') :
+          (!text(d.title, 100, 400) || !text(d.text, 600, 1000, true) || matchBytes(d.title + d.text) > 1000))) throw Error('Invalid editorial');
+  } else throw Error('Invalid match kind');
+  const { signature, ...unsigned } = e;
+  if (!verifySourceSignature(signature, matchPayload(unsigned), sourceKey)) throw Error('Match signature rejected');
+  return e;
+}
+export async function signMatchUpdate(unsigned: UnsignedMatchUpdate, privateKey: CryptoKey, stillCurrent: () => boolean = () => true): Promise<MatchUpdate | undefined> {
+  if (!stillCurrent()) return;
+  const signature = b64(new Uint8Array(await crypto.subtle.sign('Ed25519', privateKey, matchPayload(unsigned))));
+  if (!stillCurrent()) return;
+  return validateMatchUpdate({ ...unsigned, signature }, unsigned.roomId, unsigned.sourceKey);
+}
