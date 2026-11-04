@@ -3,6 +3,7 @@ import http from 'node:http';
 import {isDeepStrictEqual} from 'node:util';
 import {readFile} from 'node:fs/promises';
 import {ASR_HTTP_ASSETS} from './asr-assets.mjs';
+import {makeCommentaryHandler} from './infra/commentary-handler.mjs';
 import {randomBytes,createHash,timingSafeEqual} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {WebSocketServer,WebSocket} from 'ws';
@@ -66,11 +67,20 @@ export function createControlServer(options={}){
  const limit=(req)=>{const key=req.socket.remoteAddress||'unknown',now=Date.now();const old=limiter.get(key)||{at:now,n:0};if(now-old.at>60000){old.at=now;old.n=0}old.n++;limiter.set(key,old);if(limiter.size>10000)limiter.clear();return old.n<=creationLimit};
  const expireRooms=()=>{const now=Date.now();for(const [id,room]of rooms)if(room.expiresAtMs<=now||(room.pendingUntil&&room.pendingUntil<=now)){for(const p of room.members.values())p.ws.close(1008,'Room expired');rooms.delete(id)};for(const [ip,item] of limiter)if(now-item.at>60000)limiter.delete(ip)};
  const reply=(res,status,data)=>{res.writeHead(status,{...security,'Content-Type':'application/json'});res.end(JSON.stringify(data))};
+ const aiState=new Map();
+ const aiRoomRecord=k=>{const r=rooms.get(k.slice(5));if(!r)return null;const data={roomId:r.roomId,sourceKey:r.sourceKey,profile:r.profile,hostHash:r.hostHash.toString('hex'),expiresAtMs:r.expiresAtMs,started:!r.pendingUntil,members:Object.fromEntries([...r.members].sort(([a],[b])=>a.localeCompare(b)).map(([id,m])=>[id,{role:m.role,ready:true}]))};return {version:parseInt(hash(JSON.stringify(data)).toString('hex').slice(0,12),16),data}};
+ const aiStore={async get(k){return k.startsWith('ROOM#')?aiRoomRecord(k):aiState.has(k)?structuredClone(aiState.get(k)):null},async transact(ops){if(ops.some(o=>(o.key.startsWith('ROOM#')?aiRoomRecord(o.key):aiState.get(o.key))?.version!==o.expected))return false;for(const o of ops)if(!o.check)aiState.set(o.key,{version:(o.expected??0)+1,data:structuredClone(o.data)});return true}};
+
  const server=http.createServer(async(req,res)=>{
   try{
    if(!allowed(req))return reply(res,403,{error:'Origin denied'});
    if(req.method==='GET'&&req.url==='/health')return reply(res,200,{ok:true,mediaServer:false});
-   if(req.method==='GET'&&req.url==='/api/config')return reply(res,200,{testMode,signalPath:'/signal',viewerResume:true,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers});
+   if(req.method==='GET'&&req.url==='/api/config')return reply(res,200,{testMode,signalPath:'/signal',viewerResume:true,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers,...(options.commentaryGenerate?{commentary:{available:true,url:`http://${req.headers.host}/api/commentary`,intervalMs:30000,maxRequests:240}}:{})});
+   if(req.method==='POST'&&req.url==='/api/commentary'&&options.commentaryGenerate){
+    const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>20000)return reply(res,413,{code:'COMMENTARY_SIZE'});chunks.push(chunk)}
+    const endpoint=makeCommentaryHandler({store:aiStore,generate:options.commentaryGenerate,origin:`http://${req.headers.host}`,roomKeyForId:id=>typeof id==='string'&&/^[A-Za-z0-9_-]{22}$/.test(id)?'ROOM#'+id:undefined});
+    const result=await endpoint({rawPath:'/api/commentary',requestContext:{http:{method:'POST'}},headers:req.headers,body:Buffer.concat(chunks).toString('utf8')});res.writeHead(result.statusCode,{...security,...result.headers});res.end(result.body);return;
+   }
    if(req.method==='POST'&&req.url==='/api/rooms'){
     const trustedTest=testMode&&isLoopback(req);if(!trustedTest&&(!createHashValue||!equal(req.headers['x-create-key'],createHashValue)))return reply(res,403,{error:'Host access key required'});
     expireRooms();if(!limit(req)||rooms.size>=maxRooms)return reply(res,429,{error:'Please retry later'});

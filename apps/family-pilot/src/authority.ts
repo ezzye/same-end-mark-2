@@ -1,5 +1,4 @@
 import canonicalize from "canonicalize";
-import { ed25519 } from "@noble/curves/ed25519.js";
 import type { LiveHead, ObjectDescriptor } from "./contracts";
 const encoder = new TextEncoder();
 export const b64 = (bytes: Uint8Array) =>
@@ -11,31 +10,8 @@ export const unb64 = (text: string) =>
   Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), (c) =>
     c.charCodeAt(0),
   );
-export function verifySourceSignature(
-  signature: string,
-  message: Uint8Array,
-  sourceKey: string,
-): boolean {
-  try {
-    if (
-      !/^[A-Za-z0-9_-]{86}$/.test(signature) ||
-      !/^[A-Za-z0-9_-]{43}$/.test(sourceKey)
-    )
-      return false;
-    const sig = unb64(signature),
-      key = unb64(sourceKey);
-    if (
-      sig.length !== 64 ||
-      key.length !== 32 ||
-      b64(sig) !== signature ||
-      b64(key) !== sourceKey
-    )
-      return false;
-    return ed25519.verify(sig, message, key, { zip215: false });
-  } catch {
-    return false;
-  }
-}
+export {verifySourceSignature} from '../source-signature.mjs';
+import {verifySourceSignature} from '../source-signature.mjs';
 export const randomKey = () => b64(crypto.getRandomValues(new Uint8Array(32)));
 const encode = (value: unknown) => encoder.encode(canonicalize(value) || "");
 const integer = (n: unknown, min: number, max: number): n is number =>

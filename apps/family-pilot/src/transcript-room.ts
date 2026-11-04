@@ -1,17 +1,12 @@
+import {validateTranscript as validateSignedTranscript} from '../transcript-contract.mjs';
 import canonicalize from 'canonicalize';
-import {b64,randomKey,verifySourceSignature} from './authority';
+import {b64,randomKey} from './authority';
 
 export type TranscriptEntry={type:'automatic-transcript';version:'semk2-transcript/1';roomId:string;sourceKey:string;id:string;revision:number;text:string;startMs:number;endMs:number;signature:string};
 type Unsigned=Omit<TranscriptEntry,'signature'>;
 type Context={roomId:string;sourceKey:string;privateKey?:CryptoKey;current:()=>boolean;peers:()=>string[];send:(id:string,raw:string)=>boolean;changed:()=>void};
-const key=(s:unknown)=>typeof s==='string'&&/^[A-Za-z0-9_-]{43}$/.test(s)&&'AEIMQUYcgkosw048'.includes(s[42]);
 const payload=(entry:Unsigned)=>new TextEncoder().encode(canonicalize({domain:'same-end.automatic-transcript.v1',entry})||'');
-const number=(x:unknown,min:number,max:number)=>typeof x==='number'&&Number.isSafeInteger(x)&&x>=min&&x<=max;
-export function validateTranscript(value:unknown,roomId:string,sourceKey:string):TranscriptEntry {
- const e=value as TranscriptEntry;
- if(!e||typeof e!=='object'||Array.isArray(e)||Object.keys(e).sort().join(',')!==['endMs','id','revision','roomId','signature','sourceKey','startMs','text','type','version'].sort().join(',')||e.type!=='automatic-transcript'||e.version!=='semk2-transcript/1'||e.roomId!==roomId||e.sourceKey!==sourceKey||!key(sourceKey)||!key(e.id)||!number(e.revision,0,99)||typeof e.text!=='string'||!e.text.trim()||e.text.length>500||!number(e.startMs,0,86400000)||!number(e.endMs,e.startMs,86400000))throw Error('Invalid transcript');
- const {signature,...unsigned}=e;if(!verifySourceSignature(signature,payload(unsigned),sourceKey))throw Error('Transcript signature rejected');return e;
-}
+export function validateTranscript(value:unknown,roomId:string,sourceKey:string):TranscriptEntry{return validateSignedTranscript(value,roomId,sourceKey) as TranscriptEntry}
 /** Private bounded in-memory room state. Only the source key may issue revisions. */
 export function createTranscriptRoom(added:(entry:TranscriptEntry)=>void){
  let ctx:Context|undefined,version=0,pending=0;const entries=new Map<string,TranscriptEntry>(),seen=new Set<string>(),rates=new Map<string,{at:number,count:number}>();

@@ -32,3 +32,5 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [017 — Regular clip rounds](017-recurring-clip-rounds.md): released one-picker, bounded recurring capture; PR 39 public gate passed, physical acceptance remains separate.
 
 - [018 — Local shared-audio transcription](018-local-shared-audio-transcription.md): released opt-in local English transcript for regular clips; signed correctable text, bounded local recognition and controlled public gates passed.
+
+- [019 — Grounded AI commentary](019-grounded-ai-commentary.md): candidate opt-in DeepSeek text updates, with signed evidence and isolated quotas; native/public gates pending.

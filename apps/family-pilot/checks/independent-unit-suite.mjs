@@ -40,6 +40,7 @@ export const independentUnitFiles = [
   'room-timeline.test.mjs',
   'clip-rounds.test.mjs',
   'transcript-room.test.mjs',
+  'commentary.test.mjs',
   'transcript-lifetime.test.mjs',
   'local-transcriber.test.mjs',
   'transcription-worker.test.mjs',
