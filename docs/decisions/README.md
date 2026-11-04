@@ -43,4 +43,10 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 
 - [023 — Automatic room viewing](023-automatic-room-viewing.md): released single-owner automatic/manual clip viewer, bounded automatic video allowance, honest observed transfer rate and explicit browser playback recovery.
 
-- [024 — Progressing clip downloads](024-progressing-clip-downloads.md): candidate authenticated piece progress, bounded digest work, separate idle/total deadlines and honest retrieval observations.
+- [024 — Progressing clip downloads](024-progressing-clip-downloads.md): released authenticated piece progress, bounded digest work, separate idle/total deadlines and honest retrieval observations; PR 54 and thirteen public gates.
+
+- [025 — Automatic match moments](025-automatic-match-moments.md): released bounded local draft selection, one capture source, reconnection and shared AI/speech fairness; PR 55 and fourteen public gates.
+
+- [026 — Earlier highlight replays](026-earlier-highlight-replays.md): released signed references to earlier clips, separate replay context and unchanged media limits; PRs 56–58 and fifteen public gates.
+
+- [027 — Goal and score audio cues](027-goal-event-cues.md): explicit fallible goal cues and a separate score-report hint, audible fictional-story acceptance and distinct human/device limits; released in PR 59 with all sixteen public gates and independent review.
