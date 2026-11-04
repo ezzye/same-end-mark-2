@@ -1,6 +1,10 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';import {build} from 'esbuild';
 const source=await readFile('src/app.ts','utf8');
 const stubs={
+ './clip-still-room':`export const createClipStillRoom=()=>({attach(){},detach(){},clear(){},list:()=>[],request(){},ready(){},receive:()=>false,forgetPeer(){}})`,
+ './clip-still-controller':`export const createClipStillController=()=>({attach(){},detach(){},enable(){},enqueue(){},resetSource(){}})`,
+ './clip-picture-viewer':`export const createClipPictureViewer=()=>({clear(){},refresh(){},get(){},enableAuto(){},busy:false})`,
+ './clip-enrichment-reader':`export const createClipEnrichmentReader=read=>({read,clear(){}})`,
  './match-room':`export const createMatchRoom=()=>({attach(){},detach(){},clearLeave(){},list:()=>[],score:()=>undefined,ready(){},receive:()=>false,forgetPeer(){}})`,
  './match-context-view':`export const createMatchContextView=()=>({render(){},reset(){},destroy(){}})`,
  './room-message-budget':`export const createRoomMessageBudget=send=>({send,clear(){},forget(){}})`,

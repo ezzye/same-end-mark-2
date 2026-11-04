@@ -7,9 +7,9 @@ import type {FeedEntry} from './room-feed';
 import type {TimelineItem} from './room-timeline';
 
 export type ClipAction='get'|'skip'|'play';
-export type ClipState={available:number;local:boolean;busy:boolean;description?:ClipCaptionEntry};
+export type ClipState={available:number;local:boolean;busy:boolean;description?:ClipCaptionEntry;picture?:{url?:string;width?:number;height?:number;available:boolean;busy:boolean}};
 type TextRow={type:'text';element:HTMLLIElement;who:HTMLElement;body:HTMLElement;receipt:HTMLElement};
-type ClipRow={type:'clip';element:HTMLLIElement;label:HTMLElement;description:HTMLElement;buttons:Record<ClipAction,HTMLButtonElement>};
+type ClipRow={type:'clip';element:HTMLLIElement;label:HTMLElement;description:HTMLElement;picture:HTMLImageElement;pictureButton:HTMLButtonElement;figure:HTMLElement;buttons:Record<ClipAction,HTMLButtonElement>};
 type TranscriptRow={type:'transcript';element:HTMLLIElement;label:HTMLElement;body:HTMLElement;correct:HTMLButtonElement};
 type CommentaryRow={type:'commentary';element:HTMLLIElement;label:HTMLElement;body:HTMLElement;quotes:HTMLElement;edit:HTMLButtonElement;remove:HTMLButtonElement};
 type MatchRow={type:'match';element:HTMLLIElement;label:HTMLElement;heading:HTMLElement;body:HTMLElement;edit:HTMLButtonElement;remove:HTMLButtonElement};
@@ -18,7 +18,7 @@ const setText=(node:HTMLElement,text:string)=>{if(node.textContent!==text)node.t
 
 /** Keyed updates keep existing controls and the reader's scroll anchor intact. */
 export function createTimelineView(container:HTMLOListElement, announce:HTMLElement, latest:HTMLButtonElement,
-  state:(id:string)=>ClipState, action:(id:string,kind:ClipAction)=>void, correct?:(id:string,text:string)=>void, canCorrect:()=>boolean=()=>false, commentaryAction?:(id:string,kind:'edit'|'remove',text?:string)=>void, commentaryState:(entry:CommentaryEntry)=>'current'|'unknown'|'stale'=()=> 'unknown',matchAction?:(id:string,kind:'edit'|'remove',text?:string)=>void) {
+  state:(id:string)=>ClipState, action:(id:string,kind:ClipAction)=>void, correct?:(id:string,text:string)=>void, canCorrect:()=>boolean=()=>false, commentaryAction?:(id:string,kind:'edit'|'remove',text?:string)=>void, commentaryState:(entry:CommentaryEntry)=>'current'|'unknown'|'stale'=()=> 'unknown',matchAction?:(id:string,kind:'edit'|'remove',text?:string)=>void,pictureAction?:(id:string)=>void) {
   const rows=new Map<string,Row>();let announcementVersion=0;
   function matchRow(entry:MatchUpdate):MatchRow {
     const element=document.createElement('li'),label=document.createElement('small'),heading=document.createElement('strong'),body=document.createElement('p'),edit=document.createElement('button'),remove=document.createElement('button');
@@ -43,8 +43,8 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       button.addEventListener('click',()=>{if(button.getAttribute('aria-disabled')!=='true')action(card.clipId,kind)});
       buttons[kind]=button;element.append(button);
     }
-    element.append(description);
-    return {type:'clip',element,label,description,buttons};
+    const picture=document.createElement('img'),pictureButton=document.createElement('button'),figure=document.createElement('figure'),caption=document.createElement('figcaption');figure.hidden=true;picture.loading='lazy';picture.decoding='async';picture.className='clip-picture';pictureButton.type='button';pictureButton.dataset.action='picture';pictureButton.textContent='Show picture';pictureButton.addEventListener('click',()=>{if(pictureButton.getAttribute('aria-disabled')!=='true')pictureAction?.(card.clipId)});caption.textContent='Picture from the recorded clip';figure.append(picture,caption);element.append(description,pictureButton,figure);
+    return {type:'clip',element,label,description,picture,pictureButton,figure,buttons};
   }
   function transcriptRow(e:TranscriptEntry):TranscriptRow {
     const element=document.createElement('li'),label=document.createElement('strong'),body=document.createElement('span'),button=document.createElement('button');element.dataset.entryType='transcript';button.type='button';button.textContent='Correct transcript';button.addEventListener('click',()=>{const value=window.prompt('Correct automatic transcript',body.textContent||'');if(value!==null)correct?.(e.id,value)});element.append(label,body,button);return {type:'transcript',element,label,body,correct:button};
@@ -59,7 +59,8 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     setText(row.receipt,e.own?` — queued for ${e.queued.length} of ${e.recipients.length} ready connections at send; accepted by ${e.accepted.length}; ${e.queued.length-e.accepted.length} not yet confirmed / unknown (not read receipts)`:'');
   }
   function updateClip(row:ClipRow,card:ClipCard){
-    const {available,local,busy,description}=state(card.clipId);
+    const {available,local,busy,description,picture}=state(card.clipId);
+    row.pictureButton.hidden=!picture;row.pictureButton.setAttribute('aria-disabled',String(!picture?.available||picture.busy||!!picture.url));row.pictureButton.setAttribute('aria-label',`Show picture: ${card.caption}`);row.figure.hidden=!picture?.url;if(picture?.url){if(row.picture.getAttribute('src')!==picture.url)row.picture.setAttribute('src',picture.url);row.picture.alt=`Picture from clip: ${card.caption}`;row.picture.width=picture.width||0;row.picture.height=picture.height||0}else row.picture.removeAttribute('src');
     setText(row.description,description?`Heard in sampled clip audio · ${description.evidence.map(p=>`${(p.transcript.sampleStartMs/1000).toFixed(1)}–${(p.transcript.sampleEndMs/1000).toFixed(1)}s`).join(', ')}: ${description.text} · AI description; speech recognition and AI can be wrong. This does not describe all the clip or verify visible action.`:'');
     setText(row.label,`${card.caption} · ${(card.durationMs/1000).toFixed(1)} seconds · ${(card.totalBytes/1048576).toFixed(1)} MiB · ${local?'Ready on this device':available?`${available} peer${available===1?' reports':'s report'} a copy`:'Waiting for a peer copy'}`);
     const disabled:Record<ClipAction,boolean>={get:busy||local||available===0,skip:local,play:!local};

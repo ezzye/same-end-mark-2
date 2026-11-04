@@ -37,4 +37,6 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 
 - [020 — Content-linked clip descriptions](020-content-linked-clip-descriptions.md): optional local decoded clip-audio sampling, source-bound text proofs and cautious AI descriptions; released in PR 46 after independent source and exact deployed/public gates, including two actual sampled ranges.
 
-- [021 — Sharer match context](021-sharer-match-context.md): candidate source-supplied score and editorial updates, bounded current-context replay, private drafts and shared message backpressure.
+- [021 — Sharer match context](021-sharer-match-context.md): released source-supplied score and editorial updates in PR 48; nine public-service gates and independent deployed-artifact review passed.
+
+- [022 — Peer clip pictures](022-peer-clip-pictures.md): candidate source-created clip pictures, JPEG-only peer retrieval and bounded optional viewer loading.
