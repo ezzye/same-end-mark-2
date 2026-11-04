@@ -54,6 +54,8 @@ export const independentUnitFiles = [
   'room-timeline.test.mjs',
   'clip-rounds.test.mjs',
   'clip-moments.test.mjs',
+  'goal-event-cue.test.mjs',
+  'score-report-cue.test.mjs',
   'transcript-room.test.mjs',
   'commentary.test.mjs',
   'ai-request-queue.test.mjs',
