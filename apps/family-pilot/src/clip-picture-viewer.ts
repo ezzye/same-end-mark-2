@@ -8,7 +8,7 @@ type Cached={cardKey:string;picture:Picture};
 
 /** Locally downloaded P2P pictures only. Automatic loading starts disabled. */
 export function createClipPictureViewer(ctx:Context) {
-  let auto=false, pinned:string|undefined, generation=0, scheduled=false, workBusy=false;
+  let auto=false, pinned:string|undefined, replayTarget:string|undefined, generation=0, scheduled=false, workBusy=false;
   let active:{id:string;kind:'manual'|'auto';abort:AbortController}|undefined;
   let pending:Pending|undefined;
   const cache=new Map<string,Cached>();
@@ -20,12 +20,17 @@ export function createClipPictureViewer(ctx:Context) {
   const availability=(id:string)=>(ctx.has(id)?1000000:0)+Math.max(0,ctx.available(id));
   function revoke(id:string){const item=cache.get(id);if(item){cache.delete(id);URL.revokeObjectURL(item.picture.url)}}
   function targets(list:ClipStillCard[]) {
-    const ids=list.slice(0,pinned?3:4).map(c=>c.clipId);
-    if(pinned && list.some(c=>c.clipId===pinned) && !ids.includes(pinned))ids.push(pinned);
+    const ids:string[]=[];
+    for(const id of [pinned,replayTarget,...list.map(c=>c.clipId)]){
+      if(id && list.some(c=>c.clipId===id) && !ids.includes(id))ids.push(id);
+      if(ids.length===4)break;
+    }
     return new Set(ids);
   }
   function prune() {
-    const list=cards(), keep=targets(list);
+    const list=cards();
+    if(replayTarget&&!list.some(c=>c.clipId===replayTarget))replayTarget=undefined;
+    const keep=targets(list);
     let removed=false;
     for(const [id,item] of cache){const c=list.find(x=>x.clipId===id);if(!c||key(c)!==item.cardKey||!keep.has(id)){revoke(id);removed=true}}
     for(const [id,item] of failed){const c=list.find(x=>x.clipId===id);if(!c||c.signature!==item.signature||availability(id)!==item.availability)failed.delete(id)}
@@ -89,23 +94,25 @@ export function createClipPictureViewer(ctx:Context) {
     }
     if(!auto)return;
     const wanted=targets(list);
-    const card=list.find(c=>wanted.has(c.clipId)&&!cache.has(c.clipId)&&!failed.has(c.clipId)&&usable(c.clipId));
+    const eligible=(c:ClipStillCard)=>wanted.has(c.clipId)&&!cache.has(c.clipId)&&!failed.has(c.clipId)&&usable(c.clipId);
+    const card=list.find(c=>c.clipId===replayTarget&&eligible(c))||list.find(eligible);
     if(!card)return;
     const abort=new AbortController();active={id:card.clipId,kind:'auto',abort};notify();
     void load(card,'auto',abort).finally(()=>{if(active?.abort===abort)active=undefined;notify();schedule()});
   }
   return {
     open(id:string):Promise<void>{
-      pinned=id;failed.delete(id);prune();
+      pinned=id;replayTarget=undefined;failed.delete(id);prune();
       if(pending)pending.resolve();
       const promise=new Promise<void>(resolve=>{pending={id,resolve}});
       if(active?.kind==='auto')active.abort.abort();
       schedule();return promise;
     },
-    enableAuto(value:boolean){auto=value;if(!auto&&active?.kind==='auto')active.abort.abort();if(auto)schedule()},
+    showReplay(id:string){if(!auto||!cardFor(id))return;replayTarget=id;prune();notify();schedule()},
+    enableAuto(value:boolean){auto=value;if(!auto){replayTarget=undefined;prune()} if(!auto&&active?.kind==='auto')active.abort.abort();if(auto)schedule()},
     refresh(){const {removed}=prune();if(removed)notify();schedule()},
     get(id:string):Picture|undefined{prune();return cache.get(id)?.picture},
     get busy(){return !!active||!!pending||workBusy},
-    clear(){generation++;auto=false;pinned=undefined;active?.abort.abort();if(pending){pending.resolve();pending=undefined}for(const id of [...cache.keys()])revoke(id);failed.clear()}
+    clear(){generation++;auto=false;pinned=undefined;replayTarget=undefined;active?.abort.abort();if(pending){pending.resolve();pending=undefined}for(const id of [...cache.keys()])revoke(id);failed.clear()}
   };
 }

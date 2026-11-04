@@ -46,6 +46,8 @@ export const independentUnitFiles = [
   'clip-still-controller.test.mjs',
   'clip-picture-viewer.test.mjs',
   'clip-viewer.test.mjs',
+  'clip-replay-room.test.mjs',
+  'clip-presentation.test.mjs',
   'clip-enrichment-reader.test.mjs',
   'clip-app-lifecycle.test.mjs',
   'room-timeline.test.mjs',

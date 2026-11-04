@@ -1,8 +1,12 @@
 # Mark 2 improvement programme
 
-## Current candidate: automatic local match moments
+## Current candidate: earlier-highlight presentation
 
-[ADR-025](decisions/025-automatic-match-moments.md) adds bounded private short drafts, audio-cue selection, delayed publication, fair local speech processing and source-preserving same-room coordinator renewal. It is a candidate until its independent and exact deployed/public gates close. The preceding progress-aware retrieval release, PR 54, passed thirteen public gates and independent package review. Earlier timeline highlights remain selectable; deliberate automatic resurfacing is subsequent work.
+[ADR-026](decisions/026-earlier-highlight-replays.md) adds signed host replay cues for existing clips, bounded automatic/manual playback identity and original-time context. Source/native and exact deployed/public gates remain open. It follows the completed automatic-moments release; no subsequent implementation is started until this gate passes.
+
+## Released source stage: automatic local match moments
+
+[ADR-025](decisions/025-automatic-match-moments.md) adds bounded private short drafts, audio-cue selection, delayed publication, fair local speech processing and source-preserving same-room coordinator renewal. PR 55 at b9e4639 passed all fourteen fresh deployed/public gates and independent package review. The preceding progress-aware retrieval release, PR 54, passed thirteen public gates and independent package review. Earlier timeline highlights remain selectable; deliberate automatic resurfacing is subsequent work.
 
 ## Earlier focused stage: optional shared-audio transcription — deployed; family trial pending
 

@@ -3,11 +3,13 @@ import type {CommentaryEntry} from './commentary-room';
 import type {FeedEntry} from './room-feed';
 import type {TranscriptEntry} from './transcript-room';
 import type {ClipCard} from './clip-contract';
+import type {ClipReplay} from './clip-replay-contract';
 
 export type TimelineItem =
   | {key:string; type:'match'; value:MatchUpdate}
   | {key:string; type:'text'; value:FeedEntry}
   | {key:string; type:'clip'; value:ClipCard}
+  | {key:string; type:'replay'; value:ClipReplay}
   | {key:string; type:'transcript'; value:TranscriptEntry}
   | {key:string; type:'commentary'; value:CommentaryEntry};
 
@@ -37,16 +39,28 @@ export function createRoomTimeline() {
       entries.set(key,{key,type:'clip',value});
       return true;
     },
+    addReplay(value:ClipReplay){
+      const key=`replay:${value.id}`;
+      if(entries.has(key))return false;
+      const old=[...entries.values()].filter(item=>item.type==='replay');
+      if(old.length>=12)entries.delete(old[0].key);
+      entries.set(key,{key,type:'replay',value});
+      return true;
+    },
     addTranscript(value:TranscriptEntry) {
       const key=`transcript:${value.id}`;if(entries.has(key))return false;entries.set(key,{key,type:'transcript',value});return true;
     },
     addCommentary(value:CommentaryEntry) {const key=`commentary:${value.id}`;if(entries.has(key))return false;entries.set(key,{key,type:'commentary',value});return true;},
-    reconcile(text:readonly FeedEntry[], clips:readonly ClipCard[], transcripts:readonly TranscriptEntry[] = [], commentary:readonly CommentaryEntry[] = [], match:readonly MatchUpdate[] = []) {
+    reconcile(text:readonly FeedEntry[], clips:readonly ClipCard[], transcripts:readonly TranscriptEntry[] = [], commentary:readonly CommentaryEntry[] = [], match:readonly MatchUpdate[] = [], replays:readonly ClipReplay[] = []) {
       const liveText = new Set(text), liveClips = new Map(clips.map(card=>[card.clipId,card])), liveTranscripts=new Map(transcripts.map(entry=>[entry.id,entry]));
       const liveMatch=new Map(match.map(entry=>[entry.id,entry]));
       const liveCommentary=new Map(commentary.map(entry=>[entry.id,entry]));
+      const liveReplays=new Map(replays.map(entry=>[entry.id,entry]));
       for (const [key,item] of entries) {
-        if(item.type==='match'){const entry=liveMatch.get(item.value.id);if(!entry)entries.delete(key);else item.value=entry;} else if (item.type==='text' && !liveText.has(item.value)) {
+        if(item.type==='replay'){
+          const entry=liveReplays.get(item.value.id),parent=entry&&liveClips.get(entry.clipId);
+          if(!entry||!parent||parent.manifest.sha256!==entry.manifestSha256)entries.delete(key);else item.value=entry;
+        }else if(item.type==='match'){const entry=liveMatch.get(item.value.id);if(!entry)entries.delete(key);else item.value=entry;} else if (item.type==='text' && !liveText.has(item.value)) {
           entries.delete(key);textKeys.delete(item.value);
         } else if(item.type==='commentary'){const entry=liveCommentary.get(item.value.id);if(!entry)entries.delete(key);else item.value=entry;
         } else if(item.type==='transcript'){const entry=liveTranscripts.get(item.value.id);if(!entry)entries.delete(key);else item.value=entry;
