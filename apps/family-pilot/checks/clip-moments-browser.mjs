@@ -12,8 +12,61 @@ const hash=b=>createHash('sha256').update(b).digest('hex');
 const files=[...(await readdir('src',{recursive:true})).filter(n=>n.endsWith('.ts')).map(n=>'src/'+n),...(await readdir('.')).filter(n=>n.endsWith('.mjs')||n.endsWith('.mts')),'infra/aws-control.mjs','index.html','dist/app.js','package-lock.json','checks/clip-moments-browser.mjs','checks/fixtures/shared-audio-english.wav','../../transcription/vendor/same-end-asr.js','../../transcription/vendor/same-end-asr.wasm','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',executablePath,process.execPath];
 const hashes=async()=>Object.fromEntries(await Promise.all(files.map(async n=>[n,hash(await readFile(n))])));
 let aiPosts=0,providerCalls=0,aiUrl;const before=await hashes(),control=publicMode?undefined:createControlServer({testMode:true,maxPeers:8,iceServers:[],commentaryGenerate:async({transcripts:[t]})=>{providerCalls++;return {text:'The sampled audio contains this speech.',model:'deepseek-flash',evidence:[{id:t.id,revision:t.revision,quote:t.text.slice(0,Math.min(100,t.text.length))}]}}});
+const diagnostic={requests:[],responses:[],rows:[],hostStates:{},purposes:{}};const requestPurpose=new WeakMap(),responseTasks=[];
 let base,secret,owned,audit,failure,stage='setup';console.log(JSON.stringify({stage}));const pages=[],contexts=[],errors=[],checks={},observations=[],failureStates=[];
 const bounded=async(p,ms=20000)=>{let timer;try{return await Promise.race([p,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Deadline exceeded')),ms)})])}finally{clearTimeout(timer)}};
+// Record only categories and counts; never persist response text or request contents.
+function recordAiRequest(request,body){
+ const purpose=body.purpose==='clip-caption'?'clip-caption':'other';
+ requestPurpose.set(request,purpose);
+ diagnostic.purposes[purpose]=(diagnostic.purposes[purpose]||0)+1;
+ diagnostic.requests.push({ordinal:aiPosts,purpose});
+}
+function recordAiResponse(response){
+ const request=response.request();
+ if(response.url()!==aiUrl||request.method()!=='POST')return;
+ const record={purpose:requestPurpose.get(request)||'unknown',status:response.status(),body:'unread',resultNonempty:false,errored:!response.ok()};
+ diagnostic.responses.push(record);
+ responseTasks.push((async()=>{
+  try{
+   const raw=await bounded(response.text(),10000);
+   if(raw.length>12288){record.body='oversize';return}
+   try{
+    const body=JSON.parse(raw);
+    record.body='json';
+    record.resultNonempty=typeof body?.result?.text==='string'&&!!body.result.text.trim();
+    record.errored ||= !!body?.error;
+   }catch{record.body='non-json'}
+  }catch{record.body='unavailable';record.errored=true}
+ })());
+}
+function recordAiRequestFailure(request){
+ if(request.url()!==aiUrl||request.method()!=='POST')return;
+ diagnostic.responses.push({purpose:requestPurpose.get(request)||'unknown',status:null,body:'request-failed',resultNonempty:false,errored:true});
+}
+async function captureRowStates(){
+ await Promise.allSettled(responseTasks);
+ for(let i=0;i<pages.length;i++){
+  const page=i===0?'host':'viewer';
+  try{
+   const result=await pages[i].evaluate(()=>{
+    const state=id=>{
+     const text=document.querySelector(id)?.textContent||'';
+     if(/unavailable|error|failed|stopped after/i.test(text))return 'error-or-unavailable';
+     if(/generating|reading|queued|transcribing/i.test(text))return 'working';
+     if(/added|ready|waiting/i.test(text))return 'ready-or-waiting';
+     return text?'other':'missing';
+    };
+    const rows=[...document.querySelectorAll('#room-timeline > li[data-entry-type="clip"]')].slice(0,2).map((row,index)=>({
+     ordinal:index+1,descriptionPresent:!!row.querySelector('p.small')?.textContent?.includes('Heard in sampled clip audio')
+    }));
+    return {rows,caption:state('#clip-caption-status'),transcript:state('#transcript-status')};
+   });
+   diagnostic.rows.push({page,rows:result.rows});
+   if(i===0)diagnostic.hostStates={caption:result.caption,transcript:result.transcript};
+  }catch{diagnostic.rows.push({page,error:'unavailable'})}
+ }
+}
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 const cards=p=>p.locator('#room-timeline > li[data-entry-type="clip"][data-clip-id]');
 const action=(p,name)=>cards(p).first().locator(`[data-action="${name}"]`);
@@ -43,7 +96,7 @@ try{
    URL.revokeObjectURL=function(url){p.revoked++;return Reflect.apply(revoke,this,[url])};
    if(navigator.mediaDevices){const display=navigator.mediaDevices.getDisplayMedia?.bind(navigator.mediaDevices);if(display)navigator.mediaDevices.getDisplayMedia=async options=>{p.captureRequests++;const stream=await display(soundless?{...options,audio:false}:options);p.capture.push(stream);if(p.holdPicker)await new Promise(resolve=>p.releasePicker=resolve);return stream};navigator.mediaDevices.getUserMedia=async()=>{p.microphone++;throw Error('Microphone not used in clip fixture')}}
   },soundless);
-  const page=await context.newPage();pages.push(page);page.on('pageerror',e=>errors.push(e.name));await page.route(url=>url.href===aiUrl,async route=>{const r=route.request();if(r.method()==='OPTIONS'){await route.continue();return}if(r.method()!=='POST'||i!==0||++aiPosts>3){errors.push('ai-request-limit');await route.abort();return}try{const b=JSON.parse(r.postData()||'');if(Object.keys(b).sort().join(',')!=='purpose,requestId,roomId,sourceKey,transcripts'||b.purpose!=='clip-caption'||!Array.isArray(b.transcripts)||b.transcripts.length<1||b.transcripts.length>2||b.transcripts.some(t=>t.type!=='clip-audio-transcript'))errors.push('ai-request-shape')}catch{errors.push('ai-request-shape')}await route.continue()});page.on('request',r=>{const u=new URL(r.url());if(u.href===aiUrl)return;if(['http:','https:'].includes(u.protocol)&&(u.origin!==new URL(base).origin||u.search||!['/','/app.js','/api/config','/api/rooms','/api/socket-ticket',...Object.keys(ASR_HTTP_ASSETS)].includes(u.pathname)))errors.push('unexpected-http');if(r.url().includes('clip-rounds-fixture-')||r.postData()?.includes('clip-rounds-fixture-'))errors.push('clip-marker-in-http')});
+  const page=await context.newPage();pages.push(page);page.on('pageerror',e=>errors.push(e.name));await page.route(url=>url.href===aiUrl,async route=>{const r=route.request();if(r.method()==='OPTIONS'){await route.continue();return}if(r.method()!=='POST'||i!==0||++aiPosts>3){errors.push('ai-request-limit');await route.abort();return}try{const b=JSON.parse(r.postData()||'');recordAiRequest(r,b);if(Object.keys(b).sort().join(',')!=='purpose,requestId,roomId,sourceKey,transcripts'||b.purpose!=='clip-caption'||!Array.isArray(b.transcripts)||b.transcripts.length<1||b.transcripts.length>2||b.transcripts.some(t=>t.type!=='clip-audio-transcript'))errors.push('ai-request-shape')}catch{errors.push('ai-request-shape')}await route.continue()});page.on('response',recordAiResponse);page.on('requestfailed',recordAiRequestFailure);page.on('request',r=>{const u=new URL(r.url());if(u.href===aiUrl)return;if(['http:','https:'].includes(u.protocol)&&(u.origin!==new URL(base).origin||u.search||!['/','/app.js','/api/config','/api/rooms','/api/socket-ticket',...Object.keys(ASR_HTTP_ASSETS)].includes(u.pathname)))errors.push('unexpected-http');if(r.url().includes('clip-rounds-fixture-')||r.postData()?.includes('clip-rounds-fixture-'))errors.push('clip-marker-in-http')});
   const url=new URL(base);if(i===0&&secret)url.hash=new URLSearchParams({host:secret}).toString();await page.goto(url.href);await page.waitForFunction(()=>!document.querySelector('#start-chat').disabled);
  }
  const [host,a]=pages,participants=1;
@@ -69,6 +122,6 @@ try{
  }finally{await cdp.send('Network.emulateNetworkConditions',{offline:false,latency:0,downloadThroughput:-1,uploadThroughput:-1}).catch(()=>{});await cdp.detach().catch(()=>{})}
  for(const p of pages){const x=await p.evaluate(()=>({microphone:clipProbe.microphone,cloudMarkers:clipProbe.cloudMarkers,cloudHeads:clipProbe.cloudHeads}));assert.deepEqual(x,{microphone:0,cloudMarkers:0,cloudHeads:0})}checks.noCoordinatorMediaOrMicrophone=true;assert.deepEqual(errors,[]);
 }catch(error){failure={stage,name:error.name,reason:'Controlled moments verification failed; private inputs omitted'};for(const p of pages)try{failureStates.push(await p.evaluate(()=>({requests:clipProbe.captureRequests,activeOriginal:clipProbe.capture.flatMap(s=>s.getTracks()).filter(t=>t.readyState==='live').length,activeClones:clipProbe.clones.filter(c=>c.track.readyState==='live').length,cards:document.querySelectorAll('#room-timeline > li[data-entry-type="clip"]').length,status:document.querySelector('#moments-status')?.textContent}))) }catch{}process.exitCode=1}
-finally{for(const p of pages)if(!p.isClosed())await bounded(p.evaluate(()=>document.querySelector('#leave')?.click())).catch(()=>errors.push('room-cleanup'));for(const c of contexts)await bounded(c.close()).catch(()=>errors.push('context-cleanup'));if(owned)audit=await owned.close().catch(()=>undefined);if(control)await bounded(control.close()).catch(()=>errors.push('server-cleanup'))}
+finally{await captureRowStates();for(const p of pages)if(!p.isClosed())await bounded(p.evaluate(()=>document.querySelector('#leave')?.click())).catch(()=>errors.push('room-cleanup'));for(const c of contexts)await bounded(c.close()).catch(()=>errors.push('context-cleanup'));if(owned)audit=await owned.close().catch(()=>undefined);if(control)await bounded(control.close()).catch(()=>errors.push('server-cleanup'))}
 const required=['onePickerAndPrivateDrafts','speechCueSelectedMoment','pictureAndAudioVideo','retainedSourceAcrossReconnect','productionBaselineAndHistory','stopDuringOfflineReconnectReleasesTracks','noCoordinatorMediaOrMicrophone','liveAndClipCaptionProgress','transcriptResumesAfterReconnect'];
-observations.push({aiPosts,providerCalls:publicMode?'not observable':providerCalls});const after=await hashes(),unchanged=JSON.stringify(before)===JSON.stringify(after),report={passed:!failure&&required.every(name=>checks[name]===true)&&Object.keys(checks).length===required.length&&errors.length===0&&audit?.passed&&unchanged,publicMode,scope:'Owned Chrome on one Mac; synthetic football canvas and prerecorded speech; production timing including five-minute baseline; simultaneous local live and clip-sample speech with '+(publicMode?'real bounded AI gateway':'deterministic local AI response')+'; forced host coordinator socket closure and offline Stop during reconnection; physical devices and separate networks not tested.',checks,observations,failureStates,failure,errors,inputsUnchanged:unchanged,before,after,audit,separateNetworks:false,physicalDevices:false,physicalAudibility:false};await writeFile(reportPath,JSON.stringify(report,null,2)+'\n',{mode:0o600});console.log(JSON.stringify({passed:report.passed,publicMode,checks,failure,errors,inputsUnchanged:unchanged,normalCleanup:audit?.passed}));if(!report.passed)process.exitCode=1;
+observations.push({aiPosts,providerCalls:publicMode?'not observable':providerCalls});const after=await hashes(),unchanged=JSON.stringify(before)===JSON.stringify(after),report={passed:!failure&&required.every(name=>checks[name]===true)&&Object.keys(checks).length===required.length&&errors.length===0&&audit?.passed&&unchanged,publicMode,scope:'Owned Chrome on one Mac; synthetic football canvas and prerecorded speech; production timing including five-minute baseline; simultaneous local live and clip-sample speech with '+(publicMode?'real bounded AI gateway':'deterministic local AI response')+'; forced host coordinator socket closure and offline Stop during reconnection; physical devices and separate networks not tested.',checks,observations,diagnostic,failureStates,failure,errors,inputsUnchanged:unchanged,before,after,audit,separateNetworks:false,physicalDevices:false,physicalAudibility:false};await writeFile(reportPath,JSON.stringify(report,null,2)+'\n',{mode:0o600});console.log(JSON.stringify({passed:report.passed,publicMode,checks,failure,errors,inputsUnchanged:unchanged,normalCleanup:audit?.passed}));if(!report.passed)process.exitCode=1;
