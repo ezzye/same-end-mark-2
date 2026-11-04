@@ -38,6 +38,8 @@ globalThis.setInterval=()=>0;globalThis.clearInterval=()=>{};
 
 class Element extends EventTarget {
   constructor(){super();this.classList={add(){},remove(){},toggle(){}};this.textContent='';this.value='';this.src='';this.currentSrc='';this.srcObject=null;this.buffered={length:0};}
+  setAttribute(k,v){(this.attrs ||= {})[k]=String(v)}
+  getAttribute(k){return this.attrs?.[k]??null}
   getBoundingClientRect(){return {top:0,bottom:100}} contains(){return false} append(){} focus(){} cloneNode(){return new Element()} replaceWith(){} removeAttribute(){} pause(){} load(){}
 }
 // Models the checkbox dirty-checked contract for controlled app tests; browser QA verifies native behavior.
@@ -50,7 +52,7 @@ let serial=0;
 async function fixture({hints={},missing=false,beforeLoad,hold=false}={}){
   const elements=new Map(), checkbox=new Checkbox(),calls=[];
   if(beforeLoad)beforeLoad(checkbox);
-  globalThis.document={getElementById(id){if(id==='forwarding')return missing?null:checkbox;if(!elements.has(id))elements.set(id,new Element());return elements.get(id)}};
+  globalThis.document={createElement(){return new Element()},getElementById(id){if(id==='forwarding')return missing?null:checkbox;if(!elements.has(id))elements.set(id,new Element());return elements.get(id)}};
   globalThis.window=new EventTarget();globalThis.location=new URL('http://localhost/');
   Object.defineProperty(globalThis,'navigator',{configurable:true,value:hints});
   globalThis.fetch=async()=>({ok:true,json:async()=>({testMode:true,maxPeers:4,signalPath:'/signal'})});

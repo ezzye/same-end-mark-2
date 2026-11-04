@@ -24,7 +24,7 @@ const stubs={
  './capture-lifetime':`export const abortReason=s=>s.reason;export class CaptureEndedError extends Error{};export const selectCaptureTracks=s=>s;export const ownCaptureTracks=s=>()=>s.getTracks().forEach(t=>t.stop());export function createCaptureLifetime(){}`,
  './authority':`export const b64=()=>'';export const verifySourceSignature=()=>false;export function createSourceIdentity(){};export function randomKey(){return 'K'.repeat(43)};export function signHead(){};export function verifyHead(){}`,
 };
-const built=await build({stdin:{contents:source+`\nwindow.__clipApp={prepare:()=>{role='host';roomProfile=CHAT_ROOM_PROFILE},authenticate:()=>{joinedRoom={roomId:'room',sourceKey:'A'.repeat(43)}},setConfig:v=>config=v,connect:()=>{ws={readyState:WebSocket.OPEN,close(){}}},watch:()=>({enabled:viewer.enabled,mode:viewer.mode,suspended:viewer.suspended}),request:(id,action)=>viewer.request(id,action),joinInvitation,recordClip,finishClip,clearClipPlayer,leave,renderClips,addClip:card=>timeline.addClip(card),capture:()=>clipCapture};`,resolveDir:process.cwd()+'/src',sourcefile:'app.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'boundaries',setup(b){b.onResolve({filter:/^\.\//},a=>stubs[a.path]?{path:a.path,namespace:'stub'}:undefined);b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}))}}]});
+const built=await build({stdin:{contents:source+`\nwindow.__clipApp={prepare:()=>{role='host';roomProfile=CHAT_ROOM_PROFILE},authenticate:()=>{joinedRoom={roomId:'room',sourceKey:'A'.repeat(43)}},setConfig:v=>config=v,connect:()=>{ws={readyState:WebSocket.OPEN,close(){}}},watch:()=>({enabled:viewer.enabled,mode:viewer.mode,suspended:viewer.suspended}),request:(id,action)=>viewer.request(id,action),userPaused:()=>viewer.userPaused,reattach:()=>viewer.reattach(),joinInvitation,recordClip,finishClip,clearClipPlayer,leave,renderClips,addClip:card=>timeline.addClip(card),capture:()=>clipCapture};`,resolveDir:process.cwd()+'/src',sourcefile:'app.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'boundaries',setup(b){b.onResolve({filter:/^\.\//},a=>stubs[a.path]?{path:a.path,namespace:'stub'}:undefined);b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}))}}]});
 globalThis.setInterval=()=>0;globalThis.clearInterval=()=>{};
 const url='data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'),tick=()=>new Promise(r=>setTimeout(r,0)),defer=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve}};
 class Element extends EventTarget{constructor(){super();this.classList={add(){},remove(){},toggle(){}};this.textContent='';this.children=[];this.value='';this.paused=true;this.src='';this.currentSrc='';this.srcObject=null;this.buffered={length:0};this.dataset={};this.attrs={};this.scrollTop=0;this.scrollHeight=0;this.clientHeight=100;}replaceChildren(){this.children=[]}append(...nodes){for(const n of nodes){n.parent=this;this.children.push(n)}}remove(){if(this.parent)this.parent.children=this.parent.children.filter(x=>x!==this);this.parent=null}contains(node){return node===this||this.children.some(x=>x.contains(node))}get isConnected(){return !!this.parent}getBoundingClientRect(){return {top:0,bottom:100}}setAttribute(k,v){this.attrs[k]=v}getAttribute(k){return this.attrs[k]??null}focus(){}cloneNode(){return new Element()}replaceWith(){}removeAttribute(){this.src=''}pause(){this.paused=true}play(){this.paused=false;return Promise.resolve()}load(){}}
@@ -37,7 +37,18 @@ test('an overdue capture callback stops tracks and cannot emit another fragment'
 
 test('explicit Leave clears rendered clip cards',async()=>{const f=await fixture(),card={clipId:'id',caption:'Test',durationMs:1000};let cards=[card];f.room.list=()=>cards;f.room.clear=()=>{cards=[]};f.api.addClip(card);f.api.renderClips();assert.equal(f.elements('room-timeline').children.length,1);await f.api.leave();assert.equal(f.elements('room-timeline').children.length,0)});
 
-test('Get waits for a reported peer copy and updates on availability',async()=>{const f=await fixture();let available=0;f.room.list=()=>[{clipId:'id',caption:'Test',durationMs:1000,totalBytes:1048576}];f.room.available=()=>available;f.api.addClip(f.room.list()[0]);f.api.renderClips();let item=f.elements('room-timeline').children[0];assert.match(item.children[0].textContent,/Waiting for a copy/);assert.equal(item.children[1].getAttribute('aria-disabled'),'true');available=1;f.api.renderClips();item=f.elements('room-timeline').children[0];assert.match(item.children[0].textContent,/Available from a participant/);assert.equal(item.children[1].getAttribute('aria-disabled'),'false')});
+test('Get waits for a reported peer copy and updates the visible card availability',async()=>{
+ const f=await fixture();let available=0;
+ f.room.list=()=>[{clipId:'id',caption:'Test',durationMs:1000,totalBytes:1048576}];f.room.available=()=>available;
+ f.api.addClip(f.room.list()[0]);f.api.renderClips();
+ const nodes=root=>[root,...root.children.flatMap(nodes)];
+ const item=f.elements('room-timeline').children[0];
+ const status=nodes(item).find(node=>node.className==='card-time');
+ const get=nodes(item).find(node=>node.dataset.action==='get');
+ assert.match(status.textContent,/Waiting for a copy/);assert.equal(get.getAttribute('aria-disabled'),'true');
+ available=1;f.api.renderClips();
+ assert.match(status.textContent,/Available from a participant/);assert.equal(get.getAttribute('aria-disabled'),'false');
+});
 test('a delayed deadline timer releases capture and never publishes an overlong clip',async()=>{
  const originalPerformance=Object.getOwnPropertyDescriptor(globalThis,'performance'),nativeSetTimeout=globalThis.setTimeout,nativeClearTimeout=globalThis.clearTimeout;let now=1000,timer,published=0;
  Object.defineProperty(globalThis,'performance',{configurable:true,value:{now:()=>now}});
@@ -63,5 +74,35 @@ test('Leave from focused clip player moves focus out of the hidden session',asyn
 
 test('explicit Leave button focus moves to Join before its panel is hidden',async()=>{const f=await fixture(),leave=f.elements('leave'),panel=f.elements('session-panel'),join=f.elements('join');panel.contains=node=>node===leave;join.focus=()=>{document.activeElement=join};document.activeElement=leave;await f.api.leave(false,true);assert.equal(document.activeElement,join)});
 test('stopping rounds moves focus from the hidden Stop button to Start',async()=>{const f=await fixture();f.elements('rounds-start').focus=()=>{document.activeElement=f.elements('rounds-start')};f.elements('rounds-start').onclick();document.activeElement=f.elements('rounds-stop');f.elements('rounds-stop').onclick();assert.equal(document.activeElement,f.elements('rounds-start'));f.gate.resolve(f.stream);await tick();assert.equal(f.track.readyState,'ended')});
-test('recovery retains watch intent and picture choice; explicit leave clears both',async()=>{const f=await fixture();f.api.connect();f.elements('watch-mode').value='highlights';f.elements('clip-pictures-auto').checked=false;f.elements('watch-start').onclick();assert.equal(f.elements('clip-pictures-auto').checked,true);await f.api.leave(true);assert.deepEqual(f.api.watch(),{enabled:true,mode:'highlights',suspended:true});assert.equal(f.elements('clip-pictures-auto').checked,true);await f.api.leave(false);assert.equal(f.api.watch().enabled,false);assert.equal(f.elements('clip-pictures-auto').checked,false)});
-test('cancel download restores the picture setting from before watching',async()=>{const f=await fixture();f.api.connect();f.elements('watch-mode').value='pictures';f.elements('clip-pictures-auto').checked=false;f.elements('watch-start').onclick();assert.equal(f.elements('clip-pictures-auto').checked,true);f.elements('clip-download-cancel').onclick();assert.equal(f.elements('clip-pictures-auto').checked,false);assert.equal(f.api.watch().enabled,false)});
+test('recovery retains automatic clip intent and the independent picture preference',async()=>{
+ const f=await fixture();f.api.connect();f.elements('clip-pictures-auto').checked=false;
+ f.elements('watch-start').onclick();assert.equal(f.elements('clip-pictures-auto').checked,false);
+ await f.api.leave(true);assert.deepEqual(f.api.watch(),{enabled:true,mode:'highlights',suspended:true});
+ assert.equal(f.elements('clip-pictures-auto').checked,false);
+ await f.api.leave(false);assert.equal(f.api.watch().enabled,false);assert.equal(f.elements('clip-pictures-auto').checked,false);
+});
+test('cancel download pauses automatic clips without changing picture consent',async()=>{
+ const f=await fixture();f.api.connect();f.elements('clip-pictures-auto').checked=true;
+ f.elements('watch-start').onclick();assert.equal(f.elements('clip-pictures-auto').checked,true);
+ f.elements('clip-download-cancel').onclick();assert.equal(f.elements('clip-pictures-auto').checked,true);
+ assert.equal(f.elements('stream-video-auto').checked,false);assert.equal(f.api.watch().enabled,false);
+});
+
+// These controlled pause events verify intent state; actual trusted sound/frames are checked in the browser fixture.
+test('enabling sound keeps an explicitly paused clip paused until Play',async()=>{
+ const f=await fixture(),video=f.elements('clip-player');f.api.connect();
+ const card={clipId:'id',expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];
+ let plays=0;video.play=()=>{plays++;video.paused=false;return Promise.resolve()};
+ f.api.request('id','play');await tick();video.pause();video.dispatchEvent(new Event('pause'));
+ assert.equal(f.api.userPaused(),true);const before=plays;f.elements('stream-sound').onclick();
+ assert.equal(video.muted,false);assert.equal(video.paused,true);assert.equal(plays,before);assert.equal(f.api.userPaused(),true);
+ f.elements('watch-resume').onclick();assert.equal(plays,before+1);assert.equal(f.api.userPaused(),false);await f.api.leave();
+});
+test('paused intent survives reconnect and enabling sound cannot restart fetching',async()=>{
+ const f=await fixture(),video=f.elements('clip-player');f.api.connect();
+ const card={clipId:'id',expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];let fetched=0;f.room.available=()=>1;f.room.download=async()=>{fetched++;return [Uint8Array.of(1)]};
+ f.elements('watch-start').onclick();await tick();assert.equal(fetched,1);video.pause();video.dispatchEvent(new Event('pause'));assert.equal(f.api.userPaused(),true);
+ await f.api.leave(true);f.api.prepare();f.api.connect();f.api.reattach();
+ const before=fetched;f.elements('stream-sound').onclick();await tick();
+ assert.equal(f.api.userPaused(),true);assert.equal(fetched,before);await f.api.leave();
+});

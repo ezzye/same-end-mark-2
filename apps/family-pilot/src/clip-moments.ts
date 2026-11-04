@@ -59,6 +59,7 @@ type Run = {
   timer?: ReturnType<typeof setTimeout>;
   listeners: (() => void)[];
   lastBaseline: RoundClock;
+  firstQueued: boolean;
   ids: Map<string, number>;
 };
 const MIB = 1024 * 1024,
@@ -89,7 +90,7 @@ export function createClipMoments(deps: Dependencies) {
     pendingPublisher = false,
     pendingPublication = false,
     pendingPicker = false,
-    lastSelection: RoundClock | undefined,
+    lastEventSelection: RoundClock | undefined,
     attempts: RoundClock[] = [],
     detachedInflightBytes = 0;
   function valid(r: Run) {
@@ -159,15 +160,17 @@ export function createClipMoments(deps: Dependencies) {
     prune(r);
     if (
       !valid(r) || expired(draft) || r.pending.length >= 2 ||
-      lastSelection && roundElapsed(lastSelection, now()) < COOLDOWN
+      reason !== "baseline" && lastEventSelection &&
+        roundElapsed(lastEventSelection, now()) < COOLDOWN
     ) return false;
     const index = r.drafts.indexOf(draft);
     if (index < 0) return false;
     r.drafts.splice(index, 1);
     draft.hint = reason === "baseline" ? undefined : reason;
     r.pending.push(draft);
-    lastSelection = now();
+    r.firstQueued = true;
     if (reason === "baseline") r.lastBaseline = now();
+    else lastEventSelection = now();
     say(
       reason === "baseline"
         ? "A recorded moment is queued for the room."
@@ -249,8 +252,10 @@ export function createClipMoments(deps: Dependencies) {
       r.round = undefined;
       r.drafts.push(draft);
       prune(r);
-      if (draft.hint) select(r, draft, draft.hint);
-      else if (roundElapsed(r.lastBaseline, end) >= INTERVAL) select(r, draft, "baseline");
+      const selectedByHint = draft.hint && select(r, draft, draft.hint);
+      if (!selectedByHint && (!r.firstQueued || roundElapsed(r.lastBaseline, end) >= INTERVAL)) {
+        select(r, draft, "baseline");
+      }
       if (valid(r)) void startRound(r);
     } catch (error) {
       fail(r, error);
@@ -378,6 +383,7 @@ export function createClipMoments(deps: Dependencies) {
         pending: [],
         listeners: [],
         lastBaseline: clock,
+        firstQueued: false,
         ids: new Map(),
       };
     run = r;

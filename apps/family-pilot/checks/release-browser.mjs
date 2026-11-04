@@ -77,7 +77,7 @@ try {
             unexpectedHttpRequests++;
         } });
     const hostUrl = new URL(base);
-    hostUrl.hash = new URLSearchParams({ host: secret }).toString();
+    hostUrl.hash = new URLSearchParams({ host: secret, legacy: "1" }).toString();
     if (videoOnly) {
         await host.addInitScript(() => {
             const native = navigator.mediaDevices.getDisplayMedia.bind(navigator.mediaDevices);

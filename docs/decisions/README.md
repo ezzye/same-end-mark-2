@@ -50,3 +50,5 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [026 — Earlier highlight replays](026-earlier-highlight-replays.md): released signed references to earlier clips, separate replay context and unchanged media limits; PRs 56–58 and fifteen public gates.
 
 - [027 — Goal and score audio cues](027-goal-event-cues.md): explicit fallible goal cues and a separate score-report hint, audible fictional-story acceptance and distinct human/device limits; released in PR 59 with all sixteen public gates and independent review.
+
+- [028 — One card stream and visible first video](028-single-card-stream.md)

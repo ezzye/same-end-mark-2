@@ -240,6 +240,7 @@ try {
   const invite = await host.locator("#invite-output").inputValue();
   for (const p of [auto, pictures]) {
     await p.fill("#invite-input", invite);
+    if (p === pictures) { await p.getByText("Data preferences", { exact: true }).first().click(); await p.uncheck("#join-video-auto"); }
     await p.click("#join");
   }
   for (const p of pages) await ready(p, 2);
@@ -250,10 +251,7 @@ try {
   await host.check("#commentary-opt-in");
   await host.check("#clip-caption-opt-in");
   await host.check("#clip-still-opt-in");
-  await auto.selectOption("#watch-mode", "highlights");
-  await auto.click("#watch-start");
-  await pictures.selectOption("#watch-mode", "pictures");
-  await pictures.click("#watch-start");
+  assert.equal(await pictures.locator("#stream-video-auto").isChecked(), false);
   source = await contexts[0].newPage({ viewport: { width: 1280, height: 720 } });
   await source.setViewportSize({ width: 1280, height: 720 });
   await source.setContent(`<!doctype html><title>${title}</title><style>html,body{margin:0;width:100%;height:100%;overflow:hidden}canvas{display:block;width:100vw;height:100vh}</style><canvas width="1280" height="720"></canvas><audio src="data:audio/wav;base64,${wav}"></audio><script>const a=document.querySelector('audio'),c=document.querySelector('canvas').getContext('2d');function draw(){let t=a.currentTime;c.fillStyle='#173b31';c.fillRect(0,0,1280,720);c.strokeStyle='white';c.lineWidth=5;c.strokeRect(50,50,1180,620);c.fillStyle='#fff';c.font='48px sans-serif';c.fillText('FICTIONAL MATCH \xB7 GREEN UNITED v BLUE CITY',80,110);c.font='38px sans-serif';c.fillText(t<24?'1 \u2013 1':'2 \u2013 1',590,185);c.fillStyle='#ffdc56';c.beginPath();c.arc(160+(t*50)%960,350,22,0,7);c.fill();requestAnimationFrame(draw)}draw()<\/script>`);
@@ -298,7 +296,7 @@ try {
   await card(auto, id).waitFor({ timeout: 3e4 });
   await auto.waitForSelector(`li[data-clip-id="${id}"][data-local=true]`, { timeout: 6e4 });
   await auto.waitForFunction(() => document.querySelector("#clip-player").currentTime > 0.5, { timeout: 3e4 });
-  await card(pictures, id).locator("img.clip-picture[src]").waitFor({ timeout: 3e4 });
+  await pictures.locator(`li[data-entry-type="image"][data-parent-clip-id="${id}"] img.clip-picture[src]`).waitFor({ timeout: 3e4 });
   assert.equal(await pictures.evaluate(() => storyProbe.urls.filter((x) => x.type === "video/mp4").length), 0);
   checks.sceneAutomaticallyWatchedAndPictureOnly = true;
   await host.getByLabel("Home score").fill("2");
@@ -310,7 +308,7 @@ try {
   }
   checks.manualScoreAndEditorial = true;
   enter("ai");
-  await auto.waitForFunction((id2) => document.querySelector(`li[data-entry-type="clip"][data-clip-id="${id2}"] p.small`)?.textContent.includes("Heard in sampled clip audio"), id, { timeout: 17e4 });
+  await auto.waitForFunction((id2) => document.querySelector(`li[data-entry-type="clip"][data-clip-id="${id2}"] .card-body`)?.textContent.includes("Heard in sampled clip audio"), id, { timeout: 17e4 });
   await auto.waitForFunction(() => document.querySelectorAll('li[data-entry-type="commentary"]').length >= 2, null, { timeout: 2e5 });
   await host.uncheck("#commentary-opt-in");
   await host.uncheck("#clip-caption-opt-in");
@@ -357,13 +355,14 @@ try {
   // Replay the watched clip while preserving its original context.
   enter("replay");
   const beforePlays = await auto.evaluate(() => storyProbe.plays.length);
+  await card(host, id).getByText("Clip details and options", { exact: true }).click();
   await card(host, id).locator("[data-action=replay]").click();
   await replay(auto, id).waitFor({ timeout: 3e4 });
   await auto.waitForFunction(({ original: original2, n }) => document.querySelector("#clip-context-heading").textContent.includes("Replay") && (document.querySelector("#clip-context-original").textContent.includes(original2) || document.querySelector("#clip-context-caption").textContent.includes(original2)) && document.querySelector("#clip-context-time").textContent.includes("First shared") && storyProbe.plays.length > n, { original, n: beforePlays }, { timeout: 3e4 });
-  await replay(pictures, id).locator("img.clip-picture[src]").waitFor({ timeout: 3e4 });
+  await pictures.locator(`li[data-entry-type="image"][data-parent-clip-id="${id}"] img.clip-picture[src]`).waitFor({ timeout: 3e4 });
   assert.equal(await pictures.evaluate(() => storyProbe.urls.filter((x) => x.type === "video/mp4").length), 0);
   assert((await pictures.locator("#match-context").textContent()).includes("Green United 2 \u2013 1 Blue City"));
-  await replay(pictures, id).locator("[data-action=replay-play]").click();
+  await replay(pictures, id).locator("[data-action=play]").click();
   await pictures.waitForSelector(`li[data-clip-id="${id}"][data-local=true]`, { timeout: 6e4 });
   checks.replayContextAndManualPictureChoice = true;
   // Save private visual evidence and verify cleanup.

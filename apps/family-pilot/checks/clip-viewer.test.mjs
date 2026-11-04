@@ -56,3 +56,15 @@ test('ordinary manual selection clears replay presentation',async()=>{const h=se
 test('manual replay retrieval does not consume automatic download allowance',async()=>{const h=setup(3);try{h.cards.forEach(c=>c.totalBytes=3*1024*1024);h.viewer.start('pictures');h.viewer.request('c0','get',{id:'r',clipId:'c0',issuedAtMs:1000,expiresAtMs:5000});await tick();h.viewer.start('highlights');await tick();h.video.ended=true;h.video.dispatchEvent(new Event('ended'));h.cards.push({clipId:'next',totalBytes:3*1024*1024,expiresAtMs:1000000});h.viewer.observe();await tick();assert.deepEqual(h.calls,['c0','c2','next'])}finally{h.close()}});
 
 test('ordinary original Play adopting a replay transfer clears its replay label',async()=>{const h=setup(2);try{const d=deferred();h.viewer.start('highlights');await tick();h.video.ended=true;h.video.dispatchEvent(new Event('ended'));await tick();h.download=()=>d.promise;h.viewer.replay({id:'r',clipId:'c0',issuedAtMs:1000,expiresAtMs:5000});await tick();assert.equal(h.viewer.selection.replayId,'r');h.viewer.request('c0','play');assert.deepEqual(h.viewer.selection,{clipId:'c0'});d.resolve([Uint8Array.of(1)]);await tick();assert.deepEqual(h.viewer.selection,{clipId:'c0'})}finally{h.close()}});
+
+test('user pause is distinct from an autoplay rejection',async()=>{
+ const h=setup(1);try{h.video.play=()=>Promise.reject(Error('blocked'));h.viewer.start('highlights');await tick();await tick();
+ assert.equal(h.viewer.canResume,true);assert.equal(h.viewer.userPaused,false);h.video.dispatchEvent(new Event('pause'));
+ assert.equal(h.viewer.userPaused,true);h.viewer.suspend();h.viewer.reattach();await tick();assert.equal(h.viewer.userPaused,true);
+ }finally{h.close()}
+});
+test('metadata expiry clears an owned player even before the wall timer runs',async()=>{
+ const h=setup(1);try{h.viewer.start('highlights');await tick();assert.equal(h.created.length,1);
+ h.clock=1000001;h.viewer.observe();assert.equal(h.viewer.selection,undefined);assert.deepEqual(h.revoked,['blob:0']);
+ }finally{h.close()}
+});

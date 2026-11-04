@@ -12,7 +12,7 @@ export function createClipViewer(ctx:Context){
  const now=ctx.now||Date.now, mono=ctx.monotonic||(ctx.now?ctx.now:()=>performance.now()), video=ctx.video;
  const clock=()=>({wall:now(),mono:mono()});
  const elapsed=(start:{wall:number;mono:number})=>Math.max(0,now()-start.wall,mono()-start.mono);
- let epoch=0, enabled=false, mode:Mode='pictures', suspended=false, paused=false, blocked=false;
+ let epoch=0, enabled=false, mode:Mode='pictures', suspended=false, paused=false, blocked=false, userPaused=false;
  let active:{request:Request;abort:AbortController;idleTimer?:ReturnType<typeof setTimeout>;totalTimer?:ReturnType<typeof setTimeout>;expiryTimer?:ReturnType<typeof setTimeout>}|undefined, pending:Request|undefined, scheduled=false;
  let current:{id:string;replay?:ReplayCue;presentation?:ReplayCue;url:string;expires:number;timer:ReturnType<typeof setTimeout>;handlers:Array<[string,EventListener]>}|undefined;
  let replayConsumed=new Map<string,number>(), consumed=new Set<string>(), seen=new Set<string>(), failed=new Map<string,number>(), reservations:{at:number;bytes:number}[]=[];
@@ -32,6 +32,7 @@ export function createClipViewer(ctx:Context){
  function invalidate(){epoch++;if(active){clearTimeout(active.idleTimer);clearTimeout(active.totalTimer);clearTimeout(active.expiryTimer);active.abort.abort()}progressTransfer='';showTransfer();pending=undefined;deferredAuto=undefined;if(budgetTimer)clearTimeout(budgetTimer);budgetTimer=undefined;clearPlayer()}
  function schedule(){if(scheduled)return;scheduled=true;queueMicrotask(()=>{scheduled=false;pump()})}
  function observe(){
+  if(current&&!card(current.id)){consumed.add(current.id);clearPlayer();say('This clip is no longer available.');notify();}
   if(!enabled||mode!=='highlights'||suspended||!ctx.current())return;
   const list=ctx.cards().filter(c=>c.expiresAtMs>now());
   const live=new Set(list.map(c=>c.clipId));for(const id of seen)if(!live.has(id))seen.delete(id);for(const id of consumed)if(!live.has(id))consumed.delete(id);for(const id of failed.keys())if(!live.has(id))failed.delete(id);
@@ -55,7 +56,7 @@ export function createClipViewer(ctx:Context){
  function request(id:string,action:'get'|'play'|'skip',manualReplayCue?:ReplayCue){
   if(!ctx.current()||!card(id))return;
   const presentation=manualReplayCue&&manualReplayCue.clipId===id&&typeof manualReplayCue.id==='string'&&manualReplayCue.id.length>0&&manualReplayCue.id.length<=256&&Number.isSafeInteger(manualReplayCue.issuedAtMs)&&Number.isSafeInteger(manualReplayCue.expiresAtMs)&&manualReplayCue.issuedAtMs<=now()+60000&&manualReplayCue.expiresAtMs>now()&&manualReplayCue.expiresAtMs>manualReplayCue.issuedAtMs&&manualReplayCue.expiresAtMs-manualReplayCue.issuedAtMs<=300000?{...manualReplayCue}:undefined;
-  if(action==='skip'){consumed.add(id);if(pending?.id===id)pending=undefined;if(deferredAuto?.id===id)deferredAuto=undefined;if(active?.request.id===id){epoch++;active.abort.abort();progressTransfer='';showTransfer()}if(current?.id===id){epoch++;clearPlayer();paused=false;blocked=false}say('Skipped. The clip remains in the timeline.');schedule();return}
+  if(action==='skip'){consumed.add(id);if(pending?.id===id)pending=undefined;if(deferredAuto?.id===id)deferredAuto=undefined;if(active?.request.id===id){epoch++;active.abort.abort();progressTransfer='';showTransfer()}if(current?.id===id){epoch++;clearPlayer();paused=userPaused;blocked=false}say('Skipped. The clip remains in the timeline.');schedule();return}
   // Adopt an in-flight transfer for the same clip; its verified bytes serve
   // the manual choice without aborting an attached peer link.
   if(active?.request.id===id&&!active.abort.signal.aborted){
@@ -64,7 +65,7 @@ export function createClipViewer(ctx:Context){
    else {active.request.presentation=presentation;notify()}
    return;
   }
-  epoch++;active?.abort.abort();progressTransfer='';showTransfer();clearPlayer();blocked=false;paused=false;pending={id,action,presentation};say(action==='get'?'Getting selected clip…':'Preparing selected clip…');schedule();
+  epoch++;active?.abort.abort();progressTransfer='';showTransfer();clearPlayer();blocked=false;if(action==='play')userPaused=false;paused=userPaused;pending={id,action,presentation};say(action==='get'?'Getting selected clip…':'Preparing selected clip…');schedule();
  }
  function pump(){
   if(!pending&&deferredAuto){pending=deferredAuto;deferredAuto=undefined}
@@ -100,7 +101,7 @@ export function createClipViewer(ctx:Context){
    const on=(name:string,fn:EventListener)=>{handlers.push([name,fn]);video.addEventListener(name,fn)};
    const owned=()=>current?.url===url&&valid(stamp,c.clipId)&&JSON.stringify(card(c.clipId))===signature;
    on('ended',()=>{if(!owned())return;consumed.add(c.clipId);blocked=false;clearPlayer();say('Highlight finished.');observe();schedule()});
-   on('pause',()=>{if(owned()&&!suppressPause&&!video.ended){playAttempt++;paused=true;say('Playback paused. Press Play this clip to continue.');notify()}});
+   on('pause',()=>{if(owned()&&!suppressPause&&!video.ended){playAttempt++;paused=true;userPaused=true;say('Playback paused. Press Play this clip to continue.');notify()}});
    on('error',()=>{if(!owned())return;blocked=true;say('Clip could not play. Choose another clip or try again.');notify()});
    const expiry=setTimeout(()=>{if(current?.url!==url||stamp!==epoch)return;consumed.add(c.clipId);clearPlayer();say('Clip expired.');observe();schedule()},Math.max(0,c.expiresAtMs-now()));
    current={id:c.clipId,replay:request.replay,presentation:request.presentation,url,expires:c.expiresAtMs,timer:expiry,handlers};video.src=url;video.classList.remove('hidden');
@@ -109,19 +110,20 @@ export function createClipViewer(ctx:Context){
   finally{if(active?.abort===abort){clearTimeout(active.idleTimer);clearTimeout(active.totalTimer);clearTimeout(active.expiryTimer);active=undefined;progressTransfer='';showTransfer()}if(!pending&&deferredAuto){pending=deferredAuto;deferredAuto=undefined}notify();schedule()}})();
  }
  function resume(){
-  if(!ctx.current())return;if(!current){paused=false;blocked=false;observe();schedule();notify();return}if(!card(current.id))return;
+  if(!ctx.current())return;userPaused=false;if(!current){paused=false;blocked=false;observe();schedule();notify();return}if(!card(current.id))return;
   const owned=current,stamp=epoch,attempt=++playAttempt;paused=false;blocked=false;
   // Called directly by the button handler, before any await or microtask.
   let play:Promise<void>;try{play=video.play()}catch{paused=true;blocked=true;say('Playback needs your permission. Press Play this clip to try again.');notify();return}
   void Promise.resolve(play).then(()=>{if(current===owned&&stamp===epoch&&attempt===playAttempt){say('Playing clip.');notify()}},()=>{if(current===owned&&stamp===epoch&&attempt===playAttempt){paused=true;blocked=true;say('Playback needs your permission. Press Play this clip to try again.');notify()}});
  }
  return {
-  start(selected:Mode){invalidate();enabled=true;mode=selected;suspended=false;paused=false;blocked=false;seen=new Set();consumed=new Set();replayConsumed.clear();failed.clear();say(selected==='highlights'?'Watching the latest highlights automatically.':'Pictures are on; choose clips in the timeline.');observe();notify()},
-  stop(){invalidate();enabled=false;suspended=false;paused=false;blocked=false;seen.clear();consumed.clear();replayConsumed.clear();failed.clear();say('Automatic viewing is off.');notify()},
+  start(selected:Mode){invalidate();enabled=true;mode=selected;suspended=false;paused=false;blocked=false;userPaused=false;seen=new Set();consumed=new Set();replayConsumed.clear();failed.clear();say(selected==='highlights'?'Watching the latest highlights automatically.':'Pictures are on; choose clips in the timeline.');observe();notify()},
+  stop(){invalidate();enabled=false;suspended=false;paused=false;blocked=false;userPaused=true;seen.clear();consumed.clear();replayConsumed.clear();failed.clear();say('Automatic viewing is off.');notify()},
   suspend(){const retained=pending?.replay?pending:active?.request.replay?active.request:current?.replay?{id:current.id,action:'auto' as const,replay:current.replay,presentation:current.presentation}:undefined;for(const queued of [pending,deferredAuto])if(queued?.action==='auto'&&!queued.replay)seen.delete(queued.id);const interrupted=current?.id||active?.request.id||pending?.id;if(interrupted&&!consumed.has(interrupted))seen.delete(interrupted);suspended=true;invalidate();if(retained&&retained.replay!.expiresAtMs>now())pending=retained;say('Reconnecting to the same room…');notify()},
   reattach(){suspended=false;if(enabled){say(paused?'Reconnected. Playback is paused; choose a clip to resume.':'Reconnected. Watching for highlights.');observe()}notify()},
   request, replay, resume, observe, clearTransfer(){progressTransfer='';lastTransfer='';showTransfer()},
   get selection(){const selected=current||active?.request;return selected?{clipId:selected.id,...(selected.presentation?{replayId:selected.presentation.id,replayIssuedAtMs:selected.presentation.issuedAtMs}:{})}:undefined},
+  get userPaused(){return userPaused},
   get enabled(){return enabled},get mode(){return mode},get busy(){return !!active},get canResume(){return (paused||blocked)&&(!!current||enabled&&!suspended)},get suspended(){return suspended}
  };
 }
