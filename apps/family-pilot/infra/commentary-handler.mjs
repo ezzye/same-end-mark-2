@@ -9,7 +9,7 @@ const matches=(token,digest)=>typeof digest==='string'&&/^[a-f0-9]{64}$/.test(di
 const limits={intervalMs:30000,roomRequests:240,dayRequests:512};
 export const COMMENTARY_LIMITS=Object.freeze(limits);
 /** Separate text-only endpoint: room control and programme media never await it. */
-export function makeCommentaryHandler({store,generate,origin,now=Date.now,roomKeyForId=roomKey}={}){
+export function makeCommentaryHandler({store,generate,origin,now=Date.now,roomKeyForId=roomKey,reportError=()=>{}}={}){
  if(!store||typeof origin!=='string'||!/^https?:\/\//.test(origin)||new URL(origin).origin!==origin)throw Error('Invalid commentary configuration');
  const reply=(statusCode,body,cors=false,extra={})=>({statusCode,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...(cors?{'Access-Control-Allow-Origin':origin,Vary:'Origin'}:{}),...extra},body:JSON.stringify(body)});
  return async event=>{
@@ -27,6 +27,7 @@ export function makeCommentaryHandler({store,generate,origin,now=Date.now,roomKe
   const token=String(h.authorization||'').match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1];if(!token)return reply(401,{code:'COMMENTARY_HOST'},true);
   let body,transcripts;
   try{body=JSON.parse(event.body);if(!exact(body,['roomId','sourceKey','requestId','transcripts'])||!roomKeyForId(body.roomId)||!key(body.sourceKey)||!key(body.requestId))throw 0;transcripts=validateCommentaryInput(body.transcripts,body.roomId,body.sourceKey)}catch{return reply(400,{code:'COMMENTARY_INPUT'},true)}
+  const report=error=>{let code='COMMENTARY_RESULT',detail='UNSPECIFIED';try{const c=error?.code,d=error?.safeDetail;if(typeof c==='string'&&['COMMENTARY_ABORTED','COMMENTARY_TIMEOUT','COMMENTARY_PROVIDER','COMMENTARY_RESPONSE','COMMENTARY_INPUT','COMMENTARY_CONFIG'].includes(c))code=c;if(typeof d==='string'&&(/^HTTP_[1-5][0-9]{2}$/.test(d)||['UND_ERR_CONNECT_TIMEOUT','CERT_HAS_EXPIRED','ECONNRESET','ENOTFOUND','UNABLE_TO_VERIFY_LEAF_SIGNATURE','FETCH_FAILED','HTTP_INVALID','BODY_OR_JSON','RESULT_SHAPE_OR_LIMIT','DUPLICATE_REFERENCE','UNMATCHED_QUOTE'].includes(d)))detail=d}catch{}try{reportError({code,detail})}catch{}};
   try{
    const item=await store.get(roomKeyForId(body.roomId)),room=item?.data,t=now();
    if(!room||room.roomId!==body.roomId||room.sourceKey!==body.sourceKey||room.profile!==CHAT_ROOM_PROFILE||room.expiresAtMs<=t||!room.started||!matches(token,room.hostHash)||!Object.values(room.members||{}).some(m=>m.role==='host'&&m.ready))return reply(403,{code:'COMMENTARY_HOST'},true);
@@ -52,7 +53,7 @@ export function makeCommentaryHandler({store,generate,origin,now=Date.now,roomKe
    const beforeProvider=(await store.get(roomKeyForId(body.roomId)))?.data;
    if(!beforeProvider||beforeProvider.roomId!==room.roomId||beforeProvider.sourceKey!==room.sourceKey||beforeProvider.expiresAtMs<=now()||!matches(token,beforeProvider.hostHash)||!Object.values(beforeProvider.members||{}).some(m=>m.role==='host'&&m.ready))return reply(409,{code:'COMMENTARY_STALE'},true);
    let result;
-   try{const generated=await generate({transcripts});result=validateCommentaryResult({text:generated.text,evidence:generated.evidence,model:generated.model},transcripts)}catch{return reply(503,{code:'COMMENTARY_FAILED'},true)}
+   try{const generated=await generate({transcripts});result=validateCommentaryResult({text:generated.text,evidence:generated.evidence,model:generated.model},transcripts)}catch(error){report(error);return reply(503,{code:'COMMENTARY_FAILED'},true)}
    const current=(await store.get(roomKeyForId(body.roomId)))?.data;
    if(!current||current.roomId!==room.roomId||current.sourceKey!==room.sourceKey||current.expiresAtMs<=now()||!Object.values(current.members||{}).some(m=>m.role==='host'&&m.ready))return reply(409,{code:'COMMENTARY_STALE'},true);
    return reply(200,{requestId:body.requestId,result},true);

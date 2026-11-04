@@ -2,7 +2,7 @@ const ENDPOINT = 'https://api.deepseek.com/chat/completions';
 const encoder = new TextEncoder();
 const bytes = value => encoder.encode(value).byteLength;
 const exactKeys = (value, keys) => value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
-const fail = code => Object.assign(new Error(code), { code });
+const fail = (code,safeDetail) => Object.assign(new Error(code), { code, ...(safeDetail?{safeDetail}:{}) });
 
 // An empty text and evidence array is the only successful no-update result.
 export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs = 8000 }) {
@@ -27,9 +27,9 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
       let response;
       try {
         response = await fetchImpl(ENDPOINT, { method: 'POST', redirect: 'error', signal: controller.signal, headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` }, body: JSON.stringify({ model: 'deepseek-flash', messages, thinking: { type: 'disabled' }, stream: false, max_tokens: 512, response_format: { type: 'json_object' } }) });
-      } catch { throw fail('COMMENTARY_PROVIDER'); }
+      } catch(error) { const detail=['UND_ERR_CONNECT_TIMEOUT','CERT_HAS_EXPIRED','ECONNRESET','ENOTFOUND','UNABLE_TO_VERIFY_LEAF_SIGNATURE'].includes(error?.cause?.code)?error.cause.code:'FETCH_FAILED';throw fail('COMMENTARY_PROVIDER',detail); }
       if(closed){if(response?.body)void response.body.cancel().catch(()=>{});throw fail('COMMENTARY_ABORTED');}
-      if (!response?.ok || !response.body?.getReader){if(response?.body)void response.body.cancel().catch(()=>{});throw fail('COMMENTARY_PROVIDER');}
+      if (!response?.ok || !response.body?.getReader){if(response?.body)void response.body.cancel().catch(()=>{});throw fail('COMMENTARY_PROVIDER',Number.isInteger(response?.status)?'HTTP_'+response.status:'HTTP_INVALID');}
       reader = response.body.getReader();
       let size = 0;
       const chunks = [];
@@ -42,7 +42,7 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
           if (size > 32768) { void reader.cancel().catch(() => {}); throw fail('COMMENTARY_RESPONSE'); }
           chunks.push(value);
         }
-      } catch { throw fail('COMMENTARY_RESPONSE'); }
+      } catch { throw fail('COMMENTARY_RESPONSE','BODY_OR_JSON'); }
       let envelope, output;
       try {
         const data = new Uint8Array(size); let offset = 0;
@@ -53,14 +53,14 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
         if (choice?.finish_reason !== 'stop' || choice.message?.role !== 'assistant' || typeof choice.message?.content !== 'string' || choice.message.refusal || choice.message.tool_calls || choice.message.function_call) throw 0;
         if (bytes(choice.message.content) > 8192) throw 0;
         output = JSON.parse(choice.message.content);
-      } catch { throw fail('COMMENTARY_RESPONSE'); }
-      if (!exactKeys(output, ['text', 'evidence']) || typeof output.text !== 'string' || output.text.length > 400 || bytes(output.text) > 640 || !Array.isArray(output.evidence) || output.evidence.length > 2 || (output.text !== '' && !output.text.trim()) || (output.text === '' ? output.evidence.length !== 0 : output.evidence.length === 0)) throw fail('COMMENTARY_RESPONSE');
+      } catch { throw fail('COMMENTARY_RESPONSE','BODY_OR_JSON'); }
+      if (!exactKeys(output, ['text', 'evidence']) || typeof output.text !== 'string' || output.text.length > 400 || bytes(output.text) > 640 || !Array.isArray(output.evidence) || output.evidence.length > 2 || (output.text !== '' && !output.text.trim()) || (output.text === '' ? output.evidence.length !== 0 : output.evidence.length === 0)) throw fail('COMMENTARY_RESPONSE','RESULT_SHAPE_OR_LIMIT');
       const seen=new Set();
       const evidence = output.evidence.map(item => {
         if (!exactKeys(item, ['ref', 'quote']) || typeof item.ref !== 'string' || !/^[1-6]$/.test(item.ref) || typeof item.quote !== 'string' || !item.quote.trim() || item.quote.length > 120 || bytes(item.quote) > 160) throw fail('COMMENTARY_RESPONSE');
-        if(seen.has(item.ref))throw fail('COMMENTARY_RESPONSE');seen.add(item.ref);
+        if(seen.has(item.ref))throw fail('COMMENTARY_RESPONSE','DUPLICATE_REFERENCE');seen.add(item.ref);
         const segment = transcripts[Number(item.ref) - 1];
-        if (!segment || !segment.text.includes(item.quote)) throw fail('COMMENTARY_RESPONSE');
+        if (!segment || !segment.text.includes(item.quote)) throw fail('COMMENTARY_RESPONSE','UNMATCHED_QUOTE');
         return { id: segment.id, revision: segment.revision, quote: item.quote };
       });
       const usage = {};
