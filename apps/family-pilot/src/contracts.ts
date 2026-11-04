@@ -32,12 +32,14 @@ export interface PeerOptions {
   onStats?: (stats: Record<string, number | string>) => void;
   maxObjectBytes?: number; maxCacheBytes?: number; cacheTtlMs?: number; expireInit?: boolean; canServeHash?: (hash:string)=>boolean; authorizeObject?: (hash:string)=>Promise<boolean>; loadObject?: (hash:string)=>Promise<{descriptor:ObjectDescriptor;bytes:Uint8Array}|undefined>;
 }
+/** Piece hashes are verified; the complete object is not verified until fetch resolves. */
+export type ObjectFetchProgress = {verifiedBytes:number; totalBytes:number};
 export interface PeerEngine {
   connect(peerId: string, initiator: boolean): Promise<void>;
   sendChat(peerId:string,raw:string): boolean;
   handleSignal(peerId: string, data: unknown): Promise<void>;
   put(input: MediaInput): Promise<ObjectDescriptor>;
-  fetch(descriptor: ObjectDescriptor, suppliers: string[], signal?: AbortSignal): Promise<Uint8Array>;
+  fetch(descriptor: ObjectDescriptor, suppliers: string[], signal?: AbortSignal, onProgress?: (progress:ObjectFetchProgress)=>void): Promise<Uint8Array>;
   has(infoHash: string): boolean;
   drop(infoHash: string): void;
   closePeer(peerId: string): void;
