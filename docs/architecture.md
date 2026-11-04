@@ -93,4 +93,7 @@ The implemented [optional shared-audio transcript](decisions/018-local-shared-au
 The released [optional AI commentary](decisions/019-grounded-ai-commentary.md) sends only explicitly opted-in transcript text to an isolated, room-authenticated server-side DeepSeek proxy. Media remains local/peer-to-peer. Signed exact quotes establish provenance, not factual truth. The [content-linked clip descriptions](decisions/020-content-linked-clip-descriptions.md) uses locally decoded completed clip audio and a separate proof domain; it does not infer clip containment from live transcript offsets.
 
 
-The [sharer match-context candidate](decisions/021-sharer-match-context.md) adds source-only score/editorial metadata and a bounded shared application message queue. It distinguishes locally queued messages from peer acknowledgement and labels retained claims as potentially out of date. Capture and peer media transfer remain separate.
+The [sharer match context](decisions/021-sharer-match-context.md) adds source-only score/editorial metadata and a bounded shared application message queue. It distinguishes locally queued messages from peer acknowledgement and labels retained claims as potentially out of date. Capture and peer media transfer remain separate.
+
+
+The [optional clip-picture candidate](decisions/022-peer-clip-pictures.md) extracts one local frame from a completed verified clip and distributes a small signed JPEG companion over the existing peer object transport. It extends neither the live-media descriptor validator nor the cloud media path. Viewer consent, browser decode, retained copies, local URLs and source/expiry authorization are separate bounded states.

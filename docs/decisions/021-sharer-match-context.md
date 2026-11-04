@@ -1,6 +1,6 @@
 # 021: Sharer-supplied score and editorial context
 
-Status: candidate. The separate source review, final frozen suite and deployed gates are recorded separately from implementation.
+Status: released in PR 48 at `23c6a22acfe543205082c73ec5f22ccdf2b0deae`; the independent final deployed release gate passed before picture implementation began.
 
 A private football room needs orientation between clips. This slice adds a clearly labelled last received score and sharer editorial notes to the existing timeline. Unknown scores stay unknown. The sharer supplies team names, goals and an optional minute; the minute is a claim supplied by the sharer, not a running match clock. Neither a signature nor a score card verifies the facts. Automatic score extraction, screenshots and automatic playback remain later gates.
 
@@ -22,3 +22,10 @@ Controlled evidence so far: real-signature contract/room tests, component valida
 ## Final controlled source gate
 
 The final frozen candidate passed 621 independent tests, all 74 core checks, type checking/build and offline document validation. A third native twelve-gate run on that candidate passed with no page errors, unchanged recorded inputs and normal owned-browser cleanup. The separate critic independently checked the final source hashes, native receipt and 621/621 test summary, and passed the source gate. Exact merged deployment and public-service regression gates remain pending at this point.
+
+
+## Final deployed gate
+
+The clean merged build matched 1,767 reviewed inputs and the tested candidate. Both actual Lambda package hashes matched the same downloaded seventeen-payload ZIP; every payload and served asset matched the reviewed build. Existing frontend/host capability, isolated credential, concurrency and CORS/CSP checks passed. The AI and coordinator bundles were byte-identical to the preceding release; no new log sample is claimed for this stage. A separate current deployed generated-text call returned 200 and duplicate 409.
+
+All nine public-service gates passed with unchanged inputs and normal owned cleanup: match context (12 checks), clip captions (7), commentary/transcription (18), timeline (14), storage UI (13), selectable clips (10), chat (8), and ordinary and sound-priority sharing (all twelve sampled advancing generated A/V windows each). The separate critic independently compared reviewed and downloaded ZIP payload hashes and all nine receipts, then passed the release artifact gate. This remains generated one-Mac browser evidence, not physical-device, separate-household-network, full-match or owner acceptance. Private receipts are retained under the operator checkout's ignored `.local/improvements/match-context-release-20261104/`.

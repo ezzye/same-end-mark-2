@@ -90,3 +90,8 @@ The recurring-clips stage was merged in PR 39 at `31cd90c` after its separate lo
 ## Released: actual-clip audio descriptions
 
 [ADR-020](decisions/020-content-linked-clip-descriptions.md) records optional descriptions from the completed clip's locally decoded audio, released in PR 46 at `f014390`. The final independent gate includes 594 unit and 74 core tests, exact 1,758-input/seventeen-payload deployment verification, eight public-service gates and an additional signed 29-second clip with two actual ten-second recognition windows. The original caption remains and the sampled scope is explicit. Failed preparation/fixture attempts and unqualified device/network/full-match acceptance are preserved. Only after that gate did match context and editorial implementation begin.
+
+
+## Released: sharer score and editorial context
+
+[ADR-021](decisions/021-sharer-match-context.md) records PR 48 at `23c6a22`, released after 621 independent tests, 74 core checks, a twelve-gate native run, exact 1,767-input/seventeen-payload deployment, nine public-service gates and independent artifact review. Source-only context, replay/tombstone bounds, private draft reset and combined message backpressure are explicit. Picture implementation began only after that deployed gate passed; [ADR-022](decisions/022-peer-clip-pictures.md) records its separate candidate.
