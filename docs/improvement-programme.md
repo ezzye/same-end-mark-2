@@ -85,3 +85,8 @@ The recurring-clips stage was merged in PR 39 at `31cd90c` after its separate lo
 ## Released: grounded AI commentary
 
 [ADR-019](decisions/019-grounded-ai-commentary.md) records the opt-in text-only DeepSeek stage, released through PRs 43–45 at `2014f31`. Its final source passed independent review, 549 independent tests, 74 control/provider tests, actual deployed generated-text and duplicate-request checks, exact seventeen-payload deployment verification and seven public browser gates. Failed provider attempts and their corrections are retained separately. Physical family devices, external household networks, full matches and owner acceptance are separate. Only after that gate did implementation of actual-clip audio descriptions begin.
+
+
+## Released: actual-clip audio descriptions
+
+[ADR-020](decisions/020-content-linked-clip-descriptions.md) records optional descriptions from the completed clip's locally decoded audio, released in PR 46 at `f014390`. The final independent gate includes 594 unit and 74 core tests, exact 1,758-input/seventeen-payload deployment verification, eight public-service gates and an additional signed 29-second clip with two actual ten-second recognition windows. The original caption remains and the sampled scope is explicit. Failed preparation/fixture attempts and unqualified device/network/full-match acceptance are preserved. Only after that gate did match context and editorial implementation begin.
