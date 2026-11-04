@@ -1,0 +1,86 @@
+type Selection = { clipId: string; replayId?: string };
+type Options = {
+  playback: HTMLElement;
+  parking: HTMLElement;
+  timeline: HTMLElement;
+  jump: HTMLButtonElement;
+  target: (selection: Selection) => HTMLElement | undefined;
+  ready: () => boolean;
+};
+
+/** Move one owned player, never recreate it when another feed card changes. */
+export function createClipCardStage(options: Options) {
+  let selected: Selection | undefined;
+  let following = true;
+  let revealedKey = '';
+  let mounted: HTMLElement | undefined;
+  const document = options.playback.ownerDocument || globalThis.document;
+  const viewport = document.defaultView;
+  let ownScrollPosition: number | undefined;
+  const key = (value: Selection) => value.replayId ? `replay:${value.replayId}` : `clip:${value.clipId}`;
+  const typing = () => {
+    const element = document.activeElement;
+    return !!element && (element.matches?.('input, textarea, select') || (element as HTMLElement).isContentEditable);
+  };
+  const reading = (event: Event) => {
+    if (event.target instanceof Node && options.timeline.contains(event.target)) following = false;
+  };
+  options.timeline.addEventListener('wheel', reading, { passive: true });
+  options.timeline.addEventListener('touchmove', reading, { passive: true });
+  options.timeline.addEventListener('focusin', event => {
+    if (event.target instanceof Node && !options.playback.contains(event.target)) following = false;
+  });
+  options.timeline.addEventListener('keydown', event => {
+    if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(event.key)) following = false;
+  });
+  viewport?.addEventListener('scroll', () => {
+    if (ownScrollPosition !== undefined && Math.abs(viewport.scrollY - ownScrollPosition) < 1) {
+      ownScrollPosition = undefined;
+      return;
+    }
+    ownScrollPosition = undefined;
+    following = false;
+  }, { passive: true });
+
+  function park() {
+    selected = undefined;
+    revealedKey = '';
+    mounted?.classList.remove('card-media-active');
+    mounted = undefined;
+    if (options.playback.parentElement !== options.parking) options.parking.append(options.playback);
+    options.playback.hidden = true;
+    options.jump.hidden = true;
+  }
+
+  function reveal() {
+    if (!selected) return;
+    const target = options.target(selected);
+    if (!target) return;
+    following = true;
+    target.scrollIntoView({ block: 'nearest' });
+    ownScrollPosition = viewport?.scrollY;
+    revealedKey = key(selected);
+  }
+
+  return {
+    park,
+    follow() { following = true; },
+    reveal,
+    update(selection: Selection | undefined) {
+      if (!selection) { park(); return; }
+      const target = options.target(selection);
+      if (!target) { park(); return; }
+      selected = { ...selection };
+      if (mounted !== target) {
+        mounted?.classList.remove('card-media-active');
+        mounted = target;
+        target.classList.add('card-media-active');
+      }
+      if (options.playback.parentElement !== target) target.append(options.playback);
+      options.playback.hidden = false;
+      options.jump.hidden = false;
+      if (following && options.ready() && !typing() && key(selection) !== revealedKey) reveal();
+    },
+    clear() { park(); following = true; },
+  };
+}

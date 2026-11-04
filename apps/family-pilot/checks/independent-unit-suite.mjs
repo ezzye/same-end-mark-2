@@ -48,6 +48,7 @@ export const independentUnitFiles = [
   'clip-viewer.test.mjs',
   'clip-replay-room.test.mjs',
   'clip-presentation.test.mjs',
+  'prejoin-preferences.test.mjs',
   'fixture-wave.test.mjs',
   'clip-enrichment-reader.test.mjs',
   'clip-app-lifecycle.test.mjs',

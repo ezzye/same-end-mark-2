@@ -60,6 +60,8 @@ class Element extends EventTarget {
     this.srcObject = null;
     this.buffered = { length: 0 };
   }
+  setAttribute(k,v){(this.attrs ||= {})[k]=String(v)}
+  getAttribute(k){return this.attrs?.[k]??null}
   getBoundingClientRect() { return { top: 0, bottom: 100 }; }
   contains() { return false; }
   append() {}
@@ -75,7 +77,7 @@ class Element extends EventTarget {
 let serial = 0;
 async function createFixture({ missing = false } = {}) {
   const elements = new Map();
-  globalThis.document = { getElementById(id) {
+  globalThis.document = { createElement() { return new Element(); }, getElementById(id) {
     if (id === "picture-preset" && missing) return null;
     if (!elements.has(id)) elements.set(id, new Element());
     return elements.get(id);

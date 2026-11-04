@@ -1,0 +1,56 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';import {build} from 'esbuild';
+const rawSource=await readFile('src/app.ts','utf8');
+const source=rawSource.replace("await connectRoom({roomId:created.roomId,token:created.hostToken,sourceKey,profile:CHAT_ROOM_PROFILE},'host',true,signal);", "role='host';roomProfile=CHAT_ROOM_PROFILE;ws={readyState:WebSocket.OPEN,close(){}};").replace("const {response,data:created}=await roomRequest('/api/rooms',{method:'POST',headers:{'Content-Type':'application/json',...(hostAccess?{'X-Create-Key':hostAccess}:{})},body:JSON.stringify({sourceKey,profile:CHAT_ROOM_PROFILE})},signal);", "const response={ok:true},created={profile:CHAT_ROOM_PROFILE,sourceKey,roomId:'room',hostToken:'host',viewerToken:'viewer',expiresAtMs:Date.now()+60000};");
+const stubs={
+ './clip-replay-room':`export const createClipReplayRoom=()=>({attach(){},detach(){},clearLeave(){},list:()=>[],ready(){},receive:()=>false,forgetPeer(){},canSend:()=>false})`,
+ './clip-still-room':`export const createClipStillRoom=()=>({attach(){},detach(){},clear(){},list:()=>[],request(){},ready(){},receive:()=>false,forgetPeer(){}})`,
+ './clip-still-controller':`export const createClipStillController=()=>({attach(){},detach(){},enable(){},enqueue(){},resetSource(){}})`,
+ './clip-picture-viewer':`export const createClipPictureViewer=()=>({clear(){},refresh(){},get(){},enableAuto(){},busy:false})`,
+ './clip-enrichment-reader':`export const createClipEnrichmentReader=read=>({read,clear(){}})`,
+ './match-room':`export const createMatchRoom=()=>({attach(){},detach(){},clearLeave(){},list:()=>[],score:()=>undefined,ready(){},receive:()=>false,forgetPeer(){}})`,
+ './match-context-view':`export const createMatchContextView=()=>({render(){},reset(){},destroy(){}})`,
+ './room-message-budget':`export const createRoomMessageBudget=send=>({send,clear(){},forget(){}})`,
+ './clip-caption-controller':`export const createClipCaptionController=()=>({attach(){},detach(){},resetSource(){},enqueue(){},enable(){}})`,
+ './clip-caption-room':`export const createClipCaptionRoom=()=>({attach(){},detach(){},clear(){},list:()=>[],request(){},ready(){},receive:()=>false,forgetPeer(){}})`,
+ './ai-request-queue':`export const createAiRequestQueue=()=>({attach(){},detach(){},setInterval(){},request(){}})`,
+ './peer-engine':`export function createPeerEngine(){}` ,
+ './peer-engine-v2':`export function createPeerEngineV2(){}` ,
+ './independent-source':`export function createIndependentSource(){}` ,
+ './independent-viewer':`export function createIndependentViewer(){}` ,
+ './playout':`export function createPlayout(){}` ,
+ './clip-room':`export const createClipRoom=()=>globalThis.__clip.room`,
+ './viewing-capability':`export function checkRoomCapabilities(){};export function checkViewerCapabilities(){};export function selectMediaSource(){};export class ViewingUnavailableError extends Error{}`,
+ './clip-contract':`export const CLIP_MAX_BYTES=33554432,CLIP_MAX_OBJECTS=96,CLIP_MAX_AGE=1800000`,
+ './media-source':`export const startPublisher=(...args)=>globalThis.__clip.start(...args)`,
+ './capture-lifetime':`export const abortReason=s=>s.reason;export class CaptureEndedError extends Error{};export const selectCaptureTracks=s=>s;export const ownCaptureTracks=s=>()=>s.getTracks().forEach(t=>t.stop());export function createCaptureLifetime(){}`,
+ './authority':`export const b64=()=>'';export const verifySourceSignature=()=>false;export async function createSourceIdentity(){return {privateKey:'key',publicKey:'A'.repeat(43)}};export function randomKey(){return 'K'.repeat(43)};export function signHead(){};export function verifyHead(){}`,
+};
+const built=await build({stdin:{contents:source+`\nwindow.__clipApp={prepare:()=>{role='host';roomProfile=CHAT_ROOM_PROFILE},authenticate:()=>{joinedRoom={roomId:'room',sourceKey:'A'.repeat(43)}},setConfig:v=>config=v,connect:()=>{ws={readyState:WebSocket.OPEN,close(){}}},watch:()=>({enabled:viewer.enabled,mode:viewer.mode,suspended:viewer.suspended}),request:(id,action)=>viewer.request(id,action),userPaused:()=>viewer.userPaused,reattach:()=>viewer.reattach(),startChatRoom,joinInvitation,recordClip,finishClip,clearClipPlayer,leave,renderClips,addClip:card=>timeline.addClip(card),capture:()=>clipCapture};`,resolveDir:process.cwd()+'/src',sourcefile:'app.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'boundaries',setup(b){b.onResolve({filter:/^\.\//},a=>stubs[a.path]?{path:a.path,namespace:'stub'}:undefined);b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}))}}]});
+globalThis.setInterval=()=>0;globalThis.clearInterval=()=>{};
+const url='data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'),tick=()=>new Promise(r=>setTimeout(r,0)),defer=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve}};
+class Element extends EventTarget{constructor(){super();this.classList={add(){},remove(){},toggle(){}};this.textContent='';this.children=[];this.value='';this.paused=true;this.src='';this.currentSrc='';this.srcObject=null;this.buffered={length:0};this.dataset={};this.attrs={};this.scrollTop=0;this.scrollHeight=0;this.clientHeight=100;}replaceChildren(){this.children=[]}append(...nodes){for(const n of nodes){n.parent=this;this.children.push(n)}}remove(){if(this.parent)this.parent.children=this.parent.children.filter(x=>x!==this);this.parent=null}contains(node){return node===this||this.children.some(x=>x.contains(node))}get isConnected(){return !!this.parent}getBoundingClientRect(){return {top:0,bottom:100}}setAttribute(k,v){this.attrs[k]=v}getAttribute(k){return this.attrs[k]??null}focus(){}cloneNode(){return new Element()}replaceWith(){}removeAttribute(){this.src=''}pause(){this.paused=true}play(){this.paused=false;return Promise.resolve()}load(){}}
+let serial=0;async function fixture({checkedBefore=false}={}){const els=new Map(),elements=id=>{if(!els.has(id))els.set(id,new Element());return els.get(id)},gate=defer(),track={readyState:'live',stop(){this.readyState='ended'}},stream={getTracks:()=>[track],getVideoTracks:()=>[track],getAudioTracks:()=>[],addEventListener(){},removeEventListener(){}};elements('clip-storage-opt-in').checked=checkedBefore;globalThis.document={getElementById:elements,createElement:()=>new Element()};globalThis.window=new EventTarget();globalThis.location=new URL('http://localhost/');Object.defineProperty(globalThis,'navigator',{configurable:true,value:{mediaDevices:{getDisplayMedia:()=>gate.promise}}});globalThis.fetch=async()=>({ok:true,json:async()=>({testMode:false,maxPeers:4,signalPath:'/signal'})});let opts,publisher={stop:async()=>{}};const room={list:()=>[],has:()=>false,available:()=>0,storageEnabled:()=>false,diskBytes:0,deleteStorage:async()=>{},clearStorage:async()=>{},closeStorage(){},clear(){},detach(){},get busy(){return false},get used(){return 0},download:()=>new Promise(()=>{})};globalThis.__clip={room,start:async(s,o)=>{opts=o;return publisher}};await import(url+'#'+(++serial));await tick();elements('clip-caption').value='Test';window.__clipApp.prepare();return {api:window.__clipApp,elements,gate,track,stream,get options(){return opts},room}};
+test('fresh join applies the selected data choices before connection begins',async()=>{
+ const f=await fixture();f.api.setConfig({testMode:false,maxPeers:4,signalPath:'/signal',roomChatVersion:1,chatRoomProfile:'semk2-room/1'});
+ f.elements('join-video-auto').checked=false;f.elements('join-pictures-auto').checked=false;
+ const previous=globalThis.WebSocket;let observed;globalThis.WebSocket=class{constructor(){observed={video:f.elements('stream-video-auto').checked,pictures:f.elements('clip-pictures-auto').checked};throw Error('socket unavailable')}};
+ try{const invite='http://localhost/#'+new URLSearchParams({room:'room',source:'B'.repeat(43),join:'J'.repeat(43),mode:'semk2-room/1'});await assert.rejects(f.api.joinInvitation(invite));assert.deepEqual(observed,{video:false,pictures:false})}finally{globalThis.WebSocket=previous}
+});
+test('host starting capture does not resume a deliberately paused clip',async()=>{
+ const f=await fixture(),video=f.elements('clip-player');f.api.connect();
+ const card={clipId:'id',expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.available=()=>1;f.room.download=async()=>[Uint8Array.of(1)];
+ let plays=0;video.play=()=>{plays++;video.paused=false;return Promise.resolve()};
+ f.api.request('id','play');await tick();f.elements('stream-video-auto').checked=true;video.pause();video.dispatchEvent(new Event('pause'));
+ assert.equal(f.api.userPaused(),true);assert.equal(f.elements('stream-video-auto').checked,true);const before=plays;
+ f.elements('moments-start').onclick();await tick();assert.equal(f.api.userPaused(),true);assert.equal(f.elements('stream-video-auto').checked,true);assert.equal(plays,before);assert.equal(video.paused,true);
+ f.elements('moments-stop-global').onclick();f.gate.resolve(f.stream);await tick();await f.api.leave();
+});
+
+test('fresh host starts automatic preview and later capture respects a native pause',async()=>{
+ const f=await fixture(),video=f.elements('clip-player');f.api.setConfig({testMode:false,maxPeers:4,signalPath:'/signal',roomChatVersion:1,chatRoomProfile:'semk2-room/1'});
+ await f.api.startChatRoom();assert.equal(f.api.watch().enabled,true);assert.equal(f.api.userPaused(),false);
+ const card={clipId:'id',expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.available=()=>1;f.room.download=async()=>[Uint8Array.of(1)];
+ let plays=0;video.play=()=>{plays++;video.paused=false;return Promise.resolve()};f.api.request('id','play');await tick();video.pause();video.dispatchEvent(new Event('pause'));
+ assert.equal(f.api.userPaused(),true);const before=plays;f.elements('moments-start').onclick();await tick();assert.equal(f.api.userPaused(),true);assert.equal(f.elements('stream-video-auto').checked,true);assert.equal(plays,before);assert.equal(video.paused,true);
+ f.elements('moments-stop-global').onclick();f.gate.resolve(f.stream);await tick();await f.api.leave();
+});
