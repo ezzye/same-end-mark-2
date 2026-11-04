@@ -80,3 +80,8 @@ After the selectable-clip release gate passed at `9ef460b`, the next stage is th
 The owner reports that clips and temporary browser copies work and requested a unified scrolling conversation, followed by optional regular clip rounds. [ADR-016](decisions/016-room-timeline.md) records the first stage released after independent review and its own public gate. Optional regular rounds are now a separate released stage in [ADR-017](decisions/017-recurring-clip-rounds.md).
 
 The recurring-clips stage was merged in PR 39 at `31cd90c` after its separate local critic gate. ADR-017 records 518 unit and 51 coordinator checks, a real two-round native timing sample, and the seven-case deployed gate with matching reviewed payloads. The owner then supplied live-reporting examples with mixed chat, screen clips, scores, facts, AI commentary and transcripts, and selected shared audio-to-text next. The subsequent transcription stage is recorded in ADR-018. AI commentary, score extraction and sourced facts remain separately gated and are not added by the transcript release.
+
+
+## Released: grounded AI commentary
+
+[ADR-019](decisions/019-grounded-ai-commentary.md) records the opt-in text-only DeepSeek stage, released through PRs 43–45 at `2014f31`. Its final source passed independent review, 549 independent tests, 74 control/provider tests, actual deployed generated-text and duplicate-request checks, exact seventeen-payload deployment verification and seven public browser gates. Failed provider attempts and their corrections are retained separately. Physical family devices, external household networks, full matches and owner acceptance are separate. Only after that gate did implementation of actual-clip audio descriptions begin.

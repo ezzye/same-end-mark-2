@@ -33,4 +33,6 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 
 - [018 — Local shared-audio transcription](018-local-shared-audio-transcription.md): released opt-in local English transcript for regular clips; signed correctable text, bounded local recognition and controlled public gates passed.
 
-- [019 — Grounded AI commentary](019-grounded-ai-commentary.md): candidate opt-in DeepSeek text updates, with signed evidence and isolated quotas; native/public gates pending.
+- [019 — Grounded AI commentary](019-grounded-ai-commentary.md): released opt-in DeepSeek text updates with signed evidence and isolated quotas; PRs 43–45, final source `2014f31`; local/public controlled gates and scope limits recorded.
+
+- [020 — Content-linked clip descriptions](020-content-linked-clip-descriptions.md): optional local decoded clip-audio sampling, source-bound text proofs and cautious AI descriptions; candidate gate recorded separately.

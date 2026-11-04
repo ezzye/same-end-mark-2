@@ -6,9 +6,10 @@ export function validateCommentaryInput(value,roomId,sourceKey){
  const seen=new Set();let total=0;
  return value.map(v=>{if(bytes(JSON.stringify(v))>1200)throw Error('Transcript frame too large');const e=validateTranscript(v,roomId,sourceKey);if(seen.has(e.id))throw Error('Duplicate transcript');seen.add(e.id);total+=bytes(e.text);if(total>6000)throw Error('Transcript text too large');return e});
 }
-export function validateCommentaryResult(value,transcripts){
+export function validateCommentaryResult(value,transcripts,purpose='commentary'){
+ if(purpose!=='commentary'&&purpose!=='clip-caption')throw Error('Invalid AI purpose');const maxChars=purpose==='clip-caption'?120:400,maxBytes=purpose==='clip-caption'?240:640;
  if(!shape(value,['text','evidence','model']))throw Error('Invalid commentary result');const v=value;
- if(typeof v.text!=='string'||v.text.length>400||bytes(v.text)>640||v.model!=='deepseek-flash'||!Array.isArray(v.evidence)||v.evidence.length>2||(!v.text.trim()&&v.evidence.length)||(!v.text.trim()&&v.text!==''))throw Error('Invalid commentary result');
+ if(typeof v.text!=='string'||v.text.length>maxChars||bytes(v.text)>maxBytes||v.model!=='deepseek-flash'||!Array.isArray(v.evidence)||v.evidence.length>2||(!v.text.trim()&&v.evidence.length)||(!v.text.trim()&&v.text!==''))throw Error('Invalid commentary result');
  const seen=new Set();for(const e of v.evidence){if(!shape(e,['id','revision','quote'])||typeof e.id!=='string'||!Number.isInteger(e.revision)||typeof e.quote!=='string'||!e.quote.trim()||e.quote.length>120||bytes(e.quote)>160||seen.has(e.id))throw Error('Invalid commentary evidence');const t=transcripts.find(t=>t.id===e.id&&t.revision===e.revision);if(!t||!t.text.includes(e.quote))throw Error('Unmatched commentary evidence');seen.add(e.id)}
  if(v.text&&!v.evidence.length)throw Error('Commentary evidence required');return v;
 }

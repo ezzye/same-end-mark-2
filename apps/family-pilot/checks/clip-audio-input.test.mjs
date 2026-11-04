@@ -1,0 +1,31 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {webcrypto,createHash} from 'node:crypto';
+import {build} from 'esbuild';
+Object.defineProperty(globalThis,'crypto',{configurable:true,value:webcrypto});
+const built=await build({stdin:{contents:"export {createClipRoom} from './src/clip-room';export {createSourceIdentity} from './src/authority';export {buildObjectInfo} from './src/object-integrity';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
+const {createClipRoom,createSourceIdentity,buildObjectInfo}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
+const hash=(algorithm,bytes)=>createHash(algorithm).update(bytes).digest('hex');
+async function fixture(){
+ const identity=await createSourceIdentity(),cache=new Map();let gate;
+ const engine={async put(input){const bytes=input.bytes,descriptor={...input,lengthBytes:bytes.length,infoHash:hash('sha1',(await buildObjectInfo(bytes)).info),sha256:hash('sha256',bytes)};delete descriptor.bytes;cache.set(descriptor.infoHash,{descriptor,bytes});if(gate)await gate();return descriptor},has:id=>cache.has(id),drop:id=>cache.delete(id)};
+ const room=createClipRoom();room.attach({roomId:'room',sourceKey:identity.publicKey,privateKey:identity.privateKey,engine,current:()=>true,peers:()=>[],send:()=>true,canForward:()=>true,changed(){}});
+ const part=(kind,sequence,bytes)=>({kind,track:'muxed',sequence,mediaStartMs:0,durationMs:sequence?2000:0,mime:'video/mp4; codecs="avc1.42E01E, mp4a.40.2"',codecConfigId:'test',bytes:Uint8Array.from(bytes)});
+ const card=await room.publish('Manual caption',[part('init',0,[1,2]),part('media',1,[3,4,5])],2000,new AbortController().signal);
+ return {room,cache,card};
+}
+test('audio input revalidates the exact manifest and all retained bytes before local decode',async()=>{
+ const f=await fixture(),input=await f.room.audioInput(f.card.clipId,new AbortController().signal);
+ assert.equal(input.card.signature,f.card.signature);assert.deepEqual(input.parts.map(b=>[...b]),[[1,2],[3,4,5]]);
+ input.parts[1][0]^=1;
+ await assert.rejects(f.room.audioInput(f.card.clipId,new AbortController().signal),/integrity/);
+ assert.equal(f.room.list()[0].caption,'Manual caption');
+});
+test('changed manifest, cancelled session and expired clip cannot provide caption audio',async()=>{
+ const changed=await fixture();changed.cache.get(changed.card.manifest.infoHash).bytes[0]^=1;
+ await assert.rejects(changed.room.audioInput(changed.card.clipId,new AbortController().signal),/integrity/);
+ const cancelled=await fixture(),abort=new AbortController();abort.abort();
+ await assert.rejects(cancelled.room.audioInput(cancelled.card.clipId,abort.signal));
+ const detached=await fixture();detached.room.detach();await assert.rejects(detached.room.audioInput(detached.card.clipId,new AbortController().signal));
+ const expired=await fixture(),now=Date.now;try{Date.now=()=>expired.card.expiresAtMs;await assert.rejects(expired.room.audioInput(expired.card.clipId,new AbortController().signal))}finally{Date.now=now}
+});

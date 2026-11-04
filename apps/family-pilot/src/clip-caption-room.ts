@@ -1,0 +1,41 @@
+import canonicalize from 'canonicalize';
+import {b64,verifySourceSignature} from './authority';
+import {validateClipCard,type ClipCard} from './clip-contract';
+import {clipAudioPayload,validateClipAudioProof,validateClipCaptionInput,type ClipAudioProof} from './clip-caption-contract';
+import {validateCommentaryResult,type CommentaryResult} from './commentary-contract';
+
+export type ClipCaptionEntry={type:'ai-clip-caption';version:'semk2-clip-caption/1';roomId:string;sourceKey:string;clipId:string;manifestSha256:string;durationMs:number;text:string;model:'deepseek-flash';evidence:{transcript:ClipAudioProof;quote:string}[];signature:string};
+type Unsigned=Omit<ClipCaptionEntry,'signature'>;
+type Context={roomId:string;sourceKey:string;privateKey?:CryptoKey;current:()=>boolean;peers:()=>string[];send:(id:string,raw:string)=>boolean;changed:()=>void;card:(clipId:string)=>ClipCard|undefined};
+const bytes=(s:string)=>new TextEncoder().encode(s).length;
+const payload=(entry:Unsigned)=>new TextEncoder().encode(canonicalize({domain:'same-end.ai-clip-caption.v1',entry})||'');
+const binding=(card:ClipCard)=>({clipId:card.clipId,manifestSha256:card.manifest.sha256,durationMs:card.durationMs});
+const sameCard=(a:ClipCard|undefined,b:ClipCard)=>!!a&&canonicalize(a)===canonicalize(b);
+export async function signClipAudioProof(unsigned:Omit<ClipAudioProof,'signature'>,privateKey:CryptoKey,card:ClipCard,stillCurrent:()=>boolean=()=>true):Promise<ClipAudioProof|undefined>{
+ validateClipCard(card,card.roomId,card.sourceKey);if(!stillCurrent())return;
+ const signature=b64(new Uint8Array(await crypto.subtle.sign('Ed25519',privateKey,clipAudioPayload(unsigned))));
+ if(!stillCurrent())return;validateClipCard(card,card.roomId,card.sourceKey);
+ return validateClipAudioProof({...unsigned,signature},card.roomId,card.sourceKey,binding(card));
+}
+/** The card and proofs must match; signatures attest to the sharer, not to the content's truth. */
+export function validateClipCaptionEntry(value:unknown,roomId:string,sourceKey:string,card:ClipCard):ClipCaptionEntry{
+ validateClipCard(card,roomId,sourceKey);const e=value as ClipCaptionEntry;
+ if(!e||typeof e!=='object'||Array.isArray(e)||Object.keys(e).sort().join(',')!==['type','version','roomId','sourceKey','clipId','manifestSha256','durationMs','text','model','evidence','signature'].sort().join(',')||e.type!=='ai-clip-caption'||e.version!=='semk2-clip-caption/1'||e.roomId!==roomId||e.sourceKey!==sourceKey||e.clipId!==card.clipId||e.manifestSha256!==card.manifest.sha256||e.durationMs!==card.durationMs||typeof e.text!=='string'||!e.text.trim()||e.model!=='deepseek-flash'||!Array.isArray(e.evidence)||e.evidence.length<1||e.evidence.length>2||bytes(JSON.stringify(e))>4096)throw Error('Invalid clip caption');
+ const proofs=e.evidence.map(p=>{if(!p||typeof p!=='object'||Array.isArray(p)||Object.keys(p).sort().join(',')!=='quote,transcript')throw Error('Invalid caption evidence');return validateClipAudioProof(p.transcript,roomId,sourceKey,binding(card))});
+ validateClipCaptionInput(proofs,roomId,sourceKey);validateCommentaryResult({text:e.text,model:e.model,evidence:e.evidence.map(p=>({id:p.transcript.id,revision:p.transcript.revision,quote:p.quote}))},proofs,'clip-caption');
+ const {signature,...unsigned}=e;if(!verifySourceSignature(signature,payload(unsigned),sourceKey))throw Error('Caption signature rejected');return e;
+}
+export function createClipCaptionRoom(added:(entry:ClipCaptionEntry)=>void=()=>{}){
+ let ctx:Context|undefined,version=0,pending=0;const entries=new Map<string,ClipCaptionEntry>(),seen=new Set<string>(),rates=new Map<string,{at:number;count:number}>();
+ function validCard(c:Context,id:string){const card=c.card(id);if(!card)return;try{return validateClipCard(card,c.roomId,c.sourceKey)}catch{return}}
+ function purge(){const c=ctx;if(!c)return;for(const [id,e] of entries){const card=validCard(c,id);if(!card||card.manifest.sha256!==e.manifestSha256||card.durationMs!==e.durationMs)entries.delete(id)}}
+ function apply(e:ClipCaptionEntry){purge();if(entries.has(e.clipId)||seen.has(e.clipId)||seen.size>=2000||entries.size>=12)return false;entries.set(e.clipId,e);seen.add(e.clipId);try{added(e)}catch{}try{ctx?.changed()}catch{}return true}
+ function send(peer:string,raw:string){if(bytes(raw)<=4096)ctx?.send(peer,raw)}
+ return {
+  attach(c:Context){ctx=c;version++;purge()},detach(){ctx=undefined;version++;rates.clear()},clear(){ctx=undefined;version++;entries.clear();seen.clear();rates.clear()},list(){purge();return [...entries.values()]},
+  async publish(card:ClipCard,result:CommentaryResult,proofs:ClipAudioProof[],stillCurrent:()=>boolean=()=>true){const c=ctx,v=version;if(!c?.privateKey||!c.current()||pending>=4||!sameCard(validCard(c,card.clipId),card)||!stillCurrent())throw Error('Clip caption unavailable');const input=validateClipCaptionInput(proofs,c.roomId,c.sourceKey);for(const p of input)validateClipAudioProof(p,c.roomId,c.sourceKey,binding(card));const valid=validateCommentaryResult(result,input,'clip-caption');if(!valid.text)return;pending++;try{const unsigned:Unsigned={type:'ai-clip-caption',version:'semk2-clip-caption/1',roomId:c.roomId,sourceKey:c.sourceKey,clipId:card.clipId,manifestSha256:card.manifest.sha256,durationMs:card.durationMs,text:valid.text,model:valid.model,evidence:valid.evidence.map(p=>({transcript:input.find(t=>t.id===p.id&&t.revision===p.revision)!,quote:p.quote}))};const signature=b64(new Uint8Array(await crypto.subtle.sign('Ed25519',c.privateKey,payload(unsigned))));if(ctx!==c||v!==version||!c.current()||!stillCurrent()||!sameCard(validCard(c,card.clipId),card))return;const e=validateClipCaptionEntry({...unsigned,signature},c.roomId,c.sourceKey,card);if(!apply(e))throw Error('Clip caption already exists or limit reached');const raw=JSON.stringify(e);for(const peer of c.peers())send(peer,raw)}finally{pending--}},
+  request(peer:string,clipId:string){if(ctx?.current()&&validCard(ctx,clipId))send(peer,JSON.stringify({type:'clip-caption-want',clipId}))},
+  ready(peer:string){const c=ctx;if(!c||!c.current())return;send(peer,JSON.stringify({type:'clip-caption-hello'}));purge();for(const e of entries.values())send(peer,JSON.stringify(e))},
+  receive(peer:string,raw:string){if(bytes(raw)>4096)return false;let m:any;try{m=JSON.parse(raw)}catch{return false}if(m?.type!=='ai-clip-caption'&&m?.type!=='clip-caption-hello'&&m?.type!=='clip-caption-want')return false;const c=ctx;if(!c||!c.current())return true;const now=Date.now(),rate=rates.get(peer);if(!rate||now-rate.at>=10000)rates.set(peer,{at:now,count:1});else if(++rate.count>40)return true;if(m.type==='clip-caption-hello'){if(Object.keys(m).length!==1)return true;purge();for(const e of entries.values())send(peer,JSON.stringify(e));return true}if(m.type==='clip-caption-want'){if(Object.keys(m).sort().join(',')!=='clipId,type'||typeof m.clipId!=='string')return true;purge();const e=entries.get(m.clipId);if(e)send(peer,JSON.stringify(e));return true}try{const card=validCard(c,m.clipId);if(card)apply(validateClipCaptionEntry(m,c.roomId,c.sourceKey,card))}catch{}return true},forgetPeer(id:string){rates.delete(id)}
+ };
+}
