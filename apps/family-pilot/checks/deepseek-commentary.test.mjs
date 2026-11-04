@@ -71,7 +71,7 @@ test('deadline and cancellation cover fetch and response body even if a provider
 });
 
 test('provider output stays within the exact peer text and unique-proof byte limits',async()=>{
- const bad=[{text:'界'.repeat(214),evidence:valid.evidence},{text:'update',evidence:[valid.evidence[0],valid.evidence[0]]},{text:'update',evidence:Array(3).fill(valid.evidence[0])}];
+ const bad=[{text:'界'.repeat(214),evidence:valid.evidence},{text:'update',evidence:Array(3).fill(valid.evidence[0])}];
  for(const v of bad)await assert.rejects(generate(async()=>reply(v))({transcripts:segments}),{code:'COMMENTARY_RESPONSE'});
  const quote='界'.repeat(54),source=[{...segments[0],text:quote}];await assert.rejects(generate(async()=>reply({text:'update',evidence:[{ref:'1',quote}]}))({transcripts:source}),{code:'COMMENTARY_RESPONSE'});
 });
@@ -81,4 +81,21 @@ test('unsuccessful, overflowing and stalled response readers are cancelled witho
  for(const status of [429,200])await assert.rejects(generate(async()=>response(status),30)({transcripts:segments}));
  await assert.rejects(generate(async()=>new Response(new ReadableStream({pull(){return new Promise(()=>{})},cancel(){cancelled++;return new Promise(()=>{})}})),20)({transcripts:segments}),{code:'COMMENTARY_TIMEOUT'});
  assert.equal(cancelled,3);
+});
+
+test('valid repeated references consolidate only after every quote is verified',async()=>{
+ const source=[{...segments[0],text:'A cross comes in. It is cleared away.'}];
+ const run=quotes=>generate(async()=>reply({text:'A cross is cleared.',evidence:quotes.map(quote=>({ref:'1',quote}))}))({transcripts:source});
+ for(const quotes of [['A cross','cleared away.'],['cleared away.','A cross']]){
+  const result=await run(quotes);assert.equal(result.evidence.length,1);assert.equal(result.evidence[0].quote,source[0].text);
+ }
+ await assert.rejects(run(['A cross','fabricated goal']),{code:'COMMENTARY_RESPONSE'});
+ await assert.rejects(run(['A cross',' ']),{code:'COMMENTARY_RESPONSE'});
+ await assert.rejects(run(['A cross','x'.repeat(121)]),{code:'COMMENTARY_RESPONSE'});
+});
+test('distant or multibyte same-source support stays within the existing signed wire caps',async()=>{
+ for(const text of ['first '+'.'.repeat(140)+' last','first '+'界'.repeat(50)+' last']){
+  const result=await generate(async()=>reply({text:'Short update.',evidence:[{ref:'1',quote:'first'},{ref:'1',quote:'last'}]}))({transcripts:[{...segments[0],text}]});assert.equal(result.evidence.length,1);assert.equal(result.evidence[0].quote,'first');
+ }
+ const sources=[{...segments[0],text:'First side cleared it.'},{...segments[0],id:'other-id',revision:0,text:'Second side has possession.'}];const result=await generate(async()=>reply({text:'Possession changes.',evidence:[{ref:'1',quote:'cleared it'},{ref:'2',quote:'has possession'}]}))({transcripts:sources});assert.equal(result.evidence.length,2);
 });

@@ -55,14 +55,23 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
         output = JSON.parse(choice.message.content);
       } catch { throw fail('COMMENTARY_RESPONSE','BODY_OR_JSON'); }
       if (!exactKeys(output, ['text', 'evidence']) || typeof output.text !== 'string' || output.text.length > 400 || bytes(output.text) > 640 || !Array.isArray(output.evidence) || output.evidence.length > 2 || (output.text !== '' && !output.text.trim()) || (output.text === '' ? output.evidence.length !== 0 : output.evidence.length === 0)) throw fail('COMMENTARY_RESPONSE','RESULT_SHAPE_OR_LIMIT');
-      const seen=new Set();
-      const evidence = output.evidence.map(item => {
+      const verifiedEvidence = output.evidence.map(item => {
         if (!exactKeys(item, ['ref', 'quote']) || typeof item.ref !== 'string' || !/^[1-6]$/.test(item.ref) || typeof item.quote !== 'string' || !item.quote.trim() || item.quote.length > 120 || bytes(item.quote) > 160) throw fail('COMMENTARY_RESPONSE');
-        if(seen.has(item.ref))throw fail('COMMENTARY_RESPONSE','DUPLICATE_REFERENCE');seen.add(item.ref);
         const segment = transcripts[Number(item.ref) - 1];
         if (!segment || !segment.text.includes(item.quote)) throw fail('COMMENTARY_RESPONSE','UNMATCHED_QUOTE');
         return { id: segment.id, revision: segment.revision, quote: item.quote };
       });
+      // Models sometimes cite two exact passages from the same signed source.
+      // Validate both first, then compact the support without changing its words.
+      const evidence = [];
+      for (const item of verifiedEvidence) {
+        const existing = evidence.find(e => e.id === item.id && e.revision === item.revision);
+        if (!existing) { evidence.push(item); continue; }
+        const text = transcripts.find(t => t.id === item.id && t.revision === item.revision).text;
+        const a = text.indexOf(existing.quote), b = text.indexOf(item.quote);
+        const covering = text.slice(Math.min(a, b), Math.max(a + existing.quote.length, b + item.quote.length));
+        if (covering.length <= 120 && bytes(covering) <= 160) existing.quote = covering;
+      }
       const usage = {};
       for (const [source, target] of [['prompt_tokens', 'promptTokens'], ['completion_tokens', 'completionTokens'], ['prompt_cache_hit_tokens', 'cachedTokens']]) {
         const value = envelope.usage?.[source];
