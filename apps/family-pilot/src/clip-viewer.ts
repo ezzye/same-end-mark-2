@@ -9,7 +9,7 @@ const MIB=1024*1024;
 export function createClipViewer(ctx:Context){
  const now=ctx.now||Date.now, video=ctx.video;
  let epoch=0, enabled=false, mode:Mode='pictures', suspended=false, paused=false, blocked=false;
- let active:{request:Request;abort:AbortController}|undefined, pending:Request|undefined, scheduled=false;
+ let active:{request:Request;abort:AbortController;timer?:ReturnType<typeof setTimeout>}|undefined, pending:Request|undefined, scheduled=false;
  let current:{id:string;url:string;expires:number;timer:ReturnType<typeof setTimeout>;handlers:Array<[string,EventListener]>}|undefined;
  let consumed=new Set<string>(), seen=new Set<string>(), failed=new Map<string,number>(), reservations:{at:number;bytes:number}[]=[];
  let suppressPause=false, playAttempt=0, deferredAuto:Request|undefined, budgetTimer:ReturnType<typeof setTimeout>|undefined;
@@ -37,6 +37,13 @@ export function createClipViewer(ctx:Context){
  function request(id:string,action:'get'|'play'|'skip'){
   if(!ctx.current()||!card(id))return;
   if(action==='skip'){consumed.add(id);if(pending?.id===id)pending=undefined;if(deferredAuto?.id===id)deferredAuto=undefined;if(active?.request.id===id){epoch++;active.abort.abort()}if(current?.id===id){epoch++;clearPlayer();paused=false;blocked=false}say('Skipped. The clip remains in the timeline.');schedule();return}
+  // Adopt an in-flight transfer for the same clip; its verified bytes serve
+  // the manual choice without aborting an attached peer link.
+  if(active?.request.id===id&&!active.abort.signal.aborted){
+   if(active.request.action==='auto'){clearTimeout(active.timer);active.timer=undefined;active.request.action=action;say(action==='get'?'Getting selected clip…':'Preparing selected clip…');notify()}
+   else if(action==='play'&&active.request.action==='get'){active.request.action='play';say('Preparing selected clip…');notify()}
+   return;
+  }
   epoch++;active?.abort.abort();clearPlayer();blocked=false;paused=false;pending={id,action};say(action==='get'?'Getting selected clip…':'Preparing selected clip…');schedule();
  }
  function pump(){
@@ -52,7 +59,7 @@ export function createClipViewer(ctx:Context){
    if(!ctx.has(c.clipId))reservations.push({at:now(),bytes:c.totalBytes});
   }
   pending=undefined;const abort=new AbortController(),stamp=epoch,start=now(),wasLocal=ctx.has(c.clipId),signature=JSON.stringify(c);const stillValid=()=>valid(stamp,c.clipId,abort.signal)&&JSON.stringify(card(c.clipId))===signature;active={request,abort};notify();
-  let timeout=false;const timer=request.action==='auto'?setTimeout(()=>{timeout=true;abort.abort();if(stamp===epoch){failed.set(c.clipId,ctx.available(c.clipId));say('Highlight download took too long. Pictures and chat continue; try the clip manually.')}},45000):undefined;
+  let timeout=false;const timer=request.action==='auto'?setTimeout(()=>{timeout=true;abort.abort();if(stamp===epoch){failed.set(c.clipId,ctx.available(c.clipId));say('Highlight download took too long. Pictures and chat continue; try the clip manually.')}},45000):undefined;if(active?.abort===abort)active.timer=timer;
   // Keep the slot occupied until the underlying operation settles, even if it ignores abort.
   void (async()=>{try{
    const chunks=await ctx.download(c.clipId,abort.signal);if(!stillValid())return;
