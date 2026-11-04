@@ -1,0 +1,7 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {inspectFixtureWave} from './fixture-wave.mjs';
+function wave({seconds=72,quietScene=-1,channels=1,extra=true}={}){const samples=16000*seconds,pcm=Buffer.alloc(samples*2);for(let i=0;i<samples;i++)if(Math.floor(i/(12*16000))!==quietScene)pcm.writeInt16LE(i%2?6000:-6000,i*2);const fmt=Buffer.alloc(24);fmt.write('fmt ');fmt.writeUInt32LE(16,4);fmt.writeUInt16LE(1,8);fmt.writeUInt16LE(channels,10);fmt.writeUInt32LE(16000,12);fmt.writeUInt32LE(32000,16);fmt.writeUInt16LE(2,20);fmt.writeUInt16LE(16,22);const junk=extra?Buffer.from([74,85,78,75,1,0,0,0,9,0]):Buffer.alloc(0);const header=Buffer.alloc(8);header.write('data');header.writeUInt32LE(pcm.length,4);const body=Buffer.concat([Buffer.from('WAVE'),fmt,junk,header,pcm]);const riff=Buffer.alloc(8);riff.write('RIFF');riff.writeUInt32LE(body.length,4);return Buffer.concat([riff,body])}
+test('accepts six audible scenes and padded ancillary chunks',()=>{const x=inspectFixtureWave(wave());assert.equal(x.scenes.length,6);assert.equal(x.durationSeconds,72)});
+test('rejects silent scenes and header-only recordings',()=>{assert.throws(()=>inspectFixtureWave(wave({quietScene:2})),/scene 3/);assert.throws(()=>inspectFixtureWave(wave({seconds:0})),/72 seconds/)});
+test('rejects truncation and incorrect format',()=>{const b=wave();assert.throws(()=>inspectFixtureWave(b.subarray(0,b.length-1)),/length/);assert.throws(()=>inspectFixtureWave(wave({channels:2})),/mono/) });

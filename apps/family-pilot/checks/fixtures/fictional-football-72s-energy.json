@@ -1,0 +1,39 @@
+{
+  "generatedLocally": true,
+  "voice": "Mac Daniel,155words/minute",
+  "realProgrammeMedia": false,
+  "durationMs": 72000,
+  "sha256": "3790b3c39fe0e3b90e8c60780965227b571f0093c4781ac4442e06487bb9f878",
+  "scenes": [
+    {
+      "scene": "level",
+      "rms": 0.07913,
+      "peak": 0.75223
+    },
+    {
+      "scene": "save",
+      "rms": 0.06489,
+      "peak": 0.73767
+    },
+    {
+      "scene": "goal",
+      "rms": 0.07474,
+      "peak": 0.86996
+    },
+    {
+      "scene": "change",
+      "rms": 0.06935,
+      "peak": 0.76495
+    },
+    {
+      "scene": "chance",
+      "rms": 0.07217,
+      "peak": 0.69034
+    },
+    {
+      "scene": "end",
+      "rms": 0.06975,
+      "peak": 0.76138
+    }
+  ]
+}
