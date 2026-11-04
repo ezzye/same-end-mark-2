@@ -7,6 +7,7 @@ work="$(mktemp -d "${TMPDIR:-/tmp}/semk2-package.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 npm run build >/dev/null
 ./node_modules/.bin/esbuild infra/aws-control.mjs --bundle --platform=node --format=esm --target=node22 --external:@aws-sdk/* --banner:js="import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" --outfile="$work/aws-control.mjs" >/dev/null
+./node_modules/.bin/esbuild infra/ai-commentary.mjs --bundle --platform=node --format=esm --target=node22 --external:@aws-sdk/* --banner:js="import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" --outfile="$work/ai-commentary.mjs" >/dev/null
 cp index.html "$work/index.html"
 cp dist/app.js "$work/app.js"
 # Every model part stays below the bounded Function URL response size. The
@@ -22,7 +23,7 @@ for(const [path,asset] of Object.entries(ASR_HTTP_ASSETS)){
  await writeFile(output+path,bytes);
 }
 JS
-(cd "$work" && zip -qr control.zip aws-control.mjs index.html app.js asr)
+(cd "$work" && zip -qr control.zip aws-control.mjs ai-commentary.mjs index.html app.js asr)
 if [[ "$mode" == "--prepare" ]]; then
   out="${2:-$PWD/infra/aws-control-package.zip}"
   cp "$work/control.zip" "$out"
@@ -39,13 +40,21 @@ block="$(aws s3api get-public-access-block --bucket "$bucket" --region "$region"
 key="semk2-control/$(openssl rand -hex 16).zip"
 aws s3api put-object --region "$region" --bucket "$bucket" --key "$key" --body "$work/control.zip" --server-side-encryption AES256 >/dev/null
 # Secret is passed through a mode-600 temporary file, not CLI arguments or command output.
-python3 - "$bucket" "$key" "$secretfile" "$work/params.json" <<'PY'
-import json,sys
-bucket,key,secretfile,out=sys.argv[1:]
+aws cloudformation describe-stacks --region "$region" --stack-name "$stack" --output json > "$work/existing.json"
+chmod 600 "$work/existing.json"
+python3 - "$bucket" "$key" "$secretfile" "$work/params.json" "$work/existing.json" <<'PY'
+import json,sys,os
+bucket,key,secretfile,out,existing=sys.argv[1:]
 secret=open(secretfile).read().strip()
 assert len(secret)>=43 and all(c.isalnum() or c in '_-' for c in secret), 'Invalid host access key'
-with open(out,'w') as f:
- json.dump([{'ParameterKey':'ArtifactBucket','ParameterValue':bucket},{'ParameterKey':'ArtifactKey','ParameterValue':key},{'ParameterKey':'CreateSecret','ParameterValue':secret}],f)
+stack=json.load(open(existing))['Stacks'][0]; previous={p['ParameterKey'] for p in stack['Parameters']}; outputs={v['OutputKey']:v['OutputValue'] for v in stack['Outputs']}; origin=outputs['FrontendUrl'].rstrip('/'); params=[{'ParameterKey':'ArtifactBucket','ParameterValue':bucket},{'ParameterKey':'ArtifactKey','ParameterValue':key},{'ParameterKey':'CreateSecret','ParameterValue':secret},{'ParameterKey':'AiFrontendOrigin','ParameterValue':origin}]
+if 'IceServers' in previous: params.append({'ParameterKey':'IceServers','UsePreviousValue':True})
+provider=os.environ.get('DEEPSEEK_API_KEY','')
+if provider: params.append({'ParameterKey':'DeepseekKey','ParameterValue':provider})
+elif 'DeepseekKey' in previous: params.append({'ParameterKey':'DeepseekKey','UsePreviousValue':True})
+else: params.append({'ParameterKey':'DeepseekKey','ParameterValue':''})
+fd=os.open(out,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+with os.fdopen(fd,'w') as f: json.dump(params,f)
 PY
 chmod 600 "$work/params.json"
 args=(--region "$region" --stack-name "$stack" --template-body "file://$PWD/infra/aws-control-template.json" --parameters "file://$work/params.json" --capabilities CAPABILITY_IAM)

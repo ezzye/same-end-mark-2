@@ -20,6 +20,18 @@
       "Type": "String",
       "Default": "[{\"urls\":\"stun:stun.l.google.com:19302\"}]",
       "Description": "Optional ICE server configuration JSON; do not put long-lived credentials here."
+    },
+    "DeepseekKey": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "MaxLength": 512,
+      "Description": "Optional server-only DeepSeek API credential; never supplied to browsers"
+    },
+    "AiFrontendOrigin": {
+      "Type": "String",
+      "Default": "",
+      "Description": "Exact existing frontend HTTPS origin for the text-AI endpoint"
     }
   },
   "Resources": {
@@ -168,6 +180,19 @@
             },
             "PILOT_ICE_SERVERS": {
               "Ref": "IceServers"
+            },
+            "PILOT_COMMENTARY_URL": {
+              "Fn::GetAtt": [
+                "AiUrl",
+                "FunctionUrl"
+              ]
+            },
+            "PILOT_COMMENTARY_ENABLED": {
+              "Fn::If": [
+                "HasDeepseekKey",
+                "true",
+                "false"
+              ]
             }
           }
         }
@@ -312,6 +337,164 @@
           "Fn::Sub": "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${WsApi}/*"
         }
       }
+    },
+    "AiRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "lambda.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "text-commentary-only",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "dynamodb:GetItem",
+                    "dynamodb:ConditionCheckItem"
+                  ],
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "State",
+                      "Arn"
+                    ]
+                  },
+                  "Condition": {
+                    "ForAllValues:StringLike": {
+                      "dynamodb:LeadingKeys": [
+                        "ROOM#*"
+                      ]
+                    }
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "dynamodb:GetItem",
+                    "dynamodb:PutItem"
+                  ],
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "State",
+                      "Arn"
+                    ]
+                  },
+                  "Condition": {
+                    "ForAllValues:StringLike": {
+                      "dynamodb:LeadingKeys": [
+                        "AI_*"
+                      ]
+                    }
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "logs:CreateLogStream",
+                    "logs:PutLogEvents"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-commentary:*"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "AiLog": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/aws/lambda/${AWS::StackName}-commentary"
+        },
+        "RetentionInDays": 7
+      }
+    },
+    "AiFunction": {
+      "Type": "AWS::Lambda::Function",
+      "Properties": {
+        "FunctionName": {
+          "Fn::Sub": "${AWS::StackName}-commentary"
+        },
+        "Role": {
+          "Fn::GetAtt": [
+            "AiRole",
+            "Arn"
+          ]
+        },
+        "Runtime": "nodejs22.x",
+        "Handler": "ai-commentary.handler",
+        "MemorySize": 256,
+        "Timeout": 20,
+        "ReservedConcurrentExecutions": 2,
+        "Code": {
+          "S3Bucket": {
+            "Ref": "ArtifactBucket"
+          },
+          "S3Key": {
+            "Ref": "ArtifactKey"
+          }
+        },
+        "Environment": {
+          "Variables": {
+            "TABLE_NAME": {
+              "Ref": "State"
+            },
+            "FRONTEND_ORIGIN": {
+              "Ref": "AiFrontendOrigin"
+            },
+            "DEEPSEEK_API_KEY": {
+              "Ref": "DeepseekKey"
+            }
+          }
+        }
+      }
+    },
+    "AiUrl": {
+      "Type": "AWS::Lambda::Url",
+      "Properties": {
+        "TargetFunctionArn": {
+          "Ref": "AiFunction"
+        },
+        "AuthType": "NONE",
+        "InvokeMode": "BUFFERED"
+      }
+    },
+    "AiUrlPermission": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "FunctionName": {
+          "Ref": "AiFunction"
+        },
+        "Action": "lambda:InvokeFunctionUrl",
+        "Principal": "*",
+        "FunctionUrlAuthType": "NONE"
+      }
+    },
+    "AiInvokeViaUrlPermission": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "FunctionName": {
+          "Ref": "AiFunction"
+        },
+        "Action": "lambda:InvokeFunction",
+        "Principal": "*",
+        "InvokedViaFunctionUrl": true
+      }
     }
   },
   "Outputs": {
@@ -327,6 +510,20 @@
       "Value": {
         "Fn::Sub": "wss://${WsApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/pilot"
       }
+    }
+  },
+  "Conditions": {
+    "HasDeepseekKey": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "DeepseekKey"
+            },
+            ""
+          ]
+        }
+      ]
     }
   }
 }
