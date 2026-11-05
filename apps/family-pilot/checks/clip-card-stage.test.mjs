@@ -9,3 +9,29 @@ test('typing prevents a new clip moving the page or stealing focus',()=>{const f
 
 test('a tall card does not cancel following while its media remains visible',()=>{const f=fixture();try{f.stage.update({clipId:'first'});f.win.dispatchEvent(new Event('scroll'));f.first.rect={top:-300,bottom:1500};f.media.rect={top:300,bottom:500};f.win.scrollY+=50;f.win.dispatchEvent(new Event('scroll'));f.stage.park();f.stage.update({clipId:'next'});assert.equal(f.media.revealed,2)}finally{f.close()}});
 test('a queued reader scroll before a no-op update still cancels following',()=>{const f=fixture();try{f.stage.update({clipId:'first'});f.win.dispatchEvent(new Event('scroll'));f.media.rect={top:-600,bottom:-100};f.win.scrollY+=250;f.stage.update({clipId:'first'});f.win.dispatchEvent(new Event('scroll'));f.stage.park();f.stage.update({clipId:'next'});assert.equal(f.media.revealed,1)}finally{f.close()}});
+
+for (const [edge, rect] of Object.entries({top:{top:-0.125,bottom:456.625},bottom:{top:355.703125,bottom:812.453125}})) {
+ test(`fractional ${edge} layout overflow does not lose the next playing clip`,()=>{const f=fixture();try{
+  f.stage.update({clipId:'first'});f.win.dispatchEvent(new Event('scroll'));
+  f.media.rect=rect;f.win.scrollY+=24;f.win.dispatchEvent(new Event('scroll'));
+  f.stage.park();f.stage.update({clipId:'next'});assert.equal(f.media.revealed,2);
+ }finally{f.close()}});
+ test(`owned ${edge} reveal scroll keeps following with a fractional edge`,()=>{const f=fixture();try{
+  f.stage.update({clipId:'first'});f.media.rect=rect;f.win.dispatchEvent(new Event('scroll'));
+  f.stage.park();f.stage.update({clipId:'next'});assert.equal(f.media.revealed,2);
+ }finally{f.close()}});
+}
+test('larger unrecognised or assistive scroll still preserves reading intent',()=>{
+ for(const rect of [{top:-1.01,bottom:455.74},{top:356.26,bottom:813.01}]){const f=fixture();try{
+  f.stage.update({clipId:'first'});f.win.dispatchEvent(new Event('scroll'));
+  f.media.rect=rect;f.win.scrollY+=24;f.win.dispatchEvent(new Event('scroll'));
+  f.stage.park();f.stage.update({clipId:'next'});assert.equal(f.media.revealed,1);
+ }finally{f.close()}}
+});
+test('wheel, touch and navigation keys stop following even at a fractional edge',()=>{
+ for(const kind of ['wheel','touchmove','keydown']){const f=fixture();try{
+  f.stage.update({clipId:'first'});f.win.dispatchEvent(new Event('scroll'));f.media.rect={top:-0.125,bottom:456.625};
+  const event=new Event(kind);if(kind==='keydown')Object.defineProperty(event,'key',{value:'PageUp'});f.win.dispatchEvent(event);
+  f.stage.park();f.stage.update({clipId:'next'});assert.equal(f.media.revealed,1);
+ }finally{f.close()}}
+});
