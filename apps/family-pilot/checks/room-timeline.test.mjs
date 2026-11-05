@@ -116,14 +116,14 @@ test('removing a middle excerpt splits a newly exposed long gap without moving o
 });
 
 test('media follow clears prior reader intent and owned document scroll does not become reader input',()=>{
- const f=viewFixture(),m=createRoomTimeline(),viewport=new EventTarget(),panel={following:false,classList:{contains(){return panel.following}}};let growth=0;
+ const f=viewFixture(),m=createRoomTimeline(),viewport=new EventTarget(),panelClasses=new Set(),panel={following:false,classList:{contains(name){return name==='media-following'?panel.following:panelClasses.has(name)},toggle(name,enabled){if(enabled)panelClasses.add(name);else panelClasses.delete(name)}}};let growth=0;
  viewport.innerHeight=600;viewport.scrollY=0;viewport.getComputedStyle=()=>({overflowY:'visible'});viewport.scrollBy=(_x,delta)=>{viewport.scrollY+=delta};
  document.defaultView=viewport;document.body={};document.documentElement={};f.container.ownerDocument=document;f.container.closest=()=>panel;f.container.getBoundingClientRect=()=>({top:-viewport.scrollY,bottom:580+growth-viewport.scrollY,height:580+growth});
  const view=createTimelineView(f.container,f.announcement,f.latest,()=>f.status,()=>{}),a=transcript('a',0,1000),b=transcript('b',1000,2000),c=transcript('c',2000,3000);m.addTranscript(a);view.render(m.reconcile([],[],[a]));
  const body=f.container.children[0].children[1],append=body.append.bind(body);body.append=(...nodes)=>{growth+=100;append(...nodes)};
- viewport.dispatchEvent(new Event('wheel'));panel.following=true;view.render(m.reconcile([],[],[a]));panel.following=false;
+ viewport.dispatchEvent(new Event('wheel'));assert(panelClasses.has('reader-anchoring'));panel.following=true;view.render(m.reconcile([],[],[a]));panel.following=false;
  m.addTranscript(b);view.render(m.reconcile([],[],[a,b]));assert.equal(viewport.scrollY,80);viewport.dispatchEvent(new Event('scroll'));
- m.addTranscript(c);view.render(m.reconcile([],[],[a,b,c]));assert.equal(viewport.scrollY,180);
+ m.addTranscript(c);view.render(m.reconcile([],[],[a,b,c]));assert.equal(viewport.scrollY,180);view.clear();assert(!panelClasses.has('reader-anchoring'));
 });
 test('director counts only signed transcript words and verifies the live decoded image cache',()=>{
  const oldRect=Node.prototype.getBoundingClientRect;
