@@ -3,6 +3,7 @@ import type {MatchUpdate} from './match-contract';
 import type {CommentaryEntry} from './commentary-room';
 import type {FeedEntry} from './room-feed';
 import type {TranscriptEntry} from './transcript-room';
+import {canAppendTranscript,type TranscriptPassage} from './transcript-passage';
 import type {ClipCard} from './clip-contract';
 import type {ClipReplay} from './clip-replay-contract';
 import {stillId,type ClipStillCard} from './clip-still-contract';
@@ -15,14 +16,26 @@ export type TimelineItem =
   | {key:string; type:'replay'; value:ClipReplay}
   | {key:string; type:'image'; value:ClipStillCard}
   | {key:string; type:'audio'; value:ClipAudioAssetCard}
-  | {key:string; type:'transcript'; value:TranscriptEntry}
+  | {key:string; type:'transcript'; value:TranscriptPassage}
   | {key:string; type:'commentary'; value:CommentaryEntry};
 
 /** Local discovery order only; the bounded source stores remain authoritative. */
 export function createRoomTimeline() {
-  let next = 0;
+  let next = 0, transcriptSequence = 0;
   const textKeys = new Map<FeedEntry,string>();
   const entries = new Map<string,TimelineItem>();
+  // At most the same 200 IDs as the authoritative transcript store. Group keys
+  // remain stable even when an older member is evicted or corrected.
+  const transcriptKeys=new Map<string,string>();
+  let lastTranscriptKey:string|undefined;
+  function removeTranscript(id:string){
+    const key=transcriptKeys.get(id);if(!key)return;
+    transcriptKeys.delete(id);const item=entries.get(key);
+    if(item?.type==='transcript'){
+      item.value.members=item.value.members.filter(member=>member.id!==id);
+      if(!item.value.members.length){entries.delete(key);if(lastTranscriptKey===key)lastTranscriptKey=undefined}
+    }
+  }
   return {
     addMatch(value:MatchUpdate) {const key=`match:${value.id}`;if(entries.has(key))return false;const old=[...entries.values()].filter(e=>e.type==='match');if(old.length>=60)entries.delete(old[0].key);entries.set(key,{key,type:'match',value});return true;},
     addText(value:FeedEntry) {
@@ -67,7 +80,13 @@ export function createRoomTimeline() {
       return true;
     },
     addTranscript(value:TranscriptEntry) {
-      const key=`transcript:${value.id}`;if(entries.has(key))return false;entries.set(key,{key,type:'transcript',value});return true;
+      if(transcriptKeys.has(value.id))return false;
+      while(transcriptKeys.size>=200)removeTranscript(transcriptKeys.keys().next().value!);
+      const last=lastTranscriptKey?entries.get(lastTranscriptKey):undefined;
+      const key=last?.type==='transcript'&&canAppendTranscript(last.value,value)?last.key:`transcript:${++transcriptSequence}`;
+      if(last?.type==='transcript'&&key===last.key)last.value.members.push(value);
+      else entries.set(key,{key,type:'transcript',value:{members:[value]}});
+      transcriptKeys.set(value.id,key);lastTranscriptKey=key;return true;
     },
     addCommentary(value:CommentaryEntry) {const key=`commentary:${value.id}`;if(entries.has(key))return false;entries.set(key,{key,type:'commentary',value});return true;},
     reconcile(text:readonly FeedEntry[], clips:readonly ClipCard[], transcripts:readonly TranscriptEntry[] = [], commentary:readonly CommentaryEntry[] = [], match:readonly MatchUpdate[] = [], replays:readonly ClipReplay[] = [], images:readonly ClipStillCard[] = [], audio:readonly ClipAudioAssetCard[] = []) {
@@ -90,15 +109,30 @@ export function createRoomTimeline() {
         }else if(item.type==='match'){const entry=liveMatch.get(item.value.id);if(!entry)entries.delete(key);else item.value=entry;} else if (item.type==='text' && !liveText.has(item.value)) {
           entries.delete(key);textKeys.delete(item.value);
         } else if(item.type==='commentary'){const entry=liveCommentary.get(item.value.id);if(!entry)entries.delete(key);else item.value=entry;
-        } else if(item.type==='transcript'){const entry=liveTranscripts.get(item.value.id);if(!entry)entries.delete(key);else item.value=entry;
+        } else if(item.type==='transcript'){for(const member of [...item.value.members]){const entry=liveTranscripts.get(member.id);if(!entry)removeTranscript(member.id);else {const index=item.value.members.findIndex(x=>x.id===member.id);if(index>=0)item.value.members[index]=entry}}
         } else if (item.type==='clip') {
           const card = liveClips.get(item.value.clipId);
           if (!card) entries.delete(key);
           else item.value = card;
         }
       }
-      return [...entries.values()];
+      // A defensive reconciliation can remove a middle member. Keep the first
+      // surviving passage key, but split at newly exposed gaps or other bounds.
+      const ordered=[...entries.values()],rebuilt:TimelineItem[]=[];
+      for(const item of ordered){
+        if(item.type!=='transcript'||item.value.members.length<2){rebuilt.push(item);continue}
+        const groups:TranscriptPassage[]=[];
+        for(const member of item.value.members){const current=groups.at(-1);if(current&&canAppendTranscript(current,member))current.members.push(member);else groups.push({members:[member]})}
+        item.value=groups[0];rebuilt.push(item);const wasLast=lastTranscriptKey===item.key;
+        for(const group of groups.slice(1)){
+          const key=`transcript:${++transcriptSequence}`;rebuilt.push({key,type:'transcript',value:group});
+          for(const member of group.members)transcriptKeys.set(member.id,key);
+          if(wasLast)lastTranscriptKey=key;
+        }
+      }
+      entries.clear();for(const item of rebuilt)entries.set(item.key,item);
+      return rebuilt;
     },
-    clear() { entries.clear();textKeys.clear();next=0; },
+    clear() { entries.clear();textKeys.clear();transcriptKeys.clear();lastTranscriptKey=undefined;transcriptSequence=0;next=0; },
   };
 }
