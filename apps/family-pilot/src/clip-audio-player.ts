@@ -1,14 +1,19 @@
+import type {AdaptiveDeliveryPolicy} from './adaptive-delivery';
 import type {ClipAudioAssetCard} from './clip-audio-asset-contract';
 
 type Context = {
   cards: () => readonly ClipAudioAssetCard[];
   current: () => boolean;
   usable: (id: string) => boolean;
-  download: (id: string, signal: AbortSignal) => Promise<Uint8Array>;
+  download: (id: string, signal: AbortSignal, localOnly?: boolean) => Promise<Uint8Array>;
+  delivery?: () => AdaptiveDeliveryPolicy | undefined;
+  has?: (id: string) => boolean;
   audio: HTMLAudioElement;
-  acquire: (id: string) => void;
+  acquire: (id: string, origin?: 'auto' | 'manual') => void;
   release: () => void;
   beforeClear?: () => void;
+  onUserPause?: () => void;
+  onUserPlay?: () => void;
   changed: () => void;
   status: (text: string) => void;
   now?: () => number;
@@ -22,9 +27,22 @@ export function createClipAudioPlayer(ctx: Context) {
   let active: {id: string; abort: AbortController; timer: ReturnType<typeof setTimeout>} | undefined;
   let selected: {card: ClipAudioAssetCard; url: string; timer: ReturnType<typeof setTimeout>; handlers: [string, EventListener][]} | undefined;
   let playAttempt = 0;
+  let userPaused = false;
+  let origin: 'auto' | 'manual' | undefined;
+  let admission: {policy: AdaptiveDeliveryPolicy; id?: number; local: boolean; timeout?: number} | undefined;
+  const autoFailed = new Map<string, {expiry:number;next:number;attempt:number}>();
+  const autoPlayed = new Map<string, number>();
+  const trim = <T>(map:Map<string,T>) => { while(map.size>128) map.delete(map.keys().next().value!); };
+  const recordFailure = (id:string, expiry:number) => {
+    const attempt=Math.min(3,(autoFailed.get(id)?.attempt ?? 0)+1);
+    autoFailed.set(id,{expiry,next:now()+[5000,15000,60000][attempt-1],attempt}); trim(autoFailed);
+  };
+  const mono = () => performance.now();
+  const cancelAdmission = () => { if (admission?.id !== undefined) admission.policy.cancel(admission.id); admission = undefined; };
   const cardFor = (id: string) => ctx.cards().find(c => c.clipId === id && c.expiresAtMs > now());
   const notify = () => ctx.changed();
-  const take = (id: string) => { owned = true; ctx.acquire(id); };
+  const userEvent = (callback: (() => void) | undefined) => { try { callback?.(); } catch { /* Playback cleanup must not depend on observers. */ } };
+  const take = (id: string) => { owned = true; ctx.acquire(id, origin); };
   const release = () => { if (owned) { owned = false; ctx.release(); } };
 
   function clearPlayer() {
@@ -37,12 +55,13 @@ export function createClipAudioPlayer(ctx: Context) {
     URL.revokeObjectURL(old.url);
   }
   function stop(text = '') {
-    epoch++; reconnecting = false; pending = undefined; waiting = undefined; active?.abort.abort(); if (active) clearTimeout(active.timer); clearPlayer();
-    paused = blocked = false; release();
+    epoch++; reconnecting = false; pending = undefined; waiting = undefined; cancelAdmission(); active?.abort.abort(); if (active) clearTimeout(active.timer); clearPlayer();
+    paused = blocked = userPaused = false; release(); origin = undefined;
     if (text) ctx.status(text);
     notify();
   }
   function resume() {
+    userPaused = false;
     const current = selected;
     if (!current) { if (owned && (pending || active)) { paused = blocked = false; pump(); notify(); } return; }
     if (!cardFor(current.card.clipId)) return;
@@ -63,20 +82,31 @@ export function createClipAudioPlayer(ctx: Context) {
     if (active || paused || reconnecting || !pending || !ctx.current()) return;
     const id = pending;
     const card = cardFor(id);
-    if (!card) { pending = undefined; release(); ctx.status('This audio clip is no longer available.'); notify(); return; }
+    if (!card) { pending = undefined; cancelAdmission(); release(); origin=undefined; ctx.status('This audio clip is no longer available.'); notify(); return; }
     if (!ctx.usable(id)) {
+      if (origin === 'auto') { pending=undefined; cancelAdmission(); release(); origin=undefined; notify(); return; }
       if (waiting !== id) { waiting = id; ctx.status('Waiting for a participant with this sound clip.'); notify(); }
       return;
     }
     waiting = undefined; pending = undefined;
-    const stamp = epoch, abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), Math.max(1, Math.min(300_000, card.expiresAtMs - now())));
+    const stamp = epoch, abort = new AbortController(), reserved = admission; admission = undefined;
+    if (reserved?.id !== undefined && !reserved.policy.begin(reserved.id, mono())) { reserved.policy.cancel(reserved.id); release(); origin=undefined; notify(); return; }
+    const timer = setTimeout(() => abort.abort(), Math.max(1, Math.min(reserved?.timeout ?? 300_000, card.expiresAtMs - now())));
     active = {id, abort, timer};
     ctx.status('Getting the selected sound clip from a participant…'); notify();
     const valid = () => stamp === epoch && !abort.signal.aborted && ctx.current() && cardFor(id)?.signature === card.signature;
+    let failureRecorded=false;
+    const failed = () => {
+      if (stamp !== epoch || failureRecorded) return;
+      failureRecorded=true;
+      if (origin==='auto') recordFailure(id,card.expiresAtMs);
+      ctx.status('The sound clip could not be retrieved. Try again when a participant has it.'); release(); origin=undefined; notify();
+    };
+    const onAbort=()=>failed();
+    abort.signal.addEventListener('abort',onAbort,{once:true});
     void (async () => {
       try {
-        const bytes = await ctx.download(id, abort.signal);
+        const bytes = await ctx.download(id, abort.signal, reserved?.local);
         if (!valid()) { if (stamp === epoch) ctx.status('This audio clip is no longer available.'); return; }
         if (bytes.byteLength !== card.audioDescriptor.lengthBytes) throw Error('Audio size changed.');
         clearPlayer();
@@ -85,16 +115,19 @@ export function createClipAudioPlayer(ctx: Context) {
         const handlers: [string, EventListener][] = [];
         const on = (name: string, fn: EventListener) => { handlers.push([name, fn]); audio.addEventListener(name, fn); };
         const current = () => selected?.url === url && stamp === epoch;
-        on('play', () => { if (current()) { take(id); paused = blocked = false; ctx.status('Playing shared audio.'); notify(); } });
-        on('pause', () => { if (current() && !audio.ended) { playAttempt++; paused = true; ctx.status('Audio paused. Press Play this audio to continue.'); notify(); } });
+        on('play', () => { if (current() && !audio.paused) { take(id); paused = blocked = userPaused = false; userEvent(ctx.onUserPlay); ctx.status('Playing shared audio.'); notify(); } });
+        on('pause', () => { if (current() && !audio.ended) { playAttempt++; const newlyPaused = !userPaused; paused = userPaused = true; if (newlyPaused) userEvent(ctx.onUserPause); ctx.status('Audio paused. Press Play this audio to continue.'); notify(); } });
         on('ended', () => { if (current()) { clearPlayer(); paused = blocked = false; ctx.status('Audio clip finished.'); release(); notify(); } });
         on('error', () => { if (current()) { stop('This audio clip could not play. Choose another clip.'); } });
         const expiry = setTimeout(() => { if (current()) stop('Audio clip expired.'); }, Math.max(1, card.expiresAtMs - now()));
         selected = {card, url, timer: expiry, handlers}; audio.src = url;
+        if (origin==='auto') { autoFailed.delete(id); autoPlayed.set(id,card.expiresAtMs); trim(autoPlayed); }
         if (!paused) resume(); else { ctx.status('Sound is ready. Press Play this audio to listen.'); notify(); }
       } catch {
-        if (stamp === epoch) { ctx.status('The sound clip could not be retrieved. Try again when a participant has it.'); release(); }
+        failed();
       } finally {
+        abort.signal.removeEventListener('abort',onAbort);
+        if (reserved?.id !== undefined) reserved.policy.settle(reserved.id, mono(), 0);
         if (active?.abort === abort) { clearTimeout(timer); active = undefined; }
         if (pending) pump();
         else if (!selected && !active) release();
@@ -105,13 +138,25 @@ export function createClipAudioPlayer(ctx: Context) {
   return {
     select(id: string) {
       if (!ctx.current() || !cardFor(id)) return;
-      epoch++; active?.abort.abort(); clearPlayer(); paused = blocked = false;
+      epoch++; cancelAdmission(); active?.abort.abort(); clearPlayer(); paused = blocked = userPaused = false; origin='manual';
       pending = id; waiting = undefined; take(id); pump(); notify();
     },
-    pause() { if (!owned) return; paused = true; playAttempt++; if (selected) audio.pause(); ctx.status('Audio paused.'); notify(); },
+    selectAutomatic(id: string): boolean {
+      for (const [key, item] of autoFailed) if (item.expiry <= now()) autoFailed.delete(key);
+      for (const [key, expiry] of autoPlayed) if (expiry <= now()) autoPlayed.delete(key);
+      const card=cardFor(id), policy=ctx.delivery?.();
+      if (!ctx.current() || !card || !policy || !ctx.usable(id) || owned || active || pending || paused || (autoFailed.get(id)?.next ?? 0) > now() || autoPlayed.has(id)) return false;
+      const local=!!ctx.has?.(id);
+      const decision=policy.decide({kind:'audio',bytes:card.audioDescriptor.lengthBytes,local,atMs:mono()});
+      if (!decision.allowed) return false;
+      admission={policy,id:decision.reservationId,local,timeout:decision.probeTimeoutMs};
+      userPaused=false; origin='auto'; pending=id; waiting=undefined; take(id); pump(); notify(); return true;
+    },
+    pause() { if (!owned) return; const newlyPaused = !userPaused; paused = userPaused = true; playAttempt++; if (newlyPaused) userEvent(ctx.onUserPause); if (selected) audio.pause(); ctx.status('Audio paused.'); notify(); },
     resume,
     stop,
     suspend() {
+      if (origin === 'auto') { stop(); return; }
       reconnecting = true;
       if (!selected && (pending || active)) { const id = pending ?? active!.id; epoch++; active?.abort.abort(); if (active) clearTimeout(active.timer); pending = id; ctx.status('Reconnecting to continue your selected sound clip…'); }
       notify();
@@ -127,5 +172,7 @@ export function createClipAudioPlayer(ctx: Context) {
     get busy() { return !!active || !!pending; },
     get canResume() { return (!!selected && (paused || blocked)) || (owned && paused && !!(pending || active)); },
     get ownsPlayback() { return owned; },
+    get userPaused() { return userPaused; },
+    get origin() { return owned ? origin : undefined; },
   };
 }

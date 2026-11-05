@@ -1,8 +1,9 @@
+import type {AdaptiveDeliveryPolicy} from './adaptive-delivery';
 import type {ClipStillCard} from './clip-still-contract';
 import {validateClipJpeg} from './clip-jpeg';
 
 type Picture={url:string;width:number;height:number};
-type Context={cards:()=>ClipStillCard[];available:(id:string)=>number;has:(id:string)=>boolean;download:(id:string,signal:AbortSignal)=>Promise<Uint8Array>;current:()=>boolean;changed:()=>void;status:(text:string)=>void};
+type Context={cards:()=>ClipStillCard[];available:(id:string)=>number;has:(id:string)=>boolean;download:(id:string,signal:AbortSignal,localOnly?:boolean)=>Promise<Uint8Array>;delivery?:()=>AdaptiveDeliveryPolicy|undefined;current:()=>boolean;changed:()=>void;status:(text:string)=>void};
 type Pending={id:string;resolve:()=>void};
 type Cached={cardKey:string;picture:Picture};
 
@@ -11,8 +12,10 @@ export function createClipPictureViewer(ctx:Context) {
   let auto=false, pinned:string|undefined, replayTarget:string|undefined, generation=0, scheduled=false, workBusy=false;
   let active:{id:string;kind:'manual'|'auto';abort:AbortController}|undefined;
   let pending:Pending|undefined;
+  let retryTimer:ReturnType<typeof setTimeout>|undefined, retryDue=Infinity;
+  const mono=()=>performance.now();
   const cache=new Map<string,Cached>();
-  const failed=new Map<string,{signature:string;availability:number}>();
+  const failed=new Map<string,{signature:string;availability:number;next:number;attempt:number}>();
   const key=(card:ClipStillCard)=>JSON.stringify(card);
   const cards=()=>ctx.current()?ctx.cards().filter(c=>c.expiresAtMs>Date.now()).sort((a,b)=>b.issuedAtMs-a.issuedAtMs):[];
   const cardFor=(id:string)=>cards().find(c=>c.clipId===id);
@@ -38,18 +41,27 @@ export function createClipPictureViewer(ctx:Context) {
   }
   function notify(){if(ctx.current())ctx.changed()}
   function schedule(){if(scheduled)return;scheduled=true;queueMicrotask(()=>{scheduled=false;pump()})}
+  function scheduleRetry(delay:number){
+    if(!Number.isFinite(delay))return;
+    const wait=Math.max(50,Math.min(60000,delay)), due=mono()+wait;
+    if(retryTimer&&retryDue<=due)return;
+    if(retryTimer)clearTimeout(retryTimer);
+    retryDue=due;retryTimer=setTimeout(()=>{retryTimer=undefined;retryDue=Infinity;schedule()},wait);
+  }
   function valid(card:ClipStillCard, stamp:number, signal:AbortSignal){const now=cardFor(card.clipId);return !signal.aborted&&stamp===generation&&!!now&&key(now)===key(card)}
-  async function load(card:ClipStillCard, kind:'manual'|'auto', abort:AbortController) {
+  async function load(card:ClipStillCard, kind:'manual'|'auto', abort:AbortController, admission?:{policy:AdaptiveDeliveryPolicy;id?:number;local:boolean;timeout?:number}) {
     const stamp=generation, signal=abort.signal;
     let timer:ReturnType<typeof setTimeout>|undefined, timedOut=false;
     let rejectStop:(reason:Error)=>void=()=>{};
     const stopped=new Promise<never>((_,reject)=>{rejectStop=reject});
     const onAbort=()=>rejectStop(new DOMException('Picture cancelled.','AbortError'));
     signal.addEventListener('abort',onAbort,{once:true});
-    timer=setTimeout(()=>{timedOut=true;abort.abort()},10000);
+    // Manual loads retain their existing 10-second limit; a normally admitted
+    // automatic image may use the policy's 60-second delivery target.
+    timer=setTimeout(()=>{timedOut=true;abort.abort()},admission ? (admission.timeout ?? 60000) : 10000);
     const check=()=>{if(!valid(card,stamp,signal))throw new DOMException('Picture cancelled.','AbortError')};
     const work=async()=>{
-      const bytes=await ctx.download(card.clipId,signal);check();
+      const bytes=await ctx.download(card.clipId,signal,admission?.local);check();
       validateClipJpeg(bytes,{width:card.width,height:card.height});
       if(typeof createImageBitmap!=='function')throw Error('Picture decoding is unavailable.');
       const blob=new Blob([bytes as BlobPart],{type:'image/jpeg'});
@@ -63,7 +75,7 @@ export function createClipPictureViewer(ctx:Context) {
       check();
       const url=URL.createObjectURL(blob);
       if(!valid(card,stamp,signal)){URL.revokeObjectURL(url);throw new DOMException('Picture cancelled.','AbortError')}
-      revoke(card.clipId);cache.set(card.clipId,{cardKey:key(card),picture:{url,width:card.width,height:card.height}});
+      revoke(card.clipId);cache.set(card.clipId,{cardKey:key(card),picture:{url,width:card.width,height:card.height}});failed.delete(card.clipId);
       prune();ctx.status('');notify();
     };
     workBusy=true;
@@ -76,10 +88,14 @@ export function createClipPictureViewer(ctx:Context) {
     catch(error){
       const present=cardFor(card.clipId);
       if((!signal.aborted||timedOut) && ctx.current() && stamp===generation && present && key(present)===key(card)){
-        failed.set(card.clipId,{signature:card.signature,availability:availability(card.clipId)});
+        const previous=failed.get(card.clipId), attempt=Math.min(3,(previous?.attempt??0)+1);
+        const delay=[5000,15000,60000][attempt-1];
+        failed.set(card.clipId,{signature:card.signature,availability:availability(card.clipId),next:Date.now()+delay,attempt});
+        while(failed.size>128)failed.delete(failed.keys().next().value!);
+        if(kind==='auto')scheduleRetry(delay);
         if(timedOut)ctx.status('Picture loading stopped. If it keeps waiting, reopen the room link. Clips and chat are still available.');else if(kind==='manual')ctx.status('Picture unavailable. Try again when a peer has it.');
       }
-    } finally {clearTimeout(timer);signal.removeEventListener('abort',onAbort)}
+    } finally {clearTimeout(timer);signal.removeEventListener('abort',onAbort);if(admission?.id!==undefined)admission.policy.settle(admission.id,mono(),0)}
   }
   function pump(){
     if(active||workBusy)return;
@@ -94,11 +110,22 @@ export function createClipPictureViewer(ctx:Context) {
     }
     if(!auto)return;
     const wanted=targets(list);
-    const eligible=(c:ClipStillCard)=>wanted.has(c.clipId)&&!cache.has(c.clipId)&&!failed.has(c.clipId)&&usable(c.clipId);
+    const eligible=(c:ClipStillCard)=>wanted.has(c.clipId)&&!cache.has(c.clipId)&&(failed.get(c.clipId)?.next??0)<=Date.now()&&usable(c.clipId);
     const card=list.find(c=>c.clipId===replayTarget&&eligible(c))||list.find(eligible);
     if(!card)return;
+    let admission:{policy:AdaptiveDeliveryPolicy;id?:number;local:boolean;timeout?:number}|undefined;
+    const policy=ctx.delivery?.();
+    if(policy){
+      const local=ctx.has(card.clipId), decision=policy.decide({kind:'image',bytes:card.imageDescriptor.lengthBytes,local,atMs:mono()});
+      if(!decision.allowed){
+        if(Number.isFinite(decision.retryAtMs))scheduleRetry(decision.retryAtMs-mono());
+        return;
+      }
+      admission={policy,id:decision.reservationId,local,timeout:decision.probeTimeoutMs};
+      if(admission.id!==undefined&&!policy.begin(admission.id,mono())){policy.cancel(admission.id);return}
+    }
     const abort=new AbortController();active={id:card.clipId,kind:'auto',abort};notify();
-    void load(card,'auto',abort).finally(()=>{if(active?.abort===abort)active=undefined;notify();schedule()});
+    void load(card,'auto',abort,admission).finally(()=>{if(active?.abort===abort)active=undefined;notify();schedule()});
   }
   return {
     open(id:string):Promise<void>{
@@ -109,10 +136,10 @@ export function createClipPictureViewer(ctx:Context) {
       schedule();return promise;
     },
     showReplay(id:string){if(!auto||!cardFor(id))return;replayTarget=id;prune();notify();schedule()},
-    enableAuto(value:boolean){auto=value;if(!auto){replayTarget=undefined;prune()} if(!auto&&active?.kind==='auto')active.abort.abort();if(auto)schedule()},
+    enableAuto(value:boolean){auto=value;if(!auto){if(retryTimer){clearTimeout(retryTimer);retryTimer=undefined;retryDue=Infinity}replayTarget=undefined;prune()} if(!auto&&active?.kind==='auto')active.abort.abort();if(auto)schedule()},
     refresh(){const {removed}=prune();if(removed)notify();schedule()},
     get(id:string):Picture|undefined{prune();return cache.get(id)?.picture},
     get busy(){return !!active||!!pending||workBusy},
-    clear(){generation++;auto=false;pinned=undefined;replayTarget=undefined;active?.abort.abort();if(pending){pending.resolve();pending=undefined}for(const id of [...cache.keys()])revoke(id);failed.clear()}
+    clear(){if(retryTimer){clearTimeout(retryTimer);retryTimer=undefined;retryDue=Infinity}generation++;auto=false;pinned=undefined;replayTarget=undefined;active?.abort.abort();if(pending){pending.resolve();pending=undefined}for(const id of [...cache.keys()])revoke(id);failed.clear()}
   };
 }

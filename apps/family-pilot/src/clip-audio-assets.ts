@@ -96,11 +96,12 @@ export function createClipAudioAssets(added:(card:ClipAudioAssetCard)=>void=()=>
       validLocal.add(parent.clipId);committed=true;broadcast(signed);if(c.canForward())broadcast({type:'clip-audio-asset-have',clipIds:[parent.clipId]});notify();return cards.get(parent.clipId)!;
     }finally{if(descriptor)releaseHash(descriptor.infoHash,token);if(publishing.get(parent.clipId)===token)publishing.delete(parent.clipId);if(ctx===c&&version===v&&!committed&&descriptor)dropUnowned(c,descriptor.infoHash)}
   }
-  async function download(id:string,signal:AbortSignal){
+  async function download(id:string,signal:AbortSignal,localOnly=false){
     const c=ctx,v=version;if(!c||!c.engine.peek||downloads.size>=2||downloads.has(id))throw Error('Audio asset unavailable');
     purge();const card=cards.get(id),parent=currentParent(c,id);if(!card||!parent)throw Error('Audio asset expired');
     validateClipAudioAssetCard(card,c.roomId,c.sourceKey,parent);check(c,v,parent,signal);
-    const cached=inCache(id),suppliers=cached?[]:c.peers().filter(peer=>availability.get(peer)?.has(id));
+    const cached=inCache(id);if(localOnly&&!cached)throw Error('Audio asset no longer local');
+    const suppliers=cached?[]:c.peers().filter(peer=>availability.get(peer)?.has(id));
     if(!cached&&!suppliers.length)throw Error('Audio asset has no connected supplier');
     const token=Symbol();downloads.set(id,token);holdHash(card.audioDescriptor.infoHash,token);let committed=false;
     try{

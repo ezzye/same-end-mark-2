@@ -164,6 +164,8 @@ try {
   const invite=await host.locator('#invite-output').inputValue();
   await viewer.fill('#invite-input',invite);await viewer.evaluate(()=>streamProbe.traceBegin());await viewer.click('#join');
   await Promise.all([ready(host),ready(viewer)]);
+  // This isolated stream regression explicitly opts out before capture; it does not test defaults.
+  await host.click('#clip-ai-options > summary');for(const id of ['commentary-opt-in','clip-caption-opt-in','transcript-opt-in'])await host.uncheck('#'+id);
   assert(await host.locator('#clip-still-opt-in').isChecked(),'still default must survive attachment');
   assert(!(await host.locator('#transcript-opt-in').isChecked()));
   assert(!(await host.locator('#commentary-opt-in').isChecked()));
@@ -281,7 +283,7 @@ const after=await hashes(),unchanged=JSON.stringify(before)===JSON.stringify(aft
 const required=['singleStreamAndConsent','firstVideoVisibleMutedAndAdvancing','trustedSoundAndDecodedTone','imageChatScoreEditorialCards','samePlayerMountedInReplay','laterDistinctVideoAndSound','threeAutomaticMinuteClips','captureCleanupAndPrivacy'];
 const report={diagnosticOnly,passed:!diagnosticOnly&&!failure&&required.every(x=>checks[x]===true)&&errors.length===0&&audit?.passed&&unchanged,
   publicMode,checks,observations,failure,failureStates,errors,inputsUnchanged:unchanged,before,after,audit,
-  scope:diagnosticOnly?'One owned browser on one Mac: generated capture and viewport/input trace through first replay; diagnostic only, no cadence acceptance.':'One owned browser on one Mac: one generated capture with three automatic clips about a minute apart and advancing replay playback; bounded two-minute cadence, not full-match coverage.',
+  scope:diagnosticOnly?'Explicit transcript and AI opt-out; one owned browser on one Mac: generated capture and viewport/input trace through first replay; diagnostic only, no cadence acceptance.':'Explicit transcript and AI opt-out; one owned browser on one Mac: one generated capture with three automatic clips about a minute apart and advancing replay playback; bounded two-minute cadence, not full-match coverage.',
   physicalDevices:false,separateNetworks:false,physicalAudibility:false};
 await writeFile(reportPath,JSON.stringify(report,null,2)+'\n',{mode:0o600,flag:'wx'});
 console.log(JSON.stringify({passed:report.passed,checks,failure,errors,inputsUnchanged:unchanged,normalCleanup:audit?.passed}));

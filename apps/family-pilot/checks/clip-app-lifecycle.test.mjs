@@ -1,14 +1,14 @@
-import test from 'node:test';import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';import {build} from 'esbuild';
+import test, {afterEach} from 'node:test';import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';import {build} from 'esbuild';
 const source=await readFile('src/app.ts','utf8');
 const stubs={
- './local-transcriber':`export const prepareLocalTranscriber=async()=>{};export const localTranscriberPrepared=()=>true;export const localTranscriberSupported=()=>true;export const createLocalTranscriber=async options=>{globalThis.__clip.transcriberOptions=options;options.onState('listening');return {stop:async()=>{}}}`,
+ './local-transcriber':`export const prepareLocalTranscriber=(options)=>globalThis.__clip.prepareSpeech(options);export const localTranscriberPrepared=()=>globalThis.__clip.prepared;export const localTranscriberSupported=()=>globalThis.__clip.supported;export const createLocalTranscriber=async options=>{globalThis.__clip.transcriberOptions=options;options.onState('listening');return {stop:async()=>{}}}`,
  './transcript-room':`export const validateTranscript=v=>v;export const createTranscriptRoom=()=>({list:()=>[],attach(){},detach(){},clear(){},receive(){},forgetPeer(){},publish:(...args)=>globalThis.__clip.transcriptPublish(...args),correct:async()=>{}})`,
- './clip-audio-assets':`export const createClipAudioAssets=()=>({attach(){globalThis.__clip.audioEvents.push('assets-attach')},detach(){globalThis.__clip.audioEvents.push('assets-detach')},clear(){globalThis.__clip.audioEvents.push('assets-clear')},list:()=>[],get:()=>undefined,has:()=>false,available:()=>0,ready(){},receive:()=>false,canSend:()=>false,forgetPeer(){},tick(){},ownsObject:()=>false,canServeHash:()=>false,authorizeObject:async()=>false,download:async()=>new Uint8Array()})`,
+ './clip-audio-assets':`export const createClipAudioAssets=()=>globalThis.__clip.assets`,
  './clip-audio-asset-controller':`export const createClipAudioAssetController=()=>({attach(){globalThis.__clip.audioEvents.push('controller-attach')},detach(){globalThis.__clip.audioEvents.push('controller-detach')},enable(value){globalThis.__clip.audioEvents.push(['enable',value])},enqueue(){},resetSource(){}})`,
  './clip-replay-room':`export const createClipReplayRoom=()=>({attach(){},detach(){},clearLeave(){},list:()=>[],ready(){},receive:()=>false,forgetPeer(){},canSend:()=>false})`,
- './clip-still-room':`export const createClipStillRoom=()=>({attach(){},detach(){},clear(){},list:()=>[],request(){},ready(){},receive:()=>false,forgetPeer(){}})`,
+ './clip-still-room':`export const createClipStillRoom=()=>globalThis.__clip.stills`,
  './clip-still-controller':`export const createClipStillController=()=>({attach(){},detach(){},enable(){},enqueue(){},resetSource(){}})`,
- './clip-picture-viewer':`export const createClipPictureViewer=()=>({clear(){},refresh(){},get(){},enableAuto(){},busy:false})`,
+ './clip-picture-viewer':`export const createClipPictureViewer=ctx=>(globalThis.__clip.pictureContext=ctx,{clear(){},refresh(){},get(){},enableAuto(value){globalThis.__clip.pictureEnable.push(value)},busy:false})`,
  './clip-enrichment-reader':`export const createClipEnrichmentReader=read=>({read,clear(){}})`,
  './match-room':`export const createMatchRoom=()=>({attach(){},detach(){},clearLeave(){},list:()=>[],score:()=>undefined,ready(){},receive:()=>false,forgetPeer(){}})`,
  './match-context-view':`export const createMatchContextView=()=>({render(){},reset(){},destroy(){}})`,
@@ -28,14 +28,15 @@ const stubs={
  './capture-lifetime':`export const abortReason=s=>s.reason;export class CaptureEndedError extends Error{};export const selectCaptureTracks=s=>s;export const ownCaptureTracks=s=>()=>s.getTracks().forEach(t=>t.stop());export function createCaptureLifetime(){}`,
  './authority':`export const b64=()=>'';export const verifySourceSignature=()=>false;export function createSourceIdentity(){};export function randomKey(){return 'K'.repeat(43)};export function signHead(){};export function verifyHead(){}`,
 };
-const built=await build({stdin:{contents:source+`\nwindow.__clipApp={stage:clipStage,prepare:()=>{role='host';roomProfile=CHAT_ROOM_PROFILE},authenticate:()=>{joinedRoom={roomId:'room',sourceKey:'A'.repeat(43)}},setConfig:v=>config=v,connect:()=>{ws={readyState:WebSocket.OPEN,close(){}}},watch:()=>({enabled:viewer.enabled,mode:viewer.mode,suspended:viewer.suspended}),request:(id,action)=>viewer.request(id,action),userPaused:()=>viewer.userPaused,reattach:()=>viewer.reattach(),startTranscript,stopTranscript,publishClip,joinInvitation,recordClip,finishClip,clearClipPlayer,leave,renderClips,addClip:card=>timeline.addClip(card),capture:()=>clipCapture};`,resolveDir:process.cwd()+'/src',sourcefile:'app.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'boundaries',setup(b){b.onResolve({filter:/^\.\//},a=>stubs[a.path]?{path:a.path,namespace:'stub'}:undefined);b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}))}}]});
+const built=await build({stdin:{contents:source+`\nwindow.__clipApp={stage:clipStage,prepare:()=>{role='host';roomProfile=CHAT_ROOM_PROFILE},authenticate:()=>{joinedRoom={roomId:'room',sourceKey:'A'.repeat(43)}},setConfig:v=>config=v,connect:()=>{ws={readyState:WebSocket.OPEN,close(){}}},watch:()=>({enabled:viewer.enabled,mode:viewer.mode,suspended:viewer.suspended}),request:(id,action)=>viewer.request(id,action),userPaused:()=>viewer.userPaused,reattach:()=>viewer.reattach(),startTranscript,stopTranscript,changeTranscriptSource,enableHostEnrichment,adaptStreamMedia,viewer,audioPlayer,assets:audioAssets,stills, setRole:r=>role=r,publishClip,joinInvitation,recordClip,finishClip,clearClipPlayer,leave,renderClips,addClip:card=>timeline.addClip(card),capture:()=>clipCapture};`,resolveDir:process.cwd()+'/src',sourcefile:'app.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'boundaries',setup(b){b.onResolve({filter:/^\.\//},a=>stubs[a.path]?{path:a.path,namespace:'stub'}:undefined);b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}))}}]});
 globalThis.setInterval=()=>0;globalThis.clearInterval=()=>{};
 const url='data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'),tick=()=>new Promise(r=>setTimeout(r,0)),defer=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve}};
-class Element extends EventTarget{constructor(){super();this.classList={add(){},remove(){},toggle(){}};this.textContent='';this.children=[];this.value='';this.paused=true;this.src='';this.currentSrc='';this.srcObject=null;this.buffered={length:0};this.dataset={};this.attrs={};this.scrollTop=0;this.scrollHeight=0;this.clientHeight=100;}replaceChildren(){this.children=[]}append(...nodes){for(const n of nodes){n.parent=this;this.children.push(n)}}remove(){if(this.parent)this.parent.children=this.parent.children.filter(x=>x!==this);this.parent=null}contains(node){return node===this||this.children.some(x=>x.contains(node))}get isConnected(){return !!this.parent}getBoundingClientRect(){return {top:0,bottom:100}}setAttribute(k,v){this.attrs[k]=v}getAttribute(k){return this.attrs[k]??null}focus(){}cloneNode(){return new Element()}replaceWith(){}removeAttribute(){this.src=''}pause(){this.paused=true}play(){this.paused=false;return Promise.resolve()}load(){}}
-let serial=0;async function fixture({checkedBefore=false}={}){const els=new Map(),elements=id=>{if(!els.has(id))els.set(id,new Element());return els.get(id)},gate=defer(),track={readyState:'live',stop(){this.readyState='ended'}},stream={getTracks:()=>[track],getVideoTracks:()=>[track],getAudioTracks:()=>[],addEventListener(){},removeEventListener(){}};elements('clip-storage-opt-in').checked=checkedBefore;globalThis.document={getElementById:elements,createElement:()=>new Element()};globalThis.window=new EventTarget();globalThis.location=new URL('http://localhost/');Object.defineProperty(globalThis,'navigator',{configurable:true,value:{mediaDevices:{getDisplayMedia:()=>gate.promise}}});globalThis.fetch=async()=>({ok:true,json:async()=>({testMode:false,maxPeers:4,signalPath:'/signal'})});let opts,publisher={stop:async()=>{}};const room={list:()=>[],has:()=>false,available:()=>0,storageEnabled:()=>false,diskBytes:0,deleteStorage:async()=>{},clearStorage:async()=>{},closeStorage(){},clear(){},detach(){},get busy(){return false},get used(){return 0},download:()=>new Promise(()=>{})};globalThis.__clip={room,audioEvents:[],captionJobs:[],transcriptDiscards:[],transcriptPublish:async()=>{},start:async(s,o)=>{opts=o;return publisher}};await import(url+'#'+(++serial));await tick();elements('clip-caption').value='Test';window.__clipApp.prepare();return {api:window.__clipApp,elements,gate,track,stream,get options(){return opts},room}};
+class Element extends EventTarget{constructor(){super();this.classList={add(){},remove(){},toggle(){}};this.textContent='';this.children=[];this.value='';this.paused=true;this.src='';this.currentSrc='';this.srcObject=null;this.buffered={length:0};this.dataset={};this.attrs={};this.scrollTop=0;this.scrollHeight=0;this.clientHeight=100;}replaceChildren(){this.children=[]}append(...nodes){for(const n of nodes){n.parent=this;this.children.push(n)}}remove(){if(this.parent)this.parent.children=this.parent.children.filter(x=>x!==this);this.parent=null}contains(node){return node===this||this.children.some(x=>x.contains(node))}get isConnected(){return !!this.parent}getBoundingClientRect(){return {top:0,bottom:100}}setAttribute(k,v){this.attrs[k]=v}getAttribute(k){return k==='src'?(this.src||null):(this.attrs[k]??null)}focus(){}scrollIntoView(){}cloneNode(){return new Element()}replaceWith(){}removeAttribute(){this.src=''}pause(){this.paused=true}play(){this.paused=false;return Promise.resolve()}load(){}}
+let serial=0, activeFixture;afterEach(async()=>{if(activeFixture){await activeFixture.api.leave();activeFixture=undefined}});async function fixture({checkedBefore=false,defaults=false}={}){const els=new Map(),elements=id=>{if(!els.has(id))els.set(id,new Element());return els.get(id)},gate=defer(),track={readyState:'live',stop(){this.readyState='ended'}},stream={getTracks:()=>[track],getVideoTracks:()=>[track],getAudioTracks:()=>[],addEventListener(){},removeEventListener(){}};elements('clip-storage-opt-in').checked=checkedBefore;if(defaults)for(const id of ['stream-video-auto','clip-pictures-auto','transcript-opt-in','commentary-opt-in','clip-caption-opt-in','clip-still-opt-in','clip-audio-opt-in'])elements(id).checked=true;globalThis.document={getElementById:elements,createElement:()=>new Element()};globalThis.window=new EventTarget();globalThis.location=new URL('http://localhost/');Object.defineProperty(globalThis,'navigator',{configurable:true,value:{mediaDevices:{getDisplayMedia:()=>gate.promise}}});globalThis.fetch=async()=>({ok:true,json:async()=>({testMode:false,maxPeers:4,signalPath:'/signal'})});let opts,publisher={stop:async()=>{}};const room={list:()=>[],has:()=>false,available:()=>0,storageEnabled:()=>false,diskBytes:0,deleteStorage:async()=>{},clearStorage:async()=>{},closeStorage(){},clear(){},detach(){},get busy(){return false},get used(){return 0},download:()=>new Promise(()=>{})};const audioEvents=[],pictureEnable=[],assets={attach(){audioEvents.push('assets-attach')},detach(){audioEvents.push('assets-detach')},clear(){audioEvents.push('assets-clear')},list:()=>[],get:()=>undefined,has:()=>false,available:()=>0,ready(){},receive:()=>false,canSend:()=>false,forgetPeer(){},tick(){},ownsObject:()=>false,canServeHash:()=>false,authorizeObject:async()=>false,download:async()=>new Uint8Array()};const stills={attach(){},detach(){},clear(){},list:()=>[],request(){},ready(){},receive:()=>false,forgetPeer(){},has:()=>false,available:()=>0,download:async()=>new Uint8Array()};
+ globalThis.__clip={room,assets,stills,pictureEnable,audioEvents,captionJobs:[],transcriptDiscards:[],transcriptPublish:async()=>{},supported:true,prepared:true,prepareSpeech:async()=>{},start:async(s,o)=>{opts=o;return publisher}};await import(url+'#'+(++serial));await tick();elements('clip-caption').value='Test';window.__clipApp.prepare();activeFixture={api:window.__clipApp,elements,gate,track,stream,get options(){return opts},room};return activeFixture};
 test('cancel while picker is pending stops late returned tracks and never starts publisher',async()=>{const f=await fixture(),pending=f.api.recordClip();f.elements('clip-cancel').onclick();f.gate.resolve(f.stream);await pending;assert.equal(f.track.readyState,'ended');assert.equal(f.options,undefined);assert.equal(f.api.capture(),undefined)});
 test('capture-ended during active recording releases tracks and clears UI ownership',async()=>{const f=await fixture(),pending=f.api.recordClip();f.gate.resolve(f.stream);await pending;assert.ok(f.api.capture());f.options.onState('capture-ended','Capture stopped');assert.equal(f.track.readyState,'ended');assert.equal(f.api.capture(),undefined);assert.equal(f.elements('clip-status').textContent,'Capture stopped')});
-test('cancel selected download aborts only its operation',async()=>{const f=await fixture();let signal;f.api.connect();f.room.list=()=>[{clipId:'id',expiresAtMs:Date.now()+60000,totalBytes:1}];f.room.download=(id,s)=>{signal=s;return new Promise((resolve,reject)=>s.addEventListener('abort',()=>reject(s.reason),{once:true}))};f.api.request('id','get');await tick();assert.equal(signal.aborted,false);f.elements('clip-download-cancel').onclick();await tick();assert.equal(signal.aborted,true);assert.match(f.elements('clip-status').textContent,/Download cancelled/)});
+test('cancel selected download aborts only its operation',async()=>{const f=await fixture();let signal;f.api.connect();const card={clipId:'id',expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.available=()=>1;f.room.download=(id,s)=>{signal=s;return new Promise((resolve,reject)=>s.addEventListener('abort',()=>reject(s.reason),{once:true}))};f.api.request('id','get');await tick();assert.equal(signal.aborted,false);f.elements('clip-download-cancel').onclick();await tick();assert.equal(signal.aborted,true);assert.match(f.elements('clip-status').textContent,/Download cancelled/)});
 test('capture ends during publisher preparation and late publisher is stopped',async()=>{const f=await fixture(),gate=defer();let stopped=0,options;globalThis.__clip.start=async(s,o)=>{options=o;return gate.promise};const pending=f.api.recordClip();f.gate.resolve(f.stream);await tick();options.onState('capture-ended','Capture stopped');gate.resolve({stop:async()=>{stopped++}});await pending;assert.equal(f.track.readyState,'ended');assert.equal(f.api.capture(),undefined);assert.equal(stopped,1)});
 test('an overdue capture callback stops tracks and cannot emit another fragment',async()=>{const f=await fixture(),pending=f.api.recordClip();f.gate.resolve(f.stream);await pending;f.api.capture().startedAt=performance.now()-180001;await assert.rejects(f.options.onObject({bytes:new Uint8Array([1])}),/three minutes/);assert.equal(f.track.readyState,'ended');assert.equal(f.options.signal.aborted,true);f.elements('clip-cancel').onclick()});
 
@@ -104,20 +105,20 @@ test('enabling sound keeps an explicitly paused clip paused until Play',async()=
 });
 test('paused intent survives reconnect and enabling sound cannot restart fetching',async()=>{
  const f=await fixture(),video=f.elements('clip-player');f.api.connect();
- const card={clipId:'id',expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];let fetched=0;f.room.available=()=>1;f.room.download=async()=>{fetched++;return [Uint8Array.of(1)]};
+ const card={clipId:'id',expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1}};f.room.list=()=>[card];let fetched=0;f.room.available=()=>1;f.room.download=async()=>{fetched++;return [Uint8Array.of(1)]};
  f.elements('watch-start').onclick();await tick();assert.equal(fetched,1);video.pause();video.dispatchEvent(new Event('pause'));assert.equal(f.api.userPaused(),true);
  await f.api.leave(true);f.api.prepare();f.api.connect();f.api.reattach();
  const before=fetched;f.elements('stream-sound').onclick();await tick();
  assert.equal(f.api.userPaused(),true);assert.equal(fetched,before);await f.api.leave();
 });
 
-test('audio sharing choice follows capture, survives same-room teardown, and resets on explicit leave',async()=>{
+test('audio sharing choice follows capture and survives teardown and explicit leave',async()=>{
  const f=await fixture(),choice=f.elements('clip-audio-opt-in'),events=globalThis.__clip.audioEvents;
  choice.checked=false;choice.onchange();assert.deepEqual(events.at(-1),['enable',false]);events.length=0;
  const capture=f.api.recordClip();f.gate.resolve(f.stream);await capture;
  assert(events.some(event=>Array.isArray(event)&&event[0]==='enable'&&event[1]===false));
  await f.api.leave(true);assert.equal(choice.checked,false);assert(events.includes('assets-detach'));assert(events.includes('controller-detach'));
- await f.api.leave(false);assert.equal(choice.checked,true);assert(events.includes('assets-clear'));
+ await f.api.leave(false);assert.equal(choice.checked,false);assert(events.includes('assets-clear'));
 });
 
 // Fractional monotonic capture clocks must still reach the integer-millisecond sampler.
@@ -164,7 +165,7 @@ test('app keeps publication failure visible across later speech-recognition stat
 });
 
 // Geometry and visible frames are verified separately by the native card-stream fixture.
-test('enabling sound on a playing clip restores following, while mute and explicit pause preserve the reading position',async()=>{
+test('enabling sound returns to ready media while mute and explicit pause preserve reading position',async()=>{
  const f=await fixture(),video=f.elements('clip-player');f.api.connect();
  const card={clipId:'id',expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];
  f.api.request('id','play');await tick();let reveals=0;f.api.stage.reveal=()=>reveals++;
@@ -174,4 +175,92 @@ test('enabling sound on a playing clip restores following, while mute and explic
  video.pause();video.dispatchEvent(new Event('pause'));assert.equal(f.api.userPaused(),true);
  f.elements('stream-sound').onclick();assert.equal(reveals,1);assert.equal(video.paused,true);
  await f.api.leave();
+});
+
+test('default HTML opts into automatic media and host enrichment, while storage stays off',async()=>{
+ const html=await readFile('index.html','utf8');
+ for(const id of ['stream-video-auto','clip-pictures-auto','transcript-opt-in','commentary-opt-in','clip-caption-opt-in','clip-still-opt-in','clip-audio-opt-in'])
+  assert.match(html,new RegExp(`<input[^>]*id="${id}"[^>]*\\bchecked\\b`));
+ assert.doesNotMatch(html,/<input[^>]*id="clip-storage-opt-in"[^>]*\bchecked\b/);
+ const f=await fixture({defaults:true});f.api.enableHostEnrichment();assert(globalThis.__clip.audioEvents.some(e=>Array.isArray(e)&&e[0]==='enable'&&e[1]===true));
+ f.elements('clip-audio-opt-in').checked=false;f.api.enableHostEnrichment();assert.deepEqual(globalThis.__clip.audioEvents.at(-1),['enable',false]);
+});
+
+test('selected host audio prepares automatically and source cancellation aborts preparation',async()=>{
+ const f=await fixture({defaults:true}),state=globalThis.__clip,gate=defer();state.prepared=false;let calls=0,signal;
+ state.prepareSpeech=options=>{calls++;signal=options.signal;return gate.promise};
+ const source={track:{readyState:'live'},signal:new AbortController().signal,startedAt:0};f.api.changeTranscriptSource(source);await tick();assert.equal(calls,1);assert.equal(signal.aborted,false);
+ f.api.changeTranscriptSource(undefined);assert.equal(signal.aborted,true);gate.resolve();await tick();assert.equal(calls,1);
+});
+
+test('no audio, unsupported devices, opt-out and non-host never start model preparation',async()=>{
+ const f=await fixture({defaults:true}),state=globalThis.__clip;state.prepared=false;let calls=0;state.prepareSpeech=async()=>{calls++};
+ const source=track=>({track,signal:new AbortController().signal,startedAt:0});
+ f.api.changeTranscriptSource(source(undefined));await tick();assert.equal(calls,0);
+ state.supported=false;f.api.changeTranscriptSource(source({readyState:'live'}));await tick();assert.equal(calls,0);
+ state.supported=true;f.elements('transcript-opt-in').checked=false;f.elements('clip-caption-opt-in').checked=false;f.api.changeTranscriptSource(source({readyState:'live'}));await tick();assert.equal(calls,0);
+ f.elements('transcript-opt-in').checked=true;f.api.setRole('viewer');f.api.changeTranscriptSource(source({readyState:'live'}));await tick();assert.equal(calls,0);
+});
+
+test('automatic video waiting selects matching audio; global sound preserves a user pause',async()=>{
+ const f=await fixture({defaults:true}),state=globalThis.__clip,audio=f.elements('clip-audio-player'),video=f.elements('clip-player');f.api.connect();
+ const clip={clipId:'id',expiresAtMs:Date.now()+60000,totalBytes:3*1024*1024,manifest:{lengthBytes:1}};
+ const asset={clipId:'id',signature:'sig',issuedAtMs:Date.now(),expiresAtMs:clip.expiresAtMs,audioDescriptor:{lengthBytes:3}};
+ f.room.list=()=>[clip];f.room.available=()=>1;let videoCalls=0;f.room.download=async()=>{videoCalls++;return [Uint8Array.of(1)]};
+ state.assets.list=()=>[asset];state.assets.available=()=>1;let audioCalls=0,localArg;state.assets.download=async(_id,_signal,local)=>{audioCalls++;localArg=local;return Uint8Array.of(1,2,3)};
+ let plays=0;audio.play=()=>{plays++;audio.paused=false;return Promise.resolve()};
+ f.elements('watch-start').onclick();for(let i=0;i<5;i++)await tick();assert.equal(videoCalls,0);assert.equal(audioCalls,1);assert.equal(localArg,false);assert.equal(f.api.audioPlayer.origin,'auto');
+ assert.equal(f.elements('stream-sound').disabled,false);f.elements('stream-sound').onclick();assert.equal(audio.muted,false);assert.equal(video.muted,false);const afterEnable=plays;
+ f.api.audioPlayer.pause();assert(f.api.audioPlayer.userPaused);f.elements('stream-sound').onclick();assert(audio.muted&&video.muted);f.elements('stream-sound').onclick();assert.equal(plays,afterEnable);assert(f.api.audioPlayer.userPaused);
+});
+
+test('app forwards guarded local-only flags to picture, audio and video rooms',async()=>{
+ const f=await fixture({defaults:true}),state=globalThis.__clip;f.api.connect();let pictureLocal,audioLocal,videoLocal;
+ state.stills.download=async(_id,_signal,local)=>{pictureLocal=local;return Uint8Array.of(1)};
+ await state.pictureContext.download('id',new AbortController().signal,true);assert.equal(pictureLocal,true);
+ const card={clipId:'id',signature:'sig',expiresAtMs:Date.now()+60000,issuedAtMs:Date.now(),audioDescriptor:{lengthBytes:3}};
+ state.assets.list=()=>[card];state.assets.has=()=>true;state.assets.download=async(_id,_signal,local)=>{audioLocal=local;return Uint8Array.of(1,2,3)};
+ assert(f.api.audioPlayer.selectAutomatic('id'));await tick();assert.equal(audioLocal,true);f.api.audioPlayer.stop();
+ const clip={clipId:'video',expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1}};f.room.list=()=>[clip];f.room.has=()=>true;f.room.download=async(_id,_signal,_progress,local)=>{videoLocal=local;return [Uint8Array.of(1)]};
+ f.elements('watch-start').onclick();for(let i=0;i<4;i++)await tick();assert.equal(videoLocal,true);
+});
+
+test('preparation failure then Leave cancels retry; late source work stays cancelled',async()=>{
+ const f=await fixture({defaults:true}),state=globalThis.__clip;state.prepared=false;let calls=0;
+ state.prepareSpeech=async()=>{calls++;throw Error('offline')};
+ f.api.changeTranscriptSource({track:{readyState:'live'},signal:new AbortController().signal,startedAt:0});await tick();assert.equal(calls,1);
+ assert.match(f.elements('transcript-status').textContent,/retry automatically/);await f.api.leave();await tick();assert.equal(calls,1);
+});
+
+test('manual video ownership and its user pause prevent automatic audio interruption',async()=>{
+ const f=await fixture({defaults:true}),state=globalThis.__clip;f.api.connect();
+ const clip={clipId:'id',expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1}};f.room.list=()=>[clip];f.room.available=()=>1;f.room.download=async()=>[Uint8Array.of(1)];
+ state.assets.list=()=>[{clipId:'id',signature:'s',issuedAtMs:Date.now(),expiresAtMs:clip.expiresAtMs,audioDescriptor:{lengthBytes:3}}];state.assets.available=()=>1;let calls=0;state.assets.download=async()=>{calls++;return Uint8Array.of(1,2,3)};
+ f.api.request('id','play');await tick();f.api.adaptStreamMedia();assert.equal(calls,0);
+ const video=f.elements('clip-player');video.pause();video.dispatchEvent(new Event('pause'));assert(f.api.userPaused());f.api.adaptStreamMedia();await tick();assert.equal(calls,0);assert(f.api.userPaused());
+});
+
+test('model readiness for source B cannot enqueue an earlier source A clip',async()=>{
+ const f=await fixture(),state=globalThis.__clip,signalA=new AbortController().signal,signalB=new AbortController().signal;
+ const oldCard={clipId:'old',signature:'old',expiresAtMs:Date.now()+60000};f.room.publish=async()=>oldCard;f.room.list=()=>[oldCard];
+ f.api.changeTranscriptSource({track:{readyState:'live'},startedAt:0,signal:signalA});await f.api.publishClip('A',[],1000,signalA);
+ state.captionJobs.length=0;f.elements('clip-caption-opt-in').checked=true;
+ f.api.changeTranscriptSource({track:{readyState:'live'},startedAt:1000,signal:signalB});await tick();assert.deepEqual(state.captionJobs,[]);
+});
+
+test('app shares native audio pause intent with automatic video through expiry and resume',async()=>{
+ const f=await fixture({defaults:true}),state=globalThis.__clip,audio=f.elements('clip-audio-player');f.api.connect();
+ audio.play=()=>{audio.paused=false;audio.ended=false;audio.dispatchEvent(new Event('play'));return Promise.resolve()};
+ audio.pause=()=>{if(!audio.paused){audio.paused=true;audio.dispatchEvent(new Event('pause'))}};
+ const expiry=Date.now()+60000,asset={clipId:'audio',signature:'a',issuedAtMs:Date.now(),expiresAtMs:expiry,audioDescriptor:{lengthBytes:3}};
+ let assets=[asset],clips=[];state.assets.list=()=>assets;state.assets.has=()=>true;state.assets.download=async()=>Uint8Array.of(1,2,3);
+ f.room.list=()=>clips;f.room.available=()=>1;let fetches=0;f.room.download=async()=>{fetches++;return [Uint8Array.of(1)]};
+ f.elements('watch-start').onclick();f.api.audioPlayer.select('audio');await tick();assert(f.api.audioPlayer.ownsPlayback);assert(f.api.viewer.held);
+ clips=[{clipId:'video',issuedAtMs:Date.now(),expiresAtMs:expiry,totalBytes:1,manifest:{lengthBytes:1}}];f.api.renderClips();await tick();assert.equal(fetches,0);
+ f.elements('watch-stop').onclick();assert(f.api.audioPlayer.userPaused);assert.equal(f.api.viewer.enabled,false);assert(f.api.viewer.userPaused);assert(f.elements('stream-video-auto').checked);
+ f.api.renderClips();await tick();assert.equal(fetches,0);
+ f.api.audioPlayer.resume();assert(f.api.viewer.enabled);assert(f.api.viewer.held);await tick();assert.equal(fetches,0);
+ audio.ended=true;audio.paused=true;audio.dispatchEvent(new Event('ended'));for(let i=0;i<3;i++)await tick();assert.equal(f.api.viewer.held,false);assert.equal(fetches,1);
+ f.api.audioPlayer.select('audio');await tick();f.elements('watch-stop').onclick();assert(f.api.viewer.userPaused);const before=fetches;
+ asset.expiresAtMs=0;assets=[];f.api.renderClips();for(let i=0;i<3;i++)await tick();assert.equal(f.api.viewer.enabled,false);assert(f.api.viewer.userPaused);assert.equal(fetches,before);
 });

@@ -57,10 +57,10 @@ test('fresh host starts automatic preview and later capture respects a native pa
  f.elements('moments-stop-global').onclick();f.gate.resolve(f.stream);await tick();await f.api.leave();
 });
 
-test('a fresh host room resets audio sharing and its later opt-out is applied to capture',async()=>{
+test('a fresh host room preserves an audio opt-out and applies it to capture',async()=>{
  const f=await fixture();f.api.setConfig({testMode:false,maxPeers:4,signalPath:'/signal',roomChatVersion:1,chatRoomProfile:'semk2-room/1'});
  const choice=f.elements('clip-audio-opt-in');choice.checked=false;
- await f.api.startChatRoom();assert.equal(choice.checked,true);
+ await f.api.startChatRoom();assert.equal(choice.checked,false);
  choice.checked=false;choice.onchange();globalThis.__clip.audioEvents.length=0;
  const capture=f.api.recordClip();f.gate.resolve(f.stream);await capture;
  assert(globalThis.__clip.audioEvents.some(event=>Array.isArray(event)&&event[0]==='enable'&&event[1]===false));

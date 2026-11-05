@@ -19,6 +19,12 @@ export interface LiveHead {
 }
 export interface SignalMessage {type: 'signal'; to: string; data: unknown}
 export interface PeerInfo {id: string; role: 'host' | 'viewer'; forwarding: boolean; roomChatVersion?: 1}
+/** Local-only observations of application delivery; never a network capacity estimate. */
+export interface PeerDeliveryObservation {
+  kind: 'start' | 'progress' | 'complete' | 'failed' | 'path-reset';
+  id: number; atMs: number; startedAtMs: number; expectedBytes: number;
+  remoteVerifiedBytes: number; pathEpoch: number;
+}
 export interface PeerOptions {
   selfId: string; roomId: string; iceServers: RTCIceServer[];
   chatAllowed?: (peerId:string)=>boolean;
@@ -30,6 +36,7 @@ export interface PeerOptions {
   onSignalError?: () => void;
   onState: (peerId: string, state: string, detail?: string) => void;
   onStats?: (stats: Record<string, number | string>) => void;
+  onDelivery?: (event: PeerDeliveryObservation) => void;
   cacheEviction?: 'lru' | 'media-first';
   maxObjectBytes?: number; maxCacheBytes?: number; cacheTtlMs?: number; expireInit?: boolean; canServeHash?: (hash:string)=>boolean; authorizeObject?: (hash:string)=>Promise<boolean>; loadObject?: (hash:string)=>Promise<{descriptor:ObjectDescriptor;bytes:Uint8Array}|undefined>;
 }

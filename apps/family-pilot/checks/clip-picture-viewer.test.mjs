@@ -8,13 +8,13 @@ const seg=(m,d)=>[255,m,(d.length+2)>>8,(d.length+2)&255,...d],table=[0,1,...Arr
 const bytes=Uint8Array.from([255,216,...seg(0xdb,[0,...Array(64).fill(1)]),...seg(0xc4,[...table,16,...table.slice(1)]),...seg(0xc0,[8,0,18,0,32,1,1,17,0]),...seg(0xda,[1,1,0,0,63,0]),1,255,217]);
 const tick=()=>new Promise(r=>setImmediate(r));
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve}};
-function setup(n=5){
- const h={cards:Array.from({length:n},(_,i)=>({clipId:`c${i}`,signature:`s${i}`,issuedAtMs:i,expiresAtMs:Date.now()+60000,width:32,height:18})),downloads:[],revoked:[],created:[],closed:0,peers:1,current:true,status:[],changes:0};
+function setup(n=5,options={}){
+ const h={cards:Array.from({length:n},(_,i)=>({clipId:`c${i}`,signature:`s${i}`,issuedAtMs:i,expiresAtMs:Date.now()+60000,width:32,height:18,imageDescriptor:{lengthBytes:bytes.length}})),downloads:[],revoked:[],created:[],closed:0,peers:1,current:true,status:[],changes:0};
  const oldURL=globalThis.URL,oldBitmap=globalThis.createImageBitmap;
  globalThis.URL={createObjectURL(){const u=`blob:${h.created.length}`;h.created.push(u);return u},revokeObjectURL(u){h.revoked.push(u)}};
  globalThis.createImageBitmap=async()=>({width:32,height:18,close(){h.closed++}});
  h.download=async id=>{h.downloads.push(id);return bytes};
- const viewer=createClipPictureViewer({cards:()=>h.cards,available:()=>h.peers,has:()=>false,download:(id,signal)=>h.download(id,signal),current:()=>h.current,changed:()=>{h.changes++},status:s=>h.status.push(s)});
+ const viewer=createClipPictureViewer({cards:()=>h.cards,available:()=>h.peers,has:()=>!!options.local,delivery:options.delivery,download:(id,signal,localOnly)=>h.download(id,signal,localOnly),current:()=>h.current,changed:()=>{h.changes++},status:s=>h.status.push(s)});
  h.restore=()=>{viewer.clear();globalThis.URL=oldURL;globalThis.createImageBitmap=oldBitmap};return {h,viewer};
 }
 test('automatic loading is off until enabled, then loads only four latest',async()=>{const {h,viewer}=setup();try{viewer.refresh();await tick();assert.deepEqual(h.downloads,[]);viewer.enableAuto(true);for(let i=0;i<8;i++)await tick();assert.deepEqual(h.downloads,['c4','c3','c2','c1']);assert.equal(h.created.length,4);assert.equal(h.closed,4)}finally{h.restore()}});
@@ -34,3 +34,34 @@ test('replay requires opt-in, prioritises an older still and reuses its cached U
 test('replay does not interrupt held decode, retains manual pin and keeps only latest replay target',async()=>{const {h,viewer}=setup(7);try{await viewer.open('c0');const d=deferred();let held=true;globalThis.createImageBitmap=()=>held?d.promise:Promise.resolve({width:32,height:18,close(){h.closed++}});viewer.enableAuto(true);await tick();viewer.showReplay('c1');viewer.showReplay('c2');await tick();assert.deepEqual(h.downloads,['c0','c6']);held=false;d.resolve({width:32,height:18,close(){h.closed++}});for(let i=0;i<10;i++)await tick();assert.equal(h.downloads[2],'c2');assert(viewer.get('c0'));assert(viewer.get('c2'));assert.equal(viewer.get('c1'),undefined);assert.equal(h.created.length-h.revoked.length,4)}finally{h.restore()}});
 test('repeated replay does not clear failure suppression; changed availability allows retry',async()=>{const {h,viewer}=setup(2);try{h.download=async id=>{h.downloads.push(id);if(id==='c0')throw Error('bad');return bytes};viewer.enableAuto(true);await tick();viewer.showReplay('c0');for(let i=0;i<5;i++)await tick();for(let i=0;i<20;i++)viewer.showReplay('c0');for(let i=0;i<5;i++)await tick();assert.equal(h.downloads.filter(x=>x==='c0').length,1);h.peers=2;viewer.refresh();for(let i=0;i<5;i++)await tick();assert.equal(h.downloads.filter(x=>x==='c0').length,2)}finally{h.restore()}});
 test('manual open and disable clear replay target; expired replay is pruned',async()=>{const {h,viewer}=setup(7);try{viewer.enableAuto(true);for(let i=0;i<8;i++)await tick();viewer.showReplay('c0');for(let i=0;i<8;i++)await tick();await viewer.open('c1');for(let i=0;i<8;i++)await tick();assert(viewer.get('c1'));assert.equal(viewer.get('c0'),undefined);viewer.showReplay('c0');for(let i=0;i<8;i++)await tick();h.cards[0].expiresAtMs=0;viewer.refresh();assert.equal(viewer.get('c0'),undefined);viewer.showReplay('c2');for(let i=0;i<8;i++)await tick();viewer.enableAuto(false);assert.equal(viewer.get('c2'),undefined)}finally{h.restore()}});
+
+test('automatic picture admission denial stays retryable and started work settles on abort',async()=>{
+ let allowed=false,started=0,settled=0;const policy={decide:()=>allowed?{allowed:true,reservationId:5,probeTimeoutMs:10000}:{allowed:false,retryAtMs:performance.now()+60000},begin:()=>{started++;return true},settle:()=>{settled++;return true},cancel:()=>true};
+ const {h,viewer}=setup(1,{delivery:()=>policy});try{const d=deferred();h.download=()=>d.promise;viewer.enableAuto(true);await tick();assert.equal(started,0);
+ allowed=true;viewer.refresh();await tick();assert.equal(started,1);viewer.enableAuto(false);await tick();assert.equal(settled,1);d.resolve(bytes);await tick();assert.equal(h.created.length,0);
+ }finally{h.restore()}
+});
+test('automatic cached picture uses local-only path without admission',async()=>{
+ let localOnly=false;const policy={decide:({local})=>({allowed:local}),begin:()=>{throw Error('local begin')},settle:()=>{},cancel:()=>{}};
+ const {h,viewer}=setup(1,{delivery:()=>policy,local:true});try{h.download=async(_id,_signal,local)=>{localOnly=local;return bytes};viewer.enableAuto(true);for(let i=0;i<4;i++)await tick();assert(localOnly);assert(viewer.get('c0'));}finally{h.restore()}
+});
+
+test('same picture supplier retries after backoff and recovers without availability change',async()=>{
+ const oldNow=Date.now;let time=oldNow(),attempts=0;Date.now=()=>time;const {h,viewer}=setup(1);try{
+ h.download=async()=>{attempts++;if(attempts===1)throw Error('temporary');return bytes};viewer.enableAuto(true);await tick();assert.equal(attempts,1);
+ time+=4999;viewer.refresh();await tick();assert.equal(attempts,1);time++;viewer.refresh();for(let i=0;i<4;i++)await tick();assert.equal(attempts,2);assert(viewer.get('c0'));
+ }finally{h.restore();Date.now=oldNow}
+});
+
+test('normally admitted automatic image can finish after ten seconds and remains bounded at sixty',async()=>{
+ const oldSet=globalThis.setTimeout,oldClear=globalThis.clearTimeout,recorded=[];let next=0,time=0;
+ const advance=ms=>{time+=ms;for(const t of recorded)if(!t.cleared&&t.due<=time){t.cleared=true;t.fn()}};
+ globalThis.setTimeout=(fn,ms,...args)=>{if(ms===10000||ms===60000){const t={fake:++next,fn,ms,due:time+ms,cleared:false};recorded.push(t);return t}return oldSet(fn,ms,...args)};
+ globalThis.clearTimeout=t=>{if(t?.fake)t.cleared=true;else oldClear(t)};
+ const policy={decide:()=>({allowed:true,reservationId:7}),begin:()=>true,settle:()=>true,cancel:()=>true};
+ const one=setup(1,{delivery:()=>policy});try{let signal;const d=deferred();one.h.download=(_id,s)=>{signal=s;return d.promise};one.viewer.enableAuto(true);await tick();
+ assert.equal(recorded.at(-1).ms,60000);assert(!recorded.some(t=>t.ms===10000));advance(11000);assert.equal(signal.aborted,false);d.resolve(bytes);for(let i=0;i<4;i++)await tick();assert(one.viewer.get('c0'));assert.equal(signal.aborted,false);
+ }finally{one.h.restore()}
+ const two=setup(1,{delivery:()=>policy});try{let signal;const d=deferred();two.h.download=(_id,s)=>{signal=s;return d.promise};two.viewer.enableAuto(true);await tick();const timer=recorded.at(-1);assert.equal(timer.ms,60000);advance(60000);assert(signal.aborted);d.resolve(bytes);await tick();assert.equal(two.viewer.get('c0'),undefined);
+ }finally{two.h.restore();globalThis.setTimeout=oldSet;globalThis.clearTimeout=oldClear}
+});
