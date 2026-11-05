@@ -36,3 +36,9 @@ test('local-only clip retrieval never falls back to a peer after the copy is abs
  await assert.rejects(receiver.download(source.card.clipId,new AbortController().signal,undefined,true),/Local clip copy unavailable/);assert.equal(fetches,0);
  const bytes=await source.room.download(source.card.clipId,new AbortController().signal,undefined,true);assert.deepEqual(bytes.map(b=>[...b]),[[1,2],[3,4,5]]);receiver.clear();source.room.clear();
 });
+test('remote progress counts only new peer-verified pieces, never cached object completion',async()=>{
+ const f=await fixture(),reports=[],receiver=createClipRoom();let mediaIndex=0,late;
+ const engine={has:()=>true,drop(){},async fetch(d,_suppliers,_signal,onProgress){const item=f.cache.get(d.infoHash);assert(item);if(d.mime.startsWith('video/')){mediaIndex++;if(mediaIndex===2){onProgress({verifiedBytes:1,totalBytes:d.lengthBytes});onProgress({verifiedBytes:1,totalBytes:d.lengthBytes});onProgress({verifiedBytes:2,totalBytes:d.lengthBytes});late=onProgress}}return item.bytes.slice()}};
+ receiver.attach({roomId:'room',sourceKey:f.card.sourceKey,engine,current:()=>true,peers:()=>['peer'],send:()=>true,canForward:()=>false,changed(){}});receiver.receive('peer',JSON.stringify(f.card));receiver.receive('peer',JSON.stringify({type:'clip-have',clipIds:[f.card.clipId]}));await receiver.download(f.card.clipId,new AbortController().signal,p=>reports.push(p));
+ assert.deepEqual(reports.map(p=>[p.verifiedBytes,p.remoteVerifiedBytes]),[[2,0],[3,1],[4,2],[5,2]]);late({verifiedBytes:3,totalBytes:3});assert.equal(reports.length,4);receiver.clear();f.room.clear();
+});

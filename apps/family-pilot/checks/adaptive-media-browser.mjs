@@ -15,13 +15,13 @@ try{
  await bounded(new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve)}),'server listen',5000);
  owned=await launchOwnedBrowser({executablePath,version,label:'adaptive-media'});context=await bounded(owned.browser.newContext(),'context',10000);page=await bounded(context.newPage(),'page',10000);page.on('pageerror',e=>pageErrors.push(e.message));
  await bounded(page.goto(`http://127.0.0.1:${server.address().port}/`),'page load',10000);await bounded(page.addScriptTag({content:bundle.outputFiles[0].text}),'fixture load',10000);await owned.checkpoint('before-components');
- result=await bounded(page.evaluate(()=>window.runAdaptiveMedia()),'component fixture',360000);if(result.errors?.length)errors.push(...result.errors);if(result.shaper?.queued!==0)errors.push('outbound shaper queue did not drain');if(pageErrors.length)errors.push(...pageErrors.map(x=>'page: '+x));
+ result=await bounded(page.evaluate(slow=>slow?window.runSlowVideoProbe():window.runAdaptiveMedia(),process.env.ADAPTIVE_SLOW_ONLY==='1'),'component fixture',360000);if(result.errors?.length)errors.push(...result.errors);if(result.shaper?.queued!==0)errors.push('outbound shaper queue did not drain');if(pageErrors.length)errors.push(...pageErrors.map(x=>'page: '+x));
 }catch(e){if(e.audit)audit=e.audit;errors.push(e.message)}finally{
  if(context)try{await bounded(context.close(),'context close',10000)}catch(e){errors.push(e.message)}
  if(owned)try{audit=await bounded(owned.close(),'owned browser close',60000);if(!audit.passed)errors.push('owned browser closure failed')}catch(e){errors.push(e.message)}else if(!audit)errors.push('owned browser not started');
  if(server){server.closeAllConnections();if(server.listening)try{await bounded(new Promise((resolve,reject)=>server.close(e=>e?reject(e):resolve())),'server close',10000)}catch(e){errors.push(e.message)}}
  if(requests.some(x=>x.method!=='GET'||!['/','/favicon.ico'].includes(x.path)))errors.push('unexpected HTTP request');
- const report={scope:'synthetic component fixture; shaped data-channel application bytes are not ISP capacity; no full UI acceptance',version,executablePath,browserHash,bundleHash,runId,result,requests,pageErrors,errors,browserAudit:audit,serverClosed:!server?.listening};
+ const report={scope:(process.env.ADAPTIVE_SLOW_ONLY==='1'?'cold slow video probe; ':'')+'synthetic component fixture; shaped data-channel application bytes are not ISP capacity; no full UI acceptance',version,executablePath,browserHash,bundleHash,runId,result,requests,pageErrors,errors,browserAudit:audit,serverClosed:!server?.listening};
  try{await mkdir('.local/pilot',{recursive:true});const file=`.local/pilot/adaptive-media-${runId}.json`;await writeFile(file,JSON.stringify(report,null,2)+'\n',{mode:0o600,flag:'wx'});console.log(JSON.stringify({file,errors,cleanup:audit?.passed??false,serverClosed:report.serverClosed,queued:result?.shaper?.queued??null}))}catch(e){console.log(JSON.stringify({errors:[...errors,'report write: '+e.message],cleanup:audit?.passed??false,serverClosed:report.serverClosed}))}
 }
 if(errors.length)process.exitCode=1;
