@@ -178,14 +178,16 @@ try {
   await host.waitForFunction(()=>streamProbe.captures[0]?.stream.getVideoTracks().some(t=>t.readyState==='live'),null,{timeout:20000});
   assert(await host.evaluate(()=>streamProbe.captures[0].stream.getAudioTracks().some(t=>t.readyState==='live')),'capture has no shared source audio');
   const started=await host.evaluate(()=>streamProbe.captures[0].readyAt);
-  await viewer.waitForFunction(()=>document.querySelector('li[data-entry-type="clip"]'),null,{timeout:Math.max(1,started+25000-Date.now())});
-  const received=Date.now()-started;assert(received<=25000,'first card arrived later than 25 seconds');
+  await viewer.waitForFunction(()=>document.querySelector('li[data-entry-type="clip"]'),null,{timeout:Math.max(1,started+55000-Date.now())});
+  const received=Date.now()-started;assert(received<=55000,'first card arrived later than 55 seconds');
   await viewer.waitForFunction(()=>{
     const v=document.querySelector('#clip-player'),row=v?.closest('li[data-entry-type="clip"]');
     const r=v?.getBoundingClientRect();return !!row&&!!r&&r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight&&v.muted&&!v.paused&&v.currentTime>.5&&v.getVideoPlaybackQuality().totalVideoFrames>=5;
   },null,{timeout:15000});
   observations.firstCardMs=received;
-  const first=await viewer.evaluate(()=>{const v=document.querySelector('#clip-player');return {id:v.closest('li').dataset.clipId,frames:v.getVideoPlaybackQuality().totalVideoFrames,time:v.currentTime,src:v.src}});
+  const first=await viewer.evaluate(()=>{const v=document.querySelector('#clip-player');const id=v.closest('li').dataset.clipId,src=v.src;streamProbe.firstEnd=null;v.addEventListener('ended',event=>{if(v.src===src&&v.closest('li[data-entry-type=clip]')?.dataset.clipId===id)streamProbe.firstEnd={at:Date.now(),time:v.currentTime,duration:v.duration,trusted:event.isTrusted}}, {once:true,capture:true});return {id,frames:v.getVideoPlaybackQuality().totalVideoFrames,time:v.currentTime,src:v.src,duration:v.duration}});
+  assert(Number.isFinite(first.duration)&&first.duration>=29.5&&first.duration<=36.1,'first decoded clip duration is not approximately 30 seconds');
+  observations.firstDecodedDurationSeconds=first.duration;
   await viewer.waitForFunction(v=>{const x=document.querySelector('#clip-player');return x.currentTime>v.time+.2&&x.getVideoPlaybackQuality().totalVideoFrames>=v.frames+5},first,{timeout:5000});
   await host.waitForFunction(()=>{const v=document.querySelector('#clip-player');return !!v?.closest('li[data-entry-type="clip"]')&&v.muted&&!v.paused&&v.currentTime>.2},null,{timeout:10000});
   observations.hostPreviewAdvanced=true;
@@ -217,7 +219,9 @@ try {
   stage='replay';await viewer.evaluate(()=>streamProbe.traceMark('replay-start'));
   // A replay cue for the currently playing clip is intentionally ignored; wait
   // for natural completion before the host shares the same clip again.
-  await viewer.waitForFunction(()=>document.querySelector('#clip-player')?.classList.contains('hidden')&&/highlight finished/i.test(document.querySelector('#watch-status')?.textContent||''),null,{timeout:20000});
+  await viewer.waitForFunction(()=>!!streamProbe.firstEnd,null,{timeout:40000});
+  observations.firstNaturalEnd=await viewer.evaluate(()=>streamProbe.firstEnd);
+  assert(observations.firstNaturalEnd.trusted===true&&Number.isFinite(observations.firstNaturalEnd.duration)&&observations.firstNaturalEnd.time>=observations.firstNaturalEnd.duration-.1,'first clip did not naturally reach its end');
   const hostCard=host.locator(`li[data-entry-type="clip"][data-clip-id="${first.id}"]`);
   await hostCard.getByText('Clip details and options',{exact:true}).click();await hostCard.locator('[data-action="replay"]').click();
   await viewer.waitForFunction(id=>{const v=document.querySelector('#clip-player');return v===window.savedVideo&&v.closest('li[data-entry-type="replay"]')?.dataset.parentClipId===id},first.id,{timeout:30000});
@@ -241,8 +245,11 @@ try {
   checks.samePlayerMountedInReplay=true;
 
   stage='regular-unmuted-video';await viewer.evaluate(()=>streamProbe.traceMark('replay-resume'));
+  await viewer.evaluate(()=>{const v=document.querySelector('#clip-player'),src=v.src,id=v.closest('li[data-entry-type=replay]')?.dataset.parentClipId;if(!id)throw Error('Replay is no longer mounted');streamProbe.replayEnd=null;v.addEventListener('ended',event=>{if(v.src===src&&v.closest('li[data-entry-type=replay]')?.dataset.parentClipId===id)streamProbe.replayEnd={at:Date.now(),time:v.currentTime,duration:v.duration,trusted:event.isTrusted}}, {once:true,capture:true})});
   await viewer.click('#watch-resume');
-  await viewer.waitForFunction(()=>document.querySelector('#clip-player')?.classList.contains('hidden')&&/highlight finished/i.test(document.querySelector('#watch-status')?.textContent||''),null,{timeout:20000});
+  await viewer.waitForFunction(()=>!!streamProbe.replayEnd,null,{timeout:40000});
+  observations.replayNaturalEnd=await viewer.evaluate(()=>streamProbe.replayEnd);
+  assert(observations.replayNaturalEnd.trusted===true&&Number.isFinite(observations.replayNaturalEnd.duration)&&observations.replayNaturalEnd.time>=observations.replayNaturalEnd.duration-.1,'replay did not naturally reach its end');
   await viewer.evaluate(()=>streamProbe.traceMark('replay-finished'));
   observations.viewportTrace=await viewer.evaluate(()=>({input:streamProbe.viewportTrace.input,scroll:streamProbe.viewportTrace.scroll,marks:streamProbe.viewportTrace.marks}));
   if(!diagnosticOnly){
