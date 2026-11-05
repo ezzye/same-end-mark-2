@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
-const bundle=await build({entryPoints:['src/clip-viewer.ts'],bundle:true,format:'esm',write:false});
-const {createClipViewer}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+const bundle=await build({stdin:{contents:"export {createClipViewer} from './src/clip-viewer';export {createStreamDirector} from './src/stream-director'",resolveDir:process.cwd(),sourcefile:'viewer-test.ts',loader:'ts'},bundle:true,format:'esm',write:false});
+const {createClipViewer,createStreamDirector}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 const tick=()=>new Promise(r=>setImmediate(r));
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject}};
 function setup(n=2,policy,hooks={}){
@@ -131,4 +131,23 @@ test('reconnect during a ready interlude rediscovers the interrupted clip',async
   h.viewer.start('highlights');await tick();assert(h.viewer.readyAutomatic);h.viewer.suspend();h.viewer.reattach();await tick();
   assert.deepEqual(h.calls,['c0','c0']);assert(h.viewer.readyAutomatic);allow=true;h.viewer.wakeAutomatic();await tick();assert.equal(h.viewer.selection.clipId,'c0');
  }finally{h.close()}
+});
+
+test('accepted replay cancels an active director without a stale timed move; invalid and duplicate cues do not',async()=>{
+ let director,moves=0,accepted=0,starts=0;const h=setup(2,undefined,{onAutomaticEnd:()=>director.start(),onReplayAccepted:()=>{accepted++;director.cancel()},onPlaybackStart:()=>{starts++;director.cancel()}}),t=fakeTimers(h);
+ try{
+  director=createStreamDirector({candidates:()=>[{key:'one',kind:'image',words:0,readable:true},{key:'two',kind:'chat',words:4,readable:true}],valid:()=>true,present:()=>{moves++;return true},released(){},now:()=>h.clock});
+  h.viewer.start('highlights');await tick();h.video.ended=true;h.video.dispatchEvent(new Event('ended'));await tick();assert.equal(moves,1);assert(director.waiting);
+  h.viewer.replay({id:'bad',clipId:'c0',issuedAtMs:1000,expiresAtMs:999});assert.equal(accepted,0);assert(director.waiting);
+  h.video.ended=false;const cue={id:'r',clipId:'c0',issuedAtMs:1000,expiresAtMs:50000};h.viewer.replay(cue);assert.equal(accepted,1);assert(!director.waiting);await tick();assert.equal(h.viewer.selection.replayId,'r');
+  h.viewer.replay(cue);assert.equal(accepted,1);assert.equal(starts,2);t.advance(32000);assert.equal(moves,1);assert.equal(h.viewer.selection.replayId,'r');
+ }finally{h.close();t.restore()}
+});
+test('replay queued before natural video end suppresses the interlude and plays in full',async()=>{
+ let director,moves=0,ends=0;const h=setup(2,undefined,{onAutomaticEnd:()=>{ends++;director.start()},onReplayAccepted:()=>director.cancel(),onPlaybackStart:()=>director.cancel()}),t=fakeTimers(h);
+ try{
+  director=createStreamDirector({candidates:()=>[{key:'one',kind:'image',words:0,readable:true}],valid:()=>true,present:()=>{moves++;return true},released(){},now:()=>h.clock});
+  h.viewer.start('highlights');await tick();h.viewer.replay({id:'r',clipId:'c0',issuedAtMs:1000,expiresAtMs:50000});await tick();assert.equal(h.viewer.selection.clipId,'c1');
+  h.video.ended=true;h.video.dispatchEvent(new Event('ended'));await tick();assert.equal(ends,0);assert.equal(moves,0);assert.equal(h.viewer.selection.replayId,'r');t.advance(32000);assert.equal(moves,0);assert.equal(h.viewer.selection.replayId,'r');
+ }finally{h.close();t.restore()}
 });
