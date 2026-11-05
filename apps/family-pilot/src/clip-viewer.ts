@@ -16,7 +16,8 @@ export function createClipViewer(ctx:Context){
  let active:{request:Request;abort:AbortController;idleTimer?:ReturnType<typeof setTimeout>;totalTimer?:ReturnType<typeof setTimeout>;expiryTimer?:ReturnType<typeof setTimeout>}|undefined, pending:Request|undefined, scheduled=false;
  let current:{id:string;replay?:ReplayCue;presentation?:ReplayCue;url:string;expires:number;timer:ReturnType<typeof setTimeout>;handlers:Array<[string,EventListener]>}|undefined;
  let replayConsumed=new Map<string,number>(), consumed=new Set<string>(), seen=new Set<string>(), failed=new Map<string,number>(), reservations:{at:number;bytes:number}[]=[];
- let lastTransfer='',progressTransfer='';
+ let lastTransfer='',progressTransfer='',newestAutomatic=-Infinity;
+ const issued=(c:ClipCard)=>Number.isSafeInteger(c.issuedAtMs)?c.issuedAtMs:0;
  const showTransfer=()=>ctx.transfer([progressTransfer,lastTransfer].filter(Boolean).join(' '));
  let suppressPause=false, playAttempt=0, deferredAuto:Request|undefined, budgetTimer:ReturnType<typeof setTimeout>|undefined;
  const say=(text:string)=>ctx.status(text);
@@ -37,7 +38,7 @@ export function createClipViewer(ctx:Context){
   const list=ctx.cards().filter(c=>c.expiresAtMs>now());
   const live=new Set(list.map(c=>c.clipId));for(const id of seen)if(!live.has(id))seen.delete(id);for(const id of consumed)if(!live.has(id))consumed.delete(id);for(const id of failed.keys())if(!live.has(id))failed.delete(id);
   const fresh=list.filter(c=>!seen.has(c.clipId));for(const c of list)seen.add(c.clipId);
-  if(fresh.length){const newest=fresh[fresh.length-1];if(fresh.length>1||pending?.action==='auto')say('Showing the latest highlight; older highlights remain in the timeline.');if(!pending||pending.action==='auto'&&!pending.replay)pending={id:newest.clipId,action:'auto'};else deferredAuto={id:newest.clipId,action:'auto'}}
+  if(fresh.length){const newest=fresh.reduce((a,b)=>issued(b)>=issued(a)?b:a);if(issued(newest)<newestAutomatic){schedule();return}newestAutomatic=issued(newest);if(fresh.length>1||pending?.action==='auto')say('Showing the latest highlight; older highlights remain in the timeline.');if(!pending||pending.action==='auto'&&!pending.replay)pending={id:newest.clipId,action:'auto'};else deferredAuto={id:newest.clipId,action:'auto'}}
   if(!pending&&!current&&!active&&!paused&&!blocked){const retry=list.filter(c=>!consumed.has(c.clipId)&&failed.has(c.clipId)&&ctx.available(c.clipId)!==failed.get(c.clipId)).at(-1);if(retry)pending={id:retry.clipId,action:'auto'}}
   schedule();
  }
@@ -117,7 +118,7 @@ export function createClipViewer(ctx:Context){
   void Promise.resolve(play).then(()=>{if(current===owned&&stamp===epoch&&attempt===playAttempt){say('Playing clip.');notify()}},()=>{if(current===owned&&stamp===epoch&&attempt===playAttempt){paused=true;blocked=true;say('Playback needs your permission. Press Play this clip to try again.');notify()}});
  }
  return {
-  start(selected:Mode){invalidate();enabled=true;mode=selected;suspended=false;paused=false;blocked=false;userPaused=false;seen=new Set();consumed=new Set();replayConsumed.clear();failed.clear();say(selected==='highlights'?'Watching the latest highlights automatically.':'Pictures are on; choose clips in the timeline.');observe();notify()},
+  start(selected:Mode){invalidate();newestAutomatic=-Infinity;enabled=true;mode=selected;suspended=false;paused=false;blocked=false;userPaused=false;seen=new Set();consumed=new Set();replayConsumed.clear();failed.clear();say(selected==='highlights'?'Watching the latest highlights automatically.':'Pictures are on; choose clips in the timeline.');observe();notify()},
   stop(){invalidate();enabled=false;suspended=false;paused=false;blocked=false;userPaused=true;seen.clear();consumed.clear();replayConsumed.clear();failed.clear();say('Automatic viewing is off.');notify()},
   suspend(){const retained=pending?.replay?pending:active?.request.replay?active.request:current?.replay?{id:current.id,action:'auto' as const,replay:current.replay,presentation:current.presentation}:undefined;for(const queued of [pending,deferredAuto])if(queued?.action==='auto'&&!queued.replay)seen.delete(queued.id);const interrupted=current?.id||active?.request.id||pending?.id;if(interrupted&&!consumed.has(interrupted))seen.delete(interrupted);suspended=true;invalidate();if(retained&&retained.replay!.expiresAtMs>now())pending=retained;say('Reconnecting to the same room…');notify()},
   reattach(){suspended=false;if(enabled){say(paused?'Reconnected. Playback is paused; choose a clip to resume.':'Reconnected. Watching for highlights.');observe()}notify()},

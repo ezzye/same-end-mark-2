@@ -1,5 +1,6 @@
-import {CLIP_MAX_AGE,CLIP_MAX_BYTES,CLIP_MAX_OBJECTS,CLIP_MANIFEST_MIME,signClipCard,validateClipCard,validateClipManifest,type ClipCard,type ClipManifest} from './clip-contract';
+import {CLIP_MAX_AGE,CLIP_MAX_OBJECTS,CLIP_MANIFEST_MIME,signClipCard,validateClipCard,validateClipManifest,type ClipCard,type ClipManifest} from './clip-contract';
 import {randomKey} from './authority';
+import {CLIP_ROOM_CARD_LIMIT, CLIP_ROOM_RETAINED_BYTES, CLIP_INVENTORY_CHUNK, CLIP_AVAILABILITY_TTL_MS, CLIP_INVENTORY_REFRESH_MS} from './clip-policy';
 import {createClipDisk} from './clip-disk';
 import {deleteClipStorage} from './clip-storage';
 import {verifyObjectBytes} from './object-integrity';
@@ -7,38 +8,131 @@ import type {MediaInput,ObjectDescriptor,PeerEngine} from './contracts';
 const encoder=new TextEncoder(), decoder=new TextDecoder('utf-8',{fatal:true});
 export type ClipProgress={clipId:string;verifiedBytes:number;totalBytes:number;source:'peer'|'local'};
 type Stored={card:ClipCard;items:{descriptor:ObjectDescriptor;bytes:Uint8Array}[]};
-type Context={roomId:string;sourceKey:string;engine:PeerEngine;privateKey?:CryptoKey;current:()=>boolean;peers:()=>string[];send:(id:string,raw:string)=>boolean;canForward:()=>boolean;changed:()=>void;storageStatus?:(message:string)=>void};
+type Context={roomId:string;sourceKey:string;engine:PeerEngine;privateKey?:CryptoKey;current:()=>boolean;peers:()=>string[];send:(id:string,raw:string)=>boolean;canForward:()=>boolean;changed:()=>void;storageStatus?:(message:string)=>void;protectedClipIds?:()=>readonly string[];keepObject?:(hash:string)=>boolean};
 export function createClipRoom(added?:(card:ClipCard)=>void){
  const emitAdded=(card:ClipCard)=>{try{added?.(card)}catch{/* Rendering observers cannot undo an accepted clip. */}};
- let ctx:Context|undefined,version=0,busy=false;const disk=createClipDisk();const syncing=new Map<string,number>();const diskOnly=new Set<string>();const cards=new Map<string,ClipCard>(),stored=new Map<string,Stored>(),availability=new Map<string,Set<string>>();let used=0;
+ let ctx:Context|undefined,version=0,busy=false;const disk=createClipDisk();const syncing=new Map<string,number>(), lastSync=new Map<string,{wall:number;mono:number}>();const diskOnly=new Set<string>(), evictedDiskCards=new Map<string,number>();const cards=new Map<string,ClipCard>(),stored=new Map<string,Stored>(),availability=new Map<string,Map<string,{wall:number;mono:number}>>(), pins=new Map<string,Set<symbol>>();let used=0, lastRefresh: {wall:number;mono:number}|undefined;
  const check=(c:Context,v:number)=>{if(ctx!==c||v!==version||!c.current())throw new DOMException('Clip cancelled','AbortError')};
- const purge=()=>{disk.expire();const now=Date.now(),expired:string[]=[];for(const [id,card] of cards)if(card.expiresAtMs<=now){cards.delete(id);const old=stored.get(id);if(old){used-=old.items.reduce((n,x)=>n+x.bytes.length,0);expired.push(...old.items.map(x=>x.descriptor.infoHash));stored.delete(id)}for(const set of availability.values())set.delete(id)}for(const hash of expired)if(![...stored.values()].some(item=>item.items.some(x=>x.descriptor.infoHash===hash)))ctx?.engine.drop(hash)};
+ const stamp=()=>({wall:Date.now(),mono:typeof performance==='undefined'?Date.now():performance.now()});
+ const elapsed=(from:{wall:number;mono:number},to=stamp())=>Math.max(0,to.wall-from.wall,to.mono-from.mono);
+ const protectedIds=()=>new Set([...pins.keys(),...(ctx?.protectedClipIds?.()||[])]);
+ const hasLocal=(id:string)=>stored.has(id)||disk.has(id);
+ const referenced=(hash:string)=>[...stored.values()].some(item=>item.items.some(part=>part.descriptor.infoHash===hash))||!!ctx?.keepObject?.(hash);
+ const dropHashes=(hashes:string[],retain:ReadonlySet<string>=new Set())=>{for(const hash of hashes)if(!retain.has(hash)&&!referenced(hash))ctx?.engine.drop(hash)};
  const notify=()=>{try{ctx?.changed()}catch{/* An observer cannot undo an accepted clip. */}};
- const send=(id:string,value:unknown)=>{const raw=JSON.stringify(value);if(raw.length<=4096)ctx?.send(id,raw)};
+ const send=(id:string,value:unknown)=>{const raw=JSON.stringify(value);if(encoder.encode(raw).length<=4096)ctx?.send(id,raw)};
  const broadcast=(value:unknown)=>{for(const id of ctx?.peers()||[])send(id,value)};
- const announce=async(id:string)=>{const c=ctx,v=version;if(syncing.get(id)===v)return;syncing.set(id,v);try{purge();for(const card of cards.values()){if(!c||ctx!==c||v!==version||!c.current()||!c.peers().includes(id))return;if(diskOnly.has(card.clipId)){const ok=await disk.authorize('');if(!c||ctx!==c||v!==version||!c.current())return;if(!ok||!disk.has(card.clipId))continue}send(id,card);await new Promise(r=>setTimeout(r,250))}if(ctx===c&&v===version&&c?.canForward()){const authorized=await disk.authorize('');if(ctx!==c||v!==version||!c.current())return;const ids=[...cards.keys()].filter(key=>stored.has(key)||(authorized&&disk.has(key)));if(ids.length)send(id,{type:'clip-have',clipIds:ids})}}finally{if(syncing.get(id)===v)syncing.delete(id)}};
- function attach(c:Context){ctx=c;version++;disk.rebind({roomId:c.roomId,sourceKey:c.sourceKey,engine:c.engine,current:c.current,status:message=>c.storageStatus?.(message),released:hashes=>dropReleased(c,hashes)});purge();notify()}
+ const chunks=(ids:string[],fn:(ids:string[])=>void)=>{for(let i=0;i<ids.length;i+=CLIP_INVENTORY_CHUNK)fn(ids.slice(i,i+CLIP_INVENTORY_CHUNK))};
+ function withdraw(ids:string[]){chunks(ids,part=>broadcast({type:'clip-withdraw',clipIds:part}))}
+ function removeMemory(id:string,retain:ReadonlySet<string>=new Set()){
+  const old=stored.get(id);if(!old)return;
+  stored.delete(id);used-=old.items.reduce((n,x)=>n+x.bytes.length,0);
+  dropHashes(old.items.map(x=>x.descriptor.infoHash),retain);
+  if(!hasLocal(id))withdraw([id]);
+ }
+ function purge(){
+  disk.expire();const now=Date.now(),clock=stamp();for(const [id,expires] of evictedDiskCards)if(expires<=now)evictedDiskCards.delete(id);
+  for(const [id,card] of cards)if(card.expiresAtMs<=now){cards.delete(id);removeMemory(id);diskOnly.delete(id);for(const set of availability.values())set.delete(id)}
+  for(const [peer,claims] of availability){for(const [id,at] of claims)if(!cards.has(id)||elapsed(at,clock)>=CLIP_AVAILABILITY_TTL_MS)claims.delete(id);if(!claims.size)availability.delete(peer)}
+ }
+ function planMemory(bytes:number):string[]{
+  if(!Number.isSafeInteger(bytes)||bytes<0||bytes>CLIP_ROOM_RETAINED_BYTES)throw Error('Not enough room in the temporary clip memory');
+  const protectedSet=protectedIds();let remaining=used;const victims:string[]=[];
+  const candidates=[...stored.values()].filter(x=>!protectedSet.has(x.card.clipId)).sort((a,b)=>a.card.issuedAtMs-b.card.issuedAtMs||a.card.clipId.localeCompare(b.card.clipId));
+  for(const item of candidates){if(remaining+bytes<=CLIP_ROOM_RETAINED_BYTES)break;victims.push(item.card.clipId);remaining-=item.items.reduce((n,x)=>n+x.bytes.length,0)}
+  if(remaining+bytes>CLIP_ROOM_RETAINED_BYTES)throw Error('Not enough room in the temporary clip memory');
+  return victims;
+ }
+ function cardVictim(incoming:ClipCard):ClipCard|undefined{
+  if(cards.size<CLIP_ROOM_CARD_LIMIT)return;
+  const protectedSet=protectedIds();
+  const oldest=[...cards.values()].filter(card=>!protectedSet.has(card.clipId)).sort((a,b)=>a.issuedAtMs-b.issuedAtMs||a.clipId.localeCompare(b.clipId))[0];
+  if(!oldest||oldest.issuedAtMs>incoming.issuedAtMs)throw Error('Room clip limit reached');
+  if(disk.has(oldest.clipId)&&evictedDiskCards.size>=256&&!evictedDiskCards.has(oldest.clipId))throw Error('Older browser copies are still being removed');
+  return oldest;
+ }
+ function evictCard(card:ClipCard,retain:ReadonlySet<string>=new Set()){
+  cards.delete(card.clipId);removeMemory(card.clipId,retain);diskOnly.delete(card.clipId);withdraw([card.clipId]);
+  for(const set of availability.values())set.delete(card.clipId);
+  if(disk.has(card.clipId)){
+   evictedDiskCards.set(card.clipId,card.expiresAtMs);const c=ctx,v=version;
+   void disk.discardById(card.clipId).then(()=>{if(ctx===c&&version===v&&!disk.has(card.clipId))evictedDiskCards.delete(card.clipId)}).catch(()=>{if(ctx===c&&version===v)c?.storageStatus?.('An older browser copy could not be removed; it is no longer shown in the room.')});
+  }
+ }
+ function makeCardRoom(incoming:ClipCard){try{const victim=cardVictim(incoming);if(victim)evictCard(victim);return true}catch{return false}}
+ function pin(id:string){
+  const token=Symbol(), active=pins.get(id)||new Set<symbol>();active.add(token);pins.set(id,active);
+  return ()=>{const current=pins.get(id);if(!current)return;current.delete(token);if(!current.size)pins.delete(id)};
+ }
+ const announce=async(id:string)=>{const c=ctx,v=version;if(syncing.get(id)===v)return;syncing.set(id,v);try{purge();for(const card of [...cards.values()].sort((a,b)=>b.issuedAtMs-a.issuedAtMs||a.clipId.localeCompare(b.clipId))){if(!c||ctx!==c||v!==version||!c.current()||!c.peers().includes(id))return;send(id,card);await new Promise(r=>setTimeout(r,250))}if(ctx===c&&v===version&&c?.canForward()){const authorized=await disk.authorize('');if(ctx!==c||v!==version||!c.current())return;const ids=[...cards.keys()].filter(key=>stored.has(key)||(authorized&&disk.has(key)));chunks(ids,part=>send(id,{type:'clip-have',clipIds:part}))}}finally{if(syncing.get(id)===v)syncing.delete(id)}};
+ async function refreshInventory(){
+  const c=ctx,v=version;if(!c||!c.current()||!c.canForward())return;
+  const authorized=await disk.authorize('');if(ctx!==c||v!==version||!c.current()||!c.canForward())return;
+  const ids=[...cards.keys()].filter(id=>stored.has(id)||(authorized&&disk.has(id)));
+  for(const peer of c.peers())chunks(ids,part=>send(peer,{type:'clip-have',clipIds:part}));
+ }
+ function tick(){const current=ctx,clock=stamp();if(current?.current())for(const peer of current.peers()){const previous=lastSync.get(peer);if(!previous||elapsed(previous,clock)>=45000){lastSync.set(peer,clock);void announce(peer).catch(()=>{})}}const before=[...availability.values()].reduce((n,claims)=>n+claims.size,0);purge();if(before!==[...availability.values()].reduce((n,claims)=>n+claims.size,0))notify();if(!lastRefresh||elapsed(lastRefresh,clock)>=CLIP_INVENTORY_REFRESH_MS){lastRefresh=clock;void refreshInventory().catch(()=>{})}}
+ function removed(ids:string[]){const gone=ids.filter(id=>!hasLocal(id));for(const id of gone)diskOnly.delete(id);if(gone.length){withdraw(gone);notify()}}
+ function diskContext(c:Context,v:number){return {roomId:c.roomId,sourceKey:c.sourceKey,engine:c.engine,current:()=>ctx===c&&version===v&&c.current(),status:(message:string)=>{if(ctx===c&&version===v)c.storageStatus?.(message)},released:(hashes:string[])=>{if(ctx===c&&version===v)dropReleased(c,hashes)},removed:(ids:string[])=>{if(ctx===c&&version===v)removed(ids)}}}
+ function attach(c:Context){ctx=c;version++;lastSync.clear();lastRefresh=undefined;disk.rebind(diskContext(c,version));purge();notify()}
  async function restore(){const c=ctx;if(!c)return;const v=version;purge();for(const item of stored.values()){for(const part of item.items){check(c,v);const actual=await c.engine.put({...part.descriptor,bytes:part.bytes});check(c,v);if(actual.infoHash!==part.descriptor.infoHash||actual.sha256!==part.descriptor.sha256)throw Error('Clip restoration failed')}if(!item.items.every(x=>c.engine.has(x.descriptor.infoHash)))throw Error('Clip no longer available')}notify()}
  async function publish(caption:string,objects:MediaInput[],durationMs:number,signal:AbortSignal,ownerCurrent:()=>boolean=()=>true){
   const c=ctx;if(!c?.privateKey||busy)throw Error('Clip capture unavailable');const v=version;const assertCurrent=()=>{check(c,v);if(signal.aborted||!ownerCurrent())throw new DOMException('Clip cancelled','AbortError')};busy=true;notify();const added:string[]=[];let committed=false;try{
-   purge();if(cards.size>=12)throw Error('Room clip limit reached');if(!caption.trim()||caption.length>120)throw Error('Enter a caption of up to 120 characters');if(objects.length<2||objects.length>CLIP_MAX_OBJECTS||durationMs<1||durationMs>180000)throw Error('Clip is incomplete or too long');
-   const size=objects.reduce((n,x)=>n+x.bytes.length,0);if(size+used+65536>CLIP_MAX_BYTES)throw Error('Not enough room in the temporary clip memory');
+   purge();if(!caption.trim()||caption.length>120)throw Error('Enter a caption of up to 120 characters');if(objects.length<2||objects.length>CLIP_MAX_OBJECTS||durationMs<1||durationMs>180000)throw Error('Clip is incomplete or too long');
+   const size=objects.reduce((n,x)=>n+x.bytes.length,0);planMemory(size+65536);
    const parts:{descriptor:ObjectDescriptor;bytes:Uint8Array}[]=[];for(const object of objects){assertCurrent();const descriptor=await c.engine.put(object);added.push(descriptor.infoHash);assertCurrent();parts.push({descriptor,bytes:object.bytes})}
    const clipId=randomKey(),manifest:ClipManifest={version:'semk2-clip-manifest/1',roomId:c.roomId,sourceKey:c.sourceKey,clipId,objects:parts.map(p=>p.descriptor)},manifestBytes=encoder.encode(JSON.stringify(manifest));
-   if(manifestBytes.length>65536||used+size+manifestBytes.length>CLIP_MAX_BYTES)throw Error('Clip manifest exceeds available memory');
+   if(manifestBytes.length>65536||size+manifestBytes.length>CLIP_ROOM_RETAINED_BYTES)throw Error('Clip manifest exceeds available memory');
    const md=await c.engine.put({kind:'init',track:'muxed',sequence:0,mediaStartMs:0,durationMs:0,mime:CLIP_MANIFEST_MIME,codecConfigId:'clip-manifest/1',bytes:manifestBytes});added.push(md.infoHash);assertCurrent();
    const now=Date.now(),unsigned={type:'clip-card' as const,version:'semk2-clip/1' as const,roomId:c.roomId,sourceKey:c.sourceKey,clipId,caption:caption.trim(),issuedAtMs:now,expiresAtMs:now+CLIP_MAX_AGE,durationMs,totalBytes:size,objectCount:parts.length,manifest:md};
    const card=await signClipCard(unsigned,c.privateKey);assertCurrent();validateClipCard(card,c.roomId,c.sourceKey);validateClipManifest(manifest,card);
    const all=[{descriptor:md,bytes:manifestBytes},...parts];if(!all.every(x=>c.engine.has(x.descriptor.infoHash)))throw Error('Clip could not be retained');
-   let saved:string|false=false;if(disk.enabled)saved=await disk.save(card,all,signal);let authorized=false;try{assertCurrent();authorized=await disk.authorize('');assertCurrent();if(saved&&!authorized){await disk.discard(clipId,saved).catch(()=>{});saved=false;assertCurrent()}}catch(error){if(saved)await disk.discard(clipId,saved).catch(()=>{});throw error}cards.set(clipId,card);if(saved)diskOnly.add(clipId);if(!saved){used+=size+manifestBytes.length;stored.set(clipId,{card,items:all})}else for(const part of all)if(![...stored.values()].some(other=>other.items.some(p=>p.descriptor.infoHash===part.descriptor.infoHash)))c.engine.drop(part.descriptor.infoHash);committed=true;emitAdded(card);broadcast(card);if(c.canForward()&&(authorized||stored.has(clipId)))broadcast({type:'clip-have',clipIds:[clipId]});notify();return card;
-  }finally{if(!committed)for(const hash of added)if(![...stored.values()].some(item=>item.items.some(x=>x.descriptor.infoHash===hash)))c.engine.drop(hash);if(v===version){busy=false;notify()}}
+   cardVictim(card);
+   let saved:string|false=false,authorized=false;
+   try {
+    if(disk.enabled)saved=await disk.save(card,all,signal,[...protectedIds()]);
+    assertCurrent();authorized=await disk.authorize('');assertCurrent();
+    if(saved&&!authorized){await disk.discard(clipId,saved).catch(()=>{});saved=false;assertCurrent()}
+    const victim=cardVictim(card), memoryVictims=saved?[]:planMemory(size+manifestBytes.length);
+    assertCurrent();
+    const staged=new Set(added);if(victim)evictCard(victim,staged);for(const id of memoryVictims)removeMemory(id,staged);
+    cards.set(clipId,card);if(saved)diskOnly.add(clipId);
+    if(!saved){used+=size+manifestBytes.length;stored.set(clipId,{card,items:all})}else dropHashes(all.map(part=>part.descriptor.infoHash));
+    committed=true;
+   } catch(error) {
+    if(saved&&ctx===c&&version===v)await disk.discard(clipId,saved).catch(()=>{});
+    throw error;
+   }
+   emitAdded(card);broadcast(card);if(c.canForward()&&(authorized||stored.has(clipId)))broadcast({type:'clip-have',clipIds:[clipId]});notify();return card;
+  }finally{if(!committed&&ctx===c&&v===version)dropHashes(added);if(ctx===c&&v===version){busy=false;notify()}}
  }
- function receive(peer:string,raw:string){const c=ctx;if(!c||raw.length>4096)return false;let m:any;try{m=JSON.parse(raw)}catch{return false}if(!m||typeof m!=='object'||Array.isArray(m))return false;
+ function receive(peer:string,raw:string){
+  const c=ctx;if(!c||!c.current()||!c.peers().includes(peer)||encoder.encode(raw).length>4096)return false;
+  let m:any;try{m=JSON.parse(raw)}catch{return false}if(!m||typeof m!=='object'||Array.isArray(m))return false;
   if(m.type==='clip-hello'&&Object.keys(m).length===1){void announce(peer);return true}
-  if(m.type==='clip-have'&&Object.keys(m).length===2&&Array.isArray(m.clipIds)&&m.clipIds.length<=12&&m.clipIds.every((id:unknown)=>typeof id==='string'&&cards.has(id))){let ids=availability.get(peer);if(!ids){ids=new Set();availability.set(peer,ids)}let changed=false;for(const id of m.clipIds)if(ids.size<12&&!ids.has(id)){ids.add(id);changed=true}if(changed)notify();return true}
-  if(m.type!=='clip-card')return false;try{purge();const card=validateClipCard(m,c.roomId,c.sourceKey);const old=cards.get(card.clipId);if(old&&JSON.stringify(old)!==JSON.stringify(card))return true;if(!old&&cards.size<12){cards.set(card.clipId,card);emitAdded(card);notify()}diskOnly.delete(card.clipId);return true}catch{return true}
+  if(m.type==='clip-have'||m.type==='clip-withdraw'){
+   if(Object.keys(m).length!==2||!Array.isArray(m.clipIds)||m.clipIds.length>CLIP_INVENTORY_CHUNK||!m.clipIds.every((id:unknown)=>typeof id==='string'&&id.length<=64))return true;
+   purge();let claims=availability.get(peer);if(!claims){claims=new Map();availability.set(peer,claims)}
+   for(const id of m.clipIds){if(m.type==='clip-withdraw')claims.delete(id);else if(cards.has(id)&&(claims.has(id)||claims.size<CLIP_ROOM_CARD_LIMIT))claims.set(id,stamp())}
+   notify();return true;
+  }
+  if(m.type!=='clip-card')return false;
+  try{purge();const card=validateClipCard(m,c.roomId,c.sourceKey);const old=cards.get(card.clipId);if(old&&JSON.stringify(old)!==JSON.stringify(card))return true;if(!old&&makeCardRoom(card)){cards.set(card.clipId,card);emitAdded(card);notify()}return true}catch{return true}
  }
- async function download(id:string,signal:AbortSignal,onProgress?:(progress:ClipProgress)=>void){const c=ctx;if(!c||busy)throw Error('Another clip operation is in progress');const v=version;purge();const card=cards.get(id);if(!card)throw Error('Clip expired');const assertCurrent=()=>{check(c,v);if(signal.aborted||card.expiresAtMs<=Date.now()||cards.get(id)!==card)throw new DOMException('Clip expired or cancelled','AbortError')};const report=(verifiedBytes:number,source:'peer'|'local')=>{assertCurrent();try{onProgress?.({clipId:id,verifiedBytes,totalBytes:card.totalBytes,source})}catch{/* Progress observers cannot affect accepted data. */}};const cached=stored.get(id);if(cached){assertCurrent();report(card.totalBytes,'local');assertCurrent();return cached.items.slice(1).map(x=>x.bytes)}if(disk.has(id)){busy=true;notify();try{const bytes=await disk.readClip(id,signal);assertCurrent();report(card.totalBytes,'local');assertCurrent();return bytes}finally{if(v===version){busy=false;notify()}}}if(used+card.totalBytes+card.manifest.lengthBytes>CLIP_MAX_BYTES)throw Error('Not enough room in the temporary clip memory');busy=true;notify();const added:string[]=[];let committed=false;try{
+ function canSend(peer:string,raw:string){
+  const c=ctx;if(!c||!c.current()||!c.peers().includes(peer)||encoder.encode(raw).length>4096)return false;
+  let m:any;try{m=JSON.parse(raw)}catch{return false}
+  if(m?.type==='clip-hello')return Object.keys(m).length===1;
+  if(m?.type==='clip-card'){const card=cards.get(m.clipId);return !!card&&JSON.stringify(card)===raw}
+  if(m?.type==='clip-have'||m?.type==='clip-withdraw'){
+   return Object.keys(m).length===2&&Array.isArray(m.clipIds)&&m.clipIds.length>0&&m.clipIds.length<=CLIP_INVENTORY_CHUNK&&m.clipIds.every((id:unknown)=>typeof id==='string'&&(m.type==='clip-have'?c.canForward()&&cards.has(id)&&hasLocal(id):!cards.has(id)||!hasLocal(id)));
+  }
+  return false;
+ }
+ async function download(id:string,signal:AbortSignal,onProgress?:(progress:ClipProgress)=>void){
+  const release=pin(id);try{return await downloadInner(id,signal,onProgress)}finally{release()}
+ }
+ async function downloadInner(id:string,signal:AbortSignal,onProgress?:(progress:ClipProgress)=>void){const c=ctx;if(!c||busy)throw Error('Another clip operation is in progress');const v=version;purge();const card=cards.get(id);if(!card)throw Error('Clip expired');const assertCurrent=()=>{check(c,v);if(signal.aborted||card.expiresAtMs<=Date.now()||cards.get(id)!==card)throw new DOMException('Clip expired or cancelled','AbortError')};const report=(verifiedBytes:number,source:'peer'|'local')=>{assertCurrent();try{onProgress?.({clipId:id,verifiedBytes,totalBytes:card.totalBytes,source})}catch{/* Progress observers cannot affect accepted data. */}};const cached=stored.get(id);if(cached){assertCurrent();report(card.totalBytes,'local');assertCurrent();return cached.items.slice(1).map(x=>x.bytes)}if(disk.has(id)){busy=true;notify();try{const bytes=await disk.readClip(id,signal);assertCurrent();report(card.totalBytes,'local');assertCurrent();return bytes}finally{if(v===version){busy=false;notify()}}}planMemory(card.totalBytes+card.manifest.lengthBytes);busy=true;notify();const added:string[]=[];let committed=false;try{
   const suppliers=()=>c.peers().filter(p=>availability.get(p)?.has(id));const source=suppliers();if(!source.length)throw Error('Clip is not currently available from connected peers');
   const manifestBytes=await c.engine.fetch(card.manifest,source,signal);added.push(card.manifest.infoHash);check(c,v);if(signal.aborted)throw new DOMException('Clip cancelled','AbortError');const manifest=validateClipManifest(JSON.parse(decoder.decode(manifestBytes)),card);
   const parts:{descriptor:ObjectDescriptor;bytes:Uint8Array}[]=[{descriptor:card.manifest,bytes:manifestBytes}];let verifiedBytes=0,reportedBytes=0;for(const descriptor of manifest.objects){
@@ -47,21 +141,37 @@ export function createClipRoom(added?:(card:ClipCard)=>void){
    let data:Uint8Array;try{data=await c.engine.fetch(descriptor,suppliers(),signal,progress)}finally{open=false}
    added.push(descriptor.infoHash);assertCurrent();parts.push({descriptor,bytes:data});verifiedBytes+=data.byteLength;if(verifiedBytes>reportedBytes){reportedBytes=verifiedBytes;report(verifiedBytes,'peer')}
   }
-  assertCurrent();if(!parts.every(x=>c.engine.has(x.descriptor.infoHash)))throw Error('Clip could not be retained');let saved:string|false=false;if(disk.enabled)saved=await disk.save(card,parts,signal);let authorized=false;try{assertCurrent();authorized=await disk.authorize('');assertCurrent();if(saved&&!authorized){await disk.discard(id,saved).catch(()=>{});saved=false;assertCurrent()}}catch(error){if(saved)await disk.discard(id,saved).catch(()=>{});throw error}if(!saved){used+=parts.reduce((n,x)=>n+x.bytes.length,0);stored.set(id,{card,items:parts})}else{diskOnly.add(id);for(const part of parts)if(![...stored.values()].some(other=>other.items.some(p=>p.descriptor.infoHash===part.descriptor.infoHash)))c.engine.drop(part.descriptor.infoHash)}committed=true;if(c.canForward()&&(authorized||stored.has(id)))broadcast({type:'clip-have',clipIds:[id]});notify();return parts.slice(1).map(x=>x.bytes);
- }finally{if(!committed)for(const hash of added)if(![...stored.values()].some(item=>item.items.some(x=>x.descriptor.infoHash===hash)))c.engine.drop(hash);if(v===version){busy=false;notify()}}}
+  assertCurrent();if(!parts.every(x=>c.engine.has(x.descriptor.infoHash)))throw Error('Clip could not be retained');
+  let saved:string|false=false,authorized=false;
+  try {
+   if(disk.enabled)saved=await disk.save(card,parts,signal,[...protectedIds()]);
+   assertCurrent();authorized=await disk.authorize('');assertCurrent();
+   if(saved&&!authorized){await disk.discard(id,saved).catch(()=>{});saved=false;assertCurrent()}
+   const memoryVictims=saved?[]:planMemory(card.totalBytes+card.manifest.lengthBytes);
+   assertCurrent();const staged=new Set(added);for(const victim of memoryVictims)removeMemory(victim,staged);
+   if(!saved){used+=parts.reduce((n,x)=>n+x.bytes.length,0);stored.set(id,{card,items:parts})}
+   else{diskOnly.add(id);dropHashes(parts.map(part=>part.descriptor.infoHash))}
+   committed=true;
+  } catch(error) {
+   if(saved&&ctx===c&&version===v)await disk.discard(id,saved).catch(()=>{});
+   throw error;
+  }
+  if(c.canForward()&&(authorized||stored.has(id)))broadcast({type:'clip-have',clipIds:[id]});notify();return parts.slice(1).map(x=>x.bytes);
+ }finally{if(!committed&&ctx===c&&v===version)dropHashes(added);if(ctx===c&&v===version){busy=false;notify()}}}
  async function audioInput(id:string,signal:AbortSignal){
   const c=ctx,v=version;if(!c)throw Error('Clip unavailable');
-  const parts=await download(id,signal);check(c,v);purge();const card=cards.get(id);if(!card||signal.aborted)throw Error('Clip expired or cancelled');
+  const release=pin(id);try{const parts=await download(id,signal);check(c,v);purge();const card=cards.get(id);if(!card||signal.aborted)throw Error('Clip expired or cancelled');
   const cached=stored.get(id),entry=cached?.items[0]||await disk.load(card.manifest.infoHash);check(c,v);
   if(!entry||!await verifyObjectBytes(entry.bytes,card.manifest))throw Error('Clip manifest integrity failed');
   const manifest=validateClipManifest(JSON.parse(decoder.decode(entry.bytes)),card);
   for(let i=0;i<parts.length;i++){check(c,v);if(signal.aborted||card.expiresAtMs<=Date.now())throw Error('Clip expired or cancelled');if(!await verifyObjectBytes(parts[i],manifest.objects[i]))throw Error('Clip audio integrity failed')}
-  check(c,v);if(signal.aborted||card.expiresAtMs<=Date.now())throw Error('Clip expired or cancelled');return {card,parts};
+  check(c,v);if(signal.aborted||card.expiresAtMs<=Date.now())throw Error('Clip expired or cancelled');return {card,parts};}finally{release()}
  }
- function dropReleased(c:Context,hashes:string[]){for(const hash of hashes)if(![...stored.values()].some(item=>item.items.some(part=>part.descriptor.infoHash===hash)))c.engine.drop(hash)}
- function offload(id:string,c:Context){const item=stored.get(id);if(!item)return;stored.delete(id);diskOnly.add(id);used-=item.items.reduce((n,x)=>n+x.bytes.length,0);for(const x of item.items)if(![...stored.values()].some(other=>other.items.some(p=>p.descriptor.infoHash===x.descriptor.infoHash)))c.engine.drop(x.descriptor.infoHash)}
- async function enableStorage(){const c=ctx;if(!c||busy)throw Error('Finish the current clip operation first');const v=version;busy=true;notify();try{const restored=await disk.enable({roomId:c.roomId,sourceKey:c.sourceKey,engine:c.engine,current:c.current,status:message=>c.storageStatus?.(message),released:hashes=>dropReleased(c,hashes)});check(c,v);for(const card of restored){const old=cards.get(card.clipId);if(!old&&cards.size<12){cards.set(card.clipId,card);diskOnly.add(card.clipId);emitAdded(card)}}for(const [id,item] of [...stored]){if(await disk.save(item.card,item.items)){check(c,v);offload(id,c)}}for(const id of c.peers())void announce(id);notify()}finally{if(v===version){busy=false;notify()}}}
- async function deleteStorage(roomId:string,sourceKey:string){if(ctx)dropReleased(ctx,disk.hashes());disk.close();await deleteClipStorage(roomId,sourceKey)}
+ function dropReleased(c:Context,hashes:string[]){if(ctx===c)dropHashes(hashes)}
+ function offload(id:string,c:Context){const item=stored.get(id);if(!item)return;stored.delete(id);diskOnly.add(id);used-=item.items.reduce((n,x)=>n+x.bytes.length,0);dropHashes(item.items.map(x=>x.descriptor.infoHash))}
+ async function enableStorage(){const c=ctx;if(!c||busy)throw Error('Finish the current clip operation first');const v=version;busy=true;notify();try{const restored=await disk.enable(diskContext(c,v));check(c,v);for(const card of restored){if(evictedDiskCards.has(card.clipId))continue;const old=cards.get(card.clipId);if(!old&&makeCardRoom(card)){cards.set(card.clipId,card);diskOnly.add(card.clipId);emitAdded(card)}}for(const [id,item] of [...stored]){if(await disk.save(item.card,item.items,undefined,[...protectedIds()])){check(c,v);offload(id,c)}}for(const id of c.peers())void announce(id);notify()}finally{if(v===version){busy=false;notify()}}}
+ function closeStorage(){const ids=[...cards.keys()].filter(id=>disk.has(id));if(ctx)dropReleased(ctx,disk.hashes());disk.close();removed(ids)}
+ async function deleteStorage(roomId:string,sourceKey:string){closeStorage();await deleteClipStorage(roomId,sourceKey)}
  async function clearStorage(){await disk.clear();notify()}
- return {attach,restore,publish,receive,download,audioInput,enableStorage,deleteStorage,clearStorage,closeStorage:()=>{if(ctx)dropReleased(ctx,disk.hashes());disk.close()},storageEnabled:()=>disk.enabled,authorizeObject:async(hash:string)=>await disk.authorize(hash)||[...stored.values()].some(item=>item.items.some(part=>part.descriptor.infoHash===hash)),loadObject:(hash:string)=>disk.load(hash),get diskBytes(){return disk.bytes},ready(id:string){send(id,{type:'clip-hello'})},forgetPeer(id:string){if(availability.delete(id))notify()},available(id:string){purge();if(!ctx||!cards.has(id))return 0;return ctx.peers().filter(peer=>availability.get(peer)?.has(id)).length},list(){purge();return [...cards.values()]},has(id:string){purge();return stored.has(id)||disk.has(id)},get used(){purge();return used},get busy(){return busy},canServeHash(hash:string){purge();return [...stored.values()].some(item=>item.items.some(part=>part.descriptor.infoHash===hash))||disk.hasHash(hash)},clear(){version++;ctx=undefined;disk.close();diskOnly.clear();cards.clear();stored.clear();availability.clear();used=0;busy=false},detach(){version++;ctx=undefined;availability.clear();busy=false}};
+ return {attach,restore,publish,receive,canSend,tick,download,audioInput,enableStorage,deleteStorage,clearStorage,closeStorage,storageEnabled:()=>disk.enabled,authorizeObject:async(hash:string)=>await disk.authorize(hash)||[...stored.values()].some(item=>item.items.some(part=>part.descriptor.infoHash===hash)),loadObject:(hash:string)=>disk.load(hash),get diskBytes(){return disk.bytes},ready(id:string){send(id,{type:'clip-hello'})},forgetPeer(id:string){lastSync.delete(id);if(availability.delete(id))notify()},available(id:string){purge();if(!ctx||!cards.has(id))return 0;return ctx.peers().filter(peer=>availability.get(peer)?.has(id)).length},list(){purge();return [...cards.values()]},has(id:string){purge();return cards.has(id)&&hasLocal(id)},get used(){purge();return used},get busy(){return busy},ownsObject(hash:string){return [...stored.values()].some(item=>item.items.some(part=>part.descriptor.infoHash===hash))||disk.hasHash(hash)},canServeHash(hash:string){purge();return [...stored.values()].some(item=>item.items.some(part=>part.descriptor.infoHash===hash))||disk.hasHash(hash)},clear(){version++;ctx=undefined;disk.close();diskOnly.clear();evictedDiskCards.clear();cards.clear();stored.clear();availability.clear();pins.clear();lastSync.clear();lastRefresh=undefined;used=0;busy=false},detach(){version++;ctx=undefined;availability.clear();lastSync.clear();lastRefresh=undefined;busy=false}};
 }

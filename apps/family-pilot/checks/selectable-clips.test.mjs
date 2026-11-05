@@ -27,3 +27,270 @@ test('abort or detach after a verified fetch prevents stale progress and final a
 test('piece progress within a media object maps to bounded monotone clip bytes before full object completion',async()=>{const f=await setup(),events=[];f.guest.receive('host',JSON.stringify(f.card));f.guest.receive('host',JSON.stringify({type:'clip-have',clipIds:[f.card.clipId]}));const original=f.viewer.fetch.bind(f.viewer);let release,entered,old;const gate=new Promise(r=>release=r),ready=new Promise(r=>entered=r);f.viewer.fetch=async(d,peers,signal,progress)=>{if(d.sequence===0&&d.mime!==f.card.manifest.mime){old=progress;progress({verifiedBytes:1,totalBytes:2});return original(d,peers,signal)}if(d.sequence===1){progress({verifiedBytes:1,totalBytes:3});progress({verifiedBytes:1,totalBytes:3});progress({verifiedBytes:4,totalBytes:3});progress({verifiedBytes:2,totalBytes:4});old({verifiedBytes:2,totalBytes:2});entered();await gate}return original(d,peers,signal)};const pending=f.guest.download(f.card.clipId,new AbortController().signal,p=>events.push(p.verifiedBytes));await ready;assert.deepEqual(events,[1,2,3]);assert.equal(f.guest.has(f.card.clipId),false);release();await pending;assert.deepEqual(events,[1,2,3,5]);assert(f.guest.has(f.card.clipId))});
 
 test('source owner expiry during a held publication drops media and never announces a card',async()=>{const identity=await createSourceIdentity(),e=engine(),room=createClipRoom(),wires=[];let release,entered,current=true;const gate=new Promise(r=>release=r),seen=new Promise(r=>entered=r),put=e.put.bind(e);e.put=async input=>{const out=await put(input);entered();await gate;return out};room.attach({roomId:'room',sourceKey:identity.publicKey,engine:e,privateKey:identity.privateKey,current:()=>true,peers:()=>['v'],send:(id,raw)=>{wires.push(raw);return true},changed(){},canForward:()=>true});const task=room.publish('expired source',[input('init',0,[1]),input('media',1,[2])],2000,new AbortController().signal,()=>current);await seen;current=false;release();await assert.rejects(task,{name:'AbortError'});assert.equal(e.cache.size,0);assert.equal(room.list().length,0);assert.equal(wires.length,0)});
+
+test('room rolls metadata at 64 and preserves an explicitly protected oldest card', async () => {
+  const identity=await createSourceIdentity(), e=engine(), room=createClipRoom();
+  let protectedIds=[];
+  room.attach({roomId:'room',sourceKey:identity.publicKey,engine:e,privateKey:identity.privateKey,
+    current:()=>true,peers:()=>[],send:()=>true,changed(){},canForward:()=>true,
+    protectedClipIds:()=>protectedIds});
+  const cards=[];
+  for(let i=0;i<65;i++){
+    cards.push(await room.publish('clip '+i,[input('init',0,[1]),input('media',1,[2,i])],2000,new AbortController().signal));
+    if(i===0)protectedIds=[cards[0].clipId];
+  }
+  assert.equal(room.list().length,64);
+  assert(room.list().some(card=>card.clipId===cards[0].clipId));
+  assert(room.list().some(card=>card.clipId===cards[64].clipId));
+});
+
+test('RAM pressure evicts oldest unprotected media while preserving its signed card', async () => {
+  const identity=await createSourceIdentity(), e=engine(), room=createClipRoom(), wires=[];
+  room.attach({roomId:'room',sourceKey:identity.publicKey,engine:e,privateKey:identity.privateKey,
+    current:()=>true,peers:()=>['v'],send:(_id,raw)=>{wires.push(JSON.parse(raw));return true},changed(){},canForward:()=>true});
+  const parts=(seed)=>[input('init',0,[1]),...Array.from({length:3},(_,i)=>{
+    const bytes=new Uint8Array(6*1024*1024);bytes[0]=seed+i;
+    return {...input('media',i+1,bytes),mediaStartMs:i*2000};
+  })];
+  const first=await room.publish('first',parts(3),6000,new AbortController().signal);
+  const second=await room.publish('second',parts(8),6000,new AbortController().signal);
+  assert(room.list().some(card=>card.clipId===first.clipId));
+  assert.equal(room.has(first.clipId),false); assert.equal(room.has(second.clipId),true);
+  const secondManifest=JSON.parse(new TextDecoder().decode(e.cache.get(second.manifest.infoHash)));
+  assert(e.cache.has(secondManifest.objects[0].infoHash),'shared init needed by the replacement remains cached');
+  assert(room.used<=32*1024*1024);
+  const withdrawal=wires.find(m=>m.type==='clip-withdraw'&&m.clipIds.includes(first.clipId));
+  assert(withdrawal);assert(room.canSend('v',JSON.stringify(withdrawal)));
+  assert(!room.canSend('v',JSON.stringify({type:'clip-have',clipIds:[first.clipId]})));
+});
+
+test('availability claims expire and withdrawals or unknown IDs do not create suppliers', async () => {
+  const f=await setup(), original=Date.now;let time=original();
+  try {
+    Date.now=()=>time;
+    f.guest.receive('host',JSON.stringify(f.card));
+    f.guest.receive('host',JSON.stringify({type:'clip-have',clipIds:['unknown',f.card.clipId]}));
+    assert.equal(f.guest.available(f.card.clipId),1);
+    time+=30000;f.guest.tick();assert.equal(f.guest.available(f.card.clipId),0);
+    f.guest.receive('host',JSON.stringify({type:'clip-have',clipIds:[f.card.clipId]}));
+    f.guest.receive('host',JSON.stringify({type:'clip-withdraw',clipIds:[f.card.clipId]}));
+    assert.equal(f.guest.available(f.card.clipId),0);
+  } finally {Date.now=original;f.host.clear();f.guest.clear()}
+});
+
+test('queued availability frames are revalidated against current local ownership', async () => {
+  const f=await setup(), have=JSON.stringify({type:'clip-have',clipIds:[f.card.clipId]}),
+    withdraw=JSON.stringify({type:'clip-withdraw',clipIds:[f.card.clipId]});
+  assert.equal(f.host.canSend('viewer',have),true);
+  assert.equal(f.host.canSend('viewer',withdraw),false);
+  f.host.clear();
+  assert.equal(f.host.canSend('viewer',have),false);
+});
+
+test('pinned retained media cannot be evicted to admit a new clip', async () => {
+  const identity=await createSourceIdentity(), e=engine(), room=createClipRoom();let protectedIds=[];
+  room.attach({roomId:'room',sourceKey:identity.publicKey,engine:e,privateKey:identity.privateKey,
+    current:()=>true,peers:()=>[],send:()=>true,changed(){},canForward:()=>true,protectedClipIds:()=>protectedIds});
+  const parts=(seed)=>[input('init',0,[1]),...Array.from({length:3},(_,i)=>{
+    const bytes=new Uint8Array(6*1024*1024);bytes[0]=seed+i;
+    return {...input('media',i+1,bytes),mediaStartMs:i*2000};
+  })];
+  const card=await room.publish('pinned',parts(1),6000,new AbortController().signal);
+  protectedIds=[card.clipId];
+  await assert.rejects(room.publish('blocked',parts(8),6000,new AbortController().signal),/memory/i);
+  assert(room.has(card.clipId));assert.equal(room.list().length,1);assert(room.used<=32*1024*1024);
+});
+
+test('periodic inventory renews in twelve-ID chunks with current-send checks', async () => {
+  const f=await setup();
+  for(let i=1;i<15;i++)await f.host.publish('clip '+i,[input('init',0,[1,2]),input('media',1,[3,i])],2000,new AbortController().signal);
+  f.wires.length=0;f.host.tick();await new Promise(resolve=>setImmediate(resolve));
+  const frames=f.wires.filter(m=>m.type==='clip-have');
+  assert.deepEqual(frames.map(m=>m.clipIds.length),[12,3]);
+  assert(frames.every(m=>f.host.canSend('viewer',JSON.stringify(m))));
+  assert(frames.every(m=>new TextEncoder().encode(JSON.stringify(m)).length<=4096));
+});
+
+test('64-card inventories retry after backpressure for eight peers with bounded pacing', async () => {
+  const identity=await createSourceIdentity(), e=engine(), room=createClipRoom();
+  const peers=Array.from({length:8},(_,i)=>'p'+i), deliveries=[], queued=[];
+  let blocked=true, time=Date.now();
+  room.attach({roomId:'room',sourceKey:identity.publicKey,engine:e,privateKey:identity.privateKey,
+    current:()=>true,peers:()=>peers,send:(peer,raw)=>{
+      const value=JSON.parse(raw);if(value.type==='clip-card'&&!blocked)deliveries.push({peer,id:value.clipId});return !blocked;
+    },changed(){},canForward:()=>true});
+  const cards=[];
+  for(let i=0;i<64;i++){
+    cards.push(await room.publish('clip '+i,[input('init',0,[1]),input('media',1,[2,i])],2000,new AbortController().signal));
+  }
+  const originalTimer=globalThis.setTimeout, originalNow=Date.now;
+  try {
+    Date.now=()=>time;
+    globalThis.setTimeout=(fn,ms)=>{queued.push({fn,ms});return queued.length};
+    const drain=async()=>{for(let i=0;i<70;i++){await Promise.resolve();const batch=queued.splice(0);for(const task of batch){assert.equal(task.ms,250);task.fn()}time+=250}await Promise.resolve()};
+    room.tick();await drain();assert.equal(deliveries.length,0);
+    blocked=false;time+=45001;room.tick();await drain();
+    for(const peer of peers){const received=deliveries.filter(x=>x.peer===peer);assert.equal(received.length,64);assert.deepEqual(new Set(received.map(x=>x.id)).size,64)}
+  } finally {globalThis.setTimeout=originalTimer;Date.now=originalNow;room.clear()}
+});
+
+test('availability expiry uses elapsed wall time even when monotonic clock is unchanged', async () => {
+  const f=await setup(), originalNow=Date.now;let time=originalNow();
+  try {
+    Date.now=()=>time;f.guest.receive('host',JSON.stringify(f.card));
+    f.guest.receive('host',JSON.stringify({type:'clip-have',clipIds:[f.card.clipId]}));
+    time-=10000;assert.equal(f.guest.available(f.card.clipId),1);
+    time+=40000;assert.equal(f.guest.available(f.card.clipId),0);
+  } finally {Date.now=originalNow;f.host.clear();f.guest.clear()}
+});
+
+test('availability expires on monotonic progress even if wall clock moves backwards', async () => {
+  const f=await setup(), originalNow=Date.now, originalPerformance=Object.getOwnPropertyDescriptor(globalThis,'performance');
+  let wall=Date.now(), mono=1000;
+  try {
+    Date.now=()=>wall;
+    Object.defineProperty(globalThis,'performance',{configurable:true,value:{now:()=>mono}});
+    f.guest.receive('host',JSON.stringify(f.card));
+    f.guest.receive('host',JSON.stringify({type:'clip-have',clipIds:[f.card.clipId]}));
+    wall-=10000;mono+=30000;
+    assert.equal(f.guest.available(f.card.clipId),0);
+  } finally {
+    Date.now=originalNow;if(originalPerformance)Object.defineProperty(globalThis,'performance',originalPerformance);
+    f.host.clear();f.guest.clear();
+  }
+});
+
+test('dropping expired clip objects preserves a hash owned by another component', async () => {
+  const identity=await createSourceIdentity(), e=engine(), room=createClipRoom();let retained='';
+  room.attach({roomId:'room',sourceKey:identity.publicKey,engine:e,privateKey:identity.privateKey,
+    current:()=>true,peers:()=>[],send:()=>true,changed(){},canForward:()=>true,keepObject:hash=>hash===retained});
+  const card=await room.publish('shared',[input('init',0,[1,2]),input('media',1,[3,4])],2000,new AbortController().signal);
+  const manifest=JSON.parse(new TextDecoder().decode(e.cache.get(card.manifest.infoHash)));
+  retained=manifest.objects[0].infoHash;
+  const original=Date.now;
+  try {Date.now=()=>card.expiresAtMs+1;assert.equal(room.list().length,0);assert(e.cache.has(retained));assert(!e.cache.has(card.manifest.infoHash))}
+  finally {Date.now=original;room.clear()}
+});
+
+test('a delayed have after withdrawal remains a last-known claim only until expiry', async () => {
+  const f=await setup(), original=Date.now;let time=Date.now();
+  try {
+    Date.now=()=>time;f.guest.receive('host',JSON.stringify(f.card));
+    const have=JSON.stringify({type:'clip-have',clipIds:[f.card.clipId]});
+    f.guest.receive('host',have);f.guest.receive('host',JSON.stringify({type:'clip-withdraw',clipIds:[f.card.clipId]}));
+    assert.equal(f.guest.available(f.card.clipId),0);
+    f.guest.receive('host',have);assert.equal(f.guest.available(f.card.clipId),1);
+    time+=30000;assert.equal(f.guest.available(f.card.clipId),0);
+  } finally {Date.now=original;f.host.clear();f.guest.clear()}
+});
+
+test('late publication cleanup cannot drop the replacement engine object', async () => {
+  const identity=await createSourceIdentity(), oldEngine=engine(), replacement=engine(), room=createClipRoom();
+  let enter,release;const entered=new Promise(r=>enter=r),gate=new Promise(r=>release=r),put=oldEngine.put.bind(oldEngine);
+  let staged;
+  oldEngine.put=async object=>{staged=await put(object);enter();await gate;return staged};
+  const context=engine=>({roomId:'room',sourceKey:identity.publicKey,engine,privateKey:identity.privateKey,
+    current:()=>true,peers:()=>[],send:()=>true,changed(){},canForward:()=>true});
+  room.attach(context(oldEngine));
+  const task=room.publish('old',[input('init',0,[1,2]),input('media',1,[3])],2000,new AbortController().signal);
+  await entered;room.detach();room.attach(context(replacement));
+  replacement.cache.set(staged.infoHash,Uint8Array.of(1,2));release();
+  await assert.rejects(task,{name:'AbortError'});
+  assert(replacement.cache.has(staged.infoHash));room.clear();
+});
+
+test('late fetch cleanup cannot drop the replacement engine object', async () => {
+  const f=await setup(), replacement=engine(), fetch=f.viewer.fetch.bind(f.viewer);
+  let enter,release;const entered=new Promise(r=>enter=r),gate=new Promise(r=>release=r);
+  f.viewer.fetch=async descriptor=>{const bytes=await fetch(descriptor);enter();await gate;return bytes};
+  f.guest.receive('host',JSON.stringify(f.card));
+  f.guest.receive('host',JSON.stringify({type:'clip-have',clipIds:[f.card.clipId]}));
+  const task=f.guest.download(f.card.clipId,new AbortController().signal);
+  await entered;f.guest.detach();
+  f.guest.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:replacement,current:()=>true,
+    peers:()=>['host'],send:()=>true,changed(){},canForward:()=>true});
+  replacement.cache.set(f.card.manifest.infoHash,Uint8Array.of(7));release();
+  await assert.rejects(task,{name:'AbortError'});
+  assert(replacement.cache.has(f.card.manifest.infoHash));f.host.clear();f.guest.clear();
+});
+
+const diskStubBundle=await build({entryPoints:['src/clip-room.ts'],bundle:true,platform:'node',format:'esm',write:false,
+  plugins:[{name:'controlled-disk',setup(b){
+    b.onResolve({filter:/^\.\/clip-disk$/},()=>({path:'disk',namespace:'test-disk'}));
+    b.onLoad({filter:/.*/,namespace:'test-disk'},()=>({contents:'export const createClipDisk=()=>globalThis.__controlledClipDisk;',loader:'js'}));
+  }}]});
+const {createClipRoom:roomWithControlledDisk}=await import('data:text/javascript;base64,'+Buffer.from(diskStubBundle.outputFiles[0].text).toString('base64'));
+function controlledDisk(){
+  let context, enabled=false, save=async()=>false, restored=[], present=new Set(), refuseDiscard=false;
+  return {present,set restored(value){restored=value},set refuseDiscard(value){refuseDiscard=value},get enabled(){return enabled},set enabled(value){enabled=value},set saveImpl(fn){save=fn},
+    get context(){return context},rebind(c){context=c},enable:async c=>{context=c;return restored},
+    save:(...args)=>save(...args),authorize:async()=>true,has:id=>present.has(id),hasHash:()=>false,hashes:()=>[],
+    expire(){},close(){},discard:async()=>{},discardById:async id=>{if(refuseDiscard)throw Error('busy');present.delete(id)},clear:async()=>{},get bytes(){return 0}};
+}
+
+test('aborted replacement at 64 cards leaves old metadata and local copies intact', async () => {
+  const disk=controlledDisk();globalThis.__controlledClipDisk=disk;
+  const identity=await createSourceIdentity(), e=engine(), room=roomWithControlledDisk(), wires=[];
+  let protectedIds=[];
+  room.attach({roomId:'room',sourceKey:identity.publicKey,engine:e,privateKey:identity.privateKey,
+    current:()=>true,peers:()=>['v'],send:(_id,raw)=>{wires.push(JSON.parse(raw));return true},changed(){},
+    canForward:()=>true,protectedClipIds:()=>protectedIds});
+  const cards=[];
+  for(let i=0;i<64;i++)cards.push(await room.publish('clip '+i,[input('init',0,[1]),input('media',1,[2,i])],2000,new AbortController().signal));
+  protectedIds=[cards[0].clipId];const before=room.list().map(x=>x.clipId), used=room.used;
+  disk.enabled=true;let enter,release;const entered=new Promise(r=>enter=r),gate=new Promise(r=>release=r);
+  disk.saveImpl=async()=>{enter();await gate;return false};wires.length=0;
+  const abort=new AbortController();const task=room.publish('cancelled',[input('init',0,[1]),input('media',1,[8])],2000,abort.signal);
+  await entered;abort.abort();release();await assert.rejects(task,{name:'AbortError'});
+  assert.deepEqual(room.list().map(x=>x.clipId),before);assert.equal(room.used,used);
+  assert(cards.every(card=>room.has(card.clipId)));
+  assert(!wires.some(message=>message.type==='clip-withdraw'));room.clear();
+});
+
+test('old disk callbacks are fenced when the same context object is reattached', async () => {
+  const disk=controlledDisk();globalThis.__controlledClipDisk=disk;
+  const identity=await createSourceIdentity(), e=engine(), room=roomWithControlledDisk(), wires=[];
+  const context={roomId:'room',sourceKey:identity.publicKey,engine:e,privateKey:identity.privateKey,
+    current:()=>true,peers:()=>['v'],send:(_id,raw)=>{wires.push(JSON.parse(raw));return true},changed(){},canForward:()=>true};
+  room.attach(context);const stale=disk.context;room.detach();room.attach(context);
+  wires.length=0;stale.removed(['old']);stale.released(['some-hash']);
+  assert.equal(wires.length,0);room.clear();
+});
+
+
+test('aborted publication under RAM pressure leaves previous media available', async () => {
+  const disk=controlledDisk();globalThis.__controlledClipDisk=disk;
+  const identity=await createSourceIdentity(), e=engine(), room=roomWithControlledDisk(), wires=[];
+  room.attach({roomId:'room',sourceKey:identity.publicKey,engine:e,privateKey:identity.privateKey,
+    current:()=>true,peers:()=>['v'],send:(_id,raw)=>{wires.push(JSON.parse(raw));return true},changed(){},canForward:()=>true});
+  const parts=seed=>[input('init',0,[1]),...Array.from({length:3},(_,i)=>{
+    const bytes=new Uint8Array(6*1024*1024);bytes[0]=seed+i;
+    return {...input('media',i+1,bytes),mediaStartMs:i*2000};
+  })];
+  const previous=await room.publish('retained',parts(3),6000,new AbortController().signal), used=room.used;
+  disk.enabled=true;let enter,release;const entered=new Promise(r=>enter=r),gate=new Promise(r=>release=r);
+  disk.saveImpl=async()=>{enter();await gate;return false};wires.length=0;
+  const abort=new AbortController(), task=room.publish('cancelled',parts(8),6000,abort.signal);
+  await entered;abort.abort();release();await assert.rejects(task,{name:'AbortError'});
+  assert(room.has(previous.clipId));assert.equal(room.used,used);assert.equal(room.list().length,1);
+  assert(!wires.some(m=>m.type==='clip-withdraw'));room.clear();
+});
+
+
+test('an evicted disk card with failed deletion cannot reappear on storage restore', async () => {
+  const disk=controlledDisk();globalThis.__controlledClipDisk=disk;
+  const identity=await createSourceIdentity(), e=engine(), room=roomWithControlledDisk(), notices=[];
+  let protectedIds=[];
+  room.attach({roomId:'room',sourceKey:identity.publicKey,engine:e,privateKey:identity.privateKey,
+    current:()=>true,peers:()=>[],send:()=>true,changed(){},canForward:()=>true,
+    protectedClipIds:()=>protectedIds,storageStatus:message=>notices.push(message)});
+  const cards=[];
+  for(let i=0;i<64;i++)cards.push(await room.publish('clip '+i,[input('init',0,[1]),input('media',1,[2,i])],2000,new AbortController().signal));
+  const old=cards[0];protectedIds=cards.slice(1).map(card=>card.clipId);
+  disk.present.add(old.clipId);disk.refuseDiscard=true;disk.restored=[old];disk.enabled=true;
+  await room.publish('replacement',[input('init',0,[1]),input('media',1,[9])],2000,new AbortController().signal);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(room.has(old.clipId),false);assert(notices.some(message=>message.includes('could not be removed')));
+  await room.enableStorage();assert(!room.list().some(card=>card.clipId===old.clipId));
+  assert.equal(room.has(old.clipId),false);room.clear();
+});

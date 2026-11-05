@@ -1,3 +1,4 @@
+import {MOMENT_DRAFT_MS,MOMENT_BASELINE_MS,MOMENT_PUBLICATION_LIMIT,MOMENT_PUBLICATION_WINDOW_MS} from './clip-policy';
 import { isScoreReportCue } from "./score-report-cue";
 import { isGoalEventCue } from "./goal-event-cue";
 import type { MediaInput, Publisher, PublisherOptions } from "./contracts";
@@ -64,9 +65,9 @@ type Run = {
 };
 const MIB = 1024 * 1024,
   MAX_LOCAL = 6 * MIB,
-  ROUND = 10000,
+  ROUND = MOMENT_DRAFT_MS,
   OVERRUN = 12000,
-  INTERVAL = 300000,
+  INTERVAL = MOMENT_BASELINE_MS,
   COOLDOWN = 60000;
 const hintFor = (text: string): Hint | undefined =>
   /\bfinal\s+whistle\b/i.test(text)
@@ -169,8 +170,9 @@ export function createClipMoments(deps: Dependencies) {
     draft.hint = reason === "baseline" ? undefined : reason;
     r.pending.push(draft);
     r.firstQueued = true;
-    if (reason === "baseline") r.lastBaseline = now();
-    else lastEventSelection = now();
+    // A selected event replaces this periodic beat; it does not add a second cadence.
+    r.lastBaseline = now();
+    if (reason !== "baseline") lastEventSelection = now();
     say(
       reason === "baseline"
         ? "A recorded moment is queued for the room."
@@ -184,11 +186,14 @@ export function createClipMoments(deps: Dependencies) {
     prune(r);
     if (!r.pending.length || !deps.ready()) return;
     const clock = now();
-    attempts = attempts.filter((t) => roundElapsed(t, clock) < INTERVAL);
-    if (attempts.length >= 2) return;
+    attempts = attempts.filter((t) => roundElapsed(t, clock) < MOMENT_PUBLICATION_WINDOW_MS);
+    if (attempts.length >= MOMENT_PUBLICATION_LIMIT) {
+      say("Waiting for the next automatic clip allowance. Cards and chat continue.");
+      return;
+    }
     const capacity = deps.capacity(), draft = r.pending[0];
     if (
-      capacity.busy || capacity.count >= 12 || capacity.used + draft.bytes + 65536 > CLIP_MAX_BYTES
+      capacity.busy || draft.bytes + 65536 > CLIP_MAX_BYTES
     ) return;
     r.pending.shift();
     r.inflight = draft;
@@ -481,7 +486,7 @@ export function createClipMoments(deps: Dependencies) {
     observeTranscript,
     stats() {
       const r = run;
-      attempts = attempts.filter((t) => roundElapsed(t, now()) < INTERVAL);
+      attempts = attempts.filter((t) => roundElapsed(t, now()) < MOMENT_PUBLICATION_WINDOW_MS);
       return {
         active: !!r,
         picker: pendingPicker,

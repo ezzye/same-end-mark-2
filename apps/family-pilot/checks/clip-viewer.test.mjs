@@ -68,3 +68,11 @@ test('metadata expiry clears an owned player even before the wall timer runs',as
  h.clock=1000001;h.viewer.observe();assert.equal(h.viewer.selection,undefined);assert.deepEqual(h.revoked,['blob:0']);
  }finally{h.close()}
 });
+
+test('newest-first history sync never auto plays an older late-arriving card',async()=>{
+ const h=setup(1);try{h.cards[0].issuedAtMs=500;h.viewer.start('highlights');await tick();
+ h.cards.push({clipId:'older',issuedAtMs:100,totalBytes:10,expiresAtMs:1000000});h.viewer.observe();await tick();
+ h.video.ended=true;h.video.dispatchEvent(new Event('ended'));await tick();await tick();assert.deepEqual(h.calls,['c0']);
+ h.viewer.request('older','play');await tick();await tick();assert.deepEqual(h.calls,['c0','older']);
+ }finally{h.close()}
+});

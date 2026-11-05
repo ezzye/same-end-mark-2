@@ -1,3 +1,4 @@
+import {CLIP_ROOM_CARD_LIMIT} from './clip-policy';
 import type {MatchUpdate} from './match-contract';
 import type {CommentaryEntry} from './commentary-room';
 import type {FeedEntry} from './room-feed';
@@ -37,7 +38,7 @@ export function createRoomTimeline() {
       const key = `clip:${value.clipId}`;
       if (entries.has(key)) return false;
       const clips=[...entries.values()].filter(item=>item.type==='clip');
-      if (clips.length>=12) entries.delete(clips[0].key);
+      if (clips.length>=CLIP_ROOM_CARD_LIMIT) entries.delete(clips[0].key);
       entries.set(key,{key,type:'clip',value});
       return true;
     },
@@ -45,7 +46,7 @@ export function createRoomTimeline() {
       const key=`image:${value.clipId}`;
       if(entries.has(key))return false;
       const old=[...entries.values()].filter(item=>item.type==='image');
-      if(old.length>=12)entries.delete(old[0].key);
+      if(old.length>=CLIP_ROOM_CARD_LIMIT)entries.delete(old[0].key);
       entries.set(key,{key,type:'image',value});return true;
     },
     addReplay(value:ClipReplay){

@@ -1,16 +1,31 @@
 import { validateClipCard, validateClipManifest, type ClipCard } from './clip-contract';
 import type { ObjectDescriptor } from './contracts';
+import { CLIP_ROOM_CARD_LIMIT, CLIP_ROOM_RETAINED_BYTES } from './clip-policy';
 export const CLIP_DB_NAME = 'same-end-temporary-clips-v1', CLIP_DISK_CAP = 128 * 1024 * 1024;
 export function fitsClipDiskQuota(total: number, roomCount: number, bytes: number) {
     return Number.isSafeInteger(total)
         && total >= 0
         && Number.isSafeInteger(roomCount)
         && roomCount >= 0
-        && roomCount < 12
+        && roomCount < CLIP_ROOM_CARD_LIMIT
         && Number.isSafeInteger(bytes)
         && bytes > 0
-        && bytes <= 32 * 1024 * 1024
+        && bytes <= CLIP_ROOM_RETAINED_BYTES
         && total + bytes <= CLIP_DISK_CAP;
+}
+/** Plan only same-room evictions; caller commits deletions and insertion atomically. */
+export function planDiskEvictions(candidates: readonly {id:string;bytes:number;issuedAtMs:number}[], total: number, bytes: number, protectedIds: readonly string[] = []) {
+    if (!Number.isSafeInteger(total) || total < 0 || !Number.isSafeInteger(bytes) || bytes <= 0 || bytes > CLIP_ROOM_RETAINED_BYTES || candidates.some(x=>!Number.isSafeInteger(x.bytes)||x.bytes<=0||!Number.isSafeInteger(x.issuedAtMs))) throw Error('Invalid temporary storage quota');
+    let count=candidates.length, roomBytes=candidates.reduce((n,x)=>n+x.bytes,0);
+    if (!Number.isSafeInteger(roomBytes) || roomBytes>total) throw Error('Invalid temporary storage quota');
+    const selected:string[]=[], protectedSet=new Set(protectedIds);
+    for (const h of [...candidates].sort((a,b)=>a.issuedAtMs-b.issuedAtMs || a.id.localeCompare(b.id))) {
+        if (count<CLIP_ROOM_CARD_LIMIT && roomBytes+bytes<=CLIP_ROOM_RETAINED_BYTES) break;
+        if (protectedSet.has(h.id)) continue;
+        selected.push(h.id);count--;roomBytes-=h.bytes;total-=h.bytes;
+    }
+    if (count>=CLIP_ROOM_CARD_LIMIT || roomBytes+bytes>CLIP_ROOM_RETAINED_BYTES || total+bytes>CLIP_DISK_CAP) throw Error('Temporary browser storage is full');
+    return selected;
 }
 export type DiskPart = {
     descriptor: ObjectDescriptor;
@@ -265,6 +280,7 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
             assertTransaction(tx);
             await each(clips, c => {
                 const h = c.value as DiskHeader;
+                if (!Array.isArray(c.primaryKey) || c.primaryKey[0] !== ns) return;
                 if (!validHeader(h) || !Array.isArray(c.primaryKey) || c.primaryKey[0] !== h.ns || c.primaryKey[1] !== h.id) {
                     const k = c.primaryKey;
                     c.delete();
@@ -290,7 +306,7 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
             throw e;
         }
     }
-    async function save(card: ClipCard, items: DiskPart[], signal?: AbortSignal) {
+    async function save(card: ClipCard, items: DiskPart[], signal?: AbortSignal, protectedIds: readonly string[] = []) {
         ensure();
         if (signal?.aborted)
             throw new DOMException('Cancelled', 'AbortError');
@@ -313,34 +329,44 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
                 throw new DOMException('Cancelled', 'AbortError');
             await fence(names, ns, epoch);
             assertTransaction(tx);
-            let total = 0, roomCount = 0;
-            const cleanup: Promise<void>[] = [];
+            let total = 0, roomBytes = 0;
+            const cleanup: Promise<void>[] = [], candidates: DiskHeader[] = [], evicted: DiskHeader[] = [];
+            const protectedSet = new Set(protectedIds);
             await each(clips, c => {
-                const h = c.value as DiskHeader;
-                if (!validHeader(h) || !Array.isArray(c.primaryKey) || c.primaryKey[0] !== h.ns || c.primaryKey[1] !== h.id) {
-                    const k = c.primaryKey;
+                const key = c.primaryKey, h = c.value as DiskHeader;
+                const own = Array.isArray(key) && key[0] === ns;
+                // Never delete or undercount another namespace, even if its data is malformed.
+                if (!own) {
+                    if (!validHeader(h) || !Array.isArray(key) || key[0] !== h.ns || key[1] !== h.id)
+                        throw Error('Temporary storage quota cannot be verified');
+                    total += h.bytes;
+                    return;
+                }
+                if (!validHeader(h) || key[1] !== h.id || h.ns !== ns) {
                     c.delete();
-                    if (Array.isArray(k) && typeof k[0] === 'string' && typeof k[1] === 'string')
-                        cleanup.push(deletePartKeys(parts, k[0], k[1]));
+                    if (typeof key[1] === 'string') cleanup.push(deletePartKeys(parts, ns, key[1]));
                     return;
                 }
                 if (h.expiresAtMs <= Date.now() || !validLiveHeader(h)) {
-                    c.delete();
-                    cleanup.push(deletePartKeys(parts, h.ns, h.id));
+                    if (protectedSet.has(h.id)) throw Error('Temporary clip is in use');
+                    c.delete();cleanup.push(deletePartKeys(parts, ns, h.id));evicted.push(h);
                     return;
                 }
-                if (h.ns === ns && h.id === card.clipId)
-                    return;
-                total += h.bytes;
-                if (h.ns === ns)
-                    roomCount++;
+                if (h.id === card.clipId) return;
+                total += h.bytes;roomBytes += h.bytes;candidates.push(h);
             });
             await Promise.all(cleanup);
             assertTransaction(tx);
             const bytes = items.reduce((n, x) => n + x.bytes.byteLength, 0);
-            if (items.length < 3 || items.length > 97 || bytes !== card.totalBytes + card.manifest.lengthBytes || !fitsClipDiskQuota(total, roomCount, bytes))
-                throw Error('Temporary browser storage is full');
+            if (items.length < 3 || items.length > 97 || bytes !== card.totalBytes + card.manifest.lengthBytes || bytes > CLIP_ROOM_RETAINED_BYTES)
+                throw Error('Invalid temporary clip size');
+            const selected = planDiskEvictions(candidates.map(h=>({id:h.id,bytes:h.bytes,issuedAtMs:h.card.issuedAtMs})), total, bytes, protectedIds);
+            const byId = new Map(candidates.map(h=>[h.id,h]));
+            for (const id of selected) {
+                const h=byId.get(id)!;clips.delete([ns,id]);await deletePartKeys(parts,ns,id);assertTransaction(tx);evicted.push(h);
+            }
             const old = await request(clips.get([ns, card.clipId])) as DiskHeader | undefined;
+            if (old && protectedSet.has(card.clipId)) throw Error('Temporary clip is in use');
             if (old)
                 await deletePartKeys(parts, ns, card.clipId);
             assertTransaction(tx);
@@ -350,7 +376,7 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
             clips.put(h);
             items.forEach((part, index) => parts.put({ ns, id: card.clipId, index, descriptor: part.descriptor, data: new Blob([part.bytes as BlobPart]) }));
             await done;
-            return h;
+            return { ...h, evicted };
         }
         catch (e) {
             abort(tx);
@@ -362,13 +388,13 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
             signal?.removeEventListener('abort', cancel);
         }
     }
-    async function read(id: string, index: number, expected: ObjectDescriptor) {
+    async function read(id: string, index: number, expected: ObjectDescriptor, expectedWriteId?: string) {
         ensure();
         const tx = db.transaction(['namespaces', 'clips', 'parts'], 'readonly'), done = completed(tx);
         try {
             await fence(tx.objectStore('namespaces'), ns, epoch);
             const h = await request(tx.objectStore('clips').get([ns, id])) as DiskHeader | undefined;
-            if (!validHeader(h!) || h!.expiresAtMs <= Date.now() || index < 0 || index >= h!.count)
+            if (!validHeader(h!) || (expectedWriteId && h!.writeId !== expectedWriteId) || h!.expiresAtMs <= Date.now() || index < 0 || index >= h!.count)
                 throw Error('Temporary clip unavailable');
             const p = await request(tx.objectStore('parts').get([ns, id, index])) as {
                 descriptor: ObjectDescriptor;
@@ -384,7 +410,7 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
                 throw Error('Temporary clip incomplete');
             await done;
             const bytes = new Uint8Array(await bounded(p.data.arrayBuffer()));
-            await valid();
+            await validClip(id, h!.writeId);
             if (h!.expiresAtMs <= Date.now())
                 throw Error('Temporary clip expired');
             return { header: h!, descriptor: p.descriptor, bytes };
@@ -409,6 +435,16 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
             });
             throw e;
         }
+    }
+    async function validClip(id: string, writeId: string) {
+        ensure();
+        const tx = db.transaction(['namespaces','clips'], 'readonly'), done = completed(tx);
+        try {
+            await fence(tx.objectStore('namespaces'), ns, epoch);
+            const h = await request(tx.objectStore('clips').get([ns,id])) as DiskHeader | undefined;
+            if (!validHeader(h!) || h!.writeId !== writeId || h!.expiresAtMs <= Date.now()) throw Error('Temporary clip changed');
+            await done;
+        } catch (e) { abort(tx); await done.catch(()=>{}); throw e; }
     }
     async function remove(id: string, expectedWriteId?: string) {
         ensure();
@@ -458,9 +494,10 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
     }
     return {
         headers: () => bounded(headers()),
-        save: (card: ClipCard, items: DiskPart[], signal?: AbortSignal) => bounded(save(card, items, signal)),
-        read: (id: string, index: number, expected: ObjectDescriptor) => bounded(read(id, index, expected)),
+        save: (card: ClipCard, items: DiskPart[], signal?: AbortSignal, protectedIds?: readonly string[]) => bounded(save(card, items, signal, protectedIds)),
+        read: (id: string, index: number, expected: ObjectDescriptor, expectedWriteId?: string) => bounded(read(id, index, expected, expectedWriteId)),
         valid: () => bounded(valid()),
+        validClip: (id: string, writeId: string) => bounded(validClip(id, writeId)),
         remove: (id: string, expectedWriteId?: string) => bounded(remove(id, expectedWriteId)),
         clear: () => bounded(clear()),
         close() {
