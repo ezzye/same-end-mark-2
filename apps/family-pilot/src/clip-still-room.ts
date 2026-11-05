@@ -33,7 +33,7 @@ export function createClipStillRoom(added:(card:ClipStillCard)=>void=()=>{}){
   owned.holds.set(hash,(owned.holds.get(hash)||0)+1);
   return ()=>{const count=owned.holds.get(hash)||0;if(count<=1)owned.holds.delete(hash);else owned.holds.set(hash,count-1);drain(owned)};
  }
- function dropLater(hash:string,owned=ledger) {
+ function dropLater(hash:string,owned:Ledger|undefined) {
   if(owned){owned.pendingDrops.add(hash);drain(owned)}
  }
  const storedLedger=(item:Stored)=>{const engine=item.engine.deref();return engine?ledgers.get(engine):undefined};

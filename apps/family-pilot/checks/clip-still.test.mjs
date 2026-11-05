@@ -169,3 +169,16 @@ test('late old-engine cleanup does not mistake a new-engine object for its owner
  const newEngine=engine(new Map());room.attach({...setup(a,newEngine,identity.privateKey,[]),card:id=>parents.get(id)});const newCard=await room.publish(c,{bytes:jpeg,width:2,height:2,atMs:2},new AbortController().signal);assert.equal(newCard.imageDescriptor.infoHash,first.imageDescriptor.infoHash);
  rejectPut(Error('old put failed'));await assert.rejects(oldPut);assert.deepEqual(oldDrops,[first.imageDescriptor.infoHash]);assert(room.has(c.clipId));room.clear();host.clear();
 });
+
+test('a missing old engine weak reference never drops the current engine object',async()=>{
+ const {identity,card}=await fixture(),realWeakRef=globalThis.WeakRef,oldEngine=engine(new Map()),newDrops=[];let forgetOld=false,live=card;
+ const newEngine={...engine(new Map()),drop:hash=>newDrops.push(hash)},room=createClipStillRoom();
+ globalThis.WeakRef=class {constructor(target){this.target=target}deref(){return forgetOld&&this.target===oldEngine?undefined:this.target}};
+ try{
+  room.attach(setup(card,oldEngine,identity.privateKey,[],()=>live));const still=await room.publish(card,{bytes:jpeg,width:2,height:2,atMs:1},new AbortController().signal);
+  room.detach();room.attach(setup(card,newEngine,identity.privateKey,[],()=>live));forgetOld=true;live={...card,signature:'changed'};
+  assert.equal(room.list().length,0);assert.deepEqual(newDrops,[]);assert.equal(room.has(card.clipId),false);
+  // The current engine may independently own an object of this hash.
+  assert.equal(still.imageDescriptor.infoHash.length,40);
+ }finally{room.clear();globalThis.WeakRef=realWeakRef}
+});
