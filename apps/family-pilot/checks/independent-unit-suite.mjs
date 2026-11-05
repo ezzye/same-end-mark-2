@@ -78,6 +78,7 @@ export const independentUnitFiles = [
   'clip-caption-controller.test.mjs',
   'clip-audio.test.mjs',
   'clip-audio-input.test.mjs',
+  'clip-enrichment-contention.test.mjs',
   'shared-speech-worker.test.mjs',
   'transcript-lifetime.test.mjs',
   'local-transcriber.test.mjs',
