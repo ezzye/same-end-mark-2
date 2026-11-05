@@ -18,3 +18,13 @@ test('advancing frames with frozen or unavailable visible pixels cannot qualify'
 
 test('initial media observation must exist, be nonnegative and be timely',()=>{let x=good();x.samples=x.samples.filter(s=>s.elapsedSeconds>=105);assert(evaluateStudy(x).failures.includes('initial media observation'));x=good();x.samples[0].elapsedSeconds=-1;assert(evaluateStudy(x).failures.includes('initial media observation'));});
 test('provider must be enabled and continue across coarse windows',()=>{let x=good();x.checks.localProvider=false;assert(evaluateStudy(x).failures.includes('local provider unavailable'));x=good();for(const s of x.samples){s.providerCalls=1;s.aiPosts=1}assert(evaluateStudy(x).failures.includes('provider progress'));x=good();for(const s of x.samples)if(s.elapsedSeconds>=300&&s.elapsedSeconds<=900){s.providerCalls=5;s.aiPosts=5}assert(evaluateStudy(x).failures.includes('provider progress'));});
+
+test('61-second acquisition respects unchanged measured windows despite timer jitter',()=>{
+ const x=good();x.resourceSamples=x.samples;
+ x.samples=Array.from({length:118},(_,i)=>sample(13+i*61));
+ assert.equal(evaluateStudy(x).qualified,true);
+ const delayed={...x,samples:x.samples.filter((_,i)=>i!==10)};
+ assert(evaluateStudy(delayed).failures.includes('media cadence'));
+ const prior=[13.436393,73.465291,133.469689,193.470820,253.471596,313.474348,373.476718,433.480295,493.480000,553.483000,613.498969,673.487000,733.490000].map(sample);
+ assert(evaluateStudy({...x,samples:prior,elapsedSeconds:740,wallElapsedSeconds:740}).failures.includes('media cadence'));
+});
