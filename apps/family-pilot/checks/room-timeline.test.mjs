@@ -114,3 +114,14 @@ test('removing a middle excerpt splits a newly exposed long gap without moving o
  const f=viewFixture(),m=createRoomTimeline(),a=transcript('a',0,5000),b=transcript('b',14000,19000),c=transcript('c',28000,33000),chat=text('chat');m.addTranscript(a);m.addText(chat);m.addTranscript(b);m.addTranscript(c);f.view.render(m.reconcile([chat],[],[a,b,c]));const original=f.container.children[0],chatRow=f.container.children[1];
  const items=m.reconcile([chat],[],[a,c]);assert.equal(items.filter(x=>x.type==='transcript').length,2);f.view.render(items);assert.equal(f.container.children[0],original);assert.equal(f.container.children[2],chatRow);assert(find(f.container.children[1],n=>n.dataset.transcriptId==='c'));assert.equal(items[1].value.members[0].id,'c');
 });
+
+test('media follow clears prior reader intent and owned document scroll does not become reader input',()=>{
+ const f=viewFixture(),m=createRoomTimeline(),viewport=new EventTarget(),panel={following:false,classList:{contains(){return panel.following}}};let growth=0;
+ viewport.innerHeight=600;viewport.scrollY=0;viewport.getComputedStyle=()=>({overflowY:'visible'});viewport.scrollBy=(_x,delta)=>{viewport.scrollY+=delta};
+ document.defaultView=viewport;document.body={};document.documentElement={};f.container.ownerDocument=document;f.container.closest=()=>panel;f.container.getBoundingClientRect=()=>({top:-viewport.scrollY,bottom:580+growth-viewport.scrollY,height:580+growth});
+ const view=createTimelineView(f.container,f.announcement,f.latest,()=>f.status,()=>{}),a=transcript('a',0,1000),b=transcript('b',1000,2000),c=transcript('c',2000,3000);m.addTranscript(a);view.render(m.reconcile([],[],[a]));
+ const body=f.container.children[0].children[1],append=body.append.bind(body);body.append=(...nodes)=>{growth+=100;append(...nodes)};
+ viewport.dispatchEvent(new Event('wheel'));panel.following=true;view.render(m.reconcile([],[],[a]));panel.following=false;
+ m.addTranscript(b);view.render(m.reconcile([],[],[a,b]));assert.equal(viewport.scrollY,80);viewport.dispatchEvent(new Event('scroll'));
+ m.addTranscript(c);view.render(m.reconcile([],[],[a,b,c]));assert.equal(viewport.scrollY,180);
+});
