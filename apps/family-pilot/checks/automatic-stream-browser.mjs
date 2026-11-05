@@ -36,7 +36,7 @@ async function samplePage(p){return independent(p.evaluate(()=>{
  const asrState=!asrText?'unavailable':/fell behind/i.test(asrText)?'behind':/could not start|stopped after an error/i.test(asrText)?'error':/some speech could not be timed/i.test(asrText)?'incomplete':/some word times were trimmed/i.test(asrText)?'timing-adjusted':/transcribing shared audio locally/i.test(asrText)?'listening':/stopped/i.test(asrText)?'stopped':/prepar|loading|waiting/i.test(asrText)?'waiting-or-preparing':'other';
  const cards=p.received.filter(x=>x.type==='clip-card'||x.type==='clip-audio-asset-card'||x.type==='clip-still-card').slice(-20).map(x=>({type:x.type,bytes:x.type==='clip-card'?x.totalBytes:x.type==='clip-audio-asset-card'?x.audioDescriptor?.lengthBytes:x.imageDescriptor?.lengthBytes,manifestBytes:x.type==='clip-card'?x.manifest?.lengthBytes:undefined,durationMs:x.durationMs}));
  const currentBoundCandidate=timeline?[...timeline.querySelectorAll('li[data-entry-type="image"]')].some(row=>{const img=row.querySelector('img.clip-picture'),card=p.imageEvidence?.incoming.find(c=>['clip-still-card','clip-still-v2-card'].includes(c.type)&&c.clipId===row.dataset.parentClipId&&c.version===row.dataset.stillVersion);return !!img?.complete&&img.naturalWidth>0&&!!img.getAttribute('src')&&!!card&&p.imageEvidence.incoming.some(parent=>parent.type==='clip-card'&&parent.clipId===card.clipId&&parent.manifest?.sha256===card.manifestSha256)&&p.imageEvidence.requests.some(r=>r.hash===card.imageDescriptor?.infoHash)}):null;
- return {currentBoundCandidate,atMs:Math.round(performance.now()),video:media('#clip-player'),audio:media('#clip-audio-player'),statuses,cards,timelinePresent:!!timeline,domCounts,images,asrState,messageCounts:p.messageCounts??null,peerStates:p.pcs.map(pc=>pc.connectionState)};
+ return {imageProofCounters:p.imageProof??null,currentBoundCandidate,atMs:Math.round(performance.now()),video:media('#clip-player'),audio:media('#clip-audio-player'),statuses,cards,timelinePresent:!!timeline,domCounts,images,asrState,messageCounts:p.messageCounts??null,peerStates:p.pcs.map(pc=>pc.connectionState)};
  }),3000)}
 async function sampleAll(){if(sampling||observations.samples?.length>=60)return;sampling=true;try{const data=await Promise.all(pages.map(p=>samplePage(p).catch(()=>({unavailable:true}))));(observations.samples??=[]).push({stage,peers:data,provider:providerSnapshot()})}finally{sampling=false}}
 const expected=['defaults','noEarlyModel','capture','model','peerCards','videoPixels','aiEvidence','privacy','stopped',...(shaped?['audioWaveform','autoAudioFallback','automaticVideoAfterRateChange','singlePlaybackOwner','samePeer','shaperCleanup']:[ 'initialVisible','laterVisible','videoAudio','longerBaseline'])];
@@ -171,27 +171,34 @@ try{
    const published=await bounded(host.evaluate(()=>autoProbe.imageEvidence.outgoing));
    const proof=await bounded(viewer.evaluate(async published=>{
    const evidence=autoProbe.imageEvidence,validators=globalThis.autoImageValidators;
+   // Fixed keys and saturating values preserve the reason for rejection without
+   // retaining card IDs, URLs, bytes, exception messages or arbitrary error names.
+   const stats=autoProbe.imageProof??={polls:0,rows:0,decoded:0,blob:0,metadata:0,host:0,request:0,signatures:0,dimensions:0,read:0,hash:0,current:0,accepted:0,rejectDecoded:0,rejectBlob:0,rejectMetadata:0,rejectHost:0,rejectRequest:0,rejectDimensions:0,rejectBytes:0,rejectHash:0,rejectCurrent:0,errors:{TypeError:0,SecurityError:0,AbortError:0,DataError:0,InvalidStateError:0,NotSupportedError:0,Error:0,other:0},errorStages:{metadata:0,host:0,request:0,signatures:0,dimensions:0,read:0,hash:0,current:0,other:0}};
+   const inc=key=>{stats[key]=Math.min(1000000,stats[key]+1)},recordError=(error,stage)=>{const name=error?.name,key=Object.hasOwn(stats.errors,name)?name:'other',where=Object.hasOwn(stats.errorStages,stage)?stage:'other';stats.errors[key]=Math.min(1000000,stats.errors[key]+1);stats.errorStages[where]=Math.min(1000000,stats.errorStages[where]+1)};
+   inc('polls');
    for(const row of document.querySelectorAll('li[data-entry-type="image"]')){
     const img=row.querySelector('img.clip-picture'),url=img?.getAttribute('src');
-    if(!img?.complete||!img.naturalWidth||!img.naturalHeight||!url?.startsWith('blob:'))continue;
-    const blob=evidence.blobs.get(url);if(!blob||blob.size<1||blob.size>49152)continue;
+    inc('rows');if(!img?.complete||!img.naturalWidth||!img.naturalHeight||!url?.startsWith('blob:')){inc('rejectDecoded');continue}inc('decoded');
+    const blob=evidence.blobs.get(url);if(!blob||blob.size<1||blob.size>49152){inc('rejectBlob');continue}inc('blob');
     const candidates=evidence.incoming.filter(x=>['clip-still-card','clip-still-v2-card'].includes(x.type)&&x.clipId===row.dataset.parentClipId&&x.version===row.dataset.stillVersion);
-    for(const card of candidates){try{
-     const parent=evidence.incoming.find(x=>x.type==='clip-card'&&x.clipId===card.clipId&&x.manifest?.sha256===card.manifestSha256);
-     if(!parent||!published.some(x=>x.type==='clip-card'&&x.signature===parent.signature)||!published.some(x=>x.type===card.type&&x.signature===card.signature))continue;
-     const request=evidence.requests.find(x=>x.hash===card.imageDescriptor?.infoHash&&['META_REQ','OPEN'].includes(x.op));if(!request)continue;
-     validators.validateClipCard(parent,parent.roomId,parent.sourceKey);validators.validateClipStillCard(card,parent.roomId,parent.sourceKey,parent);
-     if(img.naturalWidth!==card.width||img.naturalHeight!==card.height||blob.size!==card.imageDescriptor.lengthBytes)continue;
-     const response=await fetch(url);if(!response.ok)continue;const data=new Uint8Array(await response.arrayBuffer());if(data.length!==blob.size||data.length>49152||!await validators.verifyObjectBytes(data,card.imageDescriptor))continue;
-     if(img.getAttribute('src')!==url||!img.isConnected||!row.isConnected||row.dataset.parentClipId!==card.clipId||row.dataset.stillVersion!==card.version||!img.complete||img.naturalWidth!==card.width||img.naturalHeight!==card.height)continue;
-     return {version:card.version,imageId:validators.stillId(card),atMs:card.atMs,width:img.naturalWidth,height:img.naturalHeight,sha256:card.imageDescriptor.sha256,infoHash:card.imageDescriptor.infoHash,bytes:data.length,signatureAndParentValid:true,objectBytesValid:true,p2pRequest:request.op,hostPublished:true};
-    }catch{}}
+    if(!candidates.length)inc('rejectMetadata');
+    for(const card of candidates){inc('metadata');let proofStage='metadata';try{
+     proofStage='host';const parent=evidence.incoming.find(x=>x.type==='clip-card'&&x.clipId===card.clipId&&x.manifest?.sha256===card.manifestSha256);
+     if(!parent||!published.some(x=>x.type==='clip-card'&&x.signature===parent.signature)||!published.some(x=>x.type===card.type&&x.signature===card.signature)){inc('rejectHost');continue}inc('host');
+     proofStage='request';const request=evidence.requests.find(x=>x.hash===card.imageDescriptor?.infoHash&&['META_REQ','OPEN'].includes(x.op));if(!request){inc('rejectRequest');continue}inc('request');
+     proofStage='signatures';validators.validateClipCard(parent,parent.roomId,parent.sourceKey);validators.validateClipStillCard(card,parent.roomId,parent.sourceKey,parent);inc('signatures');
+     proofStage='dimensions';if(img.naturalWidth!==card.width||img.naturalHeight!==card.height||blob.size!==card.imageDescriptor.lengthBytes){inc('rejectDimensions');continue}inc('dimensions');
+     proofStage='read';const data=new Uint8Array(await blob.arrayBuffer());inc('read');if(data.length!==blob.size||data.length>49152){inc('rejectBytes');continue}proofStage='hash';if(!await validators.verifyObjectBytes(data,card.imageDescriptor)){inc('rejectHash');continue}inc('hash');
+     proofStage='current';if(img.getAttribute('src')!==url||!img.isConnected||!row.isConnected||row.dataset.parentClipId!==card.clipId||row.dataset.stillVersion!==card.version||!img.complete||img.naturalWidth!==card.width||img.naturalHeight!==card.height){inc('rejectCurrent');continue}inc('current');inc('accepted');
+     return {proofCounters:JSON.parse(JSON.stringify(stats)),version:card.version,imageId:validators.stillId(card),atMs:card.atMs,width:img.naturalWidth,height:img.naturalHeight,sha256:card.imageDescriptor.sha256,infoHash:card.imageDescriptor.infoHash,bytes:data.length,signatureAndParentValid:true,objectBytesValid:true,p2pRequest:request.op,hostPublished:true};
+    }catch(error){recordError(error,proofStage)}}
    }
    return false;
    },published));
    if(proof)return proof;
    if(Date.now()<deadline)await bounded(new Promise(resolve=>setTimeout(resolve,Math.min(200,remaining()))));
   }
+  observations.imageProofCounters=await independent(viewer.evaluate(()=>autoProbe.imageProof??null),1000).catch(()=>null);
   throw Error('No current decoded signed peer picture before deadline');
  };
  if(shaped){
@@ -239,7 +246,7 @@ try{
  assert(visual.width>0&&visual.height>0&&visual.b>visual.a&&visual.diff>100);assert(!visual.overlap&&visual.audioEnded>audioFirst.audioEnds);observations.recoveredVideo={...recovered,...visual};checks.videoPixels=checks.automaticVideoAfterRateChange=checks.singlePlaybackOwner=true;
  const peersAfter=await Promise.all([host,viewer].map(p=>p.evaluate(()=>autoProbe.pcs.map(pc=>pc.connectionState))));assert.deepEqual(peersAfter,peersBefore);checks.samePeer=true;
  observations.shaperAfterRecovery=await host.evaluate(()=>__channelShaper.snapshot());assert.equal(observations.shaperAfterRecovery.rateChanges,1);
- enter('peer-card-types');observations.peerCardPredicatesBefore=await cardPredicates();await viewer.waitForFunction(()=>['clip','image','audio','transcript','commentary'].every(type=>document.querySelector(`li[data-entry-type="${type}"]`)),null,{timeout:remaining()});enter('peer-image-decode');observations.peerImagePredicatesBefore=await cardPredicates();observations.selectedImage=await proveCurrentImage();checks.peerCards=true;
+ enter('peer-card-types');observations.peerCardPredicatesBefore=await cardPredicates();await viewer.waitForFunction(()=>['clip','image','audio','transcript','commentary'].every(type=>document.querySelector(`li[data-entry-type="${type}"]`)),null,{timeout:remaining()});enter('peer-image-decode');observations.peerImagePredicatesBefore=await cardPredicates();observations.selectedImage=await proveCurrentImage();observations.imageProofCounters=observations.selectedImage.proofCounters;checks.peerCards=true;
 
  }else{
  enter('initial-auto-video');
@@ -283,7 +290,7 @@ try{
  observations.longerBaseline={...longer,audioDurationMs,durationToleranceMs:250,tail,visible:true};checks.longerBaseline=true;
  enter('peer-card-types');observations.peerCardPredicatesBefore=await cardPredicates();
  await viewer.waitForFunction(()=>['clip','image','audio','transcript','commentary'].every(type=>document.querySelector(`li[data-entry-type="${type}"]`)),null,{timeout:remaining()});
- enter('peer-image-decode');observations.peerImagePredicatesBefore=await cardPredicates();observations.selectedImage=await proveCurrentImage();checks.peerCards=true;
+ enter('peer-image-decode');observations.peerImagePredicatesBefore=await cardPredicates();observations.selectedImage=await proveCurrentImage();observations.imageProofCounters=observations.selectedImage.proofCounters;checks.peerCards=true;
  enter('later-auto-video');
  await viewer.waitForFunction(first=>{const v=document.querySelector('#clip-player'),id=v?.closest('li[data-entry-type="clip"]')?.dataset.clipId;return v?.readyState>=2&&!v.paused&&id&&id!==first},longer.clipId,{timeout:remaining()});
  const later=await visibility();assert(later.clipId!==longer.clipId&&later.visible,'later automatic clip is not in the viewport');observations.laterVideo=later;checks.laterVisible=true;
@@ -298,7 +305,7 @@ try{
  enter('stop');await host.click('#moments-stop-global');await host.waitForFunction(()=>autoProbe.captures.every(s=>s.getTracks().every(t=>t.readyState==='ended')),null,{timeout:remaining()});checks.stopped=true;
  observations.providerCalls=providerCalls;observations.aiPurposes=requests.map(r=>r.purpose);
 }catch(e){failure={stage,name:e?.name||'Error',reason:String(e?.message||e).slice(0,400)};
- observations.providerCounts=providerSnapshot();observations.diagnostics=await Promise.all(pages.map(p=>samplePage(p).catch(()=>({unavailable:true}))));
+ observations.providerCounts=providerSnapshot();observations.diagnostics=await Promise.all(pages.map(p=>samplePage(p).catch(()=>({unavailable:true}))));observations.imageProofCounters??=observations.diagnostics[1]?.imageProofCounters??null;
  const viewerState=observations.diagnostics[1];observations.peerCardPredicatesAtFailure=viewerState?.domCounts?{timelinePresent:true,counts:viewerState.domCounts,allTypes:['clip','image','audio','transcript','commentary'].every(type=>viewerState.domCounts[type]>0),imageDecoded:viewerState.currentBoundCandidate??null,firstImage:viewerState.images?.items?.[0]??null}:viewerState?.timelinePresent===false?{timelinePresent:false,counts:null,allTypes:null,imageDecoded:null,firstImage:null}:null;
 }
 finally{
