@@ -2,6 +2,7 @@ import type {MatchUpdate} from './match-contract';
 import type {ClipCaptionEntry} from './clip-caption-room';
 import type {CommentaryEntry} from './commentary-room';
 import type {TranscriptEntry} from './transcript-room';
+import type {TranscriptPassage} from './transcript-passage';
 import type {ClipCard} from './clip-contract';
 import type {FeedEntry} from './room-feed';
 import type {TimelineItem} from './room-timeline';
@@ -9,6 +10,7 @@ import type {ClipReplay} from './clip-replay-contract';
 import {stillId,type ClipStillCard} from './clip-still-contract';
 import type {ClipAudioAssetCard} from './clip-audio-asset-contract';
 import {clipPresentation,sharedClipTime} from './clip-presentation';
+import {captureTimelineScroll,restoreTimelineScroll,scrollTimelineLatest} from './timeline-scroll-anchor';
 
 export type ClipAction='get'|'skip'|'play';
 export type ClipState={available:number;local:boolean;busy:boolean;card?:ClipCard;replayAllowed?:boolean;description?:ClipCaptionEntry;picture?:{url?:string;width?:number;height?:number;available:boolean;busy:boolean}};
@@ -18,7 +20,8 @@ type AudioRow={type:'audio';element:HTMLLIElement;media:HTMLElement;heading:HTML
 type TextRow={type:'text';element:HTMLLIElement;who:HTMLElement;body:HTMLElement;receipt:HTMLElement;receiptDetail:HTMLElement;receiptDetails:HTMLElement};
 type ClipRow={type:'clip';media:HTMLElement;time:HTMLElement;original:HTMLElement;element:HTMLLIElement;label:HTMLElement;description:HTMLElement;provenance:HTMLElement;picture:HTMLImageElement;pictureButton:HTMLButtonElement;figure:HTMLElement;buttons:Record<ClipAction,HTMLButtonElement>;replay:HTMLButtonElement};
 type ReplayRow={type:'replay';media:HTMLElement;element:HTMLLIElement;heading:HTMLElement;body:HTMLElement;timing:HTMLElement;provenance:HTMLElement;original:HTMLElement;play:HTMLButtonElement;picture:HTMLImageElement;pictureButton:HTMLButtonElement;figure:HTMLElement};
-type TranscriptRow={type:'transcript';element:HTMLLIElement;label:HTMLElement;body:HTMLElement;correct:HTMLButtonElement};
+type TranscriptMemberRow={element:HTMLElement;gap:HTMLElement;time:HTMLElement;body:HTMLElement;correct:HTMLButtonElement};
+type TranscriptRow={type:'transcript';element:HTMLLIElement;label:HTMLElement;body:HTMLElement;members:Map<string,TranscriptMemberRow>};
 type CommentaryRow={type:'commentary';element:HTMLLIElement;label:HTMLElement;body:HTMLElement;quotes:HTMLElement;caveat:HTMLElement;edit:HTMLButtonElement;remove:HTMLButtonElement};
 type MatchRow={type:'match';element:HTMLLIElement;label:HTMLElement;heading:HTMLElement;body:HTMLElement;edit:HTMLButtonElement;remove:HTMLButtonElement};
 type ImageRow={type:'image';element:HTMLLIElement;picture:HTMLImageElement;message:HTMLElement;button:HTMLButtonElement;timing:HTMLElement};
@@ -28,7 +31,14 @@ const setText=(node:HTMLElement,text:string)=>{if(node.textContent!==text)node.t
 /** Keyed updates keep existing controls and the reader's scroll anchor intact. */
 export function createTimelineView(container:HTMLOListElement, announce:HTMLElement, latest:HTMLButtonElement,
   state:(id:string)=>ClipState, action:(id:string,kind:ClipAction,presentation?:ClipReplay)=>void, correct?:(id:string,text:string)=>void, canCorrect:()=>boolean=()=>false, commentaryAction?:(id:string,kind:'edit'|'remove',text?:string)=>void, commentaryState:(entry:CommentaryEntry)=>'current'|'unknown'|'stale'=()=> 'unknown',matchAction?:(id:string,kind:'edit'|'remove',text?:string)=>void,pictureAction?:(id:string)=>void,replayAction?:(id:string)=>void,audioOptions?:TimelineAudioOptions) {
-  const rows=new Map<string,Row>();let announcementVersion=0;
+  const rows=new Map<string,Row>();let announcementVersion=0,readerIntent=false,ownedScrollY:number|undefined,ownedElementScrollTop:number|undefined;
+  const viewport=container.ownerDocument?.defaultView;
+  const mediaFollowing=()=>!!container.closest?.('#session-panel')?.classList.contains('media-following');
+  for(const kind of ['wheel','touchmove'])viewport?.addEventListener(kind,()=>{readerIntent=true;ownedScrollY=undefined;ownedElementScrollTop=undefined},{passive:true,capture:true});
+  viewport?.addEventListener('keydown',event=>{if(['ArrowUp','ArrowDown','PageUp','PageDown','Home','End'].includes(event.key)){readerIntent=true;ownedScrollY=undefined;ownedElementScrollTop=undefined}},true);
+  viewport?.addEventListener('scroll',()=>{if(ownedScrollY!==undefined&&Math.abs(viewport.scrollY-ownedScrollY)<1){ownedScrollY=undefined;return}ownedScrollY=undefined;if(!mediaFollowing())readerIntent=true},{passive:true});
+  container.addEventListener('scroll',()=>{if(ownedElementScrollTop!==undefined&&Math.abs(container.scrollTop-ownedElementScrollTop)<1){ownedElementScrollTop=undefined;return}ownedElementScrollTop=undefined;if(!mediaFollowing())readerIntent=true},{passive:true});
+  container.addEventListener('focusin',event=>{const target=event.target as Element|null;if(!target?.closest?.('#clip-playback, #audio-playback'))readerIntent=true});
   function matchRow(entry:MatchUpdate):MatchRow {
     const element=document.createElement('li'),label=document.createElement('small'),heading=document.createElement('strong'),body=document.createElement('p'),edit=document.createElement('button'),remove=document.createElement('button');
     header(element,entry.kind==='score'?'Score':'Editorial',label);body.className='card-body';element.dataset.entryType='match';element.dataset.matchId=entry.id;edit.type=remove.type='button';edit.textContent='Edit note';remove.textContent='Remove note';
@@ -101,8 +111,32 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     row.play.setAttribute('aria-disabled',String(!card||!value.local&&!value.available));row.pictureButton.hidden=!value.picture;row.pictureButton.setAttribute('aria-disabled',String(!value.picture?.available||value.picture.busy||!!value.picture.url));row.figure.hidden=!value.picture?.url;
     if(value.picture?.url){if(row.picture.getAttribute('src')!==value.picture.url)row.picture.setAttribute('src',value.picture.url);row.picture.alt=`Earlier highlight: ${card?.caption||''}`;row.picture.width=value.picture.width||0;row.picture.height=value.picture.height||0}else row.picture.removeAttribute('src');
   }
-  function transcriptRow(e:TranscriptEntry):TranscriptRow {
-    const element=document.createElement('li'),label=document.createElement('strong'),body=document.createElement('p'),button=document.createElement('button');header(element,'Transcript',label);body.className='card-body';element.dataset.entryType='transcript';button.type='button';button.textContent='Correct transcript';button.addEventListener('click',()=>{const value=window.prompt('Correct automatic transcript',body.textContent||'');if(value!==null)correct?.(e.id,value)});element.append(body,button);return {type:'transcript',element,label,body,correct:button};
+  function transcriptRow():TranscriptRow {
+    const element=document.createElement('li'),label=document.createElement('strong'),body=document.createElement('div');
+    header(element,'Transcript',label);body.className='card-body';element.dataset.entryType='transcript';element.append(body);
+    return {type:'transcript',element,label,body,members:new Map()};
+  }
+  function updateTranscript(row:TranscriptRow,passage:TranscriptPassage,active:Element|null):{removedFocus:boolean;added:boolean} {
+    let removedFocus=false,added=false;const ids=new Set(passage.members.map(member=>member.id));
+    for(const [id,member] of row.members)if(!ids.has(id)){
+      if(active&&member.element.contains(active))removedFocus=true;
+      member.element.remove();row.members.delete(id);
+    }
+    setText(row.label,'Automatic transcript · Audio excerpts; speech may be incomplete or inaccurate, and offsets can restart between captures.');
+    for(const [index,entry] of passage.members.entries()){
+      let member=row.members.get(entry.id);
+      if(!member){
+        const element=document.createElement('div'),gap=document.createElement('small'),time=document.createElement('strong'),body=document.createElement('p'),button=document.createElement('button');
+        element.className='transcript-excerpt';gap.className='transcript-gap';element.dataset.transcriptId=entry.id;button.type='button';button.dataset.action='correct-transcript';button.textContent='Correct this excerpt';
+        button.addEventListener('click',()=>{const value=window.prompt('Correct automatic transcript',body.textContent||'');if(value!==null)correct?.(entry.id,value)});
+        element.append(gap,time,body,button);row.body.append(element);member={element,gap,time,body,correct:button};row.members.set(entry.id,member);added=true;
+      }
+      const gapMs=index?entry.startMs-passage.members[index-1].endMs:0;
+      member.gap.hidden=gapMs<=0;setText(member.gap,gapMs>0?(gapMs<50?'No excerpt for less than 0.1s':`No excerpt for ~${(gapMs/1000).toFixed(1)}s`):'');
+      setText(member.time,`Audio ${(entry.startMs/1000).toFixed(1)}–${(entry.endMs/1000).toFixed(1)}s${entry.revision?' · corrected by host':''}`);
+      setText(member.body,entry.text);member.correct.hidden=!canCorrect();
+    }
+    return {removedFocus,added};
   }
   function commentaryRow(e:CommentaryEntry):CommentaryRow {
     const element=document.createElement('li'),label=document.createElement('strong'),body=document.createElement('p'),details=document.createElement('details'),summary=document.createElement('summary'),quotes=document.createElement('div'),caveat=document.createElement('p'),edit=document.createElement('button'),remove=document.createElement('button');
@@ -129,6 +163,8 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     for(const kind of ['get','skip','play'] as const){const button=row.buttons[kind],isDisabled=String(disabled[kind]),label=`${kind==='get'?'Get clip':kind==='skip'?'Skip':'Play'}: ${card.caption}`;if(button.getAttribute('aria-disabled')!==isDisabled)button.setAttribute('aria-disabled',isDisabled);if(button.getAttribute('aria-label')!==label)button.setAttribute('aria-label',label)}
   }
   function render(items:readonly TimelineItem[]){
+    if(mediaFollowing())readerIntent=false;
+    const snapshot=captureTimelineScroll(container,[...rows.values()].map(row=>row.element));
     const bottom=container.scrollHeight-container.scrollTop-container.clientHeight<=24;
     const top=container.getBoundingClientRect().top,keys=new Set(items.map(item=>item.key));
     const anchor=[...rows].filter(([key])=>keys.has(key)).map(([,row])=>row.element).find(node=>node.isConnected&&node.getBoundingClientRect().bottom>top);
@@ -136,9 +172,9 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const active=document.activeElement;
     let removedFocus=false,added=false;
     for(const [key,row] of rows)if(!keys.has(key)){if(active&&row.element.contains(active))removedFocus=true;row.element.remove();rows.delete(key)}
-    for(const item of items){
+    for(const [itemIndex,item] of items.entries()){
       let row=rows.get(item.key);
-      if(!row){row=item.type==='audio'?audioRow(item.value):item.type==='image'?imageRow(item.value):item.type==='replay'?replayRow(item.value):item.type==='match'?matchRow(item.value):item.type==='text'?textRow(item.value):item.type==='clip'?clipRow(item.value):item.type==='transcript'?transcriptRow(item.value):commentaryRow(item.value);rows.set(item.key,row);container.append(row.element);added=true}
+      if(!row){row=item.type==='audio'?audioRow(item.value):item.type==='image'?imageRow(item.value):item.type==='replay'?replayRow(item.value):item.type==='match'?matchRow(item.value):item.type==='text'?textRow(item.value):item.type==='clip'?clipRow(item.value):item.type==='transcript'?transcriptRow():commentaryRow(item.value);rows.set(item.key,row);const next=items.slice(itemIndex+1).map(candidate=>rows.get(candidate.key)?.element).find(Boolean);if(next)container.insertBefore(row.element,next);else container.append(row.element);added=true}
       if(item.type==='audio'&&row.type==='audio')updateAudio(row,item.value);
       else if(item.type==='image'&&row.type==='image')updateImage(row,item.value);
       else if(item.type==='match'&&row.type==='match'){const e=item.value;setText(row.label,`Sharer’s ${e.kind==='score'?'score update':'note'}${e.revision?' · Corrected':''} · Last received; may be out of date`);setText(row.heading,e.score?`${e.score.home} ${e.score.homeGoals} – ${e.score.awayGoals} ${e.score.away}`:e.editorial?.title||'');setText(row.body,e.score?(e.score.minute===null?'':`Minute reported by sharer: ${e.score.minute}`):e.editorial?.text||'');row.edit.hidden=row.remove.hidden=!canCorrect()||e.kind!=='editorial'||!!e.editorial?.removed;}
@@ -146,12 +182,13 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       else if(item.type==='clip'&&row.type==='clip')updateClip(row,item.value);
       else if(item.type==='replay'&&row.type==='replay')updateReplay(row,item.value);
       else if(item.type==='commentary'&&row.type==='commentary'){const e=item.value,state=commentaryState(e),stale=state==='stale';setText(row.label,`DeepSeek${e.edited?' · Edited by sharer':''}${e.withdrawn?' · Removed':stale?' · Stale: transcript corrected':state==='unknown'?' · Current transcript unknown':''}`);setText(row.body,e.withdrawn?'Commentary removed':e.text);row.quotes.replaceChildren(...e.evidence.map(p=>{const q=document.createElement('p');q.textContent=`“${p.quote}” — signed transcript excerpt; this quote does not verify the claim`;return q}));row.edit.hidden=!canCorrect()||e.withdrawn||stale;row.remove.hidden=!canCorrect()||e.withdrawn;}
-      else if(item.type==='transcript'&&row.type==='transcript'){setText(row.label,`Automatic${item.value.revision?' · corrected by host':''} · audio ${(item.value.startMs/1000).toFixed(1)}–${(item.value.endMs/1000).toFixed(1)}s`);setText(row.body,item.value.text);row.correct.hidden=!canCorrect()}
+      else if(item.type==='transcript'&&row.type==='transcript'){const result=updateTranscript(row,item.value,active);removedFocus=result.removedFocus||removedFocus;if(result.added&&items.at(-1)?.key===item.key)added=true}
     }
     if(removedFocus){try{latest.focus({preventScroll:true})}catch{latest.focus()}setText(announce,'An item is no longer available.');}
-    if(bottom&&added)container.scrollTop=container.scrollHeight;
+    if(snapshot){const beforeElement=container.scrollTop,windowPosition=restoreTimelineScroll(snapshot,added,readerIntent);if(windowPosition!==undefined)ownedScrollY=windowPosition;if(Math.abs(container.scrollTop-beforeElement)>=1)ownedElementScrollTop=container.scrollTop;}
+    else if(bottom&&added)container.scrollTop=container.scrollHeight;
     else if(anchor?.isConnected&&before!==undefined)container.scrollTop+=anchor.getBoundingClientRect().top-before;
   }
-  latest.addEventListener('click',()=>{container.scrollTop=container.scrollHeight});
-  return {render,audioMediaTarget(id:string){const row=rows.get(`audio:${id}`);return row?.type==='audio'&&row.element.dataset.parentClipId===id?row.media:undefined},mediaTarget(selection:{clipId:string;replayId?:string}){const row=rows.get(selection.replayId?`replay:${selection.replayId}`:`clip:${selection.clipId}`);return row&&(row.type==='clip'||row.type==='replay')&&((row.type==='clip'&&row.element.dataset.clipId===selection.clipId)||(row.type==='replay'&&row.element.dataset.parentClipId===selection.clipId))?row.media:undefined},announce(kind:'text'|'clip'|'transcript'|'replay'|'audio'){const version=announcementVersion;queueMicrotask(()=>{if(version===announcementVersion){setText(announce,'');setText(announce,kind==='replay'?'An earlier highlight is available again.':kind==='text'?'New message.':kind==='clip'?'New clip.':kind==='audio'?'New clip audio.':'New automatic transcript.')}})},clear(){announcementVersion++;for(const row of rows.values())row.element.remove();rows.clear();setText(announce,'');}};
+  latest.addEventListener('click',()=>{readerIntent=false;const result=scrollTimelineLatest(container);if(result?.surface==='document')ownedScrollY=result.position;else if(result?.surface==='element')ownedElementScrollTop=result.position;else container.scrollTop=container.scrollHeight});
+  return {render,audioMediaTarget(id:string){const row=rows.get(`audio:${id}`);return row?.type==='audio'&&row.element.dataset.parentClipId===id?row.media:undefined},mediaTarget(selection:{clipId:string;replayId?:string}){const row=rows.get(selection.replayId?`replay:${selection.replayId}`:`clip:${selection.clipId}`);return row&&(row.type==='clip'||row.type==='replay')&&((row.type==='clip'&&row.element.dataset.clipId===selection.clipId)||(row.type==='replay'&&row.element.dataset.parentClipId===selection.clipId))?row.media:undefined},announce(kind:'text'|'clip'|'transcript'|'replay'|'audio'){const version=announcementVersion;queueMicrotask(()=>{if(version===announcementVersion){setText(announce,'');setText(announce,kind==='replay'?'An earlier highlight is available again.':kind==='text'?'New message.':kind==='clip'?'New clip.':kind==='audio'?'New clip audio.':'New automatic transcript.')}})},clear(){announcementVersion++;readerIntent=false;ownedScrollY=undefined;ownedElementScrollTop=undefined;for(const row of rows.values())row.element.remove();rows.clear();setText(announce,'');}};
 }
