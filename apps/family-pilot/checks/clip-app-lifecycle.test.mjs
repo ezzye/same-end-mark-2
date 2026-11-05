@@ -1,7 +1,7 @@
 import test, {afterEach} from 'node:test';import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';import {build} from 'esbuild';
 const source=await readFile('src/app.ts','utf8');
 const stubs={
- './local-transcriber':`export const prepareLocalTranscriber=(options)=>globalThis.__clip.prepareSpeech(options);export const localTranscriberPrepared=()=>globalThis.__clip.prepared;export const localTranscriberSupported=()=>globalThis.__clip.supported;export const createLocalTranscriber=async options=>{globalThis.__clip.transcriberOptions=options;options.onState('listening');return {stop:async()=>{}}}`,
+ './local-transcriber':`export const prepareLocalTranscriber=(options)=>globalThis.__clip.prepareSpeech(options);export const localTranscriberPrepared=()=>globalThis.__clip.prepared;export const localTranscriberSupported=()=>globalThis.__clip.supported;export const createLocalTranscriber=async options=>{globalThis.__clip.transcriberOptions=options;globalThis.__clip.transcriberCalls=(globalThis.__clip.transcriberCalls||0)+1;if(globalThis.__clip.createTranscriber)return globalThis.__clip.createTranscriber(options);options.onState('listening');return {stop:async()=>{}}}`,
  './transcript-room':`export const validateTranscript=v=>v;export const createTranscriptRoom=()=>({list:()=>[],attach(){},detach(){},clear(){},receive(){},forgetPeer(){},publish:(...args)=>globalThis.__clip.transcriptPublish(...args),correct:async()=>{}})`,
  './clip-audio-assets':`export const createClipAudioAssets=()=>globalThis.__clip.assets`,
  './clip-audio-asset-controller':`export const createClipAudioAssetController=()=>({attach(){globalThis.__clip.audioEvents.push('controller-attach')},detach(){globalThis.__clip.audioEvents.push('controller-detach')},enable(value){globalThis.__clip.audioEvents.push(['enable',value])},enqueue(){},resetSource(){}})`,
@@ -306,4 +306,14 @@ test('app resets adjacent cues before discontinuous or incomplete speech while s
  await new Promise(r=>setTimeout(r,650));
  assert(published.join(' ').includes('First valid words'));assert(published.join(' ').includes('Other valid words'));
  assert(!JSON.stringify(published).includes('continuity'));
+});
+
+test('Retry does not restart preparation, starting or active recognizer, but works after failure',async()=>{
+ const f=await fixture({defaults:true}),state=globalThis.__clip,preparing=defer(),starting=defer();let prepares=0;state.prepared=false;state.prepareSpeech=()=>{prepares++;return preparing.promise};
+ const source={track:{readyState:'live'},signal:new AbortController().signal,startedAt:0};f.api.changeTranscriptSource(source);await tick();assert.equal(prepares,1);
+ f.elements('transcript-prepare').onclick();await tick();assert.equal(prepares,1);
+ state.prepared=true;state.createTranscriber=options=>{state.transcriberOptions=options;return starting.promise};preparing.resolve();await tick();assert.equal(state.transcriberCalls,1);const first=state.transcriberOptions;
+ f.elements('transcript-prepare').onclick();await tick();assert.equal(state.transcriberCalls,1);assert.equal(first.signal.aborted,false);
+ first.onState('listening');starting.resolve({stop:async()=>{}});await tick();f.elements('transcript-prepare').onclick();await tick();assert.equal(state.transcriberCalls,1);
+ first.onError();state.createTranscriber=undefined;f.elements('transcript-prepare').onclick();await tick();await tick();assert.equal(state.transcriberCalls,2);
 });

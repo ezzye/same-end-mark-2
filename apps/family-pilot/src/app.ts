@@ -212,7 +212,7 @@ const audioPlayer=createClipAudioPlayer({delivery:()=>deliveryPolicy,has:id=>aud
  status:text=>{const el=$('audio-status');if(el)el.textContent=text;streamStatus(text)},changed:()=>queueMicrotask(()=>renderClips())});
 const rounds=createClipRounds({sourceChanged:source=>{clipStillController.resetSource();clipCaptionController.resetSource();audioController.resetSource();commentaryController.resetSource();changeTranscriptSource(source)},choose:()=>navigator.mediaDevices.getDisplayMedia({video:{frameRate:30},audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}}),publisher:startPublisher,publish:publishClip,capacity:()=>({used:clips.used,count:clips.list().length,busy:clips.busy||viewer.busy}),current:()=>roomProfile===CHAT_ROOM_PROFILE&&role==='host',changed:text=>{const stopHadFocus=document.activeElement===$('rounds-stop');const e=$('rounds-status');if(e)e.textContent=text;renderClips();if(stopHadFocus&&!rounds.active){try{$('rounds-start').focus({preventScroll:true})}catch{$('rounds-start').focus()}}}});
 type TranscriptSource={track?:MediaStreamTrack;startedAt:number;signal:AbortSignal};
-let transcriptActive=false;
+let transcriptActive=false,transcriptStarting=false;
 type StoryOwner={roomId:string;sourceKey:string;privateKey:CryptoKey;token:string;invitation:string;expiresAt:number;deadlineMono:number};
 let storyOwner:StoryOwner|undefined,chatRoomExpiresAt=0,chatRoomDeadlineMono=0;
 function storyOwnerCurrent(owner=storyOwner){return !!owner&&storyOwner===owner&&Date.now()<owner.expiresAt&&performance.now()<owner.deadlineMono;}
@@ -228,7 +228,7 @@ const speechReadiness=createSourceSpeechReadiness<TranscriptSource>({
  supported:localTranscriberSupported,prepared:localTranscriberPrepared,
  prepare:(signal,onProgress)=>prepareLocalTranscriber({signal,onProgress}),status:transcriptStatus,
  ready:source=>{
-  if(transcriptEnabled())void startTranscript(source);
+  if(transcriptEnabled()&&!transcriptActive&&!transcriptStarting)void startTranscript(source);
   if($<HTMLInputElement>('clip-caption-opt-in').checked){
    const latest=clips.list().filter(c=>pendingSpeechCaptions.get(c.clipId)?.source===source).at(-1);
    if(latest&&!clipCaptions.list().some(c=>c.clipId===latest.clipId))clipCaptionController.enqueue(latest,pendingSpeechCaptions.get(latest.clipId)?.focus);
@@ -248,7 +248,7 @@ function enableHostEnrichment(){
  commentaryController.enable($<HTMLInputElement>('commentary-opt-in').checked);
 }
 
-function stopTranscript(){moments.resetTranscriptContext();transcriptGeneration++;transcriptAbortCleanup?.();transcriptAbortCleanup=undefined;transcriptPublisher.stop();roomMessages.discardTranscripts({preserveCorrections:true});transcriptPublicationStatus='';transcriptActive=false;commentaryController.resetSource();transcriptLifetime.stop()}
+function stopTranscript(){moments.resetTranscriptContext();transcriptGeneration++;transcriptAbortCleanup?.();transcriptAbortCleanup=undefined;transcriptPublisher.stop();roomMessages.discardTranscripts({preserveCorrections:true});transcriptPublicationStatus='';transcriptActive=false;transcriptStarting=false;commentaryController.resetSource();transcriptLifetime.stop()}
 async function startTranscript(source:TranscriptSource){
  stopTranscript();
  const generation=transcriptGeneration,roomSession=session;
@@ -261,8 +261,9 @@ async function startTranscript(source:TranscriptSource){
  const sourceEnded=()=>{if(generation===transcriptGeneration&&session===roomSession){stopTranscript();transcriptStatus('Transcription stopped when the shared source ended.')}};
  source.signal.addEventListener('abort',sourceEnded,{once:true});
  transcriptAbortCleanup=()=>source.signal.removeEventListener('abort',sourceEnded);
+ transcriptStarting=true;
  transcriptPublisher.start({current,publish:transcripts.publish,status:text=>{if(current()){transcriptPublicationStatus=text;renderTranscriptStatus()}}});
- try{await transcriptLifetime.start(source.signal,signal=>createLocalTranscriber({track:source.track!,sourceStartedAt:source.startedAt,signal,onSegment:(s,evidence)=>{if(current()){const cue=cueContext.observe(evidence);if(cue.reset)moments.resetTranscriptContext();if(cue.usable)moments.observeTranscript({id:`${generation}:${s.startMs}:${s.endMs}`,...s});transcriptPublisher.enqueue(s)}},onState:state=>{if(generation===transcriptGeneration&&session===roomSession){if(state==='behind'||state==='incomplete'){cueContext.reset();moments.resetTranscriptContext()}if(state==='listening')transcriptActive=true;transcriptStatus(state==='behind'?'Transcription fell behind and some shared audio was skipped.':state==='incomplete'?'Some speech could not be timed and was left out. Transcription is continuing.':state==='timing-adjusted'?'Some word times were trimmed to the shared audio window. Transcription is continuing.':state==='listening'?'Transcribing shared audio locally in English.':'Transcription: '+state)}},onError:()=>{if(generation===transcriptGeneration&&session===roomSession){stopTranscript();transcriptStatus('Local transcription stopped after an error. Clips can continue.')}}}));}catch{if(generation===transcriptGeneration&&session===roomSession){stopTranscript();transcriptStatus('Local transcription could not start. Clips can continue.')}}
+ try{await transcriptLifetime.start(source.signal,signal=>createLocalTranscriber({track:source.track!,sourceStartedAt:source.startedAt,signal,onSegment:(s,evidence)=>{if(current()){const cue=cueContext.observe(evidence);if(cue.reset)moments.resetTranscriptContext();if(cue.usable)moments.observeTranscript({id:`${generation}:${s.startMs}:${s.endMs}`,...s});transcriptPublisher.enqueue(s)}},onState:state=>{if(generation===transcriptGeneration&&session===roomSession){if(state==='behind'||state==='incomplete'){cueContext.reset();moments.resetTranscriptContext()}if(state==='listening')transcriptActive=true;transcriptStatus(state==='behind'?'Transcription fell behind and some shared audio was skipped.':state==='incomplete'?'Some speech could not be timed and was left out. Transcription is continuing.':state==='timing-adjusted'?'Some word times were trimmed to the shared audio window. Transcription is continuing.':state==='listening'?'Transcribing shared audio locally in English.':'Transcription: '+state)}},onError:()=>{if(generation===transcriptGeneration&&session===roomSession){stopTranscript();transcriptStatus('Local transcription stopped after an error. Clips can continue.')}}}));}catch{if(generation===transcriptGeneration&&session===roomSession){stopTranscript();transcriptStatus('Local transcription could not start. Clips can continue.')}}finally{if(generation===transcriptGeneration&&session===roomSession)transcriptStarting=false}
 }
 function transcriptStatus(text:string){transcriptActivityStatus=text;renderTranscriptStatus()}
 function renderTranscriptStatus(){const el=$('transcript-status');if(el)el.textContent=transcriptActivityStatus+(transcriptActive&&transcriptPublicationStatus?' '+transcriptPublicationStatus:'')}
@@ -360,7 +361,7 @@ $('watch-resume').onclick=()=>{audioPlayer.stop();clipStage.follow();viewer.resu
 $('clip-caption-opt-in').onchange=()=>{clipCaptionController.enable($<HTMLInputElement>('clip-caption-opt-in').checked);speechReadiness.update(transcriptSource)};
 $('commentary-opt-in').onchange=()=>commentaryController.enable($<HTMLInputElement>('commentary-opt-in').checked);
 $('transcript-opt-in').onchange=()=>{stopTranscript();speechReadiness.update(transcriptSource);if(!transcriptEnabled())transcriptStatus('Automatic live transcription is off.');else if(!transcriptSource)transcriptStatus('Share a tab with sound to start automatic transcription.');};
-$('transcript-prepare').onclick=()=>{if(role!=='host')return;if(!transcriptSource?.track){transcriptStatus('Share a tab with sound to prepare transcription automatically.');return}speechReadiness.update(transcriptSource)};
+$('transcript-prepare').onclick=()=>{if(role!=='host'||speechReadiness.busy||transcriptStarting||transcriptActive)return;if(!transcriptSource?.track){transcriptStatus('Share a tab with sound to prepare transcription automatically.');return}speechReadiness.update(transcriptSource)};
 $('clip-record').onclick=()=>void recordClip();$('clip-finish').onclick=()=>void finishClip();$('clip-cancel').onclick=()=>{cancelClipOperation();clipNotice('Clip cancelled.');renderClips()};
 
 function renderFeed(){
