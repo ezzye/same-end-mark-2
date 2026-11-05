@@ -20,7 +20,7 @@ const makeCard=(id='one')=>({clipId:id,signature:'signed-'+id,manifest:{sha256:'
 function fixture(){
  const cards=new Map(),calls={read:[],decode:[],submitted:[],sign:[],requests:[],publish:[],statuses:[],released:0};let index=0;
  const h={prepared:true, key:()=>`id-${++index}`};
- h.decode=async(card,parts,signal)=>{calls.decode.push({card,parts,signal});return [{startMs:0,endMs:1000,pcm:new Float32Array(16000).fill(.125)}]};
+ h.decode=async(card,parts,signal,focus)=>{calls.decode.push({card,parts,signal,focus});return [{startMs:0,endMs:1000,pcm:new Float32Array(16000).fill(.125)}]};
  h.acquire=()=>({ready:Promise.resolve(),submit(pcm,cb){calls.submitted.push(pcm.slice());cb.result({segments:[{text:' goal ',startMs:0,endMs:1000}],omittedSegments:0,adjustedSegments:0})},release(){calls.released++}});
  h.sign=async(proof,key,card,current)=>{calls.sign.push({proof,card});return current()?{...proof,signature:'valid-proof'}:undefined};
  h.validate=(r,proofs,purpose)=>{assert.equal(purpose,'clip-caption');assert.equal(proofs[0].signature,'valid-proof');return r};
@@ -87,6 +87,21 @@ test('at most one pending clip is retained, replacing older pending clips',async
  f.controller.enqueue(first);f.controller.enqueue(old);f.controller.enqueue(latest);
  assert.deepEqual(f.calls.read.map(x=>x.id),['first']);d.resolve({card:first,parts:[Uint8Array.of(3),Uint8Array.of(4)]});await tick();await tick();
  assert.deepEqual(f.calls.read.map(x=>x.id),['first','latest']);assert.deepEqual(f.calls.publish.map(x=>x.card.clipId),['first','latest']);f.controller.detach();
+});
+
+test('queued focus is snapshotted with its card and stale signed cards are skipped',async()=>{
+ const f=fixture(),first=f.add('first'),old=f.add('old'),latest=f.add('latest'),d=deferred();
+ f.c.read=(id,signal)=>{f.calls.read.push({id,signal});return id==='first'?d.promise:Promise.resolve({card:f.cards.get(id),parts:[Uint8Array.of(3),Uint8Array.of(4)]})};
+ const focus={startMs:4000,endMs:6000};
+ f.controller.enqueue(first);f.controller.enqueue(old,{startMs:1000,endMs:2000});f.controller.enqueue(latest,focus);
+ focus.startMs=0;focus.endMs=1;
+ d.resolve({card:first,parts:[Uint8Array.of(3),Uint8Array.of(4)]});await tick();await tick();
+ assert.deepEqual(f.calls.decode.map(x=>[x.card.clipId,x.focus]),[['first',undefined],['latest',{startMs:4000,endMs:6000}]]);
+ const hold=deferred(),busy=f.add('busy'),stale=f.add('stale');
+ f.c.read=(id,signal)=>{f.calls.read.push({id,signal});return id==='busy'?hold.promise:Promise.resolve({card:f.cards.get(id),parts:[]})};
+ f.controller.enqueue(busy);f.controller.enqueue(stale,{startMs:4000,endMs:6000});stale.signature='changed';
+ hold.resolve({card:busy,parts:[Uint8Array.of(3),Uint8Array.of(4)]});await tick();await tick();
+ assert(!f.calls.decode.some(x=>x.card.clipId==='stale'));assert(!f.calls.publish.some(x=>x.card.clipId==='stale'));f.controller.detach();
 });
 
 test('clip speech preemption keeps the original clip ready and never calls AI',async()=>{

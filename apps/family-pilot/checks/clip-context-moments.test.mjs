@@ -1,0 +1,154 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {build} from 'esbuild';
+const built=await build({entryPoints:['src/clip-context-moments.ts'],bundle:true,platform:'node',format:'esm',write:false});
+const {createClipContextMoments}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
+class Track extends EventTarget { constructor(kind){super();this.kind=kind;this.readyState='live'} stop(){this.readyState='ended'} }
+class Stream extends EventTarget {
+  constructor(tracks=[new Track('video'),new Track('audio')]){super();this.tracks=tracks}
+  getTracks(){return this.tracks} getVideoTracks(){return this.tracks.filter(t=>t.kind==='video')}
+  getAudioTracks(){return this.tracks.filter(t=>t.kind==='audio')}
+  clone(){return new Stream(this.tracks.map(t=>new Track(t.kind)))}
+}
+globalThis.MediaStream=Stream;
+const tick=async()=>{for(let i=0;i<12;i++)await Promise.resolve()};
+function harness(extra={}){
+  let time=0, options, chooseCount=0;let master=new Stream();const publications=[],calls=[],sources=[];
+  const base={track:'muxed',mime:'video/mp4; codecs="avc1.42001e, mp4a.40.2"',codecConfigId:'a'};
+  const object=(sequence,size=32)=>({...base,kind:sequence?'media':'init',sequence,mediaStartMs:sequence?(sequence-1)*2000:0,durationMs:sequence?2000:0,bytes:new Uint8Array(size)});
+  const deps={choose:()=>{chooseCount++;if(master.getTracks().some(t=>t.readyState!=='live'))master=new Stream();return Promise.resolve(master)},publisher:async(stream,o)=>{calls.push(stream);options=o;time+=extra.initDelay||0;await o.onObject(object(0));return {stop:async()=>{}}},
+    publish:async(...args)=>{publications.push(args)},capacity:()=>({used:0,count:0,busy:false}),current:()=>true,ready:()=>true,sourceChanged:x=>sources.push(x),changed:()=>{},
+    now:()=>({mono:time,wall:1_700_000_000_000+time}),setTimer:()=>1,clearTimer:()=>{},
+    remux:async objects=>({objects:[...objects],durationMs:objects.at(-1).mediaStartMs+objects.at(-1).durationMs-objects[1].mediaStartMs,sourceStartMs:objects[1].mediaStartMs,sourceEndMs:objects.at(-1).mediaStartMs+objects.at(-1).durationMs}),...extra};
+  const controller=createClipContextMoments(deps);
+  return {controller,master,publications,calls,sources,object,get options(){return options},get chooseCount(){return chooseCount},setTime:n=>{time=n},
+    async fragments(first,last,size=32){for(let i=first;i<=last;i++){time=i*2000;await options.onObject(object(i,size));await tick()}}};
+}
+
+test('one gesture and one continuous publisher; first baseline after ten seconds',async()=>{
+  const h=harness();h.controller.start();assert.equal(h.chooseCount,1);await tick();await h.fragments(1,4);assert.equal(h.publications.length,0);
+  await h.fragments(5,5);await tick();assert.equal(h.publications.length,1);assert.equal(h.calls.length,1);assert.equal(h.publications[0][4].sourceStartMs,0);h.controller.stop();assert(h.master.getTracks().every(t=>t.readyState==='ended'));
+});
+test('cue waits for post-context and spans fragment boundaries',async()=>{
+  const h=harness();h.controller.start();await tick();await h.fragments(1,8);h.setTime(16000);h.controller.observeTranscript({id:'a',startMs:13800,endMs:14200,text:'Goal for United!'});await tick();assert.equal(h.publications.length,1);
+  await h.fragments(9,12);assert.equal(h.publications.length,1);await h.fragments(13,13);await tick();assert.equal(h.publications.length,2);const ctx=h.publications[1][4];assert.equal(ctx.hint,'goal');assert.equal(ctx.coverage,'complete');assert(ctx.sourceStartMs<=3800&&ctx.sourceEndMs>=24200);h.controller.stop();
+});
+test('missing context is not joined and partial post wait eventually resolves',async()=>{
+  const h=harness();h.controller.start();await tick();await h.fragments(1,7);h.controller.observeTranscript({id:'a',startMs:12000,endMs:13000,text:'Goal for United!'});await h.fragments(8,9);h.setTime(30000);h.controller.wake();await tick();assert.equal(h.publications.at(-1)[4].coverage,'partial');h.controller.stop();
+  const g=harness();g.controller.start();await tick();await g.fragments(1,4);await g.fragments(6,8);g.controller.observeTranscript({id:'b',startMs:7000,endMs:11000,text:'Goal for United!'});g.setTime(31000);g.controller.wake();await tick();assert(!g.publications.some(p=>p[4]?.hint==='goal'));g.controller.stop();
+});
+test('stop blocks late export publication and restart until export settles',async()=>{
+  let finish;const h=harness({remux:()=>new Promise(resolve=>{finish=resolve})});h.controller.start();await tick();await h.fragments(1,5);assert(finish);h.controller.stop();h.controller.start();assert.equal(h.chooseCount,1);
+  finish({objects:[h.object(0),h.object(1)],durationMs:2000,sourceStartMs:0,sourceEndMs:2000});await tick();assert.equal(h.publications.length,0);h.controller.start();assert.equal(h.chooseCount,2);await tick();h.controller.stop();
+});
+
+test('pressure evicts old fragments without stopping capture',async()=>{
+  const h=harness();h.controller.start();await tick();await h.fragments(1,9,900000);
+  assert(h.controller.active);assert(h.controller.stats().retainedBytes<=6*1024*1024);h.controller.stop();
+});
+
+test('fallback uses the same master and rebinds without an undefined transition',async()=>{
+  let rejectExport;const h=harness({remux:()=>new Promise((_,reject)=>{rejectExport=reject})});
+  h.controller.start();await tick();await h.fragments(1,5);rejectExport(Error('unsupported format'));await tick();await tick();
+  assert.equal(h.chooseCount,1);assert.equal(h.calls.length,2);assert.notEqual(h.calls[0],h.calls[1]);
+  assert(h.master.getTracks().every(t=>t.readyState==='live'));
+  assert(h.sources.every(Boolean));h.controller.stop();assert.equal(h.sources.at(-1),undefined);
+});
+
+test('attempt cap covers distinct cues and survives a restart',async()=>{
+  const h=harness();h.controller.start();await tick();await h.fragments(1,15);
+  for(let i=0;i<6;i++){
+    if(i)await h.fragments(16+(i-1)*2,17+(i-1)*2);
+    const current=30000+i*4000;
+    h.setTime(current);h.controller.observeTranscript({id:`goal-${i}`,startMs:current-15000,endMs:current-14000,text:'Goal for United!'});await tick();
+  }
+  assert.equal(h.publications.length,6);assert.equal(h.controller.stats().publicationReservations,6);
+  h.controller.stop();await tick();h.controller.start();await tick();await h.fragments(1,5);await tick();
+  assert.equal(h.publications.length,6);assert.equal(h.controller.stats().publicationReservations,6);h.controller.stop();
+});
+
+test('backward clocks never release the rolling attempt reservation early',async()=>{
+  const h=harness();h.controller.start();await tick();await h.fragments(1,5);assert.equal(h.controller.stats().publicationReservations,1);
+  h.setTime(-1000);assert.equal(h.controller.stats().publicationReservations,1);h.controller.stop();
+});
+
+test('stop blocks restart until an uncooperative publication settles',async()=>{
+  let finish;const h=harness({publish:()=>new Promise(resolve=>{finish=resolve})});
+  h.controller.start();await tick();await h.fragments(1,5);assert(finish);h.controller.stop();
+  h.controller.start();assert.equal(h.chooseCount,1);finish();await tick();h.controller.start();assert.equal(h.chooseCount,2);await tick();h.controller.stop();
+});
+
+test('terminal fallback failure releases the master and clears the source',async()=>{
+  const h=harness({remux:async()=>{throw Error('unsupported')}});
+  h.controller.start();await tick();await h.fragments(1,5);await tick();await tick();
+  assert.equal(h.calls.length,2);assert(h.controller.active);assert(h.sources.at(-1));
+  h.options.onState('error','Fallback failed.');await tick();
+  assert.equal(h.controller.active,false);assert.equal(h.sources.at(-1),undefined);
+  assert(h.master.getTracks().every(t=>t.readyState==='ended'));
+});
+
+test('fallback waits for cancelled export to settle, preserving retained accounting',async()=>{
+  let finish,exportSignal;const h=harness({remux:(_objects,signal)=>{exportSignal=signal;return new Promise(resolve=>{finish=resolve})}});
+  h.controller.start();await tick();await h.fragments(1,5);assert(finish);
+  const continuous=h.options;continuous.onState('error','Capture failed');await tick();
+  assert.equal(exportSignal.aborted,true);assert.equal(h.calls.length,1);assert(h.controller.stats().retainedBytes>0);
+  finish({objects:[h.object(0),h.object(1)],durationMs:2000,sourceStartMs:0,sourceEndMs:2000});
+  await tick();await tick();assert.equal(h.publications.length,0);assert.equal(h.calls.length,2);
+  h.controller.stop();
+});
+
+test('stopping during delayed fallback retains work and prevents late restart',async()=>{
+  let finish;const h=harness({remux:()=>new Promise(resolve=>{finish=resolve})});
+  h.controller.start();await tick();await h.fragments(1,5);h.options.onState('error','Capture failed');await tick();
+  h.controller.stop();assert(h.controller.stats().retainedBytes>0);h.controller.start();assert.equal(h.chooseCount,1);
+  finish({objects:[h.object(0),h.object(1)],durationMs:2000,sourceStartMs:0,sourceEndMs:2000});await tick();await tick();
+  assert.equal(h.calls.length,1);assert.equal(h.publications.length,0);assert.equal(h.controller.stats().retainedBytes,0);
+  h.controller.start();assert.equal(h.chooseCount,2);await tick();h.controller.stop();
+});
+
+test('fallback waits for a publication already in flight',async()=>{
+  let finish;const h=harness({publish:()=>new Promise(resolve=>{finish=resolve})});
+  h.controller.start();await tick();await h.fragments(1,5);assert(finish);
+  h.options.onState('error','Capture failed');await tick();assert.equal(h.calls.length,1);
+  finish();await tick();await tick();assert.equal(h.calls.length,2);h.controller.stop();
+});
+
+test('legacy retained bytes remain visible while its stopped publication settles',async()=>{
+  let finish;const h=harness({remux:async()=>{throw Error('unsupported')},publish:()=>new Promise(resolve=>{finish=resolve})});
+  h.controller.start();await tick();await h.fragments(1,5);await tick();await tick();assert.equal(h.calls.length,2);
+  for(let i=1;i<=5;i++)await h.options.onObject(h.object(i));
+  h.setTime(20000);h.controller.wake();await tick();assert(finish);assert(h.controller.stats().retainedBytes>0);
+  h.controller.stop();assert(h.controller.stats().retainedBytes>0);h.controller.start();assert.equal(h.chooseCount,1);
+  finish();await tick();assert.equal(h.controller.stats().retainedBytes,0);h.controller.start();assert.equal(h.chooseCount,2);await tick();h.controller.stop();
+});
+
+test('rejects remuxed duration beyond forty seconds even when selected metadata is shorter',async()=>{
+  const h=harness({remux:async objects=>({objects:[...objects],durationMs:40001,sourceStartMs:0,sourceEndMs:40001})});
+  h.controller.start();await tick();await h.fragments(1,5);await tick();await tick();
+  assert.equal(h.publications.length,0);assert.equal(h.calls.length,2);h.controller.stop();
+});
+
+test('rejects remuxed output over the context payload limit',async()=>{
+  const h=harness({remux:async objects=>({objects:[objects[0],{...objects[1],bytes:new Uint8Array(3*1024*1024)}],durationMs:10000,sourceStartMs:0,sourceEndMs:10000})});
+  h.controller.start();await tick();await h.fragments(1,5);await tick();await tick();
+  assert.equal(h.publications.length,0);assert.equal(h.calls.length,2);h.controller.stop();
+});
+
+test('partial context is clearly labelled in the shared caption',async()=>{
+  const h=harness();h.controller.start();await tick();await h.fragments(1,7);
+  h.controller.observeTranscript({id:'partial',startMs:12000,endMs:13000,text:'Goal for United!'});
+  await h.fragments(8,9);h.setTime(30000);h.controller.wake();await tick();
+  assert.equal(h.publications.at(-1)[4].coverage,'partial');assert.match(h.publications.at(-1)[0],/partial context/);
+  h.controller.stop();
+});
+
+
+test('caption approximates the selected source start, not the later queue time',async()=>{
+  const h=harness({initDelay:2000});h.controller.start();await tick();await h.fragments(1,15);
+  h.setTime(30000);h.controller.observeTranscript({id:'delayed',startMs:18000,endMs:19000,text:'Goal for United!'});await tick();
+  const publication=h.publications.at(-1),context=publication[4];assert(context.sourceStartMs>0);
+  const expected=new Date(1_700_000_000_000+1000+context.sourceStartMs).toISOString().replace('.000Z','Z');
+  assert(publication[0].includes(`about ${expected}`));
+  assert(!publication[0].includes(new Date(1_700_000_000_000+30000).toISOString().replace('.000Z','Z')));
+  h.controller.stop();
+});

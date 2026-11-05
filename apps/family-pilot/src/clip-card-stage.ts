@@ -1,6 +1,7 @@
 type Selection = { clipId: string; replayId?: string };
 type Options = {
   playback: HTMLElement;
+  media: HTMLElement;
   parking: HTMLElement;
   timeline: HTMLElement;
   jump: HTMLButtonElement;
@@ -48,7 +49,9 @@ export function createClipCardStage(options: Options) {
     }
     ownScrollPosition = undefined;
     if (!selected || !options.ready()) return;
-    const rect = options.target(selected)?.getBoundingClientRect();
+    // A card can be taller than the viewport while its video is fully visible.
+    // Follow the actual player, not the surrounding caption and controls.
+    const rect = options.media.getBoundingClientRect();
     if (rect && (rect.top < 0 || rect.bottom > viewport.innerHeight)) following = false;
   }, { passive: true });
 
@@ -67,7 +70,7 @@ export function createClipCardStage(options: Options) {
     const target = options.target(selected);
     if (!target) return;
     following = true;
-    target.scrollIntoView({ block: 'nearest' });
+    options.media.scrollIntoView({ block: 'nearest' });
     ownScrollPosition = viewport?.scrollY;
     revealedKey = key(selected);
   }
