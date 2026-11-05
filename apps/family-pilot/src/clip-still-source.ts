@@ -1,6 +1,7 @@
 import {BlobSource, Input, MP4, VideoSampleSink, type VideoSample} from 'mediabunny';
 import {CLIP_MAX_BYTES, CLIP_MAX_OBJECTS, type ClipCard} from './clip-contract';
 import {CLIP_JPEG_MAX_BYTES, validateClipJpeg} from './clip-jpeg';
+import type {ClipFocus} from './clip-focus';
 
 export type ClipStill = {bytes:Uint8Array; width:number; height:number; atMs:number};
 const cancelled=()=>new DOMException('Clip still cancelled.', 'AbortError');
@@ -9,13 +10,22 @@ const validDimensions=(w:number,h:number)=>Number.isSafeInteger(w)&&Number.isSaf
 // underlying operation really finishes, even across controller lifetimes.
 let extractionActive=false;
 
+/** Choose within a valid cue interval; absent focus retains the early-frame target. */
+export function clipStillTargetMs(durationMs:number,focus?:ClipFocus):number {
+  if(!Number.isSafeInteger(durationMs)||durationMs<1||durationMs>180000)throw Error('Invalid clip duration.');
+  if(focus===undefined)return Math.min(5000,durationMs/2);
+  if(!focus || !Number.isSafeInteger(focus.startMs) || !Number.isSafeInteger(focus.endMs) || focus.startMs<0 || focus.startMs>=focus.endMs || focus.endMs>durationMs)throw Error('Invalid clip focus.');
+  return (focus.startMs+focus.endMs)/2;
+}
+
 /** Parts must come from clips.audioInput, which verifies the signed manifest and fragment hashes.
  * Source signatures attest the issuer, not the truth of the picture. */
-export async function extractClipStill(card:ClipCard, parts:readonly Uint8Array[], signal:AbortSignal):Promise<ClipStill> {
+export async function extractClipStill(card:ClipCard, parts:readonly Uint8Array[], signal:AbortSignal, focus?:ClipFocus):Promise<ClipStill> {
   if (signal.aborted) throw cancelled();
   if (extractionActive) throw Error('Clip still extraction is already settling.');
   if (typeof VideoDecoder==='undefined') throw Error('Local video decoder unavailable.');
   if (!Array.isArray(parts) || parts.length<2 || parts.length>CLIP_MAX_OBJECTS || parts.length!==card.objectCount || !Number.isSafeInteger(card.durationMs) || card.durationMs<1 || card.durationMs>180000) throw Error('Invalid clip still input.');
+  const targetMs=clipStillTargetMs(card.durationMs,focus);
   let size=0;
   for (const part of parts) {
     if (!(part instanceof Uint8Array) || !(part.buffer instanceof ArrayBuffer) || !part.byteLength) throw Error('Invalid clip still input.');
@@ -38,13 +48,14 @@ export async function extractClipStill(card:ClipCard, parts:readonly Uint8Array[
     if (!track) throw Error('Clip video unavailable.');
     const [cw,ch,dw,dh,canDecode]=await Promise.all([track.getCodedWidth(),track.getCodedHeight(),track.getDisplayWidth(),track.getDisplayHeight(),track.canDecode()]);check();
     if (!canDecode || !validDimensions(cw,ch) || !validDimensions(dw,dh)) throw Error('Clip video unsupported or too large.');
-    const sample=await new VideoSampleSink(track).getSample(Math.min(5,card.durationMs/2000));
+    const sample=await new VideoSampleSink(track).getSample(targetMs/1000);
     if (!sample) throw Error('Clip frame unavailable.');
     activeSample=sample;
     try {
       check();
       if (!validDimensions(sample.codedWidth,sample.codedHeight) || !validDimensions(sample.displayWidth,sample.displayHeight) || !Number.isFinite(sample.timestamp) || sample.timestamp<0 || sample.timestamp*1000>card.durationMs) throw Error('Invalid clip frame.');
       const atMs=Math.round(sample.timestamp*1000);
+      if (!Number.isSafeInteger(atMs) || atMs<0 || atMs>=card.durationMs) throw Error('Invalid clip frame time.');
       for (const [limit,quality] of [[640,0.65],[640,0.45],[480,0.3]]) {
         check();
         const scale=Math.min(1,limit/sample.displayWidth,360/sample.displayHeight);

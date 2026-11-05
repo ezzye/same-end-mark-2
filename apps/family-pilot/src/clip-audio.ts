@@ -1,8 +1,9 @@
 import {AudioSampleSink, BlobSource, Input, MP4} from 'mediabunny';
 import {CLIP_MAX_BYTES, type ClipCard} from './clip-contract';
+import type {ClipFocus} from './clip-focus';
 
 export type ClipAudioWindow = {startMs:number; endMs:number; pcm:Float32Array};
-export type ClipAudioFocus = {startMs:number; endMs:number};
+export type ClipAudioFocus = ClipFocus;
 const RATE = 16000;
 const abortError = () => new DOMException('Clip audio cancelled.', 'AbortError');
 

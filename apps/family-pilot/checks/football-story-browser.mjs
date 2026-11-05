@@ -296,6 +296,34 @@ try {
   await auto.waitForSelector(`li[data-clip-id="${id}"][data-local=true]`, { timeout: 6e4 });
   await auto.waitForFunction(() => document.querySelector("#clip-player").currentTime > 0.5, { timeout: 3e4 });
   await pictures.locator(`li[data-entry-type="image"][data-parent-clip-id="${id}"] img.clip-picture[src]`).waitFor({ timeout: 3e4 });
+  const imageCard = pictures.locator(`li[data-entry-type="image"][data-parent-clip-id="${id}"] img.clip-picture[src]`);
+  observations.pictureBeforeReveal = await imageCard.evaluate(img => ({loading: img.loading, complete: img.complete, naturalWidth: img.naturalWidth, top: img.getBoundingClientRect().top, viewportHeight: innerHeight}));
+  // The feed deliberately lazy-decodes offscreen pictures; reveal the card before measuring it.
+  await imageCard.scrollIntoViewIfNeeded();
+  await pictures.waitForFunction((id2) => {
+    const img = document.querySelector(`li[data-entry-type="image"][data-parent-clip-id="${id2}"] img.clip-picture[src]`);
+    return img?.complete && img.naturalWidth > 0 && img.naturalHeight > 0;
+  }, id, {timeout: 30000});
+  const momentPicture = await pictures.evaluate((id2) => {
+    const still = storyProbe.received.find((m) => m.type === "clip-still-card" && m.clipId === id2);
+    const img = document.querySelector(`li[data-entry-type="image"][data-parent-clip-id="${id2}"] img.clip-picture[src]`);
+    if (!still || !img?.naturalWidth || !img?.naturalHeight) throw Error("Decoded selected picture missing");
+    const canvas = document.createElement("canvas"); canvas.width = 160; canvas.height = 90;
+    const c = canvas.getContext("2d"); c.drawImage(img, 0, 0, 160, 90);
+    const pixels = c.getImageData(0, 0, 160, 90).data;
+    let pitchPixels = 0, ballPixels = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2];
+      if (r < 100 && g > r + 10 && g > b + 4) pitchPixels++;
+      if (r > 150 && g > 120 && b < 140 && r > b + 50 && g > b + 40) ballPixels++;
+    }
+    return {atMs: still.atMs, manifestSha256: still.manifestSha256, width: img.naturalWidth, height: img.naturalHeight, rasterWidth: 160, rasterHeight: 90, pitchPixels, ballPixels};
+  }, id);
+  observations.momentPicture = {...momentPicture, approximateSourceMs: Math.round(startMs + momentPicture.atMs), scope: "Recognisable generated pitch and ball in decoded viewer image, with signed parent binding. Capture may crop or letterbox the emulated source viewport. Wall-clock alignment is approximate; exact focus choice is verified separately by the off-grid component and app queue tests."};
+  assert.equal(momentPicture.manifestSha256, signedCard.manifest.sha256);
+  assert(Number.isSafeInteger(momentPicture.atMs) && momentPicture.atMs >= 0 && momentPicture.atMs < signedCard.durationMs);
+  assert(momentPicture.pitchPixels >= 1000 && momentPicture.ballPixels >= 2, "viewer picture lacks decoded synthetic pitch and ball content");
+  checks.pictureDecodedAndBound = true;
   assert.equal(await pictures.evaluate(() => storyProbe.urls.filter((x) => x.type === "video/mp4").length), 0);
   checks.sceneAutomaticallyWatchedAndPictureOnly = true;
   await host.getByLabel("Home score").fill("2");
@@ -407,7 +435,7 @@ try {
         const transcripts = [...document.querySelectorAll("li[data-entry-type=transcript]")].slice(-3).map((e2) => e2.textContent || "");
         // This fixture plays only the checked generated narration; retain bounded words to diagnose missed cues.
         const recognizedFixtureSpeech = [...document.querySelectorAll("li[data-entry-type=transcript]")].slice(0, 16).map((entry) => (entry.textContent || "").slice(0, 600));
-        return { recognizedFixtureSpeech, momentsStatus: status("#moments-status"), transcriptStatus: status("#transcript-status"), commentaryStatus: status("#commentary-status"), clipCaptionStatus: status("#clip-caption-status"), originalTracks: storyProbe.captures.flatMap((s) => s.getTracks().map((t) => ({ kind: t.kind, state: t.readyState }))), cloneTracks: storyProbe.clones.map((t) => ({ kind: t.kind, state: t.readyState })).slice(-40), captureRequests: storyProbe.requests, audio: storyProbe.audio, counts: { clips: document.querySelectorAll("li[data-entry-type=clip]").length, transcripts: document.querySelectorAll("li[data-entry-type=transcript]").length, commentary: document.querySelectorAll("li[data-entry-type=commentary]").length }, recentTranscriptLabels: transcripts.map((t) => ({ levelRecap: /level|one goal each|one.one/i.test(t), goal: /goal/i.test(t), green: /green/i.test(t), newLead: /lead|leading|ahead|two goals to one/i.test(t) })), storyState: typeof window.sameEndPilotTest?.storyState === "function" ? window.sameEndPilotTest.storyState() : void 0 };
+        return { images: [...document.querySelectorAll('li[data-entry-type="image"] img')].slice(-8).map(img => ({hasSrc: !!img.getAttribute('src'), loading: img.loading, complete: img.complete, naturalWidth: img.naturalWidth, top: img.getBoundingClientRect().top})), pictureStatus: status('#clip-picture-status'), recognizedFixtureSpeech, momentsStatus: status("#moments-status"), transcriptStatus: status("#transcript-status"), commentaryStatus: status("#commentary-status"), clipCaptionStatus: status("#clip-caption-status"), originalTracks: storyProbe.captures.flatMap((s) => s.getTracks().map((t) => ({ kind: t.kind, state: t.readyState }))), cloneTracks: storyProbe.clones.map((t) => ({ kind: t.kind, state: t.readyState })).slice(-40), captureRequests: storyProbe.requests, audio: storyProbe.audio, counts: { clips: document.querySelectorAll("li[data-entry-type=clip]").length, transcripts: document.querySelectorAll("li[data-entry-type=transcript]").length, commentary: document.querySelectorAll("li[data-entry-type=commentary]").length }, recentTranscriptLabels: transcripts.map((t) => ({ levelRecap: /level|one goal each|one.one/i.test(t), goal: /goal/i.test(t), green: /green/i.test(t), newLead: /lead|leading|ahead|two goals to one/i.test(t) })), storyState: typeof window.sameEndPilotTest?.storyState === "function" ? window.sameEndPilotTest.storyState() : void 0 };
       }), 5e3);
       observations.failureDiagnostics.peers.push(d);
       const imagePath = reportPath.replace(/\.json$/, `-failure-peer-${i}.png`);
@@ -432,7 +460,7 @@ try {
   if (owned) audit = await owned.close().catch(() => void 0);
   if (control) await bounded(control.close()).catch(() => errors.push("server-cleanup"));
 }
-const after = await hashes(), unchanged = JSON.stringify(before) === JSON.stringify(after), required = ["onePicker", "captureOverlapsKnownScene", "sceneClipAudioEvidence", "sceneAutomaticallyWatchedAndPictureOnly", "manualScoreAndEditorial", "aiEvidenceBoundToCard", "replayContextAndManualPictureChoice", "layouts", "stopAndPrivacy"];
+const after = await hashes(), unchanged = JSON.stringify(before) === JSON.stringify(after), required = ["onePicker", "captureOverlapsKnownScene", "pictureDecodedAndBound", "sceneClipAudioEvidence", "sceneAutomaticallyWatchedAndPictureOnly", "manualScoreAndEditorial", "aiEvidenceBoundToCard", "replayContextAndManualPictureChoice", "layouts", "stopAndPrivacy"];
 const report = { passed: !failure && required.every((k) => checks[k] === true) && errors.length === 0 && audit?.passed && unchanged, publicMode, checks, observations, failure, errors, inputsUnchanged: unchanged, before, after, audit, scope: "One owned Chrome on one Mac; locally generated fictional audio and canvas; private peer story with default automatic local speech recognition and bounded text-only AI. No physical device, separate network, real programme, or strict gesture acceptance.", physicalDevices: false, separateNetworks: false };
 await writeFile(reportPath, JSON.stringify(report, null, 2) + "\n", { mode: 384 });
 console.log(JSON.stringify({ passed: report.passed, checks, failure, errors, inputsUnchanged: unchanged, normalCleanup: audit?.passed }));
