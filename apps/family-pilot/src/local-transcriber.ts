@@ -52,7 +52,7 @@ async function readExact(response: Response, bytes: number, progress: ((received
   }
 }
 
-/** Explicit user action only; no audio is read or sent during preparation. */
+/** Prepare after disclosed sharing or explicit retry; preparation reads no audio. */
 export async function prepareLocalTranscriber(options: PrepareOptions = {}): Promise<{modelBytes: number; fromCache: boolean}> {
   assertActive(options.signal);
   if (prepared) return {modelBytes: prepared.byteLength, fromCache: true};
@@ -96,7 +96,7 @@ export async function prepareLocalTranscriber(options: PrepareOptions = {}): Pro
 }
 
 let shared: ReturnType<typeof createSharedSpeechWorker> | undefined;
-/** Acquire only after explicit model preparation. Audio supplied to this lease stays local. */
+/** Acquire after verified model preparation. Audio supplied to this lease stays local. */
 export function acquireLocalSpeechLease(priority: 'live'|'clip', options: {signal?:AbortSignal; onFatal?:(error:Error)=>void} = {}): SpeechLease {
   assertActive(options.signal);
   if (!prepared || typeof Worker !== 'function') throw Error('Prepare local English transcription first.');

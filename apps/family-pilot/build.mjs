@@ -17,8 +17,8 @@ await build({
   banner:{js:notices.join('\n')},
 });
 
-// The model is an explicit preparation step; ordinary source builds work without
-// its 31 MB download. Release packaging separately requires every pinned part.
+// Development builds may omit the model. The app prepares it after selected-tab
+// sharing; release packaging separately requires every pinned model part.
 await mkdir('dist/asr', {recursive:true});
 const licenseRoot=new URL('../../transcription/',import.meta.url);
 const licenseFiles=['WHISPER-CPP-LICENSE.txt','OPENAI-WHISPER-LICENSE.txt',...(await readdir(new URL('runtime-licenses/',licenseRoot))).sort().map(name=>'runtime-licenses/'+name)];

@@ -135,3 +135,13 @@ test('a delayed download from an old room cannot remove a same-hash object in a 
  next.cache.set(card.audioDescriptor.infoHash,Uint8Array.of(1,2,3));release();await assert.rejects(task,{name:'AbortError'});
  assert(next.cache.has(card.audioDescriptor.infoHash));f.host.clear();f.guest.clear();
 });
+
+test('local-only audio rejects a missing cache even with a connected supplier',async()=>{
+ const f=await setup(),card=await publish(f);try{
+  f.guest.receive('host',JSON.stringify(card));f.guest.receive('host',JSON.stringify({type:'clip-audio-asset-have',clipIds:[card.clipId]}));
+  await assert.rejects(f.guest.download(card.clipId,new AbortController().signal,true),/no longer local/);assert.equal(f.guestEngine.fetches,0);
+  await f.guest.download(card.clipId,new AbortController().signal);assert(f.guest.has(card.clipId));
+  f.guestEngine.cache.delete(card.audioDescriptor.infoHash);
+  await assert.rejects(f.guest.download(card.clipId,new AbortController().signal,true),/no longer local/);assert.equal(f.guestEngine.fetches,1);
+ }finally{f.host.clear();f.guest.clear()}
+});

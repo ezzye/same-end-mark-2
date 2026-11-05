@@ -5,13 +5,13 @@ const built=await build({entryPoints:['src/clip-audio-player.ts'],bundle:true,pl
 const {createClipAudioPlayer}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject}};
-function setup(){
+function setup(options={}){
  const originalURL=globalThis.URL,created=[],revoked=[],calls=[],statuses=[],acquired=[],releases=[];
  globalThis.URL={createObjectURL(){const url='blob:'+created.length;created.push(url);return url},revokeObjectURL(url){revoked.push(url)}};
  class Audio extends EventTarget{src='';ended=false;playing=false;plays=0;play(){this.plays++;this.playing=true;this.dispatchEvent(new Event('play'));return Promise.resolve()}pause(){if(this.playing){this.playing=false;this.dispatchEvent(new Event('pause'))}}removeAttribute(){this.src=''}load(){}}
  const audio=new Audio(),cards=['a','b','c'].map(clipId=>({clipId,signature:clipId,expiresAtMs:Date.now()+60000,audioDescriptor:{lengthBytes:3}}));
  let current=true,usable=true,changes=0,download=async(id,signal)=>{calls.push({id,signal});return Uint8Array.of(1,2,3)};
- const player=createClipAudioPlayer({cards:()=>cards,current:()=>current,usable:()=>usable,download:(id,signal)=>download(id,signal),audio,
+ const player=createClipAudioPlayer({cards:()=>cards,current:()=>current,usable:()=>usable,download:(id,signal,localOnly)=>download(id,signal,localOnly),audio,delivery:options.delivery,has:options.has,now:options.now,onUserPause:options.onUserPause,onUserPlay:options.onUserPlay,
   acquire:id=>acquired.push(id),release:()=>releases.push(true),changed(){changes++},status:text=>statuses.push(text)});
  return {player,audio,cards,calls,statuses,created,revoked,acquired,releases,get changes(){return changes},set current(value){current=value},set usable(value){usable=value},set download(value){download=value},close(){player.stop();globalThis.URL=originalURL}};
 }
@@ -49,5 +49,59 @@ test('waiting for a supplier only announces the transition once across repeated 
  const h=setup();try{h.usable=false;h.player.select('a');const count=h.changes,statusCount=h.statuses.length;
   for(let i=0;i<20;i++)h.player.observe();assert.equal(h.changes,count);assert.equal(h.statuses.length,statusCount);assert.equal(h.calls.length,0);
   h.usable=true;h.player.observe();await tick();assert.equal(h.calls.length,1);assert.equal(h.audio.plays,1);
+ }finally{h.close()}
+});
+
+test('automatic audio reserves before fetch, preserves manual ownership and settles on stop',async()=>{
+ const calls=[],policy={decide:x=>(calls.push(['decide',x]),{allowed:true,reservationId:42,probeTimeoutMs:180000}),begin:(...x)=>(calls.push(['begin',...x]),true),settle:(...x)=>(calls.push(['settle',...x]),true),cancel:(...x)=>calls.push(['cancel',...x])};
+ const h=setup({delivery:()=>policy,has:()=>false});try{const d=deferred();h.download=(_id,_signal,localOnly)=>{assert.equal(localOnly,false);return d.promise};
+ assert.equal(h.player.selectAutomatic('a'),true);assert.equal(h.player.origin,'auto');assert.equal(h.player.selectAutomatic('b'),false);
+ assert.equal(calls[1][0],'begin');h.player.stop();await tick();assert.equal(calls.filter(x=>x[0]==='settle').length,0);d.resolve(Uint8Array.of(1,2,3));await tick();assert.equal(calls.filter(x=>x[0]==='settle').length,1);assert.equal(calls.find(x=>x[0]==='settle')[3],0);
+ h.download=()=>new Promise(()=>{});h.player.select('b');assert.equal(h.player.origin,'manual');assert.equal(h.player.selectAutomatic('c'),false);
+ }finally{h.close()}
+});
+test('automatic local audio passes local-only guard and denied policy never acquires',async()=>{
+ let allowed=false,localOnly;const policy={decide:({local})=>({allowed:local&&allowed,reason:'test'}),begin:()=>{throw Error('local must not begin')},settle:()=>{},cancel:()=>{}};
+ const h=setup({delivery:()=>policy,has:()=>true});try{h.download=async(_id,_signal,local)=>{localOnly=local;return Uint8Array.of(1,2,3)};
+ assert.equal(h.player.selectAutomatic('a'),false);assert.equal(h.acquired.length,0);allowed=true;assert(h.player.selectAutomatic('a'));await tick();assert.equal(localOnly,true);
+ }finally{h.close()}
+});
+
+test('autoplay blocking is distinct from an explicit user pause',async()=>{
+ const h=setup();try{h.audio.play=()=>Promise.reject(Error('autoplay blocked'));h.player.select('a');await tick();
+ assert(h.player.canResume);assert.equal(h.player.userPaused,false);
+ h.player.pause();assert.equal(h.player.userPaused,true);h.player.resume();assert.equal(h.player.userPaused,false);await tick();assert.equal(h.player.userPaused,false);
+ }finally{h.close()}
+});
+test('native pause records user intent while programmatic stop and new selection clear it',async()=>{
+ const h=setup();try{h.player.select('a');await tick();h.audio.pause();assert.equal(h.player.userPaused,true);
+ h.player.select('b');assert.equal(h.player.userPaused,false);await tick();h.player.stop();assert.equal(h.player.userPaused,false);
+ }finally{h.close()}
+});
+
+test('uncooperative aborted audio holds the slot and cannot produce a stale URL',async()=>{
+ const h=setup();try{const d=deferred();h.download=(id,signal)=>{h.calls.push({id,signal});return id==='a'?d.promise:Promise.resolve(Uint8Array.of(1,2,3))};
+ h.player.select('a');h.player.stop();h.player.select('b');await tick();assert.deepEqual(h.calls.map(x=>x.id),['a']);assert(h.calls[0].signal.aborted);
+ d.resolve(Uint8Array.of(1,2,3));await tick();await tick();assert.deepEqual(h.calls.map(x=>x.id),['a','b']);assert.equal(h.created.length,1);
+ }finally{h.close()}
+});
+test('same audio supplier can recover after timed backoff without replaying success',async()=>{
+ let time=Date.now(),attempts=0;const policy={decide:()=>({allowed:true,reservationId:1}),begin:()=>true,settle:()=>true,cancel:()=>true};
+ const h=setup({delivery:()=>policy,has:()=>false,now:()=>time});try{h.download=async()=>{attempts++;if(attempts===1)throw Error('temporary');return Uint8Array.of(1,2,3)};
+ assert(h.player.selectAutomatic('a'));await tick();assert.equal(h.player.selectAutomatic('a'),false);time+=4999;assert.equal(h.player.selectAutomatic('a'),false);
+ time++;assert(h.player.selectAutomatic('a'));await tick();assert.equal(attempts,2);h.audio.ended=true;h.audio.dispatchEvent(new Event('ended'));
+ assert.equal(h.player.selectAutomatic('a'),false);assert.equal(attempts,2);
+ }finally{h.close()}
+});
+
+test('pause and native play callbacks are deduplicated and tolerate observer errors',async()=>{
+ let pauses=0,plays=0;const h=setup({onUserPause:()=>{pauses++;throw Error('observer')},onUserPlay:()=>{plays++;throw Error('observer')}});try{
+ h.player.select('a');await tick();assert.equal(plays,1);h.player.pause();assert.equal(pauses,1);h.player.pause();assert.equal(pauses,1);
+ h.player.resume();assert.equal(plays,2);h.player.stop();assert.equal(pauses,1);assert.equal(h.player.ownsPlayback,false);
+ }finally{h.close()}
+});
+test('pause while fetching reports user intent and programmatic teardown does not',async()=>{
+ let pauses=0;const h=setup({onUserPause:()=>{pauses++}});try{const d=deferred();h.download=()=>d.promise;h.player.select('a');h.player.pause();assert.equal(pauses,1);
+ h.player.suspend();h.player.stop();assert.equal(pauses,1);d.resolve(Uint8Array.of(1,2,3));await tick();assert.equal(pauses,1);
  }finally{h.close()}
 });

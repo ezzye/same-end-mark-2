@@ -29,3 +29,10 @@ test('changed manifest, cancelled session and expired clip cannot provide captio
  const detached=await fixture();detached.room.detach();await assert.rejects(detached.room.audioInput(detached.card.clipId,new AbortController().signal));
  const expired=await fixture(),now=Date.now;try{Date.now=()=>expired.card.expiresAtMs;await assert.rejects(expired.room.audioInput(expired.card.clipId,new AbortController().signal))}finally{Date.now=now}
 });
+
+test('local-only clip retrieval never falls back to a peer after the copy is absent',async()=>{
+ const source=await fixture();let fetches=0;const receiver=createClipRoom();receiver.attach({roomId:'room',sourceKey:source.card.sourceKey,engine:{fetch:async()=>{fetches++;throw Error('peer fetch')}},current:()=>true,peers:()=>['peer'],send:()=>true,canForward:()=>false,changed(){}});
+ assert(receiver.receive('peer',JSON.stringify(source.card)));receiver.receive('peer',JSON.stringify({type:'clip-have',clipIds:[source.card.clipId]}));
+ await assert.rejects(receiver.download(source.card.clipId,new AbortController().signal,undefined,true),/Local clip copy unavailable/);assert.equal(fetches,0);
+ const bytes=await source.room.download(source.card.clipId,new AbortController().signal,undefined,true);assert.deepEqual(bytes.map(b=>[...b]),[[1,2],[3,4,5]]);receiver.clear();source.room.clear();
+});

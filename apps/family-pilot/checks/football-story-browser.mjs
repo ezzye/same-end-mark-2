@@ -233,7 +233,7 @@ try {
     return p;
   }
   const host = await page(0), auto = await page(1), pictures = await page(2);
-  // Prepare the room and opt in before starting the fictional source.
+  // Verify the defaults before starting the fictional source.
   enter("room");
   await host.click("#start-chat");
   await host.waitForFunction(() => !!document.querySelector("#invite-output").value);
@@ -245,11 +245,8 @@ try {
   }
   for (const p of pages) await ready(p, 2);
   await host.click("#clip-ai-options > summary");
-  await host.click("#transcript-prepare");
-  await host.waitForFunction(() => document.querySelector("#transcript-status").textContent.includes("model ready"), null, { timeout: 12e4 });
-  await host.check("#transcript-opt-in");
-  await host.check("#commentary-opt-in");
-  await host.check("#clip-caption-opt-in");
+  for (const id of ["transcript-opt-in", "commentary-opt-in", "clip-caption-opt-in"]) assert(await host.locator("#" + id).isChecked(), `${id} must be on by default`);
+  observations.automaticTranscriptAndAiDefaults = true;
   await host.check("#clip-still-opt-in");
   assert.equal(await pictures.locator("#stream-video-auto").isChecked(), false);
   source = await contexts[0].newPage({ viewport: { width: 1280, height: 720 } });
@@ -266,6 +263,8 @@ try {
   await host.click("#moments-start");
   await host.waitForFunction(() => storyProbe.requests === 1 && storyProbe.captures[0]?.getVideoTracks().some((t) => t.readyState === "live"), null, { timeout: 3e4 });
   assert(await host.evaluate(() => storyProbe.captures[0].getAudioTracks().length > 0));
+  await host.waitForFunction(() => storyProbe.audio.ready > 0, null, { timeout: 12e4 });
+  observations.automaticModelReadyAfterAudioSelection = true;
   checks.onePicker = true;
   await host.getByLabel("Home team").fill("Green United");
   await host.getByLabel("Away team").fill("Blue City");
@@ -308,6 +307,8 @@ try {
   }
   checks.manualScoreAndEditorial = true;
   enter("ai");
+  await auto.waitForFunction(() => document.querySelectorAll('li[data-entry-type="transcript"]').length > 0, null, { timeout: 12e4 });
+  observations.automaticTranscriptAfterAudioSelection = true;
   await auto.waitForFunction((id2) => document.querySelector(`li[data-entry-type="clip"][data-clip-id="${id2}"] .card-body`)?.textContent.includes("Heard in sampled clip audio"), id, { timeout: 17e4 });
   await auto.waitForFunction(() => document.querySelectorAll('li[data-entry-type="commentary"]').length >= 2, null, { timeout: 2e5 });
   await host.uncheck("#commentary-opt-in");
@@ -432,7 +433,7 @@ try {
   if (control) await bounded(control.close()).catch(() => errors.push("server-cleanup"));
 }
 const after = await hashes(), unchanged = JSON.stringify(before) === JSON.stringify(after), required = ["onePicker", "captureOverlapsKnownScene", "sceneClipAudioEvidence", "sceneAutomaticallyWatchedAndPictureOnly", "manualScoreAndEditorial", "aiEvidenceBoundToCard", "replayContextAndManualPictureChoice", "layouts", "stopAndPrivacy"];
-const report = { passed: !failure && required.every((k) => checks[k] === true) && errors.length === 0 && audit?.passed && unchanged, publicMode, checks, observations, failure, errors, inputsUnchanged: unchanged, before, after, audit, scope: "One owned Chrome on one Mac; locally generated fictional audio and canvas; private peer story, local speech recognition and bounded text-only AI. No physical device, separate network, real programme, or strict gesture acceptance.", physicalDevices: false, separateNetworks: false };
+const report = { passed: !failure && required.every((k) => checks[k] === true) && errors.length === 0 && audit?.passed && unchanged, publicMode, checks, observations, failure, errors, inputsUnchanged: unchanged, before, after, audit, scope: "One owned Chrome on one Mac; locally generated fictional audio and canvas; private peer story with default automatic local speech recognition and bounded text-only AI. No physical device, separate network, real programme, or strict gesture acceptance.", physicalDevices: false, separateNetworks: false };
 await writeFile(reportPath, JSON.stringify(report, null, 2) + "\n", { mode: 384 });
 console.log(JSON.stringify({ passed: report.passed, checks, failure, errors, inputsUnchanged: unchanged, normalCleanup: audit?.passed }));
 if (!report.passed) process.exitCode = 1;

@@ -58,3 +58,5 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [030 — Peer audio cards](030-peer-audio-cards.md)
 
 - [031 — Continuous local video context](031-continuous-video-context.md): candidate rolling capture and packet-copy context windows; release qualification recorded separately.
+
+- [032 — Automatic delivery defaults](032-automatic-delivery-defaults.md): measured peer payload, bounded media admission/recovery, source-bound automatic local speech preparation and a common sound control; qualification is recorded separately.
