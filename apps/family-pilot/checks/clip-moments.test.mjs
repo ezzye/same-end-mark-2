@@ -1,5 +1,8 @@
+// Compatibility regressions retain the former short round; production-duration tests live in longer-moments.test.mjs.
+import {readFile} from 'node:fs/promises';
+const shortRound={name:'short-round-regressions',setup(b){b.onLoad({filter:/\/clip-policy\.ts$/},async args=>({contents:(await readFile(args.path,'utf8')).replace('MOMENT_DRAFT_MS = 30_000','MOMENT_DRAFT_MS = 10_000'),loader:'ts'}))}};
 import test from 'node:test';import assert from 'node:assert/strict';import {build} from 'esbuild';
-const bundle=await build({entryPoints:['src/clip-moments.ts'],bundle:true,platform:'node',format:'esm',write:false});const {createClipMoments}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+const bundle=await build({entryPoints:['src/clip-moments.ts'],bundle:true,platform:'node',format:'esm',write:false,plugins:[shortRound]});const {createClipMoments}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 const tick=()=>new Promise(r=>setImmediate(r));const defer=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve}};
 class Track extends EventTarget{constructor(kind){super();this.kind=kind;this.readyState='live'}stop(){this.readyState='ended'}}
 class Stream extends EventTarget{constructor(tracks){super();this.tracks=tracks||[new Track('video'),new Track('audio')]}getTracks(){return this.tracks}getVideoTracks(){return this.tracks.filter(x=>x.kind==='video')}getAudioTracks(){return this.tracks.filter(x=>x.kind==='audio')}clone(){return new Stream()}}

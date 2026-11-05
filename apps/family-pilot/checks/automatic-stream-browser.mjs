@@ -18,7 +18,7 @@ const files=[...new Set([...await walk('src'),...await walk('dist'),...await wal
 const hashes=async()=>Object.fromEntries(await Promise.all(files.map(async f=>[f,hash(await readFile(f))])));
 let before;const checks={}, observations={}, errors=[], contexts=[], pages=[], requests=[];
 let owner,server,audit,failure,stage='preflight',source,providerCalls=0,sampleTimer,sampling=false;
-const runLimit=shaped?230000:175000,deadline=Date.now()+runLimit;
+const runLimit=shaped?230000:235000,deadline=Date.now()+runLimit;
 const remaining=()=>Math.max(1,deadline-Date.now());
 const enter=s=>{stage=s;console.log(JSON.stringify({stage:s,elapsedMs:runLimit-remaining()}))};
 async function bounded(p,ms=remaining()){let timer;try{return await Promise.race([p,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('deadline')),Math.min(ms,remaining()))})])}finally{clearTimeout(timer)}}
@@ -31,7 +31,7 @@ async function samplePage(p){return independent(p.evaluate(()=>{
  return {atMs:Math.round(performance.now()),video:media('#clip-player'),audio:media('#clip-audio-player'),statuses,cards,peerStates:p.pcs.map(pc=>pc.connectionState)};
  }),3000)}
 async function sampleAll(){if(sampling||observations.samples?.length>=60)return;sampling=true;try{const data=await Promise.all(pages.map(p=>samplePage(p).catch(()=>({unavailable:true}))));(observations.samples??=[]).push({stage,peers:data})}finally{sampling=false}}
-const expected=['defaults','noEarlyModel','capture','model','peerCards','videoPixels','aiEvidence','privacy','stopped',...(shaped?['audioWaveform','autoAudioFallback','automaticVideoAfterRateChange','singlePlaybackOwner','samePeer','shaperCleanup']:[ 'initialVisible','laterVisible','videoAudio'])];
+const expected=['defaults','noEarlyModel','capture','model','peerCards','videoPixels','aiEvidence','privacy','stopped',...(shaped?['audioWaveform','autoAudioFallback','automaticVideoAfterRateChange','singlePlaybackOwner','samePeer','shaperCleanup']:[ 'initialVisible','laterVisible','videoAudio','longerBaseline'])];
 try{
  before=await hashes();
  for(const [path,asset] of Object.entries(ASR_HTTP_ASSETS)){
@@ -185,6 +185,37 @@ try{
  enter('later-auto-video');
  await viewer.waitForFunction(first=>{const v=document.querySelector('#clip-player'),id=v?.closest('li[data-entry-type="clip"]')?.dataset.clipId;return v?.readyState>=2&&!v.paused&&id&&id!==first},initial.clipId,{timeout:remaining()});
  const later=await visibility();assert(later.clipId!==initial.clipId&&later.visible,'later automatic clip is not in the viewport');observations.laterVideo=later;checks.laterVisible=true;
+
+ enter('longer-baseline');
+ await viewer.waitForFunction(()=>{
+  const v=document.querySelector('#clip-player'),id=v?.closest('li[data-entry-type="clip"]')?.dataset.clipId;
+  const card=autoProbe.received.find(c=>c.type==='clip-card'&&c.clipId===id);
+  return card&&card.durationMs>=29900&&card.durationMs<=36000&&!/audio hint:|partial/i.test(card.caption)&&v.readyState>=2&&!v.paused&&v.currentTime>=0.25;
+ },null,{timeout:remaining()});
+ const longer=await viewer.evaluate(()=>{
+  const v=document.querySelector('#clip-player'),clipId=v.closest('li[data-entry-type="clip"]').dataset.clipId;
+  const card=autoProbe.received.find(c=>c.type==='clip-card'&&c.clipId===clipId);
+  return {clipId,manifestSha256:card.manifest.sha256,declaredDurationMs:card.durationMs,decodedDurationSeconds:v.duration,startSeconds:v.currentTime,width:v.videoWidth,height:v.videoHeight};
+ });
+ assert(longer.decodedDurationSeconds>=29.9&&longer.decodedDurationSeconds<=37);
+ assert(longer.width===640&&longer.height===360);
+ await viewer.waitForFunction(parent=>autoProbe.received.some(c=>c.type==='clip-audio-asset-card'&&c.clipId===parent.clipId&&c.manifestSha256===parent.manifestSha256&&Math.abs(c.durationMs-parent.declaredDurationMs)<=250&&Math.abs(c.durationMs-parent.decodedDurationSeconds*1000)<=250),longer,{timeout:remaining()});
+ const audioDurationMs=await viewer.evaluate(parent=>autoProbe.received.find(c=>c.type==='clip-audio-asset-card'&&c.clipId===parent.clipId&&c.manifestSha256===parent.manifestSha256&&Math.abs(c.durationMs-parent.declaredDurationMs)<=250&&Math.abs(c.durationMs-parent.decodedDurationSeconds*1000)<=250).durationMs,longer);
+ await viewer.waitForFunction(id=>{
+  const v=document.querySelector('#clip-player');
+  return v?.closest('li[data-entry-type="clip"]')?.dataset.clipId===id&&!v.paused&&v.currentTime>=24;
+ },longer.clipId,{timeout:remaining()});
+ const continued=await visibility();assert(continued.clipId===longer.clipId&&continued.visible);
+ const tail=await viewer.evaluate(async()=>{
+  const v=document.querySelector('#clip-player'),a=v.currentTime,c=document.createElement('canvas');c.width=64;c.height=36;
+  const x=c.getContext('2d');x.drawImage(v,0,0,64,36);const first=x.getImageData(0,0,64,36).data;
+  await new Promise(r=>setTimeout(r,500));
+  x.drawImage(v,0,0,64,36);const second=x.getImageData(0,0,64,36).data;let diff=0;
+  for(let i=0;i<first.length;i+=4)diff+=Math.abs(first[i]-second[i])+Math.abs(first[i+1]-second[i+1])+Math.abs(first[i+2]-second[i+2]);
+  return {a,b:v.currentTime,diff,paused:v.paused,muted:v.muted};
+ });
+ assert(tail.b>tail.a&&tail.diff>100&&!tail.paused&&!tail.muted);
+ observations.longerBaseline={...longer,audioDurationMs,durationToleranceMs:250,tail,visible:true};checks.longerBaseline=true;
 
  }
  enter('ai-evidence');

@@ -100,13 +100,13 @@ test('uncertain or invalid source clocks do not create fabricated cue timing', (
     {state: 'unavailable', reason: 'clock'});
 });
 
-test('first and later baselines remain small and select distinct retained footage', () => {
+test('first and later baselines select distinct roughly thirty-second windows', () => {
   const first = planBaselineWindow(input(), true), latest = planBaselineWindow(input());
   assert.equal(first.state, 'ready');
   assert.equal(first.objects[1].mediaStartMs, 0);
-  assert.equal(first.objects.at(-1).mediaStartMs + 2_000, 10_000);
+  assert.equal(first.objects.at(-1).mediaStartMs + 2_000, 30_000);
   assert.equal(latest.state, 'ready');
-  assert.equal(latest.objects[1].mediaStartMs, 50_000);
+  assert.equal(latest.objects[1].mediaStartMs, 30_000);
   assert.equal(latest.objects.at(-1).mediaStartMs + 2_000, 60_000);
   assert.equal(planBaselineWindow(input(0, 8_000)).state, 'wait');
 });

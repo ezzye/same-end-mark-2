@@ -3,7 +3,7 @@ import {createClipMoments, type MomentTranscript} from './clip-moments';
 import {planBaselineWindow, planContextWindow, type CaptureMediaClock} from './clip-window-plan';
 import {remuxClipWindow} from './clip-window-source';
 import {roundElapsed, type RoundClock} from './clip-round-schedule';
-import {MOMENT_BASELINE_MS, MOMENT_PUBLICATION_LIMIT, MOMENT_PUBLICATION_WINDOW_MS} from './clip-policy';
+import {MOMENT_BASELINE_MS, MOMENT_DRAFT_MS, MOMENT_PUBLICATION_LIMIT, MOMENT_PUBLICATION_WINDOW_MS} from './clip-policy';
 import {isGoalEventCue} from './goal-event-cue';
 import {isScoreReportCue} from './score-report-cue';
 import {ownCaptureTracks} from './capture-lifetime';
@@ -26,7 +26,7 @@ type Session = {
   listeners:Array<()=>void>; source?:RoundClock; earliest?:number; clock?:CaptureMediaClock;
   ring:MediaInput[]; cues:Cue[]; ids:Map<string,number>; adjacentScore:ReturnType<typeof createAdjacentScoreCue>; timer?:ReturnType<typeof setTimeout>;
   queue:Job[]; pinned?:Job; output?:MediaInput[]; workOperation?:Promise<void>; baselineDone:boolean; lastSelection:RoundClock;
-  fallback?:ReturnType<typeof createClipMoments>; transitioning:boolean;
+  fallback?:ReturnType<typeof createClipMoments>; transitioning:boolean; baselineRefusal?:'budget'|'missing';
 };
 const LOCAL_LIMIT=6*1024*1024, RING_MS=60000, FRAGMENTS=64, MAX_CUES=2;
 function hintFor(text:string):Hint|undefined {
@@ -87,7 +87,7 @@ export function createClipContextMoments(deps:Dependencies) {
   function fallback(r:Session,reason:string){
     if(!valid(r)||r.transitioning||r.fallback)return;
     r.transitioning=true;r.childAbort.abort();r.releaseChild?.();r.ring=[];r.cues=[];r.queue=[];
-    say(`${reason} Switching to shorter recorded moments.`);
+    say(`${reason} Switching to another recording method.`);
     closing++;
     void (async()=>{
       try{
@@ -138,7 +138,11 @@ export function createClipContextMoments(deps:Dependencies) {
     }
     if(r.queue.length<2 && (!r.baselineDone || roundElapsed(r.lastSelection,clock)>=MOMENT_BASELINE_MS)){
       const result=planBaselineWindow(r.ring,!r.baselineDone);
-      if(result.state==='ready')queue(r,{objects:result.objects,coverage:result.coverage,cueStart:result.cueMediaStartMs,cueEnd:result.cueMediaEndMs,at:clock});
+      if(result.state==='ready'){r.baselineRefusal=undefined;queue(r,{objects:result.objects,coverage:result.coverage,cueStart:result.cueMediaStartMs,cueEnd:result.cueMediaEndMs,at:clock});}
+      else if(result.state==='unavailable' && (result.reason==='budget'||result.reason==='missing') && r.baselineRefusal!==result.reason){
+        r.baselineRefusal=result.reason;
+        say(result.reason==='budget'?'A 30-second moment exceeds the recording size limit. Still recording and retrying.':'A continuous 30-second moment is not yet available. Still recording and retrying.');
+      }
     }
   }
   function pump(r:Session){
@@ -159,14 +163,15 @@ export function createClipContextMoments(deps:Dependencies) {
         r.output=result.objects;
         if(!evict(r)) {say('A moment was skipped because local memory is full.');return}
         if(!reserve())return;
-        const suffix=`${job.cue?` · audio hint: ${job.cue.hint}`:''}${job.coverage==='partial'?' · partial context':''}`;
+        const coverage = job.coverage === 'partial' || (!job.cue && result.durationMs < MOMENT_DRAFT_MS - 100) ? 'partial' : 'complete';
+        const suffix=`${job.cue?` · audio hint: ${job.cue.hint}`:''}${coverage==='partial'?' · partial context':''}`;
         // Capture media zero is only known within the measured interval. Use
         // its midpoint and label the wall-clock time as an approximation.
         if(!r.source||!r.clock||!Number.isFinite(result.sourceStartMs))throw Error('Capture clock unavailable.');
         const originMidpoint=(r.clock.originEarliestMonoMs+r.clock.originLatestMonoMs)/2;
         const startWall=r.source.wall+(originMidpoint-r.source.mono)+result.sourceStartMs;
         const caption=`Recorded moment · about ${new Date(startWall).toISOString().replace('.000Z','Z')}${suffix}`.slice(0,120);
-        const context:ClipLocalContext={cueMediaStartMs:job.cueStart,cueMediaEndMs:job.cueEnd,sourceStartMs:result.sourceStartMs,sourceEndMs:result.sourceEndMs,coverage:job.coverage,hint:job.cue?.hint};
+        const context:ClipLocalContext={cueMediaStartMs:job.cueStart,cueMediaEndMs:job.cueEnd,sourceStartMs:result.sourceStartMs,sourceEndMs:result.sourceEndMs,coverage,hint:job.cue?.hint};
         publishing=true;
         try{await deps.publish(caption,result.objects,result.durationMs,r.abort.signal,context);if(valid(r))say('Recorded moment shared. Audio hints may be wrong.')}
         catch{if(valid(r))say('The selected moment could not be shared.')}

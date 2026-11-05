@@ -1,7 +1,10 @@
+// Compatibility regressions retain the former short round; production-duration tests live in longer-moments.test.mjs.
+import {readFile} from 'node:fs/promises';
+const shortRound={name:'short-round-regressions',setup(b){b.onLoad({filter:/\/clip-policy\.ts$/},async args=>({contents:(await readFile(args.path,'utf8')).replace('MOMENT_DRAFT_MS = 30_000','MOMENT_DRAFT_MS = 10_000'),loader:'ts'}))}};
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
-const built=await build({entryPoints:['src/clip-context-moments.ts'],bundle:true,platform:'node',format:'esm',write:false});
+const built=await build({entryPoints:['src/clip-context-moments.ts'],bundle:true,platform:'node',format:'esm',write:false,plugins:[shortRound]});
 const {createClipContextMoments}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 class Track extends EventTarget { constructor(kind){super();this.kind=kind;this.readyState='live'} stop(){this.readyState='ended'} }
 class Stream extends EventTarget {

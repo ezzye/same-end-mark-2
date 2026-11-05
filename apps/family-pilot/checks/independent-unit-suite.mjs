@@ -67,6 +67,7 @@ export const independentUnitFiles = [
   'room-timeline.test.mjs',
   'clip-rounds.test.mjs',
   'clip-moments.test.mjs',
+  'longer-moments.test.mjs',
   'clip-window-plan.test.mjs',
   'clip-window-source.test.mjs',
   'clip-context-moments.test.mjs',

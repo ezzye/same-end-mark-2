@@ -36,6 +36,7 @@ type Draft = {
   objects: MediaInput[];
   bytes: number;
   duration: number;
+  partial: boolean;
   hint?: Hint;
 };
 type Round = {
@@ -68,7 +69,8 @@ type Run = {
 const MIB = 1024 * 1024,
   MAX_LOCAL = 6 * MIB,
   ROUND = MOMENT_DRAFT_MS,
-  OVERRUN = 12000,
+  OVERRUN = ROUND + 2000,
+  MAX_DRAFT_BYTES = 3 * MIB - 65536,
   INTERVAL = MOMENT_BASELINE_MS,
   COOLDOWN = 60000;
 const hintFor = (text: string): Hint | undefined =>
@@ -202,7 +204,7 @@ export function createClipMoments(deps: Dependencies) {
     pendingPublication = true;
     attempts.push(clock);
     const stamp = new Date(draft.start.wall).toISOString().replace(".000Z", "Z");
-    const suffix = draft.hint ? ` · audio hint: ${draft.hint}` : "";
+    const suffix = `${draft.hint ? ` · audio hint: ${draft.hint}` : ""}${draft.partial ? " · partial clip" : ""}`;
     const caption = `Recorded moment · ${stamp}${suffix}`.slice(0, 120);
     void (async () => {
       try {
@@ -254,6 +256,7 @@ export function createClipMoments(deps: Dependencies) {
           objects: round.objects,
           bytes: round.bytes,
           duration,
+          partial: duration < ROUND - 100,
           hint: round.hint,
         };
       r.round = undefined;
@@ -315,7 +318,7 @@ export function createClipMoments(deps: Dependencies) {
               r.drafts.shift();
             }
             if (
-              total(r) + object.bytes.length > MAX_LOCAL || round.objects.length >= CLIP_MAX_OBJECTS
+              round.bytes + object.bytes.length > MAX_DRAFT_BYTES || total(r) + object.bytes.length > MAX_LOCAL || round.objects.length >= CLIP_MAX_OBJECTS
             ) {
               stop("The local moment memory limit was reached. Automatic moments stopped.");
               throw Error("Moment memory limit");

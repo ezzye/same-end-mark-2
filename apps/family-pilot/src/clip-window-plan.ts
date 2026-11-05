@@ -1,4 +1,5 @@
 import type {MediaInput} from './contracts';
+import {MOMENT_DRAFT_MS} from './clip-policy';
 
 export const CONTEXT_WINDOW_MAX_MS = 40_000;
 // Reserve one second for packet and edit timing expansion during remux.
@@ -122,23 +123,33 @@ export function planContextWindow(
   return ready(objects[0], best.parts, start, end, cueStart, cueEnd);
 }
 
-/** A small newest decodable candidate; packet/keyframe validation remains mandatory. */
+/** A roughly 30-second contiguous candidate; packet/keyframe validation remains mandatory. */
 export function planBaselineWindow(objects: readonly MediaInput[], first = false): ClipWindowPlan {
   if (!validInputs(objects)) return {state: 'unavailable', reason: 'input'};
   const media = objects.slice(1);
   const candidates: MediaInput[][] = [];
+  let overBudget = false;
   for (let i = 0; i < media.length; i++) {
     let bytes = objects[0].bytes.byteLength;
     for (let j = i; j < media.length; j++) {
       if (j > i && !follows(media[j - 1], media[j])) break;
       bytes += media[j].bytes.byteLength;
       const duration = fragmentEnd(media[j]) - media[i].mediaStartMs;
-      if (duration > 12_500 || bytes > CONTEXT_WINDOW_INPUT_MAX_BYTES) break;
-      if (duration >= 9_900) {candidates.push(media.slice(i, j + 1)); break;}
+      if (duration > MOMENT_DRAFT_MS + 6_000) break;
+      if (duration >= MOMENT_DRAFT_MS - 100) {
+        if (bytes > CONTEXT_WINDOW_INPUT_MAX_BYTES) overBudget = true;
+        else candidates.push(media.slice(i, j + 1));
+        break;
+      }
     }
   }
   const parts = first ? candidates[0] : candidates.at(-1);
-  if (!parts) return {state: 'wait', untilMediaMs: media[0].mediaStartMs + 10_000};
+  if (!parts) {
+    if (overBudget) return {state: 'unavailable', reason: 'budget'};
+    if (fragmentEnd(media.at(-1)!) - media[0].mediaStartMs >= MOMENT_DRAFT_MS)
+      return {state: 'unavailable', reason: 'missing'};
+    return {state: 'wait', untilMediaMs: media[0].mediaStartMs + MOMENT_DRAFT_MS};
+  }
   const start = parts[0].mediaStartMs, end = fragmentEnd(parts.at(-1)!);
   return ready(objects[0], parts, start, end, start, end);
 }
