@@ -55,7 +55,32 @@ export function createClipViewer(ctx:Context){
   // Never evict a still-valid identity: a flood must not make an old cue reusable.
   if(replayConsumed.size>=128)return;
   replayConsumed.set(cue.id,cue.expiresAtMs);
-  if(current?.id===cue.clipId||active?.request.id===cue.clipId||pending?.id===cue.clipId)return;
+  if(current?.id===cue.clipId)return;
+  // Promote the existing ordinary automatic work in place. The request object
+  // is shared with the transfer, so its verified bytes and reservation survive.
+  const promote=(request:Request)=>{request.replay={...cue};request.presentation={...cue}};
+  if(active?.request.id===cue.clipId){
+   if(active.request.action!=='auto'||active.request.replay||active.abort.signal.aborted)return;
+   const adopted=active;promote(adopted.request);clearTimeout(adopted.expiryTimer);
+   const armAdoptedExpiry=()=>{
+    const expiry=Math.min(card(adopted.request.id)?.expiresAtMs??now(),adopted.request.replay?.expiresAtMs??Infinity);
+    adopted.expiryTimer=setTimeout(()=>{if(active!==adopted||adopted.abort.signal.aborted)return;
+     if(card(adopted.request.id)&&(!adopted.request.replay||adopted.request.replay.expiresAtMs>now())){armAdoptedExpiry();return}
+     adopted.abort.abort();progressTransfer='';showTransfer();say('Clip or replay expired before retrieval finished.')
+    },Math.max(0,expiry-now()))
+   };armAdoptedExpiry();
+   ctx.onReplayAccepted?.();schedule();notify();return;
+  }
+  if(pending?.id===cue.clipId){
+   if(pending.action!=='auto'||pending.replay)return;
+   promote(pending);ctx.onReplayAccepted?.();schedule();notify();return;
+  }
+  if(ready?.request.id===cue.clipId){
+   if(ready.request.replay)return;
+   const adopted=ready;promote(adopted.request);clearTimeout(adopted.timer);
+   adopted.timer=setTimeout(()=>{if(ready!==adopted)return;clearReady();schedule();notify()},Math.max(0,Math.min(adopted.card.expiresAtMs,cue.expiresAtMs)-now()));
+   ctx.onReplayAccepted?.();schedule();notify();return;
+  }
   const displaced=ready?.request;clearReady();
   if(displaced&&!deferredAuto)deferredAuto=displaced;
   const next:Request={id:cue.clipId,action:'auto',replay:{...cue},presentation:{...cue}};
@@ -80,8 +105,8 @@ export function createClipViewer(ctx:Context){
  }
  function presentReady(){
   const item=ready;if(!item)return;
-  if(!valid(item.stamp,item.card.clipId)||JSON.stringify(card(item.card.clipId))!==item.signature||!enabled||mode!=='highlights'){clearReady();return}
-  if(suspended||held||paused||blocked||current||ctx.beforeAutomaticPlay?.()===false)return;
+  if(!valid(item.stamp,item.card.clipId)||item.request.replay&&item.request.replay.expiresAtMs<=now()||JSON.stringify(card(item.card.clipId))!==item.signature||!enabled||mode!=='highlights'){clearReady();return}
+  if(suspended||held||paused||blocked||current||!item.request.replay&&ctx.beforeAutomaticPlay?.()===false)return;
   clearReady();mount(item.request,item.card,item.signature,item.stamp,item.chunks);
  }
  function pump(){
