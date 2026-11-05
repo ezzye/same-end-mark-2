@@ -2,6 +2,7 @@
 // Root runs this against a frozen, already-built checkout; this script launches one owned browser.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {build} from 'esbuild';
 import {readFile,writeFile,readdir} from 'node:fs/promises';
 import {createControlServer} from '../server.mjs';
 import {ASR_HTTP_ASSETS} from '../asr-assets.mjs';
@@ -34,12 +35,15 @@ async function samplePage(p){return independent(p.evaluate(()=>{
  const asrText=document.querySelector('#transcript-status')?.textContent||'';
  const asrState=!asrText?'unavailable':/fell behind/i.test(asrText)?'behind':/could not start|stopped after an error/i.test(asrText)?'error':/some speech could not be timed/i.test(asrText)?'incomplete':/some word times were trimmed/i.test(asrText)?'timing-adjusted':/transcribing shared audio locally/i.test(asrText)?'listening':/stopped/i.test(asrText)?'stopped':/prepar|loading|waiting/i.test(asrText)?'waiting-or-preparing':'other';
  const cards=p.received.filter(x=>x.type==='clip-card'||x.type==='clip-audio-asset-card'||x.type==='clip-still-card').slice(-20).map(x=>({type:x.type,bytes:x.type==='clip-card'?x.totalBytes:x.type==='clip-audio-asset-card'?x.audioDescriptor?.lengthBytes:x.imageDescriptor?.lengthBytes,manifestBytes:x.type==='clip-card'?x.manifest?.lengthBytes:undefined,durationMs:x.durationMs}));
- return {atMs:Math.round(performance.now()),video:media('#clip-player'),audio:media('#clip-audio-player'),statuses,cards,timelinePresent:!!timeline,domCounts,images,asrState,messageCounts:p.messageCounts??null,peerStates:p.pcs.map(pc=>pc.connectionState)};
+ const currentBoundCandidate=timeline?[...timeline.querySelectorAll('li[data-entry-type="image"]')].some(row=>{const img=row.querySelector('img.clip-picture'),card=p.imageEvidence?.incoming.find(c=>['clip-still-card','clip-still-v2-card'].includes(c.type)&&c.clipId===row.dataset.parentClipId&&c.version===row.dataset.stillVersion);return !!img?.complete&&img.naturalWidth>0&&!!img.getAttribute('src')&&!!card&&p.imageEvidence.incoming.some(parent=>parent.type==='clip-card'&&parent.clipId===card.clipId&&parent.manifest?.sha256===card.manifestSha256)&&p.imageEvidence.requests.some(r=>r.hash===card.imageDescriptor?.infoHash)}):null;
+ return {currentBoundCandidate,atMs:Math.round(performance.now()),video:media('#clip-player'),audio:media('#clip-audio-player'),statuses,cards,timelinePresent:!!timeline,domCounts,images,asrState,messageCounts:p.messageCounts??null,peerStates:p.pcs.map(pc=>pc.connectionState)};
  }),3000)}
 async function sampleAll(){if(sampling||observations.samples?.length>=60)return;sampling=true;try{const data=await Promise.all(pages.map(p=>samplePage(p).catch(()=>({unavailable:true}))));(observations.samples??=[]).push({stage,peers:data,provider:providerSnapshot()})}finally{sampling=false}}
 const expected=['defaults','noEarlyModel','capture','model','peerCards','videoPixels','aiEvidence','privacy','stopped',...(shaped?['audioWaveform','autoAudioFallback','automaticVideoAfterRateChange','singlePlaybackOwner','samePeer','shaperCleanup']:[ 'initialVisible','laterVisible','videoAudio','longerBaseline'])];
 try{
  before=await hashes();
+ const inspector=await build({stdin:{contents:"import {validateClipCard} from './src/clip-contract';import {validateClipStillCard,stillId} from './src/clip-still-contract';import {verifyObjectBytes} from './src/object-integrity';globalThis.autoImageValidators={validateClipCard,validateClipStillCard,stillId,verifyObjectBytes}",resolveDir:process.cwd(),sourcefile:'automatic-image-verifier.ts',loader:'ts'},bundle:true,platform:'browser',format:'iife',write:false});
+ const inspectorSource=inspector.outputFiles[0].text;
  for(const [path,asset] of Object.entries(ASR_HTTP_ASSETS)){
   const data=await readFile('dist'+path);
   if(asset.bytes!==undefined)assert.equal(data.length,asset.bytes,`ASR asset length ${path}`);
@@ -84,15 +88,23 @@ try{
    window.__channelShaper={snapshot:()=>({...stats,queuedBytes:queued,rate,closed}),setRate:value=>{if(value!==2*1024*1024)throw Error('invalid rate');refill();rate=value;stats.rateChanges++;if(timer){clearTimeout(timer);timer=undefined}pump()},
     restore:()=>{closed=true;if(timer)clearTimeout(timer);stats.droppedBytes+=queued;queue.length=0;queued=0;proto.send=original;return {...stats,queuedBytes:queued,rate,closed,restored:proto.send===original}}};
   });
+  await context.addInitScript({content:inspectorSource});
   await context.addInitScript(()=>{
-   const probe=window.autoProbe={captures:[],received:[],ai:[],audio:null,context:null,microphone:0,pcs:[],overlap:false,audioEnds:0,statuses:[],verifiedProgress:[],messageCounts:{incoming:{},outgoingAccepted:{}}};
+   const probe=window.autoProbe={captures:[],received:[],ai:[],audio:null,context:null,microphone:0,pcs:[],overlap:false,audioEnds:0,statuses:[],verifiedProgress:[],messageCounts:{incoming:{},outgoingAccepted:{}},imageEvidence:{incoming:[],outgoing:[],requests:[],blobs:new Map()}};
    const display=navigator.mediaDevices.getDisplayMedia.bind(navigator.mediaDevices);
    navigator.mediaDevices.getDisplayMedia=async options=>{const stream=await display(options);probe.captures.push(stream);return stream};
    navigator.mediaDevices.getUserMedia=async()=>{probe.microphone++;throw Error('microphone disabled in generated fixture')};
+   const objectURL=URL.createObjectURL.bind(URL),revokeURL=URL.revokeObjectURL.bind(URL);
+   URL.createObjectURL=value=>{const url=objectURL(value);if(value instanceof Blob&&value.type==='image/jpeg'&&value.size<=49152){const blobs=probe.imageEvidence.blobs;blobs.set(url,value);while(blobs.size>16)blobs.delete(blobs.keys().next().value)}return url};
+   URL.revokeObjectURL=url=>{probe.imageEvidence.blobs.delete(url);return revokeURL(url)};
    const PC=RTCPeerConnection;
    // Fixed keys and saturating counters avoid retaining message contents or IDs.
    const names=new Set(['automatic-transcript','ai-commentary','clip-card','clip-still-card','clip-still-v2-card','clip-audio-asset-card','clip-still-have','clip-still-v2-have','clip-audio-asset-have','ai-clip-caption']);
-   const count=(direction,data)=>{if(typeof data!=='string')return;try{const type=JSON.parse(data)?.type,key=names.has(type)?type:'other';const counts=probe.messageCounts[direction];counts[key]=Math.min(1000000,(counts[key]||0)+1)}catch{}};
+   const count=(direction,data)=>{if(typeof data!=='string')return;try{const message=JSON.parse(data),type=message?.type,key=names.has(type)?type:'other';const counts=probe.messageCounts[direction];counts[key]=Math.min(1000000,(counts[key]||0)+1);
+    const history=direction==='incoming'?probe.imageEvidence.incoming:probe.imageEvidence.outgoing;
+    if(['clip-card','clip-still-card','clip-still-v2-card'].includes(type)&&typeof message.signature==='string'&&!history.some(x=>x.signature===message.signature)){history.push(message);if(history.length>64)history.shift()}
+    if(direction==='outgoingAccepted'&&['META_REQ','OPEN'].includes(message.op)&&typeof message.hash==='string'&&/^[a-f0-9]{40}$/.test(message.hash)){const requests=probe.imageEvidence.requests;requests.push({op:message.op,hash:message.hash});if(requests.length>256)requests.shift()}
+   }catch{}};
    const attach=channel=>{const original=channel.send;channel.send=function(data){const result=Reflect.apply(original,this,[data]);count('outgoingAccepted',data);return result};channel.addEventListener('message',e=>{count('incoming',e.data);if(typeof e.data==='string')try{const m=JSON.parse(e.data);if(m.type?.startsWith('clip-')||m.type==='ai-commentary')probe.received.push(m)}catch{}})};
    window.RTCPeerConnection=new Proxy(PC,{construct(target,args,newTarget){const pc=Reflect.construct(target,args,newTarget),create=pc.createDataChannel.bind(pc);probe.pcs.push(pc);pc.createDataChannel=(...args)=>{const c=create(...args);attach(c);return c};pc.addEventListener('datachannel',e=>attach(e.channel));return pc}});
    document.addEventListener('click',e=>{if(e.target?.id!=='stream-sound'||probe.audio)return;try{const ctx=new AudioContext(),analyser=ctx.createAnalyser();for(const id of ['clip-player','clip-audio-player'])ctx.createMediaElementSource(document.getElementById(id)).connect(analyser);analyser.connect(ctx.destination);probe.context=ctx;probe.audio=analyser;void ctx.resume()}catch{}},true);
@@ -153,7 +165,35 @@ try{
  enter('local-model');await bounded((async()=>{while(observations.modelRequests.host===0&&Date.now()<deadline)await new Promise(r=>setTimeout(r,100));if(!observations.modelRequests.host)throw Error('model request deadline')})());
  assert(observations.modelRequests.host>0);assert.equal(observations.modelRequests.viewer,0);checks.model=true;
  const visibility=()=>viewer.evaluate(()=>{const v=document.querySelector('#clip-player'),r=v.getBoundingClientRect(),style=getComputedStyle(v),card=v.closest('li[data-entry-type="clip"]');const area=r.width*r.height,intersection=Math.max(0,Math.min(r.right,innerWidth)-Math.max(r.left,0))*Math.max(0,Math.min(r.bottom,innerHeight)-Math.max(r.top,0)),visibleFraction=area>0?intersection/area:0;return {clipId:card?.dataset.clipId,visible:style.display!=='none'&&style.visibility!=='hidden'&&visibleFraction>=0.8,visibleFraction,rect:{top:r.top,bottom:r.bottom,left:r.left,right:r.right},viewport:{width:innerWidth,height:innerHeight}}});
- const cardPredicates=()=>independent(viewer.evaluate(()=>{const timeline=document.querySelector('#room-timeline');if(!timeline)return {timelinePresent:false,counts:null,allTypes:null,imageDecoded:null,image:null};const types=['clip','image','audio','transcript','commentary'],counts=Object.fromEntries(types.map(type=>[type,timeline.querySelectorAll(`li[data-entry-type="${type}"]`).length])),image=timeline.querySelector('li[data-entry-type="image"] img');return {atMs:Math.round(performance.now()),timelinePresent:true,counts,allTypes:types.every(type=>counts[type]>0),imageDecoded:!!image&&image.naturalWidth>0,image:image?{naturalWidth:image.naturalWidth,complete:image.complete,hasSource:!!image.getAttribute('src')}:null}}),500).catch(()=>null);
+ const cardPredicates=()=>independent(viewer.evaluate(()=>{const timeline=document.querySelector('#room-timeline');if(!timeline)return {timelinePresent:false,counts:null,allTypes:null,imageDecoded:null,firstImage:null};const types=['clip','image','audio','transcript','commentary'],counts=Object.fromEntries(types.map(type=>[type,timeline.querySelectorAll(`li[data-entry-type="${type}"]`).length])),image=timeline.querySelector('li[data-entry-type="image"] img');return {atMs:Math.round(performance.now()),timelinePresent:true,counts,allTypes:types.every(type=>counts[type]>0),imageDecoded:[...timeline.querySelectorAll('li[data-entry-type="image"]')].some(row=>{const img=row.querySelector('img.clip-picture'),card=autoProbe.imageEvidence.incoming.find(c=>['clip-still-card','clip-still-v2-card'].includes(c.type)&&c.clipId===row.dataset.parentClipId&&c.version===row.dataset.stillVersion);return !!img?.complete&&img.naturalWidth>0&&!!img.getAttribute('src')&&!!card&&autoProbe.imageEvidence.incoming.some(parent=>parent.type==='clip-card'&&parent.clipId===card.clipId&&parent.manifest?.sha256===card.manifestSha256)&&autoProbe.imageEvidence.requests.some(r=>r.hash===card.imageDescriptor?.infoHash)}),firstImage:image?{naturalWidth:image.naturalWidth,complete:image.complete,hasSource:!!image.getAttribute('src')}:null}}),500).catch(()=>null);
+ const proveCurrentImage=async()=>{
+  while(Date.now()<deadline){
+   const published=await bounded(host.evaluate(()=>autoProbe.imageEvidence.outgoing));
+   const proof=await bounded(viewer.evaluate(async published=>{
+   const evidence=autoProbe.imageEvidence,validators=globalThis.autoImageValidators;
+   for(const row of document.querySelectorAll('li[data-entry-type="image"]')){
+    const img=row.querySelector('img.clip-picture'),url=img?.getAttribute('src');
+    if(!img?.complete||!img.naturalWidth||!img.naturalHeight||!url?.startsWith('blob:'))continue;
+    const blob=evidence.blobs.get(url);if(!blob||blob.size<1||blob.size>49152)continue;
+    const candidates=evidence.incoming.filter(x=>['clip-still-card','clip-still-v2-card'].includes(x.type)&&x.clipId===row.dataset.parentClipId&&x.version===row.dataset.stillVersion);
+    for(const card of candidates){try{
+     const parent=evidence.incoming.find(x=>x.type==='clip-card'&&x.clipId===card.clipId&&x.manifest?.sha256===card.manifestSha256);
+     if(!parent||!published.some(x=>x.type==='clip-card'&&x.signature===parent.signature)||!published.some(x=>x.type===card.type&&x.signature===card.signature))continue;
+     const request=evidence.requests.find(x=>x.hash===card.imageDescriptor?.infoHash&&['META_REQ','OPEN'].includes(x.op));if(!request)continue;
+     validators.validateClipCard(parent,parent.roomId,parent.sourceKey);validators.validateClipStillCard(card,parent.roomId,parent.sourceKey,parent);
+     if(img.naturalWidth!==card.width||img.naturalHeight!==card.height||blob.size!==card.imageDescriptor.lengthBytes)continue;
+     const response=await fetch(url);if(!response.ok)continue;const data=new Uint8Array(await response.arrayBuffer());if(data.length!==blob.size||data.length>49152||!await validators.verifyObjectBytes(data,card.imageDescriptor))continue;
+     if(img.getAttribute('src')!==url||!img.isConnected||!row.isConnected||row.dataset.parentClipId!==card.clipId||row.dataset.stillVersion!==card.version||!img.complete||img.naturalWidth!==card.width||img.naturalHeight!==card.height)continue;
+     return {version:card.version,imageId:validators.stillId(card),atMs:card.atMs,width:img.naturalWidth,height:img.naturalHeight,sha256:card.imageDescriptor.sha256,infoHash:card.imageDescriptor.infoHash,bytes:data.length,signatureAndParentValid:true,objectBytesValid:true,p2pRequest:request.op,hostPublished:true};
+    }catch{}}
+   }
+   return false;
+   },published));
+   if(proof)return proof;
+   if(Date.now()<deadline)await bounded(new Promise(resolve=>setTimeout(resolve,Math.min(200,remaining()))));
+  }
+  throw Error('No current decoded signed peer picture before deadline');
+ };
  if(shaped){
  enter('fixture-bandwidth-separation');
  await viewer.waitForFunction(()=>{const v=autoProbe.received.find(x=>x.type==='clip-card');return v&&autoProbe.received.some(x=>x.type==='clip-audio-asset-card'&&x.clipId===v.clipId)},null,{timeout:remaining()});
@@ -199,7 +239,7 @@ try{
  assert(visual.width>0&&visual.height>0&&visual.b>visual.a&&visual.diff>100);assert(!visual.overlap&&visual.audioEnded>audioFirst.audioEnds);observations.recoveredVideo={...recovered,...visual};checks.videoPixels=checks.automaticVideoAfterRateChange=checks.singlePlaybackOwner=true;
  const peersAfter=await Promise.all([host,viewer].map(p=>p.evaluate(()=>autoProbe.pcs.map(pc=>pc.connectionState))));assert.deepEqual(peersAfter,peersBefore);checks.samePeer=true;
  observations.shaperAfterRecovery=await host.evaluate(()=>__channelShaper.snapshot());assert.equal(observations.shaperAfterRecovery.rateChanges,1);
- enter('peer-card-types');observations.peerCardPredicatesBefore=await cardPredicates();await viewer.waitForFunction(()=>['clip','image','audio','transcript','commentary'].every(type=>document.querySelector(`li[data-entry-type="${type}"]`)),null,{timeout:remaining()});enter('peer-image-decode');observations.peerImagePredicatesBefore=await cardPredicates();await viewer.waitForFunction(()=>document.querySelector('li[data-entry-type="image"] img')?.naturalWidth>0,null,{timeout:remaining()});checks.peerCards=true;
+ enter('peer-card-types');observations.peerCardPredicatesBefore=await cardPredicates();await viewer.waitForFunction(()=>['clip','image','audio','transcript','commentary'].every(type=>document.querySelector(`li[data-entry-type="${type}"]`)),null,{timeout:remaining()});enter('peer-image-decode');observations.peerImagePredicatesBefore=await cardPredicates();observations.selectedImage=await proveCurrentImage();checks.peerCards=true;
 
  }else{
  enter('initial-auto-video');
@@ -243,7 +283,7 @@ try{
  observations.longerBaseline={...longer,audioDurationMs,durationToleranceMs:250,tail,visible:true};checks.longerBaseline=true;
  enter('peer-card-types');observations.peerCardPredicatesBefore=await cardPredicates();
  await viewer.waitForFunction(()=>['clip','image','audio','transcript','commentary'].every(type=>document.querySelector(`li[data-entry-type="${type}"]`)),null,{timeout:remaining()});
- enter('peer-image-decode');observations.peerImagePredicatesBefore=await cardPredicates();await viewer.waitForFunction(()=>document.querySelector('li[data-entry-type="image"] img')?.naturalWidth>0,null,{timeout:remaining()});checks.peerCards=true;
+ enter('peer-image-decode');observations.peerImagePredicatesBefore=await cardPredicates();observations.selectedImage=await proveCurrentImage();checks.peerCards=true;
  enter('later-auto-video');
  await viewer.waitForFunction(first=>{const v=document.querySelector('#clip-player'),id=v?.closest('li[data-entry-type="clip"]')?.dataset.clipId;return v?.readyState>=2&&!v.paused&&id&&id!==first},longer.clipId,{timeout:remaining()});
  const later=await visibility();assert(later.clipId!==longer.clipId&&later.visible,'later automatic clip is not in the viewport');observations.laterVideo=later;checks.laterVisible=true;
@@ -259,7 +299,7 @@ try{
  observations.providerCalls=providerCalls;observations.aiPurposes=requests.map(r=>r.purpose);
 }catch(e){failure={stage,name:e?.name||'Error',reason:String(e?.message||e).slice(0,400)};
  observations.providerCounts=providerSnapshot();observations.diagnostics=await Promise.all(pages.map(p=>samplePage(p).catch(()=>({unavailable:true}))));
- const viewerState=observations.diagnostics[1];observations.peerCardPredicatesAtFailure=viewerState?.domCounts?{timelinePresent:true,counts:viewerState.domCounts,allTypes:['clip','image','audio','transcript','commentary'].every(type=>viewerState.domCounts[type]>0),imageDecoded:!!viewerState.images?.items?.[0]&&viewerState.images.items[0].naturalWidth>0,image:viewerState.images?.items?.[0]??null}:viewerState?.timelinePresent===false?{timelinePresent:false,counts:null,allTypes:null,imageDecoded:null,image:null}:null;
+ const viewerState=observations.diagnostics[1];observations.peerCardPredicatesAtFailure=viewerState?.domCounts?{timelinePresent:true,counts:viewerState.domCounts,allTypes:['clip','image','audio','transcript','commentary'].every(type=>viewerState.domCounts[type]>0),imageDecoded:viewerState.currentBoundCandidate??null,firstImage:viewerState.images?.items?.[0]??null}:viewerState?.timelinePresent===false?{timelinePresent:false,counts:null,allTypes:null,imageDecoded:null,firstImage:null}:null;
 }
 finally{
  observations.providerCounts=providerSnapshot();
