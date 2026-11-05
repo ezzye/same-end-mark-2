@@ -7,10 +7,14 @@ import type {FeedEntry} from './room-feed';
 import type {TimelineItem} from './room-timeline';
 import type {ClipReplay} from './clip-replay-contract';
 import type {ClipStillCard} from './clip-still-contract';
+import type {ClipAudioAssetCard} from './clip-audio-asset-contract';
 import {clipPresentation,sharedClipTime} from './clip-presentation';
 
 export type ClipAction='get'|'skip'|'play';
 export type ClipState={available:number;local:boolean;busy:boolean;card?:ClipCard;replayAllowed?:boolean;description?:ClipCaptionEntry;picture?:{url?:string;width?:number;height?:number;available:boolean;busy:boolean}};
+export type AudioState={parent?:ClipCard;description?:ClipCaptionEntry;available:number;local:boolean;busy:boolean;selected?:boolean};
+export type TimelineAudioOptions={audioState:(id:string)=>AudioState;playAudio:(id:string)=>void};
+type AudioRow={type:'audio';element:HTMLLIElement;media:HTMLElement;heading:HTMLElement;description:HTMLElement;timing:HTMLElement;availability:HTMLElement;original:HTMLElement;provenance:HTMLElement;button:HTMLButtonElement};
 type TextRow={type:'text';element:HTMLLIElement;who:HTMLElement;body:HTMLElement;receipt:HTMLElement;receiptDetail:HTMLElement;receiptDetails:HTMLElement};
 type ClipRow={type:'clip';media:HTMLElement;time:HTMLElement;original:HTMLElement;element:HTMLLIElement;label:HTMLElement;description:HTMLElement;provenance:HTMLElement;picture:HTMLImageElement;pictureButton:HTMLButtonElement;figure:HTMLElement;buttons:Record<ClipAction,HTMLButtonElement>;replay:HTMLButtonElement};
 type ReplayRow={type:'replay';media:HTMLElement;element:HTMLLIElement;heading:HTMLElement;body:HTMLElement;timing:HTMLElement;provenance:HTMLElement;original:HTMLElement;play:HTMLButtonElement;picture:HTMLImageElement;pictureButton:HTMLButtonElement;figure:HTMLElement};
@@ -18,12 +22,12 @@ type TranscriptRow={type:'transcript';element:HTMLLIElement;label:HTMLElement;bo
 type CommentaryRow={type:'commentary';element:HTMLLIElement;label:HTMLElement;body:HTMLElement;quotes:HTMLElement;caveat:HTMLElement;edit:HTMLButtonElement;remove:HTMLButtonElement};
 type MatchRow={type:'match';element:HTMLLIElement;label:HTMLElement;heading:HTMLElement;body:HTMLElement;edit:HTMLButtonElement;remove:HTMLButtonElement};
 type ImageRow={type:'image';element:HTMLLIElement;picture:HTMLImageElement;message:HTMLElement;button:HTMLButtonElement;timing:HTMLElement};
-type Row=TextRow|ClipRow|ReplayRow|TranscriptRow|CommentaryRow|MatchRow|ImageRow;
+type Row=AudioRow|TextRow|ClipRow|ReplayRow|TranscriptRow|CommentaryRow|MatchRow|ImageRow;
 const setText=(node:HTMLElement,text:string)=>{if(node.textContent!==text)node.textContent=text};
 
 /** Keyed updates keep existing controls and the reader's scroll anchor intact. */
 export function createTimelineView(container:HTMLOListElement, announce:HTMLElement, latest:HTMLButtonElement,
-  state:(id:string)=>ClipState, action:(id:string,kind:ClipAction,presentation?:ClipReplay)=>void, correct?:(id:string,text:string)=>void, canCorrect:()=>boolean=()=>false, commentaryAction?:(id:string,kind:'edit'|'remove',text?:string)=>void, commentaryState:(entry:CommentaryEntry)=>'current'|'unknown'|'stale'=()=> 'unknown',matchAction?:(id:string,kind:'edit'|'remove',text?:string)=>void,pictureAction?:(id:string)=>void,replayAction?:(id:string)=>void) {
+  state:(id:string)=>ClipState, action:(id:string,kind:ClipAction,presentation?:ClipReplay)=>void, correct?:(id:string,text:string)=>void, canCorrect:()=>boolean=()=>false, commentaryAction?:(id:string,kind:'edit'|'remove',text?:string)=>void, commentaryState:(entry:CommentaryEntry)=>'current'|'unknown'|'stale'=()=> 'unknown',matchAction?:(id:string,kind:'edit'|'remove',text?:string)=>void,pictureAction?:(id:string)=>void,replayAction?:(id:string)=>void,audioOptions?:TimelineAudioOptions) {
   const rows=new Map<string,Row>();let announcementVersion=0;
   function matchRow(entry:MatchUpdate):MatchRow {
     const element=document.createElement('li'),label=document.createElement('small'),heading=document.createElement('strong'),body=document.createElement('p'),edit=document.createElement('button'),remove=document.createElement('button');
@@ -57,6 +61,28 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     play.type=pictureButton.type='button';play.dataset.action='play';play.textContent='Play video';pictureButton.dataset.action='replay-picture';pictureButton.textContent='Show picture';picture.className='clip-picture';picture.loading='lazy';picture.decoding='async';figure.hidden=true;figure.append(picture);
     play.addEventListener('click',()=>{if(play.getAttribute('aria-disabled')!=='true')action(cue.clipId,'play',cue)});pictureButton.addEventListener('click',()=>{if(pictureButton.getAttribute('aria-disabled')!=='true')pictureAction?.(cue.clipId)});
     media.append(figure,play);details.append(summary,timing,provenance,original,pictureButton);content.append(media,body,details);element.append(content);return {type:'replay',element,media,heading,body,timing,provenance,original,play,pictureButton,picture,figure};
+  }
+  function audioRow(card:ClipAudioAssetCard):AudioRow {
+    const element=document.createElement('li'),heading=document.createElement('strong'),body=document.createElement('div'),media=document.createElement('div'),description=document.createElement('p'),availability=document.createElement('p'),button=document.createElement('button'),details=document.createElement('details'),summary=document.createElement('summary'),timing=document.createElement('p'),provenance=document.createElement('p'),original=document.createElement('p');
+    element.dataset.entryType='audio';element.dataset.parentClipId=card.clipId;
+    heading.textContent='Audio from shared clip';header(element,'Audio',heading);body.className='card-body';media.className='card-media';
+    button.type='button';button.dataset.action='listen';button.textContent='Listen to clip';
+    button.addEventListener('click',()=>{if(button.getAttribute('aria-disabled')!=='true')audioOptions?.playAudio(card.clipId)});
+    summary.textContent='Audio details';details.append(summary,timing,provenance,original);media.append(button);body.append(media,description,availability,details);element.append(body);
+    return {type:'audio',element,media,heading,description,timing,availability,original,provenance,button};
+  }
+  function updateAudio(row:AudioRow,card:ClipAudioAssetCard){
+    const value=audioOptions?.audioState(card.clipId),parent=value?.parent,description=value?.description;
+    const present=parent?clipPresentation(parent,description?.text):undefined;
+    setText(row.description,present?(/^Recorded moment · \d{4}-\d{2}-\d{2}T/.test(present.caption)?'From the shared screen':present.caption):'Shared clip audio');
+    setText(row.timing,`${(card.durationMs/1000).toFixed(1)} seconds · ${Math.ceil(card.audioDescriptor.lengthBytes/1024)} KB · Audio shared ${sharedClipTime(card.issuedAtMs)}${parent?` · Clip first shared ${sharedClipTime(parent.issuedAtMs)}`:''}`);
+    setText(row.provenance,present?.provenance||'Audio supplied by the sharer.');
+    setText(row.original,parent?`Sharer’s original caption: ${parent.caption}`:'');
+    const available=value?.available||0,local=!!value?.local,busy=!!value?.busy;
+    setText(row.availability,busy?'Preparing audio…':local?'Ready on this device':available?`Audio copy reported by ${available} participant${available===1?'':'s'}.`:'Audio copy unavailable.');
+    row.element.dataset.local=String(local);row.element.dataset.selected=String(!!value?.selected);
+    row.button.setAttribute('aria-disabled',String(!audioOptions||!parent||busy||(!local&&!available)));
+    row.button.setAttribute('aria-label',`Listen to clip: ${parent?.caption||'shared clip'}`);
   }
   function imageRow(still:ClipStillCard):ImageRow {
     const element=document.createElement('li'),title=document.createElement('strong'),body=document.createElement('div'),picture=document.createElement('img'),message=document.createElement('p'),button=document.createElement('button'),details=document.createElement('details'),summary=document.createElement('summary'),timing=document.createElement('p');
@@ -112,8 +138,9 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     for(const [key,row] of rows)if(!keys.has(key)){if(active&&row.element.contains(active))removedFocus=true;row.element.remove();rows.delete(key)}
     for(const item of items){
       let row=rows.get(item.key);
-      if(!row){row=item.type==='image'?imageRow(item.value):item.type==='replay'?replayRow(item.value):item.type==='match'?matchRow(item.value):item.type==='text'?textRow(item.value):item.type==='clip'?clipRow(item.value):item.type==='transcript'?transcriptRow(item.value):commentaryRow(item.value);rows.set(item.key,row);container.append(row.element);added=true}
-      if(item.type==='image'&&row.type==='image')updateImage(row,item.value);
+      if(!row){row=item.type==='audio'?audioRow(item.value):item.type==='image'?imageRow(item.value):item.type==='replay'?replayRow(item.value):item.type==='match'?matchRow(item.value):item.type==='text'?textRow(item.value):item.type==='clip'?clipRow(item.value):item.type==='transcript'?transcriptRow(item.value):commentaryRow(item.value);rows.set(item.key,row);container.append(row.element);added=true}
+      if(item.type==='audio'&&row.type==='audio')updateAudio(row,item.value);
+      else if(item.type==='image'&&row.type==='image')updateImage(row,item.value);
       else if(item.type==='match'&&row.type==='match'){const e=item.value;setText(row.label,`Sharer’s ${e.kind==='score'?'score update':'note'}${e.revision?' · Corrected':''} · Last received; may be out of date`);setText(row.heading,e.score?`${e.score.home} ${e.score.homeGoals} – ${e.score.awayGoals} ${e.score.away}`:e.editorial?.title||'');setText(row.body,e.score?(e.score.minute===null?'':`Minute reported by sharer: ${e.score.minute}`):e.editorial?.text||'');row.edit.hidden=row.remove.hidden=!canCorrect()||e.kind!=='editorial'||!!e.editorial?.removed;}
       else if(item.type==='text'&&row.type==='text')updateText(row,item.value);
       else if(item.type==='clip'&&row.type==='clip')updateClip(row,item.value);
@@ -126,5 +153,5 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     else if(anchor?.isConnected&&before!==undefined)container.scrollTop+=anchor.getBoundingClientRect().top-before;
   }
   latest.addEventListener('click',()=>{container.scrollTop=container.scrollHeight});
-  return {render,mediaTarget(selection:{clipId:string;replayId?:string}){const row=rows.get(selection.replayId?`replay:${selection.replayId}`:`clip:${selection.clipId}`);return row&&(row.type==='clip'||row.type==='replay')&&((row.type==='clip'&&row.element.dataset.clipId===selection.clipId)||(row.type==='replay'&&row.element.dataset.parentClipId===selection.clipId))?row.media:undefined},announce(kind:'text'|'clip'|'transcript'|'replay'){const version=announcementVersion;queueMicrotask(()=>{if(version===announcementVersion){setText(announce,'');setText(announce,kind==='replay'?'An earlier highlight is available again.':kind==='text'?'New message.':kind==='clip'?'New clip.':'New automatic transcript.')}})},clear(){announcementVersion++;for(const row of rows.values())row.element.remove();rows.clear();setText(announce,'');}};
+  return {render,audioMediaTarget(id:string){const row=rows.get(`audio:${id}`);return row?.type==='audio'&&row.element.dataset.parentClipId===id?row.media:undefined},mediaTarget(selection:{clipId:string;replayId?:string}){const row=rows.get(selection.replayId?`replay:${selection.replayId}`:`clip:${selection.clipId}`);return row&&(row.type==='clip'||row.type==='replay')&&((row.type==='clip'&&row.element.dataset.clipId===selection.clipId)||(row.type==='replay'&&row.element.dataset.parentClipId===selection.clipId))?row.media:undefined},announce(kind:'text'|'clip'|'transcript'|'replay'|'audio'){const version=announcementVersion;queueMicrotask(()=>{if(version===announcementVersion){setText(announce,'');setText(announce,kind==='replay'?'An earlier highlight is available again.':kind==='text'?'New message.':kind==='clip'?'New clip.':kind==='audio'?'New clip audio.':'New automatic transcript.')}})},clear(){announcementVersion++;for(const row of rows.values())row.element.remove();rows.clear();setText(announce,'');}};
 }

@@ -8,7 +8,7 @@ import type {MediaInput,ObjectDescriptor,PeerEngine} from './contracts';
 const encoder=new TextEncoder(), decoder=new TextDecoder('utf-8',{fatal:true});
 export type ClipProgress={clipId:string;verifiedBytes:number;totalBytes:number;source:'peer'|'local'};
 type Stored={card:ClipCard;items:{descriptor:ObjectDescriptor;bytes:Uint8Array}[]};
-type Context={roomId:string;sourceKey:string;engine:PeerEngine;privateKey?:CryptoKey;current:()=>boolean;peers:()=>string[];send:(id:string,raw:string)=>boolean;canForward:()=>boolean;changed:()=>void;storageStatus?:(message:string)=>void;protectedClipIds?:()=>readonly string[];keepObject?:(hash:string)=>boolean};
+type Context={roomId:string;sourceKey:string;engine:PeerEngine;privateKey?:CryptoKey;current:()=>boolean;peers:()=>string[];send:(id:string,raw:string)=>boolean;canForward:()=>boolean;changed:()=>void;storageStatus?:(message:string)=>void;protectedClipIds?:()=>readonly string[];protectedMetadataClipIds?:()=>readonly string[];keepObject?:(hash:string)=>boolean};
 export function createClipRoom(added?:(card:ClipCard)=>void){
  const emitAdded=(card:ClipCard)=>{try{added?.(card)}catch{/* Rendering observers cannot undo an accepted clip. */}};
  let ctx:Context|undefined,version=0,busy=false;const disk=createClipDisk();const syncing=new Map<string,number>(), lastSync=new Map<string,{wall:number;mono:number}>();const diskOnly=new Set<string>(), evictedDiskCards=new Map<string,number>();const cards=new Map<string,ClipCard>(),stored=new Map<string,Stored>(),availability=new Map<string,Map<string,{wall:number;mono:number}>>(), pins=new Map<string,Set<symbol>>();let used=0, lastRefresh: {wall:number;mono:number}|undefined;
@@ -45,7 +45,7 @@ export function createClipRoom(added?:(card:ClipCard)=>void){
  }
  function cardVictim(incoming:ClipCard):ClipCard|undefined{
   if(cards.size<CLIP_ROOM_CARD_LIMIT)return;
-  const protectedSet=protectedIds();
+  const protectedSet=new Set([...protectedIds(),...(ctx?.protectedMetadataClipIds?.()||[])]);
   const oldest=[...cards.values()].filter(card=>!protectedSet.has(card.clipId)).sort((a,b)=>a.issuedAtMs-b.issuedAtMs||a.clipId.localeCompare(b.clipId))[0];
   if(!oldest||oldest.issuedAtMs>incoming.issuedAtMs)throw Error('Room clip limit reached');
   if(disk.has(oldest.clipId)&&evictedDiskCards.size>=256&&!evictedDiskCards.has(oldest.clipId))throw Error('Older browser copies are still being removed');

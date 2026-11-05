@@ -294,3 +294,17 @@ test('an evicted disk card with failed deletion cannot reappear on storage resto
   await room.enableStorage();assert(!room.list().some(card=>card.clipId===old.clipId));
   assert.equal(room.has(old.clipId),false);room.clear();
 });
+
+test('metadata-only protection retains the listening parent while its video bytes can roll out',async()=>{
+ const identity=await createSourceIdentity(), e=engine(), room=createClipRoom();let metadataProtected=[];
+ room.attach({roomId:'room',sourceKey:identity.publicKey,engine:e,privateKey:identity.privateKey,current:()=>true,
+  peers:()=>[],send:()=>true,changed(){},canForward:()=>true,protectedMetadataClipIds:()=>metadataProtected});
+ const parts=seed=>[input('init',0,[1]),...Array.from({length:3},(_,i)=>{
+  const bytes=new Uint8Array(6*1024*1024);bytes[0]=seed+i;return {...input('media',i+1,bytes),mediaStartMs:i*2000};
+ })];
+ const parent=await room.publish('listening',parts(1),6000,new AbortController().signal);metadataProtected=[parent.clipId];
+ for(let i=1;i<64;i++)await room.publish('small '+i,[input('init',0,[1]),input('media',1,[2,i])],2000,new AbortController().signal);
+ await room.publish('replacement',parts(8),6000,new AbortController().signal);
+ assert.equal(room.list().length,64);assert(room.list().some(card=>card.clipId===parent.clipId));
+ assert.equal(room.has(parent.clipId),false);assert(room.used<=32*1024*1024);room.clear();
+});

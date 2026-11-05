@@ -6,6 +6,7 @@ import type {TranscriptEntry} from './transcript-room';
 import type {ClipCard} from './clip-contract';
 import type {ClipReplay} from './clip-replay-contract';
 import type {ClipStillCard} from './clip-still-contract';
+import type {ClipAudioAssetCard} from './clip-audio-asset-contract';
 
 export type TimelineItem =
   | {key:string; type:'match'; value:MatchUpdate}
@@ -13,6 +14,7 @@ export type TimelineItem =
   | {key:string; type:'clip'; value:ClipCard}
   | {key:string; type:'replay'; value:ClipReplay}
   | {key:string; type:'image'; value:ClipStillCard}
+  | {key:string; type:'audio'; value:ClipAudioAssetCard}
   | {key:string; type:'transcript'; value:TranscriptEntry}
   | {key:string; type:'commentary'; value:CommentaryEntry};
 
@@ -42,6 +44,13 @@ export function createRoomTimeline() {
       entries.set(key,{key,type:'clip',value});
       return true;
     },
+    addAudio(value:ClipAudioAssetCard) {
+      const key=`audio:${value.clipId}`;
+      if(entries.has(key))return false;
+      const old=[...entries.values()].filter(item=>item.type==='audio');
+      if(old.length>=CLIP_ROOM_CARD_LIMIT)entries.delete(old[0].key);
+      entries.set(key,{key,type:'audio',value});return true;
+    },
     addImage(value:ClipStillCard) {
       const key=`image:${value.clipId}`;
       if(entries.has(key))return false;
@@ -61,14 +70,18 @@ export function createRoomTimeline() {
       const key=`transcript:${value.id}`;if(entries.has(key))return false;entries.set(key,{key,type:'transcript',value});return true;
     },
     addCommentary(value:CommentaryEntry) {const key=`commentary:${value.id}`;if(entries.has(key))return false;entries.set(key,{key,type:'commentary',value});return true;},
-    reconcile(text:readonly FeedEntry[], clips:readonly ClipCard[], transcripts:readonly TranscriptEntry[] = [], commentary:readonly CommentaryEntry[] = [], match:readonly MatchUpdate[] = [], replays:readonly ClipReplay[] = [], images:readonly ClipStillCard[] = []) {
+    reconcile(text:readonly FeedEntry[], clips:readonly ClipCard[], transcripts:readonly TranscriptEntry[] = [], commentary:readonly CommentaryEntry[] = [], match:readonly MatchUpdate[] = [], replays:readonly ClipReplay[] = [], images:readonly ClipStillCard[] = [], audio:readonly ClipAudioAssetCard[] = []) {
       const liveText = new Set(text), liveClips = new Map(clips.map(card=>[card.clipId,card])), liveTranscripts=new Map(transcripts.map(entry=>[entry.id,entry]));
       const liveMatch=new Map(match.map(entry=>[entry.id,entry]));
       const liveCommentary=new Map(commentary.map(entry=>[entry.id,entry]));
       const liveImages=new Map(images.map(entry=>[entry.clipId,entry]));
+      const liveAudio=new Map(audio.map(entry=>[entry.clipId,entry]));
       const liveReplays=new Map(replays.map(entry=>[entry.id,entry]));
       for (const [key,item] of entries) {
-        if(item.type==='image'){
+        if(item.type==='audio'){
+          const entry=liveAudio.get(item.value.clipId),parent=entry&&liveClips.get(entry.clipId);
+          if(!entry||!parent||parent.manifest.sha256!==entry.manifestSha256||entry.expiresAtMs<=Date.now()||parent.expiresAtMs<=Date.now())entries.delete(key);else item.value=entry;
+        }else if(item.type==='image'){
           const entry=liveImages.get(item.value.clipId),parent=entry&&liveClips.get(entry.clipId);
           if(!entry||!parent||parent.manifest.sha256!==entry.manifestSha256||entry.expiresAtMs<=Date.now())entries.delete(key);else item.value=entry;
         }else if(item.type==='replay'){

@@ -141,3 +141,13 @@ The pilot holds eight people including the sharer. It retains at most 64 signed 
 ### Frequent clips and rolling copies
 
 [ADR-029](../../docs/decisions/029-dense-rolling-clips.md) records the one-minute selection target, 64-card/30-minute signed metadata window, separately bounded retained payloads and opt-in disk copies, expiring last-known availability, and paced history repair. The adversarial convergence check is `npm run test:dense:convergence`; it is intentionally separate from the 120-second component aggregate because its real-signature simulation is more expensive. The source-capture cadence check is `checks/dense-card-stream-browser.mjs`, and actual IndexedDB rollback/quota checks use `checks/rolling-clip-storage-browser.mjs`. These require the owned-browser environment documented in their headers; their scope is generated media on one Mac.
+
+### Peer-delivered audio cards
+
+[ADR-030](../../docs/decisions/030-peer-audio-cards.md) records sound-only cards made locally from a selected clip's existing AAC audio. The sharer's **Share sound-only versions of new clips too** choice is enabled by default and can be switched off. Participants choose **Listen to clip** explicitly; audio retrieval does not automatically fetch the parent video. Audio and video use one playback owner, with pause, resume and same-room recovery handled separately from card availability.
+
+Audio assets are limited to 3 MiB each and share the existing bounded 64 MiB peer-engine cache. They have no separate persistent copy or automatic regeneration after eviction. A signed card can remain while no participant has its audio bytes. Focused source tests pass; native decoded playback, public deployment and physical-device acceptance have not yet been established for this feature.
+
+Audio metadata convergence is a separate required gate: `npm run test:audio:convergence`. It uses the real room queue and signed metadata across eight simulated participants. The native audio-card runner is `node checks/audio-cards-browser.mjs` (owned-browser variables in its header; `PILOT_PUBLIC=1` also requires deployment and private secret paths). It checks generated audio-only peer delivery and decoded playback; it does not prove physical devices or speaker audibility.
+
+The audio source gate passed 897 component and 74 core checks, both convergence simulations and nine strict-gesture native checks with real generated capture. The native third participant joined before host departure and retrieved the matching AAC-only audio afterward from a viewer. This is one Mac, not separate devices or networks; public release and owner acceptance are recorded separately.

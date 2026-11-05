@@ -6,7 +6,7 @@ const WINDOW=1000,MAX_ATTEMPTS=16,MAX_PEERS=8,MAX_FRAMES=64,MAX_BYTES=128*1024,D
 
 // Repeated history can be retried. Leave room for chat, receipts and withdrawals.
 function backgroundFrame(raw:string){
-  try{return ['clip-card','clip-have','clip-still-card','clip-still-have','ai-clip-caption'].includes(JSON.parse(raw)?.type)}catch{return false}
+  try{return ['clip-card','clip-have','clip-still-card','clip-still-have','ai-clip-caption','clip-audio-asset-card','clip-audio-asset-have'].includes(JSON.parse(raw)?.type)}catch{return false}
 }
 
 /** A bounded local queue; true means queued locally, not received or acknowledged. */

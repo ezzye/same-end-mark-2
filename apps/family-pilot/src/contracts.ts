@@ -30,6 +30,7 @@ export interface PeerOptions {
   onSignalError?: () => void;
   onState: (peerId: string, state: string, detail?: string) => void;
   onStats?: (stats: Record<string, number | string>) => void;
+  cacheEviction?: 'lru' | 'media-first';
   maxObjectBytes?: number; maxCacheBytes?: number; cacheTtlMs?: number; expireInit?: boolean; canServeHash?: (hash:string)=>boolean; authorizeObject?: (hash:string)=>Promise<boolean>; loadObject?: (hash:string)=>Promise<{descriptor:ObjectDescriptor;bytes:Uint8Array}|undefined>;
 }
 /** Piece hashes are verified; the complete object is not verified until fetch resolves. */
@@ -41,6 +42,8 @@ export interface PeerEngine {
   put(input: MediaInput): Promise<ObjectDescriptor>;
   fetch(descriptor: ObjectDescriptor, suppliers: string[], signal?: AbortSignal, onProgress?: (progress:ObjectFetchProgress)=>void): Promise<Uint8Array>;
   has(infoHash: string): boolean;
+  /** Inspect cache without extending an entry lifetime or changing LRU order. */
+  peek?(infoHash: string): boolean;
   drop(infoHash: string): void;
   closePeer(peerId: string): void;
   stats(): Record<string, number | string>;
