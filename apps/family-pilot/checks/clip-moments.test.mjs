@@ -5,24 +5,17 @@ class Track extends EventTarget{constructor(kind){super();this.kind=kind;this.re
 class Stream extends EventTarget{constructor(tracks){super();this.tracks=tracks||[new Track('video'),new Track('audio')]}getTracks(){return this.tracks}getVideoTracks(){return this.tracks.filter(x=>x.kind==='video')}getAudioTracks(){return this.tracks.filter(x=>x.kind==='audio')}clone(){return new Stream()}}
 globalThis.MediaStream=Stream;
 const object=(kind,bytes=8)=>({kind,track:'muxed',sequence:kind==='init'?0:1,mediaStartMs:0,durationMs:kind==='init'?0:10000,mime:'video/mp4',codecConfigId:'test',bytes:new Uint8Array(bytes)});
-function setup(){let time=1000000,ready=true,current=true,busy=false,timerId=0;const timers=new Map(),reports=[],published=[],sources=[],rounds=[],stream=new Stream();let publish=async(c,o,d,s)=>{published.push({caption:c,objects:o,duration:d,signal:s})};let create=async(_stream,options)=>{rounds.push(options);await options.onObject(object('init'));return {stop:async()=>{if(!options.signal.aborted)await options.onObject(object('media'))}}};
- const moments=createClipMoments({choose:async()=>stream.getTracks().every(t=>t.readyState==='live') ? stream : new Stream(),publisher:(s,o)=>create(s,o),publish:(...args)=>publish(...args),capacity:()=>({used:0,count:0,busy}),current:()=>current,ready:()=>ready,changed:s=>reports.push(s),sourceChanged:s=>sources.push(s),now:()=>({mono:time,wall:time}),setTimer:(fn,ms)=>{const id=++timerId;timers.set(id,{fn,at:time+ms});return id},clearTimer:id=>timers.delete(id)});
- return {moments,stream,rounds,reports,published,sources,get time(){return time},set time(v){time=v},set ready(v){ready=v},set current(v){current=v},set busy(v){busy=v},set publish(v){publish=v},set create(v){create=v},async start(){moments.start();await tick();await tick()},async round(){time+=10000;moments.wake();await tick();await tick()},cue(id,text='Goal for Green United',offset=1000){const base=sources[0].startedAt;moments.observeTranscript({id,startMs:time-base-offset,endMs:time-base,text})},close(){moments.stop()}};
+function setup(){let time=1000000,ready=true,current=true,busy=false,used=0,count=0,timerId=0;const timers=new Map(),reports=[],published=[],sources=[],rounds=[],stream=new Stream();let publish=async(c,o,d,s)=>{published.push({caption:c,objects:o,duration:d,signal:s,at:time})};let create=async(_stream,options)=>{rounds.push(options);await options.onObject(object('init'));return {stop:async()=>{if(!options.signal.aborted)await options.onObject(object('media'))}}};
+ const moments=createClipMoments({choose:async()=>stream.getTracks().every(t=>t.readyState==='live') ? stream : new Stream(),publisher:(s,o)=>create(s,o),publish:(...args)=>publish(...args),capacity:()=>({used,count,busy}),current:()=>current,ready:()=>ready,changed:s=>reports.push(s),sourceChanged:s=>sources.push(s),now:()=>({mono:time,wall:time}),setTimer:(fn,ms)=>{const id=++timerId;timers.set(id,{fn,at:time+ms});return id},clearTimer:id=>timers.delete(id)});
+ return {moments,stream,rounds,reports,published,sources,get time(){return time},set time(v){time=v},set ready(v){ready=v},set current(v){current=v},set busy(v){busy=v},set used(v){used=v},set count(v){count=v},set publish(v){publish=v},set create(v){create=v},async start(){moments.start();await tick();await tick()},async round(){time+=10000;moments.wake();await tick();await tick()},cue(id,text='Goal for Green United',offset=1000){const base=sources[0].startedAt;moments.observeTranscript({id,startMs:time-base-offset,endMs:time-base,text})},close(){moments.stop()}};
 }
-test('first video without transcript publishes at ten seconds, then baseline waits five minutes', async () => {
-  const h = setup();
-  try {
-    await h.start();
-    await h.round();
-    assert.equal(h.published.length, 1);
-    assert.match(h.published[0].caption, /^Recorded moment · .*Z$/);
-    assert.equal(h.published[0].duration, 10000);
-    for (let i = 0; i < 29; i++) await h.round();
-    assert.equal(h.published.length, 1);
-    await h.round();
-    assert.equal(h.published.length, 2);
-    assert(h.moments.stats().drafts <= 3);
-  } finally { h.close(); }
+test('first video at ten seconds, then a short baseline each minute beyond twelve cards', async () => {
+ const h=setup();try{
+  h.used=32*1024*1024;h.count=64;await h.start();
+  for(let i=0;i<720;i++){await h.round();assert(h.moments.stats().retainedBytes<=6*1024*1024);assert(h.moments.stats().publicationReservations<=6)}
+  assert.equal(h.published.length,120);assert.equal(h.published[0].at,1010000);
+  assert(h.published.every(x=>x.duration===10000));for(let i=1;i<h.published.length;i++)assert.equal(h.published[i].at-h.published[i-1].at,60000);
+ }finally{h.close()}
 });
 test('a local audio cue selects an overlapping draft with honest bounded label',async()=>{const h=setup();try{await h.start();h.time+=5000;h.cue('one','Goal for Green United');h.time+=5000;h.moments.wake();await tick();await tick();assert.equal(h.published.length,1);assert.match(h.published[0].caption,/audio hint: goal/);assert(!h.published[0].caption.includes('Goal for Green United'));assert(h.published[0].caption.length<=120)}finally{h.close()}});
 test('selected draft waits for reconnection and publishing stays single flight',async()=>{const h=setup();try{h.ready=false;await h.start();h.time+=5000;h.cue('one','penalty');h.time+=5000;h.moments.wake();await tick();await tick();assert.equal(h.published.length,0);h.ready=true;h.moments.wake();await tick();assert.equal(h.published.length,1);assert.match(h.published[0].caption,/audio hint: penalty/)}finally{h.close()}});
@@ -46,7 +39,11 @@ test('uncooperative late publisher is stopped and restart waits for its settleme
 test('frozen recording overrun releases capture and cannot publish',async()=>{const h=setup();try{await h.start();h.time+=12000;h.moments.wake();await tick();assert.equal(h.moments.active,false);assert.equal(h.published.length,0);assert(h.stream.getTracks().every(t=>t.readyState==='ended'))}finally{h.close()}});
 test('aggregate local bytes cannot exceed six MiB and no oversized draft is published',async()=>{const h=setup();try{await h.start();await assert.rejects(h.rounds[0].onObject(object('media',6*1024*1024)),/memory/i);assert.equal(h.moments.active,false);assert.equal(h.published.length,0)}finally{h.close()}});
 test('pending selections are capped at two while disconnected; no unselected drafts are sent',async()=>{const h=setup();try{h.ready=false;await h.start();for(let n=0;n<3;n++){h.time+=5000;h.cue('cue'+n,'red card');h.time+=5000;h.moments.wake();await tick();await tick();for(let i=0;i<5;i++)await h.round()}const s=h.moments.stats();assert.equal(s.pending,2);assert(s.drafts<=3);assert(s.retainedBytes<=6*1024*1024);assert.equal(h.published.length,0);h.ready=true;h.moments.wake();await tick();await tick();assert.equal(h.published.length,2);assert(h.published.every(x=>x.caption.includes('audio hint: red card')))}finally{h.close()}});
-test('two publication reservations cap a five-minute window even when new cues arrive',async()=>{const h=setup();try{await h.start();for(let n=0;n<3;n++){h.time+=5000;h.cue('cue'+n);h.time+=5000;h.moments.wake();await tick();await tick();for(let i=0;i<5;i++)await h.round()}assert.equal(h.published.length,2);assert.equal(h.moments.stats().publicationReservations,2);assert(h.moments.stats().pending<=2)}finally{h.close()}});
+test('event clips replace periodic beats and cannot starve the long-run cadence',async()=>{
+ const h=setup();try{await h.start();for(let n=0;n<360;n++){h.time+=5000;h.cue('cue'+n);h.time+=5000;h.moments.wake();await tick();await tick();assert(h.moments.stats().publicationReservations<=6)}
+ assert(h.published.length>=60);assert(h.published.length<=62);for(let i=1;i<h.published.length;i++)assert(h.published[i].at-h.published[i-1].at<=70000);assert(h.moments.stats().pending<=2);
+ }finally{h.close()}
+});
 test('a held publication occupies the single slot and Stop aborts it without starting another',async()=>{const h=setup(),gate=defer();try{let signal,calls=0;h.publish=(_c,_o,_d,s)=>{calls++;signal=s;return gate.promise};await h.start();h.time+=5000;h.cue('one');h.time+=5000;h.moments.wake();await tick();assert.equal(calls,1);assert(h.moments.stats().publishing);h.close();assert(signal.aborted);assert(h.moments.stats().retainedBytes>0);h.moments.start();assert.equal(h.moments.active,false);gate.resolve();await tick();assert.equal(h.moments.stats().retainedBytes,0)}finally{h.close()}});
 test('transcript hints overlapping an earlier retained round work without repeating selection', async () => {
   const h = setup();
@@ -140,22 +137,11 @@ test('first baseline waits through disconnect and is published once on reconnect
   } finally { h.close(); }
 });
 
-test('publication quota persists across stop and restart', async () => {
-  const h = setup();
-  try {
-    await h.start(); await h.round();
-    h.time += 5000; h.cue('goal'); h.time += 5000;
-    h.moments.wake(); await tick(); await tick();
-    assert.equal(h.published.length, 2);
-    h.close(); await tick();
-    await h.start(); await h.round();
-    assert.equal(h.published.length, 2);
-    assert.equal(h.moments.stats().pending, 1);
-    assert.equal(h.moments.stats().publicationReservations, 2);
-    assert(h.moments.stats().retainedBytes <= 6 * 1024 * 1024);
-  } finally { h.close(); }
+test('six publication reservations persist across stop and restart',async()=>{
+ const h=setup();try{for(let i=0;i<7;i++){await h.start();await h.round();if(i<6){h.close();await tick()}}
+ assert.equal(h.published.length,6);assert.equal(h.moments.stats().pending,1);assert.equal(h.moments.stats().publicationReservations,6);assert(h.moments.stats().retainedBytes<=6*1024*1024);
+ }finally{h.close()}
 });
-
 test('cancelling capture before the first draft cannot publish', async () => {
   const h = setup();
   await h.start(); h.time += 5000; h.close();

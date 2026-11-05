@@ -9,3 +9,14 @@ test('peer limit, independent windows and stale eviction',()=>{const f=fixture()
 test('backwards or invalid clock fails closed without accumulating queue',()=>{const f=fixture();f.setTime(100);assert(f.budget.send('p','x'));f.setTime(99);for(let i=0;i<100;i++)assert.equal(f.budget.send('p',String(i)),false);f.setTime(NaN);assert.equal(f.budget.send('p','x'),false);f.setTime(100);for(let i=0;i<15;i++)assert(f.budget.send('p',String(i)));assert.equal(f.calls.length,16);f.setTime(1100);assert(f.budget.send('p','done'));assert.equal(f.calls.length,17)});
 
 test('obsolete queued notes and scores are discarded before sending newer updates',()=>{let accepting=false;const current=new Set(['note-old','score-old']);const f=fixture(()=>accepting,(_peer,raw)=>current.has(raw));assert(f.budget.send('p','note-old'));assert(f.budget.send('p','score-old'));current.delete('note-old');current.delete('score-old');current.add('note-tombstone');current.add('score-new');assert(f.budget.send('p','note-tombstone'));assert(f.budget.send('p','score-new'));accepting=true;f.advance(1000);assert.deepEqual(f.calls.filter(x=>x.time>0).map(x=>x.raw),['note-tombstone','score-new']);assert.equal(f.tasks.size,0)});
+
+test('repeated media history reserves bounded admission for chat and withdrawals',()=>{
+ let blocked=true;const f=fixture(()=>!blocked);
+ for(let i=0;i<56;i++)assert(f.budget.send('p',JSON.stringify({type:'clip-card',id:i})));
+ assert.equal(f.budget.send('p',JSON.stringify({type:'clip-card',id:56})),false);
+ assert(f.budget.send('p',JSON.stringify({type:'room-text',text:'Hello'})));
+ assert(f.budget.send('p',JSON.stringify({type:'clip-withdraw',clipIds:['old']})));
+ for(let i=0;i<6;i++)assert(f.budget.send('p','control-'+i));
+ assert.equal(f.budget.send('p','over-capacity'),false);
+ blocked=false;f.advance(5000);assert(f.calls.some(x=>x.raw.includes('Hello')));assert(f.calls.some(x=>x.raw.includes('clip-withdraw')));assert.equal(f.tasks.size,0);
+});

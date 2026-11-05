@@ -32,3 +32,14 @@ test('commentary shared injection publishes only a matching grounded result',()=
 
  test('same-room reconnect keeps dispatched request reservation and count while old fetch ignores abort',()=>withMocks(async({clock,calls})=>{const q=createAiRequestQueue(),c=config({scope:'one-room',intervalMs:60000,maxRequests:2});q.attach(c);const old=go(q,'old','commentary');await flush();assert.equal(calls.length,1);q.detach();assert.equal((await old).ok,false);q.attach(c);const next=go(q,'next','clip-caption');await clock.tick(59999);assert.equal(calls.length,1);await clock.tick(1);assert.equal(calls.length,2);calls[1].deferred.resolve(response({ok:true}));await next;await flush();q.detach();q.attach(c);const over=go(q,'over','commentary');await clock.tick(60000);assert.equal((await over).ok,false);assert.equal(calls.length,2);q.detach();q.attach({...c,scope:'new-room'});const fresh=go(q,'fresh','commentary');assert.equal(calls.length,3);calls[2].deferred.resolve(response({}));await fresh;calls[0].deferred.resolve(response({stale:true}));await flush();q.detach()}));
  test('changing shared spacing reschedules a pending purpose without resetting its allowance',()=>withMocks(async({clock,calls})=>{const q=createAiRequestQueue();q.attach(config());const a=go(q,'a','commentary');calls[0].deferred.resolve(response({}));await a;await flush();const b=go(q,'b','clip-caption');await clock.tick(10000);q.setInterval(60000);await clock.tick(49999);assert.equal(calls.length,1);await clock.tick(1);assert.equal(calls.length,2);calls[1].deferred.resolve(response({}));await b;q.detach()}));
+
+test('continuous caption demand cannot starve waiting commentary at the shared rate limit',()=>withMocks(async({clock,calls})=>{
+ const q=createAiRequestQueue();q.attach(config({intervalMs:60000}));
+ const first=go(q,'first','commentary');calls[0].deferred.resolve(response({}));await first;await flush();
+ const commentary=go(q,'waiting-commentary','commentary'),caption=go(q,'caption-1','clip-caption');
+ await clock.tick(60000);assert.equal(JSON.parse(calls[1].options.body).id,'caption-1');
+ const nextCaption=go(q,'caption-2','clip-caption');calls[1].deferred.resolve(response({}));await caption;await flush();
+ await clock.tick(60000);assert.equal(JSON.parse(calls[2].options.body).id,'waiting-commentary');
+ calls[2].deferred.resolve(response({}));await commentary;await flush();await clock.tick(60000);
+ assert.equal(JSON.parse(calls[3].options.body).id,'caption-2');calls[3].deferred.resolve(response({}));await nextCaption;q.detach();
+}));

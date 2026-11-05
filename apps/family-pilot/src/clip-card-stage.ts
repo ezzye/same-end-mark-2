@@ -33,13 +33,23 @@ export function createClipCardStage(options: Options) {
   options.timeline.addEventListener('keydown', event => {
     if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(event.key)) following = false;
   });
+  // Input marks a deliberate scroll even during the gap between clips. Layout
+  // anchoring and removal of the finished player must not disable lean-back following.
+  const userScroll = () => { following = false; ownScrollPosition = undefined; };
+  viewport?.addEventListener('wheel', userScroll, { passive: true, capture: true });
+  viewport?.addEventListener('touchmove', userScroll, { passive: true, capture: true });
+  viewport?.addEventListener('keydown', event => {
+    if (!typing() && ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(event.key)) userScroll();
+  });
   viewport?.addEventListener('scroll', () => {
     if (ownScrollPosition !== undefined && Math.abs(viewport.scrollY - ownScrollPosition) < 1) {
       ownScrollPosition = undefined;
       return;
     }
     ownScrollPosition = undefined;
-    following = false;
+    if (!selected || !options.ready()) return;
+    const rect = options.target(selected)?.getBoundingClientRect();
+    if (rect && (rect.top < 0 || rect.bottom > viewport.innerHeight)) following = false;
   }, { passive: true });
 
   function park() {

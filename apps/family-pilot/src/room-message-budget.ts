@@ -4,6 +4,11 @@ type Frame={raw:string;bytes:number;queuedAt:number};
 type Peer={attempts:number[];frames:Frame[];bytes:number};
 const WINDOW=1000,MAX_ATTEMPTS=16,MAX_PEERS=8,MAX_FRAMES=64,MAX_BYTES=128*1024,DEADLINE=10000,RETRY=50;
 
+// Repeated history can be retried. Leave room for chat, receipts and withdrawals.
+function backgroundFrame(raw:string){
+  try{return ['clip-card','clip-have','clip-still-card','clip-still-have','ai-clip-caption'].includes(JSON.parse(raw)?.type)}catch{return false}
+}
+
 /** A bounded local queue; true means queued locally, not received or acknowledged. */
 export function createRoomMessageBudget(engineSend:(id:string,raw:string)=>boolean,now:()=>number=()=>performance.now(),timers:RoomMessageTimers={}) {
   const setTimer=timers.setTimeout??((fn:()=>void,ms:number)=>setTimeout(fn,ms));
@@ -38,7 +43,8 @@ export function createRoomMessageBudget(engineSend:(id:string,raw:string)=>boole
       let peer=peers.get(id);
       if(!peer){if(peers.size>=MAX_PEERS)return false;peer={attempts:[],frames:[],bytes:0};peers.set(id,peer)}
       if(peer.frames.some(frame=>frame.raw===raw))return true;
-      if(peer.frames.length>=MAX_FRAMES||peer.bytes+bytes>MAX_BYTES)return false;
+      const background=backgroundFrame(raw);
+      if(peer.frames.length>=(background?MAX_FRAMES-8:MAX_FRAMES)||peer.bytes+bytes>(background?MAX_BYTES-16384:MAX_BYTES))return false;
       peer.frames.push({raw,bytes,queuedAt:time});peer.bytes+=bytes;pump(time);return true;
     },
     forget(id:string){peers.delete(id);cancelTimer();if([...peers.values()].some(peer=>peer.frames.length))schedule(1)},

@@ -108,8 +108,6 @@ export function createClipRounds(deps: Dependencies) {
             return;
         try {
             const capacity = deps.capacity();
-            if (capacity.count >= 12 || capacity.used + 65536 >= CLIP_MAX_BYTES)
-                return stop('Clip storage is full. Clip rounds stopped.');
             if (capacity.busy)
                 return stop('Another clip operation is busy. Clip rounds stopped.');
             const clone = r.stream.clone();
@@ -146,7 +144,7 @@ export function createClipRounds(deps: Dependencies) {
                         stop('Clip storage could not be checked. Clip rounds stopped.');
                         throw error;
                     }
-                    if (round.bytes + used + 65536 > CLIP_MAX_BYTES || round.objects.length >= CLIP_MAX_OBJECTS) {
+                    if (round.bytes + 65536 > CLIP_MAX_BYTES || round.objects.length >= CLIP_MAX_OBJECTS) {
                         stop('Clip storage is full. Clip rounds stopped.');
                         throw Error('Clip storage is full.');
                     }
