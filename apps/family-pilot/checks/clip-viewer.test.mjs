@@ -5,12 +5,12 @@ const bundle=await build({entryPoints:['src/clip-viewer.ts'],bundle:true,format:
 const {createClipViewer}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 const tick=()=>new Promise(r=>setImmediate(r));
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject}};
-function setup(n=2,policy){
+function setup(n=2,policy,hooks={}){
  const oldURL=globalThis.URL, created=[], revoked=[], calls=[], statuses=[], transfers=[];let peers=1, clock=1000, monotonic, busy=false, local=false;
  globalThis.URL={createObjectURL(){const x='blob:'+created.length;created.push(x);return x},revokeObjectURL(x){revoked.push(x)}};
  class Video extends EventTarget {classList={add(){},remove(){}};ended=false;src='';play(){return Promise.resolve()}pause(){}load(){}removeAttribute(){this.src=''}}
  const video=new Video(), cards=Array.from({length:n},(_,i)=>({clipId:'c'+i,totalBytes:1024,expiresAtMs:1000000,manifest:{lengthBytes:100}}));let download=async id=>{calls.push(id);return [Uint8Array.of(1)]};
- const viewer=createClipViewer({cards:()=>cards,has:()=>local,available:()=>peers,download:(id,s,onProgress,localOnly)=>download(id,s,onProgress,localOnly),...(policy?{delivery:()=>policy}:{}),current:()=>true,busy:()=>busy,video,status:s=>statuses.push(s),transfer:t=>transfers.push(t),changed:()=>{},now:()=>clock,monotonic:()=>monotonic??clock});
+ const viewer=createClipViewer({...hooks,cards:()=>cards,has:()=>local,available:()=>peers,download:(id,s,onProgress,localOnly)=>download(id,s,onProgress,localOnly),...(policy?{delivery:()=>policy}:{}),current:()=>true,busy:()=>busy,video,status:s=>statuses.push(s),transfer:t=>transfers.push(t),changed:()=>{},now:()=>clock,monotonic:()=>monotonic??clock});
  return {viewer,video,cards,calls,statuses,transfers,created,revoked,set download(v){download=v},set peers(v){peers=v},set busy(v){busy=v},set local(v){local=v},set clock(v){clock=v},set monotonic(v){monotonic=v},close(){viewer.stop();globalThis.URL=oldURL}};
 }
 test('starts newest only and never plays until full download resolves',async()=>{const h=setup();try{const d=deferred();h.download=(id)=>{h.calls.push(id);return d.promise};h.viewer.start('highlights');await tick();assert.deepEqual(h.calls,['c1']);assert.equal(h.created.length,0);d.resolve([Uint8Array.of(1)]);await tick();assert.equal(h.created.length,1);h.video.ended=true;h.video.dispatchEvent(new Event('ended'));await tick();assert.deepEqual(h.calls,['c1']);assert.deepEqual(h.revoked,['blob:0'])}finally{h.close()}});
@@ -98,3 +98,37 @@ test('stopping an extended probe aborts and ignores late verified progress',asyn
 test('delayed probe timer cannot use stale progress to accept a late completion',async()=>{const policy={decide:()=>({allowed:true,reservationId:1,probeTimeoutMs:20000}),begin:()=>true,settle:()=>true,cancel:()=>true},h=setup(1,policy),t=fakeTimers(h);try{h.cards[0].totalBytes=2*1024*1024;const d=deferred();let progress,signal;h.download=(_id,s,p)=>{signal=s;progress=p;return d.promise};h.viewer.start('highlights');await tick();t.advance(10000);progress({clipId:'c0',verifiedBytes:600000,totalBytes:h.cards[0].totalBytes,source:'peer',remoteVerifiedBytes:600000});h.clock=27000;d.resolve([Uint8Array.of(1)]);await tick();assert(signal.aborted);assert.equal(h.created.length,0)}finally{h.close();t.restore()}});
 test('extended probe rejects a late completion after absolute deadline even with delayed timers',async()=>{const policy={decide:()=>({allowed:true,reservationId:1,probeTimeoutMs:20000}),begin:()=>true,settle:()=>true,cancel:()=>true},h=setup(1,policy),t=fakeTimers(h);try{h.cards[0].totalBytes=2*1024*1024;const d=deferred();let progress,signal;h.download=(_id,s,p)=>{signal=s;progress=p;return d.promise};h.viewer.start('highlights');await tick();t.advance(15000);progress({clipId:'c0',verifiedBytes:600000,totalBytes:h.cards[0].totalBytes,source:'peer',remoteVerifiedBytes:600000});t.advance(5000);t.advance(30000);progress({clipId:'c0',verifiedBytes:700000,totalBytes:h.cards[0].totalBytes,source:'peer',remoteVerifiedBytes:700000});h.clock=62000;d.resolve([Uint8Array.of(1)]);await tick();assert(signal.aborted);assert.equal(h.created.length,0)}finally{h.close();t.restore()}});
 test('cached or malformed progress cannot manufacture a peer probe extension',async()=>{for(const mode of ['missing','mixed','malformed','duplicate']){const policy={decide:()=>({allowed:true,reservationId:1,probeTimeoutMs:20000}),begin:()=>true,settle:()=>true,cancel:()=>true},h=setup(1,policy),t=fakeTimers(h);try{h.cards[0].totalBytes=2*1024*1024;const d=deferred();let progress,signal;h.download=(_id,s,p)=>{signal=s;progress=p;return d.promise};h.viewer.start('highlights');await tick();t.advance(19000);const p={clipId:'c0',verifiedBytes:700000,totalBytes:h.cards[0].totalBytes,source:'peer'};if(mode==='mixed')p.remoteVerifiedBytes=1000;if(mode==='malformed')p.remoteVerifiedBytes=900000;if(mode==='duplicate'){p.remoteVerifiedBytes=1000;progress({...p,verifiedBytes:600000});p.remoteVerifiedBytes=1000}progress(p);t.advance(1000);assert(signal.aborted,mode);d.reject(Error('abort'));await tick()}finally{h.close();t.restore()}}});
+
+
+test('verified automatic clip settles at retrieval and waits without busy or a second transfer',async()=>{
+ let allow=false;const settled=[];const policy={decide:()=>({allowed:true,reservationId:1}),begin:()=>true,settle:(...args)=>settled.push(args),cancel:()=>{}};
+ const h=setup(1,policy,{beforeAutomaticPlay:()=>allow});try{
+  const d=deferred();h.download=id=>{h.calls.push(id);return d.promise};h.viewer.start('highlights');await tick();h.clock=4000;d.resolve([Uint8Array.of(1)]);await tick();
+  assert.equal(h.viewer.readyAutomatic,true);assert.equal(h.viewer.busy,false);assert.equal(settled.length,1);assert.equal(settled[0][1],4000);assert.equal(h.created.length,0);
+  h.cards.push({clipId:'later',issuedAtMs:2,totalBytes:1024,expiresAtMs:1000000,manifest:{lengthBytes:100}});h.viewer.observe();await tick();assert.deepEqual(h.calls,['c0']);
+  h.clock=24000;allow=true;h.viewer.wakeAutomatic();await tick();assert.equal(h.created.length,1);assert.equal(settled.length,1);assert.equal(h.viewer.selection.clipId,'c0');
+ }finally{h.close()}
+});
+test('manual action, audio hold, stop and expiry fence ready automatic bytes',async()=>{
+ for(const action of ['manual','audio','stop','expiry','correction']){
+  let allow=false;const h=setup(2,undefined,{beforeAutomaticPlay:()=>allow});try{
+   h.viewer.start('highlights');await tick();assert(h.viewer.readyAutomatic);
+   if(action==='manual')h.viewer.request('c0','play');else if(action==='audio')h.viewer.setHeld(true);else if(action==='stop')h.viewer.stop();else if(action==='expiry')h.clock=1000001;else h.cards[1]={...h.cards[1],totalBytes:9};
+   allow=true;h.viewer.wakeAutomatic();await tick();assert.equal(h.viewer.readyAutomatic,false,action);
+   if(action!=='manual')assert.equal(h.created.length,0,action);else assert.equal(h.viewer.selection.clipId,'c0');
+  }finally{h.close()}
+ }
+});
+test('natural automatic end signals once and replay bypasses the ready gate',async()=>{
+ let allow=true,ends=0;const h=setup(2,undefined,{beforeAutomaticPlay:()=>allow,onAutomaticEnd:()=>ends++});try{
+  h.viewer.start('highlights');await tick();h.video.ended=true;h.video.dispatchEvent(new Event('ended'));await tick();assert.equal(ends,1);
+  allow=false;h.viewer.replay({id:'replay',clipId:'c0',issuedAtMs:1000,expiresAtMs:3000});await tick();assert.equal(h.viewer.selection.clipId,'c0');assert.equal(h.viewer.readyAutomatic,false);
+  h.video.dispatchEvent(new Event('ended'));await tick();assert.equal(ends,1);
+ }finally{h.close()}
+});
+test('reconnect during a ready interlude rediscovers the interrupted clip',async()=>{
+ let allow=false;const h=setup(1,undefined,{beforeAutomaticPlay:()=>allow});try{
+  h.viewer.start('highlights');await tick();assert(h.viewer.readyAutomatic);h.viewer.suspend();h.viewer.reattach();await tick();
+  assert.deepEqual(h.calls,['c0','c0']);assert(h.viewer.readyAutomatic);allow=true;h.viewer.wakeAutomatic();await tick();assert.equal(h.viewer.selection.clipId,'c0');
+ }finally{h.close()}
+});

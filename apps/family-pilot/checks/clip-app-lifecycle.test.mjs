@@ -214,8 +214,8 @@ test('automatic video waiting selects matching audio; global sound preserves a u
  f.room.list=()=>[clip];f.room.available=()=>1;let videoCalls=0;f.room.download=async()=>{videoCalls++;return [Uint8Array.of(1)]};
  state.assets.list=()=>[asset];state.assets.available=()=>1;let audioCalls=0,localArg;state.assets.download=async(_id,_signal,local)=>{audioCalls++;localArg=local;return Uint8Array.of(1,2,3)};
  let plays=0;audio.play=()=>{plays++;audio.paused=false;return Promise.resolve()};
- f.elements('watch-start').onclick();for(let i=0;i<5;i++)await tick();assert.equal(videoCalls,0);assert.equal(audioCalls,1);assert.equal(localArg,false);assert.equal(f.api.audioPlayer.origin,'auto');
- assert.equal(f.elements('stream-sound').disabled,false);f.elements('stream-sound').onclick();assert.equal(audio.muted,false);assert.equal(video.muted,false);const afterEnable=plays;
+ f.elements('watch-start').onclick();for(let i=0;i<5;i++)await tick();assert.equal(videoCalls,0);assert.equal(audioCalls,0);f.elements('stream-sound').onclick();f.api.adaptStreamMedia();for(let i=0;i<5;i++)await tick();assert.equal(audioCalls,1);assert.equal(localArg,false);assert.equal(f.api.audioPlayer.origin,'auto');
+ assert.equal(f.elements('stream-sound').disabled,false);assert.equal(audio.muted,false);assert.equal(video.muted,false);const afterEnable=plays;
  f.api.audioPlayer.pause();assert(f.api.audioPlayer.userPaused);f.elements('stream-sound').onclick();assert(audio.muted&&video.muted);f.elements('stream-sound').onclick();assert.equal(plays,afterEnable);assert(f.api.audioPlayer.userPaused);
 });
 

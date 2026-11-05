@@ -125,3 +125,21 @@ test('media follow clears prior reader intent and owned document scroll does not
  m.addTranscript(b);view.render(m.reconcile([],[],[a,b]));assert.equal(viewport.scrollY,80);viewport.dispatchEvent(new Event('scroll'));
  m.addTranscript(c);view.render(m.reconcile([],[],[a,b,c]));assert.equal(viewport.scrollY,180);
 });
+test('director counts only signed transcript words and verifies the live decoded image cache',()=>{
+ const oldRect=Node.prototype.getBoundingClientRect;
+ Node.prototype.getBoundingClientRect=function(){return {top:0,bottom:200,height:200,width:300}};
+ try{
+  const f=viewFixture();
+  const viewport={innerHeight:844,scrollY:0,getComputedStyle:()=>({overflowY:'visible',display:'block',visibility:'visible',opacity:'1'}),addEventListener(){}};
+  f.container.ownerDocument={defaultView:viewport};f.container.closest=()=>null;
+  const words=Array.from({length:60},(_,i)=>`word${i}`),members=Array.from({length:4},(_,i)=>({id:`t${i}`,text:words.slice(i*15,i*15+15).join(' '),startMs:i*10000,endMs:i*10000+5000,signature:`sig${i}`,revision:0}));
+  const item={key:'passage',type:'transcript',value:{members}};f.view.render([item]);
+  const candidate=f.view.directorCandidates().find(c=>c.key==='passage');assert.equal(candidate.words,60);assert(candidate.readable);
+  const buttons=[];const collect=n=>{if(n.dataset.action==='correct-transcript')buttons.push(n);n.children.forEach(collect)};collect(f.container);assert.equal(buttons.length,4);assert(buttons.every(button=>button.hidden));
+  const card={...clip('c'),manifest:{sha256:'a'}},still={clipId:'c',manifestSha256:'a',expiresAtMs:Date.now()+10000,issuedAtMs:1000,atMs:1500,width:640,height:360};
+  f.status.card=card;f.status.picture={url:'blob:picture',available:true,busy:false};f.view.render([{key:'image:c',type:'image',value:still}]);
+  const image=find(f.container,n=>n.tag==='img');image.complete=true;image.naturalWidth=640;
+  assert(f.view.directorCandidates()[0].readable);f.status.picture={available:true,busy:false};
+  assert.equal(image.getAttribute('src'),'blob:picture');assert.equal(f.view.directorCandidates()[0].readable,false);
+ }finally{Node.prototype.getBoundingClientRect=oldRect}
+});
