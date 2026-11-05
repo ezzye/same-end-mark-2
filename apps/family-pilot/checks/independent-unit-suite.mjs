@@ -58,6 +58,7 @@ export const independentUnitFiles = [
   'clip-audio-asset-real-mux.test.mjs',
   'clip-contract-cache.test.mjs',
   'clip-card-stage.test.mjs',
+  'media-anchoring.test.mjs',
   'clip-replay-room.test.mjs',
   'clip-presentation.test.mjs',
   'prejoin-preferences.test.mjs',

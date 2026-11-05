@@ -1,0 +1,26 @@
+import {createTimelineView} from '../src/timeline-view';
+import {createClipCardStage} from '../src/clip-card-stage';
+import {createMediaAnchoring} from '../src/media-anchoring';
+const $ = (s:string)=>document.querySelector(s) as HTMLElement;
+const inputEvents:any[]=[]; for(const type of ['wheel','keydown','touchmove','click']) window.addEventListener(type,e=>inputEvents.push({type,trusted:e.isTrusted}),{capture:true});
+const panel=$('#session-panel'), list=$('#room-timeline') as HTMLOListElement, video=$('#video') as HTMLVideoElement;
+const mediaEvents:any[]=[];for(const type of ['play','playing','pause','ended']) video.addEventListener(type,e=>mediaEvents.push({type,trusted:e.isTrusted,at:performance.now(),time:video.currentTime}));
+const cards:any={old:{clipId:'old',caption:'Old original',durationMs:3000,totalBytes:1000,issuedAtMs:Date.now()},next:{clipId:'next',caption:'New original',durationMs:3000,totalBytes:1000,issuedAtMs:Date.now()}};
+const items:any[]=[{key:'clip:old',type:'clip',value:cards.old},{key:'replay:r1',type:'replay',value:{id:'r1',clipId:'old',issuedAtMs:Date.now()}}];
+const view=createTimelineView(list,$('#announce'),$('#latest') as HTMLButtonElement,id=>({available:1,local:true,busy:false,card:cards[id]}),()=>{});
+view.render(items);
+const anchors=createMediaAnchoring(panel), first=anchors.owner('video'), second=anchors.owner('idle');
+const stage=createClipCardStage({playback:$('#playback'),media:video,parking:$('#parking'),timeline:list,jump:$('#jump') as HTMLButtonElement,target:s=>view.mediaTarget(s),ready:()=>video.readyState>=2,onFollowingMediaChange:first});
+$('#jump').addEventListener('click',()=>stage.reveal());
+let selected:any={clipId:'old',replayId:'r1'};
+const update=()=>stage.update(selected);
+const frame=()=>new Promise<void>(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r())));
+async function makeVideo(){
+ const canvas=document.createElement('canvas');canvas.width=320;canvas.height=180;const ctx=canvas.getContext('2d')!;const stream=canvas.captureStream(15), chunks:Blob[]=[];
+ const rec=new MediaRecorder(stream,{mimeType:'video/webm'});rec.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
+ const stopped=new Promise<void>((resolve,reject)=>{rec.onstop=()=>resolve();rec.onerror=()=>reject(Error('recording failed'))});rec.start();
+ for(let i=0;i<35;i++){ctx.fillStyle=i%2?'#1a8548':'#294d83';ctx.fillRect(0,0,320,180);await new Promise(r=>setTimeout(r,80));}
+ rec.stop();await stopped;stream.getTracks().forEach(t=>t.stop());video.src=URL.createObjectURL(new Blob(chunks,{type:'video/webm'}));video.muted=true;await new Promise<void>((resolve,reject)=>{video.onloadeddata=()=>resolve();video.onerror=()=>reject(Error('local video unavailable'));video.load()});
+}
+const snapshot=()=>({scrollY,anchor:getComputedStyle(panel).overflowAnchor,active:panel.classList.contains('media-following'),paused:video.paused,ended:video.ended,readyState:video.readyState,card:video.closest('li')?.dataset.entryType,replayId:video.closest('li')?.dataset.replayId,clipId:video.closest('li')?.dataset.clipId,focus:(document.activeElement as HTMLElement)?.id||document.activeElement?.tagName,rect:video.getBoundingClientRect().toJSON(),display:getComputedStyle(video).display,visibility:getComputedStyle(video).visibility,reader:$('#reader').getBoundingClientRect().toJSON(),focusedRect:(document.activeElement as HTMLElement)?.getBoundingClientRect().toJSON(),height:innerHeight});
+Object.assign(window,{fixture:{inputEvents,mediaEvents,dispose:()=>{video.pause();const url=video.src;video.removeAttribute('src');video.load();if(url.startsWith('blob:'))URL.revokeObjectURL(url)},makeVideo,update,frame,snapshot,stage,video,second,selectReplay:()=>{selected={clipId:'old',replayId:'r1'};update()},selectNext:()=>{selected={clipId:'next'};update()},addNext:()=>{if(!items.some(i=>i.key==='clip:next'))items.push({key:'clip:next',type:'clip',value:cards.next});view.render(items);update()},grow:()=>{$('#growth').style.height='240px';update()},resetGrowth:()=>{$('#growth').style.height='0px'},typingInsert:()=>{const d=document.createElement('div');d.textContent='Inserted above reader';d.style.height='140px';$('#growth').append(d);$('#growth').style.height='140px';update()},clear:()=>{stage.clear();view.clear()}}});

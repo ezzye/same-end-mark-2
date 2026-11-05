@@ -62,3 +62,5 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [032 — Automatic delivery defaults](032-automatic-delivery-defaults.md): measured peer payload, bounded media admission/recovery, source-bound automatic local speech preparation and a common sound control; qualification is recorded separately.
 
 - [033 — Longer regular match moments](033-longer-match-moments.md): thirty-second video/audio parents with existing resource limits, explicit partial/refusal states and separate browser evidence.
+
+- [034 — Anchoring while following media](034-followed-media-anchoring.md): shared playback ownership preserves lean-back visibility while restoring normal anchoring for reader intent and playback lifecycle changes.

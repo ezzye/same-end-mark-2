@@ -5,6 +5,7 @@ import {createClipAudioAssetController} from './clip-audio-asset-controller';
 import {createClipAudioPlayer} from './clip-audio-player';
 import {createClipViewer} from './clip-viewer';
 import {createClipCardStage} from './clip-card-stage';
+import {createMediaAnchoring} from './media-anchoring';
 import {createClipReplayRoom} from './clip-replay-room';
 import {clipPresentation} from './clip-presentation';
 import {createClipStillRoom} from './clip-still-room';
@@ -118,14 +119,16 @@ const timelineView=createTimelineView($<HTMLOListElement>('room-timeline'),$('ti
 const clipVideo=$<HTMLVideoElement>('clip-player');
 clipVideo.muted=true;
 let streamSoundEnabled=false;
+const mediaAnchoring=createMediaAnchoring($('session-panel'));
 const clipStage=createClipCardStage({
  playback:$('clip-playback'),media:clipVideo,parking:$('clip-player-parking'),timeline:$('room-timeline'),
  jump:$<HTMLButtonElement>('stream-playing-jump'),target:selection=>timelineView.mediaTarget(selection),
  ready:()=>!!clipVideo.getAttribute('src')&&!clipVideo.classList.contains('hidden'),
+ onFollowingMediaChange:mediaAnchoring.owner('video'),
 });
 const clipAudio=$<HTMLAudioElement>('clip-audio-player');
 clipAudio.muted=true;
-const audioStage=createClipCardStage({playback:$('audio-playback'),media:clipAudio,parking:$('audio-player-parking'),timeline:$('room-timeline'),jump:$<HTMLButtonElement>('stream-audio-jump'),target:selection=>timelineView.audioMediaTarget(selection.clipId),ready:()=>!!clipAudio.getAttribute('src')});
+const audioStage=createClipCardStage({playback:$('audio-playback'),media:clipAudio,parking:$('audio-player-parking'),timeline:$('room-timeline'),jump:$<HTMLButtonElement>('stream-audio-jump'),target:selection=>timelineView.audioMediaTarget(selection.clipId),ready:()=>!!clipAudio.getAttribute('src'),onFollowingMediaChange:mediaAnchoring.owner('audio')});
 function streamStatus(text:string){
  for(const id of ['watch-status','stream-status']){const element=$(id);if(element)element.textContent=text;}
 }

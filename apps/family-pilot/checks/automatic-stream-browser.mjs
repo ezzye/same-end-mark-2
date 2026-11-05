@@ -179,13 +179,6 @@ try{
  enter('sound');assert(await viewer.locator('#stream-sound').isEnabled());await viewer.click('#stream-sound');
  const sound=await viewer.evaluate(async()=>{const p=autoProbe,a=p.audio;if(!a)return {rms:0,state:p.context?.state};const values=new Float32Array(a.fftSize);let max=0;for(let k=0;k<30;k++){a.getFloatTimeDomainData(values);let sum=0;for(const x of values)sum+=x*x;max=Math.max(max,Math.sqrt(sum/values.length));await new Promise(r=>setTimeout(r,100))}return {rms:max,state:p.context.state,muted:document.querySelector('#clip-player').muted}});
  assert.equal(sound.muted,false);assert.equal(sound.state,'running');assert(sound.rms>0.001);observations.sound=sound;checks.videoAudio=true;
- enter('peer-cards');
- await viewer.waitForFunction(()=>['clip','image','audio','transcript','commentary'].every(type=>document.querySelector(`li[data-entry-type="${type}"]`)),null,{timeout:remaining()});
- await viewer.waitForFunction(()=>document.querySelector('li[data-entry-type="image"] img')?.naturalWidth>0,null,{timeout:remaining()});checks.peerCards=true;
- enter('later-auto-video');
- await viewer.waitForFunction(first=>{const v=document.querySelector('#clip-player'),id=v?.closest('li[data-entry-type="clip"]')?.dataset.clipId;return v?.readyState>=2&&!v.paused&&id&&id!==first},initial.clipId,{timeout:remaining()});
- const later=await visibility();assert(later.clipId!==initial.clipId&&later.visible,'later automatic clip is not in the viewport');observations.laterVideo=later;checks.laterVisible=true;
-
  enter('longer-baseline');
  await viewer.waitForFunction(()=>{
   const v=document.querySelector('#clip-player'),id=v?.closest('li[data-entry-type="clip"]')?.dataset.clipId;
@@ -216,6 +209,14 @@ try{
  });
  assert(tail.b>tail.a&&tail.diff>100&&!tail.paused&&!tail.muted);
  observations.longerBaseline={...longer,audioDurationMs,durationToleranceMs:250,tail,visible:true};checks.longerBaseline=true;
+ enter('peer-cards');
+ await viewer.waitForFunction(()=>['clip','image','audio','transcript','commentary'].every(type=>document.querySelector(`li[data-entry-type="${type}"]`)),null,{timeout:remaining()});
+ await viewer.waitForFunction(()=>document.querySelector('li[data-entry-type="image"] img')?.naturalWidth>0,null,{timeout:remaining()});checks.peerCards=true;
+ enter('later-auto-video');
+ await viewer.waitForFunction(first=>{const v=document.querySelector('#clip-player'),id=v?.closest('li[data-entry-type="clip"]')?.dataset.clipId;return v?.readyState>=2&&!v.paused&&id&&id!==first},longer.clipId,{timeout:remaining()});
+ const later=await visibility();assert(later.clipId!==longer.clipId&&later.visible,'later automatic clip is not in the viewport');observations.laterVideo=later;checks.laterVisible=true;
+
+
 
  }
  enter('ai-evidence');
