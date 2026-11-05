@@ -22,7 +22,7 @@ const stubs={
  './playout':`export function createPlayout(){}` ,
  './clip-room':`export const createClipRoom=()=>globalThis.__clip.room`,
  './viewing-capability':`export function checkRoomCapabilities(){};export function checkViewerCapabilities(){};export function selectMediaSource(){};export class ViewingUnavailableError extends Error{}`,
- './clip-contract':`export const CLIP_MAX_BYTES=33554432,CLIP_MAX_OBJECTS=96,CLIP_MAX_AGE=1800000`,
+ './clip-contract':`export const CLIP_MAX_BYTES=33554432,CLIP_MAX_OBJECTS=96,CLIP_MAX_AGE=1800000;export function validateClipCard(){throw Error('Unexpected clip validation in isolated app fixture')}`,
  './media-source':`export const startPublisher=(...args)=>globalThis.__clip.start(...args)`,
  './capture-lifetime':`export const abortReason=s=>s.reason;export class CaptureEndedError extends Error{};export const selectCaptureTracks=s=>s;export const ownCaptureTracks=s=>()=>s.getTracks().forEach(t=>t.stop());export function createCaptureLifetime(){}`,
  './authority':`export const b64=()=>'';export const verifySourceSignature=()=>false;export async function createSourceIdentity(){return {privateKey:'key',publicKey:'A'.repeat(43)}};export function randomKey(){return 'K'.repeat(43)};export function signHead(){};export function verifyHead(){}`,
