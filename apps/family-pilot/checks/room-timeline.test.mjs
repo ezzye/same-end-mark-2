@@ -73,3 +73,9 @@ test('audio row keeps one stable media target, renders literal descriptions and 
  assert.equal(find(row,n=>n.tag==='details').children[3].textContent,'Sharer’s original caption: '+parent.caption);
  view.render([]);assert.equal(view.audioMediaTarget('p'),undefined);assert.equal(document.activeElement,latest);
 });
+
+test('two versions of a clip picture are separate timeline cards and expire with their parent',()=>{
+ const model=createRoomTimeline(),parent={...clip('c'),manifest:{sha256:'a'}},first={clipId:'c',version:'semk2-clip-still/1',manifestSha256:'a',expiresAtMs:Date.now()+10000,issuedAtMs:1,atMs:100},second={...first,version:'semk2-clip-still/2',atMs:8000,imageDescriptor:{sha256:'a'.repeat(64)}};
+ model.addClip(parent);assert(model.addImage(first));assert(model.addImage(second));let rows=model.reconcile([],[parent],[],[],[],[],[first,second]);assert.deepEqual(rows.filter(x=>x.type==='image').map(x=>x.key),['image:c','image:extra:c:8000:'+'a'.repeat(64)]);
+ rows=model.reconcile([],[{...parent,manifest:{sha256:'b'}}],[],[],[],[],[first,second]);assert.equal(rows.filter(x=>x.type==='image').length,0);
+});

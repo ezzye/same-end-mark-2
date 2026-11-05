@@ -4,7 +4,7 @@ import {webcrypto,createHash} from 'node:crypto';
 import {build} from 'esbuild';
 Object.defineProperty(globalThis,'crypto',{configurable:true,value:webcrypto});
 const built=await build({stdin:{contents:"export * from './src/clip-still-room';export * from './src/clip-still-contract';export * from './src/clip-contract';export * from './src/authority';export * from './src/object-integrity';",resolveDir:process.cwd(),sourcefile:'still-test.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
-const {createSourceIdentity,randomKey,signClipCard,signClipStillCard,validateClipStillCard,createClipStillRoom,buildObjectInfo}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
+const {createSourceIdentity,randomKey,signClipCard,signClipStillCard,validateClipStillCard,createClipStillRoom,buildObjectInfo,stillId}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 const jpeg=Uint8Array.from(Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAACAAIDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDi6KKK+ZP3E//Z','base64'));
 const sha=(algorithm,data)=>createHash(algorithm).update(data).digest('hex');
 async function fixture(){const identity=await createSourceIdentity(),now=Date.now();const card=await signClipCard({type:'clip-card',version:'semk2-clip/1',roomId:'room',sourceKey:identity.publicKey,clipId:randomKey(),caption:'label',issuedAtMs:now,expiresAtMs:now+30000,durationMs:20000,totalBytes:100,objectCount:2,manifest:{kind:'init',track:'muxed',sequence:0,mediaStartMs:0,durationMs:0,mime:'application/vnd.same-end.clip+json',codecConfigId:'clip-manifest/1',lengthBytes:120,infoHash:'a'.repeat(40),sha256:'b'.repeat(64)}},identity.privateKey);return {identity,card}}
@@ -25,4 +25,147 @@ test('local-only still cannot fall back to an available remote supplier',async()
  await assert.rejects(viewer.download(card.clipId,new AbortController().signal,true),/no longer local/);assert.equal(fetches,0);
  assert.deepEqual(await viewer.download(card.clipId,new AbortController().signal),jpeg);assert.equal(fetches,1);
  assert.deepEqual(await viewer.download(card.clipId,new AbortController().signal,true),jpeg);assert.equal(fetches,1);host.clear();viewer.clear();
+});
+
+test('v2 requires peer capability, binds the parent and keeps two distinct bounded identities',async()=>{
+ const {identity,card}=await fixture(),shared=new Map(),wire=[],host=createClipStillRoom(),viewer=createClipStillRoom(),eng=engine(shared);
+ host.attach(setup(card,eng,identity.privateKey,wire));viewer.attach(setup(card,eng,undefined,[]));
+ const first=await host.publish(card,{bytes:jpeg,width:2,height:2,atMs:100},new AbortController().signal);
+ const distinct=Uint8Array.from([255,216,255,254,0,3,1,...jpeg.slice(2)]);
+ const second=await host.publish(card,{bytes:distinct,width:2,height:2,atMs:12000},new AbortController().signal,()=>true,true);
+ assert.equal(second.type,'clip-still-v2-card');assert.equal(second.version,'semk2-clip-still/2');assert.notEqual(first.imageDescriptor.sha256,second.imageDescriptor.sha256);
+ assert.equal(wire.some(x=>JSON.parse(x).type==='clip-still-v2-card'),false);
+ assert.throws(()=>validateClipStillCard({...second,type:'clip-still-card',version:'semk2-clip-still/1'},card.roomId,card.sourceKey,card));
+ for(const change of [{manifestSha256:'f'.repeat(64)},{atMs:card.durationMs},{expiresAtMs:card.expiresAtMs+1},{signature:'bad'}])assert.throws(()=>validateClipStillCard({...second,...change},card.roomId,card.sourceKey,card));
+ viewer.receive('p',JSON.stringify(first));viewer.receive('p',JSON.stringify(second));assert.equal(viewer.list().length,1);
+ viewer.receive('p',JSON.stringify({type:'clip-still-v2-hello'}));viewer.receive('p',JSON.stringify(second));assert.equal(viewer.list().length,2);
+ viewer.receive('p',JSON.stringify({type:'clip-still-v2-have',imageIds:[stillId(second)]}));assert.equal(viewer.available(stillId(second)),1);
+ assert.deepEqual(await viewer.download(stillId(second),new AbortController().signal),distinct);
+ await assert.rejects(host.publish(card,{bytes:distinct,width:2,height:2,atMs:13000},new AbortController().signal,()=>true,true));
+ host.receive('p',JSON.stringify({type:'clip-still-v2-hello'}));assert(host.canSend('p',JSON.stringify(second)));
+ host.forgetPeer('p');assert(!host.canSend('p',JSON.stringify(second)));host.clear();viewer.clear();
+});
+
+test('extra picture rejects duplicate sample time and duplicate image content',async()=>{
+ const {identity,card}=await fixture(),room=createClipStillRoom();room.attach(setup(card,engine(new Map()),identity.privateKey,[]));
+ await room.publish(card,{bytes:jpeg,width:2,height:2,atMs:100},new AbortController().signal);
+ await assert.rejects(room.publish(card,{bytes:jpeg,width:2,height:2,atMs:100},new AbortController().signal,()=>true,true));
+ await assert.rejects(room.publish(card,{bytes:jpeg,width:2,height:2,atMs:500},new AbortController().signal,()=>true,true));
+ assert.equal(room.list().length,1);room.clear();
+});
+
+test('v1 and v2 share the 64 card ceiling and 20 extra ceiling',async()=>{
+ const {identity,card:base}=await fixture(),cards=new Map(),room=createClipStillRoom(),eng=engine(new Map());
+ room.attach({...setup(base,eng,identity.privateKey,[]),card:id=>cards.get(id)});
+ const signal=new AbortController().signal,distinct=Uint8Array.from([255,216,255,254,0,3,1,...jpeg.slice(2)]);
+ for(let i=0;i<44;i++){
+  const {signature,...unsigned}=base;const card=await signClipCard({...unsigned,clipId:randomKey()},identity.privateKey);cards.set(card.clipId,card);
+  await room.publish(card,{bytes:jpeg,width:2,height:2,atMs:100},signal);
+  if(i<20)await room.publish(card,{bytes:distinct,width:2,height:2,atMs:10000},signal,()=>true,true);
+  if(i===20){await new Promise(r=>setTimeout(r,3));await room.publish(card,{bytes:distinct,width:2,height:2,atMs:10000},signal,()=>true,true)}
+ }
+ assert.equal(room.list().length,64);assert.equal(room.list().filter(x=>x.version==='semk2-clip-still/2').length,20);
+ const {signature,...unsigned}=base,overflow=await signClipCard({...unsigned,clipId:randomKey()},identity.privateKey);cards.set(overflow.clipId,overflow);
+ await assert.rejects(room.publish(overflow,{bytes:jpeg,width:2,height:2,atMs:100},signal));room.clear();
+});
+
+test('untrusted v2 inventory cannot claim an unknown asset or bypass negotiation',async()=>{
+ const {identity,card}=await fixture(),shared=new Map(),host=createClipStillRoom(),viewer=createClipStillRoom();host.attach(setup(card,engine(shared),identity.privateKey,[]));viewer.attach(setup(card,engine(shared),undefined,[]));
+ const first=await host.publish(card,{bytes:jpeg,width:2,height:2,atMs:1},new AbortController().signal),second={...first,version:'semk2-clip-still/2'};viewer.receive('p',JSON.stringify(first));
+ viewer.receive('p',JSON.stringify({type:'clip-still-v2-have',imageIds:[stillId(second)]}));assert.equal(viewer.available('unknown'),0);
+ viewer.receive('p',JSON.stringify({type:'clip-still-v2-hello'}));viewer.receive('p',JSON.stringify({type:'clip-still-v2-have',imageIds:[stillId(second)]}));assert.equal(viewer.available('unknown'),0);
+ assert.equal(viewer.canSend('p',JSON.stringify({type:'clip-still-v2-have',imageIds:[stillId(second)]})),false);host.clear();viewer.clear();
+});
+
+test('late parent and first metadata permit later v2 retry; reconnect renegotiates capability',async()=>{
+ const {identity,card}=await fixture(),shared=new Map(),host=createClipStillRoom(),viewer=createClipStillRoom(),wire=[],eng=engine(shared);let known;
+ host.attach(setup(card,eng,identity.privateKey,wire));const first=await host.publish(card,{bytes:jpeg,width:2,height:2,atMs:100},new AbortController().signal);
+ const distinct=Uint8Array.from([255,216,255,254,0,3,1,...jpeg.slice(2)]),second=await host.publish(card,{bytes:distinct,width:2,height:2,atMs:15000},new AbortController().signal,()=>true,true);
+ viewer.attach(setup(card,eng,undefined,[],()=>known));viewer.receive('p',JSON.stringify({type:'clip-still-v2-hello'}));viewer.receive('p',JSON.stringify(second));assert.equal(viewer.list().length,0);
+ known=card;viewer.receive('p',JSON.stringify(second));assert.equal(viewer.list().length,0);viewer.receive('p',JSON.stringify(first));viewer.receive('p',JSON.stringify(second));assert.equal(viewer.list().length,2);
+ viewer.forgetPeer('p');viewer.receive('p',JSON.stringify({type:'clip-still-v2-have',imageIds:[stillId(second)]}));assert.equal(viewer.available(stillId(second)),0);
+ viewer.receive('p',JSON.stringify({type:'clip-still-v2-hello'}));viewer.receive('p',JSON.stringify({type:'clip-still-v2-have',imageIds:[stillId(second)]}));assert.equal(viewer.available(stillId(second)),1);
+ known={...card,signature:'changed'};assert.equal(viewer.list().length,0);host.clear();viewer.clear();
+});
+
+test('cancelled same-hash fetch cannot drop another in-flight picture',async()=>{
+ const {identity,card:a}=await fixture(),{signature,...unsigned}=a,b=await signClipCard({...unsigned,clipId:randomKey()},identity.privateKey),parents=new Map([[a.clipId,a],[b.clipId,b]]),shared=new Map(),base=engine(shared),host=createClipStillRoom(),viewer=createClipStillRoom(),pending=[],drops=[];
+ const signal=new AbortController().signal;host.attach({...setup(a,base,identity.privateKey,[]),card:id=>parents.get(id)});
+ const first=await host.publish(a,{bytes:jpeg,width:2,height:2,atMs:1},signal),second=await host.publish(b,{bytes:jpeg,width:2,height:2,atMs:2},signal);
+ assert.equal(first.imageDescriptor.infoHash,second.imageDescriptor.infoHash);
+ viewer.attach({...setup(a,{...base,fetch:()=>new Promise(resolve=>pending.push(resolve)),drop:hash=>drops.push(hash)},undefined,[]),card:id=>parents.get(id)});
+ for(const c of [first,second])viewer.receive('p',JSON.stringify(c));viewer.receive('p',JSON.stringify({type:'clip-still-have',clipIds:[a.clipId,b.clipId]}));
+ const cancelled=new AbortController(),one=viewer.download(a.clipId,cancelled.signal),two=viewer.download(b.clipId,signal);cancelled.abort();pending[0](jpeg.slice());await assert.rejects(one);assert.deepEqual(drops,[]);
+ pending[1](jpeg.slice());assert.deepEqual(await two,jpeg);assert.deepEqual(drops,[]);assert(viewer.has(b.clipId));host.clear();viewer.clear();
+});
+
+test('v2 full image identity gates wants and inventory without trusting parent-only or forged identity',async()=>{
+ const {identity,card}=await fixture(),shared=new Map(),host=createClipStillRoom(),viewer=createClipStillRoom(),eng=engine(shared),signal=new AbortController().signal;
+ host.attach(setup(card,eng,identity.privateKey,[]));viewer.attach(setup(card,eng,undefined,[]));
+ const first=await host.publish(card,{bytes:jpeg,width:2,height:2,atMs:100},signal),distinct=Uint8Array.from([255,216,255,254,0,3,1,...jpeg.slice(2)]),second=await host.publish(card,{bytes:distinct,width:2,height:2,atMs:12000},signal,()=>true,true),id=stillId(second);
+ viewer.receive('p',JSON.stringify({type:'clip-still-v2-hello'}));viewer.receive('p',JSON.stringify(first));viewer.receive('p',JSON.stringify(second));
+ for(const bad of [card.clipId,id.replace(':12000:',':12001:'),id.slice(0,-1)+(id.endsWith('f')?'e':'f')]){viewer.receive('p',JSON.stringify({type:'clip-still-v2-have',imageIds:[bad]}));assert.equal(viewer.available(id),0);assert(!viewer.canSend('p',JSON.stringify({type:'clip-still-v2-want',imageId:bad})))}
+ assert(viewer.canSend('p',JSON.stringify({type:'clip-still-v2-want',imageId:id})));viewer.receive('p',JSON.stringify({type:'clip-still-v2-have',imageIds:[id]}));assert.equal(viewer.available(id),1);host.clear();viewer.clear();
+});
+
+test('capability arriving during paced initial announce triggers v2 resync',async()=>{
+ const {identity,card}=await fixture(),wire=[],room=createClipStillRoom(),eng=engine(new Map()),signal=new AbortController().signal;room.attach(setup(card,eng,identity.privateKey,wire));
+ await room.publish(card,{bytes:jpeg,width:2,height:2,atMs:100},signal);await room.publish(card,{bytes:Uint8Array.from([255,216,255,254,0,3,1,...jpeg.slice(2)]),width:2,height:2,atMs:12000},signal,()=>true,true);
+ wire.length=0;room.ready('p');room.receive('p',JSON.stringify({type:'clip-still-v2-hello'}));await new Promise(r=>setTimeout(r,2200));
+ assert(wire.some(raw=>JSON.parse(raw).type==='clip-still-v2-card'));room.clear();
+});
+
+test('newer extra evicts only the oldest extra and an evicted identity cannot revive',async()=>{
+ const {identity,card:base}=await fixture(),cards=new Map(),shared=new Map(),eng=engine(shared),room=createClipStillRoom(),signal=new AbortController().signal,realNow=Date.now,baseNow=realNow();let oldest;
+ room.attach({...setup(base,eng,identity.privateKey,[]),card:id=>cards.get(id)});
+ try{for(let i=0;i<21;i++){
+  Date.now=()=>baseNow+i*10;const {signature,...unsigned}=base,card=await signClipCard({...unsigned,clipId:randomKey()},identity.privateKey);cards.set(card.clipId,card);
+  await room.publish(card,{bytes:jpeg,width:2,height:2,atMs:100},signal);
+  const different=Uint8Array.from([255,216,255,254,0,3,i+1,...jpeg.slice(2)]),extra=await room.publish(card,{bytes:different,width:2,height:2,atMs:10000},signal,()=>true,true);if(i===0)oldest=extra;
+ }
+ assert.equal(room.list().filter(c=>c.version==='semk2-clip-still/1').length,21);assert.equal(room.list().filter(c=>c.version==='semk2-clip-still/2').length,20);
+ assert(!room.has(stillId(oldest)));assert(!room.canServeHash(oldest.imageDescriptor.infoHash));room.receive('p',JSON.stringify({type:'clip-still-v2-hello'}));room.receive('p',JSON.stringify(oldest));room.receive('p',JSON.stringify({type:'clip-still-v2-have',imageIds:[stillId(oldest)]}));
+ assert(!room.has(stillId(oldest)));assert.equal(room.available(stillId(oldest)),0);assert(!room.list().some(c=>stillId(c)===stillId(oldest)));
+ }finally{Date.now=realNow;room.clear()}
+});
+
+test('deferred drop drains after final concurrent put rejects before a descriptor exists',async()=>{
+ const {identity,card:a}=await fixture(),{signature,...unsigned}=a,b=await signClipCard({...unsigned,clipId:randomKey()},identity.privateKey),parents=new Map([[a.clipId,a],[b.clipId,b]]),shared=new Map(),base=engine(shared),host=createClipStillRoom(),room=createClipStillRoom(),drops=[];let rejectPut;
+ host.attach({...setup(a,base,identity.privateKey,[]),card:id=>parents.get(id)});const first=await host.publish(a,{bytes:jpeg,width:2,height:2,atMs:1},new AbortController().signal);
+ const testEngine={...base,put:()=>new Promise((_,reject)=>{rejectPut=reject}),fetch:async()=>{throw Error('failed fetch')},drop:hash=>drops.push(hash)};
+ room.attach({...setup(a,testEngine,identity.privateKey,[]),card:id=>parents.get(id)});room.receive('p',JSON.stringify(first));room.receive('p',JSON.stringify({type:'clip-still-have',clipIds:[a.clipId]}));
+ const put=room.publish(b,{bytes:jpeg,width:2,height:2,atMs:1},new AbortController().signal);await assert.rejects(room.download(a.clipId,new AbortController().signal));assert.deepEqual(drops,[]);
+ rejectPut(Error('put failed'));await assert.rejects(put);assert.deepEqual(drops,[first.imageDescriptor.infoHash]);room.clear();host.clear();
+});
+
+test('stalled put bounds deferred image objects and refuses further remote fetches',async()=>{
+ const {identity,card:baseCard}=await fixture(),parents=new Map(),shared=new Map(),base=engine(shared),host=createClipStillRoom(),room=createClipStillRoom(),cards=[],drops=[];let rejectPut,fetches=0;
+ host.attach({...setup(baseCard,base,identity.privateKey,[]),card:id=>parents.get(id)});
+ for(let i=0;i<65;i++){const {signature,...unsigned}=baseCard,c=await signClipCard({...unsigned,clipId:randomKey()},identity.privateKey);parents.set(c.clipId,c);cards.push(c);if(i<64){const data=Uint8Array.from([255,216,255,254,0,3,i+1,...jpeg.slice(2)]);await host.publish(c,{bytes:data,width:2,height:2,atMs:1},new AbortController().signal)}}
+ room.attach({...setup(baseCard,{...base,put:()=>new Promise((_,reject)=>{rejectPut=reject}),fetch:async()=>{fetches++;throw Error('fetch failed')},drop:hash=>drops.push(hash)},identity.privateKey,[]),card:id=>parents.get(id)});
+ const stalled=room.publish(cards[64],{bytes:jpeg,width:2,height:2,atMs:1},new AbortController().signal);
+ for(const [i,c] of host.list().entries()){if(i&&i%30===0)room.forgetPeer('p');room.receive('p',JSON.stringify(c))}for(let i=0;i<64;i+=12)room.receive('p',JSON.stringify({type:'clip-still-have',clipIds:cards.slice(i,Math.min(i+12,64)).map(c=>c.clipId)}));
+ assert.equal(room.list().length,64);for(let i=0;i<64;i++)assert.equal(room.available(cards[i].clipId),1,`supplier ${i}`);
+ for(let i=0;i<63;i++)await assert.rejects(room.download(cards[i].clipId,new AbortController().signal),/fetch failed/);
+ assert.equal(fetches,63);assert.deepEqual(drops,[]);await assert.rejects(room.download(cards[63].clipId,new AbortController().signal),/storage is busy/);assert.equal(fetches,63);
+ rejectPut(Error('stalled put failed'));await assert.rejects(stalled);assert.equal(drops.length,63);room.clear();host.clear();
+});
+
+test('same-engine reattach retains deferred cleanup until the old put settles',async()=>{
+ const {identity,card:a}=await fixture(),{signature,...unsigned}=a,b=await signClipCard({...unsigned,clipId:randomKey()},identity.privateKey),parents=new Map([[a.clipId,a],[b.clipId,b]]),shared=new Map(),base=engine(shared),host=createClipStillRoom(),room=createClipStillRoom(),drops=[];let rejectPut;
+ host.attach({...setup(a,base,identity.privateKey,[]),card:id=>parents.get(id)});const first=await host.publish(a,{bytes:jpeg,width:2,height:2,atMs:1},new AbortController().signal);
+ const eng={...base,put:()=>new Promise((_,reject)=>{rejectPut=reject}),fetch:async()=>{throw Error('fetch failed')},drop:hash=>drops.push(hash)},context={...setup(a,eng,identity.privateKey,[]),card:id=>parents.get(id)};
+ room.attach(context);room.receive('p',JSON.stringify(first));room.receive('p',JSON.stringify({type:'clip-still-have',clipIds:[a.clipId]}));
+ const put=room.publish(b,{bytes:jpeg,width:2,height:2,atMs:1},new AbortController().signal);await assert.rejects(room.download(a.clipId,new AbortController().signal));assert.deepEqual(drops,[]);
+ room.detach();room.attach(context);assert.deepEqual(drops,[]);rejectPut(Error('put failed'));await assert.rejects(put);assert.deepEqual(drops,[first.imageDescriptor.infoHash]);room.clear();host.clear();
+});
+
+test('late old-engine cleanup does not mistake a new-engine object for its owner',async()=>{
+ const {identity,card:a}=await fixture(),{signature,...unsigned}=a,b=await signClipCard({...unsigned,clipId:randomKey()},identity.privateKey),c=await signClipCard({...unsigned,clipId:randomKey()},identity.privateKey),parents=new Map([[a.clipId,a],[b.clipId,b],[c.clipId,c]]),base=engine(new Map()),host=createClipStillRoom(),room=createClipStillRoom(),oldDrops=[];let rejectPut;
+ host.attach({...setup(a,base,identity.privateKey,[]),card:id=>parents.get(id)});const first=await host.publish(a,{bytes:jpeg,width:2,height:2,atMs:1},new AbortController().signal);
+ const oldEngine={...base,put:()=>new Promise((_,reject)=>{rejectPut=reject}),fetch:async()=>{throw Error('fetch failed')},drop:hash=>oldDrops.push(hash)};
+ room.attach({...setup(a,oldEngine,identity.privateKey,[]),card:id=>parents.get(id)});room.receive('p',JSON.stringify(first));room.receive('p',JSON.stringify({type:'clip-still-have',clipIds:[a.clipId]}));
+ const oldPut=room.publish(b,{bytes:jpeg,width:2,height:2,atMs:1},new AbortController().signal);await assert.rejects(room.download(a.clipId,new AbortController().signal));room.detach();
+ const newEngine=engine(new Map());room.attach({...setup(a,newEngine,identity.privateKey,[]),card:id=>parents.get(id)});const newCard=await room.publish(c,{bytes:jpeg,width:2,height:2,atMs:2},new AbortController().signal);assert.equal(newCard.imageDescriptor.infoHash,first.imageDescriptor.infoHash);
+ rejectPut(Error('old put failed'));await assert.rejects(oldPut);assert.deepEqual(oldDrops,[first.imageDescriptor.infoHash]);assert(room.has(c.clipId));room.clear();host.clear();
 });

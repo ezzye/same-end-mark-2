@@ -42,3 +42,16 @@ test('pending focus is cloned and stays paired with its card and signature',asyn
  assert.deepEqual(f.calls.extract.map(x=>[x.card.clipId,x.focus]),[['first-focus',{startMs:1000,endMs:2000}],['latest-focus',{startMs:24000,endMs:36000}]]);
  f.controller.detach();
 });
+
+test('one verified read feeds sequential distant samples and two publications',async()=>{
+ const f=fixture(),card=f.add('two');card.durationMs=30000;const calls=[];
+ f.h.extract=async(_card,parts,_signal,focus)=>{calls.push({parts,focus});return {...still,atMs:calls.length===1?5000:24000}};
+ f.context.publish=async(_card,picture,_signal,current,isExtra)=>{assert(current());f.calls.publish.push({picture,isExtra})};
+ f.controller.enable(true);f.controller.enqueue(card);await tick();
+ assert.equal(f.calls.read.length,1);assert.equal(calls.length,2);assert.equal(calls[0].parts,calls[1].parts);assert.deepEqual(calls[1].focus,{startMs:24000,endMs:24001});assert.deepEqual(f.calls.publish.map(x=>!!x.isExtra),[false,true]);f.controller.detach();
+});
+test('cancellation during second sample never publishes the extra frame',async()=>{
+ const f=fixture(),card=f.add('cancel-second'),d=deferred();card.durationMs=30000;let n=0;
+ f.h.extract=async()=>++n===1?{...still,atMs:5000}:d.promise;
+ f.controller.enable(true);f.controller.enqueue(card);await tick();assert.equal(f.calls.publish.length,1);f.controller.resetSource();d.resolve({...still,atMs:24000});await tick();assert.equal(f.calls.publish.length,1);f.controller.detach();
+});
