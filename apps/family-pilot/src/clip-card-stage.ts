@@ -7,6 +7,7 @@ type Options = {
   jump: HTMLButtonElement;
   target: (selection: Selection) => HTMLElement | undefined;
   ready: () => boolean;
+  onFollowingMediaChange?: (active: boolean) => void;
 };
 
 // Fractional layout and scroll rounding must not become deliberate reader intent.
@@ -27,20 +28,21 @@ export function createClipCardStage(options: Options) {
     const element = document.activeElement;
     return !!element && (element.matches?.('input, textarea, select') || (element as HTMLElement).isContentEditable);
   };
+  const syncFollowingMedia = () => options.onFollowingMediaChange?.(!!selected && following && options.ready() && !typing() && !options.media.paused && !options.media.ended && !options.media.error);
   const reading = (event: Event) => {
-    if (event.target instanceof Node && options.timeline.contains(event.target)) following = false;
+    if (event.target instanceof Node && options.timeline.contains(event.target)) { following = false; syncFollowingMedia(); }
   };
   options.timeline.addEventListener('wheel', reading, { passive: true });
   options.timeline.addEventListener('touchmove', reading, { passive: true });
   options.timeline.addEventListener('focusin', event => {
-    if (event.target instanceof Node && !options.playback.contains(event.target)) following = false;
+    if (event.target instanceof Node && !options.playback.contains(event.target)) { following = false; syncFollowingMedia(); }
   });
   options.timeline.addEventListener('keydown', event => {
-    if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(event.key)) following = false;
+    if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(event.key)) { following = false; syncFollowingMedia(); }
   });
   // Input marks a deliberate scroll even during the gap between clips. Layout
   // anchoring and removal of the finished player must not disable lean-back following.
-  const userScroll = () => { following = false; ownScrollPosition = undefined; };
+  const userScroll = () => { following = false; ownScrollPosition = undefined; syncFollowingMedia(); };
   viewport?.addEventListener('wheel', userScroll, { passive: true, capture: true });
   viewport?.addEventListener('touchmove', userScroll, { passive: true, capture: true });
   viewport?.addEventListener('keydown', event => {
@@ -57,8 +59,12 @@ export function createClipCardStage(options: Options) {
     // A card can be taller than the viewport while its video is fully visible.
     // Follow the actual player, not the surrounding caption and controls.
     const rect = options.media.getBoundingClientRect();
-    if (rect && (rect.top < -VIEWPORT_EDGE_TOLERANCE_PX || rect.bottom > viewport.innerHeight + VIEWPORT_EDGE_TOLERANCE_PX)) following = false;
+    if (rect && (rect.top < -VIEWPORT_EDGE_TOLERANCE_PX || rect.bottom > viewport.innerHeight + VIEWPORT_EDGE_TOLERANCE_PX)) { following = false; syncFollowingMedia(); }
   }, { passive: true });
+
+  for (const type of ['play', 'playing', 'pause', 'ended', 'emptied', 'error']) options.media.addEventListener(type, syncFollowingMedia);
+  document.addEventListener?.('focusin', syncFollowingMedia);
+  document.addEventListener?.('focusout', () => queueMicrotask(syncFollowingMedia));
 
   function park() {
     selected = undefined;
@@ -68,6 +74,7 @@ export function createClipCardStage(options: Options) {
     if (options.playback.parentElement !== options.parking) options.parking.append(options.playback);
     options.playback.hidden = true;
     options.jump.hidden = true;
+    syncFollowingMedia();
   }
 
   function reveal() {
@@ -79,11 +86,12 @@ export function createClipCardStage(options: Options) {
     ownScrollPosition = viewport?.scrollY;
     lastObservedScrollY = viewport?.scrollY;
     revealedKey = key(selected);
+    syncFollowingMedia();
   }
 
   return {
     park,
-    follow() { following = true; },
+    follow() { following = true; syncFollowingMedia(); },
     reveal,
     update(selection: Selection | undefined) {
       if (!selection) { park(); return; }
@@ -98,6 +106,7 @@ export function createClipCardStage(options: Options) {
       if (options.playback.parentElement !== target) target.append(options.playback);
       options.playback.hidden = false;
       options.jump.hidden = false;
+      syncFollowingMedia();
       if (following && options.ready() && !typing()) {
         if (key(selection) !== revealedKey) reveal();
         else if (viewport && viewport.scrollY === lastObservedScrollY && !options.media.paused && !options.media.ended) {
@@ -110,6 +119,6 @@ export function createClipCardStage(options: Options) {
         }
       }
     },
-    clear() { park(); following = true; },
+    clear() { park(); following = true; syncFollowingMedia(); },
   };
 }
