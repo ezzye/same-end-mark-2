@@ -1,7 +1,7 @@
 type Selection = { clipId: string; replayId?: string };
 type Options = {
   playback: HTMLElement;
-  media: HTMLElement;
+  media: HTMLMediaElement;
   parking: HTMLElement;
   timeline: HTMLElement;
   jump: HTMLButtonElement;
@@ -21,6 +21,7 @@ export function createClipCardStage(options: Options) {
   const document = options.playback.ownerDocument || globalThis.document;
   const viewport = document.defaultView;
   let ownScrollPosition: number | undefined;
+  let lastObservedScrollY = viewport?.scrollY;
   const key = (value: Selection) => value.replayId ? `replay:${value.replayId}` : `clip:${value.clipId}`;
   const typing = () => {
     const element = document.activeElement;
@@ -46,6 +47,7 @@ export function createClipCardStage(options: Options) {
     if (!typing() && ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(event.key)) userScroll();
   });
   viewport?.addEventListener('scroll', () => {
+    lastObservedScrollY = viewport.scrollY;
     if (ownScrollPosition !== undefined && Math.abs(viewport.scrollY - ownScrollPosition) < 1) {
       ownScrollPosition = undefined;
       return;
@@ -75,6 +77,7 @@ export function createClipCardStage(options: Options) {
     following = true;
     options.media.scrollIntoView({ block: 'nearest' });
     ownScrollPosition = viewport?.scrollY;
+    lastObservedScrollY = viewport?.scrollY;
     revealedKey = key(selected);
   }
 
@@ -95,7 +98,17 @@ export function createClipCardStage(options: Options) {
       if (options.playback.parentElement !== target) target.append(options.playback);
       options.playback.hidden = false;
       options.jump.hidden = false;
-      if (following && options.ready() && !typing() && key(selection) !== revealedKey) reveal();
+      if (following && options.ready() && !typing()) {
+        if (key(selection) !== revealedKey) reveal();
+        else if (viewport && viewport.scrollY === lastObservedScrollY && !options.media.paused && !options.media.ended) {
+          // Reflow can move the same player without a scroll event. A changed
+          // scroll position not yet observed may be an assistive reader action.
+          const rect = options.media.getBoundingClientRect();
+          const height = rect.bottom - rect.top;
+          if (Number.isFinite(rect.top) && Number.isFinite(rect.bottom) && Number.isFinite(viewport.innerHeight) && height > 0 && height <= viewport.innerHeight - 4 &&
+              (rect.top < -VIEWPORT_EDGE_TOLERANCE_PX || rect.bottom > viewport.innerHeight + VIEWPORT_EDGE_TOLERANCE_PX)) reveal();
+        }
+      }
     },
     clear() { park(); following = true; },
   };

@@ -1,6 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {build} from 'esbuild';
 const b=await build({entryPoints:['src/clip-card-stage.ts'],bundle:true,format:'esm',platform:'node',write:false});const {createClipCardStage}=await import('data:text/javascript;base64,'+Buffer.from(b.outputFiles[0].text).toString('base64'));
-function fixture(){const previous=globalThis.Node;class Element extends EventTarget{parentElement=null;hidden=false;children=[];rect={top:1000,bottom:1500};revealed=0;classList={add(){},remove(){}};matches(){return false}contains(x){return x===this||this.children.includes(x)}append(x){x.parentElement=this;this.children.push(x)}getBoundingClientRect(){return this.rect}scrollIntoView(){this.revealed++;this.rect={top:20,bottom:520};win.scrollY+=100}}
+function fixture(){const previous=globalThis.Node;class Element extends EventTarget{parentElement=null;hidden=false;paused=false;ended=false;children=[];rect={top:1000,bottom:1500};revealed=0;classList={add(){},remove(){}};matches(){return false}contains(x){return x===this||this.children.includes(x)}append(x){x.parentElement=this;this.children.push(x)}getBoundingClientRect(){return this.rect}scrollIntoView(){this.revealed++;this.rect={top:20,bottom:520};win.scrollY+=100}}
  globalThis.Node=Element;const win=new EventTarget();win.scrollY=0;win.innerHeight=812;const doc={activeElement:null,defaultView:win},playback=new Element(),media=new Element(),parking=new Element(),timeline=new Element(),jump=new Element(),first=new Element(),next=new Element();playback.ownerDocument=doc;let ready=true;const stage=createClipCardStage({playback,media,parking,timeline,jump,target:s=>s.clipId==='first'?first:next,ready:()=>ready});return{stage,win,doc,first,next,media,set ready(v){ready=v},close(){globalThis.Node=previous}}}
 test('layout scrolling between clips keeps automatic following for the next clip',()=>{const f=fixture();try{f.stage.update({clipId:'first'});assert.equal(f.media.revealed,1);f.win.dispatchEvent(new Event('scroll'));f.stage.park();f.win.scrollY+=300;f.win.dispatchEvent(new Event('scroll'));f.stage.update({clipId:'next'});assert.equal(f.media.revealed,2)}finally{f.close()}});
 test('a deliberate reader scroll during the gap prevents automatic navigation until explicit reveal',()=>{const f=fixture();try{f.stage.update({clipId:'first'});f.stage.park();f.win.dispatchEvent(new Event('wheel'));f.stage.update({clipId:'next'});assert.equal(f.media.revealed,1);f.stage.reveal();assert.equal(f.media.revealed,2)}finally{f.close()}});
@@ -35,3 +35,25 @@ test('wheel, touch and navigation keys stop following even at a fractional edge'
   f.stage.park();f.stage.update({clipId:'next'});assert.equal(f.media.revealed,1);
  }finally{f.close()}}
 });
+
+test('same playing clip is revealed again after layout shifts without a scroll',()=>{const f=fixture();try{
+ f.stage.update({clipId:'first'});f.win.dispatchEvent(new Event('scroll'));const before=f.win.scrollY;
+ f.media.rect={top:-25,bottom:145};f.stage.update({clipId:'first'});
+ assert.equal(f.media.revealed,2);assert(f.win.scrollY>before);
+}finally{f.close()}});
+test('same clip layout shift does not move a reader who is typing',()=>{const f=fixture();try{
+ f.stage.update({clipId:'first'});f.win.dispatchEvent(new Event('scroll'));f.media.rect={top:-25,bottom:145};f.doc.activeElement={matches:()=>true};f.stage.update({clipId:'first'});assert.equal(f.media.revealed,1);
+}finally{f.close()}});
+test('same clip fractional edge within one pixel does not trigger repeated scrolling',()=>{const f=fixture();try{
+ f.stage.update({clipId:'first'});f.win.dispatchEvent(new Event('scroll'));f.media.rect={top:-0.1875,bottom:145};f.stage.update({clipId:'first'});assert.equal(f.media.revealed,1);
+}finally{f.close()}});
+
+test('paused or ended player stays still on a layout shift until explicit reveal',()=>{for(const state of ['paused','ended']){const f=fixture();try{
+ f.stage.update({clipId:'first'});f.win.dispatchEvent(new Event('scroll'));f.media[state]=true;f.media.rect={top:-25,bottom:145};f.stage.update({clipId:'first'});assert.equal(f.media.revealed,1);f.stage.reveal();assert.equal(f.media.revealed,2);
+}finally{f.close()}}});
+test('oversized or unmeasurable player does not oscillate on repeated updates',()=>{for(const rect of [{top:-25,bottom:790},{top:-25,bottom:-25},{top:NaN,bottom:100}]){const f=fixture();try{
+ f.stage.update({clipId:'first'});f.win.dispatchEvent(new Event('scroll'));f.media.rect=rect;for(let i=0;i<5;i++)f.stage.update({clipId:'first'});assert.equal(f.media.revealed,1);
+}finally{f.close()}}});
+test('a player cannot fit when viewport is too short for the inset',()=>{const f=fixture();try{
+ f.stage.update({clipId:'first'});f.win.dispatchEvent(new Event('scroll'));f.win.innerHeight=3;f.media.rect={top:-25,bottom:145};for(let i=0;i<5;i++)f.stage.update({clipId:'first'});assert.equal(f.media.revealed,1);
+}finally{f.close()}});
