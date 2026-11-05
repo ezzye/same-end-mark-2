@@ -285,3 +285,25 @@ test('transcriber generation changes clear pending adjacent score speech',async(
  f.api.changeTranscriptSource({track:f.track,startedAt:performance.now(),signal:b.signal});await tick();
  assert(resets>before,'new source must not inherit the old segment');
 });
+
+test('app resets adjacent cues before discontinuous or incomplete speech while still publishing valid text',async()=>{
+ const f=await fixture({defaults:true}),state=globalThis.__clip,events=[],published=[];
+ const reset=f.api.moments.resetTranscriptContext,observe=f.api.moments.observeTranscript;
+ f.api.moments.resetTranscriptContext=()=>{events.push('reset');reset()};
+ f.api.moments.observeTranscript=entry=>{events.push(entry.text);observe(entry)};
+ state.transcriptPublish=async(text)=>{published.push(text)};
+ await f.api.startTranscript({track:f.track,startedAt:performance.now(),signal:new AbortController().signal});
+ const options=state.transcriberOptions,evidence=(startMs,continuity=0,omittedSegments=0)=>({continuity,startMs,endMs:startMs+10000,omittedSegments});
+ events.length=0;options.onState('behind');
+ options.onSegment({text:'Green now lead blue.',startMs:9000,endMs:10000},evidence(0));
+ options.onSegment({text:'city by two goals to one.',startMs:10144,endMs:11144},evidence(10144,1));
+ assert.deepEqual(events,['reset','reset','Green now lead blue.','reset','city by two goals to one.']);
+ events.length=0;
+ options.onSegment({text:'First valid words',startMs:20144,endMs:21144},evidence(20144,1,1));
+ options.onSegment({text:'Other valid words',startMs:21144,endMs:22144},evidence(20144,1,1));
+ assert.deepEqual(events,['reset','reset'],'unknown omitted words must not feed cue selection before its later status warning');
+ options.onState('incomplete');assert.equal(events.at(-1),'reset');
+ await new Promise(r=>setTimeout(r,650));
+ assert(published.join(' ').includes('First valid words'));assert(published.join(' ').includes('Other valid words'));
+ assert(!JSON.stringify(published).includes('continuity'));
+});

@@ -91,6 +91,7 @@ export const independentUnitFiles = [
   'clip-enrichment-contention.test.mjs',
   'shared-speech-worker.test.mjs',
   'transcript-lifetime.test.mjs',
+  'transcript-cue-context.test.mjs',
   'local-transcriber.test.mjs',
   'transcription-worker.test.mjs',
   'clip-disk.test.mjs',
