@@ -152,8 +152,30 @@ try{
  assert(Number.isSafeInteger(sizes.videoBytes)&&Number.isSafeInteger(sizes.manifestBytes)&&sizes.videoBytes+sizes.manifestBytes>160*1024&&sizes.videoBytes+sizes.manifestBytes<=3*1024*1024&&Number.isSafeInteger(sizes.audioBytes)&&sizes.audioBytes>0&&sizes.audioBytes<sizes.videoBytes&&sizes.audioBytes<=4096*180,'fixture bandwidth separation not established');
  enter('automatic-audio-fallback');
  await viewer.waitForFunction(()=>{const a=document.querySelector('#clip-audio-player'),v=document.querySelector('#clip-player');return !!a?.getAttribute('src')&&a.readyState>=2&&!a.paused&&a.currentTime>0.1&&(v.paused||v.ended||!v.getAttribute('src'))},null,{timeout:remaining()});
- const audioFirst=await viewer.evaluate(async()=>{const a=document.querySelector('#clip-audio-player'),v=document.querySelector('#clip-player'),start=a.currentTime;await new Promise(r=>setTimeout(r,1000));const data=new Float32Array(autoProbe.audio?.fftSize||2048);let rms=0;if(autoProbe.audio){autoProbe.audio.getFloatTimeDomainData(data);for(const x of data)rms+=x*x;rms=Math.sqrt(rms/data.length)}return {start,end:a.currentTime,rms,muted:a.muted,videoMuted:v.muted,audioEnds:autoProbe.audioEnds,context:autoProbe.context?.state}});
- assert(audioFirst.end>audioFirst.start&&audioFirst.rms>0.001&&!audioFirst.muted&&!audioFirst.videoMuted&&audioFirst.context==='running');observations.automaticAudio=audioFirst;checks.autoAudioFallback=true;checks.audioWaveform=true;
+ const audioFirst=await viewer.evaluate(async()=>{
+  const a=document.querySelector('#clip-audio-player'),v=document.querySelector('#clip-player'),parentId=a.closest('li[data-entry-type="audio"]')?.dataset.parentClipId;
+  const asset=autoProbe.received.find(x=>x.type==='clip-audio-asset-card'&&x.clipId===parentId),parent=autoProbe.received.find(x=>x.type==='clip-card'&&x.clipId===parentId&&x.manifest?.sha256===asset?.manifestSha256);
+  const source=a.getAttribute('src'),start=a.currentTime,started=performance.now(),samples=[];
+  const descriptor=asset?.audioDescriptor?{...asset.audioDescriptor}:undefined,signature=asset?.signature,manifestSha256=asset?.manifestSha256,durationMs=asset?.durationMs,descriptorMatches=()=>{const current=autoProbe.received.find(x=>x.type==='clip-audio-asset-card'&&x.clipId===parentId);return !!(current&&descriptor&&current.signature===signature&&current.manifestSha256===manifestSha256&&current.durationMs===durationMs&&current.audioDescriptor?.sha256===descriptor.sha256&&current.audioDescriptor?.infoHash===descriptor.infoHash&&current.audioDescriptor?.lengthBytes===descriptor.lengthBytes)};
+  let sameCurrentAsset=!!(parentId&&source&&asset?.signature&&parent?.signature&&asset.manifestSha256===parent.manifest?.sha256&&descriptorMatches()),fallbackOwnership=true,peak=0;
+  for(let i=0;i<90;i++){
+   const data=new Float32Array(autoProbe.audio?.fftSize||2048);let sum=0;
+   if(autoProbe.audio)autoProbe.audio.getFloatTimeDomainData(data);
+   for(const x of data)sum+=x*x;
+   const rms=Math.sqrt(sum/data.length);peak=Math.max(peak,rms);
+   sameCurrentAsset&&=a.getAttribute('src')===source&&a.closest('li[data-entry-type="audio"]')?.dataset.parentClipId===parentId&&descriptorMatches();
+   const audioPaused=a.paused,audioEnded=a.ended,audioMuted=a.muted,videoPaused=v.paused,videoEnded=v.ended,videoSourcePresent=!!v.getAttribute('src'),context=autoProbe.context?.state??null;
+   fallbackOwnership&&=!audioPaused&&!audioEnded&&!audioMuted&&context==='running'&&(videoPaused||videoEnded||!videoSourcePresent);
+   samples.push({atMs:Math.round(performance.now()-started),time:a.currentTime,rms,audioPaused,audioEnded,audioMuted,videoPaused,videoEnded,videoSourcePresent,context});
+   const wait=Math.max(0,Math.min(100,9000-(performance.now()-started)));if(wait>0)await new Promise(r=>setTimeout(r,wait));
+   if(performance.now()-started>=9000)break;
+  }
+  sameCurrentAsset&&=a.getAttribute('src')===source&&a.closest('li[data-entry-type="audio"]')?.dataset.parentClipId===parentId&&descriptorMatches();
+  fallbackOwnership&&=!a.paused&&!a.ended&&!a.muted&&autoProbe.context?.state==='running'&&(v.paused||v.ended||!v.getAttribute('src'));
+  return {start,end:a.currentTime,rms:peak,peak,samples,windowLimitMs:9000,intervalMs:100,elapsedMs:Math.round(performance.now()-started),muted:a.muted,videoMuted:v.muted,audioEnds:autoProbe.audioEnds,context:autoProbe.context?.state,sameCurrentAsset,fallbackOwnership,asset:{clipId:typeof parentId==='string'?parentId.slice(0,256):null,manifestSha256:typeof asset?.manifestSha256==='string'?asset.manifestSha256.slice(0,128):null,parentManifestSha256:typeof parent?.manifest?.sha256==='string'?parent.manifest.sha256.slice(0,128):null,audioSha256:typeof asset?.audioDescriptor?.sha256==='string'?asset.audioDescriptor.sha256.slice(0,128):null,audioBytes:asset?.audioDescriptor?.lengthBytes??null,audioDurationMs:asset?.durationMs??null,parentDurationMs:parent?.durationMs??null,signedAssetPresent:!!asset?.signature,signedParentPresent:!!parent?.signature}};
+ });
+ observations.automaticAudio=audioFirst;
+ assert(audioFirst.end>audioFirst.start&&audioFirst.rms>0.001&&!audioFirst.muted&&!audioFirst.videoMuted&&audioFirst.context==='running'&&audioFirst.sameCurrentAsset&&audioFirst.fallbackOwnership);checks.autoAudioFallback=true;checks.audioWaveform=true;
  const statusHistory=await viewer.evaluate(()=>autoProbe.statuses);assert(statusHistory.some(s=>/delivery probe timed out/i.test(s.text)),'the slow automatic video probe timeout was not observed');observations.videoProbeStatuses=statusHistory.filter(s=>/probe|highlight/i.test(s.text)).slice(-12);const verified=await viewer.evaluate(()=>autoProbe.verifiedProgress);assert(verified.some(p=>p.verifiedMiB>0),'first cold video had no observed verified peer progress');observations.firstVideoVerifiedProgress=verified;
  const peersBefore=await Promise.all([host,viewer].map(p=>p.evaluate(()=>autoProbe.pcs.map(pc=>pc.connectionState))));
  assert(peersBefore.every(states=>states.length===1&&states[0]==='connected'),'expected one connected peer before rate change');
