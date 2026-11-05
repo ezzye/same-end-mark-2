@@ -28,7 +28,7 @@ const stubs={
  './capture-lifetime':`export const abortReason=s=>s.reason;export class CaptureEndedError extends Error{};export const selectCaptureTracks=s=>s;export const ownCaptureTracks=s=>()=>s.getTracks().forEach(t=>t.stop());export function createCaptureLifetime(){}`,
  './authority':`export const b64=()=>'';export const verifySourceSignature=()=>false;export function createSourceIdentity(){};export function randomKey(){return 'K'.repeat(43)};export function signHead(){};export function verifyHead(){}`,
 };
-const built=await build({stdin:{contents:source+`\nwindow.__clipApp={stage:clipStage,prepare:()=>{role='host';roomProfile=CHAT_ROOM_PROFILE},authenticate:()=>{joinedRoom={roomId:'room',sourceKey:'A'.repeat(43)}},setConfig:v=>config=v,connect:()=>{ws={readyState:WebSocket.OPEN,close(){}}},watch:()=>({enabled:viewer.enabled,mode:viewer.mode,suspended:viewer.suspended}),request:(id,action)=>viewer.request(id,action),userPaused:()=>viewer.userPaused,reattach:()=>viewer.reattach(),startTranscript,stopTranscript,changeTranscriptSource,enableHostEnrichment,adaptStreamMedia,viewer,audioPlayer,assets:audioAssets,stills, setRole:r=>role=r,publishClip,joinInvitation,recordClip,finishClip,clearClipPlayer,leave,renderClips,addClip:card=>timeline.addClip(card),capture:()=>clipCapture};`,resolveDir:process.cwd()+'/src',sourcefile:'app.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'boundaries',setup(b){b.onResolve({filter:/^\.\//},a=>stubs[a.path]?{path:a.path,namespace:'stub'}:undefined);b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}))}}]});
+const built=await build({stdin:{contents:source+`\nwindow.__clipApp={stage:clipStage,prepare:()=>{role='host';roomProfile=CHAT_ROOM_PROFILE},authenticate:()=>{joinedRoom={roomId:'room',sourceKey:'A'.repeat(43)}},setConfig:v=>config=v,connect:()=>{ws={readyState:WebSocket.OPEN,close(){}}},watch:()=>({enabled:viewer.enabled,mode:viewer.mode,suspended:viewer.suspended}),request:(id,action)=>viewer.request(id,action),userPaused:()=>viewer.userPaused,reattach:()=>viewer.reattach(),moments,startTranscript,stopTranscript,changeTranscriptSource,enableHostEnrichment,adaptStreamMedia,viewer,audioPlayer,assets:audioAssets,stills, setRole:r=>role=r,publishClip,joinInvitation,recordClip,finishClip,clearClipPlayer,leave,renderClips,addClip:card=>timeline.addClip(card),capture:()=>clipCapture};`,resolveDir:process.cwd()+'/src',sourcefile:'app.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'boundaries',setup(b){b.onResolve({filter:/^\.\//},a=>stubs[a.path]?{path:a.path,namespace:'stub'}:undefined);b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}))}}]});
 globalThis.setInterval=()=>0;globalThis.clearInterval=()=>{};
 const url='data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'),tick=()=>new Promise(r=>setTimeout(r,0)),defer=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve}};
 class Element extends EventTarget{constructor(){super();this.classList={add(){},remove(){},toggle(){}};this.textContent='';this.children=[];this.value='';this.paused=true;this.src='';this.currentSrc='';this.srcObject=null;this.buffered={length:0};this.dataset={};this.attrs={};this.scrollTop=0;this.scrollHeight=0;this.clientHeight=100;}replaceChildren(){this.children=[]}append(...nodes){for(const n of nodes){n.parent=this;this.children.push(n)}}remove(){if(this.parent)this.parent.children=this.parent.children.filter(x=>x!==this);this.parent=null}contains(node){return node===this||this.children.some(x=>x.contains(node))}get isConnected(){return !!this.parent}getBoundingClientRect(){return {top:0,bottom:100}}setAttribute(k,v){this.attrs[k]=v}getAttribute(k){return k==='src'?(this.src||null):(this.attrs[k]??null)}focus(){}scrollIntoView(){}cloneNode(){return new Element()}replaceWith(){}removeAttribute(){this.src=''}pause(){this.paused=true}play(){this.paused=false;return Promise.resolve()}load(){}}
@@ -268,4 +268,20 @@ test('app shares native audio pause intent with automatic video through expiry a
  audio.ended=true;audio.paused=true;audio.dispatchEvent(new Event('ended'));for(let i=0;i<3;i++)await tick();assert.equal(f.api.viewer.held,false);assert.equal(fetches,1);
  f.api.audioPlayer.select('audio');await tick();f.elements('watch-stop').onclick();assert(f.api.viewer.userPaused);const before=fetches;
  asset.expiresAtMs=0;assets=[];f.api.renderClips();for(let i=0;i<3;i++)await tick();assert.equal(f.api.viewer.enabled,false);assert(f.api.viewer.userPaused);assert.equal(fetches,before);
+});
+
+
+test('transcriber generation changes clear pending adjacent score speech',async()=>{
+ const f=await fixture({defaults:true});let resets=0;
+ const reset=f.api.moments.resetTranscriptContext;
+ f.api.moments.resetTranscriptContext=()=>{resets++;reset()};
+ f.api.stopTranscript();assert.equal(resets,1);
+ const a=new AbortController();let before=resets;
+ await f.api.startTranscript({track:f.track,startedAt:performance.now(),signal:a.signal});
+ assert(resets>before,'starting another transcriber must clear previous segment context');
+ before=resets;f.api.changeTranscriptSource(undefined);
+ assert(resets>before,'source loss must clear previous segment context');
+ const b=new AbortController();before=resets;
+ f.api.changeTranscriptSource({track:f.track,startedAt:performance.now(),signal:b.signal});await tick();
+ assert(resets>before,'new source must not inherit the old segment');
 });

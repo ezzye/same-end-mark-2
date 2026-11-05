@@ -1,3 +1,4 @@
+import {createAdjacentScoreCue} from './adjacent-score-cue';
 import {createClipMoments, type MomentTranscript} from './clip-moments';
 import {planBaselineWindow, planContextWindow, type CaptureMediaClock} from './clip-window-plan';
 import {remuxClipWindow} from './clip-window-source';
@@ -23,7 +24,7 @@ type Session = {
   abort:AbortController; childAbort:AbortController; master?:MediaStream; releaseMaster?:()=>void;
   child?:MediaStream; releaseChild?:()=>void; publisher?:Publisher; publisherOperation?:Promise<void>;
   listeners:Array<()=>void>; source?:RoundClock; earliest?:number; clock?:CaptureMediaClock;
-  ring:MediaInput[]; cues:Cue[]; ids:Map<string,number>; timer?:ReturnType<typeof setTimeout>;
+  ring:MediaInput[]; cues:Cue[]; ids:Map<string,number>; adjacentScore:ReturnType<typeof createAdjacentScoreCue>; timer?:ReturnType<typeof setTimeout>;
   queue:Job[]; pinned?:Job; output?:MediaInput[]; workOperation?:Promise<void>; baselineDone:boolean; lastSelection:RoundClock;
   fallback?:ReturnType<typeof createClipMoments>; transitioning:boolean;
 };
@@ -220,7 +221,7 @@ export function createClipContextMoments(deps:Dependencies) {
     for(let i=retiredFallbacks.length-1;i>=0;i--){const stats=retiredFallbacks[i].stats();if(!stats.picker&&!stats.publisherPending&&!stats.publishing)retiredFallbacks.splice(i,1)}
     if(run||picker||closing||exporting||publishing||retiredFallbacks.length)return;
     recentlySelected.length=0;
-    const clock=now();const r:Session={abort:new AbortController(),childAbort:new AbortController(),listeners:[],ring:[],cues:[],ids:new Map(),queue:[],baselineDone:false,lastSelection:clock,transitioning:false};run=r;
+    const clock=now();const r:Session={abort:new AbortController(),childAbort:new AbortController(),listeners:[],ring:[],cues:[],ids:new Map(),adjacentScore:createAdjacentScoreCue(),queue:[],baselineDone:false,lastSelection:clock,transitioning:false};run=r;
     picker=true;let selected:Promise<MediaStream>;
     try{selected=deps.choose()}catch(error){picker=false;stop(error instanceof Error?error.message:'Could not choose a source.');return}
     say('Choose a tab or screen. Sharing stays active until you stop.');
@@ -240,17 +241,18 @@ export function createClipContextMoments(deps:Dependencies) {
   }
   function observeTranscript(entry:MomentTranscript){
     const r=run;if(!r||!valid(r))return;if(r.fallback){r.fallback.observeTranscript(entry);return}
-    if(!r.source||!entry||typeof entry.id!=='string'||!entry.id||entry.id.length>128||typeof entry.text!=='string'||entry.text.length>500||!Number.isFinite(entry.startMs)||!Number.isFinite(entry.endMs)||entry.startMs<0||entry.endMs<=entry.startMs||entry.endMs-entry.startMs>30000)return;
-    const offset=Math.max(0,now().mono-r.source.mono);if(entry.endMs>offset+1000||offset-entry.endMs>30000||r.ids.has(entry.id))return;
+    if(!r.source||!entry||typeof entry.id!=='string'||!entry.id||entry.id.length>128||typeof entry.text!=='string'||entry.text.length>500||!Number.isFinite(entry.startMs)||!Number.isFinite(entry.endMs)||entry.startMs<0||entry.endMs<=entry.startMs||entry.endMs-entry.startMs>30000){r.adjacentScore.reset();return;}
+    const offset=Math.max(0,now().mono-r.source.mono);if(entry.endMs>offset+1000||offset-entry.endMs>30000||r.ids.has(entry.id)){r.adjacentScore.reset();return;}
     r.ids.set(entry.id,offset);while(r.ids.size>256)r.ids.delete(r.ids.keys().next().value!);
-    const hint=hintFor(entry.text);if(!hint)return;
+    const individual=hintFor(entry.text),combined=r.adjacentScore.observe(entry,offset,!!individual);
+    const hint=individual||(combined?'score':undefined);if(!hint)return;if(combined)entry=combined;
     // Suppress overlapping descriptions of the same event, not later distinct cues.
     while(recentlySelected.length&&roundElapsed(recentlySelected[0].received,now())>=30000)recentlySelected.shift();
     const existing=[...recentlySelected,...r.cues,...r.queue.flatMap(j=>j.cue?[j.cue]:[]),...(r.pinned?.cue?[r.pinned.cue]:[])];
     if(existing.some(c=>entry.startMs<c.entry.endMs+2000&&entry.endMs>c.entry.startMs-2000)||r.cues.length>=MAX_CUES)return;
     r.cues.push({entry,hint,received:now()});wake();
   }
-  return {start,stop,wake,observeTranscript,stats(){
+  return {start,stop,wake,observeTranscript,resetTranscriptContext(){run?.adjacentScore.reset();run?.fallback?.resetTranscriptContext()},stats(){
     pruneAttempts();
     const legacy=run?.fallback?.stats();
     const retiredBytes=retiredFallbacks.reduce((sum,old)=>sum+old.stats().retainedBytes,0);
