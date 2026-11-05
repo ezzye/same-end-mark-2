@@ -244,7 +244,8 @@ export function createClipContextMoments(deps:Dependencies) {
     if(!r.source||!entry||typeof entry.id!=='string'||!entry.id||entry.id.length>128||typeof entry.text!=='string'||entry.text.length>500||!Number.isFinite(entry.startMs)||!Number.isFinite(entry.endMs)||entry.startMs<0||entry.endMs<=entry.startMs||entry.endMs-entry.startMs>30000){r.adjacentScore.reset();return;}
     const offset=Math.max(0,now().mono-r.source.mono);if(entry.endMs>offset+1000||offset-entry.endMs>30000||r.ids.has(entry.id)){r.adjacentScore.reset();return;}
     r.ids.set(entry.id,offset);while(r.ids.size>256)r.ids.delete(r.ids.keys().next().value!);
-    const individual=hintFor(entry.text),combined=r.adjacentScore.observe(entry,offset,!!individual);
+    const individual=hintFor(entry.text),suppressed=r.adjacentScore.suppressIndividual(entry,offset),combined=r.adjacentScore.observe(entry,offset,!!individual);
+    if(suppressed&&(!individual||individual==='score'||individual==='goal'))return;
     const hint=individual||(combined?'score':undefined);if(!hint)return;if(combined)entry=combined;
     // Suppress overlapping descriptions of the same event, not later distinct cues.
     while(recentlySelected.length&&roundElapsed(recentlySelected[0].received,now())>=30000)recentlySelected.shift();

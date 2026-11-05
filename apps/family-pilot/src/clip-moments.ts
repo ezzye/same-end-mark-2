@@ -460,7 +460,9 @@ export function createClipMoments(deps: Dependencies) {
     r.ids.set(entry.id, offset);
     while (r.ids.size > 256) r.ids.delete(r.ids.keys().next().value!);
     const individual = hintFor(entry.text);
+    const suppressed = r.adjacentScore.suppressIndividual(entry, offset);
     const combined = r.adjacentScore.observe(entry, offset, !!individual);
+    if (suppressed && (!individual || individual === "score" || individual === "goal")) return;
     const hint = individual || (combined ? "score" : undefined);
     if (!hint) return;
     if (combined) entry = combined;
