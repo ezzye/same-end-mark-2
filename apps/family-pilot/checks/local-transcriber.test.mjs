@@ -24,7 +24,7 @@ async function fixture(config={}){
   emit(data){this.onmessage?.({data})}terminate(){this.terminated=true}
  }
  replace('Worker',FakeWorker);replace('AudioContext',Context);replace('AudioWorkletNode',Worklet);replace('MediaStream',Stream);replace('isSecureContext',true);replace('location',{href:'https://asr.local.test/'});replace('caches',config.caches);
- replace('fetch',async(path,options)=>{requests.push(path);assert.equal(path,'/asr/test-model.bin');assert.equal(options.redirect,'error');assert.equal(options.credentials,'omit');return new Response(bytes.slice())});
+ replace('fetch',async(path,options)=>{requests.push(path);assert.equal(path,'/asr/test-model.bin');assert.equal(options.redirect,'error');assert.equal(options.credentials,'omit');return config.fetch?config.fetch(path,options):new Response(bytes.slice())});
  const bundle=await build({entryPoints:['src/local-transcriber.ts'],bundle:true,format:'esm',platform:'browser',write:false,plugins:[{name:'small-public-model',setup(b){b.onLoad({filter:/asr-assets\.mjs$/},()=>({contents:`export const ASR_MODEL=${JSON.stringify({bytes:bytes.length,sha256:hash,parts:[{path:'/asr/test-model.bin',bytes:bytes.length,sha256:hash}]})};export const ASR_RUNTIME={worker:'/asr/test-worker.js',worklet:'/asr/test-worklet.js'};`,loader:'js'}))}}]});
  const module=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text+'\n// fixture '+(++version)).toString('base64'));
  const original=new Track(),controller=new AbortController();
@@ -136,3 +136,38 @@ test('a zero-segment omitted batch still reports incomplete before later speech'
   blocks();worker.emit({type:'result',id:2,segments:[{text:'later valid text',startMs:0,endMs:1000}],memoryBytes:681902080});assert.equal(seen.length,1);assert.equal(seen[0].e.omittedSegments,0);await run.stop();
  }finally{await f.close()}
 });
+test('stalled cache write remains single-flight across aborted source and retry',async()=>{
+ let writes=0,release;const pending=new Promise(resolve=>{release=resolve}),cache={match:async()=>undefined,put:()=>{writes++;return pending}};
+ const f=await fixture({caches:{open:async()=>cache}});try{const abort=new AbortController(),first=f.module.prepareLocalTranscriber({signal:abort.signal});while(!writes)await new Promise(r=>setImmediate(r));abort.abort();await assert.rejects(first,e=>e.name==='AbortError');const second=await f.module.prepareLocalTranscriber();assert.equal(second.modelBytes,bytes.length);assert.equal(writes,1,'a cancelled source must not create another unsettled cache write');assert(f.module.localTranscriberPrepared())}finally{release();await f.close()}
+});
+test('reselection stays usable while one cancelled cache write is indefinitely stalled',async()=>{
+ let writes=0,reads=0,release;const blocked=new Promise(resolve=>{release=resolve}),cache={match:()=>++reads===1?Promise.resolve(undefined):new Promise(()=>{}),put:()=>{writes++;return blocked}};
+ const f=await fixture({caches:{open:async()=>cache}});try{let oldStarts=0;const abort=new AbortController(),old=f.module.prepareLocalTranscriber({signal:abort.signal}).then(()=>{oldStarts++});while(!writes)await new Promise(r=>setImmediate(r));abort.abort();await assert.rejects(old,{name:'AbortError'});assert.equal(f.module.localTranscriberPrepared(),false);
+  const current=await f.module.prepareLocalTranscriber();assert.equal(current.modelBytes,bytes.length);for(let i=0;i<4;i++)await f.module.prepareLocalTranscriber();assert.equal(writes,1);assert.equal(reads,1,'retry must not wait on cache access while the old write is unsettled');assert.equal(oldStarts,0);assert.equal(f.workers.length,0);
+ }finally{release();await f.close()}
+});
+for(const outcome of ['resolve','reject'])test(`settled ${outcome} releases write slot for a later source`,async()=>{
+ let writes=0,settle;const pending=new Promise((resolve,reject)=>{settle=outcome==='resolve'?resolve:reject}),unhandled=[];const onUnhandled=e=>unhandled.push(e);process.on('unhandledRejection',onUnhandled);
+ const cache={match:async()=>undefined,put:()=>++writes===1?pending:Promise.resolve()};const f=await fixture({caches:{open:async()=>cache}});try{const abort=new AbortController(),first=f.module.prepareLocalTranscriber({signal:abort.signal});while(!writes)await new Promise(r=>setImmediate(r));abort.abort();await assert.rejects(first,{name:'AbortError'});settle(outcome==='reject'?Error('late write failure'):undefined);await new Promise(r=>setImmediate(r));assert.equal((await f.module.prepareLocalTranscriber()).modelBytes,bytes.length);assert.equal(writes,2);await new Promise(r=>setImmediate(r));assert.deepEqual(unhandled,[])}finally{process.off('unhandledRejection',onUnhandled);await f.close()}
+});
+test('stalled cache write timeout still prepares model and late rejection is observed',async()=>{
+ let rejectWrite,writes=0;const unhandled=[],onUnhandled=e=>unhandled.push(e);process.on('unhandledRejection',onUnhandled);const cache={match:async()=>undefined,put:()=>{writes++;return new Promise((_,reject)=>{rejectWrite=reject})}};const f=await fixture({caches:{open:async()=>cache}});try{const ready=await f.module.prepareLocalTranscriber();assert.equal(ready.modelBytes,bytes.length);assert.equal(writes,1);rejectWrite(Error('late failure'));await new Promise(r=>setImmediate(r));assert.deepEqual(unhandled,[])}finally{process.off('unhandledRejection',onUnhandled);await f.close()}
+});
+test('valid cached model bypasses network and writes; unavailable cache falls back',async()=>{
+ let writes=0;const f=await fixture({caches:{open:async()=>({match:async()=>new Response(bytes.slice()),put:async()=>{writes++}})}});try{assert.equal((await f.module.prepareLocalTranscriber()).fromCache,true);assert.equal(f.requests.length,0);assert.equal(writes,0)}finally{await f.close()}
+ const g=await fixture({caches:{open:async()=>{throw Error('unavailable')}}});try{assert.equal((await g.module.prepareLocalTranscriber()).fromCache,false);assert.equal(g.requests.length,1)}finally{await g.close()}
+});
+test('repeated cancelled reselections before any success keep one unresolved cache write',async()=>{
+ let writes=0,reads=0,fetchCount=0,releaseWrite;const releases=[];
+ const write=new Promise(resolve=>{releaseWrite=resolve}),cache={match:async()=>{reads++;return undefined},put:()=>{writes++;return write}};
+ const f=await fixture({caches:{open:async()=>cache},fetch:()=>{fetchCount++;if(fetchCount===1||fetchCount===5)return new Response(bytes.slice());return new Promise(resolve=>releases.push(()=>resolve(new Response(bytes.slice()))))}});
+ try{const firstAbort=new AbortController(),first=f.module.prepareLocalTranscriber({signal:firstAbort.signal});while(!writes)await new Promise(r=>setImmediate(r));firstAbort.abort();await assert.rejects(first,{name:'AbortError'});
+  for(let i=0;i<3;i++){const abort=new AbortController(),pending=f.module.prepareLocalTranscriber({signal:abort.signal});while(fetchCount<i+2)await new Promise(r=>setImmediate(r));abort.abort();await assert.rejects(pending,{name:'AbortError'});assert.equal(f.module.localTranscriberPrepared(),false);assert.equal(writes,1);assert.equal(reads,1);assert.equal(f.workers.length,0)}
+  assert.equal((await f.module.prepareLocalTranscriber()).modelBytes,bytes.length);assert.equal(writes,1);assert.equal(reads,1);
+ }finally{for(const release of releases)release();releaseWrite();await f.close()}
+});
+test('synchronous cache put failure does not occupy the slot or prevent preparation',async()=>{
+ let writes=0;const firstAbort=new AbortController(),cache={match:async()=>undefined,put:()=>{if(++writes===1){firstAbort.abort();throw Error('synchronous cache failure')}return Promise.resolve()}};
+ const f=await fixture({caches:{open:async()=>cache}});try{await assert.rejects(f.module.prepareLocalTranscriber({signal:firstAbort.signal}),{name:'AbortError'});assert.equal(f.module.localTranscriberPrepared(),false);assert.equal((await f.module.prepareLocalTranscriber()).modelBytes,bytes.length);assert.equal(writes,2);assert.equal(f.workers.length,0)}finally{await f.close()}
+});
+test('synchronous cache put failure without cancellation leaves model ready',async()=>{const f=await fixture({caches:{open:async()=>({match:async()=>undefined,put(){throw Error('cache failure')}})}});try{const result=await f.module.prepareLocalTranscriber();assert.equal(result.modelBytes,bytes.length);assert(f.module.localTranscriberPrepared())}finally{await f.close()}});

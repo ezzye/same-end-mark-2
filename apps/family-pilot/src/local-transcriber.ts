@@ -12,6 +12,9 @@ type Options = {
 };
 const RATE = 16000, WINDOW = RATE * 10;
 let prepared: Uint8Array | undefined, preparing = false;
+// CacheStorage writes cannot be cancelled. Retain the slot until the actual
+// operation settles, even if the requesting source times out or is cancelled.
+let pendingCacheWrite: Promise<void> | undefined;
 const aborted = () => new DOMException('Transcription cancelled.', 'AbortError');
 const assertActive = (signal?: AbortSignal) => { if (signal?.aborted) throw aborted(); };
 const sha256 = async (bytes: Uint8Array) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes.buffer as ArrayBuffer))].map(n => n.toString(16).padStart(2, '0')).join('');
@@ -66,7 +69,9 @@ export async function prepareLocalTranscriber(options: PrepareOptions = {}): Pro
   let cache: Cache | undefined;
   const key = new URL('/asr/cached-model-' + ASR_MODEL.sha256, location.href).href;
   try {
-    if (typeof caches !== 'undefined') {
+    // A stalled write may also block later operations on the same cache.
+    // Bypass cache access until it settles so a new source can prepare.
+    if (typeof caches !== 'undefined' && !pendingCacheWrite) {
       try {
         cache = await bounded(caches.open('same-end-local-asr-v1'), 3000, controller.signal);
         const saved = await bounded(cache.match(key), 3000, controller.signal);
@@ -91,7 +96,16 @@ export async function prepareLocalTranscriber(options: PrepareOptions = {}): Pro
     }
     if (await sha256(bytes) !== ASR_MODEL.sha256) throw Error('Local model integrity check failed.');
     assertActive(controller.signal);
-    if (cache) { try { await bounded(cache.put(key, new Response(bytes.buffer, {headers: {'Content-Type': 'application/octet-stream'}})), 5000, controller.signal); } catch { assertActive(controller.signal); } }
+    if (cache && !pendingCacheWrite) {
+      try {
+        const write=Promise.resolve(cache.put(key,new Response(bytes.buffer,{headers:{'Content-Type':'application/octet-stream'}})));
+        pendingCacheWrite=write;
+        // Observe both outcomes without creating an unhandled rejection; only
+        // the write that owns the slot may release it.
+        void write.then(()=>{if(pendingCacheWrite===write)pendingCacheWrite=undefined},()=>{if(pendingCacheWrite===write)pendingCacheWrite=undefined});
+        await bounded(write,5000,controller.signal);
+      } catch { assertActive(controller.signal); }
+    }
     assertActive(controller.signal); prepared = bytes; progress(bytes.byteLength);
     return {modelBytes: bytes.byteLength, fromCache: false};
   } finally { controller.abort(); options.signal?.removeEventListener('abort', cancel); preparing = false; }
