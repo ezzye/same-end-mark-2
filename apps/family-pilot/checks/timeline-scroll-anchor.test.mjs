@@ -18,3 +18,15 @@ test('Latest moves the document or nested timeline using its actual surface',()=
  const doc=fixture();doc.container.lastElementChild={scrollIntoView(){doc.y=640}};const a=scrollTimelineLatest(doc.container);assert.equal(doc.y,640);assert.deepEqual(a,{surface:'document',position:640});
  const inner=fixture({surface:'element'});const b=scrollTimelineLatest(inner.container);assert.equal(inner.container.scrollTop,inner.container.scrollHeight);assert.deepEqual(b,{surface:'element',position:inner.container.scrollTop});assert.equal(inner.calls,0);
 });
+test('reader intent wins over a still-focused composer; renewed typing restores composer anchoring',()=>{
+ for(const surface of ['document','element']){
+  const f=fixture({surface,focus:true});let extra=0;
+  f.input.getBoundingClientRect=()=>{const offset=surface==='document'?f.viewport.scrollY:f.container.scrollTop;return {top:500+extra-offset,bottom:540+extra-offset,height:40}};
+  const markerBefore=f.marker.getBoundingClientRect().top;
+  const reading=captureTimelineScroll(f.container,[f.above,f.marker],true);extra=120;restoreTimelineScroll(reading,true,true);
+  assert.equal(f.marker.getBoundingClientRect().top,markerBefore,surface);
+  const inputBefore=f.input.getBoundingClientRect().top;
+  const typing=captureTimelineScroll(f.container,[f.above,f.marker],false);extra+=80;restoreTimelineScroll(typing,true,true);
+  assert.equal(f.input.getBoundingClientRect().top,inputBefore,surface);
+ }
+});

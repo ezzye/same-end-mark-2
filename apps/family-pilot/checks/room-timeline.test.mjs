@@ -143,3 +143,14 @@ test('director counts only signed transcript words and verifies the live decoded
   assert.equal(image.getAttribute('src'),'blob:picture');assert.equal(f.view.directorCandidates()[0].readable,false);
  }finally{Node.prototype.getBoundingClientRect=oldRect}
 });
+test('wheel after focused composer anchors reading card until input resumes',()=>{
+ let y=0;const listeners={};globalThis.document={activeElement:null,body:{},documentElement:{},createElement:tag=>new Node(tag)};
+ const viewport={innerHeight:844,get scrollY(){return y},scrollBy(_x,delta){y+=delta},getComputedStyle:()=>({overflowY:'visible'}),addEventListener(type,fn){(listeners[type]??=[]).push(fn)}};
+ const container=new Node('ol');container.ownerDocument={defaultView:viewport,body:document.body,documentElement:document.documentElement,get activeElement(){return document.activeElement}};container.closest=()=>null;container.getBoundingClientRect=()=>({top:-y,bottom:1200-y,height:1200});
+ const composer=new Node('textarea');composer.getBoundingClientRect=()=>({top:500+(container.children.length-1)*120-y,bottom:540+(container.children.length-1)*120-y,height:40});document.activeElement=composer;composer.parent=new Node();
+ const view=createTimelineView(container,new Node(),new Node('button'),()=>({available:0,local:false,busy:false}),()=>{});
+ const a={key:'a',type:'text',value:text('a')},b={key:'b',type:'text',value:text('b')},c={key:'c',type:'text',value:text('c')};view.render([a]);
+ const marker=container.children[0];marker.getBoundingClientRect=()=>({top:300-y,bottom:380-y,height:80});const before=marker.getBoundingClientRect().top;
+ listeners.wheel[0]({});view.render([a,b]);assert.equal(marker.getBoundingClientRect().top,before);assert.equal(document.activeElement,composer);
+ const inputBefore=composer.getBoundingClientRect().top;listeners.input[0]({target:composer});view.render([a,b,c]);assert.equal(composer.getBoundingClientRect().top,inputBefore);assert.equal(document.activeElement,composer);
+});
