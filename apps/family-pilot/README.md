@@ -146,7 +146,7 @@ The pilot holds eight people including the sharer. It retains at most 64 signed 
 
 [ADR-030](../../docs/decisions/030-peer-audio-cards.md) records sound-only cards made locally from a selected clip's existing AAC audio. The sharer's **Share sound-only versions of new clips too** choice is enabled by default and can be switched off. Participants choose **Listen to clip** explicitly; audio retrieval does not automatically fetch the parent video. Audio and video use one playback owner, with pause, resume and same-room recovery handled separately from card availability.
 
-Audio assets are limited to 3 MiB each and share the existing bounded 64 MiB peer-engine cache. They have no separate persistent copy or automatic regeneration after eviction. A signed card can remain while no participant has its audio bytes. Focused source tests pass; native decoded playback, public deployment and physical-device acceptance have not yet been established for this feature.
+Audio assets are limited to 3 MiB each and share the existing bounded 64 MiB peer-engine cache. They have no separate persistent copy or automatic regeneration after eviction. A signed card can remain while no participant has its audio bytes. Source, native and public qualification are recorded in the following paragraphs and release receipts. Physical-device and speaker acceptance remain separate.
 
 Audio metadata convergence is a separate required gate: `npm run test:audio:convergence`. It uses the real room queue and signed metadata across eight simulated participants. The native audio-card runner is `node checks/audio-cards-browser.mjs` (owned-browser variables in its header; `PILOT_PUBLIC=1` also requires deployment and private secret paths). It checks generated audio-only peer delivery and decoded playback; it does not prove physical devices or speaker audibility.
 
@@ -162,3 +162,8 @@ Storage and derived media have separate acceptance configurations. `checks/tempo
 The player now reveals and measures the actual video or audio element rather than the entire surrounding card. This prevents tall captions and controls from disabling automatic following while the picture is still visible. Explicit reading, typing and playback choices retain their existing behavior.
 
 These are generated-media trials on one Mac. Deployment qualification is recorded separately; the source checks do not prove a currently served release. Browser encoding releases old payloads but retains cumulative per-sample indexing metadata until capture stops. Normal room/capture lifetime is limited to four hours; full-match memory behavior is not measured. Treat this as a short family trial, with physical devices, remote networks, real-match accuracy and owner acceptance still separate.
+
+
+### Fractional viewport-edge correction
+
+The [rounding record](../../docs/video-follow-rounding-2026-11-05.md) describes a host preview that stopped following later clips after a fractional layout change. One CSS pixel of rounding is tolerated; deliberate reading, typing and scrolling retain control. The five-minute generated host sequence, 975 component checks, 74 core checks and two eight-check native UI gates passed their stated scopes. Gaps between clips and longer resource growth remain open; this is not full-match or physical-device acceptance. The exact deployed/public revision is recorded separately.
