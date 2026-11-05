@@ -5,7 +5,7 @@ import type {FeedEntry} from './room-feed';
 import type {TranscriptEntry} from './transcript-room';
 import type {ClipCard} from './clip-contract';
 import type {ClipReplay} from './clip-replay-contract';
-import type {ClipStillCard} from './clip-still-contract';
+import {stillId,type ClipStillCard} from './clip-still-contract';
 import type {ClipAudioAssetCard} from './clip-audio-asset-contract';
 
 export type TimelineItem =
@@ -52,7 +52,7 @@ export function createRoomTimeline() {
       entries.set(key,{key,type:'audio',value});return true;
     },
     addImage(value:ClipStillCard) {
-      const key=`image:${value.clipId}`;
+      const key=`image:${stillId(value)}`;
       if(entries.has(key))return false;
       const old=[...entries.values()].filter(item=>item.type==='image');
       if(old.length>=CLIP_ROOM_CARD_LIMIT)entries.delete(old[0].key);
@@ -74,7 +74,7 @@ export function createRoomTimeline() {
       const liveText = new Set(text), liveClips = new Map(clips.map(card=>[card.clipId,card])), liveTranscripts=new Map(transcripts.map(entry=>[entry.id,entry]));
       const liveMatch=new Map(match.map(entry=>[entry.id,entry]));
       const liveCommentary=new Map(commentary.map(entry=>[entry.id,entry]));
-      const liveImages=new Map(images.map(entry=>[entry.clipId,entry]));
+      const liveImages=new Map(images.map(entry=>[stillId(entry),entry]));
       const liveAudio=new Map(audio.map(entry=>[entry.clipId,entry]));
       const liveReplays=new Map(replays.map(entry=>[entry.id,entry]));
       for (const [key,item] of entries) {
@@ -82,7 +82,7 @@ export function createRoomTimeline() {
           const entry=liveAudio.get(item.value.clipId),parent=entry&&liveClips.get(entry.clipId);
           if(!entry||!parent||parent.manifest.sha256!==entry.manifestSha256||entry.expiresAtMs<=Date.now()||parent.expiresAtMs<=Date.now())entries.delete(key);else item.value=entry;
         }else if(item.type==='image'){
-          const entry=liveImages.get(item.value.clipId),parent=entry&&liveClips.get(entry.clipId);
+          const entry=liveImages.get(stillId(item.value)),parent=entry&&liveClips.get(entry.clipId);
           if(!entry||!parent||parent.manifest.sha256!==entry.manifestSha256||entry.expiresAtMs<=Date.now())entries.delete(key);else item.value=entry;
         }else if(item.type==='replay'){
           const entry=liveReplays.get(item.value.id),parent=entry&&liveClips.get(entry.clipId);

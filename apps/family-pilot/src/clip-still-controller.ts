@@ -6,7 +6,7 @@ import type {ClipFocus} from './clip-focus';
 type Context={
  current:()=>boolean;card:(id:string)=>ClipCard|undefined;
  read:(id:string,signal:AbortSignal)=>Promise<{card:ClipCard;parts:Uint8Array[]}>;
- publish:(card:ClipCard,still:ClipStill,signal:AbortSignal,current:()=>boolean)=>Promise<unknown>;
+ publish:(card:ClipCard,still:ClipStill,signal:AbortSignal,current:()=>boolean,isExtra?:boolean)=>Promise<unknown>;
  status:(text:string)=>void;
 };
 
@@ -27,6 +27,16 @@ export function createClipStillController(){
    const still=await extractClipStill(card,input.parts,a.signal,focus);check();
    await c.publish(card,still,a.signal,current);check();
    c.status('A picture from the clip is available to the room.');
+   // Choose a distant point from the actual first decoded sample, not a claim
+   // about the significance of the action. Both reads share verified clip parts.
+   const target=Math.max(0,Math.min(card.durationMs-1,Math.floor(card.durationMs*(still.atMs<card.durationMs/2?0.8:0.2))));
+   if(card.durationMs>1){
+    const start=Math.min(target,card.durationMs-1),end=Math.min(card.durationMs,start+1);
+    try{const second=await extractClipStill(card,input.parts,a.signal,{startMs:start,endMs:end});check();
+     if(second.atMs!==still.atMs){await c.publish(card,second,a.signal,current,true);check();c.status('Two pictures from the clip are available to the room.');}
+    }catch{check() /* The first picture remains available when the second fails. */}
+   }
+
   }catch{if(ctx===c&&enabled&&generation===v&&c.current())c.status('Picture unavailable. The clip and its caption are still ready.')}
   finally{if(abort===a)abort=undefined;if(ctx===c&&enabled&&generation===v)void run()}
  }

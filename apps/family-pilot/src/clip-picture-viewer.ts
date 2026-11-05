@@ -1,5 +1,5 @@
 import type {AdaptiveDeliveryPolicy} from './adaptive-delivery';
-import type {ClipStillCard} from './clip-still-contract';
+import {stillId,type ClipStillCard} from './clip-still-contract';
 import {validateClipJpeg} from './clip-jpeg';
 
 type Picture={url:string;width:number;height:number};
@@ -18,25 +18,25 @@ export function createClipPictureViewer(ctx:Context) {
   const failed=new Map<string,{signature:string;availability:number;next:number;attempt:number}>();
   const key=(card:ClipStillCard)=>JSON.stringify(card);
   const cards=()=>ctx.current()?ctx.cards().filter(c=>c.expiresAtMs>Date.now()).sort((a,b)=>b.issuedAtMs-a.issuedAtMs):[];
-  const cardFor=(id:string)=>cards().find(c=>c.clipId===id);
+  const cardFor=(id:string)=>cards().find(c=>stillId(c)===id);
   const usable=(id:string)=>ctx.has(id)||ctx.available(id)>0;
   const availability=(id:string)=>(ctx.has(id)?1000000:0)+Math.max(0,ctx.available(id));
   function revoke(id:string){const item=cache.get(id);if(item){cache.delete(id);URL.revokeObjectURL(item.picture.url)}}
   function targets(list:ClipStillCard[]) {
     const ids:string[]=[];
-    for(const id of [pinned,replayTarget,...list.map(c=>c.clipId)]){
-      if(id && list.some(c=>c.clipId===id) && !ids.includes(id))ids.push(id);
+    for(const id of [pinned,replayTarget,...list.map(c=>stillId(c))]){
+      if(id && list.some(c=>stillId(c)===id) && !ids.includes(id))ids.push(id);
       if(ids.length===4)break;
     }
     return new Set(ids);
   }
   function prune() {
     const list=cards();
-    if(replayTarget&&!list.some(c=>c.clipId===replayTarget))replayTarget=undefined;
+    if(replayTarget&&!list.some(c=>stillId(c)===replayTarget))replayTarget=undefined;
     const keep=targets(list);
     let removed=false;
-    for(const [id,item] of cache){const c=list.find(x=>x.clipId===id);if(!c||key(c)!==item.cardKey||!keep.has(id)){revoke(id);removed=true}}
-    for(const [id,item] of failed){const c=list.find(x=>x.clipId===id);if(!c||c.signature!==item.signature||availability(id)!==item.availability)failed.delete(id)}
+    for(const [id,item] of cache){const c=list.find(x=>stillId(x)===id);if(!c||key(c)!==item.cardKey||!keep.has(id)){revoke(id);removed=true}}
+    for(const [id,item] of failed){const c=list.find(x=>stillId(x)===id);if(!c||c.signature!==item.signature||availability(id)!==item.availability)failed.delete(id)}
     return {list,removed};
   }
   function notify(){if(ctx.current())ctx.changed()}
@@ -48,7 +48,7 @@ export function createClipPictureViewer(ctx:Context) {
     if(retryTimer)clearTimeout(retryTimer);
     retryDue=due;retryTimer=setTimeout(()=>{retryTimer=undefined;retryDue=Infinity;schedule()},wait);
   }
-  function valid(card:ClipStillCard, stamp:number, signal:AbortSignal){const now=cardFor(card.clipId);return !signal.aborted&&stamp===generation&&!!now&&key(now)===key(card)}
+  function valid(card:ClipStillCard, stamp:number, signal:AbortSignal){const now=cardFor(stillId(card));return !signal.aborted&&stamp===generation&&!!now&&key(now)===key(card)}
   async function load(card:ClipStillCard, kind:'manual'|'auto', abort:AbortController, admission?:{policy:AdaptiveDeliveryPolicy;id?:number;local:boolean;timeout?:number}) {
     const stamp=generation, signal=abort.signal;
     let timer:ReturnType<typeof setTimeout>|undefined, timedOut=false;
@@ -61,7 +61,7 @@ export function createClipPictureViewer(ctx:Context) {
     timer=setTimeout(()=>{timedOut=true;abort.abort()},admission ? (admission.timeout ?? 60000) : 10000);
     const check=()=>{if(!valid(card,stamp,signal))throw new DOMException('Picture cancelled.','AbortError')};
     const work=async()=>{
-      const bytes=await ctx.download(card.clipId,signal,admission?.local);check();
+      const bytes=await ctx.download(stillId(card),signal,admission?.local);check();
       validateClipJpeg(bytes,{width:card.width,height:card.height});
       if(typeof createImageBitmap!=='function')throw Error('Picture decoding is unavailable.');
       const blob=new Blob([bytes as BlobPart],{type:'image/jpeg'});
@@ -75,7 +75,7 @@ export function createClipPictureViewer(ctx:Context) {
       check();
       const url=URL.createObjectURL(blob);
       if(!valid(card,stamp,signal)){URL.revokeObjectURL(url);throw new DOMException('Picture cancelled.','AbortError')}
-      revoke(card.clipId);cache.set(card.clipId,{cardKey:key(card),picture:{url,width:card.width,height:card.height}});failed.delete(card.clipId);
+      revoke(stillId(card));cache.set(stillId(card),{cardKey:key(card),picture:{url,width:card.width,height:card.height}});failed.delete(stillId(card));
       prune();ctx.status('');notify();
     };
     workBusy=true;
@@ -86,11 +86,11 @@ export function createClipPictureViewer(ctx:Context) {
     operation.then(release,release);
     try {await Promise.race([operation,stopped])}
     catch(error){
-      const present=cardFor(card.clipId);
+      const present=cardFor(stillId(card));
       if((!signal.aborted||timedOut) && ctx.current() && stamp===generation && present && key(present)===key(card)){
-        const previous=failed.get(card.clipId), attempt=Math.min(3,(previous?.attempt??0)+1);
+        const previous=failed.get(stillId(card)), attempt=Math.min(3,(previous?.attempt??0)+1);
         const delay=[5000,15000,60000][attempt-1];
-        failed.set(card.clipId,{signature:card.signature,availability:availability(card.clipId),next:Date.now()+delay,attempt});
+        failed.set(stillId(card),{signature:card.signature,availability:availability(stillId(card)),next:Date.now()+delay,attempt});
         while(failed.size>128)failed.delete(failed.keys().next().value!);
         if(kind==='auto')scheduleRetry(delay);
         if(timedOut)ctx.status('Picture loading stopped. If it keeps waiting, reopen the room link. Clips and chat are still available.');else if(kind==='manual')ctx.status('Picture unavailable. Try again when a peer has it.');
@@ -102,21 +102,21 @@ export function createClipPictureViewer(ctx:Context) {
     if(!ctx.current()){if(pending){pending.resolve();pending=undefined}return}
     const {list}=prune();
     if(pending){
-      const request=pending;pending=undefined;const card=list.find(c=>c.clipId===request.id);
+      const request=pending;pending=undefined;const card=list.find(c=>stillId(c)===request.id);
       if(!card){request.resolve();schedule();return}
-      if(cache.has(card.clipId)){request.resolve();notify();schedule();return}
-      const abort=new AbortController();active={id:card.clipId,kind:'manual',abort};notify();
+      if(cache.has(stillId(card))){request.resolve();notify();schedule();return}
+      const abort=new AbortController();active={id:stillId(card),kind:'manual',abort};notify();
       void load(card,'manual',abort).finally(()=>{if(active?.abort===abort)active=undefined;request.resolve();notify();schedule()});return;
     }
     if(!auto)return;
     const wanted=targets(list);
-    const eligible=(c:ClipStillCard)=>wanted.has(c.clipId)&&!cache.has(c.clipId)&&(failed.get(c.clipId)?.next??0)<=Date.now()&&usable(c.clipId);
-    const card=list.find(c=>c.clipId===replayTarget&&eligible(c))||list.find(eligible);
+    const eligible=(c:ClipStillCard)=>wanted.has(stillId(c))&&!cache.has(stillId(c))&&(failed.get(stillId(c))?.next??0)<=Date.now()&&usable(stillId(c));
+    const card=list.find(c=>stillId(c)===replayTarget&&eligible(c))||list.find(eligible);
     if(!card)return;
     let admission:{policy:AdaptiveDeliveryPolicy;id?:number;local:boolean;timeout?:number}|undefined;
     const policy=ctx.delivery?.();
     if(policy){
-      const local=ctx.has(card.clipId), decision=policy.decide({kind:'image',bytes:card.imageDescriptor.lengthBytes,local,atMs:mono()});
+      const local=ctx.has(stillId(card)), decision=policy.decide({kind:'image',bytes:card.imageDescriptor.lengthBytes,local,atMs:mono()});
       if(!decision.allowed){
         if(Number.isFinite(decision.retryAtMs))scheduleRetry(decision.retryAtMs-mono());
         return;
@@ -124,7 +124,7 @@ export function createClipPictureViewer(ctx:Context) {
       admission={policy,id:decision.reservationId,local,timeout:decision.probeTimeoutMs};
       if(admission.id!==undefined&&!policy.begin(admission.id,mono())){policy.cancel(admission.id);return}
     }
-    const abort=new AbortController();active={id:card.clipId,kind:'auto',abort};notify();
+    const abort=new AbortController();active={id:stillId(card),kind:'auto',abort};notify();
     void load(card,'auto',abort,admission).finally(()=>{if(active?.abort===abort)active=undefined;notify();schedule()});
   }
   return {

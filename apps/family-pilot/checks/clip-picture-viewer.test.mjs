@@ -65,3 +65,10 @@ test('normally admitted automatic image can finish after ten seconds and remains
  const two=setup(1,{delivery:()=>policy});try{let signal;const d=deferred();two.h.download=(_id,s)=>{signal=s;return d.promise};two.viewer.enableAuto(true);await tick();const timer=recorded.at(-1);assert.equal(timer.ms,60000);advance(60000);assert(signal.aborted);d.resolve(bytes);await tick();assert.equal(two.viewer.get('c0'),undefined);
  }finally{two.h.restore();globalThis.setTimeout=oldSet;globalThis.clearTimeout=oldClear}
 });
+
+test('both image versions share four decoded slots and automatic delivery admission',async()=>{
+ const decisions=[];const policy={decide:x=>{decisions.push(x);return {allowed:true,reservationId:decisions.length,probeTimeoutMs:10000}},begin:()=>true,settle:()=>{},cancel:()=>{}};
+ const {h,viewer}=setup(4,{delivery:()=>policy});try{h.cards.push({...h.cards[3],version:'semk2-clip-still/2',signature:'extra',issuedAtMs:10,atMs:8,imageDescriptor:{lengthBytes:bytes.length,sha256:'a'.repeat(64)}});viewer.enableAuto(true);for(let i=0;i<12;i++)await tick();
+ assert(h.downloads.includes('extra:c3:8:'+'a'.repeat(64)));assert(h.downloads.includes('c3'));assert.equal(h.created.length-h.revoked.length,4);assert.equal(decisions.length,4);assert(decisions.every(x=>x.kind==='image'));
+ }finally{h.restore()}
+});

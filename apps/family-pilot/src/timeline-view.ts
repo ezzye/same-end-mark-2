@@ -6,7 +6,7 @@ import type {ClipCard} from './clip-contract';
 import type {FeedEntry} from './room-feed';
 import type {TimelineItem} from './room-timeline';
 import type {ClipReplay} from './clip-replay-contract';
-import type {ClipStillCard} from './clip-still-contract';
+import {stillId,type ClipStillCard} from './clip-still-contract';
 import type {ClipAudioAssetCard} from './clip-audio-asset-contract';
 import {clipPresentation,sharedClipTime} from './clip-presentation';
 
@@ -86,10 +86,10 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   }
   function imageRow(still:ClipStillCard):ImageRow {
     const element=document.createElement('li'),title=document.createElement('strong'),body=document.createElement('div'),picture=document.createElement('img'),message=document.createElement('p'),button=document.createElement('button'),details=document.createElement('details'),summary=document.createElement('summary'),timing=document.createElement('p');
-    element.dataset.entryType='image';element.dataset.parentClipId=still.clipId;title.textContent='Picture from a video';header(element,'Picture',title);body.className='card-body';picture.className='clip-picture';picture.loading='lazy';picture.decoding='async';button.type='button';button.textContent='Load picture';button.dataset.action='picture';button.addEventListener('click',()=>{if(button.getAttribute('aria-disabled')!=='true')pictureAction?.(still.clipId)});summary.textContent='Picture details';details.append(summary,timing);body.append(picture,message,button,details);element.append(body);return {type:'image',element,picture,message,button,timing};
+    element.dataset.entryType='image';element.dataset.parentClipId=still.clipId;element.dataset.stillVersion=still.version;title.textContent='Picture from a video';header(element,'Picture',title);body.className='card-body';picture.className='clip-picture';picture.loading='lazy';picture.decoding='async';button.type='button';button.textContent='Load picture';button.dataset.action='picture';button.addEventListener('click',()=>{if(button.getAttribute('aria-disabled')!=='true')pictureAction?.(stillId(still))});summary.textContent='Picture details';details.append(summary,timing);body.append(picture,message,button,details);element.append(body);return {type:'image',element,picture,message,button,timing};
   }
   function updateImage(row:ImageRow,still:ClipStillCard){
-    const value=state(still.clipId),picture=value.picture;row.picture.hidden=!picture?.url;row.button.hidden=!!picture?.url;row.button.setAttribute('aria-disabled',String(!picture?.available||picture.busy));setText(row.message,picture?.url?'':picture?.busy?'Loading picture…':picture?.available?'Picture available from a participant.':'Waiting for a picture copy.');
+    const value=state(stillId(still)),picture=value.picture;row.picture.hidden=!picture?.url;row.button.hidden=!!picture?.url;row.button.setAttribute('aria-disabled',String(!picture?.available||picture.busy));setText(row.message,picture?.url?'':picture?.busy?'Loading picture…':picture?.available?'Picture available from a participant.':'Waiting for a picture copy.');
     if(picture?.url){if(row.picture.getAttribute('src')!==picture.url)row.picture.setAttribute('src',picture.url);row.picture.alt=`Picture from video: ${value.card?.caption||'recorded clip'}`;row.picture.width=still.width;row.picture.height=still.height}else row.picture.removeAttribute('src');
     setText(row.timing,`Captured ${(still.atMs/1000).toFixed(1)} seconds into the shared video · Picture shared ${sharedClipTime(still.issuedAtMs)}`);
   }
