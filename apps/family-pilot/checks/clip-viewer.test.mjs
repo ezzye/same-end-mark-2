@@ -1,16 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
-const bundle=await build({entryPoints:['src/clip-viewer.ts'],bundle:true,format:'esm',write:false});
-const {createClipViewer}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+const bundle=await build({stdin:{contents:"export {createClipViewer} from './src/clip-viewer';export {createStreamDirector} from './src/stream-director'",resolveDir:process.cwd(),sourcefile:'viewer-test.ts',loader:'ts'},bundle:true,format:'esm',write:false});
+const {createClipViewer,createStreamDirector}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 const tick=()=>new Promise(r=>setImmediate(r));
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject}};
-function setup(n=2,policy){
+function setup(n=2,policy,hooks={}){
  const oldURL=globalThis.URL, created=[], revoked=[], calls=[], statuses=[], transfers=[];let peers=1, clock=1000, monotonic, busy=false, local=false;
  globalThis.URL={createObjectURL(){const x='blob:'+created.length;created.push(x);return x},revokeObjectURL(x){revoked.push(x)}};
  class Video extends EventTarget {classList={add(){},remove(){}};ended=false;src='';play(){return Promise.resolve()}pause(){}load(){}removeAttribute(){this.src=''}}
  const video=new Video(), cards=Array.from({length:n},(_,i)=>({clipId:'c'+i,totalBytes:1024,expiresAtMs:1000000,manifest:{lengthBytes:100}}));let download=async id=>{calls.push(id);return [Uint8Array.of(1)]};
- const viewer=createClipViewer({cards:()=>cards,has:()=>local,available:()=>peers,download:(id,s,onProgress,localOnly)=>download(id,s,onProgress,localOnly),...(policy?{delivery:()=>policy}:{}),current:()=>true,busy:()=>busy,video,status:s=>statuses.push(s),transfer:t=>transfers.push(t),changed:()=>{},now:()=>clock,monotonic:()=>monotonic??clock});
+ const viewer=createClipViewer({...hooks,cards:()=>cards,has:()=>local,available:()=>peers,download:(id,s,onProgress,localOnly)=>download(id,s,onProgress,localOnly),...(policy?{delivery:()=>policy}:{}),current:()=>true,busy:()=>busy,video,status:s=>statuses.push(s),transfer:t=>transfers.push(t),changed:()=>{},now:()=>clock,monotonic:()=>monotonic??clock});
  return {viewer,video,cards,calls,statuses,transfers,created,revoked,set download(v){download=v},set peers(v){peers=v},set busy(v){busy=v},set local(v){local=v},set clock(v){clock=v},set monotonic(v){monotonic=v},close(){viewer.stop();globalThis.URL=oldURL}};
 }
 test('starts newest only and never plays until full download resolves',async()=>{const h=setup();try{const d=deferred();h.download=(id)=>{h.calls.push(id);return d.promise};h.viewer.start('highlights');await tick();assert.deepEqual(h.calls,['c1']);assert.equal(h.created.length,0);d.resolve([Uint8Array.of(1)]);await tick();assert.equal(h.created.length,1);h.video.ended=true;h.video.dispatchEvent(new Event('ended'));await tick();assert.deepEqual(h.calls,['c1']);assert.deepEqual(h.revoked,['blob:0'])}finally{h.close()}});
@@ -98,3 +98,77 @@ test('stopping an extended probe aborts and ignores late verified progress',asyn
 test('delayed probe timer cannot use stale progress to accept a late completion',async()=>{const policy={decide:()=>({allowed:true,reservationId:1,probeTimeoutMs:20000}),begin:()=>true,settle:()=>true,cancel:()=>true},h=setup(1,policy),t=fakeTimers(h);try{h.cards[0].totalBytes=2*1024*1024;const d=deferred();let progress,signal;h.download=(_id,s,p)=>{signal=s;progress=p;return d.promise};h.viewer.start('highlights');await tick();t.advance(10000);progress({clipId:'c0',verifiedBytes:600000,totalBytes:h.cards[0].totalBytes,source:'peer',remoteVerifiedBytes:600000});h.clock=27000;d.resolve([Uint8Array.of(1)]);await tick();assert(signal.aborted);assert.equal(h.created.length,0)}finally{h.close();t.restore()}});
 test('extended probe rejects a late completion after absolute deadline even with delayed timers',async()=>{const policy={decide:()=>({allowed:true,reservationId:1,probeTimeoutMs:20000}),begin:()=>true,settle:()=>true,cancel:()=>true},h=setup(1,policy),t=fakeTimers(h);try{h.cards[0].totalBytes=2*1024*1024;const d=deferred();let progress,signal;h.download=(_id,s,p)=>{signal=s;progress=p;return d.promise};h.viewer.start('highlights');await tick();t.advance(15000);progress({clipId:'c0',verifiedBytes:600000,totalBytes:h.cards[0].totalBytes,source:'peer',remoteVerifiedBytes:600000});t.advance(5000);t.advance(30000);progress({clipId:'c0',verifiedBytes:700000,totalBytes:h.cards[0].totalBytes,source:'peer',remoteVerifiedBytes:700000});h.clock=62000;d.resolve([Uint8Array.of(1)]);await tick();assert(signal.aborted);assert.equal(h.created.length,0)}finally{h.close();t.restore()}});
 test('cached or malformed progress cannot manufacture a peer probe extension',async()=>{for(const mode of ['missing','mixed','malformed','duplicate']){const policy={decide:()=>({allowed:true,reservationId:1,probeTimeoutMs:20000}),begin:()=>true,settle:()=>true,cancel:()=>true},h=setup(1,policy),t=fakeTimers(h);try{h.cards[0].totalBytes=2*1024*1024;const d=deferred();let progress,signal;h.download=(_id,s,p)=>{signal=s;progress=p;return d.promise};h.viewer.start('highlights');await tick();t.advance(19000);const p={clipId:'c0',verifiedBytes:700000,totalBytes:h.cards[0].totalBytes,source:'peer'};if(mode==='mixed')p.remoteVerifiedBytes=1000;if(mode==='malformed')p.remoteVerifiedBytes=900000;if(mode==='duplicate'){p.remoteVerifiedBytes=1000;progress({...p,verifiedBytes:600000});p.remoteVerifiedBytes=1000}progress(p);t.advance(1000);assert(signal.aborted,mode);d.reject(Error('abort'));await tick()}finally{h.close();t.restore()}}});
+
+
+test('verified automatic clip settles at retrieval and waits without busy or a second transfer',async()=>{
+ let allow=false;const settled=[];const policy={decide:()=>({allowed:true,reservationId:1}),begin:()=>true,settle:(...args)=>settled.push(args),cancel:()=>{}};
+ const h=setup(1,policy,{beforeAutomaticPlay:()=>allow});try{
+  const d=deferred();h.download=id=>{h.calls.push(id);return d.promise};h.viewer.start('highlights');await tick();h.clock=4000;d.resolve([Uint8Array.of(1)]);await tick();
+  assert.equal(h.viewer.readyAutomatic,true);assert.equal(h.viewer.busy,false);assert.equal(settled.length,1);assert.equal(settled[0][1],4000);assert.equal(h.created.length,0);
+  h.cards.push({clipId:'later',issuedAtMs:2,totalBytes:1024,expiresAtMs:1000000,manifest:{lengthBytes:100}});h.viewer.observe();await tick();assert.deepEqual(h.calls,['c0']);
+  h.clock=24000;allow=true;h.viewer.wakeAutomatic();await tick();assert.equal(h.created.length,1);assert.equal(settled.length,1);assert.equal(h.viewer.selection.clipId,'c0');
+ }finally{h.close()}
+});
+test('manual action, audio hold, stop and expiry fence ready automatic bytes',async()=>{
+ for(const action of ['manual','audio','stop','expiry','correction']){
+  let allow=false;const h=setup(2,undefined,{beforeAutomaticPlay:()=>allow});try{
+   h.viewer.start('highlights');await tick();assert(h.viewer.readyAutomatic);
+   if(action==='manual')h.viewer.request('c0','play');else if(action==='audio')h.viewer.setHeld(true);else if(action==='stop')h.viewer.stop();else if(action==='expiry')h.clock=1000001;else h.cards[1]={...h.cards[1],totalBytes:9};
+   allow=true;h.viewer.wakeAutomatic();await tick();assert.equal(h.viewer.readyAutomatic,false,action);
+   if(action!=='manual')assert.equal(h.created.length,0,action);else assert.equal(h.viewer.selection.clipId,'c0');
+  }finally{h.close()}
+ }
+});
+test('natural automatic end signals once and replay bypasses the ready gate',async()=>{
+ let allow=true,ends=0;const h=setup(2,undefined,{beforeAutomaticPlay:()=>allow,onAutomaticEnd:()=>ends++});try{
+  h.viewer.start('highlights');await tick();h.video.ended=true;h.video.dispatchEvent(new Event('ended'));await tick();assert.equal(ends,1);
+  allow=false;h.viewer.replay({id:'replay',clipId:'c0',issuedAtMs:1000,expiresAtMs:3000});await tick();assert.equal(h.viewer.selection.clipId,'c0');assert.equal(h.viewer.readyAutomatic,false);
+  h.video.dispatchEvent(new Event('ended'));await tick();assert.equal(ends,1);
+ }finally{h.close()}
+});
+test('reconnect during a ready interlude rediscovers the interrupted clip',async()=>{
+ let allow=false;const h=setup(1,undefined,{beforeAutomaticPlay:()=>allow});try{
+  h.viewer.start('highlights');await tick();assert(h.viewer.readyAutomatic);h.viewer.suspend();h.viewer.reattach();await tick();
+  assert.deepEqual(h.calls,['c0','c0']);assert(h.viewer.readyAutomatic);allow=true;h.viewer.wakeAutomatic();await tick();assert.equal(h.viewer.selection.clipId,'c0');
+ }finally{h.close()}
+});
+
+test('accepted replay cancels an active director without a stale timed move; invalid and duplicate cues do not',async()=>{
+ let director,moves=0,accepted=0,starts=0;const h=setup(2,undefined,{onAutomaticEnd:()=>director.start(),onReplayAccepted:()=>{accepted++;director.cancel()},onPlaybackStart:()=>{starts++;director.cancel()}}),t=fakeTimers(h);
+ try{
+  director=createStreamDirector({candidates:()=>[{key:'one',kind:'image',words:0,readable:true},{key:'two',kind:'chat',words:4,readable:true}],valid:()=>true,present:()=>{moves++;return true},released(){},now:()=>h.clock});
+  h.viewer.start('highlights');await tick();h.video.ended=true;h.video.dispatchEvent(new Event('ended'));await tick();assert.equal(moves,1);assert(director.waiting);
+  h.viewer.replay({id:'bad',clipId:'c0',issuedAtMs:1000,expiresAtMs:999});assert.equal(accepted,0);assert(director.waiting);
+  h.video.ended=false;const cue={id:'r',clipId:'c0',issuedAtMs:1000,expiresAtMs:50000};h.viewer.replay(cue);assert.equal(accepted,1);assert(!director.waiting);await tick();assert.equal(h.viewer.selection.replayId,'r');
+  h.viewer.replay(cue);assert.equal(accepted,1);assert.equal(starts,2);t.advance(32000);assert.equal(moves,1);assert.equal(h.viewer.selection.replayId,'r');
+ }finally{h.close();t.restore()}
+});
+test('replay queued before natural video end suppresses the interlude and plays in full',async()=>{
+ let director,moves=0,ends=0;const h=setup(2,undefined,{onAutomaticEnd:()=>{ends++;director.start()},onReplayAccepted:()=>director.cancel(),onPlaybackStart:()=>director.cancel()}),t=fakeTimers(h);
+ try{
+  director=createStreamDirector({candidates:()=>[{key:'one',kind:'image',words:0,readable:true}],valid:()=>true,present:()=>{moves++;return true},released(){},now:()=>h.clock});
+  h.viewer.start('highlights');await tick();h.viewer.replay({id:'r',clipId:'c0',issuedAtMs:1000,expiresAtMs:50000});await tick();assert.equal(h.viewer.selection.clipId,'c1');
+  h.video.ended=true;h.video.dispatchEvent(new Event('ended'));await tick();assert.equal(ends,0);assert.equal(moves,0);assert.equal(h.viewer.selection.replayId,'r');t.advance(32000);assert.equal(moves,0);assert.equal(h.viewer.selection.replayId,'r');
+ }finally{h.close();t.restore()}
+});
+
+test('same-clip replay promotes busy pending automatic work once and copies its cue',async()=>{
+ let accepted=0;const h=setup(1,undefined,{onReplayAccepted:()=>accepted++});try{h.busy=true;h.viewer.start('highlights');await tick();const cue={id:'pending-replay',clipId:'c0',issuedAtMs:1000,expiresAtMs:5000};h.viewer.replay(cue);h.viewer.replay({...cue});assert.equal(accepted,1);cue.id='changed';h.busy=false;h.viewer.wakeAutomatic();await tick();assert.deepEqual(h.calls,['c0']);assert.equal(h.viewer.selection.replayId,'pending-replay')}finally{h.close()}
+});
+test('same-clip replay adopts active automatic transfer without abort or duplicate accounting',async()=>{
+ let accepted=0;const settled=[];const policy={decide:()=>({allowed:true,reservationId:7}),begin:()=>true,settle:(...args)=>settled.push(args),cancel:()=>{}};const h=setup(1,policy,{onReplayAccepted:()=>accepted++,beforeAutomaticPlay:()=>false});try{const d=deferred();let signal;h.download=(id,s)=>{h.calls.push(id);signal=s;return d.promise};h.viewer.start('highlights');await tick();const cue={id:'active-replay',clipId:'c0',issuedAtMs:1000,expiresAtMs:5000};h.viewer.replay(cue);h.viewer.replay(cue);cue.id='changed';assert.equal(accepted,1);assert.equal(signal.aborted,false);d.resolve([Uint8Array.of(1)]);await tick();assert.deepEqual(h.calls,['c0']);assert.equal(settled.length,1);assert.equal(h.viewer.selection.replayId,'active-replay');assert.equal(h.viewer.readyAutomatic,false)}finally{h.close()}
+});
+test('same-clip replay promotes verified ready bytes without another transfer',async()=>{
+ let accepted=0;const h=setup(1,undefined,{onReplayAccepted:()=>accepted++,beforeAutomaticPlay:()=>false}),t=fakeTimers(h);try{h.viewer.start('highlights');await tick();assert(h.viewer.readyAutomatic);h.viewer.replay({id:'ready-replay',clipId:'c0',issuedAtMs:1000,expiresAtMs:5000});assert.equal(accepted,1);await tick();assert.deepEqual(h.calls,['c0']);assert.equal(h.viewer.selection.replayId,'ready-replay');assert(!h.viewer.readyAutomatic)}finally{h.close();t.restore()}
+});
+test('same-clip replay leaves current or manual transfer alone',async()=>{
+ let accepted=0;const h=setup(1,undefined,{onReplayAccepted:()=>accepted++});try{h.viewer.start('highlights');await tick();h.viewer.replay({id:'current',clipId:'c0',issuedAtMs:1000,expiresAtMs:5000});assert.equal(accepted,0);h.viewer.start('highlights');const d=deferred();h.download=()=>d.promise;h.viewer.request('c0','get');await tick();h.viewer.replay({id:'manual',clipId:'c0',issuedAtMs:1000,expiresAtMs:5000});assert.equal(accepted,0);d.resolve([Uint8Array.of(1)]);await tick();assert.equal(h.created.length,1)}finally{h.close()}
+});
+
+test('adopted replay expires during transfer or before ready presentation',async()=>{
+ for(const phase of ['active','ready']){const h=setup(1,undefined,{beforeAutomaticPlay:()=>false}),t=fakeTimers(h);try{const d=deferred();let signal;if(phase==='active')h.download=(_id,s)=>{signal=s;return d.promise};h.viewer.start('highlights');await tick();if(phase==='ready')assert(h.viewer.readyAutomatic);h.viewer.replay({id:'expiring',clipId:'c0',issuedAtMs:1000,expiresAtMs:2000});t.advance(1001);if(phase==='active'){assert(signal.aborted);d.resolve([Uint8Array.of(1)])}await tick();assert.equal(h.created.length,0,phase);assert.equal(h.viewer.readyAutomatic,false,phase)}finally{h.close();t.restore()}}
+});
+
+test('manual Play or Get adopts promoted replay past its old cue expiry',async()=>{
+ for(const action of ['play','get']){let accepted=0;const settled=[];const policy={decide:()=>({allowed:true,reservationId:9}),begin:()=>true,settle:(...args)=>settled.push(args),cancel:()=>{}};const h=setup(1,policy,{onReplayAccepted:()=>accepted++}),t=fakeTimers(h);try{const d=deferred();let signal;h.download=(id,s)=>{h.calls.push(id);signal=s;return d.promise};h.viewer.start('highlights');await tick();h.viewer.replay({id:'short-replay',clipId:'c0',issuedAtMs:1000,expiresAtMs:2000});assert.equal(accepted,1);h.viewer.request('c0',action);t.advance(1001);assert.equal(signal.aborted,false,action);d.resolve([Uint8Array.of(1)]);await tick();assert.deepEqual(h.calls,['c0']);assert.equal(settled.length,1);assert.equal(h.created.length,action==='play'?1:0,action);if(action==='play')assert.deepEqual(h.viewer.selection,{clipId:'c0'});else assert(h.statuses.at(-1).includes('Clip ready'))}finally{h.close();t.restore()}}
+});

@@ -1,7 +1,7 @@
 /** Capture a reader's visible position on the real scrolling surface. */
 type Snapshot={surface:'document'|'element';container:HTMLElement;viewport:Window;position:number;anchor?:Element;anchorTop?:number;atBottom:boolean;focused:boolean;mediaFollowing:boolean};
 const rectVisible=(rect:DOMRect,height:number)=>rect.bottom>0&&rect.top<height&&rect.height>0;
-export function captureTimelineScroll(container:HTMLElement,candidates:readonly Element[]):Snapshot|undefined {
+export function captureTimelineScroll(container:HTMLElement,candidates:readonly Element[],preferReaderAnchor=false):Snapshot|undefined {
  const doc=container.ownerDocument,viewport=doc?.defaultView;if(!viewport)return;
  const overflow=viewport.getComputedStyle(container).overflowY;
  const surface=container.scrollHeight>container.clientHeight&&['auto','scroll','overlay'].includes(overflow)?'element':'document';
@@ -16,7 +16,8 @@ export function captureTimelineScroll(container:HTMLElement,candidates:readonly 
  const centre=(top+bottom)/2;
  const distance=(r:DOMRect)=>r.top>centre?r.top-centre:r.bottom<centre?centre-r.bottom:0;
  const chosen=visible.sort((a,b)=>distance(a.rect)-distance(b.rect))[0];
- const anchor=focused?active!:chosen?.node,anchorTop=focused?activeRect!.top:chosen?.rect.top;
+ const useFocus=focused&&(!preferReaderAnchor||!chosen);
+ const anchor=useFocus?active!:chosen?.node,anchorTop=useFocus?activeRect!.top:chosen?.rect.top;
  const atBottom=surface==='element'?container.scrollHeight-container.scrollTop-container.clientHeight<=24:bounds.bottom<=height+24;
  return {surface,container,viewport,position,anchor,anchorTop,atBottom,focused,mediaFollowing:!!container.closest('#session-panel')?.classList.contains('media-following')};
 }

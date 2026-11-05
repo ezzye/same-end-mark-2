@@ -5,15 +5,15 @@ const built=await build({stdin:{contents:"export {createClipViewer} from './src/
 const {createClipViewer,createClipAudioPlayer}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve}};
-function setup(sharedPause=false){
+function setup(sharedPause=false,onAutomaticEnd){
  const originalURL=globalThis.URL,created=[],revoked=[],videoCalls=[],audioCalls=[];
  globalThis.URL={createObjectURL(){const url='blob:'+created.length;created.push(url);return url},revokeObjectURL(url){revoked.push(url)}};
  class Media extends EventTarget{classList={add(){},remove(){}};src='';ended=false;playing=false;plays=0;play(){this.plays++;this.playing=true;this.dispatchEvent(new Event('play'));return Promise.resolve()}pause(){if(this.playing){this.playing=false;this.dispatchEvent(new Event('pause'))}}removeAttribute(){this.src=''}load(){}}
  const video=new Media(),audio=new Media(),now=Date.now(),cards=[{clipId:'a',issuedAtMs:now,totalBytes:3,expiresAtMs:now+60000}],assets=[{clipId:'a',signature:'a',expiresAtMs:now+60000,audioDescriptor:{lengthBytes:3}}];
  let videoDownload=async(id,signal)=>{videoCalls.push({id,signal});return [Uint8Array.of(1,2,3)]};
  const viewer=createClipViewer({cards:()=>cards,has:()=>false,available:()=>1,download:(id,signal)=>videoDownload(id,signal),current:()=>true,video,status(){},transfer(){},changed(){}});
- const player=createClipAudioPlayer({cards:()=>assets,current:()=>true,usable:()=>true,download:async(id,signal)=>{audioCalls.push({id,signal});return Uint8Array.of(1,2,3)},audio,
-  acquire:()=>viewer.setHeld(true),release:()=>viewer.setHeld(false),
+ const player=createClipAudioPlayer({...(onAutomaticEnd?{delivery:()=>({decide:()=>({allowed:true,reservationId:1}),begin:()=>true,settle(){},cancel(){}})}:{}),cards:()=>assets,current:()=>true,usable:()=>true,download:async(id,signal)=>{audioCalls.push({id,signal});return Uint8Array.of(1,2,3)},audio,
+  acquire:()=>viewer.setHeld(true),release:()=>viewer.setHeld(false),onAutomaticEnd:()=>onAutomaticEnd?.(viewer.held),
   onUserPause:sharedPause?()=>{viewer.stop();viewer.setHeld(true)}:undefined,
   onUserPlay:sharedPause?()=>{if(viewer.userPaused){viewer.setHeld(true);viewer.start('highlights')}}:undefined,changed(){},status(){}});
  return {viewer,player,video,audio,cards,assets,videoCalls,audioCalls,created,revoked,set videoDownload(fn){videoDownload=fn},close(){player.stop();viewer.stop();globalThis.URL=originalURL}};
@@ -67,5 +67,12 @@ test('native audio resume restores automatic viewing but holds it until natural 
 test('ordinary natural audio completion resumes automatic video without pause event',async()=>{
  const h=setup(true);try{h.viewer.start('highlights');await tick();h.player.select('a');await tick();const count=h.video.plays;
  h.audio.ended=true;h.audio.dispatchEvent(new Event('ended'));await tick();await tick();assert(h.viewer.enabled);assert(!h.viewer.userPaused);assert(h.video.plays>count);
+ }finally{h.close()}
+});
+
+test('only natural automatic audio completion signals after releasing its video hold',async()=>{
+ const events=[];const h=setup(false,held=>events.push(held));try{
+  h.player.selectAutomatic('a');await tick();h.audio.ended=true;h.audio.dispatchEvent(new Event('ended'));await tick();assert.deepEqual(events,[false]);
+  h.audio.ended=false;h.player.select('a');await tick();h.audio.ended=true;h.audio.dispatchEvent(new Event('ended'));await tick();assert.deepEqual(events,[false]);
  }finally{h.close()}
 });

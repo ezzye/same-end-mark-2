@@ -116,12 +116,41 @@ test('removing a middle excerpt splits a newly exposed long gap without moving o
 });
 
 test('media follow clears prior reader intent and owned document scroll does not become reader input',()=>{
- const f=viewFixture(),m=createRoomTimeline(),viewport=new EventTarget(),panel={following:false,classList:{contains(){return panel.following}}};let growth=0;
+ const f=viewFixture(),m=createRoomTimeline(),viewport=new EventTarget(),panelClasses=new Set(),panel={following:false,classList:{contains(name){return name==='media-following'?panel.following:panelClasses.has(name)},toggle(name,enabled){if(enabled)panelClasses.add(name);else panelClasses.delete(name)}}};let growth=0;
  viewport.innerHeight=600;viewport.scrollY=0;viewport.getComputedStyle=()=>({overflowY:'visible'});viewport.scrollBy=(_x,delta)=>{viewport.scrollY+=delta};
  document.defaultView=viewport;document.body={};document.documentElement={};f.container.ownerDocument=document;f.container.closest=()=>panel;f.container.getBoundingClientRect=()=>({top:-viewport.scrollY,bottom:580+growth-viewport.scrollY,height:580+growth});
  const view=createTimelineView(f.container,f.announcement,f.latest,()=>f.status,()=>{}),a=transcript('a',0,1000),b=transcript('b',1000,2000),c=transcript('c',2000,3000);m.addTranscript(a);view.render(m.reconcile([],[],[a]));
  const body=f.container.children[0].children[1],append=body.append.bind(body);body.append=(...nodes)=>{growth+=100;append(...nodes)};
- viewport.dispatchEvent(new Event('wheel'));panel.following=true;view.render(m.reconcile([],[],[a]));panel.following=false;
+ viewport.dispatchEvent(new Event('wheel'));assert(panelClasses.has('reader-anchoring'));panel.following=true;view.render(m.reconcile([],[],[a]));panel.following=false;
  m.addTranscript(b);view.render(m.reconcile([],[],[a,b]));assert.equal(viewport.scrollY,80);viewport.dispatchEvent(new Event('scroll'));
- m.addTranscript(c);view.render(m.reconcile([],[],[a,b,c]));assert.equal(viewport.scrollY,180);
+ m.addTranscript(c);view.render(m.reconcile([],[],[a,b,c]));assert.equal(viewport.scrollY,180);view.clear();assert(!panelClasses.has('reader-anchoring'));
+});
+test('director counts only signed transcript words and verifies the live decoded image cache',()=>{
+ const oldRect=Node.prototype.getBoundingClientRect;
+ Node.prototype.getBoundingClientRect=function(){return {top:0,bottom:200,height:200,width:300}};
+ try{
+  const f=viewFixture();
+  const viewport={innerHeight:844,scrollY:0,getComputedStyle:()=>({overflowY:'visible',display:'block',visibility:'visible',opacity:'1'}),addEventListener(){}};
+  f.container.ownerDocument={defaultView:viewport};f.container.closest=()=>null;
+  const words=Array.from({length:60},(_,i)=>`word${i}`),members=Array.from({length:4},(_,i)=>({id:`t${i}`,text:words.slice(i*15,i*15+15).join(' '),startMs:i*10000,endMs:i*10000+5000,signature:`sig${i}`,revision:0}));
+  const item={key:'passage',type:'transcript',value:{members}};f.view.render([item]);
+  const candidate=f.view.directorCandidates().find(c=>c.key==='passage');assert.equal(candidate.words,60);assert(candidate.readable);
+  const buttons=[];const collect=n=>{if(n.dataset.action==='correct-transcript')buttons.push(n);n.children.forEach(collect)};collect(f.container);assert.equal(buttons.length,4);assert(buttons.every(button=>button.hidden));
+  const card={...clip('c'),manifest:{sha256:'a'}},still={clipId:'c',manifestSha256:'a',expiresAtMs:Date.now()+10000,issuedAtMs:1000,atMs:1500,width:640,height:360};
+  f.status.card=card;f.status.picture={url:'blob:picture',available:true,busy:false};f.view.render([{key:'image:c',type:'image',value:still}]);
+  const image=find(f.container,n=>n.tag==='img');image.complete=true;image.naturalWidth=640;
+  assert(f.view.directorCandidates()[0].readable);f.status.picture={available:true,busy:false};
+  assert.equal(image.getAttribute('src'),'blob:picture');assert.equal(f.view.directorCandidates()[0].readable,false);
+ }finally{Node.prototype.getBoundingClientRect=oldRect}
+});
+test('wheel after focused composer anchors reading card until input resumes',()=>{
+ let y=0;const listeners={};globalThis.document={activeElement:null,body:{},documentElement:{},createElement:tag=>new Node(tag)};
+ const viewport={innerHeight:844,get scrollY(){return y},scrollBy(_x,delta){y+=delta},getComputedStyle:()=>({overflowY:'visible'}),addEventListener(type,fn){(listeners[type]??=[]).push(fn)}};
+ const container=new Node('ol');container.ownerDocument={defaultView:viewport,body:document.body,documentElement:document.documentElement,get activeElement(){return document.activeElement}};container.closest=()=>null;container.getBoundingClientRect=()=>({top:-y,bottom:1200-y,height:1200});
+ const composer=new Node('textarea');composer.getBoundingClientRect=()=>({top:500+(container.children.length-1)*120-y,bottom:540+(container.children.length-1)*120-y,height:40});document.activeElement=composer;composer.parent=new Node();
+ const view=createTimelineView(container,new Node(),new Node('button'),()=>({available:0,local:false,busy:false}),()=>{});
+ const a={key:'a',type:'text',value:text('a')},b={key:'b',type:'text',value:text('b')},c={key:'c',type:'text',value:text('c')};view.render([a]);
+ const marker=container.children[0];marker.getBoundingClientRect=()=>({top:300-y,bottom:380-y,height:80});const before=marker.getBoundingClientRect().top;
+ listeners.wheel[0]({});view.render([a,b]);assert.equal(marker.getBoundingClientRect().top,before);assert.equal(document.activeElement,composer);
+ const inputBefore=composer.getBoundingClientRect().top;listeners.input[0]({target:composer});view.render([a,b,c]);assert.equal(composer.getBoundingClientRect().top,inputBefore);assert.equal(document.activeElement,composer);
 });

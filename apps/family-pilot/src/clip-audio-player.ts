@@ -12,6 +12,7 @@ type Context = {
   acquire: (id: string, origin?: 'auto' | 'manual') => void;
   release: () => void;
   beforeClear?: () => void;
+  onAutomaticEnd?: () => void;
   onUserPause?: () => void;
   onUserPlay?: () => void;
   changed: () => void;
@@ -117,7 +118,7 @@ export function createClipAudioPlayer(ctx: Context) {
         const current = () => selected?.url === url && stamp === epoch;
         on('play', () => { if (current() && !audio.paused) { take(id); paused = blocked = userPaused = false; userEvent(ctx.onUserPlay); ctx.status('Playing shared audio.'); notify(); } });
         on('pause', () => { if (current() && !audio.ended) { playAttempt++; const newlyPaused = !userPaused; paused = userPaused = true; if (newlyPaused) userEvent(ctx.onUserPause); ctx.status('Audio paused. Press Play this audio to continue.'); notify(); } });
-        on('ended', () => { if (current()) { clearPlayer(); paused = blocked = false; ctx.status('Audio clip finished.'); release(); notify(); } });
+        on('ended', () => { if (current()) { const automatic=origin==='auto';clearPlayer(); paused = blocked = false; ctx.status('Audio clip finished.'); release(); if(automatic)ctx.onAutomaticEnd?.();notify(); } });
         on('error', () => { if (current()) { stop('This audio clip could not play. Choose another clip.'); } });
         const expiry = setTimeout(() => { if (current()) stop('Audio clip expired.'); }, Math.max(1, card.expiresAtMs - now()));
         selected = {card, url, timer: expiry, handlers}; audio.src = url;

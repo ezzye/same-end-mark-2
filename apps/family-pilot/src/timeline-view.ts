@@ -10,6 +10,7 @@ import type {ClipReplay} from './clip-replay-contract';
 import {stillId,type ClipStillCard} from './clip-still-contract';
 import type {ClipAudioAssetCard} from './clip-audio-asset-contract';
 import {clipPresentation,sharedClipTime} from './clip-presentation';
+import {directorEntryEligible,directorWordCount,directorStillCurrent,type DirectorCandidate} from './stream-director-policy';
 import {captureTimelineScroll,restoreTimelineScroll,scrollTimelineLatest} from './timeline-scroll-anchor';
 
 export type ClipAction='get'|'skip'|'play';
@@ -30,14 +31,35 @@ const setText=(node:HTMLElement,text:string)=>{if(node.textContent!==text)node.t
 
 /** Keyed updates keep existing controls and the reader's scroll anchor intact. */
 export function createTimelineView(container:HTMLOListElement, announce:HTMLElement, latest:HTMLButtonElement,
-  state:(id:string)=>ClipState, action:(id:string,kind:ClipAction,presentation?:ClipReplay)=>void, correct?:(id:string,text:string)=>void, canCorrect:()=>boolean=()=>false, commentaryAction?:(id:string,kind:'edit'|'remove',text?:string)=>void, commentaryState:(entry:CommentaryEntry)=>'current'|'unknown'|'stale'=()=> 'unknown',matchAction?:(id:string,kind:'edit'|'remove',text?:string)=>void,pictureAction?:(id:string)=>void,replayAction?:(id:string)=>void,audioOptions?:TimelineAudioOptions) {
-  const rows=new Map<string,Row>();let announcementVersion=0,readerIntent=false,ownedScrollY:number|undefined,ownedElementScrollTop:number|undefined;
+  state:(id:string)=>ClipState, action:(id:string,kind:ClipAction,presentation?:ClipReplay)=>void, correct?:(id:string,text:string)=>void, canCorrect:()=>boolean=()=>false, commentaryAction?:(id:string,kind:'edit'|'remove',text?:string)=>void, commentaryState:(entry:CommentaryEntry)=>'current'|'unknown'|'stale'=()=> 'unknown',matchAction?:(id:string,kind:'edit'|'remove',text?:string)=>void,pictureAction?:(id:string)=>void,replayAction?:(id:string)=>void,audioOptions?:TimelineAudioOptions, directorScroll?:{ownsWindow:()=>boolean;ownsElement:()=>boolean;mark:()=>void}) {
+  const rows=new Map<string,Row>();let announcementVersion=0,readerIntent=false,preferReaderAnchor=false,ownedScrollY:number|undefined,ownedElementScrollTop:number|undefined;
   const viewport=container.ownerDocument?.defaultView;
-  const mediaFollowing=()=>!!container.closest?.('#session-panel')?.classList.contains('media-following');
-  for(const kind of ['wheel','touchmove'])viewport?.addEventListener(kind,()=>{readerIntent=true;ownedScrollY=undefined;ownedElementScrollTop=undefined},{passive:true,capture:true});
-  viewport?.addEventListener('keydown',event=>{if(['ArrowUp','ArrowDown','PageUp','PageDown','Home','End'].includes(event.key)){readerIntent=true;ownedScrollY=undefined;ownedElementScrollTop=undefined}},true);
-  viewport?.addEventListener('scroll',()=>{if(ownedScrollY!==undefined&&Math.abs(viewport.scrollY-ownedScrollY)<1){ownedScrollY=undefined;return}ownedScrollY=undefined;if(!mediaFollowing())readerIntent=true},{passive:true});
-  container.addEventListener('scroll',()=>{if(ownedElementScrollTop!==undefined&&Math.abs(container.scrollTop-ownedElementScrollTop)<1){ownedElementScrollTop=undefined;return}ownedElementScrollTop=undefined;if(!mediaFollowing())readerIntent=true},{passive:true});
+  const panel=container.closest?.('#session-panel');
+  const mediaFollowing=()=>!!panel?.classList.contains('media-following');
+  // Keep only the chosen card's path eligible for native anchoring; synchronous
+  // compensation remains the fallback when native anchoring is unavailable.
+  let editingIntent=false;
+  const excluded=new Set<Element>();
+  const clearReaderPath=()=>{for(const element of excluded)element.classList.remove('reader-anchor-excluded');excluded.clear()};
+  const refreshReaderPath=()=>{
+    clearReaderPath();
+    if(!preferReaderAnchor||!panel)return;
+    const candidates=[...rows.values()].map(row=>row.element);
+    const chosen=captureTimelineScroll(container,candidates,true)?.anchor;
+    if(!chosen||!candidates.includes(chosen as HTMLLIElement)||!panel.contains(chosen))return;
+    let node:Element=chosen;
+    while(node!==panel){const parent:Element|null=node.parentElement;if(!parent)break;for(const sibling of parent.children)if(sibling!==node){sibling.classList.add('reader-anchor-excluded');excluded.add(sibling)}node=parent}
+  };
+  const preferReader=(value:boolean)=>{preferReaderAnchor=value;panel?.classList.toggle('reader-anchoring',value);refreshReaderPath()};
+  const isEditing=(target:EventTarget|null)=>{const element=target as HTMLElement|null;return !!element&&(element.matches?.('input, textarea, select')||element.isContentEditable)};
+  const navigate=()=>{editingIntent=false;readerIntent=true;preferReader(true);ownedScrollY=undefined;ownedElementScrollTop=undefined};
+  for(const kind of ['wheel','touchmove'])viewport?.addEventListener(kind,navigate,{passive:true,capture:true});
+  viewport?.addEventListener('pointerdown',event=>{if(!isEditing(event.target))editingIntent=false},true);
+  viewport?.addEventListener('keydown',event=>{if(isEditing(event.target)){editingIntent=true;preferReader(false);return}if(['ArrowUp','ArrowDown','PageUp','PageDown','Home','End'].includes(event.key))navigate()},true);
+  viewport?.addEventListener('input',()=>{editingIntent=true;preferReader(false)},true);
+  viewport?.addEventListener('focusin',event=>{editingIntent=isEditing(event.target);preferReader(false)},true);
+  viewport?.addEventListener('scroll',()=>{if(directorScroll?.ownsWindow())return;if(ownedScrollY!==undefined&&Math.abs(viewport.scrollY-ownedScrollY)<1){ownedScrollY=undefined;return}ownedScrollY=undefined;if(!mediaFollowing()&&!editingIntent){readerIntent=true;preferReader(true)}},{passive:true});
+  container.addEventListener('scroll',()=>{if(directorScroll?.ownsElement())return;if(ownedElementScrollTop!==undefined&&Math.abs(container.scrollTop-ownedElementScrollTop)<1){ownedElementScrollTop=undefined;return}ownedElementScrollTop=undefined;if(!mediaFollowing()&&!editingIntent){readerIntent=true;preferReader(true)}},{passive:true});
   container.addEventListener('focusin',event=>{const target=event.target as Element|null;if(!target?.closest?.('#clip-playback, #audio-playback'))readerIntent=true});
   function matchRow(entry:MatchUpdate):MatchRow {
     const element=document.createElement('li'),label=document.createElement('small'),heading=document.createElement('strong'),body=document.createElement('p'),edit=document.createElement('button'),remove=document.createElement('button');
@@ -162,9 +184,11 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const disabled:Record<ClipAction,boolean>={get:local||available===0,skip:false,play:!local&&available===0};
     for(const kind of ['get','skip','play'] as const){const button=row.buttons[kind],isDisabled=String(disabled[kind]),label=`${kind==='get'?'Get clip':kind==='skip'?'Skip':'Play'}: ${card.caption}`;if(button.getAttribute('aria-disabled')!==isDisabled)button.setAttribute('aria-disabled',isDisabled);if(button.getAttribute('aria-label')!==label)button.setAttribute('aria-label',label)}
   }
+  let directorItems:readonly TimelineItem[]=[];
   function render(items:readonly TimelineItem[]){
+    directorItems=items;
     if(mediaFollowing())readerIntent=false;
-    const snapshot=captureTimelineScroll(container,[...rows.values()].map(row=>row.element));
+    const snapshot=captureTimelineScroll(container,[...rows.values()].map(row=>row.element),preferReaderAnchor);
     const bottom=container.scrollHeight-container.scrollTop-container.clientHeight<=24;
     const top=container.getBoundingClientRect().top,keys=new Set(items.map(item=>item.key));
     const anchor=[...rows].filter(([key])=>keys.has(key)).map(([,row])=>row.element).find(node=>node.isConnected&&node.getBoundingClientRect().bottom>top);
@@ -185,10 +209,32 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       else if(item.type==='transcript'&&row.type==='transcript'){const result=updateTranscript(row,item.value,active);removedFocus=result.removedFocus||removedFocus;if(result.added&&items.at(-1)?.key===item.key)added=true}
     }
     if(removedFocus){try{latest.focus({preventScroll:true})}catch{latest.focus()}setText(announce,'An item is no longer available.');}
-    if(snapshot){const beforeElement=container.scrollTop,windowPosition=restoreTimelineScroll(snapshot,added,readerIntent);if(windowPosition!==undefined)ownedScrollY=windowPosition;if(Math.abs(container.scrollTop-beforeElement)>=1)ownedElementScrollTop=container.scrollTop;}
+    if(preferReaderAnchor)refreshReaderPath();
+    if(snapshot){const beforeElement=container.scrollTop,windowPosition=restoreTimelineScroll(snapshot,added,readerIntent);if(windowPosition!==undefined)ownedScrollY=windowPosition;if(Math.abs(container.scrollTop-beforeElement)>=1)ownedElementScrollTop=container.scrollTop;if(windowPosition!==undefined||Math.abs(container.scrollTop-beforeElement)>=1)directorScroll?.mark();}
     else if(bottom&&added)container.scrollTop=container.scrollHeight;
     else if(anchor?.isConnected&&before!==undefined)container.scrollTop+=anchor.getBoundingClientRect().top-before;
   }
-  latest.addEventListener('click',()=>{readerIntent=false;const result=scrollTimelineLatest(container);if(result?.surface==='document')ownedScrollY=result.position;else if(result?.surface==='element')ownedElementScrollTop=result.position;else container.scrollTop=container.scrollHeight});
-  return {render,audioMediaTarget(id:string){const row=rows.get(`audio:${id}`);return row?.type==='audio'&&row.element.dataset.parentClipId===id?row.media:undefined},mediaTarget(selection:{clipId:string;replayId?:string}){const row=rows.get(selection.replayId?`replay:${selection.replayId}`:`clip:${selection.clipId}`);return row&&(row.type==='clip'||row.type==='replay')&&((row.type==='clip'&&row.element.dataset.clipId===selection.clipId)||(row.type==='replay'&&row.element.dataset.parentClipId===selection.clipId))?row.media:undefined},announce(kind:'text'|'clip'|'transcript'|'replay'|'audio'){const version=announcementVersion;queueMicrotask(()=>{if(version===announcementVersion){setText(announce,'');setText(announce,kind==='replay'?'An earlier highlight is available again.':kind==='text'?'New message.':kind==='clip'?'New clip.':kind==='audio'?'New clip audio.':'New automatic transcript.')}})},clear(){announcementVersion++;readerIntent=false;ownedScrollY=undefined;ownedElementScrollTop=undefined;for(const row of rows.values())row.element.remove();rows.clear();setText(announce,'');}};
+  latest.addEventListener('click',()=>{readerIntent=false;editingIntent=false;preferReader(false);const result=scrollTimelineLatest(container);if(result?.surface==='document')ownedScrollY=result.position;else if(result?.surface==='element')ownedElementScrollTop=result.position;else container.scrollTop=container.scrollHeight;directorScroll?.mark()});
+  function directorCandidates():DirectorCandidate[]{
+    return [...directorItems].reverse().flatMap(item=>{
+      const row=rows.get(item.key);if(!row||!row.element.isConnected)return [];
+      const kind=item.type==='match'?item.value.kind:item.type==='text'?'chat':item.type;
+      if(kind!=='image'&&kind!=='transcript'&&kind!=='commentary'&&kind!=='score'&&kind!=='editorial'&&kind!=='chat')return [];
+      if(!directorEntryEligible(item,item.type==='commentary'?commentaryState(item.value):'current'))return [];
+      const content=row.type==='transcript'||row.type==='commentary'||row.type==='match'?row.body:row.type==='text'?row.body:undefined;
+      const bodyText=item.type==='transcript'?item.value.members.map(member=>member.text).join(' '):content?.textContent||'';
+      const words=directorWordCount(bodyText,row.type==='match'?row.heading.textContent||'':'');
+      const rect=row.element.getBoundingClientRect(), viewport=container.ownerDocument.defaultView;
+      const style=viewport?.getComputedStyle(row.element);
+      const visible=!!style&&style.display!=='none'&&style.visibility==='visible'&&Number(style.opacity)!==0&&!row.element.hidden;
+      const containerStyle=viewport?.getComputedStyle(container);
+      const nested=!!containerStyle&&['auto','scroll','overlay'].includes(containerStyle.overflowY)&&container.scrollHeight>container.clientHeight;
+      const height=nested?Math.min(viewport?.innerHeight||0,container.clientHeight):viewport?.innerHeight||0;
+      const readable=!!viewport&&visible&&rect.height>0&&rect.height<=height-16&&
+        (row.type==='image'?row.picture.isConnected&&directorStillCurrent(row.picture.getAttribute('src'),item.type==='image'?state(stillId(item.value)).picture?.url:undefined)&&row.picture.complete&&row.picture.naturalWidth>0:!!words);
+      const version=item.type==='transcript'?item.value.members.map(member=>member.signature).join(':'):item.type==='text'?item.key:'signature' in item.value?item.value.signature:item.key;
+      return [{key:item.key,kind,words,readable,version}];
+    });
+  }
+  return {render,directorCandidates,directorTarget(key:string){return rows.get(key)?.element},audioMediaTarget(id:string){const row=rows.get(`audio:${id}`);return row?.type==='audio'&&row.element.dataset.parentClipId===id?row.media:undefined},mediaTarget(selection:{clipId:string;replayId?:string}){const row=rows.get(selection.replayId?`replay:${selection.replayId}`:`clip:${selection.clipId}`);return row&&(row.type==='clip'||row.type==='replay')&&((row.type==='clip'&&row.element.dataset.clipId===selection.clipId)||(row.type==='replay'&&row.element.dataset.parentClipId===selection.clipId))?row.media:undefined},announce(kind:'text'|'clip'|'transcript'|'replay'|'audio'){const version=announcementVersion;queueMicrotask(()=>{if(version===announcementVersion){setText(announce,'');setText(announce,kind==='replay'?'An earlier highlight is available again.':kind==='text'?'New message.':kind==='clip'?'New clip.':kind==='audio'?'New clip audio.':'New automatic transcript.')}})},clear(){directorItems=[];announcementVersion++;readerIntent=false;editingIntent=false;preferReader(false);ownedScrollY=undefined;ownedElementScrollTop=undefined;for(const row of rows.values())row.element.remove();rows.clear();setText(announce,'');}};
 }

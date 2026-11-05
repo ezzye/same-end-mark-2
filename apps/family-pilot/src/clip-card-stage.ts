@@ -7,6 +7,8 @@ type Options = {
   jump: HTMLButtonElement;
   target: (selection: Selection) => HTMLElement | undefined;
   ready: () => boolean;
+  ownsDirectorScroll?: () => boolean;
+  moveOwned?: (target:HTMLElement) => void;
   onFollowingMediaChange?: (active: boolean) => void;
 };
 
@@ -50,6 +52,7 @@ export function createClipCardStage(options: Options) {
   });
   viewport?.addEventListener('scroll', () => {
     lastObservedScrollY = viewport.scrollY;
+    if (options.ownsDirectorScroll?.()) return;
     if (ownScrollPosition !== undefined && Math.abs(viewport.scrollY - ownScrollPosition) < 1) {
       ownScrollPosition = undefined;
       return;
@@ -82,7 +85,7 @@ export function createClipCardStage(options: Options) {
     const target = options.target(selected);
     if (!target) return;
     following = true;
-    options.media.scrollIntoView({ block: 'nearest' });
+    if(options.moveOwned)options.moveOwned(options.media);else options.media.scrollIntoView({ block: 'nearest' });
     ownScrollPosition = viewport?.scrollY;
     lastObservedScrollY = viewport?.scrollY;
     revealedKey = key(selected);
