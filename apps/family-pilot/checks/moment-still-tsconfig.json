@@ -1,0 +1,4 @@
+{
+  "extends": "../tsconfig.json",
+  "include": ["./moment-still-browser-fixture.ts"]
+}

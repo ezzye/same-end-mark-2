@@ -9,7 +9,7 @@ const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve
 const still={bytes:Uint8Array.of(1),width:1,height:1,atMs:4};
 function fixture(){
  const cards=new Map(),calls={read:[],extract:[],publish:[],committed:[],status:[]},h={live:true};
- h.extract=async(card,parts,signal)=>{calls.extract.push({card,parts,signal});return still};globalThis.__stillControllerTest=h;
+ h.extract=async(card,parts,signal,focus)=>{calls.extract.push({card,parts,signal,focus});return still};globalThis.__stillControllerTest=h;
  const context={current:()=>h.live,card:id=>cards.get(id),read:async(id,signal)=>{calls.read.push({id,signal});return {card:cards.get(id),parts:[Uint8Array.of(2),Uint8Array.of(3)]}},publish:async(card,picture,signal,current)=>{calls.publish.push({card,picture,signal,current});if(current())calls.committed.push(card)},status:s=>calls.status.push(s)};
  const controller=createClipStillController();controller.attach(context);
  return {h,calls,cards,context,controller,add(id){const card={clipId:id,signature:`signed-${id}`,expiresAtMs:Date.now()+60000};cards.set(id,card);return card}};
@@ -32,3 +32,13 @@ for(const stage of ['read','extract','publish'])test(`changes while ${stage} is 
 });
 test('retains only the latest pending card while a read is active',async()=>{const f=fixture(),first=f.add('first'),old=f.add('old'),latest=f.add('latest'),d=deferred();f.context.read=(id,signal)=>{f.calls.read.push({id,signal});return id==='first'?d.promise:Promise.resolve({card:f.cards.get(id),parts:[]})};f.controller.enable(true);f.controller.enqueue(first);f.controller.enqueue(old);f.controller.enqueue(latest);assert.deepEqual(f.calls.read.map(x=>x.id),['first']);d.resolve({card:first,parts:[]});await tick();await tick();assert.deepEqual(f.calls.read.map(x=>x.id),['first','latest']);assert.deepEqual(f.calls.committed.map(c=>c.clipId),['first','latest']);f.controller.detach()});
 test('optional extraction or publish failure leaves clip ready and reports safe status',async()=>{for(const stage of ['extract','publish']){const f=fixture(),card=f.add(stage);if(stage==='extract')f.h.extract=async()=>{throw Error('busy')};else f.context.publish=async()=>{throw Error('failure')};f.controller.enable(true);f.controller.enqueue(card);await tick();assert.equal(f.cards.get(stage),card);assert.equal(f.calls.committed.length,0);assert(f.calls.status.some(s=>s.includes('clip and its caption are still ready')));f.controller.detach()}});
+
+test('pending focus is cloned and stays paired with its card and signature',async()=>{
+ const f=fixture(),first=f.add('first-focus'),latest=f.add('latest-focus'),d=deferred();
+ f.context.read=(id,signal)=>id===first.clipId?d.promise:Promise.resolve({card:f.cards.get(id),parts:[]});
+ f.controller.enable(true);const initial={startMs:1000,endMs:2000},focus={startMs:24000,endMs:36000};
+ f.controller.enqueue(first,initial);f.controller.enqueue(latest,focus);initial.startMs=0;focus.startMs=0;focus.endMs=1;
+ d.resolve({card:first,parts:[]});await tick();await tick();
+ assert.deepEqual(f.calls.extract.map(x=>[x.card.clipId,x.focus]),[['first-focus',{startMs:1000,endMs:2000}],['latest-focus',{startMs:24000,endMs:36000}]]);
+ f.controller.detach();
+});

@@ -9,6 +9,7 @@ import {createClipReplayRoom} from './clip-replay-room';
 import {clipPresentation} from './clip-presentation';
 import {createClipStillRoom} from './clip-still-room';
 import {createClipStillController} from './clip-still-controller';
+import type {ClipFocus} from './clip-focus';
 import {createClipPictureViewer} from './clip-picture-viewer';
 import {createClipEnrichmentReader} from './clip-enrichment-reader';
 import type {ClipCaptionEntry} from './clip-caption-room';
@@ -147,7 +148,7 @@ const clipCaptionController=createClipCaptionController();
 const audioController=createClipAudioAssetController();
 const clipStillController=createClipStillController();
 const clipDescriptions=new Map<string,ClipCaptionEntry>();
-const pendingSpeechCaptions=new Map<string,{source:TranscriptSource;focus?:{startMs:number;endMs:number}}>();
+const pendingSpeechCaptions=new Map<string,{source:TranscriptSource;focus?:ClipFocus}>();
 const clipReader=createClipEnrichmentReader((id,signal)=>clips.audioInput(id,signal),id=>clips.list().find(c=>c.clipId===id)?.signature);
 const stills=createClipStillRoom(()=>renderClips());
 const audioAssets=createClipAudioAssets(card=>{if(timeline.addAudio(card))timelineView.announce('audio')});
@@ -160,11 +161,11 @@ async function publishClip(caption:string,objects:MediaInput[],duration:number,s
  const speechSource=transcriptSource;
  const card=await clips.publish(caption,objects,duration,signal,current);
  if(card){
-  clipStillController.enqueue(card);
   const startMs=context?Math.floor(Math.max(0,context.cueMediaStartMs-context.sourceStartMs)):0;
-  const endMs=context?Math.ceil(Math.min(duration,context.cueMediaEndMs-context.sourceStartMs)):0;
-  // Caption the selected event's audio rather than unrelated bookends of a longer clip.
+  const endMs=context?Math.ceil(Math.min(card.durationMs,context.cueMediaEndMs-context.sourceStartMs)):0;
+  // Use the same clip-relative event for its picture and sampled-audio caption.
   const focus=context?.hint&&endMs>startMs?{startMs,endMs}:undefined;
+  clipStillController.enqueue(card,focus);
   if(speechSource&&speechSource===transcriptSource&&!speechSource.signal.aborted){
    for(const id of pendingSpeechCaptions.keys())if(!clips.list().some(c=>c.clipId===id))pendingSpeechCaptions.delete(id);
    if(pendingSpeechCaptions.size<128)pendingSpeechCaptions.set(card.clipId,{source:speechSource,focus});
