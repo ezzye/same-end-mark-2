@@ -22,7 +22,8 @@
     "test:picture-presets": "node checks/picture-presets-browser.mjs",
     "prepare:transcription": "node scripts/prepare-asr-model.mjs",
     "test:dense:convergence": "node --test checks/dense-room-convergence.test.mjs",
-    "test:audio:convergence": "node --test checks/audio-adversarial.test.mjs"
+    "test:audio:convergence": "node --test checks/audio-adversarial.test.mjs",
+    "test:transcript:durability": "node --test checks/transcript-durability.test.mjs"
   },
   "dependencies": {
     "@noble/curves": "2.4.0",

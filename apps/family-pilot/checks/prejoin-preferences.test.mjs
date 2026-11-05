@@ -11,7 +11,7 @@ const stubs={
  './clip-enrichment-reader':`export const createClipEnrichmentReader=read=>({read,clear(){}})`,
  './match-room':`export const createMatchRoom=()=>({attach(){},detach(){},clearLeave(){},list:()=>[],score:()=>undefined,ready(){},receive:()=>false,forgetPeer(){}})`,
  './match-context-view':`export const createMatchContextView=()=>({render(){},reset(){},destroy(){}})`,
- './room-message-budget':`export const createRoomMessageBudget=send=>({send,clear(){},forget(){}})`,
+ './room-message-budget':`export const createRoomMessageBudget=send=>({send,clear(){},forget(){},discardTranscripts(options){globalThis.__clip?.transcriptDiscards?.push(options)}})`,
  './clip-caption-controller':`export const createClipCaptionController=()=>({attach(){},detach(){},resetSource(){},enqueue(){},enable(){}})`,
  './clip-caption-room':`export const createClipCaptionRoom=()=>({attach(){},detach(){},clear(){},list:()=>[],request(){},ready(){},receive:()=>false,forgetPeer(){}})`,
  './ai-request-queue':`export const createAiRequestQueue=()=>({attach(){},detach(){},setInterval(){},request(){}})`,
