@@ -13,6 +13,31 @@ export function createClipRoom(added?:(card:ClipCard)=>void){
  const emitAdded=(card:ClipCard)=>{try{added?.(card)}catch{/* Rendering observers cannot undo an accepted clip. */}};
  let ctx:Context|undefined,version=0,busy=false;const disk=createClipDisk();const syncing=new Map<string,number>(), lastSync=new Map<string,{wall:number;mono:number}>();const diskOnly=new Set<string>(), evictedDiskCards=new Map<string,number>();const cards=new Map<string,ClipCard>(),stored=new Map<string,Stored>(),availability=new Map<string,Map<string,{wall:number;mono:number}>>(), pins=new Map<string,Set<symbol>>();let used=0, lastRefresh: {wall:number;mono:number}|undefined;
  const check=(c:Context,v:number)=>{if(ctx!==c||v!==version||!c.current())throw new DOMException('Clip cancelled','AbortError')};
+ // Enrichment already coalesces reads; permit one bounded waiter behind a room
+ // operation, while keeping the same single owner through manifest verification.
+ let idleWaiter:{wake:()=>void;cancel:()=>void}|undefined;
+ function finishBusy(c:Context,v:number){
+  if(ctx!==c||version!==v)return;
+  busy=false;const waiter=idleWaiter;idleWaiter=undefined;waiter?.wake();notify();
+ }
+ function cancelIdleWaiter(){const waiter=idleWaiter;idleWaiter=undefined;waiter?.cancel()}
+ function waitForIdle(c:Context,v:number,id:string,signal:AbortSignal,started:{wall:number;mono:number}):Promise<void>{
+  check(c,v);if(signal.aborted)throw new DOMException('Clip cancelled','AbortError');
+  const card=cards.get(id);if(!card||card.expiresAtMs<=Date.now())throw Error('Clip expired');
+  const remaining=30000-elapsed(started);
+  if(remaining<=0)throw Error('Clip preparation timed out waiting for the current operation');
+  if(idleWaiter)throw Error('Clip enrichment waiter limit reached');
+  return new Promise((resolve,reject)=>{
+   let finished=false;let timer:ReturnType<typeof setTimeout>;
+   const finish=(error?:Error)=>{if(finished)return;finished=true;clearTimeout(timer);signal.removeEventListener('abort',onAbort);if(idleWaiter===waiter)idleWaiter=undefined;error?reject(error):resolve()};
+   const onAbort=()=>finish(new DOMException('Clip cancelled','AbortError'));
+   const waiter={wake:()=>finish(),cancel:onAbort};idleWaiter=waiter;
+   signal.addEventListener('abort',onAbort,{once:true});
+   timer=setTimeout(()=>finish(Error('Clip preparation timed out waiting for the current operation')),Math.max(1,Math.min(remaining,card.expiresAtMs-Date.now())));
+   if(signal.aborted)onAbort();
+  });
+ }
+
  const stamp=()=>({wall:Date.now(),mono:typeof performance==='undefined'?Date.now():performance.now()});
  const elapsed=(from:{wall:number;mono:number},to=stamp())=>Math.max(0,to.wall-from.wall,to.mono-from.mono);
  const protectedIds=()=>new Set([...pins.keys(),...(ctx?.protectedClipIds?.()||[])]);
@@ -74,7 +99,7 @@ export function createClipRoom(added?:(card:ClipCard)=>void){
  function tick(){const current=ctx,clock=stamp();if(current?.current())for(const peer of current.peers()){const previous=lastSync.get(peer);if(!previous||elapsed(previous,clock)>=45000){lastSync.set(peer,clock);void announce(peer).catch(()=>{})}}const before=[...availability.values()].reduce((n,claims)=>n+claims.size,0);purge();if(before!==[...availability.values()].reduce((n,claims)=>n+claims.size,0))notify();if(!lastRefresh||elapsed(lastRefresh,clock)>=CLIP_INVENTORY_REFRESH_MS){lastRefresh=clock;void refreshInventory().catch(()=>{})}}
  function removed(ids:string[]){const gone=ids.filter(id=>!hasLocal(id));for(const id of gone)diskOnly.delete(id);if(gone.length){withdraw(gone);notify()}}
  function diskContext(c:Context,v:number){return {roomId:c.roomId,sourceKey:c.sourceKey,engine:c.engine,current:()=>ctx===c&&version===v&&c.current(),status:(message:string)=>{if(ctx===c&&version===v)c.storageStatus?.(message)},released:(hashes:string[])=>{if(ctx===c&&version===v)dropReleased(c,hashes)},removed:(ids:string[])=>{if(ctx===c&&version===v)removed(ids)}}}
- function attach(c:Context){ctx=c;version++;lastSync.clear();lastRefresh=undefined;disk.rebind(diskContext(c,version));purge();notify()}
+ function attach(c:Context){cancelIdleWaiter();ctx=c;version++;lastSync.clear();lastRefresh=undefined;disk.rebind(diskContext(c,version));purge();notify()}
  async function restore(){const c=ctx;if(!c)return;const v=version;purge();for(const item of stored.values()){for(const part of item.items){check(c,v);const actual=await c.engine.put({...part.descriptor,bytes:part.bytes});check(c,v);if(actual.infoHash!==part.descriptor.infoHash||actual.sha256!==part.descriptor.sha256)throw Error('Clip restoration failed')}if(!item.items.every(x=>c.engine.has(x.descriptor.infoHash)))throw Error('Clip no longer available')}notify()}
  async function publish(caption:string,objects:MediaInput[],durationMs:number,signal:AbortSignal,ownerCurrent:()=>boolean=()=>true){
   const c=ctx;if(!c?.privateKey||busy)throw Error('Clip capture unavailable');const v=version;const assertCurrent=()=>{check(c,v);if(signal.aborted||!ownerCurrent())throw new DOMException('Clip cancelled','AbortError')};busy=true;notify();const added:string[]=[];let committed=false;try{
@@ -104,7 +129,7 @@ export function createClipRoom(added?:(card:ClipCard)=>void){
     throw error;
    }
    emitAdded(card);broadcast(card);if(c.canForward()&&(authorized||stored.has(clipId)))broadcast({type:'clip-have',clipIds:[clipId]});notify();return card;
-  }finally{if(!committed&&ctx===c&&v===version)dropHashes(added);if(ctx===c&&v===version){busy=false;notify()}}
+  }finally{if(!committed&&ctx===c&&v===version)dropHashes(added);finishBusy(c,v)}
  }
  function receive(peer:string,raw:string){
   const c=ctx;if(!c||!c.current()||!c.peers().includes(peer)||encoder.encode(raw).length>4096)return false;
@@ -132,7 +157,7 @@ export function createClipRoom(added?:(card:ClipCard)=>void){
  async function download(id:string,signal:AbortSignal,onProgress?:(progress:ClipProgress)=>void){
   const release=pin(id);try{return await downloadInner(id,signal,onProgress)}finally{release()}
  }
- async function downloadInner(id:string,signal:AbortSignal,onProgress?:(progress:ClipProgress)=>void){const c=ctx;if(!c||busy)throw Error('Another clip operation is in progress');const v=version;purge();const card=cards.get(id);if(!card)throw Error('Clip expired');const assertCurrent=()=>{check(c,v);if(signal.aborted||card.expiresAtMs<=Date.now()||cards.get(id)!==card)throw new DOMException('Clip expired or cancelled','AbortError')};const report=(verifiedBytes:number,source:'peer'|'local')=>{assertCurrent();try{onProgress?.({clipId:id,verifiedBytes,totalBytes:card.totalBytes,source})}catch{/* Progress observers cannot affect accepted data. */}};const cached=stored.get(id);if(cached){assertCurrent();report(card.totalBytes,'local');assertCurrent();return cached.items.slice(1).map(x=>x.bytes)}if(disk.has(id)){busy=true;notify();try{const bytes=await disk.readClip(id,signal);assertCurrent();report(card.totalBytes,'local');assertCurrent();return bytes}finally{if(v===version){busy=false;notify()}}}planMemory(card.totalBytes+card.manifest.lengthBytes);busy=true;notify();const added:string[]=[];let committed=false;try{
+ async function downloadInner(id:string,signal:AbortSignal,onProgress?:(progress:ClipProgress)=>void,reserved=false){const c=ctx;if(!c||busy&&!reserved)throw Error('Another clip operation is in progress');const v=version;purge();const card=cards.get(id);if(!card)throw Error('Clip expired');const assertCurrent=()=>{check(c,v);if(signal.aborted||card.expiresAtMs<=Date.now()||cards.get(id)!==card)throw new DOMException('Clip expired or cancelled','AbortError')};const report=(verifiedBytes:number,source:'peer'|'local')=>{assertCurrent();try{onProgress?.({clipId:id,verifiedBytes,totalBytes:card.totalBytes,source})}catch{/* Progress observers cannot affect accepted data. */}};const cached=stored.get(id);if(cached){assertCurrent();report(card.totalBytes,'local');assertCurrent();return cached.items.slice(1).map(x=>x.bytes)}if(disk.has(id)){if(!reserved){busy=true;notify()}try{const bytes=await disk.readClip(id,signal);assertCurrent();report(card.totalBytes,'local');assertCurrent();return bytes}finally{if(!reserved)finishBusy(c,v)}}planMemory(card.totalBytes+card.manifest.lengthBytes);if(!reserved){busy=true;notify()}const added:string[]=[];let committed=false;try{
   const suppliers=()=>c.peers().filter(p=>availability.get(p)?.has(id));const source=suppliers();if(!source.length)throw Error('Clip is not currently available from connected peers');
   const manifestBytes=await c.engine.fetch(card.manifest,source,signal);added.push(card.manifest.infoHash);check(c,v);if(signal.aborted)throw new DOMException('Clip cancelled','AbortError');const manifest=validateClipManifest(JSON.parse(decoder.decode(manifestBytes)),card);
   const parts:{descriptor:ObjectDescriptor;bytes:Uint8Array}[]=[{descriptor:card.manifest,bytes:manifestBytes}];let verifiedBytes=0,reportedBytes=0;for(const descriptor of manifest.objects){
@@ -157,21 +182,27 @@ export function createClipRoom(added?:(card:ClipCard)=>void){
    throw error;
   }
   if(c.canForward()&&(authorized||stored.has(id)))broadcast({type:'clip-have',clipIds:[id]});notify();return parts.slice(1).map(x=>x.bytes);
- }finally{if(!committed&&ctx===c&&v===version)dropHashes(added);if(ctx===c&&v===version){busy=false;notify()}}}
+ }finally{if(!committed&&ctx===c&&v===version)dropHashes(added);if(!reserved)finishBusy(c,v)}}
  async function audioInput(id:string,signal:AbortSignal){
   const c=ctx,v=version;if(!c)throw Error('Clip unavailable');
-  const release=pin(id);try{const parts=await download(id,signal);check(c,v);purge();const card=cards.get(id);if(!card||signal.aborted)throw Error('Clip expired or cancelled');
+  const release=pin(id),started=stamp();let ownsBusy=false,waited=false;
+  try{
+   while(busy){waited=true;await waitForIdle(c,v,id,signal,started);check(c,v)}
+   if(waited&&elapsed(started)>=30000)throw Error('Clip preparation timed out waiting for the current operation');
+   check(c,v);if(signal.aborted)throw new DOMException('Clip cancelled','AbortError');
+   busy=true;ownsBusy=true;notify();
+   const parts=await downloadInner(id,signal,undefined,true);check(c,v);purge();const card=cards.get(id);if(!card||signal.aborted)throw Error('Clip expired or cancelled');
   const cached=stored.get(id),entry=cached?.items[0]||await disk.load(card.manifest.infoHash);check(c,v);
   if(!entry||!await verifyObjectBytes(entry.bytes,card.manifest))throw Error('Clip manifest integrity failed');
   const manifest=validateClipManifest(JSON.parse(decoder.decode(entry.bytes)),card);
   for(let i=0;i<parts.length;i++){check(c,v);if(signal.aborted||card.expiresAtMs<=Date.now())throw Error('Clip expired or cancelled');if(!await verifyObjectBytes(parts[i],manifest.objects[i]))throw Error('Clip audio integrity failed')}
-  check(c,v);if(signal.aborted||card.expiresAtMs<=Date.now())throw Error('Clip expired or cancelled');return {card,parts};}finally{release()}
+  check(c,v);if(signal.aborted||card.expiresAtMs<=Date.now())throw Error('Clip expired or cancelled');return {card,parts};}finally{release();if(ownsBusy)finishBusy(c,v)}
  }
  function dropReleased(c:Context,hashes:string[]){if(ctx===c)dropHashes(hashes)}
  function offload(id:string,c:Context){const item=stored.get(id);if(!item)return;stored.delete(id);diskOnly.add(id);used-=item.items.reduce((n,x)=>n+x.bytes.length,0);dropHashes(item.items.map(x=>x.descriptor.infoHash))}
- async function enableStorage(){const c=ctx;if(!c||busy)throw Error('Finish the current clip operation first');const v=version;busy=true;notify();try{const restored=await disk.enable(diskContext(c,v));check(c,v);for(const card of restored){if(evictedDiskCards.has(card.clipId))continue;const old=cards.get(card.clipId);if(!old&&makeCardRoom(card)){cards.set(card.clipId,card);diskOnly.add(card.clipId);emitAdded(card)}}for(const [id,item] of [...stored]){if(await disk.save(item.card,item.items,undefined,[...protectedIds()])){check(c,v);offload(id,c)}}for(const id of c.peers())void announce(id);notify()}finally{if(v===version){busy=false;notify()}}}
+ async function enableStorage(){const c=ctx;if(!c||busy)throw Error('Finish the current clip operation first');const v=version;busy=true;notify();try{const restored=await disk.enable(diskContext(c,v));check(c,v);for(const card of restored){if(evictedDiskCards.has(card.clipId))continue;const old=cards.get(card.clipId);if(!old&&makeCardRoom(card)){cards.set(card.clipId,card);diskOnly.add(card.clipId);emitAdded(card)}}for(const [id,item] of [...stored]){if(await disk.save(item.card,item.items,undefined,[...protectedIds()])){check(c,v);offload(id,c)}}for(const id of c.peers())void announce(id);notify()}finally{finishBusy(c,v)}}
  function closeStorage(){const ids=[...cards.keys()].filter(id=>disk.has(id));if(ctx)dropReleased(ctx,disk.hashes());disk.close();removed(ids)}
  async function deleteStorage(roomId:string,sourceKey:string){closeStorage();await deleteClipStorage(roomId,sourceKey)}
  async function clearStorage(){await disk.clear();notify()}
- return {attach,restore,publish,receive,canSend,tick,download,audioInput,enableStorage,deleteStorage,clearStorage,closeStorage,storageEnabled:()=>disk.enabled,authorizeObject:async(hash:string)=>await disk.authorize(hash)||[...stored.values()].some(item=>item.items.some(part=>part.descriptor.infoHash===hash)),loadObject:(hash:string)=>disk.load(hash),get diskBytes(){return disk.bytes},ready(id:string){send(id,{type:'clip-hello'})},forgetPeer(id:string){lastSync.delete(id);if(availability.delete(id))notify()},available(id:string){purge();if(!ctx||!cards.has(id))return 0;return ctx.peers().filter(peer=>availability.get(peer)?.has(id)).length},list(){purge();return [...cards.values()]},has(id:string){purge();return cards.has(id)&&hasLocal(id)},get used(){purge();return used},get busy(){return busy},ownsObject(hash:string){return [...stored.values()].some(item=>item.items.some(part=>part.descriptor.infoHash===hash))||disk.hasHash(hash)},canServeHash(hash:string){purge();return [...stored.values()].some(item=>item.items.some(part=>part.descriptor.infoHash===hash))||disk.hasHash(hash)},clear(){version++;ctx=undefined;disk.close();diskOnly.clear();evictedDiskCards.clear();cards.clear();stored.clear();availability.clear();pins.clear();lastSync.clear();lastRefresh=undefined;used=0;busy=false},detach(){version++;ctx=undefined;availability.clear();lastSync.clear();lastRefresh=undefined;busy=false}};
+ return {attach,restore,publish,receive,canSend,tick,download,audioInput,enableStorage,deleteStorage,clearStorage,closeStorage,storageEnabled:()=>disk.enabled,authorizeObject:async(hash:string)=>await disk.authorize(hash)||[...stored.values()].some(item=>item.items.some(part=>part.descriptor.infoHash===hash)),loadObject:(hash:string)=>disk.load(hash),get diskBytes(){return disk.bytes},ready(id:string){send(id,{type:'clip-hello'})},forgetPeer(id:string){lastSync.delete(id);if(availability.delete(id))notify()},available(id:string){purge();if(!ctx||!cards.has(id))return 0;return ctx.peers().filter(peer=>availability.get(peer)?.has(id)).length},list(){purge();return [...cards.values()]},has(id:string){purge();return cards.has(id)&&hasLocal(id)},get used(){purge();return used},get busy(){return busy},ownsObject(hash:string){return [...stored.values()].some(item=>item.items.some(part=>part.descriptor.infoHash===hash))||disk.hasHash(hash)},canServeHash(hash:string){purge();return [...stored.values()].some(item=>item.items.some(part=>part.descriptor.infoHash===hash))||disk.hasHash(hash)},clear(){cancelIdleWaiter();version++;ctx=undefined;disk.close();diskOnly.clear();evictedDiskCards.clear();cards.clear();stored.clear();availability.clear();pins.clear();lastSync.clear();lastRefresh=undefined;used=0;busy=false},detach(){cancelIdleWaiter();version++;ctx=undefined;availability.clear();lastSync.clear();lastRefresh=undefined;busy=false}};
 }
