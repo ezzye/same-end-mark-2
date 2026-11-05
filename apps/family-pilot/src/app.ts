@@ -243,7 +243,7 @@ function enableHostEnrichment(){
  commentaryController.enable($<HTMLInputElement>('commentary-opt-in').checked);
 }
 
-function stopTranscript(){transcriptGeneration++;transcriptAbortCleanup?.();transcriptAbortCleanup=undefined;transcriptPublisher.stop();roomMessages.discardTranscripts({preserveCorrections:true});transcriptPublicationStatus='';transcriptActive=false;commentaryController.resetSource();transcriptLifetime.stop()}
+function stopTranscript(){moments.resetTranscriptContext();transcriptGeneration++;transcriptAbortCleanup?.();transcriptAbortCleanup=undefined;transcriptPublisher.stop();roomMessages.discardTranscripts({preserveCorrections:true});transcriptPublicationStatus='';transcriptActive=false;commentaryController.resetSource();transcriptLifetime.stop()}
 async function startTranscript(source:TranscriptSource){
  stopTranscript();
  const generation=transcriptGeneration,roomSession=session;

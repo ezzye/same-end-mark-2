@@ -115,3 +115,10 @@ test('configuration changes are rejected before exporting a composite', () => {
   const objects = input(); objects[4] = {...objects[4], codecConfigId: 'another-encoder'};
   assert.deepEqual(planContextWindow(objects, cue, clock), {state: 'unavailable', reason: 'input'});
 });
+
+test('split score cue reserves remux headroom and retains the complete cue core',()=>{
+  const plan=planContextWindow(input(),{startMs:17200,endMs:37100},clock);
+  assert.equal(plan.state,'ready');assert.equal(plan.coverage,'partial');
+  const start=plan.objects[1].mediaStartMs,end=plan.objects.at(-1).mediaStartMs+plan.objects.at(-1).durationMs;
+  assert(end-start<=39000);assert(start<=plan.cueMediaStartMs);assert(end>=plan.cueMediaEndMs);
+});

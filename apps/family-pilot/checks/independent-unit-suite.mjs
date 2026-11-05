@@ -73,6 +73,7 @@ export const independentUnitFiles = [
   'paced-room-snapshot.test.mjs',
   'goal-event-cue.test.mjs',
   'score-report-cue.test.mjs',
+  'adjacent-score-cue.test.mjs',
   'transcript-room.test.mjs',
   'live-transcript-publisher.test.mjs',
   'commentary-history.test.mjs',

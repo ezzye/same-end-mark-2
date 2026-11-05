@@ -16,7 +16,7 @@ function harness(extra={}){
   let time=0, options, chooseCount=0;let master=new Stream();const publications=[],calls=[],sources=[];
   const base={track:'muxed',mime:'video/mp4; codecs="avc1.42001e, mp4a.40.2"',codecConfigId:'a'};
   const object=(sequence,size=32)=>({...base,kind:sequence?'media':'init',sequence,mediaStartMs:sequence?(sequence-1)*2000:0,durationMs:sequence?2000:0,bytes:new Uint8Array(size)});
-  const deps={choose:()=>{chooseCount++;if(master.getTracks().some(t=>t.readyState!=='live'))master=new Stream();return Promise.resolve(master)},publisher:async(stream,o)=>{calls.push(stream);options=o;time+=extra.initDelay||0;await o.onObject(object(0));return {stop:async()=>{}}},
+  const deps={choose:()=>{chooseCount++;if(master.getTracks().some(t=>t.readyState!=='live'))master=new Stream();return Promise.resolve(master)},publisher:async(stream,o)=>{calls.push(stream);options=o;time+=extra.initDelay||0;await o.onObject(object(0));return {stop:async()=>{if(extra.fallbackMedia && calls.length>1)await o.onObject({...object(1),durationMs:10000})}}},
     publish:async(...args)=>{publications.push(args)},capacity:()=>({used:0,count:0,busy:false}),current:()=>true,ready:()=>true,sourceChanged:x=>sources.push(x),changed:()=>{},
     now:()=>({mono:time,wall:1_700_000_000_000+time}),setTimer:()=>1,clearTimer:()=>{},
     remux:async objects=>({objects:[...objects],durationMs:objects.at(-1).mediaStartMs+objects.at(-1).durationMs-objects[1].mediaStartMs,sourceStartMs:objects[1].mediaStartMs,sourceEndMs:objects.at(-1).mediaStartMs+objects.at(-1).durationMs}),...extra};
@@ -151,4 +151,20 @@ test('caption approximates the selected source start, not the later queue time',
   assert(publication[0].includes(`about ${expected}`));
   assert(!publication[0].includes(new Date(1_700_000_000_000+30000).toISOString().replace('.000Z','Z')));
   h.controller.stop();
+});
+test('adjacent split score hint covers both source intervals once',async()=>{
+ const h=harness();h.controller.start();await tick();await h.fragments(1,14);h.setTime(28000);
+ h.controller.observeTranscript({id:'split-a',startMs:17200,endMs:27200,text:'Gulfo Green United. Green United now led blue.'});
+ await h.fragments(15,19);h.setTime(38000);h.controller.observeTranscript({id:'split-b',startMs:27200,endMs:37100,text:'city by two goals to one. The referee has stopped'});
+ await h.fragments(20,25);await tick();const scores=h.publications.filter(p=>p[4]?.hint==='score');assert.equal(scores.length,1);assert.equal(scores[0][4].cueMediaStartMs,17200);assert.equal(scores[0][4].cueMediaEndMs,37100);
+ h.controller.observeTranscript({id:'split-b',startMs:27200,endMs:37100,text:'city by two goals to one. The referee has stopped'});await tick();assert.equal(h.publications.filter(p=>p[4]?.hint==='score').length,1);h.controller.stop();
+});
+test('transcript reset clears the previous entry in continuous and active fallback modes',async()=>{
+ for(const fallback of [false,true]){
+  let rejectExport;const h=harness(fallback?{remux:()=>new Promise((_,reject)=>{rejectExport=reject}),fallbackMedia:true}:{});
+  h.controller.start();await tick();await h.fragments(1,5);if(fallback){rejectExport(Error('unsupported'));await tick();await tick()}
+  const origin=fallback?10000:0;h.setTime(origin+2000);h.controller.observeTranscript({id:'a',startMs:0,endMs:1000,text:'Green now led blue.'});h.controller.resetTranscriptContext();h.controller.observeTranscript({id:'b',startMs:1000,endMs:2000,text:'city by two goals to one.'});
+  if(fallback){h.setTime(origin+10000);h.controller.wake();await tick();await tick()}else{await h.fragments(6,13)}
+  assert(!h.publications.some(p=>p[4]?.hint==='score'||String(p[0]).includes('audio hint: score')),String(fallback));h.controller.stop();
+ }
 });

@@ -1,6 +1,9 @@
 import type {MediaInput} from './contracts';
 
 export const CONTEXT_WINDOW_MAX_MS = 40_000;
+// Reserve one second for packet and edit timing expansion during remux.
+// This is a selection margin, not a guarantee; actual duration is checked independently.
+export const CONTEXT_WINDOW_REMUX_HEADROOM_MS = 1_000;
 export const CONTEXT_WINDOW_INPUT_MAX_BYTES = 3 * 1024 * 1024;
 export const CONTEXT_PADDING_MS = 10_000;
 export const CAPTURE_CLOCK_MAX_SPAN_MS = 4_000;
@@ -101,7 +104,7 @@ export function planContextWindow(
       if (last > first && !follows(media[last - 1], media[last])) break;
       bytes += media[last].bytes.byteLength;
       const left = media[first].mediaStartMs, right = fragmentEnd(media[last]);
-      if (right - left > CONTEXT_WINDOW_MAX_MS || last - first + 1 > 23) break;
+      if (right - left > CONTEXT_WINDOW_MAX_MS - CONTEXT_WINDOW_REMUX_HEADROOM_MS || last - first + 1 > 23) break;
       if (left > cueStart + 5 || right < cueEnd - 5) continue;
       coreSeen = true;
       if (bytes > CONTEXT_WINDOW_INPUT_MAX_BYTES) continue;

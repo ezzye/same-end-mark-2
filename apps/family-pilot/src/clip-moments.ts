@@ -1,3 +1,4 @@
+import {createAdjacentScoreCue} from './adjacent-score-cue';
 import {MOMENT_DRAFT_MS,MOMENT_BASELINE_MS,MOMENT_PUBLICATION_LIMIT,MOMENT_PUBLICATION_WINDOW_MS} from './clip-policy';
 import { isScoreReportCue } from "./score-report-cue";
 import { isGoalEventCue } from "./goal-event-cue";
@@ -62,6 +63,7 @@ type Run = {
   lastBaseline: RoundClock;
   firstQueued: boolean;
   ids: Map<string, number>;
+  adjacentScore: ReturnType<typeof createAdjacentScoreCue>;
 };
 const MIB = 1024 * 1024,
   MAX_LOCAL = 6 * MIB,
@@ -390,6 +392,7 @@ export function createClipMoments(deps: Dependencies) {
         lastBaseline: clock,
         firstQueued: false,
         ids: new Map(),
+        adjacentScore: createAdjacentScoreCue(),
       };
     run = r;
     let selected: Promise<MediaStream>;
@@ -451,13 +454,16 @@ export function createClipMoments(deps: Dependencies) {
       entry.id.length > 128 || typeof entry.text !== "string" || entry.text.length > 500 ||
       !Number.isFinite(entry.startMs) || !Number.isFinite(entry.endMs) || entry.startMs < 0 ||
       entry.endMs <= entry.startMs
-    ) return;
+    ) { r?.adjacentScore.reset(); return; }
     const offset = Math.max(0, now().mono - r.source.mono);
-    if (entry.endMs > offset + 1000 || offset - entry.endMs > 30000 || r.ids.has(entry.id)) return;
+    if (entry.endMs > offset + 1000 || offset - entry.endMs > 30000 || r.ids.has(entry.id)) { r.adjacentScore.reset(); return; }
     r.ids.set(entry.id, offset);
     while (r.ids.size > 256) r.ids.delete(r.ids.keys().next().value!);
-    const hint = hintFor(entry.text);
+    const individual = hintFor(entry.text);
+    const combined = r.adjacentScore.observe(entry, offset, !!individual);
+    const hint = individual || (combined ? "score" : undefined);
     if (!hint) return;
+    if (combined) entry = combined;
     prune(r);
     let best: { overlap: number; draft?: Draft; round?: Round } | undefined;
     const consider = (start: number, end: number, candidate: { draft?: Draft; round?: Round }) => {
@@ -484,6 +490,7 @@ export function createClipMoments(deps: Dependencies) {
     stop,
     wake,
     observeTranscript,
+    resetTranscriptContext(){run?.adjacentScore.reset()},
     stats() {
       const r = run;
       attempts = attempts.filter((t) => roundElapsed(t, now()) < MOMENT_PUBLICATION_WINDOW_MS);
