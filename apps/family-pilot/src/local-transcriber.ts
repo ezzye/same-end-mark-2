@@ -2,10 +2,12 @@ import {ASR_MODEL, ASR_RUNTIME} from '../asr-assets.mjs';
 import {createSharedSpeechWorker, type SpeechLease} from './shared-speech-worker';
 
 type Segment = {text: string; startMs: number; endMs: number};
+/** Local evidence only; never added to the published transcript wire format. */
+export type SpeechWindowEvidence = Readonly<{continuity:number; startMs:number; endMs:number; omittedSegments:number}>;
 type PrepareOptions = {signal?: AbortSignal; onProgress?: (loaded: number, total: number) => void};
 type Options = {
   track: MediaStreamTrack; sourceStartedAt: number; signal?: AbortSignal;
-  onSegment: (segment: Segment) => void;
+  onSegment: (segment: Segment, evidence: SpeechWindowEvidence) => void;
   onState?: (state: string) => void; onError?: (error: Error) => void;
 };
 const RATE = 16000, WINDOW = RATE * 10;
@@ -131,14 +133,16 @@ export async function createLocalTranscriber(options: Options): Promise<{stop():
   options.signal?.addEventListener('abort', cancel, {once: true});
   options.track.addEventListener('ended', ended, {once: true}); clone.addEventListener('ended', ended, {once: true});
 
-  let samples = new Float32Array(WINDOW), used = 0, firstFrame = 0, expectedFrame: number | undefined, anchor: number | undefined;
+  let samples = new Float32Array(WINDOW), used = 0, firstFrame = 0, expectedFrame: number | undefined, anchor: number | undefined, continuity = 0;
   const enqueue = (pcm:Float32Array, startMs:number) => {
+    const windowContinuity=continuity, windowStart=Math.round(startMs), windowEnd=Math.round(startMs+pcm.length/16);
     lease!.submit(pcm, {
       result: result => {
         if (stopped) return;
         try {
+          const evidence=Object.freeze({continuity:windowContinuity,startMs:windowStart,endMs:windowEnd,omittedSegments:result.omittedSegments});
           for (const segment of result.segments) {
-            options.onSegment({text:segment.text,startMs:Math.round(startMs+segment.startMs),endMs:Math.round(startMs+segment.endMs)});
+            options.onSegment({text:segment.text,startMs:Math.round(startMs+segment.startMs),endMs:Math.round(startMs+segment.endMs)},evidence);
             if (stopped) return;
           }
           if (result.omittedSegments) state('incomplete');
@@ -165,7 +169,7 @@ export async function createLocalTranscriber(options: Options): Promise<{stop():
         if (m?.type !== 'pcm' || !(m.pcm instanceof ArrayBuffer) || m.pcm.byteLength !== 2048 * 4 || !Number.isSafeInteger(m.frame) || m.frame < 0) throw Error('Invalid shared audio samples.');
         const block = new Float32Array(m.pcm);
         if (anchor === undefined) anchor = Math.max(0, performance.now() - options.sourceStartedAt - block.length / 16) - m.frame / 16;
-        if (expectedFrame !== undefined && m.frame !== expectedFrame) { used = 0; state('behind'); }
+        if (expectedFrame !== undefined && m.frame !== expectedFrame) { used = 0; continuity++; state('behind'); }
         if (!used) firstFrame = m.frame;
         for (let index = 0; index < block.length;) {
           const count = Math.min(WINDOW - used, block.length - index);

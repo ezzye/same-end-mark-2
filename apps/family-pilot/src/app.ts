@@ -27,6 +27,7 @@ import {prepareLocalTranscriber,localTranscriberPrepared,localTranscriberSupport
 import {createTranscriptRoom} from './transcript-room';
 import {createClipRounds} from './clip-rounds';
 import {createClipContextMoments, type ClipLocalContext} from './clip-context-moments';
+import {createTranscriptCueContext} from './transcript-cue-context';
 import {createStoryConnection} from './story-connection';
 import {createRoomTimeline} from './room-timeline';
 import {createTimelineView} from './timeline-view';
@@ -252,11 +253,12 @@ async function startTranscript(source:TranscriptSource){
  if(!localTranscriberPrepared()){speechReadiness.update(source);return}
  if(source.signal.aborted)return;
  const current=()=>generation===transcriptGeneration&&session===roomSession&&transcriptEnabled()&&!source.signal.aborted;
+ const cueContext=createTranscriptCueContext();
  const sourceEnded=()=>{if(generation===transcriptGeneration&&session===roomSession){stopTranscript();transcriptStatus('Transcription stopped when the shared source ended.')}};
  source.signal.addEventListener('abort',sourceEnded,{once:true});
  transcriptAbortCleanup=()=>source.signal.removeEventListener('abort',sourceEnded);
  transcriptPublisher.start({current,publish:transcripts.publish,status:text=>{if(current()){transcriptPublicationStatus=text;renderTranscriptStatus()}}});
- try{await transcriptLifetime.start(source.signal,signal=>createLocalTranscriber({track:source.track!,sourceStartedAt:source.startedAt,signal,onSegment:s=>{if(current()){moments.observeTranscript({id:`${generation}:${s.startMs}:${s.endMs}`,...s});transcriptPublisher.enqueue(s)}},onState:state=>{if(generation===transcriptGeneration&&session===roomSession){if(state==='listening')transcriptActive=true;transcriptStatus(state==='behind'?'Transcription fell behind and some shared audio was skipped.':state==='incomplete'?'Some speech could not be timed and was left out. Transcription is continuing.':state==='timing-adjusted'?'Some word times were trimmed to the shared audio window. Transcription is continuing.':state==='listening'?'Transcribing shared audio locally in English.':'Transcription: '+state)}},onError:()=>{if(generation===transcriptGeneration&&session===roomSession){stopTranscript();transcriptStatus('Local transcription stopped after an error. Clips can continue.')}}}));}catch{if(generation===transcriptGeneration&&session===roomSession){stopTranscript();transcriptStatus('Local transcription could not start. Clips can continue.')}}
+ try{await transcriptLifetime.start(source.signal,signal=>createLocalTranscriber({track:source.track!,sourceStartedAt:source.startedAt,signal,onSegment:(s,evidence)=>{if(current()){const cue=cueContext.observe(evidence);if(cue.reset)moments.resetTranscriptContext();if(cue.usable)moments.observeTranscript({id:`${generation}:${s.startMs}:${s.endMs}`,...s});transcriptPublisher.enqueue(s)}},onState:state=>{if(generation===transcriptGeneration&&session===roomSession){if(state==='behind'||state==='incomplete'){cueContext.reset();moments.resetTranscriptContext()}if(state==='listening')transcriptActive=true;transcriptStatus(state==='behind'?'Transcription fell behind and some shared audio was skipped.':state==='incomplete'?'Some speech could not be timed and was left out. Transcription is continuing.':state==='timing-adjusted'?'Some word times were trimmed to the shared audio window. Transcription is continuing.':state==='listening'?'Transcribing shared audio locally in English.':'Transcription: '+state)}},onError:()=>{if(generation===transcriptGeneration&&session===roomSession){stopTranscript();transcriptStatus('Local transcription stopped after an error. Clips can continue.')}}}));}catch{if(generation===transcriptGeneration&&session===roomSession){stopTranscript();transcriptStatus('Local transcription could not start. Clips can continue.')}}
 }
 function transcriptStatus(text:string){transcriptActivityStatus=text;renderTranscriptStatus()}
 function renderTranscriptStatus(){const el=$('transcript-status');if(el)el.textContent=transcriptActivityStatus+(transcriptActive&&transcriptPublicationStatus?' '+transcriptPublicationStatus:'')}

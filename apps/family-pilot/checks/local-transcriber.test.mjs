@@ -77,3 +77,62 @@ test('invalid omission counts fail closed without ending the shared source',asyn
   assert.equal(errors,1);assert.equal(f.workers[0].terminated,true);assert.equal(f.original.readyState,'live');
  }finally{await f.close()}
 });
+
+test('a delayed pre-gap result keeps its own window continuity and omission evidence',async()=>{
+ const f=await fixture();try{
+  await f.module.prepareLocalTranscriber();const seen=[];
+  const run=await f.start({onSegment:(segment,evidence)=>seen.push({segment,evidence})});
+  const worker=f.workers[0],node=f.nodes[0];let frame=0;
+  const blocks=count=>{for(let n=0;n<count;n++){node.port.onmessage({data:{type:'pcm',frame,pcm:new Float32Array(2048).fill(.1).buffer}});frame+=2048}};
+  blocks(79);frame+=512;blocks(79); // 32ms missing; discard the partial old window.
+  worker.emit({type:'result',id:1,segments:[{text:'Green now lead blue.',startMs:9000,endMs:10000}],memoryBytes:681902080});
+  worker.emit({type:'result',id:2,segments:[{text:'city by two goals to one.',startMs:0,endMs:1000}],omittedSegments:1,memoryBytes:681902080});
+  assert.equal(seen.length,2);assert(seen[0].evidence,'window evidence is required');
+  assert.notEqual(seen[0].evidence.continuity,seen[1].evidence.continuity);
+  assert.equal(seen[0].evidence.omittedSegments,0);assert.equal(seen[1].evidence.omittedSegments,1);
+  assert(seen.every(x=>Object.isFrozen(x.evidence)));
+  const gap=seen[1].evidence.startMs-seen[0].evidence.endMs;
+  assert(gap>0&&gap<250,'this small missing interval would otherwise satisfy adjacent-cue timing');
+  await run.stop();assert.equal(f.original.readyState,'live');
+ }finally{await f.close()}
+});
+
+const cueBundle=await build({stdin:{contents:"export {createTranscriptCueContext} from './src/transcript-cue-context';export {createAdjacentScoreCue} from './src/adjacent-score-cue';export {createLiveTranscriptPublisher} from './src/live-transcript-publisher';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
+const {createTranscriptCueContext,createAdjacentScoreCue,createLiveTranscriptPublisher}=await import('data:text/javascript;base64,'+Buffer.from(cueBundle.outputFiles[0].text).toString('base64'));
+test('real producer evidence preserves both transcripts but prevents a late result joining across missing audio',async()=>{
+ for(const gap of [false,true]){
+  const f=await fixture();let publisher;try{
+   await f.module.prepareLocalTranscriber();const scope=createTranscriptCueContext(),adjacent=createAdjacentScoreCue(),seen=[],published=[];let cues=0;
+   publisher=createLiveTranscriptPublisher();publisher.start({current:()=>true,publish:async text=>{published.push(text)},status(){}});
+   const run=await f.start({onState:state=>{if(state==='behind'||state==='incomplete'){scope.reset();adjacent.reset()}},onSegment:(segment,evidence)=>{
+    seen.push({segment,evidence});const decision=scope.observe(evidence);if(decision.reset)adjacent.reset();if(decision.usable&&adjacent.observe({id:String(seen.length),...segment},30000,false))cues++;publisher.enqueue(segment);
+   }});
+   const worker=f.workers[0],node=f.nodes[0];let frame=0;
+   const blocks=count=>{for(let n=0;n<count;n++){node.port.onmessage({data:{type:'pcm',frame,pcm:new Float32Array(2048).fill(.1).buffer}});frame+=2048}};
+   blocks(79);if(gap)frame+=512;blocks(79);
+   worker.emit({type:'result',id:1,segments:[{text:'Green now lead blue.',startMs:9000,endMs:10000}],memoryBytes:681902080});
+   worker.emit({type:'result',id:2,segments:[{text:'city by two goals to one.',startMs:0,endMs:1000}],memoryBytes:681902080});
+   for(let i=0;i<60&&!published.join(' ').includes('city by two');i++)await new Promise(r=>setTimeout(r,10));
+   assert.equal(seen.length,2);assert(seen.every(x=>x.evidence.omittedSegments===0));assert.equal(cues,gap?0:1);
+   const unprotected=createAdjacentScoreCue();unprotected.observe({id:'a',...seen[0].segment},30000,false);assert(unprotected.observe({id:'b',...seen[1].segment},30000,false),'the original small-gap timing rule alone accepts this pair');
+   assert(published.join(' ').includes('Green now lead blue.'));assert(published.join(' ').includes('city by two goals to one.'));
+   await run.stop();assert.equal(f.original.readyState,'live');
+  }finally{publisher?.stop();await f.close()}
+ }
+});
+test('backward PCM frames start independent evidence rather than reusing the old continuity',async()=>{
+ const f=await fixture();try{
+  await f.module.prepareLocalTranscriber();const seen=[];const run=await f.start({onSegment:(s,e)=>seen.push(e)}),worker=f.workers[0],node=f.nodes[0];let frame=0;
+  const blocks=()=>{for(let n=0;n<79;n++){node.port.onmessage({data:{type:'pcm',frame,pcm:new Float32Array(2048).fill(.1).buffer}});frame+=2048}};
+  blocks();frame=0;blocks();worker.emit({type:'result',id:1,segments:[{text:'before',startMs:0,endMs:1000}],memoryBytes:681902080});worker.emit({type:'result',id:2,segments:[{text:'after',startMs:0,endMs:1000}],memoryBytes:681902080});
+  assert.equal(seen.length,2);assert.notEqual(seen[0].continuity,seen[1].continuity);assert(f.states.includes('behind'));await run.stop();
+ }finally{await f.close()}
+});
+test('a zero-segment omitted batch still reports incomplete before later speech',async()=>{
+ const f=await fixture();try{
+  await f.module.prepareLocalTranscriber();const seen=[];const run=await f.start({onSegment:(s,e)=>seen.push({s,e})}),worker=f.workers[0],node=f.nodes[0];let frame=0;
+  const blocks=()=>{for(let n=0;n<79;n++){node.port.onmessage({data:{type:'pcm',frame,pcm:new Float32Array(2048).fill(.1).buffer}});frame+=2048}};
+  blocks();worker.emit({type:'result',id:1,segments:[],omittedSegments:1,memoryBytes:681902080});assert.equal(seen.length,0);assert.equal(f.states.at(-1),'incomplete');
+  blocks();worker.emit({type:'result',id:2,segments:[{text:'later valid text',startMs:0,endMs:1000}],memoryBytes:681902080});assert.equal(seen.length,1);assert.equal(seen[0].e.omittedSegments,0);await run.stop();
+ }finally{await f.close()}
+});
