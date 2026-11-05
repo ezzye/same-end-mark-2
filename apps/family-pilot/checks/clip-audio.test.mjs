@@ -23,6 +23,23 @@ test('fixed first and last non-overlapping ranges and bounded PCM come from deco
  assert(windows.every(w=>w.pcm.every(x=>x===.25||x===0)&&w.pcm.filter(x=>x===.25).length>w.pcm.length*.999));assert.equal(h.blob.size,3);assert.equal(h.closed,314);assert.equal(h.disposed,1);
 });
 
+test('focus samples central events and clip edges within two ten-second windows',async()=>{
+ const h=fixture(),focus={startMs:44500,endMs:45500};
+ const windows=await decodeClipAudio(card(90000),parts(),new AbortController().signal,focus);
+ assert.deepEqual(h.ranges,[[35,45],[45,55]]);
+ assert.deepEqual(windows.map(({startMs,endMs})=>({startMs,endMs})),clipAudioRanges(90000,focus));
+ assert.deepEqual(clipAudioRanges(90000,{startMs:0,endMs:1000}),[{startMs:0,endMs:10000},{startMs:10000,endMs:20000}]);
+ assert.deepEqual(clipAudioRanges(90000,{startMs:89000,endMs:90000}),[{startMs:70000,endMs:80000},{startMs:80000,endMs:90000}]);
+ assert.deepEqual(clipAudioRanges(90000,{startMs:20000,endMs:60000}),[{startMs:20000,endMs:30000},{startMs:50000,endMs:60000}]);
+ assert.deepEqual(clipAudioRanges(8000,{startMs:3000,endMs:4000}),[{startMs:0,endMs:8000}]);
+});
+
+test('invalid focus falls back to the default samples',()=>{
+ const fallback=clipAudioRanges(90000);
+ for(const focus of [{startMs:NaN,endMs:10},{startMs:0,endMs:Infinity},{startMs:-1,endMs:10},{startMs:10,endMs:10},{startMs:11,endMs:10},{startMs:0,endMs:90001},{startMs:1.5,endMs:10},{}])
+  assert.deepEqual(clipAudioRanges(90000,focus),fallback);
+});
+
 test('subsecond and silent decoded ranges are skipped, not offered for inference',async()=>{
  const h=fixture();assert.deepEqual(await decodeClipAudio(card(999),parts(),new AbortController().signal),[]);assert.equal(h.closed,16);
  h.samples=async function*(start,end){for(let i=0;i<16000;i+=1024)yield h.sample(start+i/16000,start+Math.min(i+1024,16000)/16000,{copyTo(dst){dst.fill(0)}})};

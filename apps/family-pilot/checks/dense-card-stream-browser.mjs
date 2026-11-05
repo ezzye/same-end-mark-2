@@ -9,7 +9,7 @@ import {createControlServer} from '../server.mjs';
 import {launchOwnedBrowser} from './owned-browser.mjs';
 
 const executablePath=process.env.PILOT_BROWSER, version=process.env.PILOT_VERSION;
-const reportPath=process.env.PILOT_REPORT, publicMode=process.env.PILOT_PUBLIC==='1';
+const reportPath=process.env.PILOT_REPORT, publicMode=process.env.PILOT_PUBLIC==='1', diagnosticOnly=process.env.PILOT_DENSE_DIAGNOSTIC_ONLY==='1';
 assert(executablePath?.startsWith('/') && version && reportPath?.startsWith('/'));
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const walk=async dir=>(await readdir(dir,{recursive:true,withFileTypes:true}))
@@ -49,7 +49,7 @@ async function collectFailureStates(){
         const v=document.querySelector('#clip-player'), rect=v?.getBoundingClientRect(), card=v?.closest('li[data-entry-type]');
         const p=window.streamProbe;
         return {
-          captureCount:p?.captures.length||0,lastCadenceVideo:p?.cadenceVideoSample||null,playAttempts:p?.plays.length||0,
+          viewportTrace:p?.viewportTrace?{input:p.viewportTrace.input,scroll:p.viewportTrace.scroll,marks:p.viewportTrace.marks}:null,captureCount:p?.captures.length||0,lastCadenceVideo:p?.cadenceVideoSample||null,cadence:p?.cadence?{wanted:p.cadence.wanted,samples:p.cadence.samples,events:p.cadence.events}:null,playAttempts:p?.plays.length||0,
           captures:(p?.captures||[]).map(x=>x.stream.getTracks().map(t=>({kind:t.kind,state:t.readyState}))),
           clones:(p?.clones||[]).map(t=>({kind:t.kind,state:t.readyState})),
           socketStates:(p?.sockets||[]).map(x=>x.readyState),microphone:p?.microphone||0,
@@ -91,7 +91,7 @@ try {
     const context=await owned.browser.newContext(index===1?{viewport:{width:375,height:812},isMobile:true,hasTouch:true}:{viewport:{width:1200,height:900}});
     contexts.push(context);
     await context.addInitScript(()=>{
-      const p=window.streamProbe={captures:[],clones:[],microphone:0,urls:[],revoked:[],plays:[],soundClicks:[],resumeClicks:[],sockets:[],privateSignalling:0};
+      const p=window.streamProbe={captures:[],clones:[],microphone:0,urls:[],blobMeta:new Map(),revoked:[],plays:[],soundClicks:[],resumeClicks:[],sockets:[],privateSignalling:0};
       const clone=MediaStreamTrack.prototype.clone, streamClone=MediaStream.prototype.clone;
       MediaStreamTrack.prototype.clone=function(){const t=Reflect.apply(clone,this,[]);p.clones.push(t);return t};
       MediaStream.prototype.clone=function(){const s=Reflect.apply(streamClone,this,[]);p.clones.push(...s.getTracks());return s};
@@ -101,20 +101,38 @@ try {
       };
       if(navigator.mediaDevices)navigator.mediaDevices.getUserMedia=async()=>{p.microphone++;throw Error('Microphone forbidden in fixture')};
       const make=URL.createObjectURL.bind(URL), revoke=URL.revokeObjectURL.bind(URL);
-      URL.createObjectURL=x=>{const u=make(x);if(x instanceof Blob)p.urls.push(u);return u};
+      URL.createObjectURL=x=>{const u=make(x);if(x instanceof Blob){p.urls.push(u);p.blobMeta.set(u,{bytes:x.size,type:x.type.slice(0,80)})}return u};
       URL.revokeObjectURL=u=>{p.revoked.push(u);return revoke(u)};
-      let inSoundClick=false;
+      let inSoundClick=false,inResumeClick=false;
       document.addEventListener('click',event=>{
-        if(event.target.closest?.('#watch-resume'))p.resumeClicks.push({trusted:event.isTrusted,at:Date.now()});
+        if(event.target.closest?.('#watch-resume')){p.resumeClicks.push({trusted:event.isTrusted,at:Date.now()});inResumeClick=event.isTrusted;setTimeout(()=>{inResumeClick=false},0)}
         if(event.target.closest?.('#stream-sound')){
           p.soundClicks.push({trusted:event.isTrusted,at:Date.now()});inSoundClick=event.isTrusted;
           setTimeout(()=>{inSoundClick=false},0);
         }
       },true);
+      // A bounded rolling history keeps the last sixteen seconds even if a card
+      // takes a minute to arrive. IDs stay in page memory; reports contain only
+      // the arrival index and whether the mounted card is the requested one.
+      const snapshot=(event)=>{const v=document.querySelector('#clip-player'),card=v?.closest('li[data-entry-type]'),r=v?.getBoundingClientRect(),id=card?.dataset.clipId||card?.dataset.parentClipId, arrivals=p.arrivals||[];return {at:Date.now(),event,cardType:card?.dataset.entryType||null,cardIndex:id?arrivals.findIndex(x=>x.id===id)+1:0,wantedMounted:!!p.cadence?.expected&&id===p.cadence.expected,time:v?.currentTime??null,duration:Number.isFinite(v?.duration)?v.duration:null,frames:v?.getVideoPlaybackQuality?.().totalVideoFrames??null,paused:v?.paused??null,ended:v?.ended??null,muted:v?.muted??null,readyState:v?.readyState??null,networkState:v?.networkState??null,error:v?.error?.code??null,srcPresent:!!(v?.currentSrc||v?.getAttribute('src')),blob:p.blobMeta.get(v?.currentSrc||v?.getAttribute('src'))||null,scrollY,focusedId:/^[a-zA-Z0-9_-]{1,80}$/.test(document.activeElement?.id||'')?document.activeElement.id:null,playingJumpHidden:document.querySelector('#stream-playing-jump')?.hidden??null,videoHidden:!!v?.classList.contains('hidden'),resumeHidden:document.querySelector('#watch-resume')?.hidden??null,watchHidden:document.querySelector('#watch-status')?.hidden??null,highlightFinished:/highlight finished/i.test(document.querySelector('#watch-status')?.textContent||''),rect:r?{top:r.top,bottom:r.bottom,width:r.width,height:r.height}:null,viewport:{width:innerWidth,height:innerHeight}}};
+      // Separate input and scroll rings keep intentional gestures visible when
+      // frequent programmatic/layout scroll events occur. Only navigation keys
+      // and fixed element metadata are retained, never field values or URLs.
+      p.viewportTrace=null;
+      const tracePush=(list,item)=>{list.push(item);if(list.length>256)list.shift()};
+      const traceState=(type,target,extra={})=>{const t=target instanceof Element?target:null,v=document.querySelector('#clip-player'),r=v?.getBoundingClientRect(),card=v?.closest('li[data-entry-type]'),id=card?.dataset.clipId||card?.dataset.parentClipId,arrivals=p.arrivals||[];return {at:Date.now(),type,targetId:/^[a-zA-Z0-9_-]{1,80}$/.test(t?.id||'')?t.id:null,targetType:t?.tagName?.toLowerCase()||null,withinTimeline:!!t?.closest('#room-timeline'),withinPlayback:!!t?.closest('#clip-player, [data-entry-type=clip], [data-entry-type=replay], #watch-resume, #stream-playing-jump'),scrollY,cardIndex:id?arrivals.findIndex(x=>x.id===id)+1:0,cardType:card?.dataset.entryType||null,playerHidden:!!v?.classList.contains('hidden'),rect:r?{top:r.top,bottom:r.bottom,width:r.width,height:r.height}:null,viewport:{width:innerWidth,height:innerHeight},...extra}};
+      p.traceBegin=()=>{p.viewportTrace={input:[],scroll:[],marks:[]};tracePush(p.viewportTrace.marks,traceState('trace-begin',document.activeElement))};
+      p.traceMark=label=>{if(p.viewportTrace)tracePush(p.viewportTrace.marks,traceState(String(label).slice(0,40),document.activeElement))};
+      for(const type of ['wheel','touchstart','touchmove','touchend','pointerdown','focusin','keydown','scroll'])document.addEventListener(type,e=>{if(!p.viewportTrace)return;if(type==='keydown'&&!['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','PageUp','PageDown','Home','End',' '].includes(e.key))return;const extra={trusted:e.isTrusted,...(type==='keydown'?{key:e.key}:{}),...(type==='wheel'?{deltaY:e.deltaY}:{}),...(type==='pointerdown'?{pointerType:e.pointerType}:{} )};tracePush(type==='scroll'?p.viewportTrace.scroll:p.viewportTrace.input,traceState(type,e.target,extra))},{capture:true,passive:true});
+      window.addEventListener('scroll',e=>{if(p.viewportTrace)tracePush(p.viewportTrace.scroll,traceState('window-scroll',document.scrollingElement,{trusted:e.isTrusted}))},{passive:true});
+      p.cadencePush=(list,item)=>{list.push(item);if(list.length>160)list.shift()};
+      p.cadenceStart=wanted=>{if(p.cadence?.timer)clearInterval(p.cadence.timer);const state=p.cadence={wanted,expected:null,samples:[],events:[],timer:null};state.timer=setInterval(()=>p.cadencePush(state.samples,snapshot('sample')),100);p.cadencePush(state.samples,snapshot('start'))};
+      p.cadenceStop=()=>{const c=p.cadence;if(!c)return null;if(c.timer)clearInterval(c.timer);c.timer=null;p.cadencePush(c.samples,snapshot('stop'));return {wanted:c.wanted,samples:c.samples,events:c.events}};
+      for(const type of ['loadstart','loadedmetadata','canplay','play','playing','pause','ended','error','waiting','stalled','seeking','seeked','emptied'])document.addEventListener(type,e=>{if(e.target?.id==='clip-player'&&p.cadence)p.cadencePush(p.cadence.events,{...snapshot(type),trusted:e.isTrusted})},true);
       const play=HTMLMediaElement.prototype.play;
       HTMLMediaElement.prototype.play=function(){
-        if(this.id==='clip-player')p.plays.push({at:Date.now(),inSoundClick,muted:this.muted});
-        return Reflect.apply(play,this,[]);
+        if(this.id==='clip-player'){p.plays.push({at:Date.now(),inSoundClick,muted:this.muted});if(p.cadence)p.cadencePush(p.cadence.events,{...snapshot('play-call'),inSoundClick,inResumeClick,activation:navigator.userActivation.isActive})}
+        const result=Reflect.apply(play,this,[]);if(this.id==='clip-player'&&p.cadence)result?.then?.(()=>{if(p.cadence)p.cadencePush(p.cadence.events,snapshot('play-resolved'))},e=>{if(p.cadence)p.cadencePush(p.cadence.events,{...snapshot('play-rejected'),name:String(e?.name||'Error').slice(0,40)})});return result;
       };
       const WS=WebSocket,wsSend=WS.prototype.send;
       WS.prototype.send=function(data){if(typeof data==='string'&&/card-stream-fixture-|clip-card|clip-replay/.test(data))p.privateSignalling++;return Reflect.apply(wsSend,this,[data])};
@@ -144,7 +162,7 @@ try {
   assert(await viewer.locator('#watch-mode').isHidden());
   await host.click('#start-chat');await host.waitForFunction(()=>!!document.querySelector('#invite-output').value);
   const invite=await host.locator('#invite-output').inputValue();
-  await viewer.fill('#invite-input',invite);await viewer.click('#join');
+  await viewer.fill('#invite-input',invite);await viewer.evaluate(()=>streamProbe.traceBegin());await viewer.click('#join');
   await Promise.all([ready(host),ready(viewer)]);
   assert(await host.locator('#clip-still-opt-in').isChecked(),'still default must survive attachment');
   assert(!(await host.locator('#transcript-opt-in').isChecked()));
@@ -153,7 +171,7 @@ try {
   assert(await viewer.locator('#watch-mode').isHidden());checks.singleStreamAndConsent=true;
 
   await viewer.evaluate(()=>{const seen=new Set();streamProbe.arrivals=[];new MutationObserver(()=>{for(const row of document.querySelectorAll('li[data-entry-type="clip"]')){const id=row.dataset.clipId;if(id&&!seen.has(id)){seen.add(id);streamProbe.arrivals.push({id,at:Date.now()})}}}).observe(document.querySelector('#room-timeline'),{childList:true,subtree:true})});
-  stage='capture-and-first-video';
+  stage='capture-and-first-video';await viewer.evaluate(()=>streamProbe.traceMark('capture-start'));
   await owned.checkpoint('before-card-stream-capture');await host.bringToFront();await host.click('#moments-start');
   await host.waitForFunction(()=>streamProbe.captures[0]?.stream.getVideoTracks().some(t=>t.readyState==='live'),null,{timeout:20000});
   assert(await host.evaluate(()=>streamProbe.captures[0].stream.getAudioTracks().some(t=>t.readyState==='live')),'capture has no shared source audio');
@@ -194,7 +212,7 @@ try {
   checks.imageChatScoreEditorialCards=true;
 
   await viewer.evaluate(()=>window.savedVideo=document.querySelector('#clip-player'));
-  stage='replay';
+  stage='replay';await viewer.evaluate(()=>streamProbe.traceMark('replay-start'));
   // A replay cue for the currently playing clip is intentionally ignored; wait
   // for natural completion before the host shares the same clip again.
   await viewer.waitForFunction(()=>document.querySelector('#clip-player')?.classList.contains('hidden')&&/highlight finished/i.test(document.querySelector('#watch-status')?.textContent||''),null,{timeout:20000});
@@ -204,7 +222,7 @@ try {
   await viewer.waitForFunction(()=>{const v=document.querySelector('#clip-player');return !v.paused&&!v.ended&&v.currentTime>.5&&v.getVideoPlaybackQuality().totalVideoFrames>=5},null,{timeout:15000});
   const replayProgress=await viewer.evaluate(()=>{const v=document.querySelector('#clip-player');return {time:v.currentTime,frames:v.getVideoPlaybackQuality().totalVideoFrames}});
   await viewer.waitForFunction(before=>{const v=document.querySelector('#clip-player');return v===window.savedVideo&&v.closest('li[data-entry-type="replay"]')&&!v.paused&&v.currentTime>before.time+.2&&v.getVideoPlaybackQuality().totalVideoFrames>=before.frames+5},replayProgress,{timeout:5000});
-  stage='paused-intent';
+  stage='paused-intent';await viewer.evaluate(()=>streamProbe.traceMark('pause-intent'));
   // Controlled native pause tests the paused state; it is not a claim that this
   // synthetic pause was a trusted user gesture. The sound clicks are trusted.
   assert.equal(await viewer.locator('#stream-sound').getAttribute('aria-pressed'),'true');
@@ -220,12 +238,17 @@ try {
   observations.soundEnablePreservedPause=true;
   checks.samePlayerMountedInReplay=true;
 
-  stage='regular-unmuted-video';
+  stage='regular-unmuted-video';await viewer.evaluate(()=>streamProbe.traceMark('replay-resume'));
   await viewer.click('#watch-resume');
   await viewer.waitForFunction(()=>document.querySelector('#clip-player')?.classList.contains('hidden')&&/highlight finished/i.test(document.querySelector('#watch-status')?.textContent||''),null,{timeout:20000});
+  await viewer.evaluate(()=>streamProbe.traceMark('replay-finished'));
+  observations.viewportTrace=await viewer.evaluate(()=>({input:streamProbe.viewportTrace.input,scroll:streamProbe.viewportTrace.scroll,marks:streamProbe.viewportTrace.marks}));
+  if(!diagnosticOnly){
   for(let wanted=2;wanted<=3;wanted++){
+    await viewer.evaluate(n=>streamProbe.cadenceStart(n),wanted);
     await viewer.waitForFunction(n=>streamProbe.arrivals.length>=n,wanted,{timeout:80000});
     const id=await viewer.evaluate(n=>streamProbe.arrivals[n-1].id,wanted);
+    await viewer.evaluate(id=>{streamProbe.cadence.expected=id},id);
     await viewer.waitForFunction(id=>{const v=document.querySelector('#clip-player');return v===window.savedVideo&&v.closest('li[data-entry-type="clip"]')?.dataset.clipId===id&&!!v.getAttribute('src')},id,{timeout:15000});
     await viewer.waitForFunction(()=>{const v=document.querySelector('#clip-player');return !v.paused&&v.currentTime>.2||!document.querySelector('#watch-resume').hidden},null,{timeout:10000});
     const permission=await viewer.evaluate(()=>document.querySelector('#clip-player').paused);
@@ -233,12 +256,13 @@ try {
     await viewer.waitForFunction(()=>{const v=document.querySelector('#clip-player'),r=v.getBoundingClientRect();streamProbe.cadenceVideoSample={muted:v.muted,paused:v.paused,time:v.currentTime,frames:v.getVideoPlaybackQuality().totalVideoFrames,top:r.top,bottom:r.bottom,height:innerHeight};return !v.muted&&!v.paused&&v.currentTime>.5&&v.getVideoPlaybackQuality().totalVideoFrames>=5&&r.top>=0&&r.bottom<=innerHeight},null,{timeout:10000});
     await viewer.evaluate(()=>streamTone.max=0);
     await viewer.waitForFunction(()=>{const a=streamTone.a,b=new Float32Array(a.fftSize);a.getFloatTimeDomainData(b);const rms=Math.sqrt(b.reduce((n,v)=>n+v*v,0)/b.length);streamTone.max=Math.max(streamTone.max,rms);return rms>.01},null,{timeout:5000});
-    observations['clip'+wanted]={permissionRequired:permission,decodedToneRms:await viewer.evaluate(()=>streamTone.max)};
+    observations['clip'+wanted]={permissionRequired:permission,decodedToneRms:await viewer.evaluate(()=>streamTone.max),cadence:await viewer.evaluate(()=>streamProbe.cadenceStop())};
   }
   observations.arrivalIntervalsMs=await viewer.evaluate(()=>streamProbe.arrivals.slice(1,3).map((x,i)=>x.at-streamProbe.arrivals[i].at));
   assert(observations.arrivalIntervalsMs.every(ms=>ms>=50000&&ms<=75000),'regular cards were not about a minute apart');
   checks.laterDistinctVideoAndSound=true;checks.threeAutomaticMinuteClips=true;
-  await evidenceScreenshots('success');
+  }
+  await evidenceScreenshots(diagnosticOnly?'diagnostic':'success');
   stage='cleanup';
   await host.click('#moments-stop-global');
   await host.waitForFunction(()=>streamProbe.captures.length===1&&streamProbe.captures.every(x=>x.stream.getTracks().every(t=>t.readyState==='ended'))&&streamProbe.clones.every(t=>t.readyState==='ended'),null,{timeout:15000});
@@ -248,17 +272,17 @@ try {
   checks.captureCleanupAndPrivacy=true;
 } catch(e){failure={stage,name:sanitize(e?.name||'Error'),reason:sanitize(e?.message||'Controlled acceptance failed')};await collectFailureStates();await evidenceScreenshots('failure');process.exitCode=1}
 finally {
-  for(const p of pages)if(!p.isClosed())await bounded(p.evaluate(()=>document.querySelector('#leave')?.click())).catch(()=>errors.push('room-cleanup'));
+  for(const p of pages)if(!p.isClosed())await bounded(p.evaluate(()=>{streamProbe.cadenceStop?.();document.querySelector('#leave')?.click()})).catch(()=>errors.push('room-cleanup'));
   for(const c of contexts)await bounded(c.close()).catch(()=>errors.push('context-cleanup'));
   if(owned)audit=await owned.close().catch(()=>undefined);
   if(control)await bounded(control.close()).catch(()=>errors.push('server-cleanup'));
 }
 const after=await hashes(),unchanged=JSON.stringify(before)===JSON.stringify(after);
 const required=['singleStreamAndConsent','firstVideoVisibleMutedAndAdvancing','trustedSoundAndDecodedTone','imageChatScoreEditorialCards','samePlayerMountedInReplay','laterDistinctVideoAndSound','threeAutomaticMinuteClips','captureCleanupAndPrivacy'];
-const report={passed:!failure&&required.every(x=>checks[x]===true)&&errors.length===0&&audit?.passed&&unchanged,
+const report={diagnosticOnly,passed:!diagnosticOnly&&!failure&&required.every(x=>checks[x]===true)&&errors.length===0&&audit?.passed&&unchanged,
   publicMode,checks,observations,failure,failureStates,errors,inputsUnchanged:unchanged,before,after,audit,
-  scope:'One owned browser on one Mac: one generated capture with three automatic clips about a minute apart and advancing replay playback; bounded two-minute cadence, not full-match coverage.',
+  scope:diagnosticOnly?'One owned browser on one Mac: generated capture and viewport/input trace through first replay; diagnostic only, no cadence acceptance.':'One owned browser on one Mac: one generated capture with three automatic clips about a minute apart and advancing replay playback; bounded two-minute cadence, not full-match coverage.',
   physicalDevices:false,separateNetworks:false,physicalAudibility:false};
 await writeFile(reportPath,JSON.stringify(report,null,2)+'\n',{mode:0o600,flag:'wx'});
 console.log(JSON.stringify({passed:report.passed,checks,failure,errors,inputsUnchanged:unchanged,normalCleanup:audit?.passed}));
-if(!report.passed)process.exitCode=1;
+if(!report.passed&&!diagnosticOnly)process.exitCode=1;if(failure)process.exitCode=1;

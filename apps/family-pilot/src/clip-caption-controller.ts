@@ -1,5 +1,5 @@
 import {randomKey} from './authority';
-import {decodeClipAudio} from './clip-audio';
+import {decodeClipAudio,type ClipAudioFocus} from './clip-audio';
 import {acquireLocalSpeechLease,localTranscriberPrepared} from './local-transcriber';
 import {signClipAudioProof} from './clip-caption-room';
 import {validateCommentaryResult,type CommentaryResult} from './commentary-contract';
@@ -17,20 +17,21 @@ type Context={
 
 /** Optional background work. Publishing the clip never waits for decoding, speech or AI. */
 export function createClipCaptionController(){
-  let ctx:Context|undefined,enabled=false,generation=0,pending:ClipCard|undefined,abort:AbortController|undefined;
+  let ctx:Context|undefined,enabled=false,generation=0,pending:{card:ClipCard;signature:string;focus?:ClipAudioFocus}|undefined,abort:AbortController|undefined;
   const invalidate=()=>{generation++;pending=undefined;abort?.abort();abort=undefined};
   async function run(){
-    const c=ctx,card=pending;if(!c||!enabled||!card||abort||!c.current())return;
+    const c=ctx,job=pending;if(!c||!enabled||!job||abort||!c.current())return;
+    const {card,signature,focus}=job;
     pending=undefined;const v=generation,a=abort=new AbortController();
-    const current=()=>ctx===c&&enabled&&v===generation&&!a.signal.aborted&&c.current()&&card.expiresAtMs>Date.now()&&c.card(card.clipId)?.signature===card.signature;
+    const current=()=>ctx===c&&enabled&&v===generation&&!a.signal.aborted&&c.current()&&card.expiresAtMs>Date.now()&&card.signature===signature&&c.card(card.clipId)?.signature===signature;
     const check=()=>{if(!current())throw new DOMException('Clip caption cancelled.','AbortError')};
     let lease:ReturnType<typeof acquireLocalSpeechLease>|undefined;
     try{
       check();if(!localTranscriberPrepared())throw Error('Prepare English model before captioning.');
       c.status('Reading this clip’s sampled audio locally…');
       const input=await c.read(card.clipId,a.signal);check();
-      if(input.card.signature!==card.signature)throw Error('Clip changed.');
-      const windows=await decodeClipAudio(card,input.parts,a.signal);check();
+      if(input.card.signature!==signature)throw Error('Clip changed.');
+      const windows=await decodeClipAudio(card,input.parts,a.signal,focus);check();
       if(!windows.length){c.status('No usable speech sample. Original clip caption kept.');return}
       lease=acquireLocalSpeechLease('clip',{signal:a.signal});await lease.ready;check();
       const proofs:ClipAudioProof[]=[];
@@ -62,7 +63,7 @@ export function createClipCaptionController(){
   return {
     attach(c:Context){invalidate();ctx=c;enabled=false;c.status(c.available?'AI clip descriptions are off.':'AI clip descriptions unavailable.')},
     enable(on:boolean){invalidate();enabled=on&&!!ctx?.available;ctx?.status(enabled?'New clips will be described from sampled audio.':'AI clip descriptions are off.')},
-    enqueue(card:ClipCard){if(!enabled||!ctx?.current())return;pending=card;void run()},
+    enqueue(card:ClipCard,focus?:ClipAudioFocus){if(!enabled||!ctx?.current())return;pending={card,signature:card.signature,focus:focus?{startMs:focus.startMs,endMs:focus.endMs}:undefined};void run()},
     resetSource(){invalidate()},
     detach(){invalidate();ctx=undefined;enabled=false},
   };

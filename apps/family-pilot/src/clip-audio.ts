@@ -2,18 +2,26 @@ import {AudioSampleSink, BlobSource, Input, MP4} from 'mediabunny';
 import {CLIP_MAX_BYTES, type ClipCard} from './clip-contract';
 
 export type ClipAudioWindow = {startMs:number; endMs:number; pcm:Float32Array};
+export type ClipAudioFocus = {startMs:number; endMs:number};
 const RATE = 16000;
 const abortError = () => new DOMException('Clip audio cancelled.', 'AbortError');
 
 /** Fixed, non-overlapping ranges. These describe sampled audio, never the whole match. */
-export function clipAudioRanges(durationMs:number) {
+export function clipAudioRanges(durationMs:number, focus?:ClipAudioFocus) {
   if (!Number.isSafeInteger(durationMs) || durationMs < 1 || durationMs > 180000) throw Error('Invalid clip duration.');
+  if (focus && Number.isSafeInteger(focus.startMs) && Number.isSafeInteger(focus.endMs) && focus.startMs>=0 && focus.startMs<focus.endMs && focus.endMs<=durationMs) {
+    if (focus.endMs-focus.startMs>20000) return [{startMs:focus.startMs,endMs:focus.startMs+10000},{startMs:focus.endMs-10000,endMs:focus.endMs}];
+    const length=Math.min(durationMs,20000);
+    const startMs=Math.max(0,Math.min(durationMs-length,Math.floor((focus.startMs+focus.endMs-length)/2)));
+    const split=Math.min(startMs+10000,startMs+length);
+    return split===startMs+length ? [{startMs,endMs:split}] : [{startMs,endMs:split},{startMs:split,endMs:startMs+length}];
+  }
   const first = {startMs:0, endMs:Math.min(durationMs,10000)};
   return durationMs <= 10000 ? [first] : [first,{startMs:Math.max(10000,durationMs-10000),endMs:durationMs}];
 }
 
 /** Local, seeked AAC decode. No AudioContext/full-program PCM allocation or network URL. */
-export async function decodeClipAudio(card:ClipCard, parts:readonly Uint8Array[], signal:AbortSignal):Promise<ClipAudioWindow[]> {
+export async function decodeClipAudio(card:ClipCard, parts:readonly Uint8Array[], signal:AbortSignal, focus?:ClipAudioFocus):Promise<ClipAudioWindow[]> {
   if (signal.aborted) throw abortError();
   const bytes=parts.reduce((n,p)=>n+p.byteLength,0);
   if (parts.some(p=>!(p.buffer instanceof ArrayBuffer)) || parts.length!==card.objectCount || bytes!==card.totalBytes || bytes>CLIP_MAX_BYTES) throw Error('Incomplete clip audio.');
@@ -28,7 +36,7 @@ export async function decodeClipAudio(card:ClipCard, parts:readonly Uint8Array[]
     if (!track || !await track.canDecode()) throw Error('This clip has no locally decodable audio.');
     const sink=new AudioSampleSink(track), windows:ClipAudioWindow[]=[];
     let decoded=0;
-    for (const range of clipAudioRanges(card.durationMs)) {
+    for (const range of clipAudioRanges(card.durationMs,focus)) {
       const count=Math.ceil((range.endMs-range.startMs)*RATE/1000);
       const pcm=new Float32Array(count), filled=new Uint8Array(count);
       let previousEnd=-Infinity,sourceSeconds=0,iterations=0,sinceYield=0;

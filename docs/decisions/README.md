@@ -54,3 +54,7 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [028 — One card stream and visible first video](028-single-card-stream.md)
 
 - [029 — Frequent clips and bounded rolling copies](029-dense-rolling-clips.md)
+
+- [030 — Peer audio cards](030-peer-audio-cards.md)
+
+- [031 — Continuous local video context](031-continuous-video-context.md): candidate rolling capture and packet-copy context windows; release qualification recorded separately.

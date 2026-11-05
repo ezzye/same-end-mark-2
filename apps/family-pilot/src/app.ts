@@ -22,7 +22,7 @@ import {createTranscriptLifetime} from './transcript-lifetime';
 import {prepareLocalTranscriber,localTranscriberPrepared,localTranscriberSupported,createLocalTranscriber} from './local-transcriber';
 import {createTranscriptRoom} from './transcript-room';
 import {createClipRounds} from './clip-rounds';
-import {createClipMoments} from './clip-moments';
+import {createClipContextMoments, type ClipLocalContext} from './clip-context-moments';
 import {createStoryConnection} from './story-connection';
 import {createRoomTimeline} from './room-timeline';
 import {createTimelineView} from './timeline-view';
@@ -112,12 +112,12 @@ const clipVideo=$<HTMLVideoElement>('clip-player');
 clipVideo.muted=true;
 let streamSoundEnabled=false;
 const clipStage=createClipCardStage({
- playback:$('clip-playback'),parking:$('clip-player-parking'),timeline:$('room-timeline'),
+ playback:$('clip-playback'),media:clipVideo,parking:$('clip-player-parking'),timeline:$('room-timeline'),
  jump:$<HTMLButtonElement>('stream-playing-jump'),target:selection=>timelineView.mediaTarget(selection),
  ready:()=>!!clipVideo.getAttribute('src')&&!clipVideo.classList.contains('hidden'),
 });
 const clipAudio=$<HTMLAudioElement>('clip-audio-player');
-const audioStage=createClipCardStage({playback:$('audio-playback'),parking:$('audio-player-parking'),timeline:$('room-timeline'),jump:$<HTMLButtonElement>('stream-audio-jump'),target:selection=>timelineView.audioMediaTarget(selection.clipId),ready:()=>!!clipAudio.getAttribute('src')});
+const audioStage=createClipCardStage({playback:$('audio-playback'),media:clipAudio,parking:$('audio-player-parking'),timeline:$('room-timeline'),jump:$<HTMLButtonElement>('stream-audio-jump'),target:selection=>timelineView.audioMediaTarget(selection.clipId),ready:()=>!!clipAudio.getAttribute('src')});
 function streamStatus(text:string){
  for(const id of ['watch-status','stream-status']){const element=$(id);if(element)element.textContent=text;}
 }
@@ -147,7 +147,18 @@ const pictures=createClipPictureViewer({cards:()=>stills.list(),has:id=>stills.h
 function clipStillStatus(text:string){const e=$('clip-still-status');if(e)e.textContent=text}
 const clipCaptions=createClipCaptionRoom(()=>renderTimeline());
 function clipCaptionStatus(text:string){const e=$('clip-caption-status');if(e)e.textContent=text}
-async function publishClip(caption:string,objects:MediaInput[],duration:number,signal:AbortSignal,current:()=>boolean=()=>true){const card=await clips.publish(caption,objects,duration,signal,current);if(card){clipStillController.enqueue(card);clipCaptionController.enqueue(card);audioController.enqueue(card);}return card}
+async function publishClip(caption:string,objects:MediaInput[],duration:number,signal:AbortSignal,current:()=>boolean=()=>true,context?:ClipLocalContext){
+ const card=await clips.publish(caption,objects,duration,signal,current);
+ if(card){
+  clipStillController.enqueue(card);
+  const startMs=context?Math.floor(Math.max(0,context.cueMediaStartMs-context.sourceStartMs)):0;
+  const endMs=context?Math.ceil(Math.min(duration,context.cueMediaEndMs-context.sourceStartMs)):0;
+  // Caption the selected event's audio rather than unrelated bookends of a longer clip.
+  clipCaptionController.enqueue(card,context?.hint&&endMs>startMs?{startMs,endMs}:undefined);
+  audioController.enqueue(card);
+ }
+ return card;
+}
 function commentaryStatus(text:string){const e=$('commentary-status');if(e)e.textContent=text}
 let replayPending=false;
 const replays=createClipReplayRoom(cue=>{if(timeline.addReplay(cue))timelineView.announce('replay');viewer.replay(cue);pictures.showReplay(cue.clipId);renderClips()});
@@ -183,7 +194,7 @@ type StoryOwner={roomId:string;sourceKey:string;privateKey:CryptoKey;token:strin
 let storyOwner:StoryOwner|undefined,chatRoomExpiresAt=0,chatRoomDeadlineMono=0;
 function storyOwnerCurrent(owner=storyOwner){return !!owner&&storyOwner===owner&&Date.now()<owner.expiresAt&&performance.now()<owner.deadlineMono;}
 const storyConnection=createStoryConnection({current:()=>!!storyOwner&&moments.active,connected:()=>role==='host'&&ws?.readyState===WebSocket.OPEN,hasParticipants:()=>peers.size>0,renew:renewStoryConnection,ended:text=>{moments.stop(text);message(text,true)},status:text=>{$('moments-connection').textContent=text}});
-const moments=createClipMoments({choose:()=>navigator.mediaDevices.getDisplayMedia({video:{frameRate:15},audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}}),publisher:startPublisher,publish:(caption,objects,duration,signal)=>{const owner=storyOwner;return publishClip(caption,objects,duration,signal,()=>storyOwnerCurrent(owner))},capacity:()=>({used:clips.used,count:clips.list().length,busy:clips.busy||viewer.busy}),current:storyOwnerCurrent,ready:matchCurrent,sourceChanged:source=>{const sound=$('moments-audio-status');if(sound)sound.textContent=source?(source.track?'An audio track is selected. Viewers can enable sound in the stream.':'No tab sound was shared. Video clips will be silent; stop and choose a tab with Share tab audio to include sound.'):'';transcriptSource=source;stopTranscript();if(source&&transcriptEnabled())void startTranscript(source);if(!source){storyConnection.stop();storyOwner=undefined;aiRequests.setInterval(30000)}},changed:text=>{const e=$('moments-status');if(e)e.textContent=text;renderClips()}});
+const moments=createClipContextMoments({choose:()=>navigator.mediaDevices.getDisplayMedia({video:{frameRate:15},audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}}),publisher:startPublisher,publish:(caption,objects,duration,signal,context)=>{const owner=storyOwner;return publishClip(caption,objects,duration,signal,()=>storyOwnerCurrent(owner),context)},capacity:()=>({used:clips.used,count:clips.list().length,busy:clips.busy||viewer.busy}),current:storyOwnerCurrent,ready:matchCurrent,sourceChanged:source=>{const sound=$('moments-audio-status');if(sound)sound.textContent=source?(source.track?'An audio track is selected. Viewers can enable sound in the stream.':'No tab sound was shared. Video clips will be silent; stop and choose a tab with Share tab audio to include sound.'):'';transcriptSource=source;stopTranscript();if(source&&transcriptEnabled())void startTranscript(source);if(!source){storyConnection.stop();storyOwner=undefined;aiRequests.setInterval(30000)}},changed:text=>{const e=$('moments-status');if(e)e.textContent=text;renderClips()}});
 let transcriptSource:TranscriptSource|undefined,transcriptGeneration=0,transcriptPrepare:AbortController|undefined;
 const transcriptLifetime=createTranscriptLifetime();
 function transcriptEnabled(){return !!$<HTMLInputElement>('transcript-opt-in')?.checked}

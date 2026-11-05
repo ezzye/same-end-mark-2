@@ -1,0 +1,264 @@
+import {createClipMoments, type MomentTranscript} from './clip-moments';
+import {planBaselineWindow, planContextWindow, type CaptureMediaClock} from './clip-window-plan';
+import {remuxClipWindow} from './clip-window-source';
+import {roundElapsed, type RoundClock} from './clip-round-schedule';
+import {MOMENT_BASELINE_MS, MOMENT_PUBLICATION_LIMIT, MOMENT_PUBLICATION_WINDOW_MS} from './clip-policy';
+import {isGoalEventCue} from './goal-event-cue';
+import {isScoreReportCue} from './score-report-cue';
+import {ownCaptureTracks} from './capture-lifetime';
+import type {MediaInput, Publisher} from './contracts';
+
+type Base = Parameters<typeof createClipMoments>[0];
+type Hint = 'goal' | 'score' | 'penalty' | 'red card' | 'final whistle';
+export type ClipLocalContext = {cueMediaStartMs:number; cueMediaEndMs:number; sourceStartMs:number; sourceEndMs:number; coverage:'complete'|'partial'; hint?:Hint};
+type ExportResult = Awaited<ReturnType<typeof remuxClipWindow>>;
+type Dependencies = Omit<Base,'publish'> & {
+  publish:(caption:string, objects:MediaInput[], duration:number, signal:AbortSignal, context?:ClipLocalContext)=>Promise<unknown>;
+  /** Injectable only to make lifecycle and failure behavior independently testable. */
+  remux?:typeof remuxClipWindow;
+};
+type Cue = {entry:MomentTranscript; hint:Hint; received:RoundClock};
+type Job = {objects:readonly MediaInput[]; cue?:Cue; coverage:'complete'|'partial'; cueStart:number; cueEnd:number; at:RoundClock};
+type Session = {
+  abort:AbortController; childAbort:AbortController; master?:MediaStream; releaseMaster?:()=>void;
+  child?:MediaStream; releaseChild?:()=>void; publisher?:Publisher; publisherOperation?:Promise<void>;
+  listeners:Array<()=>void>; source?:RoundClock; earliest?:number; clock?:CaptureMediaClock;
+  ring:MediaInput[]; cues:Cue[]; ids:Map<string,number>; timer?:ReturnType<typeof setTimeout>;
+  queue:Job[]; pinned?:Job; output?:MediaInput[]; workOperation?:Promise<void>; baselineDone:boolean; lastSelection:RoundClock;
+  fallback?:ReturnType<typeof createClipMoments>; transitioning:boolean;
+};
+const LOCAL_LIMIT=6*1024*1024, RING_MS=60000, FRAGMENTS=64, MAX_CUES=2;
+function hintFor(text:string):Hint|undefined {
+  if (/\bfinal\s+whistle\b/i.test(text)) return 'final whistle';
+  if (/\bred\s+card\b/i.test(text)) return 'red card';
+  if (/\bpenalt(?:y|ies)\b/i.test(text)) return 'penalty';
+  if (isGoalEventCue(text)) return 'goal';
+  if (isScoreReportCue(text)) return 'score';
+}
+function end(o:MediaInput){return o.mediaStartMs+o.durationMs}
+function release(stream:MediaStream){for(const track of stream.getTracks())track.stop()}
+
+/** Continuous capture and a bounded local, keyframe-aligned context ring. */
+export function createClipContextMoments(deps:Dependencies) {
+  const now=deps.now || (()=>({mono:performance.now(),wall:Date.now()}));
+  const set=deps.setTimer || ((fn,delay)=>setTimeout(fn,delay));
+  const clear=deps.clearTimer || (id=>clearTimeout(id));
+  const remux=deps.remux || remuxClipWindow;
+  let run:Session|undefined, picker=false, publishing=false, exporting=false, closing=0;
+  let attempts:RoundClock[]=[];
+  let detachedBytes=0;
+  const retiredFallbacks:Array<ReturnType<typeof createClipMoments>>=[];
+  const recentlySelected:Cue[]=[];
+  const say=(message:string)=>{try{deps.changed(message)}catch{/* UI is an observer */}};
+  const source=(value:Parameters<NonNullable<Base['sourceChanged']>>[0])=>{try{deps.sourceChanged?.(value)}catch{/* observer */}};
+  const pruneAttempts=()=>{const clock=now();attempts=attempts.filter(t=>roundElapsed(t,clock)<MOMENT_PUBLICATION_WINDOW_MS)};
+  const reserve=()=>{pruneAttempts();if(attempts.length>=MOMENT_PUBLICATION_LIMIT)return false;attempts.push(now());return true};
+  const valid=(r:Session)=>run===r&&!r.abort.signal.aborted&&deps.current();
+  // Logical union of retained MediaInput payloads. This is not peak browser,
+  // encoder or remuxer allocation, which is accounted for separately.
+  const retained=(r:Session)=>{
+    const unique=new Set<MediaInput>([...r.ring,...r.queue.flatMap(j=>j.objects),...(r.pinned?.objects||[]),...(r.output||[])]);
+    return [...unique].reduce((sum,o)=>sum+o.bytes.byteLength,0);
+  };
+  function schedule(r:Session,delay=500){
+    if(!valid(r))return;
+    if(r.timer!==undefined)clear(r.timer);
+    r.timer=set(()=>{r.timer=undefined;wake()},Math.max(1,delay));
+  }
+  function evict(r:Session,additional=0){
+    while(r.ring.length>1 && (retained(r)+additional>LOCAL_LIMIT || r.ring.length>FRAGMENTS+1 || end(r.ring.at(-1)!)-r.ring[1].mediaStartMs>RING_MS)) r.ring.splice(1,1);
+    return retained(r)+additional<=LOCAL_LIMIT;
+  }
+  function stop(message='Automatic moments stopped.'){
+    const r=run;if(!r)return;run=undefined;
+    if(r.timer!==undefined)clear(r.timer);
+    r.abort.abort();r.childAbort.abort();
+    if(r.fallback){r.fallback.stop();retiredFallbacks.push(r.fallback)}
+    for(const remove of r.listeners)remove();
+    r.releaseChild?.();r.releaseMaster?.();source(undefined);
+    detachedBytes=retained(r);r.ring=[];r.cues=[];r.queue=[];
+    if(r.publisher){
+      const p=r.publisher;r.publisher=undefined;closing++;
+      void p.stop().catch(()=>{}).finally(()=>{closing--;if(!exporting&&!publishing)detachedBytes=0});
+    }
+    say(message);
+  }
+  function fallback(r:Session,reason:string){
+    if(!valid(r)||r.transitioning||r.fallback)return;
+    r.transitioning=true;r.childAbort.abort();r.releaseChild?.();r.ring=[];r.cues=[];r.queue=[];
+    say(`${reason} Switching to shorter recorded moments.`);
+    closing++;
+    void (async()=>{
+      try{
+        // Allow a synchronous publisher callback to finish installing its operation.
+        await Promise.resolve();
+        if(r.publisherOperation)await r.publisherOperation;
+        const publisher=r.publisher;r.publisher=undefined;
+        if(publisher)await publisher.stop().catch(()=>{});
+        // A legacy draft ring cannot coexist with a pending export or publish.
+        // The export receives childAbort; a publication may ignore cancellation,
+        // so keep ownership and wait for its real settlement before allocating.
+        if(r.workOperation)await r.workOperation;
+        if(!valid(r)||!r.master)return;
+        const old=createClipMoments({...deps,
+          choose:()=>Promise.resolve(r.master!.clone()),
+          sourceChanged:value=>{
+            if(!valid(r))return;
+            if(value)source(value);
+            else if(!r.transitioning && r.fallback)stop('Sharing ended. Automatic moments stopped.');
+          },
+          publish:async(caption,objects,duration,signal)=>{
+            if(!valid(r)||publishing||!reserve())throw Error('Automatic clip allowance reached or publication busy');
+            publishing=true;try{return await deps.publish(caption,objects,duration,signal)}finally{publishing=false}
+          }
+        });
+        r.fallback=old;r.transitioning=false;old.start();
+      }finally{closing--;if(valid(r))schedule(r)}
+    })();
+  }
+  function queue(r:Session,job:Job){
+    if(r.queue.length>=2)return false;
+    r.queue.push(job);
+    if(job.cue){recentlySelected.push(job.cue);while(recentlySelected.length>256)recentlySelected.shift()}
+    r.baselineDone=true;r.lastSelection=now();return true;
+  }
+  function plan(r:Session){
+    if(!r.clock||r.ring.length<2||r.transitioning||r.fallback)return;
+    const clock=now();
+    while(r.cues.length&&r.queue.length<2){
+      const cue=r.cues[0];
+      const partial=roundElapsed(cue.received,clock)>=15000;
+      const result=planContextWindow(r.ring,{startMs:cue.entry.startMs,endMs:cue.entry.endMs},r.clock,partial);
+      if(result.state==='wait')break;
+      r.cues.shift();
+      if(result.state==='ready')queue(r,{objects:result.objects,cue,coverage:result.coverage,cueStart:result.cueMediaStartMs,cueEnd:result.cueMediaEndMs,at:clock});
+      else if(result.reason==='clock'||result.reason==='input')fallback(r,'The capture clock or format could not be verified.');
+      else say('The audio hint could not be covered by the retained recording.');
+    }
+    if(r.queue.length<2 && (!r.baselineDone || roundElapsed(r.lastSelection,clock)>=MOMENT_BASELINE_MS)){
+      const result=planBaselineWindow(r.ring,!r.baselineDone);
+      if(result.state==='ready')queue(r,{objects:result.objects,coverage:result.coverage,cueStart:result.cueMediaStartMs,cueEnd:result.cueMediaEndMs,at:clock});
+    }
+  }
+  function pump(r:Session){
+    if(!valid(r)||r.transitioning||r.fallback||exporting||publishing||!r.queue.length||!deps.ready()||deps.capacity().busy)return;
+    pruneAttempts();if(attempts.length>=MOMENT_PUBLICATION_LIMIT){schedule(r,1000);return}
+    const job=r.queue.shift()!;r.pinned=job;exporting=true;
+    const operation=(async()=>{
+      try{
+        const result:ExportResult=await remux(job.objects,r.childAbort.signal);
+        if(!valid(r)||r.transitioning)return;
+        const outputBytes=Array.isArray(result.objects)
+          ? result.objects.reduce((sum,object)=>sum+(object?.bytes instanceof Uint8Array?object.bytes.byteLength:Infinity),0)
+          : Infinity;
+        if(!Number.isSafeInteger(result.durationMs)||result.durationMs<1||result.durationMs>40000 ||
+            result.objects.length<2||outputBytes>3*1024*1024-65536) {
+          throw Error('The exported context exceeds its duration or size limit.');
+        }
+        r.output=result.objects;
+        if(!evict(r)) {say('A moment was skipped because local memory is full.');return}
+        if(!reserve())return;
+        const suffix=`${job.cue?` · audio hint: ${job.cue.hint}`:''}${job.coverage==='partial'?' · partial context':''}`;
+        // Capture media zero is only known within the measured interval. Use
+        // its midpoint and label the wall-clock time as an approximation.
+        if(!r.source||!r.clock||!Number.isFinite(result.sourceStartMs))throw Error('Capture clock unavailable.');
+        const originMidpoint=(r.clock.originEarliestMonoMs+r.clock.originLatestMonoMs)/2;
+        const startWall=r.source.wall+(originMidpoint-r.source.mono)+result.sourceStartMs;
+        const caption=`Recorded moment · about ${new Date(startWall).toISOString().replace('.000Z','Z')}${suffix}`.slice(0,120);
+        const context:ClipLocalContext={cueMediaStartMs:job.cueStart,cueMediaEndMs:job.cueEnd,sourceStartMs:result.sourceStartMs,sourceEndMs:result.sourceEndMs,coverage:job.coverage,hint:job.cue?.hint};
+        publishing=true;
+        try{await deps.publish(caption,result.objects,result.durationMs,r.abort.signal,context);if(valid(r))say('Recorded moment shared. Audio hints may be wrong.')}
+        catch{if(valid(r))say('The selected moment could not be shared.')}
+        finally{publishing=false}
+      }catch(error){
+        if(valid(r))fallback(r,error instanceof Error?error.message:'The clip format could not be verified.');
+      }finally{
+        r.pinned=undefined;r.output=undefined;exporting=false;
+        if(run!==r)detachedBytes=0;
+        if(valid(r)){evict(r);schedule(r,1)}
+      }
+    })();
+    r.workOperation=operation;
+    void operation.finally(()=>{if(r.workOperation===operation)r.workOperation=undefined});
+  }
+  function wake(){
+    const r=run;if(!r)return;
+    if(!valid(r)){stop('The match room has ended. Automatic moments stopped.');return}
+    if(r.fallback){r.fallback.wake();return}
+    plan(r);pump(r);schedule(r);
+  }
+  function startContinuous(r:Session){
+    if(!r.master||!r.source)return;
+    const clone=r.master.clone();r.child=clone;r.releaseChild=ownCaptureTracks(clone);
+    r.earliest=now().mono;
+    let started:Promise<Publisher>;
+    try { started=deps.publisher(clone,{width:640,height:360,frameRate:25,videoBitrate:420000,audioBitrate:96000,fragmentSeconds:2,signal:r.childAbort.signal,
+      onObject:async object=>{
+        if(!valid(r)||r.transitioning)throw new DOMException('Moment cancelled','AbortError');
+        if(object.kind==='init'){
+          if(r.ring.length||object.sequence!==0){fallback(r,'The capture format changed.');return}
+          const latest=now().mono;r.clock={sourceMonoMs:r.source!.mono,originEarliestMonoMs:r.earliest!,originLatestMonoMs:latest};
+          if(latest-r.earliest!>4000){fallback(r,'The capture clock is uncertain.');return}
+        }else if(!r.ring.length)return;
+        if(!evict(r,object.bytes.byteLength)){say('A recording fragment was skipped because local memory is full.');return}
+        r.ring.push(object);evict(r);wake();
+      },
+      onState:(state,detail)=>{if(valid(r)&&!r.transitioning&&(state==='error'||state==='capture-ended'))fallback(r,detail||'Recording could not continue.')}
+    }); } catch (error) {
+      fallback(r,error instanceof Error?error.message:'Recording could not start.');
+      return;
+    }
+    closing++;
+    r.publisherOperation=(async()=>{
+      try{const publisher=await started;r.publisher=publisher;if(!valid(r)){await publisher.stop().catch(()=>{});r.publisher=undefined}}
+      catch(error){if(valid(r))fallback(r,error instanceof Error?error.message:'Recording could not start.')}
+      finally{closing--}
+    })();
+    void r.publisherOperation.finally(()=>{r.publisherOperation=undefined});
+  }
+  function start(){
+    for(let i=retiredFallbacks.length-1;i>=0;i--){const stats=retiredFallbacks[i].stats();if(!stats.picker&&!stats.publisherPending&&!stats.publishing)retiredFallbacks.splice(i,1)}
+    if(run||picker||closing||exporting||publishing||retiredFallbacks.length)return;
+    recentlySelected.length=0;
+    const clock=now();const r:Session={abort:new AbortController(),childAbort:new AbortController(),listeners:[],ring:[],cues:[],ids:new Map(),queue:[],baselineDone:false,lastSelection:clock,transitioning:false};run=r;
+    picker=true;let selected:Promise<MediaStream>;
+    try{selected=deps.choose()}catch(error){picker=false;stop(error instanceof Error?error.message:'Could not choose a source.');return}
+    say('Choose a tab or screen. Sharing stays active until you stop.');
+    void selected.then(stream=>{
+      picker=false;if(!valid(r)){release(stream);return}
+      try{
+        r.master=stream;r.releaseMaster=ownCaptureTracks(stream);
+        for(const track of stream.getTracks()){
+          if(track.readyState!=='live')throw Error('Sharing ended.');
+          const ended=()=>{if(run===r)stop('Sharing ended. Automatic moments stopped.')};track.addEventListener('ended',ended,{once:true});r.listeners.push(()=>track.removeEventListener('ended',ended));
+        }
+        r.source=now();r.lastSelection=r.source;
+        source({track:stream.getAudioTracks()[0],startedAt:r.source.mono,signal:r.abort.signal});
+        startContinuous(r);schedule(r);
+      }catch(error){stop(error instanceof Error?error.message:'Sharing could not start.')}
+    },error=>{picker=false;if(run===r)stop(error instanceof Error?error.message:'Sharing could not start.')});
+  }
+  function observeTranscript(entry:MomentTranscript){
+    const r=run;if(!r||!valid(r))return;if(r.fallback){r.fallback.observeTranscript(entry);return}
+    if(!r.source||!entry||typeof entry.id!=='string'||!entry.id||entry.id.length>128||typeof entry.text!=='string'||entry.text.length>500||!Number.isFinite(entry.startMs)||!Number.isFinite(entry.endMs)||entry.startMs<0||entry.endMs<=entry.startMs||entry.endMs-entry.startMs>30000)return;
+    const offset=Math.max(0,now().mono-r.source.mono);if(entry.endMs>offset+1000||offset-entry.endMs>30000||r.ids.has(entry.id))return;
+    r.ids.set(entry.id,offset);while(r.ids.size>256)r.ids.delete(r.ids.keys().next().value!);
+    const hint=hintFor(entry.text);if(!hint)return;
+    // Suppress overlapping descriptions of the same event, not later distinct cues.
+    while(recentlySelected.length&&roundElapsed(recentlySelected[0].received,now())>=30000)recentlySelected.shift();
+    const existing=[...recentlySelected,...r.cues,...r.queue.flatMap(j=>j.cue?[j.cue]:[]),...(r.pinned?.cue?[r.pinned.cue]:[])];
+    if(existing.some(c=>entry.startMs<c.entry.endMs+2000&&entry.endMs>c.entry.startMs-2000)||r.cues.length>=MAX_CUES)return;
+    r.cues.push({entry,hint,received:now()});wake();
+  }
+  return {start,stop,wake,observeTranscript,stats(){
+    pruneAttempts();
+    const legacy=run?.fallback?.stats();
+    const retiredBytes=retiredFallbacks.reduce((sum,old)=>sum+old.stats().retainedBytes,0);
+    return {active:!!run,picker,drafts:(run?.ring.length?1:0)+(legacy?.drafts||0),
+      pending:(run?.queue.length||0)+(legacy?.pending||0),
+      retainedBytes:(run?retained(run):detachedBytes)+(legacy?.retainedBytes||0)+retiredBytes,
+      activeBytes:(run?.ring.reduce((n,o)=>n+o.bytes.byteLength,0)||0)+(legacy?.activeBytes||0),
+      publishing:publishing||!!legacy?.publishing,publisherPending:!!closing||!!legacy?.publisherPending,
+      publicationReservations:attempts.length};
+  },get active(){return !!run}};
+}
