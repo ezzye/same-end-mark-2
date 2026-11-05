@@ -20,3 +20,13 @@ test('repeated media history reserves bounded admission for chat and withdrawals
  assert.equal(f.budget.send('p','over-capacity'),false);
  blocked=false;f.advance(5000);assert(f.calls.some(x=>x.raw.includes('Hello')));assert(f.calls.some(x=>x.raw.includes('clip-withdraw')));assert.equal(f.tasks.size,0);
 });
+
+
+test('audio history preserves chat and audio withdrawal reserve under backpressure',()=>{
+ let blocked=true;const f=fixture(()=>!blocked);
+ for(let i=0;i<56;i++)assert(f.budget.send('p',JSON.stringify({type:i%2?'clip-audio-asset-have':'clip-audio-asset-card',id:i})));
+ assert.equal(f.budget.send('p',JSON.stringify({type:'clip-audio-asset-card',id:56})),false);
+ assert(f.budget.send('p',JSON.stringify({type:'room-text',text:'Hello'})));
+ assert(f.budget.send('p',JSON.stringify({type:'clip-audio-asset-withdraw',clipIds:['old']})));
+ blocked=false;f.advance(5000);assert(f.calls.some(x=>x.raw.includes('Hello')));assert(f.calls.some(x=>x.raw.includes('clip-audio-asset-withdraw')));assert.equal(f.tasks.size,0);
+});

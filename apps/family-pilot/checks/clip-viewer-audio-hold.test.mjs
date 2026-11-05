@@ -1,0 +1,49 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {build} from 'esbuild';
+const built=await build({stdin:{contents:"export {createClipViewer} from './src/clip-viewer';export {createClipAudioPlayer} from './src/clip-audio-player';",resolveDir:process.cwd(),sourcefile:'hold-test.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
+const {createClipViewer,createClipAudioPlayer}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
+const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve}};
+function setup(){
+ const originalURL=globalThis.URL,created=[],revoked=[],videoCalls=[],audioCalls=[];
+ globalThis.URL={createObjectURL(){const url='blob:'+created.length;created.push(url);return url},revokeObjectURL(url){revoked.push(url)}};
+ class Media extends EventTarget{classList={add(){},remove(){}};src='';ended=false;playing=false;plays=0;play(){this.plays++;this.playing=true;this.dispatchEvent(new Event('play'));return Promise.resolve()}pause(){if(this.playing){this.playing=false;this.dispatchEvent(new Event('pause'))}}removeAttribute(){this.src=''}load(){}}
+ const video=new Media(),audio=new Media(),now=Date.now(),cards=[{clipId:'a',issuedAtMs:now,totalBytes:3,expiresAtMs:now+60000}],assets=[{clipId:'a',signature:'a',expiresAtMs:now+60000,audioDescriptor:{lengthBytes:3}}];
+ let videoDownload=async(id,signal)=>{videoCalls.push({id,signal});return [Uint8Array.of(1,2,3)]};
+ const viewer=createClipViewer({cards:()=>cards,has:()=>false,available:()=>1,download:(id,signal)=>videoDownload(id,signal),current:()=>true,video,status(){},transfer(){},changed(){}});
+ const player=createClipAudioPlayer({cards:()=>assets,current:()=>true,usable:()=>true,download:async(id,signal)=>{audioCalls.push({id,signal});return Uint8Array.of(1,2,3)},audio,
+  acquire:()=>viewer.setHeld(true),release:()=>viewer.setHeld(false),changed(){},status(){}});
+ return {viewer,player,video,audio,cards,assets,videoCalls,audioCalls,created,revoked,set videoDownload(fn){videoDownload=fn},close(){player.stop();viewer.stop();globalThis.URL=originalURL}};
+}
+
+test('audio selection holds video and its release resumes automatic viewing without resetting mode',async()=>{
+ const h=setup();try{h.viewer.start('highlights');await tick();assert.equal(h.video.plays,1);
+  h.player.select('a');await tick();assert(h.viewer.held);assert.equal(h.video.playing,false);assert.equal(h.audio.plays,1);assert(h.viewer.enabled);assert.equal(h.viewer.mode,'highlights');
+  h.player.stop();await tick();await tick();assert.equal(h.viewer.held,false);assert(h.video.plays>=2);assert.equal(h.audio.playing,false);
+ }finally{h.close()}
+});
+
+test('hold cancels an abort-resistant video fetch and latest pending plays only after release',async()=>{
+ const h=setup();try{const d=deferred();h.videoDownload=(id,signal)=>{h.videoCalls.push({id,signal});return h.videoCalls.length===1?d.promise:Promise.resolve([Uint8Array.of(1,2,3)])};
+  h.viewer.start('highlights');await tick();h.player.select('a');await tick();assert(h.videoCalls[0].signal.aborted);
+  h.cards.push({clipId:'new',issuedAtMs:Date.now()+1,totalBytes:3,expiresAtMs:Date.now()+60000});h.viewer.observe();d.resolve([Uint8Array.of(1,2,3)]);await tick();
+  assert.equal(h.video.plays,0);assert.deepEqual(h.videoCalls.map(x=>x.id),['a']);h.player.stop();await tick();await tick();
+  assert.deepEqual(h.videoCalls.map(x=>x.id),['a','new']);assert.equal(h.video.plays,1);
+ }finally{h.close()}
+});
+
+test('user video pause survives audio hold and same-room reconnect',async()=>{
+ const h=setup();try{h.viewer.start('highlights');await tick();h.video.pause();assert(h.viewer.userPaused);
+  h.player.select('a');await tick();assert(h.viewer.held);h.viewer.suspend();h.viewer.reattach();h.player.stop();await tick();
+  assert(h.viewer.enabled);assert(h.viewer.userPaused);assert.equal(h.video.plays,1);
+ }finally{h.close()}
+});
+
+test('manual video selection after stopping audio has a single playback owner',async()=>{
+ const h=setup();try{h.player.select('a');await tick();assert(h.audio.playing);assert(h.viewer.held);
+  // The app's manual-video action relinquishes audio before requesting video.
+  h.player.stop();h.viewer.request('a','play');await tick();await tick();
+  assert.equal(h.audio.playing,false);assert(h.video.playing);assert.equal(h.viewer.held,false);assert.equal(h.player.ownsPlayback,false);
+ }finally{h.close()}
+});

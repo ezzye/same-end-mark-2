@@ -12,7 +12,7 @@ export function createClipViewer(ctx:Context){
  const now=ctx.now||Date.now, mono=ctx.monotonic||(ctx.now?ctx.now:()=>performance.now()), video=ctx.video;
  const clock=()=>({wall:now(),mono:mono()});
  const elapsed=(start:{wall:number;mono:number})=>Math.max(0,now()-start.wall,mono()-start.mono);
- let epoch=0, enabled=false, mode:Mode='pictures', suspended=false, paused=false, blocked=false, userPaused=false;
+ let epoch=0, enabled=false, mode:Mode='pictures', suspended=false, held=false, paused=false, blocked=false, userPaused=false;
  let active:{request:Request;abort:AbortController;idleTimer?:ReturnType<typeof setTimeout>;totalTimer?:ReturnType<typeof setTimeout>;expiryTimer?:ReturnType<typeof setTimeout>}|undefined, pending:Request|undefined, scheduled=false;
  let current:{id:string;replay?:ReplayCue;presentation?:ReplayCue;url:string;expires:number;timer:ReturnType<typeof setTimeout>;handlers:Array<[string,EventListener]>}|undefined;
  let replayConsumed=new Map<string,number>(), consumed=new Set<string>(), seen=new Set<string>(), failed=new Map<string,number>(), reservations:{at:number;bytes:number}[]=[];
@@ -70,7 +70,7 @@ export function createClipViewer(ctx:Context){
  }
  function pump(){
   if(!pending&&deferredAuto){pending=deferredAuto;deferredAuto=undefined}
-  if(active||suspended||!ctx.current()||!pending||ctx.busy?.())return;
+  if(active||suspended||held||!ctx.current()||!pending||ctx.busy?.())return;
   const request=pending;if(request.action==='auto'&&(!enabled||mode!=='highlights'||paused||blocked||current))return;
   const c=card(request.id);if(request.replay&&request.replay.expiresAtMs<=now()){pending=undefined;schedule();return}if(!c){pending=undefined;schedule();return}
   if(request.action==='auto'){
@@ -119,9 +119,19 @@ export function createClipViewer(ctx:Context){
  }
  return {
   start(selected:Mode){invalidate();newestAutomatic=-Infinity;enabled=true;mode=selected;suspended=false;paused=false;blocked=false;userPaused=false;seen=new Set();consumed=new Set();replayConsumed.clear();failed.clear();say(selected==='highlights'?'Watching the latest highlights automatically.':'Pictures are on; choose clips in the timeline.');observe();notify()},
-  stop(){invalidate();enabled=false;suspended=false;paused=false;blocked=false;userPaused=true;seen.clear();consumed.clear();replayConsumed.clear();failed.clear();say('Automatic viewing is off.');notify()},
+  stop(){invalidate();enabled=false;suspended=false;held=false;paused=false;blocked=false;userPaused=true;seen.clear();consumed.clear();replayConsumed.clear();failed.clear();say('Automatic viewing is off.');notify()},
   suspend(){const retained=pending?.replay?pending:active?.request.replay?active.request:current?.replay?{id:current.id,action:'auto' as const,replay:current.replay,presentation:current.presentation}:undefined;for(const queued of [pending,deferredAuto])if(queued?.action==='auto'&&!queued.replay)seen.delete(queued.id);const interrupted=current?.id||active?.request.id||pending?.id;if(interrupted&&!consumed.has(interrupted))seen.delete(interrupted);suspended=true;invalidate();if(retained&&retained.replay!.expiresAtMs>now())pending=retained;say('Reconnecting to the same room…');notify()},
   reattach(){suspended=false;if(enabled){say(paused?'Reconnected. Playback is paused; choose a clip to resume.':'Reconnected. Watching for highlights.');observe()}notify()},
+  setHeld(value:boolean){
+   if(held===value)return;held=value;
+   if(value){
+    for(const queued of [pending,deferredAuto])if(queued?.action==='auto'&&!queued.replay)seen.delete(queued.id);
+    const interrupted=current?.id||active?.request.id;if(interrupted&&!consumed.has(interrupted))seen.delete(interrupted);
+    invalidate();say('Automatic video waits while you listen to the selected audio clip.');
+   }else{observe();schedule()}
+   notify();
+  },
+  get held(){return held},
   request, replay, resume, observe, clearTransfer(){progressTransfer='';lastTransfer='';showTransfer()},
   get selection(){const selected=current||active?.request;return selected?{clipId:selected.id,...(selected.presentation?{replayId:selected.presentation.id,replayIssuedAtMs:selected.presentation.issuedAtMs}:{})}:undefined},
   get userPaused(){return userPaused},

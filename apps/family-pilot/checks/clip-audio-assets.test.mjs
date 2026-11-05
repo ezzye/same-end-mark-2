@@ -1,0 +1,137 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {webcrypto} from 'node:crypto';
+import {build} from 'esbuild';
+Object.defineProperty(globalThis,'crypto',{configurable:true,value:webcrypto});
+const built=await build({stdin:{contents:"export * from './src/clip-audio-asset-contract';export * from './src/clip-audio-assets';export * from './src/clip-contract';export {createSourceIdentity,randomKey} from './src/authority';export {buildObjectInfo} from './src/object-integrity';",resolveDir:process.cwd(),sourcefile:'audio-test.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,
+  plugins:[{name:'inspection-boundary',setup(b){b.onResolve({filter:/^\.\/clip-audio-asset-source$/},()=>({path:'inspector',namespace:'test'}));b.onLoad({filter:/.*/,namespace:'test'},()=>({contents:'export const inspectClipAudioAsset=(...args)=>globalThis.__inspectAudio(...args)',loader:'js'}))}}]});
+const {createClipAudioAssets,signClipAudioAssetCard,validateClipAudioAssetCard,signClipCard,createSourceIdentity,randomKey,buildObjectInfo}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
+const hex=b=>Buffer.from(b).toString('hex');
+const hash=async(alg,b)=>hex(await crypto.subtle.digest(alg,b));
+function engine(remote){
+  const cache=new Map();let fetches=0;
+  return {cache,get fetches(){return fetches},peek:id=>cache.has(id),drop:id=>cache.delete(id),
+    async put(input){const bytes=input.bytes.slice(),{info}=await buildObjectInfo(bytes);const descriptor={kind:input.kind,track:input.track,sequence:input.sequence,mediaStartMs:input.mediaStartMs,durationMs:input.durationMs,mime:input.mime,codecConfigId:input.codecConfigId,lengthBytes:bytes.length,infoHash:await hash('SHA-1',info),sha256:await hash('SHA-256',bytes)};cache.set(descriptor.infoHash,bytes);return descriptor},
+    async fetch(d){fetches++;const bytes=cache.get(d.infoHash)||remote?.cache.get(d.infoHash);if(!bytes)throw Error('missing');cache.set(d.infoHash,bytes.slice());return bytes.slice()}};
+}
+async function setup(){
+  globalThis.__inspectAudio=async bytes=>{if(bytes[0]===99)throw Error('invalid audio');return {durationMs:9000}};
+  const identity=await createSourceIdentity(),now=Date.now(),parent=await signClipCard({type:'clip-card',version:'semk2-clip/1',roomId:'room',sourceKey:identity.publicKey,clipId:randomKey(),caption:'parent',issuedAtMs:now,expiresAtMs:now+120000,durationMs:10000,totalBytes:5,objectCount:2,manifest:{kind:'init',track:'muxed',sequence:0,mediaStartMs:0,durationMs:0,mime:'application/vnd.same-end.clip+json',codecConfigId:'clip-manifest/1',lengthBytes:100,infoHash:'a'.repeat(40),sha256:'b'.repeat(64)}},identity.privateKey);
+  const hostEngine=engine(),guestEngine=engine(hostEngine),host=createClipAudioAssets(),guest=createClipAudioAssets(),wires=[];
+  let parentLive=true,forward=true;
+  const common={roomId:'room',sourceKey:identity.publicKey,current:()=>true,card:id=>parentLive&&id===parent.clipId?parent:undefined,changed(){},canForward:()=>forward};
+  host.attach({...common,engine:hostEngine,privateKey:identity.privateKey,peers:()=>['guest'],send:(_p,raw)=>{wires.push(JSON.parse(raw));return true}});
+  guest.attach({...common,engine:guestEngine,peers:()=>['host'],send:()=>true});
+  return {identity,parent,hostEngine,guestEngine,host,guest,wires,set parentLive(v){parentLive=v},set forward(v){forward=v}};
+}
+const publish=f=>f.host.publish(f.parent,{bytes:Uint8Array.of(1,2,3),durationMs:9000},new AbortController().signal);
+
+test('signed asset is parent bound and rejects forgery, wrong schema, codec and expiry',async()=>{
+ const f=await setup(),card=await publish(f);validateClipAudioAssetCard(card,'room',f.identity.publicKey,f.parent);
+ for(const bad of [{...card,manifestSha256:'c'.repeat(64)},{...card,durationMs:1},{...card,signature:'A'.repeat(86)},
+   {...card,audioDescriptor:{...card.audioDescriptor,mime:'video/mp4'}},{...card,audioDescriptor:{...card.audioDescriptor,lengthBytes:3*1024*1024+1}},{...card,extra:1}])
+   assert.throws(()=>validateClipAudioAssetCard(bad,'room',f.identity.publicKey,f.parent));
+ assert.throws(()=>validateClipAudioAssetCard(card,'room',f.identity.publicKey,f.parent,card.expiresAtMs));
+ const other=await createSourceIdentity();assert.throws(()=>validateClipAudioAssetCard(card,'room',other.publicKey,f.parent));
+ f.host.clear();f.guest.clear();
+});
+
+test('asset metadata does not download video; explicit audio fetch verifies before forwarding',async()=>{
+ const f=await setup(),card=await publish(f);f.guest.receive('host',JSON.stringify(card));assert.equal(f.guestEngine.fetches,0);
+ f.guest.receive('host',JSON.stringify({type:'clip-audio-asset-have',clipIds:[card.clipId]}));
+ assert.deepEqual([...await f.guest.download(card.clipId,new AbortController().signal)],[1,2,3]);
+ assert.equal(f.guestEngine.fetches,1);assert(f.guest.has(card.clipId));assert(f.guest.canServeHash(card.audioDescriptor.infoHash));
+ f.forward=false;assert.equal(f.guest.canServeHash(card.audioDescriptor.infoHash),false);assert.equal(await f.guest.authorizeObject(card.audioDescriptor.infoHash),false);
+ f.host.clear();f.guest.clear();
+});
+
+test('cache eviction withdraws and remote availability expires without touching cache',async()=>{
+ const f=await setup(),card=await publish(f);f.guest.receive('host',JSON.stringify(card));f.guest.receive('host',JSON.stringify({type:'clip-audio-asset-have',clipIds:[card.clipId]}));
+ assert.equal(f.guest.available(card.clipId),1);f.wires.length=0;f.hostEngine.cache.delete(card.audioDescriptor.infoHash);f.host.tick();
+ assert.equal(f.host.has(card.clipId),false);assert(f.wires.some(m=>m.type==='clip-audio-asset-withdraw'&&m.clipIds.includes(card.clipId)));
+ const now=Date.now;try{const before=now();Date.now=()=>before+30001;assert.equal(f.guest.available(card.clipId),0)}finally{Date.now=now;f.host.clear();f.guest.clear()}
+});
+
+test('invalid audio and duration mismatch cannot be signed or advertised',async()=>{
+ const f=await setup();await assert.rejects(f.host.publish(f.parent,{bytes:Uint8Array.of(99),durationMs:9000},new AbortController().signal),/invalid audio/);
+ await assert.rejects(f.host.publish(f.parent,{bytes:Uint8Array.of(1),durationMs:8000},new AbortController().signal),/duration/);
+ assert.equal(f.host.list().length,0);assert.equal(f.wires.length,0);f.host.clear();f.guest.clear();
+});
+
+test('parent removal revokes local audio and rejects stale queued claims',async()=>{
+ const f=await setup(),card=await publish(f),have=JSON.stringify({type:'clip-audio-asset-have',clipIds:[card.clipId]});
+ assert(f.host.canSend('guest',have));f.parentLive=false;assert.equal(f.host.has(card.clipId),false);
+ assert.equal(f.host.canSend('guest',have),false);assert.equal(f.host.canServeHash(card.audioDescriptor.infoHash),false);
+ f.host.clear();f.guest.clear();
+});
+
+test('old generation cannot drop a replacement engine object after a delayed put',async()=>{
+ const f=await setup(),old=f.hostEngine,put=old.put.bind(old);let enter,release,descriptor;
+ const entered=new Promise(r=>enter=r),gate=new Promise(r=>release=r);old.put=async data=>{descriptor=await put(data);enter();await gate;return descriptor};
+ const task=publish(f);await entered;f.host.detach();const replacement=engine();
+ f.host.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:replacement,privateKey:f.identity.privateKey,current:()=>true,
+  card:id=>id===f.parent.clipId?f.parent:undefined,peers:()=>['guest'],send:()=>true,changed(){},canForward:()=>true});
+ replacement.cache.set(descriptor.infoHash,Uint8Array.of(1,2,3));release();await assert.rejects(task,{name:'AbortError'});
+ assert(replacement.cache.has(descriptor.infoHash));f.host.clear();f.guest.clear();
+});
+
+test('shared engine object survives parent expiry when another owner retains it',async()=>{
+ const f=await setup(),card=await publish(f),hash=card.audioDescriptor.infoHash;
+ f.host.detach();f.host.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:f.hostEngine,privateKey:f.identity.privateKey,current:()=>true,
+  card:id=>f.parentLive&&id===f.parent.clipId?f.parent:undefined,peers:()=>[],send:()=>true,changed(){},canForward:()=>true,keepObject:h=>h===hash});
+ f.parentLive=false;f.host.list();assert(f.hostEngine.cache.has(hash));f.host.clear();f.guest.clear();
+});
+
+test('rejected asset inspection never turns fetched bytes into an advertised copy',async()=>{
+ const f=await setup(),now=Date.now();const d=await f.hostEngine.put({kind:'init',track:'muxed',sequence:0,mediaStartMs:0,durationMs:0,mime:'audio/mp4; codecs="mp4a.40.2"',codecConfigId:'semk2-audio-asset/1',bytes:Uint8Array.of(99)});
+ const card=await signClipAudioAssetCard({type:'clip-audio-asset-card',version:'semk2-audio-asset/1',roomId:'room',sourceKey:f.identity.publicKey,clipId:f.parent.clipId,manifestSha256:f.parent.manifest.sha256,issuedAtMs:now,expiresAtMs:f.parent.expiresAtMs,durationMs:9000,audioDescriptor:d},f.identity.privateKey);
+ f.guest.receive('host',JSON.stringify(card));f.guest.receive('host',JSON.stringify({type:'clip-audio-asset-have',clipIds:[card.clipId]}));
+ await assert.rejects(f.guest.download(card.clipId,new AbortController().signal),/invalid audio/);
+ assert.equal(f.guest.has(card.clipId),false);assert.equal(f.guestEngine.cache.has(d.infoHash),false);f.host.clear();f.guest.clear();
+});
+
+test('asset metadata is limited to 64 valid parents and admits a new card after parent removal',async()=>{
+ const f=await setup(),first=await publish(f),parents=new Map([[f.parent.clipId,f.parent]]),cards=[first];
+ const {signature:unused,...base}=f.parent;const {signature:assetSignature,...assetBase}=first;
+ for(let i=1;i<65;i++){
+  const parent=await signClipCard({...base,clipId:randomKey()},f.identity.privateKey);parents.set(parent.clipId,parent);
+  cards.push(await signClipAudioAssetCard({...assetBase,clipId:parent.clipId,manifestSha256:parent.manifest.sha256},f.identity.privateKey));
+ }
+ const guest=createClipAudioAssets();guest.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:f.guestEngine,current:()=>true,
+  card:id=>parents.get(id),peers:()=>['host'],send:()=>true,changed(){},canForward:()=>true});
+ // Each peer's receive rate is bounded; simulate subsequent ten-second windows.
+ const realNow=Date.now;let now=realNow();try{Date.now=()=>now;
+  for(let i=0;i<cards.length;i++){if(i===35)now+=10000;guest.receive('host',JSON.stringify(cards[i]))}
+  assert.equal(guest.list().length,64);assert.equal(guest.get(cards[64].clipId),undefined);
+  parents.delete(cards[0].clipId);guest.receive('host',JSON.stringify(cards[64]));assert.equal(guest.list().length,64);
+  assert(guest.get(cards[64].clipId));
+ }finally{Date.now=realNow;guest.clear();f.host.clear();f.guest.clear()}
+});
+
+test('control frames enforce UTF-8 size and stale withdrawal cannot override a live copy',async()=>{
+ const f=await setup(),card=await publish(f),id=card.clipId;
+ assert.equal(f.host.canSend('guest',JSON.stringify({type:'clip-audio-asset-withdraw',clipIds:[id]})),false);
+ assert.equal(f.host.canSend('guest',JSON.stringify({type:'clip-audio-asset-have',clipIds:[id]})),true);
+ assert.equal(f.guest.receive('host',JSON.stringify({type:'clip-audio-asset-have',clipIds:['🎧'.repeat(2000)]})),false);
+ f.host.clear();f.guest.clear();
+});
+
+test('a changed signed duplicate never replaces the accepted asset for its parent',async()=>{
+ const f=await setup(),card=await publish(f);f.guest.receive('host',JSON.stringify(card));
+ const {signature,...unsigned}=card;
+ const changed=await signClipAudioAssetCard({...unsigned,durationMs:8999},f.identity.privateKey);
+ f.guest.receive('host',JSON.stringify(changed));assert.equal(f.guest.get(card.clipId).durationMs,card.durationMs);
+ assert.equal(f.guest.list().length,1);f.host.clear();f.guest.clear();
+});
+
+test('a delayed download from an old room cannot remove a same-hash object in a replacement engine',async()=>{
+ const f=await setup(),card=await publish(f),original=f.guestEngine.fetch.bind(f.guestEngine);
+ f.guest.receive('host',JSON.stringify(card));f.guest.receive('host',JSON.stringify({type:'clip-audio-asset-have',clipIds:[card.clipId]}));
+ let enter,release;const entered=new Promise(r=>enter=r),gate=new Promise(r=>release=r);
+ f.guestEngine.fetch=async(...args)=>{const bytes=await original(...args);enter();await gate;return bytes};
+ const task=f.guest.download(card.clipId,new AbortController().signal);await entered;f.guest.detach();const next=engine();
+ f.guest.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:next,current:()=>true,card:id=>id===f.parent.clipId?f.parent:undefined,
+  peers:()=>['host'],send:()=>true,changed(){},canForward:()=>true});
+ next.cache.set(card.audioDescriptor.infoHash,Uint8Array.of(1,2,3));release();await assert.rejects(task,{name:'AbortError'});
+ assert(next.cache.has(card.audioDescriptor.infoHash));f.host.clear();f.guest.clear();
+});

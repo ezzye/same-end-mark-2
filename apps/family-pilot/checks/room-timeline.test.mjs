@@ -33,3 +33,43 @@ test('still cards preserve discovery order, bind to live parent hash, expire and
 test('image card uses the existing picture URL and explicit capture time',()=>{const f=viewFixture(),m=createRoomTimeline(),card={...clip('c'),manifest:{sha256:'a'}},still={clipId:'c',manifestSha256:'a',expiresAtMs:Date.now()+10000,issuedAtMs:1000,atMs:1500,width:640,height:360};f.status.card=card;f.status.picture={url:'blob:picture',available:true,busy:false};m.addClip(card);m.addImage(still);f.view.render(m.reconcile([],[card],[],[],[],[],[still]));const row=f.container.children[1],image=find(row,n=>n.tag==='img');assert.equal(image.getAttribute('src'),'blob:picture');assert.equal(image.hidden,false);assert.match(find(row,n=>n.tag==='details').children[1].textContent,/1.5 seconds/)});
 
 test('generated clip title is readable while exact caption and first sharing time remain available',()=>{const f=viewFixture(),m=createRoomTimeline(),caption='Recorded moment · 2026-11-04T12:34:56.000Z · audio hint',card={...clip('c'),caption,issuedAtMs:1000};m.addClip(card);f.view.render(m.reconcile([],[card]));const row=f.container.children[0],header=row.children[0],details=find(row,n=>n.tag==='details');assert.equal(header.children[1].textContent,'From the shared screen');assert.match(header.children[2].textContent,/First shared/);assert.equal(details.children[2].textContent,'Sharer’s original caption: '+caption)});
+
+const audioAsset=(id,expiresAtMs=Date.now()+60000)=>({clipId:id,manifestSha256:'a',issuedAtMs:1000,expiresAtMs,durationMs:9500,audioDescriptor:{lengthBytes:34567}});
+test('audio discovery is bounded, separately keyed, and removed with an expired or changed parent',()=>{
+ const m=createRoomTimeline(),now=Date.now(),parents=Array.from({length:66},(_,i)=>({...clip(String(i)),manifest:{sha256:'a'},expiresAtMs:now+60000})),audio=parents.map(parent=>audioAsset(parent.clipId,now+60000));
+ for(const card of audio)assert(m.addAudio(card));assert.equal(m.addAudio(audio[65]),false);
+ let rows=m.reconcile([],parents,[],[],[],[],[],audio);assert.equal(rows.filter(row=>row.type==='audio').length,64);
+ assert(!rows.some(row=>row.key==='audio:0'));assert(rows.some(row=>row.key==='audio:65'));
+ const changed=parents.map(parent=>parent.clipId==='65'?{...parent,manifest:{sha256:'b'}}:parent);
+ rows=m.reconcile([],changed,[],[],[],[],[],audio);assert(!rows.some(row=>row.key==='audio:65'));
+ rows=m.reconcile([],parents.map(parent=>parent.clipId==='64'?{...parent,expiresAtMs:now-1}:parent),[],[],[],[],[],audio);
+ assert(!rows.some(row=>row.key==='audio:64'));
+ const expired=audio.map(card=>card.clipId==='63'?{...card,expiresAtMs:now-1}:card);
+ rows=m.reconcile([],parents,[],[],[],[],[],expired);assert(!rows.some(row=>row.key==='audio:63'));
+});
+
+test('audio row keeps one stable media target, renders literal descriptions and requires an available copy',()=>{
+ globalThis.document={activeElement:null,createElement:tag=>new Node(tag)};
+ const container=new Node('ol'),announcement=new Node(),latest=new Node('button'),calls=[];
+ const parent={...clip('p'),caption:'<img onerror=bad>',manifest:{sha256:'a'},issuedAtMs:1000,expiresAtMs:Date.now()+60000};
+ const asset=audioAsset('p'),state={parent,available:1,local:false,busy:false,selected:false};
+ const view=createTimelineView(container,announcement,latest,()=>({available:0,local:false,busy:false}),()=>{},
+  undefined,undefined,undefined,undefined,undefined,undefined,undefined,{audioState:()=>state,playAudio:id=>calls.push(id)});
+ const timeline=createRoomTimeline();timeline.addClip(parent);timeline.addAudio(asset);
+ const items=()=>timeline.reconcile([],[parent],[],[],[],[],[],[asset]);view.render(items());
+ const row=container.children[1],slot=view.audioMediaTarget('p'),player=new Node('audio'),button=action(row,'listen');slot.append(player);
+ assert.equal(row.dataset.entryType,'audio');assert.equal(row.dataset.parentClipId,'p');assert.equal(row.dataset.clipId,undefined);
+ assert.equal(row.children[0].children[1].textContent,'Audio from shared clip');
+ assert.equal(row.children[1].children[1].textContent,'<img onerror=bad>');
+ assert.match(find(row,n=>n.tag==='details').children[1].textContent,/9.5 seconds · 34 KB/);
+ button.click();assert.deepEqual(calls,['p']);button.focus();state.available=0;view.render(items());
+ assert.equal(view.audioMediaTarget('p'),slot);assert.equal(player.parent,slot);assert.equal(document.activeElement,button);
+ assert.equal(button.getAttribute('aria-disabled'),'true');button.click();assert.deepEqual(calls,['p']);
+ assert.match(row.children[1].children[2].textContent,/unavailable/);
+ state.local=true;state.selected=true;state.description={text:'<b>sampled speech</b>'};view.render(items());
+ assert.equal(button.getAttribute('aria-disabled'),'false');assert.equal(row.dataset.selected,'true');
+ assert.equal(row.children[1].children[1].textContent,'<b>sampled speech</b>');
+ assert.match(find(row,n=>n.tag==='details').children[2].textContent,/sampled clip audio/);
+ assert.equal(find(row,n=>n.tag==='details').children[3].textContent,'Sharer’s original caption: '+parent.caption);
+ view.render([]);assert.equal(view.audioMediaTarget('p'),undefined);assert.equal(document.activeElement,latest);
+});
