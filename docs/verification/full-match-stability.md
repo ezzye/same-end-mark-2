@@ -8,6 +8,12 @@ A three-minute native browser diagnostic exercised a host, a desktop viewer with
 
 The sound control now explicitly reveals the playing video through the existing player-owned scroll path when enabling sound and playback has not been deliberately paused. Muting or enabling sound on an explicitly paused clip does not change the reading position. Deliberate wheel, touch and navigation input still disables following. The native play call remains synchronous inside the sound button handler.
 
+## Current short-trial evidence
+
+The final runtime passed 969 component checks, 74 coordinator/provider-contract checks and the separate real signed 32,000-entry boundary test. A generated-media browser cadence check passed eight cases including three automatic video clips, decoded sound, replay, preserved paused intent, image/chat/supplied-score/editorial cards and cleanup. A separate 180-second transcription-off diagnostic repeated the failing desktop setup: both viewers recorded visible advancing-video counts of 9, 18 and 27 at successive samples, no below-80%-intersection progress, increasing decoded-audio activity and three distinct signed clip IDs. Frozen inputs and owned-browser cleanup passed. These are controlled one-Mac results, not physical speakers or separate family networks.
+
+Resource qualification did not pass. The video-only diagnostic peaked at 3,040,182,272 bytes summed observed RSS, above the 1.5 GiB soft budget and below the 3 GiB sampled stop. An earlier combined transcription diagnostic stopped after 13.456 seconds at 3,375,529,984 bytes; cleanup passed. The failure is retained and no 90-minute qualification was started. A short video trial is a separate release decision; it does not resolve combined long-session memory use or the owner's earlier no-video experience on actual devices.
+
 ## Transcript continuity repairs
 
 The recognizer can return up to 64 segments synchronously. Directly starting one signing operation per segment exceeded the room's eight-operation guard; the app then stopped recognition. Separately, a 2,001st unique transcript ID was rejected despite only 200 text cards remaining visible.
