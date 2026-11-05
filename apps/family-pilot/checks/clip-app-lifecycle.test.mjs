@@ -28,7 +28,7 @@ const stubs={
  './capture-lifetime':`export const abortReason=s=>s.reason;export class CaptureEndedError extends Error{};export const selectCaptureTracks=s=>s;export const ownCaptureTracks=s=>()=>s.getTracks().forEach(t=>t.stop());export function createCaptureLifetime(){}`,
  './authority':`export const b64=()=>'';export const verifySourceSignature=()=>false;export function createSourceIdentity(){};export function randomKey(){return 'K'.repeat(43)};export function signHead(){};export function verifyHead(){}`,
 };
-const built=await build({stdin:{contents:source+`\nwindow.__clipApp={stage:clipStage,prepare:()=>{role='host';roomProfile=CHAT_ROOM_PROFILE},authenticate:()=>{joinedRoom={roomId:'room',sourceKey:'A'.repeat(43)}},setConfig:v=>config=v,connect:()=>{ws={readyState:WebSocket.OPEN,close(){}}},watch:()=>({enabled:viewer.enabled,mode:viewer.mode,suspended:viewer.suspended}),request:(id,action)=>viewer.request(id,action),userPaused:()=>viewer.userPaused,reattach:()=>viewer.reattach(),moments,startTranscript,stopTranscript,changeTranscriptSource,enableHostEnrichment,adaptStreamMedia,viewer,audioPlayer,assets:audioAssets,stills, setRole:r=>role=r,publishClip,joinInvitation,recordClip,finishClip,clearClipPlayer,leave,renderClips,addClip:card=>timeline.addClip(card),capture:()=>clipCapture};`,resolveDir:process.cwd()+'/src',sourcefile:'app.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'boundaries',setup(b){b.onResolve({filter:/^\.\//},a=>stubs[a.path]?{path:a.path,namespace:'stub'}:undefined);b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}))}}]});
+const built=await build({stdin:{contents:source+`\nwindow.__clipApp={stage:clipStage,prepare:()=>{role='host';roomProfile=CHAT_ROOM_PROFILE},authenticate:()=>{joinedRoom={roomId:'room',sourceKey:'A'.repeat(43)}},setConfig:v=>config=v,connect:()=>{ws={readyState:WebSocket.OPEN,close(){}}},watch:()=>({enabled:viewer.enabled,mode:viewer.mode,suspended:viewer.suspended}),request:(id,action)=>viewer.request(id,action),userPaused:()=>viewer.userPaused,reattach:()=>viewer.reattach(),moments,startTranscript,stopTranscript,changeTranscriptSource,enableHostEnrichment,adaptStreamMedia,viewer,audioPlayer,director,timelineView,assets:audioAssets,stills, setRole:r=>role=r,publishClip,joinInvitation,recordClip,finishClip,clearClipPlayer,leave,renderClips,addClip:card=>timeline.addClip(card),capture:()=>clipCapture};`,resolveDir:process.cwd()+'/src',sourcefile:'app.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'boundaries',setup(b){b.onResolve({filter:/^\.\//},a=>stubs[a.path]?{path:a.path,namespace:'stub'}:undefined);b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}))}}]});
 globalThis.setInterval=()=>0;globalThis.clearInterval=()=>{};
 const url='data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'),tick=()=>new Promise(r=>setTimeout(r,0)),defer=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve}};
 class Element extends EventTarget{constructor(){super();this.classList={add(){},remove(){},toggle(){}};this.textContent='';this.children=[];this.value='';this.paused=true;this.src='';this.currentSrc='';this.srcObject=null;this.buffered={length:0};this.dataset={};this.attrs={};this.scrollTop=0;this.scrollHeight=0;this.clientHeight=100;}replaceChildren(){this.children=[]}append(...nodes){for(const n of nodes){n.parent=this;this.children.push(n)}}remove(){if(this.parent)this.parent.children=this.parent.children.filter(x=>x!==this);this.parent=null}contains(node){return node===this||this.children.some(x=>x.contains(node))}get isConnected(){return !!this.parent}getBoundingClientRect(){return {top:0,bottom:100}}setAttribute(k,v){this.attrs[k]=v}getAttribute(k){return k==='src'?(this.src||null):(this.attrs[k]??null)}focus(){}scrollIntoView(){}cloneNode(){return new Element()}replaceWith(){}removeAttribute(){this.src=''}pause(){this.paused=true}play(){this.paused=false;return Promise.resolve()}load(){}}
@@ -316,4 +316,29 @@ test('Retry does not restart preparation, starting or active recognizer, but wor
  f.elements('transcript-prepare').onclick();await tick();assert.equal(state.transcriberCalls,1);assert.equal(first.signal.aborted,false);
  first.onState('listening');starting.resolve({stop:async()=>{}});await tick();f.elements('transcript-prepare').onclick();await tick();assert.equal(state.transcriberCalls,1);
  first.onError();state.createTranscriber=undefined;f.elements('transcript-prepare').onclick();await tick();await tick();assert.equal(state.transcriberCalls,2);
+});
+
+for(const control of ['watch-start','audio-resume','stream-audio-jump'])test(`${control} explicitly rearms director for the next automatic audio end`,async()=>{
+ const f=await fixture({defaults:true});f.api.connect();
+ const now=Date.now(),asset={clipId:'audio',signature:'sig',issuedAtMs:now,expiresAtMs:now+60000,audioDescriptor:{lengthBytes:3}};
+ f.api.assets.list=()=>[asset];f.api.assets.available=()=>1;f.api.assets.download=async()=>Uint8Array.of(1,2,3);
+ const target=new Element();f.api.timelineView.directorCandidates=()=>[{key:'chat',kind:'chat',words:3,readable:true,version:'1'}];f.api.timelineView.directorTarget=()=>target;
+ window.innerHeight=844;window.getComputedStyle=()=>({overflowY:'visible'});
+ assert(f.api.audioPlayer.selectAutomatic('audio'));await tick();
+ window.dispatchEvent(new Event('wheel'));assert.equal(f.api.director.waiting,false);
+ if(control!=='stream-audio-jump')f.api.audioPlayer.pause();
+ f.elements(control).onclick();
+ const audio=f.elements('clip-audio-player');audio.ended=true;audio.dispatchEvent(new Event('ended'));await tick();
+ assert.equal(f.api.director.waiting,true);f.api.director.reset();
+});
+test('ordinary audio play, sound toggle and source change do not clear reader veto',async()=>{
+ const f=await fixture({defaults:true});f.api.connect();
+ const now=Date.now(),asset={clipId:'audio',signature:'sig',issuedAtMs:now,expiresAtMs:now+60000,audioDescriptor:{lengthBytes:3}};
+ f.api.assets.list=()=>[asset];f.api.assets.available=()=>1;f.api.assets.download=async()=>Uint8Array.of(1,2,3);
+ const target=new Element();f.api.timelineView.directorCandidates=()=>[{key:'chat',kind:'chat',words:3,readable:true,version:'1'}];f.api.timelineView.directorTarget=()=>target;
+ window.innerHeight=844;window.getComputedStyle=()=>({overflowY:'visible'});
+ assert(f.api.audioPlayer.selectAutomatic('audio'));await tick();window.dispatchEvent(new Event('wheel'));
+ f.api.audioPlayer.resume();f.elements('stream-sound').onclick();f.api.director.sourceChanged();
+ const audio=f.elements('clip-audio-player');audio.ended=true;audio.dispatchEvent(new Event('ended'));await tick();
+ assert.equal(f.api.director.waiting,false);
 });

@@ -224,7 +224,7 @@ const director=createStreamDirector({
 });
 for(const type of ['wheel','touchmove','pointerdown'] as const)window.addEventListener(type,event=>{if(type==='pointerdown'&&(event.target as Element|null)?.closest?.('#stream-sound'))return;directorScroll.cancel();director.veto()},{capture:true,passive:true});
 window.addEventListener('keydown',event=>{if(['ArrowUp','ArrowDown','PageUp','PageDown','Home','End'].includes(event.key)){directorScroll.cancel();director.veto()}},true);
-document.addEventListener?.('focusin',event=>{if((event.target as Element|null)?.closest?.('#timeline-latest,#stream-playing-jump,#watch-resume,#watch-start,#stream-sound'))return;directorScroll.cancel();director.veto()},true);
+document.addEventListener?.('focusin',event=>{if((event.target as Element|null)?.closest?.('#timeline-latest,#stream-playing-jump,#stream-audio-jump,#audio-resume,#watch-resume,#watch-start,#stream-sound'))return;directorScroll.cancel();director.veto()},true);
 window.addEventListener('scroll',()=>{if(!directorScroll.ownsWindow())director.veto()},{passive:true});
 $('room-timeline').addEventListener('scroll',()=>{if(!directorScroll.ownsElement())director.veto()},{passive:true});
 document.addEventListener?.('visibilitychange',()=>{if(document.hidden)director.veto()});
@@ -349,10 +349,10 @@ $('moments-stop-global').onclick=()=>moments.stop('Match story recording stopped
 $('moments-stop').onclick=()=>moments.stop('Match story recording stopped. Earlier shared clips remain available until they expire.');
 $('clip-still-opt-in').onchange=()=>clipStillController.enable($<HTMLInputElement>('clip-still-opt-in').checked);
 $('clip-pictures-auto').onchange=()=>pictures.enableAuto($<HTMLInputElement>('clip-pictures-auto').checked);
-$('watch-start').onclick=()=>{if(audioPlayer.ownsPlayback)audioPlayer.resume();else startStreamWatching()};
-$('audio-resume').onclick=()=>{audioStage.follow();audioPlayer.resume();audioStage.reveal()};
+$('watch-start').onclick=()=>{if(audioPlayer.ownsPlayback){director.rearm();audioPlayer.resume()}else startStreamWatching()};
+$('audio-resume').onclick=()=>{director.rearm();audioStage.follow();audioPlayer.resume();audioStage.reveal()};
 $('audio-stop').onclick=()=>audioPlayer.stop('Audio stopped.');
-$('stream-audio-jump').onclick=()=>audioStage.reveal();
+$('stream-audio-jump').onclick=()=>{director.rearm();audioStage.reveal()};
 $('clip-audio-opt-in').onchange=()=>audioController.enable($<HTMLInputElement>('clip-audio-opt-in').checked);
 $('stream-video-auto').onchange=()=>{
  if($<HTMLInputElement>('stream-video-auto').checked)startStreamWatching();else stopWatching();
