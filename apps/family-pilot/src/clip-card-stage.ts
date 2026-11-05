@@ -9,6 +9,9 @@ type Options = {
   ready: () => boolean;
 };
 
+// Fractional layout and scroll rounding must not become deliberate reader intent.
+const VIEWPORT_EDGE_TOLERANCE_PX = 1;
+
 /** Move one owned player, never recreate it when another feed card changes. */
 export function createClipCardStage(options: Options) {
   let selected: Selection | undefined;
@@ -52,7 +55,7 @@ export function createClipCardStage(options: Options) {
     // A card can be taller than the viewport while its video is fully visible.
     // Follow the actual player, not the surrounding caption and controls.
     const rect = options.media.getBoundingClientRect();
-    if (rect && (rect.top < 0 || rect.bottom > viewport.innerHeight)) following = false;
+    if (rect && (rect.top < -VIEWPORT_EDGE_TOLERANCE_PX || rect.bottom > viewport.innerHeight + VIEWPORT_EDGE_TOLERANCE_PX)) following = false;
   }, { passive: true });
 
   function park() {
