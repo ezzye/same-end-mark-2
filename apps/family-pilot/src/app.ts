@@ -118,10 +118,15 @@ class TicketUpgradeError extends Error {}
 let membershipFloor=0,membershipRevisions=new Map<string,number>();
 let laneStates=new Map<string,Partial<Record<'audio'|'muxed',string>>>();
 let chatReady=new Set<string>();
+function momentPictureState(id:string){
+ const card=clips.list().find(c=>c.clipId===id);if(!card)return {local:false,reported:false};
+ const images=stills.list().filter(c=>c.clipId===id&&c.manifestSha256===card.manifest.sha256);
+ return {local:images.some(c=>stills.has(stillId(c))),reported:images.some(c=>stills.available(stillId(c))>0)};
+}
 const timeline=createRoomTimeline();
 const directorScroll=createDirectorScroll($('room-timeline')); 
 const timelineView=createTimelineView($<HTMLOListElement>('room-timeline'),$('timeline-announcement'),$<HTMLButtonElement>('timeline-latest'),
- id=>({card:clips.list().find(c=>c.clipId===stillParentId(id)),replayAllowed:matchCurrent()&&!replayPending,available:clips.available(id),local:clips.has(id),busy:clips.busy||viewer.busy||!!clipCapture,description:clipDescriptions.get(id),picture:stills.list().some(c=>stillId(c)===id)?{...pictures.get(id),available:stills.has(id)||stills.available(id)>0,busy:pictures.busy}:undefined}),
+ id=>({card:clips.list().find(c=>c.clipId===stillParentId(id)),momentPicture:momentPictureState(id),replayAllowed:matchCurrent()&&!replayPending,available:clips.available(id),local:clips.has(id),busy:clips.busy||viewer.busy||!!clipCapture,description:clipDescriptions.get(id),picture:stills.list().some(c=>stillId(c)===id)?{...pictures.get(id),available:stills.has(id)||stills.available(id)>0,busy:pictures.busy}:undefined}),
  (id,action,presentation)=>{if(action==='play')audioPlayer.stop();viewer.request(id,action,presentation);if(action==='get'&&audioPlayer.ownsPlayback)streamStatus('The selected video will download after this sound clip.')},
  (id,text)=>{const generation=session;void transcripts.correct(id,text).catch(()=>{if(generation===session)transcriptStatus('Correction could not be shared. Use 1–500 characters.')})},()=>role==='host',(id,kind,text)=>{try{void (kind==='edit'?commentary.edit(id,text||''):commentary.remove(id)).catch(()=>commentaryStatus('Error'))}catch{commentaryStatus('Error')}},entry=>commentary.proofState(entry),(id,kind,text)=>{const entry=matchRoom.list().find(e=>e.id===id);if(entry?.editorial)void shareMatch(()=>matchRoom.publishEditorial({id,title:entry.editorial!.title,text:text||'',remove:kind==='remove'},matchCurrent))},id=>void pictures.open(id),id=>void shareReplay(id),{audioState:id=>({parent:clips.list().find(c=>c.clipId===id),description:clipDescriptions.get(id),available:audioAssets.available(id),local:audioAssets.has(id),busy:audioPlayer.busy&&audioPlayer.selection?.clipId===id,selected:audioPlayer.selection?.clipId===id}),playAudio:id=>{audioStage.follow();audioPlayer.select(id);audioStage.reveal()}},directorScroll);
 const clipVideo=$<HTMLVideoElement>('clip-player');

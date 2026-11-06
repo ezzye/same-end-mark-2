@@ -8,7 +8,7 @@
     "build": "node build.mjs",
     "start": "node server.mjs",
     "check": "tsc --noEmit",
-    "test": "node --test checks/font-assets.test.mjs checks/card-layout-safety.test.mjs checks/readable-viewport.test.mjs checks/composer-scroll-reserve.test.mjs checks/moment-roles.test.mjs checks/control.test.mjs checks/aws-control.test.mjs checks/network-cloud-routing.test.mjs checks/authority.test.mjs checks/authority-adversarial.test.mjs checks/authority-v2.test.mjs checks/asr-assets.test.mjs checks/commentary-handler.test.mjs checks/deepseek-commentary.test.mjs checks/commentary-local.test.mjs",
+    "test": "node --test checks/font-assets.test.mjs checks/card-layout-safety.test.mjs checks/readable-viewport.test.mjs checks/composer-scroll-reserve.test.mjs checks/moment-roles.test.mjs checks/room-timeline.test.mjs checks/control.test.mjs checks/aws-control.test.mjs checks/network-cloud-routing.test.mjs checks/authority.test.mjs checks/authority-adversarial.test.mjs checks/authority-v2.test.mjs checks/asr-assets.test.mjs checks/commentary-handler.test.mjs checks/deepseek-commentary.test.mjs checks/commentary-local.test.mjs",
     "test:peers": "node checks/peer-browser.mjs && node checks/peer-lifecycle.mjs && node checks/peer-race.mjs && node checks/peer-signal-order.mjs",
     "test:stress": "node checks/peer-stress.mjs",
     "test:media": "node checks/media-continuous.mjs",

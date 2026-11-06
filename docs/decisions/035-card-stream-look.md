@@ -60,3 +60,9 @@ A 72-second generated football fixture exposed that a cue-focused clip waiting b
 ## Plainer card wording follow-up
 
 The Step 2.1 wording changes, before-and-after copy, checks and outstanding acceptance are recorded in [035-card-wording.md](035-card-wording.md).
+
+## Arrival chips (Step 2.2)
+
+Each clip row has keyed Words, Picture, Sound and Video chips. “Copy here” reports a local copy only; “copy reported” reports a participant's availability claim. Neither establishes decoding, rendered frames, audible sound or playback intent. Words means nonempty signed sampled-AI text bound to this clip's room, source, manifest and duration; it does not mean a complete transcript. Pictures combine matching still metadata while keeping local bytes separate from peer reports; sound and video use their own per-clip states. No percentage or per-clip fetching claim is inferred from global busy state.
+
+The focused component checks cover independent clips, arrival/removal, missing or mismatched words, grouping and stable controls/targets. `npm test` passed 144/144 at this checkpoint. `look-chips1-geometry` passed 9/9, retaining the previous eight cases and adding synthetic waiting/reported/local chip layout at 375 px. The design critic found no scoped source blocker; the separate Editor found the screenshot legible with no editorial blocker. This synthetic geometry case scrolls before measuring: it does not establish real peer-state propagation, reader anchoring during arrival, playback, screen-reader use or physical-device acceptance. Those remain separate final-source checks.

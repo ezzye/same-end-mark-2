@@ -42,7 +42,7 @@ test('rendering marks moment rows and clears the mark when the grouping changes,
  i.key='image:'+stillId(i.value);
  view.render([c,i,a]);
  const [cRow,iRow,aRow]=container.children;
- assert.deepEqual([cRow.dataset.moment,iRow.dataset.moment,aRow.dataset.moment],['head','part','part']);
+ assert.deepEqual([cRow.dataset.moment,iRow.dataset.moment,aRow.dataset.moment],['head','part','part']);const chipRow=cRow.children[0].children.find(n=>n.className==='arrival-chips');assert(chipRow);assert.deepEqual(chipRow.children.map(n=>n.dataset.arrival),['words','picture','sound','video']);
  assert.equal(cRow.dataset.timeSource,'shared');assert.match(cRow.dataset.sharedAt,/^\d\d:\d\d$/);const clock=cRow.children.at(-1);assert.equal(clock.textContent,'Shared '+cRow.dataset.sharedAt);
  view.render([c,t,i,a]);
  assert.equal(container.children[0],cRow,'rows are reused, not rebuilt');
