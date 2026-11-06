@@ -2,8 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
-const out=await build({stdin:{contents:"export {momentRoles,streamTime,createTimelineView} from './src/timeline-view';export {stillId} from './src/clip-still-contract';",resolveDir:process.cwd(),sourcefile:'moment-test.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
-const {momentRoles,streamTime,createTimelineView,stillId}=await import('data:text/javascript;base64,'+Buffer.from(out.outputFiles[0].contents).toString('base64'));
+const out=await build({stdin:{contents:"export {momentRoles,chatContinuations,streamTime,createTimelineView} from './src/timeline-view';export {stillId} from './src/clip-still-contract';",resolveDir:process.cwd(),sourcefile:'moment-test.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
+const {momentRoles,chatContinuations,streamTime,createTimelineView,stillId}=await import('data:text/javascript;base64,'+Buffer.from(out.outputFiles[0].contents).toString('base64'));
 
 const clip=id=>({key:'clip:'+id,type:'clip',value:{clipId:id,caption:'Recorded moment',issuedAtMs:1000,durationMs:2000,totalBytes:1024}});
 const image=id=>({key:'image:'+id,type:'image',value:{clipId:id,version:'semk2-clip-still/1',atMs:1,issuedAtMs:1000,width:16,height:9}});
@@ -76,4 +76,8 @@ test('grouped sound suppresses only a duplicate caption and restores its own con
  audioDescription=description;audioParent={...c.value,signature:'other-parent'};view.render([c,a]);assert.equal(caption.hidden,false,'different parent must remain visible');audioParent=c.value;
  audioDescription={text:'Different audio context'};view.render([c,a]);assert.equal(caption.hidden,false);assert.equal(caption.textContent,'Different audio context');
  audioDescription=description;view.render([c,text(2),a]);assert.equal(caption.hidden,false);assert.equal(caption.textContent,description.text);
+});
+
+test('chat timestamps group only consecutive known arrivals in the same actual local minute',()=>{
+ const old=process.env.TZ;process.env.TZ='Europe/London';try{const item=(key,arrival)=>({key,type:'text',value:{...text(key).value,arrivedAtMs:arrival}}),base=Date.parse('2026-10-25T00:30:05Z'),same=base+20000,later=base+60000,repeated=Date.parse('2026-10-25T01:30:05Z');const a=item('a',base),b=item('b',same),c=item('c',later),d=item('d',repeated),unknown=item('u',undefined),unknown2=item('v',undefined);assert.deepEqual([...chatContinuations([a,b,c,d,unknown,unknown2])],['b']);assert.equal(new Date(base).getHours(),new Date(repeated).getHours());assert.notEqual(new Date(base).getTimezoneOffset(),new Date(repeated).getTimezoneOffset());assert.equal(chatContinuations([a,clip('break'),b]).size,0);assert.equal(chatContinuations([a,item('invalid',NaN),b]).size,0);assert.equal(chatContinuations([item('day1',base),item('day2',base+86400000)]).size,0)}finally{if(old===undefined)delete process.env.TZ;else process.env.TZ=old}
 });

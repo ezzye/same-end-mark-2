@@ -31,7 +31,8 @@ type ImageRow={type:'image';element:HTMLLIElement;title:HTMLElement;frame:HTMLEl
 type Row=AudioRow|TextRow|ClipRow|ReplayRow|TranscriptRow|CommentaryRow|MatchRow|ImageRow;
 const setText=(node:HTMLElement,text:string)=>{if(node.textContent!==text)node.textContent=text};
 /** Card times for the stream's time spine (ADR-035). A sharing time, or for unsigned
- * chat and AI text the time this device first showed it; never the match clock. */
+ * unsigned text the time this device first showed it; chat uses its local accepted
+ * arrival via stampArrived instead. Neither is the match clock. */
 export function streamTime(ms:number|undefined,now=Date.now()):{label:string;source:'shared'|'arrived'}{
   const shared=typeof ms==='number'&&Number.isFinite(ms)&&!Number.isNaN(new Date(ms).getTime()),date=new Date(shared?ms!:now);
   return {label:`${String(date.getHours()).padStart(2,'0')}:${String(date.getMinutes()).padStart(2,'0')}`,source:shared?'shared':'arrived'};
@@ -47,6 +48,19 @@ export function momentRoles(items:readonly TimelineItem[]):Map<string,'head'|'pa
   }
   return roles;
 }
+/** Group only known local arrival minutes, including the UTC offset so a repeated
+ * wall-clock minute at the end of daylight saving is never mistaken for one run. */
+export function chatContinuations(items:readonly TimelineItem[]):Set<string>{
+ const result=new Set<string>();let previous:string|undefined;
+ for(const item of items){
+  if(item.type!=='text'){previous=undefined;continue}
+  const ms=item.value.arrivedAtMs,date=typeof ms==='number'&&Number.isFinite(ms)?new Date(ms):undefined;
+  const key=date&&Number.isFinite(date.getTime())?[Math.floor(ms!/60000),date.getFullYear(),date.getMonth(),date.getDate(),date.getHours(),date.getMinutes(),date.getTimezoneOffset()].join(':'):undefined;
+  if(key!==undefined&&key===previous)result.add(item.key);previous=key;
+ }
+ return result;
+}
+const stampArrived=(element:HTMLElement,arrival?:number)=>{const time=streamTime(undefined,typeof arrival==='number'&&Number.isFinite(arrival)&&Number.isFinite(new Date(arrival).getTime())?arrival:Date.now());element.dataset.sharedAt=time.label;element.dataset.timeSource='arrived'};
 const stamp=(element:HTMLElement,ms?:number)=>{const time=streamTime(ms);element.dataset.sharedAt=time.label;element.dataset.timeSource=time.source};
 
 /** Keyed updates keep existing controls and the reader's scroll anchor intact. */
@@ -89,7 +103,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   }
   function textRow(entry:FeedEntry):TextRow {
     const element=document.createElement('li'), paragraph=document.createElement('p');
-    const title=document.createElement('strong');title.textContent='Message';header(element,'Chat',title);paragraph.className='card-body';element.dataset.entryType='text';stamp(element);
+    const title=document.createElement('strong');title.textContent='Message';header(element,'Chat',title);paragraph.className='card-body';element.dataset.entryType='text';stampArrived(element,entry.arrivedAtMs);
     const who=document.createElement('strong'),body=document.createElement('span'),receipt=document.createElement('small'),details=document.createElement('details'),summary=document.createElement('summary'),receiptDetail=document.createElement('p');summary.textContent='Delivery details';details.append(summary,receiptDetail);
     paragraph.append(who,body);details.append(receipt);element.append(paragraph,details);
     return {type:'text',element,who,body,receipt,receiptDetail,receiptDetails:details};
@@ -243,8 +257,8 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       else if(item.type==='commentary'&&row.type==='commentary'){const e=item.value,state=commentaryState(e),stale=state==='stale';setText(row.label,`Written from the transcript; it can be wrong${e.edited?' · Edited by sharer':''}${e.withdrawn?' · Removed':stale?' · Stale: transcript corrected':state==='unknown'?' · Current transcript unknown':''}`);setText(row.body,e.withdrawn?'Commentary removed':e.text);row.quotes.replaceChildren(...e.evidence.map(p=>{const q=document.createElement('p');q.textContent=`“${p.quote}” — signed transcript excerpt; this quote does not verify the claim`;return q}));row.edit.hidden=!canCorrect()||e.withdrawn||stale;row.remove.hidden=!canCorrect()||e.withdrawn;}
       else if(item.type==='transcript'&&row.type==='transcript'){const result=updateTranscript(row,item.value,active);removedFocus=result.removedFocus||removedFocus;if(result.added&&items.at(-1)?.key===item.key)added=true}
     }
-    const roles=momentRoles(items);
-    for(const [key,row] of rows){const role=roles.get(key);if(row.type==='audio'){const id=row.element.dataset.parentClipId||'',audio=audioOptions?.audioState(id),video=state(id);row.description.hidden=role==='part'&&!!audio?.parent?.signature&&audio.parent.signature===video.card?.signature&&!!audio.description?.signature&&audio.description.signature===video.description?.signature&&JSON.stringify(audio.description)===JSON.stringify(video.description);row.provenance.hidden=row.description.hidden}if(role){if(row.element.dataset.moment!==role)row.element.dataset.moment=role}else if(row.element.dataset.moment!==undefined)delete row.element.dataset.moment}
+    const roles=momentRoles(items),continued=chatContinuations(items);
+    for(const [key,row] of rows){const role=roles.get(key);if(row.type==='text'){if(continued.has(key))row.element.dataset.chatContinuation='true';else delete row.element.dataset.chatContinuation}if(row.type==='audio'){const id=row.element.dataset.parentClipId||'',audio=audioOptions?.audioState(id),video=state(id);row.description.hidden=role==='part'&&!!audio?.parent?.signature&&audio.parent.signature===video.card?.signature&&!!audio.description?.signature&&audio.description.signature===video.description?.signature&&JSON.stringify(audio.description)===JSON.stringify(video.description);row.provenance.hidden=row.description.hidden}if(role){if(row.element.dataset.moment!==role)row.element.dataset.moment=role}else if(row.element.dataset.moment!==undefined)delete row.element.dataset.moment}
     if(removedFocus){try{latest.focus({preventScroll:true})}catch{latest.focus()}setText(announce,'An item is no longer available.');}
     if(snapshot){const beforeElement=container.scrollTop,windowPosition=restoreTimelineScroll(snapshot,added,readerIntent);if(windowPosition!==undefined)ownedScrollY=windowPosition;if(Math.abs(container.scrollTop-beforeElement)>=1)ownedElementScrollTop=container.scrollTop;if(windowPosition!==undefined||Math.abs(container.scrollTop-beforeElement)>=1)directorScroll?.mark();}
     else if(bottom&&added)container.scrollTop=container.scrollHeight;
