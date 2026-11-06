@@ -32,3 +32,4 @@ test('unknown, invalid, reversed and overlapping evidence fails closed for cues'
 test('retained window evidence is copied and reset allows an independent new source',()=>{
  const scope=createTranscriptCueContext(),value=window(0);scope.observe(value);value.endMs=500;assert.deepEqual(scope.observe(window(10000)),{reset:false,usable:true});scope.reset();assert.deepEqual(scope.observe(window(0)),{reset:true,usable:true});
 });
+test('whole concerned window resets cue context for every segment',()=>{const c=createTranscriptCueContext(),good={continuity:0,startMs:0,endMs:10000,omittedSegments:0},review={...good,startMs:10000,endMs:20000,concern:'repetitive-speech'};assert.equal(c.observe(good).usable,true);assert.deepEqual(c.observe(review),{reset:true,usable:false});assert.deepEqual(c.observe(review),{reset:true,usable:false});assert.deepEqual(c.observe({...good,startMs:20000,endMs:30000}),{reset:true,usable:true})});

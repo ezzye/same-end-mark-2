@@ -1,3 +1,4 @@
+import {repetitiveSpeech} from '../speech-concern.mjs';
 import {randomKey} from './authority';
 import {CommentaryRetryableError} from './ai-request';
 import {decodeClipAudio,type ClipAudioFocus} from './clip-audio';
@@ -39,7 +40,7 @@ async function prepareProofs(c:Context,card:ClipCard,signature:string,focus:Clip
    check();const result=await new Promise<import('./shared-speech-worker').SpeechResult>((resolve,reject)=>lease.submit(window.pcm,{result:resolve,error:reject}));check();
    // Proofs are based only on this completed clip's decoded sample.
    const words=result.segments.map(segment=>segment.text.trim()).filter(Boolean).join(' ').trim();
-   if(!words||words.length>350||new TextEncoder().encode(words).length>500)continue;
+   if(repetitiveSpeech(words)||!words||words.length>350||new TextEncoder().encode(words).length>500)continue;
    const proof=await signClipAudioProof({type:'clip-audio-transcript',version:'semk2-clip-audio/1',roomId:c.roomId,sourceKey:c.sourceKey,clipId:card.clipId,manifestSha256:card.manifest.sha256,durationMs:card.durationMs,sampleStartMs:window.startMs,sampleEndMs:window.endMs,id:randomKey(),revision:0,text:words},c.privateKey,card,current);check();if(proof)proofs.push(proof);
   }
   return proofs;
@@ -58,7 +59,7 @@ export function createClipCaptionController(){
     const check=()=>{if(!current())throw new DOMException('Clip caption cancelled.','AbortError')};
     try{
       const proofs=await prepareProofs(c,card,signature,focus,a.signal,current,check);check();
-      if(!proofs.length){c.status('No usable speech sample. Original clip caption kept.');return}
+      if(!proofs.length){c.status('No usable speech sample, or repetitive speech needs review. Original clip caption kept.');return}
       c.status('Caption queued from this clip’s sampled speech…');
       let requestId=randomKey(),data:unknown,result:CommentaryResult|undefined;
       const publishResult=async(value:any,id:string,fence:()=>boolean)=>{

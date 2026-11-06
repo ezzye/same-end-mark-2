@@ -288,25 +288,27 @@ test('transcriber generation changes clear pending adjacent score speech',async(
 });
 
 test('app resets adjacent cues before discontinuous or incomplete speech while still publishing valid text',async()=>{
- const f=await fixture({defaults:true}),state=globalThis.__clip,events=[],published=[];
+ const f=await fixture({defaults:true}),state=globalThis.__clip,events=[],published=[],publicationTimes=[];
  const reset=f.api.moments.resetTranscriptContext,observe=f.api.moments.observeTranscript;
  f.api.moments.resetTranscriptContext=()=>{events.push('reset');reset()};
  f.api.moments.observeTranscript=entry=>{events.push(entry.text);observe(entry)};
- state.transcriptPublish=async(text)=>{published.push(text)};
+ state.transcriptPublish=async(text)=>{published.push(text);publicationTimes.push(performance.now())};
  await f.api.startTranscript({track:f.track,startedAt:performance.now(),signal:new AbortController().signal});
- const options=state.transcriberOptions,evidence=(startMs,continuity=0,omittedSegments=0)=>({continuity,startMs,endMs:startMs+10000,omittedSegments});
+ const options=state.transcriberOptions,evidence=(startMs,continuity=0,omittedSegments=0)=>Object.freeze({continuity,startMs,endMs:startMs+10000,omittedSegments});
  events.length=0;options.onState('behind');
  options.onSegment({text:'Green now lead blue.',startMs:9000,endMs:10000},evidence(0));
  options.onSegment({text:'city by two goals to one.',startMs:10144,endMs:11144},evidence(10144,1));
  assert.deepEqual(events,['reset','reset','Green now lead blue.','reset','city by two goals to one.']);
  events.length=0;
- options.onSegment({text:'First valid words',startMs:20144,endMs:21144},evidence(20144,1,1));
- options.onSegment({text:'Other valid words',startMs:21144,endMs:22144},evidence(20144,1,1));
+ const incompleteWindow=evidence(20144,1,1);
+ options.onSegment({text:'First valid words',startMs:20144,endMs:21144},incompleteWindow);
+ options.onSegment({text:'Other valid words',startMs:21144,endMs:22144},incompleteWindow);
  assert.deepEqual(events,['reset','reset'],'unknown omitted words must not feed cue selection before its later status warning');
  options.onState('incomplete');assert.equal(events.at(-1),'reset');
- await new Promise(r=>setTimeout(r,650));
- assert(published.join(' ').includes('First valid words'));assert(published.join(' ').includes('Other valid words'));
- assert(!JSON.stringify(published).includes('continuity'));
+ const deadline=performance.now()+2500;while(published.length<3&&performance.now()<deadline)await new Promise(r=>setTimeout(r,20));
+ assert.deepEqual(published,['Green now lead blue.','city by two goals to one.','First valid words Other valid words']);
+ assert(publicationTimes.slice(1).every((time,i)=>time-publicationTimes[i]>=490),'publication must retain 500ms pacing');
+ assert(!JSON.stringify(published).includes('continuity'));f.api.stopTranscript();
 });
 
 test('Retry does not restart preparation, starting or active recognizer, but works after failure',async()=>{

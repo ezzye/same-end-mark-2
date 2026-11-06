@@ -171,3 +171,11 @@ test('synchronous cache put failure does not occupy the slot or prevent preparat
  const f=await fixture({caches:{open:async()=>cache}});try{await assert.rejects(f.module.prepareLocalTranscriber({signal:firstAbort.signal}),{name:'AbortError'});assert.equal(f.module.localTranscriberPrepared(),false);assert.equal((await f.module.prepareLocalTranscriber()).modelBytes,bytes.length);assert.equal(writes,2);assert.equal(f.workers.length,0)}finally{await f.close()}
 });
 test('synchronous cache put failure without cancellation leaves model ready',async()=>{const f=await fixture({caches:{open:async()=>({match:async()=>undefined,put(){throw Error('cache failure')}})}});try{const result=await f.module.prepareLocalTranscriber();assert.equal(result.modelBytes,bytes.length);assert(f.module.localTranscriberPrepared())}finally{await f.close()}});
+test('complete worker result is assessed before the first segment and shares one window concern',async()=>{
+ const f=await fixture();try{await f.module.prepareLocalTranscriber();const seen=[];const run=await f.start({onSegment:(segment,evidence)=>seen.push({segment,evidence})});let frame=0;
+ for(let n=0;n<80;n++){f.nodes[0].port.onmessage({data:{type:'pcm',frame,pcm:new Float32Array(2048).fill(.1).buffer}});frame+=2048}
+ const {readFile}=await import('node:fs/promises');const {segments}=JSON.parse(await readFile('checks/fixtures/speech-review-observed.json','utf8'));
+ f.workers[0].emit({type:'result',id:1,segments,omittedSegments:0,adjustedSegments:0,memoryBytes:681902080});
+ assert.equal(seen.length,10);assert.deepEqual(seen.map(x=>x.segment.text),segments.map(x=>x.text));assert(seen.every(x=>x.evidence===seen[0].evidence&&x.evidence.concern==='repetitive-speech'));await run.stop();
+ }finally{await f.close()}
+});

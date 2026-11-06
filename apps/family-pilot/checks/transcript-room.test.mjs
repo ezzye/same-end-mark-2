@@ -17,3 +17,10 @@ test('invalid text is not sent and entry memory is bounded',async()=>{
  await assert.rejects(room.publish(' ',0,1));await assert.rejects(room.publish('x'.repeat(501),0,1));assert.equal(sent.length,0);
  for(let i=0;i<205;i++)await room.publish('word '+i,i,i+1);assert.equal(room.list().length,200);assert.equal(room.list()[0].text,'word 5');room.receive('p',sent[0]);assert.equal(room.list().length,200);assert.equal(room.list()[0].text,'word 5');
 });
+test('concern is strictly signed and a host confirmation creates ordinary v1 revision',async()=>{
+ const {validateTranscript}=await import('../transcript-contract.mjs');const {validateCommentaryInput}=await import('../commentary-contract.mjs');
+ const source=await createSourceIdentity(),sent=[];const host=createTranscriptRoom(()=>{}),viewer=createTranscriptRoom(()=>{}),ctx={roomId:'room',sourceKey:source.publicKey,current:()=>true,peers:()=>['viewer'],send:(_id,raw)=>{sent.push(raw);return true},changed:()=>{}};host.attach({...ctx,privateKey:source.privateKey});viewer.attach({...ctx,peers:()=>[]});
+ await host.publish('original repetitive words',0,100,undefined,'repetitive-speech');const e=JSON.parse(sent[0]);assert.equal(e.version,'semk2-transcript/2');assert.equal(e.concern,'repetitive-speech');assert.equal(viewer.receive('host',sent[0]),true);assert.equal(viewer.list()[0].text,e.text);
+ assert.throws(()=>validateCommentaryInput([e],'room',source.publicKey));for(const change of [{concern:'other'},{revision:1},{text:'tampered'},{version:'semk2-transcript/1'},{extra:true}])assert.throws(()=>validateTranscript({...e,...change},'room',source.publicKey));
+ await host.correct(e.id,e.text);const corrected=JSON.parse(sent[1]);assert.equal(corrected.version,'semk2-transcript/1');assert.equal(corrected.revision,1);assert.equal(corrected.id,e.id);assert.equal(corrected.text,e.text);viewer.receive('host',sent[1]);viewer.receive('host',sent[0]);assert.equal(viewer.list()[0].revision,1);assert.doesNotThrow(()=>validateCommentaryInput([corrected],'room',source.publicKey));
+});
