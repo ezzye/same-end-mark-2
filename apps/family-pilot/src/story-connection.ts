@@ -17,10 +17,10 @@ export function createStoryConnection(options:Options){
  const schedule=options.setTimer??((fn,ms)=>setTimeout(fn,ms));
  const clear=options.clearTimer??(id=>clearTimeout(id));
  let generation=0,start:Clock|undefined,renewed:Clock|undefined,expires=0;
- let timer:ReturnType<typeof setTimeout>|undefined,running=false,again=false,attempts=0;
+ let timer:ReturnType<typeof setTimeout>|undefined,running=false,again=false,attempts=0,retryFailed=false;
  const elapsed=(from:Clock,to:Clock)=>Math.max(0,to.mono-from.mono,to.wall-from.wall);
  const stopTimer=()=>{if(timer!==undefined)clear(timer);timer=undefined};
- function stop(){generation++;stopTimer();start=renewed=undefined;running=false;again=false;attempts=0}
+ function stop(){generation++;stopTimer();start=renewed=undefined;running=false;again=false;attempts=0;retryFailed=false}
  function end(text:string){stop();options.ended(text)}
  function arm(ms:number){stopTimer();timer=schedule(()=>{timer=undefined;wake()},ms)}
  function wake(lost=false){
@@ -28,23 +28,33 @@ export function createStoryConnection(options:Options){
   const current=now();
   if(current.wall>=expires||elapsed(start,current)>=4*60*60*1000)return end('This room has reached its time limit. Stop and start a new room to invite people again.');
   if(running){again ||= lost;return}
-  if(!lost&&options.connected()&&elapsed(renewed,current)<90*60*1000)return arm(Math.min(60000,90*60*1000-elapsed(renewed,current)));
+  if(!lost&&!retryFailed&&options.connected()&&elapsed(renewed,current)<90*60*1000)return arm(Math.min(60000,90*60*1000-elapsed(renewed,current)));
   // Closing the last member would delete the room. Do not rotate an empty room.
-  if(options.connected()&&!options.hasParticipants())return arm(60000);
+  if(options.connected()&&!options.hasParticipants()){
+   // A capture failure must not rotate the sole socket and delete its room.
+   // Wait within the same bounded retry allowance for another participant.
+   if(retryFailed){
+    if(attempts>=3)return end('Recording could not restart. The room is still open; stop and start sharing again.');
+    attempts++;options.status('Waiting for another participant before retrying the recording.');
+    return arm(2000*2**Math.max(0,attempts-2));
+   }
+   return arm(60000);
+  }
   if(attempts>=3)return end('The match room could not reconnect. Recording stopped; start a new room to invite people again.');
   const version=generation;running=true;again=false;attempts++;
   options.status('Reconnecting the room. Your selected screen stays active.');
   void options.renew().then(()=>{
    if(version!==generation||!options.current())return;
-   renewed=now();attempts=0;
+   renewed=now();attempts=0;retryFailed=false;
    options.status('Room reconnected. The same screen is still selected.');
   },()=>{
    if(version!==generation||!options.current())return;
+   retryFailed=true;
    options.status('The room is still reconnecting. Your selected screen stays active.');
   }).finally(()=>{
    if(version!==generation)return;running=false;
    if(!options.current()){stop();return}
-   const retry=again||!options.connected();again=false;
+   const retry=again||retryFailed||!options.connected();again=false;
    arm(retry?2000*2**Math.max(0,attempts-1):60000);
   });
  }

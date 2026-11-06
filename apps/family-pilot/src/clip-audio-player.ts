@@ -15,6 +15,11 @@ type Context = {
   onAutomaticEnd?: () => void;
   onUserPause?: () => void;
   onUserPlay?: () => void;
+  programmeSelect?: (id:string,origin:'auto'|'manual')=>void;
+  programmeReady?: (id:string,origin:'auto'|'manual')=>void;
+  programmeEnd?: (id:string,reason:'ended'|'error')=>void;
+  programmePause?: ()=>boolean;
+  programmeResume?: ()=>void;
   changed: () => void;
   status: (text: string) => void;
   now?: () => number;
@@ -56,6 +61,8 @@ export function createClipAudioPlayer(ctx: Context) {
     URL.revokeObjectURL(old.url);
   }
   function stop(text = '') {
+    const stoppedId=selected?.card.clipId ?? pending ?? active?.id;
+    if(stoppedId)ctx.programmeEnd?.(stoppedId,'error');
     epoch++; reconnecting = false; pending = undefined; waiting = undefined; cancelAdmission(); active?.abort.abort(); if (active) clearTimeout(active.timer); clearPlayer();
     paused = blocked = userPaused = false; release(); origin = undefined;
     if (text) ctx.status(text);
@@ -67,6 +74,7 @@ export function createClipAudioPlayer(ctx: Context) {
     if (!current) { if (owned && (pending || active)) { paused = blocked = false; pump(); notify(); } return; }
     if (!cardFor(current.card.clipId)) return;
     take(current.card.clipId); paused = blocked = false;
+    if(ctx.programmeResume){ctx.programmeResume();notify();return}
     const attempt = ++playAttempt;
     // Called directly from the ready button before any asynchronous work.
     let playing: Promise<void>;
@@ -117,13 +125,16 @@ export function createClipAudioPlayer(ctx: Context) {
         const on = (name: string, fn: EventListener) => { handlers.push([name, fn]); audio.addEventListener(name, fn); };
         const current = () => selected?.url === url && stamp === epoch;
         on('play', () => { if (current() && !audio.paused) { take(id); paused = blocked = userPaused = false; userEvent(ctx.onUserPlay); ctx.status('Playing shared audio.'); notify(); } });
-        on('pause', () => { if (current() && !audio.ended) { playAttempt++; const newlyPaused = !userPaused; paused = userPaused = true; if (newlyPaused) userEvent(ctx.onUserPause); ctx.status('Audio paused. Press Play this audio to continue.'); notify(); } });
-        on('ended', () => { if (current()) { const automatic=origin==='auto';clearPlayer(); paused = blocked = false; ctx.status('Audio clip finished.'); release(); if(automatic)ctx.onAutomaticEnd?.();notify(); } });
-        on('error', () => { if (current()) { stop('This audio clip could not play. Choose another clip.'); } });
+        on('pause', () => { if (current() && !audio.ended) { if(ctx.programmePause?.())return; playAttempt++; const newlyPaused = !userPaused; paused = userPaused = true; if (newlyPaused) userEvent(ctx.onUserPause); ctx.status('Audio paused. Press Play this audio to continue.'); notify(); } });
+        on('ended', () => { if (current()) { ctx.programmeEnd?.(id,'ended'); const automatic=origin==='auto';clearPlayer(); paused = blocked = false; ctx.status('Audio clip finished.'); release(); if(automatic)ctx.onAutomaticEnd?.();notify(); } });
+        on('error', () => { if (current()) { ctx.programmeEnd?.(id,'error'); stop('This audio clip could not play. Choose another clip.'); } });
         const expiry = setTimeout(() => { if (current()) stop('Audio clip expired.'); }, Math.max(1, card.expiresAtMs - now()));
-        selected = {card, url, timer: expiry, handlers}; audio.src = url;
+        selected = {card, url, timer: expiry, handlers};
+        if(ctx.programmeReady){on('canplay',()=>{if(current())ctx.programmeReady?.(id,origin??'manual')});audio.preload='auto';}
+        audio.src = url;
         if (origin==='auto') { autoFailed.delete(id); autoPlayed.set(id,card.expiresAtMs); trim(autoPlayed); }
-        if (!paused) resume(); else { ctx.status('Sound is ready. Press Play this audio to listen.'); notify(); }
+        if (ctx.programmeReady) { ctx.status('Sound is ready to prepare.'); notify(); }
+        else if (!paused) resume(); else { ctx.status('Sound is ready. Press Play this audio to listen.'); notify(); }
       } catch {
         failed();
       } finally {
@@ -139,6 +150,7 @@ export function createClipAudioPlayer(ctx: Context) {
   return {
     select(id: string) {
       if (!ctx.current() || !cardFor(id)) return;
+      ctx.programmeSelect?.(id,'manual');
       epoch++; cancelAdmission(); active?.abort.abort(); clearPlayer(); paused = blocked = userPaused = false; origin='manual';
       pending = id; waiting = undefined; take(id); pump(); notify();
     },
@@ -151,6 +163,7 @@ export function createClipAudioPlayer(ctx: Context) {
       const decision=policy.decide({kind:'audio',bytes:card.audioDescriptor.lengthBytes,local,atMs:mono()});
       if (!decision.allowed) return false;
       admission={policy,id:decision.reservationId,local,timeout:decision.probeTimeoutMs};
+      ctx.programmeSelect?.(id,'auto');
       userPaused=false; origin='auto'; pending=id; waiting=undefined; take(id); pump(); notify(); return true;
     },
     pause() { if (!owned) return; const newlyPaused = !userPaused; paused = userPaused = true; playAttempt++; if (newlyPaused) userEvent(ctx.onUserPause); if (selected) audio.pause(); ctx.status('Audio paused.'); notify(); },
@@ -169,6 +182,8 @@ export function createClipAudioPlayer(ctx: Context) {
       if (active && !cardFor(active.id)) active.abort.abort();
       if (pending && ctx.current()) pump();
     },
+    canTakeManualControl(id:string,url:string) { return !!selected && selected.card.clipId===id && selected.url===url && audio.getAttribute('src')===url && cardFor(id)?.signature===selected.card.signature; },
+    takeManualControl(id:string,url:string) { if(!selected || selected.card.clipId!==id || selected.url!==url || audio.getAttribute('src')!==url || cardFor(id)?.signature!==selected.card.signature)return false; origin='manual'; return true; },
     get selection() { const id = selected?.card.clipId ?? pending ?? active?.id; return owned && id ? {clipId: id} : undefined; },
     get busy() { return !!active || !!pending; },
     get canResume() { return (!!selected && (paused || blocked)) || (owned && paused && !!(pending || active)); },

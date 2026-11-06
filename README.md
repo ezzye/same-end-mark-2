@@ -16,6 +16,8 @@ See the [implemented Mark 1 / Mark 2 comparison and current test limits](docs/ma
 
 The [manual picture settings record](docs/picture-presets-2026-11-01.md) records the released smaller-picture setting, native encoder-level correction, adversarial findings and exact local/public release gates. These scoped tests are not family-device acceptance.
 
+The [audio and timed-transcript candidate](docs/decisions/037-audio-now-timeline.md) records continuous P2P audio in the card room, recording-bound positions and sound ownership. It is under qualification; it does not yet establish native playback, transcription accuracy or a completed football experience.
+
 ## Start here
 
 | Document | Purpose |

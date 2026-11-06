@@ -1,5 +1,5 @@
 /** Ephemeral room feed. Peer identity is supplied by the authenticated link. */
-export type FeedEntry={id:string; name:string; text:string; role:'host'|'viewer'; own:boolean; recipients:string[]; queued:string[]; accepted:string[]; arrivedAtMs?:number};
+export type FeedEntry={id:string; name:string; text:string; role:'host'|'viewer'; own:boolean; recipients:string[]; queued:string[]; accepted:string[]; notSent?:string[]; arrivedAtMs?:number};
 const bytes=(s:string)=>new TextEncoder().encode(s).length;
 const validId=(s:unknown):s is string=>typeof s==='string'&&/^[a-f0-9-]{36}$/.test(s);
 export function createRoomFeed(send:(peer:string,raw:string)=>boolean,changed:()=>void,now=()=>Date.now(),added?:(entry:FeedEntry)=>void) {
@@ -21,12 +21,13 @@ export function createRoomFeed(send:(peer:string,raw:string)=>boolean,changed:()
   receive(peer:string,role:'host'|'viewer',raw:string){
    if(typeof raw!=='string'||raw.length>4096||!allowed(peer)||bytes(raw)>4096)return;
    let m:any;try{m=JSON.parse(raw)}catch{return}if(!m||typeof m!=='object'||Array.isArray(m)||!validId(m.id))return;
-   if(m.type==='ack'&&Object.keys(m).length===2){const e=entries.find(e=>e.own&&e.id===m.id);if(e&&e.queued.includes(peer)&&!e.accepted.includes(peer)){e.accepted.push(peer);notify();return true}return}
+   if(m.type==='ack'&&Object.keys(m).length===2){const e=entries.find(e=>e.own&&e.id===m.id);if(e&&e.queued.includes(peer)&&!e.accepted.includes(peer)){e.accepted.push(peer);if(e.notSent)e.notSent=e.notSent.filter(id=>id!==peer);notify();return true}return}
    if(m.type!=='text'||Object.keys(m).length!==4||typeof m.name!=='string'||m.name.length>40||typeof m.text!=='string'||!m.text.trim()||m.text.length>1000)return;
    const key=peer+':'+m.id;if(seen.has(key))return;remember(key);add({id:m.id,name:m.name,text:m.text,role,own:false,recipients:[],queued:[],accepted:[]});
    if(allowed('local'))send(peer,JSON.stringify({type:'ack',id:m.id}));
    return true;
   },
+  markNotSent(peer:string,id:string){const e=entries.find(e=>e.own&&e.id===id);if(!e||!e.queued.includes(peer)||e.accepted.includes(peer)||e.notSent?.includes(peer))return;(e.notSent??=[]).push(peer);notify()},
   clear(){entries.length=0;seen.clear();seenOrder.length=0;rate.clear();notify()}
  };
 }

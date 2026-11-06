@@ -8,13 +8,19 @@ import {isGoalEventCue} from './goal-event-cue';
 import {isScoreReportCue} from './score-report-cue';
 import {ownCaptureTracks} from './capture-lifetime';
 import type {MediaInput, Publisher} from './contracts';
+import type {ExperimentalAudioRemux} from './experimental-audio';
+import {randomKey} from './authority';
 
 type Base = Parameters<typeof createClipMoments>[0];
 type Hint = 'goal' | 'score' | 'penalty' | 'red card' | 'final whistle';
-export type ClipLocalContext = {cueMediaStartMs:number; cueMediaEndMs:number; sourceStartMs:number; sourceEndMs:number; coverage:'complete'|'partial'; hint?:Hint};
+export type CaptureRecording = {recordingId:string; sourceMonoMs:number; originEarliestMonoMs:number; originLatestMonoMs?:number};
+export type ClipLocalContext = {recordingId?:string; cueMediaStartMs:number; cueMediaEndMs:number; sourceStartMs:number; sourceEndMs:number; coverage:'complete'|'partial'; hint?:Hint};
 type ExportResult = Awaited<ReturnType<typeof remuxClipWindow>>;
 type Dependencies = Omit<Base,'publish'> & {
   publish:(caption:string, objects:MediaInput[], duration:number, signal:AbortSignal, context?:ClipLocalContext)=>Promise<unknown>;
+  recordingStarted?:(recording:CaptureRecording)=>ExperimentalAudioRemux|undefined;
+  recordingClock?:(recording:CaptureRecording & {originLatestMonoMs:number})=>void;
+  recordingEnded?:(recordingId:string,reason:'ended'|'error')=>void;
   /** Injectable only to make lifecycle and failure behavior independently testable. */
   remux?:typeof remuxClipWindow;
 };
@@ -26,6 +32,7 @@ type Session = {
   listeners:Array<()=>void>; source?:RoundClock; earliest?:number; clock?:CaptureMediaClock;
   ring:MediaInput[]; cues:Cue[]; ids:Map<string,number>; adjacentScore:ReturnType<typeof createAdjacentScoreCue>; timer?:ReturnType<typeof setTimeout>;
   queue:Job[]; pinned?:Job; output?:MediaInput[]; workOperation?:Promise<void>; baselineDone:boolean; lastSelection:RoundClock;
+  recording?:CaptureRecording; audioTap?:ExperimentalAudioRemux; recordingRetired?:boolean;
   fallback?:ReturnType<typeof createClipMoments>; transitioning:boolean; baselineRefusal?:'budget'|'missing';
 };
 const LOCAL_LIMIT=6*1024*1024, RING_MS=60000, FRAGMENTS=64, MAX_CUES=2;
@@ -70,9 +77,17 @@ export function createClipContextMoments(deps:Dependencies) {
     while(r.ring.length>1 && (retained(r)+additional>LOCAL_LIMIT || r.ring.length>FRAGMENTS+1 || end(r.ring.at(-1)!)-r.ring[1].mediaStartMs>RING_MS)) r.ring.splice(1,1);
     return retained(r)+additional<=LOCAL_LIMIT;
   }
+  function retireRecording(r:Session,reason:'ended'|'error'){
+    if(!r.recording||r.recordingRetired)return;
+    r.recordingRetired=true;
+    const tap=r.audioTap;r.audioTap=undefined;
+    try{tap?.cancel()}catch{/* Tap cleanup must not prevent capture cleanup. */}
+    try{deps.recordingEnded?.(r.recording.recordingId,reason)}catch{/* Observer */}
+  }
   function stop(message='Automatic moments stopped.'){
     const r=run;if(!r)return;run=undefined;
     if(r.timer!==undefined)clear(r.timer);
+    retireRecording(r,'ended');
     r.abort.abort();r.childAbort.abort();
     if(r.fallback){r.fallback.stop();retiredFallbacks.push(r.fallback)}
     for(const remove of r.listeners)remove();
@@ -86,7 +101,7 @@ export function createClipContextMoments(deps:Dependencies) {
   }
   function fallback(r:Session,reason:string){
     if(!valid(r)||r.transitioning||r.fallback)return;
-    r.transitioning=true;r.childAbort.abort();r.releaseChild?.();r.ring=[];r.cues=[];r.queue=[];
+    r.transitioning=true;retireRecording(r,'error');r.childAbort.abort();r.releaseChild?.();r.ring=[];r.cues=[];r.queue=[];
     say(`${reason} Switching to another recording method.`);
     closing++;
     void (async()=>{
@@ -171,7 +186,7 @@ export function createClipContextMoments(deps:Dependencies) {
         const originMidpoint=(r.clock.originEarliestMonoMs+r.clock.originLatestMonoMs)/2;
         const startWall=r.source.wall+(originMidpoint-r.source.mono)+result.sourceStartMs;
         const caption=`Recorded moment · about ${new Date(startWall).toISOString().replace('.000Z','Z')}${suffix}`.slice(0,120);
-        const context:ClipLocalContext={cueMediaStartMs:job.cueStart,cueMediaEndMs:job.cueEnd,sourceStartMs:result.sourceStartMs,sourceEndMs:result.sourceEndMs,coverage,hint:job.cue?.hint};
+        const context:ClipLocalContext={recordingId:r.recording?.recordingId,cueMediaStartMs:job.cueStart,cueMediaEndMs:job.cueEnd,sourceStartMs:result.sourceStartMs,sourceEndMs:result.sourceEndMs,coverage,hint:job.cue?.hint};
         publishing=true;
         try{await deps.publish(caption,result.objects,result.durationMs,r.abort.signal,context);if(valid(r))say('Recorded moment shared. Audio hints may be wrong.')}
         catch{if(valid(r))say('The selected moment could not be shared.')}
@@ -194,22 +209,33 @@ export function createClipContextMoments(deps:Dependencies) {
     plan(r);pump(r);schedule(r);
   }
   function startContinuous(r:Session){
-    if(!r.master||!r.source)return;
+    if(!valid(r)||!r.master||!r.source)return;
     const clone=r.master.clone();r.child=clone;r.releaseChild=ownCaptureTracks(clone);
     r.earliest=now().mono;
+    r.recordingRetired=false;r.recording={recordingId:randomKey(),sourceMonoMs:r.source.mono,originEarliestMonoMs:r.earliest};
+    const recordingId=r.recording.recordingId;
+    let tap:ExperimentalAudioRemux|undefined;
+    try{tap=deps.recordingStarted?.({...r.recording})}catch{/* Observer failure must not stop capture. */}
+    if(!valid(r)||r.transitioning||r.recordingRetired){try{tap?.cancel()}catch{}return}
+    r.audioTap=tap;
     let started:Promise<Publisher>;
-    try { started=deps.publisher(clone,{width:640,height:360,frameRate:25,videoBitrate:420000,audioBitrate:96000,fragmentSeconds:2,signal:r.childAbort.signal,
+    try { started=deps.publisher(clone,{width:640,height:360,frameRate:25,videoBitrate:420000,audioBitrate:96000,fragmentSeconds:2,signal:r.childAbort.signal,experimentalAudio:tap,
       onObject:async object=>{
-        if(!valid(r)||r.transitioning)throw new DOMException('Moment cancelled','AbortError');
+        if(!valid(r)||r.transitioning||r.recordingRetired||r.recording?.recordingId!==recordingId)throw new DOMException('Moment cancelled','AbortError');
         if(object.kind==='init'){
           if(r.ring.length||object.sequence!==0){fallback(r,'The capture format changed.');return}
           const latest=now().mono;r.clock={sourceMonoMs:r.source!.mono,originEarliestMonoMs:r.earliest!,originLatestMonoMs:latest};
-          if(latest-r.earliest!>4000){fallback(r,'The capture clock is uncertain.');return}
+          if(!Number.isFinite(latest)||!Number.isFinite(r.earliest)||latest<r.earliest!||latest-r.earliest!>4000){fallback(r,'The capture clock is uncertain.');return}
+          if(r.recording&&!r.recordingRetired){
+            r.recording={...r.recording,originLatestMonoMs:latest};
+            try{deps.recordingClock?.({...r.recording,originLatestMonoMs:latest})}catch{/* Observer */}
+          }
+          if(!valid(r)||r.transitioning)return;
         }else if(!r.ring.length)return;
         if(!evict(r,object.bytes.byteLength)){say('A recording fragment was skipped because local memory is full.');return}
         r.ring.push(object);evict(r);wake();
       },
-      onState:(state,detail)=>{if(valid(r)&&!r.transitioning&&(state==='error'||state==='capture-ended'))fallback(r,detail||'Recording could not continue.')}
+      onState:(state,detail)=>{if(valid(r)&&!r.transitioning&&!r.recordingRetired&&r.recording?.recordingId===recordingId&&(state==='error'||state==='capture-ended'))fallback(r,detail||'Recording could not continue.')}
     }); } catch (error) {
       fallback(r,error instanceof Error?error.message:'Recording could not start.');
       return;
@@ -221,6 +247,23 @@ export function createClipContextMoments(deps:Dependencies) {
       finally{closing--}
     })();
     void r.publisherOperation.finally(()=>{r.publisherOperation=undefined});
+  }
+  async function restartRecording(){
+    const r=run;if(!r||!valid(r)||!r.master||r.transitioning||r.fallback)return false;
+    r.transitioning=true;retireRecording(r,'error');r.childAbort.abort();r.releaseChild?.();r.child=undefined;r.releaseChild=undefined;
+    r.ring=[];r.cues=[];r.queue=[];r.clock=undefined;r.ids.clear();r.adjacentScore.reset();
+    closing++;
+    try{
+      // Let any synchronous publisher callback install its tracked operation.
+      await Promise.resolve();if(r.publisherOperation)await r.publisherOperation;
+      const publisher=r.publisher;r.publisher=undefined;if(publisher)await publisher.stop().catch(()=>{});
+      if(r.workOperation)await r.workOperation;
+      if(!valid(r)||!r.master||r.master.getTracks().some(t=>t.readyState!=='live'))return false;
+      r.childAbort=new AbortController();r.source=now();r.lastSelection=r.source;r.baselineDone=false;r.transitioning=false;
+      source({track:r.master.getAudioTracks()[0],startedAt:r.source.mono,signal:r.abort.signal});
+      if(!valid(r))return false;
+      startContinuous(r);schedule(r);return true;
+    }finally{closing--}
   }
   function start(){
     for(let i=retiredFallbacks.length-1;i>=0;i--){const stats=retiredFallbacks[i].stats();if(!stats.picker&&!stats.publisherPending&&!stats.publishing)retiredFallbacks.splice(i,1)}
@@ -258,7 +301,7 @@ export function createClipContextMoments(deps:Dependencies) {
     if(existing.some(c=>entry.startMs<c.entry.endMs+2000&&entry.endMs>c.entry.startMs-2000)||r.cues.length>=MAX_CUES)return;
     r.cues.push({entry,hint,received:now()});wake();
   }
-  return {start,stop,wake,observeTranscript,resetTranscriptContext(){run?.adjacentScore.reset();run?.fallback?.resetTranscriptContext()},stats(){
+  return {start,stop,wake,restartRecording,observeTranscript,resetTranscriptContext(){run?.adjacentScore.reset();run?.fallback?.resetTranscriptContext()},stats(){
     pruneAttempts();
     const legacy=run?.fallback?.stats();
     const retiredBytes=retiredFallbacks.reduce((sum,old)=>sum+old.stats().retainedBytes,0);

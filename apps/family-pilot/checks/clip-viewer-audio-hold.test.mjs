@@ -8,7 +8,7 @@ const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {
 function setup(sharedPause=false,onAutomaticEnd){
  const originalURL=globalThis.URL,created=[],revoked=[],videoCalls=[],audioCalls=[];
  globalThis.URL={createObjectURL(){const url='blob:'+created.length;created.push(url);return url},revokeObjectURL(url){revoked.push(url)}};
- class Media extends EventTarget{classList={add(){},remove(){}};src='';ended=false;playing=false;plays=0;play(){this.plays++;this.playing=true;this.dispatchEvent(new Event('play'));return Promise.resolve()}pause(){if(this.playing){this.playing=false;this.dispatchEvent(new Event('pause'))}}removeAttribute(){this.src=''}load(){}}
+ class Media extends EventTarget{classList={add(){},remove(){}};src='';ended=false;paused=true;playing=false;plays=0;play(){this.plays++;this.playing=true;this.paused=false;this.dispatchEvent(new Event('play'));return Promise.resolve()}pause(){this.paused=true;if(this.playing){this.playing=false;this.dispatchEvent(new Event('pause'))}}removeAttribute(){this.src=''}load(){}}
  const video=new Media(),audio=new Media(),now=Date.now(),cards=[{clipId:'a',issuedAtMs:now,totalBytes:3,expiresAtMs:now+60000}],assets=[{clipId:'a',signature:'a',expiresAtMs:now+60000,audioDescriptor:{lengthBytes:3}}];
  let videoDownload=async(id,signal)=>{videoCalls.push({id,signal});return [Uint8Array.of(1,2,3)]};
  const viewer=createClipViewer({cards:()=>cards,has:()=>false,available:()=>1,download:(id,signal)=>videoDownload(id,signal),current:()=>true,video,status(){},transfer(){},changed(){}});

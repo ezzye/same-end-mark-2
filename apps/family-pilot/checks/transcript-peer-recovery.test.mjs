@@ -36,11 +36,11 @@ test('cap applies only to accepted transcripts, persists across empty queue, and
 
 test('a canceled signed frame is rechecked before a congested engine recovers',async()=>{const oldNow=Date.now;const r=await setup();Date.now=r.clocker.now;try{await r.host.publish('old source',0,100);assert.equal(r.host.list().length,1);r.allow(false);r.unblock();r.clocker.advance(100);assert.equal(r.accepted.length,0);assert.equal(r.viewer.list().length,0);r.allow(true);await r.host.publish('new source',100,200);assert.equal(r.viewer.list()[0].text,'new source')}finally{Date.now=oldNow;r.publisher.stop();r.budget.clear()}});
 test('chat and score pass a quota-blocked transcript while each category retains order',async()=>{const oldNow=Date.now;const r=await setup();Date.now=r.clocker.now;try{
- r.unblock();for(let i=0;i<30;i++)await r.host.publish(`first${i}`,i,i+1);r.clocker.advance(1000);assert.equal(r.accepted.length,30);
+ r.unblock();for(let i=0;i<30;i++)await r.host.publish(`first${i}`,i,i+1);r.clocker.advance(2000);assert.equal(r.accepted.length,30);
  for(let i=0;i<3;i++)await r.host.publish(`later${i}`,100+i,101+i);
  assert(r.budget.send('peer',JSON.stringify({type:'chat',text:'chat'})));assert(r.budget.send('peer',JSON.stringify({type:'score',text:'score'})));
- assert.deepEqual(r.accepted.slice(-2).map(x=>x.entry.type),['chat','score']);assert.equal(r.accepted.filter(x=>x.entry.text?.startsWith('later')).length,0);
- r.clocker.advance(9000);assert.deepEqual(r.accepted.filter(x=>x.entry.text?.startsWith('later')).map(x=>x.entry.text),['later0','later1','later2']);
+ r.clocker.advance(200);assert.deepEqual(r.accepted.slice(-2).map(x=>x.entry.type),['chat','score']);assert.equal(r.accepted.filter(x=>x.entry.text?.startsWith('later')).length,0);
+ r.clocker.advance(8200);assert.deepEqual(r.accepted.filter(x=>x.entry.text?.startsWith('later')).map(x=>x.entry.text),['later0','later1','later2']);
  }finally{Date.now=oldNow;r.publisher.stop();r.budget.clear()}});
 test('discard removes real signed queued transcripts across peers and fresh traffic resumes',async()=>{const oldNow=Date.now;const r=await setup();Date.now=r.clocker.now;try{
  await r.host.publish('old one',0,1);await r.host.publish('old two',2,3);
@@ -51,12 +51,12 @@ test('discard removes real signed queued transcripts across peers and fresh traf
  await r.host.publish('fresh',4,5);assert.equal(r.viewer.list()[0].text,'fresh');
  }finally{Date.now=oldNow;r.publisher.stop();r.budget.clear()}});
 
-test('discard preserves the quota of previously accepted transcripts',async()=>{const oldNow=Date.now;const r=await setup();Date.now=r.clocker.now;try{r.unblock();for(let i=0;i<30;i++)await r.host.publish(`x${i}`,i,i+1);r.clocker.advance(1000);assert.equal(r.accepted.length,30);r.budget.discardTranscripts();await r.host.publish('next',100,101);assert.equal(r.accepted.length,30);r.clocker.advance(9000);assert.equal(r.accepted.at(-1).entry.text,'next')}finally{Date.now=oldNow;r.publisher.stop();r.budget.clear()}});
+test('discard preserves the quota of previously accepted transcripts',async()=>{const oldNow=Date.now;const r=await setup();Date.now=r.clocker.now;try{r.unblock();for(let i=0;i<30;i++)await r.host.publish(`x${i}`,i,i+1);r.clocker.advance(2000);assert.equal(r.accepted.length,30);r.budget.discardTranscripts();await r.host.publish('next',100,101);assert.equal(r.accepted.length,30);r.clocker.advance(8200);assert.equal(r.accepted.at(-1).entry.text,'next')}finally{Date.now=oldNow;r.publisher.stop();r.budget.clear()}});
 test('stopping transcription preserves a queued signed correction in the same room',async()=>{const oldNow=Date.now;const r=await setup();Date.now=r.clocker.now;try{
  r.unblock();await r.host.publish('old words',0,100);const original=r.host.list()[0];assert.equal(r.viewer.list()[0].text,'old words');
  // Capture subsequent traffic locally while the transport is congested.
  r.block();await r.host.correct(original.id,'corrected words');await r.host.publish('stopped source text',101,200);
  r.budget.discardTranscripts({preserveCorrections:true});r.unblock();r.clocker.advance(100);
  assert.equal(r.viewer.list()[0].text,'corrected words');assert.equal(r.viewer.list().length,1);
- await r.host.publish('fresh source text',201,300);assert.equal(r.viewer.list()[1].text,'fresh source text');
+ await r.host.publish('fresh source text',201,300);r.clocker.advance(100);assert.equal(r.viewer.list()[1].text,'fresh source text');
  }finally{Date.now=oldNow;r.publisher.stop();r.budget.clear()}});

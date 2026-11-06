@@ -1,0 +1,11 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {transform} from 'esbuild';
+const source=await readFile('src/app.ts','utf8');
+const start=source.indexOf('async function renewStoryConnection(){'),end=source.indexOf('// Recovery is viewer-only',start);
+assert(start>=0&&end>start,'renewal function boundary not found');
+const prelude=`let session=0,sourcePrivate,sourceKey,lastInvitation,transcriptSource,audioInterrupted=false;const storyOwner={roomId:'room',sourceKey:'source',privateKey:{},token:'token',invitation:'invite'};const CHAT_ROOM_PROFILE='chat';const calls=[];const elements=new Map();const $=id=>{if(!elements.has(id))elements.set(id,{checked:true,value:''});return elements.get(id)};const leave=async()=>{session++;calls.push('leave')};const connectRoom=async()=>{calls.push('connect')};const renderProgramme=()=>calls.push('interrupted');const moments={active:true,restartRecording:async()=>{calls.push('restart');return false},wake:()=>calls.push('wake')};const make=()=>({enable:()=>calls.push('enable')});const audioController=make(),clipStillController=make(),clipCaptionController=make(),commentaryController=make(),speechReadiness={update:()=>calls.push('speech')};`;
+const code=await transform(prelude+source.slice(start,end)+'\nexport {renewStoryConnection,calls};',{loader:'ts',format:'esm'});
+const app=await import('data:text/javascript;base64,'+Buffer.from(code.code).toString('base64'));
+test('failed recording restart rejects renewal instead of reporting it succeeded',async()=>{await assert.rejects(app.renewStoryConnection(),/restart/i);assert.deepEqual(app.calls,['leave','connect','restart','interrupted'])});

@@ -1,0 +1,27 @@
+// PRIVATE DRAFT: do not run during active native qualification.
+import test from 'node:test';import assert from 'node:assert/strict';import {createRequire} from 'node:module';import {fileURLToPath} from 'node:url';
+const app=fileURLToPath(new URL('../',import.meta.url));const {build}=createRequire(app+'package.json')('esbuild');
+const here=fileURLToPath(new URL('../src/',import.meta.url));
+const out=await build({stdin:{contents:`export {createRoomMessageBudget} from ${JSON.stringify(here+'room-message-budget.ts')};export {createChatReceiveLimit} from ${JSON.stringify(here+'chat-receive-limit.ts')};`,resolveDir:app,sourcefile:'chat-draft-test.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
+const {createRoomMessageBudget,createChatReceiveLimit}=await import('data:text/javascript;base64,'+Buffer.from(out.outputFiles[0].text).toString('base64'));
+function fixture(engine=()=>true,valid=()=>true){let time=0,next=1;const tasks=new Map(),calls=[],failures=[];const timers={valid,onFailure:r=>failures.push(r),setTimeout(fn,ms){const id=next++;tasks.set(id,{at:time+ms,fn});return id},clearTimeout(id){tasks.delete(id)}};const budget=createRoomMessageBudget((id,raw)=>{calls.push({id,raw,time});return engine(id,raw)},()=>time,timers);return {budget,calls,tasks,failures,advance(ms){const end=time+ms;while(true){const entry=[...tasks].sort((a,b)=>a[1].at-b[1].at)[0];if(!entry||entry[1].at>end)break;tasks.delete(entry[0]);time=entry[1].at;entry[1].fn()}time=end}}}
+test('queued mixed frames are paced, remain FIFO and do not duplicate',()=>{const f=fixture();for(let i=0;i<40;i++)assert(f.budget.send('peer',String(i)));assert.equal(f.calls.length,1);f.advance(3000);assert.deepEqual(f.calls.map(x=>x.raw),Array.from({length:40},(_,i)=>String(i)));for(let i=1;i<f.calls.length;i++)assert(f.calls[i].time-f.calls[i-1].time>=65);for(const c of f.calls)assert(f.calls.filter(x=>x.time>c.time-1000&&x.time<=c.time).length<=16)});
+test('separate peers pace independently; blocked retries stay bounded and visible on expiry',()=>{const f=fixture(()=>false);assert(f.budget.send('a','control'));assert(f.budget.send('b','control'));assert.equal(f.calls.length,2);f.advance(10000);assert.equal(f.failures.filter(x=>x==='expired').length,2);assert.equal(f.tasks.size,0)});
+test('a full queue and later invalidations are visible',()=>{let allowed=true;const f=fixture(()=>false,()=>allowed);for(let i=0;i<64;i++)assert(f.budget.send('p',String(i)));assert.equal(f.budget.send('p','overflow'),false);assert(f.failures.includes('queue-full'));allowed=false;f.advance(10000);assert(f.failures.includes('invalidated'));assert(!f.failures.includes('expired'))});
+test('receive bucket accepts rebatched 21, but a 33rd instantaneous frame closes',()=>{let t=0;const l=createChatReceiveLimit(()=>t);for(let i=0;i<21;i++)assert(l.accept('ok'));for(let i=21;i<32;i++)assert(l.accept('ok'));assert.equal(l.accept('ok'),false)});
+test('20 per second is sustainable; repeated 21 per second eventually exhausts burst',()=>{let t=0;const l=createChatReceiveLimit(()=>t);for(let i=0;i<500;i++){assert(l.accept('ok'));t+=50}let rejected=false;for(let i=0;i<1000;i++){if(!l.accept('ok')){rejected=true;break}t+=1000/21}assert(rejected)});
+test('invalid type, UTF-8 over 4KiB and clock faults fail closed',()=>{let t=0;const l=createChatReceiveLimit(()=>t);assert(l.accept('é'.repeat(2048)));assert.equal(l.accept('é'.repeat(2049)),false);assert.equal(l.accept(new Uint8Array([1])),false);t=-1;assert.equal(l.accept('x'),false);const broken=createChatReceiveLimit(()=>{throw Error('clock')});assert.equal(broken.accept('x'),false)});
+
+test('a throwing sender clock fails closed and reports failure',()=>{const errors=[];const budget=createRoomMessageBudget(()=>true,()=>{throw Error('clock')},{onFailure:r=>errors.push(r)});assert.equal(budget.send('peer','message'),false);assert.deepEqual(errors,['clock'])});
+
+test('recovery and peer loss mark queued text, stale metadata stays silent, and a late ACK wins',async()=>{
+ const out=await build({entryPoints:[here+'room-feed.ts'],bundle:true,platform:'node',format:'esm',write:false});
+ const {createRoomFeed}=await import('data:text/javascript;base64,'+Buffer.from(out.outputFiles[0].text).toString('base64'));
+ const {webcrypto}=await import('node:crypto');globalThis.crypto??=webcrypto;
+ let valid=true,feed,tick;const dropped=[];const budget=createRoomMessageBudget(()=>false,()=>0,{valid:()=>valid,setTimeout:fn=>{tick=fn;return 1},clearTimeout:()=>{},onDiscardedText:(peer,id)=>{dropped.push([peer,id]);feed.markNotSent(peer,id)}});
+ feed=createRoomFeed((peer,raw)=>budget.send(peer,raw),()=>{});assert(feed.send('A','first',['p'],'viewer'));const first=feed.entries[0];budget.send('p',JSON.stringify({type:'clip-card',id:first.id}));budget.forget('p');assert.deepEqual(dropped,[['p',first.id]]);assert.deepEqual(first.notSent,['p']);
+ feed.receive('p','host',JSON.stringify({type:'ack',id:first.id}));assert.deepEqual(first.notSent,[]);assert.deepEqual(first.accepted,['p']);
+ assert(feed.send('A','second',['p'],'viewer'));const second=feed.entries[1];budget.clear(true);assert.deepEqual(second.notSent,['p']);
+ assert(feed.send('A','third',['p'],'viewer'));const third=feed.entries[2];budget.clear();assert.equal(third.notSent,undefined);
+ assert(feed.send('A','fourth',['p'],'viewer'));const fourth=feed.entries[3];valid=false;tick();assert.deepEqual(fourth.notSent,['p']);budget.forget('p');
+});

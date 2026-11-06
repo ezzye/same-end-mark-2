@@ -2,13 +2,17 @@
 import {chromium} from 'playwright';
 import {reconcileNative,readBeforeDeadline} from './owned-process-native-state.mjs';
 import {closeOwnedContexts,profileMatches,readNativeRecords,preflightThenSpawn,rootMatchesSpawn,rescueVerifiedConnection,runShutdownLifecycle,describeNativeError,markUnstartedBrowser,recordBackendReadiness} from './owned-browser-safety.mjs';
-import {spawn,execFileSync} from 'node:child_process';
+import {spawn,execFileSync,execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {createRuntimeCensus} from './owned-runtime-census.mjs';
+const execFileAsync=promisify(execFile);
 import {mkdir,mkdtemp,readFile,writeFile,rename,rm,chmod,realpath,lstat} from 'node:fs/promises';
 import {randomUUID,createHash} from 'node:crypto';
 import {join,resolve} from 'node:path';
 
-export async function launchOwnedBrowser({executablePath,version,label,args=[],autoplayPolicy='no-user-gesture-required'}) {
+export async function launchOwnedBrowser({executablePath,version,label,args=[],autoplayPolicy='no-user-gesture-required',runtimeAsyncCensus=false}) {
   if(!executablePath?.startsWith('/') || !version || !/^[a-z0-9_-]{1,48}$/i.test(label||'') || !Array.isArray(args) || args.some(x=>typeof x!=='string'||!x.startsWith('--')||/^--(?:user-data-dir|remote-debugging|headless)/.test(x))) throw Error('Invalid owned browser options');
+  if(typeof runtimeAsyncCensus!=='boolean')throw Error('Invalid runtime census option');
   if(!['no-user-gesture-required','user-gesture-required','document-user-activation-required'].includes(autoplayPolicy)||args.some(x=>x.startsWith('--autoplay-policy')&&x!==`--autoplay-policy=${autoplayPolicy}`))throw Error('Invalid owned autoplay policy');
   // Existing media fixtures retain their explicit exemption; gesture tests opt out.
   args=args.filter(x=>!x.startsWith('--autoplay-policy'));
@@ -43,7 +47,7 @@ export async function launchOwnedBrowser({executablePath,version,label,args=[],a
   async function removeVerifiedProfile(){if(!profileIdentity)throw Error('profile ownership not recorded');const saved=JSON.parse(await readFile(ownershipReceipt,'utf8')),mark=JSON.parse(await readFile(marker,'utf8')),actual=await realpath(profile),st=await lstat(profile);if(!profileMatches({saved,marker:mark,id,profile,actual,st,pid,root:known.get(pid),uid:process.getuid()}))throw Error('profile identity mismatch');await rm(profile,{recursive:true,force:false});}
   const flags=['--headless','--no-first-run','--no-default-browser-check','--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows',`--autoplay-policy=${autoplayPolicy}`,'--remote-debugging-address=127.0.0.1','--remote-debugging-port=0',`--user-data-dir=${profile}`,...args,'about:blank'];
   const audit={label,version,flags:flags.map(x=>x.startsWith('--user-data-dir=')?'--user-data-dir=<private>':x),passed:false,backend:{kind:'macos-kinfo-proc',nativeSourceHash,nativeBinaryHash},errors:[],phases:[],observed:[],snapshots:[],identityChanges:[],censusErrors:[],zombies:[],signals:[],limitations:'Observed descendants only; short-lived or previously reparented processes may be missed. Profile checks assume a trusted same-user local directory; removal is not an atomic no-follow operation.'};
-  const known=new Map();let child,browser,pid,spawnAt,exit,exitPromise,disconnected=false,timer,defaultContexts=new Set(),closed;
+  const known=new Map();let child,browser,pid,spawnAt,exit,exitPromise,disconnected=false,timer,defaultContexts=new Set(),closed,runtimeCensus,drainUncertain=false;
   const persist=async()=>{audit.observed=[...known.values()];await writeFile(receipt,JSON.stringify(audit,null,2)+'\n',{mode:0o600});};
   const alive=id=>{try{process.kill(id,0);return true}catch(e){if(e.code==='ESRCH')return false;throw e}};
   const bound=async(p,name,ms=15000)=>{let t;try{return await Promise.race([p,new Promise((_,reject)=>t=setTimeout(()=>reject(Error(name+' timeout')),ms))])}finally{clearTimeout(t)}};
@@ -60,6 +64,29 @@ export async function launchOwnedBrowser({executablePath,version,label,args=[],a
     return result.present;
   }
   async function checkpoint(name){try{snapshot(name);await persist()}catch(e){audit.errors.push('inventory '+name+': '+e.message);try{await persist()}catch{}throw Error('owned browser inventory failed')}}
+  function setupRuntimeCensus(){
+    return createRuntimeCensus({
+      read:async()=>{
+        if(digest(await readFile(nativeSource))!==nativeSourceHash||digest(await readFile(nativeBinary))!==nativeBinaryHash)throw Error('native census helper changed');
+        const ids=[...new Set([pid,...known.keys()])];const {stdout}=await execFileAsync(nativeBinary,ids.map(String),{encoding:'utf8',timeout:1000,maxBuffer:4*1024*1024});
+        return readNativeRecords(()=>stdout,ids,1000);
+      },
+      commit:async(label,{data,records},{signal})=>{
+        if(audit.backend.recordSize!==undefined&&audit.backend.recordSize!==data.recordSize)throw Error('native record ABI changed');
+        const result=reconcileNative({known,records,rootPid:pid,exists:alive});
+        audit.backend.recordSize=data.recordSize;known.clear();for(const [id,item] of result.known)known.set(id,item);
+        for(const z of result.zombies)if(audit.zombies.length<100)audit.zombies.push({label,at:Date.now(),...z});
+        audit.snapshots.push({label,at:Date.now(),pids:result.present.map(x=>x.pid)});audit.observed=[...known.values()];
+        if(label!=='periodic'){
+          const tmp=receipt+'.'+randomUUID()+'.tmp';try{await writeFile(tmp,JSON.stringify(audit,null,2)+'\n',{mode:0o600,flag:'wx',signal});if(signal.aborted)throw Error('runtime census closed before receipt');await rename(tmp,receipt)}finally{await rm(tmp,{force:true})}
+        }
+        return result.present;
+      },
+      onError:(label,e)=>{if(e.identity&&audit.identityChanges.length<100)audit.identityChanges.push({phase:'inventory',label,at:Date.now(),...e.identity});if(audit.censusErrors.length<10)audit.censusErrors.push({label,at:Date.now(),reason:'runtime native census failed or returned invalid data',...describeNativeError(e)});audit.errors.push('runtime inventory '+label+': '+e.message)}
+    });
+  }
+  async function runtimeCheckpoint(name){if(!runtimeAsyncCensus||!runtimeCensus)return checkpoint(name);try{await runtimeCensus.checkpoint(name)}catch{throw Error('owned browser inventory failed')}}
+
   async function phase(name,fn,ms=15000){const at=Date.now();try{const value=await bound(Promise.resolve().then(fn),name,ms);audit.phases.push({name,ok:true,ms:Date.now()-at});return value}catch(e){audit.errors.push(name+': '+e.message);audit.phases.push({name,ok:false,ms:Date.now()-at});return undefined}}
   function verifyRoot(){const root=known.get(pid);if(!rootMatchesSpawn(root,{pid,uid:process.getuid(),parentPid:process.pid,spawnAt,now:Date.now(),exited:!!exit}))throw Error('owned root identity not established');}
   async function connectOwned(timeout=15000){
@@ -75,6 +102,7 @@ export async function launchOwnedBrowser({executablePath,version,label,args=[],a
     if(closed)return closed;
     closed=(async()=>{
       clearInterval(timer);
+      if(runtimeCensus)try{const drained=await bound(runtimeCensus.close(),'runtime census drain',4000);if(drained.error)audit.errors.push('runtime census drain failed: '+drained.error.message)}catch(e){audit.errors.push('runtime census drain: '+e.message);drainUncertain=true}
       try{if(pid&&alive(pid))snapshot('before-close')}catch(e){audit.errors.push('inventory before-close: '+e.message)}
       await runShutdownLifecycle({
         rescue:async()=>{if(!browser&&pid&&!exit&&profileIdentity)await phase('rescue-connect',()=>rescueVerifiedConnection({hasBrowser:!!browser,verify:async()=>{await validatePartialProfile();snapshot('rescue-verify',false);verifyRoot();await recordProfileOwnership()},connect:()=>connectOwned(5000)}),7000)},
@@ -111,7 +139,7 @@ export async function launchOwnedBrowser({executablePath,version,label,args=[],a
       audit.remaining=remaining;
       if(exit&&exit.code===0&&exit.signal===null&&livenessKnown&&remaining.length===0&&audit.errors.length===0){await phase('profile-remove',()=>removeVerifiedProfile())}else audit.errors.push('private profile retained: cleanup not fully verified');
         },
-        persist:async()=>{audit.passed=audit.errors.length===0&&audit.signals.length===0;try{await persist()}catch(e){audit.passed=false;throw e}}
+        persist:async()=>{audit.passed=audit.errors.length===0&&audit.signals.length===0;if(drainUncertain){audit.passed=false;return}try{await persist()}catch(e){audit.passed=false;throw e}}
       });
       return audit;
     })();return closed;
@@ -127,7 +155,7 @@ export async function launchOwnedBrowser({executablePath,version,label,args=[],a
     profileIdentity={...profileIdentity,rootPid:pid,spawnAt};await writeOwnership();
     await checkpoint('before-connect');verifyRoot();await recordProfileOwnership();
     await connectOwned();
-    await checkpoint('ready');timer=setInterval(()=>{try{snapshot('periodic')}catch(e){audit.errors.push('periodic inventory: '+e.message)}},2000);
-    return {browser,audit,checkpoint,close:shutdown};
+    await checkpoint('ready');if(runtimeAsyncCensus)runtimeCensus=setupRuntimeCensus();timer=setInterval(()=>{if(runtimeCensus){runtimeCensus.periodic();return}try{snapshot('periodic')}catch(e){audit.errors.push('periodic inventory: '+e.message)}},2000);
+    return {browser,audit,checkpoint:runtimeCheckpoint,close:shutdown};
   }catch(e){audit.errors.push('launch failed during owned browser setup');await shutdown();const failure=Error('owned browser launch failed; see private receipt');failure.audit=audit;throw failure}
 }

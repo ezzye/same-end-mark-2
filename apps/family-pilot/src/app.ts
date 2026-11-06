@@ -7,10 +7,17 @@ import {createSourceSpeechReadiness} from './source-speech-readiness';
 import {createClipAudioAssets} from './clip-audio-assets';
 import {createClipAudioAssetController} from './clip-audio-asset-controller';
 import {createClipAudioPlayer} from './clip-audio-player';
+import {createProgrammePlayback, type ClipKind} from './programme-playback';
+import {createProgrammePositions, formatProgrammeAge} from './programme-position';
+import {createLiveAudioRoom} from './live-audio-room';
+import {createLiveAudioViewer,liveReturnPosition} from './live-audio-viewer';
+import {StreamingAudioRemux} from './experimental-audio';
+import type {CaptureRecording} from './clip-context-moments';
 import {createStreamDirector} from './stream-director';
 import {directorVersionMatches} from './stream-director-policy';
 import {createDirectorScroll} from './director-scroll';
 import {createClipViewer} from './clip-viewer';
+import {createProgrammeMediaControls, type ClipIdentity} from './programme-media-controls';
 import {createClipCardStage} from './clip-card-stage';
 import {createMediaAnchoring} from './media-anchoring';
 import {createClipReplayRoom} from './clip-replay-room';
@@ -137,11 +144,137 @@ const timeline=createRoomTimeline();
 const directorScroll=createDirectorScroll($('room-timeline')); 
 const timelineView=createTimelineView($<HTMLOListElement>('room-timeline'),$('timeline-announcement'),$<HTMLButtonElement>('timeline-latest'),
  id=>({card:clips.list().find(c=>c.clipId===stillParentId(id)),momentPicture:momentPictureState(id),replayAllowed:matchCurrent()&&!replayPending,available:clips.available(id),local:clips.has(id),busy:clips.busy||viewer.busy||!!clipCapture,description:clipDescriptions.get(id),picture:stills.list().some(c=>stillId(c)===id)?{...pictures.get(id),available:stills.has(id)||stills.available(id)>0,busy:pictures.busy}:undefined}),
- (id,action,presentation)=>{if(action==='play')audioPlayer.stop();viewer.request(id,action,presentation);if(action==='get'&&audioPlayer.ownsPlayback)streamStatus('The selected video will download after this sound clip.')},
- (id,text)=>{const generation=session;void transcripts.correct(id,text).catch(()=>{if(generation===session)transcriptStatus('Correction could not be shared. Use 1–500 characters.')})},()=>role==='host',(id,kind,text)=>{try{void (kind==='edit'?commentary.edit(id,text||''):commentary.remove(id)).catch(()=>commentaryStatus('Error'))}catch{commentaryStatus('Error')}},entry=>commentary.proofState(entry),(id,kind,text)=>{const entry=matchRoom.list().find(e=>e.id===id);if(entry?.editorial)void shareMatch(()=>matchRoom.publishEditorial({id,title:entry.editorial!.title,text:text||'',remove:kind==='remove'},matchCurrent))},id=>void pictures.open(id),id=>void shareReplay(id),{audioState:id=>({parent:clips.list().find(c=>c.clipId===id),description:clipDescriptions.get(id),available:audioAssets.available(id),local:audioAssets.has(id),busy:audioPlayer.busy&&audioPlayer.selection?.clipId===id,selected:audioPlayer.selection?.clipId===id}),playAudio:id=>{audioStage.follow();audioPlayer.select(id);audioStage.reveal()}},directorScroll);
+ (id,action,presentation)=>requestTimelineClip(id,action,presentation),
+ (id,text)=>{const generation=session,old=programmePositions.get('transcript',id);void transcripts.correct(id,text).then(entry=>{if(entry&&old&&generation===session)void programmePositions.publish('transcript',id,{recordingId:old.recordingId,startMs:old.startMs,endMs:old.endMs,precision:old.precision,uncertaintyMs:old.uncertaintyMs},undefined,()=>generation===session).catch(()=>{})}).catch(()=>{if(generation===session)transcriptStatus('Correction could not be shared. Use 1–500 characters.')})},()=>role==='host',(id,kind,text)=>{try{void (kind==='edit'?commentary.edit(id,text||''):commentary.remove(id)).catch(()=>commentaryStatus('Error'))}catch{commentaryStatus('Error')}},entry=>commentary.proofState(entry),(id,kind,text)=>{const entry=matchRoom.list().find(e=>e.id===id);if(entry?.editorial)void shareMatch(()=>matchRoom.publishEditorial({id,title:entry.editorial!.title,text:text||'',remove:kind==='remove'},matchCurrent))},id=>void pictures.open(id),id=>void shareReplay(id),{audioState:id=>({parent:clips.list().find(c=>c.clipId===id),description:clipDescriptions.get(id),available:audioAssets.available(id),local:audioAssets.has(id),busy:audioPlayer.busy&&audioPlayer.selection?.clipId===id,selected:audioPlayer.selection?.clipId===id}),playAudio:id=>{audioStage.follow();audioPlayer.select(id);if(programme.state.selection?.kind==='audio'&&programme.state.selection.id===id){explicitProgrammePause=false;programme.resume()}audioStage.reveal()}},directorScroll);
 const clipVideo=$<HTMLVideoElement>('clip-player');
-clipVideo.muted=true;
-let streamSoundEnabled=false;
+clipVideo.muted=true;clipVideo.controls=false;
+let streamSoundEnabled=false, synchronisingSound=false, explicitProgrammePause=false;
+let videoControls:ReturnType<typeof createProgrammeMediaControls>|undefined,audioControls:ReturnType<typeof createProgrammeMediaControls>|undefined;
+let videoControlIdentity:ClipIdentity|undefined,audioControlIdentity:ClipIdentity|undefined;
+let liveAudioRoom:ReturnType<typeof createLiveAudioRoom>|undefined, liveAudioViewer:ReturnType<typeof createLiveAudioViewer>|undefined;
+const programmePositions=createProgrammePositions();
+const recordingClocks=new Map<string,CaptureRecording & {originLatestMonoMs:number}>();
+let scoreReceipt:{signature:string;at:number}|undefined,lastProgrammeEdge='';
+let activeCaptureRoom:ReturnType<typeof createLiveAudioRoom>|undefined;
+let captureAudioFailure:string|undefined;
+let activeRecordingId:string|undefined, audioInterrupted=false, programmeVideoToken:number|undefined, programmeAudioToken:number|undefined;
+let videoPlayingEvidence:{token:number;src:string}|undefined;
+const liveAudio=$<HTMLAudioElement>('programme-live-audio');
+liveAudio.muted=true;
+const programme=createProgrammePlayback({ports:{
+ live:{mute:value=>programmeMute(liveAudio,value,true),pause:()=>liveAudioViewer?.pause({keepLatest:programme.state.intent!=='paused'}),play:()=>{if(!liveAudioViewer)throw Error('Waiting for live sound');return liveAudioViewer.play()},seekLatest:()=>{const ranges=liveAudio.buffered;if(ranges.length){const end=ranges.end(ranges.length-1);liveAudio.currentTime=liveReturnPosition(ranges.start(ranges.length-1),end)}}},
+ video:{mute:value=>programmeMute(clipVideo,value),pause:()=>clipVideo.pause(),play:()=>clipVideo.play()},
+ audio:{mute:value=>programmeMute(clipAudio,value),pause:()=>clipAudio.pause(),play:()=>clipAudio.play()},
+},changed:()=>renderProgramme()});
+timelineView.setProgrammeTime((kind,id)=>{
+ const ref=programmePositions.get(kind,id),status=liveAudioViewer?.status();
+ if(!ref||!status?.recordingId||typeof status.receivedEdgeMs!=='number')return 'Programme position unknown';
+ const age=formatProgrammeAge(ref,{recordingId:status.recordingId,edgeMs:Math.floor(status.receivedEdgeMs)});
+ return age==='Position unknown'?'Programme position unknown':`${kind==='clip'?'Clip ends':'Transcript ends'} ${age}`;
+});
+function programmeMute(media:HTMLMediaElement,muted:boolean,hostSilent=false){synchronisingSound=true;try{media.muted=muted||!streamSoundEnabled||(hostSilent&&role==='host');if(!media.muted&&media.volume===0)media.volume=1}finally{synchronisingSound=false}}
+function finishedClipStatus(reason:'ended'|'error'|'skipped'|undefined, liveEnded=false){
+ const text=reason==='error'?'This highlight is unavailable.':reason==='skipped'?'Highlight skipped.':'Highlight finished.';
+ return role==='viewer'?liveEnded?`${text} Shared sound has ended.`:`${text} Use Back to live to follow current sound.`:text;
+}
+function renderProgramme() {
+    const state = programme.state, status = liveAudioViewer?.status(), node = $('programme-state');
+    if (!node)
+        return;
+    const edgeKey = status?.recordingId && typeof status.receivedEdgeMs === 'number' ? `${status.recordingId}:${Math.floor(status.receivedEdgeMs / 1000)}` : '';
+    if (edgeKey !== lastProgrammeEdge) {
+        lastProgrammeEdge = edgeKey;
+        if (role)
+            queueMicrotask(() => renderTimeline());
+    }
+    const terminalConsumed = status?.sourceState === 'ended' && status?.native?.state === 'ended';
+    const hasHighlight = !!state.selection || !!viewer.selection || audioPlayer.ownsPlayback;
+    const terminalPlaying = status?.sourceState === 'ended' && state.owner === 'live' && !liveAudio.paused && liveAudio.readyState >= 3 && (status?.bufferSeconds ?? 0) > 0 && !terminalConsumed;
+    const videoPlaying=state.selection?.kind==='video'&&videoPlayingEvidence?.token===state.selection.token&&videoPlayingEvidence.src===clipVideo.src&&clipVideo.readyState>=3&&!clipVideo.paused&&!clipVideo.ended;
+    const owner = state.owner === 'live' ? 'Live sound' : state.owner === 'video' ? 'Earlier video' : state.owner === 'audio' ? 'Earlier audio' : null;
+    if (role === 'host')
+        node.textContent = audioInterrupted ? 'Shared sound was interrupted.' : activeRecordingId ? 'Sharing sound with the group' : 'No live sound is being shared yet';
+    else if (state.soundError)
+        node.textContent = 'Sound could not be safely switched. Pause playback and try again.';
+    else if (state.blocked)
+        node.textContent = 'Sound is ready. Press Play to listen.';
+    else if (state.intent === 'paused')
+        node.textContent = 'Paused on this device';
+    else if (state.selection?.finished)
+        node.textContent = finishedClipStatus(state.selection.finishReason, terminalConsumed);
+    else if (state.intent === 'live' && !state.selection && !state.owner && !state.pending && state.live.available && state.live.decodable && state.live.startReady === false && !state.live.positionExpired && status?.sourceState === 'running')
+        node.textContent = 'Building sound reserve…';
+    else if (terminalConsumed && !state.selection && !state.owner && !state.pending)
+        node.textContent = 'Shared sound has ended.';
+    else if (state.owner === 'video')
+        node.textContent = videoPlaying ? 'Earlier video playing' : 'Earlier video ready · waiting for playback';
+    else if (terminalPlaying)
+        node.textContent = 'Final shared sound playing · sharing ended';
+    else if (status?.sourceState === 'ended' && !state.selection && state.intent === 'live')
+        node.textContent = 'Sharing ended · waiting for final sound.';
+    else if (state.owner === 'live' && status?.state === 'waiting')
+        node.textContent = liveAudio.paused ? 'Waiting for fresh sound' : 'Received sound playing · waiting for new audio';
+    else
+        node.textContent = owner ? `${owner} playing` : state.pending ? 'Preparing sound…' : audioInterrupted ? 'Live sound was interrupted.' : 'Waiting for live sound.';
+    if(state.intent==='paused'||state.selection?.kind!=='video'||state.selection.finished)videoPlayingEvidence=undefined;
+    if(state.selection?.kind==='video'&&!state.selection.finished){
+        if(state.soundError)streamStatus('Sound could not be safely switched. Pause playback and try again.');
+        else if(state.blocked==='video')streamStatus('Playback needs your permission. Press Play this clip to continue.');
+        else if(state.intent==='paused')streamStatus('Playback paused. Press Play this clip to continue.');
+        else if(state.pending==='video')streamStatus('Preparing video…');
+        else if(state.owner==='video'){
+            streamStatus(videoPlaying?'Playing clip.':'Video ready. Waiting for playback…');
+        }
+    }
+    const note = $('programme-live-note');
+    if (note)
+        note.textContent = role === 'host' ? 'This device stays silent while sharing its own live sound.' : terminalConsumed ? 'Shared sound has ended. Back to stream leaves the highlight; new sound may be shared later.' : status?.sourceState === 'ended' && state.live.decodable ? 'Sharing has ended. Back to final sound returns to the retained tail and may jump ahead.' : `Back to live resumes sound near the latest playable audio received and may jump ahead of this highlight. ${state.live.positionExpired ? 'Your earlier audio position is no longer available.' : status?.detail || 'The broadcast and connection may be delayed.'}`;
+    const selection = state.selection, position = selection ? programmePositions.get('clip', selection.id) : undefined;
+    const pos = $('programme-position');
+    if (pos) {
+        const age = selection ? formatProgrammeAge(position, status?.recordingId && typeof status.receivedEdgeMs === 'number' ? { recordingId: status.recordingId, edgeMs: Math.floor(status.receivedEdgeMs) } : undefined) : undefined;
+        pos.textContent = selection ? selection.finished ? finishedClipStatus(selection.finishReason, terminalConsumed) : age === 'Position unknown' ? 'Earlier highlight · programme position unknown' : `Earlier highlight ends ${age}` : state.owner === 'live' ? 'Following the latest received sound. Match minute is supplied separately.' : 'Programme position unknown.';
+    }
+    for(const id of ['video-programme-position','audio-programme-position']){const label=$(id);if(label)label.textContent=pos?.textContent||'Programme position unknown.'}
+    const score = $('programme-score-age'), latestScore = matchRoom.score();
+    if (score) {
+        score.hidden = !latestScore;
+        score.textContent = latestScore && scoreReceipt?.signature === latestScore.signature ? `Latest score received ${Math.max(0, Math.floor((performance.now() - scoreReceipt.at) / 1000))}s ago; it may be out of date${selection ? ' or ahead of this highlight' : ''}.` : 'Latest score receipt time unknown.';
+    }
+    const back = $<HTMLButtonElement>('programme-back-live');
+    const backLabel = status?.sourceState === 'ended' ? (!terminalConsumed && state.live.decodable ? 'Back to final sound' : 'Back to stream') : 'Back to live';
+    if (back) {
+        back.disabled = role !== 'viewer' || (terminalConsumed && !hasHighlight);
+        back.textContent = backLabel;
+    }
+    for(const id of ['video-back-live','audio-back-live']){const alias=$<HTMLButtonElement>(id);if(alias){alias.hidden=role!=='viewer';alias.disabled=role!=='viewer'||(terminalConsumed&&!hasHighlight);alias.textContent=backLabel}}
+    if (role)
+        queueMicrotask(() => renderStreamControls());
+}
+let policyAudioEpoch:string|null=null;
+function syncProgrammeLive(){
+ if(role!=='viewer'||roomProfile!==CHAT_ROOM_PROFILE)return;
+ const status=liveAudioViewer?.status(),buffered=status?.native?.buffered??[],epoch=status?.epochId??null;
+ if(epoch!==policyAudioEpoch){policyAudioEpoch=epoch;deliveryPolicy.resetLiveAudio()}
+ const required=status?.sourceState==='running';
+ if(required){deliveryPolicy.setLiveAudio({required:true,atMs:performance.now(),bufferSeconds:status?.bufferSeconds??0,stalled:!!status?.stalled||!status?.recordingId||!!status?.positionExpired||!!status?.joiningLatest||status?.state==='error'})}
+ else deliveryPolicy.setLiveAudio({required:false});
+ viewer.setAutomaticHeld(deliveryPolicy.liveAudioHealth(performance.now()).critical);
+ programme.setLive({sourceId:epoch,available:buffered.length>0,decodable:buffered.length>0&&!status?.joiningLatest&&!!status?.native&&!['error','closed','ended'].includes(status.native.state),connected:!!liveAudioRoom?.currentHead(),startReady:status?.startReady??false,positionExpired:!!status?.positionExpired});
+}
+
+function programmeSelected(kind:ClipKind,id:string,origin:'auto'|'manual'){const token=programme.selectClip(kind,id,origin);if(kind==='video')programmeVideoToken=token;else programmeAudioToken=token;return token}
+function programmeReady(kind:ClipKind,id:string,origin:'auto'|'manual'){let token=kind==='video'?programmeVideoToken:programmeAudioToken;const selection=programme.state.selection;if(!token||selection?.token!==token||selection.id!==id)token=programmeSelected(kind,id,origin);if(token)programme.clipReady(token)}
+function programmeEnd(kind:ClipKind,id:string,reason:'ended'|'error'){const token=kind==='video'?programmeVideoToken:programmeAudioToken;if(token&&programme.state.selection?.id===id){if(reason==='ended')programme.clipEnded(token);else programme.clipError(token)}}
+function programmePause(kind:ClipKind){if(programme.state.owner===kind){explicitProgrammePause=true;programme.pause();return false}return true}
+function programmeResume(){programme.resume()}
+function requestTimelineClip(id:string,action:'get'|'play'|'skip',presentation?:Parameters<typeof viewer.request>[2]){
+ if(action==='play')audioPlayer.stop();viewer.request(id,action,presentation);
+ if(action==='play'&&programme.state.selection?.kind==='video'&&programme.state.selection.id===id){explicitProgrammePause=false;programme.resume()}
+ if(action==='get'&&audioPlayer.ownsPlayback)streamStatus('The selected video will download after this sound clip.');
+}
+
+
 const mediaAnchoring=createMediaAnchoring($('session-panel'));
 const videoFollowing=mediaAnchoring.owner('video'),audioFollowing=mediaAnchoring.owner('audio');
 const composerScrollReserve=createComposerScrollReserve([$('chat-text'),$('chat-name')],$('room-rail'));
@@ -153,19 +286,24 @@ const clipStage=createClipCardStage({
  onFollowingMediaChange:active=>{videoFollowing(active);timelineView.refreshLatest()},
 });
 const clipAudio=$<HTMLAudioElement>('clip-audio-player');
-clipAudio.muted=true;
+clipAudio.muted=true;clipAudio.controls=false;
 const audioStage=createClipCardStage({playback:$('audio-playback'),media:clipAudio,parking:$('audio-player-parking'),timeline:$('room-timeline'),jump:$<HTMLButtonElement>('stream-audio-jump'),target:selection=>timelineView.audioMediaTarget(selection.clipId),ready:()=>!!clipAudio.getAttribute('src'),ownsDirectorScroll:()=>directorScroll.ownsWindow(),moveOwned:target=>directorScroll.move(target,'nearest'),onFollowingMediaChange:active=>{audioFollowing(active);timelineView.refreshLatest()}});
 function streamStatus(text:string){
  for(const id of ['watch-status','stream-status']){const element=$(id);if(element)element.textContent=text;}
 }
 function renderStreamControls(){
+ syncFiniteClipControls();
  const hold=role==='viewer'&&roomProfile===CHAT_ROOM_PROFILE&&ws?.readyState===WebSocket.OPEN&&viewer.enabled&&viewer.mode==='highlights'&&!viewer.suspended&&!viewer.held&&!viewer.userPaused&&!viewer.canResume&&!viewer.hasManualIntent&&!viewer.ownership&&viewer.automaticWait?.reason==='delivery-budget';timelineView.setDeliveryHold($('delivery-hold-note'),!!hold);
- const start=$<HTMLButtonElement>('watch-start'),pause=$<HTMLButtonElement>('watch-stop');
- start.hidden=audioPlayer.ownsPlayback?!audioPlayer.canResume:viewer.enabled&&!viewer.userPaused;start.textContent=audioPlayer.ownsPlayback?'Resume audio':'Resume clips';pause.textContent=audioPlayer.ownsPlayback?'Pause audio':'Pause clips';pause.hidden=audioPlayer.ownsPlayback?audioPlayer.canResume:!viewer.enabled;
- const resume=$<HTMLButtonElement>('audio-resume');resume.hidden=!audioPlayer.canResume;resume.disabled=!audioPlayer.canResume;
+ const start=$<HTMLButtonElement>('watch-start'),pause=$<HTMLButtonElement>('watch-stop'),p=programme.state;
+ const needsPlay=p.intent==='paused'||!!p.blocked;
+ start.hidden=!needsPlay&&(audioPlayer.ownsPlayback?!audioPlayer.canResume:viewer.enabled&&!viewer.userPaused);start.textContent=audioPlayer.ownsPlayback?'Resume audio':p.blocked?'Play sound':'Resume clips';pause.textContent=audioPlayer.ownsPlayback?'Pause audio':'Pause clips';pause.hidden=!needsPlay&&(audioPlayer.ownsPlayback?audioPlayer.canResume:!viewer.enabled);if(needsPlay)pause.hidden=true;
+ const resume=$<HTMLButtonElement>('audio-resume'),canResumeAudio=audioPlayer.canResume||(p.selection?.kind==='audio'&&!p.selection.finished&&needsPlay);resume.hidden=!canResumeAudio;resume.disabled=!canResumeAudio;
+ const videoResume=$<HTMLButtonElement>('watch-resume'),canResumeVideo=viewer.canResume||(p.selection?.kind==='video'&&!p.selection.finished&&needsPlay);if(videoResume){videoResume.hidden=!canResumeVideo;videoResume.disabled=!canResumeVideo;}
+ for(const [id,kind] of [['watch-pause-current','video'],['audio-pause-current','audio']] as const){const nearby=$<HTMLButtonElement>(id);if(nearby){nearby.hidden=needsPlay||(p.owner!==kind&&p.pending!==kind);nearby.disabled=nearby.hidden}}
  const button=$<HTMLButtonElement>('stream-sound');
  button.textContent=streamSoundEnabled?'Mute sound':'Enable sound';
  button.setAttribute('aria-pressed',String(streamSoundEnabled));
+ for(const id of ['video-sound','audio-sound']){const alias=$<HTMLButtonElement>(id);alias.textContent=button.textContent;alias.setAttribute('aria-pressed',String(streamSoundEnabled));alias.disabled=button.disabled}
  button.disabled=false;
  const note=$('stream-sound-note');if(note)note.textContent=streamSoundEnabled?'Sound is enabled. A silent clip or browser permission can still prevent audio.':'Clips start muted. Enable sound when you want to listen.';
 }
@@ -203,6 +341,7 @@ async function publishClip(caption:string,objects:MediaInput[],duration:number,s
   }
   clipCaptionController.enqueue(card,focus);
   audioController.enqueue(card);
+  const clock=context?.recordingId&&recordingClocks.get(context.recordingId);if(context?.recordingId&&clock&&current()&&!signal.aborted){const uncertainty=Math.min(10000,Math.max(1,Math.ceil((clock.originLatestMonoMs-clock.originEarliestMonoMs)/2)+1000));void programmePositions.publish('clip',card.clipId,{recordingId:context.recordingId,startMs:Math.round(context.sourceStartMs),endMs:Math.round(context.sourceEndMs),precision:'estimated',uncertaintyMs:uncertainty},signal,current).catch(()=>{})}
  }
  return card;
 }
@@ -211,9 +350,10 @@ let replayPending=false;
 const replays=createClipReplayRoom(cue=>{if(timeline.addReplay(cue))timelineView.announce('replay');viewer.replay(cue);pictures.showReplay(cue.clipId);renderClips()});
 async function shareReplay(id:string){const generation=session;if(!matchCurrent()||replayPending||!clips.has(id)&&!clips.available(id))return;replayPending=true;clipNotice('Preparing an earlier highlight…');renderClips();try{const cue=await replays.publish(id,()=>generation===session&&matchCurrent());if(cue&&generation===session)clipNotice('Earlier highlight added to the story. Automatic highlights viewers can watch it again.')}catch{if(generation===session)clipNotice('Could not show that highlight again. Wait thirty seconds between replays and check a participant still has it.')}finally{if(generation===session){replayPending=false;renderClips()}}}
 const clips=createClipRoom(card=>{if(timeline.addClip(card))timelineView.announce('clip');for(const peer of chatReady)if(role==='host'||peers.get(peer)?.role==='host')replays.ready(peer);for(const peer of chatReady){clipCaptions.request(peer,card.clipId);stills.request(peer,card.clipId);audioAssets.ready(peer)}});
-const roomMessages=createRoomMessageBudget((id,raw)=>activeEngine()?.sendChat(id,raw)??false,()=>performance.now(),{valid:(id,raw)=>{if(!chatReady.has(id)||!peers.has(id)||ws?.readyState!==WebSocket.OPEN)return false;try{const m=JSON.parse(raw);if(typeof m.type==='string'&&m.type.startsWith('clip-audio-asset-'))return audioAssets.canSend(id,raw);if(typeof m.type==='string'&&m.type.startsWith('clip-replay'))return replays.canSend(id,raw);if(typeof m.type==='string'&&m.type.startsWith('clip-still-'))return stills.canSend(id,raw);if(m.type==='ai-clip-caption'||typeof m.type==='string'&&m.type.startsWith('clip-caption-'))return clipCaptions.canSend?.(id,raw)??false;if(['clip-card','clip-have','clip-withdraw','clip-hello'].includes(m.type))return clips.canSend?.(id,raw)??false;return m.type!=='match-update'||matchRoom.isCurrent(m.id,m.signature)}catch{return false}}});
+let lastRoomQueueWarning=-Infinity;
+const roomMessages=createRoomMessageBudget((id,raw)=>activeEngine()?.sendChat(id,raw)??false,()=>performance.now(),{onDiscardedText:(peer,id)=>feed.markNotSent(peer,id),onFailure:(reason)=>{if(reason==='invalidated')return;const now=performance.now();if(!Number.isFinite(now)||now-lastRoomQueueWarning>=3000){if(Number.isFinite(now))lastRoomQueueWarning=now;message('Some queued room updates were superseded or could not be sent. Check the connection and try again.',true)}},valid:(id,raw)=>{if(!chatReady.has(id)||!peers.has(id)||ws?.readyState!==WebSocket.OPEN)return false;try{const m=JSON.parse(raw);if(typeof m.type==='string'&&m.type.startsWith('live-audio-'))return liveAudioRoom?.canSend(id,raw)??false;if(m.type==='programme-position')return programmePositions.canSend(raw);if(typeof m.type==='string'&&m.type.startsWith('clip-audio-asset-'))return audioAssets.canSend(id,raw);if(typeof m.type==='string'&&m.type.startsWith('clip-replay'))return replays.canSend(id,raw);if(typeof m.type==='string'&&m.type.startsWith('clip-still-'))return stills.canSend(id,raw);if(m.type==='ai-clip-caption'||typeof m.type==='string'&&m.type.startsWith('clip-caption-'))return clipCaptions.canSend?.(id,raw)??false;if(['clip-card','clip-have','clip-withdraw','clip-hello'].includes(m.type))return clips.canSend?.(id,raw)??false;return m.type!=='match-update'||matchRoom.isCurrent(m.id,m.signature)}catch{return false}}});
 const feed=createRoomFeed((id,raw)=>roomMessages.send(id,raw),()=>renderFeed(),()=>Date.now(),entry=>{if(timeline.addText(entry))timelineView.announce('text')});
-const matchRoom=createMatchRoom(entry=>{timeline.addMatch(entry)});
+const matchRoom=createMatchRoom(entry=>{if(entry.kind==='score')scoreReceipt={signature:entry.signature,at:performance.now()};timeline.addMatch(entry)});
 let matchPending=false,matchNotice='',lastStoryState='';
 let matchContextView:ReturnType<typeof createMatchContextView>|undefined;
 function ensureMatchView(){return matchContextView??=createMatchContextView($('match-context'),{onScore:value=>void shareMatch(()=>matchRoom.publishScore(value,matchCurrent)),onEditorial:value=>void shareMatch(()=>matchRoom.publishEditorial(value,matchCurrent))})}
@@ -224,17 +364,30 @@ async function shareMatch(publish:()=>Promise<unknown>){const generation=session
 function renderScoreboard(latest:MatchUpdate|null|undefined){const board=document.getElementById('scoreboard');if(!board)return;const score=latest?.kind==='score'?latest.score:null;board.classList.toggle('hidden',!score);if(!score||!latest)return;const set=(id:string,text:string)=>{const node=document.getElementById(id);if(node&&node.textContent!==text)node.textContent=text};set('scoreboard-home',score.home);set('scoreboard-goals',`${score.homeGoals}–${score.awayGoals}`);set('scoreboard-away',score.away);const sent=streamTime(latest.issuedAtMs);set('scoreboard-meta',`Sharer’s score${score.minute===null?'':` · their minute ${score.minute}′`}${sent.source==='shared'?` · sent ${sent.label}`:''} · may be out of date`);board.setAttribute('aria-label',`Sharer’s score: ${score.home} ${score.homeGoals}, ${score.away} ${score.awayGoals}; may be out of date`)}
 function renderMatch(){const visible=!!role&&roomProfile===CHAT_ROOM_PROFILE;$('match-panel').classList.toggle('hidden',!visible);renderScoreboard(visible?matchRoom.score():null);if(!visible)return;const connected=ws?.readyState===WebSocket.OPEN&&(role==='host'||[...chatReady].some(id=>peers.get(id)?.role==='host'));ensureMatchView().render({host:role==='host',latest:matchRoom.score(),connected,pending:matchPending});$<HTMLButtonElement>('match-refresh').disabled=!visible||!connected;$('match-status').textContent=matchNotice||(connected?'Scores and notes are supplied by the sharer and may be out of date. Request updates if needed.':'Waiting for the sharer. Retained scores and notes may be out of date.')}
 $('match-refresh').onclick=()=>{matchNotice='';for(const id of chatReady)if(role==='host'||peers.get(id)?.role==='host')matchRoom.ready(id)};
-function renderTimeline(){clipDescriptions.clear();for(const entry of clipCaptions.list())clipDescriptions.set(entry.clipId,entry);renderMatch();commentary.observe(transcripts.list());commentaryController.observe();for(const image of stills.list())timeline.addImage(image);for(const asset of audioAssets.list())timeline.addAudio(asset);timelineView.render(timeline.reconcile(feed.entries,clips.list(),transcripts.list(),commentary.list(),matchRoom.list(),replays.list(),stills.list(),audioAssets.list()));renderClipContext();clipStage.update(viewer.selection);audioStage.update(audioPlayer.selection);renderStreamControls();timelineView.refreshLatest();director.revalidate()}
+let lastVideoPresentation:ReturnType<typeof videoSelection>|undefined,lastAudioPresentation:{clipId:string}|undefined;
+function videoSelection(){return viewer.selection}
+function renderTimeline(){
+ clipDescriptions.clear();for(const entry of clipCaptions.list())clipDescriptions.set(entry.clipId,entry);renderMatch();commentary.observe(transcripts.list());commentaryController.observe();for(const image of stills.list())timeline.addImage(image);for(const asset of audioAssets.list())timeline.addAudio(asset);timelineView.render(timeline.reconcile(feed.entries,clips.list(),transcripts.list(),commentary.list(),matchRoom.list(),replays.list(),stills.list(),audioAssets.list()));renderClipContext();
+ const video=viewer.selection,audio=audioPlayer.selection,finished=programme.state.selection;if(video)lastVideoPresentation=video;if(audio)lastAudioPresentation=audio;
+ const retainedVideo=finished?.kind==='video'&&finished.finished&&lastVideoPresentation?.clipId===finished.id?lastVideoPresentation:undefined;
+ const retainedAudio=finished?.kind==='audio'&&finished.finished&&lastAudioPresentation?.clipId===finished.id?lastAudioPresentation:undefined;
+ clipStage.update(video??retainedVideo);audioStage.update(audio??retainedAudio);
+ const videoPresentation=video??retainedVideo,audioPresentation=audio??retainedAudio;
+ const videoTarget=videoPresentation&&timelineView.mediaTarget(videoPresentation),audioTarget=audioPresentation&&timelineView.audioMediaTarget(audioPresentation.clipId);
+ if(videoTarget)videoTarget.classList.toggle('card-media-active',!!video);if(audioTarget)audioTarget.classList.toggle('card-media-active',!!audio);
+ renderStreamControls();timelineView.refreshLatest();director.revalidate();
+}
 
 
 type ClipCapture={generation:number;request:number;controller:AbortController;release?:()=>void;publisher?:Publisher;timer?:ReturnType<typeof setTimeout>;objects:MediaInput[];bytes:number;startedAt:number;finishing:boolean;failed?:Error};
 let clipCapture:ClipCapture|undefined;
 let lastClipCount=0,storageRequest=0,storageDeleting=false;
 let storageMessage='Temporary browser copies are off. Clips use memory only.';
-const viewer=createClipViewer({delivery:()=>deliveryPolicy,cards:()=>clips.list(),has:id=>clips.has(id),available:id=>clips.available(id),download:(id,signal,onProgress,localOnly)=>clips.download(id,signal,onProgress,localOnly),current:()=>!!role&&roomProfile===CHAT_ROOM_PROFILE&&ws?.readyState===WebSocket.OPEN,busy:()=>clips.busy||!!clipCapture,beforeAutomaticPlay:()=>!director.waiting,onAutomaticEnd:()=>director.start(),onReplayAccepted:()=>director.cancel(),onPlaybackStart:()=>director.cancel(),beforeClear:()=>{if($('clip-player')?.contains(document.activeElement)||$('clip-playback')?.contains(document.activeElement)){try{$('timeline-latest').focus({preventScroll:true})}catch{$('timeline-latest').focus()}}clipStage.park();},video:clipVideo,status:streamStatus,transfer:text=>{const el=$('watch-transfer');if(el)el.textContent=text},changed:()=>{queueMicrotask(()=>{const resume=$<HTMLButtonElement>('watch-resume');if(resume){resume.disabled=!viewer.canResume;resume.hidden=!viewer.canResume}renderClips()})}});
+const viewer=createClipViewer({delivery:()=>deliveryPolicy,cards:()=>clips.list(),has:id=>clips.has(id),available:id=>clips.available(id),download:(id,signal,onProgress,localOnly)=>clips.download(id,signal,onProgress,localOnly),current:()=>!!role&&roomProfile===CHAT_ROOM_PROFILE&&ws?.readyState===WebSocket.OPEN,busy:()=>clips.busy||!!clipCapture,beforeAutomaticPlay:()=>!director.waiting,onAutomaticEnd:()=>director.start(),onReplayAccepted:()=>director.cancel(),onPlaybackStart:()=>director.cancel(),programmeSelect:(id,action)=>{if(action==='play')programmeSelected('video',id,'manual');else if(programmeVideoToken)programme.skipClip(programmeVideoToken)},programmeReady:(id,origin)=>programmeReady('video',id,origin),programmeEnd:(id,why)=>programmeEnd('video',id,why),programmePause:()=>programmePause('video'),programmeResume,beforeClear:()=>{if($('clip-player')?.contains(document.activeElement)||$('clip-playback')?.contains(document.activeElement)){try{$('timeline-latest').focus({preventScroll:true})}catch{$('timeline-latest').focus()}}clipStage.park();},video:clipVideo,status:streamStatus,transfer:text=>{const el=$('watch-transfer');if(el)el.textContent=text},changed:()=>{queueMicrotask(()=>{const resume=$<HTMLButtonElement>('watch-resume');if(resume){const p=programme.state,can=viewer.canResume||(p.selection?.kind==='video'&&!p.selection.finished&&(p.intent==='paused'||!!p.blocked));resume.disabled=!can;resume.hidden=!can}renderClips()})}});
 const audioPlayer=createClipAudioPlayer({delivery:()=>deliveryPolicy,has:id=>audioAssets.has(id),cards:()=>audioAssets.list(),current:()=>!!role&&roomProfile===CHAT_ROOM_PROFILE&&ws?.readyState===WebSocket.OPEN,usable:id=>audioAssets.has(id)||audioAssets.available(id)>0,download:(id,signal,localOnly)=>audioAssets.download(id,signal,localOnly),audio:clipAudio,
  acquire:(id,origin)=>{if(origin==='auto')director.cancel();else director.veto();if(origin!=='auto')viewer.request(id,'skip');viewer.setHeld(true)},release:()=>viewer.setHeld(false),
  onAutomaticEnd:()=>director.start(),
+ programmeSelect:(id,origin)=>{programmeSelected('audio',id,origin)},programmeReady:(id,origin)=>programmeReady('audio',id,origin),programmeEnd:(id,why)=>programmeEnd('audio',id,why),programmePause:()=>programmePause('audio'),programmeResume,
  onUserPause:()=>{director.veto();viewer.stop();viewer.setHeld(true)},
  onUserPlay:()=>{if(viewer.userPaused&&$<HTMLInputElement>('stream-video-auto').checked){viewer.setHeld(true);viewer.start('highlights')}},
  beforeClear:()=>{if($('audio-playback')?.contains(document.activeElement)){try{$('timeline-latest').focus({preventScroll:true})}catch{$('timeline-latest').focus()}}audioStage.park()},
@@ -245,6 +398,28 @@ const director=createStreamDirector({
  present:choice=>{const target=timelineView.directorTarget(choice.key);if(!target)return false;directorScroll.move(target);const rect=target.getBoundingClientRect(),{top,bottom}=readableViewport($('room-timeline')); return rect.top>=top-1&&rect.bottom<=bottom+1},
  released:()=>viewer.wakeAutomatic(),
 });
+function sameControlSource(a:ClipIdentity|undefined,b:ClipIdentity|undefined){return !a&&!b||!!a&&!!b&&a.kind===b.kind&&a.id===b.id&&a.token===b.token&&a.media===b.media&&a.source===b.source}
+function syncFiniteClipControls(){
+ const selection=programme.state.selection;
+ for(const kind of ['video','audio'] as const){
+  const media=kind==='video'?clipVideo:clipAudio,player=kind==='video'?viewer:audioPlayer,src=media.getAttribute('src');
+  const next:ClipIdentity|undefined=selection?.kind===kind&&selection.ready&&!selection.finished&&player.selection?.clipId===selection.id&&src?{kind,id:selection.id,token:selection.token,media,source:src}:undefined;
+  const group=$(kind==='video'?'video-position-controls':'audio-position-controls');if(group)group.hidden=!next;
+  const previous=kind==='video'?videoControlIdentity:audioControlIdentity,controls=kind==='video'?videoControls:audioControls;
+  if(!sameControlSource(previous,next)){if(kind==='video')videoControlIdentity=next;else audioControlIdentity=next;controls?.setSource(next)}else controls?.refresh();
+ }
+}
+function adoptClipSeek(identity:ClipIdentity){
+ const player=identity.kind==='video'?viewer:audioPlayer;
+ if(!programme.canTakeManualControl(identity.kind,identity.id,identity.token)||!player.canTakeManualControl(identity.id,identity.source))return false;
+ // Both prechecks and both state changes are synchronous; neither player mutation emits an observer.
+ if(!player.takeManualControl(identity.id,identity.source))return false;
+ if(!programme.takeManualControl(identity.kind,identity.id,identity.token))return false;
+ if(identity.kind==='audio')viewer.holdAutomaticForManual();
+ director.veto();directorScroll.cancel();return true;
+}
+videoControls=createProgrammeMediaControls({range:$<HTMLInputElement>('video-seek'),time:$('video-seek-time'),fullscreen:$<HTMLButtonElement>('video-fullscreen'),fullscreenTarget:$('clip-playback'),document,promoteManual:adoptClipSeek});
+audioControls=createProgrammeMediaControls({range:$<HTMLInputElement>('audio-seek'),time:$('audio-seek-time'),fullscreen:$<HTMLButtonElement>('audio-fullscreen'),fullscreenTarget:$('audio-playback'),document,promoteManual:adoptClipSeek});
 for(const type of ['wheel','touchmove','pointerdown'] as const)window.addEventListener(type,event=>{if(type==='pointerdown'&&(event.target as Element|null)?.closest?.('#stream-sound'))return;directorScroll.cancel();director.veto()},{capture:true,passive:true});
 window.addEventListener('keydown',event=>{if(['ArrowUp','ArrowDown','PageUp','PageDown','Home','End'].includes(event.key)){directorScroll.cancel();director.veto()}},true);
 document.addEventListener?.('focusin',event=>{if((event.target as Element|null)?.closest?.('#timeline-latest,#stream-playing-jump,#stream-audio-jump,#audio-resume,#watch-resume,#watch-start,#stream-sound'))return;directorScroll.cancel();director.veto()},true);
@@ -258,7 +433,7 @@ type StoryOwner={roomId:string;sourceKey:string;privateKey:CryptoKey;token:strin
 let storyOwner:StoryOwner|undefined,chatRoomExpiresAt=0,chatRoomDeadlineMono=0;
 function storyOwnerCurrent(owner=storyOwner){return !!owner&&storyOwner===owner&&Date.now()<owner.expiresAt&&performance.now()<owner.deadlineMono;}
 const storyConnection=createStoryConnection({current:()=>!!storyOwner&&moments.active,connected:()=>role==='host'&&ws?.readyState===WebSocket.OPEN,hasParticipants:()=>peers.size>0,renew:renewStoryConnection,ended:text=>{moments.stop(text);message(text,true)},status:text=>{$('moments-connection').textContent=text}});
-const moments=createClipContextMoments({choose:()=>navigator.mediaDevices.getDisplayMedia({video:{frameRate:15},audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}}),publisher:startPublisher,publish:(caption,objects,duration,signal,context)=>{const owner=storyOwner;return publishClip(caption,objects,duration,signal,()=>storyOwnerCurrent(owner),context)},capacity:()=>({used:clips.used,count:clips.list().length,busy:clips.busy||viewer.busy}),current:storyOwnerCurrent,ready:matchCurrent,sourceChanged:source=>{const sound=$('moments-audio-status');if(sound)sound.textContent=source?(source.track?'An audio track is selected. Viewers can enable sound in the stream.':'No tab sound was shared. Video clips will be silent; stop and choose a tab with Share tab audio to include sound.'):'';changeTranscriptSource(source);if(!source){storyConnection.stop();storyOwner=undefined;aiRequests.setInterval(30000)}},changed:text=>{const e=$('moments-status');if(e)e.textContent=text;renderClips()}});
+const moments=createClipContextMoments({recordingStarted:recording=>{activeRecordingId=recording.recordingId;audioInterrupted=false;captureAudioFailure=undefined;const room=liveAudioRoom;activeCaptureRoom=room;if(!room){audioInterrupted=true;renderProgramme();return}try{room.beginCapture(recording.recordingId)}catch{audioInterrupted=true;renderProgramme();return}const tap=new StreamingAudioRemux({onObject:async object=>{if(activeRecordingId!==recording.recordingId||liveAudioRoom!==room)throw Error('Audio capture interrupted');try{await room.publish(object)}catch(error){if(activeRecordingId===recording.recordingId&&liveAudioRoom===room){audioInterrupted=true;renderProgramme()}throw error}}});void tap.whenSettled().then(status=>{if((status.state==='failed'||status.state==='skipped')&&activeRecordingId===recording.recordingId&&activeCaptureRoom===room&&liveAudioRoom===room){activeRecordingId=undefined;activeCaptureRoom=undefined;audioInterrupted=true;captureAudioFailure=(status.detail||'Audio capture did not continue').slice(0,160);void room.finish('error').catch(()=>{});renderProgramme()}});return tap},recordingClock:recording=>{recordingClocks.set(recording.recordingId,recording);while(recordingClocks.size>64)recordingClocks.delete(recordingClocks.keys().next().value!)},recordingEnded:(id,reason)=>{if(activeRecordingId===id){activeRecordingId=undefined;if(reason==='error')audioInterrupted=true;const room=activeCaptureRoom;activeCaptureRoom=undefined;if(room)void room.finish(reason).catch(()=>{audioInterrupted=true;renderProgramme()});renderProgramme()}},choose:()=>navigator.mediaDevices.getDisplayMedia({video:{frameRate:15},audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}}),publisher:startPublisher,publish:(caption,objects,duration,signal,context)=>{const owner=storyOwner;return publishClip(caption,objects,duration,signal,()=>storyOwnerCurrent(owner),context)},capacity:()=>({used:clips.used,count:clips.list().length,busy:clips.busy||viewer.busy}),current:storyOwnerCurrent,ready:matchCurrent,sourceChanged:source=>{const sound=$('moments-audio-status');if(sound)sound.textContent=source?(source.track?'An audio track is selected. Viewers can enable sound in the stream.':'No tab sound was shared. Video clips will be silent; stop and choose a tab with Share tab audio to include sound.'):'';changeTranscriptSource(source);if(!source){storyConnection.stop();storyOwner=undefined;aiRequests.setInterval(30000)}},changed:text=>{const e=$('moments-status');if(e)e.textContent=text;renderClips()}});
 let transcriptSource:TranscriptSource|undefined,transcriptGeneration=0;
 let transcriptAbortCleanup:(()=>void)|undefined,transcriptActivityStatus='',transcriptPublicationStatus='';
 const transcriptLifetime=createTranscriptLifetime();
@@ -303,7 +478,7 @@ async function startTranscript(source:TranscriptSource){
  source.signal.addEventListener('abort',sourceEnded,{once:true});
  transcriptAbortCleanup=()=>source.signal.removeEventListener('abort',sourceEnded);
  transcriptStarting=true;
- transcriptPublisher.start({current,publish:transcripts.publish,status:text=>{if(current()){transcriptPublicationStatus=text;renderTranscriptStatus()}}});
+ transcriptPublisher.start({current,publish:async(text,start,end,stillCurrent,concern)=>{const id=activeRecordingId,clock=id&&recordingClocks.get(id);const entry=await transcripts.publish(text,start,end,stillCurrent,concern);if(entry&&id&&clock&&clock.sourceMonoMs===source.startedAt&&stillCurrent()){const offset=clock.sourceMonoMs-(clock.originEarliestMonoMs+clock.originLatestMonoMs)/2;const uncertainty=Math.min(10000,Math.max(1,Math.ceil((clock.originLatestMonoMs-clock.originEarliestMonoMs)/2)+1000));void programmePositions.publish('transcript',entry.id,{recordingId:id,startMs:Math.round(offset+entry.startMs),endMs:Math.round(offset+entry.endMs),precision:'estimated',uncertaintyMs:uncertainty},source.signal,stillCurrent).catch(()=>{})}return entry},status:text=>{if(current()){transcriptPublicationStatus=text;renderTranscriptStatus()}}});
  try{await transcriptLifetime.start(source.signal,signal=>createLocalTranscriber({track:source.track!,sourceStartedAt:source.startedAt,signal,onSegment:(s,evidence)=>{if(current()){const cue=cueContext.observe(evidence);if(cue.reset)moments.resetTranscriptContext();if(cue.usable)moments.observeTranscript({id:`${generation}:${s.startMs}:${s.endMs}`,...s});transcriptPublisher.enqueue(s,evidence)}},onState:state=>{if(generation===transcriptGeneration&&session===roomSession){if(state==='behind'||state==='incomplete'){cueContext.reset();moments.resetTranscriptContext()}if(state==='listening')transcriptActive=true;transcriptStatus(state==='behind'?'Transcription fell behind and some shared audio was skipped.':state==='incomplete'?'Some speech could not be timed and was left out. Transcription is continuing.':state==='timing-adjusted'?'Some word times were trimmed to the shared audio window. Transcription is continuing.':state==='listening'?'Transcribing shared audio locally in English.':'Transcription: '+state)}},onError:()=>{if(generation===transcriptGeneration&&session===roomSession){stopTranscript();transcriptStatus('Local transcription stopped after an error. Clips can continue.')}}}));}catch{if(generation===transcriptGeneration&&session===roomSession){stopTranscript();transcriptStatus('Local transcription could not start. Clips can continue.')}}finally{if(generation===transcriptGeneration&&session===roomSession)transcriptStarting=false}
 }
 function transcriptStatus(text:string){transcriptActivityStatus=text;renderTranscriptStatus()}
@@ -318,10 +493,10 @@ function stopWatching(){
 function startStreamWatching(){
  director.rearm();
  if(!role||roomProfile!==CHAT_ROOM_PROFILE)return;
+ if(programme.state.intent==='paused'&&!explicitProgrammePause)programme.backToLive();
  audioPlayer.stop();
  $<HTMLInputElement>('stream-video-auto').checked=true;
  clipStage.follow();
- clipVideo.muted=!streamSoundEnabled;
  if(viewer.enabled)viewer.resume();else viewer.start('highlights');
  const latest=replays.list().at(-1);
  if(latest){viewer.replay(latest);pictures.showReplay(latest.clipId);}
@@ -376,34 +551,48 @@ $('moments-stop-global').onclick=()=>moments.stop('Match story recording stopped
 $('moments-stop').onclick=()=>moments.stop('Match story recording stopped. Earlier shared clips remain available until they expire.');
 $('clip-still-opt-in').onchange=()=>clipStillController.enable($<HTMLInputElement>('clip-still-opt-in').checked);
 $('clip-pictures-auto').onchange=()=>pictures.enableAuto($<HTMLInputElement>('clip-pictures-auto').checked);
-$('watch-start').onclick=()=>{if(audioPlayer.ownsPlayback){director.rearm();audioPlayer.resume()}else startStreamWatching()};
+$('watch-start').onclick=()=>{explicitProgrammePause=false;const state=programme.state;if(!audioPlayer.ownsPlayback&&!viewer.selection&&state.selection?.finished){viewer.releaseManualHold();programme.backToLive()}else if(state.intent==='paused'||state.blocked)programme.resume();if(audioPlayer.ownsPlayback){director.rearm();audioPlayer.resume()}else startStreamWatching()};
 $('audio-resume').onclick=()=>{director.rearm();audioStage.follow();audioPlayer.resume();audioStage.reveal()};
-$('audio-stop').onclick=()=>audioPlayer.stop('Audio stopped.');
+$('audio-stop').onclick=()=>{explicitProgrammePause=true;programme.pause();if(programmeAudioToken)programme.skipClip(programmeAudioToken);audioPlayer.stop('Audio stopped.')};
 $('stream-audio-jump').onclick=()=>{director.rearm();audioStage.reveal()};
 $('clip-audio-opt-in').onchange=()=>audioController.enable($<HTMLInputElement>('clip-audio-opt-in').checked);
 $('stream-video-auto').onchange=()=>{
- if($<HTMLInputElement>('stream-video-auto').checked)startStreamWatching();else stopWatching();
+ if($<HTMLInputElement>('stream-video-auto').checked){viewer.releaseManualHold();startStreamWatching()}else stopWatching();
 };
-let synchronisingSound=false;
 function setStreamSound(enable:boolean){
  streamSoundEnabled=enable;synchronisingSound=true;
- try{for(const media of [clipVideo,clipAudio]){if(media.muted===enable)media.muted=!enable;if(enable&&media.volume===0)media.volume=1;}}finally{synchronisingSound=false;}
+ try{const owner=programme.state.owner;for(const [kind,media] of [['live',liveAudio],['video',clipVideo],['audio',clipAudio]] as const){media.muted=!enable||owner!==kind||(kind==='live'&&role==='host');if(!media.muted&&media.volume===0)media.volume=1;}}finally{synchronisingSound=false;}
  renderStreamControls();
 }
-$('stream-sound').onclick=()=>{
+function toggleStreamSound(){
  const enable=!streamSoundEnabled;setStreamSound(enable);
  // Invoke the currently owned element synchronously within this trusted click.
- if(enable&&audioPlayer.ownsPlayback&&!audioPlayer.userPaused)audioPlayer.resume();
- else if(enable&&!viewer.userPaused&&clipVideo.getAttribute('src'))viewer.resume();
+ if(enable){if(programme.state.intent==='paused'){if(!explicitProgrammePause)programme.backToLive()}else programme.resume();}
  // The explicit sound gesture returns to the currently owned ready media.
  // Muting or a deliberate playback pause never changes the reading position.
  if(enable&&audioPlayer.ownsPlayback&&!audioPlayer.userPaused)audioStage.reveal();
  else if(enable&&!viewer.userPaused&&clipVideo.getAttribute('src'))clipStage.reveal();
-};
-for(const media of [clipVideo,clipAudio])media.addEventListener('volumechange',()=>{if(!synchronisingSound)setStreamSound(!media.muted&&media.volume>0)});
+}
+$('stream-sound').onclick=toggleStreamSound;
+for(const id of ['video-sound','audio-sound'])$(id).onclick=toggleStreamSound;
+clipVideo.addEventListener('playing',()=>{const state=programme.state,selection=state.selection;if(selection?.kind!=='video'||selection.finished||state.owner!=='video'&&state.pending!=='video'||clipVideo.paused||clipVideo.ended||clipVideo.readyState<3||!clipVideo.src||clipVideo.currentSrc!==clipVideo.src)return;videoPlayingEvidence={token:selection.token,src:clipVideo.src};renderProgramme()});
+for(const event of ['waiting','pause','ended','emptied','error'] as const)clipVideo.addEventListener(event,()=>{
+ const evidence=videoPlayingEvidence,selection=programme.state.selection;
+ if(!evidence||selection?.kind!=='video'||selection.token!==evidence.token||clipVideo.src!==evidence.src)return;
+ const sourceMatches=clipVideo.currentSrc===evidence.src;
+ const relevant=event==='pause'?sourceMatches&&clipVideo.paused:event==='ended'?sourceMatches&&clipVideo.ended:event==='waiting'?sourceMatches&&clipVideo.readyState<3:event==='emptied'?clipVideo.readyState===0&&!clipVideo.currentSrc:sourceMatches&&!!clipVideo.error;
+ if(relevant){videoPlayingEvidence=undefined;renderProgramme()}
+});
+for(const media of [clipVideo,clipAudio,liveAudio])media.addEventListener('volumechange',()=>{if(synchronisingSound)return;const kind=media===clipVideo?'video':media===clipAudio?'audio':'live';if(programme.state.owner===kind)setStreamSound(!media.muted&&media.volume>0);else if(!media.muted)programmeMute(media,true,kind==='live')});
+for(const [kind,media] of [['live',liveAudio],['video',clipVideo],['audio',clipAudio]] as const){media.addEventListener('pause',()=>{if(kind==='live'&&media.paused&&!media.ended&&programme.state.owner===kind){explicitProgrammePause=true;programme.pause()}});media.addEventListener('play',()=>{if(programme.state.pending===kind||programme.state.owner===kind)return;programmeMute(media,true,kind==='live');try{media.pause()}catch{}})}
+function backToProgrammeLive(){const status=liveAudioViewer?.status();if(role==='viewer'&&status?.sourceState==='ended'&&status?.native?.state==='ended'&&!programme.state.selection&&!viewer.selection&&!audioPlayer.ownsPlayback)return;explicitProgrammePause=false;const selected=viewer.selection;if(selected)viewer.request(selected.clipId,'skip');if(audioPlayer.ownsPlayback)audioPlayer.stop();viewer.releaseManualHold();if(status?.positionExpired||status?.state==='error'||!!status?.failureClass&&!status.native){liveAudioViewer?.rejoin();syncProgrammeLive()}programme.backToLive()}
+$('programme-back-live').onclick=backToProgrammeLive;
+for(const id of ['video-back-live','audio-back-live'])$(id).onclick=backToProgrammeLive;
 $('stream-playing-jump').onclick=()=>{director.rearm();clipStage.reveal()};
 $('timeline-latest').addEventListener('click',()=>{director.rearm();clipStage.follow();audioStage.follow();const last=$('room-timeline').lastElementChild;if(last instanceof HTMLElement)directorScroll.move(last,'end');});
-$('watch-stop').onclick=()=>{if(audioPlayer.ownsPlayback)audioPlayer.pause();else stopWatching()};
+$('watch-stop').onclick=()=>{explicitProgrammePause=true;programme.pause();if(audioPlayer.ownsPlayback)audioPlayer.pause();else stopWatching()};
+const videoPauseCurrent=$<HTMLButtonElement>('watch-pause-current');if(videoPauseCurrent)videoPauseCurrent.onclick=()=>{explicitProgrammePause=true;director.veto();programme.pause()};
+const audioPauseCurrent=$<HTMLButtonElement>('audio-pause-current');if(audioPauseCurrent)audioPauseCurrent.onclick=()=>{explicitProgrammePause=true;director.veto();programme.pause();audioPlayer.pause()};
 $('watch-resume').onclick=()=>{director.rearm();audioPlayer.stop();clipStage.follow();viewer.resume();clipStage.reveal()};
 $('clip-caption-opt-in').onchange=()=>{clipCaptionController.enable($<HTMLInputElement>('clip-caption-opt-in').checked);speechReadiness.update(transcriptSource)};
 $('commentary-opt-in').onchange=()=>commentaryController.enable($<HTMLInputElement>('commentary-opt-in').checked);
@@ -519,9 +708,15 @@ async function connectRoom(info:{roomId:string;token:string;sourceKey:string;pro
     if(m.sourceKey!==sourceKey||m.roomId!==roomId||m.role!==newRole)throw Error('The invitation does not match this source');
     if(m.profile!==roomProfile)throw Error('This invitation uses a different room mode. Open its original invitation.');
     if(roomProfile===CHAT_ROOM_PROFILE&&(m.head!==null||staged.some(item=>item.message.type==='head')))throw Error('Unexpected media in chat room.');
-    selfId=m.selfId;roomIceServers=m.iceServers;const peerOptions:PeerOptions={selfId,roomId,chatAllowed:id=>config.roomChatVersion===1&&peers.get(id)?.roomChatVersion===1,onChatState:(id,ready)=>{if(generation!==session||!peers.has(id))return;if(ready){chatReady.add(id);if(roomProfile===CHAT_ROOM_PROFILE){audioAssets.ready(id);clips.ready(id);clipCaptions.ready(id);stills.ready(id);matchRoom.ready(id);if(newRole==='host'||peers.get(id)?.role==='host')replays.ready(id)}if(roomProfile===CHAT_ROOM_PROFILE&&ws?.readyState===WebSocket.OPEN)cancelRecoveryTimer()}else{chatReady.delete(id);roomMessages.forget(id);if(roomProfile===CHAT_ROOM_PROFILE&&newRole==='viewer'&&peers.size&&!hasUsablePeer())scheduleRecovery()}if(roomProfile===CHAT_ROOM_PROFILE)renderClips();renderFeed()},onChatMessage:(id,raw)=>{const p=peers.get(id);if(generation===session&&p&&chatReady.has(id)){const progressed=roomProfile===CHAT_ROOM_PROFILE&&(audioAssets.receive(id,raw)||replays.receive(id,raw)||stills.receive(id,raw)||matchRoom.receive(id,raw)||transcripts.receive(id,raw)||commentary.receive(id,raw)||clipCaptions.receive(id,raw)||clips.receive(id,raw))?false:feed.receive(id,p.role,raw);if(progressed&&roomProfile===CHAT_ROOM_PROFILE)recoveryAttempts=0}},iceServers:m.iceServers,canServe:()=>roomProfile===CHAT_ROOM_PROFILE?(newRole==='host'||selectedForwarding()):(newRole==='host'||forwarding),...(roomProfile===CHAT_ROOM_PROFILE?{cacheTtlMs:1800000,expireInit:true,cacheEviction:'lru' as const,canServeHash:(hash:string)=>audioAssets.canServeHash(hash)||clips.canServeHash(hash)||stills.canServeHash(hash),authorizeObject:(hash:string)=>audioAssets.canServeHash(hash)?audioAssets.authorizeObject(hash):stills.canServeHash(hash)?stills.authorizeObject(hash):clips.authorizeObject(hash),loadObject:(hash:string)=>stills.canServeHash(hash)?stills.loadObject(hash):clips.loadObject(hash)}:{}),onSignalError:()=>{if(generation===session&&ws===activeSocket)failure(Error(SIGNAL_BUSY))},sendSignal:(to,data,current)=>{const member=peers.get(to);if(generation===session&&ws===activeSocket&&peersEnabled&&member)outgoing.enqueue(to,data,()=>peers.get(to)===member&&(!current||current()))},onState:(id,state,detail)=>{if(generation!==session||!peers.has(id))return;peerStates.set(id,state);const states=['new','connecting','connected','disconnected','failed','closed'],reasons=['closed','duplicate control','control closed','control error','failed','offer failed','signalling failed','transfer failed','slot unavailable','unexpected ack','unexpected generation','bad frame','slot closed','object unavailable','peer timeout'];peerEvents.push((states.includes(state)?state:'other')+(detail?':'+(reasons.includes(detail)?detail:'other'):''));if(peerEvents.length>32)peerEvents.shift();display();if(state==='connected'&&hasUsablePeer()){if(!pictureTimer&&(roomProfile!==CHAT_ROOM_PROFILE||ws?.readyState===WebSocket.OPEN))cancelRecoveryTimer();markStableLater()}else if(newRole==='viewer'&&['failed','closed','disconnected'].includes(state)&&!hasUsablePeer())scheduleRecovery();if(state==='connected')void processActiveMedia().catch(error=>{if(generation===session)failure(error)})},onStats:()=>{if(generation===session)display()},maxObjectBytes:8*1024*1024,maxCacheBytes:64*1024*1024};
+    selfId=m.selfId;roomIceServers=m.iceServers;const peerOptions:PeerOptions={selfId,roomId,chatAllowed:id=>config.roomChatVersion===1&&peers.get(id)?.roomChatVersion===1,onChatState:(id,ready)=>{if(generation!==session||!peers.has(id))return;if(ready){chatReady.add(id);if(roomProfile===CHAT_ROOM_PROFILE){liveAudioRoom?.ready(id);programmePositions.ready(id);audioAssets.ready(id);clips.ready(id);clipCaptions.ready(id);stills.ready(id);matchRoom.ready(id);if(newRole==='host'||peers.get(id)?.role==='host')replays.ready(id)}if(roomProfile===CHAT_ROOM_PROFILE&&ws?.readyState===WebSocket.OPEN)cancelRecoveryTimer()}else{chatReady.delete(id);roomMessages.forget(id);if(roomProfile===CHAT_ROOM_PROFILE&&newRole==='viewer'&&peers.size&&!hasUsablePeer())scheduleRecovery()}if(roomProfile===CHAT_ROOM_PROFILE)renderClips();renderFeed()},onChatMessage:(id,raw)=>{const p=peers.get(id);if(generation===session&&p&&chatReady.has(id)){const progressed=roomProfile===CHAT_ROOM_PROFILE&&(!!liveAudioRoom?.receive(id,raw)||programmePositions.receive(id,raw)||audioAssets.receive(id,raw)||replays.receive(id,raw)||stills.receive(id,raw)||matchRoom.receive(id,raw)||transcripts.receive(id,raw)||commentary.receive(id,raw)||clipCaptions.receive(id,raw)||clips.receive(id,raw))?false:feed.receive(id,p.role,raw);if(progressed&&roomProfile===CHAT_ROOM_PROFILE)recoveryAttempts=0}},iceServers:m.iceServers,canServe:()=>roomProfile===CHAT_ROOM_PROFILE?(newRole==='host'||selectedForwarding()):(newRole==='host'||forwarding),...(roomProfile===CHAT_ROOM_PROFILE?{cacheTtlMs:1800000,expireInit:true,cacheEviction:'lru' as const,canServeHash:(hash:string)=>audioAssets.canServeHash(hash)||clips.canServeHash(hash)||stills.canServeHash(hash),authorizeObject:(hash:string)=>audioAssets.canServeHash(hash)?audioAssets.authorizeObject(hash):stills.canServeHash(hash)?stills.authorizeObject(hash):clips.authorizeObject(hash),loadObject:(hash:string)=>stills.canServeHash(hash)?stills.loadObject(hash):clips.loadObject(hash)}:{}),onSignalError:()=>{if(generation===session&&ws===activeSocket)failure(Error(SIGNAL_BUSY))},sendSignal:(to,data,current)=>{const member=peers.get(to);if(generation===session&&ws===activeSocket&&peersEnabled&&member)outgoing.enqueue(to,data,()=>peers.get(to)===member&&(!current||current()))},onState:(id,state,detail)=>{if(generation!==session||!peers.has(id))return;peerStates.set(id,state);const states=['new','connecting','connected','disconnected','failed','closed'],reasons=['closed','duplicate control','control closed','control error','failed','offer failed','signalling failed','transfer failed','slot unavailable','unexpected ack','unexpected generation','bad frame','slot closed','object unavailable','peer timeout'];peerEvents.push((states.includes(state)?state:'other')+(detail?':'+(reasons.includes(detail)?detail:'other'):''));if(peerEvents.length>32)peerEvents.shift();display();if(state==='connected'&&hasUsablePeer()){if(!pictureTimer&&(roomProfile!==CHAT_ROOM_PROFILE||ws?.readyState===WebSocket.OPEN))cancelRecoveryTimer();markStableLater()}else if(newRole==='viewer'&&['failed','closed','disconnected'].includes(state)&&!hasUsablePeer())scheduleRecovery();if(state==='connected')void processActiveMedia().catch(error=>{if(generation===session)failure(error)})},onStats:()=>{if(generation===session)display()},maxObjectBytes:8*1024*1024,maxCacheBytes:64*1024*1024};
     if(roomProfile===CHAT_ROOM_PROFILE){deliveryPolicy.resetMeasurementGeneration();const deliverySink=deliveryPolicy.generationSink();peerOptions.onDelivery=observation=>{if(generation===session&&ws===activeSocket)deliverySink.consume(observation)}}
     if(roomProfile===INDEPENDENT_AUDIO_PROFILE)independentEngine=createPeerEngineV2({...peerOptions,onLaneState:(id,track,state)=>{if(generation!==session||!peers.has(id))return;const lanes=laneStates.get(id)||{};lanes[track]=state;laneStates.set(id,lanes);}});else engine=createPeerEngine(peerOptions);
+    if(roomProfile===CHAT_ROOM_PROFILE){
+     const room=createLiveAudioRoom({selfId,roomId,sourceKey,iceServers:m.iceServers,privateKey:newRole==='host'?sourcePrivate:undefined,send:roomMessages.send,current:()=>generation===session&&ws===activeSocket&&activeSocket.readyState===WebSocket.OPEN,canForward:()=>newRole==='host'||selectedForwarding(),onHead:head=>{if(newRole==='viewer')liveAudioViewer?.update(head)},onChange:()=>queueMicrotask(()=>{if(liveAudioRoom===room){syncProgrammeLive();renderProgramme()}})});
+     liveAudioRoom=room;
+     if(newRole==='viewer')liveAudioViewer=createLiveAudioViewer({element:liveAudio,fetch:(d,signal)=>room.fetch(d,signal),onChange:()=>queueMicrotask(()=>{if(liveAudioRoom===room)syncProgrammeLive()})});
+     programmePositions.attach({roomId,sourceKey,privateKey:newRole==='host'?sourcePrivate:undefined,current:()=>generation===session&&ws===activeSocket&&activeSocket.readyState===WebSocket.OPEN,peers:()=>[...chatReady].filter(id=>peers.has(id)),send:roomMessages.send,canForward:()=>newRole==='host'||selectedForwarding(),changed:()=>{renderProgramme();queueMicrotask(()=>{if(role)renderTimeline()})},subject:(kind,id)=>{if(kind==='clip'){const card=clips.list().find(c=>c.clipId===id);return card?{signature:card.signature,expiresAtMs:card.expiresAtMs,durationMs:card.durationMs}:undefined}const entry=transcripts.list().find(e=>e.id===id);return entry?{signature:entry.signature,durationMs:entry.endMs-entry.startMs}:undefined}});
+    }
     if(newRole==='viewer'&&roomProfile===INDEPENDENT_AUDIO_PROFILE){independentViewer=createIndependentViewer({initialWantsPlay:wantsPlay,element:player,engine:independentEngine!,roomId,sourceKey,signal:controller.signal,isCurrent:()=>generation===session,suppliers,onState:(state,detail)=>{if(generation!==session)return;playbackState=state;$('playback-state').textContent=detail||state;display()},onStats:()=>{if(generation===session)display()},onError:error=>{if(generation===session)failure(error)}});$('viewer-profile').textContent='Sound priority preview. Use the buttons below to play or pause picture and sound together.';}
     else if(newRole==='viewer'&&roomProfile!==CHAT_ROOM_PROFILE)playout=createPlayout({element:player,onState:(state,detail)=>{if(generation!==session)return;playbackState=state;$('playback-state').textContent=detail||state;if(state==='error')message(detail||'Playback failed. Use Rejoin live.',true);display()},onStats:()=>{if(generation===session)display()}});
     // Install the authenticated membership snapshot before asynchronous head
@@ -549,7 +744,7 @@ async function connectRoom(info:{roomId:string;token:string;sourceKey:string;pro
    }
    if((m.type==='peer-joined'||m.type==='peer-left')&&Number.isSafeInteger(m.revision)){const id=m.type==='peer-joined'?m.peer?.id:m.id;if(typeof id!=='string'||!Number.isSafeInteger(m.revision)||m.revision<0)throw Error('Invalid membership revision');if(m.revision<=membershipFloor||m.revision<=(membershipRevisions.get(id)||0))return;if(!membershipRevisions.has(id)&&membershipRevisions.size>=256)throw new MembershipOverflowError();membershipRevisions.set(id,m.revision);}
    if(m.type==='peer-joined'){if(!peersEnabled){peers.set(m.peer.id,m.peer);display();}else await linkPeer(m.peer);return}
-   if(m.type==='peer-left'){audioAssets.forgetPeer(m.id);replays.forgetPeer(m.id);transcripts.forgetPeer(m.id);commentary.forgetPeer(m.id);clipCaptions.forgetPeer(m.id);clips.forgetPeer(m.id);stills.forgetPeer(m.id);matchRoom.forgetPeer(m.id);roomMessages.forget(m.id);chatReady.delete(m.id);peers.delete(m.id);peerStates.delete(m.id);laneStates.delete(m.id);forgetPending(m.id);renderFeed();if(peersEnabled)activeEngine()?.closePeer(m.id);if(healthyEmptyChat())cancelRecoveryTimer();display();return}
+   if(m.type==='peer-left'){liveAudioRoom?.forgetPeer(m.id);programmePositions.forgetPeer(m.id);audioAssets.forgetPeer(m.id);replays.forgetPeer(m.id);transcripts.forgetPeer(m.id);commentary.forgetPeer(m.id);clipCaptions.forgetPeer(m.id);clips.forgetPeer(m.id);stills.forgetPeer(m.id);matchRoom.forgetPeer(m.id);roomMessages.forget(m.id);chatReady.delete(m.id);peers.delete(m.id);peerStates.delete(m.id);laneStates.delete(m.id);forgetPending(m.id);renderFeed();if(peersEnabled)activeEngine()?.closePeer(m.id);if(healthyEmptyChat())cancelRecoveryTimer();display();return}
    if(m.type==='signal'){
     // Cloud control invocations may deliver authenticated signal before peer-joined.
     // Wait for its room membership hint rather than creating an unbound peer.
@@ -707,10 +902,11 @@ async function leave(preserveFeed=false,deleteDisk=false,keepStory=false){
  composerScrollReserve.clear();
  if(preserveFeed)director.cancel();else director.reset();directorScroll.cancel();
  const keepMoments=keepStory&&preserveFeed&&!!storyOwner&&moments.active;
+ const oldLiveRoom=liveAudioRoom,oldLiveViewer=liveAudioViewer;liveAudioRoom=undefined;liveAudioViewer=undefined;oldLiveViewer?.close();oldLiveRoom?.close();policyAudioEpoch=null;deliveryPolicy.setLiveAudio({required:false});viewer.setAutomaticHeld(false);if(preserveFeed){programme.setLive({sourceId:null,available:false,connected:false,decodable:false});programmePositions.detach();}else{programmePositions.clear();programme.reset();explicitProgrammePause=false;recordingClocks.clear();activeRecordingId=undefined;audioInterrupted=false;scoreReceipt=undefined}
  if(!keepMoments){storyConnection.stop();storyOwner=undefined;chatRoomExpiresAt=0;chatRoomDeadlineMono=0;}
  const retainedSource=keepMoments?transcriptSource:undefined;
  document.body?.classList?.remove('room-story');
- const preservePicture=preserveFeed&&$<HTMLInputElement>('clip-pictures-auto').checked;if(preserveFeed){audioPlayer.suspend();viewer.suspend()}else{audioPlayer.stop();audioStage.clear();viewer.stop();viewer.clearTransfer();clipStage.clear();streamSoundEnabled=false;clipVideo.muted=true;clipAudio.muted=true;$<HTMLInputElement>('stream-video-auto').checked=true}pictures.clear();clipReader.clear();clipStillController.detach();audioController.detach();$<HTMLInputElement>('clip-pictures-auto').checked=preservePicture;roomMessages.clear();replayPending=false;matchPending=false;matchNotice='';lastStoryState='';aiRequests.detach();clipCaptionController.detach();commentaryController.detach();speechReadiness.clear();stopTranscript();transcriptSource=retainedSource;if(!preserveFeed)deliveryPolicy=new AdaptiveDeliveryPolicy();
+ const preservePicture=preserveFeed&&$<HTMLInputElement>('clip-pictures-auto').checked;if(preserveFeed){audioPlayer.suspend();viewer.suspend()}else{audioPlayer.stop();audioStage.clear();viewer.stop();viewer.clearTransfer();clipStage.clear();streamSoundEnabled=false;clipVideo.muted=true;clipAudio.muted=true;$<HTMLInputElement>('stream-video-auto').checked=true}pictures.clear();clipReader.clear();clipStillController.detach();audioController.detach();$<HTMLInputElement>('clip-pictures-auto').checked=preservePicture;roomMessages.clear(preserveFeed);replayPending=false;matchPending=false;matchNotice='';lastStoryState='';aiRequests.detach();clipCaptionController.detach();commentaryController.detach();speechReadiness.clear();stopTranscript();transcriptSource=retainedSource;if(!preserveFeed)deliveryPolicy=new AdaptiveDeliveryPolicy();
  const timelineHadFocus=!!$('room-timeline')?.contains(document.activeElement)||!!$('clip-player')?.contains(document.activeElement);
  const sessionHadFocus=!!$('session-panel')?.contains(document.activeElement);
  const previousRoom=joinedRoom,shouldDelete=!preserveFeed&&deleteDisk&&!!previousRoom,deleteId=previousRoom?.roomId??'',deleteKey=previousRoom?.sourceKey??'';let deletion:Promise<unknown>|undefined;if(!preserveFeed){matchContextView?.reset();storageDeleting=false;storageRequest++;$<HTMLInputElement>('clip-storage-opt-in').checked=false;storageMessage='Temporary browser copies are off. Clips use memory only.'}if(shouldDelete)deletion=clips.deleteStorage(deleteId,deleteKey).then(()=>null,error=>error)
@@ -768,6 +964,8 @@ async function renewStoryConnection(){
  if(storyOwner!==owner||!moments.active||session!==expected)throw new DOMException('Match room cancelled','AbortError');
  sourcePrivate=owner.privateKey;sourceKey=owner.sourceKey;
  await connectRoom({roomId:owner.roomId,sourceKey:owner.sourceKey,token:owner.token,profile:CHAT_ROOM_PROFILE},'host',true);
+ if(storyOwner!==owner||!moments.active||session!==expected)return;
+ if(!await moments.restartRecording()){audioInterrupted=true;renderProgramme();throw Error('Screen recording could not restart after reconnecting.');}
  if(storyOwner!==owner||!moments.active||session!==expected)return;
  lastInvitation=owner.invitation;$<HTMLInputElement>('invite-output').value=owner.invitation;
  audioController.enable(choices.audio);clipStillController.enable(choices.pictures);clipCaptionController.enable(choices.captions);commentaryController.enable(choices.commentary);
@@ -884,6 +1082,7 @@ try{
   const currentType=connection.type;
   const changed=!!previousType&&!!currentType&&previousType!=='unknown'&&currentType!=='unknown'&&previousType!==currentType;
   previousType=currentType;
+  if(changed&&roomProfile===CHAT_ROOM_PROFILE){deliveryPolicy.resetLiveAudio();viewer.setAutomaticHeld(deliveryPolicy.liveAudioHealth(performance.now()).critical);for(const id of chatReady)liveAudioRoom?.newPath(id)}
   if(changed||(roomProfile!==CHAT_ROOM_PROFILE&&!hasUsablePeer()))scheduleRecovery();
  });
 }catch{/* Optional browser hint; socket and peer loss remain available. */}
@@ -924,6 +1123,6 @@ document.addEventListener?.('visibilitychange',()=>{rounds.wake();moments.wake()
 window.addEventListener('pageshow',()=>{if(storageOptIn&&!clips.storageEnabled()){storageOptIn.checked=false;storageMessage='Temporary browser copies are off. Clips use memory only.';renderClips()}});
 window.addEventListener('pagehide',()=>{audioController.detach();audioPlayer.stop();audioAssets.clear();audioStage.clear();pictures.clear();clipReader.clear();clipStillController.detach();stills.clear();matchContextView?.reset();roomMessages.clear();matchRoom.clearLeave();replays.clearLeave();aiRequests.detach();clipCaptionController.detach();clipCaptions.clear();commentaryController.detach();commentary.clear();speechReadiness.clear();stopTranscript();cancelClipOperation();clips.clear();transcripts.clear();clearClipPlayer();cancelRecovery();viewerSessionKey='';captureRequest++;session++;captureCleanup?.();controller.abort();independentSource?.close();void independentViewer?.close().catch(()=>{});independentEngine?.close();engine?.close();ws?.close();syntheticCleanup?.()});
 $('copy-delivery').onclick=async()=>{try{await navigator.clipboard.writeText(healthReport(health));$('copy-delivery-status').textContent='Report copied.'}catch{$('copy-delivery-status').textContent='Copy unavailable. Select the report text to copy it.'}};
-setInterval(()=>{if(roomProfile===CHAT_ROOM_PROFILE){clips.tick?.();audioAssets.tick();stills.tick?.();clipCaptions.tick?.();pictures.refresh();adaptStreamMedia();const state=(matchRoom.score()?.signature||'')+matchRoom.list().map(e=>e.signature).join('')+replays.list().map(e=>e.id).join('');if(state!==lastStoryState){lastStoryState=state;renderTimeline()}}if(roomProfile===CHAT_ROOM_PROFILE&&clips.list().length!==lastClipCount)renderClips();samplePictureWatchdog();if(role==='viewer'&&roomProfile!==CHAT_ROOM_PROFILE)sampleDeliveryHealth()},1100);
+setInterval(()=>{if(roomProfile===CHAT_ROOM_PROFILE){liveAudioRoom?.tick();liveAudioViewer?.tick();programmePositions.tick();clips.tick?.();audioAssets.tick();stills.tick?.();clipCaptions.tick?.();pictures.refresh();adaptStreamMedia();const state=(matchRoom.score()?.signature||'')+matchRoom.list().map(e=>e.signature).join('')+replays.list().map(e=>e.id).join('');if(state!==lastStoryState){lastStoryState=state;renderTimeline()}}if(roomProfile===CHAT_ROOM_PROFILE&&clips.list().length!==lastClipCount)renderClips();samplePictureWatchdog();if(role==='viewer'&&roomProfile!==CHAT_ROOM_PROFILE)sampleDeliveryHealth()},1100);
 setInterval(()=>{if(role){display();if(wantsPlay&&roomProfile!==CHAT_ROOM_PROFILE)void maybePlay();if(independentViewer){independentViewer.pump();if(config.testMode)enableAudioMeasurement()}else if(latestHead&&!processing){const generation=session;void processMedia().catch(error=>{if(generation===session)failure(error)})}}},1000);
-void(async()=>{const {response,data}=await roomRequest('/api/config',{},controller.signal);if(!response.ok)throw Error('The room service is unavailable. Please reload.');if(!validConfig(data))throw Error('The room service could not be prepared. Refresh and try again.');config=data;$('startup-guidance').classList.add('hidden');for(const id of ['start','start-chat','join'])$<HTMLButtonElement>(id).disabled=false;const params=new URLSearchParams(location.hash.slice(1));document.body?.classList?.toggle('legacy-room',params.get('legacy')==='1');if(params.has('join')){$<HTMLInputElement>('invite-input').value=location.href;message('Your private invitation is ready. Press Join private room.')}if(config.testMode){(window as any).sameEndPilotTest={enableTrace,traceSnapshot,createAndPublish:async(options:{independentAudio?:boolean}={})=>{await leave();const stream=await synthetic();return beginPublishing(stream,stream,ownCaptureTracks(stream),options.independentAudio?INDEPENDENT_AUDIO_PROFILE:undefined)},join:(invite:string,options:{forwarding?:boolean}={})=>joinInvitation(invite,options.forwarding ?? selectedForwarding()),snapshot,storyState:()=>({...moments.stats(),sourceAudioState:transcriptSource?.track?.readyState,roomConnected:ws?.readyState===WebSocket.OPEN}),renewStoryConnection:()=>storyConnection.lost(),resources:()=>{const source=independentSource?.stats(),engine=independentEngine?.stats();return {source:source?{pendingBytes:source.pendingBytes,pendingHeads:source.pendingHeads,pendingObjects:source.pendingObjects,audioObjects:source.audioObjects,muxedObjects:source.muxedObjects}:null,engine:engine?Object.fromEntries(Object.entries(engine).filter(([,value])=>typeof value==='number')):null,viewer:independentViewer?.resourceStats()??null}},leave,pause:()=>{cancelPictureRecovery();wantsPlay=false;if(independentViewer)independentViewer.pause();else playout?.pause()},play:async()=>{wantsPlay=true;await maybePlay(true)},stopPublisher:stopPublishing};}})().catch(()=>{failure(Error('The room service could not be prepared. Refresh and try again, or try another device.'));});
+void(async()=>{const {response,data}=await roomRequest('/api/config',{},controller.signal);if(!response.ok)throw Error('The room service is unavailable. Please reload.');if(!validConfig(data))throw Error('The room service could not be prepared. Refresh and try again.');config=data;$('startup-guidance').classList.add('hidden');for(const id of ['start','start-chat','join'])$<HTMLButtonElement>(id).disabled=false;const params=new URLSearchParams(location.hash.slice(1));document.body?.classList?.toggle('legacy-room',params.get('legacy')==='1');if(params.has('join')){$<HTMLInputElement>('invite-input').value=location.href;message('Your private invitation is ready. Press Join private room.')}if(config.testMode){(window as any).sameEndPilotTest={sharedLinkState:()=>({hidden:document.hidden,policy:deliveryPolicy.liveAudioHealth(performance.now()),directorWaiting:director.waiting,viewer:viewer.debugSnapshot(),programme:programme.state,audioPlayer:{ownsPlayback:audioPlayer.ownsPlayback,busy:audioPlayer.busy,userPaused:audioPlayer.userPaused,origin:audioPlayer.origin??null},clipRoom:clips.debugSnapshot()}),enableTrace,traceSnapshot,createAndPublish:async(options:{independentAudio?:boolean}={})=>{await leave();const stream=await synthetic();return beginPublishing(stream,stream,ownCaptureTracks(stream),options.independentAudio?INDEPENDENT_AUDIO_PROFILE:undefined)},join:(invite:string,options:{forwarding?:boolean}={})=>joinInvitation(invite,options.forwarding ?? selectedForwarding()),snapshot,storyState:()=>({...moments.stats(),sourceAudioState:transcriptSource?.track?.readyState,captureRecordingId:activeRecordingId??null,captureAudioFailure:captureAudioFailure??null,liveRecordingId:liveAudioViewer?.status().recordingId??null,liveAudioRecovery:(()=>{const s=liveAudioViewer?.status();return s?{state:s.state,sourceState:s.sourceState,failureClass:s.failureClass,retryAttempts:s.retryAttempts,retryExhausted:s.retryExhausted,positionExpired:s.positionExpired,joiningLatest:s.joiningLatest}:null})(),roomConnected:ws?.readyState===WebSocket.OPEN}),renewStoryConnection:()=>storyConnection.lost(),resources:()=>{const source=independentSource?.stats(),engine=independentEngine?.stats();return {source:source?{pendingBytes:source.pendingBytes,pendingHeads:source.pendingHeads,pendingObjects:source.pendingObjects,audioObjects:source.audioObjects,muxedObjects:source.muxedObjects}:null,engine:engine?Object.fromEntries(Object.entries(engine).filter(([,value])=>typeof value==='number')):null,viewer:independentViewer?.resourceStats()??null}},leave,pause:()=>{cancelPictureRecovery();wantsPlay=false;if(independentViewer)independentViewer.pause();else playout?.pause()},play:async()=>{wantsPlay=true;await maybePlay(true)},stopPublisher:stopPublishing};}})().catch(()=>{failure(Error('The room service could not be prepared. Refresh and try again, or try another device.'));});

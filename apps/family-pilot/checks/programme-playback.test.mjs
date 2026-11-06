@@ -1,0 +1,87 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {build} from 'esbuild';
+const out = await build({entryPoints:['src/programme-playback.ts'], bundle:true, platform:'node', format:'esm', write:false});
+const {createProgrammePlayback} = await import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString('base64')}`);
+const tick = async () => { await Promise.resolve(); await Promise.resolve(); };
+const live = (sourceId='one', extra={}) => ({sourceId, available:true, connected:true, decodable:true, ...extra});
+function fixture(observer) {
+ const elements = {}, calls = [];
+ for (const kind of ['live','video','audio']) {
+  const item = elements[kind] = {muted:true, playing:false, attempts:[], seeks:0};
+  item.port = {
+   mute(value) {item.muted=value; calls.push(`${kind}:mute:${value}`); assert(Object.values(elements).filter(x=>x.playing&&!x.muted).length<=1);},
+   pause() {item.playing=false; calls.push(`${kind}:pause`);},
+   play() {calls.push(`${kind}:play`); let resolve,reject; const promise=new Promise((a,b)=>{resolve=a;reject=b}); item.attempts.push({resolve(){item.playing=true;resolve()},reject}); return promise;},
+   seekLatest(){item.seeks++; calls.push(`${kind}:seek`);},
+  };
+ }
+ const p = createProgrammePlayback({ports:Object.fromEntries(Object.entries(elements).map(([k,v])=>[k,v.port])), changed:observer});
+ return {p,e:elements,calls};
+}
+async function startLive(f) { f.p.setLive(live()); f.p.backToLive(); f.e.live.attempts.at(-1).resolve(); await tick(); }
+test('live survives download and resumes at newest received audio after automatic clip', async()=>{
+ const f=fixture(); await startLive(f);
+ const t=f.p.selectClip('video','v1','auto'); assert(t); assert.equal(f.p.state.owner,'live'); assert.equal(f.e.live.muted,false);
+ f.p.clipReady(t); assert.equal(f.e.live.muted,true); assert.equal(f.p.state.pending,'video');
+ f.e.video.attempts[0].resolve(); await tick(); assert.equal(f.p.state.owner,'video');
+ f.p.setLive(live('one',{connected:false})); f.p.clipEnded(t); assert.equal(f.e.live.seeks,2); // first Back to live and return
+ f.e.live.attempts.at(-1).resolve(); await tick(); assert.equal(f.p.state.owner,'live'); assert.equal(f.e.video.muted,true);
+});
+test('manual end, skip and error never restore live; explicit back starts synchronously',async()=>{
+ for(const end of ['clipEnded','skipClip','clipError']) {
+  const f=fixture(); await startLive(f); const t=f.p.selectClip('audio','a','manual'); f.p.clipReady(t); f.e.audio.attempts[0].resolve(); await tick();
+  f.p[end](t); assert.equal(f.p.state.owner,null); assert.equal(f.p.state.intent,'manual'); assert.equal(f.e.live.attempts.length,1);
+  f.p.backToLive(); assert.equal(f.e.live.attempts.length,2); f.e.live.attempts[1].resolve(); await tick(); assert.equal(f.p.state.owner,'live');
+ }
+});
+test('pause survives ready, reconnect, source replacement, and manual selection',async()=>{
+ const f=fixture(); await startLive(f); const t=f.p.selectClip('video','v','auto'); f.p.pause(); f.p.clipReady(t);
+ f.p.setLive(live('two',{connected:false})); f.p.setLive(live('two')); assert.equal(f.p.state.live.positionExpired,true); assert.equal(f.e.video.attempts.length,0);
+ const m=f.p.selectClip('audio','a','manual'); f.p.clipReady(m); assert.equal(f.p.state.intent,'paused'); assert.equal(f.e.audio.attempts.length,0);
+ f.p.resume(); f.e.audio.attempts[0].resolve(); await tick(); assert.equal(f.p.state.owner,'audio');
+ f.p.backToLive(); f.e.live.attempts.at(-1).resolve(); await tick(); assert.equal(f.p.state.live.positionExpired,false);
+});
+test('late native starts cannot unmute or restart obsolete target, including same target replacement',async()=>{
+ const f=fixture(); f.p.setLive(live()); f.p.backToLive(); const old=f.e.live.attempts[0];
+ f.p.pause(); f.p.backToLive(); const fresh=f.e.live.attempts[1]; fresh.resolve(); await tick(); assert.equal(f.p.state.owner,'live');
+ old.resolve(); await tick(); assert.equal(f.p.state.owner,'live'); assert.equal(f.e.live.muted,false); assert.equal(f.e.live.playing,true);
+ const t=f.p.selectClip('video','v','auto'); f.p.clipReady(t); const delayed=f.e.video.attempts[0]; f.p.pause(); delayed.resolve(); await tick();
+ assert.equal(f.e.video.muted,true); assert.equal(f.e.video.playing,false); assert.equal(f.p.state.owner,null);
+});
+test('stale events for the same clip cannot affect its replacement',async()=>{
+ const f=fixture(); await startLive(f); const old=f.p.selectClip('video','same','manual'); const current=f.p.selectClip('video','same','manual');
+ f.p.clipReady(old); f.p.clipEnded(old); assert.equal(f.e.video.attempts.length,0); assert.equal(f.p.state.selection.token,current);
+ f.p.clipReady(current); f.e.video.attempts[0].resolve(); await tick(); f.p.clipError(old); assert.equal(f.p.state.owner,'video');
+});
+test('rejected autoplay is visible and retries only on explicit action; observer failures are isolated',async()=>{
+ const f=fixture(()=>{throw Error('observer');}); f.p.setLive(live()); f.p.backToLive(); f.e.live.attempts[0].reject(Error('blocked')); await tick();
+ assert.equal(f.p.state.blocked,'live'); f.p.setLive(live('one',{connected:false})); assert.equal(f.e.live.attempts.length,1);
+ f.p.resume(); assert.equal(f.e.live.attempts.length,2); f.e.live.attempts[1].resolve(); await tick(); assert.equal(f.p.state.owner,'live');
+ f.p.pause(); assert.equal(f.e.live.muted,true); assert.equal(f.e.live.playing,false);
+});
+
+test('manual adoption keeps the current token, play state and prevents automatic return',async()=>{
+ const f=fixture();await startLive(f);const token=f.p.selectClip('video','v','auto');f.p.clipReady(token);f.e.video.attempts[0].resolve();await tick();const before=f.calls.length;
+ assert(f.p.canTakeManualControl('video','v',token));assert(f.p.takeManualControl('video','v',token));assert.equal(f.calls.length,before);assert.equal(f.p.state.owner,'video');assert.equal(f.p.state.selection.token,token);assert.equal(f.p.state.selection.origin,'manual');
+ f.p.clipEnded(token);assert.equal(f.p.state.intent,'manual');assert.equal(f.e.live.attempts.length,1);
+});
+test('paused manual adoption keeps pause and stale, pending or replaced tokens cannot adopt',async()=>{
+ const f=fixture();await startLive(f);const old=f.p.selectClip('video','v','auto');assert.equal(f.p.takeManualControl('video','v',old),false);f.p.clipReady(old);f.e.video.attempts[0].resolve();await tick();f.p.pause();const before=f.calls.length;
+ assert(f.p.takeManualControl('video','v',old));assert.equal(f.p.state.intent,'paused');assert.equal(f.calls.length,before);
+ const replacement=f.p.selectClip('video','v','manual');assert.notEqual(old,replacement);assert.equal(f.p.takeManualControl('video','v',old),false);
+});
+
+test('a late terminal callback cannot relabel the completed manual selection',async()=>{
+ const f=fixture();await startLive(f);const token=f.p.selectClip('audio','a','manual');f.p.clipReady(token);f.e.audio.attempts[0].resolve();await tick();f.p.skipClip(token);f.p.clipError(token);assert.equal(f.p.state.selection.finishReason,'skipped');
+});
+
+test('startup reserve gates only a new live start; ordinary dips do not stop its owner',async()=>{
+ const f=fixture();f.p.setLive(live('one',{startReady:false}));f.p.backToLive();assert.equal(f.e.live.attempts.length,0);assert.equal(f.p.state.intent,'live');
+ f.p.setLive(live('one',{startReady:true}));assert.equal(f.e.live.attempts.length,1);f.e.live.attempts[0].resolve();await tick();const before=f.calls.length;
+ f.p.setLive(live('one',{startReady:false}));assert.equal(f.p.state.owner,'live');assert.equal(f.calls.length,before);
+});
+test('pause, source replacement and automatic return remain fenced during reserve building',async()=>{
+ const f=fixture();f.p.setLive(live('one',{startReady:false}));f.p.backToLive();f.p.pause();f.p.setLive(live('two',{startReady:true}));assert.equal(f.e.live.attempts.length,0);assert(f.p.state.live.positionExpired);
+ f.p.backToLive();f.e.live.attempts[0].resolve();await tick();const t=f.p.selectClip('video','v','auto');f.p.clipReady(t);f.e.video.attempts[0].resolve();await tick();f.p.setLive(live('two',{startReady:false}));f.p.clipEnded(t);assert.equal(f.e.live.attempts.length,1);f.p.setLive(live('two',{startReady:true}));assert.equal(f.e.live.attempts.length,2);
+});

@@ -177,3 +177,52 @@ test('explicit replay remains an eligible goal hint after unfinished history con
 test('preceding no blocks a replay-shaped goal hint',async()=>{const h=harness();h.controller.start();await tick();await h.fragments(1,8);h.controller.observeTranscript({id:'negation',startMs:12000,endMs:13000,text:'No'});h.controller.observeTranscript({id:'replay',startMs:13000,endMs:14000,text:'Goal for United in this replay'});await h.fragments(9,13);await tick();assert(!h.publications.some(p=>p[4]?.hint==='goal'));h.controller.stop()});
 test('standalone explicit replay still selects a goal hint',async()=>{const h=harness();h.controller.start();await tick();await h.fragments(1,8);h.controller.observeTranscript({id:'replay',startMs:13000,endMs:14000,text:'Goal for United in this replay'});await h.fragments(9,13);await tick();assert(h.publications.some(p=>p[4]?.hint==='goal'));h.controller.stop()});
 test('hypothetical qualifier blocks replay-shaped goal hint',async()=>{const h=harness();h.controller.start();await tick();await h.fragments(1,8);h.controller.observeTranscript({id:'if',startMs:12000,endMs:13000,text:'If'});h.controller.observeTranscript({id:'replay',startMs:13000,endMs:14000,text:'Goal for United in this replay'});await h.fragments(9,13);await tick();assert(!h.publications.some(p=>p[4]?.hint==='goal'));h.controller.stop()});
+
+test('recording identity and measured clock bind the published clip; restart gets a fresh identity',async()=>{
+ const starts=[],clocks=[],ended=[],taps=[];
+ const h=harness({recordingStarted:r=>{starts.push(r);const tap={cancelled:0,cancel(){this.cancelled++}};taps.push(tap);return tap},recordingClock:r=>clocks.push(r),recordingEnded:(id,reason)=>ended.push([id,reason]),initDelay:500});
+ h.controller.start();await tick();assert.equal(starts.length,1);assert.match(starts[0].recordingId,/^[A-Za-z0-9_-]{43}$/);assert.equal(starts[0].originLatestMonoMs,undefined);
+ assert.equal(h.options.experimentalAudio,taps[0]);assert.equal(clocks.length,1);assert.equal(clocks[0].originEarliestMonoMs,0);assert.equal(clocks[0].originLatestMonoMs,500);
+ await h.fragments(1,5);assert.equal(h.publications[0][4].recordingId,starts[0].recordingId);
+ h.controller.stop();assert.deepEqual(ended,[[starts[0].recordingId,'ended']]);assert.equal(taps[0].cancelled,1);await tick();
+ h.controller.start();await tick();assert.notEqual(starts[0].recordingId,starts[1].recordingId);h.controller.stop();assert.equal(ended.length,2);
+});
+test('uncertain clock and publisher error retire the tap once before legacy fallback',async()=>{
+ for(const mode of ['clock','sync-error','callback-error']){
+  const events=[],taps=[];let count=0;
+  const h=harness({initDelay:mode==='clock'?4001:0,recordingStarted:r=>{events.push(['start',r.recordingId]);const tap={cancel(){events.push(['cancel',r.recordingId])}};taps.push(tap);return tap},recordingClock:r=>events.push(['clock',r.recordingId]),recordingEnded:(id,why)=>events.push(['end',id,why]),
+   ...(mode==='sync-error'?{publisher:()=>{if(++count===1)throw Error('failed');return Promise.resolve({stop:async()=>{}})}}:{})});
+  h.controller.start();await tick();if(mode==='callback-error')h.options.onState('error','encoder failed');await tick();await tick();
+  const id=events[0][1];assert.deepEqual(events.filter(x=>x[0]==='end'),[['end',id,'error']]);assert(events.findIndex(x=>x[0]==='cancel')<events.findIndex(x=>x[0]==='end'));
+  if(mode==='clock')assert.equal(events.some(x=>x[0]==='clock'),false);
+  h.controller.stop();await tick();assert.equal(events.filter(x=>x[0]==='end').length,1);
+ }
+});
+test('late publisher callbacks and throwing observers cannot leak or relabel a stopped recording',async()=>{
+ let resolve,oldOptions;const ended=[];let cancel=0;const tap={cancel(){cancel++}};
+ const h=harness({recordingStarted:()=>tap,recordingClock:()=>{throw Error('UI failed')},recordingEnded:(id,reason)=>{ended.push([id,reason]);throw Error('UI failed')},publisher:(_stream,o)=>{oldOptions=o;return new Promise(r=>{resolve=r})}});
+ h.controller.start();await tick();const old=oldOptions;h.controller.stop();assert.equal(cancel,1);assert.equal(ended.length,1);assert(h.master.getTracks().every(t=>t.readyState==='ended'));
+ await assert.rejects(old.onObject(h.object(0)));resolve({stop:async()=>{}});await tick();assert.equal(h.publications.length,0);assert.equal(ended.length,1);
+});
+test('reentrant stop during recordingStarted cancels the returned tap and skips publisher',async()=>{
+ let h,cancel=0,ends=0;h=harness({recordingStarted:()=>{h.controller.stop();return {cancel(){cancel++}}},recordingEnded:()=>{ends++}});
+ h.controller.start();await tick();assert.equal(h.calls.length,0);assert.equal(cancel,1);assert.equal(ends,1);assert(h.master.getTracks().every(t=>t.readyState==='ended'));
+});
+test('reentrant stop during measured clock notification cannot retain the init',async()=>{
+ let h,ends=0;h=harness({recordingClock:()=>h.controller.stop(),recordingEnded:()=>{ends++}});
+ h.controller.start();await tick();assert.equal(h.controller.active,false);assert.equal(ends,1);assert.equal(h.publications.length,0);assert.equal(h.controller.stats().retainedBytes,0);
+});
+
+test('room renewal restarts one fresh encoder on retained master with fenced old callbacks',async()=>{
+ const starts=[],ends=[],clocks=[];let cancelled=0;
+ const h=harness({recordingStarted:r=>{starts.push(r);return {cancel(){cancelled++}}},recordingEnded:(id,why)=>ends.push([id,why]),recordingClock:r=>clocks.push(r)});
+ h.controller.start();await tick();const old=h.options,master=h.master;await h.fragments(1,5);h.setTime(20000);
+ assert.equal(await h.controller.restartRecording(),true);await tick();assert.equal(h.chooseCount,1);assert.equal(h.calls.length,2);assert(master.getTracks().every(t=>t.readyState==='live'));
+ assert.notEqual(starts[0].recordingId,starts[1].recordingId);assert.deepEqual(ends,[[starts[0].recordingId,'error']]);assert.equal(cancelled,1);assert.equal(clocks[1].sourceMonoMs,20000);
+ await assert.rejects(old.onObject(h.object(1)));old.onState('error','old failure');assert.equal(h.controller.active,true);h.controller.stop();assert.equal(ends.length,2);
+});
+test('stop while restart waits for old export prevents new encoder',async()=>{
+ let finish;const starts=[],ends=[];const h=harness({recordingStarted:r=>{starts.push(r)},recordingEnded:(id,why)=>ends.push([id,why]),remux:()=>new Promise(resolve=>{finish=resolve})});
+ h.controller.start();await tick();await h.fragments(1,5);assert(finish);const renewal=h.controller.restartRecording();await tick();h.controller.stop();
+ finish({objects:[h.object(0),h.object(1)],durationMs:2000,sourceStartMs:0,sourceEndMs:2000});assert.equal(await renewal,false);await tick();assert.equal(h.calls.length,1);assert.equal(starts.length,1);assert.equal(ends.length,1);assert(h.master.getTracks().every(t=>t.readyState==='ended'));
+});
