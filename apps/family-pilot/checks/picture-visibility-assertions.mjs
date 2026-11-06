@@ -1,0 +1,14 @@
+// Real P2P-derived image card; this does not establish whether a load used fresh remote bytes.
+import assert from 'node:assert/strict';
+export async function checkPictureVisibility({viewer,onDiagnostic=()=>{}}){
+ const diagnostic={scope:'Existing peer-derived standalone image card; the load may use a verified local copy.',before:null,after:null};
+ try{
+  await viewer.bringToFront();
+  const row=viewer.locator('li[data-entry-type="image"]:has(img[hidden]:not([src])):has(button[data-action="picture"]:not([hidden])[aria-disabled="false"])').first();
+  await row.waitFor({state:'visible',timeout:45000});const selected=await row.elementHandle();assert(selected,'selected image card disappeared');const image=await selected.$('img'),button=await selected.$('button[data-action=picture]');assert(image&&button,'selected image card is incomplete');
+  assert(await button.isVisible(),'Load picture must be visible for an available image');assert.match(await selected.$eval('details p',e=>e.textContent),/Captured .* seconds.*Picture shared/,'picture metadata must be present');
+  const measure=()=>viewer.evaluate(({row,img,button})=>{const rect=img.getBoundingClientRect();return {connected:row.isConnected&&img.isConnected&&button.isConnected&&img.closest('li')===row&&button.closest('li')===row,hidden:img.hidden,hasSource:img.hasAttribute('src'),display:getComputedStyle(img).display,width:rect.width,height:rect.height,top:rect.top,bottom:rect.bottom,viewportHeight:innerHeight,visibility:getComputedStyle(img).visibility,complete:img.complete,naturalWidth:img.naturalWidth,loadHidden:button.hidden,loadDisabled:button.getAttribute('aria-disabled')==='true'}},{row:selected,img:image,button});
+  diagnostic.before=await measure();assert(diagnostic.before.connected&&diagnostic.before.hidden&&!diagnostic.before.hasSource&&!diagnostic.before.loadHidden&&!diagnostic.before.loadDisabled,'unloaded image preconditions changed');assert(diagnostic.before.display==='none'&&diagnostic.before.width===0&&diagnostic.before.height===0,'unloaded hidden image occupies layout');
+  await button.click();await viewer.waitForFunction(({row,img})=>row.isConnected&&img.isConnected&&img.closest('li')===row&&!img.hidden&&img.complete&&img.naturalWidth>0,{row:selected,img:image},{timeout:45000});await image.scrollIntoViewIfNeeded();await viewer.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));diagnostic.after=await measure();assert(diagnostic.after.connected&&!diagnostic.after.hidden&&diagnostic.after.hasSource&&diagnostic.after.display!=='none'&&diagnostic.after.width>0&&diagnostic.after.height>0&&diagnostic.after.naturalWidth>0&&diagnostic.after.visibility==='visible'&&diagnostic.after.top>=-1&&diagnostic.after.bottom<=diagnostic.after.viewportHeight+1&&diagnostic.after.loadHidden,'loaded image did not become decoded and visible');return {unloadedHidden:true,loadedVisible:true};
+ }finally{onDiagnostic(diagnostic)}
+}
