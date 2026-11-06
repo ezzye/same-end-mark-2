@@ -3,11 +3,11 @@ import type {TranscriptionSegment} from './transcription-segments';
 type Counts = {published:number; failed:number; omitted:number; invalid:number; stale:number};
 type Context = {
   current: () => boolean;
-  publish: (text:string, startMs:number, endMs:number, current:()=>boolean) => Promise<unknown>;
+  publish: (text:string, startMs:number, endMs:number, current:()=>boolean, concern?:'repetitive-speech') => Promise<unknown>;
   status: (message:string, counts:Counts) => void;
 };
 type Timers = {now?:()=>number; setTimer?:(callback:()=>void, delay:number)=>unknown; clearTimer?:(handle:unknown)=>void};
-type Group = TranscriptionSegment & {at:number};
+type Group = TranscriptionSegment & {at:number;concern?:'repetitive-speech';window?:object};
 
 /** One instance owns pacing and the actual in-flight slot across all source changes. */
 export function createLiveTranscriptPublisher(options:Timers = {}) {
@@ -38,7 +38,7 @@ export function createLiveTranscriptPublisher(options:Timers = {}) {
     const group=queue.shift()!;queueChars-=group.text.length;activeChars=group.text.length;inFlight=true;lastAttempt=t;watchStall();
     const current=()=>valid(c,v);let invoked=false;
     // Promise.resolve().then catches synchronous throws and keeps ownership until settlement.
-    void Promise.resolve().then(()=>{if(!current()){counts.omitted++;return}invoked=true;return c.publish(group.text,group.startMs,group.endMs,current)}).then(()=>{
+    void Promise.resolve().then(()=>{if(!current()){counts.omitted++;return}invoked=true;return c.publish(group.text,group.startMs,group.endMs,current,group.concern)}).then(()=>{
       if(invoked&&current()){counts.published++;report(counts.omitted?`Transcription published locally. ${counts.omitted} transcription segments or groups omitted.`:'Transcription published locally.',c)}
     },()=>{counts.failed++;counts.omitted++;if(current())report('A transcription segment could not be shared; transcription is continuing.',c)}).finally(()=>{
       cancelStall();inFlight=false;activeChars=0;pump();
@@ -58,7 +58,7 @@ export function createLiveTranscriptPublisher(options:Timers = {}) {
       const text=group ? group.text+' '+s.text : s.text;
       const start=group?Math.min(group.startMs,s.startMs):s.startMs;
       const end=group?Math.max(group.endMs,s.endMs):s.endMs;
-      if(group && (text.length>500 || end-start>10000)){push()}
+      if(group && (text.length>500 || end-start>10000 || group.concern!==s.concern || group.window!==s.window)){push()}
       if(group){group.text=text;group.startMs=start;group.endMs=end}
       else group={...s};
     }
@@ -66,12 +66,12 @@ export function createLiveTranscriptPublisher(options:Timers = {}) {
   }
   return {
     start(context:Context){invalidate();ctx=context;watchStall()},
-    enqueue(segment:TranscriptionSegment){
+    enqueue(segment:TranscriptionSegment,evidence?:{concern?:'repetitive-speech'}){
       const c=ctx,v=generation;if(!c||!valid(c,v))return false;
       if(!segment||typeof segment.text!=='string'||!segment.text.trim()||segment.text.length>500||!Number.isFinite(segment.startMs)||!Number.isFinite(segment.endMs)||segment.startMs<0||segment.endMs<=segment.startMs||segment.endMs-segment.startMs>10000){counts.invalid++;omit(1,'An invalid transcription segment was omitted.');return false}
       const text=segment.text.trim();
       if(batch.length>=64||batchChars+text.length>32000){omit(1,'Some transcription was omitted because a result was too large.');return false}
-      batch.push({text,startMs:segment.startMs,endMs:segment.endMs,at:now()});batchChars+=text.length;
+      batch.push({text,startMs:segment.startMs,endMs:segment.endMs,at:now(),concern:evidence?.concern,window:evidence});batchChars+=text.length;
       if(!batchScheduled){batchScheduled=true;queueMicrotask(()=>flush(v))}return true;
     },
     stop(){invalidate();ctx=undefined},

@@ -1,9 +1,10 @@
+import {repetitiveSpeech} from '../speech-concern.mjs';
 import {ASR_MODEL, ASR_RUNTIME} from '../asr-assets.mjs';
 import {createSharedSpeechWorker, type SpeechLease} from './shared-speech-worker';
 
 type Segment = {text: string; startMs: number; endMs: number};
 /** Local evidence only; never added to the published transcript wire format. */
-export type SpeechWindowEvidence = Readonly<{continuity:number; startMs:number; endMs:number; omittedSegments:number}>;
+export type SpeechWindowEvidence = Readonly<{continuity:number; startMs:number; endMs:number; omittedSegments:number;concern?:'repetitive-speech'}>;
 type PrepareOptions = {signal?: AbortSignal; onProgress?: (loaded: number, total: number) => void};
 type Options = {
   track: MediaStreamTrack; sourceStartedAt: number; signal?: AbortSignal;
@@ -154,7 +155,8 @@ export async function createLocalTranscriber(options: Options): Promise<{stop():
       result: result => {
         if (stopped) return;
         try {
-          const evidence=Object.freeze({continuity:windowContinuity,startMs:windowStart,endMs:windowEnd,omittedSegments:result.omittedSegments});
+          const concern=repetitiveSpeech(result.segments.map(segment=>segment.text).join(' '))?'repetitive-speech':undefined;
+          const evidence=Object.freeze({continuity:windowContinuity,startMs:windowStart,endMs:windowEnd,omittedSegments:result.omittedSegments,concern});
           for (const segment of result.segments) {
             options.onSegment({text:segment.text,startMs:Math.round(startMs+segment.startMs),endMs:Math.round(startMs+segment.endMs)},evidence);
             if (stopped) return;

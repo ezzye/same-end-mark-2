@@ -1,0 +1,55 @@
+{
+  "sourceReportSha256": "10559a090ebb01483ac16111149dfa3cc876deebb7910121fc6bf037a2821aa5",
+  "segments": [
+    {
+      "text": "the very same goal.",
+      "startMs": 0,
+      "endMs": 1000
+    },
+    {
+      "text": "The score remains equid or one.",
+      "startMs": 1000,
+      "endMs": 2000
+    },
+    {
+      "text": "Katarno, no new goal has beat the score.",
+      "startMs": 2000,
+      "endMs": 3000
+    },
+    {
+      "text": "The score remains equid or one.",
+      "startMs": 3000,
+      "endMs": 4000
+    },
+    {
+      "text": "Katarno, no new goal has beat the score.",
+      "startMs": 4000,
+      "endMs": 5000
+    },
+    {
+      "text": "The score remains equid or one.",
+      "startMs": 5000,
+      "endMs": 6000
+    },
+    {
+      "text": "Katarno, no new goal has beat the score.",
+      "startMs": 6000,
+      "endMs": 7000
+    },
+    {
+      "text": "Katarno, no new goal has beat the score.",
+      "startMs": 7000,
+      "endMs": 8000
+    },
+    {
+      "text": "Katarno, no new goal has beat the score.",
+      "startMs": 8000,
+      "endMs": 9000
+    },
+    {
+      "text": "Katarno, no new goal has beat the score.",
+      "startMs": 9000,
+      "endMs": 10000
+    }
+  ]
+}

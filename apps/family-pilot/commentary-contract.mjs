@@ -4,7 +4,7 @@ const shape=(v,keys)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v
 export function validateCommentaryInput(value,roomId,sourceKey){
  if(!Array.isArray(value)||value.length<1||value.length>6)throw Error('Invalid commentary transcripts');
  const seen=new Set();let total=0;
- return value.map(v=>{if(bytes(JSON.stringify(v))>1200)throw Error('Transcript frame too large');const e=validateTranscript(v,roomId,sourceKey);if(seen.has(e.id))throw Error('Duplicate transcript');seen.add(e.id);total+=bytes(e.text);if(total>6000)throw Error('Transcript text too large');return e});
+ return value.map(v=>{if(bytes(JSON.stringify(v))>1200)throw Error('Transcript frame too large');const e=validateTranscript(v,roomId,sourceKey);if(e.version==='semk2-transcript/2')throw Error('Transcript requires review');if(seen.has(e.id))throw Error('Duplicate transcript');seen.add(e.id);total+=bytes(e.text);if(total>6000)throw Error('Transcript text too large');return e});
 }
 export function validateCommentaryResult(value,transcripts,purpose='commentary'){
  if(purpose!=='commentary'&&purpose!=='clip-caption')throw Error('Invalid AI purpose');const maxChars=purpose==='clip-caption'?120:400,maxBytes=purpose==='clip-caption'?240:640;

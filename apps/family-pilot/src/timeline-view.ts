@@ -1,3 +1,4 @@
+import {transcriptNeedsReview} from '../speech-concern.mjs';
 import type {MatchUpdate} from './match-contract';
 import type {ClipCaptionEntry} from './clip-caption-room';
 import type {CommentaryEntry} from './commentary-room';
@@ -21,7 +22,7 @@ type AudioRow={type:'audio';element:HTMLLIElement;media:HTMLElement;heading:HTML
 type TextRow={type:'text';element:HTMLLIElement;who:HTMLElement;body:HTMLElement;receipt:HTMLElement;receiptDetail:HTMLElement;receiptDetails:HTMLElement};
 type ClipRow={type:'clip';media:HTMLElement;time:HTMLElement;original:HTMLElement;element:HTMLLIElement;label:HTMLElement;description:HTMLElement;provenance:HTMLElement;picture:HTMLImageElement;pictureButton:HTMLButtonElement;figure:HTMLElement;buttons:Record<ClipAction,HTMLButtonElement>;replay:HTMLButtonElement};
 type ReplayRow={type:'replay';media:HTMLElement;element:HTMLLIElement;heading:HTMLElement;body:HTMLElement;timing:HTMLElement;provenance:HTMLElement;original:HTMLElement;play:HTMLButtonElement;picture:HTMLImageElement;pictureButton:HTMLButtonElement;figure:HTMLElement};
-type TranscriptMemberRow={element:HTMLElement;gap:HTMLElement;time:HTMLElement;body:HTMLElement;correct:HTMLButtonElement};
+type TranscriptMemberRow={element:HTMLElement;gap:HTMLElement;time:HTMLElement;body:HTMLElement;details:HTMLDetailsElement;correct:HTMLButtonElement};
 type TranscriptRow={type:'transcript';element:HTMLLIElement;label:HTMLElement;body:HTMLElement;members:Map<string,TranscriptMemberRow>};
 type CommentaryRow={type:'commentary';element:HTMLLIElement;label:HTMLElement;body:HTMLElement;quotes:HTMLElement;caveat:HTMLElement;edit:HTMLButtonElement;remove:HTMLButtonElement};
 type MatchRow={type:'match';element:HTMLLIElement;label:HTMLElement;heading:HTMLElement;body:HTMLElement;edit:HTMLButtonElement;remove:HTMLButtonElement};
@@ -148,15 +149,19 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     for(const [index,entry] of passage.members.entries()){
       let member=row.members.get(entry.id);
       if(!member){
-        const element=document.createElement('div'),gap=document.createElement('small'),time=document.createElement('strong'),body=document.createElement('p'),button=document.createElement('button');
-        element.className='transcript-excerpt';gap.className='transcript-gap';element.dataset.transcriptId=entry.id;button.type='button';button.dataset.action='correct-transcript';button.textContent='Correct this excerpt';
+        const element=document.createElement('div'),gap=document.createElement('small'),time=document.createElement('strong'),body=document.createElement('p'),details=document.createElement('details'),summary=document.createElement('summary'),button=document.createElement('button');
+        details.dataset.speechReview='';summary.textContent='Repetitive automatic transcript — may be inaccurate; repeated words may be genuine';details.append(summary);
+        element.className='transcript-excerpt';gap.className='transcript-gap';time.tabIndex=-1;element.dataset.transcriptId=entry.id;button.type='button';button.dataset.action='correct-transcript';button.textContent='Correct this excerpt';
         button.addEventListener('click',()=>{const value=window.prompt('Correct automatic transcript',body.textContent||'');if(value!==null)correct?.(entry.id,value)});
-        element.append(gap,time,body,button);row.body.append(element);member={element,gap,time,body,correct:button};row.members.set(entry.id,member);added=true;
+        element.append(gap,time,body,details,button);row.body.append(element);member={element,gap,time,body,details,correct:button};row.members.set(entry.id,member);added=true;
       }
       const gapMs=index?entry.startMs-passage.members[index-1].endMs:0;
       member.gap.hidden=gapMs<=0;setText(member.gap,gapMs>0?(gapMs<50?'No excerpt for less than 0.1s':`No excerpt for ~${(gapMs/1000).toFixed(1)}s`):'');
       setText(member.time,`Audio ${(entry.startMs/1000).toFixed(1)}–${(entry.endMs/1000).toFixed(1)}s${entry.revision?' · corrected by host':''}`);
-      setText(member.body,entry.text);member.correct.hidden=!canCorrect();
+      const review=transcriptNeedsReview(entry);member.correct.hidden=!canCorrect();
+      if(!review&&!member.details.hidden&&active&&member.details.contains(active)){const target=member.correct.hidden?member.time:member.correct;try{target.focus({preventScroll:true})}catch{/* Avoid an uncontrolled scroll. */}}
+      member.details.hidden=!review;if(review&&member.body.parentElement!==member.details)member.details.append(member.body);else if(!review&&member.body.parentElement!==member.element)member.element.insertBefore(member.body,member.details);
+      setText(member.body,entry.text);member.correct.textContent=review?'Edit or confirm words':'Correct this excerpt';member.correct.hidden=!canCorrect();
     }
     return {removedFocus,added};
   }
@@ -221,7 +226,8 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       if(kind!=='image'&&kind!=='transcript'&&kind!=='commentary'&&kind!=='score'&&kind!=='editorial'&&kind!=='chat')return [];
       if(!directorEntryEligible(item,item.type==='commentary'?commentaryState(item.value):'current'))return [];
       const content=row.type==='transcript'||row.type==='commentary'||row.type==='match'?row.body:row.type==='text'?row.body:undefined;
-      const bodyText=item.type==='transcript'?item.value.members.map(member=>member.text).join(' '):content?.textContent||'';
+      const bodyText=item.type==='transcript'?item.value.members.filter(member=>!transcriptNeedsReview(member)).map(member=>member.text).join(' '):content?.textContent||'';
+      if(item.type==='transcript'&&!bodyText.trim())return [];
       const words=directorWordCount(bodyText,row.type==='match'?row.heading.textContent||'':'');
       const rect=row.element.getBoundingClientRect(), viewport=container.ownerDocument.defaultView;
       const style=viewport?.getComputedStyle(row.element);

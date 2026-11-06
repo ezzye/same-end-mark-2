@@ -1,0 +1,13 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {deriveDirectorDwell,directorDwellPasses} from './director-dwell-boundary.mjs';
+const make=()=>{const visible=(a,b)=>Array.from({length:Math.floor((b-a)/200)},(_,i)=>({at:a+i*200,visible:true}));return {naturalEnd:0,laterSource:'later',mediaEvents:[{type:'play',at:20000,trusted:true,source:'later'},{type:'playing',at:20010,trusted:true,source:'later'}],events:[{kind:'image',at:0,end:8000,words:0,decoded:true,visible:visible(0,8000)},{kind:'commentary',at:8000,end:20010,words:7,decoded:true,visible:visible(8000,20010)}],playingObservations:[{at:20005}]} };
+const passes=x=>directorDwellPasses(deriveDirectorDwell(x));
+test('full dwell followed by play before later playing ignores only post-boundary observation',()=>assert(passes(make())));
+test('play one millisecond early fails',()=>{const x=make();x.mediaEvents[0].at=19999;assert(!passes(x))});
+test('unpaused sample before bound play fails',()=>{const x=make();x.playingObservations.push({at:19999});assert(!passes(x))});
+test('hidden sample within reading fails',()=>{const x=make();x.events[1].visible[5].visible=false;assert(!passes(x));const y=make();y.events[1].visible[0].visible=false;assert(!passes(y))});
+test('image dwell one millisecond short fails',()=>{const x=make();x.events[0].end=7999;assert(!passes(x))});
+test('wrong-source or untrusted play cannot establish boundary or mask early activity',()=>{for(const alteration of [e=>e.source='wrong',e=>e.trusted=false]){const x=make();alteration(x.mediaEvents[0]);assert(!passes(x))}const x=make();x.mediaEvents.unshift({type:'play',at:19000,trusted:true,source:'wrong'});assert(!passes(x))});
+test('trusted later-source playing before play fails even without an unpaused sample',()=>{const x=make();x.playingObservations=[];x.mediaEvents.unshift({type:'playing',at:19999,trusted:true,source:'later'});assert(!passes(x))});
+test('wrong-source or untrusted starts tied with the boundary fail',()=>{for(const event of [{type:'play',at:20000,trusted:true,source:'wrong'},{type:'play',at:20000,trusted:false,source:'later'},{type:'playing',at:20000,trusted:false,source:'later'}]){const x=make();x.mediaEvents.unshift(event);assert(!passes(x))}});
