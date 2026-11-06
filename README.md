@@ -16,7 +16,9 @@ See the [implemented Mark 1 / Mark 2 comparison and current test limits](docs/ma
 
 The [manual picture settings record](docs/picture-presets-2026-11-01.md) records the released smaller-picture setting, native encoder-level correction, adversarial findings and exact local/public release gates. These scoped tests are not family-device acceptance.
 
-The [audio and timed-transcript candidate](docs/decisions/037-audio-now-timeline.md) records continuous P2P audio in the card room, recording-bound positions and sound ownership. It is under qualification; it does not yet establish native playback, transcription accuracy or a completed football experience.
+The [released audio and timed-transcript foundation](docs/decisions/037-audio-now-timeline.md) provides continuous P2P audio, recording-bound positions and exclusive sound ownership. Local and public-service checks passed; family devices, physical listening, full-match stability, transcription accuracy and a completed football experience remain separate.
+
+The [lean-back media candidate](docs/decisions/039-lean-back-media.md) makes focused video automatic and keeps stable thumbnails and loaded pictures. It is being qualified before publication.
 
 ## Start here
 

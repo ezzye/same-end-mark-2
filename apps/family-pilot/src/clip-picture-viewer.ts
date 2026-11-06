@@ -1,5 +1,6 @@
 import type {AdaptiveDeliveryPolicy} from './adaptive-delivery';
-import {stillId,type ClipStillCard} from './clip-still-contract';
+import {stillId,CLIP_STILL_MAX_BYTES,type ClipStillCard} from './clip-still-contract';
+import {CLIP_ROOM_CARD_LIMIT} from './clip-policy';
 import {validateClipJpeg} from './clip-jpeg';
 
 type Picture={url:string;width:number;height:number};
@@ -9,7 +10,7 @@ type Cached={cardKey:string;picture:Picture};
 
 /** Locally downloaded P2P pictures only. Automatic loading starts disabled. */
 export function createClipPictureViewer(ctx:Context) {
-  let auto=false, pinned:string|undefined, replayTarget:string|undefined, generation=0, scheduled=false, workBusy=false;
+  let auto=false, suspended=false, replayTarget:string|undefined, generation=0, scheduled=false, workBusy=false;
   let active:{id:string;kind:'manual'|'auto';abort:AbortController}|undefined;
   let pending:Pending|undefined;
   let retryTimer:ReturnType<typeof setTimeout>|undefined, retryDue=Infinity;
@@ -17,25 +18,18 @@ export function createClipPictureViewer(ctx:Context) {
   const cache=new Map<string,Cached>();
   const failed=new Map<string,{signature:string;availability:number;next:number;attempt:number}>();
   const key=(card:ClipStillCard)=>JSON.stringify(card);
-  const cards=()=>ctx.current()?ctx.cards().filter(c=>c.expiresAtMs>Date.now()).sort((a,b)=>b.issuedAtMs-a.issuedAtMs):[];
+  const cards=()=>ctx.cards().filter(c=>c.expiresAtMs>Date.now()).sort((a,b)=>b.issuedAtMs-a.issuedAtMs);
+  // Match the validated room still limits, including a worst-case decoded pixel bound.
+  const fits=(c:ClipStillCard)=>Number.isInteger(c.width)&&c.width>0&&c.width<=640&&Number.isInteger(c.height)&&c.height>0&&c.height<=360&&Number.isInteger(c.imageDescriptor.lengthBytes)&&c.imageDescriptor.lengthBytes>0&&c.imageDescriptor.lengthBytes<=CLIP_STILL_MAX_BYTES;
   const cardFor=(id:string)=>cards().find(c=>stillId(c)===id);
   const usable=(id:string)=>ctx.has(id)||ctx.available(id)>0;
   const availability=(id:string)=>(ctx.has(id)?1000000:0)+Math.max(0,ctx.available(id));
   function revoke(id:string){const item=cache.get(id);if(item){cache.delete(id);URL.revokeObjectURL(item.picture.url)}}
-  function targets(list:ClipStillCard[]) {
-    const ids:string[]=[];
-    for(const id of [pinned,replayTarget,...list.map(c=>stillId(c))]){
-      if(id && list.some(c=>stillId(c)===id) && !ids.includes(id))ids.push(id);
-      if(ids.length===4)break;
-    }
-    return new Set(ids);
-  }
   function prune() {
     const list=cards();
     if(replayTarget&&!list.some(c=>stillId(c)===replayTarget))replayTarget=undefined;
-    const keep=targets(list);
     let removed=false;
-    for(const [id,item] of cache){const c=list.find(x=>stillId(x)===id);if(!c||key(c)!==item.cardKey||!keep.has(id)){revoke(id);removed=true}}
+    for(const [id,item] of cache){const c=list.find(x=>stillId(x)===id);if(!c||key(c)!==item.cardKey){revoke(id);removed=true}}
     for(const [id,item] of failed){const c=list.find(x=>stillId(x)===id);if(!c||c.signature!==item.signature||availability(id)!==item.availability)failed.delete(id)}
     return {list,removed};
   }
@@ -48,7 +42,7 @@ export function createClipPictureViewer(ctx:Context) {
     if(retryTimer)clearTimeout(retryTimer);
     retryDue=due;retryTimer=setTimeout(()=>{retryTimer=undefined;retryDue=Infinity;schedule()},wait);
   }
-  function valid(card:ClipStillCard, stamp:number, signal:AbortSignal){const now=cardFor(stillId(card));return !signal.aborted&&stamp===generation&&!!now&&key(now)===key(card)}
+  function valid(card:ClipStillCard, stamp:number, signal:AbortSignal){const now=cardFor(stillId(card));return !signal.aborted&&!suspended&&ctx.current()&&stamp===generation&&!!now&&key(now)===key(card)}
   async function load(card:ClipStillCard, kind:'manual'|'auto', abort:AbortController, admission?:{policy:AdaptiveDeliveryPolicy;id?:number;local:boolean;timeout?:number}) {
     const stamp=generation, signal=abort.signal;
     let timer:ReturnType<typeof setTimeout>|undefined, timedOut=false;
@@ -99,18 +93,19 @@ export function createClipPictureViewer(ctx:Context) {
   }
   function pump(){
     if(active||workBusy)return;
-    if(!ctx.current()){if(pending){pending.resolve();pending=undefined}return}
+    if(suspended||!ctx.current()){if(pending){pending.resolve();pending=undefined}return}
     const {list}=prune();
     if(pending){
       const request=pending;pending=undefined;const card=list.find(c=>stillId(c)===request.id);
       if(!card){request.resolve();schedule();return}
       if(cache.has(stillId(card))){request.resolve();notify();schedule();return}
+      if(cache.size>=CLIP_ROOM_CARD_LIMIT||!fits(card)){request.resolve();ctx.status(cache.size>=CLIP_ROOM_CARD_LIMIT?'Picture unavailable while picture storage is full.':'Picture unavailable.');notify();schedule();return}
       const abort=new AbortController();active={id:stillId(card),kind:'manual',abort};notify();
       void load(card,'manual',abort).finally(()=>{if(active?.abort===abort)active=undefined;request.resolve();notify();schedule()});return;
     }
     if(!auto)return;
-    const wanted=targets(list);
-    const eligible=(c:ClipStillCard)=>wanted.has(stillId(c))&&!cache.has(stillId(c))&&(failed.get(stillId(c))?.next??0)<=Date.now()&&usable(stillId(c));
+    if(cache.size>=CLIP_ROOM_CARD_LIMIT)return;
+    const eligible=(c:ClipStillCard)=>fits(c)&&!cache.has(stillId(c))&&(failed.get(stillId(c))?.next??0)<=Date.now()&&usable(stillId(c));
     const card=list.find(c=>stillId(c)===replayTarget&&eligible(c))||list.find(eligible);
     if(!card)return;
     let admission:{policy:AdaptiveDeliveryPolicy;id?:number;local:boolean;timeout?:number}|undefined;
@@ -129,17 +124,18 @@ export function createClipPictureViewer(ctx:Context) {
   }
   return {
     open(id:string):Promise<void>{
-      pinned=id;replayTarget=undefined;failed.delete(id);prune();
+      replayTarget=undefined;failed.delete(id);prune();
       if(pending)pending.resolve();
       const promise=new Promise<void>(resolve=>{pending={id,resolve}});
       if(active?.kind==='auto')active.abort.abort();
       schedule();return promise;
     },
     showReplay(id:string){if(!auto||!cardFor(id))return;replayTarget=id;prune();notify();schedule()},
-    enableAuto(value:boolean){auto=value;if(!auto){if(retryTimer){clearTimeout(retryTimer);retryTimer=undefined;retryDue=Infinity}replayTarget=undefined;prune()} if(!auto&&active?.kind==='auto')active.abort.abort();if(auto)schedule()},
+    enableAuto(value:boolean){suspended=false;auto=value;if(!auto){if(retryTimer){clearTimeout(retryTimer);retryTimer=undefined;retryDue=Infinity}replayTarget=undefined;prune()} if(!auto&&active?.kind==='auto')active.abort.abort();if(auto)schedule()},
     refresh(){const {removed}=prune();if(removed)notify();schedule()},
     get(id:string):Picture|undefined{prune();return cache.get(id)?.picture},
     get busy(){return !!active||!!pending||workBusy},
-    clear(){if(retryTimer){clearTimeout(retryTimer);retryTimer=undefined;retryDue=Infinity}generation++;auto=false;pinned=undefined;replayTarget=undefined;active?.abort.abort();if(pending){pending.resolve();pending=undefined}for(const id of [...cache.keys()])revoke(id);failed.clear()}
+    suspend(){generation++;suspended=true;if(retryTimer){clearTimeout(retryTimer);retryTimer=undefined;retryDue=Infinity}active?.abort.abort();if(pending){pending.resolve();pending=undefined}},
+    clear(){if(retryTimer){clearTimeout(retryTimer);retryTimer=undefined;retryDue=Infinity}generation++;auto=false;suspended=false;replayTarget=undefined;active?.abort.abort();if(pending){pending.resolve();pending=undefined}for(const id of [...cache.keys()])revoke(id);failed.clear()}
   };
 }

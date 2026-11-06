@@ -3,10 +3,20 @@ import {correctReadableScroll} from './readable-viewport';
 export function createDirectorScroll(container:HTMLElement){
  const viewport=container.ownerDocument?.defaultView;
  let expected:{windowY:number;top:number;until:number}|undefined;
+ let observed={windowY:viewport?.scrollY??0,top:container.scrollTop};
+ viewport?.addEventListener?.('scroll',()=>{observed={windowY:viewport.scrollY,top:container.scrollTop}},{passive:true,capture:true});
  const now=()=>performance.now();
  const mark=()=>{if(viewport)expected={windowY:viewport.scrollY,top:container.scrollTop,until:now()+500}};
  return {
   mark,
+  // Claim a synchronous app write only when no unobserved movement precedes it.
+  write(change:()=>void){
+   container.getBoundingClientRect();
+   const prior=expected,windowY=viewport?.scrollY??0,top=container.scrollTop;
+   const matchedObserved=Math.abs(windowY-observed.windowY)<1&&Math.abs(top-observed.top)<1;
+   const matchedOwned=!!prior&&Math.abs(windowY-prior.windowY)<1&&Math.abs(top-prior.top)<1;
+   try{change()}finally{if((matchedObserved||matchedOwned)&&expected===prior){container.getBoundingClientRect();if(expected===prior)mark()}}
+  },
   // Claim only a synchronous app-owned layout that starts at the last known
   // director position. Flush first so a pending unknown movement cannot be adopted.
   layout(change:()=>void){

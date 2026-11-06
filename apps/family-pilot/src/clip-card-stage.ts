@@ -97,6 +97,7 @@ export function createClipCardStage(options: Options) {
   return {
     park,
     follow() { following = true; syncFollowingMedia(); },
+    reading() { following = false; syncFollowingMedia(); },
     reveal,
     update(selection: Selection | undefined) {
       if (!selection) { park(); return; }

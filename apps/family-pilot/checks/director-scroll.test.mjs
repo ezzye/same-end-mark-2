@@ -18,3 +18,7 @@ test('layout never claims mismatched pending movement or a cancelled owner',()=>
 test('layout flush exposes an earlier pending scroll before ownership is considered',()=>{
  const viewport={scrollY:100};let pending=false;const container={scrollTop:0,ownerDocument:{defaultView:viewport},getBoundingClientRect(){if(pending){viewport.scrollY+=20;pending=false}return {top:0}}},scroll=createDirectorScroll(container);scroll.move({scrollIntoView(){viewport.scrollY=200}});pending=true;scroll.layout(()=>{viewport.scrollY+=44});assert(!scroll.ownsWindow());
 });
+test('known writes are owned only when no earlier scroll is awaiting observation',()=>{
+ const listeners=[],viewport={scrollY:0,addEventListener(name,fn){if(name==='scroll')listeners.push(fn)}},container={scrollTop:0,ownerDocument:{defaultView:viewport},getBoundingClientRect(){return {top:0}}},scroll=createDirectorScroll(container);
+ scroll.write(()=>{container.scrollTop=50});assert(scroll.ownsElement());for(const listener of listeners)listener();scroll.cancel();container.scrollTop=75;scroll.write(()=>{container.scrollTop=100});assert.equal(scroll.ownsElement(),false,'an unobserved earlier movement cannot be claimed');for(const listener of listeners)listener();scroll.write(()=>{container.scrollTop=110});assert(scroll.ownsElement());
+});
