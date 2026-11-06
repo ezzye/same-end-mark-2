@@ -1,0 +1,48 @@
+// Private, bounded evidence and pure guard evaluation for sequential schema-2 sets.
+export const MAX_DIAGNOSTIC_ROWS=64;
+export const MAX_DIAGNOSTIC_BYTES=32768;
+const number=n=>Number.isSafeInteger(n)&&n>=0?n:null;
+const time=n=>typeof n==='number'&&Number.isFinite(n)&&n>=0?n:null;
+const bool=b=>typeof b==='boolean'?b:null;
+const message=s=>typeof s==='string'?s.replace(/[\r\n\t]/g,' ').slice(0,240):null;
+const systemEvidence=x=>x?{available:bool(x.available),pressureLevel:number(x.pressureLevel),normalLevel:number(x.normalLevel),warningLevel:number(x.warningLevel),criticalLevel:number(x.criticalLevel),swapUsedBytes:number(x.swapUsedBytes),reason:message(x.reason)}:null;
+const fields=['pid','uid','startSec','startUsec','ledgerChargeBytes','rssBytes','lifetimePeakLedgerBytes','userCpuMachTicks','systemCpuMachTicks'];
+function rowEvidence(row,uid){
+ const result={};for(const key of fields)result[key]=number(row?.[key]);
+ result.identityMatchesCurrentUid=result.uid===null||number(uid)===null?null:result.uid===uid;
+ const peak=result.lifetimePeakLedgerBytes,current=result.ledgerChargeBytes;
+ result.peakClassification=peak===null?'unknown':peak===0?'peak_zero':current===null?'unknown':peak<current?'peak_below_current':'other';
+ return result;
+}
+export function systemMemoryFailure(system,{baseline=null,swapGrowthMaxBytes}={}){
+ const safe=n=>number(n)!==null;
+ if(!system?.available||![system.pressureLevel,system.normalLevel,system.warningLevel,system.criticalLevel,system.swapUsedBytes].every(safe))return 'system pressure or swap telemetry unavailable';
+ if(system.pressureLevel!==system.normalLevel)return 'system pressure is not normal';
+ if(baseline&&(!safe(baseline.swapUsedBytes)||system.swapUsedBytes-baseline.swapUsedBytes>swapGrowthMaxBytes))return 'system swap growth exceeded 256 MiB';
+ return null;
+}
+export function pairedMemoryFailure(value,{ledgerMaxBytes,swapGrowthMaxBytes,preflight}={}){
+ const safe=n=>number(n)!==null;
+ if(value?.schema!==2||!value.available||!value.identityComplete||!value.ledgerMetricComplete||!value.laterLedgerMetricComplete||![value.ledgerChargeSumBytes,value.laterLedgerChargeSumBytes,value.rssSumBytes,value.laterRssSumBytes].every(safe))return 'paired owned process identity or memory telemetry unavailable';
+ if(value.ledgerChargeSumBytes>ledgerMaxBytes||value.laterLedgerChargeSumBytes>ledgerMaxBytes)return 'owned process ledger charge exceeded 3 GiB';
+ if(!value.pairedPeakComplete)return 'paired lifetime peak telemetry unavailable or inconsistent';
+ for(const system of [value.systemMemory,value.laterSystemMemory]){const reason=systemMemoryFailure(system,{baseline:preflight,swapGrowthMaxBytes});if(reason)return reason;}
+ return null;
+}
+export function memoryAnomalyEvidence(value,{stage=null,reason=null,uid=null}={}){
+ const rows=Array.isArray(value?.rows)?value.rows:null,later=Array.isArray(value?.laterRows)?value.laterRows:null;
+ const norm=rows?.map(row=>rowEvidence(row,uid))??null;
+ const priority=i=>{const a=norm[i],b=later?.[i],peak=number(b?.lifetimePeakLedgerBytes);return Number(a.lifetimePeakLedgerBytes===0||a.peakClassification==='peak_below_current')+2*Number(!!later&&(peak===0||peak===null||a.ledgerChargeBytes===null||peak<a.ledgerChargeBytes))};
+ const indexes=norm?[...norm.keys()].sort((i,j)=>priority(j)-priority(i)):null;
+ const chosen=indexes?.slice(0,MAX_DIAGNOSTIC_ROWS)??null;
+ const w=value?.nativeWindows;
+ const result={version:2,stage:message(stage),guardReason:message(reason),nativeReason:message(value?.reason),systemReason:message(value?.systemMemory?.reason),laterSystemReason:message(value?.laterSystemMemory?.reason),systemMemory:systemEvidence(value?.systemMemory),laterSystemMemory:systemEvidence(value?.laterSystemMemory),schema:number(value?.schema),available:bool(value?.available),identityComplete:bool(value?.identityComplete),ledgerMetricComplete:bool(value?.ledgerMetricComplete),laterLedgerMetricComplete:bool(value?.laterLedgerMetricComplete),lifetimePeaksComplete:bool(value?.lifetimePeaksComplete),pairedPeakComplete:bool(value?.pairedPeakComplete),ledgerChargeSumBytes:number(value?.ledgerChargeSumBytes),laterLedgerChargeSumBytes:number(value?.laterLedgerChargeSumBytes),sampleStartMonotonicMs:time(value?.sampleStartMonotonicMs),sampleEndMonotonicMs:time(value?.sampleEndMonotonicMs),nativeWindows:{a:{start:time(w?.a?.start),end:time(w?.a?.end)},b:{start:time(w?.b?.start),end:time(w?.b?.end)},clock:message(w?.clock)},units:{memory:'bytes',cpu:'mach_absolute_time_ticks',time:'monotonic milliseconds'},rowCount:rows?.length??null,laterRowCount:later?.length??null,rowLimit:MAX_DIAGNOSTIC_ROWS,maxSnapshotBytes:MAX_DIAGNOSTIC_BYTES,rowsTruncated:rows===null?null:rows.length>MAX_DIAGNOSTIC_ROWS,laterRowsTruncated:later===null?null:later.length>MAX_DIAGNOSTIC_ROWS,rowSelection:'A or paired peak anomalies first; B rows at matching A indexes',rows:chosen?.map(i=>norm[i])??null,laterRows:chosen&&later?chosen.map(i=>rowEvidence(later[i],uid)):null};
+ const encodedBytes=()=>Buffer.byteLength(JSON.stringify({resources:{samples:[{rawPair:result}]}},null,2),'utf8');
+ while(encodedBytes()>MAX_DIAGNOSTIC_BYTES&&result.rows?.length){result.rows.pop();if(result.laterRows?.length)result.laterRows.pop();result.rowsTruncated=true;if(result.laterRows!==null)result.laterRowsTruncated=true}
+ if(encodedBytes()>MAX_DIAGNOSTIC_BYTES)throw Error('memory diagnostic metadata exceeds bound');
+ return result;
+}
+
+export function pairedEvidenceComplete(snapshot){return !!snapshot&&snapshot.rowsTruncated===false&&snapshot.laterRowsTruncated===false&&Array.isArray(snapshot.rows)&&Array.isArray(snapshot.laterRows)&&snapshot.rowCount===snapshot.rows.length&&snapshot.laterRowCount===snapshot.laterRows.length&&snapshot.rowCount===snapshot.laterRowCount}
+
+export function changedCensusFailure(value,snapshot,options){if(value?.available!==false||value?.identityComplete!==false||value?.censusChanged!==true||value?.reason!=='census changed during sample')return 'changed census telemetry unavailable';if(!pairedEvidenceComplete(snapshot))return 'changed census evidence incomplete or exceeds bound';return pairedMemoryFailure({...value,available:true,identityComplete:true},options)}

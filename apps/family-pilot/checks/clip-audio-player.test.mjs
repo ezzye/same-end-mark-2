@@ -8,10 +8,10 @@ const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve
 function setup(options={}){
  const originalURL=globalThis.URL,created=[],revoked=[],calls=[],statuses=[],acquired=[],releases=[];
  globalThis.URL={createObjectURL(){const url='blob:'+created.length;created.push(url);return url},revokeObjectURL(url){revoked.push(url)}};
- class Audio extends EventTarget{src='';ended=false;playing=false;plays=0;play(){this.plays++;this.playing=true;this.dispatchEvent(new Event('play'));return Promise.resolve()}pause(){if(this.playing){this.playing=false;this.dispatchEvent(new Event('pause'))}}removeAttribute(){this.src=''}load(){}}
+ class Audio extends EventTarget{src='';ended=false;playing=false;plays=0;play(){this.plays++;this.playing=true;this.dispatchEvent(new Event('play'));return Promise.resolve()}pause(){if(this.playing){this.playing=false;this.dispatchEvent(new Event('pause'))}}getAttribute(k){return k==='src'?(this.src||null):null}removeAttribute(){this.src=''}load(){}}
  const audio=new Audio(),cards=['a','b','c'].map(clipId=>({clipId,signature:clipId,expiresAtMs:Date.now()+60000,audioDescriptor:{lengthBytes:3}}));
  let current=true,usable=true,changes=0,download=async(id,signal)=>{calls.push({id,signal});return Uint8Array.of(1,2,3)};
- const player=createClipAudioPlayer({cards:()=>cards,current:()=>current,usable:()=>usable,download:(id,signal,localOnly)=>download(id,signal,localOnly),audio,delivery:options.delivery,has:options.has,now:options.now,onUserPause:options.onUserPause,onUserPlay:options.onUserPlay,
+ const player=createClipAudioPlayer({cards:()=>cards,current:()=>current,usable:()=>usable,download:(id,signal,localOnly)=>download(id,signal,localOnly),audio,delivery:options.delivery,has:options.has,now:options.now,programmeSelect:options.programmeSelect,programmeReady:options.programmeReady,programmeEnd:options.programmeEnd,programmePause:options.programmePause,programmeResume:options.programmeResume,onUserPause:options.onUserPause,onUserPlay:options.onUserPlay,
   acquire:id=>acquired.push(id),release:()=>releases.push(true),changed(){changes++},status:text=>statuses.push(text)});
  return {player,audio,cards,calls,statuses,created,revoked,acquired,releases,get changes(){return changes},set current(value){current=value},set usable(value){usable=value},set download(value){download=value},close(){player.stop();globalThis.URL=originalURL}};
 }
@@ -104,4 +104,16 @@ test('pause while fetching reports user intent and programmatic teardown does no
  let pauses=0;const h=setup({onUserPause:()=>{pauses++}});try{const d=deferred();h.download=()=>d.promise;h.player.select('a');h.player.pause();assert.equal(pauses,1);
  h.player.suspend();h.player.stop();assert.equal(pauses,1);d.resolve(Uint8Array.of(1,2,3));await tick();assert.equal(pauses,1);
  }finally{h.close()}
+});
+
+test('programme coordination waits for canplay and fences obsolete audio readiness',async()=>{
+ const events=[];const h=setup({programmeSelect:(...x)=>events.push(['selected',...x]),programmeReady:(...x)=>events.push(['ready',...x]),programmeEnd:(...x)=>events.push(['end',...x]),programmeResume:()=>events.push(['resume'])});
+ try{h.player.select('a');await tick();assert.equal(h.audio.plays,0);assert.deepEqual(events,[['selected','a','manual']]);const old=h.audio.src;
+ h.player.select('b');await tick();assert.notEqual(h.audio.src,old);h.audio.dispatchEvent(new Event('canplay'));assert.deepEqual(events.at(-1),['ready','b','manual']);
+ h.player.resume();assert.deepEqual(events.at(-1),['resume']);h.audio.ended=true;h.audio.dispatchEvent(new Event('ended'));assert.deepEqual(events.at(-1),['end','b','ended']);
+ }finally{h.close()}
+});
+
+test('manual adoption retains the selected audio source and makes its end manual',async()=>{
+ let ends=0;const policy={decide:()=>({allowed:true}),begin:()=>true,settle(){},cancel(){}};const h=setup({delivery:()=>policy});try{assert(h.player.selectAutomatic('a'));await tick();const url=h.audio.src;assert(h.player.canTakeManualControl('a',url));assert(h.player.takeManualControl('a',url));assert.equal(h.player.origin,'manual');assert.equal(h.audio.src,url);assert.equal(h.player.takeManualControl('a','blob:old'),false);h.audio.ended=true;h.audio.dispatchEvent(new Event('ended'));assert.equal(h.player.ownsPlayback,false)}finally{h.close()}
 });

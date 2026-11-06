@@ -34,6 +34,23 @@ test('stream times use the signed sharing time, or say they are arrival times',(
 
 class Node{constructor(tag='div'){this.tag=tag;this.children=[];this.parent=null;this.dataset={};this.attrs={};this.textContent='';this.style={};this.scrollTop=0;this.clientHeight=80;this.hidden=false;this.classList={add(){},remove(){},toggle(){},contains(){return false}}}append(...n){for(const x of n){x.parent=this;this.children.push(x)}}insertBefore(n,r){const i=this.children.indexOf(r);if(i<0)return this.append(n);n.parent=this;this.children.splice(i,0,n)}remove(){if(this.parent){this.parent.children=this.parent.children.filter(x=>x!==this);this.parent=null}}setAttribute(k,v){this.attrs[k]=v}getAttribute(k){return this.attrs[k]??null}removeAttribute(k){delete this.attrs[k]}addEventListener(){}focus(){}contains(n){return n===this||this.children.some(x=>x.contains(n))}get isConnected(){return !!this.parent}get scrollHeight(){return 100}getBoundingClientRect(){return {top:0,bottom:10}}closest(){return null}}
 
+test('programme labels follow each media parent without inventing a chat time or replacing cards',()=>{
+ globalThis.document={activeElement:null,createElement:t=>new Node(t)};
+ const container=new Node('ol'),status={available:1,local:false,busy:false};
+ const view=createTimelineView(container,new Node(),new Node('button'),()=>status,()=>{},undefined,()=>false,undefined,undefined,undefined,undefined,undefined,{audioState:()=>({available:0,local:false,busy:false}),playAudio(){}});
+ const c=clip('a'),i=image('a'),a=audio('a'),t=text(1);i.key='image:'+stillId(i.value);
+ const items=[c,i,a,t];view.render(items);const original=[...container.children];
+ const label=row=>row.children[0].children.find(n=>n.className==='programme-time');
+ assert.equal(label(original[0]),undefined,'sharing time alone does not supply programme position');
+ view.setProgrammeTime((kind,id)=>kind==='clip'&&id==='a'?'Clip ends ≈ 2m behind latest received sound':undefined);view.render(items);
+ for(const row of original.slice(0,3))assert.equal(label(row).textContent,'Clip ends ≈ 2m behind latest received sound');
+ assert.equal(label(original[3]),undefined,'room chat keeps its posting context');
+ view.setProgrammeTime(()=>'Programme position unknown');view.render(items);
+ assert.equal(label(original[0]).textContent,'Programme position unknown');
+ assert.deepEqual(container.children,original,'a source/timing update reuses reader and media targets');
+ view.setProgrammeTime();view.render(items);assert.equal(label(original[0]).hidden,true,'removed provenance cannot leave a stale visible age');
+});
+
 test('rendering marks moment rows and clears the mark when the grouping changes, without moving rows',()=>{
  globalThis.document={activeElement:null,createElement:t=>new Node(t)};
  const container=new Node('ol'),status={available:1,local:false,busy:false};

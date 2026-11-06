@@ -1,7 +1,9 @@
 // macOS owned-process accounting. A sampler uses the existing owned browser
 // checkpoint/audit interface; close it after the run.
 // No measurement here establishes a resource or compatibility qualification.
-import {execFileSync} from 'node:child_process';
+import {execFileSync,execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+const execFileAsync=promisify(execFile);
 import {mkdtemp,chmod,readFile,rm,realpath,lstat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,dirname} from 'node:path';
@@ -25,8 +27,8 @@ export async function createOwnedMemorySampler(){
  const h=await prepare();let closed=false,closePromise;const pending=new Set();
  const sampleNative=async ids=>{
   if(digest(await readFile(source))!==h.sourceHash||digest(await readFile(h.binary))!==h.binaryHash)throw Error('memory helper changed');
-  const raw=execFileSync(h.binary,ids.map(String),{encoding:'utf8',timeout:3000,maxBuffer:2*1024*1024});
-  return JSON.parse(raw);
+  const {stdout}=await execFileAsync(h.binary,ids.map(String),{encoding:'utf8',timeout:3000,maxBuffer:4*1024*1024});
+  return JSON.parse(stdout);
  };
  const track=p=>{pending.add(p);p.then(()=>pending.delete(p),()=>pending.delete(p));return p};
  return {
@@ -36,9 +38,9 @@ export async function createOwnedMemorySampler(){
   },
   system(){
    if(closed)return Promise.resolve({available:false,reason:'sampler closed'});
-   return track((async()=>{try{const data=await sampleNative([process.pid]);if(data?.schema!==1||!Array.isArray(data.processes)||data.processes.length!==1||data.processes[0].pid!==process.pid||data.processes[0].uid!==process.getuid())throw Error('self identity unavailable');return parseSystemMemory(data.systemMemory)}catch(e){return {available:false,reason:String(e?.message||'system sample failed').slice(0,240)}}})());
+   return track((async()=>{try{const data=await sampleNative([process.pid]);if(data?.schema!==2||!Array.isArray(data.setA?.processes)||!Array.isArray(data.setB?.processes)||data.setA.processes.length!==1||data.setB.processes.length!==1)throw Error('self identity unavailable');const a=data.setA.processes[0],b=data.setB.processes[0];if(a.pid!==process.pid||a.uid!==process.getuid()||['pid','uid','startSec','startUsec'].some(k=>a[k]!==b[k]))throw Error('self identity changed');const first=parseSystemMemory(data.setA.systemMemory),later=parseSystemMemory(data.setB.systemMemory);if(!first.available||!later.available)return {available:false,reason:'paired system reading unavailable'};return {...first,laterSample:later}}catch(e){return {available:false,reason:String(e?.message||'system sample failed').slice(0,240)}}})());
   },
-  provenance(){return {sourceHash:h.sourceHash,binaryHash:h.binaryHash,counterUnits:{memory:'bytes',cpu:'mach_absolute_time_ticks'}}},
+  provenance(){return {sourceHash:h.sourceHash,binaryHash:h.binaryHash,nativeSchema:2,counterUnits:{memory:'bytes',cpu:'mach_absolute_time_ticks',nativeWindow:'CLOCK_MONOTONIC milliseconds'}}},
   close(){if(!closePromise){closed=true;closePromise=(async()=>{await Promise.allSettled([...pending]);await rm(h.dir,{recursive:true,force:false})})()}return closePromise}
  };
 }
@@ -60,7 +62,7 @@ function census(owned,label){
  }).sort((a,b)=>a.pid-b.pid);
 }
 function validate(data,expected){
- if(data?.schema!==1||!Array.isArray(data.processes)||data.processes.length!==expected.length)throw Error('native process count mismatch');
+ if(!Array.isArray(data?.processes)||data.processes.length!==expected.length)throw Error('native process count mismatch');
  const rows=[...data.processes].sort((a,b)=>a.pid-b.pid);const keys=['pid','uid','startSec','startUsec'];
  for(let i=0;i<rows.length;i++){
   const x=rows[i];if(!x||keys.some(k=>x[k]!==expected[i][k]))throw Error('native process identity mismatch');
@@ -69,15 +71,19 @@ function validate(data,expected){
  const sum=k=>{let s=0;for(const x of rows){s+=x[k];if(!Number.isSafeInteger(s))throw Error('sum exceeds safe integer')}return s};
  return {processes:rows,ledgerChargeSumBytes:sum('ledgerChargeBytes'),rssSumBytes:sum('rssBytes')};
 }
-/** `sampleNative` is injectable for deterministic tests only. Returns unavailable on any failure. */
+/** Paired native schema 2 only. A and B are sequential complete sets, not atomic. */
 export async function collectMemory(owned,{sampleNative}={}){
- for(let attempt=0;attempt<2;attempt++)try{
+ try{
   if(!owned||typeof owned.checkpoint!=='function'||!Array.isArray(owned.audit?.snapshots)||!Array.isArray(owned.audit?.observed)||typeof sampleNative!=='function')throw Error('invalid owned census interface');
   const sampleStartMonotonicMs=performance.now();const prefix='memory-'+randomUUID();await owned.checkpoint(prefix+'-before');const before=census(owned,prefix+'-before');
   const data=await sampleNative(before.map(x=>x.pid));await owned.checkpoint(prefix+'-after');const after=census(owned,prefix+'-after');
-  if(JSON.stringify(before)!==JSON.stringify(after))throw Error('census changed during sample');
-  const result=validate(data,before);
+  const afterByPid=new Map(after.map(x=>[x.pid,x]));for(const x of before){const y=afterByPid.get(x.pid);if(y&&JSON.stringify(x)!==JSON.stringify(y))throw Error('census identity changed during sample')}
+  const censusChanged=JSON.stringify(before)!==JSON.stringify(after);
+  if(data?.schema!==2)throw Error('paired native schema 2 required');
+  const a=validate(data.setA,before),b=validate(data.setB,before);
+  const times=[data.setA?.startMonotonicMs,data.setA?.endMonotonicMs,data.setB?.startMonotonicMs,data.setB?.endMonotonicMs];
+  if(!times.every(n=>typeof n==='number'&&Number.isFinite(n)&&n>=0)||times.some((n,i)=>i>0&&n<times[i-1]))throw Error('invalid native sample windows');
   const sampleEndMonotonicMs=performance.now();
-  return {available:true,identityComplete:true,systemMemory:parseSystemMemory(data.systemMemory),ledgerMetricComplete:result.processes.every(x=>x.ledgerChargeBytes>0),lifetimePeaksComplete:result.processes.every(x=>x.lifetimePeakLedgerBytes>0&&x.lifetimePeakLedgerBytes>=x.ledgerChargeBytes),sampleStartMonotonicMs,sampleEndMonotonicMs,atomic:false,...result,rows:result.processes,scope:'Sequential per-PID reads over the recorded monotonic window, not an atomic snapshot. Sum of identity-checked observed owned processes; per-process physical-footprint ledger charges are not guaranteed unique physical RAM; RSS may count shared pages repeatedly. Census can miss short-lived or unobserved descendants. Excludes non-owned processes and services.'};
- }catch(e){if(attempt===1)return {available:false,identityComplete:false,systemMemory:{available:false,reason:'process sample unavailable'},reason:String(e?.message||'sampling failed').slice(0,240)}}
+  return {schema:2,available:!censusChanged,identityComplete:!censusChanged,...(censusChanged?{reason:'census changed during sample',censusChanged:true}:{}),systemMemory:parseSystemMemory(data.setA.systemMemory),laterSystemMemory:parseSystemMemory(data.setB.systemMemory),ledgerMetricComplete:a.processes.every(x=>x.ledgerChargeBytes>0),laterLedgerMetricComplete:b.processes.every(x=>x.ledgerChargeBytes>0),lifetimePeaksComplete:a.processes.every(x=>x.lifetimePeakLedgerBytes>0&&x.lifetimePeakLedgerBytes>=x.ledgerChargeBytes),pairedPeakComplete:a.processes.every((x,i)=>x.lifetimePeakLedgerBytes>0&&b.processes[i].lifetimePeakLedgerBytes>0&&b.processes[i].lifetimePeakLedgerBytes>=x.ledgerChargeBytes),sampleStartMonotonicMs,sampleEndMonotonicMs,nativeWindows:{a:{start:times[0],end:times[1]},b:{start:times[2],end:times[3]},clock:'CLOCK_MONOTONIC milliseconds'},atomic:false,...a,rows:a.processes,laterRows:b.processes,laterLedgerChargeSumBytes:b.ledgerChargeSumBytes,laterRssSumBytes:b.rssSumBytes,scope:'A and B are sequential complete sets of per-PID identity-checked reads, not atomic snapshots. A public rows and sums are first reads; laterRows and later sums are B reads. Each is observed owned process ledger charges, not guaranteed unique physical RAM; RSS may count shared pages repeatedly. Census can miss short-lived descendants. Excludes non-owned processes and services.'};
+ }catch(e){return {available:false,identityComplete:false,systemMemory:{available:false,reason:'process sample unavailable'},laterSystemMemory:{available:false,reason:'process sample unavailable'},reason:String(e?.message||'sampling failed').slice(0,240)}}
 }

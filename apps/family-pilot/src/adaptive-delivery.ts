@@ -7,6 +7,8 @@ type Transfer = {start: number; last: number; expected: number; bytes: number};
 type Sample = {start: number; end: number; bytes: number};
 type Charge = {at: number; bytes: number};
 type Reservation = {bytes: number; debit: number; begun: boolean; charge?: Charge};
+export type LiveAudioInput = {required:false} | {required:true; atMs:number; bufferSeconds:number|null; stalled:boolean; rateBytesPerSecond?:number};
+export type LiveAudioHealth = {required:boolean; critical:boolean; reason:string; reserveBytesPerSecond:number};
 
 // These are engineering bounds, not claims about link capacity. The admission
 // ceiling counts whole requested objects (not protocol overhead or wire bytes).
@@ -18,6 +20,9 @@ const MAX_ACTIVE = 64, MAX_HISTORY = 128, STALL = 15_000, RATE_TTL = 180_000;
 const VIDEO_TARGET_SECONDS = 180, AUDIO_TARGET_SECONDS = 180, IMAGE_TARGET_SECONDS = 60;
 // Fast tiny completions are too short to estimate alone; group real bytes over a
 // short elapsed interval. Slow tiny completions still signal a downshift.
+// Payload floor reflects the existing requested 96 kbit/s AAC encoder. The 1.5x
+// factor is a heuristic for protocol/retransmission overhead, not a capacity measurement.
+const AUDIO_FLOOR=12_000, AUDIO_RESERVE_FACTOR=1.5, AUDIO_LOW_SECONDS=0.5, AUDIO_RECOVER_SECONDS=1, AUDIO_HEALTH_TTL=5000, AUDIO_RATE_MAX=2*1024*1024;
 const MICRO_BYTES = 32 * 1024, MICRO_EVIDENCE = 64 * 1024, MICRO_WINDOW = 10_000;
 const validTime = (n: number) => Number.isFinite(n) && n >= 0;
 const validBytes = (n: number) => Number.isSafeInteger(n) && n >= 0;
@@ -43,16 +48,53 @@ export class AdaptiveDeliveryPolicy {
   private lastFallbackProbe = -Infinity;
   private lastAudioProbe = -Infinity;
   private overshot = false;
+  private liveRequired = false;
+  private liveCritical = true;
+  private liveReason = 'live-audio-unavailable';
+  private liveAt = -Infinity;
+  private liveReserve = AUDIO_FLOOR*AUDIO_RESERVE_FACTOR;
+
+  /** Feed verified playback-buffer health on the monotonic clock. This does not
+   * estimate spare network capacity. Rate, when known, is AAC payload bytes/sec. */
+  setLiveAudio(input: LiveAudioInput) {
+    if (input?.required === false) {
+      this.liveRequired=false;this.liveCritical=true;this.liveAt=-Infinity;this.liveReason='live-audio-unavailable';this.liveReserve=AUDIO_FLOOR*AUDIO_RESERVE_FACTOR;return;
+    }
+    const entering=!this.liveRequired;
+    this.liveRequired=true;
+    const rate=input?.rateBytesPerSecond;
+    if (!input || input.required!==true || !validTime(input.atMs) || input.atMs<this.clock || typeof input.stalled!=='boolean' ||
+        typeof input.bufferSeconds!=='number' || !Number.isFinite(input.bufferSeconds) || input.bufferSeconds<0 || input.bufferSeconds>120 ||
+        (rate!==undefined && (!Number.isFinite(rate)||rate<0||rate>AUDIO_RATE_MAX))) {
+      this.liveAt=-Infinity;this.liveCritical=true;this.liveReason='live-audio-unavailable';return;
+    }
+    const wasCritical=entering||this.liveAudioHealth(input.atMs).critical;
+    this.refill(input.atMs);this.clock=input.atMs;if(entering)this.tokens=Math.min(this.tokens,INITIAL);
+    this.liveAt=input.atMs;
+    this.liveReserve=Math.ceil(Math.max(AUDIO_FLOOR,rate??0)*AUDIO_RESERVE_FACTOR);
+    if(input.stalled){this.liveCritical=true;this.liveReason='live-audio-stalled'}
+    else if(input.bufferSeconds<AUDIO_LOW_SECONDS){this.liveCritical=true;this.liveReason='live-audio-low-buffer'}
+    else if(wasCritical && input.bufferSeconds<AUDIO_RECOVER_SECONDS){this.liveCritical=true;this.liveReason='live-audio-recovering'}
+    else {this.liveCritical=false;this.liveReason='live-audio-healthy'}
+  }
+  /** Invalidate health after a source or path replacement; keep audio required. */
+  resetLiveAudio(){this.liveAt=-Infinity;this.liveCritical=true;this.liveReason='live-audio-unavailable';this.liveReserve=AUDIO_FLOOR*AUDIO_RESERVE_FACTOR}
+  liveAudioHealth(now=this.clock):LiveAudioHealth {
+    if(!this.liveRequired)return {required:false,critical:false,reason:'live-audio-not-required',reserveBytesPerSecond:0};
+    if(!validTime(now)||now<this.liveAt||now-this.liveAt>AUDIO_HEALTH_TTL)return {required:true,critical:true,reason:'live-audio-health-stale',reserveBytesPerSecond:this.liveReserve};
+    return {required:true,critical:this.liveCritical,reason:this.liveReason,reserveBytesPerSecond:this.liveReserve};
+  }
 
   /** Full new-room reset only. Old sinks remain invalid after this reset. */
   reset() {
-    this.resetMeasurementGeneration();
+    this.liveRequired=false;this.resetLiveAudio();this.resetMeasurementGeneration();
     this.charges = []; this.reservations.clear();
     this.clock = 0; this.tokenAt = 0; this.tokens = INITIAL;
     this.lastVideoProbe = this.lastFallbackProbe = this.lastAudioProbe = -Infinity; this.overshot = false;
   }
   /** New engine: preserve all admissions, reservations, token state and cooldowns. */
   resetMeasurementGeneration() {
+    this.resetLiveAudio();
     this.generation++;
     this.epoch = -1; this.highestStartedId = -1; this.active.clear(); this.samples = []; this.microSamples = [];
     this.rate = 0; this.confidence = 0; this.largestSuccess = 0; this.lastSuccess = -Infinity;
@@ -67,10 +109,13 @@ export class AdaptiveDeliveryPolicy {
   private refill(at: number) {
     const freshUntil = Math.min(at, this.lastSuccess + RATE_TTL);
     const freshMs = Math.max(0, freshUntil - this.tokenAt);
-    this.tokens = Math.min(HARD, this.tokens + this.rate * 0.5 * freshMs / 1000);
+    const audio=this.liveAudioHealth(at);
+    const optionalRate=audio.required?(audio.critical?0:Math.max(0,this.rate-audio.reserveBytesPerSecond)):this.rate;
+    this.tokens = Math.min(HARD, this.tokens + optionalRate * 0.5 * freshMs / 1000);
     this.tokenAt = Math.max(this.tokenAt, at);
   }
   private clearPath(epoch: number) {
+    this.resetLiveAudio();
     this.epoch = epoch; this.active.clear(); this.samples = []; this.microSamples = [];
     this.rate = 0; this.confidence = 0; this.largestSuccess = 0; this.lastSuccess = -Infinity;
     this.tokens = Math.min(this.tokens, INITIAL);
@@ -150,7 +195,8 @@ export class AdaptiveDeliveryPolicy {
     for (const t of this.active.values()) if (at - t.last >= STALL && at - t.start >= STALL)
       estimated = Math.min(estimated, t.bytes * 1000 / (at - t.start));
     const confidence = age >= RATE_TTL ? 0 : this.confidence;
-    const allowanceBytes = Math.min(HARD, Math.max(INITIAL, Math.floor(estimated * 300 * 0.5)));
+    const audio=this.liveAudioHealth(at),optionalRate=audio.required?(audio.critical?0:Math.max(0,estimated-audio.reserveBytesPerSecond)):estimated;
+    const allowanceBytes = Math.min(HARD, Math.max(INITIAL, Math.floor(optionalRate * 300 * 0.5)));
     this.tokens = Math.min(this.tokens, allowanceBytes);
     const usedBytes = this.charges.reduce((n,s) => n+s.bytes,0);
     const reservedBytes = [...this.reservations.values()].reduce((n,r) => n+(r.begun?0:r.bytes),0);
@@ -162,7 +208,9 @@ export class AdaptiveDeliveryPolicy {
     const s = this.snapshot(input.atMs), now = this.clock;
     if (!validTime(input.atMs) || input.atMs < now || !validBytes(input.bytes) || !input.bytes ||
         !['video','audio','image'].includes(input.kind)) return {allowed:false,reason:'invalid-input',retryAtMs:now};
+    const audio=this.liveAudioHealth(now);
     if (input.local) return {allowed:true,reason:'local-cache',retryAtMs:now};
+    if(audio.required&&audio.critical)return {allowed:false,reason:audio.reason,retryAtMs:now+1000};
     if (this.overshot) return {allowed:false,reason:'admission-overshoot',retryAtMs:Infinity};
     if (this.reservations.size >= MAX_ACTIVE) return {allowed:false,reason:'reservation-limit',retryAtMs:now+1000};
     // Never reuse identifiers, including across reset; fail closed at integer exhaustion.
@@ -175,9 +223,10 @@ export class AdaptiveDeliveryPolicy {
     const fallback = input.kind !== 'video';
     const targetSeconds = input.kind === 'video' ? VIDEO_TARGET_SECONDS :
       input.kind === 'audio' ? AUDIO_TARGET_SECONDS : IMAGE_TARGET_SECONDS;
-    const timely = s.estimatedBytesPerSecond > 0 && input.bytes / s.estimatedBytesPerSecond <= targetSeconds;
+    const optionalRate=audio.required?Math.max(0,s.estimatedBytesPerSecond-audio.reserveBytesPerSecond):s.estimatedBytesPerSecond;
+    const timely = optionalRate > 0 && input.bytes / optionalRate <= targetSeconds;
     const normal = input.bytes <= s.availableBytes && (fallback
-      ? (timely || (!s.confidence && input.bytes <= FALLBACK_MAX))
+      ? (timely || (!audio.required && !s.confidence && input.bytes <= FALLBACK_MAX))
       : (timely && (s.confidence >= 2 || (s.confidence >= 1 && this.largestSuccess >= 64*1024))));
     const probeAt = input.kind === 'image' ? this.lastFallbackProbe+FALLBACK_PROBE_MS : input.kind === 'audio' ? this.lastAudioProbe+AUDIO_PROBE_MS : this.lastVideoProbe+VIDEO_PROBE_MS;
     const probeMax = input.kind === 'image' ? FALLBACK_MAX : VIDEO_PROBE_MAX;
@@ -188,10 +237,10 @@ export class AdaptiveDeliveryPolicy {
         if (input.kind === 'image') this.lastFallbackProbe=now; else if (input.kind === 'audio') this.lastAudioProbe=now; else this.lastVideoProbe=now;
       } else {
         const deficit = Math.max(0,input.bytes-s.availableBytes);
-        const canBecomeNormal = fallback ? (timely || (!s.confidence && input.bytes <= FALLBACK_MAX))
+        const canBecomeNormal = fallback ? (timely || (!audio.required && !s.confidence && input.bytes <= FALLBACK_MAX))
           : (timely && (s.confidence >= 2 || (s.confidence >= 1 && this.largestSuccess >= 64*1024)));
-        const refillAt = canBecomeNormal && s.estimatedBytesPerSecond > 0 && deficit
-          ? now + Math.ceil(deficit / (s.estimatedBytesPerSecond*0.5)*1000) : Infinity;
+        const refillAt = canBecomeNormal && optionalRate > 0 && deficit
+          ? now + Math.ceil(deficit / (optionalRate*0.5)*1000) : Infinity;
         const candidate = Math.min(probeAt > now ? probeAt : Infinity, refillAt);
         return {allowed:false,reason:'delivery-budget',retryAtMs:Number.isFinite(candidate)?Math.max(now+1,candidate):now+1000};
       }

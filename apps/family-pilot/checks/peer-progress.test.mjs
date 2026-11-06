@@ -9,20 +9,20 @@ const mod=new Module(process.cwd()+'/peer-cancel-bundle.cjs');mod.filename=proce
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(fn){for(let i=0;i<200;i++){if(fn())return;await pause(5)}throw Error('fixture timeout')}
 async function fixture(pieceWindow=1){
- const pcs=[],received=[];let heldAck,onRequest,mutate;
+ const pcs=[],received=[];let heldAck,onRequest,mutate,mutateControl,reentrant;
  class Channel{constructor(label){this.label=label;this.readyState='open';this.bufferedAmount=0;this.ordered=true;this.maxRetransmits=null;this.maxPacketLifeTime=null;this.sent=[]}
-  send(data){if(mutate && !this.requester && this.label==='slot-0' && data instanceof Uint8Array)data=mutate(data);this.sent.push(data);if(this.label==='slot-0' && this.requester && data instanceof Uint8Array && data[4]===0 && data[9]===6)onRequest?.();if(typeof data==='string'&&this.label==='control'&&JSON.parse(data).op==='OPEN_ACK'&&!heldAck){heldAck=()=>this.peer.onmessage?.({data});return}queueMicrotask(()=>this.peer.onmessage?.({data:typeof data==='string'?data:data.slice().buffer}))}
+  send(data){if(mutateControl && !this.requester && this.label==='control' && typeof data==='string')data=mutateControl(data);if(mutate && !this.requester && this.label==='slot-0' && data instanceof Uint8Array)data=mutate(data);this.sent.push(data);if(this.label==='slot-0' && this.requester && data instanceof Uint8Array && data[4]===0 && data[9]===6)onRequest?.();if(typeof data==='string'&&this.label==='control'&&JSON.parse(data).op==='OPEN_ACK'&&!heldAck){heldAck=()=>this.peer.onmessage?.({data});return}queueMicrotask(()=>this.peer.onmessage?.({data:typeof data==='string'?data:data.slice().buffer}))}
   close(){this.readyState='closed'} }
  class PC{constructor(){this.channels=[];this.signalingState='stable';this.sctp={maxMessageSize:16384};this.closed=false;pcs.push(this)}createDataChannel(label){const c=new Channel(label);this.channels.push(c);return c}async createOffer(){return {type:'offer',sdp:'x'}}async setLocalDescription(d){this.localDescription={...d,toJSON:()=>d}}close(){this.closed=true}}
  globalThis.RTCPeerConnection=PC;
- const opts=id=>({selfId:id,roomId:'room',iceServers:[],sendSignal(){},onState(){},chatAllowed:()=>true,onChatMessage:(_id,m)=>received.push(m)});
+ const opts=id=>({selfId:id,roomId:'room',iceServers:[],sendSignal(){},onState(){},chatAllowed:()=>true,onChatMessage:(_id,m)=>received.push(m),onChatState:(_id,ready)=>{if(!ready&&reentrant){const fn=reentrant;reentrant=undefined;fn()}}});
  const reader=mod.exports.createObjectPeerEngine({...opts('a'),pieceWindow},'muxed'),writer=mod.exports.createObjectPeerEngine({...opts('b'),pieceWindow},'muxed');
  await writer.connect('a',false);await reader.connect('b',true);
  for(const c of pcs[1].channels){c.requester=true;const remote=new Channel(c.label);c.peer=remote;remote.peer=c;pcs[0].channels.push(remote);pcs[0].ondatachannel({channel:remote})}
  const bytes=new Uint8Array(50000).map((_,i)=>i%251);
  const d=await writer.put({kind:'media',track:'muxed',sequence:1,mediaStartMs:0,durationMs:1,mime:'video/mp4',codecConfigId:'x',bytes});
  let second;
- return {reader,writer,pcs,d,bytes,received,ack:()=>heldAck?.(),hasAck:()=>!!heldAck,onRequest:fn=>{onRequest=fn},mutate:fn=>{mutate=fn},async addSecond(){second=mod.exports.createObjectPeerEngine({...opts('c'),pieceWindow},'muxed');await second.connect('a',false);await reader.connect('c',true);for(const c of pcs[3].channels){c.requester=true;const remote=new Channel(c.label);c.peer=remote;remote.peer=c;pcs[2].channels.push(remote);pcs[2].ondatachannel({channel:remote})}await second.put({kind:'media',track:'muxed',sequence:1,mediaStartMs:0,durationMs:1,mime:'video/mp4',codecConfigId:'x',bytes})},close(){reader.close();writer.close();second?.close()}};
+ return {reader,writer,pcs,d,bytes,received,ack:()=>heldAck?.(),hasAck:()=>!!heldAck,onRequest:fn=>{onRequest=fn},mutate:fn=>{mutate=fn},mutateControl:fn=>{mutateControl=fn},onClose:fn=>{reentrant=fn},async addSecond(){second=mod.exports.createObjectPeerEngine({...opts('c'),pieceWindow},'muxed');await second.connect('a',false);await reader.connect('c',true);for(const c of pcs[3].channels){c.requester=true;const remote=new Channel(c.label);c.peer=remote;remote.peer=c;pcs[2].channels.push(remote);pcs[2].ondatachannel({channel:remote})}await second.put({kind:'media',track:'muxed',sequence:1,mediaStartMs:0,durationMs:1,mime:'video/mp4',codecConfigId:'x',bytes})},dropSecond(){second?.drop(d.infoHash)},close(){reader.close();writer.close();second?.close()}};
 }
 test('authenticated pieces report partial progress before final object verification; observer errors are isolated',async()=>{
  const f=await fixture();try{const seen=[];const pending=f.reader.fetch(f.d,['b'],undefined,p=>{seen.push({...p,cached:f.reader.has(f.d.infoHash)});if(seen.length===1)throw Error('observer')});await until(f.hasAck);f.ack();assert.deepEqual(await pending,f.bytes);assert.deepEqual(seen.map(p=>p.verifiedBytes),[16384,32768,49152,50000]);assert(seen.every(p=>p.totalBytes===50000&&!p.cached));assert.equal(f.reader.has(f.d.infoHash),true)}finally{f.close()}
@@ -47,4 +47,22 @@ test('repeated cancelled transfers cannot exceed the engine digest limit',async(
 });
 test('simultaneous peers compete atomically for the same digest permit',async()=>{
  const f=await fixture(1);await f.addSecond();const nativeCrypto=globalThis.crypto;let releaseFirst,releaseRest,calls=0,active=0,max=0;const firstGate=new Promise(r=>{releaseFirst=r}),restGate=new Promise(r=>{releaseRest=r});Object.defineProperty(globalThis,'crypto',{configurable:true,value:{randomUUID:()=>nativeCrypto.randomUUID(),getRandomValues:a=>nativeCrypto.getRandomValues(a),subtle:{digest:async(algorithm,bytes)=>{if(algorithm==='SHA-1'&&bytes.byteLength===16384){calls++;active++;max=Math.max(max,active);try{await(calls===1?firstGate:restGate)}finally{active--}}return nativeCrypto.subtle.digest(algorithm,bytes)}}}});try{const ac=new AbortController(),first=f.reader.fetch(f.d,['b'],ac.signal,()=>{});first.catch(()=>{});await until(f.hasAck);f.ack();await until(()=>calls===1);ac.abort();await assert.rejects(first,e=>e.name==='AbortError');const b=f.reader.fetch(f.d,['b'],undefined,()=>{}),c=f.reader.fetch(f.d,['c'],undefined,()=>{});b.catch(()=>{});c.catch(()=>{});await pause(90);assert.equal(calls,1);releaseFirst();await until(()=>calls===2);await pause(50);assert.equal(calls,2);assert.equal(max,1);releaseRest();assert.deepEqual(await b,f.bytes);assert.deepEqual(await c,f.bytes);assert.equal(max,1)}finally{releaseFirst();releaseRest();Object.defineProperty(globalThis,'crypto',{configurable:true,value:nativeCrypto});f.close()}
+});
+
+
+test('an earlier corrupted supplier is not masked by a later unavailable supplier',async()=>{
+ const f=await fixture();try{await f.addSecond();f.dropSecond();let corrupted=false,body=false;f.mutate(data=>{if(!corrupted&&body&&data[4]===0&&data.length>5){data=data.slice();data[5]^=255;corrupted=true}if(data[4]===0&&data[9]===7)body=true;return data});const pending=f.reader.fetch(f.d,['b','c'],undefined,()=>{});pending.catch(()=>{});await until(f.hasAck);f.ack();await assert.rejects(pending,/piece hash mismatch/);assert(corrupted);assert.equal(f.reader.has(f.d.infoHash),false)}finally{f.close()}
+});
+
+
+test('malformed META close remains fatal for active and queued fetches even with later unavailable supplier',async()=>{
+ const f=await fixture();try{await f.addSecond();f.dropSecond();f.onClose(()=>f.reader.closePeer('b'));let malformed=0;f.mutateControl(raw=>{const m=JSON.parse(raw);if(m.op==='META'&&m.info!==null&&!malformed++){m.hash='malformed';return JSON.stringify(m)}return raw});const one=f.reader.fetch(f.d,['b','c']),two=f.reader.fetch(f.d,['b','c']);one.catch(()=>{});two.catch(()=>{});const failures=await Promise.allSettled([one,two]);for(const result of failures){assert.equal(result.status,'rejected');assert.match(result.reason.message,/invalid metadata response/);assert.notEqual(result.reason.name,'PeerFetchUnavailable')}assert.equal(malformed,1);assert.equal(f.reader.has(f.d.infoHash),false)}finally{f.close()}
+});
+
+test('malformed slot frame remains fatal for active and queued fetches despite later unavailable supplier',async()=>{
+ const f=await fixture();try{await f.addSecond();f.dropSecond();f.onClose(()=>f.reader.closePeer('b'));const one=f.reader.fetch(f.d,['b','c']),two=f.reader.fetch(f.d,['b','c']);one.catch(()=>{});two.catch(()=>{});await until(f.hasAck);const slot=f.pcs[1].channels.find(c=>c.label==='slot-0');slot.onmessage({data:new ArrayBuffer(2)});const failures=await Promise.allSettled([one,two]);for(const result of failures){assert.equal(result.status,'rejected');assert.match(result.reason.message,/bad frame/);assert.notEqual(result.reason.name,'PeerFetchUnavailable')}assert.equal(f.reader.has(f.d.infoHash),false)}finally{f.close()}
+});
+
+test('actual slot close is an availability failure for active and queued fetches',async()=>{
+ const f=await fixture();try{const one=f.reader.fetch(f.d,['b']),two=f.reader.fetch(f.d,['b']);one.catch(()=>{});two.catch(()=>{});await until(f.hasAck);const slot=f.pcs[1].channels.find(c=>c.label==='slot-0');slot.onclose();const failures=await Promise.allSettled([one,two]);for(const result of failures){assert.equal(result.status,'rejected');assert.equal(result.reason.name,'PeerFetchUnavailable')}assert.equal(f.reader.has(f.d.infoHash),false)}finally{f.close()}
 });

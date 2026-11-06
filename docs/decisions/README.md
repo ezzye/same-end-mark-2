@@ -68,3 +68,5 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [035 — A football look for the card stream](035-card-stream-look.md): night-match palette, self-hosted fonts, a time spine, shapes per entry type, a pinned sharer's score and one-moment grouping; a visual layer that keeps ids, controls and wording. Native macOS gates and deployment are not yet run.
 
 - [036 — Static custom-domain frontend](036-static-domain.md): bounded frontend origins, peer-only programme delivery and provisional deployment evidence.
+
+- [037 — Audio and timed words orient the card stream](037-audio-now-timeline.md): candidate peer-only continuous audio, recording-bound transcript/media positions, exclusive sound ownership and explicit return to now; native and owner acceptance remain unqualified.

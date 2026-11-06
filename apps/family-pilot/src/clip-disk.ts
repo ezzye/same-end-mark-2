@@ -291,6 +291,11 @@ export function createClipDisk() {
     return { enable, rebind, save, authorize, load, readClip, clear, discard, discardById, expire, close, has(id: string) {
             const c = entries.get(id);
             return !!c && c.card.expiresAtMs > Date.now() && !revoked;
+        }, debugDescribe(id: string) {
+            const item=entries.get(id);
+            if(!item)return undefined;
+            // Index-only observation: this does not read or verify disk payloads.
+            return {validNow:!revoked&&item.card.expiresAtMs>Date.now(),indexed:true,descriptors:item.descriptors.slice(0,97).map(d=>({kind:d.kind,infoHash:d.infoHash,sha256:d.sha256})),truncated:item.descriptors.length>97};
         }, hasHash(hash: string) {
             return !revoked && [...entries.values()].some(x => x.card.expiresAtMs > Date.now() && x.descriptors.some(d => d.infoHash === hash));
         }, hashes() {
