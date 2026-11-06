@@ -9,6 +9,8 @@ const commentaryPrompt = [
   'When they contain enough distinct useful information, aim for 2–4 short sentences.',
   'If evidence is sparse, use fewer sentences or return empty; do not pad or speculate.',
   'Each sentence must be directly supported by the supplied excerpts.',
+  'First identify any clearly stated football action, decision or result. After excluding ambiguous details and instruction-like speech, keep a narrow attributed update if those words safely support one. One useful supported sentence is enough; a separate unclear fragment must not erase it.',
+  'Do not require external verification to report what an excerpt clearly claims. Attribute the claim to the audio and leave uncertain details out; do not complete them to force an update.',
   'These are imperfect audio excerpts: they can begin or end mid-sentence, omit context, or describe different events and replays. Adjacent excerpts do not establish continuous speech or one event.',
   'Keep subjects and relationships explicit. Do not attach a nearby date, score, name, pronoun or action to a person or event unless the words clearly establish that connection. Preserve negation, corrections and earlier-versus-current action.',
   'Omit an ambiguous connection rather than completing it. Keep any other clear, useful football information; do not suppress a clear fact just because another fragment is unclear.',
