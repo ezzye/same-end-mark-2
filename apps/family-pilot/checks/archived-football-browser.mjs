@@ -1,4 +1,5 @@
 import {publicAppAssets,allowedPublicRequest,cleanAppHash,verifyEditorPolicy} from './public-app-assets.mjs';
+import {installEditorBlobRegistry} from './editor-blob-registry.mjs';
 // Public-only, bounded archive-football acceptance. Source and report are private local artifacts.
 // Requires PILOT_PUBLIC=1, PILOT_BROWSER, PILOT_VERSION, PILOT_REPORT,
 // PILOT_DEPLOYMENT_FILE, PILOT_SECRET_FILE and PILOT_FOOTBALL_FIXTURE_JSON.
@@ -59,7 +60,7 @@ assert.equal(manifest.title, "Same End Archived Football Test");
 assert.equal(manifest.durationSeconds, 90);
 assert(manifest.archival === true && manifest.generatedNarration === true && manifest.repeatedSameGoal === true, "archive and generated narration labels required");
 assert.deepEqual([manifest.expectedScore?.home, manifest.expectedScore?.away, manifest.expectedScore?.homeScore, manifest.expectedScore?.awayScore], ["Qatar", "Ecuador", 0, 1]);
-const files = [.../* @__PURE__ */ new Set([...await walk("src"), ...await walk("dist"), ...await walk("infra"), ...(await readdir(".")).filter((n) => n.endsWith(".mjs") || n.endsWith(".mts")), "index.html", "package-lock.json", "checks/archived-football-browser.mjs", "checks/public-app-assets.mjs", "scripts/prepare-pages.mjs", "checks/caption-presentation-assertions.mjs", "checks/owned-browser.mjs", "checks/owned-browser-safety.mjs", "checks/owned-process-native.c", "checks/owned-process-native-state.mjs", executablePath, process.execPath, manifestPath, manifest.htmlPath, manifest.videoPath, manifest.narrationPath])];
+const files = [.../* @__PURE__ */ new Set([...await walk("src"), ...await walk("dist"), ...await walk("infra"), ...(await readdir(".")).filter((n) => n.endsWith(".mjs") || n.endsWith(".mts")), "index.html", "package-lock.json", "checks/archived-football-browser.mjs", "checks/editor-blob-registry.mjs", "checks/public-app-assets.mjs", "scripts/prepare-pages.mjs", "checks/caption-presentation-assertions.mjs", "checks/owned-browser.mjs", "checks/owned-browser-safety.mjs", "checks/owned-process-native.c", "checks/owned-process-native-state.mjs", executablePath, process.execPath, manifestPath, manifest.htmlPath, manifest.videoPath, manifest.narrationPath])];
 const hashes = async () => Object.fromEntries(await Promise.all(files.map(async (p) => [p, hash(await readFile(p))]))), before = await hashes();
 const start = Date.now(), deadline = start + 24e4, remaining = () => Math.max(1, deadline - Date.now());
 const runAbort = new AbortController();
@@ -113,11 +114,14 @@ async function captureEditorMedia(page,selector,name,clipId,expectedBytes,expect
     const media=document.querySelector(selector),row=media?.closest('li'),url=media?.currentSrc;
     const selected=()=>media===document.querySelector(selector)&&media.currentSrc===url&&row===media.closest('li')&&(expectVideo?row?.dataset.entryType==='clip'&&row.dataset.clipId===clipId&&row.dataset.local==='true':row?.dataset.entryType==='audio'&&row.dataset.parentClipId===clipId);
     if(!url?.startsWith('blob:')||!selected())throw Error('selected local media identity unavailable');
-    const blob=await (await fetch(url)).blob();if(!blob.size||blob.size>limit)throw Error('local blob exceeds limit');
-    const result=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(Error('blob read failed'));reader.readAsDataURL(blob)});
-    if(!selected())throw Error('selected media identity changed during export');return result;
+    const registry=window.editorBlobRegistry;if(!registry)throw Error('editor blob registry unavailable');
+    const blob=registry.get(url);if(!(blob instanceof Blob)||!blob.size||blob.size>limit)throw Error('local blob exceeds limit');
+    const bytes=new Uint8Array(await blob.arrayBuffer());if(bytes.length!==blob.size||bytes.length>limit)throw Error('local blob length changed');
+    if(!selected()||!registry.isActive(url,blob))throw Error('selected media identity changed during export');
+    // Chunk conversion avoids argument limits; no fetch, network request or CSP exception.
+    let binary='';for(let i=0;i<bytes.length;i+=32768)binary+=String.fromCharCode(...bytes.subarray(i,i+32768));return btoa(binary);
   },{selector,clipId,limit:editorMediaLimit,expectVideo}),'editor media export',15000);
-  assert(typeof encoded==='string'&&encoded.includes(','),'editor blob encoding unavailable');const bytes=Buffer.from(encoded.slice(encoded.indexOf(',')+1),'base64');assert.equal(bytes.length,expectedBytes,'selected blob length differs from signed descriptor');if(expectedHash)assert.equal(hash(bytes),expectedHash,'audio blob differs from signed descriptor');
+  assert(typeof encoded==='string'&&encoded.length>0,'editor blob encoding unavailable');const bytes=Buffer.from(encoded,'base64');assert.equal(bytes.length,expectedBytes,'selected blob length differs from signed descriptor');if(expectedHash)assert.equal(hash(bytes),expectedHash,'audio blob differs from signed descriptor');
   assert(await editorDiskBytes()+bytes.length<=editorLimit,'editor evidence exceeds disk limit');const path=editorDir+'/'+name;
   try{
     await writeFile(path,bytes,{mode:0o600,flag:'wx'});
@@ -171,6 +175,7 @@ async function run() {
     const context = await bounded(owner.browser.newContext({ viewport: host2 ? { width: 1280, height: 900 } : { width: 390, height: 844 }, hasTouch: !host2, ...(!host2&&editorMode?{recordVideo:{dir:editorDir,size:{width:390,height:844}}}:{}) }), "context");
     contexts.push(context);
     await context.addInitScript({ content: inspector });
+    if(editorMode&&!host2)await context.addInitScript(installEditorBlobRegistry);
     if(editorMode&&!host2)await context.addInitScript(()=>{
       // Conceal the invitation field for every captured viewer frame.
       document.addEventListener('DOMContentLoaded',()=>{const st=document.createElement('style');st.textContent='#invite-input,#invite-output{-webkit-text-security:disc!important;color:transparent!important}';document.head.append(st);const root=document.querySelector('#room-timeline');if(!root)return;
