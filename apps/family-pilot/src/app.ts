@@ -133,17 +133,18 @@ const clipVideo=$<HTMLVideoElement>('clip-player');
 clipVideo.muted=true;
 let streamSoundEnabled=false;
 const mediaAnchoring=createMediaAnchoring($('session-panel'));
+const videoFollowing=mediaAnchoring.owner('video'),audioFollowing=mediaAnchoring.owner('audio');
 const composerScrollReserve=createComposerScrollReserve([$('chat-text'),$('chat-name')],$('room-rail'));
 const clipStage=createClipCardStage({
  playback:$('clip-playback'),media:clipVideo,parking:$('clip-player-parking'),timeline:$('room-timeline'),
  jump:$<HTMLButtonElement>('stream-playing-jump'),target:selection=>timelineView.mediaTarget(selection),
  ready:()=>!!clipVideo.getAttribute('src')&&!clipVideo.classList.contains('hidden'),
  ownsDirectorScroll:()=>directorScroll.ownsWindow(),moveOwned:target=>directorScroll.move(target,'nearest'),
- onFollowingMediaChange:mediaAnchoring.owner('video'),
+ onFollowingMediaChange:active=>{videoFollowing(active);timelineView.refreshLatest()},
 });
 const clipAudio=$<HTMLAudioElement>('clip-audio-player');
 clipAudio.muted=true;
-const audioStage=createClipCardStage({playback:$('audio-playback'),media:clipAudio,parking:$('audio-player-parking'),timeline:$('room-timeline'),jump:$<HTMLButtonElement>('stream-audio-jump'),target:selection=>timelineView.audioMediaTarget(selection.clipId),ready:()=>!!clipAudio.getAttribute('src'),ownsDirectorScroll:()=>directorScroll.ownsWindow(),moveOwned:target=>directorScroll.move(target,'nearest'),onFollowingMediaChange:mediaAnchoring.owner('audio')});
+const audioStage=createClipCardStage({playback:$('audio-playback'),media:clipAudio,parking:$('audio-player-parking'),timeline:$('room-timeline'),jump:$<HTMLButtonElement>('stream-audio-jump'),target:selection=>timelineView.audioMediaTarget(selection.clipId),ready:()=>!!clipAudio.getAttribute('src'),ownsDirectorScroll:()=>directorScroll.ownsWindow(),moveOwned:target=>directorScroll.move(target,'nearest'),onFollowingMediaChange:active=>{audioFollowing(active);timelineView.refreshLatest()}});
 function streamStatus(text:string){
  for(const id of ['watch-status','stream-status']){const element=$(id);if(element)element.textContent=text;}
 }
@@ -213,7 +214,7 @@ async function shareMatch(publish:()=>Promise<unknown>){const generation=session
 function renderScoreboard(latest:MatchUpdate|null|undefined){const board=document.getElementById('scoreboard');if(!board)return;const score=latest?.kind==='score'?latest.score:null;board.classList.toggle('hidden',!score);if(!score||!latest)return;const set=(id:string,text:string)=>{const node=document.getElementById(id);if(node&&node.textContent!==text)node.textContent=text};set('scoreboard-home',score.home);set('scoreboard-goals',`${score.homeGoals}–${score.awayGoals}`);set('scoreboard-away',score.away);const sent=streamTime(latest.issuedAtMs);set('scoreboard-meta',`Sharer’s score${score.minute===null?'':` · their minute ${score.minute}′`}${sent.source==='shared'?` · sent ${sent.label}`:''} · may be out of date`);board.setAttribute('aria-label',`Sharer’s score: ${score.home} ${score.homeGoals}, ${score.away} ${score.awayGoals}; may be out of date`)}
 function renderMatch(){const visible=!!role&&roomProfile===CHAT_ROOM_PROFILE;$('match-panel').classList.toggle('hidden',!visible);renderScoreboard(visible?matchRoom.score():null);if(!visible)return;const connected=ws?.readyState===WebSocket.OPEN&&(role==='host'||[...chatReady].some(id=>peers.get(id)?.role==='host'));ensureMatchView().render({host:role==='host',latest:matchRoom.score(),connected,pending:matchPending});$<HTMLButtonElement>('match-refresh').disabled=!visible||!connected;$('match-status').textContent=matchNotice||(connected?'Scores and notes are supplied by the sharer and may be out of date. Request updates if needed.':'Waiting for the sharer. Retained scores and notes may be out of date.')}
 $('match-refresh').onclick=()=>{matchNotice='';for(const id of chatReady)if(role==='host'||peers.get(id)?.role==='host')matchRoom.ready(id)};
-function renderTimeline(){clipDescriptions.clear();for(const entry of clipCaptions.list())clipDescriptions.set(entry.clipId,entry);renderMatch();commentary.observe(transcripts.list());commentaryController.observe();for(const image of stills.list())timeline.addImage(image);for(const asset of audioAssets.list())timeline.addAudio(asset);timelineView.render(timeline.reconcile(feed.entries,clips.list(),transcripts.list(),commentary.list(),matchRoom.list(),replays.list(),stills.list(),audioAssets.list()));renderClipContext();clipStage.update(viewer.selection);audioStage.update(audioPlayer.selection);renderStreamControls();director.revalidate()}
+function renderTimeline(){clipDescriptions.clear();for(const entry of clipCaptions.list())clipDescriptions.set(entry.clipId,entry);renderMatch();commentary.observe(transcripts.list());commentaryController.observe();for(const image of stills.list())timeline.addImage(image);for(const asset of audioAssets.list())timeline.addAudio(asset);timelineView.render(timeline.reconcile(feed.entries,clips.list(),transcripts.list(),commentary.list(),matchRoom.list(),replays.list(),stills.list(),audioAssets.list()));renderClipContext();clipStage.update(viewer.selection);audioStage.update(audioPlayer.selection);renderStreamControls();timelineView.refreshLatest();director.revalidate()}
 
 
 type ClipCapture={generation:number;request:number;controller:AbortController;release?:()=>void;publisher?:Publisher;timer?:ReturnType<typeof setTimeout>;objects:MediaInput[];bytes:number;startedAt:number;finishing:boolean;failed?:Error};

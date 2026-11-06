@@ -184,9 +184,15 @@ The [qualification record](../../docs/automatic-delivery-2026-11-05.md) distingu
 
 ### Football card-stream look
 
-[ADR-035](../../docs/decisions/035-card-stream-look.md) gives the stream a dark "night match" look. Every card hangs off a time spine: the signed sharing time, or for chat, transcript and AI text the time this device showed it (never the match clock). Entry types have their own shapes: score bands, programme-style sharer's notes, transcript speech bubbles, light AI commentary cards and compact chat lines. The sharer's latest score is pinned under the header. A clip's own picture and sound cards that follow it are drawn as parts of one moment. Viewers see the stream first; the sharer's controls sit in a rail beside it from 1,100 px.
+[ADR-035](../../docs/decisions/035-card-stream-look.md) gives the stream the approved dark "night match" look. Cards use signed sharing times, local accepted chat-arrival times or first-display times for unsigned transcript/AI text; none is the match clock. Score bands, sharer's notes, transcript bubbles, light AI commentary and compact chat are visually distinct. A clip's immediately following picture and sound entries are grouped as one moment while retaining separate signed entries, controls and media targets.
 
-The two typefaces (Atkinson Hyperlegible and Barlow Condensed, SIL OFL 1.1, licences in `assets/fonts/`) are pinned in `font-assets.mjs` and served from this origin by `server.mjs`, the AWS handler and the deploy package. `checks/font-assets.test.mjs` and `checks/moment-roles.test.mjs` run in `npm test`. The owned native browser gates listed in the ADR still need a macOS run before release.
+The scoreboard sticks only at widths of at least 1,100 px and heights of at least 700 px; smaller screens keep it in normal flow. The message box and controls rail remain in normal flow. Player, reader and director geometry uses the actual readable viewport. Viewers see the stream first; the sharer's rail sits beside it on wide screens.
+
+Plainer wording retains uncertainty, sampled ranges, original captions, provider/source details and delivery receipts. Words/Picture/Sound/Video chips distinguish local copies from participant reports, without claiming decode or playback. The delivery-hold note uses the existing automatic allowance decision, not a speed test. Consecutive chat messages in one known local arrival minute share a visible time while retaining each message's accessible time. The same latest button counts new top-level cards below a reader without counting receipt changes or grouped moment parts. It floats where there is safe space and otherwise remains in normal flow; it does not resume a paused player.
+
+Atkinson Hyperlegible and Barlow Condensed (SIL OFL 1.1, licences in `assets/fonts/`) use five pinned WOFF2 assets in `font-assets.mjs`, served only from the app origin. Build, server, deploy-package and release-browser checks cover those exact assets and their size, type and hashes.
+
+The ADR preserves original Linux results, failed Mac runs and subsequent scoped fixes. Final-source Mac gates and public release verification are required before release claims. The independent [stream Editor](../../docs/verification/card-stream-editor.md) reviews actual content for clarity, grammar, source fidelity, chronology and engagement; reading, watching and listening are separate states. Physical devices, screen readers, full matches and owner enjoyment remain separate acceptance.
 
 ### Same-card layout shifts
 

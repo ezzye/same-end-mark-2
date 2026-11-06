@@ -1,6 +1,6 @@
 # ADR-035: A football look for the card stream
 
-Status: implemented on branch `claude/card-stream-look` with component and rendered-page evidence from a Linux cloud workspace. The macOS-owned native browser gates, deployment and owner acceptance are not yet run; see Verification and limits.
+Status: the owner branch is integrated on `feature/card-stream-look-20261106`, with the scoped Mac checkpoints below. Final-source full qualification, deployment and public verification remain pending. Physical-device, screen-reader and owner acceptance are separate.
 
 ## Problem
 
@@ -16,13 +16,13 @@ The owner reviewed and approved a design canvas before implementation ("Same End
 
 ## Decision
 
-Apply a visual layer over the existing stream. Ids, data attributes, controls, card order and card wording are unchanged, because component and native checks rely on them.
+Apply the approved visual layer over the existing stream, preserving signed entries, media targets, controls and source semantics. The separately checked wording and presentation follow-ups below update their relevant tests without merging transfer, decode and playback states.
 
 **Palette and type.** A dark "night match" palette: page `#0c2a1e`, panels `#133d2c`, rules `#2a5a44`, text `#f2f4ea`, AI commentary `#e8eedf` only, delivery and focus `#8fe0b0`, sharer's notes and replays `#e8c97a`, and a home colour `#c8201b` for score bands and the scarf stripe. Barlow Condensed is used for the score, team names, card titles and times; Atkinson Hyperlegible for everything people and the AI write.
 
 **Fonts.** The page's Content-Security-Policy allows fonts only from its own origin, so five Latin WOFF2 files (about 98 KB, SIL OFL 1.1, from Fontsource 5.3.0) are pinned by size and SHA-256 in `font-assets.mjs`. `build.mjs` verifies and copies them to `dist/fonts`; `server.mjs`, the AWS handler (`readFontAsset`) and the deploy package serve only those exact paths. Licences are in `assets/fonts/`.
 
-**Time spine.** Each card shows a time beside a vertical rule. It is the signed sharing time (`issuedAtMs`) for clips, replays, pictures, audio and sharer updates. Chat, transcript and AI entries carry no signed time, so they show when this device first displayed them, marked `data-time-source="arrived"` and drawn in a dimmer colour. The spine is never presented as the match clock; the only match minute shown is one the sharer typed.
+**Time spine.** Each card shows a time beside a vertical rule. It is the signed sharing time (`issuedAtMs`) for clips, replays, pictures, audio and sharer updates. Chat, transcript and AI entries carry no signed time. Chat uses its local accepted arrival; unsigned transcript and AI entries use their first display on this device. These are marked `data-time-source="arrived"` and drawn in a dimmer colour. The spine is never presented as the match clock; the only match minute shown is one the sharer typed.
 
 **Shapes by entry type.** Score updates are full-width bands in the home colour; sharer's notes use a programme-note rule; transcripts are speech bubbles; AI commentary is the only light card; chat lines are compact rows without a box; replays are outlined; media is rounded. Secondary actions inside cards are outlined, while Play and Listen stay prominent.
 
@@ -35,7 +35,7 @@ Apply a visual layer over the existing stream. Ids, data attributes, controls, c
 ## Rejected for now
 
 - **Rebuilding clip, picture and audio as one DOM card.** This would change the media targets, director candidates, replay handling and many native checks. The presentational grouping gives fans one moment without that risk.
-- **Rewording cards** ("Accepted by…", "DeepSeek", "Heard in sampled clip audio", delivery states). Checks assert this text and it carries agreed disclosures. Plainer wording is a separate change that must update those checks.
+- **Rewording cards in the original visual commit.** This was deferred to a separate change because it carries source and delivery disclosures. Step 2.1 below now records that checked wording change.
 - **Reactions, polls and goal moments.** These are new features, not a look.
 
 ## Verification and limits
@@ -47,9 +47,9 @@ On commit `bfdc22d`, in a Linux cloud workspace with Node 22 and Chrome for Test
 - All `checks/*.test.mjs` files: 1,224 of 1,226 passed. The two failures, `owned-process-memory` (needs the macOS native helper) and one `transcript-peer-recovery` congestion case, failed identically on unmodified `main` (`1c7898a`) in the same workspace.
 - The real app ran in test mode with a sharer and a 390 px viewer. Join, chat, score and note cards, the pinned scoreboard and the controls rail worked with no page errors. No clip was produced: this browser's H.264 encoder rejected preparation ("Video encoder returned an invalid preparation packet"). So clip, picture, sound, transcript and AI cards were checked by rendering the real `createTimelineView` with fictional sample entries in the restyled page, at 390 px and 1,440 px, for both a viewer and the sharer.
 
-Not run, and required before release:
+At the original Linux handoff these were not run and were required before release. The subsequent Mac checkpoints are recorded below; final-source release qualification must still cover the full list in the task brief:
 
-- The owned native browser gates, which need macOS: at least `viewer-layout-browser`, `card-stream-browser`, `automatic-stream-browser`, `clip-leanback-browser`, `media-anchoring-browser`, `local-transcription-browser` and `football-story-browser`. The pinned scoreboard and the bottom message box cover part of the viewport, and the stream now sits one element deeper (`#room-main`). Media following, reader anchoring and "visible" geometry must be re-qualified.
+- The owned native browser gates, which need macOS: at least `viewer-layout-browser`, `card-stream-browser`, `automatic-stream-browser`, `clip-leanback-browser`, `media-anchoring-browser`, `local-transcription-browser` and `football-story-browser`. The original sticky bars and deeper nesting required reader and player checks. The integration now keeps the message box in normal flow and measures the actually stuck wide-screen scoreboard; final-source media following and geometry still need qualification.
 - Deployment and `npm run test:release`. The deploy package now includes `fonts/`, and the release comparison should cover the five font paths as well as `/` and `/app.js`.
 - Physical phones, screen readers and owner acceptance.
 
@@ -80,3 +80,9 @@ The standard suite passed 145/145; focused viewer/anchor/lifecycle checks and a 
 Accepted chat entries record a local arrival time once; it is never added to the text/acknowledgement wire format. Consecutive messages in the same absolute and local minute share one visible time. An intervening item, another minute/day/offset or unknown arrival breaks the group. Each message retains its own time in the accessibility tree; receipt updates do not re-time entries or replace controls. Unknown legacy entries keep their first-render Arrived time and are not grouped by an invented common time. Help distinguishes chat acceptance from first display for unsigned transcript/AI entries; neither is the match clock.
 
 The standard suite passed 148/148, with focused wire, stable receipts, keyed rows, interleaving, missing times and day/daylight-saving cases. `look-chat1-geometry` passed 11/11, including real chat time-spine checks and deterministic synthetic grouping/interleaving cases. The separate critic found no source blocker. Retaining text in the DOM is not a completed real screen-reader test; physical-device and owner acceptance remain open.
+
+## New-below control (Step 2.5)
+
+The existing latest button can float while a reader has newly arrived cards below the viewport. The count excludes grouped moment parts and updates inside existing cards, and is pruned when cards are seen, expire, or become grouped. The same button returns to its ordinary position when it no longer needs to float. Placement avoids visible media, the composer and the focused control. If protected content leaves no unobstructed space for the button, it stays in the stream's normal flow; in that limited case the button can be offscreen until the reader reaches it. Browser geometry and accessibility acceptance remain separate from component checks.
+
+The standard suite passed 151/151 and focused observer/layout checks passed. `look-latest2-geometry` passed 13/13, including a real peer-chat arrival after trusted wheel input, stable reader position, trusted Latest activation with retained visible focus, and unchanged player identity/mute/pause. Other placement cases use explicit synthetic state; they are not media-playback evidence. The earlier `look-latest1-geometry` timed out at the 360-second outer limit with no final JSON. Its normal exit/cleanup is unknown; a subsequent native census found all recorded identities absent and no CFT processes, with the private profile retained. A competing test-view/button observer loop was the source hypothesis; the stack diagnostic yielded no frames. The fixture button was isolated and production observers ignore their own button mutations, with a bounded regression and fresh successful run. This supports the fix without proving the original hang's exact cause. Page evaluations now have a bounded wait so a future stalled evaluation can reach test cleanup before the outer deadline.

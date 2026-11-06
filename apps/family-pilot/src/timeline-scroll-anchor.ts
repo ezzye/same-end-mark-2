@@ -11,7 +11,7 @@ export function captureTimelineScroll(container:HTMLElement,candidates:readonly 
  const active=doc.activeElement,activeRect=active&&active!==doc.body&&active!==doc.documentElement?active.getBoundingClientRect():undefined;
  const {top,bottom}=readableViewport(container);
  const score=doc.getElementById?.('scoreboard');
- const focusBounds=score?.contains(active)?{top:0,bottom:height}:container.contains?.(active)?{top,bottom}:readableViewport(container,false);
+ const focusBounds=score?.contains(active)?{top:0,bottom:height}:container.contains?.(active)?{top,bottom}:readableViewport(container,false,active||undefined);
  const focused=!!activeRect&&rectVisible(activeRect,focusBounds.top,focusBounds.bottom);
  const visible=candidates.filter(node=>node.isConnected).map(node=>({node,rect:node.getBoundingClientRect()})).filter(x=>x.rect.height>0&&x.rect.bottom>top&&x.rect.top<bottom);
  // Use the card at the centre of the visible reading area, not the top of
