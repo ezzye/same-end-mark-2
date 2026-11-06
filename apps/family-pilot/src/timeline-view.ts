@@ -13,7 +13,7 @@ import {stillId,type ClipStillCard} from './clip-still-contract';
 import type {ClipAudioAssetCard} from './clip-audio-asset-contract';
 import {clipPresentation,clipMomentTitle,clipMomentReference,sharedClipTime} from './clip-presentation';
 import {directorEntryEligible,directorWordCount,directorStillCurrent,type DirectorCandidate} from './stream-director-policy';
-import {captureTimelineScroll,restoreTimelineScroll,scrollTimelineLatest} from './timeline-scroll-anchor';
+import {captureTimelineScroll,restoreTimelineScroll,scrollTimelineLatest,captureExplicitLayoutAnchor} from './timeline-scroll-anchor';
 
 export type ClipAction='get'|'skip'|'play';
 export type ClipState={available:number;local:boolean;busy:boolean;card?:ClipCard;replayAllowed?:boolean;description?:ClipCaptionEntry;picture?:{url?:string;width?:number;height?:number;available:boolean;busy:boolean};momentPicture?:{local:boolean;reported:boolean}};
@@ -251,6 +251,21 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     else if(anchor?.isConnected&&before!==undefined)container.scrollTop+=anchor.getBoundingClientRect().top-before;
     if(preferReaderAnchor)refreshReaderPath();
   }
+  // Preserve the active reader, editor or playing media while the note changes height.
+  // Keep normal media-follow ownership and avoid a permanent spacer.
+  function setDeliveryHold(note:HTMLElement,show:boolean){
+    if(note.hidden===!show)return;
+    const doc=container.ownerDocument,view=doc?.defaultView,active=doc?.activeElement as HTMLElement|null;
+    const visible=(element:Element|null)=>{if(!element||!view)return false;const rect=element.getBoundingClientRect(),style=view.getComputedStyle(element);return rect.height>0&&rect.bottom>0&&rect.top<view.innerHeight&&style.display!=='none'&&style.visibility!=='hidden'};
+    const editor=editingIntent&&active&&isEditing(active)&&visible(active)?active:undefined;
+    const player=mediaFollowing()?[doc?.getElementById('clip-playback'),doc?.getElementById('audio-playback')].map(element=>{const media=element?.querySelector('video,audio') as HTMLMediaElement|null;return element&&container.contains(element)&&media&&!media.paused&&!media.ended&&!media.error&&visible(media)?media:undefined}).find(Boolean):undefined;
+    const explicit=editor||player,restoreExplicit=explicit?captureExplicitLayoutAnchor(container,explicit):undefined;
+    const snapshot=explicit?undefined:captureTimelineScroll(container,[...rows.values()].map(row=>row.element),preferReaderAnchor);
+    note.hidden=!show;
+    if(restoreExplicit){const position=restoreExplicit();if(position!==undefined){ownedScrollY=position;directorScroll?.mark()}}
+    else if(snapshot){const beforeElement=container.scrollTop,position=restoreTimelineScroll(snapshot,false,true);if(position!==undefined)ownedScrollY=position;if(Math.abs(container.scrollTop-beforeElement)>=1)ownedElementScrollTop=container.scrollTop;if(position!==undefined||Math.abs(container.scrollTop-beforeElement)>=1)directorScroll?.mark()}
+    if(preferReaderAnchor)refreshReaderPath();
+  }
   latest.addEventListener('click',()=>{readerIntent=false;editingIntent=false;preferReader(false);const result=scrollTimelineLatest(container);if(result?.surface==='document')ownedScrollY=result.position;else if(result?.surface==='element')ownedElementScrollTop=result.position;else container.scrollTop=container.scrollHeight;directorScroll?.mark()});
   function directorCandidates():DirectorCandidate[]{
     return [...directorItems].reverse().flatMap(item=>{
@@ -272,5 +287,5 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       return [{key:item.key,kind,words,readable,version}];
     });
   }
-  return {render,directorCandidates,directorTarget(key:string){return rows.get(key)?.element},audioMediaTarget(id:string){const row=rows.get(`audio:${id}`);return row?.type==='audio'&&row.element.dataset.parentClipId===id?row.media:undefined},mediaTarget(selection:{clipId:string;replayId?:string}){const row=rows.get(selection.replayId?`replay:${selection.replayId}`:`clip:${selection.clipId}`);return row&&(row.type==='clip'||row.type==='replay')&&((row.type==='clip'&&row.element.dataset.clipId===selection.clipId)||(row.type==='replay'&&row.element.dataset.parentClipId===selection.clipId))?row.media:undefined},announce(kind:'text'|'clip'|'transcript'|'replay'|'audio'){const version=announcementVersion;queueMicrotask(()=>{if(version===announcementVersion){setText(announce,'');setText(announce,kind==='replay'?'An earlier highlight is available again.':kind==='text'?'New message.':kind==='clip'?'New clip.':kind==='audio'?'New clip audio.':'New automatic transcript.')}})},clear(){directorItems=[];announcementVersion++;readerIntent=false;editingIntent=false;preferReader(false);ownedScrollY=undefined;ownedElementScrollTop=undefined;for(const row of rows.values())row.element.remove();rows.clear();setText(announce,'');}};
+  return {render,setDeliveryHold,directorCandidates,directorTarget(key:string){return rows.get(key)?.element},audioMediaTarget(id:string){const row=rows.get(`audio:${id}`);return row?.type==='audio'&&row.element.dataset.parentClipId===id?row.media:undefined},mediaTarget(selection:{clipId:string;replayId?:string}){const row=rows.get(selection.replayId?`replay:${selection.replayId}`:`clip:${selection.clipId}`);return row&&(row.type==='clip'||row.type==='replay')&&((row.type==='clip'&&row.element.dataset.clipId===selection.clipId)||(row.type==='replay'&&row.element.dataset.parentClipId===selection.clipId))?row.media:undefined},announce(kind:'text'|'clip'|'transcript'|'replay'|'audio'){const version=announcementVersion;queueMicrotask(()=>{if(version===announcementVersion){setText(announce,'');setText(announce,kind==='replay'?'An earlier highlight is available again.':kind==='text'?'New message.':kind==='clip'?'New clip.':kind==='audio'?'New clip audio.':'New automatic transcript.')}})},clear(){directorItems=[];announcementVersion++;readerIntent=false;editingIntent=false;preferReader(false);ownedScrollY=undefined;ownedElementScrollTop=undefined;for(const row of rows.values())row.element.remove();rows.clear();setText(announce,'');}};
 }

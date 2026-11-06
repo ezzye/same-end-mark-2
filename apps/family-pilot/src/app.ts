@@ -148,6 +148,7 @@ function streamStatus(text:string){
  for(const id of ['watch-status','stream-status']){const element=$(id);if(element)element.textContent=text;}
 }
 function renderStreamControls(){
+ const hold=role==='viewer'&&roomProfile===CHAT_ROOM_PROFILE&&ws?.readyState===WebSocket.OPEN&&viewer.enabled&&viewer.mode==='highlights'&&!viewer.suspended&&!viewer.held&&!viewer.userPaused&&!viewer.canResume&&!viewer.hasManualIntent&&!viewer.ownership&&viewer.automaticWait?.reason==='delivery-budget';timelineView.setDeliveryHold($('delivery-hold-note'),!!hold);
  const start=$<HTMLButtonElement>('watch-start'),pause=$<HTMLButtonElement>('watch-stop');
  start.hidden=audioPlayer.ownsPlayback?!audioPlayer.canResume:viewer.enabled&&!viewer.userPaused;start.textContent=audioPlayer.ownsPlayback?'Resume audio':'Resume clips';pause.textContent=audioPlayer.ownsPlayback?'Pause audio':'Pause clips';pause.hidden=audioPlayer.ownsPlayback?audioPlayer.canResume:!viewer.enabled;
  const resume=$<HTMLButtonElement>('audio-resume');resume.hidden=!audioPlayer.canResume;resume.disabled=!audioPlayer.canResume;

@@ -62,3 +62,10 @@ export function scrollTimelineLatest(container:HTMLElement):{surface:'document'|
  const last=container.lastElementChild;if(!last)return;
  last.scrollIntoView({block:'end'});correctReadableScroll(container,last as HTMLElement);return {surface:'document',position:viewport.scrollY};
 }
+
+/** Preserve a specifically selected visible player or editor across a synchronous
+ * layout change above the timeline. This does not alter normal media-follow rules. */
+export function captureExplicitLayoutAnchor(container:HTMLElement,anchor:Element):()=>number|undefined {
+ const view=container.ownerDocument?.defaultView,top=anchor.getBoundingClientRect().top,windowY=view?.scrollY,elementY=container.scrollTop;
+ return ()=>{if(!view||windowY===undefined||!anchor.isConnected||Math.abs(view.scrollY-windowY)>1||Math.abs(container.scrollTop-elementY)>1)return;const delta=anchor.getBoundingClientRect().top-top;if(!Number.isFinite(delta)||Math.abs(delta)<1)return;view.scrollBy(0,delta);return view.scrollY};
+}
