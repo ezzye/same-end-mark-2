@@ -19,6 +19,21 @@ for (const path of [reportPath, ...["-source.png", "-viewer.png", "-clip.png", "
   if (e.code !== "ENOENT") throw e;
 }
 const hash = (b) => createHash("sha256").update(b).digest("hex"), walk = async (d) => (await readdir(d, { recursive: true, withFileTypes: true })).filter((x) => x.isFile()).map((x) => (x.parentPath || x.path) + "/" + x.name);
+// Hash the array as transmitted, including JSON whitespace and signed fields.
+function rawProofArray(raw) {
+  const match = /"transcripts"\s*:\s*\[/.exec(raw);
+  assert(match, "signed proof array absent");
+  const start = match.index + match[0].lastIndexOf("[");
+  let depth = 0, quoted = false, escaped = false;
+  for (let i = start; i < raw.length; i++) {
+    const c = raw[i];
+    if (quoted) { if (escaped) escaped = false; else if (c === "\\") escaped = true; else if (c === '"') quoted = false; }
+    else if (c === '"') quoted = true;
+    else if (c === "[") depth++;
+    else if (c === "]" && --depth === 0) return raw.slice(start, i + 1);
+  }
+  throw Error("unterminated signed proof array");
+}
 const manifestBytes = await readFile(manifestPath), manifest = JSON.parse(manifestBytes), assetHashes = { manifest: hash(manifestBytes) };
 let html;
 for (const [name, pathField, hashField] of [["html", "htmlPath", "htmlSha256"], ["video", "videoPath", "videoSha256"], ["narration", "narrationPath", "narrationSha256"]]) {
@@ -221,6 +236,7 @@ async function run() {
             const validated = purpose === "commentary" ? validateCommentaryInput(body.transcripts, body.roomId, body.sourceKey) : validateClipCaptionInput(body.transcripts, body.roomId, body.sourceKey);
             assert(validated.every((t) => !t.text.includes("archive-private-marker")));
             const entry = { purpose, status: "pending", inputCount: validated.length, inputText: validated.map((t) => t.text.slice(0, 180)) };
+            if (purpose === "clip-caption") Object.assign(entry, { clipId: validated[0].clipId, requestId: body.requestId, signedProofArraySha256: hash(Buffer.from(rawProofArray(raw), "utf8")) });
             observations.ai.push(entry);
             request.__archive = { purpose, transcripts: validated, requestId: body.requestId, entry };
           } catch {
@@ -257,6 +273,11 @@ async function run() {
         entry.status = response.status();
         try {
           const body = await response.json();
+          if (entry.status < 200 || entry.status >= 300) {
+            entry.errorClassification = entry.status === 503 && body && typeof body === "object" && !Array.isArray(body) && Object.keys(body).length === 1 && body.code === "COMMENTARY_FAILED" ? "COMMENTARY_FAILED" : "unclassified";
+            entry.evidenceValid = false;
+            return;
+          }
           assert(body && body.requestId === info.requestId && body.result, "AI response correlation failed");
           const v = validateCommentaryResult(body.result, info.transcripts, info.purpose);
           entry.outputText = v.text.slice(0, 400);
@@ -264,6 +285,7 @@ async function run() {
           entry.evidenceValid = true;
         } catch {
           entry.evidenceValid = false;
+          if (entry.status < 200 || entry.status >= 300) entry.errorClassification = "unclassified";
         }
       })();
       responses.push(task);
