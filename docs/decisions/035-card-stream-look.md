@@ -1,6 +1,6 @@
 # ADR-035: A football look for the card stream
 
-Status: the owner branch is integrated on `feature/card-stream-look-20261106`, with the scoped Mac checkpoints below. Final-source full qualification, deployment and public verification remain pending. Physical-device, screen-reader and owner acceptance are separate.
+Status: the owner branch is integrated. Final-source checks and the scoped public release checks passed; the application release was deployed. Physical-device, screen-reader, full-match and owner acceptance remain separate and open. See the [6 November release evidence](../card-stream-release-2026-11-06.md).
 
 ## Problem
 
@@ -90,3 +90,16 @@ The standard suite passed 151/151 and focused observer/layout checks passed. `lo
 The first final full component run (`look-final1-components`) passed 1,334 of 1,347 with 13 failures and unchanged inputs. Twelve failures came from two older app fixtures missing the native button `dataset`/style API used when clearing the new control; their forwarding and picture assertions were retained while making the fake elements coherent. A media-anchoring wiring assertion expected the old direct-callback syntax; it now checks both named owner bindings and wrapper forwarding, retaining the independent two-owner behavior test. The three affected files passed 21/21 after test-only corrections; the complete suite still requires a fresh pass. No production code was changed for these fixture corrections.
 
 `look-final1-card-stream` passed the first six checks then failed an unlabelled strict comparison before the second capture, in `later-unmuted-video`; source inputs were unchanged and owned cleanup passed. The captured state had one ended capture and no second capture. This is consistent with the immediate scheduled oscillator-value assertion but does not prove which comparison failed. The generated fixture now records context/time/frequency state and waits for an actual running source analyser signal at 660 Hz before capture two. The peer-side 55-second bound, distinct old-ID exclusion, same player/source identity, decoded 660 Hz/RMS/frame progression and cleanup remain required. Primitive assertion values are retained for future diagnosis. This is a test-source precondition change, not a product or audio-quality fix; a fresh native pass is required.
+
+## Final source and public release (6 November 2026)
+
+PR 93 merged as `2eac4fa`; application bundle hash prefix `74445ae` passed 1,347/1,347 component checks, 151 standard checks, type checking, build and documentation checks. All twelve scoped browser gates (the eleven owner-requested gates named in the dated release ledger plus geometry), the strict caption cases (18), and the new-below readability cases (6) passed against final source `b240ad3`. The downloaded deployment archive contained 22 payload entries; 20 served assets, including all five pinned fonts, matched the expected source. Deployment at 12:32 UTC was followed by passing public A/V checks at Lambda.
+
+The earlier component failures, geometry timeout and first `later-unmuted-video` failure above remain part of the evidence. They were not deleted or rewritten as passes. The later final-source results include the described test-fixture and harness corrections. The 22 archive entries and 20 served assets are different scopes; the counts do not imply that every archive entry is served.
+
+These results cover the recorded source, gate and public A/V checks. Programme media remains peer-to-peer. They do not establish broad transfer, decode or playback reliability, separate-network operation, physical-device or speaker acceptance, screen-reader use, full-match continuity, or owner enjoyment.
+
+
+### Replay disclosure found in actual editorial review
+
+Actual public card-stream capture and the independent Editor found that a replay's AI caption was visible while its source/uncertainty text was only inside closed details. PR 97 (`e2e5e0d`) moves that existing disclosure directly after the caption, keeping timing/original text in details and preserving media ownership and controls. Its source checks passed 1,360/1,360 components and 160 standard checks, plus types/build/docs; affected native replay (8) and layout (13) checks passed on the frozen source. The fresh public 14-check run and separate full-card Editor review confirmed the disclosure with details closed; caption text matched its gateway response and did not claim a second goal. Details are in the dated release ledger. This UI correction does not improve speech recognition or establish the overall football experience; actual transcript name/score errors remain an editorial finding.
