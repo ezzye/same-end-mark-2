@@ -2,6 +2,7 @@ import {build} from 'esbuild';
 import {readFile, mkdir, writeFile, readdir} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {ASR_MODEL, ASR_RUNTIME, ASR_HTTP_ASSETS} from './asr-assets.mjs';
+import {FONT_ASSETS} from './font-assets.mjs';
 import './scripts/patch-mediabunny.mjs';
 
 // Distribute the complete notices with the bundled verifier, even when the
@@ -28,6 +29,13 @@ for (const [path, asset] of Object.entries(ASR_HTTP_ASSETS)) {
   if (!asset.vendor) continue;
   const bytes = await readFile(new URL('../../transcription/vendor/' + asset.vendor, import.meta.url));
   if (createHash('sha256').update(bytes).digest('hex') !== asset.sha256) throw Error('Pinned transcription runtime changed.');
+  await writeFile('dist' + path, bytes);
+}
+// Pinned card-stream typefaces (ADR-035), served from this origin only.
+await mkdir('dist/fonts', {recursive:true});
+for (const [path, asset] of Object.entries(FONT_ASSETS)) {
+  const bytes = await readFile(new URL('./assets' + path, import.meta.url));
+  if (bytes.length !== asset.bytes || createHash('sha256').update(bytes).digest('hex') !== asset.sha256) throw Error('Pinned font changed.');
   await writeFile('dist' + path, bytes);
 }
 for (const [entry, path] of [['src/transcription-worker.ts', ASR_RUNTIME.worker], ['src/transcription-audio-worklet.ts', ASR_RUNTIME.worklet]]) {

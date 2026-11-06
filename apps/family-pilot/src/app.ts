@@ -35,7 +35,8 @@ import {createClipContextMoments, type ClipLocalContext} from './clip-context-mo
 import {createTranscriptCueContext} from './transcript-cue-context';
 import {createStoryConnection} from './story-connection';
 import {createRoomTimeline} from './room-timeline';
-import {createTimelineView} from './timeline-view';
+import {createTimelineView,streamTime} from './timeline-view';
+import type {MatchUpdate} from './match-contract';
 import {createClipRoom} from './clip-room';
 import {CLIP_MAX_BYTES,CLIP_MAX_OBJECTS} from './clip-contract';
 import {startChatKeepalive} from './chat-keepalive';
@@ -199,7 +200,9 @@ function ensureMatchView(){return matchContextView??=createMatchContextView($('m
 
 function matchCurrent(){return role==='host'&&roomProfile===CHAT_ROOM_PROFILE&&ws?.readyState===WebSocket.OPEN}
 async function shareMatch(publish:()=>Promise<unknown>){const generation=session;if(!matchCurrent()||matchPending)return;matchPending=true;matchNotice='';renderMatch();try{await publish()}catch{if(generation===session)matchNotice='Could not share the update. Check your entries and connection; the room limit may be reached.'}finally{if(generation===session){matchPending=false;renderMatch()}}}
-function renderMatch(){const visible=!!role&&roomProfile===CHAT_ROOM_PROFILE;$('match-panel').classList.toggle('hidden',!visible);if(!visible)return;const connected=ws?.readyState===WebSocket.OPEN&&(role==='host'||[...chatReady].some(id=>peers.get(id)?.role==='host'));ensureMatchView().render({host:role==='host',latest:matchRoom.score(),connected,pending:matchPending});$<HTMLButtonElement>('match-refresh').disabled=!visible||!connected;$('match-status').textContent=matchNotice||(connected?'Scores and notes are supplied by the sharer and may be out of date. Request updates if needed.':'Waiting for the sharer. Retained scores and notes may be out of date.')}
+/** Pinned scoreboard (ADR-035): the sharer's latest signed score, labelled as theirs. */
+function renderScoreboard(latest:MatchUpdate|null|undefined){const board=document.getElementById('scoreboard');if(!board)return;const score=latest?.kind==='score'?latest.score:null;board.classList.toggle('hidden',!score);if(!score||!latest)return;const set=(id:string,text:string)=>{const node=document.getElementById(id);if(node&&node.textContent!==text)node.textContent=text};set('scoreboard-home',score.home);set('scoreboard-goals',`${score.homeGoals}–${score.awayGoals}`);set('scoreboard-away',score.away);const sent=streamTime(latest.issuedAtMs);set('scoreboard-meta',`Sharer’s score${score.minute===null?'':` · their minute ${score.minute}′`}${sent.source==='shared'?` · sent ${sent.label}`:''}`);board.setAttribute('aria-label',`Sharer’s score: ${score.home} ${score.homeGoals}, ${score.away} ${score.awayGoals}`)}
+function renderMatch(){const visible=!!role&&roomProfile===CHAT_ROOM_PROFILE;$('match-panel').classList.toggle('hidden',!visible);renderScoreboard(visible?matchRoom.score():null);if(!visible)return;const connected=ws?.readyState===WebSocket.OPEN&&(role==='host'||[...chatReady].some(id=>peers.get(id)?.role==='host'));ensureMatchView().render({host:role==='host',latest:matchRoom.score(),connected,pending:matchPending});$<HTMLButtonElement>('match-refresh').disabled=!visible||!connected;$('match-status').textContent=matchNotice||(connected?'Scores and notes are supplied by the sharer and may be out of date. Request updates if needed.':'Waiting for the sharer. Retained scores and notes may be out of date.')}
 $('match-refresh').onclick=()=>{matchNotice='';for(const id of chatReady)if(role==='host'||peers.get(id)?.role==='host')matchRoom.ready(id)};
 function renderTimeline(){clipDescriptions.clear();for(const entry of clipCaptions.list())clipDescriptions.set(entry.clipId,entry);renderMatch();commentary.observe(transcripts.list());commentaryController.observe();for(const image of stills.list())timeline.addImage(image);for(const asset of audioAssets.list())timeline.addAudio(asset);timelineView.render(timeline.reconcile(feed.entries,clips.list(),transcripts.list(),commentary.list(),matchRoom.list(),replays.list(),stills.list(),audioAssets.list()));renderClipContext();clipStage.update(viewer.selection);audioStage.update(audioPlayer.selection);renderStreamControls();director.revalidate()}
 
@@ -434,10 +437,14 @@ function display(){
 function showSession(){
  document.body?.classList?.toggle('legacy-room',roomProfile!==CHAT_ROOM_PROFILE);
  $('welcome').classList.add('hidden');$('session-panel').classList.remove('hidden');
- $('host-panel').classList.toggle('hidden',role!=='host');$('viewer-panel').classList.toggle('hidden',role!=='viewer');const chat=roomProfile===CHAT_ROOM_PROFILE;document.body?.classList?.toggle('room-story',chat);for(const id of ['host-media','viewer-media','reserve-panel','stop'])$(id)?.classList.toggle('hidden',chat);if($('host-title'))$('host-title').textContent=chat?'Your private match room':'Your cast';if($('viewer-title'))$('viewer-title').textContent=chat?'Private match room':'Family cast';$('rejoin').textContent=chat?'Rejoin room':'Rejoin live';$('clips-panel')?.classList.toggle('hidden',!chat);$('watch-stage')?.classList.toggle('hidden',!chat);$('clip-host')?.classList.toggle('hidden',!chat||role!=='host');
+ $('host-panel').classList.toggle('hidden',role!=='host');$('viewer-panel').classList.toggle('hidden',role!=='viewer');const chat=roomProfile===CHAT_ROOM_PROFILE;document.body?.classList?.toggle('room-story',chat);document.body?.classList?.toggle('room-host',chat&&role==='host');for(const id of ['host-media','viewer-media','reserve-panel','stop'])$(id)?.classList.toggle('hidden',chat);if($('host-title'))$('host-title').textContent=chat?'Your private match room':'Your cast';if($('viewer-title'))$('viewer-title').textContent=chat?'Private match room':'Family cast';$('rejoin').textContent=chat?'Rejoin room':'Rejoin live';$('clips-panel')?.classList.toggle('hidden',!chat);$('watch-stage')?.classList.toggle('hidden',!chat);$('clip-host')?.classList.toggle('hidden',!chat||role!=='host');
  const settings=$('clips-panel'),feedPanel=$('room-feed');
  // Leave an already positioned panel in place when the room reconnects.
- if(chat&&(settings.parentElement!==feedPanel.parentElement||settings.nextElementSibling!==feedPanel))feedPanel.before?.(settings);
+ // ADR-035: room controls live in the side rail beside the stream; without the
+ // rail (older markup) they stay immediately before the feed.
+ const rail=document.getElementById('room-rail');
+ if(chat&&rail){if(settings.parentElement!==rail)rail.prepend?.(settings)}
+ else if(chat&&(settings.parentElement!==feedPanel.parentElement||settings.nextElementSibling!==feedPanel))feedPanel.before?.(settings);
  renderClips();display();
 }
 async function linkPeer(peer:PeerInfo){
