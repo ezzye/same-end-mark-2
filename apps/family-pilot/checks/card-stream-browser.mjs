@@ -137,7 +137,7 @@ try {
   await fixture.setContent(`<!doctype html><title>${title}</title><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#173b31}canvas{position:fixed;inset:0;width:100vw;height:100vh;object-fit:contain}button{position:fixed;z-index:1;top:12px;left:12px}</style><button>Start generated tone</button><canvas width="640" height="360"></canvas><script>
     const c=document.querySelector('canvas').getContext('2d');let n=0;
     setInterval(()=>{c.fillStyle='#173b31';c.fillRect(0,0,640,360);c.fillStyle='#ffd658';c.fillRect((n++*11)%560,100,80,80);c.font='30px sans-serif';c.fillText('FICTIONAL MATCH',20,45)},50);
-    document.querySelector('button').onclick=async event=>{event.currentTarget.hidden=true;window.audio=new AudioContext();const o=window.fixtureOsc=audio.createOscillator(),g=audio.createGain();o.frequency.value=440;g.gain.value=.12;o.connect(g).connect(audio.destination);o.start();await audio.resume()};
+    document.querySelector('button').onclick=async event=>{event.currentTarget.hidden=true;window.audio=new AudioContext();const o=window.fixtureOsc=audio.createOscillator(),g=audio.createGain(),a=window.fixtureAnalyser=audio.createAnalyser(),silent=audio.createGain();a.fftSize=4096;silent.gain.value=0;o.frequency.value=440;g.gain.value=.12;o.connect(g);g.connect(audio.destination);g.connect(a);a.connect(silent).connect(audio.destination);o.start();await audio.resume()};
   </script>`);
   // This is the source's normal action to start its own generated sound, not a viewer gesture.
   await fixture.click('button');await fixture.waitForFunction(()=>audio.state==='running');
@@ -249,8 +249,15 @@ try {
   assert.equal(await host.evaluate(()=>streamProbe.captures.length),1);
   const preRestartIds=[...new Set((await Promise.all([host,viewer].map(p=>p.evaluate(()=>[...document.querySelectorAll('li[data-entry-type="clip"][data-clip-id]')].map(row=>row.dataset.clipId))))).flat())];
   assert(preRestartIds.includes(first.id));
-  await fixture.evaluate(()=>{fixtureOsc.frequency.setValueAtTime(660,audio.currentTime)});
-  assert.equal(await fixture.evaluate(()=>fixtureOsc.frequency.value),660);
+  // AudioParam.value immediately after scheduling can still reflect the prior
+  // render quantum. Verify the generated source itself, not that property alone.
+  await fixture.bringToFront();
+  observations.sourceToneChange=await bounded(fixture.evaluate(()=>({before:{state:audio.state,time:audio.currentTime,value:fixtureOsc.frequency.value}})),5000);
+  const scheduled=await bounded(fixture.evaluate(async()=>{await audio.resume();const at=audio.currentTime;fixtureOsc.frequency.setValueAtTime(660,at);return {state:audio.state,time:at,value:fixtureOsc.frequency.value}}),7000);
+  observations.sourceToneChange.scheduled=scheduled;
+  const sourceTone=await bounded(fixture.evaluate(async(start)=>{const deadline=performance.now()+9000,a=fixtureAnalyser,c=audio;let last=null;while(performance.now()<deadline){const bins=new Float32Array(a.frequencyBinCount),wave=new Float32Array(a.fftSize);a.getFloatFrequencyData(bins);a.getFloatTimeDomainData(wave);const band=hz=>Math.max(-120,...[-1,0,1].map(d=>bins[Math.round(hz*a.fftSize/c.sampleRate)+d]));last={state:c.state,time:c.currentTime,value:fixtureOsc.frequency.value,rms:Math.sqrt(wave.reduce((sum,x)=>sum+x*x,0)/wave.length),hz440:band(440),hz660:band(660)};if(last.state==='running'&&last.time>start+.15&&last.rms>.01&&last.hz660>-60&&last.hz660-last.hz440>=12)return {confirmed:true,...last};await new Promise(resolve=>setTimeout(resolve,100))}return {confirmed:false,...last}},scheduled.time),11000);
+  observations.sourceToneChange.observed=sourceTone;
+  assert(sourceTone.confirmed,'generated 660Hz source did not become measurable before restart');
   await host.bringToFront();await host.click('#moments-start');
   await host.waitForFunction(()=>streamProbe.captures[1]?.stream.getVideoTracks().some(t=>t.readyState==='live'),null,{timeout:20000});
   const restarted=await host.evaluate(()=>streamProbe.captures[1].readyAt),deadline=restarted+55000;
@@ -287,7 +294,7 @@ try {
     const result=await p.evaluate(()=>({microphone:streamProbe.microphone,privateSignalling:streamProbe.privateSignalling}));assert.deepEqual(result,{microphone:0,privateSignalling:0});}
   assert.equal(await host.evaluate(()=>streamProbe.captures.length),2);assert.deepEqual(errors,[]);
   checks.captureCleanupAndPrivacy=true;
-} catch(e){failure={stage,name:sanitize(e?.name||'Error'),reason:sanitize(e?.message||'Controlled acceptance failed')};await collectFailureStates();await evidenceScreenshots('failure');process.exitCode=1}
+} catch(e){const primitive=value=>value===null||['number','boolean'].includes(typeof value)?value:typeof value==='string'?sanitize(value):null;failure={stage,name:sanitize(e?.name||'Error'),reason:sanitize(e?.message||'Controlled acceptance failed'),actual:primitive(e?.actual),expected:primitive(e?.expected),operator:typeof e?.operator==='string'?sanitize(e.operator):null};await collectFailureStates();await evidenceScreenshots('failure');process.exitCode=1}
 finally {
   for(const p of pages)if(!p.isClosed())await bounded(p.evaluate(()=>document.querySelector('#leave')?.click())).catch(()=>errors.push('room-cleanup'));
   for(const c of contexts)await bounded(c.close()).catch(()=>errors.push('context-cleanup'));
