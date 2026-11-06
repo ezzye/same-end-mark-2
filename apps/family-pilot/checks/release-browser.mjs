@@ -7,6 +7,7 @@ import { build } from 'esbuild';
 import { readFile, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
+import { FONT_ASSETS } from '../font-assets.mjs';
 function parsePicture(value) {
     switch (value) {
         case undefined:
@@ -23,28 +24,47 @@ const executablePath=process.env.PILOT_RELEASE_BROWSER, version=process.env.PILO
 assert(executablePath?.startsWith('/') && version, 'Set explicit PILOT_RELEASE_BROWSER and PILOT_RELEASE_VERSION');
 const videoOnly = profile === 'video-only';
 const hash = b => createHash('sha256').update(b).digest('hex');
+let base,secret,assetHashes,virtualInputs,inputs,beforeHashes;
+const fontPaths = ['/fonts/atkinson-hyperlegible-latin-400-normal.woff2','/fonts/atkinson-hyperlegible-latin-400-italic.woff2','/fonts/atkinson-hyperlegible-latin-700-normal.woff2','/fonts/barlow-condensed-latin-700-normal.woff2','/fonts/barlow-condensed-latin-800-normal.woff2'];
+const inputHashes=async()=>Object.fromEntries(await Promise.all(inputs.map(async p=>[p,hash(await readFile(p))])));
+try {
 const outputs = JSON.parse(await readFile(process.env.PILOT_DEPLOYMENT_FILE || '.local/pilot/deployment.json', 'utf8'));
-const base = outputs.find(x => x.OutputKey === 'FrontendUrl').OutputValue;
+base = outputs.find(x => x.OutputKey === 'FrontendUrl').OutputValue;
 assert.equal(new URL(base).protocol, 'https:');
-const secret = (await readFile(process.env.PILOT_SECRET_FILE || '.local/pilot/host-secret.txt', 'utf8')).trim();
+secret = (await readFile(process.env.PILOT_SECRET_FILE || '.local/pilot/host-secret.txt', 'utf8')).trim();
 const fetchBytes = async (path) => { const response = await fetch(new URL(path, base), { signal: AbortSignal.timeout(15000) }); assert(response.ok); return Buffer.from(await response.arrayBuffer()); };
 const health = JSON.parse(await fetchBytes('/health')), config = JSON.parse(await fetchBytes('/api/config'));
 assert.equal(health.mediaServer, false);
 assert.equal(config.testMode, false);
 assert.equal(config.socketAuth, 'ticket');
 assert.equal(config.roomChatVersion, 1);
-const assetHashes = {};
+assert.deepEqual(Object.keys(FONT_ASSETS).sort(), [...fontPaths].sort(), 'Unexpected font manifest');
+assetHashes = {};
 for (const [path, file] of [['/', 'index.html'], ['/app.js', 'dist/app.js']]) {
     assetHashes[path] = hash(await fetchBytes(path));
     assert.equal(assetHashes[path], hash(await readFile(file)), 'Deployed asset differs from merged source build');
 }
+for (const path of fontPaths) {
+    const asset = FONT_ASSETS[path], response = await fetch(new URL(path, base), { signal: AbortSignal.timeout(15000), redirect: 'error' });
+    assert(response.ok, `Font response failed: ${path}`);
+    assert.equal(response.headers.get('content-type')?.split(';')[0].trim().toLowerCase(), asset.mime, `Font content type: ${path}`);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    assert.equal(bytes.length, asset.bytes, `Font size: ${path}`);
+    assetHashes[path] = hash(bytes);
+    assert.equal(assetHashes[path], asset.sha256, `Font pin: ${path}`);
+    for (const root of ['assets', 'dist']) assert.equal(hash(await readFile(root + path)), asset.sha256, `Local font differs: ${root + path}`);
+}
 const notices = await Promise.all(['@noble/curves','@noble/hashes'].map(async name => { const license=await readFile(`node_modules/${name}/LICENSE`,'utf8');assert(!license.includes('*/'));return `/*!\n${name}\n${license}\n*/`; }));
 const cleanBuild=await build({entryPoints:['src/app.ts'],bundle:true,platform:'browser',format:'iife',write:false,target:['chrome120','safari17'],sourcemap:false,metafile:true,banner:{js:notices.join('\n')}});
 assert.equal(hash(cleanBuild.outputFiles[0].contents),assetHashes['/app.js'],'Deployed asset differs from clean source build');
-const virtualInputs=Object.keys(cleanBuild.metafile.inputs).filter(path=>path.startsWith('(disabled):')).sort();
-const inputs=[...new Set([...Object.keys(cleanBuild.metafile.inputs).filter(path=>!path.startsWith('(disabled):')),'index.html','dist/app.js','build.mjs','checks/release-browser.mjs','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',executablePath,process.execPath])];
-const inputHashes=async()=>Object.fromEntries(await Promise.all(inputs.map(async p=>[p,hash(await readFile(p))])));
-const beforeHashes=await inputHashes();
+virtualInputs=Object.keys(cleanBuild.metafile.inputs).filter(path=>path.startsWith('(disabled):')).sort();
+inputs=[...new Set([...Object.keys(cleanBuild.metafile.inputs).filter(path=>!path.startsWith('(disabled):')),'index.html','dist/app.js','build.mjs','font-assets.mjs',...fontPaths.flatMap(path=>['assets'+path,'dist'+path]),'checks/release-browser.mjs','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',executablePath,process.execPath])];
+beforeHashes=await inputHashes();
+} catch(error) {
+ const result={passed:false,stage:'asset-preflight',failureType:error?.name||'Error',reason:String(error?.message||'asset or configuration preflight failed').split(/[\r\n]/,1)[0].replace(/(?:https?|wss?):\/\/[^\s)]+/gi,'[URL]').replace(/\b[A-Za-z0-9_-]{43,}\b/g,'[redacted]').slice(0,240),assetHashes:assetHashes??null,cleanupPassed:true,browserAudit:null};
+ await writeFile(process.env.PILOT_RELEASE_REPORT || '.local/pilot/release-browser-result.json',JSON.stringify(result,null,2)+'\n',{mode:0o600});
+ console.error(JSON.stringify(result));process.exit(1);
+}
 const title = 'Same End Release Capture Fixture 2c01';
 let owned,browserAudit,browser, host, viewer, fixture, sample;
 const contexts = [], observations = [];
@@ -70,7 +90,7 @@ try {
         p.on('request', r => { try {
             const u = new URL(r.url());
             if (r.url().includes('room-feed-release-fixture') || r.postData()?.includes('room-feed-release-fixture')) unexpectedHttpRequests++;
-            if (['http:', 'https:'].includes(u.protocol) && (u.origin !== new URL(base).origin || u.search || !['/', '/app.js', '/api/config', '/api/rooms', '/api/socket-ticket'].includes(u.pathname)))
+            if (['http:', 'https:'].includes(u.protocol) && (u.origin !== new URL(base).origin || u.search || !['/', '/app.js', '/api/config', '/api/rooms', '/api/socket-ticket', ...fontPaths].includes(u.pathname)))
                 unexpectedHttpRequests++;
         }
         catch {

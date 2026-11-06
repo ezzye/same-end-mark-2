@@ -1,3 +1,4 @@
+import {FONT_ASSETS} from '../font-assets.mjs';
 // Full-app acceptance for the default private stream, using only generated fixtures.
 // Root runs this against a frozen, already-built checkout; this script launches one owned browser.
 import assert from 'node:assert/strict';
@@ -140,7 +141,7 @@ try{
   if(captionRetryQa&&!host)await context.addInitScript(()=>{window.__retryPlayback=[];addEventListener('DOMContentLoaded',()=>setInterval(()=>{const v=document.querySelector('#clip-player');if(v&&!v.paused&&!v.ended&&v.currentSrc){const a=window.__retryPlayback;a.push({at:Date.now(),src:v.currentSrc,time:v.currentTime,frames:v.getVideoPlaybackQuality().totalVideoFrames});if(a.length>1300)a.shift()}},200))});
   const p=await context.newPage();pages.push(p);p.on('pageerror',e=>errors.push('pageerror:'+e.name));
   if(captionRetryQa&&host)p.on('response',response=>{if(response.url()!==aiUrl||response.request().method()!=='POST')return;if(retryResponseTasks.length>=256){errors.push('caption-response-observation-limit');return}const task=(async()=>{try{const body=JSON.parse(response.request().postData()||''),purpose=body.purpose||'commentary';const completionError=await response.finished();if(completionError)throw completionError;const completedAt=Date.now();retryCompletions.push({purpose,status:response.status(),at:completedAt});if(purpose!=='clip-caption')return;const value=await response.json();retryResponses.push({requestId:body.requestId,status:response.status(),contentType:response.headers()['content-type']||'',body:value,at:completedAt})}catch{errors.push('caption-response-inspection')}})();retryResponseTasks.push(task)});
-  const allowedGet=new Set(['/','/app.js','/api/config',...Object.keys(ASR_HTTP_ASSETS)]), allowedPost=new Set(['/api/rooms','/api/socket-ticket','/api/commentary']);
+  const allowedGet=new Set(['/','/app.js','/api/config',...Object.keys(ASR_HTTP_ASSETS),...Object.keys(FONT_ASSETS)]), allowedPost=new Set(['/api/rooms','/api/socket-ticket','/api/commentary']);
   p.on('request',r=>{
    const u=new URL(r.url());if(u.pathname.startsWith('/asr/'))observations.modelRequests[host?'host':'viewer']++;
    if(['http:','https:'].includes(u.protocol)){
