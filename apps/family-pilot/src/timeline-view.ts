@@ -34,6 +34,17 @@ export function streamTime(ms:number|undefined,now=Date.now()):{label:string;sou
   const shared=typeof ms==='number'&&Number.isFinite(ms)&&!Number.isNaN(new Date(ms).getTime()),date=new Date(shared?ms!:now);
   return {label:`${String(date.getHours()).padStart(2,'0')}:${String(date.getMinutes()).padStart(2,'0')}`,source:shared?'shared':'arrived'};
 }
+/** Moments (ADR-035): picture and sound cards that directly follow their own clip
+ * card are drawn as parts of that clip's card. Entries, order and controls are unchanged. */
+export function momentRoles(items:readonly TimelineItem[]):Map<string,'head'|'part'>{
+  const roles=new Map<string,'head'|'part'>();let clipId:string|undefined,head:string|undefined;
+  for(const item of items){
+    if(item.type==='clip'){clipId=item.value.clipId;head=item.key;continue}
+    if((item.type==='image'||item.type==='audio')&&clipId!==undefined&&item.value.clipId===clipId){roles.set(item.key,'part');if(head)roles.set(head,'head');continue}
+    clipId=head=undefined;
+  }
+  return roles;
+}
 const stamp=(element:HTMLElement,ms?:number)=>{const time=streamTime(ms);element.dataset.sharedAt=time.label;element.dataset.timeSource=time.source};
 
 /** Keyed updates keep existing controls and the reader's scroll anchor intact. */
@@ -215,6 +226,8 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       else if(item.type==='commentary'&&row.type==='commentary'){const e=item.value,state=commentaryState(e),stale=state==='stale';setText(row.label,`DeepSeek${e.edited?' · Edited by sharer':''}${e.withdrawn?' · Removed':stale?' · Stale: transcript corrected':state==='unknown'?' · Current transcript unknown':''}`);setText(row.body,e.withdrawn?'Commentary removed':e.text);row.quotes.replaceChildren(...e.evidence.map(p=>{const q=document.createElement('p');q.textContent=`“${p.quote}” — signed transcript excerpt; this quote does not verify the claim`;return q}));row.edit.hidden=!canCorrect()||e.withdrawn||stale;row.remove.hidden=!canCorrect()||e.withdrawn;}
       else if(item.type==='transcript'&&row.type==='transcript'){const result=updateTranscript(row,item.value,active);removedFocus=result.removedFocus||removedFocus;if(result.added&&items.at(-1)?.key===item.key)added=true}
     }
+    const roles=momentRoles(items);
+    for(const [key,row] of rows){const role=roles.get(key);if(role){if(row.element.dataset.moment!==role)row.element.dataset.moment=role}else if(row.element.dataset.moment!==undefined)delete row.element.dataset.moment}
     if(removedFocus){try{latest.focus({preventScroll:true})}catch{latest.focus()}setText(announce,'An item is no longer available.');}
     if(preferReaderAnchor)refreshReaderPath();
     if(snapshot){const beforeElement=container.scrollTop,windowPosition=restoreTimelineScroll(snapshot,added,readerIntent);if(windowPosition!==undefined)ownedScrollY=windowPosition;if(Math.abs(container.scrollTop-beforeElement)>=1)ownedElementScrollTop=container.scrollTop;if(windowPosition!==undefined||Math.abs(container.scrollTop-beforeElement)>=1)directorScroll?.mark();}
