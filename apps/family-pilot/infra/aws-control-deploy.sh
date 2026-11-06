@@ -3,6 +3,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mode="${1:---prepare}"
+# Validate before building or making any cloud changes.
+if [[ -n "${ADDITIONAL_FRONTEND_ORIGINS+x}" ]]; then
+  node --input-type=module -e "import {parseFrontendOrigins} from './infra/frontend-origins.mjs'; parseFrontendOrigins(process.env.ADDITIONAL_FRONTEND_ORIGINS);"
+fi
 work="$(mktemp -d "${TMPDIR:-/tmp}/semk2-package.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 npm run build >/dev/null
@@ -54,6 +58,13 @@ bucket,key,secretfile,out,existing=sys.argv[1:]
 secret=open(secretfile).read().strip()
 assert len(secret)>=43 and all(c.isalnum() or c in '_-' for c in secret), 'Invalid host access key'
 stack=json.load(open(existing))['Stacks'][0]; previous={p['ParameterKey'] for p in stack['Parameters']}; outputs={v['OutputKey']:v['OutputValue'] for v in stack['Outputs']}; origin=outputs['FrontendUrl'].rstrip('/'); params=[{'ParameterKey':'ArtifactBucket','ParameterValue':bucket},{'ParameterKey':'ArtifactKey','ParameterValue':key},{'ParameterKey':'CreateSecret','ParameterValue':secret},{'ParameterKey':'AiFrontendOrigin','ParameterValue':origin}]
+additional=os.environ.get('ADDITIONAL_FRONTEND_ORIGINS')
+if additional is not None:
+ origins=json.loads(additional)
+ from urllib.parse import urlsplit
+ assert isinstance(origins,list) and len(origins)<=8 and all(isinstance(v,str) and len(v)<=253 and urlsplit(v).scheme=='https' and urlsplit(v).netloc and not urlsplit(v).username and not urlsplit(v).password and not urlsplit(v).path and not urlsplit(v).query and not urlsplit(v).fragment and '*' not in v for v in origins), 'Invalid additional frontend origins'
+ params.append({'ParameterKey':'AdditionalFrontendOrigins','ParameterValue':json.dumps(origins,separators=(',',':'))})
+elif 'AdditionalFrontendOrigins' in previous: params.append({'ParameterKey':'AdditionalFrontendOrigins','UsePreviousValue':True})
 if 'IceServers' in previous: params.append({'ParameterKey':'IceServers','UsePreviousValue':True})
 provider=os.environ.get('DEEPSEEK_API_KEY','')
 if provider: params.append({'ParameterKey':'DeepseekKey','ParameterValue':provider})

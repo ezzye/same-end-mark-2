@@ -1,3 +1,4 @@
+import {parseFrontendOrigins} from './frontend-origins.mjs';
 import {CHAT_ROOM_PROFILE} from '../room-profile.mjs';
 // Isolated metadata coordinator. No media bytes are accepted or served.
 import {randomBytes, createHash, timingSafeEqual} from 'node:crypto';
@@ -22,12 +23,13 @@ const available=(room,now)=>room&&room.expiresAtMs>now&&(!room.pendingUntil||roo
 const copy=x=>structuredClone(x);
 
 // Storage contract supports optimistic, multi-item compare-and-swap; tests inject a memory implementation.
-export function makeAdapter({store,post,disconnect,secret,signalUrl,iceServers=[],now=()=>Date.now(),readAsset,readTranscriptionAsset,readFontAsset,commentary}={}){
+export function makeAdapter({store,post,disconnect,secret,signalUrl,iceServers=[],now=()=>Date.now(),readAsset,readTranscriptionAsset,readFontAsset,commentary,additionalFrontendOrigins=[]}={}){
  if(!store||!post||!disconnect||typeof secret!=='string'||secret.length<32||!/^wss:\/\//.test(signalUrl||''))throw Error('Invalid coordinator configuration');
+ const allowedOrigins=parseFrontendOrigins(additionalFrontendOrigins);
  const secretHash=hash(secret);
  const ai=commentary&&typeof commentary.url==='string'&&/^https:\/\/[a-z0-9]+\.lambda-url\.eu-west-1\.on\.aws\/$/.test(commentary.url)?{available:commentary.available===true,url:commentary.url,intervalMs:30000,maxRequests:240}:undefined;
  const security=ai?{...headers,'Content-Security-Policy':headers['Content-Security-Policy'].replace("connect-src 'self' wss:","connect-src 'self' wss: "+new URL(ai.url).origin)}:headers;
- const answer=(status,body,extra={})=>({...response(status,body,extra),headers:{...security,...extra}});
+ const answerBase=(status,body,extra={})=>({...response(status,body,extra),headers:{...security,...extra}});
  async function getRoom(id){const key=keyForRoom(id);if(!key)return null;const item=await store.get(key);return item?.data?.roomId===id?item:null;}
  const skipWrite=Symbol('skipWrite');
  const roomWrite=(item,room)=>({key:keyForRoom(room.roomId),expected:item.version,data:room,expiresAtMs:room.expiresAtMs});
@@ -35,7 +37,19 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,iceServers=[
  async function removeConnection(id){const c=await store.get(`CONN#${id}`);if(!c)return;for(let attempt=0;attempt<8;attempt++){const item=await getRoom(c.data.roomId);if(!item){await store.transact([{key:`CONN#${id}`,expected:c.version,remove:true}]);return;}const room=copy(item.data),member=room.members[id];delete room.members[id];if(member?.ready)room.membershipRevision=(room.membershipRevision||0)+1;if(room.started&&Object.keys(room.members).length===0)room.expiresAtMs=now()-1;if(await store.transact([roomWrite(item,room),{key:`CONN#${id}`,expected:c.version,remove:true}])){if(member?.ready)await broadcast(room,{type:'peer-left',id:member.id,revision:room.membershipRevision},id);return;}}}
  async function send(id,value){try{await post(id,JSON.stringify(value));}catch(e){if(e?.name==='GoneException'||e?.$metadata?.httpStatusCode===410)await removeConnection(id);else throw e;}}
  async function broadcast(room,message,except){await Promise.all(Object.entries(room.members).filter(([id,m])=>id!==except&&m.ready).map(([id])=>send(id,message)));}
- async function http(event){const h=normalize(event.headers),method=event.requestContext?.http?.method,path=event.rawPath,origin=`https://${event.requestContext?.domainName}`;if(h.origin&&h.origin!==origin)return answer(403,{error:'Origin denied'});if((method==='POST')&&h.origin!==origin)return answer(403,{error:'Origin required'});let body={};if(method==='POST'){if(event.isBase64Encoded||typeof event.body!=='string'||Buffer.byteLength(event.body)>2048)return answer(413,{error:'Request too large'});try{body=JSON.parse(event.body)}catch{return answer(400,{error:'Invalid request'})}}
+ async function http(event){const h=normalize(event.headers),method=event.requestContext?.http?.method,path=event.rawPath,sameOrigin=`https://${event.requestContext?.domainName}`,origin=h.origin;
+  const trusted=origin===sameOrigin||allowedOrigins.includes(origin);
+  const answer=(status,body,extra={})=>answerBase(status,body,{Vary:'Origin',...(trusted?{'Access-Control-Allow-Origin':origin}:{}),...extra});
+  if(origin&&!trusted)return answer(403,{error:'Origin denied'});
+  if((method==='POST'||method==='OPTIONS')&&!trusted)return answer(403,{error:'Origin required'});
+  if(method==='OPTIONS'){
+   const requested=String(h['access-control-request-headers']||'').toLowerCase().split(',').map(x=>x.trim()).filter(Boolean), requestedMethod=h['access-control-request-method'];
+   const route=(path==='/api/config'&&requestedMethod==='GET')||(['/api/rooms','/api/socket-ticket'].includes(path)&&requestedMethod==='POST');
+   const validHeaders=path==='/api/config'?requested.length===0:requested.every(x=>['content-type','x-create-key'].includes(x))&&(path==='/api/rooms'||!requested.includes('x-create-key'));
+   if(!route||!validHeaders)return answer(403,{error:'Preflight denied'});
+   return answer(204,'',{'Access-Control-Allow-Methods':requestedMethod,'Access-Control-Allow-Headers':path==='/api/rooms'?'content-type, x-create-key':'content-type','Access-Control-Max-Age':'300'});
+  }
+  let body={};if(method==='POST'){if(event.isBase64Encoded||typeof event.body!=='string'||Buffer.byteLength(event.body)>2048)return answer(413,{error:'Request too large'});try{body=JSON.parse(event.body)}catch{return answer(400,{error:'Invalid request'})}}
   if(method==='GET'&&path==='/health')return answer(200,{ok:true,mediaServer:false});
   if(method==='GET'&&path==='/api/config')return answer(200,{testMode:false,signalUrl,socketAuth:'ticket',viewerResume:true,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers:8,...(ai?{commentary:ai}:{})});
   if(method==='GET'&&(path==='/'||path==='/app.js')){const data=await readAsset(path);return answer(200,data,{'Content-Type':path==='/'?'text/html; charset=utf-8':'text/javascript; charset=utf-8'});}
@@ -60,7 +74,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,iceServers=[
     const sessionHash=body.viewerSessionKey?hash(body.viewerSessionKey):undefined;if(sessionHash&&role!=='viewer')return answer(403,{error:'Join unavailable'});const matches=sessionHash?Object.entries(room.members).filter(([,m])=>m.role==='viewer'&&m.sessionHash===sessionHash):[];if(matches.length>1)return answer(403,{error:'Join unavailable'});const previous=matches[0];const currentMembers=Object.entries(room.members).filter(([id,m])=>(m.ready||m.joinedAt+10000>now())&&id!==previous?.[0]);if(!role||currentMembers.length>=8||role==='host'&&currentMembers.some(([,m])=>m.role==='host'))return answer(403,{error:'Join unavailable'});
     const windowStart=room.ticketWindowStart||now();if(now()-windowStart>=10000){room.ticketWindowStart=now();room.ticketCount=0;}else room.ticketWindowStart=windowStart;
     if((room.ticketCount||0)>=16)return answer(429,{error:'Please retry later'});room.ticketCount=(room.ticketCount||0)+1;
-    const ticket=random(32),expiresAtMs=now()+10000;const data={roomId:room.roomId,role,sourceKey:room.sourceKey,...(room.profile?{profile:room.profile}:{}),forwarding:role==='host'||body.forwarding===true,...(body.roomChatVersion===1?{roomChatVersion:1}:{}),origin,expiresAtMs,...(sessionHash?{sessionHash,previous:previous?{connectionId:previous[0],memberId:previous[1].id}:null}:{})};
+    const ticket=random(32),expiresAtMs=now()+10000;const data={roomId:room.roomId,role,sourceKey:room.sourceKey,...(room.profile?{profile:room.profile}:{}),forwarding:role==='host'||body.forwarding===true,...(body.roomChatVersion===1?{roomChatVersion:1}:{}),origin:h.origin,expiresAtMs,...(sessionHash?{sessionHash,previous:previous?{connectionId:previous[0],memberId:previous[1].id}:null}:{})};
     if(await store.transact([roomWrite(item,room),{key:`TICKET#${hash(ticket)}`,expected:undefined,data,expiresAtMs}]))return answer(200,{ticket});
    }return answer(503,{error:'Please retry'});
   }
@@ -109,6 +123,6 @@ async function production(){
  const [{DynamoDBClient,GetItemCommand,TransactWriteItemsCommand},{ApiGatewayManagementApiClient,PostToConnectionCommand,DeleteConnectionCommand}]=await Promise.all([import('@aws-sdk/client-dynamodb'),import('@aws-sdk/client-apigatewaymanagementapi')]);
  const db=new DynamoDBClient({}),api=new ApiGatewayManagementApiClient({endpoint:process.env.WS_ENDPOINT}),table=process.env.TABLE_NAME;
  const store=makeStateStore({db,table,GetItemCommand,TransactWriteItemsCommand});
- return makeAdapter({store,commentary:process.env.PILOT_COMMENTARY_URL?{url:process.env.PILOT_COMMENTARY_URL,available:process.env.PILOT_COMMENTARY_ENABLED==='true'}:undefined,secret:process.env.PILOT_CREATE_SECRET,signalUrl:process.env.SIGNAL_URL,iceServers:JSON.parse(process.env.PILOT_ICE_SERVERS||'[]'),post:(id,data)=>api.send(new PostToConnectionCommand({ConnectionId:id,Data:Buffer.from(data)})),disconnect:id=>api.send(new DeleteConnectionCommand({ConnectionId:id})),readAsset:path=>readFile(new URL(path==='/'?'./index.html':'./app.js',import.meta.url),'utf8'),readTranscriptionAsset:path=>readFile(new URL('.'+path,import.meta.url)),readFontAsset:path=>readFile(new URL('.'+path,import.meta.url))});
+ return makeAdapter({store,additionalFrontendOrigins:process.env.ADDITIONAL_FRONTEND_ORIGINS||'[]',commentary:process.env.PILOT_COMMENTARY_URL?{url:process.env.PILOT_COMMENTARY_URL,available:process.env.PILOT_COMMENTARY_ENABLED==='true'}:undefined,secret:process.env.PILOT_CREATE_SECRET,signalUrl:process.env.SIGNAL_URL,iceServers:JSON.parse(process.env.PILOT_ICE_SERVERS||'[]'),post:(id,data)=>api.send(new PostToConnectionCommand({ConnectionId:id,Data:Buffer.from(data)})),disconnect:id=>api.send(new DeleteConnectionCommand({ConnectionId:id})),readAsset:path=>readFile(new URL(path==='/'?'./index.html':'./app.js',import.meta.url),'utf8'),readTranscriptionAsset:path=>readFile(new URL('.'+path,import.meta.url)),readFontAsset:path=>readFile(new URL('.'+path,import.meta.url))});
 }
 export async function handler(event){cached??=production();return (await cached)(event);}

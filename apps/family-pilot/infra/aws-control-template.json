@@ -32,6 +32,11 @@
       "Type": "String",
       "Default": "",
       "Description": "Exact existing frontend HTTPS origin for the text-AI endpoint"
+    },
+    "AdditionalFrontendOrigins": {
+      "Type": "String",
+      "Default": "[]",
+      "Description": "JSON array of up to eight exact HTTPS frontend origins."
     }
   },
   "Resources": {
@@ -193,6 +198,9 @@
                 "true",
                 "false"
               ]
+            },
+            "ADDITIONAL_FRONTEND_ORIGINS": {
+              "Ref": "AdditionalFrontendOrigins"
             }
           }
         }
@@ -459,6 +467,9 @@
             },
             "DEEPSEEK_API_KEY": {
               "Ref": "DeepseekKey"
+            },
+            "ADDITIONAL_FRONTEND_ORIGINS": {
+              "Ref": "AdditionalFrontendOrigins"
             }
           }
         }

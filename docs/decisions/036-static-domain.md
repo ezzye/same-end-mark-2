@@ -1,0 +1,9 @@
+# ADR 036: Static custom-domain frontend and bounded control origins
+
+Status: provisional implementation; publication, provider response, browser and device acceptance require separate evidence.
+
+The custom-domain page is prepared as static application, self-hosted fonts and the pinned local English speech model. It uses a fingerprinted application script and a manifest of hashes. The preparer requires an empty output directory and explicit frontend domain, control and AI origins. It performs no deployment. The existing service-hosted frontend remains supported with its empty control-origin setting. Invitations use the page's actual origin; existing service-origin rooms are not moved.
+
+Only configured exact HTTPS frontend origins are additionally trusted by the coordinator and the separate text-only AI handler. POST authentication and room authorisation remain required; CORS is not authentication. WebSocket tickets bind to the requesting frontend origin. Programme video, audio, chat and peer traffic continue over peer links, potentially using encrypted TURN relay where needed. Static hosting is not a media fallback or programme storage. The optional AI service receives the existing bounded text-only inputs under existing authorisation and quotas.
+
+The static page supplies a restrictive CSP and no-referrer meta policy and refuses embedded use before room setup. Meta CSP cannot provide `frame-ancestors`, and GitHub Pages does not provide all existing service response headers; this is not HTTP-header parity. Local single-threaded ASR does not require cross-origin isolation. No service worker or external fonts are added. The static deployment, redirect and fragment behaviour, actual asset MIME types and hashes, worker and model execution, and physical devices must be independently verified after authorised deployment. No secrets belong in the static configuration or manifest.

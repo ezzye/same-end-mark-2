@@ -1,3 +1,4 @@
+import {parseFrontendOrigins} from './frontend-origins.mjs';
 import {createHash,timingSafeEqual} from 'node:crypto';
 import {validateCommentaryInput,validateCommentaryResult} from '../commentary-contract.mjs';
 import {validateClipCaptionInput} from '../clip-caption-contract.mjs';
@@ -10,13 +11,15 @@ const matches=(token,digest)=>typeof digest==='string'&&/^[a-f0-9]{64}$/.test(di
 const limits={intervalMs:30000,roomRequests:240,dayRequests:512};
 export const COMMENTARY_LIMITS=Object.freeze(limits);
 /** Separate text-only endpoint: room control and programme media never await it. */
-export function makeCommentaryHandler({store,generate,origin,now=Date.now,roomKeyForId=roomKey,reportError=()=>{}}={}){
+export function makeCommentaryHandler({store,generate,origin,additionalFrontendOrigins=[],now=Date.now,roomKeyForId=roomKey,reportError=()=>{}}={}){
  if(!store||typeof origin!=='string'||!/^https?:\/\//.test(origin)||new URL(origin).origin!==origin)throw Error('Invalid commentary configuration');
- const reply=(statusCode,body,cors=false,extra={})=>({statusCode,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...(cors?{'Access-Control-Allow-Origin':origin,Vary:'Origin'}:{}),...extra},body:JSON.stringify(body)});
+ const allowedOrigins=parseFrontendOrigins(additionalFrontendOrigins);
  return async event=>{
+  const requestOrigin=Object.fromEntries(Object.entries(event.headers||{}).map(([k,v])=>[k.toLowerCase(),v])).origin;
+ const reply=(statusCode,body,cors=false,extra={})=>({statusCode,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...(cors?{'Access-Control-Allow-Origin':requestOrigin,Vary:'Origin'}:{}),...extra},body:JSON.stringify(body)});
   const h=Object.fromEntries(Object.entries(event.headers||{}).map(([k,v])=>[k.toLowerCase(),v]));
   const method=event.requestContext?.http?.method;
-  if(h.origin!==origin)return reply(403,{code:'COMMENTARY_ORIGIN'});
+  if(h.origin!==origin&&!allowedOrigins.includes(h.origin))return reply(403,{code:'COMMENTARY_ORIGIN'});
   if(method==='OPTIONS'){
    const requested=String(h['access-control-request-headers']||'').toLowerCase().split(',').map(x=>x.trim()).filter(Boolean);
    if(h['access-control-request-method']!=='POST'||requested.some(x=>!['authorization','content-type'].includes(x)))return reply(403,{code:'COMMENTARY_ORIGIN'},true);

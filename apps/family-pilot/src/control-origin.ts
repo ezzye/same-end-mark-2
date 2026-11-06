@@ -1,0 +1,10 @@
+/** Empty config preserves same-origin room requests. */
+export function readControlOrigin(value:string):string {
+ if(value==='')return '';
+ try { const u=new URL(value); if(u.protocol==='https:' && u.origin===value && !u.username && !u.password && !value.includes('*'))return value; } catch { /* invalid configuration */ }
+ throw Error('Invalid Same End control origin configuration');
+}
+export function roomRequestUrl(path:string,origin:string):string {
+ if(!['/api/config','/api/rooms','/api/socket-ticket'].includes(path))throw Error('Invalid room request path');
+ return origin ? origin+path : path;
+}

@@ -80,12 +80,12 @@ class Element extends EventTarget {
 let serial = 0;
 async function createFixture({ missing = false } = {}) {
   const elements = new Map();
-  globalThis.document = { createElement() { return new Element(); }, getElementById(id) {
+  globalThis.document = { body: new Element(), querySelector: () => null, createElement() { return new Element(); }, getElementById(id) {
     if (id === "picture-preset" && missing) return null;
     if (!elements.has(id)) elements.set(id, new Element());
     return elements.get(id);
   } };
-  globalThis.window = new EventTarget();
+  globalThis.window = new EventTarget(); window.top = window; window.self = window;
   globalThis.location = new URL("http://localhost/");
   let captureResolve, captureReject;
   const capture = new Promise((a, b) => {
