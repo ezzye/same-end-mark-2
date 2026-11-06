@@ -143,3 +143,39 @@ test('bad request identity and invalid AI result do not publish',async()=>{
   f.controller.enqueue(card);await tick();assert.equal(f.calls.publish.length,0,mode);f.controller.detach();
  }
 });
+
+test('duplicate active caption jobs are ignored at read, inference and API boundaries',async()=>{
+ for(const stage of ['read','inference','api']){const f=fixture(),card=f.add(stage),gate=deferred();let apiBody,submissions=0;
+  if(stage==='read')f.c.read=(id,signal)=>{f.calls.read.push({id,signal});return gate.promise};
+  if(stage==='inference')f.h.acquire=()=>({ready:Promise.resolve(),submit(_pcm,cb){submissions++;f.calls.submitted.push(true);gate.promise.then(cb.result,cb.error)},release(){f.calls.released++}});
+  if(stage==='api')f.c.request=(body,signal,purpose)=>{apiBody=body;f.calls.requests.push({body,signal,purpose});return gate.promise};
+  f.controller.enqueue(card,{startMs:1000,endMs:3000});await tick();f.controller.enqueue(card,{startMs:1000,endMs:3000});
+  if(stage==='read')gate.resolve({card,parts:[Uint8Array.of(3),Uint8Array.of(4)]});
+  else if(stage==='inference')gate.resolve({segments:[{text:'goal',startMs:0,endMs:1000}],omittedSegments:0,adjustedSegments:0});
+  else gate.resolve({requestId:apiBody.requestId,result:{text:'Goal',evidence:[],model:'deepseek-flash'}});
+  await tick();await tick();assert.equal(f.calls.read.length,1,stage);assert.equal(f.calls.decode.length,1,stage);assert.equal(f.calls.requests.length,1,stage);assert.equal(f.calls.publish.length,1,stage);if(stage==='inference')assert.equal(submissions,1);f.controller.detach();
+ }
+});
+test('an active duplicate never displaces a newer pending clip',async()=>{
+ const f=fixture(),a=f.add('a'),b=f.add('b'),gate=deferred();f.c.read=(id,signal)=>{f.calls.read.push({id,signal});return id==='a'?gate.promise:Promise.resolve({card:f.cards.get(id),parts:[Uint8Array.of(3),Uint8Array.of(4)]})};
+ f.controller.enqueue(a);f.controller.enqueue(b);f.controller.enqueue(a);gate.resolve({card:a,parts:[Uint8Array.of(3),Uint8Array.of(4)]});await tick();await tick();assert.deepEqual(f.calls.read.map(x=>x.id),['a','b']);assert.deepEqual(f.calls.publish.map(x=>x.card.clipId),['a','b']);f.controller.detach();
+});
+test('pending duplicate stays single but changed focus or signature is a distinct latest job',async()=>{
+ const f=fixture(),a=f.add('a'),b=f.add('b'),gate=deferred();f.c.read=(id,signal)=>{f.calls.read.push({id,signal});return id==='a'?gate.promise:Promise.resolve({card:f.cards.get(id),parts:[Uint8Array.of(3),Uint8Array.of(4)]})};
+ const firstFocus={startMs:1000,endMs:2000};f.controller.enqueue(a);f.controller.enqueue(b,firstFocus);f.controller.enqueue(b,{...firstFocus});f.controller.enqueue(b,{startMs:3000,endMs:4000});const replacement={...b,signature:'signed-new-b'};f.cards.set('b',replacement);f.controller.enqueue(replacement,{startMs:5000,endMs:6000});gate.resolve({card:a,parts:[Uint8Array.of(3),Uint8Array.of(4)]});await tick();await tick();assert.deepEqual(f.calls.read.map(x=>x.id),['a','b']);assert.equal(f.calls.decode[1].card.signature,'signed-new-b');assert.deepEqual(f.calls.decode[1].focus,{startMs:5000,endMs:6000});f.controller.detach();
+});
+test('reset generation and late old completion cannot clear or duplicate the new owner',async()=>{
+ const f=fixture(),a=f.add('a'),b=f.add('b'),old=deferred(),current=deferred();f.c.read=(id,signal)=>{f.calls.read.push({id,signal});return id==='a'?old.promise:current.promise};f.controller.enqueue(a);await tick();f.controller.resetSource();f.controller.enqueue(b);await tick();old.resolve({card:a,parts:[Uint8Array.of(3),Uint8Array.of(4)]});await tick();f.controller.enqueue(b);current.resolve({card:b,parts:[Uint8Array.of(3),Uint8Array.of(4)]});await tick();await tick();assert.deepEqual(f.calls.read.map(x=>x.id),['a','b']);assert.deepEqual(f.calls.publish.map(x=>x.card.clipId),['b']);f.controller.detach();
+});
+test('a terminal failed job can be explicitly enqueued again',async()=>{
+ const f=fixture(),card=f.add('retry');let tries=0;f.c.read=async(id,signal)=>{f.calls.read.push({id,signal});if(++tries===1)throw Error('temporary');return {card,parts:[Uint8Array.of(3),Uint8Array.of(4)]}};f.controller.enqueue(card);await tick();assert.equal(f.calls.publish.length,0);f.controller.enqueue(card);await tick();assert.equal(f.calls.read.length,2);assert.equal(f.calls.publish.length,1);f.controller.detach();
+});
+test('different active focus or signature remains eligible as a new job',async()=>{
+ for(const mode of ['focus','signature']){const f=fixture(),a=f.add('a'),gate=deferred();let reads=0;f.c.read=(id,signal)=>{f.calls.read.push({id,signal});return ++reads===1?gate.promise:Promise.resolve({card:f.cards.get(id),parts:[Uint8Array.of(3),Uint8Array.of(4)]})};f.controller.enqueue(a,{startMs:1000,endMs:2000});if(mode==='focus')f.controller.enqueue(a,{startMs:3000,endMs:4000});else{const next={...a,signature:'new-signature'};f.cards.set('a',next);f.controller.enqueue(next,{startMs:1000,endMs:2000})}gate.resolve({card:a,parts:[Uint8Array.of(3),Uint8Array.of(4)]});await tick();await tick();assert.equal(reads,2,mode);assert.equal(f.calls.publish.length,mode==='focus'?2:1,mode);if(mode==='focus')assert.deepEqual(f.calls.decode.map(x=>x.focus),[{startMs:1000,endMs:2000},{startMs:3000,endMs:4000}]);else assert.equal(f.calls.publish[0].card.signature,'new-signature');f.controller.detach()}
+});
+test('cancelled job can be explicitly retried in a new generation while its old read settles',async()=>{
+ const f=fixture(),card=f.add('same'),old=deferred(),fresh=deferred();let reads=0;f.c.read=(id,signal)=>{f.calls.read.push({id,signal});return ++reads===1?old.promise:fresh.promise};f.controller.enqueue(card);await tick();f.controller.resetSource();f.controller.enqueue(card);await tick();assert.equal(reads,2);old.resolve({card,parts:[Uint8Array.of(3),Uint8Array.of(4)]});await tick();f.controller.enqueue(card);fresh.resolve({card,parts:[Uint8Array.of(3),Uint8Array.of(4)]});await tick();await tick();assert.equal(reads,2);assert.equal(f.calls.publish.length,1);f.controller.detach();
+});
+test('duplicate of pending clip runs exactly once after the active clip',async()=>{
+ const f=fixture(),a=f.add('a'),b=f.add('b'),gate=deferred();f.c.read=(id,signal)=>{f.calls.read.push({id,signal});return id==='a'?gate.promise:Promise.resolve({card:f.cards.get(id),parts:[Uint8Array.of(3),Uint8Array.of(4)]})};f.controller.enqueue(a);f.controller.enqueue(b,{startMs:1000,endMs:2000});f.controller.enqueue(b,{startMs:1000,endMs:2000});gate.resolve({card:a,parts:[Uint8Array.of(3),Uint8Array.of(4)]});await tick();await tick();assert.deepEqual(f.calls.read.map(x=>x.id),['a','b']);assert.deepEqual(f.calls.publish.map(x=>x.card.clipId),['a','b']);assert.equal(f.calls.requests.length,2);f.controller.detach();
+});
