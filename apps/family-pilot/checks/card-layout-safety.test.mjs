@@ -26,3 +26,8 @@ test('moment headers are visually hidden without removing them from the accessib
  assert.doesNotMatch(css,/display\s*:\s*none|visibility\s*:\s*hidden/);
  assert.match(css,/clip-path\s*:\s*inset\(50%\)/);
 });
+
+test('score timestamps use their own in-flow line while ordinary timestamps use the spine',()=>{
+ const score=rule('#room-timeline li.story-card[data-match-kind="score"]>.stream-time'),spine=rule('#room-timeline .stream-time');
+ assert.match(score,/position\s*:\s*static/);assert.match(score,/display\s*:\s*block/);assert.match(score,/color\s*:\s*#fff/);assert.match(spine,/position\s*:\s*absolute/);
+});

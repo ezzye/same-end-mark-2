@@ -43,11 +43,11 @@ test('rendering marks moment rows and clears the mark when the grouping changes,
  view.render([c,i,a]);
  const [cRow,iRow,aRow]=container.children;
  assert.deepEqual([cRow.dataset.moment,iRow.dataset.moment,aRow.dataset.moment],['head','part','part']);
- assert.equal(cRow.dataset.timeSource,'shared');assert.match(cRow.dataset.sharedAt,/^\d\d:\d\d$/);
+ assert.equal(cRow.dataset.timeSource,'shared');assert.match(cRow.dataset.sharedAt,/^\d\d:\d\d$/);const clock=cRow.children.at(-1);assert.equal(clock.textContent,'Shared '+cRow.dataset.sharedAt);
  view.render([c,t,i,a]);
  assert.equal(container.children[0],cRow,'rows are reused, not rebuilt');
- assert.equal(cRow.dataset.moment,undefined);assert.equal(iRow.dataset.moment,undefined);assert.equal(aRow.dataset.moment,undefined);
- assert.equal(container.children.find(n=>n.dataset.entryType==='text').dataset.timeSource,'arrived');
+ assert.equal(cRow.children.at(-1),clock);assert.equal(clock.textContent,'Shared '+cRow.dataset.sharedAt);assert.equal(cRow.dataset.moment,undefined);assert.equal(iRow.dataset.moment,undefined);assert.equal(aRow.dataset.moment,undefined);
+ const chat=container.children.find(n=>n.dataset.entryType==='text');assert.equal(chat.dataset.timeSource,'arrived');assert.equal(chat.children.at(-1).textContent,'Arrived '+chat.dataset.sharedAt);
 });
 
 test('moment parts retain their own accessible content and audio target as grouping changes',()=>{
@@ -63,4 +63,17 @@ test('moment parts retain their own accessible content and audio target as group
  view.render([c,text(1),i,a]);
  assert.equal(sound.dataset.moment,undefined);assert.equal(view.audioMediaTarget('a'),target);
  view.render([c,i]);assert.equal(view.audioMediaTarget('a'),undefined);
+});
+
+test('grouped sound suppresses only a duplicate caption and restores its own context when separated',()=>{
+ globalThis.document={activeElement:null,createElement:t=>new Node(t)};
+ const container=new Node('ol'),c=clip('a'),a=audio('a');c.value.signature='signed-parent';const description={text:'A sampled description',evidence:[],signature:'signed-caption'},video={card:c.value,available:1,local:true,busy:false,description};
+ let audioDescription=description,audioParent=c.value;
+ const view=createTimelineView(container,new Node(),new Node('button'),()=>video,()=>{},undefined,()=>false,undefined,undefined,undefined,undefined,undefined,{audioState:()=>({parent:audioParent,description:audioDescription,available:1,local:true,busy:false}),playAudio(){}});
+ view.render([c,a]);const sound=container.children[1],caption=sound.children[1].children[1];assert.equal(caption.hidden,true);assert.equal(caption.textContent,description.text);
+ audioDescription={...description,evidence:[{quote:'different proof'}]};view.render([c,a]);assert.equal(caption.hidden,false,'different evidence must remain visible');
+ audioDescription={...description,signature:'other-signature'};view.render([c,a]);assert.equal(caption.hidden,false,'different signature must remain visible');
+ audioDescription=description;audioParent={...c.value,signature:'other-parent'};view.render([c,a]);assert.equal(caption.hidden,false,'different parent must remain visible');audioParent=c.value;
+ audioDescription={text:'Different audio context'};view.render([c,a]);assert.equal(caption.hidden,false);assert.equal(caption.textContent,'Different audio context');
+ audioDescription=description;view.render([c,text(2),a]);assert.equal(caption.hidden,false);assert.equal(caption.textContent,description.text);
 });

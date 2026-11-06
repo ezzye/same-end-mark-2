@@ -51,9 +51,9 @@ test('Get waits for a reported peer copy and updates the visible card availabili
  const item=f.elements('room-timeline').children[0];
  const status=nodes(item).find(node=>node.className==='card-time');
  const get=nodes(item).find(node=>node.dataset.action==='get');
- assert.match(status.textContent,/Waiting for a copy/);assert.equal(get.getAttribute('aria-disabled'),'true');
+ assert.match(status.textContent,/Copy availability unknown/);assert.equal(get.getAttribute('aria-disabled'),'true');
  available=1;f.api.renderClips();
- assert.match(status.textContent,/Available from a participant/);assert.equal(get.getAttribute('aria-disabled'),'false');
+ assert.match(status.textContent,/1 person reports a copy/);assert.equal(get.getAttribute('aria-disabled'),'false');
 });
 test('a delayed deadline timer releases capture and never publishes an overlong clip',async()=>{
  const originalPerformance=Object.getOwnPropertyDescriptor(globalThis,'performance'),nativeSetTimeout=globalThis.setTimeout,nativeClearTimeout=globalThis.clearTimeout;let now=1000,timer,published=0;

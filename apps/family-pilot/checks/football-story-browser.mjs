@@ -341,7 +341,7 @@ try {
   enter("ai");
   await auto.waitForFunction(() => document.querySelectorAll('li[data-entry-type="transcript"]').length > 0, null, { timeout: 12e4 });
   observations.automaticTranscriptAfterAudioSelection = true;
-  await auto.waitForFunction((id2) => document.querySelector(`li[data-entry-type="clip"][data-clip-id="${id2}"] .card-body`)?.textContent.includes("Heard in sampled clip audio"), id, { timeout: 17e4 });
+  await auto.waitForFunction((id2) => document.querySelector(`li[data-entry-type="clip"][data-clip-id="${id2}"] .card-body`)?.textContent.includes("AI from sampled audio"), id, { timeout: 17e4 });
   await auto.waitForFunction(() => document.querySelectorAll('li[data-entry-type="commentary"]').length >= 2, null, { timeout: 2e5 });
   await host.uncheck("#commentary-opt-in");
   await host.uncheck("#clip-caption-opt-in");

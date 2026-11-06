@@ -56,3 +56,7 @@ Not run, and required before release:
 ## Caption queue robustness (qualification follow-up)
 
 A 72-second generated football fixture exposed that a cue-focused clip waiting behind an active caption job could be replaced before sampling by later arrivals. The caption controller now keeps the first valid cue-focused pending job until it starts. A focused job can replace a regular pending job; regular pending jobs otherwise retain their latest-wins behaviour. This remains one active and one pending job, so later focused or regular clips may be skipped. A cue is local context for sampling, not proof that a goal occurred. Invalid, expired, removed or superseded signed cards do not retain priority. Speech review, AI request limits, retry rules and original-caption disclosures are unchanged. The earlier failed fixture runs remain evidence; this change requires a fresh run of the unchanged fixture and does not establish caption quality or owner acceptance.
+
+## Plainer card wording follow-up
+
+The Step 2.1 wording changes, before-and-after copy, checks and outstanding acceptance are recorded in [035-card-wording.md](035-card-wording.md).
