@@ -53,6 +53,8 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 class Element extends EventTarget {
   constructor() {
     super();
+    this.dataset = {};
+    this.style = { setProperty(k,v){this[k]=String(v)}, removeProperty(k){delete this[k]}, getPropertyValue(k){return this[k]||''} };
     this.classList = fakeClassList();
     this.textContent = "";
     this.value = "";
