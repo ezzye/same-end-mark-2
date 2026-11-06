@@ -29,6 +29,13 @@ type MatchRow={type:'match';element:HTMLLIElement;label:HTMLElement;heading:HTML
 type ImageRow={type:'image';element:HTMLLIElement;title:HTMLElement;frame:HTMLElement;picture:HTMLImageElement;message:HTMLElement;button:HTMLButtonElement;timing:HTMLElement};
 type Row=AudioRow|TextRow|ClipRow|ReplayRow|TranscriptRow|CommentaryRow|MatchRow|ImageRow;
 const setText=(node:HTMLElement,text:string)=>{if(node.textContent!==text)node.textContent=text};
+/** Card times for the stream's time spine (ADR-035). A sharing time, or for unsigned
+ * chat and AI text the time this device first showed it; never the match clock. */
+export function streamTime(ms:number|undefined,now=Date.now()):{label:string;source:'shared'|'arrived'}{
+  const shared=typeof ms==='number'&&Number.isFinite(ms)&&!Number.isNaN(new Date(ms).getTime()),date=new Date(shared?ms!:now);
+  return {label:`${String(date.getHours()).padStart(2,'0')}:${String(date.getMinutes()).padStart(2,'0')}`,source:shared?'shared':'arrived'};
+}
+const stamp=(element:HTMLElement,ms?:number)=>{const time=streamTime(ms);element.dataset.sharedAt=time.label;element.dataset.timeSource=time.source};
 
 /** Keyed updates keep existing controls and the reader's scroll anchor intact. */
 export function createTimelineView(container:HTMLOListElement, announce:HTMLElement, latest:HTMLButtonElement,
@@ -64,13 +71,13 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   container.addEventListener('focusin',event=>{const target=event.target as Element|null;if(!target?.closest?.('#clip-playback, #audio-playback'))readerIntent=true});
   function matchRow(entry:MatchUpdate):MatchRow {
     const element=document.createElement('li'),label=document.createElement('small'),heading=document.createElement('strong'),body=document.createElement('p'),edit=document.createElement('button'),remove=document.createElement('button');
-    header(element,entry.kind==='score'?'Score':'Editorial',label);body.className='card-body';element.dataset.entryType='match';element.dataset.matchId=entry.id;edit.type=remove.type='button';edit.textContent='Edit note';remove.textContent='Remove note';
+    header(element,entry.kind==='score'?'Score':'Editorial',label);body.className='card-body';element.dataset.entryType='match';element.dataset.matchKind=entry.kind;element.dataset.matchId=entry.id;stamp(element,entry.issuedAtMs);edit.type=remove.type='button';edit.textContent='Edit note';remove.textContent='Remove note';
     edit.addEventListener('click',()=>{const text=window.prompt('Edit your match note',body.textContent||'');if(text!==null)matchAction?.(entry.id,'edit',text)});remove.addEventListener('click',()=>matchAction?.(entry.id,'remove'));
     element.append(heading,body,edit,remove);return {type:'match',element,label,heading,body,edit,remove};
   }
   function textRow(entry:FeedEntry):TextRow {
     const element=document.createElement('li'), paragraph=document.createElement('p');
-    const title=document.createElement('strong');title.textContent='Message';header(element,'Chat',title);paragraph.className='card-body';element.dataset.entryType='text';
+    const title=document.createElement('strong');title.textContent='Message';header(element,'Chat',title);paragraph.className='card-body';element.dataset.entryType='text';stamp(element);
     const who=document.createElement('strong'),body=document.createElement('span'),receipt=document.createElement('small'),details=document.createElement('details'),summary=document.createElement('summary'),receiptDetail=document.createElement('p');summary.textContent='Delivery details';details.append(summary,receiptDetail);
     paragraph.append(who,body,receipt);element.append(paragraph,details);
     return {type:'text',element,who,body,receipt,receiptDetail,receiptDetails:details};
@@ -80,7 +87,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   }
   function clipRow(card:ClipCard):ClipRow {
     const element=document.createElement('li'),label=document.createElement('strong'),description=document.createElement('p'),details=document.createElement('details'),summary=document.createElement('summary'),provenance=document.createElement('p'),body=document.createElement('div'),media=document.createElement('div');
-    const time=document.createElement('small'),original=document.createElement('p');time.className='card-time';element.dataset.entryType='clip';element.dataset.clipId=card.clipId;header(element,'Video',label);element.children[0].append(time);body.className='card-body';media.className='card-media';summary.textContent='Clip details and options';details.append(summary,provenance,original);
+    const time=document.createElement('small'),original=document.createElement('p');time.className='card-time';element.dataset.entryType='clip';element.dataset.clipId=card.clipId;stamp(element,card.issuedAtMs);header(element,'Video',label);element.children[0].append(time);body.className='card-body';media.className='card-media';summary.textContent='Clip details and options';details.append(summary,provenance,original);
     const picture=document.createElement('img'),pictureButton=document.createElement('button'),figure=document.createElement('figure'),caption=document.createElement('figcaption');figure.hidden=true;picture.loading='lazy';picture.decoding='async';picture.className='clip-picture';pictureButton.type='button';pictureButton.dataset.action='picture';pictureButton.textContent='Show picture';pictureButton.addEventListener('click',()=>{if(pictureButton.getAttribute('aria-disabled')!=='true')pictureAction?.(card.clipId)});caption.textContent='Picture from the recorded clip';figure.append(picture,caption);
     const buttons={} as Record<ClipAction,HTMLButtonElement>;
     for(const kind of ['get','skip','play'] as const){const button=document.createElement('button');button.type='button';button.dataset.action=kind;button.textContent=kind==='get'?'Get clip':kind==='skip'?'Skip':'Play video';button.addEventListener('click',()=>{if(button.getAttribute('aria-disabled')!=='true')action(card.clipId,kind)});buttons[kind]=button;}
@@ -90,14 +97,14 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   }
   function replayRow(cue:ClipReplay):ReplayRow{
     const element=document.createElement('li'),heading=document.createElement('strong'),body=document.createElement('p'),timing=document.createElement('p'),provenance=document.createElement('small'),play=document.createElement('button'),pictureButton=document.createElement('button'),figure=document.createElement('figure'),picture=document.createElement('img'),original=document.createElement('p'),content=document.createElement('div'),media=document.createElement('div'),details=document.createElement('details'),summary=document.createElement('summary');
-    element.dataset.entryType='replay';element.dataset.replayId=cue.id;element.dataset.parentClipId=cue.clipId;header(element,'Replay',heading);content.className='card-body';media.className='card-media';summary.textContent='Replay details';
+    element.dataset.entryType='replay';element.dataset.replayId=cue.id;stamp(element,cue.issuedAtMs);element.dataset.parentClipId=cue.clipId;header(element,'Replay',heading);content.className='card-body';media.className='card-media';summary.textContent='Replay details';
     play.type=pictureButton.type='button';play.dataset.action='play';play.textContent='Play video';pictureButton.dataset.action='replay-picture';pictureButton.textContent='Show picture';picture.className='clip-picture';picture.loading='lazy';picture.decoding='async';figure.hidden=true;figure.append(picture);
     play.addEventListener('click',()=>{if(play.getAttribute('aria-disabled')!=='true')action(cue.clipId,'play',cue)});pictureButton.addEventListener('click',()=>{if(pictureButton.getAttribute('aria-disabled')!=='true')pictureAction?.(cue.clipId)});
     media.append(figure,play);details.append(summary,timing,provenance,original,pictureButton);content.append(media,body,details);element.append(content);return {type:'replay',element,media,heading,body,timing,provenance,original,play,pictureButton,picture,figure};
   }
   function audioRow(card:ClipAudioAssetCard):AudioRow {
     const element=document.createElement('li'),heading=document.createElement('strong'),body=document.createElement('div'),media=document.createElement('div'),description=document.createElement('p'),availability=document.createElement('p'),button=document.createElement('button'),details=document.createElement('details'),summary=document.createElement('summary'),timing=document.createElement('p'),provenance=document.createElement('p'),original=document.createElement('p');
-    element.dataset.entryType='audio';element.dataset.parentClipId=card.clipId;
+    element.dataset.entryType='audio';element.dataset.parentClipId=card.clipId;stamp(element,card.issuedAtMs);
     heading.textContent='Audio from shared clip';header(element,'Audio',heading);body.className='card-body';media.className='card-media';
     button.type='button';button.dataset.action='listen';button.textContent='Listen to clip';
     button.addEventListener('click',()=>{if(button.getAttribute('aria-disabled')!=='true')audioOptions?.playAudio(card.clipId)});
@@ -121,7 +128,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   function imageRow(still:ClipStillCard):ImageRow {
     const element=document.createElement('li'),title=document.createElement('strong'),body=document.createElement('div'),picture=document.createElement('img'),message=document.createElement('p'),button=document.createElement('button'),details=document.createElement('details'),summary=document.createElement('summary'),timing=document.createElement('p'),frame=document.createElement('small');
     frame.className='card-time';
-    element.dataset.entryType='image';element.dataset.parentClipId=still.clipId;element.dataset.stillVersion=still.version;title.textContent='Picture from a video';header(element,'Picture',title);body.className='card-body';picture.className='clip-picture';picture.loading='lazy';picture.decoding='async';button.type='button';button.textContent='Load picture';button.dataset.action='picture';button.addEventListener('click',()=>{if(button.getAttribute('aria-disabled')!=='true')pictureAction?.(stillId(still))});summary.textContent='Picture details';details.append(summary,timing);body.append(picture,frame,message,button,details);element.append(body);return {type:'image',element,title,frame,picture,message,button,timing};
+    element.dataset.entryType='image';element.dataset.parentClipId=still.clipId;stamp(element,still.issuedAtMs);element.dataset.stillVersion=still.version;title.textContent='Picture from a video';header(element,'Picture',title);body.className='card-body';picture.className='clip-picture';picture.loading='lazy';picture.decoding='async';button.type='button';button.textContent='Load picture';button.dataset.action='picture';button.addEventListener('click',()=>{if(button.getAttribute('aria-disabled')!=='true')pictureAction?.(stillId(still))});summary.textContent='Picture details';details.append(summary,timing);body.append(picture,frame,message,button,details);element.append(body);return {type:'image',element,title,frame,picture,message,button,timing};
   }
   function updateImage(row:ImageRow,still:ClipStillCard){
     const value=state(stillId(still)),picture=value.picture,frame=`Frame ${(still.atMs/1000).toFixed(1)}s into this video`,reference=value.card?clipMomentReference(value.card):'recorded clip';
@@ -139,7 +146,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   }
   function transcriptRow():TranscriptRow {
     const element=document.createElement('li'),label=document.createElement('strong'),body=document.createElement('div');
-    header(element,'Transcript',label);body.className='card-body';element.dataset.entryType='transcript';element.append(body);
+    header(element,'Transcript',label);body.className='card-body';element.dataset.entryType='transcript';stamp(element);element.append(body);
     return {type:'transcript',element,label,body,members:new Map()};
   }
   function updateTranscript(row:TranscriptRow,passage:TranscriptPassage,active:Element|null):{removedFocus:boolean;added:boolean} {
@@ -170,7 +177,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   }
   function commentaryRow(e:CommentaryEntry):CommentaryRow {
     const element=document.createElement('li'),label=document.createElement('strong'),body=document.createElement('p'),details=document.createElement('details'),summary=document.createElement('summary'),quotes=document.createElement('div'),caveat=document.createElement('p'),edit=document.createElement('button'),remove=document.createElement('button');
-    header(element,'AI commentary',label);body.className='card-body';caveat.textContent='AI can be wrong, even with exact quotes.';caveat.className='small';element.dataset.entryType='commentary';summary.textContent='Source quotes';details.append(summary,quotes);edit.type=remove.type='button';edit.textContent='Edit';remove.textContent='Remove';edit.addEventListener('click',()=>{const text=window.prompt('Edit AI commentary',body.textContent||'');if(text!==null)commentaryAction?.(e.id,'edit',text)});remove.addEventListener('click',()=>commentaryAction?.(e.id,'remove'));element.append(body,caveat,details,edit,remove);return {type:'commentary',element,label,body,quotes,caveat,edit,remove};
+    header(element,'AI commentary',label);body.className='card-body';caveat.textContent='AI can be wrong, even with exact quotes.';caveat.className='small';element.dataset.entryType='commentary';stamp(element);summary.textContent='Source quotes';details.append(summary,quotes);edit.type=remove.type='button';edit.textContent='Edit';remove.textContent='Remove';edit.addEventListener('click',()=>{const text=window.prompt('Edit AI commentary',body.textContent||'');if(text!==null)commentaryAction?.(e.id,'edit',text)});remove.addEventListener('click',()=>commentaryAction?.(e.id,'remove'));element.append(body,caveat,details,edit,remove);return {type:'commentary',element,label,body,quotes,caveat,edit,remove};
   }
   function updateText(row:TextRow,e:FeedEntry){
     setText(row.who,(e.own?'You':(e.role==='host'?'Host':'Participant')+(e.name?' · '+e.name:''))+': ');

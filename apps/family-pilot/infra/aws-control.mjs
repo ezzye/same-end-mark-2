@@ -3,6 +3,7 @@ import {CHAT_ROOM_PROFILE} from '../room-profile.mjs';
 import {randomBytes, createHash, timingSafeEqual} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {ASR_HTTP_ASSETS} from '../asr-assets.mjs';
+import {FONT_ASSETS} from '../font-assets.mjs';
 import {makeStateStore} from './state-store.mjs';
 import {validateHead, validSignal, validSignalV2, shouldAcceptHeadV2} from '../server.mjs';
 import {PROFILE_V2,validateHeadV2,validateHeadTransitionV2,validateWelcomeCapacityV2,validSourceKeyV2} from '../protocol-v2.mjs';
@@ -21,7 +22,7 @@ const available=(room,now)=>room&&room.expiresAtMs>now&&(!room.pendingUntil||roo
 const copy=x=>structuredClone(x);
 
 // Storage contract supports optimistic, multi-item compare-and-swap; tests inject a memory implementation.
-export function makeAdapter({store,post,disconnect,secret,signalUrl,iceServers=[],now=()=>Date.now(),readAsset,readTranscriptionAsset,commentary}={}){
+export function makeAdapter({store,post,disconnect,secret,signalUrl,iceServers=[],now=()=>Date.now(),readAsset,readTranscriptionAsset,readFontAsset,commentary}={}){
  if(!store||!post||!disconnect||typeof secret!=='string'||secret.length<32||!/^wss:\/\//.test(signalUrl||''))throw Error('Invalid coordinator configuration');
  const secretHash=hash(secret);
  const ai=commentary&&typeof commentary.url==='string'&&/^https:\/\/[a-z0-9]+\.lambda-url\.eu-west-1\.on\.aws\/$/.test(commentary.url)?{available:commentary.available===true,url:commentary.url,intervalMs:30000,maxRequests:240}:undefined;
@@ -38,6 +39,12 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,iceServers=[
   if(method==='GET'&&path==='/health')return answer(200,{ok:true,mediaServer:false});
   if(method==='GET'&&path==='/api/config')return answer(200,{testMode:false,signalUrl,socketAuth:'ticket',viewerResume:true,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers:8,...(ai?{commentary:ai}:{})});
   if(method==='GET'&&(path==='/'||path==='/app.js')){const data=await readAsset(path);return answer(200,data,{'Content-Type':path==='/'?'text/html; charset=utf-8':'text/javascript; charset=utf-8'});}
+  if(method==='GET'&&Object.hasOwn(FONT_ASSETS,path)){
+   if(!readFontAsset)return answer(404,{error:'Font assets unavailable'});
+   const asset=FONT_ASSETS[path],data=Buffer.from(await readFontAsset(path));
+   if(data.length!==asset.bytes)return answer(503,{error:'Font asset incomplete'});
+   return {...answer(200,data.toString('base64'),{'Content-Type':asset.mime}),isBase64Encoded:true};
+  }
   if(method==='GET'&&Object.hasOwn(ASR_HTTP_ASSETS,path)){
    if(!readTranscriptionAsset)return answer(404,{error:'Local transcription assets unavailable'});
    const asset=ASR_HTTP_ASSETS[path],data=Buffer.from(await readTranscriptionAsset(path));
@@ -102,6 +109,6 @@ async function production(){
  const [{DynamoDBClient,GetItemCommand,TransactWriteItemsCommand},{ApiGatewayManagementApiClient,PostToConnectionCommand,DeleteConnectionCommand}]=await Promise.all([import('@aws-sdk/client-dynamodb'),import('@aws-sdk/client-apigatewaymanagementapi')]);
  const db=new DynamoDBClient({}),api=new ApiGatewayManagementApiClient({endpoint:process.env.WS_ENDPOINT}),table=process.env.TABLE_NAME;
  const store=makeStateStore({db,table,GetItemCommand,TransactWriteItemsCommand});
- return makeAdapter({store,commentary:process.env.PILOT_COMMENTARY_URL?{url:process.env.PILOT_COMMENTARY_URL,available:process.env.PILOT_COMMENTARY_ENABLED==='true'}:undefined,secret:process.env.PILOT_CREATE_SECRET,signalUrl:process.env.SIGNAL_URL,iceServers:JSON.parse(process.env.PILOT_ICE_SERVERS||'[]'),post:(id,data)=>api.send(new PostToConnectionCommand({ConnectionId:id,Data:Buffer.from(data)})),disconnect:id=>api.send(new DeleteConnectionCommand({ConnectionId:id})),readAsset:path=>readFile(new URL(path==='/'?'./index.html':'./app.js',import.meta.url),'utf8'),readTranscriptionAsset:path=>readFile(new URL('.'+path,import.meta.url))});
+ return makeAdapter({store,commentary:process.env.PILOT_COMMENTARY_URL?{url:process.env.PILOT_COMMENTARY_URL,available:process.env.PILOT_COMMENTARY_ENABLED==='true'}:undefined,secret:process.env.PILOT_CREATE_SECRET,signalUrl:process.env.SIGNAL_URL,iceServers:JSON.parse(process.env.PILOT_ICE_SERVERS||'[]'),post:(id,data)=>api.send(new PostToConnectionCommand({ConnectionId:id,Data:Buffer.from(data)})),disconnect:id=>api.send(new DeleteConnectionCommand({ConnectionId:id})),readAsset:path=>readFile(new URL(path==='/'?'./index.html':'./app.js',import.meta.url),'utf8'),readTranscriptionAsset:path=>readFile(new URL('.'+path,import.meta.url)),readFontAsset:path=>readFile(new URL('.'+path,import.meta.url))});
 }
 export async function handler(event){cached??=production();return (await cached)(event);}
