@@ -1,3 +1,4 @@
+import {fakeClassList} from './fake-class-list.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
@@ -37,7 +38,7 @@ const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
 globalThis.setInterval=()=>0;globalThis.clearInterval=()=>{};
 
 class Element extends EventTarget {
-  constructor(){super();this.classList={add(){},remove(){},toggle(){}};this.textContent='';this.value='';this.src='';this.currentSrc='';this.srcObject=null;this.buffered={length:0};}
+  constructor(){super();this.classList=fakeClassList();this.textContent='';this.value='';this.src='';this.currentSrc='';this.srcObject=null;this.buffered={length:0};}
   setAttribute(k,v){(this.attrs ||= {})[k]=String(v)}
   getAttribute(k){return this.attrs?.[k]??null}
   getBoundingClientRect(){return {top:0,bottom:100}} contains(){return false} append(){} focus(){} cloneNode(){return new Element()} replaceWith(){} removeAttribute(){} pause(){} load(){}

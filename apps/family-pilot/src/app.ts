@@ -326,8 +326,12 @@ function adaptStreamMedia(){
 }
 function renderClips(){
  $('story-capture-bar')?.classList.toggle('hidden',!moments.active);const momentStart=$<HTMLButtonElement>('moments-start');if(momentStart)momentStart.disabled=moments.active||rounds.active||!!clipCapture||clips.busy||!matchCurrent();$('moments-stop')?.classList.toggle('hidden',!moments.active);
- renderClipContext();const visibleCards=clips.list();lastClipCount=visibleCards.length;pictures.refresh();renderTimeline();viewer.observe();audioPlayer.observe();adaptStreamMedia();
- $('clip-download-cancel')?.classList.toggle('hidden',!viewer.busy);const storageStatus=$('clip-storage-status');if(storageStatus)storageStatus.textContent=storageMessage;const storageBox=$<HTMLInputElement>('clip-storage-opt-in');if(storageBox)storageBox.disabled=storageDeleting;const deleteCopies=$<HTMLButtonElement>('clip-storage-delete');if(deleteCopies)deleteCopies.disabled=storageDeleting||!joinedRoom||roomProfile!==CHAT_ROOM_PROFILE;const record=$<HTMLButtonElement>('clip-record');if(record)record.disabled=!!clipCapture||rounds.active||moments.active||clips.busy||role!=='host';const roundStart=$<HTMLButtonElement>('rounds-start');if(roundStart)roundStart.disabled=rounds.active||moments.active||!!clipCapture||clips.busy||role!=='host';$('rounds-stop')?.classList.toggle('hidden',!rounds.active);$('clip-finish')?.classList.toggle('hidden',!clipCapture);const finish=$<HTMLButtonElement>('clip-finish');if(finish)finish.disabled=!clipCapture?.publisher||!!clipCapture?.finishing;if($('diagnostics'))display();$('clip-cancel')?.classList.toggle('hidden',!clipCapture);
+ renderClipContext();const visibleCards=clips.list();lastClipCount=visibleCards.length;pictures.refresh();
+ const cancelDownload=$('clip-download-cancel'),hideCancel=!viewer.busy;
+ if(cancelDownload.classList.contains('hidden')!==hideCancel){const update=()=>cancelDownload.classList.toggle('hidden',hideCancel);if(director.waiting)directorScroll.layout(update);else update()}
+ const storageStatus=$('clip-storage-status');if(storageStatus)storageStatus.textContent=storageMessage;const storageBox=$<HTMLInputElement>('clip-storage-opt-in');if(storageBox)storageBox.disabled=storageDeleting;const deleteCopies=$<HTMLButtonElement>('clip-storage-delete');if(deleteCopies)deleteCopies.disabled=storageDeleting||!joinedRoom||roomProfile!==CHAT_ROOM_PROFILE;const record=$<HTMLButtonElement>('clip-record');if(record)record.disabled=!!clipCapture||rounds.active||moments.active||clips.busy||role!=='host';const roundStart=$<HTMLButtonElement>('rounds-start');if(roundStart)roundStart.disabled=rounds.active||moments.active||!!clipCapture||clips.busy||role!=='host';$('rounds-stop')?.classList.toggle('hidden',!rounds.active);$('clip-finish')?.classList.toggle('hidden',!clipCapture);const finish=$<HTMLButtonElement>('clip-finish');if(finish)finish.disabled=!clipCapture?.publisher||!!clipCapture?.finishing;if($('diagnostics'))display();$('clip-cancel')?.classList.toggle('hidden',!clipCapture);
+ // Complete control layout before the timeline and player follow their targets.
+ renderTimeline();viewer.observe();audioPlayer.observe();adaptStreamMedia();
 }
 
 async function recordClip(){
@@ -430,7 +434,11 @@ function display(){
 function showSession(){
  document.body?.classList?.toggle('legacy-room',roomProfile!==CHAT_ROOM_PROFILE);
  $('welcome').classList.add('hidden');$('session-panel').classList.remove('hidden');
- $('host-panel').classList.toggle('hidden',role!=='host');$('viewer-panel').classList.toggle('hidden',role!=='viewer');const chat=roomProfile===CHAT_ROOM_PROFILE;document.body?.classList?.toggle('room-story',chat);for(const id of ['host-media','viewer-media','reserve-panel','stop'])$(id)?.classList.toggle('hidden',chat);if($('host-title'))$('host-title').textContent=chat?'Your private match room':'Your cast';if($('viewer-title'))$('viewer-title').textContent=chat?'Private match room':'Family cast';$('rejoin').textContent=chat?'Rejoin room':'Rejoin live';$('clips-panel')?.classList.toggle('hidden',!chat);$('watch-stage')?.classList.toggle('hidden',!chat);$('clip-host')?.classList.toggle('hidden',!chat||role!=='host');const settings=$('clips-panel'),feedPanel=$('room-feed');if(chat&&role==='viewer')feedPanel.after?.(settings);else if(chat)feedPanel.before?.(settings);renderClips();display();
+ $('host-panel').classList.toggle('hidden',role!=='host');$('viewer-panel').classList.toggle('hidden',role!=='viewer');const chat=roomProfile===CHAT_ROOM_PROFILE;document.body?.classList?.toggle('room-story',chat);for(const id of ['host-media','viewer-media','reserve-panel','stop'])$(id)?.classList.toggle('hidden',chat);if($('host-title'))$('host-title').textContent=chat?'Your private match room':'Your cast';if($('viewer-title'))$('viewer-title').textContent=chat?'Private match room':'Family cast';$('rejoin').textContent=chat?'Rejoin room':'Rejoin live';$('clips-panel')?.classList.toggle('hidden',!chat);$('watch-stage')?.classList.toggle('hidden',!chat);$('clip-host')?.classList.toggle('hidden',!chat||role!=='host');
+ const settings=$('clips-panel'),feedPanel=$('room-feed');
+ // Leave an already positioned panel in place when the room reconnects.
+ if(chat&&(settings.parentElement!==feedPanel.parentElement||settings.nextElementSibling!==feedPanel))feedPanel.before?.(settings);
+ renderClips();display();
 }
 async function linkPeer(peer:PeerInfo){
  const generation=session,transport=activeEngine();if(!peersEnabled||!transport||peer.id===selfId)return;
