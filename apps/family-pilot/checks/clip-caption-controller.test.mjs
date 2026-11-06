@@ -92,11 +92,11 @@ test('at most one pending clip is retained, replacing older pending clips',async
 test('queued focus is snapshotted with its card and stale signed cards are skipped',async()=>{
  const f=fixture(),first=f.add('first'),old=f.add('old'),latest=f.add('latest'),d=deferred();
  f.c.read=(id,signal)=>{f.calls.read.push({id,signal});return id==='first'?d.promise:Promise.resolve({card:f.cards.get(id),parts:[Uint8Array.of(3),Uint8Array.of(4)]})};
- const focus={startMs:4000,endMs:6000};
- f.controller.enqueue(first);f.controller.enqueue(old,{startMs:1000,endMs:2000});f.controller.enqueue(latest,focus);
+ const focus={startMs:1000,endMs:2000};
+ f.controller.enqueue(first);f.controller.enqueue(old,focus);f.controller.enqueue(latest,{startMs:4000,endMs:6000});
  focus.startMs=0;focus.endMs=1;
  d.resolve({card:first,parts:[Uint8Array.of(3),Uint8Array.of(4)]});await tick();await tick();
- assert.deepEqual(f.calls.decode.map(x=>[x.card.clipId,x.focus]),[['first',undefined],['latest',{startMs:4000,endMs:6000}]]);
+ assert.deepEqual(f.calls.decode.map(x=>[x.card.clipId,x.focus]),[['first',undefined],['old',{startMs:1000,endMs:2000}]]);
  const hold=deferred(),busy=f.add('busy'),stale=f.add('stale');
  f.c.read=(id,signal)=>{f.calls.read.push({id,signal});return id==='busy'?hold.promise:Promise.resolve({card:f.cards.get(id),parts:[]})};
  f.controller.enqueue(busy);f.controller.enqueue(stale,{startMs:4000,endMs:6000});stale.signature='changed';
@@ -196,4 +196,43 @@ test('only repetitive sampled window is held before proof signing; other sampled
  const f=fixture(),card=f.add('one');let submitted=0;f.h.decode=async()=>[{startMs:0,endMs:1000,pcm:new Float32Array(16000)},{startMs:1000,endMs:2000,pcm:new Float32Array(16000)}];
  const repeated='The score remains one nil and the crowd is waiting. '.repeat(3);f.h.acquire=()=>({ready:Promise.resolve(),submit(_pcm,cb){cb.result({segments:[{text:submitted++===0?repeated:'A corner for Ecuador',startMs:0,endMs:1000}],omittedSegments:0,adjustedSegments:0})},release(){f.calls.released++}});
  f.controller.enqueue(card);await tick();assert.equal(submitted,2);assert.equal(f.calls.sign.length,1);assert.equal(f.calls.sign[0].proof.text,'A corner for Ecuador');assert.equal(f.calls.requests.length,1);assert.equal(f.calls.requests[0].body.transcripts.length,1);assert.equal(f.calls.released,1);f.controller.detach();
+});
+
+test('first focused pending clip survives later focused and regular arrivals while one clip is active',async()=>{
+ const f=fixture(),active=f.add('active'),first=f.add('focus-first'),later=f.add('focus-later'),regular=f.add('regular'),gate=deferred();
+ f.c.read=(id,signal)=>{f.calls.read.push({id,signal});return id==='active'?gate.promise:Promise.resolve({card:f.cards.get(id),parts:[]})};
+ f.controller.enqueue(active);f.controller.enqueue(first,{startMs:1000,endMs:3000});const count=f.calls.statuses.length;
+ f.controller.enqueue(later,{startMs:4000,endMs:7000});f.controller.enqueue(regular);assert.equal(f.calls.statuses.length,count,'skipped arrivals must not change global status');
+ gate.resolve({card:active,parts:[]});await tick();await tick();assert.deepEqual(f.calls.read.map(x=>x.id),['active','focus-first']);assert.deepEqual(f.calls.decode[1].focus,{startMs:1000,endMs:3000});f.controller.detach();
+});
+test('focused pending replaces regular pending; regular pending otherwise stays latest-wins',async()=>{
+ for(const focused of [false,true]){const f=fixture(),active=f.add('active'),one=f.add('one'),two=f.add('two'),three=f.add('three'),gate=deferred();f.c.read=(id,signal)=>{f.calls.read.push({id,signal});return id==='active'?gate.promise:Promise.resolve({card:f.cards.get(id),parts:[]})};
+ f.controller.enqueue(active);f.controller.enqueue(one);f.controller.enqueue(two,focused?{startMs:0,endMs:1000}:undefined);f.controller.enqueue(three);gate.resolve({card:active,parts:[]});await tick();await tick();assert.deepEqual(f.calls.read.map(x=>x.id),['active',focused?'two':'three']);f.controller.detach()}
+});
+test('stale focused pending never blocks replacement after missing, changed, expired or invalid source',async()=>{
+ for(const mode of ['missing','signature','expiry','source']){const f=fixture(),active=f.add('active'),old=f.add('old'),next=f.add('next'),gate=deferred();let source=true;f.c.current=()=>source;f.c.read=(id,signal)=>{f.calls.read.push({id,signal});return id==='active'?gate.promise:Promise.resolve({card:f.cards.get(id),parts:[]})};f.controller.enqueue(active);f.controller.enqueue(old,{startMs:1,endMs:500});
+ if(mode==='missing')f.cards.delete(old.clipId);if(mode==='signature')f.cards.set(old.clipId,{...old,signature:'changed'});if(mode==='expiry')f.cards.set(old.clipId,{...old,expiresAtMs:Date.now()-1});if(mode==='source'){source=false;f.controller.enqueue(next);source=true}f.controller.enqueue(next);gate.resolve({card:active,parts:[]});await tick();await tick();assert.deepEqual(f.calls.read.map(x=>x.id),['active','next'],mode);f.controller.detach()}
+});
+test('changed focus for the same pending signature does not displace the first focus, but changed signature does',async()=>{
+ for(const change of ['focus','signature']){const f=fixture(),active=f.add('active'),pending=f.add('same'),gate=deferred();f.c.read=(id,signal)=>{f.calls.read.push({id,signal});return id==='active'?gate.promise:Promise.resolve({card:f.cards.get(id),parts:[]})};f.controller.enqueue(active);f.controller.enqueue(pending,{startMs:1000,endMs:2000});const next=change==='signature'?{...pending,signature:'fresh'}:pending;if(change==='signature')f.cards.set('same',next);f.controller.enqueue(next,{startMs:4000,endMs:5000});gate.resolve({card:active,parts:[]});await tick();await tick();assert.deepEqual(f.calls.decode[1].focus,change==='focus'?{startMs:1000,endMs:2000}:{startMs:4000,endMs:5000});assert.equal(f.calls.decode[1].card.signature,next.signature);f.controller.detach()}
+});
+test('malformed focus is rejected without replacing valid pending work or changing status',async()=>{
+ for(const focus of [null,{startMs:NaN,endMs:2},{startMs:0,endMs:Infinity},{startMs:-1,endMs:2},{startMs:2,endMs:2},{startMs:5,endMs:4},{startMs:0,endMs:12001},{startMs:.5,endMs:2}]){const f=fixture(),active=f.add('active'),regular=f.add('regular'),bad=f.add('bad'),gate=deferred();f.c.read=(id,signal)=>{f.calls.read.push({id,signal});return id==='active'?gate.promise:Promise.resolve({card:f.cards.get(id),parts:[]})};f.controller.enqueue(active);f.controller.enqueue(regular);const count=f.calls.statuses.length;f.controller.enqueue(bad,focus);assert.equal(f.calls.statuses.length,count);gate.resolve({card:active,parts:[]});await tick();await tick();assert.deepEqual(f.calls.read.map(x=>x.id),['active','regular']);f.controller.detach()}
+});
+test('source invalidation during card callback cannot overwrite the replacement generation',async()=>{
+ const f=fixture(),active=f.add('active'),old=f.add('old'),fresh=f.add('fresh'),gate=deferred();let armed=false;f.c.read=(id,signal)=>{f.calls.read.push({id,signal});return id==='active'?gate.promise:Promise.resolve({card:f.cards.get(id),parts:[]})};const original=f.c.card;f.c.card=id=>{if(armed&&id==='old'){armed=false;f.controller.resetSource();f.controller.enqueue(fresh,{startMs:1,endMs:1000})}return original(id)};f.controller.enqueue(active);f.controller.enqueue(old,{startMs:1000,endMs:2000});armed=true;f.controller.enqueue(f.add('other'));gate.resolve({card:active,parts:[]});await tick();await tick();assert.deepEqual(f.calls.read.map(x=>x.id),['active','fresh']);assert.deepEqual(f.calls.publish.map(x=>x.card.clipId),['fresh']);f.controller.detach();
+});
+
+test('focused pending proceeds after active clip has no usable audio',async()=>{
+ const f=fixture(),a=f.add('silent'),b=f.add('focused'),gate=deferred();f.c.read=(id,signal)=>{f.calls.read.push({id,signal});return id==='silent'?gate.promise:Promise.resolve({card:f.cards.get(id),parts:[]})};const decode=f.h.decode;f.h.decode=async(...args)=>args[0].clipId==='silent'?[]:decode(...args);f.controller.enqueue(a);f.controller.enqueue(b,{startMs:100,endMs:1000});gate.resolve({card:a,parts:[]});await tick();await tick();assert.deepEqual(f.calls.read.map(x=>x.id),['silent','focused']);assert.deepEqual(f.calls.publish.map(x=>x.card.clipId),['focused']);assert.equal(f.calls.requests.length,1);f.controller.detach();
+});
+test('focused pending survives an active retry and later arrivals without extra retry or inference',async()=>{
+ const f=fixture(),a=f.add('active'),b=f.add('focused'),c=f.add('later'),retry=deferred();let attempts=0;f.c.request=(body,signal,purpose)=>{f.calls.requests.push({body,signal,purpose});if(body.transcripts[0].clipId==='active'){if(++attempts===1)return Promise.reject(new CommentaryRetryableError());return retry.promise}return Promise.resolve({requestId:body.requestId,result:{text:'Goal',evidence:[],model:'deepseek-flash'}})};f.controller.enqueue(a);await tick();await tick();assert.equal(attempts,2);f.controller.enqueue(b,{startMs:100,endMs:1000});f.controller.enqueue(c,{startMs:200,endMs:1100});retry.resolve({requestId:f.calls.requests[1].body.requestId,result:{text:'Goal',evidence:[],model:'deepseek-flash'}});await tick();await tick();assert.deepEqual(f.calls.read.map(x=>x.id),['active','focused']);assert.deepEqual(f.calls.publish.map(x=>x.card.clipId),['active','focused']);assert.equal(attempts,2);f.controller.detach();
+});
+test('disable and source reset discard focused pending work without a late request',async()=>{
+ for(const mode of ['disable','source','detach']){const f=fixture(),a=f.add('active'),b=f.add('focused'),gate=deferred();f.c.read=(id,signal)=>{f.calls.read.push({id,signal});return gate.promise};f.controller.enqueue(a);f.controller.enqueue(b,{startMs:10,endMs:500});if(mode==='disable')f.controller.enable(false);if(mode==='source')f.controller.resetSource();if(mode==='detach')f.controller.detach();gate.resolve({card:a,parts:[]});await tick();await tick();assert.deepEqual(f.calls.read.map(x=>x.id),['active'],mode);assert.equal(f.calls.requests.length,0,mode);assert.equal(f.calls.publish.length,0,mode);f.controller.detach()}
+});
+
+test('reentrant pending replacement in the same generation is not overwritten by the outer enqueue',async()=>{
+ const f=fixture(),a=f.add('active'),old=f.add('old'),outer=f.add('outer'),inner=f.add('inner'),gate=deferred();let armed=false;f.c.read=(id,signal)=>{f.calls.read.push({id,signal});return id==='active'?gate.promise:Promise.resolve({card:f.cards.get(id),parts:[]})};const original=f.c.card;f.c.card=id=>{if(armed&&id==='old'){armed=false;f.controller.enqueue(inner)}return original(id)};f.controller.enqueue(a);f.controller.enqueue(old);armed=true;f.controller.enqueue(outer);gate.resolve({card:a,parts:[]});await tick();await tick();assert.deepEqual(f.calls.read.map(x=>x.id),['active','inner']);f.controller.detach();
 });

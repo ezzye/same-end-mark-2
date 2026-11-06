@@ -9,6 +9,7 @@ import type {ClipAudioProof} from './clip-caption-contract';
 import type {ClipCard} from './clip-contract';
 
 type CaptionJob={card:ClipCard;clipId:string;signature:string;focus?:ClipAudioFocus};
+const validFocus=(focus:ClipAudioFocus,card:ClipCard)=>Number.isSafeInteger(focus.startMs)&&Number.isSafeInteger(focus.endMs)&&focus.startMs>=0&&focus.startMs<focus.endMs&&focus.endMs<=card.durationMs;
 // Match only work currently active or pending; completed jobs may be retried.
 function sameJob(a:CaptionJob,b:CaptionJob){
   if(a.clipId!==b.clipId||a.signature!==b.signature)return false;
@@ -51,10 +52,19 @@ async function prepareProofs(c:Context,card:ClipCard,signature:string,focus:Clip
 export function createClipCaptionController(){
   let ctx:Context|undefined,enabled=false,generation=0,pending:CaptionJob|undefined,activeJob:CaptionJob|undefined,abort:AbortController|undefined;
   const invalidate=()=>{generation++;pending=undefined;abort?.abort();abort=undefined;activeJob=undefined};
+  // Re-check the accepted card and source before protecting or starting pending
+  // work. Callbacks can synchronously invalidate or replace this generation.
+  const live=(job:CaptionJob,c:Context,v:number)=>{
+    if(ctx!==c||!enabled||generation!==v||!c.current()||ctx!==c||!enabled||generation!==v)return false;
+    const current=c.card(job.clipId);
+    return ctx===c&&enabled&&generation===v&&!!current&&current.signature===job.signature&&job.card.signature===job.signature&&current.expiresAtMs>Date.now()&&job.card.expiresAtMs>Date.now();
+  };
   async function run(){
-    const c=ctx,job=pending;if(!c||!enabled||!job||abort||!c.current())return;
+    const c=ctx,job=pending,v=generation;if(!c||!enabled||!job||abort)return;
+    if(!live(job,c,v)){if(ctx===c&&generation===v&&pending===job)pending=undefined;return}
+    if(ctx!==c||generation!==v||pending!==job||abort)return;
     const {card,signature,focus}=job;
-    pending=undefined;activeJob=job;const v=generation,a=abort=new AbortController();
+    pending=undefined;activeJob=job;const a=abort=new AbortController();
     const current=()=>ctx===c&&enabled&&v===generation&&!a.signal.aborted&&c.current()&&card.expiresAtMs>Date.now()&&card.signature===signature&&c.card(card.clipId)?.signature===signature;
     const check=()=>{if(!current())throw new DOMException('Clip caption cancelled.','AbortError')};
     try{
@@ -99,7 +109,23 @@ export function createClipCaptionController(){
   return {
     attach(c:Context){invalidate();ctx=c;enabled=false;c.status(c.available?'AI clip descriptions are off.':'AI clip descriptions unavailable.')},
     enable(on:boolean){invalidate();enabled=on&&!!ctx?.available;ctx?.status(enabled?'New clips will be described from sampled audio.':'AI clip descriptions are off.')},
-    enqueue(card:ClipCard,focus?:ClipAudioFocus){if(!enabled||!ctx?.current())return;const job:CaptionJob={card,clipId:card.clipId,signature:card.signature,focus:focus?{startMs:focus.startMs,endMs:focus.endMs}:undefined};if((activeJob&&sameJob(activeJob,job))||(pending&&sameJob(pending,job)))return;pending=job;void run()},
+    enqueue(card:ClipCard,focus?:ClipAudioFocus){
+      const c=ctx,v=generation,initialPending=pending;if(!c||!enabled)return;
+      const sourceCurrent=c.current();if(ctx!==c||!enabled||generation!==v||pending!==initialPending)return;
+      if(!sourceCurrent){if(pending===initialPending)pending=undefined;return}
+      // Malformed focus is rejected, rather than silently promoted or sampled as a regular clip.
+      if(focus!==undefined&&(!focus||!validFocus(focus,card)))return;
+      const job:CaptionJob={card,clipId:card.clipId,signature:card.signature,focus:focus?{startMs:focus.startMs,endMs:focus.endMs}:undefined};
+      const prior=pending;
+      if(prior){const priorLive=live(prior,c,v);if(ctx!==c||generation!==v||pending!==prior)return;if(!priorLive)pending=undefined}
+      if(ctx!==c||generation!==v)return;
+      const checkedPending=pending;if(!live(job,c,v)||pending!==checkedPending)return;
+      if((activeJob&&sameJob(activeJob,job))||(pending&&sameJob(pending,job)))return;
+      // First valid focused pending work is protected until it starts. Regular
+      // work is still latest-wins; a focused arrival replaces a regular one.
+      if(pending?.focus)return;
+      pending=job;void run();
+    },
     resetSource(){invalidate()},
     detach(){invalidate();ctx=undefined;enabled=false},
   };
