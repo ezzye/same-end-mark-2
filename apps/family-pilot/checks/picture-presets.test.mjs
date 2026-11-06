@@ -1,3 +1,4 @@
+import {fakeClassList} from './fake-class-list.mjs';
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -52,7 +53,7 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 class Element extends EventTarget {
   constructor() {
     super();
-    this.classList = { add() {}, remove() {}, toggle() {} };
+    this.classList = fakeClassList();
     this.textContent = "";
     this.value = "";
     this.src = "";
