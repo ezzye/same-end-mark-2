@@ -7,17 +7,18 @@ import {readFile,writeFile,readdir} from 'node:fs/promises';
 import {createControlServer} from '../server.mjs';
 import {ASR_HTTP_ASSETS} from '../asr-assets.mjs';
 import {launchOwnedBrowser} from './owned-browser.mjs';
+import {checkAiCaption} from './caption-presentation-assertions.mjs';
 import {inspectFixtureWave} from './fixture-wave.mjs';
 import {validateCommentaryInput} from '../commentary-contract.mjs';
 import {validateClipCaptionInput} from '../clip-caption-contract.mjs';
 
-const executablePath=process.env.PILOT_BROWSER,version=process.env.PILOT_VERSION,reportPath=process.env.PILOT_REPORT,shaped=process.env.PILOT_SHAPED==='1',directorMode=process.env.PILOT_DIRECTOR==='1',requireGesture=process.env.PILOT_REQUIRE_GESTURE==='1';
+const executablePath=process.env.PILOT_BROWSER,version=process.env.PILOT_VERSION,reportPath=process.env.PILOT_REPORT,shaped=process.env.PILOT_SHAPED==='1',directorMode=process.env.PILOT_DIRECTOR==='1',requireGesture=process.env.PILOT_REQUIRE_GESTURE==='1',captionQa=process.env.PILOT_CAPTION_QA==='1';
 const autoplayPolicy=requireGesture?'document-user-activation-required':'no-user-gesture-required';
 assert(!(directorMode&&shaped),'director observation uses the normal generated source path');
 assert(executablePath?.startsWith('/')&&version&&reportPath?.startsWith('/'),'PILOT_BROWSER, exact PILOT_VERSION and absolute PILOT_REPORT are required');
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const walk=async dir=>(await readdir(dir,{recursive:true,withFileTypes:true})).filter(x=>x.isFile()).map(x=>(x.parentPath||x.path)+'/'+x.name);
-const files=[...new Set([...await walk('src'),...await walk('dist'),...await walk('infra'),...(await readdir('.')).filter(n=>n.endsWith('.mjs')),'index.html','checks/automatic-stream-browser.mjs','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs','checks/fixture-wave.mjs','checks/fixtures/fictional-football-72s.wav',executablePath,process.execPath])];
+const files=[...new Set([...await walk('src'),...await walk('dist'),...await walk('infra'),...(await readdir('.')).filter(n=>n.endsWith('.mjs')),'index.html','checks/automatic-stream-browser.mjs','checks/caption-presentation-assertions.mjs','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs','checks/fixture-wave.mjs','checks/fixtures/fictional-football-72s.wav',executablePath,process.execPath])];
 const hashes=async()=>Object.fromEntries(await Promise.all(files.map(async f=>[f,hash(await readFile(f))])));
 let before;const checks={}, observations={}, errors=[], contexts=[], pages=[], requests=[];
 let owner,server,audit,failure,stage='preflight',source,providerCalls=0,sampleTimer,sampling=false;
@@ -41,7 +42,7 @@ async function samplePage(p){return independent(p.evaluate(()=>{
  return {imageProofCounters:p.imageProof??null,currentBoundCandidate,atMs:Math.round(performance.now()),video:media('#clip-player'),audio:media('#clip-audio-player'),statuses,cards,timelinePresent:!!timeline,domCounts,images,asrState,messageCounts:p.messageCounts??null,peerStates:p.pcs.map(pc=>pc.connectionState)};
  }),3000)}
 async function sampleAll(){if(sampling||observations.samples?.length>=60)return;sampling=true;try{const data=await Promise.all(pages.map(p=>samplePage(p).catch(()=>({unavailable:true}))));(observations.samples??=[]).push({stage,peers:data,provider:providerSnapshot()})}finally{sampling=false}}
-const expected=['defaults','noEarlyModel','capture','model','peerCards','videoPixels','aiEvidence','privacy','stopped',...(shaped?['audioWaveform','autoAudioFallback','automaticVideoAfterRateChange','singlePlaybackOwner','samePeer','shaperCleanup']:[ 'initialVisible','laterVisible','videoAudio','longerBaseline']),...(directorMode?['directorDwell','directorReadyOverlap','directorReaderIntent','directorMute']:[])];
+const expected=['defaults','noEarlyModel','capture','model','peerCards','videoPixels','aiEvidence','privacy','stopped',...(shaped?['audioWaveform','autoAudioFallback','automaticVideoAfterRateChange','singlePlaybackOwner','samePeer','shaperCleanup']:[ 'initialVisible','laterVisible','videoAudio','longerBaseline']),...(directorMode?['directorDwell','directorReadyOverlap','directorReaderIntent','directorMute']:[]),...(captionQa?['captionAi']:[])];
 try{
  before=await hashes();
  const inspector=await build({stdin:{contents:"import {validateClipCard} from './src/clip-contract';import {validateClipStillCard,stillId} from './src/clip-still-contract';import {verifyObjectBytes} from './src/object-integrity';globalThis.autoImageValidators={validateClipCard,validateClipStillCard,stillId,verifyObjectBytes}",resolveDir:process.cwd(),sourcefile:'automatic-image-verifier.ts',loader:'ts'},bundle:true,platform:'browser',format:'iife',write:false});
@@ -319,6 +320,7 @@ try{
 
 
  }
+ if(captionQa){enter('caption-ai');observations.captionAi=await checkAiCaption(viewer);checks.captionAi=true;}
  enter('ai-evidence');
  const evidence=await viewer.evaluate(()=>{const row=document.querySelector('li[data-entry-type="commentary"]');return {text:row?.textContent||'',received:autoProbe.received.filter(x=>x.type==='ai-commentary').map(x=>({text:x.text,evidence:x.evidence}))}});
  assert(/AI commentary/i.test(evidence.text)&&/AI can be wrong/i.test(evidence.text));assert(evidence.received.some(x=>Array.isArray(x.evidence)&&x.evidence.some(e=>typeof e.quote==='string'&&e.quote.length>0)));assert(providerCalls>0&&requests.length>0);checks.aiEvidence=true;
@@ -342,5 +344,5 @@ finally{
 }
 let after,unchanged=false;try{after=await hashes();unchanged=!!before&&JSON.stringify(before)===JSON.stringify(after)}catch{errors.push('input-hash-failed')}
 if(directorMode)for(const key of ['initialVideo','longerBaseline','laterVideo','selectedImage']){const item=observations[key];if(item&&typeof item==='object')for(const field of ['clipId','manifestSha256','imageId','sha256','infoHash'])delete item[field]}
-const report={shaped,directorMode,requireGesture,autoplayPolicy,runLimitMs:runLimit,passed:!failure&&expected.every(k=>checks[k]===true)&&errors.length===0&&audit?.passed===true&&unchanged,checks,observations,failure,errors,inputsUnchanged:unchanged,before,after,audit,scope:shaped?'Generated fictional audio and canvas; one browser and one connected peer. Bounded test-only application-channel shaping, not an ISP capacity test. The recovered video is not independently attributed to fresh remote bytes after the rate change; post-restore empty queue reflects discard and cleanup, not loss-free draining. Separate remote-object testing covers delivery behavior. No real programme, live DeepSeek, separate network, long-session, or physical device.':'Generated fictional audio and canvas, one owned browser on one Mac; local model and deterministic local text-only commentary. Default full-app flow only; not a slow/fast shaping, long-session, real programme, live DeepSeek, separate network, or physical-device test. Opt-out and source cancellation are covered by separate tests.'+(directorMode?' Director observations do not expose internal reservation, busy or goodput accounting.':'')};
+const report={shaped,directorMode,requireGesture,autoplayPolicy,captionQa,runLimitMs:runLimit,passed:!failure&&expected.every(k=>checks[k]===true)&&errors.length===0&&audit?.passed===true&&unchanged,checks,observations,failure,errors,inputsUnchanged:unchanged,before,after,audit,scope:shaped?'Generated fictional audio and canvas; one browser and one connected peer. Bounded test-only application-channel shaping, not an ISP capacity test. The recovered video is not independently attributed to fresh remote bytes after the rate change; post-restore empty queue reflects discard and cleanup, not loss-free draining. Separate remote-object testing covers delivery behavior. No real programme, live DeepSeek, separate network, long-session, or physical device.':'Generated fictional audio and canvas, one owned browser on one Mac; local model and deterministic local text-only commentary. Default full-app flow only; not a slow/fast shaping, long-session, real programme, live DeepSeek, separate network, or physical-device test. Opt-out and source cancellation are covered by separate tests.'+(directorMode?' Director observations do not expose internal reservation, busy or goodput accounting.':'')};
 await writeFile(reportPath,JSON.stringify(report,null,2)+'\n',{mode:0o600});console.log(JSON.stringify({passed:report.passed,checks,failure,errors,inputsUnchanged:unchanged,normalCleanup:audit?.passed}));if(!report.passed)process.exitCode=1;
