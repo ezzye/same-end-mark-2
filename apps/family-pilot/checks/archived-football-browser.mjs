@@ -18,7 +18,7 @@ import { validateCommentaryInput, validateCommentaryResult } from "../commentary
 import { validateClipCaptionInput } from "../clip-caption-contract.mjs";
 const executablePath = process.env.PILOT_BROWSER, version = process.env.PILOT_VERSION, reportPath = process.env.PILOT_REPORT, manifestPath = process.env.PILOT_FOOTBALL_FIXTURE_JSON;
 assert(process.env.PILOT_PUBLIC === "1" && executablePath?.startsWith("/") && version && reportPath?.startsWith("/") && reportPath.endsWith(".json") && manifestPath?.startsWith("/"), "public mode and pinned absolute inputs required");
-for (const path of [reportPath, ...["-source.png", "-viewer.png", "-clip.png", "-still.png"].map((suffix) => reportPath.replace(/\.json$/, suffix))]) try {
+for (const path of [reportPath, ...["-source.png", "-viewer.png", "-clip.png", "-still.png", "-replay.png"].map((suffix) => reportPath.replace(/\.json$/, suffix))]) try {
   await access(path);
   throw Error("report or screenshot already exists");
 } catch (e) {
@@ -160,7 +160,7 @@ async function run() {
   signalUrl = Array.isArray(output) ? output.find((x) => x.OutputKey === "SignalUrl")?.OutputValue : output.SignalUrl;
   assert(typeof signalUrl === "string" && new URL(signalUrl).protocol === "wss:" && cfg.signalUrl === signalUrl && !new URL(signalUrl).search && !new URL(signalUrl).hash, "unexpected signaling endpoint");
   observations.providerIdentity = "Configured public gateway only; DeepSeek backend requires independent provider/config verification.";
-  const inspectors = await build({ stdin: { contents: "import {validateClipCard} from './src/clip-contract';import {validateClipStillCard} from './src/clip-still-contract';import {validateClipAudioAssetCard} from './src/clip-audio-asset-contract';import {validateMatchUpdate} from './src/match-contract';import {validateClipReplay} from './src/clip-replay-contract';globalThis.__archiveValidators={validateClipCard,validateClipStillCard,validateClipAudioAssetCard,validateMatchUpdate,validateClipReplay}", resolveDir: process.cwd(), loader: "ts" }, bundle: true, format: "iife", platform: "browser", write: false });
+  const inspectors = await build({ stdin: { contents: "import {validateClipCard} from './src/clip-contract';import {validateClipStillCard} from './src/clip-still-contract';import {validateClipAudioAssetCard} from './src/clip-audio-asset-contract';import {validateMatchUpdate} from './src/match-contract';import {validateClipReplay} from './src/clip-replay-contract';import {validateClipCaptionEntry} from './src/clip-caption-room';globalThis.__archiveValidators={validateClipCard,validateClipStillCard,validateClipAudioAssetCard,validateMatchUpdate,validateClipReplay,validateClipCaptionEntry}", resolveDir: process.cwd(), loader: "ts" }, bundle: true, format: "iife", platform: "browser", write: false });
   const inspector = inspectors.outputFiles[0].text;
   const launch = launchTask = launchOwnedBrowser({ executablePath, version, label: "archived-football", autoplayPolicy: "document-user-activation-required", args: ["--auto-select-tab-capture-source-by-title=Same End Archived Football Test"] });
   launch.then((o) => {
@@ -527,6 +527,12 @@ async function run() {
   observations.aiUi = aiUi;
   assert(Object.values(aiUi).every(Boolean), "AI labels and original missing");
   checks.gatewayCommentaryAndDescription = true;
+  // The replay must use this exact clip's peer-delivered AI caption; a caption
+  // belonging to a different clip does not establish the replay presentation.
+  await viewer.waitForFunction(id=>archiveProbe.received.some(x=>x.type==='ai-clip-caption'&&x.clipId===id),clipId,{timeout:remaining()});
+  const peerCaption=await viewer.evaluate(id=>archiveProbe.received.find(x=>x.type==='ai-clip-caption'&&x.clipId===id),clipId),sentCaption=await host.evaluate(id=>archiveProbe.outgoing.find(x=>x.type==='ai-clip-caption'&&x.clipId===id),clipId);
+  assert(peerCaption&&sentCaption&&peerCaption.signature===sentCaption.signature&&peerCaption.roomId===peerCard.roomId&&peerCaption.sourceKey===peerCard.sourceKey,'replay caption must be peer delivered from the sharer');
+  await viewer.evaluate(({entry,card})=>window.__archiveValidators.validateClipCaptionEntry(entry,card.roomId,card.sourceKey,card),{entry:peerCaption,card:peerCard});
   const aiOptions = host.locator("#clip-ai-options");
   if (!await aiOptions.evaluate((e) => e.open)) await aiOptions.locator(":scope > summary").click();
   await host.uncheck("#commentary-opt-in");
@@ -554,6 +560,10 @@ async function run() {
   await viewer.evaluate(({ cue, card }) => window.__archiveValidators.validateClipReplay(cue, card.roomId, card.sourceKey, card), { cue: peerReplay, card: peerCard });
   const orientation = await replay.textContent();
   assert(/First shared/.test(orientation) && /replay shared/.test(orientation) && /Sharer’s original caption:/.test(orientation));
+  const replayDisclosure=await replay.evaluate(row=>{const body=row.querySelector('.card-body > p'),provenance=row.querySelector('.replay-provenance'),details=row.querySelector('.card-body > details'),rect=provenance?.getBoundingClientRect(),style=provenance&&getComputedStyle(provenance);return {caption:body?.textContent||'',provenance:provenance?.textContent||'',outsideDetails:!!provenance&&!provenance.closest('details'),detailsClosed:!!details&&!details.open,visible:!!rect&&rect.width>0&&rect.height>0&&style?.display!=='none'&&style?.visibility==='visible'&&Number(style?.opacity)>0,original:details?.textContent||''}});
+  assert.equal(replayDisclosure.caption,peerCaption.text,'replay caption must match the received signed entry');assert(replayDisclosure.outsideDetails&&replayDisclosure.detailsClosed&&replayDisclosure.visible&&/AI description of sampled clip audio · may be wrong; does not verify the picture/.test(replayDisclosure.provenance),'AI/audio provenance and uncertainty must be visible with replay details closed');assert(replayDisclosure.original.includes('Sharer’s original caption: '+peerCard.caption),'literal original caption must remain in replay details');
+  await viewer.bringToFront();const replayImage=reportPath.replace(/\.json$/,'-replay.png');await writeFile(replayImage,await replay.screenshot(),{mode:0o600,flag:'wx'});observations.replayCardScreenshot={captured:true,fullCard:true,semanticReview:'pending human review'};
+
   await viewer.waitForTimeout(1e3);
   const scoreAfter = await viewer.evaluate(() => new Set(archiveProbe.received.filter((x) => x.type === "match-update" && x.kind === "score").map((x) => x.id)).size);
   assert.equal(scoreAfter, scoreBefore);
