@@ -1,6 +1,6 @@
 # ADR-037 — Audio and timed words orient the card stream
 
-Status: local foundation qualified on 6 November 2026; release preparation in progress. Public-service, physical-device, listening, full-match and owner acceptance remain separate.
+Status: foundation released at **sameend.com** on 6 November 2026. Local and public-service checks passed within the scopes below. Physical-device, listening, full-match and owner acceptance remain separate.
 
 ## Viewer experience
 
@@ -45,7 +45,7 @@ The timed transcript must support the director's next stage: source-bound event 
 
 ### Current foundation
 
-The current application bundle passed the full 1,529-check component run, TypeScript, repository style and documentation validation. Eight additional focused test-driver checks passed after two observation corrections; neither correction changed application code.
+The released application bundle passed the final full 1,537-check component run, TypeScript, repository style and documentation validation. Two test-driver observation corrections changed no application code. A subsequent single trailing-space cleanup in a test helper passed syntax and its eight focused driver checks again.
 
 | Check | Observed result | Scope |
 | --- | --- | --- |
@@ -56,6 +56,20 @@ The current application bundle passed the full 1,529-check component run, TypeSc
 All three trials preserved their pinned inputs and verified owned cleanup. Peak observed owned-ledger charge in the constrained trial was below 1.81 GB under the unchanged 3 GiB guard. Queued-byte observations are not delivery evidence: fresh manifest hashing, moving native pixels, verified audio append and decoded tone supply the positive media evidence. Native-unconfirmed byte counts remain conservative observations rather than a claim of packet loss or loss-free transport.
 
 The independent Editor re-read actual delivered cards and desktop screenshots. “Playing clip” now agrees with the sampled playback state. Recognition still obscured the fictional goal and lead; those words were not silently repaired or promoted into a confirmed score. Listening, continuous motion review, phone usability and owner enjoyment were not reviewed. DeepSeek-directed event selection remains the next feature, not part of this foundation.
+
+### Published-service evidence
+
+[PR 99](https://github.com/ezzye/same-end-mark-2/pull/99) merged the foundation. The isolated release preserved the qualified application bytes; preparation rejected an initial dependency-copy layout that changed bundler path labels, then rebuilt with the qualified resolved dependency layout. The existing static/metadata stack updated successfully with unchanged runtime, environment and service outputs. The private deployment package's actual downloaded payloads matched preparation, including the five pinned font files. No programme media was placed in that package.
+
+The static publication retained the previous application fingerprint for cache grace. Both the public index and application matched the prepared files before the browser trial. A separate adversarial review checked the operator, all five test-driver files and the actual 2,123-entry source/dependency inventory, including native executables and symlink aliases.
+
+Separate public GET checks matched size, SHA-256 and MIME type for all twenty static assets, including the five font pins and transcription runtime/model parts. The initial extension classifier incorrectly expected JavaScript for the licence notice; that failure was preserved, its declared plain-text type was checked and a fresh notice GET passed. The other nineteen successful observations were retained. Static asset delivery does not qualify recognition quality.
+
+The production-service trial then passed all ten checks: real tab capture in a private invitation room, source-signed audio, verified received native append and decoded tone, native moving video mounted in its feed card with decoded clip sound, return to live sound, peer chat and post-run public-asset/browser/driver/input pins. This public gate checked nonzero rendered geometry and display state, not viewport intersection or occlusion; the separate default-stream trial supplied the initial/later viewport evidence. All owned resources closed and inputs stayed unchanged. It used generated media and two isolated contexts on one Mac; ASR/AI were deliberately off. HTTP bodies and coordinator frames were checked for expected control shapes and known media/chat payloads; this observation cannot rule out steganography. It is not separate-network or physical listening evidence.
+
+Two further direct DeepSeek calls using generated text returned valid commentary and a clip caption, in approximately 1.4 and 1.3 seconds. The Editor found them grammatical and faithful to the supplied fictional text, but not evidence of an engaging football experience. Some score/time statements were supported by the supplied input rather than the particular short quotes the model selected; exact quote membership is not semantic verification of every claim. This diagnostic did not test public-room authorization/quotas or an actual recogniser-to-provider-to-viewer chain.
+
+The offline private-start and separate family-guide files passed actual open, save, download, reopen, payload-privacy and phone/desktop geometry checks. Native operating-system sharing was not tested; download-and-attach works as the fallback. The Editor accepted the revised wording and fresh phone/desktop captures. An earlier desktop full-page capture repeated tiles; it was retained and replaced by a fresh context with explicit top/later viewport observations rather than treated as a complete visual pass.
 
 ### Retained investigation history
 
