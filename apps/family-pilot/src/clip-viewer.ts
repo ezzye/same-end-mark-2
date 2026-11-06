@@ -4,7 +4,7 @@ import type {AdaptiveDeliveryPolicy} from './adaptive-delivery';
 
 type Mode='pictures'|'highlights';
 type ReplayCue={id:string;clipId:string;issuedAtMs:number;expiresAtMs:number};
-type Request={id:string; action:'get'|'play'|'auto'; replay?:ReplayCue; presentation?:ReplayCue};
+type Request={id:string; action:'get'|'play'|'auto'; replay?:ReplayCue; presentation?:ReplayCue; focused?:boolean};
 type Context={cards:()=>ClipCard[]; has:(id:string)=>boolean; available:(id:string)=>number; download:(id:string,signal:AbortSignal,onProgress?:(progress:ClipProgress)=>void,localOnly?:boolean)=>Promise<Uint8Array[]>; delivery?:()=>AdaptiveDeliveryPolicy; current:()=>boolean; busy?:()=>boolean; beforeClear?:()=>void; beforeAutomaticPlay?:()=>boolean; onAutomaticEnd?:()=>void; onReplayAccepted?:()=>void; onPlaybackStart?:()=>void; programmeSelect?:(id:string,action:'play'|'skip')=>void; programmeReady?:(id:string,origin:'auto'|'manual')=>void; programmeEnd?:(id:string,reason:'ended'|'error')=>void; programmePause?:()=>boolean; programmeResume?:()=>void; video:HTMLVideoElement; status:(text:string)=>void; transfer:(text:string)=>void; changed:()=>void; now?:()=>number; monotonic?:()=>number};
 const MIB=1024*1024;
 // A single bounded extension for a cold video probe with substantial, recent
@@ -16,6 +16,9 @@ export function createClipViewer(ctx:Context){
  const now=ctx.now||Date.now, mono=ctx.monotonic||(ctx.now?ctx.now:()=>performance.now()), video=ctx.video;
  const clock=()=>({wall:now(),mono:mono()});
  const elapsed=(start:{wall:number;mono:number})=>Math.max(0,now()-start.wall,mono()-start.mono);
+ let focusManaged=false,focusKey:string|undefined,lastEndedFocusKey:string|undefined;
+ const completedFocus=new Map<string,{clipId:string;replayId?:string}>(),departedFocus=new Set<string>();
+ function forgetCompletedFor(id:string){for(const [key,item] of completedFocus)if(item.clipId===id){completedFocus.delete(key);departedFocus.delete(key)}if(lastEndedFocusKey&&!completedFocus.has(lastEndedFocusKey))lastEndedFocusKey=undefined}
  let epoch=0, enabled=false, mode:Mode='pictures', suspended=false, held=false, automaticHeld=false, manualHold=false, paused=false, blocked=false, userPaused=false;
  let active:{request:Request;abort:AbortController;local:boolean;idleTimer?:ReturnType<typeof setTimeout>;totalTimer?:ReturnType<typeof setTimeout>;expiryTimer?:ReturnType<typeof setTimeout>}|undefined, pending:Request|undefined, scheduled=false;
  let ready:{request:Request;card:ClipCard;signature:string;stamp:number;chunks:Uint8Array[];timer:ReturnType<typeof setTimeout>}|undefined;
@@ -44,12 +47,13 @@ export function createClipViewer(ctx:Context){
   if(!enabled||mode!=='highlights'||suspended||!ctx.current())return;
   const list=ctx.cards().filter(c=>c.expiresAtMs>now());
   const live=new Set(list.map(c=>c.clipId));for(const id of seen)if(!live.has(id))seen.delete(id);for(const id of consumed)if(!live.has(id))consumed.delete(id);for(const id of failed.keys())if(!live.has(id))failed.delete(id);
-  const fresh=list.filter(c=>!seen.has(c.clipId));for(const c of list)seen.add(c.clipId);
+  const fresh=focusManaged?[]:list.filter(c=>!seen.has(c.clipId));for(const c of list)seen.add(c.clipId);
   if(fresh.length){const newest=fresh.reduce((a,b)=>issued(b)>=issued(a)?b:a);if(issued(newest)<newestAutomatic){schedule();return}newestAutomatic=issued(newest);if(fresh.length>1||pending?.action==='auto')say('Showing the latest highlight; older highlights remain in the timeline.');if(!pending||pending.action==='auto'&&!pending.replay)pending={id:newest.clipId,action:'auto'};else deferredAuto={id:newest.clipId,action:'auto'}}
-  if(!pending&&!current&&!active&&!paused&&!blocked){const retry=list.filter(c=>!consumed.has(c.clipId)&&failed.has(c.clipId)&&ctx.available(c.clipId)!==failed.get(c.clipId)).at(-1);if(retry)pending={id:retry.clipId,action:'auto'}}
+  if(!focusManaged&&!pending&&!current&&!active&&!paused&&!blocked){const retry=list.filter(c=>!consumed.has(c.clipId)&&failed.has(c.clipId)&&ctx.available(c.clipId)!==failed.get(c.clipId)).at(-1);if(retry)pending={id:retry.clipId,action:'auto'}}
   schedule();
  }
  function replay(cue:ReplayCue){
+  if(focusManaged)return;
   if(!enabled||mode!=='highlights'||!ctx.current()||!cue||typeof cue.id!=='string'||!cue.id||cue.id.length>256||typeof cue.clipId!=='string'||!cue.clipId||cue.clipId.length>256||!Number.isSafeInteger(cue.issuedAtMs)||!Number.isSafeInteger(cue.expiresAtMs)||cue.issuedAtMs>now()+60000||cue.expiresAtMs<=now()||cue.expiresAtMs<=cue.issuedAtMs||cue.expiresAtMs-cue.issuedAtMs>300000||!card(cue.clipId)||replayConsumed.has(cue.id))return;
   for(const [id,expiry] of replayConsumed)if(expiry<=now())replayConsumed.delete(id);
   // Never evict a still-valid identity: a flood must not make an old cue reusable.
@@ -90,7 +94,7 @@ export function createClipViewer(ctx:Context){
  }
  function request(id:string,action:'get'|'play'|'skip',manualReplayCue?:ReplayCue){
   if(!ctx.current()||!card(id))return;
-  if(action==='play'||action==='skip')ctx.programmeSelect?.(id,action);
+  if(action==='play'||action==='skip'){forgetCompletedFor(id);ctx.programmeSelect?.(id,action)}
   const presentation=manualReplayCue&&manualReplayCue.clipId===id&&typeof manualReplayCue.id==='string'&&manualReplayCue.id.length>0&&manualReplayCue.id.length<=256&&Number.isSafeInteger(manualReplayCue.issuedAtMs)&&Number.isSafeInteger(manualReplayCue.expiresAtMs)&&manualReplayCue.issuedAtMs<=now()+60000&&manualReplayCue.expiresAtMs>now()&&manualReplayCue.expiresAtMs>manualReplayCue.issuedAtMs&&manualReplayCue.expiresAtMs-manualReplayCue.issuedAtMs<=300000?{...manualReplayCue}:undefined;
   if(action==='skip'){if(ready?.request.id===id)clearReady();consumed.add(id);if(pending?.id===id)pending=undefined;if(deferredAuto?.id===id)deferredAuto=undefined;if(active?.request.id===id){epoch++;active.abort.abort();progressTransfer='';showTransfer()}if(current?.id===id){epoch++;clearPlayer();paused=userPaused;blocked=false}say('Skipped. The clip remains in the timeline.');schedule();return}
   if(ready)seen.delete(ready.request.id);clearReady();
@@ -186,10 +190,11 @@ export function createClipViewer(ctx:Context){
  }
  function mount(request:Request,c:ClipCard,signature:string,stamp:number,chunks:Uint8Array[]){
    const url=URL.createObjectURL(new Blob(chunks as BlobPart[],{type:'video/mp4'}));if(!valid(stamp,c.clipId)||JSON.stringify(card(c.clipId))!==signature){URL.revokeObjectURL(url);return}
+   if(request.replay&&!request.focused)replayConsumed.set(request.replay.id,request.replay.expiresAtMs);
    ctx.onPlaybackStart?.();clearPlayer();const handlers:Array<[string,EventListener]>=[];
    const on=(name:string,fn:EventListener)=>{handlers.push([name,fn]);video.addEventListener(name,fn)};
    const owned=()=>current?.url===url&&valid(stamp,c.clipId)&&JSON.stringify(card(c.clipId))===signature;
-   on('ended',()=>{if(!owned()||!video.ended)return;ctx.programmeEnd?.(c.clipId,'ended');consumed.add(c.clipId);blocked=false;clearPlayer();if(request.action==='auto'&&!request.replay&&!(pending?.replay&&pending.replay.expiresAtMs>now())&&!(deferredAuto?.replay&&deferredAuto.replay.expiresAtMs>now()))ctx.onAutomaticEnd?.();say('Highlight finished.');observe();notify();schedule()});
+   on('ended',()=>{if(!owned()||!video.ended)return;ctx.programmeEnd?.(c.clipId,'ended');if(request.replay)replayConsumed.set(request.replay.id,request.replay.expiresAtMs);else consumed.add(c.clipId);if(request.action==='auto'){const key=request.presentation?'replay:'+request.presentation.id:'clip:'+c.clipId;completedFocus.set(key,{clipId:c.clipId,replayId:request.presentation?.id});lastEndedFocusKey=key;while(completedFocus.size>128){const oldest=completedFocus.keys().next().value!;completedFocus.delete(oldest);departedFocus.delete(oldest)}}blocked=false;clearPlayer();if(request.action==='auto'&&!request.replay&&!(pending?.replay&&pending.replay.expiresAtMs>now())&&!(deferredAuto?.replay&&deferredAuto.replay.expiresAtMs>now()))ctx.onAutomaticEnd?.();say('Highlight finished.');observe();notify();schedule()});
    on('pause',()=>{if(owned()&&video.paused&&!suppressPause&&!video.ended){if(ctx.programmePause?.())return;playAttempt++;paused=true;userPaused=true;say('Playback paused. Press Play this clip to continue.');notify()}});
    on('error',()=>{if(!owned()||!video.error)return;ctx.programmeEnd?.(c.clipId,'error');blocked=true;say('Clip could not play. Choose another clip or try again.');notify()});
    const expiry=setTimeout(()=>{if(current?.url!==url||stamp!==epoch)return;ctx.programmeEnd?.(c.clipId,'error');consumed.add(c.clipId);clearPlayer();say('Clip expired.');observe();notify();schedule()},Math.max(0,c.expiresAtMs-now()));
@@ -208,9 +213,9 @@ export function createClipViewer(ctx:Context){
   void Promise.resolve(play).then(()=>{if(current===owned&&stamp===epoch&&attempt===playAttempt){say('Playing clip.');notify()}},()=>{if(current===owned&&stamp===epoch&&attempt===playAttempt){paused=true;blocked=true;say('Playback needs your permission. Press Play this clip to try again.');notify()}});
  }
  return {
-  start(selected:Mode){manualHold=false;invalidate();newestAutomatic=-Infinity;enabled=true;mode=selected;suspended=false;paused=false;blocked=false;userPaused=false;seen=new Set();consumed=new Set();replayConsumed.clear();failed.clear();say(selected==='highlights'?'Watching the latest highlights automatically.':'Pictures are on; choose clips in the timeline.');observe();notify()},
-  stop(){manualHold=false;invalidate();enabled=false;suspended=false;held=false;paused=false;blocked=false;userPaused=true;seen.clear();consumed.clear();replayConsumed.clear();failed.clear();say('Automatic viewing is off.');notify()},
-  suspend(){const retained=pending?.replay?pending:active?.request.replay?active.request:current?.replay?{id:current.id,action:'auto' as const,replay:current.replay,presentation:current.presentation}:undefined;for(const queued of [pending,deferredAuto])if(queued?.action==='auto'&&!queued.replay)seen.delete(queued.id);const interrupted=current?.id||active?.request.id||ready?.request.id||pending?.id;if(interrupted&&!consumed.has(interrupted))seen.delete(interrupted);suspended=true;invalidate();if(retained&&retained.replay!.expiresAtMs>now())pending=retained;say('Reconnecting to the same room…');notify()},
+  start(selected:Mode){focusManaged=false;focusKey=undefined;lastEndedFocusKey=undefined;completedFocus.clear();departedFocus.clear();manualHold=false;invalidate();newestAutomatic=-Infinity;enabled=true;mode=selected;suspended=false;paused=false;blocked=false;userPaused=false;seen=new Set();consumed=new Set();replayConsumed.clear();failed.clear();say(selected==='highlights'?'Watching the latest highlights automatically.':'Pictures are on; choose clips in the timeline.');observe();notify()},
+  stop(){focusManaged=false;focusKey=undefined;lastEndedFocusKey=undefined;completedFocus.clear();departedFocus.clear();manualHold=false;invalidate();enabled=false;suspended=false;held=false;paused=false;blocked=false;userPaused=true;seen.clear();consumed.clear();replayConsumed.clear();failed.clear();say('Automatic viewing is off.');notify()},
+  suspend(){const retained=pending?.replay?pending:active?.request.replay?active.request:current?.replay?{id:current.id,action:'auto' as const,replay:current.replay,presentation:current.presentation}:undefined;for(const queued of [pending,deferredAuto])if(queued?.action==='auto'&&!queued.replay)seen.delete(queued.id);const interrupted=current?.id||active?.request.id||ready?.request.id||pending?.id;if(interrupted&&!consumed.has(interrupted))seen.delete(interrupted);suspended=true;focusKey=undefined;invalidate();if(retained&&retained.replay!.expiresAtMs>now())pending=retained;say('Reconnecting to the same room…');notify()},
   reattach(){suspended=false;if(enabled){say(paused?'Reconnected. Playback is paused; choose a clip to resume.':'Reconnected. Watching for highlights.');observe()}notify()},
   setHeld(value:boolean){
    if(held===value)return;held=value;
@@ -229,6 +234,27 @@ export function createClipViewer(ctx:Context){
    }else{if(automaticWait?.reason==='live-audio-critical')automaticWait=undefined;observe();schedule()}
    notify();
   },
+  focus(id:string|undefined,presentation?:ReplayCue,deliberate=true){
+   if(!enabled||mode!=='highlights'||suspended||!ctx.current()||manualHold||userPaused||current?.origin==='manual'||active&&active.request.action!=='auto'||pending&&pending.action!=='auto')return;
+   if(presentation&&(!id||presentation.clipId!==id||typeof presentation.id!=='string'||!presentation.id||presentation.id.length>256||!Number.isSafeInteger(presentation.issuedAtMs)||!Number.isSafeInteger(presentation.expiresAtMs)||presentation.issuedAtMs>now()+60000||presentation.expiresAtMs<=now()||presentation.expiresAtMs<=presentation.issuedAtMs||presentation.expiresAtMs-presentation.issuedAtMs>300000))return;
+   for(const [replayId,expiry] of replayConsumed)if(expiry<=now())replayConsumed.delete(replayId);
+   const key=id?(presentation?'replay:'+presentation.id:'clip:'+id):undefined;
+   if(focusManaged&&focusKey===key)return;
+   if(deliberate&&focusManaged&&focusKey&&completedFocus.has(focusKey))departedFocus.add(focusKey);
+   if(deliberate&&key&&departedFocus.has(key)){
+    const item=completedFocus.get(key);
+    if(item&&item.clipId===id){if(item.replayId)replayConsumed.delete(item.replayId);else consumed.delete(item.clipId);completedFocus.delete(key);departedFocus.delete(key);if(lastEndedFocusKey===key)lastEndedFocusKey=undefined}
+   }
+   if(!focusManaged&&id&&(current?.origin==='auto'&&current.id===id||active?.request.action==='auto'&&active.request.id===id)&&((current?.presentation?.id||active?.request.presentation?.id)===presentation?.id)){focusManaged=true;focusKey=key;if(pending?.action==='auto')pending=undefined;deferredAuto=undefined;return}
+   focusManaged=true;focusKey=key;
+   const previous=current?.origin==='auto'?current.id:undefined;
+   if(previous){if(current?.replay)replayConsumed.delete(current.replay.id);ctx.programmeEnd?.(previous,'ended')}
+   invalidate();
+   if(id&&card(id)&&(!presentation&&!consumed.has(id)||presentation&&presentation.clipId===id&&presentation.expiresAtMs>now()&&replayConsumed.size<128&&!replayConsumed.has(presentation.id))){pending={id,action:'auto',...(presentation?{replay:{...presentation},presentation:{...presentation},focused:true}:{})};say('Preparing the video in view…')}
+   schedule();notify();
+  },
+  get focusManaged(){return focusManaged},
+  get lastEndedFocusKey(){return lastEndedFocusKey},
   canTakeManualControl(id:string,url:string){return !!current&&current.id===id&&current.url===url&&video.getAttribute('src')===url&&current.canPromote()},
   takeManualControl(id:string,url:string){if(!current||current.id!==id||current.url!==url||video.getAttribute('src')!==url||!current.canPromote())return false;current.origin='manual';current.promote();manualHold=true;return true},
   holdAutomaticForManual(){manualHold=true},

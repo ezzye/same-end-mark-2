@@ -1,0 +1,15 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {build} from 'esbuild';
+const out=await build({stdin:{contents:"export * from './src/stream-scroll-intent';export * from './src/stream-video-focus';export * from './src/clip-viewer'",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
+const {createStreamScrollIntent,createStreamVideoFocus,createClipViewer}=await import('data:text/javascript;base64,'+Buffer.from(out.outputFiles[0].contents).toString('base64'));
+const tick=()=>new Promise(r=>setImmediate(r));
+test('unowned observed scrollbar or assistive movement activates focus; app-owned and stationary input do not',()=>{const x=createStreamScrollIntent({windowY:0,timelineY:0});assert.equal(x.observe({windowY:0,timelineY:0},{window:false,timeline:false}),false);assert.equal(x.observe({windowY:0,timelineY:120},{window:false,timeline:true}),false);assert.equal(x.observe({windowY:0,timelineY:200},{window:false,timeline:false}),true);assert.equal(x.observe({windowY:50,timelineY:200},{window:false,timeline:false}),true);assert.equal(x.observe({windowY:50,timelineY:200},{window:false,timeline:false}),false)});
+test('no-movement layout changes do not replay a finished clip; observed leave and return do',async()=>{
+ const original=globalThis.URL;globalThis.URL={createObjectURL:()=>`blob:${Math.random()}`,revokeObjectURL(){}};try{
+ class Video extends EventTarget{classList={add(){},remove(){}};ended=false;src='';play(){return Promise.resolve()}pause(){}load(){}getAttribute(){return this.src||null}removeAttribute(){this.src=''}}
+ const video=new Video(),card={clipId:'a',expiresAtMs:1000000,totalBytes:1,manifest:{lengthBytes:1}},calls=[];const viewer=createClipViewer({cards:()=>[card],has:()=>true,available:()=>1,download:async id=>{calls.push(id);return [Uint8Array.of(1)]},current:()=>true,video,status(){},transfer(){},changed(){},now:()=>1000});
+ let timer;const focus=createStreamVideoFocus({apply:(id,deliberate)=>viewer.focus(id,undefined,deliberate),setTimer:fn=>(timer=fn,1),clearTimer:()=>{timer=undefined}}),fire=()=>{const t=timer;timer=undefined;t?.()},scroll=createStreamScrollIntent({windowY:0,timelineY:0}),bounds={top:0,bottom:600};
+ viewer.start('highlights');await tick();focus.adopt('a');viewer.focus('a',undefined,false);video.ended=true;video.dispatchEvent(new Event('ended'));await tick();
+ const noMove=scroll.observe({windowY:0,timelineY:0},{window:false,timeline:false});focus.update([{id:'a',top:-500,bottom:-200}],bounds,false,noMove);focus.update([{id:'a',top:50,bottom:350}],bounds,false,noMove);fire();await tick();assert.equal(calls.length,1);
+ const away=scroll.observe({windowY:500,timelineY:0},{window:false,timeline:false});focus.update([{id:'a',top:-500,bottom:-200}],bounds,false,away);const back=scroll.observe({windowY:0,timelineY:0},{window:false,timeline:false});video.ended=false;focus.update([{id:'a',top:50,bottom:350}],bounds,false,back);fire();await tick();assert.equal(calls.length,2);viewer.stop();
+ }finally{globalThis.URL=original}
+});

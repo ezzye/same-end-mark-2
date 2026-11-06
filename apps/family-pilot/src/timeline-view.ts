@@ -16,7 +16,7 @@ import {directorEntryEligible,directorWordCount,directorStillCurrent,type Direct
 import {captureTimelineScroll,restoreTimelineScroll,scrollTimelineLatest,captureExplicitLayoutAnchor} from './timeline-scroll-anchor';
 
 export type ClipAction='get'|'skip'|'play';
-export type ClipState={available:number;local:boolean;busy:boolean;card?:ClipCard;replayAllowed?:boolean;description?:ClipCaptionEntry;picture?:{url?:string;width?:number;height?:number;available:boolean;busy:boolean};momentPicture?:{local:boolean;reported:boolean}};
+export type ClipState={available:number;local:boolean;busy:boolean;card?:ClipCard;replayAllowed?:boolean;description?:ClipCaptionEntry;picture?:{url?:string;width?:number;height?:number;available:boolean;busy:boolean};poster?:{url:string;width:number;height:number};momentPicture?:{local:boolean;reported:boolean}};
 export type AudioState={parent?:ClipCard;description?:ClipCaptionEntry;available:number;local:boolean;busy:boolean;selected?:boolean};
 export type TimelineAudioOptions={audioState:(id:string)=>AudioState;playAudio:(id:string)=>void};
 export type ProgrammeTimeProvider=(kind:'clip'|'transcript',id:string)=>string|undefined;
@@ -31,6 +31,12 @@ type MatchRow={type:'match';element:HTMLLIElement;label:HTMLElement;heading:HTML
 type ImageRow={type:'image';element:HTMLLIElement;title:HTMLElement;frame:HTMLElement;picture:HTMLImageElement;message:HTMLElement;button:HTMLButtonElement;timing:HTMLElement};
 type Row=AudioRow|TextRow|ClipRow|ReplayRow|TranscriptRow|CommentaryRow|MatchRow|ImageRow;
 const setText=(node:HTMLElement,text:string)=>{if(node.textContent!==text)node.textContent=text};
+const neutralPoster='data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 640 360%22%3E%3Crect width=%22640%22 height=%22360%22 fill=%22%2319372b%22/%3E%3Cpath d=%22M250 115h140v130H250z%22 fill=%22%233b6250%22/%3E%3Cpath d=%22M305 150l50 30-50 30z%22 fill=%22%23e5eee7%22/%3E%3C/svg%3E';
+function renderVideoPoster(image:HTMLImageElement,poster:{url:string;width:number;height:number}|undefined,description:string){
+ const src=poster?.url||neutralPoster;if(image.getAttribute('src')!==src)image.setAttribute('src',src);
+ image.hidden=false;image.width=poster?.width||640;image.height=poster?.height||360;image.alt=poster?.url?description:'Video preview unavailable';
+}
+
 /** Card times for the stream's time spine (ADR-035). A sharing time, or for unsigned
  * unsigned text the time this device first showed it; chat uses its local accepted
  * arrival via stampArrived instead. Neither is the match clock. */
@@ -66,7 +72,7 @@ const stamp=(element:HTMLElement,ms?:number)=>{const time=streamTime(ms);element
 
 /** Keyed updates keep existing controls and the reader's scroll anchor intact. */
 export function createTimelineView(container:HTMLOListElement, announce:HTMLElement, latest:HTMLButtonElement,
-  state:(id:string)=>ClipState, action:(id:string,kind:ClipAction,presentation?:ClipReplay)=>void, correct?:(id:string,text:string)=>void, canCorrect:()=>boolean=()=>false, commentaryAction?:(id:string,kind:'edit'|'remove',text?:string)=>void, commentaryState:(entry:CommentaryEntry)=>'current'|'unknown'|'stale'=()=> 'unknown',matchAction?:(id:string,kind:'edit'|'remove',text?:string)=>void,pictureAction?:(id:string)=>void,replayAction?:(id:string)=>void,audioOptions?:TimelineAudioOptions, directorScroll?:{ownsWindow:()=>boolean;ownsElement:()=>boolean;mark:()=>void}) {
+  state:(id:string)=>ClipState, action:(id:string,kind:ClipAction,presentation?:ClipReplay)=>void, correct?:(id:string,text:string)=>void, canCorrect:()=>boolean=()=>false, commentaryAction?:(id:string,kind:'edit'|'remove',text?:string)=>void, commentaryState:(entry:CommentaryEntry)=>'current'|'unknown'|'stale'=()=> 'unknown',matchAction?:(id:string,kind:'edit'|'remove',text?:string)=>void,pictureAction?:(id:string)=>void,replayAction?:(id:string)=>void,audioOptions?:TimelineAudioOptions, directorScroll?:{ownsWindow:()=>boolean;ownsElement:()=>boolean;mark:()=>void;write?:(change:()=>void)=>void}) {
   const rows=new Map<string,Row>(),newBelow=new Set<string>(),programmeLabels=new Map<string,HTMLElement>();let programmeTime:ProgrammeTimeProvider=()=>undefined;let announcementVersion=0,readerIntent=false,preferReaderAnchor=false,editingIntent=false,initialised=false,ownedScrollY:number|undefined,ownedElementScrollTop:number|undefined;
   const programmeLabel=(kind:'clip'|'transcript',id:string)=>{try{return programmeTime(kind,id)}catch{return 'Programme position unknown'}};
   function updateProgrammeLabel(item:TimelineItem,row:Row){
@@ -149,19 +155,19 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   function clipRow(card:ClipCard):ClipRow {
     const element=document.createElement('li'),label=document.createElement('strong'),description=document.createElement('p'),details=document.createElement('details'),summary=document.createElement('summary'),provenance=document.createElement('p'),body=document.createElement('div'),media=document.createElement('div');
     const time=document.createElement('small'),original=document.createElement('p'),sample=document.createElement('p');time.className='card-time';description.className='small';element.dataset.entryType='clip';element.dataset.clipId=card.clipId;stamp(element,card.issuedAtMs);header(element,'Video',label);element.children[0].append(time);const chipRow=document.createElement('div'),chips={} as ClipRow['chips'];chipRow.className='arrival-chips';chipRow.setAttribute('aria-label','Arrivals for this clip');for(const kind of ['words','picture','sound','video'] as const){const chip=document.createElement('span');chip.className='arrival-chip';chip.dataset.arrival=kind;chipRow.append(chip);chips[kind]=chip}element.children[0].append(chipRow);body.className='card-body';media.className='card-media';summary.textContent='Clip details and options';details.append(summary,provenance,original,sample);
-    const picture=document.createElement('img'),pictureButton=document.createElement('button'),figure=document.createElement('figure'),caption=document.createElement('figcaption');figure.hidden=true;picture.loading='lazy';picture.decoding='async';picture.className='clip-picture';pictureButton.type='button';pictureButton.dataset.action='picture';pictureButton.textContent='Show picture';pictureButton.addEventListener('click',()=>{if(pictureButton.getAttribute('aria-disabled')!=='true')pictureAction?.(card.clipId)});caption.textContent='Picture from the recorded clip';figure.append(picture,caption);
+    const picture=document.createElement('img'),pictureButton=document.createElement('button'),figure=document.createElement('figure'),caption=document.createElement('figcaption');figure.className='video-placeholder';figure.dataset.videoPlaceholder='';figure.hidden=false;picture.dataset.videoPoster='';picture.hidden=false;picture.loading='lazy';picture.decoding='async';picture.className='clip-picture';pictureButton.type='button';pictureButton.dataset.action='picture';pictureButton.textContent='Show picture';pictureButton.addEventListener('click',()=>{if(pictureButton.getAttribute('aria-disabled')!=='true')pictureAction?.(card.clipId)});caption.textContent='Picture from the recorded clip';figure.append(picture,caption);
     const buttons={} as Record<ClipAction,HTMLButtonElement>;
     for(const kind of ['get','skip','play'] as const){const button=document.createElement('button');button.type='button';button.dataset.action=kind;button.textContent=kind==='get'?'Get clip':kind==='skip'?'Skip':'Play video';button.addEventListener('click',()=>{if(button.getAttribute('aria-disabled')!=='true')action(card.clipId,kind)});buttons[kind]=button;}
-    media.append(figure,buttons.play);details.append(buttons.get,buttons.skip,pictureButton);
+    media.append(figure);details.append(buttons.play,buttons.get,buttons.skip,pictureButton);
     const replay=document.createElement('button');replay.type='button';replay.dataset.action='replay';replay.textContent='Show again to the room';replay.addEventListener('click',()=>{if(!replay.hidden&&replay.getAttribute('aria-disabled')!=='true')replayAction?.(card.clipId)});details.append(replay);body.append(media,description,details);element.append(body);
     return {type:'clip',element,media,time,original,sample,chips,label,description,provenance,picture,pictureButton,figure,buttons,replay};
   }
   function replayRow(cue:ClipReplay):ReplayRow{
     const element=document.createElement('li'),heading=document.createElement('strong'),body=document.createElement('p'),timing=document.createElement('p'),provenance=document.createElement('small'),play=document.createElement('button'),pictureButton=document.createElement('button'),figure=document.createElement('figure'),picture=document.createElement('img'),original=document.createElement('p'),content=document.createElement('div'),media=document.createElement('div'),details=document.createElement('details'),summary=document.createElement('summary');
     element.dataset.entryType='replay';element.dataset.replayId=cue.id;stamp(element,cue.issuedAtMs);element.dataset.parentClipId=cue.clipId;header(element,'Replay',heading);content.className='card-body';media.className='card-media';summary.textContent='Replay details';
-    play.type=pictureButton.type='button';play.dataset.action='play';play.textContent='Play video';pictureButton.dataset.action='replay-picture';pictureButton.textContent='Show picture';picture.className='clip-picture';picture.loading='lazy';picture.decoding='async';figure.hidden=true;figure.append(picture);
+    play.type=pictureButton.type='button';play.dataset.action='play';play.textContent='Play video';pictureButton.dataset.action='replay-picture';pictureButton.textContent='Show picture';picture.className='clip-picture';picture.loading='lazy';picture.decoding='async';figure.className='video-placeholder';figure.dataset.videoPlaceholder='';figure.hidden=false;picture.dataset.videoPoster='';picture.hidden=false;figure.append(picture);
     play.addEventListener('click',()=>{if(play.getAttribute('aria-disabled')!=='true')action(cue.clipId,'play',cue)});pictureButton.addEventListener('click',()=>{if(pictureButton.getAttribute('aria-disabled')!=='true')pictureAction?.(cue.clipId)});
-    provenance.className='small replay-provenance';media.append(figure,play);details.append(summary,timing,original,pictureButton);content.append(media,body,provenance,details);element.append(content);return {type:'replay',element,media,heading,body,timing,provenance,original,play,pictureButton,picture,figure};
+    provenance.className='small replay-provenance';media.append(figure);details.append(summary,timing,original,pictureButton,play);content.append(media,body,provenance,details);element.append(content);return {type:'replay',element,media,heading,body,timing,provenance,original,play,pictureButton,picture,figure};
   }
   function audioRow(card:ClipAudioAssetCard):AudioRow {
     const element=document.createElement('li'),heading=document.createElement('strong'),body=document.createElement('div'),media=document.createElement('div'),description=document.createElement('p'),availability=document.createElement('p'),button=document.createElement('button'),details=document.createElement('details'),summary=document.createElement('summary'),timing=document.createElement('p'),provenance=document.createElement('p'),original=document.createElement('p');
@@ -169,7 +175,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     heading.textContent='Audio from shared clip';header(element,'Audio',heading);body.className='card-body';media.className='card-media';
     button.type='button';button.dataset.action='listen';button.textContent='Listen to clip';
     button.addEventListener('click',()=>{if(button.getAttribute('aria-disabled')!=='true')audioOptions?.playAudio(card.clipId)});
-    summary.textContent='Audio details';provenance.className='small audio-provenance';details.append(summary,timing,original);media.append(button);body.append(media,description,provenance,availability,details);element.append(body);
+    summary.textContent='Audio details';provenance.className='small audio-provenance';details.append(summary,timing,original,button);body.append(media,description,provenance,availability,details);element.append(body);
     return {type:'audio',element,media,heading,description,timing,availability,original,provenance,button};
   }
   function updateAudio(row:AudioRow,card:ClipAudioAssetCard){
@@ -202,8 +208,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     setText(row.heading,card?clipMomentTitle(card):'Earlier video');
     const text=card?clipPresentation(card,value.description?.text,true):undefined;
     setText(row.body,text?text.caption:'Earlier clip is unavailable.');setText(row.timing,text?`${text.timing} · replay shared ${sharedClipTime(cue.issuedAtMs)}`:'');setText(row.provenance,text?.provenance||'');row.original.hidden=!text;setText(row.original,text?`Sharer’s original caption: ${text.original}`:'');
-    row.play.setAttribute('aria-disabled',String(!card||!value.local&&!value.available));row.play.setAttribute('aria-label',`Play earlier video: ${card?clipMomentReference(card):'recorded clip'}`);row.pictureButton.setAttribute('aria-label',`Show earlier picture: ${card?clipMomentReference(card):'recorded clip'}`);row.pictureButton.hidden=!value.picture;row.pictureButton.setAttribute('aria-disabled',String(!value.picture?.available||value.picture.busy||!!value.picture.url));row.figure.hidden=!value.picture?.url;
-    if(value.picture?.url){if(row.picture.getAttribute('src')!==value.picture.url)row.picture.setAttribute('src',value.picture.url);row.picture.alt=`Earlier highlight: ${card?clipMomentReference(card):'recorded clip'}`;row.picture.width=value.picture.width||0;row.picture.height=value.picture.height||0}else row.picture.removeAttribute('src');
+    row.play.setAttribute('aria-disabled',String(!card||!value.local&&!value.available));row.play.setAttribute('aria-label',`Play earlier video: ${card?clipMomentReference(card):'recorded clip'}`);row.pictureButton.setAttribute('aria-label',`Show earlier picture: ${card?clipMomentReference(card):'recorded clip'}`);row.pictureButton.hidden=!value.picture;row.pictureButton.setAttribute('aria-disabled',String(!value.picture?.available||value.picture.busy||!!value.picture.url));const poster=value.poster||(value.picture?.url?{url:value.picture.url,width:value.picture.width||0,height:value.picture.height||0}:undefined);renderVideoPoster(row.picture,poster,`Earlier highlight: ${card?clipMomentReference(card):'recorded clip'}`);
   }
   function transcriptRow():TranscriptRow {
     const element=document.createElement('li'),label=document.createElement('strong'),body=document.createElement('div');
@@ -259,7 +264,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     chip('video',local?'here':available?'reported':'waiting',local?'Video · copy here':available?'Video · copy reported':'Video · not here yet');
     row.replay.hidden=!canCorrect()||!replayAction;row.replay.setAttribute('aria-disabled',String(!state(card.clipId).replayAllowed||!local&&!available));
     row.element.dataset.local=String(local);
-    row.pictureButton.hidden=!picture;row.pictureButton.setAttribute('aria-disabled',String(!picture?.available||picture.busy||!!picture.url));row.pictureButton.setAttribute('aria-label',`Show picture: ${clipMomentReference(card)}`);row.figure.hidden=!picture?.url;if(picture?.url){if(row.picture.getAttribute('src')!==picture.url)row.picture.setAttribute('src',picture.url);row.picture.alt=`Picture from clip: ${clipMomentReference(card)}`;row.picture.width=picture.width||0;row.picture.height=picture.height||0}else row.picture.removeAttribute('src');
+    row.pictureButton.hidden=!picture;row.pictureButton.setAttribute('aria-disabled',String(!picture?.available||picture.busy||!!picture.url));row.pictureButton.setAttribute('aria-label',`Show picture: ${clipMomentReference(card)}`);const poster=state(card.clipId).poster||(picture?.url?{url:picture.url,width:picture.width||0,height:picture.height||0}:undefined);renderVideoPoster(row.picture,poster,`Picture from clip: ${clipMomentReference(card)}`);
     setText(row.description,description?`AI from sampled audio: ${description.text} · May be wrong; does not verify visible action.`:'');setText(row.sample,description?`Sampled audio ${description.evidence.map(p=>`${(p.transcript.sampleStartMs/1000).toFixed(1)}–${(p.transcript.sampleEndMs/1000).toFixed(1)}s`).join(', ')} · This does not describe the whole clip.`:'');
     const title=clipMomentTitle(card);setText(row.label,title);
     // Automatic titles already show the first-shared time; manual titles stay literal.
@@ -301,9 +306,12 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     if(initialised&&readerIntent&&!mediaFollowing()&&snapshot&&!snapshot.atBottom){const bottom=readableViewport(container,true,latest).bottom;for(const item of items){const row=rows.get(item.key);if(!beforeKeys.has(item.key)&&roles.get(item.key)!=='part'&&row&&row.element.getBoundingClientRect().top>=bottom)newBelow.add(item.key)}}
     if(items.length)initialised=true;syncLatest();
     if(removedFocus){try{latest.focus({preventScroll:true})}catch{latest.focus()}setText(announce,'An item is no longer available.');}
-    if(snapshot){const beforeElement=container.scrollTop,windowPosition=restoreTimelineScroll(snapshot,added,readerIntent);if(windowPosition!==undefined)ownedScrollY=windowPosition;if(Math.abs(container.scrollTop-beforeElement)>=1)ownedElementScrollTop=container.scrollTop;if(windowPosition!==undefined||Math.abs(container.scrollTop-beforeElement)>=1)directorScroll?.mark();}
-    else if(bottom&&added)container.scrollTop=container.scrollHeight;
-    else if(anchor?.isConnected&&before!==undefined)container.scrollTop+=anchor.getBoundingClientRect().top-before;
+    const restore=()=>{
+      if(snapshot){const beforeElement=container.scrollTop,windowPosition=restoreTimelineScroll(snapshot,added,readerIntent);if(windowPosition!==undefined)ownedScrollY=windowPosition;if(Math.abs(container.scrollTop-beforeElement)>=1)ownedElementScrollTop=container.scrollTop;}
+      else if(bottom&&added)container.scrollTop=container.scrollHeight;
+      else if(anchor?.isConnected&&before!==undefined)container.scrollTop+=anchor.getBoundingClientRect().top-before;
+    };
+    if(directorScroll?.write)directorScroll.write(restore);else restore();
     if(preferReaderAnchor)refreshReaderPath();
   }
   // Preserve the active reader, editor or playing media while the note changes height.
@@ -317,8 +325,11 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const explicit=editor||player,restoreExplicit=explicit?captureExplicitLayoutAnchor(container,explicit):undefined;
     const snapshot=explicit?undefined:captureTimelineScroll(container,[...rows.values()].map(row=>row.element),preferReaderAnchor);
     note.hidden=!show;
-    if(restoreExplicit){const position=restoreExplicit();if(position!==undefined){ownedScrollY=position;directorScroll?.mark()}}
-    else if(snapshot){const beforeElement=container.scrollTop,position=restoreTimelineScroll(snapshot,false,true);if(position!==undefined)ownedScrollY=position;if(Math.abs(container.scrollTop-beforeElement)>=1)ownedElementScrollTop=container.scrollTop;if(position!==undefined||Math.abs(container.scrollTop-beforeElement)>=1)directorScroll?.mark()}
+    const restore=()=>{
+      if(restoreExplicit){const position=restoreExplicit();if(position!==undefined)ownedScrollY=position}
+      else if(snapshot){const beforeElement=container.scrollTop,position=restoreTimelineScroll(snapshot,false,true);if(position!==undefined)ownedScrollY=position;if(Math.abs(container.scrollTop-beforeElement)>=1)ownedElementScrollTop=container.scrollTop}
+    };
+    if(directorScroll?.write)directorScroll.write(restore);else restore();
     if(preferReaderAnchor)refreshReaderPath();
   }
   latest.addEventListener('click',()=>{newBelow.clear();readerIntent=false;syncLatest();editingIntent=false;preferReader(false);const result=scrollTimelineLatest(container);if(result?.surface==='document')ownedScrollY=result.position;else if(result?.surface==='element')ownedElementScrollTop=result.position;else container.scrollTop=container.scrollHeight;directorScroll?.mark()});
@@ -342,5 +353,10 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       return [{key:item.key,kind,words,readable,version}];
     });
   }
-  return {render,setProgrammeTime(provider?:ProgrammeTimeProvider){programmeTime=provider??(()=>undefined)},setDeliveryHold,refreshLatest:syncLatest,directorCandidates,directorTarget(key:string){return rows.get(key)?.element},audioMediaTarget(id:string){const row=rows.get(`audio:${id}`);return row?.type==='audio'&&row.element.dataset.parentClipId===id?row.media:undefined},mediaTarget(selection:{clipId:string;replayId?:string}){const row=rows.get(selection.replayId?`replay:${selection.replayId}`:`clip:${selection.clipId}`);return row&&(row.type==='clip'||row.type==='replay')&&((row.type==='clip'&&row.element.dataset.clipId===selection.clipId)||(row.type==='replay'&&row.element.dataset.parentClipId===selection.clipId))?row.media:undefined},announce(kind:'text'|'clip'|'transcript'|'replay'|'audio'){const version=announcementVersion;queueMicrotask(()=>{if(version===announcementVersion){setText(announce,'');setText(announce,kind==='replay'?'An earlier highlight is available again.':kind==='text'?'New message.':kind==='clip'?'New clip.':kind==='audio'?'New clip audio.':'New automatic transcript.')}})},clear(){directorItems=[];newBelow.clear();initialised=false;announcementVersion++;readerIntent=false;syncLatest();editingIntent=false;preferReader(false);ownedScrollY=undefined;ownedElementScrollTop=undefined;for(const row of rows.values())row.element.remove();rows.clear();programmeLabels.clear();setText(announce,'');}};
+  function layoutMedia(change:()=>void){
+    const snapshot=captureTimelineScroll(container,[...rows.values()].map(row=>row.element),preferReaderAnchor);
+    const update=()=>{change();if(snapshot){const beforeElement=container.scrollTop,position=restoreTimelineScroll(snapshot,false,true);if(position!==undefined)ownedScrollY=position;if(Math.abs(container.scrollTop-beforeElement)>=1)ownedElementScrollTop=container.scrollTop}};
+    if(directorScroll?.write)directorScroll.write(update);else update();
+  }
+  return {render,layoutMedia,videoTargets(){return directorItems.flatMap<{key:string;id:string;element:HTMLElement;presentation?:ClipReplay}>(item=>{const row=rows.get(item.key);if(item.type==='clip'&&row?.type==='clip')return [{key:item.key,id:item.value.clipId,element:row.figure,presentation:undefined}];if(item.type==='replay'&&row?.type==='replay')return [{key:item.key,id:item.value.clipId,element:row.figure,presentation:item.value}];return []})},setProgrammeTime(provider?:ProgrammeTimeProvider){programmeTime=provider??(()=>undefined)},setDeliveryHold,refreshLatest:syncLatest,directorCandidates,directorTarget(key:string){return rows.get(key)?.element},audioMediaTarget(id:string){const row=rows.get(`audio:${id}`);return row?.type==='audio'&&row.element.dataset.parentClipId===id?row.media:undefined},mediaTarget(selection:{clipId:string;replayId?:string}){const row=rows.get(selection.replayId?`replay:${selection.replayId}`:`clip:${selection.clipId}`);return row&&(row.type==='clip'||row.type==='replay')&&((row.type==='clip'&&row.element.dataset.clipId===selection.clipId)||(row.type==='replay'&&row.element.dataset.parentClipId===selection.clipId))?row.media:undefined},announce(kind:'text'|'clip'|'transcript'|'replay'|'audio'){const version=announcementVersion;queueMicrotask(()=>{if(version===announcementVersion){setText(announce,'');setText(announce,kind==='replay'?'An earlier highlight is available again.':kind==='text'?'New message.':kind==='clip'?'New clip.':kind==='audio'?'New clip audio.':'New automatic transcript.')}})},clear(){directorItems=[];newBelow.clear();initialised=false;announcementVersion++;readerIntent=false;syncLatest();editingIntent=false;preferReader(false);ownedScrollY=undefined;ownedElementScrollTop=undefined;for(const row of rows.values())row.element.remove();rows.clear();programmeLabels.clear();setText(announce,'');}};
 }

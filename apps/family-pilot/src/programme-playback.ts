@@ -82,7 +82,7 @@ export function createProgrammePlayback(ctx: {
         soundError = safe.size === kinds.length ? null : 'could-not-silence';
         return !soundError;
     }
-    function start(kind: ProgrammeKind, jump = false) {
+    function start(kind: ProgrammeKind, jump = false, preserveBlocked?: ProgrammeKind) {
         if (intent === 'paused' || (kind === 'live' && !liveReady()))
             return;
         if (pending === kind || owner === kind)
@@ -94,7 +94,7 @@ export function createProgrammePlayback(ctx: {
         }
         const stamp = generation;
         pending = kind;
-        blocked = null;
+        blocked = preserveBlocked ?? null;
         notify();
         if (stamp !== generation || pending !== kind)
             return;
@@ -142,12 +142,21 @@ export function createProgrammePlayback(ctx: {
             if (!quiet(kind))
                 soundError = 'could-not-silence';
             blocked = kind;
+            // A blocked automatic clip must not strand a live listener in silence.
+            // The clip remains selected and blocked until an explicit retry.
+            if (!soundError && kind !== 'live' && selection?.kind === kind && selection.origin === 'auto' && selection.returnAllowed && intent === 'live' && liveReady()) {
+                start('live', true, kind);
+                return;
+            }
             notify();
         });
     }
     function maybeLive() {
-        if (intent === 'live' && (!selection || (selection.origin === 'auto' && !selection.ready)) && !blocked && liveReady())
+        if (intent !== 'live' || !liveReady()) return;
+        if ((!selection || (selection.origin === 'auto' && !selection.ready)) && !blocked)
             start('live', jumpOnLive);
+        else if (selection?.origin === 'auto' && selection.ready && blocked === selection.kind)
+            start('live', jumpOnLive, blocked);
     }
     function finish(token: number, automaticReturn: boolean, reason: 'ended' | 'error' | 'skipped') {
         if (!selection || selection.token !== token || selection.finished)

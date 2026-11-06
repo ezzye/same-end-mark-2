@@ -37,7 +37,7 @@ section{padding:16px;margin-top:14px}button{padding:9px 13px}button.secondary{co
 .watch-stage{margin:10px 0;padding:10px}.stream-toolbar{gap:4px}.stream-toolbar button{margin:2px}
 #watch-stage{background:#fff;border:0;padding:6px 0;margin:6px 0}#story-capture-bar{z-index:6}#stream-status{font-size:.9rem;margin:6px 0}#watch-usage{margin:8px 0 0}#clip-player-parking:empty{display:none}#clip-player,#clip-audio-player{scroll-margin-block:2px}
 #session-panel.media-following{overflow-anchor:none}
-#session-panel.reader-anchoring #room-timeline{overflow-anchor:auto}
+#session-panel.reader-anchoring #room-timeline{overflow-anchor:none}
 #session-panel.reader-anchoring .reader-anchor-excluded{overflow-anchor:none}
 #room-timeline{list-style:none;padding:0;max-height:none;overflow:visible}
 #room-timeline li.story-card{background:#fff;border:1px solid #d8e2da;border-radius:12px;margin:10px 0;padding:14px;overflow-wrap:anywhere;box-shadow:0 2px 7px #153c2b0d}
@@ -46,7 +46,7 @@ section{padding:16px;margin-top:14px}button{padding:9px 13px}button.secondary{co
 .story-card .clip-picture[hidden]{display:none}
 .story-card p{line-height:1.55}.story-card[data-entry-type="transcript"] p,.story-card .transcript-text{font-size:1rem;line-height:1.65}
 .transcript-gap:not([hidden]){display:block}
-.card-media-active>figure,.card-media-active>button[data-action="play"]{display:none!important}#clip-playback video{width:100%;aspect-ratio:16/9;object-fit:contain}#clip-playback p:empty{display:none} #clip-playback:fullscreen,#audio-playback:fullscreen{background:#10251b;color:#fff;padding:1rem;overflow:auto}#clip-playback:fullscreen video{max-height:70vh}
+.story-card[data-entry-type="clip"] .card-media,.story-card[data-entry-type="replay"] .card-media{position:relative}.video-placeholder{position:relative;aspect-ratio:16/9;margin:0;background:#19372b;overflow:hidden}.video-placeholder img{width:100%;height:100%;object-fit:cover}.video-placeholder figcaption{display:none}.card-media-active #clip-playback{position:static;padding:10px 12px;background:#edf3ed;color:#172b20;border:1px solid #9db4a4;border-radius:0 0 8px 8px}.card-media-active #clip-playback .small{color:#304b3b}.card-media-active #clip-playback button.secondary{color:#14543d;border-color:#3d6952}.card-media-active #clip-player{position:absolute;top:0;left:0;width:100%;height:auto;aspect-ratio:16/9;max-height:none;object-fit:contain;margin:0}.card-media-active #clip-playback:fullscreen{position:fixed;background:#10251b;color:#fff}.card-media-active #clip-playback:fullscreen .small,.card-media-active #clip-playback:fullscreen button.secondary,.card-media-active #clip-playback:fullscreen .clip-context strong{color:#fff}.card-media-active #clip-playback:fullscreen .clip-context{background:#1d392c;color:#fff}.card-media-active #clip-playback:fullscreen video{position:relative;height:auto;max-height:70vh}#clip-playback video{width:100%;aspect-ratio:16/9;object-fit:contain}#clip-playback p:empty{display:none} #clip-playback:fullscreen,#audio-playback:fullscreen{background:#10251b;color:#fff;padding:1rem;overflow:auto}#clip-playback:fullscreen video{max-height:70vh}
 #clip-player-parking #clip-playback,#audio-player-parking #audio-playback{display:none}
 .story-card audio{display:block;width:100%;margin:12px 0}.story-card audio[hidden]{display:none}.card-media-active>button[data-action="listen"]{display:none!important}
 .connection-summary{margin:4px 0}#room-feed{margin-top:16px}
@@ -244,7 +244,22 @@ body.room-host .room-rail{order:-1}
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
 
 /* Orientation stays in normal flow; no extra overlay over cards or chat. */
-.programme-orientation{border-left:3px solid var(--floodlight,var(--green));padding:8px 12px;margin:12px 0;background:var(--wash,#eef2e9);border-radius:0 6px 6px 0}
+/* Playback panels use a local light palette; fullscreen inherits the room palette. */
+#programme-orientation,
+.card-media-active #clip-playback:not(:fullscreen){
+  color-scheme:light;
+  --pitch:#fff;
+  --dugout:#dce9de;
+  --touchline:#3d6952;
+  --floodlight:#172b20;
+  --soft:#304b3b;
+  --muted:#52695b;
+  --signal:#1d6a45;
+  --paper:#fff;
+  --chalk:#edf3ed;
+  --chalk-ink:#172b20;
+}
+.programme-orientation{border-left:3px solid #287449;padding:8px 12px;margin:12px 0;background:#edf3ed;color:#172b20;border-radius:0 6px 6px 0}.programme-orientation strong,.programme-orientation p{color:#172b20}#programme-orientation button.secondary{background:#fff;color:#14543d;border-color:#3d6952}#programme-orientation button.secondary:hover{background:#dce9de;color:#103f2e}
 .programme-orientation p{margin:4px 0}.programme-state{font-weight:750}.programme-orientation button{margin:7px 0}.programme-time{flex-basis:100%;font-size:13px;line-height:1.5;color:var(--soft,#52685d);margin:4px 0 10px}
 </style>
 </head>

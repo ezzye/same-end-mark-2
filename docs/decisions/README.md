@@ -69,4 +69,6 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 
 - [036 — Static custom-domain frontend](036-static-domain.md): bounded frontend origins, peer-only programme delivery and provisional deployment evidence.
 
-- [037 — Audio and timed words orient the card stream](037-audio-now-timeline.md): candidate peer-only continuous audio, recording-bound transcript/media positions, exclusive sound ownership and explicit return to now; native and owner acceptance remain unqualified.
+- [037 — Audio and timed words orient the card stream](037-audio-now-timeline.md): released peer-only continuous audio, recording-bound transcript/media positions, exclusive sound ownership and explicit return to now; local/public-service results and remaining family acceptance are recorded separately.
+
+- [039 — A lean-back stream with stable pictures](039-lean-back-media.md): candidate focused autoplay, Join sound intent, stable video placeholders and bounded persistent picture display; native and owner qualification pending.
