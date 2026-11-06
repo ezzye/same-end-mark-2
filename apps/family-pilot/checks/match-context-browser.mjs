@@ -1,3 +1,4 @@
+import {FONT_ASSETS} from '../font-assets.mjs';
 // Owned browser acceptance: private, generated match updates; no captured media or AI.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
@@ -37,7 +38,7 @@ try {
    function inspect(data){if(typeof data!=='string')return;if(data.includes('fixturematchmarker'))p.leaks++;try{if(JSON.parse(data).type==='head')p.heads++}catch{}}
    WebSocket.prototype.send=function(data){inspect(data);return Reflect.apply(wsSend,this,[data])};window.WebSocket=new Proxy(NativeWS,{construct(t,a,n){const ws=Reflect.construct(t,a,n);p.sockets.push(ws);ws.addEventListener('message',e=>inspect(e.data));return ws}});
   });
-  const page=await context.newPage(),index=pages.length;pages.push(page);page.on('pageerror',e=>errors.push('pageerror:'+e.name));page.on('request',r=>{const u=new URL(r.url());if(!['http:','https:'].includes(u.protocol))return;if(u.origin!==new URL(base).origin||u.search||!['/','/app.js','/api/config','/api/rooms','/api/socket-ticket'].includes(u.pathname))errors.push('unexpected-http');if((r.url()+' '+(r.postData()||'')).includes('fixturematchmarker'))errors.push('marker-in-http')});
+  const page=await context.newPage(),index=pages.length;pages.push(page);page.on('pageerror',e=>errors.push('pageerror:'+e.name));page.on('request',r=>{const u=new URL(r.url());if(!['http:','https:'].includes(u.protocol))return;if(u.origin!==new URL(base).origin||u.search||!['/','/app.js','/api/config','/api/rooms','/api/socket-ticket',...Object.keys(FONT_ASSETS)].includes(u.pathname))errors.push('unexpected-http');if((r.url()+' '+(r.postData()||'')).includes('fixturematchmarker'))errors.push('marker-in-http')});
   const url=new URL(base);if(index===0&&secret)url.hash=new URLSearchParams({host:secret}).toString();await page.goto(url.href);await page.waitForFunction(()=>!document.querySelector('#start-chat').disabled);return page;
  }
  const host=await newPage(),a=await newPage(true),b=await newPage();stage='room';await host.click('#start-chat');await host.waitForFunction(()=>!!document.querySelector('#invite-output').value);const invite=await host.locator('#invite-output').inputValue();await join(a,invite);await join(b,invite);for(const p of pages)await ready(p,2);

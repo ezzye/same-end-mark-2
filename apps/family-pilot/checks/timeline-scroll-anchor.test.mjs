@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {build} from 'esbuild';
-const b=await build({entryPoints:['src/timeline-scroll-anchor.ts'],bundle:true,format:'esm',platform:'node',write:false});const {captureTimelineScroll,restoreTimelineScroll,scrollTimelineLatest}=await import('data:text/javascript;base64,'+Buffer.from(b.outputFiles[0].text).toString('base64'));
+const b=await build({entryPoints:['src/timeline-scroll-anchor.ts'],bundle:true,format:'esm',platform:'node',write:false});const {captureTimelineScroll,restoreTimelineScroll,scrollTimelineLatest,captureExplicitLayoutAnchor}=await import('data:text/javascript;base64,'+Buffer.from(b.outputFiles[0].text).toString('base64'));
 function fixture({surface='document',following=false,focus=false,atBottom=false}={}){
  let y=100,growth=0,scrollCalls=0;const panel={classList:{contains:()=>following}},viewport={innerHeight:600,get scrollY(){return y},scrollBy(_x,delta){scrollCalls++;y+=delta},getComputedStyle:()=>({overflowY:surface==='document'?'visible':'auto'})};
  const doc={defaultView:viewport,body:{},documentElement:{},activeElement:null};
@@ -29,4 +29,29 @@ test('reader intent wins over a still-focused composer; renewed typing restores 
   const typing=captureTimelineScroll(f.container,[f.above,f.marker],false);extra+=80;restoreTimelineScroll(typing,true,true);
   assert.equal(f.input.getBoundingClientRect().top,inputBefore,surface);
  }
+});
+
+
+test('centre hit chooses an external reader and compensates its real position',()=>{
+ const f=fixture();let growth=0;const doc=f.container.ownerDocument,panel={classList:{contains:()=>false},contains:e=>e===external||e===f.marker};f.container.closest=()=>panel;f.container.contains=()=>false;f.viewport.innerWidth=390;
+ const external={isConnected:true,getBoundingClientRect:()=>({top:380+growth-f.y,bottom:430+growth-f.y,height:50}),matches:()=>false};doc.elementFromPoint=()=>external;
+ f.above.contains=f.marker.contains=()=>false;const snap=captureTimelineScroll(f.container,[f.above,f.marker],true);assert.equal(snap.anchor,external);assert.equal(snap.anchorFromCentre,true);const before=external.getBoundingClientRect().top;growth=120;restoreTimelineScroll(snap,true,true);assert.equal(external.getBoundingClientRect().top,before);
+});
+test('centre hit in a card chooses its keyed row, not a different visible row',()=>{
+ const f=fixture(),doc=f.container.ownerDocument,child={},panel={classList:{contains:()=>false},contains:()=>true};f.container.closest=()=>panel;f.container.contains=()=>true;f.viewport.innerWidth=390;f.marker.getBoundingClientRect=()=>({top:250,bottom:350,height:100});f.marker.contains=x=>x===child;f.above.contains=()=>false;doc.elementFromPoint=()=>child;
+ const snap=captureTimelineScroll(f.container,[f.above,f.marker],true);assert.equal(snap.anchor,f.marker);assert.equal(snap.anchorFromCentre,true);
+});
+test('gaps and overlays do not adopt an incidental off-centre card',()=>{
+ for(const hit of [null,{matches:()=>true},{matches:()=>false}]){const f=fixture(),doc=f.container.ownerDocument,panel={classList:{contains:()=>false},contains:e=>e!==hit||e?.matches?.()===true};f.container.closest=()=>panel;f.container.contains=()=>false;f.viewport.innerWidth=390;doc.elementFromPoint=()=>hit;f.above.contains=f.marker.contains=()=>false;const snap=captureTimelineScroll(f.container,[f.above,f.marker],true);assert.equal(snap.anchor,undefined);assert.equal(snap.anchorFromCentre,false)}
+});
+test('nested surface does not adopt a connected external element or move to preserve it',()=>{
+ const f=fixture({surface:'element'}),doc=f.container.ownerDocument,panel={classList:{contains:()=>false},contains:()=>true};f.container.closest=()=>panel;f.container.contains=()=>false;f.viewport.innerWidth=390;let point;const external={isConnected:true,matches:()=>false,getBoundingClientRect:()=>({top:150,bottom:250,height:100})};doc.elementFromPoint=(x,y)=>(point=[x,y],external);f.marker.contains=f.above.contains=()=>false;const snap=captureTimelineScroll(f.container,[f.marker],true);assert.deepEqual(point,[195,200]);assert.equal(snap.anchor,undefined);assert.equal(snap.anchorFromCentre,false);f.growth=100;restoreTimelineScroll(snap,false,true);assert.equal(f.container.scrollTop,100);assert.equal(f.calls,0);
+});
+test('a removed document reader never causes a restore',()=>{
+ const f=fixture(),doc=f.container.ownerDocument,panel={classList:{contains:()=>false},contains:()=>true};f.container.closest=()=>panel;f.container.contains=()=>false;f.viewport.innerWidth=390;const external={isConnected:true,matches:()=>false,getBoundingClientRect:()=>({top:250,bottom:350,height:100})};doc.elementFromPoint=()=>external;f.marker.contains=f.above.contains=()=>false;const snap=captureTimelineScroll(f.container,[f.marker],true);assert.equal(snap.anchor,external);external.isConnected=false;f.growth=100;restoreTimelineScroll(snap,false,true);assert.equal(f.y,100);assert.equal(f.calls,0);
+});
+test('focus remains the fallback when centre has no eligible reader',()=>{const f=fixture({focus:true}),doc=f.container.ownerDocument;f.viewport.innerWidth=390;f.container.contains=()=>false;doc.elementFromPoint=()=>null;f.marker.contains=f.above.contains=()=>false;const s=captureTimelineScroll(f.container,[f.marker],true);assert.equal(s.anchor,f.input);assert.equal(s.anchorFromCentre,false)});
+
+test('explicit anchor outside nested scroll content follows document reflow, not nested scroll; user input and removal win',()=>{
+ for(const surface of ['document','element']){const f=fixture({surface}),anchor={isConnected:true,getBoundingClientRect(){return {top:300+growth-f.y,height:40,bottom:340+growth-f.y}}};let growth=0;const prior=f.container.scrollTop,restore=captureExplicitLayoutAnchor(f.container,anchor),top=anchor.getBoundingClientRect().top;growth=80;restore();assert.equal(anchor.getBoundingClientRect().top,top);assert.equal(f.container.scrollTop,prior);const moved=captureExplicitLayoutAnchor(f.container,anchor);growth+=40;f.y+=20;const calls=f.calls;moved();assert.equal(f.calls,calls,'intervening input must win');const removed=captureExplicitLayoutAnchor(f.container,anchor);growth+=40;anchor.isConnected=false;removed();assert.equal(f.calls,calls,'removed target must not move the page');}
 });

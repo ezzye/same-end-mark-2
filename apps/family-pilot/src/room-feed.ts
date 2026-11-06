@@ -1,5 +1,5 @@
 /** Ephemeral room feed. Peer identity is supplied by the authenticated link. */
-export type FeedEntry={id:string; name:string; text:string; role:'host'|'viewer'; own:boolean; recipients:string[]; queued:string[]; accepted:string[]};
+export type FeedEntry={id:string; name:string; text:string; role:'host'|'viewer'; own:boolean; recipients:string[]; queued:string[]; accepted:string[]; arrivedAtMs?:number};
 const bytes=(s:string)=>new TextEncoder().encode(s).length;
 const validId=(s:unknown):s is string=>typeof s==='string'&&/^[a-f0-9-]{36}$/.test(s);
 export function createRoomFeed(send:(peer:string,raw:string)=>boolean,changed:()=>void,now=()=>Date.now(),added?:(entry:FeedEntry)=>void) {
@@ -8,7 +8,7 @@ export function createRoomFeed(send:(peer:string,raw:string)=>boolean,changed:()
  const allowed=(key:string)=>{const t=now(),r=rate.get(key);if(!r||t-r.at>=1000){if(!r&&rate.size>=32)rate.delete(rate.keys().next().value!);rate.set(key,{at:t,n:1});return true}return ++r.n<=10};
  const remember=(key:string)=>{seen.add(key);seenOrder.push(key);if(seenOrder.length>400)seen.delete(seenOrder.shift()!)};
  const notify=()=>{try{changed()}catch{/* An observer cannot undo accepted chat. */}};
- const add=(e:FeedEntry)=>{entries.push(e);if(entries.length>200)entries.shift();try{added?.(e)}catch{/* An observer cannot undo accepted chat. */}notify()};
+ const add=(e:FeedEntry)=>{const arrival=now();if(Number.isFinite(arrival)&&Number.isFinite(new Date(arrival).getTime()))e.arrivedAtMs=arrival;entries.push(e);if(entries.length>200)entries.shift();try{added?.(e)}catch{/* An observer cannot undo accepted chat. */}notify()};
  return {
   entries,
   send(name:string,text:string,peers:string[],role:'host'|'viewer'){

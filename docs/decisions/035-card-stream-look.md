@@ -1,0 +1,92 @@
+# ADR-035: A football look for the card stream
+
+Status: the owner branch is integrated on `feature/card-stream-look-20261106`, with the scoped Mac checkpoints below. Final-source full qualification, deployment and public verification remain pending. Physical-device, screen-reader and owner acceptance are separate.
+
+## Problem
+
+The owner asked for a look that could make the stream popular with football supporters, following the BBC live-reporting pattern of timestamped entries. A review of the current app (sharer laptop and phone viewer, captured in test mode) found:
+
+1. The stream was buried. On a phone the first card sat below the header, privacy notice, room connection, score box, controls and three explanatory paragraphs. On the sharer's laptop it started below the score and note forms and the capture controls.
+2. Every entry used the same white box with a yellow rule, so a transcript, an AI comment, a chat line and a score looked alike.
+3. One recorded moment appeared as up to three separate cards: video, picture and sound-only audio.
+4. Entries had no consistent time, unlike live reporting.
+5. The score was a box among controls rather than a scoreboard.
+
+The owner reviewed and approved a design canvas before implementation ("Same End Mark 2 — card stream look").
+
+## Decision
+
+Apply the approved visual layer over the existing stream, preserving signed entries, media targets, controls and source semantics. The separately checked wording and presentation follow-ups below update their relevant tests without merging transfer, decode and playback states.
+
+**Palette and type.** A dark "night match" palette: page `#0c2a1e`, panels `#133d2c`, rules `#2a5a44`, text `#f2f4ea`, AI commentary `#e8eedf` only, delivery and focus `#8fe0b0`, sharer's notes and replays `#e8c97a`, and a home colour `#c8201b` for score bands and the scarf stripe. Barlow Condensed is used for the score, team names, card titles and times; Atkinson Hyperlegible for everything people and the AI write.
+
+**Fonts.** The page's Content-Security-Policy allows fonts only from its own origin, so five Latin WOFF2 files (about 98 KB, SIL OFL 1.1, from Fontsource 5.3.0) are pinned by size and SHA-256 in `font-assets.mjs`. `build.mjs` verifies and copies them to `dist/fonts`; `server.mjs`, the AWS handler (`readFontAsset`) and the deploy package serve only those exact paths. Licences are in `assets/fonts/`.
+
+**Time spine.** Each card shows a time beside a vertical rule. It is the signed sharing time (`issuedAtMs`) for clips, replays, pictures, audio and sharer updates. Chat, transcript and AI entries carry no signed time. Chat uses its local accepted arrival; unsigned transcript and AI entries use their first display on this device. These are marked `data-time-source="arrived"` and drawn in a dimmer colour. The spine is never presented as the match clock; the only match minute shown is one the sharer typed.
+
+**Shapes by entry type.** Score updates are full-width bands in the home colour; sharer's notes use a programme-note rule; transcripts are speech bubbles; AI commentary is the only light card; chat lines are compact rows without a box; replays are outlined; media is rounded. Secondary actions inside cards are outlined, while Play and Listen stay prominent.
+
+**Scoreboard.** The sharer's latest signed score appears under the header and sticks while scrolling on screens at least 1,100 px wide and 700 px tall (`#scoreboard`), labelled "Sharer's score" with their minute, when given, and the time it was sent.
+
+**Layout.** The session panel is split into `#room-main` (stream toolbar, players and stream) and `#room-rail` (room controls, match context, connection and leave). Viewers see the stream first; the sharer sees the controls first on narrow screens. From 1,100 px the two sit side by side, with the sharer's rail on the left. The app now places `#clips-panel` in the rail instead of immediately before the feed. On smaller or shorter screens the scoreboard remains in normal flow. On larger screens scrolling measures the stuck scoreboard dynamically; the controls rail and message box remain in normal flow. The message box stays at the bottom of the stream; on phones its labels are hidden visually but remain accessible names.
+
+**One moment (step 2).** When a clip's own picture or sound-only card directly follows its clip card, `momentRoles()` marks them as `data-moment="part"` and the clip as `head`. They are drawn as compact add-ons under the clip, with no second visible time. Their headings remain available to assistive technology and their sharing times remain in their details. They remain separate signed entries with their existing controls, media targets and director eligibility. Anything in between ends the grouping.
+
+## Rejected for now
+
+- **Rebuilding clip, picture and audio as one DOM card.** This would change the media targets, director candidates, replay handling and many native checks. The presentational grouping gives fans one moment without that risk.
+- **Rewording cards in the original visual commit.** This was deferred to a separate change because it carries source and delivery disclosures. Step 2.1 below now records that checked wording change.
+- **Reactions, polls and goal moments.** These are new features, not a look.
+
+## Verification and limits
+
+On commit `bfdc22d`, in a Linux cloud workspace with Node 22 and Chrome for Testing 153:
+
+- TypeScript (`tsc --noEmit`) and `npm run build` passed.
+- `npm test` passed 86 of 86, including the new `font-assets.test.mjs` and `moment-roles.test.mjs`.
+- All `checks/*.test.mjs` files: 1,224 of 1,226 passed. The two failures, `owned-process-memory` (needs the macOS native helper) and one `transcript-peer-recovery` congestion case, failed identically on unmodified `main` (`1c7898a`) in the same workspace.
+- The real app ran in test mode with a sharer and a 390 px viewer. Join, chat, score and note cards, the pinned scoreboard and the controls rail worked with no page errors. No clip was produced: this browser's H.264 encoder rejected preparation ("Video encoder returned an invalid preparation packet"). So clip, picture, sound, transcript and AI cards were checked by rendering the real `createTimelineView` with fictional sample entries in the restyled page, at 390 px and 1,440 px, for both a viewer and the sharer.
+
+At the original Linux handoff these were not run and were required before release. The subsequent Mac checkpoints are recorded below; final-source release qualification must still cover the full list in the task brief:
+
+- The owned native browser gates, which need macOS: at least `viewer-layout-browser`, `card-stream-browser`, `automatic-stream-browser`, `clip-leanback-browser`, `media-anchoring-browser`, `local-transcription-browser` and `football-story-browser`. The original sticky bars and deeper nesting required reader and player checks. The integration now keeps the message box in normal flow and measures the actually stuck wide-screen scoreboard; final-source media following and geometry still need qualification.
+- Deployment and `npm run test:release`. The deploy package now includes `fonts/`, and the release comparison should cover the five font paths as well as `/` and `/app.js`.
+- Physical phones, screen readers and owner acceptance.
+
+## Caption queue robustness (qualification follow-up)
+
+A 72-second generated football fixture exposed that a cue-focused clip waiting behind an active caption job could be replaced before sampling by later arrivals. The caption controller now keeps the first valid cue-focused pending job until it starts. A focused job can replace a regular pending job; regular pending jobs otherwise retain their latest-wins behaviour. This remains one active and one pending job, so later focused or regular clips may be skipped. A cue is local context for sampling, not proof that a goal occurred. Invalid, expired, removed or superseded signed cards do not retain priority. Speech review, AI request limits, retry rules and original-caption disclosures are unchanged. The earlier failed fixture runs remain evidence; this change requires a fresh run of the unchanged fixture and does not establish caption quality or owner acceptance.
+
+## Plainer card wording follow-up
+
+The Step 2.1 wording changes, before-and-after copy, checks and outstanding acceptance are recorded in [035-card-wording.md](035-card-wording.md).
+
+## Arrival chips (Step 2.2)
+
+Each clip row has keyed Words, Picture, Sound and Video chips. “Copy here” reports a local copy only; “copy reported” reports a participant's availability claim. Neither establishes decoding, rendered frames, audible sound or playback intent. Words means nonempty signed sampled-AI text bound to this clip's room, source, manifest and duration; it does not mean a complete transcript. Pictures combine matching still metadata while keeping local bytes separate from peer reports; sound and video use their own per-clip states. No percentage or per-clip fetching claim is inferred from global busy state.
+
+The focused component checks cover independent clips, arrival/removal, missing or mismatched words, grouping and stable controls/targets. `npm test` passed 144/144 at this checkpoint. `look-chips1-geometry` passed 9/9, retaining the previous eight cases and adding synthetic waiting/reported/local chip layout at 375 px. The design critic found no scoped source blocker; the separate Editor found the screenshot legible with no editorial blocker. This synthetic geometry case scrolls before measuring: it does not establish real peer-state propagation, reader anchoring during arrival, playback, screen-reader use or physical-device acceptance. Those remain separate final-source checks.
+
+## Delivery note (Step 2.3)
+
+A stable note above the stream says: “Video is waiting. Words, pictures and sound take priority when available.” It is shown only for the active viewer's existing automatic `delivery-budget` hold, and hidden during manual intent, pause, playback ownership, audio hold, suspension, reconnection or leaving. Rendering does not ask the delivery policy to decide again. The note is not a bandwidth measurement and does not guarantee other assets exist or video will arrive.
+
+Showing or hiding the note captures layout before the height change. Active editing, a specifically playing followed media element and the reader's anchor are handled separately; the usual media-follow guard remains intact. Intervening scroll input and disconnected anchors prevent stale compensation. No permanent spacer is reserved.
+
+The standard suite passed 145/145; focused viewer/anchor/lifecycle checks and a controlled actual-app state-transition case passed. `look-hold1-geometry` passed 10/10, adding synthetic reader/composer/player note insertion and removal without forced scrolling between mutations. The critic reviewed the ownership and wheel-to-typing cases; the Editor reviewed the conditional wording. Actual constrained-link delivery, listening, physical-device and owner experience remain separate final-source/public acceptance work.
+
+## Chat minute grouping (Step 2.4)
+
+Accepted chat entries record a local arrival time once; it is never added to the text/acknowledgement wire format. Consecutive messages in the same absolute and local minute share one visible time. An intervening item, another minute/day/offset or unknown arrival breaks the group. Each message retains its own time in the accessibility tree; receipt updates do not re-time entries or replace controls. Unknown legacy entries keep their first-render Arrived time and are not grouped by an invented common time. Help distinguishes chat acceptance from first display for unsigned transcript/AI entries; neither is the match clock.
+
+The standard suite passed 148/148, with focused wire, stable receipts, keyed rows, interleaving, missing times and day/daylight-saving cases. `look-chat1-geometry` passed 11/11, including real chat time-spine checks and deterministic synthetic grouping/interleaving cases. The separate critic found no source blocker. Retaining text in the DOM is not a completed real screen-reader test; physical-device and owner acceptance remain open.
+
+## New-below control (Step 2.5)
+
+The existing latest button can float while a reader has newly arrived cards below the viewport. The count excludes grouped moment parts and updates inside existing cards, and is pruned when cards are seen, expire, or become grouped. The same button returns to its ordinary position when it no longer needs to float. Placement avoids visible media, the composer and the focused control. If protected content leaves no unobstructed space for the button, it stays in the stream's normal flow; in that limited case the button can be offscreen until the reader reaches it. Browser geometry and accessibility acceptance remain separate from component checks.
+
+The standard suite passed 151/151 and focused observer/layout checks passed. `look-latest2-geometry` passed 13/13, including a real peer-chat arrival after trusted wheel input, stable reader position, trusted Latest activation with retained visible focus, and unchanged player identity/mute/pause. Other placement cases use explicit synthetic state; they are not media-playback evidence. The earlier `look-latest1-geometry` timed out at the 360-second outer limit with no final JSON. Its normal exit/cleanup is unknown; a subsequent native census found all recorded identities absent and no CFT processes, with the private profile retained. A competing test-view/button observer loop was the source hypothesis; the stack diagnostic yielded no frames. The fixture button was isolated and production observers ignore their own button mutations, with a bounded regression and fresh successful run. This supports the fix without proving the original hang's exact cause. Page evaluations now have a bounded wait so a future stalled evaluation can reach test cleanup before the outer deadline.
+
+The first final full component run (`look-final1-components`) passed 1,334 of 1,347 with 13 failures and unchanged inputs. Twelve failures came from two older app fixtures missing the native button `dataset`/style API used when clearing the new control; their forwarding and picture assertions were retained while making the fake elements coherent. A media-anchoring wiring assertion expected the old direct-callback syntax; it now checks both named owner bindings and wrapper forwarding, retaining the independent two-owner behavior test. The three affected files passed 21/21 after test-only corrections; the complete suite still requires a fresh pass. No production code was changed for these fixture corrections.
+
+`look-final1-card-stream` passed the first six checks then failed an unlabelled strict comparison before the second capture, in `later-unmuted-video`; source inputs were unchanged and owned cleanup passed. The captured state had one ended capture and no second capture. This is consistent with the immediate scheduled oscillator-value assertion but does not prove which comparison failed. The generated fixture now records context/time/frequency state and waits for an actual running source analyser signal at 660 Hz before capture two. The peer-side 55-second bound, distinct old-ID exclusion, same player/source identity, decoded 660 Hz/RMS/frame progression and cleanup remain required. Primitive assertion values are retained for future diagnosis. This is a test-source precondition change, not a product or audio-quality fix; a fresh native pass is required.

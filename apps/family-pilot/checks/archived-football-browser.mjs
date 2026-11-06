@@ -3,10 +3,14 @@
 // PILOT_DEPLOYMENT_FILE, PILOT_SECRET_FILE and PILOT_FOOTBALL_FIXTURE_JSON.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { access, readFile, readdir, writeFile, chmod } from "node:fs/promises";
+import { access, readFile, readdir, writeFile, chmod, mkdir, stat, rm, rename } from "node:fs/promises";
 import { build } from "esbuild";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { launchOwnedBrowser } from "./owned-browser.mjs";
+import { checkAiAudioPresentation } from "./caption-presentation-assertions.mjs";
 import { ASR_HTTP_ASSETS } from "../asr-assets.mjs";
+import { FONT_ASSETS } from "../font-assets.mjs";
 import { validateTranscript } from "../transcript-contract.mjs";
 import { validateCommentaryInput, validateCommentaryResult } from "../commentary-contract.mjs";
 import { validateClipCaptionInput } from "../clip-caption-contract.mjs";
@@ -18,6 +22,13 @@ for (const path of [reportPath, ...["-source.png", "-viewer.png", "-clip.png", "
 } catch (e) {
   if (e.code !== "ENOENT") throw e;
 }
+const editorMode=process.env.PILOT_EDITOR_RECORD==='1';
+const editorDir=reportPath.replace(/\.json$/,'-editor-evidence');
+if(editorMode)await mkdir(editorDir,{mode:0o700}); // exclusive: never overwrite earlier evidence
+const editorLimit=100*1024*1024,editorMediaLimit=16*1024*1024,editorFiles=[];
+let editorVideo,editorWatchdog,editorCaptureError;
+const ffprobe=promisify(execFile);
+const editorDiskBytes=async()=>{const entries=await readdir(editorDir,{recursive:true,withFileTypes:true});let n=0;for(const e of entries)if(e.isFile())n+=(await stat((e.parentPath||e.path)+'/'+e.name)).size;return n};
 const hash = (b) => createHash("sha256").update(b).digest("hex"), walk = async (d) => (await readdir(d, { recursive: true, withFileTypes: true })).filter((x) => x.isFile()).map((x) => (x.parentPath || x.path) + "/" + x.name);
 // Hash the array as transmitted, including JSON whitespace and signed fields.
 function rawProofArray(raw) {
@@ -47,7 +58,7 @@ assert.equal(manifest.title, "Same End Archived Football Test");
 assert.equal(manifest.durationSeconds, 90);
 assert(manifest.archival === true && manifest.generatedNarration === true && manifest.repeatedSameGoal === true, "archive and generated narration labels required");
 assert.deepEqual([manifest.expectedScore?.home, manifest.expectedScore?.away, manifest.expectedScore?.homeScore, manifest.expectedScore?.awayScore], ["Qatar", "Ecuador", 0, 1]);
-const files = [.../* @__PURE__ */ new Set([...await walk("src"), ...await walk("dist"), ...await walk("infra"), ...(await readdir(".")).filter((n) => n.endsWith(".mjs") || n.endsWith(".mts")), "index.html", "package-lock.json", "checks/archived-football-browser.mjs", "checks/owned-browser.mjs", "checks/owned-browser-safety.mjs", "checks/owned-process-native.c", "checks/owned-process-native-state.mjs", executablePath, process.execPath, manifestPath, manifest.htmlPath, manifest.videoPath, manifest.narrationPath])];
+const files = [.../* @__PURE__ */ new Set([...await walk("src"), ...await walk("dist"), ...await walk("infra"), ...(await readdir(".")).filter((n) => n.endsWith(".mjs") || n.endsWith(".mts")), "index.html", "package-lock.json", "checks/archived-football-browser.mjs", "checks/caption-presentation-assertions.mjs", "checks/owned-browser.mjs", "checks/owned-browser-safety.mjs", "checks/owned-process-native.c", "checks/owned-process-native-state.mjs", executablePath, process.execPath, manifestPath, manifest.htmlPath, manifest.videoPath, manifest.narrationPath])];
 const hashes = async () => Object.fromEntries(await Promise.all(files.map(async (p) => [p, hash(await readFile(p))]))), before = await hashes();
 const start = Date.now(), deadline = start + 24e4, remaining = () => Math.max(1, deadline - Date.now());
 const runAbort = new AbortController();
@@ -95,6 +106,31 @@ const enter = (s) => {
 };
 const responses = [], routeTasks = /* @__PURE__ */ new Set();
 let runSettled = false;
+async function captureEditorMedia(page,selector,name,clipId,expectedBytes,expectVideo,expectedHash){
+  assert(editorMode&&Number.isSafeInteger(expectedBytes)&&expectedBytes>0&&expectedBytes<=editorMediaLimit,'editor media exceeds bounded limit');
+  const encoded=await bounded(page.evaluate(async ({selector,clipId,limit,expectVideo})=>{
+    const media=document.querySelector(selector),row=media?.closest('li'),url=media?.currentSrc;
+    const selected=()=>media===document.querySelector(selector)&&media.currentSrc===url&&row===media.closest('li')&&(expectVideo?row?.dataset.entryType==='clip'&&row.dataset.clipId===clipId&&row.dataset.local==='true':row?.dataset.entryType==='audio'&&row.dataset.parentClipId===clipId);
+    if(!url?.startsWith('blob:')||!selected())throw Error('selected local media identity unavailable');
+    const blob=await (await fetch(url)).blob();if(!blob.size||blob.size>limit)throw Error('local blob exceeds limit');
+    const result=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(Error('blob read failed'));reader.readAsDataURL(blob)});
+    if(!selected())throw Error('selected media identity changed during export');return result;
+  },{selector,clipId,limit:editorMediaLimit,expectVideo}),'editor media export',15000);
+  assert(typeof encoded==='string'&&encoded.includes(','),'editor blob encoding unavailable');const bytes=Buffer.from(encoded.slice(encoded.indexOf(',')+1),'base64');assert.equal(bytes.length,expectedBytes,'selected blob length differs from signed descriptor');if(expectedHash)assert.equal(hash(bytes),expectedHash,'audio blob differs from signed descriptor');
+  assert(await editorDiskBytes()+bytes.length<=editorLimit,'editor evidence exceeds disk limit');const path=editorDir+'/'+name;
+  try{
+    await writeFile(path,bytes,{mode:0o600,flag:'wx'});
+    const result=await ffprobe('ffprobe',['-v','error','-show_entries','stream=codec_type,codec_name','-of','json',path],{timeout:10000,maxBuffer:100000});const streams=JSON.parse(result.stdout).streams||[];
+    assert(streams.some(x=>x.codec_type==='audio'&&x.codec_name==='aac'),'selected media AAC stream missing');
+    assert(expectVideo?streams.some(x=>x.codec_type==='video'&&x.codec_name==='h264'):!streams.some(x=>x.codec_type==='video'),'selected media video stream mismatch');
+    editorFiles.push({name,bytes:bytes.length,sha256:hash(bytes),videoCodec:expectVideo?'h264':null,audioCodec:'aac',binding:expectedHash?'selected audio player; signed audio object hash matched':'selected viewer blob, local clip row and length match signed card; independent whole-video hash not established'});
+  }catch(e){await rm(path,{force:true});throw e}
+}
+async function captureEditorCards(page){
+  const data=await bounded(page.evaluate(()=>window.editorCardEvents),'editor card export',5000);assert(Array.isArray(data?.entries)&&!data.truncated,'editor card observer unavailable or truncated');
+  const path=editorDir+'/displayed-cards.json',bytes=Buffer.from(JSON.stringify({scope:'Ordered rendered DOM changes, with viewport intersection recorded per event; not a complete transcript of every transient state.',events:data.entries},null,2)+'\n');
+  assert(await editorDiskBytes()+bytes.length<=editorLimit,'editor evidence exceeds disk limit');await writeFile(path,bytes,{mode:0o600,flag:'wx'});editorFiles.push({name:'displayed-cards.json',events:data.entries.length,bytes:bytes.length,sha256:hash(bytes)});
+}
 async function run() {
   const output = JSON.parse(await readFile(process.env.PILOT_DEPLOYMENT_FILE, "utf8"));
   base = Array.isArray(output) ? output.find((x) => x.OutputKey === "FrontendUrl")?.OutputValue : output.FrontendUrl;
@@ -122,12 +158,25 @@ async function run() {
   }, () => {
   });
   owner = await bounded(launch, "browser", 3e4);
+  if(editorMode)editorWatchdog=setInterval(()=>{void editorDiskBytes().then(n=>{if(n>80*1024*1024&&!editorCaptureError){editorCaptureError='editor evidence reached recording safety threshold';runAbort.abort();capReject(Error(editorCaptureError))}}).catch(()=>{if(!editorCaptureError){editorCaptureError='editor evidence size unavailable';runAbort.abort();capReject(Error(editorCaptureError))}})},500);
   assertAlive();
   async function appPage(host2) {
     assertAlive();
-    const context = await bounded(owner.browser.newContext({ viewport: host2 ? { width: 1280, height: 900 } : { width: 390, height: 844 }, hasTouch: !host2 }), "context");
+    const context = await bounded(owner.browser.newContext({ viewport: host2 ? { width: 1280, height: 900 } : { width: 390, height: 844 }, hasTouch: !host2, ...(!host2&&editorMode?{recordVideo:{dir:editorDir,size:{width:390,height:844}}}:{}) }), "context");
     contexts.push(context);
     await context.addInitScript({ content: inspector });
+    if(editorMode&&!host2)await context.addInitScript(()=>{
+      // Conceal the invitation field for every captured viewer frame.
+      document.addEventListener('DOMContentLoaded',()=>{const st=document.createElement('style');st.textContent='#invite-input,#invite-output{-webkit-text-security:disc!important;color:transparent!important}';document.head.append(st);const root=document.querySelector('#room-timeline');if(!root)return;
+        const entries=[],last=new WeakMap(),aliases=new WeakMap(),start=performance.now();let nextAlias=0;window.editorCardEvents={entries,truncated:false};
+        const scrub=t=>String(t||'').replace(/(?:https?|wss?):\/\/\S+/gi,'[link removed]').replace(/\b[A-Za-z0-9_-]{43,}\b/g,'[identifier removed]').replace(/\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b/gi,'[identifier removed]').replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi,'[address removed]').replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g,'[address removed]').replace(/archive-private-marker[^\n]*/gi,'[fixture chat omitted]').slice(0,4000);
+        const types=new Set(['clip','replay','image','audio','text','transcript','commentary','match']);
+        const textOf=e=>{if(!e)return '';const r=e.getBoundingClientRect(),style=getComputedStyle(e);if(r.width<=1||r.height<=1||style.display==='none'||style.visibility!=='visible')return '';const copy=e.cloneNode(true);copy.querySelectorAll('details,button,input,select,textarea,script,style,[hidden],.hidden,.sr-only,[aria-hidden="true"]').forEach(x=>x.remove());return scrub(copy.textContent)};
+        const collect=()=>{for(const row of root.querySelectorAll(':scope > li')){const kind=row.dataset.entryType,style=getComputedStyle(row);if(!types.has(kind)||!row.getClientRects().length||style.display==='none'||style.visibility!=='visible')continue;const r=row.getBoundingClientRect(),heading=textOf(row.querySelector(':scope > .card-header')),body=textOf(row.querySelector(':scope > .card-body')),caveats=[...row.querySelectorAll(':scope > .small')].map(textOf).filter(Boolean);let time=getComputedStyle(row,'::before').content;if(!time||time==='none'||time==='normal')time='';else time=scrub(time.replace(/^['"]|['"]$/g,''));const value={kind,time,heading,body,caveats,renderedDOM:true,inViewport:r.bottom>0&&r.top<innerHeight&&r.right>0&&r.left<innerWidth};const key=JSON.stringify(value);if(last.get(row)===key)continue;last.set(row,key);if(!aliases.has(row))aliases.set(row,`card-${++nextAlias}`);if(entries.length<500)entries.push({elapsedMs:Math.round(performance.now()-start),alias:aliases.get(row),...value});else window.editorCardEvents.truncated=true}};
+        let queued=false;addEventListener('scroll',()=>{if(!queued){queued=true;requestAnimationFrame(()=>{queued=false;collect()})}},{passive:true});
+        new MutationObserver(collect).observe(root,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['hidden','class']});collect();
+      },{once:true});
+    });
     await context.addInitScript(() => {
       const p = window.archiveProbe = { captures: [], clones: [], received: [], outgoing: [], urls: [], revoked: [], wsLeaks: 0, mic: 0, analysers: null, ctx: null };
       const nativeDisplay = navigator.mediaDevices.getDisplayMedia;
@@ -203,6 +252,7 @@ async function run() {
     });
     const page = await bounded(context.newPage(), "page");
     pages.push(page);
+    if(editorMode&&!host2)editorVideo=page.video();
     page.on("pageerror", () => errors.push("page error"));
     page.on("websocket", (socket) => {
       if (socket.url() !== signalUrl) errors.push("unexpected websocket");
@@ -246,7 +296,7 @@ async function run() {
           return route.continue();
         }
         if (["http:", "https:"].includes(url.protocol)) {
-          const allowedGet = ["/", "/app.js", "/api/config", ...Object.keys(ASR_HTTP_ASSETS)], allowedPost = ["/api/rooms", "/api/socket-ticket"];
+          const allowedGet = ["/", "/app.js", "/api/config", ...Object.keys(ASR_HTTP_ASSETS), ...Object.keys(FONT_ASSETS)], allowedPost = ["/api/rooms", "/api/socket-ticket"];
           if (url.origin !== new URL(base).origin || url.search || !(request.method() === "GET" && allowedGet.includes(url.pathname) || request.method() === "POST" && allowedPost.includes(url.pathname))) {
             errors.push("unexpected HTTP request");
             return route.abort();
@@ -292,11 +342,16 @@ async function run() {
     });
     const u = new URL(base);
     if (host2) u.hash = new URLSearchParams({ host: secret }).toString();
-    await bounded(page.goto(u.href), "app");
+    const appResponse=await bounded(page.goto(u.href), "app");
+    if(editorMode&&!host2){const csp=appResponse?.headers()['content-security-policy']||'';assert(/(?:^|;)\s*style-src\s+[^;]*'unsafe-inline'/.test(csp),'viewer CSP does not permit mask style');observations.editorCsp={stylePolicyVerified:true,policyModified:false}}
     await page.waitForFunction(() => !document.querySelector("#start-chat").disabled, null, { timeout: remaining() });
     return page;
   }
   const host = await appPage(true), viewer = await appPage(false);
+  if(editorMode){
+    const mask=await viewer.evaluate(()=>{const ids=['invite-input','invite-output'];return {empty:ids.every(id=>!document.getElementById(id).value),masked:ids.every(id=>{const x=getComputedStyle(document.getElementById(id));return x.color==='rgba(0, 0, 0, 0)'&&x.webkitTextSecurity==='disc'})}});
+    assert(mask.empty&&mask.masked,'viewer invitation mask unavailable before join');observations.editorMask={computedMaskVerifiedBeforeInput:true,frameAudit:'pending independent review'};
+  }
   enter("room");
   await host.click("#start-chat");
   await host.waitForFunction(() => !!document.querySelector("#invite-output").value, null, { timeout: remaining() });
@@ -383,6 +438,7 @@ async function run() {
   observations.video = { advance: second.time - first.time, pixelDifference: diff, rms: second.rms, audioContext: second.context };
   assert(second.time > first.time + 0.2 && diff > 100 && second.rms > 1e-3 && second.context === "running", "recipient video/audio did not advance");
   checks.videoAndDecodedAudio = true;
+  if(editorMode)await captureEditorMedia(viewer,'#clip-player','selected-video.mp4',clipId,peerCard.totalBytes,true);
   await viewer.locator("#clip-player").scrollIntoViewIfNeeded();
   const clipImage = reportPath.replace(/\.json$/, "-clip.png");
   assert(clipImage !== reportPath);
@@ -437,8 +493,9 @@ async function run() {
   observations.audio = audio;
   assert(audio.advance > 0.2 && audio.rms > 1e-3, "separate audio clip did not decode");
   checks.separateAudio = true;
+  if(editorMode)await captureEditorMedia(viewer,'#clip-audio-player','selected-audio.mp4',clipId,assets.audio.audioDescriptor.lengthBytes,false,assets.audio.audioDescriptor.sha256);
   enter("asr-ai");
-  await viewer.waitForFunction(() => archiveProbe.received.some((x) => x.type === "automatic-transcript" && /ecuador|qatar|penalt/i.test(x.text)) && document.querySelector("li[data-entry-type=commentary]") && [...document.querySelectorAll("li[data-entry-type=clip] .card-body > p")].some((x) => /Heard in sampled clip audio/.test(x.textContent)), null, { timeout: remaining() });
+  await viewer.waitForFunction(() => archiveProbe.received.some((x) => x.type === "automatic-transcript" && /ecuador|qatar|penalt/i.test(x.text)) && document.querySelector("li[data-entry-type=commentary]") && [...document.querySelectorAll("li[data-entry-type=clip] .card-body > p")].some((x) => /AI from sampled audio/.test(x.textContent)), null, { timeout: remaining() });
   const transcripts = await viewer.evaluate(() => archiveProbe.received.filter((x) => x.type === "automatic-transcript" && /ecuador|qatar|penalt/i.test(x.text)));
   for (const t of transcripts) validateTranscript(t, t.roomId, t.sourceKey);
   const sent = await host.evaluate(() => archiveProbe.outgoing.filter((x) => x.type === "automatic-transcript"));
@@ -447,18 +504,10 @@ async function run() {
   checks.asr = true;
   await Promise.all(responses);
   assert(observations.ai.some((x) => x.purpose === "commentary" && x.status >= 200 && x.status < 300 && x.evidenceValid) && observations.ai.some((x) => x.purpose === "clip-caption" && x.status >= 200 && x.status < 300 && x.evidenceValid), "live gateway commentary and clip-caption evidence required");
-  const audioProvenance = viewer.locator("li[data-entry-type=audio] .audio-provenance").filter({ hasText: "AI description of sampled clip audio" }).first();
-  await audioProvenance.waitFor({ state: "visible", timeout: 45e3 });
-  await audioProvenance.locator("xpath=ancestor::li[1]").scrollIntoViewIfNeeded();
-  const visibleAudio = await audioProvenance.evaluate((e) => {
-    const row = e.closest("li"), description = row?.querySelector(".card-body > p"), details2 = row?.querySelector("details"), r = e.getBoundingClientRect(), d = description?.getBoundingClientRect(), style = getComputedStyle(e), ds = description && getComputedStyle(description);
-    return { detailsClosed: !!details2 && !details2.open, provenanceVisible: r.width > 0 && r.height > 0 && r.top >= 0 && r.bottom <= innerHeight && style.display !== "none" && style.visibility === "visible", descriptionVisible: !!d && d.width > 0 && d.height > 0 && d.top >= 0 && d.bottom <= innerHeight && ds.display !== "none" && ds.visibility === "visible", uncertainty: /sampled clip audio.*may be wrong/.test(e.textContent || "") };
-  });
-  observations.audioAiProvenance = visibleAudio;
-  assert(Object.values(visibleAudio).every(Boolean), "audio AI provenance must be visibly readable with details closed");
+  observations.audioAiProvenance = await checkAiAudioPresentation(viewer);
   const aiUi = await viewer.evaluate(() => {
-    const commentary = document.querySelector("li[data-entry-type=commentary]"), clip = [...document.querySelectorAll("li[data-entry-type=clip]")].find((r) => /Heard in sampled clip audio/.test(r.querySelector(".card-body > p")?.textContent || ""));
-    return { commentary: !!commentary, commentaryCaveat: /AI can be wrong/.test(commentary?.textContent || ""), description: !!clip, descriptionCaveat: /AI description; speech recognition and AI can be wrong/.test(clip?.textContent || ""), original: /Sharer’s original caption:/.test(clip?.textContent || "") };
+    const commentary = document.querySelector("li[data-entry-type=commentary]"), clip = [...document.querySelectorAll("li[data-entry-type=clip]")].find((r) => /AI from sampled audio/.test(r.querySelector(".card-body > p")?.textContent || ""));
+    return { commentary: !!commentary, commentaryCaveat: /AI can be wrong/.test(commentary?.textContent || ""), description: !!clip, descriptionCaveat: /AI from sampled audio:.*May be wrong; does not verify visible action/.test(clip?.querySelector(".card-body > p")?.textContent || ""), original: /Sharer’s original caption:/.test(clip?.textContent || "") };
   });
   observations.aiUi = aiUi;
   assert(Object.values(aiUi).every(Boolean), "AI labels and original missing");
@@ -516,6 +565,7 @@ async function run() {
   else assert((await source.evaluate(() => window.sameEndTestSource.snapshot())).sourceDone, "source stopped unexpectedly");
   await host.click("#moments-stop-global");
   await host.waitForFunction(() => archiveProbe.captures.every((s) => s.getTracks().every((t) => t.readyState === "ended")) && archiveProbe.clones.every((t) => t.readyState === "ended"), null, { timeout: 3e4 });
+  if(editorMode)await captureEditorCards(viewer);
   for (const p of pages) {
     assert.equal(await p.evaluate(() => archiveProbe.wsLeaks), 0);
     assert.equal(await p.evaluate(() => archiveProbe.mic), 0);
@@ -534,7 +584,7 @@ try {
   failure = { stage, reason: String(e?.message || e).replace(/(?:https?|wss?):\/\/\S+/g, "[URL]").slice(0, 300) };
   runAbort.abort();
 } finally {
-  clearTimeout(watchdog);
+  clearTimeout(watchdog);if(editorWatchdog)clearInterval(editorWatchdog);
   runAbort.abort();
   for (const p of pages) if (!p.isClosed()) try {
     await clean(p.evaluate(() => document.querySelector("#leave")?.click()), "leave", 3e3);
@@ -546,6 +596,10 @@ try {
   } catch {
     errors.push("context cleanup");
   }
+  if(editorMode)try{
+    assert(editorVideo,'viewer recording unavailable');const videoPath=editorDir+'/viewer-silent.webm',rawPath=await clean(editorVideo.path(),'editor viewer recording',15000);assert(rawPath.startsWith(editorDir+'/'),'unexpected recording path');const st=await stat(rawPath);if(!st.size||await editorDiskBytes()>editorLimit){await rm(rawPath);throw Error('editor recording empty or exceeds disk limit')}await rename(rawPath,videoPath);await chmod(videoPath,0o600);editorFiles.push({name:'viewer-silent.webm',bytes:st.size,sha256:hash(await readFile(videoPath)),audio:'not recorded; silent UI-only capture'});
+  }catch{editorCaptureError||='viewer recording unavailable or exceeded limit';errors.push('editor recording unavailable')}
+  if(editorMode)try{for(const name of await readdir(editorDir))if(/^[a-f0-9]{32}\.webm$/.test(name))await rm(editorDir+'/'+name)}catch{errors.push('editor temporary recording cleanup')}
   if (owner) try {
     audit = await clean(owner.close(), "owned browser", 15e3);
     if (!audit.passed) errors.push("owned audit");
@@ -591,6 +645,11 @@ try {
   }
 }
 const required = ["publicParity", "join", "capture", "chatScoreEditorial", "signedPeerClip", "videoAndDecodedAudio", "signedImages", "separateAudio", "asr", "gatewayCommentaryAndDescription", "replayAndNoDuplicateScore", "labelledSourceAndMix", "screenshots", "privacyAndCleanup"];
+if(editorMode){
+  try{assert(!failure&&!errors.length&&!editorCaptureError,'editor run failed');assert(['selected-video.mp4','selected-audio.mp4','displayed-cards.json','viewer-silent.webm'].every(name=>editorFiles.some(x=>x.name===name)),'editor evidence incomplete');assert(await editorDiskBytes()<=editorLimit,'editor evidence exceeds final limit')}
+  catch{editorCaptureError||='editor evidence incomplete or unsafe';errors.push('editor evidence discarded');try{await rm(editorDir,{recursive:true,force:true});editorFiles.length=0}catch{errors.push('editor evidence cleanup failed')}}
+  observations.editorEvidence={directory:editorFiles.length?editorDir:null,files:editorFiles,sourceFixture:{manifestPath,htmlPath:manifest.htmlPath,videoPath:manifest.videoPath,narrationPath:manifest.narrationPath,hashes:assetHashes},viewerRecording:'silent UI capture; separate selected media files are not synchronised with it',maskAudit:'computed mask checked before viewer join; sampled frame review pending',diskLimitBytes:editorLimit,recordingStopThresholdBytes:80*1024*1024,limitNote:'Polling-based safety threshold, not a hard filesystem quota; brief overshoot is possible.',error:editorCaptureError||null};
+}
 const passed = !failure && !errors.length && !capHit && required.every((k) => checks[k] === true) && audit?.passed === true;
 const report = { passed, scope: "Archived repeated goal and labelled generated test narration; one owned browser with two contexts on one Mac. No full match, physical-device, independent network, or automatic score truth proof. Visual semantics and real provider identity require independent review.", durationMs: Date.now() - start, postCount, postCeiling: 4, capHit, checks, observations, failure, errors, before, after, audit };
 await writeFile(reportPath, JSON.stringify(report, null, 2) + "\n", { mode: 384, flag: "wx" });

@@ -1,3 +1,4 @@
+import {FONT_ASSETS} from '../font-assets.mjs';
 // First-card acceptance: real tab capture of a generated canvas and tone, with private peers.
 // Run from apps/family-pilot after the reviewed build. PILOT_BROWSER, PILOT_VERSION and
 // a fresh absolute PILOT_REPORT are required. Public mode also requires private paths in
@@ -7,6 +8,7 @@ import {createHash} from 'node:crypto';
 import {readFile, writeFile, readdir} from 'node:fs/promises';
 import {createControlServer} from '../server.mjs';
 import {launchOwnedBrowser} from './owned-browser.mjs';
+import {isRestartObservation} from './card-stream-restart-observer.mjs';
 
 const executablePath=process.env.PILOT_BROWSER, version=process.env.PILOT_VERSION;
 const reportPath=process.env.PILOT_REPORT, publicMode=process.env.PILOT_PUBLIC==='1';
@@ -16,7 +18,7 @@ const walk=async dir=>(await readdir(dir,{recursive:true,withFileTypes:true}))
   .filter(x=>x.isFile()).map(x=>(x.parentPath||x.path)+'/'+x.name);
 const files=[...new Set([...await walk('src'),...await walk('dist'),
   ...(await readdir('.')).filter(n=>n.endsWith('.mjs')||n.endsWith('.mts')),
-  'infra/aws-control.mjs','index.html','package-lock.json','checks/card-stream-browser.mjs',
+  'infra/aws-control.mjs','index.html','package-lock.json','checks/card-stream-browser.mjs','checks/card-stream-restart-observer.mjs',
   'checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native.c',
   'checks/owned-process-native-state.mjs',executablePath,process.execPath])];
 const hashes=async()=>Object.fromEntries(await Promise.all(files.map(async f=>[f,hash(await readFile(f))])));
@@ -123,7 +125,7 @@ try {
     const p=await context.newPage();pages.push(p);
     p.on('pageerror',e=>errors.push('pageerror:'+sanitize(e?.message||e?.name)));
     p.on('request',r=>{const u=new URL(r.url());if(!['http:','https:'].includes(u.protocol))return;
-      if(u.origin!==new URL(base).origin||u.search||!['/','/app.js','/api/config','/api/rooms','/api/socket-ticket'].includes(u.pathname))errors.push('unexpected-http');
+      if(u.origin!==new URL(base).origin||u.search||!['/','/app.js','/api/config','/api/rooms','/api/socket-ticket',...Object.keys(FONT_ASSETS)].includes(u.pathname))errors.push('unexpected-http');
       if((r.postData()||'').includes('card-stream-fixture-'))errors.push('private-marker-in-http');
     });
     const url=new URL(base);if(index===0&&secret)url.hash=new URLSearchParams({host:secret}).toString();
@@ -135,7 +137,7 @@ try {
   await fixture.setContent(`<!doctype html><title>${title}</title><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#173b31}canvas{position:fixed;inset:0;width:100vw;height:100vh;object-fit:contain}button{position:fixed;z-index:1;top:12px;left:12px}</style><button>Start generated tone</button><canvas width="640" height="360"></canvas><script>
     const c=document.querySelector('canvas').getContext('2d');let n=0;
     setInterval(()=>{c.fillStyle='#173b31';c.fillRect(0,0,640,360);c.fillStyle='#ffd658';c.fillRect((n++*11)%560,100,80,80);c.font='30px sans-serif';c.fillText('FICTIONAL MATCH',20,45)},50);
-    document.querySelector('button').onclick=async event=>{event.currentTarget.hidden=true;window.audio=new AudioContext();const o=audio.createOscillator(),g=audio.createGain();o.frequency.value=440;g.gain.value=.12;o.connect(g).connect(audio.destination);o.start();await audio.resume()};
+    document.querySelector('button').onclick=async event=>{event.currentTarget.hidden=true;window.audio=new AudioContext();const o=window.fixtureOsc=audio.createOscillator(),g=audio.createGain(),a=window.fixtureAnalyser=audio.createAnalyser(),silent=audio.createGain();a.fftSize=4096;silent.gain.value=0;o.frequency.value=440;g.gain.value=.12;o.connect(g);g.connect(audio.destination);g.connect(a);a.connect(silent).connect(audio.destination);o.start();await audio.resume()};
   </script>`);
   // This is the source's normal action to start its own generated sound, not a viewer gesture.
   await fixture.click('button');await fixture.waitForFunction(()=>audio.state==='running');
@@ -159,14 +161,15 @@ try {
   await host.waitForFunction(()=>streamProbe.captures[0]?.stream.getVideoTracks().some(t=>t.readyState==='live'),null,{timeout:20000});
   assert(await host.evaluate(()=>streamProbe.captures[0].stream.getAudioTracks().some(t=>t.readyState==='live')),'capture has no shared source audio');
   const started=await host.evaluate(()=>streamProbe.captures[0].readyAt);
-  await viewer.waitForFunction(()=>document.querySelector('li[data-entry-type="clip"]'),null,{timeout:Math.max(1,started+25000-Date.now())});
-  const received=Date.now()-started;assert(received<=25000,'first card arrived later than 25 seconds');
+  await viewer.waitForFunction(()=>document.querySelector('li[data-entry-type="clip"]'),null,{timeout:Math.max(1,started+55000-Date.now())});
+  const received=Date.now()-started;assert(received<=55000,'first card arrived later than 55 seconds');
   await viewer.waitForFunction(()=>{
     const v=document.querySelector('#clip-player'),row=v?.closest('li[data-entry-type="clip"]');
     const r=v?.getBoundingClientRect();return !!row&&!!r&&r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight&&v.muted&&!v.paused&&v.currentTime>.5&&v.getVideoPlaybackQuality().totalVideoFrames>=5;
   },null,{timeout:15000});
   observations.firstCardMs=received;
-  const first=await viewer.evaluate(()=>{const v=document.querySelector('#clip-player');return {id:v.closest('li').dataset.clipId,frames:v.getVideoPlaybackQuality().totalVideoFrames,time:v.currentTime,src:v.src}});
+  const first=await viewer.evaluate(()=>{const v=document.querySelector('#clip-player');return {id:v.closest('li').dataset.clipId,frames:v.getVideoPlaybackQuality().totalVideoFrames,time:v.currentTime,src:v.src,duration:v.duration}});
+  assert(Number.isFinite(first.duration)&&first.duration>=29.5&&first.duration<=36.1,'first decoded clip duration is not approximately 30 seconds');observations.firstDecodedDurationSeconds=first.duration;
   await viewer.waitForFunction(v=>{const x=document.querySelector('#clip-player');return x.currentTime>v.time+.2&&x.getVideoPlaybackQuality().totalVideoFrames>=v.frames+5},first,{timeout:5000});
   await host.waitForFunction(()=>{const v=document.querySelector('#clip-player');return !!v?.closest('li[data-entry-type="clip"]')&&v.muted&&!v.paused&&v.currentTime>.2},null,{timeout:10000});
   observations.hostPreviewAdvanced=true;
@@ -179,7 +182,9 @@ try {
   assert(gesture.plays.some(x=>x.inSoundClick),'same sound click must call play synchronously');
   await viewer.evaluate(async()=>{const v=document.querySelector('#clip-player'),c=new AudioContext(),a=c.createAnalyser();a.fftSize=2048;c.createMediaElementSource(v).connect(a);a.connect(c.destination);await c.resume();window.streamTone={c,a}});
   await viewer.waitForFunction(()=>{const a=window.streamTone.a,b=new Float32Array(a.fftSize);a.getFloatTimeDomainData(b);const rms=Math.sqrt(b.reduce((n,v)=>n+v*v,0)/b.length);window.streamTone.max=Math.max(window.streamTone.max||0,rms);return rms>.01},null,{timeout:5000});
-  observations.decodedToneRms=await viewer.evaluate(()=>streamTone.max);checks.trustedSoundAndDecodedTone=true;
+  observations.decodedToneRms=await viewer.evaluate(()=>streamTone.max);
+  await viewer.waitForFunction(()=>{const {a,c}=streamTone,f=new Float32Array(a.frequencyBinCount);a.getFloatFrequencyData(f);const band=hz=>Math.max(-120,...[-1,0,1].map(d=>f[Math.round(hz*a.fftSize/c.sampleRate)+d]));streamTone.firstBands={hz440:band(440),hz660:band(660)};return streamTone.firstBands.hz440>-60&&streamTone.firstBands.hz440-streamTone.firstBands.hz660>=12},null,{timeout:5000});
+  observations.firstDecodedToneBandsDb=await viewer.evaluate(()=>streamTone.firstBands);checks.trustedSoundAndDecodedTone=true;
 
   stage='preserve-view';
   // Save the actual DOM object and URL while the reader is focused away from the bottom.
@@ -207,12 +212,13 @@ try {
   stage='replay';
   // A replay cue for the currently playing clip is intentionally ignored; wait
   // for natural completion before the host shares the same clip again.
-  await viewer.waitForFunction(()=>document.querySelector('#clip-player')?.classList.contains('hidden')&&/highlight finished/i.test(document.querySelector('#watch-status')?.textContent||''),null,{timeout:20000});
+  await viewer.waitForFunction(()=>document.querySelector('#clip-player')?.classList.contains('hidden')&&/highlight finished/i.test(document.querySelector('#watch-status')?.textContent||''),null,{timeout:Math.ceil(first.duration*1000)+10000});
   const hostCard=host.locator(`li[data-entry-type="clip"][data-clip-id="${first.id}"]`);
   await hostCard.getByText('Clip details and options',{exact:true}).click();await hostCard.locator('[data-action="replay"]').click();
   await viewer.waitForFunction(id=>{const v=document.querySelector('#clip-player');return v===window.savedVideo&&v.closest('li[data-entry-type="replay"]')?.dataset.parentClipId===id},first.id,{timeout:30000});
   await viewer.waitForFunction(()=>{const v=document.querySelector('#clip-player');return !v.paused&&!v.ended&&v.currentTime>.5&&v.getVideoPlaybackQuality().totalVideoFrames>=5},null,{timeout:15000});
-  const replayProgress=await viewer.evaluate(()=>{const v=document.querySelector('#clip-player');return {time:v.currentTime,frames:v.getVideoPlaybackQuality().totalVideoFrames}});
+  const replayProgress=await viewer.evaluate(()=>{const v=document.querySelector('#clip-player');return {time:v.currentTime,frames:v.getVideoPlaybackQuality().totalVideoFrames,duration:v.duration}});
+  assert(Number.isFinite(replayProgress.duration)&&Math.abs(replayProgress.duration-first.duration)<=.25,'replay decoded duration differs from original');
   await viewer.waitForFunction(before=>{const v=document.querySelector('#clip-player');return v===window.savedVideo&&v.closest('li[data-entry-type="replay"]')&&!v.paused&&v.currentTime>before.time+.2&&v.getVideoPlaybackQuality().totalVideoFrames>=before.frames+5},replayProgress,{timeout:5000});
   stage='paused-intent';
   // Controlled native pause tests the paused state; it is not a claim that this
@@ -235,22 +241,50 @@ try {
   // the sound preference stays on. Real browser permission behaviour is observed,
   // rather than forcing its policy through a mocked play() result.
   await viewer.click('#watch-resume');
-  await viewer.waitForFunction(()=>document.querySelector('#clip-player')?.classList.contains('hidden')&&/highlight finished/i.test(document.querySelector('#watch-status')?.textContent||''),null,{timeout:20000});
+  await viewer.waitForFunction(()=>document.querySelector('#clip-player')?.classList.contains('hidden')&&/highlight finished/i.test(document.querySelector('#watch-status')?.textContent||''),null,{timeout:Math.ceil(replayProgress.duration*1000)+10000});
   await host.click('#moments-stop-global');
-  await host.waitForFunction(()=>streamProbe.captures[0].stream.getTracks().every(t=>t.readyState==='ended'),null,{timeout:15000});
+  // Every capture and every clone observed so far must have ended before
+  // changing the generated source, or old work could contain the new tone.
+  await Promise.all([host,viewer].map(p=>p.waitForFunction(()=>streamProbe.captures.every(x=>x.stream.getTracks().every(t=>t.readyState==='ended'))&&streamProbe.clones.every(t=>t.readyState==='ended'),null,{timeout:15000})));
+  assert.equal(await host.evaluate(()=>streamProbe.captures.length),1);
+  const preRestartIds=[...new Set((await Promise.all([host,viewer].map(p=>p.evaluate(()=>[...document.querySelectorAll('li[data-entry-type="clip"][data-clip-id]')].map(row=>row.dataset.clipId))))).flat())];
+  assert(preRestartIds.includes(first.id));
+  // AudioParam.value immediately after scheduling can still reflect the prior
+  // render quantum. Verify the generated source itself, not that property alone.
+  await fixture.bringToFront();
+  observations.sourceToneChange=await bounded(fixture.evaluate(()=>({before:{state:audio.state,time:audio.currentTime,value:fixtureOsc.frequency.value}})),5000);
+  const scheduled=await bounded(fixture.evaluate(async()=>{await audio.resume();const at=audio.currentTime;fixtureOsc.frequency.setValueAtTime(660,at);return {state:audio.state,time:at,value:fixtureOsc.frequency.value}}),7000);
+  observations.sourceToneChange.scheduled=scheduled;
+  const sourceTone=await bounded(fixture.evaluate(async(start)=>{const deadline=performance.now()+9000,a=fixtureAnalyser,c=audio;let last=null;while(performance.now()<deadline){const bins=new Float32Array(a.frequencyBinCount),wave=new Float32Array(a.fftSize);a.getFloatFrequencyData(bins);a.getFloatTimeDomainData(wave);const band=hz=>Math.max(-120,...[-1,0,1].map(d=>bins[Math.round(hz*a.fftSize/c.sampleRate)+d]));last={state:c.state,time:c.currentTime,value:fixtureOsc.frequency.value,rms:Math.sqrt(wave.reduce((sum,x)=>sum+x*x,0)/wave.length),hz440:band(440),hz660:band(660)};if(last.state==='running'&&last.time>start+.15&&last.rms>.01&&last.hz660>-60&&last.hz660-last.hz440>=12)return {confirmed:true,...last};await new Promise(resolve=>setTimeout(resolve,100))}return {confirmed:false,...last}},scheduled.time),11000);
+  observations.sourceToneChange.observed=sourceTone;
+  assert(sourceTone.confirmed,'generated 660Hz source did not become measurable before restart');
   await host.bringToFront();await host.click('#moments-start');
-  await viewer.waitForFunction(id=>{const v=document.querySelector('#clip-player');return v===window.savedVideo&&v.closest('li[data-entry-type="clip"]')?.dataset.clipId!==id&&!!v.getAttribute('src')},first.id,{timeout:30000});
-  await viewer.waitForFunction(()=>{const v=document.querySelector('#clip-player');return !v.paused&&v.currentTime>.2||!document.querySelector('#watch-resume').hidden},null,{timeout:10000});
-  observations.laterUnmutedPermissionRequired=await viewer.evaluate(()=>document.querySelector('#clip-player').paused);
-  if(observations.laterUnmutedPermissionRequired){
-    const before=await viewer.evaluate(()=>streamProbe.plays.length);
-    await viewer.click('#watch-resume');
-    assert(await viewer.evaluate(n=>streamProbe.plays.length>n&&streamProbe.resumeClicks.at(-1)?.trusted,before),'trusted permission recovery did not call play');
+  await host.waitForFunction(()=>streamProbe.captures[1]?.stream.getVideoTracks().some(t=>t.readyState==='live'),null,{timeout:20000});
+  const restarted=await host.evaluate(()=>streamProbe.captures[1].readyAt),deadline=restarted+55000;
+  let matched,permissionRequired=false;
+  while(Date.now()<deadline){
+    const remaining=deadline-Date.now();
+    const state=await bounded(viewer.evaluate(()=>{const v=document.querySelector('#clip-player'),id=v?.closest('li[data-entry-type="clip"]')?.dataset.clipId;return {id,paused:v?.paused,resumeVisible:!document.querySelector('#watch-resume').hidden}}),Math.max(1,Math.min(remaining,3000)));
+    if(state.id&&!preRestartIds.includes(state.id)&&state.paused&&state.resumeVisible){
+      permissionRequired=true;const before=await viewer.evaluate(()=>streamProbe.plays.length);
+      await viewer.locator('#watch-resume').click({timeout:Math.max(1,Math.min(deadline-Date.now(),3000))});
+      assert(await viewer.evaluate(n=>streamProbe.plays.length>n&&streamProbe.resumeClicks.at(-1)?.trusted,before),'trusted permission recovery did not call play');
+    }
+    const sample=await bounded(viewer.evaluate(()=>{
+      const v=document.querySelector('#clip-player');
+      const identity=()=>({id:v?.closest('li[data-entry-type="clip"]')?.dataset.clipId||null,src:v?.currentSrc||null,samePlayer:v===window.savedVideo,paused:v?.paused,muted:v?.muted,time:v?.currentTime,frames:v?.getVideoPlaybackQuality().totalVideoFrames});
+      const before=identity(),{a,c}=streamTone,frequencies=new Float32Array(a.frequencyBinCount),wave=new Float32Array(a.fftSize);a.getFloatFrequencyData(frequencies);a.getFloatTimeDomainData(wave);
+      const band=hz=>Math.max(-120,...[-1,0,1].map(d=>frequencies[Math.round(hz*a.fftSize/c.sampleRate)+d]));
+      return {before,after:identity(),rms:Math.sqrt(wave.reduce((sum,x)=>sum+x*x,0)/wave.length),hz440:band(440),hz660:band(660)};
+    }),Math.max(1,Math.min(deadline-Date.now(),3000)));
+    if(isRestartObservation(sample,preRestartIds)){matched=sample;break}
+    await new Promise(resolve=>setTimeout(resolve,Math.max(0,Math.min(200,deadline-Date.now()))));
   }
-  await viewer.waitForFunction(()=>{const v=document.querySelector('#clip-player');return !v.muted&&!v.paused&&v.currentTime>.5&&v.getVideoPlaybackQuality().totalVideoFrames>=5},null,{timeout:10000});
-  await viewer.evaluate(()=>{streamTone.max=0});
-  await viewer.waitForFunction(()=>{const a=streamTone.a,b=new Float32Array(a.fftSize);a.getFloatTimeDomainData(b);const rms=Math.sqrt(b.reduce((n,v)=>n+v*v,0)/b.length);streamTone.max=Math.max(streamTone.max,rms);return rms>.01},null,{timeout:5000});
-  observations.laterDecodedToneRms=await viewer.evaluate(()=>streamTone.max);
+  assert(matched&&Date.now()<=deadline,'no matching new decoded 660Hz video and audio before restart deadline');
+  observations.laterClipMs=Date.now()-restarted;observations.laterUnmutedPermissionRequired=permissionRequired;
+  observations.laterDecodedToneRms=matched.rms;observations.laterDecodedToneBandsDb={hz440:matched.hz440,hz660:matched.hz660};
+  // Keep the existing requirement for video progress after selection.
+  await viewer.waitForFunction(before=>{const v=document.querySelector('#clip-player');return v===window.savedVideo&&v.currentSrc===before.src&&v.closest('li[data-entry-type="clip"]')?.dataset.clipId===before.id&&!v.muted&&!v.paused&&v.currentTime>before.time+.2&&v.getVideoPlaybackQuality().totalVideoFrames>=before.frames+5},matched.before,{timeout:5000});
   checks.laterDistinctVideoAndSound=true;
   await evidenceScreenshots('success');
   stage='cleanup';
@@ -260,7 +294,7 @@ try {
     const result=await p.evaluate(()=>({microphone:streamProbe.microphone,privateSignalling:streamProbe.privateSignalling}));assert.deepEqual(result,{microphone:0,privateSignalling:0});}
   assert.equal(await host.evaluate(()=>streamProbe.captures.length),2);assert.deepEqual(errors,[]);
   checks.captureCleanupAndPrivacy=true;
-} catch(e){failure={stage,name:sanitize(e?.name||'Error'),reason:sanitize(e?.message||'Controlled acceptance failed')};await collectFailureStates();await evidenceScreenshots('failure');process.exitCode=1}
+} catch(e){const primitive=value=>value===null||['number','boolean'].includes(typeof value)?value:typeof value==='string'?sanitize(value):null;failure={stage,name:sanitize(e?.name||'Error'),reason:sanitize(e?.message||'Controlled acceptance failed'),actual:primitive(e?.actual),expected:primitive(e?.expected),operator:typeof e?.operator==='string'?sanitize(e.operator):null};await collectFailureStates();await evidenceScreenshots('failure');process.exitCode=1}
 finally {
   for(const p of pages)if(!p.isClosed())await bounded(p.evaluate(()=>document.querySelector('#leave')?.click())).catch(()=>errors.push('room-cleanup'));
   for(const c of contexts)await bounded(c.close()).catch(()=>errors.push('context-cleanup'));

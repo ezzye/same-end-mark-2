@@ -1,3 +1,4 @@
+import {FONT_ASSETS} from '../font-assets.mjs';
 // Final integration acceptance: generated fictional match only; no programme media.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -14,7 +15,8 @@ const walk = async (dir) => (await readdir(dir, { recursive: true, withFileTypes
 const files = [.../* @__PURE__ */ new Set([...await walk("src"), ...await walk("dist"), ...(await readdir(".")).filter((n) => n.endsWith(".mjs") || n.endsWith(".mts")), "infra/aws-control.mjs", "infra/commentary-handler.mjs", "infra/state-store.mjs", "index.html", "package-lock.json", "checks/football-story-browser.mjs", "checks/fixture-wave.mjs", "checks/fixture-wave.test.mjs", "checks/fixtures/fictional-football-72s.wav", "../../transcription/vendor/same-end-asr.js", "../../transcription/vendor/same-end-asr.wasm", "checks/owned-browser.mjs", "checks/owned-browser-safety.mjs", "checks/owned-process-native.c", "checks/owned-process-native-state.mjs", executablePath, process.execPath])];
 const hashes = async () => Object.fromEntries(await Promise.all(files.map(async (n) => [n, digest(await readFile(n))]))), before = await hashes();
 let providerCalls = 0, aiPosts = 0, aiUrl;
-const requests = [];
+const requests = [], requestTimes = [];
+const runStartedAt=Date.now();
 // Deterministic local provider; public mode uses the configured owned gateway.
 const control = publicMode ? void 0 : createControlServer({ testMode: true, maxPeers: 8, iceServers: [], commentaryGenerate: async ({ transcripts }) => {
   providerCalls++;
@@ -22,7 +24,7 @@ const control = publicMode ? void 0 : createControlServer({ testMode: true, maxP
   return { text: "The sampled speech describes the fictional match.", model: "deepseek-flash", evidence: [{ id: t.id, revision: t.revision, quote: t.text.slice(0, Math.min(100, t.text.length)) }] };
 } });
 const pages = [], contexts = [], checks = {}, errors = [], observations = {};
-let base, secret, owned, audit, failure, source, stage = "setup";
+let base, secret, owned, audit, failure, source, selectedClipId, selectedManifestHash, stage = "setup";
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const enter = (name) => {
   stage = name;
@@ -77,7 +79,12 @@ try {
     const context = await owned.browser.newContext(i === 1 ? { viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true } : { viewport: { width: 1280, height: 720 } });
     contexts.push(context);
     await context.addInitScript(() => {
-      const p2 = window.storyProbe = { captures: [], clones: [], requests: 0, microphone: 0, urls: [], revoked: [], plays: [], received: [], outgoing: [], leaks: 0, audio: { worklets: 0, pcmBlocks: 0, frameGaps: 0, droppedSamples: 0, maxGap: 0, workerCount: 0, chunks: 0, minWindowSamples: null, maxWindowSamples: 0, maxRms: 0, ready: 0, results: 0, segments: 0, workerErrors: 0 } };
+      const p2 = window.storyProbe = { captures: [], clones: [], requests: 0, microphone: 0, urls: [], revoked: [], plays: [], received: [], outgoing: [], leaks: 0, cardEvents: [], captionStatusHistory: [], audio: { worklets: 0, pcmBlocks: 0, frameGaps: 0, droppedSamples: 0, maxGap: 0, workerCount: 0, chunks: 0, minWindowSamples: null, maxWindowSamples: 0, maxRms: 0, ready: 0, results: 0, segments: 0, workerErrors: 0 } };
+      document.addEventListener('DOMContentLoaded',()=>{
+        const el=document.querySelector('#clip-caption-status');if(!el)return;
+        const record=()=>{const t=el.textContent||'';const outcome=/No usable speech sample|repetitive speech needs review/i.test(t)?'no-usable-or-review':/Reading this clip/i.test(t)?'reading-samples':/Caption queued/i.test(t)?'queued':/AI description added/i.test(t)?'description-added':/No supported AI description/i.test(t)?'no-supported-description':/unavailable/i.test(t)?'unavailable':/New clips will be described/i.test(t)?'enabled':/descriptions are off/i.test(t)?'off':'other';p2.captionStatusHistory.push({at:Date.now(),outcome});if(p2.captionStatusHistory.length>100)p2.captionStatusHistory.shift()};
+        new MutationObserver(record).observe(el,{childList:true,subtree:true,characterData:true});record();
+      },{once:true});
       const AW = window.AudioWorkletNode, NativeWorker = window.Worker;
       window.AudioWorkletNode = new Proxy(AW, { construct(t, a, n) {
         const node = Reflect.construct(t, a, n);
@@ -164,6 +171,7 @@ try {
         if (typeof d === "string") try {
           const m = JSON.parse(d);
           if (m.op || m.type === "ai-commentary" || m.type === "ai-clip-caption") p2.outgoing.push(m);
+          if(m.type==='clip-card')p2.cardEvents.push({id:m.clipId,issuedAtMs:m.issuedAtMs,durationMs:m.durationMs,observedAt:Date.now()});
         } catch {
         }
         return Reflect.apply(send, this, [d]);
@@ -213,7 +221,7 @@ try {
         assert(["clip-caption", "commentary"].includes(b.purpose));
         assert(Array.isArray(b.transcripts) && b.transcripts.length >= 1 && b.transcripts.length <= (b.purpose === "clip-caption" ? 2 : 6));
         assert(b.transcripts.every((t) => typeof t.text === "string" && t.text && !/story-private-marker/.test(t.text)));
-        requests.push(b);
+        requests.push(b);requestTimes.push(Date.now());
       } catch {
         errors.push("ai-request-shape");
         return route.abort();
@@ -223,7 +231,7 @@ try {
     p.on("request", (r) => {
       const u2 = new URL(r.url());
       if (u2.href === aiUrl) return;
-      if (["http:", "https:"].includes(u2.protocol) && (u2.origin !== new URL(base).origin || u2.search || !["/", "/app.js", "/api/config", "/api/rooms", "/api/socket-ticket", ...Object.keys(ASR_HTTP_ASSETS)].includes(u2.pathname))) errors.push("unexpected-http");
+      if (["http:", "https:"].includes(u2.protocol) && (u2.origin !== new URL(base).origin || u2.search || !["/", "/app.js", "/api/config", "/api/rooms", "/api/socket-ticket", ...Object.keys(ASR_HTTP_ASSETS), ...Object.keys(FONT_ASSETS)].includes(u2.pathname))) errors.push("unexpected-http");
       if ((r.url() + " " + (r.postData() || "")).includes("story-private-marker")) errors.push("private-marker-in-http");
     });
     const u = new URL(base);
@@ -284,8 +292,9 @@ try {
   enter("goal");
   await auto.waitForFunction(() => [...document.querySelectorAll('li[data-entry-type="clip"]')].some((e) => /audio hint: (?:goal|score)/i.test(e.textContent)), null, { timeout: 11e4 });
   const goal = auto.locator('li[data-entry-type="clip"]').filter({ hasText: /audio hint: (?:goal|score)/i }).first(), id = await goal.getAttribute("data-clip-id"), original = await auto.evaluate((id2) => storyProbe.received.find((m) => m.type === "clip-card" && m.clipId === id2)?.caption, id);
-  assert(id && original);
+  assert(id && original);selectedClipId=id;
   const signedCard = await auto.evaluate((id2) => storyProbe.received.find((m) => m.type === "clip-card" && m.clipId === id2), id);
+  selectedManifestHash=signedCard?.manifest?.sha256;
   const stamp = original.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z/);
   assert(stamp && Number.isFinite(Date.parse(stamp[0])) && Number.isFinite(signedCard.durationMs), "signed clip capture timing missing");
   const startMs = Date.parse(stamp[0]) - audioStartWall, endMs = startMs + signedCard.durationMs;
@@ -295,30 +304,25 @@ try {
   await card(auto, id).waitFor({ timeout: 3e4 });
   await auto.waitForSelector(`li[data-clip-id="${id}"][data-local=true]`, { timeout: 6e4 });
   await auto.waitForFunction(() => document.querySelector("#clip-player").currentTime > 0.5, { timeout: 3e4 });
-  await pictures.locator(`li[data-entry-type="image"][data-parent-clip-id="${id}"] img.clip-picture[src]`).waitFor({ timeout: 3e4 });
-  const imageCard = pictures.locator(`li[data-entry-type="image"][data-parent-clip-id="${id}"] img.clip-picture[src]`);
-  observations.pictureBeforeReveal = await imageCard.evaluate(img => ({loading: img.loading, complete: img.complete, naturalWidth: img.naturalWidth, top: img.getBoundingClientRect().top, viewportHeight: innerHeight}));
-  // The feed deliberately lazy-decodes offscreen pictures; reveal the card before measuring it.
+  // Pick a signed frame by its parent binding and offset, then require the DOM
+  // row's version and rendered offset to identify that same frame uniquely.
+  await pictures.waitForFunction(({clipId,hash})=>storyProbe.received.some(m=>['clip-still-card','clip-still-v2-card'].includes(m.type)&&m.clipId===clipId&&m.manifestSha256===hash&&Number.isSafeInteger(m.atMs)),{clipId:id,hash:signedCard.manifest.sha256},{timeout:30000});
+  const still = await pictures.evaluate(({clipId,hash,goalAt})=>storyProbe.received.filter(m=>['clip-still-card','clip-still-v2-card'].includes(m.type)&&m.clipId===clipId&&m.manifestSha256===hash&&Number.isSafeInteger(m.atMs)).sort((a,b)=>Math.abs(a.atMs-goalAt)-Math.abs(b.atMs-goalAt)||a.atMs-b.atMs)[0],{clipId:id,hash:signedCard.manifest.sha256,goalAt:30000-startMs});
+  assert(still&&typeof still.version==='string'&&Number.isSafeInteger(still.atMs)&&still.atMs>=0&&still.atMs<signedCard.durationMs,'selected signed frame metadata invalid');
+  const frameLabel=`Frame ${(still.atMs/1000).toFixed(1)}s into this video`;
+  const imageRow=pictures.locator(`li[data-entry-type="image"][data-parent-clip-id="${id}"][data-still-version="${still.version}"]`).filter({hasText:frameLabel});
+  await imageRow.waitFor({timeout:30000});assert.equal(await imageRow.count(),1,'signed frame offset and version must identify one image row');
+  const imageCard=imageRow.locator('img.clip-picture[src]');await imageCard.waitFor({timeout:30000});
+  observations.pictureBeforeReveal=await imageCard.evaluate(img=>({loading:img.loading,complete:img.complete,naturalWidth:img.naturalWidth,top:img.getBoundingClientRect().top,viewportHeight:innerHeight}));
   await imageCard.scrollIntoViewIfNeeded();
-  await pictures.waitForFunction((id2) => {
-    const img = document.querySelector(`li[data-entry-type="image"][data-parent-clip-id="${id2}"] img.clip-picture[src]`);
-    return img?.complete && img.naturalWidth > 0 && img.naturalHeight > 0;
-  }, id, {timeout: 30000});
-  const momentPicture = await pictures.evaluate((id2) => {
-    const still = storyProbe.received.find((m) => m.type === "clip-still-card" && m.clipId === id2);
-    const img = document.querySelector(`li[data-entry-type="image"][data-parent-clip-id="${id2}"] img.clip-picture[src]`);
-    if (!still || !img?.naturalWidth || !img?.naturalHeight) throw Error("Decoded selected picture missing");
-    const canvas = document.createElement("canvas"); canvas.width = 160; canvas.height = 90;
-    const c = canvas.getContext("2d"); c.drawImage(img, 0, 0, 160, 90);
-    const pixels = c.getImageData(0, 0, 160, 90).data;
-    let pitchPixels = 0, ballPixels = 0;
-    for (let i = 0; i < pixels.length; i += 4) {
-      const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2];
-      if (r < 100 && g > r + 10 && g > b + 4) pitchPixels++;
-      if (r > 150 && g > 120 && b < 140 && r > b + 50 && g > b + 40) ballPixels++;
-    }
-    return {atMs: still.atMs, manifestSha256: still.manifestSha256, width: img.naturalWidth, height: img.naturalHeight, rasterWidth: 160, rasterHeight: 90, pitchPixels, ballPixels};
-  }, id);
+  await imageCard.evaluate(img=>new Promise((resolve,reject)=>{if(img.complete&&img.naturalWidth&&img.naturalHeight)return resolve();img.addEventListener('load',resolve,{once:true});img.addEventListener('error',()=>reject(Error('Selected picture failed to decode')),{once:true});setTimeout(()=>reject(Error('Selected picture decode deadline')),30000)}));
+  const pixels = await imageCard.evaluate(img=>{
+    const canvas=document.createElement('canvas');canvas.width=160;canvas.height=90;
+    const c=canvas.getContext('2d');c.drawImage(img,0,0,160,90);const pixels=c.getImageData(0,0,160,90).data;
+    let pitchPixels=0,ballPixels=0;for(let i=0;i<pixels.length;i+=4){const r=pixels[i],g=pixels[i+1],b=pixels[i+2];if(r<100&&g>r+10&&g>b+4)pitchPixels++;if(r>150&&g>120&&b<140&&r>b+50&&g>b+40)ballPixels++}
+    return {width:img.naturalWidth,height:img.naturalHeight,rasterWidth:160,rasterHeight:90,pitchPixels,ballPixels};
+  });
+  const momentPicture={atMs:still.atMs,manifestSha256:still.manifestSha256,version:still.version,...pixels};
   observations.momentPicture = {...momentPicture, approximateSourceMs: Math.round(startMs + momentPicture.atMs), scope: "Recognisable generated pitch and ball in decoded viewer image, with signed parent binding. Capture may crop or letterbox the emulated source viewport. Wall-clock alignment is approximate; exact focus choice is verified separately by the off-grid component and app queue tests."};
   assert.equal(momentPicture.manifestSha256, signedCard.manifest.sha256);
   assert(Number.isSafeInteger(momentPicture.atMs) && momentPicture.atMs >= 0 && momentPicture.atMs < signedCard.durationMs);
@@ -337,7 +341,7 @@ try {
   enter("ai");
   await auto.waitForFunction(() => document.querySelectorAll('li[data-entry-type="transcript"]').length > 0, null, { timeout: 12e4 });
   observations.automaticTranscriptAfterAudioSelection = true;
-  await auto.waitForFunction((id2) => document.querySelector(`li[data-entry-type="clip"][data-clip-id="${id2}"] .card-body`)?.textContent.includes("Heard in sampled clip audio"), id, { timeout: 17e4 });
+  await auto.waitForFunction((id2) => document.querySelector(`li[data-entry-type="clip"][data-clip-id="${id2}"] .card-body`)?.textContent.includes("AI from sampled audio"), id, { timeout: 17e4 });
   await auto.waitForFunction(() => document.querySelectorAll('li[data-entry-type="commentary"]').length >= 2, null, { timeout: 2e5 });
   await host.uncheck("#commentary-opt-in");
   await host.uncheck("#clip-caption-opt-in");
@@ -427,6 +431,20 @@ try {
 } catch (e) {
   failure = { stage, name: e?.name || "Error", reason: String(e?.message || "Acceptance failed").slice(0, 300) };
   observations.failureDiagnostics = { peers: [] };
+  // These observations contain no transcript text, request IDs, clip IDs or
+  // hashes. Status changes are global and cannot identify a particular job.
+  const aliasMap=new Map();let aliasCount=0;
+  const alias=id=>!id?'none':id===selectedClipId?'selected':(aliasMap.has(id)?aliasMap.get(id):(aliasMap.set(id,`other-${++aliasCount}`),aliasMap.get(id)));
+  observations.failureDiagnostics.aiRequests=requests.map((r,i)=>({atMs:requestTimes[i]-runStartedAt,purpose:r.purpose,proofs:r.purpose==='clip-caption'?r.transcripts.map(t=>({target:alias(t.clipId),sampleStartMs:t.sampleStartMs??null,sampleEndMs:t.sampleEndMs??null,durationMs:t.durationMs??null,signaturePresent:!!t.signature,selectedManifestMatches:t.clipId===selectedClipId&&!!selectedManifestHash?t.manifestSha256===selectedManifestHash:null})):[],transcriptCount:r.transcripts.length}));
+  observations.failureDiagnostics.aiPosts=aiPosts;observations.failureDiagnostics.providerCalls=publicMode?'not observable':providerCalls;
+  try{
+    const hostEvidence=await bounded(pages[0].evaluate(()=>({cards:storyProbe.cardEvents,captionStatusHistory:storyProbe.captionStatusHistory,captions:storyProbe.outgoing.filter(x=>x.type==='ai-clip-caption').map(x=>({clipId:x.clipId,evidenceCount:x.evidence?.length||0})),commentaryCount:storyProbe.outgoing.filter(x=>x.type==='ai-commentary').length,asr:storyProbe.audio})),5000);
+    const seen=new Set();observations.failureDiagnostics.hostCaption={
+      cards:hostEvidence.cards.filter(x=>x.id&&!seen.has(x.id)&&seen.add(x.id)).map(x=>({target:alias(x.id),observedAtMs:x.observedAt-runStartedAt,durationMs:x.durationMs})),
+      outcomes:hostEvidence.captionStatusHistory.map(x=>({atMs:x.at-runStartedAt,outcome:x.outcome})),
+      outgoingCaptions:hostEvidence.captions.map(x=>({target:alias(x.clipId),evidenceCount:x.evidenceCount})),outgoingCommentaryMessages:hostEvidence.commentaryCount,asr:hostEvidence.asr,
+      limitation:'Global caption statuses and worker counters cannot identify which clip was sampled or distinguish skipped pending work.'};
+  }catch{observations.failureDiagnostics.hostCaption={unavailable:true}}
   for (let i = 0; i < pages.length; i++) {
     const p = pages[i];
     try {

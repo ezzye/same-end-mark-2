@@ -1,3 +1,4 @@
+import {readableViewport,correctReadableScroll} from './readable-viewport';
 type Selection = { clipId: string; replayId?: string };
 type Options = {
   playback: HTMLElement;
@@ -62,7 +63,8 @@ export function createClipCardStage(options: Options) {
     // A card can be taller than the viewport while its video is fully visible.
     // Follow the actual player, not the surrounding caption and controls.
     const rect = options.media.getBoundingClientRect();
-    if (rect && (rect.top < -VIEWPORT_EDGE_TOLERANCE_PX || rect.bottom > viewport.innerHeight + VIEWPORT_EDGE_TOLERANCE_PX)) { following = false; syncFollowingMedia(); }
+    const bounds=readableViewport(options.timeline);
+    if (rect && (rect.top < bounds.top - VIEWPORT_EDGE_TOLERANCE_PX || rect.bottom > bounds.bottom + VIEWPORT_EDGE_TOLERANCE_PX)) { following = false; syncFollowingMedia(); }
   }, { passive: true });
 
   for (const type of ['play', 'playing', 'pause', 'ended', 'emptied', 'error']) options.media.addEventListener(type, syncFollowingMedia);
@@ -85,7 +87,7 @@ export function createClipCardStage(options: Options) {
     const target = options.target(selected);
     if (!target) return;
     following = true;
-    if(options.moveOwned)options.moveOwned(options.media);else options.media.scrollIntoView({ block: 'nearest' });
+    if(options.moveOwned)options.moveOwned(options.media);else {options.media.scrollIntoView({ block: 'nearest' });correctReadableScroll(options.timeline,options.media);}
     ownScrollPosition = viewport?.scrollY;
     lastObservedScrollY = viewport?.scrollY;
     revealedKey = key(selected);
@@ -116,9 +118,9 @@ export function createClipCardStage(options: Options) {
           // Reflow can move the same player without a scroll event. A changed
           // scroll position not yet observed may be an assistive reader action.
           const rect = options.media.getBoundingClientRect();
-          const height = rect.bottom - rect.top;
-          if (Number.isFinite(rect.top) && Number.isFinite(rect.bottom) && Number.isFinite(viewport.innerHeight) && height > 0 && height <= viewport.innerHeight - 4 &&
-              (rect.top < -VIEWPORT_EDGE_TOLERANCE_PX || rect.bottom > viewport.innerHeight + VIEWPORT_EDGE_TOLERANCE_PX)) reveal();
+          const height = rect.bottom - rect.top, bounds=readableViewport(options.timeline);
+          if (Number.isFinite(rect.top) && Number.isFinite(rect.bottom) && height > 0 && height <= bounds.height - 4 &&
+              (rect.top < bounds.top - VIEWPORT_EDGE_TOLERANCE_PX || rect.bottom > bounds.bottom + VIEWPORT_EDGE_TOLERANCE_PX)) reveal();
         }
       }
     },

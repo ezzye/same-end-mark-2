@@ -1,3 +1,4 @@
+import {FONT_ASSETS} from '../font-assets.mjs';
 // First-card acceptance: real tab capture of a generated canvas and tone, with private peers.
 // Run from apps/family-pilot after the reviewed build. PILOT_BROWSER, PILOT_VERSION and
 // a fresh absolute PILOT_REPORT are required. Public mode also requires private paths in
@@ -141,7 +142,7 @@ try {
     const p=await context.newPage();pages.push(p);
     p.on('pageerror',e=>errors.push('pageerror:'+sanitize(e?.message||e?.name)));
     p.on('request',r=>{const u=new URL(r.url());if(!['http:','https:'].includes(u.protocol))return;
-      if(u.origin!==new URL(base).origin||u.search||!['/','/app.js','/api/config','/api/rooms','/api/socket-ticket'].includes(u.pathname))errors.push('unexpected-http');
+      if(u.origin!==new URL(base).origin||u.search||!['/','/app.js','/api/config','/api/rooms','/api/socket-ticket',...Object.keys(FONT_ASSETS)].includes(u.pathname))errors.push('unexpected-http');
       if((r.postData()||'').includes('card-stream-fixture-'))errors.push('private-marker-in-http');
     });
     const url=new URL(base);if(index===0&&secret)url.hash=new URLSearchParams({host:secret}).toString();

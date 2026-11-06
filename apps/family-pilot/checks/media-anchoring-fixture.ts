@@ -1,6 +1,7 @@
 import {createTimelineView} from '../src/timeline-view';
 import {createClipCardStage} from '../src/clip-card-stage';
 import {createMediaAnchoring} from '../src/media-anchoring';
+import {captureTimelineScroll} from '../src/timeline-scroll-anchor';
 const $ = (s:string)=>document.querySelector(s) as HTMLElement;
 const inputEvents:any[]=[]; for(const type of ['wheel','keydown','touchmove','click']) window.addEventListener(type,e=>inputEvents.push({type,trusted:e.isTrusted}),{capture:true});
 const panel=$('#session-panel'), list=$('#room-timeline') as HTMLOListElement, video=$('#video') as HTMLVideoElement;
@@ -9,6 +10,13 @@ const cards:any={old:{clipId:'old',caption:'Old original',durationMs:3000,totalB
 const items:any[]=[{key:'clip:old',type:'clip',value:cards.old},{key:'replay:r1',type:'replay',value:{id:'r1',clipId:'old',issuedAtMs:Date.now()}}];
 const view=createTimelineView(list,$('#announce'),$('#latest') as HTMLButtonElement,id=>({available:1,local:true,busy:false,card:cards[id]}),()=>{});
 view.render(items);
+// Exercise both a reader within a keyed card and the original external reader.
+const reader=document.createElement('div');reader.id='reader';reader.tabIndex=0;
+reader.innerHTML='Reader position <button id="reader-control">Reader control</button>';
+if(new URLSearchParams(location.search).get('reader')==='card'){
+ const spacer=document.createElement('div');spacer.style.height='500px';
+ view.directorTarget('replay:r1')!.append(spacer,reader);
+}else list.insertAdjacentElement('afterend',reader);
 const anchors=createMediaAnchoring(panel), first=anchors.owner('video'), second=anchors.owner('idle');
 const stage=createClipCardStage({playback:$('#playback'),media:video,parking:$('#parking'),timeline:list,jump:$('#jump') as HTMLButtonElement,target:s=>view.mediaTarget(s),ready:()=>video.readyState>=2,onFollowingMediaChange:first});
 $('#jump').addEventListener('click',()=>stage.reveal());
@@ -22,5 +30,11 @@ async function makeVideo(){
  for(let i=0;i<35;i++){ctx.fillStyle=i%2?'#1a8548':'#294d83';ctx.fillRect(0,0,320,180);await new Promise(r=>setTimeout(r,80));}
  rec.stop();await stopped;stream.getTracks().forEach(t=>t.stop());video.src=URL.createObjectURL(new Blob(chunks,{type:'video/webm'}));video.muted=true;await new Promise<void>((resolve,reject)=>{video.onloadeddata=()=>resolve();video.onerror=()=>reject(Error('local video unavailable'));video.load()});
 }
-const snapshot=()=>({scrollY,anchor:getComputedStyle(panel).overflowAnchor,active:panel.classList.contains('media-following'),paused:video.paused,ended:video.ended,readyState:video.readyState,card:video.closest('li')?.dataset.entryType,replayId:video.closest('li')?.dataset.replayId,clipId:video.closest('li')?.dataset.clipId,focus:(document.activeElement as HTMLElement)?.id||document.activeElement?.tagName,rect:video.getBoundingClientRect().toJSON(),display:getComputedStyle(video).display,visibility:getComputedStyle(video).visibility,reader:$('#reader').getBoundingClientRect().toJSON(),focusedRect:(document.activeElement as HTMLElement)?.getBoundingClientRect().toJSON(),height:innerHeight});
+const snapshot=()=>{
+ const describe=(e:Element|null|undefined)=>e?{tag:e.tagName,id:(e as HTMLElement).id||null,entryType:(e as HTMLElement).dataset.entryType||null,clipId:(e as HTMLElement).dataset.clipId||null,replayId:(e as HTMLElement).dataset.replayId||null,excluded:e.classList.contains('reader-anchor-excluded'),rect:e.getBoundingClientRect().toJSON()}:null;
+ const rows=[...list.querySelectorAll(':scope > li')],chosen=captureTimelineScroll(list,rows,true),path=[];let node=chosen?.anchor||null;
+ while(node){path.push(describe(node));if(node===panel)break;node=node.parentElement}
+ const doc=document.scrollingElement!;
+ return {scrollY,documentHeight:doc.scrollHeight,clientHeight:doc.clientHeight,maxScrollY:Math.max(0,doc.scrollHeight-doc.clientHeight),anchor:getComputedStyle(panel).overflowAnchor,active:panel.classList.contains('media-following'),readerAnchoring:panel.classList.contains('reader-anchoring'),paused:video.paused,ended:video.ended,readyState:video.readyState,card:video.closest('li')?.dataset.entryType,replayId:video.closest('li')?.dataset.replayId,clipId:video.closest('li')?.dataset.clipId,focus:(document.activeElement as HTMLElement)?.id||document.activeElement?.tagName,rect:video.getBoundingClientRect().toJSON(),display:getComputedStyle(video).display,visibility:getComputedStyle(video).visibility,reader:$('#reader').getBoundingClientRect().toJSON(),focusedRect:(document.activeElement as HTMLElement)?.getBoundingClientRect().toJSON(),height:innerHeight,rows:rows.map(describe),chosenPath:path,excluded:[...panel.querySelectorAll('.reader-anchor-excluded')].map(describe),growth:describe($('#growth'))};
+};
 Object.assign(window,{fixture:{inputEvents,mediaEvents,dispose:()=>{video.pause();const url=video.src;video.removeAttribute('src');video.load();if(url.startsWith('blob:'))URL.revokeObjectURL(url)},makeVideo,update,frame,snapshot,stage,video,second,selectReplay:()=>{selected={clipId:'old',replayId:'r1'};update()},selectNext:()=>{selected={clipId:'next'};update()},addNext:()=>{if(!items.some(i=>i.key==='clip:next'))items.push({key:'clip:next',type:'clip',value:cards.next});view.render(items);update()},grow:()=>{$('#growth').style.height='240px';update()},resetGrowth:()=>{$('#growth').style.height='0px'},typingInsert:()=>{const d=document.createElement('div');d.textContent='Inserted above reader';d.style.height='140px';$('#growth').append(d);$('#growth').style.height='140px';update()},clear:()=>{stage.clear();view.clear()}}});

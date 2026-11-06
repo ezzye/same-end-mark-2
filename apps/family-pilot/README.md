@@ -182,6 +182,18 @@ The [rounding record](../../docs/video-follow-rounding-2026-11-05.md) describes 
 
 The [qualification record](../../docs/automatic-delivery-2026-11-05.md) distinguishes component peer shaping, actual default app capture, local speech and deterministic local commentary from deployed DeepSeek, physical devices and family acceptance. Native checks require an explicitly selected owned Chrome for Testing; no personal browser or real programme is used. The media remains peer-to-peer.
 
+### Football card-stream look
+
+[ADR-035](../../docs/decisions/035-card-stream-look.md) gives the stream the approved dark "night match" look. Cards use signed sharing times, local accepted chat-arrival times or first-display times for unsigned transcript/AI text; none is the match clock. Score bands, sharer's notes, transcript bubbles, light AI commentary and compact chat are visually distinct. A clip's immediately following picture and sound entries are grouped as one moment while retaining separate signed entries, controls and media targets.
+
+The scoreboard sticks only at widths of at least 1,100 px and heights of at least 700 px; smaller screens keep it in normal flow. The message box and controls rail remain in normal flow. Player, reader and director geometry uses the actual readable viewport. Viewers see the stream first; the sharer's rail sits beside it on wide screens.
+
+Plainer wording retains uncertainty, sampled ranges, original captions, provider/source details and delivery receipts. Words/Picture/Sound/Video chips distinguish local copies from participant reports, without claiming decode or playback. The delivery-hold note uses the existing automatic allowance decision, not a speed test. Consecutive chat messages in one known local arrival minute share a visible time while retaining each message's accessible time. The same latest button counts new top-level cards below a reader without counting receipt changes or grouped moment parts. It floats where there is safe space and otherwise remains in normal flow; it does not resume a paused player.
+
+Atkinson Hyperlegible and Barlow Condensed (SIL OFL 1.1, licences in `assets/fonts/`) use five pinned WOFF2 assets in `font-assets.mjs`, served only from the app origin. Build, server, deploy-package and release-browser checks cover those exact assets and their size, type and hashes.
+
+The ADR preserves original Linux results, failed Mac runs and subsequent scoped fixes. Final-source Mac gates and public release verification are required before release claims. The independent [stream Editor](../../docs/verification/card-stream-editor.md) reviews actual content for clarity, grammar, source fidelity, chronology and engagement; reading, watching and listening are separate states. Physical devices, screen readers, full matches and owner enjoyment remain separate acceptance.
+
 ### Same-card layout shifts
 
 The [mobile reflow record](../../docs/mobile-player-reflow-2026-11-05.md) preserves a failed public phone-cadence run in which video played partly above the viewport. The stage now corrects an unscrolled layout shift while media is actively playing and following is enabled, with queued reader/assistive scroll, typing, pause and oversize guards. The original strict generated cadence and reader gates passed their local scopes; fresh public and physical/default-workload acceptance remain separate.
