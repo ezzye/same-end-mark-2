@@ -1,3 +1,4 @@
+import {publicAppAssets,allowedPublicRequest,cleanAppHash,verifyEditorPolicy} from './public-app-assets.mjs';
 // Public-only, bounded archive-football acceptance. Source and report are private local artifacts.
 // Requires PILOT_PUBLIC=1, PILOT_BROWSER, PILOT_VERSION, PILOT_REPORT,
 // PILOT_DEPLOYMENT_FILE, PILOT_SECRET_FILE and PILOT_FOOTBALL_FIXTURE_JSON.
@@ -58,7 +59,7 @@ assert.equal(manifest.title, "Same End Archived Football Test");
 assert.equal(manifest.durationSeconds, 90);
 assert(manifest.archival === true && manifest.generatedNarration === true && manifest.repeatedSameGoal === true, "archive and generated narration labels required");
 assert.deepEqual([manifest.expectedScore?.home, manifest.expectedScore?.away, manifest.expectedScore?.homeScore, manifest.expectedScore?.awayScore], ["Qatar", "Ecuador", 0, 1]);
-const files = [.../* @__PURE__ */ new Set([...await walk("src"), ...await walk("dist"), ...await walk("infra"), ...(await readdir(".")).filter((n) => n.endsWith(".mjs") || n.endsWith(".mts")), "index.html", "package-lock.json", "checks/archived-football-browser.mjs", "checks/caption-presentation-assertions.mjs", "checks/owned-browser.mjs", "checks/owned-browser-safety.mjs", "checks/owned-process-native.c", "checks/owned-process-native-state.mjs", executablePath, process.execPath, manifestPath, manifest.htmlPath, manifest.videoPath, manifest.narrationPath])];
+const files = [.../* @__PURE__ */ new Set([...await walk("src"), ...await walk("dist"), ...await walk("infra"), ...(await readdir(".")).filter((n) => n.endsWith(".mjs") || n.endsWith(".mts")), "index.html", "package-lock.json", "checks/archived-football-browser.mjs", "checks/public-app-assets.mjs", "scripts/prepare-pages.mjs", "checks/caption-presentation-assertions.mjs", "checks/owned-browser.mjs", "checks/owned-browser-safety.mjs", "checks/owned-process-native.c", "checks/owned-process-native-state.mjs", executablePath, process.execPath, manifestPath, manifest.htmlPath, manifest.videoPath, manifest.narrationPath])];
 const hashes = async () => Object.fromEntries(await Promise.all(files.map(async (p) => [p, hash(await readFile(p))]))), before = await hashes();
 const start = Date.now(), deadline = start + 24e4, remaining = () => Math.max(1, deadline - Date.now());
 const runAbort = new AbortController();
@@ -98,7 +99,7 @@ const capReached = new Promise((_, r) => {
 });
 const watchdog = setTimeout(() => deadlineReject(Error("240-second main deadline")), 24e4);
 const checks = {}, observations = { assetHashes, ai: [], sourceLabels: { archival: true, generatedNarration: true, repeatedSameGoal: true }, visualReview: "not inspected; screenshots require human review" }, errors = [], pages = [], contexts = [];
-let owner, audit, source, base, aiUrl, signalUrl, launchTask, lateCloseTask, postCount = 0, capHit = false, failure, stage = "setup", after;
+let owner, audit, source, base, aiUrl, signalUrl, publicAssets, launchTask, lateCloseTask, postCount = 0, capHit = false, failure, stage = "setup", after;
 const enter = (s) => {
   assertAlive();
   stage = s;
@@ -134,18 +135,23 @@ async function captureEditorCards(page){
 async function run() {
   const output = JSON.parse(await readFile(process.env.PILOT_DEPLOYMENT_FILE, "utf8"));
   base = Array.isArray(output) ? output.find((x) => x.OutputKey === "FrontendUrl")?.OutputValue : output.FrontendUrl;
+  publicAssets=await publicAppAssets({base,pagesDir:process.env.PILOT_PAGES_DIR});base=publicAssets.base;
   const secret = (await readFile(process.env.PILOT_SECRET_FILE, "utf8")).trim();
   assert(secret && new URL(base).protocol === "https:");
-  for (const [url, path] of [["/", "index.html"], ["/app.js", "dist/app.js"]]) {
+  for (const [url, bytes] of [["/", publicAssets.index], [publicAssets.appPath, publicAssets.app]]) {
     const r = await bounded(fetch(new URL(url, base), { redirect: "error", signal: runAbort.signal }), "public parity");
-    assert(r.ok && hash(Buffer.from(await r.arrayBuffer())) === hash(await readFile(path)), "public app differs from source");
+    assert(r.ok && hash(Buffer.from(await r.arrayBuffer())) === hash(bytes), "public app differs from source");
   }
+  assert.equal(hash(publicAssets.app),await cleanAppHash(),"app differs from clean source build");
   ;
   checks.publicParity = true;
-  const configResponse = await bounded(fetch(new URL("/api/config", base), { redirect: "error", signal: runAbort.signal }), "config");
+  const configResponse = await bounded(fetch(new URL("/api/config", publicAssets.controlOrigin), { headers:{Origin:publicAssets.frontendOrigin}, redirect: "error", signal: runAbort.signal }), "config");
   assert(configResponse.ok);
+  if(publicAssets.staticMode)assert.equal(configResponse.headers.get("access-control-allow-origin"),publicAssets.frontendOrigin);
+  const healthResponse=await bounded(fetch(new URL("/health",publicAssets.controlOrigin),{headers:{Origin:publicAssets.frontendOrigin},redirect:"error",signal:runAbort.signal}),"health");assert(healthResponse.ok);if(publicAssets.staticMode)assert.equal(healthResponse.headers.get("access-control-allow-origin"),publicAssets.frontendOrigin);assert.equal((await healthResponse.json()).mediaServer,false);
   const cfg = await configResponse.json(), target = new URL(cfg.commentary?.url, base);
   assert(cfg.commentary?.available === true && target.protocol === "https:" && /^[a-z0-9]+\.lambda-url\.eu-west-1\.on\.aws$/.test(target.hostname) && target.pathname === "/" && !target.search && !target.hash && !target.username && !target.password, "unexpected public AI gateway");
+  if(publicAssets.staticMode)assert.equal(target.origin,publicAssets.aiOrigin,'AI origin differs from configured gateway');
   aiUrl = target.href;
   signalUrl = Array.isArray(output) ? output.find((x) => x.OutputKey === "SignalUrl")?.OutputValue : output.SignalUrl;
   assert(typeof signalUrl === "string" && new URL(signalUrl).protocol === "wss:" && cfg.signalUrl === signalUrl && !new URL(signalUrl).search && !new URL(signalUrl).hash, "unexpected signaling endpoint");
@@ -296,8 +302,7 @@ async function run() {
           return route.continue();
         }
         if (["http:", "https:"].includes(url.protocol)) {
-          const allowedGet = ["/", "/app.js", "/api/config", ...Object.keys(ASR_HTTP_ASSETS), ...Object.keys(FONT_ASSETS)], allowedPost = ["/api/rooms", "/api/socket-ticket"];
-          if (url.origin !== new URL(base).origin || url.search || !(request.method() === "GET" && allowedGet.includes(url.pathname) || request.method() === "POST" && allowedPost.includes(url.pathname))) {
+          if (!allowedPublicRequest(publicAssets,request.url(),request.method(),request.headers())) {
             errors.push("unexpected HTTP request");
             return route.abort();
           }
@@ -343,7 +348,12 @@ async function run() {
     const u = new URL(base);
     if (host2) u.hash = new URLSearchParams({ host: secret }).toString();
     const appResponse=await bounded(page.goto(u.href), "app");
-    if(editorMode&&!host2){const csp=appResponse?.headers()['content-security-policy']||'';assert(/(?:^|;)\s*style-src\s+[^;]*'unsafe-inline'/.test(csp),'viewer CSP does not permit mask style');observations.editorCsp={stylePolicyVerified:true,policyModified:false}}
+    if(editorMode&&!host2){
+      assert(appResponse,'viewer navigation response unavailable');
+      const deliveredIndex=publicAssets.staticMode?await appResponse.body():undefined;
+      const domPolicy=publicAssets.staticMode?await page.evaluate(()=>document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content')):undefined;
+      observations.editorCsp=verifyEditorPolicy({staticMode:publicAssets.staticMode,expectedIndex:publicAssets.index,deliveredIndex,domPolicy,headerPolicy:appResponse.headers()['content-security-policy']});
+    }
     await page.waitForFunction(() => !document.querySelector("#start-chat").disabled, null, { timeout: remaining() });
     return page;
   }

@@ -1,3 +1,4 @@
+import {readControlOrigin,roomRequestUrl} from './control-origin';
 import {createComposerScrollReserve} from './composer-scroll-reserve';
 import {readableViewport} from './readable-viewport';
 import {stillId,stillParentId} from './clip-still-contract';
@@ -64,6 +65,15 @@ import {abortReason,CaptureEndedError,createCaptureLifetime,selectCaptureTracks,
 import {createSourceIdentity,randomKey,signHead,verifyHead} from './authority';
 import type {PeerEngine,PeerOptions,PeerInfo,Publisher,Playout,LiveHead,ObjectDescriptor,MediaInput,MuxedTimingStatus} from './contracts';
 
+// Refuse embedded use before reading invitation fragments or starting requests.
+if (window.top !== window.self) {
+ document.body.textContent='Same End must be opened directly in its own browser tab.';
+ throw Error('Embedded Same End is not supported');
+}
+let controlOrigin:string;
+try { controlOrigin=readControlOrigin(document.querySelector<HTMLMetaElement>('meta[name="same-end-control-origin"]')?.content ?? ''); }
+catch { document.body.textContent='Same End configuration is invalid. Please contact the room organiser.'; throw Error('Invalid Same End control origin configuration'); }
+
 const $=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T;
 // Changing the default, not checked, preserves a user's pre-load checkbox interaction.
 let browserHints:unknown;
@@ -79,7 +89,7 @@ const limit=<T>(p:Promise<T>,label:string,ms=15000)=>new Promise<T>((resolve,rej
 async function roomRequest(path:string,init:RequestInit,signal:AbortSignal){
  const request=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined,onAbort:()=>void=()=>{};
  const cancelled=new Promise<never>((_,reject)=>{onAbort=()=>{request.abort();reject(new DOMException('Room request cancelled','AbortError'))};signal.addEventListener('abort',onAbort,{once:true});if(signal.aborted)onAbort();timer=setTimeout(()=>{request.abort();reject(Error('The room request timed out. Please try again.'))},15000)});
- try{return await Promise.race([(async()=>{const response=await fetch(path,{...init,signal:request.signal});const data=await response.json();return {response,data}})(),cancelled])}
+ try{return await Promise.race([(async()=>{const response=await fetch(roomRequestUrl(path,controlOrigin),{...init,signal:request.signal});const data=await response.json();return {response,data}})(),cancelled])}
  catch(error){if(signal.aborted)throw abortReason(signal);throw error}
  finally{clearTimeout(timer);signal.removeEventListener('abort',onAbort)}
 }

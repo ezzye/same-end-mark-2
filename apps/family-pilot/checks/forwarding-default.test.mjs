@@ -53,8 +53,8 @@ let serial=0;
 async function fixture({hints={},missing=false,beforeLoad,hold=false}={}){
   const elements=new Map(), checkbox=new Checkbox(),calls=[];
   if(beforeLoad)beforeLoad(checkbox);
-  globalThis.document={createElement(){return new Element()},getElementById(id){if(id==='forwarding')return missing?null:checkbox;if(!elements.has(id))elements.set(id,new Element());return elements.get(id)}};
-  globalThis.window=new EventTarget();globalThis.location=new URL('http://localhost/');
+  globalThis.document={body:new Element(),querySelector:()=>null,createElement(){return new Element()},getElementById(id){if(id==='forwarding')return missing?null:checkbox;if(!elements.has(id))elements.set(id,new Element());return elements.get(id)}};
+  globalThis.window=new EventTarget();window.top=window;window.self=window;globalThis.location=new URL('http://localhost/');
   Object.defineProperty(globalThis,'navigator',{configurable:true,value:hints});
   globalThis.fetch=async()=>({ok:true,json:async()=>({testMode:true,maxPeers:4,signalPath:'/signal'})});
   globalThis.__fixture={hold,connect(forwarding,signal){calls.push(forwarding);if(!this.hold)return Promise.resolve();return new Promise((_,reject)=>{if(signal.aborted)return reject(signal.reason);signal.addEventListener('abort',()=>reject(signal.reason),{once:true});});}};
@@ -114,4 +114,21 @@ test('cancelled Join leaves choice intact for a later attempt',async()=>{
   const f=await fixture({hints:phone,hold:true});f.checkbox.checked=true;f.get('join').onclick();await tick();
   f.get('cancel-action').onclick();await tick();assert.equal(f.checkbox.checked,true);
   globalThis.__fixture.hold=false;f.get('rejoin').onclick();await tick();assert.deepEqual(f.calls,[true,true]);
+});
+
+test('embedded app rejects before reading configuration or making a request',async()=>{
+  let reads=0,requests=0;const body=new Element();
+  globalThis.document={body,querySelector(){reads++;return null}};
+  globalThis.window=new EventTarget();window.self=window;window.top={};
+  globalThis.fetch=async()=>{requests++;throw Error('unexpected request')};
+  await assert.rejects(import(dataUrl(built)+'#frame-guard-'+(++serial)),/Embedded Same End is not supported/);
+  assert.match(body.textContent,/opened directly/);assert.equal(reads,0);assert.equal(requests,0);
+});
+test('invalid control configuration rejects before starting any request',async()=>{
+  let requests=0;const body=new Element();
+  globalThis.document={body,querySelector(){return {content:'https://control.example/path'}}};
+  globalThis.window=new EventTarget();window.self=window;window.top=window;
+  globalThis.fetch=async()=>{requests++;throw Error('unexpected request')};
+  await assert.rejects(import(dataUrl(built)+'#invalid-origin-'+(++serial)),/Invalid Same End control origin configuration/);
+  assert.match(body.textContent,/configuration is invalid/);assert.equal(requests,0);
 });
