@@ -1,3 +1,4 @@
+import {publicAppAssets,allowedPublicRequest} from './public-app-assets.mjs';
 // Production-control smoke with real capture of a named generated tab only.
 // Gate: at least 10 of 12 foreground 2s intervals with simultaneous A/V progress,
 // plus healthy captured source. All gaps are retained; this is not continuity proof.
@@ -24,25 +25,28 @@ const executablePath=process.env.PILOT_RELEASE_BROWSER, version=process.env.PILO
 assert(executablePath?.startsWith('/') && version, 'Set explicit PILOT_RELEASE_BROWSER and PILOT_RELEASE_VERSION');
 const videoOnly = profile === 'video-only';
 const hash = b => createHash('sha256').update(b).digest('hex');
-let base,secret,assetHashes,virtualInputs,inputs,beforeHashes;
+let base,secret,assetHashes,virtualInputs,inputs,beforeHashes,publicAssets;
 const fontPaths = ['/fonts/atkinson-hyperlegible-latin-400-normal.woff2','/fonts/atkinson-hyperlegible-latin-400-italic.woff2','/fonts/atkinson-hyperlegible-latin-700-normal.woff2','/fonts/barlow-condensed-latin-700-normal.woff2','/fonts/barlow-condensed-latin-800-normal.woff2'];
 const inputHashes=async()=>Object.fromEntries(await Promise.all(inputs.map(async p=>[p,hash(await readFile(p))])));
 try {
 const outputs = JSON.parse(await readFile(process.env.PILOT_DEPLOYMENT_FILE || '.local/pilot/deployment.json', 'utf8'));
 base = outputs.find(x => x.OutputKey === 'FrontendUrl').OutputValue;
 assert.equal(new URL(base).protocol, 'https:');
+publicAssets=await publicAppAssets({base,pagesDir:process.env.PILOT_PAGES_DIR});base=publicAssets.base;
 secret = (await readFile(process.env.PILOT_SECRET_FILE || '.local/pilot/host-secret.txt', 'utf8')).trim();
 const fetchBytes = async (path) => { const response = await fetch(new URL(path, base), { signal: AbortSignal.timeout(15000) }); assert(response.ok); return Buffer.from(await response.arrayBuffer()); };
-const health = JSON.parse(await fetchBytes('/health')), config = JSON.parse(await fetchBytes('/api/config'));
+const fetchControl=async path=>{const response=await fetch(new URL(path,publicAssets.controlOrigin),{headers:{Origin:publicAssets.frontendOrigin},signal:AbortSignal.timeout(15000),redirect:'error'});assert(response.ok);if(publicAssets.staticMode)assert.equal(response.headers.get('access-control-allow-origin'),publicAssets.frontendOrigin);return response.json()};
+const health=await fetchControl('/health'),config=await fetchControl('/api/config');
+if(publicAssets.staticMode)assert.equal(new URL(config.commentary.url).origin,publicAssets.aiOrigin,'AI origin differs from configured gateway');
 assert.equal(health.mediaServer, false);
 assert.equal(config.testMode, false);
 assert.equal(config.socketAuth, 'ticket');
 assert.equal(config.roomChatVersion, 1);
 assert.deepEqual(Object.keys(FONT_ASSETS).sort(), [...fontPaths].sort(), 'Unexpected font manifest');
 assetHashes = {};
-for (const [path, file] of [['/', 'index.html'], ['/app.js', 'dist/app.js']]) {
+for (const [path, bytes] of [['/', publicAssets.index], [publicAssets.appPath, publicAssets.app]]) {
     assetHashes[path] = hash(await fetchBytes(path));
-    assert.equal(assetHashes[path], hash(await readFile(file)), 'Deployed asset differs from merged source build');
+    assert.equal(assetHashes[path], hash(bytes), 'Deployed asset differs from merged source build');
 }
 for (const path of fontPaths) {
     const asset = FONT_ASSETS[path], response = await fetch(new URL(path, base), { signal: AbortSignal.timeout(15000), redirect: 'error' });
@@ -56,9 +60,9 @@ for (const path of fontPaths) {
 }
 const notices = await Promise.all(['@noble/curves','@noble/hashes'].map(async name => { const license=await readFile(`node_modules/${name}/LICENSE`,'utf8');assert(!license.includes('*/'));return `/*!\n${name}\n${license}\n*/`; }));
 const cleanBuild=await build({entryPoints:['src/app.ts'],bundle:true,platform:'browser',format:'iife',write:false,target:['chrome120','safari17'],sourcemap:false,metafile:true,banner:{js:notices.join('\n')}});
-assert.equal(hash(cleanBuild.outputFiles[0].contents),assetHashes['/app.js'],'Deployed asset differs from clean source build');
+assert.equal(hash(cleanBuild.outputFiles[0].contents),assetHashes[publicAssets.appPath],'Deployed asset differs from clean source build');
 virtualInputs=Object.keys(cleanBuild.metafile.inputs).filter(path=>path.startsWith('(disabled):')).sort();
-inputs=[...new Set([...Object.keys(cleanBuild.metafile.inputs).filter(path=>!path.startsWith('(disabled):')),'index.html','dist/app.js','build.mjs','font-assets.mjs',...fontPaths.flatMap(path=>['assets'+path,'dist'+path]),'checks/release-browser.mjs','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',executablePath,process.execPath])];
+inputs=[...new Set([...Object.keys(cleanBuild.metafile.inputs).filter(path=>!path.startsWith('(disabled):')),'index.html','dist/app.js','build.mjs','font-assets.mjs',...fontPaths.flatMap(path=>['assets'+path,'dist'+path]),'checks/release-browser.mjs','checks/public-app-assets.mjs','scripts/prepare-pages.mjs','asr-assets.mjs','infra/frontend-origins.mjs','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',executablePath,process.execPath])];
 beforeHashes=await inputHashes();
 } catch(error) {
  const result={passed:false,stage:'asset-preflight',failureType:error?.name||'Error',reason:String(error?.message||'asset or configuration preflight failed').split(/[\r\n]/,1)[0].replace(/(?:https?|wss?):\/\/[^\s)]+/gi,'[URL]').replace(/\b[A-Za-z0-9_-]{43,}\b/g,'[redacted]').slice(0,240),assetHashes:assetHashes??null,cleanupPassed:true,browserAudit:null};
@@ -90,7 +94,7 @@ try {
         p.on('request', r => { try {
             const u = new URL(r.url());
             if (r.url().includes('room-feed-release-fixture') || r.postData()?.includes('room-feed-release-fixture')) unexpectedHttpRequests++;
-            if (['http:', 'https:'].includes(u.protocol) && (u.origin !== new URL(base).origin || u.search || !['/', '/app.js', '/api/config', '/api/rooms', '/api/socket-ticket', ...fontPaths].includes(u.pathname)))
+            if (['http:', 'https:'].includes(u.protocol) && !allowedPublicRequest(publicAssets,r.url(),r.method(),r.headers()))
                 unexpectedHttpRequests++;
         }
         catch {
