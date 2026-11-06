@@ -182,6 +182,12 @@ The [rounding record](../../docs/video-follow-rounding-2026-11-05.md) describes 
 
 The [qualification record](../../docs/automatic-delivery-2026-11-05.md) distinguishes component peer shaping, actual default app capture, local speech and deterministic local commentary from deployed DeepSeek, physical devices and family acceptance. Native checks require an explicitly selected owned Chrome for Testing; no personal browser or real programme is used. The media remains peer-to-peer.
 
+### Football card-stream look
+
+[ADR-035](../../docs/decisions/035-card-stream-look.md) gives the stream a dark "night match" look. Every card hangs off a time spine: the signed sharing time, or for chat, transcript and AI text the time this device showed it (never the match clock). Entry types have their own shapes: score bands, programme-style sharer's notes, transcript speech bubbles, light AI commentary cards and compact chat lines. The sharer's latest score is pinned under the header. A clip's own picture and sound cards that follow it are drawn as parts of one moment. Viewers see the stream first; the sharer's controls sit in a rail beside it from 1,100 px.
+
+The two typefaces (Atkinson Hyperlegible and Barlow Condensed, SIL OFL 1.1, licences in `assets/fonts/`) are pinned in `font-assets.mjs` and served from this origin by `server.mjs`, the AWS handler and the deploy package. `checks/font-assets.test.mjs` and `checks/moment-roles.test.mjs` run in `npm test`. The owned native browser gates listed in the ADR still need a macOS run before release.
+
 ### Same-card layout shifts
 
 The [mobile reflow record](../../docs/mobile-player-reflow-2026-11-05.md) preserves a failed public phone-cadence run in which video played partly above the viewport. The stage now corrects an unscrolled layout shift while media is actively playing and following is enabled, with queued reader/assistive scroll, typing, pause and oversize guards. The original strict generated cadence and reader gates passed their local scopes; fresh public and physical/default-workload acceptance remain separate.

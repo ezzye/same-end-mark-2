@@ -64,3 +64,5 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [033 — Longer regular match moments](033-longer-match-moments.md): thirty-second video/audio parents with existing resource limits, explicit partial/refusal states and separate browser evidence.
 
 - [034 — Anchoring while following media](034-followed-media-anchoring.md): shared playback ownership preserves lean-back visibility while restoring normal anchoring for reader intent and playback lifecycle changes.
+
+- [035 — A football look for the card stream](035-card-stream-look.md): night-match palette, self-hosted fonts, a time spine, shapes per entry type, a pinned sharer's score and one-moment grouping; a visual layer that keeps ids, controls and wording. Native macOS gates and deployment are not yet run.

@@ -1,0 +1,54 @@
+# ADR-035: A football look for the card stream
+
+Status: implemented on branch `claude/card-stream-look` with component and rendered-page evidence from a Linux cloud workspace. The macOS-owned native browser gates, deployment and owner acceptance are not yet run; see Verification and limits.
+
+## Problem
+
+The owner asked for a look that could make the stream popular with football supporters, following the BBC live-reporting pattern of timestamped entries. A review of the current app (sharer laptop and phone viewer, captured in test mode) found:
+
+1. The stream was buried. On a phone the first card sat below the header, privacy notice, room connection, score box, controls and three explanatory paragraphs. On the sharer's laptop it started below the score and note forms and the capture controls.
+2. Every entry used the same white box with a yellow rule, so a transcript, an AI comment, a chat line and a score looked alike.
+3. One recorded moment appeared as up to three separate cards: video, picture and sound-only audio.
+4. Entries had no consistent time, unlike live reporting.
+5. The score was a box among controls rather than a scoreboard.
+
+The owner reviewed and approved a design canvas before implementation ("Same End Mark 2 — card stream look").
+
+## Decision
+
+Apply a visual layer over the existing stream. Ids, data attributes, controls, card order and card wording are unchanged, because component and native checks rely on them.
+
+**Palette and type.** A dark "night match" palette: page `#0c2a1e`, panels `#133d2c`, rules `#2a5a44`, text `#f2f4ea`, AI commentary `#e8eedf` only, delivery and focus `#8fe0b0`, sharer's notes and replays `#e8c97a`, and a home colour `#c8201b` for score bands and the scarf stripe. Barlow Condensed is used for the score, team names, card titles and times; Atkinson Hyperlegible for everything people and the AI write.
+
+**Fonts.** The page's Content-Security-Policy allows fonts only from its own origin, so five Latin WOFF2 files (about 98 KB, SIL OFL 1.1, from Fontsource 5.3.0) are pinned by size and SHA-256 in `font-assets.mjs`. `build.mjs` verifies and copies them to `dist/fonts`; `server.mjs`, the AWS handler (`readFontAsset`) and the deploy package serve only those exact paths. Licences are in `assets/fonts/`.
+
+**Time spine.** Each card shows a time beside a vertical rule. It is the signed sharing time (`issuedAtMs`) for clips, replays, pictures, audio and sharer updates. Chat, transcript and AI entries carry no signed time, so they show when this device first displayed them, marked `data-time-source="arrived"` and drawn in a dimmer colour. The spine is never presented as the match clock; the only match minute shown is one the sharer typed.
+
+**Shapes by entry type.** Score updates are full-width bands in the home colour; sharer's notes use a programme-note rule; transcripts are speech bubbles; AI commentary is the only light card; chat lines are compact rows without a box; replays are outlined; media is rounded. Secondary actions inside cards are outlined, while Play and Listen stay prominent.
+
+**Scoreboard.** The sharer's latest signed score is pinned under the header (`#scoreboard`), labelled "Sharer's score" with their minute, when given, and the time it was sent.
+
+**Layout.** The session panel is split into `#room-main` (stream toolbar, players and stream) and `#room-rail` (room controls, match context, connection and leave). Viewers see the stream first; the sharer sees the controls first on narrow screens. From 1,100 px the two sit side by side, with the sharer's rail on the left. The app now places `#clips-panel` in the rail instead of immediately before the feed. Cards and players have `scroll-margin-top` for the pinned scoreboard. The message box stays at the bottom of the stream; on phones its labels are hidden visually but remain accessible names.
+
+**One moment (step 2).** When a clip's own picture or sound-only card directly follows its clip card, `momentRoles()` marks them as `data-moment="part"` and the clip as `head`. They are drawn as compact add-ons under the clip, with no second time. They remain separate signed entries with their existing controls, media targets and director eligibility. Anything in between ends the grouping.
+
+## Rejected for now
+
+- **Rebuilding clip, picture and audio as one DOM card.** This would change the media targets, director candidates, replay handling and many native checks. The presentational grouping gives fans one moment without that risk.
+- **Rewording cards** ("Accepted by…", "DeepSeek", "Heard in sampled clip audio", delivery states). Checks assert this text and it carries agreed disclosures. Plainer wording is a separate change that must update those checks.
+- **Reactions, polls and goal moments.** These are new features, not a look.
+
+## Verification and limits
+
+On commit `bfdc22d`, in a Linux cloud workspace with Node 22 and Chrome for Testing 153:
+
+- TypeScript (`tsc --noEmit`) and `npm run build` passed.
+- `npm test` passed 86 of 86, including the new `font-assets.test.mjs` and `moment-roles.test.mjs`.
+- All `checks/*.test.mjs` files: 1,224 of 1,226 passed. The two failures, `owned-process-memory` (needs the macOS native helper) and one `transcript-peer-recovery` congestion case, failed identically on unmodified `main` (`1c7898a`) in the same workspace.
+- The real app ran in test mode with a sharer and a 390 px viewer. Join, chat, score and note cards, the pinned scoreboard and the controls rail worked with no page errors. No clip was produced: this browser's H.264 encoder rejected preparation ("Video encoder returned an invalid preparation packet"). So clip, picture, sound, transcript and AI cards were checked by rendering the real `createTimelineView` with fictional sample entries in the restyled page, at 390 px and 1,440 px, for both a viewer and the sharer.
+
+Not run, and required before release:
+
+- The owned native browser gates, which need macOS: at least `viewer-layout-browser`, `card-stream-browser`, `automatic-stream-browser`, `clip-leanback-browser`, `media-anchoring-browser`, `local-transcription-browser` and `football-story-browser`. The pinned scoreboard and the bottom message box cover part of the viewport, and the stream now sits one element deeper (`#room-main`). Media following, reader anchoring and "visible" geometry must be re-qualified.
+- Deployment and `npm run test:release`. The deploy package now includes `fonts/`, and the release comparison should cover the five font paths as well as `/` and `/app.js`.
+- Physical phones, screen readers and owner acceptance.
