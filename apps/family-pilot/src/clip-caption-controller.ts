@@ -6,6 +6,14 @@ import {validateCommentaryResult,type CommentaryResult} from './commentary-contr
 import type {ClipAudioProof} from './clip-caption-contract';
 import type {ClipCard} from './clip-contract';
 
+type CaptionJob={card:ClipCard;clipId:string;signature:string;focus?:ClipAudioFocus};
+// Match only work currently active or pending; completed jobs may be retried.
+function sameJob(a:CaptionJob,b:CaptionJob){
+  if(a.clipId!==b.clipId||a.signature!==b.signature)return false;
+  if(!a.focus||!b.focus)return !a.focus&&!b.focus;
+  return a.focus.startMs===b.focus.startMs&&a.focus.endMs===b.focus.endMs;
+}
+
 type Context={
   roomId:string;sourceKey:string;privateKey:CryptoKey;available:boolean;current:()=>boolean;
   card:(id:string)=>ClipCard|undefined;
@@ -17,12 +25,12 @@ type Context={
 
 /** Optional background work. Publishing the clip never waits for decoding, speech or AI. */
 export function createClipCaptionController(){
-  let ctx:Context|undefined,enabled=false,generation=0,pending:{card:ClipCard;signature:string;focus?:ClipAudioFocus}|undefined,abort:AbortController|undefined;
-  const invalidate=()=>{generation++;pending=undefined;abort?.abort();abort=undefined};
+  let ctx:Context|undefined,enabled=false,generation=0,pending:CaptionJob|undefined,activeJob:CaptionJob|undefined,abort:AbortController|undefined;
+  const invalidate=()=>{generation++;pending=undefined;abort?.abort();abort=undefined;activeJob=undefined};
   async function run(){
     const c=ctx,job=pending;if(!c||!enabled||!job||abort||!c.current())return;
     const {card,signature,focus}=job;
-    pending=undefined;const v=generation,a=abort=new AbortController();
+    pending=undefined;activeJob=job;const v=generation,a=abort=new AbortController();
     const current=()=>ctx===c&&enabled&&v===generation&&!a.signal.aborted&&c.current()&&card.expiresAtMs>Date.now()&&card.signature===signature&&c.card(card.clipId)?.signature===signature;
     const check=()=>{if(!current())throw new DOMException('Clip caption cancelled.','AbortError')};
     let lease:ReturnType<typeof acquireLocalSpeechLease>|undefined;
@@ -56,14 +64,14 @@ export function createClipCaptionController(){
     }catch{
       if(ctx===c&&enabled&&v===generation&&c.current())c.status('AI clip description unavailable. Original caption and clip are ready.');
     }finally{
-      lease?.release();if(abort===a)abort=undefined;
+      lease?.release();if(abort===a){abort=undefined;activeJob=undefined}
       if(ctx===c&&enabled&&v===generation)void run();
     }
   }
   return {
     attach(c:Context){invalidate();ctx=c;enabled=false;c.status(c.available?'AI clip descriptions are off.':'AI clip descriptions unavailable.')},
     enable(on:boolean){invalidate();enabled=on&&!!ctx?.available;ctx?.status(enabled?'New clips will be described from sampled audio.':'AI clip descriptions are off.')},
-    enqueue(card:ClipCard,focus?:ClipAudioFocus){if(!enabled||!ctx?.current())return;pending={card,signature:card.signature,focus:focus?{startMs:focus.startMs,endMs:focus.endMs}:undefined};void run()},
+    enqueue(card:ClipCard,focus?:ClipAudioFocus){if(!enabled||!ctx?.current())return;const job:CaptionJob={card,clipId:card.clipId,signature:card.signature,focus:focus?{startMs:focus.startMs,endMs:focus.endMs}:undefined};if((activeJob&&sameJob(activeJob,job))||(pending&&sameJob(pending,job)))return;pending=job;void run()},
     resetSource(){invalidate()},
     detach(){invalidate();ctx=undefined;enabled=false},
   };
