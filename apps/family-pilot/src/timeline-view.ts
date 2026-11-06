@@ -100,7 +100,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     heading.textContent='Audio from shared clip';header(element,'Audio',heading);body.className='card-body';media.className='card-media';
     button.type='button';button.dataset.action='listen';button.textContent='Listen to clip';
     button.addEventListener('click',()=>{if(button.getAttribute('aria-disabled')!=='true')audioOptions?.playAudio(card.clipId)});
-    summary.textContent='Audio details';details.append(summary,timing,provenance,original);media.append(button);body.append(media,description,availability,details);element.append(body);
+    summary.textContent='Audio details';provenance.className='small audio-provenance';details.append(summary,timing,original);media.append(button);body.append(media,description,provenance,availability,details);element.append(body);
     return {type:'audio',element,media,heading,description,timing,availability,original,provenance,button};
   }
   function updateAudio(row:AudioRow,card:ClipAudioAssetCard){

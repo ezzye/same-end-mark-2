@@ -65,12 +65,12 @@ test('audio row keeps one stable media target, renders literal descriptions and 
  button.click();assert.deepEqual(calls,['p']);button.focus();state.available=0;view.render(items());
  assert.equal(view.audioMediaTarget('p'),slot);assert.equal(player.parent,slot);assert.equal(document.activeElement,button);
  assert.equal(button.getAttribute('aria-disabled'),'true');button.click();assert.deepEqual(calls,['p']);
- assert.match(row.children[1].children[2].textContent,/unavailable/);
+ assert.match(row.children[1].children[3].textContent,/unavailable/);
  state.local=true;state.selected=true;state.description={text:'<b>sampled speech</b>'};view.render(items());
  assert.equal(button.getAttribute('aria-disabled'),'false');assert.equal(row.dataset.selected,'true');
  assert.equal(row.children[1].children[1].textContent,'<b>sampled speech</b>');
- assert.match(find(row,n=>n.tag==='details').children[2].textContent,/sampled clip audio/);
- assert.equal(find(row,n=>n.tag==='details').children[3].textContent,'Sharer’s original caption: '+parent.caption);
+ const details=find(row,n=>n.tag==='details'),provenance=row.children[1].children[2];assert(!details.open);assert.equal(provenance.className,'small audio-provenance');assert.match(provenance.textContent,/AI description of sampled clip audio.*may be wrong/);assert.equal(details.children[2].textContent,'Sharer’s original caption: '+parent.caption);
+ state.description=undefined;view.render(items());assert.equal(row.children[1].children[1].textContent,parent.caption);assert.match(provenance.textContent,/Caption supplied by the sharer/);assert.doesNotMatch(provenance.textContent,/AI description/);assert.equal(details.children[2].textContent,'Sharer’s original caption: '+parent.caption);
  view.render([]);assert.equal(view.audioMediaTarget('p'),undefined);assert.equal(document.activeElement,latest);
 });
 
