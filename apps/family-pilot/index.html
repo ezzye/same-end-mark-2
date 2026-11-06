@@ -167,6 +167,21 @@ body.room-host .room-rail{order:-1}
 .story-card[data-entry-type="audio"] .card-media button{margin:0}
 .story-card[data-entry-type="audio"] audio{margin:6px 0}
 
+/* One moment (ADR-035 step 2): a clip's own picture and sound cards that follow it
+   directly are drawn as compact parts of its card. They remain separate entries. */
+#room-timeline li.story-card[data-moment="head"]{padding-bottom:6px}
+#room-timeline li.story-card[data-moment="part"]{padding-bottom:6px}
+#room-timeline li.story-card[data-moment="part"]::before{content:''}
+#room-timeline li.story-card[data-moment]+li.story-card:not([data-moment="part"]){margin-top:16px}
+.story-card[data-moment="part"] .card-header{display:none}
+.story-card[data-moment="part"] .card-body::before{display:block;font-size:12px;color:var(--muted);margin-bottom:4px}
+.story-card[data-moment="part"][data-entry-type="image"] .card-body::before{content:'Picture from this moment'}
+.story-card[data-moment="part"][data-entry-type="audio"] .card-body::before{content:'Sound from this moment, for slow connections'}
+.story-card[data-moment="part"][data-entry-type="image"] .card-body{max-width:640px}
+.story-card[data-moment="part"][data-entry-type="image"] .clip-picture{width:180px;height:auto;aspect-ratio:16/9;object-fit:cover}
+.story-card[data-moment="part"][data-entry-type="image"] .card-body>p:empty{display:none}
+.story-card[data-moment="part"] details{margin:2px 0}
+
 /* Transcript: a speech bubble, heard on the shared stream. */
 .story-card[data-entry-type="transcript"] .card-body{background:var(--dugout);border-radius:4px 14px 14px 14px;padding:10px 14px}
 .story-card[data-entry-type="transcript"] .transcript-excerpt p{font-style:italic;color:#e3eadf;margin:2px 0 6px}
