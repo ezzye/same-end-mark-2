@@ -1,4 +1,5 @@
 import {randomKey} from './authority';
+import {CommentaryRetryableError} from './ai-request';
 import {decodeClipAudio,type ClipAudioFocus} from './clip-audio';
 import {acquireLocalSpeechLease,localTranscriberPrepared} from './local-transcriber';
 import {signClipAudioProof} from './clip-caption-room';
@@ -18,10 +19,32 @@ type Context={
   roomId:string;sourceKey:string;privateKey:CryptoKey;available:boolean;current:()=>boolean;
   card:(id:string)=>ClipCard|undefined;
   read:(id:string,signal:AbortSignal)=>Promise<{card:ClipCard;parts:Uint8Array[]}>;
-  request:(body:unknown,signal:AbortSignal,purpose:'clip-caption')=>Promise<unknown>;
+  request:(body:unknown,signal:AbortSignal,purpose:'clip-caption',current?:()=>boolean,options?:{recovery?:boolean})=>Promise<unknown>;
   publish:(card:ClipCard,result:CommentaryResult,proofs:ClipAudioProof[],current:()=>boolean)=>Promise<unknown>;
   status:(text:string)=>void;
 };
+
+/** Release decoded bytes and the speech lease before any gateway request. */
+async function prepareProofs(c:Context,card:ClipCard,signature:string,focus:ClipAudioFocus|undefined,signal:AbortSignal,current:()=>boolean,check:()=>void):Promise<ClipAudioProof[]>{
+ check();if(!localTranscriberPrepared())throw Error('Prepare English model before captioning.');
+ c.status('Reading this clip’s sampled audio locally…');
+ const input=await c.read(card.clipId,signal);check();
+ if(input.card.signature!==signature)throw Error('Clip changed.');
+ const windows=await decodeClipAudio(card,input.parts,signal,focus);check();
+ if(!windows.length)return [];
+ const lease=acquireLocalSpeechLease('clip',{signal});
+ try{
+  await lease.ready;check();const proofs:ClipAudioProof[]=[];
+  for(const window of windows){
+   check();const result=await new Promise<import('./shared-speech-worker').SpeechResult>((resolve,reject)=>lease.submit(window.pcm,{result:resolve,error:reject}));check();
+   // Proofs are based only on this completed clip's decoded sample.
+   const words=result.segments.map(segment=>segment.text.trim()).filter(Boolean).join(' ').trim();
+   if(!words||words.length>350||new TextEncoder().encode(words).length>500)continue;
+   const proof=await signClipAudioProof({type:'clip-audio-transcript',version:'semk2-clip-audio/1',roomId:c.roomId,sourceKey:c.sourceKey,clipId:card.clipId,manifestSha256:card.manifest.sha256,durationMs:card.durationMs,sampleStartMs:window.startMs,sampleEndMs:window.endMs,id:randomKey(),revision:0,text:words},c.privateKey,card,current);check();if(proof)proofs.push(proof);
+  }
+  return proofs;
+ }finally{lease.release()}
+}
 
 /** Optional background work. Publishing the clip never waits for decoding, speech or AI. */
 export function createClipCaptionController(){
@@ -33,38 +56,42 @@ export function createClipCaptionController(){
     pending=undefined;activeJob=job;const v=generation,a=abort=new AbortController();
     const current=()=>ctx===c&&enabled&&v===generation&&!a.signal.aborted&&c.current()&&card.expiresAtMs>Date.now()&&card.signature===signature&&c.card(card.clipId)?.signature===signature;
     const check=()=>{if(!current())throw new DOMException('Clip caption cancelled.','AbortError')};
-    let lease:ReturnType<typeof acquireLocalSpeechLease>|undefined;
     try{
-      check();if(!localTranscriberPrepared())throw Error('Prepare English model before captioning.');
-      c.status('Reading this clip’s sampled audio locally…');
-      const input=await c.read(card.clipId,a.signal);check();
-      if(input.card.signature!==signature)throw Error('Clip changed.');
-      const windows=await decodeClipAudio(card,input.parts,a.signal,focus);check();
-      if(!windows.length){c.status('No usable speech sample. Original clip caption kept.');return}
-      lease=acquireLocalSpeechLease('clip',{signal:a.signal});await lease.ready;check();
-      const proofs:ClipAudioProof[]=[];
-      for(const window of windows){
-        check();
-        const result=await new Promise<import('./shared-speech-worker').SpeechResult>((resolve,reject)=>lease!.submit(window.pcm,{result:resolve,error:reject}));check();
-        // No substitute live transcript: these words came from this completed clip's decoded sample.
-        const words=result.segments.map(segment=>segment.text.trim()).filter(Boolean).join(' ').trim();
-        if(!words||words.length>350||new TextEncoder().encode(words).length>500)continue;
-        const proof=await signClipAudioProof({type:'clip-audio-transcript',version:'semk2-clip-audio/1',roomId:c.roomId,sourceKey:c.sourceKey,clipId:card.clipId,manifestSha256:card.manifest.sha256,durationMs:card.durationMs,sampleStartMs:window.startMs,sampleEndMs:window.endMs,id:randomKey(),revision:0,text:words},c.privateKey,card,current);check();
-        if(proof)proofs.push(proof);
-      }
-      lease.release();lease=undefined;check();
+      const proofs=await prepareProofs(c,card,signature,focus,a.signal,current,check);check();
       if(!proofs.length){c.status('No usable speech sample. Original clip caption kept.');return}
       c.status('Caption queued from this clip’s sampled speech…');
-      const requestId=randomKey();
-      const data=await c.request({roomId:c.roomId,sourceKey:c.sourceKey,requestId,purpose:'clip-caption',transcripts:proofs},a.signal,'clip-caption') as any;check();
-      if(!data||Object.keys(data).sort().join(',')!=='requestId,result'||data.requestId!==requestId)throw Error('Invalid caption response.');
-      const result=validateCommentaryResult(data.result,proofs,'clip-caption');check();
-      if(result.text)await c.publish(card,result,proofs,current);check();
+      let requestId=randomKey(),data:unknown,result:CommentaryResult|undefined;
+      const publishResult=async(value:any,id:string,fence:()=>boolean)=>{
+        if(!fence())throw new DOMException('Clip caption cancelled.','AbortError');
+        if(!value||Object.keys(value).sort().join(',')!=='requestId,result'||value.requestId!==id)throw Error('Invalid caption response.');
+        const validated=validateCommentaryResult(value.result,proofs,'clip-caption');
+        if(!fence())throw new DOMException('Clip caption cancelled.','AbortError');
+        if(validated.text)await c.publish(card,validated,proofs,fence);
+        if(!fence())throw new DOMException('Clip caption cancelled.','AbortError');
+        return validated;
+      };
+      try{data=await c.request({roomId:c.roomId,sourceKey:c.sourceKey,requestId,purpose:'clip-caption',transcripts:proofs},a.signal,'clip-caption',current);check()}
+      catch(error){
+        check();if(!(error instanceof CommentaryRetryableError))throw error;
+        const child=new AbortController(),deadline=performance.now()+90000;
+        const retryCurrent=()=>current()&&performance.now()<deadline&&!child.signal.aborted;
+        const cancel=()=>child.abort();a.signal.addEventListener('abort',cancel,{once:true});if(a.signal.aborted)cancel();
+        const timer=setTimeout(cancel,Math.max(0,Math.min(90000,card.expiresAtMs-Date.now())));
+        let onAbort:()=>void=()=>{};
+        try{
+          requestId=randomKey();c.status('Retrying the clip description once…');
+          const interrupted=new Promise<never>((_,reject)=>{onAbort=()=>reject(new DOMException('Clip caption retry cancelled.','AbortError'));child.signal.addEventListener('abort',onAbort,{once:true});if(child.signal.aborted)onAbort()});
+          const retryWork=async()=>{if(!retryCurrent())throw new DOMException('Clip caption retry cancelled.','AbortError');const response=await c.request({roomId:c.roomId,sourceKey:c.sourceKey,requestId,purpose:'clip-caption',transcripts:proofs},child.signal,'clip-caption',retryCurrent,{recovery:true});return publishResult(response,requestId,retryCurrent)};
+          result=await Promise.race([retryWork(),interrupted]);
+          if(!retryCurrent())throw new DOMException('Clip caption retry cancelled.','AbortError');
+        }finally{clearTimeout(timer);a.signal.removeEventListener('abort',cancel);child.signal.removeEventListener('abort',onAbort)}
+      }
+      if(!result)result=await publishResult(data,requestId,current);
       c.status(result.text?'AI description added from sampled clip audio. It can be wrong.':'No supported AI description. Original clip caption kept.');
     }catch{
       if(ctx===c&&enabled&&v===generation&&c.current())c.status('AI clip description unavailable. Original caption and clip are ready.');
     }finally{
-      lease?.release();if(abort===a){abort=undefined;activeJob=undefined}
+      if(abort===a){abort=undefined;activeJob=undefined}
       if(ctx===c&&enabled&&v===generation)void run();
     }
   }

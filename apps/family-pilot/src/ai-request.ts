@@ -1,4 +1,8 @@
-const RESPONSE_LIMIT=12*1024;
+const RESPONSE_LIMIT=12*1024, ERROR_LIMIT=512;
+/** The only gateway failure eligible for the bounded clip-caption retry. */
+export class CommentaryRetryableError extends Error {
+ constructor(){super('AI request failed.');this.name='CommentaryRetryableError'}
+}
 /** The deadline covers headers and body, including implementations that ignore abort. */
 export async function boundedRequest(url:string,init:RequestInit,signal:AbortSignal):Promise<unknown>{
  let reader:ReadableStreamDefaultReader<Uint8Array>|undefined;
@@ -8,15 +12,24 @@ export async function boundedRequest(url:string,init:RequestInit,signal:AbortSig
  const onAbort=()=>{cancel();rejectAbort(Error('Request cancelled'))};
  signal.addEventListener('abort',onAbort,{once:true});
  if(signal.aborted)onAbort();
+ const readJson=async(response:Response,limit:number,exactFailure=false)=>{
+  if(!response.body)throw Error('Response body missing');
+  reader=response.body.getReader();let size=0;const chunks:Uint8Array[]=[];
+  try{while(true){const part=await reader.read();if(signal.aborted)throw Error('Request cancelled');if(part.done)break;size+=part.value.byteLength;if(size>limit)throw Error('Response too large');chunks.push(part.value)}
+   const joined=new Uint8Array(size);let offset=0;for(const chunk of chunks){joined.set(chunk,offset);offset+=chunk.byteLength}const text=new TextDecoder('utf-8',{fatal:true}).decode(joined);if(exactFailure&&!/^\s*\{\s*"code"\s*:\s*"COMMENTARY_FAILED"\s*\}\s*$/.test(text))throw Error('Invalid failure response');return JSON.parse(text);
+  }catch(e){cancel();throw e}finally{try{reader.releaseLock()}catch{}reader=undefined}
+ };
  const work=(async()=>{
   const response=await fetch(url,{...init,signal});
   if(signal.aborted){try{void response.body?.cancel().catch(()=>{})}catch{}throw Error('Request cancelled')}
-  if(!response.ok){try{void response.body?.cancel().catch(()=>{})}catch{}throw Error('Request failed')}
-  if(!response.body)throw Error('Response body missing');
-  reader=response.body.getReader();let size=0;const chunks:Uint8Array[]=[];
-  try{while(true){const part=await reader.read();if(signal.aborted)throw Error('Request cancelled');if(part.done)break;size+=part.value.byteLength;if(size>RESPONSE_LIMIT)throw Error('Response too large');chunks.push(part.value)}
-   const joined=new Uint8Array(size);let offset=0;for(const chunk of chunks){joined.set(chunk,offset);offset+=chunk.byteLength}return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(joined));
-  }catch(e){cancel();throw e}finally{try{reader.releaseLock()}catch{}}
+  if(!response.ok){
+   if(response.status===503&&/^application\/json(?:;\s*charset=utf-8)?$/i.test(response.headers.get('content-type')||'')){
+    let body:unknown;try{body=await readJson(response,ERROR_LIMIT,true)}catch{throw Error('Request failed')}
+    if(body&&typeof body==='object'&&!Array.isArray(body)&&Object.keys(body).length===1&&(body as {code?:unknown}).code==='COMMENTARY_FAILED')throw new CommentaryRetryableError();
+   }else try{void response.body?.cancel().catch(()=>{})}catch{}
+   throw Error('Request failed');
+  }
+  return readJson(response,RESPONSE_LIMIT);
  })();
  try{return await Promise.race([work,interrupted])}finally{signal.removeEventListener('abort',onAbort)}
 }
