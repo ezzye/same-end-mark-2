@@ -1,3 +1,4 @@
+import {readableViewport} from './readable-viewport';
 import {transcriptNeedsReview} from '../speech-concern.mjs';
 import type {MatchUpdate} from './match-contract';
 import type {ClipCaptionEntry} from './clip-caption-room';
@@ -62,10 +63,10 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   const clearReaderPath=()=>{for(const element of excluded)element.classList.remove('reader-anchor-excluded');excluded.clear()};
   const refreshReaderPath=()=>{
     clearReaderPath();
-    if(!preferReaderAnchor||!panel)return;
+    if(!preferReaderAnchor||!panel||mediaFollowing())return;
     const candidates=[...rows.values()].map(row=>row.element);
-    const chosen=captureTimelineScroll(container,candidates,true)?.anchor;
-    if(!chosen||!candidates.includes(chosen as HTMLLIElement)||!panel.contains(chosen))return;
+    const snapshot=captureTimelineScroll(container,candidates,true),chosen=snapshot?.anchor;
+    if(!chosen||(!snapshot.anchorFromCentre&&!candidates.includes(chosen as HTMLLIElement))||!panel.contains(chosen))return;
     let node:Element=chosen;
     while(node!==panel){const parent:Element|null=node.parentElement;if(!parent)break;for(const sibling of parent.children)if(sibling!==node){sibling.classList.add('reader-anchor-excluded');excluded.add(sibling)}node=parent}
   };
@@ -237,10 +238,10 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const roles=momentRoles(items);
     for(const [key,row] of rows){const role=roles.get(key);if(role){if(row.element.dataset.moment!==role)row.element.dataset.moment=role}else if(row.element.dataset.moment!==undefined)delete row.element.dataset.moment}
     if(removedFocus){try{latest.focus({preventScroll:true})}catch{latest.focus()}setText(announce,'An item is no longer available.');}
-    if(preferReaderAnchor)refreshReaderPath();
     if(snapshot){const beforeElement=container.scrollTop,windowPosition=restoreTimelineScroll(snapshot,added,readerIntent);if(windowPosition!==undefined)ownedScrollY=windowPosition;if(Math.abs(container.scrollTop-beforeElement)>=1)ownedElementScrollTop=container.scrollTop;if(windowPosition!==undefined||Math.abs(container.scrollTop-beforeElement)>=1)directorScroll?.mark();}
     else if(bottom&&added)container.scrollTop=container.scrollHeight;
     else if(anchor?.isConnected&&before!==undefined)container.scrollTop+=anchor.getBoundingClientRect().top-before;
+    if(preferReaderAnchor)refreshReaderPath();
   }
   latest.addEventListener('click',()=>{readerIntent=false;editingIntent=false;preferReader(false);const result=scrollTimelineLatest(container);if(result?.surface==='document')ownedScrollY=result.position;else if(result?.surface==='element')ownedElementScrollTop=result.position;else container.scrollTop=container.scrollHeight;directorScroll?.mark()});
   function directorCandidates():DirectorCandidate[]{
@@ -256,9 +257,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       const rect=row.element.getBoundingClientRect(), viewport=container.ownerDocument.defaultView;
       const style=viewport?.getComputedStyle(row.element);
       const visible=!!style&&style.display!=='none'&&style.visibility==='visible'&&Number(style.opacity)!==0&&!row.element.hidden;
-      const containerStyle=viewport?.getComputedStyle(container);
-      const nested=!!containerStyle&&['auto','scroll','overlay'].includes(containerStyle.overflowY)&&container.scrollHeight>container.clientHeight;
-      const height=nested?Math.min(viewport?.innerHeight||0,container.clientHeight):viewport?.innerHeight||0;
+      const height=readableViewport(container).height;
       const readable=!!viewport&&visible&&rect.height>0&&rect.height<=height-16&&
         (row.type==='image'?row.picture.isConnected&&directorStillCurrent(row.picture.getAttribute('src'),item.type==='image'?state(stillId(item.value)).picture?.url:undefined)&&row.picture.complete&&row.picture.naturalWidth>0:!!words);
       const version=item.type==='transcript'?item.value.members.map(member=>member.signature).join(':'):item.type==='text'?item.key:'signature' in item.value?item.value.signature:item.key;

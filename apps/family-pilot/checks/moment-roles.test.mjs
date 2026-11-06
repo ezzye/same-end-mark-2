@@ -49,3 +49,18 @@ test('rendering marks moment rows and clears the mark when the grouping changes,
  assert.equal(cRow.dataset.moment,undefined);assert.equal(iRow.dataset.moment,undefined);assert.equal(aRow.dataset.moment,undefined);
  assert.equal(container.children.find(n=>n.dataset.entryType==='text').dataset.timeSource,'arrived');
 });
+
+test('moment parts retain their own accessible content and audio target as grouping changes',()=>{
+ globalThis.document={activeElement:null,createElement:t=>new Node(t)};
+ const container=new Node('ol'),status={available:1,local:false,busy:false};
+ const view=createTimelineView(container,new Node(),new Node('button'),()=>status,()=>{},undefined,()=>false,undefined,()=> 'current',undefined,undefined,undefined,{audioState:()=>({available:0,local:false,busy:false}),playAudio(){}});
+ const c=clip('a'),i=image('a'),a=audio('a');i.key='image:'+stillId(i.value);
+ view.render([c,i,a]);
+ const [,picture,sound]=container.children, target=view.audioMediaTarget('a');
+ assert.equal(picture.children[0].children[0].textContent,'Picture');
+ assert.equal(sound.children[0].children[0].textContent,'Audio');
+ assert.ok(target);assert.equal(target.parent.parent,sound);
+ view.render([c,text(1),i,a]);
+ assert.equal(sound.dataset.moment,undefined);assert.equal(view.audioMediaTarget('a'),target);
+ view.render([c,i]);assert.equal(view.audioMediaTarget('a'),undefined);
+});

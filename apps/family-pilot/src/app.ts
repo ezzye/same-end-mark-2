@@ -1,3 +1,5 @@
+import {createComposerScrollReserve} from './composer-scroll-reserve';
+import {readableViewport} from './readable-viewport';
 import {stillId,stillParentId} from './clip-still-contract';
 import {AdaptiveDeliveryPolicy} from './adaptive-delivery';
 import {createSourceSpeechReadiness} from './source-speech-readiness';
@@ -126,6 +128,7 @@ const clipVideo=$<HTMLVideoElement>('clip-player');
 clipVideo.muted=true;
 let streamSoundEnabled=false;
 const mediaAnchoring=createMediaAnchoring($('session-panel'));
+const composerScrollReserve=createComposerScrollReserve([$('chat-text'),$('chat-name')],$('room-rail'));
 const clipStage=createClipCardStage({
  playback:$('clip-playback'),media:clipVideo,parking:$('clip-player-parking'),timeline:$('room-timeline'),
  jump:$<HTMLButtonElement>('stream-playing-jump'),target:selection=>timelineView.mediaTarget(selection),
@@ -222,7 +225,7 @@ const audioPlayer=createClipAudioPlayer({delivery:()=>deliveryPolicy,has:id=>aud
 const director=createStreamDirector({
  candidates:()=>timelineView.directorCandidates(),
  valid:choice=>!document.hidden&&!audioPlayer.ownsPlayback&&timelineView.directorCandidates().some(candidate=>candidate.key===choice.key&&candidate.readable&&directorVersionMatches(choice,candidate)),
- present:choice=>{const target=timelineView.directorTarget(choice.key);if(!target)return false;directorScroll.move(target);const rect=target.getBoundingClientRect(),container=$('room-timeline'),style=window.getComputedStyle(container),nested=['auto','scroll','overlay'].includes(style.overflowY)&&container.scrollHeight>container.clientHeight,bounds=container.getBoundingClientRect();const top=nested?Math.max(0,bounds.top):0,bottom=nested?Math.min(window.innerHeight,bounds.bottom):window.innerHeight;return rect.top>=top-1&&rect.bottom<=bottom+1},
+ present:choice=>{const target=timelineView.directorTarget(choice.key);if(!target)return false;directorScroll.move(target);const rect=target.getBoundingClientRect(),{top,bottom}=readableViewport($('room-timeline')); return rect.top>=top-1&&rect.bottom<=bottom+1},
  released:()=>viewer.wakeAutomatic(),
 });
 for(const type of ['wheel','touchmove','pointerdown'] as const)window.addEventListener(type,event=>{if(type==='pointerdown'&&(event.target as Element|null)?.closest?.('#stream-sound'))return;directorScroll.cancel();director.veto()},{capture:true,passive:true});
@@ -684,6 +687,7 @@ function stopPublishing():Promise<void>{
  return stoppingPublisher;
 }
 async function leave(preserveFeed=false,deleteDisk=false,keepStory=false){
+ composerScrollReserve.clear();
  if(preserveFeed)director.cancel();else director.reset();directorScroll.cancel();
  const keepMoments=keepStory&&preserveFeed&&!!storyOwner&&moments.active;
  if(!keepMoments){storyConnection.stop();storyOwner=undefined;chatRoomExpiresAt=0;chatRoomDeadlineMono=0;}

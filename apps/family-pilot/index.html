@@ -82,7 +82,7 @@ pre{color:var(--soft)}
 hr{border:0;border-top:1px solid var(--touchline);margin:20px 0}
 footer{border-top:1px solid var(--touchline);padding-top:14px}
 
-/* Header: the room, then the sharer's score pinned while you scroll. */
+/* Header: the room, then the sharer's score. */
 header,body.room-story header{background:transparent;color:var(--floodlight);border:0;border-bottom:1px solid var(--touchline);border-radius:0;padding:6px 0 12px;margin-bottom:10px}
 header .brand{display:flex;align-items:center;gap:8px;color:var(--soft);font-size:12px;letter-spacing:.06em}
 .brand-bars{display:inline-flex;align-items:flex-end;gap:3px}
@@ -91,7 +91,8 @@ header .brand{display:flex;align-items:center;gap:8px;color:var(--soft);font-siz
 header h1,body.room-story h1{font-family:var(--cond);font-weight:800;font-size:40px;line-height:.95;letter-spacing:-.5px;margin:8px 0 0}
 body.room-story header h1{font-size:26px}
 header #room-status{color:var(--muted)}
-.scoreboard{position:sticky;top:0;z-index:5;display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:end;gap:2px 12px;background:var(--pitch);border-bottom:1px solid var(--touchline);padding:10px 0 8px;margin:0 0 12px}
+.scoreboard{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:end;gap:2px 12px;background:var(--pitch);border-bottom:1px solid var(--touchline);padding:10px 0 8px;margin:0 0 12px}
+@media(min-width:1100px) and (min-height:700px){.scoreboard{position:sticky;top:0;z-index:5}}
 .sb-team{font-family:var(--cond);font-weight:700;font-size:22px;line-height:1.05;overflow-wrap:anywhere;padding-bottom:6px;border-bottom:5px solid var(--away)}
 .sb-home{text-align:right;border-image:repeating-linear-gradient(90deg,var(--home) 0 9px,var(--floodlight) 9px 18px) 5}
 .sb-goals{font-family:var(--cond);font-weight:800;font-size:46px;line-height:.85;font-variant-numeric:tabular-nums;padding-bottom:4px}
@@ -109,7 +110,7 @@ body.room-host .room-rail{order:-1}
 @media(min-width:1100px){
   body.room-story #session-panel,body.room-host #session-panel{display:grid;grid-template-columns:minmax(0,1fr) 360px;column-gap:32px;align-items:start}
   body.room-story .room-main{grid-column:1;grid-row:1}
-  body.room-story .room-rail{grid-column:2;grid-row:1;order:0;position:sticky;top:76px;max-height:calc(100vh - 92px);overflow:auto;padding-right:4px}
+  body.room-story .room-rail{grid-column:2;grid-row:1;order:0;padding-right:4px}
   body.room-host #session-panel{grid-template-columns:400px minmax(0,1fr)}
   body.room-host .room-rail{grid-column:1}
   body.room-host .room-main{grid-column:2}
@@ -138,7 +139,7 @@ body.room-host .room-rail{order:-1}
 /* The card stream: every card hangs off a spine of times. Shape tells you the type. */
 #room-timeline{position:relative}
 #room-timeline{--spine:64px}
-#room-timeline li.story-card{position:relative;background:transparent;border:0;border-radius:0;box-shadow:none;margin:0;padding:0 0 22px var(--spine);color:var(--floodlight);scroll-margin-top:96px}
+#room-timeline li.story-card{position:relative;background:transparent;border:0;border-radius:0;box-shadow:none;margin:0;padding:0 0 22px var(--spine);color:var(--floodlight)}
 #room-timeline li.story-card::before{content:attr(data-shared-at);position:absolute;left:0;top:0;bottom:0;width:calc(var(--spine) - 10px);box-sizing:border-box;padding:2px 8px 0 0;white-space:nowrap;border-right:2px solid var(--touchline);text-align:right;font-family:var(--cond);font-weight:700;font-size:17px;line-height:1.1;color:var(--soft);font-variant-numeric:tabular-nums}
 #room-timeline li.story-card[data-time-source="arrived"]::before{color:var(--muted)}
 .story-card .card-header{display:flex;flex-direction:column;align-items:flex-start;justify-content:flex-start;gap:2px;border:0;padding:0;margin:0 0 6px;color:var(--floodlight);background:transparent}
@@ -155,7 +156,7 @@ body.room-host .room-rail{order:-1}
 .card-media{margin:8px 0}
 .story-card video,.story-card .clip-picture,.card-media img{border-radius:10px;background:#091d15}
 .card-media,.story-card[data-entry-type="image"] .card-body{max-width:640px}
-#clip-player,#clip-audio-player{scroll-margin-top:96px}
+#clip-player,#clip-audio-player{scroll-margin-top:0}
 
 /* Moments: video, picture and sound cards share the rounded media shape. */
 .story-card[data-entry-type="clip"] .card-header strong,.story-card[data-entry-type="replay"] .card-header strong{font-family:var(--cond);font-weight:700;font-size:21px;line-height:1.1}
@@ -173,10 +174,10 @@ body.room-host .room-rail{order:-1}
 #room-timeline li.story-card[data-moment="part"]{padding-bottom:6px}
 #room-timeline li.story-card[data-moment="part"]::before{content:''}
 #room-timeline li.story-card[data-moment]+li.story-card:not([data-moment="part"]){margin-top:16px}
-.story-card[data-moment="part"] .card-header{display:none}
+.story-card[data-moment="part"] .card-header{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);clip-path:inset(50%);white-space:nowrap;border:0}
 .story-card[data-moment="part"] .card-body::before{display:block;font-size:12px;color:var(--muted);margin-bottom:4px}
 .story-card[data-moment="part"][data-entry-type="image"] .card-body::before{content:'Picture from this moment'}
-.story-card[data-moment="part"][data-entry-type="audio"] .card-body::before{content:'Sound from this moment, for slow connections'}
+.story-card[data-moment="part"][data-entry-type="audio"] .card-body::before{content:'Sound from this moment'}
 .story-card[data-moment="part"][data-entry-type="image"] .card-body{max-width:640px}
 .story-card[data-moment="part"][data-entry-type="image"] .clip-picture{width:180px;height:auto;aspect-ratio:16/9;object-fit:cover}
 .story-card[data-moment="part"][data-entry-type="image"] .card-body>p:empty{display:none}
@@ -221,8 +222,8 @@ body.room-host .room-rail{order:-1}
 .story-card[data-entry-type="text"] details{margin:0}
 .story-card[data-entry-type="text"] details>summary{min-height:28px;font-size:12px;color:var(--muted)}
 
-/* Message box stays in reach at the bottom of the stream. */
-#room-feed .composer{position:sticky;bottom:0;z-index:4;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 8px;align-items:end;background:var(--pitch);border-top:1px solid var(--touchline);padding:10px 0 12px;margin-top:6px}
+/* Message box follows the stream without covering cards. */
+#room-feed .composer{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 8px;align-items:end;background:var(--pitch);border-top:1px solid var(--touchline);padding:10px 0 12px;margin-top:6px}
 #room-feed .composer label{margin:0;font-size:12px;color:var(--muted)}
 #room-feed .composer .composer-name{grid-column:1/-1}
 #room-feed .composer .composer-name input{min-height:36px;max-width:260px;padding:4px 10px}

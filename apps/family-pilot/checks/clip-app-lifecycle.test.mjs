@@ -326,7 +326,7 @@ for(const control of ['watch-start','audio-resume','stream-audio-jump'])test(`${
  const now=Date.now(),asset={clipId:'audio',signature:'sig',issuedAtMs:now,expiresAtMs:now+60000,audioDescriptor:{lengthBytes:3}};
  f.api.assets.list=()=>[asset];f.api.assets.available=()=>1;f.api.assets.download=async()=>Uint8Array.of(1,2,3);
  const target=new Element();f.api.timelineView.directorCandidates=()=>[{key:'chat',kind:'chat',words:3,readable:true,version:'1'}];f.api.timelineView.directorTarget=()=>target;
- window.innerHeight=844;window.getComputedStyle=()=>({overflowY:'visible'});
+ window.innerHeight=844;window.getComputedStyle=()=>({overflowY:'visible'});document.defaultView=window;f.elements('room-timeline').ownerDocument=document;f.elements('room-timeline').closest=()=>null;
  assert(f.api.audioPlayer.selectAutomatic('audio'));await tick();
  window.dispatchEvent(new Event('wheel'));assert.equal(f.api.director.waiting,false);
  if(control!=='stream-audio-jump')f.api.audioPlayer.pause();
@@ -339,7 +339,7 @@ test('ordinary audio play, sound toggle and source change do not clear reader ve
  const now=Date.now(),asset={clipId:'audio',signature:'sig',issuedAtMs:now,expiresAtMs:now+60000,audioDescriptor:{lengthBytes:3}};
  f.api.assets.list=()=>[asset];f.api.assets.available=()=>1;f.api.assets.download=async()=>Uint8Array.of(1,2,3);
  const target=new Element();f.api.timelineView.directorCandidates=()=>[{key:'chat',kind:'chat',words:3,readable:true,version:'1'}];f.api.timelineView.directorTarget=()=>target;
- window.innerHeight=844;window.getComputedStyle=()=>({overflowY:'visible'});
+ window.innerHeight=844;window.getComputedStyle=()=>({overflowY:'visible'});document.defaultView=window;f.elements('room-timeline').ownerDocument=document;f.elements('room-timeline').closest=()=>null;
  assert(f.api.audioPlayer.selectAutomatic('audio'));await tick();window.dispatchEvent(new Event('wheel'));
  f.api.audioPlayer.resume();f.elements('stream-sound').onclick();f.api.director.sourceChanged();
  const audio=f.elements('clip-audio-player');audio.ended=true;audio.dispatchEvent(new Event('ended'));await tick();

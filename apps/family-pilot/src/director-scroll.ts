@@ -1,3 +1,4 @@
+import {correctReadableScroll} from './readable-viewport';
 /** Shared observation of a director-owned scroll; all listeners may inspect it. */
 export function createDirectorScroll(container:HTMLElement){
  const viewport=container.ownerDocument?.defaultView;
@@ -16,7 +17,7 @@ export function createDirectorScroll(container:HTMLElement){
     if(matches&&expected===prior){container.getBoundingClientRect();if(expected===prior)mark()}
    }
   },
-  move(target:HTMLElement,block:ScrollLogicalPosition='center'){target.scrollIntoView({block,behavior:'instant'});mark()},
+  move(target:HTMLElement,block:ScrollLogicalPosition='center'){target.scrollIntoView({block,behavior:'instant'});correctReadableScroll(container,target);mark()},
   ownsWindow(){return !!viewport&&!!expected&&now()<=expected.until&&Math.abs(viewport.scrollY-expected.windowY)<1},
   ownsElement(){return !!expected&&now()<=expected.until&&Math.abs(container.scrollTop-expected.top)<1},
   cancel(){expected=undefined},
