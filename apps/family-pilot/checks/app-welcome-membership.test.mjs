@@ -224,17 +224,19 @@ test('welcome controls follow invitation access and recover correctly after an a
  const originalLocation=globalThis.location,originalFetch=globalThis.fetch;
  try{
   for(const scenario of [
-   {hash:'',testMode:false,canHost:false},
+   {hash:'',testMode:false,publicCreation:false,canHost:false},
+   {hash:'',testMode:false,publicCreation:true,canHost:true},
    {hash:'#room=room&join=viewer&source=source',testMode:false,canHost:false},
    {hash:'#host=private',testMode:false,canHost:true},
    {hash:'',testMode:true,canHost:true},
   ]){
    elements.clear();globalThis.window=new EventTarget();window.top=window;window.self=window;
    globalThis.location=new URL('http://localhost/'+scenario.hash);
-   globalThis.fetch=async()=>({ok:true,json:async()=>({testMode:scenario.testMode,maxPeers:4,signalPath:'/signal'})});
+   globalThis.fetch=async()=>({ok:true,json:async()=>({testMode:scenario.testMode,...(scenario.publicCreation===undefined?{}:{publicCreation:scenario.publicCreation}),maxPeers:4,signalPath:'/signal'})});
    await import(dataUrl+'#'+(++n));await tick();
    const host=elements.get('host-start-controls'),start=elements.get('start-chat'),join=elements.get('join');
    assert.equal(host.classList.contains('hidden'),!scenario.canHost);
+   assert.equal(elements.get('private-host-guidance').classList.contains('hidden'),scenario.canHost);
    assert.equal(start.disabled,!scenario.canHost);assert.equal(join.disabled,false);
    if(scenario.hash.includes('join='))assert.equal(elements.get('invite-input').value,location.href);
    document.getElementById('invite-input').value='invalid invitation';join.onclick();await tick();
@@ -260,4 +262,9 @@ test('welcome follows same-tab hash changes without interrupting pending actions
   const info={roomId:'room',sourceKey:'source',token:'token'},joined=api.connectRoom(info,'viewer');await tick();const socket=Socket.instances.at(-1);socket.emit({type:'welcome',...info,role:'viewer',selfId:'aaaaaaaaaaaaaaaa',iceServers:[],peers:[],head:null});await joined;
   input.value='keep while joined';change('#room=another&join=viewer&source=source');assert.equal(input.value,'keep while joined');assert.equal(api.snapshot().joined,true);await api.leave();assert.equal(input.value,location.href);assert.equal(host.classList.contains('hidden'),true);
  }finally{globalThis.location=originalLocation;globalThis.fetch=originalFetch}
+});
+
+test('welcome config rejects a non-boolean public creation setting',async()=>{
+ await import(dataUrl+'#'+(++n));await tick();const valid=window.__membershipTest.validConfig,base={testMode:false,maxPeers:4,signalPath:'/signal'};
+ assert.equal(valid({...base,publicCreation:true}),true);assert.equal(valid({...base,publicCreation:false}),true);for(const value of ['true',1,null,{}])assert.equal(valid({...base,publicCreation:value}),false);
 });

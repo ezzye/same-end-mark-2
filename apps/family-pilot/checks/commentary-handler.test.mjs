@@ -8,12 +8,12 @@ const built=await build({entryPoints:['infra/commentary-handler.mjs'],bundle:tru
 const {makeCommentaryHandler}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 const pair=generateKeyPairSync('ed25519'),sourceKey=pair.publicKey.export({type:'spki',format:'der'}).subarray(-32).toString('base64url');
 const token=randomBytes(32).toString('base64url'),viewer=randomBytes(32).toString('base64url'),hash=s=>createHash('sha256').update(s).digest('hex'),origin='https://family.example';
-function fixture({clock=Date.UTC(2026,10,4,12),provider,reportError,additionalFrontendOrigins=[]}={}){
+function fixture({clock=Date.UTC(2026,10,4,12),provider,reportError,additionalFrontendOrigins=[],publicDayRequests=100}={}){
  let time=clock,calls=0,beforeTransact;const map=new Map(),transactions=[];
  const store={async get(k){return map.has(k)?structuredClone(map.get(k)):null},async transact(ops){if(beforeTransact)await beforeTransact();if(ops.some(o=>map.get(o.key)?.version!==o.expected))return false;transactions.push(structuredClone(ops));for(const o of ops)if(!o.check)map.set(o.key,{version:(o.expected??0)+1,data:structuredClone(o.data)});return true}};
  const create=(slot=0)=>{const roomId=slot+'-'+randomBytes(16).toString('base64url');map.set('ROOM#'+slot,{version:1,data:{roomId,sourceKey,profile:'semk2-room/1',started:true,hostHash:hash(token),viewerHash:hash(viewer),expiresAtMs:time+14400000,members:{h:{role:'host',ready:true}}}});return roomId};
  const proof=(roomId,text='The Green team lead two goals to one.',startMs=0,endMs=1000)=>{const e={type:'automatic-transcript',version:'semk2-transcript/1',roomId,sourceKey,id:randomBytes(32).toString('base64url'),revision:0,text,startMs,endMs};return {...e,signature:sign(null,Buffer.from(canonicalize({domain:'same-end.automatic-transcript.v1',entry:e})),pair.privateKey).toString('base64url')}};
- const handler=makeCommentaryHandler({store,origin,additionalFrontendOrigins,reportError,now:()=>time,generate:async input=>{calls++;if(provider)return provider(input);const t=input.transcripts[0];return {text:'According to the audio, the Green team lead.',model:'deepseek-flash',evidence:[{id:t.id,revision:t.revision,quote:'The Green team'}],usage:{promptTokens:1}}}});
+ const handler=makeCommentaryHandler({store,origin,additionalFrontendOrigins,reportError,publicDayRequests,now:()=>time,generate:async input=>{calls++;if(provider)return provider(input);const t=input.transcripts[0];return {text:'According to the audio, the Green team lead.',model:'deepseek-flash',evidence:[{id:t.id,revision:t.revision,quote:'The Green team'}],usage:{promptTokens:1}}}});
  const event=(roomId,extra={})=>({rawPath:'/',requestContext:{http:{method:'POST'}},headers:{origin,authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({roomId,sourceKey,requestId:randomBytes(32).toString('base64url'),transcripts:[proof(roomId)]}),...extra});
  return {map,transactions,create,proof,event,handler,set beforeTransact(f){beforeTransact=f},get calls(){return calls},setTime:t=>{time=t},get time(){return time}};
 }
@@ -96,4 +96,27 @@ test('numeric-score policy decline consumes one reserved attempt and returns no 
  assert.equal((await f.handler(e)).statusCode,409);assert.equal(network,1);
  assert.equal(raw.text,'A save is heard. Other words are unclear.');
  assert(!result.body.includes('two goals'));assert(!JSON.stringify([...f.map.values()]).includes(raw.text));
+});
+
+test('public AI reservation is atomic across rooms and leaves owner rooms usable',async()=>{
+ const f=fixture({publicDayRequests:1}),a=f.create(0),b=f.create(1),owner=f.create(2);
+ f.map.get('ROOM#0').data.creationClass='public';f.map.get('ROOM#1').data.creationClass='public';
+ const results=await Promise.all([f.handler(f.event(a)),f.handler(f.event(b))]);assert.deepEqual(results.map(x=>x.statusCode).sort(),[200,429]);assert.equal(f.calls,1);assert.equal(f.map.get('AI_PUBLIC_DAY#2026-11-04').data.count,1);
+ const limited=results.find(x=>x.statusCode===429);assert.equal(JSON.parse(limited.body).code,'COMMENTARY_PUBLIC_LIMIT');
+ assert.equal((await f.handler(f.event(owner))).statusCode,200);assert.equal(f.calls,2);
+});
+test('public cap cannot be bypassed with purpose, changed request, cross-room credentials or bad room class',async()=>{
+ const f=fixture({publicDayRequests:0}),r=f.create(0),other=f.create(1);f.map.get('ROOM#0').data.creationClass='public';
+ for(const purpose of ['commentary','event-selection']){const e=f.event(r);e.body=JSON.stringify({...JSON.parse(e.body),purpose});assert.equal((await f.handler(e)).statusCode,429)}
+ const mismatch=f.event(other);mismatch.body=JSON.stringify({...JSON.parse(mismatch.body),roomId:r});assert.notEqual((await f.handler(mismatch)).statusCode,200);
+ f.map.get('ROOM#1').data.creationClass='owner';assert.equal((await f.handler(f.event(other))).statusCode,503);assert.equal(f.calls,0);
+});
+test('public AI failures consume the daily allowance and roll over by UTC day',async()=>{
+ const f=fixture({clock:Date.UTC(2026,10,4,23,59),publicDayRequests:1,provider:()=>{throw Error('unavailable')}}),r=f.create();f.map.get('ROOM#0').data.creationClass='public';
+ assert.equal((await f.handler(f.event(r))).statusCode,503);f.setTime(f.time+31000);assert.equal((await f.handler(f.event(r))).statusCode,429);assert.equal(f.calls,1);
+ f.setTime(f.time+31000);assert.equal((await f.handler(f.event(r))).statusCode,503);assert.equal(f.calls,2);assert(f.map.has('AI_PUBLIC_DAY#2026-11-05'));
+});
+test('public class is version-checked as part of the AI reservation',async()=>{
+ const f=fixture({publicDayRequests:0}),r=f.create();let once=true;f.beforeTransact=()=>{if(once){once=false;const item=f.map.get('ROOM#0');item.data.creationClass='public';item.version++}};
+ assert.equal((await f.handler(f.event(r))).statusCode,429);assert.equal(f.calls,0);assert.equal([...f.map.keys()].some(k=>k.startsWith('AI_')),false);
 });

@@ -76,3 +76,9 @@ test('dispatch preparation cannot send after cancellation or reconfiguration and
   if(mode==='detach')q.attach(config({maxRequests:2}));if(mode!=='replace')nested=go(q,'new','commentary');await flush();assert.equal(calls.length,1,mode);assert.equal(JSON.parse(calls[0].options.body).id,'new');calls[0].deferred.resolve(response({}));assert.equal((await nested).ok,true);q.detach();calls.length=0;
  }
 }));
+
+test('a shared public AI limit is reported for any purpose without affecting the room',()=>withMocks(async({calls})=>{
+ let notices=0;const q=createAiRequestQueue();q.attach(config({onPublicLimit:()=>notices++}));
+ const pending=go(q,'caption','clip-caption');calls[0].deferred.resolve(new Response(JSON.stringify({code:'COMMENTARY_PUBLIC_LIMIT'}),{status:429,headers:{'content-type':'application/json; charset=utf-8'}}));
+ const outcome=await pending;assert.equal(outcome.ok,false);assert.equal(outcome.error.name,'CommentaryPublicLimitError');assert.match(outcome.error.message,/Video and chat can continue/);assert.equal(notices,1);q.detach();
+}));

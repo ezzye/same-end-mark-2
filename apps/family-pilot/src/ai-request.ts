@@ -3,6 +3,9 @@ const RESPONSE_LIMIT=12*1024, ERROR_LIMIT=512;
 export class CommentaryRetryableError extends Error {
  constructor(){super('AI request failed.');this.name='CommentaryRetryableError'}
 }
+export class CommentaryPublicLimitError extends Error {
+ constructor(){super('The shared daily AI allowance is reached. Video and chat can continue.');this.name='CommentaryPublicLimitError'}
+}
 /** The deadline covers headers and body, including implementations that ignore abort. */
 export async function boundedRequest(url:string,init:RequestInit,signal:AbortSignal):Promise<unknown>{
  let reader:ReadableStreamDefaultReader<Uint8Array>|undefined;
@@ -23,7 +26,10 @@ export async function boundedRequest(url:string,init:RequestInit,signal:AbortSig
   const response=await fetch(url,{...init,signal});
   if(signal.aborted){try{void response.body?.cancel().catch(()=>{})}catch{}throw Error('Request cancelled')}
   if(!response.ok){
-   if(response.status===503&&/^application\/json(?:;\s*charset=utf-8)?$/i.test(response.headers.get('content-type')||'')){
+   if(response.status===429&&/^application\/json(?:;\s*charset=utf-8)?$/i.test(response.headers.get('content-type')||'')){
+    let body:unknown;try{body=await readJson(response,ERROR_LIMIT)}catch{throw Error('Request failed')}
+    if(body&&typeof body==='object'&&!Array.isArray(body)&&Object.keys(body).length===1&&(body as {code?:unknown}).code==='COMMENTARY_PUBLIC_LIMIT')throw new CommentaryPublicLimitError();
+   }else if(response.status===503&&/^application\/json(?:;\s*charset=utf-8)?$/i.test(response.headers.get('content-type')||'')){
     let body:unknown;try{body=await readJson(response,ERROR_LIMIT,true)}catch{throw Error('Request failed')}
     if(body&&typeof body==='object'&&!Array.isArray(body)&&Object.keys(body).length===1&&(body as {code?:unknown}).code==='COMMENTARY_FAILED')throw new CommentaryRetryableError();
    }else try{void response.body?.cancel().catch(()=>{})}catch{}
