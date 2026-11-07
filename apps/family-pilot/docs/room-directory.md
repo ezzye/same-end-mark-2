@@ -15,3 +15,11 @@ Metadata and request state use the existing coordinator room record and optimist
 Run `npm run check`, `npm run build` and `npm run test:directory` in apps/family-pilot. The directory integration tests cover opt-in visibility, host permissions, safe public projection, pending/approved/declined access, both authentication stages, request secrecy, unlisting, expiry, request bounds, host departure and CORS.
 
 The implementation was type-checked and built locally; coordinator and directory tests passed. Local port binding is denied in the execution environment, so local socket tests could not run. Chromium was unavailable and installed Chrome could not start in the sandbox, so visual and interactive browser verification remains outstanding. This change has not been deployed or tested against live family devices.
+
+## Creating and sharing from the homepage
+
+The primary homepage action is **Share a tab and create private room**. It opens the browser picker immediately during the button click, before key generation or network calls consume browser activation. After selection, the app creates the private room and passes the selected capture to the existing continuous-audio/automatic-clip pipeline without a second picker. Cancelled selection creates no room. Failed or cancelled room creation stops all selected tracks. The room starts unlisted; the host may publish its directory details afterwards. An additional button creates a room without capture for users who want to invite people before sharing.
+
+Both creation actions obey the existing publicCreation configuration or private hosting-link access. Tab capture requires getDisplayMedia; unsupported devices can still browse and join rooms. Public creation must be enabled in the deployed coordinator configuration. No request bypasses backend quotas or host access validation.
+
+Source validation for this addition: TypeScript check, production build, focused picker/create lifecycle tests and welcome/membership regression tests. A real browser capture-picker and live deployment check remain outstanding.
