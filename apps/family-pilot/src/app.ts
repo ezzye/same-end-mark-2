@@ -11,6 +11,7 @@ import {createSourceSpeechReadiness} from './source-speech-readiness';
 import {createClipAudioAssets} from './clip-audio-assets';
 import {createClipAudioAssetController} from './clip-audio-asset-controller';
 import {createClipAudioPlayer} from './clip-audio-player';
+import {finishedPictureStatus} from './programme-status';
 import {createProgrammePlayback, type ClipKind} from './programme-playback';
 import {createProgrammePositions, formatProgrammeAge} from './programme-position';
 import {createLiveAudioRoom} from './live-audio-room';
@@ -205,7 +206,8 @@ function writeProgramme() {
     const hasHighlight = !!state.selection || !!viewer.selection || audioPlayer.ownsPlayback;
     const terminalPlaying = status?.sourceState === 'ended' && state.owner === 'live' && !liveAudio.paused && liveAudio.readyState >= 3 && (status?.bufferSeconds ?? 0) > 0 && !terminalConsumed;
     const videoPlaying=state.selection?.kind==='video'&&videoPlayingEvidence?.token===state.selection.token&&videoPlayingEvidence.src===clipVideo.src&&clipVideo.readyState>=3&&!clipVideo.paused&&!clipVideo.ended;
-    const owner = state.owner === 'live' ? 'Live sound' : state.owner === 'video' ? 'Earlier video' : state.owner === 'audio' ? 'Earlier audio' : null;
+    const pictureFinished = (reason: 'ended'|'error'|'skipped'|undefined) => finishedPictureStatus(reason, { ownsLive: state.owner === 'live', muted: liveAudio.muted, volume: liveAudio.volume, paused: liveAudio.paused, ended: liveAudio.ended, readyState: liveAudio.readyState, nativeState: status?.native?.state, sourceState: status?.sourceState, stalled: status?.stalled });
+    const owner = state.owner === 'live' ? 'Live sound' : state.owner === 'audio' ? 'Earlier audio' : null;
     if (role === 'host')
         node.textContent = audioInterrupted ? 'Shared sound was interrupted.' : activeRecordingId ? 'Sharing sound with the group' : 'No live sound is being shared yet';
     else if (state.soundError)
@@ -215,13 +217,13 @@ function writeProgramme() {
     else if (state.intent === 'paused')
         node.textContent = 'Paused on this device';
     else if (state.selection?.finished)
-        node.textContent = finishedClipStatus(state.selection.finishReason, terminalConsumed);
+        node.textContent = state.selection.kind === 'video' ? pictureFinished(state.selection.finishReason) : finishedClipStatus(state.selection.finishReason, terminalConsumed);
     else if (state.intent === 'live' && !state.selection && !state.owner && !state.pending && state.live.available && state.live.decodable && state.live.startReady === false && !state.live.positionExpired && status?.sourceState === 'running')
         node.textContent = 'Building sound reserve…';
     else if (terminalConsumed && !state.selection && !state.owner && !state.pending)
         node.textContent = 'Shared sound has ended.';
-    else if (state.owner === 'video')
-        node.textContent = videoPlaying ? 'Earlier video playing' : 'Earlier video ready · waiting for playback';
+    else if (videoPlaying)
+        node.textContent = pictureFinished(undefined).replace('Earlier clip finished', 'Earlier clip playing');
     else if (terminalPlaying)
         node.textContent = 'Final shared sound playing · sharing ended';
     else if (status?.sourceState === 'ended' && !state.selection && state.intent === 'live')
@@ -233,10 +235,10 @@ function writeProgramme() {
     if(state.intent==='paused'||state.selection?.kind!=='video'||state.selection.finished)videoPlayingEvidence=undefined;
     if(state.selection?.kind==='video'&&!state.selection.finished){
         if(state.soundError)streamStatus('Sound could not be safely switched. Pause playback and try again.');
-        else if(state.blocked==='video')streamStatus('Playback needs your permission. Press Play this clip to continue.');
+        else if(state.visual.blocked)streamStatus('Playback needs your permission. Press Play this clip to continue.');
         else if(state.intent==='paused')streamStatus('Playback paused on this device.');
-        else if(state.pending==='video')streamStatus('Preparing video…');
-        else if(state.owner==='video'){
+        else if(state.visual.pending)streamStatus('Preparing video…');
+        else if(state.visual.playing){
             streamStatus(videoPlaying?'Playing clip.':'Video ready. Waiting for playback…');
         }
     }
@@ -247,7 +249,7 @@ function writeProgramme() {
     const pos = $('programme-position');
     if (pos) {
         const age = selection ? formatProgrammeAge(position, status?.recordingId && typeof status.receivedEdgeMs === 'number' ? { recordingId: status.recordingId, edgeMs: Math.floor(status.receivedEdgeMs) } : undefined) : undefined;
-        pos.textContent = selection ? selection.finished ? finishedClipStatus(selection.finishReason, terminalConsumed) : age === 'Position unknown' ? 'Earlier highlight · programme position unknown' : `Earlier highlight ends ${age}` : state.owner === 'live' ? 'Following the latest received sound. Match minute is supplied separately.' : 'Programme position unknown.';
+        pos.textContent = selection ? selection.finished ? (selection.kind === 'video' ? pictureFinished(selection.finishReason) : finishedClipStatus(selection.finishReason, terminalConsumed)) : age === 'Position unknown' ? 'Earlier highlight · programme position unknown' : `Earlier highlight ends ${age}` : state.owner === 'live' ? 'Following the latest received sound. Match minute is supplied separately.' : 'Programme position unknown.';
     }
     for(const id of ['video-programme-position','audio-programme-position']){const label=$(id);if(label)label.textContent=pos?.textContent||'Programme position unknown.'}
     const score = $('programme-score-age'), latestScore = matchRoom.score();
@@ -275,13 +277,13 @@ function syncProgrammeLive(){
  else deliveryPolicy.setLiveAudio({required:false});
  viewer.setAutomaticHeld(deliveryPolicy.liveAudioHealth(performance.now()).critical);
  programme.setLive({sourceId:epoch,available:buffered.length>0,decodable:buffered.length>0&&!status?.joiningLatest&&!!status?.native&&!['error','closed','ended'].includes(status.native.state),connected:!!liveAudioRoom?.currentHead(),startReady:status?.startReady??false,positionExpired:!!status?.positionExpired});
- if(audioPlayer.origin==='auto'&&programme.state.intent==='live'&&programme.state.live.available&&programme.state.live.decodable&&programme.state.live.connected&&programme.state.live.startReady!==false&&!programme.state.live.positionExpired){if(programmeAudioToken)programme.clipEnded(programmeAudioToken);audioPlayer.stop('Live sound is available again.')};
+ if(audioPlayer.origin==='auto'&&programme.state.intent==='live'&&programme.state.live.available&&programme.state.live.decodable&&!programme.state.live.positionExpired){if(programmeAudioToken)programme.clipEnded(programmeAudioToken);audioPlayer.stop('Live sound is available again.')};
 }
 
 function programmeSelected(kind:ClipKind,id:string,origin:'auto'|'manual'){const token=programme.selectClip(kind,id,origin);if(kind==='video')programmeVideoToken=token;else programmeAudioToken=token;return token}
-function programmeReady(kind:ClipKind,id:string,origin:'auto'|'manual'){let token=kind==='video'?programmeVideoToken:programmeAudioToken;const selection=programme.state.selection;if(!token||selection?.token!==token||selection.id!==id)token=programmeSelected(kind,id,origin);if(token)programme.clipReady(token)}
+function programmeReady(kind:ClipKind,id:string,origin:'auto'|'manual'){let token=kind==='video'?programmeVideoToken:programmeAudioToken;const selection=programme.state.selection;if(!token||selection?.token!==token||selection.id!==id)token=programmeSelected(kind,id,origin);if(token)programme.clipReady(token);return token}
 function programmeEnd(kind:ClipKind,id:string,reason:'ended'|'error'){const token=kind==='video'?programmeVideoToken:programmeAudioToken;if(token&&programme.state.selection?.id===id){if(reason==='ended')programme.clipEnded(token);else programme.clipError(token)}}
-function programmePause(kind:ClipKind){if(programme.state.owner===kind){explicitProgrammePause=true;programme.pause();return false}return true}
+function programmePause(kind:ClipKind){if(kind==='video'){if(programme.state.intent==='paused')return true;programme.pauseVisual();return false}if(programme.state.owner===kind){explicitProgrammePause=true;programme.pause();return false}return true}
 function programmeResume(){programme.resume()}
 function requestTimelineClip(id:string,action:'get'|'play'|'skip',presentation?:Parameters<typeof viewer.request>[2]){
  if(action==='play')audioPlayer.stop();viewer.request(id,action,presentation);
@@ -317,16 +319,20 @@ function writeStreamControls(){
  const hold=role==='viewer'&&roomProfile===CHAT_ROOM_PROFILE&&ws?.readyState===WebSocket.OPEN&&viewer.enabled&&viewer.mode==='highlights'&&!viewer.suspended&&!viewer.held&&!viewer.userPaused&&!viewer.canResume&&!viewer.hasManualIntent&&!viewer.ownership&&viewer.automaticWait?.reason==='delivery-budget';timelineView.setDeliveryHold($('delivery-hold-note'),!!hold);
  const start=$<HTMLButtonElement>('watch-start'),pause=$<HTMLButtonElement>('watch-stop'),p=programme.state;
  const needsPlay=p.intent==='paused'||!!p.blocked;
- start.hidden=!needsPlay&&(audioPlayer.ownsPlayback?!audioPlayer.canResume:viewer.enabled&&!viewer.userPaused);start.textContent=audioPlayer.ownsPlayback?'Resume audio':p.blocked?'Play sound':'Resume clips';pause.textContent=audioPlayer.ownsPlayback?'Pause audio':'Pause clips';pause.hidden=!needsPlay&&(audioPlayer.ownsPlayback?audioPlayer.canResume:!viewer.enabled);if(needsPlay)pause.hidden=true;if(p.blocked&&p.selection?.ready&&!p.selection.finished){start.hidden=true;if(p.intent!=='paused')pause.hidden=false}
+ start.hidden = p.intent !== 'paused' && !p.blocked && (viewer.enabled || !!p.owner || !!p.pending);
+ start.textContent = p.intent === 'paused' && explicitProgrammePause ? 'Resume stream' : p.blocked ? 'Play sound' : 'Start stream';
+ pause.textContent = 'Pause stream';
+ pause.hidden = p.intent === 'paused' || (!viewer.enabled && !p.owner && !p.pending);
+
  const resume=$<HTMLButtonElement>('audio-resume'),canResumeAudio=audioPlayer.canResume||(p.selection?.kind==='audio'&&!p.selection.finished&&needsPlay);resume.hidden=!canResumeAudio;resume.disabled=!canResumeAudio;
- const videoResume=$<HTMLButtonElement>('watch-resume'),canResumeVideo=viewer.canResume||(p.selection?.kind==='video'&&!p.selection.finished&&needsPlay);if(videoResume){videoResume.hidden=!canResumeVideo;videoResume.disabled=!canResumeVideo;}
- for(const [id,kind] of [['watch-pause-current','video'],['audio-pause-current','audio']] as const){const nearby=$<HTMLButtonElement>(id);if(nearby){nearby.hidden=needsPlay||(p.owner!==kind&&p.pending!==kind);nearby.disabled=nearby.hidden}}
+ const videoResume=$<HTMLButtonElement>('watch-resume'),canResumeVideo=p.intent!=='paused'&&(viewer.canResume||(p.selection?.kind==='video'&&!p.selection.finished&&p.visual.blocked));if(videoResume){videoResume.hidden=!canResumeVideo;videoResume.disabled=!canResumeVideo;}
+ for(const [id,kind] of [['watch-pause-current','video'],['audio-pause-current','audio']] as const){const nearby=$<HTMLButtonElement>(id);if(nearby){nearby.hidden=needsPlay||(kind==='video'?(!p.visual.playing&&!p.visual.pending):(p.owner!==kind&&p.pending!==kind));nearby.disabled=nearby.hidden}}
  const button=$<HTMLButtonElement>('stream-sound');
  button.textContent=streamSoundEnabled?'Mute sound':'Enable sound';
  button.setAttribute('aria-pressed',String(streamSoundEnabled));
  for(const id of ['video-sound','audio-sound']){const alias=$<HTMLButtonElement>(id);alias.textContent=button.textContent;alias.setAttribute('aria-pressed',String(streamSoundEnabled));alias.disabled=button.disabled}
  button.disabled=false;
- const note=$('stream-sound-note');if(note)note.textContent=streamSoundEnabled?'Sound is enabled. A silent clip or browser permission can still prevent audio.':'Clips start muted. Enable sound when you want to listen.';
+ const note=$('stream-sound-note');if(note)note.textContent=streamSoundEnabled?'Sound is enabled. Earlier video is muted while live sound continues when available.':'Earlier video stays muted. Enable sound to listen to live sound or a selected audio clip.';
 }
 const transcripts=createTranscriptRoom(entry=>{if(timeline.addTranscript(entry))timelineView.announce('transcript')});
 // Reuse one signer queue across source changes; cancellation must not create parallel signing.
@@ -434,11 +440,11 @@ type ClipCapture={generation:number;request:number;controller:AbortController;re
 let clipCapture:ClipCapture|undefined;
 let lastClipCount=0,storageRequest=0,storageDeleting=false;
 let storageMessage='Temporary browser copies are off. Clips use memory only.';
-const viewer=createClipViewer({delivery:()=>deliveryPolicy,cards:()=>clips.list(),has:id=>clips.has(id),available:id=>clips.available(id),download:(id,signal,onProgress,localOnly)=>clips.download(id,signal,onProgress,localOnly),current:()=>!!role&&roomProfile===CHAT_ROOM_PROFILE&&ws?.readyState===WebSocket.OPEN,busy:()=>clips.busy||!!clipCapture,beforeAutomaticPlay:()=>mayStartAutomaticVideo(),onAutomaticEnd:()=>{if(!readingVideoFocus)director.start()},onReplayAccepted:()=>director.cancel(),onPlaybackStart:()=>director.cancel(),programmeSelect:(id,action)=>{if(action==='play')programmeSelected('video',id,'manual');else if(programmeVideoToken)programme.skipClip(programmeVideoToken)},programmeReady:(id,origin)=>programmeReady('video',id,origin),programmeEnd:(id,why)=>programmeEnd('video',id,why),programmePause:()=>programmePause('video'),programmeResume,beforeClear:()=>{if($('clip-player')?.contains(document.activeElement)||$('clip-playback')?.contains(document.activeElement)){try{$('timeline-latest').focus({preventScroll:true})}catch{$('timeline-latest').focus()}}timelineView.layoutMedia(()=>clipStage.park());},video:clipVideo,status:streamStatus,transfer:text=>{const el=$('watch-transfer');if(el)el.textContent=text},changed:()=>{queueMicrotask(()=>{const resume=$<HTMLButtonElement>('watch-resume');if(resume){const p=programme.state,can=viewer.canResume||(p.selection?.kind==='video'&&!p.selection.finished&&(p.intent==='paused'||!!p.blocked));resume.disabled=!can;resume.hidden=!can}renderClips()})}});
+const viewer=createClipViewer({delivery:()=>deliveryPolicy,cards:()=>clips.list(),has:id=>clips.has(id),available:id=>clips.available(id),download:(id,signal,onProgress,localOnly)=>clips.download(id,signal,onProgress,localOnly),current:()=>!!role&&roomProfile===CHAT_ROOM_PROFILE&&ws?.readyState===WebSocket.OPEN,busy:()=>clips.busy||!!clipCapture,beforeAutomaticPlay:()=>mayStartAutomaticVideo(),onAutomaticEnd:()=>{if(!readingVideoFocus)director.start()},onReplayAccepted:()=>director.cancel(),onPlaybackStart:()=>director.cancel(),programmeSelect:(id,action)=>{if(action==='play')programmeSelected('video',id,'manual');else if(programmeVideoToken)programme.skipClip(programmeVideoToken)},programmeReady:(id,origin)=>programmeReady('video',id,origin),programmeClear:token=>programme.clearVisual(token),programmeEnd:(id,why)=>programmeEnd('video',id,why),programmePause:()=>programmePause('video'),programmeResume:()=>programme.resumeVisual(),beforeClear:()=>{if($('clip-player')?.contains(document.activeElement)||$('clip-playback')?.contains(document.activeElement)){try{$('timeline-latest').focus({preventScroll:true})}catch{$('timeline-latest').focus()}}timelineView.layoutMedia(()=>clipStage.park());},video:clipVideo,status:streamStatus,transfer:text=>{const el=$('watch-transfer');if(el)el.textContent=text},changed:()=>{queueMicrotask(()=>{const resume=$<HTMLButtonElement>('watch-resume');if(resume){const p=programme.state,can=p.intent!=='paused'&&(viewer.canResume||(p.selection?.kind==='video'&&!p.selection.finished&&p.visual.blocked));resume.disabled=!can;resume.hidden=!can}renderClips()})}});
 const audioPlayer=createClipAudioPlayer({delivery:()=>deliveryPolicy,has:id=>audioAssets.has(id),cards:()=>audioAssets.list(),current:()=>!!role&&roomProfile===CHAT_ROOM_PROFILE&&ws?.readyState===WebSocket.OPEN,usable:id=>audioAssets.has(id)||audioAssets.available(id)>0,download:(id,signal,localOnly)=>audioAssets.download(id,signal,localOnly),audio:clipAudio,
  acquire:(id,origin)=>{if(origin==='auto')director.cancel();else director.veto();if(origin!=='auto')viewer.request(id,'skip');viewer.setHeld(true)},release:()=>viewer.setHeld(false),
  onAutomaticEnd:()=>director.start(),
- programmeSelect:(id,origin)=>{programmeSelected('audio',id,origin)},programmeReady:(id,origin)=>programmeReady('audio',id,origin),programmeEnd:(id,why)=>programmeEnd('audio',id,why),programmePause:()=>programmePause('audio'),programmeResume,
+ programmeSelect:(id,origin)=>programmeSelected('audio',id,origin)!==undefined,programmeReady:(id,origin)=>programmeReady('audio',id,origin),programmeEnd:(id,why)=>programmeEnd('audio',id,why),programmePause:()=>programmePause('audio'),programmeResume,
  onUserPause:()=>{director.veto();viewer.stop();viewer.setHeld(true)},
  onUserPlay:()=>{if(viewer.userPaused&&$<HTMLInputElement>('stream-video-auto').checked){viewer.setHeld(true);viewer.start('highlights')}},
  beforeClear:()=>{if($('audio-playback')?.contains(document.activeElement)){try{$('timeline-latest').focus({preventScroll:true})}catch{$('timeline-latest').focus()}}audioStage.park()},
@@ -650,7 +656,7 @@ function stopWatching(){
  director.reset();followingDiagnostic(()=>{if(config?.testMode)lastDirectorReason='watch-stop'});
  if(audioPlayer.origin==='auto')audioPlayer.stop();
  $<HTMLInputElement>('stream-video-auto').checked=false;
- viewer.stop();traceFollowing('watch-stop');
+ viewer.stop();if(programmeVideoToken)programme.clearVisual(programmeVideoToken);traceFollowing('watch-stop');
  clipStage.park();
 }
 function startStreamWatching(){
@@ -678,7 +684,7 @@ function renderClipContext(){
  $('clip-context-heading').textContent=text.heading;$('clip-context-caption').textContent=text.caption;$('clip-context-time').textContent=text.timing;$('clip-context-source').textContent=text.provenance;
 }
 function adaptStreamMedia(){
- if(programme.state.live.available&&programme.state.live.connected&&programme.state.live.decodable&&!programme.state.live.positionExpired)return;
+ if(programme.state.live.available&&programme.state.live.decodable&&!programme.state.live.positionExpired)return;
  if(!streamSoundEnabled||director.waiting||!role||roomProfile!==CHAT_ROOM_PROFILE||!viewer.enabled||viewer.suspended||viewer.userPaused||viewer.hasManualIntent||viewer.ownership||audioPlayer.ownsPlayback)return;
  const waiting=viewer.automaticWait;if(!waiting)return;
  const candidates=audioAssets.list().filter(c=>c.expiresAtMs>Date.now()&&(audioAssets.has(c.clipId)||audioAssets.available(c.clipId)>0)).sort((a,b)=>b.issuedAtMs-a.issuedAtMs);
@@ -720,7 +726,7 @@ $('moments-stop-global').onclick=()=>moments.stop('Match story recording stopped
 $('moments-stop').onclick=()=>moments.stop('Match story recording stopped. Earlier shared clips remain available until they expire.');
 $('clip-still-opt-in').onchange=()=>clipStillController.enable($<HTMLInputElement>('clip-still-opt-in').checked);
 $('clip-pictures-auto').onchange=()=>pictures.enableAuto($<HTMLInputElement>('clip-pictures-auto').checked);
-$('watch-start').onclick=()=>{explicitProgrammePause=false;const state=programme.state;if(!audioPlayer.ownsPlayback&&!viewer.selection&&state.selection?.finished){viewer.releaseManualHold();programme.backToLive()}else if(state.intent==='paused'||state.blocked)programme.resume();if(audioPlayer.ownsPlayback){director.rearm();audioPlayer.resume()}else startStreamWatching()};
+$('watch-start').onclick=()=>{const state=programme.state,wasExplicitPause=explicitProgrammePause;explicitProgrammePause=false;if(state.intent==='paused'&&wasExplicitPause){programme.resume();return}if(!audioPlayer.ownsPlayback&&!viewer.selection&&state.selection?.finished){viewer.releaseManualHold();programme.backToLive()}else if(state.intent==='paused'||state.blocked)programme.resume();if(audioPlayer.ownsPlayback){director.rearm();audioPlayer.resume()}else startStreamWatching()};
 $('audio-resume').onclick=()=>{director.rearm();audioStage.follow();audioPlayer.resume();audioStage.reveal()};
 $('audio-stop').onclick=()=>{explicitProgrammePause=true;programme.pause();if(programmeAudioToken)programme.skipClip(programmeAudioToken);audioPlayer.stop('Audio stopped.')};
 $('stream-audio-jump').onclick=()=>{director.rearm();audioStage.reveal()};
@@ -730,7 +736,7 @@ $('stream-video-auto').onchange=()=>{
 };
 function setStreamSound(enable:boolean){
  streamSoundEnabled=enable;synchronisingSound=true;
- try{const owner=programme.state.owner;for(const [kind,media] of [['live',liveAudio],['video',clipVideo],['audio',clipAudio]] as const){media.muted=!enable||owner!==kind||(kind==='live'&&role==='host');if(!media.muted&&media.volume===0)media.volume=1;}}finally{synchronisingSound=false;}
+ try{const owner=programme.state.owner;for(const [kind,media] of [['live',liveAudio],['video',clipVideo],['audio',clipAudio]] as const){media.muted=kind==='video'||!enable||owner!==kind||(kind==='live'&&role==='host');if(!media.muted&&media.volume===0)media.volume=1;}}finally{synchronisingSound=false;}
  renderStreamControls();
 }
 function toggleStreamSound(){
@@ -744,7 +750,7 @@ function toggleStreamSound(){
 }
 $('stream-sound').onclick=toggleStreamSound;
 for(const id of ['video-sound','audio-sound'])$(id).onclick=toggleStreamSound;
-clipVideo.addEventListener('playing',()=>{const state=programme.state,selection=state.selection;if(selection?.kind!=='video'||selection.finished||state.owner!=='video'&&state.pending!=='video'||clipVideo.paused||clipVideo.ended||clipVideo.readyState<3||!clipVideo.src||clipVideo.currentSrc!==clipVideo.src)return;videoPlayingEvidence={token:selection.token,src:clipVideo.src};renderProgramme()});
+clipVideo.addEventListener('playing',()=>{const state=programme.state,selection=state.selection;if(selection?.kind!=='video'||selection.finished||!state.visual.playing&&!state.visual.pending||clipVideo.paused||clipVideo.ended||clipVideo.readyState<3||!clipVideo.src||clipVideo.currentSrc!==clipVideo.src)return;videoPlayingEvidence={token:selection.token,src:clipVideo.src};renderProgramme()});
 for(const event of ['waiting','pause','ended','emptied','error'] as const)clipVideo.addEventListener(event,()=>{
  const evidence=videoPlayingEvidence,selection=programme.state.selection;
  if(!evidence||selection?.kind!=='video'||selection.token!==evidence.token||clipVideo.src!==evidence.src)return;
@@ -753,7 +759,7 @@ for(const event of ['waiting','pause','ended','emptied','error'] as const)clipVi
  if(relevant){videoPlayingEvidence=undefined;renderProgramme()}
 });
 for(const media of [clipVideo,clipAudio,liveAudio])media.addEventListener('volumechange',()=>{if(synchronisingSound)return;const kind=media===clipVideo?'video':media===clipAudio?'audio':'live';if(programme.state.owner===kind)setStreamSound(!media.muted&&media.volume>0);else if(!media.muted)programmeMute(media,true,kind==='live')});
-for(const [kind,media] of [['live',liveAudio],['video',clipVideo],['audio',clipAudio]] as const){media.addEventListener('pause',()=>{if(kind==='live'&&media.paused&&!media.ended&&programme.state.owner===kind){explicitProgrammePause=true;programme.pause()}});media.addEventListener('play',()=>{if(programme.state.pending===kind||programme.state.owner===kind)return;programmeMute(media,true,kind==='live');try{media.pause()}catch{}})}
+for(const [kind,media] of [['live',liveAudio],['video',clipVideo],['audio',clipAudio]] as const){media.addEventListener('pause',()=>{if(kind==='live'&&media.paused&&!media.ended&&programme.state.owner===kind){explicitProgrammePause=true;programme.pause()}});media.addEventListener('play',()=>{if(kind==='video'?(programme.state.visual.pending||programme.state.visual.playing):(programme.state.pending===kind||programme.state.owner===kind))return;programmeMute(media,true,kind==='live');try{media.pause()}catch{}})}
 function backToProgrammeLive(){const status=liveAudioViewer?.status();if(role==='viewer'&&status?.sourceState==='ended'&&status?.native?.state==='ended'&&!programme.state.selection&&!viewer.selection&&!audioPlayer.ownsPlayback)return;explicitProgrammePause=false;const selected=viewer.selection;if(selected)viewer.request(selected.clipId,'skip');if(audioPlayer.ownsPlayback)audioPlayer.stop();viewer.releaseManualHold();if(status?.positionExpired||status?.state==='error'||!!status?.failureClass&&!status.native){liveAudioViewer?.rejoin();syncProgrammeLive()}programme.backToLive()}
 $('programme-back-live').onclick=backToProgrammeLive;
 for(const id of ['video-back-live','audio-back-live'])$(id).onclick=backToProgrammeLive;
@@ -772,8 +778,8 @@ function followLatestStream(){
  traceFollowing('follow-latest');
 }
 $('timeline-latest').addEventListener('click',followLatestStream);
-$('watch-stop').onclick=()=>{explicitProgrammePause=true;programme.pause();if(audioPlayer.ownsPlayback)audioPlayer.pause();else stopWatching()};
-const videoPauseCurrent=$<HTMLButtonElement>('watch-pause-current');if(videoPauseCurrent)videoPauseCurrent.onclick=()=>{explicitProgrammePause=true;director.veto();programme.pause()};
+$('watch-stop').onclick=()=>{explicitProgrammePause=true;director.veto();programme.pause()};
+const videoPauseCurrent=$<HTMLButtonElement>('watch-pause-current');if(videoPauseCurrent)videoPauseCurrent.onclick=()=>{director.veto();programme.pauseVisual()};
 const audioPauseCurrent=$<HTMLButtonElement>('audio-pause-current');if(audioPauseCurrent)audioPauseCurrent.onclick=()=>{explicitProgrammePause=true;director.veto();programme.pause();audioPlayer.pause()};
 $('watch-resume').onclick=()=>{director.rearm();audioPlayer.stop();clipStage.follow();viewer.resume();clipStage.reveal()};
 $('clip-caption-opt-in').onchange=()=>{clipCaptionController.enable($<HTMLInputElement>('clip-caption-opt-in').checked);speechReadiness.update(transcriptSource)};

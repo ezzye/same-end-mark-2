@@ -72,8 +72,20 @@ test('blocked play exposes explicit controls and an obsolete native play cannot 
  const f=await fixture(),video=f.elements('clip-player');f.api.connect();f.elements('watch-start').onclick();
  const card={clipId:'id',expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.available=()=>1;f.room.download=async()=>[Uint8Array.of(1)];
  video.play=()=>Promise.reject(Error('blocked'));f.api.request('id','play');await tick();video.dispatchEvent(new Event('canplay'));await tick();
- assert.equal(f.api.programme().blocked,'video');assert.equal(f.elements('watch-start').hidden,true);assert.equal(f.elements('watch-resume').hidden,false);assert.equal(video.controls,false);
+ assert.equal(f.api.programme().visual.blocked,true);assert.equal(f.elements('watch-start').hidden,true);assert.equal(f.elements('watch-resume').hidden,false);assert.equal(video.controls,false);
  f.elements('watch-stop').onclick();video.paused=false;video.dispatchEvent(new Event('play'));await tick();
- assert.equal(f.api.programme().intent,'paused');assert.equal(video.paused,true);assert.equal(video.muted,true);
+ assert.equal(f.api.programme().intent,'paused');assert.equal(f.api.programme().selection.id,'id');assert.equal(video.paused,true);assert.equal(video.muted,true);
+ await f.api.leave();
+});
+
+test('stream pause preserves the mounted picture while picture pause does not pause the stream',async()=>{
+ const f=await fixture(),video=f.elements('clip-player');f.api.connect();f.elements('watch-start').onclick();
+ const card={clipId:'id',expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.available=()=>1;f.room.download=async()=>[Uint8Array.of(1)];
+ video.play=()=>{video.paused=false;return Promise.resolve()};f.api.request('id','play');await tick();video.dispatchEvent(new Event('canplay'));await tick();video.currentTime=12;
+ f.elements('watch-pause-current').onclick();assert.equal(f.api.programme().intent,'live');assert.equal(f.api.programme().visual.playing,false);assert.equal(video.currentTime,12);
+ f.elements('watch-resume').onclick();await tick();assert.equal(f.api.programme().visual.playing,true);
+ const src=video.src;f.elements('watch-stop').onclick();assert.equal(f.api.programme().intent,'paused');assert.equal(video.src,src);assert.equal(video.currentTime,12);assert.equal(video.paused,true);
+ globalThis.HTMLElement=Element;f.elements('timeline-latest').dispatchEvent(new Event('click'));assert.equal(f.api.programme().intent,'paused');
+ f.elements('watch-start').onclick();await tick();assert.equal(f.api.programme().intent,'live');assert.equal(video.src,src);assert.equal(video.currentTime,12);assert.equal(video.paused,false);
  await f.api.leave();
 });

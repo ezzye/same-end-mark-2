@@ -20,13 +20,13 @@ function fixture(observer) {
  return {p,e:elements,calls};
 }
 async function startLive(f) { f.p.setLive(live()); f.p.backToLive(); f.e.live.attempts.at(-1).resolve(); await tick(); }
-test('live survives download and resumes at newest received audio after automatic clip', async()=>{
- const f=fixture(); await startLive(f);
- const t=f.p.selectClip('video','v1','auto'); assert(t); assert.equal(f.p.state.owner,'live'); assert.equal(f.e.live.muted,false);
- f.p.clipReady(t); assert.equal(f.e.live.muted,true); assert.equal(f.p.state.pending,'video');
- f.e.video.attempts[0].resolve(); await tick(); assert.equal(f.p.state.owner,'video');
- f.p.setLive(live('one',{connected:false})); f.p.clipEnded(t); assert.equal(f.e.live.seeks,2); // first Back to live and return
- f.e.live.attempts.at(-1).resolve(); await tick(); assert.equal(f.p.state.owner,'live'); assert.equal(f.e.video.muted,true);
+test('live playhead is untouched throughout automatic and manual video lifecycle', async()=>{
+ for (const origin of ['auto','manual']) for (const end of ['clipEnded','clipError','skipClip']) {
+  const f=fixture(); await startLive(f); const before=f.calls.filter(c=>c==='live:pause'||c==='live:seek'||c==='live:play').length;
+  const t=f.p.selectClip('video','v',origin); f.p.clipReady(t); assert.equal(f.p.state.owner,'live'); assert.equal(f.p.state.visual.pending,true); assert.equal(f.e.live.muted,false);
+  f.e.video.attempts[0].resolve(); await tick(); assert.equal(f.p.state.visual.playing,true); assert.equal(f.e.video.muted,true); f.p[end](t);
+  assert.equal(f.p.state.owner,'live'); assert.equal(f.calls.filter(c=>c==='live:pause'||c==='live:seek'||c==='live:play').length,before);
+ }
 });
 test('manual end, skip and error never restore live; explicit back starts synchronously',async()=>{
  for(const end of ['clipEnded','skipClip','clipError']) {
@@ -52,7 +52,7 @@ test('late native starts cannot unmute or restart obsolete target, including sam
 test('stale events for the same clip cannot affect its replacement',async()=>{
  const f=fixture(); await startLive(f); const old=f.p.selectClip('video','same','manual'); const current=f.p.selectClip('video','same','manual');
  f.p.clipReady(old); f.p.clipEnded(old); assert.equal(f.e.video.attempts.length,0); assert.equal(f.p.state.selection.token,current);
- f.p.clipReady(current); f.e.video.attempts[0].resolve(); await tick(); f.p.clipError(old); assert.equal(f.p.state.owner,'video');
+ f.p.clipReady(current); f.e.video.attempts[0].resolve(); await tick(); f.p.clipError(old); assert.equal(f.p.state.owner,'live'); assert.equal(f.p.state.visual.playing,true);
 });
 test('rejected autoplay is visible and retries only on explicit action; observer failures are isolated',async()=>{
  const f=fixture(()=>{throw Error('observer');}); f.p.setLive(live()); f.p.backToLive(); f.e.live.attempts[0].reject(Error('blocked')); await tick();
@@ -63,8 +63,8 @@ test('rejected autoplay is visible and retries only on explicit action; observer
 
 test('manual adoption keeps the current token, play state and prevents automatic return',async()=>{
  const f=fixture();await startLive(f);const token=f.p.selectClip('video','v','auto');f.p.clipReady(token);f.e.video.attempts[0].resolve();await tick();const before=f.calls.length;
- assert(f.p.canTakeManualControl('video','v',token));assert(f.p.takeManualControl('video','v',token));assert.equal(f.calls.length,before);assert.equal(f.p.state.owner,'video');assert.equal(f.p.state.selection.token,token);assert.equal(f.p.state.selection.origin,'manual');
- f.p.clipEnded(token);assert.equal(f.p.state.intent,'manual');assert.equal(f.e.live.attempts.length,1);
+ assert(f.p.canTakeManualControl('video','v',token));assert(f.p.takeManualControl('video','v',token));assert.equal(f.calls.length,before);assert.equal(f.p.state.owner,'live');assert.equal(f.p.state.visual.playing,true);assert.equal(f.p.state.selection.token,token);assert.equal(f.p.state.selection.origin,'manual');
+ f.p.clipEnded(token);assert.equal(f.p.state.intent,'live');assert.equal(f.e.live.attempts.length,1);
 });
 test('paused manual adoption keeps pause and stale, pending or replaced tokens cannot adopt',async()=>{
  const f=fixture();await startLive(f);const old=f.p.selectClip('video','v','auto');assert.equal(f.p.takeManualControl('video','v',old),false);f.p.clipReady(old);f.e.video.attempts[0].resolve();await tick();f.p.pause();const before=f.calls.length;
@@ -83,8 +83,9 @@ test('startup reserve gates only a new live start; ordinary dips do not stop its
 });
 test('pause, source replacement and automatic return remain fenced during reserve building',async()=>{
  const f=fixture();f.p.setLive(live('one',{startReady:false}));f.p.backToLive();f.p.pause();f.p.setLive(live('two',{startReady:true}));assert.equal(f.e.live.attempts.length,0);assert(f.p.state.live.positionExpired);
- f.p.backToLive();f.e.live.attempts[0].resolve();await tick();const t=f.p.selectClip('video','v','auto');f.p.clipReady(t);f.e.video.attempts[0].resolve();await tick();f.p.setLive(live('two',{startReady:false}));f.p.clipEnded(t);assert.equal(f.e.live.attempts.length,1);f.p.setLive(live('two',{startReady:true}));assert.equal(f.e.live.attempts.length,2);
+ f.p.backToLive();f.e.live.attempts[0].resolve();await tick();const t=f.p.selectClip('video','v','auto');f.p.clipReady(t);f.e.video.attempts[0].resolve();await tick();f.p.setLive(live('two',{startReady:false}));f.p.clipEnded(t);assert.equal(f.e.live.attempts.length,1);f.p.setLive(live('two',{startReady:true}));assert.equal(f.e.live.attempts.length,1);
 });
-test('blocked automatic video returns to live once and retains explicit retry state',async()=>{const f=fixture();await startLive(f);const token=f.p.selectClip('video','v','auto');f.p.clipReady(token);f.e.video.attempts[0].reject(Error('blocked'));await tick();assert.equal(f.p.state.blocked,'video');assert.equal(f.e.live.attempts.length,2);f.e.live.attempts[1].resolve();await tick();assert.equal(f.p.state.owner,'live');assert.equal(f.p.state.blocked,'video');f.p.clipReady(token);assert.equal(f.e.video.attempts.length,1);f.p.resume();assert.equal(f.e.video.attempts.length,2);f.e.video.attempts[1].resolve();await tick();assert.equal(f.p.state.owner,'video');assert.equal(f.e.live.muted,true)});
-test('pause while blocked live fallback is pending survives its late native result',async()=>{const f=fixture();await startLive(f);const token=f.p.selectClip('video','v','auto');f.p.clipReady(token);f.e.video.attempts[0].reject(Error('blocked'));await tick();f.p.pause();f.e.live.attempts[1].resolve();await tick();assert.equal(f.p.state.intent,'paused');assert.equal(f.p.state.owner,null);assert.equal(f.e.live.muted,true)});
-test('blocked automatic clip retains live fallback across a live source change',async()=>{const f=fixture();await startLive(f);const token=f.p.selectClip('video','v','auto');f.p.clipReady(token);f.e.video.attempts[0].reject(Error('blocked'));await tick();f.e.live.attempts[1].resolve();await tick();f.p.setLive(live('new'));assert.equal(f.e.live.attempts.length,3);f.e.live.attempts[2].resolve();await tick();assert.equal(f.p.state.owner,'live');assert.equal(f.p.state.blocked,'video');assert.equal(f.e.video.attempts.length,1)});
+test('blocked video leaves live running and retries only on user action',async()=>{const f=fixture();await startLive(f);const token=f.p.selectClip('video','v','auto');f.p.clipReady(token);f.e.video.attempts[0].reject(Error('blocked'));await tick();assert.equal(f.p.state.visual.blocked,true);assert.equal(f.p.state.owner,'live');assert.equal(f.e.live.attempts.length,1);f.p.clipReady(token);assert.equal(f.e.video.attempts.length,1);f.p.resume();f.e.video.attempts[1].resolve();await tick();assert.equal(f.p.state.visual.playing,true);assert.equal(f.e.video.muted,true)});
+test('visual pause preserves live; global pause and resume govern both',async()=>{const f=fixture();await startLive(f);const t=f.p.selectClip('video','v','manual');f.p.clipReady(t);f.e.video.attempts[0].resolve();await tick();const calls=f.e.live.attempts.length;f.p.pauseVisual();assert.equal(f.p.state.owner,'live');assert.equal(f.e.live.attempts.length,calls);f.p.resume();assert.equal(f.e.video.attempts.length,1);f.p.resumeVisual();f.e.video.attempts[1].resolve();await tick();f.p.pause();assert.equal(f.e.live.muted,true);assert.equal(f.e.video.muted,true);f.p.resume();assert.equal(f.e.live.attempts.length,calls+1);f.e.live.attempts.at(-1).resolve();f.e.video.attempts.at(-1).resolve();await tick();assert.equal(f.p.state.owner,'live');assert.equal(f.e.video.muted,true)});
+test('source recovery during video changes only live sound and retains picture',async()=>{const f=fixture();await startLive(f);const t=f.p.selectClip('video','v','auto');f.p.clipReady(t);f.e.video.attempts[0].resolve();await tick();f.p.setLive(live('new'));f.e.live.attempts.at(-1).resolve();await tick();assert.equal(f.p.state.owner,'live');assert.equal(f.p.state.visual.playing,true);assert.equal(f.e.video.muted,true)});
+test('automatic audio is refused while live is usable; manual listening transfers sound',async()=>{const f=fixture();await startLive(f);assert.equal(f.p.selectClip('audio','a','auto'),undefined);assert.equal(f.p.state.owner,'live');const t=f.p.selectClip('audio','a','manual');f.p.clipReady(t);f.e.audio.attempts[0].resolve();await tick();assert.equal(f.p.state.owner,'audio');assert.equal(f.e.live.muted,true);assert.equal(f.e.audio.muted,false)});

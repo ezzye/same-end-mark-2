@@ -15,7 +15,7 @@ type Context = {
   onAutomaticEnd?: () => void;
   onUserPause?: () => void;
   onUserPlay?: () => void;
-  programmeSelect?: (id:string,origin:'auto'|'manual')=>void;
+  programmeSelect?: (id:string,origin:'auto'|'manual')=>boolean | void;
   programmeReady?: (id:string,origin:'auto'|'manual')=>void;
   programmeEnd?: (id:string,reason:'ended'|'error')=>void;
   programmePause?: ()=>boolean;
@@ -163,7 +163,7 @@ export function createClipAudioPlayer(ctx: Context) {
       const decision=policy.decide({kind:'audio',bytes:card.audioDescriptor.lengthBytes,local,atMs:mono()});
       if (!decision.allowed) return false;
       admission={policy,id:decision.reservationId,local,timeout:decision.probeTimeoutMs};
-      ctx.programmeSelect?.(id,'auto');
+      if (ctx.programmeSelect?.(id,'auto') === false) { cancelAdmission(); return false; }
       userPaused=false; origin='auto'; pending=id; waiting=undefined; take(id); pump(); notify(); return true;
     },
     pause() { if (!owned) return; const newlyPaused = !userPaused; paused = userPaused = true; playAttempt++; if (newlyPaused) userEvent(ctx.onUserPause); if (selected) audio.pause(); ctx.status('Audio paused.'); notify(); },
