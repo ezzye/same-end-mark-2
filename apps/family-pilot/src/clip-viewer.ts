@@ -5,7 +5,7 @@ import type {AdaptiveDeliveryPolicy} from './adaptive-delivery';
 type Mode='pictures'|'highlights';
 type ReplayCue={id:string;clipId:string;issuedAtMs:number;expiresAtMs:number};
 type Request={id:string; action:'get'|'play'|'auto'; replay?:ReplayCue; presentation?:ReplayCue; focused?:boolean};
-type Context={cards:()=>ClipCard[]; has:(id:string)=>boolean; available:(id:string)=>number; download:(id:string,signal:AbortSignal,onProgress?:(progress:ClipProgress)=>void,localOnly?:boolean)=>Promise<Uint8Array[]>; delivery?:()=>AdaptiveDeliveryPolicy; current:()=>boolean; busy?:()=>boolean; beforeClear?:()=>void; beforeAutomaticPlay?:()=>boolean; onAutomaticEnd?:()=>void; onReplayAccepted?:()=>void; onPlaybackStart?:()=>void; programmeSelect?:(id:string,action:'play'|'skip')=>void; programmeReady?:(id:string,origin:'auto'|'manual')=>void; programmeEnd?:(id:string,reason:'ended'|'error')=>void; programmePause?:()=>boolean; programmeResume?:()=>void; video:HTMLVideoElement; status:(text:string)=>void; transfer:(text:string)=>void; changed:()=>void; now?:()=>number; monotonic?:()=>number};
+type Context={cards:()=>ClipCard[]; has:(id:string)=>boolean; available:(id:string)=>number; download:(id:string,signal:AbortSignal,onProgress?:(progress:ClipProgress)=>void,localOnly?:boolean)=>Promise<Uint8Array[]>; delivery?:()=>AdaptiveDeliveryPolicy; current:()=>boolean; busy?:()=>boolean; beforeClear?:()=>void; beforeAutomaticPlay?:()=>boolean; onAutomaticEnd?:()=>void; onReplayAccepted?:()=>void; onPlaybackStart?:()=>void; programmeSelect?:(id:string,action:'play'|'skip')=>void; programmeReady?:(id:string,origin:'auto'|'manual')=>number|undefined|void; programmeClear?:(token:number)=>void; programmeEnd?:(id:string,reason:'ended'|'error')=>void; programmePause?:()=>boolean; programmeResume?:()=>void; video:HTMLVideoElement; status:(text:string)=>void; transfer:(text:string)=>void; changed:()=>void; now?:()=>number; monotonic?:()=>number};
 const MIB=1024*1024;
 // A single bounded extension for a cold video probe with substantial, recent
 // peer-verified progress. Partial bytes do not train the delivery estimate.
@@ -22,7 +22,7 @@ export function createClipViewer(ctx:Context){
  let epoch=0, enabled=false, mode:Mode='pictures', suspended=false, held=false, automaticHeld=false, manualHold=false, paused=false, blocked=false, userPaused=false;
  let active:{request:Request;abort:AbortController;local:boolean;idleTimer?:ReturnType<typeof setTimeout>;totalTimer?:ReturnType<typeof setTimeout>;expiryTimer?:ReturnType<typeof setTimeout>}|undefined, pending:Request|undefined, scheduled=false;
  let ready:{request:Request;card:ClipCard;signature:string;stamp:number;chunks:Uint8Array[];timer:ReturnType<typeof setTimeout>}|undefined;
- let current:{id:string;origin:'auto'|'manual';replay?:ReplayCue;presentation?:ReplayCue;url:string;expires:number;timer:ReturnType<typeof setTimeout>;handlers:Array<[string,EventListener]>;promote:()=>void;canPromote:()=>boolean}|undefined;
+ let current:{id:string;origin:'auto'|'manual';replay?:ReplayCue;presentation?:ReplayCue;url:string;programmeToken?:number;expires:number;timer:ReturnType<typeof setTimeout>;handlers:Array<[string,EventListener]>;promote:()=>void;canPromote:()=>boolean}|undefined;
  let replayConsumed=new Map<string,number>(), consumed=new Set<string>(), seen=new Set<string>(), failed=new Map<string,number>(), reservations:{at:number;bytes:number}[]=[];
  let lastTransfer='',progressTransfer='',newestAutomatic=-Infinity;
  let automaticWait:{clipId:string;reason:string;retryAtMs:number}|undefined;
@@ -34,7 +34,7 @@ export function createClipViewer(ctx:Context){
  const card=(id:string)=>ctx.cards().find(x=>x.clipId===id&&x.expiresAtMs>now());
  const valid=(stamp:number,id:string,signal?:AbortSignal)=>stamp===epoch&&!suspended&&ctx.current()&&!signal?.aborted&&!!card(id);
  function clearPlayer(){
-  playAttempt++;const old=current;current=undefined;if(!old)return;ctx.beforeClear?.();
+  playAttempt++;const old=current;current=undefined;if(!old)return;if(old.programmeToken!==undefined)ctx.programmeClear?.(old.programmeToken);ctx.beforeClear?.();
   clearTimeout(old.timer);for(const [name,handler] of old.handlers)video.removeEventListener(name,handler);
   suppressPause=true;try{video.pause();video.removeAttribute('src');video.load()}catch{}suppressPause=false;
   video.classList.add('hidden');URL.revokeObjectURL(old.url);
@@ -199,7 +199,7 @@ export function createClipViewer(ctx:Context){
    on('error',()=>{if(!owned()||!video.error)return;ctx.programmeEnd?.(c.clipId,'error');blocked=true;say('Clip could not play. Choose another clip or try again.');notify()});
    const expiry=setTimeout(()=>{if(current?.url!==url||stamp!==epoch)return;ctx.programmeEnd?.(c.clipId,'error');consumed.add(c.clipId);clearPlayer();say('Clip expired.');observe();notify();schedule()},Math.max(0,c.expiresAtMs-now()));
    current={id:c.clipId,origin:request.action==='auto'?'auto':'manual',replay:request.replay,presentation:request.presentation,url,expires:c.expiresAtMs,timer:expiry,handlers,promote:()=>{request.action='play'},canPromote:owned};
-   if(ctx.programmeReady){on('canplay',()=>{if(owned())ctx.programmeReady?.(c.clipId,current!.origin)});video.preload='auto';}
+   if(ctx.programmeReady){on('canplay',()=>{if(owned()){const token=ctx.programmeReady?.(c.clipId,current!.origin);if(typeof token==='number'&&owned())current!.programmeToken=token}});video.preload='auto';}
    video.src=url;video.classList.remove('hidden');
    if(ctx.programmeReady){notify();return;}
    try{const attempt=++playAttempt,playing=video.play();void Promise.resolve(playing).then(()=>{if(owned()&&attempt===playAttempt){paused=false;blocked=false;say('Playing clip.');notify()}},()=>{if(owned()&&attempt===playAttempt){blocked=true;paused=true;say('Playback needs your permission. Press Play this clip to play this ready clip.');notify()}})}catch{if(owned()){blocked=true;paused=true;say('Playback needs your permission. Press Play this clip to play this ready clip.')}}
@@ -245,8 +245,17 @@ export function createClipViewer(ctx:Context){
     const item=completedFocus.get(key);
     if(item&&item.clipId===id){if(item.replayId)replayConsumed.delete(item.replayId);else consumed.delete(item.clipId);completedFocus.delete(key);departedFocus.delete(key);if(lastEndedFocusKey===key)lastEndedFocusKey=undefined}
    }
-   if(!focusManaged&&id&&(current?.origin==='auto'&&current.id===id||active?.request.action==='auto'&&active.request.id===id)&&((current?.presentation?.id||active?.request.presentation?.id)===presentation?.id)){focusManaged=true;focusKey=key;if(pending?.action==='auto')pending=undefined;deferredAuto=undefined;return}
+   const matchesCurrent=current?.origin==='auto'&&current.id===id&&current.presentation?.id===presentation?.id;
+   const matchesActive=active?.request.action==='auto'&&active.request.id===id&&active.request.presentation?.id===presentation?.id;
+   const matchesReady=ready?.request.action==='auto'&&ready.request.id===id&&ready.request.presentation?.id===presentation?.id;
+   if(id&&(matchesCurrent||matchesActive||matchesReady)){focusManaged=true;focusKey=key;if(pending?.action==='auto')pending=undefined;deferredAuto=undefined;return}
    focusManaged=true;focusKey=key;
+   // Leaving the visible card is not an instruction to discard useful media.
+   // Keep its source, position and any retrieval until another card actually
+   // wins focus (or an explicit action ends it). The focus controller still
+   // records the departure, so an offscreen ready clip cannot start and a
+   // completed clip can be replayed after a deliberate return.
+   if(!id){notify();return}
    const previous=current?.origin==='auto'?current.id:undefined;
    if(previous){if(current?.replay)replayConsumed.delete(current.replay.id);ctx.programmeEnd?.(previous,'ended')}
    invalidate();
