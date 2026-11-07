@@ -22,7 +22,6 @@ import {createStreamDirector} from './stream-director';
 import {createStreamVideoFocus} from './stream-video-focus';
 import {createStreamScrollIntent} from './stream-scroll-intent';
 import {createStreamControlHold} from './stream-control-hold';
-import {focusTimelineSummaryWithoutScroll} from './timeline-summary-focus';
 import {directorVersionMatches} from './stream-director-policy';
 import {createDirectorScroll} from './director-scroll';
 import {createClipViewer} from './clip-viewer';
@@ -559,7 +558,7 @@ focusView?.addEventListener('resize',()=>updateVideoFocus(),{passive:true});
 document.addEventListener?.('visibilitychange',()=>{if(document.hidden)beginReadingVideo(false,'reading-hidden');else updateVideoFocus()});
 document.addEventListener?.('fullscreenchange',()=>updateVideoFocus());
 document.addEventListener?.('focusin',event=>{const target=event.target as HTMLElement|null;if(target?.matches?.('button,a,summary')&&target.closest?.('#room-timeline'))videoControlHold.arm();updateVideoFocus()});
-for(const kind of ['pointerdown','keydown'] as const)document.addEventListener?.(kind,event=>{if(kind==='pointerdown')focusTimelineSummaryWithoutScroll(event as PointerEvent,focusTimeline);const target=event.target as HTMLElement|null;if(target?.matches?.('button,a,summary')&&target.closest?.('#room-timeline'))videoControlHold.arm()},true);
+for(const kind of ['pointerdown','keydown'] as const)document.addEventListener?.(kind,event=>{const target=event.target as HTMLElement|null;if(target?.matches?.('button,a,summary')&&target.closest?.('#room-timeline'))videoControlHold.arm()},true);
 document.addEventListener?.('focusout',()=>queueMicrotask(updateVideoFocus));
 function sameControlSource(a:ClipIdentity|undefined,b:ClipIdentity|undefined){return !a&&!b||!!a&&!!b&&a.kind===b.kind&&a.id===b.id&&a.token===b.token&&a.media===b.media&&a.source===b.source}
 function syncFiniteClipControls(){

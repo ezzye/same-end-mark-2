@@ -111,7 +111,9 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   const syncLatest=()=>{if(latestPressed)return;if(directorScroll?.layout)directorScroll.layout(layoutLatest);else layoutLatest()};
   function layoutLatest(){
     if(mediaFollowing())newBelow.clear();
-    setText(latest,newBelow.size?`${newBelow.size} new below · Go to latest`:'Go to latest');
+    const label=newBelow.size?`${newBelow.size} new below · Go to latest`:'Go to latest';
+    setText(latest,label);
+    const slot=latest.parentElement;if(slot?.id==='timeline-latest-slot'&&slot.dataset.reserveLabel!==label)slot.dataset.reserveLabel=label;
     const name=newBelow.size?`${newBelow.size} new ${newBelow.size===1?'item':'items'} below. Go to latest`:'Go to latest';
     if(latest.getAttribute('aria-label')!==name)latest.setAttribute('aria-label',name);
     latest.title=name;latest.dataset.count=newBelow.size?String(newBelow.size):'';
