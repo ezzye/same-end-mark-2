@@ -19,7 +19,7 @@ const files = [.../* @__PURE__ */ new Set([...await walk("src"), ...await walk("
 const hashes = async () => Object.fromEntries(await Promise.all(files.map(async (n) => [n, digest(await readFile(n))]))), before = await hashes();
 let providerCalls = 0, aiPosts = 0, aiUrl;
 const requests = [], requestTimes = [];
-const runStartedAt=Date.now();
+const runStartedAt=Date.now(),runStartedMono=performance.now();
 // Deterministic local provider; public mode uses the configured owned gateway.
 const control = publicMode ? void 0 : createControlServer({ testMode: true, maxPeers: 8, iceServers: [], commentaryGenerate: async ({ transcripts, purpose }) => {
   providerCalls++;
@@ -85,7 +85,7 @@ try {
     const context = await owned.browser.newContext(i === 1 ? { viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true } : { viewport: { width: 1280, height: 720 } });
     contexts.push(context);
     await context.addInitScript(() => {
-      const p2 = window.storyProbe = { captures: [], clones: [], requests: 0, microphone: 0, urls: [], revoked: [], plays: [], received: [], outgoing: [], leaks: 0, cardEvents: [], captionStatusHistory: [], audio: { worklets: 0, pcmBlocks: 0, frameGaps: 0, droppedSamples: 0, maxGap: 0, workerCount: 0, chunks: 0, minWindowSamples: null, maxWindowSamples: 0, maxRms: 0, ready: 0, results: 0, segments: 0, workerErrors: 0 } };
+      const p2 = window.storyProbe = { captures: [], clones: [], requests: 0, microphone: 0, urls: [], revoked: [], plays: [], received: [], aiArrivals: [], aiArrivalDrops: 0, outgoing: [], leaks: 0, cardEvents: [], captionStatusHistory: [], audio: { worklets: 0, pcmBlocks: 0, frameGaps: 0, droppedSamples: 0, maxGap: 0, workerCount: 0, chunks: 0, minWindowSamples: null, maxWindowSamples: 0, maxRms: 0, ready: 0, results: 0, segments: 0, workerErrors: 0 } };
       document.addEventListener('DOMContentLoaded',()=>{
         const el=document.querySelector('#clip-caption-status');if(!el)return;
         const record=()=>{const t=el.textContent||'';const outcome=/No usable speech sample|repetitive speech needs review/i.test(t)?'no-usable-or-review':/Reading this clip/i.test(t)?'reading-samples':/Caption queued/i.test(t)?'queued':/AI description added/i.test(t)?'description-added':/No supported AI description/i.test(t)?'no-supported-description':/unavailable/i.test(t)?'unavailable':/New clips will be described/i.test(t)?'enabled':/descriptions are off/i.test(t)?'off':'other';p2.captionStatusHistory.push({at:Date.now(),outcome});if(p2.captionStatusHistory.length>100)p2.captionStatusHistory.shift()};
@@ -170,6 +170,7 @@ try {
         if (typeof e.data === "string") try {
           const m = JSON.parse(e.data);
           if (m.type?.startsWith("clip-") || m.type === "ai-commentary" || m.type === "ai-clip-caption") p2.received.push(m);
+          if(m.type==='ai-commentary'||m.type==='ai-clip-caption'){if(p2.aiArrivals.length<64)p2.aiArrivals.push({type:m.type,clipId:m.clipId,id:m.id,at:Date.now()});else p2.aiArrivalDrops++}
         } catch {
         }
       });
@@ -333,7 +334,7 @@ try {
   const imageRow=pictures.locator(`li[data-entry-type="image"][data-parent-clip-id="${id}"][data-still-version="${still.version}"]`).filter({hasText:frameLabel});
   await imageRow.waitFor({timeout:30000});assert.equal(await imageRow.count(),1,'signed frame offset and version must identify one image row');
   // Preserve the selected signed row's bounded state before and after the unchanged image wait.
-  const selectedPictureState=()=>imageRow.evaluate((row,expected)=>{const img=row.querySelector('img.clip-picture'),button=row.querySelector('[data-action="picture"]'),text=row.textContent||'',style=img?getComputedStyle(img):null,r=img?.getBoundingClientRect(),records=window.storyProbe?.received||[],outgoing=window.storyProbe?.outgoing||[],matching=records.filter(m=>['clip-still-card','clip-still-v2-card'].includes(m.type)&&m.clipId===expected.clipId&&m.manifestSha256===expected.manifestSha256&&m.version===expected.version&&m.atMs===expected.atMs),requests=outgoing.filter(m=>['META_REQ','OPEN'].includes(m.op)&&m.hash===expected.imageHash);return {frameMs:expected.atMs,version:expected.version==='semk2-clip-still/1'||expected.version==='semk2-clip-still/2'?expected.version:'other',rowMatchesParent:row.dataset.parentClipId===expected.clipId,rowMatchesVersion:row.dataset.stillVersion===expected.version,frameLabelMatches:text.includes(`Frame ${(expected.atMs/1000).toFixed(1)}s into this video`),matchingSignedMetadata:matching.length,automaticPictures:document.querySelector('#clip-pictures-auto')?.checked??null,sourcePresent:!!img?.getAttribute('src'),imageHidden:img?.hidden??null,imageDisplay:style?.display??null,imageVisibility:style?.visibility??null,imageComplete:img?.complete??null,naturalWidth:img?.naturalWidth??null,naturalHeight:img?.naturalHeight??null,imageRect:r?{top:r.top,bottom:r.bottom,width:r.width,height:r.height}:null,viewportHeight:innerHeight,loadButtonHidden:button?.hidden??null,loadButtonDisabled:button?.getAttribute('aria-disabled')??null,status:/Loading picture/i.test(text)?'loading':/Picture available from a participant/i.test(text)?'available':/Waiting for a picture copy/i.test(text)?'waiting':/Picture unavailable/i.test(text)?'unavailable':'other',matchingPeerRequestCount:requests.length}}, {clipId:id,manifestSha256:signedCard.manifest.sha256,version:still.version,atMs:still.atMs,imageHash:still.imageDescriptor.infoHash});
+  const selectedPictureState=()=>imageRow.evaluate((row,expected)=>{const img=row.querySelector('img.clip-picture'),button=row.querySelector('[data-action="picture"]'),text=row.textContent||'',style=img?getComputedStyle(img):null,r=img?.getBoundingClientRect(),records=window.storyProbe?.received||[],outgoing=window.storyProbe?.outgoing||[],matching=records.filter(m=>['clip-still-card','clip-still-v2-card'].includes(m.type)&&m.clipId===expected.clipId&&m.manifestSha256===expected.manifestSha256&&m.version===expected.version&&m.atMs===expected.atMs&&m.imageDescriptor?.infoHash===expected.imageHash),requests=outgoing.filter(m=>['META_REQ','OPEN'].includes(m.op)&&m.hash===expected.imageHash);return {frameMs:expected.atMs,version:expected.version==='semk2-clip-still/1'||expected.version==='semk2-clip-still/2'?expected.version:'other',rowMatchesParent:row.dataset.parentClipId===expected.clipId,rowMatchesVersion:row.dataset.stillVersion===expected.version,frameLabelMatches:text.includes(`Frame ${(expected.atMs/1000).toFixed(1)}s into this video`),matchingSignedMetadata:matching.length,automaticPictures:document.querySelector('#clip-pictures-auto')?.checked??null,sourcePresent:!!img?.getAttribute('src'),imageHidden:img?.hidden??null,imageDisplay:style?.display??null,imageVisibility:style?.visibility??null,imageComplete:img?.complete??null,naturalWidth:img?.naturalWidth??null,naturalHeight:img?.naturalHeight??null,imageRect:r?{top:r.top,bottom:r.bottom,width:r.width,height:r.height}:null,viewportHeight:innerHeight,loadButtonHidden:button?.hidden??null,loadButtonDisabled:button?.getAttribute('aria-disabled')??null,status:/Loading picture/i.test(text)?'loading':/Picture available from a participant/i.test(text)?'available':/Waiting for a picture copy/i.test(text)?'waiting':/Picture unavailable/i.test(text)?'unavailable':'other',matchingPeerRequestCount:requests.length}}, {clipId:id,manifestSha256:signedCard.manifest.sha256,version:still.version,atMs:still.atMs,imageHash:still.imageDescriptor.infoHash});
   try{observations.selectedPictureBeforeWait=await bounded(selectedPictureState(),3000)}catch{observations.selectedPictureBeforeWait={unavailable:true}}
   // The policy may defer an aged image for a 30-second recovery slot and then allow up to 60 seconds for delivery. This is a separate, bounded later-picture proof; prior 30-second failures remain failures.
   const imageWaitStarted=performance.now(),imageCard=imageRow.locator('img.clip-picture[src]');observations.selectedPictureWait={deadlineMs:90000,elapsedMs:null,scope:'later automatic selected-frame delivery, following current video proof'};
@@ -367,8 +368,24 @@ try {
   enter("ai");
   await auto.waitForFunction(() => document.querySelectorAll('li[data-entry-type="transcript"]').length > 0, null, { timeout: 12e4 });
   observations.automaticTranscriptAfterAudioSelection = true;
-  await auto.waitForFunction((id2) => document.querySelector(`li[data-entry-type="clip"][data-clip-id="${id2}"] .card-body`)?.textContent.includes("AI from sampled audio"), id, { timeout: 17e4 });
-  await auto.waitForFunction(() => document.querySelectorAll('li[data-entry-type="commentary"]').length >= 2, null, { timeout: 2e5 });
+  // Shared gateway permits at most eight fixture requests, normally spaced 60s in story mode.
+  // Wait concurrently for both real outputs using one absolute 495s run-relative ceiling;
+  // the operator's stricter overall run deadline and all existing request caps still apply.
+  const aiDeadlineMs=495000,aiWaitMs=Math.floor(aiDeadlineMs-(performance.now()-runStartedMono));
+  observations.aiJointWait={deadlineFromRunStartMs:aiDeadlineMs,startedAtMs:Math.round(performance.now()-runStartedMono),selectedCaptionObservedAtMs:null,twoCommentaryObservedAtMs:null,requestSlots:[]};
+  if(aiWaitMs<=0)throw Error('AI joint wait deadline already expired');
+  const observed=(key)=>()=>{observations.aiJointWait[key]=Math.round(performance.now()-runStartedMono)};
+  let outcomes;try{
+    outcomes=await Promise.allSettled([
+      auto.waitForFunction((id2) => document.querySelector(`li[data-entry-type="clip"][data-clip-id="${id2}"] .card-body`)?.textContent.includes("AI from sampled audio"), id, {timeout:aiWaitMs}).then(observed('selectedCaptionObservedAtMs')),
+      auto.waitForFunction(() => document.querySelectorAll('li[data-entry-type="commentary"]').length >= 2, null, {timeout:aiWaitMs}).then(observed('twoCommentaryObservedAtMs'))
+    ]);
+  }finally{
+    observations.aiJointWait.endedAtMs=Math.round(performance.now()-runStartedMono);
+    observations.aiJointWait.requestSlots=requests.map((r,i)=>({slot:i+1,purpose:['commentary','clip-caption','event-selection'].includes(r.purpose??'commentary')?(r.purpose??'commentary'):'other',atMs:requestTimes[i]-runStartedAt}));
+    try{observations.aiJointWait.received=await bounded(auto.evaluate(({clipId,start})=>{const seen=new Set();return {drops:storyProbe.aiArrivalDrops,events:storyProbe.aiArrivals.map(x=>{const duplicate=x.type==='ai-commentary'&&seen.has(x.id);if(x.type==='ai-commentary')seen.add(x.id);return {kind:x.type==='ai-commentary'?'commentary':'clip-caption',selectedClip:x.type==='ai-clip-caption'?x.clipId===clipId:null,duplicate,atMs:x.at-start}})}},{clipId:id,start:runStartedAt}),3000)}catch{observations.aiJointWait.received={unavailable:true}}
+  }
+  const failedAi=outcomes.find(x=>x.status==='rejected');if(failedAi)throw failedAi.reason;
   await host.uncheck("#commentary-opt-in");
   await host.uncheck("#clip-caption-opt-in");
   const regularAiPosts=requests.filter(x=>x.purpose!=="event-selection").length;assert(regularAiPosts >= 3 && regularAiPosts <= 4);assert(aiPosts===requests.length&&aiPosts<=8);
@@ -418,7 +435,13 @@ try {
   await card(host, id).locator("[data-action=replay]").click();
   await replay(auto, id).waitFor({ timeout: 3e4 });
   await auto.waitForFunction(({ original: original2, n }) => document.querySelector("#clip-context-heading").textContent.includes("Replay") && (document.querySelector("#clip-context-original").textContent.includes(original2) || document.querySelector("#clip-context-caption").textContent.includes(original2)) && document.querySelector("#clip-context-time").textContent.includes("First shared") && storyProbe.plays.length > n, { original, n: beforePlays }, { timeout: 3e4 });
-  await pictures.locator(`li[data-entry-type="image"][data-parent-clip-id="${id}"] img.clip-picture[src]`).waitFor({ timeout: 3e4 });
+  // Reuse the uniquely identified signed frame already decoded above; a
+  // parent clip may now have multiple different valid picture variants.
+  assert.equal(await imageRow.count(),1,'selected signed frame row must remain unique');
+  await imageCard.waitFor({ timeout: 3e4 });
+  const replayPicture=await selectedPictureState();
+  assert(replayPicture.rowMatchesParent&&replayPicture.rowMatchesVersion&&replayPicture.frameLabelMatches&&replayPicture.matchingSignedMetadata>0&&replayPicture.matchingPeerRequestCount>0&&replayPicture.sourcePresent&&replayPicture.imageComplete&&replayPicture.naturalWidth>0&&replayPicture.naturalHeight>0,'replay must retain the same signed and decoded picture');
+  observations.replaySelectedPicture={samePreviouslySelectedSignedFrame:true,sourcePresent:true,decoded:true};
   assert.equal(await pictures.evaluate(() => storyProbe.urls.filter((x) => x.type === "video/mp4").length), 0);
   assert((await pictures.locator("#match-context").textContent()).includes("Green United 2 \u2013 1 Blue City"));
   const replayCard = replay(pictures, id);

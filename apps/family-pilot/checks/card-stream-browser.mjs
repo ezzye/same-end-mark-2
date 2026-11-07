@@ -274,6 +274,15 @@ try {
   // A replay cue for the currently playing clip is intentionally ignored; wait
   // for natural completion before the host shares the same clip again.
   await viewer.waitForFunction(()=>document.querySelector('#clip-player')?.classList.contains('hidden')&&/highlight finished/i.test(document.querySelector('#watch-status')?.textContent||''),null,{timeout:Math.ceil(first.duration*1000)+10000});
+  // Reader preservation was checked above; explicitly return to following
+  // before the host sends a new replay cue.
+  const following=()=>viewer.evaluate(()=>{const f=window.sameEndPilotTest?.sharedLinkState?.()?.following;return f?{reading:f.reading,focusManaged:f.focusManaged,directorArmed:f.directorArmed}:null});
+  observations.replayReturnToWatching={before:await following()};
+  await viewer.evaluate(()=>{window.replayLatestTrusted=false;document.querySelector('#timeline-latest').addEventListener('click',e=>{window.replayLatestTrusted=e.isTrusted},{once:true})});
+  await viewer.locator('#timeline-latest').click();
+  await viewer.waitForFunction(()=>{const f=window.sameEndPilotTest?.sharedLinkState?.()?.following;return f?.reading===false&&f?.focusManaged===false&&f?.directorArmed===true},null,{timeout:10000,polling:100});
+  observations.replayReturnToWatching.after=await following();observations.replayReturnToWatching.trusted=await viewer.evaluate(()=>window.replayLatestTrusted);
+  assert(observations.replayReturnToWatching.trusted,'return to watching must be a trusted click');
   const hostCard=host.locator(`li[data-entry-type="clip"][data-clip-id="${first.id}"]`);
   await hostCard.getByText('Clip details and options',{exact:true}).click();await hostCard.locator('[data-action="replay"]').click();
   await viewer.waitForFunction(id=>{const v=document.querySelector('#clip-player');return v===window.savedVideo&&v.closest('li[data-entry-type="replay"]')?.dataset.parentClipId===id},first.id,{timeout:30000});
@@ -366,7 +375,7 @@ const after=await hashes(),unchanged=JSON.stringify(before)===JSON.stringify(aft
 const required=['singleStreamAndConsent','firstVideoVisibleMutedAndAdvancing','trustedSoundAndDecodedTone','imageChatScoreEditorialCards','incomingTextPreservesReader','samePlayerMountedInReplay','laterDistinctVideoAndSound','captureCleanupAndPrivacy'];
 const report={passed:!failure&&required.every(x=>checks[x]===true)&&errors.length===0&&audit?.passed&&unchanged,
   publicMode,checks,observations,failure,failureStates,errors,inputsUnchanged:unchanged,before,after,audit,
-  scope:'Explicit transcript and AI opt-out; one owned browser on one Mac: two generated tab captures, distinct first clips and advancing replay playback; no sustained cadence claim.',
+  scope:'Explicit transcript and AI opt-out; one owned browser on one Mac: two generated tab captures, distinct first clips and advancing replay playback after an explicit return to following; no sustained cadence claim.',
   physicalDevices:false,separateNetworks:false,physicalAudibility:false};
 await writeFile(reportPath,JSON.stringify(report,null,2)+'\n',{mode:0o600,flag:'wx'});
 console.log(JSON.stringify({passed:report.passed,checks,failure,errors,inputsUnchanged:unchanged,normalCleanup:audit?.passed}));
