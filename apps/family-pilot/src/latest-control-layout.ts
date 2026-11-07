@@ -34,6 +34,14 @@ export function latestObstacles(rows:Iterable<Element>,extras:readonly Element[]
    if(++elements>MAX_ELEMENTS)throw Error('Control obstacle limit reached');
    const style=view.getComputedStyle(element);
    if(style.display==='none'||style.opacity==='0')continue;
+   if(element.tagName==='DETAILS'&&!(element as HTMLDetailsElement).open){
+    // Closed disclosure contents can retain layout boxes without being painted.
+    // Protect its visible box and first summary; other descendants are hidden.
+    add(element);
+    const summary=Array.from(element.children).find(child=>child.tagName==='SUMMARY');
+    if(summary)pending.push(summary);
+    continue;
+   }
    // Parents can be offscreen while positioned descendants are visible.
    // Only hidden branches and explicit exclusions can skip a whole subtree.
    const text=element.childNodes

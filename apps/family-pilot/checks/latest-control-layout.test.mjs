@@ -24,8 +24,10 @@ const viewport = {
   innerHeight: 844,
   getComputedStyle: element => element.style,
 };
-function element(rect, {text = '', tag = 'div', children = [], style = {}} = {}) {
+function element(rect, {text = '', tag = 'div', children = [], style = {}, open = false} = {}) {
   return {
+    tagName: tag.toUpperCase(),
+    open,
     rect,
     children,
     childNodes: text ? [{nodeType: 3, textContent: text}] : [],
@@ -177,4 +179,35 @@ test('unknown surrounding text geometry cannot produce a floating placement', ()
   const bad = element(box(10, 100, NaN, 200), {text: 'Unknown help'});
   const body = element(box(0, 0, 390, 844), {children: [bad]});
   assert.deepEqual(latestObstacles([], [], viewport, 0, {root: body, exclude: []}), {complete: false, rects: []});
+});
+
+test('closed disclosures protect their visible summary without hidden phantom obstacles', () => {
+  const summary = element(box(12, 200, 378, 240), {text: 'How the stream works', tag: 'summary'});
+  const hidden = element(box(12, 240, 378, 400), {text: 'Not painted despite retaining layout boxes'});
+  const otherSummary = element(box(12, 240, 378, 280), {text: 'A second summary is content', tag: 'summary'});
+  const details = element(box(12, 200, 378, 240), {tag: 'details', children: [summary, hidden, otherSummary]});
+  const body = element(box(0, 0, 390, 2000), {children: [details]});
+  const closed = latestObstacles([], [], viewport, 0, {root: body, exclude: []});
+  assert.equal(closed.complete, true);
+  assert.deepEqual(closed.rects, [details.rect]);
+  assert.equal(summary.reads, 1);
+  assert.equal(hidden.reads, 0);
+  assert.equal(otherSummary.reads, 0);
+  details.open = true;
+  const opened = latestObstacles([], [], viewport, 0, {root: body, exclude: []});
+  assert.equal(opened.complete, true);
+  assert(opened.rects.some(rect => rect.bottom === 400));
+  assert(opened.rects.some(rect => rect.top === 240 && rect.bottom === 280));
+});
+
+test('nested closed disclosures stay bounded even with a large hidden subtree', () => {
+  const words = element(box(20, 300, 370, 320), {text: 'Closed nested words'});
+  const nested = element(box(20, 260, 370, 300), {tag: 'details', children: [words]});
+  const summary = element(box(12, 200, 378, 240), {tag: 'summary', text: 'Summary'});
+  const details = element(box(12, 200, 378, 240), {tag: 'details', children: [summary, nested, ...Array.from({length: 512}, () => words)]});
+  const result = latestObstacles([], [], viewport, 0, {root: details, exclude: []});
+  assert.equal(result.complete, true);
+  assert.deepEqual(result.rects, [details.rect]);
+  assert.equal(words.reads, 0);
+  assert.equal(nested.reads, 0);
 });
