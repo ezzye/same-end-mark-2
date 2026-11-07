@@ -282,3 +282,93 @@ test('mounting controls preserves the reader anchor through an owned timeline co
  const container=new Node('ol');container.ownerDocument=doc;container.closest=()=>null;const director=createDirectorScroll(container),view=createTimelineView(container,new Node(),new Node('button'),()=>({available:1,local:false,busy:false}),()=>{},...Array(8).fill(undefined),director);const m=createRoomTimeline(),entries=[text('a'),text('b'),text('c')];for(const entry of entries)m.addText(entry);view.render(m.reconcile(entries,[]));container.scrollTop=40;for(const listener of listeners)listener();let growth=0;const anchor=container.children[1];anchor.getBoundingClientRect=()=>{const top=40-container.scrollTop+growth;return {top,bottom:top+40,height:40}};
  view.layoutMedia(()=>{growth=60});assert.equal(container.scrollTop,100);assert(director.ownsElement());
 });
+
+function latestActivationFixture() {
+ const f=viewFixture(),handlers={},oldRect=Node.prototype.getBoundingClientRect;
+ const panel={classList:{contains:()=>false,add(){},remove(){},toggle(){}},contains:()=>false};
+ const viewport={
+  innerWidth:375,innerHeight:80,scrollY:0,
+  getComputedStyle:element=>element===f.latest
+   ?{position:element.dataset.floating==='true'?'fixed':'static',display:'block',visibility:'visible'}
+   :{overflowY:'auto',display:'block',visibility:'visible'},
+  addEventListener:(name,fn)=>{handlers[name]=fn},scrollBy(){},
+ };
+ document.defaultView=viewport;document.body={};document.documentElement={};
+ document.getElementById=id=>id==='timeline-latest'?f.latest:null;
+ document.querySelector=()=>null;f.container.ownerDocument=document;f.container.closest=()=>panel;
+ f.container.getBoundingClientRect=()=>({top:0,bottom:80,height:80});
+ let inset=12,writes=0,textWrites=0,currentText='';
+ Object.defineProperty(f.latest,'textContent',{configurable:true,get:()=>currentText,set:value=>{textWrites++;currentText=value}});
+ f.latest.getBoundingClientRect=()=>({top:viewport.innerHeight-inset-20,bottom:viewport.innerHeight-inset,left:100,right:275,width:175,height:20});
+ f.latest.style={setProperty(name,value){writes++;if(name==='--latest-bottom')inset=parseFloat(value)},removeProperty(){writes++;inset=12}};
+ Node.prototype.getBoundingClientRect=function(){
+  if(this.parent?.tag==='ol'){const top=this.parent.children.indexOf(this)*40-this.parent.scrollTop;return {top,bottom:top+40,height:40,left:0,right:375,width:375}}
+  return oldRect.call(this);
+ };
+ f.view=createTimelineView(f.container,f.announcement,f.latest,()=>f.status,()=>{});
+ const message=i=>({key:`text:${i}`,type:'text',value:text(String(i))});
+ const initial=Array.from({length:5},(_,i)=>message(i));
+ f.view.render([]);handlers.wheel({target:f.container});f.view.render(initial);
+ handlers.wheel({target:f.container});const one=message(5);f.view.render([...initial,one]);
+ return {...f,handlers,initial,one,message,metrics:()=>({writes,textWrites,text:f.latest.textContent,floating:f.latest.dataset.floating}),restore(){Node.prototype.getBoundingClientRect=oldRect}};
+}
+
+test('Latest pointer press holds position and label through focus, render and layout until actual click',()=>{
+ const f=latestActivationFixture();
+ try{
+  assert.equal(f.latest.dataset.floating,'true');
+  const before=f.metrics(),target=f.latest;
+  f.handlers.pointerdown({button:0,target});
+  target.focus();f.handlers.focusin({target});
+  f.view.render([...f.initial,f.one,f.message(6)]);f.handlers.resize();f.view.refreshLatest();
+  assert.equal(f.latest,target);
+  assert.deepEqual(f.metrics(),before,'pressed target must not move or rewrite');
+  f.handlers.pointerup({target});target.click();
+  assert.equal(f.latest.textContent,'Go to latest');
+  assert.equal(document.activeElement,target);
+  assert(f.metrics().writes>before.writes,'click releases hold and refreshes placement');
+ }finally{f.restore()}
+});
+
+test('Latest pointer cancellation releases placement and updates pending count',()=>{
+ const f=latestActivationFixture();
+ try{
+  const before=f.metrics();f.handlers.pointerdown({button:0,target:f.latest});
+  f.view.render([...f.initial,f.one,f.message(6)]);
+  assert.deepEqual(f.metrics(),before);
+  f.handlers.pointercancel({target:f.latest});
+  assert.equal(f.latest.textContent,'2 new below · Go to latest');
+  assert(f.metrics().writes>before.writes);
+ }finally{f.restore()}
+});
+
+test('Latest keyboard activation holds through reflow and cancelled key release times out safely',()=>{
+ const f=latestActivationFixture(),realSetTimeout=globalThis.setTimeout,realClearTimeout=globalThis.clearTimeout;
+ const timers=[];
+ globalThis.setTimeout=(fn,ms,...args)=>{if(ms!==500)return realSetTimeout(fn,ms,...args);const timer={fn,cleared:false};timers.push(timer);return timer};
+ globalThis.clearTimeout=timer=>{if(timer&&typeof timer==='object'&&'cleared' in timer)timer.cleared=true;else realClearTimeout(timer)};
+ try{
+  f.latest.focus();const before=f.metrics();f.handlers.keydown({key:'Enter',target:f.latest});
+  f.view.render([...f.initial,f.one,f.message(6)]);f.handlers.resize();
+  assert.deepEqual(f.metrics(),before);
+  f.handlers.keyup({key:'Enter',target:f.latest});assert.equal(timers.length,1);
+  timers[0].fn();assert.equal(f.latest.textContent,'2 new below · Go to latest');
+  const next=f.metrics();f.handlers.keydown({key:' ',target:f.latest});
+  f.view.render([...f.initial,f.one,f.message(6),f.message(7)]);assert.deepEqual(f.metrics(),next);
+  f.handlers.keyup({key:' ',target:f.latest});f.latest.click();
+  assert.equal(timers[1].cleared,true);assert.equal(f.latest.textContent,'Go to latest');
+ }finally{globalThis.setTimeout=realSetTimeout;globalThis.clearTimeout=realClearTimeout;f.restore()}
+});
+
+test('clear cancels a pending Latest release timer and leaves no held placement',()=>{
+ const f=latestActivationFixture(),realSetTimeout=globalThis.setTimeout,realClearTimeout=globalThis.clearTimeout;
+ const timers=[];
+ globalThis.setTimeout=(fn,ms,...args)=>{if(ms!==500)return realSetTimeout(fn,ms,...args);const timer={fn,cleared:false};timers.push(timer);return timer};
+ globalThis.clearTimeout=timer=>{if(timer&&typeof timer==='object'&&'cleared' in timer)timer.cleared=true;else realClearTimeout(timer)};
+ try{
+  f.handlers.pointerdown({button:0,target:f.latest});f.handlers.pointerup({target:f.latest});
+  assert.equal(timers.length,1);f.view.clear();assert.equal(timers[0].cleared,true);
+  assert.equal(f.latest.textContent,'Go to latest');
+  const after=f.metrics();f.view.refreshLatest();assert(f.metrics().writes>after.writes,'clear must not leave a hold behind');
+ }finally{globalThis.setTimeout=realSetTimeout;globalThis.clearTimeout=realClearTimeout;f.restore()}
+});

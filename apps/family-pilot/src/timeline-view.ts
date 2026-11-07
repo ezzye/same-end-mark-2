@@ -101,7 +101,14 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   };
   const preferReader=(value:boolean)=>{preferReaderAnchor=value;panel?.classList.toggle('reader-anchoring',value);refreshReaderPath()};
   const isEditing=(target:EventTarget|null)=>{const element=target as HTMLElement|null;return !!element&&(element.matches?.('input, textarea, select')||element.isContentEditable)};
-  const syncLatest=()=>{if(directorScroll?.layout)directorScroll.layout(layoutLatest);else layoutLatest()};
+  let latestPressed=false,latestReleaseTimer:ReturnType<typeof setTimeout>|undefined;
+  const onLatest=(target:EventTarget|null)=>target===latest||(target as Element|null)?.closest?.('#timeline-latest')===latest;
+  const releaseLatestPress=(refresh=true)=>{latestPressed=false;if(latestReleaseTimer)clearTimeout(latestReleaseTimer);latestReleaseTimer=undefined;if(refresh)syncLatest()};
+  const armLatestPress=()=>{releaseLatestPress(false);latestPressed=true};
+  // A cancelled click must not leave placement held indefinitely. The real
+  // click releases immediately; the grace period also covers delayed touch clicks.
+  const deferLatestRelease=()=>{if(!latestPressed)return;if(latestReleaseTimer)clearTimeout(latestReleaseTimer);latestReleaseTimer=setTimeout(()=>releaseLatestPress(),500)};
+  const syncLatest=()=>{if(latestPressed)return;if(directorScroll?.layout)directorScroll.layout(layoutLatest);else layoutLatest()};
   function layoutLatest(){
     if(mediaFollowing())newBelow.clear();
     setText(latest,newBelow.size?`${newBelow.size} new below · Go to latest`:'Go to latest');
@@ -122,7 +129,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     if(!(rect.width>0&&rect.height>0&&rect.left>=0&&rect.right<=viewport.innerWidth&&rect.top>=top&&rect.bottom<=viewport.innerHeight&&!measured.rects.some(obstacle=>overlap(rect,obstacle as DOMRect))))reset();
   }
   const pruneBelow=()=>{if(!viewport)return;const bottom=readableViewport(container,true,latest).bottom;for(const key of newBelow){const row=rows.get(key);if(!row||row.element.getBoundingClientRect().top<bottom)newBelow.delete(key)}syncLatest()};
-  const navigate=()=>{editingIntent=false;readerIntent=true;preferReader(true);ownedScrollY=undefined;ownedElementScrollTop=undefined;syncLatest()};
+  const navigate=()=>{releaseLatestPress(false);editingIntent=false;readerIntent=true;preferReader(true);ownedScrollY=undefined;ownedElementScrollTop=undefined;syncLatest()};
   for(const kind of ['wheel','touchmove'])viewport?.addEventListener(kind,navigate,{passive:true,capture:true});
   viewport?.addEventListener('resize',syncLatest,{passive:true});
   const needsLatestLayout=()=>!!newBelow.size||container.ownerDocument?.activeElement===latest;
@@ -130,8 +137,13 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   for(const id of ['clip-player','clip-audio-player']){const media=container.ownerDocument?.getElementById?.(id);if(media)resizeObserver?.observe(media)}
   const composer=container.ownerDocument?.querySelector?.('#room-feed .composer');if(composer)resizeObserver?.observe(composer);if(panel)resizeObserver?.observe(panel);
   const feed=container.closest?.('#room-feed'),layoutObserver=typeof MutationObserver==='function'?new MutationObserver(records=>{if(needsLatestLayout()&&records.some(record=>record.target!==latest&&!latest.contains(record.target)))syncLatest()}):undefined;if(feed)layoutObserver?.observe(feed,{childList:true,characterData:true,subtree:true});let observedFocus:Element|undefined;
-  viewport?.addEventListener('pointerdown',event=>{if(!isEditing(event.target)){editingIntent=false;syncLatest()}},true);
-  viewport?.addEventListener('keydown',event=>{if(isEditing(event.target)){editingIntent=true;preferReader(false);return}if(['ArrowUp','ArrowDown','PageUp','PageDown','Home','End'].includes(event.key))navigate()},true);
+  viewport?.addEventListener('pointerdown',event=>{if(event.button===0&&onLatest(event.target)){armLatestPress();return}releaseLatestPress(false);if(!isEditing(event.target)){editingIntent=false;syncLatest()}},true);
+  viewport?.addEventListener('pointerup',deferLatestRelease,true);
+  viewport?.addEventListener('pointercancel',()=>releaseLatestPress(),true);
+  viewport?.addEventListener('blur',()=>releaseLatestPress());
+  viewport?.addEventListener('focusout',event=>{if(onLatest(event.target))releaseLatestPress()},true);
+  viewport?.addEventListener('keydown',event=>{if(onLatest(event.target)&&['Enter',' '].includes(event.key)){armLatestPress();return}if(isEditing(event.target)){editingIntent=true;preferReader(false);return}if(['ArrowUp','ArrowDown','PageUp','PageDown','Home','End'].includes(event.key))navigate()},true);
+  viewport?.addEventListener('keyup',deferLatestRelease,true);
   viewport?.addEventListener('input',()=>{editingIntent=true;preferReader(false);syncLatest()},true);
   viewport?.addEventListener('focusin',event=>{if(observedFocus)resizeObserver?.unobserve(observedFocus);const target=event.target as Element|null;observedFocus=target&&target!==latest?target:undefined;if(observedFocus)resizeObserver?.observe(observedFocus);editingIntent=isEditing(target);preferReader(false);syncLatest()},true);
   viewport?.addEventListener('scroll',()=>{if(directorScroll?.ownsWindow())return;if(ownedScrollY!==undefined&&Math.abs(viewport.scrollY-ownedScrollY)<1){ownedScrollY=undefined;return}ownedScrollY=undefined;if(!mediaFollowing()&&!editingIntent){readerIntent=true;preferReader(true);pruneBelow()}},{passive:true});
@@ -333,7 +345,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     if(directorScroll?.write)directorScroll.write(restore);else restore();
     if(preferReaderAnchor)refreshReaderPath();
   }
-  latest.addEventListener('click',()=>{newBelow.clear();readerIntent=false;syncLatest();editingIntent=false;preferReader(false);const result=scrollTimelineLatest(container);if(result?.surface==='document')ownedScrollY=result.position;else if(result?.surface==='element')ownedElementScrollTop=result.position;else container.scrollTop=container.scrollHeight;directorScroll?.mark()});
+  latest.addEventListener('click',()=>{releaseLatestPress(false);newBelow.clear();readerIntent=false;syncLatest();editingIntent=false;preferReader(false);const result=scrollTimelineLatest(container);if(result?.surface==='document')ownedScrollY=result.position;else if(result?.surface==='element')ownedElementScrollTop=result.position;else container.scrollTop=container.scrollHeight;directorScroll?.mark()});
   function directorCandidates():DirectorCandidate[]{
     return [...directorItems].reverse().flatMap(item=>{
       const row=rows.get(item.key);if(!row||!row.element.isConnected)return [];
@@ -359,5 +371,5 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const update=()=>{change();if(snapshot){const beforeElement=container.scrollTop,position=restoreTimelineScroll(snapshot,false,true);if(position!==undefined)ownedScrollY=position;if(Math.abs(container.scrollTop-beforeElement)>=1)ownedElementScrollTop=container.scrollTop}};
     if(directorScroll?.write)directorScroll.write(update);else update();
   }
-  return {render,layoutMedia,videoTargets(){return directorItems.flatMap<{key:string;id:string;element:HTMLElement;presentation?:ClipReplay}>(item=>{const row=rows.get(item.key);if(item.type==='clip'&&row?.type==='clip')return [{key:item.key,id:item.value.clipId,element:row.figure,presentation:undefined}];if(item.type==='replay'&&row?.type==='replay')return [{key:item.key,id:item.value.clipId,element:row.figure,presentation:item.value}];return []})},setProgrammeTime(provider?:ProgrammeTimeProvider){programmeTime=provider??(()=>undefined)},setDeliveryHold,refreshLatest:syncLatest,directorCandidates,directorTarget(key:string){return rows.get(key)?.element},audioMediaTarget(id:string){const row=rows.get(`audio:${id}`);return row?.type==='audio'&&row.element.dataset.parentClipId===id?row.media:undefined},mediaTarget(selection:{clipId:string;replayId?:string}){const row=rows.get(selection.replayId?`replay:${selection.replayId}`:`clip:${selection.clipId}`);return row&&(row.type==='clip'||row.type==='replay')&&((row.type==='clip'&&row.element.dataset.clipId===selection.clipId)||(row.type==='replay'&&row.element.dataset.parentClipId===selection.clipId))?row.media:undefined},announce(kind:'text'|'clip'|'transcript'|'replay'|'audio'){const version=announcementVersion;queueMicrotask(()=>{if(version===announcementVersion){setText(announce,'');setText(announce,kind==='replay'?'An earlier highlight is available again.':kind==='text'?'New message.':kind==='clip'?'New clip.':kind==='audio'?'New clip audio.':'New automatic transcript.')}})},clear(){directorItems=[];newBelow.clear();initialised=false;announcementVersion++;readerIntent=false;syncLatest();editingIntent=false;preferReader(false);ownedScrollY=undefined;ownedElementScrollTop=undefined;for(const row of rows.values())row.element.remove();rows.clear();programmeLabels.clear();setText(announce,'');}};
+  return {render,layoutMedia,videoTargets(){return directorItems.flatMap<{key:string;id:string;element:HTMLElement;presentation?:ClipReplay}>(item=>{const row=rows.get(item.key);if(item.type==='clip'&&row?.type==='clip')return [{key:item.key,id:item.value.clipId,element:row.figure,presentation:undefined}];if(item.type==='replay'&&row?.type==='replay')return [{key:item.key,id:item.value.clipId,element:row.figure,presentation:item.value}];return []})},setProgrammeTime(provider?:ProgrammeTimeProvider){programmeTime=provider??(()=>undefined)},setDeliveryHold,refreshLatest:syncLatest,directorCandidates,directorTarget(key:string){return rows.get(key)?.element},audioMediaTarget(id:string){const row=rows.get(`audio:${id}`);return row?.type==='audio'&&row.element.dataset.parentClipId===id?row.media:undefined},mediaTarget(selection:{clipId:string;replayId?:string}){const row=rows.get(selection.replayId?`replay:${selection.replayId}`:`clip:${selection.clipId}`);return row&&(row.type==='clip'||row.type==='replay')&&((row.type==='clip'&&row.element.dataset.clipId===selection.clipId)||(row.type==='replay'&&row.element.dataset.parentClipId===selection.clipId))?row.media:undefined},announce(kind:'text'|'clip'|'transcript'|'replay'|'audio'){const version=announcementVersion;queueMicrotask(()=>{if(version===announcementVersion){setText(announce,'');setText(announce,kind==='replay'?'An earlier highlight is available again.':kind==='text'?'New message.':kind==='clip'?'New clip.':kind==='audio'?'New clip audio.':'New automatic transcript.')}})},clear(){releaseLatestPress(false);directorItems=[];newBelow.clear();initialised=false;announcementVersion++;readerIntent=false;syncLatest();editingIntent=false;preferReader(false);ownedScrollY=undefined;ownedElementScrollTop=undefined;for(const row of rows.values())row.element.remove();rows.clear();programmeLabels.clear();setText(announce,'');}};
 }
