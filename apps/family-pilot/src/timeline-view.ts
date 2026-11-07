@@ -112,15 +112,22 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   function layoutLatest(){
     if(mediaFollowing())newBelow.clear();
     setText(latest,newBelow.size?`${newBelow.size} new below · Go to latest`:'Go to latest');
-    const reset=()=>{delete latest.dataset.floating;for(const property of ['--latest-bottom','--latest-left','--latest-transform'])latest.style?.removeProperty?.(property)};
+    const name=newBelow.size?`${newBelow.size} new ${newBelow.size===1?'item':'items'} below. Go to latest`:'Go to latest';
+    if(latest.getAttribute('aria-label')!==name)latest.setAttribute('aria-label',name);
+    latest.title=name;latest.dataset.count=newBelow.size?String(newBelow.size):'';
+    const reset=()=>{delete latest.dataset.floating;delete latest.dataset.compact;for(const property of ['--latest-bottom','--latest-left','--latest-transform'])latest.style?.removeProperty?.(property)};
     const show=!editingIntent&&(container.ownerDocument?.activeElement===latest||!!newBelow.size&&readerIntent&&!mediaFollowing());
     if(!show||!viewport){reset();return}
-    latest.dataset.floating='true';latest.style?.setProperty?.('--latest-bottom','12px');latest.style?.removeProperty?.('--latest-left');latest.style?.removeProperty?.('--latest-transform');
+    latest.dataset.floating='true';delete latest.dataset.compact;latest.style?.setProperty?.('--latest-bottom','12px');latest.style?.removeProperty?.('--latest-left');latest.style?.removeProperty?.('--latest-transform');
     const doc=container.ownerDocument,focused=doc?.activeElement,obstacles=[doc?.querySelector?.('#room-feed .composer'),doc?.getElementById?.('clip-player'),doc?.getElementById?.('clip-audio-player'),focused!==latest&&focused!==doc?.body&&focused!==doc?.documentElement?focused:undefined].filter((node):node is HTMLElement=>!!node);
     const top=readableViewport(container,false,latest).top,initial=latest.getBoundingClientRect();
     const surrounding=doc?.body?.children?{root:doc.body,exclude:[container,latest]}:undefined;
     const measured=latestObstacles([...rows.values()].map(row=>row.element),obstacles,viewport,top,surrounding);
-    const placement=measured.complete?latestPlacement(initial.width,initial.height,viewport.innerWidth,viewport.innerHeight,top,measured.rects):undefined;
+    let placement=measured.complete?latestPlacement(initial.width,initial.height,viewport.innerWidth,viewport.innerHeight,top,measured.rects):undefined;
+    if(!placement&&measured.complete){
+      latest.dataset.compact='true';const compact=latest.getBoundingClientRect();
+      if(compact.width>=44&&compact.height>=44)placement=latestPlacement(compact.width,compact.height,viewport.innerWidth,viewport.innerHeight,top,measured.rects);
+    }
     if(!placement){reset();return}
     latest.style?.setProperty?.('--latest-left',`${placement.left}px`);
     latest.style?.setProperty?.('--latest-transform','none');

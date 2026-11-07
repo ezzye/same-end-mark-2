@@ -283,7 +283,7 @@ test('mounting controls preserves the reader anchor through an owned timeline co
  view.layoutMedia(()=>{growth=60});assert.equal(container.scrollTop,100);assert(director.ownsElement());
 });
 
-function latestActivationFixture() {
+function latestActivationFixture({obstacle}={}) {
  const f=viewFixture(),handlers={},oldRect=Node.prototype.getBoundingClientRect;
  const panel={classList:{contains:()=>false,add(){},remove(){},toggle(){}},contains:()=>false};
  const viewport={
@@ -294,13 +294,14 @@ function latestActivationFixture() {
   addEventListener:(name,fn)=>{handlers[name]=fn},scrollBy(){},
  };
  document.defaultView=viewport;document.body={};document.documentElement={};
- document.getElementById=id=>id==='timeline-latest'?f.latest:null;
+ const protectedBox=new Node('video');protectedBox.getBoundingClientRect=()=>obstacle;
+ document.getElementById=id=>id==='timeline-latest'?f.latest:id==='clip-player'&&obstacle?protectedBox:null;
  document.querySelector=()=>null;f.container.ownerDocument=document;f.container.closest=()=>panel;
  f.container.getBoundingClientRect=()=>({top:0,bottom:80,height:80});
- let inset=12,writes=0,textWrites=0,currentText='';
+ let inset=12,left,writes=0,textWrites=0,currentText='';
  Object.defineProperty(f.latest,'textContent',{configurable:true,get:()=>currentText,set:value=>{textWrites++;currentText=value}});
- f.latest.getBoundingClientRect=()=>({top:viewport.innerHeight-inset-20,bottom:viewport.innerHeight-inset,left:100,right:275,width:175,height:20});
- f.latest.style={setProperty(name,value){writes++;if(name==='--latest-bottom')inset=parseFloat(value)},removeProperty(){writes++;inset=12}};
+ f.latest.getBoundingClientRect=()=>{const compact=f.latest.dataset.compact==='true',width=compact?44:175,height=compact?44:20,x=left??(viewport.innerWidth-width)/2;return {top:viewport.innerHeight-inset-height,bottom:viewport.innerHeight-inset,left:x,right:x+width,width,height}};
+ f.latest.style={setProperty(name,value){writes++;if(name==='--latest-bottom')inset=parseFloat(value);if(name==='--latest-left')left=parseFloat(value)},removeProperty(name){writes++;if(name==='--latest-bottom')inset=12;if(name==='--latest-left')left=undefined}};
  Node.prototype.getBoundingClientRect=function(){
   if(this.parent?.tag==='ol'){const top=this.parent.children.indexOf(this)*40-this.parent.scrollTop;return {top,bottom:top+40,height:40,left:0,right:375,width:375}}
   return oldRect.call(this);
@@ -310,7 +311,7 @@ function latestActivationFixture() {
  const initial=Array.from({length:5},(_,i)=>message(i));
  f.view.render([]);handlers.wheel({target:f.container});f.view.render(initial);
  handlers.wheel({target:f.container});const one=message(5);f.view.render([...initial,one]);
- return {...f,handlers,initial,one,message,metrics:()=>({writes,textWrites,text:f.latest.textContent,floating:f.latest.dataset.floating}),restore(){Node.prototype.getBoundingClientRect=oldRect}};
+ return {...f,handlers,initial,one,message,setObstacle(value){obstacle=value},metrics:()=>({writes,textWrites,text:f.latest.textContent,name:f.latest.getAttribute('aria-label'),count:f.latest.dataset.count,floating:f.latest.dataset.floating,compact:f.latest.dataset.compact}),restore(){Node.prototype.getBoundingClientRect=oldRect}};
 }
 
 test('Latest pointer press holds position and label through focus, render and layout until actual click',()=>{
@@ -371,4 +372,35 @@ test('clear cancels a pending Latest release timer and leaves no held placement'
   assert.equal(f.latest.textContent,'Go to latest');
   const after=f.metrics();f.view.refreshLatest();assert(f.metrics().writes>after.writes,'clear must not leave a hold behind');
  }finally{globalThis.setTimeout=realSetTimeout;globalThis.clearTimeout=realClearTimeout;f.restore()}
+});
+
+test('Latest uses one accessible compact target only when the full label has no safe slot',()=>{
+ const f=latestActivationFixture({obstacle:{left:60,right:375,top:0,bottom:80,width:315,height:80}});
+ try{
+  const target=f.latest,rect=target.getBoundingClientRect();
+  assert.equal(target.dataset.compact,'true');
+  assert.equal(rect.width,44);assert.equal(rect.height,44);
+  assert(rect.right<=60,'compact solver must avoid the protected content');
+  assert.equal(target.getAttribute('aria-label'),'1 new item below. Go to latest');
+  assert.equal(target.title,target.getAttribute('aria-label'));assert.equal(target.dataset.count,'1');
+  const before=f.metrics();f.handlers.pointerdown({button:0,target});target.focus();f.handlers.focusin({target});
+  f.view.render([...f.initial,f.one,f.message(6)]);f.handlers.resize();
+  assert.deepEqual(f.metrics(),before,'pressed compact target keeps its count, name and placement');
+  f.handlers.pointercancel({target});assert.equal(target.dataset.count,'2');
+  assert.equal(target.getAttribute('aria-label'),'2 new items below. Go to latest');
+  f.setObstacle(undefined);f.view.refreshLatest();
+  assert.equal(f.latest,target);assert.equal(document.activeElement,target);
+  assert.equal(target.dataset.compact,undefined,'full caption returns when there is space');
+  assert.match(target.textContent,/2 new below/);
+ }finally{f.restore()}
+});
+
+test('Latest retains ordinary flow when neither full nor compact control fits safely',()=>{
+ const f=latestActivationFixture({obstacle:{left:0,right:375,top:0,bottom:80,width:375,height:80}});
+ try{
+  assert.equal(f.latest.dataset.floating,undefined);
+  assert.equal(f.latest.dataset.compact,undefined);
+  assert.equal(f.latest.getAttribute('aria-label'),'1 new item below. Go to latest');
+  assert.equal(f.latest.textContent,'1 new below · Go to latest');
+ }finally{f.restore()}
 });
