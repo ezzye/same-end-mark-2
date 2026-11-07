@@ -1,0 +1,20 @@
+{
+  "source": "original fictional-football-72s.wav plus four local macOS Daniel retrospective passages",
+  "format": "mono 16 kHz signed 16-bit PCM",
+  "durationSeconds": 200,
+  "originalWavSha256": "3790b3c39fe0e3b90e8c60780965227b571f0093c4781ac4442e06487bb9f878",
+  "extendedWavSha256": "2c6e3df3ae7fe4b00081aa59f83d376ebce0e91c4133589086156fd8d116945c",
+  "passageStartSeconds": [
+    90,
+    120,
+    150,
+    180
+  ],
+  "passageText": [
+    "After the final whistle, the earlier passing move showed how Green United made space in midfield.",
+    "Looking back, Blue City won a corner, and the goalkeeper dealt with the delivery into the area.",
+    "The replay of that earlier save shows the keeper moving across quickly to meet the shot.",
+    "In this fictional match, Green United finished ahead of Blue City. That concludes the post match analysis."
+  ],
+  "scope": "Generated fictional post-match recap. Natural speech recognition and browser acceptance are tested and recorded separately."
+}

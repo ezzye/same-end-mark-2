@@ -9,13 +9,13 @@ import { ASR_HTTP_ASSETS } from "../asr-assets.mjs";
 import {validateCommentaryInput} from "../commentary-contract.mjs";
 import {validateClipCaptionInput} from "../clip-caption-contract.mjs";
 import {validateEventSelectionInput} from "../event-selection-contract.mjs";
-import { inspectFixtureWave } from "./fixture-wave.mjs";
+import { inspectExtendedFixtureWave } from "./fixture-wave-extended.mjs";
 // Inputs and release integrity.
 const executablePath = process.env.PILOT_BROWSER, version = process.env.PILOT_VERSION, reportPath = process.env.PILOT_REPORT, publicMode = process.env.PILOT_PUBLIC === "1";
 assert(executablePath?.startsWith("/") && version && reportPath?.startsWith("/"));
 const digest = (x) => createHash("sha256").update(x).digest("hex");
 const walk = async (dir) => (await readdir(dir, { recursive: true, withFileTypes: true })).filter((x) => x.isFile()).map((x) => (x.parentPath || x.path) + "/" + x.name);
-const files = [.../* @__PURE__ */ new Set([...await walk("src"), ...await walk("dist"), ...(await readdir(".")).filter((n) => n.endsWith(".mjs") || n.endsWith(".mts")), "infra/aws-control.mjs", "infra/commentary-handler.mjs", "infra/state-store.mjs", "index.html", "package-lock.json", "checks/football-story-browser.mjs", "checks/fixture-wave.mjs", "checks/fixture-wave.test.mjs", "checks/fixtures/fictional-football-72s.wav", "../../transcription/vendor/same-end-asr.js", "../../transcription/vendor/same-end-asr.wasm", "checks/owned-resource-browser.mjs", "checks/owned-runtime-census.mjs", "checks/owned-process-memory.mjs", "checks/owned-process-memory.c", "checks/owned-memory-admission.mjs", "checks/audio-now-memory-diagnostics.mjs", "checks/owned-browser.mjs", "checks/owned-browser-safety.mjs", "checks/owned-process-native.c", "checks/owned-process-native-state.mjs", executablePath, process.execPath])];
+const files = [.../* @__PURE__ */ new Set([...await walk("src"), ...await walk("dist"), ...(await readdir(".")).filter((n) => n.endsWith(".mjs") || n.endsWith(".mts")), "infra/aws-control.mjs", "infra/commentary-handler.mjs", "infra/state-store.mjs", "index.html", "package-lock.json", "checks/football-story-browser.mjs", "checks/fixture-wave.mjs", "checks/fixture-wave.test.mjs", "checks/fixture-wave-extended.mjs", "checks/fixture-wave-extended.test.mjs", "checks/fixtures/fictional-football-72s.wav", "checks/fixtures/fictional-football-extended-200s.wav", "../../transcription/vendor/same-end-asr.js", "../../transcription/vendor/same-end-asr.wasm", "checks/owned-resource-browser.mjs", "checks/owned-runtime-census.mjs", "checks/owned-process-memory.mjs", "checks/owned-process-memory.c", "checks/owned-memory-admission.mjs", "checks/audio-now-memory-diagnostics.mjs", "checks/owned-browser.mjs", "checks/owned-browser-safety.mjs", "checks/owned-process-native.c", "checks/owned-process-native-state.mjs", executablePath, process.execPath])];
 const hashes = async () => Object.fromEntries(await Promise.all(files.map(async (n) => [n, digest(await readFile(n))]))), before = await hashes();
 let providerCalls = 0, aiPosts = 0, aiUrl;
 const requests = [], requestTimes = [];
@@ -75,9 +75,9 @@ try {
   assert(!target.username && !target.password && !target.hash && !target.search);
   assert(publicMode ? target.protocol === "https:" && /^[a-z0-9]+\.lambda-url\.eu-west-1\.on\.aws$/.test(target.hostname) && target.pathname === "/" : target.origin === new URL(base).origin && target.pathname === "/api/commentary");
   aiUrl = target.href;
-  const title = "Same End Fictional Football Story Acceptance", wavBytes = await readFile("checks/fixtures/fictional-football-72s.wav");
+  const title = "Same End Fictional Football Story Acceptance", wavBytes = await readFile("checks/fixtures/fictional-football-extended-200s.wav"), originalWavBytes=await readFile("checks/fixtures/fictional-football-72s.wav");
   enter("audio-preflight");
-  observations.fixtureAudio = inspectFixtureWave(wavBytes);
+  observations.fixtureAudio = inspectExtendedFixtureWave(originalWavBytes,wavBytes);
   const wav = wavBytes.toString("base64");
   owned = await launchOwnedBrowser({ executablePath, version, label: "football-story", args: [`--auto-select-tab-capture-source-by-title=${title}`, "--autoplay-policy=no-user-gesture-required", "--disable-background-timer-throttling", "--disable-renderer-backgrounding"] });
   // Each participant has an isolated browser context and observation-only probes.
@@ -440,10 +440,7 @@ try {
   checks.layouts = true;
   enter("stop");
   observations.audioProbes = await Promise.all(pages.map((p) => p.evaluate(() => storyProbe.audio)));
-  assert(await source.evaluate(() => {
-    const a = document.querySelector("audio");
-    return !a.loop && a.ended && a.currentTime > 70;
-  }));
+  await source.waitForFunction(() => {const a=document.querySelector("audio");return !a.loop && a.ended && a.currentTime > 198},null,{timeout:205000});
   await host.click("#moments-stop-global");
   await host.waitForFunction(() => storyProbe.captures.every((s) => s.getTracks().every((t) => t.readyState === "ended")) && storyProbe.clones.every((t) => t.readyState === "ended"), null, { timeout: 3e4 });
   for (const p of pages) {
