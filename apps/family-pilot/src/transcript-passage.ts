@@ -2,7 +2,8 @@ import type {TranscriptEntry} from './transcript-room';
 
 /** A presentation-only collection; every member remains a separate signed excerpt. */
 export type TranscriptPassage={members:TranscriptEntry[]};
-export const PASSAGE_MAX_MEMBERS=12;
+// Pair complete excerpts rather than growing a single card for a whole minute.
+export const PASSAGE_MAX_MEMBERS=2;
 export const PASSAGE_MAX_SPAN_MS=60000;
 export const PASSAGE_MAX_GAP_MS=10000;
 

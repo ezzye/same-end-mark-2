@@ -81,15 +81,15 @@ test('two versions of a clip picture are separate timeline cards and expire with
 });
 
 const transcript=(id,startMs,endMs,extra={})=>({type:'automatic-transcript',version:'semk2-transcript/1',id,roomId:'room',sourceKey:'source',startMs,endMs,text:'Excerpt '+id,revision:0,signature:'signed',...extra});
-test('passages group across interleaved chat while preserving row, excerpt controls, focus and correction identity',()=>{
+test('interleaved cards keep discovery order and existing transcript controls, focus and correction identity',()=>{
  const f=viewFixture(),m=createRoomTimeline(),calls=[],a=transcript('a',0,10000),b=transcript('b',10500,20000),chat=text('chat'),video=clip('video');
  globalThis.window={prompt:()=>'<corrected literal>'};const view=createTimelineView(f.container,f.announcement,f.latest,()=>f.status,()=>{},(id,value)=>calls.push([id,value]),()=>true);
  m.addTranscript(a);m.addClip(video);view.render(m.reconcile([],[video],[a]));const row=f.container.children[0],videoRow=f.container.children[1],member=find(row,n=>n.dataset.transcriptId==='a'),button=action(member,'correct-transcript');button.focus();
- m.addText(chat);m.addTranscript(b);view.render(m.reconcile([chat],[video],[a,b]));assert.equal(f.container.children[0],row);assert.equal(f.container.children[1],videoRow);assert.equal(find(row,n=>n.dataset.transcriptId==='a'),member);assert.equal(document.activeElement,button);assert(find(row,n=>n.dataset.transcriptId==='b'));assert.match(row.children[0].children[1].textContent,/automatic transcript; may mishear or be incomplete; offsets can restart/);
+ m.addText(chat);m.addTranscript(b);view.render(m.reconcile([chat],[video],[a,b]));assert.equal(f.container.children[0],row);assert.equal(f.container.children[1],videoRow);assert.equal(find(row,n=>n.dataset.transcriptId==='a'),member);assert.equal(document.activeElement,button);assert(!find(row,n=>n.dataset.transcriptId==='b'));assert(find(f.container.children[3],n=>n.dataset.transcriptId==='b'));assert.deepEqual(m.reconcile([chat],[video],[a,b]).map(item=>item.type),['transcript','clip','text','transcript']);assert.match(row.children[0].children[1].textContent,/automatic transcript; may mishear or be incomplete; offsets can restart/);
  button.click();assert.deepEqual(calls,[['a','<corrected literal>']]);const revised={...a,revision:1,text:'<corrected literal>'};view.render(m.reconcile([chat],[video],[revised,b]));assert.equal(find(row,n=>n.dataset.transcriptId==='a'),member);assert.match(find(member,n=>n.tag==='p').textContent,/<corrected literal>/);assert.match(find(member,n=>n.tag==='strong').textContent,/corrected by host/);assert.equal(document.activeElement,button);
 });
 test('passage pruning keeps at most 200 signed references and does not replace surviving group rows',()=>{
- const m=createRoomTimeline(),all=Array.from({length:205},(_,i)=>transcript(String(i),i*1000,(i+1)*1000));for(const e of all)m.addTranscript(e);const rows=m.reconcile([],[],all);const members=rows.filter(r=>r.type==='transcript').flatMap(r=>r.value.members);assert.equal(members.length,200);assert.deepEqual(members.map(e=>e.id),all.slice(5).map(e=>e.id));assert(rows.every(r=>r.type!=='transcript'||r.value.members.length<=12));
+ const m=createRoomTimeline(),all=Array.from({length:205},(_,i)=>transcript(String(i),i*1000,(i+1)*1000));for(const e of all)m.addTranscript(e);const rows=m.reconcile([],[],all);const members=rows.filter(r=>r.type==='transcript').flatMap(r=>r.value.members);assert.equal(members.length,200);assert.deepEqual(members.map(e=>e.id),all.slice(5).map(e=>e.id));assert(rows.every(r=>r.type!=='transcript'||r.value.members.length<=2));
 });
 test('removing a focused excerpt moves focus to latest without deleting remaining excerpts',()=>{
  const f=viewFixture(),m=createRoomTimeline(),a=transcript('a',0,1000),b=transcript('b',1000,2000);const view=createTimelineView(f.container,f.announcement,f.latest,()=>f.status,()=>{},()=>{},()=>true);m.addTranscript(a);m.addTranscript(b);view.render(m.reconcile([],[],[a,b]));const row=f.container.children[0],first=find(row,n=>n.dataset.transcriptId==='a');action(first,'correct-transcript').focus();view.render(m.reconcile([],[],[b]));assert.equal(f.container.children[0],row);assert(find(row,n=>n.dataset.transcriptId==='b'));assert.equal(document.activeElement,f.latest);assert.match(f.announcement.textContent,/no longer available/);
@@ -110,9 +110,18 @@ test('six-second gaps are visible as missing excerpts, never inferred silence',(
  const member=find(f.container,n=>n.dataset.transcriptId==='b'),gap=find(member,n=>n.className==='transcript-gap');assert.equal(gap.hidden,false);assert.equal(gap.textContent,'No excerpt for ~6.0s');assert(!gap.textContent.toLowerCase().includes('silence'));
 });
 
-test('removing a middle excerpt splits a newly exposed long gap without moving other cards',()=>{
- const f=viewFixture(),m=createRoomTimeline(),a=transcript('a',0,5000),b=transcript('b',14000,19000),c=transcript('c',28000,33000),chat=text('chat');m.addTranscript(a);m.addText(chat);m.addTranscript(b);m.addTranscript(c);f.view.render(m.reconcile([chat],[],[a,b,c]));const original=f.container.children[0],chatRow=f.container.children[1];
- const items=m.reconcile([chat],[],[a,c]);assert.equal(items.filter(x=>x.type==='transcript').length,2);f.view.render(items);assert.equal(f.container.children[0],original);assert.equal(f.container.children[2],chatRow);assert(find(f.container.children[1],n=>n.dataset.transcriptId==='c'));assert.equal(items[1].value.members[0].id,'c');
+test('removing an excerpt preserves discovery order and the surviving card and member',()=>{
+ const f=viewFixture(),m=createRoomTimeline();
+ const a=transcript('a',0,5000),b=transcript('b',14000,19000),c=transcript('c',28000,33000),chat=text('chat');
+ m.addTranscript(a);m.addText(chat);m.addTranscript(b);m.addTranscript(c);
+ f.view.render(m.reconcile([chat],[],[a,b,c]));
+ const original=f.container.children[0],chatRow=f.container.children[1],laterRow=f.container.children[2];
+ const survivingMember=find(laterRow,n=>n.dataset.transcriptId==='c');
+ const items=m.reconcile([chat],[],[a,c]);f.view.render(items);
+ assert.deepEqual(items.map(item=>item.type),['transcript','text','transcript']);
+ assert.equal(f.container.children[0],original);assert.equal(f.container.children[1],chatRow);assert.equal(f.container.children[2],laterRow);
+ assert.equal(find(laterRow,n=>n.dataset.transcriptId==='c'),survivingMember);
+ assert.equal(items[2].value.members[0].id,'c');
 });
 
 test('media follow clears prior reader intent and owned document scroll does not become reader input',()=>{
@@ -121,6 +130,7 @@ test('media follow clears prior reader intent and owned document scroll does not
  document.defaultView=viewport;document.body={};document.documentElement={};f.container.ownerDocument=document;f.container.closest=()=>panel;f.container.getBoundingClientRect=()=>({top:-viewport.scrollY,bottom:580+growth-viewport.scrollY,height:580+growth});
  const view=createTimelineView(f.container,f.announcement,f.latest,()=>f.status,()=>{}),a=transcript('a',0,1000),b=transcript('b',1000,2000),c=transcript('c',2000,3000);m.addTranscript(a);view.render(m.reconcile([],[],[a]));
  const body=f.container.children[0].children[1],append=body.append.bind(body);body.append=(...nodes)=>{growth+=100;append(...nodes)};
+ const appendRow=f.container.append.bind(f.container);f.container.append=(...nodes)=>{growth+=nodes.filter(node=>node.dataset.entryType==='transcript').length*100;appendRow(...nodes)};
  viewport.dispatchEvent(new Event('wheel'));assert(panelClasses.has('reader-anchoring'));panel.following=true;view.render(m.reconcile([],[],[a]));panel.following=false;
  m.addTranscript(b);view.render(m.reconcile([],[],[a,b]));assert.equal(viewport.scrollY,80);viewport.dispatchEvent(new Event('scroll'));
  m.addTranscript(c);view.render(m.reconcile([],[],[a,b,c]));assert.equal(viewport.scrollY,180);view.clear();assert(!panelClasses.has('reader-anchoring'));
