@@ -1342,14 +1342,17 @@ function syncWelcomeLocation(){
 // viewer pressed Try again; the stream's Enable sound control turns it on.
 const inviteEntry=createInviteEntry();
 let inviteEntryAttempt=0;
+// A pasted invitation is not necessarily the page URL; retain it only for this attempt.
+let invitationBeingOpened='';
 const inviteEntryView=createInviteEntryView($('tune-in'),()=>{
- inviteEntryAttempt++;cancelRecovery();viewerSessionKey='';setTuneIn('off');
+ inviteEntryAttempt++;invitationBeingOpened='';cancelRecovery();viewerSessionKey='';setTuneIn('off');
  void leave().catch(failure);message('Joining cancelled. You can open another invitation.');
 });
 function setTuneIn(state:'off'|'joining'|'failed'){
  directorScroll.write(()=>writeTuneIn(state));
 }
 function writeTuneIn(state:'off'|'joining'|'failed'){
+ if(state==='off')invitationBeingOpened='';
  $('tune-in-tab').textContent=state==='failed'?'Invitation':'Private room';$('tune-in-retry-actions').hidden=state!=='failed';$('tune-in-cancel').hidden=state!=='joining';
  $('tune-in-title').textContent=state==='failed'?'This room didn’t open':'You’re invited to watch the match together';
  $('tune-in-status-text').textContent=state==='failed'?'Try again, or ask the sender for a new invitation.':'Tuning in to the group…';
@@ -1357,11 +1360,12 @@ function writeTuneIn(state:'off'|'joining'|'failed'){
 }
 function openInvitation(href:string){
  if(uiBusy)return;
+ invitationBeingOpened=href;
  const attempt=++inviteEntryAttempt;
  setTuneIn('joining');cancelRecovery();
  void ui(async()=>{try{await joinInvitation(href,selectedForwarding())}catch(error){if(attempt===inviteEntryAttempt)setTuneIn(error instanceof DOMException&&error.name==='AbortError'?'off':'failed');throw error}if(attempt===inviteEntryAttempt)setTuneIn(role?'off':'failed')}).then(()=>{const reason=$('message').textContent?.trim();if(attempt===inviteEntryAttempt&&inviteEntryView.state==='failed'&&!role&&reason){const explanation=reason==='Control request rejected'?'The room may have ended, or this invitation may no longer be valid.':reason+(/[.!?]$/.test(reason)?'':'.');$('tune-in-status-text').textContent=explanation+' Try again, or ask the sender for a new invitation.'}});
 }
-$('tune-in-retry').onclick=()=>{if(!isCompleteInvitation(location.hash))return;beginJoinSound();openInvitation(location.href)};
+$('tune-in-retry').onclick=()=>{const href=invitationBeingOpened;if(!href||!isCompleteInvitation(new URL(href).hash))return;beginJoinSound();openInvitation(href)};
 // Membership and connected peer links, not a claim about route type or delivery.
 function renderBroadcast(connected:number){
  const swarm=$('swarm');swarm.classList.toggle('hidden',!role||roomProfile!==CHAT_ROOM_PROFILE);
@@ -1382,12 +1386,18 @@ async function ui(action:()=>Promise<unknown>){if(uiBusy)return;uiBusy=true;cons
 $('start').onclick=()=>{cancelRecovery();void ui(async()=>{if(typeof navigator.mediaDevices?.getDisplayMedia!=='function')throw Error('Screen sharing is unavailable here. Use a computer with an up-to-date regular browser to start the cast.');const picture=picturePreset($<HTMLSelectElement>('picture-preset')?.value);const profile=$<HTMLInputElement>('independent-audio')?.checked?INDEPENDENT_AUDIO_PROFILE:undefined;const request=++captureRequest;const generation=session;const returned=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:30},audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});const stream=selectCaptureTracks(returned),releaseCapture=ownCaptureTracks(returned);if(request!==captureRequest||generation!==session){releaseCapture();return}try{await leave(false,true);await beginPublishing(stream,returned,releaseCapture,profile,picture)}catch(error){releaseCapture();throw error}})};
 $('share-create').onclick=()=>{cancelRecovery();void ui(async()=>{if(typeof navigator.mediaDevices?.getDisplayMedia!=='function')throw Error('To share a tab, use Chrome or Edge on a computer. You can still join a room on this device.');const request=++captureRequest,generation=session;await shareTabAndCreateRoom({choose:()=>navigator.mediaDevices.getDisplayMedia({video:{frameRate:15},audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}}),current:()=>request===captureRequest&&generation===session,create:startChatRoom,attach:stream=>{homepageCapture=stream;try{startRoomMoments();if(homepageCapture)throw Error('The room is ready. Choose Share screen and sound in your room to start sharing.');}finally{homepageCapture=undefined;}}});});};
 $('start-chat').onclick=()=>{cancelRecovery();void ui(startChatRoom)};
-$('join').onclick=()=>{beginJoinSound();cancelRecovery();void ui(()=>joinInvitation($<HTMLInputElement>('invite-input').value,selectedForwarding()))};
+$('join').onclick=()=>{
+ beginJoinSound();cancelRecovery();
+ const href=$<HTMLInputElement>('invite-input').value;
+ try{if(isCompleteInvitation(new URL(href).hash)){openInvitation(href);return}}catch{/* Existing join validation explains malformed invitations. */}
+ setTuneIn('off');
+ void ui(()=>joinInvitation(href,selectedForwarding()));
+};
 $('copy').onclick=()=>void ui(async()=>{await navigator.clipboard.writeText(lastInvitation);message('Invitation copied. Send it privately to your family.')});
 $('stop').onclick=()=>{cancelRecovery();void ui(stopPublishing)};
 $('chat-send').onclick=()=>{const input=$<HTMLInputElement>('chat-text');if(role&&feed.send($<HTMLInputElement>('chat-name').value,input.value,[...chatReady].filter(id=>peers.has(id)),role))input.value='';else $('chat-status').textContent='Message not sent. Check the connection and message length, then try again.'};
-$('leave').onclick=()=>{cancelRecovery();viewerSessionKey='';lastInvitation='';const epoch=recoveryEpoch;void leave(false,true).catch(error=>{if(epoch===recoveryEpoch)failure(error)})};
-$('cancel-action').onclick=()=>{cancelRecovery();viewerSessionKey='';void leave().catch(failure);message('Cancelling the pending action.')};
+$('leave').onclick=()=>{inviteEntryAttempt++;invitationBeingOpened='';cancelRecovery();viewerSessionKey='';lastInvitation='';const epoch=recoveryEpoch;void leave(false,true).catch(error=>{if(epoch===recoveryEpoch)failure(error)})};
+$('cancel-action').onclick=()=>{inviteEntryAttempt++;invitationBeingOpened='';cancelRecovery();viewerSessionKey='';void leave().catch(failure);message('Cancelling the pending action.')};
 $('play').onclick=()=>{wantsPlay=true;recoveryIntent=true;if(testAudio)void testAudio.resume();void maybePlay(true)};
 $('pause').onclick=()=>{cancelPictureRecovery();wantsPlay=false;recoveryIntent=false;if(independentViewer)independentViewer.pause();else playout?.pause()};
 $('rejoin').onclick=()=>{cancelRecovery();void ui(()=>joinInvitation(lastInvitation,selectedForwarding()))};

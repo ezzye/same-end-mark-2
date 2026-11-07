@@ -208,10 +208,17 @@ try {
   // Save the actual DOM object and URL while the reader is focused away from the bottom.
   assert(await viewer.evaluate(()=>{const v=document.querySelector('#clip-player');return !v.paused&&!v.ended}), 'clip must still be active before reader-preservation check');
   await viewer.locator('#room-timeline').focus();
-  await viewer.evaluate(()=>{window.savedVideo=document.querySelector('#clip-player');window.savedVideoUrl=savedVideo.src;window.savedFocus=document.activeElement;window.savedY=scrollY});
+  const readerBefore=await viewer.evaluate(()=>{
+    window.savedVideo=document.querySelector('#clip-player');window.savedVideoUrl=savedVideo.src;window.savedFocus=document.activeElement;
+    const r=savedVideo.getBoundingClientRect();window.savedVideoRect={top:r.top,bottom:r.bottom};
+    return {windowY:scrollY,timelineY:document.querySelector('#room-timeline').scrollTop,connected:savedVideo.isConnected,visible:r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight,...savedVideoRect};
+  });observations.readerBeforeSend=readerBefore;assert(readerBefore.connected&&readerBefore.visible,'reader anchor must begin connected and visible');
   await host.fill('#chat-text','card-stream-fixture-preserve');await host.click('#chat-send');
   await viewer.locator('li[data-entry-type="text"]').filter({hasText:'card-stream-fixture-preserve'}).waitFor({timeout:20000});
-  assert(await viewer.evaluate(()=>document.querySelector('#clip-player')===savedVideo&&savedVideo.src===savedVideoUrl&&document.activeElement===savedFocus&&Math.abs(scrollY-savedY)<=2),'new item changed player, focus or scroll');
+  const readerAfter=await viewer.evaluate(()=>{
+    const r=savedVideo.getBoundingClientRect();return {samePlayer:document.querySelector('#clip-player')===savedVideo,sameSource:savedVideo.src===savedVideoUrl,sameFocus:document.activeElement===savedFocus,connected:savedVideo.isConnected,visible:r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight,playing:!savedVideo.paused&&!savedVideo.ended,topShift:Math.abs(r.top-savedVideoRect.top),bottomShift:Math.abs(r.bottom-savedVideoRect.bottom),windowY:scrollY,timelineY:document.querySelector('#room-timeline').scrollTop};
+  });observations.readerAfterItem=readerAfter;
+  assert(readerAfter.samePlayer&&readerAfter.sameSource&&readerAfter.sameFocus&&readerAfter.connected&&readerAfter.visible&&readerAfter.playing&&readerAfter.topShift<=2&&readerAfter.bottomShift<=2,'new item changed player, focus or visible video position');
   checks.incomingTextPreservesReader=true;
 
   stage='image-and-content';
