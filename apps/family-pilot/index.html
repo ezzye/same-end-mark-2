@@ -237,7 +237,7 @@ body.room-host .room-rail{order:-1}
 #room-feed .composer .composer-name input{min-height:36px;max-width:260px;padding:4px 10px}
 #room-feed .composer #chat-send{margin:0}
 #timeline-latest{margin:6px 0 0}
-#timeline-latest[data-floating="true"]{position:fixed;z-index:12;left:var(--latest-left,50%);bottom:var(--latest-bottom,12px);transform:var(--latest-transform,translateX(-50%));max-width:calc(100vw - 24px);margin:0;background:var(--floodlight);border-color:var(--floodlight);color:var(--pitch);box-shadow:0 3px 14px #0008}
+#timeline-latest[data-floating="true"]{position:fixed;z-index:12;left:var(--latest-left,50%);bottom:var(--latest-bottom,12px);transform:var(--latest-transform,translateX(-50%));width:max-content;max-width:calc(100vw - 24px);margin:0;background:var(--floodlight);border-color:var(--floodlight);color:var(--pitch);box-shadow:0 3px 14px #0008}
 @media(max-width:699px){#room-feed .composer label{font-size:0;gap:0}#room-feed .composer label input{font-size:16px}#room-feed .composer{padding-top:8px}}
 @media(min-width:700px){#room-feed .composer{grid-template-columns:200px minmax(0,1fr) auto}#room-feed .composer .composer-name{grid-column:auto}#room-feed .composer .composer-name input{max-width:none}}
 @media(max-width:650px){body,body.room-story{padding:8px 12px 20px}#room-timeline{--spine:58px}#room-timeline li.story-card::before{font-size:16px}.sb-team{font-size:19px}.sb-goals{font-size:40px}header h1{font-size:30px}}

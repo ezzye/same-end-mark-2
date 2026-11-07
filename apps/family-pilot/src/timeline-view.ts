@@ -1,4 +1,5 @@
 import {readableViewport} from './readable-viewport';
+import {latestObstacles,latestPlacement} from './latest-control-layout';
 import {transcriptNeedsReview} from '../speech-concern.mjs';
 import type {MatchUpdate} from './match-contract';
 import type {ClipCaptionEntry} from './clip-caption-room';
@@ -72,7 +73,7 @@ const stamp=(element:HTMLElement,ms?:number)=>{const time=streamTime(ms);element
 
 /** Keyed updates keep existing controls and the reader's scroll anchor intact. */
 export function createTimelineView(container:HTMLOListElement, announce:HTMLElement, latest:HTMLButtonElement,
-  state:(id:string)=>ClipState, action:(id:string,kind:ClipAction,presentation?:ClipReplay)=>void, correct?:(id:string,text:string)=>void, canCorrect:()=>boolean=()=>false, commentaryAction?:(id:string,kind:'edit'|'remove',text?:string)=>void, commentaryState:(entry:CommentaryEntry)=>'current'|'unknown'|'stale'=()=> 'unknown',matchAction?:(id:string,kind:'edit'|'remove',text?:string)=>void,pictureAction?:(id:string)=>void,replayAction?:(id:string)=>void,audioOptions?:TimelineAudioOptions, directorScroll?:{ownsWindow:()=>boolean;ownsElement:()=>boolean;mark:()=>void;write?:(change:()=>void)=>void}) {
+  state:(id:string)=>ClipState, action:(id:string,kind:ClipAction,presentation?:ClipReplay)=>void, correct?:(id:string,text:string)=>void, canCorrect:()=>boolean=()=>false, commentaryAction?:(id:string,kind:'edit'|'remove',text?:string)=>void, commentaryState:(entry:CommentaryEntry)=>'current'|'unknown'|'stale'=()=> 'unknown',matchAction?:(id:string,kind:'edit'|'remove',text?:string)=>void,pictureAction?:(id:string)=>void,replayAction?:(id:string)=>void,audioOptions?:TimelineAudioOptions, directorScroll?:{ownsWindow:()=>boolean;ownsElement:()=>boolean;mark:()=>void;write?:(change:()=>void)=>void;layout?:(change:()=>void)=>void}) {
   const rows=new Map<string,Row>(),newBelow=new Set<string>(),programmeLabels=new Map<string,HTMLElement>();let programmeTime:ProgrammeTimeProvider=()=>undefined;let announcementVersion=0,readerIntent=false,preferReaderAnchor=false,editingIntent=false,initialised=false,ownedScrollY:number|undefined,ownedElementScrollTop:number|undefined;
   const programmeLabel=(kind:'clip'|'transcript',id:string)=>{try{return programmeTime(kind,id)}catch{return 'Programme position unknown'}};
   function updateProgrammeLabel(item:TimelineItem,row:Row){
@@ -100,7 +101,8 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   };
   const preferReader=(value:boolean)=>{preferReaderAnchor=value;panel?.classList.toggle('reader-anchoring',value);refreshReaderPath()};
   const isEditing=(target:EventTarget|null)=>{const element=target as HTMLElement|null;return !!element&&(element.matches?.('input, textarea, select')||element.isContentEditable)};
-  const syncLatest=()=>{
+  const syncLatest=()=>{if(directorScroll?.layout)directorScroll.layout(layoutLatest);else layoutLatest()};
+  function layoutLatest(){
     if(mediaFollowing())newBelow.clear();
     setText(latest,newBelow.size?`${newBelow.size} new below · Go to latest`:'Go to latest');
     const reset=()=>{delete latest.dataset.floating;for(const property of ['--latest-bottom','--latest-left','--latest-transform'])latest.style?.removeProperty?.(property)};
@@ -108,18 +110,17 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     if(!show||!viewport){reset();return}
     latest.dataset.floating='true';latest.style?.setProperty?.('--latest-bottom','12px');latest.style?.removeProperty?.('--latest-left');latest.style?.removeProperty?.('--latest-transform');
     const doc=container.ownerDocument,focused=doc?.activeElement,obstacles=[doc?.querySelector?.('#room-feed .composer'),doc?.getElementById?.('clip-player'),doc?.getElementById?.('clip-audio-player'),focused!==latest&&focused!==doc?.body&&focused!==doc?.documentElement?focused:undefined].filter((node):node is HTMLElement=>!!node);
-    const top=readableViewport(container,false,latest).top,initial=latest.getBoundingClientRect(),width=initial.width;
+    const top=readableViewport(container,false,latest).top,initial=latest.getBoundingClientRect();
+    const measured=latestObstacles([...rows.values()].map(row=>row.element),obstacles,viewport,top);
+    const placement=measured.complete?latestPlacement(initial.width,initial.height,viewport.innerWidth,viewport.innerHeight,top,measured.rects):undefined;
+    if(!placement){reset();return}
+    latest.style?.setProperty?.('--latest-left',`${placement.left}px`);
+    latest.style?.setProperty?.('--latest-transform','none');
+    latest.style?.setProperty?.('--latest-bottom',`${placement.bottom}px`);
+    const rect=latest.getBoundingClientRect();
     const overlap=(a:DOMRect,b:DOMRect)=>a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a.bottom>b.top;
-    const visibleObstacles=()=>obstacles.map(e=>({e,r:e.getBoundingClientRect()})).filter(({e,r})=>{const style=viewport.getComputedStyle(e);return style.display!=='none'&&style.visibility!=='hidden'&&r.width>0&&r.height>0&&r.bottom>top&&r.top<viewport.innerHeight});
-    // Try centre and the two edges before moving above an obstacle. The final
-    // fallback stays in flow if protected controls occupy every possible slot.
-    for(const left of [(viewport.innerWidth-width)/2,12,viewport.innerWidth-width-12]){
-      latest.style?.setProperty?.('--latest-left',`${Math.max(0,left)}px`);latest.style?.setProperty?.('--latest-transform','none');latest.style?.setProperty?.('--latest-bottom','12px');let rect=latest.getBoundingClientRect(),bottom=12;
-      for(let pass=0;pass<obstacles.length+1;pass++){const hit=visibleObstacles().find(({r})=>overlap(rect,r));if(!hit)break;bottom=Math.max(bottom,viewport.innerHeight-hit.r.top+8);latest.style?.setProperty?.('--latest-bottom',`${bottom}px`);rect=latest.getBoundingClientRect()}
-      if(rect.width>0&&rect.height>0&&rect.left>=0&&rect.right<=viewport.innerWidth&&rect.top>=top&&rect.bottom<=viewport.innerHeight&&!visibleObstacles().some(({r})=>overlap(rect,r)))return;
-    }
-    reset();
-  };
+    if(!(rect.width>0&&rect.height>0&&rect.left>=0&&rect.right<=viewport.innerWidth&&rect.top>=top&&rect.bottom<=viewport.innerHeight&&!measured.rects.some(obstacle=>overlap(rect,obstacle as DOMRect))))reset();
+  }
   const pruneBelow=()=>{if(!viewport)return;const bottom=readableViewport(container,true,latest).bottom;for(const key of newBelow){const row=rows.get(key);if(!row||row.element.getBoundingClientRect().top<bottom)newBelow.delete(key)}syncLatest()};
   const navigate=()=>{editingIntent=false;readerIntent=true;preferReader(true);ownedScrollY=undefined;ownedElementScrollTop=undefined;syncLatest()};
   for(const kind of ['wheel','touchmove'])viewport?.addEventListener(kind,navigate,{passive:true,capture:true});
