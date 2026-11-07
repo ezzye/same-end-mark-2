@@ -857,6 +857,9 @@ function display(){
  $('diagnostics').textContent=JSON.stringify(snapshot(),null,2);
 }
 function showSession(){
+ directorScroll.write(writeSession);
+}
+function writeSession(){
  document.body?.classList?.toggle('legacy-room',roomProfile!==CHAT_ROOM_PROFILE);
  $('welcome').classList.add('hidden');$('session-panel').classList.remove('hidden');
  $('host-panel').classList.toggle('hidden',role!=='host');$('viewer-panel').classList.toggle('hidden',role!=='viewer');const chat=roomProfile===CHAT_ROOM_PROFILE;document.body?.classList?.toggle('room-story',chat);document.body?.classList?.toggle('room-host',chat&&role==='host');for(const id of ['host-media','viewer-media','reserve-panel','stop'])$(id)?.classList.toggle('hidden',chat);if($('host-title'))$('host-title').textContent=chat?'Your private match room':'Your cast';if($('viewer-title'))$('viewer-title').textContent=chat?'Private match room':'Family cast';$('rejoin').textContent=chat?'Rejoin room':'Rejoin live';$('clips-panel')?.classList.toggle('hidden',!chat);$('watch-stage')?.classList.toggle('hidden',!chat);$('clip-host')?.classList.toggle('hidden',!chat||role!=='host');
@@ -1344,6 +1347,9 @@ const inviteEntryView=createInviteEntryView($('tune-in'),()=>{
  void leave().catch(failure);message('Joining cancelled. You can open another invitation.');
 });
 function setTuneIn(state:'off'|'joining'|'failed'){
+ directorScroll.write(()=>writeTuneIn(state));
+}
+function writeTuneIn(state:'off'|'joining'|'failed'){
  $('tune-in-tab').textContent=state==='failed'?'Invitation':'Private room';$('tune-in-retry-actions').hidden=state!=='failed';$('tune-in-cancel').hidden=state!=='joining';
  $('tune-in-title').textContent=state==='failed'?'This room didn’t open':'You’re invited to watch the match together';
  $('tune-in-status-text').textContent=state==='failed'?'Try again, or ask the sender for a new invitation.':'Tuning in to the group…';
@@ -1372,7 +1378,7 @@ function renderBroadcastSound(){
  const panel=$('programme-orientation');if(panel&&panel.dataset.sound!==sound)panel.dataset.sound=sound;
 }
 window.addEventListener('hashchange',syncWelcomeLocation);
-async function ui(action:()=>Promise<unknown>){if(uiBusy)return;uiBusy=true;const setting=$<HTMLSelectElement>('picture-preset');if(setting)setting.disabled=true;message('');$('cancel-action').classList.remove('hidden');for(const id of ['start','start-chat','share-create','join'])$<HTMLButtonElement>(id).disabled=true;try{await action()}catch(error){if(error instanceof CaptureEndedError)message(error.message);else if(!(error instanceof DOMException&&error.name==='AbortError'))failure(error)}finally{uiBusy=false;if(setting)setting.disabled=role==='host';$('cancel-action').classList.add('hidden');updateWelcomeControls();inviteEntryView.restoreFocus();if(welcomeLocationPending)syncWelcomeLocation()}}
+async function ui(action:()=>Promise<unknown>){if(uiBusy)return;uiBusy=true;const setting=$<HTMLSelectElement>('picture-preset');if(setting)setting.disabled=true;message('');$('cancel-action').classList.remove('hidden');for(const id of ['start','start-chat','share-create','join'])$<HTMLButtonElement>(id).disabled=true;try{await action()}catch(error){if(error instanceof CaptureEndedError)message(error.message);else if(!(error instanceof DOMException&&error.name==='AbortError'))failure(error)}finally{directorScroll.write(()=>{uiBusy=false;if(setting)setting.disabled=role==='host';$('cancel-action').classList.add('hidden');updateWelcomeControls();inviteEntryView.restoreFocus()});if(welcomeLocationPending)syncWelcomeLocation()}}
 $('start').onclick=()=>{cancelRecovery();void ui(async()=>{if(typeof navigator.mediaDevices?.getDisplayMedia!=='function')throw Error('Screen sharing is unavailable here. Use a computer with an up-to-date regular browser to start the cast.');const picture=picturePreset($<HTMLSelectElement>('picture-preset')?.value);const profile=$<HTMLInputElement>('independent-audio')?.checked?INDEPENDENT_AUDIO_PROFILE:undefined;const request=++captureRequest;const generation=session;const returned=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:30},audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});const stream=selectCaptureTracks(returned),releaseCapture=ownCaptureTracks(returned);if(request!==captureRequest||generation!==session){releaseCapture();return}try{await leave(false,true);await beginPublishing(stream,returned,releaseCapture,profile,picture)}catch(error){releaseCapture();throw error}})};
 $('share-create').onclick=()=>{cancelRecovery();void ui(async()=>{if(typeof navigator.mediaDevices?.getDisplayMedia!=='function')throw Error('To share a tab, use Chrome or Edge on a computer. You can still join a room on this device.');const request=++captureRequest,generation=session;await shareTabAndCreateRoom({choose:()=>navigator.mediaDevices.getDisplayMedia({video:{frameRate:15},audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}}),current:()=>request===captureRequest&&generation===session,create:startChatRoom,attach:stream=>{homepageCapture=stream;try{startRoomMoments();if(homepageCapture)throw Error('The room is ready. Choose Share screen and sound in your room to start sharing.');}finally{homepageCapture=undefined;}}});});};
 $('start-chat').onclick=()=>{cancelRecovery();void ui(startChatRoom)};

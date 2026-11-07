@@ -190,8 +190,8 @@ try{
   await ctx.addInitScript({content:shaperScript+'\n'+installScript+'\ninstallSharedLink({shapeHost:'+String(!viewerMode)+'});'});
   const page=await ctx.newPage();pages.push(page);
   page.on('pageerror',()=>errors.push('application page error'));
-  const allowedGet=new Set(['/','/app.js','/api/config',...Object.keys(PAGE_ASSETS)]);
-  await page.route('**/*',route=>{const request=route.request(),u=new URL(request.url());if(['http:','https:'].includes(u.protocol)&&u.origin!==origin){errors.push('external HTTP request blocked');return route.abort()}if(request.method()==='GET'&&u.origin===origin&&!allowedGet.has(u.pathname)){errors.push('unexpected HTTP read blocked');return route.abort()}if(u.pathname==='/api/commentary'){errors.push('provider request blocked');return route.abort()}if(request.method()!=='GET'&&!['/api/rooms','/api/socket-ticket'].includes(u.pathname)){errors.push('unexpected HTTP mutation blocked');return route.abort()}if((request.postData()||'').length>16384){errors.push('oversized HTTP body blocked');return route.abort()}return route.continue()});
+  const allowedGet=new Set(['/','/app.js','/api/config','/api/directory',...Object.keys(PAGE_ASSETS)]);
+  await page.route('**/*',route=>{const request=route.request(),u=new URL(request.url());if(['http:','https:'].includes(u.protocol)&&u.origin!==origin){errors.push('external HTTP request blocked');return route.abort()}if(request.method()==='GET'&&u.origin===origin&&!allowedGet.has(u.pathname)){errors.push('unexpected HTTP read blocked');return route.abort()}if(u.pathname==='/api/commentary'){errors.push('provider request blocked');return route.abort()}if(request.method()!=='GET'&&!['/api/rooms','/api/socket-ticket','/api/directory'].includes(u.pathname)){errors.push('unexpected HTTP mutation blocked');return route.abort()}if((request.postData()||'').length>16384){errors.push('oversized HTTP body blocked');return route.abort()}return route.continue()});
   await cap(page.goto(base),15000);await wait(page,()=>!document.querySelector('#start-chat')?.disabled,null,15000);return page;
  }
  host=await task(()=>createPage(false));viewer=await task(()=>createPage(true));
@@ -220,6 +220,7 @@ try{
   observations.signedAudio=proof;assert(proof.validHeads>0,'signed audio head observed');assert(proof.receivedBinary>0,'audio binary received');assert(proof.hasAudioPC,'audio connection established');
  });
  await check('live-decoded-tone',async()=>{
+  if(await viewer.locator('#stream-sound').getAttribute('aria-pressed')==='true')await viewer.click('#stream-sound');
   await viewer.click('#stream-sound');await wait(viewer,()=>{const a=document.querySelector('#programme-live-audio');return a&&!a.paused&&!a.muted&&a.readyState>=2&&a.currentTime>0},null,25000);
   const start=await viewer.locator('#programme-live-audio').evaluate(e=>e.currentTime);await wait(viewer,t=>document.querySelector('#programme-live-audio').currentTime>t+.5,start,10000);await waitMs(1200);
   const proof=await proveTone(viewer,'programme-live-audio');const overlap=await viewer.evaluate(()=>audioNowProbe.samples.filter(x=>x.active>1).length);observations.liveTone={...proof,overlap};assert.equal(overlap,0,'live tone has no overlap');
