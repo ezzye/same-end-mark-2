@@ -690,7 +690,20 @@ function backToProgrammeLive(){const status=liveAudioViewer?.status();if(role===
 $('programme-back-live').onclick=backToProgrammeLive;
 for(const id of ['video-back-live','audio-back-live'])$(id).onclick=backToProgrammeLive;
 $('stream-playing-jump').onclick=()=>{director.rearm();clipStage.reveal()};
-$('timeline-latest').addEventListener('click',()=>{director.rearm();clipStage.follow();audioStage.follow();const last=$('room-timeline').lastElementChild;if(last instanceof HTMLElement)directorScroll.move(last,'end');});
+function followLatestStream(){
+ // Latest restores following, without granting permission to unpause or replace
+ // a manual selection. Adopt cancels the focus timer without clearing a player.
+ readingVideoFocus=false;
+ videoFocus.adopt(undefined);
+ viewer.followLatest();
+ director.rearm();
+ followingDiagnostic(()=>{if(config?.testMode)lastDirectorReason='follow-latest'});
+ playbackLayout(()=>{clipStage.follow();audioStage.follow()});
+ const last=$('room-timeline').lastElementChild;
+ if(last instanceof HTMLElement)directorScroll.move(last,'end');
+ traceFollowing('follow-latest');
+}
+$('timeline-latest').addEventListener('click',followLatestStream);
 $('watch-stop').onclick=()=>{explicitProgrammePause=true;programme.pause();if(audioPlayer.ownsPlayback)audioPlayer.pause();else stopWatching()};
 const videoPauseCurrent=$<HTMLButtonElement>('watch-pause-current');if(videoPauseCurrent)videoPauseCurrent.onclick=()=>{explicitProgrammePause=true;director.veto();programme.pause()};
 const audioPauseCurrent=$<HTMLButtonElement>('audio-pause-current');if(audioPauseCurrent)audioPauseCurrent.onclick=()=>{explicitProgrammePause=true;director.veto();programme.pause();audioPlayer.pause()};

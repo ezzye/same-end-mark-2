@@ -479,3 +479,45 @@ test('test-only follow diagnostics record the actual unowned movement without ro
 });
 
 test('follow diagnostics are absent without test mode',async()=>{await fixture();assert.equal(window.sameEndPilotTest,undefined)});
+
+test('Latest leaves reading and focus mode, then new reader movement can take control again',async()=>{
+ const previous=globalThis.HTMLElement;globalThis.HTMLElement=Element;
+ try{
+  const f=await fixture({testMode:true});f.api.connect();f.elements('watch-start').onclick();
+  f.api.observeVideoScroll(100,0);
+  assert.equal(window.sameEndPilotTest.sharedLinkState().following.reading,true);
+  f.elements('timeline-latest').dispatchEvent(new Event('click'));
+  const followed=window.sameEndPilotTest.sharedLinkState().following;
+  assert.equal(followed.reading,false);assert.equal(followed.focusManaged,false);assert.equal(followed.directorArmed,true);
+  assert(followed.transitions.some(entry=>entry.reason==='follow-latest'&&!entry.reading&&!entry.focusManaged));
+  f.api.observeVideoScroll(160,0);
+  const readAgain=window.sameEndPilotTest.sharedLinkState().following;
+  assert.equal(readAgain.reading,true);assert.equal(readAgain.directorArmed,false);
+ }finally{if(previous===undefined)delete globalThis.HTMLElement;else globalThis.HTMLElement=previous}
+});
+
+test('Latest navigation preserves an explicit programme pause and disabled automatic viewing',async()=>{
+ const previous=globalThis.HTMLElement;globalThis.HTMLElement=Element;
+ try{
+  const f=await fixture({testMode:true});f.api.connect();f.elements('watch-start').onclick();
+  f.api.observeVideoScroll(100,0);f.elements('watch-stop').onclick();
+  const paused=f.api.programme();assert.equal(paused.intent,'paused');assert.equal(f.api.viewer.userPaused,true);
+  let plays=0;f.elements('clip-player').play=()=>{plays++;return Promise.resolve()};
+  f.elements('timeline-latest').dispatchEvent(new Event('click'));await tick();
+  assert.equal(window.sameEndPilotTest.sharedLinkState().following.reading,false);
+  assert.equal(f.api.programme().intent,'paused');assert.equal(f.api.viewer.userPaused,true);assert.equal(f.api.viewer.enabled,false);assert.equal(plays,0);
+ }finally{if(previous===undefined)delete globalThis.HTMLElement;else globalThis.HTMLElement=previous}
+});
+
+test('Latest navigation retains the source and ownership of a manually chosen video',async()=>{
+ const previous=globalThis.HTMLElement;globalThis.HTMLElement=Element;
+ try{
+  const f=await fixture({testMode:true});f.api.connect();f.elements('watch-start').onclick();
+  const card={clipId:'manual',expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.has=()=>true;f.room.download=async()=>[Uint8Array.of(1)];
+  f.api.request('manual','play');await tick();f.api.observeVideoScroll(100,0);
+  const video=f.elements('clip-player'),source=video.src,selection=f.api.programme().selection;assert(source);assert.equal(f.api.viewer.ownership.origin,'manual');
+  let plays=0;video.play=()=>{plays++;return Promise.resolve()};
+  f.elements('timeline-latest').dispatchEvent(new Event('click'));await tick();
+  assert.equal(f.api.viewer.ownership.origin,'manual');assert.equal(video.src,source);assert.equal(f.api.programme().selection.token,selection.token);assert.equal(plays,0);
+ }finally{if(previous===undefined)delete globalThis.HTMLElement;else globalThis.HTMLElement=previous}
+});
