@@ -1,0 +1,254 @@
+// REVIEW-ONLY driver. Root must pin the built checkout and browser and supply its
+// sole-CFT preflight and input freeze. The owned-memory guard below is mandatory. Run once from apps/family-pilot; never runs providers.
+// PILOT_BROWSER: absolute Chrome for Testing path; PILOT_VERSION: exact version;
+// PILOT_REPORT: fresh absolute private JSON path. This is not family/device acceptance.
+import assert from 'node:assert/strict';
+import {randomBytes} from 'node:crypto';
+import {writeFile} from 'node:fs/promises';
+import {build} from 'esbuild';
+import {createControlServer} from '../server.mjs';
+import {PAGE_ASSETS} from '../photo-assets.mjs';
+import {createLifecycleFence} from './owned-lifecycle-fence.mjs';
+import {launchOwnedBrowser} from './owned-browser.mjs';
+import {createOwnedMemorySampler} from './owned-process-memory.mjs';
+import {admitOwnedMemory} from './owned-memory-admission.mjs';
+import {memoryAnomalyEvidence,pairedMemoryFailure,pairedEvidenceComplete,systemMemoryFailure,changedCensusFailure} from './audio-now-memory-diagnostics.mjs';
+
+const executablePath=process.env.PILOT_BROWSER,version=process.env.PILOT_VERSION,reportPath=process.env.PILOT_REPORT;
+const fence=createLifecycleFence();
+const runMs=450000,deadline=Date.now()+runMs,contexts=[],pages=[],checks={},observations={},errors=[],stages=[],screenshots=[];
+let control,owned,audit,stage='preflight',host,viewer,source,failure;
+let sampler,samplerCreation,launchPromise,lateSamplerCleanup,lateBrowserCleanup,ticker,sampleInFlight=Promise.resolve(),nativeSampleInFlight=Promise.resolve(),resourceStop,resolveStop;
+const stageTasks=new Set();
+const trackStage=p=>{const settled=p.then(()=>{},()=>{});stageTasks.add(settled);settled.finally(()=>stageTasks.delete(settled));return p};
+const waitStages=async()=>{while(stageTasks.size)await Promise.all([...stageTasks])};
+const backgroundStopPromise=new Promise(resolve=>{resolveStop=resolve});
+const resources={policy:{ledgerMaxBytes:3*1024**3,swapGrowthMaxBytes:256*1024**2,pressure:'normal at every observation',intervalMs:2000,maxRecords:240,accounting:'Two sequential complete identity-checked observed-owned census sums A and B, each guarded separately; not atomic or unique physical RAM. RSS is informational only. A and B lifetime peaks must be nonzero, and measured B peak must cover measured A current.'},preflight:null,provenance:null,samples:[],admission:null,stop:null,firstAnomaly:null,firstRawPeakAnomaly:null};
+const cleanup={samplingSettled:false,contexts:false,browser:false,sampler:false,server:false,stageSettled:false};
+const failResource=(reason,value=null)=>{if(!resourceStop){resourceStop={stage,reason};resources.stop=resourceStop;try{resources.firstAnomaly=memoryAnomalyEvidence(value,{stage,reason,uid:process.getuid()})}catch{resources.firstAnomaly={unavailable:true,reason:'diagnostic construction failed'}}resolveStop(resourceStop)}};
+function systemFailure(system){return systemMemoryFailure(system,{baseline:resources.preflight,swapGrowthMaxBytes:resources.policy.swapGrowthMaxBytes})}
+async function sampleOwned(admittedValue){
+ try{
+  let value=admittedValue;if(value===undefined){const pending=sampler.sample(owned);nativeSampleInFlight=pending.then(()=>{},()=>{});value=await cleanupCap(pending,7000);}
+  const summary={stage,atMs:runMs-remaining(),available:value?.available??false,identityComplete:value?.identityComplete??false,ledgerMetricComplete:value?.ledgerMetricComplete??false,lifetimePeaksComplete:value?.lifetimePeaksComplete??false,pairedPeakComplete:value?.pairedPeakComplete??false,ledgerBytes:value?.ledgerChargeSumBytes??null,laterLedgerBytes:value?.laterLedgerChargeSumBytes??null,rssBytes:value?.rssSumBytes??null,laterRssBytes:value?.laterRssSumBytes??null,system:value?.systemMemory??null,laterSystem:value?.laterSystemMemory??null};
+  if(resources.samples.length>=resources.policy.maxRecords){failResource('resource sample record limit reached',value);return}
+  summary.rawPair=memoryAnomalyEvidence(value,{stage,reason:'paired observation',uid:process.getuid()});resources.samples.push(summary);
+  if(value?.schema===2&&!pairedEvidenceComplete(summary.rawPair)){failResource('paired resource evidence incomplete or exceeds bound',value);return}
+  if(value?.schema===2&&value.available&&value.identityComplete&&!value.lifetimePeaksComplete&&!resources.firstRawPeakAnomaly){try{resources.firstRawPeakAnomaly=memoryAnomalyEvidence(value,{stage,reason:'first set raw peak incomplete; paired guard evaluated separately',uid:process.getuid()})}catch{resources.firstRawPeakAnomaly={unavailable:true,reason:'diagnostic construction failed'}}}
+  const reason=pairedMemoryFailure(value,{ledgerMaxBytes:resources.policy.ledgerMaxBytes,swapGrowthMaxBytes:resources.policy.swapGrowthMaxBytes,preflight:resources.preflight});if(reason)failResource(reason,value);
+ }catch{if(resources.samples.length<resources.policy.maxRecords)resources.samples.push({stage,atMs:runMs-remaining(),available:false,identityComplete:false,ledgerMetricComplete:false,lifetimePeaksComplete:false,ledgerBytes:null,rssBytes:null,system:null,reason:'sampling failed or timed out'});failResource('owned memory sampling failed or timed out')}
+}
+let sampling=false;
+function scheduleSample(){if(resourceStop||!sampler||!owned||sampling)return;sampling=true;sampleInFlight=sampleOwned().finally(()=>{sampling=false});}
+
+const title=`Same End Generated Audio ${Date.now()}`;
+const remaining=()=>Math.max(1,deadline-Date.now());
+const cap=(p,ms=remaining())=>{let timer;return Promise.race([p,backgroundStopPromise.then(stop=>{throw Error('resource stop: '+stop.reason)}),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('stage deadline')),Math.min(ms,remaining()))})]).finally(()=>clearTimeout(timer))};
+const cleanupCap=(p,ms=8000)=>{let timer;return Promise.race([p,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('cleanup deadline')),ms)})]).finally(()=>clearTimeout(timer))};
+const mark=name=>{stage=name;stages.push({name,atMs:runMs-remaining()});console.log(JSON.stringify({stage:name,elapsedMs:runMs-remaining()}))};
+const wait=(page,fn,arg=null,ms=30000)=>cap(page.waitForFunction(fn,arg,{timeout:Math.min(ms,remaining()),polling:100}),ms);
+const ready=page=>wait(page,()=>document.querySelector('#chat-status')?.textContent.startsWith('1 chat connection')&&!document.querySelector('#chat-send')?.disabled,null,30000);
+const waitMs=ms=>cap(new Promise(resolve=>setTimeout(resolve,ms)),ms+1000);
+const task=async fn=>cap(trackStage(Promise.resolve().then(fn)));
+const check=async(name,fn)=>{mark(name);await task(fn);checks[name]=true};
+const screenshot=async(page,selector,name)=>{
+ const target=page.locator(selector);assert(await target.isVisible());
+ assert.equal(await target.locator('#invite-input,#invite-output').count(),0,'private invitation fields must never enter screenshots');
+ const bytes=await cap(target.screenshot({type:'png',animations:'disabled',timeout:10000}),12000);
+ const path=reportPath+'.'+name+'.png';await cap(writeFile(path,bytes,{mode:0o600,flag:'wx'}),5000);screenshots.push({name,path});
+};
+const proveTone=async(page,id)=>{
+ const before=await page.locator('#'+id).evaluate(e=>e.currentTime);await wait(page,({id,before})=>{const e=document.getElementById(id);return e&&!e.paused&&!e.muted&&e.currentTime>before+.5},{id,before},12000);await waitMs(800);
+ const evidence=await page.evaluate(id=>{const p=audioNowProbe,s=p.samples.slice(-20).filter(x=>{const m=x.media.find(y=>y?.id===id),t=x.tone[id];return m&&!m.paused&&!m.muted&&t&&t.rms>.001&&Math.abs(t.peakHz-440)<25});return {toneSamples:s.length,maxRms:Math.max(0,...s.map(x=>x.tone[id].rms)),context:p.ctx?.state,analyserError:!!p.analyserError}},id);
+ assert(evidence.context==='running'&&!evidence.analyserError&&evidence.toneSamples>=3);return evidence;
+};
+const trace=page=>page.evaluate(()=>{
+ const p=window.audioNowProbe;const media=id=>{const e=document.getElementById(id),b=[];if(!e)return null;for(let i=0;i<e.buffered.length;i++)b.push([e.buffered.start(i),e.buffered.end(i)]);return {id,time:e.currentTime,duration:Number.isFinite(e.duration)?e.duration:null,paused:e.paused,muted:e.muted,ended:e.ended,ready:e.readyState,buffered:b}};
+ return {media:['programme-live-audio','clip-player','clip-audio-player'].map(media),status:document.querySelector('#programme-state')?.textContent?.slice(0,120),chatReady:!document.querySelector('#chat-send')?.disabled,headCount:p?.validHeads.length??0,receivedBinary:p?.receivedBinary??0,latestHead:p?.validHeads.at(-1)?{epoch:p.validHeads.at(-1).epochId,state:p.validHeads.at(-1).state,sequence:p.validHeads.at(-1).sequence}:null,verifiedAppendCount:p?.verifiedAppendCount??0,sockets:p?.sockets.map(x=>x.readyState)??[],story:window.sameEndPilotTest?.storyState?.()??null,connectionNote:document.querySelector('#moments-connection')?.textContent?.slice(0,180),momentNote:document.querySelector('#moments-status')?.textContent?.slice(0,180),chatNote:document.querySelector('#chat-status')?.textContent?.slice(0,180),connections:p?.pcs.map(x=>({kind:x.kind,state:x.pc.connectionState}))??[],captureCount:p?.captures.length??0,policySamples:p?.policySamples??[],policyTraceError:p?.policyTraceError??false,chatFrames:p?.chatFrames??[],chatCloses:p?.chatCloses??[],chatCloseRequests:p?.chatCloseRequests??[],events:p?.events.slice(-30)??[]};
+});
+try{
+ assert(executablePath?.startsWith('/')&&version&&reportPath?.startsWith('/'),'absolute browser and report paths plus exact browser version required');
+ mark('resource-preflight');
+ samplerCreation=createOwnedMemorySampler();try{sampler=await cap(samplerCreation,20000)}catch(error){lateSamplerCleanup=samplerCreation.then(x=>x.close()).then(()=>true,()=>false);failResource('memory sampler setup unavailable or timed out');throw error}
+ resources.provenance=sampler.provenance();try{resources.preflight=await cap(sampler.system(),6000)}catch(error){failResource('system preflight unavailable or timed out');throw error}
+ const preflightFailure=systemFailure(resources.preflight)||systemFailure(resources.preflight?.laterSample);if(preflightFailure){failResource(preflightFailure);throw Error('resource stop: '+preflightFailure)}
+ mark('prepare');
+ const verifier=await build({stdin:{contents:"import {verifyAudioHead} from './src/live-audio-contract';window.__verifyAudioNow=verifyAudioHead",resolveDir:process.cwd(),sourcefile:'audio-now-verifier.ts',loader:'ts'},bundle:true,format:'iife',platform:'browser',write:false});
+ control=createControlServer({testMode:true,maxPeers:8,iceServers:[]});
+ const listening=new Promise((resolve,reject)=>{control.server.once('error',reject);control.server.listen(0,'127.0.0.1',resolve)});trackStage(listening);await cap(listening,15000);
+ const base=`http://127.0.0.1:${control.server.address().port}/`,origin=new URL(base).origin;
+ launchPromise=launchOwnedBrowser({executablePath,version,label:'invite-entry-native',runtimeAsyncCensus:true,autoplayPolicy:'document-user-activation-required',args:[`--auto-select-tab-capture-source-by-title=${title}`,'--disable-background-timer-throttling','--disable-renderer-backgrounding']});
+ try{owned=await cap(launchPromise,45000)}catch(error){lateBrowserCleanup=launchPromise.then(x=>x.close()).then(a=>!!a?.passed,()=>false);throw error}
+ mark('owned-resource-initial');
+ const trackNative=p=>{nativeSampleInFlight=p.then(()=>{},()=>{});return p};
+ const admissionPromise=admitOwnedMemory({sample:()=>trackNative(sampler.sample(owned)),system:()=>trackNative(sampler.system()),evidence:value=>memoryAnomalyEvidence(value,{stage,reason:'startup admission attempt',uid:process.getuid()}),checkSystem:reading=>systemFailure(reading)||systemFailure(reading?.laterSample),checkChanged:(value,snapshot)=>changedCensusFailure(value,snapshot,{ledgerMaxBytes:resources.policy.ledgerMaxBytes,swapGrowthMaxBytes:resources.policy.swapGrowthMaxBytes,preflight:resources.preflight}),checkValue:(value,snapshot)=>!pairedEvidenceComplete(snapshot)?'paired resource evidence incomplete or exceeds bound':pairedMemoryFailure(value,{ledgerMaxBytes:resources.policy.ledgerMaxBytes,swapGrowthMaxBytes:resources.policy.swapGrowthMaxBytes,preflight:resources.preflight})});
+ trackStage(admissionPromise);const admission=await cap(admissionPromise,6000);const {value:admittedValue,...admissionEvidence}=admission;resources.admission=admissionEvidence;
+ if(!admission.accepted){failResource('startup admission: '+admission.reason,admittedValue);throw Error('resource stop: '+resourceStop.reason)}
+ sampling=true;sampleInFlight=sampleOwned(admittedValue).finally(()=>{sampling=false});await cap(sampleInFlight,8000);if(resourceStop)throw Error('resource stop: '+resourceStop.reason);
+ ticker=setInterval(scheduleSample,2000);
+ async function createPage(viewerMode, url=base, holdTicket=false, faultTicket=false){
+  let releaseTicket;const ticketGate=new Promise(resolve=>{releaseTicket=resolve});
+  const ctx=await fence.acquire(()=>owned.browser.newContext({viewport:viewerMode?{width:390,height:844}:{width:1200,height:900}}),context=>context.close());contexts.push(ctx);
+  await ctx.addInitScript({content:verifier.outputFiles[0].text});
+  await ctx.addInitScript(()=>{
+   const p=window.audioNowProbe={captures:[],sockets:[],pcs:[],validHeads:[],validHeadEvents:[],validHeadCount:0,invalidHeads:0,receivedBinary:0,verifiedAppends:[],verifiedAppendCount:0,coordinatorBinary:0,coordinatorMediaFrames:0,events:[],samples:[],policySamples:[],nextPolicySample:0,chatFrames:[],chatCloses:[],chatCloseRequests:[],nextChannel:0,analysers:{},ctx:null,expected:null};
+   const bounded=(arr,x,max=1500)=>{arr.push(x);if(arr.length>max)arr.shift()};
+   const display=navigator.mediaDevices.getDisplayMedia.bind(navigator.mediaDevices);
+   navigator.mediaDevices.getDisplayMedia=async options=>{const stream=await display(options);p.captures.push(stream);return stream};
+   navigator.mediaDevices.getUserMedia=async()=>{throw Error('Microphone unavailable in generated fixture')};
+   const NativeWS=WebSocket,wsSend=NativeWS.prototype.send;NativeWS.prototype.send=function(data){if(typeof data!=='string')p.coordinatorBinary++;else if(/live-audio-head|clip-card|clip-audio-asset-card/.test(data))p.coordinatorMediaFrames++;return Reflect.apply(wsSend,this,[data])};window.WebSocket=new Proxy(NativeWS,{construct(target,args,newTarget){const ws=Reflect.construct(target,args,newTarget);p.sockets.push(ws);return ws}});
+   const NativePC=RTCPeerConnection;
+   function observe(ch,entry){
+    if(ch.label==='room-chat-1'){
+     const channel=++p.nextChannel;let windowAt=0,windowCount=0;const recent=[],chatTypes=new Set(['text','ack','live-audio-hello','live-audio-head','live-audio-signal','live-audio-reset','live-audio-reset-request','programme-position','clip-hello','clip-card','clip-have','clip-withdraw','clip-audio-asset-hello','clip-audio-asset-card','clip-audio-asset-have','clip-audio-asset-withdraw','clip-still-hello','clip-still-card','clip-still-have','clip-still-v2-hello','clip-still-v2-card','clip-still-v2-have','match-hello','match-update','automatic-transcript','ai-commentary','commentary-hello','ai-clip-caption','clip-caption-hello','clip-caption-want','clip-replay','clip-replay-hello','clip-replay-revoke']);
+     ch.addEventListener('message',event=>{const wall=Date.now(),at=performance.now();if(wall-windowAt>=1000){windowAt=wall;windowCount=0}windowCount++;let type='non-json';try{const m=JSON.parse(event.data);type=chatTypes.has(m.type)?m.type:'other'}catch{}const frame={channel,at,type,wireType:typeof event.data,bytes:typeof event.data==='string'?new TextEncoder().encode(event.data).length:null,windowCount};bounded(recent,frame,48);bounded(p.chatFrames,frame,512)});
+     const details=()=>({channel,at:performance.now(),windowCount,observedWindowAgeMs:Date.now()-windowAt,last:recent.slice(-32)});
+     const close=ch.close.bind(ch);ch.close=function(...args){try{let callsite=null;const match=/app\.js:(\d+):(\d+)/.exec(new Error().stack||'');if(match)callsite={line:Number(match[1]),column:Number(match[2])};bounded(p.chatCloseRequests,{...details(),callsite},32)}catch{}return Reflect.apply(close,ch,args)};
+     ch.addEventListener('close',()=>bounded(p.chatCloses,details(),32));
+    }
+    if(ch.label.startsWith('live-audio-1-'))entry.kind='audio';else if(ch.label==='room-chat-1'||ch.label==='control')entry.kind=entry.kind==='audio'?'audio':'base';
+    ch.addEventListener('message',event=>{const d=event.data;if(entry.kind==='audio'&&typeof d!=='string')p.receivedBinary+=d?.byteLength??d?.size??0;if(typeof d!=='string')return;try{const m=JSON.parse(d);if(m.type==='live-audio-head'&&p.expected){try{const h=window.__verifyAudioNow(m,p.expected.room,p.expected.source);if(!p.validHeads.some(x=>x.epochId===h.epochId&&x.sequence===h.sequence)){p.validHeadCount++;bounded(p.validHeads,h,128);bounded(p.validHeadEvents,{epochId:h.epochId,sequence:h.sequence,count:p.validHeadCount,at:performance.now()},256)}}catch{p.invalidHeads++}}}catch{}});
+   }
+   window.RTCPeerConnection=new Proxy(NativePC,{construct(target,args,newTarget){const pc=Reflect.construct(target,args,newTarget),entry={pc,kind:'unknown'},create=pc.createDataChannel.bind(pc);p.pcs.push(entry);pc.createDataChannel=(...a)=>{const ch=create(...a);observe(ch,entry);return ch};pc.addEventListener('datachannel',e=>observe(e.channel,entry));return pc}});
+   // Observe, but do not replace, genuine MSE appends. Match a completed native
+   // append's SHA-256 to an independently verified source-signed media descriptor.
+   const addBuffer=MediaSource.prototype.addSourceBuffer,append=SourceBuffer.prototype.appendBuffer;
+   MediaSource.prototype.addSourceBuffer=function(mime){const sb=Reflect.apply(addBuffer,this,[mime]);if(/^audio\/mp4/i.test(mime))sb.__audioNowObserved=true;return sb};
+   SourceBuffer.prototype.appendBuffer=function(input){if(!this.__audioNowObserved)return Reflect.apply(append,this,[input]);
+    const bytes=input instanceof ArrayBuffer?new Uint8Array(input.slice(0)):new Uint8Array(input.buffer.slice(input.byteOffset,input.byteOffset+input.byteLength));
+    const candidates=p.validHeads.flatMap(h=>h.media.map(d=>({epochId:h.epochId,sequence:d.sequence,sha256:d.sha256})));let ended=false,failed=false;
+    const bad=()=>{failed=true},done=()=>{ended=true;this.removeEventListener('error',bad);this.removeEventListener('abort',bad)};
+    this.addEventListener('error',bad,{once:true});this.addEventListener('abort',bad,{once:true});this.addEventListener('updateend',done,{once:true});
+    try{const result=Reflect.apply(append,this,[input]);void crypto.subtle.digest('SHA-256',bytes).then(async digest=>{for(let i=0;i<200&&!ended;i++)await new Promise(r=>setTimeout(r,25));if(!ended||failed)return;const hex=[...new Uint8Array(digest)].map(x=>x.toString(16).padStart(2,'0')).join(''),found=candidates.find(x=>x.sha256===hex);if(found){p.verifiedAppendCount++;bounded(p.verifiedAppends,{epochId:found.epochId,sequence:found.sequence,count:p.verifiedAppendCount,at:performance.now()},256)}}).catch(()=>{});return result}catch(error){this.removeEventListener('error',bad);this.removeEventListener('abort',bad);this.removeEventListener('updateend',done);throw error}
+   };
+   const ids=['programme-live-audio','clip-player','clip-audio-player'];
+   const snapshot=()=>ids.map(id=>{const e=document.getElementById(id);return e?{id,paused:e.paused,muted:e.muted,ended:e.ended,time:e.currentTime,ready:e.readyState}:null});
+   for(const event of ['play','playing','pause','ended','waiting','canplay'])document.addEventListener(event,e=>{if(ids.includes(e.target?.id))bounded(p.events,{type:event,id:e.target.id,at:performance.now(),media:snapshot()})},true);
+   // Observational tap: normal native element remains connected to the audible output.
+   document.addEventListener('click',e=>{if(!['stream-sound','tune-in-retry'].includes(e.target?.id)||p.ctx)return;try{p.ctx=new AudioContext();for(const id of ids){const element=document.getElementById(id),node=p.ctx.createMediaElementSource(element),analyser=p.ctx.createAnalyser();analyser.fftSize=4096;node.connect(analyser);analyser.connect(p.ctx.destination);p.analysers[id]=analyser}void p.ctx.resume()}catch{p.analyserError=true}},true);
+   setInterval(()=>{if(!p.ctx)return;
+    if(performance.now()>=p.nextPolicySample){p.nextPolicySample=performance.now()+1000;try{const h=window.sameEndPilotTest?.sharedLinkState?.(),a=document.getElementById('programme-live-audio');if(h){const last=a?.buffered.length?a.buffered.end(a.buffered.length-1):null;bounded(p.policySamples,{at:performance.now(),hidden:h.hidden,policy:h.policy,directorWaiting:h.directorWaiting,viewer:h.viewer,programme:{intent:h.programme.intent,owner:h.programme.owner,pending:h.programme.pending,blocked:h.programme.blocked,positionExpired:h.programme.live.positionExpired},audio:{paused:a?.paused,time:a?.currentTime,bufferSeconds:last===null?null:Math.max(0,last-a.currentTime)},cards:h.clipRoom.cards.slice(-3).map(c=>({clipId:c.clipId,validNow:c.validNow,memoryComplete:c.memory?.complete??false,diskIndexed:c.disk?.indexed??false,freshAvailabilityClaims:c.freshAvailabilityClaims}))},240)}}catch{p.policyTraceError=true}}
+    const list=snapshot();let active=0;for(const x of list)if(x&&!x.paused&&!x.muted&&!x.ended)active++;const tone={};for(const id of ids){const a=p.analysers[id];if(!a)continue;const wave=new Float32Array(a.fftSize),spectrum=new Float32Array(a.frequencyBinCount);a.getFloatTimeDomainData(wave);a.getFloatFrequencyData(spectrum);let sum=0,best=-Infinity,bin=0;for(const x of wave)sum+=x*x;for(let i=1;i<spectrum.length;i++)if(spectrum[i]>best){best=spectrum[i];bin=i}tone[id]={rms:Math.sqrt(sum/wave.length),peakHz:bin*p.ctx.sampleRate/a.fftSize}}bounded(p.samples,{at:performance.now(),active,media:list,tone},1800)},100);
+  });
+  const page=await ctx.newPage();pages.push(page);page.releaseTicket=releaseTicket;page.ticketCount=0;
+  page.on('pageerror',()=>errors.push('application page error'));
+  const allowedGet=new Set(['/','/app.js','/api/config','/api/directory',...Object.keys(PAGE_ASSETS)]);
+  await page.route('**/*',async route=>{const request=route.request(),u=new URL(request.url());if(u.pathname==='/api/socket-ticket'){page.ticketCount++;if(holdTicket&&page.ticketCount===1)await ticketGate;if(faultTicket&&page.ticketCount===1)return route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'Temporary test coordinator failure'})});}if(['http:','https:'].includes(u.protocol)&&u.origin!==origin){errors.push('external HTTP request blocked');return route.abort()}if(request.method()==='GET'&&u.origin===origin&&!allowedGet.has(u.pathname)){errors.push('unexpected HTTP read blocked');return route.abort()}if(u.pathname==='/api/commentary'){errors.push('provider request blocked');return route.abort()}if(request.method()!=='GET'&&!['/api/rooms','/api/socket-ticket','/api/directory'].includes(u.pathname)){errors.push('unexpected HTTP mutation blocked');return route.abort()}if((request.postData()||'').length>16384){errors.push('oversized HTTP body blocked');return route.abort()}try{return await route.continue()}catch(error){if(!page.cancelledTicket)throw error}});
+  await cap(page.goto(url),15000);return page;
+ }
+ host=await task(()=>createPage(false));await wait(host,()=>!document.querySelector('#start-chat')?.disabled,null,15000);
+ await host.click('#start-chat');await wait(host,()=>!!document.querySelector('#invite-output')?.value,null,15000);
+ const invite=await host.locator('#invite-output').inputValue();
+ await host.click('#clip-ai-options > summary');for(const id of ['transcript-opt-in','commentary-opt-in','clip-caption-opt-in'])await host.uncheck('#'+id);
+ // Navigate first so the generated tab has a trustworthy local origin, then replace
+ // its contents. The actual capture still uses Chrome's native tab picker.
+ source=await task(()=>contexts[0].newPage());await cap(source.goto(base),15000);
+ await task(()=>source.setContent(`<!doctype html><title>${title}</title><canvas width="640" height="360"></canvas><button>Start generated tone</button><script>const c=document.querySelector('canvas').getContext('2d');let n=0;function draw(){c.fillStyle='#143b2e';c.fillRect(0,0,640,360);c.fillStyle='#ffd658';c.fillRect((n++*9)%560,130,80,80);requestAnimationFrame(draw)}draw();document.querySelector('button').onclick=async()=>{window.fixtureAudio=new AudioContext();const o=fixtureAudio.createOscillator(),g=fixtureAudio.createGain();o.frequency.value=440;g.gain.value=.16;o.connect(g).connect(fixtureAudio.destination);o.start();await fixtureAudio.resume()};<\/script>`));
+ await source.click('button');await wait(source,()=>window.fixtureAudio?.state==='running',null,10000);
+ await host.bringToFront();await host.click('#moments-start');await wait(host,()=>audioNowProbe.captures.length===1&&audioNowProbe.captures[0].getVideoTracks().some(t=>t.readyState==='live')&&audioNowProbe.captures[0].getAudioTracks().some(t=>t.readyState==='live'),null,30000);
+ async function closeCase(page){
+  page.releaseTicket?.();
+  if(!page.isClosed()){
+   const evidence=await cap(page.evaluate(()=>({binary:audioNowProbe.coordinatorBinary,mediaFrames:audioNowProbe.coordinatorMediaFrames})),3000);
+   if(evidence.binary||evidence.mediaFrames)errors.push('programme media or card metadata reached coordinator');
+  }
+  await cap(page.context().close(),10000);
+ }
+ async function heldPage(){
+  const page=await task(()=>createPage(true,invite,true));
+  await wait(page,()=>document.querySelector('#tune-in')?.dataset.state==='joining'&&document.body.classList.contains('tuning-in'),null,10000);
+  for(let i=0;i<100&&page.ticketCount===0;i++)await waitMs(50);assert.equal(page.ticketCount,1,'joining must hold a real ticket request');
+  assert(await page.locator('#tune-in').isVisible());
+  const accessibility=await page.evaluate(()=>({focus:document.activeElement?.id,modal:document.querySelector('#tune-in').getAttribute('aria-modal'),others:[...document.body.children].filter(n=>n instanceof HTMLElement&&n.id!=='tune-in').every(n=>n.inert)}));
+  assert.deepEqual(accessibility,{focus:'tune-in-title',modal:'true',others:true});return page;
+ }
+ await check('cancel-and-escape',async()=>{
+  for(const kind of ['button','escape']){
+   const page=await heldPage();
+   if(kind==='button'){await screenshot(page,'#tune-in','tuning-phone');await page.setViewportSize({width:1280,height:900});await screenshot(page,'#tune-in','tuning-desktop');await page.setViewportSize({width:390,height:844});}
+   page.cancelledTicket=true;if(kind==='button')await page.click('#tune-in-cancel');else await page.keyboard.press('Escape');
+   await wait(page,()=>!document.body.classList.contains('tuning-in')&&document.querySelector('#tune-in').classList.contains('hidden'),null,10000);
+   await wait(page,()=>document.activeElement===document.querySelector('#join')&&!document.querySelector('#join').disabled&&[...document.body.children].filter(n=>n instanceof HTMLElement&&n.id!=='tune-in').every(n=>!n.inert),null,10000);
+   const after=await page.evaluate(()=>({focus:document.activeElement?.id,joinEnabled:!document.querySelector('#join').disabled,others:[...document.body.children].filter(n=>n instanceof HTMLElement&&n.id!=='tune-in').every(n=>!n.inert)}));
+   assert(after.focus==='join'&&after.joinEnabled&&after.others,'cancel must restore enabled Join focus and underlying controls');
+   page.releaseTicket();await waitMs(1000);assert.equal(await page.locator('#tune-in').isVisible(),false);assert.equal(page.ticketCount,1);await closeCase(page);
+  }
+  observations.cancellation={button:true,escape:true,focusAndInertRestored:true};
+ });
+ await check('automatic-join-and-tuning',async()=>{
+  viewer=await heldPage();assert.match(await viewer.locator('#tune-in-status-text').innerText(),/tuning in/i);
+  assert.notEqual(await viewer.locator('#programme-orientation').getAttribute('data-sound'),'live');
+  viewer.releaseTicket();await Promise.all([ready(host),ready(viewer)]);assert.equal(await viewer.locator('#tune-in').isVisible(),false);
+  await wait(viewer,()=>document.activeElement===document.querySelector('#programme-orientation'),null,10000);
+  assert(await viewer.evaluate(()=>[...document.body.children].filter(n=>n instanceof HTMLElement&&n.id!=='tune-in').every(n=>!n.inert)));
+  observations.autoJoin={phoneViewport:true,joiningVisibleDuringRealRequest:true,chatConnectedWithoutViewerClick:true,underlyingControlsRestored:true};
+ });
+ await check('leave-does-not-rejoin',async()=>{
+  const prior=viewer.ticketCount;await viewer.click('#leave');await wait(viewer,()=>!document.body.classList.contains('room-story'),null,15000);await waitMs(2500);assert.equal(viewer.ticketCount,prior);assert.equal(await viewer.locator('#tune-in').isVisible(),false);await closeCase(viewer);viewer=undefined;
+ });
+ await check('unknown-room-and-manual-join',async()=>{
+  const bad=new URL(invite),hash=new URLSearchParams(bad.hash.slice(1));hash.set('room',randomBytes(16).toString('base64url'));bad.hash=hash.toString();
+  const failed=await task(()=>createPage(true,bad.href));await wait(failed,()=>document.querySelector('#tune-in')?.dataset.state==='failed'&&!document.querySelector('#tune-in-retry-actions')?.hidden,null,20000);
+  await wait(failed,()=>!!document.querySelector('#message')?.textContent?.trim()&&document.querySelector('#tune-in-status-text')?.textContent?.includes(document.querySelector('#message').textContent.trim().replace(/[.!?]$/, '')),null,10000);
+  const error=await failed.locator('#message').innerText(),card=await failed.locator('#tune-in-status-text').innerText();assert(error.trim());assert(card.includes(error.trim().replace(/[.!?]$/,'')));assert(await failed.locator('#tune-in').isVisible());
+  await screenshot(failed,'#tune-in','failed-phone');
+  const prior=failed.ticketCount;await failed.click('#tune-in-retry');for(let i=0;i<200&&failed.ticketCount===prior;i++)await waitMs(50);assert(failed.ticketCount>prior,'retry must issue a real ticket request');await wait(failed,()=>document.querySelector('#tune-in')?.dataset.state==='failed'&&!document.querySelector('#tune-in-retry-actions')?.hidden,null,20000);
+  await failed.fill('#invite-input',invite);await failed.click('#join');await ready(failed);
+  await wait(failed,()=>!document.body.classList.contains('invite-failed')&&document.querySelector('#tune-in').classList.contains('hidden'),null,10000);
+  observations.unknownRoom={errorShown:true,retryIssuedRealRequest:true,manualValidFormJoinClearedFailure:true};await closeCase(failed);
+ });
+ await check('transient-failure-retry-with-sound',async()=>{
+  viewer=await task(()=>createPage(true,invite,false,true));await wait(viewer,()=>document.querySelector('#tune-in')?.dataset.state==='failed'&&!document.querySelector('#tune-in-retry-actions')?.hidden,null,20000);
+  assert.equal(viewer.ticketCount,1);await viewer.evaluate(()=>{const p=new URLSearchParams(location.hash.slice(1));audioNowProbe.expected={room:p.get('room'),source:p.get('source')}});
+  await viewer.click('#tune-in-retry');await ready(viewer);assert(viewer.ticketCount>=2,'retry must reach the real coordinator');
+  await wait(viewer,()=>audioNowProbe.validHeads.length>0&&audioNowProbe.receivedBinary>0,null,45000);
+  await wait(viewer,()=>{const a=document.querySelector('#programme-live-audio');return a&&!a.paused&&!a.muted&&a.readyState>=3&&a.currentTime>0},null,30000);
+  const initial=await viewer.locator('#programme-live-audio').evaluate(a=>a.currentTime);await wait(viewer,t=>document.querySelector('#programme-live-audio').currentTime>t+.5,initial,10000);
+  await wait(viewer,()=>document.querySelector('#programme-orientation').dataset.sound==='live',null,10000);
+  const retryTone=await proveTone(viewer,'programme-live-audio');observations.validRetry={oneInjected503:true,realRetryConnected:true,nativeAudioAdvanced:true,liveBadge:true,generated440Hz:retryTone};await closeCase(viewer);viewer=undefined;
+ });
+ await check('native-live-sound-and-badge',async()=>{
+  viewer=await task(()=>createPage(true,invite));await ready(viewer);
+  await viewer.evaluate(()=>{const p=new URLSearchParams(location.hash.slice(1));audioNowProbe.expected={room:p.get('room'),source:p.get('source')}});
+  await wait(viewer,()=>audioNowProbe.validHeads.length>0&&audioNowProbe.receivedBinary>0,null,45000);
+  assert.notEqual(await viewer.locator('#programme-orientation').getAttribute('data-sound'),'live','muted viewer cannot claim live');
+  await viewer.click('#stream-sound');await wait(viewer,()=>{const a=document.querySelector('#programme-live-audio');return a&&!a.paused&&!a.muted&&a.readyState>=3&&a.currentTime>0},null,25000);
+  const tone=await proveTone(viewer,'programme-live-audio');await wait(viewer,()=>document.querySelector('#programme-orientation').dataset.sound==='live',null,10000);
+  observations.liveSound={generated440Hz:tone,actualAudioAdvanced:true,liveBadge:true};
+  await screenshot(viewer,'#room-main','joined-phone-onair-feed');
+  const waiting=await viewer.evaluate(()=>{const a=document.querySelector('#programme-live-audio');a.dispatchEvent(new Event('waiting'));return document.querySelector('#programme-orientation').dataset.sound});assert.notEqual(waiting,'live');
+  await wait(viewer,()=>document.querySelector('#programme-orientation').dataset.sound==='live',null,10000);observations.syntheticWaitingEventNotLive=true;
+  await viewer.click('#stream-sound');await wait(viewer,()=>document.querySelector('#programme-orientation').dataset.sound!=='live',null,10000);observations.mutedNotLive=true;
+  await viewer.click('#stream-sound');await wait(viewer,()=>{const a=document.querySelector('#programme-live-audio');return !a.paused&&!a.muted&&a.currentTime>0},null,20000);await wait(viewer,()=>document.querySelector('#programme-orientation').dataset.sound==='live',null,10000);
+  await viewer.click('#watch-stop');await wait(viewer,()=>document.querySelector('#programme-live-audio').paused&&document.querySelector('#programme-orientation').dataset.sound!=='live',null,10000);observations.pausedNotLive=true;await closeCase(viewer);viewer=undefined;
+ });
+ await check('legacy-invite-focus',async()=>{
+  const legacyHost=await task(()=>createPage(false));await wait(legacyHost,()=>!document.querySelector('#start')?.disabled,null,15000);
+  await legacyHost.bringToFront();await legacyHost.click('#start');await wait(legacyHost,()=>!!document.querySelector('#invite-output')?.value,null,30000);
+  const legacyInvite=await legacyHost.locator('#invite-output').inputValue();const params=new URLSearchParams(new URL(legacyInvite).hash.slice(1));assert(!params.has('mode'),'legacy fixture must use the legacy profile');
+  const legacyViewer=await task(()=>createPage(true,legacyInvite));await wait(legacyViewer,()=>!document.querySelector('#viewer-panel').classList.contains('hidden')&&document.activeElement===document.querySelector('#play'),null,30000);
+  assert(await legacyViewer.locator('#play').isVisible());assert(await legacyViewer.locator('#play').isEnabled());observations.legacyFocus={automaticJoin:true,visibleEnabledPlay:true};await closeCase(legacyViewer);await closeCase(legacyHost);
+ });
+
+}catch(error){if(ticker){clearInterval(ticker);ticker=undefined}failure={stage:resourceStop?.stage??stage,reason:String(error?.message||'failure').split(/[\r\n]/,1)[0].replace(/(?:https?|wss?):\/\/\S+/gi,'[URL]').replace(/[A-Za-z0-9_-]{32,}/g,'[redacted]').slice(0,180)};for(const [name,page] of [['host',host],['viewer',viewer]])if(page&&!page.isClosed())try{observations[`${name}AtFailure`]=await cleanupCap(trace(page),3000)}catch{observations[`${name}AtFailure`]={unavailable:true}}}
+finally{
+ if(ticker){clearInterval(ticker);ticker=undefined}
+ for(const page of pages)page.releaseTicket?.();
+ try{await cleanupCap(Promise.all([sampleInFlight,nativeSampleInFlight]),10000);cleanup.samplingSettled=true}catch{errors.push('in-flight memory sample did not settle')}
+ for(const page of pages)if(!page.isClosed())try{const p=await cleanupCap(page.evaluate(()=>({binary:audioNowProbe.coordinatorBinary,mediaFrames:audioNowProbe.coordinatorMediaFrames})),2000);if(p.binary||p.mediaFrames)errors.push('programme media or card metadata reached coordinator')}catch{}
+ for(const page of pages)if(!page.isClosed())try{await cleanupCap(page.locator('#leave').click({timeout:2000}),3000)}catch{}
+ let fenceClean=await cleanupCap(fence.shutdown(10000),11000).catch(()=>false);
+ try{await cleanupCap(waitStages(),8000);cleanup.stageSettled=true}catch{errors.push('in-flight stage did not settle')}
+ fenceClean=(await cleanupCap(fence.shutdown(10000),11000).catch(()=>false))&&fenceClean;
+ cleanup.contexts=fenceClean&&cleanup.stageSettled;if(!cleanup.contexts)errors.push('context cleanup unverified');
+
+ if(owned)try{audit=await cleanupCap(owned.close(),55000);cleanup.browser=!!audit?.passed;if(!audit?.passed)errors.push('owned browser cleanup unverified')}catch{errors.push('owned browser cleanup failed')}
+ else if(lateBrowserCleanup)try{cleanup.browser=await cleanupCap(lateBrowserCleanup,55000);if(!cleanup.browser)errors.push('late browser cleanup unverified')}catch{errors.push('late browser cleanup unverified')}
+ if(sampler)try{await cleanupCap(sampler.close(),12000);cleanup.sampler=true}catch{errors.push('memory sampler cleanup failed')}
+ else if(lateSamplerCleanup)try{cleanup.sampler=await cleanupCap(lateSamplerCleanup,30000);if(!cleanup.sampler)errors.push('late sampler cleanup unverified')}catch{errors.push('late sampler cleanup unverified')}
+ if(control)try{await cleanupCap(control.close());cleanup.server=cleanup.stageSettled;if(!cleanup.server){void waitStages().then(()=>control.close()).catch(()=>{});errors.push('server cleanup unverified after unsettled work')}}catch{void waitStages().then(()=>control.close()).catch(()=>{});errors.push('local server cleanup failed')}
+ const required=['cancel-and-escape','automatic-join-and-tuning','leave-does-not-rejoin','unknown-room-and-manual-join','transient-failure-retry-with-sound','native-live-sound-and-badge','legacy-invite-focus'];
+ const report={passed:!failure&&!resourceStop&&!errors.length&&required.every(k=>checks[k])&&!!audit?.passed&&Object.values(cleanup).every(Boolean),scope:'Generated moving canvas and 440 Hz oscillator, real tab capture, local private room, native media and RTC on one Mac. Transcription, commentary and AI captions explicitly disabled before capture. No physical listening, separate-network or physical-device acceptance. The waiting-event test is synthetic, not a real network stall. Media state checks are observations, not continuous proof of every instant.',checks,resources,cleanup,screenshots,notRun:required.filter(k=>!checks[k]&&k!==failure?.stage),stages,observations,failure,errors,cleanupVerified:Object.values(cleanup).every(Boolean)&&!!audit?.passed,physicalListening:false,separateNetworks:false};
+ if(reportPath?.startsWith('/'))try{await writeFile(reportPath,JSON.stringify(report,null,2)+'\n',{mode:0o600,flag:'wx'})}catch{console.error('Private report could not be written');process.exitCode=1}
+ console.log(JSON.stringify({passed:report.passed,checks,failure,errors,cleanupVerified:report.cleanupVerified}));if(!report.passed)process.exitCode=1;
+}

@@ -79,6 +79,8 @@ import {createPlayout} from './playout';
 import {abortReason,CaptureEndedError,createCaptureLifetime,selectCaptureTracks,ownCaptureTracks,type CaptureLifetime} from './capture-lifetime';
 import {createSourceIdentity,randomKey,signHead,verifyHead} from './authority';
 import {createInviteEntry,isCompleteInvitation,swarmLabel} from './invite-entry';
+import {createInviteEntryView} from './invite-entry-view';
+import {observeMediaPlaying} from './media-playing-evidence';
 import type {PeerEngine,PeerOptions,PeerInfo,Publisher,Playout,LiveHead,ObjectDescriptor,MediaInput,MuxedTimingStatus} from './contracts';
 
 // Refuse embedded use before reading invitation fragments or starting requests.
@@ -173,7 +175,10 @@ let captureAudioFailure:string|undefined;
 let activeRecordingId:string|undefined, audioInterrupted=false, programmeVideoToken:number|undefined, programmeAudioToken:number|undefined;
 let videoPlayingEvidence:{token:number;src:string}|undefined;
 const liveAudio=$<HTMLAudioElement>('programme-live-audio');
+const clipAudio=$<HTMLAudioElement>('clip-audio-player');
 liveAudio.muted=true;
+const liveSoundEvidence=observeMediaPlaying(liveAudio,()=>renderBroadcastSound());
+const earlierSoundEvidence=observeMediaPlaying(clipAudio,()=>renderBroadcastSound());
 const programme=createProgrammePlayback({ports:{
  live:{mute:value=>programmeMute(liveAudio,value,true),pause:()=>liveAudioViewer?.pause({keepLatest:programme.state.intent!=='paused'}),play:()=>{if(!liveAudioViewer)throw Error('Waiting for live sound');return liveAudioViewer.play()},seekLatest:()=>{const ranges=liveAudio.buffered;if(ranges.length){const end=ranges.end(ranges.length-1);liveAudio.currentTime=liveReturnPosition(ranges.start(ranges.length-1),end)}}},
  video:{mute:value=>programmeMute(clipVideo,value),pause:()=>clipVideo.pause(),play:()=>clipVideo.play()},
@@ -194,6 +199,7 @@ function renderProgramme() {
     directorScroll.layout(writeProgramme);
 }
 function writeProgramme() {
+    renderBroadcastSound();
     const state = programme.state, status = liveAudioViewer?.status(), node = $('programme-state');
     if (!node)
         return;
@@ -305,7 +311,7 @@ const clipStage=createClipCardStage({
  ownsDirectorScroll:()=>directorScroll.ownsWindow(),moveOwned:target=>directorScroll.move(target,'nearest'),
  onFollowingMediaChange:active=>{videoFollowing(active);timelineView.refreshLatest()},
 });
-const clipAudio=$<HTMLAudioElement>('clip-audio-player');
+
 clipAudio.muted=true;clipAudio.controls=false;
 const audioStage=createClipCardStage({playback:$('audio-playback'),media:clipAudio,parking:$('audio-player-parking'),timeline:$('room-timeline'),jump:$<HTMLButtonElement>('stream-audio-jump'),target:selection=>timelineView.audioMediaTarget(selection.clipId),ready:()=>!!clipAudio.getAttribute('src'),ownsDirectorScroll:()=>directorScroll.ownsWindow(),moveOwned:target=>directorScroll.move(target,'nearest'),onFollowingMediaChange:active=>{audioFollowing(active);timelineView.refreshLatest()}});
 function streamStatus(text:string){
@@ -1164,6 +1170,7 @@ async function joinInvitation(invitation:string,forwarding=true,options:{recover
  const preserve=!!role&&roomId===id&&sourceKey===key&&lastInvitation===invitation;const sameStoredRoom=joinedRoom?.roomId===id&&joinedRoom?.sourceKey===key;const freshChoices={video:$<HTMLInputElement>('join-video-auto').checked,pictures:$<HTMLInputElement>('join-pictures-auto').checked};const expected=session+1;await leave(preserve,!sameStoredRoom);if(session!==expected||(options.recovery&&options.epoch!==recoveryEpoch))throw new DOMException('Join cancelled','AbortError');lastInvitation=invitation;wantsPlay=options.recovery?recoveryIntent:true;if(freshSound&&!preserve)setStreamSound(true);
  if(mode===CHAT_ROOM_PROFILE&&!preserve&&!options.recovery){$<HTMLInputElement>('stream-video-auto').checked=freshChoices.video;$<HTMLInputElement>('clip-pictures-auto').checked=freshChoices.pictures;}
  await connectRoom({roomId:id,token:join,sourceKey:key,profile:mode===INDEPENDENT_AUDIO_PROFILE?INDEPENDENT_AUDIO_PROFILE:mode===CHAT_ROOM_PROFILE?CHAT_ROOM_PROFILE:undefined},'viewer',forwarding);
+ setTuneIn('off');
  if(mode===CHAT_ROOM_PROFILE&&!preserve&&!options.recovery){pictures.enableAuto(freshChoices.pictures);if(freshChoices.video)startStreamWatching();}
  if(config.testMode&&roomProfile!==CHAT_ROOM_PROFILE)enableAudioMeasurement();
 }
@@ -1331,19 +1338,25 @@ function syncWelcomeLocation(){
 // once per link. Sound needs a gesture, so the room opens muted unless the
 // viewer pressed Try again; the stream's Enable sound control turns it on.
 const inviteEntry=createInviteEntry();
+let inviteEntryAttempt=0;
+const inviteEntryView=createInviteEntryView($('tune-in'),()=>{
+ inviteEntryAttempt++;cancelRecovery();viewerSessionKey='';setTuneIn('off');
+ void leave().catch(failure);message('Joining cancelled. You can open another invitation.');
+});
 function setTuneIn(state:'off'|'joining'|'failed'){
- const panel=$('tune-in');panel.classList.toggle('hidden',state==='off');panel.dataset.state=state==='failed'?'failed':'joining';
- document.body?.classList?.toggle('tuning-in',state==='joining');document.body?.classList?.toggle('invite-failed',state==='failed');$('tune-in-tab').textContent=state==='failed'?'Invitation':'Live';$('tune-in-retry-actions').hidden=state!=='failed';
+ $('tune-in-tab').textContent=state==='failed'?'Invitation':'Private room';$('tune-in-retry-actions').hidden=state!=='failed';$('tune-in-cancel').hidden=state!=='joining';
  $('tune-in-title').textContent=state==='failed'?'This room didn’t open':'You’re invited to watch the match together';
  $('tune-in-status-text').textContent=state==='failed'?'Try again, or ask the sender for a new invitation.':'Tuning in to the group…';
+ inviteEntryView.set(state,role==='viewer'?(roomProfile===CHAT_ROOM_PROFILE?$('programme-orientation'):$('play')):$('join'));
 }
 function openInvitation(href:string){
+ if(uiBusy)return;
+ const attempt=++inviteEntryAttempt;
  setTuneIn('joining');cancelRecovery();
- void ui(async()=>{try{await joinInvitation(href,selectedForwarding())}catch(error){setTuneIn('failed');throw error}setTuneIn(role?'off':'failed')}).then(()=>{const reason=$('message').textContent?.trim();if($('tune-in').dataset.state==='failed'&&!role&&reason)$('tune-in-status-text').textContent=reason+(/[.!?]$/.test(reason)?'':'.')+' Try again, or ask the sender for a new invitation.'});
+ void ui(async()=>{try{await joinInvitation(href,selectedForwarding())}catch(error){if(attempt===inviteEntryAttempt)setTuneIn(error instanceof DOMException&&error.name==='AbortError'?'off':'failed');throw error}if(attempt===inviteEntryAttempt)setTuneIn(role?'off':'failed')}).then(()=>{const reason=$('message').textContent?.trim();if(attempt===inviteEntryAttempt&&inviteEntryView.state==='failed'&&!role&&reason)$('tune-in-status-text').textContent=reason+(/[.!?]$/.test(reason)?'':'.')+' Try again, or ask the sender for a new invitation.'});
 }
 $('tune-in-retry').onclick=()=>{if(!isCompleteInvitation(location.hash))return;beginJoinSound();openInvitation(location.href)};
-// Swarm strip and on-air marker. People and direct links only; the marker is
-// "live" only while the live sound element is actually playing.
+// Membership and connected peer links, not a claim about route type or delivery.
 function renderBroadcast(connected:number){
  const swarm=$('swarm');swarm.classList.toggle('hidden',!role||roomProfile!==CHAT_ROOM_PROFILE);
  const dots=$('swarm-dots'),others=Math.min(12,peers.size),linked=Math.min(others,connected);
@@ -1351,11 +1364,15 @@ function renderBroadcast(connected:number){
  while(dots.childElementCount<others)dots.append(document.createElement('i'));
  [...dots.children].forEach((dot,i)=>{(dot as HTMLElement).dataset.linked=String(i<linked)});
  const label=swarmLabel({connected,participants:peers.size+1});if($('swarm-label').textContent!==label)$('swarm-label').textContent=label;
- const owner=programme.state.owner,sound=owner==='live'&&!liveAudio.paused&&liveAudio.readyState>=3?'live':owner==='video'||owner==='audio'?'earlier':'none';
+ renderBroadcastSound();
+}
+function renderBroadcastSound(){
+ const state=programme.state,status=liveAudioViewer?.status();
+ const sound=state.intent!=='paused'&&!state.soundError&&state.owner==='live'&&status?.sourceState==='running'&&!status.stalled&&liveSoundEvidence.playing?'live':state.intent!=='paused'&&state.owner==='audio'&&earlierSoundEvidence.playing?'earlier':'none';
  const panel=$('programme-orientation');if(panel&&panel.dataset.sound!==sound)panel.dataset.sound=sound;
 }
 window.addEventListener('hashchange',syncWelcomeLocation);
-async function ui(action:()=>Promise<unknown>){if(uiBusy)return;uiBusy=true;const setting=$<HTMLSelectElement>('picture-preset');if(setting)setting.disabled=true;message('');$('cancel-action').classList.remove('hidden');for(const id of ['start','start-chat','share-create','join'])$<HTMLButtonElement>(id).disabled=true;try{await action()}catch(error){if(error instanceof CaptureEndedError)message(error.message);else if(!(error instanceof DOMException&&error.name==='AbortError'))failure(error)}finally{uiBusy=false;if(setting)setting.disabled=role==='host';$('cancel-action').classList.add('hidden');updateWelcomeControls();if(welcomeLocationPending)syncWelcomeLocation()}}
+async function ui(action:()=>Promise<unknown>){if(uiBusy)return;uiBusy=true;const setting=$<HTMLSelectElement>('picture-preset');if(setting)setting.disabled=true;message('');$('cancel-action').classList.remove('hidden');for(const id of ['start','start-chat','share-create','join'])$<HTMLButtonElement>(id).disabled=true;try{await action()}catch(error){if(error instanceof CaptureEndedError)message(error.message);else if(!(error instanceof DOMException&&error.name==='AbortError'))failure(error)}finally{uiBusy=false;if(setting)setting.disabled=role==='host';$('cancel-action').classList.add('hidden');updateWelcomeControls();inviteEntryView.restoreFocus();if(welcomeLocationPending)syncWelcomeLocation()}}
 $('start').onclick=()=>{cancelRecovery();void ui(async()=>{if(typeof navigator.mediaDevices?.getDisplayMedia!=='function')throw Error('Screen sharing is unavailable here. Use a computer with an up-to-date regular browser to start the cast.');const picture=picturePreset($<HTMLSelectElement>('picture-preset')?.value);const profile=$<HTMLInputElement>('independent-audio')?.checked?INDEPENDENT_AUDIO_PROFILE:undefined;const request=++captureRequest;const generation=session;const returned=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:30},audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});const stream=selectCaptureTracks(returned),releaseCapture=ownCaptureTracks(returned);if(request!==captureRequest||generation!==session){releaseCapture();return}try{await leave(false,true);await beginPublishing(stream,returned,releaseCapture,profile,picture)}catch(error){releaseCapture();throw error}})};
 $('share-create').onclick=()=>{cancelRecovery();void ui(async()=>{if(typeof navigator.mediaDevices?.getDisplayMedia!=='function')throw Error('To share a tab, use Chrome or Edge on a computer. You can still join a room on this device.');const request=++captureRequest,generation=session;await shareTabAndCreateRoom({choose:()=>navigator.mediaDevices.getDisplayMedia({video:{frameRate:15},audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}}),current:()=>request===captureRequest&&generation===session,create:startChatRoom,attach:stream=>{homepageCapture=stream;try{startRoomMoments();if(homepageCapture)throw Error('The room is ready. Choose Share screen and sound in your room to start sharing.');}finally{homepageCapture=undefined;}}});});};
 $('start-chat').onclick=()=>{cancelRecovery();void ui(startChatRoom)};

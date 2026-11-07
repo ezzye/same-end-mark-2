@@ -7,7 +7,7 @@ import {build} from 'esbuild';
 import {readFile,writeFile,readdir} from 'node:fs/promises';
 import {createControlServer} from '../server.mjs';
 import {ASR_HTTP_ASSETS} from '../asr-assets.mjs';
-import {launchOwnedBrowser} from './owned-browser.mjs';
+import {launchResourceBrowser as launchOwnedBrowser} from './owned-resource-browser.mjs';
 import {checkAiCaption} from './caption-presentation-assertions.mjs';
 import {inspectFixtureWave} from './fixture-wave.mjs';
 import {validateCommentaryInput} from '../commentary-contract.mjs';
@@ -25,7 +25,7 @@ assert(!(directorMode&&shaped),'director observation uses the normal generated s
 assert(executablePath?.startsWith('/')&&version&&reportPath?.startsWith('/'),'PILOT_BROWSER, exact PILOT_VERSION and absolute PILOT_REPORT are required');
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const walk=async dir=>(await readdir(dir,{recursive:true,withFileTypes:true})).filter(x=>x.isFile()).map(x=>(x.parentPath||x.path)+'/'+x.name);
-const files=[...new Set([...await walk('src'),...await walk('dist'),...await walk('infra'),...(await readdir('.')).filter(n=>n.endsWith('.mjs')),'index.html','checks/automatic-stream-browser.mjs','checks/caption-presentation-assertions.mjs','checks/director-dwell-boundary.mjs','checks/director-dwell-boundary.test.mjs','checks/review-position-policy.mjs','checks/review-position-policy.test.mjs','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs','checks/fixture-wave.mjs','checks/fixtures/fictional-football-72s.wav',executablePath,process.execPath])];
+const files=[...new Set([...await walk('src'),...await walk('dist'),...await walk('infra'),...(await readdir('.')).filter(n=>n.endsWith('.mjs')),'index.html','checks/automatic-stream-browser.mjs','checks/caption-presentation-assertions.mjs','checks/director-dwell-boundary.mjs','checks/director-dwell-boundary.test.mjs','checks/review-position-policy.mjs','checks/review-position-policy.test.mjs','checks/owned-resource-browser.mjs','checks/owned-runtime-census.mjs','checks/owned-process-memory.mjs','checks/owned-process-memory.c','checks/owned-memory-admission.mjs','checks/audio-now-memory-diagnostics.mjs','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs','checks/fixture-wave.mjs','checks/fixtures/fictional-football-72s.wav',executablePath,process.execPath])];
 const hashes=async()=>Object.fromEntries(await Promise.all(files.map(async f=>[f,hash(await readFile(f))])));
 let before;const checks={}, observations={}, errors=[], contexts=[], pages=[], requests=[],retryResponses=[],retryResponseTasks=[],retryCompletions=[];
 let owner,server,audit,failure,stage='preflight',source,providerCalls=0,sampleTimer,sampling=false,reviewGuard;
@@ -385,7 +385,7 @@ finally{
  if(shaped&&pages[0]&&!pages[0].isClosed()){const result=await cleanup('shaper-cleanup',()=>pages[0].evaluate(()=>{const beforeRestore=__channelShaper?.snapshot();const afterRestore=__channelShaper?.restore();return {beforeRestore,afterRestore}}),3000);observations.shaperBeforeRestore=result?.beforeRestore;observations.shaperFinal=result?.afterRestore;checks.shaperCleanup=!!result?.afterRestore?.closed&&!!result?.afterRestore?.restored&&result.afterRestore.queuedBytes===0&&result.afterRestore.rateChanges<=1&&result.afterRestore.peakQueuedBytes<=8*1024*1024;}
  for(const p of pages)if(!p.isClosed())await cleanup('room-cleanup',()=>p.evaluate(()=>document.querySelector('#leave')?.click()),3000);
  for(const c of contexts)await cleanup('context-cleanup',()=>c.close(),5000);
- if(owner)audit=await cleanup('browser-cleanup',()=>owner.close(),15000);
+ if(owner)audit=await cleanup('browser-cleanup',()=>owner.close(),85000);
  if(server)await cleanup('server-cleanup',()=>server.close(),5000);
  if(speechReviewQa){const leaked=!reviewGuard||requests.some(r=>r.transcripts?.some(t=>t.text.includes('Katarno')&&!(r.at>=reviewGuard.confirmationAt&&t.id===reviewGuard.id&&t.revision===1)));if(leaked){checks.speechReview=false;errors.push('unreviewed-synthetic-speech-in-ai-or-review-unknown')}if(observations.speechReview)observations.speechReview.finalAiObservationSettled=!leaked;}
  if(captionRetryQa){

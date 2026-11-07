@@ -1,9 +1,10 @@
 // Local-only startup and capability checks; no personal media or external services.
 import { build } from "esbuild";
-import { chromium } from "playwright";
+import { runOwnedGuidanceGate } from "./owned-guidance-gate.mjs";
 import { createControlServer } from "../server.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+await runOwnedGuidanceGate("device-guidance", async ({browser,stage,check,addCleanup}) => {
 const bundle = (
   await build({
     entryPoints: ["src/app.ts"],
@@ -27,11 +28,10 @@ const helper = (
   })
 ).outputFiles[0].text;
 const control = createControlServer({ testMode: true, iceServers: [] });
+addCleanup(() => control.close());
 await new Promise((r) => control.server.listen(0, "127.0.0.1", r));
 const base = `http://127.0.0.1:${control.server.address().port}`;
-let browser;
 try {
-  browser = await chromium.launch({ channel: "chrome", headless: true });
   for (const mode of [
     "blocked",
     "syntax",
@@ -41,6 +41,7 @@ try {
     "normal",
     "cloud",
   ]) {
+    stage("startup-" + mode);
     const context = await browser.newContext({
       viewport: { width: 390, height: 844 },
     });
@@ -96,7 +97,7 @@ try {
       } else {
         await page.locator("#join").waitFor({ state: "visible" });
         await page.waitForFunction(
-          () => !document.querySelector("#join").disabled,
+          () => !document.querySelector("#join").disabled, null, { polling: 100 },
         );
         assert(!(await page.locator("#startup-guidance").isVisible()));
         if (mode === "missing") {
@@ -126,6 +127,7 @@ try {
           "#room=private&join=private&source=private",
         );
       }
+      check("startup-" + mode);
     } finally {
       await context.close();
     }
@@ -139,6 +141,7 @@ try {
     "random",
     "secure",
   ]) {
+    stage("capability-" + missing);
     const context = await browser.newContext();
     try {
       await context.route("**/app.js", (r) =>
@@ -147,7 +150,7 @@ try {
       const page = await context.newPage();
       await page.goto(base);
       await page.waitForFunction(
-        () => !document.querySelector("#join").disabled,
+        () => !document.querySelector("#join").disabled, null, { polling: 100 },
       );
       await page.evaluate((missing) => {
         window.__attempts = 0;
@@ -188,6 +191,7 @@ try {
       assert.match(text, /This browser cannot join the cast/);
       assert(!text.includes("private-fixture"));
       assert.equal(await page.evaluate(() => window.__attempts), 0);
+      check("capability-" + missing);
     } finally {
       await context.close();
     }
@@ -248,6 +252,7 @@ try {
     ],
     ["peers", { testMode: false, signalPath: "/signal", maxPeers: 0 }, false],
   ]) {
+    stage("config-" + name);
     const context = await browser.newContext();
     try {
       await context.route("**/app.js", (r) =>
@@ -268,10 +273,12 @@ try {
         !valid,
         name,
       );
+      check("config-" + name);
     } finally {
       await context.close();
     }
   }
+  stage("https-rejects-insecure-signal");
   const secure = await browser.newContext();
   try {
     const html = await readFile("index.html", "utf8");
@@ -297,9 +304,11 @@ try {
     await page.waitForTimeout(100);
     assert(await page.locator("#join").isDisabled());
     assert(await page.locator("#startup-guidance").isVisible());
+    check("https-rejects-insecure-signal");
   } finally {
     await secure.close();
   }
+  stage("media-source-constructor-selection");
   const page = await browser.newPage();
   await page.goto(base);
   await page.evaluate(helper);
@@ -359,9 +368,10 @@ try {
     };
   });
   assert(Object.values(selections).every(Boolean));
+  check("media-source-constructor-selection");
   await page.close();
   console.log("Device guidance startup and constructor checks passed.");
 } finally {
-  await browser?.close();
-  await new Promise((r) => control.server.close(r));
+  // Owned browser, all contexts and the local server are closed by the guard.
 }
+});

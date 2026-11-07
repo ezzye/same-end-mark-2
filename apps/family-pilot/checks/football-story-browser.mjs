@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile, writeFile, readdir, chmod } from "node:fs/promises";
 import { createControlServer } from "../server.mjs";
-import { launchOwnedBrowser } from "./owned-browser.mjs";
+import { launchResourceBrowser as launchOwnedBrowser } from "./owned-resource-browser.mjs";
 import { ASR_HTTP_ASSETS } from "../asr-assets.mjs";
 import { inspectFixtureWave } from "./fixture-wave.mjs";
 // Inputs and release integrity.
@@ -12,7 +12,7 @@ const executablePath = process.env.PILOT_BROWSER, version = process.env.PILOT_VE
 assert(executablePath?.startsWith("/") && version && reportPath?.startsWith("/"));
 const digest = (x) => createHash("sha256").update(x).digest("hex");
 const walk = async (dir) => (await readdir(dir, { recursive: true, withFileTypes: true })).filter((x) => x.isFile()).map((x) => (x.parentPath || x.path) + "/" + x.name);
-const files = [.../* @__PURE__ */ new Set([...await walk("src"), ...await walk("dist"), ...(await readdir(".")).filter((n) => n.endsWith(".mjs") || n.endsWith(".mts")), "infra/aws-control.mjs", "infra/commentary-handler.mjs", "infra/state-store.mjs", "index.html", "package-lock.json", "checks/football-story-browser.mjs", "checks/fixture-wave.mjs", "checks/fixture-wave.test.mjs", "checks/fixtures/fictional-football-72s.wav", "../../transcription/vendor/same-end-asr.js", "../../transcription/vendor/same-end-asr.wasm", "checks/owned-browser.mjs", "checks/owned-browser-safety.mjs", "checks/owned-process-native.c", "checks/owned-process-native-state.mjs", executablePath, process.execPath])];
+const files = [.../* @__PURE__ */ new Set([...await walk("src"), ...await walk("dist"), ...(await readdir(".")).filter((n) => n.endsWith(".mjs") || n.endsWith(".mts")), "infra/aws-control.mjs", "infra/commentary-handler.mjs", "infra/state-store.mjs", "index.html", "package-lock.json", "checks/football-story-browser.mjs", "checks/fixture-wave.mjs", "checks/fixture-wave.test.mjs", "checks/fixtures/fictional-football-72s.wav", "../../transcription/vendor/same-end-asr.js", "../../transcription/vendor/same-end-asr.wasm", "checks/owned-resource-browser.mjs", "checks/owned-runtime-census.mjs", "checks/owned-process-memory.mjs", "checks/owned-process-memory.c", "checks/owned-memory-admission.mjs", "checks/audio-now-memory-diagnostics.mjs", "checks/owned-browser.mjs", "checks/owned-browser-safety.mjs", "checks/owned-process-native.c", "checks/owned-process-native-state.mjs", executablePath, process.execPath])];
 const hashes = async () => Object.fromEntries(await Promise.all(files.map(async (n) => [n, digest(await readFile(n))]))), before = await hashes();
 let providerCalls = 0, aiPosts = 0, aiUrl;
 const requests = [], requestTimes = [];

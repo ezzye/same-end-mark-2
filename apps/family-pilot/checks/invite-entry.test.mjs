@@ -19,10 +19,10 @@ test('each invitation link opens once; leaving or failing never re-joins by itse
  assert.equal(entry.take('https://sameend.com/#host=x','#host=x'),false);
 });
 
-test('swarm label counts people and direct connections, never media',()=>{
+test('swarm label counts people and peer links without claiming direct network routes or media',()=>{
  assert.equal(swarmLabel({connected:0,participants:1}),'Waiting for others to join');
- assert.equal(swarmLabel({connected:0,participants:2}),'1 other in the room · finding a direct connection');
- assert.equal(swarmLabel({connected:3,participants:5}),'4 others in the room · connected to 3 directly');
+ assert.equal(swarmLabel({connected:0,participants:2}),'1 other in the room · finding a peer connection');
+ assert.equal(swarmLabel({connected:3,participants:5}),'4 others in the room · connected to 3 peers');
 });
 
 test('chat supporter badges use the shown name only',async()=>{

@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFile, writeFile, readdir} from 'node:fs/promises';
 import {createControlServer} from '../server.mjs';
-import {launchOwnedBrowser} from './owned-browser.mjs';
+import {launchResourceBrowser as launchOwnedBrowser} from './owned-resource-browser.mjs';
 
 const executablePath=process.env.PILOT_BROWSER, version=process.env.PILOT_VERSION;
 const reportPath=process.env.PILOT_REPORT, publicMode=process.env.PILOT_PUBLIC==='1', diagnosticOnly=process.env.PILOT_DENSE_DIAGNOSTIC_ONLY==='1';
@@ -18,7 +18,7 @@ const walk=async dir=>(await readdir(dir,{recursive:true,withFileTypes:true}))
 const files=[...new Set([...await walk('src'),...await walk('dist'),
   ...(await readdir('.')).filter(n=>n.endsWith('.mjs')||n.endsWith('.mts')),
   'infra/aws-control.mjs','index.html','package-lock.json','checks/dense-card-stream-browser.mjs',
-  'checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native.c',
+  'checks/owned-resource-browser.mjs','checks/owned-runtime-census.mjs','checks/owned-process-memory.mjs','checks/owned-process-memory.c','checks/owned-memory-admission.mjs','checks/audio-now-memory-diagnostics.mjs','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native.c',
   'checks/owned-process-native-state.mjs',executablePath,process.execPath])];
 const hashes=async()=>Object.fromEntries(await Promise.all(files.map(async f=>[f,hash(await readFile(f))])));
 const before=await hashes();
