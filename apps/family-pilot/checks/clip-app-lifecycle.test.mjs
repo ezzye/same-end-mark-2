@@ -534,6 +534,29 @@ test('Latest navigation retains the source and ownership of a manually chosen vi
  }finally{if(previous===undefined)delete globalThis.HTMLElement;else globalThis.HTMLElement=previous}
 });
 
+test('toolbar scroll, global pause, Latest and hidden document retain the automatic video and position',async()=>{
+ const previous=globalThis.HTMLElement;globalThis.HTMLElement=Element;
+ try{
+  const f=await fixture({testMode:true});f.api.connect();const card={clipId:'automatic',expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1}};
+  f.room.list=()=>[card];f.room.has=()=>true;f.room.download=async()=>[Uint8Array.of(1)];f.api.addClip(card);f.api.renderClips();f.elements('watch-start').onclick();await tick();await tick();
+  const video=f.elements('clip-player'),source=video.src;assert(source);video.currentTime=7;
+  const target=f.api.timelineView.videoTargets().find(x=>x.id==='automatic');assert(target);target.element.getBoundingClientRect=()=>({top:-500,bottom:-200,left:0,right:100,width:100,height:300});
+  f.api.observeVideoScroll(200,0);await tick();assert.equal(video.src,source);assert.equal(video.currentTime,7);assert.equal(f.api.viewer.ownership?.clipId,'automatic');
+  f.elements('watch-stop').onclick();assert.equal(f.api.programme().intent,'paused');
+  document.hidden=true;document.dispatchEvent(new Event('visibilitychange'));f.elements('timeline-latest').dispatchEvent(new Event('click'));await tick();
+  assert.equal(f.api.programme().intent,'paused');assert.equal(video.src,source);assert.equal(video.currentTime,7);assert.equal(f.api.viewer.ownership?.clipId,'automatic');
+  document.hidden=false;document.dispatchEvent(new Event('visibilitychange'));f.elements('watch-start').onclick();await tick();assert.notEqual(f.api.programme().intent,'paused');assert.equal(video.src,source);assert.equal(video.currentTime,7);
+ }finally{if(previous===undefined)delete globalThis.HTMLElement;else globalThis.HTMLElement=previous}
+});
+
+test('picture pause holds focus synchronously before the native pause event',async()=>{
+ const f=await fixture();f.api.connect();const card={clipId:'automatic',expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1}};
+ f.room.list=()=>[card];f.room.has=()=>true;f.room.download=async()=>[Uint8Array.of(1)];f.api.addClip(card);f.api.renderClips();f.elements('watch-start').onclick();await tick();await tick();
+ const video=f.elements('clip-player');assert(video.src);assert.equal(f.api.videoFocusHeld(),false);
+ f.elements('watch-pause-current').onclick();assert.equal(f.api.videoFocusHeld(),true);assert.equal(f.api.viewer.userPaused,false,'native pause event has not fired');
+ f.elements('watch-resume').onclick();assert.equal(f.api.videoFocusHeld(),false);
+});
+
 test('app retains committed event provenance after revision, but leave fences a delayed commit',async()=>{
  const f=await fixture();f.api.setEventScope('room','source');const event={recordingId:'rec',evidence:[{id:'t',revision:1,transcriptSignature:'sig',positionSignature:'pos',quote:'audio'}]},context={event,cueMediaStartMs:0,cueMediaEndMs:1000,sourceStartMs:0,sourceEndMs:1000};
  let current=true,gate=defer();f.room.publish=()=>gate.promise;const first=f.api.publishClip('Audio suggests',[],1000,new AbortController().signal,()=>current,context);gate.resolve({roomId:'room',sourceKey:'source',clipId:'committed',durationMs:1000});current=false;await first;assert.equal(f.api.getEvent('committed').current,false);

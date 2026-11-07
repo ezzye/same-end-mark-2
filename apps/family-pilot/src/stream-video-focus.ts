@@ -1,6 +1,6 @@
 /** Selects a visible video without scrolling or turning a reading gesture into a manual play. */
 export type FocusCandidate={id:string;top:number;bottom:number;visibleFraction?:number};
-type Options={apply:(id:string|undefined,deliberate:boolean)=>void;now?:()=>number;setTimer?:(fn:()=>void,ms:number)=>unknown;clearTimer?:(id:unknown)=>void};
+type Options={apply:(id:string|undefined,deliberate:boolean)=>void;isHeld?:()=>boolean;now?:()=>number;setTimer?:(fn:()=>void,ms:number)=>unknown;clearTimer?:(id:unknown)=>void};
 export function createStreamVideoFocus(options:Options){
  const now=options.now??(()=>performance.now()),set=options.setTimer??((f,ms)=>setTimeout(f,ms)),clear=options.clearTimer??(id=>clearTimeout(id as ReturnType<typeof setTimeout>));
  let current:string|undefined,proposed:string|undefined,proposalDeliberate=false,timer:unknown,armed=false,latest:FocusCandidate[]=[],bounds={top:0,bottom:0},blocked=false;
@@ -23,7 +23,7 @@ export function createStreamVideoFocus(options:Options){
   const next=keep?current:best?.id;
   if(next===current){cancel();proposed=undefined;return}
   if(armed&&proposed===next){proposalDeliberate||=deliberate;return}cancel();proposed=next;proposalDeliberate=deliberate;armed=true;
-  timer=set(()=>{armed=false;timer=undefined;const wanted=proposed;proposed=undefined;const found=latest.find(c=>c.id===wanted);if(!blocked&&wanted&&found&&score(found)>=.55)apply(wanted,proposalDeliberate);else if(!blocked&&!wanted)apply(undefined,proposalDeliberate);},300);
+  timer=set(()=>{armed=false;timer=undefined;const wanted=proposed;proposed=undefined;const found=latest.find(c=>c.id===wanted);if(blocked||options.isHeld?.())return;if(wanted&&found&&score(found)>=.55)apply(wanted,proposalDeliberate);else if(!wanted)apply(undefined,proposalDeliberate);},300);
  }
  return {adopt(id:string|undefined){cancel();current=id},update(candidates:FocusCandidate[],viewport:{top:number;bottom:number},hold=false,deliberate=false){latest=candidates.slice(0,256);bounds=viewport;blocked=hold;if(hold){cancel();return}run(deliberate)},clear(){cancel();latest=[];blocked=false;proposed=undefined;apply(undefined)},get current(){return current}};
 }

@@ -498,11 +498,11 @@ function applyVideoFocus(key:string|undefined,deliberate=false){
  viewer.focus(target?.id,target?.presentation,deliberate&&!document.hidden);
  followingDiagnostic(()=>{if(config?.testMode&&(lastTraceKey!==key||before!==viewer.focusManaged)){lastTraceKey=key;followingSerial++;traceFollowing('focus-apply')}});
 }
-const videoFocus=createStreamVideoFocus({apply:applyVideoFocus});
+const videoFocus=createStreamVideoFocus({apply:applyVideoFocus,isHeld:()=>document.hidden||videoFocusHeld()});
 const videoControlHold=createStreamControlHold();
 function videoFocusHeld(){
  const active=document.activeElement as HTMLElement|null;
- return !!document.fullscreenElement||explicitProgrammePause||viewer.hasManualIntent||audioPlayer.ownsPlayback||!!active&&(!!active.matches?.('input,textarea,select')||!!active.isContentEditable||videoControlHold.holdsControl(!!active.matches?.('button,a,summary')&&!!active.closest?.('#room-timeline')));
+ return !!document.fullscreenElement||explicitProgrammePause||programme.visualPaused||viewer.hasManualIntent||audioPlayer.ownsPlayback||!!active&&(!!active.matches?.('input,textarea,select')||!!active.isContentEditable||videoControlHold.holdsControl(!!active.matches?.('button,a,summary')&&!!active.closest?.('#room-timeline')));
 }
 function mayStartAutomaticVideo(){
  if(document.hidden)return false;
@@ -515,12 +515,27 @@ function mayStartAutomaticVideo(){
 function updateVideoFocus(deliberate=false){
  if(!readingVideoFocus||!viewer.enabled)return;
  const bounds=readableViewport($('room-timeline'));
- if(document.hidden){videoFocus.update([],bounds);return}
+ if(document.hidden){videoFocus.update([],bounds,true);return}
  const hold=videoFocusHeld();
  const candidates=timelineView.videoTargets().map(({key,element})=>{const r=element.getBoundingClientRect();return {id:key,top:r.top,bottom:r.bottom,visibleFraction:visibleMediaFraction(r,bounds)}});
  videoFocus.update(candidates,bounds,hold,deliberate);if(!hold)viewer.wakeAutomatic();
 }
-function beginReadingVideo(deliberate=false,reason='reading'){if(!role||roomProfile!==CHAT_ROOM_PROFILE||!viewer.enabled)return;const changed=!readingVideoFocus;if(changed){const owned=viewer.ownership,selection=viewer.selection,key=owned?.origin==='auto'?(selection?.replayId?'replay:'+selection.replayId:'clip:'+owned.clipId):viewer.lastEndedFocusKey;videoFocus.adopt(key);applyVideoFocus(key)}readingVideoFocus=true;director.veto();followingDiagnostic(()=>{if(config?.testMode)lastDirectorReason=reason});clipStage.reading();if(changed)traceFollowing(reason);updateVideoFocus(deliberate)}
+function beginReadingVideo(deliberate=false,reason='reading'){
+ if(!role||roomProfile!==CHAT_ROOM_PROFILE||!viewer.enabled)return;
+ const changed=!readingVideoFocus;
+ if(changed){
+  const owned=viewer.ownership,selection=viewer.selection;
+  const key=owned?.origin==='auto'?(selection?.replayId?'replay:'+selection.replayId:'clip:'+owned.clipId):viewer.lastEndedFocusKey;
+  const target=key&&timelineView.videoTargets().some(x=>x.key===key)?key:undefined;
+  // Adopt the existing target without replacing the player; a hold or a
+  // hidden document must not apply a new focus before it can be evaluated.
+  videoFocus.adopt(target);
+  if(!document.hidden&&!videoFocusHeld())applyVideoFocus(target);
+ }
+ readingVideoFocus=true;director.veto();
+ followingDiagnostic(()=>{if(config?.testMode)lastDirectorReason=reason});
+ clipStage.reading();if(changed)traceFollowing(reason);updateVideoFocus(deliberate);
+}
 const focusView=document.defaultView,focusTimeline=$('room-timeline');
 const focusScroll=createStreamScrollIntent({windowY:focusView?.scrollY??0,timelineY:focusTimeline.scrollTop});
 let traceWindowY=focusView?.scrollY??0,traceTimelineY=focusTimeline.scrollTop;
@@ -780,7 +795,7 @@ function followLatestStream(){
  traceFollowing('follow-latest');
 }
 $('timeline-latest').addEventListener('click',followLatestStream);
-$('watch-stop').onclick=()=>{explicitProgrammePause=true;director.veto();programme.pause()};
+$('watch-stop').onclick=()=>{explicitProgrammePause=true;director.veto();programme.pause();updateVideoFocus()};
 const videoPauseCurrent=$<HTMLButtonElement>('watch-pause-current');if(videoPauseCurrent)videoPauseCurrent.onclick=()=>{director.veto();videoPlayingEvidence=undefined;programme.pauseVisual();streamStatus('Picture paused. Press Play this clip to continue.')};
 const audioPauseCurrent=$<HTMLButtonElement>('audio-pause-current');if(audioPauseCurrent)audioPauseCurrent.onclick=()=>{explicitProgrammePause=true;director.veto();programme.pause();audioPlayer.pause()};
 $('watch-resume').onclick=()=>{director.rearm();audioPlayer.stop();clipStage.follow();viewer.resume();clipStage.reveal()};

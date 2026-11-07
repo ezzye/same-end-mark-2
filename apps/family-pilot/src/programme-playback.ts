@@ -324,6 +324,7 @@ export function createProgrammePlayback(ctx: {
             notify();
         },
         clearVisual(token: number) { if (selection?.kind === 'video' && selection.token === token && !selection.finished) { stopVisual(); selection = undefined; notify(); } },
+        get visualPaused() { return visualUserPaused && selection?.kind === 'video' && !selection.finished; },
         pauseVisual() { visualUserPaused = true; stopVisual(); notify(); },
         resumeVisual() { visualUserPaused = false; this.resume(); },
         backToLive() {

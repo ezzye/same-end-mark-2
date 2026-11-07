@@ -245,8 +245,17 @@ export function createClipViewer(ctx:Context){
     const item=completedFocus.get(key);
     if(item&&item.clipId===id){if(item.replayId)replayConsumed.delete(item.replayId);else consumed.delete(item.clipId);completedFocus.delete(key);departedFocus.delete(key);if(lastEndedFocusKey===key)lastEndedFocusKey=undefined}
    }
-   if(!focusManaged&&id&&(current?.origin==='auto'&&current.id===id||active?.request.action==='auto'&&active.request.id===id)&&((current?.presentation?.id||active?.request.presentation?.id)===presentation?.id)){focusManaged=true;focusKey=key;if(pending?.action==='auto')pending=undefined;deferredAuto=undefined;return}
+   const matchesCurrent=current?.origin==='auto'&&current.id===id&&current.presentation?.id===presentation?.id;
+   const matchesActive=active?.request.action==='auto'&&active.request.id===id&&active.request.presentation?.id===presentation?.id;
+   const matchesReady=ready?.request.action==='auto'&&ready.request.id===id&&ready.request.presentation?.id===presentation?.id;
+   if(id&&(matchesCurrent||matchesActive||matchesReady)){focusManaged=true;focusKey=key;if(pending?.action==='auto')pending=undefined;deferredAuto=undefined;return}
    focusManaged=true;focusKey=key;
+   // Leaving the visible card is not an instruction to discard useful media.
+   // Keep its source, position and any retrieval until another card actually
+   // wins focus (or an explicit action ends it). The focus controller still
+   // records the departure, so an offscreen ready clip cannot start and a
+   // completed clip can be replayed after a deliberate return.
+   if(!id){notify();return}
    const previous=current?.origin==='auto'?current.id:undefined;
    if(previous){if(current?.replay)replayConsumed.delete(current.replay.id);ctx.programmeEnd?.(previous,'ended')}
    invalidate();
