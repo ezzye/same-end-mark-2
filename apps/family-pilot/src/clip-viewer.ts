@@ -1,6 +1,7 @@
 import type {ClipCard} from './clip-contract';
 import type {ClipProgress} from './clip-room';
 import type {AdaptiveDeliveryPolicy} from './adaptive-delivery';
+import {markAudioSafetyHold} from './audio-safety-cancellation';
 
 type Mode='pictures'|'highlights';
 type ReplayCue={id:string;clipId:string;issuedAtMs:number;expiresAtMs:number};
@@ -229,7 +230,7 @@ export function createClipViewer(ctx:Context){
   setAutomaticHeld(value:boolean){
    if(automaticHeld===value)return;automaticHeld=value;
    if(value){
-    if(active?.request.action==='auto'&&!active.local){if(!pending)pending=active.request;active.abort.abort()}
+    if(active?.request.action==='auto'&&!active.local){if(!pending)pending=active.request;if(!active.abort.signal.aborted)markAudioSafetyHold(active.abort.signal);active.abort.abort()}
     schedule();
    }else{if(automaticWait?.reason==='live-audio-critical')automaticWait=undefined;observe();schedule()}
    notify();

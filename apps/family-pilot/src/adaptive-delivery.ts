@@ -147,8 +147,9 @@ export class AdaptiveDeliveryPolicy {
         this.rate = Math.min(this.rate, t.bytes * 1000 / (e.atMs - t.start));
       return;
     }
-    if (e.kind !== 'complete' && e.kind !== 'failed') return;
+    if (e.kind !== 'complete' && e.kind !== 'failed' && e.kind !== 'cancelled') return;
     this.active.delete(e.id);
+    if (e.kind === 'cancelled') return;
     if (e.kind === 'failed') { this.rate *= 0.5; this.confidence = 0; this.samples = []; this.microSamples = []; return; }
     if (!t.bytes || e.atMs <= t.start) return;
     if (Number.isFinite(this.lastSuccess) && e.atMs - this.lastSuccess >= RATE_TTL) {

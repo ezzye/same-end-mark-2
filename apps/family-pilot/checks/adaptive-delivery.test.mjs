@@ -149,3 +149,7 @@ test('sustained small deliveries downshift fast path and only new bytes can rebu
  success(s,6,3700,3800,25*1024);success(s,7,3900,4000,25*1024);assert.equal(p.snapshot(4000).estimatedBytesPerSecond,slow,'credited old batch cannot be counted again');
  success(s,8,4100,4200,25*1024);assert(p.snapshot(4200).estimatedBytesPerSecond>slow);
 });
+
+test('safety-cancelled transfer preserves probe cooldown and begun charge without training',()=>{
+ const p=new Policy(),s=p.generationSink();p.setLiveAudio({required:true,atMs:1000,bufferSeconds:4,stalled:false});const d=request(p,1000,400000,'video');assert.equal(d.reason,'recovery-probe');assert(p.begin(d.reservationId,1000));send(s,'start',1,1001,1001,0,400000);send(s,'progress',1,2000,1001,10000,400000);const before=p.snapshot(2000);send(s,'cancelled',1,2001,1001,10000,400000);assert(p.settle(d.reservationId,2001,400000));const after=p.snapshot(2001);assert.equal(after.estimatedBytesPerSecond,before.estimatedBytesPerSecond);assert.equal(after.confidence,before.confidence);assert(after.usedBytes>=400000);p.setLiveAudio({required:true,atMs:2002,bufferSeconds:4,stalled:false});const blocked=request(p,2002,400000,'video');assert.equal(blocked.allowed,false);assert.equal(blocked.reason,'delivery-budget');assert.equal(blocked.retryAtMs,121000);
+});
