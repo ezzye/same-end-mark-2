@@ -4,6 +4,7 @@ import {PAGE_ASSETS} from '../photo-assets.mjs';
 // a fresh absolute PILOT_REPORT are required. Public mode also requires private paths in
 // PILOT_DEPLOYMENT_FILE and PILOT_SECRET_FILE; never print those inputs or invitations.
 import assert from 'node:assert/strict';
+import {build} from 'esbuild';
 import {createHash} from 'node:crypto';
 import {readFile, writeFile, readdir} from 'node:fs/promises';
 import {createControlServer} from '../server.mjs';
@@ -205,20 +206,37 @@ try {
   observations.firstDecodedToneBandsDb=await viewer.evaluate(()=>streamTone.firstBands);observations.firstConcurrent=await proveLiveUnderMutedVideo(viewer,440);checks.trustedSoundAndDecodedTone=true;
 
   stage='preserve-view';
-  // Save the actual DOM object and URL while the reader is focused away from the bottom.
-  assert(await viewer.evaluate(()=>{const v=document.querySelector('#clip-player');return !v.paused&&!v.ended}), 'clip must still be active before reader-preservation check');
+  // Explicit wheel-last reading intent: centre this same muted video, with real input.
+  assert(await viewer.evaluate(()=>{const v=document.querySelector('#clip-player');return !v.paused&&!v.ended&&v.muted}), 'muted clip must still be active before reader-preservation check');
+  const viewportScript=await build({entryPoints:['src/readable-viewport.ts'],bundle:true,format:'iife',globalName:'sameEndReaderGeometry',platform:'browser',write:false});await viewer.addScriptTag({content:viewportScript.outputFiles[0].text});
   await viewer.locator('#room-timeline').focus();
+  const wheelStart=await viewer.evaluate(()=>{window.savedVideo=document.querySelector('#clip-player');window.savedVideoUrl=savedVideo.src;window.readerTrustedWheels=0;document.addEventListener('wheel',e=>{if(e.isTrusted)window.readerTrustedWheels++},{capture:true});return {windowY:scrollY,timelineY:document.querySelector('#room-timeline').scrollTop}});
+  const readerGeometry=()=>viewer.evaluate(()=>{const v=document.querySelector('#clip-player'),r=v.getBoundingClientRect(),b=window.sameEndReaderGeometry.readableViewport(document.querySelector('#room-timeline')),x=innerWidth/2,y=(b.top+b.bottom)/2,bounds={top:b.top,bottom:b.bottom,left:b.left,right:b.right},inside=r.left<=x&&r.right>=x&&r.top<=y&&r.bottom>=y,pointVideo=document.elementFromPoint(x,y)===v;return {samePlayer:v===savedVideo,sameSource:v.src===savedVideoUrl,connected:v.isConnected,playing:!v.paused&&!v.ended,muted:v.muted,focused:document.activeElement===document.querySelector('#room-timeline'),visible:r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight,centreHit:inside&&pointVideo,pointVideo,bounds,top:r.top,bottom:r.bottom,videoCentre:(r.top+r.bottom)/2,viewportCentre:y,centreX:x,viewportHeight:innerHeight,windowY:scrollY,timelineY:document.querySelector('#room-timeline').scrollTop,trustedWheels:window.readerTrustedWheels}});
+  const initialPolls=[];for(let i=0;i<3;i++){await viewer.waitForTimeout(100);initialPolls.push(await readerGeometry())}
+  assert(initialPolls.every((p,i)=>!i||(Math.abs(p.top-initialPolls[i-1].top)<=.5&&Math.abs(p.bottom-initialPolls[i-1].bottom)<=.5&&Math.abs(p.windowY-initialPolls[i-1].windowY)<=.5&&Math.abs(p.timelineY-initialPolls[i-1].timelineY)<=.5)),'reader geometry did not settle before wheel');
+  let reading,stable=false;
+  for(let attempt=0;attempt<3;attempt++){
+    const before=await readerGeometry();assert(before.samePlayer&&before.sameSource&&before.connected&&before.playing&&before.muted&&before.focused,'reader video changed before wheel');
+    await viewer.mouse.move(before.centreX,Math.max(1,Math.min(before.viewportHeight-1,before.videoCentre)));
+    const delta=before.videoCentre-before.viewportCentre;await viewer.mouse.wheel(0,Math.abs(delta)<1?1:delta);
+    await viewer.waitForFunction(n=>window.readerTrustedWheels>n,before.trustedWheels,{timeout:5000,polling:100});
+    const polls=[];for(let i=0;i<3;i++){await viewer.waitForTimeout(100);polls.push(await readerGeometry())}
+    reading=polls.at(-1);stable=polls.every((p,i)=>!i||(Math.abs(p.top-polls[i-1].top)<=.5&&Math.abs(p.bottom-polls[i-1].bottom)<=.5&&Math.abs(p.windowY-polls[i-1].windowY)<=.5&&Math.abs(p.timelineY-polls[i-1].timelineY)<=.5));
+    if(stable&&reading.centreHit&&reading.visible)break;
+  }
+  observations.readerWheel={trustedWheels:reading?.trustedWheels??0,centreHit:reading?.centreHit===true,pointVideo:reading?.pointVideo===true,readableBounds:reading?.bounds??null,stable,windowYBefore:wheelStart.windowY,timelineYBefore:wheelStart.timelineY,windowYAfter:reading?.windowY??null,timelineYAfter:reading?.timelineY??null};
+  assert(stable&&reading?.trustedWheels>0&&reading.centreHit&&reading.visible&&reading.samePlayer&&reading.sameSource&&reading.connected&&reading.playing&&reading.muted&&reading.focused,'trusted wheel could not establish centred readable-viewport video anchor');
   const readerBefore=await viewer.evaluate(()=>{
-    window.savedVideo=document.querySelector('#clip-player');window.savedVideoUrl=savedVideo.src;window.savedFocus=document.activeElement;
+    window.savedFocus=document.activeElement;
     const r=savedVideo.getBoundingClientRect();window.savedVideoRect={top:r.top,bottom:r.bottom};
     return {windowY:scrollY,timelineY:document.querySelector('#room-timeline').scrollTop,connected:savedVideo.isConnected,visible:r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight,...savedVideoRect};
   });observations.readerBeforeSend=readerBefore;assert(readerBefore.connected&&readerBefore.visible,'reader anchor must begin connected and visible');
   await host.fill('#chat-text','card-stream-fixture-preserve');await host.click('#chat-send');
   await viewer.locator('li[data-entry-type="text"]').filter({hasText:'card-stream-fixture-preserve'}).waitFor({timeout:20000});
   const readerAfter=await viewer.evaluate(()=>{
-    const r=savedVideo.getBoundingClientRect();return {samePlayer:document.querySelector('#clip-player')===savedVideo,sameSource:savedVideo.src===savedVideoUrl,sameFocus:document.activeElement===savedFocus,connected:savedVideo.isConnected,visible:r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight,playing:!savedVideo.paused&&!savedVideo.ended,topShift:Math.abs(r.top-savedVideoRect.top),bottomShift:Math.abs(r.bottom-savedVideoRect.bottom),windowY:scrollY,timelineY:document.querySelector('#room-timeline').scrollTop};
+    const r=savedVideo.getBoundingClientRect(),b=window.sameEndReaderGeometry.readableViewport(document.querySelector('#room-timeline')),x=innerWidth/2,y=(b.top+b.bottom)/2,pointVideo=document.elementFromPoint(x,y)===savedVideo,centreHit=r.left<=x&&r.right>=x&&r.top<=y&&r.bottom>=y&&pointVideo;return {centreHit,pointVideo,readableBounds:{top:b.top,bottom:b.bottom,left:b.left,right:b.right},samePlayer:document.querySelector('#clip-player')===savedVideo,sameSource:savedVideo.src===savedVideoUrl,sameFocus:document.activeElement===savedFocus,connected:savedVideo.isConnected,visible:r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight,playing:!savedVideo.paused&&!savedVideo.ended,muted:savedVideo.muted,topShift:Math.abs(r.top-savedVideoRect.top),bottomShift:Math.abs(r.bottom-savedVideoRect.bottom),windowY:scrollY,timelineY:document.querySelector('#room-timeline').scrollTop};
   });observations.readerAfterItem=readerAfter;
-  assert(readerAfter.samePlayer&&readerAfter.sameSource&&readerAfter.sameFocus&&readerAfter.connected&&readerAfter.visible&&readerAfter.playing&&readerAfter.topShift<=2&&readerAfter.bottomShift<=2,'new item changed player, focus or visible video position');
+  assert(readerAfter.centreHit&&readerAfter.pointVideo&&readerAfter.samePlayer&&readerAfter.sameSource&&readerAfter.sameFocus&&readerAfter.connected&&readerAfter.visible&&readerAfter.playing&&readerAfter.muted&&readerAfter.topShift<=2&&readerAfter.bottomShift<=2,'new item changed player, focus or visible video position');
   checks.incomingTextPreservesReader=true;
 
   stage='image-and-content';

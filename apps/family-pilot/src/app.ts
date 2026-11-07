@@ -1174,7 +1174,7 @@ async function joinInvitation(invitation:string,forwarding=true,options:{recover
  if(mode===CHAT_ROOM_PROFILE&&!preserve&&!options.recovery){$<HTMLInputElement>('stream-video-auto').checked=freshChoices.video;$<HTMLInputElement>('clip-pictures-auto').checked=freshChoices.pictures;}
  await connectRoom({roomId:id,token:join,sourceKey:key,profile:mode===INDEPENDENT_AUDIO_PROFILE?INDEPENDENT_AUDIO_PROFILE:mode===CHAT_ROOM_PROFILE?CHAT_ROOM_PROFILE:undefined},'viewer',forwarding);
  setTuneIn('off');
- if(mode===CHAT_ROOM_PROFILE&&!preserve&&!options.recovery){pictures.enableAuto(freshChoices.pictures);if(freshChoices.video)startStreamWatching();}
+ if(mode===CHAT_ROOM_PROFILE&&!preserve&&!options.recovery){programme.backToLive();pictures.enableAuto(freshChoices.pictures);if(freshChoices.video)startStreamWatching();}
  if(config.testMode&&roomProfile!==CHAT_ROOM_PROFILE)enableAudioMeasurement();
 }
 async function renewStoryConnection(){
