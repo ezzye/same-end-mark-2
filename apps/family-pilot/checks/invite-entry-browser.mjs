@@ -18,6 +18,9 @@ const executablePath=process.env.PILOT_BROWSER,version=process.env.PILOT_VERSION
 const fence=createLifecycleFence();
 const runMs=450000,deadline=Date.now()+runMs,contexts=[],pages=[],checks={},observations={},errors=[],stages=[],screenshots=[];
 let control,owned,audit,stage='preflight',host,viewer,source,failure;
+const sourceMessages=[];
+const safeSourceText=value=>String(value||'').replace(/(?:https?|wss?):\/\/[^\s)]+/gi,'[URL]').replace(/[A-Za-z0-9_-]{32,}/g,'[redacted]').replace(/[\r\n\t]+/g,' ').slice(0,300);
+const sourceMessage=(kind,value)=>{if(sourceMessages.length<20)sourceMessages.push({kind,text:safeSourceText(value)})};
 let sampler,samplerCreation,launchPromise,lateSamplerCleanup,lateBrowserCleanup,ticker,sampleInFlight=Promise.resolve(),nativeSampleInFlight=Promise.resolve(),resourceStop,resolveStop;
 const stageTasks=new Set();
 const trackStage=p=>{const settled=p.then(()=>{},()=>{});stageTasks.add(settled);settled.finally(()=>stageTasks.delete(settled));return p};
@@ -136,16 +139,27 @@ try{
   await page.route('**/*',async route=>{const request=route.request(),u=new URL(request.url());if(u.pathname==='/api/socket-ticket'){page.ticketCount++;if(holdTicket&&page.ticketCount===1)await ticketGate;if(faultTicket&&page.ticketCount===1)return route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'Temporary test coordinator failure'})});}if(['http:','https:'].includes(u.protocol)&&u.origin!==origin){errors.push('external HTTP request blocked');return route.abort()}if(request.method()==='GET'&&u.origin===origin&&!allowedGet.has(u.pathname)){errors.push('unexpected HTTP read blocked');return route.abort()}if(u.pathname==='/api/commentary'){errors.push('provider request blocked');return route.abort()}if(request.method()!=='GET'&&!['/api/rooms','/api/socket-ticket','/api/directory'].includes(u.pathname)){errors.push('unexpected HTTP mutation blocked');return route.abort()}if((request.postData()||'').length>16384){errors.push('oversized HTTP body blocked');return route.abort()}try{return await route.continue()}catch(error){if(!page.cancelledTicket)throw error}});
   await cap(page.goto(url),15000);return page;
  }
- host=await task(()=>createPage(false));await wait(host,()=>!document.querySelector('#start-chat')?.disabled,null,15000);
+ mark('host-setup');host=await task(()=>createPage(false));await wait(host,()=>!document.querySelector('#start-chat')?.disabled,null,15000);
  await host.click('#start-chat');await wait(host,()=>!!document.querySelector('#invite-output')?.value,null,15000);
- const invite=await host.locator('#invite-output').inputValue();
+ const invite=await host.locator('#invite-output').inputValue();mark('host-created');
  await host.click('#clip-ai-options > summary');for(const id of ['transcript-opt-in','commentary-opt-in','clip-caption-opt-in'])await host.uncheck('#'+id);
- // Navigate first so the generated tab has a trustworthy local origin, then replace
- // its contents. The actual capture still uses Chrome's native tab picker.
- source=await task(()=>contexts[0].newPage());await cap(source.goto(base),15000);
- await task(()=>source.setContent(`<!doctype html><title>${title}</title><canvas width="640" height="360"></canvas><button>Start generated tone</button><script>const c=document.querySelector('canvas').getContext('2d');let n=0;function draw(){c.fillStyle='#143b2e';c.fillRect(0,0,640,360);c.fillStyle='#ffd658';c.fillRect((n++*9)%560,130,80,80);requestAnimationFrame(draw)}draw();document.querySelector('button').onclick=async()=>{window.fixtureAudio=new AudioContext();const o=fixtureAudio.createOscillator(),g=fixtureAudio.createGain();o.frequency.value=440;g.gain.value=.16;o.connect(g).connect(fixtureAudio.destination);o.start();await fixtureAudio.resume()};<\/script>`));
- await source.click('button');await wait(source,()=>window.fixtureAudio?.state==='running',null,10000);
- await host.bringToFront();await host.click('#moments-start');await wait(host,()=>audioNowProbe.captures.length===1&&audioNowProbe.captures[0].getVideoTracks().some(t=>t.readyState==='live')&&audioNowProbe.captures[0].getAudioTracks().some(t=>t.readyState==='live'),null,30000);
+ assert(await host.evaluate(()=>['transcript-opt-in','commentary-opt-in','clip-caption-opt-in'].every(id=>!document.getElementById(id).checked)));mark('ai-options-disabled');
+ // Serve only this generated fixture from an exact intercepted same-origin URL.
+ // A new document receives these response headers, not the app document's CSP.
+ const fixturePath='/__same_end_generated_capture_fixture',fixtureUrl=new URL(fixturePath,base).href;
+ const fixtureHtml=`<!doctype html><title>${title}</title><canvas width="640" height="360"></canvas><button>Start generated tone</button><script>const c=document.querySelector('canvas').getContext('2d');let n=0;function draw(){c.fillStyle='#143b2e';c.fillRect(0,0,640,360);c.fillStyle='#ffd658';c.fillRect((n++*9)%560,130,80,80);requestAnimationFrame(draw)}draw();document.querySelector('button').onclick=async e=>{window.fixtureClickTrusted=e.isTrusted;window.fixtureAudio=new AudioContext();const o=fixtureAudio.createOscillator(),g=fixtureAudio.createGain();o.frequency.value=440;g.gain.value=.16;o.connect(g).connect(fixtureAudio.destination);o.start();await fixtureAudio.resume()};<\/script>`;
+ mark('source-navigating');source=await task(()=>contexts[0].newPage());
+ source.on('console',message=>{if(['warning','error'].includes(message.type()))sourceMessage('console-'+message.type(),message.text())});
+ source.on('pageerror',error=>sourceMessage('pageerror',error.message));
+ await source.route(fixtureUrl,route=>route.fulfill({status:200,contentType:'text/html',headers:{'cache-control':'no-store'},body:fixtureHtml}));
+ const response=await cap(source.goto(fixtureUrl),15000);assert(response&&response.status()===200,'fixture navigation failed');
+ const headers=await response.allHeaders();assert(!headers['content-security-policy'],'generated fixture must not inherit the application CSP');
+ const fixture=await source.evaluate(()=>({sourceUrl:location.origin+location.pathname,title:document.title,button:!!document.querySelector('button'),handler:typeof document.querySelector('button')?.onclick}));
+ assert.equal(fixture.sourceUrl,fixtureUrl);assert.equal(fixture.title,title);assert(fixture.button&&fixture.handler==='function');
+ observations.sourceSetup={sourceUrl:'[local-origin]'+fixturePath,title:fixture.title,responseStatus:response.status(),contentSecurityPolicy:headers['content-security-policy']??null};mark('source-navigated');
+ mark('source-starting');await source.click('button');await wait(source,()=>window.fixtureAudio?.state==='running',null,10000);
+ const sound=await source.evaluate(()=>({audioRunning:window.fixtureAudio?.state==='running',trustedClick:window.fixtureClickTrusted===true}));assert(sound.audioRunning&&sound.trustedClick);Object.assign(observations.sourceSetup,sound);mark('source-sound-ready');
+ mark('capture-entry');await host.bringToFront();await host.click('#moments-start');await wait(host,()=>audioNowProbe.captures.length===1&&audioNowProbe.captures[0].getVideoTracks().some(t=>t.readyState==='live')&&audioNowProbe.captures[0].getAudioTracks().some(t=>t.readyState==='live'),null,30000);mark('capture-resolved');
  async function closeCase(page){
   page.releaseTicket?.();
   if(!page.isClosed()){
@@ -230,7 +244,7 @@ try{
   assert(await legacyViewer.locator('#play').isVisible());assert(await legacyViewer.locator('#play').isEnabled());observations.legacyFocus={automaticJoin:true,visibleEnabledPlay:true};await closeCase(legacyViewer);await closeCase(legacyHost);
  });
 
-}catch(error){if(ticker){clearInterval(ticker);ticker=undefined}failure={stage:resourceStop?.stage??stage,reason:String(error?.message||'failure').split(/[\r\n]/,1)[0].replace(/(?:https?|wss?):\/\/\S+/gi,'[URL]').replace(/[A-Za-z0-9_-]{32,}/g,'[redacted]').slice(0,180)};for(const [name,page] of [['host',host],['viewer',viewer]])if(page&&!page.isClosed())try{observations[`${name}AtFailure`]=await cleanupCap(trace(page),3000)}catch{observations[`${name}AtFailure`]={unavailable:true}}}
+}catch(error){if(ticker){clearInterval(ticker);ticker=undefined}if(source&&!source.isClosed())try{observations.sourceAtFailure=await cleanupCap(source.evaluate(()=>({path:location.pathname,title:document.title,readyState:document.readyState,buttonPresent:!!document.querySelector('button'),handlerType:typeof document.querySelector('button')?.onclick,audioState:window.fixtureAudio?.state??null,trustedClick:window.fixtureClickTrusted??null})),3000)}catch{observations.sourceAtFailure={unavailable:true}}failure={stage:resourceStop?.stage??stage,reason:String(error?.message||'failure').split(/[\r\n]/,1)[0].replace(/(?:https?|wss?):\/\/\S+/gi,'[URL]').replace(/[A-Za-z0-9_-]{32,}/g,'[redacted]').slice(0,180)};for(const [name,page] of [['host',host],['viewer',viewer]])if(page&&!page.isClosed())try{observations[`${name}AtFailure`]=await cleanupCap(trace(page),3000)}catch{observations[`${name}AtFailure`]={unavailable:true}}}
 finally{
  if(ticker){clearInterval(ticker);ticker=undefined}
  for(const page of pages)page.releaseTicket?.();
@@ -248,7 +262,7 @@ finally{
  else if(lateSamplerCleanup)try{cleanup.sampler=await cleanupCap(lateSamplerCleanup,30000);if(!cleanup.sampler)errors.push('late sampler cleanup unverified')}catch{errors.push('late sampler cleanup unverified')}
  if(control)try{await cleanupCap(control.close());cleanup.server=cleanup.stageSettled;if(!cleanup.server){void waitStages().then(()=>control.close()).catch(()=>{});errors.push('server cleanup unverified after unsettled work')}}catch{void waitStages().then(()=>control.close()).catch(()=>{});errors.push('local server cleanup failed')}
  const required=['cancel-and-escape','automatic-join-and-tuning','leave-does-not-rejoin','unknown-room-and-manual-join','transient-failure-retry-with-sound','native-live-sound-and-badge','legacy-invite-focus'];
- const report={passed:!failure&&!resourceStop&&!errors.length&&required.every(k=>checks[k])&&!!audit?.passed&&Object.values(cleanup).every(Boolean),scope:'Generated moving canvas and 440 Hz oscillator, real tab capture, local private room, native media and RTC on one Mac. Transcription, commentary and AI captions explicitly disabled before capture. No physical listening, separate-network or physical-device acceptance. The waiting-event test is synthetic, not a real network stall. Media state checks are observations, not continuous proof of every instant.',checks,resources,cleanup,screenshots,notRun:required.filter(k=>!checks[k]&&k!==failure?.stage),stages,observations,failure,errors,cleanupVerified:Object.values(cleanup).every(Boolean)&&!!audit?.passed,physicalListening:false,separateNetworks:false};
+ const report={passed:!failure&&!resourceStop&&!errors.length&&required.every(k=>checks[k])&&!!audit?.passed&&Object.values(cleanup).every(Boolean),scope:'Generated moving canvas and 440 Hz oscillator, real tab capture, local private room, native media and RTC on one Mac. Transcription, commentary and AI captions explicitly disabled before capture. No physical listening, separate-network or physical-device acceptance. The waiting-event test is synthetic, not a real network stall. Media state checks are observations, not continuous proof of every instant.',checks,resources,cleanup,screenshots,sourceMessages,notRun:required.filter(k=>!checks[k]&&k!==failure?.stage),stages,observations,failure,errors,cleanupVerified:Object.values(cleanup).every(Boolean)&&!!audit?.passed,physicalListening:false,separateNetworks:false};
  if(reportPath?.startsWith('/'))try{await writeFile(reportPath,JSON.stringify(report,null,2)+'\n',{mode:0o600,flag:'wx'})}catch{console.error('Private report could not be written');process.exitCode=1}
  console.log(JSON.stringify({passed:report.passed,checks,failure,errors,cleanupVerified:report.cleanupVerified}));if(!report.passed)process.exitCode=1;
 }
