@@ -10,12 +10,19 @@ import {mkdir,mkdtemp,readFile,writeFile,rename,rm,chmod,realpath,lstat} from 'n
 import {randomUUID,createHash} from 'node:crypto';
 import {join,resolve} from 'node:path';
 
-export async function launchOwnedBrowser({executablePath,version,label,args=[],autoplayPolicy='no-user-gesture-required',runtimeAsyncCensus=false}) {
-  if(!executablePath?.startsWith('/') || !version || !/^[a-z0-9_-]{1,48}$/i.test(label||'') || !Array.isArray(args) || args.some(x=>typeof x!=='string'||!x.startsWith('--')||/^--(?:user-data-dir|remote-debugging|headless)/.test(x))) throw Error('Invalid owned browser options');
+export function validateOwnedBrowserOptions({executablePath,version,label,args=[],autoplayPolicy='no-user-gesture-required',runtimeAsyncCensus=false,headless=true}) {
+  if(typeof executablePath!=='string' || !executablePath.startsWith('/') || !version || !/^[a-z0-9_-]{1,48}$/i.test(label||'') || !Array.isArray(args) || args.some(x=>typeof x!=='string'||!x.startsWith('--')||/^--(?:user-data-dir|remote-debugging|headless)/.test(x))) throw Error('Invalid owned browser options');
   if(typeof runtimeAsyncCensus!=='boolean')throw Error('Invalid runtime census option');
+  if(typeof headless!=='boolean')throw Error('Invalid owned headless option');
   if(!['no-user-gesture-required','user-gesture-required','document-user-activation-required'].includes(autoplayPolicy)||args.some(x=>x.startsWith('--autoplay-policy')&&x!==`--autoplay-policy=${autoplayPolicy}`))throw Error('Invalid owned autoplay policy');
   // Existing media fixtures retain their explicit exemption; gesture tests opt out.
-  args=args.filter(x=>!x.startsWith('--autoplay-policy'));
+  return {executablePath,version,label,args:args.filter(x=>!x.startsWith('--autoplay-policy')),autoplayPolicy,runtimeAsyncCensus,headless};
+}
+export function ownedBrowserFlags({profile,args,autoplayPolicy,headless}) {
+  return [...(headless?['--headless']:[]),'--no-first-run','--no-default-browser-check','--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows',`--autoplay-policy=${autoplayPolicy}`,'--remote-debugging-address=127.0.0.1','--remote-debugging-port=0',`--user-data-dir=${profile}`,...args,'about:blank'];
+}
+export async function launchOwnedBrowser(options) {
+  const {executablePath,version,label,args,autoplayPolicy,runtimeAsyncCensus,headless}=validateOwnedBrowserOptions(options);
   const id=randomUUID(),base=resolve('.local/pilot');await mkdir(base,{recursive:true,mode:0o700});
   const baseStat=await lstat(base);if(!baseStat.isDirectory()||baseStat.isSymbolicLink()||baseStat.uid!==process.getuid()||(baseStat.mode&0o777)!==0o700||await realpath(base)!==base)throw Error('private test directory is not secure');
   const nativeSource=resolve('checks/owned-process-native.c'),nativeBinary=join(base,`owned-native-${id}`);
@@ -45,7 +52,7 @@ export async function launchOwnedBrowser({executablePath,version,label,args=[],a
     profileIdentity={...profileIdentity,rootStartSec:root.startSec,rootStartUsec:root.startUsec,rootUid:root.uid,verified:true};await writeOwnership();
   }
   async function removeVerifiedProfile(){if(!profileIdentity)throw Error('profile ownership not recorded');const saved=JSON.parse(await readFile(ownershipReceipt,'utf8')),mark=JSON.parse(await readFile(marker,'utf8')),actual=await realpath(profile),st=await lstat(profile);if(!profileMatches({saved,marker:mark,id,profile,actual,st,pid,root:known.get(pid),uid:process.getuid()}))throw Error('profile identity mismatch');await rm(profile,{recursive:true,force:false});}
-  const flags=['--headless','--no-first-run','--no-default-browser-check','--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows',`--autoplay-policy=${autoplayPolicy}`,'--remote-debugging-address=127.0.0.1','--remote-debugging-port=0',`--user-data-dir=${profile}`,...args,'about:blank'];
+  const flags=ownedBrowserFlags({profile,args,autoplayPolicy,headless});
   const audit={label,version,flags:flags.map(x=>x.startsWith('--user-data-dir=')?'--user-data-dir=<private>':x),passed:false,backend:{kind:'macos-kinfo-proc',nativeSourceHash,nativeBinaryHash},errors:[],phases:[],observed:[],snapshots:[],identityChanges:[],censusErrors:[],zombies:[],signals:[],limitations:'Observed descendants only; short-lived or previously reparented processes may be missed. Profile checks assume a trusted same-user local directory; removal is not an atomic no-follow operation.'};
   const known=new Map();let child,browser,pid,spawnAt,exit,exitPromise,disconnected=false,timer,defaultContexts=new Set(),closed,runtimeCensus,drainUncertain=false;
   const persist=async()=>{audit.observed=[...known.values()];await writeFile(receipt,JSON.stringify(audit,null,2)+'\n',{mode:0o600});};
