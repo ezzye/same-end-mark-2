@@ -67,7 +67,24 @@ const openManualAction=async(page,selector,label,timeout)=>{
  const button=page.locator(`li[data-entry-type="${type}"][${key}="${id}"] [data-action="${action}"]`).first();await button.waitFor({state:'attached',timeout:Math.min(timeout,remaining())});
  detailsEvidence.identityPinned=true;const ancestors=button.locator('xpath=ancestor::details');const count=await ancestors.count();detailsEvidence.ancestors=count;assert(count>0&&count<=8,'manual action disclosure ancestry unavailable');
  for(let i=0;i<count;i++){
-  const details=ancestors.nth(i);if(await details.getAttribute('open')===null){const summary=details.locator(':scope > summary');assert.equal(await summary.count(),1,'disclosure must have one summary');await summary.waitFor({state:'visible',timeout:Math.min(timeout,remaining())});await summary.click({timeout:Math.min(timeout,remaining())});assert.notEqual(await details.getAttribute('open'),null,'disclosure did not open');detailsEvidence.opened++}
+  const details=ancestors.nth(i);if(await details.getAttribute('open')===null){
+   const summary=details.locator(':scope > summary');assert.equal(await summary.count(),1,'disclosure must have one summary');await summary.waitFor({state:'visible',timeout:Math.min(timeout,remaining())});
+   if(label==='manual-audio')await summary.evaluate(element=>{
+    const events=[];let dropped=0;const kinds=['pointerdown','pointerup','click'];
+    const handler=e=>{if(events.length>=12){dropped++;return}const r=element.getBoundingClientRect();events.push({type:e.type,trusted:e.isTrusted,sameTarget:e.target===element||element.contains(e.target),connected:element.isConnected,top:r.top,bottom:r.bottom,inside:e.clientX>=r.left&&e.clientX<=r.right&&e.clientY>=r.top&&e.clientY<=r.bottom})};
+    for(const kind of kinds)document.addEventListener(kind,handler,true);
+    window.__manualAudioPointerProof={finish(){for(const kind of kinds)document.removeEventListener(kind,handler,true);delete window.__manualAudioPointerProof;return {events,dropped}}};
+   });
+   let opened=null,proof;try{await summary.click({timeout:Math.min(timeout,remaining())});opened=await details.getAttribute('open')}finally{if(label==='manual-audio')try{proof=await page.evaluate(()=>window.__manualAudioPointerProof?.finish()??null);detailsEvidence.pointerProof=proof}catch{detailsEvidence.pointerProof=null}}
+   assert.notEqual(opened,null,'disclosure did not open');
+   if(label==='manual-audio'){
+    assert(proof&&proof.dropped===0&&proof.events.length===3,'one pointer interaction not established');
+    assert.deepEqual(proof.events.map(e=>e.type),['pointerdown','pointerup','click']);
+    assert(proof.events.every(e=>e.trusted&&e.sameTarget&&e.connected&&e.inside),'trusted pointer target moved or changed');
+    assert(Math.abs(proof.events[1].top-proof.events[0].top)<2&&Math.abs(proof.events[2].top-proof.events[0].top)<2,'summary moved between pointer down and click');
+   }
+   detailsEvidence.opened++;
+  }
  }
  await button.waitFor({state:'visible',timeout:Math.min(timeout,remaining())});detailsEvidence.ready=true;return button;
 };
