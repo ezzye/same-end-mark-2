@@ -3,6 +3,7 @@ import {correctReadableScroll} from './readable-viewport';
 export function createDirectorScroll(container:HTMLElement){
  const viewport=container.ownerDocument?.defaultView;
  let expected:{windowY:number;top:number;until:number}|undefined;
+ let phase:'idle'|'write'|'layout'|'move'='idle';
  let observed={windowY:viewport?.scrollY??0,top:container.scrollTop};
  viewport?.addEventListener?.('scroll',()=>{observed={windowY:viewport.scrollY,top:container.scrollTop}},{passive:true,capture:true});
  const now=()=>performance.now();
@@ -15,7 +16,7 @@ export function createDirectorScroll(container:HTMLElement){
    const prior=expected,windowY=viewport?.scrollY??0,top=container.scrollTop;
    const matchedObserved=Math.abs(windowY-observed.windowY)<1&&Math.abs(top-observed.top)<1;
    const matchedOwned=!!prior&&Math.abs(windowY-prior.windowY)<1&&Math.abs(top-prior.top)<1;
-   try{change()}finally{if((matchedObserved||matchedOwned)&&expected===prior){container.getBoundingClientRect();if(expected===prior)mark()}}
+   const oldPhase=phase;phase='write';try{change()}finally{try{if((matchedObserved||matchedOwned)&&expected===prior){container.getBoundingClientRect();if(expected===prior)mark()}}finally{phase=oldPhase}}
   },
   // Claim only a synchronous app-owned layout that starts at the last known
   // director position. Flush first so a pending unknown movement cannot be adopted.
@@ -23,11 +24,12 @@ export function createDirectorScroll(container:HTMLElement){
    container.getBoundingClientRect();
    const prior=expected;
    const matches=!!viewport&&!!prior&&Math.abs(viewport.scrollY-prior.windowY)<1&&Math.abs(container.scrollTop-prior.top)<1;
-   try{change()}finally{
-    if(matches&&expected===prior){container.getBoundingClientRect();if(expected===prior)mark()}
+   const oldPhase=phase;phase='layout';try{change()}finally{
+    try{if(matches&&expected===prior){container.getBoundingClientRect();if(expected===prior)mark()}}finally{phase=oldPhase}
    }
   },
-  move(target:HTMLElement,block:ScrollLogicalPosition='center'){target.scrollIntoView({block,behavior:'instant'});correctReadableScroll(container,target);mark()},
+  move(target:HTMLElement,block:ScrollLogicalPosition='center'){const oldPhase=phase;phase='move';try{target.scrollIntoView({block,behavior:'instant'});correctReadableScroll(container,target);mark()}finally{phase=oldPhase}},
+  get phase(){return phase},
   ownsWindow(){return !!viewport&&!!expected&&now()<=expected.until&&Math.abs(viewport.scrollY-expected.windowY)<1},
   ownsElement(){return !!expected&&now()<=expected.until&&Math.abs(container.scrollTop-expected.top)<1},
   cancel(){expected=undefined},

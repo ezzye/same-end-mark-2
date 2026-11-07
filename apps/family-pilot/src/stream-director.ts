@@ -42,5 +42,6 @@ export function createStreamDirector(options:Options){
   reset(){armed=true;finish();seen.clear()},
   revalidate(){if(current&&!options.valid(current)){if(timer!==undefined)clearTimeout(timer);timer=undefined;next(generation)}},
   get waiting(){return !!current||queue.length>0},
+  get armed(){return armed},
  };
 }
