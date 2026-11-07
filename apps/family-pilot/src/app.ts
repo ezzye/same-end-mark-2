@@ -695,7 +695,7 @@ function startStreamWatching(){
  traceFollowing('watch-start');
  const latest=replays.list().at(-1);
  if(latest){viewer.replay(latest);pictures.showReplay(latest.clipId);}
- if(!clips.list().length)streamStatus('Waiting for the sharer’s first short video. Clips will play in their cards; use Enable sound when you want to listen.');
+ if(!clips.list().length)streamStatus('Waiting for the sharer’s first short video. Clips will play in their cards. Live sound has its own control above.');
  renderStreamControls();
 }
 function clearClipPlayer(){stopWatching()}
@@ -1353,7 +1353,7 @@ function openInvitation(href:string){
  if(uiBusy)return;
  const attempt=++inviteEntryAttempt;
  setTuneIn('joining');cancelRecovery();
- void ui(async()=>{try{await joinInvitation(href,selectedForwarding())}catch(error){if(attempt===inviteEntryAttempt)setTuneIn(error instanceof DOMException&&error.name==='AbortError'?'off':'failed');throw error}if(attempt===inviteEntryAttempt)setTuneIn(role?'off':'failed')}).then(()=>{const reason=$('message').textContent?.trim();if(attempt===inviteEntryAttempt&&inviteEntryView.state==='failed'&&!role&&reason)$('tune-in-status-text').textContent=reason+(/[.!?]$/.test(reason)?'':'.')+' Try again, or ask the sender for a new invitation.'});
+ void ui(async()=>{try{await joinInvitation(href,selectedForwarding())}catch(error){if(attempt===inviteEntryAttempt)setTuneIn(error instanceof DOMException&&error.name==='AbortError'?'off':'failed');throw error}if(attempt===inviteEntryAttempt)setTuneIn(role?'off':'failed')}).then(()=>{const reason=$('message').textContent?.trim();if(attempt===inviteEntryAttempt&&inviteEntryView.state==='failed'&&!role&&reason){const explanation=reason==='Control request rejected'?'The room may have ended, or this invitation may no longer be valid.':reason+(/[.!?]$/.test(reason)?'':'.');$('tune-in-status-text').textContent=explanation+' Try again, or ask the sender for a new invitation.'}});
 }
 $('tune-in-retry').onclick=()=>{if(!isCompleteInvitation(location.hash))return;beginJoinSound();openInvitation(location.href)};
 // Membership and connected peer links, not a claim about route type or delivery.
