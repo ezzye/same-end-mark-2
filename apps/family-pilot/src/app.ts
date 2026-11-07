@@ -19,7 +19,6 @@ import {createStreamScrollIntent} from './stream-scroll-intent';
 import {createStreamControlHold} from './stream-control-hold';
 import {directorVersionMatches} from './stream-director-policy';
 import {createDirectorScroll} from './director-scroll';
-import {createPlaybackLayout} from './playback-layout';
 import {createClipViewer} from './clip-viewer';
 import {createProgrammeMediaControls, type ClipIdentity} from './programme-media-controls';
 import {createClipCardStage} from './clip-card-stage';
@@ -150,7 +149,6 @@ function clipPoster(id:string){
 }
 const timeline=createRoomTimeline();
 const directorScroll=createDirectorScroll($('room-timeline')); 
-const playbackLayout=createPlaybackLayout(directorScroll);
 const timelineView=createTimelineView($<HTMLOListElement>('room-timeline'),$('timeline-announcement'),$<HTMLButtonElement>('timeline-latest'),
  id=>({card:clips.list().find(c=>c.clipId===stillParentId(id)),momentPicture:momentPictureState(id),poster:clipPoster(id),replayAllowed:matchCurrent()&&!replayPending,available:clips.available(id),local:clips.has(id),busy:clips.busy||viewer.busy||!!clipCapture,description:clipDescriptions.get(id),picture:stills.list().some(c=>stillId(c)===id)?{...pictures.get(id),available:stills.has(id)||stills.available(id)>0,busy:pictures.busy}:undefined}),
  (id,action,presentation)=>requestTimelineClip(id,action,presentation),
@@ -187,7 +185,7 @@ function finishedClipStatus(reason:'ended'|'error'|'skipped'|undefined, liveEnde
  return role==='viewer'?liveEnded?`${text} Shared sound has ended.`:`${text} Use Back to live to follow current sound.`:text;
 }
 function renderProgramme() {
-    playbackLayout(writeProgramme);
+    directorScroll.layout(writeProgramme);
 }
 function writeProgramme() {
     const state = programme.state, status = liveAudioViewer?.status(), node = $('programme-state');
@@ -302,13 +300,13 @@ const clipAudio=$<HTMLAudioElement>('clip-audio-player');
 clipAudio.muted=true;clipAudio.controls=false;
 const audioStage=createClipCardStage({playback:$('audio-playback'),media:clipAudio,parking:$('audio-player-parking'),timeline:$('room-timeline'),jump:$<HTMLButtonElement>('stream-audio-jump'),target:selection=>timelineView.audioMediaTarget(selection.clipId),ready:()=>!!clipAudio.getAttribute('src'),ownsDirectorScroll:()=>directorScroll.ownsWindow(),moveOwned:target=>directorScroll.move(target,'nearest'),onFollowingMediaChange:active=>{audioFollowing(active);timelineView.refreshLatest()}});
 function streamStatus(text:string){
- playbackLayout(()=>writeStreamStatus(text));
+ directorScroll.layout(()=>writeStreamStatus(text));
 }
 function writeStreamStatus(text:string){
  for(const id of ['watch-status','stream-status']){const element=$(id);if(element)element.textContent=text;}
 }
 function renderStreamControls(){
- playbackLayout(writeStreamControls);
+ directorScroll.layout(writeStreamControls);
 }
 function writeStreamControls(){
  syncFiniteClipControls();
@@ -386,6 +384,9 @@ $('match-refresh').onclick=()=>{matchNotice='';for(const id of chatReady)if(role
 let lastVideoPresentation:ReturnType<typeof videoSelection>|undefined,lastAudioPresentation:{clipId:string}|undefined;
 function videoSelection(){return viewer.selection}
 function renderTimeline(){
+ directorScroll.layout(writeTimeline);
+}
+function writeTimeline(){
  clipDescriptions.clear();for(const entry of clipCaptions.list())clipDescriptions.set(entry.clipId,entry);renderMatch();commentary.observe(transcripts.list());commentaryController.observe();for(const image of stills.list())timeline.addImage(image);for(const asset of audioAssets.list())timeline.addAudio(asset);timelineView.render(timeline.reconcile(feed.entries,clips.list(),transcripts.list(),commentary.list(),matchRoom.list(),replays.list(),stills.list(),audioAssets.list()));renderClipContext();
  const video=viewer.selection,audio=audioPlayer.selection,finished=programme.state.selection;if(video)lastVideoPresentation=video;if(audio)lastAudioPresentation=audio;
  const retainedVideo=finished?.kind==='video'&&finished.finished&&lastVideoPresentation?.clipId===finished.id?lastVideoPresentation:undefined;
@@ -624,6 +625,9 @@ function adaptStreamMedia(){
  for(const card of candidates)if(card!==matching&&audioPlayer.selectAutomatic(card.clipId))break;
 }
 function renderClips(){
+ directorScroll.layout(writeClips);
+}
+function writeClips(){
  $('story-capture-bar')?.classList.toggle('hidden',!moments.active);const momentStart=$<HTMLButtonElement>('moments-start');if(momentStart)momentStart.disabled=moments.active||rounds.active||!!clipCapture||clips.busy||!matchCurrent();$('moments-stop')?.classList.toggle('hidden',!moments.active);
  renderClipContext();const visibleCards=clips.list();lastClipCount=visibleCards.length;pictures.refresh();
  const cancelDownload=$('clip-download-cancel'),hideCancel=!viewer.busy;
@@ -698,7 +702,7 @@ function followLatestStream(){
  viewer.followLatest();
  director.rearm();
  followingDiagnostic(()=>{if(config?.testMode)lastDirectorReason='follow-latest'});
- playbackLayout(()=>{clipStage.follow();audioStage.follow()});
+ directorScroll.layout(()=>{clipStage.follow();audioStage.follow()});
  const last=$('room-timeline').lastElementChild;
  if(last instanceof HTMLElement)directorScroll.move(last,'end');
  traceFollowing('follow-latest');
