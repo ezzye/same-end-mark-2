@@ -1,5 +1,20 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join} from 'node:path';import {preparePages} from '../scripts/prepare-pages.mjs';import {publicAppAssets,allowedPublicRequest,cleanAppHash,verifyEditorPolicy} from './public-app-assets.mjs';
 const control='https://control.example',ai='https://ai.example',domain='www.sameend.com';
+test('directory metadata stays on the coordinator with a narrow preflight',()=>{
+ const spec={frontendOrigin:'https://www.sameend.com',controlOrigin:control,assetPaths:['/']};
+ for(const method of ['GET','POST'])assert(allowedPublicRequest(spec,control+'/api/directory',method));
+ assert(allowedPublicRequest(spec,control+'/api/directory','OPTIONS',{'access-control-request-method':'POST','access-control-request-headers':'content-type'}));
+ assert(allowedPublicRequest(spec,control+'/api/directory','OPTIONS',{'access-control-request-method':'GET'}));
+ for(const [url,method,headers] of [
+  [control+'/api/directory','OPTIONS',{'access-control-request-method':'POST','access-control-request-headers':'x-create-key'}],
+  [control+'/api/directory','OPTIONS',{'access-control-request-method':'PUT'}],
+  [control+'/api/directory','DELETE',{}],
+  [control+'/api/directory?token=secret','POST',{}],
+  [spec.frontendOrigin+'/api/directory','POST',{}],
+  [control+'/api/directory/clip.mp4','GET',{}],
+  [control+'/video.mp4','GET',{}]
+ ])assert.equal(allowedPublicRequest(spec,url,method,headers),false);
+});
 test('default adapter retains original same-origin paths',async()=>{const p=await publicAppAssets({base:control+'/'});assert.equal(p.base,control+'/');assert.equal(p.appPath,'/app.js');assert.equal(p.controlOrigin,control);assert(p.index.equals(await readFile('index.html')));assert(allowedPublicRequest(p,control+'/api/config','GET'));assert(!allowedPublicRequest(p,control+'/api/rooms','GET'));assert(!allowedPublicRequest(p,'https://evil.example/api/config','GET'))});
 test('static adapter verifies canonical render, pinned assets and distinct request origins',async()=>{const dir=await mkdtemp(join(tmpdir(),'sem-pages-check-'));try{await preparePages({output:dir,controlOrigin:control,aiOrigin:ai,domain});const p=await publicAppAssets({base:control+'/',pagesDir:dir});assert.equal(p.base,'https://'+domain+'/');assert.equal(p.aiOrigin,ai);assert.equal(p.assetPaths.length,20);assert.equal(await cleanAppHash(),(await import('node:crypto')).createHash('sha256').update(p.app).digest('hex'));assert(allowedPublicRequest(p,p.base,'GET'));assert(allowedPublicRequest(p,p.base+p.appPath.slice(1),'GET'));assert(allowedPublicRequest(p,control+'/api/rooms','POST'));assert(!allowedPublicRequest(p,p.base+'api/rooms','POST'));assert(!allowedPublicRequest(p,control+'/video.mp4','GET'));assert(!allowedPublicRequest(p,p.base+'api/config','GET'));assert(!allowedPublicRequest(p,control+'/api/config?x=1','GET'));assert(allowedPublicRequest(p,control+'/api/rooms','OPTIONS',{'Access-Control-Request-Method':'POST','Access-Control-Request-Headers':'content-type, x-create-key'}));assert(!allowedPublicRequest(p,control+'/api/socket-ticket','OPTIONS',{'access-control-request-method':'POST','access-control-request-headers':'authorization'}));
  const manifestPath=join(dir,'manifest.json'),original=await readFile(manifestPath,'utf8');const manifest=JSON.parse(original);manifest.assets[0].sha256='0'.repeat(64);await writeFile(manifestPath,JSON.stringify(manifest));await assert.rejects(publicAppAssets({base:control,pagesDir:dir}));await writeFile(manifestPath,original);

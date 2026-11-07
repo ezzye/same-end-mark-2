@@ -68,6 +68,7 @@ class Element extends EventTarget {
   getBoundingClientRect() { return { top: 0, bottom: 100 }; }
   contains() { return false; }
   append() {}
+  replaceChildren() {}
   focus() {}
   cloneNode() {
     return new Element();
@@ -102,8 +103,11 @@ async function createFixture({ missing = false } = {}) {
     calls++;
     return capture;
   } } } });
-  globalThis.fetch = async (url2) => {
+  globalThis.fetch = async (url2, init = {}) => {
     if (url2 === "/api/config") return { ok: true, json: async () => ({ testMode: false, maxPeers: 4, signalPath: "/signal" }) };
+    if (url2 === "/api/directory" && !init.method) return { ok: true, json: async () => ({ rooms: [] }) };
+    assert.equal(url2, "/api/rooms");
+    assert.equal(init.method, "POST");
     room++;
     return { ok: true, json: async () => ({ roomId: "r", hostToken: "h", viewerToken: "v", expiresAtMs: 1 }) };
   };
