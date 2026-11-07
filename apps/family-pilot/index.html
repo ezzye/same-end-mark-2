@@ -275,13 +275,12 @@ body.room-host .room-rail{order:-1}
 <div id="story-capture-bar" class="hidden"><strong>Your selected screen is being recorded for match moments.</strong><button id="moments-stop-global" class="secondary">Stop match moments</button><p class="small">This control stays available while the room reconnects. You can also stop sharing in your browser.</p></div><section id="welcome">
   <p class="small">SAME END · PRIVATE ROOMS</p><h2>Find your people. Share the moment.</h2>
   <p>Browse rooms shared by their hosts. Ask for an invitation to watch and listen together.</p>
-  <section aria-labelledby="directory-heading"><h2 id="directory-heading">Rooms available now</h2><button id="directory-refresh" class="secondary">Refresh rooms</button><p id="directory-status" role="status">Loading rooms…</p><div id="directory-rooms" class="directory-grid"></div><div id="directory-pending"></div></section>
-  <hr><h2>Your match, together</h2>
+  <h2>Create your own private room</h2>
   <p>Watch a private stream of clips, pictures, transcripts and chat. Join on a phone or computer with an invitation. Only share content you are entitled to share.</p>
   <p>To start a private stream, use Chrome or Edge on a Windows or Mac computer. Share a browser tab and turn on its sound-sharing option to include sound. Send the private invitation to the people you want to watch with.</p>
-  <p id="private-host-guidance" class="hidden">To start a room here, open your private hosting link.</p>
+  <p id="private-host-guidance" class="hidden">Public room creation is currently unavailable on this service. You can still request an invitation below or use an existing hosting link.</p>
   <div id="host-start-controls" class="hidden">
-  <button id="start-chat" disabled>Start private stream</button>
+  <button id="share-create" disabled>Share a tab and create private room</button><p class="small">Choose a browser tab and enable Share tab audio. Keep this page open while sharing. Your room starts unlisted; you can list it and approve invitation requests from your room controls.</p><button id="start-chat" class="secondary" disabled>Create a room without sharing yet</button>
   <div class="legacy-controls">
     <h2>Share a tab or screen</h2>
     <p>Choose a browser tab and turn on its sound-sharing option if you want to share sound.</p>
@@ -293,6 +292,9 @@ body.room-host .room-rail{order:-1}
     <p class="small">Keep this page open and your computer awake. Family members can help forward the cast while watching.</p>
   </div>
   </div>
+
+  <hr>
+  <section aria-labelledby="directory-heading"><h2 id="directory-heading">Rooms available now</h2><button id="directory-refresh" class="secondary">Refresh rooms</button><p id="directory-status" role="status">Loading rooms…</p><div id="directory-rooms" class="directory-grid"></div><div id="directory-pending"></div></section>
   <hr>
   <h2>Join an invitation</h2>
   <label for="invite-input">Private invitation link<input id="invite-input" type="text" autocomplete="off" spellcheck="false" placeholder="Paste the private invitation"></label>
@@ -343,4 +345,5 @@ body.room-host .room-rail{order:-1}
 <script src="/app.js"></script>
 </body>
 </html>
+
 
