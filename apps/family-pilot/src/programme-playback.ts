@@ -323,7 +323,7 @@ export function createProgrammePlayback(ctx: {
                 maybeLive();
             notify();
         },
-        clearVisual(token: number) { if (selection?.kind === 'video' && selection.token === token) { stopVisual(); selection = undefined; notify(); } },
+        clearVisual(token: number) { if (selection?.kind === 'video' && selection.token === token && !selection.finished) { stopVisual(); selection = undefined; notify(); } },
         pauseVisual() { visualUserPaused = true; stopVisual(); notify(); },
         resumeVisual() { visualUserPaused = false; this.resume(); },
         backToLive() {
