@@ -1,4 +1,4 @@
-import {FONT_ASSETS} from '../font-assets.mjs';
+import {PAGE_ASSETS} from '../photo-assets.mjs';
 // Owned-browser acceptance: synthetic screen/tone and private P2P metadata/media only.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
@@ -38,7 +38,7 @@ try {
    const clone=MediaStreamTrack.prototype.clone,streamClone=MediaStream.prototype.clone;MediaStreamTrack.prototype.clone=function(){const t=Reflect.apply(clone,this,[]);p.clones.push(t);return t};MediaStream.prototype.clone=function(){const s=Reflect.apply(streamClone,this,[]);p.clones.push(...s.getTracks());return s};
    if(navigator.mediaDevices){const display=navigator.mediaDevices.getDisplayMedia.bind(navigator.mediaDevices);navigator.mediaDevices.getDisplayMedia=async o=>{const s=await display(o);p.captures.push(s);return s};navigator.mediaDevices.getUserMedia=async()=>{p.microphone++;throw Error('No microphone in fixture')}}
   });
-  const p=await context.newPage();pages.push(p);p.on('pageerror',e=>errors.push('pageerror:'+e.name));p.on('request',r=>{const u=new URL(r.url());if(!['http:','https:'].includes(u.protocol))return;if(u.origin!==new URL(base).origin||u.search||!['/','/app.js','/api/config','/api/rooms','/api/socket-ticket',...Object.keys(FONT_ASSETS)].includes(u.pathname))errors.push('unexpected-http');if((r.postData()||'').includes('replay-fixture-'))errors.push('private-marker-in-http')});
+  const p=await context.newPage();pages.push(p);p.on('pageerror',e=>errors.push('pageerror:'+e.name));p.on('request',r=>{const u=new URL(r.url());if(!['http:','https:'].includes(u.protocol))return;if(u.origin!==new URL(base).origin||u.search||!['/','/app.js','/api/config','/api/rooms','/api/socket-ticket',...Object.keys(PAGE_ASSETS)].includes(u.pathname))errors.push('unexpected-http');if((r.postData()||'').includes('replay-fixture-'))errors.push('private-marker-in-http')});
   const url=new URL(base);if(index===0&&secret)url.hash=new URLSearchParams({host:secret}).toString();await p.goto(url.href);await p.waitForFunction(()=>!document.querySelector('#start-chat').disabled);return p;
  }
  const host=await page(0),auto=await page(1),pictures=await page(2);

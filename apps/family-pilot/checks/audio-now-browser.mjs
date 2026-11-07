@@ -7,7 +7,7 @@ import {randomBytes} from 'node:crypto';
 import {writeFile} from 'node:fs/promises';
 import {build} from 'esbuild';
 import {createControlServer} from '../server.mjs';
-import {FONT_ASSETS} from '../font-assets.mjs';
+import {PAGE_ASSETS} from '../photo-assets.mjs';
 import {launchOwnedBrowser} from './owned-browser.mjs';
 import {createOwnedMemorySampler} from './owned-process-memory.mjs';
 import {admitOwnedMemory} from './owned-memory-admission.mjs';
@@ -145,7 +145,7 @@ try{
   });
   const page=await ctx.newPage();pages.push(page);
   page.on('pageerror',()=>errors.push('application page error'));
-  const allowedGet=new Set(['/','/app.js','/api/config',...Object.keys(FONT_ASSETS)]);
+  const allowedGet=new Set(['/','/app.js','/api/config',...Object.keys(PAGE_ASSETS)]);
   await page.route('**/*',route=>{const request=route.request(),u=new URL(request.url());if(['http:','https:'].includes(u.protocol)&&u.origin!==origin){errors.push('external HTTP request blocked');return route.abort()}if(request.method()==='GET'&&u.origin===origin&&!allowedGet.has(u.pathname)){errors.push('unexpected HTTP read blocked');return route.abort()}if(u.pathname==='/api/commentary'){errors.push('provider request blocked');return route.abort()}if(request.method()!=='GET'&&!['/api/rooms','/api/socket-ticket'].includes(u.pathname)){errors.push('unexpected HTTP mutation blocked');return route.abort()}if((request.postData()||'').length>16384){errors.push('oversized HTTP body blocked');return route.abort()}return route.continue()});
   await cap(page.goto(base),15000);await wait(page,()=>!document.querySelector('#start-chat')?.disabled,null,15000);return page;
  }

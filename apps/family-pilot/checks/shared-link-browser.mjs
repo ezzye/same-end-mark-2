@@ -14,7 +14,7 @@ import {writeFile} from 'node:fs/promises';
 const appRoot=process.cwd(), require=createRequire(resolve(appRoot,'package.json')),{build}=require('esbuild');
 const appImport=path=>import(pathToFileURL(resolve(appRoot,path)).href);
 const {createControlServer}=await appImport('server.mjs');
-const {FONT_ASSETS}=await appImport('font-assets.mjs');
+const {PAGE_ASSETS}=await appImport('photo-assets.mjs');
 const {launchOwnedBrowser}=await appImport('checks/owned-browser.mjs');
 const {createOwnedMemorySampler}=await appImport('checks/owned-process-memory.mjs');
 const {admitOwnedMemory}=await appImport('checks/owned-memory-admission.mjs');
@@ -174,7 +174,7 @@ try{
   await ctx.addInitScript({content:shaperScript+'\n'+installScript+'\ninstallSharedLink({shapeHost:'+String(!viewerMode)+'});'});
   const page=await ctx.newPage();pages.push(page);
   page.on('pageerror',()=>errors.push('application page error'));
-  const allowedGet=new Set(['/','/app.js','/api/config',...Object.keys(FONT_ASSETS)]);
+  const allowedGet=new Set(['/','/app.js','/api/config',...Object.keys(PAGE_ASSETS)]);
   await page.route('**/*',route=>{const request=route.request(),u=new URL(request.url());if(['http:','https:'].includes(u.protocol)&&u.origin!==origin){errors.push('external HTTP request blocked');return route.abort()}if(request.method()==='GET'&&u.origin===origin&&!allowedGet.has(u.pathname)){errors.push('unexpected HTTP read blocked');return route.abort()}if(u.pathname==='/api/commentary'){errors.push('provider request blocked');return route.abort()}if(request.method()!=='GET'&&!['/api/rooms','/api/socket-ticket'].includes(u.pathname)){errors.push('unexpected HTTP mutation blocked');return route.abort()}if((request.postData()||'').length>16384){errors.push('oversized HTTP body blocked');return route.abort()}return route.continue()});
   await cap(page.goto(base),15000);await wait(page,()=>!document.querySelector('#start-chat')?.disabled,null,15000);return page;
  }

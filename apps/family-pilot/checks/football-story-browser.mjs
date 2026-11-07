@@ -1,4 +1,4 @@
-import {FONT_ASSETS} from '../font-assets.mjs';
+import {PAGE_ASSETS} from '../photo-assets.mjs';
 // Final integration acceptance: generated fictional match only; no programme media.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -231,7 +231,7 @@ try {
     p.on("request", (r) => {
       const u2 = new URL(r.url());
       if (u2.href === aiUrl) return;
-      if (["http:", "https:"].includes(u2.protocol) && (u2.origin !== new URL(base).origin || u2.search || !["/", "/app.js", "/api/config", "/api/rooms", "/api/socket-ticket", ...Object.keys(ASR_HTTP_ASSETS), ...Object.keys(FONT_ASSETS)].includes(u2.pathname))) errors.push("unexpected-http");
+      if (["http:", "https:"].includes(u2.protocol) && (u2.origin !== new URL(base).origin || u2.search || !["/", "/app.js", "/api/config", "/api/rooms", "/api/socket-ticket", ...Object.keys(ASR_HTTP_ASSETS), ...Object.keys(PAGE_ASSETS)].includes(u2.pathname))) errors.push("unexpected-http");
       if ((r.url() + " " + (r.postData() || "")).includes("story-private-marker")) errors.push("private-marker-in-http");
     });
     const u = new URL(base);

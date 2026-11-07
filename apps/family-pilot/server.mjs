@@ -4,7 +4,7 @@ import http from 'node:http';
 import {isDeepStrictEqual} from 'node:util';
 import {readFile} from 'node:fs/promises';
 import {ASR_HTTP_ASSETS} from './asr-assets.mjs';
-import {FONT_ASSETS} from './font-assets.mjs';
+import {PAGE_ASSETS} from './photo-assets.mjs';
 import {makeCommentaryHandler} from './infra/commentary-handler.mjs';
 import {randomBytes,createHash,timingSafeEqual} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
@@ -102,9 +102,9 @@ export function createControlServer(options={}){
     if(asset.bytes!==undefined&&body.length!==asset.bytes)throw Error('Transcription asset is incomplete');
     res.writeHead(200,{...security,'Content-Type':asset.mime,'Content-Length':body.length});res.end(body);return;
    }
-   if(req.method==='GET'&&Object.hasOwn(FONT_ASSETS,req.url)){
-    const asset=FONT_ASSETS[req.url],body=await readFile(new URL('./dist'+req.url,import.meta.url));
-    if(body.length!==asset.bytes)throw Error('Font asset is incomplete');
+   if(req.method==='GET'&&Object.hasOwn(PAGE_ASSETS,req.url)){
+    const asset=PAGE_ASSETS[req.url],body=await readFile(new URL('./dist'+req.url,import.meta.url));
+    if(body.length!==asset.bytes)throw Error('Page asset is incomplete');
     res.writeHead(200,{...security,'Content-Type':asset.mime,'Content-Length':body.length});res.end(body);return;
    }
    return reply(res,404,{error:'Not found'});

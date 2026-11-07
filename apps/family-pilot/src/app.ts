@@ -78,6 +78,7 @@ import {startPublisher} from './media-source';
 import {createPlayout} from './playout';
 import {abortReason,CaptureEndedError,createCaptureLifetime,selectCaptureTracks,ownCaptureTracks,type CaptureLifetime} from './capture-lifetime';
 import {createSourceIdentity,randomKey,signHead,verifyHead} from './authority';
+import {createInviteEntry,isCompleteInvitation,swarmLabel} from './invite-entry';
 import type {PeerEngine,PeerOptions,PeerInfo,Publisher,Playout,LiveHead,ObjectDescriptor,MediaInput,MuxedTimingStatus} from './contracts';
 
 // Refuse embedded use before reading invitation fragments or starting requests.
@@ -845,7 +846,7 @@ function display(){
  const connected=[...peerStates.values()].filter(s=>s==='connected').length;
  $('connection-state').textContent=connected?`${connected} peer connection${connected===1?'':'s'}`:'Finding a usable peer path';
  const stats=activeStats();$('buffer-state').textContent=stats?`${Number(stats.bufferedSeconds||0).toFixed(1)} seconds`:'Waiting for video';
- $('members-state').textContent=`${peers.size+1} participant${peers.size?'s':''}`;
+ $('members-state').textContent=`${peers.size+1} participant${peers.size?'s':''}`;renderBroadcast(connected);
  $('room-status').textContent=role?(roomProfile===CHAT_ROOM_PROFILE?(role==='host'?'Hosting a private chat room':'Joined a private match room'):(role==='host'?'Hosting a private room':'Joined a private room')):'No room joined';
  $('diagnostics').textContent=JSON.stringify(snapshot(),null,2);
 }
@@ -1324,7 +1325,34 @@ function syncWelcomeLocation(){
  welcomeLocationPending=false;updateWelcomeControls();
  const params=new URLSearchParams(location.hash.slice(1));
  document.body?.classList?.toggle('legacy-room',params.get('legacy')==='1');
- if(params.has('join')){$<HTMLInputElement>('invite-input').value=location.href;message('Your private invitation is ready. Press Join and watch.')}
+ if(params.has('join')){$<HTMLInputElement>('invite-input').value=location.href;if(inviteEntry.take(location.href,location.hash)){openInvitation(location.href);return}message('Your private invitation is ready. Press Join and watch.')}
+}
+// Invitation entry (ADR-042): a complete invitation opens its room straight away,
+// once per link. Sound needs a gesture, so the room opens muted unless the
+// viewer pressed Try again; the stream's Enable sound control turns it on.
+const inviteEntry=createInviteEntry();
+function setTuneIn(state:'off'|'joining'|'failed'){
+ const panel=$('tune-in');panel.classList.toggle('hidden',state==='off');panel.dataset.state=state==='failed'?'failed':'joining';
+ document.body?.classList?.toggle('tuning-in',state==='joining');document.body?.classList?.toggle('invite-failed',state==='failed');$('tune-in-tab').textContent=state==='failed'?'Invitation':'Live';$('tune-in-retry-actions').hidden=state!=='failed';
+ $('tune-in-title').textContent=state==='failed'?'This room didn’t open':'You’re invited to watch the match together';
+ $('tune-in-status-text').textContent=state==='failed'?'Try again, or ask the sender for a new invitation.':'Tuning in to the group…';
+}
+function openInvitation(href:string){
+ setTuneIn('joining');cancelRecovery();
+ void ui(async()=>{try{await joinInvitation(href,selectedForwarding())}catch(error){setTuneIn('failed');throw error}setTuneIn(role?'off':'failed')}).then(()=>{const reason=$('message').textContent?.trim();if($('tune-in').dataset.state==='failed'&&!role&&reason)$('tune-in-status-text').textContent=reason+(/[.!?]$/.test(reason)?'':'.')+' Try again, or ask the sender for a new invitation.'});
+}
+$('tune-in-retry').onclick=()=>{if(!isCompleteInvitation(location.hash))return;beginJoinSound();openInvitation(location.href)};
+// Swarm strip and on-air marker. People and direct links only; the marker is
+// "live" only while the live sound element is actually playing.
+function renderBroadcast(connected:number){
+ const swarm=$('swarm');swarm.classList.toggle('hidden',!role||roomProfile!==CHAT_ROOM_PROFILE);
+ const dots=$('swarm-dots'),others=Math.min(12,peers.size),linked=Math.min(others,connected);
+ while(dots.childElementCount>others)dots.lastElementChild?.remove();
+ while(dots.childElementCount<others)dots.append(document.createElement('i'));
+ [...dots.children].forEach((dot,i)=>{(dot as HTMLElement).dataset.linked=String(i<linked)});
+ const label=swarmLabel({connected,participants:peers.size+1});if($('swarm-label').textContent!==label)$('swarm-label').textContent=label;
+ const owner=programme.state.owner,sound=owner==='live'&&!liveAudio.paused&&liveAudio.readyState>=3?'live':owner==='video'||owner==='audio'?'earlier':'none';
+ const panel=$('programme-orientation');if(panel&&panel.dataset.sound!==sound)panel.dataset.sound=sound;
 }
 window.addEventListener('hashchange',syncWelcomeLocation);
 async function ui(action:()=>Promise<unknown>){if(uiBusy)return;uiBusy=true;const setting=$<HTMLSelectElement>('picture-preset');if(setting)setting.disabled=true;message('');$('cancel-action').classList.remove('hidden');for(const id of ['start','start-chat','share-create','join'])$<HTMLButtonElement>(id).disabled=true;try{await action()}catch(error){if(error instanceof CaptureEndedError)message(error.message);else if(!(error instanceof DOMException&&error.name==='AbortError'))failure(error)}finally{uiBusy=false;if(setting)setting.disabled=role==='host';$('cancel-action').classList.add('hidden');updateWelcomeControls();if(welcomeLocationPending)syncWelcomeLocation()}}

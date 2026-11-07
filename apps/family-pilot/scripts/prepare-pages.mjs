@@ -4,7 +4,7 @@ import {resolve,dirname,join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {ASR_HTTP_ASSETS} from '../asr-assets.mjs';
-import {FONT_ASSETS} from '../font-assets.mjs';
+import {PAGE_ASSETS} from '../photo-assets.mjs';
 import {validOrigin} from '../infra/frontend-origins.mjs';
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 export function renderPagesIndex({template,controlOrigin,aiOrigin,appPath}) {
@@ -24,7 +24,7 @@ export async function preparePages({output,controlOrigin,aiOrigin,domain}) {
  const app=await readFile(join(root,'dist/app.js'));const appPath='/app-'+createHash('sha256').update(app).digest('hex').slice(0,16)+'.js';
  const html=renderPagesIndex({template,controlOrigin,aiOrigin,appPath});
  const entries=[['/index.html',Buffer.from(html)],[appPath,app]];
- for(const [path,asset] of Object.entries({...FONT_ASSETS,...ASR_HTTP_ASSETS})){
+ for(const [path,asset] of Object.entries({...PAGE_ASSETS,...ASR_HTTP_ASSETS})){
   const data=await readFile(join(root,'dist',path));const digest=createHash('sha256').update(data).digest('hex');
   if((asset.bytes!==undefined&&data.length!==asset.bytes)||(asset.sha256&&digest!==asset.sha256))throw Error('Asset integrity failed: '+path);
   entries.push([path,data]);

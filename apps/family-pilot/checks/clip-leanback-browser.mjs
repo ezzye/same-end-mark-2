@@ -1,4 +1,4 @@
-import {FONT_ASSETS} from '../font-assets.mjs';
+import {PAGE_ASSETS} from '../photo-assets.mjs';
 // Generated screen and tone, actual peer transfers, strict browser gesture policy.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
@@ -52,7 +52,7 @@ try{
    const clone=MediaStreamTrack.prototype.clone,streamClone=MediaStream.prototype.clone;MediaStreamTrack.prototype.clone=function(){const t=Reflect.apply(clone,this,[]);p.clones.push(t);return t};MediaStream.prototype.clone=function(){const s=Reflect.apply(streamClone,this,[]);p.clones.push(...s.getTracks());return s};
    if(navigator.mediaDevices){const display=navigator.mediaDevices.getDisplayMedia.bind(navigator.mediaDevices);navigator.mediaDevices.getDisplayMedia=async o=>{const s=await display(o);p.captures.push(s);return s};navigator.mediaDevices.getUserMedia=async()=>{p.microphone++;throw Error('Microphone not used')}}
   });
-  const p=await context.newPage();if(index===1)unactivated.set(p,await context.newCDPSession(p));pages.push(p);p.on('pageerror',e=>errors.push('pageerror:'+e.name));p.on('request',r=>{const u=new URL(r.url());if(!['http:','https:'].includes(u.protocol))return;if(u.origin!==new URL(base).origin||u.search||!['/','/app.js','/api/config','/api/rooms','/api/socket-ticket',...Object.keys(FONT_ASSETS)].includes(u.pathname))errors.push('unexpected-http');if((r.postData()||'').includes('watch-fixture-'))errors.push('private-marker-in-http')});const url=new URL(base);if(index===0&&secret)url.hash=new URLSearchParams({host:secret}).toString();await p.goto(url.href);await until(p,()=>!document.querySelector('#start-chat').disabled);return p;
+  const p=await context.newPage();if(index===1)unactivated.set(p,await context.newCDPSession(p));pages.push(p);p.on('pageerror',e=>errors.push('pageerror:'+e.name));p.on('request',r=>{const u=new URL(r.url());if(!['http:','https:'].includes(u.protocol))return;if(u.origin!==new URL(base).origin||u.search||!['/','/app.js','/api/config','/api/rooms','/api/socket-ticket',...Object.keys(PAGE_ASSETS)].includes(u.pathname))errors.push('unexpected-http');if((r.postData()||'').includes('watch-fixture-'))errors.push('private-marker-in-http')});const url=new URL(base);if(index===0&&secret)url.hash=new URLSearchParams({host:secret}).toString();await p.goto(url.href);await until(p,()=>!document.querySelector('#start-chat').disabled);return p;
  }
  const host=await page(0),auto=await page(1),light=await page(2);
  stage='room';await host.click('#start-chat');await host.waitForFunction(()=>!!document.querySelector('#invite-output').value);const invite=await host.locator('#invite-output').inputValue();

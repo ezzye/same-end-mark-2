@@ -5,7 +5,7 @@ import {CHAT_ROOM_PROFILE} from '../room-profile.mjs';
 import {randomBytes, createHash, timingSafeEqual} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {ASR_HTTP_ASSETS} from '../asr-assets.mjs';
-import {FONT_ASSETS} from '../font-assets.mjs';
+import {PAGE_ASSETS} from '../photo-assets.mjs';
 import {makeStateStore} from './state-store.mjs';
 import {makePublicAdmission} from './public-admission.mjs';
 import {validateHead, validSignal, validSignalV2, shouldAcceptHeadV2} from '../server.mjs';
@@ -59,9 +59,9 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,iceServers=[
   if(method==='GET'&&path==='/health')return answer(200,{ok:true,mediaServer:false});
   if(method==='GET'&&path==='/api/config')return answer(200,{testMode:false,publicCreation:admission.enabled,signalUrl,socketAuth:'ticket',viewerResume:true,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers:8,...(ai?{commentary:ai}:{})});
   if(method==='GET'&&(path==='/'||path==='/app.js')){const data=await readAsset(path);return answer(200,data,{'Content-Type':path==='/'?'text/html; charset=utf-8':'text/javascript; charset=utf-8'});}
-  if(method==='GET'&&Object.hasOwn(FONT_ASSETS,path)){
+  if(method==='GET'&&Object.hasOwn(PAGE_ASSETS,path)){
    if(!readFontAsset)return answer(404,{error:'Font assets unavailable'});
-   const asset=FONT_ASSETS[path],data=Buffer.from(await readFontAsset(path));
+   const asset=PAGE_ASSETS[path],data=Buffer.from(await readFontAsset(path));
    if(data.length!==asset.bytes)return answer(503,{error:'Font asset incomplete'});
    return {...answer(200,data.toString('base64'),{'Content-Type':asset.mime}),isBase64Encoded:true};
   }

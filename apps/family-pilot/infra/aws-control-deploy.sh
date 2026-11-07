@@ -20,11 +20,11 @@ node --input-type=module - "$work" <<'JS'
 import {readFile,mkdir,writeFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {ASR_HTTP_ASSETS} from './asr-assets.mjs';
-import {FONT_ASSETS} from './font-assets.mjs';
-const output=process.argv[2];await mkdir(output+'/asr',{recursive:true});await mkdir(output+'/fonts',{recursive:true});
-for(const [path,asset] of Object.entries(FONT_ASSETS)){
+import {PAGE_ASSETS} from './photo-assets.mjs';
+const output=process.argv[2];await mkdir(output+'/asr',{recursive:true});await mkdir(output+'/fonts',{recursive:true});await mkdir(output+'/photos',{recursive:true});
+for(const [path,asset] of Object.entries(PAGE_ASSETS)){
  const bytes=await readFile('dist'+path);
- if(bytes.length!==asset.bytes||createHash('sha256').update(bytes).digest('hex')!==asset.sha256)throw Error('Changed font asset: '+path);
+ if(bytes.length!==asset.bytes||createHash('sha256').update(bytes).digest('hex')!==asset.sha256)throw Error('Changed page asset: '+path);
  await writeFile(output+path,bytes);
 }
 for(const [path,asset] of Object.entries(ASR_HTTP_ASSETS)){
@@ -33,7 +33,7 @@ for(const [path,asset] of Object.entries(ASR_HTTP_ASSETS)){
  await writeFile(output+path,bytes);
 }
 JS
-(cd "$work" && zip -qr control.zip aws-control.mjs ai-commentary.mjs index.html app.js asr fonts)
+(cd "$work" && zip -qr control.zip aws-control.mjs ai-commentary.mjs index.html app.js asr fonts photos)
 if [[ "$mode" == "--prepare" ]]; then
   out="${2:-$PWD/infra/aws-control-package.zip}"
   cp "$work/control.zip" "$out"

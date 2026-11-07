@@ -9,6 +9,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { FONT_ASSETS } from '../font-assets.mjs';
+import { PHOTO_ASSETS } from '../photo-assets.mjs';
 function parsePicture(value) {
     switch (value) {
         case undefined:
@@ -58,11 +59,20 @@ for (const path of fontPaths) {
     assert.equal(assetHashes[path], asset.sha256, `Font pin: ${path}`);
     for (const root of ['assets', 'dist']) assert.equal(hash(await readFile(root + path)), asset.sha256, `Local font differs: ${root + path}`);
 }
+for (const [path, asset] of Object.entries(PHOTO_ASSETS)) {
+    const response = await fetch(new URL(path, base), { signal: AbortSignal.timeout(15000), redirect: 'error' });
+    assert(response.ok, `Photo response failed: ${path}`);
+    assert.equal(response.headers.get('content-type')?.split(';')[0].trim().toLowerCase(), asset.mime, `Photo content type: ${path}`);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    assetHashes[path] = hash(bytes);
+    assert.equal(assetHashes[path], asset.sha256, `Photo pin: ${path}`);
+    for (const root of ['assets', 'dist']) assert.equal(hash(await readFile(root + path)), asset.sha256, `Local photo differs: ${root + path}`);
+}
 const notices = await Promise.all(['@noble/curves','@noble/hashes'].map(async name => { const license=await readFile(`node_modules/${name}/LICENSE`,'utf8');assert(!license.includes('*/'));return `/*!\n${name}\n${license}\n*/`; }));
 const cleanBuild=await build({entryPoints:['src/app.ts'],bundle:true,platform:'browser',format:'iife',write:false,target:['chrome120','safari17'],sourcemap:false,metafile:true,banner:{js:notices.join('\n')}});
 assert.equal(hash(cleanBuild.outputFiles[0].contents),assetHashes[publicAssets.appPath],'Deployed asset differs from clean source build');
 virtualInputs=Object.keys(cleanBuild.metafile.inputs).filter(path=>path.startsWith('(disabled):')).sort();
-inputs=[...new Set([...Object.keys(cleanBuild.metafile.inputs).filter(path=>!path.startsWith('(disabled):')),'index.html','dist/app.js','build.mjs','font-assets.mjs',...fontPaths.flatMap(path=>['assets'+path,'dist'+path]),'checks/release-browser.mjs','checks/public-app-assets.mjs','scripts/prepare-pages.mjs','asr-assets.mjs','infra/frontend-origins.mjs','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',executablePath,process.execPath])];
+inputs=[...new Set([...Object.keys(cleanBuild.metafile.inputs).filter(path=>!path.startsWith('(disabled):')),'index.html','dist/app.js','build.mjs','font-assets.mjs','photo-assets.mjs',...Object.keys(PHOTO_ASSETS).flatMap(path=>['assets'+path,'dist'+path]),...fontPaths.flatMap(path=>['assets'+path,'dist'+path]),'checks/release-browser.mjs','checks/public-app-assets.mjs','scripts/prepare-pages.mjs','asr-assets.mjs','infra/frontend-origins.mjs','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',executablePath,process.execPath])];
 beforeHashes=await inputHashes();
 } catch(error) {
  const result={passed:false,stage:'asset-preflight',failureType:error?.name||'Error',reason:String(error?.message||'asset or configuration preflight failed').split(/[\r\n]/,1)[0].replace(/(?:https?|wss?):\/\/[^\s)]+/gi,'[URL]').replace(/\b[A-Za-z0-9_-]{43,}\b/g,'[redacted]').slice(0,240),assetHashes:assetHashes??null,cleanupPassed:true,browserAudit:null};
