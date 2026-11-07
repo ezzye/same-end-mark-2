@@ -1,4 +1,4 @@
-// Local-only startup and capability checks; no personal media or external services.
+// Local-only startup and capability checks; incomplete invitations remain manual, with no personal media or external services.
 import { build } from "esbuild";
 import { runOwnedGuidanceGate } from "./owned-guidance-gate.mjs";
 import { createControlServer } from "../server.mjs";
@@ -103,7 +103,7 @@ try {
         if (mode === "missing") {
           await page.locator("#join").click();
           await page
-            .getByText("This browser cannot join the cast.", { exact: false })
+            .getByText("This device or browser cannot play this cast’s video format.", { exact: false })
             .waitFor();
           assert.equal(await page.evaluate(() => window.__sockets), 0);
           assert(
@@ -185,10 +185,10 @@ try {
       }, missing);
       await page
         .locator("#invite-input")
-        .fill("private-fixture-should-not-be-echoed");
+        .fill(`${base}/#room=private-fixture-should-not-be-echoed&join=short&source=short`);
       await page.locator("#join").click();
       const text = await page.locator("#message").innerText();
-      assert.match(text, /This browser cannot join the cast/);
+      assert.match(text, /This browser cannot join the room/);
       assert(!text.includes("private-fixture"));
       assert.equal(await page.evaluate(() => window.__attempts), 0);
       check("capability-" + missing);

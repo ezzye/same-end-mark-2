@@ -16,6 +16,7 @@ const appImport=path=>import(pathToFileURL(resolve(appRoot,path)).href);
 const {createControlServer}=await appImport('server.mjs');
 const {PAGE_ASSETS}=await appImport('photo-assets.mjs');
 const {launchOwnedBrowser}=await appImport('checks/owned-browser.mjs');
+const {createLifecycleFence}=await appImport('checks/owned-lifecycle-fence.mjs');
 const {createOwnedMemorySampler}=await appImport('checks/owned-process-memory.mjs');
 const {admitOwnedMemory}=await appImport('checks/owned-memory-admission.mjs');
 const {memoryAnomalyEvidence,pairedMemoryFailure,pairedEvidenceComplete,systemMemoryFailure,changedCensusFailure}=await appImport('checks/audio-now-memory-diagnostics.mjs');
@@ -40,7 +41,7 @@ const sourceRoot=resolve(appRoot,'../..'),freezePath=process.env.PILOT_SHARED_LI
 if(!freezePath?.startsWith('/'))throw Error('Root-generated frozen input manifest required');
 const freezeBytes=await readFile(freezePath);if(freezeBytes.byteLength>50*1024*1024||sha(freezeBytes)!==review.freezeManifestSha256)throw Error('Frozen input manifest does not match review');
 const frozenInputs=JSON.parse(freezeBytes.toString('utf8')),inputEntries=Object.entries(frozenInputs);
-const mandatoryInputs=['dist/app.js','index.html','src/clip-contract.ts','src/live-audio-contract.ts','server.mjs','font-assets.mjs','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-memory.mjs','checks/owned-process-memory.c','checks/owned-process-native.c','checks/owned-runtime-census.mjs','checks/owned-process-native-state.mjs','checks/owned-memory-admission.mjs','checks/audio-now-memory-diagnostics.mjs'].map(name=>'apps/family-pilot/'+name);
+const mandatoryInputs=['dist/app.js','index.html','src/clip-contract.ts','src/live-audio-contract.ts','server.mjs','font-assets.mjs','checks/owned-lifecycle-fence.mjs','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-memory.mjs','checks/owned-process-memory.c','checks/owned-process-native.c','checks/owned-runtime-census.mjs','checks/owned-process-native-state.mjs','checks/owned-memory-admission.mjs','checks/audio-now-memory-diagnostics.mjs'].map(name=>'apps/family-pilot/'+name);
 if(inputEntries.length<mandatoryInputs.length||inputEntries.length>100000||mandatoryInputs.some(name=>!Object.hasOwn(frozenInputs,name)))throw Error('Incomplete root-generated candidate/runtime manifest');
 async function inputFreezeMatches(){for(const [name,expected] of inputEntries){if(typeof name!=='string'||name.startsWith('/')||name.split('/').some(part=>part==='..')||typeof expected!=='string'||!/^[a-f0-9]{64}$/.test(expected)||sha(await readFile(resolve(sourceRoot,name)))!==expected)return false}return true}
 if(!await inputFreezeMatches())throw Error('Frozen input hashes do not match');
@@ -48,9 +49,13 @@ const shaperScript=(await readFile(new URL('shared-fifo-shaper.mjs',driverDirect
 const installScript=(await readFile(new URL('shared-link-install.mjs',driverDirectory),'utf8')).replace('export function installSharedLink','function installSharedLink');
 
 const executablePath=process.env.PILOT_BROWSER,version=process.env.PILOT_VERSION,reportPath=process.env.PILOT_REPORT;
+const fence=createLifecycleFence();
 const runMs=450000,deadline=Date.now()+runMs,contexts=[],pages=[],checks={},observations={},errors=[],stages=[];
 let control,owned,audit,stage='preflight',host,viewer,source,failure;
-let sampler,samplerCreation,launchPromise,lateSamplerCleanup,lateBrowserCleanup,ticker,sampleInFlight=Promise.resolve(),nativeSampleInFlight=Promise.resolve(),stageInFlight=Promise.resolve(),resourceStop,resolveStop;
+let sampler,samplerCreation,launchPromise,lateSamplerCleanup,lateBrowserCleanup,ticker,sampleInFlight=Promise.resolve(),nativeSampleInFlight=Promise.resolve(),resourceStop,resolveStop;
+const stageTasks=new Set();
+const trackStage=p=>{const settled=p.then(()=>{},()=>{});stageTasks.add(settled);settled.finally(()=>stageTasks.delete(settled));return p};
+const waitStages=async()=>{while(stageTasks.size)await Promise.all([...stageTasks])};
 const backgroundStopPromise=new Promise(resolve=>{resolveStop=resolve});
 const resources={policy:{ledgerMaxBytes:3*1024**3,swapGrowthMaxBytes:256*1024**2,pressure:'normal at every observation',intervalMs:2000,maxRecords:240,accounting:'Two sequential complete identity-checked observed-owned census sums A and B, each guarded separately; not atomic or unique physical RAM. RSS is informational only. A and B lifetime peaks must be nonzero, and measured B peak must cover measured A current.'},preflight:null,provenance:null,samples:[],admission:null,stop:null,firstAnomaly:null,firstRawPeakAnomaly:null};
 const cleanup={samplingSettled:false,contexts:false,browser:false,sampler:false,server:false,stageSettled:false};
@@ -76,10 +81,10 @@ const remaining=()=>Math.max(1,deadline-Date.now());
 const cap=(p,ms=remaining())=>{let timer;return Promise.race([p,backgroundStopPromise.then(stop=>{throw Error('resource stop: '+stop.reason)}),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('stage deadline')),Math.min(ms,remaining()))})]).finally(()=>clearTimeout(timer))};
 const cleanupCap=(p,ms=8000)=>{let timer;return Promise.race([p,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('cleanup deadline')),ms)})]).finally(()=>clearTimeout(timer))};
 const mark=name=>{stage=name;stages.push({name,atMs:runMs-remaining()});console.log(JSON.stringify({stage:name,elapsedMs:runMs-remaining()}))};
-const wait=(page,fn,arg=null,ms=30000)=>cap(page.waitForFunction(fn,arg,{timeout:Math.min(ms,remaining())}),ms);
+const wait=(page,fn,arg=null,ms=30000)=>cap(page.waitForFunction(fn,arg,{timeout:Math.min(ms,remaining()),polling:100}),ms);
 const ready=page=>wait(page,()=>document.querySelector('#chat-status')?.textContent.startsWith('1 chat connection')&&!document.querySelector('#chat-send')?.disabled,null,30000);
 const waitMs=ms=>cap(new Promise(resolve=>setTimeout(resolve,ms)),ms+1000);
-const task=async fn=>{const pending=Promise.resolve().then(fn);stageInFlight=pending.then(()=>{},()=>{});return cap(pending)};
+const task=async fn=>cap(trackStage(Promise.resolve().then(fn)));
 const check=async(name,fn)=>{mark(name);await task(fn);checks[name]=true};
 // Stage checkpoints use the same resource-stop and deadline race as trial work.
 // Results are published only after that race succeeds, so late page reads cannot
@@ -102,6 +107,17 @@ const proveTone=async(page,id)=>{
  const before=await page.locator('#'+id).evaluate(e=>e.currentTime);await wait(page,({id,before})=>{const e=document.getElementById(id);return e&&!e.paused&&!e.muted&&e.currentTime>before+.5},{id,before},12000);await waitMs(800);
  const evidence=await page.evaluate(id=>{const p=audioNowProbe,s=p.samples.slice(-20).filter(x=>{const m=x.media.find(y=>y?.id===id),t=x.tone[id];return m&&!m.paused&&!m.muted&&t&&t.rms>.001&&Math.abs(t.peakHz-440)<25});return {toneSamples:s.length,maxRms:Math.max(0,...s.map(x=>x.tone[id].rms)),context:p.ctx?.state,analyserError:!!p.analyserError}},id);
  assert(evidence.context==='running'&&!evidence.analyserError&&evidence.toneSamples>=3);return evidence;
+};
+// The same observation window must contain advancing muted picture and advancing
+// native live sound with a decoded generated 440 Hz signal. These samples do not
+// establish physical audibility or uninterrupted playback between samples.
+const proveMutedVideoWithLive=async(page)=>{
+ const before=await page.evaluate(()=>{const v=document.querySelector('#clip-player'),a=document.querySelector('#programme-live-audio');return {at:performance.now(),videoTime:v.currentTime,audioTime:a.currentTime,source:v.currentSrc||v.getAttribute('src')}});
+ assert(before.source,'native clip source unavailable');
+ await wait(page,x=>{const v=document.querySelector('#clip-player'),a=document.querySelector('#programme-live-audio');return v&&!v.paused&&v.muted&&v.readyState>=2&&(v.currentSrc||v.getAttribute('src'))===x.source&&v.currentTime>x.videoTime+.5&&a&&!a.paused&&!a.muted&&a.readyState>=2&&a.currentTime>x.audioTime+.5},before,12000);
+ await waitMs(500);
+ const evidence=await page.evaluate(x=>{const p=audioNowProbe,v=document.querySelector('#clip-player'),a=document.querySelector('#programme-live-audio'),samples=p.samples.filter(s=>{const video=s.media.find(m=>m?.id==='clip-player'),live=s.media.find(m=>m?.id==='programme-live-audio'),tone=s.tone['programme-live-audio'];return s.at>=x.at&&video&&!video.paused&&video.muted&&live&&!live.paused&&!live.muted&&tone&&tone.rms>.001&&Math.abs(tone.peakHz-440)<25});return {videoMuted:v.muted,videoPlaying:!v.paused,videoAdvanced:v.currentTime>x.videoTime+.5,sameVideoSource:(v.currentSrc||v.getAttribute('src'))===x.source,livePlaying:!a.paused&&!a.muted,liveAdvanced:a.currentTime>x.audioTime+.5,overlapToneSamples:samples.length,maxRms:Math.max(0,...samples.map(s=>s.tone['programme-live-audio'].rms)),analyserRunning:p.ctx?.state==='running'&&!p.analyserError}},before);
+ assert(evidence.videoMuted&&evidence.videoPlaying&&evidence.videoAdvanced&&evidence.sameVideoSource&&evidence.livePlaying&&evidence.liveAdvanced&&evidence.overlapToneSamples>=3&&evidence.analyserRunning,'muted moving video and live decoded tone must overlap');return evidence;
 };
 const provePixels=async(page)=>{
  const evidence=await cap(page.evaluate(async({marker,palette})=>{const v=document.querySelector('#clip-player'),canvas=document.createElement('canvas');canvas.width=160;canvas.height=90;const ctx=canvas.getContext('2d',{willReadFrequently:true});
@@ -127,19 +143,19 @@ try{
  mark('prepare');
  const verifier=await build({stdin:{contents:"import {verifyAudioHead} from './src/live-audio-contract';import {validateClipCard,validateClipManifest} from './src/clip-contract';window.__verifyAudioNow=verifyAudioHead;window.__verifyClipNow=validateClipCard;window.__verifyClipManifestNow=validateClipManifest",resolveDir:process.cwd(),sourcefile:'audio-now-verifier.ts',loader:'ts'},bundle:true,format:'iife',platform:'browser',write:false});
  control=createControlServer({testMode:true,maxPeers:8,iceServers:[]});
- await cap(new Promise((resolve,reject)=>{control.server.once('error',reject);control.server.listen(0,'127.0.0.1',resolve)}),15000);
+ const listening=new Promise((resolve,reject)=>{control.server.once('error',reject);control.server.listen(0,'127.0.0.1',resolve)});trackStage(listening);await cap(listening,15000);
  const base=`http://127.0.0.1:${control.server.address().port}/`,origin=new URL(base).origin;
  launchPromise=launchOwnedBrowser({executablePath,version,label:'audio-now-native',runtimeAsyncCensus:true,autoplayPolicy:'document-user-activation-required',args:[`--auto-select-tab-capture-source-by-title=${title}`,'--disable-background-timer-throttling','--disable-renderer-backgrounding']});
  try{owned=await cap(launchPromise,45000)}catch(error){lateBrowserCleanup=launchPromise.then(x=>x.close()).then(a=>!!a?.passed,()=>false);throw error}
  mark('owned-resource-initial');
  const trackNative=p=>{nativeSampleInFlight=p.then(()=>{},()=>{});return p};
  const admissionPromise=admitOwnedMemory({sample:()=>trackNative(sampler.sample(owned)),system:()=>trackNative(sampler.system()),evidence:value=>memoryAnomalyEvidence(value,{stage,reason:'startup admission attempt',uid:process.getuid()}),checkSystem:reading=>systemFailure(reading)||systemFailure(reading?.laterSample),checkChanged:(value,snapshot)=>changedCensusFailure(value,snapshot,{ledgerMaxBytes:resources.policy.ledgerMaxBytes,swapGrowthMaxBytes:resources.policy.swapGrowthMaxBytes,preflight:resources.preflight}),checkValue:(value,snapshot)=>!pairedEvidenceComplete(snapshot)?'paired resource evidence incomplete or exceeds bound':pairedMemoryFailure(value,{ledgerMaxBytes:resources.policy.ledgerMaxBytes,swapGrowthMaxBytes:resources.policy.swapGrowthMaxBytes,preflight:resources.preflight})});
- stageInFlight=admissionPromise.then(()=>{},()=>{});const admission=await cap(admissionPromise,6000);const {value:admittedValue,...admissionEvidence}=admission;resources.admission=admissionEvidence;
+ trackStage(admissionPromise);const admission=await cap(admissionPromise,6000);const {value:admittedValue,...admissionEvidence}=admission;resources.admission=admissionEvidence;
  if(!admission.accepted){failResource('startup admission: '+admission.reason,admittedValue);throw Error('resource stop: '+resourceStop.reason)}
  sampling=true;sampleInFlight=sampleOwned(admittedValue).finally(()=>{sampling=false});await cap(sampleInFlight,8000);if(resourceStop)throw Error('resource stop: '+resourceStop.reason);
  ticker=setInterval(scheduleSample,2000);
  async function createPage(viewerMode){
-  const ctx=await owned.browser.newContext({viewport:viewerMode?{width:390,height:844}:{width:1200,height:900}});contexts.push(ctx);
+  const ctx=await fence.acquire(()=>owned.browser.newContext({viewport:viewerMode?{width:390,height:844}:{width:1200,height:900}}),context=>context.close());contexts.push(ctx);
   await ctx.addInitScript({content:verifier.outputFiles[0].text});
   await ctx.addInitScript(()=>{
    const p=window.audioNowProbe={captures:[],sockets:[],pcs:[],validHeads:[],validHeadEvents:[],validHeadCount:0,invalidHeads:0,receivedBinary:0,verifiedAppends:[],verifiedAppendCount:0,coordinatorBinary:0,coordinatorMediaFrames:0,events:[],samples:[],analysers:{},ctx:null,expected:null};
@@ -180,7 +196,14 @@ try{
  }
  host=await task(()=>createPage(false));viewer=await task(()=>createPage(true));
  source=await task(()=>contexts[0].newPage());
- await task(()=>source.setContent(`<!doctype html><title>${title}</title><style>body{margin:0;background:#143b2e}canvas{width:100vw;height:100vh}button{position:fixed;left:1rem;top:1rem}</style><canvas width="640" height="360"></canvas><button>Start generated 440 Hz tone</button><script>const ctx=document.querySelector('canvas').getContext('2d');const started=Date.now(),marker=${JSON.stringify(marker)},palette=${JSON.stringify(palette)};let n=0;function draw(){ctx.fillStyle='#143b2e';ctx.fillRect(0,0,640,360);ctx.fillStyle='#ffd658';ctx.fillRect((n++*9)%560,130,80,80);ctx.fillStyle='white';ctx.font='22px sans-serif';ctx.fillText('GENERATED '+started+' / '+Date.now(),20,50);for(let i=0;i<marker.length;i++){const c=palette[marker[i]];ctx.fillStyle='rgb('+c.join(',')+')';ctx.fillRect(20+i*75,65,50,40)}requestAnimationFrame(draw)}draw();document.querySelector('button').onclick=async e=>{e.currentTarget.hidden=true;window.fixtureAudio=new AudioContext();const oscillator=fixtureAudio.createOscillator(),gain=fixtureAudio.createGain();oscillator.frequency.value=440;gain.gain.value=.16;oscillator.connect(gain).connect(fixtureAudio.destination);oscillator.start();await fixtureAudio.resume()};<\/script>`));
+ // Intercept one exact same-origin loopback fixture navigation with a generated
+ // response, avoiding inherited application CSP. Loopback is a trustworthy local
+ // origin but this is HTTP, not an HTTPS transport qualification.
+ const fixtureUrl=new URL('/__same_end_shared_generated_fixture',base).href;
+ const fixtureHtml=`<!doctype html><title>${title}</title><style>body{margin:0;background:#143b2e}canvas{width:100vw;height:100vh}button{position:fixed;left:1rem;top:1rem}</style><canvas width="640" height="360"></canvas><button>Start generated 440 Hz tone</button><script>const ctx=document.querySelector('canvas').getContext('2d');const started=Date.now(),marker=${JSON.stringify(marker)},palette=${JSON.stringify(palette)};let n=0;function draw(){ctx.fillStyle='#143b2e';ctx.fillRect(0,0,640,360);ctx.fillStyle='#ffd658';ctx.fillRect((n++*9)%560,130,80,80);ctx.fillStyle='white';ctx.font='22px sans-serif';ctx.fillText('GENERATED '+started+' / '+Date.now(),20,50);for(let i=0;i<marker.length;i++){const c=palette[marker[i]];ctx.fillStyle='rgb('+c.join(',')+')';ctx.fillRect(20+i*75,65,50,40)}requestAnimationFrame(draw)}draw();document.querySelector('button').onclick=async e=>{e.currentTarget.hidden=true;window.fixtureAudio=new AudioContext();const oscillator=fixtureAudio.createOscillator(),gain=fixtureAudio.createGain();oscillator.frequency.value=440;gain.gain.value=.16;oscillator.connect(gain).connect(fixtureAudio.destination);oscillator.start();await fixtureAudio.resume()};<\/script>`;
+ await source.route(fixtureUrl,route=>route.fulfill({status:200,contentType:'text/html',headers:{'cache-control':'no-store'},body:fixtureHtml}));
+ const fixtureResponse=await cap(source.goto(fixtureUrl),15000);assert(fixtureResponse?.status()===200);assert(!(await fixtureResponse.allHeaders())['content-security-policy']);
+ assert.equal(await source.title(),title);assert.equal(await source.evaluate(()=>location.href),fixtureUrl);
  await task(()=>source.click('button'));await wait(source,()=>window.fixtureAudio?.state==='running',null,10000);
  await check('room-and-isolation',async()=>{
   await host.click('#start-chat');await wait(host,()=>!!document.querySelector('#invite-output')?.value,null,15000);const invite=await host.locator('#invite-output').inputValue();
@@ -203,14 +226,14 @@ try{
  });
  await check('automatic-video-ready-and-return',async()=>{
   await wait(viewer,()=>{const v=document.querySelector('#clip-player');return v&&v.readyState>=2&&!v.paused&&v.currentTime>.2},null,80000);
-  const evidence=await viewer.evaluate(()=>{const events=audioNowProbe.events,play=events.findLast(x=>x.id==='clip-player'&&x.type==='playing'),pause=events.findLast(x=>x.id==='programme-live-audio'&&x.type==='pause'&&x.at<=play?.at);return {at:play?.at,ready:play?.media.find(x=>x?.id==='clip-player')?.ready,readyAtLivePause:pause?.media.find(x=>x?.id==='clip-player')?.ready,livePaused:play?.media.find(x=>x?.id==='programme-live-audio')?.paused,overlaps:audioNowProbe.samples.filter(x=>x.active>1).length}});
-  observations.automatic=evidence;assert(evidence.ready>=2,'video ready at play');assert(evidence.readyAtLivePause>=2,'video ready before live pause');assert(evidence.livePaused,'live audio paused for video');assert.equal(evidence.overlaps,0,'video has no overlap');
+  const evidence=await viewer.evaluate(()=>{const play=audioNowProbe.events.findLast(x=>x.id==='clip-player'&&x.type==='playing');return {at:play?.at,ready:play?.media.find(x=>x?.id==='clip-player')?.ready,overlaps:audioNowProbe.samples.filter(x=>x.active>1).length}});
+  observations.automatic=evidence;assert(evidence.ready>=2,'video ready at play');assert.equal(evidence.overlaps,0,'at most one unmuted media element');
   // Native play can precede the queued card mount. Require a real in-feed binding
   // to the current signed/verified clip rather than infer it from playback alone.
   await viewer.evaluate(()=>{const v=document.querySelector('#clip-player');window.__sharedFirstVideo={element:v,src:v.currentSrc||v.getAttribute('src')}});
   const bindingHandle=await wait(viewer,()=>{const v=document.querySelector('#clip-player'),initial=window.__sharedFirstVideo,row=v?.closest('li[data-entry-type="clip"],li[data-entry-type="replay"]'),id=row?.dataset.clipId||row?.dataset.parentClipId,s=window.sameEndPilotTest?.sharedLinkState?.(),c=sharedLinkProbe.clipCards.find(c=>c.clipId===id),manifest=sharedLinkProbe.manifests.find(m=>m.clipId===id),rect=v?.getBoundingClientRect(),style=v&&getComputedStyle(v);return !!v&&v===initial.element&&(v.currentSrc||v.getAttribute('src'))===initial.src&&!!row&&document.querySelector('#room-timeline').contains(row)&&row.contains(v)&&!!id&&c&&manifest&&s?.programme?.selection?.id===id&&s.programme.selection.kind==='video'&&!s.programme.selection.finished&&!v.paused&&v.currentTime>.2&&v.readyState>=2&&!document.querySelector('#clip-playback').hidden&&rect.width>0&&rect.height>0&&style.display!=='none'&&style.visibility!=='hidden'?{clipId:id,entryType:row.dataset.entryType,sourceStable:true,signedCardAndManifest:true,inFeed:true}:false},null,10000);
   evidence.binding=await bindingHandle.jsonValue();evidence.clipId=evidence.binding.clipId;
-  evidence.tone=await proveTone(viewer,'clip-player');evidence.pixels=await provePixels(viewer);
+  evidence.pixels=await provePixels(viewer);evidence.liveUnderMutedVideo=await proveMutedVideoWithLive(viewer);
   await wait(viewer,t=>audioNowProbe.events.some(x=>x.id==='clip-player'&&x.type==='ended'&&x.at>t)&&!document.querySelector('#programme-live-audio').paused&&!document.querySelector('#programme-live-audio').muted,evidence.at,65000);observations.automatic=evidence;
  });
  await check('critical-audio-cached-and-manual',async()=>{
@@ -302,7 +325,7 @@ try{
   await restoreCheckpoint('fresh-request-and-bytes-before-video');
   await wait(viewer,id=>{const v=document.querySelector('#clip-player'),row=v?.closest('li');return !v.paused&&v.readyState>=2&&v.currentTime>.2&&row?.dataset.clipId===id},fresh.clipId,45000);
   await restoreCheckpoint('fresh-video-started-before-gesture-and-pixels');
-  assert.equal(await viewer.evaluate(x=>sharedLinkProbe.gestureCount-x.gestures,at),0,'fresh clip was not automatic');const pixels=await provePixels(viewer);observations.restore.freshPixels=pixels;await restoreCheckpoint('fresh-pixels-proved-before-tone');const tone=await proveTone(viewer,'clip-player');await restoreCheckpoint('fresh-tone-proved');observations.fresh={automaticRecovery:true,epoch:acceptedRestoredEpoch,id:fresh.clipId,manifest:fresh.hash,sourceStartAfterRestore:true,viewerHashedManifest:true,viewerRequestedManifest:true,viewerBaseBytesAdvanced:true,pixels,tone};
+  assert.equal(await viewer.evaluate(x=>sharedLinkProbe.gestureCount-x.gestures,at),0,'fresh clip was not automatic');const pixels=await provePixels(viewer);observations.restore.freshPixels=pixels;await restoreCheckpoint('fresh-pixels-proved-before-live-tone');const liveUnderMutedVideo=await proveMutedVideoWithLive(viewer);await restoreCheckpoint('fresh-live-tone-proved');observations.fresh={automaticRecovery:true,epoch:acceptedRestoredEpoch,id:fresh.clipId,manifest:fresh.hash,sourceStartAfterRestore:true,viewerHashedManifest:true,viewerRequestedManifest:true,viewerBaseBytesAdvanced:true,pixels,liveUnderMutedVideo};
  });
  await check('audio-pc-recovery-without-gesture',async()=>{
   // Back is used only to establish live intent before the deliberate fault.
@@ -330,11 +353,15 @@ try{
   // Resume live and make a manual clip choice BEFORE the second deliberate fault.
   await viewer.click('#programme-back-live');await wait(viewer,()=>{const a=document.querySelector('#programme-live-audio');return !a.paused&&!a.muted},null,30000);
   const manualButton=viewer.locator('li[data-entry-type="clip"] [data-action="play"]').first();await manualButton.waitFor({state:'visible',timeout:Math.min(15000,remaining())});await manualButton.click();
-  await wait(viewer,()=>{const v=document.querySelector('#clip-player'),a=document.querySelector('#programme-live-audio');return !v.paused&&v.readyState>=2&&a.paused},null,35000);
-  const manual=await viewer.evaluate(()=>{const p=audioNowProbe,a=p.pcs.filter(x=>x.kind==='audio'&&x.pc.connectionState==='connected');if(a.length!==1)throw Error('manual fault has no unique audio peer');const x={pcs:p.pcs.length,gestures:sharedLinkProbe.gestureCount,at:performance.now()};a[0].pc.close();return x});
-  await wait(viewer,x=>audioNowProbe.pcs.length>x.pcs&&audioNowProbe.pcs.some(y=>y.kind==='audio'&&y.pc.connectionState==='connected'),manual,45000);
-  assert(await viewer.locator('#programme-live-audio').evaluate(a=>a.paused));assert.equal(await viewer.evaluate(x=>sharedLinkProbe.gestureCount-x.gestures,manual),0,'viewer gesture during manual recovery');
-  const v=await viewer.locator('#clip-player').evaluate(e=>({paused:e.paused,ended:e.ended}));assert(!v.paused||v.ended,'manual clip was unexpectedly paused');
+  await wait(viewer,()=>{const v=document.querySelector('#clip-player'),a=document.querySelector('#programme-live-audio');return !v.paused&&v.muted&&v.readyState>=2&&!a.paused&&!a.muted},null,35000);
+  const manualBefore=await proveMutedVideoWithLive(viewer);
+  const manual=await viewer.evaluate(()=>{const p=audioNowProbe,a=p.pcs.filter(x=>x.kind==='audio'&&x.pc.connectionState==='connected'),last=p.verifiedAppends.at(-1),selection=window.sameEndPilotTest?.sharedLinkState?.().programme?.selection;if(a.length!==1||!last||selection?.kind!=='video'||selection.origin!=='manual')throw Error('manual fault preconditions unavailable');const x={pcs:p.pcs.length,gestures:sharedLinkProbe.gestureCount,at:performance.now(),binary:p.receivedBinary,verified:p.verifiedAppendCount,epoch:last.epochId,sequence:last.sequence,clipId:selection.id};a[0].pc.close();return x});
+  await wait(viewer,x=>audioNowProbe.pcs.length>x.pcs&&audioNowProbe.pcs.some(y=>y.kind==='audio'&&y.pc.connectionState==='connected')&&audioNowProbe.receivedBinary>x.binary&&audioNowProbe.verifiedAppends.some(a=>a.count>x.verified&&a.at>x.at&&a.epochId===x.epoch&&a.sequence>x.sequence),manual,45000);
+  await wait(viewer,()=>{const a=document.querySelector('#programme-live-audio');return !a.paused&&!a.muted&&a.currentTime>0},null,30000);
+  assert.equal(await viewer.evaluate(x=>sharedLinkProbe.gestureCount-x.gestures,manual),0,'viewer gesture during manual recovery');
+  const manualToneAfter=await proveTone(viewer,'programme-live-audio');
+  const v=await viewer.locator('#clip-player').evaluate(e=>({paused:e.paused,ended:e.ended,muted:e.muted}));assert(!v.paused||v.ended,'manual clip was unexpectedly paused');if(!v.ended){assert(v.muted,'manual video must remain muted');assert(await viewer.evaluate(id=>{const s=window.sameEndPilotTest?.sharedLinkState?.().programme?.selection;return s?.id===id&&s.origin==='manual'},manual.clipId),'manual selection changed during recovery')}
+  observations.manualRecoveryMedia={before:manualBefore,liveToneAfter:manualToneAfter,clip:v};
   const final=await host.evaluate(()=>({stats:sharedLinkProbe.shaper.stats(),errors:sharedLinkProbe.errors,expectedFaultAt:sharedLinkProbe.expectedFaultAt}));const drops=final.stats.events.filter(x=>x.type==='drop'),closes=final.stats.events.filter(x=>x.type==='closed');
   assert.equal(final.errors.length,0);assert.equal(final.stats.overflows,0);assert.equal(final.stats.sendFailures,0);assert.equal(final.stats.closedEnqueues,0);assert.equal(final.stats.otherFailures,0);assert.equal(drops.length,final.stats.closedDrops);assert.equal(closes.reduce((n,x)=>n+x.nativeUnconfirmedBytes,0),final.stats.nativeUnconfirmedBytes);assert(final.stats.events.filter(x=>x.type==='drop'||x.type==='closed'&&x.nativeUnconfirmedBytes>0).every(x=>x.lane==='audio'&&x.at>=final.expectedFaultAt));
   observations.preserved={pausedRecovery:true,manualRecovery:true,noViewerGestureAfterFault:true,finalShaper:final.stats};
@@ -347,16 +374,19 @@ finally{
  try{await cleanupCap(Promise.all([sampleInFlight,nativeSampleInFlight]),10000);cleanup.samplingSettled=true}catch{errors.push('in-flight memory sample did not settle')}
  for(const page of pages)if(!page.isClosed())try{const p=await cleanupCap(page.evaluate(()=>({binary:audioNowProbe.coordinatorBinary,mediaFrames:audioNowProbe.coordinatorMediaFrames})),2000);if(p.binary||p.mediaFrames)errors.push('programme media or card metadata reached coordinator')}catch{}
  for(const page of pages)if(!page.isClosed())try{await cleanupCap(page.locator('#leave').click({timeout:2000}),3000)}catch{}
- let contextsOk=true;for(const ctx of contexts)try{await cleanupCap(ctx.close())}catch{contextsOk=false;errors.push('context cleanup failed')}cleanup.contexts=contextsOk;
- try{await cleanupCap(stageInFlight,8000);cleanup.stageSettled=true}catch{errors.push('in-flight stage did not settle')}
+ let fenceClean=await cleanupCap(fence.shutdown(10000),11000).catch(()=>false);
+ try{await cleanupCap(waitStages(),8000);cleanup.stageSettled=true}catch{errors.push('in-flight stage did not settle')}
+ fenceClean=(await cleanupCap(fence.shutdown(10000),11000).catch(()=>false))&&fenceClean;
+ cleanup.contexts=fenceClean&&cleanup.stageSettled;if(!cleanup.contexts)errors.push('context cleanup unverified');
+
  if(owned)try{audit=await cleanupCap(owned.close(),55000);cleanup.browser=!!audit?.passed;if(!audit?.passed)errors.push('owned browser cleanup unverified')}catch{errors.push('owned browser cleanup failed')}
  else if(lateBrowserCleanup)try{cleanup.browser=await cleanupCap(lateBrowserCleanup,55000);if(!cleanup.browser)errors.push('late browser cleanup unverified')}catch{errors.push('late browser cleanup unverified')}
  if(sampler)try{await cleanupCap(sampler.close(),12000);cleanup.sampler=true}catch{errors.push('memory sampler cleanup failed')}
  else if(lateSamplerCleanup)try{cleanup.sampler=await cleanupCap(lateSamplerCleanup,30000);if(!cleanup.sampler)errors.push('late sampler cleanup unverified')}catch{errors.push('late sampler cleanup unverified')}
- if(control)try{await cleanupCap(control.close());cleanup.server=true}catch{errors.push('local server cleanup failed')}
+ if(control)try{await cleanupCap(control.close());cleanup.server=cleanup.stageSettled;if(!cleanup.server){void waitStages().then(()=>control.close()).catch(()=>{});errors.push('server cleanup unverified after unsettled work')}}catch{void waitStages().then(()=>control.close()).catch(()=>{});errors.push('local server cleanup failed')}
  try{checks.inputFreeze=await inputFreezeMatches();if(!checks.inputFreeze)errors.push('frozen inputs changed during the run')}catch{checks.inputFreeze=false;errors.push('frozen input verification unavailable')}
  const required=['inputFreeze','room-and-isolation','real-capture-and-signed-head','live-decoded-tone','automatic-video-ready-and-return','critical-audio-cached-and-manual','restored-new-remote-video','audio-pc-recovery-without-gesture','audio-pc-fault-preserves-pause-and-manual'];
- const report={passed:!failure&&!resourceStop&&!errors.length&&required.every(k=>checks[k])&&!!audit?.passed&&Object.values(cleanup).every(Boolean),scope:'One shared application-egress FIFO/token bucket across all source-to-viewer RTC data channels. Counts application bytes released to SCTP, not wire overhead, reverse-path traffic, ISP or device bandwidth. Generated current-run moving pixels and 440 Hz oscillator; real browser tab capture, local private room, strict user activation, native media and RTC. Local ASR and AI options explicitly disabled before capture. One Mac, no physical listening or separate-network acceptance. Overlap checks observe native events and 100 ms samples, not every instant.',checks,resources,cleanup,notRun:required.filter(k=>!checks[k]&&k!==failure?.stage),stages,observations,failure,errors,cleanupVerified:Object.values(cleanup).every(Boolean)&&!!audit?.passed,physicalListening:false,separateNetworks:false};
+ const report={passed:!failure&&!resourceStop&&!errors.length&&required.every(k=>checks[k])&&!!audit?.passed&&Object.values(cleanup).every(Boolean),scope:'One shared application-egress FIFO/token bucket across all source-to-viewer RTC data channels. Counts application bytes released to SCTP, not wire overhead, reverse-path traffic, ISP or device bandwidth. Generated current-run moving pixels and 440 Hz oscillator; real browser tab capture, local private room, strict user activation, native media and RTC. Local ASR and AI options explicitly disabled before capture. Same-origin local loopback fixture uses HTTP, not HTTPS. Muted picture and decoded 440 Hz live sound are observed concurrently in native media and 100 ms samples. One Mac, no physical listening or separate-network acceptance; samples do not cover every instant.',checks,resources,cleanup,notRun:required.filter(k=>!checks[k]&&k!==failure?.stage),stages,observations,failure,errors,cleanupVerified:Object.values(cleanup).every(Boolean)&&!!audit?.passed,physicalListening:false,separateNetworks:false};
  if(reportPath?.startsWith('/'))try{await writeFile(reportPath,JSON.stringify(report,null,2)+'\n',{mode:0o600,flag:'wx'})}catch{console.error('Private report could not be written');process.exitCode=1}
  console.log(JSON.stringify({passed:report.passed,checks,failure,errors,cleanupVerified:report.cleanupVerified}));if(!report.passed)process.exitCode=1;
 }
