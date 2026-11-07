@@ -11,7 +11,7 @@ import {createSourceSpeechReadiness} from './source-speech-readiness';
 import {createClipAudioAssets} from './clip-audio-assets';
 import {createClipAudioAssetController} from './clip-audio-asset-controller';
 import {createClipAudioPlayer} from './clip-audio-player';
-import {finishedPictureStatus} from './programme-status';
+import {finishedPictureStatus, soundControlCopy} from './programme-status';
 import {createProgrammePlayback, type ClipKind} from './programme-playback';
 import {createProgrammePositions, formatProgrammeAge} from './programme-position';
 import {createLiveAudioRoom} from './live-audio-room';
@@ -330,11 +330,12 @@ function writeStreamControls(){
  const videoResume=$<HTMLButtonElement>('watch-resume'),canResumeVideo=p.intent!=='paused'&&(viewer.canResume||(p.selection?.kind==='video'&&!p.selection.finished&&p.visual.blocked));if(videoResume){videoResume.hidden=!canResumeVideo;videoResume.disabled=!canResumeVideo;}
  for(const [id,kind] of [['watch-pause-current','video'],['audio-pause-current','audio']] as const){const nearby=$<HTMLButtonElement>(id);if(nearby){nearby.hidden=needsPlay||(kind==='video'?(!p.visual.playing&&!p.visual.pending):(p.owner!==kind&&p.pending!==kind));nearby.disabled=nearby.hidden}}
  const button=$<HTMLButtonElement>('stream-sound');
- button.textContent=streamSoundEnabled?'Mute sound':'Enable sound';
+ const soundCopy=soundControlCopy(p,streamSoundEnabled);
+ button.textContent=soundCopy.label;
  button.setAttribute('aria-pressed',String(streamSoundEnabled));
  for(const id of ['video-sound','audio-sound']){const alias=$<HTMLButtonElement>(id);alias.textContent=button.textContent;alias.setAttribute('aria-pressed',String(streamSoundEnabled));alias.disabled=button.disabled}
  button.disabled=false;
- const note=$('stream-sound-note');if(note)note.textContent=streamSoundEnabled?'Sound is enabled. Earlier video is muted while live sound continues when available.':'Earlier video stays muted. Enable sound to listen to live sound or a selected audio clip.';
+ for(const id of ['stream-sound-note','video-sound-note']){const note=$(id);if(note)note.textContent=soundCopy.note;}
 }
 const transcripts=createTranscriptRoom(entry=>{if(timeline.addTranscript(entry))timelineView.announce('transcript')});
 // Reuse one signer queue across source changes; cancellation must not create parallel signing.

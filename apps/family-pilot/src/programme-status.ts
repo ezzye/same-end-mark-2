@@ -1,5 +1,21 @@
 export type FinishedReason = 'ended' | 'error' | 'skipped' | undefined;
 
+/** Name the sound controlled by every alias, including a paused selection. */
+export function soundControlCopy(state: {
+    owner: 'live' | 'audio' | null;
+    pending: 'live' | 'audio' | null;
+    selection?: { kind: 'video' | 'audio'; finished?: boolean };
+}, enabled: boolean): { label: string; note: string } {
+    const owner = state.owner ?? state.pending;
+    const earlier = owner === 'audio' || (owner === null && state.selection?.kind === 'audio' && !state.selection.finished);
+    return {
+        label: `${enabled ? 'Mute' : 'Enable'} ${earlier ? 'earlier audio' : 'live sound'}`,
+        note: earlier
+            ? 'Earlier video stays muted. These controls change your selected audio clip.'
+            : 'Earlier video stays muted. These controls change live sound.',
+    };
+}
+
 /** Describe the completed picture and the observed live audio separately. */
 export function finishedPictureStatus(reason: FinishedReason, sound: {
     ownsLive: boolean; muted: boolean; volume: number; paused: boolean; ended: boolean;

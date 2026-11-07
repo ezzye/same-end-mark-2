@@ -417,6 +417,27 @@ test('explicit Resume stream releases a stopped manual audio hold',async()=>{
 test('fullscreen aliases share sound and live navigation state',async()=>{
  const f=await fixture(),video=f.elements('clip-player');f.api.connect();video.duration=30;video.currentTime=0;video.seekable={length:1,start:()=>0,end:()=>30};const card={clipId:'id',expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];
  f.api.request('id','play');await tick();f.elements('video-sound').onclick();assert.equal(f.elements('stream-sound').getAttribute('aria-pressed'),'true');assert.equal(f.elements('video-sound').getAttribute('aria-pressed'),'true');assert.equal(f.elements('video-back-live').hidden,true);
+ for(const id of ['stream-sound','video-sound','audio-sound'])assert.equal(f.elements(id).textContent,'Mute live sound');
+ assert.equal(video.muted,true);
+});
+
+test('sound aliases name paused earlier audio and do not resume it when toggled',async()=>{
+ const f=await fixture(),state=globalThis.__clip,audio=f.elements('clip-audio-player');f.api.connect();
+ audio.duration=30;audio.seekable={length:1,start:()=>0,end:()=>30};
+ const asset={clipId:'sound',signature:'a',issuedAtMs:Date.now(),expiresAtMs:Date.now()+60000,audioDescriptor:{lengthBytes:3}};
+ state.assets.list=()=>[asset];state.assets.has=()=>true;state.assets.download=async()=>Uint8Array.of(1,2,3);
+ f.elements('watch-start').onclick();
+ f.api.audioPlayer.select('sound');await tick();await tick();audio.currentTime=8;
+ assert.equal(f.api.programme().owner,'audio');
+ for(const id of ['stream-sound','video-sound','audio-sound'])assert.match(f.elements(id).textContent,/earlier audio$/);
+ assert.match(f.elements('video-sound-note').textContent,/selected audio clip/);
+ f.elements('watch-stop').onclick();const source=audio.src;
+ f.elements('audio-sound').onclick();
+ assert.equal(f.api.programme().intent,'paused');assert.equal(audio.paused,true);assert.equal(audio.currentTime,8);assert.equal(audio.src,source);
+ for(const id of ['stream-sound','video-sound','audio-sound'])assert.match(f.elements(id).textContent,/earlier audio$/);
+ f.elements('programme-back-live').onclick();await tick();
+ for(const id of ['stream-sound','video-sound','audio-sound'])assert.match(f.elements(id).textContent,/live sound$/);
+ assert.match(f.elements('video-sound-note').textContent,/change live sound/);
 });
 
 test('failed playback reports unavailable rather than finished',async()=>{
