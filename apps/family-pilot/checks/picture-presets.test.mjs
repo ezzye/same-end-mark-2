@@ -11,6 +11,8 @@ const app = original.replace("await connectRoom({roomId:created.roomId,token:cre
 );
 assert.notEqual(app, original);
 const stubs = {
+ // The real entry/focus view is qualified in invite-entry-browser.mjs; keep this non-UI boundary isolated.
+ './invite-entry-view':`export const createInviteEntryView=()=>{let state='off';return {get state(){return state},set(next){state=next},restoreFocus(){}}}`,
   "./capture-profile": `export const declaredSoundProfile=()=>'';export const profileNotice=()=>'';`,
   "./viewing-capability": `export function checkRoomCapabilities(){};export function checkViewerCapabilities(){};export function selectMediaSource(){};export class ViewingUnavailableError extends Error{}`,
   "./pipeline-trace": `export function enableTrace(){};export function trace(){};export function traceSnapshot(){return []}`,

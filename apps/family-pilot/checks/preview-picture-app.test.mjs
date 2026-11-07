@@ -1,6 +1,7 @@
 import {fakeClassList} from './fake-class-list.mjs';
 import test from 'node:test';import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';import {build} from 'esbuild';
 const stubs={
+ // The real entry/focus view is qualified in invite-entry-browser.mjs; keep this non-UI boundary isolated.
  './invite-entry-view':`export const createInviteEntryView=()=>{let state='off';return {get state(){return state},set(next){state=next},restoreFocus(){}}}`,
  './capture-profile':`export const declaredSoundProfile=()=>'';export const profileNotice=()=>'';`,
  './viewing-capability':`export function checkRoomCapabilities(){};export function checkViewerCapabilities(){};export function selectMediaSource(mime){return globalThis.__fixture.selectMediaSource(mime)};export class ViewingUnavailableError extends Error{}`,
