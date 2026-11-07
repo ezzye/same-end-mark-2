@@ -17,7 +17,7 @@ const stubs={
  './capture-lifetime':`export const abortReason=s=>s.reason;export class CaptureEndedError extends Error{};export function createCaptureLifetime(){};export function selectCaptureTracks(){};export function ownCaptureTracks(){}`,
  './authority':`export const b64=()=>'';export const verifySourceSignature=()=>false;export const validateDescriptor=()=>{};export function createSourceIdentity(){};export function randomKey(){return 'K'.repeat(43)};export function signHead(){};export const verifyHead=(...a)=>globalThis.__fixture.verifyHead(...a);`,
 };
-const built=await build({stdin:{contents:app+`\nwindow.__membershipTest={connectRoom,joinInvitation,leave,setClipRestore:fn=>{clips.restore=fn},suppliers,snapshot,processMedia,feed,validConfig,setConfig:v=>config=v,setIdentity:(id,key,invite)=>{roomId=id;sourceKey=key;lastInvitation=invite},prepareRecovery:()=>{config.viewerResume=true;viewerSessionKey='K'.repeat(43);lastInvitation='http://localhost/#room=room&join='+('J'.repeat(43))+'&source='+('A'.repeat(43));},scheduleRecovery,cancelRecovery,getIntent:()=>wantsPlay,testDeliveryHold:(overrides,testRole)=>{if(testRole!==undefined)role=testRole;window.__holdDescriptors??={};for(const [k,v] of Object.entries(overrides)){window.__holdDescriptors[k]??=Object.getOwnPropertyDescriptor(viewer,k);Object.defineProperty(viewer,k,{value:v,configurable:true})}renderStreamControls()},restoreDeliveryViewer:()=>{for(const [k,v] of Object.entries(window.__holdDescriptors||{}))Object.defineProperty(viewer,k,v)}};`,resolveDir:process.cwd()+'/src',sourcefile:'app.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'app-boundaries',setup(b){b.onResolve({filter:/^\.\//},a=>stubs[a.path]?{path:a.path,namespace:'stub'}:undefined);b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}));}}]});
+const built=await build({stdin:{contents:app+`\nwindow.__membershipTest={connectRoom,joinInvitation,leave,ui,setClipRestore:fn=>{clips.restore=fn},suppliers,snapshot,processMedia,feed,validConfig,setConfig:v=>config=v,setIdentity:(id,key,invite)=>{roomId=id;sourceKey=key;lastInvitation=invite},prepareRecovery:()=>{config.viewerResume=true;viewerSessionKey='K'.repeat(43);lastInvitation='http://localhost/#room=room&join='+('J'.repeat(43))+'&source='+('A'.repeat(43));},scheduleRecovery,cancelRecovery,getIntent:()=>wantsPlay,testDeliveryHold:(overrides,testRole)=>{if(testRole!==undefined)role=testRole;window.__holdDescriptors??={};for(const [k,v] of Object.entries(overrides)){window.__holdDescriptors[k]??=Object.getOwnPropertyDescriptor(viewer,k);Object.defineProperty(viewer,k,{value:v,configurable:true})}renderStreamControls()},restoreDeliveryViewer:()=>{for(const [k,v] of Object.entries(window.__holdDescriptors||{}))Object.defineProperty(viewer,k,v)}};`,resolveDir:process.cwd()+'/src',sourcefile:'app.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'app-boundaries',setup(b){b.onResolve({filter:/^\.\//},a=>stubs[a.path]?{path:a.path,namespace:'stub'}:undefined);b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}));}}]});
 const dataUrl='data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'),tick=()=>new Promise(r=>setTimeout(r,0)),defer=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject}};
 class Element extends EventTarget{constructor(){super();this.classList=fakeClassList();this.textContent='';this.children=[];this.value='';this.paused=true;this.src='';this.currentSrc='';this.srcObject=null;this.buffered={length:0};this.dataset={};this.attrs={};this.scrollTop=0;this.scrollHeight=0;this.clientHeight=100;}replaceChildren(){this.children=[]}append(...nodes){for(const n of nodes){n.parent=this;this.children.push(n)}}remove(){if(this.parent)this.parent.children=this.parent.children.filter(x=>x!==this);this.parent=null}contains(node){return node===this||this.children.some(x=>x.contains(node))}get isConnected(){return !!this.parent}getBoundingClientRect(){return {top:0,bottom:100}}setAttribute(k,v){this.attrs[k]=v}getAttribute(k){return this.attrs[k]??null}focus(){}cloneNode(){return new Element()}replaceWith(){}removeAttribute(){this.src=''}pause(){this.paused=true}load(){}}
 class Socket {static OPEN=1;static instances=[];constructor(url,protocols){this.protocols=protocols;this.readyState=1;this.sent=[];Socket.instances.push(this)}send(value){this.sent.push(JSON.parse(value))}close(){this.readyState=3}emit(value){this.onmessage?.({data:JSON.stringify(value)})}}
@@ -218,4 +218,46 @@ test('chat membership deltas survive a delayed clip restoration',async()=>{const
 test('delivery hold note follows only the active viewer allowance decision and clears on leave',async()=>{
  const f=await setup('chat');try{f.api.setConfig({testMode:false,maxPeers:4,signalPath:'/signal',roomChatVersion:1,chatRoomProfile:'semk2-room/1'});const welcomeMessage=welcome(f,[{...peer(A),roomChatVersion:1}],false);welcomeMessage.head=null;f.socket.emit(welcomeMessage);await f.join;const base={enabled:true,mode:'highlights',suspended:false,held:false,userPaused:false,canResume:false,hasManualIntent:false,ownership:undefined,automaticWait:{clipId:'clip',reason:'delivery-budget'}};const note=elements.get('delivery-hold-note');f.api.testDeliveryHold(base,'viewer');assert.equal(note.hidden,false);for(const patch of [{automaticWait:{clipId:'clip',reason:'probe-timeout'}},{automaticWait:{clipId:'clip',reason:'peer-transfer-failed'}},{automaticWait:undefined},{userPaused:true},{held:true},{canResume:true},{hasManualIntent:true},{suspended:true},{enabled:false},{mode:'pictures'},{ownership:{origin:'manual',clipId:'clip',phase:'playing'}}]){f.api.testDeliveryHold({...base,...patch},'viewer');assert.equal(note.hidden,true,JSON.stringify(patch));}f.api.testDeliveryHold(base,'host');assert.equal(note.hidden,true);f.api.testDeliveryHold(base,'viewer');assert.equal(note.hidden,false);f.api.testDeliveryHold({...base,automaticWait:undefined},'viewer');assert.equal(note.hidden,true);f.api.testDeliveryHold(base,'viewer');assert.equal(note.hidden,false);f.api.restoreDeliveryViewer();await f.api.leave();assert.equal(note.hidden,true);
  }finally{await f.close()}
+});
+
+test('welcome controls follow invitation access and recover correctly after an action',async()=>{
+ const originalLocation=globalThis.location,originalFetch=globalThis.fetch;
+ try{
+  for(const scenario of [
+   {hash:'',testMode:false,canHost:false},
+   {hash:'#room=room&join=viewer&source=source',testMode:false,canHost:false},
+   {hash:'#host=private',testMode:false,canHost:true},
+   {hash:'',testMode:true,canHost:true},
+  ]){
+   elements.clear();globalThis.window=new EventTarget();window.top=window;window.self=window;
+   globalThis.location=new URL('http://localhost/'+scenario.hash);
+   globalThis.fetch=async()=>({ok:true,json:async()=>({testMode:scenario.testMode,maxPeers:4,signalPath:'/signal'})});
+   await import(dataUrl+'#'+(++n));await tick();
+   const host=elements.get('host-start-controls'),start=elements.get('start-chat'),join=elements.get('join');
+   assert.equal(host.classList.contains('hidden'),!scenario.canHost);
+   assert.equal(start.disabled,!scenario.canHost);assert.equal(join.disabled,false);
+   if(scenario.hash.includes('join='))assert.equal(elements.get('invite-input').value,location.href);
+   document.getElementById('invite-input').value='invalid invitation';join.onclick();await tick();
+   assert.equal(host.classList.contains('hidden'),!scenario.canHost);
+   assert.equal(start.disabled,!scenario.canHost);assert.equal(join.disabled,false);
+  }
+ }finally{globalThis.location=originalLocation;globalThis.fetch=originalFetch}
+});
+
+
+test('welcome follows same-tab hash changes without interrupting pending actions or joined rooms',async()=>{
+ const originalLocation=globalThis.location,originalFetch=globalThis.fetch;
+ try{
+  elements.clear();globalThis.window=new EventTarget();window.top=window;window.self=window;globalThis.location=new URL('http://localhost/');
+  globalThis.fetch=async()=>({ok:true,json:async()=>({testMode:false,maxPeers:4,signalPath:'/signal'})});
+  await import(dataUrl+'#'+(++n));await tick();const api=window.__membershipTest,host=elements.get('host-start-controls'),start=elements.get('start-chat'),input=document.getElementById('invite-input');
+  const change=hash=>{location.hash=hash;window.dispatchEvent(new Event('hashchange'))};
+  input.value='manual';change('#host=private');assert.equal(host.classList.contains('hidden'),false);assert.equal(start.disabled,false);assert.equal(input.value,'manual');
+  change('#room=room&join=viewer&source=source');assert.equal(host.classList.contains('hidden'),true);assert.equal(start.disabled,true);assert.equal(input.value,location.href);
+  input.value='manual again';change('');assert.equal(input.value,'manual again');assert.equal(host.classList.contains('hidden'),true);
+  const gate=defer(),action=api.ui(()=>gate.promise);change('#host=private');assert.equal(host.classList.contains('hidden'),true);assert.equal(start.disabled,true);gate.resolve();await action;assert.equal(host.classList.contains('hidden'),false);assert.equal(start.disabled,false);
+  globalThis.__fixture={createEngine:()=>({connect:async()=>{},close(){},stats:()=>({})})};
+  const info={roomId:'room',sourceKey:'source',token:'token'},joined=api.connectRoom(info,'viewer');await tick();const socket=Socket.instances.at(-1);socket.emit({type:'welcome',...info,role:'viewer',selfId:'aaaaaaaaaaaaaaaa',iceServers:[],peers:[],head:null});await joined;
+  input.value='keep while joined';change('#room=another&join=viewer&source=source');assert.equal(input.value,'keep while joined');assert.equal(api.snapshot().joined,true);await api.leave();assert.equal(input.value,location.href);assert.equal(host.classList.contains('hidden'),true);
+ }finally{globalThis.location=originalLocation;globalThis.fetch=originalFetch}
 });
