@@ -127,3 +127,54 @@ test('placement falls back when no safe position or trustworthy geometry exists'
   assert.equal(latestPlacement(NaN, 100, 390, 844, 0, []), undefined);
   assert.equal(latestPlacement(390, 100, 390, 844, 0, []), undefined);
 });
+
+test('surrounding help and playback controls are protected alongside visible cards', () => {
+  const help = element(box(12, 303, 378, 385), {text: 'Shared times and transcript uncertainty.', tag: 'p'});
+  const control = element(box(20, 410, 180, 450), {text: 'Back to live', tag: 'button'});
+  const card = element(box(60, 500, 378, 844), {text: 'Transcript words'});
+  const timeline = element(box(10, 480, 378, 2000), {children: [card]});
+  const latest = element(box(12, 352, 378, 450), {text: 'Go to latest', tag: 'button'});
+  const body = element(box(0, -1000, 390, 2000), {children: [help, control, timeline, latest]});
+  const result = latestObstacles([card], [control], viewport, 0, {root: body, exclude: [timeline, latest]});
+  assert.equal(result.complete, true);
+  assert.equal(result.rects.length, 3);
+  for (const node of [help, control, card]) assert.equal(node.reads, 1);
+  assert.equal(timeline.reads, 0);
+  assert.equal(latest.reads, 0);
+  const placement = latestPlacement(366, 98, 390, 844, 0, result.rects);
+  assert(placement);
+  for (const obstacle of result.rects) assert.equal(overlaps(buttonRect(placement, 366, 98), obstacle), false);
+});
+
+test('surrounding traversal retains visible positioned descendants of offscreen parents', () => {
+  const positioned = element(box(20, 720, 250, 750), {text: 'Visible positioned words'});
+  const offscreenParent = element(box(0, 1000, 390, 1100), {children: [positioned]});
+  const hiddenChild = element(box(20, 750, 250, 780), {text: 'Hidden branch'});
+  const hidden = element(box(0, 700, 390, 800), {children: [hiddenChild], style: {display: 'none'}});
+  const body = element(box(0, 0, 390, 2000), {children: [offscreenParent, hidden]});
+  const result = latestObstacles([], [], viewport, 0, {root: body, exclude: []});
+  assert.equal(result.complete, true);
+  assert.deepEqual(result.rects, [positioned.rect]);
+  assert.equal(hiddenChild.reads, 0);
+});
+
+test('surrounding scan excludes the button and timeline subtrees and shares the element bound', () => {
+  const many = Array.from({length: 512}, () => element(box(0, 900, 10, 910)));
+  const timeline = element(box(0, 0, 390, 2000), {children: many});
+  const latest = element(box(10, 500, 380, 600), {text: 'Go to latest'});
+  const help = element(box(10, 100, 380, 140), {text: 'Help'});
+  const body = element(box(0, 0, 390, 2000), {children: [timeline, latest, help]});
+  const result = latestObstacles([], [], viewport, 0, {root: body, exclude: [timeline, latest]});
+  assert.equal(result.complete, true);
+  assert.deepEqual(result.rects, [help.rect]);
+  assert(many.every(node => node.reads === 0));
+  const boundedBody = element(box(0, 0, 390, 2000), {children: many.slice(0, 511)});
+  assert.equal(latestObstacles([], [], viewport, 0, {root: boundedBody, exclude: []}).complete, true);
+  assert.deepEqual(latestObstacles([help], [], viewport, 0, {root: boundedBody, exclude: []}), {complete: false, rects: []});
+});
+
+test('unknown surrounding text geometry cannot produce a floating placement', () => {
+  const bad = element(box(10, 100, NaN, 200), {text: 'Unknown help'});
+  const body = element(box(0, 0, 390, 844), {children: [bad]});
+  assert.deepEqual(latestObstacles([], [], viewport, 0, {root: body, exclude: []}), {complete: false, rects: []});
+});

@@ -118,7 +118,8 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     latest.dataset.floating='true';latest.style?.setProperty?.('--latest-bottom','12px');latest.style?.removeProperty?.('--latest-left');latest.style?.removeProperty?.('--latest-transform');
     const doc=container.ownerDocument,focused=doc?.activeElement,obstacles=[doc?.querySelector?.('#room-feed .composer'),doc?.getElementById?.('clip-player'),doc?.getElementById?.('clip-audio-player'),focused!==latest&&focused!==doc?.body&&focused!==doc?.documentElement?focused:undefined].filter((node):node is HTMLElement=>!!node);
     const top=readableViewport(container,false,latest).top,initial=latest.getBoundingClientRect();
-    const measured=latestObstacles([...rows.values()].map(row=>row.element),obstacles,viewport,top);
+    const surrounding=doc?.body?.children?{root:doc.body,exclude:[container,latest]}:undefined;
+    const measured=latestObstacles([...rows.values()].map(row=>row.element),obstacles,viewport,top,surrounding);
     const placement=measured.complete?latestPlacement(initial.width,initial.height,viewport.innerWidth,viewport.innerHeight,top,measured.rects):undefined;
     if(!placement){reset();return}
     latest.style?.setProperty?.('--latest-left',`${placement.left}px`);

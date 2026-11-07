@@ -5,8 +5,8 @@ const overlap=(a:Rect,b:Rect)=>a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a
 
 /** Measure each visible word/control/media box once. Unknown or excessive layout
  * falls back to the ordinary in-flow button rather than covering room content. */
-export function latestObstacles(rows:Iterable<Element>,extras:readonly Element[],view:Viewport,top:number){
- const rects:Rect[]=[],measured=new Map<Element,DOMRect>(),boxes=new Set<string>();
+export function latestObstacles(rows:Iterable<Element>,extras:readonly Element[],view:Viewport,top:number,surrounding?:{root:Element;exclude:readonly Element[]}){
+ const rects:Rect[]=[],measured=new Map<Element,DOMRect>(),boxes=new Set<string>(),visited=new Set<Element>();
  let visibleRows=0,elements=0;
  const measure=(element:Element)=>{
   let rect=measured.get(element);
@@ -25,24 +25,31 @@ export function latestObstacles(rows:Iterable<Element>,extras:readonly Element[]
   const key=[r.left,r.right,r.top,r.bottom].join(':');
   if(!boxes.has(key)){boxes.add(key);rects.push({left:r.left,right:r.right,top:r.top,bottom:r.bottom})}
  };
+ const collect=(root:Element,excluded:ReadonlySet<Element>)=>{
+  const pending:Element[]=[root];
+  while(pending.length){
+   const element=pending.pop()!;
+   if(excluded.has(element)||visited.has(element))continue;
+   visited.add(element);
+   if(++elements>MAX_ELEMENTS)throw Error('Control obstacle limit reached');
+   const style=view.getComputedStyle(element);
+   if(style.display==='none'||style.opacity==='0')continue;
+   // Parents can be offscreen while positioned descendants are visible.
+   // Only hidden branches and explicit exclusions can skip a whole subtree.
+   const text=element.childNodes
+    ?Array.from(element.childNodes).some(node=>node.nodeType===3&&!!node.textContent?.trim())
+    :!!element.textContent?.trim();
+   if(text||element.matches?.('button,input,textarea,select,a[href],summary,img,video,audio'))add(element);
+   pending.push(...Array.from(element.children));
+  }
+ };
  try{
   for(const row of rows){
    if(!visible(measure(row)))continue;
    if(++visibleRows>MAX_VISIBLE_ROWS)return {complete:false,rects:[]};
-   const pending:Element[]=[row];
-   while(pending.length){
-    const element=pending.pop()!;
-    if(++elements>MAX_ELEMENTS)return {complete:false,rects:[]};
-    const style=view.getComputedStyle(element);
-    if(style.display==='none'||style.opacity==='0')continue;
-    // Text parents include spans, labels and time elements as well as paragraphs.
-    const text=element.childNodes
-     ?Array.from(element.childNodes).some(node=>node.nodeType===3&&!!node.textContent?.trim())
-     :!!element.textContent?.trim();
-    if(text||element.matches?.('button,input,textarea,select,a[href],summary,img,video,audio'))add(element);
-    pending.push(...Array.from(element.children));
-   }
+   collect(row,new Set());
   }
+  if(surrounding)collect(surrounding.root,new Set(surrounding.exclude));
   for(const element of extras)add(element);
   return {complete:true,rects};
  }catch{return {complete:false,rects:[]}}
