@@ -287,6 +287,19 @@ try {
   await viewer.evaluate(()=>streamProbe.traceMark('replay-finished'));
   observations.viewportTrace=await viewer.evaluate(()=>({input:streamProbe.viewportTrace.input,scroll:streamProbe.viewportTrace.scroll,marks:streamProbe.viewportTrace.marks}));
   if(!diagnosticOnly){
+  // The deliberate replay/resume above can leave the reader focused on that
+  // replay. Restore following explicitly before testing later automatic cadence;
+  // this does not claim uninterrupted following through the replay interaction.
+  const followingState=()=>{const x=window.sameEndPilotTest?.sharedLinkState?.();return x?{hook:true,reading:x.following?.reading??null,focusManaged:x.following?.focusManaged??null,focused:x.following?.focused??null,enabled:x.viewer?.enabled??null,manualIntent:x.viewer?.manualIntent??null}: {hook:false}};
+  observations.followingAfterReplay={before:await viewer.evaluate(followingState)};
+  if(!publicMode)assert(observations.followingAfterReplay.before.hook,'local following evidence unavailable');
+  await viewer.locator('#timeline-latest').evaluate(el=>{window.__cadenceLatestClick=null;el.addEventListener('click',event=>{window.__cadenceLatestClick={trusted:event.isTrusted,at:performance.now()}},{capture:true,once:true})});
+  await viewer.locator('#timeline-latest').click();
+  observations.followingAfterReplay.click=await viewer.evaluate(()=>window.__cadenceLatestClick);
+  assert(observations.followingAfterReplay.click?.trusted,'following reset must use a trusted Go to latest click');
+  if(observations.followingAfterReplay.before.hook)await viewer.waitForFunction(()=>{const x=window.sameEndPilotTest?.sharedLinkState?.();return x?.following?.reading===false&&x.following.focusManaged===false&&x.viewer.enabled===true&&!x.viewer.manualIntent},null,{timeout:5000,polling:100});
+  observations.followingAfterReplay.after=await viewer.evaluate(followingState);
+  observations.followingAfterReplay.scope='One trusted Go to latest after the deliberate replay; subsequent clips are automatically selected, and playback may require a trusted resume click.';
   for(let wanted=2;wanted<=3;wanted++){
     await viewer.evaluate(n=>streamProbe.cadenceStart(n),wanted);
     await viewer.waitForFunction(n=>streamProbe.arrivals.length>=n,wanted,{timeout:80000});
@@ -295,11 +308,13 @@ try {
     await viewer.waitForFunction(id=>{const v=document.querySelector('#clip-player');return v===window.savedVideo&&v.closest('li[data-entry-type="clip"]')?.dataset.clipId===id&&!!v.getAttribute('src')},id,{timeout:15000});
     await viewer.waitForFunction(()=>{const v=document.querySelector('#clip-player');return !v.paused&&v.currentTime>.2||!document.querySelector('#watch-resume').hidden},null,{timeout:10000});
     const permission=await viewer.evaluate(()=>document.querySelector('#clip-player').paused);
-    if(permission)await viewer.click('#watch-resume');
+    const resumeCount=await viewer.evaluate(()=>streamProbe.resumeClicks.length);
+    observations['clip'+wanted]={permissionRequired:permission,permissionRecovery:{attempted:permission,observedClick:false,trusted:null}};
+    if(permission){await viewer.click('#watch-resume');observations['clip'+wanted].permissionRecovery=await viewer.evaluate(before=>{const clicks=streamProbe.resumeClicks.slice(before);return {attempted:true,observedClick:clicks.length>0,trusted:clicks.at(-1)?.trusted??null}},resumeCount);}
     await viewer.waitForFunction(()=>{const v=document.querySelector('#clip-player'),r=v.getBoundingClientRect();streamProbe.cadenceVideoSample={muted:v.muted,paused:v.paused,time:v.currentTime,frames:v.getVideoPlaybackQuality().totalVideoFrames,top:r.top,bottom:r.bottom,height:innerHeight};return v.muted&&!v.paused&&v.currentTime>.5&&v.getVideoPlaybackQuality().totalVideoFrames>=5&&r.top>=0&&r.bottom<=innerHeight},null,{timeout:10000});
     await viewer.evaluate(()=>streamTone.max=0);
     await viewer.waitForFunction(()=>{const a=streamTone.a,b=new Float32Array(a.fftSize);a.getFloatTimeDomainData(b);const rms=Math.sqrt(b.reduce((n,v)=>n+v*v,0)/b.length);streamTone.max=Math.max(streamTone.max,rms);return rms>.01},null,{timeout:5000});
-    observations['clip'+wanted]={permissionRequired:permission,decodedToneRms:await viewer.evaluate(()=>streamTone.max),concurrent:await proveLiveUnderMutedVideo(viewer,440),cadence:await viewer.evaluate(()=>streamProbe.cadenceStop())};
+    Object.assign(observations['clip'+wanted],{decodedToneRms:await viewer.evaluate(()=>streamTone.max),concurrent:await proveLiveUnderMutedVideo(viewer,440),cadence:await viewer.evaluate(()=>streamProbe.cadenceStop())});
   }
   observations.arrivalIntervalsMs=await viewer.evaluate(()=>streamProbe.arrivals.slice(1,3).map((x,i)=>x.at-streamProbe.arrivals[i].at));
   assert(observations.arrivalIntervalsMs.every(ms=>ms>=50000&&ms<=75000),'regular cards were not about a minute apart');
@@ -324,7 +339,7 @@ const after=await hashes(),unchanged=JSON.stringify(before)===JSON.stringify(aft
 const required=['singleStreamAndConsent','firstVideoVisibleMutedAndAdvancing','trustedSoundAndDecodedTone','imageChatScoreEditorialCards','samePlayerMountedInReplay','laterDistinctVideoAndSound','threeAutomaticMinuteClips','captureCleanupAndPrivacy'];
 const report={diagnosticOnly,passed:!diagnosticOnly&&!failure&&required.every(x=>checks[x]===true)&&errors.length===0&&audit?.passed&&unchanged,
   publicMode,checks,observations,failure,failureStates,errors,inputsUnchanged:unchanged,before,after,audit,
-  scope:diagnosticOnly?'Explicit transcript and AI opt-out; one owned browser on one Mac: generated capture and viewport/input trace through first replay; diagnostic only, no cadence acceptance.':'Explicit transcript and AI opt-out; one owned browser on one Mac: one generated capture with three automatic clips about a minute apart and advancing replay playback; bounded two-minute cadence, not full-match coverage.',
+  scope:diagnosticOnly?'Explicit transcript and AI opt-out; one owned browser on one Mac: generated capture and viewport/input trace through first replay; diagnostic only, no cadence acceptance.':'Explicit transcript and AI opt-out; one owned browser on one Mac: one generated capture, advancing replay, and three automatically selected clips about a minute apart; a trusted Go to latest restores following after the deliberate replay, and playback may require a trusted resume click. Bounded two-minute cadence, not gesture-free playback, uninterrupted following or full-match coverage.',
   physicalDevices:false,separateNetworks:false,physicalAudibility:false};
 await writeFile(reportPath,JSON.stringify(report,null,2)+'\n',{mode:0o600,flag:'wx'});
 console.log(JSON.stringify({passed:report.passed,checks,failure,errors,inputsUnchanged:unchanged,normalCleanup:audit?.passed}));

@@ -332,7 +332,16 @@ try{
   await restoreCheckpoint('epoch-matched-before-healthy-policy');
   await wait(viewer,()=>{const s=window.sameEndPilotTest?.sharedLinkState?.();return s?.policy?.required===true&&s.policy.critical===false&&s.viewer.enabled&&!s.viewer.held&&!s.viewer.manualIntent&&!s.directorWaiting},null,30000);
   await restoreCheckpoint('healthy-policy-before-request-and-bytes');
-  await wait(viewer,x=>sharedLinkProbe.hashed.some(h=>h.sha256===x.hash&&h.at>x.at)&&sharedLinkProbe.metaRequests.some(m=>m.lane==='base'&&m.hash===x.infoHash&&m.at>x.at)&&sharedLinkProbe.delivered.base>x.base&&sharedLinkProbe.hashDropped===0&&sharedLinkProbe.metaDropped===0,{...fresh,at:at.mono,base:at.base},45000);
+  // Diagnostic only: retain booleans and counts, never card IDs or raw trace.
+  // It does not change following, request or playback state.
+  const inspectFresh=async()=>cleanupCap(viewer.evaluate(x=>{
+   const p=window.sharedLinkProbe,s=window.sameEndPilotTest?.sharedLinkState?.(),f=s?.following;
+   const row=[...document.querySelectorAll('li[data-entry-type="clip"]')].find(e=>e.dataset.clipId===x.clipId),rect=row?.getBoundingClientRect(),latest=document.querySelector('#timeline-latest');
+   return {at:performance.now(),hashed:!!p?.hashed.some(h=>h.sha256===x.hash&&h.at>x.at),requested:!!p?.metaRequests.some(m=>m.lane==='base'&&m.hash===x.infoHash&&m.at>x.at),baseBytesAdvanced:(p?.delivered?.base??0)>x.base,hashDropped:p?.hashDropped??null,metaDropped:p?.metaDropped??null,cardDropped:p?.cardDropped??null,cardInFeed:!!row,cardInViewport:!!rect&&rect.width>0&&rect.height>0&&rect.bottom>0&&rect.top<innerHeight,latestVisible:!!latest&&!!latest.getClientRects().length&&!latest.hidden,following:f?{available:f.available,reading:f.reading,focusManaged:f.focusManaged,focused:f.focused,directorArmed:f.directorArmed,directorWaiting:f.directorWaiting,callbackPhase:f.callbackPhase,dropped:f.dropped,errorCount:f.errorCount}:null};
+  },{...fresh,at:at.mono,base:at.base}),3000);
+  try{observations.restore.freshBeforeWait=await inspectFresh()}catch{observations.restore.freshBeforeWait={unavailable:true}}
+  try{await wait(viewer,x=>sharedLinkProbe.hashed.some(h=>h.sha256===x.hash&&h.at>x.at)&&sharedLinkProbe.metaRequests.some(m=>m.lane==='base'&&m.hash===x.infoHash&&m.at>x.at)&&sharedLinkProbe.delivered.base>x.base&&sharedLinkProbe.hashDropped===0&&sharedLinkProbe.metaDropped===0,{...fresh,at:at.mono,base:at.base},45000)}catch(error){try{observations.restore.freshDeliveryAtFailure=await inspectFresh()}catch{observations.restore.freshDeliveryAtFailure={unavailable:true}}throw error}
+
   observations.restore.freshDelivery=await viewer.evaluate(x=>({at:performance.now(),hashed:sharedLinkProbe.hashed.some(h=>h.sha256===x.hash&&h.at>x.at),requested:sharedLinkProbe.metaRequests.some(m=>m.lane==='base'&&m.hash===x.infoHash&&m.at>x.at),baseBytes:sharedLinkProbe.delivered.base,baselineBaseBytes:x.base,hashDropped:sharedLinkProbe.hashDropped,metaDropped:sharedLinkProbe.metaDropped}),{...fresh,at:at.mono,base:at.base});
   await restoreCheckpoint('fresh-request-and-bytes-before-video');
   await wait(viewer,id=>{const v=document.querySelector('#clip-player'),row=v?.closest('li');return !v.paused&&v.readyState>=2&&v.currentTime>.2&&row?.dataset.clipId===id},fresh.clipId,45000);

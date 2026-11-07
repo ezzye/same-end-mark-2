@@ -109,7 +109,7 @@ try {
   async function makePage(index){
     const context=await owned.browser.newContext(index===1?{viewport:{width:375,height:812},isMobile:true,hasTouch:true}:{viewport:{width:1200,height:900}});
     contexts.push(context);
-    if(index===1)await context.addInitScript({content:viewportScript.outputFiles[0].text});
+    if(index===1)await context.addInitScript({content:viewportScript.outputFiles[0].text+'\nglobalThis.sameEndReaderGeometry = sameEndReaderGeometry;'});
     await context.addInitScript(()=>{
       const p=window.streamProbe={captures:[],clones:[],microphone:0,urls:[],revoked:[],plays:[],soundClicks:[],resumeClicks:[],sockets:[],privateSignalling:0};
       const clone=MediaStreamTrack.prototype.clone, streamClone=MediaStream.prototype.clone;

@@ -57,8 +57,15 @@ const check=async(name,fn)=>{mark(name);await task(fn);checks[name]=true};
 // summary. Never force a hidden button or set the disclosure state from JS.
 const openManualAction=async(page,selector,label,timeout)=>{
  const detailsEvidence={label,atMs:runMs-remaining(),ancestors:null,opened:0,ready:false};(observations.manualActionDetails??=[]).push(detailsEvidence);
- const button=page.locator(selector).first();await button.waitFor({state:'attached',timeout:Math.min(timeout,remaining())});
- const ancestors=button.locator('xpath=ancestor::details');const count=await ancestors.count();detailsEvidence.ancestors=count;assert(count>0&&count<=8,'manual action disclosure ancestry unavailable');
+ const initial=page.locator(selector).first();await initial.waitFor({state:'attached',timeout:Math.min(timeout,remaining())});
+ // The newest-first stream can insert a row while the summary click is in
+ // flight. Anchor the real action to the initially selected card rather than
+ // letting a dynamic `.first()` resolve to a different row after the click.
+ const row=initial.locator('xpath=ancestor::li[1]'),type=await row.getAttribute('data-entry-type'),action=await initial.getAttribute('data-action');
+ assert(type==='clip'&&action==='play'||type==='audio'&&action==='listen','unexpected manual action target');
+ const key=type==='clip'?'data-clip-id':'data-parent-clip-id',id=await row.getAttribute(key);assert(typeof id==='string'&&/^[A-Za-z0-9_-]{43}$/.test(id),'manual action card identity unavailable');
+ const button=page.locator(`li[data-entry-type="${type}"][${key}="${id}"] [data-action="${action}"]`).first();await button.waitFor({state:'attached',timeout:Math.min(timeout,remaining())});
+ detailsEvidence.identityPinned=true;const ancestors=button.locator('xpath=ancestor::details');const count=await ancestors.count();detailsEvidence.ancestors=count;assert(count>0&&count<=8,'manual action disclosure ancestry unavailable');
  for(let i=0;i<count;i++){
   const details=ancestors.nth(i);if(await details.getAttribute('open')===null){const summary=details.locator(':scope > summary');assert.equal(await summary.count(),1,'disclosure must have one summary');await summary.waitFor({state:'visible',timeout:Math.min(timeout,remaining())});await summary.click({timeout:Math.min(timeout,remaining())});assert.notEqual(await details.getAttribute('open'),null,'disclosure did not open');detailsEvidence.opened++}
  }
