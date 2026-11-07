@@ -53,6 +53,17 @@ const waitMs=ms=>cap(new Promise(resolve=>setTimeout(resolve,ms)),ms+1000);
 const task=async fn=>cap(trackStage(Promise.resolve().then(fn)));
 const acquireContext=options=>fence.acquire(()=>owned.browser.newContext(options),context=>context.close());
 const check=async(name,fn)=>{mark(name);await task(fn);checks[name]=true};
+// Open each actual ancestor disclosure from outside in using its visible
+// summary. Never force a hidden button or set the disclosure state from JS.
+const openManualAction=async(page,selector,label,timeout)=>{
+ const detailsEvidence={label,atMs:runMs-remaining(),ancestors:null,opened:0,ready:false};(observations.manualActionDetails??=[]).push(detailsEvidence);
+ const button=page.locator(selector).first();await button.waitFor({state:'attached',timeout:Math.min(timeout,remaining())});
+ const ancestors=button.locator('xpath=ancestor::details');const count=await ancestors.count();detailsEvidence.ancestors=count;assert(count>0&&count<=8,'manual action disclosure ancestry unavailable');
+ for(let i=0;i<count;i++){
+  const details=ancestors.nth(i);if(await details.getAttribute('open')===null){const summary=details.locator(':scope > summary');assert.equal(await summary.count(),1,'disclosure must have one summary');await summary.waitFor({state:'visible',timeout:Math.min(timeout,remaining())});await summary.click({timeout:Math.min(timeout,remaining())});assert.notEqual(await details.getAttribute('open'),null,'disclosure did not open');detailsEvidence.opened++}
+ }
+ await button.waitFor({state:'visible',timeout:Math.min(timeout,remaining())});detailsEvidence.ready=true;return button;
+};
 const proveTone=async(page,id)=>{
  const before=await page.locator('#'+id).evaluate(e=>e.currentTime);await wait(page,({id,before})=>{const e=document.getElementById(id);return e&&!e.paused&&!e.muted&&e.currentTime>before+.5},{id,before},12000);await waitMs(800);
  const evidence=await page.evaluate(id=>{const p=audioNowProbe,s=p.samples.slice(-20).filter(x=>{const m=x.media.find(y=>y?.id===id),t=x.tone[id];return m&&!m.paused&&!m.muted&&t&&t.rms>.001&&Math.abs(t.peakHz-440)<25});return {toneSamples:s.length,maxRms:Math.max(0,...s.map(x=>x.tone[id].rms)),context:p.ctx?.state,analyserError:!!p.analyserError}},id);
@@ -215,14 +226,14 @@ try{
   evidence.liveAfterEnd=await proveTone(viewer,'programme-live-audio');evidence.interval=await verifyVideoInterval(viewer,interval);observations.automatic=evidence;
  });
  await check('manual-video-does-not-return',async()=>{
-  const button=viewer.locator('li[data-entry-type="clip"] [data-action="play"]').first();await button.waitFor({state:'visible',timeout:Math.min(30000,remaining())});await button.click();
+  const button=await openManualAction(viewer,'li[data-entry-type="clip"] [data-action="play"]','manual-video',30000);await button.click();
   await wait(viewer,()=>{const v=document.querySelector('#clip-player'),a=document.querySelector('#programme-live-audio');return v.readyState>=2&&!v.paused&&v.muted&&!a.paused&&!a.muted},null,45000);
   const interval=await videoIntervalStart(viewer);observations.manualVideoPixels=await provePixels(viewer);observations.manualVideoLive=await proveMutedVideoWithLive(viewer);observations.videoControls=await exerciseFiniteControls(viewer,'video');observations.videoControlsLive=await proveMutedVideoWithLive(viewer);
   const markAt=await viewer.evaluate(()=>performance.now());await viewer.locator('#video-seek').focus();await viewer.keyboard.press('End');await wait(viewer,t=>audioNowProbe.events.some(x=>x.id==='clip-player'&&x.type==='ended'&&x.at>t),markAt,65000);await waitMs(1500);
   assert(await viewer.locator('#programme-live-audio').evaluate(e=>!e.paused&&!e.muted),'live audio must continue after manual video ends');observations.manualVideoEndLive=await proveTone(viewer,'programme-live-audio');observations.manualVideoInterval=await verifyVideoInterval(viewer,interval);
  });
  await check('manual-audio-does-not-return',async()=>{
-  const button=viewer.locator('li[data-entry-type="audio"] [data-action="listen"]').first();await button.waitFor({state:'visible',timeout:Math.min(45000,remaining())});await button.click();
+  const button=await openManualAction(viewer,'li[data-entry-type="audio"] [data-action="listen"]','manual-audio',45000);await button.click();
   if(await viewer.locator('#audio-resume').isVisible())await viewer.click('#audio-resume');
   await wait(viewer,()=>{const a=document.querySelector('#clip-audio-player');return a.readyState>=2&&!a.paused&&!a.muted&&document.querySelector('#programme-live-audio').paused},null,45000);observations.manualAudioTone=await proveTone(viewer,'clip-audio-player');observations.audioControls=await exerciseFiniteControls(viewer,'audio');
   const markAt=await viewer.evaluate(()=>performance.now());await viewer.locator('#audio-seek').focus();await viewer.keyboard.press('End');await wait(viewer,t=>audioNowProbe.events.some(x=>x.id==='clip-audio-player'&&x.type==='ended'&&x.at>t),markAt,65000);await waitMs(1200);assert(await viewer.locator('#programme-live-audio').evaluate(e=>e.paused));

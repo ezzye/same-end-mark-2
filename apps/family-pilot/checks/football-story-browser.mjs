@@ -6,6 +6,9 @@ import { readFile, writeFile, readdir, chmod } from "node:fs/promises";
 import { createControlServer } from "../server.mjs";
 import { launchResourceBrowser as launchOwnedBrowser } from "./owned-resource-browser.mjs";
 import { ASR_HTTP_ASSETS } from "../asr-assets.mjs";
+import {validateCommentaryInput} from "../commentary-contract.mjs";
+import {validateClipCaptionInput} from "../clip-caption-contract.mjs";
+import {validateEventSelectionInput} from "../event-selection-contract.mjs";
 import { inspectFixtureWave } from "./fixture-wave.mjs";
 // Inputs and release integrity.
 const executablePath = process.env.PILOT_BROWSER, version = process.env.PILOT_VERSION, reportPath = process.env.PILOT_REPORT, publicMode = process.env.PILOT_PUBLIC === "1";
@@ -18,12 +21,15 @@ let providerCalls = 0, aiPosts = 0, aiUrl;
 const requests = [], requestTimes = [];
 const runStartedAt=Date.now();
 // Deterministic local provider; public mode uses the configured owned gateway.
-const control = publicMode ? void 0 : createControlServer({ testMode: true, maxPeers: 8, iceServers: [], commentaryGenerate: async ({ transcripts }) => {
+const control = publicMode ? void 0 : createControlServer({ testMode: true, maxPeers: 8, iceServers: [], commentaryGenerate: async ({ transcripts, purpose }) => {
   providerCalls++;
+  if (purpose === "event-selection") return {event:null};
   const t = transcripts[0];
   return { text: "The sampled speech describes the fictional match.", model: "deepseek-flash", evidence: [{ id: t.id, revision: t.revision, quote: t.text.slice(0, Math.min(100, t.text.length)) }] };
 } });
 const pages = [], contexts = [], checks = {}, errors = [], observations = {};
+const aiShape={counts:{commentary:0,"clip-caption":0,"event-selection":0,other:0},records:[],overflow:0};observations.aiShape=aiShape;
+function recordAiShape(body){const known=["purpose","requestId","roomId","sourceKey","transcripts"],purpose=["commentary","clip-caption","event-selection"].includes(body?.purpose??"commentary")?(body?.purpose??"commentary"):"other",keys=body&&typeof body==="object"&&!Array.isArray(body)?Object.keys(body).slice(0,12).map(k=>known.includes(k)?k:"other"):[];aiShape.counts[purpose]++;if(aiShape.records.length<32)aiShape.records.push({purpose,keys,transcriptCount:Array.isArray(body?.transcripts)?body.transcripts.length:null});else aiShape.overflow++}
 let base, secret, owned, audit, failure, source, selectedClipId, selectedManifestHash, stage = "setup";
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const enter = (name) => {
@@ -210,20 +216,22 @@ try {
     await p.route((u2) => u2.href === aiUrl, async (route) => {
       const r = route.request();
       if (r.method() === "OPTIONS") return route.continue();
-      if (r.method() !== "POST" || i !== 0 || ++aiPosts > 4) {
+      if (r.method() !== "POST" || i !== 0 || ++aiPosts > 8) {
         errors.push("ai-request-limit");
         return route.abort();
       }
-      try {
-        const b = JSON.parse(r.postData() || "");
+      let parsed=false;try {
+        const b = JSON.parse(r.postData() || "");recordAiShape(b);parsed=true;
         assert(["requestId,roomId,sourceKey,transcripts", "purpose,requestId,roomId,sourceKey,transcripts"].includes(Object.keys(b).sort().join(",")));
-        b.purpose ??= "commentary";
-        assert(["clip-caption", "commentary"].includes(b.purpose));
+        if(!Object.hasOwn(b,"purpose")) b.purpose="commentary";
+        assert(["clip-caption", "commentary", "event-selection"].includes(b.purpose));
+        const isEvent=b.purpose==="event-selection";assert(requests.filter(x=>(x.purpose==="event-selection")===isEvent).length<4);
+        (b.purpose==="clip-caption"?validateClipCaptionInput:isEvent?validateEventSelectionInput:validateCommentaryInput)(b.transcripts,b.roomId,b.sourceKey);
         assert(Array.isArray(b.transcripts) && b.transcripts.length >= 1 && b.transcripts.length <= (b.purpose === "clip-caption" ? 2 : 6));
         assert(b.transcripts.every((t) => typeof t.text === "string" && t.text && !/story-private-marker/.test(t.text)));
         requests.push(b);requestTimes.push(Date.now());
       } catch {
-        errors.push("ai-request-shape");
+        if(!parsed)recordAiShape(null);errors.push("ai-request-shape");
         return route.abort();
       }
       return route.continue();
@@ -289,6 +297,11 @@ try {
   }
   for (const p of [host, auto, pictures]) for (const text of ["story-private-marker: What a save.", "story-private-marker: The match is close."]) await p.locator('li[data-entry-type="text"]').filter({ hasText: text }).waitFor({ timeout: 3e4 });
   for (const p of [auto, pictures]) await p.locator('li[data-entry-type="match"]').filter({ hasText: "story-private-marker: Green United press forward." }).waitFor({ timeout: 3e4 });
+  // This fixture typed chat, so explicitly return to watching before assessing automatic goal playback.
+  enter("return-to-watching-after-chat");
+  await auto.evaluate(()=>{const trace=window.returnToWatchingTrace={armed:false,latestTrusted:false,latestAt:null,afterTrustedActions:0};for(const kind of ['click','pointerdown','keydown','wheel'])document.addEventListener(kind,e=>{if(!e.isTrusted)return;if(trace.armed)trace.afterTrustedActions++;if(kind==='click'&&e.target?.closest?.('#timeline-latest')&&!trace.armed){trace.armed=true;trace.latestTrusted=true;trace.latestAt=performance.now()}},{capture:true,passive:true})});
+  const latest=auto.locator('#timeline-latest');assert(await latest.isVisible()&&await latest.isEnabled(),'Go to latest must be visible and enabled');await auto.bringToFront();await latest.click();
+  const returnIntent=await auto.evaluate(()=>({...window.returnToWatchingTrace}));assert(returnIntent.armed&&returnIntent.latestTrusted&&Number.isFinite(returnIntent.latestAt)&&returnIntent.afterTrustedActions===0,'trusted return to watching missing');observations.returnToWatchingAfterChat={intent:'trusted-go-latest',latestTrusted:true,scope:'automatic goal playback after explicit return to watching'};
   // Require both an overlapping capture window and clip-bound audio evidence.
   enter("goal");
   await auto.waitForFunction(() => [...document.querySelectorAll('li[data-entry-type="clip"]')].some((e) => /audio hint: (?:goal|score)/i.test(e.textContent)), null, { timeout: 11e4 });
@@ -305,6 +318,7 @@ try {
   await card(auto, id).waitFor({ timeout: 3e4 });
   await auto.waitForSelector(`li[data-clip-id="${id}"][data-local=true]`, { timeout: 6e4 });
   await auto.waitForFunction(() => document.querySelector("#clip-player").currentTime > 0.5, { timeout: 3e4 });
+  const afterGoalIntent=await auto.evaluate(()=>({...window.returnToWatchingTrace}));assert(afterGoalIntent.latestTrusted&&afterGoalIntent.afterTrustedActions===0,"viewer acted between Go to latest and automatic goal playback");observations.returnToWatchingAfterChat.noFurtherViewerActions=true;
   // Pick a signed frame by its parent binding and offset, then require the DOM
   // row's version and rendered offset to identify that same frame uniquely.
   await pictures.waitForFunction(({clipId,hash})=>storyProbe.received.some(m=>['clip-still-card','clip-still-v2-card'].includes(m.type)&&m.clipId===clipId&&m.manifestSha256===hash&&Number.isSafeInteger(m.atMs)),{clipId:id,hash:signedCard.manifest.sha256},{timeout:30000});
@@ -346,7 +360,7 @@ try {
   await auto.waitForFunction(() => document.querySelectorAll('li[data-entry-type="commentary"]').length >= 2, null, { timeout: 2e5 });
   await host.uncheck("#commentary-opt-in");
   await host.uncheck("#clip-caption-opt-in");
-  assert(aiPosts >= 3 && aiPosts <= 4);
+  const regularAiPosts=requests.filter(x=>x.purpose!=="event-selection").length;assert(regularAiPosts >= 3 && regularAiPosts <= 4);assert(aiPosts===requests.length&&aiPosts<=8);
   assert(requests.some((x) => x.purpose === "clip-caption") && requests.filter((x) => x.purpose === "commentary").length >= 2);
   if (!publicMode) assert.equal(providerCalls, aiPosts);
   const evidence = await host.evaluate(() => storyProbe.outgoing.filter((x) => x.type === "ai-commentary" || x.type === "ai-clip-caption"));
@@ -396,7 +410,9 @@ try {
   await pictures.locator(`li[data-entry-type="image"][data-parent-clip-id="${id}"] img.clip-picture[src]`).waitFor({ timeout: 3e4 });
   assert.equal(await pictures.evaluate(() => storyProbe.urls.filter((x) => x.type === "video/mp4").length), 0);
   assert((await pictures.locator("#match-context").textContent()).includes("Green United 2 \u2013 1 Blue City"));
-  await replay(pictures, id).locator("[data-action=play]").click();
+  const replayCard = replay(pictures, id);
+  if (!(await replayCard.locator("details").first().evaluate((e) => e.open))) await replayCard.getByText("Replay details", { exact: true }).click();
+  await replayCard.locator("[data-action=play]").click();
   await pictures.waitForSelector(`li[data-clip-id="${id}"][data-local=true]`, { timeout: 6e4 });
   checks.replayContextAndManualPictureChoice = true;
   // Save private visual evidence and verify cleanup.
@@ -480,7 +496,7 @@ try {
   if (control) await bounded(control.close()).catch(() => errors.push("server-cleanup"));
 }
 const after = await hashes(), unchanged = JSON.stringify(before) === JSON.stringify(after), required = ["onePicker", "captureOverlapsKnownScene", "pictureDecodedAndBound", "sceneClipAudioEvidence", "sceneAutomaticallyWatchedAndPictureOnly", "manualScoreAndEditorial", "aiEvidenceBoundToCard", "replayContextAndManualPictureChoice", "layouts", "stopAndPrivacy"];
-const report = { passed: !failure && required.every((k) => checks[k] === true) && errors.length === 0 && audit?.passed && unchanged, publicMode, checks, observations, failure, errors, inputsUnchanged: unchanged, before, after, audit, scope: "One owned Chrome on one Mac; locally generated fictional audio and canvas; private peer story with default automatic local speech recognition and bounded text-only AI. No physical device, separate network, real programme, or strict gesture acceptance.", physicalDevices: false, separateNetworks: false };
+const report = { passed: !failure && required.every((k) => checks[k] === true) && errors.length === 0 && audit?.passed && unchanged, publicMode, checks, observations, failure, errors, inputsUnchanged: unchanged, before, after, audit, scope: "One owned Chrome on one Mac; locally generated fictional audio and canvas; private peer story with default automatic local speech recognition and bounded text-only AI; automatic goal playback follows an explicit trusted Return to Watching after chat. No physical device, separate network, real programme, or strict gesture acceptance.", physicalDevices: false, separateNetworks: false };
 await writeFile(reportPath, JSON.stringify(report, null, 2) + "\n", { mode: 384 });
 console.log(JSON.stringify({ passed: report.passed, checks, failure, errors, inputsUnchanged: unchanged, normalCleanup: audit?.passed }));
 if (!report.passed) process.exitCode = 1;

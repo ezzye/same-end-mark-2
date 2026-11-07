@@ -12,6 +12,7 @@ import {checkAiCaption} from './caption-presentation-assertions.mjs';
 import {inspectFixtureWave} from './fixture-wave.mjs';
 import {validateCommentaryInput} from '../commentary-contract.mjs';
 import {validateClipCaptionInput} from '../clip-caption-contract.mjs';
+import {validateEventSelectionInput} from '../event-selection-contract.mjs';
 
 const executablePath=process.env.PILOT_BROWSER,version=process.env.PILOT_VERSION,reportPath=process.env.PILOT_REPORT,shaped=process.env.PILOT_SHAPED==='1',directorMode=process.env.PILOT_DIRECTOR==='1',requireGesture=process.env.PILOT_REQUIRE_GESTURE==='1',captionQa=process.env.PILOT_CAPTION_QA==='1';
 const captionRetryQa=process.env.PILOT_CAPTION_RETRY_QA==='1';
@@ -29,11 +30,15 @@ const files=[...new Set([...await walk('src'),...await walk('dist'),...await wal
 const hashes=async()=>Object.fromEntries(await Promise.all(files.map(async f=>[f,hash(await readFile(f))])));
 let before;const checks={}, observations={}, errors=[], contexts=[], pages=[], requests=[],retryResponses=[],retryResponseTasks=[],retryCompletions=[];
 let owner,server,audit,failure,stage='preflight',source,providerCalls=0,sampleTimer,sampling=false,reviewGuard;
-const provider={initialized:false,attempts:0,results:0,errors:0,requestPurposes:{commentary:0,'clip-caption':0},requestRejected:0};
+const provider={initialized:false,attempts:0,results:0,errors:0,requestPurposes:{commentary:0,'clip-caption':0,'event-selection':0},requestRejected:0};
+const aiShape={counts:{commentary:0,'clip-caption':0,'event-selection':0,other:0},records:[],overflow:0};observations.aiShape=aiShape;
+function recordAiShape(body){const known=['purpose','requestId','roomId','sourceKey','transcripts'],purpose=['commentary','clip-caption','event-selection'].includes(body?.purpose??'commentary')?(body?.purpose??'commentary'):'other',keys=body&&typeof body==='object'&&!Array.isArray(body)?Object.keys(body).slice(0,12).map(k=>known.includes(k)?k:'other'):[];aiShape.counts[purpose]++;if(aiShape.records.length<32)aiShape.records.push({purpose,keys,transcriptCount:Array.isArray(body?.transcripts)?body.transcripts.length:null});else aiShape.overflow++}
 const providerSnapshot=()=>provider.initialized?{...provider,requestPurposes:{...provider.requestPurposes}}:{initialized:false,attempts:null,results:null,errors:null,requestPurposes:null,requestRejected:null};
 const runLimit=shaped?230000:235000,deadline=Date.now()+runLimit;
 const remaining=()=>Math.max(1,deadline-Date.now());
 const enter=s=>{stage=s;console.log(JSON.stringify({stage:s,elapsedMs:runLimit-remaining()}))};
+// A manual Join may already enable sound; make the next Enable gesture explicit.
+async function normalizeMuteThenEnable(p){const button=p.locator('#stream-sound'),initial=await button.getAttribute('aria-pressed');assert(['true','false'].includes(initial));if(initial==='true'){await button.click();assert.equal(await button.getAttribute('aria-pressed'),'false')}await button.click();assert.equal(await button.getAttribute('aria-pressed'),'true')}
 async function bounded(p,ms=remaining()){let timer;try{return await Promise.race([p,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('deadline')),Math.min(ms,remaining()))})])}finally{clearTimeout(timer)}}
 // Diagnostics and cleanup have their own budget, including after the run deadline.
 async function independent(p,ms=3000){let timer;try{return await Promise.race([p,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('diagnostic deadline')),ms)})])}finally{clearTimeout(timer)}}
@@ -61,7 +66,7 @@ try{
  }
  const wave=await readFile('checks/fixtures/fictional-football-72s.wav');observations.fixtureAudio=inspectFixtureWave(wave);
  const control=createControlServer({testMode:true,maxPeers:8,iceServers:[],commentaryGenerate:async({transcripts,purpose})=>{
-  providerCalls++;provider.attempts++;try{const t=transcripts[0];assert(t?.id&&t.text);if(captionRetryQa&&purpose==='clip-caption'&&!provider.retryFaultInjected){provider.retryFaultInjected=true;throw Error('local generated caption fault')}provider.results++;
+  providerCalls++;provider.attempts++;try{const t=transcripts[0];assert(t?.id&&t.text);if(captionRetryQa&&purpose==='clip-caption'&&!provider.retryFaultInjected){provider.retryFaultInjected=true;throw Error('local generated caption fault')}provider.results++;if(purpose==='event-selection')return {event:null};
   return {text:'The sampled speech describes the fictional match.',model:'deepseek-flash',evidence:[{id:t.id,revision:t.revision,quote:t.text.slice(0,Math.min(100,t.text.length))}]};}catch(error){provider.errors++;throw error}
  }});server=control;
  await bounded(new Promise((resolve,reject)=>{control.server.once('error',reject);control.server.listen(0,'127.0.0.1',resolve)}));provider.initialized=true;
@@ -161,16 +166,16 @@ try{
   });
   await p.route(u=>u.href===aiUrl,async route=>{
    if(route.request().method()==='OPTIONS')return route.continue();
-   try{
-    assert(host&&route.request().method()==='POST');const body=JSON.parse(route.request().postData()||'');
+   let parsed=false;try{
+    assert(host&&route.request().method()==='POST');const body=JSON.parse(route.request().postData()||'');recordAiShape(body);parsed=true;
     assert(['requestId,roomId,sourceKey,transcripts','purpose,requestId,roomId,sourceKey,transcripts'].includes(Object.keys(body).sort().join(',')));
-    assert(['commentary','clip-caption'].includes(body.purpose||'commentary'));
-    const validated=(body.purpose==='clip-caption'?validateClipCaptionInput:validateCommentaryInput)(body.transcripts,body.roomId,body.sourceKey);
+    const purpose=Object.hasOwn(body,'purpose')?body.purpose:'commentary';assert(['commentary','clip-caption','event-selection'].includes(purpose));
+    const validated=(purpose==='clip-caption'?validateClipCaptionInput:purpose==='event-selection'?validateEventSelectionInput:validateCommentaryInput)(body.transcripts,body.roomId,body.sourceKey);
     assert(validated.every(t=>typeof t.text==='string'&&!t.text.includes('auto-private-marker')));
     assert(validated.reduce((n,t)=>n+t.text.trim().split(/\s+/).length,0)<=500);
     assert(!/audio\/(?:wav|mp4)|video\/|image\/|base64/i.test(JSON.stringify(body)));
-    if((captionRetryQa||speechReviewQa)&&requests.length>=256)throw Error('request observation limit');provider.requestPurposes[body.purpose||'commentary']++;requests.push(captionRetryQa&&body.purpose==='clip-caption'?{purpose:body.purpose,requestId:body.requestId,clipId:body.transcripts[0].clipId,proofBytes:JSON.stringify(body.transcripts),at:Date.now()}:{purpose:body.purpose||'commentary',...(captionRetryQa||speechReviewQa?{at:Date.now()}:{}),transcripts:body.transcripts.map(t=>({id:t.id,revision:t.revision,text:t.text}))});
-   }catch{provider.requestRejected++;errors.push('ai-request-shape');return route.abort()}
+    if((captionRetryQa||speechReviewQa)&&requests.length>=256)throw Error('request observation limit');provider.requestPurposes[purpose]++;requests.push(captionRetryQa&&body.purpose==='clip-caption'?{purpose:body.purpose,requestId:body.requestId,clipId:body.transcripts[0].clipId,proofBytes:JSON.stringify(body.transcripts),at:Date.now()}:{purpose,...(captionRetryQa||speechReviewQa?{at:Date.now()}:{}),transcripts:body.transcripts.map(t=>({id:t.id,revision:t.revision,text:t.text}))});
+   }catch{if(!parsed)recordAiShape(null);provider.requestRejected++;errors.push('ai-request-shape');return route.abort()}
    return route.continue();
   });
   await bounded(p.goto(base));await p.waitForFunction(()=>!document.querySelector('#start-chat').disabled,null,{timeout:remaining()});return p;
@@ -185,7 +190,7 @@ try{
  for(const p of [host,viewer])await p.waitForFunction(()=>document.querySelector('#chat-status')?.textContent.startsWith('1 chat connection')&&!document.querySelector('#chat-send').disabled,null,{timeout:remaining()});
  assert.deepEqual(observations.modelRequests,{host:0,viewer:0});checks.noEarlyModel=true;
  void sampleAll();sampleTimer=setInterval(()=>void sampleAll(),5000);
- if(shaped){assert(await viewer.locator('#stream-sound').isEnabled());await viewer.click('#stream-sound');}
+ if(shaped){assert(await viewer.locator('#stream-sound').isEnabled());await normalizeMuteThenEnable(viewer);}
  await host.fill('#chat-text','auto-private-marker');await host.click('#chat-send');
  source=await contexts[0].newPage();
  const texture=shaped?`const n=document.createElement('canvas');n.width=160;n.height=90;const nx=n.getContext('2d'),pixels=nx.createImageData(160,90);let seed=123456789,lastNoise=-1;function noise(t){const frame=Math.floor(t*8);if(frame!==lastNoise){lastNoise=frame;for(let i=0;i<pixels.data.length;i+=4){seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;const z=seed>>>0;pixels.data[i]=z&255;pixels.data[i+1]=(z>>>8)&255;pixels.data[i+2]=(z>>>16)&255;pixels.data[i+3]=255}nx.putImageData(pixels,0,0)}c.drawImage(n,320,200,640,360)}`:`function noise(){}`;
@@ -286,7 +291,7 @@ try{
  enter('decode');
  const visual=await viewer.evaluate(async()=>{const v=document.querySelector('#clip-player'),c=document.createElement('canvas');c.width=64;c.height=36;const x=c.getContext('2d');x.drawImage(v,0,0,64,36);const first=x.getImageData(0,0,64,36).data,a=v.currentTime;await new Promise(r=>setTimeout(r,1200));x.drawImage(v,0,0,64,36);const second=x.getImageData(0,0,64,36).data;let diff=0,range=0;for(let i=0;i<first.length;i+=4){diff+=Math.abs(first[i]-second[i])+Math.abs(first[i+1]-second[i+1])+Math.abs(first[i+2]-second[i+2]);range=Math.max(range,first[i],first[i+1],first[i+2])}return {a,b:v.currentTime,diff,range,width:v.videoWidth,height:v.videoHeight}});
  assert(visual.width>0&&visual.height>0&&visual.b>visual.a&&visual.diff>100&&visual.range>30);observations.video=visual;checks.videoPixels=true;
- enter('sound');assert(await viewer.locator('#stream-sound').isEnabled());await viewer.click('#stream-sound');
+ enter('sound');assert(await viewer.locator('#stream-sound').isEnabled());await normalizeMuteThenEnable(viewer);
  await viewer.waitForFunction(()=>{const a=document.querySelector('#programme-live-audio');return !!a.currentSrc&&!a.paused&&!a.muted&&a.readyState>=2},null,{timeout:remaining(),polling:100});
  const sound=await viewer.evaluate(async()=>{const p=autoProbe,a=p.liveAudio,v=document.querySelector('#clip-player'),live=document.querySelector('#programme-live-audio'),earlier=document.querySelector('#clip-audio-player');if(!a)return {rms:0,state:p.context?.state};const values=new Float32Array(a.fftSize),before={videoTime:v.currentTime,frames:v.getVideoPlaybackQuality().totalVideoFrames,videoSrc:v.currentSrc,liveTime:live.currentTime,liveSrc:live.currentSrc};let max=0,concurrent=0;for(let k=0;k<30;k++){a.getFloatTimeDomainData(values);let sum=0;for(const x of values)sum+=x*x;const rms=Math.sqrt(sum/values.length);max=Math.max(max,rms);if(rms>.001&&v.muted&&!v.paused&&!live.muted&&!live.paused&&(earlier.paused||earlier.ended))concurrent++;await new Promise(r=>setTimeout(r,100))}return {rms:max,state:p.context.state,videoMuted:v.muted,videoPlaying:!v.paused,videoAdvanced:v.currentSrc===before.videoSrc&&v.currentTime>before.videoTime+.3&&v.getVideoPlaybackQuality().totalVideoFrames>=before.frames+5,liveUnmuted:!live.muted&&!live.paused,liveAdvanced:!!before.liveSrc&&live.currentSrc===before.liveSrc&&live.currentTime>before.liveTime+.3,concurrentSamples:concurrent}});
  assert(sound.videoMuted&&sound.videoPlaying&&sound.videoAdvanced&&sound.liveUnmuted&&sound.liveAdvanced&&sound.concurrentSamples>=3);assert.equal(sound.state,'running');assert(sound.rms>0.001);observations.sound=sound;checks.videoAudio=true;

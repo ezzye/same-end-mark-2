@@ -100,12 +100,16 @@ try {
       assert.equal(hash(Buffer.from(await r.arrayBuffer())),hash(await readFile(file)),'served release differs from reviewed file');
     }
   }
+  // Compile the frozen geometry helper before launching Chrome. Context init
+  // installs the code before app navigation without changing the application's CSP.
+  const viewportScript=await build({entryPoints:['src/readable-viewport.ts'],bundle:true,format:'iife',globalName:'sameEndReaderGeometry',platform:'browser',write:false});
   const title='Same End Card Stream Synthetic Fixture 20261104';
   owned=await launchOwnedBrowser({executablePath,version,label:'card-stream',
     autoplayPolicy:'document-user-activation-required',args:[`--auto-select-tab-capture-source-by-title=${title}`]});
   async function makePage(index){
     const context=await owned.browser.newContext(index===1?{viewport:{width:375,height:812},isMobile:true,hasTouch:true}:{viewport:{width:1200,height:900}});
     contexts.push(context);
+    if(index===1)await context.addInitScript({content:viewportScript.outputFiles[0].text});
     await context.addInitScript(()=>{
       const p=window.streamProbe={captures:[],clones:[],microphone:0,urls:[],revoked:[],plays:[],soundClicks:[],resumeClicks:[],sockets:[],privateSignalling:0};
       const clone=MediaStreamTrack.prototype.clone, streamClone=MediaStream.prototype.clone;
@@ -194,11 +198,25 @@ try {
   checks.firstVideoVisibleMutedAndAdvancing=true;
 
   stage='sound';
-  const liveBeforeSound=await viewer.evaluate(()=>{const a=document.querySelector('#programme-live-audio');return {paused:a.paused,muted:a.muted,ready:a.readyState}});
+  const soundState=()=>({pressed:document.querySelector('#stream-sound').getAttribute('aria-pressed'),live:(()=>{const a=document.querySelector('#programme-live-audio');return {paused:a.paused,muted:a.muted,ready:a.readyState,time:a.currentTime}})(),video:(()=>{const v=document.querySelector('#clip-player');return {paused:v.paused,muted:v.muted,time:v.currentTime}})(),lastClick:streamProbe.soundClicks.at(-1)??null,clickCount:streamProbe.soundClicks.length,playCount:streamProbe.plays.length,plays:streamProbe.plays.slice(-20)});
+  observations.soundNormalization={initial:await viewer.evaluate(soundState)};
+  assert(['true','false'].includes(observations.soundNormalization.initial.pressed),'sound preference state unavailable');
+  if(observations.soundNormalization.initial.pressed==='true'){
+    await viewer.click('#stream-sound');
+    observations.soundNormalization.afterMute=await viewer.evaluate(soundState);
+    assert(observations.soundNormalization.afterMute.lastClick?.trusted&&observations.soundNormalization.afterMute.clickCount===observations.soundNormalization.initial.clickCount+1,'normalizing mute click must be a new trusted gesture');
+    assert.equal(observations.soundNormalization.afterMute.pressed,'false','normalizing mute did not turn sound off');
+    assert(observations.soundNormalization.afterMute.live.muted,'normalizing mute did not mute live sound');
+  }
+  const beforeEnable=await viewer.evaluate(soundState);observations.soundNormalization.beforeEnable=beforeEnable;
+  assert(beforeEnable.pressed==='false'&&beforeEnable.live.muted,'live sound must be muted before the explicit enable gesture');
   await viewer.click('#stream-sound');
-  const gesture=await viewer.evaluate(()=>({click:streamProbe.soundClicks.at(-1),plays:streamProbe.plays}));
-  assert(gesture.click?.trusted,'sound click must be trusted');
-  assert((!liveBeforeSound.paused&&liveBeforeSound.muted)||gesture.plays.some(x=>x.id==='programme-live-audio'&&x.inSoundClick),'trusted sound click must unmute already playing live audio or synchronously start it');observations.liveBeforeSound=liveBeforeSound;
+  const gesture=await viewer.evaluate(before=>({click:streamProbe.soundClicks.at(-1),clickCount:streamProbe.soundClicks.length,newPlays:streamProbe.plays.slice(before.playCount)}),beforeEnable);
+  observations.soundNormalization.afterEnable=await viewer.evaluate(soundState);observations.soundNormalization.enableGesture=gesture;
+  assert(gesture.click?.trusted&&gesture.clickCount===beforeEnable.clickCount+1,'enable sound click must be a new trusted gesture');
+  assert.equal(observations.soundNormalization.afterEnable.pressed,'true','enable sound did not turn sound on');
+  assert((!beforeEnable.live.paused&&beforeEnable.live.muted)||gesture.newPlays.some(x=>x.id==='programme-live-audio'&&x.inSoundClick),'trusted sound click must unmute already playing live audio or synchronously start it');
+  observations.liveBeforeSound=beforeEnable.live;
   await viewer.evaluate(async()=>{const v=document.querySelector('#programme-live-audio'),c=new AudioContext(),a=c.createAnalyser();a.fftSize=2048;c.createMediaElementSource(v).connect(a);a.connect(c.destination);await c.resume();window.streamTone={c,a}});
   await viewer.waitForFunction(()=>{const a=window.streamTone.a,b=new Float32Array(a.fftSize);a.getFloatTimeDomainData(b);const rms=Math.sqrt(b.reduce((n,v)=>n+v*v,0)/b.length);window.streamTone.max=Math.max(window.streamTone.max||0,rms);return rms>.01},null,{timeout:5000});
   observations.decodedToneRms=await viewer.evaluate(()=>streamTone.max);
@@ -208,7 +226,7 @@ try {
   stage='preserve-view';
   // Explicit wheel-last reading intent: centre this same muted video, with real input.
   assert(await viewer.evaluate(()=>{const v=document.querySelector('#clip-player');return !v.paused&&!v.ended&&v.muted}), 'muted clip must still be active before reader-preservation check');
-  const viewportScript=await build({entryPoints:['src/readable-viewport.ts'],bundle:true,format:'iife',globalName:'sameEndReaderGeometry',platform:'browser',write:false});await viewer.addScriptTag({content:viewportScript.outputFiles[0].text});
+  assert.equal(await viewer.evaluate(()=>typeof window.sameEndReaderGeometry?.readableViewport),'function','preinstalled readable viewport helper unavailable');
   await viewer.locator('#room-timeline').focus();
   const wheelStart=await viewer.evaluate(()=>{window.savedVideo=document.querySelector('#clip-player');window.savedVideoUrl=savedVideo.src;window.readerTrustedWheels=0;document.addEventListener('wheel',e=>{if(e.isTrusted)window.readerTrustedWheels++},{capture:true});return {windowY:scrollY,timelineY:document.querySelector('#room-timeline').scrollTop}});
   const readerGeometry=()=>viewer.evaluate(()=>{const v=document.querySelector('#clip-player'),r=v.getBoundingClientRect(),b=window.sameEndReaderGeometry.readableViewport(document.querySelector('#room-timeline')),x=innerWidth/2,y=(b.top+b.bottom)/2,bounds={top:b.top,bottom:b.bottom,left:b.left,right:b.right},inside=r.left<=x&&r.right>=x&&r.top<=y&&r.bottom>=y,pointVideo=document.elementFromPoint(x,y)===v;return {samePlayer:v===savedVideo,sameSource:v.src===savedVideoUrl,connected:v.isConnected,playing:!v.paused&&!v.ended,muted:v.muted,focused:document.activeElement===document.querySelector('#room-timeline'),visible:r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight,centreHit:inside&&pointVideo,pointVideo,bounds,top:r.top,bottom:r.bottom,videoCentre:(r.top+r.bottom)/2,viewportCentre:y,centreX:x,viewportHeight:innerHeight,windowY:scrollY,timelineY:document.querySelector('#room-timeline').scrollTop,trustedWheels:window.readerTrustedWheels}});

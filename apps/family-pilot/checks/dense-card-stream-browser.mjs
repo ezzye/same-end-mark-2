@@ -213,11 +213,25 @@ try {
   checks.firstVideoVisibleMutedAndAdvancing=true;
 
   stage='sound';
-  const liveBeforeSound=await viewer.evaluate(()=>{const a=document.querySelector('#programme-live-audio');return {paused:a.paused,muted:a.muted,ready:a.readyState}});
+  const soundState=()=>({pressed:document.querySelector('#stream-sound').getAttribute('aria-pressed'),live:(()=>{const a=document.querySelector('#programme-live-audio');return {paused:a.paused,muted:a.muted,ready:a.readyState,time:a.currentTime}})(),video:(()=>{const v=document.querySelector('#clip-player');return {paused:v.paused,muted:v.muted,time:v.currentTime}})(),lastClick:streamProbe.soundClicks.at(-1)??null,clickCount:streamProbe.soundClicks.length,playCount:streamProbe.plays.length,plays:streamProbe.plays.slice(-20)});
+  observations.soundNormalization={initial:await viewer.evaluate(soundState)};
+  assert(['true','false'].includes(observations.soundNormalization.initial.pressed),'sound preference state unavailable');
+  if(observations.soundNormalization.initial.pressed==='true'){
+    await viewer.click('#stream-sound');
+    observations.soundNormalization.afterMute=await viewer.evaluate(soundState);
+    assert(observations.soundNormalization.afterMute.lastClick?.trusted&&observations.soundNormalization.afterMute.clickCount===observations.soundNormalization.initial.clickCount+1,'normalizing mute click must be a new trusted gesture');
+    assert.equal(observations.soundNormalization.afterMute.pressed,'false','normalizing mute did not turn sound off');
+    assert(observations.soundNormalization.afterMute.live.muted,'normalizing mute did not mute live sound');
+  }
+  const beforeEnable=await viewer.evaluate(soundState);observations.soundNormalization.beforeEnable=beforeEnable;
+  assert(beforeEnable.pressed==='false'&&beforeEnable.live.muted,'live sound must be muted before the explicit enable gesture');
   await viewer.click('#stream-sound');
-  const gesture=await viewer.evaluate(()=>({click:streamProbe.soundClicks.at(-1),plays:streamProbe.plays}));
-  assert(gesture.click?.trusted,'sound click must be trusted');
-  assert((!liveBeforeSound.paused&&liveBeforeSound.muted)||gesture.plays.some(x=>x.id==='programme-live-audio'&&x.inSoundClick),'trusted sound click must unmute already playing live audio or synchronously start it');observations.liveBeforeSound=liveBeforeSound;
+  const gesture=await viewer.evaluate(before=>({click:streamProbe.soundClicks.at(-1),clickCount:streamProbe.soundClicks.length,newPlays:streamProbe.plays.slice(before.playCount)}),beforeEnable);
+  observations.soundNormalization.afterEnable=await viewer.evaluate(soundState);observations.soundNormalization.enableGesture=gesture;
+  assert(gesture.click?.trusted&&gesture.clickCount===beforeEnable.clickCount+1,'enable sound click must be a new trusted gesture');
+  assert.equal(observations.soundNormalization.afterEnable.pressed,'true','enable sound did not turn sound on');
+  assert((!beforeEnable.live.paused&&beforeEnable.live.muted)||gesture.newPlays.some(x=>x.id==='programme-live-audio'&&x.inSoundClick),'trusted sound click must unmute already playing live audio or synchronously start it');
+  observations.liveBeforeSound=beforeEnable.live;
   await viewer.evaluate(async()=>{const v=document.querySelector('#programme-live-audio'),c=new AudioContext(),a=c.createAnalyser();a.fftSize=2048;c.createMediaElementSource(v).connect(a);a.connect(c.destination);await c.resume();window.streamTone={c,a}});
   await viewer.waitForFunction(()=>{const a=window.streamTone.a,b=new Float32Array(a.fftSize);a.getFloatTimeDomainData(b);const rms=Math.sqrt(b.reduce((n,v)=>n+v*v,0)/b.length);window.streamTone.max=Math.max(window.streamTone.max||0,rms);return rms>.01},null,{timeout:5000});
   observations.decodedToneRms=await viewer.evaluate(()=>streamTone.max);observations.firstConcurrent=await proveLiveUnderMutedVideo(viewer,440);checks.trustedSoundAndDecodedTone=true;

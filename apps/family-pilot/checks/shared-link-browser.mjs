@@ -103,6 +103,17 @@ async function restoreCheckpoint(name){
  if(observations.restore.checkpoints.length<32)observations.restore.checkpoints.push(record);else observations.restore.checkpointOverflow=true;
 }
 
+// Open each actual ancestor disclosure from outside in using its visible
+// summary. Never force a hidden button or set the disclosure state from JS.
+const openManualAction=async(page,selector,label,timeout)=>{
+ const detailsEvidence={label,atMs:runMs-remaining(),ancestors:null,opened:0,ready:false};(observations.manualActionDetails??=[]).push(detailsEvidence);
+ const button=page.locator(selector).first();await button.waitFor({state:'attached',timeout:Math.min(timeout,remaining())});
+ const ancestors=button.locator('xpath=ancestor::details');const count=await ancestors.count();detailsEvidence.ancestors=count;assert(count>0&&count<=8,'manual action disclosure ancestry unavailable');
+ for(let i=0;i<count;i++){
+  const details=ancestors.nth(i);if(await details.getAttribute('open')===null){const summary=details.locator(':scope > summary');assert.equal(await summary.count(),1,'disclosure must have one summary');await summary.waitFor({state:'visible',timeout:Math.min(timeout,remaining())});await summary.click({timeout:Math.min(timeout,remaining())});assert.notEqual(await details.getAttribute('open'),null,'disclosure did not open');detailsEvidence.opened++}
+ }
+ await button.waitFor({state:'visible',timeout:Math.min(timeout,remaining())});detailsEvidence.ready=true;return button;
+};
 const proveTone=async(page,id)=>{
  const before=await page.locator('#'+id).evaluate(e=>e.currentTime);await wait(page,({id,before})=>{const e=document.getElementById(id);return e&&!e.paused&&!e.muted&&e.currentTime>before+.5},{id,before},12000);await waitMs(800);
  const evidence=await page.evaluate(id=>{const p=audioNowProbe,s=p.samples.slice(-20).filter(x=>{const m=x.media.find(y=>y?.id===id),t=x.tone[id];return m&&!m.paused&&!m.muted&&t&&t.rms>.001&&Math.abs(t.peakHz-440)<25});return {toneSamples:s.length,maxRms:Math.max(0,...s.map(x=>x.tone[id].rms)),context:p.ctx?.state,analyserError:!!p.analyserError}},id);
@@ -280,7 +291,7 @@ try{
   observations.low.held={...held,candidate:{at:candidate.at,isNew:!before.hashes.includes(candidate.hash)}};
   const predicates={freshManifest:!before.hashes.includes(candidate.hash),critical:!!held.policy.policy.critical,waitingForCandidate:held.policy.viewer.automaticWait?.clipId===candidate.clipId,waitReason:held.policy.viewer.automaticWait?.reason==='live-audio-critical',directorReady:!held.policy.directorWaiting,viewerNotHeld:!held.policy.viewer.held,noManualIntent:!held.policy.viewer.manualIntent,noOwner:!held.policy.viewer.ownership,threeSeconds:held.observedAt-held.startedAt>=3000,interruptedAttemptsWereHealthyOrAbsent:observations.low.holdProgress.interruptedOverflow===0&&observations.low.holdProgress.interruptedRequests.every(r=>r.classification==='healthy-at-attempt'),noRequestsDuringEligibleHold:held.requestsDuring===0,requestAndCardTraceComplete:held.traceComplete};
   observations.low.predicates=predicates;for(const [name,passed] of Object.entries(predicates))assert(passed,`critical policy hold: ${name}`);
-  const button=viewer.locator(`li[data-entry-type="clip"][data-clip-id="${candidate.clipId}"] [data-action="play"]`);await button.waitFor({state:'visible',timeout:Math.min(15000,remaining())});
+  const button=await openManualAction(viewer,`li[data-entry-type="clip"][data-clip-id="${candidate.clipId}"] [data-action="play"]`,'critical-manual-video',15000);
   const beforeManual=await viewer.evaluate(id=>{const s=window.sameEndPilotTest?.sharedLinkState?.(),card=s?.clipRoom?.cards?.find(c=>c.clipId===id);return {manifestObserved:sharedLinkProbe.manifests.some(m=>m.clipId===id),memoryComplete:card?.memory?.complete??null,diskIndexed:card?.disk?.indexed??null}},candidate.clipId);observations.low.manualPrecondition=beforeManual;
   await button.evaluate(el=>{window.__sharedManualClick=null;el.addEventListener('click',e=>{if(e.isTrusted&&e.currentTarget===el)window.__sharedManualClick=performance.now()},{capture:true,once:true})});await button.click();
   const manual=await viewer.evaluate(id=>{const s=window.sameEndPilotTest?.sharedLinkState?.();return {clickedAt:window.__sharedManualClick,viewerManual:s?.viewer?.manualIntent??null,programmeManual:s?.programme?.selection?.id===id&&s?.programme?.selection?.origin==='manual'}},candidate.clipId);observations.low.manual=manual;assert(Number.isFinite(manual.clickedAt),'trusted manual click captured');assert(manual.viewerManual||manual.programmeManual,'manual selection registered');
@@ -353,7 +364,7 @@ try{
   assert(await viewer.locator('#programme-live-audio').evaluate(a=>a.paused));assert.equal(await viewer.evaluate(x=>sharedLinkProbe.gestureCount-x.gestures,paused),0,'viewer gesture during paused recovery');
   // Resume live and make a manual clip choice BEFORE the second deliberate fault.
   await viewer.click('#programme-back-live');await wait(viewer,()=>{const a=document.querySelector('#programme-live-audio');return !a.paused&&!a.muted},null,30000);
-  const manualButton=viewer.locator('li[data-entry-type="clip"] [data-action="play"]').first();await manualButton.waitFor({state:'visible',timeout:Math.min(15000,remaining())});await manualButton.click();
+  const manualButton=await openManualAction(viewer,'li[data-entry-type="clip"] [data-action="play"]','recovery-manual-video',15000);await manualButton.click();
   await wait(viewer,()=>{const v=document.querySelector('#clip-player'),a=document.querySelector('#programme-live-audio');return !v.paused&&v.muted&&v.readyState>=2&&!a.paused&&!a.muted},null,35000);
   const manualBefore=await proveMutedVideoWithLive(viewer);
   const manual=await viewer.evaluate(()=>{const p=audioNowProbe,a=p.pcs.filter(x=>x.kind==='audio'&&x.pc.connectionState==='connected'),last=p.verifiedAppends.at(-1),selection=window.sameEndPilotTest?.sharedLinkState?.().programme?.selection;if(a.length!==1||!last||selection?.kind!=='video'||selection.origin!=='manual')throw Error('manual fault preconditions unavailable');const x={pcs:p.pcs.length,gestures:sharedLinkProbe.gestureCount,at:performance.now(),binary:p.receivedBinary,verified:p.verifiedAppendCount,epoch:last.epochId,sequence:last.sequence,clipId:selection.id};a[0].pc.close();return x});
