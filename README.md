@@ -1,5 +1,7 @@
 # Same End Mark 2 — alpha
 
+![Same End alpha: continuous sound, delayed video moments and a private group](assets/readme/alpha-overview.svg)
+
 **Share the experience of a live browser tab with people you want beside you, even when a full video stream is too much for the connection.**
 
 Same End is moving from controlled testing into an **invitation-based alpha** at **[www.sameend.com](https://www.sameend.com/)**. It brings shared live sound, short video moments, pictures, transcripts, optional AI commentary and group chat into one private browser room.
@@ -12,7 +14,7 @@ Football is the first focus. The wider aim is to help friends, family, colleague
 
 ## Why try Same End?
 
-A live event is more enjoyable when you can react to it together. A conventional shared video stream can be demanding on the sharer's upload and each viewer's connection. Same End explores a different experience: **keep the shared sound and conversation going, and bring in pictures and video moments when delivery allows.**
+A live event is more enjoyable when you can react to it together. A conventional shared video stream can be demanding on the sharer's upload and each viewer's connection. Same End explores a different experience: **keep the shared sound going, deliver video clips next, and add pictures and words when capacity remains.**
 
 - **Stay involved on a constrained connection.** Continuous audio provides the thread of the event, with lighter pictures and words alongside it.
 - **See the moments that matter.** Automatically generated clips bring earlier action into the stream without asking the sharer to edit each one.
@@ -21,6 +23,18 @@ A live event is more enjoyable when you can react to it together. A conventional
 - **Help shape the product.** Real household networks, devices and reactions will tell us what laboratory checks cannot: whether this is easy, reliable and enjoyable.
 
 It is especially worth trying with a small group whose connections differ. The alpha is intended for a short, informal trial before relying on it for a whole match.
+
+## See the alpha
+
+![Two actual alpha screenshots: a football replay card and clip playback controls](assets/readme/alpha-screenshots.jpg)
+
+*Actual app screenshots from recorded trials: an archived football fixture in the 6 November replay UI (left), and generated test media in the 7 November playback UI (right). These are not a live room, a new match or a device-compatibility claim. Magenta areas in the test image conceal run-specific text. The replay image predates the latest live-audio controls.*
+
+## Audio first, video clips next
+
+![Priority diagram: continuous audio, then delayed video clips, then additional context; continuous video is the higher-bandwidth goal](assets/readme/delivery-priorities.svg)
+
+**Continuous audio is the foundation. Delayed VIDEO CLIPS are the next priority alongside that audio.** Pictures, transcripts and commentary add context after those priorities. A clip may temporarily take sound ownership during playback, then return to live audio. With enough capacity, the product goal is continuous video instead of audio-only delivery. The diagram describes that priority and goal; the alpha's current delivery heuristics do not yet enforce the complete hierarchy.
 
 ## What the alpha does
 
@@ -54,6 +68,10 @@ Share only content you are entitled to share. Browser capture does not bypass pr
 ## How it works technically
 
 The working application lives in [`apps/family-pilot`](apps/family-pilot/README.md). The repository also contains the wider Mark 2 architecture and qualification programme; those targets are distinct from released alpha behaviour.
+
+![Architecture diagram separating hosted control metadata from peer-to-peer audio, video clips and pictures](assets/readme/peer-architecture.svg)
+
+*Solid arrows show peer media; dashed lines show hosted control. Willing viewers can also forward verified media to other participants. The diagram is a simplified explanation of the current alpha, not a capacity guarantee.*
 
 ### Capture and prepare at the edge
 
