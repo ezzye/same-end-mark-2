@@ -6,7 +6,7 @@ test('local accepted order separates peers with identical wire IDs and clip keys
 test('eviction and expiry prune local ordering; clear prevents cross-room history',()=>{const m=createRoomTimeline(),a=text('a'),b=text('b'),c=clip('c');m.addText(a);m.addClip(c);m.addText(b);assert.deepEqual(m.reconcile([b],[]).map(x=>x.value),[b]);m.clear();assert.deepEqual(m.reconcile([],[]),[]);const n=text('new');m.addText(n);assert.deepEqual(m.reconcile([n],[]).map(x=>x.value),[n])});
 test('feed insertion fires only for accepted text, including same UUID from different peers',()=>{const accepted=[],feed=createRoomFeed(()=>true,()=>{},()=>1000,e=>accepted.push(e)),id='12345678-1234-1234-1234-123456789abc',message=JSON.stringify({type:'text',id,name:'',text:'hello'});feed.receive('p1','viewer',message);feed.receive('p1','viewer',message);feed.receive('p2','viewer',message);feed.receive('p1','viewer',JSON.stringify({type:'ack',id}));assert.equal(accepted.length,2);assert.equal(feed.entries.length,2);assert.notEqual(accepted[0],accepted[1])});
 test('feed limit emits 201 insertions but retains only newest 200',()=>{let now=0;const accepted=[],feed=createRoomFeed(()=>true,()=>{},()=>{now+=1000;return now},e=>accepted.push(e));for(let i=0;i<201;i++){const id=`00000000-0000-0000-0000-${String(i).padStart(12,'0')}`;feed.receive('p','viewer',JSON.stringify({type:'text',id,name:'',text:'hello'}))}assert.equal(accepted.length,201);assert.equal(feed.entries.length,200);assert.equal(feed.entries.includes(accepted[0]),false)});
-class Node {constructor(tag='div'){this.tag=tag;this.children=[];this.parent=null;this.dataset={};this.attrs={};this.textContent='';this.style={};this.scrollTop=0;this.clientHeight=80;this._listeners={};}append(...nodes){for(const n of nodes){n.remove();n.parent=this;this.children.push(n)}}insertBefore(node,ref){node.remove();const index=this.children.indexOf(ref);if(index<0)return this.append(node);node.parent=this;this.children.splice(index,0,node)}get parentElement(){return this.parent}remove(){if(this.parent){this.parent.children=this.parent.children.filter(x=>x!==this);this.parent=null}}setAttribute(k,v){this.attrs[k]=v}getAttribute(k){return this.attrs[k]??null}removeAttribute(k){delete this.attrs[k]}addEventListener(k,fn){this._listeners[k]=fn}click(){this._listeners.click?.()}focus(){document.activeElement=this}contains(n){return n===this||this.children.some(x=>x.contains(n))}get isConnected(){return !!this.parent}get scrollHeight(){return this.children.length*40}getBoundingClientRect(){if(this.tag==='ol')return {top:0,bottom:80};const root=this.parent;if(root?.tag==='ol'){const top=root.children.indexOf(this)*40-root.scrollTop;return {top,bottom:top+40}}return {top:0,bottom:0}}}
+class Node {constructor(tag='div'){this.tag=tag;this.children=[];this.parent=null;this.dataset={};this.attrs={};this.textContent='';this.style={};this.scrollTop=0;this.clientHeight=80;this._listeners={};}append(...nodes){for(const n of nodes){n.remove();n.parent=this;this.children.push(n)}}insertBefore(node,ref){node.remove();const index=this.children.indexOf(ref);if(index<0)return this.append(node);node.parent=this;this.children.splice(index,0,node)}get parentElement(){return this.parent}remove(){if(this.parent){this.parent.children=this.parent.children.filter(x=>x!==this);this.parent=null}}setAttribute(k,v){this.attrs[k]=v}getAttribute(k){return this.attrs[k]??null}removeAttribute(k){delete this.attrs[k]}addEventListener(k,fn){this._listeners[k]=fn}click(){this._listeners.click?.()}focus(){document.activeElement=this}contains(n){return n===this||this.children.some(x=>x.contains(n))}get isConnected(){return !!this.parent}get scrollHeight(){return this.children.length*40}getBoundingClientRect(){if(this.tag==='ol')return {top:0,bottom:80};const root=this.parent;if(root?.tag==='ol'){const top=root.children.indexOf(this)*40-root.scrollTop;return {top,bottom:top+40}}return {top:0,bottom:0,left:0,right:0,width:0,height:0}}}
 function find(node,predicate){if(predicate(node))return node;for(const child of node.children){const found=find(child,predicate);if(found)return found}}
 const action=(node,name)=>find(node,n=>n.dataset.action===name);
 function viewFixture(){globalThis.document={activeElement:null,createElement:tag=>new Node(tag)};const container=new Node('ol'),announcement=new Node(),latest=new Node('button'),calls=[],status={available:1,local:false,busy:false};return {container,announcement,latest,calls,status,view:createTimelineView(container,announcement,latest,()=>status,(id,action)=>calls.push([id,action]))}}
@@ -81,15 +81,15 @@ test('two versions of a clip picture are separate timeline cards and expire with
 });
 
 const transcript=(id,startMs,endMs,extra={})=>({type:'automatic-transcript',version:'semk2-transcript/1',id,roomId:'room',sourceKey:'source',startMs,endMs,text:'Excerpt '+id,revision:0,signature:'signed',...extra});
-test('passages group across interleaved chat while preserving row, excerpt controls, focus and correction identity',()=>{
+test('interleaved cards keep discovery order and existing transcript controls, focus and correction identity',()=>{
  const f=viewFixture(),m=createRoomTimeline(),calls=[],a=transcript('a',0,10000),b=transcript('b',10500,20000),chat=text('chat'),video=clip('video');
  globalThis.window={prompt:()=>'<corrected literal>'};const view=createTimelineView(f.container,f.announcement,f.latest,()=>f.status,()=>{},(id,value)=>calls.push([id,value]),()=>true);
  m.addTranscript(a);m.addClip(video);view.render(m.reconcile([],[video],[a]));const row=f.container.children[0],videoRow=f.container.children[1],member=find(row,n=>n.dataset.transcriptId==='a'),button=action(member,'correct-transcript');button.focus();
- m.addText(chat);m.addTranscript(b);view.render(m.reconcile([chat],[video],[a,b]));assert.equal(f.container.children[0],row);assert.equal(f.container.children[1],videoRow);assert.equal(find(row,n=>n.dataset.transcriptId==='a'),member);assert.equal(document.activeElement,button);assert(find(row,n=>n.dataset.transcriptId==='b'));assert.match(row.children[0].children[1].textContent,/automatic transcript; may mishear or be incomplete; offsets can restart/);
+ m.addText(chat);m.addTranscript(b);view.render(m.reconcile([chat],[video],[a,b]));assert.equal(f.container.children[0],row);assert.equal(f.container.children[1],videoRow);assert.equal(find(row,n=>n.dataset.transcriptId==='a'),member);assert.equal(document.activeElement,button);assert(!find(row,n=>n.dataset.transcriptId==='b'));assert(find(f.container.children[3],n=>n.dataset.transcriptId==='b'));assert.deepEqual(m.reconcile([chat],[video],[a,b]).map(item=>item.type),['transcript','clip','text','transcript']);assert.match(row.children[0].children[1].textContent,/automatic transcript; may mishear or be incomplete; offsets can restart/);
  button.click();assert.deepEqual(calls,[['a','<corrected literal>']]);const revised={...a,revision:1,text:'<corrected literal>'};view.render(m.reconcile([chat],[video],[revised,b]));assert.equal(find(row,n=>n.dataset.transcriptId==='a'),member);assert.match(find(member,n=>n.tag==='p').textContent,/<corrected literal>/);assert.match(find(member,n=>n.tag==='strong').textContent,/corrected by host/);assert.equal(document.activeElement,button);
 });
 test('passage pruning keeps at most 200 signed references and does not replace surviving group rows',()=>{
- const m=createRoomTimeline(),all=Array.from({length:205},(_,i)=>transcript(String(i),i*1000,(i+1)*1000));for(const e of all)m.addTranscript(e);const rows=m.reconcile([],[],all);const members=rows.filter(r=>r.type==='transcript').flatMap(r=>r.value.members);assert.equal(members.length,200);assert.deepEqual(members.map(e=>e.id),all.slice(5).map(e=>e.id));assert(rows.every(r=>r.type!=='transcript'||r.value.members.length<=12));
+ const m=createRoomTimeline(),all=Array.from({length:205},(_,i)=>transcript(String(i),i*1000,(i+1)*1000));for(const e of all)m.addTranscript(e);const rows=m.reconcile([],[],all);const members=rows.filter(r=>r.type==='transcript').flatMap(r=>r.value.members);assert.equal(members.length,200);assert.deepEqual(members.map(e=>e.id),all.slice(5).map(e=>e.id));assert(rows.every(r=>r.type!=='transcript'||r.value.members.length<=2));
 });
 test('removing a focused excerpt moves focus to latest without deleting remaining excerpts',()=>{
  const f=viewFixture(),m=createRoomTimeline(),a=transcript('a',0,1000),b=transcript('b',1000,2000);const view=createTimelineView(f.container,f.announcement,f.latest,()=>f.status,()=>{},()=>{},()=>true);m.addTranscript(a);m.addTranscript(b);view.render(m.reconcile([],[],[a,b]));const row=f.container.children[0],first=find(row,n=>n.dataset.transcriptId==='a');action(first,'correct-transcript').focus();view.render(m.reconcile([],[],[b]));assert.equal(f.container.children[0],row);assert(find(row,n=>n.dataset.transcriptId==='b'));assert.equal(document.activeElement,f.latest);assert.match(f.announcement.textContent,/no longer available/);
@@ -110,9 +110,18 @@ test('six-second gaps are visible as missing excerpts, never inferred silence',(
  const member=find(f.container,n=>n.dataset.transcriptId==='b'),gap=find(member,n=>n.className==='transcript-gap');assert.equal(gap.hidden,false);assert.equal(gap.textContent,'No excerpt for ~6.0s');assert(!gap.textContent.toLowerCase().includes('silence'));
 });
 
-test('removing a middle excerpt splits a newly exposed long gap without moving other cards',()=>{
- const f=viewFixture(),m=createRoomTimeline(),a=transcript('a',0,5000),b=transcript('b',14000,19000),c=transcript('c',28000,33000),chat=text('chat');m.addTranscript(a);m.addText(chat);m.addTranscript(b);m.addTranscript(c);f.view.render(m.reconcile([chat],[],[a,b,c]));const original=f.container.children[0],chatRow=f.container.children[1];
- const items=m.reconcile([chat],[],[a,c]);assert.equal(items.filter(x=>x.type==='transcript').length,2);f.view.render(items);assert.equal(f.container.children[0],original);assert.equal(f.container.children[2],chatRow);assert(find(f.container.children[1],n=>n.dataset.transcriptId==='c'));assert.equal(items[1].value.members[0].id,'c');
+test('removing an excerpt preserves discovery order and the surviving card and member',()=>{
+ const f=viewFixture(),m=createRoomTimeline();
+ const a=transcript('a',0,5000),b=transcript('b',14000,19000),c=transcript('c',28000,33000),chat=text('chat');
+ m.addTranscript(a);m.addText(chat);m.addTranscript(b);m.addTranscript(c);
+ f.view.render(m.reconcile([chat],[],[a,b,c]));
+ const original=f.container.children[0],chatRow=f.container.children[1],laterRow=f.container.children[2];
+ const survivingMember=find(laterRow,n=>n.dataset.transcriptId==='c');
+ const items=m.reconcile([chat],[],[a,c]);f.view.render(items);
+ assert.deepEqual(items.map(item=>item.type),['transcript','text','transcript']);
+ assert.equal(f.container.children[0],original);assert.equal(f.container.children[1],chatRow);assert.equal(f.container.children[2],laterRow);
+ assert.equal(find(laterRow,n=>n.dataset.transcriptId==='c'),survivingMember);
+ assert.equal(items[2].value.members[0].id,'c');
 });
 
 test('media follow clears prior reader intent and owned document scroll does not become reader input',()=>{
@@ -121,6 +130,7 @@ test('media follow clears prior reader intent and owned document scroll does not
  document.defaultView=viewport;document.body={};document.documentElement={};f.container.ownerDocument=document;f.container.closest=()=>panel;f.container.getBoundingClientRect=()=>({top:-viewport.scrollY,bottom:580+growth-viewport.scrollY,height:580+growth});
  const view=createTimelineView(f.container,f.announcement,f.latest,()=>f.status,()=>{}),a=transcript('a',0,1000),b=transcript('b',1000,2000),c=transcript('c',2000,3000);m.addTranscript(a);view.render(m.reconcile([],[],[a]));
  const body=f.container.children[0].children[1],append=body.append.bind(body);body.append=(...nodes)=>{growth+=100;append(...nodes)};
+ const appendRow=f.container.append.bind(f.container);f.container.append=(...nodes)=>{growth+=nodes.filter(node=>node.dataset.entryType==='transcript').length*100;appendRow(...nodes)};
  viewport.dispatchEvent(new Event('wheel'));assert(panelClasses.has('reader-anchoring'));panel.following=true;view.render(m.reconcile([],[],[a]));panel.following=false;
  m.addTranscript(b);view.render(m.reconcile([],[],[a,b]));assert.equal(viewport.scrollY,80);viewport.dispatchEvent(new Event('scroll'));
  m.addTranscript(c);view.render(m.reconcile([],[],[a,b,c]));assert.equal(viewport.scrollY,180);view.clear();assert(!panelClasses.has('reader-anchoring'));
@@ -271,4 +281,126 @@ test('mounting controls preserves the reader anchor through an owned timeline co
  const listeners=[],viewport={scrollY:0,innerHeight:80,innerWidth:400,getComputedStyle:()=>({overflowY:'auto'}),addEventListener:(name,fn)=>{if(name==='scroll')listeners.push(fn)},scrollBy(_x,y){this.scrollY+=y}};const doc={activeElement:null,body:new Node('body'),documentElement:new Node('html'),defaultView:viewport,createElement:tag=>new Node(tag),getElementById:()=>null};globalThis.document=doc;
  const container=new Node('ol');container.ownerDocument=doc;container.closest=()=>null;const director=createDirectorScroll(container),view=createTimelineView(container,new Node(),new Node('button'),()=>({available:1,local:false,busy:false}),()=>{},...Array(8).fill(undefined),director);const m=createRoomTimeline(),entries=[text('a'),text('b'),text('c')];for(const entry of entries)m.addText(entry);view.render(m.reconcile(entries,[]));container.scrollTop=40;for(const listener of listeners)listener();let growth=0;const anchor=container.children[1];anchor.getBoundingClientRect=()=>{const top=40-container.scrollTop+growth;return {top,bottom:top+40,height:40}};
  view.layoutMedia(()=>{growth=60});assert.equal(container.scrollTop,100);assert(director.ownsElement());
+});
+
+function latestActivationFixture({obstacle}={}) {
+ const f=viewFixture(),handlers={},oldRect=Node.prototype.getBoundingClientRect;
+ const panel={classList:{contains:()=>false,add(){},remove(){},toggle(){}},contains:()=>false};
+ const viewport={
+  innerWidth:375,innerHeight:80,scrollY:0,
+  getComputedStyle:element=>element===f.latest
+   ?{position:element.dataset.floating==='true'?'fixed':'static',display:'block',visibility:'visible'}
+   :{overflowY:'auto',display:'block',visibility:'visible'},
+  addEventListener:(name,fn)=>{handlers[name]=fn},scrollBy(){},
+ };
+ document.defaultView=viewport;document.body={};document.documentElement={};
+ const protectedBox=new Node('video');protectedBox.getBoundingClientRect=()=>obstacle;
+ document.getElementById=id=>id==='timeline-latest'?f.latest:id==='clip-player'&&obstacle?protectedBox:null;
+ document.querySelector=()=>null;f.container.ownerDocument=document;f.container.closest=()=>panel;
+ f.container.getBoundingClientRect=()=>({top:0,bottom:80,height:80});
+ let inset=12,left,writes=0,textWrites=0,currentText='';
+ Object.defineProperty(f.latest,'textContent',{configurable:true,get:()=>currentText,set:value=>{textWrites++;currentText=value}});
+ f.latest.getBoundingClientRect=()=>{const compact=f.latest.dataset.compact==='true',width=compact?44:175,height=compact?44:20,x=left??(viewport.innerWidth-width)/2;return {top:viewport.innerHeight-inset-height,bottom:viewport.innerHeight-inset,left:x,right:x+width,width,height}};
+ f.latest.style={setProperty(name,value){writes++;if(name==='--latest-bottom')inset=parseFloat(value);if(name==='--latest-left')left=parseFloat(value)},removeProperty(name){writes++;if(name==='--latest-bottom')inset=12;if(name==='--latest-left')left=undefined}};
+ Node.prototype.getBoundingClientRect=function(){
+  if(this.parent?.tag==='ol'){const top=this.parent.children.indexOf(this)*40-this.parent.scrollTop;return {top,bottom:top+40,height:40,left:0,right:375,width:375}}
+  return oldRect.call(this);
+ };
+ f.view=createTimelineView(f.container,f.announcement,f.latest,()=>f.status,()=>{});
+ const message=i=>({key:`text:${i}`,type:'text',value:text(String(i))});
+ const initial=Array.from({length:5},(_,i)=>message(i));
+ f.view.render([]);handlers.wheel({target:f.container});f.view.render(initial);
+ handlers.wheel({target:f.container});const one=message(5);f.view.render([...initial,one]);
+ return {...f,handlers,initial,one,message,setObstacle(value){obstacle=value},metrics:()=>({writes,textWrites,text:f.latest.textContent,name:f.latest.getAttribute('aria-label'),count:f.latest.dataset.count,floating:f.latest.dataset.floating,compact:f.latest.dataset.compact}),restore(){Node.prototype.getBoundingClientRect=oldRect}};
+}
+
+test('Latest pointer press holds position and label through focus, render and layout until actual click',()=>{
+ const f=latestActivationFixture();
+ try{
+  assert.equal(f.latest.dataset.floating,'true');
+  const before=f.metrics(),target=f.latest;
+  f.handlers.pointerdown({button:0,target});
+  target.focus();f.handlers.focusin({target});
+  f.view.render([...f.initial,f.one,f.message(6)]);f.handlers.resize();f.view.refreshLatest();
+  assert.equal(f.latest,target);
+  assert.deepEqual(f.metrics(),before,'pressed target must not move or rewrite');
+  f.handlers.pointerup({target});target.click();
+  assert.equal(f.latest.textContent,'Go to latest');
+  assert.equal(document.activeElement,target);
+  assert(f.metrics().writes>before.writes,'click releases hold and refreshes placement');
+ }finally{f.restore()}
+});
+
+test('Latest pointer cancellation releases placement and updates pending count',()=>{
+ const f=latestActivationFixture();
+ try{
+  const before=f.metrics();f.handlers.pointerdown({button:0,target:f.latest});
+  f.view.render([...f.initial,f.one,f.message(6)]);
+  assert.deepEqual(f.metrics(),before);
+  f.handlers.pointercancel({target:f.latest});
+  assert.equal(f.latest.textContent,'2 new below · Go to latest');
+  assert(f.metrics().writes>before.writes);
+ }finally{f.restore()}
+});
+
+test('Latest keyboard activation holds through reflow and cancelled key release times out safely',()=>{
+ const f=latestActivationFixture(),realSetTimeout=globalThis.setTimeout,realClearTimeout=globalThis.clearTimeout;
+ const timers=[];
+ globalThis.setTimeout=(fn,ms,...args)=>{if(ms!==500)return realSetTimeout(fn,ms,...args);const timer={fn,cleared:false};timers.push(timer);return timer};
+ globalThis.clearTimeout=timer=>{if(timer&&typeof timer==='object'&&'cleared' in timer)timer.cleared=true;else realClearTimeout(timer)};
+ try{
+  f.latest.focus();const before=f.metrics();f.handlers.keydown({key:'Enter',target:f.latest});
+  f.view.render([...f.initial,f.one,f.message(6)]);f.handlers.resize();
+  assert.deepEqual(f.metrics(),before);
+  f.handlers.keyup({key:'Enter',target:f.latest});assert.equal(timers.length,1);
+  timers[0].fn();assert.equal(f.latest.textContent,'2 new below · Go to latest');
+  const next=f.metrics();f.handlers.keydown({key:' ',target:f.latest});
+  f.view.render([...f.initial,f.one,f.message(6),f.message(7)]);assert.deepEqual(f.metrics(),next);
+  f.handlers.keyup({key:' ',target:f.latest});f.latest.click();
+  assert.equal(timers[1].cleared,true);assert.equal(f.latest.textContent,'Go to latest');
+ }finally{globalThis.setTimeout=realSetTimeout;globalThis.clearTimeout=realClearTimeout;f.restore()}
+});
+
+test('clear cancels a pending Latest release timer and leaves no held placement',()=>{
+ const f=latestActivationFixture(),realSetTimeout=globalThis.setTimeout,realClearTimeout=globalThis.clearTimeout;
+ const timers=[];
+ globalThis.setTimeout=(fn,ms,...args)=>{if(ms!==500)return realSetTimeout(fn,ms,...args);const timer={fn,cleared:false};timers.push(timer);return timer};
+ globalThis.clearTimeout=timer=>{if(timer&&typeof timer==='object'&&'cleared' in timer)timer.cleared=true;else realClearTimeout(timer)};
+ try{
+  f.handlers.pointerdown({button:0,target:f.latest});f.handlers.pointerup({target:f.latest});
+  assert.equal(timers.length,1);f.view.clear();assert.equal(timers[0].cleared,true);
+  assert.equal(f.latest.textContent,'Go to latest');
+  const after=f.metrics();f.view.refreshLatest();assert(f.metrics().writes>after.writes,'clear must not leave a hold behind');
+ }finally{globalThis.setTimeout=realSetTimeout;globalThis.clearTimeout=realClearTimeout;f.restore()}
+});
+
+test('Latest uses one accessible compact target only when the full label has no safe slot',()=>{
+ const f=latestActivationFixture({obstacle:{left:60,right:375,top:0,bottom:80,width:315,height:80}});
+ try{
+  const target=f.latest,rect=target.getBoundingClientRect();
+  assert.equal(target.dataset.compact,'true');
+  assert.equal(rect.width,44);assert.equal(rect.height,44);
+  assert(rect.right<=60,'compact solver must avoid the protected content');
+  assert.equal(target.getAttribute('aria-label'),'1 new item below. Go to latest');
+  assert.equal(target.title,target.getAttribute('aria-label'));assert.equal(target.dataset.count,'1');
+  const before=f.metrics();f.handlers.pointerdown({button:0,target});target.focus();f.handlers.focusin({target});
+  f.view.render([...f.initial,f.one,f.message(6)]);f.handlers.resize();
+  assert.deepEqual(f.metrics(),before,'pressed compact target keeps its count, name and placement');
+  f.handlers.pointercancel({target});assert.equal(target.dataset.count,'2');
+  assert.equal(target.getAttribute('aria-label'),'2 new items below. Go to latest');
+  f.setObstacle(undefined);f.view.refreshLatest();
+  assert.equal(f.latest,target);assert.equal(document.activeElement,target);
+  assert.equal(target.dataset.compact,undefined,'full caption returns when there is space');
+  assert.match(target.textContent,/2 new below/);
+ }finally{f.restore()}
+});
+
+test('Latest retains ordinary flow when neither full nor compact control fits safely',()=>{
+ const f=latestActivationFixture({obstacle:{left:0,right:375,top:0,bottom:80,width:375,height:80}});
+ try{
+  assert.equal(f.latest.dataset.floating,undefined);
+  assert.equal(f.latest.dataset.compact,undefined);
+  assert.equal(f.latest.getAttribute('aria-label'),'1 new item below. Go to latest');
+  assert.equal(f.latest.textContent,'1 new below · Go to latest');
+ }finally{f.restore()}
 });

@@ -27,13 +27,12 @@ export function createRoomTimeline() {
   // At most the same 200 IDs as the authoritative transcript store. Group keys
   // remain stable even when an older member is evicted or corrected.
   const transcriptKeys=new Map<string,string>();
-  let lastTranscriptKey:string|undefined;
   function removeTranscript(id:string){
     const key=transcriptKeys.get(id);if(!key)return;
     transcriptKeys.delete(id);const item=entries.get(key);
     if(item?.type==='transcript'){
       item.value.members=item.value.members.filter(member=>member.id!==id);
-      if(!item.value.members.length){entries.delete(key);if(lastTranscriptKey===key)lastTranscriptKey=undefined}
+      if(!item.value.members.length)entries.delete(key);
     }
   }
   return {
@@ -82,11 +81,11 @@ export function createRoomTimeline() {
     addTranscript(value:TranscriptEntry) {
       if(transcriptKeys.has(value.id))return false;
       while(transcriptKeys.size>=200)removeTranscript(transcriptKeys.keys().next().value!);
-      const last=lastTranscriptKey?entries.get(lastTranscriptKey):undefined;
+      const last=[...entries.values()].at(-1);
       const key=last?.type==='transcript'&&canAppendTranscript(last.value,value)?last.key:`transcript:${++transcriptSequence}`;
       if(last?.type==='transcript'&&key===last.key)last.value.members.push(value);
       else entries.set(key,{key,type:'transcript',value:{members:[value]}});
-      transcriptKeys.set(value.id,key);lastTranscriptKey=key;return true;
+      transcriptKeys.set(value.id,key);return true;
     },
     addCommentary(value:CommentaryEntry) {const key=`commentary:${value.id}`;if(entries.has(key))return false;entries.set(key,{key,type:'commentary',value});return true;},
     reconcile(text:readonly FeedEntry[], clips:readonly ClipCard[], transcripts:readonly TranscriptEntry[] = [], commentary:readonly CommentaryEntry[] = [], match:readonly MatchUpdate[] = [], replays:readonly ClipReplay[] = [], images:readonly ClipStillCard[] = [], audio:readonly ClipAudioAssetCard[] = []) {
@@ -123,16 +122,15 @@ export function createRoomTimeline() {
         if(item.type!=='transcript'||item.value.members.length<2){rebuilt.push(item);continue}
         const groups:TranscriptPassage[]=[];
         for(const member of item.value.members){const current=groups.at(-1);if(current&&canAppendTranscript(current,member))current.members.push(member);else groups.push({members:[member]})}
-        item.value=groups[0];rebuilt.push(item);const wasLast=lastTranscriptKey===item.key;
+        item.value=groups[0];rebuilt.push(item);
         for(const group of groups.slice(1)){
           const key=`transcript:${++transcriptSequence}`;rebuilt.push({key,type:'transcript',value:group});
           for(const member of group.members)transcriptKeys.set(member.id,key);
-          if(wasLast)lastTranscriptKey=key;
         }
       }
       entries.clear();for(const item of rebuilt)entries.set(item.key,item);
       return rebuilt;
     },
-    clear() { entries.clear();textKeys.clear();transcriptKeys.clear();lastTranscriptKey=undefined;transcriptSequence=0;next=0; },
+    clear() { entries.clear();textKeys.clear();transcriptKeys.clear();transcriptSequence=0;next=0; },
   };
 }

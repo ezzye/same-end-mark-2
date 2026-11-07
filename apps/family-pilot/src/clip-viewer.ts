@@ -253,6 +253,21 @@ export function createClipViewer(ctx:Context){
    if(id&&card(id)&&(!presentation&&!consumed.has(id)||presentation&&presentation.clipId===id&&presentation.expiresAtMs>now()&&replayConsumed.size<128&&!replayConsumed.has(presentation.id))){pending={id,action:'auto',...(presentation?{replay:{...presentation},presentation:{...presentation},focused:true}:{})};say('Preparing the video in view…')}
    schedule();notify();
   },
+  // Leaving scroll focus is navigation, not a new playback permission. Keep
+  // every existing owner and intent; reoffer only the newest eligible card
+  // that was observed while focus was managing selection.
+  followLatest(){
+   if(!focusManaged)return;
+   if(focusKey&&completedFocus.has(focusKey))departedFocus.add(focusKey);
+   focusManaged=false;focusKey=undefined;
+   if(enabled&&mode==='highlights'&&!suspended&&ctx.current()){
+    const eligible=ctx.cards().filter(c=>c.expiresAtMs>now()&&!consumed.has(c.clipId)&&(!failed.has(c.clipId)||ctx.available(c.clipId)!==failed.get(c.clipId)));
+    const latest=eligible.reduce<ClipCard|undefined>((best,c)=>!best||issued(c)>=issued(best)?c:best,undefined);
+    if(latest&&issued(latest)>=newestAutomatic&&![current?.id,active?.request.id,ready?.request.id,pending?.id,deferredAuto?.id].includes(latest.clipId))seen.delete(latest.clipId);
+    observe();
+   }
+   notify();
+  },
   get focusManaged(){return focusManaged},
   get lastEndedFocusKey(){return lastEndedFocusKey},
   canTakeManualControl(id:string,url:string){return !!current&&current.id===id&&current.url===url&&video.getAttribute('src')===url&&current.canPromote()},
