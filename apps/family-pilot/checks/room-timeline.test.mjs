@@ -404,3 +404,5 @@ test('Latest retains ordinary flow when neither full nor compact control fits sa
   assert.equal(f.latest.textContent,'1 new below · Go to latest');
  }finally{f.restore()}
 });
+
+test('local event evidence appears as text and updates when transcript changes',()=>{const f=viewFixture(),m=createRoomTimeline(),c=clip('e');let evidence='Selected from transcript: crowd goes wild. Timing is estimated.';f.view.setEventEvidence(()=>evidence);m.addClip(c);f.view.render(m.reconcile([],[c]));const frame=f.view.videoTargets().find(x=>x.id===c.clipId).element,poster=frame.children[0];assert.equal(frame.dataset.videoPlaceholder,'');assert.equal(poster.dataset.videoPoster,'');const find=node=>node.textContent===evidence?node:node.children.flatMap(find);assert(find(f.container).length>0);evidence='The transcript has since changed or is unavailable.';f.view.render(m.reconcile([],[c]));assert(find(f.container).length>0);assert.equal(f.view.videoTargets().find(x=>x.id===c.clipId).element,frame);assert.equal(frame.children[0],poster)});

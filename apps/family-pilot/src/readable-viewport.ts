@@ -1,4 +1,12 @@
-/** Bounds of the actually readable timeline surface, excluding a stuck scoreboard. */
+type Rectangle = {top:number;bottom:number;left:number;right:number};
+const validRectangle = (r:Rectangle) => [r.top,r.bottom,r.left,r.right].every(Number.isFinite) && r.bottom>r.top && r.right>r.left;
+function intersection(a:Rectangle,b:Rectangle):Rectangle {
+ return {top:Math.max(a.top,b.top),bottom:Math.min(a.bottom,b.bottom),left:Math.max(a.left,b.left),right:Math.min(a.right,b.right)};
+}
+const area = (r:Rectangle) => Math.max(0,r.bottom-r.top)*Math.max(0,r.right-r.left);
+
+/** Surface edges exclude a stuck scoreboard. A floating control is a local
+ * obstruction, not the bottom of all content below it. */
 export function readableViewport(container:HTMLElement, intersect=true, exempt?:Element){
  const doc=container.ownerDocument,view=doc?.defaultView;
  const height=view?.innerHeight||0;
@@ -6,18 +14,42 @@ export function readableViewport(container:HTMLElement, intersect=true, exempt?:
  const nested=intersect&&!!style&&['auto','scroll','overlay'].includes(style.overflowY)&&container.scrollHeight>container.clientHeight;
  const bounds=nested?container.getBoundingClientRect():undefined;
  let top=nested?Math.max(0,bounds!.top):0,bottom=nested?Math.min(height,bounds!.bottom):height;
+ const width=view?.innerWidth||0;
+ const left=nested&&Number.isFinite(bounds!.left)?Math.max(0,bounds!.left):0;
+ const right=nested&&Number.isFinite(bounds!.right)?Math.min(width,bounds!.right):width;
  const score=doc?.getElementById?.('scoreboard');
  if(score&&view?.getComputedStyle?.(score).position==='sticky'){
   const rect=score.getBoundingClientRect();
   if(rect.height>0&&Math.abs(rect.top)<=1&&rect.bottom>0)top=Math.max(top,Math.min(bottom,rect.bottom));
  }
  const latest=doc?.getElementById?.('timeline-latest');
+ const occlusions:Rectangle[]=[];
  if(latest&&latest!==exempt&&latest.dataset?.floating==='true'){
-  const style=view?.getComputedStyle?.(latest),rect=latest.getBoundingClientRect(),reference=(exempt||container).getBoundingClientRect?.(),horizontal=!reference||!Number.isFinite(reference.left)||!Number.isFinite(reference.right)||!Number.isFinite(rect.left)||!Number.isFinite(rect.right)||rect.left<reference.right&&rect.right>reference.left;
-  if(style?.position==='fixed'&&style.display!=='none'&&style.visibility!=='hidden'&&style.opacity!=='0'&&horizontal&&rect.height>0&&rect.bottom>top&&rect.top<bottom)bottom=Math.min(bottom,Math.max(top,rect.top));
+  const style=view?.getComputedStyle?.(latest),rect=latest.getBoundingClientRect();
+  if(style?.position==='fixed'&&style.display!=='none'&&style.visibility!=='hidden'&&style.opacity!=='0'&&validRectangle(rect)){
+   const clipped=intersection(rect,{top,bottom,left,right});
+   if(area(clipped)>0)occlusions.push(clipped);
+  }
  }
  top=Math.max(0,Math.min(top,bottom));bottom=Math.max(top,bottom);
- return {top,bottom,height:bottom-top,nested,view};
+ return {top,bottom,left,right,width:Math.max(0,right-left),height:bottom-top,occlusions,nested,view};
+}
+
+/** Fraction of the available picture area, subtracting only actual overlap. */
+export function visibleMediaFraction(rect:Rectangle,bounds:Rectangle&{occlusions:readonly Rectangle[]}){
+ if(!validRectangle(rect)||!validRectangle(bounds))return 0;
+ const denominator=Math.min(rect.right-rect.left,bounds.right-bounds.left)*Math.min(rect.bottom-rect.top,bounds.bottom-bounds.top);
+ if(!Number.isFinite(denominator)||denominator<=0)return 0;
+ const visible=intersection(rect,bounds);
+ let pixels=area(visible);
+ for(const obstruction of bounds.occlusions)if(validRectangle(obstruction))pixels-=area(intersection(visible,obstruction));
+ return Math.max(0,Math.min(1,pixels/denominator));
+}
+
+/** A director presentation promises the whole target, including local controls. */
+export function targetUnobscured(rect:Rectangle,bounds:Rectangle&{occlusions:readonly Rectangle[]}){
+ return validRectangle(rect)&&validRectangle(bounds)&&rect.top>=bounds.top-1&&rect.bottom<=bounds.bottom+1&&
+  rect.left>=bounds.left-1&&rect.right<=bounds.right+1&&bounds.occlusions.every(obstruction=>!validRectangle(obstruction)||area(intersection(rect,obstruction))===0);
 }
 /** Correct only a clipped edge after the browser's own scroll; oversized items align at top. */
 export function correctReadableScroll(container:HTMLElement,target:HTMLElement){
@@ -29,6 +61,18 @@ export function correctReadableScroll(container:HTMLElement,target:HTMLElement){
   if(height>bounds.height){if(Math.abs(rect.top-bounds.top)>1)delta=rect.top-bounds.top}
   else if(rect.top<bounds.top-1)delta=rect.top-bounds.top;
   else if(rect.bottom>bounds.bottom+1)delta=rect.bottom-bounds.bottom;
+  else if(validRectangle(rect)){
+   for(const obstruction of bounds.occlusions){
+    if(area(intersection(rect,obstruction))<=0)continue;
+    // Move an explicitly revealed target only when it is actually covered and
+    // one complete placement fits. A control in a gap must not cause a jump.
+    const moves=[rect.bottom-obstruction.top,rect.top-obstruction.bottom]
+     .filter(move=>rect.top-move>=bounds.top-1&&rect.bottom-move<=bounds.bottom+1)
+     .sort((a,b)=>Math.abs(a)-Math.abs(b));
+    if(moves.length)delta=moves[0];
+    break;
+   }
+  }
   if(!Number.isFinite(delta)||Math.abs(delta)<=1)return;
   if(bounds.nested)container.scrollTop+=delta;else bounds.view.scrollBy(0,delta);
  }

@@ -6,7 +6,9 @@ export const CONTEXT_WINDOW_MAX_MS = 40_000;
 // This is a selection margin, not a guarantee; actual duration is checked independently.
 export const CONTEXT_WINDOW_REMUX_HEADROOM_MS = 1_000;
 export const CONTEXT_WINDOW_INPUT_MAX_BYTES = 3 * 1024 * 1024;
-export const CONTEXT_PADDING_MS = 10_000;
+// Desired context on each side. Fragment, byte, retention and remux bounds still
+// decide the actual duration; unavailable lead-in or follow-through stays partial.
+export const CONTEXT_PADDING_MS = 15_000;
 export const CAPTURE_CLOCK_MAX_SPAN_MS = 4_000;
 const MAX_FRAGMENTS = 64;
 

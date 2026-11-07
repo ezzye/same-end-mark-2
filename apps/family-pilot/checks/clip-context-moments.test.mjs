@@ -33,8 +33,8 @@ test('one gesture and one continuous publisher; first baseline after ten seconds
   await h.fragments(5,5);await tick();assert.equal(h.publications.length,1);assert.equal(h.calls.length,1);assert.equal(h.publications[0][4].sourceStartMs,0);h.controller.stop();assert(h.master.getTracks().every(t=>t.readyState==='ended'));
 });
 test('cue waits for post-context and spans fragment boundaries',async()=>{
-  const h=harness();h.controller.start();await tick();await h.fragments(1,8);h.setTime(16000);h.controller.observeTranscript({id:'a',startMs:13800,endMs:14200,text:'Goal for United!'});await tick();assert.equal(h.publications.length,1);
-  await h.fragments(9,12);assert.equal(h.publications.length,1);await h.fragments(13,13);await tick();assert.equal(h.publications.length,2);const ctx=h.publications[1][4];assert.equal(ctx.hint,'goal');assert.equal(ctx.coverage,'complete');assert(ctx.sourceStartMs<=3800&&ctx.sourceEndMs>=24200);h.controller.stop();
+  const h=harness();h.controller.start();await tick();await h.fragments(1,13);h.setTime(26000);h.controller.observeTranscript({id:'a',startMs:23800,endMs:24200,text:'Goal for United!'});await tick();assert.equal(h.publications.length,1);
+  await h.fragments(14,19);assert.equal(h.publications.length,1);await h.fragments(20,20);await tick();assert.equal(h.publications.length,2);const ctx=h.publications[1][4];assert.equal(ctx.hint,'goal');assert.equal(ctx.coverage,'complete');assert(ctx.sourceStartMs<=8800&&ctx.sourceEndMs>=39200);h.controller.stop();
 });
 test('missing context is not joined and partial post wait eventually resolves',async()=>{
   const h=harness();h.controller.start();await tick();await h.fragments(1,7);h.controller.observeTranscript({id:'a',startMs:12000,endMs:13000,text:'Goal for United!'});await h.fragments(8,9);h.setTime(30000);h.controller.wake();await tick();assert.equal(h.publications.at(-1)[4].coverage,'partial');h.controller.stop();
@@ -147,19 +147,19 @@ test('partial context is clearly labelled in the shared caption',async()=>{
 
 
 test('caption approximates the selected source start, not the later queue time',async()=>{
-  const h=harness({initDelay:2000});h.controller.start();await tick();await h.fragments(1,15);
-  h.setTime(30000);h.controller.observeTranscript({id:'delayed',startMs:18000,endMs:19000,text:'Goal for United!'});await tick();
-  const publication=h.publications.at(-1),context=publication[4];assert(context.sourceStartMs>0);
+  const h=harness({initDelay:2000});h.controller.start();await tick();await h.fragments(1,20);
+  h.setTime(40000);h.controller.observeTranscript({id:'delayed',startMs:28000,endMs:29000,text:'Goal for United!'});await h.fragments(21,23);await tick();
+  const publication=h.publications.find(p=>p[4]?.hint==='goal'),context=publication[4];assert(context.sourceStartMs>0);
   const expected=new Date(1_700_000_000_000+1000+context.sourceStartMs).toISOString().replace('.000Z','Z');
   assert(publication[0].includes(`about ${expected}`));
-  assert(!publication[0].includes(new Date(1_700_000_000_000+30000).toISOString().replace('.000Z','Z')));
+  assert(!publication[0].includes(new Date(1_700_000_000_000+46000).toISOString().replace('.000Z','Z')));
   h.controller.stop();
 });
 test('adjacent split score hint covers both source intervals once',async()=>{
  const h=harness();h.controller.start();await tick();await h.fragments(1,14);h.setTime(28000);
  h.controller.observeTranscript({id:'split-a',startMs:17200,endMs:27200,text:'Gulfo Green United. Green United now led blue.'});
  await h.fragments(15,19);h.setTime(38000);h.controller.observeTranscript({id:'split-b',startMs:27200,endMs:37100,text:'city by two goals to one. The referee has stopped'});
- await h.fragments(20,25);await tick();const scores=h.publications.filter(p=>p[4]?.hint==='score');assert.equal(scores.length,1);assert.equal(scores[0][4].cueMediaStartMs,17200);assert.equal(scores[0][4].cueMediaEndMs,37100);
+ await h.fragments(20,27);await tick();const scores=h.publications.filter(p=>p[4]?.hint==='score');assert.equal(scores.length,1);assert.equal(scores[0][4].cueMediaStartMs,17200);assert.equal(scores[0][4].cueMediaEndMs,37100);
  h.controller.observeTranscript({id:'split-b',startMs:27200,endMs:37100,text:'city by two goals to one. The referee has stopped'});await tick();assert.equal(h.publications.filter(p=>p[4]?.hint==='score').length,1);h.controller.stop();
 });
 test('transcript reset clears the previous entry in continuous and active fallback modes',async()=>{
@@ -171,12 +171,12 @@ test('transcript reset clears the previous entry in continuous and active fallba
   assert(!h.publications.some(p=>p[4]?.hint==='score'||String(p[0]).includes('audio hint: score')),String(fallback));h.controller.stop();
  }
 });
-test('historical ASR qualifier split cannot select an individual score cue',async()=>{const h=harness();h.controller.start();await tick();await h.fragments(1,25);h.setTime(51000);h.controller.observeTranscript({id:'history-a',startMs:48176,endMs:50176,text:'earlier, the commentator said, "Go'});await h.fragments(26,27);h.setTime(55000);h.controller.observeTranscript({id:'history-b',startMs:50176,endMs:54096,text:'Also Green United, Green United now led by two goals to one.'});await h.fragments(28,33);await tick();assert(!h.publications.some(p=>p[4]?.hint==='score'));h.controller.stop()});
-test('three adjacent historical fragments cannot manufacture a score hint',async()=>{const h=harness();h.controller.start();await tick();await h.fragments(1,25);h.setTime(51000);h.controller.observeTranscript({id:'a',startMs:48176,endMs:50176,text:'earlier, the commentator said, "Go'});h.controller.observeTranscript({id:'b',startMs:50176,endMs:51176,text:'the commentator continued'});await h.fragments(26,27);h.setTime(55000);h.controller.observeTranscript({id:'c',startMs:51176,endMs:54096,text:'Green United now led by two goals to one.'});await h.fragments(28,33);await tick();assert(!h.publications.some(p=>p[4]?.hint==='score'));h.controller.stop()});
-test('explicit replay remains an eligible goal hint after unfinished history context',async()=>{const h=harness();h.controller.start();await tick();await h.fragments(1,8);h.controller.observeTranscript({id:'history',startMs:12000,endMs:13000,text:'Earlier the commentator said "Go'});h.controller.observeTranscript({id:'replay',startMs:13000,endMs:14000,text:'Replay of the goal for Green!'});await h.fragments(9,13);await tick();assert(h.publications.some(p=>p[4]?.hint==='goal'));h.controller.stop()});
-test('preceding no blocks a replay-shaped goal hint',async()=>{const h=harness();h.controller.start();await tick();await h.fragments(1,8);h.controller.observeTranscript({id:'negation',startMs:12000,endMs:13000,text:'No'});h.controller.observeTranscript({id:'replay',startMs:13000,endMs:14000,text:'Goal for United in this replay'});await h.fragments(9,13);await tick();assert(!h.publications.some(p=>p[4]?.hint==='goal'));h.controller.stop()});
-test('standalone explicit replay still selects a goal hint',async()=>{const h=harness();h.controller.start();await tick();await h.fragments(1,8);h.controller.observeTranscript({id:'replay',startMs:13000,endMs:14000,text:'Goal for United in this replay'});await h.fragments(9,13);await tick();assert(h.publications.some(p=>p[4]?.hint==='goal'));h.controller.stop()});
-test('hypothetical qualifier blocks replay-shaped goal hint',async()=>{const h=harness();h.controller.start();await tick();await h.fragments(1,8);h.controller.observeTranscript({id:'if',startMs:12000,endMs:13000,text:'If'});h.controller.observeTranscript({id:'replay',startMs:13000,endMs:14000,text:'Goal for United in this replay'});await h.fragments(9,13);await tick();assert(!h.publications.some(p=>p[4]?.hint==='goal'));h.controller.stop()});
+test('historical ASR qualifier split cannot select an individual score cue',async()=>{const h=harness();h.controller.start();await tick();await h.fragments(1,25);h.setTime(51000);h.controller.observeTranscript({id:'history-a',startMs:48176,endMs:50176,text:'earlier, the commentator said, "Go'});await h.fragments(26,27);h.setTime(55000);h.controller.observeTranscript({id:'history-b',startMs:50176,endMs:54096,text:'Also Green United, Green United now led by two goals to one.'});await h.fragments(28,36);await tick();assert(!h.publications.some(p=>p[4]?.hint==='score'));h.controller.stop()});
+test('three adjacent historical fragments cannot manufacture a score hint',async()=>{const h=harness();h.controller.start();await tick();await h.fragments(1,25);h.setTime(51000);h.controller.observeTranscript({id:'a',startMs:48176,endMs:50176,text:'earlier, the commentator said, "Go'});h.controller.observeTranscript({id:'b',startMs:50176,endMs:51176,text:'the commentator continued'});await h.fragments(26,27);h.setTime(55000);h.controller.observeTranscript({id:'c',startMs:51176,endMs:54096,text:'Green United now led by two goals to one.'});await h.fragments(28,36);await tick();assert(!h.publications.some(p=>p[4]?.hint==='score'));h.controller.stop()});
+test('explicit replay remains an eligible goal hint after unfinished history context',async()=>{const h=harness();h.controller.start();await tick();await h.fragments(1,8);h.controller.observeTranscript({id:'history',startMs:12000,endMs:13000,text:'Earlier the commentator said "Go'});h.controller.observeTranscript({id:'replay',startMs:13000,endMs:14000,text:'Replay of the goal for Green!'});await h.fragments(9,15);await tick();assert(h.publications.some(p=>p[4]?.hint==='goal'));h.controller.stop()});
+test('preceding no blocks a replay-shaped goal hint',async()=>{const h=harness();h.controller.start();await tick();await h.fragments(1,8);h.controller.observeTranscript({id:'negation',startMs:12000,endMs:13000,text:'No'});h.controller.observeTranscript({id:'replay',startMs:13000,endMs:14000,text:'Goal for United in this replay'});await h.fragments(9,15);await tick();assert(!h.publications.some(p=>p[4]?.hint==='goal'));h.controller.stop()});
+test('standalone explicit replay still selects a goal hint',async()=>{const h=harness();h.controller.start();await tick();await h.fragments(1,8);h.controller.observeTranscript({id:'replay',startMs:13000,endMs:14000,text:'Goal for United in this replay'});await h.fragments(9,15);await tick();assert(h.publications.some(p=>p[4]?.hint==='goal'));h.controller.stop()});
+test('hypothetical qualifier blocks replay-shaped goal hint',async()=>{const h=harness();h.controller.start();await tick();await h.fragments(1,8);h.controller.observeTranscript({id:'if',startMs:12000,endMs:13000,text:'If'});h.controller.observeTranscript({id:'replay',startMs:13000,endMs:14000,text:'Goal for United in this replay'});await h.fragments(9,15);await tick();assert(!h.publications.some(p=>p[4]?.hint==='goal'));h.controller.stop()});
 
 test('recording identity and measured clock bind the published clip; restart gets a fresh identity',async()=>{
  const starts=[],clocks=[],ended=[],taps=[];

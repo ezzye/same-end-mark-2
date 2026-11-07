@@ -21,3 +21,17 @@ test('unmarked repetitive v1 speech is held while ordinary new speech still reac
  await transcripts.publish('The score remains one nil and the crowd is waiting. '.repeat(3),100,200);ctl.observe();await new Promise(r=>setTimeout(r,15));assert.equal(requests.length,0);
  await transcripts.publish('The teams return to play.',200,300);ctl.observe();await new Promise(r=>setTimeout(r,15));assert.equal(requests.length,1);assert.equal(requests[0].transcripts[0].text,'The teams return to play.');ctl.detach();
 });
+
+test('backlogged ending and later action are not sent as one current commentary window',async()=>{
+ const {transcripts,base}=await fixture(),requests=[];const ctl=createCommentaryController();
+ ctl.attach({...base,token:'local',config:{available:true,url:'',intervalMs:30,maxRequests:2},active:()=>true,transcripts:()=>transcripts.list(),publish:async()=>{},status:()=>{},request:async body=>{requests.push(body);return {requestId:body.requestId,result:{text:'',evidence:[],model:'deepseek-flash'}}}});ctl.enable(true);
+ await transcripts.publish('The final whistle has gone',50000,56000);await transcripts.publish('The team has won',57000,64000);await transcripts.publish('An attack and a save',80000,88000);ctl.observe();
+ for(let i=0;i<40&&!requests.length;i++)await new Promise(r=>setTimeout(r,5));assert.equal(requests.length,1);assert.deepEqual(requests[0].transcripts.map(t=>t.text),['An attack and a save']);ctl.detach();
+});
+
+test('nearby clear speech remains together and later speech does not invalidate an in-flight result',async()=>{
+ const {transcripts,base}=await fixture();let request,guard;const ctl=createCommentaryController();
+ ctl.attach({...base,token:'local',config:{available:true,url:'',intervalMs:0,maxRequests:2},active:()=>true,transcripts:()=>transcripts.list(),publish:async()=>{},status:()=>{},request:(body,signal,purpose,current)=>{request=body;guard=current;return new Promise((_resolve,reject)=>signal.addEventListener('abort',()=>reject(Error('cancelled')),{once:true}))}});ctl.enable(true);
+ await transcripts.publish('The player runs forward',1000,2000);await transcripts.publish('A save follows',2100,3000);ctl.observe();for(let i=0;i<30&&!request;i++)await new Promise(r=>setTimeout(r,5));assert.deepEqual(request.transcripts.map(t=>t.text),['The player runs forward','A save follows']);assert.equal(guard(),true);
+ await transcripts.publish('Another clear action',3100,4000);ctl.observe();assert.equal(guard(),true);ctl.detach();
+});

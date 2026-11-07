@@ -20,6 +20,8 @@ The [released audio and timed-transcript foundation](docs/decisions/037-audio-no
 
 The [released lean-back stream](docs/decisions/039-lean-back-media.md) plays available focused video automatically, keeps a picture area on every video, and retains loaded pictures through same-room recovery. Controlled local and public-service checks and an independent rendered-image review passed; physical-device, full-match and owner acceptance remain separate.
 
+The [transcript-led director candidate](docs/decisions/038-transcript-led-moments.md) uses timed words to suggest contextual clips under the existing text-only AI consent and budget. It is not yet released or qualified in a native browser.
+
 ## Start here
 
 | Document | Purpose |

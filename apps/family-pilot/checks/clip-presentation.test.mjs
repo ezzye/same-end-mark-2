@@ -21,3 +21,32 @@ test('first-shared title uses local display time, can coincide within one second
  const caption='Recorded moment · about 2026-11-04T12:34:56Z',issuedAtMs=Date.UTC(2026,10,5,12,34,5,100),previous=process.env.TZ;
  try{process.env.TZ='UTC';const a=clipMomentTitle({caption,issuedAtMs}),same=clipMomentTitle({caption,issuedAtMs:issuedAtMs+500});assert.equal(a,same);assert.equal(a,`Screen clip · first shared ${sharedClipTime(issuedAtMs)}`);assert.doesNotMatch(a,/2026-11-04|12:34:56/);process.env.TZ='America/New_York';const local=clipMomentTitle({caption,issuedAtMs});assert.equal(local,`Screen clip · first shared ${sharedClipTime(issuedAtMs)}`);assert.notEqual(local,a)}finally{if(previous===undefined)delete process.env.TZ;else process.env.TZ=previous}
 });
+
+test('current possible-moment caption format becomes a short shared reference',()=>{
+ for(const fraction of ['', '.123']) for(const partial of ['', ' · partial context']){
+  const caption=`Recorded moment · about 2026-11-04T12:34:56${fraction}Z · Audio suggests a possible moment${partial}`;
+  const card=Object.freeze({caption,issuedAtMs:1000});
+  assert.equal(clipMomentTitle(card),`Possible moment · first shared ${sharedClipTime(1000)}`);
+  assert.equal(clipMomentReference(card),clipMomentTitle(card));
+  assert.equal(clipPresentation(card).caption,'Audio suggests a possible moment');
+  assert.equal(clipPresentation(card).original,caption);assert.equal(card.caption,caption);
+ }
+});
+
+test('partial context remains in provenance and time even with an AI caption',()=>{
+ for(const suffix of [' · audio hint: goal · partial context',' · Audio suggests a possible moment · partial context',' · partial clip']){
+  const card={caption:'Recorded moment · about 2026-11-04T12:34:56Z'+suffix,issuedAtMs:1000};
+  for(const replay of [false,true])for(const ai of [undefined,'The audio describes a save.']){
+   const p=clipPresentation(card,ai,replay);assert.match(p.provenance,/Partial context/);assert.match(p.timing,/Partial context/);
+   if(ai){assert.equal(p.caption,ai);assert.match(p.provenance,/AI description of sampled clip audio.*may be wrong/)}
+   assert.equal(p.original,card.caption);
+  }
+ }
+});
+
+test('event-shaped near matches remain literal rather than proving origin or chronology',()=>{
+ const base='Recorded moment · about 2026-11-04T12:34:56Z';
+ for(const caption of [base+' · Audio suggests a possible moment extra',base+' · partial context · Audio suggests a possible moment',base+' · Audio suggests a possible momen',base+' · Audio suggests a possible moment · audio hint: goal',base.replace('2026-11-04','2026-02-30')+' · Audio suggests a possible moment']){
+  assert.equal(clipMomentTitle({caption,issuedAtMs:1000}),caption);assert.equal(clipPresentation({caption,issuedAtMs:1000}).caption,caption);
+ }
+});

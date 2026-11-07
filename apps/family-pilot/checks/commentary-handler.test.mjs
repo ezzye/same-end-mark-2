@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {generateKeyPairSync,randomBytes,createHash,sign} from 'node:crypto';
 import canonicalize from 'canonicalize';
+import {createDeepseekCommentary} from '../deepseek-commentary.mjs';
 import {build} from 'esbuild';
 const built=await build({entryPoints:['infra/commentary-handler.mjs'],bundle:true,platform:'node',format:'esm',write:false});
 const {makeCommentaryHandler}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
@@ -11,7 +12,7 @@ function fixture({clock=Date.UTC(2026,10,4,12),provider,reportError,additionalFr
  let time=clock,calls=0,beforeTransact;const map=new Map(),transactions=[];
  const store={async get(k){return map.has(k)?structuredClone(map.get(k)):null},async transact(ops){if(beforeTransact)await beforeTransact();if(ops.some(o=>map.get(o.key)?.version!==o.expected))return false;transactions.push(structuredClone(ops));for(const o of ops)if(!o.check)map.set(o.key,{version:(o.expected??0)+1,data:structuredClone(o.data)});return true}};
  const create=(slot=0)=>{const roomId=slot+'-'+randomBytes(16).toString('base64url');map.set('ROOM#'+slot,{version:1,data:{roomId,sourceKey,profile:'semk2-room/1',started:true,hostHash:hash(token),viewerHash:hash(viewer),expiresAtMs:time+14400000,members:{h:{role:'host',ready:true}}}});return roomId};
- const proof=(roomId,text='The Green team lead two goals to one.')=>{const e={type:'automatic-transcript',version:'semk2-transcript/1',roomId,sourceKey,id:randomBytes(32).toString('base64url'),revision:0,text,startMs:0,endMs:1000};return {...e,signature:sign(null,Buffer.from(canonicalize({domain:'same-end.automatic-transcript.v1',entry:e})),pair.privateKey).toString('base64url')}};
+ const proof=(roomId,text='The Green team lead two goals to one.',startMs=0,endMs=1000)=>{const e={type:'automatic-transcript',version:'semk2-transcript/1',roomId,sourceKey,id:randomBytes(32).toString('base64url'),revision:0,text,startMs,endMs};return {...e,signature:sign(null,Buffer.from(canonicalize({domain:'same-end.automatic-transcript.v1',entry:e})),pair.privateKey).toString('base64url')}};
  const handler=makeCommentaryHandler({store,origin,additionalFrontendOrigins,reportError,now:()=>time,generate:async input=>{calls++;if(provider)return provider(input);const t=input.transcripts[0];return {text:'According to the audio, the Green team lead.',model:'deepseek-flash',evidence:[{id:t.id,revision:t.revision,quote:'The Green team'}],usage:{promptTokens:1}}}});
  const event=(roomId,extra={})=>({rawPath:'/',requestContext:{http:{method:'POST'}},headers:{origin,authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({roomId,sourceKey,requestId:randomBytes(32).toString('base64url'),transcripts:[proof(roomId)]}),...extra});
  return {map,transactions,create,proof,event,handler,set beforeTransact(f){beforeTransact=f},get calls(){return calls},setTime:t=>{time=t},get time(){return time}};
@@ -50,10 +51,49 @@ test('provider diagnostics contain only allowlisted codes, never key, words or a
  const reports=[],f=fixture({provider:()=>{const e=Error('private phrase and key');e.code='secret-key';e.safeDetail='private phrase';throw e},reportError:r=>reports.push(r)});const room=f.create();await f.handler(f.event(room));assert.deepEqual(reports,[{code:'COMMENTARY_RESULT',detail:'UNSPECIFIED'}]);
  for(const thrown of [Object.assign(Error('private'),{safeDetail:{secret:'must not log',toString(){return 'HTTP_403'}}}),Object.defineProperty({},'code',{get(){throw Error('private getter')}})]){const logs=[],x=fixture({provider:()=>{throw thrown},reportError:r=>logs.push(r)});assert.equal((await x.handler(x.event(x.create()))).statusCode,503);assert.deepEqual(logs,[{code:'COMMENTARY_RESULT',detail:'UNSPECIFIED'}]);}
  const useful=[],g=fixture({provider:()=>{throw Object.assign(Error('not retained'),{code:'COMMENTARY_PROVIDER',safeDetail:'HTTP_403'})},reportError:r=>useful.push(r)});await g.handler(g.event(g.create()));assert.deepEqual(useful,[{code:'COMMENTARY_PROVIDER',detail:'HTTP_403'}]);
+ const support=[],s=fixture({provider:()=>{throw Object.assign(Error('private generated text'),{code:'COMMENTARY_RESPONSE',safeDetail:'SUPPORT_TOO_WIDE'})},reportError:r=>support.push(r)});assert.equal((await s.handler(s.event(s.create()))).statusCode,503);assert.deepEqual(support,[{code:'COMMENTARY_RESPONSE',detail:'SUPPORT_TOO_WIDE'}]);
 });
 
 test('overlapping AI requests retain their own origin across asynchronous provider work',async()=>{
  const releases=[];let entered=0,ready;const both=new Promise(r=>ready=r);
  const f=fixture({additionalFrontendOrigins:['https://sameend.com'],provider:({transcripts:[t]})=>new Promise(resolve=>{releases.push(()=>resolve({text:'According to the audio, the Green team lead.',model:'deepseek-flash',evidence:[{id:t.id,revision:t.revision,quote:'The Green team'}]}));if(++entered===2)ready()})});
  const a=f.event(f.create(0)),b=f.event(f.create(1));b.headers.origin='https://sameend.com';const pa=f.handler(a),pb=f.handler(b);await both;releases[1]();const rb=await pb;releases[0]();const ra=await pa;assert.equal(ra.statusCode,200);assert.equal(rb.statusCode,200);assert.equal(ra.headers['Access-Control-Allow-Origin'],origin);assert.equal(rb.headers['Access-Control-Allow-Origin'],'https://sameend.com');
+});
+test('event selection shares signed-host authorization and room quota',async()=>{const f=fixture({provider:({transcripts,purpose})=>{assert.equal(purpose,'event-selection');return {event:{kind:'other',evidence:[{index:0,quote:transcripts[0].text.slice(0,14)}]}}}}),room=f.create(),e=f.event(room);e.body=JSON.stringify({...JSON.parse(e.body),purpose:'event-selection'});const ok=await f.handler(e);assert.equal(ok.statusCode,200);assert.equal(JSON.parse(ok.body).result.event.kind,'other');const next=f.event(room);assert.equal((await f.handler(next)).statusCode,429);assert.equal(f.calls,1)});
+
+
+test('valid reversed signed excerpts reach the provider in offset order with evidence identity preserved',async()=>{
+ let providerBody;
+ const actual=createDeepseekCommentary({apiKey:'fixture-only',fetchImpl:async(_url,options)=>{
+  providerBody=JSON.parse(options.body);
+  return new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify({text:'The audio describes a restart.',evidence:[{ref:'2',quote:'The goalkeeper prepares the restart.'}]})}}]}));
+ }});
+ const f=fixture({provider:actual}),room=f.create();
+ const earlier=f.proof(room,'A cross comes in.',60191,64191),later=f.proof(room,'The goalkeeper prepares the restart.',70191,77191);
+ const reversed=Object.freeze([later,earlier]),e=f.event(room);
+ e.body=JSON.stringify({...JSON.parse(e.body),transcripts:reversed});
+ const result=await f.handler(e);assert.equal(result.statusCode,200);assert.equal(f.calls,1);
+ assert.deepEqual(JSON.parse(providerBody.messages[1].content),[{ref:'1',text:earlier.text},{ref:'2',text:later.text}]);
+ assert.deepEqual(JSON.parse(result.body).result.evidence,[{id:later.id,revision:later.revision,quote:later.text}]);
+ assert.deepEqual(reversed,[later,earlier]);
+ assert.match(providerBody.messages[0].content,/does not prove a shared recording or continuous action/);
+ assert(!JSON.stringify(providerBody).includes(room));assert(!JSON.stringify(providerBody).includes(sourceKey));
+ assert(!JSON.stringify(providerBody).includes(later.id));assert(!JSON.stringify(providerBody).includes('startMs'));
+});
+
+test('numeric-score policy decline consumes one reserved attempt and returns no generated prose',async()=>{
+ let network=0;const reports=[];
+ const actual=createDeepseekCommentary({apiKey:'fixture-only',fetchImpl:async()=>{
+  network++;return new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify({text:'The audio says a save was made and the score is two goals to one.',evidence:[{ref:'1',quote:'A save is heard.'}]})}}]}));
+ }});
+ const f=fixture({provider:actual,reportError:r=>reports.push(r)}),room=f.create(),e=f.event(room);
+ const raw=f.proof(room,'A save is heard. Other words are unclear.');
+ e.body=JSON.stringify({...JSON.parse(e.body),transcripts:[raw]});
+ const result=await f.handler(e);assert.equal(result.statusCode,422);
+ assert.deepEqual(JSON.parse(result.body),{code:'COMMENTARY_DECLINED'});
+ assert.deepEqual(reports,[{code:'COMMENTARY_POLICY',detail:'UNSPECIFIED'}]);
+ assert.equal(f.calls,1);assert.equal(network,1);assert.equal(f.transactions.length,1);
+ assert.equal((await f.handler(e)).statusCode,409);assert.equal(network,1);
+ assert.equal(raw.text,'A save is heard. Other words are unclear.');
+ assert(!result.body.includes('two goals'));assert(!JSON.stringify([...f.map.values()]).includes(raw.text));
 });

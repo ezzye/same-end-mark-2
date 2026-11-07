@@ -6,37 +6,46 @@ export function sharedClipTime(value:number){
  return date.toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit',second:'2-digit'});
 }
 
-/** Recognise only captions emitted by the legacy or current moment producer. */
-function hasGeneratedCaptionFormat(caption:string){
- const match=/^Recorded moment · (?:about )?(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z)(?: · audio hint: (?:goal|score|penalty|red card|final whistle))?(?: · partial (?:clip|context))?$/.exec(caption);
- if(!match)return false;
+/** Recognise producer-shaped text, without claiming who created the caption. */
+function recordedCaptionInfo(caption:string){
+ const match=/^Recorded moment · (?:about )?(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z)(?:( · Audio suggests a possible moment)| · audio hint: (?:goal|score|penalty|red card|final whistle))?( · partial (?:clip|context))?$/.exec(caption);
+ if(!match)return;
  const parsed=new Date(match[1]);
- return Number.isFinite(parsed.getTime())&&parsed.toISOString().replace('.000Z','Z')===match[1].replace('.000Z','Z');
+ if(!Number.isFinite(parsed.getTime())||parsed.toISOString().replace('.000Z','Z')!==match[1].replace('.000Z','Z'))return;
+ return {possible:!!match[2],partial:!!match[3]};
 }
 
 export function displayClipCaption(caption:string){
- return hasGeneratedCaptionFormat(caption)?'From the shared screen':caption;
+ const info=recordedCaptionInfo(caption);
+ return info?.possible?'Audio suggests a possible moment':info?'From the shared screen':caption;
 }
 
 type ClipMoment=Pick<ClipCard,'caption'|'issuedAtMs'>;
 
 /** A shared reference across media cards, not a capture time or match clock. */
 export function clipMomentTitle(card:ClipMoment){
- return hasGeneratedCaptionFormat(card.caption)?`Screen clip · first shared ${sharedClipTime(card.issuedAtMs)}`:card.caption;
+ const info=recordedCaptionInfo(card.caption);
+ return info?`${info.possible?'Possible moment':'Screen clip'} · first shared ${sharedClipTime(card.issuedAtMs)}`:card.caption;
 }
 
 /** Manual captions stay literal in headings; controls also identify their clip. */
 export function clipMomentReference(card:ClipMoment){
- return hasGeneratedCaptionFormat(card.caption)?clipMomentTitle(card):`${card.caption} · first shared ${sharedClipTime(card.issuedAtMs)}`;
+ return recordedCaptionInfo(card.caption)?clipMomentTitle(card):`${card.caption} · first shared ${sharedClipTime(card.issuedAtMs)}`;
+}
+
+/** Keep context loss visible even when a later AI description adds useful words. */
+export function clipContextNote(card:Pick<ClipCard,'caption'>){
+ return recordedCaptionInfo(card.caption)?.partial?'Partial context':'';
 }
 
 /** Publication time is known; a caption's reported capture time is not inferred. */
 export function clipPresentation(card:ClipCard,description?:string,replay=false){
+ const context=clipContextNote(card),suffix=context?` · ${context}`:'';
  return {
   heading:replay?'Replay · earlier highlight':'Recorded highlight',
   caption:description||displayClipCaption(card.caption),
-  timing:`First shared ${sharedClipTime(card.issuedAtMs)} · times supplied by the sharer`,
-  provenance:description?'AI description of sampled clip audio · may be wrong; does not verify the picture.':'Caption supplied by the sharer.',
+  timing:`First shared ${sharedClipTime(card.issuedAtMs)} · times supplied by the sharer${suffix}`,
+  provenance:(description?'AI description of sampled clip audio · may be wrong; does not verify the picture.':'Caption supplied by the sharer.')+suffix,
   original:card.caption,
  };
 }

@@ -108,3 +108,15 @@ The 7 November [lean-back release result](039-lean-back-media.md#recorded-releas
 
 
 The [automatic viewing release result](039-lean-back-media.md#automatic-viewing-release-result-7-november-2026) records shorter complete transcript cards, shared layout ownership and Latest's text-protecting full/compact placement. The source and public checks retain the five-font asset scope. Simulated larger text and browser touch remain separate from physical-device and screen-reader acceptance.
+
+### Local obstruction follow-up candidate
+
+A subsequent generated-capture run exposed an interrupted possible-moment video. An independently reproduced geometry defect treated Latest's safe middle-gap placement as the bottom of the entire readable surface. The private correction keeps the real viewport/scoreboard/scroller edges and subtracts only the control's actual overlap with a picture. Focus and automatic-start checks share that area calculation; the director cannot claim a still-covered target was presented, and explicit reveal does not move a picture merely because it is below the button. Reader anchoring also excludes the floating button as content. The existing collision-aware full/compact placement remains.
+
+The original focus counterexample and a centre-hit reader regression failed before their corrections. Targeted geometry, focus, director and reading checks pass, but a fresh frozen native run must establish continued playback. These source counterexamples do not prove the exact callback that interrupted the earlier browser run. Its metadata declared a 26.048-second clip, while the observed video reset after about 2.34 seconds; natural completion, the longer-duration target and physical listening remain unqualified.
+
+## Possible-moment reference follow-up candidate
+
+The transcript-directed producer adds an audio-suggestion suffix that the earlier caption presenter did not recognise. Its raw approximate ISO timestamp and suffix consequently filled several heading lines in the delivered generated-media viewport. A strict presentation-only parser now recognises that exact producer-shaped format and displays `Possible moment · first shared …` consistently across video, sound, picture and replay references. This is a format match, not proof of who wrote the caption. Invalid dates, unknown, reordered or truncated suffixes remain literal; manual captions and the signed original are preserved. The displayed time is the sharing time, never an inferred capture time or match clock.
+
+`Partial context` remains visible in the video's header and in standalone audio/replay provenance, including after a sampled-audio AI description arrives. The original caption stays in details; sampled-audio uncertainty remains. Keyed media/card targets and controls are reused. Three before-fix presentation checks failed; the author's 75 focused presentation, actual-view and timeline checks plus type checking passed. The critic independently passed the same 75 checks and inspected grouping/uncertainty rules. Actual native geometry, screen-reader, physical-device and owner presentation acceptance remain separate.

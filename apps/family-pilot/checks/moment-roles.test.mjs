@@ -98,3 +98,27 @@ test('grouped sound suppresses only a duplicate caption and restores its own con
 test('chat timestamps group only consecutive known arrivals in the same actual local minute',()=>{
  const old=process.env.TZ;process.env.TZ='Europe/London';try{const item=(key,arrival)=>({key,type:'text',value:{...text(key).value,arrivedAtMs:arrival}}),base=Date.parse('2026-10-25T00:30:05Z'),same=base+20000,later=base+60000,repeated=Date.parse('2026-10-25T01:30:05Z');const a=item('a',base),b=item('b',same),c=item('c',later),d=item('d',repeated),unknown=item('u',undefined),unknown2=item('v',undefined);assert.deepEqual([...chatContinuations([a,b,c,d,unknown,unknown2])],['b']);assert.equal(new Date(base).getHours(),new Date(repeated).getHours());assert.notEqual(new Date(base).getTimezoneOffset(),new Date(repeated).getTimezoneOffset());assert.equal(chatContinuations([a,clip('break'),b]).size,0);assert.equal(chatContinuations([a,item('invalid',NaN),b]).size,0);assert.equal(chatContinuations([item('day1',base),item('day2',base+86400000)]).size,0)}finally{if(old===undefined)delete process.env.TZ;else process.env.TZ=old}
 });
+
+test('possible moment titles and partial warnings survive AI enrichment across media rows',()=>{
+ globalThis.document={activeElement:null,createElement:t=>new Node(t)};
+ const container=new Node('ol'),caption='Recorded moment · about 2026-11-04T12:34:56.123Z · Audio suggests a possible moment · partial context';
+ const c=clip('possible');c.value.caption=caption;c.value.manifest={sha256:'test-hash'};
+ const i=image('possible');i.key='image:'+stillId(i.value);const a=audio('possible');
+ const r={type:'replay',key:'replay:one',value:{id:'one',clipId:'possible',issuedAtMs:2000}};
+ let description;
+ const status=()=>({available:1,local:true,busy:false,card:c.value,description});
+ const view=createTimelineView(container,new Node(),new Node('button'),status,()=>{},undefined,()=>false,undefined,undefined,undefined,undefined,undefined,{audioState:()=>({...status(),parent:c.value}),playAudio(){}});
+ const items=[c,i,a,r];view.render(items);const original=[...container.children];
+ const all=n=>[n,...n.children.flatMap(all)];
+ const shown=n=>{for(let p=n;p;p=p.parent)if(p.hidden||p.tag==='details')return false;return true};
+ const title=row=>all(row).find(n=>n.tag==='strong').textContent;
+ for(const row of original)assert.match(title(row),/^Possible moment · first shared /);
+ assert(original[0].children[0].children.some(n=>n.className==='card-time'&&/Partial context/.test(n.textContent)));
+ description={clipId:'possible',roomId:'room',sourceKey:'source',manifestSha256:'test-hash',durationMs:2000,signature:'signed-caption',text:'The audio describes a save.',evidence:[{transcript:{sampleStartMs:0,sampleEndMs:1000}}]};
+ view.render(items);assert.deepEqual(container.children,original);
+ assert(all(original[0]).some(n=>shown(n)&&/AI from sampled audio: The audio describes a save/.test(n.textContent)));
+ assert(all(original[0]).some(n=>shown(n)&&/Partial context/.test(n.textContent)));
+ for(const row of [original[2],original[3]])assert(all(row).some(n=>shown(n)&&/Partial context/.test(n.textContent)));
+ for(const row of original)assert.match(title(row),/^Possible moment · first shared /);
+ assert.equal(c.value.caption,caption);
+});
