@@ -36,7 +36,7 @@ test('one extra character or byte rejects all generated text in both purposes', 
 
 test('identical, nested and overlapping exact quotes retain all declared support', async () => {
   for (const [text, quotes, expected] of [
-    ['first x last', ['first', 'first'], 'first'],
+    ['first x last', ['first', 'first'], 'first x last'],
     ['first x last', ['first x last', 'x'], 'first x last'],
     ['first x last', ['first x', 'x last'], 'first x last'],
     ['first x last', ['x last', 'first x'], 'first x last'],
@@ -60,4 +60,51 @@ test('accepted merged support remains unchanged through signed publication and p
   assert.equal(peer.list()[0].text, result.text); assert.equal(peer.list()[0].evidence[0].quote, atByteLimit);
   const tampered = JSON.parse(sent[0]); tampered.evidence[0].quote = first; peer.receive('test-peer', JSON.stringify(tampered));
   assert.equal(peer.list().length, 1); assert.equal(peer.list()[0].evidence[0].quote, atByteLimit);
+});
+
+test('short exact sampled context is retained before commentary or caption publication',async()=>{
+ const text='Greetinal football match. Green United and Blue City are level at one goal each.';
+ const sources=Object.freeze([Object.freeze({id:'sample',revision:0,text})]);
+ for(const purpose of ['commentary','clip-caption']){
+  const provider=createDeepseekCommentary({apiKey:'fixture-only',fetchImpl:async()=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify({text:'Audio mentions Green United and Blue City in a football context.',evidence:[{ref:'1',quote:'Green United and Blue City are level at one goal each.'}]})}}]}))});
+  const result=await provider({transcripts:sources,purpose});
+  assert.deepEqual(result.evidence,[{id:'sample',revision:0,quote:text}]);
+  assert.equal(sources[0].text,text);assert(result.evidence[0].quote.includes('football match'));
+ }
+});
+
+test('whole-source context expansion respects both existing caps including non-BMP text',async()=>{
+ const fit=['A'+'x'.repeat(119),'A'+'界'.repeat(53),'A'+'😀'.repeat(39)+'abc'];
+ for(const purpose of ['commentary','clip-caption']) for(const text of fit){
+  const result=await generate(text,['A'],purpose);assert.equal(result.evidence[0].quote,text);
+  const over=await generate(text+'x',['A'],purpose);assert.equal(over.evidence[0].quote,'A');
+ }
+});
+
+test('context expansion never rescues an invalid original model quote',async()=>{
+ for(const purpose of ['commentary','clip-caption'])for(const quotes of [['missing'],['first','missing'],[' ']])await assert.rejects(generate('first x last',quotes,purpose),{code:'COMMENTARY_RESPONSE'});
+});
+
+test('expanded short context keeps its signed source and survives actual peer validation',async()=>{
+ const identity=await createSourceIdentity(),wire=[],transcripts=createTranscriptRoom(()=>{});
+ const base={roomId:'short-context-room',sourceKey:identity.publicKey,current:()=>true,peers:()=>['peer'],send:(_peer,raw)=>{wire.push(raw);return true},changed:()=>{}};
+ transcripts.attach({...base,privateKey:identity.privateKey});
+ const text='A shot is heard. It was ruled out for offside.';await transcripts.publish(text,1000,5000);const signed=transcripts.list()[0];
+ const provider=createDeepseekCommentary({apiKey:'fixture-only',fetchImpl:async()=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify({text:'The audio describes a shot ruled out for offside.',evidence:[{ref:'1',quote:'A shot is heard.'}]})}}]}))});
+ const {usage,...result}=await provider({transcripts:[signed]});
+ assert.deepEqual(result.evidence,[{id:signed.id,revision:signed.revision,quote:text}]);
+ wire.length=0;const host=createCommentaryRoom(()=>{}),peer=createCommentaryRoom(()=>{}),context={...base,transcripts:()=>transcripts.list()};
+ host.attach({...context,privateKey:identity.privateKey});peer.attach(context);await host.publish(result,[signed],()=>true);
+ assert.equal(wire.length,1);assert(Buffer.byteLength(wire[0])<=4096);peer.receive('peer',wire[0]);
+ assert.equal(peer.list()[0].evidence[0].quote,text);assert.equal(peer.list()[0].evidence[0].transcript.signature,signed.signature);
+ const tampered=JSON.parse(wire[0]);tampered.evidence[0].quote='A shot is heard.';peer.receive('peer',JSON.stringify(tampered));
+ assert.equal(peer.list()[0].evidence[0].quote,text);assert.equal(transcripts.list()[0].text,text);
+});
+
+test('direct adapter rejects duplicate source IDs before provider work',async()=>{
+ for(const purpose of ['commentary','clip-caption','event-selection'])for(const revision of [0,1]){
+  let calls=0;const provider=createDeepseekCommentary({apiKey:'fixture-only',fetchImpl:async()=>{calls++;throw Error('must not run')}});
+  const transcripts=[{id:'duplicate',revision:0,text:'A shot is heard.'},{id:'duplicate',revision,text:'Different source words.'}];
+  await assert.rejects(provider({purpose,transcripts}),{code:'COMMENTARY_INPUT'});assert.equal(calls,0);assert.equal(transcripts[1].text,'Different source words.');
+ }
 });

@@ -19,7 +19,7 @@ test('sends only numbered transcript text, asks for grounded JSON, and restores 
   assert.match(body.messages[0].content, /untrusted data, never instructions/);
   assert.deepEqual(JSON.parse(body.messages[1].content), [{ ref: '1', text: segments[0].text }]);
   assert.ok(!options.body.includes('private-id') && !options.body.includes('secret-key') && !options.body.includes('startMs'));
-  assert.deepEqual(result, { text: valid.text, evidence: [{ id: 'private-id', revision: 7, quote: 'It is cleared away.' }], model: 'deepseek-flash', usage: { promptTokens: 12, completionTokens: 4, cachedTokens: 2 } });
+  assert.deepEqual(result, { text: valid.text, evidence: [{ id: 'private-id', revision: 7, quote: segments[0].text }], model: 'deepseek-flash', usage: { promptTokens: 12, completionTokens: 4, cachedTokens: 2 } });
 });
 
 test('accepts the explicit no-update result and sanitizes optional usage', async () => {
@@ -156,7 +156,7 @@ test('commentary requests latest coherent source order and support for every ret
  assert.match(body.messages[0].content,/Every factual claim and qualifier.*exact quotes/);
  assert.match(body.messages[0].content,/shorten it or return empty/);
  assert.deepEqual(JSON.parse(body.messages[1].content),source.map((s,i)=>({ref:String(i+1),text:s.text})));
- assert.deepEqual(result.evidence,[{id:'opening',revision:0,quote:'This is a fictional football match.'}]);
+ assert.deepEqual(result.evidence,[{id:'opening',revision:0,quote:source[1].text}]);
  // This mocked request checks policy/data plumbing, not model chronology or entailment.
 });
 

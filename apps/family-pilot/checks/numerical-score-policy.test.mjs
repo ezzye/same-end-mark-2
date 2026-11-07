@@ -25,7 +25,7 @@ test('score pairs, equal scores and numeric leads are outside action-summary pol
 
 test('ordinary action counts remain useful and source text is never rewritten',async()=>{
  for(const purpose of ['commentary','clip-caption']) for(const text of ['The audio describes two shots being saved.','The audio says a cross was headed over the bar.','A goal is described in the audio.','The goalkeeper takes one step and saves.','Three defenders block a shot.']){
-  const result=await run(text,purpose);assert.equal(result.text,text);assert.equal(result.evidence[0].quote,'A save is heard.');
+  const result=await run(text,purpose);assert.equal(result.text,text);assert.equal(result.evidence[0].quote,'A save is heard. The remaining score words are unclear.');
  }
  // These mocked captions test lexical policy only, not whether each sentence
  // follows from the quote. The existing exact-quote check cannot establish that.
