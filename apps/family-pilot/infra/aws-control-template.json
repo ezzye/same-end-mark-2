@@ -37,6 +37,30 @@
       "Type": "String",
       "Default": "[]",
       "Description": "JSON array of up to eight exact HTTPS frontend origins."
+    },
+    "PublicCreationEnabled": {
+      "Type": "String",
+      "Default": "false",
+      "AllowedValues": [
+        "true",
+        "false"
+      ],
+      "Description": "Enable anonymous creation of private invitation rooms."
+    },
+    "PublicIdentitySecret": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "MaxLength": 128,
+      "AllowedPattern": "[A-Za-z0-9_-]*",
+      "Description": "Independent secret for short-lived hashed network identity; required when public creation is enabled."
+    },
+    "PublicAiDayLimit": {
+      "Type": "Number",
+      "Default": 100,
+      "MinValue": 0,
+      "MaxValue": 512,
+      "Description": "Shared daily AI request ceiling for public rooms."
     }
   },
   "Resources": {
@@ -101,7 +125,8 @@
                   "Action": [
                     "dynamodb:GetItem",
                     "dynamodb:PutItem",
-                    "dynamodb:DeleteItem"
+                    "dynamodb:DeleteItem",
+                    "dynamodb:ConditionCheckItem"
                   ],
                   "Resource": {
                     "Fn::GetAtt": [
@@ -201,6 +226,12 @@
             },
             "ADDITIONAL_FRONTEND_ORIGINS": {
               "Ref": "AdditionalFrontendOrigins"
+            },
+            "PUBLIC_CREATION_ENABLED": {
+              "Ref": "PublicCreationEnabled"
+            },
+            "PUBLIC_IDENTITY_SECRET": {
+              "Ref": "PublicIdentitySecret"
             }
           }
         }
@@ -470,6 +501,9 @@
             },
             "ADDITIONAL_FRONTEND_ORIGINS": {
               "Ref": "AdditionalFrontendOrigins"
+            },
+            "PUBLIC_AI_DAY_LIMIT": {
+              "Ref": "PublicAiDayLimit"
             }
           }
         }

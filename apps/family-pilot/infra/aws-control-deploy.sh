@@ -65,6 +65,22 @@ if additional is not None:
  assert isinstance(origins,list) and len(origins)<=8 and all(isinstance(v,str) and len(v)<=253 and urlsplit(v).scheme=='https' and urlsplit(v).netloc and not urlsplit(v).username and not urlsplit(v).password and not urlsplit(v).path and not urlsplit(v).query and not urlsplit(v).fragment and '*' not in v for v in origins), 'Invalid additional frontend origins'
  params.append({'ParameterKey':'AdditionalFrontendOrigins','ParameterValue':json.dumps(origins,separators=(',',':'))})
 elif 'AdditionalFrontendOrigins' in previous: params.append({'ParameterKey':'AdditionalFrontendOrigins','UsePreviousValue':True})
+# Preserve launch settings unless explicitly supplied. The identity secret is
+# read into the mode-600 CloudFormation parameter file, never an argument.
+for name,env in [('PublicCreationEnabled','PUBLIC_CREATION_ENABLED'),('PublicAiDayLimit','PUBLIC_AI_DAY_LIMIT')]:
+ value=os.environ.get(env)
+ if value is not None:
+  if name=='PublicCreationEnabled': assert value in ('true','false'), 'Invalid public creation setting'
+  else: assert value.isdigit() and 0<=int(value)<=512, 'Invalid public AI limit'
+  params.append({'ParameterKey':name,'ParameterValue':value})
+ elif name in previous: params.append({'ParameterKey':name,'UsePreviousValue':True})
+identity_file=os.environ.get('PUBLIC_IDENTITY_SECRET_FILE')
+if identity_file:
+ identity=open(identity_file).read().strip()
+ assert 43<=len(identity)<=128 and all(c.isascii() and (c.isalnum() or c in '_-') for c in identity) and identity!=secret, 'Invalid public identity secret'
+ params.append({'ParameterKey':'PublicIdentitySecret','ParameterValue':identity})
+elif 'PublicIdentitySecret' in previous: params.append({'ParameterKey':'PublicIdentitySecret','UsePreviousValue':True})
+elif os.environ.get('PUBLIC_CREATION_ENABLED')=='true': raise ValueError('A public identity secret file is required')
 if 'IceServers' in previous: params.append({'ParameterKey':'IceServers','UsePreviousValue':True})
 provider=os.environ.get('DEEPSEEK_API_KEY','')
 if provider: params.append({'ParameterKey':'DeepseekKey','ParameterValue':provider})

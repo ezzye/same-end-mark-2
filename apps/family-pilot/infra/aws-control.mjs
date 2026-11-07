@@ -6,6 +6,7 @@ import {readFile} from 'node:fs/promises';
 import {ASR_HTTP_ASSETS} from '../asr-assets.mjs';
 import {FONT_ASSETS} from '../font-assets.mjs';
 import {makeStateStore} from './state-store.mjs';
+import {makePublicAdmission} from './public-admission.mjs';
 import {validateHead, validSignal, validSignalV2, shouldAcceptHeadV2} from '../server.mjs';
 import {PROFILE_V2,validateHeadV2,validateHeadTransitionV2,validateWelcomeCapacityV2,validSourceKeyV2} from '../protocol-v2.mjs';
 const random=n=>randomBytes(n).toString('base64url');
@@ -23,8 +24,10 @@ const available=(room,now)=>room&&room.expiresAtMs>now&&(!room.pendingUntil||roo
 const copy=x=>structuredClone(x);
 
 // Storage contract supports optimistic, multi-item compare-and-swap; tests inject a memory implementation.
-export function makeAdapter({store,post,disconnect,secret,signalUrl,iceServers=[],now=()=>Date.now(),readAsset,readTranscriptionAsset,readFontAsset,commentary,additionalFrontendOrigins=[]}={}){
+export function makeAdapter({store,post,disconnect,secret,signalUrl,iceServers=[],now=()=>Date.now(),readAsset,readTranscriptionAsset,readFontAsset,commentary,additionalFrontendOrigins=[],publicCreation=false,publicIdentitySecret}={}){
  if(!store||!post||!disconnect||typeof secret!=='string'||secret.length<32||!/^wss:\/\//.test(signalUrl||''))throw Error('Invalid coordinator configuration');
+ if(publicCreation&&publicIdentitySecret===secret)throw Error('Public identity secret must be independent');
+ const admission=makePublicAdmission({store,enabled:publicCreation,secret:publicIdentitySecret});
  const allowedOrigins=parseFrontendOrigins(additionalFrontendOrigins);
  const secretHash=hash(secret);
  const ai=commentary&&typeof commentary.url==='string'&&/^https:\/\/[a-z0-9]+\.lambda-url\.eu-west-1\.on\.aws\/$/.test(commentary.url)?{available:commentary.available===true,url:commentary.url,intervalMs:30000,maxRequests:240}:undefined;
@@ -51,7 +54,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,iceServers=[
   }
   let body={};if(method==='POST'){if(event.isBase64Encoded||typeof event.body!=='string'||Buffer.byteLength(event.body)>2048)return answer(413,{error:'Request too large'});try{body=JSON.parse(event.body)}catch{return answer(400,{error:'Invalid request'})}}
   if(method==='GET'&&path==='/health')return answer(200,{ok:true,mediaServer:false});
-  if(method==='GET'&&path==='/api/config')return answer(200,{testMode:false,signalUrl,socketAuth:'ticket',viewerResume:true,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers:8,...(ai?{commentary:ai}:{})});
+  if(method==='GET'&&path==='/api/config')return answer(200,{testMode:false,publicCreation:admission.enabled,signalUrl,socketAuth:'ticket',viewerResume:true,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers:8,...(ai?{commentary:ai}:{})});
   if(method==='GET'&&(path==='/'||path==='/app.js')){const data=await readAsset(path);return answer(200,data,{'Content-Type':path==='/'?'text/html; charset=utf-8':'text/javascript; charset=utf-8'});}
   if(method==='GET'&&Object.hasOwn(FONT_ASSETS,path)){
    if(!readFontAsset)return answer(404,{error:'Font assets unavailable'});
@@ -65,7 +68,26 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,iceServers=[
    if(data.length>4*1024*1024||asset.bytes!==undefined&&data.length!==asset.bytes)return answer(503,{error:'Local transcription asset incomplete'});
    return {...answer(200,data.toString('base64'),{'Content-Type':asset.mime}),isBase64Encoded:true};
   }
-  if(method==='POST'&&path==='/api/rooms'){if(!equal(h['x-create-key'],secretHash))return answer(403,{error:'Host access key required'});if(!(exact(body,['sourceKey'])&&body.profile===undefined||exactV2(body,['sourceKey','profile'])&&[PROFILE_V2,CHAT_ROOM_PROFILE].includes(body.profile))||!safeKey(body.sourceKey)||body.profile!==undefined&&!validSourceKeyV2(body.sourceKey))return answer(400,{error:'Invalid source key'});const nowMs=now(),hostToken=random(32),viewerToken=random(32);for(let slot=0;slot<32;slot++){const key=`ROOM#${slot}`,old=await store.get(key);if(old&&available(old.data,nowMs))continue;const roomId=`${slot}-${random(16)}`,expiresAtMs=nowMs+4*3600000,room={roomId,hostHash:hash(hostToken),viewerHash:hash(viewerToken),sourceKey:body.sourceKey,...(body.profile?{profile:body.profile}:{}),expiresAtMs,pendingUntil:nowMs+120000,members:{},head:null,lastHeadSequence:-1,epochId:null};if(await store.transact([{key,expected:old?.version,data:room,expiresAtMs}]))return answer(201,{roomId,hostToken,viewerToken,sourceKey:body.sourceKey,expiresAtMs,...(body.profile?{profile:body.profile}:{})});}return answer(429,{error:'Please retry later'});}
+  if(method==='POST'&&path==='/api/rooms'){
+   const hasKey=Object.hasOwn(h,'x-create-key');
+   if(hasKey&&!equal(h['x-create-key'],secretHash))return answer(403,{error:'Host access key required'});
+   const isPublic=!hasKey;
+   if(isPublic&&!admission.enabled)return answer(403,{error:'Host access key required'});
+   if(!(exact(body,['sourceKey'])&&body.profile===undefined||exactV2(body,['sourceKey','profile'])&&[PROFILE_V2,CHAT_ROOM_PROFILE].includes(body.profile))||!safeKey(body.sourceKey)||body.profile!==undefined&&!validSourceKeyV2(body.sourceKey))return answer(400,{error:'Invalid source key'});
+   const nowMs=now(),hostToken=random(32),viewerToken=random(32);
+   // Retry optimistic conflicts; never reserve a quota without its room slot.
+   for(let attempt=0;attempt<8;attempt++)for(let slot=0;slot<32;slot++){
+    const key=`ROOM#${slot}`,old=await store.get(key);if(old&&available(old.data,nowMs))continue;
+    const roomId=`${slot}-${random(16)}`,expiresAtMs=nowMs+4*3600000,room={roomId,hostHash:hash(hostToken),viewerHash:hash(viewerToken),sourceKey:body.sourceKey,...(body.profile?{profile:body.profile}:{}),...(isPublic?{creationClass:'public'}:{}),expiresAtMs,pendingUntil:nowMs+120000,members:{},head:null,lastHeadSequence:-1,epochId:null};
+    const op={key,expected:old?.version,data:room,expiresAtMs};
+    const result=isPublic?await admission.reserve(event.requestContext?.http?.sourceIp,nowMs,op):await store.transact([op])?'created':'retry';
+    if(result==='created')return answer(201,{roomId,hostToken,viewerToken,sourceKey:body.sourceKey,expiresAtMs,...(body.profile?{profile:body.profile}:{})});
+    if(result==='identity')return answer(403,{error:'Room creation unavailable'});
+    if(result==='unavailable')return answer(503,{error:'Room creation unavailable'});
+    if(result==='limit')return answer(429,{error:'Room creation is busy. Please try again later.'});
+   }
+   return answer(429,{error:'Room creation is busy. Please try again later.'});
+  }
   if(method==='POST'&&path==='/api/socket-ticket'){
    if(!(exact(body,['roomId','token','sourceKey','forwarding','viewerSessionKey','roomChatVersion'])&&body.profile===undefined||joinV2(body,['roomId','token','sourceKey','forwarding','profile'],['viewerSessionKey','roomChatVersion']))||(body.roomChatVersion!==undefined&&body.roomChatVersion!==1)||(body.profile===CHAT_ROOM_PROFILE&&body.roomChatVersion!==1)||(body.viewerSessionKey!==undefined&&!safeKey(body.viewerSessionKey))||!safeKey(body.sourceKey)||body.profile===PROFILE_V2&&typeof body.forwarding!=='boolean'||typeof body.token!=='string')return answer(400,{error:'Invalid join'});
    for(let attempt=0;attempt<8;attempt++){
@@ -123,6 +145,6 @@ async function production(){
  const [{DynamoDBClient,GetItemCommand,TransactWriteItemsCommand},{ApiGatewayManagementApiClient,PostToConnectionCommand,DeleteConnectionCommand}]=await Promise.all([import('@aws-sdk/client-dynamodb'),import('@aws-sdk/client-apigatewaymanagementapi')]);
  const db=new DynamoDBClient({}),api=new ApiGatewayManagementApiClient({endpoint:process.env.WS_ENDPOINT}),table=process.env.TABLE_NAME;
  const store=makeStateStore({db,table,GetItemCommand,TransactWriteItemsCommand});
- return makeAdapter({store,additionalFrontendOrigins:process.env.ADDITIONAL_FRONTEND_ORIGINS||'[]',commentary:process.env.PILOT_COMMENTARY_URL?{url:process.env.PILOT_COMMENTARY_URL,available:process.env.PILOT_COMMENTARY_ENABLED==='true'}:undefined,secret:process.env.PILOT_CREATE_SECRET,signalUrl:process.env.SIGNAL_URL,iceServers:JSON.parse(process.env.PILOT_ICE_SERVERS||'[]'),post:(id,data)=>api.send(new PostToConnectionCommand({ConnectionId:id,Data:Buffer.from(data)})),disconnect:id=>api.send(new DeleteConnectionCommand({ConnectionId:id})),readAsset:path=>readFile(new URL(path==='/'?'./index.html':'./app.js',import.meta.url),'utf8'),readTranscriptionAsset:path=>readFile(new URL('.'+path,import.meta.url)),readFontAsset:path=>readFile(new URL('.'+path,import.meta.url))});
+ return makeAdapter({store,publicCreation:process.env.PUBLIC_CREATION_ENABLED==='true',publicIdentitySecret:process.env.PUBLIC_IDENTITY_SECRET,additionalFrontendOrigins:process.env.ADDITIONAL_FRONTEND_ORIGINS||'[]',commentary:process.env.PILOT_COMMENTARY_URL?{url:process.env.PILOT_COMMENTARY_URL,available:process.env.PILOT_COMMENTARY_ENABLED==='true'}:undefined,secret:process.env.PILOT_CREATE_SECRET,signalUrl:process.env.SIGNAL_URL,iceServers:JSON.parse(process.env.PILOT_ICE_SERVERS||'[]'),post:(id,data)=>api.send(new PostToConnectionCommand({ConnectionId:id,Data:Buffer.from(data)})),disconnect:id=>api.send(new DeleteConnectionCommand({ConnectionId:id})),readAsset:path=>readFile(new URL(path==='/'?'./index.html':'./app.js',import.meta.url),'utf8'),readTranscriptionAsset:path=>readFile(new URL('.'+path,import.meta.url)),readFontAsset:path=>readFile(new URL('.'+path,import.meta.url))});
 }
 export async function handler(event){cached??=production();return (await cached)(event);}

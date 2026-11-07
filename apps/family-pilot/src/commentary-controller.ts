@@ -1,6 +1,6 @@
 import {latestCommentaryWindow,commentaryWindowCurrent} from './commentary-window';
 import {transcriptNeedsReview} from '../speech-concern.mjs';
-import {boundedRequest} from './ai-request';
+import {boundedRequest,CommentaryPublicLimitError} from './ai-request';
 import {randomKey} from './authority';
 import {validateCommentaryInput,validateCommentaryResult} from './commentary-contract';
 import type {TranscriptEntry} from './transcript-room';
@@ -40,7 +40,7 @@ export function createCommentaryController(){
    for(const t of snapshot)if(queued.get(t.id)===t)queued.delete(t.id);
    if(!data||Object.keys(data).sort().join(',')!=='requestId,result'||data.requestId!==requestId)throw Error('Invalid response');
    const result=validateCommentaryResult(data.result,snapshot);if(result.text)await c.publish(result,snapshot,valid);if(valid())c.status('Waiting');
-  }catch{if(ctx===c&&enabled&&v===generation)c.status('Error')}
+  }catch(error){if(ctx===c&&enabled&&v===generation){if(error instanceof CommentaryPublicLimitError){enabled=false;c.status(error.message)}else c.status('Error')}}
   finally{clearTimeout(timeout);if(abort===a)abort=undefined;if(ctx===c&&enabled){last=performance.now();stopTimer();schedule()}}
  }
  return {attach(c:Context){invalidate();ctx=c;enabled=false;count=0;last=0;queued.clear();observed.clear();c.status(c.config.available?'Off':'Unavailable')},enable(on:boolean){invalidate();enabled=on;queued.clear();observed.clear();last=performance.now();const c=ctx;if(!c)return;if(!on){c.status('Off');return}if(!c.config.available){enabled=false;c.status('Unavailable');return}for(const t of c.transcripts())observed.set(t.id,JSON.stringify(t));c.status('Waiting')},observe(){const c=ctx;if(!c||!enabled)return;for(const t of c.transcripts()){const raw=JSON.stringify(t),old=observed.get(t.id);if(old===raw)continue;observed.set(t.id,raw);if(old!==undefined){queued.delete(t.id);invalidate();c.status('Waiting')}else if(c.active()&&!transcriptNeedsReview(t)){if(queued.size>=6)queued.delete(queued.keys().next().value!);queued.set(t.id,t)}}if(observed.size>2000){const keep=new Set(c.transcripts().map(t=>t.id));for(const id of observed.keys())if(!keep.has(id))observed.delete(id)}schedule()},resetSource(){invalidate();queued.clear();observed.clear();for(const t of ctx?.transcripts()||[])observed.set(t.id,JSON.stringify(t));last=performance.now();ctx?.status(enabled?'Waiting':'Off')},detach(){invalidate();enabled=false;ctx=undefined;queued.clear();observed.clear()}};

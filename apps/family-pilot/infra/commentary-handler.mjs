@@ -12,7 +12,8 @@ const matches=(token,digest)=>typeof digest==='string'&&/^[a-f0-9]{64}$/.test(di
 const limits={intervalMs:30000,roomRequests:240,dayRequests:512};
 export const COMMENTARY_LIMITS=Object.freeze(limits);
 /** Separate text-only endpoint: room control and programme media never await it. */
-export function makeCommentaryHandler({store,generate,origin,additionalFrontendOrigins=[],now=Date.now,roomKeyForId=roomKey,reportError=()=>{}}={}){
+export function makeCommentaryHandler({store,generate,origin,additionalFrontendOrigins=[],now=Date.now,roomKeyForId=roomKey,reportError=()=>{},publicDayRequests=100}={}){
+ if(!Number.isSafeInteger(publicDayRequests)||publicDayRequests<0||publicDayRequests>512)throw Error('Invalid public AI limit');
  if(!store||typeof origin!=='string'||!/^https?:\/\//.test(origin)||new URL(origin).origin!==origin)throw Error('Invalid commentary configuration');
  const allowedOrigins=parseFrontendOrigins(additionalFrontendOrigins);
  return async event=>{
@@ -44,12 +45,16 @@ export function makeCommentaryHandler({store,generate,origin,additionalFrontendO
    for(let attempt=0;attempt<8;attempt++){
     const authorization=await store.get(roomKeyForId(body.roomId)),authorized=authorization?.data;
     if(!authorized||authorized.roomId!==room.roomId||authorized.sourceKey!==room.sourceKey||authorized.profile!==CHAT_ROOM_PROFILE||authorized.expiresAtMs<=now()||!authorized.started||!matches(token,authorized.hostHash)||!Object.values(authorized.members||{}).some(m=>m.role==='host'&&m.ready))return reply(403,{code:'COMMENTARY_HOST'},true);
-    const [seen,q,g]=await Promise.all([store.get(requestKey),store.get(quotaKey),store.get(globalKey)]);
+    if(authorized.creationClass!==undefined&&authorized.creationClass!=='public')return reply(503,{code:'COMMENTARY_UNAVAILABLE'},true);
+    const publicKey='AI_PUBLIC_DAY#'+day,isPublic=authorized.creationClass==='public';
+    const [seen,q,g,p]=await Promise.all([store.get(requestKey),store.get(quotaKey),store.get(globalKey),isPublic?store.get(publicKey):null]);
     if(seen)return reply(409,{code:'COMMENTARY_DUPLICATE'},true);
-    const qt=q?.data||{count:0,lastAt:undefined},gt=g?.data||{count:0};
-    if(!Number.isSafeInteger(qt.count)||qt.count<0||!Number.isSafeInteger(gt.count)||gt.count<0||qt.lastAt!==undefined&&!Number.isSafeInteger(qt.lastAt))return reply(503,{code:'COMMENTARY_UNAVAILABLE'},true);
+    const qt=q?.data||{count:0,lastAt:undefined},gt=g?.data||{count:0},pt=p?.data||{count:0};
+    if(!Number.isSafeInteger(qt.count)||qt.count<0||!Number.isSafeInteger(gt.count)||gt.count<0||!Number.isSafeInteger(pt.count)||pt.count<0||qt.lastAt!==undefined&&!Number.isSafeInteger(qt.lastAt))return reply(503,{code:'COMMENTARY_UNAVAILABLE'},true);
+    if(isPublic&&pt.count>=publicDayRequests)return reply(429,{code:'COMMENTARY_PUBLIC_LIMIT'},true);
     if(qt.count>=limits.roomRequests||gt.count>=limits.dayRequests||qt.lastAt!==undefined&&t-qt.lastAt<limits.intervalMs)return reply(429,{code:'COMMENTARY_LIMIT'},true);
     const ops=[{key:roomKeyForId(body.roomId),expected:authorization.version,check:true},{key:quotaKey,expected:q?.version,data:{count:qt.count+1,lastAt:t},expiresAtMs:room.expiresAtMs},{key:globalKey,expected:g?.version,data:{count:gt.count+1},expiresAtMs:Date.parse(day+'T00:00:00Z')+3*86400000},{key:requestKey,expected:undefined,data:{reservedAt:t},expiresAtMs:room.expiresAtMs}];
+    if(isPublic)ops.push({key:publicKey,expected:p?.version,data:{count:pt.count+1},expiresAtMs:Date.parse(day+'T00:00:00Z')+3*86400000});
     if(await store.transact(ops)){reserved=true;break}
    }
    if(!reserved)return reply(503,{code:'COMMENTARY_UNAVAILABLE'},true);

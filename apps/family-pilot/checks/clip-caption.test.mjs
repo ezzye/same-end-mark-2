@@ -27,3 +27,12 @@ test('full short sampled-audio context survives adapter, signed caption and peer
  peer.receive('peer',wire[0]);assert.equal(peer.list().length,1);assert.equal(peer.list()[0].evidence[0].quote,proof.text);assert.equal(peer.list()[0].evidence[0].transcript.signature,proof.signature);
  assert.equal(card.caption,'Manual label');assert.equal(proof.text,'A shot and a goal.');host.clear();peer.clear();
 });
+
+test('public AI cap also blocks signed clip descriptions before provider dispatch',async()=>{
+ const {proof,card}=await fixture(),token=randomBytes(32).toString('base64url'),hash=s=>createHash('sha256').update(s).digest('hex'),roomKey='ROOM#test',now=Date.now();
+ const map=new Map([[roomKey,{version:1,data:{roomId:card.roomId,sourceKey:card.sourceKey,profile:'semk2-room/1',creationClass:'public',started:true,hostHash:hash(token),expiresAtMs:now+60000,members:{host:{role:'host',ready:true}}}}]]);let calls=0;
+ const store={async get(k){return map.get(k)||null},async transact(ops){if(ops.some(x=>map.get(x.key)?.version!==x.expected))return false;for(const o of ops)if(!o.check)map.set(o.key,{version:(o.expected??0)+1,data:o.data});return true}};
+ const handler=makeCommentaryHandler({store,origin:'https://test.example',now:()=>now,roomKeyForId:()=>roomKey,publicDayRequests:0,generate:async()=>{calls++;throw Error('must not run')}});
+ const event={rawPath:'/',requestContext:{http:{method:'POST'}},headers:{origin:'https://test.example',authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({roomId:card.roomId,sourceKey:card.sourceKey,requestId:randomKey(),purpose:'clip-caption',transcripts:[proof]})};
+ const result=await handler(event);assert.equal(result.statusCode,429);assert.equal(JSON.parse(result.body).code,'COMMENTARY_PUBLIC_LIMIT');assert.equal(calls,0);
+});
