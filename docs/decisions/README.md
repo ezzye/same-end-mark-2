@@ -72,3 +72,5 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [037 — Audio and timed words orient the card stream](037-audio-now-timeline.md): released peer-only continuous audio, recording-bound transcript/media positions, exclusive sound ownership and explicit return to now; local/public-service results and remaining family acceptance are recorded separately.
 
 - [039 — A lean-back stream with stable pictures](039-lean-back-media.md): released focused autoplay, Join sound intent, stable video placeholders and bounded persistent pictures; controlled local/public checks passed, with physical-device and owner acceptance still open.
+
+- [038 — Transcript-led contextual moments](038-transcript-led-moments.md): candidate source-bound event suggestions, bounded retained-context admission, local evidence and fair text-only AI scheduling; native/provider/editorial qualification pending.

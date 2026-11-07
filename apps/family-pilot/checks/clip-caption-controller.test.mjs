@@ -236,3 +236,14 @@ test('disable and source reset discard focused pending work without a late reque
 test('reentrant pending replacement in the same generation is not overwritten by the outer enqueue',async()=>{
  const f=fixture(),a=f.add('active'),old=f.add('old'),outer=f.add('outer'),inner=f.add('inner'),gate=deferred();let armed=false;f.c.read=(id,signal)=>{f.calls.read.push({id,signal});return id==='active'?gate.promise:Promise.resolve({card:f.cards.get(id),parts:[]})};const original=f.c.card;f.c.card=id=>{if(armed&&id==='old'){armed=false;f.controller.enqueue(inner)}return original(id)};f.controller.enqueue(a);f.controller.enqueue(old);armed=true;f.controller.enqueue(outer);gate.resolve({card:a,parts:[]});await tick();await tick();assert.deepEqual(f.calls.read.map(x=>x.id),['active','inner']);f.controller.detach();
 });
+
+test('actual editorial-decline HTTP response never triggers caption retry or publication',async()=>{
+ const original=globalThis.fetch,f=fixture(),card=f.add('editorial-decline');let attempts=0;
+ globalThis.fetch=async()=>{attempts++;return new Response('{"code":"COMMENTARY_DECLINED"}',{status:422,headers:{'content-type':'application/json'}})};
+ f.c.request=(body,signal,purpose)=>{f.calls.requests.push({body,signal,purpose});return boundedRequest('https://owned.example/',{},signal)};
+ try{
+  f.controller.enqueue(card);await tick();await tick();
+  assert.equal(attempts,1);assert.equal(f.calls.requests.length,1);assert.equal(f.calls.publish.length,0);
+  assert(f.calls.statuses.some(s=>/Original caption and clip are ready/.test(s)));
+ }finally{f.controller.detach();globalThis.fetch=original}
+});

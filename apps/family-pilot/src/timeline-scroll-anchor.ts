@@ -22,13 +22,17 @@ export function captureTimelineScroll(container:HTMLElement,candidates:readonly 
  let anchorFromCentre=false;
  if(preferReaderAnchor&&typeof doc.elementFromPoint==='function'){
   const panel=container.closest('#session-panel'),hit=doc.elementFromPoint(viewport.innerWidth/2,centre);
-  const inPanel=!!hit&&!!panel?.contains(hit);
-  const row=inPanel?visible.find(item=>item.node===hit||item.node.contains(hit!))?.node:undefined;
-  const structural=hit?.matches?.('#session-panel,#room-main,#room-feed,#room-rail,#room-timeline');
-  const external=surface==='document'&&inPanel&&hit&&!container.contains(hit)&&!structural?hit:undefined;
-  const node=row||external,rect=node?.getBoundingClientRect();
-  chosen=node?.isConnected&&rect&&rect.height>0&&rect.top<=centre&&rect.bottom>=centre?{node,rect}:undefined;
-  anchorFromCentre=!!chosen;
+  const latest=doc.getElementById?.('timeline-latest');
+  const hitFloatingControl=latest?.dataset?.floating==='true'&&(hit===latest||!!hit&&latest.contains(hit));
+  if(!hitFloatingControl){
+   const inPanel=!!hit&&!!panel?.contains(hit);
+   const row=inPanel?visible.find(item=>item.node===hit||item.node.contains(hit!))?.node:undefined;
+   const structural=hit?.matches?.('#session-panel,#room-main,#room-feed,#room-rail,#room-timeline');
+   const external=surface==='document'&&inPanel&&hit&&!container.contains(hit)&&!structural?hit:undefined;
+   const node=row||external,rect=node?.getBoundingClientRect();
+   chosen=node?.isConnected&&rect&&rect.height>0&&rect.top<=centre&&rect.bottom>=centre?{node,rect}:undefined;
+   anchorFromCentre=!!chosen;
+  }
  }
  const useFocus=focused&&(!preferReaderAnchor||!chosen);
  const anchor=useFocus?active!:chosen?.node,anchorTop=useFocus?activeRect!.top:chosen?.rect.top;

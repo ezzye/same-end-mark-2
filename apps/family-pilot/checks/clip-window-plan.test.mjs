@@ -25,15 +25,15 @@ function input(start = 0, end = 60_000, size = 10) {
   ];
 }
 const clock = {sourceMonoMs: 1_000, originEarliestMonoMs: 1_000, originLatestMonoMs: 1_000};
-const cue = {startMs: 20_000, endMs: 30_000};
+const cue = {startMs: 20_000, endMs: 26_000};
 
 test('context covers both sides of a cue crossing the old ten-second boundary', () => {
   const objects = input();
   const plan = planContextWindow(objects, cue, clock);
   assert.equal(plan.state, 'ready');
   assert.equal(plan.coverage, 'complete');
-  assert.equal(plan.objects[1].mediaStartMs, 10_000);
-  assert.equal(plan.objects.at(-1).mediaStartMs + plan.objects.at(-1).durationMs, 40_000);
+  assert.equal(plan.objects[1].mediaStartMs, 4_000);
+  assert.equal(plan.objects.at(-1).mediaStartMs + plan.objects.at(-1).durationMs, 42_000);
   assert(plan.objects.some(o => o.mediaStartMs === 24_000));
   assert(plan.objects.some(o => o.mediaStartMs === 34_000));
   assert.equal(objects.length, 31, 'selection does not mutate the retained ring');
@@ -44,15 +44,15 @@ test('measured clock uncertainty expands coverage rather than guessing an exact 
     originEarliestMonoMs: 1_100, originLatestMonoMs: 1_300});
   assert.equal(plan.state, 'ready');
   assert.equal(plan.cueMediaStartMs, 19_700);
-  assert.equal(plan.cueMediaEndMs, 29_900);
-  assert(plan.objects[1].mediaStartMs <= 9_700);
-  assert(plan.objects.at(-1).mediaStartMs + 2_000 >= 39_900);
+  assert.equal(plan.cueMediaEndMs, 25_900);
+  assert(plan.objects[1].mediaStartMs <= 4_700);
+  assert(plan.objects.at(-1).mediaStartMs + 2_000 >= 40_900);
   assert.equal(plan.coverage, 'complete');
 });
 
 test('post-event context waits; an explicit deadline fallback remains labelled partial', () => {
   assert.deepEqual(planContextWindow(input(0, 30_000), cue, clock),
-    {state: 'wait', untilMediaMs: 40_000});
+    {state: 'wait', untilMediaMs: 41_000});
   const partial = planContextWindow(input(0, 30_000), cue, clock, true);
   assert.equal(partial.state, 'ready');
   assert.equal(partial.coverage, 'partial');
@@ -63,14 +63,14 @@ test('missing past context is honest and missing cue fragments never join across
   const partial = planContextWindow(input(20_000, 50_000), cue, clock);
   assert.equal(partial.state, 'ready');
   assert.equal(partial.coverage, 'partial');
-  const hole = input().filter(o => o.mediaStartMs !== 26_000);
+  const hole = input().filter(o => o.mediaStartMs !== 24_000);
   assert.deepEqual(planContextWindow(hole, cue, clock), {state: 'unavailable', reason: 'missing'});
 });
 
-test('a cue near capture start cannot claim a missing ten-second lead-in', () => {
+test('a cue near capture start cannot claim the missing desired lead-in', () => {
   const early = planContextWindow(input(), {startMs: 2_000, endMs: 4_000}, clock);
   assert.equal(early.state, 'ready');
-  assert.equal(early.requestedStartMs, -8_000);
+  assert.equal(early.requestedStartMs, -13_000);
   assert.equal(early.coverage, 'partial');
   const uncertain = {...clock, originEarliestMonoMs: 3_000, originLatestMonoMs: 4_000};
   const straddling = planContextWindow(input(), {startMs: 1_000, endMs: 5_000}, uncertain);

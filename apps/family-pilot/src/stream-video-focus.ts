@@ -1,11 +1,17 @@
 /** Selects a visible video without scrolling or turning a reading gesture into a manual play. */
-export type FocusCandidate={id:string;top:number;bottom:number};
+export type FocusCandidate={id:string;top:number;bottom:number;visibleFraction?:number};
 type Options={apply:(id:string|undefined,deliberate:boolean)=>void;now?:()=>number;setTimer?:(fn:()=>void,ms:number)=>unknown;clearTimer?:(id:unknown)=>void};
 export function createStreamVideoFocus(options:Options){
  const now=options.now??(()=>performance.now()),set=options.setTimer??((f,ms)=>setTimeout(f,ms)),clear=options.clearTimer??(id=>clearTimeout(id as ReturnType<typeof setTimeout>));
  let current:string|undefined,proposed:string|undefined,proposalDeliberate=false,timer:unknown,armed=false,latest:FocusCandidate[]=[],bounds={top:0,bottom:0},blocked=false;
  function cancel(){if(armed){clear(timer);armed=false;timer=undefined}}
- function score(c:FocusCandidate){const height=c.bottom-c.top,view=bounds.bottom-bounds.top;if(!Number.isFinite(height)||height<=0||view<=0)return 0;return Math.max(0,Math.min(c.bottom,bounds.bottom)-Math.max(c.top,bounds.top))/Math.min(height,view)}
+ function score(c:FocusCandidate){
+  const height=c.bottom-c.top,view=bounds.bottom-bounds.top;
+  if(!Number.isFinite(height)||!Number.isFinite(view)||height<=0||view<=0)return 0;
+  const vertical=Math.max(0,Math.min(c.bottom,bounds.bottom)-Math.max(c.top,bounds.top))/Math.min(height,view);
+  if(c.visibleFraction===undefined)return vertical;
+  return Number.isFinite(c.visibleFraction)?Math.min(vertical,Math.max(0,Math.min(1,c.visibleFraction))):0;
+ }
  function apply(id:string|undefined,deliberate=false){if(current===id)return;current=id;options.apply(id,deliberate)}
  function run(deliberate:boolean){
   if(blocked)return;
