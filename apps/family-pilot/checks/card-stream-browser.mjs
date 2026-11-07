@@ -312,6 +312,14 @@ try {
   // rather than forcing its policy through a mocked play() result.
   await viewer.click('#watch-resume');
   await viewer.waitForFunction(()=>document.querySelector('#clip-player')?.classList.contains('hidden')&&/highlight finished/i.test(document.querySelector('#watch-status')?.textContent||''),null,{timeout:Math.ceil(replayProgress.duration*1000)+10000});
+  // Sound and replay controls may have moved the reader off following. Return
+  // explicitly before the next capture; this does not start or select media.
+  observations.laterReturnToWatching={before:await following()};
+  await viewer.evaluate(()=>{window.laterLatestTrusted=false;document.querySelector('#timeline-latest').addEventListener('click',e=>{window.laterLatestTrusted=e.isTrusted},{once:true})});
+  await viewer.locator('#timeline-latest').click();
+  await viewer.waitForFunction(()=>{const f=window.sameEndPilotTest?.sharedLinkState?.()?.following;return f?.reading===false&&f?.focusManaged===false&&f?.directorArmed===true},null,{timeout:10000,polling:100});
+  observations.laterReturnToWatching.after=await following();observations.laterReturnToWatching.trusted=await viewer.evaluate(()=>window.laterLatestTrusted);
+  assert(observations.laterReturnToWatching.trusted,'return to watching before recapture must be a trusted click');
   await host.click('#moments-stop-global');
   // Every capture and every clone observed so far must have ended before
   // changing the generated source, or old work could contain the new tone.
@@ -331,7 +339,7 @@ try {
   await host.bringToFront();await host.click('#moments-start');
   await host.waitForFunction(()=>streamProbe.captures[1]?.stream.getVideoTracks().some(t=>t.readyState==='live'),null,{timeout:20000});
   const restarted=await host.evaluate(()=>streamProbe.captures[1].readyAt),deadline=restarted+55000;
-  let matched,permissionRequired=false;
+  let matched,permissionRequired=false;observations.laterSamples=[];
   while(Date.now()<deadline){
     const remaining=deadline-Date.now();
     const state=await bounded(viewer.evaluate(()=>{const v=document.querySelector('#clip-player'),id=v?.closest('li[data-entry-type="clip"]')?.dataset.clipId;return {id,paused:v?.paused,resumeVisible:!document.querySelector('#watch-resume').hidden}}),Math.max(1,Math.min(remaining,3000)));
@@ -345,8 +353,9 @@ try {
       const identity=()=>({id:v?.closest('li[data-entry-type="clip"]')?.dataset.clipId||null,src:v?.currentSrc||null,samePlayer:v===window.savedVideo,paused:v?.paused,muted:v?.muted,time:v?.currentTime,frames:v?.getVideoPlaybackQuality().totalVideoFrames});
       const liveState=()=>({src:live.currentSrc,paused:live.paused,muted:live.muted,time:live.currentTime});const before=identity(),liveBefore=liveState();await new Promise(resolve=>setTimeout(resolve,700));const {a,c}=streamTone,frequencies=new Float32Array(a.frequencyBinCount),wave=new Float32Array(a.fftSize);a.getFloatFrequencyData(frequencies);a.getFloatTimeDomainData(wave);
       const band=hz=>Math.max(-120,...[-1,0,1].map(d=>frequencies[Math.round(hz*a.fftSize/c.sampleRate)+d]));
-      return {before,after:identity(),liveBefore,liveAfter:liveState(),rms:Math.sqrt(wave.reduce((sum,x)=>sum+x*x,0)/wave.length),hz440:band(440),hz660:band(660)};
+      const f=window.sameEndPilotTest?.sharedLinkState?.()?.following;return {before,after:identity(),liveBefore,liveAfter:liveState(),following:f?{reading:f.reading,focusManaged:f.focusManaged,directorArmed:f.directorArmed}:null,rms:Math.sqrt(wave.reduce((sum,x)=>sum+x*x,0)/wave.length),hz440:band(440),hz660:band(660)};
     }),Math.max(1,Math.min(deadline-Date.now(),3000)));
+    if(observations.laterSamples.length<60)observations.laterSamples.push({atMs:Date.now()-restarted,following:sample.following,newClip:!!sample.after.id&&!preRestartIds.includes(sample.after.id),samePlayer:sample.after.samePlayer,sourcePresent:!!sample.after.src,sameVideoSource:!!sample.before.src&&sample.before.src===sample.after.src,videoPaused:sample.after.paused,videoMuted:sample.after.muted,videoAdvance:sample.after.time-sample.before.time,frameAdvance:sample.after.frames-sample.before.frames,liveSourcePresent:!!sample.liveAfter.src,sameLiveSource:!!sample.liveBefore.src&&sample.liveBefore.src===sample.liveAfter.src,livePaused:sample.liveAfter.paused,liveMuted:sample.liveAfter.muted,liveAdvance:sample.liveAfter.time-sample.liveBefore.time,rms:sample.rms,hz440:sample.hz440,hz660:sample.hz660,permissionRequired});
     if(isRestartObservation(sample,preRestartIds)){matched=sample;break}
     await new Promise(resolve=>setTimeout(resolve,Math.max(0,Math.min(200,deadline-Date.now()))));
   }
@@ -375,7 +384,7 @@ const after=await hashes(),unchanged=JSON.stringify(before)===JSON.stringify(aft
 const required=['singleStreamAndConsent','firstVideoVisibleMutedAndAdvancing','trustedSoundAndDecodedTone','imageChatScoreEditorialCards','incomingTextPreservesReader','samePlayerMountedInReplay','laterDistinctVideoAndSound','captureCleanupAndPrivacy'];
 const report={passed:!failure&&required.every(x=>checks[x]===true)&&errors.length===0&&audit?.passed&&unchanged,
   publicMode,checks,observations,failure,failureStates,errors,inputsUnchanged:unchanged,before,after,audit,
-  scope:'Explicit transcript and AI opt-out; one owned browser on one Mac: two generated tab captures, distinct first clips and advancing replay playback after an explicit return to following; no sustained cadence claim.',
+  scope:'Explicit transcript and AI opt-out; one owned browser on one Mac: two generated tab captures, distinct first clips and advancing replay playback and later clip after explicit returns to following after reader and playback-control interactions; no sustained cadence claim.',
   physicalDevices:false,separateNetworks:false,physicalAudibility:false};
 await writeFile(reportPath,JSON.stringify(report,null,2)+'\n',{mode:0o600,flag:'wx'});
 console.log(JSON.stringify({passed:report.passed,checks,failure,errors,inputsUnchanged:unchanged,normalCleanup:audit?.passed}));
