@@ -230,7 +230,7 @@ function writeProgramme() {
     if(state.selection?.kind==='video'&&!state.selection.finished){
         if(state.soundError)streamStatus('Sound could not be safely switched. Pause playback and try again.');
         else if(state.blocked==='video')streamStatus('Playback needs your permission. Press Play this clip to continue.');
-        else if(state.intent==='paused')streamStatus('Playback paused. Press Play this clip to continue.');
+        else if(state.intent==='paused')streamStatus('Playback paused on this device.');
         else if(state.pending==='video')streamStatus('Preparing video…');
         else if(state.owner==='video'){
             streamStatus(videoPlaying?'Playing clip.':'Video ready. Waiting for playback…');

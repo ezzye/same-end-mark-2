@@ -258,6 +258,7 @@ export function createClipViewer(ctx:Context){
   // that was observed while focus was managing selection.
   followLatest(){
    if(!focusManaged)return;
+   if(focusKey&&completedFocus.has(focusKey))departedFocus.add(focusKey);
    focusManaged=false;focusKey=undefined;
    if(enabled&&mode==='highlights'&&!suspended&&ctx.current()){
     const eligible=ctx.cards().filter(c=>c.expiresAtMs>now()&&!consumed.has(c.clipId)&&(!failed.has(c.clipId)||ctx.available(c.clipId)!==failed.get(c.clipId)));
