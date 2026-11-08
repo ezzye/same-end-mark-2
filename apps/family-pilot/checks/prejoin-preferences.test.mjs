@@ -18,7 +18,7 @@ const stubs={
  './clip-caption-controller':`export const createClipCaptionController=()=>({attach(){},detach(){},resetSource(){},enqueue(){},enable(){}})`,
  './clip-caption-room':`export const createClipCaptionRoom=()=>({attach(){},detach(){},clear(){},list:()=>[],request(){},ready(){},receive:()=>false,forgetPeer(){}})`,
  './ai-request-queue':`export const createAiRequestQueue=()=>({attach(){},detach(){},setInterval(){},request(){}})`,
- './peer-engine':`export function createPeerEngine(){};export function createObjectPeerEngine(){}` ,
+ './peer-engine':`export function isCleanPeerFetchAbort(){return false};export function createPeerEngine(){};export function createObjectPeerEngine(){}` ,
  './peer-engine-v2':`export function createPeerEngineV2(){}` ,
  './independent-source':`export function createIndependentSource(){}` ,
  './independent-viewer':`export function createIndependentViewer(){}` ,

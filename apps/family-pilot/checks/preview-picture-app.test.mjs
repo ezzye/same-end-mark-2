@@ -6,7 +6,7 @@ const stubs={
  './capture-profile':`export const declaredSoundProfile=()=>'';export const profileNotice=()=>'';`,
  './viewing-capability':`export function checkRoomCapabilities(){};export function checkViewerCapabilities(){};export function selectMediaSource(mime){return globalThis.__fixture.selectMediaSource(mime)};export class ViewingUnavailableError extends Error{}`,
  './pipeline-trace':`export function enableTrace(){};export function trace(){};export function traceSnapshot(){return []}`,
- './peer-engine':`export const createPeerEngine=o=>globalThis.__fixture.createEngine(o);;export function createObjectPeerEngine(){return {connect:async()=>{},handleSignal:async()=>{},close(){},closePeer(){},stats:()=>({}),drop(){},fetch:async()=>{throw Error("audio unavailable")},put:async()=>{throw Error("audio unavailable")}}}`,
+ './peer-engine':`export function isCleanPeerFetchAbort(){return false};export const createPeerEngine=o=>globalThis.__fixture.createEngine(o);;export function createObjectPeerEngine(){return {connect:async()=>{},handleSignal:async()=>{},close(){},closePeer(){},stats:()=>({}),drop(){},fetch:async()=>{throw Error("audio unavailable")},put:async()=>{throw Error("audio unavailable")}}}`,
  './peer-engine-v2':`export const createPeerEngineV2=o=>globalThis.__fixture.createEngine(o);`,
  './independent-source':`export function createIndependentSource(){}`,
  './independent-viewer':`export const createIndependentViewer=o=>globalThis.__fixture.createViewer(o);`,
