@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
-const stub=`export function createObjectPeerEngine(options){globalThis.__audioOptions=options;return {async connect(){},async handleSignal(){},async put(x){return {...Object.fromEntries(Object.entries(x).filter(([k])=>k!=='bytes')),lengthBytes:x.bytes.length,infoHash:(x.kind==='init'?'a':'b').repeat(40),sha256:(x.kind==='init'?'c':'d').repeat(64)}},async fetch(d){return new Uint8Array(d.lengthBytes)},drop(){},closePeer(){},stats(){return {}},close(){}}}`;
+const stub=`export function isCleanPeerFetchAbort(error){return error?.cleanEngineAbort===true}export function createObjectPeerEngine(options){globalThis.__audioOptions=options;return {async connect(){},async handleSignal(){},async put(x){return {...Object.fromEntries(Object.entries(x).filter(([k])=>k!=='bytes')),lengthBytes:x.bytes.length,infoHash:(x.kind==='init'?'a':'b').repeat(40),sha256:(x.kind==='init'?'c':'d').repeat(64)}},async fetch(d,suppliers,signal){return globalThis.__audioFetch?globalThis.__audioFetch(d,suppliers,signal):new Uint8Array(d.lengthBytes)},drop(){},closePeer(){},stats(){return {}},close(){}}}`;
 const built=await build({entryPoints:['src/live-audio-room.ts'],bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'peer-fake',setup(b){b.onResolve({filter:/\.\/peer-engine$/},()=>({path:'fake',namespace:'fake'}));b.onLoad({filter:/.*/,namespace:'fake'},()=>({contents:stub,loader:'js'}));}}]});
 const {createLiveAudioRoom}=await import(`data:text/javascript;base64,${Buffer.from(built.outputFiles[0].contents).toString('base64')}`);
 const pair=await crypto.subtle.generateKey('Ed25519',true,['sign','verify']);
@@ -22,4 +22,116 @@ test('source ignores relayed old signed heads before and during its new capture,
   source.r.receive('b',old);await source.r.publish(object('media',2));assert.equal(source.r.currentHead()?.media.at(-1).sequence,2);
   viewer.r.receive('b',old);assert.equal(viewer.r.currentHead()?.epochId,'A'.repeat(43),'a viewer must still accept a verified relay');viewer.r.receive('b',JSON.stringify(source.r.currentHead()));assert.equal(viewer.r.currentHead()?.epochId,'B'.repeat(43));
  }finally{previous.r.close();source.r.close();viewer.r.close()}
+});
+
+async function windowFixture(extra={}){const f=room(extra);f.r.beginCapture('A'.repeat(43));await f.r.publish(object('init',0));for(let i=1;i<=6;i++)await f.r.publish(object('media',i));return f}
+function holdFetch(){let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no});globalThis.__audioFetch=()=>promise;return {promise,resolve,reject}}
+
+test('an authorized verified fetch survives same-epoch signed-head rollover only',async()=>{
+ const f=await windowFixture(),hold=holdFetch();try{
+  const first=f.r.currentHead().media[0],pending=f.r.fetch(first);
+  await f.r.publish(object('media',7));assert.equal(f.r.currentHead().media[0].sequence,2);
+  await assert.rejects(()=>f.r.fetch(first),/no longer available/,'a retired object cannot start a new fetch');
+  hold.resolve(new Uint8Array([1,2]));assert.deepEqual(await pending,new Uint8Array([1,2]));
+ }finally{delete globalThis.__audioFetch;f.r.close()}
+});
+
+test('fetch authorization remains bounded and releases capacity on success and failure',async()=>{
+ const f=await windowFixture(),hold=holdFetch();try{
+  const d=f.r.currentHead().media[0],one=f.r.fetch(d),two=f.r.fetch(d);
+  await assert.rejects(()=>f.r.fetch(d),/capacity/);
+  hold.resolve(new Uint8Array([1,2]));await Promise.all([one,two]);
+  const bad=holdFetch(),third=f.r.fetch(d);bad.reject(Error('integrity failure'));await assert.rejects(third,/integrity failure/);
+  delete globalThis.__audioFetch;assert.deepEqual(await f.r.fetch(d),new Uint8Array([0,0]));
+ }finally{delete globalThis.__audioFetch;f.r.close()}
+});
+
+for(const reason of ['epoch','closed','inactive','deadline','abort','head-expired'])test(`in-flight fetch is rejected after ${reason}`,async()=>{
+ let active=true;const f=await windowFixture({current:()=>active}),hold=holdFetch(),controller=new AbortController();try{
+  const d=f.r.currentHead().media[0],pending=f.r.fetch(d,controller.signal);
+  if(reason==='epoch')f.r.beginCapture('B'.repeat(43));
+  if(reason==='closed')f.r.close();
+  if(reason==='inactive')active=false;
+  if(reason==='deadline')f.time(112000);
+  if(reason==='head-expired'){f.time(116000);f.r.tick()}
+  if(reason==='abort')controller.abort();
+  hold.resolve(new Uint8Array([1,2]));await assert.rejects(pending);
+ }finally{delete globalThis.__audioFetch;f.r.close()}
+});
+
+test('unknown and modified descriptors never acquire an in-flight authorization',async()=>{
+ const f=await windowFixture();try{
+  const d=f.r.currentHead().media[0];await assert.rejects(()=>f.r.fetch({...d,sha256:'e'.repeat(64)}),/no longer available/);
+  await assert.rejects(()=>f.r.fetch({...d,sequence:99}),/no longer available/);
+ }finally{f.r.close()}
+});
+
+test('verified cached completion remains authorized if a supplier leaves',async()=>{
+ const f=await windowFixture();f.r.ready('b');f.r.receive('b',JSON.stringify({type:'live-audio-hello',version:1}));globalThis.__audioOptions.onState('b','connected');
+ const hold=holdFetch();try{const pending=f.r.fetch(f.r.currentHead().media[0]);f.r.forgetPeer('b');hold.resolve(new Uint8Array([1,2]));assert.deepEqual(await pending,new Uint8Array([1,2]))}finally{delete globalThis.__audioFetch;f.r.close()}
+});
+
+test('mutating a caller descriptor cannot change the already authorized engine request',async()=>{
+ const f=await windowFixture(),hold=holdFetch();let requested;globalThis.__audioFetch=d=>(requested=d,hold.promise);try{
+  const d=f.r.currentHead().media[0],pending=f.r.fetch(d);const signedSequence=d.sequence;d.sequence=999;
+  assert.equal(requested.sequence,signedSequence);hold.resolve(new Uint8Array([1,2]));assert.deepEqual(await pending,new Uint8Array([1,2]));
+ }finally{delete globalThis.__audioFetch;f.r.close()}
+});
+
+test('deadline abort reaches engine but accounting remains reserved until it settles',async()=>{
+ const callbacks=[];const cleared=[];const f=await windowFixture({setTimer:(fn,ms)=>(callbacks.push({fn,ms}),callbacks.length),clearTimer:id=>cleared.push(id)});const work=[];
+ globalThis.__audioFetch=(_d,_suppliers,signal)=>{let reject;const promise=new Promise((_,no)=>{reject=no});work.push({signal,reject});return promise};
+ try{
+  const d=f.r.currentHead().media[0],one=f.r.fetch(d),two=f.r.fetch(d);assert.equal(callbacks[0].ms,12000);
+  callbacks[0].fn();assert.equal(work[0].signal.aborted,true);
+  await assert.rejects(()=>f.r.fetch(d),/capacity/,'abort must not release the outstanding engine operation');
+  const stopped=new DOMException('Aborted','AbortError');stopped.cleanEngineAbort=true;work[0].reject(stopped);await assert.rejects(one,{name:'PeerFetchUnavailable',message:'Audio fetch timed out'});
+  const three=f.r.fetch(d);assert.equal(work.length,3);
+  work[1].reject(Error('engine failure'));work[2].reject(Error('engine failure'));
+  await assert.rejects(two,/engine failure/);await assert.rejects(three,/engine failure/);assert.deepEqual(cleared.sort(),[1,2,3]);
+ }finally{delete globalThis.__audioFetch;f.r.close()}
+});
+
+for(const reason of ['caller','close','expiry','epoch'])test(`${reason} aborts the engine signal`,async()=>{
+ const f=await windowFixture(),caller=new AbortController();let observed;globalThis.__audioFetch=(_d,_suppliers,signal)=>new Promise((_,reject)=>{observed=signal;signal.addEventListener('abort',()=>reject(new DOMException('Aborted','AbortError')),{once:true})});
+ try{const pending=f.r.fetch(f.r.currentHead().media[0],caller.signal);
+  if(reason==='caller')caller.abort();if(reason==='close')f.r.close();if(reason==='expiry'){f.time(116000);f.r.tick()}if(reason==='epoch')f.r.beginCapture('B'.repeat(43));
+  assert.equal(observed.aborted,true);await assert.rejects(pending,{name:'AbortError'});
+ }finally{delete globalThis.__audioFetch;f.r.close()}
+});
+
+test('two valid 512 KiB media objects reach the exact 1 MiB lease ceiling and release it',async()=>{
+ const f=room();f.r.beginCapture('A'.repeat(43));await f.r.publish(object('init',0));await f.r.publish({...object('media',1),bytes:new Uint8Array(512*1024)});
+ const d=f.r.currentHead().media[0],pending=[];globalThis.__audioFetch=()=>new Promise((resolve,reject)=>pending.push({resolve,reject}));
+ try{
+  const one=f.r.fetch(d),two=f.r.fetch(d);await assert.rejects(()=>f.r.fetch(d),/capacity/);
+  pending[0].reject(Error('transport failed'));await assert.rejects(one,/transport failed/);
+  const three=f.r.fetch(d);assert.equal(pending.length,3);
+  pending[1].resolve(new Uint8Array(d.lengthBytes));pending[2].resolve(new Uint8Array(d.lengthBytes));await Promise.all([two,three]);
+ }finally{delete globalThis.__audioFetch;f.r.close()}
+});
+
+test('deadline converts only a confirmed clean engine abort to retryable availability',async()=>{
+ const timers=[];const f=await windowFixture({setTimer:fn=>(timers.push(fn),timers.length),clearTimer:()=>{}});
+ try{
+  const d=f.r.currentHead().media[0];let reject;
+  globalThis.__audioFetch=()=>new Promise((_,no)=>{reject=no});const pending=f.r.fetch(d);timers.at(-1)();
+  const clean=new DOMException('Aborted','AbortError');clean.cleanEngineAbort=true;reject(clean);
+  await assert.rejects(pending,{name:'PeerFetchUnavailable',message:'Audio fetch timed out'});
+  globalThis.__audioFetch=()=>new Promise((_,no)=>{reject=no});const integrity=f.r.fetch(d);timers.at(-1)();
+  const failure=Error('integrity mismatch');reject(failure);await assert.rejects(integrity,e=>e===failure);
+  globalThis.__audioFetch=()=>new Promise((_,no)=>{reject=no});const foreign=f.r.fetch(d);timers.at(-1)();
+  const other=new DOMException('foreign','AbortError');reject(other);await assert.rejects(foreign,e=>e===other);
+ }finally{delete globalThis.__audioFetch;f.r.close()}
+});
+
+test('caller cancellation is not converted to retryable timeout',async()=>{
+ const f=await windowFixture(),caller=new AbortController();let reject;
+ globalThis.__audioFetch=()=>new Promise((_,no)=>{reject=no});
+ try{const pending=f.r.fetch(f.r.currentHead().media[0],caller.signal);caller.abort();const clean=new DOMException('Aborted','AbortError');clean.cleanEngineAbort=true;reject(clean);await assert.rejects(pending,e=>e===clean)}finally{delete globalThis.__audioFetch;f.r.close()}
+});
+
+test('observed head expiry maps a clean engine abort to availability',async()=>{
+ const f=await windowFixture();let reject;globalThis.__audioFetch=()=>new Promise((_,no)=>{reject=no});
+ try{const pending=f.r.fetch(f.r.currentHead().media[0]);f.time(116000);f.r.tick();const clean=new DOMException('Aborted','AbortError');clean.cleanEngineAbort=true;reject(clean);await assert.rejects(pending,{name:'PeerFetchUnavailable'})}finally{delete globalThis.__audioFetch;f.r.close()}
 });

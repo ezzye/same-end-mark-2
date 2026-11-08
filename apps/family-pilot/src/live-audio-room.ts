@@ -1,5 +1,5 @@
 import {PeerFetchUnavailable} from './peer-fetch-errors';
-import { createObjectPeerEngine } from './peer-engine';
+import { createObjectPeerEngine, isCleanPeerFetchAbort } from './peer-engine';
 import { LIVE_AUDIO_CONFIG, LIVE_AUDIO_MIME, LIVE_AUDIO_WINDOW, signAudioHead, verifyAudioHead, type LiveAudioHead } from './live-audio-contract';
 import type { StreamingAudioObject } from './experimental-audio';
 import type { AudioTimebase } from './audio-mp4-timing';
@@ -18,6 +18,8 @@ type Options = {
     onChange?: () => void;
     onDelivery?: (event: PeerDeliveryObservation) => void;
     now?: () => number;
+    setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
+    clearTimer?: (timer: ReturnType<typeof setTimeout>) => void;
 };
 type Peer = {
     hello: boolean;
@@ -29,6 +31,9 @@ type Peer = {
     lastPathReset: number;
 };
 const enc = new TextEncoder();
+// Bounds apply only to already-authorized receiver fetches. They do not extend
+// the sender's retained window or permit a new request for an old descriptor.
+const MAX_FETCH_LEASES = 2, MAX_FETCH_LEASE_BYTES = 1024 * 1024, FETCH_LEASE_MS = 12000;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const exact = (v: any, keys: string[]) => v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === keys.length && keys.every(k => Object.hasOwn(v, k));
 /** Audio-only peer lane; wire metadata travels through authenticated room chat. */
@@ -36,6 +41,11 @@ export function createLiveAudioRoom(o: Options) {
     const now = o.now ?? Date.now, peers = new Map<string, Peer>(), retained = new Set<string>(), retired = new Set<string>();
     let closed = false, generation = 0, head: LiveAudioHead | undefined, epoch = '', headSeq = 0, map: AudioTimebase | undefined, init: ObjectDescriptorV2 | undefined, media: ObjectDescriptorV2[] = [], pending = 0, pendingBytes = 0, lastEpochTime = 0, finishing = false, expired = false;
     let publishingDone: Promise<void> = Promise.resolve();
+    let fetchLeases = 0, fetchLeaseBytes = 0;
+    type FetchCancellation = {reason?: 'deadline' | 'cancel'};
+    const fetchControllers = new Map<AbortController, FetchCancellation>();
+    const abortFetches = (reason: 'deadline' | 'cancel' = 'cancel') => { for (const [controller, state] of fetchControllers) { if (reason === 'cancel' || !state.reason) state.reason = reason; controller.abort(); } };
+    const setTimer = o.setTimer ?? setTimeout, clearTimer = o.clearTimer ?? clearTimeout;
     const send = (id: string, value: unknown) => { const raw = JSON.stringify(value); return enc.encode(raw).length <= 4096 && o.send(id, raw); };
     const notify = () => { try {
         o.onChange?.();
@@ -95,8 +105,10 @@ export function createLiveAudioRoom(o: Options) {
             }
         }
         if (!head || candidate.epochId !== head.epochId) {
-            if (head)
+            if (head) {
                 generation++;
+                abortFetches();
+            }
             lastEpochTime = candidate.issuedAtMs;
         }
         head = JSON.parse(JSON.stringify(candidate));
@@ -215,7 +227,7 @@ export function createLiveAudioRoom(o: Options) {
             return true;
         },
         beginCapture(id: string) { if (!o.privateKey || !active() || !/^[A-Za-z0-9_-]{43}$/.test(id) || retired.has(id) || head?.epochId === id)
-            throw Error('Invalid audio capture'); generation++; if (epoch)
+            throw Error('Invalid audio capture'); generation++; abortFetches(); if (epoch)
             retired.add(epoch); if (head)
             retired.add(head.epochId); head = undefined; refreshRetained(); epoch = id; finishing = false; headSeq = 0; map = undefined; init = undefined; media = []; return epoch; },
         async publish(object: StreamingAudioObject) {
@@ -263,12 +275,54 @@ export function createLiveAudioRoom(o: Options) {
             return; if (finishing)
             throw Error('Audio source is busy'); finishing = true; const fence = generation; await publishingDone; if (active() && fence === generation)
             await announce(state); },
-        async fetch(d: ObjectDescriptorV2, signal?: AbortSignal) { const fence = generation, h = head; if (!active() || !h || h.expiresAtMs <= now() || !retained.has(d.infoHash) || ![h.init, ...h.media].some(x => same(x, d)))
-            throw new PeerFetchUnavailable('Audio object no longer available'); const suppliers = [...peers].filter(([, p]) => p.hello && p.connected).map(([id]) => id); const result = await engine.fetch({ ...d, track: 'audio' }, suppliers, signal); if (!active() || fence !== generation || !head || head.expiresAtMs <= now() || !retained.has(d.infoHash) || ![head.init, ...head.media].some(x => same(x, d)))
-            throw new PeerFetchUnavailable('Audio object expired'); return result; },
+        async fetch(d: ObjectDescriptorV2, signal?: AbortSignal) {
+            const fence = generation, h = head, started = now();
+            if (!active() || !h || h.expiresAtMs <= started || !retained.has(d.infoHash) || ![h.init, ...h.media].some(x => same(x, d)))
+                throw new PeerFetchUnavailable('Audio object no longer available');
+            if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+            if (!Number.isSafeInteger(d.lengthBytes) || d.lengthBytes <= 0 || fetchLeases >= MAX_FETCH_LEASES || fetchLeaseBytes + d.lengthBytes > MAX_FETCH_LEASE_BYTES)
+                throw new PeerFetchUnavailable('Audio fetch capacity reached');
+            // Copy the exact signed descriptor before awaiting; callers cannot
+            // change the authorization or size while the engine verifies bytes.
+            const descriptor = JSON.parse(JSON.stringify(d)) as ObjectDescriptorV2;
+            const deadline = Math.min(h.expiresAtMs, started + FETCH_LEASE_MS), authorizedEpoch = h.epochId;
+            const suppliers = [...peers].filter(([, p]) => p.hello && p.connected).map(([id]) => id);
+            // The signed descriptor grants authority; suppliers provide
+            // availability. A completed verified object stays valid if a peer
+            // subsequently leaves, while engine.closePeer still cancels work.
+            const controller = new AbortController();
+            const cancellation: FetchCancellation = {};
+            const cancel = () => { cancellation.reason = 'cancel'; controller.abort(); };
+            const expire = () => { if (!cancellation.reason) cancellation.reason = 'deadline'; controller.abort(); };
+            fetchLeases++; fetchLeaseBytes += descriptor.lengthBytes;
+            fetchControllers.set(controller, cancellation);
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            try {
+                signal?.addEventListener('abort', cancel, { once: true });
+                if (signal?.aborted) cancel();
+                timer = setTimer(expire, Math.max(0, deadline - now()));
+                const result = await engine.fetch({ ...descriptor, track: 'audio' }, suppliers, controller.signal);
+                if (controller.signal.aborted) {
+                    if (cancellation.reason === 'deadline') throw new PeerFetchUnavailable('Audio fetch timed out');
+                    throw new DOMException('Aborted', 'AbortError');
+                }
+                if (!active() || fence !== generation || now() >= deadline || !head || head.expiresAtMs <= now() || head.epochId !== authorizedEpoch)
+                    throw new PeerFetchUnavailable('Audio object expired');
+                return result;
+            } catch (error) {
+                if (cancellation.reason === 'deadline' && isCleanPeerFetchAbort(error)) throw new PeerFetchUnavailable('Audio fetch timed out');
+                throw error;
+            } finally {
+                if (timer !== undefined) clearTimer(timer);
+                signal?.removeEventListener('abort', cancel);
+                fetchControllers.delete(controller);
+                fetchLeases--; fetchLeaseBytes -= descriptor.lengthBytes;
+            }
+        },
         tick() { if (head && head.expiresAtMs <= now() && !expired) {
             expired = true;
             generation++;
+            abortFetches('deadline');
             notify();
         } for (const [id, p] of peers)
             if (p.hello && !p.connected && p.nextRetry > 0 && p.nextRetry <= now())
@@ -278,6 +332,6 @@ export function createLiveAudioRoom(o: Options) {
         forgetPeer(id: string) { const p = peers.get(id); if (p)
             p.generation++; peers.delete(id); engine.closePeer(id); notify(); },
         close() { if (closed)
-            return; closed = true; generation++; head = undefined; retained.clear(); peers.clear(); engine.close(); notify(); }
+            return; closed = true; generation++; abortFetches(); head = undefined; retained.clear(); peers.clear(); engine.close(); notify(); }
     };
 }
