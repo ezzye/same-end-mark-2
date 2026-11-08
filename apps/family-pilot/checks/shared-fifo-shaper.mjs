@@ -10,13 +10,13 @@ export function createSharedFifoShaper({now=()=>performance.now(), rate=180000, 
  const refill=t=>{tokens=Math.min(burst,tokens+(t-last)*rate/1000);last=t};
  const nativeTotal=()=>{let n=0;for(const item of channels.values()){const value=item.nativeBuffered();if(!Number.isSafeInteger(value)||value<0){otherFailures++;throw Error('native bufferedAmount unavailable')}item.lastNative=value;item.lastNativeAt=now();n+=value}return n};
  function unregister(channel,reason='channel-closed'){
-  const item=channels.get(channel);if(!item)return;const t=clock(),nativeAtClose=item.nativeBuffered();if(!Number.isSafeInteger(nativeAtClose)||nativeAtClose<0){otherFailures++;throw Error('native buffer unavailable at close')}const unconfirmedUpperBound=Math.max(nativeAtClose,item.lastNative);nativeUnconfirmedBytes+=unconfirmedUpperBound;log({type:'closed',reason,lane:item.lane,channelAlias:item.alias,nativeAtClose,lastNativeObserved:item.lastNative,lastNativeObservedAt:item.lastNativeAt,nativeUnconfirmedBytes:unconfirmedUpperBound,at:t});
-  for(let i=queue.length-1;i>=0;i--)if(queue[i].channel===channel){const [lost]=queue.splice(i,1);queued-=lost.size;item.queued-=lost.size;closedDrops++;log({type:'drop',reason,lane:item.lane,channelAlias:item.alias,bytes:lost.size,at:t})}
+  const item=channels.get(channel);if(!item)return;const t=clock(),nativeAtClose=item.nativeBuffered();if(!Number.isSafeInteger(nativeAtClose)||nativeAtClose<0){otherFailures++;throw Error('native buffer unavailable at close')}const unconfirmedUpperBound=Math.max(nativeAtClose,item.lastNative);nativeUnconfirmedBytes+=unconfirmedUpperBound;log({type:'closed',reason,lane:item.lane,channelAlias:item.alias,registeredAtMs:item.registeredAtMs,nativeAtClose,lastNativeObserved:item.lastNative,lastNativeObservedAt:item.lastNativeAt,nativeUnconfirmedBytes:unconfirmedUpperBound,at:t});
+  for(let i=queue.length-1;i>=0;i--)if(queue[i].channel===channel){const [lost]=queue.splice(i,1);queued-=lost.size;item.queued-=lost.size;closedDrops++;log({type:'drop',reason,lane:item.lane,channelAlias:item.alias,registeredAtMs:item.registeredAtMs,bytes:lost.size,at:t})}
   channels.delete(channel);try{item.restore?.()}catch{otherFailures++}
  }
  function register(channel,{lane,nativeBuffered,nativeSend,restore}={}){
   if(closed||channels.has(channel)||!['audio','base'].includes(lane)||typeof nativeBuffered!=='function'||typeof nativeSend!=='function')throw Error('invalid channel registration');
-  channels.set(channel,{lane,alias:`${lane}-${++aliases[lane]}`,nativeBuffered,nativeSend,restore,queued:0,lastNative:0,lastNativeAt:null});
+  channels.set(channel,{registeredAtMs:now(),lane,alias:`${lane}-${++aliases[lane]}`,nativeBuffered,nativeSend,restore,queued:0,lastNative:0,lastNativeAt:null});
  }
  function enqueue(channel,data){
   const item=channels.get(channel);if(closed||!item||channel.readyState!=='open'){closedEnqueues++;throw new DOMException('Channel is not open','InvalidStateError')}
@@ -33,7 +33,7 @@ export function createSharedFifoShaper({now=()=>performance.now(), rate=180000, 
  }
  function setRate(value){if(!Number.isFinite(value)||value<=0||value>10_000_000)throw Error('invalid link rate');const t=clock();refill(t);rate=value;log({type:'rate',bytesPerSecond:value,at:t})}
  function amount(channel){const item=channels.get(channel);if(!item)return 0;const value=item.nativeBuffered();if(!Number.isSafeInteger(value)||value<0){otherFailures++;throw Error('native bufferedAmount unavailable')}item.lastNative=value;item.lastNativeAt=now();return item.queued+value}
- function stats(){const t=clock();return {rateBytesPerSecond:rate,burstBytes:burst,maxFrameBytes:maxFrame,queueLimitBytes:queueLimit,nativeLimitBytes:nativeLimit,queuedBytes:queued,nativeBufferedBytes:nativeTotal(),peakAggregateBytes:peak,oldestQueuedMs:queue.length?t-queue[0].at:0,peakQueueAgeMs:peakAgeMs,overflows,sendFailures,closedDrops,closedEnqueues,nativeUnconfirmedBytes,otherFailures,lanes:JSON.parse(JSON.stringify(lanes)),events:[...events],lossEvents:[...lossEvents],lossEventsDropped}}
+ function stats(){const t=clock();return {lossEvidenceVersion:'same-end-shared-loss/2',rateBytesPerSecond:rate,burstBytes:burst,maxFrameBytes:maxFrame,queueLimitBytes:queueLimit,nativeLimitBytes:nativeLimit,queuedBytes:queued,nativeBufferedBytes:nativeTotal(),peakAggregateBytes:peak,oldestQueuedMs:queue.length?t-queue[0].at:0,peakQueueAgeMs:peakAgeMs,overflows,sendFailures,closedDrops,closedEnqueues,nativeUnconfirmedBytes,otherFailures,lanes:JSON.parse(JSON.stringify(lanes)),events:[...events],lossEvents:[...lossEvents],lossEventsDropped}}
  function close(){if(closed)return;for(const ch of [...channels.keys()])unregister(ch,'cleanup');closed=true}
  return {register,enqueue,pump,setRate,amount,unregister,stats,close};
 }

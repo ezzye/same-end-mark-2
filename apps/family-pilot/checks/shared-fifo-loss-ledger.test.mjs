@@ -16,5 +16,5 @@ test('queued drop and native upper-bound counters retain parity and categorical 
  s.enqueue(ch,'queued');now=20;native=0;s.unregister(ch);
  const z=s.stats(),closed=z.lossEvents.filter(e=>e.type==='closed'),drops=z.lossEvents.filter(e=>e.type==='drop');
  assert.equal(z.lossEventsDropped,0);assert.equal(drops.length,z.closedDrops);assert.equal(closed.reduce((n,e)=>n+e.nativeUnconfirmedBytes,0),z.nativeUnconfirmedBytes);
- assert.equal(closed[0].channelAlias,'audio-1');assert.equal(closed[0].nativeAtClose,0);assert.equal(closed[0].lastNativeObserved,13);assert.equal(closed[0].lastNativeObservedAt,10);assert.equal(closed[0].at,20);assert.equal(drops[0].channelAlias,'audio-1');
+ assert.equal(z.lossEvidenceVersion,'same-end-shared-loss/2');assert.equal(closed[0].registeredAtMs,10);assert.equal(drops[0].registeredAtMs,10);assert.equal(closed[0].channelAlias,'audio-1');assert.equal(closed[0].nativeAtClose,0);assert.equal(closed[0].lastNativeObserved,13);assert.equal(closed[0].lastNativeObservedAt,10);assert.equal(closed[0].at,20);assert.equal(drops[0].channelAlias,'audio-1');
 });
