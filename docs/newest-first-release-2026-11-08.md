@@ -18,6 +18,12 @@ This is a frontend-only change. Coordinator, signalling, provider configuration,
 - Independent source review found three P2 issues: hidden-audio controls lost their anchor on delivery-note changes; app-owned reveals left stale pending counts; and wrapping Latest's reservation could move a focused composer after compensation. All three were corrected with regressions and independently re-reviewed. A fresh review for this release found no new source-level must-fix issue.
 - At the start of release preparation, GitHub had no submitted external review, review thread or discussion comment on the draft. This is distinct from the independent source review above.
 
+## First Actions attempt retained
+
+[Run 42497321628](https://github.com/ezzye/same-end-mark-2/actions/runs/42497321628), source `c4e079808f91b3c336a537eb27272a382ea85b6b`, passed all 291 standard tests. Its independent source run was not a pass: twelve synthetic-remux checks could not find FFmpeg, and the existing two-minute wrapper expired before completion (1,096 passed, twelve failed, 42 cancelled in the observed run). Native stages were not reached. The follow-up explicitly installs FFmpeg and runs the unchanged source-test file list/predicates sequentially with a four-minute CI outer deadline; no application or media deadline is altered. The failed result remains retained.
+
+Independent review also strengthened the new native fixture to require non-zero, actually visible protected anchors before and after mutation, with full containment for a picture that fits. Stable offscreen rectangles are not accepted as visual qualification.
+
 ## Browser qualification
 
 The local environment cannot host a preview server or run the owned native gates. The qualification workflow therefore uses an isolated macOS GitHub Actions runner, the existing unmodified owned-process/resource guards and an exact Chrome for Testing download resolved and frozen for the run. Repository permissions are read-only and no application secret is required. Native gates run sequentially.
