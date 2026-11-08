@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 // REVIEW-ONLY driver. Root must pin the built checkout and browser and supply its
 // sole-CFT preflight and input freeze. The owned-memory guard below is mandatory. Run once from apps/family-pilot; never runs providers.
 // PILOT_BROWSER: absolute Chrome for Testing path; PILOT_VERSION: exact version;
@@ -12,6 +13,7 @@ import {createLifecycleFence} from './owned-lifecycle-fence.mjs';
 import {launchOwnedBrowser} from './owned-browser.mjs';
 import {createOwnedMemorySampler} from './owned-process-memory.mjs';
 import {createInviteResourceFence} from './invite-resource-fence.mjs';
+import {settleFixtureCensus} from './invite-census-settle.mjs';
 import {admitOwnedMemory} from './owned-memory-admission.mjs';
 import {memoryAnomalyEvidence,pairedMemoryFailure,pairedEvidenceComplete,systemMemoryFailure,changedCensusFailure} from './audio-now-memory-diagnostics.mjs';
 
@@ -48,9 +50,10 @@ const fixtureFence=createInviteResourceFence({
  drain:()=>cleanupCap(Promise.all([sampleInFlight,nativeSampleInFlight]),10000),
  observe:async()=>{sampling=true;sampleInFlight=sampleOwned().finally(()=>{sampling=false});await cleanupCap(sampleInFlight,8000)},
  dispose:page=>cap(page.context().close(),10000),
+ settle:({signal,observations})=>settleFixtureCensus({signal,observations,uid:process.getuid(),wait:ms=>new Promise(resolve=>setTimeout(resolve,ms)),read:async()=>{const label='fixture-settle-'+randomUUID();await cleanupCap(trackStage(owned.checkpoint(label)),1000);const matches=owned.audit.snapshots.filter(x=>x.label===label);if(matches.length!==1||!Array.isArray(matches[0].pids))throw Error('fixture census unavailable');const byPid=new Map();for(const x of owned.audit.observed){if(!x||byPid.has(x.pid))throw Error('fixture census unavailable');byPid.set(x.pid,x)}return matches[0].pids.map(pid=>byPid.get(pid))}}),
  failed:()=>!!resourceStop,
  record:transition=>{if(resources.fixtureTransitions.length<100)resources.fixtureTransitions.push(transition);else failResource('fixture transition record limit reached')},
- now:()=>runMs-remaining()
+ now:()=>performance.now()
 });
 
 const title=`Same End Generated Audio ${Date.now()}`;

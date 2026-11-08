@@ -42,6 +42,7 @@ export function memoryAnomalyEvidence(value,{stage=null,reason=null,uid=null}={}
  result.identityLookup=detail?{phase:message(value?.diagnosticPhase),reason:allowedReasons.includes(detail.reason)?detail.reason:null,pid:number(detail.pid)}:null;
  const d=value?.censusDifference;result.censusDifference=d?{addedCount:number(d.addedCount),removedCount:number(d.removedCount),added:Array.isArray(d.added)?d.added.slice(0,32).map(identity):null,removed:Array.isArray(d.removed)?d.removed.slice(0,32).map(identity):null,truncated:bool(d.truncated)}:null;
  result.diagnosticPhase=message(value?.diagnosticPhase);
+ const nf=value?.nativeFailure;const nativePhases=['identity-before','usage','identity-after','identity-changed','set-identity-changed','counter-range'];result.nativeFailure=nf&&['A','B'].includes(nf.set)&&nativePhases.includes(nf.phase)?{set:nf.set,pid:number(nf.pid),phase:nf.phase}:null;
  const encodedBytes=()=>Buffer.byteLength(JSON.stringify({resources:{samples:[{rawPair:result}]}},null,2),'utf8');
  while(encodedBytes()>MAX_DIAGNOSTIC_BYTES&&result.rows?.length){result.rows.pop();if(result.laterRows?.length)result.laterRows.pop();result.rowsTruncated=true;if(result.laterRows!==null)result.laterRowsTruncated=true}
  if(encodedBytes()>MAX_DIAGNOSTIC_BYTES)throw Error('memory diagnostic metadata exceeds bound');

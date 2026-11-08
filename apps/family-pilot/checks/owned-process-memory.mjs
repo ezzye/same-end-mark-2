@@ -22,12 +22,18 @@ async function prepare(){
   return {dir,binary,sourceHash:before,binaryHash:digest(await readFile(binary))};
  }catch(e){await rm(dir,{recursive:true,force:true});throw e}
 }
+// Only accept fixed-format collector output; never preserve exec command arguments.
+export function normalizeNativeFailure(error){
+ const match=typeof error?.stderr==='string'?/^memory-sample set=([AB]) pid=([1-9][0-9]{0,9}) phase=(identity-before|usage|identity-after|identity-changed|set-identity-changed|counter-range)\n?$/.exec(error.stderr):null;
+ const pid=match?Number(match[2]):null;
+ return {reason:'native memory collector failed',nativeFailure:match&&Number.isSafeInteger(pid)&&pid<=2147483647?{set:match[1],pid,phase:match[3]}:null};
+}
 // Compile once into a private directory. Close waits for all started samples.
 export async function createOwnedMemorySampler(){
  const h=await prepare();let closed=false,closePromise;const pending=new Set();
  const sampleNative=async ids=>{
   if(digest(await readFile(source))!==h.sourceHash||digest(await readFile(h.binary))!==h.binaryHash)throw Error('memory helper changed');
-  const {stdout}=await execFileAsync(h.binary,ids.map(String),{encoding:'utf8',timeout:3000,maxBuffer:4*1024*1024});
+  let stdout;try{({stdout}=await execFileAsync(h.binary,ids.map(String),{encoding:'utf8',timeout:3000,maxBuffer:4*1024*1024}))}catch(error){const normalized=normalizeNativeFailure(error);const clean=Error(normalized.reason);clean.nativeFailure=normalized.nativeFailure;throw clean}
   return JSON.parse(stdout);
  };
  const track=p=>{pending.add(p);p.then(()=>pending.delete(p),()=>pending.delete(p));return p};
@@ -89,5 +95,5 @@ export async function collectMemory(owned,{sampleNative}={}){
   if(!times.every(n=>typeof n==='number'&&Number.isFinite(n)&&n>=0)||times.some((n,i)=>i>0&&n<times[i-1]))throw Error('invalid native sample windows');
   const sampleEndMonotonicMs=performance.now();
   return {schema:2,available:!censusChanged,identityComplete:!censusChanged,...(censusChanged?{reason:'census changed during sample',censusChanged:true,censusDifference}:{}),systemMemory:parseSystemMemory(data.setA.systemMemory),laterSystemMemory:parseSystemMemory(data.setB.systemMemory),ledgerMetricComplete:a.processes.every(x=>x.ledgerChargeBytes>0),laterLedgerMetricComplete:b.processes.every(x=>x.ledgerChargeBytes>0),lifetimePeaksComplete:a.processes.every(x=>x.lifetimePeakLedgerBytes>0&&x.lifetimePeakLedgerBytes>=x.ledgerChargeBytes),pairedPeakComplete:a.processes.every((x,i)=>x.lifetimePeakLedgerBytes>0&&b.processes[i].lifetimePeakLedgerBytes>0&&b.processes[i].lifetimePeakLedgerBytes>=x.ledgerChargeBytes),sampleStartMonotonicMs,sampleEndMonotonicMs,nativeWindows:{a:{start:times[0],end:times[1]},b:{start:times[2],end:times[3]},clock:'CLOCK_MONOTONIC milliseconds'},atomic:false,...a,rows:a.processes,laterRows:b.processes,laterLedgerChargeSumBytes:b.ledgerChargeSumBytes,laterRssSumBytes:b.rssSumBytes,scope:'A and B are sequential complete sets of per-PID identity-checked reads, not atomic snapshots. A public rows and sums are first reads; laterRows and later sums are B reads. Each is observed owned process ledger charges, not guaranteed unique physical RAM; RSS may count shared pages repeatedly. Census can miss short-lived descendants. Excludes non-owned processes and services.'};
- }catch(e){return {available:false,identityComplete:false,systemMemory:{available:false,reason:'process sample unavailable'},laterSystemMemory:{available:false,reason:'process sample unavailable'},reason:String(e?.message||'sampling failed').slice(0,240),diagnosticPhase:phase,identityDetail:e?.identityDetail??null}}
+ }catch(e){return {available:false,identityComplete:false,systemMemory:{available:false,reason:'process sample unavailable'},laterSystemMemory:{available:false,reason:'process sample unavailable'},reason:String(e?.message||'sampling failed').slice(0,240),diagnosticPhase:phase,identityDetail:e?.identityDetail??null,nativeFailure:e?.nativeFailure??null}}
 }
