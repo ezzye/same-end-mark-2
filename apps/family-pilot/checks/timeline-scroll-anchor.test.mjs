@@ -171,3 +171,13 @@ test('Latest settles before measuring scoreboard correction even when navigation
  assert.deepEqual(f.scrollRequests,[{left:0,top:-60,behavior:'instant'}]);
  assert.equal(f.container.firstElementChild.getBoundingClientRect().top,60);
 });
+
+test('reader hit testing uses the visible timeline column rather than the window centre',()=>{
+ const f=fixture(),doc=f.container.ownerDocument;f.viewport.innerWidth=1200;let point;
+ f.container.getBoundingClientRect=()=>({left:400,right:1000,top:0,bottom:1000,height:1000});
+ f.container.closest=()=>({classList:{contains:()=>false},contains:()=>true});f.container.contains=node=>node===f.marker;
+ f.marker.getBoundingClientRect=()=>({left:400,right:1000,top:250,bottom:350,height:100,width:600});
+ f.marker.contains=f.above.contains=()=>false;doc.elementFromPoint=(x,y)=>{point=[x,y];return x===700?f.marker:null};
+ const snapshot=captureTimelineScroll(f.container,[f.above,f.marker],true,'start');
+ assert.deepEqual(point,[700,300]);assert.equal(snapshot.anchor,f.marker);assert.equal(snapshot.anchorFromCentre,true);
+});

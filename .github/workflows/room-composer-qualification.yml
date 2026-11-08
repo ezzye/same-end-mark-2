@@ -1,0 +1,123 @@
+name: Persistent room composer qualification
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - 'apps/family-pilot/**'
+      - '.github/workflows/room-composer-qualification.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: room-composer-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+jobs:
+  composer:
+    runs-on: macos-15
+    timeout-minutes: 14
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/family-pilot
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      PILOT_PUBLIC: '0'
+      PILOT_AI_CHECK: '0'
+      PILOT_LOCAL_LOOPBACK: '1'
+    steps:
+      - name: Check out exact candidate
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Use Node 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: apps/family-pilot/package-lock.json
+      - name: Prepare private evidence directories
+        run: |
+          mkdir -m 700 "$RUNNER_TEMP/composer-raw" "$RUNNER_TEMP/composer-evidence"
+          printf 'PILOT_SOURCE_SHA=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          printf 'PILOT_RAW=%s\nPILOT_EVIDENCE=%s\n' "$RUNNER_TEMP/composer-raw" "$RUNNER_TEMP/composer-evidence" >> "$GITHUB_ENV"
+      - name: Install locked dependencies and build
+        timeout-minutes: 3
+        run: |
+          npm ci
+          npm run prepare:transcription -- --download
+          npm run build
+      - name: Types and applicable source regressions
+        timeout-minutes: 4
+        run: |
+          npm run check
+          npm test
+          node --test checks/clip-card-stage.test.mjs checks/media-anchoring.test.mjs checks/latest-control-layout.test.mjs
+      - name: Freeze the declared component browser
+        timeout-minutes: 3
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import {readFile,writeFile,appendFile,mkdir} from 'node:fs/promises';
+          import {createWriteStream} from 'node:fs';
+          import {Readable} from 'node:stream';
+          import {pipeline} from 'node:stream/promises';
+          import {createHash} from 'node:crypto';
+          import {execFileSync} from 'node:child_process';
+          assert.equal(process.arch,'arm64','Declared browser archive is ARM64 only');
+          const version='157.0.8103.38',platform='mac-arm64',url='https://storage.googleapis.com/chrome-for-testing-public/'+version+'/'+platform+'/chrome-'+platform+'.zip';
+          const archive=process.env.RUNNER_TEMP+'/composer-chrome.zip',response=await fetch(url,{signal:AbortSignal.timeout(90000)});assert(response.ok&&response.body);let bytes=0;const hash=createHash('sha256');
+          await pipeline(Readable.fromWeb(response.body),async function*(source){for await(const chunk of source){bytes+=chunk.length;assert(bytes<=196562867);hash.update(chunk);yield chunk}},createWriteStream(archive,{flags:'wx',mode:0o600}));
+          const archiveSha256=hash.digest('hex');assert.equal(bytes,196562867);assert.equal(archiveSha256,'3406b38b52b7d341d74450eb7b369be038c9fec9894c8b8a9e9e9f97333caf2f');
+          const directory=process.env.RUNNER_TEMP+'/composer-chrome';await mkdir(directory,{mode:0o700});execFileSync('/usr/bin/ditto',['-x','-k',archive,directory],{timeout:30000});
+          const executablePath=directory+'/chrome-'+platform+'/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing',sha256=bytes=>createHash('sha256').update(bytes).digest('hex');
+          await writeFile(process.env.PILOT_EVIDENCE+'/runtime.json',JSON.stringify({sourceCommit:process.env.PILOT_SOURCE_SHA,version,platform,url,archiveBytes:bytes,archiveSha256,binarySha256:sha256(await readFile(executablePath)),appSha256:sha256(await readFile('dist/app.js')),scope:'Exact official archive replayed from the retained 8 November qualification digest. This is an observed archive identity, not an independently published signature. Generated component media and local peer chat only; no programme-capture, physical-phone or separate-network qualification.'},null,2)+'\n',{flag:'wx',mode:0o600});
+          await appendFile(process.env.GITHUB_ENV,'PILOT_VERSION='+version+'\nPILOT_BROWSER='+executablePath+'\n');
+          NODE
+      - name: Persistent composer, media anchors and real local chat
+        timeout-minutes: 6
+        run: |
+          components_status=0
+          PILOT_COMPOSER_SCOPE=components PILOT_REPORT="$PILOT_RAW/room-composer-components.json" node checks/room-composer-browser.mjs > "$PILOT_RAW/room-composer-components.log" 2>&1 || components_status=$?
+          printf '\nexit_code=%s\n' "$components_status" >> "$PILOT_RAW/room-composer-components.log"
+          peers_status=1
+          if node --input-type=module <<'NODE'
+          import {readFile,writeFile} from 'node:fs/promises';
+          const raw=process.env.PILOT_RAW;
+          let eligible=false;
+          try{const report=JSON.parse(await readFile(raw+'/room-composer-components.json',{encoding:'utf8',signal:AbortSignal.timeout(3000)})),cleanup=report.cleanup;eligible=cleanup?.normalExit===true&&cleanup?.nativePassed===true&&cleanup?.remainingProcesses===0}catch{}
+          if(eligible)process.exit(0);
+          const reason='Peers not run: completed component cleanup is unavailable or not fully verified.';
+          await writeFile(raw+'/room-composer-peers.json',JSON.stringify({passed:false,status:'not-run',declaredScope:'peers',expectedCases:2,cases:[],errors:[reason]},null,2)+'\n',{flag:'wx',mode:0o600,signal:AbortSignal.timeout(3000)});
+          await writeFile(raw+'/room-composer-peers.log',reason+'\n',{flag:'wx',mode:0o600,signal:AbortSignal.timeout(3000)});
+          process.exit(1);
+          NODE
+          then
+            peers_status=0
+            PILOT_COMPOSER_SCOPE=peers PILOT_REPORT="$PILOT_RAW/room-composer-peers.json" node checks/room-composer-browser.mjs > "$PILOT_RAW/room-composer-peers.log" 2>&1 || peers_status=$?
+          fi
+          printf '\nexit_code=%s\n' "$peers_status" >> "$PILOT_RAW/room-composer-peers.log"
+          if (( components_status != 0 || peers_status != 0 )); then exit 1; fi
+      - name: Retain sanitised scoped evidence
+        if: always()
+        run: |
+          node --input-type=module <<'NODE'
+          import {readFile,writeFile,readdir,copyFile} from 'node:fs/promises';
+          const raw=process.env.PILOT_RAW,out=process.env.PILOT_EVIDENCE;if(!raw||!out)process.exit(0);
+          const text=s=>String(s).replace(/(?:https?|wss?|blob):\/\/[^\s)"']+/gi,'[URL]').replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g,'[address]').replace(/\b[A-Za-z0-9_-]{43,}\b/g,s=>/^[a-f0-9]{64}$/.test(s)?s:'[redacted]');
+          const clean=(v,k='')=>/^(?:invite.*|.*token|secret|roomId|sourceKey|(?:current)?src|address|candidate)$/i.test(k)?'[redacted]':Array.isArray(v)?v.map(x=>clean(x)):v&&typeof v==='object'?Object.fromEntries(Object.entries(v).map(([a,b])=>[a,clean(b,a)])):typeof v==='string'?text(v):v;
+          for(const scope of ['components','peers']){
+            const name='room-composer-'+scope;
+            try{const report=JSON.parse(await readFile(raw+'/'+name+'.json','utf8'));await writeFile(out+'/'+name+'.json',JSON.stringify(clean(report),null,2)+'\n');}catch{await writeFile(out+'/missing-report-'+scope+'.txt','No completed '+scope+' native report; this is not a pass.\n');}
+            try{await writeFile(out+'/'+name+'.log',text(await readFile(raw+'/'+name+'.log','utf8')))}catch{}
+          }
+          for(const name of await readdir(raw))if(/^(?:1280-|390-|composer-|full-app-peer-stream)/.test(name)&&/\.(?:png|txt)$/.test(name))await copyFile(raw+'/'+name,out+'/'+name);
+          NODE
+      - name: Save evidence with repository access
+        if: always() && github.event.repository.private == true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: room-composer-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/composer-evidence/
+          retention-days: 7
+          if-no-files-found: error

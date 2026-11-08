@@ -1,4 +1,5 @@
 import {readableViewport,correctReadableScroll} from './readable-viewport';
+import {isPersistentComposerControl} from './room-composer-layout';
 /** Capture a reader's visible position on the real scrolling surface. */
 type TimelineEdge='start'|'end';
 type Snapshot={surface:'document'|'element';container:HTMLElement;viewport:Window;position:number;anchor?:Element;anchorTop?:number;edge:TimelineEdge;atStart:boolean;atBottom:boolean;focused:boolean;mediaFollowing:boolean;anchorFromCentre:boolean};
@@ -10,7 +11,7 @@ export function captureTimelineScroll(container:HTMLElement,candidates:readonly 
  const position=surface==='element'?container.scrollTop:viewport.scrollY;
  const bounds=container.getBoundingClientRect(),height=viewport.innerHeight;
  const active=doc.activeElement,activeRect=active&&active!==doc.body&&active!==doc.documentElement?active.getBoundingClientRect():undefined;
- const {top,bottom}=readableViewport(container);
+ const {top,bottom,left,right}=readableViewport(container);
  const score=doc.getElementById?.('scoreboard');
  const focusBounds=score?.contains(active)?{top:0,bottom:height}:container.contains?.(active)?{top,bottom}:readableViewport(container,false,active||undefined);
  const focused=!!activeRect&&rectVisible(activeRect,focusBounds.top,focusBounds.bottom);
@@ -22,20 +23,27 @@ export function captureTimelineScroll(container:HTMLElement,candidates:readonly 
  let chosen:{node:Element;rect:DOMRect}|undefined=visible.sort((a,b)=>distance(a.rect)-distance(b.rect))[0];
  let anchorFromCentre=false;
  if(preferReaderAnchor&&typeof doc.elementFromPoint==='function'){
-  const panel=container.closest('#session-panel'),hit=doc.elementFromPoint(viewport.innerWidth/2,centre);
+  // The timeline can occupy one column beside the persistent composer. Test
+  // the visible column itself rather than the centre of the whole window.
+  const columnLeft=Math.max(left,Number.isFinite(bounds.left)?bounds.left:0);
+  const columnRight=Math.min(right,Number.isFinite(bounds.right)?bounds.right:viewport.innerWidth);
+  const centreX=columnRight>columnLeft?(columnLeft+columnRight)/2:viewport.innerWidth/2;
+  const panel=container.closest('#session-panel'),hit=doc.elementFromPoint(centreX,centre);
   const latest=doc.getElementById?.('timeline-latest');
   const hitFloatingControl=latest?.dataset?.floating==='true'&&(hit===latest||!!hit&&latest.contains(hit));
   if(!hitFloatingControl){
    const inPanel=!!hit&&!!panel?.contains(hit);
    const row=inPanel?visible.find(item=>item.node===hit||item.node.contains(hit!))?.node:undefined;
-   const structural=hit?.matches?.('#session-panel,#room-main,#room-feed,#room-rail,#room-timeline');
-   const external=surface==='document'&&inPanel&&hit&&!container.contains(hit)&&!structural?hit:undefined;
+   const structural=hit?.matches?.('#session-panel,#room-main,#room-feed,#room-stream,#room-rail,#room-timeline');
+   const external=surface==='document'&&inPanel&&hit&&!container.contains(hit)&&!structural&&!isPersistentComposerControl(container,hit)?hit:undefined;
    const node=row||external,rect=node?.getBoundingClientRect();
    chosen=node?.isConnected&&rect&&rect.height>0&&rect.top<=centre&&rect.bottom>=centre?{node,rect}:undefined;
    anchorFromCentre=!!chosen;
   }
  }
- const useFocus=focused&&(!preferReaderAnchor||!chosen);
+ // A pinned editor keeps its own screen position through the browser's sticky
+ // layout. It must not displace the visible timeline's reading anchor.
+ const useFocus=focused&&!isPersistentComposerControl(container,active)&&(!preferReaderAnchor||!chosen);
  const anchor=useFocus?active!:chosen?.node,anchorTop=useFocus?activeRect!.top:chosen?.rect.top;
  const atStart=surface==='element'?container.scrollTop<=24:bounds.top>=top-24;
  const atBottom=surface==='element'?container.scrollHeight-container.scrollTop-container.clientHeight<=24:bounds.bottom<=height+24;

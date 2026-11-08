@@ -1,4 +1,5 @@
 import {readableViewport} from './readable-viewport';
+import {isPersistentComposerControl} from './room-composer-layout';
 import {newestFirstMoments} from './timeline-order';
 import {latestObstacles,latestPlacement} from './latest-control-layout';
 import {transcriptNeedsReview} from '../speech-concern.mjs';
@@ -101,6 +102,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     while(node!==panel){const parent:Element|null=node.parentElement;if(!parent)break;for(const sibling of parent.children)if(sibling!==node){sibling.classList.add('reader-anchor-excluded');excluded.add(sibling)}node=parent}
   };
   const preferReader=(value:boolean)=>{preferReaderAnchor=value;panel?.classList.toggle('reader-anchoring',value);refreshReaderPath()};
+  const refreshEditingAnchor=(target:Element|null=container.ownerDocument.activeElement)=>preferReader(readerIntent&&isPersistentComposerControl(container,target));
   const isEditing=(target:EventTarget|null)=>{const element=target as HTMLElement|null;return !!element&&(element.matches?.('input, textarea, select')||element.isContentEditable)};
   let latestPressed=false,latestReleaseTimer:ReturnType<typeof setTimeout>|undefined;
   const onLatest=(target:EventTarget|null)=>target===latest||(target as Element|null)?.closest?.('#timeline-latest')===latest;
@@ -119,10 +121,12 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       return anchor&&!anchor.hidden&&visibleAnchor(anchor)?[anchor]:[];
     })[0];
   }
+  const persistentEditing=()=>editingIntent&&isPersistentComposerControl(container,container.ownerDocument?.activeElement);
+  const protectSelectedMedia=()=>(mediaFollowing()||!readerIntent)&&(!editingIntent||persistentEditing());
   function preserveLatestLayout():()=>void {
     const active=container.ownerDocument?.activeElement;
-    const editor=editingIntent&&active&&isEditing(active)&&visibleAnchor(active)?active:undefined;
-    const player=!editingIntent&&(mediaFollowing()||!readerIntent)?selectedMediaAnchor():undefined;
+    const editor=editingIntent&&!persistentEditing()&&active&&isEditing(active)&&visibleAnchor(active)?active:undefined;
+    const player=protectSelectedMedia()?selectedMediaAnchor():undefined;
     const explicit=editor||player,restoreExplicit=explicit?captureExplicitLayoutAnchor(container,explicit):undefined;
     const snapshot=explicit?undefined:captureTimelineScroll(container,[...rows.values()].map(row=>row.element),preferReaderAnchor,'start');
     return ()=>{if(container.ownerDocument?.fullscreenElement)return;const before=container.scrollTop;const position=restoreExplicit?restoreExplicit():snapshot&&snapshot.anchor!==latest?restoreTimelineScroll(snapshot,false,true):undefined;if(position!==undefined)ownedScrollY=position;if(Math.abs(container.scrollTop-before)>=1)ownedElementScrollTop=container.scrollTop};
@@ -172,10 +176,10 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   viewport?.addEventListener('pointercancel',()=>releaseLatestPress(),true);
   viewport?.addEventListener('blur',()=>releaseLatestPress());
   viewport?.addEventListener('focusout',event=>{if(onLatest(event.target))releaseLatestPress()},true);
-  viewport?.addEventListener('keydown',event=>{if(onLatest(event.target)&&['Enter',' '].includes(event.key)){armLatestPress();return}if(isEditing(event.target)){editingIntent=true;preferReader(false);return}if(['ArrowUp','ArrowDown','PageUp','PageDown','Home','End'].includes(event.key))navigate()},true);
+  viewport?.addEventListener('keydown',event=>{if(onLatest(event.target)&&['Enter',' '].includes(event.key)){armLatestPress();return}if(isEditing(event.target)){editingIntent=true;refreshEditingAnchor(event.target as Element);return}if(['ArrowUp','ArrowDown','PageUp','PageDown','Home','End'].includes(event.key))navigate()},true);
   viewport?.addEventListener('keyup',deferLatestRelease,true);
-  viewport?.addEventListener('input',()=>{editingIntent=true;preferReader(false);syncLatest()},true);
-  viewport?.addEventListener('focusin',event=>{if(observedFocus)resizeObserver?.unobserve(observedFocus);const target=event.target as Element|null;observedFocus=target&&target!==latest?target:undefined;if(observedFocus)resizeObserver?.observe(observedFocus);editingIntent=isEditing(target);preferReader(false);syncLatest()},true);
+  viewport?.addEventListener('input',()=>{editingIntent=true;refreshEditingAnchor();syncLatest()},true);
+  viewport?.addEventListener('focusin',event=>{if(observedFocus)resizeObserver?.unobserve(observedFocus);const target=event.target as Element|null;observedFocus=target&&target!==latest?target:undefined;if(observedFocus)resizeObserver?.observe(observedFocus);editingIntent=isEditing(target);if(editingIntent)refreshEditingAnchor(target);else preferReader(false);syncLatest()},true);
   viewport?.addEventListener('scroll',()=>{if(directorScroll?.ownsWindow()){pruneAbove();return;}if(ownedScrollY!==undefined&&Math.abs(viewport.scrollY-ownedScrollY)<1){ownedScrollY=undefined;pruneAbove();return}ownedScrollY=undefined;if(!mediaFollowing()&&!editingIntent){readerIntent=true;preferReader(true);pruneAbove()}},{passive:true});
   container.addEventListener('scroll',()=>{if(directorScroll?.ownsElement()){pruneAbove();return;}if(ownedElementScrollTop!==undefined&&Math.abs(container.scrollTop-ownedElementScrollTop)<1){ownedElementScrollTop=undefined;pruneAbove();return}ownedElementScrollTop=undefined;if(!mediaFollowing()&&!editingIntent){readerIntent=true;preferReader(true);pruneAbove()}},{passive:true});
   container.addEventListener('focusin',event=>{const target=event.target as Element|null;if(!target?.closest?.('#clip-playback, #audio-playback'))readerIntent=true});
@@ -331,9 +335,10 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const before=anchor?.getBoundingClientRect().top;
     const active=document.activeElement;
     // Preserve the selected picture, including a deliberate visual pause, without
-    // touching its media node, source or playback state. Reading/typing owns its
-    // own anchor instead. Fullscreen is handled by the explicit-anchor guard.
-    const protectedMedia=!editingIntent&&(mediaFollowing()||!readerIntent)?selectedMediaAnchor():undefined;
+    // touching its media node, source or playback state. A persistent composer
+    // holds its own position, so typing there retains the visible media anchor.
+    // Fullscreen is handled by the explicit-anchor guard.
+    const protectedMedia=protectSelectedMedia()?selectedMediaAnchor():undefined;
     const preserveMedia=protectedMedia?captureExplicitLayoutAnchor(container,protectedMedia):undefined;
     const holding=readerIntent||editingIntent||!!protectedMedia||!!snapshot?.focused;
     let removedFocus=false,added=false;
@@ -380,16 +385,34 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     if(note.hidden===!show)return;
     const doc=container.ownerDocument,view=doc?.defaultView,active=doc?.activeElement as HTMLElement|null;
     const visible=(element:Element|null)=>{if(!element||!view)return false;const rect=element.getBoundingClientRect(),style=view.getComputedStyle(element);return rect.height>0&&rect.bottom>0&&rect.top<view.innerHeight&&style.display!=='none'&&style.visibility!=='hidden'};
-    const editor=editingIntent&&active&&isEditing(active)&&visible(active)?active:undefined;
-    const player=mediaFollowing()?selectedMediaAnchor(true):undefined;
+    const editor=editingIntent&&!persistentEditing()&&active&&isEditing(active)&&visible(active)?active:undefined;
+    const player=persistentEditing()&&protectSelectedMedia()?selectedMediaAnchor():mediaFollowing()?selectedMediaAnchor(true):undefined;
     const explicit=editor||player,restoreExplicit=explicit?captureExplicitLayoutAnchor(container,explicit):undefined;
     const snapshot=explicit?undefined:captureTimelineScroll(container,[...rows.values()].map(row=>row.element),preferReaderAnchor,'start');
-    note.hidden=!show;
     const restore=()=>{
       if(restoreExplicit){const position=restoreExplicit();if(position!==undefined)ownedScrollY=position}
       else if(snapshot){const beforeElement=container.scrollTop,position=restoreTimelineScroll(snapshot,false,true);if(position!==undefined)ownedScrollY=position;if(Math.abs(container.scrollTop-beforeElement)>=1)ownedElementScrollTop=container.scrollTop}
     };
-    if(directorScroll?.write)directorScroll.write(restore);else restore();
+    const change=()=>{
+      // Collapsing near the document end can clamp scrollY before the existing
+      // anchor guard runs. Keep the current height only through this synchronous
+      // write, then release it after compensation fits the shorter document.
+      const overflow=view?.getComputedStyle(container).overflowY;
+      const nested=container.scrollHeight>container.clientHeight&&['auto','scroll','overlay'].includes(overflow||'');
+      const host=!show&&!nested?(note.closest?.('#room-stream')||container.closest?.('#room-feed')) as HTMLElement|null:undefined;
+      let release:(()=>void)|undefined;
+      if(host&&view&&host.isConnected!==false&&host.contains?.(container)&&host.style?.getPropertyValue){
+        const style=view.getComputedStyle(host),height=host.getBoundingClientRect().height;
+        if(style.display!=='none'&&style.visibility!=='hidden'&&Number.isFinite(height)&&height>0){
+          const previous=host.style.getPropertyValue('min-height'),priority=host.style.getPropertyPriority('min-height');
+          const edges=style.boxSizing==='border-box'?0:[style.paddingTop,style.paddingBottom,style.borderTopWidth,style.borderBottomWidth].reduce((sum,value)=>sum+(Number.parseFloat(value)||0),0);
+          host.style.setProperty('min-height',`${Math.max(0,height-edges)}px`,priority);
+          release=()=>{if(previous)host.style.setProperty('min-height',previous,priority);else host.style.removeProperty('min-height')};
+        }
+      }
+      try{note.hidden=!show;restore()}finally{release?.()}
+    };
+    if(directorScroll?.write)directorScroll.write(change);else change();
     if(preferReaderAnchor)refreshReaderPath();
   }
   latest.addEventListener('click',()=>{releaseLatestPress(false);newAbove.clear();readerIntent=false;syncLatest();editingIntent=false;preferReader(false);const result=scrollTimelineLatest(container,'start');if(result?.surface==='document')ownedScrollY=result.position;else if(result?.surface==='element')ownedElementScrollTop=result.position;else container.scrollTop=0;directorScroll?.mark()});

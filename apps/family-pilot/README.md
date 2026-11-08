@@ -226,3 +226,7 @@ The final [native run](https://github.com/ezzye/same-end-mark-2/actions/runs/425
 These checks do not establish physical phone behaviour, physical speaker output, uninterrupted full-event playback or owner acceptance. The sitewide design from PR #117 is retained. Coordinator/provider configuration, signed media contracts, live-audio priority rules and the separate unpublished audio-priority candidate are outside this release; programme media remains peer-to-peer.
 
 The overall qualification workflow remains failed: the broader peer lean-back and programme-capture gates stopped on resource telemetry before their target observations. The release decision accepts only the targeted frontend alpha slice; programme-peer regression risk remains unqualified, with earlier failed receipts and the numbered acceptance contract retained.
+
+## Persistent room composer
+
+The single `#room-composer` precedes `#room-stream` inside `#room-feed`. At widths of at least 1100 CSS pixels it sticks in a 200-pixel column to the left of the stream; narrower layouts keep it above the stream. No clone, breakpoint reparenting, independent timeline scroll or media permission is introduced. Visible viewport and scoreboard measurements keep the editor and explicit reveals clear of each other. A focused pinned editor does not replace an older reading passage or selected media as the content anchor. See [ADR-044](../../docs/decisions/044-persistent-room-composer.md) and the [scoped release record](../../docs/room-composer-release-2026-11-08.md).
