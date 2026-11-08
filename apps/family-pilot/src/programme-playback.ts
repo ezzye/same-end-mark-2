@@ -17,6 +17,8 @@ export type LiveAvailability = {
     decodable: boolean;
     /** Gates new live starts, not a stream already playing or starting. */
     startReady?: boolean;
+    /** The latest contiguous range can support an explicit seek-and-return. */
+    returnReady?: boolean;
     positionExpired?: boolean;
 };
 type Selection = {
@@ -58,7 +60,7 @@ export function createProgrammePlayback(ctx: {
     }
     catch { } return muted || paused; };
     const liveUsable = () => !!live.sourceId && live.available && live.decodable && !live.positionExpired;
-    const liveReady = () => liveUsable() && live.startReady !== false;
+    const liveReady = (jump = jumpOnLive) => liveUsable() && (jump && live.returnReady !== undefined ? live.returnReady : live.startReady !== false);
     const snapshot = () => ({ intent, previousIntent, owner, pending, blocked, soundError, visual: { ...visual }, live: { ...live }, selection: selection ? { ...selection } : undefined });
     function silence() {
         generation++;
@@ -86,7 +88,7 @@ export function createProgrammePlayback(ctx: {
         return !soundError;
     }
     function start(kind: SoundKind, jump = false, preserveBlocked?: SoundKind) {
-        if (unsafeVisual || intent === 'paused' || (kind === 'live' && !liveReady()))
+        if (unsafeVisual || intent === 'paused' || (kind === 'live' && !liveReady(jump)))
             return;
         if (pending === kind || owner === kind)
             return;
@@ -147,7 +149,7 @@ export function createProgrammePlayback(ctx: {
             blocked = kind;
             // A blocked automatic clip must not strand a live listener in silence.
             // The clip remains selected and blocked until an explicit retry.
-            if (!soundError && kind !== 'live' && selection?.kind === kind && selection.origin === 'auto' && selection.returnAllowed && intent === 'live' && liveReady()) {
+            if (!soundError && kind !== 'live' && selection?.kind === kind && selection.origin === 'auto' && selection.returnAllowed && intent === 'live' && liveReady(true)) {
                 start('live', true, kind);
                 return;
             }

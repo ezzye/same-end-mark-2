@@ -89,3 +89,24 @@ test('blocked video leaves live running and retries only on user action',async()
 test('visual pause preserves live; global pause and resume govern both',async()=>{const f=fixture();await startLive(f);const t=f.p.selectClip('video','v','manual');f.p.clipReady(t);f.e.video.attempts[0].resolve();await tick();const calls=f.e.live.attempts.length;f.p.pauseVisual();assert.equal(f.p.state.owner,'live');assert.equal(f.e.live.attempts.length,calls);f.p.resume();assert.equal(f.e.video.attempts.length,1);f.p.resumeVisual();f.e.video.attempts[1].resolve();await tick();f.p.pause();assert.equal(f.e.live.muted,true);assert.equal(f.e.video.muted,true);f.p.resume();assert.equal(f.e.live.attempts.length,calls+1);f.e.live.attempts.at(-1).resolve();f.e.video.attempts.at(-1).resolve();await tick();assert.equal(f.p.state.owner,'live');assert.equal(f.e.video.muted,true)});
 test('source recovery during video changes only live sound and retains picture',async()=>{const f=fixture();await startLive(f);const t=f.p.selectClip('video','v','auto');f.p.clipReady(t);f.e.video.attempts[0].resolve();await tick();f.p.setLive(live('new'));f.e.live.attempts.at(-1).resolve();await tick();assert.equal(f.p.state.owner,'live');assert.equal(f.p.state.visual.playing,true);assert.equal(f.e.video.muted,true)});
 test('automatic audio is refused while live is usable; manual listening transfers sound',async()=>{const f=fixture();await startLive(f);assert.equal(f.p.selectClip('audio','a','auto'),undefined);assert.equal(f.p.state.owner,'live');const t=f.p.selectClip('audio','a','manual');f.p.clipReady(t);f.e.audio.attempts[0].resolve();await tick();assert.equal(f.p.state.owner,'audio');assert.equal(f.e.live.muted,true);assert.equal(f.e.audio.muted,false)});
+
+test('explicit return uses a ready latest range even if the old playhead is near its end',async()=>{
+ const f=fixture();await startLive(f);f.p.pause();const seeks=f.e.live.seeks,plays=f.e.live.attempts.length;
+ f.p.setLive(live('one',{startReady:false,returnReady:true}));assert.equal(f.e.live.attempts.length,plays,'paused intent must remain paused');
+ f.p.backToLive();assert.equal(f.e.live.seeks,seeks+1);assert.equal(f.e.live.attempts.length,plays+1);f.e.live.attempts.at(-1).resolve();await tick();assert.equal(f.p.state.owner,'live');
+ const count=f.e.live.seeks;f.p.setLive(live('one',{startReady:false,returnReady:true}));assert.equal(f.e.live.seeks,count,'ordinary playing updates do not seek');
+});
+test('explicit return waits if neither current nor return range is ready',()=>{
+ const f=fixture();f.p.setLive(live('one',{startReady:true,returnReady:false}));f.p.backToLive();assert.equal(f.e.live.seeks,0);assert.equal(f.e.live.attempts.length,0);
+});
+
+test('blocked automatic audio fallback checks the actual return target',async()=>{
+ for(const targetReady of [false,true]){
+  const f=fixture();await startLive(f);f.p.setLive(live('one',{available:false}));
+  const token=f.p.selectClip('audio','automatic','auto');assert(token);f.p.clipReady(token);assert.equal(f.e.audio.attempts.length,1);
+  f.p.setLive(live('one',{startReady:!targetReady,returnReady:targetReady}));const before=f.e.live.attempts.length,seeks=f.e.live.seeks;
+  f.e.audio.attempts[0].reject(Error('blocked'));await tick();
+  assert.equal(f.e.live.attempts.length,before+(targetReady?1:0));assert.equal(f.e.live.seeks,seeks+(targetReady?1:0));
+  if(targetReady){f.e.live.attempts.at(-1).resolve();await tick();assert.equal(f.p.state.owner,'live')}
+ }
+});

@@ -1,14 +1,38 @@
 import {PeerFetchUnavailable} from './peer-fetch-errors';
 import { AudioMp4Timing } from './audio-mp4-timing';
 import { createExperimentalNativeAudio, type NativeAudioSnapshot } from './experimental-native-audio';
-import { LIVE_AUDIO_MIME, type LiveAudioHead } from './live-audio-contract';
+import { LIVE_AUDIO_MIME, LIVE_AUDIO_WINDOW, type LiveAudioHead } from './live-audio-contract';
 import type { ObjectDescriptorV2 } from './contracts-v2';
 /** Buffer before a new live start; keep enough behind the head for stable playback. */
-export const LIVE_AUDIO_START_RESERVE_SECONDS = 1.5;
-export const LIVE_AUDIO_RETURN_CUSHION_SECONDS = 2;
+export const LIVE_AUDIO_START_RESERVE_SECONDS = 2.5;
+export const LIVE_AUDIO_RETURN_CUSHION_SECONDS = 2.5;
 export function liveReturnPosition(start:number,end:number):number {
     if(!Number.isFinite(start)||!Number.isFinite(end)||start<0||end<start)throw Error('Invalid live audio range');
     return Math.max(start,end-LIVE_AUDIO_RETURN_CUSHION_SECONDS);
+}
+/** Choose the shortest verified head tail that covers the startup reserve.
+ * If the retained window is shorter, use all of it and let readiness wait.
+ * The signed head's normal room validation remains authoritative. */
+export function liveAudioTailStart(head: LiveAudioHead): ObjectDescriptorV2 {
+    const media = head.media, scale = head.map.timescale;
+    if (!Array.isArray(media) || media.length < 1 || media.length > LIVE_AUDIO_WINDOW ||
+        !Number.isSafeInteger(scale) || scale <= 0) throw Error('Invalid live audio tail');
+    for (let i = media.length - 1; i >= 0; i--) {
+        const item = media[i], later = media[i + 1];
+        if (!item || item.kind !== 'media' || !Number.isSafeInteger(item.sequence) || item.sequence < 1 ||
+            !Number.isSafeInteger(item.startTicks) || !Number.isSafeInteger(item.durationTicks) || item.durationTicks <= 0 ||
+            !Number.isSafeInteger(item.startTicks + item.durationTicks) ||
+            later && (item.sequence + 1 !== later.sequence || item.startTicks + item.durationTicks !== later.startTicks))
+            throw Error('Invalid live audio tail timing');
+    }
+    // Validate the entire signed tail before choosing a suffix.
+    let seconds = 0, first = media.length - 1;
+    for (let i = media.length - 1; i >= 0; i--) {
+        seconds += media[i].durationTicks / scale;
+        first = i;
+        if (seconds >= LIVE_AUDIO_START_RESERVE_SECONDS) break;
+    }
+    return media[first];
 }
 type Options = {
     element: HTMLAudioElement;
@@ -39,7 +63,7 @@ export function createLiveAudioViewer(o: Options) {
         void (async () => {
             const h = head!;
             if (!player) {
-                const first = h.media[Math.max(0, h.media.length - 3)];
+                const first = liveAudioTailStart(h);
                 const bytes = await o.fetch(h.init, abort.signal);
                 if (!current(g))
                     return;
@@ -133,8 +157,24 @@ export function createLiveAudioViewer(o: Options) {
             }
             if(joiningLatest||!player)throw Error('Waiting for live sound');const b=player.snapshot().buffered;if(!b.length)throw Error('Waiting for live sound');
             const [start,end]=b[b.length-1];o.element.currentTime=liveReturnPosition(start,end);keepLatestWhilePaused=false;await player.play(); },
-        status() { const age = head ? Math.max(0, now() - lastHeadReceived) : Infinity, b = native?.buffered ?? [], position=native?.currentTime??0, containing=b.find(([start,stop])=>position>=start-0.05&&position<stop),contiguousAhead=containing?Math.max(0,containing[1]-Math.max(containing[0],position)):0,startReady=contiguousAhead>=LIVE_AUDIO_START_RESERVE_SECONDS||(head?.state==='ended'&&contiguousAhead>0); return { epochId: head?.epochId ?? null, positionExpired, joiningLatest, recordingId: receivedEdgeMs === null ? null : head?.epochId ?? null, receivedEdgeMs, sourceState: head?.state ?? 'unknown', state: !head || head.expiresAtMs <= now() || head.state === 'running' && (age > 5000 || progressSince !== undefined && now() - progressSince > 5000) ? 'waiting' : error || head?.state === 'error' ? 'error' : native?.state ?? 'waiting', failureClass, retryAttempts, retryExhausted:retryAttempts>=3, detail: error || native?.detail || '', headAgeMs: age, bufferSeconds: contiguousAhead, startReady, stalled: !!head && head.state === 'running' && (age > 5000 || progressSince !== undefined && now() - progressSince > 5000), bytesReceived: receivedBytes, rateBitsPerSecond: startedAt && now() > startedAt ? receivedBytes * 8000 / (now() - startedAt) : 0, native }; },
-        detach() { reset(); head = undefined; clearFailure();positionExpired=false;joiningLatest=false;keepLatestWhilePaused=false;userIntentPaused=false; notify(); },
+        status() {
+            const age = head ? Math.max(0, now() - lastHeadReceived) : Infinity;
+            const buffered = native?.buffered ?? [], position = native?.currentTime ?? 0;
+            const containing = buffered.find(([start, stop]) => position >= start - 0.05 && position < stop);
+            const contiguousAhead = containing ? Math.max(0, containing[1] - Math.max(containing[0], position)) : 0;
+            const last = buffered.at(-1), returnAhead = last ? Math.max(0, last[1] - last[0]) : 0;
+            const ended = head?.state === 'ended';
+            const startReady = contiguousAhead >= LIVE_AUDIO_START_RESERVE_SECONDS || (ended && contiguousAhead > 0);
+            const returnReady = returnAhead >= LIVE_AUDIO_RETURN_CUSHION_SECONDS || (ended && returnAhead > 0);
+            const stalled = !!head && head.state === 'running' && (age > 5000 || progressSince !== undefined && now() - progressSince > 5000);
+            const state = !head || head.expiresAtMs <= now() || stalled ? 'waiting' : error || head.state === 'error' ? 'error' : native?.state ?? 'waiting';
+            return { epochId: head?.epochId ?? null, positionExpired, joiningLatest,
+                recordingId: receivedEdgeMs === null ? null : head?.epochId ?? null, receivedEdgeMs,
+                sourceState: head?.state ?? 'unknown', state, failureClass, retryAttempts,
+                retryExhausted: retryAttempts >= 3, detail: error || native?.detail || '', headAgeMs: age,
+                bufferSeconds: contiguousAhead, startReady, returnReady, stalled, bytesReceived: receivedBytes,
+                rateBitsPerSecond: startedAt && now() > startedAt ? receivedBytes * 8000 / (now() - startedAt) : 0, native };
+        },
         close() { closed = true; reset(); head = undefined; notify(); }
     };
 }

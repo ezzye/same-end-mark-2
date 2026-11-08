@@ -286,7 +286,7 @@ function syncProgrammeLive(){
  if(required){deliveryPolicy.setLiveAudio({required:true,atMs:performance.now(),bufferSeconds:status?.bufferSeconds??0,stalled:!!status?.stalled||!status?.recordingId||!!status?.positionExpired||!!status?.joiningLatest||status?.state==='error'})}
  else deliveryPolicy.setLiveAudio({required:false});
  viewer.setAutomaticHeld(deliveryPolicy.liveAudioHealth(performance.now()).critical);
- programme.setLive({sourceId:epoch,available:buffered.length>0,decodable:buffered.length>0&&!status?.joiningLatest&&!!status?.native&&!['error','closed','ended'].includes(status.native.state),connected:!!liveAudioRoom?.currentHead(),startReady:status?.startReady??false,positionExpired:!!status?.positionExpired});
+ programme.setLive({sourceId:epoch,available:buffered.length>0,decodable:buffered.length>0&&!status?.joiningLatest&&!!status?.native&&!['error','closed','ended'].includes(status.native.state),connected:!!liveAudioRoom?.currentHead(),startReady:status?.startReady??false,returnReady:status?.returnReady,positionExpired:!!status?.positionExpired});
  if(audioPlayer.origin==='auto'&&programme.state.intent==='live'&&programme.state.live.available&&programme.state.live.decodable&&!programme.state.live.positionExpired){if(programmeAudioToken)programme.clipEnded(programmeAudioToken);audioPlayer.stop('Live sound is available again.')};
 }
 
