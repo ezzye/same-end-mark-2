@@ -6,7 +6,9 @@ export type DeliveryObservation = PeerDeliveryObservation;
 type Transfer = {start: number; last: number; expected: number; bytes: number};
 type Sample = {start: number; end: number; bytes: number};
 type Charge = {at: number; bytes: number};
-type Reservation = {bytes: number; debit: number; begun: boolean; charge?: Charge};
+type Reservation = {bytes: number; debit: number; begun: boolean; charge?: Charge; coldVideo?:boolean; continuationOffered?:boolean; continuationDeadline?:number};
+export type VideoContinuation = object;
+type Continuation = {token:VideoContinuation; origin:number; target:string; charge:Charge; settled:boolean; bytes:number; deadline:number; maxDeadline:number; generation:number};
 export type LiveAudioInput = {required:false} | {required:true; atMs:number; bufferSeconds:number|null; stalled:boolean; rateBytesPerSecond?:number};
 export type LiveAudioHealth = {required:boolean; critical:boolean; reason:string; reserveBytesPerSecond:number};
 
@@ -28,6 +30,7 @@ const validTime = (n: number) => Number.isFinite(n) && n >= 0;
 const validBytes = (n: number) => Number.isSafeInteger(n) && n >= 0;
 
 export class AdaptiveDeliveryPolicy {
+  private continuation: Continuation | undefined;
   private active = new Map<number, Transfer>();
   private samples: Sample[] = [];
   private microSamples: Sample[] = [];
@@ -78,7 +81,7 @@ export class AdaptiveDeliveryPolicy {
     else {this.liveCritical=false;this.liveReason='live-audio-healthy'}
   }
   /** Invalidate health after a source or path replacement; keep audio required. */
-  resetLiveAudio(){this.liveAt=-Infinity;this.liveCritical=true;this.liveReason='live-audio-unavailable';this.liveReserve=AUDIO_FLOOR*AUDIO_RESERVE_FACTOR}
+  resetLiveAudio(){this.continuation=undefined;this.liveAt=-Infinity;this.liveCritical=true;this.liveReason='live-audio-unavailable';this.liveReserve=AUDIO_FLOOR*AUDIO_RESERVE_FACTOR}
   liveAudioHealth(now=this.clock):LiveAudioHealth {
     if(!this.liveRequired)return {required:false,critical:false,reason:'live-audio-not-required',reserveBytesPerSecond:0};
     if(!validTime(now)||now<this.liveAt||now-this.liveAt>AUDIO_HEALTH_TTL)return {required:true,critical:true,reason:'live-audio-health-stale',reserveBytesPerSecond:this.liveReserve};
@@ -204,8 +207,15 @@ export class AdaptiveDeliveryPolicy {
     return {estimatedBytesPerSecond:estimated, allowanceBytes, availableBytes:Math.floor(this.tokens), usedBytes,
       reservedBytes, confidence, blocked:this.overshot};
   }
-  decide(input: {kind:'video'|'audio'|'image'; bytes:number; local:boolean; atMs:number}):
-    {allowed:boolean; reason:string; retryAtMs:number; reservationId?:number; probeTimeoutMs?:number} {
+  // One intentional focus change or audio-safety interruption may continue a
+  // cold probe. Both whole requests stay charged within the original deadlines.
+  offerVideoContinuation(id:number, atMs:number, target:string):VideoContinuation|undefined {
+    const r=this.reservations.get(id);
+    if(typeof target!=='string'||!target||target.length>256||!r?.coldVideo||!r.begun||!r.charge||r.continuationOffered||this.overshot||!validTime(atMs)||atMs<this.clock||atMs>=r.charge.at+20000)return;
+    r.continuationOffered=true;const token={};this.continuation={token,origin:id,target,charge:r.charge,settled:false,bytes:r.bytes,deadline:r.charge.at+20000,maxDeadline:r.charge.at+60000,generation:this.generation};return token;
+  }
+  decide(input: {kind:'video'|'audio'|'image'; bytes:number; local:boolean; atMs:number; continuation?:VideoContinuation; continuationTarget?:string}):
+    {allowed:boolean; reason:string; retryAtMs:number; reservationId?:number; probeTimeoutMs?:number; probeMaxTimeoutMs?:number; probeDeadlineAtMs?:number; probeMaxDeadlineAtMs?:number} {
     const s = this.snapshot(input.atMs), now = this.clock;
     if (!validTime(input.atMs) || input.atMs < now || !validBytes(input.bytes) || !input.bytes ||
         !['video','audio','image'].includes(input.kind)) return {allowed:false,reason:'invalid-input',retryAtMs:now};
@@ -220,6 +230,13 @@ export class AdaptiveDeliveryPolicy {
       if (input.bytes > HARD) return {allowed:false,reason:'hard-limit',retryAtMs:Infinity};
       const expiry = this.charges.length ? Math.min(...this.charges.map(c => c.at+WINDOW)) : now+1000;
       return {allowed:false,reason:'hard-limit',retryAtMs:Math.max(now+1000,expiry)};
+    }
+    const offered=this.continuation;
+    const continuation=!!offered&&input.continuation===offered.token&&input.kind==='video'&&input.continuationTarget===offered.target&&offered.settled&&this.charges.includes(offered.charge)&&offered.generation===this.generation&&!this.reservations.has(offered.origin)&&now<offered.deadline&&offered.bytes+input.bytes<=VIDEO_PROBE_MAX;
+    if(continuation){
+      this.continuation=undefined;
+      const reservationId=this.nextReservation++;this.reservations.set(reservationId,{bytes:input.bytes,debit:0,begun:false,continuationDeadline:offered!.deadline});
+      return {allowed:true,reason:'probe-continuation',retryAtMs:now,reservationId,probeTimeoutMs:offered!.deadline-now,probeMaxTimeoutMs:offered!.maxDeadline-now,probeDeadlineAtMs:offered!.deadline,probeMaxDeadlineAtMs:offered!.maxDeadline};
     }
     const fallback = input.kind !== 'video';
     const targetSeconds = input.kind === 'video' ? VIDEO_TARGET_SECONDS :
@@ -247,14 +264,14 @@ export class AdaptiveDeliveryPolicy {
       }
     }
     const reservationId=this.nextReservation++, debit=normal?input.bytes:0;
-    this.tokens-=debit; this.reservations.set(reservationId,{bytes:input.bytes,debit,begun:false});
+    this.tokens-=debit; this.reservations.set(reservationId,{bytes:input.bytes,debit,begun:false,coldVideo:input.kind==='video'&&reason==='recovery-probe'});
     return {allowed:true,reason,retryAtMs:now,reservationId,
       ...(reason === 'recovery-probe' ? {probeTimeoutMs:input.kind==='image'?10000:input.kind==='audio'?180000:20000} : {})};
   }
   /** Call immediately before starting the fetch. From here cancellation keeps the charge. */
   begin(id:number, atMs:number) {
     const r=this.reservations.get(id);
-    if (!r || r.begun || !validTime(atMs) || atMs<this.clock) return false;
+    if (!r || r.begun || !validTime(atMs) || atMs<this.clock || r.continuationDeadline!==undefined&&(atMs>=r.continuationDeadline||this.liveAudioHealth(atMs).critical&&this.liveAudioHealth(atMs).required)) return false;
     this.refill(atMs); this.clock=atMs; r.begun=true; r.charge={at:atMs,bytes:r.bytes}; this.charges.push(r.charge);
     this.compactCharges(); return true;
   }
@@ -265,7 +282,8 @@ export class AdaptiveDeliveryPolicy {
   }
   settle(id:number, atMs:number, actualRemoteBytes:number, cacheOnly=false) {
     const r=this.reservations.get(id);
-    if (!r || !r.begun || !validTime(atMs) || atMs<this.clock || !validBytes(actualRemoteBytes)) return false;
+    if (!r || !r.begun || !validTime(atMs) || atMs<this.clock || !validBytes(actualRemoteBytes)) {if(this.continuation?.origin===id)this.continuation=undefined;return false;}
+    if(this.continuation?.origin===id){if(cacheOnly&&actualRemoteBytes===0)this.continuation=undefined;else this.continuation.settled=true}
     this.refill(atMs); this.clock=atMs;
     if (actualRemoteBytes>r.bytes) this.overshot=true;
     if (cacheOnly && actualRemoteBytes===0 && r.charge) {

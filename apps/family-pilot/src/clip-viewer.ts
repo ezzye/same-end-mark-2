@@ -1,16 +1,16 @@
 import type {ClipCard} from './clip-contract';
 import type {ClipProgress} from './clip-room';
-import type {AdaptiveDeliveryPolicy} from './adaptive-delivery';
+import type {AdaptiveDeliveryPolicy,VideoContinuation} from './adaptive-delivery';
 import {markAudioSafetyHold,markClipReconnect} from './audio-safety-cancellation';
 
 type Mode='pictures'|'highlights';
 type ReplayCue={id:string;clipId:string;issuedAtMs:number;expiresAtMs:number};
-type Request={id:string; action:'get'|'play'|'auto'; replay?:ReplayCue; presentation?:ReplayCue; focused?:boolean; resumable?:boolean};
+type Request={id:string; action:'get'|'play'|'auto'; replay?:ReplayCue; presentation?:ReplayCue; focused?:boolean; resumable?:boolean; continuation?:VideoContinuation};
 type Context={canResume?:(id:string)=>boolean;discardResume?:(id?:string)=>void;retainResumeFor?:(id:string)=>void;cards:()=>ClipCard[]; has:(id:string)=>boolean; available:(id:string)=>number; download:(id:string,signal:AbortSignal,onProgress?:(progress:ClipProgress)=>void,localOnly?:boolean)=>Promise<Uint8Array[]>; delivery?:()=>AdaptiveDeliveryPolicy; current:()=>boolean; busy?:()=>boolean; beforeClear?:()=>void; beforeAutomaticPlay?:()=>boolean; onAutomaticEnd?:()=>void; onReplayAccepted?:()=>void; onPlaybackStart?:()=>void; programmeSelect?:(id:string,action:'play'|'skip')=>void; programmeReady?:(id:string,origin:'auto'|'manual')=>number|undefined|void; programmeClear?:(token:number)=>void; programmeEnd?:(id:string,reason:'ended'|'error')=>void; programmePause?:()=>boolean; programmeResume?:()=>void; video:HTMLVideoElement; status:(text:string)=>void; transfer:(text:string)=>void; changed:()=>void; now?:()=>number; monotonic?:()=>number};
 const MIB=1024*1024;
 // A single bounded extension for a cold video probe with substantial, recent
 // peer-verified progress. Partial bytes do not train the delivery estimate.
-const VIDEO_PROBE_INITIAL_MS=20000, VIDEO_PROBE_MAX_MS=60000, PROBE_MIN_BYTES=256*1024, PROBE_RECENT_MS=5000;
+const VIDEO_PROBE_MAX_MS=60000, PROBE_MIN_BYTES=256*1024, PROBE_RECENT_MS=5000;
 
 /** A single owner for clip retrieval and playback. Downloads return fully verified clips. */
 export function createClipViewer(ctx:Context){
@@ -21,7 +21,7 @@ export function createClipViewer(ctx:Context){
  const completedFocus=new Map<string,{clipId:string;replayId?:string}>(),departedFocus=new Set<string>();
  function forgetCompletedFor(id:string){for(const [key,item] of completedFocus)if(item.clipId===id){completedFocus.delete(key);departedFocus.delete(key)}if(lastEndedFocusKey&&!completedFocus.has(lastEndedFocusKey))lastEndedFocusKey=undefined}
  let epoch=0, enabled=false, mode:Mode='pictures', suspended=false, held=false, preservingAudioHold=false, automaticHeld=false, manualHold=false, paused=false, blocked=false, userPaused=false;
- let active:{request:Request;abort:AbortController;local:boolean;idleTimer?:ReturnType<typeof setTimeout>;totalTimer?:ReturnType<typeof setTimeout>;expiryTimer?:ReturnType<typeof setTimeout>}|undefined, pending:Request|undefined, scheduled=false;
+ let active:{request:Request;abort:AbortController;local:boolean;reservationId?:number;idleTimer?:ReturnType<typeof setTimeout>;totalTimer?:ReturnType<typeof setTimeout>;expiryTimer?:ReturnType<typeof setTimeout>}|undefined, pending:Request|undefined, scheduled=false;
  let ready:{request:Request;card:ClipCard;signature:string;stamp:number;chunks:Uint8Array[];timer:ReturnType<typeof setTimeout>}|undefined;
  let current:{id:string;origin:'auto'|'manual';replay?:ReplayCue;presentation?:ReplayCue;url:string;programmeToken?:number;expires:number;timer:ReturnType<typeof setTimeout>;handlers:Array<[string,EventListener]>;promote:()=>void;canPromote:()=>boolean}|undefined;
  let replayConsumed=new Map<string,number>(), consumed=new Set<string>(), seen=new Set<string>(), failed=new Map<string,number>(), reservations:{at:number;bytes:number}[]=[];
@@ -123,7 +123,7 @@ export function createClipViewer(ctx:Context){
   if(active||suspended||held||!ctx.current()||!pending||ctx.busy?.())return;
   const request=pending;if(request.action==='auto'&&request.resumable&&!(ctx.canResume?.(request.id)??true)){pending=undefined;schedule();return}if(request.action==='auto'&&manualHold)return;if(request.action==='auto'&&automaticWait?.clipId===request.id&&budgetTimer)return;if(request.action==='auto'&&(!enabled||mode!=='highlights'||paused||blocked||current))return;
   const c=card(request.id);if(request.replay&&request.replay.expiresAtMs<=now()){pending=undefined;schedule();return}if(!c){pending=undefined;schedule();return}
-  const policy=request.action==='auto'?ctx.delivery?.():undefined;let reservationId:number|undefined,probeTimeoutMs:number|undefined;const wasLocal=ctx.has(c.clipId);
+  const policy=request.action==='auto'?ctx.delivery?.():undefined;let reservationId:number|undefined,probeTimeoutMs:number|undefined,probeMaxTimeoutMs:number|undefined,probeDeadlineAtMs:number|undefined,probeMaxDeadlineAtMs:number|undefined;const wasLocal=ctx.has(c.clipId);
   if(request.action==='auto'&&automaticHeld&&!wasLocal){
    // Rendering observes this viewer again. Emit only a state transition so a
    // held remote clip cannot sustain a changed -> observe -> pump microtask loop.
@@ -138,9 +138,9 @@ export function createClipViewer(ctx:Context){
    if(!policy&&c.totalBytes>3*MIB){pending=undefined;consumed.add(c.clipId);say('Highlight is over 3 MiB. Choose it in the timeline to retrieve it.');return}
    if(!ctx.has(c.clipId)&&!ctx.available(c.clipId)){if(request.resumable&&deferredAuto&&ctx.available(deferredAuto.id)){pending=deferredAuto;deferredAuto=undefined;schedule();return}say('Waiting for a participant with the latest highlight.');return}
    if(policy){
-    const decision=policy.decide({kind:'video',bytes:c.totalBytes+c.manifest.lengthBytes,local:wasLocal,atMs:mono()});
+    const decision=policy.decide({kind:'video',bytes:c.totalBytes+c.manifest.lengthBytes,local:wasLocal,atMs:mono(),continuation:request.continuation,continuationTarget:request.id});
     if(!decision.allowed){automaticWait={clipId:c.clipId,reason:decision.reason,retryAtMs:decision.retryAtMs};say('Waiting for enough delivery capacity for this highlight.');notify();if(!budgetTimer){const delay=Number.isFinite(decision.retryAtMs)?Math.min(30000,Math.max(250,decision.retryAtMs-mono())):30000;budgetTimer=setTimeout(()=>{budgetTimer=undefined;schedule()},delay)}return}
-    reservationId=decision.reservationId;probeTimeoutMs=decision.probeTimeoutMs;
+    reservationId=decision.reservationId;probeTimeoutMs=decision.probeTimeoutMs;probeMaxTimeoutMs=decision.probeMaxTimeoutMs;probeDeadlineAtMs=decision.probeDeadlineAtMs;probeMaxDeadlineAtMs=decision.probeMaxDeadlineAtMs;
    }else{
    reservations=reservations.filter(x=>x.at>now()-300000);
    if(!ctx.has(c.clipId)&&(reservations.length>=128||reservations.reduce((n,x)=>n+x.bytes,0)+c.totalBytes>6*MIB)){say('Automatic highlight allowance reached. Pictures and chat continue; choose a clip manually or wait.');if(!budgetTimer){const wait=Math.max(1,reservations[0].at+300001-now());budgetTimer=setTimeout(()=>{budgetTimer=undefined;schedule()},wait)}return}
@@ -148,13 +148,13 @@ export function createClipViewer(ctx:Context){
    }
   }
   automaticWait=undefined;if(budgetTimer){clearTimeout(budgetTimer);budgetTimer=undefined}
-  pending=undefined;const abort=new AbortController(),stamp=epoch,start=clock(),signature=JSON.stringify(c);const stillValid=()=>valid(stamp,c.clipId,abort.signal)&&(!request.replay||request.replay.expiresAtMs>now())&&JSON.stringify(card(c.clipId))===signature;active={request,abort,local:wasLocal};notify();
+  pending=undefined;const abort=new AbortController(),stamp=epoch,start=clock(),signature=JSON.stringify(c);if(probeDeadlineAtMs!==undefined)probeTimeoutMs=Math.max(0,probeDeadlineAtMs-start.mono);if(probeMaxDeadlineAtMs!==undefined)probeMaxTimeoutMs=Math.max(0,probeMaxDeadlineAtMs-start.mono);const stillValid=()=>valid(stamp,c.clipId,abort.signal)&&(!request.replay||request.replay.expiresAtMs>now())&&JSON.stringify(card(c.clipId))===signature;active={request,abort,local:wasLocal,reservationId};notify();
   let timeout=false,timeoutReason:'idle'|'total'|'probe'|undefined,lastProgress=clock(),lastPeerProgress:ReturnType<typeof clock>|undefined,peerVerified=0,verified=0,idleGeneration=0,probeDeadlineMs=probeTimeoutMs;
   const timedOut=(reason:'idle'|'total'|'probe')=>{if(!stillValid()||request.action!=='auto')return;timeout=true;timeoutReason=reason;if(!policy)failed.set(c.clipId,ctx.available(c.clipId));abort.abort();progressTransfer='';showTransfer();say(reason==='idle'?'Highlight stopped making verified progress for 45 seconds. Pictures and chat continue; try it manually.':reason==='probe'?'Highlight delivery probe timed out. Pictures and chat continue; try it manually.':'Highlight exceeded the five-minute automatic limit. Pictures and chat continue; try it manually.')};
   const armIdle=()=>{if(!active||active.abort!==abort)return;clearTimeout(active.idleTimer);const timerGeneration=++idleGeneration;active.idleTimer=setTimeout(()=>{if(timerGeneration===idleGeneration)timedOut('idle')},45000)};
   const extendProbe=()=>{
-   if(probeTimeoutMs!==VIDEO_PROBE_INITIAL_MS||probeDeadlineMs!==VIDEO_PROBE_INITIAL_MS||elapsed(start)>=VIDEO_PROBE_MAX_MS||!lastPeerProgress||elapsed(lastPeerProgress)>PROBE_RECENT_MS||peerVerified<Math.max(PROBE_MIN_BYTES,Math.ceil(c.totalBytes/4)))return false;
-   probeDeadlineMs=VIDEO_PROBE_MAX_MS;return true;
+   if(probeTimeoutMs===undefined||probeDeadlineMs!==probeTimeoutMs||elapsed(start)>=(probeMaxTimeoutMs??VIDEO_PROBE_MAX_MS)||!lastPeerProgress||elapsed(lastPeerProgress)>PROBE_RECENT_MS||peerVerified<Math.max(PROBE_MIN_BYTES,Math.ceil(c.totalBytes/4)))return false;
+   probeDeadlineMs=probeMaxTimeoutMs??VIDEO_PROBE_MAX_MS;return true;
   };
   const probeExpired=()=>{
    if(request.action!=='auto'||!stillValid())return;
@@ -253,7 +253,16 @@ export function createClipViewer(ctx:Context){
   setAutomaticHeld(value:boolean){
    if(automaticHeld===value)return;automaticHeld=value;
    if(value){
-    if(active?.request.action==='auto'&&!active.local){if(active.request.resumable&&(!pending||pending.action==='auto')){if(pending&&pending.id!==active.request.id)deferredAuto=pending;pending=active.request}else if(!pending)pending=active.request;if(!active.abort.signal.aborted)markAudioSafetyHold(active.abort.signal);active.abort.abort()}
+    if(active?.request.action==='auto'&&!active.local){
+     // One bounded continuation may follow an actual audio-safety interrupt.
+     // It stays attached to this exact request and still needs healthy audio,
+     // origin settlement, a retained charge and the original probe deadlines.
+     const interrupted=active;
+     const continuation=!interrupted.abort.signal.aborted&&interrupted.reservationId!==undefined?ctx.delivery?.().offerVideoContinuation(interrupted.reservationId,mono(),interrupted.request.id):undefined;
+     if(continuation)interrupted.request.continuation=continuation;
+     if(interrupted.request.resumable&&(!pending||pending.action==='auto')){if(pending&&pending.id!==interrupted.request.id)deferredAuto=pending;pending=interrupted.request}else if(!pending)pending=interrupted.request;
+     if(!interrupted.abort.signal.aborted)markAudioSafetyHold(interrupted.abort.signal);interrupted.abort.abort()
+    }
     schedule();
    }else{if(automaticWait?.reason==='live-audio-critical')automaticWait=undefined;observe();schedule()}
    notify();
@@ -273,6 +282,9 @@ export function createClipViewer(ctx:Context){
    const matchesActive=active?.request.action==='auto'&&active.request.id===id&&active.request.presentation?.id===presentation?.id;
    const matchesReady=ready?.request.action==='auto'&&ready.request.id===id&&ready.request.presentation?.id===presentation?.id;
    if(id&&(matchesCurrent||matchesActive||matchesReady)){focusManaged=true;focusKey=key;if(deliberate){if(pending?.action==='auto')pending=undefined;deferredAuto=undefined}if(matchesReady)schedule();return}
+   // A passive layout observation of the same queued presentation is not a
+   // new selection. Preserve its bounded continuation through the audio hold.
+   if(!deliberate&&id&&pending?.action==='auto'&&pending.continuation&&pending.id===id&&pending.presentation?.id===presentation?.id){focusManaged=true;focusKey=key;schedule();return}
    // A layout may adopt the just-ended player after its end callback. That
    // observation is not a new choice and must not discard the next clip.
    if(!deliberate&&key&&key===lastEndedFocusKey){focusManaged=true;focusKey=key;return}
@@ -285,8 +297,9 @@ export function createClipViewer(ctx:Context){
    if(!id){notify();return}
    const previous=current?.origin==='auto'?current.id:undefined;
    if(previous){if(current?.replay)replayConsumed.delete(current.replay.id);ctx.programmeEnd?.(previous,'ended')}
+   const continuation=deliberate&&active?.request.action==='auto'&&id!==active.request.id&&!active.abort.signal.aborted&&active.reservationId!==undefined?ctx.delivery?.().offerVideoContinuation(active.reservationId,mono(),id):undefined;
    invalidate();
-   if(id&&card(id)&&(!presentation&&!consumed.has(id)||presentation&&presentation.clipId===id&&presentation.expiresAtMs>now()&&replayConsumed.size<128&&!replayConsumed.has(presentation.id))){pending={id,action:'auto',...(presentation?{replay:{...presentation},presentation:{...presentation},focused:true}:{})};say('Preparing the video in view…')}
+   if(id&&card(id)&&(!presentation&&!consumed.has(id)||presentation&&presentation.clipId===id&&presentation.expiresAtMs>now()&&replayConsumed.size<128&&!replayConsumed.has(presentation.id))){pending={id,action:'auto',...(continuation?{continuation}:{}),...(presentation?{replay:{...presentation},presentation:{...presentation},focused:true}:{})};say('Preparing the video in view…')}
    schedule();notify();
   },
   // Leaving scroll focus is navigation, not a new playback permission. Keep

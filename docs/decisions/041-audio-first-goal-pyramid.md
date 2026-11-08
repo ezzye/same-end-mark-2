@@ -20,6 +20,8 @@ The viewer retains control. A global sound mute and a deliberate programme pause
 
 This playback change alone does not reserve network capacity, produce smaller files, implement a resumable clip queue or qualify a whole match.
 
+Automatic probe continuation is a bounded admission correction, described in [ADR 024](024-progressing-clip-downloads.md#bounded-continuation-of-a-cold-automatic-probe). It preserves a useful queued choice after a short audio-safety interruption without refunding begun attempts or resetting limits. The controlled policy/RTC comparison and actual application playback remain separate checks. This partial correction does not close GP-AUDIO or GP-QUEUE, or explain a historical public failure without direct evidence.
+
 ## Requirement and acceptance ledger
 
 | ID | Required result | Evidence needed | Current gate |
