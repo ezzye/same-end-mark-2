@@ -178,6 +178,14 @@ Change requirements, contracts, decisions and acceptance mappings together. Pres
 
 The homepage, invitation entry, host controls and joined room share a dark broadcast palette, self-hosted fonts and pinned real photographs. The main flow is **share a tab → create a private room → copy its invitation**. Room cards use labelled atmosphere photography, never public previews of private media. See the [8 November design and release record](docs/sitewide-design-release-2026-11-08.md) for implementation, review, deployment evidence and limits.
 
-### Newest-first stream candidate
+### Newest-first stream
 
-The current development candidate adds newest moments at the top, a stable reading/typing/selected-media position and **Back to latest** navigation to the top. It preserves existing card/player identity and the sitewide design. Release has been authorised; [qualification and publication](docs/newest-first-release-2026-11-08.md) are in progress. This paragraph is not yet a deployment claim. [Implementation and acceptance contract](docs/decisions/043-newest-first-stream.md).
+Newest accepted moments now appear at the top, with stable reading, typing and selected-media anchors and **Back to latest** navigation to the top. Clip attachments remain with their parent and surviving cards/players update in place. PR [#118](https://github.com/ezzye/same-end-mark-2/pull/118), merged at `cc625e3d6996b51fe39e70a101b26f7d0079f83d`, publishes the feature-qualified frontend alpha while retaining the sitewide design.
+
+The [release record](docs/newest-first-release-2026-11-08.md) ties final source `7001c93fdddeb84fd4a79402195b8751ee030eb7` to the native checks, separate design/Editor review, exact public asset readback and the public trial's actual scope. Controlled desktop and 390-pixel browser cases, real local peer chat and the separate existing peer-media regressions are distinct evidence. Physical phone behaviour, separate-household networks, physical listening and full-event acceptance remain open. [Implementation and acceptance contract](docs/decisions/043-newest-first-stream.md).
+
+The overall qualification workflow remains failed: the broader peer lean-back and programme-capture gates stopped on resource telemetry before their target observations. The release decision accepts only the targeted frontend alpha slice; programme-peer regression risk remains unqualified, with earlier failed receipts and the numbered acceptance contract retained.
+
+![Actual live room: synthetic check 4 above checks 3, 2 and 1, with the unsent draft retained](assets/readme/newest-first-live.jpg)
+
+Public frontend check with synthetic messages, 8 November 2026. Programme-playback qualification remains separate.
