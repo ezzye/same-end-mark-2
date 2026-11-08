@@ -6,13 +6,13 @@ import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
 import {ASR_HTTP_ASSETS} from '../asr-assets.mjs';
-import {FONT_ASSETS} from '../font-assets.mjs';
+import {PAGE_ASSETS} from '../photo-assets.mjs';
 import {validOrigin} from '../infra/frontend-origins.mjs';
 import {renderPagesIndex} from '../scripts/prepare-pages.mjs';
 const hash=b=>createHash('sha256').update(b).digest('hex');
 export async function publicAppAssets({base,pagesDir}={}) {
  const template=await readFile('index.html'),app=await readFile('dist/app.js');
- if(!pagesDir){const origin=new URL(base).origin;return {base,frontendOrigin:origin,controlOrigin:origin,aiOrigin:null,appPath:'/app.js',index:template,app,assetPaths:['/', '/app.js',...Object.keys(FONT_ASSETS),...Object.keys(ASR_HTTP_ASSETS)],staticMode:false};}
+ if(!pagesDir){const origin=new URL(base).origin;return {base,frontendOrigin:origin,controlOrigin:origin,aiOrigin:null,appPath:'/app.js',index:template,app,assetPaths:['/', '/app.js',...Object.keys(PAGE_ASSETS),...Object.keys(ASR_HTTP_ASSETS)],staticMode:false};}
  const manifest=JSON.parse(await readFile(join(pagesDir,'manifest.json'),'utf8'));
  assert.deepEqual(Object.keys(manifest).sort(),['aiOrigin','appPath','assets','controlOrigin','domain','version']);
  const {domain,controlOrigin,aiOrigin,appPath,assets}=manifest;
@@ -23,13 +23,13 @@ export async function publicAppAssets({base,pagesDir}={}) {
  assert.equal(appPath,'/app-'+hash(app).slice(0,16)+'.js');
  assert.equal(await readFile(join(pagesDir,'CNAME'),'utf8'),domain+'\n');assert.equal((await readFile(join(pagesDir,'.nojekyll'))).length,0);
  const index=Buffer.from(renderPagesIndex({template:template.toString('utf8'),controlOrigin,aiOrigin,appPath}));
- const expectedPaths=['/index.html',appPath,...Object.keys(FONT_ASSETS),...Object.keys(ASR_HTTP_ASSETS)];
+ const expectedPaths=['/index.html',appPath,...Object.keys(PAGE_ASSETS),...Object.keys(ASR_HTTP_ASSETS)];
  assert(Array.isArray(assets));assert.deepEqual(assets.map(x=>x.path),expectedPaths);
  for(const entry of assets){
   assert.deepEqual(Object.keys(entry).sort(),['bytes','path','sha256']);
   const bytes=await readFile(join(pagesDir,entry.path));const source=entry.path==='/index.html'?index:entry.path===appPath?app:await readFile(join('dist',entry.path));
   assert(bytes.equals(source)&&entry.bytes===bytes.length&&entry.sha256===hash(bytes),'Prepared static asset mismatch');
-  const pin=FONT_ASSETS[entry.path]||ASR_HTTP_ASSETS[entry.path];if(pin?.bytes!==undefined)assert.equal(bytes.length,pin.bytes);if(pin?.sha256)assert.equal(hash(bytes),pin.sha256);
+  const pin=PAGE_ASSETS[entry.path]||ASR_HTTP_ASSETS[entry.path];if(pin?.bytes!==undefined)assert.equal(bytes.length,pin.bytes);if(pin?.sha256)assert.equal(hash(bytes),pin.sha256);
  }
  return {base:'https://'+domain+'/',frontendOrigin:'https://'+domain,controlOrigin,aiOrigin,appPath,index,app,assetPaths:['/',...expectedPaths.filter(p=>p!=='/index.html')],staticMode:true};
 }

@@ -1,7 +1,7 @@
 import type {PeerDeliveryObservation} from './contracts';
 
 // Observation overload never blocks a download; untracked fetches emit no events.
-const NOOP_FETCH = {piece(_index:number,_bytes:number){},complete(){},fail(){}};
+const NOOP_FETCH = {piece(_index:number,_bytes:number){},complete(){},fail(){},cancel(){}};
 const NOOP_OBSERVER = {resetPath(){},start(_expectedBytes:number){return NOOP_FETCH;}};
 const MAX_OBSERVED_FETCHES = 128;
 
@@ -22,7 +22,8 @@ export function createDeliveryObserver(observer?: (event:PeerDeliveryObservation
    return {
     piece(index:number,bytes:number){if(done||pieces.has(index))return;pieces.add(index);remoteVerifiedBytes+=bytes;send('progress');},
     complete(){if(done)return;done=true;active.delete(item);send('complete');},
-    fail(){if(done)return;done=true;active.delete(item);send('failed');}
+    fail(){if(done)return;done=true;active.delete(item);send('failed');},
+    cancel(){if(done)return;done=true;active.delete(item);send('cancelled');}
    };
   }
  };

@@ -78,6 +78,9 @@ import {startPublisher} from './media-source';
 import {createPlayout} from './playout';
 import {abortReason,CaptureEndedError,createCaptureLifetime,selectCaptureTracks,ownCaptureTracks,type CaptureLifetime} from './capture-lifetime';
 import {createSourceIdentity,randomKey,signHead,verifyHead} from './authority';
+import {createInviteEntry,isCompleteInvitation,swarmLabel} from './invite-entry';
+import {createInviteEntryView} from './invite-entry-view';
+import {observeMediaPlaying} from './media-playing-evidence';
 import type {PeerEngine,PeerOptions,PeerInfo,Publisher,Playout,LiveHead,ObjectDescriptor,MediaInput,MuxedTimingStatus} from './contracts';
 
 // Refuse embedded use before reading invitation fragments or starting requests.
@@ -172,7 +175,10 @@ let captureAudioFailure:string|undefined;
 let activeRecordingId:string|undefined, audioInterrupted=false, programmeVideoToken:number|undefined, programmeAudioToken:number|undefined;
 let videoPlayingEvidence:{token:number;src:string}|undefined;
 const liveAudio=$<HTMLAudioElement>('programme-live-audio');
+const clipAudio=$<HTMLAudioElement>('clip-audio-player');
 liveAudio.muted=true;
+const liveSoundEvidence=observeMediaPlaying(liveAudio,()=>renderBroadcastSound());
+const earlierSoundEvidence=observeMediaPlaying(clipAudio,()=>renderBroadcastSound());
 const programme=createProgrammePlayback({ports:{
  live:{mute:value=>programmeMute(liveAudio,value,true),pause:()=>liveAudioViewer?.pause({keepLatest:programme.state.intent!=='paused'}),play:()=>{if(!liveAudioViewer)throw Error('Waiting for live sound');return liveAudioViewer.play()},seekLatest:()=>{const ranges=liveAudio.buffered;if(ranges.length){const end=ranges.end(ranges.length-1);liveAudio.currentTime=liveReturnPosition(ranges.start(ranges.length-1),end)}}},
  video:{mute:value=>programmeMute(clipVideo,value),pause:()=>clipVideo.pause(),play:()=>clipVideo.play()},
@@ -193,6 +199,7 @@ function renderProgramme() {
     directorScroll.layout(writeProgramme);
 }
 function writeProgramme() {
+    renderBroadcastSound();
     const state = programme.state, status = liveAudioViewer?.status(), node = $('programme-state');
     if (!node)
         return;
@@ -304,7 +311,7 @@ const clipStage=createClipCardStage({
  ownsDirectorScroll:()=>directorScroll.ownsWindow(),moveOwned:target=>directorScroll.move(target,'nearest'),
  onFollowingMediaChange:active=>{videoFollowing(active);timelineView.refreshLatest()},
 });
-const clipAudio=$<HTMLAudioElement>('clip-audio-player');
+
 clipAudio.muted=true;clipAudio.controls=false;
 const audioStage=createClipCardStage({playback:$('audio-playback'),media:clipAudio,parking:$('audio-player-parking'),timeline:$('room-timeline'),jump:$<HTMLButtonElement>('stream-audio-jump'),target:selection=>timelineView.audioMediaTarget(selection.clipId),ready:()=>!!clipAudio.getAttribute('src'),ownsDirectorScroll:()=>directorScroll.ownsWindow(),moveOwned:target=>directorScroll.move(target,'nearest'),onFollowingMediaChange:active=>{audioFollowing(active);timelineView.refreshLatest()}});
 function streamStatus(text:string){
@@ -688,7 +695,7 @@ function startStreamWatching(){
  traceFollowing('watch-start');
  const latest=replays.list().at(-1);
  if(latest){viewer.replay(latest);pictures.showReplay(latest.clipId);}
- if(!clips.list().length)streamStatus('Waiting for the sharer’s first short video. Clips will play in their cards; use Enable sound when you want to listen.');
+ if(!clips.list().length)streamStatus('Waiting for the sharer’s first short video. Clips will play in their cards. Live sound has its own control above.');
  renderStreamControls();
 }
 function clearClipPlayer(){stopWatching()}
@@ -845,11 +852,14 @@ function display(){
  const connected=[...peerStates.values()].filter(s=>s==='connected').length;
  $('connection-state').textContent=connected?`${connected} peer connection${connected===1?'':'s'}`:'Finding a usable peer path';
  const stats=activeStats();$('buffer-state').textContent=stats?`${Number(stats.bufferedSeconds||0).toFixed(1)} seconds`:'Waiting for video';
- $('members-state').textContent=`${peers.size+1} participant${peers.size?'s':''}`;
+ $('members-state').textContent=`${peers.size+1} participant${peers.size?'s':''}`;renderBroadcast(connected);
  $('room-status').textContent=role?(roomProfile===CHAT_ROOM_PROFILE?(role==='host'?'Hosting a private chat room':'Joined a private match room'):(role==='host'?'Hosting a private room':'Joined a private room')):'No room joined';
  $('diagnostics').textContent=JSON.stringify(snapshot(),null,2);
 }
 function showSession(){
+ directorScroll.write(writeSession);
+}
+function writeSession(){
  document.body?.classList?.toggle('legacy-room',roomProfile!==CHAT_ROOM_PROFILE);
  $('welcome').classList.add('hidden');$('session-panel').classList.remove('hidden');
  $('host-panel').classList.toggle('hidden',role!=='host');$('viewer-panel').classList.toggle('hidden',role!=='viewer');const chat=roomProfile===CHAT_ROOM_PROFILE;document.body?.classList?.toggle('room-story',chat);document.body?.classList?.toggle('room-host',chat&&role==='host');for(const id of ['host-media','viewer-media','reserve-panel','stop'])$(id)?.classList.toggle('hidden',chat);if($('host-title'))$('host-title').textContent=chat?'Your private match room':'Your cast';if($('viewer-title'))$('viewer-title').textContent=chat?'Private match room':'Family cast';$('rejoin').textContent=chat?'Rejoin room':'Rejoin live';$('clips-panel')?.classList.toggle('hidden',!chat);$('watch-stage')?.classList.toggle('hidden',!chat);$('clip-host')?.classList.toggle('hidden',!chat||role!=='host');
@@ -1163,7 +1173,8 @@ async function joinInvitation(invitation:string,forwarding=true,options:{recover
  const preserve=!!role&&roomId===id&&sourceKey===key&&lastInvitation===invitation;const sameStoredRoom=joinedRoom?.roomId===id&&joinedRoom?.sourceKey===key;const freshChoices={video:$<HTMLInputElement>('join-video-auto').checked,pictures:$<HTMLInputElement>('join-pictures-auto').checked};const expected=session+1;await leave(preserve,!sameStoredRoom);if(session!==expected||(options.recovery&&options.epoch!==recoveryEpoch))throw new DOMException('Join cancelled','AbortError');lastInvitation=invitation;wantsPlay=options.recovery?recoveryIntent:true;if(freshSound&&!preserve)setStreamSound(true);
  if(mode===CHAT_ROOM_PROFILE&&!preserve&&!options.recovery){$<HTMLInputElement>('stream-video-auto').checked=freshChoices.video;$<HTMLInputElement>('clip-pictures-auto').checked=freshChoices.pictures;}
  await connectRoom({roomId:id,token:join,sourceKey:key,profile:mode===INDEPENDENT_AUDIO_PROFILE?INDEPENDENT_AUDIO_PROFILE:mode===CHAT_ROOM_PROFILE?CHAT_ROOM_PROFILE:undefined},'viewer',forwarding);
- if(mode===CHAT_ROOM_PROFILE&&!preserve&&!options.recovery){pictures.enableAuto(freshChoices.pictures);if(freshChoices.video)startStreamWatching();}
+ setTuneIn('off');
+ if(mode===CHAT_ROOM_PROFILE&&!preserve&&!options.recovery){programme.backToLive();pictures.enableAuto(freshChoices.pictures);if(freshChoices.video)startStreamWatching();}
  if(config.testMode&&roomProfile!==CHAT_ROOM_PROFILE)enableAudioMeasurement();
 }
 async function renewStoryConnection(){
@@ -1324,19 +1335,69 @@ function syncWelcomeLocation(){
  welcomeLocationPending=false;updateWelcomeControls();
  const params=new URLSearchParams(location.hash.slice(1));
  document.body?.classList?.toggle('legacy-room',params.get('legacy')==='1');
- if(params.has('join')){$<HTMLInputElement>('invite-input').value=location.href;message('Your private invitation is ready. Press Join and watch.')}
+ if(params.has('join')){$<HTMLInputElement>('invite-input').value=location.href;if(inviteEntry.take(location.href,location.hash)){openInvitation(location.href);return}message('Your private invitation is ready. Press Join and watch.')}
+}
+// Invitation entry (ADR-042): a complete invitation opens its room straight away,
+// once per link. Sound needs a gesture, so the room opens muted unless the
+// viewer pressed Try again; the stream's Enable sound control turns it on.
+const inviteEntry=createInviteEntry();
+let inviteEntryAttempt=0;
+// A pasted invitation is not necessarily the page URL; retain it only for this attempt.
+let invitationBeingOpened='';
+const inviteEntryView=createInviteEntryView($('tune-in'),()=>{
+ inviteEntryAttempt++;invitationBeingOpened='';cancelRecovery();viewerSessionKey='';setTuneIn('off');
+ void leave().catch(failure);message('Joining cancelled. You can open another invitation.');
+});
+function setTuneIn(state:'off'|'joining'|'failed'){
+ directorScroll.write(()=>writeTuneIn(state));
+}
+function writeTuneIn(state:'off'|'joining'|'failed'){
+ if(state==='off')invitationBeingOpened='';
+ $('tune-in-tab').textContent=state==='failed'?'Invitation':'Private room';$('tune-in-retry-actions').hidden=state!=='failed';$('tune-in-cancel').hidden=state!=='joining';
+ $('tune-in-title').textContent=state==='failed'?'This room didn’t open':'You’re invited to watch the match together';
+ $('tune-in-status-text').textContent=state==='failed'?'Try again, or ask the sender for a new invitation.':'Tuning in to the group…';
+ inviteEntryView.set(state,role==='viewer'?(roomProfile===CHAT_ROOM_PROFILE?$('programme-orientation'):$('play')):$('join'));
+}
+function openInvitation(href:string){
+ if(uiBusy)return;
+ invitationBeingOpened=href;
+ const attempt=++inviteEntryAttempt;
+ setTuneIn('joining');cancelRecovery();
+ void ui(async()=>{try{await joinInvitation(href,selectedForwarding())}catch(error){if(attempt===inviteEntryAttempt)setTuneIn(error instanceof DOMException&&error.name==='AbortError'?'off':'failed');throw error}if(attempt===inviteEntryAttempt)setTuneIn(role?'off':'failed')}).then(()=>{const reason=$('message').textContent?.trim();if(attempt===inviteEntryAttempt&&inviteEntryView.state==='failed'&&!role&&reason){const explanation=reason==='Control request rejected'?'The room may have ended, or this invitation may no longer be valid.':reason+(/[.!?]$/.test(reason)?'':'.');$('tune-in-status-text').textContent=explanation+' Try again, or ask the sender for a new invitation.'}});
+}
+$('tune-in-retry').onclick=()=>{const href=invitationBeingOpened;if(!href||!isCompleteInvitation(new URL(href).hash))return;beginJoinSound();openInvitation(href)};
+// Membership and connected peer links, not a claim about route type or delivery.
+function renderBroadcast(connected:number){
+ const swarm=$('swarm');swarm.classList.toggle('hidden',!role||roomProfile!==CHAT_ROOM_PROFILE);
+ const dots=$('swarm-dots'),others=Math.min(12,peers.size),linked=Math.min(others,connected);
+ while(dots.childElementCount>others)dots.lastElementChild?.remove();
+ while(dots.childElementCount<others)dots.append(document.createElement('i'));
+ [...dots.children].forEach((dot,i)=>{(dot as HTMLElement).dataset.linked=String(i<linked)});
+ const label=swarmLabel({connected,participants:peers.size+1});if($('swarm-label').textContent!==label)$('swarm-label').textContent=label;
+ renderBroadcastSound();
+}
+function renderBroadcastSound(){
+ const state=programme.state,status=liveAudioViewer?.status();
+ const sound=state.intent!=='paused'&&!state.soundError&&state.owner==='live'&&status?.sourceState==='running'&&!status.stalled&&liveSoundEvidence.playing?'live':state.intent!=='paused'&&state.owner==='audio'&&earlierSoundEvidence.playing?'earlier':'none';
+ const panel=$('programme-orientation');if(panel&&panel.dataset.sound!==sound)panel.dataset.sound=sound;
 }
 window.addEventListener('hashchange',syncWelcomeLocation);
-async function ui(action:()=>Promise<unknown>){if(uiBusy)return;uiBusy=true;const setting=$<HTMLSelectElement>('picture-preset');if(setting)setting.disabled=true;message('');$('cancel-action').classList.remove('hidden');for(const id of ['start','start-chat','share-create','join'])$<HTMLButtonElement>(id).disabled=true;try{await action()}catch(error){if(error instanceof CaptureEndedError)message(error.message);else if(!(error instanceof DOMException&&error.name==='AbortError'))failure(error)}finally{uiBusy=false;if(setting)setting.disabled=role==='host';$('cancel-action').classList.add('hidden');updateWelcomeControls();if(welcomeLocationPending)syncWelcomeLocation()}}
+async function ui(action:()=>Promise<unknown>){if(uiBusy)return;uiBusy=true;const setting=$<HTMLSelectElement>('picture-preset');if(setting)setting.disabled=true;message('');$('cancel-action').classList.remove('hidden');for(const id of ['start','start-chat','share-create','join'])$<HTMLButtonElement>(id).disabled=true;try{await action()}catch(error){if(error instanceof CaptureEndedError)message(error.message);else if(!(error instanceof DOMException&&error.name==='AbortError'))failure(error)}finally{directorScroll.write(()=>{uiBusy=false;if(setting)setting.disabled=role==='host';$('cancel-action').classList.add('hidden');updateWelcomeControls();inviteEntryView.restoreFocus()});if(welcomeLocationPending)syncWelcomeLocation()}}
 $('start').onclick=()=>{cancelRecovery();void ui(async()=>{if(typeof navigator.mediaDevices?.getDisplayMedia!=='function')throw Error('Screen sharing is unavailable here. Use a computer with an up-to-date regular browser to start the cast.');const picture=picturePreset($<HTMLSelectElement>('picture-preset')?.value);const profile=$<HTMLInputElement>('independent-audio')?.checked?INDEPENDENT_AUDIO_PROFILE:undefined;const request=++captureRequest;const generation=session;const returned=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:30},audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});const stream=selectCaptureTracks(returned),releaseCapture=ownCaptureTracks(returned);if(request!==captureRequest||generation!==session){releaseCapture();return}try{await leave(false,true);await beginPublishing(stream,returned,releaseCapture,profile,picture)}catch(error){releaseCapture();throw error}})};
 $('share-create').onclick=()=>{cancelRecovery();void ui(async()=>{if(typeof navigator.mediaDevices?.getDisplayMedia!=='function')throw Error('To share a tab, use Chrome or Edge on a computer. You can still join a room on this device.');const request=++captureRequest,generation=session;await shareTabAndCreateRoom({choose:()=>navigator.mediaDevices.getDisplayMedia({video:{frameRate:15},audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}}),current:()=>request===captureRequest&&generation===session,create:startChatRoom,attach:stream=>{homepageCapture=stream;try{startRoomMoments();if(homepageCapture)throw Error('The room is ready. Choose Share screen and sound in your room to start sharing.');}finally{homepageCapture=undefined;}}});});};
 $('start-chat').onclick=()=>{cancelRecovery();void ui(startChatRoom)};
-$('join').onclick=()=>{beginJoinSound();cancelRecovery();void ui(()=>joinInvitation($<HTMLInputElement>('invite-input').value,selectedForwarding()))};
+$('join').onclick=()=>{
+ beginJoinSound();cancelRecovery();
+ const href=$<HTMLInputElement>('invite-input').value;
+ try{if(isCompleteInvitation(new URL(href).hash)){openInvitation(href);return}}catch{/* Existing join validation explains malformed invitations. */}
+ setTuneIn('off');
+ void ui(()=>joinInvitation(href,selectedForwarding()));
+};
 $('copy').onclick=()=>void ui(async()=>{await navigator.clipboard.writeText(lastInvitation);message('Invitation copied. Send it privately to your family.')});
 $('stop').onclick=()=>{cancelRecovery();void ui(stopPublishing)};
 $('chat-send').onclick=()=>{const input=$<HTMLInputElement>('chat-text');if(role&&feed.send($<HTMLInputElement>('chat-name').value,input.value,[...chatReady].filter(id=>peers.has(id)),role))input.value='';else $('chat-status').textContent='Message not sent. Check the connection and message length, then try again.'};
-$('leave').onclick=()=>{cancelRecovery();viewerSessionKey='';lastInvitation='';const epoch=recoveryEpoch;void leave(false,true).catch(error=>{if(epoch===recoveryEpoch)failure(error)})};
-$('cancel-action').onclick=()=>{cancelRecovery();viewerSessionKey='';void leave().catch(failure);message('Cancelling the pending action.')};
+$('leave').onclick=()=>{inviteEntryAttempt++;invitationBeingOpened='';cancelRecovery();viewerSessionKey='';lastInvitation='';const epoch=recoveryEpoch;void leave(false,true).catch(error=>{if(epoch===recoveryEpoch)failure(error)})};
+$('cancel-action').onclick=()=>{inviteEntryAttempt++;invitationBeingOpened='';cancelRecovery();viewerSessionKey='';void leave().catch(failure);message('Cancelling the pending action.')};
 $('play').onclick=()=>{wantsPlay=true;recoveryIntent=true;if(testAudio)void testAudio.resume();void maybePlay(true)};
 $('pause').onclick=()=>{cancelPictureRecovery();wantsPlay=false;recoveryIntent=false;if(independentViewer)independentViewer.pause();else playout?.pause()};
 $('rejoin').onclick=()=>{cancelRecovery();void ui(()=>joinInvitation(lastInvitation,selectedForwarding()))};

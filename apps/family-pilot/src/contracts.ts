@@ -21,7 +21,7 @@ export interface SignalMessage {type: 'signal'; to: string; data: unknown}
 export interface PeerInfo {id: string; role: 'host' | 'viewer'; forwarding: boolean; roomChatVersion?: 1}
 /** Local-only observations of application delivery; never a network capacity estimate. */
 export interface PeerDeliveryObservation {
-  kind: 'start' | 'progress' | 'complete' | 'failed' | 'path-reset';
+  kind: 'start' | 'progress' | 'complete' | 'failed' | 'cancelled' | 'path-reset';
   id: number; atMs: number; startedAtMs: number; expectedBytes: number;
   remoteVerifiedBytes: number; pathEpoch: number;
 }

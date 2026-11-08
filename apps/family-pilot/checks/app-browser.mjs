@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {open,readFile,readdir} from 'node:fs/promises';
 import {createControlServer} from '../server.mjs';
-import {launchOwnedBrowser} from './owned-browser.mjs';
+import {launchResourceBrowser as launchOwnedBrowser} from './owned-resource-browser.mjs';
 
 const executablePath=process.env.PILOT_BROWSER,version=process.env.PILOT_VERSION,reportPath=process.env.PILOT_REPORT;
 assert(executablePath?.startsWith('/')&&version&&reportPath?.startsWith('/'),'Set PILOT_BROWSER, PILOT_VERSION and a fresh absolute PILOT_REPORT');
@@ -15,7 +15,7 @@ const bounded=async(p,label,ms=15000)=>{let timer;try{return await Promise.race(
 const contexts=[],pages=[],pageErrors=[],cleanupErrors=[],samples=[],failureStates=[];
 let files,before,after,control,owned,audit,summary,failure,stage='setup',base;
 try{
- files=[...new Set([...await walk('src'),...await walk('dist'),...(await readdir('.')).filter(n=>n.endsWith('.mjs')||n.endsWith('.mts')),'infra/aws-control.mjs','index.html','package-lock.json','checks/app-browser.mjs','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',executablePath,process.execPath])];
+ files=[...new Set([...await walk('src'),...await walk('dist'),...(await readdir('.')).filter(n=>n.endsWith('.mjs')||n.endsWith('.mts')),'infra/aws-control.mjs','index.html','package-lock.json','checks/app-browser.mjs','checks/owned-resource-browser.mjs','checks/owned-runtime-census.mjs','checks/owned-process-memory.mjs','checks/owned-process-memory.c','checks/owned-memory-admission.mjs','checks/audio-now-memory-diagnostics.mjs','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',executablePath,process.execPath])];
  const hashes=async()=>Object.fromEntries(await Promise.all(files.map(async f=>[f,hash(await readFile(f))])));
  before=await hashes();
  control=createControlServer({testMode:true,maxPeers:8,iceServers:[]});
@@ -51,7 +51,7 @@ try{
 }finally{
  for(const p of pages)if(!p.isClosed())await bounded(p.evaluate(()=>window.sameEndPilotTest?.leave()),'room cleanup',10000).catch(()=>cleanupErrors.push('room-cleanup'));
  for(const c of contexts)await bounded(c.close(),'context cleanup',10000).catch(()=>cleanupErrors.push('context-cleanup'));
- if(owned)await bounded(owned.close(),'owned browser cleanup',45000).then(x=>{audit=x;if(!x?.passed)cleanupErrors.push('owned-audit')}).catch(()=>cleanupErrors.push('owned-cleanup'));else cleanupErrors.push('owned-not-started');
+ if(owned)await bounded(owned.close(),'owned browser cleanup',85000).then(x=>{audit=x;if(!x?.passed)cleanupErrors.push('owned-audit')}).catch(()=>cleanupErrors.push('owned-cleanup'));else cleanupErrors.push('owned-not-started');
  if(control)await bounded(control.close(),'server cleanup',10000).catch(()=>cleanupErrors.push('server-cleanup'));
  try{if(files)after=Object.fromEntries(await Promise.all(files.map(async f=>[f,hash(await readFile(f))])))}catch{cleanupErrors.push('input-hashes')}
  const inputsUnchanged=!!before&&!!after&&JSON.stringify(before)===JSON.stringify(after);

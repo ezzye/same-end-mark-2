@@ -2,6 +2,8 @@ import {fakeClassList} from './fake-class-list.mjs';
 import test, {afterEach} from 'node:test';import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';import {build} from 'esbuild';
 const source=await readFile('src/app.ts','utf8');
 const stubs={
+ // The real entry/focus view is qualified in invite-entry-browser.mjs; keep this non-UI boundary isolated.
+ './invite-entry-view':`export const createInviteEntryView=()=>{let state='off';return {get state(){return state},set(next){state=next},restoreFocus(){}}}`,
  './local-transcriber':`export const prepareLocalTranscriber=(options)=>globalThis.__clip.prepareSpeech(options);export const localTranscriberPrepared=()=>globalThis.__clip.prepared;export const localTranscriberSupported=()=>globalThis.__clip.supported;export const createLocalTranscriber=async options=>{globalThis.__clip.transcriberOptions=options;globalThis.__clip.transcriberCalls=(globalThis.__clip.transcriberCalls||0)+1;if(globalThis.__clip.createTranscriber)return globalThis.__clip.createTranscriber(options);options.onState('listening');return {stop:async()=>{}}}`,
  './transcript-room':`export const validateTranscript=v=>v;export const createTranscriptRoom=()=>({list:()=>globalThis.__clip.transcripts||[],attach(){},detach(){},clear(){},receive(){},forgetPeer(){},publish:(...args)=>globalThis.__clip.transcriptPublish(...args),correct:async()=>{}})`,
  './clip-audio-assets':`export const createClipAudioAssets=()=>globalThis.__clip.assets`,

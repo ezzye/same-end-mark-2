@@ -3,6 +3,7 @@ import {readFile, mkdir, writeFile, readdir} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {ASR_MODEL, ASR_RUNTIME, ASR_HTTP_ASSETS} from './asr-assets.mjs';
 import {FONT_ASSETS} from './font-assets.mjs';
+import {PHOTO_ASSETS} from './photo-assets.mjs';
 import './scripts/patch-mediabunny.mjs';
 
 // Distribute the complete notices with the bundled verifier, even when the
@@ -36,6 +37,13 @@ await mkdir('dist/fonts', {recursive:true});
 for (const [path, asset] of Object.entries(FONT_ASSETS)) {
   const bytes = await readFile(new URL('./assets' + path, import.meta.url));
   if (bytes.length !== asset.bytes || createHash('sha256').update(bytes).digest('hex') !== asset.sha256) throw Error('Pinned font changed.');
+  await writeFile('dist' + path, bytes);
+}
+// Pinned real photographs for the invitation entry (ADR-042).
+await mkdir('dist/photos', {recursive:true});
+for (const [path, asset] of Object.entries(PHOTO_ASSETS)) {
+  const bytes = await readFile(new URL('./assets' + path, import.meta.url));
+  if (bytes.length !== asset.bytes || createHash('sha256').update(bytes).digest('hex') !== asset.sha256) throw Error('Pinned photo changed: ' + path);
   await writeFile('dist' + path, bytes);
 }
 for (const [entry, path] of [['src/transcription-worker.ts', ASR_RUNTIME.worker], ['src/transcription-audio-worklet.ts', ASR_RUNTIME.worklet]]) {

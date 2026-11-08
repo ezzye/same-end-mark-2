@@ -1,0 +1,50 @@
+// Invitation entry photographs (ADR-042): real photos, pinned bytes, same-origin routes only.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
+import {makeAdapter} from '../infra/aws-control.mjs';
+import {createControlServer} from '../server.mjs';
+import {FONT_ASSETS} from '../font-assets.mjs';
+import {PHOTO_ASSETS,PAGE_ASSETS} from '../photo-assets.mjs';
+const domain='example.lambda-url.eu-west-1.on.aws';
+const source=path=>readFile(new URL('../assets'+path,import.meta.url));
+function adapter(reader){const run=makeAdapter({store:{get:async()=>null,transact:async()=>true},post:async()=>{},disconnect:async()=>{},secret:'S'.repeat(43),signalUrl:'wss://example.execute-api.eu-west-1.amazonaws.com/pilot',readAsset:async()=>'',...(reader?{readFontAsset:async path=>reader(path)}:{})});return {get:path=>run({rawPath:path,requestContext:{domainName:domain,http:{method:'GET'}},headers:{}})}}
+
+test('every pinned photo matches its source, is credited and stays a bounded download',async()=>{
+ const credits=await readFile(new URL('../assets/photos/CREDITS.md',import.meta.url),'utf8');
+ let phone=0;
+ for(const [path,asset] of Object.entries(PHOTO_ASSETS)){
+  assert.match(path,/^\/photos\/[a-z0-9-]+-(960|1600)\.webp$/);assert.equal(asset.mime,'image/webp');
+  const bytes=await source(path);
+  assert.equal(bytes.length,asset.bytes,path);assert.equal(createHash('sha256').update(bytes).digest('hex'),asset.sha256,path);
+  assert(bytes.length<=220*1024,path+' must stay under 220 KiB');
+  assert(credits.includes('`'+path.split('/').pop().replace(/-(960|1600)\.webp$/,'-*.webp')+'`'),path+' needs a credit');
+  if(path.endsWith('-960.webp'))phone+=bytes.length;
+ }
+ assert(phone<=200*1024,'phone-sized photos together stay under 200 KiB');
+});
+
+test('page assets are exactly the fonts plus the photos',()=>{
+ assert.deepEqual(Object.keys(PAGE_ASSETS).sort(),[...Object.keys(FONT_ASSETS),...Object.keys(PHOTO_ASSETS)].sort());
+});
+
+test('cloud handler serves photos as binary with the page security headers, and nothing else under /photos',async()=>{
+ const [path,asset]=Object.entries(PHOTO_ASSETS)[0],bytes=await source(path),r=await adapter(()=>bytes).get(path);
+ assert.equal(r.statusCode,200);assert.equal(r.isBase64Encoded,true);assert.deepEqual(Buffer.from(r.body,'base64'),bytes);
+ assert.equal(r.headers['Content-Type'],asset.mime);assert(r.headers['Content-Security-Policy'].includes("default-src 'self'"));
+ const guard=adapter(()=>{throw Error('must not read')});
+ for(const p of ['/photos/../index.html','/photos/other.webp','/photos/','/photos/floodlit-stadium.jpg'])assert.equal((await guard.get(p)).statusCode,404);
+});
+
+test('local server serves the built photos with their pinned size and type',async t=>{
+ const control=createControlServer({testMode:true,iceServers:[]});await new Promise(r=>control.server.listen(0,'127.0.0.1',r));t.after(()=>control.close());
+ const base=`http://127.0.0.1:${control.server.address().port}`;
+ for(const [path,asset] of Object.entries(PHOTO_ASSETS)){
+  const response=await fetch(base+path);
+  if(response.status===400){t.skip('build first: dist/photos is created by npm run build');return}
+  assert.equal(response.status,200,path);assert.equal(response.headers.get('content-type'),asset.mime);
+  assert.equal(Buffer.from(await response.arrayBuffer()).length,asset.bytes);
+ }
+ assert.equal((await fetch(base+'/photos/not-pinned.webp')).status,404);
+});

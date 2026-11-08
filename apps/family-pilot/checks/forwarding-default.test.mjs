@@ -5,6 +5,8 @@ import {readFile} from 'node:fs/promises';
 import {build} from 'esbuild';
 
 const stubs={
+ // The real entry/focus view is qualified in invite-entry-browser.mjs; keep this non-UI boundary isolated.
+ './invite-entry-view':`export const createInviteEntryView=()=>{let state='off';return {get state(){return state},set(next){state=next},restoreFocus(){}}}`,
  './capture-profile':`export const declaredSoundProfile=()=>'';export const profileNotice=()=>'';`,
  './viewing-capability':`export function checkRoomCapabilities(){};export function checkViewerCapabilities(){};export function selectMediaSource(mime){return globalThis.__fixture.selectMediaSource(mime)};export class ViewingUnavailableError extends Error{}`,
  './pipeline-trace':`export function enableTrace(){};export function trace(){};export function traceSnapshot(){return []}`,
@@ -38,7 +40,7 @@ const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
 globalThis.setInterval=()=>0;globalThis.clearInterval=()=>{};
 
 class Element extends EventTarget {
-  constructor(){super();this.dataset={};this.style={setProperty(k,v){this[k]=String(v)},removeProperty(k){delete this[k]},getPropertyValue(k){return this[k]||''}};this.classList=fakeClassList();this.textContent='';this.value='';this.src='';this.currentSrc='';this.srcObject=null;this.buffered={length:0};}
+  constructor(){super();this.dataset={};this.style={setProperty(k,v){this[k]=String(v)},removeProperty(k){delete this[k]},getPropertyValue(k){return this[k]||''}};this.classList=fakeClassList();this.children=[];this.textContent='';this.value='';this.src='';this.currentSrc='';this.srcObject=null;this.buffered={length:0};}
   setAttribute(k,v){(this.attrs ||= {})[k]=String(v)}
   getAttribute(k){return this.attrs?.[k]??null}
   getBoundingClientRect(){return {top:0,bottom:100}} contains(){return false} append(){} focus(){} cloneNode(){return new Element()} replaceWith(){} removeAttribute(){} pause(){} load(){}

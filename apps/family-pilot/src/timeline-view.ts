@@ -111,7 +111,9 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   const syncLatest=()=>{if(latestPressed)return;if(directorScroll?.layout)directorScroll.layout(layoutLatest);else layoutLatest()};
   function layoutLatest(){
     if(mediaFollowing())newBelow.clear();
-    setText(latest,newBelow.size?`${newBelow.size} new below · Go to latest`:'Go to latest');
+    const label=newBelow.size?`${newBelow.size} new below · Go to latest`:'Go to latest';
+    setText(latest,label);
+    const slot=latest.parentElement;if(slot?.id==='timeline-latest-slot'&&slot.dataset.reserveLabel!==label)slot.dataset.reserveLabel=label;
     const name=newBelow.size?`${newBelow.size} new ${newBelow.size===1?'item':'items'} below. Go to latest`:'Go to latest';
     if(latest.getAttribute('aria-label')!==name)latest.setAttribute('aria-label',name);
     latest.title=name;latest.dataset.count=newBelow.size?String(newBelow.size):'';
@@ -270,6 +272,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   }
   function updateText(row:TextRow,e:FeedEntry){
     setText(row.who,(e.own?'You':(e.name||'Participant'))+': ');
+    const line=row.who.parentElement as HTMLElement|null,shown=e.own?'You':(e.name||'Participant');if(line){line.dataset.initial=supporterInitial(shown);line.dataset.hue=String(supporterHue(shown));if(e.own)line.dataset.own='true';else delete line.dataset.own}
     setText(row.body,e.text);
     setText(row.receipt,e.own?`Accepted by ${e.accepted.length} of ${e.recipients.length} devices${e.notSent?.length?`; not sent to ${e.notSent.length} connection${e.notSent.length===1?'':'s'}`:''}; not read receipts.`:'');
     setText(row.receiptDetail,e.own?`Queued for ${e.queued.length} of ${e.recipients.length} ready connections at send; accepted by ${e.accepted.length}; ${e.notSent?.length??0} not sent to their connection; ${e.queued.length-e.accepted.length-(e.notSent?.length??0)} not yet confirmed or unknown.`:'');row.receiptDetails.hidden=!e.own;
@@ -382,3 +385,8 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   }
   return {render,layoutMedia,setEventEvidence(provider?:(id:string)=>string|undefined){eventEvidence=provider??(()=>undefined)},videoTargets(){return directorItems.flatMap<{key:string;id:string;element:HTMLElement;presentation?:ClipReplay}>(item=>{const row=rows.get(item.key);if(item.type==='clip'&&row?.type==='clip')return [{key:item.key,id:item.value.clipId,element:row.figure,presentation:undefined}];if(item.type==='replay'&&row?.type==='replay')return [{key:item.key,id:item.value.clipId,element:row.figure,presentation:item.value}];return []})},setProgrammeTime(provider?:ProgrammeTimeProvider){programmeTime=provider??(()=>undefined)},setDeliveryHold,refreshLatest:syncLatest,directorCandidates,directorTarget(key:string){return rows.get(key)?.element},audioMediaTarget(id:string){const row=rows.get(`audio:${id}`);return row?.type==='audio'&&row.element.dataset.parentClipId===id?row.media:undefined},mediaTarget(selection:{clipId:string;replayId?:string}){const row=rows.get(selection.replayId?`replay:${selection.replayId}`:`clip:${selection.clipId}`);return row&&(row.type==='clip'||row.type==='replay')&&((row.type==='clip'&&row.element.dataset.clipId===selection.clipId)||(row.type==='replay'&&row.element.dataset.parentClipId===selection.clipId))?row.media:undefined},announce(kind:'text'|'clip'|'transcript'|'replay'|'audio'){const version=announcementVersion;queueMicrotask(()=>{if(version===announcementVersion){setText(announce,'');setText(announce,kind==='replay'?'An earlier highlight is available again.':kind==='text'?'New message.':kind==='clip'?'New clip.':kind==='audio'?'New clip audio.':'New automatic transcript.')}})},clear(){releaseLatestPress(false);directorItems=[];newBelow.clear();initialised=false;announcementVersion++;readerIntent=false;syncLatest();editingIntent=false;preferReader(false);ownedScrollY=undefined;ownedElementScrollTop=undefined;for(const row of rows.values())row.element.remove();rows.clear();programmeLabels.clear();setText(announce,'');}};
 }
+
+// Supporter badge for chat lines (ADR-042): presentational only. The initial
+// and colour come from the shown name; they identify nobody.
+export function supporterInitial(name:string):string{const first=[...name.trim()].find(c=>/\p{L}|\p{N}/u.test(c));return first?first.toLocaleUpperCase():'?'}
+export function supporterHue(name:string):number{let h=0;for(const c of name.trim().toLocaleLowerCase())h=(h*31+c.codePointAt(0)!)%9973;return h%6}

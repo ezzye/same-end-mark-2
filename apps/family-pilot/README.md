@@ -194,6 +194,10 @@ Atkinson Hyperlegible and Barlow Condensed (SIL OFL 1.1, licences in `assets/fon
 
 The ADR preserves original Linux results, failed Mac runs and subsequent scoped fixes. The final-source Mac gates and scoped public release verification passed on 6 November; the precise source, counts and retained failures are in the [release evidence ledger](../../docs/card-stream-release-2026-11-06.md). The earlier source/synthetic Editor review is distinct from the later actual public review in the release ledger. The independent [stream Editor](../../docs/verification/card-stream-editor.md) reviews actual content for clarity, grammar, source fidelity, chronology and engagement; reading, watching and listening are separate states. The initial Editor input covered source wording and synthetic frame/text evidence. Later review examined actual delivered public card text and replay frames; listening and continuous motion were not reviewed. Physical devices, screen readers, separate networks, full matches and owner enjoyment remain separate acceptance.
 
+### Invitations open the room
+
+[ADR-042](../../docs/decisions/042-invite-broadcast-entry.md): opening a complete private invitation joins the room automatically (once per link) behind a full-screen "tuning in" view with a real stadium photograph. In a match room the live-sound panel becomes an on-air monitor at the top, a swarm strip shows the people in the room and direct links, and chat lines get initial badges. The photos are pinned application assets (`photo-assets.mjs`, credits in `assets/photos/CREDITS.md`); room media stays peer-to-peer.
+
 ### Same-card layout shifts
 
 The [mobile reflow record](../../docs/mobile-player-reflow-2026-11-05.md) preserves a failed public phone-cadence run in which video played partly above the viewport. The stage now corrects an unscrolled layout shift while media is actively playing and following is enabled, with queued reader/assistive scroll, typing, pause and oversize guards. The original strict generated cadence and reader gates passed their local scopes; fresh public and physical/default-workload acceptance remain separate.
