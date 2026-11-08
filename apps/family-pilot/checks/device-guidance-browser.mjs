@@ -4,7 +4,7 @@ import { runOwnedGuidanceGate } from "./owned-guidance-gate.mjs";
 import { createControlServer } from "../server.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-await runOwnedGuidanceGate("device-guidance", async ({browser,stage,check,addCleanup}) => {
+await runOwnedGuidanceGate("device-guidance", async ({openCase,closeCase,stage,check,addCleanup}) => {
 const bundle = (
   await build({
     entryPoints: ["src/app.ts"],
@@ -42,10 +42,9 @@ try {
     "cloud",
   ]) {
     stage("startup-" + mode);
-    const context = await browser.newContext({
-      viewport: { width: 390, height: 844 },
-    });
-    try {
+    const id="startup-"+mode;
+    const fixture=await openCase(id,async({browser,guard})=>{
+      const context=await browser.newContext({viewport:{width:390,height:844}});guard();
       await context.route("**/app.js", (r) =>
         mode === "blocked"
           ? r.abort()
@@ -59,6 +58,7 @@ try {
                     : bundle,
             }),
       );
+      guard();
       if (mode === "cloud")
         await context.route("**/api/config", (r) =>
           r.fulfill({
@@ -71,11 +71,12 @@ try {
             }),
           }),
         );
+      guard();
       if (mode === "config")
         await context.route("**/api/config", (r) =>
           r.fulfill({ status: 503, body: "{}" }),
         );
-      const page = await context.newPage();
+      guard();const page = await context.newPage();guard();
       if (mode === "missing")
         await page.addInitScript(() => {
           Object.defineProperty(window, "MediaSource", { value: undefined });
@@ -89,7 +90,12 @@ try {
             }
           };
         });
+      guard();
       await page.goto(base + "/#room=private&join=private&source=private");
+      guard();return {context,page};
+    });
+    const {page}=fixture;
+    try {
       if (["blocked", "syntax", "evaluation", "config"].includes(mode)) {
         await page.waitForTimeout(300);
         assert(await page.locator("#startup-guidance").isVisible());
@@ -129,7 +135,7 @@ try {
       }
       check("startup-" + mode);
     } finally {
-      await context.close();
+      await closeCase(id,fixture);
     }
   }
   // Remove each API after boot so module loading is unaffected.
@@ -142,13 +148,17 @@ try {
     "secure",
   ]) {
     stage("capability-" + missing);
-    const context = await browser.newContext();
-    try {
+    const id="capability-"+missing;
+    const fixture=await openCase(id,async({browser,guard})=>{
+      const context=await browser.newContext();guard();
       await context.route("**/app.js", (r) =>
         r.fulfill({ contentType: "text/javascript", body: bundle }),
       );
-      const page = await context.newPage();
-      await page.goto(base);
+      guard();const page = await context.newPage();guard();
+      await page.goto(base);guard();return {context,page};
+    });
+    const {page}=fixture;
+    try {
       await page.waitForFunction(
         () => !document.querySelector("#join").disabled, null, { polling: 100 },
       );
@@ -193,7 +203,7 @@ try {
       assert.equal(await page.evaluate(() => window.__attempts), 0);
       check("capability-" + missing);
     } finally {
-      await context.close();
+      await closeCase(id,fixture);
     }
   }
   // Exercise the actual boot gate with local and AWS-shaped configurations.
@@ -253,19 +263,24 @@ try {
     ["peers", { testMode: false, signalPath: "/signal", maxPeers: 0 }, false],
   ]) {
     stage("config-" + name);
-    const context = await browser.newContext();
-    try {
+    const id="config-"+name;
+    const fixture=await openCase(id,async({browser,guard})=>{
+      const context=await browser.newContext();guard();
       await context.route("**/app.js", (r) =>
         r.fulfill({ contentType: "text/javascript", body: bundle }),
       );
+      guard();
       await context.route("**/api/config", (r) =>
         r.fulfill({
           contentType: "application/json",
           body: JSON.stringify(config),
         }),
       );
-      const page = await context.newPage();
-      await page.goto(base);
+      guard();const page = await context.newPage();guard();
+      await page.goto(base);guard();return {context,page};
+    });
+    const {page}=fixture;
+    try {
       await page.waitForTimeout(100);
       assert.equal(await page.locator("#join").isEnabled(), valid, name);
       assert.equal(
@@ -275,13 +290,15 @@ try {
       );
       check("config-" + name);
     } finally {
-      await context.close();
+      await closeCase(id,fixture);
     }
   }
   stage("https-rejects-insecure-signal");
-  const secure = await browser.newContext();
-  try {
+  const secureId="https-rejects-insecure-signal";
+  const secureFixture=await openCase(secureId,async({browser,guard})=>{
+    const secure=await browser.newContext();guard();
     const html = await readFile("index.html", "utf8");
+    guard();
     await secure.route("https://pilot.example.test/**", (r) => {
       const u = new URL(r.request().url());
       return r.fulfill(
@@ -299,18 +316,26 @@ try {
             : { contentType: "text/html", body: html },
       );
     });
-    const page = await secure.newPage();
-    await page.goto("https://pilot.example.test/");
+    guard();const page = await secure.newPage();guard();
+    await page.goto("https://pilot.example.test/");guard();return {context:secure,page};
+  });
+  try {
+    const {page}=secureFixture;
     await page.waitForTimeout(100);
     assert(await page.locator("#join").isDisabled());
     assert(await page.locator("#startup-guidance").isVisible());
     check("https-rejects-insecure-signal");
   } finally {
-    await secure.close();
+    await closeCase(secureId,secureFixture);
   }
   stage("media-source-constructor-selection");
-  const page = await browser.newPage();
-  await page.goto(base);
+  const mediaId="media-source-constructor-selection";
+  const mediaFixture=await openCase(mediaId,async({browser,guard})=>{
+    const context=await browser.newContext();guard();
+    const page=await context.newPage();guard();await page.goto(base);guard();return {context,page};
+  });
+  const {page}=mediaFixture;
+  try {
   await page.evaluate(helper);
   const selections = await page.evaluate(() => {
     class Managed {
@@ -369,7 +394,7 @@ try {
   });
   assert(Object.values(selections).every(Boolean));
   check("media-source-constructor-selection");
-  await page.close();
+  } finally { await closeCase(mediaId,mediaFixture); }
   console.log("Device guidance startup and constructor checks passed.");
 } finally {
   // Owned browser, all contexts and the local server are closed by the guard.

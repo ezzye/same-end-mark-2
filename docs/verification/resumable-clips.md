@@ -44,3 +44,24 @@ An internally triggered automatic probe, idle or total deadline may retain authe
 A controlled baseline reproduced verified progress followed by a sixty-second timeout, loss of the lease and no automatic retry by 125 seconds, while using generated video, actual RTC data channels and injected healthy-audio state. It did not test audible sound or a physical network. Candidate behaviour and release qualification remain pending; preserving pieces is not sender pacing or proof of sustained repeated delivery.
 
 The proposed repeatable component gate is `npm run test:timeout-resume`, using `PILOT_BROWSER`, `PILOT_VERSION` and an absolute private `PILOT_REPORT`. Before starting a browser it generates and validates a four-second H.264 source, retained as `<report>.source.mp4` with a SHA-256 receipt in `<report>.source.json`. The report records actual signed card and manifest data, observed request generations and indexes, declared charges, generated-source and complete-output hashes, three decoded frame samples, screenshot and cleanup separately. Its sound-health input is synthetic; the shaping controls application bytes rather than an actual network. Human listening, full-application audio, repeated clips, separate networks and release qualification remain independent requirements. The gate is proposed and requires independent code review and a clean qualifying run before being treated as evidence.
+
+
+### Browser guidance fixture transitions
+
+A previous qualification attempt stopped when newly created renderer processes
+were absent from a paired resource reading. That attempt remains failed. The
+guidance fixtures now group each fresh context, page setup and navigation, then
+each context disposal, between strict paired readings. Both the 26 device cases
+and the three startup cases use the same lifecycle contract. A loaded page is
+checked around its required readings; the ordinary assertions remain separate.
+
+The scheduling target is 1,500 ms, with actual consecutive native observation
+gaps and each transition bounded at 2,000 ms. Deliberate transition windows total
+at most 30,000 ms. The 150-reading, 3 GiB owned-memory, normal-pressure and
+256 MiB swap-growth limits remain fixed. These are prospective fixture limits,
+not continuous peak coverage: transient peaks and unobserved descendants remain
+unknown. Failed readings, unfinished work and late results cannot qualify a run;
+cleanup drains tracked work and the final report is sealed. Browser qualification
+requires the complete case inventory, strict resource evidence and verified owned
+process/profile cleanup at the exact source revision. Pure lifecycle tests alone
+do not establish application, device, network or full-match acceptance.
