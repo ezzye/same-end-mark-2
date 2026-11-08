@@ -9,7 +9,7 @@ const metadata = JSON.parse(await readFile(new URL('package.json', root), 'utf8'
 if (metadata.version !== '1.65.0')
   throw Error('Review the Mediabunny cancellation patch before changing its pinned version.');
 
-function edits(indent, typed) {
+function edits(indent, typed, bufferSize = 256) {
   const tab = (depth) => indent.repeat(depth);
   const block = (depth, action) =>
     `${tab(depth)}if (this.closed) {\n${tab(depth + 1)}${action};\n${tab(depth)}}`;
@@ -59,7 +59,7 @@ function edits(indent, typed) {
     ],
     [
       `${tab(3)}// Great, MediaStreamTrackProcessor is supported, this is the preferred way of doing things\n${tab(3)}const processor = new MediaStreamTrackProcessor({ track: this._track });`,
-      `${tab(3)}// Great, MediaStreamTrackProcessor is supported, this is the preferred way of doing things\n${tab(3)}const processor = new MediaStreamTrackProcessor({ track: this._track, maxBufferSize: 64 });`,
+      `${tab(3)}// Great, MediaStreamTrackProcessor is supported, this is the preferred way of doing things\n${tab(3)}const processor = new MediaStreamTrackProcessor({ track: this._track, maxBufferSize: ${bufferSize} });`,
     ],
   ];
 }
@@ -68,11 +68,17 @@ const targets = [
   {
     path: 'src/media-source.ts',
     hash: 'cd2e6276e8af6ec06a21eff61874ec5af0a010c1c5914267360e8273982819ab',
+    priorHash: '8e64f8885b984f032550a75f5a70adedfc318a7c1eefeec7743a454e090c3e56',
+    patchedHash: 'c08e5d326342eb646ac8c70db9c665ae852d567dab81b379e3cdcc44e4d9bf56',
+    priorChanges: edits('\t', true, 64),
     changes: edits('\t', true),
   },
   {
     path: 'dist/modules/src/media-source.js',
     hash: 'a709d5ae29baedbf1410c0b58aaa88093030d366a0463164ce7454b9da66568a',
+    priorHash: 'c10471ad7ac265d34e5a5b467d3b23f7d3cbf11eb6cb36da13ed325946bc0411',
+    patchedHash: '71a3dc03152d9dfffefdf283c3e327a74901bd17642b3ebff97c11a47a5b37cb',
+    priorChanges: edits('    ', false, 64),
     changes: edits('    ', false),
   },
 ];
@@ -96,24 +102,33 @@ for (const [path, expected] of Object.entries(profileInputs)) {
 }
 const count = (text, needle) => text.split(needle).length - 1;
 const staged = [];
+const installedStates = new Set();
 for (const target of targets) {
-  const url = new URL(target.path, root),
-    installed = await readFile(url, 'utf8');
+  const url = new URL(target.path, root), installed = await readFile(url, 'utf8');
+  const installedHash = createHash('sha256').update(installed).digest('hex');
+  const state = installedHash === target.hash ? 'upstream' :
+    installedHash === target.priorHash ? 'prior' :
+    installedHash === target.patchedHash ? 'current' : null;
+  if (!state) throw Error(`Unexpected Mediabunny source at ${target.path}; review the patch.`);
+  installedStates.add(state);
   let original = installed;
-  // Reconstruct the exact upstream file when this patch has already run.
-  for (const [before, after] of [...target.changes].reverse()) {
-    if (count(original, after) === 1) original = original.replace(after, before);
+  const applied = state === 'prior' ? target.priorChanges : state === 'current' ? target.changes : [];
+  for (const [before, after] of [...applied].reverse()) {
+    if (count(original, after) !== 1) throw Error(`Mediabunny patch reversal failed in ${target.path}.`);
+    original = original.replace(after, before);
   }
   if (createHash('sha256').update(original).digest('hex') !== target.hash)
-    throw Error(`Unexpected Mediabunny source at ${target.path}; review the cancellation patch.`);
+    throw Error(`Unexpected Mediabunny upstream source at ${target.path}.`);
   let patched = original;
   for (const [before, after] of target.changes) {
-    if (count(patched, before) !== 1)
-      throw Error(`Mediabunny cancellation patch context changed in ${target.path}.`);
+    if (count(patched, before) !== 1) throw Error(`Mediabunny patch context changed in ${target.path}.`);
     patched = patched.replace(before, after);
   }
+  if (createHash('sha256').update(patched).digest('hex') !== target.patchedHash)
+    throw Error(`Unexpected Mediabunny patched output at ${target.path}.`);
   staged.push({url, installed, patched});
 }
+if (installedStates.size !== 1) throw Error('Mixed Mediabunny source states; review the dependency installation.');
 // Validate every target before changing any installed file.
 for (const {url, installed, patched} of staged)
   if (installed !== patched) await writeFile(url, patched);
