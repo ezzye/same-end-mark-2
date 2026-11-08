@@ -180,4 +180,4 @@ The homepage, invitation entry, host controls and joined room share a dark broad
 
 ### Newest-first stream candidate
 
-The current development candidate adds newest moments at the top, a stable reading/typing/selected-media position and **Back to latest** navigation to the top. It preserves existing card/player identity and the sitewide design. Native-browser and public-release qualification are pending; this paragraph is not a deployment claim. [Implementation and acceptance contract](docs/decisions/043-newest-first-stream.md).
+The current development candidate adds newest moments at the top, a stable reading/typing/selected-media position and **Back to latest** navigation to the top. It preserves existing card/player identity and the sitewide design. Release has been authorised; [qualification and publication](docs/newest-first-release-2026-11-08.md) are in progress. This paragraph is not yet a deployment claim. [Implementation and acceptance contract](docs/decisions/043-newest-first-stream.md).

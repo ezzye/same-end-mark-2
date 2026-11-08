@@ -1,0 +1,46 @@
+# Newest-first stream — release and verification record
+
+Status: release explicitly authorised by the owner on 8 November 2026; qualification and publication in progress. This record does not yet establish that the candidate is live.
+
+## Change and source
+
+PR [#118](https://github.com/ezzye/same-end-mark-2/pull/118) starts from `ed4520a167de8dd37b8f9d96209ac30eab281587`, preserving the sitewide design released in PR #117. Its first candidate is `a694bf07ccc5147859f72fbdc1910178c660ecae`.
+
+The chronological source model remains intact. New presentation units appear first; a clip and its adjacent own attachments retain their internal order. Existing card/player subtrees do not move. Separate layout anchors preserve selected video, visible earlier-audio controls, reading and typing. Back to latest targets the first row without adding playback permission. Actual discovery/arrival remains distinct from supplied sharing time and the match clock. See [ADR-043](decisions/043-newest-first-stream.md).
+
+This is a frontend-only change. Coordinator, signalling, provider configuration, quotas, signed media contracts and the separate unpublished audio-priority candidate are outside this release. Programme media remains peer-to-peer. Updating the separately hosted Lambda UI would be a separate parity action; publishing the fingerprinted app at sameend.com does not require changing AWS service code.
+
+## Retained source and review evidence
+
+- Final local independent source suite: 1,449 passed, zero failed, skipped or cancelled, approximately 117 seconds. The focused timeline/application run passed 176 checks as a subset.
+- Type checking, build and documentation validation passed. The local built/source Git tree matched the candidate uploaded to GitHub.
+- The separate local standard-run attempt was not a complete pass: localhost listeners were prohibited by the environment. Two existing test files also mishandled a workspace path containing spaces; their ten checks passed from an identical source copy at a path without spaces. These earlier failures remain recorded.
+- Independent source review found three P2 issues: hidden-audio controls lost their anchor on delivery-note changes; app-owned reveals left stale pending counts; and wrapping Latest's reservation could move a focused composer after compensation. All three were corrected with regressions and independently re-reviewed. A fresh review for this release found no new source-level must-fix issue.
+- At the start of release preparation, GitHub had no submitted external review, review thread or discussion comment on the draft. This is distinct from the independent source review above.
+
+## Browser qualification
+
+The local environment cannot host a preview server or run the owned native gates. The qualification workflow therefore uses an isolated macOS GitHub Actions runner, the existing unmodified owned-process/resource guards and an exact Chrome for Testing download resolved and frozen for the run. Repository permissions are read-only and no application secret is required. Native gates run sequentially.
+
+The new newest-first geometry/media fixture and the existing application media/anchoring gates must retain their separate scopes. Generated MediaRecorder picture/tone in a component fixture is not peer-media evidence. Actual application peer-media checks must establish their own delivery and decoded output. Desktop Chrome resized to a phone viewport is not a physical-phone result. Synthetic native audio observations are not physical listening.
+
+| Evidence | Current state |
+| --- | --- |
+| Final qualification source and app digest | Pending |
+| Full standard/source checks on runner | Pending |
+| Newest-first native browser fixture | Pending |
+| Existing media anchoring, clip playback and card-stream gates | Pending |
+| Independent design and stream Editor review of actual output | Pending; record reading, watching and listening separately |
+| Merge/source identity | Pending |
+| Static publication and Pages deployment | Pending |
+| Exact public assets and actual room behaviour | Pending |
+
+No failed or unknown native run may be replaced by a later pass without retaining its original result and the reason for any source/fixture correction. Physical devices, separate-home networks, full matches, human listening and owner enjoyment remain separate acceptance states.
+
+## Publication and rollback
+
+The publishing repository is `ezzye/same-end`, branch `mark2-live`. The pre-release rollback point is `6f136498d5b2e7d2ba744c56497d6ec583d19c44`, tree `ec1d41130a23331d833237c3081c14401e2507c7`. It serves `/app-ce3e55a898ccae88.js`; its 73,526-byte index has SHA-256 `3490e1183adf37eb56bda9623134fa23c9fbebe18a73ab5c7afe2985d9897f91`.
+
+After qualification, prepare static assets from the clean merged source with the exact current control/AI origins, domain and CSP. Publish the new fingerprinted script, index and manifest in one tree/commit and advance the branch with an expected-head lease. Preserve prior fingerprinted scripts, pinned speech/font/photo assets, CNAME and `.nojekyll`. Retain the Pages result and actual public asset/behaviour checks.
+
+Rollback uses a new non-force commit restoring the prior index and manifest; the prior script remains available. Do not reset branch history or restore stale control settings. This section records a planned rollback route until publication evidence is added.

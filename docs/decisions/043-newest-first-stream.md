@@ -1,6 +1,6 @@
 # ADR-043 — Newest moments first, with stable viewer ownership
 
-Status: implementation candidate based on `ed4520a` (8 November 2026). Source/component checks are recorded below. Native browser, perceptual and public release qualification remain pending. This decision does not claim deployment or close GP-TOP.
+Status: implementation candidate based on `ed4520a` (8 November 2026). The owner has explicitly authorised documentation review, merge and deployment after qualification. The [release record](../newest-first-release-2026-11-08.md) retains source checks, native/perceptual evidence and publication state. This decision does not yet claim deployment or close GP-TOP.
 
 ## Decision
 
