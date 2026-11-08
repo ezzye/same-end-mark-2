@@ -70,6 +70,7 @@ export const independentUnitFiles = [
   'room-timeline.test.mjs',
   'timeline-order.test.mjs',
   'newest-first-view.test.mjs',
+  'room-composer-layout.test.mjs',
   'transcript-passage.test.mjs',
   'timeline-scroll-anchor.test.mjs',
   'clip-rounds.test.mjs',

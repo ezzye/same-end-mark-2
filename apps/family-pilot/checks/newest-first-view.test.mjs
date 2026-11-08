@@ -5,9 +5,9 @@ const out=await build({entryPoints:['src/timeline-view.ts'],bundle:true,platform
 const {createTimelineView}=await import('data:text/javascript;base64,'+Buffer.from(out.outputFiles[0].text).toString('base64'));
 
 // Layout arithmetic is deterministic fixture geometry, not native browser output.
-function fixture({nested=false,wrapReserve=false}={}){
+function fixture({nested=false,wrapReserve=false,persistentComposer}={}){
  let y=0,reflow=0,selected,reader,scrollCalls=0;const events=new Map(),all=[];
- const view={innerWidth:1000,innerHeight:700,get scrollY(){return y},scrollBy(options,delta){y+=typeof options==='object'?(options.top??0):(delta??0);scrollCalls++},getComputedStyle(node){return {overflowY:node===timeline&&nested?'auto':'visible',display:node.hidden?'none':'block',visibility:'visible',opacity:'1',position:'static'}},addEventListener(k,fn){const list=events.get(k)||[];list.push(fn);events.set(k,list)}};
+ const view={innerWidth:persistentComposer==='top'?390:1000,innerHeight:700,get scrollY(){return y},scrollBy(options,delta){y+=typeof options==='object'?(options.top??0):(delta??0);scrollCalls++},getComputedStyle(node){return {overflowY:node===timeline&&nested?'auto':'visible',display:node.hidden?'none':'block',visibility:'visible',opacity:'1',position:node===composer&&persistentComposer?'sticky':'static',top:persistentComposer==='side'?'40px':'0px'}},addEventListener(k,fn){const list=events.get(k)||[];list.push(fn);events.set(k,list)}};
  const doc={defaultView:view,activeElement:null,fullscreenElement:null,createElement:t=>new Element(t),getElementById:id=>all.find(n=>n.id===id)||null,querySelector:q=>q==='#room-feed .composer'?composer:null,elementFromPoint:()=>reader||null};
  class Element{
   constructor(tag='div'){this.tag=tag;this.children=[];this.parentElement=null;this.dataset={};this.attributes={};this.textContent='';this.hidden=false;this.scrollTop=0;this.clientHeight=400;this.listeners=new Map();this.ownerDocument=doc;this.moves=0;this.style={setProperty(){},removeProperty(){}};const classes=new Set();this.classList={add:(...v)=>v.forEach(c=>classes.add(c)),remove:(...v)=>v.forEach(c=>classes.delete(c)),contains:c=>classes.has(c),toggle:(c,on)=>{if(on)classes.add(c);else classes.delete(c)}};all.push(this)}
@@ -22,9 +22,9 @@ function fixture({nested=false,wrapReserve=false}={}){
   addEventListener(k,fn){const list=this.listeners.get(k)||[];list.push(fn);this.listeners.set(k,list)}
   setAttribute(k,v){this.attributes[k]=v}getAttribute(k){return this.attributes[k]??null}removeAttribute(k){delete this.attributes[k]}
   focus(){doc.activeElement=this}scrollIntoView({block}){assert.equal(block,'start');const row=this.getBoundingClientRect();if(nested)timeline.scrollTop+=row.top-120;else y+=row.top}
-  getBoundingClientRect(){let top=0,height=0;if(this===timeline){top=120+reflow-y;height=nested?400:this.scrollHeight}else if(this.parentElement===timeline){top=120+reflow+timeline.children.indexOf(this)*180-(nested?timeline.scrollTop:y);height=180}else if(this===composer||this===input){top=120+reflow+timeline.scrollHeight-y+(wrapReserve&&latest.textContent.includes('new')?30:0);height=this===input?35:70}else if(this===latest){top=600;height=44}else if(selected===this){let row=this;while(row.parentElement&&row.parentElement!==timeline)row=row.parentElement;top=row.getBoundingClientRect().top+25;height=120}return {top,bottom:top+height,left:0,right:600,width:600,height}}
+  getBoundingClientRect(){let top=0,height=0,left=persistentComposer==='side'?260:0,right=persistentComposer==='top'?390:600;if(this===timeline){top=120+reflow-y;height=nested?400:this.scrollHeight}else if(this.parentElement===timeline){top=120+reflow+timeline.children.indexOf(this)*180-(nested?timeline.scrollTop:y);height=180}else if(this===composer||this===input){if(persistentComposer){top=(persistentComposer==='side'?40:0)+(this===input?20:0);height=this===input?35:100;left=this===input?20:0;right=persistentComposer==='side'?220:390}else{top=120+reflow+timeline.scrollHeight-y+(wrapReserve&&latest.textContent.includes('new')?30:0);height=this===input?35:70}}else if(this===latest){top=600;height=44}else if(selected===this){let row=this;while(row.parentElement&&row.parentElement!==timeline)row=row.parentElement;top=row.getBoundingClientRect().top+25;height=120}return {top,bottom:top+height,left,right,width:right-left,height}}
  }
- const body=new Element(),panel=new Element(),feed=new Element(),timeline=new Element('ol'),composer=new Element(),input=new Element('input'),latest=new Element('button'),announcement=new Element();doc.body=body;doc.documentElement=body;panel.id='session-panel';feed.id='room-feed';timeline.id='room-timeline';if(nested)timeline.clientHeight=100;composer.className='composer';latest.id='timeline-latest';body.append(panel);panel.append(feed);feed.append(timeline,latest,composer,announcement);composer.append(input);
+ const body=new Element(),panel=new Element(),feed=new Element(),timeline=new Element('ol'),composer=new Element(),input=new Element('input'),latest=new Element('button'),announcement=new Element();doc.body=body;doc.documentElement=body;panel.id='session-panel';feed.id='room-feed';timeline.id='room-timeline';if(nested)timeline.clientHeight=100;composer.className='composer';if(persistentComposer)composer.id='room-composer';latest.id='timeline-latest';body.append(panel);panel.append(feed);if(persistentComposer)feed.append(composer,timeline,latest,announcement);else feed.append(timeline,latest,composer,announcement);composer.append(input);
  globalThis.document=doc;
  const api=createTimelineView(timeline,announcement,latest,()=>({local:true,available:1,busy:false}),()=>{});
  const emit=(type,event={})=>{for(const listener of events.get(type)||[])listener({target:timeline,...event})};
@@ -82,4 +82,58 @@ test('owned layout revealing an unseen arrival prunes the counter without invent
 test('wrapping the latest reservation cannot shift a focused composer after prepend compensation',()=>{
  const f=fixture({wrapReserve:true}),initial=[message(1),message(2),message(3),message(4)];f.api.render(initial);f.y=120+f.timeline.scrollHeight-400;f.doc.activeElement=f.input;f.input.value='draft';f.emit('focusin',{target:f.input});f.emit('input',{target:f.input});const before=f.input.getBoundingClientRect().top;
  f.api.render([...initial,message(5)]);assert.equal(f.latest.dataset.count,'1');assert.equal(f.input.getBoundingClientRect().top,before);assert.equal(f.doc.activeElement,f.input);assert.equal(f.input.value,'draft');
+});
+
+test('a focused persistent composer preserves the visible reader through repeated prepends',()=>{
+ for(const persistentComposer of ['side','top']){
+  const f=fixture({persistentComposer}),initial=[message(1),message(2),message(3),message(4)];f.api.render(initial);f.y=120;
+  const reading=f.timeline.children[persistentComposer==='side'?1:2];f.reader=reading;f.emit('wheel');
+  f.doc.activeElement=f.input;f.input.value='A message still being written';f.input.selectionStart=2;f.input.selectionEnd=8;f.emit('focusin',{target:f.input});f.emit('input',{target:f.input});
+  const readerTop=reading.getBoundingClientRect().top,inputTop=f.input.getBoundingClientRect().top;
+  f.api.render([...initial,message(5)]);f.api.render([...initial,message(5),message(6)]);
+  assert.equal(reading.getBoundingClientRect().top,readerTop,persistentComposer+' reader');assert.equal(f.input.getBoundingClientRect().top,inputTop,persistentComposer+' editor');
+  assert.equal(f.doc.activeElement,f.input);assert.deepEqual([f.input.value,f.input.selectionStart,f.input.selectionEnd],['A message still being written',2,8]);
+  assert.equal(f.latest.dataset.count,'2');
+ }
+});
+
+test('typing in the pinned composer preserves visible playing or paused media without changing its state',()=>{
+ for(const persistentComposer of ['side','top'])for(const paused of [false,true]){
+  const f=fixture({persistentComposer});f.api.render([clip]);const row=f.timeline.firstElementChild,target=f.api.mediaTarget({clipId:'one'}),playback=new f.Element(),video=new f.Element('video');playback.append(video);target.append(playback);video.id='clip-player';video.currentSrc='blob:existing';video.currentTime=4;video.paused=paused;video.muted=true;f.player=video;
+  f.doc.activeElement=f.input;f.input.value='Keep this draft';f.input.selectionStart=3;f.input.selectionEnd=6;f.emit('focusin',{target:f.input});f.emit('input',{target:f.input});
+  const top=video.getBoundingClientRect().top,inputTop=f.input.getBoundingClientRect().top,moves=video.moves,rowMoves=row.moves;
+  f.api.render([clip,message('new')]);
+  assert.equal(video.getBoundingClientRect().top,top,`${persistentComposer}: paused=${paused}`);assert.equal(f.input.getBoundingClientRect().top,inputTop);
+  assert.equal(f.api.mediaTarget({clipId:'one'}),target);assert.equal(video.parentElement,playback);assert.equal(playback.parentElement,target);assert.equal(video.moves,moves);assert.equal(row.moves,rowMoves);
+  assert.deepEqual([video.currentSrc,video.currentTime,video.paused,video.muted],['blob:existing',4,paused,true]);assert.equal(f.doc.activeElement,f.input);assert.deepEqual([f.input.value,f.input.selectionStart,f.input.selectionEnd],['Keep this draft',3,6]);
+  let hidden=true;const note={get hidden(){return hidden},set hidden(value){hidden=value;f.reflow=value?0:60}};
+  f.api.setDeliveryHold(note,true);assert.equal(video.getBoundingClientRect().top,top);f.api.setDeliveryHold(note,false);assert.equal(video.getBoundingClientRect().top,top);
+ }
+});
+
+test('a focused persistent composer preserves earlier-sound controls while its audio element stays hidden',()=>{
+ for(const persistentComposer of ['side','top']){
+  const f=fixture({persistentComposer}),sound={key:'audio:one',type:'audio',value:{clipId:'one',durationMs:10000,issuedAtMs:1000,audioDescriptor:{lengthBytes:1000}}};
+  const api=createTimelineView(f.timeline,new f.Element(),f.latest,()=>({local:true,available:1,busy:false}),()=>{},undefined,()=>false,undefined,undefined,undefined,undefined,undefined,{audioState:()=>({local:true,available:1,busy:false}),playAudio(){}});
+  api.render([clip,sound]);const target=api.audioMediaTarget('one'),wrapper=new f.Element(),audio=new f.Element('audio');wrapper.id='audio-playback';audio.id='clip-audio-player';audio.hidden=true;audio.currentSrc='blob:existing-sound';audio.currentTime=5;audio.paused=false;wrapper.append(audio);target.append(wrapper);f.player=wrapper;
+  f.doc.activeElement=f.input;f.input.value='Sound continues';f.input.selectionStart=4;f.input.selectionEnd=9;f.emit('focusin',{target:f.input});f.emit('input',{target:f.input});const top=wrapper.getBoundingClientRect().top;
+  api.render([clip,sound,message('new')]);
+  assert.equal(wrapper.getBoundingClientRect().top,top,persistentComposer);assert.equal(api.audioMediaTarget('one'),target);assert.equal(audio.parentElement,wrapper);assert.equal(wrapper.parentElement,target);assert.deepEqual([audio.hidden,audio.currentSrc,audio.currentTime,audio.paused],[true,'blob:existing-sound',5,false]);
+  assert.equal(f.doc.activeElement,f.input);assert.deepEqual([f.input.value,f.input.selectionStart,f.input.selectionEnd],['Sound continues',4,9]);
+ }
+});
+
+test('deliberate reading keeps priority over a visible paused video while typing in the pinned composer',()=>{
+ for(const persistentComposer of ['side','top']){
+  const f=fixture({persistentComposer}),initial=[clip,message(1),message(2)];f.api.render(initial);f.y=50;
+  const reading=f.timeline.children[1],target=f.api.mediaTarget({clipId:'one'}),playback=new f.Element(),video=new f.Element('video');playback.append(video);target.append(playback);video.id='clip-player';video.currentSrc='blob:paused';video.currentTime=8;video.paused=true;f.player=video;
+  let mediaOffset=0;const mediaRect=video.getBoundingClientRect.bind(video);video.getBoundingClientRect=()=>{const rect=mediaRect();return {...rect,top:rect.top+mediaOffset,bottom:rect.bottom+mediaOffset}};
+  f.reader=reading;f.emit('wheel');f.doc.activeElement=f.input;f.input.value='Reading and writing';f.input.selectionStart=5;f.input.selectionEnd=8;f.emit('focusin',{target:f.input});f.emit('input',{target:f.input});f.emit('keydown',{target:f.input,key:'x'});
+  const top=reading.getBoundingClientRect().top,picture=video.getBoundingClientRect();assert(picture.top>100&&picture.bottom<700,'the competing paused player is visibly in the timeline');assert.equal(f.panel.classList.contains('reader-anchoring'),true,'pinned typing retains the deliberate reader');
+  f.api.layoutMedia(()=>{mediaOffset=60});assert.equal(reading.getBoundingClientRect().top,top,'an independent media layout change must not move the reader');
+  f.api.render([...initial,message('new')]);assert.equal(reading.getBoundingClientRect().top,top,'prepend preserves the reader rather than preferring the paused video');
+  let hidden=true;const note={get hidden(){return hidden},set hidden(value){hidden=value;mediaOffset=value?60:100}};
+  f.api.setDeliveryHold(note,true);assert.equal(reading.getBoundingClientRect().top,top,'delivery layout keeps the reader priority');f.api.setDeliveryHold(note,false);assert.equal(reading.getBoundingClientRect().top,top);
+  assert.equal(video.parentElement,playback);assert.equal(playback.parentElement,target);assert.deepEqual([video.currentSrc,video.currentTime,video.paused],['blob:paused',8,true]);assert.equal(f.doc.activeElement,f.input);assert.deepEqual([f.input.value,f.input.selectionStart,f.input.selectionEnd],['Reading and writing',5,8]);
+ }
 });

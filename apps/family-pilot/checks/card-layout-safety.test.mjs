@@ -8,8 +8,15 @@ const rule=selector=>{
  return html.slice(start+selector.length+1,html.indexOf('}',start));
 };
 
-test('score, composer and controls rail do not create viewport overlays or independent scrolling',()=>{
- for(const selector of ['#room-feed .composer','body.room-story .room-rail']){
+test('the persistent composer reserves its space and the rail has no separate scrolling panel',()=>{
+ const composer=rule('#room-feed .composer');
+ assert.match(composer,/position\s*:\s*sticky/);
+ assert.doesNotMatch(composer,/position\s*:\s*fixed|overflow(?:-y)?\s*:\s*(?:auto|scroll)/);
+ assert.match(composer,/--composer-sticky-top/);
+ assert.equal((html.match(/id="room-composer"/g)||[]).length,1);
+ assert(html.indexOf('id="room-composer"')<html.indexOf('id="room-stream"'));
+ assert(html.indexOf('id="room-stream"')<html.indexOf('<h2>Your stream</h2>'));
+ for(const selector of ['body.room-story .room-rail']){
   const css=rule(selector);
   assert.doesNotMatch(css,/position\s*:\s*(?:sticky|fixed)/);
   assert.doesNotMatch(css,/overflow(?:-y)?\s*:\s*(?:auto|scroll)/);

@@ -189,3 +189,7 @@ The overall qualification workflow remains failed: the broader peer lean-back an
 ![Actual live room: synthetic check 4 above checks 3, 2 and 1, with the unsent draft retained](assets/readme/newest-first-live.jpg)
 
 Public frontend check with synthetic messages, 8 November 2026. Programme-playback qualification remains separate.
+
+### Persistent room composer
+
+A [composer layout update](docs/decisions/044-persistent-room-composer.md) keeps one message editor beside the stream on desktop and above **Your stream** on mobile. It preserves the same input, name and Send controls across resizing. [Source, browser and release evidence](docs/room-composer-release-2026-11-08.md) records current qualification and publication status.
