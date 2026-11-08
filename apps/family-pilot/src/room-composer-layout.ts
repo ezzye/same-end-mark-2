@@ -1,0 +1,78 @@
+const registeredLayouts=new WeakMap<HTMLElement,()=>void>();
+
+/** Explicit reveals need current sticky offsets before measuring their targets. */
+export function refreshRoomComposerLayout(composer?:HTMLElement|null):void {
+  if(composer)registeredLayouts.get(composer)?.();
+}
+
+/** A persistent editor is viewport chrome, rather than the timeline's scroll anchor. */
+export function isPersistentComposerControl(container:HTMLElement,target:Element|null):boolean {
+  const doc=container.ownerDocument,view=doc?.defaultView,composer=doc?.getElementById?.('room-composer');
+  if(!view||!composer||!target||composer.isConnected===false||!composer.contains(target))return false;
+  const panel=container.closest?.('#session-panel');
+  if(panel&&!panel.contains(composer))return false;
+  const style=view.getComputedStyle(composer),rect=composer.getBoundingClientRect();
+  return ['sticky','fixed'].includes(style.position)&&style.display!=='none'&&style.visibility!=='hidden'&&style.visibility!=='collapse'&&style.opacity!=='0'&&rect.width>0&&rect.height>0;
+}
+
+/** Keep the single editor below the visible scoreboard and visual viewport edge.
+ * Passive layout changes only update a CSS offset. A viewport resize may reveal
+ * its clipped active control through the caller's scroll owner, without moving
+ * focus or selection. Each kind of work has one bounded animation frame.
+ */
+export function createRoomComposerLayout(composer:HTMLElement,options:{write?:(change:()=>void)=>void}={}):{update():void;dispose():void} {
+  const doc=composer.ownerDocument,view=doc?.defaultView,score=doc?.getElementById?.('scoreboard');
+  const property='--composer-sticky-top',saved=composer.style.getPropertyValue(property),priority=composer.style.getPropertyPriority(property);
+  let pending:number|undefined,revealFrame:number|undefined,disposed=false,last:string|undefined;
+  let resized:{target:HTMLElement;x:number;y:number}|undefined;
+  const measure=()=>{
+    if(disposed||!view||registeredLayouts.get(composer)!==update)return;
+    const visualTop=Number.isFinite(view.visualViewport?.offsetTop)?Math.max(0,view.visualViewport!.offsetTop):0;
+    let top=visualTop;
+    if(score){
+      const style=view.getComputedStyle(score),rect=score.getBoundingClientRect();
+      if(['sticky','fixed'].includes(style.position)&&style.display!=='none'&&style.visibility!=='hidden'&&style.visibility!=='collapse'&&rect.height>0&&rect.top<=visualTop+1&&rect.bottom>visualTop)top=Math.max(top,rect.bottom);
+    }
+    const value=`${Math.round(top*100)/100}px`;
+    if(value!==last){composer.style.setProperty(property,value);last=value}
+  };
+  const update=()=>{if(pending!==undefined){view?.cancelAnimationFrame(pending);pending=undefined}measure()};
+  const schedule=()=>{if(!disposed&&view&&pending===undefined)pending=view.requestAnimationFrame(()=>{pending=undefined;measure()})};
+  const cancelReveal=()=>{resized=undefined;if(revealFrame!==undefined)view?.cancelAnimationFrame(revealFrame);revealFrame=undefined};
+  const resize=()=>{
+    schedule();
+    const target=doc.activeElement as HTMLElement|null;
+    if(disposed||!view||registeredLayouts.get(composer)!==update||!target||!composer.contains(target)||!target.matches?.('input,textarea,select,button,[contenteditable="true"]'))return;
+    resized={target,x:view.scrollX||0,y:view.scrollY||0};
+    if(revealFrame!==undefined)return;
+    // Keep this separate from the offset frame: a synchronous readable-bounds
+    // refresh may cancel that frame, but must neither reveal nor lose this intent.
+    revealFrame=view.requestAnimationFrame(()=>{
+      revealFrame=undefined;const intent=resized;resized=undefined;
+      if(!intent||disposed||registeredLayouts.get(composer)!==update||doc.activeElement!==intent.target||!composer.contains(intent.target)||intent.target.isConnected===false||Math.abs((view.scrollX||0)-intent.x)>=1||Math.abs((view.scrollY||0)-intent.y)>=1)return;
+      update();
+      const visual=view.visualViewport,top=Math.max(visual?.offsetTop||0,Number.parseFloat(view.getComputedStyle(composer).top)||0),bottom=(visual?.offsetTop||0)+(visual?.height||view.innerHeight),left=visual?.offsetLeft||0,right=left+(visual?.width||view.innerWidth);
+      const field=intent.target.getBoundingClientRect();
+      if(!(field.width>0&&field.height>0&&bottom>top&&right>left)||field.top>=top&&field.bottom<=bottom&&field.left>=left&&field.right<=right)return;
+      const group=composer.getBoundingClientRect(),target=group.height<=bottom-top&&group.width<=right-left?group:field;
+      const y=target.top<top?target.top-top:target.bottom>bottom?target.bottom-bottom:0,x=target.left<left?target.left-left:target.right>right?target.right-right:0;
+      if(x||y){const change=()=>view.scrollBy({left:x,top:y,behavior:'instant'});if(options.write)options.write(change);else change()}
+    });
+  };
+  registeredLayouts.set(composer,update);
+  view?.addEventListener('scroll',schedule,{passive:true});
+  view?.addEventListener('resize',resize,{passive:true});
+  view?.visualViewport?.addEventListener('scroll',schedule,{passive:true});
+  view?.visualViewport?.addEventListener('resize',resize,{passive:true});
+  for(const event of ['wheel','touchmove','pointerdown','keydown','focusin','focusout'])view?.addEventListener(event,cancelReveal,{passive:true,capture:true});
+  const observer=typeof ResizeObserver==='function'?new ResizeObserver(schedule):undefined;
+  if(score)observer?.observe(score);observer?.observe(composer);
+  update();
+  return {update,dispose(){
+    if(disposed)return;disposed=true;if(pending!==undefined)view?.cancelAnimationFrame(pending);pending=undefined;cancelReveal();
+    view?.removeEventListener('scroll',schedule);view?.removeEventListener('resize',resize);
+    view?.visualViewport?.removeEventListener('scroll',schedule);view?.visualViewport?.removeEventListener('resize',resize);observer?.disconnect();
+    for(const event of ['wheel','touchmove','pointerdown','keydown','focusin','focusout'])view?.removeEventListener(event,cancelReveal,true);
+    if(registeredLayouts.get(composer)===update){registeredLayouts.delete(composer);if(saved)composer.style.setProperty(property,saved,priority);else composer.style.removeProperty(property)}
+  }};
+}

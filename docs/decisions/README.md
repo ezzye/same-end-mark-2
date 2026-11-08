@@ -78,4 +78,6 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 
 - [041 — Live sound, delayed clips, then enrichment](041-audio-first-goal-pyramid.md): revised owner goal, separate sound and visual playback, the full nine-gate acceptance ledger and explicit limits of the first playback slice.
 
-- [043 — Newest moments first](043-newest-first-stream.md): candidate prepend presentation, stable media/reader/editor ownership and explicit return to the top; source checks and native/public qualification remain separate.
+- [043 — Newest moments first](043-newest-first-stream.md): released prepend presentation, stable media/reader/editor ownership and explicit return to the top; [scoped source/native/public evidence](../newest-first-release-2026-11-08.md) and remaining acceptance are recorded separately.
+
+- [044 — Persistent room composer](044-persistent-room-composer.md): one continuously available message composer beside desktop content and above the mobile stream; focus, reading and media ownership remain separate.

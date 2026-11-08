@@ -1,6 +1,6 @@
 # ADR-043 — Newest moments first, with stable viewer ownership
 
-Status: implementation candidate based on `ed4520a` (8 November 2026). The owner has explicitly authorised documentation review, merge and deployment after qualification. The [release record](../newest-first-release-2026-11-08.md) retains source checks, native/perceptual evidence and publication state. This decision does not yet claim deployment or close GP-TOP.
+Status: implemented and published in PR [#118](https://github.com/ezzye/same-end-mark-2/pull/118), merged at `cc625e3d6996b51fe39e70a101b26f7d0079f83d` on 8 November 2026, from the `ed4520a` baseline. Final qualified source: `7001c93fdddeb84fd4a79402195b8751ee030eb7`. The [release record](../newest-first-release-2026-11-08.md) retains source checks, native configuration/results, separate perceptual reviews, exact public asset identity, public-smoke scope and earlier failed attempts. The released slice does not close broader GP-TOP, physical-device, separate-network, listening or full-event acceptance.
 
 ## Decision
 
@@ -29,7 +29,17 @@ The focused component set covers presentation-unit ordering; canonical model ret
 
 Record the final source check results in the PR. Do not turn a missing native, provider, playback or listening check into a pass. No programme content or private invitation belongs in repository evidence.
 
-## Required browser qualification before release
+## Recorded qualification and remaining acceptance
+
+The final [owned-browser run](https://github.com/ezzye/same-end-mark-2/actions/runs/42511127379) used pinned Chrome for Testing 157.0.8103.38 for newest-first and anchoring, and strictly verified regular Chrome 157.0.8103.39 for the unqualified peer-capture checks, on macOS 15.8.2 ARM64 (runner image 20261104.0514.1) against frozen source `7001c93fdddeb84fd4a79402195b8751ee030eb7`. Its newest-first component cases cover desktop and 390-pixel viewports with generated local media, retained native source/player identity, actual presented-frame callbacks, decoded tone, reader/editor anchors, deliberate picture pause, hidden audio controls, pending counts, explicit Latest and fullscreen. The separate actual-app case checks RTC peer chat and a preserved draft; it does not qualify peer media. Existing component and peer-media gates are recorded separately with their exact scopes. All release claims require their unchanged-input and owned-cleanup receipts.
+
+Publication and public checks: A fresh unlisted public room and its normal invitation connected two in-app browser tabs. Four synthetic messages appeared 4, 3, 2, 1. At 390 by 844 pixels, a new arrival preserved the unsent draft, cursor, focus and input position with zero vertical movement. The pending count became one; Back to latest revealed the first row at 20.08 pixels, cleared the count and retained the draft. Document width was 390 pixels; feed client/scroll widths both 358. Both participants left, test tabs closed and the viewport was reset. This was a frontend/chat trial, without a public programme-media claim. See [the public receipt](../newest-first-release-2026-11-08.md#published-release-and-public-verification). Separate design and adversarial Editor reviews cleared actual desktop/390-pixel component output and final local-peer screenshots/text for reading, chronology and editor layout. Static visual review only: temporal human watching and listening were not reviewed; physical devices and actual AI/football quality remain open.
+
+This is scoped release evidence for the newest-first frontend, not completion of every combination in the acceptance contract below. In particular, local generated component playback is not newly prepended peer-video/live-audio evidence; emulated viewport geometry is not a physical phone; native frame/PCM observations are not human watching/listening. Separate household networks, full-event endurance, physical devices and owner acceptance remain open. The CI-only local peer-network flags do not extend production network qualification.
+
+The overall qualification workflow remains failed: the broader peer lean-back and programme-capture gates stopped on resource telemetry before their target observations. The release decision accepts only the targeted frontend alpha slice; programme-peer regression risk remains unqualified, with earlier failed receipts and the numbered acceptance contract retained.
+
+## Browser acceptance contract and remaining qualification
 
 Use the current owned browser/resource guard, with no concurrent native gate. Inspect actual delivered cards independently as well as counters.
 

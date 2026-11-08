@@ -1,6 +1,6 @@
 # Newest-first stream — release and verification record
 
-Status: release explicitly authorised by the owner on 8 November 2026; qualification and publication in progress. This record does not yet establish that the candidate is live.
+Status: published and publicly verified on 8 November 2026. PR #118 is merged. Exact source, deployment and scoped verification are recorded below; broader device, network and perceptual acceptance remains open.
 
 ## Change and source
 
@@ -12,7 +12,7 @@ This is a frontend-only change. Coordinator, signalling, provider configuration,
 
 ## Retained source and review evidence
 
-- Final local independent source suite: 1,449 passed, zero failed, skipped or cancelled, approximately 117 seconds. The focused timeline/application run passed 176 checks as a subset.
+- Initial local independent source suite: 1,449 passed, zero failed, skipped or cancelled, approximately 117 seconds. The focused timeline/application run passed 176 checks as a subset.
 - Type checking, build and documentation validation passed. The local built/source Git tree matched the candidate uploaded to GitHub.
 - The separate local standard-run attempt was not a complete pass: localhost listeners were prohibited by the environment. Two existing test files also mishandled a workspace path containing spaces; their ten checks passed from an identical source copy at a path without spaces. These earlier failures remain recorded.
 - Independent source review found three P2 issues: hidden-audio controls lost their anchor on delivery-note changes; app-owned reveals left stale pending counts; and wrapping Latest's reservation could move a focused composer after compensation. All three were corrected with regressions and independently re-reviewed. A fresh review for this release found no new source-level must-fix issue.
@@ -62,22 +62,66 @@ The unchanged second attempt passed all twelve desktop/390-pixel component cases
 
 Independent design and stream Editor review then found that the fixture's direct inline button-font override exposed the compact control's normally hidden full caption over its arrow/count. Font enlargement now applies to the containing slot, preserving production compact CSS while still making the full label inherit 48-pixel text. The gate additionally requires hidden compact caption text and no compact overflow; phone typing still requires actual multiple text lines. The normal UTF-8 arrow, paused picture, supplied text and fullscreen output were clear. Final corrected pixels and complete peer payload checks still require a new run. Temporal watching, listening and physical-device acceptance remain separate.
 
+## Seventh Actions attempt retained
+
+[Run 42504844806](https://github.com/ezzye/same-end-mark-2/actions/runs/42504844806), source `a7adc5b59ef29cb98dc1c51ef5452cf42fc60a77`, passed all thirteen newest-first cases: desktop and phone-sized ordering, reader/Latest, typing/wrapping, playing/paused picture, audio/fullscreen, and actual application peer delivery of ten chat messages with preserved draft, selection and position. The application remained `da683119f19ab831efad4f0039e21bc9fd8247d4524dd6fc3f2e6ec12bc410e7`.
+
+The overall gate still failed because paired resource evidence was incomplete or exceeded its observation bound. Native cleanup exited normally with zero remaining observed processes; the aggregate report does not establish the exact failed memory/process pair. Source inspection found an avoidable lifecycle race: callers closed renderer contexts while the resource sampler remained active, before calling the resource owner's close operation. The correction disposes idle fixture media but retains its contexts until the owner stops/drains sampling and performs its audited owned-context/browser shutdown. The same caller-ordering contract applies to the older gates. No resource guard, sampling requirement, threshold or acceptance predicate is relaxed. Bounded, identifier-free aggregate resource diagnostics are added for any further failure. This failed run remains retained; a complete clean qualification is still required.
+
+The corrected compact arrow and inherited enlarged label passed separate pixel review. The tall peer-feed locator screenshot clipped its right edge, so it cannot establish whole-phone text layout. Subsequent evidence uses ordinary full-viewport editor/top screenshots, records document/feed widths and rejects actual horizontal overflow. Explicit Latest in the real peer app additionally must reveal the first row, clear its pending count and retain the draft.
+
+Independent older gates may now continue after a functional assertion failure only when the previous gate's audited owned cleanup is explicitly successful. A missing report or failed/unknown cleanup prevents the next native browser from starting. No failed step is converted to success and any failure still fails the workflow; this gathers independent evidence without overlapping native owners or repeatedly hiding later gate results.
+
+## Eighth Actions attempt retained
+
+[Run 42505799690](https://github.com/ezzye/same-end-mark-2/actions/runs/42505799690), source `ba8a586aace3d977570b2fae1cd56afd1c49f5be`, completed all four gates with successful audited cleanup and unchanged inputs. Every gate's functional result remained failed. Newest-first passed twelve cases, including the complete real peer exchange, draft/selection/position, explicit Latest and horizontal-width checks. Its desktop video clock advanced while the decoded-frame total stayed flat in the fixed 300-millisecond window. The next test retains those observations but requires two new native frame-presentation callbacks with advancing media timestamps/counts within a bounded window; this checks actual presentation rather than assuming decoded totals change in that short interval. The earlier failure is not relabelled or retrospectively diagnosed.
+
+The older anchoring gate's four typing cases failed because their initial focused controls were offscreen. Its fixture used custom player IDs and omitted the production director/layout integration. The next fixture uses actual media IDs and owned layout, explicitly reveals and settles each initial control, and retains all fifteen preservation/input predicates.
+
+Both full-application capture gates failed before producing their first clip. The programme report retained `Video encoder returned an invalid preparation packet`; it does not identify which strict key/configuration/profile/dimension predicate failed. Encoder preparation, profile, capture and dependency code is byte-identical to the prior source baseline. Earlier project records also distinguish failed Chrome-for-Testing preparation trials from successful regular-Chrome trials; an older CfT version is not presumed qualified for this path. The next runtime comparison uses only the runner's preinstalled regular Google Chrome after strict Google signature/identifier/team verification, recording exact version, binary hash, OS/image provenance and codec-source hashes. All application, codec, gesture, integrity, delivery and resource assertions remain intact; there is no assumed pass or silent fallback.
+
+## Normal public baseline before release
+
+On 8 November around 17:48 GMT, the normal public site still served `/app-ce3e55a898ccae88.js`. A fresh unlisted room and invitation opened through the normal UI, connected two ordinary in-app browser tabs and delivered three synthetic messages oldest-first, confirming the reported production behaviour. At a 390-pixel viewport the document was 390 pixels wide and the feed's client/scroll widths both 358 pixels. Both participants left and the temporary viewport override was reset. This is baseline evidence, not a newest-first release check; no invitation or participant identifier is retained here.
+
+## Ninth Actions attempt retained
+
+[Run 42507050392](https://github.com/ezzye/same-end-mark-2/actions/runs/42507050392), source `c0f52a220c7b958bfbe1c0c148ab674debdf06e8`, passed source checks but stopped before native tests. The signature-verification command omitted the leading `=` required for literal codesign requirements, so the expression was interpreted as a filename. The correction adds that literal prefix; deep/strict Apple-anchored Google identity verification remains unchanged. This setup failure is retained and makes no statement about Chrome's signature or native application behaviour.
+
+## Tenth Actions attempt retained
+
+[Run 42507496882](https://github.com/ezzye/same-end-mark-2/actions/runs/42507496882), source `16e9e48f335c8b471f67b372a5b87db2ba3a7dcc`, passed source checks, then strict bundle verification rejected Finder/resource-fork metadata in the preinstalled Chrome GPU helper. No browser was launched. Apple documents this metadata restriction in [QA1940](https://developer.apple.com/library/archive/qa/qa1940/_index.html).
+
+The next preflight uses a private copy of the existing runner bundle, removing only `com.apple.FinderInfo` and `com.apple.ResourceFork` from that copy. Executable bytes, bundle resources, permissions and the installed source must remain unchanged; the staged copy must still pass deep/strict Apple-anchored Google identity verification before use. A synthetic helper check found that Apple's `ditto --qtn` derives different quarantine timestamps/agent fields and can add flags. Exact source/copy quarantine-value equality was therefore an invalid copy precondition. The replacement requires the same quarantined entry paths, with every original flag retained; absence must remain absence. Source/copy flags and value hashes record any system-derived differences, and metadata cleanup must leave the copied quarantine values byte-for-byte unchanged. The helper never sets, restores or removes quarantine. No re-signing, signature-check reduction or silent fallback is permitted. This helper evidence is not native-browser qualification. Preflight moves before the long unit suite, and native gates also require successful source checks.
+
+## Scoped release qualification and decision
+
+[Final qualification](https://github.com/ezzye/same-end-mark-2/actions/runs/42511127379), frozen source `7001c93fdddeb84fd4a79402195b8751ee030eb7`, used pinned Chrome for Testing 157.0.8103.38 for newest-first and anchoring, and strictly verified regular Chrome 157.0.8103.39 for the unqualified peer-capture checks, on macOS 15.8.2 ARM64 (runner image 20261104.0514.1). The two explicit runtimes retain separate scopes and provenance; there was no silent runtime fallback. Source checks passed: 294 standard tests and 1,455 independent source tests passed, with no failures, skips or cancellations. Types, build and documentation validation passed. The overall workflow remained failed because the broader peer-capture gates stopped on resource telemetry before their target observations.
+
+All 13 newest-first cases passed, including native generated picture/sound, fullscreen and real local peer chat, with resource/native cleanup. All 15 media-anchoring cases passed. The overall workflow remains FAILED: broader peer lean-back and programme-capture gates stopped on resource telemetry before their target observations; programme-peer regression risk remains unqualified. Guards and limits were unchanged. Source, application, browser and gate fingerprints remained unchanged within each gate. Application SHA-256: `da683119f19ab831efad4f0039e21bc9fd8247d4524dd6fc3f2e6ec12bc410e7`. The earlier failed attempts above retain their failed status; no missing resource observation was retried within an active study or converted into accepted runtime evidence.
+
+Release decision: publish the reversible frontend alpha slice after separate source/evidence review found no concrete application blocker. The 13 newest-first and 15 anchoring checks support this change; broader programme-peer regression risk remains unqualified. Capture/transport/backend code is unchanged, the prior publication remains the rollback point, and exact public assets plus a bounded frontend room trial are required below. No failed resource audit or unobserved programme state is accepted as a pass. The numbered browser contract remains open for the combinations not exercised.
+
+Separate design and adversarial Editor result: Separate design and adversarial Editor reviews cleared actual desktop/390-pixel component output and final local-peer screenshots/text for reading, chronology and editor layout. Static visual review only: temporal human watching and listening were not reviewed; physical devices and actual AI/football quality remain open.
+
 ## Browser qualification
 
-The local environment cannot host a preview server or run the owned native gates. The qualification workflow therefore uses an isolated macOS GitHub Actions runner, the existing unmodified owned-process/resource guards and an exact Chrome for Testing download resolved and frozen for the run. Repository permissions are read-only and no application secret is required. Native gates run sequentially.
+The local environment cannot host a preview server or run the owned native gates. The qualification workflow therefore uses an isolated macOS GitHub Actions runner and the existing unmodified owned-process/resource guards. The final declared comparison used two explicit runtimes: Chrome for Testing 157.0.8103.38 for newest-first/component anchoring, and preinstalled regular Google Chrome for the separate full-application peer-capture gates. The CfT ARM64 archive must match run eight's retained official URL, 196,562,867-byte size and SHA-256 `3406b38b52b7d341d74450eb7b369be038c9fec9894c8b8a9e9e9f97333caf2f`; that observed TLS-download identity is not an independently published signature. Regular Chrome retains the private-copy and strict Google-signature checks above. Both versions, executable/plist hashes and the unchanged application hash are frozen before/after the gates. This is a predetermined comparison, never a silent fallback or universal-runtime pass.
+
+[Run 42509289452](https://github.com/ezzye/same-end-mark-2/actions/runs/42509289452), source `6560d10230b72345db89a7acb450f2c72580ef81`, retains both failed resource attempts: attempt one stopped on a zombie identity during peer-message three after all twelve component cases passed; attempt two stopped when a new process joined a census despite complete measured rows, normal pressure and zero swap. Both closed normally with zero observed survivors. The active study's missing-metrics stop rule and all memory/pressure limits remain unchanged; there is no third blind retry or runtime-guard retry policy. A separate later gate may start only after confirmed normal native exit, zero observed survivors and drained/closed collectors. Such a handoff does not pass the earlier gate, and any application/resource failure still fails the workflow. Repository permissions remain read-only, no application secret is required, and native gates run sequentially with fresh guard preflights and separate runtime-labelled results.
 
 The new newest-first geometry/media fixture and the existing application media/anchoring gates must retain their separate scopes. Generated MediaRecorder picture/tone in a component fixture is not peer-media evidence. Actual application peer-media checks must establish their own delivery and decoded output. Desktop Chrome resized to a phone viewport is not a physical-phone result. Synthetic native audio observations are not physical listening.
 
 | Evidence | Current state |
 | --- | --- |
-| Final qualification source and app digest | Pending |
-| Full standard/source checks on runner | Pending |
-| Newest-first native browser fixture | Pending |
-| Existing media anchoring, clip playback and card-stream gates | Pending |
-| Independent design and stream Editor review of actual output | Pending; record reading, watching and listening separately |
-| Merge/source identity | Pending |
-| Static publication and Pages deployment | Pending |
-| Exact public assets and actual room behaviour | Pending |
+| Final qualification source and app digest | `7001c93fdddeb84fd4a79402195b8751ee030eb7`; `da683119f19ab831efad4f0039e21bc9fd8247d4524dd6fc3f2e6ec12bc410e7` |
+| Full standard/source checks on runner | 294 standard tests and 1,455 independent source tests passed, with no failures, skips or cancellations. Types, build and documentation validation passed. |
+| Newest-first native browser fixture | 13/13 passed on pinned Chrome for Testing 157.0.8103.38; generated native media and actual local peer chat retain separate scopes. Resource/native cleanup passed. |
+| Existing media anchoring, clip playback and card-stream gates | Media anchoring 15/15 passed. Regular-Chrome peer lean-back and programme-capture checks failed on resource telemetry before their target observations; those broader programme-peer checks remain unqualified. |
+| Independent design and stream Editor review of actual output | Separate design and adversarial Editor reviews cleared actual desktop/390-pixel component output and final local-peer screenshots/text for reading, chronology and editor layout. Static visual review only: temporal human watching and listening were not reviewed; physical devices and actual AI/football quality remain open. |
+| Merge/source identity | PR #118 merged at `cc625e3d6996b51fe39e70a101b26f7d0079f83d`; merge tree equals qualified tree `889d61f9c71baa3bb3bcccc0c569138873effaf6` |
+| Static publication and Pages deployment | `fdce4c90f145945e3da6290ebd096e24627ed97d`; [Pages run](https://github.com/ezzye/same-end/actions/runs/42512002871) passed |
+| Exact public assets and actual room behaviour | All 26 public assets matched their expected byte counts and SHA-256 digests. The normal homepage and manifest matched the prepared files; the apex returned 301 to https://www.sameend.com/. Current origins, CSP and pinned assets were preserved. A fresh unlisted public room and its normal invitation connected two in-app browser tabs. Four synthetic messages appeared 4, 3, 2, 1. At 390 by 844 pixels, a new arrival preserved the unsent draft, cursor, focus and input position with zero vertical movement. The pending count became one; Back to latest revealed the first row at 20.08 pixels, cleared the count and retained the draft. Document width was 390 pixels; feed client/scroll widths both 358. Both participants left, test tabs closed and the viewport was reset. This was a frontend/chat trial, without a public programme-media claim. |
 
 No failed or unknown native run may be replaced by a later pass without retaining its original result and the reason for any source/fixture correction. Physical devices, separate-home networks, full matches, human listening and owner enjoyment remain separate acceptance states.
 
@@ -85,6 +129,22 @@ No failed or unknown native run may be replaced by a later pass without retainin
 
 The publishing repository is `ezzye/same-end`, branch `mark2-live`. The pre-release rollback point is `6f136498d5b2e7d2ba744c56497d6ec583d19c44`, tree `ec1d41130a23331d833237c3081c14401e2507c7`. It serves `/app-ce3e55a898ccae88.js`; its 73,526-byte index has SHA-256 `3490e1183adf37eb56bda9623134fa23c9fbebe18a73ab5c7afe2985d9897f91`.
 
-After qualification, prepare static assets from the clean merged source with the exact current control/AI origins, domain and CSP. Publish the new fingerprinted script, index and manifest in one tree/commit and advance the branch with an expected-head lease. Preserve prior fingerprinted scripts, pinned speech/font/photo assets, CNAME and `.nojekyll`. Retain the Pages result and actual public asset/behaviour checks.
+The feature-qualified frontend alpha was prepared with the current exact control/AI origins, domain and CSP. The fingerprinted script, index and manifest were published in one tree/commit using an expected-head lease. The prior script, pinned speech/font/photo assets, CNAME and `.nojekyll` were retained. Exact publication and public verification are recorded below.
 
-Rollback uses a new non-force commit restoring the prior index and manifest; the prior script remains available. Do not reset branch history or restore stale control settings. This section records a planned rollback route until publication evidence is added.
+Rollback uses a new non-force commit restoring the prior index and manifest; the prior script remains available. Do not reset branch history or restore stale control settings. This is the retained rollback route for the publication recorded below.
+
+## Published release and public verification
+
+PR [#118](https://github.com/ezzye/same-end-mark-2/pull/118) merged at `cc625e3d6996b51fe39e70a101b26f7d0079f83d`. Its tree `889d61f9c71baa3bb3bcccc0c569138873effaf6` exactly matched the frozen qualified source `7001c93fdddeb84fd4a79402195b8751ee030eb7`. The isolated local tree was clean before release; the prepared compiled application matched the native gates' before/after digest.
+
+The `ezzye/same-end` branch `mark2-live` advanced from `6f136498d5b2e7d2ba744c56497d6ec583d19c44` to `fdce4c90f145945e3da6290ebd096e24627ed97d` with a non-force expected-head lease. The prepared publishing tree is `ffda4d78be397c2ab4e7bc653c8db2c61b11400d`. [Pages deployment](https://github.com/ezzye/same-end/actions/runs/42512002871) passed for that exact publication commit.
+
+Verified at 2026-11-08T18:57:20.916Z: All 26 public assets matched their expected byte counts and SHA-256 digests. The normal homepage and manifest matched the prepared files; the apex returned 301 to https://www.sameend.com/. Current origins, CSP and pinned assets were preserved. The new application is `/app-da683119f19ab831.js`, SHA-256 `da683119f19ab831efad4f0039e21bc9fd8247d4524dd6fc3f2e6ec12bc410e7`. The 73,649-byte index has SHA-256 `d1f262d9e7717a20ad32b96e2fe8bef1bd6138dc8064d8ec33cdb22265276a1a`. Current control/AI origins, CSP and the sitewide design remain as prepared; no AWS service code, provider configuration or production package installation changed.
+
+A fresh unlisted public room and its normal invitation connected two in-app browser tabs. Four synthetic messages appeared 4, 3, 2, 1. At 390 by 844 pixels, a new arrival preserved the unsent draft, cursor, focus and input position with zero vertical movement. The pending count became one; Back to latest revealed the first row at 20.08 pixels, cleared the count and retained the draft. Document width was 390 pixels; feed client/scroll widths both 358. Both participants left, test tabs closed and the viewport was reset. This was a frontend/chat trial, without a public programme-media claim.
+
+Separate design and adversarial Editor reviews cleared actual desktop/390-pixel component output and final local-peer screenshots/text for reading, chronology and editor layout. Static visual review only: temporal human watching and listening were not reviewed; physical devices and actual AI/football quality remain open.
+
+The separate unpublished audio-priority candidate remains separate. This frontend release does not close physical phone, separate-home network, physical listening, full-event endurance, AI/editorial quality or owner-enjoyment acceptance. Raw invitations, private room identities, participant content and private diagnostics are not retained here.
+
+The [public frontend screenshot](../assets/readme/newest-first-live.jpg) contains only the synthetic release-check messages and draft; no invitation, room identifier or participant identity is shown.

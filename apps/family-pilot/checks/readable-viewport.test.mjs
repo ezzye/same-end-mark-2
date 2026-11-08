@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {build} from 'esbuild';
-const b=await build({entryPoints:['src/readable-viewport.ts'],bundle:true,format:'esm',platform:'node',write:false});const {readableViewport,correctReadableScroll,visibleMediaFraction}=await import('data:text/javascript;base64,'+Buffer.from(b.outputFiles[0].text).toString('base64'));
+const b=await build({stdin:{contents:"export * from './src/readable-viewport';export {createRoomComposerLayout} from './src/room-composer-layout';",resolveDir:process.cwd(),sourcefile:'readable-viewport-test.ts',loader:'ts'},bundle:true,format:'esm',platform:'node',write:false});const {readableViewport,correctReadableScroll,visibleMediaFraction,createRoomComposerLayout}=await import('data:text/javascript;base64,'+Buffer.from(b.outputFiles[0].text).toString('base64'));
 function fixture({sticky=true,scoreTop=0,scoreHeight=80,nested=false,smooth=false}={}){let y=0;const scrollRequests=[];const score={getBoundingClientRect:()=>({top:scoreTop,bottom:scoreTop+scoreHeight,height:scoreHeight})},view={innerHeight:800,getComputedStyle:el=>el===score?{position:sticky?'sticky':'static'}:{overflowY:nested?'auto':'visible',scrollBehavior:smooth?'smooth':'auto'},scrollBy(options,d){scrollRequests.push(options);if(!smooth||options?.behavior==='instant')y+=typeof options==='object'?options.top:d}},doc={defaultView:view,getElementById:()=>score},container={ownerDocument:doc,scrollHeight:1000,clientHeight:400,scrollTop:0,getBoundingClientRect:()=>({top:40,bottom:440})};return{container,view,scrollRequests,get y(){return y}}}
 test('only a stuck, visible scoreboard reduces the readable height',()=>{for(const options of [{sticky:false},{scoreTop:30},{scoreHeight:0}])assert.equal(readableViewport(fixture(options).container).top,0);for(const height of [40,150,900]){const v=readableViewport(fixture({scoreHeight:height}).container);assert.equal(v.top,Math.min(height,800));assert.equal(v.height,800-v.top)}});
 test('nested surface is intersected and correction uses that surface',()=>{const f=fixture({nested:true,scoreHeight:100}),b=readableViewport(f.container);assert.deepEqual([b.top,b.bottom,b.height],[100,440,340]);correctReadableScroll(f.container,{getBoundingClientRect:()=>({top:70-f.container.scrollTop,bottom:200-f.container.scrollTop})});assert.equal(f.container.scrollTop,-30);assert.equal(f.y,0)});
@@ -23,4 +23,50 @@ test('readable correction finishes immediately despite a smooth root scrolling p
  assert.equal(f.y,-70,'the geometry recheck must observe a completed correction');
  assert.equal(target.getBoundingClientRect().top,80);
  assert.deepEqual(f.scrollRequests,[{left:0,top:-70,behavior:'instant'}]);
+});
+
+function composerFixture({sidebar=false,pinned=true,visualTop=0,visualHeight=800,nested=false,partial=false}={}){
+ let y=0,display='block';
+ const input={},composer={contains:node=>node===input,getBoundingClientRect:()=>({top:pinned?visualTop+40:visualTop+200,bottom:(pinned?visualTop+40:visualTop+200)+100,left:sidebar?0:partial?250:0,right:sidebar?180:390,width:sidebar?180:partial?140:390,height:100})};
+ const view={innerWidth:390,innerHeight:800,visualViewport:{offsetTop:visualTop,offsetLeft:0,height:visualHeight,width:390},getComputedStyle:node=>node===composer?{position:'sticky',top:(visualTop+40)+'px',display,visibility:'visible',opacity:'1'}:{overflowY:nested?'auto':'visible'},scrollBy:options=>{y+=options.top}};
+ const container={ownerDocument:{defaultView:view,getElementById:id=>id==='room-composer'?composer:null},scrollHeight:1200,clientHeight:nested?300:1200,scrollTop:0,getBoundingClientRect:()=>({top:visualTop+20,bottom:visualTop+500,left:sidebar?200:0,right:390,width:sidebar?190:390,height:480})};
+ return {container,view,composer,input,get y(){return y},hide(){display='none'}};
+}
+
+test('only the stuck composer spanning the stream reduces its readable top; desktop sidebar and in-flow editor do not',()=>{
+ const mobile=composerFixture();assert.deepEqual([readableViewport(mobile.container).top,readableViewport(mobile.container).bottom],[140,800]);
+ const sidebar=composerFixture({sidebar:true});assert.equal(readableViewport(sidebar.container).top,0);assert.equal(readableViewport(sidebar.container).occlusions.length,0);
+ const flowing=composerFixture({pinned:false});assert.equal(readableViewport(flowing.container).top,0);
+ mobile.hide();assert.equal(readableViewport(mobile.container).top,0);
+});
+
+test('the composer remains its own valid focus target while a partial overlay stays local',()=>{
+ const f=composerFixture();assert.equal(readableViewport(f.container,false,f.input).top,0);assert.equal(readableViewport(f.container,false,f.composer).top,0);
+ const partial=composerFixture({partial:true}),bounds=readableViewport(partial.container);assert.equal(bounds.top,0);assert.equal(bounds.occlusions.length,1);
+ assert.equal(visibleMediaFraction({left:0,right:200,top:40,bottom:140},bounds),1,'a partial editor must not remove readable content beside it');
+});
+
+test('software-keyboard visual viewport bounds and pinned editor produce the real visible reading area',()=>{
+ const f=composerFixture({visualTop:120,visualHeight:330}),bounds=readableViewport(f.container);
+ assert.deepEqual([bounds.top,bounds.bottom,bounds.height,bounds.left,bounds.right],[260,450,190,0,390]);
+ correctReadableScroll(f.container,{getBoundingClientRect:()=>({top:220-f.y,bottom:320-f.y,left:0,right:390})});assert.equal(f.y,-40,'owned reveal clears the bar rather than using the layout viewport top');
+ const nested=composerFixture({visualTop:120,visualHeight:330,nested:true});assert.deepEqual([readableViewport(nested.container).top,readableViewport(nested.container).bottom],[260,450]);
+});
+
+test('visual viewport horizontal panning preserves visible bounds and clips a nested surface',()=>{
+ const f=composerFixture({sidebar:true});f.view.visualViewport={offsetTop:50,offsetLeft:100,height:300,width:200};
+ const bounds=readableViewport(f.container);assert.deepEqual([bounds.left,bounds.right,bounds.top,bounds.bottom],[100,300,50,350]);
+});
+
+test('the first Latest correction refreshes a newly stuck scoreboard before the queued animation frame',()=>{
+ let stuck=false,y=0,next=0;const frames=new Map(),properties=new Map(),writes=[],scrolls=[];
+ const score={getBoundingClientRect:()=>({top:stuck?0:50,bottom:stuck?80:130,height:80})};
+ const composer={style:{getPropertyValue:key=>properties.get(key)||'',getPropertyPriority:()=>'',setProperty(key,value){properties.set(key,value);writes.push(value)},removeProperty:key=>properties.delete(key)},contains:()=>false,getBoundingClientRect(){const top=Number.parseFloat(properties.get('--composer-sticky-top')||'0');return {top,bottom:top+100,left:0,right:390,width:390,height:100}}};
+ const view=new EventTarget();Object.assign(view,{innerWidth:390,innerHeight:800,requestAnimationFrame:fn=>{const id=++next;frames.set(id,fn);return id},cancelAnimationFrame:id=>frames.delete(id),getComputedStyle:node=>node===score?{position:'sticky'}:node===composer?{position:'sticky',top:properties.get('--composer-sticky-top')||'0px'}:{overflowY:'visible'},scrollBy:options=>{scrolls.push(options);y+=options.top}});
+ const doc={defaultView:view,getElementById:id=>id==='scoreboard'?score:id==='room-composer'?composer:null};composer.ownerDocument=doc;
+ const container={ownerDocument:doc,scrollHeight:1400,clientHeight:1400,getBoundingClientRect:()=>({top:-y,bottom:1400-y,left:0,right:390})},target={getBoundingClientRect:()=>({top:-y,bottom:60-y,left:0,right:390,width:390,height:60})};
+ const layout=createRoomComposerLayout(composer);assert.equal(properties.get('--composer-sticky-top'),'0px');stuck=true;view.dispatchEvent(new Event('scroll'));assert.equal(frames.size,1);
+ correctReadableScroll(container,target);
+ assert.equal(properties.get('--composer-sticky-top'),'80px');assert.equal(target.getBoundingClientRect().top,composer.getBoundingClientRect().bottom);assert.deepEqual(scrolls,[{left:0,top:-180,behavior:'instant'}]);
+ const position=y,count=writes.length;for(const fn of frames.values())fn();frames.clear();assert.equal(y,position);assert.equal(writes.length,count,'flushing deferred work must not move the offset after correction');layout.dispose();
 });
