@@ -4,8 +4,8 @@ import { createExperimentalNativeAudio, type NativeAudioSnapshot } from './exper
 import { LIVE_AUDIO_MIME, LIVE_AUDIO_WINDOW, type LiveAudioHead } from './live-audio-contract';
 import type { ObjectDescriptorV2 } from './contracts-v2';
 /** Buffer before a new live start; keep enough behind the head for stable playback. */
-export const LIVE_AUDIO_START_RESERVE_SECONDS = 2.5;
-export const LIVE_AUDIO_RETURN_CUSHION_SECONDS = 2.5;
+export const LIVE_AUDIO_START_RESERVE_SECONDS = 3.5;
+export const LIVE_AUDIO_RETURN_CUSHION_SECONDS = 3.5;
 export function liveReturnPosition(start:number,end:number):number {
     if(!Number.isFinite(start)||!Number.isFinite(end)||start<0||end<start)throw Error('Invalid live audio range');
     return Math.max(start,end-LIVE_AUDIO_RETURN_CUSHION_SECONDS);
