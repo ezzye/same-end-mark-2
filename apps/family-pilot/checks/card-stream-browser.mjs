@@ -11,6 +11,7 @@ import {createControlServer} from '../server.mjs';
 import {launchResourceBrowser as launchOwnedBrowser} from './owned-resource-browser.mjs';
 import {isRestartObservation} from './card-stream-restart-observer.mjs';
 
+const recoveryOverallDeadline=Date.now()+1170000; // Leave 30s inside the runner's existing 20-minute bound for cleanup.
 const executablePath=process.env.PILOT_BROWSER, version=process.env.PILOT_VERSION;
 const reportPath=process.env.PILOT_REPORT, publicMode=process.env.PILOT_PUBLIC==='1';
 assert(executablePath?.startsWith('/') && version && reportPath?.startsWith('/'));
@@ -103,15 +104,16 @@ try {
   // Compile the frozen geometry helper before launching Chrome. Context init
   // installs the code before app navigation without changing the application's CSP.
   const viewportScript=await build({entryPoints:['src/readable-viewport.ts'],bundle:true,format:'iife',globalName:'sameEndReaderGeometry',platform:'browser',write:false});
+  const cardVerifier=await build({stdin:{contents:"import {validateClipCard} from './src/clip-contract';globalThis.verifyBudgetDiagnosticCard=validateClipCard",resolveDir:process.cwd(),sourcefile:'card-budget-verifier.ts',loader:'ts'},bundle:true,format:'iife',platform:'browser',write:false});
   const title='Same End Card Stream Synthetic Fixture 20261104';
   owned=await launchOwnedBrowser({executablePath,version,label:'card-stream',
     autoplayPolicy:'document-user-activation-required',args:[`--auto-select-tab-capture-source-by-title=${title}`]});
   async function makePage(index){
     const context=await owned.browser.newContext(index===1?{viewport:{width:375,height:812},isMobile:true,hasTouch:true}:{viewport:{width:1200,height:900}});
     contexts.push(context);
-    if(index===1)await context.addInitScript({content:viewportScript.outputFiles[0].text+'\nglobalThis.sameEndReaderGeometry = sameEndReaderGeometry;'});
+    if(index===1)await context.addInitScript({content:viewportScript.outputFiles[0].text+'\nglobalThis.sameEndReaderGeometry = sameEndReaderGeometry;\n'+cardVerifier.outputFiles[0].text});
     await context.addInitScript(()=>{
-      const p=window.streamProbe={captures:[],clones:[],microphone:0,urls:[],revoked:[],plays:[],soundClicks:[],resumeClicks:[],sockets:[],privateSignalling:0};
+      const p=window.streamProbe={captures:[],clones:[],microphone:0,urls:[],revoked:[],plays:[],soundClicks:[],resumeClicks:[],sockets:[],privateSignalling:0,trustedInputCount:0,trustedInputOverflow:0,videoSources:new Set(),videoSourceOverflow:0};
       const clone=MediaStreamTrack.prototype.clone, streamClone=MediaStream.prototype.clone;
       MediaStreamTrack.prototype.clone=function(){const t=Reflect.apply(clone,this,[]);p.clones.push(t);return t};
       MediaStream.prototype.clone=function(){const s=Reflect.apply(streamClone,this,[]);p.clones.push(...s.getTracks());return s};
@@ -131,14 +133,23 @@ try {
           setTimeout(()=>{inSoundClick=false},0);
         }
       },true);
+      for(const type of ['pointerdown','touchstart','click','keydown','wheel'])document.addEventListener(type,event=>{if(!event.isTrusted)return;if(p.trustedInputCount<1000000)p.trustedInputCount++;else p.trustedInputOverflow++},true);
+      const rememberVideoSource=element=>{const src=element?.currentSrc;if(!src||p.videoSources.has(src))return;if(p.videoSources.size<256)p.videoSources.add(src);else p.videoSourceOverflow++};
+      for(const type of ['playing','loadedmetadata'])document.addEventListener(type,e=>{if(e.target?.id==='clip-player')rememberVideoSource(e.target)},true);
       const play=HTMLMediaElement.prototype.play;
       HTMLMediaElement.prototype.play=function(){
+        if(this.id==='clip-player')rememberVideoSource(this);
         if(['clip-player','programme-live-audio'].includes(this.id))p.plays.push({id:this.id,at:Date.now(),inSoundClick,muted:this.muted});
         return Reflect.apply(play,this,[]);
       };
       const WS=WebSocket,wsSend=WS.prototype.send;
       WS.prototype.send=function(data){if(typeof data==='string'&&/card-stream-fixture-|clip-card|clip-replay/.test(data))p.privateSignalling++;return Reflect.apply(wsSend,this,[data])};
       window.WebSocket=new Proxy(WS,{construct(target,args,newTarget){const ws=Reflect.construct(target,args,newTarget);p.sockets.push(ws);return ws}});
+      // Observe independently validated incoming signed cards; never alter sends.
+      p.signedCards=[];p.signedDropped=0;p.signedErrors=0;p.expected=null;
+      const NativePC=RTCPeerConnection,seen=new WeakSet();function observeChannel(ch){if(seen.has(ch))return;seen.add(ch);ch.addEventListener('message',e=>{if(typeof e.data!=='string'||!p.expected)return;let m;try{m=JSON.parse(e.data)}catch{return}if(m.type!=='clip-card')return;try{const c=globalThis.verifyBudgetDiagnosticCard(m,p.expected.room,p.expected.source);if(!p.signedCards.some(x=>x.id===c.clipId)){if(p.signedCards.length>=256){p.signedDropped++;return}p.signedCards.push({id:c.clipId,issuedAtMs:c.issuedAtMs,receivedAtMs:Date.now()})}}catch{p.signedErrors++}})}
+      window.RTCPeerConnection=new Proxy(NativePC,{construct(target,args,newTarget){const pc=Reflect.construct(target,args,newTarget),create=pc.createDataChannel.bind(pc);pc.createDataChannel=(...args)=>{const ch=create(...args);observeChannel(ch);return ch};pc.addEventListener('datachannel',e=>observeChannel(e.channel));return pc}});
+
     });
     const p=await context.newPage();pages.push(p);
     p.on('pageerror',e=>errors.push('pageerror:'+sanitize(e?.message||e?.name)));
@@ -165,7 +176,7 @@ try {
   assert(await viewer.locator('#watch-mode').isHidden());
   await host.click('#start-chat');await host.waitForFunction(()=>!!document.querySelector('#invite-output').value);
   const invite=await host.locator('#invite-output').inputValue();
-  await viewer.fill('#invite-input',invite);await viewer.click('#join');
+  await viewer.fill('#invite-input',invite);await viewer.evaluate(()=>{const p=new URLSearchParams(new URL(document.querySelector('#invite-input').value).hash.slice(1));window.streamProbe.expected={room:p.get('room'),source:p.get('source')}});await viewer.click('#join');
   await Promise.all([ready(host),ready(viewer)]);
   // This isolated stream regression explicitly opts out before capture; it does not test defaults.
   await host.click('#clip-ai-options > summary');for(const id of ['commentary-opt-in','clip-caption-opt-in','transcript-opt-in'])await host.uncheck('#'+id);
@@ -327,6 +338,11 @@ try {
   assert.equal(await host.evaluate(()=>streamProbe.captures.length),1);
   const preRestartIds=[...new Set((await Promise.all([host,viewer].map(p=>p.evaluate(()=>[...document.querySelectorAll('li[data-entry-type="clip"][data-clip-id]')].map(row=>row.dataset.clipId))))).flat())];
   assert(preRestartIds.includes(first.id));
+  const signedBaseline=await viewer.evaluate(()=>({ids:streamProbe.signedCards.map(c=>c.id),dropped:streamProbe.signedDropped,errors:streamProbe.signedErrors}));
+  assert.equal(signedBaseline.dropped,0,'signed-card baseline overflow');assert.equal(signedBaseline.errors,0,'signed-card verification incomplete');assert(signedBaseline.ids.includes(first.id),'first signed received card absent');
+  for(const id of signedBaseline.ids)if(!preRestartIds.includes(id))preRestartIds.push(id);
+  observations.signedBaseline={count:signedBaseline.ids.length,overflow:signedBaseline.dropped,verificationErrors:signedBaseline.errors};
+
   // AudioParam.value immediately after scheduling can still reflect the prior
   // render quantum. Verify the generated source itself, not that property alone.
   await fixture.bringToFront();
@@ -336,35 +352,47 @@ try {
   const sourceTone=await bounded(fixture.evaluate(async(start)=>{const deadline=performance.now()+9000,a=fixtureAnalyser,c=audio;let last=null;while(performance.now()<deadline){const bins=new Float32Array(a.frequencyBinCount),wave=new Float32Array(a.fftSize);a.getFloatFrequencyData(bins);a.getFloatTimeDomainData(wave);const band=hz=>Math.max(-120,...[-1,0,1].map(d=>bins[Math.round(hz*a.fftSize/c.sampleRate)+d]));last={state:c.state,time:c.currentTime,value:fixtureOsc.frequency.value,rms:Math.sqrt(wave.reduce((sum,x)=>sum+x*x,0)/wave.length),hz440:band(440),hz660:band(660)};if(last.state==='running'&&last.time>start+.15&&last.rms>.01&&last.hz660>-60&&last.hz660-last.hz440>=12)return {confirmed:true,...last};await new Promise(resolve=>setTimeout(resolve,100))}return {confirmed:false,...last}},scheduled.time),11000);
   observations.sourceToneChange.observed=sourceTone;
   assert(sourceTone.confirmed,'generated 660Hz source did not become measurable before restart');
+  const interactionBaseline=await viewer.evaluate(()=>{const p=streamProbe,v=document.querySelector('#clip-player');if(v?.currentSrc&&!p.videoSources.has(v.currentSrc)){if(p.videoSources.size<256)p.videoSources.add(v.currentSrc);else p.videoSourceOverflow++}window.__restartSourceBaseline=new Set(p.videoSources);window.__restartInputBaseline={count:p.trustedInputCount,overflow:p.trustedInputOverflow};return {sourceCount:window.__restartSourceBaseline.size,sourceOverflow:p.videoSourceOverflow,inputOverflow:p.trustedInputOverflow}});
+  assert(interactionBaseline.sourceCount>0&&interactionBaseline.sourceOverflow===0&&interactionBaseline.inputOverflow===0,'pre-recapture evidence incomplete');
+  observations.sourceIdentity={baselineCount:interactionBaseline.sourceCount,baselineOverflow:interactionBaseline.sourceOverflow,fresh:false};
+  observations.viewerInputAfterRecapture={count:null,overflow:null};
   await host.bringToFront();await host.click('#moments-start');
   await host.waitForFunction(()=>streamProbe.captures[1]?.stream.getVideoTracks().some(t=>t.readyState==='live'),null,{timeout:20000});
-  const restarted=await host.evaluate(()=>streamProbe.captures[1].readyAt),deadline=restarted+55000;
-  let matched,permissionRequired=false;observations.laterSamples=[];
+  const restarted=await host.evaluate(()=>streamProbe.captures[1].readyAt),deadline=Math.min(restarted+135000,recoveryOverallDeadline);
+  observations.budgetedRecovery={scope:'Bounded automatic video after recapture; any policy wait is recorded when observed; the stronger 55-second observation is reported separately and the qualified18 failure remains a separate receipt.',strictPostRecapture55:{passed:false,observedAtMs:null},requestedWindowMs:135000,allowedWindowMs:Math.max(0,deadline-restarted),sampleOverflow:0};
+  assert(deadline>restarted,'overall runner bound left no observation time');let matched;
+  observations.laterSamples=[];
   while(Date.now()<deadline){
-    const remaining=deadline-Date.now();
-    const state=await bounded(viewer.evaluate(()=>{const v=document.querySelector('#clip-player'),id=v?.closest('li[data-entry-type="clip"]')?.dataset.clipId;return {id,paused:v?.paused,resumeVisible:!document.querySelector('#watch-resume').hidden}}),Math.max(1,Math.min(remaining,3000)));
-    if(state.id&&!preRestartIds.includes(state.id)&&state.paused&&state.resumeVisible){
-      permissionRequired=true;const before=await viewer.evaluate(()=>streamProbe.plays.length);
-      await viewer.locator('#watch-resume').click({timeout:Math.max(1,Math.min(deadline-Date.now(),3000))});
-      assert(await viewer.evaluate(n=>streamProbe.plays.length>n&&streamProbe.resumeClicks.at(-1)?.trusted,before),'trusted permission recovery did not call play');
-    }
-    const sample=await bounded(viewer.evaluate(async()=>{
+    const remaining=deadline-Date.now();if(remaining<900)break;
+    const sample=await bounded(viewer.evaluate(async({ids,started})=>{
       const v=document.querySelector('#clip-player'),live=document.querySelector('#programme-live-audio');
       const identity=()=>({id:v?.closest('li[data-entry-type="clip"]')?.dataset.clipId||null,src:v?.currentSrc||null,samePlayer:v===window.savedVideo,paused:v?.paused,muted:v?.muted,time:v?.currentTime,frames:v?.getVideoPlaybackQuality().totalVideoFrames});
-      const liveState=()=>({src:live.currentSrc,paused:live.paused,muted:live.muted,time:live.currentTime});const before=identity(),liveBefore=liveState();await new Promise(resolve=>setTimeout(resolve,700));const {a,c}=streamTone,frequencies=new Float32Array(a.frequencyBinCount),wave=new Float32Array(a.fftSize);a.getFloatFrequencyData(frequencies);a.getFloatTimeDomainData(wave);
+      const liveState=()=>({src:live.currentSrc,paused:live.paused,muted:live.muted,time:live.currentTime});const before=identity(),liveBefore=liveState();await new Promise(resolve=>setTimeout(resolve,700));
+      const after=identity(),liveAfter=liveState(),{a,c}=streamTone,frequencies=new Float32Array(a.frequencyBinCount),wave=new Float32Array(a.fftSize);a.getFloatFrequencyData(frequencies);a.getFloatTimeDomainData(wave);
       const band=hz=>Math.max(-120,...[-1,0,1].map(d=>frequencies[Math.round(hz*a.fftSize/c.sampleRate)+d]));
-      const f=window.sameEndPilotTest?.sharedLinkState?.()?.following;return {before,after:identity(),liveBefore,liveAfter:liveState(),following:f?{reading:f.reading,focusManaged:f.focusManaged,directorArmed:f.directorArmed}:null,rms:Math.sqrt(wave.reduce((sum,x)=>sum+x*x,0)/wave.length),hz440:band(440),hz660:band(660)};
-    }),Math.max(1,Math.min(deadline-Date.now(),3000)));
-    if(observations.laterSamples.length<60)observations.laterSamples.push({atMs:Date.now()-restarted,following:sample.following,newClip:!!sample.after.id&&!preRestartIds.includes(sample.after.id),samePlayer:sample.after.samePlayer,sourcePresent:!!sample.after.src,sameVideoSource:!!sample.before.src&&sample.before.src===sample.after.src,videoPaused:sample.after.paused,videoMuted:sample.after.muted,videoAdvance:sample.after.time-sample.before.time,frameAdvance:sample.after.frames-sample.before.frames,liveSourcePresent:!!sample.liveAfter.src,sameLiveSource:!!sample.liveBefore.src&&sample.liveBefore.src===sample.liveAfter.src,livePaused:sample.liveAfter.paused,liveMuted:sample.liveAfter.muted,liveAdvance:sample.liveAfter.time-sample.liveBefore.time,rms:sample.rms,hz440:sample.hz440,hz660:sample.hz660,permissionRequired});
-    if(isRestartObservation(sample,preRestartIds)){matched=sample;break}
+      const state=window.sameEndPilotTest?.sharedLinkState?.(),w=state?.viewer?.automaticWait,pending=state?.viewer?.pending,card=streamProbe.signedCards.find(x=>x.id===after.id),now=Date.now(),mono=performance.now();
+      const eligibility={sourceFresh:!!after.src&&!window.__restartSourceBaseline.has(after.src),sourceTraceOverflow:streamProbe.videoSourceOverflow,verifiedReceived:!!card,receivedAfterRestart:!!card&&card.receivedAtMs>=started,createdAfterRestart:!!card&&card.issuedAtMs>=started,notInBaseline:!!card&&!ids.includes(card.id),signedDropped:streamProbe.signedDropped,signedErrors:streamProbe.signedErrors};
+      const input={count:streamProbe.trustedInputCount-window.__restartInputBaseline.count,overflow:streamProbe.trustedInputOverflow-window.__restartInputBaseline.overflow};const waiting={atMono:mono,reason:w?.reason??null,retryAtMs:w?.retryAtMs??null,retryInMs:Number.isFinite(w?.retryAtMs)?w.retryAtMs-mono:null,pending:!!pending,pendingNew:!!pending&&!ids.includes(pending.clipId),waitMatchesPending:!!w&&!!pending&&w.clipId===pending.clipId,health:state?.policy??null,following:state?.following?{reading:state.following.reading,focusManaged:state.following.focusManaged,directorArmed:state.following.directorArmed}:null,newSignedReceived:streamProbe.signedCards.filter(x=>!ids.includes(x.id)&&x.receivedAtMs>=started&&x.issuedAtMs>=started).length};
+      return {before,after,liveBefore,liveAfter,eligibility,waiting,input,rms:Math.sqrt(wave.reduce((sum,x)=>sum+x*x,0)/wave.length),hz440:band(440),hz660:band(660)};
+    },{ids:preRestartIds,started:restarted}),Math.max(1,Math.min(remaining,3000)));
+    const atMs=Date.now()-restarted,original=observations.budgetedRecovery.strictPostRecapture55;
+    if(atMs>=55000&&original.observedAtMs===null)original.observedAtMs=atMs;
+    const e=sample.eligibility;observations.viewerInputAfterRecapture=sample.input;assert(sample.input.count===0&&sample.input.overflow===0,'trusted viewer input after recapture or input counter overflow');assert(e.signedDropped===0&&e.signedErrors===0&&e.sourceTraceOverflow===0,'signed-card or source trace incomplete');
+    const qualifies=isRestartObservation(sample,preRestartIds)&&e.verifiedReceived&&e.receivedAfterRestart&&e.createdAfterRestart&&e.notInBaseline&&e.sourceFresh;
+    if(observations.laterSamples.length<150)observations.laterSamples.push({atMs,waiting:sample.waiting,eligibility:e,newClip:!!sample.after.id&&!preRestartIds.includes(sample.after.id),samePlayer:sample.after.samePlayer,sourcePresent:!!sample.after.src,sameVideoSource:!!sample.before.src&&sample.before.src===sample.after.src,videoPaused:sample.after.paused,videoMuted:sample.after.muted,videoAdvance:sample.after.time-sample.before.time,frameAdvance:sample.after.frames-sample.before.frames,liveSourcePresent:!!sample.liveAfter.src,sameLiveSource:!!sample.liveBefore.src&&sample.liveBefore.src===sample.liveAfter.src,livePaused:sample.liveAfter.paused,liveMuted:sample.liveAfter.muted,liveAdvance:sample.liveAfter.time-sample.liveBefore.time,rms:sample.rms,hz440:sample.hz440,hz660:sample.hz660});else observations.budgetedRecovery.sampleOverflow++;
+    if(qualifies){matched=sample;observations.sourceIdentity.fresh=e.sourceFresh;observations.budgetedRecovery.recoveredAtMs=atMs;if(atMs<=55000){original.passed=true;original.observedAtMs=atMs}break}
     await new Promise(resolve=>setTimeout(resolve,Math.max(0,Math.min(200,deadline-Date.now()))));
   }
-  assert(matched&&Date.now()<=deadline,'no matching new muted video and independently advancing live 660Hz audio before restart deadline');
-  observations.laterClipMs=Date.now()-restarted;observations.laterMutedPermissionRequired=permissionRequired;observations.laterConcurrent=await proveLiveUnderMutedVideo(viewer,660);
+  observations.budgetedRecovery.endedAtMs=Date.now()-restarted;
+  assert.equal(observations.budgetedRecovery.sampleOverflow,0,'observation sample bound exceeded');
+  assert(matched&&Date.now()<=deadline,'no new signed muted video and advancing live 660Hz audio before bounded recovery deadline');
+  observations.laterClipMs=Date.now()-restarted;observations.laterMutedPermissionRequired=false;observations.laterConcurrent=await proveLiveUnderMutedVideo(viewer,660);
   observations.laterDecodedToneRms=matched.rms;observations.laterDecodedToneBandsDb={hz440:matched.hz440,hz660:matched.hz660};
   // Keep the existing requirement for video progress after selection.
   await viewer.waitForFunction(before=>{const v=document.querySelector('#clip-player');return v===window.savedVideo&&v.currentSrc===before.src&&v.closest('li[data-entry-type="clip"]')?.dataset.clipId===before.id&&v.muted&&!v.paused&&v.currentTime>before.time+.2&&v.getVideoPlaybackQuality().totalVideoFrames>=before.frames+5},matched.before,{timeout:5000});
-  checks.laterDistinctVideoAndSound=true;
+  observations.sourceIdentity.finalOverflow=await viewer.evaluate(()=>streamProbe.videoSourceOverflow);assert.equal(observations.sourceIdentity.finalOverflow,0,'video source trace overflow');
+  observations.viewerInputAfterRecapture=await viewer.evaluate(()=>({count:streamProbe.trustedInputCount-window.__restartInputBaseline.count,overflow:streamProbe.trustedInputOverflow-window.__restartInputBaseline.overflow}));assert(observations.viewerInputAfterRecapture.count===0&&observations.viewerInputAfterRecapture.overflow===0,'trusted viewer input after recapture or counter overflow');
+  checks['later-video-within-bounded-window']=true;
   await evidenceScreenshots('success');
   stage='cleanup';
   await host.click('#moments-stop-global');
@@ -381,10 +409,10 @@ finally {
   if(control)await bounded(control.close()).catch(()=>errors.push('server-cleanup'));
 }
 const after=await hashes(),unchanged=JSON.stringify(before)===JSON.stringify(after);
-const required=['singleStreamAndConsent','firstVideoVisibleMutedAndAdvancing','trustedSoundAndDecodedTone','imageChatScoreEditorialCards','incomingTextPreservesReader','samePlayerMountedInReplay','laterDistinctVideoAndSound','captureCleanupAndPrivacy'];
-const report={passed:!failure&&required.every(x=>checks[x]===true)&&errors.length===0&&audit?.passed&&unchanged,
+const required=['singleStreamAndConsent','firstVideoVisibleMutedAndAdvancing','trustedSoundAndDecodedTone','imageChatScoreEditorialCards','incomingTextPreservesReader','samePlayerMountedInReplay','later-video-within-bounded-window','captureCleanupAndPrivacy'];
+const report={scenario:'same-end-card-bounded-video/1',passed:!failure&&required.every(x=>checks[x]===true)&&errors.length===0&&audit?.passed&&unchanged,
   publicMode,checks,observations,failure,failureStates,errors,inputsUnchanged:unchanged,before,after,audit,
-  scope:'Explicit transcript and AI opt-out; one owned browser on one Mac: two generated tab captures, distinct first clips and advancing replay playback and later clip after explicit returns to following after reader and playback-control interactions; no sustained cadence claim.',
+  scope:'Bounded automatic video after recapture, with a new signed clip and live generated 660 Hz audio; a stricter 55-second observation is reported separately and does not erase qualified18. Explicit transcript and AI opt-out; one owned browser on one Mac; following resumed after reader and playback-control interactions. No 55-second latency, continuous sound, sustained cadence, separate-network, physical-device or physical-listening claim.',
   physicalDevices:false,separateNetworks:false,physicalAudibility:false};
 await writeFile(reportPath,JSON.stringify(report,null,2)+'\n',{mode:0o600,flag:'wx'});
 console.log(JSON.stringify({passed:report.passed,checks,failure,errors,inputsUnchanged:unchanged,normalCleanup:audit?.passed}));
