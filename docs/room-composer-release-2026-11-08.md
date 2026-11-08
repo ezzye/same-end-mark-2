@@ -28,3 +28,7 @@ Independent review found a reader-priority issue: a pinned editor initially pref
 Publish only the frontend after the scoped checks and review. Keep exact current origins, CSP, pinned fonts/photos/speech assets and previous fingerprinted scripts. Use expected-head leases for source and static publishing refs; no AWS/service/provider changes are needed. Retain exact published hashes, Pages result and a normal public private-room frontend trial. Restore the prior index/manifest with a new non-force commit if rollback is required.
 
 The broader capture qualification limits from the [newest-first release](newest-first-release-2026-11-08.md) remain open. Physical phones/keyboards, separate networks, human listening and full-event acceptance are separate claims.
+
+## First CI attempt retained
+
+[Run 42518678067](https://github.com/ezzye/same-end-mark-2/actions/runs/42518678067), source `3e530a9e04892e7cea1f8055ef57f1e13aa1eeee`, passed type/build and 306 standard checks; three static-packaging checks failed because the test runner had not prepared the pinned speech-model parts. The native stage was not reached. The workflow now runs the existing checksum-pinned model preparation before building. No test predicate, application limit or browser/resource guard changed; the failed result remains retained.

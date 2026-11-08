@@ -45,6 +45,7 @@ jobs:
         timeout-minutes: 3
         run: |
           npm ci
+          npm run prepare:transcription -- --download
           npm run build
       - name: Types and applicable source regressions
         timeout-minutes: 4
