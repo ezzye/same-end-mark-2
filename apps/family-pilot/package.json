@@ -20,6 +20,7 @@
     "test:independent:unit": "node checks/independent-unit-suite.mjs",
     "test:stability": "node checks/stability-suite.mjs",
     "test:release": "node checks/release-browser.mjs",
+    "test:clip-resume": "node checks/clip-resume-browser.mjs",
     "test:picture-presets": "node checks/picture-presets-browser.mjs",
     "prepare:transcription": "node scripts/prepare-asr-model.mjs",
     "test:dense:convergence": "node --test checks/dense-room-convergence.test.mjs",

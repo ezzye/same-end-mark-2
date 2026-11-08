@@ -1,0 +1,21 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {installClipResumeWireObserver} from './clip-resume-wire-observer.mjs';
+function setup(options){
+ const old=[globalThis.RTCDataChannel,globalThis.RTCPeerConnection];
+ class Channel extends EventTarget{constructor(label){super();this.label=label;this.sent=[]}send(x){this.sent.push(x);return 'sent'}}
+ class PC extends EventTarget{createDataChannel(label){return new Channel(label)}}
+ globalThis.RTCDataChannel=Channel;globalThis.RTCPeerConnection=PC;
+ const observer=installClipResumeWireObserver(options);
+ return {observer,pc:()=>new RTCPeerConnection(),restore(){observer.close();[globalThis.RTCDataChannel,globalThis.RTCPeerConnection]=old}};
+}
+const hand=hash=>{const b=new Uint8Array(68);b[0]=19;b.set(new TextEncoder().encode('BitTorrent protocol'),1);for(let i=0;i<20;i++)b[28+i]=parseInt(hash.slice(i*2,i*2+2),16);return b};
+const request=(index)=>{const b=new Uint8Array(17),v=new DataView(b.buffer);v.setUint32(0,13);b[4]=6;v.setUint32(5,index);v.setUint32(13,16384);return b};
+const concat=(...items)=>{const b=new Uint8Array(items.reduce((n,x)=>n+x.length,0));let p=0;for(const x of items){b.set(x,p);p+=x.length}return b};
+const frame=(bytes,g=1)=>{const b=new Uint8Array(bytes.length+5);new DataView(b.buffer).setUint32(0,g);b.set(bytes,5);return b};
+const open=(pc,hash)=>{const c=pc.createDataChannel('control');c.send(JSON.stringify({op:'OPEN',slot:0,g:1,hash}));return pc.createDataChannel('slot-0')};
+test('fragmented handshake and multiple messages are reassembled without changing transport',()=>{const t=setup();try{const hash='ab'.repeat(20),ch=open(t.pc(),hash),all=concat(hand(hash),request(7),request(8)),a=frame(all.subarray(0,31)),b=frame(all.subarray(31,73)),c=frame(all.subarray(73));ch.send(a);ch.send(b);ch.send(c);const s=t.observer.snapshot();assert.deepEqual(s.errors,[]);assert.deepEqual(s.events.filter(x=>x.type==='request').map(x=>x.index),[7,8]);assert.equal(ch.sent[0],a);assert.equal(ch.sent[2],c)}finally{t.restore()}});
+test('same slot and generation on different peers retain separate identities',()=>{const t=setup();try{const a='ab'.repeat(20),b='cd'.repeat(20),one=open(t.pc(),a),two=open(t.pc(),b);one.send(frame(concat(hand(a),request(1))));two.send(frame(concat(hand(b),request(2))));const s=t.observer.snapshot(),r=s.events.filter(x=>x.type==='request');assert.deepEqual(s.errors,[]);assert.notEqual(r[0].pcId,r[1].pcId);assert.deepEqual(r.map(x=>x.hash),[a,b])}finally{t.restore()}});
+test('unknown OPEN, oversized frame and event overflow fail closed',()=>{for(const mode of ['unknown','oversize','overflow']){const t=setup({maxEvents:mode==='overflow'?1:20,maxBuffer:128});try{const pc=t.pc(),hash='ab'.repeat(20),ch=mode==='unknown'?pc.createDataChannel('slot-0'):open(pc,hash);if(mode==='oversize'){ch.send(frame(hand(hash)));const b=new Uint8Array(4);new DataView(b.buffer).setUint32(0,200);ch.send(frame(b))}else ch.send(frame(concat(hand(hash),request(1))));assert(t.observer.snapshot().errors.length>0,mode)}finally{t.restore()}}});
+test('a delayed message remains bound to its original OPEN and exposes partial bytes',()=>{const t=setup();try{const hash='ab'.repeat(20),ch=open(t.pc(),hash),all=concat(hand(hash),request(4));ch.send(frame(all.subarray(0,73)));assert(t.observer.snapshot().streams[0].buffered>0);t.observer.setPhase('later');ch.send(frame(all.subarray(73)));const r=t.observer.snapshot().events.find(x=>x.type==='request');assert.equal(r.openPhase,'initial');assert.equal(r.phase,'later');assert.equal(t.observer.snapshot().streams[0].buffered,0)}finally{t.restore()}});
+test('malformed slot frames, request lengths and FIN fail closed',()=>{for(const mode of ['string','short','kind','bad-request','bad-fin']){const t=setup();try{const hash='ab'.repeat(20),ch=open(t.pc(),hash);if(mode==='string')ch.send('oops');else if(mode==='short')ch.send(new Uint8Array(4));else if(mode==='kind'){const x=frame(Uint8Array.of(1));x[4]=4;ch.send(x)}else if(mode==='bad-fin'){const x=frame(Uint8Array.of(1));x[4]=1;ch.send(x)}else {const x=new Uint8Array(5);new DataView(x.buffer).setUint32(0,1);x[4]=6;ch.send(frame(concat(hand(hash),x)))}assert(t.observer.snapshot().errors.length>0,mode)}finally{t.restore()}}});

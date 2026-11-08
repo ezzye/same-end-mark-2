@@ -3,3 +3,13 @@
 const safetyHeld=new WeakSet<AbortSignal>();
 export function markAudioSafetyHold(signal:AbortSignal){safetyHeld.add(signal)}
 export function isAudioSafetyHold(signal:AbortSignal|undefined){return !!signal&&safetyHeld.has(signal)}
+
+// Reconnection is a distinct lifecycle event, never a generic abort waiver.
+const reconnecting=new WeakSet<AbortSignal>();
+export function markClipReconnect(signal:AbortSignal){reconnecting.add(signal)}
+export function isClipReconnect(signal:AbortSignal|undefined){return !!signal&&reconnecting.has(signal)}
+
+// Only the engine may classify an abort after excluding independent failures.
+const resumableErrors=new WeakSet<object>();
+export function markClipResumableError(error:object){resumableErrors.add(error)}
+export function isClipResumableError(error:unknown){return !!error&&typeof error==='object'&&resumableErrors.has(error)}

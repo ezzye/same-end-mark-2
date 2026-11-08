@@ -36,3 +36,13 @@ test('diagnostic snapshots keep expired metadata and do not load or remove disk 
  let notifications=0;f.room.attach({...f.context,changed:()=>notifications++});await new Promise(r=>setImmediate(r));notifications=0;const beforeReads=f.store.getReadCount(),beforeRows=f.store.rows.size,original=Date.now;
  try{Date.now=()=>card.expiresAtMs+1;const one=f.room.debugSnapshot(),two=f.room.debugSnapshot();assert.equal(one.totalCards,1);assert.equal(two.totalCards,1);assert.equal(one.cards[0].validNow,false);assert.equal(one.cards[0].disk.indexed,true);assert.equal(one.cards[0].disk.validNow,false);assert.equal(f.store.getReadCount(),beforeReads);assert.equal(f.store.rows.size,beforeRows);assert.equal(notifications,0);await new Promise(r=>setImmediate(r));assert.equal(f.store.getReadCount(),beforeReads);assert.equal(f.store.rows.size,beforeRows);assert.equal(notifications,0)}finally{Date.now=original;f.room.clear()}
 });
+
+test('peer staging commits to disk without disturbing an existing browser copy',async()=>{
+ const f=await setup(),source=createClipRoom(),sourceEngine=makeEngine();try{
+  await f.room.enableStorage();const existing=await f.room.publish('existing',[input('init',0,[1]),input('media',1,[2])],2000,new AbortController().signal);
+  source.attach({...f.context,engine:sourceEngine});const incoming=await source.publish('incoming',[input('init',0,[3]),input('media',1,[4])],2000,new AbortController().signal);
+  f.context.peers=()=>['peer'];f.engine.fetch=async(d,_peers,_signal,_progress,lease)=>{const bytes=sourceEngine.cache.get(d.infoHash).slice();lease.put(0,bytes);f.engine.cache.set(d.infoHash,bytes);return bytes};
+  f.room.receive('peer',JSON.stringify(incoming));f.room.receive('peer',JSON.stringify({type:'clip-have',clipIds:[incoming.clipId]}));
+  await f.room.download(incoming.clipId,new AbortController().signal);assert.equal(f.room.used,0);assert.equal(f.room.has(existing.clipId),true);assert.equal(f.room.has(incoming.clipId),true);assert.equal(f.store.rows.size,2);
+ }finally{source.clear();f.room.clear()}
+});
