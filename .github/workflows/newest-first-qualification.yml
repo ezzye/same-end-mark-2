@@ -31,6 +31,7 @@ jobs:
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
       PILOT_PUBLIC: '0'
       PILOT_AI_CHECK: '0'
+      PILOT_LOCAL_LOOPBACK: '1'
     steps:
       - name: Check out reviewed source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -145,7 +146,7 @@ jobs:
           // Only the new fixture's synthetic screenshots/text are uploaded. Existing
           // gates can include invitation UI in screenshots, so those remain local.
           for(const name of await readdir(raw))if(/^(?:1280-|390-|full-app-peer-stream)/.test(name)&&/\.(?:png|txt)$/.test(name))await copyFile(raw+'/'+name,out+'/'+name);
-          await writeFile(out+'/qualification-summary.json',JSON.stringify({passed:rows.every(r=>r.passed),gates:rows,sourceCommit:process.env.PILOT_SOURCE_SHA,limitations:'Chrome contexts and viewport simulation on one Mac runner. Native decoded media/PCM counters do not establish physical audibility, physical phone support or separate-network behaviour. Artefacts inherit the private repository ACL; no separate artefact privacy setting.'},null,2)+'\n');
+          await writeFile(out+'/qualification-summary.json',JSON.stringify({passed:rows.every(r=>r.passed),gates:rows,sourceCommit:process.env.PILOT_SOURCE_SHA,localLoopbackCandidatesEnabled:process.env.PILOT_LOCAL_LOOPBACK==='1',limitations:'Chrome contexts and viewport simulation on one Mac runner. Native decoded media/PCM counters do not establish physical audibility, physical phone support or separate-network behaviour. Artefacts inherit the private repository ACL; no separate artefact privacy setting.'},null,2)+'\n');
           await appendFile(process.env.GITHUB_STEP_SUMMARY,'## Newest-first qualification\n\n| Gate | Result |\n|---|---|\n'+rows.map(r=>'| '+r.name+' | '+(r.passed?'PASS':'FAIL / NOT REACHED')+' |').join('\n')+'\n\nReview the sanitised JSON reports, rendered synthetic text and screenshots. Missing reports remain failures. No deployment is performed by this workflow.\n');
           NODE
       - name: Retain evidence under private repository access
