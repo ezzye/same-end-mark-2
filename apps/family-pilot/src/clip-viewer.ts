@@ -20,7 +20,7 @@ export function createClipViewer(ctx:Context){
  let focusManaged=false,focusKey:string|undefined,lastEndedFocusKey:string|undefined;
  const completedFocus=new Map<string,{clipId:string;replayId?:string}>(),departedFocus=new Set<string>();
  function forgetCompletedFor(id:string){for(const [key,item] of completedFocus)if(item.clipId===id){completedFocus.delete(key);departedFocus.delete(key)}if(lastEndedFocusKey&&!completedFocus.has(lastEndedFocusKey))lastEndedFocusKey=undefined}
- let epoch=0, enabled=false, mode:Mode='pictures', suspended=false, held=false, automaticHeld=false, manualHold=false, paused=false, blocked=false, userPaused=false;
+ let epoch=0, enabled=false, mode:Mode='pictures', suspended=false, held=false, preservingAudioHold=false, automaticHeld=false, manualHold=false, paused=false, blocked=false, userPaused=false;
  let active:{request:Request;abort:AbortController;local:boolean;idleTimer?:ReturnType<typeof setTimeout>;totalTimer?:ReturnType<typeof setTimeout>;expiryTimer?:ReturnType<typeof setTimeout>}|undefined, pending:Request|undefined, scheduled=false;
  let ready:{request:Request;card:ClipCard;signature:string;stamp:number;chunks:Uint8Array[];timer:ReturnType<typeof setTimeout>}|undefined;
  let current:{id:string;origin:'auto'|'manual';replay?:ReplayCue;presentation?:ReplayCue;url:string;programmeToken?:number;expires:number;timer:ReturnType<typeof setTimeout>;handlers:Array<[string,EventListener]>;promote:()=>void;canPromote:()=>boolean}|undefined;
@@ -217,19 +217,36 @@ export function createClipViewer(ctx:Context){
  }
  return {
   start(selected:Mode){focusManaged=false;focusKey=undefined;lastEndedFocusKey=undefined;completedFocus.clear();departedFocus.clear();manualHold=false;invalidate();newestAutomatic=-Infinity;enabled=true;mode=selected;suspended=false;paused=false;blocked=false;userPaused=false;seen=new Set();consumed=new Set();replayConsumed.clear();failed.clear();say(selected==='highlights'?'Watching the latest highlights automatically.':'Pictures are on; choose clips in the timeline.');observe();notify()},
-  stop(){ctx.discardResume?.();focusManaged=false;focusKey=undefined;lastEndedFocusKey=undefined;completedFocus.clear();departedFocus.clear();manualHold=false;invalidate();enabled=false;suspended=false;held=false;paused=false;blocked=false;userPaused=true;seen.clear();consumed.clear();replayConsumed.clear();failed.clear();say('Automatic viewing is off.');notify()},
+  stop(){ctx.discardResume?.();focusManaged=false;focusKey=undefined;lastEndedFocusKey=undefined;completedFocus.clear();departedFocus.clear();manualHold=false;invalidate();enabled=false;suspended=false;held=false;preservingAudioHold=false;paused=false;blocked=false;userPaused=true;seen.clear();consumed.clear();replayConsumed.clear();failed.clear();say('Automatic viewing is off.');notify()},
   suspend(){
    // Preserve an explicit queued choice ahead of interrupted work. Automatic
    // discovery after reconnect may not replace a person's Play or Get request.
    const manual=[pending,active?.request,ready?.request].find(request=>request&&request.action!=='auto');
    const retained=manual?{...manual}:pending?.replay?pending:active?.request.replay?active.request:pending?.resumable?pending:active?.request.resumable?active.request:current?.replay?{id:current.id,action:'auto' as const,replay:current.replay,presentation:current.presentation}:undefined;for(const queued of [pending,deferredAuto])if(queued?.action==='auto'&&!queued.replay)seen.delete(queued.id);const interrupted=current?.id||active?.request.id||ready?.request.id||pending?.id;if(interrupted&&!consumed.has(interrupted))seen.delete(interrupted);const latest=deferredAuto||(pending?.id!==retained?.id&&pending?.action==='auto'?pending:undefined);suspended=true;focusKey=undefined;invalidate(true);if(retained&&card(retained.id)&&(!retained.replay||retained.replay.expiresAtMs>now())){pending=retained;if(latest&&latest.id!==retained.id)deferredAuto=latest;}say('Reconnecting to the same room…');notify()},
   reattach(){suspended=false;if(enabled){say(paused?'Reconnected. Playback is paused; choose a clip to resume.':'Reconnected. Watching for highlights.');observe()}if(pending)schedule();notify()},
-  setHeld(value:boolean){
-   if(held===value)return;held=value;
+  setHeld(value:boolean,preserveAutomatic=false){
+   if(held===value){
+    if(value&&preservingAudioHold&&!preserveAutomatic){
+     // An explicit audio choice supersedes an existing automatic interlude.
+     // Discard even a partial transfer whose aborted operation has drained.
+     const manual=[pending,active?.request].find(request=>request&&request.action!=='auto');
+     preservingAudioHold=false;ctx.discardResume?.();for(const item of ctx.cards())if(item.expiresAtMs>now())seen.add(item.clipId);invalidate();if(manual&&card(manual.id))pending=manual;
+     say('Automatic video waits while you listen to the selected audio clip.');notify();
+    }
+    return;
+   }
+   held=value;preservingAudioHold=value&&preserveAutomatic;
    if(value){
-    for(const queued of [pending,deferredAuto])if(queued?.action==='auto'&&!queued.replay)seen.delete(queued.id);
-    const interrupted=current?.id||active?.request.id||ready?.request.id;if(interrupted&&!consumed.has(interrupted))seen.delete(interrupted);
-    invalidate();say('Automatic video waits while you listen to the selected audio clip.');
+    // An automatic audio interlude must not erase the next automatic video.
+    // Explicit audio choices keep the existing cancellation semantics.
+    const interruptedAuto=active?.request.action==='auto'?active.request:ready?.request.action==='auto'?ready.request:undefined;
+    const retained=preserveAutomatic?(interruptedAuto?.resumable?interruptedAuto:pending?.action==='auto'?pending:interruptedAuto):undefined;
+    const later=preserveAutomatic?(deferredAuto||(pending?.action==='auto'&&pending.id!==retained?.id?pending:undefined)):undefined;
+    const heldActive=active;if(preserveAutomatic&&heldActive&&heldActive.request===retained&&retained?.resumable&&!heldActive.abort.signal.aborted)markAudioSafetyHold(heldActive.abort.signal);
+    for(const queued of [pending,deferredAuto])if(queued?.action==='auto'&&!queued.replay&&queued.id!==retained?.id&&queued.id!==later?.id)seen.delete(queued.id);
+    const interrupted=current?.id||active?.request.id||ready?.request.id;if(interrupted&&!consumed.has(interrupted)&&interrupted!==retained?.id&&interrupted!==later?.id)seen.delete(interrupted);
+    invalidate();if(retained&&card(retained.id)&&(!retained.replay||retained.replay.expiresAtMs>now())){pending=retained;if(later&&later.id!==retained.id&&card(later.id))deferredAuto=later}
+    say('Automatic video waits while you listen to the selected audio clip.');
    }else{observe();schedule()}
    notify();
   },
