@@ -127,7 +127,7 @@ test('removing an excerpt preserves discovery order and the surviving card and m
 
 test('media follow retains reader intent while prepend compensation preserves its document anchor',()=>{
  const f=viewFixture(),m=createRoomTimeline(),viewport=new EventTarget(),panelClasses=new Set(),panel={following:false,contains:()=>false,classList:{contains(name){return name==='media-following'?panel.following:panelClasses.has(name)},toggle(name,enabled){if(enabled)panelClasses.add(name);else panelClasses.delete(name)}}};let growth=0;
- viewport.innerHeight=600;viewport.scrollY=0;viewport.getComputedStyle=()=>({overflowY:'visible'});viewport.scrollBy=(_x,delta)=>{viewport.scrollY+=delta};
+ viewport.innerHeight=600;viewport.scrollY=0;viewport.getComputedStyle=()=>({overflowY:'visible'});viewport.scrollBy=(options,delta)=>{viewport.scrollY+=typeof options==='object'?(options.top??0):(delta??0)};
  document.defaultView=viewport;document.body={};document.documentElement={};f.container.ownerDocument=document;f.container.closest=()=>panel;f.container.getBoundingClientRect=()=>({top:-viewport.scrollY,bottom:580+growth-viewport.scrollY,height:580+growth});
  const view=createTimelineView(f.container,f.announcement,f.latest,()=>f.status,()=>{}),a=transcript('a',0,1000),b=transcript('b',1000,2000),c=transcript('c',2000,3000);m.addTranscript(a);view.render(m.reconcile([],[],[a]));
  const passage=f.container.children[0];passage.getBoundingClientRect=()=>{const top=f.container.children.indexOf(passage)*40-viewport.scrollY;return {top,bottom:top+40,height:40}};const initialTop=passage.getBoundingClientRect().top;
@@ -157,7 +157,7 @@ test('director counts only signed transcript words and verifies the live decoded
 });
 test('wheel after focused composer anchors reading card until input resumes',()=>{
  let y=0;const listeners={};globalThis.document={activeElement:null,body:{},documentElement:{},createElement:tag=>new Node(tag)};
- const viewport={innerHeight:844,get scrollY(){return y},scrollBy(_x,delta){y+=delta},getComputedStyle:()=>({overflowY:'visible'}),addEventListener(type,fn){(listeners[type]??=[]).push(fn)}};
+ const viewport={innerHeight:844,get scrollY(){return y},scrollBy(options,delta){y+=typeof options==='object'?(options.top??0):(delta??0)},getComputedStyle:()=>({overflowY:'visible'}),addEventListener(type,fn){(listeners[type]??=[]).push(fn)}};
  const container=new Node('ol');container.ownerDocument={defaultView:viewport,body:document.body,documentElement:document.documentElement,get activeElement(){return document.activeElement}};container.closest=()=>null;container.getBoundingClientRect=()=>({top:-y,bottom:1200-y,height:1200});
  const composer=new Node('textarea');composer.getBoundingClientRect=()=>({top:500+(container.children.length-1)*120-y,bottom:540+(container.children.length-1)*120-y,height:40});document.activeElement=composer;composer.parent=new Node();
  const view=createTimelineView(container,new Node(),new Node('button'),()=>({available:0,local:false,busy:false}),()=>{});
@@ -230,7 +230,7 @@ test('clip arrival chips follow only bound local and reported state, preserving 
 test('delivery note keeps a followed player, active composer or reader anchored',()=>{
  for(const mode of ['player','composer','ended','reader']){
   const f=viewFixture(),card={...clip('hold'),issuedAtMs:1000},item={key:'clip:hold',type:'clip',value:card};let y=200,growth=0;const following=mode!=='reader',handlers={},panel={classList:{contains:name=>name==='media-following'&&following,add(){},remove(){},toggle(){}},contains:()=>true};f.container.closest=()=>panel;
-  const viewport={innerHeight:600,innerWidth:375,get scrollY(){return y},scrollBy(_x,dy){y+=dy},getComputedStyle:()=>({overflowY:'visible',display:'block',visibility:'visible'}),addEventListener:(name,fn)=>{handlers[name]=fn}};
+  const viewport={innerHeight:600,innerWidth:375,get scrollY(){return y},scrollBy(options,delta){y+=typeof options==='object'?(options.top??0):(delta??0)},getComputedStyle:()=>({overflowY:'visible',display:'block',visibility:'visible'}),addEventListener:(name,fn)=>{handlers[name]=fn}};
   let player,playback;const doc={defaultView:viewport,body:{},documentElement:{},activeElement:null,getElementById:id=>id==='clip-playback'?playback:id==='clip-player'?player:null,elementFromPoint:()=>f.container.children[0]};f.container.ownerDocument=doc;
   f.view=createTimelineView(f.container,f.announcement,f.latest,()=>f.status,()=>{});f.view.render([item]);playback=new Node();player=new Node('video');const editor=new Node('input'),parent=new Node();parent.append(editor);playback.append(player);player.currentSrc='blob:received-clip';player.paused=false;player.ended=mode==='ended';player.error=null;editor.matches=s=>s==='input, textarea, select';
   const rect=(base,height)=>()=>({top:base+growth-y,bottom:base+growth-y+height,height});player.getBoundingClientRect=rect(100,800);playback.querySelector=()=>player;editor.getBoundingClientRect=rect(500,30);const row=f.container.children[0];row.getBoundingClientRect=rect(450,100);f.view.mediaTarget({clipId:'hold'}).append(playback);
@@ -279,7 +279,7 @@ test('video and replay always contain a neutral local image until an associated 
 
 
 test('timeline restoration claims only its own scroll before the focus detector observes it',()=>{
- const listeners=[];const viewport={scrollY:0,innerHeight:80,innerWidth:400,getComputedStyle:()=>({overflowY:'auto'}),addEventListener:(name,fn)=>{if(name==='scroll')listeners.push(fn)},scrollBy(_x,y){this.scrollY+=y}};
+ const listeners=[];const viewport={scrollY:0,innerHeight:80,innerWidth:400,getComputedStyle:()=>({overflowY:'auto'}),addEventListener:(name,fn)=>{if(name==='scroll')listeners.push(fn)},scrollBy(options,delta){this.scrollY+=typeof options==='object'?(options.top??0):(delta??0)}};
  const doc={activeElement:null,body:new Node('body'),documentElement:new Node('html'),defaultView:viewport,createElement:tag=>new Node(tag),getElementById:()=>null};globalThis.document=doc;
  const container=new Node('ol');container.ownerDocument=doc;container.closest=()=>null;const marker=new Node(),latest=new Node('button'),director=createDirectorScroll(container),intent=createStreamScrollIntent({windowY:0,timelineY:0});
  const view=createTimelineView(container,marker,latest,()=>({available:1,local:false,busy:false}),()=>{},...Array(8).fill(undefined),director);const m=createRoomTimeline(),entries=Array.from({length:4},(_,i)=>text(String(i)));for(const entry of entries.slice(0,3))m.addText(entry);view.render(m.reconcile(entries.slice(0,3),[]));
@@ -291,7 +291,7 @@ test('timeline restoration claims only its own scroll before the focus detector 
 
 test('focus geometry uses the permanent frame while player controls stay in the outer target',()=>{const f=viewFixture(),m=createRoomTimeline(),a=clip('a'),b=clip('b');m.addClip(a);m.addClip(b);f.view.render(m.reconcile([],[a,b]));const first=f.view.mediaTarget({clipId:'a'}),frame=find(first,n=>n.tag==='figure'),focus=f.view.videoTargets().find(x=>x.id==='a');assert.equal(focus.element,frame);assert.notEqual(focus.element,first);const player=new Node('div');first.append(player);assert.equal(player.parent,first);assert.equal(frame.parent,first);f.view.render(m.reconcile([],[a,b]));assert.equal(f.view.videoTargets().find(x=>x.id==='a').element,frame);f.view.mediaTarget({clipId:'b'}).append(player);assert.equal(f.view.videoTargets().find(x=>x.id==='a').element,frame)});
 test('mounting controls preserves the reader anchor through an owned timeline correction',()=>{
- const listeners=[],viewport={scrollY:0,innerHeight:80,innerWidth:400,getComputedStyle:()=>({overflowY:'auto'}),addEventListener:(name,fn)=>{if(name==='scroll')listeners.push(fn)},scrollBy(_x,y){this.scrollY+=y}};const doc={activeElement:null,body:new Node('body'),documentElement:new Node('html'),defaultView:viewport,createElement:tag=>new Node(tag),getElementById:()=>null};globalThis.document=doc;
+ const listeners=[],viewport={scrollY:0,innerHeight:80,innerWidth:400,getComputedStyle:()=>({overflowY:'auto'}),addEventListener:(name,fn)=>{if(name==='scroll')listeners.push(fn)},scrollBy(options,delta){this.scrollY+=typeof options==='object'?(options.top??0):(delta??0)}};const doc={activeElement:null,body:new Node('body'),documentElement:new Node('html'),defaultView:viewport,createElement:tag=>new Node(tag),getElementById:()=>null};globalThis.document=doc;
  const container=new Node('ol');container.ownerDocument=doc;container.closest=()=>null;const director=createDirectorScroll(container),view=createTimelineView(container,new Node(),new Node('button'),()=>({available:1,local:false,busy:false}),()=>{},...Array(8).fill(undefined),director);const m=createRoomTimeline(),entries=[text('a'),text('b'),text('c')];for(const entry of entries)m.addText(entry);view.render(m.reconcile(entries,[]));container.scrollTop=40;for(const listener of listeners)listener();let growth=0;const anchor=container.children[1];anchor.getBoundingClientRect=()=>{const top=40-container.scrollTop+growth;return {top,bottom:top+40,height:40}};
  view.layoutMedia(()=>{growth=60});assert.equal(container.scrollTop,100);assert(director.ownsElement());
 });
@@ -423,7 +423,7 @@ test('local event evidence appears as text and updates when transcript changes',
 
 test('parking media claims its own reflow after cancellation but not preceding reader movement',()=>{
  for(const earlierMovement of [false,true]){
-  const listeners=[],viewport={scrollY:0,innerHeight:80,innerWidth:400,getComputedStyle:()=>({overflowY:'auto'}),addEventListener:(name,fn)=>{if(name==='scroll')listeners.push(fn)},scrollBy(_x,y){this.scrollY+=y}};
+  const listeners=[],viewport={scrollY:0,innerHeight:80,innerWidth:400,getComputedStyle:()=>({overflowY:'auto'}),addEventListener:(name,fn)=>{if(name==='scroll')listeners.push(fn)},scrollBy(options,delta){this.scrollY+=typeof options==='object'?(options.top??0):(delta??0)}};
   const doc={activeElement:null,body:new Node('body'),documentElement:new Node('html'),defaultView:viewport,createElement:tag=>new Node(tag),getElementById:()=>null};globalThis.document=doc;
   const container=new Node('ol');container.ownerDocument=doc;container.closest=()=>null;const director=createDirectorScroll(container),intent=createStreamScrollIntent({windowY:0,timelineY:0});
   const view=createTimelineView(container,new Node(),new Node('button'),()=>({available:1,local:false,busy:false}),()=>{},...Array(8).fill(undefined),director);

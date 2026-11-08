@@ -61,7 +61,8 @@ export function restoreTimelineScroll(snapshot:Snapshot,added:boolean,readerInte
  }else if(anchor?.isConnected&&anchorTop!==undefined){delta=anchor.getBoundingClientRect().top-anchorTop}
  if(!Number.isFinite(delta)||Math.abs(delta)<1)return;
  if(surface==='element'){container.scrollTop+=delta;return}
- viewport.scrollBy(0,delta);return viewport.scrollY;
+ // Compensation is synchronous even when the page requests smooth navigation.
+ viewport.scrollBy({left:0,top:delta,behavior:'instant'});return viewport.scrollY;
 }
 
 /** Explicit Latest uses the actual scroll surface; it is a user-requested move. */
@@ -73,7 +74,7 @@ export function scrollTimelineLatest(container:HTMLElement,edge:TimelineEdge='en
   container.scrollTop=edge==='start'?0:container.scrollHeight;if(target)correctReadableScroll(container,target as HTMLElement);return {surface:'element',position:container.scrollTop};
  }
  if(!target)return;
- target.scrollIntoView({block:edge});correctReadableScroll(container,target as HTMLElement);return {surface:'document',position:viewport.scrollY};
+ target.scrollIntoView({block:edge,behavior:'instant'});correctReadableScroll(container,target as HTMLElement);return {surface:'document',position:viewport.scrollY};
 }
 
 /** Preserve a specifically selected visible player or editor across a synchronous
@@ -86,6 +87,6 @@ export function captureExplicitLayoutAnchor(container:HTMLElement,anchor:Element
   if(!view||windowY===undefined||fullscreen||doc.fullscreenElement||container.isConnected===false||!anchor.isConnected||Math.abs(view.scrollY-windowY)>1||Math.abs(container.scrollTop-elementY)>1)return;
   const delta=anchor.getBoundingClientRect().top-top;if(!Number.isFinite(delta)||Math.abs(delta)<1)return;
   if(nested){container.scrollTop+=delta;return}
-  view.scrollBy(0,delta);return view.scrollY;
+  view.scrollBy({left:0,top:delta,behavior:'instant'});return view.scrollY;
  };
 }

@@ -24,6 +24,12 @@ This is a frontend-only change. Coordinator, signalling, provider configuration,
 
 Independent review also strengthened the new native fixture to require non-zero, actually visible protected anchors before and after mutation, with full containment for a picture that fits. Stable offscreen rectangles are not accepted as visual qualification.
 
+## Second Actions attempt retained
+
+[Run 42498225269](https://github.com/ezzye/same-end-mark-2/actions/runs/42498225269), source `082550d29040e9ab480975f1e21d594565187fbb`, passed all 291 standard and 1,449 independent tests, types, build and documents. Chrome for Testing 157.0.8103.38 passed mixed newest-first ordering and stable initial top presentation. The next native reader case failed its strict two-pixel position check. The remaining native/media gates were not reached. Owned browser/resource cleanup passed with normal exit and zero remaining observed processes.
+
+Inspection found that the sitewide stylesheet enables smooth document scrolling, while numeric scroll compensation and the fixture's initial scroll inherit that behaviour. Synchronous anchor correction must explicitly use instant scrolling; fixture setup must also settle before measuring. This is a concrete compatibility defect, but the original run did not retain its failed geometry, so it does not establish the exact contribution of setup versus compensation to that failure. The correction adds explicit instant geometry writes and better retained failure observations; a new complete native run is still required. The failed run and its artefact remain retained.
+
 ## Browser qualification
 
 The local environment cannot host a preview server or run the owned native gates. The qualification workflow therefore uses an isolated macOS GitHub Actions runner, the existing unmodified owned-process/resource guards and an exact Chrome for Testing download resolved and frozen for the run. Repository permissions are read-only and no application secret is required. Native gates run sequentially.

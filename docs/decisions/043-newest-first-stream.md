@@ -21,6 +21,8 @@ Rendering inserts only new keyed rows and updates existing rows in place. Surviv
 
 The existing collision-aware full/compact button placement, resource limits, P2P media, live-audio priority rules and separate decoder/playback states remain intact. This change preserves the sitewide redesign merged in PR #117. The separate unpublished audio-priority candidate is not incorporated.
 
+Document anchor compensation and readable-edge correction explicitly complete with instant scrolling. They must not inherit the redesign's smooth page-navigation policy: an animated correction temporarily moves the protected content and invalidates immediate ownership/geometry measurements. Explicit Back to latest also settles before scoreboard correction. This does not change playback permission.
+
 ## Source verification
 
 The focused component set covers presentation-unit ordering; canonical model retention; keyed rows, controls and media mount identity; reader/editor anchors; explicit document/nested-player anchors; hidden audio controls; stale reader-to-media transitions; fullscreen exclusion; the pending counter; top-target navigation; and pointer/keyboard placement ownership. Deterministic fixture geometry and media-property values are not actual decoded frames or physical listening.

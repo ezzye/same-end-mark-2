@@ -1,5 +1,7 @@
 # ADR-039 — A lean-back stream with stable pictures
 
+Ordering update: [ADR-043](043-newest-first-stream.md) supersedes historical bottom-target Latest navigation and below-arrival wording in this record. Its [release record](../newest-first-release-2026-11-08.md) states qualification and publication status. Earlier measured results retain their original scope.
+
 Status: released on 6 November 2026 in PR 101; controlled public qualification completed on 7 November. Owner and physical-device acceptance remain open.
 
 ## Experience

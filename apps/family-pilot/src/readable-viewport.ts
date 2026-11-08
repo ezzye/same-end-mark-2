@@ -74,6 +74,7 @@ export function correctReadableScroll(container:HTMLElement,target:HTMLElement){
    }
   }
   if(!Number.isFinite(delta)||Math.abs(delta)<=1)return;
-  if(bounds.nested)container.scrollTop+=delta;else bounds.view.scrollBy(0,delta);
+  // The next pass must measure the completed correction, not an animation.
+  if(bounds.nested)container.scrollTop+=delta;else bounds.view.scrollBy({left:0,top:delta,behavior:'instant'});
  }
 }
