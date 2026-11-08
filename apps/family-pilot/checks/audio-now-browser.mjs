@@ -150,7 +150,7 @@ try{
  resources.provenance=sampler.provenance();try{resources.preflight=await cap(sampler.system(),6000)}catch(error){failResource('system preflight unavailable or timed out');throw error}
  const preflightFailure=systemFailure(resources.preflight)||systemFailure(resources.preflight?.laterSample);if(preflightFailure){failResource(preflightFailure);throw Error('resource stop: '+preflightFailure)}
  mark('prepare');
- const verifier=await build({stdin:{contents:"import {verifyAudioHead} from './src/live-audio-contract';window.__verifyAudioNow=verifyAudioHead",resolveDir:process.cwd(),sourcefile:'audio-now-verifier.ts',loader:'ts'},bundle:true,format:'iife',platform:'browser',write:false});
+ const verifier=await build({stdin:{contents:"import {verifyAudioHead} from './src/live-audio-contract';import {LIVE_AUDIO_RETURN_CUSHION_SECONDS} from './src/live-audio-viewer';window.__verifyAudioNow=verifyAudioHead;window.__liveAudioReturnCushion=LIVE_AUDIO_RETURN_CUSHION_SECONDS",resolveDir:process.cwd(),sourcefile:'audio-now-verifier.ts',loader:'ts'},bundle:true,format:'iife',platform:'browser',write:false});
  control=createControlServer({testMode:true,maxPeers:8,iceServers:[]});
  await cap(new Promise((resolve,reject)=>{control.server.once('error',reject);control.server.listen(0,'127.0.0.1',resolve)}),15000);
  const base=`http://127.0.0.1:${control.server.address().port}/`,origin=new URL(base).origin;
@@ -263,8 +263,17 @@ try{
   const markAt=await viewer.evaluate(()=>performance.now());await viewer.locator('#audio-seek').focus();await viewer.keyboard.press('End');await wait(viewer,t=>audioNowProbe.events.some(x=>x.id==='clip-audio-player'&&x.type==='ended'&&x.at>t),markAt,65000);await waitMs(1200);assert(await viewer.locator('#programme-live-audio').evaluate(e=>e.paused));
  });
  await check('pause-and-back-to-live',async()=>{
-  await viewer.click('#programme-back-live');await wait(viewer,()=>{const a=document.querySelector('#programme-live-audio');return !a.paused&&a.buffered.length>0},null,25000);
-  const seek=await viewer.locator('#programme-live-audio').evaluate(a=>({current:a.currentTime,end:a.buffered.end(a.buffered.length-1)}));assert(seek.end-seek.current>=0&&seek.end-seek.current<=3);observations.backToLive=seek;
+  const beforeReturn=await viewer.evaluate(()=>{const a=document.querySelector('#programme-live-audio'),ranges=[];for(let i=0;i<a.buffered.length;i++)ranges.push([a.buffered.start(i),a.buffered.end(i)]);return {at:performance.now(),current:a.currentTime,ranges,eventIndex:audioNowProbe.events.length}});
+  await viewer.click('#programme-back-live');await wait(viewer,before=>{const a=document.querySelector('#programme-live-audio');return !a.paused&&a.buffered.length>0&&audioNowProbe.events.slice(before.eventIndex).some(e=>e.id==='programme-live-audio'&&e.type==='playing')},beforeReturn,25000);
+  const seek=await viewer.evaluate(before=>{const a=document.querySelector('#programme-live-audio'),ranges=[];for(let i=0;i<a.buffered.length;i++)ranges.push([a.buffered.start(i),a.buffered.end(i)]);const at=performance.now(),playing=audioNowProbe.events.slice(before.eventIndex).find(e=>e.id==='programme-live-audio'&&e.type==='playing'),range=ranges.at(-1),cushion=window.__liveAudioReturnCushion;return {before,at,current:a.currentTime,ranges,cushion,playing,elapsedSincePlayingMs:playing?at-playing.at:null,target:range?Math.max(range[0],range[1]-cushion):null}},beforeReturn);
+  observations.backToLive=seek;
+  assert(Number.isFinite(seek.cushion)&&seek.cushion>0&&seek.playing&&Number.isFinite(seek.elapsedSincePlayingMs)&&seek.elapsedSincePlayingMs>=0&&seek.elapsedSincePlayingMs<=5000,'configured return cushion or playing event unavailable');
+  const playingTime=seek.playing.media.find(m=>m?.id==='programme-live-audio')?.time;
+  const latest=seek.ranges.at(-1);
+  // Allow one half-second fragment plus 250 ms scheduling margin and observed elapsed time.
+  assert(latest&&Number.isFinite(latest[0])&&Number.isFinite(latest[1])&&latest[1]>latest[0]&&Number.isFinite(seek.target)&&seek.target>=latest[0]&&seek.target<=latest[1]&&Number.isFinite(playingTime)&&playingTime>=latest[0]-.05&&playingTime<=latest[1]+.05&&seek.current>=latest[0]-.05&&seek.current<=latest[1]+.05&&Math.abs(playingTime-seek.target)<=.75+seek.elapsedSincePlayingMs/1000,'return position differs from configured buffered target');
+  observations.backToLiveTone=await proveTone(viewer,'programme-live-audio');
+  const returnOverlaps=await viewer.evaluate(n=>audioNowProbe.samples.filter(x=>x.at>=n&&x.active>1).length+audioNowProbe.events.filter(x=>x.at>=n&&x.media.filter(m=>m&&!m.paused&&!m.muted&&!m.ended).length>1).length,beforeReturn.at);assert.equal(returnOverlaps,0,'return must not overlap audible owners');
   await viewer.click('#watch-stop');await wait(viewer,()=>document.querySelector('#programme-live-audio').paused,null,10000);
   const before=await viewer.evaluate(()=>({heads:audioNowProbe.validHeadCount,created:audioNowProbe.pcs.length,events:audioNowProbe.events.length}));await wait(viewer,n=>audioNowProbe.validHeadCount>n,before.heads,20000);
   await wait(viewer,()=>/no longer available|fell behind|expired/i.test((document.querySelector('#programme-live-note')?.textContent||'')+' '+(document.querySelector('#programme-state')?.textContent||'')),null,42000);
