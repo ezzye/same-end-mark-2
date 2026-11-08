@@ -254,7 +254,7 @@ body.room-host .room-rail{order:-1}
 #timeline-latest[data-floating="true"][data-compact="true"]{width:44px;min-width:44px;height:44px;min-height:44px;padding:0;font-size:0;line-height:1}
 #timeline-latest[data-floating="true"][data-compact="true"]::before{content:'↑';position:absolute;top:2px;left:0;right:0;font-size:24px;line-height:24px;text-align:center}
 #timeline-latest[data-floating="true"][data-compact="true"]::after{content:attr(data-count);position:absolute;bottom:3px;left:0;right:0;font-size:12px;line-height:12px;text-align:center}
-@media(max-width:699px){#room-feed .composer label{font-size:0;gap:0}#room-feed .composer label input{font-size:16px}#room-feed .composer{padding:8px}}
+@media(max-width:699px){#room-feed .composer{display:flex;flex-wrap:wrap;padding:8px}#room-feed .composer label{font-size:0;gap:0}#room-feed .composer label input{font-size:16px}#room-feed .composer .composer-name{flex:1 0 100%}#room-feed .composer .composer-text{flex:1 1 140px}#room-feed .composer #chat-send{flex:0 1 auto;max-width:100%}}
 @media(min-width:700px) and (max-width:1099px){#room-feed .composer{grid-template-columns:180px minmax(0,1fr) auto}#room-feed .composer .composer-name{grid-column:auto}}
 @media(max-width:650px){body,body.room-story{padding:8px 12px 20px}#room-timeline{--spine:58px}#room-timeline li.story-card::before{font-size:16px}.sb-team{font-size:19px}.sb-goals{font-size:40px}header h1{font-size:30px}}
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}

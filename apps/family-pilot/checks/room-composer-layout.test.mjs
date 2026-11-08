@@ -59,3 +59,34 @@ test('disposing an older instance cannot unregister or overwrite its replacement
  f.layout.update();assert.equal(f.properties.get('--composer-sticky-top'),'110px');replacement.dispose();
  const count=f.writes.length;refreshRoomComposerLayout(f.composer);assert.equal(f.writes.length,count,'a disposed registration cannot write again');
 });
+
+function resizeFixture({flowTop=1000,height=200,fieldOffset=60,fieldHeight=44}={}){
+ const f=fixture(),scrolls=[];let owned=0;f.layout.dispose();
+ Object.assign(f.view,{innerHeight:800,innerWidth:390,scrollX:0,scrollY:0,scrollBy(change){scrolls.push(change);this.scrollX+=change.left;this.scrollY+=change.top}});f.visual.height=800;
+ f.composer.getBoundingClientRect=()=>{const top=Math.max(Number.parseFloat(f.properties.get('--composer-sticky-top')||'0'),flowTop-f.view.scrollY);return {top,bottom:top+height,left:0,right:200,width:200,height}};
+ f.field.matches=()=>true;f.field.getBoundingClientRect=()=>{const group=f.composer.getBoundingClientRect(),top=group.top+fieldOffset;return {top,bottom:top+fieldHeight,left:10,right:190,width:180,height:fieldHeight}};
+ f.view.getComputedStyle=node=>node===f.composer?{position:'sticky',top:f.properties.get('--composer-sticky-top')||'0px'}:{position:'sticky',display:'block',visibility:'visible'};
+ f.layout=createRoomComposerLayout(f.composer,{write(change){owned++;change()}});
+ return {...f,scrolls,get owned(){return owned}};
+}
+
+test('responsive resize reveals an offscreen active composer group with one owned nearest scroll and no focus or caret changes',()=>{
+ const f=resizeFixture(),active=f.doc.activeElement;f.view.dispatchEvent(new Event('resize'));assert.equal(f.frames.size,2);
+ refreshRoomComposerLayout(f.composer);assert.equal(f.frames.size,1,'a readable-bounds update must not discard the separate resize reveal');assert.equal(f.scrolls.length,0,'bounds reads must never reveal');f.flush();
+ assert.deepEqual(f.scrolls,[{left:0,top:400,behavior:'instant'}]);assert.equal(f.owned,1);assert.equal(f.composer.getBoundingClientRect().bottom,800);
+ assert.equal(f.doc.activeElement,active);assert.equal(f.field.value,'Unsent draft');assert.deepEqual([f.field.selectionStart,f.field.selectionEnd],[2,7]);f.layout.dispose();
+});
+
+test('a keyboard viewport resize uses its visible bounds, while an already visible active field does not pull the whole composer into view',()=>{
+ const f=resizeFixture({flowTop:400});f.visual.height=500;f.visual.dispatchEvent(new Event('resize'));f.flush();assert.deepEqual(f.scrolls,[{left:0,top:100,behavior:'instant'}]);f.layout.dispose();
+ const visible=resizeFixture({flowTop:700,fieldOffset:10});visible.view.dispatchEvent(new Event('resize'));visible.flush();assert.equal(visible.scrolls.length,0);visible.layout.dispose();
+});
+
+test('intervening user navigation, focus, position changes and disposal cancel the resize reveal',()=>{
+ for(const event of ['wheel','touchmove','pointerdown','keydown','focusin','focusout']){const f=resizeFixture();f.view.dispatchEvent(new Event('resize'));f.view.dispatchEvent(new Event(event));f.flush();assert.equal(f.scrolls.length,0,event);f.layout.dispose()}
+ for(const change of [f=>{f.doc.activeElement=null},f=>{f.view.scrollY=20},f=>{f.layout.dispose()}]){const f=resizeFixture();f.view.dispatchEvent(new Event('resize'));change(f);f.flush();assert.equal(f.scrolls.length,0);f.layout.dispose()}
+});
+
+test('ordinary reading scrolls and explicit offset updates cannot reveal an offscreen active field',()=>{
+ const f=resizeFixture();f.view.dispatchEvent(new Event('scroll'));f.visual.dispatchEvent(new Event('scroll'));f.flush();f.layout.update();assert.equal(f.scrolls.length,0);f.layout.dispose();
+});

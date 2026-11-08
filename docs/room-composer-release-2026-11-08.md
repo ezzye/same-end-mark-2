@@ -32,3 +32,11 @@ The broader capture qualification limits from the [newest-first release](newest-
 ## First CI attempt retained
 
 [Run 42518678067](https://github.com/ezzye/same-end-mark-2/actions/runs/42518678067), source `3e530a9e04892e7cea1f8055ef57f1e13aa1eeee`, passed type/build and 306 standard checks; three static-packaging checks failed because the test runner had not prepared the pinned speech-model parts. The native stage was not reached. The workflow now runs the existing checksum-pinned model preparation before building. No test predicate, application limit or browser/resource guard changed; the failed result remains retained.
+
+## Second CI attempt retained
+
+[Run 42518888598](https://github.com/ezzye/same-end-mark-2/actions/runs/42518888598), source `dac7f26674a32b139bec2ebd3dd9bfdeefa210f4`, passed 309 standard and 42 additional stage/media/Latest checks, types and build. Six of ten native cases passed, including both widths’ reader/video cases, phone audio and phone peer chat. Resource/native cleanup passed normally with zero observed survivors.
+
+The desktop peer’s responsive resize exposed a real issue: preceding host controls could move the still-focused composer offscreen. A resize-only owned nearest reveal now preserves the same focused field, draft and cursor, and cancels on intervening user navigation, focus or scroll. Arrivals and ordinary reading still never trigger that reveal. Enlarged Send text now wraps rather than shrinking the mobile message input to a few characters.
+
+The two large-text reader checks began with the passage already underneath the sticky composer and preserved that incorrect setup position. The fixture now settles enlarged geometry and explicitly reveals the complete passage inside production readable bounds before measuring; the strict post-arrival overlap/position checks remain. Desktop tone sampling did not meet its original three matching PCM observations; its exact earlier cause is not established. The next bounded sampling window retains RMS/frequency/count thresholds and additionally requires advancing native/context clocks and stable playing/source identity, with failure diagnostics. No application audio or resource predicate changed. The failed attempt remains failed.

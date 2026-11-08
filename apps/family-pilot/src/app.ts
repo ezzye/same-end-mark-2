@@ -305,7 +305,7 @@ function requestTimelineClip(id:string,action:'get'|'play'|'skip',presentation?:
 const mediaAnchoring=createMediaAnchoring($('session-panel'));
 const videoFollowing=mediaAnchoring.owner('video'),audioFollowing=mediaAnchoring.owner('audio');
 const composerScrollReserve=createComposerScrollReserve([$('chat-text'),$('chat-name')],$('room-rail'));
-createRoomComposerLayout($('room-composer'));
+createRoomComposerLayout($('room-composer'),{write:change=>directorScroll.write(change)});
 const clipStage=createClipCardStage({
  playback:$('clip-playback'),media:clipVideo,parking:$('clip-player-parking'),timeline:$('room-timeline'),
  jump:$<HTMLButtonElement>('stream-playing-jump'),target:selection=>timelineView.mediaTarget(selection),
