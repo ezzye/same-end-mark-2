@@ -214,3 +214,9 @@ Static custom-domain preparation: run `npm run build`, then `node scripts/prepar
 
 
 The actual public card-stream trial passed local English ASR and two successful DeepSeek-backed text replies with video, sound, images, supplied score/editorial/chat and replay. Its independent Editor review found garbled scorer/name and score transcripts, generic headings and repeated media scanning burden; source caveats do not resolve those quality defects. The replay AI disclosure correction in PR 97 is separately qualified by full components and affected native gates, with public screenshot evidence recorded in the release ledger. Physical listening, full-match continuity and owner acceptance remain open.
+
+## Newest-first stream candidate (8 November 2026)
+
+This branch presents newest accepted moments at the top while retaining the chronological source model. Clip attachments stay with their parent; corrections and receipts update their existing card. New rows do not detach existing players or editors. Reading, typing and a selected picture/sound retain their layout anchor; unseen arrivals above are counted by **Back to latest**, which targets the top without granting playback permission. See [ADR-043](../../docs/decisions/043-newest-first-stream.md).
+
+This is a source-tested candidate with release authorised; [qualification/publication](../../docs/newest-first-release-2026-11-08.md) remain in progress, not yet a recorded public release. Deterministic layout/identity checks do not establish native rendering, audible continuity, phone behaviour or owner acceptance. The sitewide design from PR #117 is retained; the separate audio-priority candidate is outside this change.

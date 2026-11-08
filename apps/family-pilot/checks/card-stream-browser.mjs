@@ -107,7 +107,7 @@ try {
   const cardVerifier=await build({stdin:{contents:"import {validateClipCard} from './src/clip-contract';globalThis.verifyBudgetDiagnosticCard=validateClipCard",resolveDir:process.cwd(),sourcefile:'card-budget-verifier.ts',loader:'ts'},bundle:true,format:'iife',platform:'browser',write:false});
   const title='Same End Card Stream Synthetic Fixture 20261104';
   owned=await launchOwnedBrowser({executablePath,version,label:'card-stream',
-    autoplayPolicy:'document-user-activation-required',args:[`--auto-select-tab-capture-source-by-title=${title}`]});
+    autoplayPolicy:'document-user-activation-required',args:[...(process.env.PILOT_LOCAL_LOOPBACK==='1'?['--allow-loopback-in-peer-connection','--disable-features=WebRtcHideLocalIpsWithMdns']:[]),`--auto-select-tab-capture-source-by-title=${title}`]});
   async function makePage(index){
     const context=await owned.browser.newContext(index===1?{viewport:{width:375,height:812},isMobile:true,hasTouch:true}:{viewport:{width:1200,height:900}});
     contexts.push(context);
@@ -404,14 +404,14 @@ try {
 } catch(e){const primitive=value=>value===null||['number','boolean'].includes(typeof value)?value:typeof value==='string'?sanitize(value):null;failure={stage,name:sanitize(e?.name||'Error'),reason:sanitize(e?.message||'Controlled acceptance failed'),actual:primitive(e?.actual),expected:primitive(e?.expected),operator:typeof e?.operator==='string'?sanitize(e.operator):null};await collectFailureStates();await evidenceScreenshots('failure');process.exitCode=1}
 finally {
   for(const p of pages)if(!p.isClosed())await bounded(p.evaluate(()=>document.querySelector('#leave')?.click())).catch(()=>errors.push('room-cleanup'));
-  for(const c of contexts)await bounded(c.close()).catch(()=>errors.push('context-cleanup'));
+  // owned.close drains resource sampling before its owned-context shutdown.
   if(owned)audit=await owned.close().catch(()=>undefined);
   if(control)await bounded(control.close()).catch(()=>errors.push('server-cleanup'));
 }
 const after=await hashes(),unchanged=JSON.stringify(before)===JSON.stringify(after);
 const required=['singleStreamAndConsent','firstVideoVisibleMutedAndAdvancing','trustedSoundAndDecodedTone','imageChatScoreEditorialCards','incomingTextPreservesReader','samePlayerMountedInReplay','later-video-within-bounded-window','captureCleanupAndPrivacy'];
 const report={scenario:'same-end-card-bounded-video/1',passed:!failure&&required.every(x=>checks[x]===true)&&errors.length===0&&audit?.passed&&unchanged,
-  publicMode,checks,observations,failure,failureStates,errors,inputsUnchanged:unchanged,before,after,audit,
+  publicMode,ciPeerNetworkFlags:process.env.PILOT_LOCAL_LOOPBACK==='1'?['--allow-loopback-in-peer-connection','--disable-features=WebRtcHideLocalIpsWithMdns']:[],localLoopbackCandidatesEnabled:process.env.PILOT_LOCAL_LOOPBACK==='1',checks,observations,failure,failureStates,errors,inputsUnchanged:unchanged,before,after,audit,
   scope:'Bounded automatic video after recapture, with a new signed clip and live generated 660 Hz audio; a stricter 55-second observation is reported separately and does not erase qualified18. Explicit transcript and AI opt-out; one owned browser on one Mac; following resumed after reader and playback-control interactions. No 55-second latency, continuous sound, sustained cadence, separate-network, physical-device or physical-listening claim.',
   physicalDevices:false,separateNetworks:false,physicalAudibility:false};
 await writeFile(reportPath,JSON.stringify(report,null,2)+'\n',{mode:0o600,flag:'wx'});

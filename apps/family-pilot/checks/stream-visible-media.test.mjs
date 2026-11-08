@@ -7,7 +7,7 @@ const {readableViewport, visibleMediaFraction, targetUnobscured, correctReadable
 function fixture() {
   const button = {dataset: {floating: 'true'}, getBoundingClientRect: () => ({top: 384, bottom: 428, left: 162, right: 378, height: 44})};
   let y=0;
-  const view = {innerWidth: 390, innerHeight: 844, getComputedStyle: e => e === button ? {position: 'fixed'} : {overflowY: 'visible'},scrollBy(_x,delta){y+=delta;}};
+  const view = {innerWidth: 390, innerHeight: 844, getComputedStyle: e => e === button ? {position: 'fixed'} : {overflowY: 'visible'},scrollBy(options,delta){y+=typeof options==='object'?(options.top??0):(delta??0);}};
   const container = {ownerDocument: {defaultView: view, getElementById: id => id === 'timeline-latest' ? button : null}, scrollHeight: 1600, clientHeight: 1600, getBoundingClientRect: () => ({top: -848, bottom: 900, left: 38, right: 390})};
   return {container,button,view,get y(){return y}};
 }

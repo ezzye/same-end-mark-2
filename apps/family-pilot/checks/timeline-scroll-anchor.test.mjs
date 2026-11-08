@@ -1,12 +1,12 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {build} from 'esbuild';
 const b=await build({entryPoints:['src/timeline-scroll-anchor.ts'],bundle:true,format:'esm',platform:'node',write:false});const {captureTimelineScroll,restoreTimelineScroll,scrollTimelineLatest,captureExplicitLayoutAnchor}=await import('data:text/javascript;base64,'+Buffer.from(b.outputFiles[0].text).toString('base64'));
-function fixture({surface='document',following=false,focus=false,atBottom=false}={}){
- let y=100,growth=0,scrollCalls=0;const panel={classList:{contains:()=>following}},viewport={innerHeight:600,get scrollY(){return y},scrollBy(_x,delta){scrollCalls++;y+=delta},getComputedStyle:()=>({overflowY:surface==='document'?'visible':'auto'})};
+function fixture({surface='document',following=false,focus=false,atBottom=false,smooth=false}={}){
+ let y=100,growth=0,scrollCalls=0;const scrollRequests=[];const panel={classList:{contains:()=>following}},viewport={innerHeight:600,get scrollY(){return y},scrollBy(options,delta){scrollCalls++;scrollRequests.push(options);if(!smooth||options?.behavior==='instant')y+=typeof options==='object'?options.top:delta},getComputedStyle:()=>({overflowY:surface==='document'?'visible':'auto',scrollBehavior:smooth?'smooth':'auto'})};
  const doc={defaultView:viewport,body:{},documentElement:{},activeElement:null};
  const container={ownerDocument:doc,scrollHeight:surface==='document'?800:1000,clientHeight:surface==='document'?800:400,scrollTop:surface==='document'?0:(atBottom?600:100),closest:()=>panel,getBoundingClientRect(){return {top:surface==='document'?-y:0,bottom:surface==='document'?(atBottom?590:1000)+growth-y+100:400,height:surface==='document'?800+growth:400}}};
  const pos=(top,height)=>({isConnected:true,getBoundingClientRect(){const offset=surface==='document'?y:container.scrollTop;return {top:top+growth-offset,bottom:top+growth-offset+height,height}}});
  const above={isConnected:true,getBoundingClientRect(){const offset=surface==='document'?y:container.scrollTop;return {top:-offset,bottom:(surface==='element'?260:300)+growth-offset,height:(surface==='element'?260:300)+growth}}},marker=pos(surface==='element'?280:450,80),input=pos(500,40);if(focus)doc.activeElement=input;
- return {container,viewport,above,marker,input,set growth(n){growth=n},set y(n){y=n},get y(){return y},get calls(){return scrollCalls},set following(v){following=v}};
+ return {container,viewport,above,marker,input,set growth(n){growth=n},set y(n){y=n},get y(){return y},get calls(){return scrollCalls},scrollRequests,set following(v){following=v}};
 }
 test('document scroll preserves a visible card when earlier passage grows or is corrected',()=>{for(const added of [true,false]){const f=fixture(),s=captureTimelineScroll(f.container,[f.above,f.marker]),before=f.marker.getBoundingClientRect().top;f.growth=120;restoreTimelineScroll(s,added,true);assert.equal(f.marker.getBoundingClientRect().top,before);assert.equal(f.y,220);}});
 test('a floating Latest hit at the centre never becomes the reader content anchor',()=>{
@@ -59,4 +59,115 @@ test('focus remains the fallback when centre has no eligible reader',()=>{const 
 
 test('explicit anchor outside nested scroll content follows document reflow, not nested scroll; user input and removal win',()=>{
  for(const surface of ['document','element']){const f=fixture({surface}),anchor={isConnected:true,getBoundingClientRect(){return {top:300+growth-f.y,height:40,bottom:340+growth-f.y}}};let growth=0;const prior=f.container.scrollTop,restore=captureExplicitLayoutAnchor(f.container,anchor),top=anchor.getBoundingClientRect().top;growth=80;restore();assert.equal(anchor.getBoundingClientRect().top,top);assert.equal(f.container.scrollTop,prior);const moved=captureExplicitLayoutAnchor(f.container,anchor);growth+=40;f.y+=20;const calls=f.calls;moved();assert.equal(f.calls,calls,'intervening input must win');const removed=captureExplicitLayoutAnchor(f.container,anchor);growth+=40;anchor.isConnected=false;removed();assert.equal(f.calls,calls,'removed target must not move the page');}
+});
+
+test('start snapshots use the 24px tolerance on the real surface and retain end as the default',()=>{
+ for(const surface of ['document','element']){
+  const f=fixture({surface});
+  assert.equal(captureTimelineScroll(f.container,[]).edge,'end');
+  if(surface==='document')f.y=24;else f.container.scrollTop=24;
+  const near=captureTimelineScroll(f.container,[],false,'start');assert.equal(near.edge,'start');assert.equal(near.atStart,true,surface);
+  if(surface==='document')f.y=25;else f.container.scrollTop=25;
+  assert.equal(captureTimelineScroll(f.container,[],false,'start').atStart,false,surface);
+ }
+ const f=fixture(),score={contains:()=>false,getBoundingClientRect:()=>({top:0,bottom:80,height:80})};let top=56;
+ f.container.ownerDocument.getElementById=id=>id==='scoreboard'?score:null;
+ f.viewport.getComputedStyle=node=>node===score?{position:'sticky'}:{overflowY:'visible'};
+ f.container.getBoundingClientRect=()=>({top,bottom:1000,height:944});
+ assert.equal(captureTimelineScroll(f.container,[],false,'start').atStart,true,'sticky scoreboard defines the readable top');
+ top=55;assert.equal(captureTimelineScroll(f.container,[],false,'start').atStart,false);
+});
+
+test('new rows at the start stay visible without jumping the document past the room controls',()=>{
+ const f=fixture();f.y=0;
+ const snapshot=captureTimelineScroll(f.container,[f.marker],false,'start');f.growth=120;restoreTimelineScroll(snapshot,true,false);
+ assert.equal(f.y,0);assert.equal(f.calls,0);assert.equal(f.marker.getBoundingClientRect().top,570,'older row moves down to make room for the new row');
+ const inner=fixture({surface:'element'});inner.container.scrollTop=24;
+ const nested=captureTimelineScroll(inner.container,[inner.marker],false,'start');inner.growth=120;restoreTimelineScroll(nested,true,false);
+ assert.equal(inner.container.scrollTop,0);assert.equal(inner.y,100);assert.equal(inner.calls,0);
+});
+
+test('a reader away from the start keeps the same row even without a recent input flag',()=>{
+ for(const surface of ['document','element']){
+  const f=fixture({surface}),before=f.marker.getBoundingClientRect().top,snapshot=captureTimelineScroll(f.container,[f.marker],false,'start');
+  assert.equal(snapshot.atStart,false);f.growth=120;restoreTimelineScroll(snapshot,true,false);
+  assert.equal(f.marker.getBoundingClientRect().top,before,surface);
+ }
+});
+
+test('reading, typing and corrections preserve the visible row even at the start',()=>{
+ for(const surface of ['document','element'])for(const intent of ['reading','typing','correction']){
+  const f=fixture({surface});if(surface==='document')f.y=0;else f.container.scrollTop=0;
+  if(intent==='typing')f.container.ownerDocument.activeElement=f.marker;
+  const before=f.marker.getBoundingClientRect().top,snapshot=captureTimelineScroll(f.container,[f.marker],intent==='reading','start');
+  assert.equal(snapshot.atStart,true);assert.equal(snapshot.focused,intent==='typing');
+  f.growth=80;restoreTimelineScroll(snapshot,intent!=='correction',intent==='reading');
+  assert.equal(f.marker.getBoundingClientRect().top,before,`${surface}: ${intent}`);
+ }
+});
+
+test('start following still respects an intervening scroll and active media following',()=>{
+ for(const following of [true,false]){
+  const f=fixture({following});f.y=0;const snapshot=captureTimelineScroll(f.container,[f.marker],false,'start');f.growth=120;
+  if(!following)f.y=30;
+  restoreTimelineScroll(snapshot,true,false);assert.equal(f.y,following?0:30);assert.equal(f.calls,0);
+ }
+});
+
+test('start Latest targets the first row and corrects its position below a sticky scoreboard',()=>{
+ const f=fixture(),score={contains:()=>false,getBoundingClientRect:()=>({top:0,bottom:60,height:60})};let requested;
+ f.container.ownerDocument.getElementById=id=>id==='scoreboard'?score:null;
+ f.viewport.getComputedStyle=node=>node===score?{position:'sticky'}:{overflowY:'visible'};
+ f.container.firstElementChild={scrollIntoView(options){requested=options;f.y=200},getBoundingClientRect:()=>({top:200-f.y,bottom:280-f.y,height:80})};
+ f.container.lastElementChild={scrollIntoView(){assert.fail('oldest row must not be selected')}};
+ assert.deepEqual(scrollTimelineLatest(f.container,'start'),{surface:'document',position:140});
+ assert.deepEqual(requested,{block:'start',behavior:'instant'});assert.equal(f.container.firstElementChild.getBoundingClientRect().top,60);
+ const inner=fixture({surface:'element'});
+ inner.container.firstElementChild={getBoundingClientRect:()=>({top:-inner.container.scrollTop,bottom:80-inner.container.scrollTop,height:80}),scrollIntoView(){assert.fail('nested Latest must not scroll the outer document')}};
+ assert.deepEqual(scrollTimelineLatest(inner.container,'start'),{surface:'element',position:0});assert.equal(inner.calls,0);assert.equal(inner.y,100);
+});
+
+test('an explicit playing row inside a nested timeline preserves its screen position on that surface',()=>{
+ const f=fixture({surface:'element'});f.container.contains=node=>node===f.marker;
+ const before=f.marker.getBoundingClientRect().top,restore=captureExplicitLayoutAnchor(f.container,f.marker);f.growth=120;restore();
+ assert.equal(f.marker.getBoundingClientRect().top,before);assert.equal(f.container.scrollTop,220);assert.equal(f.y,100);assert.equal(f.calls,0);
+ const pending=captureExplicitLayoutAnchor(f.container,f.marker);f.growth=200;f.container.scrollTop+=20;pending();
+ assert.equal(f.container.scrollTop,240,'intervening nested scrolling wins');assert.equal(f.calls,0);
+});
+
+test('explicit anchors never compensate across fullscreen or after their container disconnects',()=>{
+ for(const reason of ['already fullscreen','entered fullscreen','left fullscreen','disconnected container','removed player']){
+  const f=fixture({surface:'element'}),doc=f.container.ownerDocument;f.container.contains=node=>node===f.marker;
+  if(reason==='already fullscreen'||reason==='left fullscreen')doc.fullscreenElement=f.marker;
+  const restore=captureExplicitLayoutAnchor(f.container,f.marker);f.growth=80;
+  if(reason==='entered fullscreen')doc.fullscreenElement=f.marker;
+  if(reason==='left fullscreen')doc.fullscreenElement=null;
+  if(reason==='disconnected container')f.container.isConnected=false;
+  if(reason==='removed player')f.marker.isConnected=false;
+  restore();assert.equal(f.container.scrollTop,100,reason);assert.equal(f.calls,0,reason);
+ }
+});
+
+
+test('document compensation and explicit anchors finish synchronously under smooth page navigation',()=>{
+ for(const explicit of [false,true]){
+  const f=fixture({smooth:true});
+  const before=f.marker.getBoundingClientRect().top;
+  const restore=explicit?captureExplicitLayoutAnchor(f.container,f.marker):(()=>{const snapshot=captureTimelineScroll(f.container,[f.marker],false,'start');return ()=>restoreTimelineScroll(snapshot,true,true)})();
+  f.growth=120;const position=restore();
+  assert.equal(f.marker.getBoundingClientRect().top,before,'compensation must not be queued as a smooth animation');
+  assert.equal(position,220,'the returned position must already describe the completed correction');
+  assert.deepEqual(f.scrollRequests,[{left:0,top:120,behavior:'instant'}]);
+ }
+});
+
+test('Latest settles before measuring scoreboard correction even when navigation defaults to smooth',()=>{
+ const f=fixture({smooth:true}),score={contains:()=>false,getBoundingClientRect:()=>({top:0,bottom:60,height:60})};let requested;
+ f.container.ownerDocument.getElementById=id=>id==='scoreboard'?score:null;
+ f.viewport.getComputedStyle=node=>node===score?{position:'sticky'}:{overflowY:'visible',scrollBehavior:'smooth'};
+ f.container.firstElementChild={scrollIntoView(options){requested=options;if(options.behavior==='instant')f.y=200},getBoundingClientRect:()=>({top:200-f.y,bottom:280-f.y,height:80})};
+ assert.deepEqual(scrollTimelineLatest(f.container,'start'),{surface:'document',position:140});
+ assert.deepEqual(requested,{block:'start',behavior:'instant'});
+ assert.deepEqual(f.scrollRequests,[{left:0,top:-60,behavior:'instant'}]);
+ assert.equal(f.container.firstElementChild.getBoundingClientRect().top,60);
 });

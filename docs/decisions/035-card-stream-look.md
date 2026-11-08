@@ -1,5 +1,7 @@
 # ADR-035: A football look for the card stream
 
+Ordering update: [ADR-043](043-newest-first-stream.md) supersedes the historical bottom-arrival presentation described below. Its [release record](../newest-first-release-2026-11-08.md) states qualification and publication status. Earlier measured results retain their original scope.
+
 Status: the owner branch is integrated. Final-source checks and the scoped public release checks passed; the application release was deployed. Physical-device, screen-reader, full-match and owner acceptance remain separate and open. See the [6 November release evidence](../card-stream-release-2026-11-06.md).
 
 ## Problem

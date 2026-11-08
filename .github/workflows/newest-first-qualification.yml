@@ -1,0 +1,357 @@
+name: Newest-first native qualification
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - 'apps/family-pilot/**'
+      - 'transcription/**'
+      - 'docs/**'
+      - 'tools/validate_docs.py'
+      - '.github/workflows/newest-first-qualification.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: newest-first-qualification-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  native:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.number == 118
+    runs-on: macos-15
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/family-pilot
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      PILOT_PUBLIC: '0'
+      PILOT_AI_CHECK: '0'
+      PILOT_LOCAL_LOOPBACK: '1'
+    steps:
+      - name: Check out reviewed source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Use Node 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: apps/family-pilot/package-lock.json
+      - name: Prepare bounded evidence directories
+        run: |
+          mkdir -m 700 "$RUNNER_TEMP/newest-first-raw" "$RUNNER_TEMP/newest-first-evidence"
+          printf 'PILOT_SOURCE_SHA=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          printf 'PILOT_RAW=%s\nPILOT_EVIDENCE=%s\n' "$RUNNER_TEMP/newest-first-raw" "$RUNNER_TEMP/newest-first-evidence" >> "$GITHUB_ENV"
+          cat > "$RUNNER_TEMP/newest-first-raw/verify-native-handoff.mjs" <<'NODE'
+          import assert from 'node:assert/strict';
+          import {readFile,writeFile} from 'node:fs/promises';
+          const name=process.argv[2];assert(['newest-first','media-anchoring','clip-leanback'].includes(name));
+          const report=JSON.parse(await readFile(process.env.PILOT_RAW+'/'+name+'.json','utf8'));
+          let nativeClean=false,samplingClean=false;
+          if(name==='newest-first'){
+            const c=report.cleanup,r=c?.resourceDiagnostics?.cleanup;
+            nativeClean=c?.nativePassed===true&&c.normalExit===true&&c.remainingProcesses===0;
+            samplingClean=r?.sampling===true&&r.browser===true&&r.sampler===true;
+          }else{
+            const a=report.audit,n=a?.originalCleanup||a,r=a?.resources?.cleanup;
+            nativeClean=n?.passed===true&&n.exit?.code===0&&n.exit?.signal===null&&n.disconnected===true&&Array.isArray(n.remaining)&&n.remaining.length===0&&Array.isArray(n.signals)&&n.signals.length===0;
+            samplingClean=a?.resources?r?.sampling===true&&r.browser===true&&r.sampler===true:name==='media-anchoring';
+          }
+          assert(nativeClean&&samplingClean,'Previous native process exit, zero survivors and collector shutdown must be confirmed before an independent gate starts');
+          await writeFile(process.env.PILOT_EVIDENCE+'/handoff-after-'+name+'.json',JSON.stringify({handoffAllowed:true,previousGate:name,previousGatePassed:report.passed===true,nativeClean,samplingClean,scope:'Permits a fresh independent gate only. A previous application/resource failure remains failed; this does not retry, bypass or relax its guard.'},null,2)+'\n',{flag:'wx',mode:0o600});
+          NODE
+      - name: Copy, verify and freeze preinstalled regular Google Chrome
+        id: browser
+        timeout-minutes: 3
+        run: |
+          python3 - <<'PY'
+          import ctypes,errno,hashlib,json,os,pathlib,stat,subprocess,sys
+          if sys.platform!='darwin':raise RuntimeError('Chrome copy metadata proof requires Darwin')
+          native=ctypes.CDLL('/usr/lib/libSystem.B.dylib',use_errno=True)
+          native.listxattr.argtypes=[ctypes.c_char_p,ctypes.c_void_p,ctypes.c_size_t,ctypes.c_int];native.listxattr.restype=ctypes.c_ssize_t
+          native.getxattr.argtypes=[ctypes.c_char_p,ctypes.c_char_p,ctypes.c_void_p,ctypes.c_size_t,ctypes.c_uint32,ctypes.c_int];native.getxattr.restype=ctypes.c_ssize_t
+          native.removexattr.argtypes=[ctypes.c_char_p,ctypes.c_char_p,ctypes.c_int];native.removexattr.restype=ctypes.c_int
+          XATTR_NOFOLLOW=0x0001;MAX_ATTRIBUTE_BYTES=16*1024*1024
+          def native_bytes(call,label):
+              for attempt in range(3):
+                  ctypes.set_errno(0);size=call(None,0)
+                  if size<0:
+                      code=ctypes.get_errno();raise OSError(code,os.strerror(code),label)
+                  if size>MAX_ATTRIBUTE_BYTES:raise RuntimeError('Extended attribute observation exceeds bound')
+                  buffer=ctypes.create_string_buffer(max(1,size));ctypes.set_errno(0);used=call(buffer,size)
+                  if used<0:
+                      code=ctypes.get_errno()
+                      if code==errno.ERANGE:continue
+                      raise OSError(code,os.strerror(code),label)
+                  if used<=size:return buffer.raw[:used]
+              raise RuntimeError('Extended attributes changed during bounded observation')
+          def list_attrs(path):
+              encoded=os.fsencode(path);raw=native_bytes(lambda buffer,size:native.listxattr(encoded,buffer,size,XATTR_NOFOLLOW),'listxattr')
+              if raw and not raw.endswith(b'\0'):raise RuntimeError('Incomplete extended attribute name list')
+              return [os.fsdecode(name) for name in raw.split(b'\0') if name]
+          def get_attr(path,name):
+              encoded=os.fsencode(path);attribute=os.fsencode(name)
+              return native_bytes(lambda buffer,size:native.getxattr(encoded,attribute,buffer,size,0,XATTR_NOFOLLOW),'getxattr')
+          def remove_attr(path,name):
+              ctypes.set_errno(0)
+              if native.removexattr(os.fsencode(path),os.fsencode(name),XATTR_NOFOLLOW)!=0:
+                  code=ctypes.get_errno();raise OSError(code,os.strerror(code),'removexattr')
+          source=pathlib.Path('/Applications/Google Chrome.app')
+          private=pathlib.Path(os.environ['RUNNER_TEMP'])/'newest-first-regular-chrome'
+          private.mkdir(mode=0o700)
+          copy=private/'Google Chrome.app'
+          removable={'com.apple.FinderInfo','com.apple.ResourceFork'}
+          def nodes(root):
+              yield root
+              for parent,dirs,files in os.walk(root,followlinks=False):
+                  dirs.sort();files.sort()
+                  for name in sorted(dirs+files):yield pathlib.Path(parent)/name
+          def feed(digest,label,payload):
+              label=label.encode();digest.update(len(label).to_bytes(8,'big'));digest.update(label)
+              digest.update(len(payload).to_bytes(8,'big'));digest.update(payload)
+          def collect(root):
+              data=hashlib.sha256();attributes=hashlib.sha256();quarantine=hashlib.sha256();retained=hashlib.sha256();non_quarantine=hashlib.sha256();quarantine_entries=[]
+              counts={'entries':0,'files':0,'symlinks':0,'attributes':0,'quarantine':0,'retained':0,'nonQuarantine':0}
+              for path in nodes(root):
+                  relative=str(path.relative_to(root));st=path.lstat();counts['entries']+=1
+                  if stat.S_ISLNK(st.st_mode):
+                      kind='symlink';payload=os.readlink(path).encode();counts['symlinks']+=1
+                  elif stat.S_ISREG(st.st_mode):
+                      kind='file';contents=hashlib.sha256()
+                      with path.open('rb') as stream:
+                          for chunk in iter(lambda:stream.read(1024*1024),b''):contents.update(chunk)
+                      payload=str(st.st_size).encode()+b':'+contents.digest();counts['files']+=1
+                  elif stat.S_ISDIR(st.st_mode):kind='directory';payload=b''
+                  else:raise RuntimeError('Unexpected bundle entry type')
+                  feed(data,json.dumps([relative,kind,stat.S_IMODE(st.st_mode)]),payload)
+                  for name in sorted(list_attrs(path)):
+                      value=get_attr(path,name);label=json.dumps([relative,name])
+                      feed(attributes,label,value);counts['attributes']+=1
+                      if name=='com.apple.quarantine':
+                          feed(quarantine,label,value);counts['quarantine']+=1
+                          prefix=value.split(b';',1)[0]
+                          if not 1<=len(prefix)<=8 or any(c not in b'0123456789abcdefABCDEF' for c in prefix):raise RuntimeError('Unrecognised quarantine flag representation')
+                          quarantine_entries.append({'path':relative,'flags':int(prefix,16),'valueSha256':hashlib.sha256(value).hexdigest()})
+                      else:feed(non_quarantine,label,value);counts['nonQuarantine']+=1
+                      if name not in removable and name!='com.apple.quarantine':feed(retained,label,value);counts['retained']+=1
+              return {'counts':counts,'codeBytesAndEntriesSha256':data.hexdigest(),'allAttributesSha256':attributes.hexdigest(),'quarantineValuesSha256':quarantine.hexdigest(),'quarantineEntries':quarantine_entries,'nonQuarantineAttributesSha256':non_quarantine.hexdigest(),'retainedAttributesSha256':retained.hexdigest()}
+          if not (source/'Contents/MacOS/Google Chrome').is_file():raise RuntimeError('Required preinstalled regular Chrome is unavailable; no fallback')
+          before_source=collect(source)
+          subprocess.run(['/usr/bin/ditto','--rsrc','--extattr','--qtn',str(source),str(copy)],check=True,timeout=60)
+          if copy.is_symlink() or not copy.is_dir():raise RuntimeError('Private Chrome copy is not an owned directory')
+          before_copy=collect(copy)
+          if before_source['codeBytesAndEntriesSha256']!=before_copy['codeBytesAndEntriesSha256'] or before_source['nonQuarantineAttributesSha256']!=before_copy['nonQuarantineAttributesSha256'] or before_source['counts']['nonQuarantine']!=before_copy['counts']['nonQuarantine']:raise RuntimeError('ditto changed source code, entries, permissions or non-quarantine attributes')
+          source_quarantine={entry['path']:entry for entry in before_source['quarantineEntries']};copy_quarantine={entry['path']:entry for entry in before_copy['quarantineEntries']}
+          if source_quarantine.keys()!=copy_quarantine.keys():raise RuntimeError('ditto changed which entries carry quarantine; absence must also remain absence')
+          quarantine_changes=[]
+          for path,original in source_quarantine.items():
+              copied=copy_quarantine[path]
+              if copied['flags']&original['flags']!=original['flags']:raise RuntimeError('ditto cleared an original quarantine flag')
+              quarantine_changes.append({'path':path,'sourceFlags':format(original['flags'],'04x'),'copyFlags':format(copied['flags'],'04x'),'sourceValueSha256':original['valueSha256'],'copyValueSha256':copied['valueSha256'],'valueChangedBySystemCopy':original['valueSha256']!=copied['valueSha256']})
+          removed=[];copy_real=os.path.realpath(copy)
+          for path in nodes(copy):
+              if path!=copy and os.path.commonpath([copy_real,os.path.realpath(path.parent)])!=copy_real:raise RuntimeError('Copy traversal escaped its private bundle')
+              for name in sorted(set(list_attrs(path))&removable):
+                  remove_attr(path,name)
+                  removed.append({'path':str(path.relative_to(copy)),'attribute':name})
+          after_copy=collect(copy);after_source=collect(source)
+          if before_source!=after_source:raise RuntimeError('Preinstalled source changed during private-copy preparation')
+          if before_source['codeBytesAndEntriesSha256']!=after_copy['codeBytesAndEntriesSha256']:raise RuntimeError('Copy code bytes, entries or permissions changed')
+          if before_copy['counts']['quarantine']!=after_copy['counts']['quarantine'] or before_copy['quarantineValuesSha256']!=after_copy['quarantineValuesSha256']:raise RuntimeError('Metadata cleanup changed quarantine values')
+          if before_copy['counts']['retained']!=after_copy['counts']['retained'] or before_copy['retainedAttributesSha256']!=after_copy['retainedAttributesSha256']:raise RuntimeError('An extended attribute outside the two permitted names changed')
+          proof={'sourcePath':str(source),'copyPath':str(copy),'dittoOptions':['--rsrc','--extattr','--qtn'],'sourceBefore':before_source,'sourceAfter':after_source,'copyBefore':before_copy,'copyAfter':after_copy,'removed':removed,'quarantineCopyDifferences':quarantine_changes,'sourceUnchanged':True,'codeBytesAndEntriesPreserved':True,'quarantinePresenceAndOriginalFlagsPreserved':True,'quarantineUnchangedByCleanup':True,'otherAttributesUnchanged':True,'scope':'Apple ditto may derive new quarantine timestamp/agent values and add flags. Every original quarantine entry and flag must remain, and absent entries must remain absent; per-entry flags and value hashes record any system-copy differences. The helper never sets, restores or removes quarantine. Its metadata cleanup changes only FinderInfo/ResourceFork on the private copy, without following directory symlinks; source, code bytes, modes and all other attributes remain unchanged. Strict Google signature verification is still required.','appleExplanation':'https://developer.apple.com/library/archive/qa/qa1940/_index.html'}
+          output=pathlib.Path(os.environ['PILOT_EVIDENCE'])/'browser-copy-proof.json'
+          with output.open('x') as stream:json.dump(proof,stream,indent=2);stream.write('\n')
+          os.chmod(output,0o600)
+          PY
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import {access,readFile,realpath,writeFile,appendFile} from 'node:fs/promises';
+          import {constants} from 'node:fs';
+          import {createHash} from 'node:crypto';
+          import {execFileSync,spawnSync} from 'node:child_process';
+          assert.equal(process.platform,'darwin','This gate requires the selected macOS runner');
+          const sourceBundle='/Applications/Google Chrome.app',bundle=process.env.RUNNER_TEMP+'/newest-first-regular-chrome/Google Chrome.app',executablePath=bundle+'/Contents/MacOS/Google Chrome';
+          try{await access(executablePath,constants.X_OK)}catch{throw Error('Required preinstalled regular Google Chrome is unavailable; no browser fallback is permitted')}
+          const requirement='identifier "com.google.Chrome" and anchor apple generic and certificate leaf[subject.OU] = "EQHXZ8M8AV"';
+          execFileSync('/usr/bin/codesign',['--verify','--deep','--strict','--test-requirement','='+requirement,bundle],{timeout:30000,stdio:['ignore','pipe','pipe']});
+          const signed=spawnSync('/usr/bin/codesign',['--display','--verbose=4',bundle],{encoding:'utf8',timeout:10000});
+          assert(!signed.error&&signed.signal===null&&signed.status===0,'Google Chrome signature details unavailable');
+          const details=signed.stdout+'\n'+signed.stderr,identifier=/^Identifier=(.+)$/m.exec(details)?.[1],teamIdentifier=/^TeamIdentifier=(.+)$/m.exec(details)?.[1];
+          assert.equal(identifier,'com.google.Chrome','Expected the stable regular Chrome bundle identifier');
+          assert.equal(teamIdentifier,'EQHXZ8M8AV','Expected Google\'s verified Developer ID team');
+          const sourceSigned=spawnSync('/usr/bin/codesign',['--display','--verbose=4',sourceBundle],{encoding:'utf8',timeout:10000});
+          assert(!sourceSigned.error&&sourceSigned.signal===null&&sourceSigned.status===0,'Original Google Chrome signature details unavailable');
+          const sourceDetails=sourceSigned.stdout+'\n'+sourceSigned.stderr;
+          for(const field of ['Identifier','TeamIdentifier','CDHash'])assert.equal(new RegExp('^'+field+'=(.+)$','m').exec(details)?.[1],new RegExp('^'+field+'=(.+)$','m').exec(sourceDetails)?.[1],'Private copy changed signature identity '+field);
+          const version=execFileSync('/usr/libexec/PlistBuddy',['-c','Print :CFBundleShortVersionString',bundle+'/Contents/Info.plist'],{encoding:'utf8',timeout:5000}).trim();
+          assert(/^\d+\.\d+\.\d+\.\d+$/.test(version),'Exact Chrome bundle version unavailable');
+          assert(process.env.ImageVersion,'Runner image version is required for reproducible evidence');
+          const sha256=bytes=>createHash('sha256').update(bytes).digest('hex');
+          const codecFiles=['src/encoder-preparation.ts','src/encoder-profile.ts','src/avc-level.ts','src/media-source.ts','scripts/patch-mediabunny.mjs','package-lock.json'];
+          const codecInputs=Object.fromEntries(await Promise.all(codecFiles.map(async path=>[path,sha256(await readFile(path))])));
+          const copyProof=JSON.parse(await readFile(process.env.PILOT_EVIDENCE+'/browser-copy-proof.json','utf8'));
+          const sourceBinarySha256=sha256(await readFile(sourceBundle+'/Contents/MacOS/Google Chrome')),binarySha256=sha256(await readFile(executablePath));assert.equal(binarySha256,sourceBinarySha256,'Private-copy executable differs from the original');
+          const report={runtime:'private verified copy of preinstalled regular Google Chrome',version,executablePath,resolvedExecutablePath:await realpath(executablePath),binarySha256,sourceExecutablePath:sourceBundle+'/Contents/MacOS/Google Chrome',sourceBinarySha256,copyProof,infoPlistSha256:sha256(await readFile(bundle+'/Contents/Info.plist')),sourceCommit:process.env.PILOT_SOURCE_SHA,runnerImage:{version:process.env.ImageVersion,imageOS:process.env.ImageOS||null,architecture:process.env.RUNNER_ARCH,osVersion:execFileSync('/usr/bin/sw_vers',['-productVersion'],{encoding:'utf8'}).trim(),osBuild:execFileSync('/usr/bin/sw_vers',['-buildVersion'],{encoding:'utf8'}).trim()},signature:{verified:true,deep:true,strict:true,identifier,teamIdentifier,requirement,cdHash:/^CDHash=(.+)$/m.exec(details)?.[1]||null},codecInputs,codecProfileScope:'Existing strict H.264 AVC preparation and programme configuration, plus the native audio/peer predicates in the unchanged gates. Prior regular-Chrome results motivated this runtime comparison; brand, reported support and those earlier results do not establish a pass for the installed version. Failed Chrome for Testing runs remain failed compatibility evidence.',scope:'Use a private byte-identical copy of preinstalled Google Chrome. Record system-derived quarantine differences while requiring every original quarantine entry and flag to remain; cleanup never changes quarantine. Only recorded FinderInfo/ResourceFork attributes are removed. Verify the copy deeply and strictly against Google identity, then freeze its exact version and binary hash; each owned native gate verifies the reported version and frozen inputs. No installation, re-signing, quarantine setter/remover, media-permission grant, assertion relaxation or silent fallback.',provenance:{imageInventory:'https://github.com/actions/runner-images/blob/main/images/macos/macos-15-arm64-Readme.md',googleIdentity:'https://chromium.googlesource.com/chromium/src/+/014ce716f91d9c223e043606d2982ff47bfaa983/chrome/updater/branding.gni'}};
+          await writeFile(process.env.PILOT_EVIDENCE+'/browser-resolution-regular.json',JSON.stringify(report,null,2)+'\n',{flag:'wx',mode:0o600});
+          await appendFile(process.env.GITHUB_ENV,'PILOT_REGULAR_VERSION='+version+'\nPILOT_REGULAR_BROWSER='+executablePath+'\n');
+          NODE
+      - name: Install locked dependencies
+        timeout-minutes: 3
+        run: npm ci
+      - name: Prepare synthetic-media test dependency
+        timeout-minutes: 5
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          if ! command -v ffmpeg >/dev/null; then brew install ffmpeg; fi
+          ffmpeg -version > "$PILOT_EVIDENCE/ffmpeg-version.txt"
+      - name: Prepare integrity-pinned public ASR model and build
+        timeout-minutes: 3
+        run: |
+          npm run prepare:transcription -- --download
+          npm run build
+      - name: Prepare isolated documentation dependencies
+        timeout-minutes: 2
+        run: |
+          python3 -m venv ../../.local/ci-venv
+          ../../.local/ci-venv/bin/python -m pip install -r ../../requirements-dev.txt
+      - name: Types, standard unit tests, documents and independent source suite
+        id: source
+        timeout-minutes: 6
+        run: |
+          npm run check
+          npm test
+          ../../.local/ci-venv/bin/python ../../tools/validate_docs.py
+          # Same explicit file list and predicates as the local runner. This
+          # slower CI machine has a four-minute outer source-suite deadline;
+          # no application, media or network deadline is changed.
+          node --input-type=module <<'NODE'
+          import {spawnSync} from 'node:child_process';
+          import {independentUnitFiles,assertIndependentUnitFiles} from './checks/independent-unit-suite.mjs';
+          assertIndependentUnitFiles();
+          const run=spawnSync(process.execPath,['--test','--test-concurrency=1',...independentUnitFiles.map(file=>'checks/'+file)],{stdio:'inherit',timeout:240000});
+          if(run.error||run.signal||run.status!==0)process.exitCode=1;
+          NODE
+      - name: Freeze declared Chrome for Testing for component gates
+        id: cft
+        if: ${{ !cancelled() && steps.browser.outcome == 'success' && steps.source.outcome == 'success' }}
+        timeout-minutes: 3
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import {readFile,writeFile,appendFile,mkdir} from 'node:fs/promises';
+          import {createWriteStream} from 'node:fs';
+          import {Readable} from 'node:stream';
+          import {pipeline} from 'node:stream/promises';
+          import {createHash} from 'node:crypto';
+          import {execFileSync} from 'node:child_process';
+          const version='157.0.8103.38',manifestUrl='https://googlechromelabs.github.io/chrome-for-testing/'+version+'.json';
+          const response=await fetch(manifestUrl,{signal:AbortSignal.timeout(30000)});assert(response.ok);const manifest=await response.json();assert.equal(manifest.version,version);
+          assert.equal(process.arch,'arm64','The declared replay archive is mac-arm64 only');const platform='mac-arm64';
+          const url=manifest.downloads.chrome.find(item=>item.platform===platform)?.url;assert.equal(url,'https://storage.googleapis.com/chrome-for-testing-public/'+version+'/'+platform+'/chrome-'+platform+'.zip');
+          const archive=process.env.RUNNER_TEMP+'/newest-first-cft.zip',download=await fetch(url,{signal:AbortSignal.timeout(120000)});assert(download.ok&&download.body);let bytes=0;const archiveHash=createHash('sha256');
+          await pipeline(Readable.fromWeb(download.body),async function*(source){for await(const chunk of source){bytes+=chunk.length;assert(bytes<350*1024**2,'Chrome archive exceeds bound');archiveHash.update(chunk);yield chunk}},createWriteStream(archive,{flags:'wx',mode:0o600}));
+          const archiveSha256=archiveHash.digest('hex');assert.equal(bytes,196562867);assert.equal(archiveSha256,'3406b38b52b7d341d74450eb7b369be038c9fec9894c8b8a9e9e9f97333caf2f','Declared archive differs from the retained run8 TLS download');
+          const directory=process.env.RUNNER_TEMP+'/newest-first-cft';await mkdir(directory,{mode:0o700});execFileSync('/usr/bin/ditto',['-x','-k',archive,directory],{timeout:30000});
+          const bundle=directory+'/chrome-'+platform+'/Google Chrome for Testing.app',executablePath=bundle+'/Contents/MacOS/Google Chrome for Testing';
+          const actualVersion=execFileSync('/usr/libexec/PlistBuddy',['-c','Print :CFBundleShortVersionString',bundle+'/Contents/Info.plist'],{encoding:'utf8',timeout:5000}).trim();assert.equal(actualVersion,version);
+          const sha256=bytes=>createHash('sha256').update(bytes).digest('hex'),report={runtime:'declared Chrome for Testing component runtime',version,platform,manifestUrl,url,executablePath,bundle,binarySha256:sha256(await readFile(executablePath)),infoPlistSha256:sha256(await readFile(bundle+'/Contents/Info.plist')),archiveBytes:bytes,archiveSha256,sourceCommit:process.env.PILOT_SOURCE_SHA,scope:'Explicit component/native-geometry and local-peer-chat runtime, not a fallback for regular-Chrome peer capture. Exact version, official URL, byte count and archive hash replay the retained run8 TLS download; this is not an independently published signature.'};
+          await writeFile(process.env.PILOT_EVIDENCE+'/browser-manifest-cft.json',JSON.stringify(manifest,null,2)+'\n',{flag:'wx',mode:0o600});
+          await writeFile(process.env.PILOT_EVIDENCE+'/browser-resolution-cft.json',JSON.stringify(report,null,2)+'\n',{flag:'wx',mode:0o600});
+          const appSha256=sha256(await readFile('dist/app.js'));
+          await writeFile(process.env.PILOT_EVIDENCE+'/browser-runtime-plan.json',JSON.stringify({sourceCommit:process.env.PILOT_SOURCE_SHA,appSha256,gates:{'newest-first':{runtime:'cft',version},'media-anchoring':{runtime:'cft',version},'clip-leanback':{runtime:'regular',version:process.env.PILOT_REGULAR_VERSION},'card-stream':{runtime:'regular',version:process.env.PILOT_REGULAR_VERSION}},scope:'Two declared runtimes with independent results, unchanged application bytes and unchanged guards. No universal-runtime qualification or silent fallback.'},null,2)+'\n',{flag:'wx',mode:0o600});
+          await appendFile(process.env.GITHUB_ENV,'PILOT_CFT_VERSION='+version+'\nPILOT_CFT_BROWSER='+executablePath+'\n');
+          NODE
+      - name: Newest-first native renderer, playback and local peer chat
+        if: ${{ !cancelled() && steps.cft.outcome == 'success' && steps.source.outcome == 'success' }}
+        timeout-minutes: 4
+        env:
+          PILOT_BROWSER: ${{ env.PILOT_CFT_BROWSER }}
+          PILOT_VERSION: ${{ env.PILOT_CFT_VERSION }}
+          PILOT_REPORT: ${{ runner.temp }}/newest-first-raw/newest-first.json
+        run: node checks/newest-first-browser.mjs > "$PILOT_RAW/newest-first.log" 2>&1
+      - name: Existing native media anchoring gate
+        if: ${{ !cancelled() && steps.cft.outcome == 'success' && steps.source.outcome == 'success' }}
+        timeout-minutes: 4
+        env:
+          PILOT_BROWSER: ${{ env.PILOT_CFT_BROWSER }}
+          PILOT_VERSION: ${{ env.PILOT_CFT_VERSION }}
+          PILOT_REPORT: ${{ runner.temp }}/newest-first-raw/media-anchoring.json
+        run: |
+          node "$PILOT_RAW/verify-native-handoff.mjs" newest-first
+          node checks/media-anchoring-browser.mjs > "$PILOT_RAW/media-anchoring.log" 2>&1
+      - name: Existing full-app peer lean-back gate
+        if: ${{ !cancelled() && steps.browser.outcome == 'success' && steps.source.outcome == 'success' }}
+        timeout-minutes: 6
+        env:
+          PILOT_BROWSER: ${{ env.PILOT_REGULAR_BROWSER }}
+          PILOT_VERSION: ${{ env.PILOT_REGULAR_VERSION }}
+          PILOT_REPORT: ${{ runner.temp }}/newest-first-raw/clip-leanback.json
+        run: |
+          node "$PILOT_RAW/verify-native-handoff.mjs" media-anchoring
+          node checks/clip-leanback-browser.mjs > "$PILOT_RAW/clip-leanback.log" 2>&1
+      - name: Existing full-app peer capture and programme gate
+        if: ${{ !cancelled() && steps.browser.outcome == 'success' && steps.source.outcome == 'success' }}
+        timeout-minutes: 8
+        env:
+          PILOT_BROWSER: ${{ env.PILOT_REGULAR_BROWSER }}
+          PILOT_VERSION: ${{ env.PILOT_REGULAR_VERSION }}
+          PILOT_REPORT: ${{ runner.temp }}/newest-first-raw/card-stream.json
+        run: |
+          node "$PILOT_RAW/verify-native-handoff.mjs" clip-leanback
+          node checks/card-stream-browser.mjs > "$PILOT_RAW/card-stream.log" 2>&1
+      - name: Verify frozen runtime identities and application after native gates
+        if: ${{ !cancelled() && steps.cft.outcome == 'success' && steps.browser.outcome == 'success' && steps.source.outcome == 'success' }}
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import {readFile,writeFile} from 'node:fs/promises';
+          import {createHash} from 'node:crypto';
+          import {execFileSync} from 'node:child_process';
+          const evidence=process.env.PILOT_EVIDENCE,sha256=bytes=>createHash('sha256').update(bytes).digest('hex'),runtimes=[];
+          for(const kind of ['cft','regular']){
+            const before=JSON.parse(await readFile(evidence+'/browser-resolution-'+kind+'.json','utf8')),bundle=before.bundle||before.executablePath.slice(0,before.executablePath.indexOf('/Contents/MacOS/'));
+            const after={runtime:kind,version:execFileSync('/usr/libexec/PlistBuddy',['-c','Print :CFBundleShortVersionString',bundle+'/Contents/Info.plist'],{encoding:'utf8',timeout:5000}).trim(),binarySha256:sha256(await readFile(before.executablePath)),infoPlistSha256:sha256(await readFile(bundle+'/Contents/Info.plist'))};
+            assert.equal(after.version,before.version);assert.equal(after.binarySha256,before.binarySha256);assert.equal(after.infoPlistSha256,before.infoPlistSha256);
+            if(kind==='regular'){execFileSync('/usr/bin/codesign',['--verify','--deep','--strict','--test-requirement','='+before.signature.requirement,bundle],{timeout:30000,stdio:['ignore','pipe','pipe']});after.strictGoogleSignatureVerified=true;}
+            runtimes.push(after);
+          }
+          const plan=JSON.parse(await readFile(evidence+'/browser-runtime-plan.json','utf8')),appSha256=sha256(await readFile('dist/app.js'));assert.equal(appSha256,plan.appSha256);
+          await writeFile(evidence+'/browser-freeze-after.json',JSON.stringify({passed:true,runtimes,appSha256,sourceCommit:process.env.PILOT_SOURCE_SHA,scope:'Identity checks only; individual gate/application/resource failures remain failures.'},null,2)+'\n',{flag:'wx',mode:0o600});
+          NODE
+      - name: Prepare sanitised evidence and explicit gate summary
+        if: always()
+        run: |
+          node --input-type=module <<'NODE'
+          import {readFile,writeFile,readdir,copyFile,appendFile} from 'node:fs/promises';
+          const raw=process.env.PILOT_RAW,out=process.env.PILOT_EVIDENCE;if(!raw||!out)process.exit(0);
+          const text=s=>String(s).replace(/(?:https?|wss?|blob):\/\/[^\s)"']+/gi,'[URL]').replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g,'[address]').replace(/\b[A-Za-z0-9_-]{32,}\b/g,s=>/^[a-f0-9]{64}$/.test(s)?s:'[redacted]');
+          const clean=(value,key='')=>/^(?:invite.*|.*token|secret|roomId|sourceKey|(?:current)?src|address|candidate)$/i.test(key)?'[redacted]':Array.isArray(value)?value.map(v=>clean(v)):value&&typeof value==='object'?Object.fromEntries(Object.entries(value).map(([k,v])=>[k,clean(v,k)])):typeof value==='string'?text(value):value;
+          const rows=[];
+          for(const name of ['newest-first','media-anchoring','clip-leanback','card-stream']){
+            try{const report=JSON.parse(await readFile(raw+'/'+name+'.json','utf8'));await writeFile(out+'/'+name+'.json',JSON.stringify(clean(report),null,2)+'\n');rows.push({name,passed:report.passed===true,scope:report.scope||'See sanitised report'});}catch{rows.push({name,passed:false,scope:'Report missing: gate failed before reporting or was not reached'});}
+            try{await writeFile(out+'/'+name+'.log',text(await readFile(raw+'/'+name+'.log','utf8')));}catch{}
+          }
+          // Only the new fixture's synthetic screenshots/text are uploaded. Existing
+          // gates can include invitation UI in screenshots, so those remain local.
+          for(const name of await readdir(raw))if(/^(?:1280-|390-|full-app-peer-stream)/.test(name)&&/\.(?:png|txt)$/.test(name))await copyFile(raw+'/'+name,out+'/'+name);
+          await writeFile(out+'/qualification-summary.json',JSON.stringify({passed:rows.every(r=>r.passed),gates:rows,sourceCommit:process.env.PILOT_SOURCE_SHA,localLoopbackCandidatesEnabled:process.env.PILOT_LOCAL_LOOPBACK==='1',limitations:'Chrome contexts and viewport simulation on one Mac runner. Native decoded media/PCM counters do not establish physical audibility, physical phone support or separate-network behaviour. Artefacts inherit the private repository ACL; no separate artefact privacy setting.'},null,2)+'\n');
+          await appendFile(process.env.GITHUB_STEP_SUMMARY,'## Newest-first qualification\n\n| Gate | Result |\n|---|---|\n'+rows.map(r=>'| '+r.name+' | '+(r.passed?'PASS':'FAIL / NOT REACHED')+' |').join('\n')+'\n\nReview the sanitised JSON reports, rendered synthetic text and screenshots. Missing reports remain failures. No deployment is performed by this workflow.\n');
+          NODE
+      - name: Retain evidence under private repository access
+        if: always() && github.event.repository.private == true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: newest-first-qualification-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/newest-first-evidence/
+          if-no-files-found: error
+          retention-days: 7
+          include-hidden-files: false

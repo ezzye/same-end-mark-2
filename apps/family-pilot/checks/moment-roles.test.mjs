@@ -39,19 +39,20 @@ test('programme labels follow each media parent without inventing a chat time or
  const container=new Node('ol'),status={available:1,local:false,busy:false};
  const view=createTimelineView(container,new Node(),new Node('button'),()=>status,()=>{},undefined,()=>false,undefined,undefined,undefined,undefined,undefined,{audioState:()=>({available:0,local:false,busy:false}),playAudio(){}});
  const c=clip('a'),i=image('a'),a=audio('a'),t=text(1);i.key='image:'+stillId(i.value);
- const items=[c,i,a,t];view.render(items);const original=[...container.children];
+ const items=[c,i,a,t];view.render(items);const original=[...container.children],media=[c,i,a].map(item=>view.directorTarget(item.key)),chat=view.directorTarget(t.key);
  const label=row=>row.children[0].children.find(n=>n.className==='programme-time');
- assert.equal(label(original[0]),undefined,'sharing time alone does not supply programme position');
+ assert.deepEqual(original,[chat,...media],'the newest chat precedes the intact media moment');
+ for(const row of media)assert.equal(label(row),undefined,'sharing time alone does not supply programme position');
  view.setProgrammeTime((kind,id)=>kind==='clip'&&id==='a'?'Clip ends ≈ 2m behind latest received sound':undefined);view.render(items);
- for(const row of original.slice(0,3))assert.equal(label(row).textContent,'Clip ends ≈ 2m behind latest received sound');
- assert.equal(label(original[3]),undefined,'room chat keeps its posting context');
+ for(const row of media)assert.equal(label(row).textContent,'Clip ends ≈ 2m behind latest received sound');
+ assert.equal(label(chat),undefined,'room chat keeps its posting context');
  view.setProgrammeTime(()=>'Programme position unknown');view.render(items);
- assert.equal(label(original[0]).textContent,'Programme position unknown');
+ assert.equal(label(media[0]).textContent,'Programme position unknown');
  assert.deepEqual(container.children,original,'a source/timing update reuses reader and media targets');
- view.setProgrammeTime();view.render(items);assert.equal(label(original[0]).hidden,true,'removed provenance cannot leave a stale visible age');
+ view.setProgrammeTime();view.render(items);assert.equal(label(media[0]).hidden,true,'removed provenance cannot leave a stale visible age');
 });
 
-test('rendering marks moment rows and clears the mark when the grouping changes, without moving rows',()=>{
+test('moment marks follow the displayed rows while new events preserve existing card order',()=>{
  globalThis.document={activeElement:null,createElement:t=>new Node(t)};
  const container=new Node('ol'),status={available:1,local:false,busy:false};
  const view=createTimelineView(container,new Node(),new Node('button'),()=>status,()=>{},undefined,()=>false,undefined,()=> 'current',undefined,undefined,undefined,{audioState:()=>({available:0,local:false,busy:false}),playAudio(){}});
@@ -62,9 +63,11 @@ test('rendering marks moment rows and clears the mark when the grouping changes,
  assert.deepEqual([cRow.dataset.moment,iRow.dataset.moment,aRow.dataset.moment],['head','part','part']);const chipRow=cRow.children[0].children.find(n=>n.className==='arrival-chips');assert(chipRow);assert.deepEqual(chipRow.children.map(n=>n.dataset.arrival),['words','picture','sound','video']);
  assert.equal(cRow.dataset.timeSource,'shared');assert.match(cRow.dataset.sharedAt,/^\d\d:\d\d$/);const clock=cRow.children.at(-1);assert.equal(clock.textContent,'Shared '+cRow.dataset.sharedAt);
  view.render([c,t,i,a]);
- assert.equal(container.children[0],cRow,'rows are reused, not rebuilt');
- assert.equal(cRow.children.at(-1),clock);assert.equal(clock.textContent,'Shared '+cRow.dataset.sharedAt);assert.equal(cRow.dataset.moment,undefined);assert.equal(iRow.dataset.moment,undefined);assert.equal(aRow.dataset.moment,undefined);
+ assert.equal(view.directorTarget(c.key),cRow,'rows are reused, not rebuilt');
+ assert.deepEqual(container.children.slice(1),[cRow,iRow,aRow],'already displayed moment rows never move relative to one another');
+ assert.equal(cRow.children.at(-1),clock);assert.equal(clock.textContent,'Shared '+cRow.dataset.sharedAt);assert.deepEqual([cRow.dataset.moment,iRow.dataset.moment,aRow.dataset.moment],['head','part','part']);
  const chat=container.children.find(n=>n.dataset.entryType==='text');assert.equal(chat.dataset.timeSource,'arrived');assert.equal(chat.children.at(-1).textContent,'Arrived '+chat.dataset.sharedAt);
+ view.render([t,i,a]);assert.deepEqual(container.children,[chat,iRow,aRow]);assert.equal(iRow.dataset.moment,undefined);assert.equal(aRow.dataset.moment,undefined,'removing a moment head restores standalone presentation');
 });
 
 test('moment parts retain their own accessible content and audio target as grouping changes',()=>{
@@ -77,7 +80,7 @@ test('moment parts retain their own accessible content and audio target as group
  assert.equal(picture.children[0].children[0].textContent,'Picture');
  assert.equal(sound.children[0].children[0].textContent,'Audio');
  assert.ok(target);assert.equal(target.parent.parent,sound);
- view.render([c,text(1),i,a]);
+ view.render([text(1),i,a]);
  assert.equal(sound.dataset.moment,undefined);assert.equal(view.audioMediaTarget('a'),target);
  view.render([c,i]);assert.equal(view.audioMediaTarget('a'),undefined);
 });
@@ -92,7 +95,28 @@ test('grouped sound suppresses only a duplicate caption and restores its own con
  audioDescription={...description,signature:'other-signature'};view.render([c,a]);assert.equal(caption.hidden,false,'different signature must remain visible');
  audioDescription=description;audioParent={...c.value,signature:'other-parent'};view.render([c,a]);assert.equal(caption.hidden,false,'different parent must remain visible');audioParent=c.value;
  audioDescription={text:'Different audio context'};view.render([c,a]);assert.equal(caption.hidden,false);assert.equal(caption.textContent,'Different audio context');
- audioDescription=description;view.render([c,text(2),a]);assert.equal(caption.hidden,false);assert.equal(caption.textContent,description.text);
+ audioDescription=description;view.render([text(2),a]);assert.equal(caption.hidden,false);assert.equal(caption.textContent,description.text);
+});
+
+test('removing a separator never regroups or reparents already displayed media',()=>{
+ globalThis.document={activeElement:null,createElement:t=>new Node(t)};
+ const container=new Node('ol'),c=clip('a'),i=image('a'),a=audio('a'),separator=text(1);i.key='image:'+stillId(i.value);
+ const status={available:1,local:false,busy:false};
+ const view=createTimelineView(container,new Node(),new Node('button'),()=>status,()=>{},undefined,()=>false,undefined,undefined,undefined,undefined,undefined,{audioState:()=>({available:0,local:false,busy:false}),playAudio(){}});
+ view.render([c,separator,i,a]);
+ const video=view.directorTarget(c.key),picture=view.directorTarget(i.key),sound=view.directorTarget(a.key),chat=view.directorTarget(separator.key);
+ assert.deepEqual(container.children,[sound,picture,chat,video]);
+ const videoTarget=view.mediaTarget({clipId:'a'}),audioTarget=view.audioMediaTarget('a'),player=new Node('video'),audioPlayer=new Node('audio');
+ videoTarget.append(player);audioTarget.append(audioPlayer);
+ let insertions=0;const append=container.append.bind(container),insertBefore=container.insertBefore.bind(container);
+ container.append=(...nodes)=>{insertions+=nodes.length;append(...nodes)};container.insertBefore=(node,reference)=>{insertions++;insertBefore(node,reference)};
+ view.render([c,i,a]);
+ assert.deepEqual(container.children,[sound,picture,video],'removal preserves the relative order of surviving rows');
+ assert.equal(insertions,0,'no surviving card is removed and reinserted');
+ for(const row of [video,picture,sound])assert.equal(row.dataset.moment,undefined,'parts above their clip remain standalone');
+ assert.equal(view.mediaTarget({clipId:'a'}),videoTarget);assert.equal(view.audioMediaTarget('a'),audioTarget);
+ assert.equal(player.parent,videoTarget);assert.equal(audioPlayer.parent,audioTarget);
+ assert.equal(videoTarget.parent.parent,video);assert.equal(audioTarget.parent.parent,sound);
 });
 
 test('chat timestamps group only consecutive known arrivals in the same actual local minute',()=>{
@@ -108,17 +132,17 @@ test('possible moment titles and partial warnings survive AI enrichment across m
  let description;
  const status=()=>({available:1,local:true,busy:false,card:c.value,description});
  const view=createTimelineView(container,new Node(),new Node('button'),status,()=>{},undefined,()=>false,undefined,undefined,undefined,undefined,undefined,{audioState:()=>({...status(),parent:c.value}),playAudio(){}});
- const items=[c,i,a,r];view.render(items);const original=[...container.children];
+ const items=[c,i,a,r];view.render(items);const original=[...container.children],video=view.directorTarget(c.key),sound=view.directorTarget(a.key),replay=view.directorTarget(r.key);
  const all=n=>[n,...n.children.flatMap(all)];
  const shown=n=>{for(let p=n;p;p=p.parent)if(p.hidden||p.tag==='details')return false;return true};
  const title=row=>all(row).find(n=>n.tag==='strong').textContent;
  for(const row of original)assert.match(title(row),/^Possible moment · first shared /);
- assert(original[0].children[0].children.some(n=>n.className==='card-time'&&/Partial context/.test(n.textContent)));
+ assert(video.children[0].children.some(n=>n.className==='card-time'&&/Partial context/.test(n.textContent)));
  description={clipId:'possible',roomId:'room',sourceKey:'source',manifestSha256:'test-hash',durationMs:2000,signature:'signed-caption',text:'The audio describes a save.',evidence:[{transcript:{sampleStartMs:0,sampleEndMs:1000}}]};
  view.render(items);assert.deepEqual(container.children,original);
- assert(all(original[0]).some(n=>shown(n)&&/AI from sampled audio: The audio describes a save/.test(n.textContent)));
- assert(all(original[0]).some(n=>shown(n)&&/Partial context/.test(n.textContent)));
- for(const row of [original[2],original[3]])assert(all(row).some(n=>shown(n)&&/Partial context/.test(n.textContent)));
+ assert(all(video).some(n=>shown(n)&&/AI from sampled audio: The audio describes a save/.test(n.textContent)));
+ assert(all(video).some(n=>shown(n)&&/Partial context/.test(n.textContent)));
+ for(const row of [sound,replay])assert(all(row).some(n=>shown(n)&&/Partial context/.test(n.textContent)));
  for(const row of original)assert.match(title(row),/^Possible moment · first shared /);
  assert.equal(c.value.caption,caption);
 });

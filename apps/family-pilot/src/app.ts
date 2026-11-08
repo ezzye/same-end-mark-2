@@ -798,8 +798,8 @@ function followLatestStream(){
  director.rearm();
  followingDiagnostic(()=>{if(config?.testMode)lastDirectorReason='follow-latest'});
  directorScroll.layout(()=>{clipStage.follow();audioStage.follow()});
- const last=$('room-timeline').lastElementChild;
- if(last instanceof HTMLElement)directorScroll.move(last,'end');
+ const first=$('room-timeline').firstElementChild;
+ if(first instanceof HTMLElement)directorScroll.move(first,'start');
  traceFollowing('follow-latest');
 }
 $('timeline-latest').addEventListener('click',followLatestStream);

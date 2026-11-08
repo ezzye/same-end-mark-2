@@ -77,3 +77,5 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [038 — Transcript-led contextual moments](038-transcript-led-moments.md): candidate source-bound event suggestions, bounded retained-context admission, local evidence and fair text-only AI scheduling; native/provider/editorial qualification pending.
 
 - [041 — Live sound, delayed clips, then enrichment](041-audio-first-goal-pyramid.md): revised owner goal, separate sound and visual playback, the full nine-gate acceptance ledger and explicit limits of the first playback slice.
+
+- [043 — Newest moments first](043-newest-first-stream.md): candidate prepend presentation, stable media/reader/editor ownership and explicit return to the top; source checks and native/public qualification remain separate.
