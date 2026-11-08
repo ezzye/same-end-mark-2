@@ -53,6 +53,9 @@ export function createClipCardStage(options: Options) {
   });
   viewport?.addEventListener('scroll', () => {
     lastObservedScrollY = viewport.scrollY;
+    // Fullscreen uses a different layout from the document scoreboard. Native
+    // scroll clamping there is not a reader gesture; explicit input still wins.
+    if (document.fullscreenElement) { ownScrollPosition = undefined; return; }
     if (options.ownsDirectorScroll?.()) return;
     if (ownScrollPosition !== undefined && Math.abs(viewport.scrollY - ownScrollPosition) < 1) {
       ownScrollPosition = undefined;
@@ -87,6 +90,9 @@ export function createClipCardStage(options: Options) {
     const target = options.target(selected);
     if (!target) return;
     following = true;
+    // Keep selection/follow intent, but never scroll the underlying document
+    // using fullscreen picture coordinates. A normal update can reveal on exit.
+    if (document.fullscreenElement) { syncFollowingMedia(); return; }
     if(options.moveOwned)options.moveOwned(options.media);else {options.media.scrollIntoView({ block: 'nearest' });correctReadableScroll(options.timeline,options.media);}
     ownScrollPosition = viewport?.scrollY;
     lastObservedScrollY = viewport?.scrollY;
@@ -113,7 +119,7 @@ export function createClipCardStage(options: Options) {
       options.playback.hidden = false;
       options.jump.hidden = false;
       syncFollowingMedia();
-      if (following && options.ready() && !typing()) {
+      if (following && options.ready() && !typing() && !document.fullscreenElement) {
         if (key(selection) !== revealedKey) reveal();
         else if (viewport && viewport.scrollY === lastObservedScrollY && !options.media.paused && !options.media.ended) {
           // Reflow can move the same player without a scroll event. A changed
