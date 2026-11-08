@@ -72,7 +72,7 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [037 — Audio and timed words orient the card stream](037-audio-now-timeline.md): released peer-only continuous audio, recording-bound transcript/media positions, exclusive sound ownership and explicit return to now; local/public-service results and remaining family acceptance are recorded separately.
 
 - [039 — A lean-back stream with stable pictures](039-lean-back-media.md): released focused autoplay, Join sound intent, stable video placeholders and bounded persistent pictures; controlled local/public checks passed, with physical-device and owner acceptance still open.
-- [042 — Invitations open the room, as a broadcast](042-invite-broadcast-entry.md): a complete invitation joins automatically once, behind a tuning-in screen with real pinned photographs; a programme-monitor on-air panel, a swarm strip and glossy media. Proposed; Linux workspace evidence only.
+- [042 — Invitations open the room, as a broadcast](042-invite-broadcast-entry.md): automatic invitation entry and broadcast styling; full20 and twelve same-source native gates passed their recorded scopes, with PR #113 merged; AWS, Pages, static readback and scoped public browser run and independent review passed; owner acceptance pending.
 
 - [038 — Transcript-led contextual moments](038-transcript-led-moments.md): candidate source-bound event suggestions, bounded retained-context admission, local evidence and fair text-only AI scheduling; native/provider/editorial qualification pending.
 

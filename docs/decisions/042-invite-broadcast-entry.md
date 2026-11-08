@@ -1,6 +1,6 @@
 # ADR-042 — Invitations open the room, as a broadcast
 
-Status: integration candidate on 7 November 2026. The supplied `claude/invite-feed` commit `6193031` was rebased onto `20599c9`, after the PR #111 audio-first playback release and PR #112 evidence update. The original Linux evidence is retained below; macOS native gates, public release, physical devices and owner acceptance remain open for this candidate.
+Status: source merged in PR #113; final-source checks and native gates passed their recorded scopes. AWS and Pages deployment, public static readback and the scoped public browser run and independent public review passed. Physical devices and owner acceptance remain open. The supplied `claude/invite-feed` commit `6193031` was rebased onto `20599c9`; earlier Linux evidence and failed attempts are retained below.
 
 ## Context
 
@@ -32,7 +32,7 @@ The goal pyramid of 7 November puts continuous live audio first, delayed clips s
 - The real app ran in test mode in Chrome: a 390-pixel phone opened a fresh invitation and reached the room's chat without pressing Join; the tuning-in screen (held by a blocked WebSocket) and a failed invitation were captured on phone and at 1280 pixels; the viewer requested only `/`, `/app.js`, the fonts, `/api/directory`, `/api/config` and the 960-pixel photos.
 - Not run here: the macOS native browser gates, physical phones, screen readers, live sound playing (no shared tab audio in this workspace), public deployment.
 
-## Integration checks in progress
+## Earlier integration checks
 
 The integration keeps the supplied visual design and fixes issues found by a separate adversarial design/usability critic: stale or muted LIVE indication, failure-screen cleanup after manual joining, lack of an escape from tuning, keyboard focus behind the overlay, and misleading direct-route wording. The evidence-only media observer does not control playback. Existing source audio and muted-video ownership remain separate.
 
@@ -41,3 +41,13 @@ The candidate adds `invite-entry-browser.mjs` for automatic joining, tuning, Can
 Startup and capability gates now use the pinned owned browser. The other short native gates share a resource guard, with paired memory observations, bounded resource stops, retained original browser cleanup and private sidecar evidence. A lifecycle fence prevents late context or cleanup acquisitions from silently escaping qualification. Their source/fault checks remain separate from actual macOS execution.
 
 Early local checks exposed outdated static-asset counts and minimal non-UI test DOMs; the allowlist now derives from the pinned page/ASR registries and verifies the exact output directory. Isolated membership/playback fixtures stub the entry view boundary; the native entry gate must exercise the real view. An initial type error and failed checks are retained privately. No exception is being treated as an accepted pass.
+
+## Integration and public evidence
+
+Final source `63ed38c568a5076dc97df578c4a3db44f8f49315`, tree `3ae109f588308db18489314986662895f5b42e0b`, produced app SHA-256 `84d4326652ebe741d8d25e49aefee0c3fbefbf6369501afbd35359178637a79f`. Full20 passed 1,798 tests across 208 reported files and froze 2,208 inputs. All twelve final-source native gates passed their recorded checks and the strict evidence collector reports readiness; independent final qualification was approved in private evidence. The shared-link result came from native20, card-stream from native20r1, and the other ten from native20r2; all bind the same final source and full20.
+
+The card check uses a neutral 135-second window and separately reports its stronger 55-second milestone. It requires a new signed card and fresh source after recapture, zero trusted viewer input after recapture, moving muted video and sampled concurrent 660 Hz live PCM. The original qualified18 strict-55 failure and the separate 59.695-second diagnostic are retained. These results do not guarantee continuous playback or independently verify fresh remote object bytes.
+
+The separately named bounded shared-link scarcity and recovery scenario classifies audio-only queued drops and unknown native bytes in defined windows. Historic native observations are labelled and measured separately; they do not prove delivery, cause, freshness, zero loss or general quality. Earlier failed native attempts remain failures.
+
+The match-score fixture is supplied/generated context, not evidence that the application recognized a goal. AI replies in this scope are mocked, not a provider-acceptance result. Private public-smoke v4 review and 72 Node plus 32 Python offline mocks passed; PR #113 merged as `db4191ecbd68353fa2de9b1383d5bbce7ab28571` with the same tree. AWS and Pages deployment, public static readback and the scoped public browser run and independent public review passed. See the [release ledger](../invite-feed-release-2026-11-08.md). Physical listening, phones, touch, zoom, screen readers, separate networks and owner acceptance remain open. Room media remains peer-to-peer; directory entry retains host approval.

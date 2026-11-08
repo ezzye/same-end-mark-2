@@ -196,7 +196,9 @@ The ADR preserves original Linux results, failed Mac runs and subsequent scoped 
 
 ### Invitations open the room
 
-[ADR-042](../../docs/decisions/042-invite-broadcast-entry.md): opening a complete private invitation joins the room automatically (once per link) behind a full-screen "tuning in" view with a real stadium photograph. In a match room the live-sound panel becomes an on-air monitor at the top, a swarm strip shows the people in the room and direct links, and chat lines get initial badges. The photos are pinned application assets (`photo-assets.mjs`, credits in `assets/photos/CREDITS.md`); room media stays peer-to-peer.
+[ADR-042](../../docs/decisions/042-invite-broadcast-entry.md) describes automatic entry for a complete private invitation, a tuning-in screen with pinned photographs, an on-air sound panel, a room-membership strip and chat badges. Sound begins muted until enabled. Room media remains peer-to-peer, and directory entry retains host approval.
+
+The final-source full20 and twelve native checks passed their recorded scopes; PR #113 is merged; AWS and Pages deployment, public static readback and the scoped public browser run and independent review passed; see the [release ledger](../../docs/invite-feed-release-2026-11-08.md). The card check uses a bounded 135-second window and reports the stronger 55-second milestone separately. The bounded network-recovery scenario classifies observed drops and uncertain bytes rather than guaranteeing zero loss. Generated score context is not recognized-goal evidence, and AI replies in this test were mocked. Physical phone, touch, zoom, screen-reader, listening and owner acceptance remain separate.
 
 ### Same-card layout shifts
 
