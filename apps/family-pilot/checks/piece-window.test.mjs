@@ -27,3 +27,10 @@ test('the outstanding request count never exceeds the configured window',async()
   while(delivered<16){max=Math.max(max,calls.length-delivered);assert.ok(calls.length-delivered<=4);const request=calls[delivered++];assert.ok(request);request.callback(null,new Uint8Array(request.n));await tick();}
   assert.equal((await result).length,123);assert.equal(max,4);
 });
+test('reverified initial pieces are skipped and the final short piece is requested',async()=>{
+ const calls=[];const initial=new Map([[0,new Uint8Array(8).fill(1)],[2,new Uint8Array(8).fill(3)]]);
+ const result=fetchPieceWindow(27,8,4,(index,n,cb)=>calls.push({index,n,cb}),async predicate=>{while(!predicate())await tick()},()=>{},initial);
+ assert.deepEqual(calls.map(x=>[x.index,x.n]),[[1,8],[3,3]]);
+ for(const call of calls)call.cb(null,new Uint8Array(call.n).fill(call.index+1));
+ assert.deepEqual([...await result],[...new Uint8Array(8).fill(1),...new Uint8Array(8).fill(2),...new Uint8Array(8).fill(3),4,4,4]);
+});

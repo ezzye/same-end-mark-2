@@ -40,21 +40,30 @@ export interface PeerOptions {
   cacheEviction?: 'lru' | 'media-first';
   maxObjectBytes?: number; maxCacheBytes?: number; cacheTtlMs?: number; expireInit?: boolean; canServeHash?: (hash:string)=>boolean; authorizeObject?: (hash:string)=>Promise<boolean>; loadObject?: (hash:string)=>Promise<{descriptor:ObjectDescriptor;bytes:Uint8Array}|undefined>;
 }
+/** Internal clip staging lease. Cached bytes are untrusted until reverified by the engine. */
+export interface ObjectResumeLease {
+  get(index:number):Uint8Array|undefined;
+  put(index:number,bytes:Uint8Array):boolean;
+  alive():boolean;
+  invalidate?():void;
+}
 /** Piece hashes are verified; the complete object is not verified until fetch resolves. */
-export type ObjectFetchProgress = {verifiedBytes:number; totalBytes:number};
+export type ObjectFetchProgress = {verifiedBytes:number; totalBytes:number; remoteVerifiedBytes?:number};
 export interface PeerEngine {
   connect(peerId: string, initiator: boolean): Promise<void>;
   sendChat(peerId:string,raw:string): boolean;
   handleSignal(peerId: string, data: unknown): Promise<void>;
   put(input: MediaInput): Promise<ObjectDescriptor>;
-  fetch(descriptor: ObjectDescriptor, suppliers: string[], signal?: AbortSignal, onProgress?: (progress:ObjectFetchProgress)=>void): Promise<Uint8Array>;
+  fetch(descriptor: ObjectDescriptor, suppliers: string[], signal?: AbortSignal, onProgress?: (progress:ObjectFetchProgress)=>void, resume?:ObjectResumeLease): Promise<Uint8Array>;
+  /** Resolves when already-started piece digest work has actually settled. */
+  whenDigestsSettled?():Promise<void>;
   has(infoHash: string): boolean;
   /** Inspect cache without extending an entry lifetime or changing LRU order. */
   peek?(infoHash: string): boolean;
   drop(infoHash: string): void;
   closePeer(peerId: string): void;
   stats(): Record<string, number | string>;
-  close(): void;
+  close(reason?:'reconnect'): void;
 }
 export interface MuxedTimingObject {sequence:number; mapping:AudioTimebase; fragment:VideoFragmentTime}
 export interface PublisherOptions {

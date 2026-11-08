@@ -6,15 +6,22 @@ export async function fetchPieceWindow(
   request: (index:number, length:number, callback:(error:Error|null, bytes?:Uint8Array)=>void)=>void,
   waitFor: (predicate:()=>boolean)=>Promise<void>,
   check: ()=>void,
+  initial?: ReadonlyMap<number,Uint8Array>,
 ): Promise<Uint8Array> {
   if(!Number.isSafeInteger(length)||length<1||!Number.isSafeInteger(pieceSize)||pieceSize<1||!Number.isInteger(window)||window<1||window>4)throw Error('invalid piece window');
   const bytes=new Uint8Array(length), count=Math.ceil(length/pieceSize);
   let next=0,inflight=0,completed=0,active=true,failed:Error|undefined;
+  const seeded=new Set<number>();
+  for(const [index,block] of initial??[]){
+    if(!Number.isSafeInteger(index)||index<0||index>=count||block.length!==Math.min(pieceSize,length-index*pieceSize))throw Error('invalid initial piece');
+    bytes.set(block,index*pieceSize);seeded.add(index);completed++;
+  }
   try {
+    check();
     while(completed<count){
       check();if(failed)throw failed;
       while(active && !failed && inflight<window && next<count){
-        check();const index=next++, size=Math.min(pieceSize,length-index*pieceSize);inflight++;let settled=false;
+        check();const index=next++;if(seeded.has(index))continue;const size=Math.min(pieceSize,length-index*pieceSize);inflight++;let settled=false;
         request(index,size,(error,block)=>{
           if(!active||settled)return;settled=true;inflight--;
           if(error){failed=error;return;}

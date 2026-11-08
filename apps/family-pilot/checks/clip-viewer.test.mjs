@@ -249,3 +249,76 @@ test('followLatest records departure so deliberate reentry can replay a complete
 test('followLatest records departure so deliberate reentry can replay a completed focused replay',async()=>{const h=setup(2);try{h.viewer.start('highlights');await tick();const cue={id:'r',clipId:'c0',issuedAtMs:1000,expiresAtMs:5000};h.viewer.focus('c0',cue);await tick();h.video.ended=true;h.video.dispatchEvent(new Event('ended'));await tick();h.busy=true;h.viewer.followLatest();h.video.ended=false;h.viewer.focus('c0',cue);h.busy=false;h.viewer.observe();await tick();assert.equal(h.calls.filter(id=>id==='c0').length,2);assert.equal(h.viewer.selection?.replayId,'r')}finally{h.close()}});
 test('followLatest does not make nondeliberate focus replay a completed clip',async()=>{const h=setup(1);try{h.viewer.start('highlights');await tick();h.viewer.focus('c0');h.video.ended=true;h.video.dispatchEvent(new Event('ended'));await tick();h.viewer.followLatest();h.video.ended=false;h.viewer.focus('c0',undefined,false);await tick();assert.deepEqual(h.calls,['c0'])}finally{h.close()}});
 test('followLatest does not resurrect an explicitly skipped clip on reentry',async()=>{const h=setup(1);try{h.viewer.start('highlights');await tick();h.viewer.focus('c0');h.video.ended=true;h.video.dispatchEvent(new Event('ended'));await tick();h.viewer.request('c0','skip');h.viewer.followLatest();h.video.ended=false;h.viewer.focus('c0');await tick();assert.deepEqual(h.calls,['c0'])}finally{h.close()}});
+
+test('passive focus adoption retains the next highlight without playing it offscreen',async()=>{
+ const h=setup(1,undefined,{beforeAutomaticPlay:()=>true});try{
+  h.cards[0].issuedAtMs=1;h.viewer.start('highlights');await tick();
+  h.cards.push({clipId:'next',issuedAtMs:2,totalBytes:1024,expiresAtMs:1000000,manifest:{lengthBytes:100}});h.peers=0;h.viewer.observe();
+  assert.equal(h.viewer.debugSnapshot().pending.clipId,'next');
+  h.viewer.focus('c0',undefined,false);assert.equal(h.viewer.debugSnapshot().pending.clipId,'next');
+  h.video.ended=true;h.video.dispatchEvent(new Event('ended'));await tick();assert.deepEqual(h.calls,['c0']);
+  h.peers=1;h.viewer.observe();await tick();await tick();assert.deepEqual(h.calls,['c0','next']);assert.equal(h.viewer.debugSnapshot().ready.clipId,'next');assert.equal(h.created.length,1);
+  h.viewer.observe();await tick();assert.deepEqual(h.calls,['c0','next']);
+  h.video.ended=false;h.viewer.focus('next');await tick();assert.equal(h.viewer.ownership.clipId,'next');assert.equal(h.created.length,2);
+ }finally{h.close()}
+});
+
+test('passive adoption after end keeps the next highlight for focus or resumed following',async()=>{
+ for(const resume of ['focus','following']){
+  const h=setup(1,undefined,{beforeAutomaticPlay:()=>true});try{
+   h.cards[0].issuedAtMs=1;h.viewer.start('highlights');await tick();
+   h.cards.push({clipId:'next',issuedAtMs:2,totalBytes:1024,expiresAtMs:1000000,manifest:{lengthBytes:100}});h.peers=0;h.viewer.observe();
+   h.video.ended=true;h.video.dispatchEvent(new Event('ended'));await tick();
+   assert.equal(h.viewer.lastEndedFocusKey,'clip:c0');assert.equal(h.viewer.debugSnapshot().pending.clipId,'next');
+   h.viewer.focus('c0',undefined,false);assert.equal(h.viewer.debugSnapshot().pending.clipId,'next');
+   h.peers=1;h.viewer.observe();await tick();await tick();assert.deepEqual(h.calls,['c0','next']);assert.equal(h.viewer.debugSnapshot().ready.clipId,'next');assert.equal(h.created.length,1);
+   h.video.ended=false;if(resume==='focus')h.viewer.focus('next');else h.viewer.followLatest();await tick();assert.equal(h.viewer.ownership.clipId,'next');assert.equal(h.created.length,2);
+  }finally{h.close()}
+ }
+});
+test('a different passive focus still replaces the queued automatic choice',async()=>{
+ const h=setup(2,undefined,{beforeAutomaticPlay:()=>true});try{h.cards[0].issuedAtMs=1;h.cards[1].issuedAtMs=2;h.viewer.start('highlights');await tick();h.cards.push({clipId:'next',issuedAtMs:3,totalBytes:1024,expiresAtMs:1000000,manifest:{lengthBytes:100}});h.peers=0;h.viewer.observe();h.video.ended=true;h.video.dispatchEvent(new Event('ended'));await tick();h.viewer.focus('c0',undefined,false);assert.equal(h.viewer.debugSnapshot().pending.clipId,'c0');assert.notEqual(h.viewer.debugSnapshot().pending.clipId,'next')}finally{h.close()}
+});
+
+test('automatic audio interlude retains an unavailable queued highlight through focus management',async()=>{
+ const h=setup(1,undefined,{beforeAutomaticPlay:()=>true});try{
+  h.cards[0].issuedAtMs=1;h.viewer.start('highlights');await tick();
+  h.cards.push({clipId:'next',issuedAtMs:2,totalBytes:1024,expiresAtMs:1000000,manifest:{lengthBytes:100}});h.peers=0;h.viewer.observe();h.viewer.focus('c0',undefined,false);
+  h.viewer.setHeld(true,true);assert.equal(h.viewer.debugSnapshot().pending.clipId,'next');h.peers=1;h.viewer.observe();await tick();assert.deepEqual(h.calls,['c0']);
+  h.viewer.setHeld(false);await tick();await tick();assert.deepEqual(h.calls,['c0','next']);assert.equal(h.viewer.debugSnapshot().ready.clipId,'next');assert.equal(h.created.length,1);
+  h.viewer.followLatest();await tick();assert.equal(h.viewer.ownership.clipId,'next');assert.deepEqual(h.calls,['c0','next']);
+ }finally{h.close()}
+});
+test('explicit audio choice still cancels queued automatic video under focus management',async()=>{
+ const h=setup(1);try{h.cards[0].issuedAtMs=1;h.viewer.start('highlights');await tick();h.cards.push({clipId:'next',issuedAtMs:2,totalBytes:1024,expiresAtMs:1000000,manifest:{lengthBytes:100}});h.peers=0;h.viewer.observe();h.viewer.focus('c0',undefined,false);h.viewer.setHeld(true);assert.equal(h.viewer.debugSnapshot().pending,null);h.peers=1;h.viewer.setHeld(false);await tick();assert.deepEqual(h.calls,['c0'])}finally{h.close()}
+});
+
+test('automatic audio interlude retains a progressing transfer ahead of the latest queued clip',async()=>{
+ let resume=true;const h=setup(1,undefined,{canResume:()=>resume,beforeAutomaticPlay:()=>true});try{
+  h.cards[0].issuedAtMs=1;let signal;h.download=(id,s,progress)=>{h.calls.push(id);if(h.calls.length===1){signal=s;progress({clipId:id,verifiedBytes:10,totalBytes:1024,source:'peer'});return new Promise((_,reject)=>s.addEventListener('abort',()=>reject(Error('held')),{once:true}))}return Promise.resolve([Uint8Array.of(1)])};
+  h.viewer.start('highlights');await tick();h.cards.push({clipId:'next',issuedAtMs:2,totalBytes:1024,expiresAtMs:1000000,manifest:{lengthBytes:100}});h.viewer.observe();h.viewer.setHeld(true,true);assert(signal.aborted);assert.equal(h.viewer.debugSnapshot().pending.clipId,'c0');assert.equal(h.viewer.debugSnapshot().deferredAuto.clipId,'next');await tick();h.viewer.setHeld(false);await tick();await tick();assert.deepEqual(h.calls,['c0','c0']);assert.equal(h.viewer.ownership.clipId,'c0');
+ }finally{resume=false;h.close()}
+});
+
+test('explicit audio supersedes an existing automatic audio hold and its queued video',async()=>{
+ let discards=0;const h=setup(2,undefined,{discardResume:()=>discards++});try{
+  h.cards[0].issuedAtMs=1;h.cards[1].issuedAtMs=2;h.viewer.start('highlights');await tick();h.cards.push({clipId:'next',issuedAtMs:3,totalBytes:1024,expiresAtMs:1000000,manifest:{lengthBytes:100}});h.peers=0;h.viewer.observe();h.viewer.focus('c1',undefined,false);h.viewer.setHeld(true,true);assert.equal(h.viewer.debugSnapshot().pending.clipId,'next');
+  h.viewer.request('c0','skip');h.viewer.setHeld(true,false);assert.equal(h.viewer.debugSnapshot().pending,null);assert.equal(discards,2);h.peers=1;h.viewer.setHeld(false);await tick();assert.deepEqual(h.calls,['c1']);
+ }finally{h.close()}
+});
+test('explicit audio discards staged progress after automatic hold even if old transfer drains late',async()=>{
+ let staged=false,discards=0;const h=setup(2,undefined,{canResume:()=>staged,discardResume:id=>{if(!id||id==='c1'){staged=false;discards++}}});try{
+  h.cards[0].issuedAtMs=1;h.cards[1].issuedAtMs=2;let signal,finish;h.download=(id,s,progress)=>{h.calls.push(id);signal=s;staged=true;progress({clipId:id,verifiedBytes:10,totalBytes:1024,source:'peer'});return new Promise((_,reject)=>finish=()=>reject(Error('late drain')))};
+  h.viewer.start('highlights');await tick();h.cards.push({clipId:'next',issuedAtMs:3,totalBytes:1024,expiresAtMs:1000000,manifest:{lengthBytes:100}});h.viewer.observe();h.viewer.setHeld(true,true);assert(signal.aborted);assert(staged);h.viewer.request('c0','skip');h.viewer.setHeld(true,false);assert.equal(staged,false);assert.equal(discards,1);assert.equal(h.viewer.debugSnapshot().pending,null);assert.equal(h.viewer.debugSnapshot().deferredAuto,null);h.viewer.setHeld(false);finish();await tick();await tick();assert.deepEqual(h.calls,['c1']);assert.equal(h.created.length,0);
+ }finally{h.close()}
+});
+test('explicit audio escalation preserves a newer manual video choice',async()=>{
+ const h=setup(2);try{h.viewer.start('highlights');await tick();h.viewer.setHeld(true,true);h.viewer.request('c0','get');h.viewer.setHeld(true,false);assert.equal(h.viewer.debugSnapshot().pending.clipId,'c0');assert.equal(h.viewer.debugSnapshot().pending.action,'get');h.viewer.setHeld(false);await tick();assert.deepEqual(h.calls,['c1','c0'])}finally{h.close()}
+});
+
+test('explicit audio discards staged progress even after held transfer has drained',async()=>{
+ let staged=false,discards=0;const h=setup(2,undefined,{canResume:()=>staged,discardResume:id=>{if(!id){staged=false;discards++}}});try{
+  h.cards[0].issuedAtMs=1;h.cards[1].issuedAtMs=2;h.download=(id,s,progress)=>{h.calls.push(id);staged=true;progress({clipId:id,verifiedBytes:10,totalBytes:1024,source:'peer'});return new Promise((_,reject)=>s.addEventListener('abort',()=>reject(Error('drained')),{once:true}))};
+  h.viewer.start('highlights');await tick();h.viewer.setHeld(true,true);await tick();assert(staged);assert.equal(h.viewer.busy,false);h.viewer.request('c0','skip');h.viewer.setHeld(true,false);assert.equal(staged,false);assert.equal(discards,1);h.viewer.setHeld(false);await tick();assert.deepEqual(h.calls,['c1']);
+ }finally{h.close()}
+});
