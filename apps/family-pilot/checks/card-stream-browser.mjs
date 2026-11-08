@@ -107,7 +107,7 @@ try {
   const cardVerifier=await build({stdin:{contents:"import {validateClipCard} from './src/clip-contract';globalThis.verifyBudgetDiagnosticCard=validateClipCard",resolveDir:process.cwd(),sourcefile:'card-budget-verifier.ts',loader:'ts'},bundle:true,format:'iife',platform:'browser',write:false});
   const title='Same End Card Stream Synthetic Fixture 20261104';
   owned=await launchOwnedBrowser({executablePath,version,label:'card-stream',
-    autoplayPolicy:'document-user-activation-required',args:[...(process.env.PILOT_LOCAL_LOOPBACK==='1'?['--allow-loopback-in-peer-connection']:[]),`--auto-select-tab-capture-source-by-title=${title}`]});
+    autoplayPolicy:'document-user-activation-required',args:[...(process.env.PILOT_LOCAL_LOOPBACK==='1'?['--allow-loopback-in-peer-connection','--disable-features=WebRtcHideLocalIpsWithMdns']:[]),`--auto-select-tab-capture-source-by-title=${title}`]});
   async function makePage(index){
     const context=await owned.browser.newContext(index===1?{viewport:{width:375,height:812},isMobile:true,hasTouch:true}:{viewport:{width:1200,height:900}});
     contexts.push(context);
@@ -411,7 +411,7 @@ finally {
 const after=await hashes(),unchanged=JSON.stringify(before)===JSON.stringify(after);
 const required=['singleStreamAndConsent','firstVideoVisibleMutedAndAdvancing','trustedSoundAndDecodedTone','imageChatScoreEditorialCards','incomingTextPreservesReader','samePlayerMountedInReplay','later-video-within-bounded-window','captureCleanupAndPrivacy'];
 const report={scenario:'same-end-card-bounded-video/1',passed:!failure&&required.every(x=>checks[x]===true)&&errors.length===0&&audit?.passed&&unchanged,
-  publicMode,localLoopbackCandidatesEnabled:process.env.PILOT_LOCAL_LOOPBACK==='1',checks,observations,failure,failureStates,errors,inputsUnchanged:unchanged,before,after,audit,
+  publicMode,ciPeerNetworkFlags:process.env.PILOT_LOCAL_LOOPBACK==='1'?['--allow-loopback-in-peer-connection','--disable-features=WebRtcHideLocalIpsWithMdns']:[],localLoopbackCandidatesEnabled:process.env.PILOT_LOCAL_LOOPBACK==='1',checks,observations,failure,failureStates,errors,inputsUnchanged:unchanged,before,after,audit,
   scope:'Bounded automatic video after recapture, with a new signed clip and live generated 660 Hz audio; a stricter 55-second observation is reported separately and does not erase qualified18. Explicit transcript and AI opt-out; one owned browser on one Mac; following resumed after reader and playback-control interactions. No 55-second latency, continuous sound, sustained cadence, separate-network, physical-device or physical-listening claim.',
   physicalDevices:false,separateNetworks:false,physicalAudibility:false};
 await writeFile(reportPath,JSON.stringify(report,null,2)+'\n',{mode:0o600,flag:'wx'});

@@ -1,7 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {build} from 'esbuild';
 const b=await build({entryPoints:['src/clip-card-stage.ts'],bundle:true,format:'esm',platform:'node',write:false});const {createClipCardStage}=await import('data:text/javascript;base64,'+Buffer.from(b.outputFiles[0].text).toString('base64'));
-function fixture(onFollowingMediaChange){const previous=globalThis.Node;class Element extends EventTarget{parentElement=null;hidden=false;paused=false;ended=false;children=[];rect={top:1000,bottom:1500};revealed=0;classList={add(){},remove(){}};matches(){return false}contains(x){return x===this||this.children.includes(x)}append(x){x.parentElement=this;this.children.push(x)}getBoundingClientRect(){return this.rect}scrollIntoView(){this.revealed++;this.rect={top:20,bottom:520};win.scrollY+=100}}
- globalThis.Node=Element;const win=new EventTarget();win.scrollY=0;win.innerHeight=812;const doc=new EventTarget();doc.activeElement=null;doc.defaultView=win;const playback=new Element(),media=new Element(),parking=new Element(),timeline=new Element(),jump=new Element(),first=new Element(),next=new Element();playback.ownerDocument=timeline.ownerDocument=doc;let ready=true;const stage=createClipCardStage({playback,media,parking,timeline,jump,target:s=>s.clipId==='first'?first:next,ready:()=>ready,onFollowingMediaChange});return{stage,win,doc,timeline,first,next,media,set ready(v){ready=v},close(){globalThis.Node=previous}}}
+function fixture(onFollowingMediaChange,ownedMove=false){const previous=globalThis.Node;class Element extends EventTarget{parentElement=null;hidden=false;paused=false;ended=false;children=[];rect={top:1000,bottom:1500};revealed=0;classList={add(){},remove(){}};matches(){return false}contains(x){return x===this||this.children.includes(x)}append(x){x.parentElement=this;this.children.push(x)}getBoundingClientRect(){return this.rect}scrollIntoView(){this.revealed++;this.rect={top:20,bottom:520};win.scrollY+=100}}
+ globalThis.Node=Element;const win=new EventTarget();win.scrollY=0;win.innerHeight=812;const doc=new EventTarget();doc.activeElement=null;doc.defaultView=win;const playback=new Element(),media=new Element(),parking=new Element(),timeline=new Element(),jump=new Element(),first=new Element(),next=new Element();playback.ownerDocument=timeline.ownerDocument=doc;let ready=true,ownedCalls=0;const stage=createClipCardStage({playback,media,parking,timeline,jump,target:s=>s.clipId==='first'?first:next,ready:()=>ready,onFollowingMediaChange,...(ownedMove?{moveOwned:target=>{ownedCalls++;target.scrollIntoView({block:'nearest'})}}:{})});return{stage,win,doc,timeline,first,next,media,playback,parking,jump,get ownedCalls(){return ownedCalls},set ready(v){ready=v},close(){globalThis.Node=previous}}}
 test('layout scrolling between clips keeps automatic following for the next clip',()=>{const f=fixture();try{f.stage.update({clipId:'first'});assert.equal(f.media.revealed,1);f.win.dispatchEvent(new Event('scroll'));f.stage.park();f.win.scrollY+=300;f.win.dispatchEvent(new Event('scroll'));f.stage.update({clipId:'next'});assert.equal(f.media.revealed,2)}finally{f.close()}});
 test('a deliberate reader scroll during the gap prevents automatic navigation until explicit reveal',()=>{const f=fixture();try{f.stage.update({clipId:'first'});f.stage.park();f.win.dispatchEvent(new Event('wheel'));f.stage.update({clipId:'next'});assert.equal(f.media.revealed,1);f.stage.reveal();assert.equal(f.media.revealed,2)}finally{f.close()}});
 test('unrecognised scroll moving an active clip out of view preserves the reader',()=>{const f=fixture();try{f.stage.update({clipId:'first'});f.win.dispatchEvent(new Event('scroll'));f.media.rect={top:-600,bottom:-100};f.win.scrollY+=200;f.win.dispatchEvent(new Event('scroll'));f.stage.update({clipId:'next'});assert.equal(f.media.revealed,1)}finally{f.close()}});
@@ -84,3 +84,57 @@ test('media error releases anchoring and stale playback events cannot reacquire 
  f.stage.update({clipId:'first'});assert(active);f.media.error={code:3};f.media.dispatchEvent(new Event('error'));assert(!active);
  for(const type of ['play','playing']){f.media.dispatchEvent(new Event(type));assert(!active,type)}
 }finally{f.close()}});
+
+
+test('fullscreen prepends and explicit reveal preserve the playing stage without document scrolling',()=>{
+ for(const ownedMove of [false,true]){let active=false;const f=fixture(value=>active=value,ownedMove);try{
+  f.stage.update({clipId:'first'});f.win.dispatchEvent(new Event('scroll'));
+  const selectedParent=f.playback.parentElement,reveals=f.media.revealed,ownedCalls=f.ownedCalls;
+  f.media.currentSrc='blob:existing';f.media.currentTime=7;
+  const score={getBoundingClientRect:()=>({top:0,bottom:40,height:40})};
+  f.doc.getElementById=id=>id==='scoreboard'?score:null;
+  f.win.getComputedStyle=node=>node===score?{position:'sticky'}:{overflowY:'visible'};
+  let corrections=0;f.win.scrollBy=options=>{corrections++;f.win.scrollY+=options.top;f.media.rect={top:f.media.rect.top-options.top,bottom:f.media.rect.bottom-options.top}};
+  f.doc.fullscreenElement=f.playback;f.media.rect={top:17,bottom:217};
+  for(let i=0;i<3;i++)f.stage.update({clipId:'first'});
+  f.stage.reveal();
+  assert.equal(f.media.revealed,reveals,'neither automatic nor explicit reveal may scroll in fullscreen');
+  assert.equal(f.ownedCalls,ownedCalls,'owned director movement must also be suppressed');assert.equal(corrections,0,'readable viewport correction must also be suppressed');
+  assert.equal(f.playback.parentElement,selectedParent);assert.equal(f.playback.hidden,false);assert(active);
+  assert.deepEqual([f.media.currentSrc,f.media.currentTime,f.media.paused],['blob:existing',7,false]);
+  f.win.scrollY+=46;f.win.dispatchEvent(new Event('scroll'));assert(active,'native fullscreen clamping must not become reader intent');
+  f.doc.fullscreenElement=null;f.stage.update({clipId:'first'});
+  assert.equal(f.media.revealed,reveals+1,'normal following must reveal the clipped picture after fullscreen exits');
+  assert.equal(f.playback.parentElement,selectedParent);assert(active);
+ }finally{f.close()}}
+});
+
+test('a not-yet-revealed selection stays selected in fullscreen and reveals on a normal update after exit',()=>{
+ let active=false;const f=fixture(value=>active=value);try{
+  f.doc.fullscreenElement=f.playback;f.stage.update({clipId:'first'});
+  assert.equal(f.media.revealed,0);assert.equal(f.playback.parentElement,f.first);assert.equal(f.playback.hidden,false);assert(active);
+  f.stage.reveal();assert.equal(f.media.revealed,0);
+  f.doc.fullscreenElement=null;f.stage.update({clipId:'first'});
+  assert.equal(f.media.revealed,1);assert.equal(f.playback.parentElement,f.first);assert(active);
+ }finally{f.close()}
+});
+
+test('deliberate wheel, touch and navigation still stop following in fullscreen',()=>{
+ for(const kind of ['wheel','touchmove','keydown']){let active=false;const f=fixture(value=>active=value);try{
+  f.stage.update({clipId:'first'});f.win.dispatchEvent(new Event('scroll'));f.doc.fullscreenElement=f.playback;
+  const event=new Event(kind);if(kind==='keydown')Object.defineProperty(event,'key',{value:'PageDown'});f.win.dispatchEvent(event);
+  f.win.scrollY+=46;f.win.dispatchEvent(new Event('scroll'));assert(!active,kind);
+  f.doc.fullscreenElement=null;f.stage.update({clipId:'next'});
+  assert.equal(f.media.revealed,1,kind+' intent remains authoritative after exit');assert(!active);
+  f.stage.reveal();assert.equal(f.media.revealed,2);assert(active);
+ }finally{f.close()}}
+});
+
+test('ordinary unexplained scrolling after fullscreen still preserves a reader',()=>{
+ let active=false;const f=fixture(value=>active=value);try{
+  f.stage.update({clipId:'first'});f.win.dispatchEvent(new Event('scroll'));f.doc.fullscreenElement=f.playback;
+  f.media.rect={top:-50,bottom:450};f.win.scrollY+=46;f.win.dispatchEvent(new Event('scroll'));assert(active);
+  f.doc.fullscreenElement=null;f.win.scrollY+=20;f.win.dispatchEvent(new Event('scroll'));assert(!active);
+  f.stage.update({clipId:'next'});assert.equal(f.media.revealed,1);
+ }finally{f.close()}
+});
