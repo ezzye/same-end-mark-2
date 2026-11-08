@@ -1,0 +1,7 @@
+# Following and document scroll
+
+The document uses the browser's normal immediate programmatic scrolling. Timeline positioning and reader-anchor compensation record the resulting position synchronously; applying global smooth scrolling can defer that motion past the ownership check and make the remaining movement look like reader input. Deliberate wheel, touch, keyboard and other reader navigation still enters the existing reading-focus flow. The document's scroll padding remains in place.
+
+The private follow-entry diagnostic on the previous candidate observed an unowned window scroll immediately after automatic watching started, followed by reading focus with no selected clip. That sequence is consistent with the changed page's global smooth scrolling; it does not by itself identify the origin of every scroll event or prove this adjustment fixes delivery.
+
+Qualify this change with the same manual-join, sound-activation and loaded-source flow: the short follow-entry diagnostic must retain its full trace and show whether clips are requested and automatic following survives. Repeat the independent 540-second baseline and loaded trials with their original video, audio, resource and cleanup gates. Also run the existing timeline-scroll-anchor, stream-scroll-intent, director-scroll and video-focus checks. Do not substitute a forced return to watching or a different join path. These local generated-media checks do not establish physical listening or separate-network acceptance.
