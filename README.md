@@ -30,6 +30,14 @@ It is especially worth trying with a small group whose connections differ. The a
 
 *Actual app screenshots from recorded trials: an archived football fixture in the 6 November replay UI (left), and generated test media in the 7 November playback UI (right). These are not a live room, a new match or a device-compatibility claim. Magenta areas in the test image conceal run-specific text. The replay image predates the latest live-audio controls.*
 
+### Comment beside the action
+
+![Live desktop room: the message composer remains beside the scrolling stream](assets/readme/persistent-chat-desktop.jpg)
+
+![Live narrow layout: the message composer is above Your stream](assets/readme/persistent-chat-mobile.jpg)
+
+*Public-site verification on 8 November 2026 with synthetic messages in an unlisted two-tab room. The desktop editor sticks to the left of the stream; narrower layouts put it above **Your stream**. The same fields retain the draft, name and cursor across arrivals and resizing. The mobile image shows the initial in-flow position; pinned reading was checked separately. These are browser viewport checks, not physical-phone or programme-playback acceptance. See [ADR-044](docs/decisions/044-persistent-room-composer.md) and the [release record](docs/room-composer-release-2026-11-08.md).*
+
 ## Audio first, video clips next
 
 ![Priority diagram: continuous audio, then delayed video clips, then additional context; continuous video is the higher-bandwidth goal](assets/readme/delivery-priorities.svg)
