@@ -1,3 +1,4 @@
+import type {SharedSendArbiter} from './shared-send-arbiter';
 import {PeerFetchUnavailable} from './peer-fetch-errors';
 import { createObjectPeerEngine, isCleanPeerFetchAbort } from './peer-engine';
 import { LIVE_AUDIO_CONFIG, LIVE_AUDIO_MIME, LIVE_AUDIO_WINDOW, signAudioHead, verifyAudioHead, type LiveAudioHead } from './live-audio-contract';
@@ -6,6 +7,7 @@ import type { AudioTimebase } from './audio-mp4-timing';
 import type { ObjectDescriptorV2 } from './contracts-v2';
 import type { PeerDeliveryObservation } from './contracts';
 type Options = {
+    sharedSender?: SharedSendArbiter;
     selfId: string;
     roomId: string;
     sourceKey: string;
@@ -52,7 +54,7 @@ export function createLiveAudioRoom(o: Options) {
     }
     catch { } };
     const active = () => !closed && o.current();
-    const engine = createObjectPeerEngine({ selfId: o.selfId, roomId: o.roomId, iceServers: o.iceServers, maxObjectBytes: 2 * 1024 * 1024, maxCacheBytes: 8 * 1024 * 1024, cacheTtlMs: 30000, expireInit: false, cacheEviction: 'media-first', pieceWindow: 4,
+    const engine = createObjectPeerEngine({ sharedSender: o.sharedSender, selfId: o.selfId, roomId: o.roomId, iceServers: o.iceServers, maxObjectBytes: 2 * 1024 * 1024, maxCacheBytes: 8 * 1024 * 1024, cacheTtlMs: 30000, expireInit: false, cacheEviction: 'media-first', pieceWindow: 4,
         canServe: () => active() && (!!o.privateKey || o.canForward()), canServeHash: hash => !!head && head.expiresAtMs > now() && retained.has(hash), onDelivery: o.onDelivery,
         sendSignal: (id, signal, current) => { if (!active() || !peers.get(id)?.hello || current && !current() || !send(id, { type: 'live-audio-signal', version: 1, round: peers.get(id)!.round, signal }))
             throw Error('Audio signal could not be queued'); },
