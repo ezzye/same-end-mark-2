@@ -18,7 +18,7 @@ Sound ownership and visual playback have separate typed state. A delayed video n
 
 The viewer retains control. A global sound mute and a deliberate programme pause apply across outputs. Pause stream pauses the programme without discarding the selected media. Pause picture pauses only pictures while live sound continues. A manually requested audio excerpt is an explicit earlier-sound choice; an automatically selected excerpt may not displace usable live sound. Reading, seeking and fullscreen still preserve the selected clip's identity. Earlier pictures retain their source time or an honest unknown-position label. The interface must distinguish continuing, muted, blocked, unavailable and ended live audio.
 
-This playback change alone does not reserve network capacity, produce smaller files, implement a resumable clip queue or qualify a whole match.
+This playback change alone does not reserve network capacity, produce smaller files, implement a resumable clip queue or qualify a whole match. A proposed internal-timeout retention correction is described in [resumable clip acceptance](../verification/resumable-clips.md#internal-automatic-timeout-retention); its candidate verification and release remain pending.
 
 Automatic probe continuation is a bounded admission correction, described in [ADR 024](024-progressing-clip-downloads.md#bounded-continuation-of-a-cold-automatic-probe). It preserves a useful queued choice after a short audio-safety interruption without refunding begun attempts or resetting limits. The controlled policy/RTC comparison and actual application playback remain separate checks. This partial correction does not close GP-AUDIO or GP-QUEUE, or explain a historical public failure without direct evidence.
 

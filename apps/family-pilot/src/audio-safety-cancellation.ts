@@ -9,6 +9,11 @@ const reconnecting=new WeakSet<AbortSignal>();
 export function markClipReconnect(signal:AbortSignal){reconnecting.add(signal)}
 export function isClipReconnect(signal:AbortSignal|undefined){return !!signal&&reconnecting.has(signal)}
 
+// Internal automatic delivery deadlines are distinct from user cancellation.
+const automaticTimeouts=new WeakSet<AbortSignal>();
+export function markAutomaticClipTimeout(signal:AbortSignal){if(signal.aborted)return false;automaticTimeouts.add(signal);return true}
+export function isAutomaticClipTimeout(signal:AbortSignal|undefined){return !!signal&&automaticTimeouts.has(signal)}
+
 // Only the engine may classify an abort after excluding independent failures.
 const resumableErrors=new WeakSet<object>();
 export function markClipResumableError(error:object){resumableErrors.add(error)}

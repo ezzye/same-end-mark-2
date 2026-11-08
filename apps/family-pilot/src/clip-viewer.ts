@@ -1,7 +1,7 @@
 import type {ClipCard} from './clip-contract';
 import type {ClipProgress} from './clip-room';
 import type {AdaptiveDeliveryPolicy,VideoContinuation} from './adaptive-delivery';
-import {markAudioSafetyHold,markClipReconnect} from './audio-safety-cancellation';
+import {markAudioSafetyHold,markClipReconnect,markAutomaticClipTimeout} from './audio-safety-cancellation';
 
 type Mode='pictures'|'highlights';
 type ReplayCue={id:string;clipId:string;issuedAtMs:number;expiresAtMs:number};
@@ -150,7 +150,7 @@ export function createClipViewer(ctx:Context){
   automaticWait=undefined;if(budgetTimer){clearTimeout(budgetTimer);budgetTimer=undefined}
   pending=undefined;const abort=new AbortController(),stamp=epoch,start=clock(),signature=JSON.stringify(c);if(probeDeadlineAtMs!==undefined)probeTimeoutMs=Math.max(0,probeDeadlineAtMs-start.mono);if(probeMaxDeadlineAtMs!==undefined)probeMaxTimeoutMs=Math.max(0,probeMaxDeadlineAtMs-start.mono);const stillValid=()=>valid(stamp,c.clipId,abort.signal)&&(!request.replay||request.replay.expiresAtMs>now())&&JSON.stringify(card(c.clipId))===signature;active={request,abort,local:wasLocal,reservationId};notify();
   let timeout=false,timeoutReason:'idle'|'total'|'probe'|undefined,lastProgress=clock(),lastPeerProgress:ReturnType<typeof clock>|undefined,peerVerified=0,verified=0,idleGeneration=0,probeDeadlineMs=probeTimeoutMs;
-  const timedOut=(reason:'idle'|'total'|'probe')=>{if(!stillValid()||request.action!=='auto')return;timeout=true;timeoutReason=reason;if(!policy)failed.set(c.clipId,ctx.available(c.clipId));abort.abort();progressTransfer='';showTransfer();say(reason==='idle'?'Highlight stopped making verified progress for 45 seconds. Pictures and chat continue; try it manually.':reason==='probe'?'Highlight delivery probe timed out. Pictures and chat continue; try it manually.':'Highlight exceeded the five-minute automatic limit. Pictures and chat continue; try it manually.')};
+  const timedOut=(reason:'idle'|'total'|'probe')=>{if(!stillValid()||request.action!=='auto'||!markAutomaticClipTimeout(abort.signal))return;timeout=true;timeoutReason=reason;if(!policy)failed.set(c.clipId,ctx.available(c.clipId));abort.abort();progressTransfer='';showTransfer();say(reason==='idle'?'Highlight stopped making verified progress for 45 seconds. Pictures and chat continue; try it manually.':reason==='probe'?'Highlight delivery probe timed out. Pictures and chat continue; try it manually.':'Highlight exceeded the five-minute automatic limit. Pictures and chat continue; try it manually.')};
   const armIdle=()=>{if(!active||active.abort!==abort)return;clearTimeout(active.idleTimer);const timerGeneration=++idleGeneration;active.idleTimer=setTimeout(()=>{if(timerGeneration===idleGeneration)timedOut('idle')},45000)};
   const extendProbe=()=>{
    if(probeTimeoutMs===undefined||probeDeadlineMs!==probeTimeoutMs||elapsed(start)>=(probeMaxTimeoutMs??VIDEO_PROBE_MAX_MS)||!lastPeerProgress||elapsed(lastPeerProgress)>PROBE_RECENT_MS||peerVerified<Math.max(PROBE_MIN_BYTES,Math.ceil(c.totalBytes/4)))return false;

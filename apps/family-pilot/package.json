@@ -21,6 +21,7 @@
     "test:stability": "node checks/stability-suite.mjs",
     "test:release": "node checks/release-browser.mjs",
     "test:clip-resume": "node checks/clip-resume-browser.mjs",
+    "test:timeout-resume": "node checks/timeout-resume-browser.mjs",
     "test:probe-continuation": "node checks/probe-continuation-browser.mjs",
     "test:late-viewer": "node checks/late-viewer-browser.mjs",
     "test:picture-presets": "node checks/picture-presets-browser.mjs",

@@ -4,7 +4,7 @@ import {build} from 'esbuild';
 import Module from 'node:module';
 import {webcrypto} from 'node:crypto';
 if(!globalThis.crypto)globalThis.crypto=webcrypto;
-const out=await build({entryPoints:['src/peer-engine.ts'],bundle:true,platform:'node',format:'cjs',write:false});
+const out=await build({stdin:{contents:"export {createObjectPeerEngine} from './src/peer-engine'; export {markAutomaticClipTimeout,isAutomaticClipTimeout,isClipResumableError} from './src/audio-safety-cancellation';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'cjs',write:false});
 const mod=new Module(process.cwd()+'/peer-cancel-bundle.cjs');mod.filename=process.cwd()+'/peer-cancel-bundle.cjs';mod.paths=Module._nodeModulePaths(process.cwd());mod._compile(out.outputFiles[0].text,mod.filename);
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(fn){for(let i=0;i<200;i++){if(fn())return;await pause(5)}throw Error('fixture timeout')}
@@ -65,4 +65,16 @@ test('malformed slot frame remains fatal for active and queued fetches despite l
 
 test('actual slot close is an availability failure for active and queued fetches',async()=>{
  const f=await fixture();try{const one=f.reader.fetch(f.d,['b']),two=f.reader.fetch(f.d,['b']);one.catch(()=>{});two.catch(()=>{});await until(f.hasAck);const slot=f.pcs[1].channels.find(c=>c.label==='slot-0');slot.onclose();const failures=await Promise.allSettled([one,two]);for(const result of failures){assert.equal(result.status,'rejected');assert.equal(result.reason.name,'PeerFetchUnavailable')}assert.equal(f.reader.has(f.d.infoHash),false)}finally{f.close()}
+});
+
+
+test('automatic timeout brand cannot classify a prior user abort',()=>{const ac=new AbortController();ac.abort();assert.equal(mod.exports.markAutomaticClipTimeout(ac.signal),false);assert.equal(mod.exports.isAutomaticClipTimeout(ac.signal),false);const next=new AbortController();assert.equal(mod.exports.markAutomaticClipTimeout(next.signal),true);next.abort();assert.equal(mod.exports.isAutomaticClipTimeout(next.signal),true)});
+
+for(const kind of ['mismatch','reject']) test(`late ${kind} after automatic timeout poisons only its original lease without stale progress`,async()=>{
+ const f=await fixture(),nativeCrypto=globalThis.crypto;let release,started=false,invalidations=0,current='old',oldProgress=[];const gate=new Promise(r=>{release=r});Object.defineProperty(globalThis,'crypto',{configurable:true,value:{randomUUID:()=>nativeCrypto.randomUUID(),getRandomValues:a=>nativeCrypto.getRandomValues(a),subtle:{digest:async(algorithm,bytes)=>{if(algorithm==='SHA-1'&&bytes.byteLength===16384){started=true;await gate;if(kind==='reject')throw Error('digest failed');return new Uint8Array(20).buffer}return nativeCrypto.subtle.digest(algorithm,bytes)}}}});
+ try{const ac=new AbortController(),lease={alive:()=>current==='old',get:()=>undefined,put:()=>true,invalidate:()=>{if(current==='old')invalidations++}};const pending=f.reader.fetch(f.d,['b'],ac.signal,p=>oldProgress.push(p),lease);pending.catch(()=>{});await until(f.hasAck);f.ack();await until(()=>started);assert(mod.exports.markAutomaticClipTimeout(ac.signal));ac.abort();await assert.rejects(pending,e=>e.name==='AbortError'&&mod.exports.isClipResumableError(e));let drained=false;const draining=f.reader.whenDigestsSettled().then(()=>{drained=true});await pause(20);assert.equal(drained,false);release();await draining;assert.equal(invalidations,1);assert.deepEqual(oldProgress,[]);assert.equal(f.reader.has(f.d.infoHash),false)}finally{release();Object.defineProperty(globalThis,'crypto',{configurable:true,value:nativeCrypto});f.close()}
+});
+
+test('late mismatching digest cannot poison a replacement identity',async()=>{
+ const f=await fixture(),nativeCrypto=globalThis.crypto;let release,started=false,current='old',guardCalls=0;const gate=new Promise(r=>{release=r});Object.defineProperty(globalThis,'crypto',{configurable:true,value:{randomUUID:()=>nativeCrypto.randomUUID(),getRandomValues:a=>nativeCrypto.getRandomValues(a),subtle:{digest:async(algorithm,bytes)=>{if(algorithm==='SHA-1'&&bytes.byteLength===16384){started=true;await gate;return new Uint8Array(20).buffer}return nativeCrypto.subtle.digest(algorithm,bytes)}}}});try{const ac=new AbortController(),lease={alive:()=>current==='old',get:()=>undefined,put:()=>true,invalidate:()=>{guardCalls++;if(current==='old')current='invalid'}};const pending=f.reader.fetch(f.d,['b'],ac.signal,()=>{},lease);pending.catch(()=>{});await until(f.hasAck);f.ack();await until(()=>started);mod.exports.markAutomaticClipTimeout(ac.signal);ac.abort();await assert.rejects(pending);current='new';release();await f.reader.whenDigestsSettled();assert.equal(current,'new');assert.equal(guardCalls,1)}finally{release();Object.defineProperty(globalThis,'crypto',{configurable:true,value:nativeCrypto});f.close()}
 });
