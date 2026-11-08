@@ -99,7 +99,7 @@ jobs:
           const bundle='/Applications/Google Chrome.app',executablePath=bundle+'/Contents/MacOS/Google Chrome';
           try{await access(executablePath,constants.X_OK)}catch{throw Error('Required preinstalled regular Google Chrome is unavailable; no browser fallback is permitted')}
           const requirement='identifier "com.google.Chrome" and anchor apple generic and certificate leaf[subject.OU] = "EQHXZ8M8AV"';
-          execFileSync('/usr/bin/codesign',['--verify','--deep','--strict','--test-requirement',requirement,bundle],{timeout:30000,stdio:['ignore','pipe','pipe']});
+          execFileSync('/usr/bin/codesign',['--verify','--deep','--strict','--test-requirement','='+requirement,bundle],{timeout:30000,stdio:['ignore','pipe','pipe']});
           const signed=spawnSync('/usr/bin/codesign',['--display','--verbose=4',bundle],{encoding:'utf8',timeout:10000});
           assert(!signed.error&&signed.signal===null&&signed.status===0,'Google Chrome signature details unavailable');
           const details=signed.stdout+'\n'+signed.stderr,identifier=/^Identifier=(.+)$/m.exec(details)?.[1],teamIdentifier=/^TeamIdentifier=(.+)$/m.exec(details)?.[1];

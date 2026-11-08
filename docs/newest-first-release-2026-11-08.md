@@ -84,6 +84,10 @@ Both full-application capture gates failed before producing their first clip. Th
 
 On 8 November around 17:48 GMT, the normal public site still served `/app-ce3e55a898ccae88.js`. A fresh unlisted room and invitation opened through the normal UI, connected two ordinary in-app browser tabs and delivered three synthetic messages oldest-first, confirming the reported production behaviour. At a 390-pixel viewport the document was 390 pixels wide and the feed's client/scroll widths both 358 pixels. Both participants left and the temporary viewport override was reset. This is baseline evidence, not a newest-first release check; no invitation or participant identifier is retained here.
 
+## Ninth Actions attempt retained
+
+[Run 42507050392](https://github.com/ezzye/same-end-mark-2/actions/runs/42507050392), source `c0f52a220c7b958bfbe1c0c148ab674debdf06e8`, passed source checks but stopped before native tests. The signature-verification command omitted the leading `=` required for literal codesign requirements, so the expression was interpreted as a filename. The correction adds that literal prefix; deep/strict Apple-anchored Google identity verification remains unchanged. This setup failure is retained and makes no statement about Chrome's signature or native application behaviour.
+
 ## Browser qualification
 
 The local environment cannot host a preview server or run the owned native gates. The qualification workflow therefore uses an isolated macOS GitHub Actions runner, the existing unmodified owned-process/resource guards and an exact Chrome for Testing download resolved and frozen for the run. Repository permissions are read-only and no application secret is required. Native gates run sequentially.
