@@ -85,32 +85,36 @@ jobs:
           const run=spawnSync(process.execPath,['--test','--test-concurrency=1',...independentUnitFiles.map(file=>'checks/'+file)],{stdio:'inherit',timeout:240000});
           if(run.error||run.signal||run.status!==0)process.exitCode=1;
           NODE
-      - name: Freeze official stable Chrome for Testing for this run
+      - name: Verify and freeze preinstalled regular Google Chrome
         id: browser
         timeout-minutes: 3
         run: |
           node --input-type=module <<'NODE'
           import assert from 'node:assert/strict';
-          import {writeFile,appendFile} from 'node:fs/promises';
-          import {createWriteStream} from 'node:fs';
-          import {Readable} from 'node:stream';
-          import {pipeline} from 'node:stream/promises';
+          import {access,readFile,realpath,writeFile,appendFile} from 'node:fs/promises';
+          import {constants} from 'node:fs';
           import {createHash} from 'node:crypto';
-          const manifestUrl='https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json';
-          const response=await fetch(manifestUrl,{signal:AbortSignal.timeout(30000)});assert(response.ok);
-          const manifest=await response.json(),stable=manifest.channels.Stable;
-          const platform=process.arch==='arm64'?'mac-arm64':process.arch==='x64'?'mac-x64':null;assert(platform);
-          const version=stable.version;assert(/^\d+\.\d+\.\d+\.\d+$/.test(version));
-          const url=stable.downloads.chrome.find(item=>item.platform===platform)?.url;
-          assert.equal(url,'https://storage.googleapis.com/chrome-for-testing-public/'+version+'/'+platform+'/chrome-'+platform+'.zip');
-          const archive=process.env.RUNNER_TEMP+'/newest-first-chrome.zip',download=await fetch(url,{signal:AbortSignal.timeout(120000)});assert(download.ok&&download.body);
-          let bytes=0;const sha=createHash('sha256');
-          await pipeline(Readable.fromWeb(download.body),async function*(source){for await(const chunk of source){bytes+=chunk.length;assert(bytes<350*1024**2,'Chrome archive exceeds bound');sha.update(chunk);yield chunk}},createWriteStream(archive,{flags:'wx',mode:0o600}));
-          await writeFile(process.env.PILOT_EVIDENCE+'/browser-manifest.json',JSON.stringify(manifest,null,2)+'\n',{flag:'wx',mode:0o600});
-          await writeFile(process.env.PILOT_EVIDENCE+'/browser-resolution.json',JSON.stringify({manifestUrl,version,platform,url,archiveBytes:bytes,archiveSha256:sha.digest('hex'),sourceCommit:process.env.PILOT_SOURCE_SHA,scope:'Official stable resolved once; exact archive and native browser version fixed for this run. Archive hash records downloaded bytes, not an independently published signature.'},null,2)+'\n',{flag:'wx',mode:0o600});
-          await appendFile(process.env.GITHUB_ENV,'PILOT_VERSION='+version+'\nCHROME_PLATFORM='+platform+'\nPILOT_BROWSER='+process.env.RUNNER_TEMP+'/newest-first-chrome/chrome-'+platform+'/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing\n');
+          import {execFileSync,spawnSync} from 'node:child_process';
+          assert.equal(process.platform,'darwin','This gate requires the selected macOS runner');
+          const bundle='/Applications/Google Chrome.app',executablePath=bundle+'/Contents/MacOS/Google Chrome';
+          try{await access(executablePath,constants.X_OK)}catch{throw Error('Required preinstalled regular Google Chrome is unavailable; no browser fallback is permitted')}
+          const requirement='identifier "com.google.Chrome" and anchor apple generic and certificate leaf[subject.OU] = "EQHXZ8M8AV"';
+          execFileSync('/usr/bin/codesign',['--verify','--deep','--strict','--test-requirement',requirement,bundle],{timeout:30000,stdio:['ignore','pipe','pipe']});
+          const signed=spawnSync('/usr/bin/codesign',['--display','--verbose=4',bundle],{encoding:'utf8',timeout:10000});
+          assert(!signed.error&&signed.signal===null&&signed.status===0,'Google Chrome signature details unavailable');
+          const details=signed.stdout+'\n'+signed.stderr,identifier=/^Identifier=(.+)$/m.exec(details)?.[1],teamIdentifier=/^TeamIdentifier=(.+)$/m.exec(details)?.[1];
+          assert.equal(identifier,'com.google.Chrome','Expected the stable regular Chrome bundle identifier');
+          assert.equal(teamIdentifier,'EQHXZ8M8AV','Expected Google\'s verified Developer ID team');
+          const version=execFileSync('/usr/libexec/PlistBuddy',['-c','Print :CFBundleShortVersionString',bundle+'/Contents/Info.plist'],{encoding:'utf8',timeout:5000}).trim();
+          assert(/^\d+\.\d+\.\d+\.\d+$/.test(version),'Exact Chrome bundle version unavailable');
+          assert(process.env.ImageVersion,'Runner image version is required for reproducible evidence');
+          const sha256=bytes=>createHash('sha256').update(bytes).digest('hex');
+          const codecFiles=['src/encoder-preparation.ts','src/encoder-profile.ts','src/avc-level.ts','src/media-source.ts','scripts/patch-mediabunny.mjs','package-lock.json'];
+          const codecInputs=Object.fromEntries(await Promise.all(codecFiles.map(async path=>[path,sha256(await readFile(path))])));
+          const report={runtime:'preinstalled regular Google Chrome',version,executablePath,resolvedExecutablePath:await realpath(executablePath),binarySha256:sha256(await readFile(executablePath)),infoPlistSha256:sha256(await readFile(bundle+'/Contents/Info.plist')),sourceCommit:process.env.PILOT_SOURCE_SHA,runnerImage:{version:process.env.ImageVersion,imageOS:process.env.ImageOS||null,architecture:process.env.RUNNER_ARCH,osVersion:execFileSync('/usr/bin/sw_vers',['-productVersion'],{encoding:'utf8'}).trim(),osBuild:execFileSync('/usr/bin/sw_vers',['-buildVersion'],{encoding:'utf8'}).trim()},signature:{verified:true,deep:true,strict:true,identifier,teamIdentifier,requirement,cdHash:/^CDHash=(.+)$/m.exec(details)?.[1]||null},codecInputs,codecProfileScope:'Existing strict H.264 AVC preparation and programme configuration, plus the native audio/peer predicates in the unchanged gates. Prior regular-Chrome results motivated this runtime comparison; brand, reported support and those earlier results do not establish a pass for the installed version. Failed Chrome for Testing runs remain failed compatibility evidence.',scope:'Use only the preinstalled signed Google Chrome at the declared path. Freeze its exact bundle version and binary hash; each owned native gate verifies the reported version and its frozen inputs. No installation, quarantine change, media-permission grant, assertion relaxation or silent fallback.',provenance:{imageInventory:'https://github.com/actions/runner-images/blob/main/images/macos/macos-15-arm64-Readme.md',googleIdentity:'https://chromium.googlesource.com/chromium/src/+/014ce716f91d9c223e043606d2982ff47bfaa983/chrome/updater/branding.gni'}};
+          await writeFile(process.env.PILOT_EVIDENCE+'/browser-resolution.json',JSON.stringify(report,null,2)+'\n',{flag:'wx',mode:0o600});
+          await appendFile(process.env.GITHUB_ENV,'PILOT_VERSION='+version+'\nPILOT_BROWSER='+executablePath+'\n');
           NODE
-          ditto -x -k "$RUNNER_TEMP/newest-first-chrome.zip" "$RUNNER_TEMP/newest-first-chrome"
       - name: Newest-first native renderer, playback and local peer chat
         timeout-minutes: 4
         env:

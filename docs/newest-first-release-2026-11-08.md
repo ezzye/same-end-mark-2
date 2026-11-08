@@ -72,6 +72,18 @@ The corrected compact arrow and inherited enlarged label passed separate pixel r
 
 Independent older gates may now continue after a functional assertion failure only when the previous gate's audited owned cleanup is explicitly successful. A missing report or failed/unknown cleanup prevents the next native browser from starting. No failed step is converted to success and any failure still fails the workflow; this gathers independent evidence without overlapping native owners or repeatedly hiding later gate results.
 
+## Eighth Actions attempt retained
+
+[Run 42505799690](https://github.com/ezzye/same-end-mark-2/actions/runs/42505799690), source `ba8a586aace3d977570b2fae1cd56afd1c49f5be`, completed all four gates with successful audited cleanup and unchanged inputs. Every gate's functional result remained failed. Newest-first passed twelve cases, including the complete real peer exchange, draft/selection/position, explicit Latest and horizontal-width checks. Its desktop video clock advanced while the decoded-frame total stayed flat in the fixed 300-millisecond window. The next test retains those observations but requires two new native frame-presentation callbacks with advancing media timestamps/counts within a bounded window; this checks actual presentation rather than assuming decoded totals change in that short interval. The earlier failure is not relabelled or retrospectively diagnosed.
+
+The older anchoring gate's four typing cases failed because their initial focused controls were offscreen. Its fixture used custom player IDs and omitted the production director/layout integration. The next fixture uses actual media IDs and owned layout, explicitly reveals and settles each initial control, and retains all fifteen preservation/input predicates.
+
+Both full-application capture gates failed before producing their first clip. The programme report retained `Video encoder returned an invalid preparation packet`; it does not identify which strict key/configuration/profile/dimension predicate failed. Encoder preparation, profile, capture and dependency code is byte-identical to the prior source baseline. Earlier project records also distinguish failed Chrome-for-Testing preparation trials from successful regular-Chrome trials; an older CfT version is not presumed qualified for this path. The next runtime comparison uses only the runner's preinstalled regular Google Chrome after strict Google signature/identifier/team verification, recording exact version, binary hash, OS/image provenance and codec-source hashes. All application, codec, gesture, integrity, delivery and resource assertions remain intact; there is no assumed pass or silent fallback.
+
+## Normal public baseline before release
+
+On 8 November around 17:48 GMT, the normal public site still served `/app-ce3e55a898ccae88.js`. A fresh unlisted room and invitation opened through the normal UI, connected two ordinary in-app browser tabs and delivered three synthetic messages oldest-first, confirming the reported production behaviour. At a 390-pixel viewport the document was 390 pixels wide and the feed's client/scroll widths both 358 pixels. Both participants left and the temporary viewport override was reset. This is baseline evidence, not a newest-first release check; no invitation or participant identifier is retained here.
+
 ## Browser qualification
 
 The local environment cannot host a preview server or run the owned native gates. The qualification workflow therefore uses an isolated macOS GitHub Actions runner, the existing unmodified owned-process/resource guards and an exact Chrome for Testing download resolved and frozen for the run. Repository permissions are read-only and no application secret is required. Native gates run sequentially.
