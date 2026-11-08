@@ -1,3 +1,4 @@
+import {fakeStyle} from './fake-style.mjs';
 import {fakeClassList} from './fake-class-list.mjs';
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -57,7 +58,7 @@ class Element extends EventTarget {
     super();
     this.dataset = {};
     this.children = [];
-    this.style = { setProperty(k,v){this[k]=String(v)}, removeProperty(k){delete this[k]}, getPropertyValue(k){return this[k]||''} };
+    this.style = fakeStyle();
     this.classList = fakeClassList();
     this.textContent = "";
     this.value = "";
