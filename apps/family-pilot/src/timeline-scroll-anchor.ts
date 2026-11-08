@@ -1,8 +1,9 @@
 import {readableViewport,correctReadableScroll} from './readable-viewport';
 /** Capture a reader's visible position on the real scrolling surface. */
-type Snapshot={surface:'document'|'element';container:HTMLElement;viewport:Window;position:number;anchor?:Element;anchorTop?:number;atBottom:boolean;focused:boolean;mediaFollowing:boolean;anchorFromCentre:boolean};
+type TimelineEdge='start'|'end';
+type Snapshot={surface:'document'|'element';container:HTMLElement;viewport:Window;position:number;anchor?:Element;anchorTop?:number;edge:TimelineEdge;atStart:boolean;atBottom:boolean;focused:boolean;mediaFollowing:boolean;anchorFromCentre:boolean};
 const rectVisible=(rect:DOMRect,top:number,bottom:number)=>rect.bottom>top&&rect.top<bottom&&rect.height>0;
-export function captureTimelineScroll(container:HTMLElement,candidates:readonly Element[],preferReaderAnchor=false):Snapshot|undefined {
+export function captureTimelineScroll(container:HTMLElement,candidates:readonly Element[],preferReaderAnchor=false,edge:TimelineEdge='end'):Snapshot|undefined {
  const doc=container.ownerDocument,viewport=doc?.defaultView;if(!viewport)return;
  const overflow=viewport.getComputedStyle(container).overflowY;
  const surface=container.scrollHeight>container.clientHeight&&['auto','scroll','overlay'].includes(overflow)?'element':'document';
@@ -36,8 +37,9 @@ export function captureTimelineScroll(container:HTMLElement,candidates:readonly 
  }
  const useFocus=focused&&(!preferReaderAnchor||!chosen);
  const anchor=useFocus?active!:chosen?.node,anchorTop=useFocus?activeRect!.top:chosen?.rect.top;
+ const atStart=surface==='element'?container.scrollTop<=24:bounds.top>=top-24;
  const atBottom=surface==='element'?container.scrollHeight-container.scrollTop-container.clientHeight<=24:bounds.bottom<=height+24;
- return {surface,container,viewport,position,anchor,anchorTop,atBottom,focused,anchorFromCentre:!useFocus&&anchorFromCentre,mediaFollowing:!!container.closest('#session-panel')?.classList.contains('media-following')};
+ return {surface,container,viewport,position,anchor,anchorTop,edge,atStart,atBottom,focused,anchorFromCentre:!useFocus&&anchorFromCentre,mediaFollowing:!!container.closest('#session-panel')?.classList.contains('media-following')};
 }
 
 /** Apply only synchronous layout compensation; leave new scroll input alone. */
@@ -47,7 +49,13 @@ export function restoreTimelineScroll(snapshot:Snapshot,added:boolean,readerInte
  const current=surface==='element'?container.scrollTop:viewport.scrollY;
  if(Math.abs(current-position)>1)return;
  let delta=0;
- if(snapshot.atBottom&&added&&!readerIntent&&!snapshot.focused){
+ if(snapshot.edge==='start'&&snapshot.atStart&&added&&!readerIntent&&!snapshot.focused){
+  // A document already showing the timeline's start must not jump past the
+  // room controls above it. A nested timeline can follow its own first row.
+  if(surface==='element')container.scrollTop=0;
+  return;
+ }
+ if(snapshot.edge==='end'&&snapshot.atBottom&&added&&!readerIntent&&!snapshot.focused){
   if(surface==='element'){container.scrollTop=container.scrollHeight;return}
   delta=Math.max(0,container.getBoundingClientRect().bottom-viewport.innerHeight);
  }else if(anchor?.isConnected&&anchorTop!==undefined){delta=anchor.getBoundingClientRect().top-anchorTop}
@@ -57,19 +65,27 @@ export function restoreTimelineScroll(snapshot:Snapshot,added:boolean,readerInte
 }
 
 /** Explicit Latest uses the actual scroll surface; it is a user-requested move. */
-export function scrollTimelineLatest(container:HTMLElement):{surface:'document'|'element';position:number}|undefined {
+export function scrollTimelineLatest(container:HTMLElement,edge:TimelineEdge='end'):{surface:'document'|'element';position:number}|undefined {
  const viewport=container.ownerDocument?.defaultView;if(!viewport)return;
  const overflow=viewport.getComputedStyle(container).overflowY;
+ const target=edge==='start'?container.firstElementChild:container.lastElementChild;
  if(container.scrollHeight>container.clientHeight&&['auto','scroll','overlay'].includes(overflow)){
-  container.scrollTop=container.scrollHeight;if(container.lastElementChild)correctReadableScroll(container,container.lastElementChild as HTMLElement);return {surface:'element',position:container.scrollTop};
+  container.scrollTop=edge==='start'?0:container.scrollHeight;if(target)correctReadableScroll(container,target as HTMLElement);return {surface:'element',position:container.scrollTop};
  }
- const last=container.lastElementChild;if(!last)return;
- last.scrollIntoView({block:'end'});correctReadableScroll(container,last as HTMLElement);return {surface:'document',position:viewport.scrollY};
+ if(!target)return;
+ target.scrollIntoView({block:edge});correctReadableScroll(container,target as HTMLElement);return {surface:'document',position:viewport.scrollY};
 }
 
 /** Preserve a specifically selected visible player or editor across a synchronous
  * layout change above the timeline. This does not alter normal media-follow rules. */
 export function captureExplicitLayoutAnchor(container:HTMLElement,anchor:Element):()=>number|undefined {
- const view=container.ownerDocument?.defaultView,top=anchor.getBoundingClientRect().top,windowY=view?.scrollY,elementY=container.scrollTop;
- return ()=>{if(!view||windowY===undefined||!anchor.isConnected||Math.abs(view.scrollY-windowY)>1||Math.abs(container.scrollTop-elementY)>1)return;const delta=anchor.getBoundingClientRect().top-top;if(!Number.isFinite(delta)||Math.abs(delta)<1)return;view.scrollBy(0,delta);return view.scrollY};
+ const doc=container.ownerDocument,view=doc?.defaultView,top=anchor.getBoundingClientRect().top,windowY=view?.scrollY,elementY=container.scrollTop;
+ const fullscreen=!!doc?.fullscreenElement,overflow=view?.getComputedStyle(container).overflowY;
+ const nested=container.scrollHeight>container.clientHeight&&['auto','scroll','overlay'].includes(overflow||'')&&!!container.contains?.(anchor);
+ return ()=>{
+  if(!view||windowY===undefined||fullscreen||doc.fullscreenElement||container.isConnected===false||!anchor.isConnected||Math.abs(view.scrollY-windowY)>1||Math.abs(container.scrollTop-elementY)>1)return;
+  const delta=anchor.getBoundingClientRect().top-top;if(!Number.isFinite(delta)||Math.abs(delta)<1)return;
+  if(nested){container.scrollTop+=delta;return}
+  view.scrollBy(0,delta);return view.scrollY;
+ };
 }

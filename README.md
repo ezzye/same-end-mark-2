@@ -177,3 +177,7 @@ Change requirements, contracts, decisions and acceptance mappings together. Pres
 ## Site-wide broadcast design
 
 The homepage, invitation entry, host controls and joined room share a dark broadcast palette, self-hosted fonts and pinned real photographs. The main flow is **share a tab → create a private room → copy its invitation**. Room cards use labelled atmosphere photography, never public previews of private media. See the [8 November design and release record](docs/sitewide-design-release-2026-11-08.md) for implementation, review, deployment evidence and limits.
+
+### Newest-first stream candidate
+
+The current development candidate adds newest moments at the top, a stable reading/typing/selected-media position and **Back to latest** navigation to the top. It preserves existing card/player identity and the sitewide design. Native-browser and public-release qualification are pending; this paragraph is not a deployment claim. [Implementation and acceptance contract](docs/decisions/043-newest-first-stream.md).

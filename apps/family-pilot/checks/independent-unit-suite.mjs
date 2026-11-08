@@ -68,6 +68,8 @@ export const independentUnitFiles = [
   'clip-enrichment-reader.test.mjs',
   'clip-app-lifecycle.test.mjs',
   'room-timeline.test.mjs',
+  'timeline-order.test.mjs',
+  'newest-first-view.test.mjs',
   'transcript-passage.test.mjs',
   'timeline-scroll-anchor.test.mjs',
   'clip-rounds.test.mjs',
