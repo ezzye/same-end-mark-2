@@ -109,7 +109,8 @@ body.room-host #session-panel{display:flex;flex-direction:column}
 body.room-host .room-rail{order:-1}
 @media(min-width:1100px){
   body.room-story #session-panel,body.room-host #session-panel{display:grid;grid-template-columns:minmax(0,1fr) 360px;column-gap:32px;align-items:start}
-  body.room-story .room-main{grid-column:1;grid-row:1}
+  body.room-story .room-main{grid-column:1;grid-row:1;display:flex;flex-direction:column;align-self:stretch}
+  body.room-story .room-main>#room-feed{flex:1}
   body.room-story .room-rail{grid-column:2;grid-row:1;order:0;padding-right:4px}
   body.room-host #session-panel{grid-template-columns:400px minmax(0,1fr)}
   body.room-host .room-rail{grid-column:1}
