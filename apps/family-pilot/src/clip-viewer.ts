@@ -112,7 +112,9 @@ export function createClipViewer(ctx:Context){
  function presentReady(){
   const item=ready;if(!item)return;
   if(!valid(item.stamp,item.card.clipId)||item.request.replay&&item.request.replay.expiresAtMs<=now()||JSON.stringify(card(item.card.clipId))!==item.signature||!enabled||mode!=='highlights'){clearReady();return}
-  if(suspended||held||manualHold||paused||blocked||current||!item.request.replay&&ctx.beforeAutomaticPlay?.()===false)return;
+  const itemFocusKey=item.request.presentation?'replay:'+item.request.presentation.id:'clip:'+item.request.id;
+  const offscreen=focusManaged&&focusKey!==itemFocusKey;
+  if(suspended||held||manualHold||paused||blocked||current||offscreen||!item.request.replay&&ctx.beforeAutomaticPlay?.()===false)return;
   clearReady();mount(item.request,item.card,item.signature,item.stamp,item.chunks);
  }
  function pump(){
@@ -253,7 +255,10 @@ export function createClipViewer(ctx:Context){
    const matchesCurrent=current?.origin==='auto'&&current.id===id&&current.presentation?.id===presentation?.id;
    const matchesActive=active?.request.action==='auto'&&active.request.id===id&&active.request.presentation?.id===presentation?.id;
    const matchesReady=ready?.request.action==='auto'&&ready.request.id===id&&ready.request.presentation?.id===presentation?.id;
-   if(id&&(matchesCurrent||matchesActive||matchesReady)){focusManaged=true;focusKey=key;if(pending?.action==='auto')pending=undefined;deferredAuto=undefined;return}
+   if(id&&(matchesCurrent||matchesActive||matchesReady)){focusManaged=true;focusKey=key;if(deliberate){if(pending?.action==='auto')pending=undefined;deferredAuto=undefined}if(matchesReady)schedule();return}
+   // A layout may adopt the just-ended player after its end callback. That
+   // observation is not a new choice and must not discard the next clip.
+   if(!deliberate&&key&&key===lastEndedFocusKey){focusManaged=true;focusKey=key;return}
    focusManaged=true;focusKey=key;
    // Leaving the visible card is not an instruction to discard useful media.
    // Keep its source, position and any retrieval until another card actually

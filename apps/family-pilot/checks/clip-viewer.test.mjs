@@ -249,3 +249,33 @@ test('followLatest records departure so deliberate reentry can replay a complete
 test('followLatest records departure so deliberate reentry can replay a completed focused replay',async()=>{const h=setup(2);try{h.viewer.start('highlights');await tick();const cue={id:'r',clipId:'c0',issuedAtMs:1000,expiresAtMs:5000};h.viewer.focus('c0',cue);await tick();h.video.ended=true;h.video.dispatchEvent(new Event('ended'));await tick();h.busy=true;h.viewer.followLatest();h.video.ended=false;h.viewer.focus('c0',cue);h.busy=false;h.viewer.observe();await tick();assert.equal(h.calls.filter(id=>id==='c0').length,2);assert.equal(h.viewer.selection?.replayId,'r')}finally{h.close()}});
 test('followLatest does not make nondeliberate focus replay a completed clip',async()=>{const h=setup(1);try{h.viewer.start('highlights');await tick();h.viewer.focus('c0');h.video.ended=true;h.video.dispatchEvent(new Event('ended'));await tick();h.viewer.followLatest();h.video.ended=false;h.viewer.focus('c0',undefined,false);await tick();assert.deepEqual(h.calls,['c0'])}finally{h.close()}});
 test('followLatest does not resurrect an explicitly skipped clip on reentry',async()=>{const h=setup(1);try{h.viewer.start('highlights');await tick();h.viewer.focus('c0');h.video.ended=true;h.video.dispatchEvent(new Event('ended'));await tick();h.viewer.request('c0','skip');h.viewer.followLatest();h.video.ended=false;h.viewer.focus('c0');await tick();assert.deepEqual(h.calls,['c0'])}finally{h.close()}});
+
+test('passive focus adoption retains the next highlight without playing it offscreen',async()=>{
+ const h=setup(1,undefined,{beforeAutomaticPlay:()=>true});try{
+  h.cards[0].issuedAtMs=1;h.viewer.start('highlights');await tick();
+  h.cards.push({clipId:'next',issuedAtMs:2,totalBytes:1024,expiresAtMs:1000000,manifest:{lengthBytes:100}});h.peers=0;h.viewer.observe();
+  assert.equal(h.viewer.debugSnapshot().pending.clipId,'next');
+  h.viewer.focus('c0',undefined,false);assert.equal(h.viewer.debugSnapshot().pending.clipId,'next');
+  h.video.ended=true;h.video.dispatchEvent(new Event('ended'));await tick();assert.deepEqual(h.calls,['c0']);
+  h.peers=1;h.viewer.observe();await tick();await tick();assert.deepEqual(h.calls,['c0','next']);assert.equal(h.viewer.debugSnapshot().ready.clipId,'next');assert.equal(h.created.length,1);
+  h.viewer.observe();await tick();assert.deepEqual(h.calls,['c0','next']);
+  h.video.ended=false;h.viewer.focus('next');await tick();assert.equal(h.viewer.ownership.clipId,'next');assert.equal(h.created.length,2);
+ }finally{h.close()}
+});
+
+test('passive adoption after end keeps the next highlight for focus or resumed following',async()=>{
+ for(const resume of ['focus','following']){
+  const h=setup(1,undefined,{beforeAutomaticPlay:()=>true});try{
+   h.cards[0].issuedAtMs=1;h.viewer.start('highlights');await tick();
+   h.cards.push({clipId:'next',issuedAtMs:2,totalBytes:1024,expiresAtMs:1000000,manifest:{lengthBytes:100}});h.peers=0;h.viewer.observe();
+   h.video.ended=true;h.video.dispatchEvent(new Event('ended'));await tick();
+   assert.equal(h.viewer.lastEndedFocusKey,'clip:c0');assert.equal(h.viewer.debugSnapshot().pending.clipId,'next');
+   h.viewer.focus('c0',undefined,false);assert.equal(h.viewer.debugSnapshot().pending.clipId,'next');
+   h.peers=1;h.viewer.observe();await tick();await tick();assert.deepEqual(h.calls,['c0','next']);assert.equal(h.viewer.debugSnapshot().ready.clipId,'next');assert.equal(h.created.length,1);
+   h.video.ended=false;if(resume==='focus')h.viewer.focus('next');else h.viewer.followLatest();await tick();assert.equal(h.viewer.ownership.clipId,'next');assert.equal(h.created.length,2);
+  }finally{h.close()}
+ }
+});
+test('a different passive focus still replaces the queued automatic choice',async()=>{
+ const h=setup(2,undefined,{beforeAutomaticPlay:()=>true});try{h.cards[0].issuedAtMs=1;h.cards[1].issuedAtMs=2;h.viewer.start('highlights');await tick();h.cards.push({clipId:'next',issuedAtMs:3,totalBytes:1024,expiresAtMs:1000000,manifest:{lengthBytes:100}});h.peers=0;h.viewer.observe();h.video.ended=true;h.video.dispatchEvent(new Event('ended'));await tick();h.viewer.focus('c0',undefined,false);assert.equal(h.viewer.debugSnapshot().pending.clipId,'c0');assert.notEqual(h.viewer.debugSnapshot().pending.clipId,'next')}finally{h.close()}
+});
