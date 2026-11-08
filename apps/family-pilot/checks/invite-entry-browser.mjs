@@ -11,6 +11,7 @@ import {PAGE_ASSETS} from '../photo-assets.mjs';
 import {createLifecycleFence} from './owned-lifecycle-fence.mjs';
 import {launchOwnedBrowser} from './owned-browser.mjs';
 import {createOwnedMemorySampler} from './owned-process-memory.mjs';
+import {createInviteResourceFence} from './invite-resource-fence.mjs';
 import {admitOwnedMemory} from './owned-memory-admission.mjs';
 import {memoryAnomalyEvidence,pairedMemoryFailure,pairedEvidenceComplete,systemMemoryFailure,changedCensusFailure} from './audio-now-memory-diagnostics.mjs';
 
@@ -26,7 +27,7 @@ const stageTasks=new Set();
 const trackStage=p=>{const settled=p.then(()=>{},()=>{});stageTasks.add(settled);settled.finally(()=>stageTasks.delete(settled));return p};
 const waitStages=async()=>{while(stageTasks.size)await Promise.all([...stageTasks])};
 const backgroundStopPromise=new Promise(resolve=>{resolveStop=resolve});
-const resources={policy:{ledgerMaxBytes:3*1024**3,swapGrowthMaxBytes:256*1024**2,pressure:'normal at every observation',intervalMs:2000,maxRecords:240,accounting:'Two sequential complete identity-checked observed-owned census sums A and B, each guarded separately; not atomic or unique physical RAM. RSS is informational only. A and B lifetime peaks must be nonzero, and measured B peak must cover measured A current.'},preflight:null,provenance:null,samples:[],admission:null,stop:null,firstAnomaly:null,firstRawPeakAnomaly:null};
+const resources={policy:{ledgerMaxBytes:3*1024**3,swapGrowthMaxBytes:256*1024**2,pressure:'normal at every observation',intervalMs:2000,maxRecords:240,accounting:'Two sequential complete identity-checked observed-owned census sums A and B, each guarded separately; not atomic or unique physical RAM. RSS is informational only. A and B lifetime peaks must be nonzero, and measured B peak must cover measured A current.'},preflight:null,provenance:null,samples:[],admission:null,stop:null,firstAnomaly:null,firstRawPeakAnomaly:null,fixtureTransitions:[]};
 const cleanup={samplingSettled:false,contexts:false,browser:false,sampler:false,server:false,stageSettled:false};
 const failResource=(reason,value=null)=>{if(!resourceStop){resourceStop={stage,reason};resources.stop=resourceStop;try{resources.firstAnomaly=memoryAnomalyEvidence(value,{stage,reason,uid:process.getuid()})}catch{resources.firstAnomaly={unavailable:true,reason:'diagnostic construction failed'}}resolveStop(resourceStop)}};
 function systemFailure(system){return systemMemoryFailure(system,{baseline:resources.preflight,swapGrowthMaxBytes:resources.policy.swapGrowthMaxBytes})}
@@ -42,7 +43,15 @@ async function sampleOwned(admittedValue){
  }catch{if(resources.samples.length<resources.policy.maxRecords)resources.samples.push({stage,atMs:runMs-remaining(),available:false,identityComplete:false,ledgerMetricComplete:false,lifetimePeaksComplete:false,ledgerBytes:null,rssBytes:null,system:null,reason:'sampling failed or timed out'});failResource('owned memory sampling failed or timed out')}
 }
 let sampling=false;
-function scheduleSample(){if(resourceStop||!sampler||!owned||sampling)return;sampling=true;sampleInFlight=sampleOwned().finally(()=>{sampling=false});}
+function scheduleSample(){if(resourceStop||!sampler||!owned||sampling||!fixtureFence.canTick())return;sampling=true;sampleInFlight=sampleOwned().finally(()=>{sampling=false});}
+const fixtureFence=createInviteResourceFence({
+ drain:()=>cleanupCap(Promise.all([sampleInFlight,nativeSampleInFlight]),10000),
+ observe:async()=>{sampling=true;sampleInFlight=sampleOwned().finally(()=>{sampling=false});await cleanupCap(sampleInFlight,8000)},
+ dispose:page=>cap(page.context().close(),10000),
+ failed:()=>!!resourceStop,
+ record:transition=>{if(resources.fixtureTransitions.length<100)resources.fixtureTransitions.push(transition);else failResource('fixture transition record limit reached')},
+ now:()=>runMs-remaining()
+});
 
 const title=`Same End Generated Audio ${Date.now()}`;
 const remaining=()=>Math.max(1,deadline-Date.now());
@@ -195,7 +204,7 @@ try{
    const evidence=await cap(page.evaluate(()=>({binary:audioNowProbe.coordinatorBinary,mediaFrames:audioNowProbe.coordinatorMediaFrames})),3000);
    if(evidence.binary||evidence.mediaFrames)errors.push('programme media or card metadata reached coordinator');
   }
-  await cap(page.context().close(),10000);
+  try{await fixtureFence.close(page)}catch(error){failResource('fixture resource fence failed');throw error}
  }
  async function heldPage(){
   const page=await task(()=>createPage(true,invite,true));

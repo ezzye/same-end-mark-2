@@ -53,11 +53,12 @@ export function parseSystemMemory(x){
  return {available:true,pressureLevel,normalLevel,warningLevel,criticalLevel,swapUsedBytes};
 }
 function census(owned,label){
+ const invalid=(reason,pid=null)=>{const e=Error('unavailable census identity');e.identityDetail={reason,pid};throw e};
  const matches=owned.audit.snapshots.filter(x=>x.label===label);if(matches.length!==1||!Array.isArray(matches[0].pids)||!matches[0].pids.length)throw Error('invalid census snapshot');
  const seen=new Set(),byId=new Map();for(const x of owned.audit.observed){if(!x||!safe(x.pid,1)||byId.has(x.pid))throw Error('invalid census identities');byId.set(x.pid,x)}
  return matches[0].pids.map(pid=>{
   if(!safe(pid,1)||seen.has(pid))throw Error('duplicate or invalid census PID');seen.add(pid);const x=byId.get(pid);
-  if(!x||x.uid!==process.getuid()||!safe(x.startSec,1)||!safe(x.startUsec)||x.startUsec>=1000000||!safe(x.status,1)||x.status===5)throw Error('unavailable census identity');
+  if(!x)invalid('missing observed identity',pid);if(x.uid!==process.getuid())invalid('uid mismatch',pid);if(!safe(x.startSec,1)||!safe(x.startUsec)||x.startUsec>=1000000)invalid('invalid start identity',pid);if(!safe(x.status,1))invalid('invalid status',pid);if(x.status===5)invalid('zombie status',pid);
   return {pid,uid:x.uid,startSec:x.startSec,startUsec:x.startUsec};
  }).sort((a,b)=>a.pid-b.pid);
 }
@@ -73,17 +74,20 @@ function validate(data,expected){
 }
 /** Paired native schema 2 only. A and B are sequential complete sets, not atomic. */
 export async function collectMemory(owned,{sampleNative}={}){
+ let phase='interface';
  try{
   if(!owned||typeof owned.checkpoint!=='function'||!Array.isArray(owned.audit?.snapshots)||!Array.isArray(owned.audit?.observed)||typeof sampleNative!=='function')throw Error('invalid owned census interface');
-  const sampleStartMonotonicMs=performance.now();const prefix='memory-'+randomUUID();await owned.checkpoint(prefix+'-before');const before=census(owned,prefix+'-before');
-  const data=await sampleNative(before.map(x=>x.pid));await owned.checkpoint(prefix+'-after');const after=census(owned,prefix+'-after');
+  const sampleStartMonotonicMs=performance.now();const prefix='memory-'+randomUUID();phase='before checkpoint';await owned.checkpoint(prefix+'-before');phase='before identity lookup';const before=census(owned,prefix+'-before');
+  phase='native sample';const data=await sampleNative(before.map(x=>x.pid));phase='after checkpoint';await owned.checkpoint(prefix+'-after');phase='after identity lookup';const after=census(owned,prefix+'-after');phase='comparison';
   const afterByPid=new Map(after.map(x=>[x.pid,x]));for(const x of before){const y=afterByPid.get(x.pid);if(y&&JSON.stringify(x)!==JSON.stringify(y))throw Error('census identity changed during sample')}
   const censusChanged=JSON.stringify(before)!==JSON.stringify(after);
+  const beforePids=new Set(before.map(x=>x.pid)),afterPids=new Set(after.map(x=>x.pid));const removed=before.filter(x=>!afterPids.has(x.pid)),added=after.filter(x=>!beforePids.has(x.pid));
+  const censusDifference={addedCount:added.length,removedCount:removed.length,added:added.slice(0,32),removed:removed.slice(0,32),truncated:added.length>32||removed.length>32};
   if(data?.schema!==2)throw Error('paired native schema 2 required');
   const a=validate(data.setA,before),b=validate(data.setB,before);
   const times=[data.setA?.startMonotonicMs,data.setA?.endMonotonicMs,data.setB?.startMonotonicMs,data.setB?.endMonotonicMs];
   if(!times.every(n=>typeof n==='number'&&Number.isFinite(n)&&n>=0)||times.some((n,i)=>i>0&&n<times[i-1]))throw Error('invalid native sample windows');
   const sampleEndMonotonicMs=performance.now();
-  return {schema:2,available:!censusChanged,identityComplete:!censusChanged,...(censusChanged?{reason:'census changed during sample',censusChanged:true}:{}),systemMemory:parseSystemMemory(data.setA.systemMemory),laterSystemMemory:parseSystemMemory(data.setB.systemMemory),ledgerMetricComplete:a.processes.every(x=>x.ledgerChargeBytes>0),laterLedgerMetricComplete:b.processes.every(x=>x.ledgerChargeBytes>0),lifetimePeaksComplete:a.processes.every(x=>x.lifetimePeakLedgerBytes>0&&x.lifetimePeakLedgerBytes>=x.ledgerChargeBytes),pairedPeakComplete:a.processes.every((x,i)=>x.lifetimePeakLedgerBytes>0&&b.processes[i].lifetimePeakLedgerBytes>0&&b.processes[i].lifetimePeakLedgerBytes>=x.ledgerChargeBytes),sampleStartMonotonicMs,sampleEndMonotonicMs,nativeWindows:{a:{start:times[0],end:times[1]},b:{start:times[2],end:times[3]},clock:'CLOCK_MONOTONIC milliseconds'},atomic:false,...a,rows:a.processes,laterRows:b.processes,laterLedgerChargeSumBytes:b.ledgerChargeSumBytes,laterRssSumBytes:b.rssSumBytes,scope:'A and B are sequential complete sets of per-PID identity-checked reads, not atomic snapshots. A public rows and sums are first reads; laterRows and later sums are B reads. Each is observed owned process ledger charges, not guaranteed unique physical RAM; RSS may count shared pages repeatedly. Census can miss short-lived descendants. Excludes non-owned processes and services.'};
- }catch(e){return {available:false,identityComplete:false,systemMemory:{available:false,reason:'process sample unavailable'},laterSystemMemory:{available:false,reason:'process sample unavailable'},reason:String(e?.message||'sampling failed').slice(0,240)}}
+  return {schema:2,available:!censusChanged,identityComplete:!censusChanged,...(censusChanged?{reason:'census changed during sample',censusChanged:true,censusDifference}:{}),systemMemory:parseSystemMemory(data.setA.systemMemory),laterSystemMemory:parseSystemMemory(data.setB.systemMemory),ledgerMetricComplete:a.processes.every(x=>x.ledgerChargeBytes>0),laterLedgerMetricComplete:b.processes.every(x=>x.ledgerChargeBytes>0),lifetimePeaksComplete:a.processes.every(x=>x.lifetimePeakLedgerBytes>0&&x.lifetimePeakLedgerBytes>=x.ledgerChargeBytes),pairedPeakComplete:a.processes.every((x,i)=>x.lifetimePeakLedgerBytes>0&&b.processes[i].lifetimePeakLedgerBytes>0&&b.processes[i].lifetimePeakLedgerBytes>=x.ledgerChargeBytes),sampleStartMonotonicMs,sampleEndMonotonicMs,nativeWindows:{a:{start:times[0],end:times[1]},b:{start:times[2],end:times[3]},clock:'CLOCK_MONOTONIC milliseconds'},atomic:false,...a,rows:a.processes,laterRows:b.processes,laterLedgerChargeSumBytes:b.ledgerChargeSumBytes,laterRssSumBytes:b.rssSumBytes,scope:'A and B are sequential complete sets of per-PID identity-checked reads, not atomic snapshots. A public rows and sums are first reads; laterRows and later sums are B reads. Each is observed owned process ledger charges, not guaranteed unique physical RAM; RSS may count shared pages repeatedly. Census can miss short-lived descendants. Excludes non-owned processes and services.'};
+ }catch(e){return {available:false,identityComplete:false,systemMemory:{available:false,reason:'process sample unavailable'},laterSystemMemory:{available:false,reason:'process sample unavailable'},reason:String(e?.message||'sampling failed').slice(0,240),diagnosticPhase:phase,identityDetail:e?.identityDetail??null}}
 }
