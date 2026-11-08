@@ -23,3 +23,7 @@ The primary homepage action is **Share a tab and create private room**. It opens
 Both creation actions obey the existing publicCreation configuration or private hosting-link access. Tab capture requires getDisplayMedia; unsupported devices can still browse and join rooms. Public creation must be enabled in the deployed coordinator configuration. No request bypasses backend quotas or host access validation.
 
 Source validation for this addition: TypeScript check, production build, focused picker/create lifecycle tests and welcome/membership regression tests. A real browser capture-picker and live deployment check remain outstanding.
+
+## Site-wide presentation — 8 November 2026
+
+The photographic homepage presents sharing/creation first, followed by available rooms and the invitation form. Directory cards use decorative stock atmosphere photographs; no screenshot, video preview or programme media is added to the public metadata. Existing field limits, approval, token and occupancy semantics are unchanged. **Copy private room link** is the host invitation-copy action. The original validation paragraphs above describe earlier implementation checkpoints; the [current design release record](../../../docs/sitewide-design-release-2026-11-08.md) records later deployment and verification separately.

@@ -10,7 +10,7 @@ Football is the first focus. The wider aim is to help friends, family, colleague
 
 **[Open the alpha](https://www.sameend.com/) · [Report an issue](https://github.com/ezzye/same-end-mark-2/issues/new) · [Read the implementation guide](apps/family-pilot/README.md)**
 
-> Alpha means ready for early users to try and help improve. It does not mean every browser, network or full-length event has been qualified. You need a private room invitation to join; creating a room currently requires a private hosting shortcut from the organiser. Opening the website alone does not grant hosting access.
+> Alpha means ready for early users to try and help improve. It does not mean every browser, network or full-length event has been qualified. You need a private room invitation to join. Where public creation is enabled, the homepage lets you share a tab and create an unlisted private room, or create the room before sharing. Hosts may list their room and approve invitation requests; a listing does not make its programme public. Deployments with public creation disabled still require a private hosting shortcut.
 
 ## Why try Same End?
 
@@ -34,7 +34,7 @@ It is especially worth trying with a small group whose connections differ. The a
 
 ![Priority diagram: continuous audio, then delayed video clips, then additional context; continuous video is the higher-bandwidth goal](assets/readme/delivery-priorities.svg)
 
-**Continuous audio is the foundation. Delayed VIDEO CLIPS are the next priority alongside that audio.** Pictures, transcripts and commentary add context after those priorities. A clip may temporarily take sound ownership during playback, then return to live audio. With enough capacity, the product goal is continuous video instead of audio-only delivery. The diagram describes that priority and goal; the alpha's current delivery heuristics do not yet enforce the complete hierarchy.
+**Continuous audio is the foundation. Delayed VIDEO CLIPS are the next priority alongside that audio.** Pictures, transcripts and commentary add context after those priorities. Earlier video clips play muted alongside available live audio. Explicitly choosing a sound-only clip changes what you hear; **Back to live** returns to current received sound. With enough capacity, the product goal is continuous video instead of audio-only delivery. The diagram describes that priority and goal; the alpha's current delivery heuristics do not yet enforce the complete hierarchy.
 
 ## What the alpha does
 
@@ -46,7 +46,8 @@ It is especially worth trying with a small group whose connections differ. The a
 | Automatic English transcription on the sharer's laptop | Gives viewers a readable account; programme audio is not uploaded to a speech service. Recognition can mishear names, scores and context. |
 | Optional DeepSeek commentary and clip descriptions | Turns supplied transcript text into labelled context. These are fallible text-based summaries, not independently verified observations of the game. |
 | A single automatically following room stream | Brings words, media and chat together; reading, typing and explicit pause retain control. |
-| Exclusive sound ownership and **Back to live** | A highlight can temporarily take over sound, then return to current received audio without competing soundtracks. Manual selections and pause remain explicit. |
+| Exclusive sound ownership and **Back to live** | Earlier video remains muted beside live sound; choosing a sound-only clip temporarily changes the soundtrack. Manual selections and pause remain explicit. |
+| Photographic homepage and private-room directory | A shared broadcast design makes sharing, creating an unlisted room and sending its link the primary flow. Listed rooms require host approval; atmosphere photos are not programme previews. |
 | Peer forwarding and bounded recovery | Willing viewers can help supply media; reconnect attempts can recover some interrupted paths. Forwarding uses their upload. |
 | Optional temporary browser clip copies | Can keep retained clips available locally for longer, within expiry and storage limits. This is not a permanent archive. |
 
@@ -56,10 +57,10 @@ The default experience creates moments automatically; nobody needs to act as a c
 
 ## Try the alpha with a friend
 
-1. **Get an invitation.** Ask your Same End organiser for a private room link. If you want to host, ask them for alpha hosting access. If you do not know an organiser and can access this repository, [open an access request](https://github.com/ezzye/same-end-mark-2/issues/new?title=Alpha%20access%20request); do not post your contact details or private links publicly.
-2. **Sharers: use a laptop.** Open the private hosting shortcut, review the transcription/AI choices, select the programme's browser tab and enable its sound-sharing option. Keep that laptop awake and the sharing page open.
-3. **Invite a small group privately.** The current pilot limit is eight participants including the sharer. Anyone holding the invitation can join until it expires.
-4. **Viewers: open the invitation and join.** Allow playback when the browser asks. Use the displayed sound/play control if sound does not start. Give initial capture, transcription and peer transfers time to prepare.
+1. **Open [Same End](https://www.sameend.com/).** To watch, open a private invitation or request one from a listed room. Approval does not reserve a seat. Keep the requesting page open for the host’s response.
+2. **Sharers: use a laptop.** Where creation is enabled, choose **Share a tab and create private room** in desktop Chrome or Edge, review the transcription/AI choices and enable the tab’s sound-sharing option. You can also create a room before sharing. Private hosting links remain available on restricted deployments. Keep the sharing laptop awake and this page open.
+3. **Invite a small group privately.** Use **Copy private room link** in the host controls. The room starts unlisted. Optionally list it and approve individual requests. The current pilot limit is eight participants including the sharer; anyone holding a valid invitation can join until it expires.
+4. **Viewers: open the invitation.** A complete invitation goes straight into the room’s shared feed, with a tuning-in screen while connecting. Use the sound/play control when the browser requires it. Give capture, transcription and peer transfers time to prepare.
 5. **Let the stream run.** Watch available clips, read the words and try chat. Scroll to read earlier moments, pause when wanted, and use **Latest** or **Back to live** for their respective navigation and playback actions.
 6. **Tell us what happened.** A useful first trial is 10–15 minutes, ideally with one person on another household connection. Please report successful experiences too.
 
@@ -172,3 +173,7 @@ python3 -m venv .local/venv
 The check validates schemas and synthetic examples, invalid-input controls, a public Ed25519/JCS vector, internal links, ID coverage, the acceptance matrix and a limited privacy scan. It performs no network or device tests. It cannot certify the architecture, production cryptography, media decoding, real TURN fallback or universal browser compatibility. [Baseline validation](docs/baseline-validation.md) records the actual checks performed for this documentation release.
 
 Change requirements, contracts, decisions and acceptance mappings together. Preserve failed experiments and corrections. Follow [AGENTS.md](AGENTS.md) before implementation; do not substitute weaker transports or successful fixtures for real end-to-end evidence.
+
+## Site-wide broadcast design
+
+The homepage, invitation entry, host controls and joined room share a dark broadcast palette, self-hosted fonts and pinned real photographs. The main flow is **share a tab → create a private room → copy its invitation**. Room cards use labelled atmosphere photography, never public previews of private media. See the [8 November design and release record](docs/sitewide-design-release-2026-11-08.md) for implementation, review, deployment evidence and limits.
