@@ -23,7 +23,8 @@ export function createClipRoom(added?:(card:ClipCard)=>void){
  let idleWaiter:{wake:()=>void;cancel:()=>void}|undefined;
  function finishBusy(c:Context,v:number){
   if(ctx!==c||version!==v)return;
-  busy=false;const waiter=idleWaiter;idleWaiter=undefined;waiter?.wake();notify();
+  if(downloadOwner?.version===v&&c.engine.whenDigestsSettled)downloadOwner.draining=true;
+  busy=false;if(!roomBusy()){const waiter=idleWaiter;idleWaiter=undefined;waiter?.wake()}notify();
  }
  function cancelIdleWaiter(){const waiter=idleWaiter;idleWaiter=undefined;waiter?.cancel()}
  function waitForIdle(c:Context,v:number,id:string,signal:AbortSignal,started:{wall:number;mono:number}):Promise<void>{
@@ -164,19 +165,26 @@ export function createClipRoom(added?:(card:ClipCard)=>void){
  }
  // A replacement engine must not reuse staging until the old operation has
  // classified its final outcome. A stuck old operation loses its reservation.
- let downloadOwner:{version:number;settled:Promise<void>;timedOut:boolean}|undefined;
+ let downloadOwner:{version:number;settled:Promise<void>;timedOut:boolean;draining:boolean}|undefined;
+ const roomBusy=()=>busy||!!downloadOwner?.draining;
  async function downloadInner(id:string,signal:AbortSignal,onProgress?:(progress:ClipProgress)=>void,reserved=false,localOnly=false){
   const c=ctx,v=version;if(!c||busy&&!reserved)throw Error('Another clip operation is in progress');
-  const prior=downloadOwner;
-  if(prior){
-   if(prior.timedOut)throw Error('Previous clip operation has not settled');
-   let timer:ReturnType<typeof setTimeout>|undefined;let onAbort:()=>void=()=>{};
-   try{const settled=await Promise.race([prior.settled.then(()=>true),new Promise<boolean>((resolve,reject)=>{timer=setTimeout(()=>resolve(false),12000);onAbort=()=>reject(new DOMException('Clip cancelled','AbortError'));signal.addEventListener('abort',onAbort,{once:true});if(signal.aborted)onAbort()})]);if(!settled){prior.timedOut=true;resume.clear();throw Error('Previous clip operation has not settled')}}
-   finally{clearTimeout(timer);signal.removeEventListener('abort',onAbort)}
-   check(c,v);if(signal.aborted)throw new DOMException('Clip cancelled','AbortError');if(busy&&!reserved)throw Error('Another clip operation is in progress');
-  }
-  let release!:()=>void;const owner={version:v,timedOut:false,settled:new Promise<void>(resolve=>{release=resolve})};downloadOwner=owner;
-  try{return await downloadOperation(id,signal,onProgress,reserved,localOnly)}finally{const done=()=>{if(downloadOwner===owner)downloadOwner=undefined;release()};try{const draining=c.engine.whenDigestsSettled?.();if(draining)void draining.then(done,done);else done()}catch{done()}}
+  const prior=downloadOwner;let claimedBusy=false;
+  // Reserve the room synchronously before awaiting the previous digest owner.
+  // A woken enrichment waiter must see this preemption, as it did before the
+  // drain barrier existed, and continue against its original 30-second clock.
+  if(prior&&!reserved){busy=true;claimedBusy=true;notify()}
+  try{
+   if(prior){
+    if(prior.timedOut)throw Error('Previous clip operation has not settled');
+    let timer:ReturnType<typeof setTimeout>|undefined;let onAbort:()=>void=()=>{};
+    try{const settled=await Promise.race([prior.settled.then(()=>true),new Promise<boolean>((resolve,reject)=>{timer=setTimeout(()=>resolve(false),12000);onAbort=()=>reject(new DOMException('Clip cancelled','AbortError'));signal.addEventListener('abort',onAbort,{once:true});if(signal.aborted)onAbort()})]);if(!settled){prior.timedOut=true;resume.clear();throw Error('Previous clip operation has not settled')}}
+    finally{clearTimeout(timer);signal.removeEventListener('abort',onAbort)}
+    check(c,v);if(signal.aborted)throw new DOMException('Clip cancelled','AbortError');
+   }
+   let release!:()=>void;const owner={version:v,timedOut:false,draining:false,settled:new Promise<void>(resolve=>{release=resolve})};downloadOwner=owner;
+   try{return await downloadOperation(id,signal,onProgress,reserved||claimedBusy,localOnly)}finally{const done=()=>{if(downloadOwner===owner){downloadOwner=undefined;if(!busy){const waiter=idleWaiter;idleWaiter=undefined;waiter?.wake()}notify()}release()};try{const draining=c.engine.whenDigestsSettled?.();if(draining){owner.draining=true;notify();void draining.then(done,done)}else done()}catch{done()}}
+  }finally{if(claimedBusy)finishBusy(c,v)}
  }
  async function downloadOperation(id:string,signal:AbortSignal,onProgress?:(progress:ClipProgress)=>void,reserved=false,localOnly=false){const c=ctx;if(!c||busy&&!reserved)throw Error('Another clip operation is in progress');const v=version;purge();const card=cards.get(id);if(!card)throw Error('Clip expired');const assertCurrent=()=>{check(c,v);if(signal.aborted||card.expiresAtMs<=Date.now()||cards.get(id)!==card)throw new DOMException('Clip expired or cancelled','AbortError')};const report=(verifiedBytes:number,source:'peer'|'local',remoteVerifiedBytes=0)=>{assertCurrent();try{onProgress?.({clipId:id,verifiedBytes,totalBytes:card.totalBytes,source,remoteVerifiedBytes})}catch{/* Progress observers cannot affect accepted data. */}};const cached=stored.get(id);if(cached){assertCurrent();report(card.totalBytes,'local');assertCurrent();return cached.items.slice(1).map(x=>x.bytes)}if(disk.has(id)){if(!reserved){busy=true;notify()}try{const bytes=await disk.readClip(id,signal);assertCurrent();report(card.totalBytes,'local');assertCurrent();return bytes}finally{if(!reserved)finishBusy(c,v)}}if(localOnly)throw Error('Local clip copy unavailable');const suppliers=()=>c.peers().filter(p=>availability.get(p)?.has(id));const source=suppliers();if(!source.length)throw new PeerFetchUnavailable('Clip is not currently available from connected peers');const identity=resumeIdentity(card),reservation=card.totalBytes+card.manifest.lengthBytes;if(!resume.matches(identity)){resume.clear();for(const victim of planMemory(reservation))removeMemory(victim);resume.begin(identity,card.expiresAtMs,reservation)}if(!reserved){busy=true;notify()}const added:string[]=[];let committed=false;const ownsResume=resume.guard();const onAbort=()=>{if(ownsResume()&&!isAudioSafetyHold(signal)&&!isClipReconnect(signal))resume.clear()};signal.addEventListener('abort',onAbort,{once:true});if(signal.aborted)onAbort();const lease=(descriptor:ObjectDescriptor)=>{const owned=resume.object(descriptor,16384);const alive=()=>ctx===c&&version===v&&c.current()&&!signal.aborted&&cards.get(id)===card&&card.expiresAtMs>Date.now()&&owned.alive();return {alive,invalidate:()=>{if(ownsResume())resume.clear()},get:(index:number)=>alive()?owned.get(index):undefined,put:(index:number,bytes:Uint8Array)=>alive()&&owned.put(index,bytes)}};try{
   const manifestBytes=await c.engine.fetch(card.manifest,source,signal,undefined,lease(card.manifest));added.push(card.manifest.infoHash);check(c,v);if(signal.aborted)throw new DOMException('Clip cancelled','AbortError');const manifest=validateClipManifest(JSON.parse(decoder.decode(manifestBytes)),card);
@@ -207,7 +215,7 @@ export function createClipRoom(added?:(card:ClipCard)=>void){
   const c=ctx,v=version;if(!c)throw Error('Clip unavailable');
   const release=pin(id),started=stamp();let ownsBusy=false,waited=false;
   try{
-   while(busy){waited=true;await waitForIdle(c,v,id,signal,started);check(c,v)}
+   while(roomBusy()){waited=true;await waitForIdle(c,v,id,signal,started);check(c,v)}
    if(waited&&elapsed(started)>=30000)throw Error('Clip preparation timed out waiting for the current operation');
    check(c,v);if(signal.aborted)throw new DOMException('Clip cancelled','AbortError');
    busy=true;ownsBusy=true;notify();
@@ -233,5 +241,5 @@ export function createClipRoom(added?:(card:ClipCard)=>void){
    return {clipId:card.clipId,issuedAtMs:card.issuedAtMs,expiresAtMs:card.expiresAtMs,validNow:card.expiresAtMs>t.wall,totalBytes:card.totalBytes,objectCount:card.objectCount,manifest:{infoHash:card.manifest.infoHash,sha256:card.manifest.sha256},freshAvailabilityClaims:freshClaims,memory:cached?{complete:cached.items.length===card.objectCount+1,descriptors:cached.items.slice(0,97).map(x=>({kind:x.descriptor.kind,infoHash:x.descriptor.infoHash,sha256:x.descriptor.sha256})),truncated:cached.items.length>97}:null,disk:diskEntry??null};
   })};
  }
- return {canResume(id:string){const card=cards.get(id);return !!card&&resume.matches(resumeIdentity(card))},discardResume(id?:string){const card=id?cards.get(id):undefined;if(!id||card&&resume.matches(resumeIdentity(card)))resume.clear()},retainResumeFor(id:string){const card=cards.get(id);if(!card||!resume.matches(resumeIdentity(card)))resume.clear()},debugSnapshot,attach,restore,publish,receive,canSend,tick,download,audioInput,enableStorage,deleteStorage,clearStorage,closeStorage,storageEnabled:()=>disk.enabled,authorizeObject:async(hash:string)=>await disk.authorize(hash)||[...stored.values()].some(item=>item.items.some(part=>part.descriptor.infoHash===hash)),loadObject:(hash:string)=>disk.load(hash),get diskBytes(){return disk.bytes},ready(id:string){send(id,{type:'clip-hello'})},forgetPeer(id:string){lastSync.delete(id);if(availability.delete(id))notify()},available(id:string){purge();if(!ctx||!cards.has(id))return 0;return ctx.peers().filter(peer=>availability.get(peer)?.has(id)).length},list(){purge();return [...cards.values()]},has(id:string){purge();return cards.has(id)&&hasLocal(id)},get used(){purge();return used},get busy(){return busy},ownsObject(hash:string){return [...stored.values()].some(item=>item.items.some(part=>part.descriptor.infoHash===hash))||disk.hasHash(hash)},canServeHash(hash:string){purge();return [...stored.values()].some(item=>item.items.some(part=>part.descriptor.infoHash===hash))||disk.hasHash(hash)},clear(){cancelIdleWaiter();resume.clear();resumeRoom='';version++;ctx=undefined;disk.close();diskOnly.clear();evictedDiskCards.clear();cards.clear();stored.clear();availability.clear();pins.clear();lastSync.clear();lastRefresh=undefined;used=0;busy=false},detach(){cancelIdleWaiter();version++;ctx=undefined;availability.clear();lastSync.clear();lastRefresh=undefined;busy=false}};
+ return {canResume(id:string){const card=cards.get(id);return !!card&&resume.matches(resumeIdentity(card))},discardResume(id?:string){const card=id?cards.get(id):undefined;if(!id||card&&resume.matches(resumeIdentity(card)))resume.clear()},retainResumeFor(id:string){const card=cards.get(id);if(!card||!resume.matches(resumeIdentity(card)))resume.clear()},debugSnapshot,attach,restore,publish,receive,canSend,tick,download,audioInput,enableStorage,deleteStorage,clearStorage,closeStorage,storageEnabled:()=>disk.enabled,authorizeObject:async(hash:string)=>await disk.authorize(hash)||[...stored.values()].some(item=>item.items.some(part=>part.descriptor.infoHash===hash)),loadObject:(hash:string)=>disk.load(hash),get diskBytes(){return disk.bytes},ready(id:string){send(id,{type:'clip-hello'})},forgetPeer(id:string){lastSync.delete(id);if(availability.delete(id))notify()},available(id:string){purge();if(!ctx||!cards.has(id))return 0;return ctx.peers().filter(peer=>availability.get(peer)?.has(id)).length},list(){purge();return [...cards.values()]},has(id:string){purge();return cards.has(id)&&hasLocal(id)},get used(){purge();return used},get busy(){return roomBusy()},ownsObject(hash:string){return [...stored.values()].some(item=>item.items.some(part=>part.descriptor.infoHash===hash))||disk.hasHash(hash)},canServeHash(hash:string){purge();return [...stored.values()].some(item=>item.items.some(part=>part.descriptor.infoHash===hash))||disk.hasHash(hash)},clear(){cancelIdleWaiter();resume.clear();resumeRoom='';version++;ctx=undefined;disk.close();diskOnly.clear();evictedDiskCards.clear();cards.clear();stored.clear();availability.clear();pins.clear();lastSync.clear();lastRefresh=undefined;used=0;busy=false},detach(){cancelIdleWaiter();version++;ctx=undefined;availability.clear();lastSync.clear();lastRefresh=undefined;busy=false}};
 }

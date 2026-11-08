@@ -81,3 +81,16 @@ test('repeated synchronous preemption cannot reset the total thirty-second wait'
   globalThis.setTimeout=realSet;globalThis.clearTimeout=realClear;h.room.clear();
  }
 });
+
+test('synchronous playback preemption owns the room while the preceding digest drain settles',async()=>{
+ const h=await setup(),digest=deferred(),secondGate=deferred();let draining=true,preemptions=0,second;
+ h.context.engine.whenDigestsSettled=()=>draining?digest.promise:Promise.resolve();h.queueRead(secondGate);
+ try{
+  const first=h.room.download(h.card.clipId,new AbortController().signal);await h.entered.promise;
+  const waiting=h.room.audioInput(h.card.clipId,new AbortController().signal);
+  h.onChanged=()=>{if(!h.room.busy&&!preemptions){preemptions++;second=h.room.download(h.card.clipId,new AbortController().signal);second.catch(()=>{})}};
+  h.gate.resolve();await first;await tick();assert.equal(preemptions,0);assert.equal(h.room.busy,true);assert.equal(h.reads,1);
+  draining=false;digest.resolve();await tick();assert.equal(preemptions,1);assert.equal(h.reads,2);assert.equal(h.maxReads,1);secondGate.resolve();await second;
+  const audio=await waiting;assert.deepEqual(audio.parts.map(x=>[...x]),[[1,2],[3,4,5]]);assert.equal(h.maxReads,1);assert.equal(h.room.busy,false);
+ }finally{h.onChanged=()=>{};digest.resolve();secondGate.resolve();h.room.clear()}
+});

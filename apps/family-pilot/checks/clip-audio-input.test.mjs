@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import {webcrypto,createHash} from 'node:crypto';
 import {build} from 'esbuild';
 Object.defineProperty(globalThis,'crypto',{configurable:true,value:webcrypto});
-const built=await build({stdin:{contents:"export {createClipRoom} from './src/clip-room';export {createSourceIdentity} from './src/authority';export {buildObjectInfo} from './src/object-integrity';export {markClipResumableError,markClipReconnect} from './src/audio-safety-cancellation';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
-const {createClipRoom,createSourceIdentity,buildObjectInfo,markClipResumableError,markClipReconnect}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
+const built=await build({stdin:{contents:"export {createClipRoom} from './src/clip-room';export {createClipViewer} from './src/clip-viewer';export {createSourceIdentity} from './src/authority';export {buildObjectInfo} from './src/object-integrity';export {markClipResumableError,markClipReconnect} from './src/audio-safety-cancellation';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
+const {createClipRoom,createClipViewer,createSourceIdentity,buildObjectInfo,markClipResumableError,markClipReconnect}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 const hash=(algorithm,bytes)=>createHash(algorithm).update(bytes).digest('hex');
 async function fixture(){
  const identity=await createSourceIdentity(),cache=new Map();let gate;
@@ -133,4 +133,20 @@ test('settled fetch with hung digest blocks repeated retries until digest work a
   for(let i=0;i<3;i++){receiver.detach();attach(nextEngine);await assert.rejects(receiver.download(f.card.clipId,new AbortController().signal),/not settled/)}assert.equal(calls,1);
   releaseDrain();await new Promise(resolve=>nativeTimer(resolve,0));await receiver.download(f.card.clipId,new AbortController().signal);assert.ok(calls>1);
  }finally{globalThis.setTimeout=nativeTimer;releaseDrain();receiver.clear();f.room.clear()}
+});
+
+
+test('automatic viewer does not admit during timed-out drain and wakes on settlement',async()=>{
+ const f=await fixture(),receiver=createClipRoom(),nativeTimer=globalThis.setTimeout,originalURL=globalThis.URL;let releaseDrain,calls=0,admissions=0,begins=0,viewer;const drain=new Promise(resolve=>{releaseDrain=resolve});
+ const oldEngine={has:()=>true,drop(){},whenDigestsSettled:()=>drain,async fetch(d,_p,_s,_cb,lease){calls++;lease.put(0,f.cache.get(d.infoHash).bytes);const e=Error('clean hold');markClipResumableError(e);throw e}};
+ const nextEngine={has:()=>true,drop(){},async fetch(d){calls++;return f.cache.get(d.infoHash).bytes.slice()}};
+ const attach=engine=>{receiver.attach({roomId:'room',sourceKey:f.card.sourceKey,engine,current:()=>true,peers:()=>['peer'],send:()=>true,canForward:()=>false,changed:()=>viewer?.observe()});receiver.receive('peer',JSON.stringify({type:'clip-have',clipIds:[f.card.clipId]}))};
+ class Video extends EventTarget{classList={add(){},remove(){}};src='';play(){return Promise.resolve()}pause(){}load(){}getAttribute(){return this.src||null}removeAttribute(){this.src=''}}
+ const video=new Video(),policy={decide(){admissions++;return {allowed:true,reservationId:admissions}},begin(){begins++;return true},settle(){},cancel(){}};
+ try{attach(oldEngine);receiver.receive('peer',JSON.stringify(f.card));receiver.receive('peer',JSON.stringify({type:'clip-have',clipIds:[f.card.clipId]}));await assert.rejects(receiver.download(f.card.clipId,new AbortController().signal),/clean hold/);assert.equal(receiver.busy,true);receiver.detach();attach(nextEngine);
+  globalThis.URL={createObjectURL:()=> 'blob:test',revokeObjectURL(){}};viewer=createClipViewer({cards:()=>receiver.list(),has:id=>receiver.has(id),available:id=>receiver.available(id),busy:()=>receiver.busy,current:()=>true,delivery:()=>policy,download:(...args)=>receiver.download(...args),video,status(){},transfer(){},changed(){}});viewer.start('highlights');
+  globalThis.setTimeout=(fn,ms,...args)=>nativeTimer(fn,ms===12000?5:ms,...args);await assert.rejects(receiver.download(f.card.clipId,new AbortController().signal),/not settled/);
+  for(let i=0;i<5;i++){assert.equal(receiver.busy,true);viewer.observe();await new Promise(resolve=>setImmediate(resolve))}assert.equal(admissions,0);assert.equal(begins,0);assert.equal(calls,1);
+  releaseDrain();for(let i=0;i<20&&begins===0;i++)await new Promise(resolve=>nativeTimer(resolve,1));assert.equal(begins,1);assert.equal(admissions,1);assert.ok(calls>1);
+ }finally{viewer?.stop();globalThis.URL=originalURL;globalThis.setTimeout=nativeTimer;releaseDrain();receiver.clear();f.room.clear()}
 });
