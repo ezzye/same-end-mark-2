@@ -53,6 +53,14 @@ function edits(indent, typed) {
       `${tab(3)}await Promise.race([decoder.flush(), primingTimeout]);`,
     ],
     [probeCatch, `${probeCatch}\n${tab(3)}clearTimeout(primingTimer);`],
+    [
+      `${tab(3)}void this._encoder.add(audioSample, true)`,
+      `${tab(3)}return this._encoder.add(audioSample, true)`,
+    ],
+    [
+      `${tab(3)}// Great, MediaStreamTrackProcessor is supported, this is the preferred way of doing things\n${tab(3)}const processor = new MediaStreamTrackProcessor({ track: this._track });`,
+      `${tab(3)}// Great, MediaStreamTrackProcessor is supported, this is the preferred way of doing things\n${tab(3)}const processor = new MediaStreamTrackProcessor({ track: this._track, maxBufferSize: 64 });`,
+    ],
   ];
 }
 

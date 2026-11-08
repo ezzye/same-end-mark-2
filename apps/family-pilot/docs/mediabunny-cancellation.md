@@ -15,3 +15,9 @@ Also run `checks/audio-priming-cancel-browser.mjs`: hold the shared priming flus
 ## Programme encoder profile adapter
 
 The preparation step deliberately imports the pinned 1.65.0 internal `buildVideoEncoderConfigs` and `Quality` from the same installed ESM module as the live source. The postinstall/build guard checks their source and runtime dependencies, including codec selection and the square-pixel transform. A MediaBunny upgrade requires reviewing the transform, candidate selection, returned configuration, cancellation patch and corresponding guarded hashes together; do not update hashes alone. The warm-up encodes one blank frame at the transformed programme dimensions before capture starts. It is a separate temporary encoder, not a second programme lane.
+
+## Audio capture backpressure
+
+The pinned source and ESM patches request a 64-frame native processor buffer for audio tracks only and return the encoder's completion promise from the audio writable-stream callback. This lets native stream backpressure wait for pending encoding and muxing instead of immediately accepting more audio. The existing eight-entry overload guard remains, as do the timestamp and silence-padding rules; the AudioContext fallback has no writable stream and retains that guard. Capture can still lose audio under sustained overload, and a requested native buffer size does not prove what a browser actually retains. This change has not established physical listening quality or full-session reliability.
+
+After installation, run `node --test checks/mediabunny-audio-backpressure.test.mjs` from `apps/family-pilot`. It exercises the actual shipped class with controlled native capture and encoder gates, including the earlier callback behavior, closure, pause, rejection and the fallback. Run the existing cancellation and audio-format gates as well; qualify browser behavior separately.
