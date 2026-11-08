@@ -76,9 +76,28 @@ jobs:
           NODE
       - name: Persistent composer, media anchors and real local chat
         timeout-minutes: 6
-        env:
-          PILOT_REPORT: ${{ runner.temp }}/composer-raw/room-composer.json
-        run: node checks/room-composer-browser.mjs > "$PILOT_RAW/room-composer.log" 2>&1
+        run: |
+          components_status=0
+          PILOT_COMPOSER_SCOPE=components PILOT_REPORT="$PILOT_RAW/room-composer-components.json" node checks/room-composer-browser.mjs > "$PILOT_RAW/room-composer-components.log" 2>&1 || components_status=$?
+          printf '\nexit_code=%s\n' "$components_status" >> "$PILOT_RAW/room-composer-components.log"
+          peers_status=1
+          if node --input-type=module <<'NODE'
+          import {readFile,writeFile} from 'node:fs/promises';
+          const raw=process.env.PILOT_RAW;
+          let eligible=false;
+          try{const report=JSON.parse(await readFile(raw+'/room-composer-components.json',{encoding:'utf8',signal:AbortSignal.timeout(3000)})),cleanup=report.cleanup;eligible=cleanup?.normalExit===true&&cleanup?.nativePassed===true&&cleanup?.remainingProcesses===0}catch{}
+          if(eligible)process.exit(0);
+          const reason='Peers not run: completed component cleanup is unavailable or not fully verified.';
+          await writeFile(raw+'/room-composer-peers.json',JSON.stringify({passed:false,status:'not-run',declaredScope:'peers',expectedCases:2,cases:[],errors:[reason]},null,2)+'\n',{flag:'wx',mode:0o600,signal:AbortSignal.timeout(3000)});
+          await writeFile(raw+'/room-composer-peers.log',reason+'\n',{flag:'wx',mode:0o600,signal:AbortSignal.timeout(3000)});
+          process.exit(1);
+          NODE
+          then
+            peers_status=0
+            PILOT_COMPOSER_SCOPE=peers PILOT_REPORT="$PILOT_RAW/room-composer-peers.json" node checks/room-composer-browser.mjs > "$PILOT_RAW/room-composer-peers.log" 2>&1 || peers_status=$?
+          fi
+          printf '\nexit_code=%s\n' "$peers_status" >> "$PILOT_RAW/room-composer-peers.log"
+          if (( components_status != 0 || peers_status != 0 )); then exit 1; fi
       - name: Retain sanitised scoped evidence
         if: always()
         run: |
@@ -87,8 +106,11 @@ jobs:
           const raw=process.env.PILOT_RAW,out=process.env.PILOT_EVIDENCE;if(!raw||!out)process.exit(0);
           const text=s=>String(s).replace(/(?:https?|wss?|blob):\/\/[^\s)"']+/gi,'[URL]').replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g,'[address]').replace(/\b[A-Za-z0-9_-]{43,}\b/g,s=>/^[a-f0-9]{64}$/.test(s)?s:'[redacted]');
           const clean=(v,k='')=>/^(?:invite.*|.*token|secret|roomId|sourceKey|(?:current)?src|address|candidate)$/i.test(k)?'[redacted]':Array.isArray(v)?v.map(x=>clean(x)):v&&typeof v==='object'?Object.fromEntries(Object.entries(v).map(([a,b])=>[a,clean(b,a)])):typeof v==='string'?text(v):v;
-          try{const report=JSON.parse(await readFile(raw+'/room-composer.json','utf8'));await writeFile(out+'/room-composer.json',JSON.stringify(clean(report),null,2)+'\n');}catch{await writeFile(out+'/missing-report.txt','No completed native report; this is not a pass.\n');}
-          try{await writeFile(out+'/room-composer.log',text(await readFile(raw+'/room-composer.log','utf8')))}catch{}
+          for(const scope of ['components','peers']){
+            const name='room-composer-'+scope;
+            try{const report=JSON.parse(await readFile(raw+'/'+name+'.json','utf8'));await writeFile(out+'/'+name+'.json',JSON.stringify(clean(report),null,2)+'\n');}catch{await writeFile(out+'/missing-report-'+scope+'.txt','No completed '+scope+' native report; this is not a pass.\n');}
+            try{await writeFile(out+'/'+name+'.log',text(await readFile(raw+'/'+name+'.log','utf8')))}catch{}
+          }
           for(const name of await readdir(raw))if(/^(?:1280-|390-|composer-|full-app-peer-stream)/.test(name)&&/\.(?:png|txt)$/.test(name))await copyFile(raw+'/'+name,out+'/'+name);
           NODE
       - name: Save evidence with repository access
