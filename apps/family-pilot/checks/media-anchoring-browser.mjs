@@ -54,7 +54,7 @@ try{
  await test('explicit reveal restores visible playing media',async()=>{await start();await page.mouse.wheel(0,500);await page.waitForTimeout(200);reader(await snap(page));await page.locator('#jump').click();await wait(page);const events=await page.evaluate(()=>window.fixture.inputEvents);check(events.some(e=>e.type==='click'&&e.trusted),'trusted click not observed');const state=await snap(page);active(state);visible(state);return {input:'Playwright trusted click on jump control',events,state}});
  await test('park and clear release ownership',async()=>{await start();await page.evaluate(()=>window.fixture.stage.park());const parked=await snap(page);reader(parked);await start();await page.evaluate(()=>window.fixture.clear());const cleared=await snap(page);reader(cleared);return {parked,cleared}});
 }catch(e){errors.push('setup: '+e.stack)}finally{
- if(context)try{await bound(context.close(),'context cleanup',5000)}catch(e){errors.push('context close: '+e.message)}
+ // The owner drains its census before its owned-context shutdown.
  if(owned)try{audit=await bound(owned.close(),'owned browser cleanup',15000);if(!audit.passed)errors.push('owned cleanup audit failed')}catch(e){errors.push('owned cleanup: '+e.message)}else errors.push('browser launch incomplete');
  if(server){server.closeAllConnections();await new Promise(r=>server.close(r))}
  try{after=await hashes();for(const p of Object.keys(before))if(before[p]!==after[p])errors.push('input changed: '+p)}catch(e){errors.push('after hashes: '+e.message)}

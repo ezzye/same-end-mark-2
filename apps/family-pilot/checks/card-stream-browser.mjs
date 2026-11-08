@@ -404,7 +404,7 @@ try {
 } catch(e){const primitive=value=>value===null||['number','boolean'].includes(typeof value)?value:typeof value==='string'?sanitize(value):null;failure={stage,name:sanitize(e?.name||'Error'),reason:sanitize(e?.message||'Controlled acceptance failed'),actual:primitive(e?.actual),expected:primitive(e?.expected),operator:typeof e?.operator==='string'?sanitize(e.operator):null};await collectFailureStates();await evidenceScreenshots('failure');process.exitCode=1}
 finally {
   for(const p of pages)if(!p.isClosed())await bounded(p.evaluate(()=>document.querySelector('#leave')?.click())).catch(()=>errors.push('room-cleanup'));
-  for(const c of contexts)await bounded(c.close()).catch(()=>errors.push('context-cleanup'));
+  // owned.close drains resource sampling before its owned-context shutdown.
   if(owned)audit=await owned.close().catch(()=>undefined);
   if(control)await bounded(control.close()).catch(()=>errors.push('server-cleanup'));
 }

@@ -86,6 +86,7 @@ jobs:
           if(run.error||run.signal||run.status!==0)process.exitCode=1;
           NODE
       - name: Freeze official stable Chrome for Testing for this run
+        id: browser
         timeout-minutes: 3
         run: |
           node --input-type=module <<'NODE'
@@ -116,20 +117,29 @@ jobs:
           PILOT_REPORT: ${{ runner.temp }}/newest-first-raw/newest-first.json
         run: node checks/newest-first-browser.mjs > "$PILOT_RAW/newest-first.log" 2>&1
       - name: Existing native media anchoring gate
+        if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
         timeout-minutes: 4
         env:
           PILOT_REPORT: ${{ runner.temp }}/newest-first-raw/media-anchoring.json
-        run: node checks/media-anchoring-browser.mjs > "$PILOT_RAW/media-anchoring.log" 2>&1
+        run: |
+          node --input-type=module -e "import {readFileSync} from 'node:fs';const r=JSON.parse(readFileSync(process.env.PILOT_RAW+'/newest-first.json','utf8'));if(r.cleanup?.passed!==true)throw Error('Previous owned cleanup was not confirmed; next native gate cannot start');"
+          node checks/media-anchoring-browser.mjs > "$PILOT_RAW/media-anchoring.log" 2>&1
       - name: Existing full-app peer lean-back gate
+        if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
         timeout-minutes: 6
         env:
           PILOT_REPORT: ${{ runner.temp }}/newest-first-raw/clip-leanback.json
-        run: node checks/clip-leanback-browser.mjs > "$PILOT_RAW/clip-leanback.log" 2>&1
+        run: |
+          node --input-type=module -e "import {readFileSync} from 'node:fs';const r=JSON.parse(readFileSync(process.env.PILOT_RAW+'/media-anchoring.json','utf8'));if(r.audit?.passed!==true)throw Error('Previous owned cleanup was not confirmed; next native gate cannot start');"
+          node checks/clip-leanback-browser.mjs > "$PILOT_RAW/clip-leanback.log" 2>&1
       - name: Existing full-app peer capture and programme gate
+        if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
         timeout-minutes: 8
         env:
           PILOT_REPORT: ${{ runner.temp }}/newest-first-raw/card-stream.json
-        run: node checks/card-stream-browser.mjs > "$PILOT_RAW/card-stream.log" 2>&1
+        run: |
+          node --input-type=module -e "import {readFileSync} from 'node:fs';const r=JSON.parse(readFileSync(process.env.PILOT_RAW+'/clip-leanback.json','utf8'));if(r.audit?.passed!==true)throw Error('Previous owned cleanup was not confirmed; next native gate cannot start');"
+          node checks/card-stream-browser.mjs > "$PILOT_RAW/card-stream.log" 2>&1
       - name: Prepare sanitised evidence and explicit gate summary
         if: always()
         run: |
