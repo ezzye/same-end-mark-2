@@ -137,3 +137,26 @@ test('deliberate reading keeps priority over a visible paused video while typing
   assert.equal(video.parentElement,playback);assert.equal(playback.parentElement,target);assert.deepEqual([video.currentSrc,video.currentTime,video.paused],['blob:paused',8,true]);assert.equal(f.doc.activeElement,f.input);assert.deepEqual([f.input.value,f.input.selectionStart,f.input.selectionEnd],['Reading and writing',5,8]);
  }
 });
+
+test('collapsing a delivery note near document end avoids native clamping without accepting intervening input',()=>{
+ for(const userScroll of [false,true]){
+  const f=fixture({persistentComposer:'top'}),sound={key:'audio:one',type:'audio',value:{clipId:'one',durationMs:10000,issuedAtMs:1000,audioDescriptor:{lengthBytes:1000}}};
+  const api=createTimelineView(f.timeline,new f.Element(),f.latest,()=>({local:true,available:1,busy:false}),()=>{},undefined,()=>false,undefined,undefined,undefined,undefined,undefined,{audioState:()=>({local:true,available:1,busy:false}),playAudio(){}});
+  api.render([clip,sound]);const target=api.audioMediaTarget('one'),wrapper=new f.Element(),audio=new f.Element('audio');wrapper.id='audio-playback';audio.id='clip-audio-player';audio.hidden=true;audio.currentSrc='blob:existing-sound';audio.currentTime=5;audio.paused=false;wrapper.append(audio);target.append(wrapper);
+  const host=new f.Element(),feed=f.timeline.parentElement;host.id='room-stream';feed.insertBefore(host,f.timeline);host.append(f.timeline);
+  let noteHeight=49,minHeight='900px',minPriority='important',clamps=0;
+  const height=()=>Math.max(1000+noteHeight,Number.parseFloat(minHeight)||0);
+  const readLayout=()=>{const maximum=558+height()-1000;if(f.y>maximum){clamps++;f.y=maximum}};
+  host.style={getPropertyValue:()=>minHeight,getPropertyPriority:()=>minPriority,setProperty(_name,value,priority){minHeight=value;minPriority=priority},removeProperty(){minHeight='';minPriority=''}};
+  host.getBoundingClientRect=()=>{readLayout();return {top:-f.y,bottom:height()-f.y,left:0,right:390,width:390,height:height()}};
+  wrapper.getBoundingClientRect=()=>{readLayout();const top=901+noteHeight-f.y;return {top,bottom:top+120,left:0,right:390,width:390,height:120}};
+  f.y=600;f.doc.activeElement=f.input;f.input.value='Keep the audio draft';f.input.selectionStart=3;f.input.selectionEnd=7;f.emit('focusin',{target:f.input});f.emit('input',{target:f.input});
+  const before=wrapper.getBoundingClientRect().top,calls=f.calls;let hidden=false;
+  const note={closest:()=>host,get hidden(){return hidden},set hidden(value){hidden=value;noteHeight=value?0:49;host.getBoundingClientRect();if(userScroll)f.y=500}};
+  api.setDeliveryHold(note,false);readLayout();
+  assert.equal(note.hidden,true);assert.deepEqual([minHeight,minPriority],['900px','important'],'the exact previous inline style is restored');assert.equal(height(),1000,'no height reservation remains');
+  if(userScroll){assert.equal(f.y,500);assert.equal(f.calls,calls,'real intervening scrolling is still rejected by the anchor guard')}
+  else{assert.equal(clamps,0,'temporary height prevents the premature max-scroll clamp');assert.equal(f.y,551);assert.equal(wrapper.getBoundingClientRect().top,before)}
+  assert.equal(wrapper.parentElement,target);assert.equal(audio.parentElement,wrapper);assert.deepEqual([audio.hidden,audio.currentSrc,audio.currentTime,audio.paused],[true,'blob:existing-sound',5,false]);assert.equal(f.doc.activeElement,f.input);assert.deepEqual([f.input.value,f.input.selectionStart,f.input.selectionEnd],['Keep the audio draft',3,7]);
+ }
+});

@@ -389,12 +389,30 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const player=persistentEditing()&&protectSelectedMedia()?selectedMediaAnchor():mediaFollowing()?selectedMediaAnchor(true):undefined;
     const explicit=editor||player,restoreExplicit=explicit?captureExplicitLayoutAnchor(container,explicit):undefined;
     const snapshot=explicit?undefined:captureTimelineScroll(container,[...rows.values()].map(row=>row.element),preferReaderAnchor,'start');
-    note.hidden=!show;
     const restore=()=>{
       if(restoreExplicit){const position=restoreExplicit();if(position!==undefined)ownedScrollY=position}
       else if(snapshot){const beforeElement=container.scrollTop,position=restoreTimelineScroll(snapshot,false,true);if(position!==undefined)ownedScrollY=position;if(Math.abs(container.scrollTop-beforeElement)>=1)ownedElementScrollTop=container.scrollTop}
     };
-    if(directorScroll?.write)directorScroll.write(restore);else restore();
+    const change=()=>{
+      // Collapsing near the document end can clamp scrollY before the existing
+      // anchor guard runs. Keep the current height only through this synchronous
+      // write, then release it after compensation fits the shorter document.
+      const overflow=view?.getComputedStyle(container).overflowY;
+      const nested=container.scrollHeight>container.clientHeight&&['auto','scroll','overlay'].includes(overflow||'');
+      const host=!show&&!nested?(note.closest?.('#room-stream')||container.closest?.('#room-feed')) as HTMLElement|null:undefined;
+      let release:(()=>void)|undefined;
+      if(host&&view&&host.isConnected!==false&&host.contains?.(container)&&host.style?.getPropertyValue){
+        const style=view.getComputedStyle(host),height=host.getBoundingClientRect().height;
+        if(style.display!=='none'&&style.visibility!=='hidden'&&Number.isFinite(height)&&height>0){
+          const previous=host.style.getPropertyValue('min-height'),priority=host.style.getPropertyPriority('min-height');
+          const edges=style.boxSizing==='border-box'?0:[style.paddingTop,style.paddingBottom,style.borderTopWidth,style.borderBottomWidth].reduce((sum,value)=>sum+(Number.parseFloat(value)||0),0);
+          host.style.setProperty('min-height',`${Math.max(0,height-edges)}px`,priority);
+          release=()=>{if(previous)host.style.setProperty('min-height',previous,priority);else host.style.removeProperty('min-height')};
+        }
+      }
+      try{note.hidden=!show;restore()}finally{release?.()}
+    };
+    if(directorScroll?.write)directorScroll.write(change);else change();
     if(preferReaderAnchor)refreshReaderPath();
   }
   latest.addEventListener('click',()=>{releaseLatestPress(false);newAbove.clear();readerIntent=false;syncLatest();editingIntent=false;preferReader(false);const result=scrollTimelineLatest(container,'start');if(result?.surface==='document')ownedScrollY=result.position;else if(result?.surface==='element')ownedElementScrollTop=result.position;else container.scrollTop=0;directorScroll?.mark()});
