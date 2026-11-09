@@ -22,6 +22,23 @@ async function fixture(){
  return {api,t,owner,input,identity,signal,workers,media,get created(){return created},lose(){current=false}};
 }
 
+test('default global timers keep the browser receiver contract through setup and teardown',async()=>{
+ const f=await fixture(),names=['setTimeout','clearTimeout','setInterval','clearInterval'];
+ const native=Object.fromEntries(names.map(name=>[name,globalThis[name]]));
+ try{
+  // Window timer methods accept a global call, not an arbitrary options object.
+  // Inject that receiver check: Node timers alone do not exercise this browser rule.
+  for(const name of names)globalThis[name]=function(...args){assert.equal(this,undefined,`${name} received an options object`);return native[name](...args)};
+  const api=await load(),worker=new FakeWorker();
+  const owner=api.createClipRenditionExperiment(()=>worker,{now:f.t.now});
+  const pending=owner.convert(f.input);
+  assert.equal(worker.sent[0]?.data.type,'convert');
+  worker.emit('message',{type:'unavailable'});
+  assert.equal((await pending).reason,'unavailable');
+  assert.equal(worker.terminated,1);assert.equal(worker.listenerCount,0);
+ }finally{for(const name of names)globalThis[name]=native[name]}
+});
+
 test('one global slot, defensive copies, settled result and a later operation',async()=>{
  const f=await fixture(),pending=f.owner.convert(f.input),w=f.workers[0];
  assert.equal(w.sent[0].data.type,'convert');assert.notEqual(w.sent[0].data.parts[0],f.input.parts[0]);assert.notEqual(w.sent[0].transfer[1],f.input.parts[0].buffer);

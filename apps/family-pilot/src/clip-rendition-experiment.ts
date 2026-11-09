@@ -10,7 +10,11 @@ export type ExperimentResult={available:false;reason:string;failurePhase?:Rendit
 const failurePhase=(value:unknown):RenditionFailurePhase|undefined=>typeof value==='string'&&RENDITION_FAILURE_PHASES.includes(value as RenditionFailurePhase)?value as RenditionFailurePhase:undefined;
 type WorkerLike=Pick<Worker,'postMessage'|'terminate'|'addEventListener'|'removeEventListener'>;
 type Timers={setTimeout:typeof setTimeout;clearTimeout:typeof clearTimeout;setInterval:typeof setInterval;clearInterval:typeof clearInterval};
-const timers:Timers={setTimeout,clearTimeout,setInterval,clearInterval};
+// Window methods cannot receive this options record as their `this` value.
+const timers:Timers={
+ setTimeout:(...args)=>setTimeout(...args),clearTimeout:(...args)=>clearTimeout(...args),
+ setInterval:(...args)=>setInterval(...args),clearInterval:(...args)=>clearInterval(...args)
+};
 const arrayLength=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype),'length')!.get!;
 const arrayBuffer=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype),'buffer')!.get!;
 const bufferLength=Object.getOwnPropertyDescriptor(ArrayBuffer.prototype,'byteLength')!.get!;
