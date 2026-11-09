@@ -16,6 +16,8 @@ const appRoot=process.cwd(), require=createRequire(resolve(appRoot,'package.json
 const appImport=path=>import(pathToFileURL(resolve(appRoot,path)).href);
 const {createControlServer}=await appImport('server.mjs');
 const {PAGE_ASSETS}=await appImport('photo-assets.mjs');
+const {readBrowserRenditionCode,allowedRenditionCodeRequest}=await appImport('checks/rendition-browser-assets.mjs');
+const renditionCode=await readBrowserRenditionCode();
 const {launchOwnedBrowser}=await appImport('checks/owned-browser.mjs');
 const {OWNED_RESOURCE_INPUTS}=await appImport('checks/owned-resource-inputs.mjs');
 const {createLifecycleFence}=await appImport('checks/owned-lifecycle-fence.mjs');
@@ -43,7 +45,7 @@ const sourceRoot=resolve(appRoot,'../..'),freezePath=process.env.PILOT_SHARED_LI
 if(!freezePath?.startsWith('/'))throw Error('Root-generated frozen input manifest required');
 const freezeBytes=await readFile(freezePath);if(freezeBytes.byteLength>50*1024*1024||sha(freezeBytes)!==review.freezeManifestSha256)throw Error('Frozen input manifest does not match review');
 const frozenInputs=JSON.parse(freezeBytes.toString('utf8')),inputEntries=Object.entries(frozenInputs);
-const mandatoryInputs=[...new Set(['dist/app.js','index.html','src/clip-contract.ts','src/live-audio-contract.ts','server.mjs','font-assets.mjs','checks/owned-lifecycle-fence.mjs',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs','checks/owned-process-memory.mjs','checks/owned-process-memory.c','checks/owned-process-native.c','checks/owned-runtime-census.mjs','checks/owned-process-native-state.mjs','checks/owned-memory-admission.mjs','checks/audio-now-memory-diagnostics.mjs'])].map(name=>'apps/family-pilot/'+name);
+const mandatoryInputs=[...new Set([...renditionCode.inputPaths,'dist/app.js','index.html','src/clip-contract.ts','src/live-audio-contract.ts','server.mjs','font-assets.mjs','checks/owned-lifecycle-fence.mjs',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs','checks/owned-process-memory.mjs','checks/owned-process-memory.c','checks/owned-process-native.c','checks/owned-runtime-census.mjs','checks/owned-process-native-state.mjs','checks/owned-memory-admission.mjs','checks/audio-now-memory-diagnostics.mjs'])].map(name=>'apps/family-pilot/'+name);
 if(inputEntries.length<mandatoryInputs.length||inputEntries.length>100000||mandatoryInputs.some(name=>!Object.hasOwn(frozenInputs,name)))throw Error('Incomplete root-generated candidate/runtime manifest');
 async function inputFreezeMatches(){for(const [name,expected] of inputEntries){if(typeof name!=='string'||name.startsWith('/')||name.split('/').some(part=>part==='..')||typeof expected!=='string'||!/^[a-f0-9]{64}$/.test(expected)||sha(await readFile(resolve(sourceRoot,name)))!==expected)return false}return true}
 if(!await inputFreezeMatches())throw Error('Frozen input hashes do not match');
@@ -205,7 +207,7 @@ try{
   const page=await ctx.newPage();pages.push(page);
   page.on('pageerror',()=>errors.push('application page error'));
   const allowedGet=new Set(['/','/app.js','/api/config','/api/directory',...Object.keys(PAGE_ASSETS)]);
-  await page.route('**/*',route=>{const request=route.request(),u=new URL(request.url());if(['http:','https:'].includes(u.protocol)&&u.origin!==origin){errors.push('external HTTP request blocked');return route.abort()}if(request.method()==='GET'&&u.origin===origin&&!allowedGet.has(u.pathname)){errors.push('unexpected HTTP read blocked');return route.abort()}if(u.pathname==='/api/commentary'){errors.push('provider request blocked');return route.abort()}if(request.method()!=='GET'&&!['/api/rooms','/api/socket-ticket','/api/directory'].includes(u.pathname)){errors.push('unexpected HTTP mutation blocked');return route.abort()}if((request.postData()||'').length>16384){errors.push('oversized HTTP body blocked');return route.abort()}return route.continue()});
+  await page.route('**/*',route=>{const request=route.request(),u=new URL(request.url());if(allowedRenditionCodeRequest(renditionCode,origin,request.url(),request.method(),request.postData()))return route.continue();if(['http:','https:'].includes(u.protocol)&&u.origin!==origin){errors.push('external HTTP request blocked');return route.abort()}if(request.method()==='GET'&&u.origin===origin&&!allowedGet.has(u.pathname)){errors.push('unexpected HTTP read blocked');return route.abort()}if(u.pathname==='/api/commentary'){errors.push('provider request blocked');return route.abort()}if(request.method()!=='GET'&&!['/api/rooms','/api/socket-ticket','/api/directory'].includes(u.pathname)){errors.push('unexpected HTTP mutation blocked');return route.abort()}if((request.postData()||'').length>16384){errors.push('oversized HTTP body blocked');return route.abort()}return route.continue()});
   await cap(page.goto(base),15000);await wait(page,()=>!document.querySelector('#start-chat')?.disabled,null,15000);return page;
  }
  host=await task(()=>createPage(false));viewer=await task(()=>createPage(true));

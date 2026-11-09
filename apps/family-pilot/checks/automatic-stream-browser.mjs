@@ -1,3 +1,4 @@
+import {readBrowserRenditionCode,allowedRenditionCodeRequest} from './rendition-browser-assets.mjs';
 import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 import {PAGE_ASSETS} from '../photo-assets.mjs';
 // Full-app acceptance for the default private stream, using only generated fixtures.
@@ -15,6 +16,7 @@ import {validateCommentaryInput} from '../commentary-contract.mjs';
 import {validateClipCaptionInput} from '../clip-caption-contract.mjs';
 import {validateEventSelectionInput} from '../event-selection-contract.mjs';
 
+const renditionCode=await readBrowserRenditionCode();
 const executablePath=process.env.PILOT_BROWSER,version=process.env.PILOT_VERSION,reportPath=process.env.PILOT_REPORT,shaped=process.env.PILOT_SHAPED==='1',directorMode=process.env.PILOT_DIRECTOR==='1',requireGesture=process.env.PILOT_REQUIRE_GESTURE==='1',captionQa=process.env.PILOT_CAPTION_QA==='1';
 const captionRetryQa=process.env.PILOT_CAPTION_RETRY_QA==='1';
 const speechReviewQa=process.env.PILOT_SPEECH_REVIEW_QA==='1';
@@ -29,7 +31,7 @@ assert(!(directorMode&&shaped),'director observation uses the normal generated s
 assert(executablePath?.startsWith('/')&&version&&reportPath?.startsWith('/'),'PILOT_BROWSER, exact PILOT_VERSION and absolute PILOT_REPORT are required');
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const walk=async dir=>(await readdir(dir,{recursive:true,withFileTypes:true})).filter(x=>x.isFile()).map(x=>(x.parentPath||x.path)+'/'+x.name);
-const files=[...new Set([...await walk('src'),...await walk('dist'),...await walk('infra'),...(await readdir('.')).filter(n=>n.endsWith('.mjs')),'index.html','checks/automatic-stream-browser.mjs','checks/caption-presentation-assertions.mjs','checks/director-dwell-boundary.mjs','checks/director-dwell-boundary.test.mjs','checks/review-position-policy.mjs','checks/review-position-policy.test.mjs','checks/owned-resource-browser.mjs','checks/owned-runtime-census.mjs','checks/owned-process-memory.mjs','checks/owned-process-memory.c','checks/owned-memory-admission.mjs','checks/audio-now-memory-diagnostics.mjs',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs','checks/fixture-wave.mjs','checks/fixtures/fictional-football-72s.wav',executablePath,process.execPath])];
+const files=[...renditionCode.inputPaths,...new Set([...await walk('src'),...await walk('dist'),...await walk('infra'),...(await readdir('.')).filter(n=>n.endsWith('.mjs')),'index.html','checks/automatic-stream-browser.mjs','checks/caption-presentation-assertions.mjs','checks/director-dwell-boundary.mjs','checks/director-dwell-boundary.test.mjs','checks/review-position-policy.mjs','checks/review-position-policy.test.mjs','checks/owned-resource-browser.mjs','checks/owned-runtime-census.mjs','checks/owned-process-memory.mjs','checks/owned-process-memory.c','checks/owned-memory-admission.mjs','checks/audio-now-memory-diagnostics.mjs',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs','checks/fixture-wave.mjs','checks/fixtures/fictional-football-72s.wav',executablePath,process.execPath])];
 const hashes=async()=>Object.fromEntries(await Promise.all(files.map(async f=>[f,hash(await readFile(f))])));
 let before;const checks={}, observations={}, errors=[], contexts=[], pages=[], requests=[],retryResponses=[],retryResponseTasks=[],retryCompletions=[];
 let owner,server,audit,failure,stage='preflight',source,providerCalls=0,sampleTimer,sampling=false,reviewGuard;
@@ -154,7 +156,7 @@ try{
   if(captionRetryQa&&host)p.on('response',response=>{if(response.url()!==aiUrl||response.request().method()!=='POST')return;if(retryResponseTasks.length>=256){errors.push('caption-response-observation-limit');return}const task=(async()=>{try{const body=JSON.parse(response.request().postData()||''),purpose=body.purpose||'commentary';const completionError=await response.finished();if(completionError)throw completionError;const completedAt=Date.now();retryCompletions.push({purpose,status:response.status(),at:completedAt});if(purpose!=='clip-caption')return;const value=await response.json();retryResponses.push({requestId:body.requestId,status:response.status(),contentType:response.headers()['content-type']||'',body:value,at:completedAt})}catch{errors.push('caption-response-inspection')}})();retryResponseTasks.push(task)});
   const allowedGet=new Set(['/','/app.js','/api/config','/api/directory',...Object.keys(ASR_HTTP_ASSETS),...Object.keys(PAGE_ASSETS)]), allowedPost=new Set(['/api/rooms','/api/socket-ticket','/api/commentary','/api/directory']);
   p.on('request',r=>{
-   const u=new URL(r.url());if(u.pathname.startsWith('/asr/'))observations.modelRequests[host?'host':'viewer']++;
+   const u=new URL(r.url());if(allowedRenditionCodeRequest(renditionCode,new URL(base).origin,r.url(),r.method(),r.postData()))return;if(u.pathname.startsWith('/asr/'))observations.modelRequests[host?'host':'viewer']++;
    if(['http:','https:'].includes(u.protocol)){
     const method=r.method();if(u.origin!==new URL(base).origin||u.search||u.hash||!(method==='GET'&&allowedGet.has(u.pathname)||method==='POST'&&allowedPost.has(u.pathname)||method==='OPTIONS'&&u.href===aiUrl)){errors.push('unexpected-http');const rows=observations.httpDiagnostics??=[];if(rows.length<32)rows.push({sameOrigin:u.origin===new URL(base).origin,queryPresent:!!u.search,method,pathClass:u.pathname==='/api/directory'?'directory':u.pathname.startsWith('/photos/')?'photo':u.pathname.startsWith('/asr/')?'asr':u.pathname.startsWith('/api/')?'other-api':'other'});}
    }

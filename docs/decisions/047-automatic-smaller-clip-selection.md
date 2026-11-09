@@ -22,6 +22,10 @@ Original and smaller copies share the room's existing 32 MiB retained-memory acc
 
 Peers exchange a bounded capability handshake before rendition metadata or inventory. Older peers continue to receive original cards. Announcements send the newest parent, its rendition and local availability together before moving to older items. The first capability acknowledgement fences and immediately replaces an active history pass, so it does not wait behind older cards. Repeated acknowledgements cannot restart it again. Asset authorization, hash verification and forwarding remain within the existing peer engine.
 
+## Cancellation
+
+Before the final remux starts, a requested cancellation joins the operation and the public conversion and cached output-cancellation promises before acknowledging it. The worker checks the abort fence after asynchronous codec lookup and before allocating output. Input disposal invokes the documented cancellation of reads and decoders; its private asynchronous demux disposal is not an awaitable guarantee. Remux-stage cancellation, rejected release, missing acknowledgement or timeout remains uncertain and disables the optional encoder for the page. The original clip remains available.
+
 ## Executable distribution
 
 The build writes a fingerprinted encoder JavaScript file and a bounded manifest. The coordinator advertises verified code metadata; local and AWS routes serve only that exact executable, with immutable caching. Pages preparation copies the same verified file. The browser creates the worker from its own origin. This is application code distribution, not an HTTP media route. Code loading has an initial bandwidth cost; cache reuse prevents downloading the same encoder for every clip. Unsupported or unavailable workers leave the original path usable.

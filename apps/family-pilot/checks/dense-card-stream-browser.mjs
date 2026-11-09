@@ -1,3 +1,4 @@
+import {readBrowserRenditionCode,allowedRenditionCodeRequest} from './rendition-browser-assets.mjs';
 import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 import {PAGE_ASSETS} from '../photo-assets.mjs';
 // First-card acceptance: real tab capture of a generated canvas and tone, with private peers.
@@ -10,13 +11,14 @@ import {readFile, writeFile, readdir} from 'node:fs/promises';
 import {createControlServer} from '../server.mjs';
 import {launchResourceBrowser as launchOwnedBrowser} from './owned-resource-browser.mjs';
 
+const renditionCode=await readBrowserRenditionCode();
 const executablePath=process.env.PILOT_BROWSER, version=process.env.PILOT_VERSION;
 const reportPath=process.env.PILOT_REPORT, publicMode=process.env.PILOT_PUBLIC==='1', diagnosticOnly=process.env.PILOT_DENSE_DIAGNOSTIC_ONLY==='1';
 assert(executablePath?.startsWith('/') && version && reportPath?.startsWith('/'));
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const walk=async dir=>(await readdir(dir,{recursive:true,withFileTypes:true}))
   .filter(x=>x.isFile()).map(x=>(x.parentPath||x.path)+'/'+x.name);
-const files=[...new Set([...await walk('src'),...await walk('dist'),
+const files=[...renditionCode.inputPaths,...new Set([...await walk('src'),...await walk('dist'),
   ...(await readdir('.')).filter(n=>n.endsWith('.mjs')||n.endsWith('.mts')),
   'infra/aws-control.mjs','index.html','package-lock.json','checks/dense-card-stream-browser.mjs',
   'checks/owned-resource-browser.mjs','checks/owned-runtime-census.mjs','checks/owned-process-memory.mjs','checks/owned-process-memory.c','checks/owned-memory-admission.mjs','checks/audio-now-memory-diagnostics.mjs',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs','checks/owned-process-native.c',
@@ -164,7 +166,7 @@ try {
     });
     const p=await context.newPage();pages.push(p);
     p.on('pageerror',e=>errors.push('pageerror:'+sanitize(e?.message||e?.name)));
-    p.on('request',r=>{const u=new URL(r.url());if(!['http:','https:'].includes(u.protocol))return;
+    p.on('request',r=>{const u=new URL(r.url());if(allowedRenditionCodeRequest(renditionCode,new URL(base).origin,r.url(),r.method(),r.postData()))return;if(!['http:','https:'].includes(u.protocol))return;
       if(u.origin!==new URL(base).origin||u.search||!(u.pathname==='/api/directory'?['GET','POST'].includes(r.method()):['/','/app.js','/api/config','/api/rooms','/api/socket-ticket',...Object.keys(PAGE_ASSETS)].includes(u.pathname))){errors.push('unexpected-http');const rows=observations.httpDiagnostics??=[];if(rows.length<32)rows.push({sameOrigin:u.origin===new URL(base).origin,queryPresent:!!u.search,method:r.method(),pathClass:u.pathname==='/api/directory'?'directory':u.pathname.startsWith('/photos/')?'photo':u.pathname.startsWith('/api/')?'other-api':'other'});}
       if((r.postData()||'').includes('card-stream-fixture-'))errors.push('private-marker-in-http');
     });

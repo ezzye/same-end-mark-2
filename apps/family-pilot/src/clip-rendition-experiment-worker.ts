@@ -10,7 +10,9 @@ const LIMIT=2*1024*1024-65536;
 const scope=self as unknown as {onmessage:((event:MessageEvent)=>void)|null;postMessage:(message:unknown,transfer?:Transferable[])=>void};
 let operation:Promise<void>|undefined,conversion:Conversion|undefined,output:Output|undefined;
 const abort=new AbortController();
-let cleanupFailed=false,mediaWorkStarted=false,pipelineSettled=false;
+let cleanupFailed=false,mediaWorkStarted=false,pipelineSettled=false,remuxStarted=false,publicCancelJoined=false;
+let cancelPromise:Promise<void>|undefined,cancelHandling=false;
+function cancelConversion(){if(!cancelPromise&&conversion)cancelPromise=conversion.cancel();return cancelPromise}
 let failurePhase:RenditionFailurePhase='manifest';
 class NotBeneficial extends Error {}
 const check=()=>{if(abort.signal.aborted)throw new DOMException('Cancelled','AbortError')};
@@ -40,7 +42,7 @@ async function videoClock(original:InputVideoTrack,copy:InputVideoTrack){
 
 async function run(parent:ClipCard,manifest:Uint8Array,parts:Uint8Array[]){
  const inputs=new Set<Input>();let failure=false;
- const open=(data:Uint8Array[])=>{const input=source(data);inputs.add(input);return input};
+ const open=(data:Uint8Array[])=>{check();const input=source(data);inputs.add(input);return input};
  try{
   validateClipCard(parent,parent.roomId,parent.sourceKey);check();
   if(!await verifyObjectBytes(manifest,parent.manifest))throw Error('Invalid manifest hash');check();
@@ -53,8 +55,9 @@ async function run(parent:ClipCard,manifest:Uint8Array,parts:Uint8Array[]){
    const {lengthBytes,infoHash,sha256,...metadata}=d;void lengthBytes;void infoHash;void sha256;originals.push({...metadata,bytes:parts[i]});
   }
   failurePhase='prepare';
-  const input=open(parts),inputVideos=await input.getVideoTracks(),inputAudio=await input.getAudioTracks(),inputAll=await input.getTracks();check();
+  const input=open(parts),inputVideos=await input.getVideoTracks();check();const inputAudio=await input.getAudioTracks();check();const inputAll=await input.getTracks();check();
   if(inputVideos.length!==1||inputAudio.length>1||inputAll.length!==1+inputAudio.length||await inputVideos[0].getCodec()!=='avc'||inputAudio.length&&await inputAudio[0].getCodec()!=='aac')throw Error('Unsupported input tracks');
+  check();
   let ftyp:Uint8Array|undefined,initial:Uint8Array|undefined,moof:{bytes:Uint8Array;time:number}|undefined;
   const fragments:{bytes:Uint8Array;time:number}[]=[];let total=0;
   const count=(bytes:Uint8Array)=>{check();total+=bytes.length;if(total>LIMIT)throw Error('Output limit');return bytes};
@@ -86,7 +89,7 @@ async function run(parent:ClipCard,manifest:Uint8Array,parts:Uint8Array[]){
    if(start<0||end<=start)throw Error('Invalid output timing');objects.push({kind:'media',track:'muxed',sequence:i+1,mediaStartMs:start,durationMs:end-start,mime,codecConfigId,bytes:fragments[i].bytes});
   }
   // Existing bounded remux additionally checks boxes, packet sequences and timing.
-  failurePhase='remux';
+  failurePhase='remux';remuxStarted=true;
   const verified=await remuxClipWindow(objects,abort.signal);check();
   if(!Number.isFinite(verified.sourceStartMs)||Math.abs(verified.sourceStartMs)>3)throw Error('Remux moved the parent clock');
   const final=open(verified.objects.map(item=>item.bytes)),finalVideos=await final.getVideoTracks(),finalAudio=await final.getAudioTracks();check();
@@ -100,20 +103,31 @@ async function run(parent:ClipCard,manifest:Uint8Array,parts:Uint8Array[]){
   return {objects:verified.objects,durationMs:verified.durationMs};
  }catch(e){failure=true;throw e}
  finally{
-  try {
-   for(const input of inputs)input.dispose();
-   if(conversion&&conversion.state!=='done'&&conversion.state!=='canceled')await conversion.cancel();
-   if(output&&output.state!=='finalized'&&output.state!=='canceled')await output.cancel();
-  }catch{cleanupFailed=true;failurePhase='cleanup';throw Error('cleanup failed')}
+  // Join the public cancellation promises even if the SDK already reports
+  // "canceled": Output.cancel returns the still-pending cached release promise.
+  const tasks:Promise<unknown>[]=[];
+  try {if(conversion&&conversion.state!=='done')tasks.push(cancelConversion()!)}catch {cleanupFailed=true}
+  try {if(output&&output.state!=='finalized')tasks.push(output.cancel())}catch {cleanupFailed=true}
+  const settled=await Promise.allSettled(tasks);
+  if(settled.some(x=>x.status==='rejected'))cleanupFailed=true;
+  // Input.dispose synchronously cancels reads and closes decoders according to
+  // the public API; its internal asynchronous demux disposal is not awaitable.
+  for(const input of inputs)try{input.dispose()}catch{cleanupFailed=true}
+  publicCancelJoined=abort.signal.aborted&&!remuxStarted&&!cleanupFailed;
+  if(cleanupFailed){failurePhase='cleanup';throw Error('cleanup failed')}
+
   if(failure)check();
  }
 }
 scope.onmessage=event=>{
  const msg=event.data;
  if(msg?.type==='cancel'){
-  abort.abort();
-  void (async()=>{try{if(conversion)await conversion.cancel();if(operation)await operation;if(cleanupFailed||mediaWorkStarted&&!pipelineSettled){scope.postMessage({type:'fatal',failurePhase});return}scope.postMessage({type:'cancelled'})}catch{/* Parent terminates and disables after missing acknowledgement. */}})();return;
+  if(cancelHandling)return;cancelHandling=true;abort.abort();
+  // Start cancellation promptly while execute is running. run() joins this
+  // promise and the output release before the operation can settle.
+  try{const pending=cancelConversion();if(pending)void pending.catch(()=>{})}catch{cleanupFailed=true}
+  void (async()=>{try{if(operation)await operation;if(cleanupFailed||remuxStarted||!publicCancelJoined){scope.postMessage({type:'fatal',failurePhase});return}scope.postMessage({type:'cancelled'})}catch{scope.postMessage({type:'fatal',failurePhase})}})();return;
  }
  if(msg?.type!=='convert'||operation)return;
- operation=(async()=>{try{const result=await run(msg.parent,msg.manifest,msg.parts);if(!abort.signal.aborted)scope.postMessage({type:'result',...result},result.objects.map(item=>item.bytes.buffer as ArrayBuffer))}catch(error){const uncertain=cleanupFailed||mediaWorkStarted&&!(pipelineSettled&&error instanceof NotBeneficial);if(uncertain)scope.postMessage({type:'fatal',failurePhase});else if(!abort.signal.aborted)scope.postMessage({type:'unavailable',failurePhase})}})();
+ operation=(async()=>{try{const result=await run(msg.parent,msg.manifest,msg.parts);if(!abort.signal.aborted)scope.postMessage({type:'result',...result},result.objects.map(item=>item.bytes.buffer as ArrayBuffer))}catch(error){if(abort.signal.aborted)return;const uncertain=cleanupFailed||mediaWorkStarted&&!(pipelineSettled&&error instanceof NotBeneficial);if(uncertain)scope.postMessage({type:'fatal',failurePhase});else scope.postMessage({type:'unavailable',failurePhase})}})();
 };

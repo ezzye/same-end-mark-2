@@ -103,20 +103,20 @@ test('worker entry distinguishes uncertain initialization failure from a settled
  const {dirname}=await import('node:path');
  const stub=`
   export class BlobSource {constructor() {}}
-  const video={async getCodec(){return 'avc'},async getCodecParameterString(){return 'avc1.42E01E'},async getDisplayWidth(){return 320},async getDisplayHeight(){return 180},async getFirstTimestamp(){return 0},async computeDuration(){return 1}};
+  const video={async getCodec(){if(globalThis.simulate==='codec-pending'){globalThis.codecStarted=true;await globalThis.releaseCodec}return 'avc'},async getCodecParameterString(){return 'avc1.42E01E'},async getDisplayWidth(){return 320},async getDisplayHeight(){return 180},async getFirstTimestamp(){return 0},async computeDuration(){return 1}};
   export class Input {constructor(){const index=++globalThis.openInputs;this.video={...video,getFirstTimestamp:async()=>globalThis.simulate==='video-shift'&&index===3?.2:0}} async getVideoTracks(){return [this.video]} async getAudioTracks(){return []} async getTracks(){return [video]} async computeDuration(){return 1} dispose(){}}
   export class Mp4OutputFormat {constructor(options){this.options=options}}
   export class AppendOnlyStreamTarget {constructor(){}}
-  export class Output {constructor(options){this.state='pending';this.format=options.format} async cancel(){this.state='canceled'}}
-  export class Conversion {static async init({output}){globalThis.conversionCalls++;if(globalThis.simulate==='fail')throw Error('initialization failed');const c={isValid:true,discardedTracks:[],utilizedTracks:[video],state:'idle',async execute(){const b=t=>new Uint8Array([0,0,0,8,...Array.from(t,x=>x.charCodeAt(0))]);const o=output.format.options;o.onFtyp(b('ftyp'));o.onMoov(b('moov'));o.onMoof(b('moof'),0,0);o.onMdat(b('mdat'));c.state='done';output.state='finalized'},async cancel(){c.state='canceled'}};return c}}
+  export class Output {constructor(options){globalThis.outputCalls=(globalThis.outputCalls||0)+1;this.state='pending';this.format=options.format} async cancel(){this.state='canceled';if(globalThis.simulate==='cancel-pending')await globalThis.releaseOutput;if(globalThis.simulate==='cancel-fail')throw Error('release failed')}}
+  export class Conversion {static async init({output}){globalThis.conversionCalls++;if(globalThis.simulate==='init-pending'){globalThis.initStarted=true;await globalThis.releaseInit}if(globalThis.simulate==='fail')throw Error('initialization failed');const c={isValid:true,discardedTracks:[],utilizedTracks:[video],state:'idle',async execute(){if(globalThis.simulate.startsWith('cancel-')){globalThis.executeStarted=true;await globalThis.releaseExecute;throw Error('stopped')}const b=t=>new Uint8Array([0,0,0,8,...Array.from(t,x=>x.charCodeAt(0))]);const o=output.format.options;o.onFtyp(b('ftyp'));o.onMoov(b('moov'));o.onMoof(b('moof'),0,0);o.onMdat(b('mdat'));c.state='done';output.state='finalized'},async cancel(){c.state='canceled';await output.cancel()}};return c}}
   export class EncodedPacketSink {} export class EncodedAudioPacketSource {} export class EncodedVideoPacketSource {}
   export const MP4={};`;
  const workerBundle=await build({entryPoints:['src/clip-rendition-experiment-worker.ts'],bundle:true,platform:'node',format:'cjs',write:false,plugins:[{name:'controlled-mediabunny',setup(b){b.onLoad({filter:/clip-rendition-experiment-worker\.ts$/},async args=>{
-  const source=await readFile(args.path,'utf8'),needle='}catch(error){const uncertain=';
-  assert.equal(source.split(needle).length,2,'worker diagnostic hook must match exactly once');
-  const diagnostic="}catch(error){globalThis.workerDiagnostic=(String(error?.name||'Error')+': '+String(error?.message||'unknown')).replace(/[A-Za-z0-9_-]{43,}/g,'[redacted]').slice(0,160);const uncertain=";
+  const source=await readFile(args.path,'utf8'),matches=[...source.matchAll(/\}catch\(error\)\{(?:if\(abort\.signal\.aborted\)return;)?const uncertain=/g)];
+  assert.equal(matches.length,1,'worker diagnostic hook must match exactly once');
+  const needle=matches[0][0],diagnostic=needle.replace('const uncertain=',"globalThis.workerDiagnostic=(String(error?.name||'Error')+': '+String(error?.message||'unknown')).replace(/[A-Za-z0-9_-]{43,}/g,'[redacted]').slice(0,160);const uncertain=");
   return {contents:source.replace(needle,diagnostic),loader:'ts',resolveDir:dirname(args.path)};
- });b.onResolve({filter:/^mediabunny$/},()=>({path:'stub',namespace:'controlled'}));b.onResolve({filter:/^\.\/clip-window-source$/},()=>({path:'remux',namespace:'controlled'}));b.onLoad({filter:/.*/,namespace:'controlled'},args=>({contents:args.path==='remux'?"export async function remuxClipWindow(objects){return {objects,durationMs:1000,sourceStartMs:globalThis.simulate==='origin-positive'?10:globalThis.simulate==='origin-negative'?-10:0}}":stub,loader:'js'}))}}]});
+ });b.onResolve({filter:/^mediabunny$/},()=>({path:'stub',namespace:'controlled'}));b.onResolve({filter:/^\.\/clip-window-source$/},()=>({path:'remux',namespace:'controlled'}));b.onLoad({filter:/.*/,namespace:'controlled'},args=>({contents:args.path==='remux'?"export async function remuxClipWindow(objects){if(globalThis.simulate==='remux-pending'){globalThis.remuxStarted=true;await globalThis.releaseRemux}return {objects,durationMs:1000,sourceStartMs:globalThis.simulate==='origin-positive'?10:globalThis.simulate==='origin-negative'?-10:0}}":stub,loader:'js'}))}}]});
  const hashesBundle=await build({stdin:{contents:"export {buildObjectInfo} from './src/object-integrity';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
  const {buildObjectInfo}=await import('data:text/javascript;base64,'+Buffer.from(hashesBundle.outputFiles[0].contents).toString('base64'));
  const api=await load(),identity=await api.createSourceIdentity(),now=Date.now(),clipId=api.randomKey(),roomId='room',sourceKey=identity.publicKey;
@@ -135,6 +135,31 @@ test('worker entry distinguishes uncertain initialization failure from a settled
   let timer;const result=await Promise.race([posted,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('worker entry did not settle')),2000)})]).finally(()=>clearTimeout(timer));
   assert.equal(context.conversionCalls,1,`pre-conversion failure: ${context.workerDiagnostic??'unknown'}`);assert.equal(result.type,expected,`worker diagnostic: ${context.workerDiagnostic??'none'}`);assert.equal(result.failurePhase,phase);
  }
+ for(const [simulate,expected] of [['cancel-pending','cancelled'],['cancel-fail','fatal']]){
+  let releaseExecute,releaseOutput;const executeGate=new Promise(r=>releaseExecute=r),outputGate=new Promise(r=>releaseOutput=r),messages=[];
+  const scope={onmessage:null,postMessage:m=>messages.push(m)};
+  const context={self:scope,crypto:webcrypto,TextEncoder,TextDecoder,AbortController,DOMException,Blob,Buffer,WritableStream,Uint8Array,ArrayBuffer,DataView,atob,btoa,setTimeout,clearTimeout,require:createRequire(import.meta.url),module:{exports:{}},exports:{},conversionCalls:0,openInputs:0,simulate,releaseExecute:executeGate,releaseOutput:outputGate};
+  runInNewContext(workerBundle.outputFiles[0].text,context);scope.onmessage({data:{type:'convert',parent,manifest,parts}});
+  for(let i=0;i<200&&!context.executeStarted;i++)await new Promise(r=>setTimeout(r,5));
+  assert.equal(context.executeStarted,true);scope.onmessage({data:{type:'cancel'}});scope.onmessage({data:{type:'cancel'}});
+  releaseExecute();await new Promise(r=>setTimeout(r,20));
+  if(simulate==='cancel-pending')assert.deepEqual(messages,[],'acknowledged before encoder release');
+  releaseOutput();for(let i=0;i<200&&!messages.length;i++)await new Promise(r=>setTimeout(r,5));
+  assert.equal(messages.length,1);assert.equal(messages[0].type,expected);assert.equal(messages.some(m=>m.type==='result'),false);
+ }
+
+ for(const [simulate,startKey,releaseKey,expected] of [['codec-pending','codecStarted','releaseCodec','cancelled'],['init-pending','initStarted','releaseInit','cancelled'],['remux-pending','remuxStarted','releaseRemux','fatal']]){
+  let release;const gate=new Promise(r=>release=r),messages=[];
+  const scope={onmessage:null,postMessage:m=>messages.push(m)};
+  const context={self:scope,crypto:webcrypto,TextEncoder,TextDecoder,AbortController,DOMException,Blob,Buffer,WritableStream,Uint8Array,ArrayBuffer,DataView,atob,btoa,setTimeout,clearTimeout,require:createRequire(import.meta.url),module:{exports:{}},exports:{},conversionCalls:0,openInputs:0,simulate,[releaseKey]:gate};
+  runInNewContext(workerBundle.outputFiles[0].text,context);scope.onmessage({data:{type:'convert',parent,manifest,parts}});
+  for(let i=0;i<200&&!context[startKey];i++)await new Promise(r=>setTimeout(r,5));
+  assert.equal(context[startKey],true);scope.onmessage({data:{type:'cancel'}});await new Promise(r=>setTimeout(r,20));assert.deepEqual(messages,[],'acknowledged before pending work settled');
+  release();for(let i=0;i<200&&!messages.length;i++)await new Promise(r=>setTimeout(r,5));
+  assert.equal(messages.length,1);assert.equal(messages[0].type,expected);assert.equal(messages.some(m=>m.type==='result'),false);
+  if(simulate==='codec-pending'){assert.equal(context.outputCalls||0,0);assert.equal(context.conversionCalls,0)}
+ }
+
 });
 
 

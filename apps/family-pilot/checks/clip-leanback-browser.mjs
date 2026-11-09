@@ -1,3 +1,4 @@
+import {readBrowserRenditionCode,allowedRenditionCodeRequest} from './rendition-browser-assets.mjs';
 import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 import {PAGE_ASSETS} from '../photo-assets.mjs';
 // Generated screen and tone, actual peer transfers, strict browser gesture policy.
@@ -8,11 +9,12 @@ import {readFile,writeFile,readdir} from 'node:fs/promises';
 import {createControlServer} from '../server.mjs';
 import {launchResourceBrowser as launchOwnedBrowser} from './owned-resource-browser.mjs';
 
+const renditionCode=await readBrowserRenditionCode();
 const executablePath=process.env.PILOT_BROWSER,version=process.env.PILOT_VERSION,reportPath=process.env.PILOT_REPORT,publicMode=process.env.PILOT_PUBLIC==='1';
 assert(executablePath?.startsWith('/')&&version&&reportPath?.startsWith('/'));
 const digest=x=>createHash('sha256').update(x).digest('hex');
 const walk=async dir=>(await readdir(dir,{recursive:true,withFileTypes:true})).filter(x=>x.isFile()).map(x=>(x.parentPath||x.path)+'/'+x.name);
-const files=[...await walk('src'),...await walk('dist'),...(await readdir('.')).filter(n=>n.endsWith('.mjs')||n.endsWith('.mts')),'infra/aws-control.mjs','index.html','package-lock.json','checks/clip-leanback-browser.mjs','checks/owned-resource-browser.mjs','checks/owned-runtime-census.mjs','checks/owned-process-memory.mjs','checks/owned-process-memory.c','checks/owned-memory-admission.mjs','checks/audio-now-memory-diagnostics.mjs',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',executablePath,process.execPath];
+const files=[...renditionCode.inputPaths,...await walk('src'),...await walk('dist'),...(await readdir('.')).filter(n=>n.endsWith('.mjs')||n.endsWith('.mts')),'infra/aws-control.mjs','index.html','package-lock.json','checks/clip-leanback-browser.mjs','checks/owned-resource-browser.mjs','checks/owned-runtime-census.mjs','checks/owned-process-memory.mjs','checks/owned-process-memory.c','checks/owned-memory-admission.mjs','checks/audio-now-memory-diagnostics.mjs',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',executablePath,process.execPath];
 const hashes=async()=>Object.fromEntries(await Promise.all(files.map(async n=>[n,digest(await readFile(n))]))),before=await hashes();
 const control=publicMode?undefined:createControlServer({testMode:true,maxPeers:8,iceServers:[]});
 const checks={},errors=[],observations=[],pages=[],contexts=[],failureStates=[];
@@ -56,7 +58,7 @@ try{
    const clone=MediaStreamTrack.prototype.clone,streamClone=MediaStream.prototype.clone;MediaStreamTrack.prototype.clone=function(){const t=Reflect.apply(clone,this,[]);p.clones.push(t);return t};MediaStream.prototype.clone=function(){const s=Reflect.apply(streamClone,this,[]);p.clones.push(...s.getTracks());return s};
    if(navigator.mediaDevices){const display=navigator.mediaDevices.getDisplayMedia.bind(navigator.mediaDevices);navigator.mediaDevices.getDisplayMedia=async o=>{const s=await display(o);p.captures.push(s);return s};navigator.mediaDevices.getUserMedia=async()=>{p.microphone++;throw Error('Microphone not used')}}
   });
-  const p=await context.newPage();if(index===1)unactivated.set(p,await context.newCDPSession(p));pages.push(p);p.on('pageerror',e=>errors.push('pageerror:'+e.name));p.on('request',r=>{const u=new URL(r.url());if(!['http:','https:'].includes(u.protocol))return;if(u.origin!==new URL(base).origin||u.search||!(['/','/app.js','/api/config','/api/rooms','/api/socket-ticket',...Object.keys(PAGE_ASSETS)].includes(u.pathname)||(u.pathname==='/api/directory'&&(r.method()==='GET'||(r.method()==='POST'&&(()=>{try{return JSON.parse(r.postData()||'{}').action==='review'}catch{return false}})())))))errors.push('unexpected-http');if((r.postData()||'').includes('watch-fixture-'))errors.push('private-marker-in-http')});const url=new URL(base);if(index===0&&secret)url.hash=new URLSearchParams({host:secret}).toString();await p.goto(url.href);await until(p,()=>!document.querySelector('#start-chat').disabled);return p;
+  const p=await context.newPage();if(index===1)unactivated.set(p,await context.newCDPSession(p));pages.push(p);p.on('pageerror',e=>errors.push('pageerror:'+e.name));p.on('request',r=>{const u=new URL(r.url());if(allowedRenditionCodeRequest(renditionCode,new URL(base).origin,r.url(),r.method(),r.postData()))return;if(!['http:','https:'].includes(u.protocol))return;if(u.origin!==new URL(base).origin||u.search||!(['/','/app.js','/api/config','/api/rooms','/api/socket-ticket',...Object.keys(PAGE_ASSETS)].includes(u.pathname)||(u.pathname==='/api/directory'&&(r.method()==='GET'||(r.method()==='POST'&&(()=>{try{return JSON.parse(r.postData()||'{}').action==='review'}catch{return false}})())))))errors.push('unexpected-http');if((r.postData()||'').includes('watch-fixture-'))errors.push('private-marker-in-http')});const url=new URL(base);if(index===0&&secret)url.hash=new URLSearchParams({host:secret}).toString();await p.goto(url.href);await until(p,()=>!document.querySelector('#start-chat').disabled);return p;
  }
  const host=await page(0),auto=await page(1),light=await page(2);
  stage='room';await host.click('#start-chat');await host.waitForFunction(()=>!!document.querySelector('#invite-output').value);const invite=await host.locator('#invite-output').inputValue();

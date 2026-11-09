@@ -1,3 +1,4 @@
+import {readBrowserRenditionCode,allowedRenditionCodeRequest} from './rendition-browser-assets.mjs';
 import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 import {PAGE_ASSETS} from '../photo-assets.mjs';
 // Final integration acceptance: generated fictional match only; no programme media.
@@ -12,11 +13,12 @@ import {validateClipCaptionInput} from "../clip-caption-contract.mjs";
 import {validateEventSelectionInput} from "../event-selection-contract.mjs";
 import { inspectExtendedFixtureWave } from "./fixture-wave-extended.mjs";
 // Inputs and release integrity.
+const renditionCode=await readBrowserRenditionCode();
 const executablePath = process.env.PILOT_BROWSER, version = process.env.PILOT_VERSION, reportPath = process.env.PILOT_REPORT, publicMode = process.env.PILOT_PUBLIC === "1";
 assert(executablePath?.startsWith("/") && version && reportPath?.startsWith("/"));
 const digest = (x) => createHash("sha256").update(x).digest("hex");
 const walk = async (dir) => (await readdir(dir, { recursive: true, withFileTypes: true })).filter((x) => x.isFile()).map((x) => (x.parentPath || x.path) + "/" + x.name);
-const files = [.../* @__PURE__ */ new Set([...await walk("src"), ...await walk("dist"), ...(await readdir(".")).filter((n) => n.endsWith(".mjs") || n.endsWith(".mts")), "infra/aws-control.mjs", "infra/commentary-handler.mjs", "infra/state-store.mjs", "index.html", "package-lock.json", "checks/football-story-browser.mjs", "checks/fixture-wave.mjs", "checks/fixture-wave.test.mjs", "checks/fixture-wave-extended.mjs", "checks/fixture-wave-extended.test.mjs", "checks/fixtures/fictional-football-72s.wav", "checks/fixtures/fictional-football-extended-200s.wav", "../../transcription/vendor/same-end-asr.js", "../../transcription/vendor/same-end-asr.wasm", "checks/owned-resource-browser.mjs", "checks/owned-runtime-census.mjs", "checks/owned-process-memory.mjs", "checks/owned-process-memory.c", "checks/owned-memory-admission.mjs", "checks/audio-now-memory-diagnostics.mjs", ...OWNED_RESOURCE_INPUTS, "checks/owned-browser-safety.mjs", "checks/owned-process-native.c", "checks/owned-process-native-state.mjs", executablePath, process.execPath])];
+const files = [...renditionCode.inputPaths,.../* @__PURE__ */ new Set([...await walk("src"), ...await walk("dist"), ...(await readdir(".")).filter((n) => n.endsWith(".mjs") || n.endsWith(".mts")), "infra/aws-control.mjs", "infra/commentary-handler.mjs", "infra/state-store.mjs", "index.html", "package-lock.json", "checks/football-story-browser.mjs", "checks/fixture-wave.mjs", "checks/fixture-wave.test.mjs", "checks/fixture-wave-extended.mjs", "checks/fixture-wave-extended.test.mjs", "checks/fixtures/fictional-football-72s.wav", "checks/fixtures/fictional-football-extended-200s.wav", "../../transcription/vendor/same-end-asr.js", "../../transcription/vendor/same-end-asr.wasm", "checks/owned-resource-browser.mjs", "checks/owned-runtime-census.mjs", "checks/owned-process-memory.mjs", "checks/owned-process-memory.c", "checks/owned-memory-admission.mjs", "checks/audio-now-memory-diagnostics.mjs", ...OWNED_RESOURCE_INPUTS, "checks/owned-browser-safety.mjs", "checks/owned-process-native.c", "checks/owned-process-native-state.mjs", executablePath, process.execPath])];
 const hashes = async () => Object.fromEntries(await Promise.all(files.map(async (n) => [n, digest(await readFile(n))]))), before = await hashes();
 let providerCalls = 0, aiPosts = 0, aiUrl;
 const requests = [], requestTimes = [];
@@ -240,6 +242,7 @@ try {
     });
     p.on("request", (r) => {
       const u2 = new URL(r.url());
+      if(allowedRenditionCodeRequest(renditionCode,new URL(base).origin,r.url(),r.method(),r.postData()))return;
       if (u2.href === aiUrl) return;
       if (["http:", "https:"].includes(u2.protocol) && (u2.origin !== new URL(base).origin || u2.search || !(u2.pathname === "/api/directory" ? ["GET", "POST"].includes(r.method()) : ["/", "/app.js", "/api/config", "/api/rooms", "/api/socket-ticket", ...Object.keys(ASR_HTTP_ASSETS), ...Object.keys(PAGE_ASSETS)].includes(u2.pathname)))){errors.push("unexpected-http");const rows=observations.httpDiagnostics??=[];if(rows.length<32)rows.push({sameOrigin:u2.origin===new URL(base).origin,queryPresent:!!u2.search,method:r.method(),pathClass:u2.pathname==="/api/directory"?"directory":u2.pathname.startsWith("/photos/")?"photo":u2.pathname.startsWith("/asr/")?"asr":u2.pathname.startsWith("/api/")?"other-api":"other"});}
       if ((r.url() + " " + (r.postData() || "")).includes("story-private-marker")) errors.push("private-marker-in-http");
