@@ -12,4 +12,75 @@ test('an attempted request in the completed critical hold fails its zero-request
 test('interrupted request evidence is bounded and overflow cannot qualify as complete',()=>{const f=fixture();f.run([]);for(let i=0;i<65;i++)f.probe.metaRequests.push({lane:'base',hash:'hash',at:100+i,snapshot:{snapshotAt:101+i,critical:false}});f.setCritical(false);f.setTime(200);f.run([]);assert.equal(f.window.__sharedHoldProgress.interruptedRequests.length,64);assert.equal(f.window.__sharedHoldProgress.interruptedOverflow,1)});
 
 test('child manifest and verified object requests are detected in a critical hold',()=>{for(const hash of ['child-manifest','child-piece']){const f=fixture(),child={clipId:'child',manifest:{infoHash:'child-manifest',sha256:'child-sha'}};f.p.envelopes.push({parentClipId:'c',child});f.manifest(child,['child-piece']);assert.equal(f.run([]),false);f.setTime(100);f.probe.metaRequests.push({lane:'base',hash,at:100});assert.equal(f.run([]).requestsDuring,1)}});
-test('pending or missing requested family manifest and overflow fail closed',()=>{const f=fixture(),child={clipId:'child',manifest:{infoHash:'child-manifest',sha256:'child-sha'}};f.p.envelopes.push({parentClipId:'c',child});f.p.manifestPending.child=1;assert.throws(()=>f.run([]),/unsettled/);delete f.p.manifestPending.child;f.probe.metaRequests.push({lane:'base',hash:'child-manifest',at:1});assert.throws(()=>f.run([]),/unavailable/);f.manifest(child,['child-piece']);f.p.manifestDrops=1;assert.throws(()=>f.run([]),/incomplete/)});
+test('an unclassified object waits without qualifying a zero-request hold',()=>{
+ const f=fixture(),child={clipId:'child',manifest:{infoHash:'child-manifest',sha256:'child-sha'}};
+ f.p.envelopes.push({parentClipId:'c',child});f.p.manifestPending.child=1;
+ assert.equal(f.run([]),false);delete f.p.manifestPending.child;
+ f.probe.metaRequests.push({lane:'base',hash:'child-piece',at:1});f.setTime(4000);
+ assert.equal(f.run([]),false);f.setTime(90000);assert.equal(f.run([]),false);
+ f.manifest(child,['child-piece']);assert.equal(f.run([]).requestsDuring,1);
+});
+test('one interrupted window retains its exact end while waiting for a manifest',()=>{
+ const f=fixture();f.run([]);f.p.manifests=[];
+ f.probe.metaRequests.push({lane:'base',hash:'hash',at:100,snapshot:{snapshotAt:101,critical:false,reason:'live-audio-healthy'}});
+ f.probe.metaRequests.push({lane:'base',hash:'piece',at:101,snapshot:{snapshotAt:101,critical:true,reason:'live-audio-critical'}});
+ f.setTime(102);f.setCritical(false);assert.equal(f.run([]),false);
+ const closed=f.window.__sharedHoldWindow;assert.equal(closed.endRequests,2);assert.equal(closed.endedAt,102);
+ f.setCritical(true);f.setTime(1000);assert.equal(f.run([]),false);assert.equal(f.window.__sharedHoldWindow,closed);
+ f.probe.metaRequests.push({lane:'base',hash:'hash',at:1100,snapshot:{snapshotAt:1101,critical:true,reason:'live-audio-critical'}});
+ f.manifest(f.probe._signedCards[0],['piece']);f.setTime(1200);assert.equal(f.run([]),false);
+ assert.equal(f.window.__sharedHoldProgress.interruptedRequests.length,2);
+ assert.equal(f.window.__sharedHoldProgress.interruptedRequests[0].classification,'healthy-at-attempt');
+ assert.equal(f.window.__sharedHoldProgress.longestMs,102);
+ assert.equal(f.window.__sharedHoldWindow.startedAt,1200);
+ f.setTime(4201);assert.equal(f.run([]).requestsDuring,0);
+});
+test('a child arriving during pending closure cannot hide its earlier object request',()=>{
+ const f=fixture();f.run([]);f.p.manifests=[];
+ f.probe.metaRequests.push({lane:'base',hash:'hash',at:50,snapshot:{snapshotAt:51,critical:false,reason:'live-audio-healthy'}});
+ f.probe.metaRequests.push({lane:'base',hash:'child-piece',at:60,snapshot:{snapshotAt:61,critical:true,reason:'live-audio-critical'}});
+ f.setTime(100);f.setCritical(false);assert.equal(f.run([]),false);
+ const child={clipId:'child',manifest:{infoHash:'child-manifest',sha256:'child-sha'}};
+ f.p.envelopes.push({parentClipId:'c',child});f.manifest(child,['child-piece']);f.manifest(f.probe._signedCards[0],[]);
+ f.setTime(500);assert.equal(f.run([]),false);
+ assert.equal(f.window.__sharedHoldProgress.interruptedRequests.length,2);
+ assert.equal(f.window.__sharedHoldProgress.interruptedRequests[1].classification,'critical-at-attempt-unresolved');
+});
+test('manual proof recognizes signed manifest dispatch and waits for an unknown object',()=>{
+ const f=fixture();f.p.manifests=[];f.probe.metaRequests.push({lane:'base',hash:'piece',at:51});
+ const run=vm.runInNewContext('('+manualCode+')',f.context);assert.equal(run({id:'c',hash:'hash',at:50}),false);
+ f.probe.metaRequests.push({lane:'base',hash:'hash',at:52});assert.equal(run({id:'c',hash:'hash',at:52}).kind,'parent-manifest');
+ assert.equal(f.p.lastFamilyObservation.state,'pending');
+ f.manifest(f.probe._signedCards[0],['piece']);assert.equal(run({id:'c',hash:'hash',at:50}).kind,'family-manifest-or-object');
+ assert.equal(run({id:'c',hash:'hash',at:53}),false);
+});
+test('an empty complete request slice proves zero even while an older receipt is pending',()=>{
+ const f=fixture();f.p.manifests=[];f.probe.metaRequests.push({lane:'base',hash:'hash',at:-1});
+ assert.equal(f.run([]),false);f.setTime(3001);const held=f.run([]);
+ assert.equal(f.p.lastFamilyObservation.state,'pending');assert.equal(held.requestsDuring,0);assert.equal(held.traceComplete,true);
+});
+test('loss still fails on an otherwise empty request slice',()=>{
+ for(const kind of ['metadata','manifest','observer']){
+  const f=fixture();f.run([]);f.setTime(3001);
+  if(kind==='metadata')f.probe.metaDropped=1;if(kind==='manifest')f.p.manifestDrops=1;if(kind==='observer')f.p.errors=1;
+  assert.throws(()=>f.run([]),/incomplete/);
+ }
+});
+test('mixed known and unknown requests cannot hide the unknown part',()=>{
+ const f=fixture();f.run([]);f.probe.metaRequests.push({lane:'base',hash:'hash',at:100});f.probe.metaRequests.push({lane:'base',hash:'late-child-manifest',at:101});
+ f.setTime(4000);assert.equal(f.run([]),false);
+ f.p.envelopes.push({parentClipId:'c',child:{clipId:'late-child',manifest:{infoHash:'late-child-manifest',sha256:'late-child-sha'}}});
+ assert.equal(f.run([]).requestsDuring,2);
+});
+test('a healthy unknown interrupted request is labelled as an upper bound, never excluded',()=>{
+ const f=fixture();f.run([]);f.probe.metaRequests.push({lane:'base',hash:'unknown',at:100,snapshot:{snapshotAt:101,critical:false,reason:'live-audio-healthy'}});
+ f.setTime(102);f.setCritical(false);assert.equal(f.run([]),false);
+ assert.equal(f.window.__sharedHoldProgress.interruptedRequests[0].attribution,'healthy-base-upper-bound');
+ assert.equal(f.window.__sharedHoldProgress.requestsDuringInterruptedWindow,1);
+});
+test('invalid family data and evidence overflow remain hard failures',()=>{
+ for(const kind of ['overflow','invalid']){
+  const f=fixture();if(kind==='overflow')f.p.manifestDrops=1;else f.p.manifests[0].bytes=new TextEncoder().encode('{"clipId":"wrong","objects":[]}');
+  assert.throws(()=>f.run([]),kind==='overflow'?/incomplete/:/mismatch/);
+ }
+});
