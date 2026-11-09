@@ -6,6 +6,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {readFile} from 'node:fs/promises';
 import {ASR_HTTP_ASSETS} from './asr-assets.mjs';
 import {PAGE_ASSETS} from './photo-assets.mjs';
+import {readRenditionAssets} from './scripts/read-rendition-assets.mjs';
 import {makeCommentaryHandler} from './infra/commentary-handler.mjs';
 import {randomBytes,createHash,timingSafeEqual} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
@@ -54,6 +55,7 @@ export function validSignalV2(data){
 
 export function createControlServer(options={}){
  const rooms=new Map(),limiter=new Map();
+ const renditionAssets=readRenditionAssets(new URL('./dist/',import.meta.url)).catch(()=>undefined);
  const deliveryPolicy=options.deliveryPolicy!==undefined?deliverySettings(options.deliveryPolicy):deliverySettingsFromJson(process.env.PILOT_DELIVERY_POLICY_JSON);
  const testMode=Boolean(options.testMode??process.env.PILOT_TEST_MODE==='1');
  const createSecret=options.createSecret??process.env.PILOT_CREATE_SECRET;
@@ -81,7 +83,7 @@ export function createControlServer(options={}){
    if(!allowed(req))return reply(res,403,{error:'Origin denied'});
    if(req.url==='/api/directory'&&['GET','POST'].includes(req.method)){let body={};if(req.method==='POST'){let size=0;const chunks=[];for await(const chunk of req){size+=chunk.length;if(size>2048)return reply(res,413,{error:'Request too large'});chunks.push(chunk)}try{body=JSON.parse(Buffer.concat(chunks).toString())}catch{return reply(res,400,{error:'Invalid request'})}}const result=await directory(req.method,body);return reply(res,result.status,result.data);}
    if(req.method==='GET'&&req.url==='/health')return reply(res,200,{ok:true,mediaServer:false});
-   if(req.method==='GET'&&req.url==='/api/config')return reply(res,200,{testMode,deliveryPolicy,signalPath:'/signal',viewerResume:true,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers,...(options.commentaryGenerate?{commentary:{available:true,url:`http://${req.headers.host}/api/commentary`,intervalMs:30000,maxRequests:240}}:{})});
+   if(req.method==='GET'&&req.url==='/api/config'){const built=await renditionAssets;return reply(res,200,{testMode,deliveryPolicy,...(built?{renditionWorker:built.asset}:{}),signalPath:'/signal',viewerResume:true,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers,...(options.commentaryGenerate?{commentary:{available:true,url:`http://${req.headers.host}/api/commentary`,intervalMs:30000,maxRequests:240}}:{})});}
    if(req.method==='POST'&&req.url==='/api/commentary'&&options.commentaryGenerate){
     const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>20000)return reply(res,413,{code:'COMMENTARY_SIZE'});chunks.push(chunk)}
     const endpoint=makeCommentaryHandler({store:aiStore,generate:options.commentaryGenerate,origin:`http://${req.headers.host}`,roomKeyForId:id=>typeof id==='string'&&/^[A-Za-z0-9_-]{22}$/.test(id)?'ROOM#'+id:undefined});
@@ -98,6 +100,10 @@ export function createControlServer(options={}){
    }
    if(req.method==='GET'&&['/','/app.js'].includes(req.url)){
     const js=req.url==='/app.js';const body=await readFile(new URL(js?'./dist/app.js':'./index.html',import.meta.url));res.writeHead(200,{...security,'Content-Type':js?'text/javascript; charset=utf-8':'text/html; charset=utf-8'});res.end(body);return;
+   }
+   if(req.method==='GET'&&req.url.startsWith('/rendition/')){
+    const built=await renditionAssets;if(!built||req.url!==built.asset.path)return reply(res,404,{error:'Not found'});
+    res.writeHead(200,{...security,'Content-Type':built.asset.mime,'Cache-Control':'public, max-age=31536000, immutable','Content-Length':built.bytes.length});res.end(built.bytes);return;
    }
    if(req.method==='GET'&&Object.hasOwn(ASR_HTTP_ASSETS,req.url)){
     const asset=ASR_HTTP_ASSETS[req.url],body=await readFile(new URL('./dist'+req.url,import.meta.url));

@@ -7,6 +7,7 @@ import {randomBytes, createHash, timingSafeEqual} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {ASR_HTTP_ASSETS} from '../asr-assets.mjs';
 import {PAGE_ASSETS} from '../photo-assets.mjs';
+import {readRenditionAssets} from '../scripts/read-rendition-assets.mjs';
 import {makeStateStore} from './state-store.mjs';
 import {makePublicAdmission} from './public-admission.mjs';
 import {validateHead, validSignal, validSignalV2, shouldAcceptHeadV2} from '../server.mjs';
@@ -26,7 +27,7 @@ const available=(room,now)=>room&&room.expiresAtMs>now&&(!room.pendingUntil||roo
 const copy=x=>structuredClone(x);
 
 // Storage contract supports optimistic, multi-item compare-and-swap; tests inject a memory implementation.
-export function makeAdapter({store,post,disconnect,secret,signalUrl,iceServers=[],now=()=>Date.now(),readAsset,readTranscriptionAsset,readFontAsset,commentary,additionalFrontendOrigins=[],publicCreation=false,publicIdentitySecret,deliveryPolicy}={}){
+export function makeAdapter({store,post,disconnect,secret,signalUrl,iceServers=[],now=()=>Date.now(),readAsset,readTranscriptionAsset,readFontAsset,commentary,additionalFrontendOrigins=[],publicCreation=false,publicIdentitySecret,deliveryPolicy,renditionAssets}={}){
  deliveryPolicy=deliveryPolicy===undefined?deliverySettingsFromJson(process.env.PILOT_DELIVERY_POLICY_JSON):deliverySettings(deliveryPolicy);
  if(!store||!post||!disconnect||typeof secret!=='string'||secret.length<32||!/^wss:\/\//.test(signalUrl||''))throw Error('Invalid coordinator configuration');
  if(publicCreation&&publicIdentitySecret===secret)throw Error('Public identity secret must be independent');
@@ -59,8 +60,9 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,iceServers=[
   let body={};if(method==='POST'){if(event.isBase64Encoded||typeof event.body!=='string'||Buffer.byteLength(event.body)>2048)return answer(413,{error:'Request too large'});try{body=JSON.parse(event.body)}catch{return answer(400,{error:'Invalid request'})}}
   if(path==='/api/directory'&&['GET','POST'].includes(method)){const result=await directory(method,body);return answer(result.status,result.data);}
   if(method==='GET'&&path==='/health')return answer(200,{ok:true,mediaServer:false});
-  if(method==='GET'&&path==='/api/config')return answer(200,{testMode:false,deliveryPolicy,publicCreation:admission.enabled,signalUrl,socketAuth:'ticket',viewerResume:true,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers:8,...(ai?{commentary:ai}:{})});
+  if(method==='GET'&&path==='/api/config')return answer(200,{testMode:false,deliveryPolicy,...(renditionAssets?{renditionWorker:renditionAssets.asset}:{}),publicCreation:admission.enabled,signalUrl,socketAuth:'ticket',viewerResume:true,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers:8,...(ai?{commentary:ai}:{})});
   if(method==='GET'&&(path==='/'||path==='/app.js')){const data=await readAsset(path);return answer(200,data,{'Content-Type':path==='/'?'text/html; charset=utf-8':'text/javascript; charset=utf-8'});}
+  if(method==='GET'&&renditionAssets&&path===renditionAssets.asset.path)return {...answer(200,renditionAssets.bytes.toString('base64'),{'Content-Type':renditionAssets.asset.mime,'Cache-Control':'public, max-age=31536000, immutable'}),isBase64Encoded:true};
   if(method==='GET'&&Object.hasOwn(PAGE_ASSETS,path)){
    if(!readFontAsset)return answer(404,{error:'Font assets unavailable'});
    const asset=PAGE_ASSETS[path],data=Buffer.from(await readFontAsset(path));
@@ -150,7 +152,8 @@ async function production(){
  const [{DynamoDBClient,GetItemCommand,TransactWriteItemsCommand},{ApiGatewayManagementApiClient,PostToConnectionCommand,DeleteConnectionCommand}]=await Promise.all([import('@aws-sdk/client-dynamodb'),import('@aws-sdk/client-apigatewaymanagementapi')]);
  const db=new DynamoDBClient({}),api=new ApiGatewayManagementApiClient({endpoint:process.env.WS_ENDPOINT}),table=process.env.TABLE_NAME;
  const store=makeStateStore({db,table,GetItemCommand,TransactWriteItemsCommand});
- return makeAdapter({store,publicCreation:process.env.PUBLIC_CREATION_ENABLED==='true',publicIdentitySecret:process.env.PUBLIC_IDENTITY_SECRET,additionalFrontendOrigins:process.env.ADDITIONAL_FRONTEND_ORIGINS||'[]',commentary:process.env.PILOT_COMMENTARY_URL?{url:process.env.PILOT_COMMENTARY_URL,available:process.env.PILOT_COMMENTARY_ENABLED==='true'}:undefined,secret:process.env.PILOT_CREATE_SECRET,signalUrl:process.env.SIGNAL_URL,iceServers:JSON.parse(process.env.PILOT_ICE_SERVERS||'[]'),post:(id,data)=>api.send(new PostToConnectionCommand({ConnectionId:id,Data:Buffer.from(data)})),disconnect:id=>api.send(new DeleteConnectionCommand({ConnectionId:id})),readAsset:path=>readFile(new URL(path==='/'?'./index.html':'./app.js',import.meta.url),'utf8'),readTranscriptionAsset:path=>readFile(new URL('.'+path,import.meta.url)),readFontAsset:path=>readFile(new URL('.'+path,import.meta.url))});
+ const renditionAssets=await readRenditionAssets(new URL('./',import.meta.url)).catch(()=>undefined);
+ return makeAdapter({store,renditionAssets,publicCreation:process.env.PUBLIC_CREATION_ENABLED==='true',publicIdentitySecret:process.env.PUBLIC_IDENTITY_SECRET,additionalFrontendOrigins:process.env.ADDITIONAL_FRONTEND_ORIGINS||'[]',commentary:process.env.PILOT_COMMENTARY_URL?{url:process.env.PILOT_COMMENTARY_URL,available:process.env.PILOT_COMMENTARY_ENABLED==='true'}:undefined,secret:process.env.PILOT_CREATE_SECRET,signalUrl:process.env.SIGNAL_URL,iceServers:JSON.parse(process.env.PILOT_ICE_SERVERS||'[]'),post:(id,data)=>api.send(new PostToConnectionCommand({ConnectionId:id,Data:Buffer.from(data)})),disconnect:id=>api.send(new DeleteConnectionCommand({ConnectionId:id})),readAsset:path=>readFile(new URL(path==='/'?'./index.html':'./app.js',import.meta.url),'utf8'),readTranscriptionAsset:path=>readFile(new URL('.'+path,import.meta.url)),readFontAsset:path=>readFile(new URL('.'+path,import.meta.url))});
 }
 export async function handler(event){cached??=production();return (await cached)(event);}
 

@@ -1,0 +1,172 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash,webcrypto} from 'node:crypto';
+import {build} from 'esbuild';
+Object.defineProperty(globalThis,'crypto',{configurable:true,value:webcrypto});
+const built=await build({stdin:{contents:`export {createClipRoom} from './src/clip-room';export {createSourceIdentity} from './src/authority';export {buildObjectInfo} from './src/object-integrity';export {markClipResumableError} from './src/audio-safety-cancellation';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
+const {createClipRoom,createSourceIdentity,buildObjectInfo,markClipResumableError}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
+const digest=(name,b)=>createHash(name).update(b).digest('hex');
+function engine(source){const cache=new Map();return {cache,async put(input){const {bytes,...rest}=input,copy=bytes.slice(),info=await buildObjectInfo(copy),d={...rest,lengthBytes:copy.length,infoHash:digest('sha1',info.info),sha256:digest('sha256',copy)};cache.set(d.infoHash,copy);return d},has:id=>cache.has(id),drop:id=>cache.delete(id),async fetch(d,_peers,_signal,_progress,lease){const bytes=source?.cache.get(d.infoHash);if(!bytes)throw Error('missing source');lease?.put(0,bytes);cache.set(d.infoHash,bytes.slice());return bytes.slice()}}}
+const item=(kind,sequence,bytes)=>({kind,track:'muxed',sequence,mediaStartMs:0,durationMs:sequence?2000:0,mime:'video/mp4; codecs="avc1.42E01E"',codecConfigId:'test',bytes});
+const items=n=>[item('init',0,Uint8Array.of(1,2)),item('media',1,new Uint8Array(n).fill(3))];
+async function fixture(){
+ const identity=await createSourceIdentity(),host=createClipRoom(),hostEngine=engine(),sent=[];let peers=['old','new'],protectedIds=[];
+ host.attach({roomId:'room',sourceKey:identity.publicKey,privateKey:identity.privateKey,engine:hostEngine,current:()=>true,peers:()=>peers,send:(id,raw)=>{sent.push([id,JSON.parse(raw)]);return true},canForward:()=>true,protectedClipIds:()=>protectedIds,changed(){}});
+ const parent=await host.publish('Moment',items(10000),2000,new AbortController().signal);
+ return {identity,host,hostEngine,parent,sent,setPeers(value){peers=value},protect(value){protectedIds=value}};
+}
+const hello=(room,id)=>{room.ready(id);room.receive(id,JSON.stringify({type:'clip-rendition-hello'}));room.receive(id,JSON.stringify({type:'clip-rendition-ack'}))};
+
+test('hidden signed child shares storage and sends only to capability peers',async()=>{
+ const f=await fixture();try{
+  f.host.ready('old');f.host.ready('old');assert.equal(f.sent.filter(([id,m])=>id==='old'&&m.type==='clip-rendition-hello').length,1);
+  hello(f.host,'new');const before=f.host.used,child=await f.host.publishRendition(f.parent,items(200),2000,new AbortController().signal);
+  assert.deepEqual(f.host.list().map(c=>c.clipId),[f.parent.clipId]);assert(f.host.used>before);assert.equal(f.host.has(child.child.clipId),true);
+  assert.equal(f.host.representation(f.parent.clipId,true).clipId,f.parent.clipId,'local original is free');
+  assert(f.host.representationCurrent(f.parent.clipId,child.child));assert(!f.host.representationCurrent(f.parent.clipId,{...child.child,caption:'other'}));
+  assert.equal(f.sent.some(([id,m])=>id==='old'&&m.type==='clip-rendition-card'),false);assert(f.sent.some(([id,m])=>id==='new'&&m.type==='clip-rendition-card'));
+  assert.equal(f.sent.some(([,m])=>m.type==='clip-card'&&m.clipId===child.child.clipId),false);
+  const actual=await f.host.audioInput(f.parent.clipId,new AbortController().signal),original=actual.manifestBytes.slice();actual.manifestBytes[0]^=1;const again=await f.host.audioInput(f.parent.clipId,new AbortController().signal);assert.deepEqual(again.manifestBytes,original);
+  await assert.rejects(f.host.publishRendition(f.parent,items(201),2000,new AbortController().signal));
+ }finally{f.host.clear()}
+});
+
+test('receiver validates parent-bound envelope and retrieves exact child without exposing a second card',async()=>{
+ const f=await fixture(),receiver=createClipRoom(),e=engine(f.hostEngine);try{
+  hello(f.host,'new');const envelope=await f.host.publishRendition(f.parent,items(200),2000,new AbortController().signal);
+  receiver.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:e,current:()=>true,peers:()=>['host'],send:()=>true,canForward:()=>true,changed(){}});hello(receiver,'host');
+  receiver.receive('host',JSON.stringify(envelope));assert.equal(receiver.representation(f.parent.clipId,true),undefined,'orphan dropped');
+  receiver.receive('host',JSON.stringify(f.parent));receiver.receive('host',JSON.stringify({...envelope,parentSignature:'A'.repeat(86)}));
+  receiver.receive('host',JSON.stringify({type:'clip-rendition-have',clipIds:[envelope.child.clipId]}));assert.equal(receiver.available(envelope.child.clipId),0);
+  receiver.receive('host',JSON.stringify(envelope));receiver.receive('host',JSON.stringify({type:'clip-rendition-have',clipIds:[envelope.child.clipId]}));
+  assert.equal(receiver.representation(f.parent.clipId,true).clipId,envelope.child.clipId);assert.equal(receiver.available(envelope.child.clipId),1);
+  const parts=await receiver.download(envelope.child.clipId,new AbortController().signal);assert.equal(parts[1].length,200);assert.equal(receiver.list().length,1);assert.equal(receiver.has(envelope.child.clipId),true);
+  assert.equal(receiver.has(f.parent.clipId),false);assert.equal(receiver.hasPlayable(f.parent.clipId),true);const view=receiver.debugSnapshot();assert.equal(view.totalCards,1);assert.equal(view.renditionCount,1);assert.equal(view.totalAssets,2);assert.equal(view.renditions[0].clipId,envelope.child.clipId);assert.equal(view.renditions[0].local,true);assert(view.storedBytes<=32*1024*1024);assert.equal('signature' in view.renditions[0],false);
+  parts[1][0]^=1;assert.equal((await receiver.download(envelope.child.clipId,new AbortController().signal))[1][0],3,'returned child is a copy');
+ }finally{receiver.clear();f.host.clear()}
+});
+
+test('original resumable progress remains selected after the smaller child appears',async()=>{
+ const f=await fixture(),receiver=createClipRoom(),e=engine(f.hostEngine);let fail=true;
+ try{
+  hello(f.host,'new');const envelope=await f.host.publishRendition(f.parent,items(200),2000,new AbortController().signal);
+  const fetch=e.fetch;e.fetch=async(d,peers,signal,progress,lease)=>{const data=await fetch(d,peers,signal,progress,lease);if(d.kind==='media'&&fail){fail=false;const error=Error('hold');markClipResumableError(error);throw error}return data};
+  receiver.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:e,current:()=>true,peers:()=>['host'],send:()=>true,canForward:()=>true,changed(){}});hello(receiver,'host');
+  receiver.receive('host',JSON.stringify(f.parent));receiver.receive('host',JSON.stringify({type:'clip-have',clipIds:[f.parent.clipId]}));await assert.rejects(receiver.download(f.parent.clipId,new AbortController().signal));assert(receiver.canResume(f.parent.clipId));
+  receiver.receive('host',JSON.stringify(envelope));receiver.receive('host',JSON.stringify({type:'clip-rendition-have',clipIds:[envelope.child.clipId]}));
+  assert.equal(receiver.representation(f.parent.clipId,true).clipId,f.parent.clipId);receiver.retainResumeFor(envelope.child.clipId);assert(receiver.canResume(f.parent.clipId));
+  await receiver.download(f.parent.clipId,new AbortController().signal);assert.equal(receiver.has(f.parent.clipId),true);
+ }finally{receiver.clear();f.host.clear()}
+});
+
+test('optional child is evicted before a visible parent and expires with its parent',async()=>{
+ const f=await fixture();try{
+  const envelope=await f.host.publishRendition(f.parent,items(200),2000,new AbortController().signal);
+  for(let i=0;i<63;i++)await f.host.publish('Moment '+i,items(10+i),2000,new AbortController().signal);
+  assert.equal(f.host.list().length,64);assert.equal(f.host.has(envelope.child.clipId),false);assert(f.host.list().some(x=>x.clipId===f.parent.clipId));
+ }finally{f.host.clear()}
+ const g=await fixture(),clock=Date.now;try{const envelope=await g.host.publishRendition(g.parent,items(200),2000,new AbortController().signal);Date.now=()=>g.parent.expiresAtMs;assert.equal(g.host.has(envelope.child.clipId),false);assert.equal(g.host.list().length,0)}finally{Date.now=clock;g.host.clear()}
+});
+
+test('cancelled generation cannot commit late rendition objects',async()=>{
+ const f=await fixture();try{
+  let release,started;const gate=new Promise(r=>{release=r}),seen=new Promise(r=>{started=r}),put=f.hostEngine.put;let held=false;
+  f.hostEngine.put=async item=>{const result=await put(item);if(!held){held=true;started();await gate}return result};
+  const controller=new AbortController(),pending=f.host.publishRendition(f.parent,items(200),2000,controller.signal);await seen;controller.abort();release();
+  await assert.rejects(pending);assert.deepEqual(f.host.list().map(c=>c.clipId),[f.parent.clipId]);assert.equal(f.host.representation(f.parent.clipId,true).clipId,f.parent.clipId);
+ }finally{f.host.clear()}
+});
+
+
+test('active parent protects its hidden child from optional capacity eviction',async()=>{
+ const f=await fixture();try{
+  const envelope=await f.host.publishRendition(f.parent,items(200),2000,new AbortController().signal);f.protect([f.parent.clipId]);
+  for(let i=0;i<63;i++)await f.host.publish('Other '+i,items(50+i),2000,new AbortController().signal);
+  assert.equal(f.host.has(envelope.child.clipId),true);assert(f.host.list().some(x=>x.clipId===f.parent.clipId));assert.equal(f.host.list().length,63);
+ }finally{f.host.clear()}
+});
+
+test('oversized optional asset is refused without changing its parent or retained ledger',async()=>{
+ const f=await fixture();try{
+  const before=f.host.used;await assert.rejects(f.host.publishRendition(f.parent,items(2*1024*1024),2000,new AbortController().signal));
+  assert.equal(f.host.used,before);assert.equal(f.host.list().length,1);assert.equal(f.host.has(f.parent.clipId),true);
+ }finally{f.host.clear()}
+});
+
+// Drive only the paced announcement timers; no wall-clock sleep is needed.
+async function withAnnouncementTimers(run){
+ const original=globalThis.setTimeout,queue=[];
+ globalThis.setTimeout=(fn)=>{queue.push(fn);return queue.length};
+ const step=async()=>{const fn=queue.shift();if(fn)fn();await Promise.resolve();await Promise.resolve()};
+ try{return await run({queue,step})}finally{globalThis.setTimeout=original}
+}
+
+test('newest parent and its child are advertised together before older parents in a full room',async()=>{
+ const f=await fixture(),realNow=Date.now;let time=realNow();f.setPeers([]);
+ try{
+  let newest=f.parent;for(let i=0;i<62;i++){time++;Date.now=()=>time;newest=await f.host.publish('Later '+i,items(10000+i),2000,new AbortController().signal)}
+  time++;Date.now=()=>time;const child=await f.host.publishRendition(newest,items(200),2000,new AbortController().signal);Date.now=realNow;
+  assert.equal(f.host.list().length,63);f.setPeers(['new','old']);f.sent.length=0;
+  await withAnnouncementTimers(async({queue,step})=>{
+   f.host.ready('old');f.host.ready('new');f.host.receive('new',JSON.stringify({type:'clip-hello'}));
+   // Advance 19 existing 250 ms history steps: the ack arrives at virtual 4750 ms.
+   let elapsedMs=0;for(let i=0;i<19;i++){assert(queue.length);await step();elapsedMs+=250}
+   assert(elapsedMs<5000,'ack is still inside the five-second grace');
+   assert.equal(f.sent.some(([id,m])=>id==='new'&&m.type==='clip-rendition-have'),false);
+   const beforeAck=f.sent.length;f.host.receive('new',JSON.stringify({type:'clip-rendition-ack'}));
+   const immediate=f.sent.slice(beforeAck).filter(([id,m])=>id==='new'&&['clip-card','clip-rendition-card','clip-rendition-have'].includes(m.type)).map(([,m])=>m);
+   assert.deepEqual(immediate.map(m=>m.type),['clip-card','clip-rendition-card','clip-rendition-have']);assert(elapsedMs<5000,'child-have is sent before the grace expires');
+   assert.equal(immediate[0].clipId,newest.clipId);assert.equal(immediate[1].child.clipId,child.child.clipId);assert.deepEqual(immediate[2].clipIds,[child.child.clipId]);
+   assert.equal(f.sent.some(([id,m])=>id==='old'&&m.type==='clip-rendition-card'),false);
+   assert.equal(f.sent.filter(([id,m])=>id==='old'&&m.type==='clip-rendition-hello').length,1);
+   f.host.clear();
+  });
+ }finally{Date.now=realNow;f.host.clear()}
+});
+
+test('acknowledgement immediately restarts once with the missed newest child',async()=>{
+ const f=await fixture(),realNow=Date.now;f.setPeers([]);let newest,child;
+ try{Date.now=()=>realNow()+1000;newest=await f.host.publish('Latest',items(12000),2000,new AbortController().signal);child=await f.host.publishRendition(newest,items(200),2000,new AbortController().signal);Date.now=realNow;f.setPeers(['new']);await withAnnouncementTimers(async({queue,step})=>{
+  f.sent.length=0;f.host.ready('new');f.host.receive('new',JSON.stringify({type:'clip-hello'}));
+  f.host.receive('new',JSON.stringify({type:'clip-rendition-ack'}));f.host.receive('new',JSON.stringify({type:'clip-rendition-ack'}));
+  for(let i=0;i<12;i++){if(queue.length)await step();else await Promise.resolve()}
+  const children=f.sent.filter(([id,m])=>id==='new'&&m.type==='clip-rendition-card');assert.equal(children.length,1);assert.equal(children[0][1].child.clipId,child.child.clipId);
+  const parents=f.sent.filter(([id,m])=>id==='new'&&m.type==='clip-card');assert.equal(parents.length,3,'one interrupted parent and one complete two-parent pass');assert.equal(queue.length,0);
+  f.host.clear();
+ })}finally{Date.now=realNow;f.host.clear()}
+});
+
+test('forgotten peer and detached generation cannot resume old paced sends',async()=>{
+ const f=await fixture();f.setPeers(['new']);try{await withAnnouncementTimers(async({queue,step})=>{
+  f.host.ready('new');f.host.receive('new',JSON.stringify({type:'clip-hello'}));assert(queue.length);
+  f.host.forgetPeer('new');f.host.ready('new');f.host.receive('new',JSON.stringify({type:'clip-rendition-ack'}));const count=f.sent.length;
+  await step();assert.equal(f.sent.length,count,'stale pass cannot send into the rejoined peer');
+  f.host.detach();while(queue.length)await step();assert.equal(f.sent.length,count,'detached pass cannot send');
+ })}finally{f.host.clear()}
+});
+
+test('automatic smaller choice handles a local original above the existing size cap',async()=>{
+ const f=await fixture();try{
+  const parent=await f.host.publish('Large original',items(3*1024*1024),2000,new AbortController().signal);
+  const child=await f.host.publishRendition(parent,items(200),2000,new AbortController().signal);
+  assert(f.host.has(parent.clipId));assert(f.host.has(child.child.clipId));
+  assert.equal(f.host.representation(parent.clipId,false).clipId,parent.clipId);
+  assert.equal(f.host.representation(parent.clipId,true).clipId,child.child.clipId);
+  assert(f.host.representationCurrent(parent.clipId,child.child));assert(f.host.used<=32*1024*1024);
+ }finally{f.host.clear()}
+});
+
+
+test('playable supplier count is a unique fresh union of parent and child peers',async()=>{
+ const f=await fixture(),receiver=createClipRoom(),e=engine(f.hostEngine),clock=Date.now;try{
+  hello(f.host,'new');const envelope=await f.host.publishRendition(f.parent,items(200),2000,new AbortController().signal);
+  receiver.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:e,current:()=>true,peers:()=>['host','other'],send:()=>true,canForward:()=>true,changed(){}});hello(receiver,'host');hello(receiver,'other');
+  receiver.receive('host',JSON.stringify(f.parent));receiver.receive('host',JSON.stringify(envelope));
+  receiver.receive('host',JSON.stringify({type:'clip-have',clipIds:[f.parent.clipId]}));receiver.receive('host',JSON.stringify({type:'clip-rendition-have',clipIds:[envelope.child.clipId]}));
+  receiver.receive('other',JSON.stringify({type:'clip-have',clipIds:[f.parent.clipId]}));
+  assert.equal(receiver.available(f.parent.clipId),2);assert.equal(receiver.available(envelope.child.clipId),1);assert.equal(receiver.availablePlayable(f.parent.clipId),2);assert.equal(receiver.hasPlayable(f.parent.clipId),false);
+  const before=receiver.debugSnapshot();Date.now=()=>clock()+31000;const stale=receiver.debugSnapshot();assert.equal(stale.renditionCount,before.renditionCount);assert.equal(stale.renditions[0].freshAvailabilityClaims,0);
+  assert.equal(receiver.availablePlayable(f.parent.clipId),0);receiver.receive('other',JSON.stringify({type:'clip-rendition-have',clipIds:[envelope.child.clipId]}));assert.equal(receiver.availablePlayable(f.parent.clipId),1);
+  receiver.forgetPeer('other');assert.equal(receiver.availablePlayable(f.parent.clipId),0);
+ }finally{Date.now=clock;receiver.clear();f.host.clear()}
+});

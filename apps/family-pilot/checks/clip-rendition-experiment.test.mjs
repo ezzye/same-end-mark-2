@@ -103,8 +103,8 @@ test('worker entry distinguishes uncertain initialization failure from a settled
  const {dirname}=await import('node:path');
  const stub=`
   export class BlobSource {constructor() {}}
-  const video={async getCodec(){return 'avc'},async getCodecParameterString(){return 'avc1.42E01E'},async getDisplayWidth(){return 320},async getDisplayHeight(){return 180}};
-  export class Input {constructor(){} async getVideoTracks(){return [video]} async getAudioTracks(){return []} async getTracks(){return [video]} async computeDuration(){return 1} dispose(){}}
+  const video={async getCodec(){return 'avc'},async getCodecParameterString(){return 'avc1.42E01E'},async getDisplayWidth(){return 320},async getDisplayHeight(){return 180},async getFirstTimestamp(){return 0},async computeDuration(){return 1}};
+  export class Input {constructor(){const index=++globalThis.openInputs;this.video={...video,getFirstTimestamp:async()=>globalThis.simulate==='video-shift'&&index===3?.2:0}} async getVideoTracks(){return [this.video]} async getAudioTracks(){return []} async getTracks(){return [video]} async computeDuration(){return 1} dispose(){}}
   export class Mp4OutputFormat {constructor(options){this.options=options}}
   export class AppendOnlyStreamTarget {constructor(){}}
   export class Output {constructor(options){this.state='pending';this.format=options.format} async cancel(){this.state='canceled'}}
@@ -116,7 +116,7 @@ test('worker entry distinguishes uncertain initialization failure from a settled
   assert.equal(source.split(needle).length,2,'worker diagnostic hook must match exactly once');
   const diagnostic="}catch(error){globalThis.workerDiagnostic=(String(error?.name||'Error')+': '+String(error?.message||'unknown')).replace(/[A-Za-z0-9_-]{43,}/g,'[redacted]').slice(0,160);const uncertain=";
   return {contents:source.replace(needle,diagnostic),loader:'ts',resolveDir:dirname(args.path)};
- });b.onResolve({filter:/^mediabunny$/},()=>({path:'stub',namespace:'controlled'}));b.onResolve({filter:/^\.\/clip-window-source$/},()=>({path:'remux',namespace:'controlled'}));b.onLoad({filter:/.*/,namespace:'controlled'},args=>({contents:args.path==='remux'?"export async function remuxClipWindow(objects){return {objects,durationMs:1000}}":stub,loader:'js'}))}}]});
+ });b.onResolve({filter:/^mediabunny$/},()=>({path:'stub',namespace:'controlled'}));b.onResolve({filter:/^\.\/clip-window-source$/},()=>({path:'remux',namespace:'controlled'}));b.onLoad({filter:/.*/,namespace:'controlled'},args=>({contents:args.path==='remux'?"export async function remuxClipWindow(objects){return {objects,durationMs:1000,sourceStartMs:globalThis.simulate==='origin-positive'?10:globalThis.simulate==='origin-negative'?-10:0}}":stub,loader:'js'}))}}]});
  const hashesBundle=await build({stdin:{contents:"export {buildObjectInfo} from './src/object-integrity';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
  const {buildObjectInfo}=await import('data:text/javascript;base64,'+Buffer.from(hashesBundle.outputFiles[0].contents).toString('base64'));
  const api=await load(),identity=await api.createSourceIdentity(),now=Date.now(),clipId=api.randomKey(),roomId='room',sourceKey=identity.publicKey;
@@ -127,9 +127,9 @@ test('worker entry distinguishes uncertain initialization failure from a settled
  const manifest=new TextEncoder().encode(JSON.stringify({version:'semk2-clip-manifest/1',roomId,sourceKey,clipId,objects}));
  const md=await desc(manifest,{kind:'init',track:'muxed',sequence:0,mediaStartMs:0,durationMs:0,mime:'application/vnd.same-end.clip+json',codecConfigId:'clip-manifest/1'});
  const parent=await api.signClipCard({type:'clip-card',version:'semk2-clip/1',roomId,sourceKey,clipId,caption:'moment',issuedAtMs:now,expiresAtMs:now+120000,durationMs:1000,totalBytes:7,objectCount:2,manifest:md},identity.privateKey);
- for(const [simulate,expected,phase] of [['fail','fatal','prepare'],['complete','unavailable','benefit']]){
+ for(const [simulate,expected,phase] of [['fail','fatal','prepare'],['complete','unavailable','benefit'],['origin-positive','fatal','remux'],['origin-negative','fatal','remux'],['video-shift','fatal','remux']]){
   let resolveMessage;const posted=new Promise(resolve=>{resolveMessage=resolve}),scope={onmessage:null,postMessage:resolveMessage};
-  const context={self:scope,crypto:webcrypto,TextEncoder,TextDecoder,AbortController,DOMException,Blob,Buffer,WritableStream,Uint8Array,ArrayBuffer,DataView,atob,btoa,setTimeout,clearTimeout,require:createRequire(import.meta.url),module:{exports:{}},exports:{},conversionCalls:0,simulate};
+  const context={self:scope,crypto:webcrypto,TextEncoder,TextDecoder,AbortController,DOMException,Blob,Buffer,WritableStream,Uint8Array,ArrayBuffer,DataView,atob,btoa,setTimeout,clearTimeout,require:createRequire(import.meta.url),module:{exports:{}},exports:{},conversionCalls:0,openInputs:0,simulate};
   runInNewContext(workerBundle.outputFiles[0].text,context);
   scope.onmessage({data:{type:'convert',parent,manifest,parts}});
   let timer;const result=await Promise.race([posted,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('worker entry did not settle')),2000)})]).finally(()=>clearTimeout(timer));

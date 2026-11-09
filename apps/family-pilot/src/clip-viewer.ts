@@ -5,8 +5,8 @@ import {markAudioSafetyHold,markClipReconnect,markAutomaticClipTimeout} from './
 
 type Mode='pictures'|'highlights';
 type ReplayCue={id:string;clipId:string;issuedAtMs:number;expiresAtMs:number};
-type Request={id:string; action:'get'|'play'|'auto'; replay?:ReplayCue; presentation?:ReplayCue; focused?:boolean; resumable?:boolean; continuation?:VideoContinuation};
-type Context={canResume?:(id:string)=>boolean;discardResume?:(id?:string)=>void;retainResumeFor?:(id:string)=>void;cards:()=>ClipCard[]; has:(id:string)=>boolean; available:(id:string)=>number; download:(id:string,signal:AbortSignal,onProgress?:(progress:ClipProgress)=>void,localOnly?:boolean)=>Promise<Uint8Array[]>; delivery?:()=>AdaptiveDeliveryPolicy; current:()=>boolean; busy?:()=>boolean; beforeClear?:()=>void; beforeAutomaticPlay?:()=>boolean; onAutomaticEnd?:()=>void; onReplayAccepted?:()=>void; onPlaybackStart?:()=>void; programmeSelect?:(id:string,action:'play'|'skip')=>void; programmeReady?:(id:string,origin:'auto'|'manual')=>number|undefined|void; programmeClear?:(token:number)=>void; programmeEnd?:(id:string,reason:'ended'|'error')=>void; programmePause?:()=>boolean; programmeResume?:()=>void; video:HTMLVideoElement; status:(text:string)=>void; transfer:(text:string)=>void; changed:()=>void; now?:()=>number; monotonic?:()=>number};
+type Request={id:string; action:'get'|'play'|'auto'; replay?:ReplayCue; presentation?:ReplayCue; focused?:boolean; resumable?:boolean; continuation?:VideoContinuation;transfer?:ClipCard};
+type Context={availableMoment?:(parentId:string)=>number;representation?:(parentId:string,automatic:boolean)=>ClipCard|{waitMs:number}|undefined;representationCurrent?:(parentId:string,transfer:ClipCard)=>boolean;canResume?:(id:string)=>boolean;discardResume?:(id?:string)=>void;retainResumeFor?:(id:string)=>void;cards:()=>ClipCard[]; has:(id:string)=>boolean; available:(id:string)=>number; download:(id:string,signal:AbortSignal,onProgress?:(progress:ClipProgress)=>void,localOnly?:boolean)=>Promise<Uint8Array[]>; delivery?:()=>AdaptiveDeliveryPolicy; current:()=>boolean; busy?:()=>boolean; beforeClear?:()=>void; beforeAutomaticPlay?:()=>boolean; onAutomaticEnd?:()=>void; onReplayAccepted?:()=>void; onPlaybackStart?:()=>void; programmeSelect?:(id:string,action:'play'|'skip')=>void; programmeReady?:(id:string,origin:'auto'|'manual')=>number|undefined|void; programmeClear?:(token:number)=>void; programmeEnd?:(id:string,reason:'ended'|'error')=>void; programmePause?:()=>boolean; programmeResume?:()=>void; video:HTMLVideoElement; status:(text:string)=>void; transfer:(text:string)=>void; changed:()=>void; now?:()=>number; monotonic?:()=>number};
 const MIB=1024*1024;
 // A single bounded extension for a cold video probe with substantial, recent
 // peer-verified progress. Partial bytes do not train the delivery estimate.
@@ -33,6 +33,7 @@ export function createClipViewer(ctx:Context){
  const say=(text:string)=>ctx.status(text);
  const notify=()=>ctx.changed();
  const card=(id:string)=>ctx.cards().find(x=>x.clipId===id&&x.expiresAtMs>now());
+ const momentAvailability=(id:string)=>ctx.availableMoment?.(id)??ctx.available(id);
  const valid=(stamp:number,id:string,signal?:AbortSignal)=>stamp===epoch&&!suspended&&ctx.current()&&!signal?.aborted&&!!card(id);
  function clearPlayer(){
   playAttempt++;const old=current;current=undefined;if(!old)return;if(old.programmeToken!==undefined)ctx.programmeClear?.(old.programmeToken);ctx.beforeClear?.();
@@ -50,7 +51,7 @@ export function createClipViewer(ctx:Context){
   const live=new Set(list.map(c=>c.clipId));for(const id of seen)if(!live.has(id))seen.delete(id);for(const id of consumed)if(!live.has(id))consumed.delete(id);for(const id of failed.keys())if(!live.has(id))failed.delete(id);
   const fresh=focusManaged?[]:list.filter(c=>!seen.has(c.clipId));for(const c of list)seen.add(c.clipId);
   if(fresh.length){const newest=fresh.reduce((a,b)=>issued(b)>=issued(a)?b:a);if(issued(newest)<newestAutomatic){schedule();return}newestAutomatic=issued(newest);if(fresh.length>1||pending?.action==='auto')say('Showing the latest highlight; older highlights remain in the timeline.');if(pending?.action==='auto'&&pending.resumable&&(ctx.canResume?.(pending.id)??true)&&card(pending.id))deferredAuto={id:newest.clipId,action:'auto'};else if(!pending||pending.action==='auto'&&!pending.replay)pending={id:newest.clipId,action:'auto'};else deferredAuto={id:newest.clipId,action:'auto'}}
-  if(!focusManaged&&!pending&&!current&&!active&&!paused&&!blocked){const retry=list.filter(c=>!consumed.has(c.clipId)&&failed.has(c.clipId)&&ctx.available(c.clipId)!==failed.get(c.clipId)).at(-1);if(retry)pending={id:retry.clipId,action:'auto'}}
+  if(!focusManaged&&!pending&&!current&&!active&&!paused&&!blocked){const retry=list.filter(c=>!consumed.has(c.clipId)&&failed.has(c.clipId)&&momentAvailability(c.clipId)!==failed.get(c.clipId)).at(-1);if(retry)pending={id:retry.clipId,action:'auto'}}
   schedule();
  }
  function replay(cue:ReplayCue){
@@ -121,9 +122,25 @@ export function createClipViewer(ctx:Context){
   if(ready){presentReady();if(ready)return}
   if(!pending&&deferredAuto){pending=deferredAuto;deferredAuto=undefined}
   if(active||suspended||held||!ctx.current()||!pending||ctx.busy?.())return;
-  const request=pending;if(request.action==='auto'&&request.resumable&&!(ctx.canResume?.(request.id)??true)){pending=undefined;schedule();return}if(request.action==='auto'&&manualHold)return;if(request.action==='auto'&&automaticWait?.clipId===request.id&&budgetTimer)return;if(request.action==='auto'&&(!enabled||mode!=='highlights'||paused||blocked||current))return;
+  const request=pending;if(request.action==='auto'&&request.resumable&&!(ctx.canResume?.(request.id)??true)){pending=undefined;schedule();return}if(request.action==='auto'&&manualHold)return;if(request.action==='auto'&&automaticWait?.clipId===request.id&&budgetTimer&&automaticWait.reason!=='representation-preparing')return;if(request.action==='auto'&&(!enabled||mode!=='highlights'||paused||blocked||current))return;
   const c=card(request.id);if(request.replay&&request.replay.expiresAtMs<=now()){pending=undefined;schedule();return}if(!c){pending=undefined;schedule();return}
-  const policy=request.action==='auto'?ctx.delivery?.():undefined;let reservationId:number|undefined,probeTimeoutMs:number|undefined,probeMaxTimeoutMs:number|undefined,probeDeadlineAtMs:number|undefined,probeMaxDeadlineAtMs:number|undefined;const wasLocal=ctx.has(c.clipId);
+  // Bind one asset before admission. In-progress pieces and continuations retain
+  // that exact signed asset even if a smaller version arrives later.
+  let asset=c;
+  try{
+   const choice=request.transfer&&(request.resumable||request.continuation)?request.transfer:ctx.representation?.(c.clipId,request.action==='auto')??c;
+   if('waitMs' in choice){
+    if(request.action==='auto'&&Number.isFinite(choice.waitMs)&&choice.waitMs>0&&choice.waitMs<=5000){
+     const changed=automaticWait?.clipId!==c.clipId||automaticWait.reason!=='representation-preparing';
+     automaticWait={clipId:c.clipId,reason:'representation-preparing',retryAtMs:mono()+choice.waitMs};
+     if(!budgetTimer)budgetTimer=setTimeout(()=>{budgetTimer=undefined;schedule()},choice.waitMs);
+     if(changed)notify();return;
+    }
+   }else asset=choice;
+  }catch{/* An optional representation cannot break the original path. */}
+  const representationValid=()=>!ctx.representationCurrent||ctx.representationCurrent(c.clipId,asset);
+  if(!representationValid()){pending=undefined;say('This copy is no longer available. Choose the highlight again.');notify();return}
+  const policy=request.action==='auto'?ctx.delivery?.():undefined;let reservationId:number|undefined,probeTimeoutMs:number|undefined,probeMaxTimeoutMs:number|undefined,probeDeadlineAtMs:number|undefined,probeMaxDeadlineAtMs:number|undefined;const wasLocal=ctx.has(asset.clipId);
   if(request.action==='auto'&&automaticHeld&&!wasLocal){
    // Rendering observes this viewer again. Emit only a state transition so a
    // held remote clip cannot sustain a changed -> observe -> pump microtask loop.
@@ -134,26 +151,30 @@ export function createClipViewer(ctx:Context){
   }
   if(request.action==='auto'){
    if(!request.replay&&consumed.has(c.clipId)){pending=undefined;return}
-   if(policy&&c.totalBytes+c.manifest.lengthBytes>3*MIB){automaticWait={clipId:c.clipId,reason:'video-size-limit',retryAtMs:mono()+30000};say('This highlight is too large for automatic video.');notify();if(!budgetTimer)budgetTimer=setTimeout(()=>{budgetTimer=undefined;schedule()},30000);return}
-   if(!policy&&c.totalBytes>3*MIB){pending=undefined;consumed.add(c.clipId);say('Highlight is over 3 MiB. Choose it in the timeline to retrieve it.');return}
-   if(!ctx.has(c.clipId)&&!ctx.available(c.clipId)){if(request.resumable&&deferredAuto&&ctx.available(deferredAuto.id)){pending=deferredAuto;deferredAuto=undefined;schedule();return}say('Waiting for a participant with the latest highlight.');return}
+   if(policy&&asset.totalBytes+asset.manifest.lengthBytes>3*MIB){automaticWait={clipId:c.clipId,reason:'video-size-limit',retryAtMs:mono()+30000};say('This highlight is too large for automatic video.');notify();if(!budgetTimer)budgetTimer=setTimeout(()=>{budgetTimer=undefined;schedule()},30000);return}
+   if(!policy&&asset.totalBytes>3*MIB){pending=undefined;consumed.add(c.clipId);say('Highlight is over 3 MiB. Choose it in the timeline to retrieve it.');return}
+   if(!ctx.has(asset.clipId)&&!ctx.available(asset.clipId)){if(request.resumable&&deferredAuto&&momentAvailability(deferredAuto.id)){pending=deferredAuto;deferredAuto=undefined;schedule();return}say('Waiting for a participant with the latest highlight.');return}
    if(policy){
-    const decision=policy.decide({kind:'video',bytes:c.totalBytes+c.manifest.lengthBytes,local:wasLocal,atMs:mono(),continuation:request.continuation,continuationTarget:request.id});
+    const decision=policy.decide({kind:'video',bytes:asset.totalBytes+asset.manifest.lengthBytes,local:wasLocal,atMs:mono(),continuation:request.continuation,continuationTarget:request.id});
     if(!decision.allowed){automaticWait={clipId:c.clipId,reason:decision.reason,retryAtMs:decision.retryAtMs};say('Waiting for enough delivery capacity for this highlight.');notify();if(!budgetTimer){const delay=Number.isFinite(decision.retryAtMs)?Math.min(30000,Math.max(250,decision.retryAtMs-mono())):30000;budgetTimer=setTimeout(()=>{budgetTimer=undefined;schedule()},delay)}return}
     reservationId=decision.reservationId;probeTimeoutMs=decision.probeTimeoutMs;probeMaxTimeoutMs=decision.probeMaxTimeoutMs;probeDeadlineAtMs=decision.probeDeadlineAtMs;probeMaxDeadlineAtMs=decision.probeMaxDeadlineAtMs;
    }else{
    reservations=reservations.filter(x=>x.at>now()-300000);
-   if(!ctx.has(c.clipId)&&(reservations.length>=128||reservations.reduce((n,x)=>n+x.bytes,0)+c.totalBytes>6*MIB)){say('Automatic highlight allowance reached. Pictures and chat continue; choose a clip manually or wait.');if(!budgetTimer){const wait=Math.max(1,reservations[0].at+300001-now());budgetTimer=setTimeout(()=>{budgetTimer=undefined;schedule()},wait)}return}
-   if(!ctx.has(c.clipId))reservations.push({at:now(),bytes:c.totalBytes});
+   if(!ctx.has(asset.clipId)&&(reservations.length>=128||reservations.reduce((n,x)=>n+x.bytes,0)+asset.totalBytes>6*MIB)){say('Automatic highlight allowance reached. Pictures and chat continue; choose a clip manually or wait.');if(!budgetTimer){const wait=Math.max(1,reservations[0].at+300001-now());budgetTimer=setTimeout(()=>{budgetTimer=undefined;schedule()},wait)}return}
+   if(!ctx.has(asset.clipId))reservations.push({at:now(),bytes:asset.totalBytes});
    }
   }
   automaticWait=undefined;if(budgetTimer){clearTimeout(budgetTimer);budgetTimer=undefined}
-  pending=undefined;const abort=new AbortController(),stamp=epoch,start=clock(),signature=JSON.stringify(c);if(probeDeadlineAtMs!==undefined)probeTimeoutMs=Math.max(0,probeDeadlineAtMs-start.mono);if(probeMaxDeadlineAtMs!==undefined)probeMaxTimeoutMs=Math.max(0,probeMaxDeadlineAtMs-start.mono);const stillValid=()=>valid(stamp,c.clipId,abort.signal)&&(!request.replay||request.replay.expiresAtMs>now())&&JSON.stringify(card(c.clipId))===signature;active={request,abort,local:wasLocal,reservationId};notify();
+  pending=undefined;request.transfer=asset;const abort=new AbortController(),stamp=epoch,start=clock(),signature=JSON.stringify(c);if(probeDeadlineAtMs!==undefined)probeTimeoutMs=Math.max(0,probeDeadlineAtMs-start.mono);if(probeMaxDeadlineAtMs!==undefined)probeMaxTimeoutMs=Math.max(0,probeMaxDeadlineAtMs-start.mono);const stillValid=()=>valid(stamp,c.clipId,abort.signal)&&(!request.replay||request.replay.expiresAtMs>now())&&JSON.stringify(card(c.clipId))===signature&&representationValid();active={request,abort,local:wasLocal,reservationId};notify();
   let timeout=false,timeoutReason:'idle'|'total'|'probe'|undefined,lastProgress=clock(),lastPeerProgress:ReturnType<typeof clock>|undefined,peerVerified=0,verified=0,idleGeneration=0,probeDeadlineMs=probeTimeoutMs;
-  const timedOut=(reason:'idle'|'total'|'probe')=>{if(!stillValid()||request.action!=='auto'||!markAutomaticClipTimeout(abort.signal))return;timeout=true;timeoutReason=reason;if(!policy)failed.set(c.clipId,ctx.available(c.clipId));abort.abort();progressTransfer='';showTransfer();say(reason==='idle'?'Highlight stopped making verified progress for 45 seconds. Pictures and chat continue; try it manually.':reason==='probe'?'Highlight delivery probe timed out. Pictures and chat continue; try it manually.':'Highlight exceeded the five-minute automatic limit. Pictures and chat continue; try it manually.')};
+  const timedOut=(reason:'idle'|'total'|'probe')=>{if(!stillValid()||request.action!=='auto'||!markAutomaticClipTimeout(abort.signal))return;timeout=true;timeoutReason=reason;if(!policy)failed.set(c.clipId,momentAvailability(c.clipId));abort.abort();progressTransfer='';showTransfer();say(reason==='idle'?'Highlight stopped making verified progress for 45 seconds. Pictures and chat continue; try it manually.':reason==='probe'?'Highlight delivery probe timed out. Pictures and chat continue; try it manually.':'Highlight exceeded the five-minute automatic limit. Pictures and chat continue; try it manually.')};
   const armIdle=()=>{if(!active||active.abort!==abort)return;clearTimeout(active.idleTimer);const timerGeneration=++idleGeneration;active.idleTimer=setTimeout(()=>{if(timerGeneration===idleGeneration)timedOut('idle')},45000)};
   const extendProbe=()=>{
-   if(probeTimeoutMs===undefined||probeDeadlineMs!==probeTimeoutMs||elapsed(start)>=(probeMaxTimeoutMs??VIDEO_PROBE_MAX_MS)||!lastPeerProgress||elapsed(lastPeerProgress)>PROBE_RECENT_MS||peerVerified<Math.max(PROBE_MIN_BYTES,Math.ceil(c.totalBytes/4)))return false;
+   // A signed smaller copy may be little larger than the original 256 KiB
+   // evidence floor. Require its real quarter-progress (and at least one
+   // verified piece); retain the existing original-copy rule and deadlines.
+   const floor=asset.clipId===c.clipId?PROBE_MIN_BYTES:16384;
+   if(probeTimeoutMs===undefined||probeDeadlineMs!==probeTimeoutMs||elapsed(start)>=(probeMaxTimeoutMs??VIDEO_PROBE_MAX_MS)||!lastPeerProgress||elapsed(lastPeerProgress)>PROBE_RECENT_MS||peerVerified<Math.max(floor,Math.ceil(asset.totalBytes/4)))return false;
    probeDeadlineMs=probeMaxTimeoutMs??VIDEO_PROBE_MAX_MS;return true;
   };
   const probeExpired=()=>{
@@ -169,27 +190,27 @@ export function createClipViewer(ctx:Context){
   };
   if(request.action==='auto'){armIdle();active.totalTimer=probeDeadlineMs!==undefined?setTimeout(probeExpired,probeDeadlineMs):setTimeout(()=>timedOut('total'),300000)}
   const armExpiry=()=>{if(!active||active.abort!==abort)return;active.expiryTimer=setTimeout(()=>{if(active?.abort!==abort||stamp!==epoch||abort.signal.aborted)return;if(c.expiresAtMs>now()&&(!request.replay||request.replay.expiresAtMs>now())){armExpiry();return}abort.abort();progressTransfer='';showTransfer();say('Clip or replay expired before retrieval finished.')},Math.max(0,Math.min(c.expiresAtMs,request.replay?.expiresAtMs??c.expiresAtMs)-now()))};armExpiry();
-  const progress=(p:ClipProgress)=>{if(!stillValid()||p.clipId!==c.clipId||p.totalBytes!==c.totalBytes||!Number.isSafeInteger(p.verifiedBytes)||p.verifiedBytes<=verified||p.verifiedBytes>c.totalBytes||(p.source!=='peer'&&p.source!=='local'))return;
+  const progress=(p:ClipProgress)=>{if(!stillValid()||p.clipId!==asset.clipId||p.totalBytes!==asset.totalBytes||!Number.isSafeInteger(p.verifiedBytes)||p.verifiedBytes<=verified||p.verifiedBytes>asset.totalBytes||(p.source!=='peer'&&p.source!=='local'))return;
    if(request.action==='auto'&&deadlineExceeded())return;
-   verified=p.verifiedBytes;if(request.action==='auto'&&p.source==='peer')request.resumable=true;lastProgress=clock();const remote=p.remoteVerifiedBytes;if(p.source==='peer'&&typeof remote==='number'&&Number.isSafeInteger(remote)&&remote>peerVerified&&remote<=verified){peerVerified=remote;lastPeerProgress=lastProgress;}progressTransfer=`${p.source==='local'?'Local clip ready':'Piece hashes checked; whole clip verification pending'}: ${(verified/MIB).toFixed(2)} of ${(c.totalBytes/MIB).toFixed(2)} MiB.`;showTransfer();if(request.action==='auto')armIdle();
+   verified=p.verifiedBytes;if(request.action==='auto'&&p.source==='peer')request.resumable=true;lastProgress=clock();const remote=p.remoteVerifiedBytes;if(p.source==='peer'&&typeof remote==='number'&&Number.isSafeInteger(remote)&&remote>peerVerified&&remote<=verified){peerVerified=remote;lastPeerProgress=lastProgress;}progressTransfer=`${p.source==='local'?'Local clip ready':'Piece hashes checked; whole clip verification pending'}: ${(verified/MIB).toFixed(2)} of ${(asset.totalBytes/MIB).toFixed(2)} MiB.`;showTransfer();if(request.action==='auto')armIdle();
   };
   // Keep the slot occupied until the underlying operation settles, even if it ignores abort.
   void (async()=>{let begun=false;try{
    if(!stillValid()){if(reservationId!==undefined)policy!.cancel(reservationId);return}
    if(request.action!=='auto'&&reservationId!==undefined){policy!.cancel(reservationId);reservationId=undefined}
    if(reservationId!==undefined){if(!policy!.begin(reservationId,mono())){policy!.cancel(reservationId);throw Error('Delivery admission expired')}begun=true;}
-   const chunks=await ctx.download(c.clipId,abort.signal,progress,!!policy&&wasLocal&&request.action==='auto');if(!stillValid())return;if(request.action==='auto'&&deadlineExceeded())return;
+   const chunks=await ctx.download(asset.clipId,abort.signal,progress,!!policy&&wasLocal&&request.action==='auto');if(!stillValid())return;if(request.action==='auto'&&deadlineExceeded())return;
    const bytes=chunks.reduce((n,x)=>n+x.byteLength,0),ms=Math.max(1,elapsed(start));if(!wasLocal)lastTransfer=`Last completed clip: ${(bytes/MIB).toFixed(2)} MiB of application payload in ${(ms/1000).toFixed(1)} seconds (about ${(bytes*8/ms/1000).toFixed(2)} Mbit/s). May include cached objects; this is not line capacity, total network traffic or a speed test.`;else lastTransfer=`Last completed clip: ${(bytes/MIB).toFixed(2)} MiB read from a local copy in ${(ms/1000).toFixed(1)} seconds. No network throughput measured.`;
    progressTransfer='';showTransfer();
    if(request.action==='get'){say('Clip ready. Press Play in the timeline.');return}
    if(request.action==='auto'&&!request.replay&&ctx.beforeAutomaticPlay){
     // Delivery accounting ends at verified retrieval, before any presentation wait.
-    if(reservationId!==undefined){if(begun)policy!.settle(reservationId,mono(),c.totalBytes+c.manifest.lengthBytes,false);else policy!.cancel(reservationId);reservationId=undefined}
+    if(reservationId!==undefined){if(begun)policy!.settle(reservationId,mono(),asset.totalBytes+asset.manifest.lengthBytes,false);else policy!.cancel(reservationId);reservationId=undefined}
     const timer=setTimeout(()=>{if(ready?.stamp===stamp&&ready.card.clipId===c.clipId){clearReady();schedule();notify()}},Math.max(0,c.expiresAtMs-now()));
     ready={request,card:c,signature,stamp,chunks,timer};
    }else mount(request,c,signature,stamp,chunks);
-  }catch{if(stillValid()&&policy&&wasLocal&&request.action==='auto'&&!ctx.has(c.clipId)){pending=request;automaticWait={clipId:c.clipId,reason:'local-copy-unavailable',retryAtMs:mono()+1000};if(!budgetTimer)budgetTimer=setTimeout(()=>{budgetTimer=undefined;schedule()},1000);say('Local copy unavailable; checking delivery again.')}else if(stillValid()){if(policy&&request.action==='auto'&&!pending){pending=request;automaticWait={clipId:c.clipId,reason:'peer-transfer-failed',retryAtMs:mono()+5000};if(!budgetTimer)budgetTimer=setTimeout(()=>{budgetTimer=undefined;schedule()},5000)}else if(!policy||request.action!=='auto')failed.set(c.clipId,ctx.available(c.clipId));say(request.action==='auto'?'Highlight unavailable. Pictures and chat continue; choose a clip manually to retry.':'Clip could not be retrieved. Try again when a participant has it.')}else if(timeout&&stamp===epoch&&!policy)failed.set(c.clipId,ctx.available(c.clipId))}
-  finally{if(policy&&timeout&&stamp===epoch&&ctx.current()&&!suspended&&request.action==='auto'&&!pending&&card(c.clipId)){pending=request;automaticWait={clipId:c.clipId,reason:timeoutReason==='probe'?'probe-timeout':'peer-transfer-failed',retryAtMs:mono()+5000};if(!budgetTimer)budgetTimer=setTimeout(()=>{budgetTimer=undefined;schedule()},5000)}if(reservationId!==undefined){if(begun)policy!.settle(reservationId,mono(),c.totalBytes+c.manifest.lengthBytes,false);else policy!.cancel(reservationId)}if(active?.abort===abort){clearTimeout(active.idleTimer);clearTimeout(active.totalTimer);clearTimeout(active.expiryTimer);active=undefined;progressTransfer='';showTransfer()}if(!pending&&deferredAuto){pending=deferredAuto;deferredAuto=undefined}notify();schedule()}})();
+  }catch{if(stillValid()&&policy&&wasLocal&&request.action==='auto'&&!ctx.has(asset.clipId)){pending=request;automaticWait={clipId:c.clipId,reason:'local-copy-unavailable',retryAtMs:mono()+1000};if(!budgetTimer)budgetTimer=setTimeout(()=>{budgetTimer=undefined;schedule()},1000);say('Local copy unavailable; checking delivery again.')}else if(stillValid()){if(policy&&request.action==='auto'&&!pending){pending=request;automaticWait={clipId:c.clipId,reason:'peer-transfer-failed',retryAtMs:mono()+5000};if(!budgetTimer)budgetTimer=setTimeout(()=>{budgetTimer=undefined;schedule()},5000)}else if(!policy||request.action!=='auto')failed.set(c.clipId,momentAvailability(c.clipId));say(request.action==='auto'?'Highlight unavailable. Pictures and chat continue; choose a clip manually to retry.':'Clip could not be retrieved. Try again when a participant has it.')}else if(timeout&&stamp===epoch&&!policy)failed.set(c.clipId,momentAvailability(c.clipId))}
+  finally{if(policy&&timeout&&stamp===epoch&&ctx.current()&&!suspended&&request.action==='auto'&&!pending&&card(c.clipId)){pending=request;automaticWait={clipId:c.clipId,reason:timeoutReason==='probe'?'probe-timeout':'peer-transfer-failed',retryAtMs:mono()+5000};if(!budgetTimer)budgetTimer=setTimeout(()=>{budgetTimer=undefined;schedule()},5000)}if(reservationId!==undefined){if(begun)policy!.settle(reservationId,mono(),asset.totalBytes+asset.manifest.lengthBytes,false);else policy!.cancel(reservationId)}if(active?.abort===abort){clearTimeout(active.idleTimer);clearTimeout(active.totalTimer);clearTimeout(active.expiryTimer);active=undefined;progressTransfer='';showTransfer()}if(!pending&&deferredAuto){pending=deferredAuto;deferredAuto=undefined}notify();schedule()}})();
  }
  function mount(request:Request,c:ClipCard,signature:string,stamp:number,chunks:Uint8Array[]){
    const url=URL.createObjectURL(new Blob(chunks as BlobPart[],{type:'video/mp4'}));if(!valid(stamp,c.clipId)||JSON.stringify(card(c.clipId))!==signature){URL.revokeObjectURL(url);return}
@@ -310,7 +331,7 @@ export function createClipViewer(ctx:Context){
    if(focusKey&&completedFocus.has(focusKey))departedFocus.add(focusKey);
    focusManaged=false;focusKey=undefined;
    if(enabled&&mode==='highlights'&&!suspended&&ctx.current()){
-    const eligible=ctx.cards().filter(c=>c.expiresAtMs>now()&&!consumed.has(c.clipId)&&(!failed.has(c.clipId)||ctx.available(c.clipId)!==failed.get(c.clipId)));
+    const eligible=ctx.cards().filter(c=>c.expiresAtMs>now()&&!consumed.has(c.clipId)&&(!failed.has(c.clipId)||momentAvailability(c.clipId)!==failed.get(c.clipId)));
     const latest=eligible.reduce<ClipCard|undefined>((best,c)=>!best||issued(c)>=issued(best)?c:best,undefined);
     if(latest&&issued(latest)>=newestAutomatic&&![current?.id,active?.request.id,ready?.request.id,pending?.id,deferredAuto?.id].includes(latest.clipId))seen.delete(latest.clipId);
     observe();
@@ -324,7 +345,7 @@ export function createClipViewer(ctx:Context){
   holdAutomaticForManual(){manualHold=true},
   releaseManualHold(){manualHold=false;observe();schedule()},
   debugSnapshot(){
-   const summarize=(r:Request|undefined)=>r?{clipId:r.id,action:r.action,replay:!!r.replay}:null;
+   const summarize=(r:Request|undefined)=>r?{clipId:r.id,action:r.action,replay:!!r.replay,...(r.transfer?{transferClipId:r.transfer.clipId}: {})}:null;
    return {enabled,mode,suspended,held,automaticHeld,manualHold,paused,blocked,userPaused,manualIntent:manualHold||userPaused||current?.origin==='manual'||!!(active&&active.request.action!=='auto')||!!(pending&&pending.action!=='auto'),ownership:current?{origin:current.origin,clipId:current.id,phase:'playing' as const}:active?{origin:active.request.action==='auto'?'auto' as const:'manual' as const,clipId:active.request.id,phase:'fetching' as const}:null,pending:summarize(pending),deferredAuto:summarize(deferredAuto),active:active?{...summarize(active.request)!,local:active.local,aborted:active.abort.signal.aborted}:null,ready:ready?{clipId:ready.request.id,action:ready.request.action}:null,current:current?{clipId:current.id,origin:current.origin}:null,automaticWait:pending?.action==='auto'&&pending.id===automaticWait?.clipId?{clipId:automaticWait.clipId,reason:automaticWait.reason,retryAtMs:Number.isFinite(automaticWait.retryAtMs)?automaticWait.retryAtMs:null}:null,seenCount:seen.size,consumedCount:consumed.size,failedCount:failed.size,scheduled};
   },
   get held(){return held},
