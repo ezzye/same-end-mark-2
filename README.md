@@ -10,7 +10,7 @@ Football is the first focus. The wider aim is to help friends, family, colleague
 
 **[Open the alpha](https://www.sameend.com/) · [Report an issue](https://github.com/ezzye/same-end-mark-2/issues/new) · [Read the implementation guide](apps/family-pilot/README.md)**
 
-> Alpha means ready for early users to try and help improve. It does not mean every browser, network or full-length event has been qualified. You need a private room invitation to join. Where public creation is enabled, the homepage lets you share a tab and create an unlisted private room, or create the room before sharing. Hosts may list their room and approve invitation requests; a listing does not make its programme public. Deployments with public creation disabled still require a private hosting shortcut.
+> Alpha means ready for early users to try and help improve. It does not mean every browser, network or full-length event has been qualified. You need a private room invitation to join. The public homepage currently lets you share a tab and create an unlisted private room, or create the room before sharing. Hosts may list their room and approve invitation requests; a listing does not make its programme public.
 
 ## Why try Same End?
 
@@ -44,6 +44,8 @@ It is especially worth trying with a small group whose connections differ. The a
 
 **Continuous audio is the foundation. Delayed VIDEO CLIPS are the next priority alongside that audio.** Pictures, transcripts and commentary add context after those priorities. Earlier video clips play muted alongside available live audio. Explicitly choosing a sound-only clip changes what you hear; **Back to live** returns to current received sound. With enough capacity, the product goal is continuous video instead of audio-only delivery. The diagram describes that priority and goal; the alpha's current delivery heuristics do not yet enforce the complete hierarchy.
 
+**Smaller media before stopping is also a goal.** Automatically reducing audio bitrate and clip definition before withholding useful sound or video is not yet implemented as a set of selectable renditions. Current whole-object admission and audio-health holds do not establish that behaviour. The [goal and acceptance ledger](docs/decisions/041-audio-first-goal-pyramid.md) separates this work from the released playback and newest-first presentation.
+
 ## What the alpha does
 
 | Feature | How it helps |
@@ -65,8 +67,8 @@ The default experience creates moments automatically; nobody needs to act as a c
 
 ## Try the alpha with a friend
 
-1. **Open [Same End](https://www.sameend.com/).** To watch, open a private invitation or request one from a listed room. Approval does not reserve a seat. Keep the requesting page open for the host’s response.
-2. **Sharers: use a laptop.** Where creation is enabled, choose **Share a tab and create private room** in desktop Chrome or Edge, review the transcription/AI choices and enable the tab’s sound-sharing option. You can also create a room before sharing. Private hosting links remain available on restricted deployments. Keep the sharing laptop awake and this page open.
+1. **Open [Same End](https://www.sameend.com/).** To watch, open a private invitation or request one from a listed room using your display name and an optional message. Keep the requesting page open; after approval, choose **Join room**. Approval does not reserve a seat. If no rooms are listed, you can still create your own or use a private invitation.
+2. **Sharers: use a laptop.** Choose **Share a tab and create private room** in desktop Chrome or Edge, review the transcription/AI choices and enable the tab’s sound-sharing option. Or choose **Create a room without sharing yet**. These public-site controls do not require a private hosting shortcut; operator setup for restricted deployments is covered separately in the [implementation guide](apps/family-pilot/README.md). Keep the sharing laptop awake and this page open.
 3. **Invite a small group privately.** Use **Copy private room link** in the host controls. The room starts unlisted. Optionally list it and approve individual requests. The current pilot limit is eight participants including the sharer; anyone holding a valid invitation can join until it expires.
 4. **Viewers: open the invitation.** A complete invitation goes straight into the room’s shared feed, with a tuning-in screen while connecting. Use the sound/play control when the browser requires it. Give capture, transcription and peer transfers time to prepare.
 5. **Let the stream run.** Watch available clips, read the words and try chat. Scroll to read earlier moments, pause when wanted, and use **Latest** or **Back to live** for their respective navigation and playback actions.
