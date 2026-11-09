@@ -10,15 +10,66 @@ const map={timescale:48000,movieTimescale:1000,editMediaTimeTicks:0,firstPtsTick
 const object=(kind,seq)=>({kind,sequence:seq,bytes:new Uint8Array([1,2]),mapping:map,...kind==='media'?{fragment:{startTicks:(seq-1)*48000,durationTicks:48000}}:{}});
 function room(extra={}){let t=100000;const sent=[];const r=createLiveAudioRoom({selfId:'a',roomId:'r',sourceKey:key,iceServers:[],privateKey:pair.privateKey,send:(id,raw)=>(sent.push({id,raw}),true),current:()=>true,canForward:()=>false,now:()=>t,...extra});return {r,sent,time:n=>t=n}}
 test('hello gates signal, source signs bounded windows, terminal ends growth',async()=>{const {r,sent}=room();r.ready('b');assert.deepEqual(JSON.parse(sent[0].raw),{type:'live-audio-hello',version:1});assert.equal(r.canSend('b',JSON.stringify({type:'live-audio-signal',version:1,round:0,signal:{}})),false);r.receive('b',JSON.stringify({type:'live-audio-hello',version:1}));assert.equal(r.canSend('b',JSON.stringify({type:'live-audio-signal',version:1,round:0,signal:{}})),true);r.beginCapture('A'.repeat(43));await r.publish(object('init',0));for(let i=1;i<=8;i++)await r.publish(object('media',i));const h=r.currentHead();assert.equal(h.media.length,6);assert.equal(h.media[0].sequence,3);assert.equal(r.stats().commonEdgeMs,8000);assert.ok(new TextEncoder().encode(JSON.stringify(h)).length<=4096);await r.finish();assert.equal(r.currentHead().state,'ended');await assert.rejects(()=>r.publish(object('media',9)));r.close()});
-test('source rejects a backward clock while equal and advancing timestamps remain valid',async()=>{
- const f=room();f.r.ready('b');f.r.receive('b',JSON.stringify({type:'live-audio-hello',version:1}));
+test('bounded source clock steps keep signed receiver heads valid and retain wall-based expiry',async()=>{
+ const source=room(),viewer=room({privateKey:undefined,canForward:()=>true});
  try{
-  f.r.beginCapture('A'.repeat(43));await f.r.publish(object('init',0));await f.r.publish(object('media',1));
-  await f.r.publish(object('media',2));assert.equal(f.r.currentHead().issuedAtMs,100000,'equal wall time is accepted');
-  f.time(100001);await f.r.publish(object('media',3));const accepted=f.r.currentHead(),count=f.sent.length;
-  f.time(100000);await assert.rejects(f.r.publish(object('media',4)),/Audio head rejected: clock/);
-  assert.deepEqual(f.r.currentHead(),accepted,'rejected candidate must not replace the signed head');assert.equal(f.sent.length,count,'rejected candidate must not be broadcast');
+  for(const f of [source,viewer]){f.r.ready('b');f.r.receive('b',JSON.stringify({type:'live-audio-hello',version:1}))}
+  source.r.beginCapture('A'.repeat(43));await source.r.publish(object('init',0));await source.r.publish(object('media',1));
+  await source.r.publish(object('media',2));assert.equal(source.r.currentHead().issuedAtMs,100000,'same wall time remains valid');
+  source.time(100002);await source.r.publish(object('media',3));assert.equal(source.r.currentHead().issuedAtMs,100002);
+  source.time(100001);viewer.time(100001);await source.r.publish(object('media',4));let head=source.r.currentHead();assert.equal(head.issuedAtMs,100002);assert.equal(head.expiresAtMs,115001,'expiry is based on actual wall time');viewer.r.receive('b',JSON.stringify(head));assert.deepEqual(viewer.r.currentHead(),head,'receiver verifies and accepts signed head');
+  source.time(99002);viewer.time(99002);await source.r.publish(object('media',5));head=source.r.currentHead();assert.equal(head.issuedAtMs,100002,'exact 1000ms lead is accepted');assert.equal(head.expiresAtMs,114002);viewer.r.receive('b',JSON.stringify(head));assert.deepEqual(viewer.r.currentHead(),head);
+  viewer.time(114001);assert.ok(viewer.r.currentHead());viewer.time(114002);assert.equal(viewer.r.currentHead(),undefined,'receiver expires at actual-wall deadline');
+ }finally{source.r.close();viewer.r.close()}
+});
+
+test('source refuses a clock step beyond the bound without replacing or broadcasting a head',async()=>{
+ const f=room();f.r.ready('b');f.r.receive('b',JSON.stringify({type:'live-audio-hello',version:1}));
+ try{f.r.beginCapture('A'.repeat(43));await f.r.publish(object('init',0));await f.r.publish(object('media',1));const accepted=f.r.currentHead(),count=f.sent.length;f.time(98999);
+  await assert.rejects(f.r.publish(object('media',2)),/Audio source clock is outside its supported range/);assert.deepEqual(f.r.currentHead(),accepted);assert.equal(f.sent.length,count,'rejected candidate is not broadcast');
  }finally{f.r.close()}
+});
+
+test('new capture at the same wall time has a strictly newer signed issue time',async()=>{
+ const source=room(),viewer=room({privateKey:undefined,canForward:()=>true});
+ try{for(const f of [source,viewer]){f.r.ready('b');f.r.receive('b',JSON.stringify({type:'live-audio-hello',version:1}))}
+  source.r.beginCapture('A'.repeat(43));await source.r.publish(object('init',0));await source.r.publish(object('media',1));const first=source.r.currentHead();viewer.r.receive('b',JSON.stringify(first));
+  source.r.beginCapture('B'.repeat(43));await source.r.publish(object('init',0));await source.r.publish(object('media',1));const second=source.r.currentHead();assert.equal(second.issuedAtMs,first.issuedAtMs+1);assert.equal(second.expiresAtMs,115000);viewer.r.receive('b',JSON.stringify(second));assert.deepEqual(viewer.r.currentHead(),second);
+ }finally{source.r.close();viewer.r.close()}
+});
+
+test('invalid and overflowing wall clocks cannot publish or replace an accepted head',async()=>{
+ for(const wall of [NaN,Infinity,-1,100000.5,Number.MAX_SAFE_INTEGER,Number.MAX_SAFE_INTEGER-14999]){
+  const f=room();f.r.ready('b');f.r.receive('b',JSON.stringify({type:'live-audio-hello',version:1}));
+  try{
+   f.r.beginCapture('A'.repeat(43));await f.r.publish(object('init',0));await f.r.publish(object('media',1));const accepted=f.r.currentHead(),count=f.sent.length;
+   f.time(wall);await assert.rejects(f.r.publish(object('media',2)),/Audio source clock is outside its supported range/);
+   f.time(100000);assert.deepEqual(f.r.currentHead(),accepted);assert.equal(f.sent.length,count);
+  }finally{f.r.close()}
+ }
+});
+
+test('new epochs respect the correction bound and recover only when strictly ordered time fits',async()=>{
+ const source=room(),viewer=room({privateKey:undefined,canForward:()=>true});
+ try{
+  for(const f of [source,viewer]){f.r.ready('b');f.r.receive('b',JSON.stringify({type:'live-audio-hello',version:1}))}
+  source.r.beginCapture('A'.repeat(43));await source.r.publish(object('init',0));await source.r.publish(object('media',1));
+  source.time(99001);viewer.time(99001);source.r.beginCapture('B'.repeat(43));await source.r.publish(object('init',0));await source.r.publish(object('media',1));
+  const accepted=source.r.currentHead();assert.equal(accepted.issuedAtMs,100001);viewer.r.receive('b',JSON.stringify(accepted));assert.deepEqual(viewer.r.currentHead(),accepted);
+  source.r.beginCapture('C'.repeat(43));await source.r.publish(object('init',0));const count=source.sent.length;
+  await assert.rejects(source.r.publish(object('media',1)),/Audio source clock is outside its supported range/);assert.equal(source.r.currentHead(),undefined);assert.equal(source.sent.length,count);assert.deepEqual(viewer.r.currentHead(),accepted);
+  source.time(99002);viewer.time(99002);await source.r.publish(object('media',2));const recovered=source.r.currentHead();assert.equal(recovered.issuedAtMs,100002);assert.equal(recovered.expiresAtMs,114002);viewer.r.receive('b',JSON.stringify(recovered));assert.deepEqual(viewer.r.currentHead(),recovered);
+ }finally{source.r.close();viewer.r.close()}
+});
+
+test('a replaced capture cannot advance the source issue high-water mark after signing',async()=>{
+ const f=room(),subtle=crypto.subtle,prior=Object.getOwnPropertyDescriptor(subtle,'sign'),native=subtle.sign;let signal,release;const started=new Promise(r=>signal=r),held=new Promise(r=>release=r);
+ try{f.r.beginCapture('A'.repeat(43));await f.r.publish(object('init',0));await f.r.publish(object('media',1));
+  Object.defineProperty(subtle,'sign',{configurable:true,value:function(...args){const signed=Reflect.apply(native,this,args);signal();return held.then(()=>signed)}});
+  f.time(100001);const pending=f.r.publish(object('media',2));await started;f.r.beginCapture('B'.repeat(43));f.time(100000);release();await assert.rejects(pending,/Audio capture replaced/);
+  if(prior)Object.defineProperty(subtle,'sign',prior);else delete subtle.sign;
+  await f.r.publish(object('init',0));await f.r.publish(object('media',1));assert.equal(f.r.currentHead().issuedAtMs,100001,'abandoned candidate must not affect the new epoch');
+ }finally{release?.();if(prior)Object.defineProperty(subtle,'sign',prior);else delete subtle.sign;f.r.close()}
 });
 test('expired head loses serving rights and cannot be revived by a retired epoch',async()=>{const a=room();a.r.ready('b');a.r.receive('b',JSON.stringify({type:'live-audio-hello',version:1}));a.r.beginCapture('A'.repeat(43));await a.r.publish(object('init',0));await a.r.publish(object('media',1));const old=a.r.currentHead();a.time(116000);a.r.tick();assert.equal(a.r.currentHead(),undefined);assert.equal(globalThis.__audioOptions.canServeHash(old.init.infoHash),false);a.r.beginCapture('B'.repeat(43));a.r.receive('b',JSON.stringify(old));assert.equal(a.r.currentHead(),undefined);a.r.close()});
 test('reset handshake fences queued signals and uses a bounded retry schedule',async()=>{let now=100000;const sent=[];const r=createLiveAudioRoom({selfId:'a',roomId:'r',sourceKey:key,iceServers:[],send:(id,raw)=>(sent.push(JSON.parse(raw)),true),current:()=>true,canForward:()=>false,now:()=>now});r.ready('b');r.receive('b',JSON.stringify({type:'live-audio-hello',version:1}));globalThis.__audioOptions.onState('b','failed');now+=3000;r.tick();assert.equal(sent.at(-1).type,'live-audio-reset');assert.equal(sent.at(-1).round,1);assert.equal(r.canSend('b',JSON.stringify({type:'live-audio-signal',version:1,round:0,signal:{}})),false);assert.equal(r.canSend('b',JSON.stringify({type:'live-audio-signal',version:1,round:1,signal:{}})),true);now+=3000;r.tick();now+=3000;r.tick();now+=3000;r.tick();assert.equal(sent.filter(x=>x.type==='live-audio-reset').length,3);assert.equal(r.recover('b'),false);assert.equal(r.newPath('b'),true);assert.equal(r.newPath('b'),false);assert.equal(sent.filter(x=>x.type==='live-audio-reset').length,4);r.close()});

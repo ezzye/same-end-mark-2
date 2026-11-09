@@ -36,6 +36,8 @@ const enc = new TextEncoder();
 // Bounds apply only to already-authorized receiver fetches. They do not extend
 // the sender's retained window or permit a new request for an old descriptor.
 const MAX_FETCH_LEASES = 2, MAX_FETCH_LEASE_BYTES = 1024 * 1024, FETCH_LEASE_MS = 12000;
+// Keep issue times ordered during small corrections; expiry uses the current wall clock.
+const MAX_SOURCE_CLOCK_LEAD_MS = 1000;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const exact = (v: any, keys: string[]) => v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === keys.length && keys.every(k => Object.hasOwn(v, k));
 /** Audio-only peer lane; wire metadata travels through authenticated room chat. */
@@ -43,6 +45,7 @@ export function createLiveAudioRoom(o: Options) {
     const now = o.now ?? Date.now, peers = new Map<string, Peer>(), retained = new Set<string>(), retired = new Set<string>();
     let closed = false, generation = 0, head: LiveAudioHead | undefined, epoch = '', headSeq = 0, map: AudioTimebase | undefined, init: ObjectDescriptorV2 | undefined, media: ObjectDescriptorV2[] = [], pending = 0, pendingBytes = 0, lastEpochTime = 0, finishing = false, expired = false;
     let publishingDone: Promise<void> = Promise.resolve();
+    let lastSourceIssuedAtMs = -1;
     let fetchLeases = 0, fetchLeaseBytes = 0;
     type FetchCancellation = {reason?: 'deadline' | 'cancel'};
     const fetchControllers = new Map<AbortController, FetchCancellation>();
@@ -123,6 +126,7 @@ export function createLiveAudioRoom(o: Options) {
             lastEpochTime = candidate.issuedAtMs;
         }
         head = JSON.parse(JSON.stringify(candidate));
+        if (o.privateKey) lastSourceIssuedAtMs = candidate.issuedAtMs;
         expired = false;
         refreshRetained();
         try {
@@ -131,9 +135,22 @@ export function createLiveAudioRoom(o: Options) {
         catch { }
         notify();
     };
-    const announce = async (state: LiveAudioHead['state']) => { if (!o.privateKey || !init || !map || !media.length || !active())
-        return; const fence = generation, time = now(); const candidate = await signAudioHead({ type: 'live-audio-head', version: 1, roomId: o.roomId, sourceKey: o.sourceKey, epochId: epoch, sequence: ++headSeq, issuedAtMs: time, expiresAtMs: time + 15000, state, map, init, media: [...media] }, o.privateKey); if (!active() || fence !== generation)
-        return; accept(candidate); broadcast(); };
+    const announce = async (state: LiveAudioHead['state']) => {
+        if (!o.privateKey || !init || !map || !media.length || !active()) return;
+        const fence = generation, wallTime = now();
+        const issuedAtMs = Math.max(wallTime, lastSourceIssuedAtMs + (head?.epochId === epoch ? 0 : 1));
+        const expiresAtMs = wallTime + 15000;
+        if (!Number.isSafeInteger(wallTime) || wallTime < 0 || !Number.isSafeInteger(issuedAtMs) ||
+            !Number.isSafeInteger(expiresAtMs) || expiresAtMs <= issuedAtMs || issuedAtMs - wallTime > MAX_SOURCE_CLOCK_LEAD_MS)
+            throw Error('Audio source clock is outside its supported range');
+        const candidate = await signAudioHead({
+            type: 'live-audio-head', version: 1, roomId: o.roomId, sourceKey: o.sourceKey,
+            epochId: epoch, sequence: ++headSeq, issuedAtMs, expiresAtMs, state, map, init, media: [...media]
+        }, o.privateKey);
+        if (!active() || fence !== generation) return;
+        accept(candidate);
+        broadcast();
+    };
     const attach = (id: string) => { if (!active() || !id || id === o.selfId || id.length > 256 || peers.size >= 7 && !peers.has(id))
         return false; if (!peers.has(id))
         peers.set(id, { hello: false, connected: false, generation: 0, round: 0, attempts: 0, nextRetry: 0, lastPathReset: -Infinity }); return send(id, { type: 'live-audio-hello', version: 1 }); };
