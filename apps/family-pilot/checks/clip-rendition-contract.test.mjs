@@ -7,7 +7,8 @@ const built=await build({stdin:{contents:`
  export {createSourceIdentity,randomKey} from './src/authority';
  export {signClipCard,validateClipCard,CLIP_MANIFEST_MIME} from './src/clip-contract';
  export {signClipRenditionCard,validateClipRenditionCard,validateClipRenditionManifest} from './src/clip-rendition-contract';
- export {buildObjectInfo} from './src/object-integrity';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
+ export {buildObjectInfo} from './src/object-integrity';
+ export {verifyPlayedClip} from './checks/verified-clip-playback';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
 const api=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 const digest=(algorithm,bytes)=>createHash(algorithm).update(bytes).digest('hex');
 const descriptor=async(bytes,attrs)=>{const info=await api.buildObjectInfo(bytes);return {...attrs,lengthBytes:bytes.length,infoHash:digest('sha1',info.info),sha256:digest('sha256',bytes)}};
@@ -96,4 +97,21 @@ test('manifest snapshot ignores subclass copy overrides and survives caller muta
   const shared=new Uint8Array(new SharedArrayBuffer(f.bytes.length));shared.set(f.bytes);
   await assert.rejects(api.validateClipRenditionManifest(shared,f.envelope,f.roomId,f.sourceKey,f.parent,f.now));
  }
+});
+
+
+test('played asset requires signed family, exact manifest and media, and all requests',async()=>{
+ const f=await fixture(),bytes=Uint8Array.of(1,2,3,4,5,6,7),requests=[f.child.manifest.infoHash,...f.manifest.objects.map(x=>x.infoHash)];
+ const input={parent:f.parent,envelopes:[f.envelope],room:f.roomId,source:f.sourceKey,bytes,manifests:[f.bytes],requests};
+ const verified=await api.verifyPlayedClip(input);assert.equal(verified.assetId,f.child.clipId);assert.deepEqual(verified.hashes,requests);
+ await assert.rejects(api.verifyPlayedClip({...input,bytes:Uint8Array.of(1,2,3,4,5,6,8)}));
+ const badManifest=f.bytes.slice();badManifest[badManifest.length-2]^=1;
+ await assert.rejects(api.verifyPlayedClip({...input,manifests:[badManifest]}));
+ await assert.rejects(api.verifyPlayedClip({...input,requests:requests.slice(1)}));
+ const forged=structuredClone(f.envelope);forged.child.clipId=api.randomKey();
+ await assert.rejects(api.verifyPlayedClip({...input,envelopes:[forged]}));
+ const wrongParent=await api.signClipCard({...unsigned(f.parent),clipId:api.randomKey()},f.identity.privateKey);
+ await assert.rejects(api.verifyPlayedClip({...input,parent:wrongParent}));
+ const original=await api.signClipCard({...unsigned(f.child),clipId:f.child.clipId},f.identity.privateKey);
+ assert.equal((await api.verifyPlayedClip({...input,parent:original,envelopes:[]})).assetId,original.clipId);
 });
