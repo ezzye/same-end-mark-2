@@ -95,7 +95,7 @@ export async function launchOwnedBrowser(options) {
         }
         return result.present;
       },
-      onError:(label,e)=>{if(e.identity&&audit.identityChanges.length<100)audit.identityChanges.push({phase:'inventory',label,at:Date.now(),...e.identity});if(audit.censusErrors.length<10)audit.censusErrors.push({label,at:Date.now(),reason:'runtime native census failed or returned invalid data',...describeNativeError(e)});audit.errors.push('runtime inventory '+label+': '+e.message)}
+      onError:(label,e)=>{if(e.identity&&audit.identityChanges.length<100)audit.identityChanges.push({phase:'inventory',label,at:Date.now(),...e.identity});if(audit.censusErrors.length<10)audit.censusErrors.push({label,at:Date.now(),reason:'runtime native census failed or returned invalid data',...describeNativeError(e)});audit.errors.push('runtime inventory '+label+': native census failed')}
     });
   }
   async function runtimeCheckpoint(name){if(!runtimeCensus)return checkpoint(name);try{await runtimeCensus.checkpoint(name)}catch{throw Error('owned browser inventory failed')}}

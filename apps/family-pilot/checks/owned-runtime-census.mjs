@@ -1,3 +1,4 @@
+import {boundedNativeError} from './owned-browser-safety.mjs';
 // Serial inventory and combined resource transactions; startup/shutdown checks remain separate.
 export function createRuntimeCensus({read,commit,onError}){
  let open=true,active=null,failure=null,closing=null;const queued=[],pending={checkpoint:false,exclusive:false},abort=new AbortController();
@@ -7,10 +8,11 @@ export function createRuntimeCensus({read,commit,onError}){
   const item=queued.shift();
   const run=(async()=>{
    if(!open)throw closedError();
-   if(failure)throw Error('runtime census previously failed');
+   if(failure)throw new Error('runtime census previously failed',{cause:failure});
    if(item.kind==='exclusive')return await item.job({signal:abort.signal});
-   try{const result=await read(item.label);if(!open)throw closedError();return await commit(item.label,result,{signal:abort.signal})}
-   catch(e){if(open&&!failure){failure=e;onError(item.label,e)}throw e}
+   let phase=item.kind==='periodic'?'periodic-read':'checkpoint-read';
+   try{const result=await read(item.label);if(!open)throw closedError();phase=item.kind==='periodic'?'periodic-commit':'checkpoint-commit';return await commit(item.label,result,{signal:abort.signal})}
+   catch(e){if(open&&!failure){failure=boundedNativeError(e,phase);onError(item.label,e)}throw e}
   })();
   active=run;
   const finish=()=>{if(item.kind!=='periodic')pending[item.kind]=false;active=null;pump()};
@@ -18,7 +20,7 @@ export function createRuntimeCensus({read,commit,onError}){
  }
  function enqueue(kind,label,job){
   if(!open)return Promise.reject(closedError());
-  if(failure)return Promise.reject(Error('runtime census previously failed'));
+  if(failure)return Promise.reject(new Error('runtime census previously failed',{cause:failure}));
   if(kind!=='periodic'&&pending[kind])return Promise.reject(Error('runtime '+kind+' already pending'));
   if(kind!=='periodic')pending[kind]=true;
   const result=new Promise((resolve,reject)=>queued.push({kind,label,job,resolve,reject}));pump();return result;

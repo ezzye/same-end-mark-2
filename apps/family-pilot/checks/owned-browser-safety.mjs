@@ -31,7 +31,18 @@ export async function runShutdownLifecycle({rescue,closeContexts,sendClose,waitE
   await stage('native-exit',waitExit);await stage('client-disconnect',waitDisconnect);
   await stage('finalize',()=>finalize(command));await stage('final-receipt',persist);
 }
-export function describeNativeError(e){return {errorClass:e?.constructor?.name||'Error',code:typeof e?.code==='string'?e.code:null,status:Number.isInteger(e?.status)?e.status:null,signal:typeof e?.signal==='string'?e.signal:null,timedOut:e?.code==='ETIMEDOUT',stderr:e?.stderr?String(e.stderr).slice(0,512):null}}
+// Only fixed enums and bounded numbers; never copy command, message or streams.
+export function boundedNativeError(e,phase='unknown'){
+ const phases=['unknown','periodic-read','periodic-commit','checkpoint-read','checkpoint-commit','combined-helper','combined-operation'];
+ const codes=['ETIMEDOUT','ESRCH','EACCES','EPERM','ENOENT','EIO','ENOMEM','EMFILE','ENFILE','ERR_CHILD_PROCESS_STDIO_MAXBUFFER'];
+ const signals=['SIGTERM','SIGKILL','SIGABRT','SIGSEGV'];
+ const number=(v,min,max)=>Number.isSafeInteger(v)&&v>=min&&v<=max?v:null;
+ const source=e?.cause?.kind==='bounded-native-error'?e.cause:e?.childExit?{...e.childExit,helperPid:e.helperPid,errno:e.nativeFailure?.errno}:e;
+ const safePhase=e?.cause?.kind==='bounded-native-error'?source.phase:phase;
+ return {kind:'bounded-native-error',phase:phases.includes(safePhase)?safePhase:'unknown',code:codes.includes(source?.code)?source.code:null,signal:signals.includes(source?.signal)?source.signal:null,killed:typeof source?.killed==='boolean'?source.killed:null,exitCode:number(source?.exitCode??(typeof source?.code==='number'?source.code:source?.status),0,255),errno:number(source?.errno,-65535,65535),helperPid:number(source?.helperPid,1,2147483647)};
+}
+export function describeNativeError(e){const x=boundedNativeError(e);return {errorClass:'Error',code:x.code,status:x.exitCode,signal:x.signal,killed:x.killed,errno:x.errno,timedOut:x.code==='ETIMEDOUT',stderr:null}}
+
 export function markUnstartedBrowser(audit,pid){
   if(Number.isInteger(pid))return false;
   audit.browserStarted=false;audit.remaining=[];audit.liveness='not-applicable-no-browser';audit.errors.push('private profile retained: browser not started');return true;

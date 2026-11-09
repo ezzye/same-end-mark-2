@@ -1,3 +1,4 @@
+import {boundedNativeError} from './owned-browser-safety.mjs';
 import {fingerprintOwnedResourceInputs,sameOwnedResourceInputs} from './owned-resource-inputs.mjs';
 import {createCombinedNative} from './owned-combined-native.mjs';
 // macOS owned-process accounting. A sampler uses the existing owned browser
@@ -14,6 +15,10 @@ export function normalizeNativeFailure(error){
  const signal=typeof error?.signal==='string'&&['SIGTERM','SIGKILL','SIGABRT','SIGSEGV'].includes(error.signal)?error.signal:null;
  return {reason:'native memory collector failed',nativeFailure,childExit:{code,signal,killed:error?.killed===true}};
 }
+export function unavailableCombinedSample(e){
+ const detail=boundedNativeError(e,e?.nativeFailure||e?.childExit||e?.helperPid?'combined-helper':'combined-operation');
+ return {available:false,identityComplete:false,reason:'combined observation unavailable',measurementProcedure:'combined-native/1',systemMemory:{available:false,reason:'process sample unavailable'},laterSystemMemory:{available:false,reason:'process sample unavailable'},combinedFailure:e?.nativeFailure??null,childExit:e?.childExit??null,failureDetail:detail};
+}
 // Compile once into a private directory. Close waits for all started samples.
 export async function createOwnedMemorySampler(){
  const before=await fingerprintOwnedResourceInputs(),native=await createCombinedNative();let after=null,unchanged=false,closed=false,closing;const pending=new Set();
@@ -22,7 +27,7 @@ export async function createOwnedMemorySampler(){
   sample(owned){
    if(closed)return Promise.resolve({available:false,identityComplete:false,reason:'sampler closed',measurementProcedure:'combined-native/1'});
    return track((async()=>{try{if(typeof owned?.combinedResourceSample!=='function')throw Error('combined owner unavailable');return await owned.combinedResourceSample(ids=>native.sample(ids))}
-    catch(e){return {available:false,identityComplete:false,reason:'combined observation unavailable',measurementProcedure:'combined-native/1',systemMemory:{available:false,reason:'process sample unavailable'},laterSystemMemory:{available:false,reason:'process sample unavailable'},combinedFailure:e?.nativeFailure??null,childExit:e?.childExit??null}}})());
+    catch(e){return unavailableCombinedSample(e)}})());
   },
   system(){
    if(closed)return Promise.resolve({available:false,reason:'sampler closed'});

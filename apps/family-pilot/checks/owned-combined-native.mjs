@@ -15,7 +15,7 @@ export function normalizeFailure(e){
  const m=typeof e?.stderr==='string'?/^combined-sample phase=([a-z-]{1,32}) pid=([0-9]{1,10}) errno=([0-9]{1,6})(?: detail=(identity-before|usage|identity-after|identity-changed|counter-range) return=(-?[0-9]{1,10}) fault=(none|proc-pidinfo|pid|uid|status|zombie|start))?\n?$/.exec(e.stderr):null;
  const pid=m?Number(m[2]):null,err=m?Number(m[3]):null,returned=m?.[5]===undefined?null:Number(m[5]);
  const valid=m&&Number.isSafeInteger(pid)&&pid>=0&&pid<=2147483647&&Number.isSafeInteger(err)&&err>=0&&err<=65535&&(returned===null||Number.isSafeInteger(returned)&&Math.abs(returned)<=2147483647);
- return {reason:'combined native collector failed',nativeFailure:valid?{phase:m[1],pid,errno:err,detail:m[4]??null,returned,fault:m[6]??null}:null,childExit:{code:Number.isInteger(e?.code)&&e.code>=0&&e.code<=255?e.code:null,signal:['SIGTERM','SIGKILL','SIGABRT','SIGSEGV'].includes(e?.signal)?e.signal:null,killed:e?.killed===true}};
+ return {reason:'combined native collector failed',nativeFailure:valid?{phase:m[1],pid,errno:err,detail:m[4]??null,returned,fault:m[6]??null}:null,childExit:{code:Number.isInteger(e?.code)&&e.code>=0&&e.code<=255?e.code:null,signal:['SIGTERM','SIGKILL','SIGABRT','SIGSEGV'].includes(e?.signal)?e.signal:null,killed:typeof e?.killed==='boolean'?e.killed:null}};
 }
 export async function createCombinedNative(){
  const dir=await mkdtemp(join(await realpath(tmpdir()),'same-end-combined-'));await chmod(dir,0o700);let h;
@@ -33,7 +33,7 @@ export async function createCombinedNative(){
    const seeds=validateSeeds(ids);if(digest(await readFile(source))!==h.sourceHash||digest(await readFile(dependency))!==h.dependencyHash||digest(await readFile(h.binary))!==h.binaryHash)throw Error('combined helper provenance changed');
    const task=invoke(h.binary,seeds.map(String),{encoding:'utf8',timeout:3000,maxBuffer:4*1024*1024});
    const pid=task.child?.pid,entry={parentPid:process.pid,pid:Number.isSafeInteger(pid)&&pid>0?pid:null,settled:false};observedHelpers.push(entry);
-   let stdout;try{({stdout}=await task);if(entry.pid===null)throw Error('combined helper identity unavailable')}catch(e){const n=normalizeFailure(e),clean=Error(n.reason);clean.nativeFailure=n.nativeFailure;clean.childExit=n.childExit;throw clean}finally{entry.settled=true}return parseEnvelope(stdout);
+   let stdout;try{({stdout}=await task);if(entry.pid===null)throw Error('combined helper identity unavailable')}catch(e){const n=normalizeFailure(e),clean=Error(n.reason);clean.nativeFailure=n.nativeFailure;clean.childExit=n.childExit;clean.helperPid=entry.pid;throw clean}finally{entry.settled=true}return parseEnvelope(stdout);
   })())},
   provenance(){return {sourceHash:h.sourceHash,dependencyHash:h.dependencyHash,binaryHash:h.binaryHash,directory:{path:dir,dev:h.dev,ino:h.ino,removed:directoryRemoved},observedHelpers:observedHelpers.map(x=>({...x}))}},
   close(){if(!closing){closed=true;closing=(async()=>{await Promise.allSettled([...pending]);const st=await lstat(dir);if(!st.isDirectory()||st.isSymbolicLink()||st.uid!==process.getuid()||st.dev!==h.dev||st.ino!==h.ino||await realpath(dir)!==dir)throw Error('private helper directory identity changed');await rm(dir,{recursive:true,force:false});try{await lstat(dir);throw Error('private helper directory remains')}catch(e){if(e.code!=='ENOENT')throw e;directoryRemoved=true}})()}return closing}

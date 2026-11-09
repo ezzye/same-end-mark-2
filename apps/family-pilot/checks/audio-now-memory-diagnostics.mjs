@@ -1,3 +1,4 @@
+import {boundedNativeError} from './owned-browser-safety.mjs';
 // Private, bounded evidence and pure guard evaluation for sequential schema-2 sets.
 export const MAX_DIAGNOSTIC_ROWS=64;
 export const MAX_DIAGNOSTIC_BYTES=32768;
@@ -56,6 +57,7 @@ export function memoryAnomalyEvidence(value,{stage=null,reason=null,uid=null}={}
  result.measurementProcedure=value?.measurementProcedure==='combined-native/1'?'combined-native/1':null;
  result.combinedFailure=combined&&phases.includes(combined.phase)&&Number.isSafeInteger(combined.pid)&&combined.pid>=0&&combined.pid<=2147483647&&Number.isSafeInteger(combined.errno)&&combined.errno>=0&&combined.errno<=65535&&(combined.detail==null||allowedDetails.includes(combined.detail))&&(combined.fault==null||allowedFaults.includes(combined.fault))&&(combined.returned==null||Number.isSafeInteger(combined.returned)&&Math.abs(combined.returned)<=2147483647)?{phase:combined.phase,pid:combined.pid,errno:combined.errno,detail:allowedDetails.includes(combined.detail)?combined.detail:null,returned:Number.isSafeInteger(combined.returned)&&Math.abs(combined.returned)<=2147483647?combined.returned:null,fault:allowedFaults.includes(combined.fault)?combined.fault:null}:null;
  const cw=value?.censusNativeWindow;result.censusNativeWindow=cw?.clock==='CLOCK_MONOTONIC milliseconds'&&['beforeStart','beforeEnd','afterStart','afterEnd'].every(k=>time(cw[k])!==null)?{beforeStart:cw.beforeStart,beforeEnd:cw.beforeEnd,afterStart:cw.afterStart,afterEnd:cw.afterEnd,clock:cw.clock}:null;
+ result.failureDetail=value?.failureDetail?boundedNativeError({cause:value.failureDetail}):null;
  const encodedBytes=()=>Buffer.byteLength(JSON.stringify({resources:{samples:[{rawPair:result}]}},null,2),'utf8');
  while(encodedBytes()>MAX_DIAGNOSTIC_BYTES&&result.rows?.length){result.rows.pop();if(result.laterRows?.length)result.laterRows.pop();result.rowsTruncated=true;if(result.laterRows!==null)result.laterRowsTruncated=true}
  if(encodedBytes()>MAX_DIAGNOSTIC_BYTES)throw Error('memory diagnostic metadata exceeds bound');
