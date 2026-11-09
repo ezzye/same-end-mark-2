@@ -4,7 +4,10 @@ import type {MediaInput} from './contracts';
 const INPUT_LIMIT=3*1024*1024, OUTPUT_LIMIT=2*1024*1024-65536;
 const WORK_MS=20000, CANCEL_MS=1000, CHECK_MS=100;
 let active=false,disabled=false;
-export type ExperimentResult={available:false;reason:string}|{available:true;objects:MediaInput[];durationMs:number};
+export const RENDITION_FAILURE_PHASES=['manifest','media','prepare','convert','inspect','audio','remux','benefit','cleanup'] as const;
+export type RenditionFailurePhase=typeof RENDITION_FAILURE_PHASES[number];
+export type ExperimentResult={available:false;reason:string;failurePhase?:RenditionFailurePhase}|{available:true;objects:MediaInput[];durationMs:number};
+const failurePhase=(value:unknown):RenditionFailurePhase|undefined=>typeof value==='string'&&RENDITION_FAILURE_PHASES.includes(value as RenditionFailurePhase)?value as RenditionFailurePhase:undefined;
 type WorkerLike=Pick<Worker,'postMessage'|'terminate'|'addEventListener'|'removeEventListener'>;
 type Timers={setTimeout:typeof setTimeout;clearTimeout:typeof clearTimeout;setInterval:typeof setInterval;clearInterval:typeof clearInterval};
 const timers:Timers={setTimeout,clearTimeout,setInterval,clearInterval};
@@ -70,10 +73,10 @@ export function createClipRenditionExperiment(factory:()=>WorkerLike,options:{no
     factoryStarted=true;worker=factory();
     onMessage=(event:MessageEvent)=>{
      if(settled)return;const msg=event.data;
-     if(msg?.type==='fatal'){finish({available:false,reason:'worker-unsettled'},true);return}
+     if(msg?.type==='fatal'){const phase=failurePhase(msg.failurePhase);finish({available:false,reason:'worker-unsettled',...(phase?{failurePhase:phase}:{})},true);return}
      if(cancelling){if(msg?.type==='cancelled')finish({available:false,reason:'cancelled'});return}
      if(!safeCurrent()||input.signal.aborted){cancel('cancelled');return}
-     if(msg?.type==='unavailable'){finish({available:false,reason:'unavailable'});return}
+     if(msg?.type==='unavailable'){const phase=failurePhase(msg.failurePhase);finish({available:false,reason:'unavailable',...(phase?{failurePhase:phase}:{})});return}
      try{
       if(msg?.type!=='result'||!validOutput(msg,parent)){finish({available:false,reason:'invalid-result'},true);return}
       finish({available:true,objects:msg.objects,durationMs:msg.durationMs});

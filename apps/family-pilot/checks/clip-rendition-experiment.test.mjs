@@ -110,12 +110,20 @@ test('worker entry distinguishes uncertain initialization failure from a settled
  const manifest=new TextEncoder().encode(JSON.stringify({version:'semk2-clip-manifest/1',roomId,sourceKey,clipId,objects}));
  const md=await desc(manifest,{kind:'init',track:'muxed',sequence:0,mediaStartMs:0,durationMs:0,mime:'application/vnd.same-end.clip+json',codecConfigId:'clip-manifest/1'});
  const parent=await api.signClipCard({type:'clip-card',version:'semk2-clip/1',roomId,sourceKey,clipId,caption:'moment',issuedAtMs:now,expiresAtMs:now+120000,durationMs:1000,totalBytes:7,objectCount:2,manifest:md},identity.privateKey);
- for(const [simulate,expected] of [['fail','fatal'],['complete','unavailable']]){
+ for(const [simulate,expected,phase] of [['fail','fatal','prepare'],['complete','unavailable','benefit']]){
   let resolveMessage;const posted=new Promise(resolve=>{resolveMessage=resolve}),scope={onmessage:null,postMessage:resolveMessage};
   const context={self:scope,crypto:webcrypto,TextEncoder,TextDecoder,AbortController,DOMException,Blob,Buffer,WritableStream,Uint8Array,ArrayBuffer,DataView,atob,btoa,setTimeout,clearTimeout,require:createRequire(import.meta.url),module:{exports:{}},exports:{},conversionCalls:0,simulate};
   runInNewContext(workerBundle.outputFiles[0].text,context);
   scope.onmessage({data:{type:'convert',parent,manifest,parts}});
   let timer;const result=await Promise.race([posted,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('worker entry did not settle')),2000)})]).finally(()=>clearTimeout(timer));
-  assert.equal(context.conversionCalls,1,`pre-conversion failure: ${context.workerDiagnostic??'unknown'}`);assert.equal(result.type,expected,`worker diagnostic: ${context.workerDiagnostic??'none'}`);
+  assert.equal(context.conversionCalls,1,`pre-conversion failure: ${context.workerDiagnostic??'unknown'}`);assert.equal(result.type,expected,`worker diagnostic: ${context.workerDiagnostic??'none'}`);assert.equal(result.failurePhase,phase);
  }
+});
+
+
+test('only allowlisted worker failure phases reach the caller',async()=>{
+ const f=await fixture(),one=f.owner.convert(f.input),worker=f.workers[0];worker.emit('message',{type:'unavailable',failurePhase:'audio',message:'private'});
+ assert.deepEqual(await one,{available:false,reason:'unavailable',failurePhase:'audio'});
+ const two=f.owner.convert(f.input),worker2=f.workers[1];worker2.emit('message',{type:'fatal',failurePhase:'unexpected/source'});
+ assert.deepEqual(await two,{available:false,reason:'worker-unsettled'});assert.equal((await f.owner.convert(f.input)).reason,'disabled');
 });
