@@ -1,0 +1,20 @@
+# ADR-048: Isolated lower-rate audio source experiment
+
+Status: experimental source only; not wired into live rooms or deployed.
+
+## Decision
+
+Keep the existing AAC 96 kbit/s capture and live-audio protocol intact. Prepare one optional AAC 32 kbit/s mono encoder from clones of the same timestamped PCM samples, without recapture. The intended integration is per viewer in one mixed-capacity room; a global downgrade to the weakest viewer does not meet the goal in [ADR 041](041-audio-first-goal-pyramid.md).
+
+The isolated source preserves the actual sample rate when supported and checks the native encoder and decoder configurations. Its synchronous tap cannot throw into or await the primary publisher. Serialized backpressure, a 64-sample/two-MiB estimated clone-payload ceiling and a five-second age ceiling bound optional work. These limits do not establish total native memory or CPU usage. Each clone remains owned until its actual encoder operation settles. Failure disables the optional source and does not establish that the primary is healthy.
+
+The existing streaming remuxer exposes a separate `whenCleanup` result. Its earlier `whenSettled` still describes the media state. Actual startup, writes, finalization, cancellation and consumer promises are tracked; a deadline alone cannot make them settled. The optional source joins those operations, handles late startup after cancellation, and reports cleanup as unverified if work or output state remains unknown. Source lifecycle tests cover held work, late startup, rejected cancellation, held consumers and observer isolation.
+
+## Qualification sequence
+
+1. Use finite, shared timestamped non-silent PCM to encode both profiles in a real supported browser. Retain actual configurations, init/media bytes, packet counts, source mappings and independently decoded PCM. Measure savings rather than inferring them from the target rate.
+2. Prove a source-clock-aligned native transition in both directions, including priming and edit-list offsets, while retaining useful current audio until the target is ready. Matching fragment sequence numbers or independently rebasing outputs to zero is insufficient.
+3. Add negotiated signed per-profile metadata and viewer selection only after those foundations pass independent review. Account for metadata and competing traffic; unused heads must not erase the payload saving.
+4. Qualify mixed-capacity peers, failure/recovery, pause/mute intent, bounded source/receiver resource use, exact release identity and public behavior. Keep actual listening, physical devices, separate networks, a whole event and owner acceptance separate.
+
+The current experiment does not pass GP-RENDITION, GP-AUDIO, GP-EXTRAS or the full event goal. The native proof, safe handover, room integration and deployment remain pending. Programme media must stay peer-to-peer; this introduces no HTTP media path.

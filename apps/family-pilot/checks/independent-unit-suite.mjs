@@ -28,6 +28,7 @@ export const independentUnitFiles = [
   'encoder-profile-guard.test.mjs',
   'avc-lower-level-muxer.test.mjs',
   'streaming-audio.test.mjs',
+  'live-audio-rendition-source.test.mjs',
   'audio-mp4-timing.test.mjs',
   'video-mp4-timing.test.mjs',
   'piece-window.test.mjs',
