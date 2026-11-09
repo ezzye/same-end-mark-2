@@ -86,8 +86,17 @@ export function createLiveAudioRoom(o: Options) {
             throw Error('Old audio epoch');
         if (head) {
             if (candidate.epochId === head.epochId) {
-                if (candidate.sequence <= head.sequence || candidate.issuedAtMs < head.issuedAtMs || head.state !== 'running' || !same(candidate.map, head.map) || !same(candidate.init, head.init))
-                    throw Error('Stale or inconsistent audio head');
+                // Keep the rejection order and rules explicit without disclosing head contents.
+                if (candidate.sequence <= head.sequence)
+                    throw Error('Audio head rejected: sequence');
+                if (candidate.issuedAtMs < head.issuedAtMs)
+                    throw Error('Audio head rejected: clock');
+                if (head.state !== 'running')
+                    throw Error('Audio head rejected: state');
+                if (!same(candidate.map, head.map))
+                    throw Error('Audio head rejected: mapping');
+                if (!same(candidate.init, head.init))
+                    throw Error('Audio head rejected: initialization');
                 const prior = new Map(head.media.map(d => [d.sequence, d]));
                 for (const d of candidate.media) {
                     const old = prior.get(d.sequence);
