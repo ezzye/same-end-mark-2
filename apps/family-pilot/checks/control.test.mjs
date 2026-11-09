@@ -14,7 +14,24 @@ function request(f,host,origin){return new Promise((resolve,reject)=>{const req=
 
 test('trusted Host and Origin; test mode limited to loopback; public mode requires secret',async()=>{assert.throws(()=>createControlServer({testMode:false,iceServers:[]}),/SECRET/);const f=await fixture();try{assert.equal(await request(f,'attacker.invalid','http://attacker.invalid'),403);assert.equal(await request(f,`localhost:${f.port}`,`http://localhost:${f.port}`),200);assert.equal(await request(f,`127.0.0.1:${f.port}`,'http://attacker.invalid'),403);}finally{await f.end()}const publicF=await fixture({testMode:false,createSecret:key});try{assert.equal((await create(publicF)).status,403);let r=await fetch(publicF.base+'/api/rooms',{method:'POST',headers:{'x-create-key':key},body:JSON.stringify({sourceKey})});assert.equal(r.status,201)}finally{await publicF.end()}});
 
-test('room creation quota, pending expiry and capacity recovery',async()=>{const f=await fixture({maxRooms:2,creationLimit:10,pendingTtlMs:40});try{assert.equal((await create(f)).status,201);assert.equal((await create(f)).status,201);assert.equal((await create(f)).status,429);await new Promise(r=>setTimeout(r,60));assert.equal((await create(f)).status,201)}finally{await f.end()}const q=await fixture({creationLimit:1});try{assert.equal((await create(q)).status,201);assert.equal((await create(q)).status,429)}finally{await q.end()}});
+test('room creation quota, pending expiry and capacity recovery',async t=>{
+ // Control Date only; HTTP and cleanup timers continue to run normally.
+ const now=1700000000000;t.mock.timers.enable({apis:['Date'],now});
+ try{
+  const f=await fixture({maxRooms:2,creationLimit:10,pendingTtlMs:40});
+  try{
+   assert.equal((await create(f)).status,201);
+   assert.equal((await create(f)).status,201);
+   assert.equal((await create(f)).status,429);
+   t.mock.timers.setTime(now+39);
+   assert.equal((await create(f)).status,429,'capacity remains reserved before pending expiry');
+   t.mock.timers.setTime(now+40);
+   assert.equal((await create(f)).status,201,'pending expiry releases capacity at the deadline');
+  }finally{await f.end()}
+  const q=await fixture({creationLimit:1});
+  try{assert.equal((await create(q)).status,201);assert.equal((await create(q)).status,429)}finally{await q.end()}
+ }finally{t.mock.timers.reset()}
+});
 
 test('authenticated membership, signaling and head permissions',async()=>{const f=await fixture();try{const {body:room}=await create(f);const [host,hw]=await join(f,room,room.hostToken);assert.equal(hw.role,'host');const joined=receive(host);const [viewer,vw]=await join(f,room,room.viewerToken);assert.equal(vw.role,'viewer');assert.equal((await joined).peer.id,vw.selfId);const signal=receive(host);const candidate={candidate:'candidate:1 1 udp 2122260223 192.0.2.1 5000 typ host generation 0',sdpMid:'0',sdpMLineIndex:0,usernameFragment:'abcd'};viewer.send(JSON.stringify({type:'signal',to:hw.selfId,data:{candidate}}));assert.deepEqual((await signal).data,{candidate});const now=Date.now(),head={version:'semk2-pilot/1',roomId:room.roomId,epochId:'B'.repeat(43),sequence:1,issuedAtMs:now,expiresAtMs:now+10000,ended:false,objects:[],signature:'C'.repeat(86)};const received=receive(viewer);host.send(JSON.stringify({type:'head',head}));assert.equal((await received).head.sequence,1);const closed=once(viewer,'close');viewer.send(JSON.stringify({type:'head',head}));assert.equal((await closed)[0],1008);const invalid=await wsOpen(f);const denied=once(invalid,'close');invalid.send(JSON.stringify({type:'auth',roomId:room.roomId,token:'bad',sourceKey}));assert.equal((await denied)[0],1008)}finally{await f.end()}});
 
