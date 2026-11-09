@@ -22,6 +22,8 @@ export function createClipCardStage(options: Options) {
   let following = true;
   let revealedKey = '';
   let mounted: HTMLElement | undefined;
+  let resizeQueued = false, selectionEpoch = 0;
+  let pendingResize: {epoch:number;key:string;source:string;requestedSource:string|null;target:HTMLElement|undefined} | undefined;
   const document = options.playback.ownerDocument || globalThis.document;
   const viewport = document.defaultView;
   let ownScrollPosition: number | undefined;
@@ -33,7 +35,7 @@ export function createClipCardStage(options: Options) {
   };
   const syncFollowingMedia = () => options.onFollowingMediaChange?.(!!selected && following && options.ready() && !typing() && !options.media.paused && !options.media.ended && !options.media.error);
   const reading = (event: Event) => {
-    if (event.target instanceof Node && options.timeline.contains(event.target)) { following = false; syncFollowingMedia(); }
+    if (event.target instanceof Node && options.timeline.contains(event.target)) { selectionEpoch++; following = false; syncFollowingMedia(); }
   };
   options.timeline.addEventListener('wheel', reading, { passive: true });
   options.timeline.addEventListener('touchmove', reading, { passive: true });
@@ -45,7 +47,7 @@ export function createClipCardStage(options: Options) {
   });
   // Input marks a deliberate scroll even during the gap between clips. Layout
   // anchoring and removal of the finished player must not disable lean-back following.
-  const userScroll = () => { following = false; ownScrollPosition = undefined; syncFollowingMedia(); };
+  const userScroll = () => { selectionEpoch++; following = false; ownScrollPosition = undefined; syncFollowingMedia(); };
   viewport?.addEventListener('wheel', userScroll, { passive: true, capture: true });
   viewport?.addEventListener('touchmove', userScroll, { passive: true, capture: true });
   viewport?.addEventListener('keydown', event => {
@@ -75,6 +77,7 @@ export function createClipCardStage(options: Options) {
   document.addEventListener?.('focusout', () => queueMicrotask(syncFollowingMedia));
 
   function park() {
+    selectionEpoch++;
     selected = undefined;
     revealedKey = '';
     mounted?.classList.remove('card-media-active');
@@ -100,15 +103,34 @@ export function createClipCardStage(options: Options) {
     syncFollowingMedia();
   }
 
+  function correctFollowing() {
+    if (!selected || !following || !options.ready() || typing() || document.hidden || document.fullscreenElement || !viewport || viewport.scrollY !== lastObservedScrollY || options.media.paused || options.media.ended || options.media.error) return;
+    const rect=options.media.getBoundingClientRect(), height=rect.bottom-rect.top, bounds=readableViewport(options.timeline);
+    if (Number.isFinite(rect.top) && Number.isFinite(rect.bottom) && height>0 && height<=bounds.height-4 && (rect.top<bounds.top-VIEWPORT_EDGE_TOLERANCE_PX || rect.bottom>bounds.bottom+VIEWPORT_EDGE_TOLERANCE_PX)) reveal();
+  }
+  viewport?.addEventListener('resize',()=>{
+    if (!selected || !following || !options.ready() || typing() || document.hidden || document.fullscreenElement || options.media.paused || options.media.ended || options.media.error || !viewport.requestAnimationFrame) return;
+    pendingResize={epoch:selectionEpoch,key:key(selected),source:options.media.currentSrc,requestedSource:options.media.getAttribute('src'),target:mounted};
+    if(resizeQueued)return;
+    resizeQueued=true;
+    viewport.requestAnimationFrame(()=>{
+      resizeQueued=false;
+      const pending=pendingResize;pendingResize=undefined;
+      if(!pending||pending.epoch!==selectionEpoch||!selected||key(selected)!==pending.key||mounted!==pending.target||options.media.currentSrc!==pending.source||options.media.getAttribute('src')!==pending.requestedSource)return;
+      correctFollowing();
+    });
+  },{passive:true});
+
   return {
     park,
     follow() { following = true; syncFollowingMedia(); },
-    reading() { following = false; syncFollowingMedia(); },
+    reading() { selectionEpoch++; following = false; syncFollowingMedia(); },
     reveal,
     update(selection: Selection | undefined) {
       if (!selection) { park(); return; }
       const target = options.target(selection);
       if (!target) { park(); return; }
+      if (!selected || key(selected)!==key(selection)) selectionEpoch++;
       selected = { ...selection };
       if (mounted !== target) {
         mounted?.classList.remove('card-media-active');
@@ -121,14 +143,7 @@ export function createClipCardStage(options: Options) {
       syncFollowingMedia();
       if (following && options.ready() && !typing() && !document.fullscreenElement) {
         if (key(selection) !== revealedKey) reveal();
-        else if (viewport && viewport.scrollY === lastObservedScrollY && !options.media.paused && !options.media.ended) {
-          // Reflow can move the same player without a scroll event. A changed
-          // scroll position not yet observed may be an assistive reader action.
-          const rect = options.media.getBoundingClientRect();
-          const height = rect.bottom - rect.top, bounds=readableViewport(options.timeline);
-          if (Number.isFinite(rect.top) && Number.isFinite(rect.bottom) && height > 0 && height <= bounds.height - 4 &&
-              (rect.top < bounds.top - VIEWPORT_EDGE_TOLERANCE_PX || rect.bottom > bounds.bottom + VIEWPORT_EDGE_TOLERANCE_PX)) reveal();
-        }
+        else correctFollowing();
       }
     },
     clear() { park(); following = true; syncFollowingMedia(); },
