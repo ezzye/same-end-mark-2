@@ -30,6 +30,7 @@ export const independentUnitFiles = [
   'streaming-audio.test.mjs',
   'live-audio-rendition-source.test.mjs',
   'mono-audio-sample.test.mjs',
+  'prepared-audio-output.test.mjs',
   'audio-mp4-timing.test.mjs',
   'video-mp4-timing.test.mjs',
   'piece-window.test.mjs',
