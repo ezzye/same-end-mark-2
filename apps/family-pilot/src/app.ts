@@ -33,7 +33,7 @@ import {createDirectorScroll} from './director-scroll';
 import {createClipViewer} from './clip-viewer';
 import {createProgrammeMediaControls, type ClipIdentity} from './programme-media-controls';
 import {createClipCardStage} from './clip-card-stage';
-import {createMediaAnchoring} from './media-anchoring';
+import {createMediaAnchoring,automaticFollowingEligible} from './media-anchoring';
 import {createClipReplayRoom} from './clip-replay-room';
 import {clipPresentation} from './clip-presentation';
 import {createClipStillRoom} from './clip-still-room';
@@ -187,6 +187,7 @@ const clipAudio=$<HTMLAudioElement>('clip-audio-player');
 liveAudio.muted=true;
 const liveSoundEvidence=observeMediaPlaying(liveAudio,()=>renderBroadcastSound());
 const earlierSoundEvidence=observeMediaPlaying(clipAudio,()=>renderBroadcastSound());
+let refreshAutomaticAnchoring=()=>{};
 const programme=createProgrammePlayback({ports:{
  live:{mute:value=>programmeMute(liveAudio,value,true),pause:()=>liveAudioViewer?.pause({keepLatest:programme.state.intent!=='paused'}),play:()=>{if(!liveAudioViewer)throw Error('Waiting for live sound');return liveAudioViewer.play()},seekLatest:()=>{const ranges=liveAudio.buffered;if(ranges.length){const end=ranges.end(ranges.length-1);liveAudio.currentTime=liveReturnPosition(ranges.start(ranges.length-1),end)}}},
  video:{mute:value=>programmeMute(clipVideo,value),pause:()=>clipVideo.pause(),play:()=>clipVideo.play()},
@@ -211,6 +212,7 @@ function finishedClipStatus(reason:'ended'|'error'|'skipped'|undefined, liveEnde
  return role==='viewer'?liveEnded?`${text} Shared sound has ended.`:`${text} Use Back to live to follow current sound.`:text;
 }
 function renderProgramme() {
+    refreshAutomaticAnchoring();
     directorScroll.layout(writeProgramme);
 }
 function writeProgramme() {
@@ -317,7 +319,7 @@ function requestTimelineClip(id:string,action:'get'|'play'|'skip',presentation?:
 
 
 const mediaAnchoring=createMediaAnchoring($('session-panel'));
-const videoFollowing=mediaAnchoring.owner('video'),audioFollowing=mediaAnchoring.owner('audio');
+const videoFollowing=mediaAnchoring.owner('video'),audioFollowing=mediaAnchoring.owner('audio'),automaticFollowing=mediaAnchoring.automatic('automatic');
 const composerScrollReserve=createComposerScrollReserve([$('chat-text'),$('chat-name')],$('room-rail'));
 createRoomComposerLayout($('room-composer'),{write:change=>directorScroll.write(change)});
 const clipStage=createClipCardStage({
@@ -525,6 +527,7 @@ const director=createStreamDirector({
  released:()=>viewer.wakeAutomatic(),
 });
 let readingVideoFocus=false;
+refreshAutomaticAnchoring=()=>automaticFollowing.update(automaticFollowingEligible({viewer:role==='viewer'&&roomProfile===CHAT_ROOM_PROFILE,connected:ws?.readyState===WebSocket.OPEN&&hasUsablePeer(),visible:!document.hidden,reading:readingVideoFocus,enabled:viewer.enabled,highlights:viewer.mode==='highlights',suspended:viewer.suspended,userPaused:viewer.userPaused,manual:viewer.hasManualIntent||programme.state.intent==='manual'||programme.state.selection?.origin==='manual',programmePaused:programme.state.intent==='paused'}));
 type FollowingTrace={seq:number;at:number;reason:string;reading:boolean;focusManaged:boolean;focused:'clip'|'replay'|'none';focusSerial:number;directorArmed:boolean;directorWaiting:boolean;callbackPhase:string;windowY?:number;timelineY?:number;windowDelta?:number;timelineDelta?:number;windowOwned?:boolean;timelineOwned?:boolean};
 const followingTrace:FollowingTrace[]=[];
 let followingSerial=0,followingTransitionCount=0,followingDropped=0,followingErrors=0;
@@ -555,6 +558,7 @@ function traceFollowing(reason:string,detail:Partial<Pick<FollowingTrace,'window
  });
 }
 function vetoFollowing(reason:string){
+ automaticFollowing.veto();
  let wasArmed=false;followingDiagnostic(()=>{if(config?.testMode)wasArmed=director.armed});
  director.veto();
  followingDiagnostic(()=>{if(wasArmed){lastDirectorReason=reason;traceFollowing(reason)}});
@@ -599,7 +603,7 @@ function beginReadingVideo(deliberate=false,reason='reading'){
   videoFocus.adopt(target);
   if(!document.hidden&&!videoFocusHeld())applyVideoFocus(target);
  }
- readingVideoFocus=true;director.veto();
+ readingVideoFocus=true;automaticFollowing.veto();director.veto();
  followingDiagnostic(()=>{if(config?.testMode)lastDirectorReason=reason});
  clipStage.reading();if(changed)traceFollowing(reason);updateVideoFocus(deliberate);
 }
@@ -614,7 +618,7 @@ function observeVideoScroll(windowY:number,timelineY:number){
 }
 focusView?.addEventListener('scroll',()=>observeVideoScroll(focusView.scrollY,focusTimeline.scrollTop),{passive:true,capture:true});
 focusView?.addEventListener('resize',()=>updateVideoFocus(),{passive:true});
-document.addEventListener?.('visibilitychange',()=>{if(document.hidden)beginReadingVideo(false,'reading-hidden');else updateVideoFocus()});
+document.addEventListener?.('visibilitychange',()=>{if(document.hidden)beginReadingVideo(false,'reading-hidden');else updateVideoFocus();refreshAutomaticAnchoring()});
 document.addEventListener?.('fullscreenchange',()=>updateVideoFocus());
 document.addEventListener?.('focusin',event=>{const target=event.target as HTMLElement|null;if(target?.matches?.('button,a,summary')&&target.closest?.('#room-timeline'))videoControlHold.arm();updateVideoFocus()});
 for(const kind of ['pointerdown','keydown'] as const)document.addEventListener?.(kind,event=>{const target=event.target as HTMLElement|null;if(target?.matches?.('button,a,summary')&&target.closest?.('#room-timeline'))videoControlHold.arm()},true);
@@ -737,13 +741,14 @@ async function startTranscript(source:TranscriptSource){
 function transcriptStatus(text:string){transcriptActivityStatus=text;renderTranscriptStatus()}
 function renderTranscriptStatus(){const el=$('transcript-status');if(el)el.textContent=transcriptActivityStatus+(transcriptActive&&transcriptPublicationStatus?' '+transcriptPublicationStatus:'')}
 function stopWatching(){
- director.reset();followingDiagnostic(()=>{if(config?.testMode)lastDirectorReason='watch-stop'});
+ automaticFollowing.veto();director.reset();followingDiagnostic(()=>{if(config?.testMode)lastDirectorReason='watch-stop'});
  if(audioPlayer.origin==='auto')audioPlayer.stop();
  $<HTMLInputElement>('stream-video-auto').checked=false;
  viewer.stop();if(programmeVideoToken)programme.clearVisual(programmeVideoToken);traceFollowing('watch-stop');
  clipStage.park();
 }
 function startStreamWatching(){
+ automaticFollowing.update(false);automaticFollowing.rearm();
  director.rearm();followingDiagnostic(()=>{if(config?.testMode)lastDirectorReason='watch-start'});
  if(!role||roomProfile!==CHAT_ROOM_PROFILE)return;
  if(programme.state.intent==='paused'&&!explicitProgrammePause)programme.backToLive();
@@ -751,7 +756,7 @@ function startStreamWatching(){
  $<HTMLInputElement>('stream-video-auto').checked=true;
  clipStage.follow();
  if(viewer.enabled)viewer.resume();else viewer.start('highlights');
- traceFollowing('watch-start');
+ refreshAutomaticAnchoring();traceFollowing('watch-start');
  const latest=replays.list().at(-1);
  if(latest){viewer.replay(latest);pictures.showReplay(latest.clipId);}
  if(!clips.list().length)streamStatus('Waiting for the sharer’s first short video. Clips will play in their cards. Live sound has its own control above.');
@@ -778,7 +783,7 @@ function adaptStreamMedia(){
  for(const card of candidates)if(card!==matching&&audioPlayer.selectAutomatic(card.clipId))break;
 }
 function renderClips(){
- directorScroll.layout(writeClips);
+ refreshAutomaticAnchoring();directorScroll.layout(writeClips);
 }
 function writeClips(){
  $('story-capture-bar')?.classList.toggle('hidden',!moments.active);const momentStart=$<HTMLButtonElement>('moments-start');if(momentStart)momentStart.disabled=moments.active||rounds.active||!!clipCapture||clips.busy||!matchCurrent();$('moments-stop')?.classList.toggle('hidden',!moments.active);
@@ -810,7 +815,7 @@ $('moments-stop-global').onclick=()=>moments.stop('Match story recording stopped
 $('moments-stop').onclick=()=>moments.stop('Match story recording stopped. Earlier shared clips remain available until they expire.');
 $('clip-still-opt-in').onchange=()=>clipStillController.enable($<HTMLInputElement>('clip-still-opt-in').checked);
 $('clip-pictures-auto').onchange=()=>pictures.enableAuto($<HTMLInputElement>('clip-pictures-auto').checked);
-$('watch-start').onclick=()=>{const state=programme.state,wasExplicitPause=explicitProgrammePause;explicitProgrammePause=false;if(state.intent==='paused'&&wasExplicitPause){if(state.selection?.finished&&!audioPlayer.ownsPlayback&&!viewer.selection){viewer.releaseManualHold();programme.backToLive();startStreamWatching()}else programme.resume();return}if(!audioPlayer.ownsPlayback&&!viewer.selection&&state.selection?.finished){viewer.releaseManualHold();programme.backToLive()}else if(state.intent==='paused'||state.blocked)programme.resume();if(audioPlayer.ownsPlayback){director.rearm();audioPlayer.resume()}else startStreamWatching()};
+$('watch-start').onclick=event=>{const state=programme.state,wasExplicitPause=explicitProgrammePause;explicitProgrammePause=false;if(state.intent==='paused'&&wasExplicitPause){if(event.isTrusted){automaticFollowing.update(false);automaticFollowing.rearm()}if(state.selection?.finished&&!audioPlayer.ownsPlayback&&!viewer.selection){viewer.releaseManualHold();programme.backToLive();startStreamWatching()}else programme.resume();refreshAutomaticAnchoring();return}if(!audioPlayer.ownsPlayback&&!viewer.selection&&state.selection?.finished){viewer.releaseManualHold();programme.backToLive()}else if(state.intent==='paused'||state.blocked)programme.resume();if(audioPlayer.ownsPlayback){director.rearm();audioPlayer.resume()}else startStreamWatching()};
 $('audio-resume').onclick=()=>{director.rearm();audioStage.follow();audioPlayer.resume();audioStage.reveal()};
 $('audio-stop').onclick=()=>{explicitProgrammePause=true;programme.pause();if(programmeAudioToken)programme.skipClip(programmeAudioToken);audioPlayer.stop('Audio stopped.')};
 $('stream-audio-jump').onclick=()=>{director.rearm();audioStage.reveal()};
@@ -854,8 +859,9 @@ function followLatestStream(){
  // Latest restores following, without granting permission to unpause or replace
  // a manual selection. Adopt cancels the focus timer without clearing a player.
  readingVideoFocus=false;
+ automaticFollowing.update(false);automaticFollowing.rearm();
  videoFocus.adopt(undefined);
- viewer.followLatest();
+ viewer.followLatest();refreshAutomaticAnchoring();
  director.rearm();
  followingDiagnostic(()=>{if(config?.testMode)lastDirectorReason='follow-latest'});
  directorScroll.layout(()=>{clipStage.follow();audioStage.follow()});
@@ -864,7 +870,7 @@ function followLatestStream(){
  traceFollowing('follow-latest');
 }
 $('timeline-latest').addEventListener('click',followLatestStream);
-$('watch-stop').onclick=()=>{explicitProgrammePause=true;director.veto();programme.pause();if(audioPlayer.hasReleasedAutomatic)audioPlayer.stop();updateVideoFocus()};
+$('watch-stop').onclick=()=>{automaticFollowing.veto();explicitProgrammePause=true;director.veto();programme.pause();if(audioPlayer.hasReleasedAutomatic)audioPlayer.stop();updateVideoFocus()};
 const videoPauseCurrent=$<HTMLButtonElement>('watch-pause-current');if(videoPauseCurrent)videoPauseCurrent.onclick=()=>{director.veto();videoPlayingEvidence=undefined;programme.pauseVisual();streamStatus('Picture paused. Press Play this clip to continue.')};
 const audioPauseCurrent=$<HTMLButtonElement>('audio-pause-current');if(audioPauseCurrent)audioPauseCurrent.onclick=()=>{explicitProgrammePause=true;director.veto();programme.pause();if(audioPlayer.hasReleasedAutomatic)audioPlayer.stop();else audioPlayer.pause()};
 $('watch-resume').onclick=()=>{director.rearm();audioPlayer.stop();clipStage.follow();viewer.resume();clipStage.reveal()};
@@ -909,6 +915,7 @@ function message(text:string,error=false){const e=$('message');e.textContent=tex
 function failure(error:unknown){lastError=error instanceof Error?error.message:'The operation failed';message(lastError,true)}
 function send(value:unknown){if(ws?.readyState!==WebSocket.OPEN)throw Error('The room coordinator is unavailable');ws.send(JSON.stringify(value))}
 function display(){
+ refreshAutomaticAnchoring();
  const setting=$<HTMLSelectElement>('picture-preset');if(setting)setting.disabled=uiBusy||role==='host';
  const connected=[...peerStates.values()].filter(s=>s==='connected').length;
  $('connection-state').textContent=connected?`${connected} peer connection${connected===1?'':'s'}`:'Finding a usable peer path';
@@ -975,7 +982,7 @@ async function connectRoom(info:{roomId:string;token:string;sourceKey:string;pro
   signal.addEventListener('abort',abortJoin,{once:true});if(signal.aborted)abortJoin();
   activeSocket.onopen=()=>{if(signal.aborted||generation!==session||ws!==activeSocket){abortJoin();return}opened=true;activeSocket.send(JSON.stringify({type:'auth',roomId,token,sourceKey,forwarding,...(config.roomChatVersion===1?{roomChatVersion:1}:{}),...(newRole==='viewer'&&config.viewerResume&&!config.socketAuth&&joinViewerKey?{viewerSessionKey:joinViewerKey}:{}),...(roomProfile?{profile:roomProfile}:{})}))};
   activeSocket.onerror=()=>{if(ws!==activeSocket)return;if(!joined)joinFailed=true;reject(ticket&&!opened&&!receivedBeforeOpen?new TicketUpgradeError('Cannot reach the private room coordinator'):Error('Cannot reach the private room coordinator'))};
-  activeSocket.onclose=()=>{if(ws!==activeSocket)return;disposeKeepalive();disposeOutgoing();if(!joined)joinFailed=true;if(!joined&&signal.aborted){reject(abortReason(signal));return}if(generation!==session||leaving){reject(new DOMException('Join cancelled','AbortError'));return}if(!joined&&ticket&&!opened&&!receivedBeforeOpen){reject(new TicketUpgradeError('Cannot reach the private room coordinator'));return}if(joined&&newRole==='viewer'&&config.viewerResume)scheduleRecovery();else if(joined&&newRole==='host'&&storyOwner&&moments.active)storyConnection.lost();else message(roomProfile===CHAT_ROOM_PROFILE?'The room connection was interrupted. Leave and start a new room to invite people again.':'The room connection was interrupted. Existing verified playback may continue; use Rejoin live if it stops.',true);reject(Error('The room connection closed'))};
+  activeSocket.onclose=()=>{if(ws!==activeSocket)return;automaticFollowing.update(false);disposeKeepalive();disposeOutgoing();if(!joined)joinFailed=true;if(!joined&&signal.aborted){reject(abortReason(signal));return}if(generation!==session||leaving){reject(new DOMException('Join cancelled','AbortError'));return}if(!joined&&ticket&&!opened&&!receivedBeforeOpen){reject(new TicketUpgradeError('Cannot reach the private room coordinator'));return}if(joined&&newRole==='viewer'&&config.viewerResume)scheduleRecovery();else if(joined&&newRole==='host'&&storyOwner&&moments.active)storyConnection.lost();else message(roomProfile===CHAT_ROOM_PROFILE?'The room connection was interrupted. Leave and start a new room to invite people again.':'The room connection was interrupted. Existing verified playback may continue; use Rejoin live if it stops.',true);reject(Error('The room connection closed'))};
   activeSocket.onmessage=event=>{if(!opened)receivedBeforeOpen=true;void(async()=>{
    if(generation!==session||ws!==activeSocket||membershipBroken||(!joined&&signal.aborted))return;
    const m=JSON.parse(event.data);if(!m||typeof m!=='object'||Array.isArray(m))throw Error('Invalid room message');if(m.type==='error'){lastControlError=m.message==='Control request rejected'?'Control request rejected':'other';throw Error(m.message||'Room request rejected')}
@@ -1177,6 +1184,7 @@ function stopPublishing():Promise<void>{
  return stoppingPublisher;
 }
 async function leave(preserveFeed=false,deleteDisk=false,keepStory=false){
+ if(preserveFeed)automaticFollowing.update(false);else automaticFollowing.veto();
  if(!preserveFeed){localEventProvenance.clear();representationWindow.clear();}
  composerScrollReserve.clear();
  if(preserveFeed)director.cancel();else director.reset();directorScroll.cancel();
