@@ -1,3 +1,4 @@
+import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 // Actual app layout plus production scrolling components on synthetic cards and player.
 // No capture, transfer, decode, screen reader or physical-device claim.
 import assert from 'node:assert/strict';
@@ -14,7 +15,7 @@ const walk=async d=>(await readdir(d,{recursive:true,withFileTypes:true})).filte
 const bounded=async(p,label,ms=20000)=>{let t;try{return await Promise.race([p,new Promise((_,reject)=>{t=setTimeout(()=>reject(Error(label+' deadline')),ms)})])}finally{clearTimeout(t)}};
 let server,owner,audit,before,after,files,failure,stage='setup',bundleHash;const contexts=[],pages=[],errors=[],checks={},observations={};
 try{
- files=[...new Set([...await walk('src'),...await walk('dist'),...await walk('infra'),...(await readdir('.')).filter(x=>x.endsWith('.mjs')||x.endsWith('.mts')),'index.html','package-lock.json','checks/card-look-geometry-browser.mjs','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',process.execPath,executablePath])];
+ files=[...new Set([...await walk('src'),...await walk('dist'),...await walk('infra'),...(await readdir('.')).filter(x=>x.endsWith('.mjs')||x.endsWith('.mts')),'index.html','package-lock.json','checks/card-look-geometry-browser.mjs',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',process.execPath,executablePath])];
  const hashes=async()=>Object.fromEntries(await Promise.all(files.map(async p=>[p,hash(await readFile(p))])));before=await hashes();
  const bundle=await build({stdin:{contents:"export {createDirectorScroll} from './src/director-scroll';export {captureTimelineScroll,restoreTimelineScroll,scrollTimelineLatest} from './src/timeline-scroll-anchor';export {createClipCardStage} from './src/clip-card-stage';export {createTimelineView} from './src/timeline-view';",resolveDir:process.cwd(),sourcefile:'geometry-fixture.ts',loader:'ts'},bundle:true,format:'iife',globalName:'geometryComponents',platform:'browser',write:false});const script=bundle.outputFiles[0].text;bundleHash=hash(script);
  server=createControlServer({testMode:true,maxPeers:8,iceServers:[]});await bounded(new Promise((resolve,reject)=>{server.server.once('error',reject);server.server.listen(0,'127.0.0.1',resolve)}),'server');const base=`http://127.0.0.1:${server.server.address().port}/`;

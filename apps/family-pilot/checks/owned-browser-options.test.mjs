@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {launchOwnedBrowser,ownedBrowserFlags,validateOwnedBrowserOptions} from './owned-browser.mjs';
+import {launchOwnedBrowser,ownedBrowserFlags,validateOwnedBrowserOptions,createOwnedRuntimeQueue} from './owned-browser.mjs';
 
 const valid={executablePath:'/test/chrome',version:'test',label:'display-test'};
 const flags=options=>ownedBrowserFlags({...validateOwnedBrowserOptions(options),profile:'/private/owned-profile'});
@@ -23,4 +23,12 @@ test('invalid display modes and attempts to override owned flags fail before lau
  for(const headless of [null,0,1,'false',{},[]])await assert.rejects(launchOwnedBrowser({...valid,headless}),/Invalid owned headless option/);
  for(const arg of ['--headless','--headless=new','--user-data-dir=/other','--remote-debugging-address=0.0.0.0','--remote-debugging-port=9222'])await assert.rejects(launchOwnedBrowser({...valid,headless:false,args:[arg]}),/Invalid owned browser options/);
  await assert.rejects(launchOwnedBrowser({...valid,headless:false,autoplayPolicy:'document-user-activation-required',args:['--autoplay-policy=no-user-gesture-required']}),/Invalid owned autoplay policy/);
+});
+
+
+test('default and explicit false and true all provide a serialized ownership queue',async()=>{
+ for(const runtimeAsyncCensus of [validateOwnedBrowserOptions(valid).runtimeAsyncCensus,false,true]){
+  let release;const gate=new Promise(r=>release=r),order=[];const queue=createOwnedRuntimeQueue(runtimeAsyncCensus,{read:async()=>{order.push('read');await gate;return {}},commit:()=>order.push('commit'),onError:()=>assert.fail()});
+  const c=queue.checkpoint('inventory'),m=queue.exclusive(async()=>order.push('measurement'));assert.deepEqual(order,['read']);release();await Promise.all([c,m]);assert.deepEqual(order,['read','commit','measurement']);assert.equal((await queue.close()).error,null);
+ }
 });

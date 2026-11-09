@@ -1,3 +1,4 @@
+import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 // Native app acceptance: one owned browser, generated tab capture and real P2P peers.
 // PILOT_BROWSER and PILOT_VERSION must identify the pinned CFT; PILOT_REPORT is fresh
 // and absolute. Optional PILOT_PUBLIC=1 requires PILOT_DEPLOYMENT_FILE and PILOT_SECRET_FILE.
@@ -16,7 +17,7 @@ try{await access(report);throw Error('report must be fresh')}catch(e){if(e.code!
 const digest=b=>createHash('sha256').update(b).digest('hex');
 if(legacyPath){const st=await stat(legacyPath);assert(st.isFile()&&st.size>0&&st.size<=10*1024*1024,'legacy bundle size unavailable or exceeds 10 MiB')}
 const walk=async d=>(await readdir(d,{recursive:true,withFileTypes:true})).filter(x=>x.isFile()).map(x=>(x.parentPath||x.path)+'/'+x.name);
-const files=[...new Set([...await walk('src'),...await walk('dist'),...(await readdir('.')).filter(x=>x.endsWith('.mjs')||x.endsWith('.mts')),'infra/aws-control.mjs','index.html','package-lock.json','checks/more-images-browser.mjs','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',process.execPath,executablePath,...(legacyPath?[legacyPath]:[])])];
+const files=[...new Set([...await walk('src'),...await walk('dist'),...(await readdir('.')).filter(x=>x.endsWith('.mjs')||x.endsWith('.mts')),'infra/aws-control.mjs','index.html','package-lock.json','checks/more-images-browser.mjs',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',process.execPath,executablePath,...(legacyPath?[legacyPath]:[])])];
 const hashes=async()=>Object.fromEntries(await Promise.all(files.map(async f=>{if(f===legacyPath){const st=await stat(f);assert(st.isFile()&&st.size>0&&st.size<=10*1024*1024,'legacy bundle exceeds bound')}return [f,digest(await readFile(f))]}))),before=await hashes();
 const bound=async(p,label,ms=20000)=>{let timer;try{return await Promise.race([p,new Promise((_,reject)=>timer=setTimeout(()=>reject(Error(label+' deadline')),ms))])}finally{clearTimeout(timer)}};
 const checks={},observations={},errors=[],contexts=[],pages=[];let legacyBytes,legacyRoutes=0;let control,owned,audit,base,secret,stage='setup',failure,after,deadlineExpired=false;

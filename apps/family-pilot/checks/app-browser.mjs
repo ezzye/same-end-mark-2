@@ -1,3 +1,4 @@
+import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 // Three-context synthetic playback regression in an owned browser and local test server.
 // Run after build with PILOT_BROWSER, PILOT_VERSION and a fresh absolute PILOT_REPORT.
 import assert from 'node:assert/strict';
@@ -15,7 +16,7 @@ const bounded=async(p,label,ms=15000)=>{let timer;try{return await Promise.race(
 const contexts=[],pages=[],pageErrors=[],cleanupErrors=[],samples=[],failureStates=[];
 let files,before,after,control,owned,audit,summary,failure,stage='setup',base;
 try{
- files=[...new Set([...await walk('src'),...await walk('dist'),...(await readdir('.')).filter(n=>n.endsWith('.mjs')||n.endsWith('.mts')),'infra/aws-control.mjs','index.html','package-lock.json','checks/app-browser.mjs','checks/owned-resource-browser.mjs','checks/owned-runtime-census.mjs','checks/owned-process-memory.mjs','checks/owned-process-memory.c','checks/owned-memory-admission.mjs','checks/audio-now-memory-diagnostics.mjs','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',executablePath,process.execPath])];
+ files=[...new Set([...await walk('src'),...await walk('dist'),...(await readdir('.')).filter(n=>n.endsWith('.mjs')||n.endsWith('.mts')),'infra/aws-control.mjs','index.html','package-lock.json','checks/app-browser.mjs','checks/owned-resource-browser.mjs','checks/owned-runtime-census.mjs','checks/owned-process-memory.mjs','checks/owned-process-memory.c','checks/owned-memory-admission.mjs','checks/audio-now-memory-diagnostics.mjs',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',executablePath,process.execPath])];
  const hashes=async()=>Object.fromEntries(await Promise.all(files.map(async f=>[f,hash(await readFile(f))])));
  before=await hashes();
  control=createControlServer({testMode:true,maxPeers:8,iceServers:[]});

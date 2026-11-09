@@ -1,3 +1,4 @@
+import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 // Native-browser component evidence only; not P2P, a physical phone, or full-app proof.
 // Run from apps/family-pilot with an owned CFT path/version and a fresh absolute report.
 import assert from 'node:assert/strict';
@@ -10,7 +11,7 @@ import {launchOwnedBrowser} from './owned-browser.mjs';
 const executablePath=process.env.PILOT_BROWSER,version=process.env.PILOT_VERSION,report=process.env.PILOT_REPORT;
 assert(executablePath?.startsWith('/')&&version&&report?.startsWith('/'),'PILOT_BROWSER, PILOT_VERSION and absolute PILOT_REPORT required');
 try{await access(report);throw Error('PILOT_REPORT must be fresh')}catch(e){if(e.code!=='ENOENT')throw e}
-const paths=['src/media-anchoring.ts','src/clip-card-stage.ts','src/timeline-view.ts','src/timeline-scroll-anchor.ts','src/readable-viewport.ts','src/clip-presentation.ts','index.html','checks/media-anchoring-browser.mjs','checks/media-anchoring-fixture.ts','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native-state.mjs','checks/owned-process-native.c','package.json','package-lock.json','node_modules/esbuild/package.json','node_modules/esbuild/lib/main.js',process.execPath];
+const paths=['src/media-anchoring.ts','src/clip-card-stage.ts','src/timeline-view.ts','src/timeline-scroll-anchor.ts','src/readable-viewport.ts','src/clip-presentation.ts','index.html','checks/media-anchoring-browser.mjs','checks/media-anchoring-fixture.ts',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs','checks/owned-process-native-state.mjs','checks/owned-process-native.c','package.json','package-lock.json','node_modules/esbuild/package.json','node_modules/esbuild/lib/main.js',process.execPath];
 const digest=b=>createHash('sha256').update(b).digest('hex');
 const hashes=async()=>Object.fromEntries(await Promise.all([...paths,executablePath].map(async p=>[p,digest(await readFile(p))])));
 const before=await hashes(), cases=[],errors=[];let owned,context,server,audit,after,page,stopCases=false,caseEvidence;

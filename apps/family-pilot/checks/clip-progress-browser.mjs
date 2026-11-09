@@ -1,3 +1,4 @@
+import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 // Generated screen and tone, actual peer transfers, strict browser gesture policy.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
@@ -10,7 +11,7 @@ const executablePath=process.env.PILOT_BROWSER,version=process.env.PILOT_VERSION
 assert(executablePath?.startsWith('/')&&version&&reportPath?.startsWith('/'));
 const digest=x=>createHash('sha256').update(x).digest('hex');
 const walk=async dir=>(await readdir(dir,{recursive:true,withFileTypes:true})).filter(x=>x.isFile()).map(x=>(x.parentPath||x.path)+'/'+x.name);
-const files=[...await walk('src'),...await walk('dist'),...(await readdir('.')).filter(n=>n.endsWith('.mjs')||n.endsWith('.mts')),'infra/aws-control.mjs','index.html','package-lock.json','checks/clip-progress-browser.mjs','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',executablePath,process.execPath];
+const files=[...await walk('src'),...await walk('dist'),...(await readdir('.')).filter(n=>n.endsWith('.mjs')||n.endsWith('.mts')),'infra/aws-control.mjs','index.html','package-lock.json','checks/clip-progress-browser.mjs',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',executablePath,process.execPath];
 const hashes=async()=>Object.fromEntries(await Promise.all(files.map(async n=>[n,digest(await readFile(n))]))),before=await hashes();
 const control=publicMode?undefined:createControlServer({testMode:true,maxPeers:8,iceServers:[]});
 const checks={},errors=[],observations=[],pages=[],contexts=[],failureStates=[];

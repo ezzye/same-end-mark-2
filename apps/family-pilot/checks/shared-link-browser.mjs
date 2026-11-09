@@ -17,6 +17,7 @@ const appImport=path=>import(pathToFileURL(resolve(appRoot,path)).href);
 const {createControlServer}=await appImport('server.mjs');
 const {PAGE_ASSETS}=await appImport('photo-assets.mjs');
 const {launchOwnedBrowser}=await appImport('checks/owned-browser.mjs');
+const {OWNED_RESOURCE_INPUTS}=await appImport('checks/owned-resource-inputs.mjs');
 const {createLifecycleFence}=await appImport('checks/owned-lifecycle-fence.mjs');
 const {createOwnedMemorySampler}=await appImport('checks/owned-process-memory.mjs');
 const {admitOwnedMemory}=await appImport('checks/owned-memory-admission.mjs');
@@ -42,7 +43,7 @@ const sourceRoot=resolve(appRoot,'../..'),freezePath=process.env.PILOT_SHARED_LI
 if(!freezePath?.startsWith('/'))throw Error('Root-generated frozen input manifest required');
 const freezeBytes=await readFile(freezePath);if(freezeBytes.byteLength>50*1024*1024||sha(freezeBytes)!==review.freezeManifestSha256)throw Error('Frozen input manifest does not match review');
 const frozenInputs=JSON.parse(freezeBytes.toString('utf8')),inputEntries=Object.entries(frozenInputs);
-const mandatoryInputs=['dist/app.js','index.html','src/clip-contract.ts','src/live-audio-contract.ts','server.mjs','font-assets.mjs','checks/owned-lifecycle-fence.mjs','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-memory.mjs','checks/owned-process-memory.c','checks/owned-process-native.c','checks/owned-runtime-census.mjs','checks/owned-process-native-state.mjs','checks/owned-memory-admission.mjs','checks/audio-now-memory-diagnostics.mjs'].map(name=>'apps/family-pilot/'+name);
+const mandatoryInputs=[...new Set(['dist/app.js','index.html','src/clip-contract.ts','src/live-audio-contract.ts','server.mjs','font-assets.mjs','checks/owned-lifecycle-fence.mjs',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs','checks/owned-process-memory.mjs','checks/owned-process-memory.c','checks/owned-process-native.c','checks/owned-runtime-census.mjs','checks/owned-process-native-state.mjs','checks/owned-memory-admission.mjs','checks/audio-now-memory-diagnostics.mjs'])].map(name=>'apps/family-pilot/'+name);
 if(inputEntries.length<mandatoryInputs.length||inputEntries.length>100000||mandatoryInputs.some(name=>!Object.hasOwn(frozenInputs,name)))throw Error('Incomplete root-generated candidate/runtime manifest');
 async function inputFreezeMatches(){for(const [name,expected] of inputEntries){if(typeof name!=='string'||name.startsWith('/')||name.split('/').some(part=>part==='..')||typeof expected!=='string'||!/^[a-f0-9]{64}$/.test(expected)||sha(await readFile(resolve(sourceRoot,name)))!==expected)return false}return true}
 if(!await inputFreezeMatches())throw Error('Frozen input hashes do not match');
@@ -150,7 +151,7 @@ try{
  assert(executablePath?.startsWith('/')&&version&&reportPath?.startsWith('/'),'absolute browser and report paths plus exact browser version required');
  assert(/^[a-f0-9]{64}$/.test(review.browserSha256??'')&&sha(await readFile(executablePath))===review.browserSha256,'reviewed browser hash required');
  mark('resource-preflight');
- samplerCreation=createOwnedMemorySampler();try{sampler=await cap(samplerCreation,20000)}catch(error){lateSamplerCleanup=samplerCreation.then(x=>x.close()).then(()=>true,()=>false);failResource('memory sampler setup unavailable or timed out');throw error}
+ samplerCreation=createOwnedMemorySampler();try{sampler=await cap(samplerCreation,20000)}catch(error){lateSamplerCleanup=samplerCreation.then(async x=>{try{await x.close();return true}finally{resources.provenance=x.provenance()}}).catch(()=>false);failResource('memory sampler setup unavailable or timed out');throw error}
  resources.provenance=sampler.provenance();try{resources.preflight=await cap(sampler.system(),6000)}catch(error){failResource('system preflight unavailable or timed out');throw error}
  const preflightFailure=systemFailure(resources.preflight)||systemFailure(resources.preflight?.laterSample);if(preflightFailure){failResource(preflightFailure);throw Error('resource stop: '+preflightFailure)}
  mark('prepare');
@@ -419,7 +420,7 @@ finally{
 
  if(owned)try{audit=await cleanupCap(owned.close(),55000);cleanup.browser=!!audit?.passed;if(!audit?.passed)errors.push('owned browser cleanup unverified')}catch{errors.push('owned browser cleanup failed')}
  else if(lateBrowserCleanup)try{cleanup.browser=await cleanupCap(lateBrowserCleanup,55000);if(!cleanup.browser)errors.push('late browser cleanup unverified')}catch{errors.push('late browser cleanup unverified')}
- if(sampler)try{await cleanupCap(sampler.close(),12000);cleanup.sampler=true}catch{errors.push('memory sampler cleanup failed')}
+ if(sampler)try{await cleanupCap(sampler.close(),12000);cleanup.sampler=true;resources.provenance=sampler.provenance()}catch{errors.push('memory sampler cleanup failed')}finally{resources.provenance=sampler.provenance()}
  else if(lateSamplerCleanup)try{cleanup.sampler=await cleanupCap(lateSamplerCleanup,30000);if(!cleanup.sampler)errors.push('late sampler cleanup unverified')}catch{errors.push('late sampler cleanup unverified')}
  if(control)try{await cleanupCap(control.close());cleanup.server=cleanup.stageSettled;if(!cleanup.server){void waitStages().then(()=>control.close()).catch(()=>{});errors.push('server cleanup unverified after unsettled work')}}catch{void waitStages().then(()=>control.close()).catch(()=>{});errors.push('local server cleanup failed')}
  try{checks.inputFreeze=await inputFreezeMatches();if(!checks.inputFreeze)errors.push('frozen inputs changed during the run')}catch{checks.inputFreeze=false;errors.push('frozen input verification unavailable')}

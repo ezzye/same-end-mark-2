@@ -1,3 +1,4 @@
+import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 // Real IndexedDB acceptance in an owned browser; synthetic signed objects only.
 // Run from apps/family-pilot with absolute PILOT_BROWSER and fresh PILOT_REPORT,
 // plus exact PILOT_VERSION. No programme capture, provider call or public site.
@@ -11,7 +12,7 @@ const executablePath=process.env.PILOT_BROWSER,version=process.env.PILOT_VERSION
 assert(executablePath?.startsWith('/')&&version&&reportPath?.startsWith('/'));
 const files=[...(await readdir('src',{recursive:true})).filter(n=>n.endsWith('.ts')).map(n=>'src/'+n),
   'server.mjs','index.html','package-lock.json','checks/rolling-clip-storage-browser.mjs',
-  'checks/fixtures/rolling-clip-storage.ts','checks/owned-browser.mjs','checks/owned-browser-safety.mjs',
+  'checks/fixtures/rolling-clip-storage.ts',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs',
   'checks/owned-process-native.c','checks/owned-process-native-state.mjs',executablePath,process.execPath];
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const hashes=async()=>Object.fromEntries(await Promise.all(files.map(async f=>[f,hash(await readFile(f))])));

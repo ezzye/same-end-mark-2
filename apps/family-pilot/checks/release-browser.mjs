@@ -1,3 +1,4 @@
+import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 import {publicAppAssets,allowedPublicRequest} from './public-app-assets.mjs';
 // Production-control smoke with real capture of a named generated tab only.
 // Gate: at least 10 of 12 foreground 2s intervals with simultaneous A/V progress,
@@ -72,7 +73,7 @@ const notices = await Promise.all(['@noble/curves','@noble/hashes'].map(async na
 const cleanBuild=await build({entryPoints:['src/app.ts'],bundle:true,platform:'browser',format:'iife',write:false,target:['chrome120','safari17'],sourcemap:false,metafile:true,banner:{js:notices.join('\n')}});
 assert.equal(hash(cleanBuild.outputFiles[0].contents),assetHashes[publicAssets.appPath],'Deployed asset differs from clean source build');
 virtualInputs=Object.keys(cleanBuild.metafile.inputs).filter(path=>path.startsWith('(disabled):')).sort();
-inputs=[...new Set([...Object.keys(cleanBuild.metafile.inputs).filter(path=>!path.startsWith('(disabled):')),'index.html','dist/app.js','build.mjs','font-assets.mjs','photo-assets.mjs',...Object.keys(PHOTO_ASSETS).flatMap(path=>['assets'+path,'dist'+path]),...fontPaths.flatMap(path=>['assets'+path,'dist'+path]),'checks/release-browser.mjs','checks/public-app-assets.mjs','scripts/prepare-pages.mjs','asr-assets.mjs','infra/frontend-origins.mjs','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',executablePath,process.execPath])];
+inputs=[...new Set([...Object.keys(cleanBuild.metafile.inputs).filter(path=>!path.startsWith('(disabled):')),'index.html','dist/app.js','build.mjs','font-assets.mjs','photo-assets.mjs',...Object.keys(PHOTO_ASSETS).flatMap(path=>['assets'+path,'dist'+path]),...fontPaths.flatMap(path=>['assets'+path,'dist'+path]),'checks/release-browser.mjs','checks/public-app-assets.mjs','scripts/prepare-pages.mjs','asr-assets.mjs','infra/frontend-origins.mjs',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',executablePath,process.execPath])];
 beforeHashes=await inputHashes();
 } catch(error) {
  const result={passed:false,stage:'asset-preflight',failureType:error?.name||'Error',reason:String(error?.message||'asset or configuration preflight failed').split(/[\r\n]/,1)[0].replace(/(?:https?|wss?):\/\/[^\s)]+/gi,'[URL]').replace(/\b[A-Za-z0-9_-]{43,}\b/g,'[redacted]').slice(0,240),assetHashes:assetHashes??null,cleanupPassed:true,browserAudit:null};

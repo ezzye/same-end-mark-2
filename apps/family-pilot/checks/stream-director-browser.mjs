@@ -1,3 +1,4 @@
+import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 // PROVISIONAL synthetic component geometry only: simulated director wiring, not app/P2P.
 // Root runs the pinned owned CFT. Requires PILOT_BROWSER, PILOT_VERSION and fresh absolute PILOT_REPORT.
 import assert from 'node:assert/strict';
@@ -10,7 +11,7 @@ const executablePath=process.env.PILOT_BROWSER,version=process.env.PILOT_VERSION
 const diagnosticCases=['focused-composer-wheel-then-typing-priority','queued-wheel-input-order','reader-anchor-lifecycle','reader-stage-reflow','synthetic-wheel-input-scroll','focused-transcript-growth'];assert(!caseFilter||diagnosticCases.includes(caseFilter),'unknown diagnostic case');
 assert(executablePath?.startsWith('/')&&version&&report?.startsWith('/'),'pinned browser/version and fresh absolute report required');
 try{await access(report);throw Error('report exists')}catch(e){if(e.code!=='ENOENT')throw e}
-const hash=b=>createHash('sha256').update(b).digest('hex'),paths=['src/stream-director.ts','src/stream-director-policy.ts','src/director-scroll.ts','src/clip-picture-viewer.ts','src/clip-jpeg.ts','src/clip-still-contract.ts','src/clip-viewer.ts','src/adaptive-delivery.ts','src/timeline-view.ts','src/timeline-scroll-anchor.ts','src/clip-card-stage.ts','src/media-anchoring.ts','src/clip-presentation.ts','index.html','checks/stream-director-fixture.ts','checks/stream-director-browser.mjs','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs','package-lock.json','node_modules/esbuild/lib/main.js',process.execPath,executablePath];
+const hash=b=>createHash('sha256').update(b).digest('hex'),paths=['src/stream-director.ts','src/stream-director-policy.ts','src/director-scroll.ts','src/clip-picture-viewer.ts','src/clip-jpeg.ts','src/clip-still-contract.ts','src/clip-viewer.ts','src/adaptive-delivery.ts','src/timeline-view.ts','src/timeline-scroll-anchor.ts','src/clip-card-stage.ts','src/media-anchoring.ts','src/clip-presentation.ts','index.html','checks/stream-director-fixture.ts','checks/stream-director-browser.mjs',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs','package-lock.json','node_modules/esbuild/lib/main.js',process.execPath,executablePath];
 const hashes=async()=>Object.fromEntries(await Promise.all(paths.map(async p=>[p,hash(await readFile(p))]))),before=await hashes();
 const bounded=async(p,label,ms=5000)=>{let t;try{return await Promise.race([p,new Promise((_,j)=>t=setTimeout(()=>j(Error(label+' deadline')),ms))])}finally{clearTimeout(t)}};
 const cases=[],errors=[];let server,owned,context,page,audit,after,stopped=false;

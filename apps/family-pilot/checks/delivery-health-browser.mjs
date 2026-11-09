@@ -1,3 +1,4 @@
+import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 // Targeted generated-media UI integration; one Mac, not physical Android/network acceptance.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
@@ -10,7 +11,7 @@ assert(executablePath?.startsWith('/')&&version,'Explicit browser and version re
 const reportPath=process.env.PILOT_REPORT;
 assert(reportPath?.startsWith('/'),'Explicit private report path required');
 const inputs=['src/app.ts','src/independent-viewer.ts','src/delivery-health.ts','dist/app.js','index.html',
- 'checks/delivery-health-browser.mjs','checks/owned-browser.mjs','checks/owned-browser-safety.mjs',
+ 'checks/delivery-health-browser.mjs',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs',
  'checks/owned-process-native.c','checks/owned-process-native-state.mjs',executablePath,process.execPath];
 const hashes=async()=>Object.fromEntries(await Promise.all(inputs.map(async name=>
  [name,createHash('sha256').update(await readFile(name)).digest('hex')])));

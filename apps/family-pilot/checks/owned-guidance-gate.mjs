@@ -26,7 +26,7 @@ export async function runOwnedGuidanceGate(label, run) {
  const systemCheck=x=>systemMemoryFailure(x,{baseline:preflight,swapGrowthMaxBytes:256*1024**2});
  const track=p=>{nativePending.add(p);p.then(()=>nativePending.delete(p),()=>nativePending.delete(p));return p};
  try {
-  const pendingSampler=createOwnedMemorySampler();try{sampler=await cap(pendingSampler,20000)}catch(e){lateSampler=pendingSampler.then(x=>x.close()).then(()=>true,()=>false);throw e}
+  const pendingSampler=createOwnedMemorySampler();try{sampler=await cap(pendingSampler,20000)}catch(e){lateSampler=pendingSampler.then(async x=>{sampler=x;await x.close();return true}).catch(()=>false);throw e}
   preflight=await cap(sampler.system(),6000);const beforeFailure=systemCheck(preflight)||systemCheck(preflight?.laterSample);if(beforeFailure){stop(beforeFailure);throw Error(beforeFailure)}
   stage='browser-launch';const pendingBrowser=launchOwnedBrowser({executablePath,version,label,runtimeAsyncCensus:true});
   try{owned=await cap(pendingBrowser,45000)}catch(e){lateBrowser=pendingBrowser.then(x=>x.close()).then(a=>!!a?.passed,()=>false);throw e}
@@ -64,7 +64,7 @@ export async function runOwnedGuidanceGate(label, run) {
   monitor?.seal();
   const monitorReport=monitor?.report()??null;
   const samples=monitorReport?.samples.map(x=>({...x.evidence,monitorSampleRef:x.index,observationAccepted:x.accepted,observationError:x.error}))??[];
-  const report={passed:!failure&&!stopReason&&!errors.length&&Object.values(cleanup).every(Boolean),label,checks,failure,errors,resources:{policy:{ledgerMaxBytes:3*1024**3,swapGrowthMaxBytes:256*1024**2,pressure:'normal at every observation',intervalMs:1500,cadenceRationale:'Scheduling target tightened from 2000 ms to leave jitter margin; actual observed gaps still checked.'},preflight,admission,samples,monitor:monitorReport,stopReason},cleanup,audit,elapsedMs:Date.now()-started,scope:'Synthetic startup and capability faults, one owned Chrome on one Mac. No physical-device or separate-network acceptance.'};
+  const report={passed:!failure&&!stopReason&&!errors.length&&Object.values(cleanup).every(Boolean),label,checks,failure,errors,resources:{provenance:sampler?.provenance()??null,policy:{ledgerMaxBytes:3*1024**3,swapGrowthMaxBytes:256*1024**2,pressure:'normal at every observation',intervalMs:1500,cadenceRationale:'Scheduling target tightened from 2000 ms to leave jitter margin; actual observed gaps still checked.'},preflight,admission,samples,monitor:monitorReport,stopReason},cleanup,audit,elapsedMs:Date.now()-started,scope:'Synthetic startup and capability faults, one owned Chrome on one Mac. No physical-device or separate-network acceptance.'};
   try{await file.writeFile(JSON.stringify(report,null,2)+'\n');await file.sync();await file.close()}catch{process.exitCode=1;console.error('Private report write or sync failed');return}
   console.log(JSON.stringify({passed:report.passed,label,checks,failure,errors,cleanup}));if(!report.passed)process.exitCode=1;
  }

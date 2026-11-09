@@ -1,3 +1,4 @@
+import {fingerprintOwnedResourceInputs,sameOwnedResourceInputs} from './owned-resource-inputs.mjs';
 // Shared resource guard for owned native browser gates. The caller still owns its
 // pages and server. A resource stop initiates browser shutdown immediately.
 import {open,rename,unlink} from 'node:fs/promises';
@@ -12,12 +13,12 @@ const limit=(promise,ms)=>{let timer;return Promise.race([promise,new Promise((_
 const reason=e=>String(e?.message||'resource operation failed').split(/[\r\n]/,1)[0].replace(/(?:https?|wss?):\/\/\S+/gi,'[URL]').replace(/[A-Za-z0-9_-]{32,}/g,'[redacted]').slice(0,180);
 
 // Dependencies are injectable solely to test stop/cleanup behavior without Chrome.
-export function createResourceBrowserLauncher({launch=launchOwnedBrowser,createSampler=createOwnedMemorySampler,admit=admitOwnedMemory,intervalMs=policy.intervalMs,reportPath=()=>process.env.PILOT_REPORT,limits={}}={}) {
+export function createResourceBrowserLauncher({launch=launchOwnedBrowser,createSampler=createOwnedMemorySampler,admit=admitOwnedMemory,intervalMs=policy.intervalMs,reportPath=()=>process.env.PILOT_REPORT,limits={},fingerprint=fingerprintOwnedResourceInputs}={}) {
  return async function launchResourceBrowser(options){
   const report=reportPath();if(!report?.startsWith('/'))throw Error('absolute PILOT_REPORT required for resource evidence');
   const sidecar=report+'.resources.json',file=await open(sidecar,'wx',0o600);
   try{await file.writeFile(JSON.stringify({passed:false,status:'running',policy})+'\n');await file.sync()}finally{await file.close()}
-  const resources={passed:false,status:'starting',policy,preflight:null,provenance:null,admission:null,samples:[],stop:null,cleanup:{sampling:false,browser:false,sampler:false},originalCleanup:null};
+  const resources={passed:false,status:'starting',policy,preflight:null,provenance:null,admission:null,samples:[],stop:null,cleanup:{sampling:false,browser:false,sampler:false},originalCleanup:null,inputIntegrity:{before:null,after:null,unchanged:false}};
   let sampler,owned,ticker,stopping=false,sampling=false,sampleInFlight=Promise.resolve(),nativeInFlight=Promise.resolve(),closePromise,lateSampler,lateBrowser;
   const optionsFor=()=>({ledgerMaxBytes:policy.ledgerMaxBytes,swapGrowthMaxBytes:policy.swapGrowthMaxBytes,preflight:resources.preflight});
   const systemCheck=s=>systemMemoryFailure(s,{baseline:resources.preflight,swapGrowthMaxBytes:policy.swapGrowthMaxBytes});
@@ -41,9 +42,10 @@ export function createResourceBrowserLauncher({launch=launchOwnedBrowser,createS
     if(owned)try{resources.originalCleanup=await limit(owned.close(),55000);resources.cleanup.browser=resources.originalCleanup?.passed===true}catch{resources.stop??={reason:'owned browser cleanup failed or timed out',atMs:Date.now()}}
     else if(lateBrowser)try{resources.originalCleanup=await limit(lateBrowser,limits.lateBrowser??55000);resources.cleanup.browser=resources.originalCleanup?.passed===true}catch{resources.stop??={reason:'late browser cleanup failed or timed out',atMs:Date.now()}}
     else resources.cleanup.browser=true;
-    if(sampler)try{await limit(sampler.close(),12000);resources.cleanup.sampler=true}catch{resources.stop??={reason:'memory sampler cleanup failed or timed out',atMs:Date.now()}}
+    if(sampler)try{await limit(sampler.close(),12000);resources.cleanup.sampler=true;resources.provenance=sampler.provenance()}catch{resources.stop??={reason:'memory sampler cleanup failed or timed out',atMs:Date.now()}}finally{resources.provenance=sampler.provenance()}
     else if(lateSampler)try{resources.cleanup.sampler=await limit(lateSampler,limits.lateSampler??30000)}catch{resources.stop??={reason:'late sampler cleanup failed or timed out',atMs:Date.now()}}
     else resources.cleanup.sampler=true;
+    try{resources.inputIntegrity.after=await fingerprint();resources.inputIntegrity.unchanged=sameOwnedResourceInputs(resources.inputIntegrity.before,resources.inputIntegrity.after);if(!resources.inputIntegrity.unchanged)resources.stop??={reason:'owned resource inputs changed or unavailable',atMs:Date.now()}}catch{resources.stop??={reason:'owned resource input verification failed',atMs:Date.now()}}
     resources.passed=!resources.stop&&resources.samples.length>0&&Object.values(resources.cleanup).every(Boolean)&&!!resources.originalCleanup?.passed;
     resources.status='finished';
     try{await persist()}catch{resources.passed=false;resources.stop??={reason:'resource evidence could not be persisted',atMs:Date.now()}}
@@ -52,7 +54,8 @@ export function createResourceBrowserLauncher({launch=launchOwnedBrowser,createS
    })();return closePromise;
   }
   try{
-   const pendingSampler=createSampler();try{sampler=await limit(pendingSampler,limits.sampler??20000)}catch(e){lateSampler=pendingSampler.then(x=>x.close()).then(()=>true,()=>false);throw e}
+   resources.inputIntegrity.before=await fingerprint();
+   const pendingSampler=createSampler();try{sampler=await limit(pendingSampler,limits.sampler??20000)}catch(e){lateSampler=pendingSampler.then(async x=>{try{await x.close();return true}finally{resources.provenance=x.provenance()}}).catch(()=>false);throw e}
    resources.provenance=sampler.provenance();resources.preflight=await limit(sampler.system(),6000);
    const beforeFailure=systemCheck(resources.preflight)||systemCheck(resources.preflight?.laterSample);if(beforeFailure)throw Error(beforeFailure);
    const pendingBrowser=launch({...options,runtimeAsyncCensus:true});try{owned=await limit(pendingBrowser,limits.launch??45000)}catch(e){lateBrowser=pendingBrowser.then(x=>x.close()).catch(()=>null);throw e}

@@ -1,3 +1,4 @@
+import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 // Private, controlled same-Mac test fixture. No network handover is performed.
 import assert from 'node:assert/strict';
 import {createHash,randomUUID} from 'node:crypto';
@@ -16,7 +17,7 @@ const {launchOwnedBrowser}=await import(pathToFileURL(join(root,'checks/owned-br
 const runner=fileURLToPath(import.meta.url),id=randomUUID();
 const reportPath=`/private/tmp/same-end-handover-native-${expect}-${id}.json`;
 const auditPath=`/private/tmp/same-end-handover-native-audit-${id}.json`;
-const files={app:'src/app.ts',server:'server.mjs',bundle:'dist/app.js',html:'index.html',owned:'checks/owned-browser.mjs',safety:'checks/owned-browser-safety.mjs',native:'checks/owned-process-native.c',nativeState:'checks/owned-process-native-state.mjs'};
+const files={app:'src/app.ts',server:'server.mjs',bundle:'dist/app.js',html:'index.html',owned:...OWNED_RESOURCE_INPUTS,safety:'checks/owned-browser-safety.mjs',native:'checks/owned-process-native.c',nativeState:'checks/owned-process-native-state.mjs'};
 async function digest(path){return createHash('sha256').update(await readFile(path)).digest('hex')}
 async function hashes(){return Object.fromEntries(await Promise.all([...Object.entries(files).map(async([k,p])=>[k,await digest(join(root,p))]),['runner',await digest(runner)],['browser',await digest(executable)],['node',await digest(process.execPath)]]))}
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));

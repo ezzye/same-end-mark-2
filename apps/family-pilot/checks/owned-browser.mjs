@@ -1,3 +1,7 @@
+import {publishPendingReceipt} from './owned-persist-observation.mjs';
+import {commitCombinedTransaction} from './owned-resource-transaction.mjs';
+import {validateNativeSnapshot} from './owned-process-native-state.mjs';
+import {parseSystemMemory} from './owned-process-memory.mjs';
 // Test-only owned Chrome lifecycle. Observations are snapshots, not a complete process-tree proof.
 import {chromium} from 'playwright';
 import {reconcileNative,readBeforeDeadline} from './owned-process-native-state.mjs';
@@ -21,6 +25,8 @@ export function validateOwnedBrowserOptions({executablePath,version,label,args=[
 export function ownedBrowserFlags({profile,args,autoplayPolicy,headless}) {
   return [...(headless?['--headless']:[]),'--no-first-run','--no-default-browser-check','--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows',`--autoplay-policy=${autoplayPolicy}`,'--remote-debugging-address=127.0.0.1','--remote-debugging-port=0',`--user-data-dir=${profile}`,...args,'about:blank'];
 }
+// Both historical option values share one serialized ownership queue.
+export function createOwnedRuntimeQueue(runtimeAsyncCensus, callbacks){if(typeof runtimeAsyncCensus!=='boolean')throw Error('Invalid runtime census option');return createRuntimeCensus(callbacks)}
 export async function launchOwnedBrowser(options) {
   const {executablePath,version,label,args,autoplayPolicy,runtimeAsyncCensus,headless}=validateOwnedBrowserOptions(options);
   const id=randomUUID(),base=resolve('.local/pilot');await mkdir(base,{recursive:true,mode:0o700});
@@ -72,7 +78,7 @@ export async function launchOwnedBrowser(options) {
   }
   async function checkpoint(name){try{snapshot(name);await persist()}catch(e){audit.errors.push('inventory '+name+': '+e.message);try{await persist()}catch{}throw Error('owned browser inventory failed')}}
   function setupRuntimeCensus(){
-    return createRuntimeCensus({
+    return createOwnedRuntimeQueue(runtimeAsyncCensus,{
       read:async()=>{
         if(digest(await readFile(nativeSource))!==nativeSourceHash||digest(await readFile(nativeBinary))!==nativeBinaryHash)throw Error('native census helper changed');
         const ids=[...new Set([pid,...known.keys()])];const {stdout}=await execFileAsync(nativeBinary,ids.map(String),{encoding:'utf8',timeout:1000,maxBuffer:4*1024*1024});
@@ -92,7 +98,25 @@ export async function launchOwnedBrowser(options) {
       onError:(label,e)=>{if(e.identity&&audit.identityChanges.length<100)audit.identityChanges.push({phase:'inventory',label,at:Date.now(),...e.identity});if(audit.censusErrors.length<10)audit.censusErrors.push({label,at:Date.now(),reason:'runtime native census failed or returned invalid data',...describeNativeError(e)});audit.errors.push('runtime inventory '+label+': '+e.message)}
     });
   }
-  async function runtimeCheckpoint(name){if(!runtimeAsyncCensus||!runtimeCensus)return checkpoint(name);try{await runtimeCensus.checkpoint(name)}catch{throw Error('owned browser inventory failed')}}
+  async function runtimeCheckpoint(name){if(!runtimeCensus)return checkpoint(name);try{await runtimeCensus.checkpoint(name)}catch{throw Error('owned browser inventory failed')}}
+
+  async function combinedResourceSample(readCombined){
+    if(typeof readCombined!=='function'||!runtimeCensus)throw Error('combined resource queue unavailable');
+    return runtimeCensus.exclusive(async({signal})=>{
+      if(signal.aborted)throw Error('combined sample aborted');
+      verifyRoot();
+      try{return await commitCombinedTransaction({known,audit,rootPid:pid,uid:process.getuid(),exists:alive,
+        validateNativeSnapshot,reconcileNative,parseSystemMemory,readCombined,signal,token:'combined-'+randomUUID(),
+        writeReceipt:async(nextAudit,writeSignal)=>{
+          const tmp=receipt+'.'+randomUUID()+'.tmp';
+          await publishPendingReceipt({receipt,temp:tmp,data:nextAudit,signal:writeSignal});
+        },
+        commit:(nextKnown,nextAudit)=>{
+          known.clear();for(const [id,item] of nextKnown)known.set(id,item);
+          audit.snapshots=nextAudit.snapshots;audit.observed=nextAudit.observed;audit.zombies=nextAudit.zombies;audit.measurementCommit=nextAudit.measurementCommit;
+        }});}catch(e){if(e.identity){if(audit.identityChanges.length<100)audit.identityChanges.push({phase:'combined-inventory',at:Date.now(),...e.identity});audit.errors.push('combined inventory identity failed')}throw e}
+    });
+  }
 
   async function phase(name,fn,ms=15000){const at=Date.now();try{const value=await bound(Promise.resolve().then(fn),name,ms);audit.phases.push({name,ok:true,ms:Date.now()-at});return value}catch(e){audit.errors.push(name+': '+e.message);audit.phases.push({name,ok:false,ms:Date.now()-at});return undefined}}
   function verifyRoot(){const root=known.get(pid);if(!rootMatchesSpawn(root,{pid,uid:process.getuid(),parentPid:process.pid,spawnAt,now:Date.now(),exited:!!exit}))throw Error('owned root identity not established');}
@@ -162,7 +186,7 @@ export async function launchOwnedBrowser(options) {
     profileIdentity={...profileIdentity,rootPid:pid,spawnAt};await writeOwnership();
     await checkpoint('before-connect');verifyRoot();await recordProfileOwnership();
     await connectOwned();
-    await checkpoint('ready');if(runtimeAsyncCensus)runtimeCensus=setupRuntimeCensus();timer=setInterval(()=>{if(runtimeCensus){runtimeCensus.periodic();return}try{snapshot('periodic')}catch(e){audit.errors.push('periodic inventory: '+e.message)}},2000);
-    return {browser,audit,checkpoint:runtimeCheckpoint,close:shutdown};
+    await checkpoint('ready');runtimeCensus=setupRuntimeCensus();timer=setInterval(()=>{if(runtimeCensus){runtimeCensus.periodic();return}try{snapshot('periodic')}catch(e){audit.errors.push('periodic inventory: '+e.message)}},2000);
+    return {browser,audit,checkpoint:runtimeCheckpoint,combinedResourceSample,close:shutdown};
   }catch(e){audit.errors.push('launch failed during owned browser setup');await shutdown();const failure=Error('owned browser launch failed; see private receipt');failure.audit=audit;throw failure}
 }

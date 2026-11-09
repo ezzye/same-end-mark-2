@@ -1,3 +1,4 @@
+import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 // Actual local app host/viewer layout. Transfer-state UI is synthetic: no media transfer.
 // Requires pinned PILOT_BROWSER, PILOT_VERSION and a fresh absolute PILOT_REPORT.
 import assert from 'node:assert/strict';
@@ -10,7 +11,7 @@ assert(executablePath?.startsWith('/')&&version&&reportPath?.startsWith('/'),'pi
 try{await access(reportPath);throw Error('report exists')}catch(e){if(e.code!=='ENOENT')throw e}
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const walk=async d=>(await readdir(d,{recursive:true,withFileTypes:true})).filter(x=>x.isFile()).map(x=>(x.parentPath||x.path)+'/'+x.name);
-const files=[...new Set([...await walk('src'),...await walk('dist'),...await walk('infra'),...(await readdir('.')).filter(x=>x.endsWith('.mjs')||x.endsWith('.mts')),'index.html','package-lock.json','checks/viewer-layout-browser.mjs','checks/owned-resource-browser.mjs','checks/owned-runtime-census.mjs','checks/owned-process-memory.mjs','checks/owned-process-memory.c','checks/owned-memory-admission.mjs','checks/audio-now-memory-diagnostics.mjs','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',process.execPath,executablePath])];
+const files=[...new Set([...await walk('src'),...await walk('dist'),...await walk('infra'),...(await readdir('.')).filter(x=>x.endsWith('.mjs')||x.endsWith('.mts')),'index.html','package-lock.json','checks/viewer-layout-browser.mjs','checks/owned-resource-browser.mjs','checks/owned-runtime-census.mjs','checks/owned-process-memory.mjs','checks/owned-process-memory.c','checks/owned-memory-admission.mjs','checks/audio-now-memory-diagnostics.mjs',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',process.execPath,executablePath])];
 const hashes=async()=>Object.fromEntries(await Promise.all(files.map(async p=>[p,hash(await readFile(p))]))),before=await hashes();
 const bounded=async(p,label,ms=20000)=>{let timer;try{return await Promise.race([p,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(label+' deadline')),ms)})])}finally{clearTimeout(timer)}};
 let server,owner,audit,after,failure;const contexts=[],pages=[],errors=[],observations={},checks={};

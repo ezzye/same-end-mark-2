@@ -1,3 +1,4 @@
+import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 // Generated screen and tone only. Explicit P2P clip selection; no personal capture.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
@@ -8,7 +9,7 @@ const executablePath=process.env.PILOT_BROWSER,version=process.env.PILOT_VERSION
 const publicMode=process.env.PILOT_PUBLIC==='1',soundless=false;
 assert(executablePath?.startsWith('/')&&version&&reportPath?.startsWith('/'));assert(!publicMode||!legacy);
 const hash=b=>createHash('sha256').update(b).digest('hex');
-const files=[...(await readdir('src',{recursive:true})).filter(n=>n.endsWith('.ts')).map(n=>'src/'+n),...(await readdir('.')).filter(n=>n.endsWith('.mjs')||n.endsWith('.mts')),'infra/aws-control.mjs','index.html','dist/app.js','package-lock.json','checks/temporary-clip-storage-browser.mjs','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',executablePath,process.execPath,...(legacy?[legacy+'/index.html',legacy+'/dist/app.js']:[])];
+const files=[...(await readdir('src',{recursive:true})).filter(n=>n.endsWith('.ts')).map(n=>'src/'+n),...(await readdir('.')).filter(n=>n.endsWith('.mjs')||n.endsWith('.mts')),'infra/aws-control.mjs','index.html','dist/app.js','package-lock.json','checks/temporary-clip-storage-browser.mjs',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',executablePath,process.execPath,...(legacy?[legacy+'/index.html',legacy+'/dist/app.js']:[])];
 const hashes=async()=>Object.fromEntries(await Promise.all(files.map(async n=>[n,hash(await readFile(n))])));
 const before=await hashes(),control=publicMode?undefined:createControlServer({testMode:true,maxPeers:8,iceServers:[]});
 let base,secret,owned,audit,failure,stage='setup';const pages=[],contexts=[],errors=[],checks={},observations=[],failureStates=[];let audioOptOutForStorageRegression=false,imageOptOutForStorageRegression=false;

@@ -1,3 +1,4 @@
+import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 // Narrow native qualification. Component media is a generated local Blob, not
 // P2P media. The separate app case uses ordinary P2P chat; the workflow also runs
 // the existing full-app peer capture/playback gates. No personal capture occurs.
@@ -77,7 +78,7 @@ async function main(){
  assert(executablePath?.startsWith('/')&&/^\d+\.\d+\.\d+\.\d+$/.test(version||'')&&reportPath?.startsWith('/'),'absolute browser/report and exact version required');
  try{await access(reportPath);throw Error('PILOT_REPORT must be fresh')}catch(e){if(e.code!=='ENOENT')throw e}
  await mkdir(dirname(reportPath),{recursive:true,mode:0o700});
- const fingerprintFiles=[...(await readdir('src',{recursive:true})).filter(n=>n.endsWith('.ts')).map(n=>'src/'+n),'index.html','dist/app.js','server.mjs','package-lock.json','checks/newest-first-browser.mjs','checks/owned-resource-browser.mjs','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native-state.mjs','checks/owned-process-native.c','checks/owned-runtime-census.mjs','checks/owned-process-memory.mjs','checks/owned-process-memory.c','checks/owned-memory-admission.mjs','checks/audio-now-memory-diagnostics.mjs'];
+ const fingerprintFiles=[...(await readdir('src',{recursive:true})).filter(n=>n.endsWith('.ts')).map(n=>'src/'+n),'index.html','dist/app.js','server.mjs','package-lock.json','checks/newest-first-browser.mjs','checks/owned-resource-browser.mjs',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs','checks/owned-process-native-state.mjs','checks/owned-process-native.c','checks/owned-runtime-census.mjs','checks/owned-process-memory.mjs','checks/owned-process-memory.c','checks/owned-memory-admission.mjs','checks/audio-now-memory-diagnostics.mjs'];
  const digest=b=>createHash('sha256').update(b).digest('hex');
  const hashes=async()=>Object.fromEntries(await Promise.all([...fingerprintFiles.map(p=>[p,p]),['runtime:node',process.execPath],['runtime:chrome',executablePath]].map(async([key,p])=>[key,digest(await readFile(p))])));
  const before=await hashes(),cases=[],errors=[],contexts=[];let owner,audit,fixtureServer,control,after,currentPage,appStage='not-started',appPages=[];

@@ -49,3 +49,10 @@ test('preflight A establishes swap baseline and both preflight readings must pas
  const check=x=>systemMemoryFailure(x,{baseline:a,swapGrowthMaxBytes:100});
  assert.equal(check(a),null);assert.equal(check({...a,swapUsedBytes:120}),null);assert.notEqual(check({...a,swapUsedBytes:121}),null);assert.notEqual(check({...a,pressureLevel:2}),null);assert.notEqual(check(null),null);
 });
+
+
+test('combined failures survive actual bounded report construction',()=>{
+ const failure={phase:'measure-a',pid:123,errno:3,detail:'identity-before',returned:0,fault:'proc-pidinfo'};
+ const evidence=memoryAnomalyEvidence({measurementProcedure:'combined-native/1',available:false,identityComplete:false,combinedFailure:failure,childExit:{code:3,signal:null,killed:false}},{stage:'runtime',uid:501});
+ const saved=JSON.parse(JSON.stringify({resources:{firstAnomaly:evidence}}));assert.deepEqual(saved.resources.firstAnomaly.combinedFailure,failure);assert.equal(saved.resources.firstAnomaly.childExit.code,3);assert.equal(saved.resources.firstAnomaly.measurementProcedure,'combined-native/1');
+});
