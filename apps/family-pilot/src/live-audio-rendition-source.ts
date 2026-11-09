@@ -4,6 +4,8 @@ import {StreamingAudioRemux} from './experimental-audio';
 import {monoAudioSample} from './mono-audio-sample';
 import type {AudioCleanupStatus, ExperimentalAudioStatus, StreamingAudioObject} from './experimental-audio';
 
+export const LIVE_AUDIO_RENDITION_BITRATE = 48000;
+
 type State = 'running'|'finishing'|'finished'|'failed'|'cancelled';
 export type RenditionSnapshot = {state:State; detail?:string; sampleRate?:number; queuedSamples:number; queuedBytes:number; samples:number; cleanup?:AudioCleanupStatus};
 type EncoderCallbacks = {config:(config:AudioEncoderConfig)=>void; packet:(packet:EncodedPacket, metadata?:EncodedAudioChunkMetadata)=>void};
@@ -16,7 +18,7 @@ const MAX_SAMPLES=64, MAX_BYTES=2*1024*1024, MAX_AGE_MS=5000, CLOSE_MS=5000;
 function deadline<T>(p:Promise<T>, ms:number):Promise<T> {return new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('Audio rendition operation timed out')),ms);p.then(x=>{clearTimeout(timer);resolve(x)},e=>{clearTimeout(timer);reject(e)});});}
 const nativeRuntime:RenditionRuntime = {
   encoder(callbacks) {
-    const source=new AudioSampleSource({codec:'aac',bitrate:32000,onEncoderConfig:callbacks.config,onEncodedPacket:callbacks.packet});
+    const source=new AudioSampleSource({codec:'aac',bitrate:LIVE_AUDIO_RENDITION_BITRATE,onEncoderConfig:callbacks.config,onEncodedPacket:callbacks.packet});
     let cancelled=false;
     const output=new Output({format:new Mp4OutputFormat({fastStart:'fragmented'}),target:new NullTarget()});
     output.addAudioTrack(source);
@@ -68,7 +70,7 @@ export function createLiveAudioRenditionSource(options:RenditionOptions) {
   try {
     const runtime=options.runtime??nativeRuntime;
     remux=runtime.remux(async object=>{if(!active())return;await track(Promise.resolve().then(()=>{if(active())return options.onObject(object)}))});
-    encoder=runtime.encoder({config:config=>{try{if(!active())return;if(config.codec!=='mp4a.40.2'||config.numberOfChannels!==1||config.sampleRate!==info.sampleRate||config.bitrate!==32000)throw Error('Unexpected audio rendition encoder configuration');}catch(e){fail(e)}},packet:(packet,metadata)=>{try{if(!active())return;const config=metadata?.decoderConfig;if(config&&(config.codec!=='mp4a.40.2'||config.numberOfChannels!==1||config.sampleRate!==info.sampleRate))throw Error('Unexpected audio rendition decoder configuration');if(!remux!.tap(packet,metadata))throw Error(remux!.status().detail??'Audio rendition remux rejected packet');}catch(e){fail(e)}}});
+    encoder=runtime.encoder({config:config=>{try{if(!active())return;if(config.codec!=='mp4a.40.2'||config.numberOfChannels!==1||config.sampleRate!==info.sampleRate||config.bitrate!==LIVE_AUDIO_RENDITION_BITRATE)throw Error('Unexpected audio rendition encoder configuration');}catch(e){fail(e)}},packet:(packet,metadata)=>{try{if(!active())return;const config=metadata?.decoderConfig;if(config&&(config.codec!=='mp4a.40.2'||config.numberOfChannels!==1||config.sampleRate!==info.sampleRate))throw Error('Unexpected audio rendition decoder configuration');if(!remux!.tap(packet,metadata))throw Error(remux!.status().detail??'Audio rendition remux rejected packet');}catch(e){fail(e)}}});
     void remux.whenSettled().then(result=>{if(active()&&result.state!=='finished')fail(Error(result.detail??`Audio rendition remux ${result.state}`));},fail);
     started=track((async()=>{await deadline(track(remux!.start()),CLOSE_MS);if(!active())return;if(remux!.status().state!=='running')throw Error(remux!.status().detail??'Audio rendition remux failed to start');const rawStart=track(encoder!.start());
       const joinedStart=track(rawStart.then(()=>{if(!active())cancelEncoder()}));

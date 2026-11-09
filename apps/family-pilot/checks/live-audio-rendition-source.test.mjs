@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
 const bundle=await build({entryPoints:['src/live-audio-rendition-source.ts'],bundle:true,platform:'node',format:'esm',write:false});
-const {createLiveAudioRenditionSource}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+const {createLiveAudioRenditionSource,LIVE_AUDIO_RENDITION_BITRATE}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve}};
 function fixture({blocked=false,onObject,cleanupWaitMs=30}={}){
@@ -19,9 +19,14 @@ test('encodes cloned samples serially and finishes without closing caller sample
 test('queue overload disables optional encoder without throwing into capture',async()=>{
  const f=fixture({blocked:true});f.handle.tap(f.sample());await tick();for(let i=0;i<64;i++)assert.doesNotThrow(()=>f.handle.tap(f.sample()));assert.equal(f.handle.status().state,'failed');assert.match(f.handle.status().detail,/queue exceeded/);assert.equal(f.stats().closed,63);assert.equal(f.handle.status().queuedSamples,1);f.gate.resolve();await tick();assert.equal(f.stats().closed,64);assert.equal(f.handle.status().queuedSamples,0);
 });
+test('the experimental encoder accepts only the named 48 kbps target',async()=>{
+ assert.equal(LIVE_AUDIO_RENDITION_BITRATE,48000);
+ const f=fixture();f.handle.tap(f.sample());f.callbacks().config({codec:'mp4a.40.2',sampleRate:48000,numberOfChannels:1,bitrate:LIVE_AUDIO_RENDITION_BITRATE});assert.equal(f.handle.status().state,'running');assert.equal((await f.handle.stop('cancel')).cleanup.verified,true);
+ const g=fixture();g.handle.tap(g.sample());g.callbacks().config({codec:'mp4a.40.2',sampleRate:48000,numberOfChannels:1,bitrate:32000});assert.equal(g.handle.status().state,'failed');assert.equal((await g.handle.whenSettled()).cleanup.verified,true);
+});
 test('rate changes and unexpected actual encoder format fail independently',async()=>{
  const f=fixture();f.handle.tap(f.sample());f.handle.tap(f.sample(44100));assert.equal(f.handle.status().state,'failed');assert.match(f.handle.status().detail,/sample rate changed/);
- const g=fixture();g.handle.tap(g.sample());g.callbacks().config({codec:'mp4a.40.2',sampleRate:48000,numberOfChannels:2,bitrate:32000});assert.equal(g.handle.status().state,'failed');assert.match(g.handle.status().detail,/encoder configuration/);
+ const g=fixture();g.handle.tap(g.sample());g.callbacks().config({codec:'mp4a.40.2',sampleRate:48000,numberOfChannels:2,bitrate:LIVE_AUDIO_RENDITION_BITRATE});assert.equal(g.handle.status().state,'failed');assert.match(g.handle.status().detail,/encoder configuration/);
 });
 test('cancel fences later consumer callbacks and releases in-flight sample when add returns',async()=>{
  const f=fixture({blocked:true});f.handle.tap(f.sample());await tick();const cancelled=f.handle.stop('cancel');await f.deliver({kind:'init'});assert.equal(f.objects.length,0);assert.equal(f.stats().closed,0);f.gate.resolve();assert.equal((await cancelled).cleanup.verified,true);await tick();assert.equal(f.stats().closed,1);assert.equal(f.handle.status().queuedSamples,0);assert.equal(f.stats().finished,0);
@@ -49,7 +54,7 @@ test('held consumer is joined before cancellation can report verified cleanup',a
  const gate=deferred(),f=fixture({cleanupWaitMs:100,onObject:()=>gate.promise});await tick();const delivery=f.deliver({kind:'init'});await tick();let done=false;const cancelled=f.handle.stop('cancel').then(r=>{done=true;return r});await tick();assert.equal(done,false);gate.resolve();await delivery;assert.equal((await cancelled).cleanup.verified,true);
 });
 test('constructor callback failure cannot certify cleanup before the returned encoder is cancelled',async()=>{
- let state='pending',cancelled=0,remuxState='idle';const done=deferred();const runtime={encoder:callbacks=>{callbacks.config({codec:'wrong',numberOfChannels:1,sampleRate:48000,bitrate:32000});return{state:()=>state,start:async()=>{state='started'},add:async()=>{},finish:async()=>{},cancel:async()=>{cancelled++;state='canceled'}}},remux:()=>({start:async()=>{remuxState='running'},tap:()=>true,finish:async()=>{},cancel:()=>{remuxState='cancelled';done.resolve({state:'cancelled'})},status:()=>({state:remuxState}),whenSettled:()=>done.promise,whenCleanup:async()=>({verified:remuxState==='cancelled',pendingOperations:0,outputState:remuxState==='cancelled'?'canceled':'started'})})};
+ let state='pending',cancelled=0,remuxState='idle';const done=deferred();const runtime={encoder:callbacks=>{callbacks.config({codec:'wrong',numberOfChannels:1,sampleRate:48000,bitrate:LIVE_AUDIO_RENDITION_BITRATE});return{state:()=>state,start:async()=>{state='started'},add:async()=>{},finish:async()=>{},cancel:async()=>{cancelled++;state='canceled'}}},remux:()=>({start:async()=>{remuxState='running'},tap:()=>true,finish:async()=>{},cancel:()=>{remuxState='cancelled';done.resolve({state:'cancelled'})},status:()=>({state:remuxState}),whenSettled:()=>done.promise,whenCleanup:async()=>({verified:remuxState==='cancelled',pendingOperations:0,outputState:remuxState==='cancelled'?'canceled':'started'})})};
  const h=createLiveAudioRenditionSource({runtime,cleanupWaitMs:100,onObject:async()=>{}}),r=await h.whenSettled();assert.equal(r.state,'failed');assert.equal(r.cleanup.verified,true);assert.ok(cancelled>=1);assert.equal(state,'canceled');
 });
 test('cleanup snapshots cannot mutate internal evidence',async()=>{const f=fixture();const result=await f.handle.stop('cancel');assert.equal(result.cleanup.verified,true);result.cleanup.verified=false;assert.equal(f.handle.status().cleanup.verified,true)});
