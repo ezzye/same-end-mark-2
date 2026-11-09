@@ -1,3 +1,4 @@
+import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 // Real-app grouping evidence: one generated 72-second narration and real P2P.
 // Run from apps/family-pilot with pinned PILOT_BROWSER, PILOT_VERSION, fresh absolute
 // PILOT_REPORT. Optional PILOT_PUBLIC=1 needs PILOT_DEPLOYMENT_FILE and PILOT_SECRET_FILE.
@@ -17,7 +18,7 @@ const executablePath=process.env.PILOT_BROWSER,version=process.env.PILOT_VERSION
 assert(!pictureQa||captionQa,'PILOT_PICTURE_QA requires PILOT_CAPTION_QA');
 assert(executablePath?.startsWith('/')&&version&&report?.startsWith('/'),'pinned browser/version and fresh absolute report required');try{await access(report);throw Error('report exists')}catch(e){if(e.code!=='ENOENT')throw e}
 const hash=b=>createHash('sha256').update(b).digest('hex'),walk=async d=>(await readdir(d,{recursive:true,withFileTypes:true})).filter(x=>x.isFile()).map(x=>(x.parentPath||x.path)+'/'+x.name);
-const files=[...new Set([...await walk('src'),...await walk('dist'),...await walk('infra'),...(await readdir('.')).filter(x=>x.endsWith('.mjs')||x.endsWith('.mts')),'index.html','package-lock.json','checks/grouped-transcripts-browser.mjs','checks/caption-presentation-assertions.mjs','checks/picture-visibility-assertions.mjs','checks/grouped-transcripts-fixture.ts','checks/fixture-wave.mjs','checks/fixtures/fictional-football-72s.wav','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',process.execPath,executablePath])];
+const files=[...new Set([...await walk('src'),...await walk('dist'),...await walk('infra'),...(await readdir('.')).filter(x=>x.endsWith('.mjs')||x.endsWith('.mts')),'index.html','package-lock.json','checks/grouped-transcripts-browser.mjs','checks/caption-presentation-assertions.mjs','checks/picture-visibility-assertions.mjs','checks/grouped-transcripts-fixture.ts','checks/fixture-wave.mjs','checks/fixtures/fictional-football-72s.wav',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',process.execPath,executablePath])];
 const hashes=async()=>Object.fromEntries(await Promise.all(files.map(async p=>[p,hash(await readFile(p))]))),before=await hashes();
 const bounded=async(p,label,ms=20000)=>{let t;try{return await Promise.race([p,new Promise((_,j)=>t=setTimeout(()=>j(Error(label+' deadline')),ms))])}finally{clearTimeout(t)}};
 let control,owned,audit,base,secret,signalUrl,source,failure,after,stage='setup',expired=false;const contexts=[],pages=[],errors=[],checks={},observations={modelRequests:{host:0,viewer:0},stages:[]};const runStarted=Date.now();let captureStarted=null;

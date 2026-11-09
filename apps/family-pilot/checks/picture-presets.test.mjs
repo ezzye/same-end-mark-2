@@ -1,3 +1,4 @@
+import {fakeStyle} from './fake-style.mjs';
 import {fakeClassList} from './fake-class-list.mjs';
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -16,7 +17,7 @@ const stubs = {
   "./capture-profile": `export const declaredSoundProfile=()=>'';export const profileNotice=()=>'';`,
   "./viewing-capability": `export function checkRoomCapabilities(){};export function checkViewerCapabilities(){};export function selectMediaSource(){};export class ViewingUnavailableError extends Error{}`,
   "./pipeline-trace": `export function enableTrace(){};export function trace(){};export function traceSnapshot(){return []}`,
-  "./peer-engine": `export function createPeerEngine(){};export function createObjectPeerEngine(){return {connect:async()=>{},handleSignal:async()=>{},close(){},closePeer(){},stats:()=>({}),drop(){},fetch:async()=>{throw Error("audio unavailable")},put:async()=>{throw Error("audio unavailable")}}}`,
+  "./peer-engine": `export function isCleanPeerFetchAbort(){return false};export function createPeerEngine(){};export function createObjectPeerEngine(){return {connect:async()=>{},handleSignal:async()=>{},close(){},closePeer(){},stats:()=>({}),drop(){},fetch:async()=>{throw Error("audio unavailable")},put:async()=>{throw Error("audio unavailable")}}}`,
   "./peer-engine-v2": `export function createPeerEngineV2(){}`,
   "./independent-source": `export function createIndependentSource(){return {audio:{},ready:Promise.resolve(),close(){},onMuxedObject(){},onMuxedTimingObject(){},onMuxedTerminalAudioOnly(){},onMuxedTimingError(){}}}`,
   "./independent-viewer": `export function createIndependentViewer(){}`,
@@ -57,7 +58,7 @@ class Element extends EventTarget {
     super();
     this.dataset = {};
     this.children = [];
-    this.style = { setProperty(k,v){this[k]=String(v)}, removeProperty(k){delete this[k]}, getPropertyValue(k){return this[k]||''} };
+    this.style = fakeStyle();
     this.classList = fakeClassList();
     this.textContent = "";
     this.value = "";

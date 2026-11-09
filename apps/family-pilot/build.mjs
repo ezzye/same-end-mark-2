@@ -4,6 +4,7 @@ import {createHash} from 'node:crypto';
 import {ASR_MODEL, ASR_RUNTIME, ASR_HTTP_ASSETS} from './asr-assets.mjs';
 import {FONT_ASSETS} from './font-assets.mjs';
 import {PHOTO_ASSETS} from './photo-assets.mjs';
+import {RENDITION_WORKER_VERSION} from './rendition-assets.mjs';
 import './scripts/patch-mediabunny.mjs';
 
 // Distribute the complete notices with the bundled verifier, even when the
@@ -13,6 +14,14 @@ const notices = await Promise.all(['@noble/curves', '@noble/hashes'].map(async n
   if (license.includes('*/')) throw new Error('Dependency notice needs comment-safe review.');
   return `/*!\n${name}\n${license}\n*/`;
 }));
+// A fingerprinted, cacheable executable prevents a fresh megabyte of code
+// from being downloaded every time the bounded encoder worker is replaced.
+const rendition=await build({entryPoints:['src/clip-rendition-experiment-worker.ts'],bundle:true,platform:'browser',format:'iife',write:false,target:['chrome120','safari17'],sourcemap:false,banner:{js:notices.join('\n')}});
+const renditionBytes=rendition.outputFiles[0].contents,renditionHash=createHash('sha256').update(renditionBytes).digest('hex');
+if(renditionBytes.length>2*1024*1024)throw Error('Rendition executable exceeds its asset limit');
+const renditionPath='/rendition/small-video-'+renditionHash.slice(0,16)+'.js';
+await mkdir('dist/rendition',{recursive:true});await writeFile('dist'+renditionPath,renditionBytes);
+await writeFile('dist/rendition/manifest.json',JSON.stringify({version:RENDITION_WORKER_VERSION,path:renditionPath,bytes:renditionBytes.length,sha256:renditionHash,mime:'text/javascript; charset=utf-8'})+'\n');
 await build({
   entryPoints:['src/app.ts'], bundle:true, platform:'browser', format:'iife',
   outfile:'dist/app.js', target:['chrome120','safari17'], sourcemap:false,

@@ -1,9 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {memoryAnomalyEvidence,MAX_DIAGNOSTIC_ROWS,MAX_DIAGNOSTIC_BYTES} from './audio-now-memory-diagnostics.mjs';
+import {createRuntimeCensus} from './owned-runtime-census.mjs';
+import {unavailableCombinedSample} from './owned-process-memory.mjs';
 const uid=501;
 const row={pid:42,uid,startSec:10,startUsec:20,ledgerChargeBytes:100,rssBytes:200,lifetimePeakLedgerBytes:100,userCpuMachTicks:5,systemCpuMachTicks:6};
 const sample={available:true,identityComplete:true,ledgerMetricComplete:true,lifetimePeaksComplete:false,sampleStartMonotonicMs:10.2,sampleEndMonotonicMs:11.4,rows:[row]};
+test('a poisoned census survives serialization in driver samples and the first anomaly',async()=>{
+ const census=createRuntimeCensus({read:async()=>{throw Object.assign(Error('private-token'),{signal:'SIGTERM',killed:true,stderr:'private-token'})},commit:()=>assert.fail(),onError:()=>{}});
+ assert.equal(census.periodic(),true);
+ const failed=await census.exclusive(()=>assert.fail('poisoned work must not run')).catch(unavailableCombinedSample);
+ const stage='observe-constrained-trial',reason='paired owned process identity or memory telemetry unavailable';
+ const resources={samples:[{stage,available:failed.available,rawPair:memoryAnomalyEvidence(failed,{stage,reason:'paired observation',uid})}],stop:{stage,reason},firstAnomaly:memoryAnomalyEvidence(failed,{stage,reason,uid})};
+ const encoded=JSON.stringify({resources}),saved=JSON.parse(encoded).resources;
+ for(const evidence of [saved.samples[0].rawPair,saved.firstAnomaly]){
+  assert.equal(evidence.available,false);assert.equal(evidence.failureDetail.phase,'periodic-read');assert.equal(evidence.failureDetail.signal,'SIGTERM');assert.equal(evidence.failureDetail.killed,true);assert.equal(evidence.failureDetail.errno,null);assert.equal(evidence.failureDetail.helperPid,null);assert.equal(evidence.ledgerChargeSumBytes,null);
+ }
+ assert.deepEqual(saved.stop,{stage,reason});assert(!encoded.includes('private-token'));assert(Buffer.byteLength(encoded)<2*MAX_DIAGNOSTIC_BYTES);await census.close();
+});
 test('retains current ledger and identifies peak failure branches without changing the values',()=>{
  for(const [peak,classification] of [[0,'peak_zero'],[99,'peak_below_current'],[100,'other'],[101,'other']]){
   const r=memoryAnomalyEvidence({...sample,reason:'native reason',rows:[{...row,lifetimePeakLedgerBytes:peak}]},{uid,stage:'test',reason:'guard'});
@@ -48,4 +62,11 @@ test('preflight A establishes swap baseline and both preflight readings must pas
  const a={available:true,pressureLevel:1,normalLevel:1,warningLevel:2,criticalLevel:4,swapUsedBytes:20};
  const check=x=>systemMemoryFailure(x,{baseline:a,swapGrowthMaxBytes:100});
  assert.equal(check(a),null);assert.equal(check({...a,swapUsedBytes:120}),null);assert.notEqual(check({...a,swapUsedBytes:121}),null);assert.notEqual(check({...a,pressureLevel:2}),null);assert.notEqual(check(null),null);
+});
+
+
+test('combined failures survive actual bounded report construction',()=>{
+ const failure={phase:'measure-a',pid:123,errno:3,detail:'identity-before',returned:0,fault:'proc-pidinfo'};
+ const evidence=memoryAnomalyEvidence({measurementProcedure:'combined-native/1',available:false,identityComplete:false,combinedFailure:failure,childExit:{code:3,signal:null,killed:false}},{stage:'runtime',uid:501});
+ const saved=JSON.parse(JSON.stringify({resources:{firstAnomaly:evidence}}));assert.deepEqual(saved.resources.firstAnomaly.combinedFailure,failure);assert.equal(saved.resources.firstAnomaly.childExit.code,3);assert.equal(saved.resources.firstAnomaly.measurementProcedure,'combined-native/1');
 });

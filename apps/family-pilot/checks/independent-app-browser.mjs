@@ -1,3 +1,4 @@
+import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 // Integrated generated-media smoke: two isolated contexts, local signalling, P2P media.
 // Requires an explicit browser executable and exact version. Never logs invitations or SDP.
 import {build} from 'esbuild';
@@ -8,7 +9,7 @@ import {randomUUID,createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 const executable=process.env.PILOT_SMOKE_BROWSER,expected=process.env.PILOT_SMOKE_VERSION;
 if(!executable?.startsWith('/')||!expected)throw Error('Set absolute PILOT_SMOKE_BROWSER and exact PILOT_SMOKE_VERSION');
-const sources=['src/app.ts','src/independent-source.ts','src/source-ending.ts','src/independent-viewer.ts','src/audio-master-playout.ts','src/peer-engine-v2.ts','src/peer-engine.ts','src/authority-v2.ts','server.mjs','protocol-v2.mjs','index.html','dist/app.js','checks/independent-app-browser.mjs','checks/owned-browser.mjs'];
+const sources=['src/app.ts','src/independent-source.ts','src/source-ending.ts','src/independent-viewer.ts','src/audio-master-playout.ts','src/peer-engine-v2.ts','src/peer-engine.ts','src/authority-v2.ts','server.mjs','protocol-v2.mjs','index.html','dist/app.js','checks/independent-app-browser.mjs',...OWNED_RESOURCE_INPUTS];
 const hashes=async()=>Object.fromEntries(await Promise.all(sources.map(async p=>[p,createHash('sha256').update(await readFile(p)).digest('hex')])));
 const notices=await Promise.all(['@noble/curves','@noble/hashes'].map(async name=>`/*!\n${name}\n${await readFile(`node_modules/${name}/LICENSE`,'utf8')}\n*/`));
 const rebuilt=await build({entryPoints:['src/app.ts'],bundle:true,platform:'browser',format:'iife',write:false,target:['chrome120','safari17'],sourcemap:false,metafile:true,banner:{js:notices.join('\n')}});

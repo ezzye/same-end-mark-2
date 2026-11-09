@@ -1,3 +1,4 @@
+import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 // Pre-cutover only: locally fulfill reviewed Pages bytes at www.sameend.com.
 // DNS, TLS, Pages headers and frame-ancestors are deliberately NOT tested here.
 // The control API and signalling WebSocket are the real staged production backend.
@@ -16,7 +17,7 @@ const clean=value=>{let s=String(value||'').split(/[\r\n]/,1)[0];if(secret)s=s.s
 const bounded=async(p,ms=15000)=>{let t;const remaining=Math.min(ms,endAt-Date.now());if(remaining<=0)throw Error('run deadline');try{return await Promise.race([p,new Promise((_,reject)=>{t=setTimeout(()=>reject(Error('operation deadline')),remaining)})])}finally{clearTimeout(t)}};
 const call=(fn,ms)=>bounded(Promise.resolve().then(fn),ms);
 const privateFile=async path=>{assert(isAbsolute(path||''),'private input path must be absolute');const st=await lstat(path);assert(st.isFile()&&!st.isSymbolicLink()&&st.uid===process.getuid()&&(st.mode&0o077)===0,'private input permissions');return readFile(path)};
-const sourceFiles=['index.html','dist/app.js','infra/aws-control.mjs','infra/frontend-origins.mjs','scripts/prepare-pages.mjs','checks/static-domain-browser.mjs','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs'];
+const sourceFiles=['index.html','dist/app.js','infra/aws-control.mjs','infra/frontend-origins.mjs','scripts/prepare-pages.mjs','checks/static-domain-browser.mjs',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs'];
 const walk=async d=>(await readdir(d,{withFileTypes:true,recursive:true})).filter(x=>x.isFile()).map(x=>join(x.parentPath||x.path,x.name)).sort();
 const digestFiles=async paths=>Object.fromEntries(await Promise.all(paths.map(async p=>[p,hash(await readFile(p))])));
 const contentType=path=>({'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.wasm':'application/wasm','.woff2':'font/woff2','.json':'application/json','.bin':'application/octet-stream','.onnx':'application/octet-stream'}[extname(path)]||'application/octet-stream');

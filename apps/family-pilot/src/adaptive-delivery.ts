@@ -2,6 +2,7 @@
  * All times use the observer's monotonic performance.now() clock, and sizes are bytes.
  */
 import type {PeerDeliveryObservation} from './contracts';
+import {deliverySettings} from '../delivery-policy.mjs';
 export type DeliveryObservation = PeerDeliveryObservation;
 type Transfer = {start: number; last: number; expected: number; bytes: number};
 type Sample = {start: number; end: number; bytes: number};
@@ -16,10 +17,7 @@ export type LiveAudioHealth = {required:boolean; critical:boolean; reason:string
 // ceiling counts whole requested objects (not protocol overhead or wire bytes).
 const WINDOW = 300_000, HARD = 30 * 1024 * 1024, INITIAL = 512 * 1024;
 const FALLBACK_MAX = 256 * 1024, VIDEO_PROBE_MAX = 3 * 1024 * 1024;
-const FALLBACK_PROBE_MS = 30_000, AUDIO_PROBE_MS = 60_000, VIDEO_PROBE_MS = 120_000;
 const MAX_ACTIVE = 64, MAX_HISTORY = 128, STALL = 15_000, RATE_TTL = 180_000;
-// Clips may arrive later in the timeline; targets bound delay rather than require live playback.
-const VIDEO_TARGET_SECONDS = 180, AUDIO_TARGET_SECONDS = 180, IMAGE_TARGET_SECONDS = 60;
 // Fast tiny completions are too short to estimate alone; group real bytes over a
 // short elapsed interval. Slow tiny completions still signal a downshift.
 // Payload floor reflects the existing requested 96 kbit/s AAC encoder. The 1.5x
@@ -30,6 +28,8 @@ const validTime = (n: number) => Number.isFinite(n) && n >= 0;
 const validBytes = (n: number) => Number.isSafeInteger(n) && n >= 0;
 
 export class AdaptiveDeliveryPolicy {
+  private readonly settings: ReturnType<typeof deliverySettings>;
+  constructor(settings?:unknown) { this.settings=deliverySettings(settings); }
   private continuation: Continuation | undefined;
   private active = new Map<number, Transfer>();
   private samples: Sample[] = [];
@@ -239,14 +239,14 @@ export class AdaptiveDeliveryPolicy {
       return {allowed:true,reason:'probe-continuation',retryAtMs:now,reservationId,probeTimeoutMs:offered!.deadline-now,probeMaxTimeoutMs:offered!.maxDeadline-now,probeDeadlineAtMs:offered!.deadline,probeMaxDeadlineAtMs:offered!.maxDeadline};
     }
     const fallback = input.kind !== 'video';
-    const targetSeconds = input.kind === 'video' ? VIDEO_TARGET_SECONDS :
-      input.kind === 'audio' ? AUDIO_TARGET_SECONDS : IMAGE_TARGET_SECONDS;
+    const targetSeconds = input.kind === 'video' ? this.settings.videoTargetSeconds :
+      input.kind === 'audio' ? this.settings.audioTargetSeconds : this.settings.imageTargetSeconds;
     const optionalRate=audio.required?Math.max(0,s.estimatedBytesPerSecond-audio.reserveBytesPerSecond):s.estimatedBytesPerSecond;
     const timely = optionalRate > 0 && input.bytes / optionalRate <= targetSeconds;
     const normal = input.bytes <= s.availableBytes && (fallback
       ? (timely || (!audio.required && !s.confidence && input.bytes <= FALLBACK_MAX))
       : (timely && (s.confidence >= 2 || (s.confidence >= 1 && this.largestSuccess >= 64*1024))));
-    const probeAt = input.kind === 'image' ? this.lastFallbackProbe+FALLBACK_PROBE_MS : input.kind === 'audio' ? this.lastAudioProbe+AUDIO_PROBE_MS : this.lastVideoProbe+VIDEO_PROBE_MS;
+    const probeAt = input.kind === 'image' ? this.lastFallbackProbe+this.settings.imageProbeMs : input.kind === 'audio' ? this.lastAudioProbe+this.settings.audioProbeMs : this.lastVideoProbe+this.settings.videoProbeMs;
     const probeMax = input.kind === 'image' ? FALLBACK_MAX : VIDEO_PROBE_MAX;
     let reason = 'measured-delivery';
     if (!normal) {

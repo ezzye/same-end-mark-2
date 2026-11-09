@@ -4,10 +4,12 @@ export type FinishedReason = 'ended' | 'error' | 'skipped' | undefined;
 export function soundControlCopy(state: {
     owner: 'live' | 'audio' | null;
     pending: 'live' | 'audio' | null;
+    blocked?: 'live' | 'audio' | null;
     selection?: { kind: 'video' | 'audio'; finished?: boolean };
 }, enabled: boolean): { label: string; note: string } {
     const owner = state.owner ?? state.pending;
     const earlier = owner === 'audio' || (owner === null && state.selection?.kind === 'audio' && !state.selection.finished);
+    if (state.blocked) return {label: 'Enable sound', note: 'Sound is blocked. Tap to try again when sound is available.'};
     return {
         label: `${enabled ? 'Mute' : 'Enable'} ${earlier ? 'earlier audio' : 'live sound'}`,
         note: earlier

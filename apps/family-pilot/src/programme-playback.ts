@@ -17,6 +17,8 @@ export type LiveAvailability = {
     decodable: boolean;
     /** Gates new live starts, not a stream already playing or starting. */
     startReady?: boolean;
+    /** The latest contiguous range can support an explicit seek-and-return. */
+    returnReady?: boolean;
     positionExpired?: boolean;
 };
 type Selection = {
@@ -33,6 +35,7 @@ type Intent = 'live' | 'manual' | 'paused';
 export function createProgrammePlayback(ctx: {
     ports: Record<ProgrammeKind, ProgrammePort>;
     changed?: () => void;
+    automaticAudioBlocked?: (id: string, token: number) => void;
 }) {
     const kinds: ProgrammeKind[] = ['live', 'audio'];
     let visual: { playing: boolean; pending: boolean; blocked: boolean } = { playing: false, pending: false, blocked: false };
@@ -58,7 +61,7 @@ export function createProgrammePlayback(ctx: {
     }
     catch { } return muted || paused; };
     const liveUsable = () => !!live.sourceId && live.available && live.decodable && !live.positionExpired;
-    const liveReady = () => liveUsable() && live.startReady !== false;
+    const liveReady = (jump = jumpOnLive) => liveUsable() && (jump && live.returnReady !== undefined ? live.returnReady : live.startReady !== false);
     const snapshot = () => ({ intent, previousIntent, owner, pending, blocked, soundError, visual: { ...visual }, live: { ...live }, selection: selection ? { ...selection } : undefined });
     function silence() {
         generation++;
@@ -86,7 +89,7 @@ export function createProgrammePlayback(ctx: {
         return !soundError;
     }
     function start(kind: SoundKind, jump = false, preserveBlocked?: SoundKind) {
-        if (unsafeVisual || intent === 'paused' || (kind === 'live' && !liveReady()))
+        if (unsafeVisual || intent === 'paused' || (kind === 'live' && !liveReady(jump)))
             return;
         if (pending === kind || owner === kind)
             return;
@@ -147,11 +150,15 @@ export function createProgrammePlayback(ctx: {
             blocked = kind;
             // A blocked automatic clip must not strand a live listener in silence.
             // The clip remains selected and blocked until an explicit retry.
-            if (!soundError && kind !== 'live' && selection?.kind === kind && selection.origin === 'auto' && selection.returnAllowed && intent === 'live' && liveReady()) {
+            if (!soundError && kind !== 'live' && selection?.kind === kind && selection.origin === 'auto' && selection.returnAllowed && intent === 'live' && liveReady(true)) {
                 start('live', true, kind);
                 return;
             }
+            const rejected = selection?.kind === 'audio' && selection.origin === 'auto' ? {id:selection.id,token:selection.token,generation} : undefined;
             notify();
+            if (rejected && generation === rejected.generation && !soundError && kind === 'audio' && selection?.kind === 'audio' && selection.id === rejected.id && selection.token === rejected.token && selection.origin === 'auto' && selection.returnAllowed && blocked === 'audio' && !pending && !owner && intent === 'live' && !liveReady(true) && !playingRequests.audio) {
+                try { ctx.automaticAudioBlocked?.(rejected.id, rejected.token); } catch { /* Observer failure keeps selection blocked. */ }
+            }
         });
     }
     // Picture never owns sound. Its async start has its own generation so a
@@ -250,6 +257,12 @@ export function createProgrammePlayback(ctx: {
             // A disconnected peer does not invalidate audio already received and decodable.
             maybeLive();
             notify();
+        },
+        releaseBlockedAutomaticAudio(token: number) {
+            if (!selection || selection.kind !== 'audio' || selection.origin !== 'auto' || selection.token !== token || selection.finished || intent !== 'live' || blocked !== 'audio' || soundError || pending || owner || playingRequests.audio || liveReady(true)) return false;
+            selection = undefined;
+            notify();
+            return true;
         },
         /** Selection is only a request. Call clipReady after media can actually start. */
         selectClip(kind: ClipKind, id: string, origin: 'auto' | 'manual') {

@@ -1,3 +1,4 @@
+import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 // Private chat-room integration. Local or existing deployed coordinator; no captured media.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
@@ -7,7 +8,7 @@ import {launchOwnedBrowser} from './owned-browser.mjs';
 const executablePath=process.env.PILOT_BROWSER,version=process.env.PILOT_VERSION,reportPath=process.env.PILOT_REPORT;
 const publicMode=process.env.PILOT_PUBLIC==='1';
 assert(executablePath?.startsWith('/')&&version&&reportPath?.startsWith('/'));
-const inputs=[...(await readdir('src',{recursive:true})).filter(n=>n.endsWith('.ts')).map(n=>'src/'+n),...(await readdir('.')).filter(n=>n.endsWith('.mjs')||n.endsWith('.mts')),'infra/aws-control.mjs','index.html','dist/app.js','package-lock.json','checks/chat-room-browser.mjs','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',executablePath,process.execPath];
+const inputs=[...(await readdir('src',{recursive:true})).filter(n=>n.endsWith('.ts')).map(n=>'src/'+n),...(await readdir('.')).filter(n=>n.endsWith('.mjs')||n.endsWith('.mts')),'infra/aws-control.mjs','index.html','dist/app.js','package-lock.json','checks/chat-room-browser.mjs',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',executablePath,process.execPath];
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const hashes=async()=>Object.fromEntries(await Promise.all(inputs.map(async n=>[n,hash(await readFile(n))])));
 const before=await hashes(),control=publicMode?undefined:createControlServer({testMode:true,maxPeers:8,iceServers:[]});

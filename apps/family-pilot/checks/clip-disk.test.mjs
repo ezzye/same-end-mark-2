@@ -46,3 +46,13 @@ test('peer staging commits to disk without disturbing an existing browser copy',
   await f.room.download(incoming.clipId,new AbortController().signal);assert.equal(f.room.used,0);assert.equal(f.room.has(existing.clipId),true);assert.equal(f.room.has(incoming.clipId),true);assert.equal(f.store.rows.size,2);
  }finally{source.clear();f.room.clear()}
 });
+
+test('optional rendition remains memory only when parent storage is enabled',async()=>{
+ const f=await setup();try{
+  await f.room.enableStorage();
+  const parent=await f.room.publish('Moment',[input('init',0,[1]),input('media',1,new Uint8Array(10000).fill(3))],2000,new AbortController().signal);
+  const child=await f.room.publishRendition(parent,[input('init',0,[1]),input('media',1,new Uint8Array(200).fill(4))],2000,new AbortController().signal);
+  assert.equal(f.store.rows.has(parent.clipId),true);assert.equal(f.store.rows.has(child.child.clipId),false);assert.equal(f.room.has(child.child.clipId),true);
+  await f.room.enableStorage();assert.equal(f.store.rows.has(child.child.clipId),false);assert.equal(f.room.has(child.child.clipId),true);
+ }finally{f.room.clear()}
+});

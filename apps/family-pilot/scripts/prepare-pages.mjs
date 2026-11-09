@@ -6,6 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {ASR_HTTP_ASSETS} from '../asr-assets.mjs';
 import {PAGE_ASSETS} from '../photo-assets.mjs';
 import {validOrigin} from '../infra/frontend-origins.mjs';
+import {readRenditionAssets} from './read-rendition-assets.mjs';
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 export function renderPagesIndex({template,controlOrigin,aiOrigin,appPath}) {
  if(!validOrigin(controlOrigin)||!validOrigin(aiOrigin)||!/^\/app-[a-f0-9]{16}\.js$/.test(appPath))throw Error('Invalid static page configuration');
@@ -24,6 +25,7 @@ export async function preparePages({output,controlOrigin,aiOrigin,domain}) {
  const app=await readFile(join(root,'dist/app.js'));const appPath='/app-'+createHash('sha256').update(app).digest('hex').slice(0,16)+'.js';
  const html=renderPagesIndex({template,controlOrigin,aiOrigin,appPath});
  const entries=[['/index.html',Buffer.from(html)],[appPath,app]];
+ const rendition=await readRenditionAssets(new URL('../dist/',import.meta.url));entries.push([rendition.asset.path,rendition.bytes]);
  for(const [path,asset] of Object.entries({...PAGE_ASSETS,...ASR_HTTP_ASSETS})){
   const data=await readFile(join(root,'dist',path));const digest=createHash('sha256').update(data).digest('hex');
   if((asset.bytes!==undefined&&data.length!==asset.bytes)||(asset.sha256&&digest!==asset.sha256))throw Error('Asset integrity failed: '+path);

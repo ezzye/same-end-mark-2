@@ -5,7 +5,7 @@ const out = await build({entryPoints:['src/programme-playback.ts'], bundle:true,
 const {createProgrammePlayback} = await import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString('base64')}`);
 const tick = async () => { await Promise.resolve(); await Promise.resolve(); };
 const live = (sourceId='one', extra={}) => ({sourceId, available:true, connected:true, decodable:true, ...extra});
-function fixture(observer) {
+function fixture(observer, options={}) {
  const elements = {}, calls = [];
  for (const kind of ['live','video','audio']) {
   const item = elements[kind] = {muted:true, playing:false, attempts:[], seeks:0};
@@ -16,7 +16,7 @@ function fixture(observer) {
    seekLatest(){item.seeks++; calls.push(`${kind}:seek`);},
   };
  }
- const p = createProgrammePlayback({ports:Object.fromEntries(Object.entries(elements).map(([k,v])=>[k,v.port])), changed:observer});
+ const p = createProgrammePlayback({ports:Object.fromEntries(Object.entries(elements).map(([k,v])=>[k,v.port])), changed:observer,...options});
  return {p,e:elements,calls};
 }
 async function startLive(f) { f.p.setLive(live()); f.p.backToLive(); f.e.live.attempts.at(-1).resolve(); await tick(); }
@@ -89,3 +89,51 @@ test('blocked video leaves live running and retries only on user action',async()
 test('visual pause preserves live; global pause and resume govern both',async()=>{const f=fixture();await startLive(f);const t=f.p.selectClip('video','v','manual');f.p.clipReady(t);f.e.video.attempts[0].resolve();await tick();const calls=f.e.live.attempts.length;f.p.pauseVisual();assert.equal(f.p.state.owner,'live');assert.equal(f.e.live.attempts.length,calls);f.p.resume();assert.equal(f.e.video.attempts.length,1);f.p.resumeVisual();f.e.video.attempts[1].resolve();await tick();f.p.pause();assert.equal(f.e.live.muted,true);assert.equal(f.e.video.muted,true);f.p.resume();assert.equal(f.e.live.attempts.length,calls+1);f.e.live.attempts.at(-1).resolve();f.e.video.attempts.at(-1).resolve();await tick();assert.equal(f.p.state.owner,'live');assert.equal(f.e.video.muted,true)});
 test('source recovery during video changes only live sound and retains picture',async()=>{const f=fixture();await startLive(f);const t=f.p.selectClip('video','v','auto');f.p.clipReady(t);f.e.video.attempts[0].resolve();await tick();f.p.setLive(live('new'));f.e.live.attempts.at(-1).resolve();await tick();assert.equal(f.p.state.owner,'live');assert.equal(f.p.state.visual.playing,true);assert.equal(f.e.video.muted,true)});
 test('automatic audio is refused while live is usable; manual listening transfers sound',async()=>{const f=fixture();await startLive(f);assert.equal(f.p.selectClip('audio','a','auto'),undefined);assert.equal(f.p.state.owner,'live');const t=f.p.selectClip('audio','a','manual');f.p.clipReady(t);f.e.audio.attempts[0].resolve();await tick();assert.equal(f.p.state.owner,'audio');assert.equal(f.e.live.muted,true);assert.equal(f.e.audio.muted,false)});
+
+test('explicit return uses a ready latest range even if the old playhead is near its end',async()=>{
+ const f=fixture();await startLive(f);f.p.pause();const seeks=f.e.live.seeks,plays=f.e.live.attempts.length;
+ f.p.setLive(live('one',{startReady:false,returnReady:true}));assert.equal(f.e.live.attempts.length,plays,'paused intent must remain paused');
+ f.p.backToLive();assert.equal(f.e.live.seeks,seeks+1);assert.equal(f.e.live.attempts.length,plays+1);f.e.live.attempts.at(-1).resolve();await tick();assert.equal(f.p.state.owner,'live');
+ const count=f.e.live.seeks;f.p.setLive(live('one',{startReady:false,returnReady:true}));assert.equal(f.e.live.seeks,count,'ordinary playing updates do not seek');
+});
+test('explicit return waits if neither current nor return range is ready',()=>{
+ const f=fixture();f.p.setLive(live('one',{startReady:true,returnReady:false}));f.p.backToLive();assert.equal(f.e.live.seeks,0);assert.equal(f.e.live.attempts.length,0);
+});
+
+test('blocked automatic audio fallback checks the actual return target',async()=>{
+ for(const targetReady of [false,true]){
+  const f=fixture();await startLive(f);f.p.setLive(live('one',{available:false}));
+  const token=f.p.selectClip('audio','automatic','auto');assert(token);f.p.clipReady(token);assert.equal(f.e.audio.attempts.length,1);
+  f.p.setLive(live('one',{startReady:!targetReady,returnReady:targetReady}));const before=f.e.live.attempts.length,seeks=f.e.live.seeks;
+  f.e.audio.attempts[0].reject(Error('blocked'));await tick();
+  assert.equal(f.e.live.attempts.length,before+(targetReady?1:0));assert.equal(f.e.live.seeks,seeks+(targetReady?1:0));
+  if(targetReady){f.e.live.attempts.at(-1).resolve();await tick();assert.equal(f.p.state.owner,'live')}
+ }
+});
+
+
+function playingWithoutLive(options){const f=fixture(undefined,options);f.p.backToLive();return f;}
+
+test('blocked automatic audio without return-ready live releases only its own safe hold for queued muted video',async()=>{
+ const notices=[];const f=playingWithoutLive({automaticAudioBlocked:(id,token)=>notices.push({id,token})});
+ const token=f.p.selectClip('audio','fallback','auto');assert(token);f.p.clipReady(token);f.e.audio.attempts[0].reject(Error('blocked'));await tick();
+ assert.deepEqual(notices,[{id:'fallback',token}]);assert.equal(f.e.audio.muted,true);assert.equal(f.e.audio.playing,false);assert.equal(f.p.state.blocked,'audio');
+ assert.equal(f.p.releaseBlockedAutomaticAudio(token),true);assert.equal(f.p.state.selection,undefined);assert.equal(f.p.state.blocked,'audio');
+ const video=f.p.selectClip('video','queued','auto');assert(video,'queued automatic picture must be selectable');f.p.clipReady(video);f.e.video.attempts[0].resolve();await tick();assert.equal(f.p.state.visual.playing,true);assert.equal(f.e.video.muted,true);assert.equal(f.e.audio.attempts.length,1,'no implicit sound retry');
+});
+
+test('manual, paused, replaced and stale automatic audio cannot release a newer selection',async()=>{
+ {const notices=[];const f=playingWithoutLive({automaticAudioBlocked:(id,token)=>notices.push({id,token})});const t=f.p.selectClip('audio','manual','manual');f.p.clipReady(t);f.e.audio.attempts[0].reject(Error('blocked'));await tick();assert.deepEqual(notices,[]);assert.equal(f.p.releaseBlockedAutomaticAudio(t),false);assert.equal(f.p.state.selection.token,t)}
+ {const notices=[];const f=playingWithoutLive({automaticAudioBlocked:(id,token)=>notices.push({id,token})});const t=f.p.selectClip('audio','auto','auto');f.p.clipReady(t);f.p.pause();f.e.audio.attempts[0].reject(Error('late'));await tick();assert.deepEqual(notices,[]);assert.equal(f.p.releaseBlockedAutomaticAudio(t),false);assert.equal(f.p.state.intent,'paused')}
+ {const notices=[];const f=playingWithoutLive({automaticAudioBlocked:(id,token)=>notices.push({id,token})});const old=f.p.selectClip('audio','auto','auto');f.p.clipReady(old);const replacement=f.p.selectClip('video','manual','manual');f.e.audio.attempts[0].reject(Error('late'));await tick();assert.deepEqual(notices,[]);assert.equal(f.p.releaseBlockedAutomaticAudio(old),false);assert.equal(f.p.state.selection.token,replacement)}
+});
+
+test('automatic audio recovery callback does not bypass an unsafe quiet failure or a valid live return',async()=>{
+ {const notices=[];const f=playingWithoutLive({automaticAudioBlocked:(id,token)=>notices.push({id,token})});const t=f.p.selectClip('audio','auto','auto');f.p.clipReady(t);f.e.audio.port.mute=()=>{throw Error('cannot mute')};f.e.audio.port.pause=()=>{throw Error('cannot pause')};f.e.audio.attempts[0].reject(Error('blocked'));await tick();assert.deepEqual(notices,[]);assert.equal(f.p.releaseBlockedAutomaticAudio(t),false);assert.equal(f.p.state.selection.token,t)}
+ {const notices=[];const f=playingWithoutLive({automaticAudioBlocked:(id,token)=>notices.push({id,token})});const t=f.p.selectClip('audio','auto','auto');f.p.clipReady(t);f.p.setLive(live('one',{returnReady:true}));f.e.audio.attempts[0].reject(Error('blocked'));await tick();assert.deepEqual(notices,[]);assert.equal(f.p.releaseBlockedAutomaticAudio(t),false);assert.equal(f.e.live.attempts.length,1)}
+});
+
+
+test('a synchronous changed observer cannot send an obsolete automatic-audio rejection callback',async()=>{
+ for(const action of ['replace','pause','manual']){let f,armed=false;const notices=[];f=playingWithoutLive({changed:()=>{if(!armed||f.p.state.blocked!=='audio')return;armed=false;if(action==='pause')f.p.pause();else f.p.selectClip(action==='replace'?'video':'audio','new','manual')},automaticAudioBlocked:(id,token)=>notices.push({id,token})});const t=f.p.selectClip('audio','old','auto');f.p.clipReady(t);armed=true;f.e.audio.attempts[0].reject(Error('blocked'));await tick();assert.deepEqual(notices,[]);assert.equal(f.p.releaseBlockedAutomaticAudio(t),false);if(action==='pause')assert.equal(f.p.state.intent,'paused');else assert.equal(f.p.state.selection.id,'new')}
+});

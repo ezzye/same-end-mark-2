@@ -37,8 +37,13 @@ export function captureTimelineScroll(container:HTMLElement,candidates:readonly 
    const structural=hit?.matches?.('#session-panel,#room-main,#room-feed,#room-stream,#room-rail,#room-timeline');
    const external=surface==='document'&&inPanel&&hit&&!container.contains(hit)&&!structural&&!isPersistentComposerControl(container,hit)?hit:undefined;
    const node=row||external,rect=node?.getBoundingClientRect();
-   chosen=node?.isConnected&&rect&&rect.height>0&&rect.top<=centre&&rect.bottom>=centre?{node,rect}:undefined;
-   anchorFromCentre=!!chosen;
+   const centreReader=node?.isConnected&&rect&&rect.height>0&&rect.top<=centre&&rect.bottom>=centre?{node,rect}:undefined;
+   // A wheel can leave the floating Latest button focused. In a gap between
+   // cards, preserve nearby reading content rather than that fixed control.
+   const keepNearbyReader=inPanel&&structural&&!!chosen&&latest?.dataset?.floating==='true'&&
+    (active===latest||!!active&&latest.contains(active))&&viewport.getComputedStyle(latest).position==='fixed';
+   if(centreReader||!keepNearbyReader)chosen=centreReader;
+   anchorFromCentre=!!centreReader;
   }
  }
  // A pinned editor keeps its own screen position through the browser's sticky

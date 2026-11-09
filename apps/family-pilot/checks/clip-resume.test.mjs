@@ -41,3 +41,11 @@ test('an invalidated all-seeded window cannot return its assembled bytes',async(
  const {fetchPieceWindow}=await import(`data:text/javascript;base64,${Buffer.from(built.outputFiles[0].contents).toString('base64')}`);
  let requests=0;await assert.rejects(fetchPieceWindow(3,4,1,()=>requests++,async()=>{},()=>{throw Error('revoked')},new Map([[0,Uint8Array.of(1,2,3)]])),/revoked/);assert.equal(requests,0);
 });
+
+test('same-identity retries cannot renew the original five-minute lease',()=>{
+ let now=1000;const store=createClipResume(20,300000,()=>now,()=>now);
+ store.begin('signed card',1000000,7);const lease=store.object(descriptor(),4);lease.put(0,Uint8Array.of(1,2,3,4));
+ now=121000;store.begin('signed card',1000000,7);assert.equal(lease.alive(),true);
+ now=300999;store.begin('signed card',1000000,7);assert.equal(lease.alive(),true);
+ now=301000;assert.equal(lease.alive(),false);assert.equal(store.reserved,0);
+});

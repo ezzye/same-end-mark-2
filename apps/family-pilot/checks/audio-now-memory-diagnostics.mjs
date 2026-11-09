@@ -1,3 +1,4 @@
+import {boundedNativeError} from './owned-browser-safety.mjs';
 // Private, bounded evidence and pure guard evaluation for sequential schema-2 sets.
 export const MAX_DIAGNOSTIC_ROWS=64;
 export const MAX_DIAGNOSTIC_BYTES=32768;
@@ -42,7 +43,21 @@ export function memoryAnomalyEvidence(value,{stage=null,reason=null,uid=null}={}
  result.identityLookup=detail?{phase:message(value?.diagnosticPhase),reason:allowedReasons.includes(detail.reason)?detail.reason:null,pid:number(detail.pid)}:null;
  const d=value?.censusDifference;result.censusDifference=d?{addedCount:number(d.addedCount),removedCount:number(d.removedCount),added:Array.isArray(d.added)?d.added.slice(0,32).map(identity):null,removed:Array.isArray(d.removed)?d.removed.slice(0,32).map(identity):null,truncated:bool(d.truncated)}:null;
  result.diagnosticPhase=message(value?.diagnosticPhase);
- const nf=value?.nativeFailure;const nativePhases=['identity-before','usage','identity-after','identity-changed','set-identity-changed','counter-range'];result.nativeFailure=nf&&['A','B'].includes(nf.set)&&nativePhases.includes(nf.phase)?{set:nf.set,pid:number(nf.pid),phase:nf.phase}:null;
+ const nf=value?.nativeFailure;const nativePhases=['identity-before','usage','identity-after','identity-changed','set-identity-changed','counter-range'];
+ const pid=number(nf?.pid);const validPid=pid!==null&&pid>0&&pid<=2147483647;
+ const identityPhase=nf?.phase==='identity-before'||nf?.phase==='identity-after';
+ const fault=nf?.identity?.fault,returned=nf?.identity?.returned,err=nf?.identity?.errno;
+ const validIdentity=identityPhase&&Number.isSafeInteger(returned)&&Math.abs(returned)<=2147483647&&Number.isSafeInteger(err)&&err>=0&&err<=65535&&['none','proc-pidinfo','pid','uid','status','zombie','start'].includes(fault);
+ result.nativeFailure=nf&&['A','B'].includes(nf.set)&&nativePhases.includes(nf.phase)&&validPid?{set:nf.set,pid,phase:nf.phase,identity:validIdentity?{returned,errno:err,fault}:null}:null;
+ const child=value?.childExit;result.childExit=child?{code:Number.isSafeInteger(child.code)&&child.code>=0&&child.code<=255?child.code:null,signal:['SIGTERM','SIGKILL','SIGABRT','SIGSEGV'].includes(child.signal)?child.signal:null,killed:bool(child.killed)}:null;
+ const ci=value?.censusIdentity;const census=ci?{...identity(ci),ppid:number(ci.ppid)}:null;
+ result.censusIdentity=census&&result.nativeFailure&&census.pid===pid&&census.pid>0&&census.uid!==null&&census.startSec>0&&census.startUsec!==null&&census.startUsec<1000000&&census.ppid!==null?census:null;
+ const combined=value?.combinedFailure,phases=['census-size','allocation','census','census-incomplete','census-count','census-identity','census-duplicate','arguments','root-missing','measure-a','measure-b','census-row-a','census-row-b','system-memory','census-changed','clock'];
+ const allowedDetails=['identity-before','usage','identity-after','identity-changed','counter-range'],allowedFaults=['none','proc-pidinfo','pid','uid','status','zombie','start'];
+ result.measurementProcedure=value?.measurementProcedure==='combined-native/1'?'combined-native/1':null;
+ result.combinedFailure=combined&&phases.includes(combined.phase)&&Number.isSafeInteger(combined.pid)&&combined.pid>=0&&combined.pid<=2147483647&&Number.isSafeInteger(combined.errno)&&combined.errno>=0&&combined.errno<=65535&&(combined.detail==null||allowedDetails.includes(combined.detail))&&(combined.fault==null||allowedFaults.includes(combined.fault))&&(combined.returned==null||Number.isSafeInteger(combined.returned)&&Math.abs(combined.returned)<=2147483647)?{phase:combined.phase,pid:combined.pid,errno:combined.errno,detail:allowedDetails.includes(combined.detail)?combined.detail:null,returned:Number.isSafeInteger(combined.returned)&&Math.abs(combined.returned)<=2147483647?combined.returned:null,fault:allowedFaults.includes(combined.fault)?combined.fault:null}:null;
+ const cw=value?.censusNativeWindow;result.censusNativeWindow=cw?.clock==='CLOCK_MONOTONIC milliseconds'&&['beforeStart','beforeEnd','afterStart','afterEnd'].every(k=>time(cw[k])!==null)?{beforeStart:cw.beforeStart,beforeEnd:cw.beforeEnd,afterStart:cw.afterStart,afterEnd:cw.afterEnd,clock:cw.clock}:null;
+ result.failureDetail=value?.failureDetail?boundedNativeError({cause:value.failureDetail}):null;
  const encodedBytes=()=>Buffer.byteLength(JSON.stringify({resources:{samples:[{rawPair:result}]}},null,2),'utf8');
  while(encodedBytes()>MAX_DIAGNOSTIC_BYTES&&result.rows?.length){result.rows.pop();if(result.laterRows?.length)result.laterRows.pop();result.rowsTruncated=true;if(result.laterRows!==null)result.laterRowsTruncated=true}
  if(encodedBytes()>MAX_DIAGNOSTIC_BYTES)throw Error('memory diagnostic metadata exceeds bound');

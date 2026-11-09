@@ -1,3 +1,4 @@
+import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 // Owned Chrome: synthetic generated speech and canvas only; real opt-in AI endpoint.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
@@ -12,7 +13,7 @@ const executablePath=process.env.PILOT_BROWSER,version=process.env.PILOT_VERSION
 assert(executablePath?.startsWith('/')&&version&&reportPath?.startsWith('/'));
 const hash=x=>createHash('sha256').update(x).digest('hex');
 const walk=async dir=>(await readdir(dir,{recursive:true,withFileTypes:true})).filter(x=>x.isFile()).map(x=>(x.parentPath||x.path)+'/'+x.name);
-const files=[...await walk('src'),...await walk('dist'),...(await readdir('.')).filter(n=>n.endsWith('.mjs')||n.endsWith('.mts')),'infra/aws-control.mjs','infra/commentary-handler.mjs','infra/state-store.mjs','index.html','package-lock.json','checks/clip-caption-browser.mjs','checks/fixtures/shared-audio-english.wav','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs','../../transcription/vendor/same-end-asr.js','../../transcription/vendor/same-end-asr.wasm',executablePath,process.execPath];
+const files=[...await walk('src'),...await walk('dist'),...(await readdir('.')).filter(n=>n.endsWith('.mjs')||n.endsWith('.mts')),'infra/aws-control.mjs','infra/commentary-handler.mjs','infra/state-store.mjs','index.html','package-lock.json','checks/clip-caption-browser.mjs','checks/fixtures/shared-audio-english.wav',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs','../../transcription/vendor/same-end-asr.js','../../transcription/vendor/same-end-asr.wasm',executablePath,process.execPath];
 const unique=[...new Set(files)],hashes=async()=>Object.fromEntries(await Promise.all(unique.map(async n=>[n,hash(await readFile(n))]))),before=await hashes();
 const observations={providerCalls:publicMode?'not observable':0,aiPosts:0},provider=publicMode?undefined:createDeepseekCommentary({apiKey:process.env.DEEPSEEK_API_KEY});
 const control=publicMode?undefined:createControlServer({testMode:true,maxPeers:8,iceServers:[],commentaryGenerate:async input=>{observations.providerCalls++;return provider(input)}});

@@ -7,7 +7,7 @@ const WINDOW=1000,MAX_ATTEMPTS=16,TRANSCRIPT_WINDOW=10000,MAX_TRANSCRIPTS=30,PAC
 // Repeated history can be retried. Leave room for chat, receipts and withdrawals.
 function transcriptFrame(raw:string){try{const frame=JSON.parse(raw);return {transcript:frame?.type==='automatic-transcript',correction:frame?.type==='automatic-transcript'&&Number.isInteger(frame.revision)&&frame.revision>0}}catch{return {transcript:false,correction:false}}}
 function backgroundFrame(raw:string){
-  try{return ['clip-card','clip-have','clip-still-card','clip-still-have','clip-still-v2-card','clip-still-v2-have','ai-clip-caption','clip-audio-asset-card','clip-audio-asset-have'].includes(JSON.parse(raw)?.type)}catch{return false}
+  try{return ['clip-card','clip-have','clip-rendition-card','clip-rendition-have','clip-still-card','clip-still-have','clip-still-v2-card','clip-still-v2-have','ai-clip-caption','clip-audio-asset-card','clip-audio-asset-have'].includes(JSON.parse(raw)?.type)}catch{return false}
 }
 
 /** A bounded local queue; true means queued locally, not received or acknowledged. */

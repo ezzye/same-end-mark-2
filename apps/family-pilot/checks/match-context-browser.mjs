@@ -1,3 +1,4 @@
+import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 import {PAGE_ASSETS} from '../photo-assets.mjs';
 // Owned browser acceptance: private, generated match updates; no captured media or AI.
 import assert from 'node:assert/strict';
@@ -9,7 +10,7 @@ const executablePath=process.env.PILOT_BROWSER,version=process.env.PILOT_VERSION
 assert(executablePath?.startsWith('/')&&version&&reportPath?.startsWith('/'));
 const hash=x=>createHash('sha256').update(x).digest('hex');
 const walk=async dir=>(await readdir(dir,{recursive:true,withFileTypes:true})).filter(x=>x.isFile()).map(x=>(x.parentPath||x.path)+'/'+x.name);
-const files=[...await walk('src'),...await walk('dist'),...(await readdir('.')).filter(n=>n.endsWith('.mjs')||n.endsWith('.mts')),'infra/aws-control.mjs','infra/commentary-handler.mjs','infra/state-store.mjs','index.html','package-lock.json','checks/match-context-browser.mjs','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',executablePath,process.execPath];
+const files=[...await walk('src'),...await walk('dist'),...(await readdir('.')).filter(n=>n.endsWith('.mjs')||n.endsWith('.mts')),'infra/aws-control.mjs','infra/commentary-handler.mjs','infra/state-store.mjs','index.html','package-lock.json','checks/match-context-browser.mjs',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',executablePath,process.execPath];
 const inputs=[...new Set(files)],hashes=async()=>Object.fromEntries(await Promise.all(inputs.map(async n=>[n,hash(await readFile(n))]))),before=await hashes();
 const control=publicMode?undefined:createControlServer({testMode:true,maxPeers:8,iceServers:[]});
 let base,secret,owned,audit,failure,stage='setup';const pages=[],contexts=[],errors=[],checks={};

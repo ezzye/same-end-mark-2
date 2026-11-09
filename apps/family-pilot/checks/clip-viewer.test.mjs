@@ -10,7 +10,7 @@ function setup(n=2,policy,hooks={}){
  globalThis.URL={createObjectURL(){const x='blob:'+created.length;created.push(x);return x},revokeObjectURL(x){revoked.push(x)}};
  class Video extends EventTarget {classList={add(){},remove(){}};ended=false;src='';play(){return Promise.resolve()}pause(){}load(){}getAttribute(k){return k==='src'?(this.src||null):null}removeAttribute(){this.src=''}}
  const video=new Video(), cards=Array.from({length:n},(_,i)=>({clipId:'c'+i,totalBytes:1024,expiresAtMs:1000000,manifest:{lengthBytes:100}}));let download=async id=>{calls.push(id);return [Uint8Array.of(1)]};
- const viewer=createClipViewer({...hooks,cards:()=>cards,has:()=>local,available:()=>peers,download:(id,s,onProgress,localOnly)=>download(id,s,onProgress,localOnly),...(policy?{delivery:()=>policy}:{}),current:()=>true,busy:()=>busy,video,status:s=>statuses.push(s),transfer:t=>transfers.push(t),changed:hooks.changed??(()=>{}),now:()=>clock,monotonic:()=>monotonic??clock});
+ const viewer=createClipViewer({...hooks,cards:()=>cards,has:id=>hooks.has?.(id)??local,available:id=>hooks.available?.(id)??peers,download:(id,s,onProgress,localOnly)=>download(id,s,onProgress,localOnly),...(policy?{delivery:()=>policy}:{}),current:()=>true,busy:()=>busy,video,status:s=>statuses.push(s),transfer:t=>transfers.push(t),changed:hooks.changed??(()=>{}),now:()=>clock,monotonic:()=>monotonic??clock});
  return {viewer,video,cards,calls,statuses,transfers,created,revoked,set download(v){download=v},set peers(v){peers=v},set busy(v){busy=v},set local(v){local=v},set clock(v){clock=v},set monotonic(v){monotonic=v},close(){viewer.stop();globalThis.URL=oldURL}};
 }
 test('starts newest only and never plays until full download resolves',async()=>{const h=setup();try{const d=deferred();h.download=(id)=>{h.calls.push(id);return d.promise};h.viewer.start('highlights');await tick();assert.deepEqual(h.calls,['c1']);assert.equal(h.created.length,0);d.resolve([Uint8Array.of(1)]);await tick();assert.equal(h.created.length,1);h.video.ended=true;h.video.dispatchEvent(new Event('ended'));await tick();assert.deepEqual(h.calls,['c1']);assert.deepEqual(h.revoked,['blob:0'])}finally{h.close()}});
@@ -321,4 +321,89 @@ test('explicit audio discards staged progress even after held transfer has drain
   h.cards[0].issuedAtMs=1;h.cards[1].issuedAtMs=2;h.download=(id,s,progress)=>{h.calls.push(id);staged=true;progress({clipId:id,verifiedBytes:10,totalBytes:1024,source:'peer'});return new Promise((_,reject)=>s.addEventListener('abort',()=>reject(Error('drained')),{once:true}))};
   h.viewer.start('highlights');await tick();h.viewer.setHeld(true,true);await tick();assert(staged);assert.equal(h.viewer.busy,false);h.viewer.request('c0','skip');h.viewer.setHeld(true,false);assert.equal(staged,false);assert.equal(discards,1);h.viewer.setHeld(false);await tick();assert.deepEqual(h.calls,['c1']);
  }finally{h.close()}
+});
+
+test('one selected representation controls admission, progress and charging while playback retains the parent identity',async()=>{
+ const decisions=[],settled=[],child={clipId:'small',totalBytes:600,expiresAtMs:1000000,manifest:{lengthBytes:80}},d=deferred();
+ const policy={decide:x=>{decisions.push(x);return {allowed:true,reservationId:1}},begin:()=>true,settle:(...x)=>settled.push(x),cancel(){}};
+ const h=setup(1,policy,{representation:()=>child,representationCurrent:(id,c)=>id==='c0'&&c===child});
+ try{
+  let progress;h.download=(id,_s,p)=>{h.calls.push(id);progress=p;return d.promise};h.viewer.start('highlights');await tick();
+  assert.deepEqual(h.calls,['small']);assert.equal(decisions.length,1);assert.equal(decisions[0].bytes,680);
+  progress({clipId:'small',totalBytes:600,verifiedBytes:300,remoteVerifiedBytes:300,source:'peer'});
+  assert(h.transfers.at(-1).includes('whole clip verification pending'));assert.equal(h.created.length,0);
+  d.resolve([new Uint8Array(600)]);await tick();assert.deepEqual(h.viewer.selection,{clipId:'c0'});assert.equal(settled[0][2],680);
+ }finally{h.close()}
+});
+test('a late smaller copy cannot replace verified original pieces after an audio-safety interruption',async()=>{
+ let alternate,progress,firstSignal;const first=deferred(),decisions=[];
+ const policy={decide:x=>{decisions.push(x);return {allowed:true,reservationId:decisions.length}},begin:()=>true,settle(){},cancel(){},offerVideoContinuation:()=>undefined};
+ let h;h=setup(1,policy,{canResume:()=>true,representation:()=>alternate??h.cards[0],representationCurrent:()=>true});
+ try{
+  h.download=(id,s,p)=>{h.calls.push(id);if(h.calls.length===1){progress=p;firstSignal=s;return first.promise}return Promise.resolve([Uint8Array.of(1)])};
+  h.viewer.start('highlights');await tick();progress({clipId:'c0',totalBytes:1024,verifiedBytes:100,remoteVerifiedBytes:100,source:'peer'});
+  alternate={...h.cards[0],clipId:'small',totalBytes:500};h.viewer.setAutomaticHeld(true);assert(firstSignal.aborted);
+  first.reject(Error('held'));await tick();h.viewer.setAutomaticHeld(false);await tick();await tick();
+  assert.deepEqual(h.calls,['c0','c0']);assert(decisions.every(x=>x.bytes===1124));assert.deepEqual(h.viewer.selection,{clipId:'c0'});
+ }finally{h.close()}
+});
+test('manual adoption keeps the selected smaller asset and a stale binding prevents playback',async()=>{
+ for(const stale of [false,true]){
+  let valid=true,choices=0;const child={clipId:'small',totalBytes:500,expiresAtMs:1000000,manifest:{lengthBytes:80}},d=deferred();
+  const policy={decide:()=>({allowed:true,reservationId:1}),begin:()=>true,settle(){},cancel(){}};
+  const h=setup(1,policy,{representation:()=>{choices++;return child},representationCurrent:()=>valid});
+  try{
+   h.download=id=>{h.calls.push(id);return d.promise};h.viewer.start('highlights');await tick();h.viewer.request('c0','play');
+   if(stale)valid=false;d.resolve([new Uint8Array(500)]);await tick();assert.deepEqual(h.calls,['small']);assert.equal(choices,1);
+   assert.equal(h.created.length,stale?0:1);if(!stale)assert.deepEqual(h.viewer.selection,{clipId:'c0'});
+  }finally{h.close()}
+ }
+});
+
+test('preparation grace spends nothing and an arriving smaller copy can end the wait early',async()=>{
+ let child,decisions=0,notifications=0;const policy={decide:()=>{decisions++;return {allowed:true}},begin:()=>true,cancel(){},settle(){}};
+ const h=setup(1,policy,{representation:()=>child??{waitMs:5000},changed:()=>notifications++}),t=fakeTimers(h);
+ try{h.viewer.start('highlights');await tick();const initial=notifications;for(let i=0;i<5;i++){h.viewer.observe();await tick()}
+  assert.equal(decisions,0);assert.deepEqual(h.calls,[]);assert.equal(notifications,initial);
+  child={clipId:'small',totalBytes:500,expiresAtMs:1000000,manifest:{lengthBytes:80}};h.viewer.observe();await tick();assert.deepEqual(h.calls,['small']);assert.equal(decisions,1);
+ }finally{h.close();t.restore()}
+});
+
+test('an available smaller copy lets a deferred moment advance when the old supplier disappears',async()=>{
+ let originalAvailable=1,progress;const first=deferred(),small={clipId:'small-next',totalBytes:500,expiresAtMs:1000000,manifest:{lengthBytes:80}};
+ const policy={decide:()=>({allowed:true,reservationId:1}),begin:()=>true,settle(){},cancel(){},offerVideoContinuation:()=>undefined};
+ let h;h=setup(1,policy,{canResume:()=>true,available:id=>id==='c0'?originalAvailable:id==='small-next'?1:0,availableMoment:id=>id==='c1'?1:originalAvailable,representation:id=>id==='c1'?small:h.cards[0],representationCurrent:()=>true});
+ try{
+  h.download=(id,_s,p)=>{h.calls.push(id);if(id==='c0'){progress=p;return first.promise}return Promise.resolve([Uint8Array.of(1)])};
+  h.viewer.start('highlights');await tick();progress({clipId:'c0',totalBytes:1024,verifiedBytes:100,remoteVerifiedBytes:100,source:'peer'});
+  h.viewer.setAutomaticHeld(true);first.reject(Error('held'));await tick();originalAvailable=0;h.cards.push({clipId:'c1',issuedAtMs:2,totalBytes:2000,expiresAtMs:1000000,manifest:{lengthBytes:100}});
+  h.viewer.observe();await tick();h.viewer.setAutomaticHeld(false);await tick();await tick();assert.deepEqual(h.calls,['c0','small-next']);assert.deepEqual(h.viewer.selection,{clipId:'c1'});
+ }finally{h.close()}
+});
+
+test('a small rendition extends its one cold probe on recent verified quarter progress, with the original deadline ceiling',async()=>{
+ const child={clipId:'small',totalBytes:360000,expiresAtMs:1000000,manifest:{lengthBytes:100}};
+ const policy={decide:()=>({allowed:true,reservationId:1,probeTimeoutMs:20000}),begin:()=>true,settle(){},cancel(){}};
+ const h=setup(1,policy,{representation:()=>child,representationCurrent:()=>true}),t=fakeTimers(h),d=deferred();
+ try{
+  let signal,progress;h.download=(_id,s,p)=>{signal=s;progress=p;return d.promise};h.viewer.start('highlights');await tick();
+  t.advance(19000);progress({clipId:'small',verifiedBytes:100000,totalBytes:360000,remoteVerifiedBytes:100000,source:'peer'});
+  t.advance(1000);assert.equal(signal.aborted,false,'a useful small transfer must not require a 256 KiB floor');
+  t.advance(39000);progress({clipId:'small',verifiedBytes:150000,totalBytes:360000,remoteVerifiedBytes:150000,source:'peer'});
+  t.advance(1000);assert.equal(signal.aborted,true,'the one extension keeps the existing 60 second ceiling');d.reject(Error('stopped'));await tick();
+ }finally{h.close();t.restore()}
+});
+
+test('cached, stale, insufficient and foreign progress cannot extend a smaller-copy probe',async()=>{
+ for(const mode of ['cached','stale','insufficient','foreign']){
+  const child={clipId:'small',totalBytes:360000,expiresAtMs:1000000,manifest:{lengthBytes:100}};
+  const policy={decide:()=>({allowed:true,reservationId:1,probeTimeoutMs:20000}),begin:()=>true,settle(){},cancel(){}};
+  const h=setup(1,policy,{representation:()=>child,representationCurrent:()=>true}),t=fakeTimers(h),d=deferred();
+  try{
+   let signal,progress;h.download=(_id,s,p)=>{signal=s;progress=p;return d.promise};h.viewer.start('highlights');await tick();
+   t.advance(mode==='stale'?10000:19000);
+   progress({clipId:mode==='foreign'?'c0':'small',verifiedBytes:100000,totalBytes:360000,remoteVerifiedBytes:mode==='cached'?0:mode==='insufficient'?50000:100000,source:'peer'});
+   t.advance(mode==='stale'?10000:1000);assert(signal.aborted,mode);d.reject(Error('stopped'));await tick();
+  }finally{h.close();t.restore()}
+ }
 });

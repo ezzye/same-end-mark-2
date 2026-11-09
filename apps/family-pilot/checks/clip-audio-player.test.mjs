@@ -118,3 +118,36 @@ test('manual adoption retains the selected audio source and makes its end manual
  let ends=0;const policy={decide:()=>({allowed:true}),begin:()=>true,settle(){},cancel(){}};const h=setup({delivery:()=>policy});try{assert(h.player.selectAutomatic('a'));await tick();const url=h.audio.src;assert(h.player.canTakeManualControl('a',url));assert(h.player.takeManualControl('a',url));assert.equal(h.player.origin,'manual');assert.equal(h.audio.src,url);assert.equal(h.player.takeManualControl('a','blob:old'),false);h.audio.ended=true;h.audio.dispatchEvent(new Event('ended'));assert.equal(h.player.ownsPlayback,false)}finally{h.close()}
 });
 test('automatic selection refused by programme never acquires player and cancels reservation',()=>{let cancelled=0;const policy={decide:()=>({allowed:true,reservationId:7}),cancel:()=>{cancelled++}};const h=setup({delivery:()=>policy,programmeSelect:()=>false});try{assert.equal(h.player.selectAutomatic('a'),false);assert.equal(h.player.ownsPlayback,false);assert.deepEqual(h.acquired,[]);assert.equal(cancelled,1);assert.equal(h.calls.length,0)}finally{h.close()}});
+
+test('released automatic audio retains only a current exact asset for a synchronous manual retry',async()=>{
+ for(const invalid of ['none','expired','signature','source','room','leave']){
+  let selections=0,ready=0;const policy={decide:()=>({allowed:true}),begin:()=>true,settle(){},cancel(){}};
+  const h=setup({delivery:()=>policy,has:()=>true,programmeSelect:()=>{selections++;return true},programmeReady:()=>{ready++}});
+  try{h.audio.paused=true;h.audio.muted=true;assert(h.player.selectAutomatic('a'));await tick();assert(h.player.releaseAutomaticBlock('a'));assert.equal(h.player.hasReleasedAutomatic,true);assert.equal(h.player.ownsPlayback,false);const blockedReady=ready;h.audio.dispatchEvent(new Event('canplay'));h.audio.dispatchEvent(new Event('play'));h.audio.dispatchEvent(new Event('pause'));h.audio.dispatchEvent(new Event('ended'));assert.equal(ready,blockedReady);assert.equal(h.player.hasReleasedAutomatic,true);
+   if(invalid==='expired')h.cards[0].expiresAtMs=0;if(invalid==='signature')h.cards[0].signature='changed';if(invalid==='source')h.audio.src='blob:other';if(invalid==='room')h.current=false;if(invalid==='leave')h.player.stop();
+   const before=ready,result=h.player.resumeReleasedAutomatic();assert.equal(result,invalid==='none');assert.equal(ready,before+(invalid==='none'?1:0));if(invalid==='none'){assert.equal(h.player.origin,'manual');assert.equal(selections,2)}if(invalid==='leave')assert.deepEqual(h.revoked,['blob:0']);
+  }finally{h.close()}
+ }
+});
+
+test('released prepared audio expires and revokes its URL without another observation',async()=>{
+ const nativeTimeout=globalThis.setTimeout,timers=[];let clock=1000;
+ const policy={decide:()=>({allowed:true}),begin:()=>true,settle(){},cancel(){}};
+ const h=setup({delivery:()=>policy,has:()=>true,now:()=>clock,programmeReady(){}});
+ try{
+  globalThis.setTimeout=(fn,ms)=>{const timer={fn,ms};timers.push(timer);return timer};
+  h.cards[0].expiresAtMs=1060;h.audio.paused=true;h.audio.muted=true;
+  assert(h.player.selectAutomatic('a'));await tick();assert(h.player.releaseAutomaticBlock('a'));
+  assert.equal(h.revoked.length,0);const expiry=timers.at(-1);assert.equal(expiry.ms,60);
+  clock=1061;expiry.fn();
+  assert.deepEqual(h.revoked,['blob:0']);assert.equal(h.audio.src,'');
+  assert.equal(h.player.hasReleasedAutomatic,false);assert.equal(h.player.resumeReleasedAutomatic(),false);
+ }finally{h.close();globalThis.setTimeout=nativeTimeout}
+});
+
+
+test('reentrant manual replacement during released retry keeps the newer selection',async()=>{
+ let h,replace=false;const policy={decide:()=>({allowed:true}),begin:()=>true,settle(){},cancel(){}};
+ h=setup({delivery:()=>policy,has:()=>true,programmeSelect:(id,origin)=>{if(replace&&id==='a'&&origin==='manual'){replace=false;h.player.select('b')}return true},programmeReady:()=>{}});
+ try{h.audio.paused=true;h.audio.muted=true;assert(h.player.selectAutomatic('a'));await tick();assert(h.player.releaseAutomaticBlock('a'));replace=true;assert.equal(h.player.resumeReleasedAutomatic(),false);await tick();assert.equal(h.player.selection?.clipId,'b');assert.equal(h.player.origin,'manual')}finally{h.close()}
+});

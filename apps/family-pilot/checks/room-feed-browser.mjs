@@ -1,3 +1,4 @@
+import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 // Generated media and synthetic text only. Four isolated contexts on one Mac.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
@@ -14,7 +15,7 @@ assert.equal(legacyRevision,'9c255ed34d188a4009fe343fae0c60ee27eaba55');
 assert.equal(createHash('sha256').update(oldApp).digest('hex'),'b5ad191bfcfe5e475e71b1bdb8856622621fd50d6587b5eed613726a58a970f3');
 assert.equal(createHash('sha256').update(oldIndex).digest('hex'),'7359f1ecd30e7fab1d3e984d99c3baccecb806ea32a42522e442062fb61d2e94');
 const sourceFiles=(await readdir('src',{recursive:true})).filter(name=>name.endsWith('.ts')).map(name=>'src/'+name);
-const files=[...sourceFiles,'server.mjs','protocol-v2.mjs','infra/aws-control.mjs','index.html','dist/app.js','package-lock.json','checks/room-feed-browser.mjs','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',legacyRoot+'/index.html',legacyRoot+'/dist/app.js',executablePath,process.execPath];
+const files=[...sourceFiles,'server.mjs','protocol-v2.mjs','infra/aws-control.mjs','index.html','dist/app.js','package-lock.json','checks/room-feed-browser.mjs',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',legacyRoot+'/index.html',legacyRoot+'/dist/app.js',executablePath,process.execPath];
 const hashes=async()=>Object.fromEntries(await Promise.all(files.map(async name=>[name,createHash('sha256').update(await readFile(name)).digest('hex')])));
 const before=await hashes(),control=createControlServer({testMode:true,maxPeers:8,iceServers:[]});
 // Serve legacy bytes directly. Browser request interception can change local-network checks.

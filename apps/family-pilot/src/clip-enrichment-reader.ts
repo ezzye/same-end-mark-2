@@ -1,5 +1,5 @@
 import type {ClipCard} from './clip-contract';
-type Input={card:ClipCard;parts:Uint8Array[]};
+type Input={card:ClipCard;parts:Uint8Array[];manifestBytes?:Uint8Array};
 type Consumer={signal:AbortSignal;resolve:(value:Input)=>void;reject:(reason:unknown)=>void;abort:()=>void;done:boolean};
 type Job={id:string;binding:string|undefined;generation:number;controller:AbortController;consumers:Set<Consumer>;settled:boolean};
 const cancelled=()=>new DOMException('Clip enrichment cancelled','AbortError');
@@ -20,7 +20,7 @@ export function createClipEnrichmentReader(read:(id:string,signal:AbortSignal)=>
     // One recipient owns the source buffers; each other recipient gets bounded
     // independent copies. These active buffers are outside retained-room totals.
     try {
-     const values=consumers.map((_,i)=>({card:structuredClone(value.card),parts:i===0?value.parts:value.parts.map(part=>part.slice())}));
+     const values=consumers.map((_,i)=>({card:structuredClone(value.card),parts:i===0?value.parts:value.parts.map(part=>part.slice()),...(value.manifestBytes?{manifestBytes:value.manifestBytes.slice()}: {})}));
      for(let i=0;i<consumers.length;i++)finish(consumers[i],undefined,values[i]);
     } catch(error) { for(const c of consumers)finish(c,error??Error('Clip copy failed')); }
    }job.consumers.clear();

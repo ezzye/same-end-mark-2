@@ -1,3 +1,4 @@
+import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 // Controlled same-Mac video-transfer delay; not a physical 5G bandwidth test.
 import assert from 'node:assert/strict';
 import {createHash,randomUUID} from 'node:crypto';
@@ -14,7 +15,7 @@ const reportPath=process.env.PILOT_REPORT||`/private/tmp/same-end-preview-recove
 const {createControlServer}=await import(pathToFileURL(join(root,'server.mjs')));
 const {launchOwnedBrowser}=await import(pathToFileURL(join(root,'checks/owned-browser.mjs')));
 const sourceFiles=(await readdir(join(root,'src'),{recursive:true})).filter(name=>name.endsWith('.ts')).map(name=>'src/'+name);
-const files=[...sourceFiles,'server.mjs','protocol-v2.mjs','package-lock.json','dist/app.js','index.html','checks/owned-browser.mjs','checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',fileURLToPath(import.meta.url),executablePath,process.execPath];
+const files=[...sourceFiles,'server.mjs','protocol-v2.mjs','package-lock.json','dist/app.js','index.html',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',fileURLToPath(import.meta.url),executablePath,process.execPath];
 const hashes=async()=>Object.fromEntries(await Promise.all(files.map(async name=>[name,createHash('sha256').update(await readFile(name.startsWith('/')?name:join(root,name))).digest('hex')])));
 const before=await hashes(),control=createControlServer({testMode:true,maxPeers:8,iceServers:[]});
 let owned,audit,failure,stage='setup';const contexts=[],pages=[],errors=[],observations=[];

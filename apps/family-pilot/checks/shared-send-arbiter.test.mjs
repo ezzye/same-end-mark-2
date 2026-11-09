@@ -1,0 +1,68 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {build} from 'esbuild';
+const result=await build({entryPoints:['src/shared-send-arbiter.ts'],bundle:true,platform:'node',format:'esm',write:false});
+const {createSharedSendArbiter}=await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].contents).toString('base64')}`);
+const delay=()=>new Promise(r=>setTimeout(r,35));
+function channel(label,events){return {readyState:'open',bufferedAmount:0,send(value){events.push([label,typeof value==='string'?value:value[0]])}}}
+test('essential precedes waiting optional while each channel preserves data then FIN',async()=>{
+ const out=[],arbiter=createSharedSendArbiter(),base=channel('base',out),audio=channel('audio',out),block=channel('block',out);block.bufferedAmount=65536;
+ const b=arbiter.register(base,'peer','optional'),a=arbiter.register(audio,'peer','essential'),held=arbiter.register(block,'peer','essential');
+ try{const data=b.send(new Uint8Array([1]),()=>true),fin=b.send(new Uint8Array([2]),()=>true),sound=a.send(new Uint8Array([3]),()=>true);assert.deepEqual(out,[]);block.bufferedAmount=0;await delay();await Promise.all([data,fin,sound]);assert.deepEqual(out,[['audio',3],['base',1],['base',2]])}finally{held.close();arbiter.close()}
+});
+test('bounded optional handoff and synchronous chat report native send only',async()=>{
+ const out=[],arbiter=createSharedSendArbiter(),native=channel('audio',out),clip=channel('clip',out),chat=channel('chat',out);native.bufferedAmount=2048;
+ const a=arbiter.register(native,'p','essential'),b=arbiter.register(clip,'p','optional'),c=arbiter.register(chat,'p','essential');
+ try{await assert.rejects(b.send(new Uint8Array(1025),()=>true),/unavailable/);const waiting=b.send(new Uint8Array([5]),()=>true);assert.deepEqual(out,[]);assert.equal(c.trySend('head',()=>true),true);assert.deepEqual(out,[['chat','head']]);native.bufferedAmount=0;await delay();await waiting;assert.deepEqual(out,[['chat','head'],['clip',5]]);chat.readyState='closed';assert.equal(c.trySend('late',()=>true),false)}finally{a.close();arbiter.close()}
+});
+test('peer fairness, stale jobs and session close release pending promises',async()=>{
+ const out=[],arbiter=createSharedSendArbiter(),block=channel('block',out),p1=channel('p1',out),p2=channel('p2',out);block.bufferedAmount=65536;
+ const hold=arbiter.register(block,'p1','essential'),one=arbiter.register(p1,'p1','essential'),two=arbiter.register(p2,'p2','essential');
+ try{const first=one.send('a',()=>true),again=one.send('b',()=>true),second=two.send('c',()=>true);block.bufferedAmount=0;await delay();await Promise.all([first,again,second]);assert.deepEqual(out,[['p1','a'],['p2','c'],['p1','b']]);block.bufferedAmount=65536;const stale=one.send('stale',()=>false);await assert.rejects(stale,/current/);const pending=one.send('pending',()=>true);arbiter.close();await assert.rejects(pending,/closed/)}finally{hold.close();arbiter.close()}
+});
+test('per-session peer and channel limits fail explicitly',()=>{
+ const arbiter=createSharedSendArbiter(),out=[];try{for(let i=0;i<7;i++)arbiter.register(channel(String(i),out),'p'+i,'essential');assert.throws(()=>arbiter.register(channel('extra',out),'p7','essential'),/registration/)}finally{arbiter.close()}
+});
+test('queue admission, deadline and channel retirement remain bounded',async()=>{
+ const events=[],arbiter=createSharedSendArbiter(),block=channel('block',events),ch=channel('work',events);block.bufferedAmount=65536;const held=arbiter.register(block,'p','essential'),work=arbiter.register(ch,'p','optional');
+ try{const jobs=Array.from({length:128},()=>work.send(new Uint8Array([1]),()=>true));const settled=Promise.allSettled(jobs);await assert.rejects(work.send(new Uint8Array([2]),()=>true),/queue unavailable/);work.close();for(const j of await settled){assert.equal(j.status,'rejected');assert.match(j.reason.message,/closed/)};assert.deepEqual(events,[])}finally{held.close();arbiter.close()}
+});
+test('blocked queued write times out without native handoff',async()=>{
+ const events=[],arbiter=createSharedSendArbiter(),block=channel('block',events),ch=channel('work',events);block.bufferedAmount=65536;const held=arbiter.register(block,'p','essential'),work=arbiter.register(ch,'p','optional'),original=Date.now;let now=1000;Date.now=()=>now;
+ try{const pending=work.send(new Uint8Array([1]),()=>true);now+=12000;await assert.rejects(pending,/timed out/);assert.deepEqual(events,[])}finally{Date.now=original;held.close();arbiter.close()}
+});
+test('three continuously backlogged peers rotate without starving the third',async()=>{
+ const out=[],arbiter=createSharedSendArbiter(),block=channel('block',out);block.bufferedAmount=65536;
+ const held=arbiter.register(block,'A','essential');const handles=['A','B','C'].map(id=>arbiter.register(channel(id,out),id,'essential'));
+ try{const jobs=handles.flatMap((handle,i)=>[handle.send('one',()=>true),handle.send('two',()=>true)]);block.bufferedAmount=0;await delay();await Promise.all(jobs);assert.deepEqual(out.map(x=>x[0]),['A','B','C','A','B','C'])}finally{held.close();arbiter.close()}
+});
+test('unobservable native backlog fails closed and pending work is released on close',async()=>{
+ const out=[],arbiter=createSharedSendArbiter(),ch=channel('work',out),bad=channel('bad',out);bad.bufferedAmount=65536;
+ const blocker=arbiter.register(bad,'p','essential'),work=arbiter.register(ch,'p','essential');
+ try{const job=work.send('queued',()=>true);Object.defineProperty(bad,'bufferedAmount',{get(){throw Error('native getter failure')}});assert.equal(work.trySend('direct',()=>true),false);await assert.rejects(work.send('new',()=>true),/unavailable/);await delay();assert.deepEqual(out,[]);arbiter.close();await assert.rejects(job,/closed/)}finally{blocker.close();arbiter.close()}
+});
+test('queued binary bytes are captured before the caller mutates them',async()=>{
+ const out=[],arbiter=createSharedSendArbiter(),block=channel('block',out),ch=channel('work',out);block.bufferedAmount=65536;
+ const blocker=arbiter.register(block,'p','essential'),work=arbiter.register(ch,'p','optional');
+ try{const value=new Uint8Array([7]),job=work.send(value,()=>true);value[0]=99;block.bufferedAmount=0;await delay();await job;assert.deepEqual(out,[['work',7]])}finally{blocker.close();arbiter.close()}
+});
+test('essential control can use available headroom despite another peer queued',async()=>{
+ const out=[],arbiter=createSharedSendArbiter(),block=channel('block',out),large=channel('large',out),chat=channel('chat',out);block.bufferedAmount=65500;
+ const blocker=arbiter.register(block,'A','essential'),waiting=arbiter.register(large,'A','essential'),control=arbiter.register(chat,'B','essential');
+ try{const job=waiting.send(new Uint8Array(100),()=>true);assert.equal(control.trySend('ok',()=>true),true);assert.deepEqual(out,[['chat','ok']]);arbiter.close();await assert.rejects(job,/closed/)}finally{blocker.close();arbiter.close()}
+});
+test('small essential queued frame progresses when another essential head cannot fit',async()=>{
+ const out=[],arbiter=createSharedSendArbiter(),block=channel('block',out),large=channel('large',out),small=channel('small',out);block.bufferedAmount=65536;
+ const blocker=arbiter.register(block,'A','essential'),one=arbiter.register(large,'A','essential'),two=arbiter.register(small,'B','essential');
+ try{const largeJob=one.send(new Uint8Array(100),()=>true),smallJob=two.send(new Uint8Array([9]),()=>true);block.bufferedAmount=65530;await delay();await smallJob;assert.deepEqual(out,[['small',9]]);arbiter.close();await assert.rejects(largeJob,/closed/)}finally{blocker.close();arbiter.close()}
+});
+test('reconnection can send while bounded unconfirmed retired debt persists across churn',async()=>{
+ const out=[],arbiter=createSharedSendArbiter(),old=channel('old',out),next=channel('next',out);old.bufferedAmount=65536;
+ const oldHandle=arbiter.register(old,'A','essential');oldHandle.close();const replacement=arbiter.register(next,'A','essential');
+ try{assert.equal(replacement.trySend('control',()=>true),true);for(let i=0;i<3;i++){const c=channel('retired',out);c.bufferedAmount=65536;arbiter.register(c,'A','essential').close()}assert.throws(()=>arbiter.register(channel('more',out),'A','essential'),/registration/)}finally{arbiter.close()}
+});
+test('combined pending plus native bytes cannot exceed explicit total cap',async()=>{
+ const out=[],arbiter=createSharedSendArbiter(),block=channel('block',out),ch=channel('work',out);block.bufferedAmount=65536+256*1024+1024;
+ const held=arbiter.register(block,'A','essential'),work=arbiter.register(ch,'A','essential');
+ try{const jobs=Array.from({length:3},()=>work.send(new Uint8Array(65536),()=>true)),settled=Promise.allSettled(jobs);await assert.rejects(work.send(new Uint8Array(65536),()=>true),/unavailable/);arbiter.close();assert.ok((await settled).every(x=>x.status==='rejected'));assert.deepEqual(out,[])}finally{held.close();arbiter.close()}
+});

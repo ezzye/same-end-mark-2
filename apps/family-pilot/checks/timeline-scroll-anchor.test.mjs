@@ -181,3 +181,22 @@ test('reader hit testing uses the visible timeline column rather than the window
  const snapshot=captureTimelineScroll(f.container,[f.above,f.marker],true,'start');
  assert.deepEqual(point,[700,300]);assert.equal(snapshot.anchor,f.marker);assert.equal(snapshot.anchorFromCentre,true);
 });
+
+test('wheel reader intent preserves the nearby visible row when focused floating Latest sits over a centre gap',()=>{
+ // The timeline calls capture with preferReaderAnchor=true after a wheel. This
+ // unit fixture models that resulting state; it does not dispatch a trusted DOM event.
+ const f=fixture(),doc=f.container.ownerDocument;
+ const latest={isConnected:true,dataset:{floating:'true'},matches:()=>false,contains:()=>false,getBoundingClientRect:()=>({top:520,bottom:564,height:44,left:90,right:300})};
+ const panel={classList:{contains:()=>false},contains:node=>node===f.container||node===f.marker||node===f.above};
+ f.viewport.innerWidth=390;f.viewport.getComputedStyle=node=>node===latest?{position:'fixed'}:{overflowY:'visible'};
+ f.container.closest=()=>panel;f.container.contains=node=>node===f.marker||node===f.above;f.container.matches=selector=>selector.includes('#room-timeline');
+ f.marker.contains=f.above.contains=()=>false;doc.activeElement=latest;doc.getElementById=id=>id==='timeline-latest'?latest:null;
+ let centreHit;doc.elementFromPoint=(x,y)=>(centreHit={x,y},f.container);
+ const before=f.marker.getBoundingClientRect().top;
+ // The structural timeline occupies the empty centre; the row is visible below it.
+ const snapshot=captureTimelineScroll(f.container,[f.above,f.marker],true,'start');
+ assert.deepEqual(centreHit,{x:195,y:300});assert(before>centreHit.y&&before<600);
+ assert.equal(snapshot.anchor,f.marker,'a stale focused floating control must not replace the visible reader after wheel intent');
+ f.growth=414;restoreTimelineScroll(snapshot,true,true);
+ assert.equal(f.marker.getBoundingClientRect().top,before,'new replay above the reader must preserve its position');
+});

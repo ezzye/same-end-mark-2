@@ -1,3 +1,4 @@
+import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 // One generated-audio case per fresh browser. No HTTP programme media.
 import {build} from 'esbuild';
 import {launchOwnedBrowser} from './owned-browser.mjs';
@@ -10,7 +11,7 @@ if(!browserPath?.startsWith('/')||!version)throw Error('Explicit STREAM_BROWSER 
 const entry='checks/fixtures/independent-source-browser.ts';
 const buildOptions={entryPoints:[entry],bundle:true,write:false,platform:'browser',format:'iife',metafile:true};
 const initial=await build(buildOptions);
-const fixedPaths=[...new Set([...(Object.keys(initial.metafile.inputs).filter(p=>!p.startsWith('(disabled):'))),'checks/fixtures/independent-source-browser.ts','checks/independent-source-browser.mjs','checks/owned-browser.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs','checks/owned-browser-safety.mjs','package.json','package-lock.json','node_modules/mediabunny/package.json'])].sort();
+const fixedPaths=[...new Set([...(Object.keys(initial.metafile.inputs).filter(p=>!p.startsWith('(disabled):'))),'checks/fixtures/independent-source-browser.ts','checks/independent-source-browser.mjs',...OWNED_RESOURCE_INPUTS,'checks/owned-process-native.c','checks/owned-process-native-state.mjs','checks/owned-browser-safety.mjs','package.json','package-lock.json','node_modules/mediabunny/package.json'])].sort();
 if(fixedPaths.some(p=>p.startsWith('/')||p.split('/').includes('..')))throw Error('Invalid diagnostic input path');
 // Freeze the actual runner/browser tooling as well as esbuild's bundled dependencies.
 async function guardedInputs(){

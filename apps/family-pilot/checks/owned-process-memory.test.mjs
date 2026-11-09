@@ -6,6 +6,8 @@ import {tmpdir} from 'node:os';
 import {join,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createOwnedMemorySampler,collectMemory,parseSystemMemory} from './owned-process-memory.mjs';
+import {validateEnvelope} from './owned-combined-validation.mjs';
+import {validateNativeSnapshot,reconcileNative} from './owned-process-native-state.mjs';
 
 const dir=dirname(fileURLToPath(import.meta.url));
 const paired=(a,b=a)=>({schema:2,setA:{processes:a,startMonotonicMs:1,endMonotonicMs:2},setB:{processes:b,startMonotonicMs:3,endMonotonicMs:4}});
@@ -21,12 +23,13 @@ test('owned child accounting, missing process and invalid native inputs',async()
   const pid=child.pid;
   const row=JSON.parse(execFileSync(binary,[String(pid)],{encoding:'utf8'})).setA.processes[0];
   sampler=await createOwnedMemorySampler();const os=await sampler.system();assert.equal(os.available,true,os.reason);assert.ok([os.normalLevel,os.warningLevel,os.criticalLevel].includes(os.pressureLevel));assert.ok(Number.isSafeInteger(os.swapUsedBytes));const p=sampler.provenance();assert.match(p.sourceHash,/^[a-f0-9]{64}$/);assert.match(p.binaryHash,/^[a-f0-9]{64}$/);
-  const value=await sampler.sample(ownedFor(row));assert.equal(value.available,true);assert.equal(value.identityComplete,true);assert.equal(value.systemMemory.available,true);assert.equal(value.rows.length,1);assert.equal(value.rows[0].pid,pid);assert.equal(value.ledgerChargeSumBytes,value.rows[0].ledgerChargeBytes);assert.equal(value.rssSumBytes,value.rows[0].rssBytes);assert.ok(value.rssSumBytes>0);assert.equal(value.ledgerMetricComplete,true);assert.equal(value.lifetimePeaksComplete,true);assert.equal(value.pairedPeakComplete,true);assert.equal(value.laterLedgerChargeSumBytes,value.laterRows[0].ledgerChargeBytes);assert.equal(value.schema,2);assert.equal(value.atomic,false);assert.ok(value.sampleEndMonotonicMs>=value.sampleStartMonotonicMs);
+  const combinedOwner={combinedResourceSample:async read=>{const start=performance.now(),e=await read([pid]),root=e.before.records.find(x=>x.pid===pid);if(!root)throw Error('root missing');const result=validateEnvelope(e,{known:new Map([[pid,{...root,zombie:false,updaterTainted:false}]]),rootPid:pid,uid:process.getuid(),exists:()=>true,validateNativeSnapshot,reconcileNative,parseSystemMemory});return {...result.value,sampleStartMonotonicMs:start,sampleEndMonotonicMs:performance.now()}}};
+  const value=await sampler.sample(combinedOwner);assert.equal(value.available,true);assert.equal(value.identityComplete,true);assert.equal(value.systemMemory.available,true);assert.ok(value.rows.some(x=>x.pid===pid));assert.equal(value.ledgerChargeSumBytes,value.rows.reduce((sum,x)=>sum+x.ledgerChargeBytes,0));assert.equal(value.rssSumBytes,value.rows.reduce((sum,x)=>sum+x.rssBytes,0));assert.ok(value.rssSumBytes>0);assert.equal(value.ledgerMetricComplete,true);assert.equal(value.lifetimePeaksComplete,true);assert.equal(value.pairedPeakComplete,true);assert.equal(value.laterLedgerChargeSumBytes,value.laterRows[0].ledgerChargeBytes);assert.equal(value.schema,2);assert.equal(value.atomic,false);assert.ok(value.sampleEndMonotonicMs>=value.sampleStartMonotonicMs);
   for(const args of [[String(pid),String(pid)],['0'],['-1'],['1x'],['+1'],[' 1']])assert.throws(()=>execFileSync(binary,args,{stdio:'ignore'}));
   const ended=new Promise(resolve=>child.once('exit',resolve));child.send('exit');await ended;
   assert.throws(()=>execFileSync(binary,[String(pid)],{stdio:'ignore'}));
-  const missing=await sampler.sample(ownedFor(row));assert.equal(missing.available,false);assert.equal(missing.identityComplete,false);
-  let release;const gate=new Promise(resolve=>{release=resolve});const delayed=ownedFor(row);delayed.checkpoint=async()=>{await gate};
+  const missing=await sampler.sample(combinedOwner);assert.equal(missing.available,false);assert.equal(missing.identityComplete,false);
+  let release;const gate=new Promise(resolve=>{release=resolve});const delayed={combinedResourceSample:async()=>{await gate;throw Error('fixture ended')}};
   const inflight=sampler.sample(delayed);const osInflight=sampler.system();const close1=sampler.close(),close2=sampler.close();assert.equal(close1,close2);let closed=false;close1.then(()=>{closed=true});await new Promise(resolve=>setImmediate(resolve));assert.equal(closed,false);release();await inflight;assert.equal((await osInflight).available,true);await Promise.all([close1,close2,sampler.close()]);assert.equal((await sampler.sample(delayed)).available,false);assert.equal((await sampler.system()).available,false);sampler=null;
  }finally{if(child?.connected)child.send('exit');if(sampler)await sampler.close();await rm(temp,{recursive:true,force:true})}
 });

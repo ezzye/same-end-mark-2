@@ -1,3 +1,4 @@
+import type {SharedSendArbiter} from './shared-send-arbiter';
 import type {ExperimentalAudioRemux} from './experimental-audio';
 import type {AudioTimebase} from './audio-mp4-timing';
 import type {VideoFragmentTime} from './video-mp4-timing';
@@ -27,6 +28,7 @@ export interface PeerDeliveryObservation {
 }
 export interface PeerOptions {
   selfId: string; roomId: string; iceServers: RTCIceServer[];
+  sharedSender?: SharedSendArbiter;
   chatAllowed?: (peerId:string)=>boolean;
   onChatState?: (peerId:string,ready:boolean)=>void;
   onChatMessage?: (peerId:string,raw:string)=>void;

@@ -1,3 +1,4 @@
+import {readBrowserRenditionCode,allowedRenditionCodeRequest} from './rendition-browser-assets.mjs';
 // REVIEW-ONLY driver. Root must pin the built checkout and browser and supply its
 // sole-CFT preflight and input freeze. The owned-memory guard below is mandatory. Run once from apps/family-pilot; never runs providers.
 // PILOT_BROWSER: absolute Chrome for Testing path; PILOT_VERSION: exact version;
@@ -14,6 +15,7 @@ import {createOwnedMemorySampler} from './owned-process-memory.mjs';
 import {admitOwnedMemory} from './owned-memory-admission.mjs';
 import {memoryAnomalyEvidence,pairedMemoryFailure,pairedEvidenceComplete,systemMemoryFailure,changedCensusFailure} from './audio-now-memory-diagnostics.mjs';
 
+const renditionCode=await readBrowserRenditionCode();
 const executablePath=process.env.PILOT_BROWSER,version=process.env.PILOT_VERSION,reportPath=process.env.PILOT_REPORT;
 const fence=createLifecycleFence();
 const stageTasks=new Set();
@@ -146,11 +148,11 @@ const trace=page=>page.evaluate(()=>{
 try{
  assert(executablePath?.startsWith('/')&&version&&reportPath?.startsWith('/'),'absolute browser and report paths plus exact browser version required');
  mark('resource-preflight');
- samplerCreation=createOwnedMemorySampler();try{sampler=await cap(samplerCreation,20000)}catch(error){lateSamplerCleanup=samplerCreation.then(x=>x.close()).then(()=>true,()=>false);failResource('memory sampler setup unavailable or timed out');throw error}
+ samplerCreation=createOwnedMemorySampler();try{sampler=await cap(samplerCreation,20000)}catch(error){lateSamplerCleanup=samplerCreation.then(async x=>{try{await x.close();return true}finally{resources.provenance=x.provenance()}}).catch(()=>false);failResource('memory sampler setup unavailable or timed out');throw error}
  resources.provenance=sampler.provenance();try{resources.preflight=await cap(sampler.system(),6000)}catch(error){failResource('system preflight unavailable or timed out');throw error}
  const preflightFailure=systemFailure(resources.preflight)||systemFailure(resources.preflight?.laterSample);if(preflightFailure){failResource(preflightFailure);throw Error('resource stop: '+preflightFailure)}
  mark('prepare');
- const verifier=await build({stdin:{contents:"import {verifyAudioHead} from './src/live-audio-contract';window.__verifyAudioNow=verifyAudioHead",resolveDir:process.cwd(),sourcefile:'audio-now-verifier.ts',loader:'ts'},bundle:true,format:'iife',platform:'browser',write:false});
+ const verifier=await build({stdin:{contents:"import {verifyAudioHead} from './src/live-audio-contract';import {LIVE_AUDIO_RETURN_CUSHION_SECONDS} from './src/live-audio-viewer';window.__verifyAudioNow=verifyAudioHead;window.__liveAudioReturnCushion=LIVE_AUDIO_RETURN_CUSHION_SECONDS",resolveDir:process.cwd(),sourcefile:'audio-now-verifier.ts',loader:'ts'},bundle:true,format:'iife',platform:'browser',write:false});
  control=createControlServer({testMode:true,maxPeers:8,iceServers:[]});
  await cap(new Promise((resolve,reject)=>{control.server.once('error',reject);control.server.listen(0,'127.0.0.1',resolve)}),15000);
  const base=`http://127.0.0.1:${control.server.address().port}/`,origin=new URL(base).origin;
@@ -209,7 +211,7 @@ try{
   const page=await ctx.newPage();pages.push(page);
   page.on('pageerror',()=>errors.push('application page error'));
   const allowedGet=new Set(['/','/app.js','/api/config','/api/directory',...Object.keys(PAGE_ASSETS)]);
-  await page.route('**/*',route=>{const request=route.request(),u=new URL(request.url());if(['http:','https:'].includes(u.protocol)&&u.origin!==origin){errors.push('external HTTP request blocked');return route.abort()}if(request.method()==='GET'&&u.origin===origin&&!allowedGet.has(u.pathname)){errors.push('unexpected HTTP read blocked');return route.abort()}if(u.pathname==='/api/commentary'){errors.push('provider request blocked');return route.abort()}if(request.method()!=='GET'&&!['/api/rooms','/api/socket-ticket','/api/directory'].includes(u.pathname)){errors.push('unexpected HTTP mutation blocked');return route.abort()}if((request.postData()||'').length>16384){errors.push('oversized HTTP body blocked');return route.abort()}return route.continue()});
+  await page.route('**/*',route=>{const request=route.request(),u=new URL(request.url());if(allowedRenditionCodeRequest(renditionCode,origin,request.url(),request.method(),request.postData()))return route.continue();if(['http:','https:'].includes(u.protocol)&&u.origin!==origin){errors.push('external HTTP request blocked');return route.abort()}if(request.method()==='GET'&&u.origin===origin&&!allowedGet.has(u.pathname)){errors.push('unexpected HTTP read blocked');return route.abort()}if(u.pathname==='/api/commentary'){errors.push('provider request blocked');return route.abort()}if(request.method()!=='GET'&&!['/api/rooms','/api/socket-ticket','/api/directory'].includes(u.pathname)){errors.push('unexpected HTTP mutation blocked');return route.abort()}if((request.postData()||'').length>16384){errors.push('oversized HTTP body blocked');return route.abort()}return route.continue()});
   await cap(page.goto(base),15000);await wait(page,()=>!document.querySelector('#start-chat')?.disabled,null,15000);return page;
  }
  host=await task(()=>createPage(false));viewer=await task(()=>createPage(true));
@@ -263,8 +265,17 @@ try{
   const markAt=await viewer.evaluate(()=>performance.now());await viewer.locator('#audio-seek').focus();await viewer.keyboard.press('End');await wait(viewer,t=>audioNowProbe.events.some(x=>x.id==='clip-audio-player'&&x.type==='ended'&&x.at>t),markAt,65000);await waitMs(1200);assert(await viewer.locator('#programme-live-audio').evaluate(e=>e.paused));
  });
  await check('pause-and-back-to-live',async()=>{
-  await viewer.click('#programme-back-live');await wait(viewer,()=>{const a=document.querySelector('#programme-live-audio');return !a.paused&&a.buffered.length>0},null,25000);
-  const seek=await viewer.locator('#programme-live-audio').evaluate(a=>({current:a.currentTime,end:a.buffered.end(a.buffered.length-1)}));assert(seek.end-seek.current>=0&&seek.end-seek.current<=3);observations.backToLive=seek;
+  const beforeReturn=await viewer.evaluate(()=>{const a=document.querySelector('#programme-live-audio'),ranges=[];for(let i=0;i<a.buffered.length;i++)ranges.push([a.buffered.start(i),a.buffered.end(i)]);return {at:performance.now(),current:a.currentTime,ranges,eventIndex:audioNowProbe.events.length}});
+  await viewer.click('#programme-back-live');await wait(viewer,before=>{const a=document.querySelector('#programme-live-audio');return !a.paused&&a.buffered.length>0&&audioNowProbe.events.slice(before.eventIndex).some(e=>e.id==='programme-live-audio'&&e.type==='playing')},beforeReturn,25000);
+  const seek=await viewer.evaluate(before=>{const a=document.querySelector('#programme-live-audio'),ranges=[];for(let i=0;i<a.buffered.length;i++)ranges.push([a.buffered.start(i),a.buffered.end(i)]);const at=performance.now(),playing=audioNowProbe.events.slice(before.eventIndex).find(e=>e.id==='programme-live-audio'&&e.type==='playing'),range=ranges.at(-1),cushion=window.__liveAudioReturnCushion;return {before,at,current:a.currentTime,ranges,cushion,playing,elapsedSincePlayingMs:playing?at-playing.at:null,target:range?Math.max(range[0],range[1]-cushion):null}},beforeReturn);
+  observations.backToLive=seek;
+  assert(Number.isFinite(seek.cushion)&&seek.cushion>0&&seek.playing&&Number.isFinite(seek.elapsedSincePlayingMs)&&seek.elapsedSincePlayingMs>=0&&seek.elapsedSincePlayingMs<=5000,'configured return cushion or playing event unavailable');
+  const playingTime=seek.playing.media.find(m=>m?.id==='programme-live-audio')?.time;
+  const latest=seek.ranges.at(-1);
+  // Allow one half-second fragment plus 250 ms scheduling margin and observed elapsed time.
+  assert(latest&&Number.isFinite(latest[0])&&Number.isFinite(latest[1])&&latest[1]>latest[0]&&Number.isFinite(seek.target)&&seek.target>=latest[0]&&seek.target<=latest[1]&&Number.isFinite(playingTime)&&playingTime>=latest[0]-.05&&playingTime<=latest[1]+.05&&seek.current>=latest[0]-.05&&seek.current<=latest[1]+.05&&Math.abs(playingTime-seek.target)<=.75+seek.elapsedSincePlayingMs/1000,'return position differs from configured buffered target');
+  observations.backToLiveTone=await proveTone(viewer,'programme-live-audio');
+  const returnOverlaps=await viewer.evaluate(n=>audioNowProbe.samples.filter(x=>x.at>=n&&x.active>1).length+audioNowProbe.events.filter(x=>x.at>=n&&x.media.filter(m=>m&&!m.paused&&!m.muted&&!m.ended).length>1).length,beforeReturn.at);assert.equal(returnOverlaps,0,'return must not overlap audible owners');
   await viewer.click('#watch-stop');await wait(viewer,()=>document.querySelector('#programme-live-audio').paused,null,10000);
   const before=await viewer.evaluate(()=>({heads:audioNowProbe.validHeadCount,created:audioNowProbe.pcs.length,events:audioNowProbe.events.length}));await wait(viewer,n=>audioNowProbe.validHeadCount>n,before.heads,20000);
   await wait(viewer,()=>/no longer available|fell behind|expired/i.test((document.querySelector('#programme-live-note')?.textContent||'')+' '+(document.querySelector('#programme-state')?.textContent||'')),null,42000);
@@ -331,7 +342,7 @@ finally{
  fenceClean=(await cleanupCap(fence.shutdown(10000),11000).catch(()=>false))&&fenceClean;cleanup.contexts=fenceClean&&cleanup.stageSettled;if(!cleanup.contexts)errors.push('context cleanup unverified');
  if(owned)try{audit=await cleanupCap(owned.close(),55000);cleanup.browser=!!audit?.passed;if(!audit?.passed)errors.push('owned browser cleanup unverified')}catch{errors.push('owned browser cleanup failed')}
  else if(lateBrowserCleanup)try{cleanup.browser=await cleanupCap(lateBrowserCleanup,55000);if(!cleanup.browser)errors.push('late browser cleanup unverified')}catch{errors.push('late browser cleanup unverified')}
- if(sampler)try{await cleanupCap(sampler.close(),12000);cleanup.sampler=true}catch{errors.push('memory sampler cleanup failed')}
+ if(sampler)try{await cleanupCap(sampler.close(),12000);cleanup.sampler=true;resources.provenance=sampler.provenance()}catch{errors.push('memory sampler cleanup failed')}finally{resources.provenance=sampler.provenance()}
  else if(lateSamplerCleanup)try{cleanup.sampler=await cleanupCap(lateSamplerCleanup,30000);if(!cleanup.sampler)errors.push('late sampler cleanup unverified')}catch{errors.push('late sampler cleanup unverified')}
  if(control)try{await cleanupCap(control.close());cleanup.server=cleanup.stageSettled;if(!cleanup.server){void waitStages().then(()=>control.close()).catch(()=>{});errors.push('server cleanup unverified after unsettled work')}}catch{void waitStages().then(()=>control.close()).catch(()=>{});errors.push('local server cleanup failed')}
  const required=['room-and-isolation','real-capture-and-signed-head','live-decoded-tone','automatic-video-ready-and-return','manual-video-does-not-return','manual-audio-does-not-return','pause-and-back-to-live','audio-pc-failure-and-chat','chat-renew-new-capture-epoch','source-ended-orientation'];
