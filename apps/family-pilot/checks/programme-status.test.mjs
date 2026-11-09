@@ -27,3 +27,7 @@ test('sound controls name the actual or selected sound without promising playbac
  }
  assert.equal(soundControlCopy({...empty,owner:'live',selection:{kind:'audio'}},true).label,'Mute live sound');
 });
+
+test('blocked sound offers an honest retry even if the preference is enabled',()=>{
+ for(const selection of [undefined,{kind:'video'},{kind:'audio'}]){const copy=soundControlCopy({owner:null,pending:null,blocked:'audio',selection},true);assert.equal(copy.label,'Enable sound');assert.match(copy.note,/Tap to try again/);assert.doesNotMatch(copy.note,/video stays muted/)}
+});
