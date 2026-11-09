@@ -5,7 +5,7 @@
 // PILOT_BROWSER: absolute Chrome for Testing path; PILOT_VERSION: exact version;
 // PILOT_REPORT: fresh absolute private JSON path. This is not family/device acceptance.
 import assert from 'node:assert/strict';
-import {classifySharedLossEvents} from './shared-loss-phases.mjs';
+import {classifySharedLossEvents,requireSharedLiveResumeProof} from './shared-loss-phases.mjs';
 import {randomBytes,createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
@@ -389,8 +389,17 @@ try{
   await wait(viewer,x=>audioNowProbe.pcs.length>x.pcs&&audioNowProbe.pcs.some(y=>y.kind==='audio'&&y.pc.connectionState==='connected'),paused,45000);await waitMs(1500);
   assert(await viewer.locator('#programme-live-audio').evaluate(a=>a.paused));assert.equal(await viewer.evaluate(x=>sharedLinkProbe.gestureCount-x.gestures,paused),0,'viewer gesture during paused recovery');
   await hostEvidenceMark('paused-fault-end');
-  // Resume live and make a manual clip choice BEFORE the second deliberate fault.
-  await viewer.click('#programme-back-live');await wait(viewer,()=>{const a=document.querySelector('#programme-live-audio');return !a.paused&&!a.muted},null,30000);
+  // Explicit return-to-live can discard an expired paused position and replace
+  // its peer connection. Record this action separately from either injected fault.
+  await hostEvidenceMark('live-resume-start');
+  const resumeBefore=await viewer.evaluate(()=>{const p=audioNowProbe,pcs=p.pcs.filter(x=>x.kind==='audio'),connected=pcs.map((x,i)=>({x,i})).filter(({x})=>x.pc.connectionState==='connected'),last=p.verifiedAppends.at(-1),button=document.querySelector('#programme-back-live');if(connected.length!==1||!last||!button)throw Error('live resume baseline unavailable');const live=document.querySelector('#programme-live-audio');window.__sharedLiveResume={pcs,previous:connected[0].x.pc,clicks:[],initialTime:live.currentTime};const listener=e=>window.__sharedLiveResume.clicks.push({trusted:e.isTrusted});button.addEventListener('click',listener,true);window.__sharedLiveResume.remove=()=>button.removeEventListener('click',listener,true);return {at:performance.now(),wall:Date.now(),count:pcs.length,index:connected[0].i,verified:p.verifiedAppendCount,sequence:last.sequence,epoch:last.epochId,gestures:sharedLinkProbe.gestureCount,recovery:window.sameEndPilotTest.storyState().liveAudioRecovery}});
+  await viewer.click('#programme-back-live');
+  await wait(viewer,x=>{const p=audioNowProbe,a=document.querySelector('#programme-live-audio');return a&&!a.paused&&!a.muted&&a.readyState>=2&&p.verifiedAppends.some(v=>v.at>x.at&&v.count>x.verified&&v.sequence>x.sequence&&v.epochId===x.epoch)},resumeBefore,20000);
+  const resumeToneAt=await viewer.evaluate(()=>({at:performance.now(),time:document.querySelector('#programme-live-audio').currentTime}));
+  await wait(viewer,x=>{const p=audioNowProbe,a=document.querySelector('#programme-live-audio'),tones=p.samples.filter(s=>{const m=s.media.find(m=>m?.id==='programme-live-audio'),t=s.tone['programme-live-audio'];return s.at>=x.at&&m&&!m.paused&&!m.muted&&t&&t.rms>.001&&Math.abs(t.peakHz-440)<25});return a&&!a.paused&&!a.muted&&a.currentTime>x.time+.5&&tones.length>=3},resumeToneAt,10000);
+  const resumeProof=await viewer.evaluate(({before,toneAt})=>{const p=audioNowProbe,pcs=p.pcs.filter(x=>x.kind==='audio'),connected=pcs.map((x,i)=>({x,i})).filter(({x})=>x.pc.connectionState==='connected'),last=p.verifiedAppends.at(-1),capture=window.__sharedLiveResume;capture.remove();const tones=p.samples.filter(s=>{const m=s.media.find(m=>m?.id==='programme-live-audio'),t=s.tone['programme-live-audio'];return s.at>=toneAt.at&&m&&!m.paused&&!m.muted&&t&&t.rms>.001&&Math.abs(t.peakHz-440)<25});return {startedAt:before.at,finishedAt:performance.now(),trustedClicks:capture.clicks.length===1&&capture.clicks[0].trusted?1:0,gestures:sharedLinkProbe.gestureCount-before.gestures,gestureEvents:sharedLinkProbe.gestures.slice(before.gestures).map(e=>({type:e.type,at:e.at})),gestureDropped:sharedLinkProbe.gestureDropped,beforeCount:before.count,afterCount:pcs.length,beforeIndex:before.index,afterIndex:connected.length===1?connected[0].i:null,previousState:capture.previous.connectionState,beforeVerified:before.verified,afterVerified:p.verifiedAppendCount,beforeSequence:before.sequence,afterSequence:last?.sequence??null,sameEpoch:last?.epochId===before.epoch,nativeAdvance:document.querySelector('#programme-live-audio').currentTime-toneAt.time,toneSamples:tones.length,maxRms:Math.max(0,...tones.map(s=>s.tone['programme-live-audio'].rms)),analyserRunning:p.ctx?.state==='running'&&!p.analyserError,beforeRecovery:before.recovery,afterRecovery:window.sameEndPilotTest.storyState().liveAudioRecovery}},{before:resumeBefore,toneAt:resumeToneAt});
+  observations.liveResume={...resumeProof,observedMode:requireSharedLiveResumeProof(resumeProof)};
+  await hostEvidenceMark('live-resume-end');
   const manualButton=await openManualAction(viewer,'li[data-entry-type="clip"] [data-action="play"]','recovery-manual-video',15000);await manualButton.click();
   await wait(viewer,()=>{const v=document.querySelector('#clip-player'),a=document.querySelector('#programme-live-audio');return !v.paused&&v.muted&&v.readyState>=2&&!a.paused&&!a.muted},null,35000);
   const manualBefore=await proveMutedVideoWithLive(viewer);

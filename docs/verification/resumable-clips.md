@@ -65,3 +65,9 @@ cleanup drains tracked work and the final report is sealed. Browser qualificatio
 requires the complete case inventory, strict resource evidence and verified owned
 process/profile cleanup at the exact source revision. Pure lifecycle tests alone
 do not establish application, device, network or full-match acceptance.
+
+## Explicit return-to-live test action
+
+The shared-link check records an explicit return-to-live action separately from its injected paused and manual peer faults. Returning to live may retain a usable connection or replace an expired paused position. The action window starts before the trusted button click and ends only after fresh same-epoch verified audio, advancing native playback and newly sampled generated tone are observed. The exact observed connection mode is recorded; unknown modes, missing evidence or a window longer than 35 seconds fail. All phase boundaries are strictly ordered.
+
+The loss classifier retains every audio closure, dropped queued frame and unconfirmed-native-byte upper bound. A loss event must belong to exactly one bounded interval; an event during an explicit action is a temporal association, not proof that the action caused the event or that any uncertain bytes were delivered. No event is silently excluded. Earlier runs rejected for events outside their declared windows remain failed; the revised scenario qualifies only a new reviewed run. This is controlled local generated-media evidence, not physical hearing or separate-network acceptance.
