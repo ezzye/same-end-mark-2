@@ -170,3 +170,28 @@ test('public room class survives host ticket, socket join and ready membership u
  assert.equal((await f.connect('host',ticket)).statusCode,200);assert.equal(f.db.get('ROOM#0').data.creationClass,'public');
  assert.equal((await f.auth('host',room,room.hostToken)).statusCode,200);assert.equal(f.db.get('ROOM#0').data.creationClass,'public');assert.equal(f.db.get('ROOM#0').data.members.host.ready,true);
 });
+
+test('AWS config uses the same validated policy and leaves room creation usable',async()=>{
+ const configured={version:1,videoTargetSeconds:90,audioTargetSeconds:150,imageTargetSeconds:45,imageProbeMs:30000,audioProbeMs:60000,videoProbeMs:120000};
+ for(const [input,expected] of [[configured,configured],[{...configured,version:2},null],[undefined,null]]){
+  const f=fixture({adapter:{deliveryPolicy:input}}),response=await f.http('/api/config');assert.equal(response.statusCode,200);const c=JSON.parse(response.body);assert.equal(c.deliveryPolicy.version,1);assert.equal(c.deliveryPolicy.videoTargetSeconds,expected?.videoTargetSeconds??180);assert.ok((await f.create()).roomId);
+ }
+});
+
+
+test('AWS adapter consumes operator policy JSON at startup and freezes its snapshot',async()=>{
+ const prior=process.env.PILOT_DELIVERY_POLICY_JSON;
+ const settings={version:1,videoTargetSeconds:90,audioTargetSeconds:150,imageTargetSeconds:45,imageProbeMs:30000,audioProbeMs:60000,videoProbeMs:120000};
+ try {
+  process.env.PILOT_DELIVERY_POLICY_JSON=JSON.stringify(settings);
+  const f=fixture();
+  process.env.PILOT_DELIVERY_POLICY_JSON='{';
+  const data=JSON.parse((await f.http('/api/config')).body);
+  assert.deepEqual(data.deliveryPolicy,settings);
+  const fallback=fixture();
+  assert.equal(JSON.parse((await fallback.http('/api/config')).body).deliveryPolicy.videoTargetSeconds,180);
+ } finally {
+  if(prior===undefined)delete process.env.PILOT_DELIVERY_POLICY_JSON;
+  else process.env.PILOT_DELIVERY_POLICY_JSON=prior;
+ }
+});

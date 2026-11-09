@@ -1,6 +1,7 @@
 import {makeRoomDirectory,approvedViewer} from './room-directory.mjs';
 import {parseFrontendOrigins} from './frontend-origins.mjs';
 import {CHAT_ROOM_PROFILE} from '../room-profile.mjs';
+import {deliverySettings,deliverySettingsFromJson} from '../delivery-policy.mjs';
 // Isolated metadata coordinator. No media bytes are accepted or served.
 import {randomBytes, createHash, timingSafeEqual} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
@@ -25,7 +26,8 @@ const available=(room,now)=>room&&room.expiresAtMs>now&&(!room.pendingUntil||roo
 const copy=x=>structuredClone(x);
 
 // Storage contract supports optimistic, multi-item compare-and-swap; tests inject a memory implementation.
-export function makeAdapter({store,post,disconnect,secret,signalUrl,iceServers=[],now=()=>Date.now(),readAsset,readTranscriptionAsset,readFontAsset,commentary,additionalFrontendOrigins=[],publicCreation=false,publicIdentitySecret}={}){
+export function makeAdapter({store,post,disconnect,secret,signalUrl,iceServers=[],now=()=>Date.now(),readAsset,readTranscriptionAsset,readFontAsset,commentary,additionalFrontendOrigins=[],publicCreation=false,publicIdentitySecret,deliveryPolicy}={}){
+ deliveryPolicy=deliveryPolicy===undefined?deliverySettingsFromJson(process.env.PILOT_DELIVERY_POLICY_JSON):deliverySettings(deliveryPolicy);
  if(!store||!post||!disconnect||typeof secret!=='string'||secret.length<32||!/^wss:\/\//.test(signalUrl||''))throw Error('Invalid coordinator configuration');
  if(publicCreation&&publicIdentitySecret===secret)throw Error('Public identity secret must be independent');
  const admission=makePublicAdmission({store,enabled:publicCreation,secret:publicIdentitySecret});
@@ -57,7 +59,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,iceServers=[
   let body={};if(method==='POST'){if(event.isBase64Encoded||typeof event.body!=='string'||Buffer.byteLength(event.body)>2048)return answer(413,{error:'Request too large'});try{body=JSON.parse(event.body)}catch{return answer(400,{error:'Invalid request'})}}
   if(path==='/api/directory'&&['GET','POST'].includes(method)){const result=await directory(method,body);return answer(result.status,result.data);}
   if(method==='GET'&&path==='/health')return answer(200,{ok:true,mediaServer:false});
-  if(method==='GET'&&path==='/api/config')return answer(200,{testMode:false,publicCreation:admission.enabled,signalUrl,socketAuth:'ticket',viewerResume:true,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers:8,...(ai?{commentary:ai}:{})});
+  if(method==='GET'&&path==='/api/config')return answer(200,{testMode:false,deliveryPolicy,publicCreation:admission.enabled,signalUrl,socketAuth:'ticket',viewerResume:true,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers:8,...(ai?{commentary:ai}:{})});
   if(method==='GET'&&(path==='/'||path==='/app.js')){const data=await readAsset(path);return answer(200,data,{'Content-Type':path==='/'?'text/html; charset=utf-8':'text/javascript; charset=utf-8'});}
   if(method==='GET'&&Object.hasOwn(PAGE_ASSETS,path)){
    if(!readFontAsset)return answer(404,{error:'Font assets unavailable'});

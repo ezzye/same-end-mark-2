@@ -153,3 +153,62 @@ test('sustained small deliveries downshift fast path and only new bytes can rebu
 test('safety-cancelled transfer preserves probe cooldown and begun charge without training',()=>{
  const p=new Policy(),s=p.generationSink();p.setLiveAudio({required:true,atMs:1000,bufferSeconds:4,stalled:false});const d=request(p,1000,400000,'video');assert.equal(d.reason,'recovery-probe');assert(p.begin(d.reservationId,1000));send(s,'start',1,1001,1001,0,400000);send(s,'progress',1,2000,1001,10000,400000);const before=p.snapshot(2000);send(s,'cancelled',1,2001,1001,10000,400000);assert(p.settle(d.reservationId,2001,400000));const after=p.snapshot(2001);assert.equal(after.estimatedBytesPerSecond,before.estimatedBytesPerSecond);assert.equal(after.confidence,before.confidence);assert(after.usedBytes>=400000);p.setLiveAudio({required:true,atMs:2002,bufferSeconds:4,stalled:false});const blocked=request(p,2002,400000,'video');assert.equal(blocked.allowed,false);assert.equal(blocked.reason,'delivery-budget');assert.equal(blocked.retryAtMs,121000);
 });
+
+test('configured target changes admission but not device-specific measurement or audio safety',()=>{
+ const settings={version:1,videoTargetSeconds:30,audioTargetSeconds:180,imageTargetSeconds:30,imageProbeMs:30000,audioProbeMs:60000,videoProbeMs:120000};
+ const slow=new Policy(settings),fast=new Policy(settings),baseline=new Policy();
+ for(const p of [slow,baseline]){const s=p.generationSink();success(s,1,0,1000,64*1024);success(s,2,2000,3000,64*1024)}
+ const fs=fast.generationSink();success(fs,1,0,1000,M);success(fs,2,2000,3000,M);
+ // Consume each initial cold video probe, preserving its cooldown.
+ for(const p of [slow,fast,baseline]){const d=request(p,3000,3*M);assert(d.allowed);finish(p,d,3000,3001,0)}
+ assert.equal(request(slow,90000,2500000).allowed,false);
+ assert.equal(request(baseline,90000,2500000).reason,'measured-delivery');
+ assert.equal(request(fast,90000,2500000).reason,'measured-delivery');
+ slow.setLiveAudio({required:true,atMs:90000,bufferSeconds:0,stalled:true});
+ assert.equal(request(slow,90000,1000,'audio').reason,'live-audio-stalled');
+});
+test('configured probe spacing preserves charges, generation fences and overshoot lock',()=>{
+ const p=new Policy({version:1,videoTargetSeconds:180,audioTargetSeconds:180,imageTargetSeconds:60,imageProbeMs:60000,audioProbeMs:120000,videoProbeMs:240000});
+ const old=p.generationSink(),d=request(p,0,3*M);assert(d.allowed);finish(p,d,0,1,3*M+1);assert.equal(request(p,2,1000,'audio').reason,'admission-overshoot');
+ p.resetMeasurementGeneration();success(old,1,2,1002,M);assert.equal(p.snapshot(1002).estimatedBytesPerSecond,0);assert.equal(p.snapshot(1002).usedBytes,3*M);assert.equal(request(p,1002,1000).reason,'admission-overshoot');
+});
+
+test('delivery policy rejects malformed, unsafe and mutable inputs atomically',async()=>{
+ const {deliverySettings,deliverySettingsFromJson,DEFAULT_DELIVERY_POLICY:defaults}=await import('../delivery-policy.mjs');
+ const valid={...defaults,videoTargetSeconds:90,imageTargetSeconds:45};
+ for(const bad of [null,[],{}, {...valid,version:2},{...valid,extra:1},{...valid,videoTargetSeconds:NaN},{...valid,videoTargetSeconds:Infinity},{...valid,imageProbeMs:29999},{...valid,videoTargetSeconds:30,imageTargetSeconds:60},{...valid,audioProbeMs:600000,videoProbeMs:120000},{...valid,imageProbeMs:30000.5},Object.create({version:1})])assert.deepEqual(deliverySettings(bad),defaults);
+ for(const key of Object.keys(defaults)){const missing={...valid};delete missing[key];assert.deepEqual(deliverySettings(missing),defaults)}
+ const getter={...valid};Object.defineProperty(getter,'videoTargetSeconds',{enumerable:true,get(){throw Error('must not read')}});assert.deepEqual(deliverySettings(getter),defaults);
+ assert.deepEqual(deliverySettingsFromJson('{'),defaults);assert.deepEqual(deliverySettingsFromJson('x'.repeat(2049)),defaults);
+ const accepted=deliverySettings(valid);valid.videoTargetSeconds=300;assert.equal(accepted.videoTargetSeconds,90);assert(Object.isFrozen(accepted));assert.deepEqual(deliverySettingsFromJson(JSON.stringify(accepted)),accepted);
+});
+
+test('longer configured recovery spacing remains in effect after engine renewal',()=>{
+ const settings={version:1,videoTargetSeconds:180,audioTargetSeconds:180,imageTargetSeconds:60,imageProbeMs:60000,audioProbeMs:120000,videoProbeMs:240000},p=new Policy(settings);
+ const first=request(p,0,3*M);assert.equal(first.reason,'recovery-probe');finish(p,first,0,1,0);p.resetMeasurementGeneration();
+ assert.equal(request(p,120000,3*M).allowed,false);assert.equal(request(p,240000,3*M).reason,'recovery-probe');
+});
+
+test('room owner retains budgets and configured cooldown through recovery, then resets for a new room',async()=>{
+ const built=await build({entryPoints:['src/room-delivery-policy.ts'],bundle:true,platform:'node',format:'esm',write:false});
+ const {RoomDeliveryPolicy}=await import(`data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString('base64')}`);
+ const settings={version:1,videoTargetSeconds:180,audioTargetSeconds:180,imageTargetSeconds:60,imageProbeMs:60000,audioProbeMs:120000,videoProbeMs:240000};
+ const owner=new RoomDeliveryPolicy(settings),original=owner.current,old=owner.renewEngine();
+ const probe=request(original,0,3*M);assert.equal(probe.reason,'recovery-probe');finish(original,probe,0,1,0);
+ const held=request(original,1,1000,'audio');assert(held.allowed);
+ owner.leave(true);assert.equal(owner.current,original);
+ assert.equal(owner.current.snapshot(1).usedBytes,3*M);assert.equal(owner.current.snapshot(1).reservedBytes,1000);
+ const fresh=owner.renewEngine();success(old,1,2,1002,M);
+ assert.equal(owner.current.snapshot(1002).estimatedBytesPerSecond,0);
+ assert.equal(owner.current.snapshot(1002).usedBytes,3*M);assert.equal(owner.current.snapshot(1002).reservedBytes,1000);
+ assert.equal(request(owner.current,120000,3*M).allowed,false);
+ owner.leave(false);assert.notEqual(owner.current,original);
+ assert.equal(owner.current.snapshot(0).usedBytes,0);assert.equal(owner.current.snapshot(0).reservedBytes,0);
+ success(fresh,2,120000,121000,M);assert.equal(owner.current.snapshot(0).estimatedBytesPerSecond,0);
+ const next=request(owner.current,0,3*M);assert.equal(next.reason,'recovery-probe');finish(owner.current,next,0,1,0);
+ assert.equal(request(owner.current,120000,3*M).allowed,false);
+ assert.equal(request(owner.current,240000,3*M).reason,'recovery-probe');
+ const fallback=new RoomDeliveryPolicy({...settings,version:99});
+ const fallbackProbe=request(fallback.current,0,3*M);assert.equal(fallbackProbe.reason,'recovery-probe');finish(fallback.current,fallbackProbe,0,1,0);
+ assert.equal(request(fallback.current,120000,3*M).reason,'recovery-probe');
+});

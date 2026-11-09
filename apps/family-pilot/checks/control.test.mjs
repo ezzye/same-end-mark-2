@@ -78,3 +78,17 @@ test('chat rooms bind profile and chat capability and reject heads',async()=>{co
  for(const body of [{type:'auth',roomId:room.roomId,token:room.hostToken,sourceKey,forwarding:true,profile},{type:'auth',roomId:room.roomId,token:room.hostToken,sourceKey,forwarding:true,profile,roomChatVersion:1,extra:1},{type:'auth',roomId:room.roomId,token:room.hostToken,sourceKey,forwarding:true,roomChatVersion:1}]){const ws=await wsOpen(f),closed=once(ws,'close');ws.send(JSON.stringify(body));assert.equal((await closed)[0],1008)}
  const host=await wsOpen(f),welcome=receive(host);host.send(JSON.stringify({type:'auth',roomId:room.roomId,token:room.hostToken,sourceKey,forwarding:true,profile,roomChatVersion:1}));const w=await welcome;assert.equal(w.profile,profile);assert.equal(w.head,null);const closed=once(host,'close');host.send(JSON.stringify({type:'head',head:{}}));assert.equal((await closed)[0],1008);
  }finally{await f.end()}});
+
+test('local config exposes a validated startup policy and falls back on invalid settings',async()=>{
+ const configured={version:1,videoTargetSeconds:90,audioTargetSeconds:150,imageTargetSeconds:45,imageProbeMs:30000,audioProbeMs:60000,videoProbeMs:120000};
+ for(const [input,expected] of [[configured,configured],[{...configured,version:2},null],[undefined,null]]){
+  const f=await fixture({deliveryPolicy:input});try{const response=await fetch(f.base+'/api/config');assert.equal(response.status,200);const c=await response.json();assert.equal(c.deliveryPolicy.version,1);assert.equal(c.deliveryPolicy.videoTargetSeconds,expected?.videoTargetSeconds??180);assert.equal((await create(f)).status,201)}finally{await f.end()}
+ }
+});
+
+
+test('local control consumes operator policy JSON at startup',async()=>{
+ const prior=process.env.PILOT_DELIVERY_POLICY_JSON,settings={version:1,videoTargetSeconds:90,audioTargetSeconds:150,imageTargetSeconds:45,imageProbeMs:30000,audioProbeMs:60000,videoProbeMs:120000};
+ try{process.env.PILOT_DELIVERY_POLICY_JSON=JSON.stringify(settings);const f=await fixture();try{process.env.PILOT_DELIVERY_POLICY_JSON='{';assert.deepEqual((await (await fetch(f.base+'/api/config')).json()).deliveryPolicy,settings)}finally{await f.end()}}
+ finally{if(prior===undefined)delete process.env.PILOT_DELIVERY_POLICY_JSON;else process.env.PILOT_DELIVERY_POLICY_JSON=prior}
+});

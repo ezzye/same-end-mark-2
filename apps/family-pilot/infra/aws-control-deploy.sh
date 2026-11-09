@@ -81,6 +81,11 @@ if identity_file:
  params.append({'ParameterKey':'PublicIdentitySecret','ParameterValue':identity})
 elif 'PublicIdentitySecret' in previous: params.append({'ParameterKey':'PublicIdentitySecret','UsePreviousValue':True})
 elif os.environ.get('PUBLIC_CREATION_ENABLED')=='true': raise ValueError('A public identity secret file is required')
+policy=os.environ.get('PILOT_DELIVERY_POLICY_JSON')
+if policy is not None:
+ assert len(policy)<=2048, 'Delivery policy exceeds size limit'
+ params.append({'ParameterKey':'DeliveryPolicyJson','ParameterValue':policy})
+elif 'DeliveryPolicyJson' in previous: params.append({'ParameterKey':'DeliveryPolicyJson','UsePreviousValue':True})
 if 'IceServers' in previous: params.append({'ParameterKey':'IceServers','UsePreviousValue':True})
 provider=os.environ.get('DEEPSEEK_API_KEY','')
 if provider: params.append({'ParameterKey':'DeepseekKey','ParameterValue':provider})

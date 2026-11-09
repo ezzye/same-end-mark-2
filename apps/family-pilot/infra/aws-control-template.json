@@ -16,6 +16,12 @@
       "MaxLength": 128,
       "AllowedPattern": "[A-Za-z0-9_-]+"
     },
+    "DeliveryPolicyJson": {
+      "Type": "String",
+      "Default": "",
+      "MaxLength": 2048,
+      "Description": "Optional versioned delivery policy JSON; invalid values use conservative defaults."
+    },
     "IceServers": {
       "Type": "String",
       "Default": "[{\"urls\":\"stun:stun.l.google.com:19302\"}]",
@@ -207,6 +213,9 @@
             },
             "WS_ENDPOINT": {
               "Fn::Sub": "https://${WsApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/pilot"
+            },
+            "PILOT_DELIVERY_POLICY_JSON": {
+              "Ref": "DeliveryPolicyJson"
             },
             "PILOT_ICE_SERVERS": {
               "Ref": "IceServers"
