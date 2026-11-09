@@ -141,7 +141,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     if(latest.getAttribute('aria-label')!==name)latest.setAttribute('aria-label',name);
     latest.title=name;latest.dataset.count=newAbove.size?String(newAbove.size):'';
     const reset=()=>{delete latest.dataset.floating;delete latest.dataset.compact;for(const property of ['--latest-bottom','--latest-left','--latest-transform'])latest.style?.removeProperty?.(property)};
-    const show=!editingIntent&&(container.ownerDocument?.activeElement===latest||!!newAbove.size);
+    const show=(!editingIntent||persistentEditing())&&(container.ownerDocument?.activeElement===latest||!!newAbove.size);
     if(!show||!viewport){reset();return}
     latest.dataset.floating='true';delete latest.dataset.compact;latest.style?.setProperty?.('--latest-bottom','12px');latest.style?.removeProperty?.('--latest-left');latest.style?.removeProperty?.('--latest-transform');
     const doc=container.ownerDocument,focused=doc?.activeElement,obstacles=[doc?.querySelector?.('#room-feed .composer'),doc?.getElementById?.('clip-player'),doc?.getElementById?.('clip-audio-player'),focused!==latest&&focused!==doc?.body&&focused!==doc?.documentElement?focused:undefined].filter((node):node is HTMLElement=>!!node);

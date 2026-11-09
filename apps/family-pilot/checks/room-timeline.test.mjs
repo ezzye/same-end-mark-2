@@ -409,6 +409,21 @@ test('Latest uses one accessible compact target only when the full label has no 
  }finally{f.restore()}
 });
 
+test('pending Latest stays available during persistent composer typing but not an ordinary editor',()=>{
+ const f=latestActivationFixture();
+ try{
+  const composer=new Node('div'),editor=new Node('input');composer.parent=new Node('div');composer.append(editor);
+  composer.getBoundingClientRect=()=>({left:0,right:50,top:0,bottom:10,width:50,height:10});editor.getBoundingClientRect=()=>({left:0,right:50,top:0,bottom:10,width:50,height:10});editor.matches=selector=>selector.includes('input');
+  const panel=f.container.closest(),originalContains=panel.contains;panel.contains=node=>node===composer||originalContains(node);
+  const originalGet=document.getElementById;document.getElementById=id=>id==='room-composer'?composer:originalGet(id);document.querySelector=selector=>selector==='#room-feed .composer'?composer:null;
+  const style=document.defaultView.getComputedStyle;document.defaultView.getComputedStyle=element=>element===composer?{position:'sticky',display:'block',visibility:'visible',opacity:'1'}:style(element);
+  document.activeElement=editor;f.handlers.focusin({target:editor});f.handlers.input({target:editor});
+  assert.equal(f.latest.dataset.count,'1');assert.equal(f.latest.dataset.floating,'true');assert.match(f.latest.getAttribute('aria-label'),/1 new item above/);assert.equal(document.activeElement,editor);
+  document.getElementById=originalGet;document.querySelector=()=>null;f.handlers.focusin({target:editor});f.handlers.input({target:editor});
+  assert.equal(f.latest.dataset.floating,undefined,'ordinary inline editing remains protected');assert.equal(f.latest.dataset.count,'1');assert.equal(document.activeElement,editor);
+ }finally{f.restore()}
+});
+
 test('Latest retains ordinary flow when neither full nor compact control fits safely',()=>{
  const f=latestActivationFixture({obstacle:{left:0,right:375,top:0,bottom:80,width:375,height:80}});
  try{
