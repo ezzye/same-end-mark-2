@@ -17,11 +17,11 @@ test('graph has one master bus, starts silent and keeps programme volume separat
 });
 test('complementary fades are bounded, reserve old slot and honor audio clock',()=>{
  const f=fixture(),h=createPreparedAudioOutput(f.ctx,[f.el(),f.el()]);const token=h.schedule(1,1);
- f.ctx.currentTime=.4;const s=h.status();assert.equal(s.phase,'scheduled');assert(Math.abs(s.gains[0]-.6)<1e-9);assert(Math.abs(s.gains[1]-.4)<1e-9);assert.equal(s.gains[0]+s.gains[1],1);assert.throws(()=>h.schedule(0,1));
- f.ctx.state='suspended';assert.equal(h.status().phase,'scheduled');f.ctx.state='running';f.ctx.currentTime=1;assert.equal(h.status().phase,'settled');assert.equal(h.status().reserved,0);assert.throws(()=>h.schedule(0,1));assert.equal(h.releaseReserved(token-1),false);assert.equal(h.releaseReserved(token),true);assert.equal(h.schedule(0,.5),token+1);h.close();
+ f.ctx.currentTime=.42;const s=h.status();assert.equal(s.phase,'scheduled');assert(Math.abs(s.gains[0]-.6)<1e-9);assert(Math.abs(s.gains[1]-.4)<1e-9);assert.equal(s.gains[0]+s.gains[1],1);assert.throws(()=>h.schedule(0,1));
+ f.ctx.state='suspended';assert.equal(h.status().phase,'scheduled');f.ctx.state='running';f.ctx.currentTime=1.02;assert.equal(h.status().phase,'settled');assert.equal(h.status().reserved,0);assert.throws(()=>h.schedule(0,1));assert.equal(h.releaseReserved(token-1),false);assert.equal(h.releaseReserved(token),true);assert.equal(h.schedule(0,.5),token+1);h.close();
 });
 test('cancellation holds calculated instantaneous values instead of AudioParam.value',()=>{
- const f=fixture(),h=createPreparedAudioOutput(f.ctx,[f.el(),f.el()]);const token=h.schedule(1,1);f.ctx.currentTime=.25;assert.equal(h.cancel(),true);const s=h.status();assert.deepEqual(s.gains,[.75,.25]);assert(s.generation>token);assert.deepEqual(f.created[1].gain.events.at(-1),['set',.75,.25]);assert.deepEqual(f.created[2].gain.events.at(-1),['set',.25,.25]);assert.equal(h.releaseReserved(token),false);h.close();
+ const f=fixture(),h=createPreparedAudioOutput(f.ctx,[f.el(),f.el()]);const token=h.schedule(1,1);f.ctx.currentTime=.27;assert.equal(h.cancel(),true);const s=h.status();assert.deepEqual(s.gains,[.75,.25]);assert(s.generation>token);assert.deepEqual(f.created[1].gain.events.at(-1),['set',.75,.27]);assert.deepEqual(f.created[2].gain.events.at(-1),['set',.25,.27]);assert.equal(h.releaseReserved(token),false);h.close();
 });
 test('partial construction disconnects acquired nodes and never reuses owned elements',()=>{
  const f=fixture(),first=f.el(),second=f.el();let n=0;const factory=f.ctx.createMediaElementSource;f.ctx.createMediaElementSource=function(x){if(++n===2)throw Error('factory failed');return factory.call(this,x)};
@@ -31,7 +31,7 @@ test('rejects nonempty, unpaused, duplicate or already owned elements and invali
  const f=fixture(),a=f.el(),b=f.el();assert.throws(()=>createPreparedAudioOutput(f.ctx,[a,a]));a.paused=false;assert.throws(()=>createPreparedAudioOutput(f.ctx,[a,b]));a.paused=true;const h=createPreparedAudioOutput(f.ctx,[a,b]);assert.throws(()=>h.schedule(1,0));assert.throws(()=>h.schedule(1,2.01));h.close();assert.throws(()=>createPreparedAudioOutput(f.ctx,[a,f.el()]));
 });
 test('returning to original slot after a cancelled fade reserves only the now-silent other slot',()=>{
- const f=fixture(),h=createPreparedAudioOutput(f.ctx,[f.el(),f.el()]);const first=h.schedule(1,1);f.ctx.currentTime=.25;h.cancel();const back=h.schedule(0,1);f.ctx.currentTime=1.25;const s=h.status();assert.deepEqual(s.gains,[1,0]);assert.equal(s.active,0);assert.equal(s.reserved,1);assert.equal(h.releaseReserved(first),false);assert.equal(h.releaseReserved(back),true);h.close();
+ const f=fixture(),h=createPreparedAudioOutput(f.ctx,[f.el(),f.el()]);const first=h.schedule(1,1);f.ctx.currentTime=.27;h.cancel();const back=h.schedule(0,1);f.ctx.currentTime=1.29;const s=h.status();assert.deepEqual(s.gains,[1,0]);assert.equal(s.active,0);assert.equal(s.reserved,1);assert.equal(h.releaseReserved(first),false);assert.equal(h.releaseReserved(back),true);h.close();
 });
 test('partial gain automation failure invalidates modeled output and prevents further release',()=>{
  const f=fixture(),h=createPreparedAudioOutput(f.ctx,[f.el(),f.el()]);f.created[2].gain.linearRampToValueAtTime=()=>{throw Error('automation failed')};assert.throws(()=>h.schedule(1,1),/automation failed/);const s=h.status();assert.equal(s.phase,'failed');assert.equal(s.gains,null);assert.equal(s.active,null);assert.equal(s.reserved,null);assert.equal(s.automationKnown,false);assert.throws(()=>h.releaseReserved(s.generation));h.close();
@@ -46,7 +46,7 @@ test('construction surfaces original and disconnect failures while attempting al
 });
 test('invalid or regressing context clocks fail rather than settling or releasing',()=>{
  for(const bad of [NaN,Infinity,-1]){const f=fixture(),h=createPreparedAudioOutput(f.ctx,[f.el(),f.el()]);h.schedule(1,1);f.ctx.currentTime=.5;assert.equal(h.status().phase,'scheduled');f.ctx.currentTime=bad;const s=h.status();assert.equal(s.phase,'failed');assert.equal(s.automationKnown,false);assert.equal(s.gains,null);assert.throws(()=>h.releaseReserved(s.generation));h.close()}
- const f=fixture(),h=createPreparedAudioOutput(f.ctx,[f.el(),f.el()]);const token=h.schedule(1,1);f.ctx.currentTime=1;assert.equal(h.status().phase,'settled');f.ctx.currentTime=.9;assert.throws(()=>h.releaseReserved(token));assert.equal(h.status().phase,'failed');h.close();
+ const f=fixture(),h=createPreparedAudioOutput(f.ctx,[f.el(),f.el()]);const token=h.schedule(1,1);f.ctx.currentTime=1.02;assert.equal(h.status().phase,'settled');f.ctx.currentTime=.9;assert.throws(()=>h.releaseReserved(token));assert.equal(h.status().phase,'failed');h.close();
 });
 
 test('closed context invalidates automation model; suspension is distinct from playback proof',()=>{
@@ -55,4 +55,8 @@ test('closed context invalidates automation model; suspension is distinct from p
 test('rejects a negative initial clock and an unrepresentably short fade',()=>{
  const f=fixture();f.ctx.currentTime=-1;assert.throws(()=>createPreparedAudioOutput(f.ctx,[f.el(),f.el()]),/Invalid audio graph/);
  const g=fixture();g.ctx.currentTime=100;const h=createPreparedAudioOutput(g.ctx,[g.el(),g.el()]);assert.throws(()=>h.schedule(1,Number.MIN_VALUE),/transition duration/);assert.equal(h.status().phase,'idle');h.close();
+});
+
+test('fade-out and fade-in share a future deadline with attenuation scheduled first',()=>{
+ const f=fixture(),order=[];const create=f.ctx.createGain;f.ctx.createGain=function(){const node=create.call(this),ramp=node.gain.linearRampToValueAtTime;node.gain.linearRampToValueAtTime=function(v,t){order.push({node,v,t});return ramp.call(this,v,t)};return node};const h=createPreparedAudioOutput(f.ctx,[f.el(),f.el()]);f.ctx.currentTime=5;h.schedule(1,.2);assert.deepEqual(order.map(x=>x.node),[f.created[1],f.created[2]]);assert.equal(order[0].t,5.22);assert.equal(order[1].t,5.22);f.ctx.currentTime=5.01;assert.deepEqual(h.status().gains,[1,0]);h.close();
 });

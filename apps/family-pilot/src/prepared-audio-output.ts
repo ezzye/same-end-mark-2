@@ -3,7 +3,7 @@ export type PreparedSlot = 0|1;
 type Ramp = {start:number; end:number; from:[number,number]; to:[number,number]; target:PreparedSlot};
 export type PreparedAudioStatus = {phase:'idle'|'scheduled'|'settled'|'failed'|'cleanup-failed'|'closed'; generation:number; gains:[number,number]|null; active:PreparedSlot|null; reserved:PreparedSlot|null; muted:boolean; volume:number; automationKnown:boolean; modelOnly:true; contextState:AudioContextState; pendingDisconnects:number; detail?:string};
 const acquired = new WeakSet<HTMLMediaElement>();
-const MAX_TRANSITION_SECONDS = 2;
+const MAX_TRANSITION_SECONDS = 2, TRANSITION_LEAD_SECONDS = 0.020;
 
 /** Elements must be new, empty, paused, unmuted and at volume 1. The observer is caller-owned and trusted. */
 export function createPreparedAudioOutput(context:AudioContext, elements:readonly [HTMLAudioElement,HTMLAudioElement], observer?:AudioNode) {
@@ -48,9 +48,9 @@ export function createPreparedAudioOutput(context:AudioContext, elements:readonl
   const setMuted=(value:boolean)=>{const t=now();if(typeof value!=='boolean')throw Error('Invalid mute');muted=value;try{master.gain.setValueAtTime(muted?0:volume,t)}catch(e){fail(e);throw e}};
   const setVolume=(value:number)=>{const t=now();if(!Number.isFinite(value)||value<0||value>1)throw Error('Invalid volume');volume=value;try{master.gain.setValueAtTime(muted?0:volume,t)}catch(e){fail(e);throw e}};
   const cancel=()=>{const t=now();sync(t);if(!ramp)return false;const current=interpolate(ramp,t);try{for(let i=0;i<2;i++){gains[i].gain.cancelScheduledValues(t);gains[i].gain.setValueAtTime(current[i],t)}}catch(e){fail(e);throw e}values=current;ramp=undefined;generation++;phase='idle';return true;};
-  const schedule=(target:PreparedSlot,duration:number)=>{const start=now();sync(start);if((target!==0&&target!==1)||!Number.isFinite(duration)||duration<=0||duration>MAX_TRANSITION_SECONDS)throw Error('Invalid audio transition');if(ramp||reserved!==null)throw Error('Audio transition or grace is pending');if(!values||active===null)throw Error('Audio gains unknown');if(target===active && values[target]===1)throw Error('Audio slot already active');
-    const end=start+duration,from:[number,number]=[...values],to:[number,number]=target===0?[1,0]:[0,1];if(!Number.isFinite(end)||end<=start)throw Error('Invalid audio clock or transition duration');
-    try{for(let i=0;i<2;i++){gains[i].gain.cancelScheduledValues(start);gains[i].gain.setValueAtTime(from[i],start);gains[i].gain.linearRampToValueAtTime(to[i],end)}}catch(e){fail(e);throw e}
+  const schedule=(target:PreparedSlot,duration:number)=>{const current=now();sync(current);if((target!==0&&target!==1)||!Number.isFinite(duration)||duration<=0||duration>MAX_TRANSITION_SECONDS)throw Error('Invalid audio transition');if(ramp||reserved!==null)throw Error('Audio transition or grace is pending');if(!values||active===null)throw Error('Audio gains unknown');if(target===active && values[target]===1)throw Error('Audio slot already active');
+    const start=current+TRANSITION_LEAD_SECONDS,end=start+duration,from:[number,number]=[...values],to:[number,number]=target===0?[1,0]:[0,1];if(!Number.isFinite(start)||start<=current||!Number.isFinite(end)||end<=start)throw Error('Invalid audio clock or transition duration');
+    try{for(const i of [target===0?1:0,target]){gains[i].gain.cancelScheduledValues(current);gains[i].gain.setValueAtTime(from[i],start);gains[i].gain.linearRampToValueAtTime(to[i],end)}}catch(e){fail(e);throw e}
     generation++;ramp={start,end,from,to,target};phase='scheduled';return generation;
   };
   const releaseReserved=(token:number)=>{const t=now();sync(t);if(token!==generation||phase!=='settled'||reserved===null||reserved===active||!values||values[reserved]!==0)return false;reserved=null;phase='idle';return true;};
