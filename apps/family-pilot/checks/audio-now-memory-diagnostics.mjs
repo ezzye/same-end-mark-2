@@ -42,7 +42,15 @@ export function memoryAnomalyEvidence(value,{stage=null,reason=null,uid=null}={}
  result.identityLookup=detail?{phase:message(value?.diagnosticPhase),reason:allowedReasons.includes(detail.reason)?detail.reason:null,pid:number(detail.pid)}:null;
  const d=value?.censusDifference;result.censusDifference=d?{addedCount:number(d.addedCount),removedCount:number(d.removedCount),added:Array.isArray(d.added)?d.added.slice(0,32).map(identity):null,removed:Array.isArray(d.removed)?d.removed.slice(0,32).map(identity):null,truncated:bool(d.truncated)}:null;
  result.diagnosticPhase=message(value?.diagnosticPhase);
- const nf=value?.nativeFailure;const nativePhases=['identity-before','usage','identity-after','identity-changed','set-identity-changed','counter-range'];result.nativeFailure=nf&&['A','B'].includes(nf.set)&&nativePhases.includes(nf.phase)?{set:nf.set,pid:number(nf.pid),phase:nf.phase}:null;
+ const nf=value?.nativeFailure;const nativePhases=['identity-before','usage','identity-after','identity-changed','set-identity-changed','counter-range'];
+ const pid=number(nf?.pid);const validPid=pid!==null&&pid>0&&pid<=2147483647;
+ const identityPhase=nf?.phase==='identity-before'||nf?.phase==='identity-after';
+ const fault=nf?.identity?.fault,returned=nf?.identity?.returned,err=nf?.identity?.errno;
+ const validIdentity=identityPhase&&Number.isSafeInteger(returned)&&Math.abs(returned)<=2147483647&&Number.isSafeInteger(err)&&err>=0&&err<=65535&&['none','proc-pidinfo','pid','uid','status','zombie','start'].includes(fault);
+ result.nativeFailure=nf&&['A','B'].includes(nf.set)&&nativePhases.includes(nf.phase)&&validPid?{set:nf.set,pid,phase:nf.phase,identity:validIdentity?{returned,errno:err,fault}:null}:null;
+ const child=value?.childExit;result.childExit=child?{code:Number.isSafeInteger(child.code)&&child.code>=0&&child.code<=255?child.code:null,signal:['SIGTERM','SIGKILL','SIGABRT','SIGSEGV'].includes(child.signal)?child.signal:null,killed:bool(child.killed)}:null;
+ const ci=value?.censusIdentity;const census=ci?{...identity(ci),ppid:number(ci.ppid)}:null;
+ result.censusIdentity=census&&result.nativeFailure&&census.pid===pid&&census.pid>0&&census.uid!==null&&census.startSec>0&&census.startUsec!==null&&census.startUsec<1000000&&census.ppid!==null?census:null;
  const encodedBytes=()=>Buffer.byteLength(JSON.stringify({resources:{samples:[{rawPair:result}]}},null,2),'utf8');
  while(encodedBytes()>MAX_DIAGNOSTIC_BYTES&&result.rows?.length){result.rows.pop();if(result.laterRows?.length)result.laterRows.pop();result.rowsTruncated=true;if(result.laterRows!==null)result.laterRowsTruncated=true}
  if(encodedBytes()>MAX_DIAGNOSTIC_BYTES)throw Error('memory diagnostic metadata exceeds bound');

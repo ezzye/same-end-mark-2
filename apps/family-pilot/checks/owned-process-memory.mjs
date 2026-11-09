@@ -24,16 +24,19 @@ async function prepare(){
 }
 // Only accept fixed-format collector output; never preserve exec command arguments.
 export function normalizeNativeFailure(error){
- const match=typeof error?.stderr==='string'?/^memory-sample set=([AB]) pid=([1-9][0-9]{0,9}) phase=(identity-before|usage|identity-after|identity-changed|set-identity-changed|counter-range)\n?$/.exec(error.stderr):null;
- const pid=match?Number(match[2]):null;
- return {reason:'native memory collector failed',nativeFailure:match&&Number.isSafeInteger(pid)&&pid<=2147483647?{set:match[1],pid,phase:match[3]}:null};
+ const match=typeof error?.stderr==='string'?/^memory-sample set=([AB]) pid=([1-9][0-9]{0,9}) phase=(identity-before|usage|identity-after|identity-changed|set-identity-changed|counter-range) return=(-?[0-9]{1,10}) errno=([0-9]{1,6}) fault=(none|proc-pidinfo|pid|uid|status|zombie|start)\n?$/.exec(error.stderr):null;
+ const n=match?.slice(2,3).map(Number)[0],returned=match?Number(match[4]):null,err=match?Number(match[5]):null;
+ const nativeFailure=match&&Number.isSafeInteger(n)&&n<=2147483647&&Number.isSafeInteger(returned)&&Math.abs(returned)<=2147483647&&Number.isSafeInteger(err)&&err<=65535?{set:match[1],pid:n,phase:match[3],identity:(match[3]==='identity-before'||match[3]==='identity-after')?{returned,errno:err,fault:match[6]}:null}:null;
+ const code=Number.isSafeInteger(error?.code)&&error.code>=0&&error.code<=255?error.code:null;
+ const signal=typeof error?.signal==='string'&&['SIGTERM','SIGKILL','SIGABRT','SIGSEGV'].includes(error.signal)?error.signal:null;
+ return {reason:'native memory collector failed',nativeFailure,childExit:{code,signal,killed:error?.killed===true}};
 }
 // Compile once into a private directory. Close waits for all started samples.
 export async function createOwnedMemorySampler(){
  const h=await prepare();let closed=false,closePromise;const pending=new Set();
  const sampleNative=async ids=>{
   if(digest(await readFile(source))!==h.sourceHash||digest(await readFile(h.binary))!==h.binaryHash)throw Error('memory helper changed');
-  let stdout;try{({stdout}=await execFileAsync(h.binary,ids.map(String),{encoding:'utf8',timeout:3000,maxBuffer:4*1024*1024}))}catch(error){const normalized=normalizeNativeFailure(error);const clean=Error(normalized.reason);clean.nativeFailure=normalized.nativeFailure;throw clean}
+  let stdout;try{({stdout}=await execFileAsync(h.binary,ids.map(String),{encoding:'utf8',timeout:3000,maxBuffer:4*1024*1024}))}catch(error){const normalized=normalizeNativeFailure(error);const clean=Error(normalized.reason);clean.nativeFailure=normalized.nativeFailure;clean.childExit=normalized.childExit;throw clean}
   return JSON.parse(stdout);
  };
  const track=p=>{pending.add(p);p.then(()=>pending.delete(p),()=>pending.delete(p));return p};
@@ -84,7 +87,7 @@ export async function collectMemory(owned,{sampleNative}={}){
  try{
   if(!owned||typeof owned.checkpoint!=='function'||!Array.isArray(owned.audit?.snapshots)||!Array.isArray(owned.audit?.observed)||typeof sampleNative!=='function')throw Error('invalid owned census interface');
   const sampleStartMonotonicMs=performance.now();const prefix='memory-'+randomUUID();phase='before checkpoint';await owned.checkpoint(prefix+'-before');phase='before identity lookup';const before=census(owned,prefix+'-before');
-  phase='native sample';const data=await sampleNative(before.map(x=>x.pid));phase='after checkpoint';await owned.checkpoint(prefix+'-after');phase='after identity lookup';const after=census(owned,prefix+'-after');phase='comparison';
+  phase='native sample';let data;try{data=await sampleNative(before.map(x=>x.pid))}catch(error){const id=error?.nativeFailure?.pid;const row=owned.audit.observed.find(x=>x.pid===id);const expected=before.find(x=>x.pid===id);if(row&&expected&&['pid','uid','startSec','startUsec'].every(k=>row[k]===expected[k])&&Number.isSafeInteger(row.ppid))error.censusIdentity={...expected,ppid:row.ppid};throw error};phase='after checkpoint';await owned.checkpoint(prefix+'-after');phase='after identity lookup';const after=census(owned,prefix+'-after');phase='comparison';
   const afterByPid=new Map(after.map(x=>[x.pid,x]));for(const x of before){const y=afterByPid.get(x.pid);if(y&&JSON.stringify(x)!==JSON.stringify(y))throw Error('census identity changed during sample')}
   const censusChanged=JSON.stringify(before)!==JSON.stringify(after);
   const beforePids=new Set(before.map(x=>x.pid)),afterPids=new Set(after.map(x=>x.pid));const removed=before.filter(x=>!afterPids.has(x.pid)),added=after.filter(x=>!beforePids.has(x.pid));
@@ -95,5 +98,5 @@ export async function collectMemory(owned,{sampleNative}={}){
   if(!times.every(n=>typeof n==='number'&&Number.isFinite(n)&&n>=0)||times.some((n,i)=>i>0&&n<times[i-1]))throw Error('invalid native sample windows');
   const sampleEndMonotonicMs=performance.now();
   return {schema:2,available:!censusChanged,identityComplete:!censusChanged,...(censusChanged?{reason:'census changed during sample',censusChanged:true,censusDifference}:{}),systemMemory:parseSystemMemory(data.setA.systemMemory),laterSystemMemory:parseSystemMemory(data.setB.systemMemory),ledgerMetricComplete:a.processes.every(x=>x.ledgerChargeBytes>0),laterLedgerMetricComplete:b.processes.every(x=>x.ledgerChargeBytes>0),lifetimePeaksComplete:a.processes.every(x=>x.lifetimePeakLedgerBytes>0&&x.lifetimePeakLedgerBytes>=x.ledgerChargeBytes),pairedPeakComplete:a.processes.every((x,i)=>x.lifetimePeakLedgerBytes>0&&b.processes[i].lifetimePeakLedgerBytes>0&&b.processes[i].lifetimePeakLedgerBytes>=x.ledgerChargeBytes),sampleStartMonotonicMs,sampleEndMonotonicMs,nativeWindows:{a:{start:times[0],end:times[1]},b:{start:times[2],end:times[3]},clock:'CLOCK_MONOTONIC milliseconds'},atomic:false,...a,rows:a.processes,laterRows:b.processes,laterLedgerChargeSumBytes:b.ledgerChargeSumBytes,laterRssSumBytes:b.rssSumBytes,scope:'A and B are sequential complete sets of per-PID identity-checked reads, not atomic snapshots. A public rows and sums are first reads; laterRows and later sums are B reads. Each is observed owned process ledger charges, not guaranteed unique physical RAM; RSS may count shared pages repeatedly. Census can miss short-lived descendants. Excludes non-owned processes and services.'};
- }catch(e){return {available:false,identityComplete:false,systemMemory:{available:false,reason:'process sample unavailable'},laterSystemMemory:{available:false,reason:'process sample unavailable'},reason:String(e?.message||'sampling failed').slice(0,240),diagnosticPhase:phase,identityDetail:e?.identityDetail??null,nativeFailure:e?.nativeFailure??null}}
+ }catch(e){return {available:false,identityComplete:false,systemMemory:{available:false,reason:'process sample unavailable'},laterSystemMemory:{available:false,reason:'process sample unavailable'},reason:String(e?.message||'sampling failed').slice(0,240),diagnosticPhase:phase,identityDetail:e?.identityDetail??null,nativeFailure:e?.nativeFailure??null,childExit:e?.childExit??null,censusIdentity:e?.censusIdentity??null}}
 }
