@@ -18,3 +18,9 @@ The existing streaming remuxer exposes a separate `whenCleanup` result. Its earl
 4. Qualify mixed-capacity peers, failure/recovery, pause/mute intent, bounded source/receiver resource use, exact release identity and public behavior. Keep actual listening, physical devices, separate networks, a whole event and owner acceptance separate.
 
 The current experiment does not pass GP-RENDITION, GP-AUDIO, GP-EXTRAS or the full event goal. The native proof, safe handover, room integration and deployment remain pending. Programme media must stay peer-to-peer; this introduces no HTTP media path.
+
+## Encoding investigation, 9 November 2026
+
+A finite shared-PCM browser experiment produced smaller AAC output but subsequent PCM validation rejected its quality. An independent decoder reproduced the abnormal amplitude. A controlled comparison retained bit-for-bit identical mono input to the same requested 32 kbit/s AAC configuration: the library channel transform delivered three chunks of five, five and two seconds, while an explicit per-sample control delivered 600 chunks of 20 milliseconds. The first path decoded with a peak above seven; the control stayed below 0.363, with no samples above one. This is diagnostic association, not proof of a single underlying library or platform defect.
+
+The candidate now copies mono or stereo input into owned mono chunks of at most 1,024 frames. It preserves the actual sample rate and timestamp plus frame offset, performs the stereo mean without clamping or fitted gain, and does not use the buffered channel transform. Cancellation is checked between awaited adds and each owned chunk is closed afterward. A fresh native run of the actual production factory, clock/quality analysis, handover and room integration remain required. The experiment remains unwired and undeployed; earlier shape/count passes do not qualify the rejected audio.

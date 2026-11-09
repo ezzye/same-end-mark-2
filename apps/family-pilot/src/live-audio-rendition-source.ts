@@ -1,6 +1,7 @@
 import {AudioSampleSource, Mp4OutputFormat, NullTarget, Output} from 'mediabunny';
 import type {AudioSample, EncodedPacket} from 'mediabunny';
 import {StreamingAudioRemux} from './experimental-audio';
+import {monoAudioSample} from './mono-audio-sample';
 import type {AudioCleanupStatus, ExperimentalAudioStatus, StreamingAudioObject} from './experimental-audio';
 
 type State = 'running'|'finishing'|'finished'|'failed'|'cancelled';
@@ -15,10 +16,18 @@ const MAX_SAMPLES=64, MAX_BYTES=2*1024*1024, MAX_AGE_MS=5000, CLOSE_MS=5000;
 function deadline<T>(p:Promise<T>, ms:number):Promise<T> {return new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('Audio rendition operation timed out')),ms);p.then(x=>{clearTimeout(timer);resolve(x)},e=>{clearTimeout(timer);reject(e)});});}
 const nativeRuntime:RenditionRuntime = {
   encoder(callbacks) {
-    const source=new AudioSampleSource({codec:'aac',bitrate:32000,transform:{numberOfChannels:1},onEncoderConfig:callbacks.config,onEncodedPacket:callbacks.packet});
+    const source=new AudioSampleSource({codec:'aac',bitrate:32000,onEncoderConfig:callbacks.config,onEncodedPacket:callbacks.packet});
+    let cancelled=false;
     const output=new Output({format:new Mp4OutputFormat({fastStart:'fragmented'}),target:new NullTarget()});
     output.addAudioTrack(source);
-    return {start:()=>output.start(),add:sample=>source.add(sample),finish:()=>output.finalize(),cancel:()=>output.cancel(),state:()=>output.state};
+    return {start:()=>output.start(),add:async sample=>{
+      for(let offset=0;offset<sample.numberOfFrames;) {
+        if(cancelled)return;
+        const mono=monoAudioSample(sample,offset);
+        try { if(cancelled)return; await source.add(mono); offset+=mono.numberOfFrames; }
+        finally { mono.close(); }
+      }
+    },finish:()=>output.finalize(),cancel:()=>{cancelled=true;return output.cancel()},state:()=>output.state};
   },
   remux(onObject) {return new StreamingAudioRemux({onObject});}
 };
