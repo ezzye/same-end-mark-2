@@ -6,6 +6,7 @@ import type {createRetainedAudioReceiver} from './retained-audio-receiver';
 
 type Receiver = ReturnType<typeof createRetainedAudioReceiver>;
 type Native = ReturnType<typeof createExperimentalNativeAudio>;
+type VerifiedTail = NonNullable<ReturnType<Receiver['verifiedTail']>>;
 type Phase = 'waiting' | 'preparing' | 'ready' | 'playing' | 'paused' | 'ended' | 'error' | 'closed';
 type Options = {
     receiver: Receiver;
@@ -38,6 +39,8 @@ export function createRetainedAudioPlayback(options: Options) {
     let lastHeardAt: number | undefined;
     let unconfirmed = false;
     let endSignalled = false;
+    let localDrain: {tail: VerifiedTail; current: () => boolean; edge: number} | undefined;
+    let completion: 'source-ended' | 'local-drain' | null = null;
     const operations = new Set<Promise<unknown>>();
 
     function track<T>(promise: Promise<T>) {
@@ -85,7 +88,8 @@ export function createRetainedAudioPlayback(options: Options) {
         // Native EOS confirms that every verified queued packet was exhausted.
         // Canonicalise only its final coordinate, within one authenticated tick
         // (capped at 125 us); this does not seek or advance the native clock.
-        if (endSignalled && element.ended && native?.state === 'ended' && state.phase === 'ended' &&
+        if (endSignalled && element.ended && native?.state === 'ended' &&
+            (state.phase === 'ended' || !!localDrain && localDrain.current()) &&
             ledger.receivedEdge !== null && end !== undefined && Math.abs(presentation - end) <= roundoff(end) &&
             Math.abs(source - ledger.receivedEdge) <= tick)
             return ledger.receivedEdge;
@@ -168,14 +172,21 @@ export function createRetainedAudioPlayback(options: Options) {
         if (snapshot()?.state === 'error') throw Error(snapshot()?.detail || 'Native retained audio failed');
         if (element.ended || snapshot()?.state === 'ended') {
             const state = receiver.status();
-            if (!endSignalled || state.phase !== 'ended' || !element.ended || sourcePosition() !== state.ledger.receivedEdge)
+            const local = !!localDrain && localDrain.current() &&
+                state.ledger.receivedEdge === localDrain.edge;
+            if (!endSignalled || (!local && state.phase !== 'ended') || !element.ended ||
+                sourcePosition() !== state.ledger.receivedEdge)
                 throw Error('Native audio ended before verified source completion');
+            if (local && (phase !== 'playing' || options.canConsume?.() !== true || element.muted ||
+                !Number.isFinite(element.volume) || element.volume <= 0))
+                throw Error('Local audio drain lacks an audible grant');
             // Native ended may set paused before its event reaches the caller.
             // The preceding audible grant still owns the final clock interval.
             updateHeard(element.paused);
             if (!current(fence, selected)) return;
             if (receiver.status().ledger.cursor !== state.ledger.receivedEdge)
                 throw Error('Native audio ended with unconfirmed source progress');
+            completion = local ? 'local-drain' : 'source-ended';
             phase = 'ended';
             notify();
             return;
@@ -183,6 +194,7 @@ export function createRetainedAudioPlayback(options: Options) {
         updateHeard();
         // One finite batch; a later tick fills more without a queued poll loop.
         for (let count = 0; count < 8 && current(fence, selected); count++) {
+            if (localDrain && (!localDrain.current() || next > localDrain.tail.sequence)) break;
             const item = receiver.read(next);
             if (!item) break;
             const status = selected.snapshot();
@@ -215,10 +227,39 @@ export function createRetainedAudioPlayback(options: Options) {
                 if (!current(fence, selected)) return;
             }
         }
-        if (current(fence, selected) && !endSignalled && receiver.status().phase === 'ended' && !receiver.read(next)) {
+        if (localDrain && !localDrain.current()) throw Error('Local drain fence superseded');
+        const finalRange = snapshot()?.buffered.at(-1);
+        const tolerance = Math.min(1 / plan.map.timescale, 1 / plan.map.commonTimescale, 1 / 8000);
+        const localEnd = !!localDrain && next === localDrain.tail.sequence + 1 && !!finalRange &&
+            Math.abs(finalRange[1] - presentationForSource(localDrain.edge)) <= tolerance;
+        if (current(fence, selected) && !endSignalled &&
+            (localEnd || receiver.status().phase === 'ended' && !receiver.read(next))) {
             endSignalled = true;
             selected.end();
         }
+    }
+    /** A local drain is not a signed end-of-source statement. */
+    function beginLocalDrain(tail: VerifiedTail, currentFence: () => boolean) {
+        if (closed || localDrain || endSignalled || !plan || !positioned || !sameSource() || !currentFence())
+            throw Error('Local audio drain unavailable');
+        const state = receiver.status().ledger;
+        const map = plan.map;
+        if (tail.recordingId !== plan.recordingId || tail.epochId !== plan.epochId ||
+            tail.profile !== plan.profile || JSON.stringify(tail.map) !== JSON.stringify(map) ||
+            state.receivedEdge === null || next > tail.sequence + 1)
+            throw Error('Local audio drain boundary changed');
+        const edge = map.firstCommonTicks / map.commonTimescale +
+            (tail.endTicks - map.firstPtsTicks) / map.timescale;
+        if (edge !== state.receivedEdge) throw Error('Local audio drain edge changed');
+        localDrain = {tail, current: currentFence, edge};
+        notify();
+    }
+    function cancelLocalDrain() {
+        if (!localDrain) return true;
+        if (endSignalled) return false;
+        localDrain = undefined;
+        notify();
+        return true;
     }
     function tick() {
         if (closed || pending || phase === 'error' || phase === 'ended') return;
@@ -326,7 +367,7 @@ export function createRetainedAudioPlayback(options: Options) {
         catch (error) { cleanupError ??= String(error); }
         return {verified: !cleanupError && operations.size === 0, pendingOperations: operations.size, detail: cleanupError};
     }
-    return {tick, play, pause, close, whenSettled, status: () => ({phase, detail,
+    return {tick, play, pause, close, whenSettled, beginLocalDrain, cancelLocalDrain, status: () => ({phase, detail, completion, localDrain: localDrain ? {endSignalled, sequence: localDrain.tail.sequence} : null,
         sourceCurrentTime: positioned ? sourcePosition() : null, positioned, native: snapshot() ?? null,
         // Evidence only; never changes the saved cursor or selects another range.
         positioning: plan ? {map:{...plan.map},cursor:plan.cursor,firstSequence:plan.firstSequence,

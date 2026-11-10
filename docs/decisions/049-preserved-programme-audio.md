@@ -372,3 +372,21 @@ This scoped result does not qualify the new fence, continuous PCM output,
 physical hearing, automatic audible outage recovery, separate devices or
 networks, full-match stability, or production deployment. Earlier failed
 trials remain preserved in the operator's local evidence.
+
+
+### Local drain is distinct from source completion
+
+A fenced bridge can drain its verified old audio to the captured boundary.
+Native EOS is signalled only after every fragment through that boundary has
+been queued and the decoded endpoint agrees with the signed map. Completion
+requires the current audible grant, normal clock, native end and committed
+source cursor. The playback result distinguishes local drain from source end;
+it does not alter the receiver's authenticated source state. A proved local
+completion can be muted safely for a future ownership transfer.
+
+Cancelling before native EOS can resume reception. Once EOS has been signalled,
+in-place reception resume and transport rebind are refused: safe rollback
+requires a fresh native player at the retained cursor, with verified coverage
+and required pre-roll. That reconstruction and the complete profile switch
+remain unfinished. Component models and static review do not qualify browser
+audio continuity or an automatic quality handover.
