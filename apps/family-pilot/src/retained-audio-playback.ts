@@ -33,6 +33,7 @@ export function createRetainedAudioPlayback(options: Options) {
     let plan: NonNullable<ReturnType<Receiver['replayPlan']>> | undefined;
     let next = 0;
     let positioned = false;
+    let seekPosition: { native: number; source: number } | undefined;
     let lastHeard: number | undefined;
     let lastHeardAt: number | undefined;
     let unconfirmed = false;
@@ -70,6 +71,12 @@ export function createRetainedAudioPlayback(options: Options) {
         const presentation = element.currentTime;
         const source = sourceTimeFromPresentation(presentation, plan.map);
         const state = receiver.status(), ledger = state.ledger;
+        // Only the readback of our own verified seek can represent its exact
+        // source cursor. Once the native clock moves, never restore this alias.
+        if (seekPosition) {
+            if (presentation !== seekPosition.native || ledger.cursor !== seekPosition.source || !sameSource()) seekPosition = undefined;
+            else return seekPosition.source;
+        }
         const tick = Math.min(1 / Math.max(plan.map.timescale, plan.map.commonTimescale), 1 / 8000);
         const roundoff = (other: number) => Math.min(tick / 1024,
             16 * Number.EPSILON * Math.max(1, Math.abs(source), Math.abs(other), Math.abs(presentation),
@@ -95,7 +102,9 @@ export function createRetainedAudioPlayback(options: Options) {
     }
     function withinRange(source: number, allowTail = false, observedPresentation?: number) {
         if (!plan) return false;
-        const target = observedPresentation ?? presentationForSource(source);
+        const target = observedPresentation !== undefined && seekPosition &&
+            observedPresentation === seekPosition.native && source === seekPosition.source
+            ? presentationForSource(source) : observedPresentation ?? presentationForSource(source);
         const ranges = snapshot()?.buffered;
         return ranges?.some(([start, end], index) => Number.isFinite(start) && Number.isFinite(end) && target >= start &&
             (target < end || allowTail && index === ranges.length - 1 && target === end)) ?? false;
@@ -191,8 +200,14 @@ export function createRetainedAudioPlayback(options: Options) {
             if (!current(fence, selected)) return;
             next++;
             if (!positioned && withinRange(plan.cursor)) {
-                element.currentTime = presentationForSource(plan.cursor);
+                const target = presentationForSource(plan.cursor);
+                element.currentTime = target;
                 if (!current(fence, selected)) return;
+                const readback = element.currentTime;
+                const tolerance = Math.min(1 / plan.map.timescale, 1 / plan.map.commonTimescale, 1 / 8000);
+                if (element.paused && Number.isFinite(readback) && readback >= 0 &&
+                    Math.abs(readback - target) <= tolerance && withinRange(plan.cursor))
+                    seekPosition = {native: readback, source: plan.cursor};
                 positioned = true;
                 lastHeard = plan.cursor;
                 phase = explicitlyPaused ? 'paused' : 'ready';

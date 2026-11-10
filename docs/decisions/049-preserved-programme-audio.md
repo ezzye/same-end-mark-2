@@ -325,3 +325,21 @@ The native position conversion canonicalises only equality with the forward-mapp
 Browser volume-change events may be delivered after the synchronous mute setter returns. A live start already has a provisional Programme grant while its native play promise is pending. The app now recognises only that current retained, viewer-owned live grant while sound remains enabled and intent remains live. The same rule is used when applying the sound toggle. Source replacement, revoked grants, paused intent, host preview and non-retained playback receive no exception. Prepared video and audio clips remain muted until their playback and saved-source reservation establish their actual owner.
 
 Seven full-app model checks use task-queued volume events and a deferred native acknowledgement, covering the valid provisional start and stale, user-off and clip-reservation cases. Against the previous committed app two cases fail while five controls pass. These modelled events establish a source regression; they do not yet prove the cause or resolution of the fourth native run. Its decoder reached the verified presentation origin and buffered range, but live sound never acquired ownership in the recorded trace.
+
+### Quantized readback of an authenticated seek
+
+An initial or explicit saved seek can read back a nearby representable native
+time while its signed source coordinate remains exact. After verifying the
+original target is natively buffered, record that one assigned readback only
+within the smaller signed track/common tick, capped at 125 microseconds.
+Recognize it as the original cursor while the readback, cursor, source and
+native element ownership remain unchanged. The first observed native movement
+permanently removes this correspondence. Existing grant, running-clock and
+subsequent-position checks continue to apply; retained pre-roll stays owned.
+
+Thirteen signed-ledger model cases cover 44.1/48 kHz rounding in both directions,
+negative source coordinates, explicit saved cursors, missing or insufficient
+native ranges, out-of-bound readback, one-tick ungranted movement and changed
+native ownership. The prior runtime fails seven valid-start/play cases while
+six protection controls pass. These model checks do not identify the cause of
+the earlier native startup failure or establish physical audio output.
