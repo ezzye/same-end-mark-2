@@ -130,7 +130,6 @@ export function createRetainedProgrammeAudio(options: Options) {
     let first: number | undefined;
     let bytesUsed = 0;
     let metadataUsed = 0;
-    let revision = 0;
     let closed = false;
     let appendPending = false;
     let leaseId = 0;
@@ -250,6 +249,8 @@ export function createRetainedProgrammeAudio(options: Options) {
         const entry = entries.get(sequence);
         if (!entry || entry.bytes || sequence !== 0 && sequence !== next || clock() >= entry.freshUntil)
             throw Error('Object is not currently authorized for retention');
+        open();
+        if (entries.get(sequence) !== entry) throw Error('Retained object superseded');
         const inputBytes = typedArrayByteLength.call(input);
         if (inputBytes !== entry.descriptor.lengthBytes || inputBytes > 512 * 1024)
             throw Error('Invalid retained object length');
@@ -263,12 +264,13 @@ export function createRetainedProgrammeAudio(options: Options) {
         // Bound raw memory and hashing to one operation. Typed-array construction
         // copies internal bytes without invoking caller-overridable slice().
         appendPending = true;
-        const fence = revision;
+        const selectedIdentity = identity;
+        const selectedEdge = edge;
         try {
             const copy = new Uint8Array(input);
             const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', copy));
             open();
-            if (fence !== revision || entries.get(sequence) !== entry || clock() >= entry.freshUntil)
+            if (entries.get(sequence) !== entry || clock() >= entry.freshUntil)
                 throw Error('Retained object superseded');
             if (hex(digest) !== descriptor.sha256) throw Error('Retained object hash mismatch');
             if (stillAuthorized && !stillAuthorized()) throw Error('Retained object superseded');
@@ -276,7 +278,9 @@ export function createRetainedProgrammeAudio(options: Options) {
             // another external clock after it: that could change the current
             // signed head between the final authorization and this commit.
             open();
-            if (fence !== revision || entries.get(sequence) !== entry)
+            if (identity !== selectedIdentity || entries.get(sequence) !== entry || entry.bytes ||
+                sequence !== 0 && (next !== sequence || edge !== selectedEdge || !entries.get(0)?.bytes ||
+                    end - (cursor ?? first ?? start) > maxDurationSeconds))
                 throw Error('Retained object superseded');
             const budget = capacityAfter(copy.byteLength);
             entry.bytes = copy;
@@ -287,7 +291,6 @@ export function createRetainedProgrammeAudio(options: Options) {
                 edge = end;
                 next = sequence + 1;
             }
-            revision++;
             return true;
         } finally {
             appendPending = false;
@@ -304,7 +307,6 @@ export function createRetainedProgrammeAudio(options: Options) {
         if (!containing || containing.descriptor.sequence > 1 && !entries.get(containing.descriptor.sequence - 1)?.bytes)
             throw Error('Saved cursor pre-roll unavailable');
         cursor = sourceSeconds;
-        revision++;
     }
     function advanceCursor(sourceSeconds: number, keepPreroll: boolean) {
         open();
@@ -325,7 +327,6 @@ export function createRetainedProgrammeAudio(options: Options) {
                 entries.delete(sequence);
             }
         }
-        revision++;
     }
     // Keep one consumed fragment for decoder pre-roll; older consumed media is pruned.
     function advance(sourceSeconds: number) { advanceCursor(sourceSeconds, true); }
@@ -373,14 +374,12 @@ export function createRetainedProgrammeAudio(options: Options) {
             entries.size + value.maxFragments > maxEntries || used() + needed > maxBytes)
             return {ok: false, reason: 'insufficient-space'};
         reservation = {id: ++leaseId, remainingBytes: needed, remainingEntries: value.maxFragments};
-        revision++;
         return {ok: true, lease: leaseId, reservedBytes: needed};
     }
     function release(id: number) {
         open();
         if (!reservation || reservation.id !== id) return false;
         reservation = undefined;
-        revision++;
         return true;
     }
     function read(sequence: number) {
@@ -401,7 +400,6 @@ export function createRetainedProgrammeAudio(options: Options) {
         close() {
             if (closed) return;
             closed = true;
-            revision++;
             entries.clear();
             lastWindow = [];
             windowCost = 0;

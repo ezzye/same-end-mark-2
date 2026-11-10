@@ -195,3 +195,27 @@ test('normal pause captures the final native advance before resuming from the sa
   assert.equal(f.receiver.status().ledger.cursor,f.element.currentTime);
  } finally {if(p)await p.close();await f.close()}
 });
+
+test('continuous granted progress during a held native start is timed from the request', async () => {
+    const f = setup();
+    let playback, release;
+    try {
+        playback = await start(f);
+        globalThis.__retainedFake.playGate = new Promise(resolve => { release = resolve; });
+        const starting = playback.play();
+        await Promise.resolve();
+        // A native start can advance before its acknowledgement reaches JS.
+        f.advanceAudio(200);
+        f.element.currentTime = .45;
+        f.element.paused = false;
+        release();
+        await starting;
+        await fill(playback);
+        assert.notEqual(playback.status().phase, 'error');
+        assert.equal(f.receiver.status().ledger.cursor, .45);
+    } finally {
+        release?.();
+        if (playback) await playback.close();
+        await f.close();
+    }
+});

@@ -20,7 +20,7 @@ test('finite reservation protects unheard bytes and decreases as verified media 
 
 test('admission refuses unknown and insufficient capacity without moving the cursor',async()=>{const f=await loaded();const before=f.ledger.status();assert.equal(f.ledger.reserve({clipSeconds:NaN,maxBytesPerSecond:100,recoverySeconds:5,maxFragments:4}).reason,'unknown-budget');assert.equal(f.ledger.reserve({clipSeconds:59,maxBytesPerSecond:100,recoverySeconds:5,maxFragments:64}).reason,'insufficient-space');assert.equal(f.ledger.reserve({clipSeconds:2,maxBytesPerSecond:10000,recoverySeconds:2,maxFragments:4}).reason,'insufficient-space');assert.equal(f.ledger.status().cursor,before.cursor);assert(f.ledger.read(1));f.ledger.close()});
 
-test('consistent head advance during hashing succeeds, while cursor change or close fences held hashes',async()=>{for(const action of ['head','advance','close']){const f=await loaded();f.ledger.acceptHead(await signed({first:2,last:3,sequence:2}));const later=await signed({first:2,last:4,sequence:3});const subtle=crypto.subtle,original=subtle.digest.bind(subtle);let release,entered;const started=new Promise(r=>entered=r),gate=new Promise(r=>release=r);Object.defineProperty(subtle,'digest',{configurable:true,value:async(...args)=>{entered();await gate;return original(...args)}});try{const pending=f.ledger.append(3,payload(3));await started;if(action==='head')f.ledger.acceptHead(later);else if(action==='advance')f.ledger.advance(.5);else f.ledger.close();release();if(action==='head')assert.equal(await pending,true);else await assert.rejects(pending);if(action==='head')assert.equal(f.ledger.read(3).bytes.length,100)}finally{release?.();delete subtle.digest;f.ledger.close()}}});
+test('consistent head or consumed cursor advance survives hashing while close fences held hashes',async()=>{for(const action of ['head','advance','close']){const f=await loaded();f.ledger.acceptHead(await signed({first:2,last:3,sequence:2}));const later=await signed({first:2,last:4,sequence:3});const subtle=crypto.subtle,original=subtle.digest.bind(subtle);let release,entered;const started=new Promise(r=>entered=r),gate=new Promise(r=>release=r);Object.defineProperty(subtle,'digest',{configurable:true,value:async(...args)=>{entered();await gate;return original(...args)}});try{const pending=f.ledger.append(3,payload(3));await started;if(action==='head')f.ledger.acceptHead(later);else if(action==='advance')f.ledger.advance(.5);else f.ledger.close();release();if(action==='close')await assert.rejects(pending);else {assert.equal(await pending,true);assert.equal(f.ledger.read(3).bytes.length,100)}}finally{release?.();delete subtle.digest;f.ledger.close()}}});
 
 
 test('retained and replay bytes never alias overridden slice or typed-array subclass input',async()=>{for(const mode of ['override','subclass']){const f=setup();f.ledger.acceptHead(await signed());await f.ledger.append(0,payload(0));class Aliasing extends Uint8Array {slice(){return this}}const input=mode==='subclass'?new Aliasing(payload(1)):payload(1);if(mode==='override')input.slice=()=>input;const subtle=crypto.subtle,original=subtle.digest.bind(subtle);let release,entered;const gate=new Promise(r=>release=r),started=new Promise(r=>entered=r);Object.defineProperty(subtle,'digest',{configurable:true,value:async(...args)=>{entered();await gate;return original(...args)}});try{const work=f.ledger.append(1,input);await started;input.fill(77);release();assert.equal(await work,true);input.fill(88);const first=f.ledger.read(1);assert.equal(first.bytes.constructor,Uint8Array);assert.equal(first.bytes[0],1);first.bytes.fill(66);assert.equal(f.ledger.read(1).bytes[0],1)}finally{release?.();delete subtle.digest;f.ledger.close()}}});
@@ -120,5 +120,83 @@ test('capacity admission includes retained identity, tail and current-window met
         assert.equal(ledger.status().metadataUsed, 0);
     } finally {
         ledger.close();
+    }
+});
+
+test('advancing consumed playback during a future fragment hash preserves the valid ingest', async () => {
+    for (const position of [1.5, 2]) {
+        const fixture = await loaded();
+        const nextHead = await signed({first: 2, last: 3, sequence: 2});
+        const subtle = crypto.subtle;
+        const original = subtle.digest.bind(subtle);
+        let release, entered, pending;
+        const started = new Promise(resolve => { entered = resolve; });
+        const gate = new Promise(resolve => { release = resolve; });
+        try {
+            fixture.ledger.acceptHead(nextHead);
+            Object.defineProperty(subtle, 'digest', {configurable: true, value: async (...args) => {
+                entered();
+                await gate;
+                return original(...args);
+            }});
+            pending = fixture.ledger.append(3, payload(3));
+            await started;
+            fixture.ledger.advance(position);
+            release();
+            assert.equal(await pending, true);
+            assert.equal(fixture.ledger.status().cursor, position);
+            assert.equal(fixture.ledger.status().receivedEdge, 3);
+            assert.equal(fixture.ledger.read(3).bytes[0], 3);
+            assert(fixture.ledger.read(position === 2 ? 2 : 1), 'one consumed decoder pre-roll stays retained');
+            if (position === 2) assert.equal(fixture.ledger.read(1), undefined);
+        } finally {
+            release?.();
+            if (pending) await Promise.allSettled([pending]);
+            delete subtle.digest;
+            fixture.ledger.close();
+        }
+    }
+});
+
+test('reservation acquisition or release during a future hash recomputes capacity without discarding it', async () => {
+    for (const action of ['reserve', 'release']) {
+        const fixture = await loaded();
+        const nextHead = await signed({first: 2, last: 3, sequence: 2});
+        const budget = {clipSeconds: 2, maxBytesPerSecond: 100, recoverySeconds: 2, maxFragments: 4};
+        let lease;
+        if (action === 'release') {
+            lease = fixture.ledger.reserve(budget);
+            assert.equal(lease.ok, true);
+        }
+        fixture.ledger.acceptHead(nextHead);
+        const subtle = crypto.subtle, original = subtle.digest.bind(subtle);
+        let release, entered, pending;
+        const started = new Promise(resolve => { entered = resolve; });
+        const gate = new Promise(resolve => { release = resolve; });
+        try {
+            Object.defineProperty(subtle, 'digest', {configurable: true, value: async (...args) => {
+                entered();
+                await gate;
+                return original(...args);
+            }});
+            pending = fixture.ledger.append(3, payload(3));
+            await started;
+            if (action === 'reserve') {
+                lease = fixture.ledger.reserve(budget);
+                assert.equal(lease.ok, true);
+            } else {
+                assert.equal(fixture.ledger.release(lease.lease), true);
+            }
+            release();
+            assert.equal(await pending, true);
+            assert.equal(fixture.ledger.status().cursor, .25);
+            assert.equal(fixture.ledger.read(3).bytes[0], 3);
+            assert(fixture.ledger.status().bytesUsed + fixture.ledger.status().metadataUsed + fixture.ledger.status().reservedBytes <= 65536);
+        } finally {
+            release?.();
+            if (pending) await Promise.allSettled([pending]);
+            delete subtle.digest;
+            fixture.ledger.close();
+        }
     }
 });

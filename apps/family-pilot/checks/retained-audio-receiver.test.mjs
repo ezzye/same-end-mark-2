@@ -176,3 +176,25 @@ test('a throwing clock during a held fetch still joins and clears the flight',as
   assert.equal(f.receiver.status().phase,'error');
  } finally {f.setClockHook(undefined);await f.close()}
 });
+
+test('ordinary consumed-cursor progress during a held ingest hash keeps the receiver healthy', async () => {
+ const f=setup();let release,pending;
+ const nextHead=await head(1,3,2);
+ const subtle=crypto.subtle,original=subtle.digest.bind(subtle);
+ let entered;const started=new Promise(resolve=>{entered=resolve});
+ const gate=new Promise(resolve=>{release=resolve});
+ try {
+  f.update(await head(1,2,1));await f.step();f.receiver.begin(.25);
+  f.update(nextHead);
+  Object.defineProperty(subtle,'digest',{configurable:true,value:async(...args)=>{entered();await gate;return original(...args)}});
+  f.receiver.tick();pending=f.receiver.whenSettled();await started;
+  f.receiver.advance(1.5);release();await pending;
+  assert.equal(f.receiver.status().phase,'awaiting-media');
+  assert.equal(f.receiver.status().ledger.cursor,1.5);
+  assert.equal(f.receiver.status().ledger.receivedEdge,3);
+  assert.equal(f.receiver.read(3).bytes[0],3);
+  assert(f.receiver.read(1),'the immediately preceding decoder pre-roll remains retained');
+ } finally {
+  release?.();if(pending)await Promise.allSettled([pending]);delete subtle.digest;await f.close();
+ }
+});

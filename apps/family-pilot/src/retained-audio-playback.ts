@@ -184,8 +184,13 @@ export function createRetainedAudioPlayback(options: Options) {
             if (!granted || element.muted || !Number.isFinite(element.volume) || element.volume <= 0 || element.seeking)
                 throw Error('Retained audio owner grant unavailable');
             element.playbackRate = 1;
+            // Native playback can advance before its acknowledgement reaches JS.
+            // The continuity allowance starts at the request, not its resolution.
+            const requestedAt = (options.now ?? (() => performance.now()))();
+            if (!Number.isFinite(requestedAt) || requestedAt < 0) throw Error('Invalid retained playback clock');
             const beforePlay = options.canConsume?.() === true;
-            if (!current(fence, selected) || attempt !== playEpoch) throw Error('Retained audio play superseded');
+            if (!current(fence, selected) || attempt !== playEpoch || sourcePosition() !== position)
+                throw Error('Retained audio play superseded');
             if (!beforePlay || element.muted || !Number.isFinite(element.volume) || element.volume <= 0 || element.seeking)
                 throw Error('Retained audio owner grant unavailable');
             await selected.play();
@@ -196,7 +201,7 @@ export function createRetainedAudioPlayback(options: Options) {
             let at: number, stillGranted: boolean;
             try {
                 at = (options.now ?? (() => performance.now()))();
-                if (!Number.isFinite(at) || at < 0) throw Error('Invalid retained playback clock');
+                if (!Number.isFinite(at) || at < requestedAt) throw Error('Invalid retained playback clock');
                 if (!current(fence, selected) || attempt !== playEpoch) return;
                 stillGranted = options.canConsume?.() === true;
             } catch (error) {
@@ -218,7 +223,7 @@ export function createRetainedAudioPlayback(options: Options) {
                 notify();
                 return;
             }
-            lastHeardAt = at;
+            lastHeardAt = requestedAt;
             phase = 'playing';
             notify();
         })();

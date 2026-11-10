@@ -78,6 +78,10 @@ Authenticated gaps or identity changes fail explicitly and preserve prior
 local unread bytes. A clock high-water prevents observed expiry from being
 reversed by a wall-clock rollback. Verified local replay does not need a fresh
 head. Close aborts reception, and settlement joins the outstanding operation.
+Ordinary consumed-cursor progress and admission-lease changes must not cancel
+an unrelated incoming fragment's hash. Final retention checks the same entry,
+identity, sequence, receive edge and current authorization, then recomputes
+range and capacity against the current cursor and reservation before commit.
 
 The receiver and ledger are source foundations. Their tests model held cursors
 and clip reservations with generated signed byte objects; they do not play a
@@ -110,6 +114,9 @@ authority through pause commit. Reentrant callbacks, pending starts and close
 are fenced to the exact native session. Its read-only ownership query uses the
 native renderer's existing session and URL checks, rather than another owner
 registry. A queued fill after close must not create or replace a renderer.
+Normal-speed progress is timed from the native play request, because media may
+advance before the acknowledgement reaches JavaScript. A late acknowledgement
+must not turn legitimate granted progress into an apparent forward seek.
 
 Tests of this foundation use the real signed ledger and receiver with fake
 native and MP4-inspection boundaries. They model cumulative delay and retained
