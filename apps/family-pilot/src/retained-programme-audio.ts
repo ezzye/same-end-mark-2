@@ -445,9 +445,17 @@ export function createRetainedProgrammeAudio(options: Options) {
         open();
         if (!identity || !entries.get(0)?.bytes) return undefined;
         for (const entry of entries.values()) {
-            const sequence = entry.descriptor.sequence;
-            if (sequence && entry.bytes && (sequence === 1 || entries.get(sequence - 1)?.bytes))
-                return sourceTime(entry.descriptor.startTicks);
+            const sequence=entry.descriptor.sequence;if(!sequence||!entry.bytes)continue;
+            const start=entry.descriptor.startTicks,end=start+entry.descriptor.durationTicks,edit=identity.map.editMediaTimeTicks;
+            if(end<=edit)continue;
+            const predecessor=sequence===1||!!entries.get(sequence-1)?.bytes;
+            // Do not skip an audible suffix of the edit-containing fragment
+            // merely because its decoder predecessor has not arrived yet.
+            if(start<=edit&&!predecessor)return undefined;
+            if(!predecessor)continue;
+            // This initial join discards no audible range: only the prefix
+            // explicitly excluded by the signed edit may precede presentation 0.
+            return sourceTime(start<edit?edit:start);
         }
         return undefined;
     }

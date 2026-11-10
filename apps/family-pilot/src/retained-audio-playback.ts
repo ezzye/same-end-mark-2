@@ -86,9 +86,16 @@ export function createRetainedAudioPlayback(options: Options) {
         if (ledger.cursor !== null && Math.abs(source - ledger.cursor) <= roundoff(ledger.cursor)) return ledger.cursor;
         return source;
     }
+    function presentationForSource(source:number) {
+        if(!plan)throw Error('Retained audio plan unavailable');
+        // Canonicalise the exact signed edit origin only. This is an equality
+        // against the forward timebase calculation, not a tolerance or seek.
+        if(source===sourceTimeFromPresentation(0,plan.map))return 0;
+        return presentationTimeFromSource(source,plan.map);
+    }
     function withinRange(source: number, allowTail = false, observedPresentation?: number) {
         if (!plan) return false;
-        const target = observedPresentation ?? presentationTimeFromSource(source, plan.map);
+        const target = observedPresentation ?? presentationForSource(source);
         const ranges = snapshot()?.buffered;
         return ranges?.some(([start, end], index) => Number.isFinite(start) && Number.isFinite(end) && target >= start &&
             (target < end || allowTail && index === ranges.length - 1 && target === end)) ?? false;
@@ -184,7 +191,7 @@ export function createRetainedAudioPlayback(options: Options) {
             if (!current(fence, selected)) return;
             next++;
             if (!positioned && withinRange(plan.cursor)) {
-                element.currentTime = presentationTimeFromSource(plan.cursor, plan.map);
+                element.currentTime = presentationForSource(plan.cursor);
                 if (!current(fence, selected)) return;
                 positioned = true;
                 lastHeard = plan.cursor;
@@ -305,5 +312,8 @@ export function createRetainedAudioPlayback(options: Options) {
         return {verified: !cleanupError && operations.size === 0, pendingOperations: operations.size, detail: cleanupError};
     }
     return {tick, play, pause, close, whenSettled, status: () => ({phase, detail,
-        sourceCurrentTime: positioned ? sourcePosition() : null, positioned, native: snapshot() ?? null})};
+        sourceCurrentTime: positioned ? sourcePosition() : null, positioned, native: snapshot() ?? null,
+        // Evidence only; never changes the saved cursor or selects another range.
+        positioning: plan ? {map:{...plan.map},cursor:plan.cursor,firstSequence:plan.firstSequence,
+            targetPresentation:presentationForSource(plan.cursor),nextSequence:next} : null})};
 }

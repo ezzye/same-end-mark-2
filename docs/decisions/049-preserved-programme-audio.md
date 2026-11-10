@@ -311,3 +311,10 @@ tick capped at 125 microseconds. This does not seek the native clock or claim
 physical hearing. IEEE-754 roundoff near the saved cursor has a much smaller
 bounded comparison; larger unconfirmed progress still fails and retains data.
 Native evidence for these cases remains required.
+
+
+### Initial signed edit and native presentation origin
+
+The first automatic join now excludes only samples trimmed by the authenticated edit list. A source coordinate can be negative while its native presentation is positive, so the source coordinate alone is never clamped. When the edit point falls inside a later fragment or exactly at a fragment boundary, verified coverage and the immediate decoder predecessor must exist before joining. Init and compressed pre-roll bytes remain retained. Explicit initial positions, saved cursors and transport rebinds do not use this automatic adjustment.
+
+The native position conversion canonicalises only equality with the forward-mapped signed presentation origin, without widening the playback tolerance. Nine signed 44.1 kHz model checks cover trimmed prefixes, boundaries, missing pre-roll and unchanged explicit cursors. Against the previous committed runtime five join regressions fail and four controls pass. These checks model native ranges; they do not prove the cause or resolution of the earlier real-browser non-start. The test-only snapshot exposes the signed map and native target for the next controlled run.
