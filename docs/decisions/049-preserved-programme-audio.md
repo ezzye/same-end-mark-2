@@ -67,6 +67,23 @@ counter bounds retained serialized records and payload; it is not a measured
 JavaScript-heap limit. One bounded hashing copy and returned replay copies also
 need operational resource accounting.
 
+## Initial receiver foundation
+
+The optional receiver drains at most sixteen serial objects per tick, with
+one fetch/hash flight, independently of the held listening cursor. The room
+fetch adapter must still enforce its exact current-descriptor permission;
+the receiver checks its current authenticated discovery again at final
+retention. Invalid or replayed metadata cannot replace healthy discovery.
+Authenticated gaps or identity changes fail explicitly and preserve prior
+local unread bytes. A clock high-water prevents observed expiry from being
+reversed by a wall-clock rollback. Verified local replay does not need a fresh
+head. Close aborts reception, and settlement joins the outstanding operation.
+
+The receiver and ledger are source foundations. Their tests model held cursors
+and clip reservations with generated signed byte objects; they do not play a
+soundtrack. They are not yet wired to the native viewer or app defaults. Native
+saved-position return, real P2P integration and recovery remain separate work.
+
 ## Time and presentation
 
 Context follows the currently audible source position, or the active clip's

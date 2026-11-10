@@ -1,0 +1,178 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {webcrypto} from 'node:crypto';
+import {build} from 'esbuild';
+globalThis.crypto ??= webcrypto;
+const bundle = await build({stdin:{contents:`
+ export {createRetainedAudioReceiver} from './src/retained-audio-receiver';
+ export {signAudioRenditionHead} from './src/live-audio-rendition-contract';
+ export {PeerFetchUnavailable} from './src/peer-fetch-errors';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
+const {createRetainedAudioReceiver,signAudioRenditionHead,PeerFetchUnavailable} = await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
+const pair = await crypto.subtle.generateKey({name:'Ed25519'},true,['sign','verify']);
+const key = Buffer.from(await crypto.subtle.exportKey('raw',pair.publicKey)).toString('base64url');
+const map = {timescale:48000,movieTimescale:1000,editMediaTimeTicks:0,firstPtsTicks:0,firstCommonTicks:0,commonTimescale:48000};
+const bytes = n => new Uint8Array(100).fill(n % 256);
+const hash = n => n.toString(16).padStart(40,'0');
+const digest = async value => Buffer.from(await crypto.subtle.digest('SHA-256',value)).toString('hex');
+async function head(first,last,sequence,extra={}) {
+ const media=[];
+ for(let n=first;n<=last;n++) media.push([n,(n-1)*48000,48000,100,hash(n+1),await digest(bytes(n))]);
+ return signAudioRenditionHead({type:'live-audio-rendition-head',version:2,roomId:'room',sourceKey:key,
+  recordingId:extra.recordingId??'R'.repeat(43),epochId:extra.epochId??'E'.repeat(43),profile:'aac48mono',sequence,
+  issuedAtMs:extra.issuedAtMs??100000,expiresAtMs:extra.expiresAtMs??115000,state:'running',map,
+  init:[100,hash(1),await digest(bytes(0))],media},pair.privateKey);
+}
+function setup(config={}) {
+ let time=100000,current,heldRelease,heldStarted,fetches=0,concurrent=0,peak=0,receiver,clockHook,hold=config.hold;
+ const started=new Promise(resolve=>{heldStarted=resolve});
+ const ledger={roomId:'room',sourceKey:key,maxBytes:4*1024*1024,maxEntries:256,maxDurationSeconds:180,
+  sourceEnvelope:{maxBytesPerSecond:100,burstBytes:0,minFragmentSeconds:1},now:()=>{clockHook?.();return time}};
+ const fetch=async(descriptor,signal)=>{
+  fetches++;concurrent++;peak=Math.max(peak,concurrent);
+  try {
+   const allowed=descriptor.sequence===0?current?.init:current?.media.find(item=>item[0]===descriptor.sequence);
+   assert(allowed,'room independently permits only current signed descriptors');
+   if(hold===descriptor.sequence){heldStarted();await new Promise(resolve=>{heldRelease=resolve})}
+   if(config.unavailable)throw new PeerFetchUnavailable('offline');
+   if(config.badHash&&descriptor.sequence===1)return bytes(99);
+   return bytes(descriptor.sequence);
+  } finally {concurrent--}
+ };
+ receiver=createRetainedAudioReceiver({ledger,fetch,changed:()=>config.changed?.(receiver)});
+ return {receiver,started,release:()=>heldRelease?.(),get fetches(){return fetches},get peak(){return peak},
+  setTime(value){time=value},setClockHook(value){clockHook=value},clearHold(){hold=undefined},update(h){const result=receiver.updateHead(h);current=h;return result},
+  async step(){receiver.tick();await receiver.whenSettled()},
+  async close(){receiver.close();heldRelease?.();await receiver.whenSettled()}};
+}
+
+test('held source cursor survives more than 60 seconds of verified rolling reception',async()=>{
+ const f=setup();
+ try {
+  f.update(await head(1,2,1));
+  await f.step();await f.step();await f.step();
+  f.receiver.begin(.25);
+  for(let n=3;n<=70;n++) {
+   if(n===3||n===23)assert.equal(f.receiver.reserve({clipSeconds:18,recoverySeconds:2,maxBytesPerSecond:100,maxFragments:20}).ok,true);
+   f.update(await head(Math.max(1,n-15),n,n-1));
+   await f.step();
+   if(n===22||n===42)assert.equal(f.receiver.release(n===22?1:2),true);
+  }
+  const state=f.receiver.status();
+  assert.equal(state.ledger.cursor,.25);
+  assert.equal(state.ledger.receivedEdge,70);
+  assert.equal(f.receiver.read(1).bytes[0],1);
+  assert.equal(f.receiver.read(70).bytes[0],70);
+  assert.equal(f.peak,1);
+ } finally {await f.close()}
+});
+
+test('expired head stops network requests while verified local replay remains available',async()=>{
+ const f=setup();
+ try{f.update(await head(1,2,1));await f.step();await f.step();const count=f.fetches;f.setTime(115000);await f.step();assert.equal(f.fetches,count);assert.equal(f.receiver.status().phase,'awaiting-head');assert.equal(f.receiver.read(1).bytes[0],1)}finally{await f.close()}
+});
+
+test('consistent head advance during a held fetch keeps a still-current descriptor eligible',async()=>{
+ const f=setup({hold:1});
+ try{f.update(await head(1,2,1));f.receiver.tick();await f.started;f.update(await head(1,3,2));f.release();await f.receiver.whenSettled();assert.equal(f.receiver.read(1).bytes[0],1);assert.equal(f.peak,1)}finally{await f.close()}
+});
+
+test('a removed in-flight descriptor is discarded and the resulting gap is explicit',async()=>{
+ const f=setup({hold:1});
+ try{f.update(await head(1,2,1));f.receiver.tick();await f.started;f.update(await head(2,3,2));f.release();await f.receiver.whenSettled();assert.equal(f.receiver.read(1),undefined);await f.step();assert.equal(f.receiver.status().phase,'error');assert.match(f.receiver.status().detail,/gap/i)}finally{await f.close()}
+});
+
+test('close aborts and joins an uncooperative held fetch without late storage',async()=>{
+ const f=setup({hold:1});let settled=false;
+ try{f.update(await head(1,2,1));f.receiver.tick();await f.started;f.receiver.close();const joined=f.receiver.whenSettled().then(()=>{settled=true});await new Promise(r=>setImmediate(r));assert.equal(settled,false);f.release();await joined;assert.equal(settled,true);assert.equal(f.receiver.status().phase,'closed');assert.throws(()=>f.receiver.read(1),/closed/)}finally{await f.close()}
+});
+
+test('bad signatures, source changes, head gaps and bad bytes fail without losing prior unread media',async()=>{
+ for(const mode of ['signature','source','gap','hash']) {
+  const f=setup({badHash:mode==='hash'});
+  try {
+   f.update(await head(1,2,1));await f.step();await f.step();
+   if(mode==='hash'){assert.equal(f.receiver.status().phase,'error');continue}
+   const next=mode==='source'?await head(2,3,2,{recordingId:'Q'.repeat(43)}):mode==='gap'?await head(4,5,2):await head(2,3,2);
+   if(mode==='signature')next.signature='A'.repeat(86);
+   assert.throws(()=>f.update(next));
+   assert.equal(f.receiver.status().phase,mode==='signature'?'awaiting-media':'error');
+   assert.equal(f.receiver.read(1).bytes[0],1);
+  } finally {await f.close()}
+ }
+});
+
+test('temporary unavailable fetch uses finite tick-driven backoff and never overlaps',async()=>{
+ const f=setup({unavailable:true});
+ try{f.update(await head(1,2,1));await f.step();assert.equal(f.receiver.status().phase,'retry-wait');const count=f.fetches;await f.step();assert.equal(f.fetches,count);f.setTime(102000);await f.step();assert.equal(f.receiver.status().phase,'retry-wait');f.setTime(106000);await f.step();assert.equal(f.receiver.status().phase,'error');assert.equal(f.peak,1)}finally{await f.close()}
+});
+
+test('reentrant close during a fetching notification prevents the fetch from starting',async()=>{
+ let armed=false;const f=setup({changed:r=>{if(armed&&r.status().phase==='fetching')r.close()}});
+ try{f.update(await head(1,2,1));armed=true;f.receiver.tick();await f.receiver.whenSettled();assert.equal(f.fetches,0);assert.equal(f.receiver.status().phase,'closed')}finally{await f.close()}
+});
+
+test('available fragments drain serially without a separate periodic tick per object',async()=>{
+ const f=setup();
+ try{f.update(await head(1,8,1));await f.step();assert.equal(f.receiver.status().ledger.receivedEdge,8);assert.equal(f.fetches,9);assert.equal(f.peak,1)}finally{await f.close()}
+});
+
+test('consistent head advance during the digest preserves current authorization',async()=>{
+ const f=setup();let release;
+ const newer=await head(1,3,2),latest=await head(1,4,3);
+ try {
+  f.update(await head(1,2,1));await f.step();
+  const original=crypto.subtle.digest.bind(crypto.subtle);let entered;
+  const started=new Promise(r=>entered=r),gate=new Promise(r=>release=r);
+  Object.defineProperty(crypto.subtle,'digest',{configurable:true,value:async(...args)=>{entered();await gate;return original(...args)}});
+  try{f.update(newer);f.receiver.tick();await started;f.update(latest);release();await f.receiver.whenSettled();assert.equal(f.receiver.read(3).bytes[0],3);assert.equal(f.receiver.read(4).bytes[0],4)}finally{release?.();delete crypto.subtle.digest}
+ } finally {await f.close()}
+});
+
+test('replayed and invalid heads do not poison the last verified discovery state',async()=>{
+ const f=setup();
+ try{const first=await head(1,2,1);f.update(first);assert.throws(()=>f.update(first));const bad=await head(1,3,2);bad.signature='A'.repeat(86);assert.throws(()=>f.update(bad));await f.step();assert.equal(f.receiver.status().ledger.receivedEdge,2);assert.equal(f.receiver.status().phase,'awaiting-media')}finally{await f.close()}
+});
+
+test('post-hash authorization rejects a descriptor removed by a reentrant clock callback',async()=>{
+ const f=setup();let release;
+ const withThird=await head(1,3,2),withoutThird=await head(4,4,3);
+ try {
+  f.update(await head(1,2,1));await f.step();
+  const original=crypto.subtle.digest.bind(crypto.subtle);let entered;
+  const started=new Promise(resolve=>{entered=resolve}),gate=new Promise(resolve=>{release=resolve});
+  Object.defineProperty(crypto.subtle,'digest',{configurable:true,value:async(...args)=>{entered();await gate;return original(...args)}});
+  try {
+   f.update(withThird);f.receiver.tick();await started;
+   let calls=0;
+   f.setClockHook(()=>{if(++calls===2){f.setClockHook(undefined);f.update(withoutThird)}});
+   release();await f.receiver.whenSettled();
+   assert.equal(f.receiver.read(3),undefined,'new current head no longer authorizes the just-hashed fragment');
+   assert.equal(f.receiver.read(1).bytes[0],1);
+   assert.equal(f.receiver.status().ledger.receivedEdge,2);
+   assert.equal(f.receiver.status().inFlight,false);
+  } finally {f.setClockHook(undefined);release?.();delete crypto.subtle.digest}
+ } finally {await f.close()}
+});
+
+test('an expired head cannot become fresh again after clock rollback',async()=>{
+ const f=setup({hold:2});
+ try {
+  f.update(await head(1,3,1));f.receiver.tick();await f.started;
+  f.setTime(115000);f.release();await f.receiver.whenSettled();
+  assert.equal(f.receiver.read(1).bytes[0],1);
+  assert.equal(f.receiver.read(2),undefined);
+  const before=f.fetches;f.clearHold();f.setTime(100001);await f.step();
+  assert.equal(f.fetches,before,'clock rollback must not reauthorize expired peer fetches');
+  assert.equal(f.receiver.read(1).bytes[0],1);
+ } finally {await f.close()}
+});
+
+test('a throwing clock during a held fetch still joins and clears the flight',async()=>{
+ const f=setup({hold:1});
+ try {
+  f.update(await head(1,2,1));f.receiver.tick();await f.started;
+  f.setClockHook(()=>{throw Error('clock unavailable')});f.release();await f.receiver.whenSettled();
+  assert.equal(f.receiver.status().inFlight,false);
+  assert.equal(f.receiver.status().phase,'error');
+ } finally {f.setClockHook(undefined);await f.close()}
+});

@@ -118,6 +118,8 @@ export function createRetainedProgrammeAudio(options: Options) {
     let identity: Identity | undefined;
     let lastHead = 0;
     let lastIssuedAt = -1;
+    let currentExpiry = 0;
+    let currentState: VerifiedAudioView['state'] | undefined;
     let terminal = false;
     let tail: ObjectDescriptorV2 | undefined;
     let lastWindow: ObjectDescriptorV2[] = [];
@@ -232,13 +234,15 @@ export function createRetainedProgrammeAudio(options: Options) {
         tail = {...view.media.at(-1)!};
         lastHead = signed.sequence;
         lastIssuedAt = signed.issuedAtMs;
+        currentExpiry = view.expiresAtMs;
+        currentState = view.state;
         terminal = view.state === 'ended';
         next ??= view.media[0].sequence;
         return {recordingId: view.recordingId, epochId: view.epochId, profile: view.profile,
             firstSequence: view.media[0].sequence, lastSequence: tail.sequence};
     }
 
-    async function append(sequence: number, input: Uint8Array) {
+    async function append(sequence: number, input: Uint8Array, stillAuthorized?: () => boolean) {
         open();
         if (appendPending) throw Error('Retained audio append pending');
         if (!Number.isSafeInteger(sequence) || sequence < 0 || !ArrayBuffer.isView(input) || !(input instanceof Uint8Array))
@@ -267,6 +271,13 @@ export function createRetainedProgrammeAudio(options: Options) {
             if (fence !== revision || entries.get(sequence) !== entry || clock() >= entry.freshUntil)
                 throw Error('Retained object superseded');
             if (hex(digest) !== descriptor.sha256) throw Error('Retained object hash mismatch');
+            if (stillAuthorized && !stillAuthorized()) throw Error('Retained object superseded');
+            // The authorization callback can synchronously reenter. Do not call
+            // another external clock after it: that could change the current
+            // signed head between the final authorization and this commit.
+            open();
+            if (fence !== revision || entries.get(sequence) !== entry)
+                throw Error('Retained object superseded');
             const budget = capacityAfter(copy.byteLength);
             entry.bytes = copy;
             bytesUsed += copy.byteLength;
@@ -341,9 +352,14 @@ export function createRetainedProgrammeAudio(options: Options) {
     }
     return {
         acceptHead, append, begin, advance, reserve, release, read,
+        /** Latest authenticated discovery only; callers must still enforce room fetch authorization. */
+        currentHead: () => identity ? {recordingId: identity.recordingId, epochId: identity.epochId,
+            profile: identity.profile, map: {...identity.map}, init: {...identity.init},
+            media: lastWindow.map(descriptor => ({...descriptor})), expiresAtMs: currentExpiry,
+            state: currentState!, nextSequence: next ?? null} : undefined,
         status: () => ({closed, recordingId: identity?.recordingId ?? null, profile: identity?.profile ?? null,
             cursor: cursor ?? null, receivedEdge: edge ?? null, bytesUsed, metadataUsed, entries: entries.size,
-            reservedBytes: reservation?.remainingBytes ?? 0, hasReservation: !!reservation}),
+            reservedBytes: reservation?.remainingBytes ?? 0, hasReservation: !!reservation, initRetained: !!entries.get(0)?.bytes}),
         close() {
             if (closed) return;
             closed = true;
