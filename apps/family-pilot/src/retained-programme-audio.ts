@@ -355,7 +355,7 @@ export function createRetainedProgrammeAudio(options: Options) {
         return {recordingId: identity.recordingId, epochId: identity.epochId, profile: identity.profile,
             map: {...identity.map}, cursor, receivedEdge: edge, firstSequence: sequence > 1 ? sequence - 1 : sequence};
     }
-    function reserve(value: {clipSeconds: number; maxBytesPerSecond: number; recoverySeconds: number; maxFragments: number}): Admission {
+    function previewReservation(value: {clipSeconds: number; maxBytesPerSecond: number; recoverySeconds: number; maxFragments: number}): {ok: true; reservedBytes: number} | Exclude<Admission, {ok: true}> {
         open();
         if (reservation) return {ok: false, reason: 'already-reserved'};
         if (cursor === undefined || edge === undefined) return {ok: false, reason: 'unavailable'};
@@ -373,8 +373,13 @@ export function createRetainedProgrammeAudio(options: Options) {
         if (!Number.isSafeInteger(needed) || duration > maxDurationSeconds || edge - cursor + duration > maxDurationSeconds ||
             entries.size + value.maxFragments > maxEntries || used() + needed > maxBytes)
             return {ok: false, reason: 'insufficient-space'};
-        reservation = {id: ++leaseId, remainingBytes: needed, remainingEntries: value.maxFragments};
-        return {ok: true, lease: leaseId, reservedBytes: needed};
+        return {ok: true, reservedBytes: needed};
+    }
+    function reserve(value: {clipSeconds: number; maxBytesPerSecond: number; recoverySeconds: number; maxFragments: number}): Admission {
+        const admission = previewReservation(value);
+        if (!admission.ok) return admission;
+        reservation = {id: ++leaseId, remainingBytes: admission.reservedBytes, remainingEntries: value.maxFragments};
+        return {ok: true, lease: leaseId, reservedBytes: admission.reservedBytes};
     }
     function release(id: number) {
         open();
@@ -388,7 +393,7 @@ export function createRetainedProgrammeAudio(options: Options) {
         return entry?.bytes ? {descriptor: {...entry.descriptor}, bytes: new Uint8Array(entry.bytes), signedProof: JSON.parse(entry.proof)} : undefined;
     }
     return {
-        acceptHead, append, begin, advance, availableJoinPoint, replayPlan, reserve, release, read,
+        acceptHead, append, begin, advance, availableJoinPoint, replayPlan, previewReservation, reserve, release, read,
         /** Latest authenticated discovery only; callers must still enforce room fetch authorization. */
         currentHead: () => identity ? {recordingId: identity.recordingId, epochId: identity.epochId,
             profile: identity.profile, map: {...identity.map}, init: {...identity.init},

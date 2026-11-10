@@ -173,7 +173,7 @@ export function createRetainedAudioReceiver(options: Options) {
     }
     return {
         updateHead, tick,
-        begin: ledger.begin, advance: ledger.advance, reserve: ledger.reserve,
+        begin: ledger.begin, advance: ledger.advance, previewReservation: ledger.previewReservation, reserve: ledger.reserve,
         release: ledger.release, read: ledger.read, replayPlan: ledger.replayPlan, availableJoinPoint: ledger.availableJoinPoint,
         status: () => ({phase, detail, failures, retryAt, inFlight: !!flight, ledger: ledger.status()}),
         close,

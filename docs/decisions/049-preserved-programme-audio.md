@@ -163,3 +163,44 @@ of this decision. The existing source-only exclusive-sound module remains a
 useful starting point, but its latest-return path and pre-play interruption
 must change before default integration. The live website remains separately
 identified until a complete candidate is qualified and deployed.
+
+## Qualification checkpoint, 10 November
+
+The local R22 experiment generated 124 seconds of identifiable AAC and held
+programme playback twice for 20 seconds while reception continued. Its third
+capture passed execution, resource and independently reviewed cleanup checks.
+All twelve marker bursts occurred once, in order, including material beyond
+the original native playback window. Measured delay increased from about
+30 to 50 to 70 seconds.
+
+This is qualified component evidence under a **post-observation revised
+analysis**, not an unchanged pre-registered pass. The original false verdict
+and both earlier failed runs remain in local evidence. The reference decoder
+uses an explicitly scoped two-microsecond timestamp-quantisation assumption.
+The analysis also distinguishes the periodically committed ledger cursor
+from the native source clock: normal cursor refresh may remove permitted
+sampling lag, while actual source advancement remains bounded. The evidence
+review is `.local/improvements/long-session-20261105/` followed by
+`r22-component-qualification-review-v1.json` (SHA-256
+`1ebf6739d50732a7d4b3b406a7b0cb6423597f3fe69a37159e36f4a3fad2700e`).
+Generated audio and simulated silent interludes do not establish sounding
+video ownership, real P2P delivery, physical listening or full-event stability.
+
+The R23 controller candidate provides an opt-in `preservedLive` contract.
+It grants provisional live permission before native start, keeps that grant
+through final pause/commit, and prepares a recorded video muted while source
+audio remains owned. A shared cancellation path invalidates pending picture
+requests without interrupting source audio. Reservation preview is
+non-mutating; actual reservation rechecks capacity and returns a handle bound
+to the exact receiver and lease. Confirmed source replacement requires an
+explicit continuity decision, and picture pause remains separate from full
+programme pause and source availability recovery.
+
+The bridge must independently confirm its element, output permission and
+same-source paused cursor, retain the old bridge until handoff completes, and
+enforce finite clip expiry. Those caller obligations are not proofs supplied
+by the controller. Recorded audio clips are safely deferred in this opt-in
+path. Production publisher-envelope enforcement, receiver/graph integration
+and an actual sounding-video handoff still need qualification. The public
+application continues to use the legacy path; this checkpoint does not change
+its default or record a deployment.
