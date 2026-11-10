@@ -2,14 +2,17 @@ export type FinishedReason = 'ended' | 'error' | 'skipped' | undefined;
 
 /** Name the sound controlled by every alias, including a paused selection. */
 export function soundControlCopy(state: {
-    owner: 'live' | 'audio' | null;
-    pending: 'live' | 'audio' | null;
-    blocked?: 'live' | 'audio' | null;
-    selection?: { kind: 'video' | 'audio'; finished?: boolean };
+    owner: 'live' | 'audio' | 'video' | null;
+    pending: 'live' | 'audio' | 'video' | null;
+    blocked?: 'live' | 'audio' | 'video' | null;
+    selection?: { kind: 'video' | 'audio'; finished?: boolean; sound?: 'recorded' | 'live' };
 }, enabled: boolean): { label: string; note: string } {
     const owner = state.owner ?? state.pending;
     const earlier = owner === 'audio' || (owner === null && state.selection?.kind === 'audio' && !state.selection.finished);
+    if (state.blocked === 'video' && owner === 'live') return {label: `${enabled ? 'Mute' : 'Enable'} live sound`, note: state.owner === 'live' ? 'Clip sound is blocked. Live sound continues.' : 'Clip sound is blocked. Live sound is starting.'};
     if (state.blocked) return {label: 'Enable sound', note: 'Sound is blocked. Tap to try again when sound is available.'};
+    const clip = owner === 'video' || owner === null && state.selection?.kind === 'video' && state.selection.sound === 'recorded' && !state.selection.finished;
+    if (clip) return {label: `${enabled ? 'Mute' : 'Enable'} clip sound`, note: 'These controls change the selected clip sound.'};
     return {
         label: `${enabled ? 'Mute' : 'Enable'} ${earlier ? 'earlier audio' : 'live sound'}`,
         note: earlier
