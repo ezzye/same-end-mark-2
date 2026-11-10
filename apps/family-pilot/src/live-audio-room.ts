@@ -6,6 +6,10 @@ import type { StreamingAudioObject } from './experimental-audio';
 import type { AudioTimebase } from './audio-mp4-timing';
 import type { ObjectDescriptorV2 } from './contracts-v2';
 import type { PeerDeliveryObservation } from './contracts';
+import {createRenditionSubscriptions} from './live-audio-rendition-room';
+import {createLiveAudioRenditionHeads} from './live-audio-rendition-heads';
+import {expandAudioRenditionDescriptor, LIVE_AUDIO_MONO_CONFIG, type AudioRenditionHead, type AudioRenditionProfile} from './live-audio-rendition-contract';
+import {createLiveAudioRenditionPublisher} from './live-audio-rendition-publisher';
 type Options = {
     sharedSender?: SharedSendArbiter;
     selfId: string;
@@ -19,6 +23,10 @@ type Options = {
     onHead?: (head: LiveAudioHead) => void;
     onChange?: () => void;
     onDelivery?: (event: PeerDeliveryObservation) => void;
+    /** Opt in only when the caller can consume rendition heads. Legacy wire is otherwise unchanged. */
+    enableRenditions?: boolean;
+    onRenditionHead?: (head: AudioRenditionHead) => void;
+    onRenditionError?: (profile: AudioRenditionProfile, error: unknown) => void;
     now?: () => number;
     setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
     clearTimer?: (timer: ReturnType<typeof setTimeout>) => void;
@@ -31,6 +39,8 @@ type Peer = {
     attempts: number;
     nextRetry: number;
     lastPathReset: number;
+    headReplyAt: number;
+    headReplyTimer?: ReturnType<typeof setTimeout>;
 };
 const enc = new TextEncoder();
 // Bounds apply only to already-authorized receiver fetches. They do not extend
@@ -46,10 +56,18 @@ export function createLiveAudioRoom(o: Options) {
     let closed = false, generation = 0, head: LiveAudioHead | undefined, epoch = '', headSeq = 0, map: AudioTimebase | undefined, init: ObjectDescriptorV2 | undefined, media: ObjectDescriptorV2[] = [], pending = 0, pendingBytes = 0, lastEpochTime = 0, finishing = false, expired = false;
     let publishingDone: Promise<void> = Promise.resolve();
     let lastSourceIssuedAtMs = -1;
+    const subscriptions = createRenditionSubscriptions();
+    const renditionHeads = o.enableRenditions ? createLiveAudioRenditionHeads({roomId: o.roomId, sourceKey: o.sourceKey, now}) : undefined;
+    let wantedProfiles: AudioRenditionProfile[] = ['aac96'];
+    let recording: {id: string; issuedAtMs: number} | undefined;
+    const retiredRecordings = new Set<string>();
+    let lowPending = 0;
+    const lowOperations = new Set<Promise<unknown>>();
     let fetchLeases = 0, fetchLeaseBytes = 0;
-    type FetchCancellation = {reason?: 'deadline' | 'cancel'};
+    type FetchCancellation = {reason?: 'deadline' | 'cancel'; valid: () => boolean};
     const fetchControllers = new Map<AbortController, FetchCancellation>();
     const abortFetches = (reason: 'deadline' | 'cancel' = 'cancel') => { for (const [controller, state] of fetchControllers) { if (reason === 'cancel' || !state.reason) state.reason = reason; controller.abort(); } };
+    const abortInvalidFetches = (reason: 'deadline' | 'cancel') => { for (const [controller, state] of fetchControllers) if (!state.valid()) { if (reason === 'cancel' || !state.reason) state.reason = reason; controller.abort(); } };
     const setTimer = o.setTimer ?? setTimeout, clearTimer = o.clearTimer ?? clearTimeout;
     const send = (id: string, value: unknown) => { const raw = JSON.stringify(value); return enc.encode(raw).length <= 4096 && o.send(id, raw); };
     const notify = () => { try {
@@ -57,8 +75,29 @@ export function createLiveAudioRoom(o: Options) {
     }
     catch { } };
     const active = () => !closed && o.current();
+    const currentRendition = (profile: AudioRenditionProfile) => {
+        const h = renditionHeads?.current(profile);
+        return h && (!recording || recording.id === h.recordingId) ? h : undefined;
+    };
+    const usableLegacy = () => head && !expired && head.expiresAtMs > now() && (!recording || recording.id === head.epochId) ? head : undefined;
+    // One recording authority spans both wire versions. Late relays cannot revive the previous programme.
+    const checkRecording = (id: string, issuedAtMs: number) => {
+        if (recording && recording.id !== id && (retiredRecordings.has(id) || issuedAtMs <= recording.issuedAtMs || retiredRecordings.size >= 128))
+            throw Error('Old audio recording');
+    };
+    const acceptRecording = (id: string, issuedAtMs: number) => {
+        if (recording?.id !== id) {
+            if (recording) retiredRecordings.add(recording.id);
+            recording = {id, issuedAtMs};
+        } else recording.issuedAtMs = Math.max(recording.issuedAtMs, issuedAtMs);
+    };
+    const authorizedHash = (hash: string) => {
+        const legacy = usableLegacy();
+        if (legacy && [legacy.init, ...legacy.media].some(d => d.infoHash === hash)) return true;
+        return (['aac96', 'aac48mono'] as const).some(p => { const h = currentRendition(p); return !!h && (h.init[1] === hash || h.media.some(d => d[4] === hash)); });
+    };
     const engine = createObjectPeerEngine({ sharedSender: o.sharedSender, selfId: o.selfId, roomId: o.roomId, iceServers: o.iceServers, maxObjectBytes: 2 * 1024 * 1024, maxCacheBytes: 8 * 1024 * 1024, cacheTtlMs: 30000, expireInit: false, cacheEviction: 'media-first', pieceWindow: 4,
-        canServe: () => active() && (!!o.privateKey || o.canForward()), canServeHash: hash => !!head && head.expiresAtMs > now() && retained.has(hash), onDelivery: o.onDelivery,
+        canServe: () => active() && (!!o.privateKey || o.canForward()), canServeHash: hash => authorizedHash(hash), onDelivery: o.onDelivery,
         sendSignal: (id, signal, current) => { if (!active() || !peers.get(id)?.hello || current && !current() || !send(id, { type: 'live-audio-signal', version: 1, round: peers.get(id)!.round, signal }))
             throw Error('Audio signal could not be queued'); },
         onState: (id, state) => { const p = peers.get(id); if (!p)
@@ -70,21 +109,60 @@ export function createLiveAudioRoom(o: Options) {
             p.nextRetry = now() + 3000;
         } notify(); }, onStats: notify
     }, 'audio', 'live-audio-1-');
-    const refreshRetained = () => { const wanted = new Set<string>(); if (head) {
-        wanted.add(head.init.infoHash);
-        for (const d of head.media)
+    const refreshRetained = () => { const wanted = new Set<string>(); const legacy = usableLegacy(); if (legacy) {
+        wanted.add(legacy.init.infoHash);
+        for (const d of legacy.media)
             wanted.add(d.infoHash);
-    } for (const hash of retained)
+    } for (const p of ['aac96', 'aac48mono'] as const) { const h = currentRendition(p); if (h) { wanted.add(h.init[1]); for (const d of h.media) wanted.add(d[4]); } }
+    for (const hash of retained)
         if (!wanted.has(hash)) {
             retained.delete(hash);
             engine.drop(hash);
         } for (const hash of wanted)
         retained.add(hash); };
-    const broadcast = () => { if (!head || head.expiresAtMs <= now())
-        return; for (const [id, p] of peers)
-        if (p.hello)
-            send(id, head); };
+    const subscriptionMessage = () => ({type: 'live-audio-rendition-subscribe', version: 2, profiles: [...wantedProfiles]});
+    const sendHeads = (id: string) => {
+        const peer = peers.get(id);
+        if (!active() || !peer?.hello) return;
+        if (o.enableRenditions) {
+            const elapsed = performance.now() - peer.headReplyAt;
+            if (elapsed < 1000) {
+                if (peer.headReplyTimer === undefined) peer.headReplyTimer = setTimer(() => {
+                    peer.headReplyTimer = undefined;
+                    if (peers.get(id) === peer) sendHeads(id);
+                }, Math.max(0, 1000 - elapsed));
+                return;
+            }
+            peer.headReplyAt = performance.now();
+            send(id, subscriptionMessage());
+        }
+        let modernSent = false;
+        if (o.enableRenditions && subscriptions.negotiated(id)) for (const profile of subscriptions.requested(id)) {
+            const h = currentRendition(profile); if (h) modernSent = send(id, h) || modernSent;
+        }
+        const legacy = usableLegacy();
+        if (!modernSent && legacy) send(id, legacy);
+    };
+    const broadcast = () => { const legacy = usableLegacy(); if (!legacy) return;
+        for (const [id, p] of peers) if (p.hello && !(o.enableRenditions && subscriptions.requested(id).some(profile => currentRendition(profile)))) send(id, legacy);
+    };
+    const acceptRendition = (candidate: AudioRenditionHead) => {
+        checkRecording(candidate.recordingId, candidate.issuedAtMs);
+        const result = renditionHeads!.accept(candidate);
+        if (result.result === 'ignored') return false;
+        acceptRecording(candidate.recordingId, candidate.issuedAtMs);
+        refreshRetained(); abortInvalidFetches('cancel');
+        try { o.onRenditionHead?.(currentRendition(candidate.profile)!); } catch { }
+        notify();
+        return true;
+    };
+    const publisher = o.enableRenditions && o.privateKey ? createLiveAudioRenditionPublisher({
+        roomId: o.roomId, sourceKey: o.sourceKey, privateKey: o.privateKey, current: active, now, setTimer, clearTimer,
+        onHead: (h: AudioRenditionHead) => { const fence = generation; if (!acceptRendition(h)) throw Error('Rendition publication was not accepted'); if (!active() || fence !== generation || !same(currentRendition(h.profile), h)) return; for (const [id, p] of peers) if (p.hello && subscriptions.wants(id, h.profile)) send(id, h); },
+        onError: (profile: AudioRenditionProfile, error: unknown) => { try { o.onRenditionError?.(profile, error); } catch { } }
+    }) : undefined;
     const accept = (candidate: LiveAudioHead) => {
+        if (o.enableRenditions) checkRecording(candidate.epochId, candidate.issuedAtMs);
         if (retired.has(candidate.epochId) || !head && lastEpochTime && candidate.issuedAtMs <= lastEpochTime)
             throw Error('Old audio epoch');
         if (head) {
@@ -121,14 +199,15 @@ export function createLiveAudioRoom(o: Options) {
         if (!head || candidate.epochId !== head.epochId) {
             if (head) {
                 generation++;
-                abortFetches();
             }
             lastEpochTime = candidate.issuedAtMs;
         }
         head = JSON.parse(JSON.stringify(candidate));
+        if (o.enableRenditions) acceptRecording(candidate.epochId, candidate.issuedAtMs);
         if (o.privateKey) lastSourceIssuedAtMs = candidate.issuedAtMs;
         expired = false;
         refreshRetained();
+        abortInvalidFetches('cancel');
         try {
             o.onHead?.(JSON.parse(JSON.stringify(head)));
         }
@@ -153,7 +232,7 @@ export function createLiveAudioRoom(o: Options) {
     };
     const attach = (id: string) => { if (!active() || !id || id === o.selfId || id.length > 256 || peers.size >= 7 && !peers.has(id))
         return false; if (!peers.has(id))
-        peers.set(id, { hello: false, connected: false, generation: 0, round: 0, attempts: 0, nextRetry: 0, lastPathReset: -Infinity }); return send(id, { type: 'live-audio-hello', version: 1 }); };
+        { peers.set(id, { hello: false, connected: false, generation: 0, round: 0, attempts: 0, nextRetry: 0, lastPathReset: -Infinity, headReplyAt: -Infinity }); subscriptions.add(id); } return send(id, { type: 'live-audio-hello', version: 1 }); };
     const reconnect = (id: string) => {
         const p = peers.get(id);
         if (!active() || !p?.hello || p.attempts >= 3 || p.nextRetry > now())
@@ -166,11 +245,60 @@ export function createLiveAudioRoom(o: Options) {
             return false;
         p.round++;
         p.generation++;
+        subscriptions.reset(id); subscriptions.hello(id);
         engine.closePeer(id);
         if (!send(id, { type: 'live-audio-reset', version: 1, round: p.round }))
             return false;
+        if (o.enableRenditions) send(id, subscriptionMessage());
         void engine.connect(id, true).catch(() => { p.connected = false; notify(); });
         return true;
+    };
+    const fetchObject = async (d: ObjectDescriptorV2, signal?: AbortSignal, profile?: AudioRenditionProfile) => {
+            const fence = generation, h = profile ? currentRendition(profile) : usableLegacy(), started = now();
+            const descriptors = h ? profile ? [expandAudioRenditionDescriptor((h as AudioRenditionHead).init, 'init', profile, h.map), ...(h as AudioRenditionHead).media.map(t => expandAudioRenditionDescriptor(t, 'media', profile, h.map))] : [(h as LiveAudioHead).init, ...(h as LiveAudioHead).media] : [];
+            if (!active() || !h || !descriptors.some(x => same(x, d)))
+                throw new PeerFetchUnavailable('Audio object no longer available');
+            if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+            if (!Number.isSafeInteger(d.lengthBytes) || d.lengthBytes <= 0 || fetchLeases >= MAX_FETCH_LEASES || fetchLeaseBytes + d.lengthBytes > MAX_FETCH_LEASE_BYTES)
+                throw new PeerFetchUnavailable('Audio fetch capacity reached');
+            // Copy the exact signed descriptor before awaiting; callers cannot
+            // change the authorization or size while the engine verifies bytes.
+            const descriptor = JSON.parse(JSON.stringify(d)) as ObjectDescriptorV2;
+            const deadline = Math.min(h.expiresAtMs, started + FETCH_LEASE_MS), authorizedEpoch = h.epochId;
+            const authorizedRecording = profile ? (h as AudioRenditionHead).recordingId : h.epochId;
+            const valid = () => { const current = profile ? currentRendition(profile) : usableLegacy(); return active() && !!current && current.epochId === authorizedEpoch && (!profile ? fence === generation : (current as AudioRenditionHead).recordingId === authorizedRecording); };
+            const suppliers = [...peers].filter(([, p]) => p.hello && p.connected).map(([id]) => id);
+            // The signed descriptor grants authority; suppliers provide
+            // availability. A completed verified object stays valid if a peer
+            // subsequently leaves, while engine.closePeer still cancels work.
+            const controller = new AbortController();
+            const cancellation: FetchCancellation = {valid};
+            const cancel = () => { cancellation.reason = 'cancel'; controller.abort(); };
+            const expire = () => { if (!cancellation.reason) cancellation.reason = 'deadline'; controller.abort(); };
+            fetchLeases++; fetchLeaseBytes += descriptor.lengthBytes;
+            fetchControllers.set(controller, cancellation);
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            try {
+                signal?.addEventListener('abort', cancel, { once: true });
+                if (signal?.aborted) cancel();
+                timer = setTimer(expire, Math.max(0, deadline - now()));
+                const result = await engine.fetch({ ...descriptor, track: 'audio' }, suppliers, controller.signal);
+                if (controller.signal.aborted) {
+                    if (cancellation.reason === 'deadline') throw new PeerFetchUnavailable('Audio fetch timed out');
+                    throw new DOMException('Aborted', 'AbortError');
+                }
+                if (!valid() || now() >= deadline)
+                    throw new PeerFetchUnavailable('Audio object expired');
+                return result;
+            } catch (error) {
+                if (cancellation.reason === 'deadline' && isCleanPeerFetchAbort(error)) throw new PeerFetchUnavailable('Audio fetch timed out');
+                throw error;
+            } finally {
+                if (timer !== undefined) clearTimer(timer);
+                signal?.removeEventListener('abort', cancel);
+                fetchControllers.delete(controller);
+                fetchLeases--; fetchLeaseBytes -= descriptor.lengthBytes;
+            }
     };
     return {
         attach, ready: attach, recover: reconnect, newPath(id: string) { const p = peers.get(id); if (!p || now() - p.lastPathReset < 3000)
@@ -186,7 +314,13 @@ export function createLiveAudioRoom(o: Options) {
             if (m.type === 'live-audio-reset' || m.type === 'live-audio-reset-request')
                 return !!peers.get(id)?.hello && (m.type !== 'live-audio-reset-request' || !peers.get(id)?.connected) && exact(m, ['type', 'version', 'round']) && m.version === 1 && m.round === peers.get(id)?.round;
             if (m.type === 'live-audio-head')
-                return !!peers.get(id)?.hello && !!head && head.expiresAtMs > now() && same(m, head);
+                return !!peers.get(id)?.hello && !!usableLegacy() && !(o.enableRenditions && subscriptions.requested(id).some(profile => currentRendition(profile))) && same(m, head);
+            if (m.type === 'live-audio-rendition-subscribe')
+                return !!o.enableRenditions && !!peers.get(id)?.hello && same(m, subscriptionMessage());
+            if (m.type === 'live-audio-rendition-head') {
+                const h = o.enableRenditions && subscriptions.wants(id, m.profile) ? currentRendition(m.profile) : undefined;
+                return !!peers.get(id)?.hello && !!h && same(m, h);
+            }
             return false;
         }
         catch {
@@ -211,17 +345,18 @@ export function createLiveAudioRoom(o: Options) {
                 if (m.type === 'live-audio-hello' && exact(m, ['type', 'version']) && m.version === 1) {
                     if (!p.hello) {
                         p.hello = true;
+                        subscriptions.hello(id);
                         send(id, { type: 'live-audio-hello', version: 1 });
+                        if (o.enableRenditions) send(id, subscriptionMessage());
                         const token = ++p.generation;
-                        void engine.connect(id, o.selfId < id).then(() => { if (active() && peers.get(id) === p && p.generation === token && head)
-                            send(id, head); }).catch(() => { if (peers.get(id) === p) {
+                        void engine.connect(id, o.selfId < id).then(() => { if (active() && peers.get(id) === p && p.generation === token)
+                            sendHeads(id); }).catch(() => { if (peers.get(id) === p) {
                             p.connected = false;
                             p.nextRetry = now() + 3000;
                             notify();
                         } });
                     }
-                    else if (head)
-                        send(id, head);
+                    else sendHeads(id);
                     return true;
                 }
                 if (m.type === 'live-audio-reset-request' && p.hello && o.selfId < id && exact(m, ['type', 'version', 'round']) && m.version === 1 && m.round === p.round) {
@@ -231,9 +366,11 @@ export function createLiveAudioRoom(o: Options) {
                 if (m.type === 'live-audio-reset' && p.hello && o.selfId > id && exact(m, ['type', 'version', 'round']) && m.version === 1 && Number.isSafeInteger(m.round) && m.round > p.round && m.round <= 1000000) {
                     p.round = m.round;
                     p.generation++;
+                    subscriptions.reset(id); subscriptions.hello(id);
                     engine.closePeer(id);
                     p.connected = false;
                     p.nextRetry = now() + 3000;
+                    if (o.enableRenditions) send(id, subscriptionMessage());
                     void engine.connect(id, false).catch(() => notify());
                     return true;
                 }
@@ -250,6 +387,15 @@ export function createLiveAudioRoom(o: Options) {
                     accept(candidate);
                     return true;
                 }
+                if (m.type === 'live-audio-rendition-subscribe' && p.hello && o.enableRenditions) {
+                    const before = subscriptions.requested(id);
+                    if (subscriptions.receive(id, m) && !same(before, subscriptions.requested(id))) sendHeads(id);
+                    return true;
+                }
+                if (m.type === 'live-audio-rendition-head' && p.hello && o.enableRenditions && !o.privateKey && wantedProfiles.includes(m.profile)) {
+                    acceptRendition(m);
+                    return true;
+                }
             }
             catch { }
             return true;
@@ -257,7 +403,17 @@ export function createLiveAudioRoom(o: Options) {
         beginCapture(id: string) { if (!o.privateKey || !active() || !/^[A-Za-z0-9_-]{43}$/.test(id) || retired.has(id) || head?.epochId === id)
             throw Error('Invalid audio capture'); generation++; abortFetches(); if (epoch)
             retired.add(epoch); if (head)
-            retired.add(head.epochId); head = undefined; refreshRetained(); epoch = id; finishing = false; headSeq = 0; map = undefined; init = undefined; media = []; return epoch; },
+            retired.add(head.epochId); head = undefined;
+            if (o.enableRenditions) {
+                if (recording?.id !== id && recording) retiredRecordings.add(recording.id);
+                recording = {id, issuedAtMs: lastSourceIssuedAtMs};
+                try { publisher?.beginCapture(id); } catch (error) { try { o.onRenditionError?.('aac96', error); } catch { } }
+            }
+            refreshRetained(); epoch = id; finishing = false; headSeq = 0; map = undefined; init = undefined; media = []; return epoch; },
+        beginRendition(profile: AudioRenditionProfile, id: string) {
+            if (!active() || !publisher || profile !== 'aac48mono' || lowPending) throw Error('Optional audio rendition unavailable');
+            publisher.beginRendition(profile, id);
+        },
         async publish(object: StreamingAudioObject) {
             if (!active() || !o.privateKey || !epoch || finishing || head?.epochId === epoch && head.state !== 'running')
                 throw Error('No active audio capture');
@@ -291,6 +447,8 @@ export function createLiveAudioRoom(o: Options) {
                     if (!active() || fence !== generation)
                         throw Error('Audio capture replaced');
                 }
+                // Optional metadata must never reject an otherwise working primary publication.
+                try { publisher?.add('aac96', d, owned.mapping); } catch (error) { try { o.onRenditionError?.('aac96', error); } catch { } }
                 return d;
             }
             finally {
@@ -299,67 +457,51 @@ export function createLiveAudioRoom(o: Options) {
                 complete();
             }
         },
+        async publishRendition(profile: AudioRenditionProfile, object: StreamingAudioObject) {
+            if (!active() || !publisher || !epoch || profile !== 'aac48mono' || finishing || lowPending || !(object.bytes instanceof Uint8Array) || !object.bytes.length || object.bytes.length > (object.kind === 'init' ? 256 * 1024 : 512 * 1024) || pendingBytes + object.bytes.length > 4 * 1024 * 1024)
+                throw Error('Optional audio publishing queue unavailable');
+            const fence = generation, owned = {...object, bytes: object.bytes.slice(), mapping: {...object.mapping}, fragment: object.fragment ? {...object.fragment} : undefined};
+            lowPending++; pendingBytes += owned.bytes.length;
+            const operation = (async () => {
+                const timing = owned.fragment ?? {startTicks: 0, durationTicks: 0};
+                const wire = await engine.put({kind: owned.kind, track: 'audio', sequence: owned.sequence, mediaStartMs: timing.startTicks * 1000 / owned.mapping.timescale, durationMs: timing.durationTicks * 1000 / owned.mapping.timescale, mime: LIVE_AUDIO_MIME, codecConfigId: LIVE_AUDIO_MONO_CONFIG, bytes: owned.bytes});
+                if (!active() || fence !== generation) throw Error('Audio capture replaced');
+                const d: ObjectDescriptorV2 = {...wire, ...timing};
+                publisher.add(profile, d, owned.mapping);
+                return d;
+            })();
+            lowOperations.add(operation);
+            try { return await operation; } finally { lowOperations.delete(operation); lowPending--; pendingBytes -= owned.bytes.length; }
+        },
+        async finishRendition(profile: AudioRenditionProfile, state: 'ended' | 'error' = 'ended') {
+            if (!publisher || profile !== 'aac48mono') throw Error('Optional audio rendition unavailable');
+            await Promise.allSettled([...lowOperations]); publisher.finish(profile, state); await publisher.whenSettled();
+        },
         async finish(state: 'ended' | 'error' = 'ended') { if (!active() || !epoch)
             return; if (finishing)
             throw Error('Audio source is busy'); finishing = true; const fence = generation; await publishingDone; if (active() && fence === generation)
-            await announce(state); },
-        async fetch(d: ObjectDescriptorV2, signal?: AbortSignal) {
-            const fence = generation, h = head, started = now();
-            if (!active() || !h || h.expiresAtMs <= started || !retained.has(d.infoHash) || ![h.init, ...h.media].some(x => same(x, d)))
-                throw new PeerFetchUnavailable('Audio object no longer available');
-            if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-            if (!Number.isSafeInteger(d.lengthBytes) || d.lengthBytes <= 0 || fetchLeases >= MAX_FETCH_LEASES || fetchLeaseBytes + d.lengthBytes > MAX_FETCH_LEASE_BYTES)
-                throw new PeerFetchUnavailable('Audio fetch capacity reached');
-            // Copy the exact signed descriptor before awaiting; callers cannot
-            // change the authorization or size while the engine verifies bytes.
-            const descriptor = JSON.parse(JSON.stringify(d)) as ObjectDescriptorV2;
-            const deadline = Math.min(h.expiresAtMs, started + FETCH_LEASE_MS), authorizedEpoch = h.epochId;
-            const suppliers = [...peers].filter(([, p]) => p.hello && p.connected).map(([id]) => id);
-            // The signed descriptor grants authority; suppliers provide
-            // availability. A completed verified object stays valid if a peer
-            // subsequently leaves, while engine.closePeer still cancels work.
-            const controller = new AbortController();
-            const cancellation: FetchCancellation = {};
-            const cancel = () => { cancellation.reason = 'cancel'; controller.abort(); };
-            const expire = () => { if (!cancellation.reason) cancellation.reason = 'deadline'; controller.abort(); };
-            fetchLeases++; fetchLeaseBytes += descriptor.lengthBytes;
-            fetchControllers.set(controller, cancellation);
-            let timer: ReturnType<typeof setTimeout> | undefined;
-            try {
-                signal?.addEventListener('abort', cancel, { once: true });
-                if (signal?.aborted) cancel();
-                timer = setTimer(expire, Math.max(0, deadline - now()));
-                const result = await engine.fetch({ ...descriptor, track: 'audio' }, suppliers, controller.signal);
-                if (controller.signal.aborted) {
-                    if (cancellation.reason === 'deadline') throw new PeerFetchUnavailable('Audio fetch timed out');
-                    throw new DOMException('Aborted', 'AbortError');
-                }
-                if (!active() || fence !== generation || now() >= deadline || !head || head.expiresAtMs <= now() || head.epochId !== authorizedEpoch)
-                    throw new PeerFetchUnavailable('Audio object expired');
-                return result;
-            } catch (error) {
-                if (cancellation.reason === 'deadline' && isCleanPeerFetchAbort(error)) throw new PeerFetchUnavailable('Audio fetch timed out');
-                throw error;
-            } finally {
-                if (timer !== undefined) clearTimer(timer);
-                signal?.removeEventListener('abort', cancel);
-                fetchControllers.delete(controller);
-                fetchLeases--; fetchLeaseBytes -= descriptor.lengthBytes;
-            }
-        },
+            { await announce(state); if (!active() || fence !== generation) return; try { publisher?.finish('aac96', state); } catch (error) { try { o.onRenditionError?.('aac96', error); } catch { } } } },
+        fetch(d: ObjectDescriptorV2, signal?: AbortSignal) { return fetchObject(d, signal); },
+        fetchRendition(profile: AudioRenditionProfile, d: ObjectDescriptorV2, signal?: AbortSignal) { return fetchObject(d, signal, profile); },
         tick() { if (head && head.expiresAtMs <= now() && !expired) {
             expired = true;
             generation++;
-            abortFetches('deadline');
+            abortInvalidFetches('deadline');
             notify();
-        } for (const [id, p] of peers)
+        } refreshRetained(); abortInvalidFetches('deadline'); for (const [id, p] of peers)
             if (p.hello && !p.connected && p.nextRetry > 0 && p.nextRetry <= now())
                 reconnect(id); },
-        currentHead() { return head && head.expiresAtMs > now() ? JSON.parse(JSON.stringify(head)) as LiveAudioHead : undefined; },
+        currentHead() { const h = usableLegacy(); return h ? JSON.parse(JSON.stringify(h)) as LiveAudioHead : undefined; },
+        currentRenditionHead: currentRendition,
+        subscribe(profiles: AudioRenditionProfile[]) {
+            if (!active() || !o.enableRenditions || !Array.isArray(profiles) || profiles.length < 1 || profiles.length > 2 || new Set(profiles).size !== profiles.length || profiles.some(p => p !== 'aac96' && p !== 'aac48mono')) throw Error('Invalid audio subscription');
+            wantedProfiles = [...profiles]; for (const [id, p] of peers) if (p.hello) send(id, subscriptionMessage());
+        },
+        async whenRenditionsSettled() { await Promise.allSettled([...lowOperations]); return publisher ? publisher.whenSettled() : {pendingOperations: 0, pendingTimers: 0}; },
         stats() { const last = head?.media.at(-1), m = head?.map; return { ...engine.stats(), peers: peers.size, pending, pendingBytes, headAgeMs: head ? Math.max(0, now() - head.issuedAtMs) : -1, commonEdgeMs: last && m ? 1000 * (m.firstCommonTicks / m.commonTimescale + (last.startTicks + last.durationTicks - m.firstPtsTicks) / m.timescale) : null }; },
         forgetPeer(id: string) { const p = peers.get(id); if (p)
-            p.generation++; peers.delete(id); engine.closePeer(id); notify(); },
+            { p.generation++; if (p.headReplyTimer !== undefined) clearTimer(p.headReplyTimer); } peers.delete(id); subscriptions.remove(id); engine.closePeer(id); notify(); },
         close() { if (closed)
-            return; closed = true; generation++; abortFetches(); head = undefined; retained.clear(); peers.clear(); engine.close(); notify(); }
+            return; closed = true; generation++; abortFetches(); publisher?.close(); renditionHeads?.close(); subscriptions.close(); head = undefined; recording = undefined; retiredRecordings.clear(); retained.clear(); for (const p of peers.values()) if (p.headReplyTimer !== undefined) clearTimer(p.headReplyTimer); peers.clear(); engine.close(); notify(); }
     };
 }

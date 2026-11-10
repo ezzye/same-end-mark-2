@@ -1,6 +1,6 @@
 # ADR-048: Isolated lower-rate audio source experiment
 
-Status: experimental source only; not wired into live rooms or deployed.
+Status: experimental source, output and opt-in transport; no app activation or deployment.
 
 ## Decision
 
@@ -39,3 +39,17 @@ An isolated, unwired version 2 rendition-head contract carries a parent recordin
 ## Rendition head book
 
 An isolated, unwired head book verifies signed metadata and keeps separate bounded profile and recording replay state. Duplicate or stale sequence echoes are ignored; every valid local clock observation latches expiry for both profiles, even when an incoming update is rejected, so a later wall-clock regression cannot revive an expired head. Conflicting hash reuse is checked against the previous bounded window within each profile and epoch, not an unlimited history; cross-profile byte sharing remains permitted. Its hash union is only an authorization hint and does not prove that bytes are present, transferred or playable. Room negotiation, cache ownership, per-viewer decisions and actual playback remain separate work.
+
+
+## Subscription preparation
+
+The opt-in transport records which profiles each peer requests after the legacy hello. Interest does not establish profile availability. It reuses one audio object engine, its eight-MiB cache and two shared fetch leases across legacy and modern profiles; identical initialization bytes can share their cache entry. Source-signed compact heads carry distinct profile epochs under one parent recording. Authorization and retention use the union of valid heads, while a newer recording revokes the previous recording across both wire versions. An authorized in-flight fetch may survive a sliding head window, but not a recording or profile-epoch replacement.
+
+The source metadata publisher consumes descriptors already stored by the engine, with at most one signing operation per profile across capture replacement. It coalesces ordinary heads to one per second and tracks actual signing and callback settlement. First and terminal heads bypass the ordinary timer. Optional metadata failures are isolated from primary publication. Peer requests coalesce to one latest response timer per peer; negotiation does not create another connection or renderer. Legacy clients retain version 1 behavior. The app does not enable this path yet; receiver selection, policy integration and actual P2P playback remain unqualified.
+
+
+## Local evidence and limits, 10 November 2026
+
+The prepared two-input output graph passed a finite local browser render-bus experiment with both transition directions. Its retained post-master PCM was contiguous and finite, remained below full scale, and preserved the fixture marker intervals within the recorded twenty-ms limit. That experiment does not establish physical hearing, hardware latency, P2P transitions or full-event behavior.
+
+The opt-in room integration passed 53 focused unit checks, including legacy compatibility, independent profile interest, shared leases, signed metadata rejection, recording revocation, held-sign capture replacement, callback reentrancy and request churn. An independent source critic found and prompted fixes to stale finish ownership, repeated request amplification and callback ownership fencing. Whole-source validation and a follow-up critic review are required before this becomes a qualified integration. No automatic per-viewer quality change is available on the public app from this work yet.
