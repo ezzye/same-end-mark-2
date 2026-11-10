@@ -174,8 +174,10 @@ test('manual Play or Get adopts promoted replay past its old cue expiry',async()
 });
 
 test('programme video hands off only after canplay; manual get never selects sound',async()=>{
- const events=[];const h=setup(1,undefined,{programmeSelect:(...x)=>events.push(['selected',...x]),programmeReady:(...x)=>events.push(['ready',...x]),programmeEnd:(...x)=>events.push(['end',...x]),programmeResume:()=>events.push(['resume'])});
- try{h.viewer.request('c0','get');await tick();assert.deepEqual(events,[]);h.viewer.request('c0','play');await tick();assert.deepEqual(events,[['selected','c0','play']]);h.video.dispatchEvent(new Event('canplay'));assert.deepEqual(events.at(-1),['ready','c0','manual']);h.viewer.resume();assert.deepEqual(events.at(-1),['resume']);h.video.ended=true;h.video.dispatchEvent(new Event('ended'));assert.deepEqual(events.at(-1),['end','c0','ended']);}finally{h.close()}
+ const events=[],ready=deferred();const h=setup(1,undefined,{programmeSelect:(...x)=>events.push(['selected',...x]),programmeReady:(id,origin,proof)=>{events.push(['ready',id,origin,proof]);ready.resolve()},programmeEnd:(...x)=>events.push(['end',...x]),programmeResume:()=>events.push(['resume'])});
+ // The synthetic bytes cannot prove an audio track; canplay is an explicit fake.
+ h.cards[0].durationMs=1000;
+ try{h.viewer.request('c0','get');await tick();assert.deepEqual(events,[]);h.viewer.request('c0','play');await tick();assert.deepEqual(events,[['selected','c0','play']]);h.video.dispatchEvent(new Event('canplay'));let timer;try{await Promise.race([ready.promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Video readiness timed out')),2000)})])}finally{clearTimeout(timer)}assert.deepEqual(events.at(-1),['ready','c0','manual',{durationSeconds:1,audioTrack:'unknown'}]);h.viewer.resume();assert.deepEqual(events.at(-1),['resume']);h.video.ended=true;h.video.dispatchEvent(new Event('ended'));assert.deepEqual(events.at(-1),['end','c0','ended']);}finally{h.close()}
 });
 
 test('critical live audio aborts automatic retrieval but preserves manual choice and allows manual fetch',async()=>{

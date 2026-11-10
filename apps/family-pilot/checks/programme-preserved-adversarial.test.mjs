@@ -116,7 +116,7 @@ test('reentrant reservation cannot restart live before an unsuccessful lease rel
   assert.ok(f.p.state.soundError);
 });
 
-test('unsupported manual audio selection during video does not leave both sources silent', async () => {
+test('manual audio selection during video restores saved source while the new selection prepares', async () => {
   const f=await playingLive(); selectVideo(f);
   f.e.video.attempts.at(-1).resolve(); await flush();
   const liveBefore=f.e.live.attempts.length;

@@ -6,7 +6,7 @@ import type {createRetainedAudioReceiver} from './retained-audio-receiver';
 
 type Receiver = ReturnType<typeof createRetainedAudioReceiver>;
 type Native = ReturnType<typeof createExperimentalNativeAudio>;
-type Phase = 'waiting' | 'preparing' | 'ready' | 'playing' | 'paused' | 'error' | 'closed';
+type Phase = 'waiting' | 'preparing' | 'ready' | 'playing' | 'paused' | 'ended' | 'error' | 'closed';
 type Options = {
     receiver: Receiver;
     element: HTMLAudioElement;
@@ -36,6 +36,7 @@ export function createRetainedAudioPlayback(options: Options) {
     let lastHeard: number | undefined;
     let lastHeardAt: number | undefined;
     let unconfirmed = false;
+    let endSignalled = false;
     const operations = new Set<Promise<unknown>>();
 
     function track<T>(promise: Promise<T>) {
@@ -66,12 +67,31 @@ export function createRetainedAudioPlayback(options: Options) {
     }
     function sourcePosition() {
         if (!plan || !ownsElement() || !Number.isFinite(element.currentTime) || element.currentTime < 0) return null;
-        return sourceTimeFromPresentation(element.currentTime, plan.map);
+        const presentation = element.currentTime;
+        const source = sourceTimeFromPresentation(presentation, plan.map);
+        const state = receiver.status(), ledger = state.ledger;
+        const tick = Math.min(1 / Math.max(plan.map.timescale, plan.map.commonTimescale), 1 / 8000);
+        const roundoff = (other: number) => Math.min(tick / 1024,
+            16 * Number.EPSILON * Math.max(1, Math.abs(source), Math.abs(other), Math.abs(presentation),
+                Math.abs(plan!.map.firstCommonTicks / plan!.map.commonTimescale)));
+        const native = snapshot(), end = native?.buffered.at(-1)?.[1];
+        // Native EOS confirms that every verified queued packet was exhausted.
+        // Canonicalise only its final coordinate, within one authenticated tick
+        // (capped at 125 us); this does not seek or advance the native clock.
+        if (endSignalled && element.ended && native?.state === 'ended' && state.phase === 'ended' &&
+            ledger.receivedEdge !== null && end !== undefined && Math.abs(presentation - end) <= roundoff(end) &&
+            Math.abs(source - ledger.receivedEdge) <= tick)
+            return ledger.receivedEdge;
+        // Reverse timebase arithmetic may differ by an IEEE-754 rounding unit.
+        if (ledger.cursor !== null && Math.abs(source - ledger.cursor) <= roundoff(ledger.cursor)) return ledger.cursor;
+        return source;
     }
-    function withinRange(source: number) {
+    function withinRange(source: number, allowTail = false, observedPresentation?: number) {
         if (!plan) return false;
-        const target = presentationTimeFromSource(source, plan.map);
-        return snapshot()?.buffered.some(([start, end]) => Number.isFinite(start) && Number.isFinite(end) && target >= start && target < end) ?? false;
+        const target = observedPresentation ?? presentationTimeFromSource(source, plan.map);
+        const ranges = snapshot()?.buffered;
+        return ranges?.some(([start, end], index) => Number.isFinite(start) && Number.isFinite(end) && target >= start &&
+            (target < end || allowTail && index === ranges.length - 1 && target === end)) ?? false;
     }
     function updateHeard(frozen = false) {
         if (!plan || phase !== 'playing' || (!frozen && element.paused)) return;
@@ -81,7 +101,7 @@ export function createRetainedAudioPlayback(options: Options) {
         const source = sourcePosition();
         const at = (options.now ?? (() => performance.now()))();
         const edge = receiver.status().ledger.receivedEdge;
-        if (source === null || edge === null || !Number.isFinite(source) || source > edge || !withinRange(source) ||
+        if (source === null || edge === null || !Number.isFinite(source) || source > edge || !withinRange(source, true, element.currentTime) ||
             lastHeard === undefined || lastHeardAt === undefined || !Number.isFinite(at) || at < lastHeardAt || source < lastHeard)
             throw Error('Retained playback position unavailable');
         const granted = options.canConsume?.() === true;
@@ -129,6 +149,21 @@ export function createRetainedAudioPlayback(options: Options) {
         if (!player) await prepare(fence);
         const selected = player;
         if (!selected || !plan || !inspector || !current(fence, selected)) return;
+        if (snapshot()?.state === 'error') throw Error(snapshot()?.detail || 'Native retained audio failed');
+        if (element.ended || snapshot()?.state === 'ended') {
+            const state = receiver.status();
+            if (!endSignalled || state.phase !== 'ended' || !element.ended || sourcePosition() !== state.ledger.receivedEdge)
+                throw Error('Native audio ended before verified source completion');
+            // Native ended may set paused before its event reaches the caller.
+            // The preceding audible grant still owns the final clock interval.
+            updateHeard(element.paused);
+            if (!current(fence, selected)) return;
+            if (receiver.status().ledger.cursor !== state.ledger.receivedEdge)
+                throw Error('Native audio ended with unconfirmed source progress');
+            phase = 'ended';
+            notify();
+            return;
+        }
         updateHeard();
         // One finite batch; a later tick fills more without a queued poll loop.
         for (let count = 0; count < 8 && current(fence, selected); count++) {
@@ -158,9 +193,13 @@ export function createRetainedAudioPlayback(options: Options) {
                 if (!current(fence, selected)) return;
             }
         }
+        if (current(fence, selected) && !endSignalled && receiver.status().phase === 'ended' && !receiver.read(next)) {
+            endSignalled = true;
+            selected.end();
+        }
     }
     function tick() {
-        if (closed || pending || phase === 'error') return;
+        if (closed || pending || phase === 'error' || phase === 'ended') return;
         const fence = generation;
         phase = player ? phase : 'preparing';
         const work = track(Promise.resolve().then(() => fill(fence)).catch(error => { if (!closed && generation === fence) fail(error); }));
@@ -168,7 +207,7 @@ export function createRetainedAudioPlayback(options: Options) {
         void work.then(() => { if (pending === work) pending = undefined; });
     }
     function play() {
-        if (closed || !player || !plan || !positioned || !ownsElement() || !sameSource() || phase === 'error')
+        if (closed || !player || !plan || !positioned || !ownsElement() || !sameSource() || phase === 'error' || phase === 'ended')
             return Promise.reject(Error('Retained audio is not ready'));
         const selected = player;
         const fence = generation;
@@ -232,7 +271,7 @@ export function createRetainedAudioPlayback(options: Options) {
     function pause() {
         if (closed) return;
         const selected = player, fence = generation;
-        const wasPlaying = phase === 'playing' && !element.paused;
+        const wasPlaying = phase === 'playing' && (!element.paused || endSignalled && element.ended && snapshot()?.state === 'ended');
         playEpoch++;
         explicitlyPaused = true;
         try {
@@ -240,7 +279,7 @@ export function createRetainedAudioPlayback(options: Options) {
             if (wasPlaying && selected && current(fence, selected)) updateHeard(true);
         } catch (error) { fail(error); }
         if (closed || generation !== fence || player !== selected) return;
-        if (phase !== 'error') phase = 'paused';
+        if (phase !== 'error' && phase !== 'ended') phase = 'paused';
         notify();
     }
     function close() {

@@ -1,3 +1,4 @@
+import {historyDescriptors,verifyHistoryGrant,type HistoryRequest} from './live-audio-history-contract';
 import {verifyAudioHead} from './live-audio-contract';
 import {verifyAudioRenditionHead} from './live-audio-rendition-contract';
 import {verifiedLegacyAudioView, verifiedRenditionAudioView} from './live-audio-view';
@@ -144,6 +145,8 @@ export function createRetainedProgrammeAudio(options: Options) {
     let currentState: VerifiedAudioView['state'] | undefined;
     let terminal = false;
     let tail: ObjectDescriptorV2 | undefined;
+    let headTail: ObjectDescriptorV2 | undefined;
+    let observedTerminal:{identity:Identity;last:ObjectDescriptorV2;media:ObjectDescriptorV2[];headSequence:number;issuedAtMs:number;completed:boolean}|undefined;
     let shortTailSequence: number | undefined;
     let lastWindow: ObjectDescriptorV2[] = [];
     let windowCost = 0;
@@ -217,6 +220,7 @@ export function createRetainedProgrammeAudio(options: Options) {
             throw Error('Audio profile differs from selected source');
         const fixed: Identity = {recordingId: view.recordingId, epochId: view.epochId, profile: view.profile, map: view.map, init: view.init};
         if (identity && !equal(identity, fixed)) throw Error('Audio identity changed');
+        if(observedTerminal&&(!equal(observedTerminal.identity,fixed)||view.state!=='ended'||!equal(observedTerminal.last,view.media.at(-1))||signed.sequence!==observedTerminal.headSequence))throw Error('Audio terminal state changed');
         if (signed.sequence <= lastHead) throw Error('Audio head replay');
         if (signed.issuedAtMs < lastIssuedAt) throw Error('Audio issued time regressed');
         // A final head fixes the last sequence. Even another signed "ended"
@@ -250,7 +254,7 @@ export function createRetainedProgrammeAudio(options: Options) {
             const novel = view.media.filter(descriptor => descriptor.sequence > tail!.sequence);
             if (novel.length && (novel[0].sequence !== tail.sequence + 1 ||
                 novel[0].startTicks !== tail.startTicks + tail.durationTicks)) throw Error('Audio head gap');
-            if (view.media.at(-1)!.sequence < tail.sequence) throw Error('Audio head regressed');
+            if (headTail && view.media.at(-1)!.sequence < headTail.sequence) throw Error('Audio head regressed');
         }
         const proof = JSON.stringify(signed);
         const proofCost = encoder.encode(proof).byteLength;
@@ -273,7 +277,8 @@ export function createRetainedProgrammeAudio(options: Options) {
             if (entry) entry.freshUntil = Math.max(entry.freshUntil, view.expiresAtMs);
         }
         applyReservation(budget);
-        tail = {...incomingTail};
+        if (!tail || incomingTail.sequence > tail.sequence) tail = {...incomingTail};
+        headTail = {...incomingTail};
         shortTailSequence = nextShortTail;
         lastHead = signed.sequence;
         lastIssuedAt = signed.issuedAtMs;
@@ -283,6 +288,62 @@ export function createRetainedProgrammeAudio(options: Options) {
         next ??= view.media[0].sequence;
         return {recordingId: view.recordingId, epochId: view.epochId, profile: view.profile,
             firstSequence: view.media[0].sequence, lastSequence: tail.sequence};
+    }
+
+    /** Remember a final boundary only while the source-signed head is fresh.
+     * This observation never authorizes a remote object fetch. */
+    function observeTerminal(raw:unknown){
+        open();const input=snapshot(raw),at=clock();
+        const signed=input?.type==='live-audio-head'?verifyAudioHead(input,roomId,sourceKey,at):verifyAudioRenditionHead(input,roomId,sourceKey,at);
+        const view=input.type==='live-audio-head'?verifiedLegacyAudioView(signed as ReturnType<typeof verifyAudioHead>):verifiedRenditionAudioView(signed as ReturnType<typeof verifyAudioRenditionHead>);
+        if(view.state!=='ended')throw Error('Audio terminal observation required');
+        if(expectedProfile!==undefined&&view.profile!==expectedProfile)throw Error('Audio profile differs from selected source');
+        const fixed:Identity={recordingId:view.recordingId,epochId:view.epochId,profile:view.profile,map:view.map,init:view.init},last=view.media.at(-1)!;
+        if(identity&&!equal(identity,fixed))throw Error('Audio identity changed');
+        if(observedTerminal){if(!equal(observedTerminal.identity,fixed)||!equal(observedTerminal.last,last)||observedTerminal.headSequence!==signed.sequence)throw Error('Audio terminal state changed');return;}
+        if(signed.sequence<=lastHead||signed.issuedAtMs<lastIssuedAt||tail&&tail.sequence>last.sequence)throw Error('Audio terminal state changed');
+        if(view.media.some(d=>!envelopeAllows(d,view)))throw Error('Audio source envelope rate or duration exceeded');
+        const observedShort=validEnvelope&&envelope?.allowTerminalShortFragment?view.media.filter(d=>d.durationTicks/view.map.timescale<envelope.minFragmentSeconds):[];if(observedShort.length>1||observedShort.length===1&&observedShort[0].sequence!==last.sequence||shortTailSequence!==undefined&&last.sequence>shortTailSequence)throw Error('Audio terminal short fragment cannot be extended');
+        for(const d of view.media){const known=entries.get(d.sequence)?.descriptor??lastWindow.find(x=>x.sequence===d.sequence);if(known&&!equal(known,d))throw Error('Conflicting audio object');}
+        const observedCost=size({identity:fixed,last,media:view.media,headSequence:signed.sequence,issuedAtMs:signed.issuedAtMs})+128;
+        const budget=capacityAfter(observedCost);
+        if(observedShort.length)shortTailSequence=observedShort[0].sequence;
+        metadataUsed+=observedCost;applyReservation(budget);
+        observedTerminal={identity:fixed,last:{...last},media:view.media.map(d=>({...d})),headSequence:signed.sequence,issuedAtMs:signed.issuedAtMs,completed:false};
+    }
+    function completeObservedTerminal(){
+        open();const final=observedTerminal;
+        // An accepted final head and a separately observed pending final head
+        // both remain chronological facts after their fetch permission expires.
+        const last=final?.last??(terminal?headTail:undefined);
+        if(!last||!identity||final&&!equal(identity,final.identity)||next!==last.sequence+1||edge===undefined)return false;
+        const retained=entries.get(last.sequence);if(!retained?.bytes||!equal(retained.descriptor,last)||edge!==sourceTime(last.startTicks+last.durationTicks))return false;
+        if(final)final.completed=true;terminal=true;currentState='ended';return true;
+    }
+
+    /** Add freshly signed repair descriptors without changing latest-head sequence or playback cursor. */
+    function acceptRepair(raw:unknown,request:HistoryRequest){
+        open();const grant=verifyHistoryGrant(snapshot(raw),roomId,sourceKey,clock(),request),objects=historyDescriptors(grant);
+        const view:VerifiedAudioView={recordingId:grant.query.recordingId,epochId:grant.query.epochId,profile:grant.query.profile,map:grant.map,init:objects.init,media:objects.media,state:'running',expiresAtMs:grant.expiresAtMs};
+        if(expectedProfile!==undefined&&view.profile!==expectedProfile)throw Error('Audio profile differs from selected source');
+        const fixed:Identity={recordingId:view.recordingId,epochId:view.epochId,profile:view.profile,map:view.map,init:view.init};
+        if(identity&&!equal(identity,fixed))throw Error('Audio identity changed');
+        if(view.media.some(d=>!envelopeAllows(d,view)))throw Error('Audio source envelope rate or duration exceeded');
+        const last=view.media.at(-1)!;if(observedTerminal&&(!equal(observedTerminal.identity,fixed)||last.sequence>observedTerminal.last.sequence))throw Error('Audio terminal state changed');if(terminal&&headTail&&last.sequence>headTail.sequence)throw Error('Audio terminal state changed');const short=view.media.filter(d=>validEnvelope&&envelope?.allowTerminalShortFragment&&d.durationTicks/view.map.timescale<envelope.minFragmentSeconds);
+        if(short.length>1||short.length===1&&short[0].sequence!==last.sequence||shortTailSequence!==undefined&&last.sequence>shortTailSequence)throw Error('Audio terminal short fragment cannot be extended');
+        const additions:Entry[]=[];for(const descriptor of [view.init,...view.media]){
+            const existing=entries.get(descriptor.sequence),prior=lastWindow.find(d=>d.sequence===descriptor.sequence),final=observedTerminal?.media.find(d=>d.sequence===descriptor.sequence);
+            if(existing&&!equal(existing.descriptor,descriptor)||prior&&!equal(prior,descriptor)||final&&!equal(final,descriptor))throw Error('Conflicting audio object');
+            if(!existing&&(descriptor.sequence===0||next===undefined||descriptor.sequence>=next))additions.push({descriptor:{...descriptor},proof:'',freshUntil:grant.expiresAtMs});
+        }
+        if(tail){const novel=view.media.filter(d=>d.sequence>tail!.sequence);if(novel.length&&(novel[0].sequence!==tail.sequence+1||novel[0].startTicks!==tail.startTicks+tail.durationTicks))throw Error('Audio history gap');}
+        const proof=JSON.stringify(grant),cost=encoder.encode(proof).byteLength,delta=additions.reduce((sum,e)=>sum+size(e.descriptor)+cost+64,0);
+        const budget=capacityAfter(delta,additions.length);identity??=fixed;metadataUsed+=delta;
+        for(const e of additions){e.proof=proof;entries.set(e.descriptor.sequence,e)}
+        for(const d of [view.init,...view.media]){const e=entries.get(d.sequence);if(e)e.freshUntil=Math.max(e.freshUntil,grant.expiresAtMs)}
+        if(!tail||last.sequence>tail.sequence)tail={...last};if(short.length)shortTailSequence=short[0].sequence;
+        next??=view.media[0].sequence;applyReservation(budget);
+        return {recordingId:view.recordingId,epochId:view.epochId,profile:view.profile,firstSequence:view.media[0].sequence,lastSequence:last.sequence};
     }
 
     async function append(sequence: number, input: Uint8Array, stillAuthorized?: () => boolean) {
@@ -448,12 +509,13 @@ export function createRetainedProgrammeAudio(options: Options) {
     return {
         acceptHead, append, begin, advance, availableJoinPoint, replayPlan, previewReservation, reserve, release, read,
         /** Latest authenticated discovery only; callers must still enforce room fetch authorization. */
+        acceptRepair, observeTerminal, completeObservedTerminal,
         currentHead: () => identity ? {recordingId: identity.recordingId, epochId: identity.epochId,
             profile: identity.profile, map: {...identity.map}, init: {...identity.init},
             media: lastWindow.map(descriptor => ({...descriptor})), expiresAtMs: currentExpiry,
             state: currentState!, nextSequence: next ?? null} : undefined,
         status: () => ({closed, recordingId: identity?.recordingId ?? null, epochId: identity?.epochId ?? null, profile: identity?.profile ?? null,
-            cursor: cursor ?? null, receivedEdge: edge ?? null, bytesUsed, metadataUsed, entries: entries.size,
+            cursor: cursor ?? null, receivedEdge: edge ?? null, observedTerminalSequence: observedTerminal?.last.sequence ?? null, observedTerminalComplete: observedTerminal?.completed ?? false, nextSequence: next ?? null, tailSequence: tail?.sequence ?? null, bytesUsed, metadataUsed, entries: entries.size,
             reservedBytes: reservation?.remainingBytes ?? 0, hasReservation: !!reservation, initRetained: !!entries.get(0)?.bytes}),
         close() {
             if (closed) return;

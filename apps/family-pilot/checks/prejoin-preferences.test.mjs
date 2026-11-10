@@ -44,7 +44,7 @@ test('fresh join applies the selected data choices before connection begins',asy
 });
 test('host starting capture does not resume a deliberately paused clip',async()=>{
  const f=await fixture(),video=f.elements('clip-player');f.api.connect();f.elements('watch-start').onclick();
- const card={clipId:'id',expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.available=()=>1;f.room.download=async()=>[Uint8Array.of(1)];
+ const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.available=()=>1;f.room.download=async()=>[Uint8Array.of(1)];
  let plays=0;video.play=()=>{plays++;video.paused=false;return Promise.resolve()};
  f.api.request('id','play');await tick();video.dispatchEvent(new Event('canplay'));await tick();f.elements('stream-video-auto').checked=true;video.pause();video.dispatchEvent(new Event('pause'));
  assert.equal(f.api.userPaused(),true);assert.equal(f.elements('stream-video-auto').checked,true);const before=plays;
@@ -55,7 +55,7 @@ test('host starting capture does not resume a deliberately paused clip',async()=
 test('fresh host starts automatic preview and later capture respects a native pause',async()=>{
  const f=await fixture(),video=f.elements('clip-player');f.api.setConfig({testMode:false,maxPeers:4,signalPath:'/signal',roomChatVersion:1,chatRoomProfile:'semk2-room/1'});
  await f.api.startChatRoom();assert.equal(f.api.watch().enabled,true);assert.equal(f.api.userPaused(),false);
- const card={clipId:'id',expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.available=()=>1;f.room.download=async()=>[Uint8Array.of(1)];
+ const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.available=()=>1;f.room.download=async()=>[Uint8Array.of(1)];
  let plays=0;video.play=()=>{plays++;video.paused=false;return Promise.resolve()};f.api.request('id','play');await tick();video.dispatchEvent(new Event('canplay'));await tick();video.pause();video.dispatchEvent(new Event('pause'));
  assert.equal(f.api.userPaused(),true);const before=plays;f.elements('moments-start').onclick();await tick();assert.equal(f.api.userPaused(),true);assert.equal(f.elements('stream-video-auto').checked,true);assert.equal(plays,before);assert.equal(video.paused,true);
  f.elements('moments-stop-global').onclick();f.gate.resolve(f.stream);await tick();await f.api.leave();
@@ -73,7 +73,7 @@ test('a fresh host room preserves an audio opt-out and applies it to capture',as
 
 test('blocked play exposes explicit controls and an obsolete native play cannot undo pause',async()=>{
  const f=await fixture(),video=f.elements('clip-player');f.api.connect();f.elements('watch-start').onclick();
- const card={clipId:'id',expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.available=()=>1;f.room.download=async()=>[Uint8Array.of(1)];
+ const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.available=()=>1;f.room.download=async()=>[Uint8Array.of(1)];
  video.play=()=>Promise.reject(Error('blocked'));f.api.request('id','play');await tick();video.dispatchEvent(new Event('canplay'));await tick();
  assert.equal(f.api.programme().visual.blocked,true);assert.equal(f.elements('watch-start').hidden,true);assert.equal(f.elements('watch-resume').hidden,false);assert.equal(video.controls,false);
  f.elements('watch-stop').onclick();video.paused=false;video.dispatchEvent(new Event('play'));await tick();
@@ -83,7 +83,7 @@ test('blocked play exposes explicit controls and an obsolete native play cannot 
 
 test('stream pause preserves the mounted picture while picture pause does not pause the stream',async()=>{
  const f=await fixture(),video=f.elements('clip-player');f.api.connect();f.elements('watch-start').onclick();
- const card={clipId:'id',expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.available=()=>1;f.room.download=async()=>[Uint8Array.of(1)];
+ const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.available=()=>1;f.room.download=async()=>[Uint8Array.of(1)];
  video.play=()=>{video.paused=false;return Promise.resolve()};f.api.request('id','play');await tick();video.dispatchEvent(new Event('canplay'));await tick();video.currentTime=12;
  f.elements('watch-pause-current').onclick();assert.equal(f.api.programme().intent,'live');assert.equal(f.api.programme().visual.playing,false);assert.equal(video.currentTime,12);
  f.elements('watch-resume').onclick();await tick();assert.equal(f.api.programme().visual.playing,true);

@@ -1,3 +1,6 @@
+import {randomKey} from './authority';
+import {createAudioHistoryArchive} from './live-audio-history-archive';
+import {AudioHistoryGone,historyDescriptors,signHistoryGrant,signHistoryUnavailable,validateHistoryQuery,validateHistoryRequest,verifyHistoryGrant,verifyHistoryUnavailable,type HistoryGrant,type HistoryProfile,type HistoryQuery,type HistoryRequest} from './live-audio-history-contract';
 import {assertProgrammeAudioMediaEnvelope} from './programme-audio-envelope';
 import type {SharedSendArbiter} from './shared-send-arbiter';
 import {PeerFetchUnavailable} from './peer-fetch-errors';
@@ -122,13 +125,78 @@ export function createLiveAudioRoom(o: Options) {
             recording = {id, issuedAtMs};
         } else recording.issuedAtMs = Math.max(recording.issuedAtMs, issuedAtMs);
     };
+    let historyClockHigh=-1;
+    const historyNow=()=>{const t=now();if(!Number.isSafeInteger(t)||t<0)throw Error('Invalid history clock');historyClockHigh=Math.max(historyClockHigh,t);return historyClockHigh};
+    type Issued={peer:string;grant:HistoryGrant;hashes:Set<string>};
+    const issued=new Map<string,Issued>(),outbound=new Map<string,number>(),seenRequests=new Map<string,number>(),historyRate=new Map<string,number>();
+    const receivedGrants=new Map<string,{grant:HistoryGrant;sourcePeer:string}>();
+    let signing=0,historyPending:{request:HistoryRequest;resolve:(value:HistoryGrant)=>void;reject:(reason:Error)=>void;timer:ReturnType<typeof setTimeout>;abort:()=>void;signal:AbortSignal}|undefined;
+    const expireHistory=()=>{const t=historyNow();for(const [k,v] of issued)if(v.grant.expiresAtMs<=t)issued.delete(k);for(const [k,v] of outbound)if(v<=t)outbound.delete(k);for(const [k,v] of seenRequests)if(v<=t)seenRequests.delete(k);for(const [k,v] of receivedGrants)if(v.grant.expiresAtMs<=t)receivedGrants.delete(k)};
+    const historyAllowed=(hash:string,id:string)=>{expireHistory();return [...issued.values()].some(v=>v.peer===id&&v.hashes.has(hash)&&v.grant.expiresAtMs>historyNow())};
+    const historyPinned=(hash:string)=>{expireHistory();return [...issued.values()].some(v=>v.hashes.has(hash))};
+    const historyArchive=createAudioHistoryArchive(historyPinned);
+    const historyOut=(id:string,value:unknown,expires:number)=>{const raw=JSON.stringify(value);if(enc.encode(raw).length>4096||outbound.size>=32)return false;const key=JSON.stringify([id,raw]);outbound.set(key,expires);if(!o.send(id,raw)){outbound.delete(key);return false}return true};
+    const cancelHistory=(reason:string)=>{const p=historyPending;if(!p)return;historyPending=undefined;for(const key of outbound.keys()){try{const [,raw]=JSON.parse(key);if(JSON.parse(raw).nonce===p.request.nonce)outbound.delete(key)}catch{}}clearTimer(p.timer);p.signal.removeEventListener('abort',p.abort);p.reject(new Error(reason))};
+    const receiveHistoryRequest=(id:string,raw:unknown)=>{
+        const request=validateHistoryRequest(raw),p=peers.get(id);if(!o.privateKey||!p?.hello||request.requester!==id||!active())return;
+        expireHistory();const replay=JSON.stringify([id,request.nonce]);if(seenRequests.has(replay)||seenRequests.size>=128||signing>=2||issued.size>=8)return;
+        const at=historyNow();if((historyRate.get(id)??0)>at)return;historyRate.set(id,at+250);seenRequests.set(replay,at+30000);
+        const range=historyArchive.range(request.query),fence=generation,issuedAtMs=at,expiresAtMs=at+15000;
+        if(!range){
+            const h=request.query.profile==='legacy'?usableLegacy():currentRendition(request.query.profile);
+            if(!h||h.epochId!==request.query.epochId||(request.query.profile==='legacy'?h.epochId:(h as AudioRenditionHead).recordingId)!==request.query.recordingId)return;
+            const descriptors=request.query.profile==='legacy'?(h as LiveAudioHead).media:(h as AudioRenditionHead).media.map(d=>expandAudioRenditionDescriptor(d,'media',request.query.profile as AudioRenditionProfile,h.map));
+            const last=descriptors.at(-1);if(!last)return;const edge=h.map.firstCommonTicks/h.map.commonTimescale+(last.startTicks+last.durationTicks-h.map.firstPtsTicks)/h.map.timescale;
+            if(request.query.fromSequence!==undefined&&request.query.fromSequence>last.sequence||request.query.sourceTimeSeconds!==undefined&&request.query.sourceTimeSeconds>=edge)return;
+            signing++;void signHistoryUnavailable({type:'live-audio-history-unavailable',version:1,roomId:o.roomId,sourceKey:o.sourceKey,requester:id,nonce:request.nonce,query:request.query,issuedAtMs,expiresAtMs},o.privateKey).then(statement=>{if(active()&&generation===fence&&peers.get(id)===p&&p.hello&&historyNow()<expiresAtMs)historyOut(id,statement,expiresAtMs)}).catch(()=>{}).finally(()=>{signing--});return;
+        }
+        signing++;
+        void signHistoryGrant({type:'live-audio-history-grant',version:1,roomId:o.roomId,sourceKey:o.sourceKey,requester:id,nonce:request.nonce,query:request.query,issuedAtMs,expiresAtMs,map:range.map,init:range.init,media:range.media},o.privateKey).then(grant=>{
+            if(!active()||generation!==fence||peers.get(id)!==p||!p.hello||historyNow()>=expiresAtMs)return;
+            const fresh=historyArchive.range(request.query);if(!fresh||!same(fresh.hashes,range.hashes))return;
+            for(const [oldKey,old] of issued)if(old.peer===id)issued.delete(oldKey);const key=JSON.stringify([id,grant.nonce]);issued.set(key,{peer:id,grant,hashes:new Set(range.hashes)});
+            if(!historyOut(id,grant,expiresAtMs))issued.delete(key);
+        }).catch(()=>{}).finally(()=>{signing--});
+    };
+    const receiveHistoryGrant=(id:string,raw:unknown)=>{
+        const p=historyPending;if(!p||p.signal.aborted||!peers.get(id)?.hello)return;
+        const grant=verifyHistoryGrant(raw,o.roomId,o.sourceKey,historyNow(),p.request);
+        if(!active()||historyPending!==p)return;
+        while(receivedGrants.size>=8){const oldest=receivedGrants.keys().next().value;if(oldest===undefined)break;receivedGrants.delete(oldest)}
+        historyPending=undefined;clearTimer(p.timer);p.signal.removeEventListener('abort',p.abort);
+        receivedGrants.set(grant.nonce,{grant,sourcePeer:id});p.resolve(grant);
+    };
+    const receiveHistoryUnavailable=(id:string,raw:unknown)=>{const p=historyPending;if(!p||p.signal.aborted||!peers.get(id)?.hello)return;verifyHistoryUnavailable(raw,o.roomId,o.sourceKey,historyNow(),p.request);if(!active()||historyPending!==p)return;historyPending=undefined;clearTimer(p.timer);p.signal.removeEventListener('abort',p.abort);p.reject(new AudioHistoryGone())};
+    const requestAudioHistory=(raw:HistoryQuery,signal:AbortSignal)=>{
+        if(!active()||historyPending||signal.aborted)return Promise.reject(new PeerFetchUnavailable('History request unavailable'));
+        expireHistory();const query=validateHistoryQuery(raw),request:HistoryRequest={type:'live-audio-history-request',version:1,requester:o.selfId,nonce:randomKey(),query};
+        return new Promise<HistoryGrant>((resolve,reject)=>{
+            const abort=()=>cancelHistory('History request cancelled');const timer=setTimer(()=>cancelHistory('History request timed out'),5000);
+            historyPending={request,resolve,reject,timer,abort,signal};signal.addEventListener('abort',abort,{once:true});
+            if(signal.aborted){abort();return}let sent=false;for(const [id,p] of peers)if(p.hello&&p.connected)sent=historyOut(id,request,historyNow()+5000)||sent;
+            if(!sent)cancelHistory('History source unavailable');
+        });
+    };
+    const fetchAudioHistory=async(raw:HistoryGrant,descriptor:ObjectDescriptorV2,signal:AbortSignal)=>{
+        expireHistory();const grant=verifyHistoryGrant(raw,o.roomId,o.sourceKey,historyNow()),permission=receivedGrants.get(grant.nonce);
+        if(!permission||!same(permission.grant,grant)||grant.requester!==o.selfId||!active()||signal.aborted)throw new PeerFetchUnavailable('History permission unavailable');
+        const list=historyDescriptors(grant),d=[list.init,...list.media].find(x=>sameDescriptor(x,descriptor));
+        if(!d||fetchLeases>=MAX_FETCH_LEASES||fetchLeaseBytes+d.lengthBytes>MAX_FETCH_LEASE_BYTES)throw new PeerFetchUnavailable('History object unavailable');
+        const controller=new AbortController(),deadline=Math.min(grant.expiresAtMs,historyNow()+FETCH_LEASE_MS),p=peers.get(permission.sourcePeer);
+        const valid=()=>active()&&receivedGrants.get(grant.nonce)===permission&&historyNow()<deadline&&peers.get(permission.sourcePeer)===p&&!!p?.hello;
+        const cancellation:FetchCancellation={valid};const cancel=()=>{cancellation.reason='cancel';controller.abort()},expire=()=>{cancellation.reason='deadline';controller.abort()};
+        fetchLeases++;fetchLeaseBytes+=d.lengthBytes;fetchControllers.set(controller,cancellation);signal.addEventListener('abort',cancel,{once:true});const timer=setTimer(expire,Math.max(0,deadline-historyNow()));
+        try{if(signal.aborted)cancel();const bytes=await engine.fetch({...d,track:'audio'},[permission.sourcePeer],controller.signal);if(!valid()||controller.signal.aborted)throw new PeerFetchUnavailable('History permission expired');return bytes}
+        catch(error){if(cancellation.reason==='deadline'&&isCleanPeerFetchAbort(error))throw new PeerFetchUnavailable('History fetch timed out');throw error}
+        finally{clearTimer(timer);signal.removeEventListener('abort',cancel);fetchControllers.delete(controller);fetchLeases--;fetchLeaseBytes-=d.lengthBytes}
+    };
     const authorizedHash = (hash: string) => {
         const legacy = usableLegacy();
         if (legacy && [legacy.init, ...legacy.media].some(d => d.infoHash === hash)) return true;
         return (['aac96', 'aac48mono'] as const).some(p => { const h = currentRendition(p); return !!h && (h.init[1] === hash || h.media.some(d => d[4] === hash)); });
     };
     const engine = createObjectPeerEngine({ sharedSender: o.sharedSender, selfId: o.selfId, roomId: o.roomId, iceServers: o.iceServers, maxObjectBytes: 2 * 1024 * 1024, maxCacheBytes: 8 * 1024 * 1024, cacheTtlMs: 30000, expireInit: false, cacheEviction: 'media-first', pieceWindow: 4,
-        canServe: () => active() && (!!o.privateKey || o.canForward()), canServeHash: hash => authorizedHash(hash), onDelivery: o.onDelivery,
+        canServe: () => active() && (!!o.privateKey || o.canForward()), canServeHash: (hash,id) => authorizedHash(hash) || historyAllowed(hash,id), authorizeObject: async (hash,id)=>authorizedHash(hash)||historyAllowed(hash,id), loadObject: async (hash,id)=>historyAllowed(hash,id)?historyArchive.load(hash):undefined, onDelivery: o.onDelivery,
         sendSignal: (id, signal, current) => { if (!active() || !peers.get(id)?.hello || current && !current() || !send(id, { type: 'live-audio-signal', version: 1, round: peers.get(id)!.round, signal }))
             throw Error('Audio signal could not be queued'); },
         onState: (id, state) => { const p = peers.get(id); if (!p)
@@ -364,6 +432,7 @@ export function createLiveAudioRoom(o: Options) {
             if (!active() || !peers.has(id) || enc.encode(raw).length > 4096)
                 return false;
             const m = JSON.parse(raw);
+            if (m.type === 'live-audio-history-request' || m.type === 'live-audio-history-grant' || m.type === 'live-audio-history-unavailable') { expireHistory(); return !!peers.get(id)?.hello && (outbound.get(JSON.stringify([id,raw]))??0)>historyNow(); }
             if (m.type === 'live-audio-hello')
                 return exact(m, ['type', 'version']) && m.version === 1;
             if (m.type === 'live-audio-signal')
@@ -400,6 +469,9 @@ export function createLiveAudioRoom(o: Options) {
                 return true;
             try { o.onControlReceived?.(enc.encode(raw).length); } catch { }
             try {
+                if (m.type === 'live-audio-history-request' && p.hello) { receiveHistoryRequest(id,m); return true; }
+                if (m.type === 'live-audio-history-grant' && p.hello) { receiveHistoryGrant(id,m); return true; }
+                if (m.type === 'live-audio-history-unavailable' && p.hello) { receiveHistoryUnavailable(id,m); return true; }
                 if (m.type === 'live-audio-hello' && exact(m, ['type', 'version']) && m.version === 1) {
                     if (!p.hello) {
                         p.hello = true;
@@ -502,6 +574,7 @@ export function createLiveAudioRoom(o: Options) {
                 if (!active() || fence !== generation)
                     throw Error('Audio capture replaced');
                 const d: ObjectDescriptorV2 = { ...wire, ...timing };
+                try { historyArchive.add('legacy',epoch,epoch,owned.mapping,d,owned.bytes); if(o.enableRenditions)historyArchive.add('aac96',epoch,epoch,owned.mapping,d,owned.bytes); } catch {/* Archive pressure must not stop live publication. */}
                 if (owned.kind === 'init')
                     init = d;
                 else {
@@ -543,6 +616,7 @@ export function createLiveAudioRoom(o: Options) {
                 if (!active() || fence !== generation) throw Error('Audio capture replaced');
                 const d: ObjectDescriptorV2 = {...wire, ...timing};
                 publisher.add(profile, d, owned.mapping);
+                try { historyArchive.add(profile,epoch,lowEpoch,owned.mapping,d,owned.bytes); } catch {/* Optional history never owns live capture. */}
                 return d;
             })();
             lowOperations.add(operation);
@@ -560,9 +634,10 @@ export function createLiveAudioRoom(o: Options) {
             return; if (finishing)
             throw Error('Audio source is busy'); finishing = true; const fence = generation; await publishingDone; if (active() && fence === generation)
             { await announce(state); if (!active() || fence !== generation) return; try { publisher?.finish('aac96', state); } catch (error) { try { o.onRenditionError?.('aac96', error); } catch { } } } },
+        requestAudioHistory, fetchAudioHistory,
         fetch(d: ObjectDescriptorV2, signal?: AbortSignal) { return fetchObject(d, signal); },
         fetchRendition(profile: AudioRenditionProfile, d: ObjectDescriptorV2, signal?: AbortSignal) { return fetchObject(d, signal, profile); },
-        tick() { if (head && head.expiresAtMs <= now() && !expired) {
+        tick() { expireHistory(); if (head && head.expiresAtMs <= now() && !expired) {
             expired = true;
             generation++;
             abortInvalidFetches('deadline');
@@ -587,8 +662,8 @@ export function createLiveAudioRoom(o: Options) {
         async whenRenditionsSettled() { await Promise.allSettled([...lowOperations]); return publisher ? publisher.whenSettled() : {pendingOperations: 0, pendingTimers: 0}; },
         stats() { const last = head?.media.at(-1), m = head?.map; return { ...engine.stats(), peers: peers.size, pending, pendingBytes, headAgeMs: head ? Math.max(0, now() - head.issuedAtMs) : -1, commonEdgeMs: last && m ? 1000 * (m.firstCommonTicks / m.commonTimescale + (last.startTicks + last.durationTicks - m.firstPtsTicks) / m.timescale) : null }; },
         forgetPeer(id: string) { const p = peers.get(id); if (p)
-            { p.generation++; if (p.headReplyTimer !== undefined) clearTimer(p.headReplyTimer); clearRenditionReplies(p); } peers.delete(id); subscriptions.remove(id); engine.closePeer(id); notify(); },
+            { historyRate.delete(id);for(const [key,v] of issued)if(v.peer===id)issued.delete(key);for(const [key,v] of receivedGrants)if(v.sourcePeer===id)receivedGrants.delete(key); p.generation++; if (p.headReplyTimer !== undefined) clearTimer(p.headReplyTimer); clearRenditionReplies(p); } peers.delete(id); subscriptions.remove(id); engine.closePeer(id); notify(); },
         close() { if (closed)
-            return; closed = true; generation++; abortFetches(); publisher?.close(); renditionHeads?.close(); subscriptions.close(); head = undefined; recording = undefined; retiredRecordings.clear(); retained.clear(); for (const p of peers.values()) { if (p.headReplyTimer !== undefined) clearTimer(p.headReplyTimer); clearRenditionReplies(p); } peers.clear(); engine.close(); notify(); }
+            return; closed = true; generation++; abortFetches(); cancelHistory('Audio room closed');issued.clear();outbound.clear();seenRequests.clear();historyRate.clear();receivedGrants.clear();historyArchive.close(); publisher?.close(); renditionHeads?.close(); subscriptions.close(); head = undefined; recording = undefined; retiredRecordings.clear(); retained.clear(); for (const p of peers.values()) { if (p.headReplyTimer !== undefined) clearTimer(p.headReplyTimer); clearRenditionReplies(p); } peers.clear(); engine.close(); notify(); }
     };
 }

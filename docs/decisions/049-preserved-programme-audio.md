@@ -293,3 +293,21 @@ qualified default application path. Existing recorded-audio cards, room source
 replacement, signed-window repair, automatic smaller-profile migration, actual
 native completion and private P2P delivery still need application integration
 and qualification. The public application has not been switched to this bridge.
+
+
+The R25 candidate connects this receiver/player to private-room Programme
+ownership and adds recorded-audio reservations. Fresh requester-scoped audio
+repair and same-room transport lifetime are described in
+[ADR 050](050-audio-history-repair.md). Source checks remain separate from the
+new application's native/P2P qualification and public deployment.
+
+Natural completion now signals native EOS after the complete verified source
+has been queued, propagates asynchronous native errors, and commits the final
+heard position before a pause revokes output permission. Ordinary underrun at
+the final decoded buffer endpoint waits for more media. Terminal source-clock
+coordinates can be canonicalised only after authenticated completion, native
+EOS and the actual decoded endpoint agree, within one authenticated track/common
+tick capped at 125 microseconds. This does not seek the native clock or claim
+physical hearing. IEEE-754 roundoff near the saved cursor has a much smaller
+bounded comparison; larger unconfirmed progress still fails and retains data.
+Native evidence for these cases remains required.

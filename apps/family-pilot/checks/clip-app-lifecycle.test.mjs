@@ -69,7 +69,7 @@ test('app startup and room leave preserve validated policy without renewing spen
 });
 test('cancel while picker is pending stops late returned tracks and never starts publisher',async()=>{const f=await fixture(),pending=f.api.recordClip();f.elements('clip-cancel').onclick();f.gate.resolve(f.stream);await pending;assert.equal(f.track.readyState,'ended');assert.equal(f.options,undefined);assert.equal(f.api.capture(),undefined)});
 test('capture-ended during active recording releases tracks and clears UI ownership',async()=>{const f=await fixture(),pending=f.api.recordClip();f.gate.resolve(f.stream);await pending;assert.ok(f.api.capture());f.options.onState('capture-ended','Capture stopped');assert.equal(f.track.readyState,'ended');assert.equal(f.api.capture(),undefined);assert.equal(f.elements('clip-status').textContent,'Capture stopped')});
-test('cancel selected download aborts only its operation',async()=>{const f=await fixture();let signal;f.api.connect();const card={clipId:'id',expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.available=()=>1;f.room.download=(id,s)=>{signal=s;return new Promise((resolve,reject)=>s.addEventListener('abort',()=>reject(s.reason),{once:true}))};f.api.request('id','get');await tick();assert.equal(signal.aborted,false);f.elements('clip-download-cancel').onclick();await tick();assert.equal(signal.aborted,true);assert.match(f.elements('clip-status').textContent,/Download cancelled/)});
+test('cancel selected download aborts only its operation',async()=>{const f=await fixture();let signal;f.api.connect();const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.available=()=>1;f.room.download=(id,s)=>{signal=s;return new Promise((resolve,reject)=>s.addEventListener('abort',()=>reject(s.reason),{once:true}))};f.api.request('id','get');await tick();assert.equal(signal.aborted,false);f.elements('clip-download-cancel').onclick();await tick();assert.equal(signal.aborted,true);assert.match(f.elements('clip-status').textContent,/Download cancelled/)});
 test('capture ends during publisher preparation and late publisher is stopped',async()=>{const f=await fixture(),gate=defer();let stopped=0,options;globalThis.__clip.start=async(s,o)=>{options=o;return gate.promise};const pending=f.api.recordClip();f.gate.resolve(f.stream);await tick();options.onState('capture-ended','Capture stopped');gate.resolve({stop:async()=>{stopped++}});await pending;assert.equal(f.track.readyState,'ended');assert.equal(f.api.capture(),undefined);assert.equal(stopped,1)});
 test('an overdue capture callback stops tracks and cannot emit another fragment',async()=>{const f=await fixture(),pending=f.api.recordClip();f.gate.resolve(f.stream);await pending;f.api.capture().startedAt=performance.now()-180001;await assert.rejects(f.options.onObject({bytes:new Uint8Array([1])}),/three minutes/);assert.equal(f.track.readyState,'ended');assert.equal(f.options.signal.aborted,true);f.elements('clip-cancel').onclick()});
 
@@ -107,7 +107,7 @@ test('transient room A teardown preserves copies until a different room is joine
 test('fresh page resets opt-in and unjoined checkbox cannot open storage',async()=>{const f=await fixture({checkedBefore:true});let opens=0;f.room.enableStorage=async()=>{opens++};const box=f.elements('clip-storage-opt-in');assert.equal(box.checked,false);box.checked=true;box.onchange();await tick();assert.equal(opens,0);assert.equal(box.checked,false);f.api.authenticate();box.checked=true;box.onchange();await tick();assert.equal(opens,1)});
 test('failed delete reports failure instead of claiming success',async()=>{const f=await fixture();f.api.authenticate();f.room.deleteStorage=async()=>{throw Error('blocked')};f.elements('clip-storage-delete').onclick();await tick();assert.match(f.elements('clip-storage-status').textContent,/Could not delete/)});
 
-test('hiding a focused clip player moves focus to Latest without moving unrelated focus',async()=>{const f=await fixture(),video=f.elements('clip-player'),latest=f.elements('timeline-latest'),other=f.elements('chat-text');f.api.connect();const card={clipId:'id',expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];latest.focus=()=>{document.activeElement=latest};f.api.request('id','play');await tick();document.activeElement=video;f.api.clearClipPlayer();assert.equal(document.activeElement,latest);f.api.request('id','play');await tick();document.activeElement=other;f.api.clearClipPlayer();assert.equal(document.activeElement,other)});
+test('hiding a focused clip player moves focus to Latest without moving unrelated focus',async()=>{const f=await fixture(),video=f.elements('clip-player'),latest=f.elements('timeline-latest'),other=f.elements('chat-text');f.api.connect();const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];latest.focus=()=>{document.activeElement=latest};f.api.request('id','play');await tick();document.activeElement=video;f.api.clearClipPlayer();assert.equal(document.activeElement,latest);f.api.request('id','play');await tick();document.activeElement=other;f.api.clearClipPlayer();assert.equal(document.activeElement,other)});
 test('Leave from focused clip player moves focus out of the hidden session',async()=>{const f=await fixture(),video=f.elements('clip-player'),latest=f.elements('timeline-latest'),join=f.elements('join');latest.focus=()=>{document.activeElement=latest};join.focus=()=>{document.activeElement=join};document.activeElement=video;await f.api.leave();assert.equal(document.activeElement,join)});
 
 test('explicit Leave button focus moves to Join before its panel is hidden',async()=>{const f=await fixture(),leave=f.elements('leave'),panel=f.elements('session-panel'),join=f.elements('join');panel.contains=node=>node===leave;join.focus=()=>{document.activeElement=join};document.activeElement=leave;await f.api.leave(false,true);assert.equal(document.activeElement,join)});
@@ -129,7 +129,7 @@ test('cancel download pauses automatic clips without changing picture consent',a
 // These controlled pause events verify intent state; actual trusted sound/frames are checked in the browser fixture.
 test('enabling sound keeps an explicitly paused clip paused until Play',async()=>{
  const f=await fixture(),video=f.elements('clip-player');f.api.connect();
- const card={clipId:'id',expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];
+ const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];
  let plays=0;video.play=()=>{plays++;video.paused=false;return Promise.resolve()};
  f.api.request('id','play');await tick();video.pause();video.dispatchEvent(new Event('pause'));
  assert.equal(f.api.userPaused(),true);const before=plays;f.elements('stream-sound').onclick();
@@ -138,7 +138,7 @@ test('enabling sound keeps an explicitly paused clip paused until Play',async()=
 });
 test('paused intent survives reconnect and enabling sound cannot restart fetching',async()=>{
  const f=await fixture(),video=f.elements('clip-player');f.api.connect();
- const card={clipId:'id',expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1}};f.room.list=()=>[card];let fetched=0;f.room.available=()=>1;f.room.download=async()=>{fetched++;return [Uint8Array.of(1)]};
+ const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1}};f.room.list=()=>[card];let fetched=0;f.room.available=()=>1;f.room.download=async()=>{fetched++;return [Uint8Array.of(1)]};
  f.elements('watch-start').onclick();await tick();assert.equal(fetched,1);video.pause();video.dispatchEvent(new Event('pause'));assert.equal(f.api.userPaused(),true);
  await f.api.leave(true);f.api.prepare();f.api.connect();f.api.reattach();
  const before=fetched;f.elements('stream-sound').onclick();await tick();
@@ -205,7 +205,7 @@ test('app keeps publication failure visible across later speech-recognition stat
 // Geometry and visible frames are verified separately by the native card-stream fixture.
 test('enabling sound returns to ready media while mute and explicit pause preserve reading position',async()=>{
  const f=await fixture(),video=f.elements('clip-player');f.api.connect();
- const card={clipId:'id',expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];
+ const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];
  f.api.request('id','play');await tick();let reveals=0;f.api.stage.reveal=()=>reveals++;
  video.muted=true;f.elements('stream-sound').onclick();assert.equal(reveals,1);assert.equal(video.muted,true,'sound control never unmutes earlier video');
  f.elements('stream-sound').onclick();assert.equal(reveals,1);assert.equal(video.muted,true);
@@ -242,8 +242,8 @@ test('no audio, unsupported devices, opt-out and non-host never start model prep
 
 test('automatic video waiting selects matching audio; global sound preserves a user pause',async()=>{
  const f=await fixture({defaults:true}),state=globalThis.__clip,audio=f.elements('clip-audio-player'),video=f.elements('clip-player');f.api.connect();
- const clip={clipId:'id',expiresAtMs:Date.now()+60000,totalBytes:3*1024*1024,manifest:{lengthBytes:1}};
- const asset={clipId:'id',signature:'sig',issuedAtMs:Date.now(),expiresAtMs:clip.expiresAtMs,audioDescriptor:{lengthBytes:3}};
+ const clip={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:3*1024*1024,manifest:{lengthBytes:1}};
+ const asset={clipId:'id',durationMs:30000,signature:'sig',issuedAtMs:Date.now(),expiresAtMs:clip.expiresAtMs,audioDescriptor:{lengthBytes:3}};
  f.room.list=()=>[clip];f.room.available=()=>1;let videoCalls=0;f.room.download=async()=>{videoCalls++;return [Uint8Array.of(1)]};
  state.assets.list=()=>[asset];state.assets.available=()=>1;let audioCalls=0,localArg;state.assets.download=async(_id,_signal,local)=>{audioCalls++;localArg=local;return Uint8Array.of(1,2,3)};
  let plays=0;audio.play=()=>{plays++;audio.paused=false;return Promise.resolve()};
@@ -256,11 +256,11 @@ test('app forwards guarded local-only flags to picture, audio and video rooms',a
  const f=await fixture({defaults:true}),state=globalThis.__clip;f.api.connect();let pictureLocal,audioLocal,videoLocal;
  state.stills.download=async(_id,_signal,local)=>{pictureLocal=local;return Uint8Array.of(1)};
  await state.pictureContext.download('id',new AbortController().signal,true);assert.equal(pictureLocal,true);
- const card={clipId:'id',signature:'sig',expiresAtMs:Date.now()+60000,issuedAtMs:Date.now(),audioDescriptor:{lengthBytes:3}};
+ const card={clipId:'id',durationMs:30000,signature:'sig',expiresAtMs:Date.now()+60000,issuedAtMs:Date.now(),audioDescriptor:{lengthBytes:3}};
  state.assets.list=()=>[card];state.assets.has=()=>true;state.assets.download=async(_id,_signal,local)=>{audioLocal=local;return Uint8Array.of(1,2,3)};
  // Automatic fallback requires active live intent, even when no live audio is available.
  f.elements('watch-start').onclick();assert(f.api.audioPlayer.selectAutomatic('id'));await tick();assert.equal(audioLocal,true);f.api.audioPlayer.stop();
- const clip={clipId:'video',expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1}};f.room.list=()=>[clip];f.room.has=()=>true;f.room.download=async(_id,_signal,_progress,local)=>{videoLocal=local;return [Uint8Array.of(1)]};
+ const clip={clipId:'video',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1}};f.room.list=()=>[clip];f.room.has=()=>true;f.room.download=async(_id,_signal,_progress,local)=>{videoLocal=local;return [Uint8Array.of(1)]};
  f.elements('watch-start').onclick();for(let i=0;i<4;i++)await tick();assert.equal(videoLocal,true);
 });
 
@@ -273,15 +273,15 @@ test('preparation failure then Leave cancels retry; late source work stays cance
 
 test('manual video ownership and its user pause prevent automatic audio interruption',async()=>{
  const f=await fixture({defaults:true}),state=globalThis.__clip;f.api.connect();
- const clip={clipId:'id',expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1}};f.room.list=()=>[clip];f.room.available=()=>1;f.room.download=async()=>[Uint8Array.of(1)];
- state.assets.list=()=>[{clipId:'id',signature:'s',issuedAtMs:Date.now(),expiresAtMs:clip.expiresAtMs,audioDescriptor:{lengthBytes:3}}];state.assets.available=()=>1;let calls=0;state.assets.download=async()=>{calls++;return Uint8Array.of(1,2,3)};
+ const clip={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1}};f.room.list=()=>[clip];f.room.available=()=>1;f.room.download=async()=>[Uint8Array.of(1)];
+ state.assets.list=()=>[{clipId:'id',durationMs:30000,signature:'s',issuedAtMs:Date.now(),expiresAtMs:clip.expiresAtMs,audioDescriptor:{lengthBytes:3}}];state.assets.available=()=>1;let calls=0;state.assets.download=async()=>{calls++;return Uint8Array.of(1,2,3)};
  f.api.request('id','play');await tick();f.api.adaptStreamMedia();assert.equal(calls,0);
  const video=f.elements('clip-player');video.pause();video.dispatchEvent(new Event('pause'));assert(f.api.userPaused());f.api.adaptStreamMedia();await tick();assert.equal(calls,0);assert(f.api.userPaused());
 });
 
 test('model readiness for source B cannot enqueue an earlier source A clip',async()=>{
  const f=await fixture(),state=globalThis.__clip,signalA=new AbortController().signal,signalB=new AbortController().signal;
- const oldCard={clipId:'old',signature:'old',expiresAtMs:Date.now()+60000};f.room.publish=async()=>oldCard;f.room.list=()=>[oldCard];
+ const oldCard={clipId:'old',durationMs:30000,signature:'old',expiresAtMs:Date.now()+60000};f.room.publish=async()=>oldCard;f.room.list=()=>[oldCard];
  f.api.changeTranscriptSource({track:{readyState:'live'},startedAt:0,signal:signalA});await f.api.publishClip('A',[],1000,signalA);
  state.captionJobs.length=0;f.elements('clip-caption-opt-in').checked=true;
  f.api.changeTranscriptSource({track:{readyState:'live'},startedAt:1000,signal:signalB});await tick();assert.deepEqual(state.captionJobs,[]);
@@ -291,11 +291,11 @@ test('global stream pause preserves audio selection and automatic video preferen
  const f=await fixture({defaults:true}),state=globalThis.__clip,audio=f.elements('clip-audio-player');f.api.connect();
  audio.play=()=>{audio.paused=false;audio.ended=false;audio.dispatchEvent(new Event('play'));return Promise.resolve()};
  audio.pause=()=>{if(!audio.paused){audio.paused=true;audio.dispatchEvent(new Event('pause'))}};
- const expiry=Date.now()+60000,asset={clipId:'audio',signature:'a',issuedAtMs:Date.now(),expiresAtMs:expiry,audioDescriptor:{lengthBytes:3}};
+ const expiry=Date.now()+60000,asset={clipId:'audio',durationMs:30000,signature:'a',issuedAtMs:Date.now(),expiresAtMs:expiry,audioDescriptor:{lengthBytes:3}};
  let assets=[asset],clips=[];state.assets.list=()=>assets;state.assets.has=()=>true;state.assets.download=async()=>Uint8Array.of(1,2,3);
  f.room.list=()=>clips;f.room.available=()=>1;let fetches=0;f.room.download=async()=>{fetches++;return [Uint8Array.of(1)]};
  f.elements('watch-start').onclick();f.api.audioPlayer.select('audio');await tick();assert(f.api.audioPlayer.ownsPlayback);assert(f.api.viewer.held);
- clips=[{clipId:'video',issuedAtMs:Date.now(),expiresAtMs:expiry,totalBytes:1,manifest:{lengthBytes:1}}];f.api.renderClips();await tick();assert.equal(fetches,0);
+ clips=[{clipId:'video',durationMs:30000,issuedAtMs:Date.now(),expiresAtMs:expiry,totalBytes:1,manifest:{lengthBytes:1}}];f.api.renderClips();await tick();assert.equal(fetches,0);
  f.elements('watch-stop').onclick();assert.equal(f.api.programme().intent,'paused');assert(f.api.viewer.enabled);assert(f.api.viewer.held);assert(f.elements('stream-video-auto').checked);
  f.api.renderClips();await tick();assert.equal(fetches,0);
  f.elements('watch-start').onclick();assert(f.api.viewer.enabled);assert(f.api.viewer.held);await tick();assert.equal(fetches,0);
@@ -356,7 +356,7 @@ test('Retry does not restart preparation, starting or active recognizer, but wor
 
 for(const control of ['watch-start','audio-resume','stream-audio-jump'])test(`${control} explicitly rearms director for the next automatic audio end`,async()=>{
  const f=await fixture({defaults:true});f.api.connect();
- const now=Date.now(),asset={clipId:'audio',signature:'sig',issuedAtMs:now,expiresAtMs:now+60000,audioDescriptor:{lengthBytes:3}};
+ const now=Date.now(),asset={clipId:'audio',durationMs:30000,signature:'sig',issuedAtMs:now,expiresAtMs:now+60000,audioDescriptor:{lengthBytes:3}};
  f.api.assets.list=()=>[asset];f.api.assets.available=()=>1;f.api.assets.download=async()=>Uint8Array.of(1,2,3);
  const target=new Element();f.api.timelineView.directorCandidates=()=>[{key:'chat',kind:'chat',words:3,readable:true,version:'1'}];f.api.timelineView.directorTarget=()=>target;
  target.getBoundingClientRect=()=>({top:0,bottom:100,left:0,right:100,width:100,height:100});
@@ -379,7 +379,7 @@ test('actual app director refuses local coverage when neither side can fit its t
 });
 test('ordinary audio play, sound toggle and source change do not clear reader veto',async()=>{
  const f=await fixture({defaults:true});f.api.connect();
- const now=Date.now(),asset={clipId:'audio',signature:'sig',issuedAtMs:now,expiresAtMs:now+60000,audioDescriptor:{lengthBytes:3}};
+ const now=Date.now(),asset={clipId:'audio',durationMs:30000,signature:'sig',issuedAtMs:now,expiresAtMs:now+60000,audioDescriptor:{lengthBytes:3}};
  f.api.assets.list=()=>[asset];f.api.assets.available=()=>1;f.api.assets.download=async()=>Uint8Array.of(1,2,3);
  const target=new Element();f.api.timelineView.directorCandidates=()=>[{key:'chat',kind:'chat',words:3,readable:true,version:'1'}];f.api.timelineView.directorTarget=()=>target;
  window.innerHeight=844;window.getComputedStyle=()=>({overflowY:'visible'});document.defaultView=window;f.elements('room-timeline').ownerDocument=document;f.elements('room-timeline').closest=()=>null;
@@ -392,7 +392,7 @@ test('ordinary audio play, sound toggle and source change do not clear reader ve
 
 test('explicit clip Play resumes a selection after pause, while Get leaves pause in force',async()=>{
  const f=await fixture(),video=f.elements('clip-player');f.api.connect();
- const card={clipId:'id',expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];
+ const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];
  let plays=0;video.play=()=>{plays++;video.paused=false;return Promise.resolve()};
  f.api.request('id','play');await tick();assert.equal(plays,1);video.pause();video.dispatchEvent(new Event('pause'));assert(f.api.userPaused());
  f.api.request('id','get');await tick();assert.equal(plays,1);assert(f.api.userPaused());
@@ -409,7 +409,7 @@ test('expired paused live audio requests a rejoin before starting and holds opti
 });
 
 test('nearby picture pause freezes picture while preserving stream intent',async()=>{
- const f=await fixture(),video=f.elements('clip-player');f.api.connect();const card={clipId:'id',expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];
+ const f=await fixture(),video=f.elements('clip-player');f.api.connect();const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];
  let plays=0;video.play=()=>{plays++;video.paused=false;return Promise.resolve()};f.api.request('id','play');await tick();
  const button=f.elements('watch-pause-current');assert.equal(button.hidden,false);assert.equal(f.elements('audio-pause-current').hidden,true);
  button.onclick();await tick();assert.equal(f.api.programme().intent,'live','picture pause preserves stream intent');assert(video.paused);assert.equal(button.hidden,true);assert.equal(plays,1);
@@ -417,7 +417,7 @@ test('nearby picture pause freezes picture while preserving stream intent',async
 
 test('seeking a playing automatic video adopts the same token while preserving live intent',async()=>{
  const f=await fixture(),video=f.elements('clip-player');f.api.connect();video.duration=30;video.currentTime=0;video.seekable={length:1,start:()=>0,end:()=>30};
- const card={clipId:'id',expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1}};f.room.list=()=>[card];f.room.has=()=>true;f.room.download=async()=>[Uint8Array.of(1)];
+ const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1}};f.room.list=()=>[card];f.room.has=()=>true;f.room.download=async()=>[Uint8Array.of(1)];
  let plays=0;video.play=()=>{plays++;video.paused=false;return Promise.resolve()};f.api.addClip(card);f.api.renderClips();f.elements('watch-start').onclick();await tick();await tick();const before=f.api.programme();assert.equal(before.visual.playing,true);assert.equal(video.muted,true);assert.equal(before.selection.origin,'auto');const url=video.src;
  const slider=f.elements('video-seek');assert.equal(slider.disabled,false);slider.dispatchEvent(new Event('pointerdown'));slider.value='12';slider.dispatchEvent(new Event('input'));
  assert.equal(video.currentTime,12);assert.equal(video.src,url);assert.equal(plays,1);assert.equal(f.api.programme().visual.playing,true);assert.equal(video.muted,true);assert.equal(f.api.programme().selection.token,before.selection.token);assert.equal(f.api.programme().selection.origin,'manual');
@@ -425,29 +425,29 @@ test('seeking a playing automatic video adopts the same token while preserving l
 });
 test('seeking while paused does not start or unmute video',async()=>{
  const f=await fixture(),video=f.elements('clip-player');f.api.connect();video.duration=30;video.currentTime=0;video.seekable={length:1,start:()=>0,end:()=>30};
- const card={clipId:'id',expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];let plays=0;video.play=()=>{plays++;video.paused=false;return Promise.resolve()};
+ const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];let plays=0;video.play=()=>{plays++;video.paused=false;return Promise.resolve()};
  f.api.request('id','play');await tick();f.elements('watch-pause-current').onclick();await tick();const slider=f.elements('video-seek');slider.dispatchEvent(new Event('pointerdown'));slider.value='9';slider.dispatchEvent(new Event('input'));
  assert.equal(video.currentTime,9);assert.equal(plays,1);assert(video.paused);assert(video.muted);assert.equal(f.api.programme().intent,'live','picture-only pause preserves live intent');
 });
 
 test('seeking automatic audio retains ownership and holds later automatic video until Back to live',async()=>{
  const f=await fixture(),state=globalThis.__clip,audio=f.elements('clip-audio-player');f.api.connect();audio.duration=30;audio.currentTime=0;audio.seekable={length:1,start:()=>0,end:()=>30};
- const expiresAtMs=Date.now()+60000,asset={clipId:'sound',signature:'a',issuedAtMs:Date.now(),expiresAtMs,audioDescriptor:{lengthBytes:3}};
+ const expiresAtMs=Date.now()+60000,asset={clipId:'sound',durationMs:30000,signature:'a',issuedAtMs:Date.now(),expiresAtMs,audioDescriptor:{lengthBytes:3}};
  state.assets.list=()=>[asset];state.assets.has=()=>true;state.assets.download=async()=>Uint8Array.of(1,2,3);let videos=0;let cards=[];f.room.list=()=>cards;f.room.available=()=>1;f.room.download=async()=>{videos++;return [Uint8Array.of(1)]};
  f.elements('watch-start').onclick();assert(f.api.audioPlayer.selectAutomatic('sound'));await tick();await tick();const token=f.api.programme().selection.token;assert.equal(f.api.programme().owner,'audio');
  const slider=f.elements('audio-seek');slider.dispatchEvent(new Event('pointerdown'));slider.value='8';slider.dispatchEvent(new Event('input'));assert.equal(audio.currentTime,8);assert.equal(f.api.programme().selection.token,token);assert.equal(f.api.audioPlayer.origin,'manual');
- cards=[{clipId:'v',expiresAtMs,totalBytes:1,manifest:{lengthBytes:1}}];audio.ended=true;audio.dispatchEvent(new Event('ended'));await tick();await tick();assert.equal(videos,0);assert.equal(f.api.programme().intent,'manual');
+ cards=[{clipId:'v',durationMs:30000,expiresAtMs,totalBytes:1,manifest:{lengthBytes:1}}];audio.ended=true;audio.dispatchEvent(new Event('ended'));await tick();await tick();assert.equal(videos,0);assert.equal(f.api.programme().intent,'manual');
  f.elements('programme-back-live').onclick();await tick();await tick();assert.equal(videos,1);
 });
 
 test('explicit Resume stream releases a stopped manual audio hold',async()=>{
  const f=await fixture(),state=globalThis.__clip,audio=f.elements('clip-audio-player');f.api.connect();audio.duration=30;audio.currentTime=0;audio.seekable={length:1,start:()=>0,end:()=>30};
- const expiresAtMs=Date.now()+60000,asset={clipId:'sound',signature:'a',issuedAtMs:Date.now(),expiresAtMs,audioDescriptor:{lengthBytes:3}};state.assets.list=()=>[asset];state.assets.has=()=>true;state.assets.download=async()=>Uint8Array.of(1,2,3);let videos=0,cards=[];f.room.list=()=>cards;f.room.available=()=>1;f.room.download=async()=>{videos++;return [Uint8Array.of(1)]};
+ const expiresAtMs=Date.now()+60000,asset={clipId:'sound',durationMs:30000,signature:'a',issuedAtMs:Date.now(),expiresAtMs,audioDescriptor:{lengthBytes:3}};state.assets.list=()=>[asset];state.assets.has=()=>true;state.assets.download=async()=>Uint8Array.of(1,2,3);let videos=0,cards=[];f.room.list=()=>cards;f.room.available=()=>1;f.room.download=async()=>{videos++;return [Uint8Array.of(1)]};
  f.elements('watch-start').onclick();assert(f.api.audioPlayer.selectAutomatic('sound'));await tick();await tick();const slider=f.elements('audio-seek');slider.value='8';slider.dispatchEvent(new Event('input'));assert.equal(f.api.audioPlayer.origin,'manual');
- cards=[{clipId:'v',expiresAtMs,totalBytes:1,manifest:{lengthBytes:1}}];f.elements('audio-stop').onclick();await tick();assert.equal(videos,0);assert.equal(f.elements('audio-resume').hidden,true);f.elements('watch-start').onclick();await tick();await tick();assert.equal(videos,1);
+ cards=[{clipId:'v',durationMs:30000,expiresAtMs,totalBytes:1,manifest:{lengthBytes:1}}];f.elements('audio-stop').onclick();await tick();assert.equal(videos,0);assert.equal(f.elements('audio-resume').hidden,true);f.elements('watch-start').onclick();await tick();await tick();assert.equal(videos,1);
 });
 test('fullscreen aliases share sound and live navigation state',async()=>{
- const f=await fixture(),video=f.elements('clip-player');f.api.connect();video.duration=30;video.currentTime=0;video.seekable={length:1,start:()=>0,end:()=>30};const card={clipId:'id',expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];
+ const f=await fixture(),video=f.elements('clip-player');f.api.connect();video.duration=30;video.currentTime=0;video.seekable={length:1,start:()=>0,end:()=>30};const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];
  f.api.request('id','play');await tick();f.elements('video-sound').onclick();assert.equal(f.elements('stream-sound').getAttribute('aria-pressed'),'true');assert.equal(f.elements('video-sound').getAttribute('aria-pressed'),'true');assert.equal(f.elements('video-back-live').hidden,true);
  for(const id of ['stream-sound','video-sound','audio-sound'])assert.equal(f.elements(id).textContent,'Mute live sound');
  assert.equal(video.muted,true);
@@ -456,7 +456,7 @@ test('fullscreen aliases share sound and live navigation state',async()=>{
 test('sound aliases name paused earlier audio and do not resume it when toggled',async()=>{
  const f=await fixture(),state=globalThis.__clip,audio=f.elements('clip-audio-player');f.api.connect();
  audio.duration=30;audio.seekable={length:1,start:()=>0,end:()=>30};
- const asset={clipId:'sound',signature:'a',issuedAtMs:Date.now(),expiresAtMs:Date.now()+60000,audioDescriptor:{lengthBytes:3}};
+ const asset={clipId:'sound',durationMs:30000,signature:'a',issuedAtMs:Date.now(),expiresAtMs:Date.now()+60000,audioDescriptor:{lengthBytes:3}};
  state.assets.list=()=>[asset];state.assets.has=()=>true;state.assets.download=async()=>Uint8Array.of(1,2,3);
  f.elements('watch-start').onclick();
  f.api.audioPlayer.select('sound');await tick();await tick();audio.currentTime=8;
@@ -473,7 +473,7 @@ test('sound aliases name paused earlier audio and do not resume it when toggled'
 });
 
 test('failed playback reports unavailable rather than finished',async()=>{
- const f=await fixture(),video=f.elements('clip-player');f.api.connect();video.duration=30;video.seekable={length:1,start:()=>0,end:()=>30};const card={clipId:'id',expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];f.api.addClip(card);f.api.renderClips();f.api.request('id','play');await tick();video.error={code:3};video.dispatchEvent(new Event('error'));await tick();assert.equal(f.api.programme().selection.finishReason,'error');assert.match(f.elements('video-programme-position').textContent,/unavailable/i);
+ const f=await fixture(),video=f.elements('clip-player');f.api.connect();video.duration=30;video.seekable={length:1,start:()=>0,end:()=>30};const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];f.api.addClip(card);f.api.renderClips();f.api.request('id','play');await tick();video.error={code:3};video.dispatchEvent(new Event('error'));await tick();assert.equal(f.api.programme().selection.finishReason,'error');assert.match(f.elements('video-programme-position').textContent,/unavailable/i);
 });
 
 
@@ -496,13 +496,13 @@ test('finished manual highlight can leave for ended stream without replaying liv
 });
 
 test('first automatic ready video is mounted in its card without another render or head',async()=>{
- const f=await fixture(),video=f.elements('clip-player');f.api.connect();const card={clipId:'first',expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1}};f.room.list=()=>[card];f.room.has=()=>true;f.room.download=async()=>[Uint8Array.of(1)];
+ const f=await fixture(),video=f.elements('clip-player');f.api.connect();const card={clipId:'first',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1}};f.room.list=()=>[card];f.room.has=()=>true;f.room.download=async()=>[Uint8Array.of(1)];
  let interlude=true;Object.defineProperty(f.api.director,'waiting',{configurable:true,get:()=>interlude});f.api.addClip(card);f.api.renderClips();f.elements('watch-start').onclick();await tick();await tick();assert.equal(f.api.viewer.readyAutomatic,true,'verified video waits during interlude');assert(!video.src);
  const target=f.api.timelineView.mediaTarget({clipId:'first'});assert(target,'card media target exists');interlude=false;f.api.viewer.wakeAutomatic();await tick();await tick();assert(video.src,'ready video has a source');assert.equal(f.elements('clip-playback').parent===target,true,'first ready video belongs to the visible card');
 });
 
 test('video status follows the next native playing event after a highlight ends',async()=>{
- const f=await fixture(),video=f.elements('clip-player');f.api.connect();f.api.setRole('viewer');const now=Date.now(),cards=['first','second'].map(clipId=>({clipId,expiresAtMs:now+60000,totalBytes:1,manifest:{lengthBytes:1}}));f.room.list=()=>cards;f.room.download=async()=>[Uint8Array.of(1)];
+ const f=await fixture(),video=f.elements('clip-player');f.api.connect();f.api.setRole('viewer');const now=Date.now(),cards=['first','second'].map(clipId=>({clipId,durationMs:30000,expiresAtMs:now+60000,totalBytes:1,manifest:{lengthBytes:1}}));f.room.list=()=>cards;f.room.download=async()=>[Uint8Array.of(1)];
  video.play=()=>{video.paused=false;return Promise.resolve()};f.api.request('first','play');await tick();video.currentSrc=video.src;video.readyState=4;video.dispatchEvent(new Event('playing'));video.ended=true;video.dispatchEvent(new Event('ended'));await tick();assert.match(f.elements('watch-status').textContent,/finished/i);
  video.ended=false;const start=defer();video.play=()=>{video.paused=false;return start.promise};f.api.request('second','play');await tick();assert.match(f.elements('watch-status').textContent,/prepar/i);assert.doesNotMatch(f.elements('watch-status').textContent,/playing/i);
  start.resolve();await tick();assert.doesNotMatch(f.elements('watch-status').textContent,/playing/i);assert.match(f.elements('programme-state').textContent,/waiting for playback/i);video.currentSrc='blob:old-source';video.dispatchEvent(new Event('playing'));assert.doesNotMatch(f.elements('watch-status').textContent,/playing/i);video.currentSrc=video.src;video.readyState=2;video.dispatchEvent(new Event('playing'));assert.doesNotMatch(f.elements('watch-status').textContent,/playing/i);video.readyState=4;video.dispatchEvent(new Event('playing'));assert.match(f.elements('watch-status').textContent,/playing/i);assert.match(f.elements('stream-status').textContent,/playing/i);assert.match(f.elements('programme-state').textContent,/Earlier clip playing/);video.readyState=4;video.paused=false;video.ended=false;for(const name of ['waiting','pause','ended','emptied','error']){video.dispatchEvent(new Event(name));assert.match(f.elements('watch-status').textContent,/playing/i,`${name} while current video remains playable`);assert.equal(f.api.programme().visual.playing,true)}video.readyState=2;video.dispatchEvent(new Event('waiting'));assert.doesNotMatch(f.elements('watch-status').textContent,/playing/i);video.readyState=4;video.dispatchEvent(new Event('playing'));assert.match(f.elements('watch-status').textContent,/playing/i);
@@ -526,7 +526,7 @@ test('Back to live rejoins an exhausted missing player even when stale display s
 test('Back retries a missing fatal player even when stalled display masks its error',()=>{const fPromise=fixture();return fPromise.then(f=>{f.api.connect();let joins=0,plays=0;const state={epochId:'epoch',positionExpired:false,joiningLatest:false,sourceState:'running',state:'waiting',failureClass:'unrecoverable',retryAttempts:3,retryExhausted:true,recordingId:null,receivedEdgeMs:null,stalled:true,bufferSeconds:0,native:undefined};f.api.setLiveAudioHarness({status:()=>state,rejoin(){joins++;return true},pause(){},play(){plays++;return Promise.resolve()},close(){}},{currentHead:()=>({}),close(){}});f.elements('programme-back-live').onclick();assert.equal(joins,1);assert.equal(plays,0)})});
 
 test('live sound recovery releases only automatic audio fallback, preserving manual audio',async()=>{
- const f=await fixture(),state=globalThis.__clip;f.api.connect();const expiresAtMs=Date.now()+60000,asset={clipId:'sound',signature:'a',issuedAtMs:Date.now(),expiresAtMs,audioDescriptor:{lengthBytes:3}};state.assets.list=()=>[asset];state.assets.has=()=>true;state.assets.download=async()=>Uint8Array.of(1,2,3);
+ const f=await fixture(),state=globalThis.__clip;f.api.connect();const expiresAtMs=Date.now()+60000,asset={clipId:'sound',durationMs:30000,signature:'a',issuedAtMs:Date.now(),expiresAtMs,audioDescriptor:{lengthBytes:3}};state.assets.list=()=>[asset];state.assets.has=()=>true;state.assets.download=async()=>Uint8Array.of(1,2,3);
  let live={epochId:'epoch',positionExpired:false,joiningLatest:false,sourceState:'running',state:'waiting',recordingId:null,stalled:true,bufferSeconds:0,native:undefined};const native={status:()=>live,pause(){},play(){return Promise.resolve()},close(){}};f.api.setLiveAudioHarness(native,{currentHead:()=>({}),close(){}});f.api.programmer().backToLive();f.elements('watch-start').onclick();assert(f.api.audioPlayer.selectAutomatic('sound'));await tick();await tick();assert.equal(f.api.audioPlayer.origin,'auto');
  live={...live,state:'ready',recordingId:'epoch',stalled:false,bufferSeconds:3,startReady:true,native:{state:'ready',buffered:[[0,3]]}};f.api.syncProgrammeLive();await tick();assert.equal(f.api.audioPlayer.ownsPlayback,false);assert.equal(f.api.programme().intent,'live');
  f.api.audioPlayer.select('sound');await tick();await tick();assert.equal(f.api.audioPlayer.origin,'manual');f.api.syncProgrammeLive();await tick();assert.equal(f.api.audioPlayer.origin,'manual');assert.equal(f.api.programme().intent,'manual');
@@ -578,7 +578,7 @@ test('Latest navigation retains the source and ownership of a manually chosen vi
  const previous=globalThis.HTMLElement;globalThis.HTMLElement=Element;
  try{
   const f=await fixture({testMode:true});f.api.connect();f.elements('watch-start').onclick();
-  const card={clipId:'manual',expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.has=()=>true;f.room.download=async()=>[Uint8Array.of(1)];
+  const card={clipId:'manual',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.has=()=>true;f.room.download=async()=>[Uint8Array.of(1)];
   f.api.request('manual','play');await tick();f.api.observeVideoScroll(100,0);
   const video=f.elements('clip-player'),source=video.src,selection=f.api.programme().selection;assert(source);assert.equal(f.api.viewer.ownership.origin,'manual');
   let plays=0;video.play=()=>{plays++;return Promise.resolve()};
@@ -590,7 +590,7 @@ test('Latest navigation retains the source and ownership of a manually chosen vi
 test('toolbar scroll, global pause, Latest and hidden document retain the automatic video and position',async()=>{
  const previous=globalThis.HTMLElement;globalThis.HTMLElement=Element;
  try{
-  const f=await fixture({testMode:true});f.api.connect();const card={clipId:'automatic',expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1}};
+  const f=await fixture({testMode:true});f.api.connect();const card={clipId:'automatic',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1}};
   f.room.list=()=>[card];f.room.has=()=>true;f.room.download=async()=>[Uint8Array.of(1)];f.api.addClip(card);f.api.renderClips();f.elements('watch-start').onclick();await tick();await tick();
   const video=f.elements('clip-player'),source=video.src;assert(source);video.currentTime=7;
   const target=f.api.timelineView.videoTargets().find(x=>x.id==='automatic');assert(target);target.element.getBoundingClientRect=()=>({top:-500,bottom:-200,left:0,right:100,width:100,height:300});
@@ -603,7 +603,7 @@ test('toolbar scroll, global pause, Latest and hidden document retain the automa
 });
 
 test('picture pause holds focus synchronously before the native pause event',async()=>{
- const f=await fixture();f.api.connect();const card={clipId:'automatic',expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1}};
+ const f=await fixture();f.api.connect();const card={clipId:'automatic',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1}};
  f.room.list=()=>[card];f.room.has=()=>true;f.room.download=async()=>[Uint8Array.of(1)];f.api.addClip(card);f.api.renderClips();f.elements('watch-start').onclick();await tick();await tick();
  const video=f.elements('clip-player');assert(video.src);assert.equal(f.api.videoFocusHeld(),false);
  f.elements('watch-pause-current').onclick();assert.equal(f.api.videoFocusHeld(),true);assert.equal(f.api.viewer.userPaused,false,'native pause event has not fired');

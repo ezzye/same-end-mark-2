@@ -42,7 +42,7 @@ export interface PeerOptions {
   onStats?: (stats: Record<string, number | string>) => void;
   onDelivery?: (event: PeerDeliveryObservation) => void;
   cacheEviction?: 'lru' | 'media-first';
-  maxObjectBytes?: number; maxCacheBytes?: number; cacheTtlMs?: number; expireInit?: boolean; canServeHash?: (hash:string)=>boolean; authorizeObject?: (hash:string)=>Promise<boolean>; loadObject?: (hash:string)=>Promise<{descriptor:ObjectDescriptor;bytes:Uint8Array}|undefined>;
+  maxObjectBytes?: number; maxCacheBytes?: number; cacheTtlMs?: number; expireInit?: boolean; canServeHash?: (hash:string,peerId:string)=>boolean; authorizeObject?: (hash:string,peerId:string)=>Promise<boolean>; loadObject?: (hash:string,peerId:string)=>Promise<{descriptor:ObjectDescriptor;bytes:Uint8Array}|undefined>;
 }
 /** Internal clip staging lease. Cached bytes are untrusted until reverified by the engine. */
 export interface ObjectResumeLease {

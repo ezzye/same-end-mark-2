@@ -1,3 +1,7 @@
+import {verifyAudioHead} from './live-audio-contract';
+import {verifyAudioRenditionHead} from './live-audio-rendition-contract';
+import {verifiedLegacyAudioView,verifiedRenditionAudioView} from './live-audio-view';
+import {AudioHistoryGone,historyDescriptors,validHistorySourceTime,verifyHistoryGrant,type HistoryGrant,type HistoryQuery,type HistoryRequest} from './live-audio-history-contract';
 import {createRetainedProgrammeAudio, RetainedAudioReservationExhausted, RetainedAudioCapacityWait} from './retained-programme-audio';
 import {PeerFetchUnavailable} from './peer-fetch-errors';
 import type {ObjectDescriptorV2} from './contracts-v2';
@@ -10,6 +14,8 @@ type Options = {
     fetch: (descriptor: ObjectDescriptorV2, signal: AbortSignal) => Promise<Uint8Array>;
     /** Return false to defer new fetches and uncommitted bytes without losing the ledger. */
     beforeReceive?: () => boolean;
+    history?: {requester:string;request:(query:HistoryQuery,signal:AbortSignal)=>Promise<HistoryGrant>;fetch:(grant:HistoryGrant,descriptor:ObjectDescriptorV2,signal:AbortSignal)=>Promise<Uint8Array>};
+    startAtSourceSeconds?: number;
     changed?: () => void;
 };
 const sameDescriptor = (a: ObjectDescriptorV2, b: ObjectDescriptorV2) =>
@@ -34,7 +40,12 @@ export function createRetainedAudioReceiver(options: Options) {
     let closed = false;
     let flight: Promise<void> | undefined;
     let abort: AbortController | undefined;
-    let generation = 0;
+    let generation = 0, suspended = false;
+    let transport={fetch:options.fetch,history:options.history};
+    let pendingHead:unknown, pendingView:ReturnType<typeof verifiedLegacyAudioView>|undefined, pendingSequence=0;
+    let grant:HistoryGrant|undefined, grantRequest:HistoryRequest|undefined;
+    let requestedInitial=false;
+    if(options.startAtSourceSeconds!==undefined&&!validHistorySourceTime(options.startAtSourceSeconds))throw Error('Invalid saved source position');
 
     function notify() {
         try { options.changed?.(); } catch { /* Observers do not own reception. */ }
@@ -65,20 +76,33 @@ export function createRetainedAudioReceiver(options: Options) {
         const current = descriptor.kind === 'init' ? head.init : head.media.find(item => item.sequence === descriptor.sequence);
         return !!current && sameDescriptor(current, descriptor);
     }
+    function inspectHead(raw:unknown){
+        const signed=(raw as any)?.type==='live-audio-head'?verifyAudioHead(raw,options.ledger.roomId,options.ledger.sourceKey,clock()):verifyAudioRenditionHead(raw,options.ledger.roomId,options.ledger.sourceKey,clock());
+        const view=signed.type==='live-audio-head'?verifiedLegacyAudioView(signed):verifiedRenditionAudioView(signed);
+        if(options.ledger.expectedProfile&&view.profile!==options.ledger.expectedProfile)throw Error('Audio profile differs from selected source');
+        return {signed,view};
+    }
     function updateHead(raw: unknown) {
-        if (closed) throw Error('Receiver closed');
+        if (closed || suspended) throw Error('Receiver unavailable');
         try {
-            const accepted = ledger.acceptHead(raw);
-            if (phase !== 'error' && !flight) phase = 'awaiting-media';
-            notify();
-            return accepted;
+            const inspected=inspectHead(raw),previous=ledger.currentHead();
+            if(pendingView?.state==='ended')throw Error('Audio terminal state changed');
+            if(pendingView&&(inspected.view.recordingId!==pendingView.recordingId||inspected.view.epochId!==pendingView.epochId||inspected.view.profile!==pendingView.profile))throw Error('Audio identity changed');
+            if(previous&&(inspected.view.recordingId!==previous.recordingId||inspected.view.epochId!==previous.epochId||inspected.view.profile!==previous.profile))throw Error('Audio identity changed');
+            if(pendingView&&inspected.signed.sequence<=pendingSequence)throw Error('Audio head replay');
+            if(transport.history&&options.startAtSourceSeconds!==undefined&&!requestedInitial&&!ledger.status().initRetained){if(inspected.view.state==='ended')ledger.observeTerminal(raw);pendingHead=JSON.parse(JSON.stringify(raw));pendingView=inspected.view;pendingSequence=inspected.signed.sequence;phase='awaiting-media';notify();return {recordingId:inspected.view.recordingId,epochId:inspected.view.epochId,profile:inspected.view.profile,firstSequence:inspected.view.media[0].sequence,lastSequence:inspected.view.media.at(-1)!.sequence};}
+            try {const accepted=ledger.acceptHead(raw);pendingHead=undefined;pendingView=undefined;pendingSequence=0;if(phase!=='error'&&!flight)phase='awaiting-media';notify();return accepted;}
+            catch(error){if(!transport.history||!(error instanceof Error)||error.message!=='Audio head gap')throw error;
+                if(inspected.view.state==='ended')ledger.observeTerminal(raw);pendingHead=JSON.parse(JSON.stringify(raw));pendingView=inspected.view;pendingSequence=inspected.signed.sequence;if(phase!=='error'&&!flight)phase='awaiting-media';notify();return {recordingId:inspected.view.recordingId,epochId:inspected.view.epochId,profile:inspected.view.profile,firstSequence:inspected.view.media[0].sequence,lastSequence:inspected.view.media.at(-1)!.sequence};}
         } catch (error) {
             if (error instanceof RetainedAudioReservationExhausted) throw error;
             const message = error instanceof Error ? error.message : String(error);
-            if (/Audio (identity changed|head gap|head regressed|terminal state changed|terminal short fragment|issued time regressed|source envelope|index capacity)|Retained audio capacity/.test(message)) fail(message);
+            if (/Audio (identity changed|head regressed|terminal state changed|terminal short fragment|issued time regressed|source envelope|index capacity)|Retained audio capacity/.test(message)||!transport.history&&/Audio head gap/.test(message)) fail(message);
             throw error;
         }
     }
+    function applyPendingHead(){if(!pendingHead||options.startAtSourceSeconds!==undefined&&!requestedInitial)return;try{ledger.acceptHead(pendingHead);pendingHead=undefined;pendingView=undefined;pendingSequence=0}catch(error){if(error instanceof RetainedAudioReservationExhausted)throw error;if(error instanceof Error&&(error.message==='Audio head gap'||/Invalid audio (head|rendition head)/.test(error.message)))return;throw error}}
+    function completeTerminal(){if(!ledger.completeObservedTerminal())return false;pendingHead=undefined;pendingView=undefined;pendingSequence=0;grant=undefined;grantRequest=undefined;phase='ended';detail='';notify();return true;}
     function chooseNext(): ObjectDescriptorV2 | undefined {
         const time = clock();
         const head = ledger.currentHead();
@@ -91,7 +115,7 @@ export function createRetainedAudioReceiver(options: Options) {
         const descriptor = sequence === null ? undefined : head.media.find(item => item.sequence === sequence);
         if (!descriptor) {
             if (sequence !== null && head.media.length && sequence < head.media[0].sequence)
-                fail('Authenticated audio gap');
+                {if(transport.history){phase='awaiting-media';detail='Recovering retained sound'}else fail('Authenticated audio gap');}
             else phase = head.state === 'ended' ? 'ended' : 'awaiting-media';
         }
         if (descriptor) {
@@ -111,8 +135,24 @@ export function createRetainedAudioReceiver(options: Options) {
         }
         return descriptor;
     }
+    async function repair(controller:AbortController,fence:number){
+        const history=transport.history,head=ledger.currentHead(),view=pendingView??head;if(!history||!view)return false;
+        let query:HistoryQuery;
+        if(options.startAtSourceSeconds!==undefined&&!requestedInitial&&!ledger.status().initRetained)query={profile:view.profile,recordingId:view.recordingId,epochId:view.epochId,sourceTimeSeconds:options.startAtSourceSeconds};
+        else {const next=ledger.status().nextSequence;if(next===null)return false;query={profile:view.profile,recordingId:view.recordingId,epochId:view.epochId,fromSequence:next};}
+        let result:HistoryGrant;try{result=await history.request(query,controller.signal)}catch(error){if(controller.signal.aborted||error instanceof AudioHistoryGone)throw error;throw new PeerFetchUnavailable('Retained audio history temporarily unavailable')}
+        if(closed||generation!==fence||controller.signal.aborted)return false;
+        const candidate=verifyHistoryGrant(result,options.ledger.roomId,options.ledger.sourceKey,clock());
+        const request:HistoryRequest={type:'live-audio-history-request',version:1,requester:history.requester,nonce:candidate.nonce,query};
+        verifyHistoryGrant(candidate,options.ledger.roomId,options.ledger.sourceKey,clock(),request);
+        if(options.beforeReceive?.()===false){phase='owner-wait';return false}
+        ledger.acceptRepair(candidate,request);grant=candidate;grantRequest=request;requestedInitial=true;applyPendingHead();return true;
+    }
+    function authorizedRepair(descriptor:ObjectDescriptorV2){
+        if(!grant||!grantRequest)return false;try{const g=verifyHistoryGrant(grant,options.ledger.roomId,options.ledger.sourceKey,clock(),grantRequest);const d=historyDescriptors(g);return [d.init,...d.media].some(x=>sameDescriptor(x,descriptor))}catch{return false}
+    }
     function tick() {
-        if (closed || flight || failed() || phase === 'ended') return;
+        if (closed || suspended || flight || failed() || phase === 'ended') return;
         try {
             if (clock() < retryAt) { phase = 'retry-wait'; return; }
         } catch (error) { fail(String(error)); return; }
@@ -131,18 +171,30 @@ export function createRetainedAudioReceiver(options: Options) {
                 // each network/digest await yields without creating a work queue.
                 for (let count = 0; count < 16; count++) {
                     if (closed || generation !== fence || failed()) return;
-                    const descriptor = chooseNext();
+                    if(options.beforeReceive?.()===false){phase='owner-wait';detail='Retained audio waiting for owner';return;}
+                    if(completeTerminal())return;
+                    applyPendingHead();
+                    if(completeTerminal())return;
+                    let descriptor=chooseNext(),useHistory=false;
+                    if(!descriptor&&!pendingHead&&ledger.currentHead()?.state==='ended'&&(!grant||!historyDescriptors(grant).media.some(d=>d.sequence===ledger.status().nextSequence)))return;
+                    if(transport.history&&(!descriptor||!authorized(descriptor))){
+                        const g=grant&&grantRequest&&authorizedRepair(historyDescriptors(grant).init)?historyDescriptors(grant):undefined;
+                        const next=ledger.status().nextSequence;
+                        descriptor=!ledger.status().initRetained?g?.init:g?.media.find(d=>d.sequence===next);
+                        if(!descriptor){if(!await repair(controller,fence))return;const nextGrant=grant&&historyDescriptors(grant);descriptor=!ledger.status().initRetained?nextGrant?.init:nextGrant?.media.find(d=>d.sequence===ledger.status().nextSequence);}
+                        useHistory=!!descriptor&&authorizedRepair(descriptor);
+                    }
                     if (!descriptor) return;
                     const selected = {...descriptor};
-                    if (!authorized(selected)) { phase = 'awaiting-head'; return; }
+                    if (!(useHistory?authorizedRepair(selected):authorized(selected))) { phase = 'awaiting-head'; return; }
                     if (options.beforeReceive?.() === false) { phase = 'owner-wait'; detail = 'Retained audio waiting for owner'; return; }
                     if (closed || generation !== fence || controller.signal.aborted || failed()) return;
-                    if (!authorized(selected)) { phase = 'awaiting-head'; return; }
-                    const bytes = await options.fetch({...selected}, controller.signal);
+                    if (!(useHistory?authorizedRepair(selected):authorized(selected))) { phase = 'awaiting-head'; return; }
+                    const bytes = useHistory ? await transport.history!.fetch(grant!,{...selected},controller.signal) : await transport.fetch({...selected}, controller.signal);
                     if (closed || generation !== fence || controller.signal.aborted || failed()) return;
                     if (options.beforeReceive?.() === false) { phase = 'owner-wait'; detail = 'Retained audio waiting for owner'; return; }
                     if (closed || generation !== fence || controller.signal.aborted || failed()) return;
-                    if (!authorized(selected)) {
+                    if (!(useHistory?authorizedRepair(selected):authorized(selected))) {
                         phase = 'awaiting-head';
                         detail = 'Fetched object no longer in the current signed head';
                         return;
@@ -152,11 +204,11 @@ export function createRetainedAudioReceiver(options: Options) {
                         await ledger.append(selected.sequence, bytes, () => {
                             if (closed || generation !== fence || controller.signal.aborted || failed()) return false;
                             if (options.beforeReceive?.() === false) { ownerBlocked = true; return false; }
-                            return !closed && generation === fence && !controller.signal.aborted && !failed() && authorized(selected);
+                            return !closed && generation === fence && !controller.signal.aborted && !failed() && (useHistory?authorizedRepair(selected):authorized(selected));
                         });
                     } catch (error) {
                         if (ownerBlocked && !closed && generation === fence) { phase = 'owner-wait'; detail = 'Retained audio waiting for owner'; return; }
-                        if (!closed && generation === fence && !authorized(selected)) {
+                        if (!closed && generation === fence && !(useHistory?authorizedRepair(selected):authorized(selected))) {
                             phase = 'awaiting-head';
                             detail = 'Fetched object no longer in the current signed head';
                             return;
@@ -164,6 +216,7 @@ export function createRetainedAudioReceiver(options: Options) {
                         throw error;
                     }
                     if (closed || generation !== fence || failed()) return;
+                    if(completeTerminal())return;
                     failures = 0;
                     retryAt = 0;
                     detail = '';
@@ -180,11 +233,8 @@ export function createRetainedAudioReceiver(options: Options) {
                 } else if (error instanceof PeerFetchUnavailable) {
                     failures++;
                     detail = 'Peer audio temporarily unavailable';
-                    if (failures >= 3) phase = 'error';
-                    else {
-                        try { retryAt = clock() + 1000 * 2 ** failures; phase = 'retry-wait'; }
-                        catch (clockError) { phase = 'error'; detail = String(clockError); }
-                    }
+                    if(!transport.history&&failures>=3)phase='error';else try { retryAt = clock() + Math.min(10000,1000 * 2 ** Math.min(failures,4)); phase = 'retry-wait'; }
+                    catch (clockError) { phase = 'error'; detail = String(clockError); }
                 } else {
                     phase = 'error';
                     detail = error instanceof Error ? error.message : String(error);
@@ -197,17 +247,27 @@ export function createRetainedAudioReceiver(options: Options) {
             }
         })();
     }
+    /** Fence and settle old transport work without closing the retained ledger. */
+    async function suspend(){
+        if(closed)throw Error('Receiver closed');if(!suspended){suspended=true;generation++;abort?.abort();}
+        while(flight)await flight;
+    }
+    function rebind(next:{fetch:Options['fetch'];history?:Options['history']}){
+        if(closed||!suspended||flight||typeof next.fetch!=='function')throw Error('Receiver is not settled for rebind');
+        transport={fetch:next.fetch,history:next.history};grant=undefined;grantRequest=undefined;suspended=false;
+        if(!failed()&&phase!=='ended')phase='awaiting-media';notify();
+    }
     function close() {
         if (closed) return;
         closed = true;
         generation++;
         phase = 'closed';
-        abort?.abort();
+        abort?.abort();pendingHead=undefined;pendingView=undefined;grant=undefined;grantRequest=undefined;
         ledger.close();
         notify();
     }
     return {
-        updateHead, tick,
+        updateHead, tick, suspend, rebind,
         begin: ledger.begin, advance: ledger.advance, previewReservation: ledger.previewReservation, reserve: ledger.reserve,
         release: ledger.release, read: ledger.read, replayPlan: ledger.replayPlan, availableJoinPoint: ledger.availableJoinPoint,
         status: () => ({phase, detail, failures, retryAt, inFlight: !!flight, ledger: ledger.status()}),
