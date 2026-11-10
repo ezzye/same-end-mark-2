@@ -10,7 +10,7 @@ import {readRenditionAssets} from './read-rendition-assets.mjs';
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 export function renderPagesIndex({template,controlOrigin,aiOrigin,appPath}) {
  if(!validOrigin(controlOrigin)||!validOrigin(aiOrigin)||!/^\/app-[a-f0-9]{16}\.js$/.test(appPath))throw Error('Invalid static page configuration');
- const policy="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; connect-src 'self' wss: "+[...new Set([controlOrigin,aiOrigin])].join(' ')+"; img-src 'self' data: blob:; base-uri 'none'; form-action 'self'";
+ const policy="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; connect-src 'self' wss: "+[...new Set([controlOrigin,aiOrigin])].join(' ')+"; img-src 'self' data: blob:; base-uri 'none'; form-action 'self'";
  const escape=s=>s.replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;').replaceAll('>','&gt;');
  const marker='<meta name="same-end-control-origin" content="">';if(template.split(marker).length!==2)throw Error('Control origin marker missing or duplicated');
  let html=template.replace(marker,`<meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="${escape(policy)}"><meta name="same-end-control-origin" content="${escape(controlOrigin)}">`);

@@ -306,11 +306,12 @@ function writeProgramme() {
 }
 let policyAudioEpoch:string|null=null;
 let syncingProgrammeAudio=false;
+let lastAudioQualityDecision: {atMs:number;profile:'aac96'|'aac48mono';reason:string;capacityBytesPerSecond:number|null}|undefined;
 function syncProgrammeLive(){
  if(role!=='viewer'||roomProfile!==CHAT_ROOM_PROFILE||syncingProgrammeAudio)return;syncingProgrammeAudio=true;
  try{
  const status=activeViewer()?.status(),buffered=status?.native?.buffered??[],recording=status?.recordingId??null,modern=modernAudio?.controller,details=modern?.status(),at=performance.now();
- if(recording!==policyAudioEpoch){policyAudioEpoch=recording;roomDelivery.current.resetLiveAudio();audioPolicy?.resetPath();audioControlCost.reset();lastActiveAudioProfile=undefined}
+ if(recording!==policyAudioEpoch){policyAudioEpoch=recording;roomDelivery.current.resetLiveAudio();audioPolicy?.resetPath();audioControlCost.reset();lastActiveAudioProfile=undefined;lastAudioQualityDecision=undefined}
  const transitioning=!!details&&details.transition!=='idle';const roomRunning=!!liveAudioRoom&&[liveAudioRoom.currentHead(),liveAudioRoom.currentRenditionHead('aac96'),liveAudioRoom.currentRenditionHead('aac48mono')].some(h=>h?.state==='running');const required=status?.sourceState==='running'||transitioning&&roomRunning;const controlRate=audioControlCost.estimate(at),profile=details?.profile;
  const cost=!transitioning&&details&&profile&&details.verifiedMediaObjects!==undefined&&details.verifiedPayloadBytesPerSecond!=null&&details.lastVerifiedMonoMs!=null&&controlRate!==null?{profile,verifiedMediaObjects:details.verifiedMediaObjects,payloadBytesPerSecond:details.verifiedPayloadBytesPerSecond,controlBytesPerSecond:controlRate,atMs:details.lastVerifiedMonoMs,transitioning}:undefined;
  if(required)roomDelivery.current.setLiveAudio({required:true,atMs:at,bufferSeconds:status?.bufferSeconds??0,switching:transitioning,stalled:!!status?.stalled||!recording||!!status?.positionExpired||!!status?.joiningLatest||status?.state==='error',...(cost?{renditionCost:cost}:{})});else roomDelivery.current.setLiveAudio({required:false});
@@ -320,6 +321,7 @@ function syncProgrammeLive(){
  if(modern&&details&&audioPolicy){if(details.native&&details.verifiedMediaObjects&&details.verifiedMediaObjects>0){if(lastActiveAudioProfile&&lastActiveAudioProfile!==details.profile)audioPolicy.switched(at);lastActiveAudioProfile=details.profile;}
   const main=liveAudioRoom?.currentRenditionHead('aac96'),duration=main?main.media.reduce((n,d)=>n+d[2],0)/main.map.timescale:0,bytes=main?main.init[0]+main.media.reduce((n,d)=>n+d[3],0):0,mainCost=Math.max(12000,duration>0?bytes/duration:0)+(controlRate??4096),element=modern.element();
   const decision=audioPolicy.choose({atMs:at,profile:details.recordingId?details.profile:null,bufferSeconds:details.bufferSeconds??0,stalled:!!details.stalled,playing:programme.state.owner==='live'&&!element.paused,paused:programme.state.intent==='paused'||programme.state.owner!=='live',transitioning,mainCostBytesPerSecond:mainCost,hasMain:!!main||!!liveAudioRoom?.currentHead(),hasSmall:!!liveAudioRoom?.currentRenditionHead('aac48mono')});
+  lastAudioQualityDecision={...decision,atMs:at};
   if(details.transition==='idle'&&decision.profile!==details.profile)modern.requestProfile(decision.profile);
  }
  if(audioPlayer.origin==='auto'&&programme.state.intent==='live'&&programme.state.live.available&&programme.state.live.decodable&&!programme.state.live.positionExpired){if(programmeAudioToken)programme.clipEnded(programmeAudioToken);audioPlayer.stop('Live sound is available again.')}
@@ -1212,7 +1214,7 @@ async function leave(preserveFeed=false,deleteDisk=false,keepStory=false){
  composerScrollReserve.clear();
  if(preserveFeed)director.cancel();else director.reset();directorScroll.cancel();
  const keepMoments=keepStory&&preserveFeed&&!!storyOwner&&moments.active;
- const oldLiveRoom=liveAudioRoom,oldLiveViewer=liveAudioViewer,oldModern=modernAudio;void audioSlot.cancel();liveAudioRoom=undefined;liveAudioViewer=undefined;modernAudio=undefined;oldLiveViewer?.close();if(oldModern)void oldModern.close();oldLiveRoom?.close();audioPolicy=undefined;audioControlCost.reset();lastActiveAudioProfile=undefined;policyAudioEpoch=null;roomDelivery.current.setLiveAudio({required:false});viewer.setAutomaticHeld(false);if(preserveFeed){programme.setLive({sourceId:null,available:false,connected:false,decodable:false});programmePositions.detach();}else{programmePositions.clear();programme.reset();explicitProgrammePause=false;recordingClocks.clear();activeRecordingId=undefined;audioInterrupted=false;scoreReceipt=undefined}
+ const oldLiveRoom=liveAudioRoom,oldLiveViewer=liveAudioViewer,oldModern=modernAudio;void audioSlot.cancel();liveAudioRoom=undefined;liveAudioViewer=undefined;modernAudio=undefined;oldLiveViewer?.close();if(oldModern)void oldModern.close();oldLiveRoom?.close();audioPolicy=undefined;audioControlCost.reset();lastActiveAudioProfile=undefined;lastAudioQualityDecision=undefined;policyAudioEpoch=null;roomDelivery.current.setLiveAudio({required:false});viewer.setAutomaticHeld(false);if(preserveFeed){programme.setLive({sourceId:null,available:false,connected:false,decodable:false});programmePositions.detach();}else{programmePositions.clear();programme.reset();explicitProgrammePause=false;recordingClocks.clear();activeRecordingId=undefined;audioInterrupted=false;scoreReceipt=undefined}
  if(!keepMoments){storyConnection.stop();storyOwner=undefined;chatRoomExpiresAt=0;chatRoomDeadlineMono=0;}
  const retainedSource=keepMoments?transcriptSource:undefined;
  document.body?.classList?.remove('room-story');
@@ -1396,12 +1398,43 @@ try{
   audioPolicy?.resetPath();audioControlCost.reset();const currentType=connection.type;
   const changed=!!previousType&&!!currentType&&previousType!=='unknown'&&currentType!=='unknown'&&previousType!==currentType;
   previousType=currentType;
-  if(changed&&roomProfile===CHAT_ROOM_PROFILE){audioPolicy?.resetPath();audioControlCost.reset();roomDelivery.current.resetLiveAudio();viewer.setAutomaticHeld(roomDelivery.current.liveAudioHealth(performance.now()).critical);for(const id of chatReady)liveAudioRoom?.newPath(id)}
+  if(changed&&roomProfile===CHAT_ROOM_PROFILE){audioPolicy?.resetPath();lastAudioQualityDecision=undefined;audioControlCost.reset();roomDelivery.current.resetLiveAudio();viewer.setAutomaticHeld(roomDelivery.current.liveAudioHealth(performance.now()).critical);for(const id of chatReady)liveAudioRoom?.newPath(id)}
   if(changed||(roomProfile!==CHAT_ROOM_PROFILE&&!hasUsablePeer()))scheduleRecovery();
  });
 }catch{/* Optional browser hint; socket and peer loss remain available. */}
 function enableAudioMeasurement(){
  if(testAudio||(independentViewer&&!independentViewer.audioElement()))return;const target=independentViewer?.audioElement()||player;testAudio=new AudioContext();analyser=testAudio.createAnalyser();const source=testAudio.createMediaElementSource(target);source.connect(analyser);analyser.connect(testAudio.destination);void testAudio.resume();
+}
+/** Read-only diagnostics, exposed only by the explicit test-mode API. */
+function testProgrammeAudioState({includeMetadata=false}:{includeMetadata?:boolean}={}) {
+ const status=modernAudio?.controller.status();
+ const headMetrics=includeMetadata ? (['aac96','aac48mono'] as const).map(profile=>{
+  const head=liveAudioRoom?.currentRenditionHead(profile);
+  if(!head)return {profile,available:false};
+  const seconds=head.media.reduce((sum,item)=>sum+item[2],0)/head.map.timescale;
+  return {
+   profile,available:true,state:head.state,timescale:head.map.timescale,
+   payloadBytesPerSecond:seconds>0?head.media.reduce((sum,item)=>sum+item[3],0)/seconds:null
+  };
+ }) : [];
+ return {
+  qualityDecision:lastAudioQualityDecision?{...lastAudioQualityDecision}:null,
+  controlBytesPerSecond:includeMetadata?audioControlCost.estimate(performance.now()):null,
+  headMetrics,
+  sourceCurrentTime:status?.sourceCurrentTime??null,
+  profile:status?.profile??null,
+  recordingId:status?.recordingId??null,
+  epochId:status?.epochId??null,
+  transition:status?.transition??null,
+  control:status?.control??null,
+  playhead:modernAudio?.controller.element().currentTime??null,
+  bufferSeconds:status?.bufferSeconds??null,
+  verifiedMediaObjects:status?.verifiedMediaObjects??0,
+  verifiedPayloadBytesPerSecond:status?.verifiedPayloadBytesPerSecond??null,
+  audioGraphLeased:audioGraphOwner.leased(),
+  optionalSource:audioSlot.status(),
+  delivery:roomDelivery.current.liveAudioHealth(performance.now())
+ };
 }
 function snapshot(){
  if(analyser){const data=new Float32Array(analyser.fftSize);analyser.getFloatTimeDomainData(data);for(const x of data)audioSignalPeak=Math.max(audioSignalPeak,Math.abs(x));const bins=new Float32Array(analyser.frequencyBinCount);analyser.getFloatFrequencyData(bins);audioToneDb=Math.max(audioToneDb,bins[Math.round(440*analyser.fftSize/testAudio!.sampleRate)]||-120)}
@@ -1507,6 +1540,6 @@ $('copy-delivery').onclick=async()=>{try{await navigator.clipboard.writeText(hea
 setInterval(()=>{if(roomProfile===CHAT_ROOM_PROFILE){syncHostRenditionPressure();liveAudioRoom?.tick();activeViewer()?.tick();programmePositions.tick();clips.tick?.();audioAssets.tick();stills.tick?.();clipCaptions.tick?.();pictures.refresh();adaptStreamMedia();const state=(matchRoom.score()?.signature||'')+matchRoom.list().map(e=>e.signature).join('')+replays.list().map(e=>e.id).join('');if(state!==lastStoryState){lastStoryState=state;renderTimeline()}}if(roomProfile===CHAT_ROOM_PROFILE&&clips.list().length!==lastClipCount)renderClips();samplePictureWatchdog();if(role==='viewer'&&roomProfile!==CHAT_ROOM_PROFILE)sampleDeliveryHealth()},1100);
 setInterval(()=>{if(role){display();if(wantsPlay&&roomProfile!==CHAT_ROOM_PROFILE)void maybePlay();if(independentViewer){independentViewer.pump();if(config.testMode)enableAudioMeasurement()}else if(latestHead&&!processing){const generation=session;void processMedia().catch(error=>{if(generation===session)failure(error)})}}},1000);
 mountRoomDirectory({request:async(body?:unknown)=>{const {response,data}=await roomRequest('/api/directory',body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{},new AbortController().signal);if(!response.ok)throw Error(data.error||'Rooms unavailable');return data;},host:()=>role==='host'?{roomId,hostToken:token}:null,join:async(invite:string)=>{beginJoinSound();await ui(()=>joinInvitation(invite,selectedForwarding()));}});
-void(async()=>{const {response,data}=await roomRequest('/api/config',{},controller.signal);if(!response.ok)throw Error('The room service is unavailable. Please reload.');if(!validConfig(data))throw Error('The room service could not be prepared. Refresh and try again.');config=data;roomDelivery=new RoomDeliveryPolicy(config.deliveryPolicy);$('startup-guidance').classList.add('hidden');syncWelcomeLocation();if(config.testMode){(window as any).sameEndPilotTest={publishFixtureClip,eventProvenance:testEventProvenance,sharedLinkState:()=>({following:followingState(),hidden:document.hidden,policy:roomDelivery.current.liveAudioHealth(performance.now()),directorWaiting:director.waiting,viewer:viewer.debugSnapshot(),programme:programme.state,audioPlayer:{ownsPlayback:audioPlayer.ownsPlayback,busy:audioPlayer.busy,userPaused:audioPlayer.userPaused,origin:audioPlayer.origin??null},clipRoom:clips.debugSnapshot()}),enableTrace,traceSnapshot,audioState:()=>{const s=modernAudio?.controller.status();return {profile:s?.profile??null,recordingId:s?.recordingId??null,epochId:s?.epochId??null,transition:s?.transition??null,control:s?.control??null,playhead:modernAudio?.controller.element().currentTime??null,bufferSeconds:s?.bufferSeconds??null,verifiedMediaObjects:s?.verifiedMediaObjects??0,verifiedPayloadBytesPerSecond:s?.verifiedPayloadBytesPerSecond??null,audioGraphLeased:audioGraphOwner.leased(),optionalSource:audioSlot.status(),delivery:roomDelivery.current.liveAudioHealth(performance.now())}},createAndPublish:async(options:{independentAudio?:boolean}={})=>{await leave();const stream=await synthetic();return beginPublishing(stream,stream,ownCaptureTracks(stream),options.independentAudio?INDEPENDENT_AUDIO_PROFILE:undefined)},join:(invite:string,options:{forwarding?:boolean}={})=>joinInvitation(invite,options.forwarding ?? selectedForwarding()),snapshot,storyState:()=>({...moments.stats(),sourceAudioState:transcriptSource?.track?.readyState,captureRecordingId:activeRecordingId??null,captureAudioFailure:captureAudioFailure??null,liveRecordingId:activeViewer()?.status().recordingId??null,liveAudioRecovery:(()=>{const s=activeViewer()?.status();return s?{state:s.state,sourceState:s.sourceState,failureClass:s.failureClass,retryAttempts:s.retryAttempts,retryExhausted:s.retryExhausted,positionExpired:s.positionExpired,joiningLatest:s.joiningLatest}:null})(),roomConnected:ws?.readyState===WebSocket.OPEN}),renewStoryConnection:()=>storyConnection.lost(),resources:()=>{const source=independentSource?.stats(),engine=independentEngine?.stats();return {source:source?{pendingBytes:source.pendingBytes,pendingHeads:source.pendingHeads,pendingObjects:source.pendingObjects,audioObjects:source.audioObjects,muxedObjects:source.muxedObjects}:null,engine:engine?Object.fromEntries(Object.entries(engine).filter(([,value])=>typeof value==='number')):null,viewer:independentViewer?.resourceStats()??null}},leave,pause:()=>{cancelPictureRecovery();wantsPlay=false;if(independentViewer)independentViewer.pause();else playout?.pause()},play:async()=>{wantsPlay=true;await maybePlay(true)},stopPublisher:stopPublishing};}})().catch(()=>{failure(Error('The room service could not be prepared. Refresh and try again, or try another device.'));});
+void(async()=>{const {response,data}=await roomRequest('/api/config',{},controller.signal);if(!response.ok)throw Error('The room service is unavailable. Please reload.');if(!validConfig(data))throw Error('The room service could not be prepared. Refresh and try again.');config=data;roomDelivery=new RoomDeliveryPolicy(config.deliveryPolicy);$('startup-guidance').classList.add('hidden');syncWelcomeLocation();if(config.testMode){(window as any).sameEndPilotTest={publishFixtureClip,eventProvenance:testEventProvenance,sharedLinkState:()=>({following:followingState(),hidden:document.hidden,policy:roomDelivery.current.liveAudioHealth(performance.now()),directorWaiting:director.waiting,viewer:viewer.debugSnapshot(),programme:programme.state,audioPlayer:{ownsPlayback:audioPlayer.ownsPlayback,busy:audioPlayer.busy,userPaused:audioPlayer.userPaused,origin:audioPlayer.origin??null},clipRoom:clips.debugSnapshot()}),enableTrace,traceSnapshot,audioState:testProgrammeAudioState,createAndPublish:async(options:{independentAudio?:boolean}={})=>{await leave();const stream=await synthetic();return beginPublishing(stream,stream,ownCaptureTracks(stream),options.independentAudio?INDEPENDENT_AUDIO_PROFILE:undefined)},join:(invite:string,options:{forwarding?:boolean}={})=>joinInvitation(invite,options.forwarding ?? selectedForwarding()),snapshot,storyState:()=>({...moments.stats(),sourceAudioState:transcriptSource?.track?.readyState,captureRecordingId:activeRecordingId??null,captureAudioFailure:captureAudioFailure??null,liveRecordingId:activeViewer()?.status().recordingId??null,liveAudioRecovery:(()=>{const s=activeViewer()?.status();return s?{state:s.state,sourceState:s.sourceState,failureClass:s.failureClass,retryAttempts:s.retryAttempts,retryExhausted:s.retryExhausted,positionExpired:s.positionExpired,joiningLatest:s.joiningLatest}:null})(),roomConnected:ws?.readyState===WebSocket.OPEN}),renewStoryConnection:()=>storyConnection.lost(),resources:()=>{const source=independentSource?.stats(),engine=independentEngine?.stats();return {source:source?{pendingBytes:source.pendingBytes,pendingHeads:source.pendingHeads,pendingObjects:source.pendingObjects,audioObjects:source.audioObjects,muxedObjects:source.muxedObjects}:null,engine:engine?Object.fromEntries(Object.entries(engine).filter(([,value])=>typeof value==='number')):null,viewer:independentViewer?.resourceStats()??null}},leave,pause:()=>{cancelPictureRecovery();wantsPlay=false;if(independentViewer)independentViewer.pause();else playout?.pause()},play:async()=>{wantsPlay=true;await maybePlay(true)},stopPublisher:stopPublishing};}})().catch(()=>{failure(Error('The room service could not be prepared. Refresh and try again, or try another device.'));});
 
 

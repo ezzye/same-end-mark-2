@@ -139,7 +139,10 @@ export class LiveAudioRenditionPolicy {
             return stay('confirming-low-buffer');
         }
         this.lowSince = undefined;
-        const headroom = current === 'aac48mono' && h.hasMain && h.playing && !h.stalled && h.bufferSeconds >= this.settings.upBufferSeconds && capacity !== null && capacity >= h.mainCostBytesPerSecond * 1.5 && h.atMs - this.lastSwitch >= this.settings.switchCooldownMs;
+        // Enter at the upper reserve, then tolerate the normal head/fragment cadence
+        // until the protective lower reserve is crossed. Capacity still stays fresh.
+        const reserveForUpgrade = h.bufferSeconds >= this.settings.upBufferSeconds || this.highSince !== undefined && h.bufferSeconds >= this.settings.downBufferSeconds;
+        const headroom = current === 'aac48mono' && h.hasMain && h.playing && !h.stalled && reserveForUpgrade && capacity !== null && capacity >= h.mainCostBytesPerSecond * 1.5 && h.atMs - this.lastSwitch >= this.settings.switchCooldownMs;
         if (!headroom) {
             this.highSince = undefined;
             return stay('retain-current');
