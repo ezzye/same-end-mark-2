@@ -1,0 +1,358 @@
+import {verifyAudioHead} from './live-audio-contract';
+import {verifyAudioRenditionHead} from './live-audio-rendition-contract';
+import {verifiedLegacyAudioView, verifiedRenditionAudioView} from './live-audio-view';
+import type {VerifiedAudioView} from './live-audio-view';
+import type {ObjectDescriptorV2} from './contracts-v2';
+
+/** A caller-verified protocol ceiling, not an observed-average measurement. */
+export type RetainedAudioSourceEnvelope = {
+    maxBytesPerSecond: number;
+    burstBytes: number;
+    minFragmentSeconds: number;
+};
+type Options = {
+    roomId: string;
+    sourceKey: string;
+    maxBytes: number;
+    maxEntries: number;
+    maxDurationSeconds: number;
+    sourceEnvelope?: RetainedAudioSourceEnvelope | null;
+    now?: () => number;
+};
+type Entry = {
+    descriptor: ObjectDescriptorV2;
+    /** Original signed head, retained with the object as local evidence. */
+    proof: string;
+    freshUntil: number;
+    bytes?: Uint8Array;
+};
+type Reservation = {id: number; remainingBytes: number; remainingEntries: number};
+type Admission =
+    | {ok: true; lease: number; reservedBytes: number}
+    | {ok: false; reason: 'unavailable' | 'unknown-budget' | 'insufficient-space' | 'already-reserved'};
+type Identity = Pick<VerifiedAudioView, 'recordingId' | 'epochId' | 'profile' | 'map' | 'init'>;
+
+const MAX_HEAD_BYTES = 4096;
+// Covers one bounded signed head, expanded descriptor and index bookkeeping.
+const MAX_ENTRY_METADATA_BYTES = 8192;
+const MAX_WINDOW_METADATA_BYTES = 16384;
+const encoder = new TextEncoder();
+// Read the internal typed-array length, never a caller's shadowing property.
+const typedArrayByteLength = Object.getOwnPropertyDescriptor(
+    Object.getPrototypeOf(Uint8Array.prototype), 'byteLength',
+)!.get!;
+const size = (value: unknown) => encoder.encode(JSON.stringify(value)).byteLength;
+const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const hex = (bytes: Uint8Array) => Array.from(bytes, x => x.toString(16).padStart(2, '0')).join('');
+
+/** Copy bounded own data before either validator sees untrusted input. */
+function snapshot(input: unknown): any {
+    let nodes = 0;
+    let textBytes = 0;
+    const seen = new Set<object>();
+    const account = (value: string, limit: number) => {
+        if (value.length > limit) throw Error('Audio head string too large');
+        textBytes += encoder.encode(value).byteLength;
+        if (textBytes > MAX_HEAD_BYTES) throw Error('Audio head too large');
+    };
+    function copy(value: unknown, depth: number): any {
+        if (++nodes > 512 || depth > 8) throw Error('Audio head too complex');
+        if (typeof value === 'string') {
+            account(value, MAX_HEAD_BYTES);
+            return value;
+        }
+        if (value === null || typeof value === 'boolean' || typeof value === 'number') return value;
+        if (typeof value !== 'object' || !value || seen.has(value)) throw Error('Invalid audio head data');
+        const array = Array.isArray(value);
+        const proto = Object.getPrototypeOf(value);
+        if (array ? proto !== Array.prototype : proto !== Object.prototype && proto !== null)
+            throw Error('Invalid audio head object');
+        const length = array ? Object.getOwnPropertyDescriptor(value, 'length')?.value : undefined;
+        if (array && (!Number.isSafeInteger(length) || length < 0 || length > 16))
+            throw Error('Audio head array too large');
+        const keys = Reflect.ownKeys(value);
+        if (keys.length > 64 || keys.some(key => typeof key !== 'string'))
+            throw Error('Invalid audio head properties');
+        if (array && keys.length !== length + 1) throw Error('Sparse audio head');
+        const out: any = array ? [] : {};
+        seen.add(value);
+        try {
+            for (const key of keys) {
+                if (key === 'length' && array) continue;
+                if (typeof key !== 'string') throw Error('Invalid audio head key');
+                account(key, 128);
+                if (array && !/^(0|[1-9][0-9]*)$/.test(key)) throw Error('Invalid audio array key');
+                const descriptor = Object.getOwnPropertyDescriptor(value, key);
+                if (!descriptor || !('value' in descriptor) || !descriptor.enumerable)
+                    throw Error('Audio accessors unsupported');
+                Object.defineProperty(out, key, {
+                    value: copy(descriptor.value, depth + 1), enumerable: true, writable: true, configurable: true,
+                });
+            }
+            if (array && out.length !== length) throw Error('Sparse audio head');
+            return out;
+        } finally {
+            seen.delete(value);
+        }
+    }
+    const value = copy(input, 0);
+    if (size(value) > MAX_HEAD_BYTES) throw Error('Audio head too large');
+    return value;
+}
+
+/** Finite memory-only verified replay ledger. It grants no remote fetch rights. */
+export function createRetainedProgrammeAudio(options: Options) {
+    if (!options || typeof options.roomId !== 'string' || typeof options.sourceKey !== 'string' ||
+        !Number.isSafeInteger(options.maxBytes) || options.maxBytes < 65536 || options.maxBytes > 64 * 1024 * 1024 ||
+        !Number.isSafeInteger(options.maxEntries) || options.maxEntries < 1 || options.maxEntries > 4096 ||
+        !Number.isFinite(options.maxDurationSeconds) || options.maxDurationSeconds <= 0 || options.maxDurationSeconds > 3600)
+        throw Error('Invalid retained audio limits');
+
+    const {roomId, sourceKey, maxBytes, maxEntries, maxDurationSeconds} = options;
+    const now = options.now ?? Date.now;
+    const envelope = options.sourceEnvelope && {...options.sourceEnvelope};
+    const validEnvelope = !!envelope && Number.isSafeInteger(envelope.maxBytesPerSecond) && envelope.maxBytesPerSecond > 0 &&
+        Number.isSafeInteger(envelope.burstBytes) && envelope.burstBytes >= 0 &&
+        Number.isFinite(envelope.minFragmentSeconds) && envelope.minFragmentSeconds > 0;
+    const entries = new Map<number, Entry>();
+    let identity: Identity | undefined;
+    let lastHead = 0;
+    let lastIssuedAt = -1;
+    let terminal = false;
+    let tail: ObjectDescriptorV2 | undefined;
+    let lastWindow: ObjectDescriptorV2[] = [];
+    let windowCost = 0;
+    let next: number | undefined;
+    let cursor: number | undefined;
+    let edge: number | undefined;
+    let first: number | undefined;
+    let bytesUsed = 0;
+    let metadataUsed = 0;
+    let revision = 0;
+    let closed = false;
+    let appendPending = false;
+    let leaseId = 0;
+    let reservation: Reservation | undefined;
+
+    function open() {
+        if (closed) throw Error('Retained audio closed');
+    }
+    function clock() {
+        const value = now();
+        if (!Number.isSafeInteger(value) || value < 0) throw Error('Invalid audio clock');
+        return value;
+    }
+    function sourceTime(ticks: number) {
+        const map = identity!.map;
+        return map.firstCommonTicks / map.commonTimescale + (ticks - map.firstPtsTicks) / map.timescale;
+    }
+    function used() {
+        return bytesUsed + metadataUsed;
+    }
+    function envelopeAllows(descriptor: ObjectDescriptorV2, view: VerifiedAudioView) {
+        if (!validEnvelope || !envelope || descriptor.kind !== 'media') return true;
+        const duration = descriptor.durationTicks / view.map.timescale;
+        return Number.isFinite(duration) && duration >= envelope.minFragmentSeconds &&
+            descriptor.lengthBytes <= envelope.maxBytesPerSecond * duration + envelope.burstBytes;
+    }
+    /** Check a prospective update before changing storage or reservation. */
+    function capacityAfter(delta: number, newEntries = 0) {
+        const remainingBytes = reservation ? Math.max(0, reservation.remainingBytes - Math.max(0, delta)) : 0;
+        const remainingEntries = reservation ? reservation.remainingEntries - newEntries : 0;
+        if (!Number.isSafeInteger(delta) || !Number.isSafeInteger(newEntries) || newEntries < 0 || remainingEntries < 0 ||
+            used() + delta + remainingBytes > maxBytes || entries.size + newEntries + remainingEntries > maxEntries)
+            throw Error('Retained audio capacity or reservation exceeded');
+        return {remainingBytes, remainingEntries};
+    }
+    function applyReservation(nextReservation: {remainingBytes: number; remainingEntries: number}) {
+        if (reservation) {
+            reservation.remainingBytes = nextReservation.remainingBytes;
+            reservation.remainingEntries = nextReservation.remainingEntries;
+        }
+    }
+
+    function acceptHead(raw: unknown) {
+        open();
+        const input = snapshot(raw);
+        const time = clock();
+        const signed = input?.type === 'live-audio-head'
+            ? verifyAudioHead(input, roomId, sourceKey, time)
+            : verifyAudioRenditionHead(input, roomId, sourceKey, time);
+        const view = input.type === 'live-audio-head'
+            ? verifiedLegacyAudioView(signed as ReturnType<typeof verifyAudioHead>)
+            : verifiedRenditionAudioView(signed as ReturnType<typeof verifyAudioRenditionHead>);
+        if (view.state === 'error') throw Error('Audio head unavailable');
+        const fixed: Identity = {recordingId: view.recordingId, epochId: view.epochId, profile: view.profile, map: view.map, init: view.init};
+        if (identity && !equal(identity, fixed)) throw Error('Audio identity changed');
+        if (signed.sequence <= lastHead) throw Error('Audio head replay');
+        if (signed.issuedAtMs < lastIssuedAt) throw Error('Audio issued time regressed');
+        // A final head fixes the last sequence. Even another signed "ended"
+        // head must not extend it; already authorised final bytes can arrive.
+        if (terminal) throw Error('Audio terminal state changed');
+        if (view.media.some(descriptor => !envelopeAllows(descriptor, view)))
+            throw Error('Audio source envelope rate or duration exceeded');
+
+        const incoming = [view.init, ...view.media];
+        const additions: Entry[] = [];
+        for (const descriptor of incoming) {
+            const existing = entries.get(descriptor.sequence);
+            const prior = lastWindow.find(item => item.sequence === descriptor.sequence);
+            if (existing && !equal(existing.descriptor, descriptor) || prior && !equal(prior, descriptor))
+                throw Error('Conflicting audio object');
+            if (!existing && (descriptor.sequence === 0 || next === undefined || descriptor.sequence >= next))
+                additions.push({descriptor: {...descriptor}, proof: '', freshUntil: view.expiresAtMs});
+        }
+        if (tail) {
+            const novel = view.media.filter(descriptor => descriptor.sequence > tail!.sequence);
+            if (novel.length && (novel[0].sequence !== tail.sequence + 1 ||
+                novel[0].startTicks !== tail.startTicks + tail.durationTicks)) throw Error('Audio head gap');
+            if (view.media.at(-1)!.sequence < tail.sequence) throw Error('Audio head regressed');
+        }
+        const proof = JSON.stringify(signed);
+        const proofCost = encoder.encode(proof).byteLength;
+        const nextWindowCost = size({identity: fixed, tail: view.media.at(-1), media: view.media}) + 128;
+        if (nextWindowCost > MAX_WINDOW_METADATA_BYTES) throw Error('Audio window metadata limit exceeded');
+        const addedCost = additions.reduce((sum, entry) => sum + size(entry.descriptor) + proofCost + 64, 0);
+        const delta = addedCost + nextWindowCost - windowCost;
+        const budget = capacityAfter(delta, additions.length);
+        // Commit only after all verification, bounds and capacity checks pass.
+        identity ??= fixed;
+        metadataUsed += delta;
+        windowCost = nextWindowCost;
+        lastWindow = view.media.map(descriptor => ({...descriptor}));
+        for (const entry of additions) {
+            entry.proof = proof;
+            entries.set(entry.descriptor.sequence, entry);
+        }
+        for (const descriptor of incoming) {
+            const entry = entries.get(descriptor.sequence);
+            if (entry) entry.freshUntil = Math.max(entry.freshUntil, view.expiresAtMs);
+        }
+        applyReservation(budget);
+        tail = {...view.media.at(-1)!};
+        lastHead = signed.sequence;
+        lastIssuedAt = signed.issuedAtMs;
+        terminal = view.state === 'ended';
+        next ??= view.media[0].sequence;
+        return {recordingId: view.recordingId, epochId: view.epochId, profile: view.profile,
+            firstSequence: view.media[0].sequence, lastSequence: tail.sequence};
+    }
+
+    async function append(sequence: number, input: Uint8Array) {
+        open();
+        if (appendPending) throw Error('Retained audio append pending');
+        if (!Number.isSafeInteger(sequence) || sequence < 0 || !ArrayBuffer.isView(input) || !(input instanceof Uint8Array))
+            throw Error('Invalid retained object');
+        const entry = entries.get(sequence);
+        if (!entry || entry.bytes || sequence !== 0 && sequence !== next || clock() >= entry.freshUntil)
+            throw Error('Object is not currently authorized for retention');
+        const inputBytes = typedArrayByteLength.call(input);
+        if (inputBytes !== entry.descriptor.lengthBytes || inputBytes > 512 * 1024)
+            throw Error('Invalid retained object length');
+        const descriptor = entry.descriptor;
+        if (sequence !== 0 && !entries.get(0)?.bytes) throw Error('Audio init not retained');
+        const start = sequence ? sourceTime(descriptor.startTicks) : 0;
+        const end = sequence ? sourceTime(descriptor.startTicks + descriptor.durationTicks) : 0;
+        if (sequence && (!Number.isFinite(start) || !Number.isFinite(end) || end <= start ||
+            edge !== undefined && start !== edge || end - (cursor ?? first ?? start) > maxDurationSeconds))
+            throw Error('Audio retention range exceeded');
+        // Bound raw memory and hashing to one operation. Typed-array construction
+        // copies internal bytes without invoking caller-overridable slice().
+        appendPending = true;
+        const fence = revision;
+        try {
+            const copy = new Uint8Array(input);
+            const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', copy));
+            open();
+            if (fence !== revision || entries.get(sequence) !== entry || clock() >= entry.freshUntil)
+                throw Error('Retained object superseded');
+            if (hex(digest) !== descriptor.sha256) throw Error('Retained object hash mismatch');
+            const budget = capacityAfter(copy.byteLength);
+            entry.bytes = copy;
+            bytesUsed += copy.byteLength;
+            applyReservation(budget);
+            if (sequence) {
+                first ??= start;
+                edge = end;
+                next = sequence + 1;
+            }
+            revision++;
+            return true;
+        } finally {
+            appendPending = false;
+        }
+    }
+
+    function begin(sourceSeconds: number) {
+        open();
+        if (cursor !== undefined || !Number.isFinite(sourceSeconds) || first === undefined || edge === undefined ||
+            sourceSeconds < first || sourceSeconds >= edge || !entries.get(0)?.bytes) throw Error('Saved cursor unavailable');
+        cursor = sourceSeconds;
+        revision++;
+    }
+    function advance(sourceSeconds: number) {
+        open();
+        if (reservation) throw Error('Saved cursor is reserved');
+        if (cursor === undefined || edge === undefined || !Number.isFinite(sourceSeconds) ||
+            sourceSeconds < cursor || sourceSeconds > edge) throw Error('Invalid consumed cursor');
+        cursor = sourceSeconds;
+        for (const [sequence, entry] of entries) {
+            if (sequence && entry.bytes && sourceTime(entry.descriptor.startTicks + entry.descriptor.durationTicks) <= sourceSeconds) {
+                bytesUsed -= entry.bytes.length;
+                metadataUsed -= size(entry.descriptor) + encoder.encode(entry.proof).byteLength + 64;
+                entries.delete(sequence);
+            }
+        }
+        revision++;
+    }
+    function reserve(value: {clipSeconds: number; maxBytesPerSecond: number; recoverySeconds: number; maxFragments: number}): Admission {
+        open();
+        if (reservation) return {ok: false, reason: 'already-reserved'};
+        if (cursor === undefined || edge === undefined) return {ok: false, reason: 'unavailable'};
+        if (!validEnvelope || !envelope || !value || !Number.isFinite(value.clipSeconds) || value.clipSeconds <= 0 ||
+            !Number.isFinite(value.recoverySeconds) || value.recoverySeconds < 0 ||
+            !Number.isSafeInteger(value.maxBytesPerSecond) || value.maxBytesPerSecond < envelope.maxBytesPerSecond ||
+            !Number.isSafeInteger(value.maxFragments) || value.maxFragments <= 0)
+            return {ok: false, reason: 'unknown-budget'};
+        const duration = value.clipSeconds + value.recoverySeconds;
+        if (value.maxFragments < Math.ceil(duration / envelope.minFragmentSeconds))
+            return {ok: false, reason: 'unknown-budget'};
+        const pendingBytes = [...entries.values()].reduce((sum, entry) => sum + (entry.bytes ? 0 : entry.descriptor.lengthBytes), 0);
+        const needed = Math.ceil(duration * value.maxBytesPerSecond) + value.maxFragments * envelope.burstBytes + pendingBytes +
+            value.maxFragments * MAX_ENTRY_METADATA_BYTES + MAX_WINDOW_METADATA_BYTES;
+        if (!Number.isSafeInteger(needed) || duration > maxDurationSeconds || edge - cursor + duration > maxDurationSeconds ||
+            entries.size + value.maxFragments > maxEntries || used() + needed > maxBytes)
+            return {ok: false, reason: 'insufficient-space'};
+        reservation = {id: ++leaseId, remainingBytes: needed, remainingEntries: value.maxFragments};
+        revision++;
+        return {ok: true, lease: leaseId, reservedBytes: needed};
+    }
+    function release(id: number) {
+        open();
+        if (!reservation || reservation.id !== id) return false;
+        reservation = undefined;
+        revision++;
+        return true;
+    }
+    function read(sequence: number) {
+        open();
+        const entry = entries.get(sequence);
+        return entry?.bytes ? {descriptor: {...entry.descriptor}, bytes: new Uint8Array(entry.bytes), signedProof: JSON.parse(entry.proof)} : undefined;
+    }
+    return {
+        acceptHead, append, begin, advance, reserve, release, read,
+        status: () => ({closed, recordingId: identity?.recordingId ?? null, profile: identity?.profile ?? null,
+            cursor: cursor ?? null, receivedEdge: edge ?? null, bytesUsed, metadataUsed, entries: entries.size,
+            reservedBytes: reservation?.remainingBytes ?? 0, hasReservation: !!reservation}),
+        close() {
+            if (closed) return;
+            closed = true;
+            revision++;
+            entries.clear();
+            lastWindow = [];
+            windowCost = 0;
+            bytesUsed = metadataUsed = 0;
+            reservation = undefined;
+        },
+    };
+}
