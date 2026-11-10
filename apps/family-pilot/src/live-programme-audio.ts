@@ -45,6 +45,7 @@ export function createLiveProgrammeAudio(o: Opt) {
         number,
         number
     ] = [0, 0], token = 0, seekCount = 0, starting = false, lastError = '', timer: ReturnType<typeof setInterval> | undefined;
+    let downward = false;
     let samples: {
         at: number;
         a: number;
@@ -146,8 +147,10 @@ export function createLiveProgrammeAudio(o: Opt) {
     catch (e) {
         unknown(String(e));
     } };
-    const targetFailed = (message: string) => { lastError = message; if (phase === 'fading' || phase === 'grace')
+    const targetFailed = (message: string) => { lastError = message; if (phase === 'fading' || phase === 'grace') {
+        if (downward && !oldUsable()) return unknown(message + '; old audio unavailable');
         rollback();
+    }
     else
         abandon(); };
     const install = (view: VerifiedAudioView) => {
@@ -308,6 +311,21 @@ export function createLiveProgrammeAudio(o: Opt) {
         return true; const fence = generation, control = controlEpoch, slot = slots[active], oldStatus = slot?.lane.status(); const needsRecovery = !!oldStatus && oldStatus.bufferSeconds <= .05 && (oldStatus.stalled || oldStatus.failureClass === 'unrecoverable') && wantsLive && !explicitPause && !borrowed; if (!subscribe([currentProfile(), p], p))
         return false; if (closed || generation !== fence || controlEpoch !== control || slots[active] !== slot || phase !== 'idle' || replacing)
         return false; recovery = needsRecovery; wanted = p; phase = 'waiting-head'; deadline = now() + 3000; arm(); notify(); return true; };
+    // Source times are in the shared timeline, independent of each AAC timescale.
+    const coversRendezvous = (view: VerifiedAudioView, point: number) => {
+        if (!Number.isFinite(point) || !view.media.length || !Number.isFinite(view.map.timescale) || view.map.timescale <= 0 || !Number.isFinite(view.map.commonTimescale) || view.map.commonTimescale <= 0) return false;
+        const offset = view.map.firstCommonTicks / view.map.commonTimescale, scale = view.map.timescale;
+        let start = 0, end = 0, found = false, lastSequence = -1;
+        for (const d of view.media) {
+            const a = offset + (d.startTicks - view.map.firstPtsTicks) / scale, b = a + d.durationTicks / scale;
+            if (!Number.isFinite(a) || !Number.isFinite(b) || b <= a || lastSequence >= 0 && (d.sequence !== lastSequence + 1 || Math.abs(a - end) > 1 / scale)) return false;
+            if (!found && point >= a && point < b) { start = a; found = true; }
+            end = b; lastSequence = d.sequence;
+        }
+        return found && start <= point && end >= point + 1.5;
+    };
+    const slotFresh = (slot: Slot) => { const fresh = freshView(slot.view.profile); return !!fresh && fresh.recordingId === recordingId && fresh.epochId === slot.view.epochId; };
+    const oldUsable = () => { const slot = slots[active], el = o.elements[active]; if (!slot || !slotFresh(slot) || el.paused || el.seeking || el.readyState < 3) return false; const state = slot.lane.status(); return state.bufferSeconds >= .75 && state.sourceCurrentTime !== null; };
     const targetReady = () => { if (stageSlot === undefined)
         return false; const a = slots[active], b = slots[stageSlot]; if (!a || !b)
         return false; const x = o.elements[active], y = o.elements[stageSlot], sa = a.lane.status(), sb = b.lane.status(); return !x.paused && !y.paused && !x.seeking && !y.seeking && x.readyState >= 3 && y.readyState >= 3 && sb.bufferSeconds >= 1.5 && sa.sourceCurrentTime !== null && sb.sourceCurrentTime !== null && Math.abs(sa.sourceCurrentTime - sb.sourceCurrentTime) <= .020; };
@@ -352,21 +370,26 @@ export function createLiveProgrammeAudio(o: Opt) {
                 if (t > deadline)
                     return abandon();
                 const old = slots[active], view = wanted === 'aac96' ? freshView('aac96') ?? freshView('legacy') : wanted ? freshView(wanted) : undefined;
-                if (!old || !view || view.recordingId !== recordingId || explicitPause || borrowed || !recovery && (o.elements[active].paused || o.elements[active].readyState < 3 || old.lane.status().bufferSeconds < 2.75))
+                if (!old || !view || view.recordingId !== recordingId || explicitPause || borrowed)
                     return;
+                const isDown = !recovery && currentProfile() === 'aac96' && wanted === 'aac48mono';
+                const oldState = old.lane.status(), future = oldState.sourceCurrentTime === null ? undefined : oldState.sourceCurrentTime + 2;
+                if (!recovery && (o.elements[active].paused || o.elements[active].readyState < 3 || oldState.bufferSeconds < (isDown ? 3.75 : 2.75))) return;
+                if (isDown && (!slotFresh(old) || future === undefined || !coversRendezvous(view, future))) return;
                 const index = (active === 0 ? 1 : 0) as PreparedSlot;
                 if (readSlot(index))
                     return;
                 const fence = generation, control = controlEpoch, oldIndex = active, remaining = old.lane.status().bufferSeconds;
                 stageSlot = index;
+                downward = isDown;
                 old.lane.setReceiving(false);
                 if (closed || generation !== fence || controlEpoch !== control || active !== oldIndex || slots[oldIndex] !== old || stageSlot !== index || phase !== 'waiting-head' || explicitPause || borrowed)
                     return;
-                const candidate = startSlot(index, view, recovery ? undefined : () => slots[active]?.lane.status().sourceCurrentTime ?? undefined);
+                const candidate = startSlot(index, view, recovery ? undefined : isDown ? () => future : () => slots[active]?.lane.status().sourceCurrentTime ?? undefined);
                 if (closed || generation !== fence || controlEpoch !== control || active !== oldIndex || slots[oldIndex] !== old || stageSlot !== index || slots[index] !== candidate || phase !== 'waiting-head' || explicitPause || borrowed)
                     return;
                 phase = recovery ? 'recovering' : 'preparing';
-                stageDeadline = t + (recovery ? 2000 : Math.min(2000, (remaining - .75) * 1000));
+                stageDeadline = t + (recovery ? 2000 : downward ? Math.min(3500, (remaining - 1.5) * 1000) : Math.min(2000, (remaining - .75) * 1000));
                 seekCount = 0;
                 samples = [];
                 starting = false;
@@ -382,6 +405,8 @@ export function createLiveProgrammeAudio(o: Opt) {
                 const target = stageSlot === undefined ? undefined : slots[stageSlot], old = slots[active];
                 if (!target || !old)
                     return targetFailed('Audio preparation unavailable');
+                if (downward && (!slotFresh(target) || !slotFresh(old))) return targetFailed('Audio head expired during preparation');
+                if (downward && old.lane.status().bufferSeconds < .75) return targetFailed('Old audio reserve exhausted during preparation');
                 const s = target.lane.status();
                 if (s.failureClass === 'unrecoverable' || s.positionExpired)
                     return targetFailed('Target audio unavailable');
@@ -389,11 +414,11 @@ export function createLiveProgrammeAudio(o: Opt) {
                 const fence = generation, control = controlEpoch, index = stageSlot!, oldIndex = active;
                 const stillPreparing = () => !closed && generation === fence && controlEpoch === control && active === oldIndex && stageSlot === index && slots[oldIndex] === old && slots[index] === target && (phase === 'preparing' || phase === 'recovering') && !explicitPause && !borrowed;
                 if (!starting && o.elements[index].paused && !o.elements[index].seeking && s.bufferSeconds >= 1.5 && seekCount < 3) {
-                    seekCount++;
                     const positioned = recovery || source !== null && target.lane.seekSource(source);
                     if (!stillPreparing())
                         return;
                     if (positioned) {
+                        seekCount++;
                         starting = true;
                         const p = track(target.lane.play());
                         void p.then(() => { if (stillPreparing())
@@ -415,10 +440,11 @@ export function createLiveProgrammeAudio(o: Opt) {
                 if (!stillPreparing())
                     return;
                 if (!starting && !o.elements[index].paused && !o.elements[index].seeking && activeSource !== null && targetSource !== null && Math.abs(activeSource - targetSource) > .020 && seekCount < 3) {
-                    seekCount++;
-                    target.lane.seekSource(activeSource);
+                    const positioned = target.lane.seekSource(activeSource);
                     if (!stillPreparing())
                         return;
+                    if (positioned)
+                        seekCount++;
                     samples = [];
                 }
                 if (targetReady()) {
@@ -426,7 +452,7 @@ export function createLiveProgrammeAudio(o: Opt) {
                     samples.push({ at: t, a, b });
                     if (samples.length > 12)
                         samples.shift();
-                    if (samples.length >= 5 && samples.at(-1)!.at - samples[0].at >= 250 && samples.at(-1)!.a - samples[0].a >= .2 && samples.at(-1)!.b - samples[0].b >= .2) {
+                    if (samples.length >= 5 && samples.at(-1)!.at - samples[0].at >= 250 && samples.at(-1)!.a - samples[0].a >= .2 && samples.at(-1)!.b - samples[0].b >= .2 && (!downward || old.lane.status().bufferSeconds >= 1.5)) {
                         token = graph.schedule(stageSlot!, .04);
                         phase = 'fading';
                         deadline = t + 2000;
@@ -439,6 +465,7 @@ export function createLiveProgrammeAudio(o: Opt) {
                 return;
             }
             if (phase === 'fading') {
+                if (downward && (!slotFresh(slots[active]!) || stageSlot === undefined || !slots[stageSlot] || !slotFresh(slots[stageSlot]!) || !oldUsable())) return targetFailed('Audio reserve or head lost during fade');
                 if (t > deadline)
                     return unknown('Audio transition did not settle');
                 if (!explicitPause && !borrowed && (recovery ? (o.elements[stageSlot!].paused || o.elements[stageSlot!].readyState < 3) : !targetReady()))
@@ -455,6 +482,7 @@ export function createLiveProgrammeAudio(o: Opt) {
                 return;
             }
             if (phase === 'grace') {
+                if (downward && (!slotFresh(slots[active]!) || stageSlot === undefined || !slots[stageSlot] || !slotFresh(slots[stageSlot]!) || !oldUsable())) return targetFailed('Audio reserve or head lost during grace');
                 if (t > deadline)
                     return unknown('Audio grace did not settle');
                 if (!explicitPause && !borrowed && (recovery ? (o.elements[stageSlot!].paused || o.elements[stageSlot!].readyState < 3) : !targetReady()))

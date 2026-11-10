@@ -9,15 +9,21 @@ import type {VerifiedAudioView} from './live-audio-view';
 /** Buffer before a new live start; keep enough behind the head for stable playback. */
 export const LIVE_AUDIO_START_RESERVE_SECONDS = 3.5;
 export const LIVE_AUDIO_RETURN_CUSHION_SECONDS = 3.5;
-export function liveReturnPosition(start:number,end:number):number {
-    if(!Number.isFinite(start)||!Number.isFinite(end)||start<0||end<start)throw Error('Invalid live audio range');
-    return Math.max(start,end-LIVE_AUDIO_RETURN_CUSHION_SECONDS);
+/** Modern profiles retain extra sound for a measured, source-aligned handover. */
+export const LIVE_AUDIO_RENDITION_RESERVE_SECONDS = 5.5;
+export function liveAudioReserveSeconds(profile:VerifiedAudioView['profile']|undefined):number {
+    return profile==='aac96'||profile==='aac48mono'?LIVE_AUDIO_RENDITION_RESERVE_SECONDS:LIVE_AUDIO_START_RESERVE_SECONDS;
+}
+export function liveReturnPosition(start:number,end:number,cushion=LIVE_AUDIO_RETURN_CUSHION_SECONDS):number {
+    if(!Number.isFinite(start)||!Number.isFinite(end)||start<0||end<start||!Number.isFinite(cushion)||cushion<=0||cushion>30)throw Error('Invalid live audio range');
+    return Math.max(start,end-cushion);
 }
 /** Choose the shortest verified head tail that covers the startup reserve.
  * If the retained window is shorter, use all of it and let readiness wait.
  * The signed head's normal room validation remains authoritative. */
-export function liveAudioTailStart(head: Pick<VerifiedAudioView,'media'|'map'>, maxWindow=LIVE_AUDIO_WINDOW, sourceSeconds?:number): ObjectDescriptorV2 {
+export function liveAudioTailStart(head: Pick<VerifiedAudioView,'media'|'map'>, maxWindow=LIVE_AUDIO_WINDOW, sourceSeconds?:number, reserveSeconds=LIVE_AUDIO_START_RESERVE_SECONDS): ObjectDescriptorV2 {
     const media = head.media, scale = head.map.timescale;
+    if(!Number.isFinite(reserveSeconds)||reserveSeconds<=0||reserveSeconds>30)throw Error('Invalid live audio reserve');
     if (!Array.isArray(media) || media.length < 1 || media.length > maxWindow ||
         !Number.isSafeInteger(scale) || scale <= 0) throw Error('Invalid live audio tail');
     for (let i = media.length - 1; i >= 0; i--) {
@@ -41,7 +47,7 @@ export function liveAudioTailStart(head: Pick<VerifiedAudioView,'media'|'map'>, 
     for (let i = media.length - 1; i >= 0; i--) {
         seconds += media[i].durationTicks / scale;
         first = i;
-        if (seconds >= LIVE_AUDIO_START_RESERVE_SECONDS) break;
+        if (seconds >= reserveSeconds) break;
     }
     return media[first];
 }
@@ -79,7 +85,7 @@ export function createLiveAudioViewer(o: Options) {
         const work=(async () => {
             const h = head!;
             if (!player) {
-                requestedStart=o.startSourceSeconds?.();const first = liveAudioTailStart(h,h.profile==='legacy'?LIVE_AUDIO_WINDOW:LIVE_AUDIO_RENDITION_WINDOW,requestedStart);
+                requestedStart=o.startSourceSeconds?.();const first = liveAudioTailStart(h,h.profile==='legacy'?LIVE_AUDIO_WINDOW:LIVE_AUDIO_RENDITION_WINDOW,requestedStart,liveAudioReserveSeconds(h.profile));
                 const bytes = await o.fetch(h.init, abort.signal);
                 if (!current(g))
                     return;
@@ -118,7 +124,7 @@ export function createLiveAudioViewer(o: Options) {
                 const state=player!.snapshot(), ranges=state.buffered, last=ranges.at(-1), end=last?.[1];
                 if(end!==undefined && last && keepLatestWhilePaused && end-state.currentTime+d.durationTicks/h.map.timescale>28.5){
                     // Clip owns sound: slide the silent playhead; no sound starts.
-                    o.element.currentTime=liveReturnPosition(last[0],end);
+                    o.element.currentTime=liveReturnPosition(last[0],end,liveAudioReserveSeconds(h.profile));
                 }
                 if(end!==undefined && end-o.element.currentTime+d.durationTicks/h.map.timescale>29.5){
                     positionExpired=true;error='Sound fell behind; this position is no longer available. Use Back to live.';reset();notify();return;
@@ -179,7 +185,7 @@ export function createLiveAudioViewer(o: Options) {
                 if(!current(fence))throw Error('Live audio changed while waiting');
             }
             if(joiningLatest||!player)throw Error('Waiting for live sound');const b=player.snapshot().buffered;if(!b.length)throw Error('Waiting for live sound');
-            const [start,end]=b[b.length-1];o.element.currentTime=liveReturnPosition(start,end);keepLatestWhilePaused=false;await player.play();})()); },
+            const [start,end]=b[b.length-1];o.element.currentTime=liveReturnPosition(start,end,liveAudioReserveSeconds(head?.profile));keepLatestWhilePaused=false;await player.play();})()); },
         setReceiving(enabled:boolean){if(typeof enabled!=='boolean')throw Error('Invalid receiving state');if(closed)return;receivingHeld=!enabled;if(enabled)pump();notify();},
         status() {
             const age = head ? Math.max(0, now() - lastHeadReceived) : Infinity;
@@ -188,18 +194,18 @@ export function createLiveAudioViewer(o: Options) {
             const contiguousAhead = containing ? Math.max(0, containing[1] - Math.max(containing[0], position)) : 0;
             const last = buffered.at(-1), returnAhead = last ? Math.max(0, last[1] - last[0]) : 0;
             const ended = head?.state === 'ended';
-            const startReady = requestedStart===undefined && (contiguousAhead >= LIVE_AUDIO_START_RESERVE_SECONDS || (ended && contiguousAhead > 0));
-            const returnReady = returnAhead >= LIVE_AUDIO_RETURN_CUSHION_SECONDS || (ended && returnAhead > 0);
+            const startReady = requestedStart===undefined && (contiguousAhead >= liveAudioReserveSeconds(head?.profile) || (ended && contiguousAhead > 0));
+            const returnReady = returnAhead >= liveAudioReserveSeconds(head?.profile) || (ended && returnAhead > 0);
             const stalled = !!head && head.state === 'running' && (age > 5000 || progressSince !== undefined && now() - progressSince > 5000);
             const state = !head || head.expiresAtMs <= now() || stalled ? 'waiting' : error || head.state === 'error' ? 'error' : native?.state ?? 'waiting';
             return { epochId: head?.epochId ?? null, positionExpired, joiningLatest,
                 verifiedMediaObjects,lastVerifiedAtMs,lastVerifiedMonoMs,verifiedPayloadBytesPerSecond:verifiedRateWindow.length&&verifiedRateWindow.every(v=>v.bytes!==null&&Number.isFinite(v.duration)&&v.duration>0)?verifiedRateWindow.reduce((sum,v)=>sum+v.bytes!,0)/verifiedRateWindow.reduce((sum,v)=>sum+v.duration,0):null,receivingHeld, recordingId: receivedEdgeMs === null ? null : head?.recordingId ?? null, requestedSourcePending:requestedStart!==undefined, actualConfig:null, profile:head?.profile??null, sourceCurrentTime:head&&native&&Number.isFinite(position)&&position>=0?sourceTimeFromPresentation(position,head.map):null, receivedEdgeMs,
                 sourceState: head?.state ?? 'unknown', state, failureClass, retryAttempts,
                 retryExhausted: retryAttempts >= 3, detail: error || native?.detail || '', headAgeMs: age,
-                bufferSeconds: contiguousAhead, startReady, returnReady, stalled, bytesReceived: receivedBytes,
+                bufferSeconds: contiguousAhead, startReady, returnReady, startReserveSeconds:liveAudioReserveSeconds(head?.profile), stalled, bytesReceived: receivedBytes,
                 rateBitsPerSecond: startedAt && now() > startedAt ? receivedBytes * 8000 / (now() - startedAt) : 0, native };
         },
-        seekLatest(){if(!player)return false;const b=player.snapshot().buffered;if(!b.length)return false;const [start,end]=b[b.length-1];o.element.currentTime=liveReturnPosition(start,end);return true;},
+        seekLatest(){if(!player)return false;const b=player.snapshot().buffered;if(!b.length)return false;const [start,end]=b[b.length-1];o.element.currentTime=liveReturnPosition(start,end,liveAudioReserveSeconds(head?.profile));return true;},
         seekSource(seconds:number){if(!player||!head||!Number.isFinite(seconds))return false;const target=presentationTimeFromSource(seconds,head.map);if(!player.snapshot().buffered.some(([a,b])=>target>=a&&target<b))return false;o.element.currentTime=target;return true;},
         close() { closed = true; reset(); head = undefined; notify(); },
         async whenSettled(){while(operations.size)await Promise.allSettled([...operations]);return {pendingOperations:operations.size,verified:!cleanupError,detail:cleanupError};}
