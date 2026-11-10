@@ -290,6 +290,10 @@ export function createRetainedAudioReceiver(options: Options) {
         updateHead, tick, suspend, rebind,
         begin: ledger.begin, advance: ledger.advance, previewReservation: ledger.previewReservation, reserve: ledger.reserve,
         release: ledger.release, read: ledger.read, replayPlan: ledger.replayPlan, availableJoinPoint: ledger.availableJoinPoint,
+        verifiedTail: () => {
+            if (closed || !suspended || flight || failed()) throw Error('Receiver is not fenced');
+            return ledger.verifiedTail();
+        },
         status: () => ({phase, detail, failures, retryAt, inFlight: !!flight, ledger: ledger.status()}),
         close,
         async whenSettled() { while (flight) await flight; return {verified: !flight, pendingOperations: flight ? 1 : 0}; },

@@ -5,7 +5,7 @@ const {createRetainedProgrammeAudio,signAudioRenditionHead,signAudioHead,LIVE_AU
 const pair=await crypto.subtle.generateKey({name:'Ed25519'},true,['sign','verify']),key=Buffer.from(await crypto.subtle.exportKey('raw',pair.publicKey)).toString('base64url');
 const map={timescale:48000,movieTimescale:1000,editMediaTimeTicks:0,firstPtsTicks:0,firstCommonTicks:0,commonTimescale:48000}, id=n=>n.toString(16).padStart(40,'0');
 const payload=n=>new Uint8Array(100).fill(n),sha=async b=>Buffer.from(await crypto.subtle.digest('SHA-256',b)).toString('hex');
-async function signed({first=1,last=2,sequence=1,now=100000,profile='aac48mono',recordingId='R'.repeat(43),epochId='E'.repeat(43),state='running'}={}){const init=payload(0),media=[];for(let i=first;i<=last;i++)media.push([i,(i-1)*48000,48000,100,id(i+1),await sha(payload(i))]);const body={type:'live-audio-rendition-head',version:2,roomId:'room',sourceKey:key,recordingId,epochId,profile,sequence,issuedAtMs:now,expiresAtMs:now+15000,state,map,init:[100,id(1),await sha(init)],media};return signAudioRenditionHead(body,pair.privateKey)}
+async function signed({first=1,last=2,sequence=1,now=100000,profile='aac48mono',recordingId='R'.repeat(43),epochId='E'.repeat(43),state='running',mapping=map}={}){const init=payload(0),media=[];for(let i=first;i<=last;i++)media.push([i,(i-1)*48000,48000,100,id(i+1),await sha(payload(i))]);const body={type:'live-audio-rendition-head',version:2,roomId:'room',sourceKey:key,recordingId,epochId,profile,sequence,issuedAtMs:now,expiresAtMs:now+15000,state,map:mapping,init:[100,id(1),await sha(init)],media};return signAudioRenditionHead(body,pair.privateKey)}
 const envelope={maxBytesPerSecond:100,burstBytes:0,minFragmentSeconds:1};
 const setup=(sourceEnvelope=envelope)=>{let t=100000;const ledger=createRetainedProgrammeAudio({roomId:'room',sourceKey:key,maxBytes:65536,maxEntries:20,maxDurationSeconds:60,sourceEnvelope,now:()=>t});return {ledger,setTime(v){t=v}}};
 async function loaded(sourceEnvelope=envelope){const f=setup(sourceEnvelope);f.ledger.acceptHead(await signed());await f.ledger.append(0,payload(0));await f.ledger.append(1,payload(1));await f.ledger.append(2,payload(2));f.ledger.begin(.25);return f}
@@ -203,4 +203,18 @@ test('reservation acquisition or release during a future hash recomputes capacit
             fixture.ledger.close();
         }
     }
+});
+
+test('verified tail is independently immutable with exact negative fractional common time',async()=>{
+ const f=setup(),mapping={...map,firstCommonTicks:-123,commonTimescale:44100};
+ try{
+  f.ledger.acceptHead(await signed({mapping}));
+  await f.ledger.append(0,payload(0));await f.ledger.append(1,payload(1));await f.ledger.append(2,payload(2));
+  const before=f.ledger.status(),tail=f.ledger.verifiedTail();
+  assert(Object.isFrozen(tail));assert(Object.isFrozen(tail.map));assert.equal(tail.endTicks,96000);
+  assert.equal(BigInt(tail.sourceNumerator)*44100n,(2n*44100n-123n)*BigInt(tail.sourceDenominator));
+  assert.throws(()=>{tail.sequence=99},TypeError);assert.throws(()=>{tail.map.firstCommonTicks=0},TypeError);
+  const another=f.ledger.verifiedTail();assert.notEqual(another,tail);assert.notEqual(another.map,tail.map);
+  assert.equal(another.sequence,2);assert.equal(another.map.firstCommonTicks,-123);assert.deepEqual(f.ledger.status(),before);
+ }finally{f.ledger.close()}
 });

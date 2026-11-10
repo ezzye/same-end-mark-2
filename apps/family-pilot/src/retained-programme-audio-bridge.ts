@@ -36,6 +36,7 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
     let heartbeat: ReturnType<typeof setInterval> | undefined, closing: Promise<void> | undefined, playerClosing: Promise<void> | undefined;
     let identity: {recordingId: string; epochId: string; profile: Profile} | undefined;
     let begun = false, pressureBlocked = false, handlingPressure = false, clockHigh = -1;
+    let receiveFenced = false, receiveFenceGeneration = 0;
     let held: {id: number; deadline: number} | undefined;
     const clock = () => {
         const value = (options.monotonicNow ?? (() => performance.now()))();
@@ -43,18 +44,25 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
         clockHigh = value; return value;
     };
     const notify = () => { if (!queued) { queued = true; queueMicrotask(() => { queued = false; try { options.changed?.(); } catch { } }); } };
+    const fetchWithBridgeAbort: Options['fetch'] = async (descriptor, signal) => {
+        const controller = new AbortController();
+        const abort = () => controller.abort();
+        if (signal.aborted || fetchAbort.signal.aborted) abort();
+        else {
+            signal.addEventListener('abort', abort, {once: true});
+            fetchAbort.signal.addEventListener('abort', abort, {once: true});
+        }
+        try { return await transport.fetch(descriptor, controller.signal); }
+        finally {
+            signal.removeEventListener('abort', abort);
+            fetchAbort.signal.removeEventListener('abort', abort);
+        }
+    };
     const receiver = createRetainedAudioReceiver({ledger: {roomId: options.roomId, sourceKey: options.sourceKey, expectedProfile: options.profile,
         maxBytes: options.maxBytes, maxEntries: options.maxEntries, maxDurationSeconds: options.maxDurationSeconds,
         sourceEnvelope: options.sourceEnvelope, now: options.now},
         history:transport.history,startAtSourceSeconds:options.startAtSourceSeconds,
-        fetch: async (descriptor, signal) => {
-            const controller = new AbortController();
-            const abort = () => controller.abort();
-            if (signal.aborted || fetchAbort.signal.aborted) abort();
-            else { signal.addEventListener('abort', abort, {once: true}); fetchAbort.signal.addEventListener('abort', abort, {once: true}); }
-            try { return await transport.fetch(descriptor, controller.signal); }
-            finally { signal.removeEventListener('abort', abort); fetchAbort.signal.removeEventListener('abort', abort); }
-        }, beforeReceive: () => usable() && deadlineAllowsReceive(), changed: notify});
+        fetch: fetchWithBridgeAbort, beforeReceive: () => usable() && deadlineAllowsReceive(), changed: notify});
     const ownerCurrent = () => { try { return !closed && (options.ownerCurrent??options.current)(); } catch { return false; } };
     const current = () => { try { return ownerCurrent() && transport.current(); } catch { return false; } };
     const playback = createRetainedAudioPlayback({receiver, element, canConsume: () => ownerCurrent() && !failed && options.canConsume(), now: clock, changed: notify});
@@ -77,7 +85,7 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
     }
     function close() {
         if (closing) return closing;
-        closed = true; clearTimer(); fetchAbort.abort();
+        closed = true; receiveFenceGeneration++; clearTimer(); fetchAbort.abort();
         try { receiver.close(); } catch (error) { cleanupError ??= String(error); }
         closing = closePlayer(); notify(); return closing;
     }
@@ -106,7 +114,7 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
         try {
             let r = receiver.status();
             if (r.detail === 'Retained audio reservation exhausted' || r.phase === 'capacity-wait' && held) pressureBlocked = true;
-            if (deadlineAllowsReceive()) receiver.tick();
+            if (deadlineAllowsReceive() && !receiveFenced) receiver.tick();
             r = receiver.status();
             if (r.phase === 'error') { fail(r.detail || 'Retained reception failed'); return; }
             const ledger = r.ledger;
@@ -122,6 +130,7 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
     }
     function updateHead(raw: unknown) {
         if (suspended) throw Error('Retained audio transport suspended');
+        if (receiveFenced) throw Error('Retained audio reception suspended');
         if (!ownerCurrent()) { void close(); throw Error('Retained audio bridge closed'); }
         if (!current()) { void suspendTransport().catch(error=>fail(error)); throw Error('Retained audio transport unavailable'); }
         if (failed || failing) throw Error('Retained audio bridge failed');
@@ -188,9 +197,31 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
             return ok;
         }}};
     }
+    /** Freeze reception only; playback and any existing clip lease remain owned. */
+    async function fenceReception() {
+        if (!usable() || receiveFenced) throw Error('Retained audio reception unavailable');
+        receiveFenced = true;
+        const fence = ++receiveFenceGeneration;
+        await receiver.suspend();
+        if (fence !== receiveFenceGeneration || !usable() || !receiveFenced)
+            throw Error('Retained audio reception fence superseded');
+        const tail = receiver.verifiedTail();
+        if (!tail) throw Error('Verified contiguous audio tail unavailable');
+        return tail;
+    }
+    /** Resume the same authenticated transport after a cancelled handover. */
+    function resumeReception() {
+        if (!usable() || !receiveFenced) throw Error('Retained audio reception is not fenced');
+        receiver.rebind({fetch: fetchWithBridgeAbort, history: transport.history});
+        receiveFenced = false;
+        receiveFenceGeneration++;
+        notify();
+    }
     /** Pause and commit while the old grant is live; then fence all old network awaits. */
     async function suspendTransport(){
         if(!ownerCurrent()||failed||failing)throw Error('Retained audio bridge unavailable');
+        receiveFenceGeneration++;
+        receiveFenced = false;
         if(!suspended){
             // Transport availability is not ownership: commit the final audible interval
             // while the Programme grant and stable room owner remain valid.
@@ -204,16 +235,14 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
     function rebindTransport(next:{roomId:string;sourceKey:string;current:Options['current'];fetch:Options['fetch'];history?:Options['history']}){
         if(!ownerCurrent()||failed||!suspended||next.roomId!==options.roomId||next.sourceKey!==options.sourceKey||typeof next.current!=='function'||typeof next.fetch!=='function'||!next.current())throw Error('Invalid retained transport rebind');
         transport={current:next.current,fetch:next.fetch,history:next.history};
-        receiver.rebind({fetch:async(descriptor,signal)=>{
-            const controller=new AbortController(),abort=()=>controller.abort();
-            if(signal.aborted||fetchAbort.signal.aborted)abort();else{signal.addEventListener('abort',abort,{once:true});fetchAbort.signal.addEventListener('abort',abort,{once:true});}
-            try{return await transport.fetch(descriptor,controller.signal)}finally{signal.removeEventListener('abort',abort);fetchAbort.signal.removeEventListener('abort',abort)}
-        },history:transport.history});
+        receiver.rebind({fetch: fetchWithBridgeAbort, history: transport.history});
+        receiveFenceGeneration++;
+        receiveFenced = false;
         suspended=false;notify();
     }
     heartbeat = setHeartbeat(tick, 200);
-    return {updateHead, tick, play, pause, setMuted, suspendTransport, rebindTransport, pauseCommitted, previewReservation, reserve, close,
-        status: () => ({closed, suspended, failed: failed ?? null, pressureBlocked, identity: identity ? {...identity} : null, begun,
+    return {updateHead, tick, play, pause, setMuted, fenceReception, resumeReception, suspendTransport, rebindTransport, pauseCommitted, previewReservation, reserve, close,
+        status: () => ({closed, suspended, receiveFenced, failed: failed ?? null, pressureBlocked, identity: identity ? {...identity} : null, begun,
             startReserveSeconds: startReserve, receiver: receiver.status(), playback: playback.status()}),
         async whenSettled() {
             if (closing) await closing; else if (playerClosing) await playerClosing;

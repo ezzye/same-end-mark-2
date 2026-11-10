@@ -343,3 +343,32 @@ native ranges, out-of-bound readback, one-tick ungranted movement and changed
 native ownership. The prior runtime fails seven valid-start/play cases while
 six protection controls pass. These model checks do not identify the cause of
 the earlier native startup failure or establish physical audio output.
+
+
+### Receive-only fence for a future profile handover
+
+A bridge can fence and settle reception independently of native playback. The
+receiver aborts its current generation and settles its request, fetch and hash
+work before returning the last contiguous byte-verified media boundary. The
+immutable snapshot includes the authenticated identity and map, with the exact
+source coordinate represented as an integer numerator and denominator. It is
+historical local evidence, not fetch permission, a sound grant or source EOS.
+
+Playback, unread bytes and an existing clip reservation remain owned. Heartbeat
+checks continue to enforce its deadline. Explicit reception resume retains the
+bridge abort signal; transport suspension, rebind and close supersede an
+in-progress fence. An empty tail is refused and reception can be resumed.
+
+The next profile-switch design drains the old retained audio to this boundary
+while receiving the smaller profile. Local drain completion, aggregate memory
+admission, atomic sound ownership and policy integration remain unfinished.
+The receive fence alone does not implement or qualify automatic switching.
+
+The earlier source at `1eb943c` passed a controlled same-Mac private-room trial:
+two peer-delivered 30-second clips held and resumed the saved source position,
+and a paused coordinator reconnect obtained fresh history and resumed after an
+explicit action. Resource and cleanup records were independently reviewed.
+This scoped result does not qualify the new fence, continuous PCM output,
+physical hearing, automatic audible outage recovery, separate devices or
+networks, full-match stability, or production deployment. Earlier failed
+trials remain preserved in the operator's local evidence.

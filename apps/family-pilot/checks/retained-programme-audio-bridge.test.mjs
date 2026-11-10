@@ -91,3 +91,93 @@ test('final-pause callbacks cannot reenter discovery or start reception while fa
         assert.equal((await f.bridge.whenSettled()).verified, true);
     } finally { await f.close(); }
 });
+
+// These tests keep the signed ledger and receiver real and model native output.
+test('receive-only fence settles a delayed fetch without pausing granted playback',async()=>{
+ let started,release;const begun=new Promise(r=>started=r),gate=new Promise(r=>release=r);
+ const f=setup({fetch:async d=>{if(d.sequence===7){started();await gate}return bytes(d.sequence)}});
+ try{
+  await ready(f);f.bridge.setMuted(false);await f.bridge.play();
+  f.bridge.updateHead(await head(1,7,2));f.bridge.tick();await begun;
+  const before=f.bridge.status().receiver.ledger;let settled=false;
+  const fence=f.bridge.fenceReception().then(value=>{settled=true;return value});
+  await Promise.resolve();assert.equal(settled,false);assert.equal(f.element.paused,false);
+  release();const tail=await fence;assert.equal(tail.sequence,6);assert.equal(tail.endTicks,288000);
+  assert.equal(BigInt(tail.sourceNumerator),6n*BigInt(tail.sourceDenominator));
+  assert.equal(f.bridge.status().receiver.ledger.receivedEdge,before.receivedEdge);
+  assert.equal(f.bridge.status().receiver.ledger.cursor,before.cursor);assert.equal(f.element.paused,false);
+  f.setMono(500);f.element.currentTime=.5;f.bridge.tick();await f.drain();
+  assert.equal(f.bridge.status().receiver.ledger.cursor,.5);assert.equal(f.element.paused,false);
+  assert.throws(()=>f.bridge.updateHead({}),/suspended/);
+  f.bridge.resumeReception();f.bridge.tick();await f.drain();assert.equal(f.bridge.status().receiver.ledger.receivedEdge,7);
+ }finally{release?.();await f.close()}
+});
+test('receive fence keeps the exact clip lease and its deadline active',async()=>{
+ let lease,calls=0;const f=setup({allowReservations:true,onReservationExhausted:()=>{calls++;lease.release()}});
+ try{await ready(f);f.bridge.setMuted(false);await f.bridge.play();f.bridge.pause();
+  lease=f.bridge.reserve(env).lease;const tail=await f.bridge.fenceReception();
+  assert.equal(tail.sequence,6);assert.equal(f.bridge.status().receiver.ledger.hasReservation,true);
+  f.setMono(3000);f.tick();assert.equal(calls,1);assert.equal(f.bridge.status().receiver.ledger.hasReservation,false);
+ }finally{await f.close()}
+});
+test('close supersedes a pending fence and cannot return a stale tail',async()=>{
+ let started,release;const begun=new Promise(r=>started=r),gate=new Promise(r=>release=r);
+ const f=setup({fetch:async d=>{if(d.sequence===7){started();await gate}return bytes(d.sequence)}});
+ try{await ready(f);f.bridge.updateHead(await head(1,7,2));f.bridge.tick();await begun;
+  const pending=f.bridge.fenceReception(),rejected=assert.rejects(pending,/superseded|unavailable/);
+  const close=f.bridge.close();release();await rejected;await close;
+ }finally{release?.();await f.close()}
+});
+
+test('fence waits for digest and rejects its post-fence commit',async()=>{
+ let started,release;const begun=new Promise(r=>started=r),gate=new Promise(r=>release=r);
+ const subtle=crypto.subtle,original=Object.getOwnPropertyDescriptor(subtle,'digest'),native=subtle.digest;
+ const f=setup();try{
+  await ready(f);const next=await head(1,7,2);
+  Object.defineProperty(subtle,'digest',{configurable:true,value:function(algorithm,data){const result=Reflect.apply(native,this,[algorithm,data]);if(new Uint8Array(data)[0]===7){started();return gate.then(()=>result)}return result}});
+  f.bridge.updateHead(next);f.bridge.tick();await begun;let done=false;
+  const pending=f.bridge.fenceReception().then(x=>{done=true;return x});await Promise.resolve();assert.equal(done,false);
+  release();const tail=await pending;assert.equal(tail.sequence,6);assert.equal(f.bridge.status().receiver.ledger.receivedEdge,6);
+ }finally{release?.();if(original)Object.defineProperty(subtle,'digest',original);else delete subtle.digest;await f.close()}
+});
+test('empty receiver refuses a fabricated tail and can resume reception',async()=>{
+ const f=setup();try{await assert.rejects(f.bridge.fenceReception(),/tail unavailable/);
+  f.bridge.resumeReception();await ready(f);assert.equal(f.bridge.status().receiver.ledger.receivedEdge,6);
+ }finally{await f.close()}
+});
+test('transport rebind supersedes a receive fence and ignores the old late fetch',async()=>{
+ let started,release;const begun=new Promise(r=>started=r),gate=new Promise(r=>release=r);
+ const f=setup({fetch:async d=>{if(d.sequence===7){started();await gate}return bytes(d.sequence)}});
+ try{
+  await ready(f);f.bridge.updateHead(await head(1,7,2));f.bridge.tick();await begun;
+  const pending=f.bridge.fenceReception(),rejected=assert.rejects(pending,/superseded/);
+  const suspension=f.bridge.suspendTransport();release();await suspension;await rejected;
+  assert.equal(f.bridge.status().receiver.ledger.receivedEdge,6);
+  f.bridge.rebindTransport({roomId:'room',sourceKey:key,current:()=>true,fetch:async d=>bytes(d.sequence)});
+  f.bridge.tick();await f.drain();assert.equal(f.bridge.status().receiver.ledger.receivedEdge,7);
+ }finally{release?.();await f.close()}
+});
+test('bridge failure aborts a pending fetch after receive-only resume',async()=>{
+ let started,aborted=false;const begun=new Promise(r=>started=r);
+ const f=setup({fetch:async(d,signal)=>{
+  if(d.sequence!==7)return bytes(d.sequence);
+  started();return new Promise((_resolve,reject)=>signal.addEventListener('abort',()=>{aborted=true;reject(Error('aborted'))},{once:true}));
+ }});
+ try{
+  await ready(f);await f.bridge.fenceReception();f.bridge.resumeReception();
+  f.bridge.updateHead(await head(1,7,2));f.bridge.tick();await begun;
+  const replacement=await head(1,6,3,{epoch:'F'.repeat(43)});
+  assert.throws(()=>f.bridge.updateHead(replacement),/identity/i);
+  await f.bridge.whenSettled();assert.equal(aborted,true);assert.equal(f.bridge.status().receiver.ledger.receivedEdge,6);
+ }finally{await f.close()}
+});
+test('fence settles pending history request and rejects its late result',async()=>{
+ let started,release;const begun=new Promise(r=>started=r),gate=new Promise(r=>release=r);
+ const f=setup({history:{requester:'viewer',request:async()=>{started();await gate;return null},fetch:async(_grant,d)=>bytes(d.sequence)}});
+ try{
+  await ready(f);f.bridge.updateHead(await head(9,10,2));f.bridge.tick();await begun;
+  let done=false;const pending=f.bridge.fenceReception().then(x=>{done=true;return x});
+  await Promise.resolve();assert.equal(done,false);release();const tail=await pending;
+  assert.equal(tail.sequence,6);assert.equal(f.bridge.status().receiver.ledger.receivedEdge,6);
+ }finally{release?.();await f.close()}
+});

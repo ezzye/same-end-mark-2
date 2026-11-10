@@ -509,13 +509,30 @@ export function createRetainedProgrammeAudio(options: Options) {
         reservation = undefined;
         return true;
     }
+    /** Authenticated contiguous media tail, available only after its bytes verify. */
+    function verifiedTail() {
+        open();
+        if (!identity || next === undefined || edge === undefined) return undefined;
+        const entry = entries.get(next - 1);
+        if (!entry?.bytes || entry.descriptor.kind !== 'media') return undefined;
+        const endTicks = entry.descriptor.startTicks + entry.descriptor.durationTicks;
+        if (!Number.isSafeInteger(endTicks)) return undefined;
+        const map = identity.map;
+        // Keep the signed coordinate exact even when JS seconds cannot express it.
+        const numerator = BigInt(map.firstCommonTicks) * BigInt(map.timescale) +
+            (BigInt(endTicks) - BigInt(map.firstPtsTicks)) * BigInt(map.commonTimescale);
+        const denominator = BigInt(map.commonTimescale) * BigInt(map.timescale);
+        return Object.freeze({recordingId: identity.recordingId, epochId: identity.epochId,
+            profile: identity.profile, map: Object.freeze({...map}), sequence: entry.descriptor.sequence,
+            endTicks, sourceNumerator: numerator.toString(), sourceDenominator: denominator.toString()});
+    }
     function read(sequence: number) {
         open();
         const entry = entries.get(sequence);
         return entry?.bytes ? {descriptor: {...entry.descriptor}, bytes: new Uint8Array(entry.bytes), signedProof: JSON.parse(entry.proof)} : undefined;
     }
     return {
-        acceptHead, append, begin, advance, availableJoinPoint, replayPlan, previewReservation, reserve, release, read,
+        acceptHead, append, begin, advance, availableJoinPoint, replayPlan, previewReservation, reserve, release, read, verifiedTail,
         /** Latest authenticated discovery only; callers must still enforce room fetch authorization. */
         acceptRepair, observeTerminal, completeObservedTerminal,
         currentHead: () => identity ? {recordingId: identity.recordingId, epochId: identity.epochId,
