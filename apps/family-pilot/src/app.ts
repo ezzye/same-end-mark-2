@@ -1423,7 +1423,7 @@ function testProgrammeAudioState({includeMetadata=false}:{includeMetadata?:boole
  return {
   qualityDecision:lastAudioQualityDecision?{...lastAudioQualityDecision}:null,
   qualityDiagnostics:includeMetadata?audioPolicy?.diagnosticSnapshot()??null:null,
-  recovery:includeMetadata&&status?{intent:status.programmeIntent,depleted:status.depleted,attempts:status.recoveryAttempts,nextAllowedAtMs:status.recoveryNextAt,maintenance:status.recoveryMaintenance,detail:String(status.detail??'').replace(/(?:https?|wss?):\/\/\S+/gi,'[URL]').slice(0,160)}:null,
+  recovery:includeMetadata&&status?{intent:status.programmeIntent,depleted:status.depleted,hasVerifiedPlayback:status.hasVerifiedPlayback,attempts:status.recoveryAttempts,nextAllowedAtMs:status.recoveryNextAt,maintenance:status.recoveryMaintenance,detail:String(status.detail??'').replace(/(?:https?|wss?):\/\/\S+/gi,'[URL]').slice(0,160)}:null,
   controlBytesPerSecond:includeMetadata?audioControlCost.estimate(performance.now()):null,
   headMetrics,
   sourceCurrentTime:status?.sourceCurrentTime??null,

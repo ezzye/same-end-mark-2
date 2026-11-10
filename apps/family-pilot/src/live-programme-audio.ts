@@ -48,7 +48,7 @@ export function createLiveProgrammeAudio(o: Opt) {
     let downward = false;
     let programmeIntent: 'live'|'borrowed'|'paused'|undefined;
     let recoveryAttempts = 0, recoveryNextAt = 0, recoveryEdge = -Infinity, recoveryMaintenance = false, recoveryFailureRecorded = false;
-    let audibleStart: {at:number;position:number}|undefined;
+    let audibleStart: {at:number;position:number}|undefined, hasVerifiedPlayback = false;
     const mediaEdge = (profile: AudioRenditionProfile) => { const views = profile === 'aac96' ? [freshView('aac96'), freshView('legacy')] : [freshView(profile)]; return Math.max(-Infinity, ...views.filter((v): v is VerifiedAudioView => !!v && v.recordingId === recordingId && v.state === 'running' && v.media.length > 0).map(v => { const d = v.media.at(-1)!; return v.map.firstCommonTicks / v.map.commonTimescale + (d.startTicks + d.durationTicks - v.map.firstPtsTicks) / v.map.timescale; })); };
     const clearRecoveryBudget = () => { recoveryAttempts = 0; recoveryNextAt = 0; recoveryEdge = -Infinity; recoveryMaintenance = false; recoveryFailureRecorded = false; audibleStart = undefined; };
 
@@ -221,6 +221,7 @@ export function createLiveProgrammeAudio(o: Opt) {
             delete latest[k];
         latest[view.profile] = view;
         recordingId = view.recordingId;
+        hasVerifiedPlayback = false;
         clearRecoveryBudget();
         if (replacing)
             return;
@@ -258,7 +259,7 @@ export function createLiveProgrammeAudio(o: Opt) {
                 if (closed) return;
                 if (generation !== fence) continue;
                 if (controlEpoch !== control || active !== index || slots[index] !== installed || phase !== 'idle') return;
-                if (wantsLive && !explicitPause && !borrowed && (programmeIntent === undefined || programmeIntent === 'live' && graphReady())) {
+                if (wantsLive && !explicitPause && !borrowed && (programmeIntent === undefined || programmeIntent === 'live' && hasVerifiedPlayback && graphReady())) {
                     const own = generation, control = controlEpoch;
                     const resume = (async () => { const limit = performance.now() + 10000; while (!closed && own === generation && control === controlEpoch && performance.now() < limit) {
                         const s = slots[active];
@@ -330,12 +331,12 @@ export function createLiveProgrammeAudio(o: Opt) {
     const graphReady = () => { const g = graph.status(); return g.automationKnown && g.contextState === 'running' && !['failed','closed','cleanup-failed'].includes(g.phase); };
     const depleted = () => { const slot = slots[active]; if (!slot) return false; const s = slot.lane.status(), el = o.elements[active]; return s.bufferSeconds <= .05 && (el.readyState < 3 || s.positionExpired || s.failureClass === 'unrecoverable' || s.stalled); };
     const healthyTarget = (p: AudioRenditionProfile) => { const views = p === 'aac96' ? [freshView('aac96'), freshView('legacy')] : [freshView(p)]; return views.find(v => v?.state === 'running' && v.recordingId === recordingId); };
-    const canRecover = () => programmeIntent === 'live' && !closed && !explicitPause && !borrowed && graphReady();
+    const canRecover = () => programmeIntent === 'live' && hasVerifiedPlayback && !closed && !explicitPause && !borrowed && graphReady();
     const recoveryEligible = (profile: AudioRenditionProfile) => { const t = now(), edge = mediaEdge(profile), other = active === 0 ? 1 : 0; return !slots[other] && Number.isFinite(t) && t >= recoveryNextAt && (recoveryAttempts < 3 || Number.isFinite(edge) && edge > recoveryEdge); };
     const takeRecoveryAttempt = (profile: AudioRenditionProfile) => { if (!recoveryEligible(profile)) return false; recoveryFailureRecorded = false; recoveryMaintenance = recoveryAttempts >= 3; if (!recoveryMaintenance) recoveryAttempts++; recoveryEdge = mediaEdge(profile); return true; };
     const requestProfile = (p: AudioRenditionProfile) => { if (closed || !['aac96', 'aac48mono'].includes(p) || phase !== 'idle' || replacing)
         return false; if (programmeIntent === 'live' && !graphReady()) return false; const isDepleted = depleted(), boundRecovery = isDepleted && canRecover(); if (p === currentProfile() && !boundRecovery)
-        return true; const fence = generation, control = controlEpoch, slot = slots[active], oldStatus = slot?.lane.status(); const needsRecovery = boundRecovery || !!oldStatus && oldStatus.bufferSeconds <= .05 && (oldStatus.stalled || oldStatus.failureClass === 'unrecoverable') && wantsLive && !explicitPause && !borrowed;
+        return true; const fence = generation, control = controlEpoch, slot = slots[active], oldStatus = slot?.lane.status(); const needsRecovery = boundRecovery || programmeIntent === undefined && !!oldStatus && oldStatus.bufferSeconds <= .05 && (oldStatus.stalled || oldStatus.failureClass === 'unrecoverable') && wantsLive && !explicitPause && !borrowed;
         if (programmeIntent !== undefined && programmeIntent !== 'live') return false;
         if (needsRecovery && programmeIntent === 'live' && (!healthyTarget(p) || !recoveryEligible(p))) return false;
         if (!subscribe(p === currentProfile() ? [p] : [currentProfile(), p], p)) return false;
@@ -387,12 +388,18 @@ export function createLiveProgrammeAudio(o: Opt) {
                 const slot = slots[active], state = slot?.lane.status(), element = o.elements[active], g = graph.status();
                 if (state && !g.muted && !element.paused && element.readyState >= 3 && state.sourceCurrentTime !== null && state.verifiedMediaObjects > 0) {
                     if (!audibleStart || state.sourceCurrentTime < audibleStart.position) audibleStart = {at:t, position:state.sourceCurrentTime};
-                    else if (t - audibleStart.at >= 2000 && state.sourceCurrentTime - audibleStart.position >= 1.5) clearRecoveryBudget();
+                    else {
+                        if (t > audibleStart.at && state.sourceCurrentTime - audibleStart.position >= .02) hasVerifiedPlayback = true;
+                        if (t - audibleStart.at >= 2000 && state.sourceCurrentTime - audibleStart.position >= 1.5) clearRecoveryBudget();
+                    }
                 } else audibleStart = undefined;
                 if (phase === 'idle' && slot) {
                     const main = healthyTarget('aac96');
-                    if (slot.view.profile === 'aac48mono' && slot.view.state !== 'running' && main) requestProfile('aac96');
-                    else if (depleted()) { const small = healthyTarget('aac48mono'); const target = currentProfile() === 'aac96' && small ? 'aac48mono' : currentProfile(); requestProfile(target); }
+                    if (slot.view.profile === 'aac48mono' && (slot.view.state !== 'running' || state?.failureClass === 'unrecoverable') && main) {
+                        if (!hasVerifiedPlayback && (element.paused || element.readyState < 3) && (slot.view.state !== 'running' || state?.failureClass === 'unrecoverable')) { replaceParent(main); return; }
+                        requestProfile('aac96');
+                    }
+                    else if (depleted() && hasVerifiedPlayback) { const small = healthyTarget('aac48mono'); const target = currentProfile() === 'aac96' && small ? 'aac48mono' : currentProfile(); requestProfile(target); }
                 }
             }
             if (phase === 'initial-wait') {
@@ -626,6 +633,6 @@ export function createLiveProgrammeAudio(o: Opt) {
     } for (const p of ['legacy', 'aac96', 'aac48mono'] as const)
         delete latest[p]; };
     subscribe([initialProfile], initialProfile);
-    return { setProgrammeIntent, updateLegacy: (h: LiveAudioHead) => update(verifiedLegacyAudioView(h)), updateRendition: (h: AudioRenditionHead) => update(verifiedRenditionAudioView(h)), requestProfile, play, pause, seekLatest: () => slots[active]?.lane.seekLatest() ?? false, rejoin: () => { clearRecoveryBudget(); return slots[active]?.lane.rejoin() ?? false; }, backToLive: () => { clearRecoveryBudget(); return slots[active] ? track(slots[active]!.lane.backToLive()) : Promise.reject(Error('Waiting for live sound')); }, setMuted: (v: boolean) => { desiredMuted = v; graph.setMuted(v); }, setVolume: (v: number) => graph.setVolume(v), element: () => o.elements[active], tick, status: () => ({ ...slots[active]?.lane.status(), recordingId: recordingId || null, profile: currentProfile(), transition: phase, recovering: recovery, depleted: depleted(), recoveryAttempts, recoveryNextAt, recoveryMaintenance, programmeIntent: programmeIntent ?? null, detail: lastError, control: graph.status() }), close, async whenSettled() { while (pending.size)
+    return { setProgrammeIntent, updateLegacy: (h: LiveAudioHead) => update(verifiedLegacyAudioView(h)), updateRendition: (h: AudioRenditionHead) => update(verifiedRenditionAudioView(h)), requestProfile, play, pause, seekLatest: () => slots[active]?.lane.seekLatest() ?? false, rejoin: () => { clearRecoveryBudget(); return slots[active]?.lane.rejoin() ?? false; }, backToLive: () => { clearRecoveryBudget(); return slots[active] ? track(slots[active]!.lane.backToLive()) : Promise.reject(Error('Waiting for live sound')); }, setMuted: (v: boolean) => { desiredMuted = v; graph.setMuted(v); }, setVolume: (v: number) => graph.setVolume(v), element: () => o.elements[active], tick, status: () => ({ ...slots[active]?.lane.status(), recordingId: recordingId || null, profile: currentProfile(), transition: phase, recovering: recovery, depleted: depleted(), hasVerifiedPlayback, recoveryAttempts, recoveryNextAt, recoveryMaintenance, programmeIntent: programmeIntent ?? null, detail: lastError, control: graph.status() }), close, async whenSettled() { while (pending.size)
             await Promise.allSettled([...pending]); return { verified: !cleanupError, pendingOperations: pending.size, pendingTimer: timer !== undefined, detail: cleanupError }; } };
 }
