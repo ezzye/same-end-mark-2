@@ -89,6 +89,20 @@ fetch callbacks. Playback resumes only through the existing Programme intent.
 An intentional leave or source-replacement decision is separate from a network
 outage. Notifications remain fenced to the active bridge and stable owner.
 
+## Failed reconnection attempts
+
+A failed attempt to rejoin the same owned room is transport cleanup, not an
+intentional leave. Carry the exact room, source, retained bridge and owner
+context through socket-ticket fallback. Preserve its paused ledger and intent
+only while that attempt still owns the current session and socket, its signal
+is active and no other teardown has begun. A different room, intentional leave,
+cancelled attempt or superseding owner must not regain the old state.
+
+Modeled full-app regressions cover synchronous socket construction failure,
+pre-welcome failure, repeated retries and a deferred intentional teardown.
+They exercise application bookkeeping with modeled media and peer boundaries;
+actual reconnection and resumed native playback require separate evidence.
+
 ## Qualification boundary
 
 Source checks cover signatures, request/peer binding, expiry, history holes,

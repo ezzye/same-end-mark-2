@@ -1027,7 +1027,13 @@ async function linkPeer(peer:PeerInfo){
   if(!current())return;display();independentViewer?.pump();
  }catch(error){if(current())throw error;}
 }
-async function connectRoom(info:{roomId:string;token:string;sourceKey:string;profile?:RoomProfile},newRole:'host'|'viewer',forwarding=true,signal=controller.signal,retry?:{attempted:boolean;viewerKey:string}){
+type PreservedRoom = {
+ roomId:string;
+ sourceKey:string;
+ owner:typeof retainedOwner;
+ bridge:typeof retainedAudio
+};
+async function connectRoom(info:{roomId:string;token:string;sourceKey:string;profile?:RoomProfile},newRole:'host'|'viewer',forwarding=true,signal=controller.signal,retry?:{attempted:boolean;viewerKey:string},preserved?:PreservedRoom){
  if(signal.aborted)throw abortReason(signal);
  const generation=session,joinViewerKey=retry?.viewerKey??viewerSessionKey;role=newRole;roomId=info.roomId;token=info.token;sourceKey=info.sourceKey;roomProfile=info.profile;
  const url=config.signalUrl || new URL(config.signalPath!,location.href).href.replace(/^http/,'ws');
@@ -1127,8 +1133,16 @@ async function connectRoom(info:{roomId:string;token:string;sourceKey:string;pro
  }), 'Room join').finally(()=>signal.removeEventListener('abort',abortJoin));}catch(error){
   disposeKeepalive();disposeOutgoing();const reason=signal.aborted?abortReason(signal):error;
   if(socket){socket.onopen=null;socket.onmessage=null;socket.onclose=null;socket.onerror=null;socket.close()}
-  if(reason instanceof TicketUpgradeError&&newRole==='viewer'&&!retry?.attempted&&!signal.aborted&&generation===session&&!leaving)return connectRoom(info,newRole,forwarding,signal,{attempted:true,viewerKey:joinViewerKey});
-  if(generation===session)await leave(!!storyOwner&&moments.active,false,!!storyOwner&&moments.active);
+  if(reason instanceof TicketUpgradeError&&newRole==='viewer'&&!retry?.attempted&&!signal.aborted&&generation===session&&!leaving)return connectRoom(info,newRole,forwarding,signal,{attempted:true,viewerKey:joinViewerKey},preserved);
+  if(generation===session&&!leaving&&ws===socket){
+   const sameOwnedRoom=!signal.aborted&&newRole==='viewer'&&!!preserved&&
+    preserved.roomId===info.roomId&&preserved.sourceKey===info.sourceKey&&
+    roomId===preserved.roomId&&sourceKey===preserved.sourceKey&&
+    retainedOwner===preserved.owner&&retainedAudio===preserved.bridge&&
+    (!preserved.bridge||!!preserved.owner?.active);
+   const keepStory=!!storyOwner&&moments.active;
+   await leave(sameOwnedRoom||keepStory,false,keepStory);
+  }
   throw reason;
  }
 }
@@ -1337,7 +1351,8 @@ async function joinInvitation(invitation:string,forwarding=true,options:{recover
  if(!options.recovery){cancelRecovery();pictureEpisodes=0;pictureLimitNotified=false;pictureWatchdog.reset();if(!viewerSessionKey||invitation!==lastInvitation)viewerSessionKey=config.viewerResume?randomKey():'';}
  const preserve=!!role&&roomId===id&&sourceKey===key&&lastInvitation===invitation;const sameStoredRoom=joinedRoom?.roomId===id&&joinedRoom?.sourceKey===key;const freshChoices={video:$<HTMLInputElement>('join-video-auto').checked,pictures:$<HTMLInputElement>('join-pictures-auto').checked};const expected=session+1;await leave(preserve,!sameStoredRoom);if(session!==expected||(options.recovery&&options.epoch!==recoveryEpoch))throw new DOMException('Join cancelled','AbortError');lastInvitation=invitation;wantsPlay=options.recovery?recoveryIntent:true;if(freshSound&&!preserve)setStreamSound(true);
  if(mode===CHAT_ROOM_PROFILE&&!preserve&&!options.recovery){$<HTMLInputElement>('stream-video-auto').checked=freshChoices.video;$<HTMLInputElement>('clip-pictures-auto').checked=freshChoices.pictures;}
- await connectRoom({roomId:id,token:join,sourceKey:key,profile:mode===INDEPENDENT_AUDIO_PROFILE?INDEPENDENT_AUDIO_PROFILE:mode===CHAT_ROOM_PROFILE?CHAT_ROOM_PROFILE:undefined},'viewer',forwarding);
+ const preserved:PreservedRoom|undefined=preserve?{roomId:id,sourceKey:key,owner:retainedOwner,bridge:retainedAudio}:undefined;
+ await connectRoom({roomId:id,token:join,sourceKey:key,profile:mode===INDEPENDENT_AUDIO_PROFILE?INDEPENDENT_AUDIO_PROFILE:mode===CHAT_ROOM_PROFILE?CHAT_ROOM_PROFILE:undefined},'viewer',forwarding,controller.signal,undefined,preserved);
  setTuneIn('off');
  if(mode===CHAT_ROOM_PROFILE&&!preserve&&!options.recovery){programme.backToLive();pictures.enableAuto(freshChoices.pictures);if(freshChoices.video)startStreamWatching();}
  if(config.testMode&&roomProfile!==CHAT_ROOM_PROFILE)enableAudioMeasurement();
