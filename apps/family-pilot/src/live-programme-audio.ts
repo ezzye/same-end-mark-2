@@ -220,7 +220,7 @@ export function createLiveProgrammeAudio(o: Opt) {
                 return;
             if (fence !== generation)
                 continue;
-            const next = latest.aac48mono ?? latest.aac96 ?? latest.legacy;
+            const next = freshView('aac48mono') ?? freshView('aac96') ?? freshView('legacy');
             if (next && next.recordingId === recordingId) {
                 phase = 'idle';
                 install(next);
@@ -313,14 +313,12 @@ export function createLiveProgrammeAudio(o: Opt) {
                 return unknown('Invalid controller clock');
             if (phase === 'initial-wait') {
                 if (t >= deadline) {
-                    const v = latest.aac96 ?? latest.legacy ?? latest.aac48mono;
-                    if (v) {
-                        initialDone = true;
-                        phase = 'idle';
-                        clearTimer();
-                        install(v);
-                        notify();
-                    }
+                    const v = freshView('aac96') ?? freshView('legacy') ?? freshView('aac48mono');
+                    initialDone = true;
+                    phase = 'idle';
+                    clearTimer();
+                    if (v) install(v);
+                    notify();
                 }
                 return;
             }
