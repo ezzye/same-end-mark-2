@@ -51,7 +51,7 @@ export function createLiveProgrammeAudio(o: Opt) {
     }[] = [], replacing = false, controlEpoch = 0, recovery = false, wantsLive = false, desiredMuted = true, initialDone = false;
     const initialProfile = o.initialProfile ?? 'aac48mono';
     const pending = new Set<Promise<unknown>>();
-    let cleanupError: string | undefined;
+    let cleanupError: string | undefined, ticking = false;
     const notify = () => { try {
         o.onChange?.();
     }
@@ -82,6 +82,23 @@ export function createLiveProgrammeAudio(o: Opt) {
         return slot;
     };
     const updateSlot = (slot: Slot, view: VerifiedAudioView) => { slot.view = view; slot.lane.updateView(view); };
+    // Alias adoption may synchronously request media, so route it through the
+    // proposed verified view. Restore the previous view if adoption fails.
+    const adoptAlias = (slot: Slot, view: VerifiedAudioView) => {
+        const previous = slot.view;
+        slot.view = view;
+        try {
+            const adopted = slot.lane.adoptViewAlias(view);
+            if (!adopted && slot.view === view)
+                slot.view = previous;
+            return adopted;
+        }
+        catch (e) {
+            if (slot.view === view)
+                slot.view = previous;
+            throw e;
+        }
+    };
     const drop = (index: PreparedSlot) => { const s = slots[index]; if (!s)
         return Promise.resolve(); if (s.closing)
         return s.closing; const p = (async () => { let error: unknown; try {
@@ -128,11 +145,11 @@ export function createLiveProgrammeAudio(o: Opt) {
     const install = (view: VerifiedAudioView) => {
         const lane = slots[active];
         if (lane) {
-            if (lane.view.profile !== view.profile && lane.lane.adoptViewAlias(view)) {
-                lane.view = view;
+            const fence = generation, control = controlEpoch, index = active;
+            if (lane.view.profile !== view.profile && adoptAlias(lane, view))
                 return;
-            }
-            updateSlot(lane, view);
+            if (!closed && generation === fence && controlEpoch === control && active === index && slots[index] === lane)
+                updateSlot(lane, view);
         }
         else
             startSlot(active, view);
@@ -253,8 +270,8 @@ export function createLiveProgrammeAudio(o: Opt) {
         const fence = generation, control = controlEpoch, oldIndex = active;
         if (existing.view.profile === view.profile)
             updateSlot(existing, view);
-        else if ((existing.view.profile === 'legacy' && view.profile === 'aac96' || existing.view.profile === 'aac96' && view.profile === 'legacy') && existing.lane.adoptViewAlias(view))
-            existing.view = view;
+        else if ((existing.view.profile === 'legacy' && view.profile === 'aac96' || existing.view.profile === 'aac96' && view.profile === 'legacy') && adoptAlias(existing, view))
+            { /* The view is installed before synchronous alias callbacks. */ }
         if (closed || generation !== fence || controlEpoch !== control || active !== oldIndex || slots[oldIndex] !== existing)
             return;
         if (stageSlot !== undefined && slots[stageSlot]?.view.profile === view.profile)
@@ -271,9 +288,21 @@ export function createLiveProgrammeAudio(o: Opt) {
         return false; const a = slots[active], b = slots[stageSlot]; if (!a || !b)
         return false; const x = o.elements[active], y = o.elements[stageSlot], sa = a.lane.status(), sb = b.lane.status(); return !x.paused && !y.paused && !x.seeking && !y.seeking && x.readyState >= 3 && y.readyState >= 3 && sb.bufferSeconds >= 1.5 && sa.sourceCurrentTime !== null && sb.sourceCurrentTime !== null && Math.abs(sa.sourceCurrentTime - sb.sourceCurrentTime) <= .020; };
     function tick() {
-        if (closed)
+        if (closed || ticking)
             return;
+        ticking = true;
         try {
+            const fence = generation, control = controlEpoch, index = active, stage = stageSlot, currentPhase = phase;
+            const current = slots[index], staged = stage === undefined ? undefined : slots[stage];
+            const unchanged = () => !closed && generation === fence && controlEpoch === control && active === index && stageSlot === stage && phase === currentPhase && slots[index] === current && (stage === undefined || slots[stage] === staged);
+            if (current && !current.closing)
+                current.lane.tick();
+            if (!unchanged())
+                return;
+            if (staged && staged !== current && !staged.closing)
+                staged.lane.tick();
+            if (!unchanged())
+                return;
             const t = now();
             if (!Number.isFinite(t))
                 return unknown('Invalid controller clock');
@@ -439,7 +468,11 @@ export function createLiveProgrammeAudio(o: Opt) {
             }
         }
         catch (e) {
-            unknown(String(e));
+            if (!closed)
+                unknown(String(e));
+        }
+        finally {
+            ticking = false;
         }
     }
     const play = () => { if (closed)

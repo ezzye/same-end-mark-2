@@ -81,3 +81,23 @@ test('held optional finish cannot terminate or corrupt a replacement parent afte
  const f=await source(),subtle=crypto.subtle,native=subtle.sign,prior=Object.getOwnPropertyDescriptor(subtle,'sign');let release,started;const gate=new Promise(r=>release=r),observed=new Promise(r=>started=r);let held=false;
  try{Object.defineProperty(subtle,'sign',{configurable:true,value:function(...args){const raw=new TextDecoder().decode(args[2]);const signed=Reflect.apply(native,this,args);if(!held&&raw.includes('same-end.live-audio-rendition-head.v2')&&raw.includes('"profile":"aac48mono"')&&raw.includes('"state":"ended"')){held=true;started();return gate.then(()=>signed)}return signed}});const low=f.r.finishRendition('aac48mono');await observed;await f.r.finish();assert.equal(f.r.currentHead().state,'ended');f.r.beginCapture(id(3));await f.r.publish(object('init',0));await f.r.publish(object('media',1));release();await low;assert.equal(f.r.sourceCaptureId(),id(3));assert.equal(f.r.currentHead().epochId,id(3));assert.equal(f.r.currentHead().state,'running');}finally{release?.();if(prior)Object.defineProperty(subtle,'sign',prior);else delete subtle.sign;f.r.close()}
 });
+
+test('main legacy and rendition descriptors authorize the same signed bytes independent of field order',async()=>{
+ const f=await source();try{
+  const legacy=[f.r.currentHead().init,...f.r.currentHead().media],modern=descriptors(f.r.currentRenditionHead('aac96'));
+  for(let i=0;i<legacy.length;i++){
+   assert.deepEqual(legacy[i],modern[i],'the signed flat descriptor values are identical');
+   assert.notEqual(JSON.stringify(legacy[i]),JSON.stringify(modern[i]),'the two real wire versions insert fields differently');
+   assert.equal((await f.r.fetchRendition('aac96',legacy[i])).length,legacy[i].lengthBytes);
+   assert.equal((await f.r.fetch(modern[i])).length,modern[i].lengthBytes);
+  }
+ }finally{f.r.close()}
+});
+test('audio descriptor aliases still reject changed, extra and accessor fields',async()=>{
+ const f=await source();try{
+  const d=descriptors(f.r.currentRenditionHead('aac96'))[1];
+  for(const change of [{sequence:d.sequence+1},{durationTicks:d.durationTicks+1},{codecConfigId:'other'},{sha256:'0'.repeat(64)},{extra:true}])await assert.rejects(f.r.fetchRendition('aac96',{...d,...change}),/no longer available/);
+  let called=0;const accessor={...d};Object.defineProperty(accessor,'sequence',{enumerable:true,get(){called++;return d.sequence}});
+  await assert.rejects(f.r.fetchRendition('aac96',accessor),/no longer available/);assert.equal(called,0);
+ }finally{f.r.close()}
+});

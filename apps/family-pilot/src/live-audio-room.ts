@@ -51,6 +51,18 @@ const MAX_FETCH_LEASES = 2, MAX_FETCH_LEASE_BYTES = 1024 * 1024, FETCH_LEASE_MS 
 // Keep issue times ordered during small corrections; expiry uses the current wall clock.
 const MAX_SOURCE_CLOCK_LEAD_MS = 1000;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+// Both signed wire versions describe the same flat object with a different key order.
+// Compare exact own data fields without evaluating accessors or accepting extra fields.
+const sameDescriptor = (a: ObjectDescriptorV2, b: ObjectDescriptorV2) => {
+    if (!a || !b || ![Object.prototype, null].includes(Object.getPrototypeOf(b))) return false;
+    const left = Object.getOwnPropertyDescriptors(a), right = Object.getOwnPropertyDescriptors(b);
+    const keys = Reflect.ownKeys(left);
+    return keys.length === Reflect.ownKeys(right).length && keys.every(key => {
+        if (typeof key !== 'string') return false;
+        const x = left[key], y = right[key];
+        return !!y && 'value' in x && 'value' in y && x.enumerable === y.enumerable && x.value === y.value;
+    });
+};
 const exact = (v: any, keys: string[]) => v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === keys.length && keys.every(k => Object.hasOwn(v, k));
 /** Audio-only peer lane; wire metadata travels through authenticated room chat. */
 export function createLiveAudioRoom(o: Options) {
@@ -260,7 +272,7 @@ export function createLiveAudioRoom(o: Options) {
     const fetchObject = async (d: ObjectDescriptorV2, signal?: AbortSignal, profile?: AudioRenditionProfile) => {
             const fence = generation, h = profile ? currentRendition(profile) : usableLegacy(), started = now();
             const descriptors = h ? profile ? [expandAudioRenditionDescriptor((h as AudioRenditionHead).init, 'init', profile, h.map), ...(h as AudioRenditionHead).media.map(t => expandAudioRenditionDescriptor(t, 'media', profile, h.map))] : [(h as LiveAudioHead).init, ...(h as LiveAudioHead).media] : [];
-            if (!active() || !h || !descriptors.some(x => same(x, d)))
+            if (!active() || !h || !descriptors.some(x => sameDescriptor(x, d)))
                 throw new PeerFetchUnavailable('Audio object no longer available');
             if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
             if (!Number.isSafeInteger(d.lengthBytes) || d.lengthBytes <= 0 || fetchLeases >= MAX_FETCH_LEASES || fetchLeaseBytes + d.lengthBytes > MAX_FETCH_LEASE_BYTES)
