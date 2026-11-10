@@ -1,6 +1,6 @@
 import { createLiveAudioViewer } from './live-audio-viewer';
 import { PeerFetchUnavailable } from './peer-fetch-errors';
-import { verifiedLegacyAudioView, verifiedRenditionAudioView } from './live-audio-view';
+import { verifiedLegacyAudioView, verifiedRenditionAudioView, presentationTimeFromSource } from './live-audio-view';
 import type { VerifiedAudioView } from './live-audio-view';
 import { createPreparedAudioOutput } from './prepared-audio-output';
 import type { PreparedSlot } from './prepared-audio-output';
@@ -107,7 +107,7 @@ export function createLiveProgrammeAudio(o: Opt) {
             const view = target?.view ?? (wanted ? freshView(wanted) : undefined), media = view?.media, ranges = targetStatus?.native?.buffered ?? [], first = ranges[0], last = ranges.at(-1), wall = wallNow();
             const until = phase === 'waiting-head' ? deadline : stageDeadline;
             diagnosticRecord(kind, {stageStartMs: diagnostic.stageStart, stageDeadlineMs: finite(until), stageRemainingMs: Number.isFinite(until) && Number.isFinite(t) ? until - t : null, targetSourcePoint: diagnostic.targetPoint,
-                oldBufferSeconds: finite(old?.bufferSeconds), oldReceivingHeld: old?.receivingHeld ?? null, targetProfile: view?.profile ?? null,
+                oldBufferSeconds: finite(old?.bufferSeconds), oldSourceTime: finite(old?.sourceCurrentTime), targetForwardAtOldSourceSeconds: target && old?.sourceCurrentTime != null ? sourceForwardReserve(target, old.sourceCurrentTime) : null, oldReceivingHeld: old?.receivingHeld ?? null, targetProfile: view?.profile ?? null,
                 headFirstSequence: finite(media?.[0]?.sequence), headLastSequence: finite(media?.at(-1)?.sequence), headExpiresInMs: view && Number.isFinite(wall) ? finite(view.expiresAtMs - wall) : null,
                 targetBufferSeconds: finite(targetStatus?.bufferSeconds), targetSourceTime: finite(targetStatus?.sourceCurrentTime), targetVerifiedObjects: finite(targetStatus?.verifiedMediaObjects),
                 targetFailureClass: targetStatus?.failureClass ?? null, targetRetryAttempts: finite(targetStatus?.retryAttempts), targetRequestedSourcePending: targetStatus?.requestedSourcePending ?? null,
@@ -396,6 +396,15 @@ export function createLiveProgrammeAudio(o: Opt) {
     };
     const slotFresh = (slot: Slot) => { const fresh = freshView(slot.view.profile); return !!fresh && fresh.recordingId === recordingId && fresh.epochId === slot.view.epochId; };
     const oldUsable = () => { const slot = slots[active], el = o.elements[active]; if (!slot || !slotFresh(slot) || el.paused || el.seeking || el.readyState < 3) return false; const state = slot.lane.status(); return state.bufferSeconds >= .75 && state.sourceCurrentTime !== null; };
+    const sourceForwardReserve = (slot: Slot, source: number): number | null => {
+        try {
+            if (!Number.isFinite(source)) return null;
+            const point = presentationTimeFromSource(source, slot.view.map);
+            const range = (slot.lane.status().native?.buffered ?? []).find(([start, end]) => Number.isFinite(start) && Number.isFinite(end) && point >= start && point < end);
+            return range ? finite(range[1] - point) : null;
+        } catch { return null; }
+    };
+    const hasSourceReserve = (slot: Slot, source: number) => { const reserve = sourceForwardReserve(slot, source); return reserve !== null && reserve >= 1.5; };
     const targetReady = () => { if (stageSlot === undefined)
         return false; const a = slots[active], b = slots[stageSlot]; if (!a || !b)
         return false; const x = o.elements[active], y = o.elements[stageSlot], sa = a.lane.status(), sb = b.lane.status(); return !x.paused && !y.paused && !x.seeking && !y.seeking && x.readyState >= 3 && y.readyState >= 3 && sb.bufferSeconds >= 1.5 && sa.sourceCurrentTime !== null && sb.sourceCurrentTime !== null && Math.abs(sa.sourceCurrentTime - sb.sourceCurrentTime) <= .020; };
@@ -510,19 +519,24 @@ export function createLiveProgrammeAudio(o: Opt) {
                 const source = old.lane.status().sourceCurrentTime;
                 const fence = generation, control = controlEpoch, index = stageSlot!, oldIndex = active;
                 const stillPreparing = () => !closed && generation === fence && controlEpoch === control && active === oldIndex && stageSlot === index && slots[oldIndex] === old && slots[index] === target && (phase === 'preparing' || phase === 'recovering') && !explicitPause && !borrowed;
-                if (!starting && o.elements[index].paused && !o.elements[index].seeking && s.bufferSeconds >= 1.5 && seekCount < 3) {
+                if (!starting && o.elements[index].paused && !o.elements[index].seeking && seekCount < 3 && (recovery ? s.bufferSeconds >= 1.5 : source !== null && hasSourceReserve(target, source))) {
                     const positioned = recovery || source !== null && target.lane.seekSource(source);
                     if (!stillPreparing())
                         return;
+                    const currentSource = recovery ? null : old.lane.status().sourceCurrentTime;
+                    const positionedSource = recovery ? null : target.lane.status().sourceCurrentTime;
+                    if (!stillPreparing()) return;
                     if (positioned) {
                         seekCount++;
-                        starting = true;
-                        const p = track(target.lane.play());
-                        void p.then(() => { if (stillPreparing())
-                            starting = false; }, e => { if (stillPreparing())
-                            targetFailed(String(e)); });
-                        if (!stillPreparing())
-                            return;
+                        if (recovery || currentSource !== null && positionedSource !== null && Math.abs(currentSource - positionedSource) <= .020 && hasSourceReserve(target, currentSource)) {
+                            starting = true;
+                            const p = track(target.lane.play());
+                            void p.then(() => { if (stillPreparing())
+                                starting = false; }, e => { if (stillPreparing())
+                                targetFailed(String(e)); });
+                            if (!stillPreparing())
+                                return;
+                        }
                     }
                 }
                 if (!stillPreparing())
@@ -537,11 +551,18 @@ export function createLiveProgrammeAudio(o: Opt) {
                 if (!stillPreparing())
                     return;
                 if (!starting && !o.elements[index].paused && !o.elements[index].seeking && activeSource !== null && targetSource !== null && Math.abs(activeSource - targetSource) > .020 && seekCount < 3) {
-                    const positioned = target.lane.seekSource(activeSource);
+                    const positioned = hasSourceReserve(target, activeSource) && target.lane.seekSource(activeSource);
                     if (!stillPreparing())
                         return;
-                    if (positioned)
+                    const currentSource = old.lane.status().sourceCurrentTime;
+                    if (!stillPreparing()) return;
+                    if (positioned) {
                         seekCount++;
+                        if (currentSource === null || !hasSourceReserve(target, currentSource)) {
+                            target.lane.pause({keepLatest: true});
+                            if (!stillPreparing()) return;
+                        }
+                    }
                     samples = [];
                 }
                 if (targetReady()) {
