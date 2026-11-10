@@ -204,3 +204,92 @@ path. Production publisher-envelope enforcement, receiver/graph integration
 and an actual sounding-video handoff still need qualification. The public
 application continues to use the legacy path; this checkpoint does not change
 its default or record a deployment.
+
+
+## Publisher and long-clip checkpoint, 10 November
+
+The R24 source candidate enforces a common publication envelope before object
+storage: 32,768 bytes per source second plus an 8,192-byte per-fragment burst,
+with the existing 512 KiB whole-object ceiling. Ordinary fragments must last
+at least half a second. One positive shorter flush may end an epoch; later
+media in that epoch is rejected. This permits finalization to advertise its
+last fragment under a running head before the ended head arrives. A new epoch
+resets the rule. An unexpectedly short intermediate encoder fragment therefore
+stops further publication explicitly; genuine capture compatibility remains a
+required check.
+
+Both the primary publisher and the optional rendition publisher validate owned
+byte and timing snapshots. Optional rendition metadata is validated before
+storage and revalidated against the actual stored descriptor before committing
+publisher state. A rejected discontinuous short fragment cannot seal an
+otherwise valid source.
+
+The retained reader independently checks signed descriptors, remembers a short
+terminal sequence beyond consumed-entry pruning, and commits that state only
+after all bounds and capacity checks pass. The new production envelope also
+requires a bounded maximum fragment size. Admission accounts for a terminal
+slot, per-fragment bursts and metadata, and a whole object crossing the planned
+hold boundary. The original caller-supplied envelopes retain their existing
+semantics.
+
+Reservations remain finite estimates, not unconditional promises that every
+clip will complete. A signed discovery can batch objects past the planned
+boundary. Exceeding the clip reservation while the unreserved ledger still
+has room raises a distinct recoverable reservation-exhaustion signal without
+mutating the head or discarding unread bytes. The receiver preserves its state;
+the output owner must stop the clip, release that exact lease, and retry the
+same still-authorized update. Actual ledger capacity, authorization, source
+duration and identity failures remain separate errors. Finite clip expiry,
+pressure handling and source-window recovery must be wired and qualified in
+the application before this path becomes a public default.
+
+Focused source checks passed 150 of 150 in R24, including signed rolling-head
+reception during modelled 120- and 180-second holds within the unchanged
+64 MiB and 4,096-entry limits, short-final-fragment handling, rejected-object
+atomicity, and retry after reservation exhaustion. These are source-level
+storage and ownership checks, not evidence of long video playback, network
+capacity or physical listening. The initial failures and corrected test-peer
+hash fixture are preserved in local evidence. No R24 deployment is recorded.
+
+A whole fragment crossing the retained-duration limit is deferred before peer
+fetch or hashing. The receiver reports a distinct capacity-wait state, retains
+the saved cursor and existing audio, and retries once ordinary playback makes
+room. The owner must return from a held clip on this pressure as well. This
+avoids turning a temporary duration boundary into an irreversible receiver
+failure; it does not extend fresh remote authorization or repair a missed
+source window. A selected profile can also be fixed in the authenticated
+ledger so mismatched discovery is rejected before it changes state.
+
+
+## Session bridge candidate
+
+The optional retained-programme-audio bridge owns one room/profile, its receive
+lifetime, a bounded native renderer and a 200 ms heartbeat. Initial playback
+starts only at a verified eligible join point with the profile's startup
+reserve; a completely received ended source may start with a shorter reserve.
+The selected profile is checked inside bounded authenticated discovery, rather
+than by a second unbounded metadata validator.
+
+A held clip has a monotonic finite deadline derived from its admitted duration
+and recovery allowance. The bridge checks expiry before discovery updates,
+each peer fetch, continuation after fetch, and final post-hash retention.
+Its owner callback must stop the clip and release the exact current lease.
+Until that happens, expired ownership defers incoming work without committing
+unverified bytes or discarding the existing source backlog. These are
+JavaScript execution-boundary checks, not a hard real-time scheduler guarantee.
+Consumed source playback remains separate from incoming reception.
+
+Operational failure pauses under the preceding audible-owner grant before
+revoking that grant, stops owned work and retains verified unread audio until
+intentional session close. A separate intermediate failure guard rejects
+reentrant discovery and receive starts during final pause. Cleanup verification
+and operational error reporting are separate.
+
+The bridge checks use the real signed-head, ledger and receiver implementation;
+MP4 inspection and native rendering remain simulated boundaries. Held fetches
+and hashes exercise expiry and retry, and a reproduced synchronous callback
+case exercises final-pause reentry. This is an opt-in source candidate, not a
+qualified default application path. Existing recorded-audio cards, room source
+replacement, signed-window repair, automatic smaller-profile migration, actual
+native completion and private P2P delivery still need application integration
+and qualification. The public application has not been switched to this bridge.

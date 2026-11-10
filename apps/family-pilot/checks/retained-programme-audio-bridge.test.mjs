@@ -1,0 +1,93 @@
+// Real signed ledger and receiver; only native rendering and MP4 inspection are faked.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {webcrypto} from 'node:crypto';
+import {build} from 'esbuild';
+globalThis.crypto ??= webcrypto;
+const timing=`export class AudioMp4Timing {inspect(b){return {mapping:{timescale:48000,movieTimescale:1000,editMediaTimeTicks:0,firstPtsTicks:0,firstCommonTicks:0,commonTimescale:48000},fragment:{startTicks:(b[0]-1)*48000,durationTicks:48000}}}}`;
+const native=`export function createExperimentalNativeAudio(el,mime,onState,rolling){const ctl=globalThis.__retainedFake;const src='fake:'+ ++ctl.created;let playing=false,closed=false;const seq=[];const jobs=new Set();const track=p=>{jobs.add(p);void p.then(()=>jobs.delete(p),()=>jobs.delete(p));return p};const snap=()=>({state:closed?'closed':playing?'playing':'ready',intent:playing,currentTime:el.currentTime,buffered:seq.length?[[seq[0]-1,seq.at(-1)]]:[],queuedBytes:0});return {append(kind,n){return track((async()=>{if(kind==='init')el.src=src;else{ctl.attempted.push(n);if(ctl.holdAppend===n)await ctl.appendGate;if(closed||el.src!==src)throw Error('closed');seq.push(n);ctl.appended.push(n);if(seq.length===1&&el.currentTime<seq[0]-1)el.currentTime=seq[0]-1}onState(snap())})())},play(){ctl.plays++;return track((async()=>{if(ctl.playGate)await ctl.playGate;if(!closed&&el.src===src){playing=true;el.paused=false;onState(snap())}})())},pause(){if(el.src===src){if(playing&&ctl.pauseAdvance)el.currentTime+=ctl.pauseAdvance;playing=false;el.paused=true;onState(snap())}},end(){},async close(){closed=true;if(ctl.closeGate)await ctl.closeGate;if(el.src===src){el.paused=true;el.src=''}},async whenSettled(){while(jobs.size)await Promise.allSettled([...jobs]);return {verified:!ctl.closeFails}},snapshot:snap,ownsElement:()=>!closed&&el.src===src}}`;
+const bundle=await build({stdin:{contents:`export {createRetainedProgrammeAudioBridge} from './src/retained-programme-audio-bridge';export {signAudioRenditionHead} from './src/live-audio-rendition-contract';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'renderer-boundaries',setup(b){b.onResolve({filter:/\.\/(audio-mp4-timing|experimental-native-audio)$/},a=>({path:a.path,namespace:'fake'}));b.onLoad({filter:/.*/,namespace:'fake'},a=>({contents:a.path.includes('timing')?timing:native,loader:'js'}))}}]});
+const {createRetainedProgrammeAudioBridge,signAudioRenditionHead}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
+const pair=await crypto.subtle.generateKey({name:'Ed25519'},true,['sign','verify']);
+const key=Buffer.from(await crypto.subtle.exportKey('raw',pair.publicKey)).toString('base64url');
+const map={timescale:48000,movieTimescale:1000,editMediaTimeTicks:0,firstPtsTicks:0,firstCommonTicks:0,commonTimescale:48000};
+const bytes=n=>new Uint8Array(100).fill(n%256),hash=n=>n.toString(16).padStart(40,'0');
+const digest=async b=>Buffer.from(await crypto.subtle.digest('SHA-256',b)).toString('hex');
+async function head(first,last,sequence,{profile='aac48mono',epoch='E'.repeat(43),state='running'}={}){const media=[];for(let n=first;n<=last;n++)media.push([n,(n-1)*48000,48000,100,hash(n+1),await digest(bytes(n))]);return signAudioRenditionHead({type:'live-audio-rendition-head',version:2,roomId:'room',sourceKey:key,recordingId:'R'.repeat(43),epochId:epoch,profile,sequence,issuedAtMs:100000,expiresAtMs:115000,state,map,init:[100,hash(1),await digest(bytes(0))],media},pair.privateKey)}
+function setup(extra={}){
+ let mono=0,grant=true,current=true,heartbeat,cleared=0,fetches=0;const element={currentTime:0,paused:true,seeking:false,muted:true,volume:1,playbackRate:1,src:''};globalThis.__retainedFake={created:0,appended:[],attempted:[],plays:0};
+ const bridge=createRetainedProgrammeAudioBridge({roomId:'room',sourceKey:key,profile:'aac48mono',element,fetch:async d=>{fetches++;return bytes(d.sequence)},current:()=>current,canConsume:()=>grant,maxBytes:4*1024*1024,maxEntries:256,maxDurationSeconds:180,sourceEnvelope:{maxBytesPerSecond:100,burstBytes:0,minFragmentSeconds:1},now:()=>100000,monotonicNow:()=>mono,setHeartbeat:(fn,ms)=>{assert.equal(ms,200);heartbeat=fn;return 1},clearHeartbeat:()=>cleared++,...extra});
+ return {bridge,element,tick:()=>heartbeat(),setMono:n=>mono=n,grant:v=>grant=v,stale:()=>current=false,get fetches(){return fetches},get cleared(){return cleared},async drain(){await bridge.whenSettled();bridge.tick();await bridge.whenSettled();},async close(){await bridge.close();await bridge.whenSettled();delete globalThis.__retainedFake}};
+}
+async function ready(f){f.bridge.updateHead(await head(1,6,1));f.bridge.tick();await f.drain();f.bridge.tick();await f.drain();assert.equal(f.bridge.status().begun,true);assert.equal(f.bridge.status().playback.phase,'ready');}
+const env={clipSeconds:2,recoverySeconds:1,maxBytesPerSecond:100,maxFragments:3};
+
+test('real receiver retains newly received signed audio while paused, then resumes saved cursor',async()=>{
+ const f=setup();try{await ready(f);f.bridge.setMuted(false);await f.bridge.play();f.setMono(500);f.element.currentTime=.5;f.bridge.pause();assert.equal(f.bridge.pauseCommitted(),true);f.bridge.setMuted(true);const saved=f.bridge.status().receiver.ledger.cursor;assert.equal(saved,.5);
+  f.bridge.updateHead(await head(1,7,2));f.bridge.tick();await f.drain();assert.equal(f.bridge.status().receiver.ledger.receivedEdge,7);assert.equal(f.bridge.status().receiver.ledger.cursor,saved);f.bridge.setMuted(false);await f.bridge.play();assert.equal(f.element.currentTime,saved);assert.equal(f.element.playbackRate,1);
+ }finally{await f.close()}
+});
+test('grant gates play and pausing commits before muting',async()=>{
+ const f=setup();try{await ready(f);f.grant(false);assert.throws(()=>f.bridge.setMuted(false),/grant/);await assert.rejects(f.bridge.play(),/grant/);f.grant(true);f.bridge.setMuted(false);await f.bridge.play();f.setMono(500);f.element.currentTime=.5;f.bridge.setMuted(true);assert.equal(f.element.muted,true);assert.equal(f.bridge.pauseCommitted(),true);assert.equal(f.bridge.status().receiver.ledger.cursor,.5)}finally{await f.close()}
+});
+test('signed wrong profile and changed source never clear verified unheard audio',async()=>{
+ const f=setup();try{await ready(f);const before=f.bridge.status().receiver.ledger;const wrong=await head(1,6,2,{profile:'aac96'});assert.throws(()=>f.bridge.updateHead(wrong),/profile/i);assert.equal(f.bridge.status().receiver.ledger.entries,before.entries);assert.equal(f.bridge.status().failed,null);
+  const other=await head(1,6,2,{epoch:'F'.repeat(43)});assert.throws(()=>f.bridge.updateHead(other),/identity/i);const after=f.bridge.status();assert.equal(after.closed,false);assert(after.failed);assert.equal(after.receiver.ledger.cursor,before.cursor);assert.equal(after.receiver.ledger.entries,before.entries);assert.equal(after.receiver.ledger.bytesUsed,before.bytesUsed);const settled=await f.bridge.whenSettled();assert.equal(settled.verified,true);assert(settled.operationalError);
+ }finally{await f.close()}
+});
+test('finished short source joins when all of its signed audio has arrived',async()=>{
+ const f=setup();try{f.bridge.updateHead(await head(1,2,1,{state:'ended'}));f.bridge.tick();await f.drain();f.bridge.tick();await f.drain();assert.equal(f.bridge.status().receiver.phase,'ended');assert.equal(f.bridge.status().begun,true);assert.equal(f.bridge.status().playback.phase,'ready')}finally{await f.close()}
+});
+test('real reservation pressure releases through owner and retries authenticated head',async()=>{
+ let lease,asked=0;const f=setup({allowReservations:true,onReservationExhausted:()=>{asked++;assert.equal(lease.release(),true)}});try{await ready(f);f.bridge.setMuted(false);await f.bridge.play();f.bridge.pause();const result=f.bridge.reserve(env);assert.equal(result.ok,true);lease=result.lease;f.bridge.updateHead(await head(1,10,2));assert.equal(asked,1);assert.equal(f.bridge.status().receiver.ledger.hasReservation,false);f.bridge.tick();await f.drain();assert.equal(f.bridge.status().receiver.ledger.receivedEdge,10)}finally{await f.close()}
+});
+test('deadline blocks head until owner releases; stale lease cannot cancel next deadline',async()=>{
+ let oldLease,newLease,permit=false,calls=0;const f=setup({allowReservations:true,onReservationExhausted:()=>{calls++;if(permit)newLease.release()}});try{await ready(f);f.bridge.setMuted(false);await f.bridge.play();f.bridge.pause();oldLease=f.bridge.reserve(env).lease;assert.equal(oldLease.release(),true);newLease=f.bridge.reserve(env).lease;assert.equal(oldLease.release(),false);f.setMono(3000);const next=await head(1,7,2);assert.throws(()=>f.bridge.updateHead(next),/pressure/);assert.equal(f.bridge.status().receiver.ledger.receivedEdge,6);assert.equal(calls,1);permit=true;f.bridge.updateHead(next);assert.equal(calls,2);f.bridge.tick();await f.drain();assert.equal(f.bridge.status().receiver.ledger.receivedEdge,7)}finally{await f.close()}
+});
+test('heartbeat expiry asks owner before attempting another receive',async()=>{
+ let lease,calls=0;const f=setup({allowReservations:true,onReservationExhausted:()=>{calls++;lease.release()}});try{await ready(f);f.bridge.setMuted(false);await f.bridge.play();f.bridge.pause();lease=f.bridge.reserve(env).lease;f.setMono(3000);f.tick();assert.equal(calls,1);assert.equal(f.bridge.status().receiver.ledger.hasReservation,false)}finally{await f.close()}
+});
+test('stale session closes timer and joins owned cleanup',async()=>{const f=setup();await ready(f);f.stale();f.tick();assert.equal(f.cleared,1);assert.equal(f.bridge.status().closed,true);await f.close()});
+
+test('identity failure commits the final heard position before revoking its grant',async()=>{
+ const f=setup();try{await ready(f);f.bridge.setMuted(false);await f.bridge.play();f.setMono(500);f.element.currentTime=.5;const other=await head(1,6,2,{epoch:'F'.repeat(43)});assert.throws(()=>f.bridge.updateHead(other),/identity/i);const status=f.bridge.status();assert(status.failed);assert.equal(status.receiver.ledger.cursor,.5);assert.equal(status.receiver.ledger.receivedEdge,6);assert(status.receiver.ledger.bytesUsed>0);assert.equal(status.closed,false);assert.equal((await f.bridge.whenSettled()).verified,true)}finally{await f.close()}
+});
+for(const releaseImmediately of [true,false]) test(`a fetch held across expiry ${releaseImmediately?'commits after owner release':'waits without discarding backlog'}`,async()=>{
+ let started,resolveFetch,lease,calls=0;const begun=new Promise(r=>started=r),gate=new Promise(r=>resolveFetch=r);const f=setup({allowReservations:true,onReservationExhausted:()=>{calls++;if(releaseImmediately)lease.release()},fetch:async d=>{if(d.sequence===7){started();return gate}return bytes(d.sequence)}});
+ try{await ready(f);f.bridge.setMuted(false);await f.bridge.play();f.bridge.pause();lease=f.bridge.reserve(env).lease;f.bridge.updateHead(await head(1,7,2));f.bridge.tick();await begun;f.setMono(3000);resolveFetch(bytes(7));await f.bridge.whenSettled();const status=f.bridge.status();assert.equal(calls,1);
+  if(releaseImmediately){assert.equal(status.receiver.ledger.receivedEdge,7);assert.equal(status.receiver.ledger.hasReservation,false)}
+  else{assert.equal(status.receiver.phase,'owner-wait');assert.equal(status.receiver.ledger.receivedEdge,6);assert.equal(status.receiver.ledger.hasReservation,true);assert.equal(lease.release(),true);f.bridge.tick();await f.drain();assert.equal(f.bridge.status().receiver.ledger.receivedEdge,7)}
+ }finally{resolveFetch?.(bytes(7));await f.close()}
+});
+test('expiry reached during digest is checked again before verified bytes commit',async()=>{
+ let lease,releaseDigest,started;const begun=new Promise(r=>started=r),gate=new Promise(r=>releaseDigest=r),subtle=crypto.subtle,original=Object.getOwnPropertyDescriptor(subtle,'digest'),native=subtle.digest;const f=setup({allowReservations:true,onReservationExhausted:()=>{}});
+ try{await ready(f);f.bridge.setMuted(false);await f.bridge.play();f.bridge.pause();lease=f.bridge.reserve(env).lease;const next=await head(1,7,2);Object.defineProperty(subtle,'digest',{configurable:true,value:function(algorithm,data){const actual=Reflect.apply(native,this,[algorithm,data]);if(new Uint8Array(data)[0]===7){started();return gate.then(()=>actual)}return actual}});f.bridge.updateHead(next);f.bridge.tick();await begun;f.setMono(3000);releaseDigest();await f.bridge.whenSettled();assert.equal(f.bridge.status().receiver.phase,'owner-wait');assert.equal(f.bridge.status().receiver.ledger.receivedEdge,6);assert.equal(lease.release(),true);if(original)Object.defineProperty(subtle,'digest',original);else delete subtle.digest;f.bridge.tick();await f.drain();assert.equal(f.bridge.status().receiver.ledger.receivedEdge,7)
+ }finally{releaseDigest?.();if(original)Object.defineProperty(subtle,'digest',original);else delete subtle.digest;await f.close()}
+});
+
+test('final-pause callbacks cannot reenter discovery or start reception while failure is being committed', async () => {
+    let probing = false, attempted = false, accepted = false, valid;
+    const f = setup({canConsume: () => {
+        if (probing && !attempted) {
+            attempted = true;
+            try { f.bridge.updateHead(valid); accepted = true; } catch { /* New work must be rejected. */ }
+            f.bridge.tick();
+        }
+        return true;
+    }});
+    try {
+        await ready(f); f.bridge.setMuted(false); await f.bridge.play();
+        const before = f.bridge.status().receiver.ledger;
+        valid = await head(1, 7, 2);
+        const replacement = await head(1, 6, 2, {epoch: 'F'.repeat(43)});
+        f.setMono(500); f.element.currentTime = .5; probing = true;
+        assert.throws(() => f.bridge.updateHead(replacement), /identity/i);
+        assert.equal(attempted, true, 'exercise a synchronous callback during final pause');
+        assert.equal(accepted, false, 'reentrant discovery cannot add or replace source metadata');
+        const after = f.bridge.status().receiver.ledger;
+        assert.equal(after.entries, before.entries);
+        assert.equal(after.receivedEdge, before.receivedEdge);
+        assert.equal(after.cursor, .5, 'the preceding audible grant still commits the final heard position');
+        assert.equal((await f.bridge.whenSettled()).verified, true);
+    } finally { await f.close(); }
+});

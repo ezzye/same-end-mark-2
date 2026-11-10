@@ -1,13 +1,15 @@
-import {createRetainedProgrammeAudio} from './retained-programme-audio';
+import {createRetainedProgrammeAudio, RetainedAudioReservationExhausted, RetainedAudioCapacityWait} from './retained-programme-audio';
 import {PeerFetchUnavailable} from './peer-fetch-errors';
 import type {ObjectDescriptorV2} from './contracts-v2';
 
 type LedgerOptions = Parameters<typeof createRetainedProgrammeAudio>[0];
-type ReceivePhase = 'awaiting-head' | 'awaiting-media' | 'fetching' | 'retry-wait' | 'ended' | 'error' | 'closed';
+type ReceivePhase = 'awaiting-head' | 'awaiting-media' | 'fetching' | 'owner-wait' | 'capacity-wait' | 'retry-wait' | 'ended' | 'error' | 'closed';
 type Options = {
     ledger: LedgerOptions;
     /** Must independently enforce the room's current exact-descriptor permission. */
     fetch: (descriptor: ObjectDescriptorV2, signal: AbortSignal) => Promise<Uint8Array>;
+    /** Return false to defer new fetches and uncommitted bytes without losing the ledger. */
+    beforeReceive?: () => boolean;
     changed?: () => void;
 };
 const sameDescriptor = (a: ObjectDescriptorV2, b: ObjectDescriptorV2) =>
@@ -71,8 +73,9 @@ export function createRetainedAudioReceiver(options: Options) {
             notify();
             return accepted;
         } catch (error) {
+            if (error instanceof RetainedAudioReservationExhausted) throw error;
             const message = error instanceof Error ? error.message : String(error);
-            if (/Audio (identity changed|head gap|head regressed|terminal state changed|issued time regressed|source envelope|index capacity)|Retained audio capacity/.test(message)) fail(message);
+            if (/Audio (identity changed|head gap|head regressed|terminal state changed|terminal short fragment|issued time regressed|source envelope|index capacity)|Retained audio capacity/.test(message)) fail(message);
             throw error;
         }
     }
@@ -90,6 +93,21 @@ export function createRetainedAudioReceiver(options: Options) {
             if (sequence !== null && head.media.length && sequence < head.media[0].sequence)
                 fail('Authenticated audio gap');
             else phase = head.state === 'ended' ? 'ended' : 'awaiting-media';
+        }
+        if (descriptor) {
+            if (descriptor.durationTicks / head.map.timescale > options.ledger.maxDurationSeconds) {
+                fail('Audio fragment exceeds supported retained duration');
+                return undefined;
+            }
+            const cursor = ledger.status().cursor;
+            const map = head.map;
+            const end = map.firstCommonTicks / map.commonTimescale +
+                (descriptor.startTicks + descriptor.durationTicks - map.firstPtsTicks) / map.timescale;
+            if (cursor !== null && end - cursor > options.ledger.maxDurationSeconds) {
+                phase = 'capacity-wait';
+                detail = 'Retained audio duration capacity waiting for playback';
+                return undefined;
+            }
         }
         return descriptor;
     }
@@ -117,16 +135,27 @@ export function createRetainedAudioReceiver(options: Options) {
                     if (!descriptor) return;
                     const selected = {...descriptor};
                     if (!authorized(selected)) { phase = 'awaiting-head'; return; }
+                    if (options.beforeReceive?.() === false) { phase = 'owner-wait'; detail = 'Retained audio waiting for owner'; return; }
+                    if (closed || generation !== fence || controller.signal.aborted || failed()) return;
+                    if (!authorized(selected)) { phase = 'awaiting-head'; return; }
                     const bytes = await options.fetch({...selected}, controller.signal);
+                    if (closed || generation !== fence || controller.signal.aborted || failed()) return;
+                    if (options.beforeReceive?.() === false) { phase = 'owner-wait'; detail = 'Retained audio waiting for owner'; return; }
                     if (closed || generation !== fence || controller.signal.aborted || failed()) return;
                     if (!authorized(selected)) {
                         phase = 'awaiting-head';
                         detail = 'Fetched object no longer in the current signed head';
                         return;
                     }
+                    let ownerBlocked = false;
                     try {
-                        await ledger.append(selected.sequence, bytes, () => !closed && generation === fence && authorized(selected));
+                        await ledger.append(selected.sequence, bytes, () => {
+                            if (closed || generation !== fence || controller.signal.aborted || failed()) return false;
+                            if (options.beforeReceive?.() === false) { ownerBlocked = true; return false; }
+                            return !closed && generation === fence && !controller.signal.aborted && !failed() && authorized(selected);
+                        });
                     } catch (error) {
+                        if (ownerBlocked && !closed && generation === fence) { phase = 'owner-wait'; detail = 'Retained audio waiting for owner'; return; }
                         if (!closed && generation === fence && !authorized(selected)) {
                             phase = 'awaiting-head';
                             detail = 'Fetched object no longer in the current signed head';
@@ -142,7 +171,13 @@ export function createRetainedAudioReceiver(options: Options) {
                 }
             } catch (error) {
                 if (closed || generation !== fence) return;
-                if (error instanceof PeerFetchUnavailable) {
+                if (error instanceof RetainedAudioCapacityWait) {
+                    phase = 'capacity-wait';
+                    detail = error.message;
+                } else if (error instanceof RetainedAudioReservationExhausted) {
+                    phase = 'awaiting-media';
+                    detail = error.message;
+                } else if (error instanceof PeerFetchUnavailable) {
                     failures++;
                     detail = 'Peer audio temporarily unavailable';
                     if (failures >= 3) phase = 'error';

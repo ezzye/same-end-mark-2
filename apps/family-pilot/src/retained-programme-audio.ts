@@ -9,6 +9,10 @@ export type RetainedAudioSourceEnvelope = {
     maxBytesPerSecond: number;
     burstBytes: number;
     minFragmentSeconds: number;
+    /** One shorter final flush is allowed; its sequence seals this source. */
+    allowTerminalShortFragment?: boolean;
+    /** Maximum whole object that can overlap a finite ownership window. */
+    maxFragmentBytes?: number;
 };
 type Options = {
     roomId: string;
@@ -17,6 +21,7 @@ type Options = {
     maxEntries: number;
     maxDurationSeconds: number;
     sourceEnvelope?: RetainedAudioSourceEnvelope | null;
+    expectedProfile?: VerifiedAudioView['profile'];
     now?: () => number;
 };
 type Entry = {
@@ -100,6 +105,16 @@ function snapshot(input: unknown): any {
     return value;
 }
 
+/** A clip hold exhausted its budget; release it and retry without losing source state. */
+export class RetainedAudioReservationExhausted extends Error {
+    constructor() { super('Retained audio reservation exhausted'); this.name = 'RetainedAudioReservationExhausted'; }
+}
+
+/** Playback can make room without evicting unheard source. */
+export class RetainedAudioCapacityWait extends Error {
+    constructor() { super('Retained audio duration capacity waiting for playback'); this.name = 'RetainedAudioCapacityWait'; }
+}
+
 /** Finite memory-only verified replay ledger. It grants no remote fetch rights. */
 export function createRetainedProgrammeAudio(options: Options) {
     if (!options || typeof options.roomId !== 'string' || typeof options.sourceKey !== 'string' ||
@@ -107,13 +122,20 @@ export function createRetainedProgrammeAudio(options: Options) {
         !Number.isSafeInteger(options.maxEntries) || options.maxEntries < 1 || options.maxEntries > 4096 ||
         !Number.isFinite(options.maxDurationSeconds) || options.maxDurationSeconds <= 0 || options.maxDurationSeconds > 3600)
         throw Error('Invalid retained audio limits');
+    const expectedProfile = options.expectedProfile;
+    if (expectedProfile !== undefined && !['legacy', 'aac96', 'aac48mono'].includes(expectedProfile))
+        throw Error('Invalid retained audio profile');
 
     const {roomId, sourceKey, maxBytes, maxEntries, maxDurationSeconds} = options;
     const now = options.now ?? Date.now;
     const envelope = options.sourceEnvelope && {...options.sourceEnvelope};
     const validEnvelope = !!envelope && Number.isSafeInteger(envelope.maxBytesPerSecond) && envelope.maxBytesPerSecond > 0 &&
         Number.isSafeInteger(envelope.burstBytes) && envelope.burstBytes >= 0 &&
-        Number.isFinite(envelope.minFragmentSeconds) && envelope.minFragmentSeconds > 0;
+        Number.isFinite(envelope.minFragmentSeconds) && envelope.minFragmentSeconds > 0 &&
+        (envelope.allowTerminalShortFragment === undefined || typeof envelope.allowTerminalShortFragment === 'boolean') &&
+        (envelope.maxFragmentBytes === undefined || Number.isSafeInteger(envelope.maxFragmentBytes) &&
+            envelope.maxFragmentBytes > 0 && envelope.maxFragmentBytes <= 512 * 1024) &&
+        (envelope.allowTerminalShortFragment !== true || envelope.maxFragmentBytes !== undefined);
     const entries = new Map<number, Entry>();
     let identity: Identity | undefined;
     let lastHead = 0;
@@ -122,6 +144,7 @@ export function createRetainedProgrammeAudio(options: Options) {
     let currentState: VerifiedAudioView['state'] | undefined;
     let terminal = false;
     let tail: ObjectDescriptorV2 | undefined;
+    let shortTailSequence: number | undefined;
     let lastWindow: ObjectDescriptorV2[] = [];
     let windowCost = 0;
     let next: number | undefined;
@@ -153,16 +176,23 @@ export function createRetainedProgrammeAudio(options: Options) {
     function envelopeAllows(descriptor: ObjectDescriptorV2, view: VerifiedAudioView) {
         if (!validEnvelope || !envelope || descriptor.kind !== 'media') return true;
         const duration = descriptor.durationTicks / view.map.timescale;
-        return Number.isFinite(duration) && duration >= envelope.minFragmentSeconds &&
-            descriptor.lengthBytes <= envelope.maxBytesPerSecond * duration + envelope.burstBytes;
+        const scale = BigInt(view.map.timescale);
+        return Number.isFinite(duration) && duration > 0 &&
+            (duration >= envelope.minFragmentSeconds || envelope.allowTerminalShortFragment === true) &&
+            (envelope.maxFragmentBytes === undefined || descriptor.lengthBytes <= envelope.maxFragmentBytes) &&
+            BigInt(descriptor.lengthBytes) * scale <= BigInt(envelope.maxBytesPerSecond) * BigInt(descriptor.durationTicks) +
+                BigInt(envelope.burstBytes) * scale;
     }
     /** Check a prospective update before changing storage or reservation. */
     function capacityAfter(delta: number, newEntries = 0) {
         const remainingBytes = reservation ? Math.max(0, reservation.remainingBytes - Math.max(0, delta)) : 0;
         const remainingEntries = reservation ? reservation.remainingEntries - newEntries : 0;
-        if (!Number.isSafeInteger(delta) || !Number.isSafeInteger(newEntries) || newEntries < 0 || remainingEntries < 0 ||
-            used() + delta + remainingBytes > maxBytes || entries.size + newEntries + remainingEntries > maxEntries)
-            throw Error('Retained audio capacity or reservation exceeded');
+        if (!Number.isSafeInteger(delta) || !Number.isSafeInteger(newEntries) || newEntries < 0 ||
+            used() + delta > maxBytes || entries.size + newEntries > maxEntries)
+            throw Error('Retained audio capacity exceeded');
+        if (reservation && (remainingEntries < 0 || delta > reservation.remainingBytes ||
+            used() + delta + remainingBytes > maxBytes || entries.size + newEntries + remainingEntries > maxEntries))
+            throw new RetainedAudioReservationExhausted();
         return {remainingBytes, remainingEntries};
     }
     function applyReservation(nextReservation: {remainingBytes: number; remainingEntries: number}) {
@@ -183,6 +213,8 @@ export function createRetainedProgrammeAudio(options: Options) {
             ? verifiedLegacyAudioView(signed as ReturnType<typeof verifyAudioHead>)
             : verifiedRenditionAudioView(signed as ReturnType<typeof verifyAudioRenditionHead>);
         if (view.state === 'error') throw Error('Audio head unavailable');
+        if (expectedProfile !== undefined && view.profile !== expectedProfile)
+            throw Error('Audio profile differs from selected source');
         const fixed: Identity = {recordingId: view.recordingId, epochId: view.epochId, profile: view.profile, map: view.map, init: view.init};
         if (identity && !equal(identity, fixed)) throw Error('Audio identity changed');
         if (signed.sequence <= lastHead) throw Error('Audio head replay');
@@ -192,6 +224,17 @@ export function createRetainedProgrammeAudio(options: Options) {
         if (terminal) throw Error('Audio terminal state changed');
         if (view.media.some(descriptor => !envelopeAllows(descriptor, view)))
             throw Error('Audio source envelope rate or duration exceeded');
+        // A shorter encoder flush may only be the final object. Remember its
+        // sequence even after consumed entries leave the local replay ledger.
+        const incomingTail = view.media.at(-1)!;
+        let nextShortTail = shortTailSequence;
+        if (validEnvelope && envelope?.allowTerminalShortFragment) {
+            const short = view.media.filter(descriptor => descriptor.durationTicks / view.map.timescale < envelope.minFragmentSeconds);
+            if (short.length > 1 || short.length === 1 && short[0].sequence !== incomingTail.sequence ||
+                shortTailSequence !== undefined && incomingTail.sequence > shortTailSequence)
+                throw Error('Audio terminal short fragment cannot be extended');
+            if (short.length) nextShortTail = short[0].sequence;
+        }
 
         const incoming = [view.init, ...view.media];
         const additions: Entry[] = [];
@@ -230,7 +273,8 @@ export function createRetainedProgrammeAudio(options: Options) {
             if (entry) entry.freshUntil = Math.max(entry.freshUntil, view.expiresAtMs);
         }
         applyReservation(budget);
-        tail = {...view.media.at(-1)!};
+        tail = {...incomingTail};
+        shortTailSequence = nextShortTail;
         lastHead = signed.sequence;
         lastIssuedAt = signed.issuedAtMs;
         currentExpiry = view.expiresAtMs;
@@ -259,8 +303,12 @@ export function createRetainedProgrammeAudio(options: Options) {
         const start = sequence ? sourceTime(descriptor.startTicks) : 0;
         const end = sequence ? sourceTime(descriptor.startTicks + descriptor.durationTicks) : 0;
         if (sequence && (!Number.isFinite(start) || !Number.isFinite(end) || end <= start ||
-            edge !== undefined && start !== edge || end - (cursor ?? first ?? start) > maxDurationSeconds))
+            edge !== undefined && start !== edge))
             throw Error('Audio retention range exceeded');
+        if (sequence && end - start > maxDurationSeconds)
+            throw Error('Audio fragment exceeds supported retained duration');
+        if (sequence && end - (cursor ?? first ?? start) > maxDurationSeconds)
+            throw new RetainedAudioCapacityWait();
         // Bound raw memory and hashing to one operation. Typed-array construction
         // copies internal bytes without invoking caller-overridable slice().
         appendPending = true;
@@ -279,9 +327,10 @@ export function createRetainedProgrammeAudio(options: Options) {
             // signed head between the final authorization and this commit.
             open();
             if (identity !== selectedIdentity || entries.get(sequence) !== entry || entry.bytes ||
-                sequence !== 0 && (next !== sequence || edge !== selectedEdge || !entries.get(0)?.bytes ||
-                    end - (cursor ?? first ?? start) > maxDurationSeconds))
+                sequence !== 0 && (next !== sequence || edge !== selectedEdge || !entries.get(0)?.bytes))
                 throw Error('Retained object superseded');
+            if (sequence && end - (cursor ?? first ?? start) > maxDurationSeconds)
+                throw new RetainedAudioCapacityWait();
             const budget = capacityAfter(copy.byteLength);
             entry.bytes = copy;
             bytesUsed += copy.byteLength;
@@ -365,11 +414,15 @@ export function createRetainedProgrammeAudio(options: Options) {
             !Number.isSafeInteger(value.maxFragments) || value.maxFragments <= 0)
             return {ok: false, reason: 'unknown-budget'};
         const duration = value.clipSeconds + value.recoverySeconds;
-        if (value.maxFragments < Math.ceil(duration / envelope.minFragmentSeconds))
+        const minimumFragments = Math.ceil(duration / envelope.minFragmentSeconds) +
+            (envelope.allowTerminalShortFragment === true ? 1 : 0);
+        if (value.maxFragments < minimumFragments)
             return {ok: false, reason: 'unknown-budget'};
         const pendingBytes = [...entries.values()].reduce((sum, entry) => sum + (entry.bytes ? 0 : entry.descriptor.lengthBytes), 0);
+        // Receive whole objects. One object can straddle the hold's final
+        // boundary; its maximum payload is reserved in addition to timed bytes.
         const needed = Math.ceil(duration * value.maxBytesPerSecond) + value.maxFragments * envelope.burstBytes + pendingBytes +
-            value.maxFragments * MAX_ENTRY_METADATA_BYTES + MAX_WINDOW_METADATA_BYTES;
+            value.maxFragments * MAX_ENTRY_METADATA_BYTES + MAX_WINDOW_METADATA_BYTES + (envelope.maxFragmentBytes ?? 0);
         if (!Number.isSafeInteger(needed) || duration > maxDurationSeconds || edge - cursor + duration > maxDurationSeconds ||
             entries.size + value.maxFragments > maxEntries || used() + needed > maxBytes)
             return {ok: false, reason: 'insufficient-space'};
