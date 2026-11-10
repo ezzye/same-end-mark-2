@@ -11,7 +11,7 @@ type Charge = {at: number; bytes: number};
 type Reservation = {bytes: number; debit: number; begun: boolean; charge?: Charge; coldVideo?:boolean; continuationOffered?:boolean; continuationDeadline?:number};
 export type VideoContinuation = object;
 type Continuation = {token:VideoContinuation; origin:number; target:string; charge:Charge; settled:boolean; bytes:number; deadline:number; maxDeadline:number; generation:number};
-export type LiveAudioInput = {required:false} | {required:true; atMs:number; bufferSeconds:number|null; stalled:boolean; rateBytesPerSecond?:number; renditionCost?:LiveAudioCostEvidence};
+export type LiveAudioInput = {required:false} | {required:true; atMs:number; bufferSeconds:number|null; stalled:boolean; switching?:boolean; rateBytesPerSecond?:number; renditionCost?:LiveAudioCostEvidence};
 export type LiveAudioHealth = {required:boolean; critical:boolean; reason:string; reserveBytesPerSecond:number};
 
 // These are engineering bounds, not claims about link capacity. The admission
@@ -67,7 +67,7 @@ export class AdaptiveDeliveryPolicy {
     const entering=!this.liveRequired;
     this.liveRequired=true;
     const rate=input?.rateBytesPerSecond;
-    if (!input || input.required!==true || !validTime(input.atMs) || input.atMs<this.clock || typeof input.stalled!=='boolean' ||
+    if (!input || input.required!==true || !validTime(input.atMs) || input.atMs<this.clock || typeof input.stalled!=='boolean' || (input.switching!==undefined&&typeof input.switching!=='boolean') ||
         typeof input.bufferSeconds!=='number' || !Number.isFinite(input.bufferSeconds) || input.bufferSeconds<0 || input.bufferSeconds>120 ||
         (rate!==undefined && (!Number.isFinite(rate)||rate<0||rate>AUDIO_RATE_MAX))) {
       this.liveAt=-Infinity;this.liveCritical=true;this.liveReason='live-audio-unavailable';return;
@@ -78,7 +78,7 @@ export class AdaptiveDeliveryPolicy {
     const renditionReserve=input.renditionCost?liveAudioCostReserve(input.renditionCost,input.atMs):undefined;
     this.liveReserve=renditionReserve===undefined?Math.ceil(Math.max(AUDIO_FLOOR,rate??0)*AUDIO_RESERVE_FACTOR):
       Math.max(renditionReserve,Math.ceil(((rate??0)+input.renditionCost!.controlBytesPerSecond+(input.renditionCost!.transitioning?12000:0))*AUDIO_RESERVE_FACTOR));
-    if(input.renditionCost?.transitioning){this.liveCritical=true;this.liveReason='live-audio-switching'}
+    if(input.switching||input.renditionCost?.transitioning){this.liveCritical=true;this.liveReason='live-audio-switching'}
     else if(input.stalled){this.liveCritical=true;this.liveReason='live-audio-stalled'}
     else if(input.bufferSeconds<AUDIO_LOW_SECONDS){this.liveCritical=true;this.liveReason='live-audio-low-buffer'}
     else if(wasCritical && input.bufferSeconds<AUDIO_RECOVER_SECONDS){this.liveCritical=true;this.liveReason='live-audio-recovering'}

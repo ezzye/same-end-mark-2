@@ -35,6 +35,7 @@ export const independentUnitFiles = [
   'live-audio-rendition-heads.test.mjs',
   'live-audio-rendition-room.test.mjs',
   'live-programme-audio.test.mjs',
+  'app-programme-audio.test.mjs',
   'live-audio-policy.test.mjs',
   'live-audio-cost.test.mjs',
   'live-audio-rendition-slot.test.mjs',

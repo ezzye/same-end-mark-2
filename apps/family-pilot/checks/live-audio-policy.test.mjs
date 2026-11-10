@@ -29,3 +29,4 @@ test('path changes, stale/out-of-order and fabricated completions cannot sustain
 test('missing smaller rendition and disabled configuration retain the existing profile',()=>{
  const p=new LiveAudioRenditionPolicy();assert.equal(p.choose(health(0,{stalled:true,hasSmall:false})).profile,'aac96');const off=new LiveAudioRenditionPolicy({...defaults,enabled:false});assert.equal(off.choose(health(0,{stalled:true})).reason,'disabled');
 });
+test('very fast remote completions provide a conservative capacity floor rather than preventing upgrades forever',()=>{const p=new LiveAudioRenditionPolicy();for(let i=0;i<6;i++)observe(p,i,i*100,1);assert.equal(p.capacity(600),49152*1000/250);assert(p.capacity(600)<49152*1000/6,'observation floor avoids treating tiny elapsed times as exact line rate');});

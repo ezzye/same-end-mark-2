@@ -64,7 +64,7 @@ export function createLiveAudioRoom(o: Options) {
     let recording: {id: string; issuedAtMs: number} | undefined;
     const retiredRecordings = new Set<string>();
     let lowPending = 0;
-    let lowEpoch = '';
+    let lowEpoch = '', lowFinishing = false;
     const lowOperations = new Set<Promise<unknown>>();
     let fetchLeases = 0, fetchLeaseBytes = 0;
     type FetchCancellation = {reason?: 'deadline' | 'cancel'; valid: () => boolean};
@@ -414,11 +414,11 @@ export function createLiveAudioRoom(o: Options) {
                 recording = {id, issuedAtMs: lastSourceIssuedAtMs};
                 try { publisher?.beginCapture(id); } catch (error) { try { o.onRenditionError?.('aac96', error); } catch { } }
             }
-            refreshRetained(); epoch = id; lowEpoch = ''; finishing = false; headSeq = 0; map = undefined; init = undefined; media = []; return epoch; },
+            refreshRetained(); epoch = id; lowEpoch = ''; lowFinishing = false; finishing = false; headSeq = 0; map = undefined; init = undefined; media = []; return epoch; },
         beginRendition(profile: AudioRenditionProfile, id: string) {
-            if (!active() || !publisher || profile !== 'aac48mono' || lowPending) throw Error('Optional audio rendition unavailable');
+            if (!active() || !publisher || finishing || profile !== 'aac48mono' || lowPending) throw Error('Optional audio rendition unavailable');
             publisher.beginRendition(profile, id);
-            lowEpoch = id;
+            lowEpoch = id; lowFinishing = false;
         },
         async publish(object: StreamingAudioObject) {
             if (!active() || !o.privateKey || !epoch || finishing || head?.epochId === epoch && head.state !== 'running')
@@ -464,7 +464,7 @@ export function createLiveAudioRoom(o: Options) {
             }
         },
         async publishRendition(profile: AudioRenditionProfile, object: StreamingAudioObject) {
-            if (!active() || !publisher || !epoch || profile !== 'aac48mono' || finishing || lowPending || !(object.bytes instanceof Uint8Array) || !object.bytes.length || object.bytes.length > (object.kind === 'init' ? 256 * 1024 : 512 * 1024) || pendingBytes + object.bytes.length > 4 * 1024 * 1024)
+            if (!active() || !publisher || !epoch || !lowEpoch || profile !== 'aac48mono' || lowFinishing || lowPending || !(object.bytes instanceof Uint8Array) || !object.bytes.length || object.bytes.length > (object.kind === 'init' ? 256 * 1024 : 512 * 1024) || pendingBytes + object.bytes.length > 4 * 1024 * 1024)
                 throw Error('Optional audio publishing queue unavailable');
             const fence = generation, owned = {...object, bytes: object.bytes.slice(), mapping: {...object.mapping}, fragment: object.fragment ? {...object.fragment} : undefined};
             lowPending++; pendingBytes += owned.bytes.length;
@@ -480,7 +480,8 @@ export function createLiveAudioRoom(o: Options) {
             try { return await operation; } finally { lowOperations.delete(operation); lowPending--; pendingBytes -= owned.bytes.length; }
         },
         async finishRendition(profile: AudioRenditionProfile, state: 'ended' | 'error' = 'ended') {
-            if (!publisher || profile !== 'aac48mono') throw Error('Optional audio rendition unavailable');
+            if (!publisher || !lowEpoch || lowFinishing || profile !== 'aac48mono') throw Error('Optional audio rendition unavailable');
+            lowFinishing = true;
             const fence = generation, capture = epoch, rendition = lowEpoch;
             await Promise.allSettled([...lowOperations]);
             if (!active() || fence !== generation || capture !== epoch || !rendition || rendition !== lowEpoch) return;
@@ -502,7 +503,8 @@ export function createLiveAudioRoom(o: Options) {
                 reconnect(id); },
         currentHead() { const h = usableLegacy(); return h ? JSON.parse(JSON.stringify(h)) as LiveAudioHead : undefined; },
         currentRenditionHead: currentRendition,
-        sourceCaptureId() { return active() && o.privateKey && !finishing ? epoch || undefined : undefined; },
+        /** The owned parent remains identifiable through primary finalization until replacement or close. */
+        sourceCaptureId() { return active() && o.privateKey ? epoch || undefined : undefined; },
         subscribe(profiles: AudioRenditionProfile[]) {
             if (!active() || !o.enableRenditions || !Array.isArray(profiles) || profiles.length < 1 || profiles.length > 2 || new Set(profiles).size !== profiles.length || profiles.some(p => p !== 'aac96' && p !== 'aac48mono')) throw Error('Invalid audio subscription');
             wantedProfiles = [...profiles]; for (const [id, p] of peers) if (p.hello) send(id, subscriptionMessage());

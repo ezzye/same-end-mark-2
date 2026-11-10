@@ -69,3 +69,15 @@ test('held legacy signing cannot regress a newer optional issue watermark',async
   f.r.beginCapture(id(5));await f.r.publish(object('init',0));await f.r.publish(object('media',1));assert(f.r.currentHead().issuedAtMs>low.issuedAtMs);
  }finally{release?.();if(prior)Object.defineProperty(subtle,'sign',prior);else delete subtle.sign;f.r.close()}
 });
+test('primary finishes while optional final signing is held and lower media can drain after primary end',async()=>{
+ const f=await source(),subtle=crypto.subtle,native=subtle.sign,prior=Object.getOwnPropertyDescriptor(subtle,'sign');let release,started;const gate=new Promise(r=>release=r),observed=new Promise(r=>started=r);let held=false;
+ try{
+  await f.r.finish();assert.equal(f.r.currentHead().state,'ended');assert.equal(f.r.sourceCaptureId(),id(1));assert.throws(()=>f.r.beginRendition('aac48mono',id(4)));await f.r.publishRendition('aac48mono',object('media',2,1));
+  Object.defineProperty(subtle,'sign',{configurable:true,value:function(...args){const raw=new TextDecoder().decode(args[2]);const signed=Reflect.apply(native,this,args);if(!held&&raw.includes('same-end.live-audio-rendition-head.v2')&&raw.includes('"profile":"aac48mono"')&&raw.includes('"state":"ended"')){held=true;started();return gate.then(()=>signed)}return signed}});
+  const lowFinish=f.r.finishRendition('aac48mono');await observed;assert.equal(f.r.currentHead().state,'ended');await assert.rejects(f.r.publishRendition('aac48mono',object('media',3,1)));release();await lowFinish;assert.equal(f.r.currentRenditionHead('aac48mono').state,'ended');
+ }finally{release?.();if(prior)Object.defineProperty(subtle,'sign',prior);else delete subtle.sign;f.r.close()}
+});
+test('held optional finish cannot terminate or corrupt a replacement parent after primary end',async()=>{
+ const f=await source(),subtle=crypto.subtle,native=subtle.sign,prior=Object.getOwnPropertyDescriptor(subtle,'sign');let release,started;const gate=new Promise(r=>release=r),observed=new Promise(r=>started=r);let held=false;
+ try{Object.defineProperty(subtle,'sign',{configurable:true,value:function(...args){const raw=new TextDecoder().decode(args[2]);const signed=Reflect.apply(native,this,args);if(!held&&raw.includes('same-end.live-audio-rendition-head.v2')&&raw.includes('"profile":"aac48mono"')&&raw.includes('"state":"ended"')){held=true;started();return gate.then(()=>signed)}return signed}});const low=f.r.finishRendition('aac48mono');await observed;await f.r.finish();assert.equal(f.r.currentHead().state,'ended');f.r.beginCapture(id(3));await f.r.publish(object('init',0));await f.r.publish(object('media',1));release();await low;assert.equal(f.r.sourceCaptureId(),id(3));assert.equal(f.r.currentHead().epochId,id(3));assert.equal(f.r.currentHead().state,'running');}finally{release?.();if(prior)Object.defineProperty(subtle,'sign',prior);else delete subtle.sign;f.r.close()}
+});
