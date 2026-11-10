@@ -1,0 +1,108 @@
+import {createLiveAudioViewer} from './live-audio-viewer';
+import {verifiedLegacyAudioView,verifiedRenditionAudioView} from './live-audio-view';
+import type {VerifiedAudioView} from './live-audio-view';
+import {createPreparedAudioOutput} from './prepared-audio-output';
+import type {PreparedSlot} from './prepared-audio-output';
+import type {LiveAudioHead} from './live-audio-contract';
+import type {AudioRenditionHead,AudioRenditionProfile} from './live-audio-rendition-contract';
+import type {ObjectDescriptorV2} from './contracts-v2';
+type Lane=ReturnType<typeof createLiveAudioViewer>;type Graph=ReturnType<typeof createPreparedAudioOutput>;
+type Opt={initialProfile?:AudioRenditionProfile;context:AudioContext;elements:[HTMLAudioElement,HTMLAudioElement];fetch:(view:VerifiedAudioView,d:ObjectDescriptorV2,signal?:AbortSignal)=>Promise<Uint8Array>;subscribe:(profiles:AudioRenditionProfile[])=>void;onChange?:()=>void;now?:()=>number;setInterval?:(f:()=>void,ms:number)=>ReturnType<typeof setInterval>;clearInterval?:(t:ReturnType<typeof setInterval>)=>void;ports?:{graph?:typeof createPreparedAudioOutput;lane?:typeof createLiveAudioViewer}};
+type Phase='idle'|'initial-wait'|'waiting-head'|'preparing'|'recovering'|'fading'|'grace'|'rollback'|'unknown';
+type Slot={lane:Lane;view:VerifiedAudioView;closing?:Promise<void>};
+/** The caller owns context/elements and must create them empty before constructing this graph. */
+export function createLiveProgrammeAudio(o:Opt){
+ const graph:Graph=(o.ports?.graph??createPreparedAudioOutput)(o.context,o.elements),makeLane=o.ports?.lane??createLiveAudioViewer,now=o.now??(()=>performance.now()),setIntervalFn=o.setInterval??setInterval,clearIntervalFn=o.clearInterval??clearInterval;
+ const slots:[Slot|undefined,Slot|undefined]=[undefined,undefined],latest:Partial<Record<'legacy'|AudioRenditionProfile,VerifiedAudioView>>={};
+ const readSlot=(index:PreparedSlot):Slot|undefined=>slots[index];
+ let active:PreparedSlot=0,phase:Phase='idle',recordingId='',wanted:AudioRenditionProfile|undefined,explicitPause=false,borrowed=false,closed=false,generation=0,stageSlot:PreparedSlot|undefined,deadline=0,stageDeadline=0,graceTime=0,gracePos:[number,number]=[0,0],token=0,seekCount=0,starting=false,lastError='',timer:ReturnType<typeof setInterval>|undefined;
+ let samples:{at:number;a:number;b:number}[]=[],replacing=false,controlEpoch=0,recovery=false,wantsLive=false,desiredMuted=true,initialDone=false;const initialProfile=o.initialProfile??'aac48mono';const pending=new Set<Promise<unknown>>();let cleanupError:string|undefined;
+ const notify=()=>{try{o.onChange?.()}catch{}};
+ const track=<T>(p:Promise<T>,cleanup=false)=>{pending.add(p);void p.then(()=>pending.delete(p),e=>{pending.delete(p);if(cleanup)cleanupError??=String(e)});return p;};
+ const currentProfile=():AudioRenditionProfile=>slots[active]?.view.profile==='aac48mono'?'aac48mono':'aac96';
+ const subscribe=(p:AudioRenditionProfile[])=>{try{o.subscribe(p);return true}catch(e){lastError=String(e);return false}};
+ const clearTimer=()=>{if(timer!==undefined){clearIntervalFn(timer);timer=undefined}};
+ const arm=()=>{if(timer===undefined&&!closed)timer=setIntervalFn(tick,50)};
+ const startSlot=(index:PreparedSlot,view:VerifiedAudioView,source?:()=>number|undefined)=>{
+  let slot:Slot;const lane=makeLane({element:o.elements[index],fetch:(d,signal)=>o.fetch(slot.view,d,signal),startSourceSeconds:source,onChange:notify});slot={lane,view};slots[index]=slot;lane.updateView(view);return slot;
+ };
+ const updateSlot=(slot:Slot,view:VerifiedAudioView)=>{slot.view=view;slot.lane.updateView(view)};
+ const drop=(index:PreparedSlot)=>{const s=slots[index];if(!s)return Promise.resolve();if(s.closing)return s.closing;const p=(async()=>{let error:unknown;try{s.lane.close()}catch(e){error=e}try{const outcome=await s.lane.whenSettled();if(!outcome.verified)throw Error(outcome.detail??'Lane cleanup unverified')}catch(e){error??=e}if(error)throw error;if(slots[index]===s)slots[index]=undefined})();s.closing=track(p,true);return s.closing;};
+ const idle=()=>{phase='idle';wanted=undefined;recovery=false;stageSlot=undefined;samples=[];starting=false;clearTimer();const fence=generation,control=controlEpoch,slot=slots[active];slot?.lane.setReceiving(true);if(closed||generation!==fence||controlEpoch!==control||slots[active]!==slot||phase!=='idle')return;subscribe([currentProfile()]);if(!closed&&generation===fence&&controlEpoch===control)notify();};
+ const abandon=()=>{const target=stageSlot;generation++;const fence=generation,control=controlEpoch;if(target!==undefined&&target!==active)void drop(target).catch(()=>{});if(!closed&&generation===fence&&controlEpoch===control)idle();};
+ const unknown=(message:string)=>{lastError=message;phase='unknown';clearTimer();slots[active]?.lane.setReceiving(true);notify();};
+ const rollback=()=>{if(stageSlot===undefined)return;try{const s=graph.status();if(s.phase==='scheduled')graph.cancel();else if(s.phase==='settled'&&s.reserved!==null&&!graph.releaseReserved(token))throw Error('Audio grace release failed');token=graph.schedule(active,.04);phase='rollback';deadline=now()+2000;arm()}catch(e){unknown(String(e))}};
+ const targetFailed=(message:string)=>{lastError=message;if(phase==='fading'||phase==='grace')rollback();else abandon();};
+ const install=(view:VerifiedAudioView)=>{
+  const lane=slots[active];if(lane){if(lane.view.profile!==view.profile&&lane.lane.adoptViewAlias(view)){lane.view=view;return}updateSlot(lane,view)}else startSlot(active,view);
+ };
+ const reconcileGraph=async()=>{
+  let s=graph.status();if(!s.automationKnown||s.contextState!=='running')throw Error('Audio graph state unknown during source change');
+  if(s.phase==='scheduled'){graph.cancel();s=graph.status()}
+  if(s.phase==='settled'&&s.reserved!==null){if(!graph.releaseReserved(token))throw Error('Audio graph reservation cannot be released');s=graph.status()}
+  if(s.phase==='failed'||s.phase==='closed'||s.phase==='cleanup-failed'||!s.gains)throw Error('Audio graph unavailable during source change');
+  const other=active===0?1:0;
+  if(s.gains[active]!==1||s.gains[other]!==0){const restore=graph.schedule(active,.04),limit=now()+2000;while(true){await new Promise(resolve=>setTimeout(resolve,50));const g=graph.status();if(g.phase==='settled'){if(!graph.releaseReserved(restore))throw Error('Audio graph restore release failed');break}if(g.phase==='failed'||g.contextState!=='running'||now()>limit)throw Error('Audio graph restore unverified');}}
+ };
+ const replaceParent=(view:VerifiedAudioView)=>{
+  generation++;controlEpoch++;wanted=undefined;stageSlot=undefined;clearTimer();for(const k of ['legacy','aac96','aac48mono'] as const)delete latest[k];latest[view.profile]=view;recordingId=view.recordingId;
+  if(replacing)return;replacing=true;phase='unknown';try{graph.setMuted(true)}catch(e){replacing=false;unknown(String(e));return}
+  const work=(async()=>{while(!closed){const fence=generation;await reconcileGraph();await Promise.all([drop(0),drop(1)]);if(closed)return;if(fence!==generation)continue;const next=latest.aac48mono??latest.aac96??latest.legacy;if(next&&next.recordingId===recordingId){phase='idle';install(next);if(wantsLive&&!explicitPause&&!borrowed){const own=generation,control=controlEpoch;const resume=(async()=>{const limit=performance.now()+10000;while(!closed&&own===generation&&control===controlEpoch&&performance.now()<limit){const s=slots[active];if(s?.lane.status().startReady){await s.lane.play();if(!closed&&own===generation&&control===controlEpoch)graph.setMuted(desiredMuted);return}await new Promise(resolve=>setTimeout(resolve,50))}})();void track(resume).catch(e=>{lastError=String(e);notify()})}}return}})().catch(e=>{cleanupError??=String(e);unknown(String(e))}).finally(()=>{replacing=false;notify()});void track(work,true);
+ };
+ const update=(view:VerifiedAudioView)=>{if(closed)return;if(recordingId&&recordingId!==view.recordingId){replaceParent(view);return}recordingId=view.recordingId;latest[view.profile]=view;
+  if(replacing)return;const existing=slots[active];if(!existing){
+   if(!initialDone&&view.profile!==initialProfile){if(phase!=='initial-wait'){phase='initial-wait';deadline=now()+3000;arm()}notify();return}
+   initialDone=true;phase='idle';clearTimer();install(view);notify();return
+  }
+  const fence=generation,control=controlEpoch,oldIndex=active;
+  if(existing.view.profile===view.profile)updateSlot(existing,view);
+  else if((existing.view.profile==='legacy'&&view.profile==='aac96'||existing.view.profile==='aac96'&&view.profile==='legacy')&&existing.lane.adoptViewAlias(view))existing.view=view;
+  if(closed||generation!==fence||controlEpoch!==control||active!==oldIndex||slots[oldIndex]!==existing)return;
+  if(stageSlot!==undefined&&slots[stageSlot]?.view.profile===view.profile)updateSlot(slots[stageSlot]!,view);
+  if(!closed&&generation===fence&&controlEpoch===control)notify();
+ };
+ const requestProfile=(p:AudioRenditionProfile)=>{if(closed||!['aac96','aac48mono'].includes(p)||phase!=='idle'||replacing)return false;if(p===currentProfile())return true;const fence=generation,control=controlEpoch,slot=slots[active],oldStatus=slot?.lane.status();const needsRecovery=!!oldStatus&&oldStatus.bufferSeconds<=.05&&(oldStatus.stalled||oldStatus.failureClass==='unrecoverable')&&wantsLive&&!explicitPause&&!borrowed;if(!subscribe([currentProfile(),p]))return false;if(closed||generation!==fence||controlEpoch!==control||slots[active]!==slot||phase!=='idle'||replacing)return false;recovery=needsRecovery;wanted=p;phase='waiting-head';deadline=now()+3000;arm();notify();return true;};
+ const targetReady=()=>{if(stageSlot===undefined)return false;const a=slots[active],b=slots[stageSlot];if(!a||!b)return false;const x=o.elements[active],y=o.elements[stageSlot],sa=a.lane.status(),sb=b.lane.status();return !x.paused&&!y.paused&&!x.seeking&&!y.seeking&&x.readyState>=3&&y.readyState>=3&&sb.bufferSeconds>=1.5&&sa.sourceCurrentTime!==null&&sb.sourceCurrentTime!==null&&Math.abs(sa.sourceCurrentTime-sb.sourceCurrentTime)<=.020;};
+ function tick(){if(closed)return;try{
+  const t=now();if(!Number.isFinite(t))return unknown('Invalid controller clock');
+  if(phase==='initial-wait'){
+   if(t>=deadline){const v=latest.aac96??latest.legacy??latest.aac48mono;if(v){initialDone=true;phase='idle';clearTimer();install(v);notify()}}return;
+  }
+  if(phase==='waiting-head'){
+   if(t>deadline)return abandon();const old=slots[active],view=wanted&&latest[wanted];if(!old||!view||view.recordingId!==recordingId||explicitPause||borrowed||!recovery&&(o.elements[active].paused||o.elements[active].readyState<3||old.lane.status().bufferSeconds<2.75))return;
+   const index=(active===0?1:0) as PreparedSlot;if(readSlot(index))return;const fence=generation,control=controlEpoch,oldIndex=active,remaining=old.lane.status().bufferSeconds;stageSlot=index;
+   old.lane.setReceiving(false);if(closed||generation!==fence||controlEpoch!==control||active!==oldIndex||slots[oldIndex]!==old||stageSlot!==index||phase!=='waiting-head'||explicitPause||borrowed)return;
+   const candidate=startSlot(index,view,recovery?undefined:()=>slots[active]?.lane.status().sourceCurrentTime??undefined);
+   if(closed||generation!==fence||controlEpoch!==control||active!==oldIndex||slots[oldIndex]!==old||stageSlot!==index||slots[index]!==candidate||phase!=='waiting-head'||explicitPause||borrowed)return;
+   phase=recovery?'recovering':'preparing';stageDeadline=t+(recovery?2000:Math.min(2000,(remaining-.75)*1000));seekCount=0;samples=[];starting=false;candidate.lane.tick();
+   if(closed||generation!==fence||controlEpoch!==control||stageSlot!==index||slots[index]!==candidate)return;notify();return;
+  }
+  if(phase==='preparing'||phase==='recovering'){
+   if(t>stageDeadline)return targetFailed('Audio preparation timed out');const target=stageSlot===undefined?undefined:slots[stageSlot],old=slots[active];if(!target||!old)return targetFailed('Audio preparation unavailable');const s=target.lane.status();if(s.failureClass==='unrecoverable'||s.positionExpired)return targetFailed('Target audio unavailable');const source=old.lane.status().sourceCurrentTime;
+   const fence=generation,control=controlEpoch,index=stageSlot!,oldIndex=active;
+   const stillPreparing=()=>!closed&&generation===fence&&controlEpoch===control&&active===oldIndex&&stageSlot===index&&slots[oldIndex]===old&&slots[index]===target&&(phase==='preparing'||phase==='recovering')&&!explicitPause&&!borrowed;
+   if(!starting&&o.elements[index].paused&&!o.elements[index].seeking&&s.bufferSeconds>=1.5&&seekCount<3){seekCount++;const positioned=recovery||source!==null&&target.lane.seekSource(source);if(!stillPreparing())return;if(positioned){starting=true;const p=track(target.lane.play());void p.then(()=>{if(stillPreparing())starting=false},e=>{if(stillPreparing())targetFailed(String(e))});if(!stillPreparing())return;}}
+   if(!stillPreparing())return;
+   if(recovery&&!o.elements[index].paused&&o.elements[index].readyState>=3){token=graph.schedule(index,.04);phase='fading';deadline=t+2000;return;}
+   const activeSource=old.lane.status().sourceCurrentTime,targetSource=target.lane.status().sourceCurrentTime;
+   if(!stillPreparing())return;
+   if(!starting&&!o.elements[index].paused&&!o.elements[index].seeking&&activeSource!==null&&targetSource!==null&&Math.abs(activeSource-targetSource)>.020&&seekCount<3){seekCount++;target.lane.seekSource(activeSource);if(!stillPreparing())return;samples=[];}
+   if(targetReady()){const a=old.lane.status().sourceCurrentTime!,b=target.lane.status().sourceCurrentTime!;samples.push({at:t,a,b});if(samples.length>12)samples.shift();if(samples.length>=5&&samples.at(-1)!.at-samples[0].at>=250&&samples.at(-1)!.a-samples[0].a>=.2&&samples.at(-1)!.b-samples[0].b>=.2){token=graph.schedule(stageSlot!,.04);phase='fading';deadline=t+2000;samples=[];notify();}}else samples=[];
+   return;
+  }
+  if(phase==='fading'){
+   if(t>deadline)return unknown('Audio transition did not settle');if(!explicitPause&&!borrowed&&(recovery?(o.elements[stageSlot!].paused||o.elements[stageSlot!].readyState<3):!targetReady()))return targetFailed('Target audio lost readiness');const s=graph.status();if(s.phase==='failed'||s.phase==='cleanup-failed'||s.phase==='closed')return unknown('Audio graph unavailable');if(s.phase==='settled'){phase='grace';graceTime=o.context.currentTime;gracePos=[o.elements[active].currentTime,o.elements[stageSlot!].currentTime];deadline=t+2000;}return;
+  }
+  if(phase==='grace'){
+   if(t>deadline)return unknown('Audio grace did not settle');if(!explicitPause&&!borrowed&&(recovery?(o.elements[stageSlot!].paused||o.elements[stageSlot!].readyState<3):!targetReady()))return targetFailed('Target audio lost readiness');const elapsed=o.context.currentTime-graceTime;if(elapsed<.5)return;if(!explicitPause&&!borrowed&&(!recovery&&o.elements[active].currentTime-gracePos[0]<.4||o.elements[stageSlot!].currentTime-gracePos[1]<.4))return targetFailed('Audio grace did not progress');if(!graph.releaseReserved(token))return unknown('Audio old slot release failed');const old=active;active=stageSlot!;stageSlot=undefined;const fence=generation,control=controlEpoch,selected=slots[active]!;selected.lane.setReceiving(true);if(closed||generation!==fence||controlEpoch!==control||slots[active]!==selected)return;void drop(old).catch(()=>{});if(closed||generation!==fence||controlEpoch!==control||slots[active]!==selected)return;idle();return;
+  }
+  if(phase==='rollback'){
+   if(t>deadline)return unknown('Audio rollback did not settle');const s=graph.status();if(s.phase==='settled'){if(!graph.releaseReserved(token))return unknown('Audio rollback release failed');const discard=stageSlot;stageSlot=undefined;if(discard!==undefined)void drop(discard).catch(()=>{});idle()}else if(s.phase==='failed'||s.phase==='closed'||s.phase==='cleanup-failed')unknown('Audio rollback unavailable');
+  }
+ }catch(e){unknown(String(e))}}
+ const play=()=>{if(closed)return Promise.reject(Error('Audio closed'));explicitPause=false;borrowed=false;wantsLive=true;const control=++controlEpoch,fence=generation;let resume:Promise<void>;try{resume=o.context.resume()}catch(e){return Promise.reject(e)}return track((async()=>{await resume;if(closed||control!==controlEpoch||fence!==generation)throw Error('Audio play superseded');const until=now()+10000;while(!slots[active]&&now()<until&&control===controlEpoch&&!closed)await new Promise(resolve=>setTimeout(resolve,50));const a=slots[active];if(!a||control!==controlEpoch||fence!==generation)throw Error('Waiting for live sound');await a.lane.play();if(control===controlEpoch&&fence===generation)graph.setMuted(desiredMuted)})());};
+ const pause=(options?:{keepLatest?:boolean})=>{if(closed)return;const control=++controlEpoch;wantsLive=false;borrowed=options?.keepLatest===true;explicitPause=!borrowed;if(phase==='waiting-head'||phase==='preparing'||phase==='recovering')abandon();if(closed||controlEpoch!==control)return;for(const slot of slots){slot?.lane.pause(options);if(closed||controlEpoch!==control)return}notify();};
+ const close=()=>{if(closed)return;closed=true;generation++;controlEpoch++;clearTimer();for(const i of [0,1] as const)void drop(i).catch(()=>{});try{graph.close()}catch(e){cleanupError??=String(e)}for(const p of ['legacy','aac96','aac48mono'] as const)delete latest[p];};
+ subscribe([initialProfile]);
+ return {updateLegacy:(h:LiveAudioHead)=>update(verifiedLegacyAudioView(h)),updateRendition:(h:AudioRenditionHead)=>update(verifiedRenditionAudioView(h)),requestProfile,play,pause,seekLatest:()=>slots[active]?.lane.seekLatest()??false,rejoin:()=>slots[active]?.lane.rejoin()??false,backToLive:()=>slots[active]?track(slots[active]!.lane.backToLive()):Promise.reject(Error('Waiting for live sound')),setMuted:(v:boolean)=>{desiredMuted=v;graph.setMuted(v)},setVolume:(v:number)=>graph.setVolume(v),element:()=>o.elements[active],tick,status:()=>({...slots[active]?.lane.status(),recordingId:recordingId||null,profile:currentProfile(),transition:phase,recovering:recovery,detail:lastError,control:graph.status()}),close,async whenSettled(){while(pending.size)await Promise.allSettled([...pending]);return {verified:!cleanupError,pendingOperations:pending.size,pendingTimer:timer!==undefined,detail:cleanupError}}};
+}

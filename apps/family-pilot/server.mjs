@@ -1,6 +1,7 @@
 import {makeRoomDirectory,approvedViewer} from './infra/room-directory.mjs';
 import {CHAT_ROOM_PROFILE} from './room-profile.mjs';
 import {deliverySettings,deliverySettingsFromJson} from './delivery-policy.mjs';
+import {audioDeliverySettings,audioDeliverySettingsFromJson} from './audio-delivery-policy.mjs';
 import http from 'node:http';
 import {isDeepStrictEqual} from 'node:util';
 import {readFile} from 'node:fs/promises';
@@ -57,6 +58,7 @@ export function createControlServer(options={}){
  const rooms=new Map(),limiter=new Map();
  const renditionAssets=readRenditionAssets(new URL('./dist/',import.meta.url)).catch(()=>undefined);
  const deliveryPolicy=options.deliveryPolicy!==undefined?deliverySettings(options.deliveryPolicy):deliverySettingsFromJson(process.env.PILOT_DELIVERY_POLICY_JSON);
+ const audioDeliveryPolicy=options.audioDeliveryPolicy!==undefined?audioDeliverySettings(options.audioDeliveryPolicy):audioDeliverySettingsFromJson(process.env.PILOT_AUDIO_DELIVERY_POLICY_JSON);
  const testMode=Boolean(options.testMode??process.env.PILOT_TEST_MODE==='1');
  const createSecret=options.createSecret??process.env.PILOT_CREATE_SECRET;
  if(!testMode && (typeof createSecret!=='string'||createSecret.length<16))throw Error('PILOT_CREATE_SECRET of at least 16 characters is required');
@@ -83,7 +85,7 @@ export function createControlServer(options={}){
    if(!allowed(req))return reply(res,403,{error:'Origin denied'});
    if(req.url==='/api/directory'&&['GET','POST'].includes(req.method)){let body={};if(req.method==='POST'){let size=0;const chunks=[];for await(const chunk of req){size+=chunk.length;if(size>2048)return reply(res,413,{error:'Request too large'});chunks.push(chunk)}try{body=JSON.parse(Buffer.concat(chunks).toString())}catch{return reply(res,400,{error:'Invalid request'})}}const result=await directory(req.method,body);return reply(res,result.status,result.data);}
    if(req.method==='GET'&&req.url==='/health')return reply(res,200,{ok:true,mediaServer:false});
-   if(req.method==='GET'&&req.url==='/api/config'){const built=await renditionAssets;return reply(res,200,{testMode,deliveryPolicy,...(built?{renditionWorker:built.asset}:{}),signalPath:'/signal',viewerResume:true,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers,...(options.commentaryGenerate?{commentary:{available:true,url:`http://${req.headers.host}/api/commentary`,intervalMs:30000,maxRequests:240}}:{})});}
+   if(req.method==='GET'&&req.url==='/api/config'){const built=await renditionAssets;return reply(res,200,{testMode,deliveryPolicy,audioDeliveryPolicy,...(built?{renditionWorker:built.asset}:{}),signalPath:'/signal',viewerResume:true,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers,...(options.commentaryGenerate?{commentary:{available:true,url:`http://${req.headers.host}/api/commentary`,intervalMs:30000,maxRequests:240}}:{})});}
    if(req.method==='POST'&&req.url==='/api/commentary'&&options.commentaryGenerate){
     const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>20000)return reply(res,413,{code:'COMMENTARY_SIZE'});chunks.push(chunk)}
     const endpoint=makeCommentaryHandler({store:aiStore,generate:options.commentaryGenerate,origin:`http://${req.headers.host}`,roomKeyForId:id=>typeof id==='string'&&/^[A-Za-z0-9_-]{22}$/.test(id)?'ROOM#'+id:undefined});

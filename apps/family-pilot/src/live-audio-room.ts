@@ -27,6 +27,8 @@ type Options = {
     enableRenditions?: boolean;
     onRenditionHead?: (head: AudioRenditionHead) => void;
     onRenditionError?: (profile: AudioRenditionProfile, error: unknown) => void;
+    /** Received authenticated-chat audio payload bytes, including duplicate heads; excludes IP/RTC overhead. */
+    onControlReceived?: (bytes: number) => void;
     now?: () => number;
     setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
     clearTimer?: (timer: ReturnType<typeof setTimeout>) => void;
@@ -343,6 +345,7 @@ export function createLiveAudioRoom(o: Options) {
             const p = peers.get(id);
             if (!active() || !p)
                 return true;
+            try { o.onControlReceived?.(enc.encode(raw).length); } catch { }
             try {
                 if (m.type === 'live-audio-hello' && exact(m, ['type', 'version']) && m.version === 1) {
                     if (!p.hello) {
