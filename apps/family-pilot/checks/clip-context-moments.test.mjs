@@ -226,3 +226,10 @@ test('stop while restart waits for old export prevents new encoder',async()=>{
  h.controller.start();await tick();await h.fragments(1,5);assert(finish);const renewal=h.controller.restartRecording();await tick();h.controller.stop();
  finish({objects:[h.object(0),h.object(1)],durationMs:2000,sourceStartMs:0,sourceEndMs:2000});assert.equal(await renewal,false);await tick();assert.equal(h.calls.length,1);assert.equal(starts.length,1);assert.equal(ends.length,1);assert(h.master.getTracks().every(t=>t.readyState==='ended'));
 });
+
+
+test('recording PCM observer uses the recording identity and fences samples after retirement',async()=>{
+ const starts=[],samples=[];const h=harness({recordingStarted:r=>{starts.push(r.recordingId)},recordingAudioSample:(id,sample)=>{samples.push({id,sample});throw Error('optional failure')}});
+ h.controller.start();await tick();const options=h.options,sample={timestamp:1.25};assert.doesNotThrow(()=>options.onAudioSample(sample));assert.equal(samples.length,1);assert.equal(samples[0].id,starts[0]);assert.equal(samples[0].sample,sample);
+ h.controller.stop();options.onAudioSample(sample);assert.equal(samples.length,1);
+});

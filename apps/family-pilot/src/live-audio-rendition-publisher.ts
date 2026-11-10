@@ -41,7 +41,11 @@ export function createLiveAudioRenditionPublisher(o:Options){
     o.onHead(detached(verified));
     // The callback may replace or close the capture after it has accepted this head.
     // Preserve the accepted issuance watermark, but never commit to a retired slot.
-    lastPublishedIssued=Math.max(lastPublishedIssued,issued);lastPublishedParent=body.recordingId;publishedEpoch[profile]=body.epochId;
+    lastPublishedIssued=Math.max(lastPublishedIssued,issued);
+    // Epoch watermarks belong to the accepted parent. The head book also clears
+    // both profiles on a new parent; its first two heads may share an issue time.
+    if(lastPublishedParent!==body.recordingId){delete publishedEpoch.aac96;delete publishedEpoch.aac48mono;}
+    lastPublishedParent=body.recordingId;publishedEpoch[profile]=body.epochId;
     if(!active()||generation!==fence||slots[profile]!==slot||slot.closed||parent!==body.recordingId)return;
     slot.head=verified;slot.lastIssued=issued;
    }).catch(e=>failure(profile,slot,e)).finally(()=>{slot.running=false;busy[profile]=false;const latest=slots[profile];if(latest&&!closed)pump(profile,latest)});

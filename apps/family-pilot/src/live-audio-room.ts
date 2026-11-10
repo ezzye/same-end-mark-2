@@ -62,6 +62,7 @@ export function createLiveAudioRoom(o: Options) {
     let recording: {id: string; issuedAtMs: number} | undefined;
     const retiredRecordings = new Set<string>();
     let lowPending = 0;
+    let lowEpoch = '';
     const lowOperations = new Set<Promise<unknown>>();
     let fetchLeases = 0, fetchLeaseBytes = 0;
     type FetchCancellation = {reason?: 'deadline' | 'cancel'; valid: () => boolean};
@@ -151,6 +152,7 @@ export function createLiveAudioRoom(o: Options) {
         const result = renditionHeads!.accept(candidate);
         if (result.result === 'ignored') return false;
         acceptRecording(candidate.recordingId, candidate.issuedAtMs);
+        if (o.privateKey) lastSourceIssuedAtMs = Math.max(lastSourceIssuedAtMs, candidate.issuedAtMs);
         refreshRetained(); abortInvalidFetches('cancel');
         try { o.onRenditionHead?.(currentRendition(candidate.profile)!); } catch { }
         notify();
@@ -204,7 +206,7 @@ export function createLiveAudioRoom(o: Options) {
         }
         head = JSON.parse(JSON.stringify(candidate));
         if (o.enableRenditions) acceptRecording(candidate.epochId, candidate.issuedAtMs);
-        if (o.privateKey) lastSourceIssuedAtMs = candidate.issuedAtMs;
+        if (o.privateKey) lastSourceIssuedAtMs = Math.max(lastSourceIssuedAtMs, candidate.issuedAtMs);
         expired = false;
         refreshRetained();
         abortInvalidFetches('cancel');
@@ -409,10 +411,11 @@ export function createLiveAudioRoom(o: Options) {
                 recording = {id, issuedAtMs: lastSourceIssuedAtMs};
                 try { publisher?.beginCapture(id); } catch (error) { try { o.onRenditionError?.('aac96', error); } catch { } }
             }
-            refreshRetained(); epoch = id; finishing = false; headSeq = 0; map = undefined; init = undefined; media = []; return epoch; },
+            refreshRetained(); epoch = id; lowEpoch = ''; finishing = false; headSeq = 0; map = undefined; init = undefined; media = []; return epoch; },
         beginRendition(profile: AudioRenditionProfile, id: string) {
             if (!active() || !publisher || profile !== 'aac48mono' || lowPending) throw Error('Optional audio rendition unavailable');
             publisher.beginRendition(profile, id);
+            lowEpoch = id;
         },
         async publish(object: StreamingAudioObject) {
             if (!active() || !o.privateKey || !epoch || finishing || head?.epochId === epoch && head.state !== 'running')
@@ -475,7 +478,10 @@ export function createLiveAudioRoom(o: Options) {
         },
         async finishRendition(profile: AudioRenditionProfile, state: 'ended' | 'error' = 'ended') {
             if (!publisher || profile !== 'aac48mono') throw Error('Optional audio rendition unavailable');
-            await Promise.allSettled([...lowOperations]); publisher.finish(profile, state); await publisher.whenSettled();
+            const fence = generation, capture = epoch, rendition = lowEpoch;
+            await Promise.allSettled([...lowOperations]);
+            if (!active() || fence !== generation || capture !== epoch || !rendition || rendition !== lowEpoch) return;
+            publisher.finish(profile, state); await publisher.whenSettled();
         },
         async finish(state: 'ended' | 'error' = 'ended') { if (!active() || !epoch)
             return; if (finishing)
@@ -493,6 +499,7 @@ export function createLiveAudioRoom(o: Options) {
                 reconnect(id); },
         currentHead() { const h = usableLegacy(); return h ? JSON.parse(JSON.stringify(h)) as LiveAudioHead : undefined; },
         currentRenditionHead: currentRendition,
+        sourceCaptureId() { return active() && o.privateKey && !finishing ? epoch || undefined : undefined; },
         subscribe(profiles: AudioRenditionProfile[]) {
             if (!active() || !o.enableRenditions || !Array.isArray(profiles) || profiles.length < 1 || profiles.length > 2 || new Set(profiles).size !== profiles.length || profiles.some(p => p !== 'aac96' && p !== 'aac48mono')) throw Error('Invalid audio subscription');
             wantedProfiles = [...profiles]; for (const [id, p] of peers) if (p.hello) send(id, subscriptionMessage());

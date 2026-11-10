@@ -47,3 +47,25 @@ test('reentrant observer replacement never broadcasts the abandoned modern head'
  let f,replaced=false;f=setup({onRenditionHead:()=>{if(!replaced){replaced=true;f.r.beginCapture(id(3))}}});
  try{hello(f);subscribe(f,'b',['aac96']);f.r.beginCapture(id(1));await f.r.publish(object('init',0));await f.r.publish(object('media',1));await f.r.whenRenditionsSettled();assert(replaced);assert(!f.sent.some(x=>x.message.type==='live-audio-rendition-head'&&x.message.recordingId===id(1)));assert.equal(f.r.currentRenditionHead('aac96'),undefined);}finally{f.r.close()}
 });
+
+test('old optional finish cannot end a same-turn capture or rendition replacement',async()=>{
+ for(const captureChanged of [false,true]){const f=await source();try{const oldFinish=f.r.finishRendition('aac48mono');if(captureChanged){f.r.beginCapture(id(3));await f.r.publish(object('init',0));await f.r.publish(object('media',1));}f.r.beginRendition('aac48mono',id(4));await f.r.publishRendition('aac48mono',object('init',0,1));await f.r.publishRendition('aac48mono',object('media',1,1));await oldFinish;const settled=await f.r.whenRenditionsSettled();assert.ok(f.r.currentRenditionHead('aac48mono'),JSON.stringify({captureChanged,settled,main:f.r.currentRenditionHead('aac96'),low:f.r.currentRenditionHead('aac48mono')??null}));assert.equal(f.r.currentRenditionHead('aac48mono').epochId,id(4));assert.equal(f.r.currentRenditionHead('aac48mono').state,'running');}finally{f.r.close()}}
+});
+
+test('a new legacy fallback recording is newer than the prior optional epoch watermark',async()=>{
+ const f=await source(),viewer=setup({privateKey:undefined});try{
+  f.r.beginRendition('aac48mono',id(4));await f.r.publishRendition('aac48mono',object('init',0,1));await f.r.publishRendition('aac48mono',object('media',1,1));await f.r.whenRenditionsSettled();
+  const optional=f.r.currentRenditionHead('aac48mono');hello(viewer);viewer.r.subscribe(['aac48mono']);viewer.r.receive('b',JSON.stringify(optional));assert(viewer.r.currentRenditionHead('aac48mono'));
+  f.r.beginCapture(id(5));await f.r.publish(object('init',0));await f.r.publish(object('media',1));const legacy=f.r.currentHead();assert(legacy.issuedAtMs>optional.issuedAtMs);viewer.r.receive('b',JSON.stringify(legacy));assert.equal(viewer.r.currentHead().epochId,id(5));assert.equal(viewer.r.currentRenditionHead('aac48mono'),undefined);
+ }finally{f.r.close();viewer.r.close()}
+});
+
+test('held legacy signing cannot regress a newer optional issue watermark',async()=>{
+ const f=await source(),subtle=crypto.subtle,native=subtle.sign,prior=Object.getOwnPropertyDescriptor(subtle,'sign');let release,started,first=true;const gate=new Promise(r=>release=r),observed=new Promise(r=>started=r);
+ try{
+  Object.defineProperty(subtle,'sign',{configurable:true,value:function(...args){const signed=Reflect.apply(native,this,args);if(!first)return signed;first=false;started();return gate.then(()=>signed)}});
+  const legacyPublish=f.r.publish(object('media',2));await observed;f.r.beginRendition('aac48mono',id(4));await f.r.publishRendition('aac48mono',object('init',0,1));await f.r.publishRendition('aac48mono',object('media',1,1));await f.r.whenRenditionsSettled();const low=f.r.currentRenditionHead('aac48mono');assert(low.issuedAtMs>f.r.currentHead().issuedAtMs);release();await legacyPublish;
+  if(prior)Object.defineProperty(subtle,'sign',prior);else delete subtle.sign;
+  f.r.beginCapture(id(5));await f.r.publish(object('init',0));await f.r.publish(object('media',1));assert(f.r.currentHead().issuedAtMs>low.issuedAtMs);
+ }finally{release?.();if(prior)Object.defineProperty(subtle,'sign',prior);else delete subtle.sign;f.r.close()}
+});

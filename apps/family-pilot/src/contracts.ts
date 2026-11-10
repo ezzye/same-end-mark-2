@@ -2,6 +2,7 @@ import type {SharedSendArbiter} from './shared-send-arbiter';
 import type {ExperimentalAudioRemux} from './experimental-audio';
 import type {AudioTimebase} from './audio-mp4-timing';
 import type {VideoFragmentTime} from './video-mp4-timing';
+import type {AudioSample} from 'mediabunny';
 export type Track = 'muxed';
 export interface MediaInput {
   kind: 'init' | 'media'; track: Track; sequence: number;
@@ -75,6 +76,8 @@ export interface PublisherOptions {
   videoBitrate?: number; audioBitrate?: number; fragmentSeconds?: number;
   /** Local opt-in experiment; auxiliary objects are never delivered through onObject. */
   experimentalAudio?: ExperimentalAudioRemux;
+  /** Borrowed timestamped PCM before the primary encoder; observer must clone synchronously to retain it. */
+  onAudioSample?: (sample: AudioSample) => void;
   /** Optional C3 metadata side path; never blocks ordinary publisher delivery. */
   onMuxedTimingObject?: (object:MuxedTimingObject)=>Promise<void>;
   onMuxedTerminalAudioOnly?: (sequence:number)=>Promise<void>;

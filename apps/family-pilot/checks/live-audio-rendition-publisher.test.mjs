@@ -31,3 +31,9 @@ test('callback capture replacement fences old slot but preserves accepted issuan
 test('callback close cannot restore a stale published head',async()=>{
  let f;f=setup({onHead:h=>{f.heads.push(h);f.h.close()}});f.h.beginCapture(id(1));f.h.add('aac96',descriptor(0),mapping);f.h.add('aac96',descriptor(1),mapping);await f.h.whenSettled();assert.equal(f.heads.length,1);assert.equal(f.h.head('aac96'),undefined);assert.equal(f.h.status('aac96'),undefined);
 });
+
+test('first heads of both profiles in a replacement parent share an ordered issue time without an extra timer',async()=>{
+ const book=createLiveAudioRenditionHeads({roomId:'r',sourceKey:key,now:()=>100000});let f;f=setup({onHead:h=>{assert.equal(book.accept(h).result,'accepted');f.heads.push(h)}});
+ for(const parent of [1,4]){f.h.beginCapture(id(parent));f.h.beginRendition('aac48mono',id(parent+1));for(const profile of ['aac96','aac48mono']){f.h.add(profile,descriptor(0,profile),mapping);f.h.add(profile,descriptor(1,profile),mapping);}const settled=await f.h.whenSettled();assert.equal(settled.pendingTimers,0);assert.equal(book.current('aac96').recordingId,id(parent));assert.equal(book.current('aac48mono').recordingId,id(parent));}
+ assert.equal(f.heads.length,4);assert.equal(f.heads[2].issuedAtMs,f.heads[3].issuedAtMs);assert(f.heads[2].issuedAtMs>f.heads[1].issuedAtMs);f.h.close();book.close();
+});

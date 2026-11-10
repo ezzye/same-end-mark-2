@@ -65,7 +65,7 @@ const init = async audio => {const pending = audio.append('init', 0, new Uint8Ar
 {
   const {el,audio} = setup(); await init(audio); let rejectOld;
   el.playImpl = () => new Promise((_,reject)=>{rejectOld=reject;}); const old=audio.play();
-  el.playImpl = async () => {}; const next=audio.play(); await old; await next; rejectOld(Error('late rejection')); await tick();
+  audio.pause(); await old; el.playImpl = async () => {}; await assert.rejects(audio.play(),/still pending/); rejectOld(Error('late rejection')); await tick(); await audio.play();
   assert.equal(audio.snapshot().state,'playing'); assert.equal(audio.snapshot().intent,true); assert.equal(el.paused,false); await audio.close();
 }
 {
@@ -159,3 +159,10 @@ const init = async audio => {const pending = audio.append('init', 0, new Uint8Ar
 assert.throws(()=>createExperimentalNativeAudio(new FakeElement(),'audio/mp4; codecs="mp4a.40.2"',undefined,{retainSeconds:0,maxForwardSeconds:60}),/rolling limits/);
 assert.equal(revoked.length,24);
 console.log('experimental native audio held-adapter lifecycle checks passed');
+
+{
+ const {el,audio}=setup();await init(audio);let release,settled=false;el.playImpl=()=>new Promise(resolve=>release=resolve);const attempt=audio.play();audio.pause();await attempt;await audio.close();const cleanup=audio.whenSettled().then(()=>settled=true);await tick();assert.equal(settled,false);release();await cleanup;assert.equal(settled,true);
+}
+{
+ const {el,audio}=setup();await init(audio);let release;el.playImpl=()=>new Promise(resolve=>release=resolve);const old=audio.play();audio.pause();await old;const replacement=createExperimentalNativeAudio(el,'audio/mp4; codecs="mp4a.40.2"');await init(replacement);await assert.rejects(replacement.play(),/still pending/);const state=el.src;release();await audio.whenSettled();assert.equal(el.src,state);await replacement.close();
+}

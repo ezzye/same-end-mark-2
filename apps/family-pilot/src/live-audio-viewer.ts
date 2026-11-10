@@ -3,6 +3,8 @@ import { AudioMp4Timing } from './audio-mp4-timing';
 import { createExperimentalNativeAudio, type NativeAudioSnapshot } from './experimental-native-audio';
 import { LIVE_AUDIO_MIME, LIVE_AUDIO_WINDOW, type LiveAudioHead } from './live-audio-contract';
 import type { ObjectDescriptorV2 } from './contracts-v2';
+import {verifiedLegacyAudioView,sourceTimeFromPresentation,presentationTimeFromSource} from './live-audio-view';
+import type {VerifiedAudioView} from './live-audio-view';
 /** Buffer before a new live start; keep enough behind the head for stable playback. */
 export const LIVE_AUDIO_START_RESERVE_SECONDS = 3.5;
 export const LIVE_AUDIO_RETURN_CUSHION_SECONDS = 3.5;
@@ -13,9 +15,9 @@ export function liveReturnPosition(start:number,end:number):number {
 /** Choose the shortest verified head tail that covers the startup reserve.
  * If the retained window is shorter, use all of it and let readiness wait.
  * The signed head's normal room validation remains authoritative. */
-export function liveAudioTailStart(head: LiveAudioHead): ObjectDescriptorV2 {
+export function liveAudioTailStart(head: Pick<VerifiedAudioView,'media'|'map'>, maxWindow=LIVE_AUDIO_WINDOW, sourceSeconds?:number): ObjectDescriptorV2 {
     const media = head.media, scale = head.map.timescale;
-    if (!Array.isArray(media) || media.length < 1 || media.length > LIVE_AUDIO_WINDOW ||
+    if (!Array.isArray(media) || media.length < 1 || media.length > maxWindow ||
         !Number.isSafeInteger(scale) || scale <= 0) throw Error('Invalid live audio tail');
     for (let i = media.length - 1; i >= 0; i--) {
         const item = media[i], later = media[i + 1];
@@ -24,6 +26,14 @@ export function liveAudioTailStart(head: LiveAudioHead): ObjectDescriptorV2 {
             !Number.isSafeInteger(item.startTicks + item.durationTicks) ||
             later && (item.sequence + 1 !== later.sequence || item.startTicks + item.durationTicks !== later.startTicks))
             throw Error('Invalid live audio tail timing');
+    }
+    if(sourceSeconds!==undefined){
+        if(!Number.isFinite(sourceSeconds))throw Error('Invalid requested source time');
+        const trackTime=sourceSeconds-head.map.firstCommonTicks/head.map.commonTimescale;
+        const match=media.findIndex(d=>trackTime >= (d.startTicks-head.map.firstPtsTicks)/scale && trackTime < (d.startTicks+d.durationTicks-head.map.firstPtsTicks)/scale);
+        if(match<0)throw new PeerFetchUnavailable('Requested source time is outside the retained audio window');
+        // Include one prior fragment where available for decoder pre-roll.
+        return media[Math.max(0,match-1)];
     }
     // Validate the entire signed tail before choosing a suffix.
     let seconds = 0, first = media.length - 1;
@@ -39,31 +49,36 @@ type Options = {
     fetch: (d: ObjectDescriptorV2, signal?: AbortSignal) => Promise<Uint8Array>;
     onChange?: () => void;
     now?: () => number;
+    startSourceSeconds?: () => number | undefined;
 };
 /** Reception is independent of audible ownership. Call play only after the room arbiter grants sound. */
 export function createLiveAudioViewer(o: Options) {
     const now = o.now ?? Date.now;
-    let head: LiveAudioHead | undefined, player: ReturnType<typeof createExperimentalNativeAudio> | undefined, inspector: AudioMp4Timing | undefined, abort = new AbortController(), generation = 0, next = 0, working = false, closed = false, error = '', lastProgress = 0, progressSince: number | undefined, lastHeadReceived = 0, receivedEdgeMs: number | null = null, receivedBytes = 0, startedAt = 0, native: NativeAudioSnapshot | undefined, positionExpired = false, joiningLatest = false, keepLatestWhilePaused = false, userIntentPaused = false, retryAt = 0, retryAttempts = 0, failureClass: 'availability' | 'unrecoverable' | null = null, exhaustedAt = 0, exhaustedSequence = -1, exhaustedEndTicks = -1;
+    let head: VerifiedAudioView | undefined, player: ReturnType<typeof createExperimentalNativeAudio> | undefined, inspector: AudioMp4Timing | undefined, abort = new AbortController(), generation = 0, next = 0, working = false, closed = false, error = '', lastProgress = 0, progressSince: number | undefined, lastHeadReceived = 0, receivedEdgeMs: number | null = null, receivedBytes = 0, startedAt = 0, native: NativeAudioSnapshot | undefined, positionExpired = false, joiningLatest = false, keepLatestWhilePaused = false, userIntentPaused = false, retryAt = 0, retryAttempts = 0, failureClass: 'availability' | 'unrecoverable' | null = null, exhaustedAt = 0, exhaustedSequence = -1, exhaustedEndTicks = -1;
+    const operations=new Set<Promise<unknown>>();let cleanupError:string|undefined;
+    const track=<T>(p:Promise<T>,cleanup=false)=>{operations.add(p);void p.then(()=>operations.delete(p),e=>{operations.delete(p);if(cleanup)cleanupError??=e instanceof Error?e.message:String(e)});return p;};
+    let receivingHeld=false;
+    let requestedStart:number|undefined;
     const notify = () => { try {
         o.onChange?.();
     }
     catch { } };
     const reset = () => { generation++; abort.abort(); abort = new AbortController(); const old = player; player = undefined; inspector = undefined; next = 0; native = undefined; receivedEdgeMs = null; if (old)
-        void old.close().catch(() => { }); };
+        void track((async()=>{let problem:unknown;try{await old.close()}catch(e){problem=e}try{if(typeof old.whenSettled==='function')await old.whenSettled()}catch(e){problem??=e}if(problem)throw problem})(),true).catch(() => { }); };
     const clearFailure = () => { error = ''; retryAt = 0; retryAttempts = 0; failureClass = null; exhaustedAt = 0; exhaustedSequence = -1; exhaustedEndTicks = -1; };
     const progress = () => { const d=head?.media.at(-1); return d ? { sequence:d.sequence, end:d.startTicks+d.durationTicks } : undefined; };
-    const markAvailability = (message:string) => { if(userIntentPaused)positionExpired=true;error=message;failureClass='availability';retryAttempts++;retryAt=now()+3000;if(retryAttempts>=3){const d=progress();exhaustedAt=now();exhaustedSequence=d?.sequence??-1;exhaustedEndTicks=d?.end??-1;} };
+    const markAvailability = (message:string) => {if(userIntentPaused&&!player)positionExpired=true;error=message;failureClass='availability';retryAttempts++;retryAt=now()+3000;if(retryAttempts>=3){const d=progress();exhaustedAt=now();exhaustedSequence=d?.sequence??-1;exhaustedEndTicks=d?.end??-1;} };
     const current = (g: number) => !closed && generation === g && !abort.signal.aborted;
     const pump = () => {
-        if (working || closed || positionExpired || error && (retryAttempts >= 3 || now() < retryAt) || !head || head.expiresAtMs <= now() || !head.media.length)
+        if (working || closed || receivingHeld || positionExpired || error && (retryAttempts >= 3 || now() < retryAt) || !head || head.expiresAtMs <= now() || !head.media.length)
             return;
         working = true;
         const g = generation;
         let failed = false;
-        void (async () => {
+        const work=(async () => {
             const h = head!;
             if (!player) {
-                const first = liveAudioTailStart(h);
+                requestedStart=o.startSourceSeconds?.();const first = liveAudioTailStart(h,h.profile==='legacy'?6:12,requestedStart);
                 const bytes = await o.fetch(h.init, abort.signal);
                 if (!current(g))
                     return;
@@ -79,13 +94,15 @@ export function createLiveAudioViewer(o: Options) {
                 receivedBytes += bytes.length;
                 startedAt ||= now();
             }
-            while (current(g) && head && head.epochId === h.epochId) {
+            while (current(g) && !receivingHeld && head && head.epochId === h.epochId) {
                 const d = head.media.find(x => x.sequence === next);
                 if (!d) {
                     if (head.media[0].sequence > next) {
-                        if(keepLatestWhilePaused||player?.snapshot().intent===true){markAvailability('Waiting for live sound')}
-                        else {positionExpired=true;error='Sound fell behind; this position is no longer available. Use Back to live.'}
-                        reset();notify();
+                        const hasBuffer=player?.snapshot().buffered.some(([a,b])=>o.element.currentTime>=a&&o.element.currentTime<b)??false;
+                        if(hasBuffer){markAvailability('Waiting for live sound');}
+                        else if(keepLatestWhilePaused||player?.snapshot().intent===true){markAvailability('Waiting for live sound');reset();}
+                        else {positionExpired=true;error='Sound fell behind; this position is no longer available. Use Back to live.';reset();}
+                        notify();
                     }
                     break;
                 }
@@ -109,6 +126,7 @@ export function createLiveAudioViewer(o: Options) {
                 if (!current(g))
                     return;
                 next++;
+                if(requestedStart!==undefined){const target=presentationTimeFromSource(requestedStart,h.map),ranges=player!.snapshot().buffered;if(ranges.some(([a,b])=>target>=a&&target<b)){o.element.currentTime=target;requestedStart=undefined;}}
                 clearFailure();
                 lastProgress = now();
                 progressSince = lastProgress;
@@ -121,24 +139,23 @@ export function createLiveAudioViewer(o: Options) {
                 player?.end();
         })().catch(e => { if (current(g)) {
             failed = true;
-            if(userIntentPaused)positionExpired=true;
-            if(e instanceof PeerFetchUnavailable) markAvailability(e.message);
-            else {error=e instanceof Error ? e.message : String(e);failureClass='unrecoverable';retryAttempts=3;retryAt=0;}
-            joiningLatest=false;
-            reset();
+            if(e instanceof PeerFetchUnavailable){markAvailability(e.message);}
+            else {if(userIntentPaused)positionExpired=true;error=e instanceof Error ? e.message : String(e);failureClass='unrecoverable';retryAttempts=3;retryAt=0;joiningLatest=false;reset();}
             notify();
-        } }).finally(() => { working = false; if (!failed && !closed && head && (g !== generation || !error && next && head.media.some(d => d.sequence === next)))
+        } }).finally(() => { working = false; if (!failed && !closed && !receivingHeld && head && (g !== generation || !error && next && head.media.some(d => d.sequence === next)))
             pump(); });
+        void track(work);
     };
     return {
-        update(h: LiveAudioHead) { if (closed)
-            return; if (!head || h.epochId !== head.epochId) {
+        update(h: LiveAudioHead) { this.updateView(verifiedLegacyAudioView(h)); },
+        updateView(h: VerifiedAudioView) { if (closed)
+            return; if (!head || h.epochId !== head.epochId || h.recordingId!==head.recordingId || h.profile!==head.profile) {
             if (head)
                 reset();
             clearFailure();
             lastProgress = 0;
             progressSince = now();
-        } head = h; lastHeadReceived = now(); notify(); pump(); },
+        } head = JSON.parse(JSON.stringify(h)) as VerifiedAudioView; lastHeadReceived = now(); notify(); pump(); },
         tick() { if (!closed) {
             const d=progress();if(!positionExpired && !userIntentPaused && failureClass==='availability' && retryAttempts>=3 && head?.state==='running' && head.expiresAtMs>now() && now()-exhaustedAt>=30000 && d && d.sequence>exhaustedSequence && d.end>exhaustedEndTicks){clearFailure();}
             if (head && head.expiresAtMs > now() && !working) pump();
@@ -146,17 +163,17 @@ export function createLiveAudioViewer(o: Options) {
         } },
         /** Explicitly discard an expired or failed position. No sound starts here. */
         rejoin() { if(closed)return false;positionExpired=false;userIntentPaused=false;joiningLatest=true;clearFailure();progressSince=now();reset();notify();pump();return true; },
-        async play() { if (!player)
-            throw Error('Waiting for live sound'); keepLatestWhilePaused=false;userIntentPaused=false;await player.play(); },
+        play() { return track((async()=>{if (!player)throw Error('Waiting for live sound');keepLatestWhilePaused=false;userIntentPaused=false;await player.play();})()); },
         pause(options?:{keepLatest?:boolean}) { keepLatestWhilePaused=options?.keepLatest===true;userIntentPaused=!keepLatestWhilePaused;if(userIntentPaused&&!player&&!!error)positionExpired=true;player?.pause(); },
-        async backToLive() { if (!head || head.expiresAtMs <= now())
+        backToLive() { return track((async()=>{if (!head || head.expiresAtMs <= now())
             throw Error('Waiting for live sound');
             if(positionExpired || !player){if(!this.rejoin())throw Error('Live sound cannot be rejoined');const fence=generation,deadline=performance.now()+10000;
                 while(current(fence)&&performance.now()<deadline&&(joiningLatest||!player||!player.snapshot().buffered.length))await new Promise(resolve=>setTimeout(resolve,50));
                 if(!current(fence))throw Error('Live audio changed while waiting');
             }
             if(joiningLatest||!player)throw Error('Waiting for live sound');const b=player.snapshot().buffered;if(!b.length)throw Error('Waiting for live sound');
-            const [start,end]=b[b.length-1];o.element.currentTime=liveReturnPosition(start,end);keepLatestWhilePaused=false;await player.play(); },
+            const [start,end]=b[b.length-1];o.element.currentTime=liveReturnPosition(start,end);keepLatestWhilePaused=false;await player.play();})()); },
+        setReceiving(enabled:boolean){if(typeof enabled!=='boolean')throw Error('Invalid receiving state');if(closed)return;receivingHeld=!enabled;if(enabled)pump();notify();},
         status() {
             const age = head ? Math.max(0, now() - lastHeadReceived) : Infinity;
             const buffered = native?.buffered ?? [], position = native?.currentTime ?? 0;
@@ -164,17 +181,19 @@ export function createLiveAudioViewer(o: Options) {
             const contiguousAhead = containing ? Math.max(0, containing[1] - Math.max(containing[0], position)) : 0;
             const last = buffered.at(-1), returnAhead = last ? Math.max(0, last[1] - last[0]) : 0;
             const ended = head?.state === 'ended';
-            const startReady = contiguousAhead >= LIVE_AUDIO_START_RESERVE_SECONDS || (ended && contiguousAhead > 0);
+            const startReady = requestedStart===undefined && (contiguousAhead >= LIVE_AUDIO_START_RESERVE_SECONDS || (ended && contiguousAhead > 0));
             const returnReady = returnAhead >= LIVE_AUDIO_RETURN_CUSHION_SECONDS || (ended && returnAhead > 0);
             const stalled = !!head && head.state === 'running' && (age > 5000 || progressSince !== undefined && now() - progressSince > 5000);
             const state = !head || head.expiresAtMs <= now() || stalled ? 'waiting' : error || head.state === 'error' ? 'error' : native?.state ?? 'waiting';
             return { epochId: head?.epochId ?? null, positionExpired, joiningLatest,
-                recordingId: receivedEdgeMs === null ? null : head?.epochId ?? null, receivedEdgeMs,
+                receivingHeld, recordingId: receivedEdgeMs === null ? null : head?.recordingId ?? null, requestedSourcePending:requestedStart!==undefined, actualConfig:null, profile:head?.profile??null, sourceCurrentTime:head&&native?sourceTimeFromPresentation(o.element.currentTime,head.map):null, receivedEdgeMs,
                 sourceState: head?.state ?? 'unknown', state, failureClass, retryAttempts,
                 retryExhausted: retryAttempts >= 3, detail: error || native?.detail || '', headAgeMs: age,
                 bufferSeconds: contiguousAhead, startReady, returnReady, stalled, bytesReceived: receivedBytes,
                 rateBitsPerSecond: startedAt && now() > startedAt ? receivedBytes * 8000 / (now() - startedAt) : 0, native };
         },
-        close() { closed = true; reset(); head = undefined; notify(); }
+        seekSource(seconds:number){if(!player||!head||!Number.isFinite(seconds))return false;const target=presentationTimeFromSource(seconds,head.map);if(!player.snapshot().buffered.some(([a,b])=>target>=a&&target<b))return false;o.element.currentTime=target;return true;},
+        close() { closed = true; reset(); head = undefined; notify(); },
+        async whenSettled(){while(operations.size)await Promise.allSettled([...operations]);return {pendingOperations:operations.size,verified:!cleanupError,detail:cleanupError};}
     };
 }

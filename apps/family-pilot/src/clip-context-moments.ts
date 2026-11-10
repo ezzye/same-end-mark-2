@@ -11,6 +11,7 @@ import {ownCaptureTracks} from './capture-lifetime';
 import type {MediaInput, Publisher} from './contracts';
 import type {TranscriptEvent} from './transcript-event-selection';
 import type {ExperimentalAudioRemux} from './experimental-audio';
+import type {AudioSample} from 'mediabunny';
 import {randomKey} from './authority';
 
 type Base = Parameters<typeof createClipMoments>[0];
@@ -21,6 +22,7 @@ type ExportResult = Awaited<ReturnType<typeof remuxClipWindow>>;
 type Dependencies = Omit<Base,'publish'> & {
   publish:(caption:string, objects:MediaInput[], duration:number, signal:AbortSignal, context?:ClipLocalContext)=>Promise<unknown>;
   recordingStarted?:(recording:CaptureRecording)=>ExperimentalAudioRemux|undefined;
+  recordingAudioSample?:(recordingId:string,sample:AudioSample)=>void;
   recordingClock?:(recording:CaptureRecording & {originLatestMonoMs:number})=>void;
   recordingEnded?:(recordingId:string,reason:'ended'|'error')=>void;
   /** Injectable only to make lifecycle and failure behavior independently testable. */
@@ -254,6 +256,10 @@ export function createClipContextMoments(deps:Dependencies) {
     r.audioTap=tap;
     let started:Promise<Publisher>;
     try { started=deps.publisher(clone,{width:640,height:360,frameRate:25,videoBitrate:420000,audioBitrate:96000,fragmentSeconds:2,signal:r.childAbort.signal,experimentalAudio:tap,
+      ...(deps.recordingAudioSample ? {onAudioSample:(sample:AudioSample)=>{
+        if(valid(r)&&!r.transitioning&&!r.recordingRetired&&r.recording?.recordingId===recordingId)
+          try{deps.recordingAudioSample!(recordingId,sample)}catch{/* Optional PCM observation cannot stop capture. */}
+      }} : {}),
       onObject:async object=>{
         if(!valid(r)||r.transitioning||r.recordingRetired||r.recording?.recordingId!==recordingId)throw new DOMException('Moment cancelled','AbortError');
         if(object.kind==='init'){
