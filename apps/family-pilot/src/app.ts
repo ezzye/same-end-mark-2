@@ -1019,7 +1019,7 @@ async function connectRoom(info:{roomId:string;token:string;sourceKey:string;pro
     if(roomProfile===CHAT_ROOM_PROFILE){const deliverySink=roomDelivery.renewEngine();peerOptions.onDelivery=observation=>{if(generation===session&&ws===activeSocket)deliverySink.consume(observation)}}
     if(roomProfile===INDEPENDENT_AUDIO_PROFILE)independentEngine=createPeerEngineV2({...peerOptions,onLaneState:(id,track,state)=>{if(generation!==session||!peers.has(id))return;const lanes=laneStates.get(id)||{};lanes[track]=state;laneStates.set(id,lanes);}});else engine=createPeerEngine(peerOptions);
     if(roomProfile===CHAT_ROOM_PROFILE){
-     audioPolicy=new LiveAudioRenditionPolicy(config.audioDeliveryPolicy);audioControlCost.reset();lastActiveAudioProfile=undefined;
+     audioPolicy=new LiveAudioRenditionPolicy(config.audioDeliveryPolicy, config.testMode);audioControlCost.reset();lastActiveAudioProfile=undefined;
      let room:ReturnType<typeof createLiveAudioRoom>;
      if(newRole==='viewer'&&audioPolicy.settings.enabled)modernAudio=audioGraphOwner.open({initialProfile:audioPolicy.settings.initialProfile,current:()=>generation===session&&ws===activeSocket,changed:()=>queueMicrotask(()=>{if(liveAudioRoom===room&&generation===session){syncProgrammeLive();renderProgramme();renderBroadcastSound()}})});
      room=createLiveAudioRoom({sharedSender,selfId,roomId,sourceKey,iceServers:m.iceServers,privateKey:newRole==='host'?sourcePrivate:undefined,enableRenditions:audioPolicy.settings.enabled&&(newRole==='host'||!!modernAudio),send:roomMessages.send,current:()=>generation===session&&ws===activeSocket&&activeSocket.readyState===WebSocket.OPEN,canForward:()=>newRole==='host'||selectedForwarding(),onDelivery:event=>{if(generation===session&&liveAudioRoom===room)audioPolicy?.observe(event)},onControlReceived:bytes=>{if(generation===session&&liveAudioRoom===room)audioControlCost.record(bytes,performance.now())},onHead:head=>{if(newRole==='viewer'&&generation===session&&liveAudioRoom===room){if(modernAudio)modernAudio.controller.updateLegacy(head);else liveAudioViewer?.update(head)}},onRenditionHead:head=>{if(newRole==='viewer'&&generation===session&&liveAudioRoom===room)modernAudio?.controller.updateRendition(head)},onChange:()=>queueMicrotask(()=>{if(liveAudioRoom===room&&generation===session){syncHostRenditionPressure();syncProgrammeLive();renderProgramme()}})});
@@ -1419,6 +1419,7 @@ function testProgrammeAudioState({includeMetadata=false}:{includeMetadata?:boole
  }) : [];
  return {
   qualityDecision:lastAudioQualityDecision?{...lastAudioQualityDecision}:null,
+  qualityDiagnostics:includeMetadata?audioPolicy?.diagnosticSnapshot()??null:null,
   controlBytesPerSecond:includeMetadata?audioControlCost.estimate(performance.now()):null,
   headMetrics,
   sourceCurrentTime:status?.sourceCurrentTime??null,

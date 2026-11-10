@@ -38,8 +38,15 @@ export class LiveAudioRenditionPolicy {
     private highSince: number | undefined;
     private lastSwitch = -Infinity;
     private failures = 0;
-    constructor(settings?: unknown) { this.settings = audioDeliverySettings(settings); }
-    resetPath() { this.active.clear(); this.samples = []; this.lowSince = this.highSince = undefined; this.failures = 0; }
+    private diagnostic?: {rows: Record<string, unknown>[]; sequence: number; dropped: number; chooseCount: number; lastAt?: number; maxGapMs: number; signature?: string};
+    constructor(settings?: unknown, diagnostics = false) { this.settings = audioDeliverySettings(settings); if (diagnostics) this.diagnostic = {rows: [], sequence: 0, dropped: 0, chooseCount: 0, maxGapMs: 0}; }
+    private recordDiagnostic(kind: string, extra: Record<string, unknown> = {}) {
+        const d = this.diagnostic; if (!d) return;
+        const row = {sequence: ++d.sequence, kind, atMs: this.clock, pathEpoch: this.path, highSince: this.highSince ?? null, lastSwitch: Number.isFinite(this.lastSwitch) ? this.lastSwitch : null, failures: this.failures, sampleCount: this.samples.length, freshestEnd: this.samples.length ? this.samples[this.samples.length - 1].end : null, ...extra};
+        if (d.rows.length === 64) { d.rows.shift(); d.dropped++; } d.rows.push(row);
+    }
+    diagnosticSnapshot() { const d = this.diagnostic; return d ? {enabled: true, rows: d.rows.map(row => ({...row})), sequence: d.sequence, dropped: d.dropped, chooseCount: d.chooseCount, maxGapMs: d.maxGapMs} : {enabled: false, rows: [], sequence: 0, dropped: 0, chooseCount: 0, maxGapMs: 0}; }
+    resetPath() { const previousHighSince = this.highSince ?? null; this.active.clear(); this.samples = []; this.lowSince = this.highSince = undefined; this.failures = 0; if (this.diagnostic) { this.diagnostic.signature = undefined; this.recordDiagnostic('path-reset', {previousHighSince}); } }
     observe(e: PeerDeliveryObservation) {
         if (!Number.isSafeInteger(e.pathEpoch) || e.pathEpoch < 0 || e.pathEpoch < this.path || !time(e.atMs) || e.atMs < this.clock)
             return;
@@ -47,6 +54,7 @@ export class LiveAudioRenditionPolicy {
             this.resetPath();
             this.path = e.pathEpoch;
             this.lastId = -1;
+            if (this.diagnostic) this.recordDiagnostic('path-changed');
         }
         this.clock = e.atMs;
         if (e.kind === 'path-reset')
@@ -73,9 +81,11 @@ export class LiveAudioRenditionPolicy {
         if (e.kind === 'cancelled')
             return;
         if (e.kind === 'failed') {
+            const previousHighSince = this.highSince ?? null;
             this.samples = [];
             this.failures = Math.min(32, this.failures + 1);
             this.highSince = undefined;
+            if (this.diagnostic) { this.diagnostic.signature = undefined; this.recordDiagnostic('transfer-failed', {previousHighSince}); }
             return;
         }
         if (transfer.bytes <= 0 || e.atMs <= transfer.start)
@@ -109,9 +119,30 @@ export class LiveAudioRenditionPolicy {
     switched(atMs: number) { if (time(atMs) && atMs >= this.clock) {
         this.clock = atMs;
         this.lastSwitch = atMs;
+        const previousHighSince = this.highSince ?? null;
         this.lowSince = this.highSince = undefined;
+        if (this.diagnostic) { this.diagnostic.signature = undefined; this.recordDiagnostic('switched', {previousHighSince}); }
     } }
-    choose(h: Health): {
+    choose(h: Health) {
+        const d = this.diagnostic, previousHighSince = this.highSince;
+        const result = this.chooseImpl(h);
+        if (d) {
+            d.chooseCount++;
+            if (time(h.atMs) && (d.lastAt === undefined || h.atMs >= d.lastAt)) { if (d.lastAt !== undefined) d.maxGapMs = Math.max(d.maxGapMs, h.atMs - d.lastAt); d.lastAt = h.atMs; }
+            const valid = time(h.atMs) && h.atMs >= this.clock && Number.isFinite(h.bufferSeconds) && h.bufferSeconds >= 0 && h.bufferSeconds <= 120 && Number.isFinite(h.mainCostBytesPerSecond) && h.mainCostBytesPerSecond >= 0 && h.mainCostBytesPerSecond <= 2 * 1024 * 1024;
+            const capacity = result.capacityBytesPerSecond;
+            // Bits identify failed upgrade gates; they are evidence, not policy inputs.
+            const reserve = h.bufferSeconds >= this.settings.upBufferSeconds || previousHighSince !== undefined && h.bufferSeconds >= this.settings.downBufferSeconds;
+            const gates = (!valid ? 1 : 0) | (h.profile !== 'aac48mono' ? 2 : 0) | (!h.hasMain ? 4 : 0) | (!h.playing ? 8 : 0) | (h.stalled ? 16 : 0) | (!reserve ? 32 : 0) | (capacity === null || capacity < h.mainCostBytesPerSecond * 1.5 ? 64 : 0) | (h.atMs - this.lastSwitch < this.settings.switchCooldownMs ? 128 : 0) | (h.paused ? 256 : 0) | (h.transitioning ? 512 : 0) | (!this.settings.enabled ? 1024 : 0);
+            const signature = JSON.stringify([result.reason, gates, this.highSince ?? null, h.profile, result.profile]);
+            if (signature !== d.signature || previousHighSince !== this.highSince) {
+                d.signature = signature;
+                this.recordDiagnostic('choose', {atMs: h.atMs, previousHighSince: previousHighSince ?? null, holdAgeMs: this.highSince === undefined || !time(h.atMs) ? null : Math.max(0, h.atMs - this.highSince), reason: result.reason, currentProfile: h.profile, requestedProfile: result.profile, bufferSeconds: h.bufferSeconds, capacityBytesPerSecond: capacity, mainCostBytesPerSecond: h.mainCostBytesPerSecond, playing: h.playing, paused: h.paused, transitioning: h.transitioning, stalled: h.stalled, hasMain: h.hasMain, hasSmall: h.hasSmall, failedUpgradeGates: gates, freshSampleCount: time(h.atMs) ? this.samples.filter(sample => sample.end > h.atMs - this.settings.historyMs).length : 0});
+            }
+        }
+        return result;
+    }
+    private chooseImpl(h: Health): {
         profile: AudioRenditionProfile;
         reason: string;
         capacityBytesPerSecond: number | null;
