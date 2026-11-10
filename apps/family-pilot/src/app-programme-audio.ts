@@ -10,6 +10,7 @@ export function createAppProgrammeAudioOwner() {
     let leased = false;
     const open = (options: {
         initialProfile: AudioRenditionProfile;
+        diagnostics?: boolean;
         current: () => boolean;
         changed: () => void;
         heartbeat?: {setInterval: typeof setInterval; clearInterval: typeof clearInterval};
@@ -31,7 +32,7 @@ export function createAppProgrammeAudioOwner() {
                 HTMLAudioElement
             ] = [new Audio(), new Audio()];
             let preferredProfile: AudioRenditionProfile = options.initialProfile;
-            controller = createLiveProgrammeAudio({ context, elements, initialProfile: options.initialProfile, fetch: (view, d, signal) => { if (!room || !options.current())
+            controller = createLiveProgrammeAudio({ context, elements, diagnostics: options.diagnostics === true, initialProfile: options.initialProfile, fetch: (view, d, signal) => { if (!room || !options.current())
                     throw Error('Audio room unavailable'); return view.profile === 'legacy' ? room.fetch(d, signal) : room.fetchRendition(view.profile, d, signal); }, subscribe: (_profiles, preferred) => { if (!options.current()) return;
                     preferredProfile = preferred ?? preferredProfile;
                     if (room) room.subscribe([...AUDIO_METADATA_PROFILES], [preferredProfile]); }, onChange: () => { if (options.current())

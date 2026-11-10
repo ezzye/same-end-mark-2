@@ -1,4 +1,5 @@
 import { createLiveAudioViewer } from './live-audio-viewer';
+import { PeerFetchUnavailable } from './peer-fetch-errors';
 import { verifiedLegacyAudioView, verifiedRenditionAudioView } from './live-audio-view';
 import type { VerifiedAudioView } from './live-audio-view';
 import { createPreparedAudioOutput } from './prepared-audio-output';
@@ -10,6 +11,7 @@ type Lane = ReturnType<typeof createLiveAudioViewer>;
 type Graph = ReturnType<typeof createPreparedAudioOutput>;
 type Opt = {
     initialProfile?: AudioRenditionProfile;
+    diagnostics?: boolean;
     context: AudioContext;
     elements: [
         HTMLAudioElement,
@@ -85,9 +87,45 @@ export function createLiveProgrammeAudio(o: Opt) {
     } };
     const arm = () => { if (timer === undefined && !closed)
         timer = setIntervalFn(tick, 50); };
+    type DiagnosticRow = Record<string, string | number | boolean | null>;
+    const diagnostic = o.diagnostics === true ? {rows: [] as DiagnosticRow[], sequence: 0, dropped: 0, lastSample: -Infinity, stageStart: null as number | null, targetPoint: null as number | null} : undefined;
+    const finite = (value: unknown): number | null => typeof value === 'number' && Number.isFinite(value) ? value : null;
+    const dataNumber = (value: object, name: string): number | null => { try { const d = Object.getOwnPropertyDescriptor(value, name); return d && 'value' in d ? finite(d.value) : null; } catch { return null; } };
+    const diagnosticRecord = (kind: string, values: DiagnosticRow = {}) => {
+        if (!diagnostic || closed) return;
+        try {
+            const row: DiagnosticRow = {sequence: ++diagnostic.sequence, kind, atMs: finite(now()), phase, ...values};
+            if (diagnostic.rows.length === 128) { diagnostic.rows.shift(); diagnostic.dropped++; }
+            diagnostic.rows.push(row);
+        } catch { /* An observer clock cannot affect playback. */ }
+    };
+    const diagnosticSnapshot = () => diagnostic ? {enabled: true, sequence: diagnostic.sequence, dropped: diagnostic.dropped, rows: diagnostic.rows.map(row => ({...row}))} : {enabled: false, sequence: 0, dropped: 0, rows: [] as DiagnosticRow[]};
+    const sampleDiagnostic = (kind: 'sample' | 'abandon' | 'complete', t: number) => {
+        if (!diagnostic || closed) return;
+        try {
+            const old = slots[active]?.lane.status(), target = stageSlot === undefined ? undefined : slots[stageSlot], targetStatus = target?.lane.status(), element = stageSlot === undefined ? undefined : o.elements[stageSlot];
+            const view = target?.view ?? (wanted ? freshView(wanted) : undefined), media = view?.media, ranges = targetStatus?.native?.buffered ?? [], first = ranges[0], last = ranges.at(-1), wall = wallNow();
+            const until = phase === 'waiting-head' ? deadline : stageDeadline;
+            diagnosticRecord(kind, {stageStartMs: diagnostic.stageStart, stageDeadlineMs: finite(until), stageRemainingMs: Number.isFinite(until) && Number.isFinite(t) ? until - t : null, targetSourcePoint: diagnostic.targetPoint,
+                oldBufferSeconds: finite(old?.bufferSeconds), oldReceivingHeld: old?.receivingHeld ?? null, targetProfile: view?.profile ?? null,
+                headFirstSequence: finite(media?.[0]?.sequence), headLastSequence: finite(media?.at(-1)?.sequence), headExpiresInMs: view && Number.isFinite(wall) ? finite(view.expiresAtMs - wall) : null,
+                targetBufferSeconds: finite(targetStatus?.bufferSeconds), targetSourceTime: finite(targetStatus?.sourceCurrentTime), targetVerifiedObjects: finite(targetStatus?.verifiedMediaObjects),
+                targetFailureClass: targetStatus?.failureClass ?? null, targetRetryAttempts: finite(targetStatus?.retryAttempts), targetRequestedSourcePending: targetStatus?.requestedSourcePending ?? null,
+                targetNativeState: targetStatus?.native?.state ?? null, targetNativeRangeCount: finite(ranges.length), targetNativeFirstStart: finite(first?.[0]), targetNativeFirstEnd: finite(first?.[1]), targetNativeLastStart: finite(last?.[0]), targetNativeLastEnd: finite(last?.[1]),
+                targetElementReadyState: finite(element?.readyState), targetElementPaused: element?.paused ?? null, targetElementSeeking: element?.seeking ?? null, targetElementCurrentTime: finite(element?.currentTime)});
+        } catch { /* Diagnostics never alter controller behavior. */ }
+    };
     const startSlot = (index: PreparedSlot, view: VerifiedAudioView, source?: () => number | undefined) => {
         let slot: Slot;
-        const lane = makeLane({ element: o.elements[index], fetch: (d, signal) => o.fetch(slot.view, d, signal), startSourceSeconds: source, onChange: notify });
+        const lane = makeLane({ element: o.elements[index], fetch: (d, signal) => {
+            if (!diagnostic || stageSlot !== index) return o.fetch(slot.view, d, signal);
+            const fence = generation, control = controlEpoch, selected = slot, profile = slot.view.profile;
+            const current = () => !closed && generation === fence && controlEpoch === control && stageSlot === index && slots[index] === selected && !selected.closing;
+            const base = {profile, mediaSequence: dataNumber(d, 'sequence'), expectedBytes: dataNumber(d, 'lengthBytes')};
+            diagnosticRecord('fetch-start', {...base, receivedBytes: null, outcome: null});
+            try { return Promise.resolve(o.fetch(slot.view, d, signal)).then(bytes => { try { if (current()) diagnosticRecord('fetch-end', {...base, receivedBytes: finite(bytes?.byteLength), outcome: 'ok'}); } catch { /* Preserve the fetch result. */ } return bytes; }, error => { try { if (current()) diagnosticRecord('fetch-failed', {...base, receivedBytes: null, outcome: signal?.aborted ? 'abort' : error instanceof PeerFetchUnavailable ? 'unavailable' : 'error'}); } catch { /* Preserve the fetch failure. */ } throw error; }); }
+            catch (error) { if (current()) diagnosticRecord('fetch-failed', {...base, receivedBytes: null, outcome: 'error'}); throw error; }
+        }, startSourceSeconds: source, onChange: notify });
         slot = { lane, view };
         slots[index] = slot;
         lane.updateView(view);
@@ -137,7 +175,7 @@ export function createLiveProgrammeAudio(o: Opt) {
         const at = now();
         recoveryNextAt = Number.isFinite(at) && at >= 0 ? at + (recoveryAttempts >= 3 ? 30000 : 1000 * 2 ** recoveryAttempts) : Infinity;
     };
-    const abandon = () => { const target = stageSlot;
+    const abandon = () => { try { if (diagnostic) sampleDiagnostic('abandon', now()); } catch { /* Diagnostics are best effort. */ } const target = stageSlot;
         // Head updates, refused requests and rollback completion cannot extend it.
         recordRecoveryFailure();
         generation++; const fence = generation, control = controlEpoch; if (target !== undefined && target !== active)
@@ -342,7 +380,7 @@ export function createLiveProgrammeAudio(o: Opt) {
         if (!subscribe(p === currentProfile() ? [p] : [currentProfile(), p], p)) return false;
         if (closed || generation !== fence || controlEpoch !== control || slots[active] !== slot || phase !== 'idle' || replacing) return false;
         if (needsRecovery && programmeIntent === 'live' && !takeRecoveryAttempt(p)) return false;
-        recovery = needsRecovery; wanted = p; phase = 'waiting-head'; deadline = now() + 3000; arm(); notify(); return true; };
+        recovery = needsRecovery; wanted = p; if (diagnostic) { diagnostic.stageStart = null; diagnostic.targetPoint = null; } phase = 'waiting-head'; deadline = now() + 3000; arm(); notify(); return true; };
     // Source times are in the shared timeline, independent of each AAC timescale.
     const coversRendezvous = (view: VerifiedAudioView, point: number) => {
         if (!Number.isFinite(point) || !view.media.length || !Number.isFinite(view.map.timescale) || view.map.timescale <= 0 || !Number.isFinite(view.map.commonTimescale) || view.map.commonTimescale <= 0) return false;
@@ -378,6 +416,7 @@ export function createLiveProgrammeAudio(o: Opt) {
             if (!unchanged())
                 return;
             const t = now();
+            if (diagnostic && ['waiting-head','preparing','recovering','fading','grace','rollback'].includes(phase) && Number.isFinite(t) && t - diagnostic.lastSample >= 200) { diagnostic.lastSample = t; sampleDiagnostic('sample', t); }
             if (!Number.isFinite(t))
                 return unknown('Invalid controller clock');
             if (programmeIntent === 'live' && !graphReady()) {
@@ -437,6 +476,7 @@ export function createLiveProgrammeAudio(o: Opt) {
                     return;
                 const fence = generation, control = controlEpoch, oldIndex = active, remaining = old.lane.status().bufferSeconds;
                 stageSlot = index;
+                if (diagnostic) { diagnostic.stageStart = finite(t); diagnostic.targetPoint = recovery ? null : finite(isDown ? future : oldState.sourceCurrentTime); }
                 downward = isDown;
                 old.lane.setReceiving(false);
                 if (closed || generation !== fence || controlEpoch !== control || active !== oldIndex || slots[oldIndex] !== old || stageSlot !== index || phase !== 'waiting-head' || explicitPause || borrowed)
@@ -551,6 +591,7 @@ export function createLiveProgrammeAudio(o: Opt) {
                     return targetFailed('Audio grace did not progress');
                 if (!graph.releaseReserved(token))
                     return unknown('Audio old slot release failed');
+                if (diagnostic) sampleDiagnostic('complete', t);
                 const old = active;
                 active = stageSlot!;
                 stageSlot = undefined;
@@ -633,6 +674,6 @@ export function createLiveProgrammeAudio(o: Opt) {
     } for (const p of ['legacy', 'aac96', 'aac48mono'] as const)
         delete latest[p]; };
     subscribe([initialProfile], initialProfile);
-    return { setProgrammeIntent, updateLegacy: (h: LiveAudioHead) => update(verifiedLegacyAudioView(h)), updateRendition: (h: AudioRenditionHead) => update(verifiedRenditionAudioView(h)), requestProfile, play, pause, seekLatest: () => slots[active]?.lane.seekLatest() ?? false, rejoin: () => { clearRecoveryBudget(); return slots[active]?.lane.rejoin() ?? false; }, backToLive: () => { clearRecoveryBudget(); return slots[active] ? track(slots[active]!.lane.backToLive()) : Promise.reject(Error('Waiting for live sound')); }, setMuted: (v: boolean) => { desiredMuted = v; graph.setMuted(v); }, setVolume: (v: number) => graph.setVolume(v), element: () => o.elements[active], tick, status: () => ({ ...slots[active]?.lane.status(), recordingId: recordingId || null, profile: currentProfile(), transition: phase, recovering: recovery, depleted: depleted(), hasVerifiedPlayback, recoveryAttempts, recoveryNextAt, recoveryMaintenance, programmeIntent: programmeIntent ?? null, detail: lastError, control: graph.status() }), close, async whenSettled() { while (pending.size)
+    return { diagnosticSnapshot, setProgrammeIntent, updateLegacy: (h: LiveAudioHead) => update(verifiedLegacyAudioView(h)), updateRendition: (h: AudioRenditionHead) => update(verifiedRenditionAudioView(h)), requestProfile, play, pause, seekLatest: () => slots[active]?.lane.seekLatest() ?? false, rejoin: () => { clearRecoveryBudget(); return slots[active]?.lane.rejoin() ?? false; }, backToLive: () => { clearRecoveryBudget(); return slots[active] ? track(slots[active]!.lane.backToLive()) : Promise.reject(Error('Waiting for live sound')); }, setMuted: (v: boolean) => { desiredMuted = v; graph.setMuted(v); }, setVolume: (v: number) => graph.setVolume(v), element: () => o.elements[active], tick, status: () => ({ ...slots[active]?.lane.status(), recordingId: recordingId || null, profile: currentProfile(), transition: phase, recovering: recovery, depleted: depleted(), hasVerifiedPlayback, recoveryAttempts, recoveryNextAt, recoveryMaintenance, programmeIntent: programmeIntent ?? null, detail: lastError, control: graph.status() }), close, async whenSettled() { while (pending.size)
             await Promise.allSettled([...pending]); return { verified: !cleanupError, pendingOperations: pending.size, pendingTimer: timer !== undefined, detail: cleanupError }; } };
 }
