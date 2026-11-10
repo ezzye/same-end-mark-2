@@ -21,9 +21,10 @@ export interface LiveHead {
 }
 export interface SignalMessage {type: 'signal'; to: string; data: unknown}
 export interface PeerInfo {id: string; role: 'host' | 'viewer'; forwarding: boolean; roomChatVersion?: 1}
-/** Local-only observations of application delivery; never a network capacity estimate. */
+/** Local-only observations of application delivery; never a network capacity estimate.
+ * remote-start means a request left a peer link, with no delivered-byte claim. */
 export interface PeerDeliveryObservation {
-  kind: 'start' | 'progress' | 'complete' | 'failed' | 'cancelled' | 'path-reset';
+  kind: 'start' | 'remote-start' | 'progress' | 'complete' | 'failed' | 'cancelled' | 'path-reset';
   id: number; atMs: number; startedAtMs: number; expectedBytes: number;
   remoteVerifiedBytes: number; pathEpoch: number;
 }

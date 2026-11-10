@@ -546,6 +546,11 @@ export function createLiveAudioRoom(o: Options) {
                 reconnect(id); },
         currentHead() { const h = usableLegacy(); return h ? JSON.parse(JSON.stringify(h)) as LiveAudioHead : undefined; },
         currentRenditionHead: currentRendition,
+        /** Counts cached objects without touching their retention age; no fetch or peer data is exposed. */
+        renditionCacheStatus(profile: AudioRenditionProfile) {
+            const h = currentRendition(profile);
+            return h ? {mediaObjects:h.media.length,cachedMediaObjects:h.media.filter(item=>engine.peek(item[4])).length,initCached:engine.peek(h.init[1])} : undefined;
+        },
         /** The owned parent remains identifiable through primary finalization until replacement or close. */
         sourceCaptureId() { return active() && o.privateKey ? epoch || undefined : undefined; },
         subscribe(profiles: AudioRenditionProfile[], priority: AudioRenditionProfile[] = profiles) {

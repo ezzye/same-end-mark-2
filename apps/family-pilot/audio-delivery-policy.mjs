@@ -2,7 +2,7 @@
  * @typedef {{version:1,enabled:boolean,initialProfile:'aac96'|'aac48mono',downBufferSeconds:number,upBufferSeconds:number,downHoldMs:number,upHoldMs:number,switchCooldownMs:number,historyMs:number,minObjects:number}} AudioDeliverySettings
  */
 /** @type {Readonly<AudioDeliverySettings>} */
-export const DEFAULT_AUDIO_DELIVERY_POLICY = Object.freeze({ version: 1, enabled: true, initialProfile: 'aac48mono', downBufferSeconds: 3, upBufferSeconds: 3.5, downHoldMs: 250, upHoldMs: 30000, switchCooldownMs: 15000, historyMs: 10000, minObjects: 6 });
+export const DEFAULT_AUDIO_DELIVERY_POLICY = Object.freeze({ version: 1, enabled: true, initialProfile: 'aac48mono', downBufferSeconds: 3, upBufferSeconds: 5, downHoldMs: 250, upHoldMs: 30000, switchCooldownMs: 15000, historyMs: 10000, minObjects: 6 });
 const disabled = Object.freeze({ ...DEFAULT_AUDIO_DELIVERY_POLICY, enabled: false });
 const ranges = { downBufferSeconds: [1, 4], upBufferSeconds: [2, 12], downHoldMs: [0, 3000], upHoldMs: [15000, 120000], switchCooldownMs: [5000, 120000], historyMs: [5000, 30000], minObjects: [3, 32] };
 /** Unknown settings disable the optional path atomically. @param {unknown} value @returns {Readonly<AudioDeliverySettings>} */

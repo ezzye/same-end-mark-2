@@ -6,6 +6,7 @@ type Transfer = {
     expected: number;
     bytes: number;
     last: number;
+    remoteAt?: number;
 };
 type Sample = {
     start: number;
@@ -21,6 +22,7 @@ type Health = {
     paused: boolean;
     transitioning: boolean;
     mainCostBytesPerSecond: number;
+    mainPayloadBytesPerSecond?: number;
     hasMain: boolean;
     hasSmall: boolean;
 };
@@ -38,6 +40,7 @@ export class LiveAudioRenditionPolicy {
     private highSince: number | undefined;
     private lastValidChoose: number | undefined;
     private lastSwitch = -Infinity;
+    private bufferPeak?: {at: number; buffer: number};
     private failures = 0;
     private diagnostic?: {rows: Record<string, unknown>[]; sequence: number; dropped: number; chooseCount: number; lastAt?: number; maxGapMs: number; signature?: string};
     constructor(settings?: unknown, diagnostics = false) { this.settings = audioDeliverySettings(settings); if (diagnostics) this.diagnostic = {rows: [], sequence: 0, dropped: 0, chooseCount: 0, maxGapMs: 0}; }
@@ -47,7 +50,7 @@ export class LiveAudioRenditionPolicy {
         if (d.rows.length === 64) { d.rows.shift(); d.dropped++; } d.rows.push(row);
     }
     diagnosticSnapshot() { const d = this.diagnostic; return d ? {enabled: true, rows: d.rows.map(row => ({...row})), sequence: d.sequence, dropped: d.dropped, chooseCount: d.chooseCount, maxGapMs: d.maxGapMs} : {enabled: false, rows: [], sequence: 0, dropped: 0, chooseCount: 0, maxGapMs: 0}; }
-    resetPath() { const previousHighSince = this.highSince ?? null; this.active.clear(); this.samples = []; this.lowSince = this.highSince = this.lastValidChoose = undefined; this.failures = 0; if (this.diagnostic) { this.diagnostic.signature = undefined; this.recordDiagnostic('path-reset', {previousHighSince}); } }
+    resetPath() { const previousHighSince = this.highSince ?? null; this.active.clear(); this.samples = []; this.lowSince = this.highSince = this.lastValidChoose = undefined; this.failures = 0; this.bufferPeak = undefined; if (this.diagnostic) { this.diagnostic.signature = undefined; this.recordDiagnostic('path-reset', {previousHighSince}); } }
     observe(e: PeerDeliveryObservation) {
         if (!Number.isSafeInteger(e.pathEpoch) || e.pathEpoch < 0 || e.pathEpoch < this.path || !time(e.atMs) || e.atMs < this.clock)
             return;
@@ -72,8 +75,13 @@ export class LiveAudioRenditionPolicy {
         const transfer = this.active.get(e.id);
         if (!transfer || transfer.start !== e.startedAtMs || transfer.expected !== e.expectedBytes || e.atMs < transfer.last || e.remoteVerifiedBytes < transfer.bytes)
             return;
+        if (e.kind === 'remote-start') {
+            if (e.remoteVerifiedBytes !== 0 || transfer.bytes !== 0 || transfer.remoteAt !== undefined) return;
+            transfer.remoteAt = e.atMs; transfer.last = e.atMs; return;
+        }
         transfer.bytes = e.remoteVerifiedBytes;
         transfer.last = e.atMs;
+        if (e.kind === 'progress' && transfer.bytes > 0 && transfer.remoteAt === undefined) transfer.remoteAt = e.atMs;
         if (e.kind === 'progress')
             return;
         if (!['complete', 'failed', 'cancelled'].includes(e.kind))
@@ -152,8 +160,9 @@ export class LiveAudioRenditionPolicy {
         const stay = (reason: string) => ({ profile: current as AudioRenditionProfile, reason, capacityBytesPerSecond: this.capacity(h.atMs) });
         if (!this.settings.enabled)
             return stay('disabled');
-        if (!time(h.atMs) || h.atMs < this.clock || !Number.isFinite(h.bufferSeconds) || h.bufferSeconds < 0 || h.bufferSeconds > 120 || !Number.isFinite(h.mainCostBytesPerSecond) || h.mainCostBytesPerSecond < 0 || h.mainCostBytesPerSecond > 2 * 1024 * 1024) {
+        if (!time(h.atMs) || h.atMs < this.clock || !Number.isFinite(h.bufferSeconds) || h.bufferSeconds < 0 || h.bufferSeconds > 120 || !Number.isFinite(h.mainCostBytesPerSecond) || h.mainCostBytesPerSecond < 0 || h.mainCostBytesPerSecond > 2 * 1024 * 1024 || h.mainPayloadBytesPerSecond !== undefined && (!Number.isFinite(h.mainPayloadBytesPerSecond) || h.mainPayloadBytesPerSecond <= 0 || h.mainPayloadBytesPerSecond > 2 * 1024 * 1024)) {
             this.highSince = this.lastValidChoose = undefined;
+            this.bufferPeak = undefined;
             return stay('unknown-health');
         }
         if (this.lastValidChoose !== undefined && h.atMs - this.lastValidChoose > this.settings.historyMs)
@@ -164,9 +173,20 @@ export class LiveAudioRenditionPolicy {
             return { profile: this.settings.initialProfile === 'aac48mono' && h.hasSmall ? 'aac48mono' : 'aac96', reason: 'initial', capacityBytesPerSecond: this.capacity(h.atMs) };
         if (h.paused || h.transitioning) {
             this.lowSince = this.highSince = undefined;
+            this.bufferPeak = undefined;
             return stay('intent-or-transition');
         }
         const capacity = this.capacity(h.atMs);
+        if (current !== 'aac96' || !h.playing || h.stalled) this.bufferPeak = undefined;
+        else {
+            if (!this.bufferPeak || h.atMs - this.bufferPeak.at > 3000 || h.bufferSeconds > this.bufferPeak.buffer) this.bufferPeak = {at: h.atMs, buffer: h.bufferSeconds};
+            const peak = this.bufferPeak, payload = h.mainPayloadBytesPerSecond ?? 12000;
+            const overdue = [...this.active.values()].some(transfer => transfer.remoteAt !== undefined && h.atMs >= transfer.remoteAt && h.atMs - transfer.remoteAt <= this.settings.historyMs && h.atMs - transfer.remoteAt > Math.max(500, transfer.expected / payload * 1250));
+            if (h.hasSmall && h.bufferSeconds < this.settings.upBufferSeconds && peak.buffer - h.bufferSeconds >= .25 && overdue) {
+                this.highSince = this.lowSince = undefined;
+                return {profile: 'aac48mono', reason: 'overdue-remote-transfer', capacityBytesPerSecond: capacity};
+            }
+        }
         const constrained = h.stalled || this.failures >= 2 || h.bufferSeconds < this.settings.downBufferSeconds || capacity !== null && capacity < h.mainCostBytesPerSecond * 1.25;
         if (current === 'aac96' && h.hasSmall && constrained) {
             this.highSince = undefined;

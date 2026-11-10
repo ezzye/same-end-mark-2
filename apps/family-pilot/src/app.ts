@@ -319,8 +319,8 @@ function syncProgrammeLive(){
  const usableGraph=!details||details.transition!=='unknown'&&details.control.automationKnown;
  programme.setLive({sourceId:recording,available:buffered.length>0,decodable:usableGraph&&buffered.length>0&&!status?.joiningLatest&&!!status?.native&&!['error','closed','ended'].includes(status.native.state),connected:!!liveAudioRoom&&(!!liveAudioRoom.currentHead()||!!liveAudioRoom.currentRenditionHead('aac96')||!!liveAudioRoom.currentRenditionHead('aac48mono')),startReady:status?.startReady??false,returnReady:status?.returnReady,positionExpired:!!status?.positionExpired});
  if(modern&&details&&audioPolicy){if(details.native&&details.verifiedMediaObjects&&details.verifiedMediaObjects>0){if(lastActiveAudioProfile&&lastActiveAudioProfile!==details.profile)audioPolicy.switched(at);lastActiveAudioProfile=details.profile;}
-  const main=liveAudioRoom?.currentRenditionHead('aac96'),duration=main?main.media.reduce((n,d)=>n+d[2],0)/main.map.timescale:0,bytes=main?main.init[0]+main.media.reduce((n,d)=>n+d[3],0):0,mainCost=Math.max(12000,duration>0?bytes/duration:0)+(controlRate??4096),element=modern.element();
-  const decision=audioPolicy.choose({atMs:at,profile:details.recordingId?details.profile:null,bufferSeconds:details.bufferSeconds??0,stalled:!!details.stalled,playing:programme.state.owner==='live'&&!element.paused,paused:programme.state.intent==='paused'||programme.state.owner!=='live',transitioning,mainCostBytesPerSecond:mainCost,hasMain:!!main||!!liveAudioRoom?.currentHead(),hasSmall:!!liveAudioRoom?.currentRenditionHead('aac48mono')});
+  const main=liveAudioRoom?.currentRenditionHead('aac96'),duration=main?main.media.reduce((n,d)=>n+d[2],0)/main.map.timescale:0,bytes=main?main.init[0]+main.media.reduce((n,d)=>n+d[3],0):0,mainPayload=Math.max(12000,duration>0?bytes/duration:0),mainCost=mainPayload+(controlRate??4096),element=modern.element();
+  const decision=audioPolicy.choose({atMs:at,profile:details.recordingId?details.profile:null,bufferSeconds:details.bufferSeconds??0,stalled:!!details.stalled,playing:programme.state.owner==='live'&&!element.paused,paused:programme.state.intent==='paused'||programme.state.owner!=='live',transitioning,mainCostBytesPerSecond:mainCost,mainPayloadBytesPerSecond:mainPayload,hasMain:!!main||!!liveAudioRoom?.currentHead(),hasSmall:!!liveAudioRoom?.currentRenditionHead('aac48mono')});
   lastAudioQualityDecision={...decision,atMs:at};
   if(details.transition==='idle'&&decision.profile!==details.profile)modern.requestProfile(decision.profile);
  }
@@ -1414,6 +1414,7 @@ function testProgrammeAudioState({includeMetadata=false}:{includeMetadata?:boole
   const seconds=head.media.reduce((sum,item)=>sum+item[2],0)/head.map.timescale;
   return {
    profile,available:true,state:head.state,timescale:head.map.timescale,
+   cache:liveAudioRoom?.renditionCacheStatus?.(profile)??null,
    payloadBytesPerSecond:seconds>0?head.media.reduce((sum,item)=>sum+item[3],0)/seconds:null
   };
  }) : [];

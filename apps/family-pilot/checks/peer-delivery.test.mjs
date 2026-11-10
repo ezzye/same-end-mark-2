@@ -28,7 +28,7 @@ async function fixture(pieceWindow=1,onDelivery){
 test('remote delivery is observed without a UI progress listener and cache is zero',async()=>{
  const seen=[],f=await fixture(1,e=>{seen.push(e);if(e.kind==='progress')throw Error('observer failure')});try{
   const pending=f.reader.fetch(f.d,['b']);await until(f.hasAck);f.ack();assert.deepEqual(await pending,f.bytes);
-  const first=seen.filter(e=>e.id===1);assert.deepEqual(first.map(e=>e.kind),['start','progress','progress','progress','progress','complete']);
+  const first=seen.filter(e=>e.id===1);assert.deepEqual(first.map(e=>e.kind),['start','remote-start','progress','progress','progress','progress','complete']);
   assert.deepEqual(first.filter(e=>e.kind==='progress').map(e=>e.remoteVerifiedBytes),[16384,32768,49152,50000]);
   assert(first.every(e=>e.expectedBytes===50000&&Number.isFinite(e.atMs)&&e.atMs>=e.startedAtMs));
   assert(first.every((e,i)=>!i||e.atMs>=first[i-1].atMs));
@@ -41,7 +41,7 @@ test('full object hash failure never completes',async()=>{
 test('aborted stale digest cannot emit progress or completion',async()=>{
  const seen=[],f=await fixture(1,e=>seen.push(e)),native=globalThis.crypto;let release,started=false;const gate=new Promise(r=>release=r);
  Object.defineProperty(globalThis,'crypto',{configurable:true,value:{randomUUID:()=>native.randomUUID(),getRandomValues:a=>native.getRandomValues(a),subtle:{digest:async(algorithm,bytes)=>{if(algorithm==='SHA-1'&&bytes.byteLength===16384){started=true;await gate}return native.subtle.digest(algorithm,bytes)}}}});
- try{const ac=new AbortController(),pending=f.reader.fetch(f.d,['b'],ac.signal);pending.catch(()=>{});await until(f.hasAck);f.ack();await until(()=>started);ac.abort();await assert.rejects(pending,e=>e.name==='AbortError');release();await pause(50);assert.deepEqual(seen.filter(e=>e.id===1).map(e=>e.kind),['start','failed']);}finally{release();Object.defineProperty(globalThis,'crypto',{configurable:true,value:native});f.close()}
+ try{const ac=new AbortController(),pending=f.reader.fetch(f.d,['b'],ac.signal);pending.catch(()=>{});await until(f.hasAck);f.ack();await until(()=>started);ac.abort();await assert.rejects(pending,e=>e.name==='AbortError');release();await pause(50);assert.deepEqual(seen.filter(e=>e.id===1).map(e=>e.kind),['start','remote-start','failed']);assert(seen.filter(e=>e.id===1).every(e=>e.remoteVerifiedBytes===0));}finally{release();Object.defineProperty(globalThis,'crypto',{configurable:true,value:native});f.close()}
 });
 test('corrupt remote piece emits no verified bytes',async()=>{
  const seen=[],f=await fixture(1,e=>seen.push(e));try{let corrupted=false,body=false;f.mutate(data=>{if(!corrupted&&body&&data[4]===0&&data.length>5){data=data.slice();data[5]^=255;corrupted=true}if(data[4]===0&&data[9]===7)body=true;return data});const pending=f.reader.fetch(f.d,['b']);pending.catch(()=>{});await until(f.hasAck);f.ack();await assert.rejects(pending,/piece hash mismatch/);assert(corrupted);assert(!seen.some(e=>e.kind==='progress'||e.kind==='complete'));assert.equal(seen.at(-1).kind,'failed');}finally{f.close()}
@@ -86,4 +86,8 @@ test('already-aborted active fetch remains a failure when critical hold follows'
  const now=performance.now(),start=Math.max(0,now-20),end=Math.max(start+1,now-10);sink.consume({kind:'start',id:0,pathEpoch:1,atMs:start,startedAtMs:start,expectedBytes:100000,remoteVerifiedBytes:0});sink.consume({kind:'complete',id:0,pathEpoch:1,atMs:end,startedAtMs:start,expectedBytes:100000,remoteVerifiedBytes:100000});policy.setLiveAudio({required:true,atMs:performance.now(),bufferSeconds:4,stalled:false});
  const video=new EventTarget();Object.assign(video,{classList:{add(){},remove(){}},pause(){},load(){},getAttribute(){return null},removeAttribute(){}});const card={clipId:'x',totalBytes:50000,expiresAtMs:Date.now()+60000,manifest:{lengthBytes:100}};const viewer=mod.exports.createClipViewer({cards:()=>[card],has:()=>false,available:()=>1,download:async(_id,s)=>{signal=s;return [await f.reader.fetch(f.d,['b'],s)]},delivery:()=>policy,current:()=>true,video,status(){},transfer(){},changed(){}});
  try{const before=policy.snapshot(performance.now());viewer.start('highlights');await until(()=>f.hasAck()&&signal);viewer.stop();assert(signal.aborted);viewer.setAutomaticHeld(true);f.ack();await until(()=>seen.some(e=>e.kind==='failed'));assert(!seen.some(e=>e.kind==='cancelled'));const after=policy.snapshot(performance.now());assert.equal(after.confidence,0);assert(after.estimatedBytesPerSecond<=before.estimatedBytesPerSecond/2)}finally{viewer.stop();f.close()}
+});
+
+test('actual peer requests emit remote-start before transfer, while an authenticated local cache hit does not',async()=>{
+ const events=[],f=await fixture(1,e=>events.push(e));let pending;try{pending=f.reader.fetch(f.d,['b']);await until(f.hasAck);assert.equal(events.filter(e=>e.kind==='remote-start').length,1);assert.equal(events.find(e=>e.kind==='remote-start').remoteVerifiedBytes,0);f.ack();assert.deepEqual(await pending,f.bytes);const before=events.length;assert.deepEqual(await f.reader.fetch(f.d,['b']),f.bytes);assert.deepEqual(events.slice(before).map(e=>e.kind),['start','complete']);assert.equal(events.at(-1).remoteVerifiedBytes,0);}finally{f.close();if(pending)await pending.catch(()=>{});}
 });

@@ -12,6 +12,7 @@ export function createAppProgrammeAudioOwner() {
         initialProfile: AudioRenditionProfile;
         current: () => boolean;
         changed: () => void;
+        heartbeat?: {setInterval: typeof setInterval; clearInterval: typeof clearInterval};
     }) => {
         if (leased)
             return undefined;
@@ -39,7 +40,10 @@ export function createAppProgrammeAudioOwner() {
                 options.changed(); }));
             let closing: Promise<{
                 verified: boolean;
-            }> | undefined, unlocking: Promise<void> | undefined;
+            }> | undefined, unlocking: Promise<void> | undefined, heartbeatTimer: ReturnType<typeof setInterval> | undefined, heartbeatClosed = false;
+            const setHeartbeat = options.heartbeat?.setInterval ?? setInterval, clearHeartbeat = options.heartbeat?.clearInterval ?? clearInterval;
+            const stopHeartbeat = () => { if (heartbeatTimer !== undefined) { clearHeartbeat(heartbeatTimer); heartbeatTimer = undefined; } };
+            const pulse = () => { if (heartbeatClosed || !room || !options.current()) { stopHeartbeat(); return; } controller?.tick(); };
             return { controller, unlock() { if (unlocking)
                     return unlocking; try {
                     const raw = Promise.resolve(context!.resume());
@@ -51,8 +55,8 @@ export function createAppProgrammeAudioOwner() {
                 }
                 catch (e) {
                     return Promise.reject(e);
-                } }, bind(value: Room) { room = value; value.subscribe([...AUDIO_METADATA_PROFILES], [preferredProfile]); }, playing() { const i = elements.indexOf(controller!.element()); const status = controller!.status(); return i >= 0 && observers[i].playing && !status.control.muted && status.control.volume > 0 && status.control.automationKnown && status.control.contextState === 'running'; }, close() { if (closing)
-                    return closing; const c = controller!, ctx = context!; room = undefined; let error: unknown; try {
+                } }, bind(value: Room) { if (heartbeatClosed || !options.current()) return; room = value; value.subscribe([...AUDIO_METADATA_PROFILES], [preferredProfile]); if (!heartbeatClosed && room === value && options.current() && heartbeatTimer === undefined) heartbeatTimer = setHeartbeat(pulse, 200); }, playing() { const i = elements.indexOf(controller!.element()); const status = controller!.status(); return i >= 0 && observers[i].playing && !status.control.muted && status.control.volume > 0 && status.control.automationKnown && status.control.contextState === 'running'; }, close() { if (closing)
+                    return closing; heartbeatClosed = true; stopHeartbeat(); const c = controller!, ctx = context!; room = undefined; let error: unknown; try {
                     c.close();
                 }
                 catch (e) {
