@@ -36,6 +36,7 @@ export class LiveAudioRenditionPolicy {
     private clock = 0;
     private lowSince: number | undefined;
     private highSince: number | undefined;
+    private lastValidChoose: number | undefined;
     private lastSwitch = -Infinity;
     private failures = 0;
     private diagnostic?: {rows: Record<string, unknown>[]; sequence: number; dropped: number; chooseCount: number; lastAt?: number; maxGapMs: number; signature?: string};
@@ -46,7 +47,7 @@ export class LiveAudioRenditionPolicy {
         if (d.rows.length === 64) { d.rows.shift(); d.dropped++; } d.rows.push(row);
     }
     diagnosticSnapshot() { const d = this.diagnostic; return d ? {enabled: true, rows: d.rows.map(row => ({...row})), sequence: d.sequence, dropped: d.dropped, chooseCount: d.chooseCount, maxGapMs: d.maxGapMs} : {enabled: false, rows: [], sequence: 0, dropped: 0, chooseCount: 0, maxGapMs: 0}; }
-    resetPath() { const previousHighSince = this.highSince ?? null; this.active.clear(); this.samples = []; this.lowSince = this.highSince = undefined; this.failures = 0; if (this.diagnostic) { this.diagnostic.signature = undefined; this.recordDiagnostic('path-reset', {previousHighSince}); } }
+    resetPath() { const previousHighSince = this.highSince ?? null; this.active.clear(); this.samples = []; this.lowSince = this.highSince = this.lastValidChoose = undefined; this.failures = 0; if (this.diagnostic) { this.diagnostic.signature = undefined; this.recordDiagnostic('path-reset', {previousHighSince}); } }
     observe(e: PeerDeliveryObservation) {
         if (!Number.isSafeInteger(e.pathEpoch) || e.pathEpoch < 0 || e.pathEpoch < this.path || !time(e.atMs) || e.atMs < this.clock)
             return;
@@ -132,8 +133,8 @@ export class LiveAudioRenditionPolicy {
             const valid = time(h.atMs) && h.atMs >= this.clock && Number.isFinite(h.bufferSeconds) && h.bufferSeconds >= 0 && h.bufferSeconds <= 120 && Number.isFinite(h.mainCostBytesPerSecond) && h.mainCostBytesPerSecond >= 0 && h.mainCostBytesPerSecond <= 2 * 1024 * 1024;
             const capacity = result.capacityBytesPerSecond;
             // Bits identify failed upgrade gates; they are evidence, not policy inputs.
-            const reserve = h.bufferSeconds >= this.settings.upBufferSeconds || previousHighSince !== undefined && h.bufferSeconds >= this.settings.downBufferSeconds;
-            const gates = (!valid ? 1 : 0) | (h.profile !== 'aac48mono' ? 2 : 0) | (!h.hasMain ? 4 : 0) | (!h.playing ? 8 : 0) | (h.stalled ? 16 : 0) | (!reserve ? 32 : 0) | (capacity === null || capacity < h.mainCostBytesPerSecond * 1.5 ? 64 : 0) | (h.atMs - this.lastSwitch < this.settings.switchCooldownMs ? 128 : 0) | (h.paused ? 256 : 0) | (h.transitioning ? 512 : 0) | (!this.settings.enabled ? 1024 : 0);
+            const reserve = h.bufferSeconds >= this.settings.upBufferSeconds || previousHighSince !== undefined && h.bufferSeconds >= Math.max(1, this.settings.downBufferSeconds - .5);
+            const gates = (!valid ? 1 : 0) | (h.profile !== 'aac48mono' ? 2 : 0) | (!h.hasMain ? 4 : 0) | (!h.playing ? 8 : 0) | (h.stalled ? 16 : 0) | (!reserve ? 32 : 0) | (capacity === null || capacity < h.mainCostBytesPerSecond * 1.5 ? 64 : 0) | (h.atMs - this.lastSwitch < this.settings.switchCooldownMs ? 128 : 0) | (h.paused ? 256 : 0) | (h.transitioning ? 512 : 0) | (!this.settings.enabled ? 1024 : 0) | (this.highSince !== undefined && h.bufferSeconds < this.settings.upBufferSeconds ? 2048 : 0);
             const signature = JSON.stringify([result.reason, gates, this.highSince ?? null, h.profile, result.profile]);
             if (signature !== d.signature || previousHighSince !== this.highSince) {
                 d.signature = signature;
@@ -151,8 +152,13 @@ export class LiveAudioRenditionPolicy {
         const stay = (reason: string) => ({ profile: current as AudioRenditionProfile, reason, capacityBytesPerSecond: this.capacity(h.atMs) });
         if (!this.settings.enabled)
             return stay('disabled');
-        if (!time(h.atMs) || h.atMs < this.clock || !Number.isFinite(h.bufferSeconds) || h.bufferSeconds < 0 || h.bufferSeconds > 120 || !Number.isFinite(h.mainCostBytesPerSecond) || h.mainCostBytesPerSecond < 0 || h.mainCostBytesPerSecond > 2 * 1024 * 1024)
+        if (!time(h.atMs) || h.atMs < this.clock || !Number.isFinite(h.bufferSeconds) || h.bufferSeconds < 0 || h.bufferSeconds > 120 || !Number.isFinite(h.mainCostBytesPerSecond) || h.mainCostBytesPerSecond < 0 || h.mainCostBytesPerSecond > 2 * 1024 * 1024) {
+            this.highSince = this.lastValidChoose = undefined;
             return stay('unknown-health');
+        }
+        if (this.lastValidChoose !== undefined && h.atMs - this.lastValidChoose > this.settings.historyMs)
+            this.highSince = undefined;
+        this.lastValidChoose = h.atMs;
         this.clock = h.atMs;
         if (!h.profile)
             return { profile: this.settings.initialProfile === 'aac48mono' && h.hasSmall ? 'aac48mono' : 'aac96', reason: 'initial', capacityBytesPerSecond: this.capacity(h.atMs) };
@@ -170,15 +176,19 @@ export class LiveAudioRenditionPolicy {
             return stay('confirming-low-buffer');
         }
         this.lowSince = undefined;
-        // Enter at the upper reserve, then tolerate the normal head/fragment cadence
-        // until the protective lower reserve is crossed. Capacity still stays fresh.
-        const reserveForUpgrade = h.bufferSeconds >= this.settings.upBufferSeconds || this.highSince !== undefined && h.bufferSeconds >= this.settings.downBufferSeconds;
+        // Enter at the upper reserve; tolerate short fragment-cadence troughs
+        // while capacity remains healthy, but require the upper reserve to switch.
+        const reserveForUpgrade = h.bufferSeconds >= this.settings.upBufferSeconds || this.highSince !== undefined && h.bufferSeconds >= Math.max(1, this.settings.downBufferSeconds - .5);
         const headroom = current === 'aac48mono' && h.hasMain && h.playing && !h.stalled && reserveForUpgrade && capacity !== null && capacity >= h.mainCostBytesPerSecond * 1.5 && h.atMs - this.lastSwitch >= this.settings.switchCooldownMs;
         if (!headroom) {
             this.highSince = undefined;
             return stay('retain-current');
         }
         this.highSince ??= h.atMs;
-        return h.atMs - this.highSince >= this.settings.upHoldMs ? { profile: 'aac96', reason: 'sustained-headroom', capacityBytesPerSecond: capacity } : stay('confirming-headroom');
+        if (h.atMs - this.highSince < this.settings.upHoldMs)
+            return stay('confirming-headroom');
+        if (h.bufferSeconds < this.settings.upBufferSeconds)
+            return stay('awaiting-upgrade-reserve');
+        return { profile: 'aac96', reason: 'sustained-headroom', capacityBytesPerSecond: capacity };
     }
 }
