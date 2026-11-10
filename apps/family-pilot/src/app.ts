@@ -1,3 +1,4 @@
+import {deriveProgrammeAudioIntent} from './programme-audio-intent';
 import {shareTabAndCreateRoom} from './share-tab-room';
 import {mountRoomDirectory} from './room-directory';
 import {createTranscriptEventSelection} from './transcript-event-selection';
@@ -199,7 +200,7 @@ const liveSoundEvidence=observeMediaPlaying(liveAudio,()=>renderBroadcastSound()
 const earlierSoundEvidence=observeMediaPlaying(clipAudio,()=>renderBroadcastSound());
 let refreshAutomaticAnchoring=()=>{};
 const programme=createProgrammePlayback({ports:{
- live:{mute:value=>{if(modernAudio)modernAudio.controller.setMuted(value||!streamSoundEnabled||role==='host');else programmeMute(liveAudio,value,true)},pause:()=>activeViewer()?.pause({keepLatest:programme.state.intent!=='paused'}),play:()=>{const a=activeViewer();if(!a)throw Error('Waiting for live sound');return a.play()},seekLatest:()=>{if(modernAudio){modernAudio.controller.seekLatest();return}const ranges=liveAudio.buffered;if(ranges.length){const end=ranges.end(ranges.length-1);liveAudio.currentTime=liveReturnPosition(ranges.start(ranges.length-1),end)}}},
+ live:{mute:value=>{if(modernAudio)modernAudio.controller.setMuted(value||!streamSoundEnabled||role==='host');else programmeMute(liveAudio,value,true)},pause:()=>{modernAudio?.controller.setProgrammeIntent(deriveProgrammeAudioIntent(programme.state,streamSoundEnabled));activeViewer()?.pause({keepLatest:programme.state.intent!=='paused'});},play:()=>{modernAudio?.controller.setProgrammeIntent(deriveProgrammeAudioIntent(programme.state,streamSoundEnabled));const a=activeViewer();if(!a)throw Error('Waiting for live sound');return a.play()},seekLatest:()=>{if(modernAudio){modernAudio.controller.seekLatest();return}const ranges=liveAudio.buffered;if(ranges.length){const end=ranges.end(ranges.length-1);liveAudio.currentTime=liveReturnPosition(ranges.start(ranges.length-1),end)}}},
  video:{mute:value=>programmeMute(clipVideo,value),pause:()=>clipVideo.pause(),play:()=>clipVideo.play()},
  audio:{mute:value=>programmeMute(clipAudio,value),pause:()=>clipAudio.pause(),play:()=>clipAudio.play()},
 },changed:()=>renderProgramme(),automaticAudioBlocked:recoverBlockedAutomaticSound});
@@ -312,15 +313,16 @@ function syncProgrammeLive(){
  try{
  const status=activeViewer()?.status(),buffered=status?.native?.buffered??[],recording=status?.recordingId??null,modern=modernAudio?.controller,details=modern?.status(),at=performance.now();
  if(recording!==policyAudioEpoch){policyAudioEpoch=recording;roomDelivery.current.resetLiveAudio();audioPolicy?.resetPath();audioControlCost.reset();lastActiveAudioProfile=undefined;lastAudioQualityDecision=undefined}
- const transitioning=!!details&&details.transition!=='idle';const roomRunning=!!liveAudioRoom&&[liveAudioRoom.currentHead(),liveAudioRoom.currentRenditionHead('aac96'),liveAudioRoom.currentRenditionHead('aac48mono')].some(h=>h?.state==='running');const required=status?.sourceState==='running'||transitioning&&roomRunning;const controlRate=audioControlCost.estimate(at),profile=details?.profile;
+ const transitioning=!!details&&details.transition!=='idle';const roomRunning=!!liveAudioRoom&&[liveAudioRoom.currentHead(),liveAudioRoom.currentRenditionHead('aac96'),liveAudioRoom.currentRenditionHead('aac48mono')].some(h=>h?.state==='running');const required=status?.sourceState==='running'||roomRunning;const controlRate=audioControlCost.estimate(at),profile=details?.profile;
  const cost=!transitioning&&details&&profile&&details.verifiedMediaObjects!==undefined&&details.verifiedPayloadBytesPerSecond!=null&&details.lastVerifiedMonoMs!=null&&controlRate!==null?{profile,verifiedMediaObjects:details.verifiedMediaObjects,payloadBytesPerSecond:details.verifiedPayloadBytesPerSecond,controlBytesPerSecond:controlRate,atMs:details.lastVerifiedMonoMs,transitioning}:undefined;
  if(required)roomDelivery.current.setLiveAudio({required:true,atMs:at,bufferSeconds:status?.bufferSeconds??0,switching:transitioning,stalled:!!status?.stalled||!recording||!!status?.positionExpired||!!status?.joiningLatest||status?.state==='error',...(cost?{renditionCost:cost}:{})});else roomDelivery.current.setLiveAudio({required:false});
  viewer.setAutomaticHeld(transitioning||roomDelivery.current.liveAudioHealth(at).critical);
  const usableGraph=!details||details.transition!=='unknown'&&details.control.automationKnown;
+ modern?.setProgrammeIntent(deriveProgrammeAudioIntent(programme.state,streamSoundEnabled));
  programme.setLive({sourceId:recording,available:buffered.length>0,decodable:usableGraph&&buffered.length>0&&!status?.joiningLatest&&!!status?.native&&!['error','closed','ended'].includes(status.native.state),connected:!!liveAudioRoom&&(!!liveAudioRoom.currentHead()||!!liveAudioRoom.currentRenditionHead('aac96')||!!liveAudioRoom.currentRenditionHead('aac48mono')),startReady:status?.startReady??false,returnReady:status?.returnReady,positionExpired:!!status?.positionExpired});
  if(modern&&details&&audioPolicy){if(details.native&&details.verifiedMediaObjects&&details.verifiedMediaObjects>0){if(lastActiveAudioProfile&&lastActiveAudioProfile!==details.profile)audioPolicy.switched(at);lastActiveAudioProfile=details.profile;}
   const main=liveAudioRoom?.currentRenditionHead('aac96'),duration=main?main.media.reduce((n,d)=>n+d[2],0)/main.map.timescale:0,bytes=main?main.init[0]+main.media.reduce((n,d)=>n+d[3],0):0,mainPayload=Math.max(12000,duration>0?bytes/duration:0),mainCost=mainPayload+(controlRate??4096),element=modern.element();
-  const decision=audioPolicy.choose({atMs:at,profile:details.recordingId?details.profile:null,bufferSeconds:details.bufferSeconds??0,stalled:!!details.stalled,playing:programme.state.owner==='live'&&!element.paused,paused:programme.state.intent==='paused'||programme.state.owner!=='live',transitioning,mainCostBytesPerSecond:mainCost,mainPayloadBytesPerSecond:mainPayload,hasMain:!!main||!!liveAudioRoom?.currentHead(),hasSmall:!!liveAudioRoom?.currentRenditionHead('aac48mono')});
+  const decision=audioPolicy.choose({atMs:at,profile:details.recordingId?details.profile:null,bufferSeconds:details.bufferSeconds??0,stalled:!!details.stalled,playing:programme.state.owner==='live'&&!element.paused,paused:deriveProgrammeAudioIntent(programme.state,streamSoundEnabled)!=='live',transitioning,mainCostBytesPerSecond:mainCost,mainPayloadBytesPerSecond:mainPayload,hasMain:main?.state==='running'||liveAudioRoom?.currentHead()?.state==='running',hasSmall:liveAudioRoom?.currentRenditionHead('aac48mono')?.state==='running',activeSourceState:details.sourceState});
   lastAudioQualityDecision={...decision,atMs:at};
   if(details.transition==='idle'&&decision.profile!==details.profile)modern.requestProfile(decision.profile);
  }
@@ -846,7 +848,7 @@ $('stream-video-auto').onchange=()=>{
  if($<HTMLInputElement>('stream-video-auto').checked){viewer.releaseManualHold();startStreamWatching()}else stopWatching();
 };
 function setStreamSound(enable:boolean){
- streamSoundEnabled=enable;synchronisingSound=true;
+ streamSoundEnabled=enable;modernAudio?.controller.setProgrammeIntent(deriveProgrammeAudioIntent(programme.state,enable));synchronisingSound=true;
  try{const owner=programme.state.owner;if(modernAudio)modernAudio.controller.setMuted(!enable||owner!=='live'||role==='host');for(const [kind,media] of [['live',liveAudio],['video',clipVideo],['audio',clipAudio]] as const){media.muted=kind==='video'||!enable||owner!==kind||(kind==='live'&&role==='host');if(!media.muted&&media.volume===0)media.volume=1;}}finally{synchronisingSound=false;}
  renderStreamControls();
 }
@@ -1421,6 +1423,7 @@ function testProgrammeAudioState({includeMetadata=false}:{includeMetadata?:boole
  return {
   qualityDecision:lastAudioQualityDecision?{...lastAudioQualityDecision}:null,
   qualityDiagnostics:includeMetadata?audioPolicy?.diagnosticSnapshot()??null:null,
+  recovery:includeMetadata&&status?{intent:status.programmeIntent,depleted:status.depleted,attempts:status.recoveryAttempts,nextAllowedAtMs:status.recoveryNextAt,maintenance:status.recoveryMaintenance,detail:String(status.detail??'').replace(/(?:https?|wss?):\/\/\S+/gi,'[URL]').slice(0,160)}:null,
   controlBytesPerSecond:includeMetadata?audioControlCost.estimate(performance.now()):null,
   headMetrics,
   sourceCurrentTime:status?.sourceCurrentTime??null,

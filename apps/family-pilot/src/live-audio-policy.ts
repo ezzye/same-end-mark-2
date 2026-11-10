@@ -25,6 +25,7 @@ type Health = {
     mainPayloadBytesPerSecond?: number;
     hasMain: boolean;
     hasSmall: boolean;
+    activeSourceState?: string;
 };
 const time = (v: number) => Number.isFinite(v) && v >= 0;
 const bytes = (v: number) => Number.isSafeInteger(v) && v >= 0;
@@ -177,6 +178,10 @@ export class LiveAudioRenditionPolicy {
             return stay('intent-or-transition');
         }
         const capacity = this.capacity(h.atMs);
+        if (current === 'aac48mono' && h.hasMain && (h.activeSourceState === 'error' || h.activeSourceState === 'ended')) {
+            this.highSince = this.lowSince = undefined;
+            return {profile: 'aac96', reason: 'healthy-main-fallback', capacityBytesPerSecond: capacity};
+        }
         if (current !== 'aac96' || !h.playing || h.stalled) this.bufferPeak = undefined;
         else {
             if (!this.bufferPeak || h.atMs - this.bufferPeak.at > 3000 || h.bufferSeconds > this.bufferPeak.buffer) this.bufferPeak = {at: h.atMs, buffer: h.bufferSeconds};
