@@ -313,8 +313,13 @@ export function createLiveProgrammeAudio(o: Opt) {
         const fence = generation, control = controlEpoch, oldIndex = active;
         if (existing.view.profile === view.profile)
             updateSlot(existing, view);
-        else if ((existing.view.profile === 'legacy' && view.profile === 'aac96' || existing.view.profile === 'aac96' && view.profile === 'legacy') && adoptAlias(existing, view))
-            { /* The view is installed before synchronous alias callbacks. */ }
+        else if (existing.view.profile === 'legacy' && view.profile === 'aac96' || existing.view.profile === 'aac96' && view.profile === 'legacy') {
+            // Keep the authenticated modern main view while it remains current.
+            // Legacy metadata is still retained for validated fallback after expiry.
+            const modern = freshView('aac96');
+            const preferModern = existing.view.profile === 'aac96' && view.profile === 'legacy' && modern?.state === 'running' && modern.recordingId === existing.view.recordingId && modern.epochId === existing.view.epochId;
+            if (!preferModern) adoptAlias(existing, view);
+        }
         if (closed || generation !== fence || controlEpoch !== control || active !== oldIndex || slots[oldIndex] !== existing)
             return;
         if (stageSlot !== undefined && slots[stageSlot]?.view.profile === view.profile)
