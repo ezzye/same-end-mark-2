@@ -29,9 +29,11 @@ export function createAppProgrammeAudioOwner() {
                 HTMLAudioElement,
                 HTMLAudioElement
             ] = [new Audio(), new Audio()];
+            let preferredProfile: AudioRenditionProfile = options.initialProfile;
             controller = createLiveProgrammeAudio({ context, elements, initialProfile: options.initialProfile, fetch: (view, d, signal) => { if (!room || !options.current())
-                    throw Error('Audio room unavailable'); return view.profile === 'legacy' ? room.fetch(d, signal) : room.fetchRendition(view.profile, d, signal); }, subscribe: priority => { if (room && options.current())
-                    room.subscribe([...AUDIO_METADATA_PROFILES], priority); }, onChange: () => { if (options.current())
+                    throw Error('Audio room unavailable'); return view.profile === 'legacy' ? room.fetch(d, signal) : room.fetchRendition(view.profile, d, signal); }, subscribe: (_profiles, preferred) => { if (!options.current()) return;
+                    preferredProfile = preferred ?? preferredProfile;
+                    if (room) room.subscribe([...AUDIO_METADATA_PROFILES], [preferredProfile]); }, onChange: () => { if (options.current())
                     options.changed(); } });
             observers = elements.map(el => observeMediaPlaying(el, () => { if (options.current())
                 options.changed(); }));
@@ -49,7 +51,7 @@ export function createAppProgrammeAudioOwner() {
                 }
                 catch (e) {
                     return Promise.reject(e);
-                } }, bind(value: Room) { room = value; value.subscribe([...AUDIO_METADATA_PROFILES], [options.initialProfile]); }, playing() { const i = elements.indexOf(controller!.element()); const status = controller!.status(); return i >= 0 && observers[i].playing && !status.control.muted && status.control.volume > 0 && status.control.automationKnown && status.control.contextState === 'running'; }, close() { if (closing)
+                } }, bind(value: Room) { room = value; value.subscribe([...AUDIO_METADATA_PROFILES], [preferredProfile]); }, playing() { const i = elements.indexOf(controller!.element()); const status = controller!.status(); return i >= 0 && observers[i].playing && !status.control.muted && status.control.volume > 0 && status.control.automationKnown && status.control.contextState === 'running'; }, close() { if (closing)
                     return closing; const c = controller!, ctx = context!; room = undefined; let error: unknown; try {
                     c.close();
                 }

@@ -16,7 +16,7 @@ type Opt = {
         HTMLAudioElement
     ];
     fetch: (view: VerifiedAudioView, d: ObjectDescriptorV2, signal?: AbortSignal) => Promise<Uint8Array>;
-    subscribe: (profiles: AudioRenditionProfile[]) => void;
+    subscribe: (profiles: AudioRenditionProfile[], preferredProfile: AudioRenditionProfile) => void;
     onChange?: () => void;
     now?: () => number;
     wallNow?: () => number;
@@ -64,8 +64,8 @@ export function createLiveProgrammeAudio(o: Opt) {
         return Number.isSafeInteger(wall) && wall >= 0 && view && view.expiresAtMs > wall ? view : undefined;
     };
     const currentProfile = (): AudioRenditionProfile => slots[active]?.view.profile === 'aac48mono' ? 'aac48mono' : 'aac96';
-    const subscribe = (p: AudioRenditionProfile[]) => { try {
-        o.subscribe(p);
+    const subscribe = (p: AudioRenditionProfile[], preferred: AudioRenditionProfile = currentProfile()) => { try {
+        o.subscribe(p, preferred);
         return true;
     }
     catch (e) {
@@ -138,6 +138,9 @@ export function createLiveProgrammeAudio(o: Opt) {
         token = graph.schedule(active, .04);
         phase = 'rollback';
         deadline = now() + 2000;
+        const fence = generation, control = controlEpoch, index = active, slot = slots[index];
+        subscribe([currentProfile()]);
+        if (closed || generation !== fence || controlEpoch !== control || active !== index || slots[index] !== slot || phase !== 'rollback') return;
         arm();
     }
     catch (e) {
@@ -202,8 +205,11 @@ export function createLiveProgrammeAudio(o: Opt) {
         recordingId = view.recordingId;
         if (replacing)
             return;
-        replacing = true;
         phase = 'unknown';
+        const restoreGeneration = generation, restoreControl = controlEpoch, restoreIndex = active, restoreSlot = slots[active];
+        if (restoreSlot) subscribe([currentProfile()]);
+        if (closed || generation !== restoreGeneration || controlEpoch !== restoreControl || active !== restoreIndex || slots[active] !== restoreSlot || replacing) return;
+        replacing = true;
         try {
             graph.setMuted(true);
         }
@@ -223,7 +229,16 @@ export function createLiveProgrammeAudio(o: Opt) {
             const next = freshView('aac48mono') ?? freshView('aac96') ?? freshView('legacy');
             if (next && next.recordingId === recordingId) {
                 phase = 'idle';
+                const control = controlEpoch, index = active;
                 install(next);
+                if (closed) return;
+                if (generation !== fence) continue;
+                if (controlEpoch !== control || active !== index || phase !== 'idle') return;
+                const installed = slots[active];
+                subscribe([currentProfile()]);
+                if (closed) return;
+                if (generation !== fence) continue;
+                if (controlEpoch !== control || active !== index || slots[index] !== installed || phase !== 'idle') return;
                 if (wantsLive && !explicitPause && !borrowed) {
                     const own = generation, control = controlEpoch;
                     const resume = (async () => { const limit = performance.now() + 10000; while (!closed && own === generation && control === controlEpoch && performance.now() < limit) {
@@ -268,8 +283,12 @@ export function createLiveProgrammeAudio(o: Opt) {
             initialDone = true;
             phase = 'idle';
             clearTimer();
+            const fence = generation, control = controlEpoch, index = active;
             install(view);
-            notify();
+            if (closed || generation !== fence || controlEpoch !== control || active !== index || phase !== 'idle') return;
+            const installed = slots[index];
+            subscribe([currentProfile()]);
+            if (!closed && generation === fence && controlEpoch === control && active === index && slots[index] === installed && phase === 'idle') notify();
             return;
         }
         const fence = generation, control = controlEpoch, oldIndex = active;
@@ -286,7 +305,7 @@ export function createLiveProgrammeAudio(o: Opt) {
     };
     const requestProfile = (p: AudioRenditionProfile) => { if (closed || !['aac96', 'aac48mono'].includes(p) || phase !== 'idle' || replacing)
         return false; if (p === currentProfile())
-        return true; const fence = generation, control = controlEpoch, slot = slots[active], oldStatus = slot?.lane.status(); const needsRecovery = !!oldStatus && oldStatus.bufferSeconds <= .05 && (oldStatus.stalled || oldStatus.failureClass === 'unrecoverable') && wantsLive && !explicitPause && !borrowed; if (!subscribe([currentProfile(), p]))
+        return true; const fence = generation, control = controlEpoch, slot = slots[active], oldStatus = slot?.lane.status(); const needsRecovery = !!oldStatus && oldStatus.bufferSeconds <= .05 && (oldStatus.stalled || oldStatus.failureClass === 'unrecoverable') && wantsLive && !explicitPause && !borrowed; if (!subscribe([currentProfile(), p], p))
         return false; if (closed || generation !== fence || controlEpoch !== control || slots[active] !== slot || phase !== 'idle' || replacing)
         return false; recovery = needsRecovery; wanted = p; phase = 'waiting-head'; deadline = now() + 3000; arm(); notify(); return true; };
     const targetReady = () => { if (stageSlot === undefined)
@@ -317,7 +336,14 @@ export function createLiveProgrammeAudio(o: Opt) {
                     initialDone = true;
                     phase = 'idle';
                     clearTimer();
-                    if (v) install(v);
+                    if (v) {
+                        const fence = generation, control = controlEpoch, index = active;
+                        install(v);
+                        if (closed || generation !== fence || controlEpoch !== control || active !== index || phase !== 'idle') return;
+                        const installed = slots[index];
+                        subscribe([currentProfile()]);
+                        if (closed || generation !== fence || controlEpoch !== control || active !== index || slots[index] !== installed || phase !== 'idle') return;
+                    }
                     notify();
                 }
                 return;
@@ -494,7 +520,7 @@ export function createLiveProgrammeAudio(o: Opt) {
     }) => { if (closed)
         return; const control = ++controlEpoch; wantsLive = false; borrowed = options?.keepLatest === true; explicitPause = !borrowed; if (phase === 'waiting-head' || phase === 'preparing' || phase === 'recovering')
         abandon(); if (closed || controlEpoch !== control)
-        return; for (const slot of slots) {
+        return; if (phase === 'fading' || phase === 'grace' || phase === 'rollback') { const fence = generation, index = active, selected = slots[index]; subscribe([currentProfile()]); if (closed || generation !== fence || controlEpoch !== control || active !== index || slots[index] !== selected) return; } for (const slot of slots) {
         slot?.lane.pause(options);
         if (closed || controlEpoch !== control)
             return;
@@ -508,7 +534,7 @@ export function createLiveProgrammeAudio(o: Opt) {
         cleanupError ??= String(e);
     } for (const p of ['legacy', 'aac96', 'aac48mono'] as const)
         delete latest[p]; };
-    subscribe([initialProfile]);
+    subscribe([initialProfile], initialProfile);
     return { updateLegacy: (h: LiveAudioHead) => update(verifiedLegacyAudioView(h)), updateRendition: (h: AudioRenditionHead) => update(verifiedRenditionAudioView(h)), requestProfile, play, pause, seekLatest: () => slots[active]?.lane.seekLatest() ?? false, rejoin: () => slots[active]?.lane.rejoin() ?? false, backToLive: () => slots[active] ? track(slots[active]!.lane.backToLive()) : Promise.reject(Error('Waiting for live sound')), setMuted: (v: boolean) => { desiredMuted = v; graph.setMuted(v); }, setVolume: (v: number) => graph.setVolume(v), element: () => o.elements[active], tick, status: () => ({ ...slots[active]?.lane.status(), recordingId: recordingId || null, profile: currentProfile(), transition: phase, recovering: recovery, detail: lastError, control: graph.status() }), close, async whenSettled() { while (pending.size)
             await Promise.allSettled([...pending]); return { verified: !cleanupError, pendingOperations: pending.size, pendingTimer: timer !== undefined, detail: cleanupError }; } };
 }
