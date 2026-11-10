@@ -151,6 +151,8 @@ export function createRetainedAudioReceiver(options: Options) {
     function authorizedRepair(descriptor:ObjectDescriptorV2){
         if(!grant||!grantRequest)return false;try{const g=verifyHistoryGrant(grant,options.ledger.roomId,options.ledger.sourceKey,clock(),grantRequest);const d=historyDescriptors(g);return [d.init,...d.media].some(x=>sameDescriptor(x,descriptor))}catch{return false}
     }
+    // chooseNext may update phase; keep the branch visible across TypeScript's control-flow narrowing.
+    function capacityWaiting(){return phase==='capacity-wait';}
     function tick() {
         if (closed || suspended || flight || failed() || phase === 'ended') return;
         try {
@@ -176,12 +178,30 @@ export function createRetainedAudioReceiver(options: Options) {
                     applyPendingHead();
                     if(completeTerminal())return;
                     let descriptor=chooseNext(),useHistory=false;
+                    if(capacityWaiting())return;
                     if(!descriptor&&!pendingHead&&ledger.currentHead()?.state==='ended'&&(!grant||!historyDescriptors(grant).media.some(d=>d.sequence===ledger.status().nextSequence)))return;
                     if(transport.history&&(!descriptor||!authorized(descriptor))){
                         const g=grant&&grantRequest&&authorizedRepair(historyDescriptors(grant).init)?historyDescriptors(grant):undefined;
                         const next=ledger.status().nextSequence;
                         descriptor=!ledger.status().initRetained?g?.init:g?.media.find(d=>d.sequence===next);
-                        if(!descriptor){if(!await repair(controller,fence))return;const nextGrant=grant&&historyDescriptors(grant);descriptor=!ledger.status().initRetained?nextGrant?.init:nextGrant?.media.find(d=>d.sequence===ledger.status().nextSequence);}
+                        if(!descriptor){
+                            const known=ledger.currentHead(),state=ledger.status(),nextSequence=state.nextSequence;
+                            const initialHistory=options.startAtSourceSeconds!==undefined&&!requestedInitial&&!state.initRetained;
+                            // The ledger tail can extend beyond the latest head when a
+                            // fresh signed grant supplied additional contiguous history.
+                            // nextSequence advances only after each object is verified;
+                            // tail is historical evidence, never fetch authorization.
+                            // With a fresh running head, no pending gap or explicit start,
+                            // and every accepted object consumed, wait for discovery.
+                            const caughtUp = !initialHistory && !pendingHead &&
+                                known?.state === 'running' && known.expiresAtMs > clock() &&
+                                state.initRetained && nextSequence !== null && state.tailSequence !== null &&
+                                known.media.length > 0 && nextSequence === state.tailSequence + 1 &&
+                                nextSequence > known.media[known.media.length - 1].sequence;
+                            if (caughtUp) return;
+                            if(!await repair(controller,fence))return;
+                            const nextGrant=grant&&historyDescriptors(grant);descriptor=!ledger.status().initRetained?nextGrant?.init:nextGrant?.media.find(d=>d.sequence===ledger.status().nextSequence);
+                        }
                         useHistory=!!descriptor&&authorizedRepair(descriptor);
                     }
                     if (!descriptor) return;

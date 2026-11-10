@@ -36,6 +36,22 @@ request timeout or future range that has not been produced. Temporary outages
 remain retryable through bounded backoff; authoritative unavailability must
 be visible rather than becoming a jump to latest.
 
+## Waiting at the live edge
+
+After verifying every announced object, wait for the next running head instead
+of requesting an unproduced future fragment as history. Otherwise a healthy
+source can incur the history timeout and retry delay on each catch-up cycle.
+A verified repair can extend the local tail beyond the current head; draining
+that tail also waits when the running head remains fresh. Previously verified
+coverage establishes chronology, never new fetch permission.
+
+A pending historical gap, explicit saved-position start or expired permission
+still uses fresh repair authority. Duration capacity waits defer reception
+without starting an unrelated history request. Signed receiver regressions
+cover these distinctions, held clip reservations, new-head wakeup and terminal
+completion. They use a simulated history transport; actual room qualification
+remains separate.
+
 ## Serving and storage
 
 The source archive is memory-only, with a 64 MiB logical payload/metadata
