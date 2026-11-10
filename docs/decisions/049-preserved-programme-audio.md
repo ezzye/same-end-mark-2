@@ -84,6 +84,39 @@ and clip reservations with generated signed byte objects; they do not play a
 soundtrack. They are not yet wired to the native viewer or app defaults. Native
 saved-position return, real P2P integration and recovery remain separate work.
 
+## Local playback foundation
+
+The optional retained-audio player uses the existing native AAC renderer with
+a small forward window. It reads verified local ledger objects; an expired
+discovery head does not invalidate those bytes. Closing the renderer leaves
+the receiver and its unread backlog intact. Consumed-data pruning keeps one
+preceding fragment, including its proof and byte charge, for bounded decoder
+pre-roll. A late join cannot save a cursor requiring a predecessor that was
+never received; the ledger exposes an eligible join point once one exists.
+
+Native play requires an explicit caller attestation of exclusive, continuously
+audible software ownership, an owned media element, positive unmuted output
+and normal playback speed. An absent or lost grant cannot authorize a start
+or deletion of unheard bytes. A seek, impossible progress or an unconfirmed
+silent interval fails closed. Callers must supply truthful ownership history;
+a sampled current boolean does not prove that an intervening interval was
+audible. This component does not support starting the native player muted as
+a preparation step. The existing programme owner's muted-start flow needs a
+coordinated adapter before this player can become a default.
+
+Pause freezes the native cursor before committing its final position, under
+the preceding continuous-owner attestation. The caller retains that truthful
+authority through pause commit. Reentrant callbacks, pending starts and close
+are fenced to the exact native session. Its read-only ownership query uses the
+native renderer's existing session and URL checks, rather than another owner
+registry. A queued fill after close must not create or replace a renderer.
+
+Tests of this foundation use the real signed ledger and receiver with fake
+native and MP4-inspection boundaries. They model cumulative delay and retained
+coverage, but do not establish decoded output or hearing. The actual sounding
+clip handoff, graph/owner adapter, source-envelope enforcement, native
+qualification and default application integration remain unfinished.
+
 ## Time and presentation
 
 Context follows the currently audible source position, or the active clip's

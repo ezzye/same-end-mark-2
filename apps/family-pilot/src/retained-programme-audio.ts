@@ -298,23 +298,61 @@ export function createRetainedProgrammeAudio(options: Options) {
         open();
         if (cursor !== undefined || !Number.isFinite(sourceSeconds) || first === undefined || edge === undefined ||
             sourceSeconds < first || sourceSeconds >= edge || !entries.get(0)?.bytes) throw Error('Saved cursor unavailable');
+        const containing = [...entries.values()].find(entry => entry.descriptor.sequence > 0 && !!entry.bytes &&
+            sourceTime(entry.descriptor.startTicks) <= sourceSeconds &&
+            sourceSeconds < sourceTime(entry.descriptor.startTicks + entry.descriptor.durationTicks));
+        if (!containing || containing.descriptor.sequence > 1 && !entries.get(containing.descriptor.sequence - 1)?.bytes)
+            throw Error('Saved cursor pre-roll unavailable');
         cursor = sourceSeconds;
         revision++;
     }
-    function advance(sourceSeconds: number) {
+    function advanceCursor(sourceSeconds: number, keepPreroll: boolean) {
         open();
         if (reservation) throw Error('Saved cursor is reserved');
         if (cursor === undefined || edge === undefined || !Number.isFinite(sourceSeconds) ||
             sourceSeconds < cursor || sourceSeconds > edge) throw Error('Invalid consumed cursor');
         cursor = sourceSeconds;
+        let previous = 0;
+        if (keepPreroll) {
+            for (const [sequence, entry] of entries)
+                if (sequence && entry.bytes && sourceTime(entry.descriptor.startTicks + entry.descriptor.durationTicks) <= sourceSeconds)
+                    previous = Math.max(previous, sequence);
+        }
         for (const [sequence, entry] of entries) {
-            if (sequence && entry.bytes && sourceTime(entry.descriptor.startTicks + entry.descriptor.durationTicks) <= sourceSeconds) {
+            if (sequence && sequence !== previous && entry.bytes && sourceTime(entry.descriptor.startTicks + entry.descriptor.durationTicks) <= sourceSeconds) {
                 bytesUsed -= entry.bytes.length;
                 metadataUsed -= size(entry.descriptor) + encoder.encode(entry.proof).byteLength + 64;
                 entries.delete(sequence);
             }
         }
         revision++;
+    }
+    // Keep one consumed fragment for decoder pre-roll; older consumed media is pruned.
+    function advance(sourceSeconds: number) { advanceCursor(sourceSeconds, true); }
+    /** First locally verified position with a retained predecessor when needed. */
+    function availableJoinPoint() {
+        open();
+        if (!identity || !entries.get(0)?.bytes) return undefined;
+        for (const entry of entries.values()) {
+            const sequence = entry.descriptor.sequence;
+            if (sequence && entry.bytes && (sequence === 1 || entries.get(sequence - 1)?.bytes))
+                return sourceTime(entry.descriptor.startTicks);
+        }
+        return undefined;
+    }
+    /** Local verified replay geometry only; this never authorizes a peer fetch. */
+    function replayPlan() {
+        open();
+        if (!identity || cursor === undefined || edge === undefined || !entries.get(0)?.bytes) return undefined;
+        const containing = [...entries.values()].find(entry => entry.descriptor.sequence > 0 && !!entry.bytes &&
+            sourceTime(entry.descriptor.startTicks) <= cursor! &&
+            cursor! < sourceTime(entry.descriptor.startTicks + entry.descriptor.durationTicks));
+        if (!containing) return undefined;
+        const sequence = containing.descriptor.sequence;
+        const previous = entries.get(sequence - 1);
+        if (sequence > 1 && !previous?.bytes) return undefined;
+        return {recordingId: identity.recordingId, epochId: identity.epochId, profile: identity.profile,
+            map: {...identity.map}, cursor, receivedEdge: edge, firstSequence: sequence > 1 ? sequence - 1 : sequence};
     }
     function reserve(value: {clipSeconds: number; maxBytesPerSecond: number; recoverySeconds: number; maxFragments: number}): Admission {
         open();
@@ -351,13 +389,13 @@ export function createRetainedProgrammeAudio(options: Options) {
         return entry?.bytes ? {descriptor: {...entry.descriptor}, bytes: new Uint8Array(entry.bytes), signedProof: JSON.parse(entry.proof)} : undefined;
     }
     return {
-        acceptHead, append, begin, advance, reserve, release, read,
+        acceptHead, append, begin, advance, availableJoinPoint, replayPlan, reserve, release, read,
         /** Latest authenticated discovery only; callers must still enforce room fetch authorization. */
         currentHead: () => identity ? {recordingId: identity.recordingId, epochId: identity.epochId,
             profile: identity.profile, map: {...identity.map}, init: {...identity.init},
             media: lastWindow.map(descriptor => ({...descriptor})), expiresAtMs: currentExpiry,
             state: currentState!, nextSequence: next ?? null} : undefined,
-        status: () => ({closed, recordingId: identity?.recordingId ?? null, profile: identity?.profile ?? null,
+        status: () => ({closed, recordingId: identity?.recordingId ?? null, epochId: identity?.epochId ?? null, profile: identity?.profile ?? null,
             cursor: cursor ?? null, receivedEdge: edge ?? null, bytesUsed, metadataUsed, entries: entries.size,
             reservedBytes: reservation?.remainingBytes ?? 0, hasReservation: !!reservation, initRetained: !!entries.get(0)?.bytes}),
         close() {

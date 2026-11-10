@@ -166,3 +166,18 @@ console.log('experimental native audio held-adapter lifecycle checks passed');
 {
  const {el,audio}=setup();await init(audio);let release;el.playImpl=()=>new Promise(resolve=>release=resolve);const old=audio.play();audio.pause();await old;const replacement=createExperimentalNativeAudio(el,'audio/mp4; codecs="mp4a.40.2"');await init(replacement);await assert.rejects(replacement.play(),/still pending/);const state=el.src;release();await audio.whenSettled();assert.equal(el.src,state);await replacement.close();
 }
+
+// Ownership query follows the existing native session and URL, including replacement.
+{
+  const {el,audio} = setup();
+  assert.equal(audio.ownsElement(), false);
+  await init(audio);
+  assert.equal(audio.ownsElement(), true);
+  const replacement = createExperimentalNativeAudio(el, 'audio/mp4; codecs="mp4a.40.2"');
+  assert.equal(audio.ownsElement(), false);
+  await init(replacement);
+  assert.equal(replacement.ownsElement(), true);
+  await replacement.close();
+  assert.equal(replacement.ownsElement(), false);
+  await audio.close();
+}

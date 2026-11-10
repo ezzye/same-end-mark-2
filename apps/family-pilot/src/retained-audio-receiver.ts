@@ -174,7 +174,7 @@ export function createRetainedAudioReceiver(options: Options) {
     return {
         updateHead, tick,
         begin: ledger.begin, advance: ledger.advance, reserve: ledger.reserve,
-        release: ledger.release, read: ledger.read,
+        release: ledger.release, read: ledger.read, replayPlan: ledger.replayPlan, availableJoinPoint: ledger.availableJoinPoint,
         status: () => ({phase, detail, failures, retryAt, inFlight: !!flight, ledger: ledger.status()}),
         close,
         async whenSettled() { while (flight) await flight; return {verified: !flight, pendingOperations: flight ? 1 : 0}; },

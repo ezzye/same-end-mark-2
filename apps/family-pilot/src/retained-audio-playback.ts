@@ -1,0 +1,265 @@
+import {AudioMp4Timing} from './audio-mp4-timing';
+import {createExperimentalNativeAudio} from './experimental-native-audio';
+import {presentationTimeFromSource, sourceTimeFromPresentation} from './live-audio-view';
+import {LIVE_AUDIO_MIME} from './live-audio-contract';
+import type {createRetainedAudioReceiver} from './retained-audio-receiver';
+
+type Receiver = ReturnType<typeof createRetainedAudioReceiver>;
+type Native = ReturnType<typeof createExperimentalNativeAudio>;
+type Phase = 'waiting' | 'preparing' | 'ready' | 'playing' | 'paused' | 'error' | 'closed';
+type Options = {
+    receiver: Receiver;
+    element: HTMLAudioElement;
+    changed?: () => void;
+    /** Trusted owner attests continuous audible ownership since the last sample. */
+    canConsume?: () => boolean;
+    now?: () => number;
+};
+
+/** Local-only bounded decoder. Network reception and its lifetime are caller-owned. */
+export function createRetainedAudioPlayback(options: Options) {
+    const {receiver, element} = options;
+    let phase: Phase = 'waiting';
+    let detail = '';
+    let closed = false;
+    let generation = 0;
+    let playEpoch = 0;
+    let explicitlyPaused = false;
+    let pending: Promise<void> | undefined;
+    let closing: Promise<void> | undefined;
+    let cleanupError: string | undefined;
+    let player: Native | undefined;
+    let inspector: AudioMp4Timing | undefined;
+    let plan: NonNullable<ReturnType<Receiver['replayPlan']>> | undefined;
+    let next = 0;
+    let positioned = false;
+    let lastHeard: number | undefined;
+    let lastHeardAt: number | undefined;
+    let unconfirmed = false;
+    const operations = new Set<Promise<unknown>>();
+
+    function track<T>(promise: Promise<T>) {
+        operations.add(promise);
+        void promise.then(() => operations.delete(promise), () => operations.delete(promise));
+        return promise;
+    }
+    function notify() { try { options.changed?.(); } catch { /* Playback observers do not own native cleanup. */ } }
+    function fail(error: unknown) {
+        if (closed) return;
+        detail = error instanceof Error ? error.message : String(error);
+        phase = 'error';
+        try { player?.pause(); } catch { /* Native cleanup remains owned by close(). */ }
+        notify();
+    }
+    function sameSource() {
+        const state = receiver.status().ledger;
+        return !!plan && !state.closed && state.recordingId === plan.recordingId &&
+            state.epochId === plan.epochId && state.profile === plan.profile;
+    }
+    function ownsElement() { return player?.ownsElement() === true; }
+    function current(fence: number, selected: Native) {
+        return !closed && generation === fence && player === selected && sameSource() && ownsElement();
+    }
+    function snapshot() {
+        if (!player || !ownsElement()) return undefined;
+        return player.snapshot();
+    }
+    function sourcePosition() {
+        if (!plan || !ownsElement() || !Number.isFinite(element.currentTime) || element.currentTime < 0) return null;
+        return sourceTimeFromPresentation(element.currentTime, plan.map);
+    }
+    function withinRange(source: number) {
+        if (!plan) return false;
+        const target = presentationTimeFromSource(source, plan.map);
+        return snapshot()?.buffered.some(([start, end]) => Number.isFinite(start) && Number.isFinite(end) && target >= start && target < end) ?? false;
+    }
+    function updateHeard(frozen = false) {
+        if (!plan || phase !== 'playing' || (!frozen && element.paused)) return;
+        if (!player || !ownsElement() || element.playbackRate !== 1 || element.seeking)
+            throw Error('Retained playback continuity unavailable');
+        const selected = player, fence = generation, attempt = playEpoch;
+        const source = sourcePosition();
+        const at = (options.now ?? (() => performance.now()))();
+        const edge = receiver.status().ledger.receivedEdge;
+        if (source === null || edge === null || !Number.isFinite(source) || source > edge || !withinRange(source) ||
+            lastHeard === undefined || lastHeardAt === undefined || !Number.isFinite(at) || at < lastHeardAt || source < lastHeard)
+            throw Error('Retained playback position unavailable');
+        const granted = options.canConsume?.() === true;
+        if (!current(fence, selected) || attempt !== playEpoch || phase !== 'playing' || element.paused !== frozen || element.seeking ||
+            element.playbackRate !== 1 || sourcePosition() !== source || receiver.status().ledger.cursor !== lastHeard)
+            throw Error('Retained playback ownership changed');
+        const audible = granted && !element.muted && Number.isFinite(element.volume) && element.volume > 0;
+        if (!audible) {
+            unconfirmed = true;
+            if (source > lastHeard) throw Error('Unconfirmed audio advancement');
+            return;
+        }
+        if (unconfirmed) {
+            if (source > lastHeard) throw Error('Unconfirmed audio advancement');
+            unconfirmed = false;
+            lastHeardAt = at;
+        }
+        if (source - lastHeard > (at - lastHeardAt) / 1000 + .05)
+            throw Error('Unapproved audio position jump');
+        if (source > lastHeard) {
+            receiver.advance(source);
+            lastHeard = source;
+        }
+        lastHeardAt = at;
+    }
+    async function prepare(fence: number) {
+        if (closed || generation !== fence) return;
+        const selectedPlan = receiver.replayPlan();
+        if (!selectedPlan) return;
+        const init = receiver.read(0);
+        if (!init) throw Error('Verified audio init unavailable');
+        if (closed || generation !== fence) return;
+        plan = selectedPlan;
+        inspector = new AudioMp4Timing(init.bytes, plan.map.firstCommonTicks / plan.map.commonTimescale, plan.map.commonTimescale);
+        const selected = createExperimentalNativeAudio(element, LIVE_AUDIO_MIME, () => {
+            if (!closed && generation === fence && player === selected) notify();
+        }, {retainSeconds: 20, maxForwardSeconds: 30, firstMediaSequence: plan.firstSequence});
+        player = selected;
+        await selected.append('init', 0, init.bytes);
+        if (closed || generation !== fence || player !== selected || !sameSource() || !selected.ownsElement()) return;
+        next = plan.firstSequence;
+    }
+    async function fill(fence: number) {
+        if (closed || generation !== fence) return;
+        if (!player) await prepare(fence);
+        const selected = player;
+        if (!selected || !plan || !inspector || !current(fence, selected)) return;
+        updateHeard();
+        // One finite batch; a later tick fills more without a queued poll loop.
+        for (let count = 0; count < 8 && current(fence, selected); count++) {
+            const item = receiver.read(next);
+            if (!item) break;
+            const status = selected.snapshot();
+            const last = status.buffered.at(-1);
+            const duration = item.descriptor.durationTicks / plan.map.timescale;
+            if (last && last[1] - element.currentTime + duration > 29.5) break;
+            const checked = inspector.inspect(item.bytes);
+            const m = checked.mapping, expected = plan.map, d = item.descriptor;
+            if (m.timescale !== expected.timescale || m.movieTimescale !== expected.movieTimescale ||
+                m.editMediaTimeTicks !== expected.editMediaTimeTicks || m.firstCommonTicks !== expected.firstCommonTicks ||
+                m.commonTimescale !== expected.commonTimescale || d.sequence === 1 && m.firstPtsTicks !== expected.firstPtsTicks ||
+                checked.fragment.startTicks !== d.startTicks || checked.fragment.durationTicks !== d.durationTicks || d.startTicks < expected.firstPtsTicks)
+                throw Error('Retained audio fragment timing rejected');
+            await selected.append('media', d.sequence, item.bytes);
+            if (!current(fence, selected)) return;
+            next++;
+            if (!positioned && withinRange(plan.cursor)) {
+                element.currentTime = presentationTimeFromSource(plan.cursor, plan.map);
+                if (!current(fence, selected)) return;
+                positioned = true;
+                lastHeard = plan.cursor;
+                phase = explicitlyPaused ? 'paused' : 'ready';
+                notify();
+                if (!current(fence, selected)) return;
+            }
+        }
+    }
+    function tick() {
+        if (closed || pending || phase === 'error') return;
+        const fence = generation;
+        phase = player ? phase : 'preparing';
+        const work = track(Promise.resolve().then(() => fill(fence)).catch(error => { if (!closed && generation === fence) fail(error); }));
+        pending = work;
+        void work.then(() => { if (pending === work) pending = undefined; });
+    }
+    function play() {
+        if (closed || !player || !plan || !positioned || !ownsElement() || !sameSource() || phase === 'error')
+            return Promise.reject(Error('Retained audio is not ready'));
+        const selected = player;
+        const fence = generation;
+        const attempt = ++playEpoch;
+        explicitlyPaused = false;
+        const work = (async () => {
+            const position = sourcePosition();
+            if (position === null || position !== lastHeard || !withinRange(position))
+                throw Error('Retained playback position changed while paused');
+            const granted = options.canConsume?.() === true;
+            if (!current(fence, selected) || attempt !== playEpoch || sourcePosition() !== position)
+                throw Error('Retained audio play superseded');
+            if (!granted || element.muted || !Number.isFinite(element.volume) || element.volume <= 0 || element.seeking)
+                throw Error('Retained audio owner grant unavailable');
+            element.playbackRate = 1;
+            const beforePlay = options.canConsume?.() === true;
+            if (!current(fence, selected) || attempt !== playEpoch) throw Error('Retained audio play superseded');
+            if (!beforePlay || element.muted || !Number.isFinite(element.volume) || element.volume <= 0 || element.seeking)
+                throw Error('Retained audio owner grant unavailable');
+            await selected.play();
+            if (!current(fence, selected)) return;
+            // The native helper owns cancellation of an older play. Do not
+            // pause a newer attempt on the same element here.
+            if (attempt !== playEpoch) return;
+            let at: number, stillGranted: boolean;
+            try {
+                at = (options.now ?? (() => performance.now()))();
+                if (!Number.isFinite(at) || at < 0) throw Error('Invalid retained playback clock');
+                if (!current(fence, selected) || attempt !== playEpoch) return;
+                stillGranted = options.canConsume?.() === true;
+            } catch (error) {
+                if (current(fence, selected) && attempt === playEpoch) {
+                    try { selected.pause(); } catch { /* close() retains cleanup ownership */ }
+                    phase = 'error';
+                    detail = error instanceof Error ? error.message : String(error);
+                    notify();
+                }
+                throw error;
+            }
+            if (!current(fence, selected) || attempt !== playEpoch) return;
+            if (!stillGranted || element.muted || !Number.isFinite(element.volume) || element.volume <= 0 || element.seeking) {
+                selected.pause();
+                if (!current(fence, selected) || attempt !== playEpoch) return;
+                unconfirmed = true;
+                phase = sourcePosition() === lastHeard ? 'paused' : 'error';
+                if (phase === 'error') detail = 'Unconfirmed audio advancement';
+                notify();
+                return;
+            }
+            lastHeardAt = at;
+            phase = 'playing';
+            notify();
+        })();
+        return track(work);
+    }
+    function pause() {
+        if (closed) return;
+        const selected = player, fence = generation;
+        const wasPlaying = phase === 'playing' && !element.paused;
+        playEpoch++;
+        explicitlyPaused = true;
+        try {
+            if (selected && ownsElement()) selected.pause();
+            if (wasPlaying && selected && current(fence, selected)) updateHeard(true);
+        } catch (error) { fail(error); }
+        if (closed || generation !== fence || player !== selected) return;
+        if (phase !== 'error') phase = 'paused';
+        notify();
+    }
+    function close() {
+        if (closing) return closing;
+        closed = true;
+        generation++;
+        playEpoch++;
+        phase = 'closed';
+        const selected = player;
+        closing = (async () => {
+            if (!selected) return;
+            try { await selected.close(); } catch (error) { cleanupError ??= String(error); }
+            try { const result = await selected.whenSettled(); if (!result.verified) throw Error('Native audio cleanup unverified'); }
+            catch (error) { cleanupError ??= String(error); }
+        })();
+        return closing;
+    }
+    async function whenSettled() {
+        while (operations.size) await Promise.allSettled([...operations]);
+        if (closing) await closing;
+        if (player) try { const result = await player.whenSettled(); if (!result.verified) throw Error('Native audio cleanup unverified'); }
+        catch (error) { cleanupError ??= String(error); }
+        return {verified: !cleanupError && operations.size === 0, pendingOperations: operations.size, detail: cleanupError};
+    }
+    return {tick, play, pause, close, whenSettled, status: () => ({phase, detail,
+        sourceCurrentTime: positioned ? sourcePosition() : null, positioned, native: snapshot() ?? null})};
+}

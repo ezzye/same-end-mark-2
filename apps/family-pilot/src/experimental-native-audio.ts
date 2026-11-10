@@ -148,5 +148,5 @@ export function createExperimentalNativeAudio(element: HTMLAudioElement, mime: s
   previous?.supersede();
   owners.set(element, token);
   const whenSettled=async()=>{while(playOperations.size)await Promise.allSettled([...playOperations]);if(closing)await closing;return {pendingOperations:playOperations.size,verified:true};};
-  return {append, play, pause, end, close, snapshot,whenSettled};
+  return {append, play, pause, end, close, snapshot,whenSettled, ownsElement};
 }
