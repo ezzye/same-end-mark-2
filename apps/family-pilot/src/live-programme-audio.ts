@@ -19,6 +19,7 @@ type Opt = {
     subscribe: (profiles: AudioRenditionProfile[]) => void;
     onChange?: () => void;
     now?: () => number;
+    wallNow?: () => number;
     setInterval?: (f: () => void, ms: number) => ReturnType<typeof setInterval>;
     clearInterval?: (t: ReturnType<typeof setInterval>) => void;
     ports?: {
@@ -34,7 +35,7 @@ type Slot = {
 };
 /** The caller owns context/elements and must create them empty before constructing this graph. */
 export function createLiveProgrammeAudio(o: Opt) {
-    const graph: Graph = (o.ports?.graph ?? createPreparedAudioOutput)(o.context, o.elements), makeLane = o.ports?.lane ?? createLiveAudioViewer, now = o.now ?? (() => performance.now()), setIntervalFn = o.setInterval ?? setInterval, clearIntervalFn = o.clearInterval ?? clearInterval;
+    const graph: Graph = (o.ports?.graph ?? createPreparedAudioOutput)(o.context, o.elements), makeLane = o.ports?.lane ?? createLiveAudioViewer, now = o.now ?? (() => performance.now()), wallNow = o.wallNow ?? Date.now, setIntervalFn = o.setInterval ?? setInterval, clearIntervalFn = o.clearInterval ?? clearInterval;
     const slots: [
         Slot | undefined,
         Slot | undefined
@@ -58,6 +59,10 @@ export function createLiveProgrammeAudio(o: Opt) {
     catch { } };
     const track = <T>(p: Promise<T>, cleanup = false) => { pending.add(p); void p.then(() => pending.delete(p), e => { pending.delete(p); if (cleanup)
         cleanupError ??= String(e); }); return p; };
+    const freshView = (profile: 'legacy' | AudioRenditionProfile) => {
+        const view = latest[profile], wall = wallNow();
+        return Number.isSafeInteger(wall) && wall >= 0 && view && view.expiresAtMs > wall ? view : undefined;
+    };
     const currentProfile = (): AudioRenditionProfile => slots[active]?.view.profile === 'aac48mono' ? 'aac48mono' : 'aac96';
     const subscribe = (p: AudioRenditionProfile[]) => { try {
         o.subscribe(p);
@@ -322,7 +327,7 @@ export function createLiveProgrammeAudio(o: Opt) {
             if (phase === 'waiting-head') {
                 if (t > deadline)
                     return abandon();
-                const old = slots[active], view = wanted && latest[wanted];
+                const old = slots[active], view = wanted === 'aac96' ? freshView('aac96') ?? freshView('legacy') : wanted ? freshView(wanted) : undefined;
                 if (!old || !view || view.recordingId !== recordingId || explicitPause || borrowed || !recovery && (o.elements[active].paused || o.elements[active].readyState < 3 || old.lane.status().bufferSeconds < 2.75))
                     return;
                 const index = (active === 0 ? 1 : 0) as PreparedSlot;

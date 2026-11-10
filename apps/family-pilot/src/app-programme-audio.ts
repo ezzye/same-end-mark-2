@@ -3,6 +3,8 @@ import { observeMediaPlaying } from './media-playing-evidence';
 import type { AudioRenditionProfile } from './live-audio-rendition-contract';
 import type { createLiveAudioRoom } from './live-audio-room';
 type Room = ReturnType<typeof createLiveAudioRoom>;
+// Keep availability fresh for future upgrades/downgrades; only the selected lanes fetch media.
+const AUDIO_METADATA_PROFILES: readonly AudioRenditionProfile[] = Object.freeze(['aac96', 'aac48mono']);
 /** Owns at most one modern graph until every cleanup operation is verified. */
 export function createAppProgrammeAudioOwner() {
     let leased = false;
@@ -13,7 +15,7 @@ export function createAppProgrammeAudioOwner() {
     }) => {
         if (leased)
             return undefined;
-        let context: AudioContext | undefined, controller: ReturnType<typeof createLiveProgrammeAudio> | undefined, room: Room | undefined, requested: AudioRenditionProfile[] = [options.initialProfile], observers: ReturnType<typeof observeMediaPlaying>[] = [];
+        let context: AudioContext | undefined, controller: ReturnType<typeof createLiveProgrammeAudio> | undefined, room: Room | undefined, observers: ReturnType<typeof observeMediaPlaying>[] = [];
         leased = true;
         const closeContext = (ctx: AudioContext) => { try {
             return Promise.resolve(ctx.close());
@@ -28,8 +30,8 @@ export function createAppProgrammeAudioOwner() {
                 HTMLAudioElement
             ] = [new Audio(), new Audio()];
             controller = createLiveProgrammeAudio({ context, elements, initialProfile: options.initialProfile, fetch: (view, d, signal) => { if (!room || !options.current())
-                    throw Error('Audio room unavailable'); return view.profile === 'legacy' ? room.fetch(d, signal) : room.fetchRendition(view.profile, d, signal); }, subscribe: p => { requested = [...p]; if (room && options.current())
-                    room.subscribe(requested); }, onChange: () => { if (options.current())
+                    throw Error('Audio room unavailable'); return view.profile === 'legacy' ? room.fetch(d, signal) : room.fetchRendition(view.profile, d, signal); }, subscribe: () => { if (room && options.current())
+                    room.subscribe([...AUDIO_METADATA_PROFILES]); }, onChange: () => { if (options.current())
                     options.changed(); } });
             observers = elements.map(el => observeMediaPlaying(el, () => { if (options.current())
                 options.changed(); }));
@@ -47,7 +49,7 @@ export function createAppProgrammeAudioOwner() {
                 }
                 catch (e) {
                     return Promise.reject(e);
-                } }, bind(value: Room) { room = value; value.subscribe(requested); }, playing() { const i = elements.indexOf(controller!.element()); const status = controller!.status(); return i >= 0 && observers[i].playing && !status.control.muted && status.control.volume > 0 && status.control.automationKnown && status.control.contextState === 'running'; }, close() { if (closing)
+                } }, bind(value: Room) { room = value; value.subscribe([...AUDIO_METADATA_PROFILES]); }, playing() { const i = elements.indexOf(controller!.element()); const status = controller!.status(); return i >= 0 && observers[i].playing && !status.control.muted && status.control.volume > 0 && status.control.automationKnown && status.control.contextState === 'running'; }, close() { if (closing)
                     return closing; const c = controller!, ctx = context!; room = undefined; let error: unknown; try {
                     c.close();
                 }

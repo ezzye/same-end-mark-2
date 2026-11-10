@@ -136,6 +136,7 @@ export function createLiveAudioRoom(o: Options) {
         } for (const hash of wanted)
         retained.add(hash); };
     const subscriptionMessage = () => ({type: 'live-audio-rendition-subscribe', version: 2, profiles: [...wantedProfiles]});
+    const needsLegacyMain = (id: string) => o.enableRenditions && subscriptions.wants(id, 'aac96') && !currentRendition('aac96');
     const sendHeads = (id: string) => {
         const peer = peers.get(id);
         if (!active() || !peer?.hello) return;
@@ -156,10 +157,10 @@ export function createLiveAudioRoom(o: Options) {
             const h = currentRendition(profile); if (h) modernSent = send(id, h) || modernSent;
         }
         const legacy = usableLegacy();
-        if (!modernSent && legacy) send(id, legacy);
+        if (legacy && (!modernSent || needsLegacyMain(id))) send(id, legacy);
     };
     const broadcast = () => { const legacy = usableLegacy(); if (!legacy) return;
-        for (const [id, p] of peers) if (p.hello && !(o.enableRenditions && subscriptions.requested(id).some(profile => currentRendition(profile)))) send(id, legacy);
+        for (const [id, p] of peers) if (p.hello && (needsLegacyMain(id) || !(o.enableRenditions && subscriptions.requested(id).some(profile => currentRendition(profile))))) send(id, legacy);
     };
     const acceptRendition = (candidate: AudioRenditionHead) => {
         checkRecording(candidate.recordingId, candidate.issuedAtMs);
@@ -330,7 +331,7 @@ export function createLiveAudioRoom(o: Options) {
             if (m.type === 'live-audio-reset' || m.type === 'live-audio-reset-request')
                 return !!peers.get(id)?.hello && (m.type !== 'live-audio-reset-request' || !peers.get(id)?.connected) && exact(m, ['type', 'version', 'round']) && m.version === 1 && m.round === peers.get(id)?.round;
             if (m.type === 'live-audio-head')
-                return !!peers.get(id)?.hello && !!usableLegacy() && !(o.enableRenditions && subscriptions.requested(id).some(profile => currentRendition(profile))) && same(m, head);
+                return !!peers.get(id)?.hello && !!usableLegacy() && (needsLegacyMain(id) || !(o.enableRenditions && subscriptions.requested(id).some(profile => currentRendition(profile)))) && same(m, head);
             if (m.type === 'live-audio-rendition-subscribe')
                 return !!o.enableRenditions && !!peers.get(id)?.hello && same(m, subscriptionMessage());
             if (m.type === 'live-audio-rendition-head') {
