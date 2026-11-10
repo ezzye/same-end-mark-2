@@ -1,4 +1,5 @@
-import { createLiveAudioViewer } from './live-audio-viewer';
+import { createLiveAudioViewer, liveAudioTailStart } from './live-audio-viewer';
+import { LIVE_AUDIO_RENDITION_WINDOW } from './live-audio-rendition-contract';
 import { PeerFetchUnavailable } from './peer-fetch-errors';
 import { verifiedLegacyAudioView, verifiedRenditionAudioView, presentationTimeFromSource } from './live-audio-view';
 import type { VerifiedAudioView } from './live-audio-view';
@@ -394,6 +395,29 @@ export function createLiveProgrammeAudio(o: Opt) {
         }
         return found && start <= point && end >= point + 1.5;
     };
+    // Select a signed fragment whose decoder pre-roll can be reached before
+    // the preparation deadline, leaving the existing alignment observations.
+    const downwardMeeting = (view: VerifiedAudioView, source: number, budgetMs: number): number | undefined => {
+        const m = view.map;
+        if (!Number.isFinite(source) || !Number.isFinite(budgetMs) || budgetMs <= 300 ||
+            !Number.isSafeInteger(m.firstCommonTicks) || !Number.isSafeInteger(m.commonTimescale) || m.commonTimescale <= 0 ||
+            !Number.isSafeInteger(m.firstPtsTicks)) return undefined;
+        const latestPreroll = source + (budgetMs - 300) / 1000;
+        try {
+            // The viewer validates every exact tick boundary and applies the
+            // same one-fragment pre-roll that it will use when fetching.
+            liveAudioTailStart(view, LIVE_AUDIO_RENDITION_WINDOW);
+            for (let i = view.media.length - 1; i >= 0; i--) {
+                const d = view.media[i];
+                const point = m.firstCommonTicks / m.commonTimescale + (d.startTicks - m.firstPtsTicks + .5) / m.timescale;
+                if (!Number.isFinite(point) || point < source || !coversRendezvous(view, point)) continue;
+                const preroll = liveAudioTailStart(view, LIVE_AUDIO_RENDITION_WINDOW, point);
+                const start = m.firstCommonTicks / m.commonTimescale + (preroll.startTicks - m.firstPtsTicks) / m.timescale;
+                if (Number.isFinite(start) && start <= latestPreroll) return point;
+            }
+        } catch { /* Invalid or evicted geometry cannot authorize a handover. */ }
+        return undefined;
+    };
     const slotFresh = (slot: Slot) => { const fresh = freshView(slot.view.profile); return !!fresh && fresh.recordingId === recordingId && fresh.epochId === slot.view.epochId; };
     const oldUsable = () => { const slot = slots[active], el = o.elements[active]; if (!slot || !slotFresh(slot) || el.paused || el.seeking || el.readyState < 3) return false; const state = slot.lane.status(); return state.bufferSeconds >= .75 && state.sourceCurrentTime !== null; };
     const sourceForwardReserve = (slot: Slot, source: number): number | null => {
@@ -477,13 +501,16 @@ export function createLiveProgrammeAudio(o: Opt) {
                 if (!old || !view || view.recordingId !== recordingId || explicitPause || borrowed)
                     return;
                 const isDown = !recovery && currentProfile() === 'aac96' && wanted === 'aac48mono';
-                const oldState = old.lane.status(), future = oldState.sourceCurrentTime === null ? undefined : oldState.sourceCurrentTime + 2;
+                const oldState = old.lane.status();
                 if (!recovery && (o.elements[active].paused || o.elements[active].readyState < 3 || oldState.bufferSeconds < (isDown ? 3.75 : 2.75))) return;
+                const remaining = oldState.bufferSeconds;
+                const budget = recovery ? 2000 : isDown ? Math.min(3500, (remaining - 1.5) * 1000) : Math.min(2000, (remaining - .75) * 1000);
+                const future = isDown && oldState.sourceCurrentTime !== null ? downwardMeeting(view, oldState.sourceCurrentTime, budget) : undefined;
                 if (isDown && (!slotFresh(old) || future === undefined || !coversRendezvous(view, future))) return;
                 const index = (active === 0 ? 1 : 0) as PreparedSlot;
                 if (readSlot(index))
                     return;
-                const fence = generation, control = controlEpoch, oldIndex = active, remaining = old.lane.status().bufferSeconds;
+                const fence = generation, control = controlEpoch, oldIndex = active;
                 stageSlot = index;
                 if (diagnostic) { diagnostic.stageStart = finite(t); diagnostic.targetPoint = recovery ? null : finite(isDown ? future : oldState.sourceCurrentTime); }
                 downward = isDown;
@@ -494,7 +521,7 @@ export function createLiveProgrammeAudio(o: Opt) {
                 if (closed || generation !== fence || controlEpoch !== control || active !== oldIndex || slots[oldIndex] !== old || stageSlot !== index || slots[index] !== candidate || phase !== 'waiting-head' || explicitPause || borrowed)
                     return;
                 phase = recovery ? 'recovering' : 'preparing';
-                stageDeadline = t + (recovery ? 2000 : downward ? Math.min(3500, (remaining - 1.5) * 1000) : Math.min(2000, (remaining - .75) * 1000));
+                stageDeadline = t + budget;
                 seekCount = 0;
                 samples = [];
                 starting = false;

@@ -76,6 +76,15 @@ export function createLiveAudioViewer(o: Options) {
     const progress = () => { const d=head?.media.at(-1); return d ? { sequence:d.sequence, end:d.startTicks+d.durationTicks } : undefined; };
     const markAvailability = (message:string) => {if(userIntentPaused&&!player)positionExpired=true;error=message;failureClass='availability';retryAttempts++;retryAt=now()+3000;if(retryAttempts>=3){const d=progress();exhaustedAt=now();exhaustedSequence=d?.sequence??-1;exhaustedEndTicks=d?.end??-1;} };
     const current = (g: number) => !closed && generation === g && !abort.signal.aborted;
+    // An explicit position supersedes only the lookup request belonging to
+    // this exact viewer session, after the native assignment succeeds.
+    const positionExplicit = (target:number) => {
+        const g=generation, selectedHead=head, selectedPlayer=player, request=requestedStart;
+        o.element.currentTime=target;
+        if (!current(g) || head!==selectedHead || player!==selectedPlayer || requestedStart!==request) return false;
+        requestedStart=undefined;
+        return true;
+    };
     const pump = () => {
         if (working || closed || receivingHeld || positionExpired || error && (retryAttempts >= 3 || now() < retryAt) || !head || head.expiresAtMs <= now() || !head.media.length)
             return;
@@ -185,7 +194,7 @@ export function createLiveAudioViewer(o: Options) {
                 if(!current(fence))throw Error('Live audio changed while waiting');
             }
             if(joiningLatest||!player)throw Error('Waiting for live sound');const b=player.snapshot().buffered;if(!b.length)throw Error('Waiting for live sound');
-            const [start,end]=b[b.length-1];o.element.currentTime=liveReturnPosition(start,end,liveAudioReserveSeconds(head?.profile));keepLatestWhilePaused=false;await player.play();})()); },
+            const [start,end]=b[b.length-1];if(!positionExplicit(liveReturnPosition(start,end,liveAudioReserveSeconds(head?.profile))))throw Error('Live audio changed while positioning');keepLatestWhilePaused=false;await player!.play();})()); },
         setReceiving(enabled:boolean){if(typeof enabled!=='boolean')throw Error('Invalid receiving state');if(closed)return;receivingHeld=!enabled;if(enabled)pump();notify();},
         status() {
             const age = head ? Math.max(0, now() - lastHeadReceived) : Infinity;
@@ -205,8 +214,8 @@ export function createLiveAudioViewer(o: Options) {
                 bufferSeconds: contiguousAhead, startReady, returnReady, startReserveSeconds:liveAudioReserveSeconds(head?.profile), stalled, bytesReceived: receivedBytes,
                 rateBitsPerSecond: startedAt && now() > startedAt ? receivedBytes * 8000 / (now() - startedAt) : 0, native };
         },
-        seekLatest(){if(!player)return false;const b=player.snapshot().buffered;if(!b.length)return false;const [start,end]=b[b.length-1];o.element.currentTime=liveReturnPosition(start,end,liveAudioReserveSeconds(head?.profile));return true;},
-        seekSource(seconds:number){if(!player||!head||!Number.isFinite(seconds))return false;const target=presentationTimeFromSource(seconds,head.map);if(!player.snapshot().buffered.some(([a,b])=>target>=a&&target<b))return false;o.element.currentTime=target;return true;},
+        seekLatest(){if(!player)return false;const b=player.snapshot().buffered;if(!b.length)return false;const [start,end]=b[b.length-1];return positionExplicit(liveReturnPosition(start,end,liveAudioReserveSeconds(head?.profile)));},
+        seekSource(seconds:number){if(!player||!head||!Number.isFinite(seconds))return false;const target=presentationTimeFromSource(seconds,head.map);if(!player.snapshot().buffered.some(([a,b])=>target>=a&&target<b))return false;return positionExplicit(target);},
         close() { closed = true; reset(); head = undefined; notify(); },
         async whenSettled(){while(operations.size)await Promise.allSettled([...operations]);return {pendingOperations:operations.size,verified:!cleanupError,detail:cleanupError};}
     };
