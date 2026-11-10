@@ -390,3 +390,18 @@ requires a fresh native player at the retained cursor, with verified coverage
 and required pre-roll. That reconstruction and the complete profile switch
 remain unfinished. Component models and static review do not qualify browser
 audio continuity or an automatic quality handover.
+
+
+### Verified retained-audio cost evidence
+
+Retained reception now records successful media verification count and the
+payload bytes per source second over the last eight verified objects. Init,
+pending transfers and rejected hashes are excluded. The weighted calculation
+uses total payload divided by total signed source duration and survives pruning
+of consumed objects. It measures media cost, not network capacity.
+
+A separate monotonic observation marks freshness. A missing, throwing or
+regressed observation clock invalidates freshness while leaving reception and
+playback governed by their existing clocks. Closed or superseded receivers do
+not publish fresh evidence after that callback. Policy and shared room-delivery
+integration remain part of the unfinished automatic rendition handover.

@@ -17,6 +17,8 @@ type Options = {
     history?: {requester:string;request:(query:HistoryQuery,signal:AbortSignal)=>Promise<HistoryGrant>;fetch:(grant:HistoryGrant,descriptor:ObjectDescriptorV2,signal:AbortSignal)=>Promise<Uint8Array>};
     startAtSourceSeconds?: number;
     changed?: () => void;
+    /** Freshness for local verified-cost evidence; never a playback clock. */
+    monotonicNow?: () => number;
 };
 const sameDescriptor = (a: ObjectDescriptorV2, b: ObjectDescriptorV2) =>
     a.kind === b.kind && a.track === b.track && a.sequence === b.sequence &&
@@ -45,6 +47,26 @@ export function createRetainedAudioReceiver(options: Options) {
     let pendingHead:unknown, pendingView:ReturnType<typeof verifiedLegacyAudioView>|undefined, pendingSequence=0;
     let grant:HistoryGrant|undefined, grantRequest:HistoryRequest|undefined;
     let requestedInitial=false;
+    let verifiedMediaObjects = 0;
+    let lastVerifiedMonoMs: number | null = null;
+    let verifiedClockHighWater = -1;
+    const verifiedRateWindow: {bytes: number; duration: number}[] = [];
+
+    function recordVerifiedMedia(descriptor: ObjectDescriptorV2, fence: number) {
+        if (descriptor.kind !== 'media') return;
+        const map = ledger.currentHead()?.map;
+        if (!map) return;
+        // Missing or regressed observation time invalidates cost freshness,
+        // while verified reception and playback retain their own lifetimes.
+        let at = NaN;
+        try { at = (options.monotonicNow ?? (() => performance.now()))(); } catch { }
+        if (closed || generation !== fence || failed()) return;
+        verifiedMediaObjects++;
+        verifiedRateWindow.push({bytes: descriptor.lengthBytes, duration: descriptor.durationTicks / map.timescale});
+        if (verifiedRateWindow.length > 8) verifiedRateWindow.shift();
+        if (!Number.isFinite(at) || at < 0 || at < verifiedClockHighWater) lastVerifiedMonoMs = null;
+        else { verifiedClockHighWater = at; lastVerifiedMonoMs = at; }
+    }
     if(options.startAtSourceSeconds!==undefined&&!validHistorySourceTime(options.startAtSourceSeconds))throw Error('Invalid saved source position');
 
     function notify() {
@@ -236,6 +258,8 @@ export function createRetainedAudioReceiver(options: Options) {
                         throw error;
                     }
                     if (closed || generation !== fence || failed()) return;
+                    recordVerifiedMedia(selected, fence);
+                    if (closed || generation !== fence || failed()) return;
                     if(completeTerminal())return;
                     failures = 0;
                     retryAt = 0;
@@ -294,7 +318,11 @@ export function createRetainedAudioReceiver(options: Options) {
             if (closed || !suspended || flight || failed()) throw Error('Receiver is not fenced');
             return ledger.verifiedTail();
         },
-        status: () => ({phase, detail, failures, retryAt, inFlight: !!flight, ledger: ledger.status()}),
+        status: () => ({phase, detail, failures, retryAt, inFlight: !!flight, ledger: ledger.status(),
+            verifiedMediaObjects, lastVerifiedMonoMs,
+            verifiedPayloadBytesPerSecond: verifiedRateWindow.length
+                ? verifiedRateWindow.reduce((sum, item) => sum + item.bytes, 0) /
+                    verifiedRateWindow.reduce((sum, item) => sum + item.duration, 0) : null}),
         close,
         async whenSettled() { while (flight) await flight; return {verified: !flight, pendingOperations: flight ? 1 : 0}; },
     };

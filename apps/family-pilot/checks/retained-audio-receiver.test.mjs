@@ -35,10 +35,10 @@ function setup(config={}) {
    if(hold===descriptor.sequence){heldStarted();await new Promise(resolve=>{heldRelease=resolve})}
    if(config.unavailable)throw new PeerFetchUnavailable('offline');
    if(config.badHash&&descriptor.sequence===1)return bytes(99);
-   return bytes(descriptor.sequence);
+   return (config.bytesFor ?? bytes)(descriptor.sequence);
   } finally {concurrent--}
  };
- receiver=createRetainedAudioReceiver({ledger,fetch,changed:()=>config.changed?.(receiver)});
+ receiver=createRetainedAudioReceiver({ledger,fetch,changed:()=>config.changed?.(receiver),monotonicNow:config.monotonicNow});
  return {receiver,started,release:()=>heldRelease?.(),get fetches(){return fetches},get peak(){return peak},
   setTime(value){time=value},setClockHook(value){clockHook=value},clearHold(){hold=undefined},update(h){const result=receiver.updateHead(h);current=h;return result},
   async step(){receiver.tick();await receiver.whenSettled()},
@@ -197,4 +197,97 @@ test('ordinary consumed-cursor progress during a held ingest hash keeps the rece
  } finally {
   release?.();if(pending)await Promise.allSettled([pending]);delete subtle.digest;await f.close();
  }
+});
+
+
+test('verified reception cost survives pruning and uses actual media durations', async () => {
+ let at = 500;
+ const f = setup({monotonicNow: () => at});
+ try {
+  f.update(await head(1, 8, 1)); await f.step();
+  let state = f.receiver.status();
+  assert.equal(state.verifiedMediaObjects, 8);
+  assert.equal(state.verifiedPayloadBytesPerSecond, 100);
+  assert.equal(state.lastVerifiedMonoMs, 500);
+  f.receiver.begin(.25); f.receiver.advance(7.5);
+  assert.equal(f.receiver.read(1), undefined);
+  assert.equal(f.receiver.status().verifiedMediaObjects, 8);
+  at = 750; f.update(await head(3, 10, 2)); await f.step();
+  state = f.receiver.status();
+  assert.equal(state.verifiedMediaObjects, 10);
+  assert.equal(state.verifiedPayloadBytesPerSecond, 100);
+  assert.equal(state.lastVerifiedMonoMs, 750);
+ } finally { await f.close(); }
+});
+
+test('pending or hash-rejected bytes never become verified cost evidence', async () => {
+ const f = setup({hold: 1, monotonicNow: () => 500});
+ try {
+  f.update(await head(1, 2, 1)); f.receiver.tick(); await f.started;
+  assert.equal(f.receiver.status().verifiedMediaObjects, 0);
+  assert.equal(f.receiver.status().verifiedPayloadBytesPerSecond, null);
+  assert.equal(f.receiver.status().lastVerifiedMonoMs, null);
+  f.release(); await f.receiver.whenSettled();
+  assert.equal(f.receiver.status().verifiedMediaObjects, 2);
+ } finally { await f.close(); }
+ const bad = setup({badHash: true, monotonicNow: () => 500});
+ try {
+  bad.update(await head(1, 2, 1)); await bad.step();
+  assert.equal(bad.receiver.status().phase, 'error');
+  assert.equal(bad.receiver.status().verifiedMediaObjects, 0);
+  assert.equal(bad.receiver.status().lastVerifiedMonoMs, null);
+ } finally { await bad.close(); }
+});
+
+test('unavailable or regressed metrics clock does not interrupt verified reception', async () => {
+ let at = NaN;
+ const f = setup({monotonicNow: () => at});
+ try {
+  f.update(await head(1, 2, 1)); await f.step();
+  assert.equal(f.receiver.status().ledger.receivedEdge, 2);
+  assert.equal(f.receiver.status().lastVerifiedMonoMs, null);
+  at = 500; f.update(await head(1, 3, 2)); await f.step();
+  assert.equal(f.receiver.status().lastVerifiedMonoMs, 500);
+  at = 400; f.update(await head(1, 4, 3)); await f.step();
+  assert.equal(f.receiver.status().ledger.receivedEdge, 4);
+  assert.equal(f.receiver.status().verifiedMediaObjects, 4);
+  assert.equal(f.receiver.status().lastVerifiedMonoMs, null);
+  assert.equal(f.receiver.status().phase, 'awaiting-media');
+ } finally { await f.close(); }
+});
+
+
+test('a metrics callback cannot publish evidence for a retired receiver', async () => {
+ const f = setup({monotonicNow: () => { f.receiver.close(); return 500; }});
+ try {
+  f.update(await head(1, 2, 1)); await f.step();
+  assert.equal(f.receiver.status().phase, 'closed');
+  assert.equal(f.receiver.status().verifiedMediaObjects, 0);
+  assert.equal(f.receiver.status().lastVerifiedMonoMs, null);
+ } finally { await f.close(); }
+});
+
+
+test('verified cost weights unequal fragments and discards the oldest eight-sample excess', async () => {
+ const data = sequence => new Uint8Array(sequence === 1 ? 200 : 100).fill(sequence);
+ const media = []; let startTicks = 0;
+ for (let sequence = 1; sequence <= 10; sequence++) {
+  const durationTicks = sequence === 1 ? 192000 : 48000;
+  media.push([sequence, startTicks, durationTicks, data(sequence).length, hash(sequence + 1), await digest(data(sequence))]);
+  startTicks += durationTicks;
+ }
+ const makeHead = async (first, last, sequence) => signAudioRenditionHead({
+  type: 'live-audio-rendition-head', version: 2, roomId: 'room', sourceKey: key,
+  recordingId: 'R'.repeat(43), epochId: 'E'.repeat(43), profile: 'aac48mono',
+  sequence, issuedAtMs: 100000, expiresAtMs: 115000, state: 'running', map,
+  init: [100, hash(1), await digest(data(0))], media: media.slice(first - 1, last),
+ }, pair.privateKey);
+ const f = setup({bytesFor: data, monotonicNow: () => 500});
+ try {
+  f.update(await makeHead(1, 8, 1)); await f.step();
+  assert.equal(f.receiver.status().verifiedPayloadBytesPerSecond, 900 / 11);
+  f.update(await makeHead(3, 10, 2)); await f.step();
+  assert.equal(f.receiver.status().verifiedMediaObjects, 10);
+  assert.equal(f.receiver.status().verifiedPayloadBytesPerSecond, 100);
+ } finally { await f.close(); }
 });
