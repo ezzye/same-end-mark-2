@@ -1,4 +1,4 @@
-import {packAudioRenditionDescriptor,signAudioRenditionHead,verifyAudioRenditionHead} from './live-audio-rendition-contract';
+import {LIVE_AUDIO_RENDITION_WINDOW,packAudioRenditionDescriptor,signAudioRenditionHead,verifyAudioRenditionHead} from './live-audio-rendition-contract';
 import type {AudioInitTuple,AudioMediaTuple,AudioRenditionHead,AudioRenditionProfile,UnsignedAudioRenditionHead} from './live-audio-rendition-contract';
 import type {AudioTimebase} from './audio-mp4-timing';
 import type {ObjectDescriptorV2} from './contracts-v2';
@@ -62,7 +62,7 @@ export function createLiveAudioRenditionPublisher(o:Options){
   }else{
    if(!slot.init||!slot.map||!sameMap(slot.map,map))throw Error('Invalid rendition mapping');const d=tuple as AudioMediaTuple,last=slot.media.at(-1);
    if(d[0]!==((last?.[0]??0)+1)||last&&d[1]!==last[1]+last[2])throw Error('Discontinuous rendition media');
-   const next=[...slot.media,d];while(next.length>12||BigInt(next.at(-1)![1]+next.at(-1)![2])-BigInt(next[0][1])>30n*BigInt(map.timescale)||slot.init[0]+next.reduce((sum,x)=>sum+x[3],0)>3*1024*1024){if(next.length===1)throw Error('Audio rendition window exceeds limits');next.shift();}
+   const next=[...slot.media,d];while(next.length>LIVE_AUDIO_RENDITION_WINDOW||BigInt(next.at(-1)![1]+next.at(-1)![2])-BigInt(next[0][1])>30n*BigInt(map.timescale)||slot.init[0]+next.reduce((sum,x)=>sum+x[3],0)>3*1024*1024){if(next.length===1)throw Error('Audio rendition window exceeds limits');next.shift();}
    slot.media=next;slot.revision++;slot.dirty=true;pump(profile,slot);
   }
  };

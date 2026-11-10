@@ -30,6 +30,7 @@ type Options = {
     /** Received authenticated-chat audio payload bytes, including duplicate heads; excludes IP/RTC overhead. */
     onControlReceived?: (bytes: number) => void;
     now?: () => number;
+    clock?: () => number;
     setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
     clearTimer?: (timer: ReturnType<typeof setTimeout>) => void;
 };
@@ -43,6 +44,7 @@ type Peer = {
     lastPathReset: number;
     headReplyAt: number;
     headReplyTimer?: ReturnType<typeof setTimeout>;
+    renditionReplies: Partial<Record<AudioRenditionProfile, {lastAt:number; lastKey:string; lastTerminalKey?:string; timer?:ReturnType<typeof setTimeout>}>>;
 };
 const enc = new TextEncoder();
 // Bounds apply only to already-authorized receiver fetches. They do not extend
@@ -66,13 +68,13 @@ const sameDescriptor = (a: ObjectDescriptorV2, b: ObjectDescriptorV2) => {
 const exact = (v: any, keys: string[]) => v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === keys.length && keys.every(k => Object.hasOwn(v, k));
 /** Audio-only peer lane; wire metadata travels through authenticated room chat. */
 export function createLiveAudioRoom(o: Options) {
-    const now = o.now ?? Date.now, peers = new Map<string, Peer>(), retained = new Set<string>(), retired = new Set<string>();
+    const now = o.now ?? Date.now, clock = o.clock ?? (() => performance.now()), peers = new Map<string, Peer>(), retained = new Set<string>(), retired = new Set<string>();
     let closed = false, generation = 0, head: LiveAudioHead | undefined, epoch = '', headSeq = 0, map: AudioTimebase | undefined, init: ObjectDescriptorV2 | undefined, media: ObjectDescriptorV2[] = [], pending = 0, pendingBytes = 0, lastEpochTime = 0, finishing = false, expired = false;
     let publishingDone: Promise<void> = Promise.resolve();
     let lastSourceIssuedAtMs = -1;
     const subscriptions = createRenditionSubscriptions();
     const renditionHeads = o.enableRenditions ? createLiveAudioRenditionHeads({roomId: o.roomId, sourceKey: o.sourceKey, now}) : undefined;
-    let wantedProfiles: AudioRenditionProfile[] = ['aac96'];
+    let wantedProfiles: AudioRenditionProfile[] = ['aac96'], priorityProfiles: AudioRenditionProfile[] = ['aac96'];
     let recording: {id: string; issuedAtMs: number} | undefined;
     const retiredRecordings = new Set<string>();
     let lowPending = 0;
@@ -135,13 +137,37 @@ export function createLiveAudioRoom(o: Options) {
             engine.drop(hash);
         } for (const hash of wanted)
         retained.add(hash); };
-    const subscriptionMessage = () => ({type: 'live-audio-rendition-subscribe', version: 2, profiles: [...wantedProfiles]});
+    const subscriptionMessage = () => ({type: 'live-audio-rendition-subscribe', version: 2, profiles: [...wantedProfiles], ...(!same(wantedProfiles, priorityProfiles) ? {priorityProfiles:[...priorityProfiles]} : {})});
     const needsLegacyMain = (id: string) => o.enableRenditions && subscriptions.wants(id, 'aac96') && !currentRendition('aac96');
+    const clearRenditionReplies = (peer: Peer) => { for (const state of Object.values(peer.renditionReplies)) if (state?.timer !== undefined) clearTimer(state.timer); peer.renditionReplies = {}; };
+    // Each peer and profile owns one coalescing timer. A priority promotion can
+    // pull the next head forward only as far as the one-second fast limit.
+    const sendRendition = (id: string, profile: AudioRenditionProfile) => {
+        const peer = peers.get(id), h = currentRendition(profile);
+        if (!active() || !peer?.hello || !subscriptions.wants(id, profile) || !h) return;
+        const state = peer.renditionReplies[profile] ??= {lastAt: -Infinity, lastKey: ''};
+        const key = `${h.recordingId}:${h.epochId}:${h.sequence}:${h.state}`;
+        if (state.lastKey === key) return;
+        const at = clock(), interval = subscriptions.priority(id).includes(profile) ? 1000 : 3000;
+        if (!Number.isFinite(at)) return;
+        const due = state.lastAt + interval;
+        if (h.state !== 'running' && state.lastTerminalKey !== key || at >= due) {
+            if (state.timer !== undefined) { clearTimer(state.timer); state.timer = undefined; }
+            // Reserve before the callback so synchronous reentry cannot resend.
+            const previousAt = state.lastAt, previousKey = state.lastKey, previousTerminalKey = state.lastTerminalKey;
+            state.lastAt = Math.max(state.lastAt, at); state.lastKey = key; if (h.state !== 'running') state.lastTerminalKey = key;
+            let sent = false;
+            try { sent = send(id, h); } finally { if (!sent && peers.get(id) === peer && peer.renditionReplies[profile] === state && state.lastKey === key) { state.lastAt = previousAt; state.lastKey = previousKey; state.lastTerminalKey = previousTerminalKey; } }
+            return;
+        }
+        if (state.timer !== undefined) clearTimer(state.timer);
+        state.timer = setTimer(() => { state.timer = undefined; if (peers.get(id) === peer) sendRendition(id, profile); }, Math.max(0, due - at));
+    };
     const sendHeads = (id: string) => {
         const peer = peers.get(id);
         if (!active() || !peer?.hello) return;
         if (o.enableRenditions) {
-            const elapsed = performance.now() - peer.headReplyAt;
+            const elapsed = clock() - peer.headReplyAt;
             if (elapsed < 1000) {
                 if (peer.headReplyTimer === undefined) peer.headReplyTimer = setTimer(() => {
                     peer.headReplyTimer = undefined;
@@ -149,12 +175,12 @@ export function createLiveAudioRoom(o: Options) {
                 }, Math.max(0, 1000 - elapsed));
                 return;
             }
-            peer.headReplyAt = performance.now();
+            peer.headReplyAt = clock();
             send(id, subscriptionMessage());
         }
         let modernSent = false;
         if (o.enableRenditions && subscriptions.negotiated(id)) for (const profile of subscriptions.requested(id)) {
-            const h = currentRendition(profile); if (h) modernSent = send(id, h) || modernSent;
+            const h = currentRendition(profile); if (h) { modernSent = true; sendRendition(id, profile); }
         }
         const legacy = usableLegacy();
         if (legacy && (!modernSent || needsLegacyMain(id))) send(id, legacy);
@@ -174,8 +200,8 @@ export function createLiveAudioRoom(o: Options) {
         return true;
     };
     const publisher = o.enableRenditions && o.privateKey ? createLiveAudioRenditionPublisher({
-        roomId: o.roomId, sourceKey: o.sourceKey, privateKey: o.privateKey, current: active, now, setTimer, clearTimer,
-        onHead: (h: AudioRenditionHead) => { const fence = generation; if (!acceptRendition(h)) throw Error('Rendition publication was not accepted'); if (!active() || fence !== generation || !same(currentRendition(h.profile), h)) return; for (const [id, p] of peers) if (p.hello && subscriptions.wants(id, h.profile)) send(id, h); },
+        roomId: o.roomId, sourceKey: o.sourceKey, privateKey: o.privateKey, current: active, now, clock, setTimer, clearTimer,
+        onHead: (h: AudioRenditionHead) => { const fence = generation; if (!acceptRendition(h)) throw Error('Rendition publication was not accepted'); if (!active() || fence !== generation || !same(currentRendition(h.profile), h)) return; for (const [id, p] of peers) if (p.hello && subscriptions.wants(id, h.profile)) sendRendition(id, h.profile); },
         onError: (profile: AudioRenditionProfile, error: unknown) => { try { o.onRenditionError?.(profile, error); } catch { } }
     }) : undefined;
     const accept = (candidate: LiveAudioHead) => {
@@ -249,7 +275,7 @@ export function createLiveAudioRoom(o: Options) {
     };
     const attach = (id: string) => { if (!active() || !id || id === o.selfId || id.length > 256 || peers.size >= 7 && !peers.has(id))
         return false; if (!peers.has(id))
-        { peers.set(id, { hello: false, connected: false, generation: 0, round: 0, attempts: 0, nextRetry: 0, lastPathReset: -Infinity, headReplyAt: -Infinity }); subscriptions.add(id); } return send(id, { type: 'live-audio-hello', version: 1 }); };
+        { peers.set(id, { hello: false, connected: false, generation: 0, round: 0, attempts: 0, nextRetry: 0, lastPathReset: -Infinity, headReplyAt: -Infinity, renditionReplies: {} }); subscriptions.add(id); } return send(id, { type: 'live-audio-hello', version: 1 }); };
     const reconnect = (id: string) => {
         const p = peers.get(id);
         if (!active() || !p?.hello || p.attempts >= 3 || p.nextRetry > now())
@@ -262,7 +288,7 @@ export function createLiveAudioRoom(o: Options) {
             return false;
         p.round++;
         p.generation++;
-        subscriptions.reset(id); subscriptions.hello(id);
+        subscriptions.reset(id); subscriptions.hello(id); for (const r of Object.values(p.renditionReplies)) if (r) { if (r.timer !== undefined) { clearTimer(r.timer); r.timer = undefined; } r.lastKey = ''; }
         engine.closePeer(id);
         if (!send(id, { type: 'live-audio-reset', version: 1, round: p.round }))
             return false;
@@ -384,7 +410,7 @@ export function createLiveAudioRoom(o: Options) {
                 if (m.type === 'live-audio-reset' && p.hello && o.selfId > id && exact(m, ['type', 'version', 'round']) && m.version === 1 && Number.isSafeInteger(m.round) && m.round > p.round && m.round <= 1000000) {
                     p.round = m.round;
                     p.generation++;
-                    subscriptions.reset(id); subscriptions.hello(id);
+                    subscriptions.reset(id); subscriptions.hello(id); for (const r of Object.values(p.renditionReplies)) if (r) { if (r.timer !== undefined) { clearTimer(r.timer); r.timer = undefined; } r.lastKey = ''; }
                     engine.closePeer(id);
                     p.connected = false;
                     p.nextRetry = now() + 3000;
@@ -406,8 +432,12 @@ export function createLiveAudioRoom(o: Options) {
                     return true;
                 }
                 if (m.type === 'live-audio-rendition-subscribe' && p.hello && o.enableRenditions) {
-                    const before = subscriptions.requested(id);
-                    if (subscriptions.receive(id, m) && !same(before, subscriptions.requested(id))) sendHeads(id);
+                    const before = subscriptions.requested(id), oldPriority = subscriptions.priority(id);
+                    if (subscriptions.receive(id, m) && (!same(before, subscriptions.requested(id)) || !same(oldPriority, subscriptions.priority(id)))) {
+                        for (const profile of ['aac96', 'aac48mono'] as const) { const r = p.renditionReplies[profile]; if (!subscriptions.wants(id, profile) && r?.timer !== undefined) { clearTimer(r.timer); r.timer = undefined; } }
+                        sendHeads(id);
+                        for (const profile of subscriptions.requested(id)) sendRendition(id, profile);
+                    }
                     return true;
                 }
                 if (m.type === 'live-audio-rendition-head' && p.hello && o.enableRenditions && !o.privateKey && wantedProfiles.includes(m.profile)) {
@@ -518,15 +548,16 @@ export function createLiveAudioRoom(o: Options) {
         currentRenditionHead: currentRendition,
         /** The owned parent remains identifiable through primary finalization until replacement or close. */
         sourceCaptureId() { return active() && o.privateKey ? epoch || undefined : undefined; },
-        subscribe(profiles: AudioRenditionProfile[]) {
-            if (!active() || !o.enableRenditions || !Array.isArray(profiles) || profiles.length < 1 || profiles.length > 2 || new Set(profiles).size !== profiles.length || profiles.some(p => p !== 'aac96' && p !== 'aac48mono')) throw Error('Invalid audio subscription');
-            wantedProfiles = [...profiles]; for (const [id, p] of peers) if (p.hello) send(id, subscriptionMessage());
+        subscribe(profiles: AudioRenditionProfile[], priority: AudioRenditionProfile[] = profiles) {
+            if (!active() || !o.enableRenditions || !Array.isArray(profiles) || profiles.length < 1 || profiles.length > 2 || Object.keys(profiles).length !== profiles.length || new Set(profiles).size !== profiles.length || profiles.some(p => p !== 'aac96' && p !== 'aac48mono') || !Array.isArray(priority) || priority.length < 1 || priority.length > 2 || Object.keys(priority).length !== priority.length || new Set(priority).size !== priority.length || priority.some(p => !profiles.includes(p))) throw Error('Invalid audio subscription');
+            if (same(wantedProfiles, profiles) && same(priorityProfiles, priority)) return;
+            wantedProfiles = [...profiles]; priorityProfiles = [...priority]; for (const [id, p] of peers) if (p.hello) send(id, subscriptionMessage());
         },
         async whenRenditionsSettled() { await Promise.allSettled([...lowOperations]); return publisher ? publisher.whenSettled() : {pendingOperations: 0, pendingTimers: 0}; },
         stats() { const last = head?.media.at(-1), m = head?.map; return { ...engine.stats(), peers: peers.size, pending, pendingBytes, headAgeMs: head ? Math.max(0, now() - head.issuedAtMs) : -1, commonEdgeMs: last && m ? 1000 * (m.firstCommonTicks / m.commonTimescale + (last.startTicks + last.durationTicks - m.firstPtsTicks) / m.timescale) : null }; },
         forgetPeer(id: string) { const p = peers.get(id); if (p)
-            { p.generation++; if (p.headReplyTimer !== undefined) clearTimer(p.headReplyTimer); } peers.delete(id); subscriptions.remove(id); engine.closePeer(id); notify(); },
+            { p.generation++; if (p.headReplyTimer !== undefined) clearTimer(p.headReplyTimer); clearRenditionReplies(p); } peers.delete(id); subscriptions.remove(id); engine.closePeer(id); notify(); },
         close() { if (closed)
-            return; closed = true; generation++; abortFetches(); publisher?.close(); renditionHeads?.close(); subscriptions.close(); head = undefined; recording = undefined; retiredRecordings.clear(); retained.clear(); for (const p of peers.values()) if (p.headReplyTimer !== undefined) clearTimer(p.headReplyTimer); peers.clear(); engine.close(); notify(); }
+            return; closed = true; generation++; abortFetches(); publisher?.close(); renditionHeads?.close(); subscriptions.close(); head = undefined; recording = undefined; retiredRecordings.clear(); retained.clear(); for (const p of peers.values()) { if (p.headReplyTimer !== undefined) clearTimer(p.headReplyTimer); clearRenditionReplies(p); } peers.clear(); engine.close(); notify(); }
     };
 }

@@ -6,6 +6,7 @@ import type {ObjectDescriptorV2} from './contracts-v2';
 
 /** Profile names are nominal encoder requests, not evidence of cost, quality or actual configuration. */
 export type AudioRenditionProfile='aac96'|'aac48mono';
+export const LIVE_AUDIO_RENDITION_WINDOW=16;
 export const LIVE_AUDIO_MONO_CONFIG='same-end-live-aac/2-mono48';
 export type AudioInitTuple=[lengthBytes:number,infoHash:string,sha256:string];
 export type AudioMediaTuple=[sequence:number,startTicks:number,durationTicks:number,lengthBytes:number,infoHash:string,sha256:string];
@@ -33,7 +34,7 @@ function snapshotData(value:unknown):any {
   if(visiting.has(v))throw Error('Cyclic audio data');visiting.add(v);
   try{
    const array=Array.isArray(v),proto=Object.getPrototypeOf(v);if(array?proto!==Array.prototype:proto!==Object.prototype&&proto!==null)throw Error('Nonplain audio data');
-   const length=array?Object.getOwnPropertyDescriptor(v,'length')?.value:undefined;if(array&&(!Number.isSafeInteger(length)||length<0||length>12))throw Error('Audio array too large');
+   const length=array?Object.getOwnPropertyDescriptor(v,'length')?.value:undefined;if(array&&(!Number.isSafeInteger(length)||length<0||length>LIVE_AUDIO_RENDITION_WINDOW))throw Error('Audio array too large');
    const names=Reflect.ownKeys(v);if(names.some(k=>typeof k!=='string')||names.length>(array?length+1:32))throw Error('Invalid audio properties');
    if(array&&(names.length!==length+1||!names.includes('length')))throw Error('Sparse audio array');
    const out:any=array?[]:{};for(const k of names){if(k==='length'&&array)continue;if(typeof k!=='string'||k.length>128||(array&&!/^(0|[1-9][0-9]*)$/.test(k)))throw Error('Invalid audio property');budget+=k.length;if(budget>4096)throw Error('Audio data too large');const d=Object.getOwnPropertyDescriptor(v,k);if(!d||!('value'in d)||!d.enumerable)throw Error('Audio accessors unsupported');Object.defineProperty(out,k,{value:visit(d.value,depth+1),enumerable:true,writable:true,configurable:true});}
@@ -67,8 +68,8 @@ export function packAudioRenditionDescriptor(d:ObjectDescriptorV2,profile:AudioR
 export function validateAudioRenditionHead(input:unknown,roomId:string,sourceKey:string,now=Date.now()):AudioRenditionHead{
  input=snapshotData(input);if(!integer(now,0))throw Error('Invalid clock');let serialized:string|undefined;try{serialized=JSON.stringify(input)}catch{throw Error('Invalid audio rendition head')};if(!serialized||new TextEncoder().encode(serialized).length>4096)throw Error('Audio rendition head too large');
  const h=input as AudioRenditionHead;
- if(!exact(h,keys)||h.type!=='live-audio-rendition-head'||h.version!==2||typeof h.roomId!=='string'||!h.roomId||h.roomId!==roomId||!id(h.sourceKey)||h.sourceKey!==sourceKey||!id(h.recordingId)||!id(h.epochId)||!['aac96','aac48mono'].includes(h.profile)||!integer(h.sequence,1)||!integer(h.issuedAtMs,0)||!integer(h.expiresAtMs,1)||BigInt(h.issuedAtMs)>BigInt(now)+60000n||h.expiresAtMs<=now||h.expiresAtMs<=h.issuedAtMs||h.expiresAtMs-h.issuedAtMs>30000||!['running','ended','error'].includes(h.state)||typeof h.signature!=='string'||!/^[A-Za-z0-9_-]{86}$/.test(h.signature))throw Error('Invalid audio rendition head');
- checkMap(h.map);checkInit(h.init);if(!dense(h.media)||!h.media.length||h.media.length>12)throw Error('Invalid audio rendition window');
+ if(!exact(h,keys)||h.type!=='live-audio-rendition-head'||h.version!==2||typeof h.roomId!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(h.roomId)||h.roomId!==roomId||!id(h.sourceKey)||h.sourceKey!==sourceKey||!id(h.recordingId)||!id(h.epochId)||!['aac96','aac48mono'].includes(h.profile)||!integer(h.sequence,1)||!integer(h.issuedAtMs,0)||!integer(h.expiresAtMs,1)||BigInt(h.issuedAtMs)>BigInt(now)+60000n||h.expiresAtMs<=now||h.expiresAtMs<=h.issuedAtMs||h.expiresAtMs-h.issuedAtMs>30000||!['running','ended','error'].includes(h.state)||typeof h.signature!=='string'||!/^[A-Za-z0-9_-]{86}$/.test(h.signature))throw Error('Invalid audio rendition head');
+ checkMap(h.map);checkInit(h.init);if(!dense(h.media)||!h.media.length||h.media.length>LIVE_AUDIO_RENDITION_WINDOW)throw Error('Invalid audio rendition window');
  let bytes=h.init[0];const used=new Set<string>();used.add(h.init[1]);const usedSha=new Set<string>([h.init[2]]);let first=0,end=0;
  for(let i=0;i<h.media.length;i++){const d=h.media[i];checkMedia(d);expandAudioRenditionDescriptor(d,'media',h.profile,h.map);if(used.has(d[4])||usedSha.has(d[5]))throw Error('Audio object hash reused');used.add(d[4]);usedSha.add(d[5]);bytes+=d[3];if(bytes>3*1024*1024)throw Error('Audio rendition byte budget exceeded');if(i&&(d[0]!==h.media[i-1][0]+1||d[1]!==end))throw Error('Discontinuous audio rendition window');if(!i)first=d[1];end=d[1]+d[2];}
  if(BigInt(end)-BigInt(first)>30n*BigInt(h.map.timescale))throw Error('Audio rendition window too long');return h;

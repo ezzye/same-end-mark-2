@@ -1,4 +1,5 @@
 import {PeerFetchUnavailable} from './peer-fetch-errors';
+import {LIVE_AUDIO_RENDITION_WINDOW} from './live-audio-rendition-contract';
 import { AudioMp4Timing } from './audio-mp4-timing';
 import { createExperimentalNativeAudio, type NativeAudioSnapshot } from './experimental-native-audio';
 import { LIVE_AUDIO_MIME, LIVE_AUDIO_WINDOW, type LiveAudioHead } from './live-audio-contract';
@@ -78,7 +79,7 @@ export function createLiveAudioViewer(o: Options) {
         const work=(async () => {
             const h = head!;
             if (!player) {
-                requestedStart=o.startSourceSeconds?.();const first = liveAudioTailStart(h,h.profile==='legacy'?6:12,requestedStart);
+                requestedStart=o.startSourceSeconds?.();const first = liveAudioTailStart(h,h.profile==='legacy'?LIVE_AUDIO_WINDOW:LIVE_AUDIO_RENDITION_WINDOW,requestedStart);
                 const bytes = await o.fetch(h.init, abort.signal);
                 if (!current(g))
                     return;
