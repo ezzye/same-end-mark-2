@@ -37,6 +37,9 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
     let identity: {recordingId: string; epochId: string; profile: Profile} | undefined;
     let begun = false, pressureBlocked = false, handlingPressure = false, clockHigh = -1;
     let receiveFenced = false, receiveFenceGeneration = 0;
+    let restarting = false, restartGeneration = 0;
+    let restartCursor: number | undefined;
+    let restartOperation: Promise<void> | undefined;
     let fencedTail: NonNullable<ReturnType<typeof receiver.verifiedTail>> | undefined;
     let held: {id: number; deadline: number} | undefined;
     const clock = () => {
@@ -66,7 +69,8 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
         fetch: fetchWithBridgeAbort, beforeReceive: () => usable() && deadlineAllowsReceive(), changed: notify});
     const ownerCurrent = () => { try { return !closed && (options.ownerCurrent??options.current)(); } catch { return false; } };
     const current = () => { try { return ownerCurrent() && transport.current(); } catch { return false; } };
-    const playback = createRetainedAudioPlayback({receiver, element, canConsume: () => ownerCurrent() && !failed && options.canConsume(), now: clock, changed: notify});
+    const createPlayback = () => createRetainedAudioPlayback({receiver, element, canConsume: () => ownerCurrent() && !failed && options.canConsume(), now: clock, changed: notify});
+    let playback = createPlayback();
     function clearTimer() { if (heartbeat !== undefined) { try { clearHeartbeat(heartbeat); } catch (error) { cleanupError ??= String(error); } heartbeat = undefined; } }
     function closePlayer() {
         if (!playerClosing) playerClosing = Promise.resolve().then(() => playback.close()).catch(error => { cleanupError ??= String(error); });
@@ -86,7 +90,7 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
     }
     function close() {
         if (closing) return closing;
-        closed = true; receiveFenceGeneration++; clearTimer(); fetchAbort.abort();
+        closed = true; restartGeneration++; receiveFenceGeneration++; clearTimer(); fetchAbort.abort();
         try { receiver.close(); } catch (error) { cleanupError ??= String(error); }
         closing = closePlayer(); notify(); return closing;
     }
@@ -108,7 +112,7 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
         return !pressureBlocked || relievePressure();
     }
     function tick() {
-        if (closed || failed || failing) return;
+        if (closed || failed || failing || restarting) return;
         if (!ownerCurrent()) { void close(); return; }
         if (suspended) { try { deadlineAllowsReceive(); } catch(error) { fail(error); } return; }
         if (!current()) { void suspendTransport().catch(error=>fail(error)); return; }
@@ -130,7 +134,7 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
         } catch (error) { fail(error); }
     }
     function updateHead(raw: unknown) {
-        if (suspended) throw Error('Retained audio transport suspended');
+        if (suspended || restarting) throw Error('Retained audio transport suspended');
         if (receiveFenced) throw Error('Retained audio reception suspended');
         if (!ownerCurrent()) { void close(); throw Error('Retained audio bridge closed'); }
         if (!current()) { void suspendTransport().catch(error=>fail(error)); throw Error('Retained audio transport unavailable'); }
@@ -161,7 +165,7 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
             !!p.native && p.positioned && p.sourceCurrentTime !== null && ledger.cursor !== null && p.sourceCurrentTime === ledger.cursor;
     }
     function setMuted(muted: boolean) {
-        if (!(muted ? outputUsable() : usable())) throw Error('Retained audio bridge unavailable');
+        if (!(muted ? outputUsable() : usable()) || !muted && restarting) throw Error('Retained audio bridge unavailable');
         if (muted && !element.muted) {
             playback.pause();
             if (!element.paused || begun && !pauseCommitted()) { fail('Retained audio pause could not be committed'); throw Error('Retained audio pause could not be committed'); }
@@ -171,7 +175,7 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
     }
     function play() {
         const phase = playback.status().phase;
-        if (!usable() || element.muted || !options.canConsume() || !begun || phase !== 'ready' && phase !== 'paused')
+        if (!usable() || restarting || element.muted || !options.canConsume() || !begun || phase !== 'ready' && phase !== 'paused')
             return Promise.reject(Error('Retained audio is not ready or has no owner grant'));
         return playback.play();
     }
@@ -180,7 +184,7 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
         return receiver.previewReservation(value);
     }
     function reserve(value: PreservedEnvelope) {
-        if (!usable() || !options.allowReservations || !options.onReservationExhausted || !pauseCommitted()) return {ok: false as const, reason: 'unavailable' as const};
+        if (!usable() || restarting || !options.allowReservations || !options.onReservationExhausted || !pauseCommitted()) return {ok: false as const, reason: 'unavailable' as const};
         let deadline: number;
         try {
             const duration = value.clipSeconds + value.recoverySeconds;
@@ -223,7 +227,7 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
     }
     /** Resume the same authenticated transport after a cancelled handover. */
     function resumeReception() {
-        if (!usable() || !receiveFenced) throw Error('Retained audio reception is not fenced');
+        if (!usable() || restarting || !receiveFenced) throw Error('Retained audio reception is not fenced');
         if (!playback.cancelLocalDrain()) throw Error('Local drain requires a new native player');
         receiver.rebind({fetch: fetchWithBridgeAbort, history: transport.history});
         fencedTail = undefined;
@@ -231,9 +235,96 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
         receiveFenceGeneration++;
         notify();
     }
+    /** Rebuild native playback after a local EOS without replacing the retained ledger. */
+    async function performRestartAfterDrain(next?: {roomId:string;sourceKey:string;current:Options['current'];fetch:Options['fetch'];history?:Options['history']}) {
+        if (!ownerCurrent() || failed || failing || restarting || held || !begun ||
+            !playback.status().localDrain?.endSignalled || (!receiveFenced && !suspended))
+            throw Error('Retained audio restart unavailable');
+        if (suspended) {
+            if (!next || next.roomId !== options.roomId || next.sourceKey !== options.sourceKey ||
+                typeof next.current !== 'function' || typeof next.fetch !== 'function' || !next.current())
+                throw Error('Invalid retained transport rebind');
+        } else if (next || !current()) throw Error('Invalid retained transport rebind');
+        const old = playback;
+        let cursor = receiver.status().ledger.cursor;
+        if (old.status().phase !== 'closed') {
+            // Commit while the old owner's grant still applies, then silence.
+            old.pause();
+            if (!element.paused || !pauseCommitted()) throw Error('Retained audio pause could not be committed');
+            element.muted = true;
+            cursor = receiver.status().ledger.cursor;
+            if (cursor === null) throw Error('Retained audio cursor unavailable');
+            restartCursor = cursor;
+        } else if (restartCursor === undefined || cursor !== restartCursor || !element.paused || !element.muted) {
+            throw Error('Retained audio restart cursor unavailable');
+        }
+        if (cursor === null) throw Error('Retained audio cursor unavailable');
+        restarting = true;
+        const fence = ++restartGeneration;
+        try {
+            await old.close();
+            const settled = await old.whenSettled();
+            if (!settled.verified) throw Error('Retained audio native cleanup unverified');
+            if (closed || failed || !ownerCurrent() || fence !== restartGeneration || playback !== old)
+                throw new DOMException('Retained audio restart superseded', 'AbortError');
+            if (receiver.status().ledger.cursor !== cursor || held)
+                throw Error('Retained audio restart cursor changed');
+            if (next ? !next.current() : !current()) {
+                // Keep the settled old cursor available for an explicit rebind.
+                suspended = true;
+                fencedTail = undefined;
+                receiveFenced = false;
+                receiveFenceGeneration++;
+                throw new DOMException('Retained audio restart superseded', 'AbortError');
+            }
+            // current() is caller code and can retire the owner synchronously.
+            if (closed || failed || !ownerCurrent() || fence !== restartGeneration || playback !== old)
+                throw new DOMException('Retained audio restart superseded', 'AbortError');
+            if (receiver.status().ledger.cursor !== cursor || held)
+                throw Error('Retained audio restart cursor changed');
+            if (next) transport = {current:next.current,fetch:next.fetch,history:next.history};
+            receiver.rebind({fetch:fetchWithBridgeAbort,history:transport.history});
+            fencedTail = undefined;
+            receiveFenced = false;
+            suspended = false;
+            receiveFenceGeneration++;
+            // prepare() waits for replayPlan at the same cursor, including preroll.
+            playback = createPlayback();
+            restartCursor = undefined;
+            notify();
+        } catch (error) {
+            if (!closed && ownerCurrent() && fence === restartGeneration &&
+                !(error instanceof DOMException && error.name === 'AbortError')) {
+                fail(error);
+            }
+            throw error;
+        } finally {
+            restarting = false;
+        }
+    }
+    function restartReceptionAfterDrain(next?: {roomId:string;sourceKey:string;current:Options['current'];fetch:Options['fetch'];history?:Options['history']}) {
+        if (restartOperation) return Promise.reject(Error('Retained audio restart unavailable'));
+        const work = Promise.resolve().then(() => performRestartAfterDrain(next));
+        restartOperation = work;
+        void work.then(() => { if (restartOperation === work) restartOperation = undefined; },
+            () => { if (restartOperation === work) restartOperation = undefined; });
+        return work;
+    }
     /** Pause and commit while the old grant is live; then fence all old network awaits. */
     async function suspendTransport(){
         if(!ownerCurrent()||failed||failing)throw Error('Retained audio bridge unavailable');
+        if (restarting) {
+            // The old player was already committed and silenced by restart.
+            // Retire that asynchronous attempt; a new transport may retry only
+            // after its close has settled, at the saved cursor.
+            restartGeneration++;
+            suspended = true;
+            fencedTail = undefined;
+            receiveFenceGeneration++;
+            receiveFenced = false;
+            await receiver.suspend();
+            return;
+        }
         if(!suspended){
             // Transport availability is not ownership: commit the final audible interval
             // while the Programme grant and stable room owner remain valid.
@@ -249,7 +340,7 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
         if(closed||failed)throw Error('Retained audio bridge unavailable');
     }
     function rebindTransport(next:{roomId:string;sourceKey:string;current:Options['current'];fetch:Options['fetch'];history?:Options['history']}){
-        if(!ownerCurrent()||failed||!suspended||next.roomId!==options.roomId||next.sourceKey!==options.sourceKey||typeof next.current!=='function'||typeof next.fetch!=='function'||!next.current())throw Error('Invalid retained transport rebind');
+        if(restarting||!ownerCurrent()||failed||!suspended||next.roomId!==options.roomId||next.sourceKey!==options.sourceKey||typeof next.current!=='function'||typeof next.fetch!=='function'||!next.current())throw Error('Invalid retained transport rebind');
         if (!playback.cancelLocalDrain()) throw Error('Local drain requires a new native player');
         transport={current:next.current,fetch:next.fetch,history:next.history};
         receiver.rebind({fetch: fetchWithBridgeAbort, history: transport.history});
@@ -258,12 +349,19 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
         suspended=false;notify();
     }
     heartbeat = setHeartbeat(tick, 200);
-    return {updateHead, tick, play, pause, setMuted, fenceReception, beginLocalDrain, resumeReception, suspendTransport, rebindTransport, pauseCommitted, previewReservation, reserve, close,
-        status: () => ({closed, suspended, receiveFenced, failed: failed ?? null, pressureBlocked, identity: identity ? {...identity} : null, begun,
+    return {updateHead, tick, play, pause, setMuted, fenceReception, beginLocalDrain, resumeReception, restartReceptionAfterDrain, suspendTransport, rebindTransport, pauseCommitted, previewReservation, reserve, close,
+        status: () => ({closed, suspended, receiveFenced, restarting, failed: failed ?? null, pressureBlocked, identity: identity ? {...identity} : null, begun,
             startReserveSeconds: startReserve, receiver: receiver.status(), playback: playback.status()}),
         async whenSettled() {
             if (closing) await closing; else if (playerClosing) await playerClosing;
-            const [r, p] = await Promise.all([receiver.whenSettled(), playback.whenSettled()]);
+            let selected: typeof playback, r: Awaited<ReturnType<typeof receiver.whenSettled>>,
+                p: Awaited<ReturnType<typeof playback.whenSettled>>;
+            do {
+                const restart = restartOperation;
+                if (restart) await Promise.allSettled([restart]);
+                selected = playback;
+                [r, p] = await Promise.all([receiver.whenSettled(), selected.whenSettled()]);
+            } while (restartOperation || selected !== playback);
             return {verified: !cleanupError && r.verified && p.verified, receiver: r, playback: p, cleanupError: cleanupError ?? null, operationalError: failed ?? null};
         }};
 }

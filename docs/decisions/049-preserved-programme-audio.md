@@ -405,3 +405,39 @@ regressed observation clock invalidates freshness while leaving reception and
 playback governed by their existing clocks. Closed or superseded receivers do
 not publish fresh evidence after that callback. Policy and shared room-delivery
 integration remain part of the unfinished automatic rendition handover.
+
+
+### Shared retained-audio accounting foundation
+
+An optional session pool applies one logical 64 MiB and 4096-entry ceiling
+across participating ledgers. Each ledger charges retained payload, descriptor
+and proof metadata, and unused clip reservations. A receive claim reserves two
+declared payload copies before a future fetch; successful append atomically
+converts one copy into retained ownership. The remaining temporary claim must
+be released only after its caller has settled the operation.
+
+One incoming claim, an init read and a media read can overlap per ledger. Read
+claims include the copied descriptor and proof metadata. Closing a ledger keeps
+its unsettled claims charged until their exact handles are released. Callback
+reentrancy is checked again before an incoming claim allocates an account.
+
+This is accounting for owned data and capacity reservations, not physical V8,
+MediaSource or process memory. Receiver pre-fetch admission, playback read
+lifetimes, bridge injection and rollback capacity remain integration work;
+shared mode must not be enabled before those boundaries are connected.
+
+
+### Native reconstruction after local drain
+
+An explicit asynchronous restart can recover after local native EOS without
+replacing the retained ledger. It commits and silences the old native output,
+verifies its closure and settlement, then prepares a new player at the same
+confirmed cursor. At an exact tail boundary it waits for the next authenticated
+fragment and retained predecessor; it never seeks to a newer range.
+
+The replacement stays muted and does not acquire a sound grant automatically.
+A clip lease prevents restart. Close, owner retirement and transport changes
+fence pending reconstruction; a fresh transport may explicitly retry after
+cleanup settles. Restart is registered before callback-capable work begins,
+and bridge settlement includes reconstruction and the current player.
+These component models do not qualify the complete automatic handover.

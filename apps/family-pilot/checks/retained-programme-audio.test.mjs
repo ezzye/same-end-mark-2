@@ -1,7 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {webcrypto} from 'node:crypto';import {build} from 'esbuild';
 globalThis.crypto??=webcrypto;
-const built=await build({stdin:{contents:"export {createRetainedProgrammeAudio} from './src/retained-programme-audio';export {signAudioRenditionHead} from './src/live-audio-rendition-contract';export {verifiedRenditionAudioView} from './src/live-audio-view';export {signAudioHead,LIVE_AUDIO_CONFIG,LIVE_AUDIO_MIME} from './src/live-audio-contract';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
-const {createRetainedProgrammeAudio,signAudioRenditionHead,signAudioHead,LIVE_AUDIO_CONFIG,LIVE_AUDIO_MIME,verifiedRenditionAudioView}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
+const built=await build({stdin:{contents:"export {createSharedRetainedBudget} from './src/shared-retained-budget';export {createRetainedProgrammeAudio} from './src/retained-programme-audio';export {signAudioRenditionHead} from './src/live-audio-rendition-contract';export {verifiedRenditionAudioView} from './src/live-audio-view';export {signAudioHead,LIVE_AUDIO_CONFIG,LIVE_AUDIO_MIME} from './src/live-audio-contract';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
+const {createSharedRetainedBudget,createRetainedProgrammeAudio,signAudioRenditionHead,signAudioHead,LIVE_AUDIO_CONFIG,LIVE_AUDIO_MIME,verifiedRenditionAudioView}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 const pair=await crypto.subtle.generateKey({name:'Ed25519'},true,['sign','verify']),key=Buffer.from(await crypto.subtle.exportKey('raw',pair.publicKey)).toString('base64url');
 const map={timescale:48000,movieTimescale:1000,editMediaTimeTicks:0,firstPtsTicks:0,firstCommonTicks:0,commonTimescale:48000}, id=n=>n.toString(16).padStart(40,'0');
 const payload=n=>new Uint8Array(100).fill(n),sha=async b=>Buffer.from(await crypto.subtle.digest('SHA-256',b)).toString('hex');
@@ -217,4 +217,82 @@ test('verified tail is independently immutable with exact negative fractional co
   const another=f.ledger.verifiedTail();assert.notEqual(another,tail);assert.notEqual(another.map,tail.map);
   assert.equal(another.sequence,2);assert.equal(another.map.firstCommonTicks,-123);assert.deepEqual(f.ledger.status(),before);
  }finally{f.ledger.close()}
+});
+
+test('shared claims reject aggregate overflow atomically and close idempotently',()=>{
+ const pool=createSharedRetainedBudget(),a=pool.account(),b=pool.account();
+ pool.replace([{account:a,bytes:64*1024*1024-10,entries:4090}]);
+ assert.throws(()=>pool.replace([{account:b,bytes:11,entries:1}]),/capacity/);
+ assert.throws(()=>pool.replace([{account:b,bytes:1,entries:7}]),/capacity/);
+ assert.equal(pool.status().bytes,64*1024*1024-10);assert.equal(pool.status().entries,4090);
+ pool.replace([{account:a,bytes:2,entries:1},{account:b,bytes:8,entries:2}]);
+ assert.equal(pool.status().bytes,10);pool.close(a);pool.close(a);assert.equal(pool.status().bytes,8);pool.close(b);assert.equal(pool.status().bytes,0);
+});
+test('two ledgers account retained metadata and close without touching each other',async()=>{
+ const sharedBudget=createSharedRetainedBudget(),options={roomId:'room',sourceKey:key,maxBytes:65536,maxEntries:20,maxDurationSeconds:60,sourceEnvelope:envelope,now:()=>100000,sharedBudget};
+ const a=createRetainedProgrammeAudio(options),b=createRetainedProgrammeAudio(options),h=await signed();
+ try{a.acceptHead(h);b.acceptHead(h);const both=sharedBudget.status();assert.equal(both.entries,6);assert(both.bytes>0);const flight=a.claimIncoming(0);await a.append(0,payload(0),undefined,flight);assert.equal(a.finishIncoming(flight),true);assert(sharedBudget.status().bytes>both.bytes);a.close();assert.equal(sharedBudget.status().entries,3);assert(b.currentHead());b.close();assert.equal(sharedBudget.status().bytes,0)}finally{a.close();b.close()}
+});
+
+test('inflight two-copy charge transfers only committed copy and remains through close',async()=>{
+ const pool=createSharedRetainedBudget(),options={roomId:'room',sourceKey:key,maxBytes:65536,maxEntries:20,maxDurationSeconds:60,sourceEnvelope:envelope,now:()=>100000,sharedBudget:pool};
+ const a=createRetainedProgrammeAudio(options);a.acceptHead(await signed());const base=pool.status().bytes,claim=a.claimIncoming(0);assert.equal(pool.status().bytes,base+200);assert.throws(()=>a.claimIncoming(0),/flight/);
+ await assert.rejects(a.append(0,payload(1),undefined,claim),/hash/);assert.equal(pool.status().bytes,base+200);
+ await a.append(0,payload(0),undefined,claim);assert.equal(pool.status().bytes,base+200);a.close();assert.equal(pool.status().bytes,100);assert.equal(a.finishIncoming(claim),true);assert.equal(a.finishIncoming(claim),false);assert.equal(pool.status().bytes,0);
+});
+test('shared candidate admission and reservation cannot evict old audio',async()=>{
+ const pool=createSharedRetainedBudget(),options={roomId:'room',sourceKey:key,maxBytes:65536,maxEntries:20,maxDurationSeconds:60,sourceEnvelope:envelope,now:()=>100000,sharedBudget:pool};
+ const a=createRetainedProgrammeAudio(options),b=createRetainedProgrammeAudio(options);try{
+  const h=await signed();a.acceptHead(h);let t=a.claimIncoming(0);await a.append(0,payload(0),undefined,t);a.finishIncoming(t);t=a.claimIncoming(1);await a.append(1,payload(1),undefined,t);a.finishIncoming(t);a.begin(.25);
+  const held=pool.account();const current=pool.status();pool.replace([{account:held,bytes:64*1024*1024-current.bytes,entries:4096-current.entries}]);assert.throws(()=>b.acceptHead(h),/capacity/);assert.equal(a.status().cursor,.25);pool.close(held);const read=a.claimRead(1);assert(a.read(1,read));assert.throws(()=>a.read(1,read),/claim/);assert(a.finishIncoming(read));
+  const lease=a.reserve(bounded());assert.equal(lease.ok,true);const reserved=pool.status().bytes;t=a.claimIncoming(2);assert.equal(pool.status().bytes,reserved+200);await a.append(2,payload(2),undefined,t);a.finishIncoming(t);assert(pool.status().bytes<=reserved);assert(a.release(lease.lease));
+ }finally{a.close();b.close()}
+});
+
+test('hash authorization abort retains flight until caller releases after settlement',async()=>{
+ const pool=createSharedRetainedBudget(),a=createRetainedProgrammeAudio({roomId:'room',sourceKey:key,maxBytes:65536,maxEntries:20,maxDurationSeconds:60,sourceEnvelope:envelope,now:()=>100000,sharedBudget:pool});
+ try{a.acceptHead(await signed());const before=pool.status().bytes,flight=a.claimIncoming(0);await assert.rejects(a.append(0,payload(0),()=>{assert.equal(a.finishIncoming(flight),false);return false},flight),/superseded/);assert.equal(pool.status().bytes,before+200);assert.equal(a.finishIncoming(flight),true);assert.equal(pool.status().bytes,before)}finally{a.close()}
+});
+test('closing a saved hold while a transfer is pending does not free that transfer',async()=>{
+ const pool=createSharedRetainedBudget(),a=createRetainedProgrammeAudio({roomId:'room',sourceKey:key,maxBytes:65536,maxEntries:20,maxDurationSeconds:60,sourceEnvelope:envelope,now:()=>100000,sharedBudget:pool});
+ a.acceptHead(await signed());for(const n of [0,1]){const t=a.claimIncoming(n);await a.append(n,payload(n),undefined,t);a.finishIncoming(t)}a.begin(.25);const lease=a.reserve(bounded());assert(lease.ok);const flight=a.claimIncoming(2),charged=pool.status().bytes;assert(a.release(lease.lease));assert(pool.status().bytes<charged);a.close();assert.equal(pool.status().bytes,200);assert(a.finishIncoming(flight));assert.equal(pool.status().bytes,0);
+});
+
+test('incoming and init/media reads coexist in either acquisition order and retain exact charges on close',async()=>{
+ for(const incomingFirst of [true,false]){
+  const pool=createSharedRetainedBudget(),a=createRetainedProgrammeAudio({roomId:'room',sourceKey:key,maxBytes:65536,maxEntries:20,maxDurationSeconds:60,sourceEnvelope:envelope,now:()=>100000,sharedBudget:pool});
+  a.acceptHead(await signed());for(const n of [0,1]){const t=a.claimIncoming(n);await a.append(n,payload(n),undefined,t);a.finishIncoming(t)}
+  const stored=pool.status().bytes;let incoming,init,media;
+  if(incomingFirst){incoming=a.claimIncoming(2);init=a.claimRead(0);media=a.claimRead(1)}else{init=a.claimRead(0);media=a.claimRead(1);incoming=a.claimIncoming(2)}
+  const all=pool.status().bytes;assert(all>stored+400,'both copied proofs and descriptors are included');assert(a.read(0,init));assert(a.read(1,media));
+  assert.throws(()=>a.claimRead(0),/read already/);assert.throws(()=>a.claimRead(1),/read already/);assert.throws(()=>a.claimIncoming(2),/already in flight/);
+  await a.append(2,payload(2),undefined,incoming);assert.equal(pool.status().bytes,all);
+  a.close();const afterClose=pool.status().bytes;assert(afterClose>300);assert(a.finishIncoming(init));assert(a.finishIncoming(media));assert.equal(pool.status().bytes,100);assert(a.finishIncoming(incoming));assert.equal(pool.status().bytes,0);assert.equal(a.finishIncoming(incoming),false);
+ }
+});
+test('a denied concurrent read or incoming claim cannot consume or release existing claims',async()=>{
+ const pool=createSharedRetainedBudget(),a=createRetainedProgrammeAudio({roomId:'room',sourceKey:key,maxBytes:65536,maxEntries:20,maxDurationSeconds:60,sourceEnvelope:envelope,now:()=>100000,sharedBudget:pool});
+ try{a.acceptHead(await signed());let t=a.claimIncoming(0);await a.append(0,payload(0),undefined,t);a.finishIncoming(t);
+  const init=a.claimRead(0),held=pool.account(),free=64*1024*1024-pool.status().bytes;pool.replace([{account:held,bytes:free,entries:0}]);const charged=pool.status().bytes;
+  assert.throws(()=>a.claimIncoming(1),/capacity/);assert.equal(pool.status().bytes,charged);assert(a.read(0,init));assert.equal(a.finishIncoming({}),false);assert.equal(pool.status().bytes,charged);
+  pool.close(held);assert(a.finishIncoming(init));
+ }finally{a.close()}
+});
+
+test('shared incoming claim fences reentrant clock close and nested claim without leaks',async()=>{
+ for(const action of ['close','nested']){
+  const pool=createSharedRetainedBudget();let trigger=false,nested=null,a;
+  const clock=()=>{if(trigger){trigger=false;if(action==='close')a.close();else nested=a.claimIncoming(0)}return 100000};
+  a=createRetainedProgrammeAudio({roomId:'room',sourceKey:key,maxBytes:65536,maxEntries:20,maxDurationSeconds:60,sourceEnvelope:envelope,now:clock,sharedBudget:pool});
+  try{a.acceptHead(await signed());trigger=true;assert.throws(()=>a.claimIncoming(0),action==='close'?/closed/:/already in flight/);
+   if(action==='close')assert.equal(pool.status().bytes,0);
+   else{assert(nested);assert.equal(a.finishIncoming(nested),true);assert.equal(a.finishIncoming(nested),false)}
+  }finally{a.close();if(nested)a.finishIncoming(nested)}assert.equal(pool.status().bytes,0);
+ }
+});
+test('shared incoming claim rejects a head refresh performed inside the clock callback',async()=>{
+ const pool=createSharedRetainedBudget();let trigger=false,a;const next=await signed({first:1,last:2,sequence:2,now:100001});
+ const clock=()=>{if(trigger){trigger=false;a.acceptHead(next)}return 100001};
+ a=createRetainedProgrammeAudio({roomId:'room',sourceKey:key,maxBytes:65536,maxEntries:20,maxDurationSeconds:60,sourceEnvelope:envelope,now:clock,sharedBudget:pool});
+ try{a.acceptHead(await signed());trigger=true;assert.throws(()=>a.claimIncoming(0),/authorized/);const post=pool.status().bytes;const t=a.claimIncoming(0);assert.equal(pool.status().bytes,post+200);assert(a.finishIncoming(t))}finally{a.close()}assert.equal(pool.status().bytes,0);
 });

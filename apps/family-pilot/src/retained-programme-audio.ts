@@ -1,3 +1,4 @@
+import type {SharedRetainedBudget} from './shared-retained-budget';
 import {historyDescriptors,verifyHistoryGrant,type HistoryRequest} from './live-audio-history-contract';
 import {verifyAudioHead} from './live-audio-contract';
 import {verifyAudioRenditionHead} from './live-audio-rendition-contract';
@@ -16,6 +17,7 @@ export type RetainedAudioSourceEnvelope = {
     maxFragmentBytes?: number;
 };
 type Options = {
+    sharedBudget?: SharedRetainedBudget;
     roomId: string;
     sourceKey: string;
     maxBytes: number;
@@ -160,6 +162,32 @@ export function createRetainedProgrammeAudio(options: Options) {
     let appendPending = false;
     let leaseId = 0;
     let reservation: Reservation | undefined;
+    const sharedAccount=options.sharedBudget?.account();
+    type Flight={account:object; sequence:number; length:number; remaining:number; committing:boolean; kind:'incoming'|'read'; readUsed:boolean};
+    const flights=new Map<object,Flight>();
+    function claimIncoming(sequence:number){
+        open();if(!sharedAccount)throw Error('Shared retained budget unavailable');if([...flights.values()].some(f=>f.kind==='incoming'))throw Error('Shared retained operation already in flight');
+        const entry=entries.get(sequence);if(!entry||entry.bytes)throw Error('Object not authorized for retention');
+        const descriptor=entry.descriptor,freshUntil=entry.freshUntil,at=clock();
+        // The clock is caller-supplied and can close or reenter this ledger.
+        open();if(entries.get(sequence)!==entry||entry.bytes||entry.descriptor!==descriptor||entry.freshUntil!==freshUntil||at>=freshUntil)throw Error('Object not authorized for retention');
+        if([...flights.values()].some(f=>f.kind==='incoming'))throw Error('Shared retained operation already in flight');
+        const length=entry.descriptor.lengthBytes;if(!Number.isSafeInteger(length)||length<=0||length>512*1024)throw Error('Invalid retained object length');
+        const account=options.sharedBudget!.account(),token=Object.freeze({});
+        try{options.sharedBudget!.replace([{account,bytes:2*length,entries:0}])}catch(error){options.sharedBudget!.close(account);throw error}
+        flights.set(token,{account,sequence,length,remaining:2*length,committing:false,kind:'incoming',readUsed:false});return token;
+    }
+    function claimRead(sequence:number){
+        open();if(!sharedAccount)throw Error('Shared retained budget unavailable');if([...flights.values()].some(f=>f.kind==='read'&&(f.sequence===0)===(sequence===0)))throw Error('Shared retained read already in flight');
+        const entry=entries.get(sequence);if(!entry?.bytes)throw Error('Retained object unavailable');
+        const length=entry.bytes.length,readCost=length+size(entry.descriptor)+encoder.encode(entry.proof).byteLength+64,account=options.sharedBudget!.account(),token=Object.freeze({});
+        try{options.sharedBudget!.replace([{account,bytes:readCost,entries:0}])}catch(error){options.sharedBudget!.close(account);throw error}
+        flights.set(token,{account,sequence,length,remaining:readCost,committing:false,kind:'read',readUsed:false});return token;
+    }
+    function finishIncoming(token:object){
+        const f=flights.get(token);if(!f||f.committing)return false;
+        flights.delete(token);options.sharedBudget!.close(f.account);return true;
+    }
 
     function open() {
         if (closed) throw Error('Retained audio closed');
@@ -187,7 +215,7 @@ export function createRetainedProgrammeAudio(options: Options) {
                 BigInt(envelope.burstBytes) * scale;
     }
     /** Check a prospective update before changing storage or reservation. */
-    function capacityAfter(delta: number, newEntries = 0) {
+    function capacityAfter(delta: number, newEntries = 0, flight?:Flight) {
         const remainingBytes = reservation ? Math.max(0, reservation.remainingBytes - Math.max(0, delta)) : 0;
         const remainingEntries = reservation ? reservation.remainingEntries - newEntries : 0;
         if (!Number.isSafeInteger(delta) || !Number.isSafeInteger(newEntries) || newEntries < 0 ||
@@ -196,6 +224,7 @@ export function createRetainedProgrammeAudio(options: Options) {
         if (reservation && (remainingEntries < 0 || delta > reservation.remainingBytes ||
             used() + delta + remainingBytes > maxBytes || entries.size + newEntries + remainingEntries > maxEntries))
             throw new RetainedAudioReservationExhausted();
+        if(sharedAccount){const claims=[{account:sharedAccount,bytes:used()+delta+remainingBytes,entries:entries.size+newEntries+remainingEntries}];if(flight)claims.push({account:flight.account,bytes:flight.remaining-delta,entries:0});options.sharedBudget!.replace(claims);if(flight)flight.remaining-=delta;}
         return {remainingBytes, remainingEntries};
     }
     function applyReservation(nextReservation: {remainingBytes: number; remainingEntries: number}) {
@@ -346,7 +375,7 @@ export function createRetainedProgrammeAudio(options: Options) {
         return {recordingId:view.recordingId,epochId:view.epochId,profile:view.profile,firstSequence:view.media[0].sequence,lastSequence:last.sequence};
     }
 
-    async function append(sequence: number, input: Uint8Array, stillAuthorized?: () => boolean) {
+    async function append(sequence: number, input: Uint8Array, stillAuthorized?: () => boolean, incoming?: object) {
         open();
         if (appendPending) throw Error('Retained audio append pending');
         if (!Number.isSafeInteger(sequence) || sequence < 0 || !ArrayBuffer.isView(input) || !(input instanceof Uint8Array))
@@ -359,6 +388,8 @@ export function createRetainedProgrammeAudio(options: Options) {
         const inputBytes = typedArrayByteLength.call(input);
         if (inputBytes !== entry.descriptor.lengthBytes || inputBytes > 512 * 1024)
             throw Error('Invalid retained object length');
+        const flight=incoming&&flights.get(incoming);
+        if(sharedAccount&&(!flight||flight.kind!=='incoming'||flight.sequence!==sequence||flight.length!==inputBytes||flight.committing))throw Error('Shared incoming claim required');
         const descriptor = entry.descriptor;
         if (sequence !== 0 && !entries.get(0)?.bytes) throw Error('Audio init not retained');
         const start = sequence ? sourceTime(descriptor.startTicks) : 0;
@@ -372,7 +403,7 @@ export function createRetainedProgrammeAudio(options: Options) {
             throw new RetainedAudioCapacityWait();
         // Bound raw memory and hashing to one operation. Typed-array construction
         // copies internal bytes without invoking caller-overridable slice().
-        appendPending = true;
+        appendPending = true;if(flight)flight.committing=true;
         const selectedIdentity = identity;
         const selectedEdge = edge;
         try {
@@ -392,7 +423,7 @@ export function createRetainedProgrammeAudio(options: Options) {
                 throw Error('Retained object superseded');
             if (sequence && end - (cursor ?? first ?? start) > maxDurationSeconds)
                 throw new RetainedAudioCapacityWait();
-            const budget = capacityAfter(copy.byteLength);
+            const budget = capacityAfter(copy.byteLength,0,flight);
             entry.bytes = copy;
             bytesUsed += copy.byteLength;
             applyReservation(budget);
@@ -403,7 +434,7 @@ export function createRetainedProgrammeAudio(options: Options) {
             }
             return true;
         } finally {
-            appendPending = false;
+            appendPending = false;if(flight)flight.committing=false;
         }
     }
 
@@ -437,6 +468,7 @@ export function createRetainedProgrammeAudio(options: Options) {
                 entries.delete(sequence);
             }
         }
+        if(sharedAccount)options.sharedBudget!.replace([{account:sharedAccount,bytes:used(),entries:entries.size}]);
     }
     // Keep one consumed fragment for decoder pre-roll; older consumed media is pruned.
     function advance(sourceSeconds: number) { advanceCursor(sourceSeconds, true); }
@@ -500,6 +532,8 @@ export function createRetainedProgrammeAudio(options: Options) {
     function reserve(value: {clipSeconds: number; maxBytesPerSecond: number; recoverySeconds: number; maxFragments: number}): Admission {
         const admission = previewReservation(value);
         if (!admission.ok) return admission;
+        try { if(sharedAccount)options.sharedBudget!.replace([{account:sharedAccount,bytes:used()+admission.reservedBytes,entries:entries.size+value.maxFragments}]); }
+        catch { return {ok:false,reason:'insufficient-space'}; }
         reservation = {id: ++leaseId, remainingBytes: admission.reservedBytes, remainingEntries: value.maxFragments};
         return {ok: true, lease: leaseId, reservedBytes: admission.reservedBytes};
     }
@@ -507,6 +541,7 @@ export function createRetainedProgrammeAudio(options: Options) {
         open();
         if (!reservation || reservation.id !== id) return false;
         reservation = undefined;
+        if(sharedAccount)options.sharedBudget!.replace([{account:sharedAccount,bytes:used(),entries:entries.size}]);
         return true;
     }
     /** Authenticated contiguous media tail, available only after its bytes verify. */
@@ -526,13 +561,14 @@ export function createRetainedProgrammeAudio(options: Options) {
             profile: identity.profile, map: Object.freeze({...map}), sequence: entry.descriptor.sequence,
             endTicks, sourceNumerator: numerator.toString(), sourceDenominator: denominator.toString()});
     }
-    function read(sequence: number) {
+    function read(sequence: number, readClaim?: object) {
         open();
         const entry = entries.get(sequence);
+        if(entry?.bytes&&sharedAccount){const claim=readClaim&&flights.get(readClaim);if(!claim||claim.kind!=='read'||claim.sequence!==sequence||claim.readUsed)throw Error('Shared read claim required');claim.readUsed=true;}
         return entry?.bytes ? {descriptor: {...entry.descriptor}, bytes: new Uint8Array(entry.bytes), signedProof: JSON.parse(entry.proof)} : undefined;
     }
     return {
-        acceptHead, append, begin, advance, availableJoinPoint, replayPlan, previewReservation, reserve, release, read, verifiedTail,
+        acceptHead, append, claimIncoming, claimRead, finishIncoming, begin, advance, availableJoinPoint, replayPlan, previewReservation, reserve, release, read, verifiedTail,
         /** Latest authenticated discovery only; callers must still enforce room fetch authorization. */
         acceptRepair, observeTerminal, completeObservedTerminal,
         currentHead: () => identity ? {recordingId: identity.recordingId, epochId: identity.epochId,
@@ -550,6 +586,7 @@ export function createRetainedProgrammeAudio(options: Options) {
             windowCost = 0;
             bytesUsed = metadataUsed = 0;
             reservation = undefined;
+            if(sharedAccount)options.sharedBudget!.close(sharedAccount);
         },
     };
 }

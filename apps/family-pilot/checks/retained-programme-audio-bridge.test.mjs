@@ -5,7 +5,7 @@ import {webcrypto} from 'node:crypto';
 import {build} from 'esbuild';
 globalThis.crypto ??= webcrypto;
 const timing=`export class AudioMp4Timing {inspect(b){return {mapping:{timescale:48000,movieTimescale:1000,editMediaTimeTicks:0,firstPtsTicks:0,firstCommonTicks:0,commonTimescale:48000},fragment:{startTicks:(b[0]-1)*48000,durationTicks:48000}}}}`;
-const native=`export function createExperimentalNativeAudio(el,mime,onState,rolling){const ctl=globalThis.__retainedFake;const src='fake:'+ ++ctl.created;let playing=false,closed=false;const seq=[];const jobs=new Set();const track=p=>{jobs.add(p);void p.then(()=>jobs.delete(p),()=>jobs.delete(p));return p};const snap=()=>({state:closed?'closed':el.ended?'ended':playing?'playing':'ready',intent:playing,currentTime:el.currentTime,buffered:seq.length?[[seq[0]-1,seq.at(-1)]]:[],queuedBytes:0});return {append(kind,n){return track((async()=>{if(kind==='init')el.src=src;else{ctl.attempted.push(n);if(ctl.holdAppend===n)await ctl.appendGate;if(closed||el.src!==src)throw Error('closed');seq.push(n);ctl.appended.push(n);if(seq.length===1&&el.currentTime<seq[0]-1)el.currentTime=seq[0]-1}onState(snap())})())},play(){ctl.plays++;return track((async()=>{if(ctl.playGate)await ctl.playGate;if(!closed&&el.src===src){playing=true;el.paused=false;onState(snap())}})())},pause(){if(el.src===src){if(playing&&ctl.pauseAdvance)el.currentTime+=ctl.pauseAdvance;playing=false;el.paused=true;onState(snap())}},end(){ctl.endRequests=(ctl.endRequests??0)+1},async close(){closed=true;if(ctl.closeGate)await ctl.closeGate;if(el.src===src){el.paused=true;el.src=''}},async whenSettled(){while(jobs.size)await Promise.allSettled([...jobs]);return {verified:!ctl.closeFails}},snapshot:snap,ownsElement:()=>!closed&&el.src===src}}`;
+const native=`export function createExperimentalNativeAudio(el,mime,onState,rolling){const ctl=globalThis.__retainedFake;const src='fake:'+ ++ctl.created;let playing=false,closed=false;const seq=[];const jobs=new Set();const track=p=>{jobs.add(p);void p.then(()=>jobs.delete(p),()=>jobs.delete(p));return p};const snap=()=>({state:closed?'closed':el.ended?'ended':playing?'playing':'ready',intent:playing,currentTime:el.currentTime,buffered:seq.length?[[seq[0]-1,seq.at(-1)]]:[],queuedBytes:0});return {append(kind,n){return track((async()=>{if(kind==='init'){el.src=src;el.ended=false}else{ctl.attempted.push(n);if(ctl.holdAppend===n)await ctl.appendGate;if(closed||el.src!==src)throw Error('closed');seq.push(n);ctl.appended.push(n);if(seq.length===1&&el.currentTime<seq[0]-1)el.currentTime=seq[0]-1}onState(snap())})())},play(){ctl.plays++;return track((async()=>{if(ctl.playGate)await ctl.playGate;if(!closed&&el.src===src){playing=true;el.paused=false;onState(snap())}})())},pause(){if(el.src===src){if(playing&&ctl.pauseAdvance)el.currentTime+=ctl.pauseAdvance;playing=false;el.paused=true;onState(snap())}},end(){ctl.endRequests=(ctl.endRequests??0)+1},async close(){closed=true;if(ctl.closeGate)await ctl.closeGate;if(el.src===src){el.paused=true;el.src=''}},async whenSettled(){while(jobs.size)await Promise.allSettled([...jobs]);ctl.settleCalls=(ctl.settleCalls??0)+1;if(ctl.holdSettleCall===ctl.settleCalls){ctl.settleStarted?.();await ctl.settleGate}return {verified:!ctl.closeFails}},snapshot:snap,ownsElement:()=>!closed&&el.src===src}}`;
 const bundle=await build({stdin:{contents:`export {createRetainedProgrammeAudioBridge} from './src/retained-programme-audio-bridge';export {signAudioRenditionHead} from './src/live-audio-rendition-contract';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'renderer-boundaries',setup(b){b.onResolve({filter:/\.\/(audio-mp4-timing|experimental-native-audio)$/},a=>({path:a.path,namespace:'fake'}));b.onLoad({filter:/.*/,namespace:'fake'},a=>({contents:a.path.includes('timing')?timing:native,loader:'js'}))}}]});
 const {createRetainedProgrammeAudioBridge,signAudioRenditionHead}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
 const pair=await crypto.subtle.generateKey({name:'Ed25519'},true,['sign','verify']);
@@ -239,5 +239,131 @@ test('invalid transport rebind cannot cancel an active local drain',async()=>{
  const f=setup();try{await ready(f);await f.bridge.fenceReception();f.bridge.beginLocalDrain();
   assert.throws(()=>f.bridge.rebindTransport({roomId:'wrong',sourceKey:key,current:()=>true,fetch:async d=>bytes(d.sequence)}),/Invalid retained transport/);
   f.bridge.tick();await f.drain();assert.equal(globalThis.__retainedFake.endRequests,1);assert.equal(f.bridge.status().playback.localDrain.endSignalled,true);
+ }finally{await f.close()}
+});
+
+async function completedLocalDrain(f){
+ await ready(f);f.bridge.setMuted(false);await f.bridge.play();await f.bridge.fenceReception();f.bridge.beginLocalDrain();f.bridge.tick();await f.drain();
+ f.setMono(6000);f.element.currentTime=6;f.element.ended=true;f.element.paused=true;f.bridge.tick();await f.drain();
+ assert.equal(f.bridge.status().playback.completion,'local-drain');
+}
+test('restart after local EOS retains cursor and waits for verified next fragment and preroll',async()=>{
+ const f=setup();try{await completedLocalDrain(f);const plays=globalThis.__retainedFake.plays;
+  await f.bridge.restartReceptionAfterDrain();assert.equal(f.element.muted,true);assert.equal(f.element.paused,true);
+  f.bridge.tick();await f.drain();assert.equal(globalThis.__retainedFake.created,1);assert.equal(f.bridge.status().receiver.ledger.cursor,6);
+  f.bridge.updateHead(await head(5,7,2));f.bridge.tick();await f.drain();f.bridge.tick();await f.drain();
+  assert.equal(globalThis.__retainedFake.created,2);assert.equal(f.bridge.status().receiver.ledger.cursor,6);
+  assert.equal(f.bridge.status().playback.sourceCurrentTime,6);assert.equal(globalThis.__retainedFake.plays,plays);assert.equal(f.element.muted,true);
+ }finally{await f.close()}
+});
+test('restart waits for native close and never unmutes after a user pause',async()=>{
+ let release;const f=setup();try{await completedLocalDrain(f);globalThis.__retainedFake.closeGate=new Promise(r=>release=r);
+  let done=false;const pending=f.bridge.restartReceptionAfterDrain().then(()=>done=true);await Promise.resolve();
+  f.bridge.pause();assert.equal(done,false);assert.equal(globalThis.__retainedFake.created,1);assert.equal(f.element.muted,true);
+  release();await pending;assert.equal(f.element.muted,true);assert.equal(f.element.paused,true);assert.equal(f.bridge.status().receiver.ledger.cursor,6);
+ }finally{release?.();await f.close()}
+});
+test('unverified native cleanup refuses rebuild without discarding retained data',async()=>{
+ const f=setup();try{await completedLocalDrain(f);globalThis.__retainedFake.closeFails=true;
+  await assert.rejects(f.bridge.restartReceptionAfterDrain(),/cleanup unverified/);
+  assert.equal(f.bridge.status().receiver.ledger.cursor,6);assert.equal(globalThis.__retainedFake.created,1);assert(f.bridge.status().failed);
+ }finally{globalThis.__retainedFake.closeFails=false;await f.close()}
+});
+test('owner retirement during deferred close cannot construct or unmute a player',async()=>{
+ let owner=true,release;const f=setup({ownerCurrent:()=>owner});try{await completedLocalDrain(f);globalThis.__retainedFake.closeGate=new Promise(r=>release=r);
+  const pending=f.bridge.restartReceptionAfterDrain(),rejected=assert.rejects(pending,/superseded/);await Promise.resolve();owner=false;release();await rejected;
+  assert.equal(globalThis.__retainedFake.created,1);assert.equal(f.element.muted,true);assert.equal(f.bridge.status().receiver.ledger.cursor,6);
+ }finally{release?.();await f.close()}
+});
+test('transport interruption fences deferred restart and permits a later explicit rebind at saved cursor',async()=>{
+ let release;const f=setup({ownerCurrent:()=>true});try{await completedLocalDrain(f);globalThis.__retainedFake.closeGate=new Promise(r=>release=r);
+  const pending=f.bridge.restartReceptionAfterDrain(),rejected=assert.rejects(pending,/superseded/);await Promise.resolve();
+  await f.bridge.suspendTransport();assert.equal(f.bridge.status().suspended,true);
+  assert.throws(()=>f.bridge.rebindTransport({roomId:'room',sourceKey:key,current:()=>true,fetch:async d=>bytes(d.sequence)}));
+  release();await rejected;await f.bridge.restartReceptionAfterDrain({roomId:'room',sourceKey:key,current:()=>true,fetch:async d=>bytes(d.sequence)});
+  assert.equal(f.bridge.status().receiver.ledger.cursor,6);assert.equal(f.element.muted,true);assert.equal(f.element.paused,true);
+  f.bridge.updateHead(await head(5,7,2));f.bridge.tick();await f.drain();f.bridge.tick();await f.drain();
+  assert.equal(f.bridge.status().playback.sourceCurrentTime,6);assert.equal(globalThis.__retainedFake.created,2);
+ }finally{release?.();await f.close()}
+});
+test('restart defers while a preserved clip lease is held',async()=>{
+ let lease;const f=setup({allowReservations:true,onReservationExhausted:()=>lease.release()});try{
+  await completedLocalDrain(f);lease=f.bridge.reserve(env).lease;assert(lease);
+  await assert.rejects(f.bridge.restartReceptionAfterDrain(),/unavailable/);
+  assert.equal(f.bridge.status().receiver.ledger.hasReservation,true);assert.equal(f.bridge.status().receiver.ledger.cursor,6);
+  assert.equal(globalThis.__retainedFake.created,1);lease.release();await f.bridge.restartReceptionAfterDrain();
+  assert.equal(f.element.muted,true);assert.equal(f.bridge.status().receiver.ledger.cursor,6);
+ }finally{await f.close()}
+});
+test('reconstruction waits for a stale native play and never revives its sound',async()=>{
+ let release;const f=setup();try{
+  await ready(f);globalThis.__retainedFake.playGate=new Promise(r=>release=r);f.bridge.setMuted(false);
+  const oldPlay=f.bridge.play();await Promise.resolve();await f.bridge.fenceReception();f.bridge.beginLocalDrain();
+  f.bridge.tick();await Promise.resolve();assert.equal(globalThis.__retainedFake.endRequests,1);
+  const restart=f.bridge.restartReceptionAfterDrain();await Promise.resolve();assert.equal(f.element.muted,true);
+  release();await oldPlay;await restart;assert.equal(f.element.paused,true);assert.equal(f.element.muted,true);
+  assert.equal(f.bridge.status().receiver.ledger.cursor,0);
+ }finally{release?.();await f.close()}
+});
+test('restart before local endpoint uses the committed partial cursor and retained media',async()=>{
+ const f=setup();try{await ready(f);f.bridge.setMuted(false);await f.bridge.play();await f.bridge.fenceReception();
+  f.bridge.beginLocalDrain();f.bridge.tick();await f.drain();f.setMono(500);f.element.currentTime=.5;
+  await f.bridge.restartReceptionAfterDrain();assert.equal(f.bridge.status().receiver.ledger.cursor,.5);
+  f.bridge.tick();await f.drain();assert.equal(f.bridge.status().playback.sourceCurrentTime,.5);assert.equal(f.element.muted,true);
+ }finally{await f.close()}
+});
+test('bridge close during deferred reconstruction prevents stale player ownership',async()=>{
+ let release;const f=setup();try{await completedLocalDrain(f);globalThis.__retainedFake.closeGate=new Promise(r=>release=r);
+  const pending=f.bridge.restartReceptionAfterDrain(),rejected=assert.rejects(pending,/superseded/);await Promise.resolve();
+  const closing=f.bridge.close();release();await closing;await rejected;
+  assert.equal(globalThis.__retainedFake.created,1);assert.equal(f.bridge.status().closed,true);assert.equal(f.element.muted,true);
+ }finally{release?.();await f.close()}
+});
+test('transport vanishing during native close permits explicit later rebind without resetting cursor',async()=>{
+ let release,connected=true;const f=setup({current:()=>connected,ownerCurrent:()=>true});try{
+  await completedLocalDrain(f);globalThis.__retainedFake.closeGate=new Promise(r=>release=r);
+  const pending=f.bridge.restartReceptionAfterDrain(),rejected=assert.rejects(pending,/superseded/);await Promise.resolve();
+  connected=false;release();await rejected;assert.equal(f.bridge.status().suspended,true);assert.equal(f.bridge.status().failed,null);
+  assert.equal(f.bridge.status().receiver.ledger.cursor,6);connected=true;
+  await f.bridge.restartReceptionAfterDrain({roomId:'room',sourceKey:key,current:()=>true,fetch:async d=>bytes(d.sequence)});
+  assert.equal(f.bridge.status().receiver.ledger.cursor,6);assert.equal(f.element.muted,true);
+ }finally{release?.();await f.close()}
+});
+test('whenSettled waits for deferred reconstruction and the installed current player',async()=>{
+ let release,started;const f=setup();try{
+  await completedLocalDrain(f);const fake=globalThis.__retainedFake;
+  fake.settleCalls=0;fake.holdSettleCall=2;fake.settleGate=new Promise(r=>release=r);
+  const begun=new Promise(r=>started=r);fake.settleStarted=started;
+  const restart=f.bridge.restartReceptionAfterDrain();void restart.catch(()=>{});await begun;let done=false;
+  const settled=f.bridge.whenSettled().then(result=>{done=true;return result});
+  await new Promise(r=>setImmediate(r));assert.equal(done,false,'restart may still install another player');
+  release();await restart;const result=await settled;assert.equal(result.verified,true);
+  assert.equal(f.bridge.status().restarting,false);assert.equal(f.bridge.status().receiver.ledger.cursor,6);
+  await Promise.resolve();assert.equal(globalThis.__retainedFake.created,1);assert.equal(f.element.muted,true);
+ }finally{release?.();await f.close()}
+});
+test('reentrant transport callback cannot install a player after owner retirement',async()=>{
+ let owner=true,calls=0;const f=setup({ownerCurrent:()=>owner});try{
+  await completedLocalDrain(f);await f.bridge.suspendTransport();
+  const current=()=>{calls++;if(calls===2)owner=false;return true};
+  await assert.rejects(f.bridge.restartReceptionAfterDrain({roomId:'room',sourceKey:key,current,fetch:async d=>bytes(d.sequence)}),/superseded/);
+  assert.equal(calls,2);assert.equal(globalThis.__retainedFake.created,1);assert.equal(f.element.muted,true);
+  assert.equal(f.bridge.status().receiver.ledger.cursor,6);
+ }finally{await f.close()}
+});
+test('reentrant owner callback cannot claim a nested restart or hide its settlement',async()=>{
+ let armed=false,nested;let f;
+ f=setup({ownerCurrent:()=>{
+  if(armed){armed=false;nested=f.bridge.restartReceptionAfterDrain();void nested.catch(()=>{});}
+  return true;
+ }});
+ try{
+  await completedLocalDrain(f);armed=true;
+  const outer=f.bridge.restartReceptionAfterDrain();
+  await outer;assert(nested,'exercise synchronous nested callback');
+  await assert.rejects(nested,/restart unavailable/);
+  const settled=await f.bridge.whenSettled();assert.equal(settled.verified,true);
+  assert.equal(f.bridge.status().receiver.ledger.cursor,6);assert.equal(f.element.muted,true);
+  assert.equal(globalThis.__retainedFake.created,1);
  }finally{await f.close()}
 });
