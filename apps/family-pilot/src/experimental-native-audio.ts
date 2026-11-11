@@ -116,7 +116,17 @@ export function createExperimentalNativeAudio(element: HTMLAudioElement, mime: s
       set('blocked', error instanceof Error ? error.message : String(error)); throw error;
     } finally { if (timer) clearTimeout(timer); if (attempt === epoch) cancelPlay = undefined; }
   };
-  const play=()=>trackPlay(playImpl());
+  let activePlay: {epoch: number; promise: Promise<void>} | undefined;
+  const play = () => {
+    if (activePlay && activePlay.epoch === epoch && intent && !closed && !element.ended && state !== 'error' && state !== 'ended' && ownsElement()) return activePlay.promise;
+    const previousEpoch = epoch;
+    const promise = trackPlay(playImpl());
+    if (epoch !== previousEpoch && intent && !closed && ownsElement()) {
+      const entry = {epoch, promise}; activePlay = entry;
+      void promise.then(() => { if (activePlay === entry) activePlay = undefined; }, () => { if (activePlay === entry) activePlay = undefined; });
+    }
+    return promise;
+  };
   const pause = () => { if (closed || !ownsSession() || (url && !ownsElement())) return; intent = false; invalidatePlay(); if (ownsElement()) element.pause(); if (state !== 'error' && state !== 'ended') set('paused'); };
   const end = () => { if (closed || ending || state === 'error') return; ending = true; void chain.then(() => { if (closed || state === 'error' || state === 'ended' || element.ended || !ownsElement()) return; if (media?.readyState === 'open' && !buffer?.updating) media.endOfStream(); if ((state as NativeAudioState) !== 'ended' && !element.ended) set('ending'); }).catch(fail); };
   const close = (): Promise<void> => {

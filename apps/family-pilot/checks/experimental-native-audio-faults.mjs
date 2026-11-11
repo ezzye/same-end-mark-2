@@ -181,3 +181,20 @@ console.log('experimental native audio held-adapter lifecycle checks passed');
   assert.equal(replacement.ownsElement(), false);
   await audio.close();
 }
+
+// Two valid requests sharing the same native operation coalesce without altering cancellation.
+{
+ const {el,audio}=setup();await init(audio);let release,calls=0;el.playImpl=()=>{calls++;return new Promise(resolve=>release=resolve)};
+ const first=audio.play(),second=audio.play();void second.catch(()=>{});
+ try{assert.equal(first,second,'same eligible native play promise');assert.equal(calls,1);let settled=false;const pending=audio.whenSettled().then(()=>{settled=true});await Promise.resolve();assert.equal(settled,false);release();await first;await pending;assert.equal(audio.snapshot().state,'playing')}
+ finally{release?.();await audio.close();await audio.whenSettled()}
+}
+{
+ const {el,audio}=setup();await init(audio);let release,calls=0;el.playImpl=()=>{calls++;return new Promise(resolve=>release=resolve)};const old=audio.play();audio.pause();await old;const again=audio.play();await assert.rejects(again,/pending/);assert.equal(calls,1);release();await audio.whenSettled();assert.equal(el.paused,true);await audio.close();
+}
+{
+ const {el,audio}=setup();await init(audio);let reject,calls=0;const failure=Error('native rejection');el.playImpl=()=>{calls++;return new Promise((_,r)=>reject=r)};const first=audio.play(),second=audio.play();assert.equal(first,second);reject(failure);await assert.rejects(first,e=>e===failure);await assert.rejects(second,e=>e===failure);await audio.whenSettled();assert.equal(calls,1);assert.equal(audio.snapshot().state,'blocked');await audio.close();
+}
+{
+ const {el,audio}=setup();await init(audio);let release;el.playImpl=()=>new Promise(resolve=>release=resolve);const first=audio.play();el.src='blob:other';const second=audio.play();assert.notEqual(first,second);await assert.rejects(second,/cannot play/);release();await first;await audio.whenSettled();await audio.close();
+}
