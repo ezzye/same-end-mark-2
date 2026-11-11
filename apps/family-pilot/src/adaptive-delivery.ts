@@ -18,6 +18,9 @@ export type LiveAudioHealth = {required:boolean; critical:boolean; reason:string
 // ceiling counts whole requested objects (not protocol overhead or wire bytes).
 const WINDOW = 300_000, HARD = 30 * 1024 * 1024, INITIAL = 512 * 1024;
 const FALLBACK_MAX = 256 * 1024, VIDEO_PROBE_MAX = 3 * 1024 * 1024;
+// A cold video attempt may run for five minutes if its verified pieces keep
+// arriving; the viewer independently enforces a 45-second idle limit and expiry.
+const VIDEO_PROBE_DEADLINE_MS = 300_000;
 const MAX_ACTIVE = 64, MAX_HISTORY = 128, STALL = 15_000, RATE_TTL = 180_000;
 // Fast tiny completions are too short to estimate alone; group real bytes over a
 // short elapsed interval. Slow tiny completions still signal a downshift.
@@ -211,12 +214,12 @@ export class AdaptiveDeliveryPolicy {
     return {estimatedBytesPerSecond:estimated, allowanceBytes, availableBytes:Math.floor(this.tokens), usedBytes,
       reservedBytes, confidence, blocked:this.overshot};
   }
-  // One intentional focus change or audio-safety interruption may continue a
+  // One intentional interruption may continue a
   // cold probe. Both whole requests stay charged within the original deadlines.
   offerVideoContinuation(id:number, atMs:number, target:string):VideoContinuation|undefined {
     const r=this.reservations.get(id);
-    if(typeof target!=='string'||!target||target.length>256||!r?.coldVideo||!r.begun||!r.charge||r.continuationOffered||this.overshot||!validTime(atMs)||atMs<this.clock||atMs>=r.charge.at+20000)return;
-    r.continuationOffered=true;const token={};this.continuation={token,origin:id,target,charge:r.charge,settled:false,bytes:r.bytes,deadline:r.charge.at+20000,maxDeadline:r.charge.at+60000,generation:this.generation};return token;
+    if(typeof target!=='string'||!target||target.length>256||!r?.coldVideo||!r.begun||!r.charge||r.continuationOffered||this.overshot||!validTime(atMs)||atMs<this.clock||atMs>=r.charge.at+VIDEO_PROBE_DEADLINE_MS)return;
+    r.continuationOffered=true;const token={};this.continuation={token,origin:id,target,charge:r.charge,settled:false,bytes:r.bytes,deadline:r.charge.at+VIDEO_PROBE_DEADLINE_MS,maxDeadline:r.charge.at+VIDEO_PROBE_DEADLINE_MS,generation:this.generation};return token;
   }
   decide(input: {kind:'video'|'audio'|'image'; bytes:number; local:boolean; atMs:number; continuation?:VideoContinuation; continuationTarget?:string}):
     {allowed:boolean; reason:string; retryAtMs:number; reservationId?:number; probeTimeoutMs?:number; probeMaxTimeoutMs?:number; probeDeadlineAtMs?:number; probeMaxDeadlineAtMs?:number} {
@@ -225,7 +228,9 @@ export class AdaptiveDeliveryPolicy {
         !['video','audio','image'].includes(input.kind)) return {allowed:false,reason:'invalid-input',retryAtMs:now};
     const audio=this.liveAudioHealth(now);
     if (input.local) return {allowed:true,reason:'local-cache',retryAtMs:now};
-    if(audio.required&&audio.critical)return {allowed:false,reason:audio.reason,retryAtMs:now+1000};
+    // Video may make a charged, cooldown-limited recovery attempt while audio recovers.
+    // Audio and images retain their existing critical-health hold.
+    if(audio.required&&audio.critical&&input.kind!=='video')return {allowed:false,reason:audio.reason,retryAtMs:now+1000};
     if (this.overshot) return {allowed:false,reason:'admission-overshoot',retryAtMs:Infinity};
     if (this.reservations.size >= MAX_ACTIVE) return {allowed:false,reason:'reservation-limit',retryAtMs:now+1000};
     // Never reuse identifiers, including across reset; fail closed at integer exhaustion.
@@ -247,7 +252,7 @@ export class AdaptiveDeliveryPolicy {
       input.kind === 'audio' ? this.settings.audioTargetSeconds : this.settings.imageTargetSeconds;
     const optionalRate=audio.required?Math.max(0,s.estimatedBytesPerSecond-audio.reserveBytesPerSecond):s.estimatedBytesPerSecond;
     const timely = optionalRate > 0 && input.bytes / optionalRate <= targetSeconds;
-    const normal = input.bytes <= s.availableBytes && (fallback
+    const normal = !(audio.required&&audio.critical) && input.bytes <= s.availableBytes && (fallback
       ? (timely || (!audio.required && !s.confidence && input.bytes <= FALLBACK_MAX))
       : (timely && (s.confidence >= 2 || (s.confidence >= 1 && this.largestSuccess >= 64*1024))));
     const probeAt = input.kind === 'image' ? this.lastFallbackProbe+this.settings.imageProbeMs : input.kind === 'audio' ? this.lastAudioProbe+this.settings.audioProbeMs : this.lastVideoProbe+this.settings.videoProbeMs;
@@ -270,12 +275,12 @@ export class AdaptiveDeliveryPolicy {
     const reservationId=this.nextReservation++, debit=normal?input.bytes:0;
     this.tokens-=debit; this.reservations.set(reservationId,{bytes:input.bytes,debit,begun:false,coldVideo:input.kind==='video'&&reason==='recovery-probe'});
     return {allowed:true,reason,retryAtMs:now,reservationId,
-      ...(reason === 'recovery-probe' ? {probeTimeoutMs:input.kind==='image'?10000:input.kind==='audio'?180000:20000} : {})};
+      ...(reason === 'recovery-probe' ? {probeTimeoutMs:input.kind==='image'?10000:input.kind==='audio'?180000:VIDEO_PROBE_DEADLINE_MS} : {})};
   }
   /** Call immediately before starting the fetch. From here cancellation keeps the charge. */
   begin(id:number, atMs:number) {
     const r=this.reservations.get(id);
-    if (!r || r.begun || !validTime(atMs) || atMs<this.clock || r.continuationDeadline!==undefined&&(atMs>=r.continuationDeadline||this.liveAudioHealth(atMs).critical&&this.liveAudioHealth(atMs).required)) return false;
+    if (!r || r.begun || !validTime(atMs) || atMs<this.clock || r.continuationDeadline!==undefined&&atMs>=r.continuationDeadline) return false;
     this.refill(atMs); this.clock=atMs; r.begun=true; r.charge={at:atMs,bytes:r.bytes}; this.charges.push(r.charge);
     this.compactCharges(); return true;
   }

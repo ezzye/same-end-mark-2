@@ -212,3 +212,12 @@ test('room owner retains budgets and configured cooldown through recovery, then 
  const fallbackProbe=request(fallback.current,0,3*M);assert.equal(fallbackProbe.reason,'recovery-probe');finish(fallback.current,fallbackProbe,0,1,0);
  assert.equal(request(fallback.current,120000,3*M).reason,'recovery-probe');
 });
+
+test('critical or stale audio permits one fully charged video probe while preserving other holds and cooldown',()=>{
+ for(const stale of [false,true]){
+  const p=new Policy();p.setLiveAudio({required:true,atMs:0,bufferSeconds:0,stalled:true});const at=stale?6000:0;
+  assert.equal(request(p,at,1024,'audio').allowed,false);assert.equal(request(p,at,1024,'image').allowed,false);
+  const d=request(p,at,M);assert.equal(d.reason,'recovery-probe');assert.equal(d.probeTimeoutMs,300000);assert(p.begin(d.reservationId,at));
+  assert.equal(p.snapshot(at).usedBytes,M);assert(p.settle(d.reservationId,at+1,100));assert.equal(request(p,at+1,M).allowed,false);
+ }
+});

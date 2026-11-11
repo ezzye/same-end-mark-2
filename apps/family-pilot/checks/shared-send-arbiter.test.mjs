@@ -13,7 +13,7 @@ test('essential precedes waiting optional while each channel preserves data then
 test('bounded optional handoff and synchronous chat report native send only',async()=>{
  const out=[],arbiter=createSharedSendArbiter(),native=channel('audio',out),clip=channel('clip',out),chat=channel('chat',out);native.bufferedAmount=2048;
  const a=arbiter.register(native,'p','essential'),b=arbiter.register(clip,'p','optional'),c=arbiter.register(chat,'p','essential');
- try{await assert.rejects(b.send(new Uint8Array(1025),()=>true),/unavailable/);const waiting=b.send(new Uint8Array([5]),()=>true);assert.deepEqual(out,[]);assert.equal(c.trySend('head',()=>true),true);assert.deepEqual(out,[['chat','head']]);native.bufferedAmount=0;await delay();await waiting;assert.deepEqual(out,[['chat','head'],['clip',5]]);chat.readyState='closed';assert.equal(c.trySend('late',()=>true),false)}finally{a.close();arbiter.close()}
+ try{await assert.rejects(b.send(new Uint8Array(1025),()=>true),/unavailable/);const waiting=b.send(new Uint8Array([5]),()=>true);await waiting;assert.deepEqual(out,[['clip',5]]);assert.equal(c.trySend('head',()=>true),true);assert.deepEqual(out,[['clip',5],['chat','head']]);chat.readyState='closed';assert.equal(c.trySend('late',()=>true),false)}finally{a.close();arbiter.close()}
 });
 test('peer fairness, stale jobs and session close release pending promises',async()=>{
  const out=[],arbiter=createSharedSendArbiter(),block=channel('block',out),p1=channel('p1',out),p2=channel('p2',out);block.bufferedAmount=65536;
@@ -65,4 +65,50 @@ test('combined pending plus native bytes cannot exceed explicit total cap',async
  const out=[],arbiter=createSharedSendArbiter(),block=channel('block',out),ch=channel('work',out);block.bufferedAmount=65536+256*1024+1024;
  const held=arbiter.register(block,'A','essential'),work=arbiter.register(ch,'A','essential');
  try{const jobs=Array.from({length:3},()=>work.send(new Uint8Array(65536),()=>true)),settled=Promise.allSettled(jobs);await assert.rejects(work.send(new Uint8Array(65536),()=>true),/unavailable/);arbiter.close();assert.ok((await settled).every(x=>x.status==='rejected'));assert.deepEqual(out,[])}finally{held.close();arbiter.close()}
+});
+
+test('optional native accounting is class-specific and control still sends with an essential backlog',async()=>{
+ const out=[],arbiter=createSharedSendArbiter(),essential=channel('essential',out),optional=channel('optional',out);essential.bufferedAmount=60*1024;
+ const a=arbiter.register(essential,'p','essential'),b=arbiter.register(optional,'p','optional');
+ try{await b.send(new Uint8Array(1024),()=>true);assert.equal(out[0][0],'optional');assert(a.trySend('control',()=>true));assert.equal(out[1][0],'essential')}finally{arbiter.close()}
+});
+
+test('sustained essential bytes give optional work a bounded opportunity while control keeps moving',async()=>{
+ const out=[],arbiter=createSharedSendArbiter(),block=channel('block',out),sound=channel('sound',out),clip=channel('clip',out);block.bufferedAmount=65536;
+ sound.send=value=>{out.push(['sound',value.byteLength]);sound.bufferedAmount+=value.byteLength};clip.send=value=>{out.push(['clip',value.byteLength]);clip.bufferedAmount+=value.byteLength};
+ const held=arbiter.register(block,'p','essential'),a=arbiter.register(sound,'p','essential'),b=arbiter.register(clip,'p','optional');
+ try{const essentials=Array.from({length:40},()=>a.send(new Uint8Array(1024),()=>true));const options=Array.from({length:4},()=>b.send(new Uint8Array(1024),()=>true));block.bufferedAmount=0;await delay();
+  const first=out.findIndex(x=>x[0]==='clip');assert(first>=0&&first<=16,`first optional after ${first} essential frames`);assert(out.slice(first+1).some(x=>x[0]==='sound'));assert.equal(clip.bufferedAmount,2048);assert(out.filter(x=>x[0]==='sound').length>=16);
+  clip.bufferedAmount=0;await delay();await Promise.all([...essentials,...options]);assert.equal(out.filter(x=>x[0]==='clip').length,4)
+ }finally{held.close();arbiter.close()}
+});
+test('optional class cap, global cap and revocation are enforced before handoff',async()=>{
+ const out=[],arbiter=createSharedSendArbiter(),audio=channel('audio',out),clip=channel('clip',out);audio.bufferedAmount=63*1024;clip.bufferedAmount=2048;
+ const a=arbiter.register(audio,'p','essential'),b=arbiter.register(clip,'p','optional');let valid=true;
+ try{const queued=b.send(new Uint8Array(1024),()=>valid);await delay();assert.deepEqual(out,[]);valid=false;clip.bufferedAmount=0;audio.bufferedAmount=0;await assert.rejects(queued,/current/);assert.deepEqual(out,[]);await b.send(new Uint8Array(1024),()=>true);assert.equal(out.length,1)}finally{a.close();arbiter.close()}
+});
+
+test('maximum essential frames and continuous optional work both get turns',async()=>{
+ const out=[],arbiter=createSharedSendArbiter(),block=channel('block',out),control=channel('control',out),clip=channel('clip',out);block.bufferedAmount=65536;
+ const held=arbiter.register(block,'p','essential'),a=arbiter.register(control,'p','essential'),b=arbiter.register(clip,'p','optional');
+ try{const essential=Array.from({length:3},()=>a.send(new Uint8Array(65536),()=>true));const optional=Array.from({length:8},()=>b.send(new Uint8Array(1024),()=>true));block.bufferedAmount=0;await delay();await Promise.all([...essential,...optional]);const kinds=out.map(x=>x[0]);assert.equal(kinds.filter(x=>x==='control').length,3);assert.equal(kinds.filter(x=>x==='clip').length,8);assert(kinds.indexOf('clip')<=1);assert(kinds.lastIndexOf('control')>kinds.indexOf('clip'))}finally{held.close();arbiter.close()}
+});
+
+function virtualQueueClock(){
+ const oldSet=globalThis.setTimeout,oldClear=globalThis.clearTimeout,oldNow=Date.now;let now=0,id=0;const timers=new Map();
+ globalThis.setTimeout=(fn,ms)=>{const key=++id;timers.set(key,{at:now+ms,fn});return key};globalThis.clearTimeout=key=>timers.delete(key);Date.now=()=>now;
+ return {step(ms=20){const end=now+ms;for(;;){const first=[...timers].filter(([,x])=>x.at<=end).sort((a,b)=>a[1].at-b[1].at)[0];if(!first)break;timers.delete(first[0]);now=first[1].at;first[1].fn()}now=end},restore(){globalThis.setTimeout=oldSet;globalThis.clearTimeout=oldClear;Date.now=oldNow}};
+}
+test('continuous optional refill yields enough partial drains for a 64 KiB essential frame',async()=>{
+ const clock=virtualQueueClock(),out=[],arbiter=createSharedSendArbiter(),audio=channel('audio',out),clip=channel('clip',out);audio.send=x=>{audio.bufferedAmount+=x.byteLength;out.push(['audio',x.byteLength])};clip.send=x=>{clip.bufferedAmount+=x.byteLength;out.push(['clip',x.byteLength])};const a=arbiter.register(audio,'p','essential'),b=arbiter.register(clip,'p','optional'),promises=[];
+ try{for(let i=0;i<20;i++)promises.push(b.send(new Uint8Array(1024),()=>true).catch(()=>{}));let sent=false;const control=a.send(new Uint8Array(65536),()=>true).then(()=>{sent=true});for(let i=0;i<8;i++){clip.bufferedAmount=Math.max(0,clip.bufferedAmount-1024);clock.step();await Promise.resolve();if(sent)break}assert(sent,'the essential head must get an empty global buffer');assert(out.filter(x=>x[0]==='clip').length>=2);assert.equal(out.filter(x=>x[0]==='audio').length,1);await control}finally{arbiter.close();await Promise.all(promises);clock.restore()}
+});
+test('repeated 64 KiB essential heads and optional refill both progress through partial drains',async()=>{
+ const clock=virtualQueueClock(),out=[],arbiter=createSharedSendArbiter(),audio=channel('audio',out),clip=channel('clip',out);audio.send=x=>{audio.bufferedAmount+=x.byteLength;out.push(['audio',x.byteLength])};clip.send=x=>{clip.bufferedAmount+=x.byteLength;out.push(['clip',x.byteLength])};const a=arbiter.register(audio,'p','essential'),b=arbiter.register(clip,'p','optional'),jobs=[];
+ try{for(let i=0;i<3;i++)jobs.push(a.send(new Uint8Array(65536),()=>true).catch(()=>{}));for(let i=0;i<10;i++)jobs.push(b.send(new Uint8Array(1024),()=>true).catch(()=>{}));for(let i=0;i<210;i++){audio.bufferedAmount=Math.max(0,audio.bufferedAmount-1024);clip.bufferedAmount=Math.max(0,clip.bufferedAmount-1024);clock.step();if(out.filter(x=>x[0]==='audio').length===3&&out.filter(x=>x[0]==='clip').length>=2)break}const kinds=out.map(x=>x[0]);assert.equal(kinds.filter(x=>x==='audio').length,3);assert(kinds.filter(x=>x==='clip').length>=2);assert(kinds.indexOf('clip')<kinds.lastIndexOf('audio'));assert(kinds.lastIndexOf('audio')<kinds.length-1||kinds.filter(x=>x==='clip').length>=2)}finally{arbiter.close();await Promise.all(jobs);clock.restore()}
+});
+
+test('revocation releases an essential drain reservation without sending revoked bytes',async()=>{
+ const clock=virtualQueueClock(),out=[],arbiter=createSharedSendArbiter(),audio=channel('audio',out),clip=channel('clip',out);audio.send=x=>{audio.bufferedAmount+=x.byteLength;out.push(['audio',x.byteLength])};clip.send=x=>{clip.bufferedAmount+=x.byteLength;out.push(['clip',x.byteLength])};const a=arbiter.register(audio,'p','essential'),b=arbiter.register(clip,'p','optional'),jobs=[];let current=true;
+ try{for(let i=0;i<5;i++)jobs.push(b.send(new Uint8Array(1024),()=>true).catch(()=>{}));const large=a.send(new Uint8Array(65536),()=>current);const rejected=assert.rejects(large,/current/);clip.bufferedAmount-=1024;clock.step();assert.equal(a.trySend('control',()=>true),false,'drain reservation blocks bypass');current=false;clip.bufferedAmount-=1024;clock.step();await rejected;assert.equal(out.filter(x=>x[0]==='audio').length,0);assert(out.filter(x=>x[0]==='clip').length>=4,'optional work resumes after revocation')}finally{arbiter.close();await Promise.all(jobs);clock.restore()}
 });

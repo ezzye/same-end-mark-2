@@ -26,7 +26,9 @@ async function inspectReadyAudio(chunks:Uint8Array[]):Promise<ClipReadyProof['au
 // A delayed or failed probe leaves a muted picture, never inferred audio.
 // A single bounded extension for a cold video probe with substantial, recent
 // peer-verified progress. Partial bytes do not train the delivery estimate.
-const VIDEO_PROBE_MAX_MS=60000, PROBE_MIN_BYTES=256*1024, PROBE_RECENT_MS=5000;
+// Automatic video remains bounded by five minutes overall and 45 seconds idle.
+// Legacy shorter probe contracts may still request their one bounded extension.
+const VIDEO_PROBE_MAX_MS=60000, PROBE_MIN_BYTES=256*1024, PROBE_RECENT_MS=5000, AUTO_TOTAL_MS=300000;
 
 /** A single owner for clip retrieval and playback. Downloads return fully verified clips. */
 export function createClipViewer(ctx:Context){
@@ -36,7 +38,7 @@ export function createClipViewer(ctx:Context){
  let focusManaged=false,focusKey:string|undefined,lastEndedFocusKey:string|undefined;
  const completedFocus=new Map<string,{clipId:string;replayId?:string}>(),departedFocus=new Set<string>();
  function forgetCompletedFor(id:string){for(const [key,item] of completedFocus)if(item.clipId===id){completedFocus.delete(key);departedFocus.delete(key)}if(lastEndedFocusKey&&!completedFocus.has(lastEndedFocusKey))lastEndedFocusKey=undefined}
- let epoch=0, enabled=false, mode:Mode='pictures', suspended=false, held=false, preservingAudioHold=false, automaticHeld=false, manualHold=false, paused=false, blocked=false, userPaused=false;
+ let epoch=0, enabled=false, mode:Mode='pictures', suspended=false, held=false, preservingAudioHold=false, manualHold=false, paused=false, blocked=false, userPaused=false;
  let active:{request:Request;abort:AbortController;local:boolean;reservationId?:number;idleTimer?:ReturnType<typeof setTimeout>;totalTimer?:ReturnType<typeof setTimeout>;expiryTimer?:ReturnType<typeof setTimeout>}|undefined, pending:Request|undefined, scheduled=false;
  let ready:{request:Request;card:ClipCard;signature:string;stamp:number;chunks:Uint8Array[];timer:ReturnType<typeof setTimeout>}|undefined;
  let current:{id:string;origin:'auto'|'manual';replay?:ReplayCue;presentation?:ReplayCue;url:string;programmeToken?:number;expires:number;timer:ReturnType<typeof setTimeout>;handlers:Array<[string,EventListener]>;promote:()=>void;canPromote:()=>boolean}|undefined;
@@ -165,7 +167,7 @@ export function createClipViewer(ctx:Context){
   const c=card(request.id);if(request.replay&&request.replay.expiresAtMs<=now()){pending=undefined;schedule();return}if(!c){pending=undefined;schedule();return}
   // Only after a held original attempt has settled, consider a separately
   // authenticated child. The room fences outstanding piece digests.
-  if(request.action==='auto'&&request.fallbackEligible&&!request.fallbackTried&&!automaticHeld&&request.transfer?.clipId===c.clipId){
+  if(request.action==='auto'&&request.fallbackEligible&&!request.fallbackTried&&request.transfer?.clipId===c.clipId){
    const candidate=ctx.fallbackChild?.(c.clipId);
    if(candidate&&'waitMs' in candidate){if(!budgetTimer)budgetTimer=setTimeout(()=>{budgetTimer=undefined;schedule()},candidate.waitMs);return}
    if(candidate){request.transfer=candidate;request.resumable=false;request.continuation=undefined;request.fallbackTried=true}
@@ -194,14 +196,6 @@ export function createClipViewer(ctx:Context){
   const representationValid=()=>!ctx.representationCurrent||ctx.representationCurrent(c.clipId,asset);
   if(!representationValid()){pending=undefined;say('This copy is no longer available. Choose the highlight again.');notify();return}
   const policy=request.action==='auto'?ctx.delivery?.():undefined;let reservationId:number|undefined,probeTimeoutMs:number|undefined,probeMaxTimeoutMs:number|undefined,probeDeadlineAtMs:number|undefined,probeMaxDeadlineAtMs:number|undefined;const wasLocal=ctx.has(asset.clipId);
-  if(request.action==='auto'&&automaticHeld&&!wasLocal){
-   // Rendering observes this viewer again. Emit only a state transition so a
-   // held remote clip cannot sustain a changed -> observe -> pump microtask loop.
-   if(automaticWait?.clipId!==c.clipId||automaticWait.reason!=='live-audio-critical'){
-    automaticWait={clipId:c.clipId,reason:'live-audio-critical',retryAtMs:Infinity};notify();
-   }
-   return;
-  }
   if(request.action==='auto'){
    if(request.fallbackTried&&!wasLocal&&ctx.canStageAsset?.(asset.clipId)===false){automaticWait={clipId:c.clipId,reason:'clip-memory',retryAtMs:mono()+5000};if(!budgetTimer)budgetTimer=setTimeout(()=>{budgetTimer=undefined;schedule()},5000);return}
    if(!request.replay&&consumed.has(c.clipId)){pending=undefined;return}
@@ -234,15 +228,15 @@ export function createClipViewer(ctx:Context){
   const probeExpired=()=>{
    if(request.action!=='auto'||!stillValid())return;
    if(probeDeadlineMs!==undefined&&elapsed(start)>=probeDeadlineMs&&!extendProbe()){timedOut('probe');return}
-   if(active?.abort===abort)active.totalTimer=setTimeout(probeExpired,Math.max(1,(probeDeadlineMs??300000)-elapsed(start)));
+   if(active?.abort===abort)active.totalTimer=setTimeout(probeExpired,Math.max(1,(probeDeadlineMs??AUTO_TOTAL_MS)-elapsed(start)));
   };
   const deadlineExceeded=()=>{
    if(probeDeadlineMs!==undefined&&elapsed(start)>=probeDeadlineMs&&!extendProbe()){timedOut('probe');return true}
-   if(elapsed(start)>=300000){timedOut('total');return true}
+   if(elapsed(start)>=AUTO_TOTAL_MS){timedOut('total');return true}
    if(elapsed(lastProgress)>=45000){timedOut('idle');return true}
    return false;
   };
-  if(request.action==='auto'){armIdle();active.totalTimer=probeDeadlineMs!==undefined?setTimeout(probeExpired,probeDeadlineMs):setTimeout(()=>timedOut('total'),300000)}
+  if(request.action==='auto'){armIdle();active.totalTimer=probeDeadlineMs!==undefined?setTimeout(probeExpired,probeDeadlineMs):setTimeout(()=>timedOut('total'),AUTO_TOTAL_MS)}
   const armExpiry=()=>{if(!active||active.abort!==abort)return;active.expiryTimer=setTimeout(()=>{if(active?.abort!==abort||stamp!==epoch||abort.signal.aborted)return;if(c.expiresAtMs>now()&&(!request.replay||request.replay.expiresAtMs>now())){armExpiry();return}abort.abort();progressTransfer='';showTransfer();say('Clip or replay expired before retrieval finished.')},Math.max(0,Math.min(c.expiresAtMs,request.replay?.expiresAtMs??c.expiresAtMs)-now()))};armExpiry();
   const progress=(p:ClipProgress)=>{if(!stillValid()||p.clipId!==asset.clipId||p.totalBytes!==asset.totalBytes||!Number.isSafeInteger(p.verifiedBytes)||p.verifiedBytes<=verified||p.verifiedBytes>asset.totalBytes||(p.source!=='peer'&&p.source!=='local'))return;
    if(request.action==='auto'&&deadlineExceeded())return;
@@ -341,24 +335,6 @@ export function createClipViewer(ctx:Context){
    }else{observe();schedule()}
    notify();
   },
-  setAutomaticHeld(value:boolean){
-   if(automaticHeld===value)return;automaticHeld=value;
-   if(value){
-    if(active?.request.action==='auto'&&!active.local){
-     // One bounded continuation may follow an actual audio-safety interrupt.
-     // It stays attached to this exact request and still needs healthy audio,
-     // origin settlement, a retained charge and the original probe deadlines.
-     const interrupted=active;
-     if(interrupted.request.transfer?.clipId===interrupted.request.id&&!interrupted.request.fallbackTried)interrupted.request.fallbackEligible=true;
-     const continuation=!interrupted.abort.signal.aborted&&interrupted.reservationId!==undefined?ctx.delivery?.().offerVideoContinuation(interrupted.reservationId,mono(),interrupted.request.id):undefined;
-     if(continuation)interrupted.request.continuation=continuation;
-     if(interrupted.request.resumable&&(!pending||pending.action==='auto')){if(pending&&pending.id!==interrupted.request.id)deferredAuto=pending;pending=interrupted.request}else if(!pending)pending=interrupted.request;
-     if(!interrupted.abort.signal.aborted)markAudioSafetyHold(interrupted.abort.signal);interrupted.abort.abort()
-    }
-    schedule();
-   }else{if(automaticWait?.reason==='live-audio-critical')automaticWait=undefined;observe();schedule()}
-   notify();
-  },
   focus(id:string|undefined,presentation?:ReplayCue,deliberate=true){
    if(!enabled||mode!=='highlights'||suspended||!ctx.current()||manualHold||userPaused||current?.origin==='manual'||active&&active.request.action!=='auto'||pending&&pending.action!=='auto')return;
    if(presentation&&(!id||presentation.clipId!==id||typeof presentation.id!=='string'||!presentation.id||presentation.id.length>256||!Number.isSafeInteger(presentation.issuedAtMs)||!Number.isSafeInteger(presentation.expiresAtMs)||presentation.issuedAtMs>now()+60000||presentation.expiresAtMs<=now()||presentation.expiresAtMs<=presentation.issuedAtMs||presentation.expiresAtMs-presentation.issuedAtMs>300000))return;
@@ -426,7 +402,7 @@ export function createClipViewer(ctx:Context){
   releaseManualHold(){manualHold=false;observe();schedule()},
   debugSnapshot(){
    const summarize=(r:Request|undefined)=>r?{clipId:r.id,action:r.action,replay:!!r.replay,...(r.transfer?{transferClipId:r.transfer.clipId}: {})}:null;
-   return {enabled,mode,suspended,held,automaticHeld,manualHold,paused,blocked,userPaused,manualIntent:manualHold||userPaused||current?.origin==='manual'||!!(active&&active.request.action!=='auto')||!!(pending&&pending.action!=='auto'),ownership:current?{origin:current.origin,clipId:current.id,phase:'playing' as const}:active?{origin:active.request.action==='auto'?'auto' as const:'manual' as const,clipId:active.request.id,phase:'fetching' as const}:null,pending:summarize(pending),deferredAuto:summarize(deferredAuto),active:active?{...summarize(active.request)!,local:active.local,aborted:active.abort.signal.aborted}:null,ready:ready?{clipId:ready.request.id,action:ready.request.action}:null,current:current?{clipId:current.id,origin:current.origin}:null,automaticWait:pending?.action==='auto'&&pending.id===automaticWait?.clipId?{clipId:automaticWait.clipId,reason:automaticWait.reason,retryAtMs:Number.isFinite(automaticWait.retryAtMs)?automaticWait.retryAtMs:null}:null,seenCount:seen.size,consumedCount:consumed.size,failedCount:failed.size,scheduled};
+   return {enabled,mode,suspended,held,manualHold,paused,blocked,userPaused,manualIntent:manualHold||userPaused||current?.origin==='manual'||!!(active&&active.request.action!=='auto')||!!(pending&&pending.action!=='auto'),ownership:current?{origin:current.origin,clipId:current.id,phase:'playing' as const}:active?{origin:active.request.action==='auto'?'auto' as const:'manual' as const,clipId:active.request.id,phase:'fetching' as const}:null,pending:summarize(pending),deferredAuto:summarize(deferredAuto),active:active?{...summarize(active.request)!,local:active.local,aborted:active.abort.signal.aborted}:null,ready:ready?{clipId:ready.request.id,action:ready.request.action}:null,current:current?{clipId:current.id,origin:current.origin}:null,automaticWait:pending?.action==='auto'&&pending.id===automaticWait?.clipId?{clipId:automaticWait.clipId,reason:automaticWait.reason,retryAtMs:Number.isFinite(automaticWait.retryAtMs)?automaticWait.retryAtMs:null}:null,seenCount:seen.size,consumedCount:consumed.size,failedCount:failed.size,scheduled};
   },
   get held(){return held},
   request, replay, resume, observe, wakeAutomatic(){schedule()}, get readyAutomatic(){return !!ready}, clearTransfer(){progressTransfer='';lastTransfer='';showTransfer()},

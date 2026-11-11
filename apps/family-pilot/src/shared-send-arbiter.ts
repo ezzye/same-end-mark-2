@@ -44,8 +44,12 @@ export function createSharedSendArbiter(): SharedSendArbiter {
   const lastChannel = new Map<string, Entry>();
   // Native bytes on a retired channel cannot be proved delivered. Keep their
   // last known upper bound for this whole session, including channel churn.
-  let closed = false, count = 0, pending = 0, retiredNative = 0;
+  let closed = false, count = 0, pending = 0, retiredNative = 0, essentialBytes = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  // Once optional traffic has used its turn, let one waiting essential head
+  // drain enough native space to fit. Otherwise 1 KiB refills can indefinitely
+  // prevent a 64 KiB head from ever seeing an empty global buffer.
+  let essentialDrain: Entry | undefined;
 
   function nativeBytes(): number {
     let total = 0;
@@ -61,6 +65,17 @@ export function createSharedSendArbiter(): SharedSendArbiter {
       // Unknown native backlog must never be treated as spare capacity.
       return Infinity;
     }
+  }
+  function optionalNativeBytes(): number {
+    let total = 0;
+    try {
+      for (const entry of entries) if (entry.kind === 'optional') {
+        const amount = entry.channel.bufferedAmount;
+        if (!Number.isFinite(amount) || amount < 0) return Infinity;
+        total += Math.max(amount, entry.channel.readyState === 'open' ? 0 : entry.lastNative);
+      }
+      return total;
+    } catch { return Infinity; }
   }
   function isCurrent(entry: Entry, job: Job): boolean {
     return !closed && !entry.closed && entry.channel.readyState === 'open' && job.current();
@@ -105,12 +120,24 @@ export function createSharedSendArbiter(): SharedSendArbiter {
   function pump() {
     if (closed) return;
     drainStale();
+    if (essentialDrain && (essentialDrain.closed || !entries.has(essentialDrain) || !essentialDrain.queue.length)) essentialDrain = undefined;
     let rounds = 0;
     while (count && rounds++ < MAX_JOBS) {
       const used = nativeBytes();
       if (!Number.isFinite(used) || !Number.isFinite(retiredNative) || used + retiredNative + pending > MAX_TOTAL) break;
-      const essentialWaiting = [...entries].some(entry => entry.kind === 'essential' && entry.queue.length > 0);
-      const entry = essentialWaiting ? choose('essential', MAX_NATIVE - used) : choose('optional', MAX_OPTIONAL_NATIVE - used);
+      const optionalWaiting = [...entries].some(entry => entry.kind === 'optional' && entry.queue.length > 0);
+      const optionalUsed = optionalNativeBytes();
+      if (!Number.isFinite(optionalUsed)) break;
+      // A byte-weighted opportunity after 16 KiB of essential traffic. Reserve
+      // one optional frame when its turn is due, then allow a blocked essential
+      // head to drain the global native budget. This is not network QoS.
+      const optional = choose('optional', Math.min(MAX_NATIVE-used, MAX_OPTIONAL_NATIVE-optionalUsed));
+      const reserve = optionalWaiting && essentialBytes >= 16*1024 && !optional && optionalUsed < MAX_OPTIONAL_NATIVE ? OPTIONAL_FRAME : 0;
+      const essential = choose('essential', MAX_NATIVE-used-reserve);
+      const demand = choose('essential', MAX_NATIVE);
+      const entry = essentialDrain
+        ? (essentialDrain.queue[0].bytes <= MAX_NATIVE-used ? essentialDrain : undefined)
+        : optional && (essentialBytes >= 16*1024 || !essential) ? optional : essential;
       if (!entry) break;
       const job = entry.queue[0];
       remove(entry, job);
@@ -118,6 +145,9 @@ export function createSharedSendArbiter(): SharedSendArbiter {
         if (!isCurrent(entry, job)) throw Error('send no longer current');
         sendNative(entry.channel, job.payload);
         entry.lastNative += job.bytes;
+        if (entry === essentialDrain) essentialDrain = undefined;
+        if (entry.kind === 'optional' && demand && demand.queue.length && demand.queue[0].bytes > MAX_NATIVE-used-job.bytes) essentialDrain = demand;
+        essentialBytes = entry.kind === 'essential' ? Math.min(16*1024, essentialBytes + job.bytes) : 0;
         lastPeer[entry.kind] = entry.peer;
         lastChannel.set(`${entry.kind}:${entry.peer}`, entry);
         job.resolve();
@@ -141,6 +171,7 @@ export function createSharedSendArbiter(): SharedSendArbiter {
       const close = () => {
         if (entry.closed) return;
         entry.closed = true;
+        if (essentialDrain === entry) essentialDrain = undefined;
         for (const job of [...entry.queue]) rejectJob(entry, job, 'sender channel closed');
         try {
           const observed = entry.channel.bufferedAmount;
@@ -173,14 +204,15 @@ export function createSharedSendArbiter(): SharedSendArbiter {
         },
         trySend(payload, isStillCurrent) {
           const n = bytes(payload);
-          if (closed || entry.closed || entry.queue.length ||
+          if (closed || entry.closed || essentialDrain || entry.queue.length ||
               !Number.isSafeInteger(n) || n <= 0 || n > ESSENTIAL_FRAME || kind !== 'essential') return false;
           try {
             const buffered = nativeBytes();
             if (!isStillCurrent() || channel.readyState !== 'open' || !Number.isFinite(buffered) ||
-                buffered + n > MAX_NATIVE || pending + buffered + retiredNative + n > MAX_TOTAL) return false;
+                buffered + n > MAX_NATIVE - (essentialBytes >= 16*1024 && [...entries].some(e => e.kind === 'optional' && e.queue.length) && optionalNativeBytes() < MAX_OPTIONAL_NATIVE ? OPTIONAL_FRAME : 0) || pending + buffered + retiredNative + n > MAX_TOTAL) return false;
             sendNative(channel, payload);
             entry.lastNative += n;
+            essentialBytes = Math.min(16*1024, essentialBytes + n);
             return true;
           } catch { return false; }
         }

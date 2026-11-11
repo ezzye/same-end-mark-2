@@ -689,7 +689,7 @@ function syncProgrammeLive() {
   if (required) roomDelivery.current.setLiveAudio({required: true, atMs: at, bufferSeconds: status?.bufferSeconds ?? 0,
    switching: protectTransition, stalled: !!status?.stalled || !recording || !!status?.positionExpired || !!status?.joiningLatest || status?.state === 'error', ...(cost ? {renditionCost: cost} : {})});
   else roomDelivery.current.setLiveAudio({required: false});
-  viewer.setAutomaticHeld(protectTransition || roomDelivery.current.liveAudioHealth(at).critical);
+  
   modern?.setProgrammeIntent(deriveProgrammeAudioIntent(programme.state, streamSoundEnabled));
   const buffered = status?.native?.buffered ?? [];
   const usableGraph = !modernDetails || modernDetails.transition !== 'unknown' && modernDetails.control.automationKnown;
@@ -1668,7 +1668,7 @@ async function leave(preserveFeed=false,deleteDisk=false,keepStory=false){
  try{if(retainedSettlement)await retainedSettlement;}catch(error){leaving=false;throw error;}
  if(!preserveFeed){const oldArchive=archiveController;if(deleteDisk){const result=await oldArchive?.delete();if(oldArchive&&result!=='deleted')message('Could not delete this room’s saved programme audio.',true)}else await oldArchive?.close();if(archiveController===oldArchive){archiveController=undefined;archiveScope=undefined;archiveStore=undefined}archiveMissing=false}
  if(!preserveFeed||!oldRetained){if(retainedAudio!==oldRetained||retainedOwner!==oldOwner)throw Error('Retained source changed during leave');if(oldOwner)oldOwner.active=false;retainedOwner=undefined;retainedAudio=undefined;adaptiveRetainedAudio=undefined;retainedHead=undefined;}
- const oldLiveRoom=liveAudioRoom,oldLiveViewer=liveAudioViewer,oldModern=modernAudio;void audioSlot.cancel();liveAudioRoom=undefined;liveAudioViewer=undefined;modernAudio=undefined;oldLiveViewer?.close();if(oldModern)void oldModern.close();oldLiveRoom?.close();audioPolicy=undefined;audioControlCost.reset();lastActiveAudioProfile=undefined;lastAudioQualityDecision=undefined;policyAudioEpoch=null;roomDelivery.current.setLiveAudio({required:false});viewer.setAutomaticHeld(false);if(preserveFeed){programmePositions.detach();}else{retainedSourceSeen=false;programmePositions.clear();programme.reset();explicitProgrammePause=false;recordingClocks.clear();activeRecordingId=undefined;audioInterrupted=false;scoreReceipt=undefined}
+ const oldLiveRoom=liveAudioRoom,oldLiveViewer=liveAudioViewer,oldModern=modernAudio;void audioSlot.cancel();liveAudioRoom=undefined;liveAudioViewer=undefined;modernAudio=undefined;oldLiveViewer?.close();if(oldModern)void oldModern.close();oldLiveRoom?.close();audioPolicy=undefined;audioControlCost.reset();lastActiveAudioProfile=undefined;lastAudioQualityDecision=undefined;policyAudioEpoch=null;roomDelivery.current.setLiveAudio({required:false});if(preserveFeed){programmePositions.detach();}else{retainedSourceSeen=false;programmePositions.clear();programme.reset();explicitProgrammePause=false;recordingClocks.clear();activeRecordingId=undefined;audioInterrupted=false;scoreReceipt=undefined}
  if(!keepMoments){storyConnection.stop();storyOwner=undefined;chatRoomExpiresAt=0;chatRoomDeadlineMono=0;}
  const retainedSource=keepMoments?transcriptSource:undefined;
  document.body?.classList?.remove('room-story');
@@ -1855,7 +1855,7 @@ try{
   audioPolicy?.resetPath();audioControlCost.reset();const currentType=connection.type;
   const changed=!!previousType&&!!currentType&&previousType!=='unknown'&&currentType!=='unknown'&&previousType!==currentType;
   previousType=currentType;
-  if(changed&&roomProfile===CHAT_ROOM_PROFILE){audioPolicy?.resetPath();lastAudioQualityDecision=undefined;audioControlCost.reset();roomDelivery.current.resetLiveAudio();viewer.setAutomaticHeld(roomDelivery.current.liveAudioHealth(performance.now()).critical);for(const id of chatReady)liveAudioRoom?.newPath(id)}
+  if(changed&&roomProfile===CHAT_ROOM_PROFILE){audioPolicy?.resetPath();lastAudioQualityDecision=undefined;audioControlCost.reset();roomDelivery.current.resetLiveAudio();for(const id of chatReady)liveAudioRoom?.newPath(id)}
   if(changed||(roomProfile!==CHAT_ROOM_PROFILE&&!hasUsablePeer()))scheduleRecovery();
  });
 }catch{/* Optional browser hint; socket and peer loss remain available. */}

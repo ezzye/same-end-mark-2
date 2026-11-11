@@ -95,12 +95,12 @@ test('a progressing automatic clip survives hold, a newer arrival and reconnect 
  const h=fixture();try{
   h.cards.splice(1);h.viewer.start('highlights');await settle();assert.deepEqual(h.calls.map(c=>c.id),['first']);
   h.calls[0].progress({clipId:'first',verifiedBytes:100,totalBytes:1024,source:'peer',remoteVerifiedBytes:100});
-  h.cards.push({clipId:'newest',issuedAtMs:10,totalBytes:1024,expiresAtMs:100000,manifest:{lengthBytes:100}});h.viewer.observe();h.viewer.setAutomaticHeld(true);h.viewer.suspend();h.calls[0].reject(new DOMException('reconnect','AbortError'));await settle();h.viewer.reattach();h.viewer.setAutomaticHeld(false);await settle();
+  h.cards.push({clipId:'newest',issuedAtMs:10,totalBytes:1024,expiresAtMs:100000,manifest:{lengthBytes:100}});h.viewer.observe();h.viewer.suspend();h.calls[0].reject(new DOMException('reconnect','AbortError'));await settle();h.viewer.reattach();await settle();
   assert.deepEqual(h.calls.map(c=>c.id),['first','first']);h.calls[1].resolve([Uint8Array.of(1)]);await settle();h.video.ended=true;h.video.dispatchEvent(new Event('ended'));await settle();assert.deepEqual(h.calls.map(c=>c.id),['first','first','newest']);
  }finally{h.close()}
 });
 
 
 for(const cause of ['expiry','unavailable'])test(`a ${cause} resumed clip yields to an available newer clip`,async()=>{
- const h=fixture();try{h.cards.splice(1);h.viewer.start('highlights');await settle();h.calls[0].progress({clipId:'first',verifiedBytes:100,totalBytes:1024,source:'peer',remoteVerifiedBytes:100});h.cards.push({clipId:'newest',issuedAtMs:10,totalBytes:1024,expiresAtMs:100000,manifest:{lengthBytes:100}});h.viewer.observe();h.viewer.setAutomaticHeld(true);h.calls[0].reject(new DOMException('held','AbortError'));await settle();if(cause==='expiry')h.resumable=false;else h.unavailable.add('first');h.viewer.setAutomaticHeld(false);await settle();assert.deepEqual(h.calls.map(c=>c.id),['first','newest']);}finally{h.close()}
+ const h=fixture();try{h.cards.splice(1);h.viewer.start('highlights');await settle();h.calls[0].progress({clipId:'first',verifiedBytes:100,totalBytes:1024,source:'peer',remoteVerifiedBytes:100});h.cards.push({clipId:'newest',issuedAtMs:10,totalBytes:1024,expiresAtMs:100000,manifest:{lengthBytes:100}});h.viewer.observe();h.calls[0].reject(new DOMException('held','AbortError'));await settle();if(cause==='expiry')h.resumable=false;else h.unavailable.add('first');await settle();assert.deepEqual(h.calls.map(c=>c.id),['first','newest']);}finally{h.close()}
 });
