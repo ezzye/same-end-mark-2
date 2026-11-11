@@ -410,27 +410,29 @@ test('explicit Resume stream releases a stopped manual audio hold',async()=>{
 test('fullscreen aliases share sound and live navigation state',async()=>{
  const f=await fixture(),video=f.elements('clip-player');f.api.connect();video.duration=30;video.currentTime=0;video.seekable={length:1,start:()=>0,end:()=>30};const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];
  f.api.request('id','play');await tick();f.elements('video-sound').onclick();assert.equal(f.elements('stream-sound').getAttribute('aria-pressed'),'true');assert.equal(f.elements('video-sound').getAttribute('aria-pressed'),'true');assert.equal(f.elements('video-back-live').hidden,true);
- for(const id of ['stream-sound','video-sound','audio-sound'])assert.equal(f.elements(id).textContent,'Mute live sound');
+ for(const id of ['stream-sound','video-sound','audio-sound'])assert.equal(f.elements(id).textContent,'Mute sound');
  assert.equal(video.muted,true);
 });
 
 test('sound aliases name paused earlier audio and do not resume it when toggled',async()=>{
- const f=await fixture(),state=globalThis.__clip,audio=f.elements('clip-audio-player');f.api.connect();
+ const f=await fixture(),state=globalThis.__clip,audio=f.elements('clip-audio-player');f.api.connect();f.api.setRole('viewer');
  audio.duration=30;audio.seekable={length:1,start:()=>0,end:()=>30};
  const asset={clipId:'sound',durationMs:30000,signature:'a',issuedAtMs:Date.now(),expiresAtMs:Date.now()+60000,audioDescriptor:{lengthBytes:3}};
  state.assets.list=()=>[asset];state.assets.has=()=>true;state.assets.download=async()=>Uint8Array.of(1,2,3);
  f.elements('watch-start').onclick();
  f.api.audioPlayer.select('sound');await tick();await tick();audio.currentTime=8;
  assert.equal(f.api.programme().owner,'audio');
- for(const id of ['stream-sound','video-sound','audio-sound'])assert.match(f.elements(id).textContent,/earlier audio$/);
- assert.match(f.elements('video-sound-note').textContent,/selected audio clip/);
+ f.api.renderProgramme();assert.match(f.elements('programme-state').textContent,/muted/i);
+ audio.currentSrc=audio.src;audio.readyState=4;audio.playbackRate=1;audio.volume=1;audio.ended=false;audio.seeking=false;f.elements('stream-sound').onclick();audio.dispatchEvent(new Event('playing'));audio.currentTime=9;audio.dispatchEvent(new Event('timeupdate'));assert.match(f.elements('programme-state').textContent,/Earlier audio playing/);audio.dispatchEvent(new Event('waiting'));assert.match(f.elements('programme-state').textContent,/not currently playing/);if(process.env.SAME_END_ORIENTATION_EVIDENCE)console.log('ORIENTATION_EARLIER_WAIT_JSON '+JSON.stringify({state:f.elements('programme-state').textContent}));
+ for(const id of ['stream-sound','video-sound','audio-sound'])assert.match(f.elements(id).textContent,/^(Enable|Mute) sound$/);
+ assert.match(f.elements('video-sound-note').textContent,/earlier audio/);
  f.elements('watch-stop').onclick();const source=audio.src;
  f.elements('audio-sound').onclick();
- assert.equal(f.api.programme().intent,'paused');assert.equal(audio.paused,true);assert.equal(audio.currentTime,8);assert.equal(audio.src,source);
- for(const id of ['stream-sound','video-sound','audio-sound'])assert.match(f.elements(id).textContent,/earlier audio$/);
+ assert.equal(f.api.programme().intent,'paused');assert.equal(audio.paused,true);assert.equal(audio.currentTime,9);assert.equal(audio.src,source);
+ for(const id of ['stream-sound','video-sound','audio-sound'])assert.match(f.elements(id).textContent,/^(Enable|Mute) sound$/);
  f.elements('programme-back-live').onclick();await tick();
- for(const id of ['stream-sound','video-sound','audio-sound'])assert.match(f.elements(id).textContent,/live sound$/);
- assert.match(f.elements('video-sound-note').textContent,/change live sound/);
+ for(const id of ['stream-sound','video-sound','audio-sound'])assert.match(f.elements(id).textContent,/^(Enable|Mute) sound$/);
+ assert.match(f.elements('video-sound-note').textContent,/whole stream/);
 });
 
 test('failed playback reports unavailable rather than finished',async()=>{
@@ -442,12 +444,13 @@ test('verified end plays remaining tail, reports consumed sound and recovers on 
  const f=await fixture(),element=f.elements('programme-live-audio');f.api.connect();let plays=0,joins=0;
  let state={epochId:'epoch-A',positionExpired:false,joiningLatest:false,sourceState:'ended',state:'ending',recordingId:'epoch-A',receivedEdgeMs:3000,stalled:false,bufferSeconds:1,startReady:true,native:{state:'ending',buffered:[[0,3]]}};
  const audio={status:()=>state,rejoin(){joins++;return true},pause(){element.paused=true},play(){plays++;element.paused=false;return Promise.resolve()},close(){}};const room={currentHead:()=>({}),close(){}};
- element.readyState=4;f.api.setLiveAudioHarness(audio,room);f.elements('programme-back-live').onclick();await tick();f.api.renderProgramme();assert.equal(plays,1);assert.match(f.elements('programme-state').textContent,/Final shared sound playing/);assert.equal(f.elements('programme-back-live').disabled,false);assert.equal(f.elements('programme-back-live').textContent,'Back to final sound');
+ element.readyState=4;f.api.setLiveAudioHarness(audio,room);f.elements('programme-back-live').onclick();await tick();f.api.renderProgramme();assert.equal(plays,1);assert.match(f.elements('programme-state').textContent,/sound is muted/);assert.equal(f.elements('programme-back-live').disabled,false);assert.equal(f.elements('programme-back-live').textContent,'Back to final sound');
+ element.src='blob:source';element.currentSrc=element.src;element.playbackRate=1;element.currentTime=0;element.volume=1;element.seeking=false;element.ended=false;state={...state,native:{...state.native,state:'playing'}};f.elements('stream-sound').onclick();element.dispatchEvent(new Event('playing'));element.currentTime=1;element.dispatchEvent(new Event('timeupdate'));assert.match(f.elements('programme-state').textContent,/final shared sound continues/i);element.dispatchEvent(new Event('stalled'));assert.match(f.elements('programme-state').textContent,/not currently playing/i);if(process.env.SAME_END_ORIENTATION_EVIDENCE)console.log('ORIENTATION_TAIL_STALL_JSON '+JSON.stringify({state:f.elements('programme-state').textContent}));
  state={...state,state:'ended',bufferSeconds:0,startReady:false,native:{state:'ended',buffered:[[0,3]]}};f.api.syncProgrammeLive();f.api.renderProgramme();assert.equal(f.elements('programme-state').textContent,'Shared sound has ended.');for(const id of ['programme-back-live','video-back-live','audio-back-live'])assert.equal(f.elements(id).disabled,true);assert.match(f.elements('programme-live-note').textContent,/has ended/);f.elements('programme-back-live').onclick();f.elements('programme-back-live').onclick();assert.equal(plays,1);assert.equal(joins,0);
  state={...state,epochId:'epoch-B',sourceState:'running',state:'ready',recordingId:'epoch-B',bufferSeconds:2,startReady:true,native:{state:'ready',buffered:[[0,3]]}};f.api.syncProgrammeLive();await tick();f.api.renderProgramme();assert.equal(f.elements('programme-back-live').disabled,false);assert.equal(plays,2);
 });
 test('terminal pending tail is not marked consumed, and pause and highlight intent retain precedence',async()=>{
- const f=await fixture();f.api.connect();let livePlays=0;let state={epochId:'epoch',positionExpired:false,joiningLatest:false,sourceState:'ended',state:'waiting',recordingId:null,receivedEdgeMs:null,stalled:false,bufferSeconds:0,startReady:false,native:undefined};const audio={status:()=>state,rejoin(){return true},pause(){},play(){livePlays++;return Promise.resolve()},close(){}};f.api.setLiveAudioHarness(audio,{currentHead:()=>({}),close(){}});f.api.renderProgramme();assert.notEqual(f.elements('programme-state').textContent,'Shared sound has ended.');assert.equal(f.elements('programme-back-live').disabled,false);assert.equal(f.elements('programme-back-live').textContent,'Back to stream');
+ const f=await fixture();f.api.connect();let livePlays=0;let state={epochId:'epoch',positionExpired:false,joiningLatest:false,sourceState:'ended',state:'waiting',recordingId:null,receivedEdgeMs:null,stalled:false,bufferSeconds:0,startReady:false,native:undefined};const audio={status:()=>state,rejoin(){return true},pause(){},play(){livePlays++;return Promise.resolve()},close(){}};f.api.setLiveAudioHarness(audio,{currentHead:()=>({}),close(){}});f.api.renderProgramme();assert.notEqual(f.elements('programme-state').textContent,'Shared sound has ended.');assert.equal(f.elements('programme-back-live').disabled,false);assert.equal(f.elements('programme-back-live').textContent,'Back to sound');
  state={...state,state:'ended',native:{state:'ended',buffered:[[0,1]]}};f.api.syncProgrammeLive();f.api.renderProgramme();assert.equal(f.elements('programme-state').textContent,'Paused on this device');const p=f.api.programmer();p.resume();const token=p.selectClip('video','earlier','manual');p.clipReady(token);await tick();f.api.renderProgramme();assert.equal(f.elements('programme-state').textContent,'Earlier video ready · waiting for playback');assert.equal(f.elements('clip-player').paused,false);assert.equal(f.elements('programme-back-live').disabled,false);assert.equal(f.elements('programme-back-live').textContent,'Back to stream');f.elements('programme-back-live').onclick();await tick();f.api.renderProgramme();assert.equal(f.api.programme().selection,undefined);assert.equal(f.elements('clip-player').paused,true);assert.equal(livePlays,0);assert.equal(f.elements('programme-state').textContent,'Shared sound has ended.');assert.equal(f.elements('programme-back-live').disabled,true);
 });
 
@@ -470,7 +473,7 @@ test('video status follows the next native playing event after a highlight ends'
  f.elements('watch-pause-current').onclick();await tick();assert.match(f.elements('watch-status').textContent,/paused/i);video.play=()=>{video.paused=false;return Promise.resolve()};f.elements('watch-resume').onclick();await tick();assert.doesNotMatch(f.elements('watch-status').textContent,/playing/i);video.currentSrc=video.src;video.dispatchEvent(new Event('playing'));assert.match(f.elements('watch-status').textContent,/playing/i);
 });
 
-test('blocked video start reports permission rather than playing',async()=>{const f=await fixture(),video=f.elements('clip-player');f.api.connect();f.api.setRole('viewer');video.play=()=>Promise.reject(Error('blocked'));const p=f.api.programmer();p.resume();const token=p.selectClip('video','blocked','manual');p.clipReady(token);for(let i=0;i<20&&!f.api.programme().visual.blocked;i++)await tick();assert.equal(f.api.programme().visual.blocked,true);assert.match(f.elements('watch-status').textContent,/permission/i);assert.doesNotMatch(f.elements('watch-status').textContent,/playing/i)});
+test('blocked video start reports permission rather than playing',async()=>{const f=await fixture(),video=f.elements('clip-player');f.api.connect();f.api.setRole('viewer');video.play=()=>Promise.reject(Error('blocked'));const p=f.api.programmer();p.resume();const token=p.selectClip('video','blocked','manual');p.clipReady(token);for(let i=0;i<20&&!f.api.programme().visual.blocked;i++)await tick();assert.equal(f.api.programme().visual.blocked,true);assert.match(f.elements('watch-status').textContent,/permission/i);assert.match(f.elements('programme-state').textContent,/playback blocked/i);assert.doesNotMatch(f.elements('watch-status').textContent,/playing/i);await tick();if(process.env.SAME_END_ORIENTATION_EVIDENCE)console.log('ORIENTATION_BLOCKED_JSON '+JSON.stringify({state:f.elements('programme-state').textContent,control:f.elements('stream-sound').textContent,note:f.elements('stream-sound-note').textContent,badge:f.elements('programme-orientation').dataset.sound}))});
 
 test('irrelevant late media events cannot clear current video status',async()=>{
  const f=await fixture(),video=f.elements('clip-player'),p=f.api.programmer();f.api.connect();f.api.setRole('viewer');video.play=()=>{video.paused=false;return Promise.resolve()};p.resume();let token=p.selectClip('video','a','manual');video.src='blob:a';p.clipReady(token);await tick();video.currentSrc=video.src;video.readyState=4;video.dispatchEvent(new Event('playing'));
@@ -615,4 +618,27 @@ test('all modern transition phases hold the shared optional policy without rendi
   const state={recordingId:'parent',epochId:'quality-epoch',profile:'aac48mono',transition,sourceState:'running',state:'playing',bufferSeconds:4,startReady:true,returnReady:true,stalled:false,native:{state:'playing',buffered:[[0,4]],currentTime:0},control:{muted:false,volume:1,automationKnown:true,contextState:'running'}};
   f.api.setModernAudioHarness(state,{currentHead:()=>({state:'running'}),close(){}});assert.equal(f.api.delivery().critical,true,transition);assert.equal(f.api.delivery().reason,'live-audio-switching',transition);
  }
+});
+
+// Rendered DOM text from synthetic media states; this is not human listening evidence.
+test('orientation reports recorded clip, global mute and pending playback from app DOM',async()=>{
+ const f=await fixture(),video=f.elements('clip-player'),p=f.api.programmer(),gate=defer();f.api.connect();f.api.setRole('viewer');
+ const captured={};const capture=name=>captured[name]={state:f.elements('programme-state').textContent,control:f.elements('stream-sound').textContent,note:f.elements('stream-sound-note').textContent,badge:f.elements('programme-orientation').dataset.sound,back:f.elements('programme-back-live').textContent,backNote:f.elements('programme-live-note').textContent};
+ video.src='blob:clip';video.currentSrc=video.src;video.readyState=4;video.volume=1;video.playbackRate=1;video.currentTime=0;
+ video.play=()=>{video.paused=false;return gate.promise};p.resume();const token=p.selectClip('video','orientation','manual',{sound:'recorded',hasVerifiedAudio:true});p.clipReady(token);
+ await tick();f.api.renderProgramme();await tick();capture('pending');assert.doesNotMatch(f.elements('programme-state').textContent,/clip sound playing/);
+ f.elements('stream-sound').onclick();gate.resolve();await tick();video.dispatchEvent(new Event('playing'));video.currentTime=1;video.dispatchEvent(new Event('timeupdate'));await tick();f.api.renderProgramme();
+ capture('playing');assert.match(f.elements('programme-state').textContent,/clip sound playing/);assert.equal(f.elements('programme-orientation').dataset.sound,'clip');
+ video.dispatchEvent(new Event('stalled'));assert.match(f.elements('programme-state').textContent,/clip sound is not currently playing/);assert.notEqual(f.elements('programme-orientation').dataset.sound,'clip');video.currentTime=2;video.dispatchEvent(new Event('timeupdate'));
+ assert.equal(f.elements('stream-sound').textContent,'Mute sound');assert.equal(f.elements('video-sound').textContent,'Mute sound');assert.match(f.elements('stream-sound-note').textContent,/whole stream/);
+ f.elements('video-sound').onclick();await tick();f.api.renderProgramme();capture('muted');assert.match(f.elements('programme-state').textContent,/sound is muted/);assert.notEqual(f.elements('programme-orientation').dataset.sound,'clip');assert.equal(f.elements('audio-sound').textContent,'Enable sound');
+ f.elements('watch-stop').onclick();f.api.renderProgramme();await tick();capture('paused');assert.match(f.elements('programme-state').textContent,/paused/i);
+ if(process.env.SAME_END_ORIENTATION_EVIDENCE)console.log('ORIENTATION_DOM_JSON '+JSON.stringify(captured));
+});
+
+test('rendered return wording follows retained and legacy implementations',async()=>{
+ const f=await fixture();f.api.connect();f.api.setRole('viewer');f.api.renderProgramme();
+ assert.match(f.elements('programme-live-note').textContent,/jump ahead/);
+ const bridge={status:()=>({begun:true,closed:false,failed:null,identity:{recordingId:'r',epochId:'e',profile:'aac96'},receiver:{phase:'awaiting-media',detail:'',ledger:{recordingId:'r',cursor:0,receivedEdge:12}},playback:{phase:'paused',positioned:true,sourceCurrentTime:0,native:{state:'paused',currentTime:0,buffered:[[0,12]]}}}),setMuted(){},pause(){},close:async()=>{},tick(){}};
+ f.api.setRetainedHarness(bridge);f.api.renderProgramme();assert.match(f.elements('programme-live-note').textContent,/saved sound position/);assert.doesNotMatch(f.elements('programme-live-note').textContent,/jump/);
 });
