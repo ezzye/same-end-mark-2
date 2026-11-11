@@ -605,3 +605,7 @@ current ownership, waveform continuity or hearing. An independent observer
 must associate the exact recording, generation and elements with actual DOM
 end, rate and first-playing events. Modeled tests compare enabled and disabled
 call counts and handover order; native profile qualification remains separate.
+
+## Owner priority update, 11 November 2026
+
+The owner subsequently prioritised completed delayed clips over strict live freshness. A ready recorded clip must not be blocked indefinitely by an unavailable live baseline or a reservation that cannot be made. The revised path must still verify silencing, commit any final heard position, preserve manual intent and allow only one audible owner. This note does not erase the earlier preservation evidence or establish that the revised path is implemented. See [ADR 052](052-ready-clips-before-live-freshness.md).

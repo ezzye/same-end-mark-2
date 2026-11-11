@@ -1,3 +1,6 @@
+// Historical policy scenario: see docs/ready-first-clips.md.
+import {requireLegacyAudioPolicy} from './legacy-audio-policy.mjs';
+await requireLegacyAudioPolicy();
 // Guarded local shared-link acceptance driver; requires an independent review receipt.
 // Based on SHA256 43c583f86737b7f8f01829f10aa155a9a943eeaf4f843d299e81110c902623ec
 // REVIEW-ONLY driver. Root must pin the built checkout and browser and supply its

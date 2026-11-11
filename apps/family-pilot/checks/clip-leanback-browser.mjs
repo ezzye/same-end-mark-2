@@ -1,3 +1,6 @@
+// Historical policy scenario: see docs/ready-first-clips.md.
+import {requireLegacyAudioPolicy} from './legacy-audio-policy.mjs';
+await requireLegacyAudioPolicy();
 import {readBrowserRenditionCode,allowedRenditionCodeRequest} from './rendition-browser-assets.mjs';
 import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 import {PAGE_ASSETS} from '../photo-assets.mjs';

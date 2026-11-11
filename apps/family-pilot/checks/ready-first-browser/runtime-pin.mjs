@@ -1,0 +1,13 @@
+import {createReadStream} from 'node:fs';import {lstat,readdir,readlink,realpath} from 'node:fs/promises';import {createHash} from 'node:crypto';import {resolve,relative,sep,join} from 'node:path';
+const hashFile=async p=>{const h=createHash('sha256');for await(const chunk of createReadStream(p))h.update(chunk);return h.digest('hex')};
+const inside=(root,p)=>p===root||p.startsWith(root+sep);
+export async function nodeRuntime(){const path=await realpath(process.execPath);const st=await lstat(path);if(!st.isFile()||st.isSymbolicLink())throw Error('Node executable unavailable');return {path,sha256:await hashFile(path),version:process.version,platform:process.platform,arch:process.arch}}
+export function assertNodeRuntime(expected,actual){if(!expected||!actual||!['path','sha256','version','platform','arch'].every(k=>typeof expected[k]==='string'&&expected[k]===actual[k])||!/^[a-f0-9]{64}$/.test(expected.sha256))throw Error('Node runtime mismatch');return true}
+// Hash every file and symlink in the selected .app, without following links
+// during traversal. Every link's resolved target must remain inside the bundle.
+export async function browserRuntime(executable,bundle){
+ if(!executable?.startsWith('/')||!bundle?.startsWith('/')||resolve(executable)!==executable||resolve(bundle)!==bundle||await realpath(bundle)!==bundle||await realpath(executable)!==executable||!inside(bundle,executable)||!bundle.endsWith('.app'))throw Error('invalid browser bundle identity');
+ const root=await lstat(bundle);if(!root.isDirectory()||root.isSymbolicLink())throw Error('browser bundle unavailable');const entries=[];
+ async function walk(dir){for(const item of (await readdir(dir,{withFileTypes:true})).sort((a,b)=>a.name.localeCompare(b.name,'en'))){if(entries.length>=100000)throw Error('browser bundle too large');const p=join(dir,item.name),st=await lstat(p),rel=relative(bundle,p);if(st.isSymbolicLink()){const text=await readlink(p),actual=await realpath(p);if(!inside(bundle,actual))throw Error('browser bundle symlink escapes');entries.push({path:rel,kind:'link',target:text,resolved:relative(bundle,actual)});}else if(st.isDirectory()){entries.push({path:rel,kind:'directory',mode:st.mode&0o777});await walk(p)}else if(st.isFile()){entries.push({path:rel,kind:'file',mode:st.mode&0o777,size:st.size,sha256:await hashFile(p)});}else throw Error('unsupported browser bundle entry')}}
+ await walk(bundle);const executableEntry=entries.find(x=>x.path===relative(bundle,executable)&&x.kind==='file');if(!executableEntry)throw Error('browser executable missing');return {bundle,executable,executableSha256:executableEntry.sha256,treeSha256:createHash('sha256').update(JSON.stringify(entries)).digest('hex'),entries:entries.length};
+}

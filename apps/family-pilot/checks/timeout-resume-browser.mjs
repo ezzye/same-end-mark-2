@@ -1,3 +1,6 @@
+// Historical policy scenario: see docs/ready-first-clips.md.
+import {requireLegacyAudioPolicy} from './legacy-audio-policy.mjs';
+await requireLegacyAudioPolicy();
 // Draft component integration: automatic timeout with generated video and real RTC.
 // Synthetic health and application-byte shaping; not full-app acceptance.
 import assert from 'node:assert/strict';

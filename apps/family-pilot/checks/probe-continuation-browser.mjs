@@ -1,3 +1,6 @@
+// Historical policy scenario: see docs/ready-first-clips.md.
+import {requireLegacyAudioPolicy} from './legacy-audio-policy.mjs';
+await requireLegacyAudioPolicy();
 // Component integration: real RTC transport and clip-room, with a controlled
 // audio-safety cancellation and engine replacement. Not full-app acceptance.
 import assert from 'node:assert/strict';

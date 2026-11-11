@@ -1,0 +1,2 @@
+import {test} from 'node:test';import assert from 'node:assert/strict';import {selectedTransferProgress as progress} from './evidence.mjs';
+test('only a verified object on the same active slot and generation qualifies',()=>{const a={'1/0/4':20};assert(progress(a,{'1/0/4':1100},{'1/0/4':'h'},['h']));assert(!progress(a,{'1/0/4':30},{'1/0/4':'other'},['h']));assert(!progress(a,{'1/0/5':30},{'1/0/5':'h'},['h']));assert(!progress(a,{'1/0/4':20},{'1/0/4':'h'},['h']));assert(!progress({}, {'1/0/4':30},{'1/0/4':'h'},['h']));assert(!progress(a,{'1/0/4':30},{'1/0/4':'h'},[]))});
