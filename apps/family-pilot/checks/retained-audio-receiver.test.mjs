@@ -14,6 +14,26 @@ const map = {timescale:48000,movieTimescale:1000,editMediaTimeTicks:0,firstPtsTi
 const bytes = n => new Uint8Array(100).fill(n % 256);
 const hash = n => n.toString(16).padStart(40,'0');
 const digest = async value => Buffer.from(await crypto.subtle.digest('SHA-256',value)).toString('hex');
+test('archive snapshot is the committed verified copy, independent of mutation during hashing',async()=>{
+ const raw=bytes(1),captured=[];let release,started,savedCopy;
+ const gate=new Promise(r=>release=r),began=new Promise(r=>started=r);
+ const signed=await head(1,1,1),subtle=crypto.subtle,native=subtle.digest,original=Object.getOwnPropertyDescriptor(subtle,'digest');
+ const receiver=createRetainedAudioReceiver({ledger:{roomId:'room',sourceKey:key,maxBytes:65536,maxEntries:64,maxDurationSeconds:60,now:()=>100000},
+  fetch:async d=>d.sequence===1?raw:bytes(0),onVerifiedObject:object=>{
+   if(object.descriptor.sequence!==1)return;
+   savedCopy=object.copyBytes;const owned=object.copyBytes();captured.push(owned[0]);
+   assert.throws(()=>object.copyBytes(),/unavailable/);owned[0]=77;
+  }});
+ try{
+  Object.defineProperty(subtle,'digest',{configurable:true,value:function(algorithm,data){
+   const actual=Reflect.apply(native,this,[algorithm,data]);
+   if(algorithm==='SHA-256'&&new Uint8Array(data).length===100&&new Uint8Array(data)[0]===1){started();return gate.then(()=>actual)}return actual;
+  }});
+  receiver.updateHead(signed);receiver.tick();await began;raw.fill(99);release();await receiver.whenSettled();
+  assert.deepEqual(captured,[1]);assert.equal(receiver.read(1).bytes[0],1);assert.equal(raw[0],99);
+  assert.throws(()=>savedCopy(),/unavailable/);
+ }finally{release?.();if(original)Object.defineProperty(subtle,'digest',original);else delete subtle.digest;receiver.close();await receiver.whenSettled()}
+});
 async function head(first,last,sequence,extra={}) {
  const media=[];
  for(let n=first;n<=last;n++) media.push([n,(n-1)*48000,48000,100,hash(n+1),await digest(bytes(n))]);

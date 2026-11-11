@@ -29,3 +29,14 @@ test('terminal sound is consumed only after verified receive and committed audib
  for(const mutate of [s=>s.receiver.phase='history-wait',s=>s.receiver.ledger.cursor=8.99,s=>s.receiver.ledger.cursor=null,s=>s.playback.phase='paused',s=>s.playback.phase='error',s=>s.playback.native.state='playing',s=>s.failed='failure']){const s=structuredClone(complete);mutate(s);assert.equal(retainedTerminalConsumed(s),false)}
  assert.equal(retainedTerminalConsumed(undefined),false);
 });
+
+test('a verified saved terminal cursor is distinct from a new native playback completion',()=>{
+ const saved={failed:null,restoredTerminal:true,receiver:{phase:'ended',ledger:{cursor:9,receivedEdge:9}},playback:{phase:'waiting',native:null}};
+ assert.equal(retainedTerminalConsumed(saved),true);
+ assert.equal(saved.playback.native,null,'do not manufacture native playback evidence');
+ for(const mutate of [s=>s.restoredTerminal=false,s=>s.receiver.phase='awaiting-head',s=>s.receiver.ledger.cursor=8.9,s=>s.failed='failed']){
+  const copy=structuredClone(saved);mutate(copy);assert.equal(retainedTerminalConsumed(copy),false);
+ }
+});
+
+test('a positioned buffered native seek is not start-ready until it settles',()=>{const x={begun:true,positioned:true,phase:'ready',native:{currentTime:.25,buffered:[[0,2]],state:'ready'},paused:true,seeking:true};assert.equal(health(x).ready,false);x.seeking=false;assert.equal(health(x).ready,true)});

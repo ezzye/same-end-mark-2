@@ -17,7 +17,7 @@ export function readNativeRecords(invoke,ids,timeout){
   if(!Number.isFinite(timeout)||timeout<=0)throw Error('native census deadline invalid');
   const data=JSON.parse(invoke(ids,timeout));return {data,records:validateNativeSnapshot(data)};
 }
-export async function preflightThenSpawn(preflight,spawnOwned){await preflight();return spawnOwned()}
+export async function preflightThenSpawn(preflight,spawnOwned,recheck=async()=>{}){await preflight();await recheck();return spawnOwned()}
 export function rootMatchesSpawn(root,{pid,uid,parentPid,spawnAt,now,exited}){
   return !!root&&root.pid===pid&&root.uid===uid&&root.ppid===parentPid&&!exited&&root.startSec*1000+root.startUsec/1000>=spawnAt-1000&&root.startSec*1000+root.startUsec/1000<=now+1000;
 }

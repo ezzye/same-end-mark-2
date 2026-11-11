@@ -1,8 +1,9 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {fileURLToPath} from 'node:url';import {readFile} from 'node:fs/promises';import {build} from 'esbuild';
 const appDir=fileURLToPath(new URL('../',import.meta.url));const original=await readFile(appDir+'/src/app.ts','utf8');
-const start=original.indexOf('type RetainedSourceOffer ='),end=original.indexOf('let initialRetainedTimer:',start);if(start<0||end<0)throw Error('exact source-choice fragment unavailable');const fragment=original.slice(start,end);
+const start=original.indexOf('type RetainedSourceOffer ='),end=original.indexOf('const storagePreference=',start);if(start<0||end<0)throw Error('exact source-choice fragment unavailable');const fragment=original.slice(start,end);
 const harness=`import {createRetainedSourceChoice} from './src/retained-source-choice';import {createProgrammePlayback} from './src/programme-playback';
 export function makeHarness(){
+ let archiveMissing=false,archiveHeads=new Map(),archiveWaitReason='missing',archiveRepairState='idle';
  let session=1,ws={},role='viewer',roomId='room',sourceKey='key',retainedHead,adaptiveRetainedAudio, explicitProgrammePause=false,streamSoundEnabled=true;
  const socket=ws,owner={active:true},log=[],nodes=new Map();let release;let retirement=new Promise(r=>release=r),verified=true;let retainedOwner=owner;
  const media={muted:true,playing:false};const port={mute:(v:boolean)=>{media.muted=v},pause:()=>{media.playing=false},play:async()=>{media.playing=true},seekLatest:()=>{}};
@@ -29,7 +30,7 @@ test('a recovery offer for old source cannot replace pending fresh source choice
 test('source confirmation does not mutate the global sound preference',async()=>{const f=makeHarness();await turn();f.sound(false);f.offer('new');const p=f.confirm();f.release();assert.equal(await p,true);assert.equal(f.soundEnabled(),false)});
 async function runHead(identity,head,profile){
  const a=original.indexOf('function acceptRetainedHead('),b=original.indexOf('const programmePositions=',a);assert(a>=0&&b>a);const handler=original.slice(a,b);
- const fixture=`export function run(identity:any,head:any,profile:any){let session=1,ws={},liveAudioRoom={},adaptiveRetainedAudio=identity.profile==='legacy'?undefined:{},retainedAudio={status:()=>({identity})},audioPolicy={settings:{enabled:true}},offers=[];const room=liveAudioRoom,socket=ws;function offerRetainedSource(id:any,_r:any,_g:any,_s:any,reason:any){offers.push({id,reason})}${handler}acceptRetainedHead(head,profile,room,1,socket);return offers}`;
+ const fixture=`export function run(identity:any,head:any,profile:any){let archiveBoot=false,archiveMissing=false,archiveHeads=new Map();function renderProgramme(){}let session=1,ws={},liveAudioRoom={},adaptiveRetainedAudio=identity.profile==='legacy'?undefined:{},retainedAudio={status:()=>({identity})},audioPolicy={settings:{enabled:true}},offers=[];const room=liveAudioRoom,socket=ws;function offerRetainedSource(id:any,_r:any,_g:any,_s:any,reason:any){offers.push({id,reason})}${handler}acceptRetainedHead(head,profile,room,1,socket);return offers}`;
  const code=await build({stdin:{contents:fixture,resolveDir:appDir,loader:'ts'},bundle:true,format:'esm',platform:'node',write:false});const {run}=await import('data:text/javascript;base64,'+Buffer.from(code.outputFiles[0].contents).toString('base64'));return run(identity,head,profile);
 }
 test('actual head handler ignores same legacy epoch and offers a distinct legacy epoch while modern is active',async()=>{

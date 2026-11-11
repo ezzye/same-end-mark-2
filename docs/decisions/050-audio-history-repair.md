@@ -115,3 +115,7 @@ application/native evidence. Physical devices and listening are separate.
 Automatic rendition handover at the preserved source position and a clear
 user decision for replacement recordings remain unfinished. This decision
 must not be cited as a completed deployment or as 100-viewer qualification.
+
+## Durable archive increment — 11 November 2026
+
+The memory-only source archive and requester-specific short-lived history grants described above remain the historical live/history path. The separately staged durable audio increment adds browser retention, source-signed publication records and current-member peer exchange; it does not turn an old grant into network authority. Its limits, saved-position rules and current evidence boundary are specified in [ADR 051](051-durable-room-audio.md) and the [wire and readiness contract](../../apps/family-pilot/docs/audio-archive-wire-readiness.md).

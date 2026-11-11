@@ -28,7 +28,8 @@
     "prepare:transcription": "node scripts/prepare-asr-model.mjs",
     "test:dense:convergence": "node --test checks/dense-room-convergence.test.mjs",
     "test:audio:convergence": "node --test checks/audio-adversarial.test.mjs",
-    "test:transcript:durability": "node --test checks/transcript-durability.test.mjs"
+    "test:transcript:durability": "node --test checks/transcript-durability.test.mjs",
+    "test:audio-archive": "node --test --test-concurrency=2 checks/audio-archive-contract.test.mjs checks/audio-archive-store.test.mjs checks/audio-archive-publication.test.mjs checks/audio-archive-session.test.mjs checks/audio-archive-room.test.mjs checks/audio-archive-transport.test.mjs checks/audio-archive-source-hooks.test.mjs checks/audio-archive-window.test.mjs checks/room-audio-archive.test.mjs checks/archive-chat-guard.test.mjs checks/archive-peer-engine.test.mjs checks/archive-serving-lifecycle.test.mjs checks/app-audio-archive-lifecycle.test.mjs checks/app-audio-archive-repair.test.mjs checks/app-audio-archive-dispatch.test.mjs"
   },
   "dependencies": {
     "@noble/curves": "2.4.0",

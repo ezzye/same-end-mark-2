@@ -6,8 +6,8 @@ import {build} from 'esbuild';
 globalThis.crypto ??= webcrypto;
 const timing=`export class AudioMp4Timing {inspect(b){return {mapping:(globalThis.__retainedFake.mapping??{timescale:48000,movieTimescale:1000,editMediaTimeTicks:0,firstPtsTicks:0,firstCommonTicks:0,commonTimescale:48000}),fragment:{startTicks:(b[0]-1)*48000,durationTicks:48000}}}}`;
 const native=`export function createExperimentalNativeAudio(el,mime,onState,rolling){const ctl=globalThis.__retainedFake;const src='fake:'+ ++ctl.created;let playing=false,closed=false;const seq=[];const jobs=new Set();const track=p=>{jobs.add(p);void p.then(()=>jobs.delete(p),()=>jobs.delete(p));return p};const snap=()=>({state:closed?'closed':ctl.nativeError?'error':el.ended?'ended':playing?'playing':ctl.ending?'ending':'ready',intent:playing,currentTime:el.currentTime,buffered:seq.length?[[Math.max(0,seq[0]-1-(ctl.mapping?.editMediaTimeTicks??0)/48000),seq.at(-1)-(ctl.mapping?.editMediaTimeTicks??0)/48000+(ctl.endRangeOffset??0)]]:[],queuedBytes:0});return {append(kind,n){return track((async()=>{if(kind==='init')el.src=src;else{ctl.attempted.push(n);if(ctl.holdAppend===n)await ctl.appendGate;if(closed||el.src!==src)throw Error('closed');seq.push(n);ctl.appended.push(n);if(seq.length===1&&el.currentTime<seq[0]-1)el.currentTime=seq[0]-1}onState(snap())})())},play(){ctl.plays++;return track((async()=>{if(ctl.playGate)await ctl.playGate;if(!closed&&el.src===src){playing=true;el.paused=false;onState(snap())}})())},pause(){if(el.src===src){if(playing&&ctl.pauseAdvance)el.currentTime+=ctl.pauseAdvance;playing=false;el.paused=true;onState(snap())}},end(){ctl.endRequests=(ctl.endRequests??0)+1;ctl.ending=true;onState(snap());if(ctl.endFails)queueMicrotask(()=>{ctl.nativeError=true;playing=false;el.paused=true;onState(snap())})},async close(){closed=true;if(ctl.closeGate)await ctl.closeGate;if(el.src===src){el.paused=true;el.src=''}},async whenSettled(){while(jobs.size)await Promise.allSettled([...jobs]);return {verified:!ctl.closeFails}},snapshot:snap,ownsElement:()=>!closed&&el.src===src}}`;
-const bundle=await build({stdin:{contents:`export {createRetainedAudioPlayback} from './src/retained-audio-playback';export {createRetainedAudioReceiver} from './src/retained-audio-receiver';export {signAudioRenditionHead} from './src/live-audio-rendition-contract';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'renderer-boundaries',setup(b){b.onResolve({filter:/\.\/(audio-mp4-timing|experimental-native-audio)$/},a=>({path:a.path,namespace:'fake'}));b.onLoad({filter:/.*/,namespace:'fake'},a=>({contents:a.path.includes('timing')?timing:native,loader:'js'}))}}]});
-const {createRetainedAudioPlayback,createRetainedAudioReceiver,signAudioRenditionHead}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
+const bundle=await build({stdin:{contents:`export {createRetainedAudioPlayback} from './src/retained-audio-playback';export {retainedNativeHealth} from './src/app-retained-health';export {createProgrammePlayback} from './src/programme-playback';export {createRetainedAudioReceiver} from './src/retained-audio-receiver';export {signAudioRenditionHead} from './src/live-audio-rendition-contract';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'renderer-boundaries',setup(b){b.onResolve({filter:/\.\/(audio-mp4-timing|experimental-native-audio)$/},a=>({path:a.path,namespace:'fake'}));b.onLoad({filter:/.*/,namespace:'fake'},a=>({contents:a.path.includes('timing')?timing:native,loader:'js'}))}}]});
+const {createRetainedAudioPlayback,createRetainedAudioReceiver,signAudioRenditionHead,retainedNativeHealth,createProgrammePlayback}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
 const pair=await crypto.subtle.generateKey({name:'Ed25519'},true,['sign','verify']);
 const key=Buffer.from(await crypto.subtle.exportKey('raw',pair.publicKey)).toString('base64url');
 const map={timescale:48000,movieTimescale:1000,editMediaTimeTicks:0,firstPtsTicks:0,firstCommonTicks:0,commonTimescale:48000};
@@ -17,6 +17,31 @@ async function head(first,last,sequence,state='running'){const media=[];for(let 
 function setup(){let time=100000,audioNow=0,current,fetches=0;const receiver=createRetainedAudioReceiver({ledger:{roomId:'room',sourceKey:key,maxBytes:4*1024*1024,maxEntries:256,maxDurationSeconds:180,sourceEnvelope:{maxBytesPerSecond:100,burstBytes:0,minFragmentSeconds:1},now:()=>time},fetch:async d=>{fetches++;assert(d.sequence===0||current.media.some(x=>x[0]===d.sequence),'current head only');return bytes(d.sequence)}});const element={currentTime:0,paused:true,ended:false,seeking:false,muted:false,volume:1,playbackRate:1,src:''};globalThis.__retainedFake={created:0,appended:[],attempted:[],plays:0};return {receiver,element,get fetches(){return fetches},setTime(v){time=v},audioNow:()=>audioNow,advanceAudio(ms){audioNow+=ms},async receiveRange(first,last,seq){const h=await head(first,last,seq);receiver.updateHead(h);current=h;receiver.tick();await receiver.whenSettled()},async receive(n){const h=await head(Math.max(1,n-15),n,n);receiver.updateHead(h);current=h;receiver.tick();await receiver.whenSettled()},async finishHead(n){const h=await head(Math.max(1,n-15),n,n+1000,'ended');receiver.updateHead(h);current=h;receiver.tick();await receiver.whenSettled()},async close(){receiver.close();await receiver.whenSettled();delete globalThis.__retainedFake}}}
 async function start(f,extra={}){await f.receive(2);f.receiver.begin(.25);const playback=createRetainedAudioPlayback({receiver:f.receiver,element:f.element,canConsume:()=>true,now:f.audioNow,...extra});playback.tick();await playback.whenSettled();return playback}
 async function fill(playback){playback.tick();await playback.whenSettled()}
+
+test('saved-position callback follows audible committed progress and the final pause',async()=>{
+ const f=setup(),positions=[];let p;
+ try{
+  p=await start(f,{onAudiblePositionCommitted:position=>{
+   assert.equal(f.receiver.status().ledger.cursor,position.sourceSeconds);
+   assert.equal(Object.isFrozen(position),true);positions.push(position);
+  }});
+  assert.deepEqual(positions,[],'receiving and positioning are not heard sound');
+  await p.play();f.advanceAudio(500);f.element.currentTime=.75;await fill(p);
+  assert.deepEqual(positions,[{recordingId:'R'.repeat(43),epochId:'E'.repeat(43),profile:'aac48mono',sourceSeconds:.75}]);
+  globalThis.__retainedFake.pauseAdvance=.1;f.advanceAudio(100);p.pause();
+  assert.equal(positions.at(-1).sourceSeconds,.85);assert.equal(f.receiver.status().ledger.cursor,.85);
+ }finally{if(p)await p.close();await f.close()}
+});
+test('saving observer failure does not undo heard progress; silent or unapproved movement emits nothing',async()=>{
+ const f=setup();let p,grant=true,calls=0;
+ try{
+  p=await start(f,{canConsume:()=>grant,onAudiblePositionCommitted:()=>{calls++;throw Error('storage denied')}});
+  await p.play();f.advanceAudio(500);f.element.currentTime=.75;await fill(p);
+  assert.equal(calls,1);assert.equal(f.receiver.status().ledger.cursor,.75);assert.equal(p.status().phase,'playing');
+  grant=false;f.advanceAudio(500);f.element.currentTime=1.25;await fill(p);
+  assert.equal(calls,1);assert.equal(f.receiver.status().ledger.cursor,.75);
+ }finally{if(p)await p.close();await f.close()}
+});
 
 test('two silent interludes preserve normal-speed cursor while more than a minute remains unread',async()=>{
  const f=setup();let p;
@@ -327,4 +352,21 @@ test('reentrant pause during preflight supersedes play and prevents native start
 });
 test('a newer reentrant valid play supersedes its outer preflight',async()=>{
  const f=setup();let p,armed=false,nested;try{p=await start(f,{canConsume:()=>{if(armed){armed=false;nested=p.play()}return true}});p.pause();armed=true;await assert.rejects(p.play(),/superseded/);await nested;assert.equal(p.status().phase,'playing');assert.equal(globalThis.__retainedFake.plays,1)}finally{if(p)await p.close();await f.close()}
+});
+
+test('programme waits through asynchronous positioning and automatically starts once after seeked',async()=>{
+ const f=setup();let p,programme,notifications=0,time=0;const el=Object.assign(new EventTarget(),f.element);f.element=el;
+ Object.defineProperty(el,'currentTime',{configurable:true,get(){return time},set(value){time=value;if(value===.25)this.seeking=true}});
+ const silent={mute(){},pause(){},play:async()=>{}};
+ const sync=()=>{if(!p||!programme)return;notifications++;const q=p.status(),h=retainedNativeHealth({begun:true,positioned:q.positioned,phase:q.phase,native:q.native,paused:el.paused,seeking:el.seeking});programme.setLive({sourceId:'R',available:!!q.native?.buffered.length,connected:true,decodable:!!q.native,startReady:h.ready})};
+ programme=createProgrammePlayback({ports:{live:{mute:v=>el.muted=v,pause:()=>p?.pause(),play:()=>p.play()},video:silent,audio:silent},preservedLive:{pauseCommitted:()=>true,previewReservation:()=>({ok:false}),reserve:()=>({ok:false})}});
+ try{await f.receive(2);f.receiver.begin(.25);p=createRetainedAudioPlayback({receiver:f.receiver,element:el,canConsume:()=>programme.canConsumeLive,now:f.audioNow,changed:()=>queueMicrotask(sync)});programme.backToLive();p.tick();await p.whenSettled();await new Promise(r=>setImmediate(r));
+  assert.equal(el.seeking,true);assert.equal(globalThis.__retainedFake.plays,0);assert.equal(programme.canConsumeLive,false);assert.equal(programme.state.blocked,null);assert.equal(f.receiver.status().ledger.cursor,.25);
+  el.seeking=false;el.dispatchEvent(new Event('seeked'));await new Promise(r=>setImmediate(r));assert.equal(globalThis.__retainedFake.plays,1);assert.equal(programme.state.owner,'live');assert.equal(programme.state.blocked,null);assert.equal(f.receiver.status().ledger.cursor,.25);const before=notifications;el.dispatchEvent(new Event('seeked'));await new Promise(r=>setImmediate(r));assert.equal(globalThis.__retainedFake.plays,1);assert.equal(notifications,before);programme.pause();await new Promise(r=>setImmediate(r));el.seeking=true;el.dispatchEvent(new Event('seeking'));el.seeking=false;el.dispatchEvent(new Event('seeked'));await new Promise(r=>setImmediate(r));assert.equal(globalThis.__retainedFake.plays,1);assert.equal(programme.state.intent,'paused');assert.equal(programme.canConsumeLive,false);
+ }finally{programme.pause();await p?.close();await f.close()}
+});
+
+test('seek completion is fenced after owner replacement and close; heartbeat detects a missed event',async()=>{
+ for(const mode of ['owner','replacement','closed','heartbeat']){const f=setup();let p,changed=0,owned=true,time=0;const el=Object.assign(new EventTarget(),f.element);f.element=el;Object.defineProperty(el,'currentTime',{configurable:true,get(){return time},set(value){time=value;if(value===.25)this.seeking=true}});
+ try{await f.receive(2);f.receiver.begin(.25);p=createRetainedAudioPlayback({receiver:f.receiver,element:el,ownerCurrent:()=>owned,canConsume:()=>true,now:f.audioNow,changed:()=>changed++});await fill(p);assert.equal(el.seeking,true);if(mode==='owner')owned=false;if(mode==='replacement')el.src='replacement';if(mode==='closed')await p.close();const before=changed;el.seeking=false;if(mode==='heartbeat'){p.tick();await p.whenSettled();assert.ok(changed>before)}else{el.dispatchEvent(new Event('seeked'));assert.equal(changed,before)}assert.equal(f.receiver.status().ledger.cursor,.25);assert.equal(globalThis.__retainedFake.plays,0)}finally{await p?.close();await f.close()}}
 });

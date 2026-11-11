@@ -6,13 +6,30 @@ import {build} from 'esbuild';
 globalThis.crypto ??= webcrypto;
 const timing=`export class AudioMp4Timing {inspect(b){return {mapping:{timescale:48000,movieTimescale:1000,editMediaTimeTicks:0,firstPtsTicks:0,firstCommonTicks:0,commonTimescale:48000},fragment:{startTicks:(b[0]-1)*48000,durationTicks:48000}}}}`;
 const native=`export function createExperimentalNativeAudio(el,mime,onState,rolling){const ctl=globalThis.__retainedFake;const src='fake:'+ ++ctl.created;let playing=false,closed=false;const seq=[];const jobs=new Set();const track=p=>{jobs.add(p);void p.then(()=>jobs.delete(p),()=>jobs.delete(p));return p};const snap=()=>({state:closed?'closed':el.ended?'ended':playing?'playing':'ready',intent:playing,currentTime:el.currentTime,buffered:seq.length?[[seq[0]-1,seq.at(-1)]]:[],queuedBytes:0});return {append(kind,n){return track((async()=>{if(kind==='init'){el.src=src;el.ended=false}else{ctl.attempted.push(n);if(ctl.holdAppend===n)await ctl.appendGate;if(closed||el.src!==src)throw Error('closed');seq.push(n);ctl.appended.push(n);if(seq.length===1&&el.currentTime<seq[0]-1)el.currentTime=seq[0]-1}onState(snap())})())},play(){ctl.plays++;return track((async()=>{if(ctl.playGate)await ctl.playGate;if(!closed&&el.src===src){playing=true;el.paused=false;onState(snap())}})())},pause(){if(el.src===src){if(playing&&ctl.pauseAdvance)el.currentTime+=ctl.pauseAdvance;playing=false;el.paused=true;onState(snap())}},end(){ctl.endRequests=(ctl.endRequests??0)+1},async close(){closed=true;if(ctl.closeGate)await ctl.closeGate;if(el.src===src){el.paused=true;el.src=''}},async whenSettled(){while(jobs.size)await Promise.allSettled([...jobs]);ctl.settleCalls=(ctl.settleCalls??0)+1;if(ctl.holdSettleCall===ctl.settleCalls){ctl.settleStarted?.();await ctl.settleGate}return {verified:!ctl.closeFails}},snapshot:snap,ownsElement:()=>!closed&&el.src===src}}`;
-const bundle=await build({stdin:{contents:`export {createSharedRetainedBudget} from './src/shared-retained-budget';export {createRetainedProgrammeAudioBridge} from './src/retained-programme-audio-bridge';export {signAudioRenditionHead} from './src/live-audio-rendition-contract';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'renderer-boundaries',setup(b){b.onResolve({filter:/\.\/(audio-mp4-timing|experimental-native-audio)$/},a=>({path:a.path,namespace:'fake'}));b.onLoad({filter:/.*/,namespace:'fake'},a=>({contents:a.path.includes('timing')?timing:native,loader:'js'}))}}]});
-const {createSharedRetainedBudget,createRetainedProgrammeAudioBridge,signAudioRenditionHead}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
+const bundle=await build({stdin:{contents:`export {createSharedRetainedBudget} from './src/shared-retained-budget';export {signArchiveRecord,archiveRecordDescriptors} from './src/audio-archive-contract';export {buildObjectInfo} from './src/object-integrity';export {createRetainedProgrammeAudioBridge} from './src/retained-programme-audio-bridge';export {signAudioRenditionHead} from './src/live-audio-rendition-contract';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'renderer-boundaries',setup(b){b.onResolve({filter:/\.\/(audio-mp4-timing|experimental-native-audio)$/},a=>({path:a.path,namespace:'fake'}));b.onLoad({filter:/.*/,namespace:'fake'},a=>({contents:a.path.includes('timing')?timing:native,loader:'js'}))}}]});
+const {createSharedRetainedBudget,createRetainedProgrammeAudioBridge,signAudioRenditionHead,signArchiveRecord,archiveRecordDescriptors,buildObjectInfo}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
 const pair=await crypto.subtle.generateKey({name:'Ed25519'},true,['sign','verify']);
 const key=Buffer.from(await crypto.subtle.exportKey('raw',pair.publicKey)).toString('base64url');
 const map={timescale:48000,movieTimescale:1000,editMediaTimeTicks:0,firstPtsTicks:0,firstCommonTicks:0,commonTimescale:48000};
 const bytes=n=>new Uint8Array(100).fill(n%256),hash=n=>n.toString(16).padStart(40,'0');
 const digest=async b=>Buffer.from(await crypto.subtle.digest('SHA-256',b)).toString('hex');
+async function archiveWindow({cursor=1.25,ended=false,last=6}={}){
+ const group={recordingId:'R'.repeat(43),epochId:'E'.repeat(43),profile:'aac48mono'};
+ const content=await Promise.all(Array.from({length:last+1},async(_,n)=>{
+  const data=bytes(n),{info}=await buildObjectInfo(data);
+  return {bytes:data,hash:Buffer.from(await crypto.subtle.digest('SHA-1',info)).toString('hex'),sha:await digest(data)};
+ }));
+ const init=[100,content[0].hash,content[0].sha],records=[],objects=[];
+ const common={version:1,roomId:'room',sourceKey:key,group,policy:{roomExpiresAtMs:200000,forward:'members-until-expiry'},map,init};
+ for(let n=1;n<=last;n++){
+  const record=await signArchiveRecord({...common,type:'same-end-audio-archive',media:[[n,(n-1)*48000,48000,100,content[n].hash,content[n].sha]]},pair.privateKey);
+  records.push(record);const d=archiveRecordDescriptors(record);
+  if(n===1)objects.push({descriptor:d.init,bytes:content[0].bytes});
+  objects.push({descriptor:d.media,bytes:content[n].bytes});
+ }
+ if(ended)records.push(await signArchiveRecord({...common,type:'same-end-audio-archive-terminal',final:records.at(-1).media[0],state:'ended'},pair.privateKey));
+ return {records,objects,cursor,localOwnerCurrent:()=>true};
+}
 async function head(first,last,sequence,{profile='aac48mono',epoch='E'.repeat(43),state='running'}={}){const media=[];for(let n=first;n<=last;n++)media.push([n,(n-1)*48000,48000,100,hash(n+1),await digest(bytes(n))]);return signAudioRenditionHead({type:'live-audio-rendition-head',version:2,roomId:'room',sourceKey:key,recordingId:'R'.repeat(43),epochId:epoch,profile,sequence,issuedAtMs:100000,expiresAtMs:115000,state,map,init:[100,hash(1),await digest(bytes(0))],media},pair.privateKey)}
 function setup(extra={}){
  let mono=0,grant=true,current=true,heartbeat,cleared=0,fetches=0;const element={currentTime:0,paused:true,seeking:false,muted:true,volume:1,playbackRate:1,src:''};globalThis.__retainedFake={created:0,appended:[],attempted:[],plays:0};
@@ -48,6 +65,82 @@ test('heartbeat expiry asks owner before attempting another receive',async()=>{
  let lease,calls=0;const f=setup({allowReservations:true,onReservationExhausted:()=>{calls++;lease.release()}});try{await ready(f);f.bridge.setMuted(false);await f.bridge.play();f.bridge.pause();lease=f.bridge.reserve(env).lease;f.setMono(3000);f.tick();assert.equal(calls,1);assert.equal(f.bridge.status().receiver.ledger.hasReservation,false)}finally{await f.close()}
 });
 test('stale session closes timer and joins owned cleanup',async()=>{const f=setup();await ready(f);f.stale();f.tick();assert.equal(f.cleared,1);assert.equal(f.bridge.status().closed,true);await f.close()});
+
+test('archive import restores the saved position with no fabricated head or network fetch',async()=>{
+ const f=setup();try{
+  const before=f.fetches;await f.bridge.importArchiveWindow(await archiveWindow());
+  f.tick();await f.drain();assert.equal(f.bridge.status().receiver.ledger.cursor,1.25);
+  assert.equal(f.bridge.status().identity.profile,'aac48mono');assert.equal(f.element.currentTime,1.25);
+  assert.equal(f.fetches,before);f.bridge.setMuted(false);await f.bridge.play();
+  assert.equal(f.element.currentTime,1.25);assert.equal(f.element.playbackRate,1);
+ }finally{await f.close()}
+});
+test('a saved terminal end stays explicit and creates no native playback claim',async()=>{
+ const f=setup();try{
+  await f.bridge.importArchiveWindow(await archiveWindow({cursor:6,ended:true}));f.tick();await f.drain();
+  const state=f.bridge.status();assert.equal(state.restoredTerminal,true);assert.equal(state.receiver.phase,'ended');
+  assert.equal(state.receiver.ledger.cursor,6);assert.equal(state.receiver.ledger.receivedEdge,6);
+  assert.equal(globalThis.__retainedFake.created,0);assert.equal(state.playback.native,null);
+  await assert.rejects(f.bridge.play());
+ }finally{await f.close()}
+});
+test('opted-in local playback keeps its owner while network intake is suspended',async()=>{
+ let owner=true;const f=setup({ownerCurrent:()=>owner,allowLocalReplayWhileDisconnected:true});
+ try{
+  await ready(f);f.bridge.setMuted(false);await f.bridge.play();f.stale();f.tick();await f.drain();
+  assert.equal(f.bridge.status().suspended,true);assert.equal(f.element.paused,false);
+  f.setMono(500);f.element.currentTime=.5;f.tick();await f.drain();assert.equal(f.bridge.status().receiver.ledger.cursor,.5);
+  f.bridge.pause();assert.equal(f.bridge.pauseCommitted(),true);await f.bridge.play();
+  assert.equal(f.element.currentTime,.5);owner=false;f.tick();await f.drain();assert.equal(f.bridge.status().closed,true);
+ }finally{await f.close()}
+});
+test('settled network suspension does not revoke separately authorised local import',async()=>{
+ const f=setup({ownerCurrent:()=>true,allowLocalReplayWhileDisconnected:true});try{
+  await f.bridge.suspendTransport();f.stale();await f.bridge.importArchiveWindow(await archiveWindow());
+  f.tick();await f.drain();assert.equal(f.element.currentTime,1.25);assert.equal(f.bridge.status().suspended,true);
+  f.bridge.setMuted(false);await f.bridge.play();assert.equal(f.element.currentTime,1.25);
+ }finally{await f.close()}
+});
+test('recovery can settle network intake while the stable local audio owner keeps playing',async()=>{
+ const f=setup({ownerCurrent:()=>true,allowLocalReplayWhileDisconnected:true});try{
+  await ready(f);f.bridge.setMuted(false);await f.bridge.play();await f.bridge.suspendNetwork();
+  assert.equal(f.element.paused,false);f.setMono(500);f.element.currentTime=.5;f.tick();await f.drain();
+  assert.equal(f.bridge.status().receiver.ledger.cursor,.5);assert.equal(f.bridge.status().suspended,true);
+ }finally{await f.close()}
+});
+test('owner loss silences an active player even while an archive digest is stalled',async()=>{
+ let owner=true,release,started;const gate=new Promise(r=>release=r),began=new Promise(r=>started=r);
+ const f=setup({ownerCurrent:()=>owner});const subtle=crypto.subtle,nativeDigest=subtle.digest,original=Object.getOwnPropertyDescriptor(subtle,'digest');
+ let importing;
+ try{
+  await f.bridge.importArchiveWindow(await archiveWindow());f.tick();await f.drain();f.bridge.setMuted(false);await f.bridge.play();
+  const next=await archiveWindow({last:7});
+  Object.defineProperty(subtle,'digest',{configurable:true,value:function(algorithm,data){
+   const actual=Reflect.apply(nativeDigest,this,[algorithm,data]);
+   if(new Uint8Array(data).length===100&&new Uint8Array(data)[0]===7){started();return gate.then(()=>actual)}return actual;
+  }});
+  importing=f.bridge.importArchiveWindow({records:[next.records[6]],objects:[next.objects[7]],localOwnerCurrent:()=>owner});
+  const rejected=assert.rejects(importing,/closed|owner|superseded/i);await began;owner=false;f.tick();await new Promise(r=>setImmediate(r));
+  assert.equal(f.element.paused,true);assert.equal(f.bridge.status().closed,true);
+  release();await rejected;
+ }finally{
+  release?.();if(original)Object.defineProperty(subtle,'digest',original);else delete subtle.digest;
+  if(importing)await importing.catch(()=>{});await f.close();
+ }
+});
+test('a later terminal seal preserves the existing decoder until its real end',async()=>{
+ const f=setup();try{
+  const initial=await archiveWindow({cursor:5.5});await f.bridge.importArchiveWindow(initial);f.tick();await f.drain();
+  f.bridge.setMuted(false);await f.bridge.play();f.setMono(500);f.element.currentTime=6;f.tick();await f.drain();
+  assert.equal(f.bridge.status().receiver.ledger.cursor,6);
+  const final=await archiveWindow({cursor:6,ended:true});
+  await f.bridge.importArchiveWindow({records:[final.records[5],final.records[6]],objects:[],localOwnerCurrent:()=>true});
+  f.tick();await f.drain();const state=f.bridge.status();
+  assert.equal(state.restoredTerminal,false,'a running decoder does not become a cold restored terminal');
+  assert.equal(state.begun,true);assert.equal(state.receiver.phase,'ended');assert.equal(globalThis.__retainedFake.endRequests,1);
+  assert.notEqual(state.playback.phase,'ended','native EOS remains a separate future observation');
+ }finally{await f.close()}
+});
 
 test('identity failure commits the final heard position before revoking its grant',async()=>{
  const f=setup();try{await ready(f);f.bridge.setMuted(false);await f.bridge.play();f.setMono(500);f.element.currentTime=.5;const other=await head(1,6,2,{epoch:'F'.repeat(43)});assert.throws(()=>f.bridge.updateHead(other),/identity/i);const status=f.bridge.status();assert(status.failed);assert.equal(status.receiver.ledger.cursor,.5);assert.equal(status.receiver.ledger.receivedEdge,6);assert(status.receiver.ledger.bytesUsed>0);assert.equal(status.closed,false);assert.equal((await f.bridge.whenSettled()).verified,true)}finally{await f.close()}

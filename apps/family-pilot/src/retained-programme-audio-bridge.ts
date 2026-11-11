@@ -6,6 +6,8 @@ import {liveAudioReserveSeconds} from './live-audio-viewer';
 import type {ObjectDescriptorV2} from './contracts-v2';
 import type {PreservedEnvelope} from './programme-playback';
 import type {HistoryGrant,HistoryQuery} from './live-audio-history-contract';
+import type {AudibleAudioPosition} from './retained-audio-playback';
+import type {VerifiedRetainedAudioObject} from './retained-audio-receiver';
 
 type Profile = 'legacy' | 'aac96' | 'aac48mono';
 type Options = {
@@ -24,6 +26,10 @@ type Options = {
     clearHeartbeat?: (id: ReturnType<typeof setInterval>) => void;
     /** Intermediate opt-in: owner must synchronously release its exact lease. */
     allowReservations?: boolean; onReservationExhausted?: () => void;
+    onVerifiedObject?: (object: VerifiedRetainedAudioObject) => void;
+    onAudiblePositionCommitted?: (position: AudibleAudioPosition) => void;
+    /** Requires a stable, independently deadline-bound room owner. */
+    allowLocalReplayWhileDisconnected?: boolean;
 };
 
 /** Owns one authenticated room/profile; never silently rejoins or seeks ahead. */
@@ -37,6 +43,7 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
     let heartbeat: ReturnType<typeof setInterval> | undefined, closing: Promise<void> | undefined, playerClosing: Promise<void> | undefined;
     let identity: {recordingId: string; epochId: string; profile: Profile} | undefined;
     let begun = false, pressureBlocked = false, handlingPressure = false, clockHigh = -1;
+    let archiveImporting = false, restoredTerminal = false;
     let receiveFenced = false, receiveFenceGeneration = 0;
     let restarting = false, restartGeneration = 0;
     let restartCursor: number | undefined;
@@ -67,10 +74,12 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
         maxBytes: options.maxBytes, maxEntries: options.maxEntries, maxDurationSeconds: options.maxDurationSeconds,
         sourceEnvelope: options.sourceEnvelope, now: options.now, sharedBudget: options.sharedBudget},
         history:transport.history,startAtSourceSeconds:options.startAtSourceSeconds,
-        fetch: fetchWithBridgeAbort, beforeReceive: () => usable() && deadlineAllowsReceive() && (options.canReceive?.() ?? true), changed: notify});
+        fetch: fetchWithBridgeAbort, beforeReceive: () => usable() && deadlineAllowsReceive() && (options.canReceive?.() ?? true),
+        onVerifiedObject: options.onVerifiedObject, changed: notify});
     const ownerCurrent = () => { try { return !closed && (options.ownerCurrent??options.current)(); } catch { return false; } };
     const current = () => { try { return ownerCurrent() && transport.current(); } catch { return false; } };
-    const createPlayback = () => createRetainedAudioPlayback({receiver, element, canConsume: () => ownerCurrent() && !failed && options.canConsume(), now: clock, changed: notify});
+    const createPlayback = () => createRetainedAudioPlayback({receiver, element, ownerCurrent, canConsume: () => ownerCurrent() && !failed && options.canConsume(),
+        onAudiblePositionCommitted: options.onAudiblePositionCommitted, now: clock, changed: notify});
     let playback = createPlayback();
     function clearTimer() { if (heartbeat !== undefined) { try { clearHeartbeat(heartbeat); } catch (error) { cleanupError ??= String(error); } heartbeat = undefined; } }
     function closePlayer() {
@@ -101,6 +110,7 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
     }
     function usable() { return !suspended && current() && !failed && !failing; }
     function outputUsable(){return ownerCurrent()&&!failed&&!failing;}
+    const localOutputAllowed = () => options.allowLocalReplayWhileDisconnected === true && outputUsable();
     function relievePressure() {
         if (!held) { pressureBlocked = false; return true; }
         if (handlingPressure) return false;
@@ -117,8 +127,10 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
         return !pressureBlocked || relievePressure();
     }
     function tick() {
-        if (closed || failing || restarting) return;
+        if (closed || failing) return;
         if (!ownerCurrent()) { void close(); return; }
+        if (restarting || archiveImporting) return;
+        if (restoredTerminal) return;
         if (failed) {
             if (!held) { clearTimer(); return; }
             let due = false;
@@ -129,8 +141,20 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
             if (!held) clearTimer();
             return;
         }
-        if (suspended) { try { deadlineAllowsReceive(); } catch(error) { fail(error); } return; }
-        if (!current()) { void suspendTransport().catch(error=>fail(error)); return; }
+        if (suspended) {
+            try { deadlineAllowsReceive(); if (localOutputAllowed() && begun) playback.tick(); } catch(error) { fail(error); }
+            return;
+        }
+        if (!current()) {
+            if (localOutputAllowed()) {
+                suspended = true;
+                // Local drain/clip fences belong to playback, not the lost socket.
+                // Keep them while fencing only new network reception.
+                void receiver.suspend().catch(error => fail(error));
+                if (begun) playback.tick();
+            } else void suspendTransport().catch(error=>fail(error));
+            return;
+        }
         try {
             let r = receiver.status();
             if (r.detail === 'Retained audio reservation exhausted' || r.phase === 'capacity-wait' && held) pressureBlocked = true;
@@ -149,6 +173,7 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
         } catch (error) { fail(error); }
     }
     function updateHead(raw: unknown) {
+        if (archiveImporting || restoredTerminal) throw Error('Saved audio restore owns this source');
         if (suspended || restarting) throw Error('Retained audio transport suspended');
         if (receiveFenced) throw Error('Retained audio reception suspended');
         if (!ownerCurrent()) { void close(); throw Error('Retained audio bridge closed'); }
@@ -180,7 +205,7 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
             !!p.native && p.positioned && p.sourceCurrentTime !== null && ledger.cursor !== null && p.sourceCurrentTime === ledger.cursor;
     }
     function setMuted(muted: boolean) {
-        if (!(muted ? outputUsable() : usable()) || !muted && restarting) throw Error('Retained audio bridge unavailable');
+        if (!(muted ? outputUsable() : usable() || localOutputAllowed()) || !muted && restarting) throw Error('Retained audio bridge unavailable');
         if (muted && !element.muted) {
             playback.pause();
             if (!element.paused || begun && !pauseCommitted()) { fail('Retained audio pause could not be committed'); throw Error('Retained audio pause could not be committed'); }
@@ -190,9 +215,29 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
     }
     function play() {
         const phase = playback.status().phase;
-        if (!usable() || restarting || element.muted || !options.canConsume() || !begun || phase !== 'ready' && phase !== 'paused')
+        if (!(usable() || localOutputAllowed()) || restarting || restoredTerminal || element.muted || !options.canConsume() || !begun || phase !== 'ready' && phase !== 'paused')
             return Promise.reject(Error('Retained audio is not ready or has no owner grant'));
         return playback.play();
+    }
+    /** Local publication evidence never creates a head or remote fetch grant. */
+    async function importArchiveWindow(input: Parameters<typeof receiver.importArchiveWindow>[0]) {
+        if (!outputUsable() || archiveImporting || restarting || held || restoredTerminal) throw Error('Saved audio restore unavailable');
+        const owner = input.localOwnerCurrent;
+        if (typeof owner !== 'function') throw Error('Saved audio owner unavailable');
+        const fence = restartGeneration;
+        const cold = !identity;
+        archiveImporting = true;
+        try {
+            const result = await receiver.importArchiveWindow({...input, localOwnerCurrent: () =>
+                outputUsable() && restartGeneration === fence && owner()});
+            if (!outputUsable() || restartGeneration !== fence) throw Error('Saved audio restore superseded');
+            identity ??= {recordingId: result.recordingId, epochId: result.epochId, profile: result.profile};
+            if (cold) {
+                restoredTerminal = result.ended;
+                begun = result.cursor !== null && !result.ended;
+            }
+            return result;
+        } finally { archiveImporting = false; notify(); }
     }
     function previewReservation(value: PreservedEnvelope) {
         if (!usable() || !options.allowReservations || !options.onReservationExhausted) return {ok: false as const, reason: 'unavailable' as const};
@@ -369,6 +414,15 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
         await receiver.suspend();
         if(closed||failed)throw Error('Retained audio bridge unavailable');
     }
+    /** Recovery may fence the network while independently owned local sound continues. */
+    async function suspendNetwork() {
+        if (!options.allowLocalReplayWhileDisconnected || restarting) return suspendTransport();
+        if (!ownerCurrent() || failed || failing) throw Error('Retained audio bridge unavailable');
+        suspended = true;
+        await receiver.suspend();
+        if (!ownerCurrent() || failed || failing) throw Error('Retained audio bridge unavailable');
+        notify();
+    }
     function rebindTransport(next:{roomId:string;sourceKey:string;current:Options['current'];fetch:Options['fetch'];history?:Options['history']}){
         if(restarting||!ownerCurrent()||failed||!suspended||next.roomId!==options.roomId||next.sourceKey!==options.sourceKey||typeof next.current!=='function'||typeof next.fetch!=='function'||!next.current())throw Error('Invalid retained transport rebind');
         if (!playback.cancelLocalDrain()) throw Error('Local drain requires a new native player');
@@ -379,8 +433,8 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
         suspended=false;notify();
     }
     heartbeat = setHeartbeat(tick, 200);
-    return {updateHead, tick, play, pause, setMuted, fenceReception, quiesceReception, beginLocalDrain, resumeReception, restartReceptionAfterDrain, suspendTransport, rebindTransport, pauseCommitted, previewReservation, reserve, close,
-        status: () => ({closed, suspended, receiveFenced, restarting, failed: failed ?? null, pressureBlocked, identity: identity ? {...identity} : null, begun,
+    return {updateHead, importArchiveWindow, tick, play, pause, setMuted, fenceReception, quiesceReception, beginLocalDrain, resumeReception, restartReceptionAfterDrain, suspendTransport, suspendNetwork, rebindTransport, pauseCommitted, previewReservation, reserve, close,
+        status: () => ({closed, suspended, receiveFenced, restarting, restoredTerminal, failed: failed ?? null, pressureBlocked, identity: identity ? {...identity} : null, begun,
             startReserveSeconds: startReserve, receiver: receiver.status(), playback: playback.status()}),
         async whenSettled() {
             if (closing) await closing; else if (playerClosing) await playerClosing;

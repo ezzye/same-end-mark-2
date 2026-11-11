@@ -18,7 +18,7 @@ export function retainedNativeHealth(input: {
     const time = native?.currentTime;
     const range = typeof time === 'number' && Number.isFinite(time) ? (Array.isArray(native?.buffered) ? native.buffered : []).find(([start, end]) => Number.isFinite(start) && Number.isFinite(end) && start <= time && time < end) : undefined;
     const bufferSeconds = range && typeof time === 'number' ? Math.max(0, range[1] - time) : 0;
-    const ready = input.begun && input.positioned && bufferSeconds > 0 && ['ready', 'paused', 'playing'].includes(phase);
+    const ready = input.begun && input.positioned && !input.seeking && bufferSeconds > 0 && ['ready', 'paused', 'playing'].includes(phase);
     const stalled = input.begun && phase !== 'ended' && (!ready || (phase === 'playing' && (!['playing', 'ending'].includes(native?.state ?? '') || input.paused || input.seeking)));
     return { bufferSeconds, ready, stalled };
 }
@@ -56,12 +56,15 @@ export function needsRetainedReception(phase: string): boolean {
 /** Only a verified receiver end and an audibly committed final cursor are consumed. */
 export function retainedTerminalConsumed(status: {
     failed: string | null;
+    /** Saved, source-verified terminal position; never a fabricated native EOS. */
+    restoredTerminal?: boolean;
     receiver: {phase: string; ledger: {cursor: number | null; receivedEdge: number | null}};
     playback: {phase: string; native: {state: string} | null};
 } | undefined): boolean {
     const cursor=status?.receiver.ledger.cursor,edge=status?.receiver.ledger.receivedEdge;
-    return !!status && !status.failed && status.receiver.phase==='ended' && status.playback.phase==='ended' &&
-        status.playback.native?.state==='ended' && typeof cursor==='number' && Number.isFinite(cursor) &&
+    return !!status && !status.failed && status.receiver.phase==='ended' &&
+        (status.restoredTerminal === true || status.playback.phase==='ended' && status.playback.native?.state==='ended') &&
+        typeof cursor==='number' && Number.isFinite(cursor) &&
         typeof edge==='number' && Number.isFinite(edge) && cursor===edge;
 }
 

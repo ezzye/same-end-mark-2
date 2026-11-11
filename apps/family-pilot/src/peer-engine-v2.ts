@@ -10,7 +10,7 @@ export interface PeerOptionsV2 extends PeerOptions {
 }
 export interface PeerEngineV2 {
   connect(peerId: string, initiator: boolean): Promise<void>;
-  sendChat(peerId:string,raw:string): boolean;
+  sendChat(peerId:string,raw:string,current?:()=>boolean): boolean;
   handleSignal(peerId: string, data: unknown): Promise<void>;
   put(input: MediaInputV2): Promise<ObjectDescriptorV2>;
   fetch(descriptor: ObjectDescriptorV2, suppliers: string[], signal?: AbortSignal): Promise<Uint8Array>;
@@ -134,7 +134,7 @@ export function createPeerEngineV2(options: PeerOptionsV2): PeerEngineV2 {
       // Audio setup is attempted first; neither transport waits for media on the other.
       await Promise.all([audio.connect(id, initiator), muxed.connect(id, initiator)]);
     },
-    sendChat(id,raw) { return !closed && audio.sendChat(id,raw); },
+    sendChat(id,raw,current) { return !closed && audio.sendChat(id,raw,current ? () => !closed && current() === true && !closed : undefined); },
     async handleSignal(id, data) {
       ensureOpen();
       if (!data || typeof data !== 'object' || Array.isArray(data) ||
