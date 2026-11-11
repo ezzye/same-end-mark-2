@@ -1,3 +1,7 @@
+import {enterAdoptedProfile,checkBeforeAdoptedSpawn,closeProfileDisposition} from './profile-session-seams.mjs';
+import {inspectProfile} from './profile-handoff.mjs';
+import {authorizeAdoption} from './adoption-gate.mjs';
+import {makeAdoptionOsProbe} from './adoption-os-probe.mjs';
 import {publishPendingReceipt} from './owned-persist-observation.mjs';
 import {commitCombinedTransaction} from './owned-resource-transaction.mjs';
 import {validateNativeSnapshot} from './owned-process-native-state.mjs';
@@ -37,7 +41,15 @@ export async function launchOwnedBrowser(options) {
   execFileSync('/usr/bin/cc',['-Wall','-Wextra','-o',nativeBinary,nativeSource],{timeout:15000,stdio:['ignore','pipe','pipe']});await chmod(nativeBinary,0o700);
   if(digest(await readFile(nativeSource))!==nativeSourceHash)throw Error('native census source changed during compilation');
   const nativeBinaryHash=digest(await readFile(nativeBinary));
-  const profile=await mkdtemp(join(base,'owned-profile-'));await chmod(profile,0o700);
+  const session=options.profileSession;
+  if(session!==undefined&&(!session||!['retain','adopt'].includes(session.mode)))throw Error('invalid profile session');
+  let profile,markerId,adoption;
+  const removeOwnHelper=async()=>{const st=await lstat(nativeBinary);if(st.isFile()&&!st.isSymbolicLink()&&st.uid===process.getuid()&&(st.mode&0o777)===0o700&&digest(await readFile(nativeBinary))===nativeBinaryHash)await rm(nativeBinary,{force:false})};
+  if(session?.mode==='adopt'){
+    adoption=await enterAdoptedProfile({makeProbe:()=>makeAdoptionOsProbe({nativeBinary,nativeBinarySha256:nativeBinaryHash}),authorize:probe=>authorizeAdoption({files:session.files,base,uid:process.getuid(),probe,claimBase:base}),removeOwnHelper});
+    profile=adoption.profile.path;markerId=adoption.profile.marker;
+  }else{profile=await mkdtemp(join(base,'owned-profile-'));await chmod(profile,0o700);markerId=id;}
+
   const receipt=join(base,`owned-browser-${label}-${id}.json`);
   const ownershipReceipt=join(base,`owned-profile-ownership-${id}.json`),marker=join(profile,'.owned-test-profile.json');
   let profileIdentity;
@@ -46,18 +58,18 @@ export async function launchOwnedBrowser(options) {
     const actual=await realpath(profile),st=await lstat(profile);
     if(actual!==profile||!st.isDirectory()||st.isSymbolicLink()||st.uid!==process.getuid()||(st.mode&0o777)!==0o700)throw Error('private profile identity unavailable');
     profileIdentity={runId:id,profile:actual,dev:st.dev,ino:st.ino,uid:st.uid,mode:st.mode&0o777,rootPid:null,parentPid:process.pid,spawnAt:null,verified:false,nativeSourceHash,nativeBinaryHash};
-    await writeFile(marker,JSON.stringify({runId:id})+'\n',{mode:0o600,flag:'wx'});
+    if(session?.mode==='adopt'){const m=JSON.parse(await readFile(marker,'utf8'));if(m.runId!==markerId)throw Error('adopted marker changed')}else await writeFile(marker,JSON.stringify({runId:id})+'\n',{mode:0o600,flag:'wx'});
     await writeFile(ownershipReceipt,JSON.stringify(profileIdentity,null,2)+'\n',{mode:0o600,flag:'wx'});
   }
   async function validatePartialProfile(){
     const saved=JSON.parse(await readFile(ownershipReceipt,'utf8')),mark=JSON.parse(await readFile(marker,'utf8')),st=await lstat(profile),actual=await realpath(profile);
-    if(!profileIdentity||saved.runId!==id||mark.runId!==id||saved.profile!==profile||actual!==profile||saved.dev!==st.dev||saved.ino!==st.ino||saved.uid!==st.uid||st.uid!==process.getuid()||saved.rootPid!==pid||saved.parentPid!==process.pid||saved.spawnAt!==spawnAt||!st.isDirectory()||st.isSymbolicLink()||(st.mode&0o777)!==0o700)throw Error('partial profile ownership mismatch');
+    if(!profileIdentity||saved.runId!==id||mark.runId!==markerId||saved.profile!==profile||actual!==profile||saved.dev!==st.dev||saved.ino!==st.ino||saved.uid!==st.uid||st.uid!==process.getuid()||saved.rootPid!==pid||saved.parentPid!==process.pid||saved.spawnAt!==spawnAt||!st.isDirectory()||st.isSymbolicLink()||(st.mode&0o777)!==0o700)throw Error('partial profile ownership mismatch');
   }
   async function recordProfileOwnership(){
     await validatePartialProfile();const root=known.get(pid);if(!root?.startSec)throw Error('root identity unavailable');
     profileIdentity={...profileIdentity,rootStartSec:root.startSec,rootStartUsec:root.startUsec,rootUid:root.uid,verified:true};await writeOwnership();
   }
-  async function removeVerifiedProfile(){if(!profileIdentity)throw Error('profile ownership not recorded');const saved=JSON.parse(await readFile(ownershipReceipt,'utf8')),mark=JSON.parse(await readFile(marker,'utf8')),actual=await realpath(profile),st=await lstat(profile);if(!profileMatches({saved,marker:mark,id,profile,actual,st,pid,root:known.get(pid),uid:process.getuid()}))throw Error('profile identity mismatch');await rm(profile,{recursive:true,force:false});}
+  async function removeVerifiedProfile(){if(!profileIdentity)throw Error('profile ownership not recorded');const saved=JSON.parse(await readFile(ownershipReceipt,'utf8')),mark=JSON.parse(await readFile(marker,'utf8')),actual=await realpath(profile),st=await lstat(profile);if(mark.runId!==markerId||!profileMatches({saved,marker:{runId:id},id,profile,actual,st,pid,root:known.get(pid),uid:process.getuid()}))throw Error('profile identity mismatch');await rm(profile,{recursive:true,force:false});}
   const flags=ownedBrowserFlags({profile,args,autoplayPolicy,headless});
   const audit={label,version,flags:flags.map(x=>x.startsWith('--user-data-dir=')?'--user-data-dir=<private>':x),passed:false,backend:{kind:'macos-kinfo-proc',nativeSourceHash,nativeBinaryHash},errors:[],phases:[],observed:[],snapshots:[],identityChanges:[],censusErrors:[],zombies:[],signals:[],limitations:'Observed descendants only; short-lived or previously reparented processes may be missed. Profile checks assume a trusted same-user local directory; removal is not an atomic no-follow operation.'};
   const known=new Map();let child,browser,pid,spawnAt,exit,exitPromise,disconnected=false,timer,defaultContexts=new Set(),closed,runtimeCensus,drainUncertain=false;
@@ -168,9 +180,9 @@ export async function launchOwnedBrowser(options) {
       audit.remainingBeforeFallback=remaining;
       // No automatic signals: uncertain or surviving observed PIDs remain a failed audit.
       audit.remaining=remaining;
-      if(exit&&exit.code===0&&exit.signal===null&&livenessKnown&&remaining.length===0&&audit.errors.length===0){await phase('profile-remove',()=>removeVerifiedProfile())}else audit.errors.push('private profile retained: cleanup not fully verified');
+      if(exit&&exit.code===0&&exit.signal===null&&livenessKnown&&remaining.length===0&&audit.errors.length===0){if(session?.mode==='retain'){await phase('profile-retain',async()=>{const r=await closeProfileDisposition({retain:true,validate:validatePartialProfile,inspect:()=>inspectProfile({base,profile,uid:process.getuid()}),remove:removeVerifiedProfile,expectedMarker:markerId});audit.retainedProfile=r.profile})}else await phase('profile-remove',()=>closeProfileDisposition({retain:false,remove:removeVerifiedProfile}))}else audit.errors.push('private profile retained: cleanup not fully verified');
         },
-        persist:async()=>{audit.passed=audit.errors.length===0&&audit.signals.length===0;if(drainUncertain){audit.passed=false;return}try{await persist()}catch(e){audit.passed=false;throw e}}
+        persist:async()=>{audit.intermediateRetained=session?.mode==='retain'&&!!audit.retainedProfile&&audit.errors.length===0&&audit.signals.length===0;audit.passed=session?.mode!=='retain'&&audit.errors.length===0&&audit.signals.length===0;if(drainUncertain){audit.passed=false;audit.intermediateRetained=false;return}try{await persist()}catch(e){audit.passed=false;audit.intermediateRetained=false;throw e}}
       });
       return audit;
     })();return closed;
@@ -182,11 +194,11 @@ export async function launchOwnedBrowser(options) {
       spawnAt=Date.now();child=spawn(executablePath,flags,{stdio:'ignore',shell:false});pid=child.pid;
       exitPromise=new Promise(resolve=>{child.once('exit',(code,signal)=>{exit={code,signal};resolve(exit)});child.once('error',e=>{audit.errors.push('browser process error: '+e.message);resolve(undefined)})});
       if(!pid)throw Error('owned browser PID unavailable');
-    })}catch(e){if(audit.backend.readiness?.ok&&!audit.backend.setupFailure)audit.backend.setupFailure={stage:'spawn',...describeNativeError(e)};throw e}
+    },()=>checkBeforeAdoptedSpawn({adoption,removeOwnHelper}))}catch(e){if(audit.backend.readiness?.ok&&!audit.backend.setupFailure)audit.backend.setupFailure={stage:'spawn',...describeNativeError(e)};throw e}
     profileIdentity={...profileIdentity,rootPid:pid,spawnAt};await writeOwnership();
     await checkpoint('before-connect');verifyRoot();await recordProfileOwnership();
     await connectOwned();
     await checkpoint('ready');runtimeCensus=setupRuntimeCensus();timer=setInterval(()=>{if(runtimeCensus){runtimeCensus.periodic();return}try{snapshot('periodic')}catch(e){audit.errors.push('periodic inventory: '+e.message)}},2000);
-    return {browser,audit,checkpoint:runtimeCheckpoint,combinedResourceSample,close:shutdown};
-  }catch(e){audit.errors.push('launch failed during owned browser setup');await shutdown();const failure=Error('owned browser launch failed; see private receipt');failure.audit=audit;throw failure}
+    return {browser,audit,evidencePaths:{audit:receipt,ownership:ownershipReceipt},checkpoint:runtimeCheckpoint,combinedResourceSample,close:shutdown};
+  }catch(e){audit.errors.push('launch failed during owned browser setup');await shutdown();if(adoption&&!pid){try{const st=await lstat(nativeBinary);if(st.isFile()&&!st.isSymbolicLink()&&st.uid===process.getuid()&&(st.mode&0o777)===0o700&&digest(await readFile(nativeBinary))===nativeBinaryHash)await rm(nativeBinary,{force:false})}catch{}}const failure=Error('owned browser launch failed; see private receipt');failure.audit=audit;throw failure}
 }

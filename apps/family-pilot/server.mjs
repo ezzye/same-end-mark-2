@@ -97,7 +97,7 @@ export function createControlServer(options={}){
     let bytes=0;const chunks=[];for await(const chunk of req){bytes+=chunk.length;if(bytes>2048)return reply(res,413,{error:'Request too large'});chunks.push(chunk)}
     const body=JSON.parse(Buffer.concat(chunks).toString());if(!(exact(body,['sourceKey'])&&body.profile===undefined||exactV2(body,['sourceKey','profile'])&&[PROFILE_V2,CHAT_ROOM_PROFILE].includes(body.profile))||!safeKey(body.sourceKey)||body.profile!==undefined&&!validSourceKeyV2(body.sourceKey))return reply(res,400,{error:'A valid source key is required'});expireRooms();if(rooms.size>=maxRooms)return reply(res,429,{error:'Please retry later'});
     const roomId=encode(16),hostToken=encode(32),viewerToken=encode(32),expiresAtMs=Date.now()+4*3600000;
-    rooms.set(roomId,{roomId,hostHash:hash(hostToken),viewerHash:hash(viewerToken),sourceKey:body.sourceKey,profile:body.profile,expiresAtMs,pendingUntil:Date.now()+pendingTtlMs,members:new Map(),head:null,lastHeadSequence:-1,epochId:null});
+    rooms.set(roomId,{roomId,hostHash:hash(hostToken),viewerHash:hash(viewerToken),sourceKey:body.sourceKey,profile:body.profile,expiresAtMs,pendingUntil:Date.now()+pendingTtlMs,members:new Map(),membershipRevision:0,head:null,lastHeadSequence:-1,epochId:null});
     return reply(res,201,{roomId,hostToken,viewerToken,sourceKey:body.sourceKey,expiresAtMs,...(body.profile?{profile:body.profile}:{})});
    }
    if(req.method==='GET'&&['/','/app.js'].includes(req.url)){
@@ -135,11 +135,11 @@ export function createControlServer(options={}){
      if(!(exact(m,['type','roomId','token','sourceKey','forwarding','viewerSessionKey','roomChatVersion'])&&m.profile===undefined||joinV2(m,['type','roomId','token','sourceKey','forwarding','profile'],['viewerSessionKey','roomChatVersion']))||(m.roomChatVersion!==undefined&&m.roomChatVersion!==1)||(m.profile===CHAT_ROOM_PROFILE&&m.roomChatVersion!==1)||(m.viewerSessionKey!==undefined&&!safeKey(m.viewerSessionKey))||m.type!=='auth'||m.profile===PROFILE_V2&&typeof m.forwarding!=='boolean'||typeof m.roomId!=='string'||!safeKey(m.sourceKey))throw Error('Invalid join');
      expireRooms();room=rooms.get(m.roomId);if(!room||room.expiresAtMs<=Date.now()||m.sourceKey!==room.sourceKey||m.profile!==room.profile)throw Error('Invitation unavailable');
      const role=equal(m.token,room.hostHash)?'host':(equal(m.token,room.viewerHash)||approvedViewer(room,m.token))?'viewer':null;
-     const sessionHash=m.viewerSessionKey?hash(m.viewerSessionKey).toString('hex'):undefined;if(sessionHash&&role!=='viewer')throw Error('Join unavailable');const previous=sessionHash?[...room.members.values()].find(p=>p.role==='viewer'&&p.sessionHash===sessionHash):undefined;if(!role||room.members.size-(previous?1:0)>=maxPeers||role==='host'&&[...room.members.values()].some(p=>p.role==='host'))throw Error('Join unavailable');if(previous){room.members.delete(previous.id);for(const p of room.members.values())send(p.ws,{type:'peer-left',id:previous.id});previous.ws.close(1000,'Viewer replaced');}
+     const sessionHash=m.viewerSessionKey?hash(m.viewerSessionKey).toString('hex'):undefined;if(sessionHash&&role!=='viewer')throw Error('Join unavailable');const previous=sessionHash?[...room.members.values()].find(p=>p.role==='viewer'&&p.sessionHash===sessionHash):undefined;if(!role||room.members.size-(previous?1:0)>=maxPeers||role==='host'&&[...room.members.values()].some(p=>p.role==='host'))throw Error('Join unavailable');if(previous){room.members.delete(previous.id);room.membershipRevision++;for(const p of room.members.values())send(p.ws,{type:'peer-left',id:previous.id,revision:room.membershipRevision});previous.ws.close(1000,'Viewer replaced');}
      if(role==='host'){room.pendingUntil=null;room.started=true;}release();member={id:encode(12),role,forwarding:role==='host'||m.forwarding===true,...(m.roomChatVersion===1?{roomChatVersion:1}:{}),ws,...(sessionHash?{sessionHash}:{})};
-     const peers=[...room.members.values()].map(({id,role,forwarding,roomChatVersion})=>({id,role,forwarding,...(roomChatVersion===1?{roomChatVersion:1}:{})}));room.members.set(member.id,member);clearTimeout(authDeadline);
-     send(ws,{type:'welcome',roomId:room.roomId,selfId:member.id,role,sourceKey:room.sourceKey,expiresAtMs:room.expiresAtMs,peers,iceServers,head:room.head,...(room.profile?{profile:room.profile}:{})});
-     for(const p of room.members.values())if(p!==member)send(p.ws,{type:'peer-joined',peer:{id:member.id,role,forwarding:member.forwarding,...(member.roomChatVersion===1?{roomChatVersion:1}:{})}});
+     const peers=[...room.members.values()].map(({id,role,forwarding,roomChatVersion})=>({id,role,forwarding,...(roomChatVersion===1?{roomChatVersion:1}:{})}));room.members.set(member.id,member);room.membershipRevision++;clearTimeout(authDeadline);
+     send(ws,{type:'welcome',roomId:room.roomId,selfId:member.id,role,sourceKey:room.sourceKey,expiresAtMs:room.expiresAtMs,peers,iceServers,head:room.head,revision:room.membershipRevision,...(room.profile?{profile:room.profile}:{})});
+     for(const p of room.members.values())if(p!==member)send(p.ws,{type:'peer-joined',peer:{id:member.id,role,forwarding:member.forwarding,...(member.roomChatVersion===1?{roomChatVersion:1}:{})},revision:room.membershipRevision});
      return;
     }
     if(room.expiresAtMs<=Date.now()||room.members.get(member.id)!==member)throw Error('Room expired or member replaced');
@@ -157,7 +157,7 @@ export function createControlServer(options={}){
     throw Error('Operation denied');
    }catch{send(ws,{type:'error',message:'Control request rejected'});ws.close(1008,'Request rejected')}
   });
-  ws.on('close',()=>{release();clearTimeout(authDeadline);if(member&&room&&room.members.get(member.id)===member){room.members.delete(member.id);for(const p of room.members.values())send(p.ws,{type:'peer-left',id:member.id});if(room.started&&room.members.size===0)rooms.delete(room.roomId)}});
+  ws.on('close',()=>{release();clearTimeout(authDeadline);if(member&&room&&room.members.get(member.id)===member){room.members.delete(member.id);room.membershipRevision++;for(const p of room.members.values())send(p.ws,{type:'peer-left',id:member.id,revision:room.membershipRevision});if(room.started&&room.members.size===0)rooms.delete(room.roomId)}});
  });
  const sweep=setInterval(expireRooms,10000);sweep.unref();
  server.on('close',()=>{clearInterval(sweep);for(const ws of wss.clients)ws.terminate();wss.close()});

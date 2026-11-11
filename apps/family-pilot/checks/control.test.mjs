@@ -97,3 +97,31 @@ test('local control consumes operator policy JSON at startup',async()=>{
 test('local coordinator shares the validated audio ladder startup snapshot',async()=>{
  const {DEFAULT_AUDIO_DELIVERY_POLICY:defaults}=await import('../audio-delivery-policy.mjs');const input={...defaults,enabled:false};const f=await fixture({audioDeliveryPolicy:input});try{input.enabled=true;const c=await (await fetch(f.base+'/api/config')).json();assert.equal(c.audioDeliveryPolicy.enabled,false);assert.equal(c.audioDeliveryPolicy.version,1);assert.equal((await create(f)).status,201);}finally{await f.end()}
 });
+
+test('membership revisions remain ordered through viewer replacement and stale socket close',async()=>{
+ const f=await fixture();
+ const collect=(ws,count)=>new Promise((resolve,reject)=>{
+  const items=[],timer=setTimeout(()=>{ws.off('message',read);reject(Error('membership event timeout'))},2000);
+  function read(raw){items.push(JSON.parse(raw));if(items.length===count){clearTimeout(timer);ws.off('message',read);resolve(items)}}
+  ws.on('message',read);
+ });
+ try{
+  const room=(await create(f)).body,[host,hw]=await join(f,room,room.hostToken);
+  assert.equal(hw.revision,1);assert.equal(hw.expiresAtMs,room.expiresAtMs);
+  const keeperJoined=receive(host),[keeper,kw]=await join(f,room,room.viewerToken);
+  assert.equal(kw.revision,2);assert.equal((await keeperJoined).revision,2);
+  async function resumable(){const ws=await wsOpen(f),welcome=receive(ws);ws.send(JSON.stringify({type:'auth',roomId:room.roomId,token:room.viewerToken,sourceKey,forwarding:false,viewerSessionKey:'Z'.repeat(43)}));return [ws,await welcome]}
+  const added=collect(keeper,1),[old,first]=await resumable();assert.equal(first.revision,3);assert.equal((await added)[0].revision,3);
+  const changes=collect(keeper,2),oldClosed=once(old,'close'),[next,replacement]=await resumable();
+  const events=await changes;assert.deepEqual(events.map(e=>[e.type,e.revision]),[['peer-left',4],['peer-joined',5]]);
+  assert.equal(events[0].id,first.selfId);assert.equal(events[1].peer.id,replacement.selfId);
+  assert.equal(replacement.revision,5);assert.notEqual(replacement.selfId,first.selfId);await oldClosed;
+  const hostGone=receive(keeper);host.close();assert.equal((await hostGone).revision,6);
+  const viewerGone=receive(keeper);next.close();assert.equal((await viewerGone).revision,7);
+  assert.equal(f.c.rooms.has(room.roomId),true,'the authenticated keeper keeps this started room alive');
+  assert.equal(f.c.rooms.get(room.roomId).membershipRevision,7,'the replaced socket close must not emit another leave');
+  const serverFinished=once(f.c.rooms.get(room.roomId).members.get(kw.selfId).ws,'close');
+  const finished=once(keeper,'close');keeper.close();await finished;await serverFinished;
+  assert.equal(f.c.rooms.has(room.roomId),false,'a started room ends only after its final member leaves');
+ }finally{await f.end()}
+});

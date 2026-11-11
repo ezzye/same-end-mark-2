@@ -56,12 +56,15 @@ export function needsRetainedReception(phase: string): boolean {
 /** Only a verified receiver end and an audibly committed final cursor are consumed. */
 export function retainedTerminalConsumed(status: {
     failed: string | null;
+    /** Saved, source-verified terminal position; never a fabricated native EOS. */
+    restoredTerminal?: boolean;
     receiver: {phase: string; ledger: {cursor: number | null; receivedEdge: number | null}};
     playback: {phase: string; native: {state: string} | null};
 } | undefined): boolean {
     const cursor=status?.receiver.ledger.cursor,edge=status?.receiver.ledger.receivedEdge;
-    return !!status && !status.failed && status.receiver.phase==='ended' && status.playback.phase==='ended' &&
-        status.playback.native?.state==='ended' && typeof cursor==='number' && Number.isFinite(cursor) &&
+    return !!status && !status.failed && status.receiver.phase==='ended' &&
+        (status.restoredTerminal === true || status.playback.phase==='ended' && status.playback.native?.state==='ended') &&
+        typeof cursor==='number' && Number.isFinite(cursor) &&
         typeof edge==='number' && Number.isFinite(edge) && cursor===edge;
 }
 

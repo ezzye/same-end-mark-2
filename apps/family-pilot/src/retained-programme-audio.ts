@@ -1,3 +1,5 @@
+import {verifyArchiveRecord, archiveRecordDescriptors, type ArchiveRecord, type ArchiveObject} from './audio-archive-contract';
+import {verifyObjectBytes} from './object-integrity';
 import type {SharedRetainedBudget} from './shared-retained-budget';
 import {historyDescriptors,verifyHistoryGrant,type HistoryRequest} from './live-audio-history-contract';
 import {verifyAudioHead} from './live-audio-contract';
@@ -38,6 +40,8 @@ type Reservation = {id: number; remainingBytes: number; remainingEntries: number
 type Admission =
     | {ok: true; lease: number; reservedBytes: number}
     | {ok: false; reason: 'unavailable' | 'unknown-budget' | 'insufficient-space' | 'already-reserved'};
+export type ArchiveWindowInput = {records: readonly ArchiveRecord[]; objects: readonly ArchiveObject[]; cursor?: number; localOwnerCurrent: () => boolean};
+export type ArchiveWindowResult = {recordingId:string; epochId:string; profile:VerifiedAudioView['profile']; cursor:number|null; receivedEdge:number; ended:boolean};
 type Identity = Pick<VerifiedAudioView, 'recordingId' | 'epochId' | 'profile' | 'map' | 'init'>;
 
 const MAX_HEAD_BYTES = 4096;
@@ -160,6 +164,9 @@ export function createRetainedProgrammeAudio(options: Options) {
     let metadataUsed = 0;
     let closed = false;
     let appendPending = false;
+    let archivePending = false;
+    let archivePolicy: ArchiveRecord['policy'] | undefined;
+    let archiveFinal: {descriptor: ObjectDescriptorV2 | null; proof: string; state: 'ended' | 'error'} | undefined;
     let leaseId = 0;
     let reservation: Reservation | undefined;
     const sharedAccount=options.sharedBudget?.account();
@@ -258,6 +265,7 @@ export function createRetainedProgrammeAudio(options: Options) {
         // A final head fixes the last sequence. Even another signed "ended"
         // head must not extend it; already authorised final bytes can arrive.
         if (terminal) throw Error('Audio terminal state changed');
+        if (archiveFinal && (!archiveFinal.descriptor || view.media.some(d => d.sequence > archiveFinal!.descriptor!.sequence || d.sequence === archiveFinal!.descriptor!.sequence && !equal(d,archiveFinal!.descriptor)))) throw Error('Audio terminal state changed');
         if (view.media.some(descriptor => !envelopeAllows(descriptor, view)))
             throw Error('Audio source envelope rate or duration exceeded');
         // A shorter encoder flush may only be the final object. Remember its
@@ -361,7 +369,7 @@ export function createRetainedProgrammeAudio(options: Options) {
         const fixed:Identity={recordingId:view.recordingId,epochId:view.epochId,profile:view.profile,map:view.map,init:view.init};
         if(identity&&!equal(identity,fixed))throw Error('Audio identity changed');
         if(view.media.some(d=>!envelopeAllows(d,view)))throw Error('Audio source envelope rate or duration exceeded');
-        const last=view.media.at(-1)!;if(observedTerminal&&(!equal(observedTerminal.identity,fixed)||last.sequence>observedTerminal.last.sequence))throw Error('Audio terminal state changed');if(terminal&&headTail&&last.sequence>headTail.sequence)throw Error('Audio terminal state changed');const short=view.media.filter(d=>validEnvelope&&envelope?.allowTerminalShortFragment&&d.durationTicks/view.map.timescale<envelope.minFragmentSeconds);
+        const last=view.media.at(-1)!;if(archiveFinal&&(!archiveFinal.descriptor||view.media.some(d=>d.sequence>archiveFinal!.descriptor!.sequence||d.sequence===archiveFinal!.descriptor!.sequence&&!equal(d,archiveFinal!.descriptor))))throw Error('Audio terminal state changed');if(observedTerminal&&(!equal(observedTerminal.identity,fixed)||last.sequence>observedTerminal.last.sequence))throw Error('Audio terminal state changed');if(terminal&&headTail&&last.sequence>headTail.sequence)throw Error('Audio terminal state changed');const short=view.media.filter(d=>validEnvelope&&envelope?.allowTerminalShortFragment&&d.durationTicks/view.map.timescale<envelope.minFragmentSeconds);
         if(short.length>1||short.length===1&&short[0].sequence!==last.sequence||shortTailSequence!==undefined&&last.sequence>shortTailSequence)throw Error('Audio terminal short fragment cannot be extended');
         const additions:Entry[]=[];for(const descriptor of [view.init,...view.media]){
             const existing=entries.get(descriptor.sequence),prior=lastWindow.find(d=>d.sequence===descriptor.sequence),final=observedTerminal?.media.find(d=>d.sequence===descriptor.sequence);
@@ -376,6 +384,142 @@ export function createRetainedProgrammeAudio(options: Options) {
         if(!tail||last.sequence>tail.sequence)tail={...last};if(short.length)shortTailSequence=short[0].sequence;
         next??=view.media[0].sequence;applyReservation(budget);
         return {recordingId:view.recordingId,epochId:view.epochId,profile:view.profile,firstSequence:view.media[0].sequence,lastSequence:last.sequence};
+    }
+
+    /** Import source-authenticated local bytes without granting any network permission. */
+    async function importArchiveWindow(input: ArchiveWindowInput): Promise<ArchiveWindowResult> {
+        open();
+        if (archivePending || appendPending || reservation || flights.size) throw Error('Archive import busy');
+        if (!input || typeof input !== 'object') throw Error('Invalid archive window');
+        const inputCursor = input.cursor;
+        const ownerCurrent = input.localOwnerCurrent;
+        if (inputCursor !== undefined && (typeof inputCursor !== 'number' || !Number.isFinite(inputCursor))) throw Error('Saved cursor unavailable');
+        if (!Array.isArray(input.records) || input.records.length < 1 || input.records.length > 9 ||
+            !Array.isArray(input.objects) || input.objects.length > 9 ||
+            typeof ownerCurrent !== 'function') throw Error('Invalid archive window');
+        // Reserve worst-case copies and metadata before inspecting or copying caller data.
+        const temp = sharedAccount ? options.sharedBudget!.account() : undefined;
+        const temporaryBytes = 2 * 1024 * 1024 + 9 * MAX_ENTRY_METADATA_BYTES;
+        try {
+            if (temp) options.sharedBudget!.replace([{account:temp, bytes:temporaryBytes, entries:0}]);
+        } catch (error) { if (temp) options.sharedBudget!.close(temp); throw error; }
+        archivePending = true;
+        const before = () => JSON.stringify({identity, lastHead, lastIssuedAt, currentExpiry, currentState, terminal,
+            tail, headTail, observedTerminal, shortTailSequence, lastWindow, windowCost, next, cursor, edge, first,
+            bytesUsed, metadataUsed, reservation, archiveFinal, archivePolicy,
+            entries:[...entries].map(([n,e])=>[n,e.descriptor,e.proof,e.freshUntil,!!e.bytes])});
+        const fence = before();
+        const still = () => { open(); if (!archivePending || !ownerCurrent() || before() !== fence) throw Error('Archive owner or ledger changed'); open(); if (before() !== fence) throw Error('Archive owner or ledger changed'); };
+        try {
+            still();
+            const records = input.records.map(raw => verifyArchiveRecord(raw, {roomId, sourceKey}));
+            if (archivePolicy && !equal(archivePolicy,records[0].policy)) throw Error('Archive policy changed');
+            const base = records[0], expanded = archiveRecordDescriptors(base);
+            const fixed: Identity = {recordingId:base.group.recordingId, epochId:base.group.epochId,
+                profile:base.group.profile, map:base.map, init:expanded.init};
+            if (expectedProfile && fixed.profile !== expectedProfile || identity && !equal(identity, fixed)) throw Error('Archive identity changed');
+            const known = new Map<number, {descriptor:ObjectDescriptorV2; proof:string}>();
+            let final: typeof archiveFinal;
+            for (const record of records) {
+                const d = archiveRecordDescriptors(record);
+                const sameIdentity: Identity = {recordingId:record.group.recordingId, epochId:record.group.epochId,
+                    profile:record.group.profile, map:record.map, init:d.init};
+                if (!equal(fixed,sameIdentity) || !equal(record.policy,base.policy)) throw Error('Archive group mismatch');
+                const proof = JSON.stringify(record);
+                if (record.type === 'same-end-audio-archive-terminal') {
+                    const candidate = {descriptor:d.media, proof, state:record.state};
+                    if (final && (!equal(final.descriptor,candidate.descriptor) || final.state !== candidate.state)) throw Error('Archive terminal conflict');
+                    final = candidate;
+                } else {
+                    if (!d.media) throw Error('Archive media missing');
+                    const previous = known.get(d.media.sequence);
+                    if (previous && !equal(previous.descriptor,d.media)) throw Error('Archive object conflict');
+                    known.set(d.media.sequence,{descriptor:d.media,proof});
+                }
+            }
+            if (archiveFinal && final && (!equal(archiveFinal.descriptor,final.descriptor) || archiveFinal.state !== final.state)) throw Error('Archive terminal conflict');
+            final ??= archiveFinal;
+            const historicFinal = observedTerminal?.last ?? (terminal ? headTail : undefined);
+            if (final && historicFinal && (!equal(final.descriptor,historicFinal) || final.state !== 'ended')) throw Error('Archive terminal conflicts with prior terminal');
+            if (final?.descriptor && shortTailSequence !== undefined && final.descriptor.sequence > shortTailSequence) throw Error('Archive extends prior short fragment');
+            const descriptors = [...known.values()].sort((a,b)=>a.descriptor.sequence-b.descriptor.sequence);
+            if (!descriptors.length) throw Error('Archive media missing');
+            const view: VerifiedAudioView = {...fixed, media:descriptors.map(x=>x.descriptor), state:'running', expiresAtMs:0};
+            for (let i=0;i<descriptors.length;i++) {
+                const d=descriptors[i].descriptor, previous=descriptors[i-1]?.descriptor;
+                if (!envelopeAllows(d,view)) throw Error('Archive source envelope exceeded');
+                if (previous && (d.sequence!==previous.sequence+1 || d.startTicks!==previous.startTicks+previous.durationTicks)) throw Error('Archive audio gap');
+                if (final && (!final.descriptor || d.sequence>final.descriptor.sequence || d.sequence===final.descriptor.sequence && !equal(d,final.descriptor))) throw Error('Archive terminal conflict');
+                if (d.durationTicks * 2 < fixed.map.timescale &&
+                    (!final?.descriptor || !equal(d,final.descriptor))) throw Error('Archive short fragment lacks terminal');
+                const historicFinal = observedTerminal?.last ?? (terminal ? headTail : undefined);
+                if (historicFinal && (d.sequence > historicFinal.sequence || d.sequence === historicFinal.sequence && !equal(d,historicFinal))) throw Error('Archive conflicts with prior terminal');
+                if (shortTailSequence !== undefined && d.sequence > shortTailSequence) throw Error('Archive extends prior short fragment');
+                const observed = observedTerminal?.media.find(item => item.sequence === d.sequence);
+                if (observed && !equal(observed,d)) throw Error('Archive conflicts with prior terminal');
+                const existing=entries.get(d.sequence);
+                const headDescriptor = lastWindow.find(item => item.sequence === d.sequence);
+                if (existing && !equal(existing.descriptor,d) || headDescriptor && !equal(headDescriptor,d)) throw Error('Archive object conflict');
+            }
+            if (entries.get(0) && !equal(entries.get(0)!.descriptor,fixed.init)) throw Error('Archive init conflict');
+            const initial = !identity;
+            if (initial && inputCursor === undefined) throw Error('Saved cursor unavailable');
+            if (!initial && inputCursor !== undefined) throw Error('Archive cursor cannot advance');
+            const firstDescriptor=descriptors[0].descriptor;
+            const novel=descriptors.filter(x=>!entries.has(x.descriptor.sequence));
+            const sealing = !initial && !novel.length && !archiveFinal && !!final?.descriptor && !!tail && equal(final.descriptor,tail);
+            if (!initial && (!tail || !sealing && (!novel.length || novel[0].descriptor.sequence!==tail.sequence+1 || novel[0].descriptor.startTicks!==tail.startTicks+tail.durationTicks) || descriptors.some(x=>x.descriptor.sequence<=tail!.sequence && !entries.has(x.descriptor.sequence)))) throw Error('Archive audio gap');
+            const expected = new Map<number,{descriptor:ObjectDescriptorV2;proof:string}>();
+            if (initial) expected.set(0,{descriptor:fixed.init,proof:JSON.stringify(base)});
+            for (const d of descriptors) if (!entries.has(d.descriptor.sequence)) expected.set(d.descriptor.sequence,d);
+            if (input.objects.length!==expected.size) throw Error('Archive window objects incomplete');
+            let total=0;
+            const copies = new Map<number,Uint8Array>();
+            for (const object of input.objects) {
+                if (!object || !(object.bytes instanceof Uint8Array)) throw Error('Invalid archive object');
+                const d = snapshot(object.descriptor), selected=d && expected.get(d.sequence);
+                if (!selected || !equal(d,selected.descriptor) || copies.has(d.sequence)) throw Error('Archive descriptor mismatch');
+                const length=typedArrayByteLength.call(object.bytes);
+                if (length!==d.lengthBytes || length>512*1024 || (total+=length)>1024*1024) throw Error('Archive object length exceeded');
+                const bytes = new Uint8Array(length);
+                Uint8Array.prototype.set.call(bytes, object.bytes);
+                copies.set(d.sequence,bytes);
+            }
+            for (const [sequence, bytes] of copies) {
+                if (!await verifyObjectBytes(bytes,expected.get(sequence)!.descriptor as unknown as Parameters<typeof verifyObjectBytes>[1])) throw Error('Archive object hash mismatch');
+                still();
+            }
+            const at = (ticks:number) => fixed.map.firstCommonTicks/fixed.map.commonTimescale+(ticks-fixed.map.firstPtsTicks)/fixed.map.timescale;
+            const end = at(descriptors.at(-1)!.descriptor.startTicks+descriptors.at(-1)!.descriptor.durationTicks);
+            const start = at(firstDescriptor.startTicks);
+            const selectedCursor = initial ? inputCursor! : cursor;
+            const completed = !!final?.descriptor && equal(final.descriptor,descriptors.at(-1)!.descriptor);
+            if (initial) {
+                const containing=descriptors.find(x=>at(x.descriptor.startTicks)<=selectedCursor! && selectedCursor!<at(x.descriptor.startTicks+x.descriptor.durationTicks));
+                if (!containing && !(completed && selectedCursor===end)) throw Error('Saved cursor unavailable');
+                if (containing && containing.descriptor.sequence>1 && !copies.has(containing.descriptor.sequence-1)) throw Error('Saved cursor pre-roll unavailable');
+                if (!containing && completed && final!.descriptor!.sequence>1 && !copies.has(final!.descriptor!.sequence-1)) throw Error('Saved cursor pre-roll unavailable');
+            }
+            if (end - (selectedCursor ?? start) > maxDurationSeconds || end-start > maxDurationSeconds) throw new RetainedAudioCapacityWait();
+            const additions=[...expected.values()].filter(x=>!entries.has(x.descriptor.sequence));
+            const extraFinal = final && !archiveFinal ? size(final)+64 : 0;
+            const metadata = additions.reduce((sum,x)=>sum+size(x.descriptor)+encoder.encode(x.proof).byteLength+64,0)+extraFinal;
+            const delta=metadata+total;
+            if (used()+delta>maxBytes || entries.size+additions.length>maxEntries) throw Error('Retained audio capacity exceeded');
+            still();
+            if (temp && sharedAccount) options.sharedBudget!.replace([{account:sharedAccount,bytes:used()+delta,entries:entries.size+additions.length},{account:temp,bytes:0,entries:0}]);
+            // No external callbacks or awaits between the final fence and commit.
+            open();
+            identity ??= fixed;
+            for (const x of additions) entries.set(x.descriptor.sequence,{descriptor:{...x.descriptor},proof:x.proof,freshUntil:0,bytes:copies.get(x.descriptor.sequence)});
+            metadataUsed+=metadata;bytesUsed+=total;
+            first ??= start;edge=end;next=descriptors.at(-1)!.descriptor.sequence+1;tail={...descriptors.at(-1)!.descriptor};
+            if (initial) {cursor=selectedCursor;currentExpiry=0;currentState='running';lastWindow=[];}
+            archivePolicy ??= base.policy;
+            if (final && !archiveFinal) archiveFinal=final;
+            if (completed) {terminal=true;currentState='ended';headTail={...final!.descriptor!};}
+            return {recordingId:fixed.recordingId,epochId:fixed.epochId,profile:fixed.profile,cursor:cursor??null,receivedEdge:end,ended:completed && cursor===end};
+        } finally { archivePending=false; if (temp) options.sharedBudget!.close(temp); }
     }
 
     async function append(sequence: number, input: Uint8Array, stillAuthorized?: () => boolean, incoming?: object) {
@@ -572,7 +716,7 @@ export function createRetainedProgrammeAudio(options: Options) {
         return entry?.bytes ? {descriptor: {...entry.descriptor}, bytes: new Uint8Array(entry.bytes), signedProof: JSON.parse(entry.proof)} : undefined;
     }
     return {
-        acceptHead, append, claimIncoming, claimRead, finishIncoming, hasRetained, begin, advance, availableJoinPoint, replayPlan, previewReservation, reserve, release, read, verifiedTail,
+        acceptHead, append, importArchiveWindow, claimIncoming, claimRead, finishIncoming, hasRetained, begin, advance, availableJoinPoint, replayPlan, previewReservation, reserve, release, read, verifiedTail,
         /** Latest authenticated discovery only; callers must still enforce room fetch authorization. */
         acceptRepair, observeTerminal, completeObservedTerminal,
         currentHead: () => identity ? {recordingId: identity.recordingId, epochId: identity.epochId,

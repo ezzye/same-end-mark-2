@@ -9,6 +9,12 @@ type Receiver = ReturnType<typeof createRetainedAudioReceiver>;
 type Native = ReturnType<typeof createExperimentalNativeAudio>;
 type VerifiedTail = NonNullable<ReturnType<Receiver['verifiedTail']>>;
 type Phase = 'waiting' | 'preparing' | 'ready' | 'playing' | 'paused' | 'ended' | 'error' | 'closed';
+export type AudibleAudioPosition = Readonly<{
+    recordingId: string;
+    epochId: string;
+    profile: 'legacy' | 'aac96' | 'aac48mono';
+    sourceSeconds: number;
+}>;
 type Options = {
     receiver: Receiver;
     element: HTMLAudioElement;
@@ -16,6 +22,8 @@ type Options = {
     /** Trusted owner attests continuous audible ownership since the last sample. */
     canConsume?: () => boolean;
     now?: () => number;
+    /** Called only after an owned, audible normal-speed advance commits. Never awaited. */
+    onAudiblePositionCommitted?: (position: AudibleAudioPosition) => void;
 };
 
 /** Local-only bounded decoder. Network reception and its lifetime are caller-owned. */
@@ -143,11 +151,17 @@ export function createRetainedAudioPlayback(options: Options) {
         }
         if (source - lastHeard > (at - lastHeardAt) / 1000 + .05)
             throw Error('Unapproved audio position jump');
-        if (source > lastHeard) {
+        const advanced = source > lastHeard;
+        if (advanced) {
             receiver.advance(source);
             lastHeard = source;
         }
         lastHeardAt = at;
+        if (advanced) {
+            const position = Object.freeze({recordingId: plan.recordingId, epochId: plan.epochId,
+                profile: plan.profile, sourceSeconds: source});
+            try { options.onAudiblePositionCommitted?.(position); } catch { /* Saving cannot invalidate already-heard sound. */ }
+        }
     }
     async function prepare(fence: number) {
         if (closed || generation !== fence) return;

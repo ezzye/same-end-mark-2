@@ -9,6 +9,7 @@ import { LIVE_AUDIO_CONFIG, LIVE_AUDIO_MIME, LIVE_AUDIO_WINDOW, signAudioHead, v
 import type { StreamingAudioObject } from './experimental-audio';
 import type { AudioTimebase } from './audio-mp4-timing';
 import type { ObjectDescriptorV2 } from './contracts-v2';
+import type { ArchiveGroup } from './audio-archive-contract';
 import type { PeerDeliveryObservation } from './contracts';
 import {createRenditionSubscriptions} from './live-audio-rendition-room';
 import {createLiveAudioRenditionHeads} from './live-audio-rendition-heads';
@@ -44,6 +45,9 @@ type Options = {
     enableRenditions?: boolean;
     onRenditionHead?: (head: AudioRenditionHead) => void;
     onRenditionError?: (profile: AudioRenditionProfile, error: unknown) => void;
+    /** Bytes are borrowed only during this synchronous callback; copy under the archive budget. */
+    onPublishedArchiveObject?: (object: {group: ArchiveGroup; map: AudioTimebase; descriptor: ObjectDescriptorV2; bytes: Uint8Array}, producerCurrent: () => boolean) => void;
+    onArchiveTerminal?: (group: ArchiveGroup, map: AudioTimebase, initDescriptor: ObjectDescriptorV2, finalDescriptor: ObjectDescriptorV2 | null, state: 'ended' | 'error', producerCurrent: () => boolean) => void;
     /** Received authenticated-chat audio payload bytes, including duplicate heads; excludes IP/RTC overhead. */
     onControlReceived?: (bytes: number) => void;
     now?: () => number;
@@ -95,7 +99,8 @@ export function createLiveAudioRoom(o: Options) {
     let recording: {id: string; issuedAtMs: number} | undefined;
     const retiredRecordings = new Set<string>();
     let lowPending = 0;
-    let lowEpoch = '', lowFinishing = false;
+    let lowEpoch = '', lowFinishing = false, lowGeneration = 0;
+    let lowMap: AudioTimebase | undefined, lowInit: ObjectDescriptorV2 | undefined, lowLast: ObjectDescriptorV2 | undefined;
     const lowOperations = new Set<Promise<unknown>>();
     let fetchLeases = 0, fetchLeaseBytes = 0;
     type FetchCancellation = {reason?: 'deadline' | 'cancel'; valid: () => boolean};
@@ -109,6 +114,23 @@ export function createLiveAudioRoom(o: Options) {
     }
     catch { } };
     const active = () => !closed && o.current();
+    // Archive observers cannot own live publication or mutable source metadata.
+    const sourceCurrent = (fence: number, capture: string, rendition?: string, lowFence?: number) => () => {
+        try { return active() && generation === fence && epoch === capture && (!rendition || lowEpoch === rendition && lowGeneration === lowFence); } catch { return false; }
+    };
+    const archiveGroup = (profile: ArchiveGroup['profile'], capture: string, rendition = capture): ArchiveGroup =>
+        Object.freeze({recordingId: capture, profile, epochId: rendition});
+    const archiveObject = (group: ArchiveGroup, mapping: AudioTimebase, descriptor: ObjectDescriptorV2, bytes: Uint8Array, current: () => boolean) => {
+        if (!o.onPublishedArchiveObject || !current()) return;
+        const data = {group, map: Object.freeze({...mapping}), descriptor: Object.freeze({...descriptor}), bytes};
+        try { o.onPublishedArchiveObject(data, current); } catch { /* Live publication already succeeded. */ }
+    };
+    const archiveTerminal = (group: ArchiveGroup, mapping: AudioTimebase | undefined, first: ObjectDescriptorV2 | undefined,
+        last: ObjectDescriptorV2 | undefined, state: 'ended' | 'error', current: () => boolean) => {
+        if (!o.onArchiveTerminal || !mapping || !first || !current()) return;
+        try { o.onArchiveTerminal(group, Object.freeze({...mapping}), Object.freeze({...first}),
+            last ? Object.freeze({...last}) : null, state, current); } catch { /* Archive is best effort. */ }
+    };
     const currentRendition = (profile: AudioRenditionProfile) => {
         const h = renditionHeads?.current(profile);
         return h && (!recording || recording.id === h.recordingId) ? h : undefined;
@@ -543,11 +565,11 @@ export function createLiveAudioRoom(o: Options) {
                 recording = {id, issuedAtMs: lastSourceIssuedAtMs};
                 try { publisher?.beginCapture(id); } catch (error) { try { o.onRenditionError?.('aac96', error); } catch { } }
             }
-            refreshRetained(); epoch = id; lowEpoch = ''; lowFinishing = false; finishing = false; headSeq = 0; map = undefined; init = undefined; media = []; return epoch; },
+            refreshRetained(); epoch = id; lowEpoch = ''; lowMap = undefined; lowInit = undefined; lowLast = undefined; lowFinishing = false; finishing = false; headSeq = 0; map = undefined; init = undefined; media = []; return epoch; },
         beginRendition(profile: AudioRenditionProfile, id: string) {
             if (!active() || !publisher || finishing || profile !== 'aac48mono' || lowPending) throw Error('Optional audio rendition unavailable');
             publisher.beginRendition(profile, id);
-            lowEpoch = id; lowFinishing = false;
+            lowGeneration++; lowEpoch = id; lowMap = undefined; lowInit = undefined; lowLast = undefined; lowFinishing = false;
         },
         async publish(object: StreamingAudioObject) {
             if (!active() || !o.privateKey || !epoch || finishing || head?.epochId === epoch && head.state !== 'running')
@@ -556,7 +578,7 @@ export function createLiveAudioRoom(o: Options) {
             if (pending >= 1 || pendingBytes + owned.bytes.length > 4 * 1024 * 1024)
                 throw Error('Audio publishing queue full');
             if (owned.kind === 'media') assertProgrammeAudioMediaEnvelope({profile: 'legacy', durationTicks: owned.fragment?.durationTicks ?? 0, timescale: owned.mapping?.timescale, lengthBytes: owned.bytes.length, previous: media.length && map ? {durationTicks: media[media.length - 1].durationTicks, timescale: map.timescale} : undefined});
-            const fence = generation;
+            const fence = generation, capture = epoch;
             pending++;
             pendingBytes += owned.bytes.length;
             let complete!: () => void;
@@ -587,6 +609,9 @@ export function createLiveAudioRoom(o: Options) {
                 }
                 // Optional metadata must never reject an otherwise working primary publication.
                 try { publisher?.add('aac96', d, owned.mapping); } catch (error) { try { o.onRenditionError?.('aac96', error); } catch { } }
+                const current = sourceCurrent(fence, capture);
+                archiveObject(archiveGroup('legacy', capture), owned.mapping, d, owned.bytes, current);
+                if (o.enableRenditions) archiveObject(archiveGroup('aac96', capture), owned.mapping, d, owned.bytes, current);
                 return d;
             }
             finally {
@@ -609,7 +634,7 @@ export function createLiveAudioRoom(o: Options) {
                 ...timing, mime: LIVE_AUDIO_MIME, codecConfigId: LIVE_AUDIO_MONO_CONFIG, lengthBytes: owned.bytes.length,
                 infoHash: '0'.repeat(40), sha256: '0'.repeat(64)};
             publisher.validate(profile, candidate, owned.mapping);
-            const fence = generation;
+            const fence = generation, capture = epoch, rendition = lowEpoch, lowFence = lowGeneration;
             lowPending++; pendingBytes += owned.bytes.length;
             const operation = (async () => {
                 const wire = await engine.put({kind: owned.kind, track: 'audio', sequence: owned.sequence, mediaStartMs: timing.startTicks * 1000 / owned.mapping.timescale, durationMs: timing.durationTicks * 1000 / owned.mapping.timescale, mime: LIVE_AUDIO_MIME, codecConfigId: LIVE_AUDIO_MONO_CONFIG, bytes: owned.bytes});
@@ -617,6 +642,9 @@ export function createLiveAudioRoom(o: Options) {
                 const d: ObjectDescriptorV2 = {...wire, ...timing};
                 publisher.add(profile, d, owned.mapping);
                 try { historyArchive.add(profile,epoch,lowEpoch,owned.mapping,d,owned.bytes); } catch {/* Optional history never owns live capture. */}
+                if (owned.kind === 'init') { lowMap = {...owned.mapping}; lowInit = {...d}; }
+                else lowLast = {...d};
+                archiveObject(archiveGroup(profile, capture, rendition), owned.mapping, d, owned.bytes, sourceCurrent(fence, capture, rendition, lowFence));
                 return d;
             })();
             lowOperations.add(operation);
@@ -625,15 +653,26 @@ export function createLiveAudioRoom(o: Options) {
         async finishRendition(profile: AudioRenditionProfile, state: 'ended' | 'error' = 'ended') {
             if (!publisher || !lowEpoch || lowFinishing || profile !== 'aac48mono') throw Error('Optional audio rendition unavailable');
             lowFinishing = true;
-            const fence = generation, capture = epoch, rendition = lowEpoch;
+            const fence = generation, capture = epoch, rendition = lowEpoch, lowFence = lowGeneration;
             await Promise.allSettled([...lowOperations]);
-            if (!active() || fence !== generation || capture !== epoch || !rendition || rendition !== lowEpoch) return;
-            publisher.finish(profile, state); await publisher.whenSettled();
+            if (!active() || fence !== generation || capture !== epoch || !rendition || rendition !== lowEpoch || lowFence !== lowGeneration) return;
+            try { publisher.finish(profile, state); await publisher.whenSettled(); }
+            finally { archiveTerminal(archiveGroup(profile, capture, rendition), lowMap, lowInit, lowLast, state, sourceCurrent(fence, capture, rendition, lowFence)); }
         },
-        async finish(state: 'ended' | 'error' = 'ended') { if (!active() || !epoch)
-            return; if (finishing)
-            throw Error('Audio source is busy'); finishing = true; const fence = generation; await publishingDone; if (active() && fence === generation)
-            { await announce(state); if (!active() || fence !== generation) return; try { publisher?.finish('aac96', state); } catch (error) { try { o.onRenditionError?.('aac96', error); } catch { } } } },
+        async finish(state: 'ended' | 'error' = 'ended') {
+            if (!active() || !epoch) return;
+            if (finishing) throw Error('Audio source is busy');
+            finishing = true;
+            const fence = generation, capture = epoch;
+            await publishingDone;
+            if (!active() || fence !== generation || epoch !== capture) return;
+            await announce(state);
+            if (!active() || fence !== generation || epoch !== capture) return;
+            try { publisher?.finish('aac96', state); } catch (error) { try { o.onRenditionError?.('aac96', error); } catch { } }
+            const current = sourceCurrent(fence, capture), last = media.at(-1);
+            archiveTerminal(archiveGroup('legacy', capture), map, init, last, state, current);
+            if (o.enableRenditions) archiveTerminal(archiveGroup('aac96', capture), map, init, last, state, current);
+        },
         requestAudioHistory, fetchAudioHistory,
         fetch(d: ObjectDescriptorV2, signal?: AbortSignal) { return fetchObject(d, signal); },
         fetchRendition(profile: AudioRenditionProfile, d: ObjectDescriptorV2, signal?: AbortSignal) { return fetchObject(d, signal, profile); },

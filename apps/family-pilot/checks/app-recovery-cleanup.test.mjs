@@ -8,7 +8,7 @@ const invite=(room='room',source='A'.repeat(43))=>'http://localhost/#'+new URLSe
 function bridge(){
  let closed=0,suspended=0;
  const value={identity:{recordingId:'r',epochId:'e',profile:'aac96'},receiver:{phase:'awaiting-media',detail:'',ledger:{recordingId:'r',cursor:17.25,receivedEdge:40}},playback:{phase:'paused',positioned:true,sourceCurrentTime:17.25,native:{state:'paused',currentTime:17.25,buffered:[[0,40]]}}};
- return {status:()=>value,suspendTransport:async()=>{suspended++},close:async()=>{closed++},pause(){},pauseCommitted:()=>true,setMuted(){},play:async()=>{},tick(){},get closed(){return closed},get suspended(){return suspended}};
+ return {status:()=>value,suspendNetwork:async()=>{suspended++},close:async()=>{closed++},pause(){},pauseCommitted:()=>true,setMuted(){},play:async()=>{},tick(){},get closed(){return closed},get suspended(){return suspended}};
 }
 function config(f){f.api.setConfig({testMode:false,maxPeers:4,signalPath:'/signal',roomChatVersion:1,chatRoomProfile:'semk2-room/1',viewerResume:true})}
 for(const intent of ['paused','live'])test(`failed same-room recovery retains ${intent} intent and saved source`,async()=>{

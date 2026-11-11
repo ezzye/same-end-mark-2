@@ -55,7 +55,7 @@ export interface ObjectResumeLease {
 export type ObjectFetchProgress = {verifiedBytes:number; totalBytes:number; remoteVerifiedBytes?:number};
 export interface PeerEngine {
   connect(peerId: string, initiator: boolean): Promise<void>;
-  sendChat(peerId:string,raw:string): boolean;
+  sendChat(peerId:string,raw:string,current?:()=>boolean): boolean;
   handleSignal(peerId: string, data: unknown): Promise<void>;
   put(input: MediaInput): Promise<ObjectDescriptor>;
   fetch(descriptor: ObjectDescriptor, suppliers: string[], signal?: AbortSignal, onProgress?: (progress:ObjectFetchProgress)=>void, resume?:ObjectResumeLease): Promise<Uint8Array>;

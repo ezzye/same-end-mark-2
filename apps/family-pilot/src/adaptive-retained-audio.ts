@@ -42,6 +42,9 @@ type Options = {
     now?: () => number;
     monotonicNow?: () => number;
     sourceEnvelope: NonNullable<BridgeOptions['sourceEnvelope']>;
+    onVerifiedObject?: BridgeOptions['onVerifiedObject'];
+    onAudiblePositionCommitted?: BridgeOptions['onAudiblePositionCommitted'];
+    allowLocalReplayWhileDisconnected?: boolean;
     diagnostics?: {elements: readonly {element: HTMLAudioElement; id: string}[]};
 };
 /** Private two-slot coordinator for retained programme audio. */
@@ -52,6 +55,8 @@ export function createAdaptiveRetainedAudio(options: Options) {
     const delivered = new Map<Profile, number>();
     const tasks = new Set<Promise<unknown>>();
     let transport = options.transport, stage: Stage = 'idle', closed = false, generation = 0, outputWanted = false;
+    let archiveImporting = false;
+    let localNetworkSuspended = false;
     let active: Slot, candidate: Slot | undefined, parked: Slot | undefined, transitionOld: Slot | undefined;
     let boundary: number | undefined, parkedEdge: number | null = null, leaseHeld = false, committing = false;
     let resumePending = false, resumePlaying = false, rebinding: Promise<void> | undefined;
@@ -109,7 +114,13 @@ export function createAdaptiveRetainedAudio(options: Options) {
             history: { requester: transport.requester, request: (q, signal) => transport.request(q, signal), fetch: (g, d, signal) => transport.fetchHistory(g, d, signal) },
             sharedBudget: pool, maxBytes: 64 * 1024 * 1024, maxEntries: 4096, maxDurationSeconds: 3600,
             sourceEnvelope: options.sourceEnvelope, startAtSourceSeconds: startAt, now: options.now, monotonicNow: options.monotonicNow,
-            allowReservations: true, onReservationExhausted: options.onReservationExhausted, changed });
+            allowReservations: true, onReservationExhausted: options.onReservationExhausted, changed,
+            allowLocalReplayWhileDisconnected: options.allowLocalReplayWhileDisconnected,
+            onVerifiedObject: options.onVerifiedObject,
+            onAudiblePositionCommitted: position => {
+                // A muted candidate never gets to save the programme's audible cursor.
+                if (!closed && active === slot) options.onAudiblePositionCommitted?.(position);
+            } });
         slot = { profile, element, bridge };
         return slot;
     }
@@ -144,6 +155,7 @@ export function createAdaptiveRetainedAudio(options: Options) {
         delivered.set(slot.profile, head.sequence);
     }
     function updateHead(profile: Profile, raw: unknown) {
+        if (archiveImporting) throw Error('Saved audio restore is in progress');
         const signed = validate(profile, raw);
         latest.set(profile, signed);
         if (active.profile === profile && stage !== 'fencing' && stage !== 'preparing' && stage !== 'draining' && stage !== 'committing')
@@ -168,7 +180,7 @@ export function createAdaptiveRetainedAudio(options: Options) {
     }
     function readyAtBoundary() { return !!boundaryEvidence(); }
     function requestProfile(profile: Profile) {
-        if (!owner() || !network() || stage !== 'idle' || parked || profile === active.profile || !headroom())
+        if (archiveImporting || !owner() || !network() || stage !== 'idle' || parked || profile === active.profile || !headroom())
             return false;
         const head = latest.get(profile), s = active.bridge.status();
         if (!head || head.expiresAtMs <= now() || head.state !== 'running' || !s.begun || s.receiver.ledger.cursor === null || s.receiver.ledger.hasReservation)
@@ -420,6 +432,7 @@ export function createAdaptiveRetainedAudio(options: Options) {
     function suspendTransport() {
         if (rebinding || closed)
             return Promise.reject(Error('Adaptive transport suspension unavailable'));
+        localNetworkSuspended = false;
         const oldOwner = transitionOld;
         const token = ++generation;
         stage = 'rebinding';
@@ -469,6 +482,7 @@ export function createAdaptiveRetainedAudio(options: Options) {
     function rebindTransport(next: Transport) {
         if (rebinding || closed || typeof next.current !== 'function')
             return Promise.reject(Error('Adaptive transport rebind unavailable'));
+        localNetworkSuspended = false;
         const oldOwner = transitionOld;
         const token = ++generation;
         stage = 'rebinding';
@@ -536,6 +550,8 @@ export function createAdaptiveRetainedAudio(options: Options) {
             void close();
             return;
         }
+        if (archiveImporting) return;
+        if (stage === 'suspended' && localNetworkSuspended) { active.bridge.tick(); return; }
         if (stage === 'rebinding' || stage === 'suspended')
             return;
         try {
@@ -584,14 +600,14 @@ export function createAdaptiveRetainedAudio(options: Options) {
             return;
         }
         outputWanted = true;
-        if (stage !== 'rebinding' && stage !== 'suspended' && !readyAtBoundary())
+        if (stage !== 'rebinding' && (stage !== 'suspended' || localNetworkSuspended) && !readyAtBoundary())
             active.bridge.setMuted(false);
     }
     function pause() {
         try { active.bridge.pause(); }
         finally { outputWanted = false; }
     }
-    function play() { if (stage === 'rebinding' || stage === 'suspended')
+    function play() { if (stage === 'rebinding' || stage === 'suspended' && !localNetworkSuspended)
         return Promise.reject(Error('Adaptive transport is rebinding')); if (readyAtBoundary())
         return track(commit()); return active.bridge.play(); }
     function pauseCommitted() { return active.bridge.pauseCommitted(); }
@@ -660,6 +676,7 @@ export function createAdaptiveRetainedAudio(options: Options) {
         if (closing)
             return closing;
         closed = true;
+        localNetworkSuspended = false;
         generation++;
         stage = 'closed';
         closing = Promise.allSettled([active.bridge.close(), candidate?.bridge.close(), parked?.bridge.close(), transitionOld?.bridge.close(), cleanupOld?.bridge.close()])
@@ -678,7 +695,31 @@ export function createAdaptiveRetainedAudio(options: Options) {
     function status() {
         return { ...active.bridge.status(), adaptive: { stage, profile: active.profile, boundary, failure } };
     }
-    return { updateHead, requestProfile, suspendTransport, rebindTransport, tick, setMuted, pause, play, pauseCommitted, previewReservation, reserve, status, programmeAvailability, programmeReceivedEdge, element: () => active.element,
+    async function suspendNetwork() {
+        if (!options.allowLocalReplayWhileDisconnected || !['idle', 'parked'].includes(stage) || candidate || rebinding || tasks.size || committing)
+            return suspendTransport();
+        if (!owner()) throw Error('Adaptive local owner unavailable');
+        const token = ++generation;
+        stage = 'suspended'; localNetworkSuspended = true;
+        await active.bridge.suspendNetwork();
+        if (!owner() || generation !== token) throw Error('Adaptive network suspension superseded');
+        notify();
+    }
+    function importArchiveWindow(input: Parameters<BaseBridge['importArchiveWindow']>[0]) {
+        if (!owner() || archiveImporting || stage !== 'idle' || candidate || parked || leaseHeld)
+            return Promise.reject(Error('Saved adaptive audio restore unavailable'));
+        const selected = active, token = generation;
+        archiveImporting = true;
+        const work = (async () => {
+            try {
+                const result = await selected.bridge.importArchiveWindow(input);
+                if (!owner() || active !== selected || generation !== token) throw Error('Saved adaptive audio restore superseded');
+                return result;
+            } finally { archiveImporting = false; changed(); }
+        })();
+        return track(work);
+    }
+    return { updateHead, importArchiveWindow, requestProfile, suspendTransport, suspendNetwork, rebindTransport, tick, setMuted, pause, play, pauseCommitted, previewReservation, reserve, status, programmeAvailability, programmeReceivedEdge, element: () => active.element,
         qualityStatus: () => ({ stage, profile: active.profile, candidate: candidate?.profile ?? null, parked: parked?.profile ?? null, parkedEdge, boundary, failure, budget: pool.status(),
             lastHandover: !!options.diagnostics && !closed && lastHandover?.generation === generation ? lastHandover : null }), close, whenSettled };
 }

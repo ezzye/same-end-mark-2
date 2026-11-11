@@ -6,6 +6,16 @@ import {AudioHistoryGone,historyDescriptors,validHistorySourceTime,verifyHistory
 import {createRetainedProgrammeAudio, RetainedAudioReservationExhausted, RetainedAudioCapacityWait} from './retained-programme-audio';
 import {PeerFetchUnavailable} from './peer-fetch-errors';
 import type {ObjectDescriptorV2} from './contracts-v2';
+import type {AudioTimebase} from './audio-mp4-timing';
+import type {ArchiveGroup} from './audio-archive-contract';
+
+export type VerifiedRetainedAudioObject = Readonly<{
+    group: ArchiveGroup;
+    map: AudioTimebase;
+    descriptor: ObjectDescriptorV2;
+    /** One synchronous owned copy of committed bytes; reserve before calling. */
+    copyBytes: () => Uint8Array;
+}>;
 
 type LedgerOptions = Parameters<typeof createRetainedProgrammeAudio>[0];
 type ReceivePhase = 'awaiting-head' | 'awaiting-media' | 'fetching' | 'owner-wait' | 'capacity-wait' | 'retry-wait' | 'ended' | 'error' | 'closed';
@@ -20,6 +30,7 @@ type Options = {
     changed?: () => void;
     /** Freshness for local verified-cost evidence; never a playback clock. */
     monotonicNow?: () => number;
+    onVerifiedObject?: (object: VerifiedRetainedAudioObject) => void;
 };
 const sameDescriptor = (a: ObjectDescriptorV2, b: ObjectDescriptorV2) =>
     a.kind === b.kind && a.track === b.track && a.sequence === b.sequence &&
@@ -271,6 +282,26 @@ export function createRetainedAudioReceiver(options: Options) {
                     if (closed || generation !== fence || failed()) return;
                     recordVerifiedMedia(selected, fence);
                     if (closed || generation !== fence || failed()) return;
+                    const verifiedHead = ledger.currentHead();
+                    if (verifiedHead && options.onVerifiedObject) {
+                        let available = true;
+                        const copyBytes = () => {
+                            if (!available || closed || generation !== fence || failed()) throw Error('Verified archive snapshot unavailable');
+                            available = false;
+                            const claim = options.ledger.sharedBudget ? ledger.claimRead(selected.sequence) : undefined;
+                            try {
+                                const committed = ledger.read(selected.sequence, claim);
+                                if (!committed || !sameDescriptor(committed.descriptor, selected)) throw Error('Verified archive snapshot changed');
+                                return committed.bytes;
+                            } finally { if (claim) ledger.finishIncoming(claim); }
+                        };
+                        try { options.onVerifiedObject({
+                            group: Object.freeze({recordingId: verifiedHead.recordingId, epochId: verifiedHead.epochId, profile: verifiedHead.profile}),
+                            map: Object.freeze({...verifiedHead.map}), descriptor: Object.freeze({...selected}), copyBytes,
+                        }); } catch { /* Archive denial or pressure must not stop live reception. */ }
+                        finally { available = false; }
+                    }
+                    if (closed || generation !== fence || failed()) return;
                     if(completeTerminal())return;
                     failures = 0;
                     retryAt = 0;
@@ -313,6 +344,29 @@ export function createRetainedAudioReceiver(options: Options) {
         transport={fetch:next.fetch,history:next.history};grant=undefined;grantRequest=undefined;suspended=false;
         if(!failed()&&phase!=='ended')phase='awaiting-media';notify();
     }
+    async function importArchiveWindow(input: Parameters<typeof ledger.importArchiveWindow>[0]) {
+        if (closed || flight || failed()) throw Error('Receiver unavailable for archive import');
+        const fence = generation;
+        const ownerCurrent = input.localOwnerCurrent;
+        const savedCursor = input.cursor;
+        if (typeof ownerCurrent !== 'function' || savedCursor !== undefined && (typeof savedCursor !== 'number' || !Number.isFinite(savedCursor))) throw Error('Invalid archive window');
+        let resolve!: () => void;
+        const claimed = new Promise<void>(done => { resolve = done; });
+        flight = claimed;
+        try {
+            const result = await ledger.importArchiveWindow({...input, cursor: savedCursor, localOwnerCurrent: () =>
+                !closed && generation === fence && ownerCurrent()});
+            if (closed || generation !== fence) throw Error('Archive receiver superseded');
+            requestedInitial = true;
+            phase = result.ended ? 'ended' : 'awaiting-head';
+            detail = '';
+            return result;
+        } finally {
+            if (flight === claimed) flight = undefined;
+            resolve();
+            if (!closed && generation === fence) notify();
+        }
+    }
     function close() {
         if (closed) return;
         closed = true;
@@ -323,7 +377,7 @@ export function createRetainedAudioReceiver(options: Options) {
         notify();
     }
     return {
-        updateHead, tick, suspend, rebind,
+        updateHead, tick, suspend, rebind, importArchiveWindow,
         begin: ledger.begin, advance: ledger.advance, previewReservation: ledger.previewReservation, reserve: ledger.reserve,
         release: ledger.release, read: ledger.read, claimRead: ledger.claimRead, finishRead: ledger.finishIncoming, hasRetained: ledger.hasRetained, sharedBudget: !!options.ledger.sharedBudget, replayPlan: ledger.replayPlan, availableJoinPoint: ledger.availableJoinPoint,
         verifiedTail: () => {

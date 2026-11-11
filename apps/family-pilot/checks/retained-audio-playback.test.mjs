@@ -18,6 +18,31 @@ function setup(){let time=100000,audioNow=0,current,fetches=0;const receiver=cre
 async function start(f,extra={}){await f.receive(2);f.receiver.begin(.25);const playback=createRetainedAudioPlayback({receiver:f.receiver,element:f.element,canConsume:()=>true,now:f.audioNow,...extra});playback.tick();await playback.whenSettled();return playback}
 async function fill(playback){playback.tick();await playback.whenSettled()}
 
+test('saved-position callback follows audible committed progress and the final pause',async()=>{
+ const f=setup(),positions=[];let p;
+ try{
+  p=await start(f,{onAudiblePositionCommitted:position=>{
+   assert.equal(f.receiver.status().ledger.cursor,position.sourceSeconds);
+   assert.equal(Object.isFrozen(position),true);positions.push(position);
+  }});
+  assert.deepEqual(positions,[],'receiving and positioning are not heard sound');
+  await p.play();f.advanceAudio(500);f.element.currentTime=.75;await fill(p);
+  assert.deepEqual(positions,[{recordingId:'R'.repeat(43),epochId:'E'.repeat(43),profile:'aac48mono',sourceSeconds:.75}]);
+  globalThis.__retainedFake.pauseAdvance=.1;f.advanceAudio(100);p.pause();
+  assert.equal(positions.at(-1).sourceSeconds,.85);assert.equal(f.receiver.status().ledger.cursor,.85);
+ }finally{if(p)await p.close();await f.close()}
+});
+test('saving observer failure does not undo heard progress; silent or unapproved movement emits nothing',async()=>{
+ const f=setup();let p,grant=true,calls=0;
+ try{
+  p=await start(f,{canConsume:()=>grant,onAudiblePositionCommitted:()=>{calls++;throw Error('storage denied')}});
+  await p.play();f.advanceAudio(500);f.element.currentTime=.75;await fill(p);
+  assert.equal(calls,1);assert.equal(f.receiver.status().ledger.cursor,.75);assert.equal(p.status().phase,'playing');
+  grant=false;f.advanceAudio(500);f.element.currentTime=1.25;await fill(p);
+  assert.equal(calls,1);assert.equal(f.receiver.status().ledger.cursor,.75);
+ }finally{if(p)await p.close();await f.close()}
+});
+
 test('two silent interludes preserve normal-speed cursor while more than a minute remains unread',async()=>{
  const f=setup();let p;
  try {
