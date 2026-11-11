@@ -23,3 +23,7 @@ Original content times and replay provenance remain visible. Availability, downl
 Each implementation slice needs focused tests and a separate adversarial review before the next slice. The combined increment also needs the required source checks and a focused guarded browser scenario demonstrating a slow selected transfer surviving newer arrivals, verified completed playback, useful non-video content and a respected pause. Source checks, controlled generated-media tests, deployment, household networks, physical hearing and owner acceptance remain separate evidence.
 
 No HTTP/CDN/cloud programme-media fallback, new viewer mode, whole-programme recording or perfect uninterrupted-audio promise is introduced.
+
+## Superseding clarification — 11 November 2026
+
+The recorded-sound decision above applies without a reservation only when no protected retained source exists or that source has audibly ended. Once a retained return exists, an unavailable or provisional source, invalid reservation envelope, or denied or failed reservation does not authorise recorded sound. Keep the saved source position and its retention limits protected; a verified picture may be shown muted. Retry a safe reserved handoff when capacity and source playback permit. This clarification does not alter ready-first transfer and native-readiness decisions.

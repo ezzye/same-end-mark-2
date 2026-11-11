@@ -52,6 +52,8 @@ export function createProgrammePlayback(ctx: {
     changed?: () => void;
     automaticAudioBlocked?: (id: string, token: number) => void;
     preservedLive?: PreservedLive;
+    /** Optional clock for bounded reservation retries. */
+    now?: () => number;
 }) {
     let visual: { playing: boolean; pending: boolean; blocked: boolean } = { playing: false, pending: false, blocked: false };
     let visualGeneration = 0, visualUserPaused = false, visualRequests = 0, unsafeVisual = false;
@@ -60,7 +62,12 @@ export function createProgrammePlayback(ctx: {
     let selection: Selection | undefined;
     let owner: SoundKind | null = null, pending: SoundKind | null = null;
     let blocked: SoundKind | null = null, generation = 0;
-    let sourceChangeBlocked = false, transferInFlight = false;
+    let sourceChangeBlocked = false, transferInFlight = false, reservationDeferred = false;
+    // A denied reserve following a successful preview must not be retried on
+    // every unrelated state notification. Require a new readiness transition.
+    let deferredPreviewReady = false, previewProbeInFlight = false;
+    let retryAfter = 0;
+    const now = () => { try { const n = ctx.now?.() ?? Date.now(); return Number.isFinite(n) ? n : Date.now(); } catch { return Date.now(); } };
     let liveGrant = false, lease: {release: () => boolean} | undefined;
     const orphanLeases = new Set<{release: () => boolean}>();
     let jumpOnLive = false, nextToken = 0, soundError: 'could-not-silence' | null = null;
@@ -148,13 +155,11 @@ export function createProgrammePlayback(ctx: {
         soundError = safe && !unsafeVisual ? null : 'could-not-silence';
         return !soundError;
     }
-    function start(kind: SoundKind, jump = false, preserveBlocked?: SoundKind, withoutReservation = false) {
-        if (!withoutReservation && needsReservation() && (kind === 'video' && recordedVideo() || kind === 'audio')) {
-            // Prefer the continuous retained-source handoff while it can be
-            // reserved. Otherwise silence every owner before starting the clip;
-            // a saved cursor is still committed and never advanced unheard.
+    function start(kind: SoundKind, jump = false, preserveBlocked?: SoundKind) {
+        if (needsReservation() && (kind === 'video' && recordedVideo() || kind === 'audio')) {
+            // A protected return must be reserved before recorded sound starts.
             if (liveGrant && owner === 'live') startPreservedClip();
-            else start(kind, jump, preserveBlocked, true);
+            else { if (kind === 'video') showMutedFallback(selection?.token); maybeLive(); }
             return;
         }
         if (unsafeVisual || orphanLeases.size > 0 || (ctx.preservedLive && (transferInFlight || !!soundError || playingRequests[kind] > 0)) || intent === 'paused' || (kind === 'live' && !liveReady(jump))) {
@@ -265,7 +270,7 @@ export function createProgrammePlayback(ctx: {
     function startPreservedClip() {
         const selected = selection;
         if (!selected || (selected.kind === 'video' && selected.sound !== 'recorded') || !selected.ready || selected.finished ||
-            intent === 'paused' || sourceChangeBlocked || transferInFlight || unsafeVisual || !!soundError || orphanLeases.size > 0 || pending === selected.kind || owner === selected.kind ||
+            intent === 'paused' || selected.kind === 'video' && visualUserPaused || sourceChangeBlocked || transferInFlight || unsafeVisual || !!soundError || orphanLeases.size > 0 || pending === selected.kind || owner === selected.kind ||
             playingRequests[selected.kind] || !liveGrant || owner !== 'live') return;
         const kind = selected.kind;
         const envelope = selected.envelope;
@@ -273,7 +278,11 @@ export function createProgrammePlayback(ctx: {
             !Number.isFinite(envelope.recoverySeconds) || envelope.recoverySeconds < 0 ||
             !Number.isSafeInteger(envelope.maxBytesPerSecond) || envelope.maxBytesPerSecond <= 0 ||
             !Number.isSafeInteger(envelope.maxFragments) || envelope.maxFragments <= 0) {
-            start(kind, false, undefined, true); return;
+            blocked = kind; notify(); if (kind === 'video') showMutedFallback(selected.token); return;
+        }
+        if (kind === 'video' && (visual.playing || visual.pending)) {
+            stopVisual();
+            if (selection?.token !== selected.token || snapshot().intent === 'paused' || unsafeVisual) return;
         }
         const stamp = ++generation, token = selected.token;
         const current = () => stamp === generation && selection?.token === token && intent !== 'paused';
@@ -296,8 +305,9 @@ export function createProgrammePlayback(ctx: {
                 if (!quiet(kind)) { pending = null; blocked = kind; soundError = 'could-not-silence'; notify(); return; }
                 if (!current()) return;
                 pending = null;
+                blocked = kind; reservationDeferred = true; deferredPreviewReady = false; retryAfter = 0;
                 if (kind === 'video') visual = {playing:false,pending:false,blocked:false};
-                start(kind, false, undefined, true); return;
+                notify(); if (kind === 'video') showMutedFallback(token); return;
             }
             // Keep the grant until pause has committed the final heard cursor.
             try { ctx.ports.live.pause(); } catch { allowed = false; }
@@ -341,9 +351,12 @@ export function createProgrammePlayback(ctx: {
                 return;
             }
             if (!allowed) {
-                quiet(kind); if (!current()) return;
-                pending = null;
-                start(kind, false, undefined, true);
+                if (!quiet(kind)) { soundError = 'could-not-silence'; }
+                if (!current()) return;
+                pending = null; blocked = kind; reservationDeferred = true; deferredPreviewReady = true; retryAfter = now() + 5000;
+                if (kind === 'video') visual = {playing:false,pending:false,blocked:false};
+                if (!soundError && intent === 'live' && liveReady(false)) start('live', false, kind); else notify();
+                if (kind === 'video') showMutedFallback(token);
                 return;
             }
             pending = null; owner = kind;
@@ -497,6 +510,19 @@ export function createProgrammePlayback(ctx: {
                 silence();
             // A disconnected peer does not invalidate audio already received and decodable.
             maybeLive();
+            if (owner === 'live' && liveGrant && reservationDeferred && !previewProbeInFlight && selection?.ready && !selection.finished && blocked === selection.kind && !(selection.kind === 'video' && visualUserPaused)) {
+                const selected = selection, stamp = generation;
+                let ready = false;
+                previewProbeInFlight = true;
+                try { ready = !!selected.envelope && ctx.preservedLive!.previewReservation(selected.envelope).ok === true; } catch { }
+                finally { previewProbeInFlight = false; }
+                // Preview hooks can synchronously reenter and change selection or intent.
+                if (stamp === generation && selection === selected && intent !== 'paused' && owner === 'live' && liveGrant && reservationDeferred && blocked === selected.kind && !(selected.kind === 'video' && visualUserPaused)) {
+                    const improved = ready && (!deferredPreviewReady || now() >= retryAfter);
+                    deferredPreviewReady = ready;
+                    if (improved) { blocked = null; reservationDeferred = false; startPreservedClip(); }
+                }
+            }
             notify();
         },
         /** Caller has explicitly verified continuity for this exact replacement source. */
@@ -534,6 +560,7 @@ export function createProgrammePlayback(ctx: {
                 if (origin === 'manual' && (intent === 'manual' || intent === 'paused' && previousIntent === 'manual')) { if (intent !== 'paused') intent = 'live'; previousIntent = 'live'; jumpOnLive = true; }
             }
             selection = { kind, id, token: ++nextToken, origin, ready: false, returnAllowed: origin === 'auto', sound: kind === 'video' && videoSound?.sound === 'recorded' && videoSound.hasVerifiedAudio === true ? 'recorded' : 'live' };
+            reservationDeferred = false;
             // A replacement request must not leave the listener silent while
             // its media downloads. Restore the saved source under its existing
             // intent; readiness will perform the reserved handoff afterwards.

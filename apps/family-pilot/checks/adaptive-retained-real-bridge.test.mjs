@@ -81,12 +81,12 @@ test('real Programme previews while live plays, reserves after pause and returns
   programme.clipEnded(token);await turn();assert.equal(programme.state.owner,'live');assert.equal(f.primary.currentTime,.5);assert.equal(f.primary.paused,false);assert.equal(video.muted,true);
  }finally{await f.close()}
 });
-test('insufficient joint budget still commits cursor before unreserved video',async()=>{
+test('insufficient joint budget keeps source audio and muted video',async()=>{
  const f=realFixture();let account;try{f.c.updateHead('aac96',await signed('aac96','A',6));await f.settle();const {programme}=programmeFor(f);programme.setLive(f.c.programmeAvailability());programme.backToLive();await turn();
   account=f.pool.account();const s=f.pool.status();f.pool.replace([{account,bytes:s.maxBytes-s.bytes-1,entries:0}]);
   assert.equal(f.c.previewReservation(envelope).ok,false);assert.equal(f.primary.paused,false);assert.equal(programme.state.owner,'live');
   const token=programme.selectClip('video','clip','auto',{sound:'recorded',hasVerifiedAudio:true});programme.clipReady(token,envelope);await turn();
-  assert.equal(programme.state.owner,'video');assert.equal(f.primary.paused,true);assert.equal(f.c.status().receiver.ledger.cursor,0);assert.equal(f.c.status().receiver.ledger.hasReservation,false);programme.clipEnded(token);await turn();assert.equal(f.c.status().receiver.ledger.cursor,0);
+  assert.equal(programme.state.owner,'live');assert.equal(f.primary.paused,false);assert.equal(f.c.status().receiver.ledger.cursor,0);assert.equal(f.c.status().receiver.ledger.hasReservation,false);programme.clipEnded(token);await turn();assert.equal(f.c.status().receiver.ledger.cursor,0);
  }finally{if(account)f.pool.close(account);await f.close()}
 });
 test('draining candidate owns the clip lease and receives while old cursor is held',async()=>{
@@ -99,12 +99,12 @@ test('draining candidate owns the clip lease and receives while old cursor is he
   programme.clipEnded(token);await turn();assert.equal(programme.state.owner,'live');assert.equal(f.primary.currentTime,.5);assert.equal(f.primary.paused,false);assert.equal(f.bridges[1].status().receiver.ledger.hasReservation,false);
  }finally{await f.close()}
 });
-test('candidate preview denial retains cursor before unreserved video',async()=>{
+test('candidate preview denial preserves source audio',async()=>{
  const f=realFixture();let account;try{f.c.updateHead('aac96',await signed('aac96','A',6));f.c.updateHead('aac48mono',await signed('aac48mono','B',12));await f.settle();const {programme}=programmeFor(f);programme.setLive(f.c.programmeAvailability());programme.backToLive();await turn();
   assert(f.c.requestProfile('aac48mono'));await f.settle();assert.equal(f.c.qualityStatus().stage,'draining');
   account=f.pool.account();const s=f.pool.status();f.pool.replace([{account,bytes:s.maxBytes-s.bytes-14*1024*1024-100,entries:0}]);
   assert.equal(f.c.previewReservation(envelope).ok,false);assert.equal(f.primary.paused,false);assert.equal(programme.state.owner,'live');
-  const token=programme.selectClip('video','clip','auto',{sound:'recorded',hasVerifiedAudio:true});programme.clipReady(token,envelope);await turn();assert.equal(programme.state.owner,'video');assert.equal(f.primary.paused,true);assert.equal(f.c.status().receiver.ledger.cursor,0);assert.equal(f.c.status().receiver.ledger.hasReservation,false);
+  const token=programme.selectClip('video','clip','auto',{sound:'recorded',hasVerifiedAudio:true});programme.clipReady(token,envelope);await turn();assert.equal(programme.state.owner,'live');assert.equal(f.primary.paused,false);assert.equal(f.c.status().receiver.ledger.cursor,0);assert.equal(f.c.status().receiver.ledger.hasReservation,false);
  }finally{if(account)f.pool.close(account);await f.close()}
 });
 test('real Programme takes sounding video from an initially playing retained source',async()=>{

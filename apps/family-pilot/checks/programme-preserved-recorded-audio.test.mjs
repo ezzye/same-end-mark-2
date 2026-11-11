@@ -22,8 +22,8 @@ test('recorded audio prepares muted while live remains granted and releases its 
  f.e.audio.attempts[0].resolve();await flush();assert.equal(f.p.state.owner,'audio');assert(f.log.indexOf('commit:true')<f.log.indexOf('reserve'));assert(f.log.indexOf('reserve')<f.log.indexOf('audio:mute:false'));
  f.p.clipEnded(t);assert(f.leases[0].released);assert.equal(f.log.includes('seek'),false);assert.equal(f.e.live.attempts.length,2);
 });
-test('failed recorded audio leaves live sound; denied preview commits cursor before unreserved audio',async()=>{
- for(const mode of ['play','preview']){const f=await live();f.hooks.admit=mode!=='preview';const t=f.p.selectClip('audio','a','manual');f.p.clipReady(t,envelope);if(mode==='play'){f.e.audio.attempts[0].reject(Error('blocked'));await flush();assert.equal(f.p.state.owner,'live');assert.equal(f.e.live.muted,false)}else{f.e.audio.attempts[0].resolve();await flush();assert.equal(f.p.canConsumeLive,false);assert(f.log.includes('commit:true'));assert.equal(f.e.live.muted,true);f.e.audio.attempts[1].resolve();await flush();assert.equal(f.p.state.owner,'audio');assert.equal(f.e.audio.muted,false)}assert.equal(f.leases.length,0)}
+test('failed recorded audio or denied preview keeps live sound',async()=>{
+ for(const mode of ['play','preview']){const f=await live();f.hooks.admit=mode!=='preview';const t=f.p.selectClip('audio','a','manual');f.p.clipReady(t,envelope);if(mode==='play')f.e.audio.attempts[0].reject(Error('blocked'));else f.e.audio.attempts[0].resolve();await flush();assert.equal(f.p.state.owner,'live');assert.equal(f.e.live.muted,false);assert.equal(f.e.audio.muted,true);assert.equal(f.leases.length,0)}
 });
 test('reservation expiry silences recorded audio and releases exact lease',async()=>{
  const f=await live(),t=f.p.selectClip('audio','a','manual');f.p.clipReady(t,envelope);f.e.audio.attempts[0].resolve();await flush();f.p.expirePreservedClip(t);assert.equal(f.e.audio.muted,true);assert.equal(f.leases[0].released,true);assert.equal(f.log.includes('seek'),false);
@@ -32,8 +32,8 @@ test('video soundtrack proof applies only to current unready selection',async()=
  const f=await live(),t=f.p.selectClip('video','v','manual');assert.equal(f.p.setVideoSound(t+1,{sound:'recorded',hasVerifiedAudio:true}),false);assert.equal(f.p.setVideoSound(t,{sound:'recorded',hasVerifiedAudio:true}),true);f.p.clipReady(t,envelope);assert.equal(f.e.video.muted,true);assert.equal(f.p.canConsumeLive,true);f.e.video.attempts[0].resolve();await flush();assert.equal(f.p.state.owner,'video');assert.equal(f.p.setVideoSound(t,{sound:'live',hasVerifiedAudio:false}),false);
 });
 
-test('temporarily unowned retained source permits ready recorded audio without a lease',async()=>{
- const f=setup();f.p.setLive({sourceId:'r',available:false,connected:false,decodable:false});f.p.backToLive();const t=f.p.selectClip('audio','held','manual');f.p.clipReady(t,envelope);assert.equal(f.e.audio.attempts.length,1);assert.equal(f.e.audio.muted,true);f.e.audio.attempts[0].resolve();await flush();assert.equal(f.p.state.owner,'audio');assert.equal(f.e.audio.muted,false);assert.equal(f.leases.length,0);f.p.setLive({sourceId:'r',available:true,connected:true,decodable:true,startReady:true});assert.equal(f.e.live.attempts.length,0);assert.equal(f.p.state.owner,'audio')
+test('temporarily unavailable retained source defers recorded audio until restored',async()=>{
+ const f=setup();f.p.setLive({sourceId:'r',available:false,connected:false,decodable:false});f.p.backToLive();const t=f.p.selectClip('audio','held','manual');f.p.clipReady(t,envelope);assert.equal(f.e.audio.attempts.length,0);f.p.setLive({sourceId:'r',available:true,connected:true,decodable:true,startReady:true});f.e.live.attempts[0].resolve();await flush();assert.equal(f.e.audio.attempts.length,1);f.e.audio.attempts[0].resolve();await flush();assert.equal(f.p.state.owner,'audio');assert.equal(f.leases.length,1)
 });
 test('recorded-only room can play verified soundtrack without inventing a lease',async()=>{
  const f=setup();f.hooks.source=false;f.p.backToLive();const t=f.p.selectClip('video','v','manual',{sound:'recorded',hasVerifiedAudio:true});f.p.clipReady(t,envelope);
