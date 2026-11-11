@@ -5,7 +5,8 @@ import {CLIP_ROOM_CARD_LIMIT, CLIP_ROOM_RETAINED_BYTES, CLIP_INVENTORY_CHUNK, CL
 import {createClipDisk} from './clip-disk';
 import {deleteClipStorage} from './clip-storage';
 import {verifyObjectBytes} from './object-integrity';
-import {createClipResume} from './clip-resume';
+import {createClipResumePool} from './clip-resume-pool';
+import {cheaperSmallClip} from './clip-fallback-policy';
 import {isAudioSafetyHold,isClipReconnect,isAutomaticClipTimeout,isClipResumableError} from './audio-safety-cancellation';
 import {PeerFetchUnavailable} from './peer-fetch-errors';
 import type {MediaInput,ObjectDescriptor,PeerEngine} from './contracts';
@@ -14,7 +15,7 @@ export type ClipProgress={clipId:string;verifiedBytes:number;totalBytes:number;s
 type Stored={card:ClipCard;items:{descriptor:ObjectDescriptor;bytes:Uint8Array}[]};
 type Context={roomId:string;sourceKey:string;engine:PeerEngine;privateKey?:CryptoKey;current:()=>boolean;peers:()=>string[];send:(id:string,raw:string)=>boolean;canForward:()=>boolean;changed:()=>void;storageStatus?:(message:string)=>void;protectedClipIds?:()=>readonly string[];protectedMetadataClipIds?:()=>readonly string[];keepObject?:(hash:string)=>boolean};
 export function createClipRoom(added?:(card:ClipCard)=>void){
- const resume=createClipResume(CLIP_ROOM_RETAINED_BYTES,5*60*1000);let resumeRoom='';
+ const resume=createClipResumePool(CLIP_ROOM_RETAINED_BYTES,5*60*1000);let resumeRoom='';
  const resumeIdentity=(card:ClipCard)=>{const parentId=childParents.get(card.clipId);return parentId?JSON.stringify([renditions.get(parentId)?.parentSignature,card]):JSON.stringify(card)};
  const emitAdded=(card:ClipCard)=>{try{added?.(card)}catch{/* Rendering observers cannot undo an accepted clip. */}};
  let ctx:Context|undefined,version=0,busy=false;const disk=createClipDisk();const syncing=new Map<string,symbol>(), lastSync=new Map<string,{wall:number;mono:number}>();const diskOnly=new Set<string>(), evictedDiskCards=new Map<string,number>();const cards=new Map<string,ClipCard>(),stored=new Map<string,Stored>(),availability=new Map<string,Map<string,{wall:number;mono:number}>>(), pins=new Map<string,Set<symbol>>();let used=0, lastRefresh: {wall:number;mono:number}|undefined;
@@ -22,7 +23,9 @@ export function createClipRoom(added?:(card:ClipCard)=>void){
  const asset=(id:string)=>cards.get(id)??(childParents.has(id)?renditions.get(childParents.get(id)!)?.child:undefined);
  const family=(id:string)=>childParents.get(id)??id;
  const familyCards=(id:string)=>{const parentId=family(id),parent=cards.get(parentId),child=renditions.get(parentId)?.child;return [parent,child].filter((x):x is ClipCard=>!!x)};
- const familyHasResume=(id:string)=>familyCards(id).some(card=>resume.matches(resumeIdentity(card)));
+ const familyHasResume=(id:string)=>familyCards(id).some(card=>!!resume.find(resumeIdentity(card)));
+ const clearAssetResume=(card:ClipCard)=>resume.find(resumeIdentity(card))?.clear();
+ const resumeFamily=(card:ClipCard)=>{const parent=cards.get(childParents.get(card.clipId)??card.clipId);if(!parent)throw Error("Clip parent unavailable");return JSON.stringify([parent.roomId,parent.sourceKey,parent.clipId,parent.signature])};
  const check=(c:Context,v:number)=>{if(ctx!==c||v!==version||!c.current())throw new DOMException('Clip cancelled','AbortError')};
  // Enrichment already coalesces reads; permit one bounded waiter behind a room
  // operation, while keeping the same single owner through manifest verification.
@@ -68,15 +71,15 @@ export function createClipRoom(added?:(card:ClipCard)=>void){
   dropHashes(old.items.map(x=>x.descriptor.infoHash),retain);
   if(!hasLocal(id)){if(childParents.has(id))renditionBroadcast({type:'clip-rendition-withdraw',clipIds:[id]});else withdraw([id])}
  }
- function removeRendition(parentId:string,retain:ReadonlySet<string>=new Set()){const entry=renditions.get(parentId);if(!entry)return;const id=entry.child.clipId,had=stored.has(id);if(resume.matches(resumeIdentity(entry.child)))resume.clear();removeMemory(id,retain);renditions.delete(parentId);childParents.delete(id);for(const set of availability.values())set.delete(id);if(!had)renditionBroadcast({type:'clip-rendition-withdraw',clipIds:[id]})}
+ function removeRendition(parentId:string,retain:ReadonlySet<string>=new Set()){const entry=renditions.get(parentId);if(!entry)return;const id=entry.child.clipId,had=stored.has(id);clearAssetResume(entry.child);removeMemory(id,retain);renditions.delete(parentId);childParents.delete(id);for(const set of availability.values())set.delete(id);if(!had)renditionBroadcast({type:'clip-rendition-withdraw',clipIds:[id]})}
  function purge(){
   resume.purge();disk.expire();const now=Date.now(),clock=stamp();for(const [id,expires] of evictedDiskCards)if(expires<=now)evictedDiskCards.delete(id);
-  for(const [id,card] of cards)if(card.expiresAtMs<=now){if(resume.matches(resumeIdentity(card)))resume.clear();removeRendition(id);cards.delete(id);removeMemory(id);diskOnly.delete(id);for(const set of availability.values())set.delete(id)}
+  for(const [id,card] of cards)if(card.expiresAtMs<=now){clearAssetResume(card);removeRendition(id);cards.delete(id);removeMemory(id);diskOnly.delete(id);for(const set of availability.values())set.delete(id)}
   for(const [peer,claims] of availability){for(const [id,at] of claims)if(!asset(id)||elapsed(at,clock)>=CLIP_AVAILABILITY_TTL_MS)claims.delete(id);if(!claims.size)availability.delete(peer)}
  }
- function planMemory(bytes:number,optional=false):string[]{
+ function planMemory(bytes:number,optional=false,replacing?:NonNullable<ReturnType<typeof resume.find>>):string[]{
   if(!Number.isSafeInteger(bytes)||bytes<0||bytes>CLIP_ROOM_RETAINED_BYTES)throw Error('Not enough room in the temporary clip memory');
-  const protectedSet=protectedIds();let remaining=used+resume.reserved;const victims:string[]=[];
+  const protectedSet=protectedIds();let remaining=used+(replacing?resume.reservedExcluding(replacing):resume.reserved);const victims:string[]=[];
   const candidates=[...stored.values()].filter(x=>!protectedSet.has(x.card.clipId)&&(!optional||childParents.has(x.card.clipId))).sort((a,b)=>Number(childParents.has(b.card.clipId))-Number(childParents.has(a.card.clipId))||a.card.issuedAtMs-b.card.issuedAtMs||a.card.clipId.localeCompare(b.card.clipId));
   for(const item of candidates){if(remaining+bytes<=CLIP_ROOM_RETAINED_BYTES)break;victims.push(item.card.clipId);remaining-=item.items.reduce((n,x)=>n+x.bytes.length,0)}
   if(remaining+bytes>CLIP_ROOM_RETAINED_BYTES)throw Error('Not enough room in the temporary clip memory');
@@ -92,7 +95,7 @@ export function createClipRoom(added?:(card:ClipCard)=>void){
   return oldest;
  }
  function evictCard(card:ClipCard,retain:ReadonlySet<string>=new Set()){
-  if(resume.matches(resumeIdentity(card)))resume.clear();removeRendition(card.clipId,retain);cards.delete(card.clipId);removeMemory(card.clipId,retain);diskOnly.delete(card.clipId);withdraw([card.clipId]);
+  clearAssetResume(card);removeRendition(card.clipId,retain);cards.delete(card.clipId);removeMemory(card.clipId,retain);diskOnly.delete(card.clipId);withdraw([card.clipId]);
   for(const set of availability.values())set.delete(card.clipId);
   if(disk.has(card.clipId)){
    evictedDiskCards.set(card.clipId,card.expiresAtMs);const c=ctx,v=version;
@@ -243,8 +246,9 @@ export function createClipRoom(added?:(card:ClipCard)=>void){
   const release=pin(id);try{return await downloadInner(id,signal,onProgress,false,localOnly)}finally{release()}
  }
  // A replacement engine must not reuse staging until the old operation has
- // classified its final outcome. A stuck old operation loses its reservation.
- let downloadOwner:{version:number;settled:Promise<void>;timedOut:boolean;draining:boolean}|undefined;
+ // classified its final outcome. A timed-out owner retains its guarded staging
+ // but blocks successors until its outstanding digests settle.
+ let downloadOwner:{version:number;settled:Promise<void>;timedOut:boolean;draining:boolean;resume?:ReturnType<typeof resume.find>}|undefined;
  const roomBusy=()=>busy||!!downloadOwner?.draining;
  async function downloadInner(id:string,signal:AbortSignal,onProgress?:(progress:ClipProgress)=>void,reserved=false,localOnly=false){
   const c=ctx,v=version;if(!c||busy&&!reserved)throw Error('Another clip operation is in progress');
@@ -257,15 +261,15 @@ export function createClipRoom(added?:(card:ClipCard)=>void){
    if(prior){
     if(prior.timedOut)throw Error('Previous clip operation has not settled');
     let timer:ReturnType<typeof setTimeout>|undefined;let onAbort:()=>void=()=>{};
-    try{const settled=await Promise.race([prior.settled.then(()=>true),new Promise<boolean>((resolve,reject)=>{timer=setTimeout(()=>resolve(false),12000);onAbort=()=>reject(new DOMException('Clip cancelled','AbortError'));signal.addEventListener('abort',onAbort,{once:true});if(signal.aborted)onAbort()})]);if(!settled){prior.timedOut=true;resume.clear();throw Error('Previous clip operation has not settled')}}
+    try{const settled=await Promise.race([prior.settled.then(()=>true),new Promise<boolean>((resolve,reject)=>{timer=setTimeout(()=>resolve(false),12000);onAbort=()=>reject(new DOMException('Clip cancelled','AbortError'));signal.addEventListener('abort',onAbort,{once:true});if(signal.aborted)onAbort()})]);if(!settled){prior.timedOut=true;throw Error('Previous clip operation has not settled')}}
     finally{clearTimeout(timer);signal.removeEventListener('abort',onAbort)}
     check(c,v);if(signal.aborted)throw new DOMException('Clip cancelled','AbortError');
    }
-   let release!:()=>void;const owner={version:v,timedOut:false,draining:false,settled:new Promise<void>(resolve=>{release=resolve})};downloadOwner=owner;
-   try{return await downloadOperation(id,signal,onProgress,reserved||claimedBusy,localOnly)}finally{const done=()=>{if(downloadOwner===owner){downloadOwner=undefined;if(!busy){const waiter=idleWaiter;idleWaiter=undefined;waiter?.wake()}notify()}release()};try{const draining=c.engine.whenDigestsSettled?.();if(draining){owner.draining=true;notify();void draining.then(done,done)}else done()}catch{done()}}
+   let release!:()=>void;const owner:{version:number;timedOut:boolean;draining:boolean;settled:Promise<void>;resume?:ReturnType<typeof resume.find>}={version:v,timedOut:false,draining:false,settled:new Promise<void>(resolve=>{release=resolve})};downloadOwner=owner;
+   try{return await downloadOperation(id,signal,onProgress,reserved||claimedBusy,localOnly,owner)}finally{const done=()=>{if(downloadOwner===owner){downloadOwner=undefined;if(!busy){const waiter=idleWaiter;idleWaiter=undefined;waiter?.wake()}notify()}release()};try{const draining=c.engine.whenDigestsSettled?.();if(draining){owner.draining=true;notify();void draining.then(done,done)}else done()}catch{done()}}
   }finally{if(claimedBusy)finishBusy(c,v)}
  }
- async function downloadOperation(id:string,signal:AbortSignal,onProgress?:(progress:ClipProgress)=>void,reserved=false,localOnly=false){const c=ctx;if(!c||busy&&!reserved)throw Error('Another clip operation is in progress');const v=version;purge();const card=asset(id);if(!card)throw Error('Clip expired');const assertCurrent=()=>{check(c,v);if(signal.aborted||card.expiresAtMs<=Date.now()||asset(id)!==card)throw new DOMException('Clip expired or cancelled','AbortError')};const report=(verifiedBytes:number,source:'peer'|'local',remoteVerifiedBytes=0)=>{assertCurrent();try{onProgress?.({clipId:id,verifiedBytes,totalBytes:card.totalBytes,source,remoteVerifiedBytes})}catch{/* Progress observers cannot affect accepted data. */}};const cached=stored.get(id);if(cached){assertCurrent();if(childParents.has(id)){const parentId=childParents.get(id)!,parent=cards.get(parentId),envelope=renditions.get(parentId);if(!parent||!envelope)throw Error('Rendition parent unavailable');const manifest=await validateClipRenditionManifest(cached.items[0].bytes,envelope,c.roomId,c.sourceKey,parent);assertCurrent();const copies=cached.items.slice(1).map(x=>x.bytes.slice());if(copies.length!==manifest.objects.length)throw Error('Rendition objects incomplete');for(let i=0;i<copies.length;i++){if(!await verifyObjectBytes(copies[i],manifest.objects[i]))throw Error('Rendition object integrity failed');assertCurrent()}report(card.totalBytes,'local');return copies}report(card.totalBytes,'local');assertCurrent();return cached.items.slice(1).map(x=>x.bytes)}if(disk.has(id)){if(!reserved){busy=true;notify()}try{const bytes=await disk.readClip(id,signal);assertCurrent();report(card.totalBytes,'local');assertCurrent();return bytes}finally{if(!reserved)finishBusy(c,v)}}if(localOnly)throw Error('Local clip copy unavailable');const suppliers=()=>c.peers().filter(p=>availability.get(p)?.has(id));const source=suppliers();if(!source.length)throw new PeerFetchUnavailable('Clip is not currently available from connected peers');const identity=resumeIdentity(card),reservation=card.totalBytes+card.manifest.lengthBytes;if(!resume.matches(identity)){resume.clear();for(const victim of planMemory(reservation,childParents.has(id)))removeMemory(victim);resume.begin(identity,card.expiresAtMs,reservation)}if(!reserved){busy=true;notify()}const added:string[]=[];let committed=false;const ownsResume=resume.guard();const onAbort=()=>{if(ownsResume()&&!isAudioSafetyHold(signal)&&!isClipReconnect(signal)&&!isAutomaticClipTimeout(signal))resume.clear()};signal.addEventListener('abort',onAbort,{once:true});if(signal.aborted)onAbort();const lease=(descriptor:ObjectDescriptor)=>{const owned=resume.object(descriptor,16384);const alive=()=>ctx===c&&version===v&&c.current()&&!signal.aborted&&asset(id)===card&&card.expiresAtMs>Date.now()&&owned.alive();return {alive,invalidate:()=>{if(ownsResume())resume.clear()},get:(index:number)=>alive()?owned.get(index):undefined,put:(index:number,bytes:Uint8Array)=>alive()&&owned.put(index,bytes)}};try{
+ async function downloadOperation(id:string,signal:AbortSignal,onProgress?:(progress:ClipProgress)=>void,reserved=false,localOnly=false,owner?:NonNullable<typeof downloadOwner>){const c=ctx;if(!c||busy&&!reserved)throw Error('Another clip operation is in progress');const v=version;purge();const card=asset(id);if(!card)throw Error('Clip expired');const assertCurrent=()=>{check(c,v);if(signal.aborted||card.expiresAtMs<=Date.now()||asset(id)!==card)throw new DOMException('Clip expired or cancelled','AbortError')};const report=(verifiedBytes:number,source:'peer'|'local',remoteVerifiedBytes=0)=>{assertCurrent();try{onProgress?.({clipId:id,verifiedBytes,totalBytes:card.totalBytes,source,remoteVerifiedBytes})}catch{/* Progress observers cannot affect accepted data. */}};const cached=stored.get(id);if(cached){assertCurrent();if(childParents.has(id)){const parentId=childParents.get(id)!,parent=cards.get(parentId),envelope=renditions.get(parentId);if(!parent||!envelope)throw Error('Rendition parent unavailable');const manifest=await validateClipRenditionManifest(cached.items[0].bytes,envelope,c.roomId,c.sourceKey,parent);assertCurrent();const copies=cached.items.slice(1).map(x=>x.bytes.slice());if(copies.length!==manifest.objects.length)throw Error('Rendition objects incomplete');for(let i=0;i<copies.length;i++){if(!await verifyObjectBytes(copies[i],manifest.objects[i]))throw Error('Rendition object integrity failed');assertCurrent()}report(card.totalBytes,'local');return copies}report(card.totalBytes,'local');assertCurrent();return cached.items.slice(1).map(x=>x.bytes)}if(disk.has(id)){if(!reserved){busy=true;notify()}try{const bytes=await disk.readClip(id,signal);assertCurrent();report(card.totalBytes,'local');assertCurrent();return bytes}finally{if(!reserved)finishBusy(c,v)}}if(localOnly)throw Error('Local clip copy unavailable');const suppliers=()=>c.peers().filter(p=>availability.get(p)?.has(id));const source=suppliers();if(!source.length)throw new PeerFetchUnavailable('Clip is not currently available from connected peers');const identity=resumeIdentity(card),reservation=card.totalBytes+card.manifest.lengthBytes,family=resumeFamily(card);resume.retainFamily(family);let entry=resume.find(identity);if(!entry){for(const victim of planMemory(reservation,childParents.has(id)))removeMemory(victim);entry=resume.begin(family,identity,card.expiresAtMs,reservation,used)}if(owner)owner.resume=entry;if(!reserved){busy=true;notify()}const added:string[]=[];let committed=false;const ownsResume=entry.alive;const onAbort=()=>{if(ownsResume()&&!isAudioSafetyHold(signal)&&!isClipReconnect(signal)&&!isAutomaticClipTimeout(signal))entry.clear()};signal.addEventListener('abort',onAbort,{once:true});if(signal.aborted)onAbort();const lease=(descriptor:ObjectDescriptor)=>{const owned=entry.object(descriptor,16384);const alive=()=>ctx===c&&version===v&&c.current()&&!signal.aborted&&asset(id)===card&&card.expiresAtMs>Date.now()&&owned.alive();return {alive,invalidate:()=>{if(ownsResume())entry.clear()},get:(index:number)=>alive()?owned.get(index):undefined,put:(index:number,bytes:Uint8Array)=>alive()&&owned.put(index,bytes)}};try{
   const manifestBytes=await c.engine.fetch(card.manifest,source,signal,undefined,lease(card.manifest));added.push(card.manifest.infoHash);check(c,v);if(signal.aborted)throw new DOMException('Clip cancelled','AbortError');const parentId=childParents.get(id),parent=parentId?cards.get(parentId):undefined,envelope=parentId?renditions.get(parentId):undefined;const manifest=parentId?(parent&&envelope?await validateClipRenditionManifest(manifestBytes,envelope,c.roomId,c.sourceKey,parent):(()=>{throw Error('Rendition parent unavailable')})()):validateClipManifest(JSON.parse(decoder.decode(manifestBytes)),card);assertCurrent();
   const parts:{descriptor:ObjectDescriptor;bytes:Uint8Array}[]=[{descriptor:card.manifest,bytes:manifestBytes}];let verifiedBytes=0,reportedBytes=0,remoteVerifiedBytes=0;for(const descriptor of manifest.objects){
    assertCurrent();const completedBytes=verifiedBytes;let open=true,objectReported=0,objectRemote=0;
@@ -279,17 +283,18 @@ export function createClipRoom(added?:(card:ClipCard)=>void){
    if(disk.enabled&&!childParents.has(id))saved=await disk.save(card,parts,signal,[...protectedIds()]);
    assertCurrent();authorized=await disk.authorize('');assertCurrent();
    if(saved&&!authorized){await disk.discard(id,saved).catch(()=>{});saved=false;assertCurrent()}
-   resume.clear();const memoryVictims=saved?[]:planMemory(card.totalBytes+card.manifest.lengthBytes,childParents.has(id));
+   if(saved&&!entry.alive())throw Error('Clip resume expired before commit');
+   const memoryVictims=saved?[]:planMemory(card.totalBytes+card.manifest.lengthBytes,childParents.has(id),entry);
    assertCurrent();const staged=new Set(added);for(const victim of memoryVictims)removeMemory(victim,staged);
    if(!saved){used+=parts.reduce((n,x)=>n+x.bytes.length,0);stored.set(id,{card,items:parts})}
    else{diskOnly.add(id);dropHashes(parts.map(part=>part.descriptor.infoHash))}
-   committed=true;
+   committed=true;entry.clear();if(childParents.has(id)){const parent=cards.get(childParents.get(id)!);if(parent)clearAssetResume(parent)}
   } catch(error) {
    if(saved&&ctx===c&&version===v)await disk.discard(id,saved).catch(()=>{});
    throw error;
   }
   const childResult=childParents.has(id);if(c.canForward()&&(authorized||stored.has(id))){if(childResult)renditionBroadcast({type:'clip-rendition-have',clipIds:[id]});else broadcast({type:'clip-have',clipIds:[id]})}notify();return parts.slice(1).map(x=>childResult?x.bytes.slice():x.bytes);
- }catch(error){if(ownsResume()&&!(isClipResumableError(error)||!signal.aborted&&error instanceof PeerFetchUnavailable))resume.clear();throw error}finally{signal.removeEventListener('abort',onAbort);if(!committed&&ctx===c&&v===version)dropHashes(added);if(!reserved)finishBusy(c,v)}}
+ }catch(error){if(ownsResume()&&!(isClipResumableError(error)||!signal.aborted&&error instanceof PeerFetchUnavailable))entry.clear();throw error}finally{signal.removeEventListener('abort',onAbort);if(!committed&&ctx===c&&v===version)dropHashes(added);if(!reserved)finishBusy(c,v)}}
  async function audioInput(id:string,signal:AbortSignal){
   const c=ctx,v=version;if(!c)throw Error('Clip unavailable');
   const release=pin(id),started=stamp();let ownsBusy=false,waited=false;
@@ -322,8 +327,21 @@ export function createClipRoom(added?:(card:ClipCard)=>void){
    return {clipId:card.clipId,issuedAtMs:card.issuedAtMs,expiresAtMs:card.expiresAtMs,validNow:card.expiresAtMs>t.wall,totalBytes:card.totalBytes,objectCount:card.objectCount,manifest:{infoHash:card.manifest.infoHash,sha256:card.manifest.sha256},freshAvailabilityClaims:freshClaims,memory:cached?{complete:cached.items.length===card.objectCount+1,descriptors:cached.items.slice(0,97).map(x=>({kind:x.descriptor.kind,infoHash:x.descriptor.infoHash,sha256:x.descriptor.sha256})),truncated:cached.items.length>97}:null,disk:diskEntry??null};
   })};
  }
- return {canResume(id:string){return familyHasResume(id)},discardResume(id?:string){if(!id||familyHasResume(id))resume.clear()},retainResumeFor(id:string){if(!familyHasResume(id))resume.clear()},
- representation(parentId:string,preferSmall:boolean){purge();const parent=cards.get(parentId);if(!parent)return;const child=renditions.get(parentId)?.child;for(const card of [parent,child])if(card&&resume.matches(resumeIdentity(card)))return card;const claims=(id:string)=>!!ctx&&ctx.peers().some(peer=>availability.get(peer)?.has(id));if(preferSmall&&parent.totalBytes+parent.manifest.lengthBytes>3*1024*1024&&child&&(stored.has(child.clipId)||claims(child.clipId)))return child;if(hasLocal(parentId))return parent;if(child&&stored.has(child.clipId))return child;if(child&&(preferSmall||!claims(parentId))&&claims(child.clipId))return child;return parent},
+ function canStageAsset(id:string){
+  purge();const card=asset(id);if(!card)return false;if(hasLocal(id)||resume.find(resumeIdentity(card)))return true;
+  try{planMemory(card.totalBytes+card.manifest.lengthBytes,childParents.has(id));return true}catch{return false}
+ }
+ function fallbackChild(parentId:string){
+  purge();if(downloadOwner?.timedOut)return;if(roomBusy()||downloadOwner)return {waitMs:250};
+  const parent=cards.get(parentId),envelope=renditions.get(parentId),c=ctx;if(!parent||!envelope||!c||hasLocal(parentId))return;
+  const child=envelope.child;
+  try{validateClipRenditionCard(envelope,c.roomId,c.sourceKey,parent)}catch{return}
+  const available=hasLocal(child.clipId)||c.peers().some(peer=>availability.get(peer)?.has(child.clipId));
+  const original=resume.find(resumeIdentity(parent))?.snapshot(),partial=resume.find(resumeIdentity(child))?.snapshot();
+  if(canStageAsset(child.clipId)&&cheaperSmallClip(parent,child,original,partial,available))return child;
+ }
+ return {fallbackChild,canStageAsset,canResumeAsset(id:string){const card=asset(id);return !!card&&!!resume.find(resumeIdentity(card))},canResume(id:string){return familyHasResume(id)},discardResume(id?:string){if(!id||familyHasResume(id))resume.clear()},retainResumeFor(id:string){if(!familyHasResume(id))resume.clear()},
+ representation(parentId:string,preferSmall:boolean){purge();const parent=cards.get(parentId);if(!parent)return;const child=renditions.get(parentId)?.child;for(const card of [parent,child])if(card&&!!resume.find(resumeIdentity(card)))return card;const claims=(id:string)=>!!ctx&&ctx.peers().some(peer=>availability.get(peer)?.has(id));if(preferSmall&&parent.totalBytes+parent.manifest.lengthBytes>3*1024*1024&&child&&(stored.has(child.clipId)||claims(child.clipId)))return child;if(hasLocal(parentId))return parent;if(child&&stored.has(child.clipId))return child;if(child&&(preferSmall||!claims(parentId))&&claims(child.clipId))return child;return parent},
  hasPlayable(parentId:string){purge();if(!cards.has(parentId))return false;return familyCards(parentId).some(card=>hasLocal(card.clipId))},
  availablePlayable(parentId:string){purge();if(!ctx||!cards.has(parentId))return 0;const ids=familyCards(parentId).map(card=>card.clipId);return new Set(ctx.peers().filter(peer=>ids.some(id=>availability.get(peer)?.has(id)))).size},
  representationCurrent(parentId:string,transfer:ClipCard){purge();const parent=cards.get(parentId);if(!parent)return false;if(JSON.stringify(parent)===JSON.stringify(transfer))return true;const envelope=renditions.get(parentId);if(!envelope||JSON.stringify(envelope.child)!==JSON.stringify(transfer))return false;try{validateClipRenditionCard(envelope,parent.roomId,parent.sourceKey,parent);return true}catch{return false}},
