@@ -197,3 +197,6 @@ test('adaptive programme availability never advertises active seeking as start-r
 test('a candidate still seeking cannot authorize adaptive handover at the boundary',async()=>{
  const f=fixture();try{f.c.updateHead('aac96',await head('aac96','A'));f.c.updateHead('aac48mono',await head('aac48mono','B'));f.c.setMuted(false);await f.c.play();assert(f.c.requestProfile('aac48mono'));await turn();f.c.tick();f.slots[0].state.receiver.ledger.cursor=6;f.slots[0].state.playback.phase='ended';f.slots[0].state.playback.completion='local-drain';f.slots[0].o.element.paused=true;f.slots[1].o.element.seeking=true;assert.equal(f.c.programmeAvailability().startReady,false);f.slots[1].o.element.seeking=false;assert.equal(f.c.programmeAvailability().startReady,true)}finally{await f.c.close()}
 });
+test('adaptive readiness withholds a cold restored decoder until its reserve is qualified',async()=>{
+ const f=fixture();try{f.slots[0].state.restoreReservePending=true;assert.equal(f.c.programmeAvailability().startReady,false);f.slots[0].state.restoreReservePending=false;assert.equal(f.c.programmeAvailability().startReady,true)}finally{await f.c.close()}
+});
