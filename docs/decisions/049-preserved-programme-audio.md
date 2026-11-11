@@ -543,3 +543,22 @@ now binds it explicitly. The actual sync-function regression observes both
 interests and candidate priority without starting a second quality transaction.
 The prepared trial was superseded before any browser launch; it supplies no
 native evidence for this fix.
+
+
+### Clip preflight precedes the committed pause
+
+Programme prepares a sounding clip muted and previews retained capacity while
+commentary is still playing. That preview is observational: it must not require
+a pause that Programme has not yet attempted. Only the actual reservation
+requires the confirmed paused source cursor. Both stages check the shared byte
+and entry pool; candidate admission also preserves rollback headroom. Actual
+reservation rechecks the selected target and pause, and retains the existing
+post-admission check. A preview is not a promise against later capacity changes.
+
+A local native trial reached the smaller audio rendition but could not start
+the first sounding clip. A focused test using real Programme, signed receiver,
+ledger and bridge code reproduces the incompatible old preflight condition.
+The corrected models cover clip takeover, continued reception while the heard
+cursor is held, exact source return, candidate leases and refusal without
+pausing when joint capacity is insufficient. Native rendering is modeled in
+those tests; the earlier actual trial remains failed pending a fresh run.

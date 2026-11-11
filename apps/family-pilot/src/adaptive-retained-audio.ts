@@ -563,15 +563,35 @@ export function createAdaptiveRetainedAudio(options: Options) {
         return track(commit()); return active.bridge.play(); }
     function pauseCommitted() { return active.bridge.pauseCommitted(); }
     function reservationTarget() { return stage === 'draining' && candidateReady() && candidate ? candidate : stage === 'idle' || stage === 'parked' ? active : undefined; }
-    function previewReservation(envelope: PreservedEnvelope) { const slot = reservationTarget(); return slot && active.bridge.pauseCommitted() ? slot.bridge.previewReservation(envelope) : { ok: false as const }; }
+    function previewReservation(envelope: PreservedEnvelope) {
+        const slot = reservationTarget();
+        if (!slot || leaseHeld) return {ok: false as const};
+        // Programme previews while live sound is still playing. The committed
+        // pause is required only by reserve(), immediately before ownership
+        // changes; this preflight must not pause or consume anything.
+        const admission = slot.bridge.previewReservation(envelope);
+        if (!admission.ok) return admission;
+        const budget = pool.status();
+        const byteMargin = slot === candidate ? 14 * 1024 * 1024 : 0;
+        const entryMargin = slot === candidate ? 512 : 0;
+        if (!Number.isSafeInteger(admission.reservedBytes) || admission.reservedBytes < 0 ||
+            !Number.isSafeInteger(envelope.maxFragments) || envelope.maxFragments <= 0 ||
+            admission.reservedBytes > budget.maxBytes - budget.bytes - byteMargin ||
+            envelope.maxFragments > budget.maxEntries - budget.entries - entryMargin)
+            return {ok: false as const};
+        return admission;
+    }
     function reserve(envelope: PreservedEnvelope) {
         const slot = reservationTarget();
-        if (!slot || !active.bridge.pauseCommitted() || leaseHeld)
+        if (!slot || !active.bridge.pauseCommitted() || leaseHeld || !previewReservation(envelope).ok)
+            return { ok: false as const };
+        if (slot !== reservationTarget() || !active.bridge.pauseCommitted())
             return { ok: false as const };
         const result = slot.bridge.reserve(envelope);
         if (!result.ok)
             return result;
-        if (slot === candidate && !headroom()) {
+        if (slot !== reservationTarget() || !active.bridge.pauseCommitted() ||
+            slot === candidate && !headroom()) {
             result.lease.release();
             return { ok: false as const };
         }
