@@ -8,6 +8,7 @@ type Options = {
   jump: HTMLButtonElement;
   target: (selection: Selection) => HTMLElement | undefined;
   ready: () => boolean;
+  onlyWhenReady?: boolean;
   ownsDirectorScroll?: () => boolean;
   moveOwned?: (target:HTMLElement) => void;
   onFollowingMediaChange?: (active: boolean) => void;
@@ -127,7 +128,7 @@ export function createClipCardStage(options: Options) {
     reading() { selectionEpoch++; following = false; syncFollowingMedia(); },
     reveal,
     update(selection: Selection | undefined) {
-      if (!selection) { park(); return; }
+      if (!selection || options.onlyWhenReady && !options.ready()) { park(); return; }
       const target = options.target(selection);
       if (!target) { park(); return; }
       if (!selected || key(selected)!==key(selection)) selectionEpoch++;

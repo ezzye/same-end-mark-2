@@ -742,7 +742,7 @@ createRoomComposerLayout($('room-composer'),{write:change=>directorScroll.write(
 const clipStage=createClipCardStage({
  playback:$('clip-playback'),media:clipVideo,parking:$('clip-player-parking'),timeline:$('room-timeline'),
  jump:$<HTMLButtonElement>('stream-playing-jump'),target:selection=>timelineView.mediaTarget(selection),
- ready:()=>!!clipVideo.getAttribute('src')&&!clipVideo.classList.contains('hidden'),
+ ready:()=>viewer.nativeReady,onlyWhenReady:true,
  ownsDirectorScroll:()=>directorScroll.ownsWindow(),moveOwned:target=>directorScroll.move(target,'nearest'),
  onFollowingMediaChange:active=>{videoFollowing(active);timelineView.refreshLatest()},
 });
@@ -916,10 +916,10 @@ function writeTimeline(){
  const video=viewer.selection,audio=audioPlayer.selection,finished=programme.state.selection;if(video)lastVideoPresentation=video;if(audio)lastAudioPresentation=audio;
  const retainedVideo=finished?.kind==='video'&&finished.finished&&lastVideoPresentation?.clipId===finished.id?lastVideoPresentation:undefined;
  const retainedAudio=finished?.kind==='audio'&&finished.finished&&lastAudioPresentation?.clipId===finished.id?lastAudioPresentation:undefined;
- timelineView.layoutMedia(()=>{clipStage.update(video??retainedVideo);audioStage.update(audio??retainedAudio)});
+ timelineView.layoutMedia(()=>{clipStage.update(video);audioStage.update(audio??retainedAudio)});
  const videoPresentation=video??retainedVideo,audioPresentation=audio??retainedAudio;
  const videoTarget=videoPresentation&&timelineView.mediaTarget(videoPresentation),audioTarget=audioPresentation&&timelineView.audioMediaTarget(audioPresentation.clipId);
- if(videoTarget)videoTarget.classList.toggle('card-media-active',!!video);if(audioTarget)audioTarget.classList.toggle('card-media-active',!!audio);
+ if(videoTarget)videoTarget.classList.toggle('card-media-active',!!video&&viewer.nativeReady);if(audioTarget)audioTarget.classList.toggle('card-media-active',!!audio);
  renderStreamControls();timelineView.refreshLatest();director.revalidate();if(readingVideoFocus)updateVideoFocus();
 }
 
@@ -995,10 +995,12 @@ function videoFocusHeld(){
  return !!document.fullscreenElement||explicitProgrammePause||programme.visualPaused||viewer.hasManualIntent||audioPlayer.ownsPlayback||!!active&&(!!active.matches?.('input,textarea,select')||!!active.isContentEditable||videoControlHold.holdsControl(!!active.matches?.('button,a,summary')&&!!active.closest?.('#room-timeline')));
 }
 function mayStartAutomaticVideo(){
- if(document.hidden)return false;
- if(!readingVideoFocus)return !director.waiting;
- if(videoFocusHeld()||!videoFocus.current)return false;
- const target=timelineView.videoTargets().find(x=>x.key===videoFocus.current);if(!target)return false;
+ if(document.hidden||videoFocusHeld())return false;
+ if(!readingVideoFocus&&director.armed)return !director.waiting;
+ const selection=viewer.selection??viewer.readySelection;
+ const key=readingVideoFocus?videoFocus.current:selection?(selection.replayId?'replay:'+selection.replayId:'clip:'+selection.clipId):undefined;
+ if(!key)return false;
+ const target=timelineView.videoTargets().find(x=>x.key===key);if(!target)return false;
  const r=target.element.getBoundingClientRect(),bounds=readableViewport($('room-timeline'));
  return visibleMediaFraction(r,bounds)>=.2;
 }
@@ -1041,7 +1043,7 @@ document.addEventListener?.('visibilitychange',()=>{if(document.hidden)beginRead
 document.addEventListener?.('fullscreenchange',()=>updateVideoFocus());
 document.addEventListener?.('focusin',event=>{const target=event.target as HTMLElement|null;if(target?.matches?.('button,a,summary')&&target.closest?.('#room-timeline'))videoControlHold.arm();updateVideoFocus()});
 for(const kind of ['pointerdown','keydown'] as const)document.addEventListener?.(kind,event=>{const target=event.target as HTMLElement|null;if(target?.matches?.('button,a,summary')&&target.closest?.('#room-timeline'))videoControlHold.arm()},true);
-document.addEventListener?.('focusout',()=>queueMicrotask(updateVideoFocus));
+document.addEventListener?.('focusout',()=>queueMicrotask(()=>{updateVideoFocus();if(!videoFocusHeld())viewer.wakeAutomatic()}));
 function sameControlSource(a:ClipIdentity|undefined,b:ClipIdentity|undefined){return !a&&!b||!!a&&!!b&&a.kind===b.kind&&a.id===b.id&&a.token===b.token&&a.media===b.media&&a.source===b.source}
 function syncFiniteClipControls(){
  const selection=programme.state.selection;
