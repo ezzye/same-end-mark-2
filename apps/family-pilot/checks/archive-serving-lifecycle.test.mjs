@@ -50,7 +50,7 @@ test('revocation removes a real arbiter queued frame while essential work procee
   const held=sender.register(blocker,'b','essential'),live=sender.register({readyState:'open',bufferedAmount:0,send(){out.push('live')}},'b','essential');
   globalThis.RTCPeerConnection=class{constructor(){pc=this;this.channels=[];this.signalingState='stable';this.sctp={maxMessageSize:16384}}createDataChannel(label){const c={label,readyState:'open',bufferedAmount:0,send(payload){if(typeof payload!=='string')out.push('archive')},close(){this.readyState='closed'}};this.channels.push(c);return c}async createOffer(){return {type:'offer',sdp:'x'}}async setLocalDescription(d){this.localDescription={...d,toJSON:()=>d}}close(){}};
   const ticket=budget.reserve(512*1024);let valid=true,active=0;
-  const e=createObjectPeerEngine({selfId:'a',roomId:'r',iceServers:[],sharedSender:sender,dataSendClass:'optional',maxObjectBytes:512*1024,sendSignal(){},onState(){},captureServe:()=>({current:()=>valid,accepts:()=>true,acquire:()=>{const hold=ticket.retain();active++;return()=>{active--;hold()}}})},'audio','archive-');
+  const e=createObjectPeerEngine({selfId:'a',roomId:'r',iceServers:[],sharedSender:sender,dataSendClass:'essential',maxObjectBytes:512*1024,sendSignal(){},onState(){},captureServe:()=>({current:()=>valid,accepts:()=>true,acquire:()=>{const hold=ticket.retain();active++;return()=>{active--;hold()}}})},'audio','archive-');
   try{await e.connect('b',true);const d=await e.put({kind:'media',track:'audio',sequence:1,mediaStartMs:0,durationMs:1,mime:'audio/mp4',codecConfigId:'x',bytes:new Uint8Array(512*1024)});
    pc.channels[0].onmessage({data:JSON.stringify({op:'OPEN',slot:1,g:1,hash:d.infoHash})});await tick();await tick();
    assert.equal(globalThis.__servingWires.length,1);assert.equal(active,1);
@@ -59,4 +59,13 @@ test('revocation removes a real arbiter queued frame while essential work procee
    await tick();assert.equal(active,0);assert.equal(budget.usage().objectBytes,0);
    blocker.bufferedAmount=0;await sound;assert.deepEqual(out,['live']);
   }finally{ticket.release();held.close();live.close();e.close();sender.close()}
+});
+test('authorized return audio receives service ahead of queued video',async()=>{
+ globalThis.__servingWires=[];let pc;const out=[],sender=mod.exports.createSharedSendArbiter(),block={readyState:'open',bufferedAmount:0,send(){}};
+ const held=sender.register(block,'b','essential'),video=sender.register({readyState:'open',bufferedAmount:0,send(){out.push(['video',1])}},'b','optional'),live=sender.register({readyState:'open',bufferedAmount:0,send(){out.push(['live',1])}},'b','essential');
+ globalThis.RTCPeerConnection=class{constructor(){pc=this;this.channels=[];this.signalingState='stable';this.sctp={maxMessageSize:16384}}createDataChannel(label){const c={label,readyState:'open',bufferedAmount:0,send(payload){if(typeof payload!=='string')out.push(['archive',payload.length])},close(){this.readyState='closed'}};this.channels.push(c);return c}async createOffer(){return {type:'offer',sdp:'x'}}async setLocalDescription(d){this.localDescription={...d,toJSON:()=>d}}close(){}};
+ let valid=true;const e=createObjectPeerEngine({selfId:'a',roomId:'r',iceServers:[],sharedSender:sender,dataSendClass:'essential',maxObjectBytes:512*1024,sendSignal(){},onState(){},captureServe:()=>({current:()=>valid,accepts:()=>true,acquire:()=>()=>{}})},'audio','archive-');
+ try{await e.connect('b',true);const d=await e.put({kind:'media',track:'audio',sequence:1,mediaStartMs:0,durationMs:1,mime:'audio/mp4',codecConfigId:'x',bytes:new Uint8Array(2000)});pc.channels.find(c=>c.label==='archive-control').onmessage({data:JSON.stringify({op:'OPEN',slot:1,g:1,hash:d.infoHash})});await tick();await tick();assert.equal(globalThis.__servingWires.length,1);
+ block.bufferedAmount=65536;const picture=video.send(new Uint8Array([1]),()=>true);globalThis.__servingWires[0].events.data(new Uint8Array(2000));await tick();const sound=live.send(new Uint8Array([1]),()=>true);block.bufferedAmount=0;await Promise.all([picture,sound]);await new Promise(r=>setTimeout(r,50));assert.ok(out.findIndex(x=>x[0]==='archive')>=0);assert.ok(out.findIndex(x=>x[0]==='archive')<out.findIndex(x=>x[0]==='video'));assert.ok(out.findIndex(x=>x[0]==='live')<out.findIndex(x=>x[0]==='video'));assert.ok(out.filter(x=>x[0]==='archive').every(x=>x[1]<=1024));
+ }finally{valid=false;held.close();video.close();live.close();e.close();sender.close()}
 });
