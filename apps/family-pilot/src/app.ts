@@ -1643,16 +1643,18 @@ function samplePictureWatchdog(){
  }
 }
 function healthyEmptyChat(){return role==='viewer'&&roomProfile===CHAT_ROOM_PROFILE&&peersEnabled&&ws?.readyState===WebSocket.OPEN&&peers.size===0}
+const NETWORK_RECOVERY_ATTEMPTS=6, PICTURE_RECOVERY_ATTEMPTS=3, RECOVERY_BACKOFF_MAX_MS=8000, PEER_PATH_WAIT_MS=15000;
 function scheduleRecovery(reason:'network'|'picture'='network'){
+ const attemptLimit=reason==='picture'?PICTURE_RECOVERY_ATTEMPTS:NETWORK_RECOVERY_ATTEMPTS;
  if(!config?.viewerResume||role!=='viewer'||!lastInvitation||!viewerSessionKey||leaving||healthyEmptyChat())return;
  if(stabilityTimer!==undefined)clearTimeout(stabilityTimer);
  stabilityTimer=undefined;
- if(recoveryAttempts>=3){if(!uiBusy)$('cancel-action').classList.add('hidden');message('Automatic reconnection stopped. Join the private room again to try.',true);return;}
+ if(recoveryAttempts>=attemptLimit){if(!uiBusy)$('cancel-action').classList.add('hidden');message('Automatic reconnection stopped. Join the private room again to try.',true);return;}
  if(recoveryRunning){if(reason==='network')recoveryAgain=true;return;}
  if(recoveryTimer!==undefined)return;
  if(reason==='picture'&&(pictureEpisodes>=3||!pictureWatchdog.stillStalled(pictureObservation())))return;
  if(reason==='picture'||recoveryAttempts===0){recoveryIntent=wantsPlay;recoveryForwarding=selectedForwarding();}
- const epoch=recoveryEpoch,invitation=lastInvitation,delay=2000*2**recoveryAttempts;
+ const epoch=recoveryEpoch,invitation=lastInvitation,delay=Math.min(RECOVERY_BACKOFF_MAX_MS,2000*2**recoveryAttempts);
  pictureTimer=reason==='picture';
  recoveryTimer=setTimeout(()=>{
   recoveryTimer=undefined;pictureTimer=false;
@@ -1669,16 +1671,16 @@ function scheduleRecovery(reason:'network'|'picture'='network'){
    if(!uiBusy)$('cancel-action').classList.add('hidden');
    message('Reconnected. Finding a usable peer path.');
    // A joined socket alone does not prove that a supplier path exists.
-   if((roomProfile!==CHAT_ROOM_PROFILE&&!hasUsablePeer())||recoveryAgain){
+   if((!hasUsablePeer()&&!healthyEmptyChat())||recoveryAgain){
     recoveryTimer=setTimeout(()=>{
      recoveryTimer=undefined;
-     if(epoch===recoveryEpoch&&!hasUsablePeer())scheduleRecovery();
-    },15000);
+     if(epoch===recoveryEpoch&&!hasUsablePeer()&&!healthyEmptyChat())scheduleRecovery();
+    },PEER_PATH_WAIT_MS);
    }
   }).catch(()=>{
    if(epoch!==recoveryEpoch)return;
    if(reason==='picture'){if(!uiBusy)$('cancel-action').classList.add('hidden');message('Picture reconnection did not finish. Use Rejoin live to try again.',true);return;}
-   if(recoveryAttempts>=3){if(!uiBusy)$('cancel-action').classList.add('hidden');message('Automatic reconnection stopped. Join the private room again to try.',true);return;}
+   if(recoveryAttempts>=attemptLimit){if(!uiBusy)$('cancel-action').classList.add('hidden');message('Automatic reconnection stopped. Join the private room again to try.',true);return;}
    recoveryRunning=false;
    role='viewer';
    scheduleRecovery();
