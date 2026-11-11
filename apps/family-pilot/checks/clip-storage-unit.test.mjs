@@ -42,3 +42,29 @@ test('synchronous migration cursor write failure aborts and rejects immediately'
  globalThis.indexedDB={open(){const r={result:db};if(++calls===1)queueMicrotask(()=>r.onsuccess());else{r.transaction=tx;queueMicrotask(()=>r.onupgradeneeded())}return r}};
  try{await assert.rejects(openClipStorage('room','key'),/copy failed/);assert(aborted>=1);assert.equal(deletes,0);assert.deepEqual([...names],legacy)}finally{if(previous)Object.defineProperty(globalThis,'indexedDB',previous);else delete globalThis.indexedDB}
 });
+
+test('failed migration releases its connection so a queued legacy open can make progress',async()=>{
+ const previous=Object.getOwnPropertyDescriptor(globalThis,'indexedDB');
+ const legacy=['namespaces','clips','parts'],names=Object.assign([...legacy],{contains(n){return this.includes(n)}}),rows=[{id:'preserved'}];
+ let discovery=0,closed=false,abortDelivered=false,aborted=false,pending,unrelatedClosed=false;const unrelated={close(){unrelatedClosed=true}};
+ const release=()=>{if(closed&&abortDelivered&&pending){const request=pending;pending=undefined;queueMicrotask(()=>request.onsuccess())}};
+ const oldDb={version:2,objectStoreNames:names,close(){}};
+ const upgradeDb={version:3,objectStoreNames:names,createObjectStore(n){names.push(n)},deleteObjectStore(){throw Error('must not delete')},close(){closed=true;release()}};
+ let upgradeRequest;
+ const tx={abort(){aborted=true;names.splice(0,names.length,...legacy);setTimeout(()=>{abortDelivered=true;upgradeRequest.error=new DOMException('aborted','AbortError');upgradeRequest.onerror();release()},0)},objectStore(n){return legacy.includes(n)?{openCursor(){const r={result:{value:rows[0],continue(){}}};queueMicrotask(()=>r.onsuccess());return r}}:{put(){throw new DOMException('quota','QuotaExceededError')}}}};
+ globalThis.indexedDB={open(name,version){if(version!==undefined){const r=upgradeRequest={result:upgradeDb,transaction:tx};queueMicrotask(()=>r.onupgradeneeded());return r}const r={result:oldDb};if(discovery++===0)queueMicrotask(()=>r.onsuccess());else{pending=r;release()}return r}};
+ try{
+  await assert.rejects(openClipStorage('room','key'),/quota/i);
+  const subsequent=await Promise.race([new Promise((resolve,reject)=>{const r=indexedDB.open('same-end-temporary-clips-v1');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)}),new Promise((_,reject)=>setTimeout(()=>reject(Error('subsequent open stalled')),100))]);
+  assert.equal(subsequent,oldDb);assert(aborted);assert.deepEqual([...names],legacy);assert.deepEqual(rows,[{id:'preserved'}]);assert.equal(unrelatedClosed,false);subsequent.close();
+ }finally{unrelated.close();if(previous)Object.defineProperty(globalThis,'indexedDB',previous);else delete globalThis.indexedDB}
+});
+
+test('a successful newly created database remains usable until its owner closes it',async()=>{
+ const previous=Object.getOwnPropertyDescriptor(globalThis,'indexedDB');let closed=false;
+ const names=Object.assign([],{contains(n){return this.includes(n)}});
+ const tx={objectStore(){return {get(){const r={};queueMicrotask(()=>{r.result=undefined;r.onsuccess()});return r},put(){setTimeout(()=>tx.oncomplete(),0)}}},abort(){}};
+ const db={version:1,objectStoreNames:names,createObjectStore(n){names.push(n)},transaction(){if(closed)throw Error('connection prematurely closed');return tx},close(){closed=true}};
+ globalThis.indexedDB={open(){const r={result:db,transaction:{abort(){}}};queueMicrotask(()=>{r.onupgradeneeded();r.onsuccess()});return r}};
+ try{const handle=await openClipStorage('room','key');assert.equal(closed,false);assert.equal(typeof handle.save,'function');handle.close();assert.equal(closed,true)}finally{if(previous)Object.defineProperty(globalThis,'indexedDB',previous);else delete globalThis.indexedDB}
+});
