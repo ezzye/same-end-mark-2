@@ -10,7 +10,7 @@ The delivery slice retains the 3 MiB automatic-object bound, five-minute overall
 
 ## Reproducible current checks
 
-From this application directory, `npm run check:ready-first-source` runs four pure operator checks without launching a browser. They check exact transfer evidence, rendered visibility, bounded observation and inventory changes. The full component runner also includes these cases through `checks/ready-first-browser-source.test.mjs`.
+From this application directory, `npm run check:ready-first-source` runs seven pure operator checks without launching a browser. They check exact transfer evidence, rendered visibility, bounded observation, inventory changes and default-safe sound activation. The full component runner also includes these cases through `checks/ready-first-browser-source.test.mjs`.
 
 `npm run check:ready-first` runs the actual generated-screen/recorded-tone peer scenario only after the independently reviewed inputs, fresh clearance, private output directory and inspection sentinel have been prepared. Follow [the operator workflow](../checks/ready-first-browser/README.md). The operator requires the approved browser/runtime pins and resource guard; a successful exit alone is not acceptance. Independent RAW review, fresh process/profile/temp inspection and exact sentinel disposition precede quality interpretation. Physical hearing, other networks and devices, long matches and owner acceptance remain separate.
 
