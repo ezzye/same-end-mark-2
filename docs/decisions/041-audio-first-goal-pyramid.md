@@ -64,3 +64,10 @@ The deployed repeat and diagnostic used the existing private-host path after the
 Private result records remain outside the repository. Their independent review SHA-256 values are `b6b3bbf4356b3b17f03ac1a95ccc5f116d8511aac2f9cf954c0882863291beef` (candidate), `aa14c30ff671b9fc8e0a22176855f26e1a9c75123de82de5a075fffb82615261` (complete deployed repeat) and `68ee76302338f463c1a5c9085d1223af74aeb619523dec384532f2bc6508beaa` (twelve-cycle diagnostic).
 
 This evidence supports the scoped automated playback release. It does not establish human audibility, physical Android/Windows/Mac interoperability, separate-network or TURN delivery, a whole event, 100-viewer capacity, real football editorial quality or owner acceptance. The unresolved first deployed failure and the other eight architectural gates remain open; GP-PLAYBACK still requires its wider listening and device qualification.
+
+
+## Playback direction superseded: 11 November 2026
+
+The original muted-video rule above records the decision and evidence for PR #111; it is superseded for the retained-source playback path. The current direction is nearly continuous buffered source sound with brief interruptions: a verified recorded clip may take audible ownership after playback starts and the source position is safely held while reception continues. On eligible return the retained source resumes from the saved position at normal speed; a legacy path may instead return near the latest playable sound. Global sound preference and deliberate pause remain authoritative. Unsupported or blocked clip sound must not be presented as audible.
+
+PR #123 is a scoped playback implementation, not qualification of the full goal. Controller and automated checks are not physical listening or full-event evidence; wider device, network, continuity and owner acceptance remain open. The earlier PR #111 results and the unexplained public failure remain historical evidence of their stated scope.

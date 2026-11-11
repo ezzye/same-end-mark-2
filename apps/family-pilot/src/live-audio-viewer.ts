@@ -117,7 +117,7 @@ export function createLiveAudioViewer(o: Options) {
                         const hasBuffer=player?.snapshot().buffered.some(([a,b])=>o.element.currentTime>=a&&o.element.currentTime<b)??false;
                         if(hasBuffer){markAvailability('Waiting for live sound');}
                         else if(keepLatestWhilePaused||player?.snapshot().intent===true){markAvailability('Waiting for live sound');reset();}
-                        else {positionExpired=true;error='Sound fell behind; this position is no longer available. Use Back to live.';reset();}
+                        else {positionExpired=true;error='Sound fell behind; this position is no longer available. Use Back to sound.';reset();}
                         notify();
                     }
                     break;
@@ -136,7 +136,7 @@ export function createLiveAudioViewer(o: Options) {
                     o.element.currentTime=liveReturnPosition(last[0],end,liveAudioReserveSeconds(h.profile));
                 }
                 if(end!==undefined && end-o.element.currentTime+d.durationTicks/h.map.timescale>29.5){
-                    positionExpired=true;error='Sound fell behind; this position is no longer available. Use Back to live.';reset();notify();return;
+                    positionExpired=true;error='Sound fell behind; this position is no longer available. Use Back to sound.';reset();notify();return;
                 }
                 await player!.append('media', d.sequence, bytes);
                 if (!current(g))

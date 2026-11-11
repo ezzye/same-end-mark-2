@@ -18,7 +18,7 @@ import {createSourceSpeechReadiness} from './source-speech-readiness';
 import {createClipAudioAssets} from './clip-audio-assets';
 import {createClipAudioAssetController} from './clip-audio-asset-controller';
 import {createClipAudioPlayer} from './clip-audio-player';
-import {finishedPictureStatus, soundControlCopy} from './programme-status';
+import {earlierAudioStatus, finishedPictureStatus, playingPictureStatus, returnToSoundCopy, soundControlCopy, sourceSoundStatus} from './programme-status';
 import {createProgrammePlayback, type ClipKind, type PreservedEnvelope} from './programme-playback';
 import {createProgrammePositions, formatProgrammeAge} from './programme-position';
 import {createLiveAudioRoom} from './live-audio-room';
@@ -380,9 +380,10 @@ const liveAudio=$<HTMLAudioElement>('programme-live-audio');
 const alternateLiveAudio=$<HTMLAudioElement>('programme-live-audio-alternate');
 const clipAudio=$<HTMLAudioElement>('clip-audio-player');
 liveAudio.muted=true;alternateLiveAudio.muted=true;
-const liveSoundEvidence=observeMediaPlaying(liveAudio,()=>renderBroadcastSound());
-const alternateLiveSoundEvidence=observeMediaPlaying(alternateLiveAudio,()=>renderBroadcastSound());
-const earlierSoundEvidence=observeMediaPlaying(clipAudio,()=>renderBroadcastSound());
+const liveSoundEvidence=observeMediaPlaying(liveAudio,()=>renderProgramme());
+const alternateLiveSoundEvidence=observeMediaPlaying(alternateLiveAudio,()=>renderProgramme());
+const earlierSoundEvidence=observeMediaPlaying(clipAudio,()=>renderProgramme());
+const clipSoundEvidence=observeMediaPlaying(clipVideo,()=>renderProgramme());
 let refreshAutomaticAnchoring=()=>{};
 const programme=createProgrammePlayback({ports:{
  live:{mute:value=>{if(retainedAudio)retainedAudio.setMuted(value||!streamSoundEnabled||role==='host');else if(modernAudio)modernAudio.controller.setMuted(value||!streamSoundEnabled||role==='host');else programmeMute(liveAudio,value,true)},pause:()=>{if(retainedAudio){retainedAudio.pause();return}modernAudio?.controller.setProgrammeIntent(deriveProgrammeAudioIntent(programme.state,streamSoundEnabled));activeViewer()?.pause({keepLatest:programme.state.intent!=='paused'});},play:()=>{modernAudio?.controller.setProgrammeIntent(deriveProgrammeAudioIntent(programme.state,streamSoundEnabled));const a=activeViewer();if(!a)throw Error('Waiting for live sound');return a.play()},seekLatest:()=>{if(modernAudio){modernAudio.controller.seekLatest();return}const ranges=liveAudio.buffered;if(ranges.length){const end=ranges.end(ranges.length-1);liveAudio.currentTime=liveReturnPosition(ranges.start(ranges.length-1),end)}}},
@@ -410,7 +411,7 @@ function recoverBlockedAutomaticSound(id:string,token:number){
 function programmeMute(media:HTMLMediaElement,muted:boolean,hostSilent=false){synchronisingSound=true;try{media.muted=muted||!streamSoundEnabled||(hostSilent&&role==='host');if(!media.muted&&media.volume===0)media.volume=1}finally{synchronisingSound=false}}
 function finishedClipStatus(reason:'ended'|'error'|'skipped'|undefined, liveEnded=false){
  const text=reason==='error'?'This highlight is unavailable.':reason==='skipped'?'Highlight skipped.':'Highlight finished.';
- return role==='viewer'?liveEnded?`${text} Shared sound has ended.`:`${text} Use Back to live to follow current sound.`:text;
+ return role==='viewer'?liveEnded?`${text} Shared sound has ended.`:`${text} Use Back to sound to return to shared sound.`:text;
 }
 function renderProgramme() {
     refreshAutomaticAnchoring();
@@ -430,18 +431,18 @@ function writeProgramme() {
     const terminalConsumed = retainedAudio ? retainedTerminalConsumed(retainedAudio.status()) : status?.sourceState === 'ended' && status?.native?.state === 'ended';
     const hasHighlight = !!state.selection || !!viewer.selection || audioPlayer.ownsPlayback;
     const liveElement=activeAudio(),liveControl=modernAudio?.controller.status().control;
-    const terminalPlaying = status?.sourceState === 'ended' && state.owner === 'live' && !liveElement.paused && liveElement.readyState >= 3 && (status?.bufferSeconds ?? 0) > 0 && !terminalConsumed;
+    const observedSource = modernAudio ? modernAudio.playing() : (liveElement === alternateLiveAudio ? alternateLiveSoundEvidence.playing : liveSoundEvidence.playing);
     const videoPlaying=state.selection?.kind==='video'&&videoPlayingEvidence?.token===state.selection.token&&videoPlayingEvidence.src===clipVideo.src&&clipVideo.readyState>=3&&!clipVideo.paused&&!clipVideo.ended;
-    const pictureFinished = (reason: 'ended'|'error'|'skipped'|undefined) => finishedPictureStatus(reason, { ownsLive: state.owner === 'live', muted: liveControl?.muted??liveElement.muted, volume: liveControl?.volume??liveElement.volume, paused: liveElement.paused, ended: liveElement.ended, readyState: liveElement.readyState, nativeState: status?.native?.state, sourceState: status?.sourceState, stalled: status?.stalled });
-    const owner = state.owner === 'live' ? 'Live sound' : state.owner === 'audio' ? 'Earlier audio' : null;
+    const sourceSound = { ownsLive: state.owner === 'live', muted: !streamSoundEnabled || (liveControl?.muted??liveElement.muted), volume: liveControl?.volume??liveElement.volume, paused: liveElement.paused, ended: liveElement.ended, readyState: liveElement.readyState, nativeState: status?.native?.state, sourceState: status?.sourceState, stalled: status?.stalled, observedPlaying: observedSource };
+    const pictureFinished = (reason: 'ended'|'error'|'skipped'|undefined) => finishedPictureStatus(reason, sourceSound);
     if (role === 'host')
         node.textContent = audioInterrupted ? 'Shared sound was interrupted.' : activeRecordingId ? 'Sharing sound with the group' : 'No live sound is being shared yet';
     else if (state.soundError)
         node.textContent = 'Sound could not be safely switched. Pause playback and try again.';
     else if (state.blocked)
-        node.textContent = 'Sound is ready. Press Play to listen.';
+        node.textContent = state.blocked === 'video' && state.owner === 'live' ? 'Clip sound blocked · source sound may continue. Press Play to retry.' : 'Sound is blocked. Press Play to retry.';
     else if (state.intent === 'paused')
-        node.textContent = 'Paused on this device';
+        node.textContent = state.selection && !state.selection.finished ? 'Earlier clip paused on this device' : 'Paused on this device';
     else if (state.selection?.finished)
         node.textContent = state.selection.kind === 'video' ? pictureFinished(state.selection.finishReason) : finishedClipStatus(state.selection.finishReason, terminalConsumed);
     else if (state.intent === 'live' && !state.selection && !state.owner && !state.pending && state.live.available && state.live.decodable && state.live.startReady === false && !state.live.positionExpired && status?.sourceState === 'running')
@@ -449,17 +450,19 @@ function writeProgramme() {
     else if (terminalConsumed && !state.selection && !state.owner && !state.pending)
         node.textContent = 'Shared sound has ended.';
     else if (videoPlaying)
-        node.textContent = pictureFinished(undefined).replace('Earlier clip finished', 'Earlier clip playing');
+        node.textContent = playingPictureStatus({owner: state.owner, enabled: streamSoundEnabled, muted: clipVideo.muted, volume: clipVideo.volume, observedPlaying: clipSoundEvidence.playing}, sourceSoundStatus(sourceSound));
+    else if (state.selection?.kind === 'video' && !state.selection.finished && state.visual.blocked)
+        node.textContent = 'Clip playback blocked · press Play this clip to retry.';
     else if (state.selection?.kind === 'video' && !state.selection.finished && (state.visual.playing || state.visual.pending))
         node.textContent = 'Earlier video ready · waiting for playback';
-    else if (terminalPlaying)
-        node.textContent = 'Final shared sound playing · sharing ended';
+    else if (state.owner === 'live')
+        node.textContent = sourceSoundStatus(sourceSound);
+    else if (state.owner === 'audio')
+        node.textContent = earlierAudioStatus(streamSoundEnabled && !clipAudio.muted && clipAudio.volume > 0, earlierSoundEvidence.playing);
     else if (status?.sourceState === 'ended' && !state.selection && state.intent === 'live')
         node.textContent = 'Sharing ended · waiting for final sound.';
-    else if (state.owner === 'live' && status?.state === 'waiting')
-        node.textContent = liveElement.paused ? 'Waiting for fresh sound' : 'Received sound playing · waiting for new audio';
     else
-        node.textContent = owner ? `${owner} playing` : state.pending ? 'Preparing sound…' : audioInterrupted ? 'Live sound was interrupted.' : 'Waiting for live sound.';
+        node.textContent = state.pending ? 'Preparing sound…' : audioInterrupted ? 'Shared sound was interrupted.' : 'Waiting for shared sound.';
     if(state.intent==='paused'||state.selection?.kind!=='video'||state.selection.finished)videoPlayingEvidence=undefined;
     if(state.selection?.kind==='video'&&!state.selection.finished){
         if(state.soundError)streamStatus('Sound could not be safely switched. Pause playback and try again.');
@@ -470,9 +473,10 @@ function writeProgramme() {
             streamStatus(videoPlaying?'Playing clip.':'Video ready. Waiting for playback…');
         }
     }
+    const returnCopy = returnToSoundCopy(!!retainedAudio, status?.sourceState === 'ended', !!terminalConsumed, !!state.live.decodable, !!state.live.positionExpired);
     const note = $('programme-live-note');
     if (note)
-        note.textContent = role === 'host' ? 'This device stays silent while sharing its own live sound.' : terminalConsumed ? 'Shared sound has ended. Back to stream leaves the highlight; new sound may be shared later.' : status?.sourceState === 'ended' && state.live.decodable ? 'Sharing has ended. Back to final sound returns to the retained tail and may jump ahead.' : `Back to stream resumes the saved sound position. ${state.live.positionExpired ? 'Your earlier audio position is no longer available.' : status?.detail || 'The broadcast and connection may be delayed.'}`;
+        note.textContent = role === 'host' ? 'This device stays silent while sharing its own sound.' : [returnCopy.note, status?.detail].filter(Boolean).join(' ');
     const selection = state.selection, position = selection ? programmePositions.get('clip', selection.id) : undefined;
     const pos = $('programme-position');
     if (pos) {
@@ -486,7 +490,7 @@ function writeProgramme() {
         score.textContent = latestScore && scoreReceipt?.signature === latestScore.signature ? `Latest score received ${Math.max(0, Math.floor((performance.now() - scoreReceipt.at) / 1000))}s ago; it may be out of date${selection ? ' or ahead of this highlight' : ''}.` : 'Latest score receipt time unknown.';
     }
     const back = $<HTMLButtonElement>('programme-back-live');
-    const backLabel = status?.sourceState === 'ended' ? (!terminalConsumed && state.live.decodable ? 'Back to final sound' : 'Back to stream') : 'Back to live';
+    const backLabel = returnCopy.label;
     if (back) {
         back.disabled = role !== 'viewer' || (terminalConsumed && !hasHighlight);
         back.textContent = backLabel;
@@ -1153,7 +1157,7 @@ function followLatestStream(){
 }
 $('timeline-latest').addEventListener('click',followLatestStream);
 $('watch-stop').onclick=()=>{automaticFollowing.veto();explicitProgrammePause=true;director.veto();programme.pause();if(audioPlayer.hasReleasedAutomatic)audioPlayer.stop();updateVideoFocus()};
-const videoPauseCurrent=$<HTMLButtonElement>('watch-pause-current');if(videoPauseCurrent)videoPauseCurrent.onclick=()=>{director.veto();videoPlayingEvidence=undefined;programme.pauseVisual();streamStatus('Picture paused. Press Play this clip to continue.')};
+const videoPauseCurrent=$<HTMLButtonElement>('watch-pause-current');if(videoPauseCurrent)videoPauseCurrent.onclick=()=>{director.veto();videoPlayingEvidence=undefined;programme.pauseVisual();streamStatus('Clip paused. Press Play this clip to continue.')};
 const audioPauseCurrent=$<HTMLButtonElement>('audio-pause-current');if(audioPauseCurrent)audioPauseCurrent.onclick=()=>{explicitProgrammePause=true;director.veto();programme.pause();if(audioPlayer.hasReleasedAutomatic)audioPlayer.stop();else audioPlayer.pause()};
 $('watch-resume').onclick=()=>{director.rearm();audioPlayer.stop();clipStage.follow();viewer.resume();clipStage.reveal()};
 $('clip-caption-opt-in').onchange=()=>{clipCaptionController.enable($<HTMLInputElement>('clip-caption-opt-in').checked);speechReadiness.update(transcriptSource)};
@@ -1806,7 +1810,8 @@ function renderBroadcast(connected:number){
 }
 function renderBroadcastSound(){
  const state=programme.state,status=activeViewer()?.status();
- const sound=state.intent!=='paused'&&!state.soundError&&state.owner==='live'&&status?.sourceState==='running'&&!status.stalled&&(modernAudio?modernAudio.playing():(activeAudio()===alternateLiveAudio?alternateLiveSoundEvidence.playing:liveSoundEvidence.playing))?'live':state.intent!=='paused'&&state.owner==='audio'&&earlierSoundEvidence.playing?'earlier':'none';
+ const clipPlaying=state.selection?.kind==='video'&&videoPlayingEvidence?.token===state.selection.token&&videoPlayingEvidence.src===clipVideo.src&&clipVideo.readyState>=3&&!clipVideo.paused&&!clipVideo.ended&&streamSoundEnabled&&clipSoundEvidence.playing;
+ const sound=state.intent!=='paused'&&!state.soundError&&state.owner==='video'&&clipPlaying?'clip':state.intent!=='paused'&&!state.soundError&&state.owner==='live'&&status?.sourceState==='running'&&!status.stalled&&(modernAudio?modernAudio.playing():(activeAudio()===alternateLiveAudio?alternateLiveSoundEvidence.playing:liveSoundEvidence.playing))?'live':state.intent!=='paused'&&state.owner==='audio'&&earlierSoundEvidence.playing?'earlier':'none';
  const panel=$('programme-orientation');if(panel&&panel.dataset.sound!==sound)panel.dataset.sound=sound;
 }
 window.addEventListener('hashchange',syncWelcomeLocation);
