@@ -44,21 +44,21 @@ It is especially worth trying with a small group whose connections differ. The a
 
 **Continuous audio is the foundation. Delayed VIDEO CLIPS are the next priority alongside that audio.** Pictures, transcripts and commentary add context after those priorities. Earlier video clips play muted alongside available live audio. Explicitly choosing a sound-only clip changes what you hear; **Back to live** returns to current received sound. With enough capacity, the product goal is continuous video instead of audio-only delivery. The diagram describes that priority and goal; the alpha's current delivery heuristics do not yet enforce the complete hierarchy.
 
-**Smaller media before stopping is also a goal.** Automatically reducing audio bitrate and clip definition before withholding useful sound or video is not yet implemented as a set of selectable renditions. Current whole-object admission and audio-health holds do not establish that behaviour. The [goal and acceptance ledger](docs/decisions/041-audio-first-goal-pyramid.md) separates this work from the released playback and newest-first presentation.
+**Smaller video clips are now a released first step.** The sharer's laptop can prepare one optional 320×180, 15 fps copy when it saves bytes. Each viewer automatically chooses an available original or smaller copy using achieved transfer performance; both belong to one moment. AAC audio is copied unchanged. Lower-bitrate live audio, seamless continuous-video switching and the complete shared-capacity hierarchy remain goals. See the [9 November release evidence](https://github.com/ezzye/same-end-mark-2/pull/121) alongside the [goal and acceptance ledger](docs/decisions/041-audio-first-goal-pyramid.md).
 
 ## What the alpha does
 
 | Feature | How it helps |
 | --- | --- |
 | Continuous peer-to-peer live audio | Keeps a shared account of what is happening while optional video transfers wait. |
-| Automatic short video clips | Adds moving pictures without requiring continuous full-video delivery to every viewer. |
+| Automatic short video clips and optional smaller copies | Adds moving pictures without continuous full-video delivery; automatic per-viewer selection can use a smaller verified copy when available. |
 | Pictures and sound-only versions of clips | Offers lighter ways to follow a moment when video is slow or unwanted. |
 | Automatic English transcription on the sharer's laptop | Gives viewers a readable account; programme audio is not uploaded to a speech service. Recognition can mishear names, scores and context. |
 | Optional DeepSeek commentary and clip descriptions | Turns supplied transcript text into labelled context. These are fallible text-based summaries, not independently verified observations of the game. |
 | A single automatically following room stream | Brings words, media and chat together; reading, typing and explicit pause retain control. |
 | Exclusive sound ownership and **Back to live** | Earlier video remains muted beside live sound; choosing a sound-only clip temporarily changes the soundtrack. Manual selections and pause remain explicit. |
 | Photographic homepage and private-room directory | A shared broadcast design makes sharing, creating an unlisted room and sending its link the primary flow. Listed rooms require host approval; atmosphere photos are not programme previews. |
-| Peer forwarding and bounded recovery | Willing viewers can help supply media; reconnect attempts can recover some interrupted paths. Forwarding uses their upload. |
+| Peer forwarding and bounded recovery | Willing viewers can help supply media; reconnect attempts and bounded retained clip progress can recover some interrupted transfers. Forwarding uses their upload. |
 | Optional temporary browser clip copies | Can keep retained clips available locally for longer, within expiry and storage limits. This is not a permanent archive. |
 
 The default experience creates moments automatically; nobody needs to act as a central editor. Optional score and note controls are available, but scores are not automatically verified.
@@ -100,7 +100,11 @@ There is no HTTP programme-media origin, CDN media fallback or web seed. TURN-as
 
 ### Choose delivery and playback separately
 
-Automatic optional-media delivery uses recent verified peer transfers and a shared allowance. Audio-health checks can hold new automatic video/picture requests to protect the sound path. These are conservative heuristics, not a broadband speed test or a guarantee that audio will never stall. All peer lanes still share the actual connection.
+The coordinator supplies validated delivery settings once at page startup; each receiving browser makes its own automatic decisions using recent verified peer transfers and playback health. Active pages do not poll for policy changes, and the coordinator does not allocate the room's upload capacity or select one quality for everyone.
+
+The sharer can prepare a separately signed smaller clip in a bounded local worker. Viewers verify its binding to the original moment and its bytes before playback or forwarding; it does not create a duplicate card. Unsupported or failed preparation leaves the original path available. Verified partial downloads can be retained within existing limits across supported holds, timeouts and recovery; this is not unlimited or permanent resume storage.
+
+A session-local sender scheduler gives live audio, control and chat priority before optional object data is handed to WebRTC. Audio-health checks can also hold automatic optional-media requests. These measures cannot pre-empt bytes already in the network, measure spare broadband capacity or guarantee uninterrupted sound. All peer lanes still share the actual connection.
 
 The player separately manages live sound, video clips and sound-only clips. Downloading a clip does not take over the sound. Reading, typing, manual choices and pause are preserved across new arrivals; bounded recovery tries to restore useful paths. A connected coordinator or received metadata is not treated as proof of decoded pictures or audible sound.
 
@@ -110,9 +114,9 @@ The player separately manages live sound, video clips and sound-only clips. Down
 - **Browser and network support varies.** Start with a current desktop Chrome on the sharing laptop. Phones are viewer/chat clients; this is not a claim that every phone or browser works. See [device support](docs/device-support.md).
 - **AI and transcription make mistakes.** A misheard score or name can propagate into commentary. Automatic selection can miss an event or choose an unhelpful moment. AI is labelled and optional.
 - **This is not exact watch-together synchronisation.** Received sound, an earlier clip, broadcast delay, sharing time and the match clock are different things.
-- **Data and battery still matter.** Audio, media downloads, retries, model preparation and optional forwarding consume resources. Delivery allowances are not a mobile-data cap.
+- **Data and battery still matter.** Audio, media downloads, retries, model preparation and optional forwarding consume resources. Preparing smaller clips adds work on the sharer's laptop; availability and savings vary. Delivery allowances are not a mobile-data cap.
 - **Persistence is limited.** Automatic operation while the room is active does not imply an always-on service or permanent match history.
-- **Real-world acceptance is still open.** The 7 November automatic-viewing release passed scoped component, native-browser and public-service checks with generated media on one Mac. Separate-home networks, physical-device breadth, physical listening, screen readers, full-match stability and large audiences remain unqualified.
+- **Real-world acceptance is still open.** The 9 November adaptive-clip release adds scoped generated-media and public-service evidence on one Mac. Its matched 9-minute-40-second constrained-path comparison completed eight original clips; it selected no smaller copies and does not establish sustained compression savings. Separate-home networks, physical-device breadth, physical listening, screen readers, full-match stability and large audiences remain unqualified.
 
 See the [released audio foundation](docs/decisions/037-audio-now-timeline.md), [automatic-viewing release record](docs/decisions/039-lean-back-media.md) and [card-stream release evidence](docs/card-stream-release-2026-11-06.md) for what was actually checked. [Transcript-led event selection](docs/decisions/038-transcript-led-moments.md) is separate candidate work, not a released capability.
 
@@ -194,7 +198,7 @@ Newest accepted moments now appear at the top, with stable reading, typing and s
 
 The [release record](docs/newest-first-release-2026-11-08.md) ties final source `7001c93fdddeb84fd4a79402195b8751ee030eb7` to the native checks, separate design/Editor review, exact public asset readback and the public trial's actual scope. Controlled desktop and 390-pixel browser cases, real local peer chat and the separate existing peer-media regressions are distinct evidence. Physical phone behaviour, separate-household networks, physical listening and full-event acceptance remain open. [Implementation and acceptance contract](docs/decisions/043-newest-first-stream.md).
 
-The overall qualification workflow remains failed: the broader peer lean-back and programme-capture gates stopped on resource telemetry before their target observations. The release decision accepts only the targeted frontend alpha slice; programme-peer regression risk remains unqualified, with earlier failed receipts and the numbered acceptance contract retained.
+For the 8 November release, the overall qualification workflow failed: broader peer lean-back and programme-capture gates stopped on resource telemetry before their target observations. That release accepted only the targeted frontend slice. Those failures remain recorded; the later [adaptive-clip release](https://github.com/ezzye/same-end-mark-2/pull/121) supplies new, separately scoped programme-peer evidence rather than changing the earlier result.
 
 ![Actual live room: synthetic check 4 above checks 3, 2 and 1, with the unsent draft retained](assets/readme/newest-first-live.jpg)
 
@@ -203,3 +207,12 @@ Public frontend check with synthetic messages, 8 November 2026. Programme-playba
 ### Persistent room composer
 
 A [composer layout update](docs/decisions/044-persistent-room-composer.md) keeps one message editor beside the stream on desktop and above **Your stream** on mobile. It preserves the same input, name and Send controls across resizing. [Source, browser and release evidence](docs/room-composer-release-2026-11-08.md) records current qualification and publication status.
+
+
+### Adaptive clips and protected sound
+
+PR [#121](https://github.com/ezzye/same-end-mark-2/pull/121), merged on 9 November at `829bbf91c9f3959dbfdc1e3393af76a961a9fe85`, released smaller-copy preparation/selection, bounded verified download progress, shared sender priority and startup delivery settings. The [selection design](docs/decisions/047-automatic-smaller-clip-selection.md) and [policy design](docs/decisions/045-startup-delivery-policy.md) retain their earlier candidate-stage wording; the PR records subsequent qualification and publication. AWS functions were updated and [Pages publication](https://github.com/ezzye/same-end/commit/4d0bfe477ea9a756fd034c51a3927f59f6432f1d) passed its workflow and 27-asset readback.
+
+Seventeen fresh local browser entries passed their recorded scopes. A short two-viewer synthetic trial separately verified smaller-copy peer delivery; the longer matched constrained-path comparison used originals only. The public generated-media trial covered anonymous tab sharing and room creation, listing, invitation request, refusal before approval, host approval and joining, moving peer video, decoded live tone during the sampled video interval, natural clip end and chat. Earlier failed trials remain retained. ASR/AI were disabled and provider requests blocked; the phone-sized video was in view after a recorded scroll. These observations do not establish unattended unscrolled following, human hearing, physical phones, separate networks, real-football quality or a whole match.
+
+PR [#122](https://github.com/ezzye/same-end-mark-2/pull/122), merged on 10 November, subsequently permits generated capture workers in the application security policy. Its [Pages publication](https://github.com/ezzye/same-end/commit/c5e540ac6e63c6ff9e70747350946adf9c07e734) retains the same application and rendition-worker bytes. Public HTML and those executable assets matched the current manifest on 10 November; that static readback is separate from a new capture/playback trial.
