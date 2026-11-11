@@ -35,7 +35,7 @@ test('timeout during migration copy aborts the active upgrade and late cursors c
  try{await assert.rejects(openClipStorage('room','key'),/could not be opened/);assert.equal(aborted,1);assert.deepEqual([...names],legacy);assert.deepEqual(oldRows,[{id:'preserved'}]);for(const cursor of cursors)cursor.onsuccess();assert.equal(puts,0);assert.equal(deletes,0);assert.deepEqual([...names],legacy)}finally{globalThis.setTimeout=native;if(previous)Object.defineProperty(globalThis,'indexedDB',previous);else delete globalThis.indexedDB}
 });
 
-test('synchronous migration cursor write failure aborts and rejects immediately',async()=>{
+test('synchronous migration cursor write failure aborts and rejects within the settlement bound',async()=>{
  const previous=Object.getOwnPropertyDescriptor(globalThis,'indexedDB');let calls=0,aborted=0,deletes=0;const legacy=['namespaces','clips','parts'],names=Object.assign([...legacy],{contains(n){return this.includes(n)}});
  const db={version:3,objectStoreNames:names,close(){},createObjectStore(name){names.push(name)},deleteObjectStore(){deletes++}};
  const tx={abort(){aborted++;names.splice(0,names.length,...legacy)},objectStore(name){return legacy.includes(name)?{openCursor(){const r={result:{value:{id:'preserved'},continue(){}}};queueMicrotask(()=>r.onsuccess());return r}}:{put(){throw Error('copy failed')}}}};
@@ -67,4 +67,31 @@ test('a successful newly created database remains usable until its owner closes 
  const db={version:1,objectStoreNames:names,createObjectStore(n){names.push(n)},transaction(){if(closed)throw Error('connection prematurely closed');return tx},close(){closed=true}};
  globalThis.indexedDB={open(){const r={result:db,transaction:{abort(){}}};queueMicrotask(()=>{r.onupgradeneeded();r.onsuccess()});return r}};
  try{const handle=await openClipStorage('room','key');assert.equal(closed,false);assert.equal(typeof handle.save,'function');handle.close();assert.equal(closed,true)}finally{if(previous)Object.defineProperty(globalThis,'indexedDB',previous);else delete globalThis.indexedDB}
+});
+
+for(const mode of ['quota','deadline'])test(`failed ${mode} upgrade reports the original error only after native termination`,async()=>{
+ const previous=Object.getOwnPropertyDescriptor(globalThis,'indexedDB'),native=globalThis.setTimeout;
+ let req,cursor,aborted=false,closed=false,terminal=false,settled=false;let enterAbort;const abortedSignal=new Promise(r=>enterAbort=r);
+ const legacy=['namespaces','clips','parts'],names=Object.assign([...legacy],{contains(n){return this.includes(n)}}),rows=[{id:'preserved'}];
+ const db={version:2,objectStoreNames:names,close(){},createObjectStore(n){names.push(n)},deleteObjectStore(){throw Error('unexpected deletion')}};
+ const upgrading={...db,version:3,close(){closed=true}};
+ const tx={abort(){aborted=true;names.splice(0,names.length,...legacy);enterAbort()},objectStore(n){return legacy.includes(n)?{openCursor(){const r={result:{value:rows[0],continue(){}}};if(!cursor)cursor=r;return r}}:{put(){throw new DOMException('injected quota','QuotaExceededError')}}}};
+ let count=0;globalThis.indexedDB={open(name,version){const r={result:version===undefined?db:upgrading,transaction:tx};if(++count===1)queueMicrotask(()=>r.onsuccess());else{req=r;queueMicrotask(()=>{r.onupgradeneeded();if(mode==='quota')cursor.onsuccess()})}return r}};
+ globalThis.setTimeout=(fn,ms,...args)=>native(fn,ms===5000?15:ms,...args);
+ try{
+  const opening=openClipStorage('room','key').then(()=>{settled=true;throw Error('unexpected success')},e=>{settled=true;throw e});void opening.catch(()=>{});
+  await abortedSignal;await new Promise(r=>native(r,10));assert(aborted&&closed);assert.equal(settled,false,'caller must not retry before native terminal event');assert.deepEqual([...names],legacy);assert.deepEqual(rows,[{id:'preserved'}]);
+  terminal=true;req.error=new DOMException('native abort','AbortError');req.onerror();
+  await assert.rejects(opening,mode==='quota'?/injected quota/:/could not be opened/);assert(terminal&&settled);
+ }finally{globalThis.setTimeout=native;if(previous)Object.defineProperty(globalThis,'indexedDB',previous);else delete globalThis.indexedDB}
+});
+
+test('missing native terminal event rejects after bounded settlement grace and suppresses late work',async()=>{
+ const previous=Object.getOwnPropertyDescriptor(globalThis,'indexedDB'),native=globalThis.setTimeout;let req,cursor,aborted=false,closed=false,puts=0,deleteCount=0;const delays=[];
+ const legacy=['namespaces','clips','parts'],names=Object.assign([...legacy],{contains(n){return this.includes(n)}});const db={version:2,objectStoreNames:names,close(){},createObjectStore(n){names.push(n)},deleteObjectStore(){deleteCount++}},upgrading={...db,close(){closed=true}};
+ const tx={abort(){aborted=true;names.splice(0,names.length,...legacy)},objectStore(n){return legacy.includes(n)?{openCursor(){const r={result:{value:{id:'preserved'},continue(){}}};cursor??=r;return r}}:{put(){puts++}}}};
+ let count=0;globalThis.indexedDB={open(name,version){const r={result:version===undefined?db:upgrading,transaction:tx};if(++count===1)queueMicrotask(()=>r.onsuccess());else{req=r;queueMicrotask(()=>r.onupgradeneeded())}return r}};
+ globalThis.setTimeout=(fn,ms,...args)=>{delays.push(ms);return native(fn,ms===5000?10:ms===1000?20:ms,...args)};
+ try{await assert.rejects(openClipStorage('room','key'),/could not be opened/);assert(aborted&&closed);assert(delays.includes(1000));cursor.onsuccess();assert.equal(puts,0);assert.equal(deleteCount,0);assert.deepEqual([...names],legacy);req.error=new DOMException('late abort','AbortError');req.onerror()}
+ finally{globalThis.setTimeout=native;if(previous)Object.defineProperty(globalThis,'indexedDB',previous);else delete globalThis.indexedDB}
 });

@@ -97,15 +97,28 @@ const namespace = (roomId: string, sourceKey: string) => JSON.stringify([roomId,
 function openDatabase(create: boolean, onReady?: (db: IDBDatabase) => void, onVersionChange?: () => void): Promise<IDBDatabase | null> {
     return new Promise((resolve, reject) => {
         if (typeof indexedDB === 'undefined') { reject(Error('Temporary browser storage is unavailable')); return; }
-        let done = false, activeUpgrade: IDBTransaction | undefined, upgradeDb: IDBDatabase | undefined;
+        let done = false, activeUpgrade: IDBTransaction | undefined, upgradeDb: IDBDatabase | undefined, activeRequest: IDBOpenDBRequest | undefined;
+        let waitingRequest: IDBOpenDBRequest | undefined, pendingError: Error | undefined, grace: ReturnType<typeof setTimeout> | undefined;
+        const settleFailure = () => {
+            if (!pendingError) return;
+            const error = pendingError; pendingError = undefined; waitingRequest = undefined;
+            if (grace) clearTimeout(grace);
+            reject(error);
+        };
         const timer = setTimeout(() => finish(Error('Temporary browser storage could not be opened')), 5000);
         const finish = (error?: Error, db?: IDBDatabase | null) => {
             if (done) { db?.close(); return; }
             done = true; clearTimeout(timer);
+            // Give an aborted versionchange request time to reach its terminal event
+            // before a caller can immediately open the same database again.
+            if (error && activeUpgrade && activeRequest) {
+                pendingError = error; waitingRequest = activeRequest;
+                grace = setTimeout(settleFailure, 1000);
+            }
             if (error && activeUpgrade) { try { activeUpgrade.abort(); } catch {} }
             if (error && upgradeDb) { try { upgradeDb.close(); } catch {} }
-            activeUpgrade = undefined; upgradeDb = undefined;
-            if (error) reject(error); else resolve(db ?? null);
+            activeUpgrade = undefined; upgradeDb = undefined; activeRequest = undefined;
+            if (error) { if (!pendingError) reject(error); } else resolve(db ?? null);
         };
         const ready = (db: IDBDatabase) => {
             if (done) { db.close(); return; }
@@ -124,13 +137,14 @@ function openDatabase(create: boolean, onReady?: (db: IDBDatabase) => void, onVe
         try { open = indexedDB.open(CLIP_DB_NAME); } catch (error) { finish(error instanceof Error ? error : Error('Temporary browser storage could not be opened')); return; }
         open.onupgradeneeded = () => {
             if (done) { try { open.transaction?.abort(); } catch {} try { open.result.close(); } catch {} return; }
-            activeUpgrade = open.transaction || undefined; upgradeDb = open.result;
+            activeUpgrade = open.transaction || undefined; upgradeDb = open.result; activeRequest = open;
             if (!create) { try { activeUpgrade?.abort(); } catch {} return; }
             try { createStores(open.result); } catch (error) { finish(error instanceof Error ? error : Error('Temporary storage initialization failed')); }
         };
         open.onblocked = () => finish(Error('Temporary browser storage is blocked by another page'));
-        open.onerror = () => { if (upgradeDb) { try { upgradeDb.close(); } catch {} } activeUpgrade = undefined; upgradeDb = undefined; if (!create && open.error?.name === 'AbortError') finish(undefined, null); else finish(open.error || Error('Temporary browser storage could not be opened')); };
+        open.onerror = () => { if (waitingRequest === open) { settleFailure(); return; } if (upgradeDb) { try { upgradeDb.close(); } catch {} } activeUpgrade = undefined; upgradeDb = undefined; if (!create && open.error?.name === 'AbortError') finish(undefined, null); else finish(open.error || Error('Temporary browser storage could not be opened')); };
         open.onsuccess = () => {
+            if (waitingRequest === open) { try { open.result.close(); } catch {} settleFailure(); return; }
             activeUpgrade = undefined; upgradeDb = undefined;
             const db = open.result;
             if (done) { db.close(); return; }
@@ -144,11 +158,11 @@ function openDatabase(create: boolean, onReady?: (db: IDBDatabase) => void, onVe
             let upgrade: IDBOpenDBRequest;
             try { upgrade = indexedDB.open(CLIP_DB_NAME, next); } catch (error) { finish(error instanceof Error ? error : Error('Temporary browser storage upgrade failed')); return; }
             upgrade.onblocked = () => finish(Error('Temporary browser storage upgrade is blocked by another page'));
-            upgrade.onerror = () => { if (upgradeDb) { try { upgradeDb.close(); } catch {} } activeUpgrade = undefined; upgradeDb = undefined; if (!done && upgrade.error?.name === 'VersionError' && ++attempts < 3) { inspect(); return; } finish(upgrade.error || Error('Temporary browser storage upgrade failed')); };
+            upgrade.onerror = () => { if (waitingRequest === upgrade) { settleFailure(); return; } if (upgradeDb) { try { upgradeDb.close(); } catch {} } activeUpgrade = undefined; upgradeDb = undefined; if (!done && upgrade.error?.name === 'VersionError' && ++attempts < 3) { inspect(); return; } finish(upgrade.error || Error('Temporary browser storage upgrade failed')); };
             upgrade.onupgradeneeded = () => {
                 const target = upgrade.result, tx = upgrade.transaction!;
                 if (done) { try { tx.abort(); } catch {} try { target.close(); } catch {} return; }
-                activeUpgrade = tx; upgradeDb = target;
+                activeUpgrade = tx; upgradeDb = target; activeRequest = upgrade;
                 try {
                     if (!['namespaces','clips','parts'].every(n => target.objectStoreNames.contains(n)) || target.objectStoreNames.contains('clips-v2')) throw Error('Temporary storage changed during upgrade');
                     createStores(target);
@@ -170,6 +184,7 @@ function openDatabase(create: boolean, onReady?: (db: IDBDatabase) => void, onVe
                 } catch (error) { finish(error instanceof Error ? error : Error('Temporary storage upgrade failed')); }
             };
             upgrade.onsuccess = () => {
+                if (waitingRequest === upgrade) { try { upgrade.result.close(); } catch {} settleFailure(); return; }
                 activeUpgrade = undefined; upgradeDb = undefined;
                 const result = upgrade.result;
                 if (!['namespaces-v2','clips-v2','parts-v2'].every(n => result.objectStoreNames.contains(n))) { result.close(); if (!done && ++attempts < 3) inspect(); else finish(Error('Temporary storage changed during upgrade')); return; }
