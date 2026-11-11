@@ -526,3 +526,20 @@ actual native room qualification before release; source checks do not establish
 audible continuity, separate-network or physical-device acceptance. The rare
 automatic recovery limit above is exposed as an intentional manual resolution,
 not an unlimited resource or retry guarantee.
+
+
+### Rendition discovery is separate from downloading
+
+Enabled viewers subscribe to both signed rendition-head announcements as soon
+as the room is created. Discovery prioritizes the configured initial rendition
+or the preserved active/candidate slot on reconnect. During a handover the
+candidate receives priority while both head interests remain available. The
+room suppresses identical subscription updates. Object downloads and their
+authorization, shared-budget claims and audible ownership stay separate.
+
+A prelaunch static audit found that the default room interest was main-only;
+the former graph owner had supplied the missing subscription. The retained app
+now binds it explicitly. The actual sync-function regression observes both
+interests and candidate priority without starting a second quality transaction.
+The prepared trial was superseded before any browser launch; it supplies no
+native evidence for this fix.

@@ -28,6 +28,7 @@ import {retainedFetch} from './app-retained-fetch';
 import {createRetainedProgrammeAudioBridge} from './retained-programme-audio-bridge';
 import {createAdaptiveRetainedAudio} from './adaptive-retained-audio';
 import {createRetainedSourceChoice} from './retained-source-choice';
+import {subscribeRetainedAudio} from './app-retained-subscription';
 type RetainedRoomAudio = ReturnType<typeof createRetainedProgrammeAudioBridge> | ReturnType<typeof createAdaptiveRetainedAudio>;
 import {PROGRAMME_AUDIO_SOURCE_ENVELOPE} from './programme-audio-envelope';
 import {createLiveAudioViewer,liveReturnPosition} from './live-audio-viewer';
@@ -514,6 +515,7 @@ function syncProgrammeLive() {
    lastVerifiedMonoMs: retained.receiver.lastVerifiedMonoMs,
   } : modernDetails;
   if(retained?.failed&&quality&&['parked','idle'].includes(quality.stage)&&recording&&liveAudioRoom&&ws)offerRetainedSource(recording,liveAudioRoom,session,ws,'recovery');
+  if(quality&&liveAudioRoom&&audioPolicy?.settings.enabled)subscribeRetainedAudio(liveAudioRoom,audioPolicy.settings.initialProfile,quality);
   const at = performance.now();
   if (recording !== policyAudioEpoch) {
    policyAudioEpoch = recording;
@@ -1281,6 +1283,7 @@ async function connectRoom(info:{roomId:string;token:string;sourceKey:string;pro
 
      room=createLiveAudioRoom({sharedSender,selfId,roomId,sourceKey,iceServers:m.iceServers,privateKey:newRole==='host'?sourcePrivate:undefined,enableRenditions:audioPolicy.settings.enabled,send:roomMessages.send,current:()=>generation===session&&ws===activeSocket&&activeSocket.readyState===WebSocket.OPEN,canForward:()=>newRole==='host'||selectedForwarding(),onDelivery:event=>{if(generation===session&&liveAudioRoom===room)audioPolicy?.observe(event)},onControlReceived:bytes=>{if(generation===session&&liveAudioRoom===room)audioControlCost.record(bytes,performance.now())},onHead:head=>{if(newRole==='viewer'&&generation===session&&liveAudioRoom===room)acceptRetainedHead(head,'legacy',room,generation,activeSocket)},onRenditionHead:head=>{if(newRole==='viewer'&&generation===session&&liveAudioRoom===room)acceptRetainedHead(head,head.profile,room,generation,activeSocket)},onChange:()=>queueMicrotask(()=>{if(liveAudioRoom===room&&generation===session){syncHostRenditionPressure();syncProgrammeLive();renderProgramme()}})});
      liveAudioRoom=room;
+     if(newRole==='viewer'&&audioPolicy.settings.enabled)subscribeRetainedAudio(room,audioPolicy.settings.initialProfile,adaptiveRetainedAudio?.qualityStatus());
      programmePositions.attach({roomId,sourceKey,privateKey:newRole==='host'?sourcePrivate:undefined,current:()=>generation===session&&ws===activeSocket&&activeSocket.readyState===WebSocket.OPEN,peers:()=>[...chatReady].filter(id=>peers.has(id)),send:roomMessages.send,canForward:()=>newRole==='host'||selectedForwarding(),changed:()=>{renderProgramme();queueMicrotask(()=>{if(role)renderTimeline()})},subject:(kind,id)=>{if(kind==='clip'){const card=clips.list().find(c=>c.clipId===id);return card?{signature:card.signature,expiresAtMs:card.expiresAtMs,durationMs:card.durationMs}:undefined}const entry=transcripts.list().find(e=>e.id===id);return entry?{signature:entry.signature,durationMs:entry.endMs-entry.startMs}:undefined}});
     }
     if(newRole==='viewer'&&roomProfile===INDEPENDENT_AUDIO_PROFILE){independentViewer=createIndependentViewer({initialWantsPlay:wantsPlay,element:player,engine:independentEngine!,roomId,sourceKey,signal:controller.signal,isCurrent:()=>generation===session,suppliers,onState:(state,detail)=>{if(generation!==session)return;playbackState=state;$('playback-state').textContent=detail||state;display()},onStats:()=>{if(generation===session)display()},onError:error=>{if(generation===session)failure(error)}});$('viewer-profile').textContent='Sound priority preview. Use the buttons below to play or pause picture and sound together.';}
