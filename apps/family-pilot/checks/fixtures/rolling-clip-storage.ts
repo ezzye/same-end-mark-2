@@ -32,20 +32,20 @@ async function storage(s:any){const h=await openClipStorage(s.roomId,s.sourceKey
 async function closeAll(){for(const d of state.disks)d.close();for(const h of state.handles)h.close();for(const s of state.scopes)s.close();state.disks=[];state.handles=[];state.scopes=[]}
 async function countParts(roomId:string,sourceKey:string,id:string){
  const db:IDBDatabase=await new Promise((resolve,reject)=>{const r=indexedDB.open(CLIP_DB_NAME);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});
- try{return await new Promise<number>((resolve,reject)=>{const tx=db.transaction('parts','readonly'),r=tx.objectStore('parts').openCursor();let n=0;r.onsuccess=()=>{const c=r.result;if(!c)return;const k=c.primaryKey;if(Array.isArray(k)&&k[0]===JSON.stringify([roomId,sourceKey])&&k[1]===id)n++;c.continue()};tx.oncomplete=()=>resolve(n);tx.onabort=()=>reject(tx.error)})}finally{db.close()}
+ try{return await new Promise<number>((resolve,reject)=>{const tx=db.transaction('parts-v2','readonly'),r=tx.objectStore('parts-v2').openCursor();let n=0;r.onsuccess=()=>{const c=r.result;if(!c)return;const k=c.primaryKey;if(Array.isArray(k)&&k[0]===JSON.stringify([roomId,sourceKey])&&k[1]===id)n++;c.continue()};tx.oncomplete=()=>resolve(n);tx.onabort=()=>reject(tx.error)})}finally{db.close()}
 }
 async function largeRollover(){
  const s=await newScope('rolling-size',8250000),h=await storage(s),all:Fixture[]=[];
  for(let i=0;i<4;i++){const x=await s.make();all.push(x);await h.save(x.card,x.items)}
  const before=await h.headers(),fifth=await s.make();ok(before.length===4,'setup four headers');
  let calls=0;const native=IDBObjectStore.prototype.put;
- IDBObjectStore.prototype.put=function(...args:any[]){if(this.name==='parts'&&++calls===2)throw new DOMException('synthetic quota','QuotaExceededError');return Reflect.apply(native,this,args)};
+ IDBObjectStore.prototype.put=function(...args:any[]){if(this.name==='parts-v2'&&++calls===2)throw new DOMException('synthetic quota','QuotaExceededError');return Reflect.apply(native,this,args)};
  let rejected=false;try{await h.save(fifth.card,fifth.items,undefined,[all[0].card.clipId])}catch{rejected=true}finally{IDBObjectStore.prototype.put=native}
  const after=await h.headers();ok(rejected&&after.length===4,'quota abort lost headers');
  for(const x of all){ok(after.some(y=>y.id===x.card.clipId),'quota abort removed header');ok(await countParts(s.roomId,s.sourceKey,x.card.clipId)===3,'quota abort lost parts')}
  ok(!(after.some(y=>y.id===fifth.card.clipId)),'quota abort installed new header');
  const nativeDelete=IDBObjectStore.prototype.delete;let forced=false;
- IDBObjectStore.prototype.delete=function(...args:any[]){if(this.name==='parts'&&!forced){forced=true;this.transaction.abort()}return Reflect.apply(nativeDelete,this,args)};
+ IDBObjectStore.prototype.delete=function(...args:any[]){if(this.name==='parts-v2'&&!forced){forced=true;this.transaction.abort()}return Reflect.apply(nativeDelete,this,args)};
  let aborted=false;try{await h.save(fifth.card,fifth.items,undefined,[all[0].card.clipId])}catch{aborted=true}finally{IDBObjectStore.prototype.delete=nativeDelete}
  const rolledBack=await h.headers();ok(aborted&&forced&&rolledBack.length===4&&!rolledBack.some(y=>y.id===fifth.card.clipId),'forced transaction abort did not roll back');
  for(const x of all)ok(rolledBack.some(y=>y.id===x.card.clipId)&&await countParts(s.roomId,s.sourceKey,x.card.clipId)===3,'forced abort removed old clip');

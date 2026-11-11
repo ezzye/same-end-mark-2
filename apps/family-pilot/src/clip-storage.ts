@@ -1,3 +1,5 @@
+import { validateClipRenditionCard, validateClipRenditionManifest, type ClipRenditionCard } from './clip-rendition-contract';
+import { verifyObjectBytes } from './object-integrity';
 import { validateClipCard, validateClipManifest, type ClipCard } from './clip-contract';
 import type { ObjectDescriptor } from './contracts';
 import { CLIP_ROOM_CARD_LIMIT, CLIP_ROOM_RETAINED_BYTES } from './clip-policy';
@@ -35,6 +37,7 @@ export type DiskHeader = {
     ns: string;
     id: string;
     card: ClipCard;
+    family?: { kind: 'small-video/1'; parent: ClipCard; envelope: ClipRenditionCard };
     count: number;
     bytes: number;
     expiresAtMs: number;
@@ -93,60 +96,87 @@ async function bounded<T>(work: Promise<T>) {
 const namespace = (roomId: string, sourceKey: string) => JSON.stringify([roomId, sourceKey]);
 function openDatabase(create: boolean, onReady?: (db: IDBDatabase) => void, onVersionChange?: () => void): Promise<IDBDatabase | null> {
     return new Promise((resolve, reject) => {
-        if (typeof indexedDB === 'undefined') {
-            reject(Error('Temporary browser storage is unavailable'));
-            return;
-        }
-        let done = false;
-        const r = indexedDB.open(CLIP_DB_NAME), timer = setTimeout(() => finish(Error('Temporary browser storage could not be opened')), 5000);
-        function finish(error?: Error, db?: IDBDatabase | null) {
-            if (done) {
-                db?.close();
-                return;
-            }
-            done = true;
-            clearTimeout(timer);
-            if (error)
-                reject(error);
-            else
-                resolve(db ?? null);
-        }
-        r.onupgradeneeded = () => {
-            if (!create) {
-                r.transaction?.abort();
-                return;
-            }
-            const db = r.result;
-            db.createObjectStore('namespaces', { keyPath: 'ns' });
-            db.createObjectStore('clips', { keyPath: ['ns', 'id'] });
-            db.createObjectStore('parts', { keyPath: ['ns', 'id', 'index'] });
+        if (typeof indexedDB === 'undefined') { reject(Error('Temporary browser storage is unavailable')); return; }
+        let done = false, activeUpgrade: IDBTransaction | undefined;
+        const timer = setTimeout(() => finish(Error('Temporary browser storage could not be opened')), 5000);
+        const finish = (error?: Error, db?: IDBDatabase | null) => {
+            if (done) { db?.close(); return; }
+            done = true; clearTimeout(timer);
+            if (error && activeUpgrade) { try { activeUpgrade.abort(); } catch {} }
+            activeUpgrade = undefined;
+            if (error) reject(error); else resolve(db ?? null);
         };
-        r.onblocked = () => finish(Error('Temporary browser storage is blocked by another page'));
-        r.onerror = () => {
-            if (!create && r.error?.name === 'AbortError')
-                finish(undefined, null);
-            else
-                finish(r.error || Error('Temporary browser storage could not be opened'));
+        const ready = (db: IDBDatabase) => {
+            if (done) { db.close(); return; }
+            db.onversionchange = () => { db.close(); onVersionChange?.(); };
+            try { onReady?.(db); finish(undefined, db); } catch (e) { db.close(); finish(e instanceof Error ? e : Error('Storage initialization failed')); }
         };
-        r.onsuccess = () => {
-            const db = r.result;
-            if (done) {
-                db.close();
-                return;
-            }
-            db.onversionchange = () => {
-                db.close();
-                onVersionChange?.();
+        const createStores = (db: IDBDatabase) => {
+            db.createObjectStore('namespaces-v2', {keyPath:'ns'});
+            db.createObjectStore('clips-v2', {keyPath:['ns','id']});
+            db.createObjectStore('parts-v2', {keyPath:['ns','id','index']});
+        };
+        let attempts = 0;
+        const inspect = () => {
+        if (done) return;
+        let open: IDBOpenDBRequest;
+        try { open = indexedDB.open(CLIP_DB_NAME); } catch (error) { finish(error instanceof Error ? error : Error('Temporary browser storage could not be opened')); return; }
+        open.onupgradeneeded = () => {
+            if (done) { try { open.transaction?.abort(); } catch {} return; }
+            activeUpgrade = open.transaction || undefined;
+            if (!create) { try { activeUpgrade?.abort(); } catch {} return; }
+            try { createStores(open.result); } catch (error) { finish(error instanceof Error ? error : Error('Temporary storage initialization failed')); }
+        };
+        open.onblocked = () => finish(Error('Temporary browser storage is blocked by another page'));
+        open.onerror = () => { activeUpgrade = undefined; if (!create && open.error?.name === 'AbortError') finish(undefined, null); else finish(open.error || Error('Temporary browser storage could not be opened')); };
+        open.onsuccess = () => {
+            activeUpgrade = undefined;
+            const db = open.result;
+            if (done) { db.close(); return; }
+            const names = db.objectStoreNames;
+            const all = Array.from(names);
+            const current = all.length === 3 && ['namespaces-v2','clips-v2','parts-v2'].every(n => names.contains(n));
+            const legacy = all.length === 3 && ['namespaces','clips','parts'].every(n => names.contains(n));
+            if (current && !legacy) { ready(db); return; }
+            if (!legacy || current || !create) { db.close(); finish(Error('Temporary browser storage format unavailable')); return; }
+            const next = db.version + 1; db.close();
+            let upgrade: IDBOpenDBRequest;
+            try { upgrade = indexedDB.open(CLIP_DB_NAME, next); } catch (error) { finish(error instanceof Error ? error : Error('Temporary browser storage upgrade failed')); return; }
+            upgrade.onblocked = () => finish(Error('Temporary browser storage upgrade is blocked by another page'));
+            upgrade.onerror = () => { activeUpgrade = undefined; if (!done && upgrade.error?.name === 'VersionError' && ++attempts < 3) { inspect(); return; } finish(upgrade.error || Error('Temporary browser storage upgrade failed')); };
+            upgrade.onupgradeneeded = () => {
+                const target = upgrade.result, tx = upgrade.transaction!;
+                if (done) { try { tx.abort(); } catch {} return; }
+                activeUpgrade = tx;
+                try {
+                    if (!['namespaces','clips','parts'].every(n => target.objectStoreNames.contains(n)) || target.objectStoreNames.contains('clips-v2')) throw Error('Temporary storage changed during upgrade');
+                    createStores(target);
+                    // Keep the versionchange transaction alive with synchronous cursor callbacks.
+                    const pairs: Array<[string,string]> = [['namespaces','namespaces-v2'],['clips','clips-v2'],['parts','parts-v2']];
+                    let remaining = pairs.length;
+                    for (const [oldName,newName] of pairs) {
+                        const cursor = tx.objectStore(oldName).openCursor(), destination = tx.objectStore(newName);
+                        cursor.onerror = () => finish(cursor.error || Error('Temporary storage upgrade failed'));
+                        cursor.onsuccess = () => {
+                            if (done) { try { tx.abort(); } catch {} return; }
+                            try {
+                                const row = cursor.result;
+                                if (row) { destination.put(row.value); row.continue(); return; }
+                                if (--remaining === 0) for (const [old] of pairs) target.deleteObjectStore(old);
+                            } catch (error) { finish(error instanceof Error ? error : Error('Temporary storage upgrade failed')); }
+                        };
+                    }
+                } catch (error) { finish(error instanceof Error ? error : Error('Temporary storage upgrade failed')); }
             };
-            try {
-                onReady?.(db);
-                finish(undefined, db);
-            }
-            catch (error) {
-                db.close();
-                finish(error instanceof Error ? error : Error('Storage initialization failed'));
-            }
+            upgrade.onsuccess = () => {
+                activeUpgrade = undefined;
+                const result = upgrade.result;
+                if (!['namespaces-v2','clips-v2','parts-v2'].every(n => result.objectStoreNames.contains(n))) { result.close(); if (!done && ++attempts < 3) inspect(); else finish(Error('Temporary storage changed during upgrade')); return; }
+                ready(result);
+            };
         };
+        };
+        inspect();
     });
 }
 function each(store: IDBObjectStore, fn: (cursor: IDBCursorWithValue) => void): Promise<void> {
@@ -170,6 +200,16 @@ function each(store: IDBObjectStore, fn: (cursor: IDBCursorWithValue) => void): 
         };
     });
 }
+const unsupportedHeader = (h: unknown) => {
+    if (!h || typeof h !== 'object') return false;
+    const row = h as Record<string, unknown>;
+    if (row.format !== undefined && row.format !== 'clip-family/1') return true;
+    if (row.family !== undefined) {
+        const family = row.family as Record<string, unknown> | null;
+        if (!family || typeof family !== 'object' || family.kind !== 'small-video/1') return true;
+    }
+    return false;
+};
 const validHeader = (h: DiskHeader) => !!h
     && typeof h.ns === 'string'
     && h.ns.length < 512
@@ -191,6 +231,11 @@ function validLiveHeader(h: DiskHeader) {
         if (!Array.isArray(scope) || scope.length !== 2 || typeof scope[0] !== 'string' || typeof scope[1] !== 'string')
             return false;
         const c = validateClipCard(h.card, scope[0], scope[1]);
+        if (h.family) {
+            if (h.family.kind !== 'small-video/1') return false;
+            const e = validateClipRenditionCard(h.family.envelope, scope[0], scope[1], h.family.parent);
+            if (JSON.stringify(e.child) !== JSON.stringify(c)) return false;
+        }
         return c.clipId === h.id && c.expiresAtMs === h.expiresAtMs && h.count === c.objectCount + 1 && h.bytes === c.totalBytes + c.manifest.lengthBytes;
     }
     catch {
@@ -237,7 +282,7 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
     // Initialize the namespace when the connection opens. Explicit deletion uses
     // a versionchange transaction to fence earlier open connections.
     const opened = await openDatabase(true, db => {
-        const tx = db.transaction('namespaces', 'readwrite'), done = completed(tx), store = tx.objectStore('namespaces');
+        const tx = db.transaction('namespaces-v2', 'readwrite'), done = completed(tx), store = tx.objectStore('namespaces-v2');
         initialization = (async () => {
             const state = await request(store.get(ns)) as Namespace | undefined;
             assertTransaction(tx);
@@ -268,11 +313,11 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
     };
     async function headers() {
         ensure();
-        const tx = db.transaction(['namespaces', 'clips', 'parts'], 'readwrite'),
+        const tx = db.transaction(['namespaces-v2', 'clips-v2', 'parts-v2'], 'readwrite'),
             done = completed(tx),
-            names = tx.objectStore('namespaces'),
-            clips = tx.objectStore('clips'),
-            parts = tx.objectStore('parts'),
+            names = tx.objectStore('namespaces-v2'),
+            clips = tx.objectStore('clips-v2'),
+            parts = tx.objectStore('parts-v2'),
             found: DiskHeader[] = [],
             cleanup: Promise<void>[] = [];
         try {
@@ -281,6 +326,7 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
             await each(clips, c => {
                 const h = c.value as DiskHeader;
                 if (!Array.isArray(c.primaryKey) || c.primaryKey[0] !== ns) return;
+                if (unsupportedHeader(h)) return;
                 if (!validHeader(h) || !Array.isArray(c.primaryKey) || c.primaryKey[0] !== h.ns || c.primaryKey[1] !== h.id) {
                     const k = c.primaryKey;
                     c.delete();
@@ -306,22 +352,27 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
             throw e;
         }
     }
-    async function save(card: ClipCard, items: DiskPart[], signal?: AbortSignal, protectedIds: readonly string[] = []) {
+    async function save(card: ClipCard, items: DiskPart[], signal?: AbortSignal, protectedIds: readonly string[] = [], family?: DiskHeader['family']) {
         ensure();
         if (signal?.aborted)
             throw new DOMException('Cancelled', 'AbortError');
         validateClipCard(card, roomId, sourceKey);
         if (items.length !== card.objectCount + 1 || JSON.stringify(items[0]?.descriptor) !== JSON.stringify(card.manifest) || items[0].bytes.length !== card.manifest.lengthBytes)
             throw Error('Invalid temporary clip');
-        const manifest = validateClipManifest(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(items[0].bytes)), card);
+        if (family && new TextEncoder().encode(JSON.stringify(family)).length > 8192) throw Error('Temporary family metadata too large');
+        const manifest = family
+            ? await validateClipRenditionManifest(items[0].bytes, family.envelope, roomId, sourceKey, family.parent)
+            : validateClipManifest(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(items[0].bytes)), card);
+        if (family && JSON.stringify(family.envelope.child) !== JSON.stringify(card)) throw Error('Temporary family mismatch');
+        for (const item of items) if (!await verifyObjectBytes(item.bytes, item.descriptor)) throw Error('Temporary clip integrity failed');
         for (let i = 0; i < manifest.objects.length; i++)
             if (JSON.stringify(items[i + 1]?.descriptor) !== JSON.stringify(manifest.objects[i]) || items[i + 1].bytes.length !== manifest.objects[i].lengthBytes)
                 throw Error('Invalid temporary clip');
-        const tx = db.transaction(['namespaces', 'clips', 'parts'], 'readwrite'),
+        const tx = db.transaction(['namespaces-v2', 'clips-v2', 'parts-v2'], 'readwrite'),
             done = completed(tx),
-            names = tx.objectStore('namespaces'),
-            clips = tx.objectStore('clips'),
-            parts = tx.objectStore('parts');
+            names = tx.objectStore('namespaces-v2'),
+            clips = tx.objectStore('clips-v2'),
+            parts = tx.objectStore('parts-v2');
         const cancel = () => abort(tx);
         signal?.addEventListener('abort', cancel, { once: true });
         try {
@@ -335,6 +386,7 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
             await each(clips, c => {
                 const key = c.primaryKey, h = c.value as DiskHeader;
                 const own = Array.isArray(key) && key[0] === ns;
+                if (unsupportedHeader(h)) throw Error('Temporary storage format cannot be verified');
                 // Never delete or undercount another namespace, even if its data is malformed.
                 if (!own) {
                     if (!validHeader(h) || !Array.isArray(key) || key[0] !== h.ns || key[1] !== h.id)
@@ -372,7 +424,7 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
             assertTransaction(tx);
             if (card.expiresAtMs <= Date.now())
                 throw Error('Clip expired');
-            const h: DiskHeader = { ns, id: card.clipId, card, count: items.length, bytes, expiresAtMs: card.expiresAtMs, writeId: crypto.randomUUID() };
+            const h: DiskHeader = { ns, id: card.clipId, card, ...(family ? {family} : {}), count: items.length, bytes, expiresAtMs: card.expiresAtMs, writeId: crypto.randomUUID() };
             clips.put(h);
             items.forEach((part, index) => parts.put({ ns, id: card.clipId, index, descriptor: part.descriptor, data: new Blob([part.bytes as BlobPart]) }));
             await done;
@@ -390,13 +442,13 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
     }
     async function read(id: string, index: number, expected: ObjectDescriptor, expectedWriteId?: string) {
         ensure();
-        const tx = db.transaction(['namespaces', 'clips', 'parts'], 'readonly'), done = completed(tx);
+        const tx = db.transaction(['namespaces-v2', 'clips-v2', 'parts-v2'], 'readonly'), done = completed(tx);
         try {
-            await fence(tx.objectStore('namespaces'), ns, epoch);
-            const h = await request(tx.objectStore('clips').get([ns, id])) as DiskHeader | undefined;
+            await fence(tx.objectStore('namespaces-v2'), ns, epoch);
+            const h = await request(tx.objectStore('clips-v2').get([ns, id])) as DiskHeader | undefined;
             if (!validHeader(h!) || (expectedWriteId && h!.writeId !== expectedWriteId) || h!.expiresAtMs <= Date.now() || index < 0 || index >= h!.count)
                 throw Error('Temporary clip unavailable');
-            const p = await request(tx.objectStore('parts').get([ns, id, index])) as {
+            const p = await request(tx.objectStore('parts-v2').get([ns, id, index])) as {
                 descriptor: ObjectDescriptor;
                 data: Blob;
             } | undefined;
@@ -424,9 +476,9 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
     }
     async function valid() {
         ensure();
-        const tx = db.transaction('namespaces', 'readonly'), done = completed(tx);
+        const tx = db.transaction('namespaces-v2', 'readonly'), done = completed(tx);
         try {
-            await fence(tx.objectStore('namespaces'), ns, epoch);
+            await fence(tx.objectStore('namespaces-v2'), ns, epoch);
             await done;
         }
         catch (e) {
@@ -438,20 +490,20 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
     }
     async function validClip(id: string, writeId: string) {
         ensure();
-        const tx = db.transaction(['namespaces','clips'], 'readonly'), done = completed(tx);
+        const tx = db.transaction(['namespaces-v2','clips-v2'], 'readonly'), done = completed(tx);
         try {
-            await fence(tx.objectStore('namespaces'), ns, epoch);
-            const h = await request(tx.objectStore('clips').get([ns,id])) as DiskHeader | undefined;
+            await fence(tx.objectStore('namespaces-v2'), ns, epoch);
+            const h = await request(tx.objectStore('clips-v2').get([ns,id])) as DiskHeader | undefined;
             if (!validHeader(h!) || h!.writeId !== writeId || h!.expiresAtMs <= Date.now()) throw Error('Temporary clip changed');
             await done;
         } catch (e) { abort(tx); await done.catch(()=>{}); throw e; }
     }
     async function remove(id: string, expectedWriteId?: string) {
         ensure();
-        const tx = db.transaction(['namespaces', 'clips', 'parts'], 'readwrite'), done = completed(tx);
+        const tx = db.transaction(['namespaces-v2', 'clips-v2', 'parts-v2'], 'readwrite'), done = completed(tx);
         try {
-            await fence(tx.objectStore('namespaces'), ns, epoch);
-            const clips = tx.objectStore('clips'), parts = tx.objectStore('parts'), h = await request(clips.get([ns, id])) as DiskHeader | undefined;
+            await fence(tx.objectStore('namespaces-v2'), ns, epoch);
+            const clips = tx.objectStore('clips-v2'), parts = tx.objectStore('parts-v2'), h = await request(clips.get([ns, id])) as DiskHeader | undefined;
             assertTransaction(tx);
             if (h && (!expectedWriteId || h.writeId === expectedWriteId)) {
                 clips.delete([ns, id]);
@@ -468,20 +520,20 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
     }
     async function clear() {
         ensure();
-        const tx = db.transaction(['namespaces', 'clips', 'parts'], 'readwrite'), done = completed(tx);
+        const tx = db.transaction(['namespaces-v2', 'clips-v2', 'parts-v2'], 'readwrite'), done = completed(tx);
         try {
-            const names = tx.objectStore('namespaces'), state = await request(names.get(ns)) as Namespace | undefined;
+            const names = tx.objectStore('namespaces-v2'), state = await request(names.get(ns)) as Namespace | undefined;
             assertTransaction(tx);
             const next = (state?.epoch ?? 0) + 1;
             if (!Number.isSafeInteger(next))
                 throw Error('Temporary storage generation exhausted');
             names.put({ ns, epoch: next });
-            await each(tx.objectStore('clips'), c => {
+            await each(tx.objectStore('clips-v2'), c => {
                 const key = c.primaryKey;
                 if (Array.isArray(key) && key[0] === ns)
                     c.delete();
             });
-            await deletePartKeys(tx.objectStore('parts'), ns);
+            await deletePartKeys(tx.objectStore('parts-v2'), ns);
             await done;
             epoch = next;
         }
@@ -494,7 +546,7 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
     }
     return {
         headers: () => bounded(headers()),
-        save: (card: ClipCard, items: DiskPart[], signal?: AbortSignal, protectedIds?: readonly string[]) => bounded(save(card, items, signal, protectedIds)),
+        save: (card: ClipCard, items: DiskPart[], signal?: AbortSignal, protectedIds?: readonly string[], family?: DiskHeader['family']) => bounded(save(card, items, signal, protectedIds, family)),
         read: (id: string, index: number, expected: ObjectDescriptor, expectedWriteId?: string) => bounded(read(id, index, expected, expectedWriteId)),
         valid: () => bounded(valid()),
         validClip: (id: string, writeId: string) => bounded(validClip(id, writeId)),
@@ -536,18 +588,18 @@ function upgradeDelete(version: number, ns: string): Promise<void> {
             const active = tx, done = completed(active);
             deletion = (async () => {
                 try {
-                    const names = active.objectStore('namespaces'), state = await request(names.get(ns)) as Namespace | undefined;
+                    const names = active.objectStore('namespaces-v2'), state = await request(names.get(ns)) as Namespace | undefined;
                     assertTransaction(active);
                     const epoch = (state?.epoch ?? 0) + 1;
                     if (!Number.isSafeInteger(epoch))
                         throw Error('Temporary storage generation exhausted');
                     names.put({ ns, epoch });
-                    await each(active.objectStore('clips'), c => {
+                    await each(active.objectStore('clips-v2'), c => {
                         const key = c.primaryKey;
                         if (Array.isArray(key) && key[0] === ns)
                             c.delete();
                     });
-                    await deletePartKeys(active.objectStore('parts'), ns);
+                    await deletePartKeys(active.objectStore('parts-v2'), ns);
                     await done;
                 }
                 catch (error) {

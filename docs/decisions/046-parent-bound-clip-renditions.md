@@ -12,3 +12,10 @@ This contract alone does not generate, announce, store, forward, select or play 
 ## Integration note — 11 November 2026
 
 The family pilot now contains optional host preparation, signed rendition inventory and per-clip selection. Following a settled automatic original transfer interrupted to protect live audio, the draft fallback may select an authenticated smaller child only when its remaining payload is strictly less than the original's retained-piece remainder. It uses a fresh delivery admission and keeps the parent as the visible moment. Two same-family resume reservations share the existing retained-memory limit; original progress is retained until the child is verified and committed. A classified resumable child failure or audio-safety hold keeps both live entries; a fatal child integrity failure invalidates the child entry only and preserves an unexpired original. This is code-level integration, not proof of native codec behavior, constrained-network delivery, physical listening or owner acceptance. The original contract validation and historical qualification conditions above remain in force.
+
+
+## Temporary family storage — 11 November 2026 (qualification pending)
+
+The clip-family storage candidate retains a complete smaller child with its signed parent and envelope, independently of the original bytes. Restoration registers the parent once and restores the child mapping; only actually retained representations are announced after storage authorization. A reloaded holder must be able to serve verified child objects to another capable peer after the source leaves. Legacy peers retain the existing rendition handshake and must never be told that a child is an available original. No on-wire format changes are introduced.
+
+Both representations share the existing disk quota, family pins, expiry and scoped deletion rules. Database migration, operational-failure preservation, rollback limits and required native evidence are specified in [ADR-015](015-temporary-clip-storage.md). This candidate is not an all-room archive or proof of full-match, physical-device or live-audio continuity.

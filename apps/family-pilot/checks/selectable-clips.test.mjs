@@ -225,7 +225,7 @@ function controlledDisk(){
   return {present,set restored(value){restored=value},set refuseDiscard(value){refuseDiscard=value},get enabled(){return enabled},set enabled(value){enabled=value},set saveImpl(fn){save=fn},
     get context(){return context},rebind(c){context=c},enable:async c=>{context=c;return restored},
     save:(...args)=>save(...args),authorize:async()=>true,has:id=>present.has(id),hasHash:()=>false,hashes:()=>[],
-    expire(){},close(){},discard:async()=>{},discardById:async id=>{if(refuseDiscard)throw Error('busy');present.delete(id)},clear:async()=>{},get bytes(){return 0}};
+    pinnedIds:()=>[],forget:id=>{present.delete(id);return true},expire(){},close(){},discard:async()=>{},discardById:async id=>{if(refuseDiscard)throw Error('busy');present.delete(id)},clear:async()=>{},get bytes(){return 0}};
 }
 
 test('aborted replacement at 64 cards leaves old metadata and local copies intact', async () => {
@@ -287,7 +287,7 @@ test('an evicted disk card with failed deletion cannot reappear on storage resto
   const cards=[];
   for(let i=0;i<64;i++)cards.push(await room.publish('clip '+i,[input('init',0,[1]),input('media',1,[2,i])],2000,new AbortController().signal));
   const old=cards[0];protectedIds=cards.slice(1).map(card=>card.clipId);
-  disk.present.add(old.clipId);disk.refuseDiscard=true;disk.restored=[old];disk.enabled=true;
+  disk.present.add(old.clipId);disk.refuseDiscard=true;disk.restored=[{card:old}];disk.enabled=true;
   await room.publish('replacement',[input('init',0,[1]),input('media',1,[9])],2000,new AbortController().signal);
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(room.has(old.clipId),false);assert(notices.some(message=>message.includes('could not be removed')));

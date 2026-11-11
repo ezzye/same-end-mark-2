@@ -21,13 +21,13 @@ window.storageFixtureProof=async parent=>{
  const request=r=>new Promise((resolve,reject)=>{r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});
  const completion=tx=>new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onabort=tx.onerror=()=>reject(tx.error)});
  try{
-  const first=db.transaction(['clips','parts'],'readonly'),firstDone=completion(first),hPromise=request(first.objectStore('clips').get([ns,parent.clipId])),mPromise=request(first.objectStore('parts').get([ns,parent.clipId,0]));
+  const first=db.transaction(['clips-v2','parts-v2'],'readonly'),firstDone=completion(first),hPromise=request(first.objectStore('clips-v2').get([ns,parent.clipId])),mPromise=request(first.objectStore('parts-v2').get([ns,parent.clipId,0]));
   const [header,mrow]=await Promise.all([hPromise,mPromise]);await firstDone;
   if(!header||!mrow||!(mrow.data instanceof Blob)||header.id!==parent.clipId||header.card.signature!==parent.signature)throw Error('Missing or changed disk header');
   validateClipCard(header.card,parent.roomId,parent.sourceKey);const manifestBytes=new Uint8Array(await mrow.data.arrayBuffer());
   if(JSON.stringify(mrow.descriptor)!==JSON.stringify(parent.manifest)||!await verifyObjectBytes(manifestBytes,parent.manifest))throw Error('Disk manifest integrity failed');
   const manifest=validateClipManifest(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(manifestBytes)),parent);
-  const next=db.transaction(['clips','parts'],'readonly'),nextDone=completion(next),again=request(next.objectStore('clips').get([ns,parent.clipId])),rows=manifest.objects.map((_,i)=>request(next.objectStore('parts').get([ns,parent.clipId,i+1])));
+  const next=db.transaction(['clips-v2','parts-v2'],'readonly'),nextDone=completion(next),again=request(next.objectStore('clips-v2').get([ns,parent.clipId])),rows=manifest.objects.map((_,i)=>request(next.objectStore('parts-v2').get([ns,parent.clipId,i+1])));
   const [headerAgain,parts]=await Promise.all([again,Promise.all(rows)]);await nextDone;if(!headerAgain||headerAgain.writeId!==header.writeId)throw Error('Disk generation changed');
   for(let i=0;i<parts.length;i++){const row=parts[i],descriptor=manifest.objects[i];if(!row||!(row.data instanceof Blob)||JSON.stringify(row.descriptor)!==JSON.stringify(descriptor)||!await verifyObjectBytes(new Uint8Array(await row.data.arrayBuffer()),descriptor))throw Error('Disk part integrity failed')}
   return {headerId:header.id,manifestHash:parent.manifest.infoHash,videoHashes:[parent.manifest.infoHash,...manifest.objects.map(x=>x.infoHash)],verifiedParts:parts.length+1};

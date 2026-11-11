@@ -20,9 +20,9 @@ export function createClipStorageDefault(ports:Ports,preference=createClipStorag
  async function start(b:Binding,v:number){
   if(!active(b,v)||!preference.desired)return;
   if(deleting||attempting||ports.busy()){show(true,'Waiting to prepare temporary clip copies…');schedule(b,v);return}
-  if(ports.enabled()){show(true,'Temporary original clip copies are on. The browser may remove them.'+note());return}
+  if(ports.enabled()){show(true,'Temporary clip copies are on. Complete original and smaller videos made or downloaded here can be saved. The browser may remove them.'+note());return}
   attempting=true;show(true,'Checking temporary clip storage…');
-  try{await ports.enable();if(active(b,v)&&preference.desired){if(ports.enabled())show(true,'Temporary original clip copies are on. The browser may remove them.'+note());else show(true,'Temporary clip storage unavailable. Clips use memory only. Try again when it is available.'+note(),true)}}
+  try{await ports.enable();if(active(b,v)&&preference.desired){if(ports.enabled())show(true,'Temporary clip copies are on. Complete original and smaller videos made or downloaded here can be saved. The browser may remove them.'+note());else show(true,'Temporary clip storage unavailable. Clips use memory only. Try again when it is available.'+note(),true)}}
   catch{if(active(b,v)&&preference.desired)show(true,'Temporary clip storage unavailable. Clips use memory only. Try again when it is available.'+note(),true)}
   finally{attempting=false;if(binding&&binding!==b&&preference.desired)schedule(binding,epoch)}
  }
