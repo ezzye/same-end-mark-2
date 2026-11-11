@@ -1,4 +1,5 @@
-import { openClipStorage, type DiskPart } from './clip-storage';
+import { openClipStorage, type DiskPart, type DiskHeader } from './clip-storage';
+import { validateClipRenditionCard } from './clip-rendition-contract';
 import { verifyObjectBytes } from './object-integrity';
 import { validateClipCard, validateClipManifest, type ClipCard } from './clip-contract';
 import type { ObjectDescriptor, PeerEngine } from './contracts';
@@ -6,6 +7,7 @@ import { CLIP_ROOM_CARD_LIMIT } from './clip-policy';
 type Storage = Awaited<ReturnType<typeof openClipStorage>>;
 type DiskClip = {
     card: ClipCard;
+    family?: DiskHeader['family'];
     descriptors: ObjectDescriptor[];
     bytes: number;
     writeId: string;
@@ -19,6 +21,8 @@ type Context = {
     released?: (hashes: string[]) => void;
     removed?: (ids: string[]) => void;
 };
+class DamagedClip extends Error {}
+const checked = <T>(work:()=>T):T => { try { return work(); } catch { throw new DamagedClip('Temporary clip metadata is invalid'); } };
 const decoder = new TextDecoder('utf-8', { fatal: true });
 export function createClipDisk() {
     let storage: Storage | undefined, context: Context | undefined, version = 0, revoked = false;
@@ -49,11 +53,13 @@ export function createClipDisk() {
     };
     async function verify(c: Context, v: number, store: Storage, id: string, index: number, descriptor: ObjectDescriptor, writeId: string) {
         current(c, v);
-        const part = await store.read(id, index, descriptor, writeId);
+        let part: Awaited<ReturnType<Storage['read']>>;
+        try { part = await store.read(id, index, descriptor, writeId); }
+        catch (error) { if (error instanceof Error && error.message === 'Temporary clip incomplete') throw new DamagedClip(error.message); throw error; }
         if (part.header.writeId !== writeId) throw Error('Temporary clip changed');
         current(c, v);
         if (!await verifyObjectBytes(part.bytes, descriptor))
-            throw Error('Temporary clip integrity failed');
+            throw new DamagedClip('Temporary clip integrity failed');
         current(c, v);
         await store.valid();
         current(c, v);
@@ -79,26 +85,32 @@ export function createClipDisk() {
             for (const h of headers) {
                 current(c, v);
                 try {
-                    const card = validateClipCard(h.card, c.roomId, c.sourceKey);
+                    const card = checked(()=>validateClipCard(h.card, c.roomId, c.sourceKey));
                     if (h.id !== card.clipId || h.count !== card.objectCount + 1 || h.bytes !== card.totalBytes + card.manifest.lengthBytes || h.expiresAtMs !== card.expiresAtMs)
-                        throw Error('Temporary clip metadata is invalid');
+                        throw new DamagedClip('Temporary clip metadata is invalid');
                     const manifestBytes = await verify(c, v, opened, card.clipId, 0, card.manifest, h.writeId);
-                    const manifest = validateClipManifest(JSON.parse(decoder.decode(manifestBytes)), card);
+                    const family = h.family;
+                    if (family) {
+                        const envelope = checked(()=>validateClipRenditionCard(family.envelope, c.roomId, c.sourceKey, family.parent));
+                        if (family.kind !== 'small-video/1' || JSON.stringify(envelope.child) !== JSON.stringify(card)) throw new DamagedClip('Temporary family mismatch');
+                    }
+                    const manifest = checked(()=>validateClipManifest(JSON.parse(decoder.decode(manifestBytes)),card));
                     for (let i = 0; i < manifest.objects.length; i++)
                         await verify(c, v, opened, card.clipId, i + 1, manifest.objects[i], h.writeId);
                     current(c, v);
                     if (entries.size < CLIP_ROOM_CARD_LIMIT)
-                        entries.set(card.clipId, { card, descriptors: [card.manifest, ...manifest.objects], bytes: h.bytes, writeId: h.writeId });
+                        entries.set(card.clipId, { card, family, descriptors: [card.manifest, ...manifest.objects], bytes: h.bytes, writeId: h.writeId });
                 }
                 catch (error) {
                     current(c, v);
+                    if (!(error instanceof DamagedClip)) throw error;
                     await opened.remove(h.id, h.writeId);
                     c.status('An incomplete or damaged temporary clip was removed.');
                 }
             }
             current(c, v);
             c.status('Temporary browser copies enabled. Browsers may remove them.');
-            return [...entries.values()].map(x => x.card);
+            return [...entries.values()].map(x => ({card:x.card, family:x.family}));
         }
         catch (error) {
             opened?.close();
@@ -112,7 +124,7 @@ export function createClipDisk() {
             throw error;
         }
     }
-    async function save(card: ClipCard, items: DiskPart[], signal?: AbortSignal, protectedIds: readonly string[] = []) {
+    async function save(card: ClipCard, items: DiskPart[], signal?: AbortSignal, protectedIds: readonly string[] = [], family?: DiskHeader['family']) {
         const c = context, store = storage, v = version;
         if (!c || !store || revoked)
             return false;
@@ -120,7 +132,7 @@ export function createClipDisk() {
         retainSave(store);
         try {
             current(c, v);
-            const header = committed = await store.save(card, items, signal, [...new Set([...protectedIds,...pins.keys()])]);
+            const header = committed = await store.save(card, items, signal, [...new Set([...protectedIds,...pins.keys()])], family);
             // A same-room rebind can happen while the transaction commits. Reconcile
             // committed evictions by writeId before checking this operation's version.
             const live=context;
@@ -137,7 +149,7 @@ export function createClipDisk() {
             await store.valid();
             current(c, v);
             if (signal?.aborted) throw new DOMException('Storage save cancelled','AbortError');
-            entries.set(card.clipId, { card, descriptors: items.map(x => x.descriptor), bytes: items.reduce((n, x) => n + x.bytes.length, 0), writeId: header.writeId });
+            entries.set(card.clipId, { card, family, descriptors: items.map(x => x.descriptor), bytes: items.reduce((n, x) => n + x.bytes.length, 0), writeId: header.writeId });
             accepted=true;
             return header.writeId;
         }
@@ -188,9 +200,10 @@ export function createClipDisk() {
             const unpin = pin(id);
             try {
                 const manifestBytes = await verify(c, v, store, id, 0, clip.card.manifest, clip.writeId);
-                const manifest = validateClipManifest(JSON.parse(decoder.decode(manifestBytes)), clip.card);
+                if (clip.family) checked(()=>validateClipRenditionCard(clip.family!.envelope,c.roomId,c.sourceKey,clip.family!.parent));
+            const manifest = checked(()=>validateClipManifest(JSON.parse(decoder.decode(manifestBytes)),clip.card));
                 if (JSON.stringify([clip.card.manifest, ...manifest.objects]) !== JSON.stringify(clip.descriptors))
-                    throw Error('Temporary clip manifest changed');
+                    throw new DamagedClip('Temporary clip manifest changed');
                 const bytes = index === 0 ? manifestBytes : await verify(c, v, store, id, index, clip.descriptors[index], clip.writeId);
                 current(c, v);
                 await store.valid();
@@ -202,7 +215,7 @@ export function createClipDisk() {
             }
             catch (error) {
                 if (context === c && version === v) {
-                    try { await store.remove(id, clip.writeId); if (context===c && version===v && entries.get(id)===clip) { entries.delete(id); notifyRemoved(c, [[id,clip]]); } } catch { if(context===c && version===v) disableOnError(error); }
+                    if (error instanceof DamagedClip || clip.card.expiresAtMs<=Date.now()) { try { await store.remove(id, clip.writeId); if (context===c && version===v && entries.get(id)===clip) { entries.delete(id); notifyRemoved(c, [[id,clip]]); } } catch { if(context===c && version===v) disableOnError(error); } } else disableOnError(error);
                     c.status('A temporary copy is unavailable or damaged.');
                 }
                 return;
@@ -216,9 +229,10 @@ export function createClipDisk() {
         const chunks: Uint8Array[] = [], unpin = pin(id);
         try {
             const manifestBytes = await verify(c, v, store, id, 0, clip.card.manifest, clip.writeId);
-            const manifest = validateClipManifest(JSON.parse(decoder.decode(manifestBytes)), clip.card);
+            if (clip.family) checked(()=>validateClipRenditionCard(clip.family!.envelope,c.roomId,c.sourceKey,clip.family!.parent));
+            const manifest = checked(()=>validateClipManifest(JSON.parse(decoder.decode(manifestBytes)),clip.card));
             if (JSON.stringify([clip.card.manifest, ...manifest.objects]) !== JSON.stringify(clip.descriptors))
-                throw Error('Temporary clip manifest changed');
+                throw new DamagedClip('Temporary clip manifest changed');
             for (let i = 1; i < clip.descriptors.length; i++) {
                 if (signal.aborted || clip.card.expiresAtMs <= Date.now())
                     throw Error('Clip expired or cancelled');
@@ -235,7 +249,7 @@ export function createClipDisk() {
         }
         catch (error) {
             if (!signal.aborted && context === c && version === v) {
-                try { await store.remove(id, clip.writeId); if (context===c && version===v && entries.get(id)===clip) { entries.delete(id); notifyRemoved(c, [[id,clip]]); } } catch { if(context===c && version===v) disableOnError(error); }
+                if (error instanceof DamagedClip || clip.card.expiresAtMs<=Date.now()) { try { await store.remove(id, clip.writeId); if (context===c && version===v && entries.get(id)===clip) { entries.delete(id); notifyRemoved(c, [[id,clip]]); } } catch { if(context===c && version===v) disableOnError(error); } } else disableOnError(error);
                 c.status('A temporary copy is unavailable or damaged.');
             }
             throw error;
@@ -258,6 +272,17 @@ export function createClipDisk() {
         await store.remove(id, writeId);
         const item=entries.get(id);
         if (sameStoreContext(store,c) && item?.writeId===writeId) { entries.delete(id);notifyRemoved(context,[[id,item]]); }
+    }
+    // Hide an optional rendition synchronously before withdrawing its metadata.
+    // Disk deletion is exact-write guarded; a failed cleanup remains hidden for this session.
+    function forget(id: string) {
+        const store=storage,c=context,item=entries.get(id);
+        if (!item) return true;
+        if (!store || (pins.has(id) && item.card.expiresAtMs > Date.now())) return false;
+        entries.delete(id);
+        try { c?.released?.(item.descriptors.map(d=>d.infoHash)); } catch {}
+        void store.remove(id,item.writeId).catch(()=>{ if (sameStoreContext(store,c)) c?.status('A smaller browser copy could not be removed; it will be checked next time.'); });
+        return true;
     }
     async function discardById(id: string) {
         const item=entries.get(id);
@@ -288,7 +313,7 @@ export function createClipDisk() {
         context = undefined;
         revoked = false;
     }
-    return { enable, rebind, save, authorize, load, readClip, clear, discard, discardById, expire, close, has(id: string) {
+    return { enable, rebind, save, authorize, load, readClip, clear, discard, discardById, forget, pinnedIds:()=>[...pins.keys()], expire, close, has(id: string) {
             const c = entries.get(id);
             return !!c && c.card.expiresAtMs > Date.now() && !revoked;
         }, debugDescribe(id: string) {
