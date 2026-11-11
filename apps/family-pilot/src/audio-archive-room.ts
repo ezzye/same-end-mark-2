@@ -317,7 +317,7 @@ export function createAudioArchiveTransport(options: TransportOptions) {
     onPermitRetired: (peer, hash) => { engine?.revokeServe(peer, hash); } });
   const engineOptions: ObjectPeerOptions<'audio'> = {
     selfId: session.selfId, roomId: session.roomId, iceServers: options.iceServers,
-    sharedSender: options.sharedSender, dataSendClass: 'optional', maxObjectBytes: 512 * 1024,
+    sharedSender: options.sharedSender, dataSendClass: 'essential', maxObjectBytes: 512 * 1024,
     maxCacheBytes: 1024 * 1024, cacheTtlMs: 12000, expireInit: true,
     sendSignal: (peer, data, current) => encodeSignal(peer, data, current),
     onState: () => {},
