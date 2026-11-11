@@ -148,17 +148,32 @@ export function createProgrammePlayback(ctx: {
         soundError = safe && !unsafeVisual ? null : 'could-not-silence';
         return !soundError;
     }
-    function start(kind: SoundKind, jump = false, preserveBlocked?: SoundKind) {
-        if (needsReservation() && (kind === 'video' && recordedVideo() || kind === 'audio')) { startPreservedClip(); return; }
-        if (unsafeVisual || orphanLeases.size > 0 || (ctx.preservedLive && (transferInFlight || !!soundError)) || intent === 'paused' || (kind === 'live' && !liveReady(jump)))
-            return;
-        if (pending === kind || owner === kind)
-            return;
-        if (!silence()) {
-            blocked = kind;
-            notify();
+    function start(kind: SoundKind, jump = false, preserveBlocked?: SoundKind, withoutReservation = false) {
+        if (!withoutReservation && needsReservation() && (kind === 'video' && recordedVideo() || kind === 'audio')) {
+            // Prefer the continuous retained-source handoff while it can be
+            // reserved. Otherwise silence every owner before starting the clip;
+            // a saved cursor is still committed and never advanced unheard.
+            if (liveGrant && owner === 'live') startPreservedClip();
+            else start(kind, jump, preserveBlocked, true);
             return;
         }
+        if (unsafeVisual || orphanLeases.size > 0 || (ctx.preservedLive && (transferInFlight || !!soundError || playingRequests[kind] > 0)) || intent === 'paused' || (kind === 'live' && !liveReady(jump))) {
+            if (kind === 'video' && !!soundError) { blocked = kind; showMutedFallback(selection?.token); }
+            return;
+        }
+        if (pending === kind || owner === kind)
+            return;
+        const selectedToken = kind === 'live' ? undefined : selection?.token;
+        const expectedGeneration = generation + 1;
+        if (!silence()) {
+            if (generation !== expectedGeneration) return;
+            blocked = kind;
+            if (kind === 'video') visual = {playing:false,pending:false,blocked:true};
+            notify();
+            if (kind === 'video' && selection?.token === selectedToken) showMutedFallback(selectedToken);
+            return;
+        }
+        if (kind !== 'live' && (!selection || selection.token !== selectedToken || selection.kind !== kind || !selection.ready || selection.finished)) return;
         const stamp = generation;
         pending = kind;
         if (kind === 'video') visual = { playing: false, pending: true, blocked: false };
@@ -189,6 +204,7 @@ export function createProgrammePlayback(ctx: {
                     notify();
                 }
                 if (kind === 'video') clearUnsafeVisual();
+                retryCurrentClip();
                 return;
             }
             pending = null;
@@ -208,12 +224,14 @@ export function createProgrammePlayback(ctx: {
             }
             if (kind === 'video') visual = owner === 'video' ? {playing:true,pending:false,blocked:false} : {playing:false,pending:false,blocked:true};
             notify();
+            if (kind === 'video' && owner !== 'video' && stamp === generation && selection?.token === selectedToken) showMutedFallback(selectedToken);
             if (kind === 'live' && ctx.preservedLive && stamp === generation && owner === 'live' &&
                 (recordedVideo() && !visualUserPaused && blocked !== 'video' || selection?.kind === 'audio' && selection.ready && !selection.finished && blocked !== 'audio')) startPreservedClip();
         }, () => {
             playingRequests[kind]--;
             if (stamp !== generation || pending !== kind) {
                 if (kind === 'video') clearUnsafeVisual();
+                retryCurrentClip();
                 return;
             }
             pending = null;
@@ -226,8 +244,10 @@ export function createProgrammePlayback(ctx: {
             // The clip remains selected and blocked until an explicit retry.
             if (!soundError && kind !== 'live' && selection?.kind === kind && selection.origin === 'auto' && selection.returnAllowed && intent === 'live' && liveReady(true)) {
                 start('live', true, kind);
+                if (kind === 'video' && selection?.token === selectedToken) showMutedFallback(selectedToken);
                 return;
             }
+            if (kind === 'video' && selection?.token === selectedToken) showMutedFallback(selectedToken);
             const rejected = selection?.kind === 'audio' && selection.origin === 'auto' ? {id:selection.id,token:selection.token,generation} : undefined;
             notify();
             if (rejected && generation === rejected.generation && !soundError && kind === 'audio' && selection?.kind === 'audio' && selection.id === rejected.id && selection.token === rejected.token && selection.origin === 'auto' && selection.returnAllowed && blocked === 'audio' && !pending && !owner && intent === 'live' && !liveReady(true) && !playingRequests.audio) {
@@ -235,9 +255,12 @@ export function createProgrammePlayback(ctx: {
             }
         });
     }
-    function retryPreservedVideo() {
-        if (ctx.preservedLive && !playingRequests.video && !pending && owner === 'live' &&
-            intent === 'live' && recordedVideo() && !visualUserPaused && blocked !== 'video') startPreservedClip();
+    function retryCurrentClip() {
+        const item = selection;
+        if (!ctx.preservedLive || !item || !item.ready || item.finished || intent === 'paused' || blocked || soundError ||
+            pending || playingRequests[item.kind] || item.kind === 'video' && (item.sound !== 'recorded' || visualUserPaused)) return;
+        if (owner === 'live' && liveGrant) startPreservedClip();
+        else if (!owner) start(item.kind);
     }
     function startPreservedClip() {
         const selected = selection;
@@ -250,7 +273,7 @@ export function createProgrammePlayback(ctx: {
             !Number.isFinite(envelope.recoverySeconds) || envelope.recoverySeconds < 0 ||
             !Number.isSafeInteger(envelope.maxBytesPerSecond) || envelope.maxBytesPerSecond <= 0 ||
             !Number.isSafeInteger(envelope.maxFragments) || envelope.maxFragments <= 0) {
-            blocked = kind; notify(); return;
+            start(kind, false, undefined, true); return;
         }
         const stamp = ++generation, token = selected.token;
         const current = () => stamp === generation && selection?.token === token && intent !== 'paused';
@@ -265,11 +288,17 @@ export function createProgrammePlayback(ctx: {
         try { result = ctx.ports[kind].play(); } catch (error) { result = Promise.reject(error); }
         Promise.resolve(result).then(() => {
             playingRequests[kind]--;
-            if (!current()) { retryPreservedVideo(); return; }
+            if (!current()) { retryCurrentClip(); return; }
             let allowed = false;
             try { allowed = ctx.preservedLive!.previewReservation(envelope).ok === true; } catch { }
             if (!current()) return;
-            if (!allowed) { quiet(kind); if (!current()) return; pending = null; blocked = kind; if (kind === 'video') visual = {playing:false,pending:false,blocked:true}; notify(); return; }
+            if (!allowed) {
+                if (!quiet(kind)) { pending = null; blocked = kind; soundError = 'could-not-silence'; notify(); return; }
+                if (!current()) return;
+                pending = null;
+                if (kind === 'video') visual = {playing:false,pending:false,blocked:false};
+                start(kind, false, undefined, true); return;
+            }
             // Keep the grant until pause has committed the final heard cursor.
             try { ctx.ports.live.pause(); } catch { allowed = false; }
             if (!current()) return;
@@ -281,7 +310,7 @@ export function createProgrammePlayback(ctx: {
                 try { ctx.ports.live.mute(true); } catch { }
                 if (!current()) return;
                 pending = owner = null; blocked = kind;
-                if (kind === 'video') visual = {playing:false,pending:false,blocked:true}; soundError = 'could-not-silence'; notify(); return;
+                if (kind === 'video') visual = {playing:false,pending:false,blocked:true}; soundError = 'could-not-silence'; notify(); if(kind==='video')showMutedFallback(token); return;
             }
             liveGrant = false;
             try { ctx.ports.live.mute(true); } catch { allowed = false; }
@@ -313,8 +342,8 @@ export function createProgrammePlayback(ctx: {
             }
             if (!allowed) {
                 quiet(kind); if (!current()) return;
-                pending = null; blocked = kind; if (kind === 'video') visual = {playing:false,pending:false,blocked:true};
-                if (intent === 'live' && liveReady(false)) start('live', false, kind); else notify();
+                pending = null;
+                start(kind, false, undefined, true);
                 return;
             }
             pending = null; owner = kind;
@@ -324,15 +353,21 @@ export function createProgrammePlayback(ctx: {
                 if (!silencePreserved()) soundError = 'could-not-silence';
                 blocked = kind; if (kind === 'video') visual = {playing:false,pending:false,blocked:true};
                 if (!soundError && intent === 'live' && liveReady(false)) start('live', false, kind); else notify();
+                if (kind === 'video') showMutedFallback(token);
                 return;
             }
             if (kind === 'video') visual = {playing:true,pending:false,blocked:false}; notify();
         }, () => {
             playingRequests[kind]--;
-            if (!current()) { retryPreservedVideo(); return; }
+            if (!current()) { retryCurrentClip(); return; }
             quiet(kind); if (!current()) return;
             pending = null; blocked = kind; if (kind === 'video') visual = {playing:false,pending:false,blocked:true}; notify();
+            if (kind === 'video') showMutedFallback(token);
         });
+    }
+    function showMutedFallback(token:number|undefined) {
+        if (!ctx.preservedLive || token === undefined || selection?.token !== token || selection.kind !== 'video' || !selection.ready || selection.finished || intent === 'paused' || visualUserPaused || playingRequests.video || visualRequests) return;
+        startVisual(); // startVisual requires a successful synchronous mute before play.
     }
     // Picture never owns sound. Its async start has its own generation so a
     // late result cannot alter the live owner or a newer picture attempt.
@@ -558,7 +593,6 @@ export function createProgrammePlayback(ctx: {
                 selection.finished = false;
                 selection.finishReason = undefined;
                 if (selection.kind === 'video' && selection.sound !== 'recorded') { if (intent === 'live') maybeLive(); startVisual(); }
-                else if (ctx.preservedLive && recordedVideo() && !visualUserPaused && !liveGrant && !owner && !pending && intent === 'live') start('live', false);
                 else if (selection.kind !== 'video' || !visualUserPaused) start(selection.kind);
             }
             else if (intent === 'live')

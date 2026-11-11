@@ -52,14 +52,11 @@ test('manual audio preparation keeps live audible or rejects the clip safely', a
   assert.equal(f.e.audio.muted,true);
 });
 
-test('recorded video ready during pending live start is eventually prepared', async () => {
-  const f=setup(); f.p.setLive(available('one')); f.p.backToLive();
-  selectVideo(f);
-  assert.equal(f.e.video.attempts.length,0);
-  f.e.live.attempts.at(-1).resolve(); await flush();
-  assert.equal(f.e.video.attempts.length,1);
-  assert.equal(f.e.live.muted,false);
-  assert.equal(f.e.video.muted,true);
+test('ready video safely replaces a pending live start and late live settlement stays muted', async () => {
+  const f=setup(); f.p.setLive(available('one')); f.p.backToLive(); const old=f.e.live.attempts.at(-1);
+  selectVideo(f); assert.equal(f.e.video.attempts.length,1); assert.equal(f.e.live.muted,true);
+  old.resolve(); await flush(); assert.equal(f.e.live.muted,true); assert.notEqual(f.p.state.owner,'live');
+  f.e.video.attempts[0].resolve(); await flush(); assert.equal(f.p.state.owner,'video');assert.equal(f.e.video.muted,false);
 });
 
 test('resume after pausing an active recorded video restores a playable owner', async () => {
@@ -124,8 +121,8 @@ test('manual audio selection during video restores saved source while the new se
   f.p.clipReady(token,envelope);
   const videoContinues=f.e.video.playing && !f.e.video.muted;
   const liveRestarts=f.e.live.attempts.length>liveBefore && !f.e.live.muted && f.p.canConsumeLive;
-  assert.ok(videoContinues || liveRestarts, 'keep the current clip or restart the saved source');
-  assert.equal(f.e.audio.muted,true);
+  assert.equal(videoContinues,false);assert.equal(liveRestarts,false);assert.equal(f.e.live.muted,true);assert.equal(f.e.audio.muted,true);
+  f.e.audio.attempts.at(-1).resolve();await flush();assert.equal(f.p.state.owner,'audio');assert.equal(f.e.audio.muted,false);
 });
 
 test('new ready video starts after an earlier pending video settles', async () => {
