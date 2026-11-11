@@ -86,3 +86,14 @@ test('failed fresh pair retains bounded first-attempt evidence in unavailable di
  await assert.rejects(commitCombinedTransaction(x.args),error=>{const unavailable=unavailableCombinedSample(error);const evidence=memoryAnomalyEvidence(unavailable,{stage:'runtime',reason:'test',uid:501});assert.equal(evidence.available,false);assert.equal(evidence.reacquisition.identity.pid,11);assert.equal(evidence.reacquisition.helperPid,12);return true});
  assert.equal(x.audit.reacquisitions.length,1);assert.equal(x.commits.length,0);
 });
+
+test('real publisher durably records an unaccepted failed attempt before a fresh pair',async()=>{
+ const {publishPendingReceipt}=await import('./owned-persist-observation.mjs');const fs=await import('node:fs/promises');const os=await import('node:os');const path=await import('node:path');
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'owned-receipt-'));let calls=0;const statuses=[];
+ try{const x=knownExitOptions({readCombined:async()=>{calls++;if(calls===1)throw knownExitError();const recorded=JSON.parse(await fs.readFile(path.join(dir,'receipt'),'utf8'));assert.equal(recorded.measurementCommit.status,'failed-attempt-recorded');assert.equal(recorded.measurementCommit.resourceAccepted,false);assert.equal(recorded.passed,false);return afterExit()},writeReceipt:async(data,signal)=>{statuses.push(data.measurementCommit.status);await publishPendingReceipt({receipt:path.join(dir,'receipt'),temp:path.join(dir,'temp'),data,signal})}});x.audit.passed=false;await commitCombinedTransaction(x.args);assert.equal(calls,2);assert.deepEqual(statuses,['failed-attempt-recorded','pending']);assert.equal(x.commits.length,1);assert.equal(JSON.parse(await fs.readFile(path.join(dir,'receipt'),'utf8')).measurementCommit.status,'pending')}
+ finally{await fs.rm(dir,{recursive:true,force:true})}
+});
+test('failed receipt write failure blocks the second actual measurement',async()=>{
+ const {publishPendingReceipt}=await import('./owned-persist-observation.mjs');let calls=0;const fs={open:async()=>{throw Error('disk failure')},rm:async()=>{}};
+ const x=knownExitOptions({readCombined:async()=>{calls++;throw knownExitError()},writeReceipt:(data,signal)=>publishPendingReceipt({receipt:'/receipt',temp:'/temp',data,signal,fs})});x.audit.passed=false;await assert.rejects(commitCombinedTransaction(x.args),/disk failure/);assert.equal(calls,1);assert.equal(x.commits.length,0)
+});
