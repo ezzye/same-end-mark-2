@@ -467,3 +467,30 @@ This connects the pool to the real receiver and playback components. The
 automatic two-slot controller and application policy integration remain
 unqualified. Component checks and static review do not establish native
 profile continuity, physical listening or a deployed automatic switch.
+
+
+### Adaptive retained controller component
+
+The separately owned controller accepts two signed renditions of one recording
+and shares their logical byte/entry pool. It fences the old receiver at verified
+source boundary E, prepares the other rendition muted at E, and lets the old
+output finish that exact tail at normal speed. Sound ownership moves only after
+the old heard cursor reaches E and the target is prepared; old cleanup remains
+tracked until verified. Pausing commits the final heard interval before revoking
+the old grant. Clip reservations and finite deadlines remain independently owned.
+
+Rollback parks verified unheard future media until confirmed listening covers
+it. A failed old output can instead prepare the other rendition at protected
+cursor C while retaining old C..E. Reception edges may be combined only with
+verified overlapping coverage of the same recording; this encoded frontier is
+separate from native playable reserve. Suspension and asynchronous rebind fence
+transactions and preserve both ledgers. A bounded owner heartbeat drives state
+transitions; notifications do not recursively tick receivers.
+
+The rare case of an old failure after the candidate already owns future media
+keeps both ledgers and blocks further automatic replacement. The component does
+not promise unlimited retries within finite retained capacity. An explicit
+viewer choice is required before intentionally discarding that saved backlog.
+The default application integration, that recovery choice and actual native
+handover qualification remain unfinished. These component tests model native
+rendering even when they use the real signed receiver, ledger and bridge.
