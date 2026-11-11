@@ -217,7 +217,7 @@ const retainedViewer={
   const backlog=edge!==null&&cursor!==null?Math.max(0,edge-cursor):0;
   const {bufferSeconds:ahead,ready,stalled:nativeStalled}=retainedNativeHealth({begun:!!b?.begun,positioned:!!p?.positioned,phase:p?.phase??'waiting',native:n??null,paused:activeAudio().paused,seeking:activeAudio().seeking});
   const stalled=nativeStalled||retainedClockHealth.stalled(n?.currentTime,p?.phase==='playing'&&programme.canConsumeLive);
-  return {recordingId:l?.recordingId??null,receivedEdgeMs:edge===null?null:edge*1000,sourceState:selectedHead?.state??'unknown',state:b?.failed?'error':p?.phase??'waiting',native:n??null,bufferSeconds:ahead,encodedBacklogSeconds:backlog,startReady:ready,returnReady:ready,stalled,positionExpired:false,joiningLatest:false,detail:b?.failed||p?.detail||b?.receiver.detail||'',failureClass:b?.failed?'retained-error':undefined,retryAttempts:b?.receiver.failures??0,retryExhausted:false};},
+  return {recordingId:l?.recordingId??null,receivedEdgeMs:edge===null?null:edge*1000,sourceState:selectedHead?.state??'unknown',state:b?.failed?'error':p?.phase??'waiting',native:n??null,bufferSeconds:ahead,encodedBacklogSeconds:backlog,startReady:ready&&!b?.restoreReservePending,returnReady:ready&&!b?.restoreReservePending,stalled,positionExpired:false,joiningLatest:false,detail:b?.failed||p?.detail||b?.receiver.detail||'',failureClass:b?.failed?'retained-error':undefined,retryAttempts:b?.receiver.failures??0,retryExhausted:false};},
  pause:(_options?:unknown)=>retainedAudio?.pause(),play:()=>retainedAudio?.play()??Promise.reject(Error('Waiting for retained sound')),tick:()=>retainedAudio?.tick(),rejoin:()=>false,
 };
 const activeViewer=()=>retainedAudio?retainedViewer:modernAudio?.controller??liveAudioViewer;

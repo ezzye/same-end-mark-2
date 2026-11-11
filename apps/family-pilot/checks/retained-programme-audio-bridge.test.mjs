@@ -6,14 +6,14 @@ import {build} from 'esbuild';
 globalThis.crypto ??= webcrypto;
 const timing=`export class AudioMp4Timing {inspect(b){return {mapping:{timescale:48000,movieTimescale:1000,editMediaTimeTicks:0,firstPtsTicks:0,firstCommonTicks:0,commonTimescale:48000},fragment:{startTicks:(b[0]-1)*48000,durationTicks:48000}}}}`;
 const native=`export function createExperimentalNativeAudio(el,mime,onState,rolling){const ctl=globalThis.__retainedFake;const src='fake:'+ ++ctl.created;let playing=false,closed=false;const seq=[];const jobs=new Set();const track=p=>{jobs.add(p);void p.then(()=>jobs.delete(p),()=>jobs.delete(p));return p};const snap=()=>({state:closed?'closed':el.ended?'ended':playing?'playing':'ready',intent:playing,currentTime:el.currentTime,buffered:seq.length?[[seq[0]-1,seq.at(-1)]]:[],queuedBytes:0});return {append(kind,n){return track((async()=>{if(kind==='init'){el.src=src;el.ended=false}else{ctl.attempted.push(n);if(ctl.holdAppend===n)await ctl.appendGate;if(closed||el.src!==src)throw Error('closed');seq.push(n);ctl.appended.push(n);if(seq.length===1&&el.currentTime<seq[0]-1)el.currentTime=seq[0]-1}onState(snap())})())},play(){ctl.plays++;return track((async()=>{if(ctl.playGate)await ctl.playGate;if(!closed&&el.src===src){playing=true;el.paused=false;onState(snap())}})())},pause(){if(el.src===src){if(playing&&ctl.pauseAdvance)el.currentTime+=ctl.pauseAdvance;playing=false;el.paused=true;onState(snap())}},end(){ctl.endRequests=(ctl.endRequests??0)+1},async close(){closed=true;if(ctl.closeGate)await ctl.closeGate;if(el.src===src){el.paused=true;el.src=''}},async whenSettled(){while(jobs.size)await Promise.allSettled([...jobs]);ctl.settleCalls=(ctl.settleCalls??0)+1;if(ctl.holdSettleCall===ctl.settleCalls){ctl.settleStarted?.();await ctl.settleGate}return {verified:!ctl.closeFails}},snapshot:snap,ownsElement:()=>!closed&&el.src===src}}`;
-const bundle=await build({stdin:{contents:`export {createSharedRetainedBudget} from './src/shared-retained-budget';export {signArchiveRecord,archiveRecordDescriptors} from './src/audio-archive-contract';export {buildObjectInfo} from './src/object-integrity';export {createRetainedProgrammeAudioBridge} from './src/retained-programme-audio-bridge';export {signAudioRenditionHead} from './src/live-audio-rendition-contract';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'renderer-boundaries',setup(b){b.onResolve({filter:/\.\/(audio-mp4-timing|experimental-native-audio)$/},a=>({path:a.path,namespace:'fake'}));b.onLoad({filter:/.*/,namespace:'fake'},a=>({contents:a.path.includes('timing')?timing:native,loader:'js'}))}}]});
-const {createSharedRetainedBudget,createRetainedProgrammeAudioBridge,signAudioRenditionHead,signArchiveRecord,archiveRecordDescriptors,buildObjectInfo}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
+const bundle=await build({stdin:{contents:`export {createSharedRetainedBudget} from './src/shared-retained-budget';export {signArchiveRecord,archiveRecordDescriptors} from './src/audio-archive-contract';export {signHistoryGrant} from './src/live-audio-history-contract';export {buildObjectInfo} from './src/object-integrity';export {createRetainedProgrammeAudioBridge} from './src/retained-programme-audio-bridge';export {signAudioRenditionHead} from './src/live-audio-rendition-contract';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'renderer-boundaries',setup(b){b.onResolve({filter:/\.\/(audio-mp4-timing|experimental-native-audio)$/},a=>({path:a.path,namespace:'fake'}));b.onLoad({filter:/.*/,namespace:'fake'},a=>({contents:a.path.includes('timing')?timing:native,loader:'js'}))}}]});
+const {createSharedRetainedBudget,createRetainedProgrammeAudioBridge,signAudioRenditionHead,signArchiveRecord,archiveRecordDescriptors,buildObjectInfo,signHistoryGrant}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
 const pair=await crypto.subtle.generateKey({name:'Ed25519'},true,['sign','verify']);
 const key=Buffer.from(await crypto.subtle.exportKey('raw',pair.publicKey)).toString('base64url');
 const map={timescale:48000,movieTimescale:1000,editMediaTimeTicks:0,firstPtsTicks:0,firstCommonTicks:0,commonTimescale:48000};
 const bytes=n=>new Uint8Array(100).fill(n%256),hash=n=>n.toString(16).padStart(40,'0');
 const digest=async b=>Buffer.from(await crypto.subtle.digest('SHA-256',b)).toString('hex');
-async function archiveWindow({cursor=1.25,ended=false,last=6}={}){
+async function archiveWindow({cursor=.25,ended=false,last=6,terminalState='ended'}={}){
  const group={recordingId:'R'.repeat(43),epochId:'E'.repeat(43),profile:'aac48mono'};
  const content=await Promise.all(Array.from({length:last+1},async(_,n)=>{
   const data=bytes(n),{info}=await buildObjectInfo(data);
@@ -27,7 +27,7 @@ async function archiveWindow({cursor=1.25,ended=false,last=6}={}){
   if(n===1)objects.push({descriptor:d.init,bytes:content[0].bytes});
   objects.push({descriptor:d.media,bytes:content[n].bytes});
  }
- if(ended)records.push(await signArchiveRecord({...common,type:'same-end-audio-archive-terminal',final:records.at(-1).media[0],state:'ended'},pair.privateKey));
+ if(ended)records.push(await signArchiveRecord({...common,type:'same-end-audio-archive-terminal',final:records.at(-1).media[0],state:terminalState},pair.privateKey));
  return {records,objects,cursor,localOwnerCurrent:()=>true};
 }
 async function head(first,last,sequence,{profile='aac48mono',epoch='E'.repeat(43),state='running'}={}){const media=[];for(let n=first;n<=last;n++)media.push([n,(n-1)*48000,48000,100,hash(n+1),await digest(bytes(n))]);return signAudioRenditionHead({type:'live-audio-rendition-head',version:2,roomId:'room',sourceKey:key,recordingId:'R'.repeat(43),epochId:epoch,profile,sequence,issuedAtMs:100000,expiresAtMs:115000,state,map,init:[100,hash(1),await digest(bytes(0))],media},pair.privateKey)}
@@ -69,10 +69,64 @@ test('stale session closes timer and joins owned cleanup',async()=>{const f=setu
 test('archive import restores the saved position with no fabricated head or network fetch',async()=>{
  const f=setup();try{
   const before=f.fetches;await f.bridge.importArchiveWindow(await archiveWindow());
-  f.tick();await f.drain();assert.equal(f.bridge.status().receiver.ledger.cursor,1.25);
-  assert.equal(f.bridge.status().identity.profile,'aac48mono');assert.equal(f.element.currentTime,1.25);
+  f.tick();await f.drain();assert.equal(f.bridge.status().receiver.ledger.cursor,.25);
+  assert.equal(f.bridge.status().identity.profile,'aac48mono');assert.equal(f.element.currentTime,.25);
   assert.equal(f.fetches,before);f.bridge.setMuted(false);await f.bridge.play();
-  assert.equal(f.element.currentTime,1.25);assert.equal(f.element.playbackRate,1);
+  assert.equal(f.element.currentTime,.25);assert.equal(f.element.playbackRate,1);
+ }finally{await f.close()}
+});
+
+test('cold restored running cursor waits for contiguous reserve through delayed archive refill',async()=>{
+ const f=setup();try{
+  const initial=await archiveWindow({cursor:5.5,last:6});await f.bridge.importArchiveWindow(initial);f.tick();await f.drain();
+  assert.equal(f.bridge.status().receiver.ledger.cursor,5.5);assert.equal(f.bridge.status().restoreReservePending,true);
+  f.bridge.setMuted(false);await assert.rejects(f.bridge.play(),/not ready/);assert.equal(globalThis.__retainedFake.plays,0);
+  const next=await archiveWindow({cursor:5.5,last:11});
+  await f.bridge.importArchiveWindow({records:next.records.slice(6),objects:next.objects.slice(7),localOwnerCurrent:()=>true});
+  f.tick();await f.drain();assert.equal(f.bridge.status().receiver.ledger.cursor,5.5);assert.equal(f.bridge.status().restoreReservePending,false);
+  await f.bridge.play();assert.equal(globalThis.__retainedFake.plays,1);assert.equal(f.element.currentTime,5.5);assert.equal(f.element.playbackRate,1);
+ }finally{await f.close()}
+});
+
+test('restored half second waits through delayed signed history repair before normal play',async()=>{
+ let release,started;const pending=new Promise(r=>release=r),requestStarted=new Promise(r=>started=r);const all=await archiveWindow({cursor:5.5,last:13});
+ const f=setup({history:{requester:'viewer',request:async q=>{started();await pending;return signHistoryGrant({type:'live-audio-history-grant',version:1,roomId:'room',sourceKey:key,requester:'viewer',nonce:'N'.repeat(43),query:q,issuedAtMs:100000,expiresAtMs:115000,map,init:all.records[0].init,media:all.records.slice(6,11).map(r=>r.media[0])},pair.privateKey)},fetch:async(_g,d)=>bytes(d.sequence)}});
+ try{
+  await f.bridge.importArchiveWindow({records:all.records.slice(0,6),objects:all.objects.slice(0,7),cursor:5.5,localOwnerCurrent:()=>true});
+  const latest=await signAudioRenditionHead({type:'live-audio-rendition-head',version:2,roomId:'room',sourceKey:key,recordingId:'R'.repeat(43),epochId:'E'.repeat(43),profile:'aac48mono',sequence:1,issuedAtMs:100000,expiresAtMs:115000,state:'running',map,init:all.records[0].init,media:all.records.slice(11,13).map(r=>r.media[0])},pair.privateKey);
+  f.bridge.updateHead(latest);f.tick();await requestStarted;f.bridge.setMuted(false);await assert.rejects(f.bridge.play(),/not ready/);
+  assert.equal(f.bridge.status().receiver.ledger.cursor,5.5);assert.equal(globalThis.__retainedFake.plays,0);
+  release();for(let i=0;i<16;i++){f.tick();await f.bridge.whenSettled()}
+  assert(f.bridge.status().receiver.ledger.receivedEdge>=11);assert.equal(f.bridge.status().receiver.ledger.cursor,5.5);assert.equal(f.bridge.status().restoreReservePending,false);
+  await f.bridge.play();assert.equal(f.element.currentTime,5.5);assert.equal(f.element.playbackRate,1);assert.equal(globalThis.__retainedFake.plays,1);
+ }finally{release();await f.close()}
+});
+for(const suspended of [false,true]) test(`cold restored complete short tail may play without the running reserve ${suspended?'while suspended':'while connected'}`,async()=>{
+ const f=setup({ownerCurrent:()=>true,allowLocalReplayWhileDisconnected:true});try{if(suspended){await f.bridge.suspendTransport();f.stale()}await f.bridge.importArchiveWindow(await archiveWindow({cursor:5.5,ended:true}));f.tick();await f.drain();
+  assert.equal(f.bridge.status().receiver.phase,'ended');assert.equal(f.bridge.status().restoreReservePending,false);
+  f.bridge.setMuted(false);await f.bridge.play();assert.equal(f.element.currentTime,5.5);assert.equal(globalThis.__retainedFake.plays,1);
+ }finally{await f.close()}
+});
+test('signed error terminal preserves the cursor and bytes but never grants the normal short-tail exception',async()=>{
+ const f=setup();try{
+  const result=await f.bridge.importArchiveWindow(await archiveWindow({cursor:5.5,ended:true,terminalState:'error'}));
+  assert.equal(result.completed,false);assert.equal(result.terminalError,true);
+  let state=f.bridge.status();assert.equal(state.receiver.phase,'error');assert.match(state.receiver.detail,/error/);
+  assert.equal(state.receiver.ledger.cursor,5.5);assert.equal(state.receiver.ledger.receivedEdge,6);assert(state.receiver.ledger.bytesUsed>0);
+  f.tick();await f.drain();state=f.bridge.status();assert(state.failed);assert.equal(state.restoreReservePending,true);
+  assert.equal(state.receiver.ledger.cursor,5.5);assert(state.receiver.ledger.bytesUsed>0);await assert.rejects(f.bridge.play());assert.equal(globalThis.__retainedFake.plays,0);
+ }finally{await f.close()}
+});
+for(const suspended of [false,true]) test(`signed error with a full running reserve never plays ${suspended?'while suspended':'while connected'}`,async()=>{
+ const f=setup({ownerCurrent:()=>true,allowLocalReplayWhileDisconnected:true});try{
+  if(suspended){await f.bridge.suspendTransport();f.stale()}
+  const result=await f.bridge.importArchiveWindow(await archiveWindow({cursor:.25,ended:true,terminalState:'error'}));
+  assert.equal(result.terminalError,true);let state=f.bridge.status();assert(state.failed);assert.equal(state.receiver.phase,'error');
+  assert.equal(state.receiver.ledger.cursor,.25);assert.equal(state.receiver.ledger.receivedEdge,6);assert(state.receiver.ledger.bytesUsed>0);
+  f.tick();await f.drain();state=f.bridge.status();assert.equal(state.restoreReservePending,true);assert.equal(state.receiver.ledger.cursor,.25);assert(state.receiver.ledger.bytesUsed>0);
+  assert.throws(()=>f.bridge.setMuted(false));await assert.rejects(f.bridge.play());
+  if(suspended)assert.throws(()=>f.bridge.rebindTransport({roomId:'room',sourceKey:key,current:()=>true,fetch:async d=>bytes(d.sequence)}));
+  assert.equal(globalThis.__retainedFake.plays,0);
  }finally{await f.close()}
 });
 test('a saved terminal end stays explicit and creates no native playback claim',async()=>{
@@ -97,8 +151,8 @@ test('opted-in local playback keeps its owner while network intake is suspended'
 test('settled network suspension does not revoke separately authorised local import',async()=>{
  const f=setup({ownerCurrent:()=>true,allowLocalReplayWhileDisconnected:true});try{
   await f.bridge.suspendTransport();f.stale();await f.bridge.importArchiveWindow(await archiveWindow());
-  f.tick();await f.drain();assert.equal(f.element.currentTime,1.25);assert.equal(f.bridge.status().suspended,true);
-  f.bridge.setMuted(false);await f.bridge.play();assert.equal(f.element.currentTime,1.25);
+  f.tick();await f.drain();assert.equal(f.element.currentTime,.25);assert.equal(f.bridge.status().suspended,true);
+  f.bridge.setMuted(false);await f.bridge.play();assert.equal(f.element.currentTime,.25);
  }finally{await f.close()}
 });
 test('recovery can settle network intake while the stable local audio owner keeps playing',async()=>{
@@ -130,8 +184,8 @@ test('owner loss silences an active player even while an archive digest is stall
 });
 test('a later terminal seal preserves the existing decoder until its real end',async()=>{
  const f=setup();try{
-  const initial=await archiveWindow({cursor:5.5});await f.bridge.importArchiveWindow(initial);f.tick();await f.drain();
-  f.bridge.setMuted(false);await f.bridge.play();f.setMono(500);f.element.currentTime=6;f.tick();await f.drain();
+  const initial=await archiveWindow({cursor:.25});await f.bridge.importArchiveWindow(initial);f.tick();await f.drain();
+  f.bridge.setMuted(false);await f.bridge.play();f.setMono(5750);f.element.currentTime=6;f.tick();await f.drain();
   assert.equal(f.bridge.status().receiver.ledger.cursor,6);
   const final=await archiveWindow({cursor:6,ended:true});
   await f.bridge.importArchiveWindow({records:[final.records[5],final.records[6]],objects:[],localOwnerCurrent:()=>true});

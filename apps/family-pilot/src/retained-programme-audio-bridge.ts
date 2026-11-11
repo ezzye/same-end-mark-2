@@ -43,7 +43,7 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
     let heartbeat: ReturnType<typeof setInterval> | undefined, closing: Promise<void> | undefined, playerClosing: Promise<void> | undefined;
     let identity: {recordingId: string; epochId: string; profile: Profile} | undefined;
     let begun = false, pressureBlocked = false, handlingPressure = false, clockHigh = -1;
-    let archiveImporting = false, restoredTerminal = false;
+    let archiveImporting = false, restoredTerminal = false, restoreReservePending = false;
     let receiveFenced = false, receiveFenceGeneration = 0;
     let restarting = false, restartGeneration = 0;
     let restartCursor: number | undefined;
@@ -126,11 +126,18 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
         if (held && at >= held.deadline) pressureBlocked = true;
         return !pressureBlocked || relievePressure();
     }
+    function refreshRestoreReserve() {
+        const r = receiver.status(), {cursor, receivedEdge} = r.ledger;
+        if (restoreReservePending && r.phase !== 'error' && cursor !== null && receivedEdge !== null &&
+            (receivedEdge - cursor >= startReserve || r.phase === 'ended' && receivedEdge > cursor))
+            restoreReservePending = false;
+    }
     function tick() {
         if (closed || failing) return;
         if (!ownerCurrent()) { void close(); return; }
         if (restarting || archiveImporting) return;
         if (restoredTerminal) return;
+        refreshRestoreReserve();
         if (failed) {
             if (!held) { clearTimer(); return; }
             let due = false;
@@ -167,6 +174,7 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
                 const ahead = join === undefined || ledger.receivedEdge === null ? 0 : ledger.receivedEdge - join;
                 if (join !== undefined && receiver.availableJoinPoint() !== undefined && (ahead >= startReserve || r.phase === 'ended' && ahead > 0)) { try { receiver.begin(join); begun = true; } catch(error) { if(options.startAtSourceSeconds===undefined)throw error; /* Wait for verified coverage and pre-roll. */ } }
             }
+            refreshRestoreReserve();
             if (begun) playback.tick();
             const p = playback.status();
             if (p.phase === 'error') fail(p.detail || 'Retained playback failed');
@@ -215,7 +223,7 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
     }
     function play() {
         const phase = playback.status().phase;
-        if (!(usable() || localOutputAllowed()) || restarting || restoredTerminal || element.muted || !options.canConsume() || !begun || phase !== 'ready' && phase !== 'paused')
+        if (!(usable() || localOutputAllowed()) || restarting || restoredTerminal || element.muted || !options.canConsume() || !begun || restoreReservePending || receiver.status().phase === 'error' || phase !== 'ready' && phase !== 'paused')
             return Promise.reject(Error('Retained audio is not ready or has no owner grant'));
         return playback.play();
     }
@@ -235,7 +243,9 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
             if (cold) {
                 restoredTerminal = result.ended;
                 begun = result.cursor !== null && !result.ended;
+                restoreReservePending = begun;
             }
+            if (result.terminalError) fail(receiver.status().detail || 'Saved source audio ended with an error');
             return result;
         } finally { archiveImporting = false; notify(); }
     }
@@ -435,7 +445,7 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
     heartbeat = setHeartbeat(tick, 200);
     return {updateHead, importArchiveWindow, tick, play, pause, setMuted, fenceReception, quiesceReception, beginLocalDrain, resumeReception, restartReceptionAfterDrain, suspendTransport, suspendNetwork, rebindTransport, pauseCommitted, previewReservation, reserve, close,
         status: () => ({closed, suspended, receiveFenced, restarting, restoredTerminal, failed: failed ?? null, pressureBlocked, identity: identity ? {...identity} : null, begun,
-            startReserveSeconds: startReserve, receiver: receiver.status(), playback: playback.status()}),
+            startReserveSeconds: startReserve, restoreReservePending, receiver: receiver.status(), playback: playback.status()}),
         async whenSettled() {
             if (closing) await closing; else if (playerClosing) await playerClosing;
             let selected: typeof playback, r: Awaited<ReturnType<typeof receiver.whenSettled>>,

@@ -671,7 +671,7 @@ export function createAdaptiveRetainedAudio(options: Options) {
         }
         return edge;
     }
-    function programmeAvailability() { const s = active.bridge.status(), ready = readyAtBoundary(); return { sourceId: s.identity?.recordingId ?? null, available: ready || !!s.playback.native?.buffered.length, connected: network(), decodable: ready || !s.failed, startReady: !active.element.seeking && (ready || s.playback.phase === 'ready' || s.playback.phase === 'playing' || s.playback.phase === 'paused') }; }
+    function programmeAvailability() { const s = active.bridge.status(), ready = readyAtBoundary(); return { sourceId: s.identity?.recordingId ?? null, available: ready || !!s.playback.native?.buffered.length, connected: network(), decodable: ready || !s.failed, startReady: !active.element.seeking && !s.restoreReservePending && (ready || s.playback.phase === 'ready' || s.playback.phase === 'playing' || s.playback.phase === 'paused') }; }
     function close() {
         if (closing)
             return closing;

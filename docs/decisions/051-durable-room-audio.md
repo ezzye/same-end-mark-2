@@ -1,5 +1,7 @@
 # ADR 051: Durable room audio and an audible cursor
 
+**Current status, 11 November 2026:** the R30 archive release is deployed. The original staged status and evidence statements below describe the source-time record before publication; the release identity and new restore-reserve correction are recorded at the end. Wider application, device, network and owner acceptance remain open.
+
 Status: staged source and controls; final integrated qualification pending. This decision does not assert an R30 native trial, deployment or owner acceptance.
 
 ## Decision
@@ -29,3 +31,14 @@ R29's scoped clip-family trial and release evidence are historical context in [A
 ## Playback readiness follow-up — 11 November 2026
 
 Assigning the saved native position can leave the element seeking after the encoded data and decoder are ready. New-start readiness now also requires the actual active element not to be seeking; the adaptive candidate boundary uses the same requirement. An exact renderer and local-room-owner-fenced seek transition notifies the existing Programme selection path, with a heartbeat fallback for a missed event. Paused intent, genuine autoplay blocks and the existing audibility/ownership checks remain authoritative. Deterministic source checks reproduced the earlier premature start. Two controlled browser trials remain failed; the second recorded a playback preflight refusal but did not capture which native condition failed, so this source finding is not retrospective proof of its cause. Fresh native qualification remains required.
+
+
+## R30 release identity and cold-restore reserve correction — 11 November 2026
+
+R30 merged in PR #128 as `f151404ab24579f9473130bc37ceefe8b2f2f31e` and was published through the existing AWS coordinator/functions and GitHub Pages frontend. The recorded application SHA-256 is `4c2727fd7f1b3dd69ea8f50d2ad51b26d6fa3010753410304db9674548361258`; both function packages used ZIP SHA-256 `110f1ee70604f07e41a9403322b90a689e65143e34123238a9f6e02bf4c58e0d`; Pages commit is `b38846206c25bacb0a2dfe14bb55abd068eb5da9`. Provider readback and 27 public assets, including five fonts, were verified. A later readback still matched the R30 public index and application. This supersedes the earlier not-deployed status; publication does not qualify the whole audio-and-clips experience.
+
+A subsequent controlled two-context application baseline restored the correct source identity and saved cursor after the viewer page closed and reopened, but resumed with less than half a second of verified audio ahead. It failed its declared advance target. The observation does not establish how reception would have behaved after the trial stopped. Source inspection and modeled signed-history checks independently identified a cold-import readiness path which bypassed the normal starting reserve. The earlier source-audio/clip/return observations were scoped generated-content results, not a passing whole trial, physical hearing or separate-network acceptance.
+
+A running cold restore must keep its saved cursor, continue authorised reception and repair, and withhold native start and advertised readiness until the normal contiguous verified starting reserve is present. Decoder readiness alone is insufficient. Apply the same gate to both direct legacy and adaptive retained-audio callers, so an early rejected start does not strand the Programme controller in a blocked state. A complete, normally ended short tail may still play below that reserve. A signed source error remains an error, retains the known bytes/cursor, and must not acquire the normal-ended exemption or be presented as successful completion.
+
+The correction does not change storage, object, expiry, authority or network limits. Its source tests, final candidate build, actual application trial and release require their own evidence. Older failures remain failed; the cold-import source finding is not proof of every historical failure's cause. The same-context page-reopen test is distinct from a complete browser restart, automatic network recovery, physical devices, full-event endurance and owner acceptance.

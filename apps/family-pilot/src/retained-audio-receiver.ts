@@ -358,8 +358,8 @@ export function createRetainedAudioReceiver(options: Options) {
                 !closed && generation === fence && ownerCurrent()});
             if (closed || generation !== fence) throw Error('Archive receiver superseded');
             requestedInitial = true;
-            phase = result.ended ? 'ended' : 'awaiting-head';
-            detail = '';
+            phase = result.terminalError ? 'error' : result.completed ? 'ended' : 'awaiting-head';
+            detail = result.terminalError ? 'Saved source audio ended with an error' : '';
             return result;
         } finally {
             if (flight === claimed) flight = undefined;

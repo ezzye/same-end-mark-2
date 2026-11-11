@@ -41,7 +41,7 @@ type Admission =
     | {ok: true; lease: number; reservedBytes: number}
     | {ok: false; reason: 'unavailable' | 'unknown-budget' | 'insufficient-space' | 'already-reserved'};
 export type ArchiveWindowInput = {records: readonly ArchiveRecord[]; objects: readonly ArchiveObject[]; cursor?: number; localOwnerCurrent: () => boolean};
-export type ArchiveWindowResult = {recordingId:string; epochId:string; profile:VerifiedAudioView['profile']; cursor:number|null; receivedEdge:number; ended:boolean};
+export type ArchiveWindowResult = {recordingId:string; epochId:string; profile:VerifiedAudioView['profile']; cursor:number|null; receivedEdge:number; ended:boolean; completed:boolean; terminalError:boolean};
 type Identity = Pick<VerifiedAudioView, 'recordingId' | 'epochId' | 'profile' | 'map' | 'init'>;
 
 const MAX_HEAD_BYTES = 4096;
@@ -517,8 +517,8 @@ export function createRetainedProgrammeAudio(options: Options) {
             if (initial) {cursor=selectedCursor;currentExpiry=0;currentState='running';lastWindow=[];}
             archivePolicy ??= base.policy;
             if (final && !archiveFinal) archiveFinal=final;
-            if (completed) {terminal=true;currentState='ended';headTail={...final!.descriptor!};}
-            return {recordingId:fixed.recordingId,epochId:fixed.epochId,profile:fixed.profile,cursor:cursor??null,receivedEdge:end,ended:completed && cursor===end};
+            if (completed) {terminal=true;currentState=final!.state;headTail={...final!.descriptor!};}
+            return {recordingId:fixed.recordingId,epochId:fixed.epochId,profile:fixed.profile,cursor:cursor??null,receivedEdge:end,ended:completed && final!.state==='ended' && cursor===end,completed:completed && final!.state==='ended',terminalError:completed && final!.state==='error'};
         } finally { archivePending=false; if (temp) options.sharedBudget!.close(temp); }
     }
 
