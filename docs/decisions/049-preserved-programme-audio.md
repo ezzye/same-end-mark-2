@@ -562,3 +562,15 @@ The corrected models cover clip takeover, continued reception while the heard
 cursor is held, exact source return, candidate leases and refusal without
 pausing when joint capacity is insufficient. Native rendering is modeled in
 those tests; the earlier actual trial remains failed pending a fresh run.
+
+
+### Local drain does not waive clip retention
+
+The app waives a clip reservation only after verified receive end, native end
+and exact confirmation that the final source edge has been heard. A local
+rendition drain also has an ended native player, but can still have unheard
+audio in the other slot. It therefore keeps the reservation requirement, as
+does a source-end announcement whose final bytes have not yet been heard.
+The actual preserved-live getter is exercised through its parsed TypeScript
+body and the real terminal predicate; missing-after-seen protection and the
+never-retained legacy case remain distinct.

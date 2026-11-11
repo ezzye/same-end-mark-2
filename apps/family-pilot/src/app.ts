@@ -392,7 +392,7 @@ const programme=createProgrammePlayback({ports:{
  // Legacy rooms have no retained ledger to commit or reserve. Once a retained
  // source has appeared, its protection persists until the room is left.
  if(!retainedAudio&&!retainedSourceSeen)return undefined;
- return {requiresReservation:()=>retainedAudio?retainedAudio.status().playback.phase!=='ended':retainedSourceSeen,pauseCommitted:()=>retainedAudio?.pauseCommitted()??false,previewReservation:(e:PreservedEnvelope)=>retainedAudio?.previewReservation(e)??{ok:false as const},reserve:(e:PreservedEnvelope)=>retainedAudio?.reserve(e)??{ok:false as const}};
+ return {requiresReservation:()=>retainedAudio?!retainedTerminalConsumed(retainedAudio.status()):retainedSourceSeen,pauseCommitted:()=>retainedAudio?.pauseCommitted()??false,previewReservation:(e:PreservedEnvelope)=>retainedAudio?.previewReservation(e)??{ok:false as const},reserve:(e:PreservedEnvelope)=>retainedAudio?.reserve(e)??{ok:false as const}};
 },changed:()=>renderProgramme(),automaticAudioBlocked:recoverBlockedAutomaticSound});
 timelineView.setProgrammeTime((kind,id)=>{
  const ref=programmePositions.get(kind,id),status=activeViewer()?.status();
