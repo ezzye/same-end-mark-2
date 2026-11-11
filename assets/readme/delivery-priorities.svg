@@ -1,1 +1,30 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="540" viewBox="0 0 1200 540" role="img"><title>Delivery priority: live audio, then delayed video clips, then extra context</title><rect width="1200" height="540" rx="24" fill="#0b251d"/><style>text{font-family:Arial,sans-serif;fill:#f3f3e7}.muted{fill:#afc9ba}.mint{fill:#8de6b0}.big{font-size:48px;font-weight:700}.h{font-size:27px;font-weight:700}.p{font-size:21px}.s{font-size:18px}</style><text x="48" y="60" class="h">A narrower connection can still carry the experience</text><text x="48" y="99" class="p muted">Product priority — timings below illustrate the idea, not a measured guarantee.</text><text x="48" y="164" class="p">1 · Live audio</text><rect x="270" y="132" width="880" height="48" rx="8" fill="#21794e"/><text x="294" y="163" class="p">Keep the continuous sound flowing</text><text x="48" y="237" class="p">2 · Video clips</text><rect x="310" y="204" width="196" height="50" rx="8" fill="#315a97"/><text x="332" y="237" class="p">Earlier moment</text><rect x="595" y="204" width="196" height="50" rx="8" fill="#315a97"/><text x="617" y="237" class="p">Earlier moment</text><rect x="880" y="204" width="196" height="50" rx="8" fill="#315a97"/><text x="902" y="237" class="p">Earlier moment</text><text x="272" y="292" class="s muted">Clips can arrive later; a narrow pipe need not carry live full video.</text><text x="48" y="354" class="p">3 · Spare capacity</text><rect x="270" y="321" width="880" height="50" rx="8" fill="#465441"/><text x="294" y="354" class="p">Pictures · transcripts · optional commentary</text><path d="M48 405H1150" stroke="#547162"/><text x="48" y="448" class="p mint">With enough bandwidth: continuous video can replace audio-only delivery.</text><text x="48" y="483" class="s muted">That seamless upgrade is a goal. The alpha uses live audio and automatic clips;</text><text x="48" y="508" class="s muted">its current heuristics do not yet guarantee this complete priority order.</text></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="670" viewBox="0 0 1200 670" role="img">
+<title>Receive source audio, watch a sounding clip, then resume saved source sound</title>
+<desc>Audio delivery has priority. On the retained-audio path, source reception continues while a clip plays its own sound; the saved listening position resumes afterwards. Enrichment and seamless continuous video retain separate goal and qualification limits.</desc>
+<rect width="1200" height="670" rx="24" fill="#0b251d"/>
+<style>text{font-family:Arial,sans-serif;fill:#f3f3e7}.muted{fill:#afc9ba}.mint{fill:#8de6b0}.h{font-size:27px;font-weight:700}.p{font-size:21px}.s{font-size:18px}</style>
+<text x="48" y="56" class="h">Receive the event. Keep your listening place.</text>
+<text x="48" y="92" class="p muted">Retained-audio path · illustrative timing, not measured continuity or capacity.</text>
+<text x="48" y="151" class="p">1 · Audio delivery</text>
+<rect x="270" y="120" width="880" height="50" rx="8" fill="#21794e"/>
+<text x="294" y="152" class="p">Keep receiving source sound into a bounded buffer</text>
+<text x="48" y="221" class="p">2 · What you hear</text>
+<rect x="270" y="193" width="270" height="68" rx="8" fill="#21794e"/>
+<text x="290" y="222" class="p">Source sound</text><text x="290" y="247" class="s">Listen at normal speed</text>
+<rect x="566" y="193" width="280" height="68" rx="8" fill="#315a97"/>
+<text x="586" y="222" class="p">Clip picture + sound</text><text x="586" y="247" class="s">Hold the source cursor</text>
+<rect x="872" y="193" width="278" height="68" rx="8" fill="#21794e"/>
+<text x="892" y="222" class="p">Source sound resumes</text><text x="892" y="247" class="s">From the saved position</text>
+<path d="M540 226h26m280 0h26" stroke="#8de6b0" stroke-width="3"/>
+<text x="270" y="298" class="s muted">A playable clip borrows the output; reception continues. One soundtrack at a time.</text>
+<text x="270" y="327" class="s muted">Repeated highlights add delay. Pause, mute and finite retention still apply.</text>
+<text x="48" y="393" class="p">3 · Spare capacity</text>
+<rect x="270" y="362" width="880" height="50" rx="8" fill="#465441"/>
+<text x="294" y="394" class="p">Pictures · transcripts · optional commentary</text>
+<path d="M48 450H1150" stroke="#547162"/>
+<text x="48" y="490" class="p mint">Released steps: optional smaller video copies and supported AAC quality selection.</text>
+<text x="48" y="530" class="p">Goal: sustainable continuous video in the same room, with conservative fallback.</text>
+<text x="48" y="572" class="s muted">Current heuristics do not guarantee the complete shared-capacity hierarchy.</text>
+<text x="48" y="603" class="s muted">Nearly continuous listening allows brief interruptions; physical listening and full events remain unqualified.</text>
+<text x="48" y="634" class="s muted">Older playback paths may return near the latest playable sound rather than a saved position.</text>
+</svg>

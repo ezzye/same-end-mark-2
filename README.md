@@ -1,10 +1,10 @@
 # Same End Mark 2 — alpha
 
-![Same End alpha: continuous sound, delayed video moments and a private group](assets/readme/alpha-overview.svg)
+![Same End alpha: buffered source sound, delayed video moments and a private group](assets/readme/alpha-overview.svg)
 
 **Share the experience of a live browser tab with people you want beside you, even when a full video stream is too much for the connection.**
 
-Same End is moving from controlled testing into an **invitation-based alpha** at **[www.sameend.com](https://www.sameend.com/)**. It brings shared live sound, short video moments, pictures, transcripts, optional AI commentary and group chat into one private browser room.
+Same End is moving from controlled testing into an **invitation-based alpha** at **[www.sameend.com](https://www.sameend.com/)**. It brings buffered source sound, short video moments with their own sound, pictures, transcripts, optional AI commentary and group chat into one private browser room.
 
 Football is the first focus. The wider aim is to help friends, family, colleagues and people with shared interests experience live content together across different devices and connections.
 
@@ -16,7 +16,7 @@ Football is the first focus. The wider aim is to help friends, family, colleague
 
 A live event is more enjoyable when you can react to it together. A conventional shared video stream can be demanding on the sharer's upload and each viewer's connection. Same End explores a different experience: **keep the shared sound going, deliver video clips next, and add pictures and words when capacity remains.**
 
-- **Stay involved on a constrained connection.** Continuous audio provides the thread of the event, with lighter pictures and words alongside it.
+- **Stay involved on a constrained connection.** Nearly continuous buffered audio provides the thread of the event. Highlights can play their own sound, then return to the source position you left.
 - **See the moments that matter.** Automatically generated clips bring earlier action into the stream without asking the sharer to edit each one.
 - **Share the reaction.** Chat sits beside the programme moments, rather than in a separate conversation.
 - **Join through a browser.** Viewers use a private invitation on a phone or computer; there is no companion app to install.
@@ -28,7 +28,7 @@ It is especially worth trying with a small group whose connections differ. The a
 
 ![Two actual alpha screenshots: a football replay card and clip playback controls](assets/readme/alpha-screenshots.jpg)
 
-*Actual app screenshots from recorded trials: an archived football fixture in the 6 November replay UI (left), and generated test media in the 7 November playback UI (right). These are not a live room, a new match or a device-compatibility claim. Magenta areas in the test image conceal run-specific text. The replay image predates the latest live-audio controls.*
+*Actual app screenshots from recorded trials: an archived football fixture in the 6 November replay UI (left), and generated test media in the 7 November playback UI (right). These are not a live room, a new match or a device-compatibility claim. Magenta areas in the test image conceal run-specific text. Both images predate the 11 November buffered-sound controls and saved-position return.*
 
 ### Comment beside the action
 
@@ -36,34 +36,36 @@ It is especially worth trying with a small group whose connections differ. The a
 
 ![Live narrow layout: the message composer is above Your stream](assets/readme/persistent-chat-mobile.jpg)
 
-*Public-site verification on 8 November 2026 with synthetic messages in an unlisted two-tab room. The desktop editor sticks to the left of the stream; narrower layouts put it above **Your stream**. The same fields retain the draft, name and cursor across arrivals and resizing. The mobile image shows the initial in-flow position; pinned reading was checked separately. These are browser viewport checks, not physical-phone or programme-playback acceptance. See [ADR-044](docs/decisions/044-persistent-room-composer.md) and the [release record](docs/room-composer-release-2026-11-08.md).*
+*Public-site verification on 8 November 2026 with synthetic messages in an unlisted two-tab room. The desktop editor sticks to the left of the stream; narrower layouts put it above **Your stream**. The same fields retain the draft, name and cursor across arrivals and resizing. The mobile image shows the initial in-flow position; pinned reading was checked separately. These are historical browser viewport checks, not physical-phone or programme-playback acceptance; their sound controls predate the 11 November update. See [ADR-044](docs/decisions/044-persistent-room-composer.md) and the [release record](docs/room-composer-release-2026-11-08.md).*
 
 ## Audio first, video clips next
 
-![Priority diagram: continuous audio, then delayed video clips, then additional context; continuous video is the higher-bandwidth goal](assets/readme/delivery-priorities.svg)
+![Delivery and listening diagram: receive source audio, hold its listening position for a sounding clip, then resume; enrichment and continuous-video goals](assets/readme/delivery-priorities.svg)
 
-**Continuous audio is the foundation. Delayed VIDEO CLIPS are the next priority alongside that audio.** Pictures, transcripts and commentary add context after those priorities. Earlier video clips play muted alongside available live audio. Explicitly choosing a sound-only clip changes what you hear; **Back to live** returns to current received sound. With enough capacity, the product goal is continuous video instead of audio-only delivery. The diagram describes that priority and goal; the alpha's current delivery heuristics do not yet enforce the complete hierarchy.
+**Source audio is the foundation; delayed VIDEO CLIPS are the next delivery priority.** The current retained-audio path keeps receiving source sound while a playable highlight takes over with its own recorded sound. At takeover, the source listening position is saved and paused. When the clip ends or stops, eligible source playback resumes from that saved position at normal speed. Repeated highlights therefore add delay rather than deliberately skipping unheard source audio. Only one soundtrack owns the output; mute and deliberate pause remain authoritative.
 
-**Smaller video clips are now a released first step.** The sharer's laptop can prepare one optional 320×180, 15 fps copy when it saves bytes. Each viewer automatically chooses an available original or smaller copy using achieved transfer performance; both belong to one moment. AAC audio is copied unchanged. Lower-bitrate live audio, seamless continuous-video switching and the complete shared-capacity hierarchy remain goals. See the [9 November release evidence](https://github.com/ezzye/same-end-mark-2/pull/121) alongside the [goal and acceptance ledger](docs/decisions/041-audio-first-goal-pyramid.md).
+This is nearly continuous buffered listening, with brief planned or network interruptions, not a guarantee of an uninterrupted waveform. **Back to sound** returns to the saved position when available; a legacy path may instead return near the latest playable sound and jump ahead. Pictures, transcripts and commentary remain lower delivery priorities. Seamless promotion to continuous video and enforcement of the complete shared-capacity hierarchy remain goals.
+
+**Smaller video clips are now a released first step.** The sharer's laptop can prepare one optional 320×180, 15 fps copy when it saves bytes. Each viewer automatically chooses an available original or smaller copy using achieved transfer performance; both belong to one moment. The smaller video copy keeps its AAC packets unchanged. Separately, supported source-audio paths now offer automatic selection between AAC 96 kbit/s and AAC 48 kbit/s mono using verified delivery and playback health. This is a released step towards smaller media before withholding it, not completion of the full bandwidth hierarchy. See the [9 November release evidence](https://github.com/ezzye/same-end-mark-2/pull/121) alongside the [goal and acceptance ledger](docs/decisions/041-audio-first-goal-pyramid.md).
 
 ## What the alpha does
 
 | Feature | How it helps |
 | --- | --- |
-| Continuous peer-to-peer live audio | Keeps a shared account of what is happening while optional video transfers wait. |
+| Buffered peer-to-peer source audio with supported AAC quality selection | Keeps receiving while highlights play, with local selection of supported 96 kbit/s or 48 kbit/s mono audio. |
 | Automatic short video clips and optional smaller copies | Adds moving pictures without continuous full-video delivery; automatic per-viewer selection can use a smaller verified copy when available. |
 | Pictures and sound-only versions of clips | Offers lighter ways to follow a moment when video is slow or unwanted. |
 | Automatic English transcription on the sharer's laptop | Gives viewers a readable account; programme audio is not uploaded to a speech service. Recognition can mishear names, scores and context. |
 | Optional DeepSeek commentary and clip descriptions | Turns supplied transcript text into labelled context. These are fallible text-based summaries, not independently verified observations of the game. |
 | A single automatically following room stream | Brings words, media and chat together; reading, typing and explicit pause retain control. |
-| Exclusive sound ownership and **Back to live** | Earlier video remains muted beside live sound; choosing a sound-only clip temporarily changes the soundtrack. Manual selections and pause remain explicit. |
+| Exclusive sound ownership and saved-position return | A playable highlight can use its recorded sound, then return to retained source audio where you left it. Global sound controls, manual choices and pause remain explicit. |
 | Photographic homepage and private-room directory | A shared broadcast design makes sharing, creating an unlisted room and sending its link the primary flow. Listed rooms require host approval; atmosphere photos are not programme previews. |
 | Peer forwarding and bounded recovery | Willing viewers can help supply media; reconnect attempts and bounded retained clip progress can recover some interrupted transfers. Forwarding uses their upload. |
 | Optional temporary browser clip copies | Can keep retained clips available locally for longer, within expiry and storage limits. This is not a permanent archive. |
 
 The default experience creates moments automatically; nobody needs to act as a central editor. Optional score and note controls are available, but scores are not automatically verified.
 
-**The direction is audio first, with richer media as capacity allows.** The released alpha combines live audio with automatically delivered clips, pictures and text. Seamless automatic switching to continuous full video, perfect event selection and a fully autonomous football director are not completed features. The separate live screen/audio pilot remains documented in the [implementation guide](apps/family-pilot/README.md).
+**The direction is audio first, with richer media as capacity allows.** The released alpha combines buffered audio with automatically delivered clips, pictures and text. Seamless automatic switching to continuous full video, perfect event selection and a fully autonomous football director are not completed features. The separate live screen/audio pilot remains documented in the [implementation guide](apps/family-pilot/README.md).
 
 ## Try the alpha with a friend
 
@@ -71,7 +73,7 @@ The default experience creates moments automatically; nobody needs to act as a c
 2. **Sharers: use a laptop.** Choose **Share a tab and create private room** in desktop Chrome or Edge, review the transcription/AI choices and enable the tab’s sound-sharing option. Or choose **Create a room without sharing yet**. These public-site controls do not require a private hosting shortcut; operator setup for restricted deployments is covered separately in the [implementation guide](apps/family-pilot/README.md). Keep the sharing laptop awake and this page open.
 3. **Invite a small group privately.** Use **Copy private room link** in the host controls. The room starts unlisted. Optionally list it and approve individual requests. The current pilot limit is eight participants including the sharer; anyone holding a valid invitation can join until it expires.
 4. **Viewers: open the invitation.** A complete invitation goes straight into the room’s shared feed, with a tuning-in screen while connecting. Use the sound/play control when the browser requires it. Give capture, transcription and peer transfers time to prepare.
-5. **Let the stream run.** Watch available clips, read the words and try chat. Scroll to read earlier moments, pause when wanted, and use **Latest** or **Back to live** for their respective navigation and playback actions.
+5. **Let the stream run.** Watch available clips, read the words and try chat. **Enable sound** / **Mute sound** apply to the whole stream. Use **Latest** for stream navigation and **Back to sound** for the displayed sound-return behaviour; after the source ends the label can become **Back to final sound** or **Back to stream**. Reading, manual choices and deliberate pause retain control.
 6. **Tell us what happened.** A useful first trial is 10–15 minutes, ideally with one person on another household connection. Please report successful experiences too.
 
 Share only content you are entitled to share. Browser capture does not bypass protected content or grant redistribution rights.
@@ -86,7 +88,7 @@ The working application lives in [`apps/family-pilot`](apps/family-pilot/README.
 
 ### Capture and prepare at the edge
 
-The sharer's browser captures a user-selected tab/screen through browser permission controls. It encodes H.264 video and AAC audio into fragmented MP4. A bounded local recording supplies selected clips, derived pictures and sound-only clips; a separate audio lane carries continuous shared sound.
+The sharer's browser captures a user-selected tab/screen through browser permission controls. It encodes H.264 video and AAC audio into fragmented MP4. A bounded local recording supplies selected clips, derived pictures and sound-only clips; a separate peer-audio path carries source sound and can supply supported AAC renditions. The viewer's bounded retained-audio store separates reception from the position already heard.
 
 English speech recognition runs locally on the sharer's laptop. Its model download is approximately 31 MB and uses additional processing and memory. Transcription and optional AI features are enabled by default with disclosure and opt-outs before sharing. When enabled, the DeepSeek gateway receives transcript text for commentary and sampled clip descriptions; it does not receive programme audio, video, pictures or chat.
 
@@ -106,7 +108,9 @@ The sharer can prepare a separately signed smaller clip in a bounded local worke
 
 A session-local sender scheduler gives live audio, control and chat priority before optional object data is handed to WebRTC. Audio-health checks can also hold automatic optional-media requests. These measures cannot pre-empt bytes already in the network, measure spare broadband capacity or guarantee uninterrupted sound. All peer lanes still share the actual connection.
 
-The player separately manages live sound, video clips and sound-only clips. Downloading a clip does not take over the sound. Reading, typing, manual choices and pause are preserved across new arrivals; bounded recovery tries to restore useful paths. A connected coordinator or received metadata is not treated as proof of decoded pictures or audible sound.
+The player separately manages source sound, video clips and sound-only clips. Downloading or preparing a clip does not take over sound. A sounding clip must start successfully and reserve retention headroom before holding the source cursor and borrowing the output. Retained source audio resumes at its saved position when available; native playback progress is required before the interface describes sound as playing. A new source or recovery that would discard unheard saved audio requires an explicit viewer choice.
+
+Same-room recovery preserves retained audio and intent. Its bounded network retries can renew after a completed, remotely verified current-room audio transfer; cache-only or partial transfers do not renew them. Reading, typing, manual choices and pause remain separate from connection state. A connected coordinator or received metadata is not proof of decoded pictures or audible sound.
 
 ## Alpha limits worth knowing
 
@@ -115,8 +119,8 @@ The player separately manages live sound, video clips and sound-only clips. Down
 - **AI and transcription make mistakes.** A misheard score or name can propagate into commentary. Automatic selection can miss an event or choose an unhelpful moment. AI is labelled and optional.
 - **This is not exact watch-together synchronisation.** Received sound, an earlier clip, broadcast delay, sharing time and the match clock are different things.
 - **Data and battery still matter.** Audio, media downloads, retries, model preparation and optional forwarding consume resources. Preparing smaller clips adds work on the sharer's laptop; availability and savings vary. Delivery allowances are not a mobile-data cap.
-- **Persistence is limited.** Automatic operation while the room is active does not imply an always-on service or permanent match history.
-- **Real-world acceptance is still open.** The 9 November adaptive-clip release adds scoped generated-media and public-service evidence on one Mac. Its matched 9-minute-40-second constrained-path comparison completed eight original clips; it selected no smaller copies and does not establish sustained compression savings. Separate-home networks, physical-device breadth, physical listening, screen readers, full-match stability and large audiences remain unqualified.
+- **Persistence is limited.** Saved audio has finite memory, entry and duration bounds. Repeated highlights increase delay and retained backlog; this is not unlimited rewind, reload persistence or a permanent match history.
+- **Real-world acceptance is still open.** The 11 November buffered-audio release adds scoped same-Mac native playback and deployed protocol/static checks; publication did not include a new production-browser capture/media trial. The earlier 9 November adaptive-clip release supplied generated-media and public-service evidence on one Mac. Its matched 9-minute-40-second constrained-path comparison completed eight original clips; it selected no smaller copies and does not establish sustained compression savings. Separate-home networks, physical-device breadth, physical listening, screen readers, full-match stability and large audiences remain unqualified.
 
 See the [released audio foundation](docs/decisions/037-audio-now-timeline.md), [automatic-viewing release record](docs/decisions/039-lean-back-media.md) and [card-stream release evidence](docs/card-stream-release-2026-11-06.md) for what was actually checked. [Transcript-led event selection](docs/decisions/038-transcript-led-moments.md) is separate candidate work, not a released capability.
 
@@ -216,3 +220,12 @@ PR [#121](https://github.com/ezzye/same-end-mark-2/pull/121), merged on 9 Novemb
 Seventeen fresh local browser entries passed their recorded scopes. A short two-viewer synthetic trial separately verified smaller-copy peer delivery; the longer matched constrained-path comparison used originals only. The public generated-media trial covered anonymous tab sharing and room creation, listing, invitation request, refusal before approval, host approval and joining, moving peer video, decoded live tone during the sampled video interval, natural clip end and chat. Earlier failed trials remain retained. ASR/AI were disabled and provider requests blocked; the phone-sized video was in view after a recorded scroll. These observations do not establish unattended unscrolled following, human hearing, physical phones, separate networks, real-football quality or a whole match.
 
 PR [#122](https://github.com/ezzye/same-end-mark-2/pull/122), merged on 10 November, subsequently permits generated capture workers in the application security policy. Its [Pages publication](https://github.com/ezzye/same-end/commit/c5e540ac6e63c6ff9e70747350946adf9c07e734) retains the same application and rendition-worker bytes. Public HTML and those executable assets matched the current manifest on 10 November; that static readback is separate from a new capture/playback trial.
+
+
+### Buffered sound, sounding clips and audio recovery — 11 November
+
+PR [#123](https://github.com/ezzye/same-end-mark-2/pull/123) released retained source audio, sounding highlights with saved-position return, supported automatic AAC quality selection and bounded recovery improvements. PR [#124](https://github.com/ezzye/same-end-mark-2/pull/124) then corrected the sound-state and return-control wording. Source `899c01b5c4aa9ce52fc7afa3c7ad388f28d31719` is published through [Pages commit `7e64a0a`](https://github.com/ezzye/same-end/commit/7e64a0ad62ee8ff742d43dc6dc58388c68f75530); the release records distinguish AWS/package checks, Pages checkout evidence and exact public assets. Public HTML and application bytes matched the manifest on 11 November.
+
+The reviewed current-source same-Mac trial completed two automatic 30-second sounding clips, held/resumed source positions and accumulated delay. Separate paused and listening cases exercised eight-second coordinator interruptions and recovery. An earlier focused trial observed AAC48 → AAC96 → AAC48 handovers; it retains its earlier source scope. Publication separately passed twelve coordinator protocol checks, including public creation, listing, refusal before approval and approved joining. None of these observations establishes physical hearing, a lossless waveform, every-network recovery, physical-family-device support or full-match endurance.
+
+The [retained-audio design](docs/decisions/049-preserved-programme-audio.md), [history-repair design](docs/decisions/050-audio-history-repair.md) and superseding section of the [goal ledger](docs/decisions/041-audio-first-goal-pyramid.md) retain earlier candidate stages and failed experiments. Use the merged PR release records for subsequent publication and qualification scope. The broader director, match-context and continuous-video goals remain open.
