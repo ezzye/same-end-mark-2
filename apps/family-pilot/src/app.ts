@@ -343,7 +343,7 @@ function acceptRetainedHead(head: any, profile: 'legacy' | 'aac96' | 'aac48mono'
    if (token !== undefined) programme.expirePreservedClip(token);
   };
   if (profile !== 'legacy' && audioPolicy?.settings.enabled) {
-   adaptiveRetainedAudio = createAdaptiveRetainedAudio({roomId, sourceKey, initialProfile: profile,
+   adaptiveRetainedAudio = createAdaptiveRetainedAudio({roomId, sourceKey, initialProfile: profile, diagnostics: config.testMode ? {elements: [{element: liveAudio, id: 'programme-live-audio'}, {element: alternateLiveAudio, id: 'programme-live-audio-alternate'}]} : undefined,
     primaryElement: liveAudio,
     alternateElement: () => activeAudio() === liveAudio ? alternateLiveAudio : liveAudio,
     makeBridge: createRetainedProgrammeAudioBridge, transport: retainedTransport(room, generation, socket),

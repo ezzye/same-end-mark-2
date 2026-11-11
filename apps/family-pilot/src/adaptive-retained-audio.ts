@@ -42,6 +42,7 @@ type Options = {
     now?: () => number;
     monotonicNow?: () => number;
     sourceEnvelope: NonNullable<BridgeOptions['sourceEnvelope']>;
+    diagnostics?: {elements: readonly {element: HTMLAudioElement; id: string}[]};
 };
 /** Private two-slot coordinator for retained programme audio. */
 export function createAdaptiveRetainedAudio(options: Options) {
@@ -58,6 +59,15 @@ export function createAdaptiveRetainedAudio(options: Options) {
     let failedOldRecovery = false, failedOldEdge: number | null = null;
     let cleanupOld: Slot | undefined;
     let failure: string | null = null;
+    let witnessSequence = 0;
+    let lastHandover: Readonly<{
+        sequence:number; generation:number; kind:'local-drain'|'failed-old-recovery';
+        fromProfile:Profile; toProfile:Profile; fromElementId:string|null; toElementId:string|null;
+        oldIdentity:Readonly<{recordingId:string;epochId:string;profile:string}>|null;
+        targetIdentity:Readonly<{recordingId:string;epochId:string;profile:string}>|null;
+        cursor:number|null; edge:number|null; boundary:number|null; sourceCurrentTime:number|null;
+        completion:string|null; nativeState:string|null; grantCheckPassed:true; acknowledged:boolean;
+    }> | undefined;
     const now = () => (options.now ?? Date.now)();
     const notify = () => { try {
         options.changed?.();
@@ -142,19 +152,21 @@ export function createAdaptiveRetainedAudio(options: Options) {
             deliver(candidate, signed);
         changed();
     }
-    function candidateReady() {
-        if (!candidate || boundary === undefined)
-            return false;
+    function candidateReadyStatus() {
+        if (!candidate || boundary === undefined) return undefined;
         const s = candidate.bridge.status(), p = s.playback;
         return !s.failed && s.begun && p.positioned && p.sourceCurrentTime === boundary &&
-            (p.phase === 'ready' || p.phase === 'paused') && !!p.native && p.native.buffered.length > 0;
+            (p.phase === 'ready' || p.phase === 'paused') && !!p.native && p.native.buffered.length > 0 ? s : undefined;
     }
-    function readyAtBoundary() {
-        const s = active.bridge.status();
-        return ((stage === 'draining' && s.playback.completion === 'local-drain' && s.receiver.ledger.cursor === boundary) ||
-            (stage === 'recovering' && failedOldRecovery && !!s.failed && s.receiver.ledger.cursor === boundary)) &&
-            candidateReady() && !leaseHeld;
+    function candidateReady() { return !!candidateReadyStatus(); }
+    function boundaryEvidence() {
+        const old = active.bridge.status();
+        if (!((stage === 'draining' && old.playback.completion === 'local-drain' && old.receiver.ledger.cursor === boundary) ||
+            (stage === 'recovering' && failedOldRecovery && !!old.failed && old.receiver.ledger.cursor === boundary))) return undefined;
+        const target = candidateReadyStatus();
+        return target && !leaseHeld ? {old, target} : undefined;
     }
+    function readyAtBoundary() { return !!boundaryEvidence(); }
     function requestProfile(profile: Profile) {
         if (!owner() || !network() || stage !== 'idle' || parked || profile === active.profile || !headroom())
             return false;
@@ -266,11 +278,29 @@ export function createAdaptiveRetainedAudio(options: Options) {
         }
     }
     async function commit() {
-        if (committing || !readyAtBoundary() || !candidate || !outputWanted || !grant())
+        if (committing) throw Error('Adaptive audio handoff unavailable');
+        const evidence = boundaryEvidence();
+        if (!evidence || !candidate || !outputWanted || !grant())
             throw Error('Adaptive audio handoff unavailable');
         committing = true;
         stage = 'committing';
         const token = generation, old = active, next = candidate;
+        if (!!options.diagnostics) {
+            const previous = evidence.old, target = evidence.target;
+            lastHandover = Object.freeze({
+                sequence: ++witnessSequence, generation: token,
+                kind: failedOldRecovery ? 'failed-old-recovery' : 'local-drain',
+                fromProfile: old.profile, toProfile: next.profile,
+                fromElementId: options.diagnostics.elements.find(item => item.element === old.element)?.id ?? null,
+                toElementId: options.diagnostics.elements.find(item => item.element === next.element)?.id ?? null,
+                oldIdentity: previous.identity ? Object.freeze({...previous.identity}) : null,
+                targetIdentity: target.identity ? Object.freeze({...target.identity}) : null,
+                cursor: previous.receiver.ledger.cursor, edge: previous.receiver.ledger.receivedEdge,
+                boundary: boundary ?? null, sourceCurrentTime: previous.playback.sourceCurrentTime,
+                completion: previous.playback.completion, nativeState: previous.playback.native?.state ?? null,
+                grantCheckPassed: true, acknowledged: false,
+            });
+        }
         transitionOld = old;
         try {
             if (!failedOldRecovery) old.bridge.setMuted(true);
@@ -281,6 +311,8 @@ export function createAdaptiveRetainedAudio(options: Options) {
             await next.bridge.play();
             if (token !== generation || !owner() || !outputWanted || !grant() || token !== generation || !owner())
                 throw Error('Profile change superseded');
+            if (!!options.diagnostics && lastHandover?.generation === token)
+                lastHandover = Object.freeze({...lastHandover, acknowledged: true});
             candidate = undefined;
             boundary = undefined;
             if (failedOldRecovery) {
@@ -310,6 +342,7 @@ export function createAdaptiveRetainedAudio(options: Options) {
             notify();
         }
         catch (error) {
+            if (lastHandover?.generation === token) lastHandover = undefined;
             // Restore the old slot before any recovery; the candidate ledger stays parked.
             if (token === generation && !closed) {
                 try {
@@ -646,5 +679,6 @@ export function createAdaptiveRetainedAudio(options: Options) {
         return { ...active.bridge.status(), adaptive: { stage, profile: active.profile, boundary, failure } };
     }
     return { updateHead, requestProfile, suspendTransport, rebindTransport, tick, setMuted, pause, play, pauseCommitted, previewReservation, reserve, status, programmeAvailability, programmeReceivedEdge, element: () => active.element,
-        qualityStatus: () => ({ stage, profile: active.profile, candidate: candidate?.profile ?? null, parked: parked?.profile ?? null, parkedEdge, boundary, failure, budget: pool.status() }), close, whenSettled };
+        qualityStatus: () => ({ stage, profile: active.profile, candidate: candidate?.profile ?? null, parked: parked?.profile ?? null, parkedEdge, boundary, failure, budget: pool.status(),
+            lastHandover: !!options.diagnostics && !closed && lastHandover?.generation === generation ? lastHandover : null }), close, whenSettled };
 }

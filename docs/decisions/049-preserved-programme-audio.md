@@ -589,3 +589,19 @@ discovers both renditions and prioritizes the active or candidate profile.
 Source tests exercise the actual application refresh function with the real
 room and a modeled peer. A new native run must verify this correction; earlier
 runs that completed playback but reported subscription errors remain failed.
+
+### Historical handover evidence in test mode
+
+The optional controller diagnostic records one frozen handover from the
+readiness snapshots already used by the sound-ownership guard. It adds no
+status, native clock, owner or grant reads. Fixed element labels are supplied
+by the app only in explicit test mode; production diagnostics stay disabled.
+Acknowledgement is recorded only after the existing target-play operation
+resolves and its generation, ownership and grant checks pass. Failed operations
+clear their record, and close or generation changes hide it.
+
+This is historical evidence of a control decision. It does not establish
+current ownership, waveform continuity or hearing. An independent observer
+must associate the exact recording, generation and elements with actual DOM
+end, rate and first-playing events. Modeled tests compare enabled and disabled
+call counts and handover order; native profile qualification remains separate.

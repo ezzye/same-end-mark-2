@@ -9,19 +9,19 @@ const pair=await crypto.subtle.generateKey({name:'Ed25519'},true,['sign','verify
 const key=Buffer.from(await crypto.subtle.exportKey('raw',pair.publicKey)).toString('base64url');
 const map={timescale:48000,movieTimescale:1000,editMediaTimeTicks:0,firstPtsTicks:0,firstCommonTicks:0,commonTimescale:48000};
 async function head(profile,epoch){return signAudioRenditionHead({type:'live-audio-rendition-head',version:2,roomId:'room',sourceKey:key,recordingId:'R'.repeat(43),epochId:epoch.repeat(43),profile,sequence:1,issuedAtMs:100000,expiresAtMs:115000,state:'running',map,init:[100,'1'.repeat(40),'2'.repeat(64)],media:[[1,0,48000,100,'3'.repeat(40),'4'.repeat(64)]]},pair.privateKey)}
-function fixture(){
- const slots=[],events=[];let grant=true,grantSource=()=>grant;
+function fixture(diagnostics=false){
+ const slots=[],events=[];let grant=true,grantSource=()=>grant,statusReads=0,ownerReads=0,grantReads=0;
  const element=()=>({muted:true,paused:true});
  function makeBridge(o){
   const candidate=o.startAtSourceSeconds!==undefined;
   const state={closed:false,suspended:false,receiveFenced:false,failed:null,begun:true,identity:{recordingId:'R'.repeat(43),epochId:(candidate?'B':'A').repeat(43),profile:o.profile},receiver:{ledger:{cursor:candidate?o.startAtSourceSeconds:0,receivedEdge:6,hasReservation:false}},playback:{phase:'ready',positioned:true,sourceCurrentTime:candidate?o.startAtSourceSeconds:0,native:{buffered:[[0,10]]},completion:null,localDrain:null}};
-  const b={status:()=>state,updateHead:()=>{},tick(){},async fenceReception(){state.receiveFenced=true;return {sequence:6}},beginLocalDrain(){events.push('drain');state.playback.localDrain={endSignalled:false}},pause(){o.element.paused=true;state.playback.phase='paused'},pauseCommitted:()=>o.element.paused,
+  const b={status:()=>{statusReads++;return state},updateHead:()=>{},tick(){},async fenceReception(){state.receiveFenced=true;return {sequence:6}},beginLocalDrain(){events.push('drain');state.playback.localDrain={endSignalled:false}},pause(){o.element.paused=true;state.playback.phase='paused'},pauseCommitted:()=>o.element.paused,
    setMuted(v){if(!v&&!o.canConsume())throw Error('grant');events.push(v?'mute':'unmute');o.element.muted=v},async play(){if(!o.canConsume()||o.element.muted)throw Error('grant');events.push('play');if(b.playGate)await b.playGate;if(!o.canConsume()||o.element.muted)throw Error('grant');o.element.paused=false;state.playback.phase='playing'},
    previewReservation:()=>({ok:true,reservedBytes:100}),reserve:()=>({ok:true,lease:{release:()=>true}}),async close(){if(b.closeGate)await b.closeGate;state.closed=true},async whenSettled(){return {verified:true}},resumeReception(){state.receiveFenced=false},async suspendTransport(){state.suspended=true;o.element.paused=true},rebindTransport(){state.suspended=false;state.receiveFenced=false},async restartReceptionAfterDrain(){state.suspended=false;state.receiveFenced=false;o.element.muted=true},async quiesceReception(){state.receiveFenced=true;return {verified:true,tail:{sequence:6},operationalError:null}}};
   slots.push({o,state,b});return b;
  }
- const primary=element();const c=createAdaptiveRetainedAudio({roomId:'room',sourceKey:key,initialProfile:'aac96',primaryElement:primary,alternateElement:element,makeBridge,ownerCurrent:()=>true,canConsumeProgramme:()=>grantSource(),now:()=>100001,sourceEnvelope:{maxBytesPerSecond:100,burstBytes:0,minFragmentSeconds:1},transport:{current:()=>true,requester:'viewer',fetch:async()=>new Uint8Array(),request:async()=>{},fetchHistory:async()=>new Uint8Array()},onReservationExhausted(){}});
- return {c,slots,events,grant:v=>grant=v,grantSource:fn=>grantSource=fn};
+ const primary=element(),alternate=element();const c=createAdaptiveRetainedAudio({diagnostics:diagnostics?{elements:[{element:primary,id:'primary'},{element:alternate,id:'alternate'}]}:undefined,roomId:'room',sourceKey:key,initialProfile:'aac96',primaryElement:primary,alternateElement:()=>alternate,makeBridge,ownerCurrent:()=>{ownerReads++;return true},canConsumeProgramme:()=>{grantReads++;return grantSource()},now:()=>100001,sourceEnvelope:{maxBytesPerSecond:100,burstBytes:0,minFragmentSeconds:1},transport:{current:()=>true,requester:'viewer',fetch:async()=>new Uint8Array(),request:async()=>{},fetchHistory:async()=>new Uint8Array()},onReservationExhausted(){}});
+ return {c,slots,events,reads:()=>({status:statusReads,owner:ownerReads,grant:grantReads}),grant:v=>grant=v,grantSource:fn=>grantSource=fn};
 }
 const turn=()=>new Promise(r=>setImmediate(r));
 test('prepared candidate waits for old local E then Programme play transfers sole grant',async()=>{
@@ -174,4 +174,20 @@ test('old failure with an empty candidate permits a fresh attempt at saved curso
   f.c.tick();await f.c.whenSettled();assert.equal(f.c.qualityStatus().stage,'idle');assert.equal(f.slots[1].state.closed,true);
   assert.equal(f.c.requestProfile('aac48mono'),true);await turn();assert.equal(f.slots[2].o.startAtSourceSeconds,0);
  }finally{await f.c.close()}
+});
+
+ test('diagnostic witness reuses readiness snapshots and never changes handoff calls',async()=>{
+ async function run(enabled){
+  const f=fixture(enabled);try{
+   f.c.updateHead('aac96',await head('aac96','A'));f.c.updateHead('aac48mono',await head('aac48mono','B'));f.c.setMuted(false);await f.c.play();
+   assert(f.c.requestProfile('aac48mono'));await turn();f.c.tick();
+   f.slots[0].state.receiver.ledger.cursor=6;f.slots[0].state.playback.phase='ended';f.slots[0].state.playback.completion='local-drain';f.slots[0].state.playback.native.state='ended';f.slots[0].state.playback.sourceCurrentTime=6;f.slots[0].o.element.paused=true;
+   let release;f.slots[1].b.playGate=new Promise(r=>release=r);const before=f.reads(), pending=f.c.play();await turn();
+   const pre=f.c.qualityStatus().lastHandover;release();await pending;const after=f.c.qualityStatus().lastHandover;
+   const end=f.reads();return {pre,after,reads:Object.fromEntries(Object.keys(end).map(k=>[k,end[k]-before[k]])),events:[...f.events],profile:f.c.qualityStatus().profile};
+  } finally{await f.c.close()}
+ }
+ const off=await run(false),on=await run(true);assert.equal(off.pre,null);assert.equal(off.after,null);assert.equal(on.pre.acknowledged,false);assert.equal(on.after.acknowledged,true);
+ assert.equal(on.pre.kind,'local-drain');assert.equal(on.pre.cursor,6);assert.equal(on.pre.boundary,6);assert.equal(on.pre.completion,'local-drain');assert.equal(on.pre.nativeState,'ended');assert.equal(on.pre.fromElementId,'primary');assert.equal(on.pre.toElementId,'alternate');assert.equal(on.pre.grantCheckPassed,true);
+ assert.deepEqual(on.reads,off.reads);assert.deepEqual(on.events,off.events);assert.equal(on.profile,off.profile);
 });
