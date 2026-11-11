@@ -25,7 +25,7 @@ test('actual retained-only app path supplies verified cost and requests an autom
  const adaptive={status:()=>bridgeState,qualityStatus:()=>({profile:'aac48mono',stage:'idle',candidate:null}),element:()=>({paused:false}),programmeAvailability:()=>({sourceId:'r',available:true,connected:true,decodable:true,startReady:true}),requestProfile:profile=>requests.push(profile)};
  const main={state:'running',map:{timescale:48000},init:[10],media:[[1,0,48000,12000]]};
  globalThis.__audioIntentWiring={retainedAudio:adaptive,adaptiveRetainedAudio:adaptive,retainedViewer:{status:()=>view},head:{state:'running'},
-  room:{currentHead:()=>undefined,currentRenditionHead:profile=>profile==='aac96'?main:{state:'running'},subscribe:(profiles,priority)=>subscriptions.push({profiles,priority})},
+  room:{isActive:()=>true,currentHead:()=>undefined,currentRenditionHead:profile=>profile==='aac96'?main:{state:'running'},subscribe:(profiles,priority)=>subscriptions.push({profiles,priority})},
   programme:{state,setLive(){}},viewer:{setAutomaticHeld(){}},
   policy:{settings:{enabled:true,initialProfile:'aac48mono'},choose:health=>(decisions.push(health),{profile:'aac96',reason:'measured-capacity',capacityBytesPerSecond:48000}),switched(){},resetPath(){}},
   delivery:{current:{setLiveAudio:input=>inputs.push(input),liveAudioHealth:()=>({critical:false}),resetLiveAudio(){}}}};
@@ -48,4 +48,48 @@ test('actual retained-only app path supplies verified cost and requests an autom
   assert.deepEqual(subscriptions.at(-1),{profiles:['aac96','aac48mono'],priority:['aac96']});
   assert.deepEqual(requests,['aac96'],'a pending handover cannot start another quality transaction');
  } finally {delete globalThis.__audioIntentWiring;}
+});
+
+test('actual app refresh skips a retired real room and immediately subscribes its live replacement', async () => {
+ const roomBundle=await build({entryPoints:['src/live-audio-room.ts'],bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'modeled-peer',setup(b){b.onResolve({filter:/\.\/peer-engine$/},()=>({path:'peer',namespace:'modeled'}));b.onLoad({filter:/.*/,namespace:'modeled'},()=>({contents:`export function isCleanPeerFetchAbort(){return false} export function createObjectPeerEngine(){return {connect:async()=>{},handleSignal:async()=>{},drop(){},closePeer(){},stats(){return {}},close(){}}}`,loader:'js'}));}}]});
+ const {createLiveAudioRoom}=await import('data:text/javascript;base64,'+Buffer.from(roomBundle.outputFiles[0].contents).toString('base64'));
+ const pair=await crypto.subtle.generateKey('Ed25519',true,['sign','verify']);
+ const sourceKey=Buffer.from(await crypto.subtle.exportKey('raw',pair.publicKey)).toString('base64url');
+ let current=true;const sent=[];
+ const makeRoom=()=>createLiveAudioRoom({selfId:'viewer',roomId:'room',sourceKey,iceServers:[],enableRenditions:true,current:()=>current,canForward:()=>false,send:(id,raw)=>(sent.push(JSON.parse(raw)),true)});
+ const makeContext=room=>{
+  const native={state:'playing',currentTime:1,buffered:[[0,7]]};
+  const view={recordingId:'r',sourceState:'running',bufferSeconds:6,stalled:false,positionExpired:false,joiningLatest:false,native,startReady:true,returnReady:true};
+  const status={failed:null,identity:{recordingId:'r',epochId:'e',profile:'aac48mono'},receiver:{phase:'awaiting-media',verifiedMediaObjects:1,verifiedPayloadBytesPerSecond:6500,lastVerifiedMonoMs:performance.now()},playback:{native}};
+  const adaptive={status:()=>status,qualityStatus:()=>({profile:'aac48mono',stage:'preparing',candidate:'aac96'}),element:()=>({paused:false}),programmeAvailability:()=>({sourceId:'r',available:true,connected:true,decodable:true,startReady:true}),requestProfile(){}};
+  return {retainedAudio:adaptive,adaptiveRetainedAudio:adaptive,retainedViewer:{status:()=>view},head:{state:'running'},room,
+   programme:{state:{intent:'live',owner:'live',pending:null,live:{available:true,decodable:true}},setLive(){}},viewer:{setAutomaticHeld(){}},
+   policy:{settings:{enabled:true,initialProfile:'aac48mono'},choose:()=>({profile:'aac48mono',reason:'test',capacityBytesPerSecond:null}),switched(){},resetPath(){}},
+   delivery:{current:{setLiveAudio(){},liveAudioHealth:()=>({critical:false}),resetLiveAudio(){}}}};
+ };
+ const first=makeRoom();
+ try {
+  first.ready('host');first.receive('host',JSON.stringify({type:'live-audio-hello',version:1}));
+  globalThis.__audioIntentWiring=makeContext(first);
+  const m=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].contents).toString('base64')+'#real-room');
+  m.syncProgrammeLive();
+  const subscriptions=()=>sent.filter(x=>x.type==='live-audio-rendition-subscribe');
+  assert.ok(subscriptions().length>0,'current room receives interests');
+  assert.deepEqual(subscriptions().at(-1).profiles,['aac96','aac48mono']);
+  assert.deepEqual(subscriptions().at(-1).priorityProfiles,['aac96']);
+  current=false;const before=sent.length;
+  assert.throws(()=>first.subscribe(['aac96']),/Invalid audio subscription/);
+  m.syncProgrammeLive();assert.equal(sent.length,before,'retired notifier does not send');
+  first.close();m.syncProgrammeLive();assert.equal(sent.length,before,'closed room notifier is harmless');
+  current=true;const replacement=makeRoom();
+  try {
+   replacement.ready('host');replacement.receive('host',JSON.stringify({type:'live-audio-hello',version:1}));
+   globalThis.__audioIntentWiring=makeContext(replacement);
+   const next=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].contents).toString('base64')+'#replacement-room');
+   next.syncProgrammeLive();
+   assert.deepEqual(subscriptions().at(-1).profiles,['aac96','aac48mono']);
+   assert.deepEqual(subscriptions().at(-1).priorityProfiles,['aac96']);
+   assert.throws(()=>replacement.subscribe(['invalid']),/Invalid audio subscription/);
+  } finally {replacement.close();}
+ } finally {first.close();delete globalThis.__audioIntentWiring;}
 });

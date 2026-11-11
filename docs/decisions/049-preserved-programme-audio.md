@@ -574,3 +574,18 @@ does a source-end announcement whose final bytes have not yet been heard.
 The actual preserved-live getter is exercised through its parsed TypeScript
 body and the real terminal predicate; missing-after-seen protection and the
 never-retained legacy case remain distinct.
+
+### Subscription refresh follows room transport ownership
+
+The room exposes its existing active predicate as `isActive()`. Retained audio
+notifications may still update Programme and playback state after the room's
+coordinator connection has become inactive. Those updates now skip transport
+subscription refreshes until there is an active room. Verified saved audio,
+the heard cursor and playback intent remain independent of that connection.
+
+The subscription method keeps its existing lifecycle and argument validation;
+there is no general catch or ignored error. A current replacement room still
+discovers both renditions and prioritizes the active or candidate profile.
+Source tests exercise the actual application refresh function with the real
+room and a modeled peer. A new native run must verify this correction; earlier
+runs that completed playback but reported subscription errors remain failed.

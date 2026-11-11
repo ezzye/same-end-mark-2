@@ -515,7 +515,7 @@ function syncProgrammeLive() {
    lastVerifiedMonoMs: retained.receiver.lastVerifiedMonoMs,
   } : modernDetails;
   if(retained?.failed&&quality&&['parked','idle'].includes(quality.stage)&&recording&&liveAudioRoom&&ws)offerRetainedSource(recording,liveAudioRoom,session,ws,'recovery');
-  if(quality&&liveAudioRoom&&audioPolicy?.settings.enabled)subscribeRetainedAudio(liveAudioRoom,audioPolicy.settings.initialProfile,quality);
+  if(quality&&liveAudioRoom?.isActive()&&audioPolicy?.settings.enabled)subscribeRetainedAudio(liveAudioRoom,audioPolicy.settings.initialProfile,quality);
   const at = performance.now();
   if (recording !== policyAudioEpoch) {
    policyAudioEpoch = recording;

@@ -654,6 +654,7 @@ export function createLiveAudioRoom(o: Options) {
         },
         /** The owned parent remains identifiable through primary finalization until replacement or close. */
         sourceCaptureId() { return active() && o.privateKey ? epoch || undefined : undefined; },
+        isActive() { return active(); },
         subscribe(profiles: AudioRenditionProfile[], priority: AudioRenditionProfile[] = profiles) {
             if (!active() || !o.enableRenditions || !Array.isArray(profiles) || profiles.length < 1 || profiles.length > 2 || Object.keys(profiles).length !== profiles.length || new Set(profiles).size !== profiles.length || profiles.some(p => p !== 'aac96' && p !== 'aac48mono') || !Array.isArray(priority) || priority.length < 1 || priority.length > 2 || Object.keys(priority).length !== priority.length || new Set(priority).size !== priority.length || priority.some(p => !profiles.includes(p))) throw Error('Invalid audio subscription');
             if (same(wantedProfiles, profiles) && same(priorityProfiles, priority)) return;
