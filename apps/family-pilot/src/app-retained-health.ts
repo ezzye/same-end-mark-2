@@ -64,3 +64,15 @@ export function retainedTerminalConsumed(status: {
         status.playback.native?.state==='ended' && typeof cursor==='number' && Number.isFinite(cursor) &&
         typeof edge==='number' && Number.isFinite(edge) && cursor===edge;
 }
+
+
+/** Select status evidence only for the exact source attached to this player. */
+export function retainedHeadForIdentity<T extends {epochId: string; recordingId?: string; profile?: string}>(
+    identity: {recordingId: string; epochId: string; profile: string} | null | undefined,
+    heads: (T | null | undefined)[],
+): T | undefined {
+    if (!identity) return undefined;
+    return heads.find((head): head is T => !!head && head.epochId === identity.epochId &&
+        (head.recordingId ?? head.epochId) === identity.recordingId &&
+        (head.profile ?? 'legacy') === identity.profile) ?? undefined;
+}

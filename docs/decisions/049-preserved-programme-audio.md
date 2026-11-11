@@ -494,3 +494,35 @@ viewer choice is required before intentionally discarding that saved backlog.
 The default application integration, that recovery choice and actual native
 handover qualification remain unfinished. These component tests model native
 rendering even when they use the real signed receiver, ledger and bridge.
+
+
+### Default app integration and explicit source choice
+
+The private-room app now routes both rendition heads through the adaptive
+controller, selects the configured smaller initial rendition with a bounded
+older-publisher fallback, and supplies verified retained payload cost to its
+existing delivery policy. Its two native elements share the same Programme
+intent and sound controls; inactive events cannot unmute or change global
+intent. Connection membership is installed before asynchronous audio rebind.
+Page teardown clears the controller, pending initial timer and source choice.
+
+The displayed reception frontier can span verified overlapping retained
+renditions, while native playable reserve and the active ledger remain separate.
+Source status requires the exact attached recording, epoch and profile; a new
+room head cannot relabel the saved audio. Long normal tail drains still permit
+properly reserved highlights. A separate bounded heartbeat drives transitions.
+
+A new source, a late transition from an older unbound legacy clock, or blocked
+failed-source recovery offers an explicit viewer choice. Existing audio is not
+discarded by the offer. The warning explains that confirming releases unheard
+saved commentary; fresh exact-source authority is checked before and after
+verified all-slot retirement, and activation preserves pause and sound intent.
+A current new-source offer takes priority over failed-old-source recovery.
+Repeated same-source updates do not invalidate a pending explicit confirmation.
+
+Source checks exercise the actual choice functions with real Programme control
+and modeled room/native boundaries. This default integration still requires
+actual native room qualification before release; source checks do not establish
+audible continuity, separate-network or physical-device acceptance. The rare
+automatic recovery limit above is exposed as an intentional manual resolution,
+not an unlimited resource or retry guarantee.
