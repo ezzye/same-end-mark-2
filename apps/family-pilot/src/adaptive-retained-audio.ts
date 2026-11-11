@@ -167,7 +167,7 @@ export function createAdaptiveRetainedAudio(options: Options) {
     function candidateReadyStatus() {
         if (!candidate || boundary === undefined) return undefined;
         const s = candidate.bridge.status(), p = s.playback;
-        return !s.failed && s.begun && p.positioned && p.sourceCurrentTime === boundary &&
+        return !candidate.element.seeking && !s.failed && s.begun && p.positioned && p.sourceCurrentTime === boundary &&
             (p.phase === 'ready' || p.phase === 'paused') && !!p.native && p.native.buffered.length > 0 ? s : undefined;
     }
     function candidateReady() { return !!candidateReadyStatus(); }
@@ -671,7 +671,7 @@ export function createAdaptiveRetainedAudio(options: Options) {
         }
         return edge;
     }
-    function programmeAvailability() { const s = active.bridge.status(), ready = readyAtBoundary(); return { sourceId: s.identity?.recordingId ?? null, available: ready || !!s.playback.native?.buffered.length, connected: network(), decodable: ready || !s.failed, startReady: ready || s.playback.phase === 'ready' || s.playback.phase === 'playing' || s.playback.phase === 'paused' }; }
+    function programmeAvailability() { const s = active.bridge.status(), ready = readyAtBoundary(); return { sourceId: s.identity?.recordingId ?? null, available: ready || !!s.playback.native?.buffered.length, connected: network(), decodable: ready || !s.failed, startReady: !active.element.seeking && (ready || s.playback.phase === 'ready' || s.playback.phase === 'playing' || s.playback.phase === 'paused') }; }
     function close() {
         if (closing)
             return closing;

@@ -21,6 +21,8 @@ type Options = {
     changed?: () => void;
     /** Trusted owner attests continuous audible ownership since the last sample. */
     canConsume?: () => boolean;
+    /** Stable local room ownership, independent of the provisional sound grant. */
+    ownerCurrent?: () => boolean;
     now?: () => number;
     /** Called only after an owned, audible normal-speed advance commits. Never awaited. */
     onAudiblePositionCommitted?: (position: AudibleAudioPosition) => void;
@@ -44,6 +46,7 @@ export function createRetainedAudioPlayback(options: Options) {
     let plan: NonNullable<ReturnType<Receiver['replayPlan']>> | undefined;
     let next = 0;
     let positioned = false;
+    let observedSeeking = false;
     let seekPosition: { native: number; source: number } | undefined;
     let lastHeard: number | undefined;
     let lastHeardAt: number | undefined;
@@ -75,6 +78,21 @@ export function createRetainedAudioPlayback(options: Options) {
     function current(fence: number, selected: Native) {
         return !closed && generation === fence && player === selected && sameSource() && ownsElement();
     }
+    // Native seek completion can arrive after positioning and without another
+    // append. Notify only a transition owned by this exact renderer. The
+    // heartbeat provides the same edge if the event is missed.
+    function observeSeekState() {
+        const selected = player;
+        if (!selected || !positioned || !current(generation, selected)) return;
+        try { if (options.ownerCurrent && options.ownerCurrent() !== true) return; } catch { return; }
+        if (!current(generation, selected)) return;
+        const seeking = element.seeking === true;
+        if (seeking === observedSeeking) return;
+        observedSeeking = seeking;
+        notify();
+    }
+    element.addEventListener?.('seeked', observeSeekState);
+    element.addEventListener?.('seeking', observeSeekState);
     function snapshot() {
         if (!player || !ownsElement()) return undefined;
         return player.snapshot();
@@ -235,6 +253,7 @@ export function createRetainedAudioPlayback(options: Options) {
             if (!positioned && withinRange(plan.cursor)) {
                 const target = presentationForSource(plan.cursor);
                 element.currentTime = target;
+                observedSeeking = element.seeking === true;
                 if (!current(fence, selected)) return;
                 const readback = element.currentTime;
                 const tolerance = Math.min(1 / plan.map.timescale, 1 / plan.map.commonTimescale, 1 / 8000);
@@ -284,6 +303,7 @@ export function createRetainedAudioPlayback(options: Options) {
         return true;
     }
     function tick() {
+        if (!closed) observeSeekState();
         if (closed || pending || phase === 'error' || phase === 'ended') return;
         const fence = generation;
         phase = player ? phase : 'preparing';
@@ -376,6 +396,8 @@ export function createRetainedAudioPlayback(options: Options) {
         generation++;
         playEpoch++;
         phase = 'closed';
+        element.removeEventListener?.('seeked', observeSeekState);
+        element.removeEventListener?.('seeking', observeSeekState);
         const selected = player;
         closing = (async () => {
             if (!selected) {while(operations.size)await Promise.allSettled([...operations]);if(initClaim){receiver.finishRead(initClaim);initClaim=undefined}return}

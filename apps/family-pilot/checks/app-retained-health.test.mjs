@@ -38,3 +38,5 @@ test('a verified saved terminal cursor is distinct from a new native playback co
   const copy=structuredClone(saved);mutate(copy);assert.equal(retainedTerminalConsumed(copy),false);
  }
 });
+
+test('a positioned buffered native seek is not start-ready until it settles',()=>{const x={begun:true,positioned:true,phase:'ready',native:{currentTime:.25,buffered:[[0,2]],state:'ready'},paused:true,seeking:true};assert.equal(health(x).ready,false);x.seeking=false;assert.equal(health(x).ready,true)});

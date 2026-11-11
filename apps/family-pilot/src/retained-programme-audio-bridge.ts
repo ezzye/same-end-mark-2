@@ -78,7 +78,7 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
         onVerifiedObject: options.onVerifiedObject, changed: notify});
     const ownerCurrent = () => { try { return !closed && (options.ownerCurrent??options.current)(); } catch { return false; } };
     const current = () => { try { return ownerCurrent() && transport.current(); } catch { return false; } };
-    const createPlayback = () => createRetainedAudioPlayback({receiver, element, canConsume: () => ownerCurrent() && !failed && options.canConsume(),
+    const createPlayback = () => createRetainedAudioPlayback({receiver, element, ownerCurrent, canConsume: () => ownerCurrent() && !failed && options.canConsume(),
         onAudiblePositionCommitted: options.onAudiblePositionCommitted, now: clock, changed: notify});
     let playback = createPlayback();
     function clearTimer() { if (heartbeat !== undefined) { try { clearHeartbeat(heartbeat); } catch (error) { cleanupError ??= String(error); } heartbeat = undefined; } }

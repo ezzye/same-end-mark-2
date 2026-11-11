@@ -191,3 +191,9 @@ test('old failure with an empty candidate permits a fresh attempt at saved curso
  assert.equal(on.pre.kind,'local-drain');assert.equal(on.pre.cursor,6);assert.equal(on.pre.boundary,6);assert.equal(on.pre.completion,'local-drain');assert.equal(on.pre.nativeState,'ended');assert.equal(on.pre.fromElementId,'primary');assert.equal(on.pre.toElementId,'alternate');assert.equal(on.pre.grantCheckPassed,true);
  assert.deepEqual(on.reads,off.reads);assert.deepEqual(on.events,off.events);assert.equal(on.profile,off.profile);
 });
+
+test('adaptive programme availability never advertises active seeking as start-ready',async()=>{const f=fixture();try{f.slots[0].o.element.seeking=true;assert.equal(f.c.programmeAvailability().startReady,false);f.slots[0].o.element.seeking=false;assert.equal(f.c.programmeAvailability().startReady,true)}finally{await f.c.close()}});
+
+test('a candidate still seeking cannot authorize adaptive handover at the boundary',async()=>{
+ const f=fixture();try{f.c.updateHead('aac96',await head('aac96','A'));f.c.updateHead('aac48mono',await head('aac48mono','B'));f.c.setMuted(false);await f.c.play();assert(f.c.requestProfile('aac48mono'));await turn();f.c.tick();f.slots[0].state.receiver.ledger.cursor=6;f.slots[0].state.playback.phase='ended';f.slots[0].state.playback.completion='local-drain';f.slots[0].o.element.paused=true;f.slots[1].o.element.seeking=true;assert.equal(f.c.programmeAvailability().startReady,false);f.slots[1].o.element.seeking=false;assert.equal(f.c.programmeAvailability().startReady,true)}finally{await f.c.close()}
+});

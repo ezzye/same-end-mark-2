@@ -18,7 +18,7 @@ export function retainedNativeHealth(input: {
     const time = native?.currentTime;
     const range = typeof time === 'number' && Number.isFinite(time) ? (Array.isArray(native?.buffered) ? native.buffered : []).find(([start, end]) => Number.isFinite(start) && Number.isFinite(end) && start <= time && time < end) : undefined;
     const bufferSeconds = range && typeof time === 'number' ? Math.max(0, range[1] - time) : 0;
-    const ready = input.begun && input.positioned && bufferSeconds > 0 && ['ready', 'paused', 'playing'].includes(phase);
+    const ready = input.begun && input.positioned && !input.seeking && bufferSeconds > 0 && ['ready', 'paused', 'playing'].includes(phase);
     const stalled = input.begun && phase !== 'ended' && (!ready || (phase === 'playing' && (!['playing', 'ending'].includes(native?.state ?? '') || input.paused || input.seeking)));
     return { bufferSeconds, ready, stalled };
 }
