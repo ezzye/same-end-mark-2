@@ -89,6 +89,11 @@ if policy is not None:
  assert len(policy)<=2048, 'Delivery policy exceeds size limit'
  params.append({'ParameterKey':'DeliveryPolicyJson','ParameterValue':policy})
 elif 'DeliveryPolicyJson' in previous: params.append({'ParameterKey':'DeliveryPolicyJson','UsePreviousValue':True})
+audio_policy=os.environ.get('PILOT_AUDIO_DELIVERY_POLICY_JSON')
+if audio_policy is not None:
+ if len(audio_policy)>2048: raise SystemExit('Audio delivery policy exceeds the configuration limit')
+ params.append({'ParameterKey':'AudioDeliveryPolicyJson','ParameterValue':audio_policy})
+elif 'AudioDeliveryPolicyJson' in previous: params.append({'ParameterKey':'AudioDeliveryPolicyJson','UsePreviousValue':True})
 if 'IceServers' in previous: params.append({'ParameterKey':'IceServers','UsePreviousValue':True})
 provider=os.environ.get('DEEPSEEK_API_KEY','')
 if provider: params.append({'ParameterKey':'DeepseekKey','ParameterValue':provider})

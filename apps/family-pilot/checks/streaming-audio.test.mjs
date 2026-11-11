@@ -29,3 +29,9 @@ async function emit(h,secondTimestamp=-1088/48000){
   let release;const h=setup(()=>new Promise(r=>release=r));await emit(h);await tick();h.cancel();assert.equal(h.status().state,'cancelled');release();await tick();assert.equal(h.status().state,'cancelled');
 }
 console.log('streaming AAC mapping, delivery, mismatch, failure and cancellation checks passed');
+
+import test from 'node:test';
+const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return{promise,resolve}};
+test('remux cleanup waits for actual output cancellation',async()=>{const gate=deferred(),h=setup(async()=>{});let state='started',complete=false;h.output={get state(){return state},cancel:async()=>{await gate.promise;state='canceled'}};h.cancel();const joined=h.whenCleanup(100).then(r=>{complete=true;return r});await tick();assert.equal(complete,false);gate.resolve();assert.equal((await joined).verified,true)});
+test('remux media cancellation does not hide a pending delivered consumer',async()=>{const gate=deferred(),h=setup(()=>gate.promise);let state='started';h.output={get state(){return state},cancel:async()=>{state='canceled'}};await emit(h);await tick();h.cancel();const early=await h.whenCleanup(15);assert.equal(early.verified,false);assert.ok(early.pendingOperations>0);gate.resolve();const later=await h.whenCleanup(100);assert.equal(later.verified,true);assert.equal(early.verified,false)});
+test('remux cancellation rejection and nonterminal output remain unverified',async()=>{const bad=setup(async()=>{});bad.output={state:'canceled',cancel:async()=>{throw Error('native release failed')}};bad.cancel();const rejected=await bad.whenCleanup(100);assert.equal(rejected.verified,false);assert.match(rejected.detail,/native release failed/);const pending=setup(async()=>{});pending.output={state:'started',cancel:async()=>{}};pending.cancel();assert.equal((await pending.whenCleanup(100)).verified,false)});

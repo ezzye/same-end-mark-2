@@ -17,7 +17,7 @@ export function normalizeNativeFailure(error){
 }
 export function unavailableCombinedSample(e){
  const detail=boundedNativeError(e,e?.nativeFailure||e?.childExit||e?.helperPid?'combined-helper':'combined-operation');
- return {available:false,identityComplete:false,reason:'combined observation unavailable',measurementProcedure:'combined-native/1',systemMemory:{available:false,reason:'process sample unavailable'},laterSystemMemory:{available:false,reason:'process sample unavailable'},combinedFailure:e?.nativeFailure??null,childExit:e?.childExit??null,failureDetail:detail};
+ return {available:false,identityComplete:false,reason:'combined observation unavailable',measurementProcedure:'combined-native/2',systemMemory:{available:false,reason:'process sample unavailable'},laterSystemMemory:{available:false,reason:'process sample unavailable'},combinedFailure:e?.nativeFailure??null,childExit:e?.childExit??null,censusIdentity:e?.censusIdentity??null,reacquisition:e?.reacquisition??null,failureDetail:detail};
 }
 // Compile once into a private directory. Close waits for all started samples.
 export async function createOwnedMemorySampler(){
@@ -25,7 +25,7 @@ export async function createOwnedMemorySampler(){
  const track=p=>{pending.add(p);p.then(()=>pending.delete(p),()=>pending.delete(p));return p};
  return {
   sample(owned){
-   if(closed)return Promise.resolve({available:false,identityComplete:false,reason:'sampler closed',measurementProcedure:'combined-native/1'});
+   if(closed)return Promise.resolve({available:false,identityComplete:false,reason:'sampler closed',measurementProcedure:'combined-native/2'});
    return track((async()=>{try{if(typeof owned?.combinedResourceSample!=='function')throw Error('combined owner unavailable');return await owned.combinedResourceSample(ids=>native.sample(ids))}
     catch(e){return unavailableCombinedSample(e)}})());
   },
@@ -36,9 +36,9 @@ export async function createOwnedMemorySampler(){
     const aa=a.processes.filter(r=>r.pid===process.pid),bb=b.processes.filter(r=>r.pid===process.pid);
     if(aa.length!==1||bb.length!==1||aa[0].uid!==process.getuid()||['pid','uid','startSec','startUsec'].some(k=>aa[0][k]!==bb[0][k]))throw Error('self identity unavailable');
     const first=parseSystemMemory(a.systemMemory),later=parseSystemMemory(b.systemMemory);if(!first.available||!later.available)throw Error('paired system reading unavailable');return {...first,laterSample:later};
-   }catch(e){return {available:false,reason:'combined system sample unavailable',measurementProcedure:'combined-native/1',combinedFailure:e?.nativeFailure??null,childExit:e?.childExit??null}}})());
+   }catch(e){return {available:false,reason:'combined system sample unavailable',measurementProcedure:'combined-native/2',combinedFailure:e?.nativeFailure??null,childExit:e?.childExit??null}}})());
   },
-  provenance(){return {procedure:'combined-native/1',...native.provenance(),inputIntegrity:{before,after,unchanged},nativeSchema:1,counterUnits:{memory:'bytes',cpu:'mach_absolute_time_ticks',nativeWindow:'CLOCK_MONOTONIC milliseconds'}}},
+  provenance(){return {procedure:'combined-native/2',...native.provenance(),inputIntegrity:{before,after,unchanged},nativeSchema:1,counterUnits:{memory:'bytes',cpu:'mach_absolute_time_ticks',nativeWindow:'CLOCK_MONOTONIC milliseconds'}}},
   close(){if(!closing){closed=true;closing=(async()=>{await Promise.allSettled([...pending]);let error=null;try{await native.close()}catch(e){error=e}try{after=await fingerprintOwnedResourceInputs();unchanged=sameOwnedResourceInputs(before,after);if(!unchanged)throw Error('owned resource inputs changed')}catch(e){error??=e}if(error)throw error})()}return closing}
  };
 }

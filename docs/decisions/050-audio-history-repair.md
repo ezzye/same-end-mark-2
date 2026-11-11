@@ -1,0 +1,117 @@
+# ADR 050: Repair retained programme audio with fresh peer-scoped authority
+
+Status: implemented candidate; source checks pass; application/native qualification pending.
+
+## Decision
+
+Keep saved audio and its consumed cursor separate from the room connection.
+A Wi-Fi/mobile handover or rolled live head must not silently seek to the
+latest source. The source may keep a bounded temporary encoded-audio archive
+and grant a current room peer permission to retrieve an older exact range.
+Programme media remains on the existing WebRTC object transport. The hosted
+coordinator does not serve audio, clips or archive objects.
+
+A historical grant is new authority. An expired live head is never renewed
+merely by keeping it in memory. Previously authenticated, locally verified
+bytes remain playable after discovery or grant expiry.
+
+## Control contract
+
+`live-audio-history-request` binds a requester identity and random nonce to
+one profile, recording and epoch, with either a first sequence or source-time
+query. Profiles have independent sequence numbers; source-time requests must
+include the predecessor needed for AAC pre-roll.
+
+`live-audio-history-grant` is Ed25519 signed under a distinct domain. It binds
+the room/source key, exact requester, nonce, query, mapping, initialization,
+contiguous media descriptors and issue/expiry times. A grant contains at most
+eight media objects, expires within fifteen seconds, and is bounded to 4 KiB.
+The room checks the independent pending request before accepting a reply.
+The receiver checks signed identity, immutable overlap, source envelope,
+sequence/timing continuity, capacity and every object's hash before retention.
+
+A fresh signed `live-audio-history-unavailable` response can identify a range
+already produced but no longer retained. It is separate from a missing peer,
+request timeout or future range that has not been produced. Temporary outages
+remain retryable through bounded backoff; authoritative unavailability must
+be visible rather than becoming a jump to latest.
+
+## Waiting at the live edge
+
+After verifying every announced object, wait for the next running head instead
+of requesting an unproduced future fragment as history. Otherwise a healthy
+source can incur the history timeout and retry delay on each catch-up cycle.
+A verified repair can extend the local tail beyond the current head; draining
+that tail also waits when the running head remains fresh. Previously verified
+coverage establishes chronology, never new fetch permission.
+
+A pending historical gap, explicit saved-position start or expired permission
+still uses fresh repair authority. Duration capacity waits defer reception
+without starting an unrelated history request. Signed receiver regressions
+cover these distinctions, held clip reservations, new-head wakeup and terminal
+completion. They use a simulated history transport; actual room qualification
+remains separate.
+
+## Serving and storage
+
+The source archive is memory-only, with a 64 MiB logical payload/metadata
+ceiling, 8,192 descriptor references and six recording/profile groups. Payload
+hashes are deduplicated. Active grants pin their objects for their bounded
+lifetime. A quota miss records the production frontier without preventing a
+later contiguous stored run; no grant may bridge an unavailable hole.
+
+Fresh historical serving is requester-specific. Object metadata, open,
+individual pieces and queued sends recheck the authenticated peer and current
+permission. Loading an archive object into the ordinary object cache does not
+make it generally servable. The existing 8 MiB/30-second audio transport cache
+is a separate store. These are logical accounting limits, not measured heap
+or full-match endurance evidence.
+
+The source bounds concurrent signatures, issued permissions, queued replies,
+request replay records and one pending client request. Consumers retain the
+existing 64 MiB, 4,096-entry and 3,600-second ledger limits. Expiry, cancellation,
+retired source identities and late replies cannot revive an old session.
+
+## Terminal facts and reconnection
+
+A final boundary observed while its source signature is fresh remains a
+chronological fact after its fetch permission expires. It cannot authorize
+new network requests. Fresh repair grants must stay within that final
+boundary; after all final objects are locally verified the receiver can finish
+without treating old metadata as fresh.
+
+Room ownership and transport availability are different. A stable room-owner
+handle survives a verified same-room reconnect; socket generations do not own
+the audio ledger. Suspension aborts/joins old transfers, preserves the local
+cursor, unread bytes and exact clip lease, and retains the deadline checks.
+Rebinding validates the same room/source and installs new peer/requester and
+fetch callbacks. Playback resumes only through the existing Programme intent.
+An intentional leave or source-replacement decision is separate from a network
+outage. Notifications remain fenced to the active bridge and stable owner.
+
+## Failed reconnection attempts
+
+A failed attempt to rejoin the same owned room is transport cleanup, not an
+intentional leave. Carry the exact room, source, retained bridge and owner
+context through socket-ticket fallback. Preserve its paused ledger and intent
+only while that attempt still owns the current session and socket, its signal
+is active and no other teardown has begun. A different room, intentional leave,
+cancelled attempt or superseding owner must not regain the old state.
+
+Modeled full-app regressions cover synchronous socket construction failure,
+pre-welcome failure, repeated retries and a deferred intentional teardown.
+They exercise application bookkeeping with modeled media and peer boundaries;
+actual reconnection and resumed native playback require separate evidence.
+
+## Qualification boundary
+
+Source checks cover signatures, request/peer binding, expiry, history holes,
+terminal facts, pause/grant ordering, buffered-data recovery and transport
+rebinding. Simulated rendering and peer boundaries remain labelled in those
+checks. Actual private-room WebRTC transfer, rendered video, captured output,
+network handover, resource lifetime and full-event behavior need independent
+application/native evidence. Physical devices and listening are separate.
+
+Automatic rendition handover at the preserved source position and a clear
+user decision for replacement recordings remain unfinished. This decision
+must not be cited as a completed deployment or as 100-viewer qualification.

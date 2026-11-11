@@ -31,3 +31,15 @@ test('publisher passes the prepared AVC codec to the live video source',async()=
     await p.stop();
   } finally { delete globalThis.testPreparedCodec; }
 });
+
+
+test('optional PCM observer receives an isolated borrowed clone, cannot change primary lifetime, and stops at shutdown',async()=>{
+ let seen=0,borrowed;const primary={timestamp:1.25,closed:false,clone(){return {timestamp:this.timestamp,closed:false,close(){this.closed=true}}}};
+ const ac=new AbortController();const p=await startPublisher(stream,{signal:ac.signal,onObject:async()=>{},onState:()=>{},onAudioSample:sample=>{seen++;borrowed=sample;assert.notEqual(sample,primary);sample.timestamp=99;sample.close();throw Error('optional observer failed')}});
+ assert.doesNotThrow(()=>mockOutput.a.c.onEncodedSample(primary));assert.equal(seen,1);assert.equal(primary.timestamp,1.25);assert.equal(primary.closed,false);assert.equal(borrowed.closed,true);
+ await p.stop();mockOutput.a.c.onEncodedSample(primary);assert.equal(seen,1,'stop suppresses late samples');
+});
+test('PCM observation adds no transform or additional capture and is absent unless requested',async()=>{
+ const p=await startPublisher(stream,{signal:new AbortController().signal,onObject:async()=>{},onState:()=>{}});
+ assert.equal(mockOutput.a.c.onEncodedSample,undefined);assert.equal(mockOutput.a.c.transform,undefined);await p.stop();
+});

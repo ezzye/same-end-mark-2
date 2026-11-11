@@ -166,7 +166,20 @@ async function startCapturePublisher(stream: MediaStream, options: PublisherOpti
   // Preserve the live input format. Forcing a format transform here activates
   // Mediabunny's five-second batch resampler, starving this live muxed stream.
   const observeAudio = packetObserver('audio-packet');
-  const a = audio ? new MediaStreamAudioTrackSource(audio, {codec: 'aac', bitrate: audioBitrate, onEncoderConfig: config => trace('audio-config', {sampleRate: config.sampleRate, channels: config.numberOfChannels}), onEncodedPacket: (packet, meta) => { observeAudio(packet); experimentalAudio?.tap(packet, meta); }}, {timestampBase: 'synced-zero'}) : undefined;
+  const a = audio ? new MediaStreamAudioTrackSource(audio, {codec: 'aac', bitrate: audioBitrate,
+    ...(options.onAudioSample ? {onEncodedSample: sample => {
+      // Isolate sample lifetime and timestamp mutations from the primary encoder.
+      // The observer must clone synchronously if it needs to retain this input.
+      if (!options.signal.aborted && !error && !stopping) {
+        let borrowed: typeof sample | undefined;
+        try {
+          borrowed = sample.clone();
+          const result: unknown = options.onAudioSample!(borrowed);
+          if (result && typeof (result as PromiseLike<unknown>).then === 'function') void Promise.resolve(result).catch(() => {});
+        } catch { } finally { try { borrowed?.close(); } catch { } }
+      }
+    }} : {}),
+    onEncoderConfig: config => trace('audio-config', {sampleRate: config.sampleRate, channels: config.numberOfChannels}), onEncodedPacket: (packet, meta) => { observeAudio(packet); experimentalAudio?.tap(packet, meta); }}, {timestampBase: 'synced-zero'}) : undefined;
   output.addVideoTrack(v, {frameRate}); if (a) output.addAudioTrack(a);
   const abort = () => {
     if(options.onMuxedTimingObject&&!timingDone){timingFailed=true;videoPackets.length=0;videoInspector=undefined;settleTiming({state:'cancelled',detail:'Capture aborted'});}

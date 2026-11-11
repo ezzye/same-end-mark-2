@@ -162,7 +162,7 @@ for(const reason of ['caller','close','expiry','epoch'])test(`${reason} aborts t
 });
 
 test('two valid 512 KiB media objects reach the exact 1 MiB lease ceiling and release it',async()=>{
- const f=room();f.r.beginCapture('A'.repeat(43));await f.r.publish(object('init',0));await f.r.publish({...object('media',1),bytes:new Uint8Array(512*1024)});
+ const f=room();f.r.beginCapture('A'.repeat(43));await f.r.publish(object('init',0));await f.r.publish({...object('media',1),bytes:new Uint8Array(512*1024),fragment:{startTicks:0,durationTicks:16*48000}});
  const d=f.r.currentHead().media[0],pending=[];globalThis.__audioFetch=()=>new Promise((resolve,reject)=>pending.push({resolve,reject}));
  try{
   const one=f.r.fetch(d),two=f.r.fetch(d);await assert.rejects(()=>f.r.fetch(d),/capacity/);

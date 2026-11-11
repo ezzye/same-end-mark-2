@@ -2,6 +2,7 @@ import type {SharedSendArbiter} from './shared-send-arbiter';
 import type {ExperimentalAudioRemux} from './experimental-audio';
 import type {AudioTimebase} from './audio-mp4-timing';
 import type {VideoFragmentTime} from './video-mp4-timing';
+import type {AudioSample} from 'mediabunny';
 export type Track = 'muxed';
 export interface MediaInput {
   kind: 'init' | 'media'; track: Track; sequence: number;
@@ -20,9 +21,10 @@ export interface LiveHead {
 }
 export interface SignalMessage {type: 'signal'; to: string; data: unknown}
 export interface PeerInfo {id: string; role: 'host' | 'viewer'; forwarding: boolean; roomChatVersion?: 1}
-/** Local-only observations of application delivery; never a network capacity estimate. */
+/** Local-only observations of application delivery; never a network capacity estimate.
+ * remote-start means a request left a peer link, with no delivered-byte claim. */
 export interface PeerDeliveryObservation {
-  kind: 'start' | 'progress' | 'complete' | 'failed' | 'cancelled' | 'path-reset';
+  kind: 'start' | 'remote-start' | 'progress' | 'complete' | 'failed' | 'cancelled' | 'path-reset';
   id: number; atMs: number; startedAtMs: number; expectedBytes: number;
   remoteVerifiedBytes: number; pathEpoch: number;
 }
@@ -40,7 +42,7 @@ export interface PeerOptions {
   onStats?: (stats: Record<string, number | string>) => void;
   onDelivery?: (event: PeerDeliveryObservation) => void;
   cacheEviction?: 'lru' | 'media-first';
-  maxObjectBytes?: number; maxCacheBytes?: number; cacheTtlMs?: number; expireInit?: boolean; canServeHash?: (hash:string)=>boolean; authorizeObject?: (hash:string)=>Promise<boolean>; loadObject?: (hash:string)=>Promise<{descriptor:ObjectDescriptor;bytes:Uint8Array}|undefined>;
+  maxObjectBytes?: number; maxCacheBytes?: number; cacheTtlMs?: number; expireInit?: boolean; canServeHash?: (hash:string,peerId:string)=>boolean; authorizeObject?: (hash:string,peerId:string)=>Promise<boolean>; loadObject?: (hash:string,peerId:string)=>Promise<{descriptor:ObjectDescriptor;bytes:Uint8Array}|undefined>;
 }
 /** Internal clip staging lease. Cached bytes are untrusted until reverified by the engine. */
 export interface ObjectResumeLease {
@@ -75,6 +77,8 @@ export interface PublisherOptions {
   videoBitrate?: number; audioBitrate?: number; fragmentSeconds?: number;
   /** Local opt-in experiment; auxiliary objects are never delivered through onObject. */
   experimentalAudio?: ExperimentalAudioRemux;
+  /** Borrowed timestamped PCM before the primary encoder; observer must clone synchronously to retain it. */
+  onAudioSample?: (sample: AudioSample) => void;
   /** Optional C3 metadata side path; never blocks ordinary publisher delivery. */
   onMuxedTimingObject?: (object:MuxedTimingObject)=>Promise<void>;
   onMuxedTerminalAudioOnly?: (sequence:number)=>Promise<void>;

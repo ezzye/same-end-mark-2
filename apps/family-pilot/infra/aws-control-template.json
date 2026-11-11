@@ -67,6 +67,12 @@
       "MinValue": 0,
       "MaxValue": 512,
       "Description": "Shared daily AI request ceiling for public rooms."
+    },
+    "AudioDeliveryPolicyJson": {
+      "Type": "String",
+      "Default": "",
+      "MaxLength": 2048,
+      "Description": "Optional versioned live-audio selection policy JSON. Empty uses defaults; unsupported or invalid settings disable optional audio renditions."
     }
   },
   "Resources": {
@@ -241,6 +247,9 @@
             },
             "PUBLIC_IDENTITY_SECRET": {
               "Ref": "PublicIdentitySecret"
+            },
+            "PILOT_AUDIO_DELIVERY_POLICY_JSON": {
+              "Ref": "AudioDeliveryPolicyJson"
             }
           }
         }

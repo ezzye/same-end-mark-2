@@ -40,3 +40,33 @@ Startup memory during an unmeasured admission interval is not qualified. The met
 ## Evidence and remaining checks
 
 Focused tests cover ordered pairs, identity and census changes, missing/zero/inconsistent values, aggregate limits for both sets, pressure and swap, overflow, timeout, bounded diagnostics and cleanup. A separately reviewed native attempt must use pinned helper and browser hashes, unchanged application inputs, normal preflight and the owned-process cleanup protocol. Passing these tests does not qualify the football experience.
+
+## Confirmed owned-process exit during a combined observation
+
+Procedure `combined-native/2` permits one new complete observation when the
+first helper fails before its A reading for an exact previously known,
+non-root owned process. The native failure must identify its own before-census
+PID, UID, start time and parent, match the existing owned identity, and report
+only the specified identity-before `ESRCH`/zero-return condition with normal
+helper exit code 3. An independent existence check must confirm that PID is
+absent and the root is present. Unknown identity, changed parent, PID reuse,
+permission errors, root loss and other collector failures remain fatal.
+
+Before the new invocation, persist the failed attempt and helper identity as
+bounded private evidence, then recheck absence, root presence and cancellation.
+The fresh invocation must independently satisfy the unchanged complete
+before/A/B/after census and ownership validation. It supplies both pressure
+and swap readings and all required counters; no values from the failed
+invocation are substituted. A second failure stops the observation.
+
+The accepted observation starts at the actual fresh invocation, not at the
+failed attempt. The operator must retain the original coverage clocks, maximum
+five-second gaps, resource limits and overall deadlines. Recorded failed
+attempts do not extend an observation window. Receipt or cleanup uncertainty
+still fails qualification. The per-owner diagnostic history is bounded.
+
+This changes test instrumentation only. It does not recover the exited
+process's unsampled lifetime peak or establish uninterrupted memory bounds.
+Earlier stopped trials remain stopped: an older failure without the helper's
+before-census identity cannot qualify for this rule retrospectively. Source
+tests and static review do not qualify native behavior or programme playback.

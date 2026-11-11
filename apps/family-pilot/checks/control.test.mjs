@@ -92,3 +92,8 @@ test('local control consumes operator policy JSON at startup',async()=>{
  try{process.env.PILOT_DELIVERY_POLICY_JSON=JSON.stringify(settings);const f=await fixture();try{process.env.PILOT_DELIVERY_POLICY_JSON='{';assert.deepEqual((await (await fetch(f.base+'/api/config')).json()).deliveryPolicy,settings)}finally{await f.end()}}
  finally{if(prior===undefined)delete process.env.PILOT_DELIVERY_POLICY_JSON;else process.env.PILOT_DELIVERY_POLICY_JSON=prior}
 });
+
+
+test('local coordinator shares the validated audio ladder startup snapshot',async()=>{
+ const {DEFAULT_AUDIO_DELIVERY_POLICY:defaults}=await import('../audio-delivery-policy.mjs');const input={...defaults,enabled:false};const f=await fixture({audioDeliveryPolicy:input});try{input.enabled=true;const c=await (await fetch(f.base+'/api/config')).json();assert.equal(c.audioDeliveryPolicy.enabled,false);assert.equal(c.audioDeliveryPolicy.version,1);assert.equal((await create(f)).status,201);}finally{await f.end()}
+});

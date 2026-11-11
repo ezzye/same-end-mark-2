@@ -70,3 +70,19 @@ test('combined failures survive actual bounded report construction',()=>{
  const evidence=memoryAnomalyEvidence({measurementProcedure:'combined-native/1',available:false,identityComplete:false,combinedFailure:failure,childExit:{code:3,signal:null,killed:false}},{stage:'runtime',uid:501});
  const saved=JSON.parse(JSON.stringify({resources:{firstAnomaly:evidence}}));assert.deepEqual(saved.resources.firstAnomaly.combinedFailure,failure);assert.equal(saved.resources.firstAnomaly.childExit.code,3);assert.equal(saved.resources.firstAnomaly.measurementProcedure,'combined-native/1');
 });
+test('only bounded exact known-exit evidence survives sample diagnostics',()=>{
+ const reacquisition={kind:'known-owned-exit',identity:{pid:42,uid:501,startSec:10,startUsec:20,ppid:1},nativeFailure:{phase:'measure-a',pid:42,errno:3,detail:'identity-before',returned:0,fault:'proc-pidinfo'},childExit:{code:3,signal:null,killed:false},helperPid:43,observedAtMs:123,attemptStartMonotonicMs:10};
+ const x=memoryAnomalyEvidence({...sample,reacquisition},{stage:'runtime',reason:'test',uid});assert.deepEqual(x.reacquisition,reacquisition);
+ for(const bad of [{...reacquisition,kind:'private/path'},{...reacquisition,nativeFailure:{...reacquisition.nativeFailure,errno:1}},{...reacquisition,identity:{...reacquisition.identity,startUsec:1000000}}])assert.equal(memoryAnomalyEvidence({...sample,reacquisition:bad},{stage:'runtime',reason:'test',uid}).reacquisition,null);
+});
+
+test('version two combined observation is preserved without changing legacy support',()=>{
+ const v=memoryAnomalyEvidence({...sample,measurementProcedure:'combined-native/2'},{stage:'runtime',reason:'test',uid});assert.equal(v.measurementProcedure,'combined-native/2');
+});
+
+test('ineligible combined failure retains bounded original census identity',()=>{
+ const combinedFailure={phase:'measure-a',pid:42,errno:1,detail:'identity-before',returned:0,fault:'proc-pidinfo'};
+ const censusIdentity={pid:42,uid:501,startSec:10,startUsec:20,ppid:1};
+ const evidence=memoryAnomalyEvidence({measurementProcedure:'combined-native/2',available:false,combinedFailure,censusIdentity},{stage:'runtime',reason:'test',uid});
+ assert.deepEqual(evidence.combinedCensusIdentity,censusIdentity);assert.equal(evidence.reacquisition,null);
+});

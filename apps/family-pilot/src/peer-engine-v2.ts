@@ -71,8 +71,13 @@ export function createPeerEngineV2(options: PeerOptionsV2): PeerEngineV2 {
     }
   };
   const emitStats = () => { if (!closed && muxed && audio) notify(() => options.onStats?.(stats())); };
-  const laneOptions = (track: TrackV2): ObjectPeerOptions => ({
-    ...options,
+  function laneOptions(track:'muxed'):ObjectPeerOptions<'muxed'>;
+  function laneOptions(track:'audio'):ObjectPeerOptions<'audio'>;
+  function laneOptions(track:TrackV2):ObjectPeerOptions<TrackV2> {
+    const {loadObject,...sharedOptions}=options;
+    return {
+    ...sharedOptions,
+    ...(track==='muxed'&&loadObject?{loadObject}:{}),
     ...(track==='muxed'?{chatAllowed:undefined,onChatState:undefined,onChatMessage:undefined}:{}),
     pieceWindow: 4,
     maxObjectBytes: limits[track],
@@ -89,7 +94,8 @@ export function createPeerEngineV2(options: PeerOptionsV2): PeerEngineV2 {
       if (current.audio === 'connected' && current.muxed === 'connected') notify(() => options.onState(id, 'connected'));
       else notify(() => options.onState(id, state === 'closed' ? 'lane-closed' : state, `${track}${detail ? ': ' + detail : ''}`));
     },
-  });
+  };
+  }
   muxed = createObjectPeerEngine(laneOptions('muxed'), 'muxed', 'v2-muxed-');
   audio = createObjectPeerEngine(laneOptions('audio'), 'audio', 'v2-audio-');
   const ensureOpen = () => { if (closed) throw Error('Engine closed'); };

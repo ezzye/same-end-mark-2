@@ -2,6 +2,7 @@
 export type NativeAudioState = 'idle'|'opening'|'ready'|'playing'|'paused'|'blocked'|'ending'|'ended'|'error'|'closed';
 export type NativeAudioSnapshot = {state: NativeAudioState; intent: boolean; currentTime: number; buffered: [number, number][]; queuedBytes: number; detail?: string; observerError?: string};
 export type NativeAudioRollingOptions = {retainSeconds:number; maxForwardSeconds:number; firstMediaSequence?:number};
+const outstandingNativePlay = new WeakMap<HTMLAudioElement, Promise<void>>();
 const owners = new WeakMap<HTMLAudioElement, {supersede: () => void}>();
 const MAX_OBJECT = 2 * 1024 * 1024, MAX_QUEUE = 4 * 1024 * 1024, TIMEOUT = 10000;
 
@@ -14,6 +15,8 @@ export function createExperimentalNativeAudio(element: HTMLAudioElement, mime: s
   let queuedBytes = 0, sequence = 0, epoch = 0, firstMedia = true;
   let observerError: string | undefined, closing: Promise<void> | undefined;
   let cancelPlay: (() => void) | undefined;
+  const playOperations=new Set<Promise<unknown>>();
+  const trackPlay=<T>(p:Promise<T>)=>{playOperations.add(p);void p.then(()=>playOperations.delete(p),()=>playOperations.delete(p));return p;};
   const invalidatePlay = () => { epoch++; cancelPlay?.(); cancelPlay = undefined; };
   let superseded = false;
   const token = {supersede: () => { superseded = true; void close().catch(() => {}); }};
@@ -90,18 +93,21 @@ export function createExperimentalNativeAudio(element: HTMLAudioElement, mime: s
     chain = job.catch(fail);
     return job.finally(() => { queuedBytes -= copy.length; });
   };
-  const play = async () => {
+  const playImpl = async () => {
     // A requested MediaSource EOS still permits playback of its retained tail.
     // Native ended remains authoritative: never implicitly replay that tail.
     if (closed || element.ended || state === 'error' || state === 'ended' || !ownsElement()) throw Error('Audio cannot play');
+    if(outstandingNativePlay.has(element))throw Error('Previous native audio play is still pending');
     invalidatePlay(); const attempt = epoch; intent = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const cancelled = new Promise<'cancelled'>(resolve => { cancelPlay = () => resolve('cancelled'); });
     const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(Error('Audio play timed out')), TIMEOUT); });
     try {
       const native = Promise.resolve(element.play());
-      // Some native implementations may resolve after a pause. Never disturb a replacement or newer play intent.
-      void native.then(() => { if (attempt !== epoch && !intent && ownsElement()) { try { element.pause(); } catch (error) { fail(error); } } }, () => {});
+      // Track the raw native promise and its late-resolution handling, not just the cancellation race.
+      const completion=native.then(() => { if (attempt !== epoch && !intent && ownsElement()) { try { element.pause(); } catch (error) { fail(error); } } }, () => {});
+      outstandingNativePlay.set(element,completion);
+      void trackPlay(completion).then(()=>{if(outstandingNativePlay.get(element)===completion)outstandingNativePlay.delete(element)});
       const result = await Promise.race([native.then(() => 'played' as const), cancelled, timeout]);
       if (result === 'played' && !closed && ownsElement() && epoch === attempt && intent) set('playing');
     } catch (error) {
@@ -109,6 +115,17 @@ export function createExperimentalNativeAudio(element: HTMLAudioElement, mime: s
       intent = false; invalidatePlay(); if (ownsElement()) { try { element.pause(); } catch (pauseError) { observerError ??= String(pauseError); } }
       set('blocked', error instanceof Error ? error.message : String(error)); throw error;
     } finally { if (timer) clearTimeout(timer); if (attempt === epoch) cancelPlay = undefined; }
+  };
+  let activePlay: {epoch: number; promise: Promise<void>} | undefined;
+  const play = () => {
+    if (activePlay && activePlay.epoch === epoch && intent && !closed && !element.ended && state !== 'error' && state !== 'ended' && ownsElement()) return activePlay.promise;
+    const previousEpoch = epoch;
+    const promise = trackPlay(playImpl());
+    if (epoch !== previousEpoch && intent && !closed && ownsElement()) {
+      const entry = {epoch, promise}; activePlay = entry;
+      void promise.then(() => { if (activePlay === entry) activePlay = undefined; }, () => { if (activePlay === entry) activePlay = undefined; });
+    }
+    return promise;
   };
   const pause = () => { if (closed || !ownsSession() || (url && !ownsElement())) return; intent = false; invalidatePlay(); if (ownsElement()) element.pause(); if (state !== 'error' && state !== 'ended') set('paused'); };
   const end = () => { if (closed || ending || state === 'error') return; ending = true; void chain.then(() => { if (closed || state === 'error' || state === 'ended' || element.ended || !ownsElement()) return; if (media?.readyState === 'open' && !buffer?.updating) media.endOfStream(); if ((state as NativeAudioState) !== 'ended' && !element.ended) set('ending'); }).catch(fail); };
@@ -140,5 +157,6 @@ export function createExperimentalNativeAudio(element: HTMLAudioElement, mime: s
   const previous = owners.get(element);
   previous?.supersede();
   owners.set(element, token);
-  return {append, play, pause, end, close, snapshot};
+  const whenSettled=async()=>{while(playOperations.size)await Promise.allSettled([...playOperations]);if(closing)await closing;return {pendingOperations:playOperations.size,verified:true};};
+  return {append, play, pause, end, close, snapshot,whenSettled, ownsElement};
 }

@@ -195,3 +195,8 @@ test('AWS adapter consumes operator policy JSON at startup and freezes its snaps
   else process.env.PILOT_DELIVERY_POLICY_JSON=prior;
  }
 });
+
+
+test('AWS exposes an immutable validated audio ladder snapshot and keeps media off the coordinator',async()=>{
+ const {DEFAULT_AUDIO_DELIVERY_POLICY:defaults}=await import('../audio-delivery-policy.mjs');const input={...defaults,upHoldMs:45000};const f=fixture({adapter:{audioDeliveryPolicy:input}});input.upHoldMs=60000;const c=JSON.parse((await f.http('/api/config')).body);assert.equal(c.audioDeliveryPolicy.upHoldMs,45000);assert.equal(c.audioDeliveryPolicy.initialProfile,'aac48mono');const bad=fixture({adapter:{audioDeliveryPolicy:{...defaults,version:99}}});assert.equal(JSON.parse((await bad.http('/api/config')).body).audioDeliveryPolicy.enabled,false);assert.ok((await f.create()).roomId);
+});

@@ -17,6 +17,7 @@ export type ExperimentalAudioStatus = {
     queuedPackets: number;
     queuedBytes: number;
 };
+export type AudioCleanupStatus = {verified:boolean; pendingOperations:number; outputState:string; detail?:string};
 type Config = AudioDecoderConfig;
 type Item = {
     packet: EncodedPacket;
@@ -60,6 +61,32 @@ function join(a: Uint8Array, b: Uint8Array) { const out = new Uint8Array(a.lengt
 export class ExperimentalAudioRemux {
     constructor(private readonly streaming?: StreamingAudioOptions) {}
     private output?: Output;
+    private cleanupOperations = new Set<Promise<unknown>>();
+    private cleanupError?: string;
+    private trackCleanup<T>(promise: Promise<T>, cancellation = false): Promise<T> {
+        const tracked = Promise.resolve(promise);
+        this.cleanupOperations.add(tracked);
+        void tracked.then(() => this.cleanupOperations.delete(tracked), error => {
+            this.cleanupOperations.delete(tracked);
+            if (cancellation) this.cleanupError = error instanceof Error ? error.message : String(error);
+        });
+        return tracked;
+    }
+    /** Joins actual operations, not the deadline wrappers used by the media lifecycle. */
+    async whenCleanup(waitMs = CLOSE_MS): Promise<AudioCleanupStatus> {
+        const end = performance.now() + Math.max(1, Math.min(CLOSE_MS, waitMs));
+        while (this.cleanupOperations.size) {
+            const left = end - performance.now();
+            if (left <= 0) break;
+            try { await bounded(Promise.allSettled([...this.cleanupOperations]).then(() => undefined), left); }
+            catch { break; }
+        }
+        const outputState = this.output?.state ?? 'none';
+        const verified = this.cleanupOperations.size === 0 && !this.cleanupError &&
+            (outputState === 'none' || outputState === 'canceled' || outputState === 'finalized');
+        return {verified,pendingOperations:this.cleanupOperations.size,outputState,
+            ...(!verified ? {detail:this.cleanupError ?? 'Output cleanup not verified'} : {})};
+    }
     private source?: EncodedAudioPacketSource;
     private queue: Item[] = [];
     private inFlight?: Item;
@@ -139,7 +166,7 @@ export class ExperimentalAudioRemux {
                 clearTimeout(this.streamAgeTimer);
                 this.streamAgeTimer = setTimeout(() => this.fail(Error('Streaming audio consumer timed out')), MAX_AGE_MS);
                 // Consumer may mutate its copy; the init retained by this handle stays intact.
-                await this.streaming!.onObject({...item,bytes:item.bytes.slice(),mapping:{...item.mapping},fragment:item.fragment?{...item.fragment}:undefined});
+                await this.trackCleanup(Promise.resolve().then(() => this.streaming!.onObject({...item,bytes:item.bytes.slice(),mapping:{...item.mapping},fragment:item.fragment?{...item.fragment}:undefined})));
                 if (this.info.state !== 'running') return;
                 clearTimeout(this.streamAgeTimer);this.streamCount--;
                 if (item.kind === 'media') this.streamBytes -= item.bytes.length;
@@ -169,7 +196,9 @@ export class ExperimentalAudioRemux {
             this.source = new EncodedAudioPacketSource('aac');
             this.output = new Output({ format, target: new AppendOnlyStreamTarget(new WritableStream<Uint8Array>({ write() { } })) });
             this.output.addAudioTrack(this.source);
-            this.ready = bounded(this.output.start(), CLOSE_MS);
+            const rawStart = this.trackCleanup(this.output.start());
+            void rawStart.then(() => { if (this.info.state === 'cancelled' || this.info.state === 'failed') void this.cancelOutput(); }, () => {});
+            this.ready = bounded(rawStart, CLOSE_MS);
             await this.ready;
         }
         catch (e) {
@@ -239,7 +268,7 @@ export class ExperimentalAudioRemux {
                 this.inFlight = item;
                 this.armAge();
                 const bytes = item.bytes;
-                const pending = this.source!.add(item.packet, item.meta);
+                const pending = this.trackCleanup(this.source!.add(item.packet, item.meta));
                 item = undefined;
                 await pending;
                 if (this.info.state !== 'running')
@@ -277,9 +306,9 @@ export class ExperimentalAudioRemux {
     }
     private async cancelOutput() { try {
         if (this.output)
-            await bounded(this.output.cancel(), CLOSE_MS);
+            await bounded(this.trackCleanup(this.output.cancel(), true), CLOSE_MS);
     }
-    catch { } }
+    catch (error) { this.cleanupError ??= error instanceof Error ? error.message : String(error); } }
     cancel(): void { if (this.info.state !== 'running' && this.info.state !== 'idle')
         return; this.info.state = 'cancelled'; this.objects = []; this.objectBytes = 0; this.release(); this.resolveSettled(this.status()); void this.cancelOutput(); }
     finish(): Promise<void> {
@@ -296,7 +325,7 @@ export class ExperimentalAudioRemux {
                     return;
                 if (!this.info.packets)
                     throw new Error('No AAC packets received');
-                await bounded(this.output!.finalize(), CLOSE_MS);
+                await bounded(this.trackCleanup(this.output!.finalize()), CLOSE_MS);
                 if (this.info.state !== 'running')
                     return;
                 if (this.moof)

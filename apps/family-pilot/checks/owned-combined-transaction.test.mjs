@@ -1,7 +1,7 @@
 import {admitOwnedMemory} from './owned-memory-admission.mjs';
 import {validateNativeSnapshot,reconcileNative} from "./owned-process-native-state.mjs";
-import {parseSystemMemory} from "./owned-process-memory.mjs";
-import {pairedMemoryFailure} from "./audio-now-memory-diagnostics.mjs";
+import {parseSystemMemory,unavailableCombinedSample} from "./owned-process-memory.mjs";
+import {pairedMemoryFailure,memoryAnomalyEvidence} from "./audio-now-memory-diagnostics.mjs";
 import test from 'node:test';import assert from 'node:assert/strict';
 import {validateEnvelope} from './owned-combined-validation.mjs';
 import {commitCombinedTransaction} from './owned-resource-transaction.mjs';
@@ -34,4 +34,66 @@ test('combined native census change is fatal at admission without retry or follo
  let samples=0,systems=0;const value={measurementProcedure:'combined-native/1',available:false,identityComplete:false,reason:'combined observation unavailable',combinedFailure:{phase:'census-changed',pid:0,errno:0}};
  const r=await admitOwnedMemory({sample:async()=>{samples++;return value},system:async()=>{systems++;return {}},checkValue:()=> 'paired owned process identity or memory telemetry unavailable',checkChanged:()=>{throw Error('legacy retry path')},checkSystem:()=>null,evidence:()=>({})});
  assert.equal(r.accepted,false);assert.equal(samples,1);assert.equal(systems,0);
+});
+function knownExitError(){const e=Error('bounded collector failure');e.nativeFailure={phase:'measure-a',pid:11,errno:3,detail:'identity-before',returned:0,fault:'proc-pidinfo'};e.censusIdentity={pid:11,uid:501,startSec:21,startUsec:0,ppid:10};e.childExit={code:3,signal:null,killed:false};e.helperPid=12;return e}
+function afterExit(){const e=make();for(const k of ['before','after'])e[k].records=e[k].records.filter(r=>r.pid!==11);for(const k of ['setA','setB'])e.memory[k].processes=e.memory[k].processes.filter(r=>r.pid!==11);return e}
+function knownExitOptions(extra={}){let calls=0;const x=transaction({known:new Map([[10,{...rec,zombie:false}],[11,{...child,zombie:false}]]),exists:id=>id===10,readCombined:async()=>{calls++;if(calls===1)throw knownExitError();return afterExit()},...extra});return {...x,get calls(){return calls}}}
+test('one exact known exit records failure before a fully validated fresh pair commits',async()=>{
+ const times=[10,20,30],x=knownExitOptions({now:()=>times.shift()});const result=await commitCombinedTransaction(x.args);
+ assert.equal(x.calls,2);assert.equal(x.writes.length,2);assert.equal(x.writes[0].measurementCommit.status,'failed-attempt-recorded');assert.equal(x.writes[0].reacquisitions[0].identity.pid,11);
+ assert.equal(x.commits.length,1);assert.equal(result.sampleStartMonotonicMs,20);assert.equal(result.sampleEndMonotonicMs,30);assert.equal(result.rows.length,1);assert.equal(result.reacquisition.kind,'known-owned-exit');assert.equal(result.reacquisition.helperPid,12);assert.equal(result.measurementProcedure,'combined-native/2');assert.equal(policy(result),null);
+});
+test('unknown, reused, live, root, permission and malformed failures never reacquire',async()=>{
+ const mutations=[e=>e.nativeFailure.errno=1,e=>e.nativeFailure.phase='measure-b',e=>e.nativeFailure.fault='uid',e=>e.nativeFailure.returned=1,e=>e.childExit.code=2,e=>e.childExit.killed=true,e=>e.censusIdentity.startSec++,e=>e.censusIdentity.ppid++,e=>e.censusIdentity=null,e=>{e.nativeFailure.pid=10;e.censusIdentity.pid=10}];
+ for(const mutate of mutations){let calls=0;const err=knownExitError();mutate(err);const x=knownExitOptions({readCombined:async()=>{calls++;throw err}});await assert.rejects(commitCombinedTransaction(x.args));assert.equal(calls,1);assert.equal(x.writes.length,0);assert.equal(x.commits.length,0)}
+ for(const exists of [()=>true,()=>false,()=>{throw Error('EPERM')}]){let calls=0;const x=knownExitOptions({exists,readCombined:async()=>{calls++;throw knownExitError()}});await assert.rejects(commitCombinedTransaction(x.args));assert.equal(calls,1);assert.equal(x.writes.length,0)}
+ const unknown=knownExitOptions({known:new Map([[10,{...rec,zombie:false}]])});await assert.rejects(commitCombinedTransaction(unknown.args));assert.equal(unknown.calls,1);
+});
+test('second failure or changed identity never commits and retains failed attempt evidence',async()=>{
+ for(const mode of ['second-failure','reused-pid']){let calls=0;const x=knownExitOptions({readCombined:async()=>{calls++;if(calls===1)throw knownExitError();if(mode==='second-failure')throw Error('second failure');const e=make();e.before.records[1].startSec++;e.after.records[1].startSec++;e.memory.setA.processes[1].startSec++;e.memory.setB.processes[1].startSec++;return e}});
+  await assert.rejects(commitCombinedTransaction(x.args));assert.equal(calls,2);assert.equal(x.writes.length,1);assert.equal(x.commits.length,0);assert.equal(x.audit.reacquisitions.length,1);
+ }
+});
+test('abort while failed-attempt receipt is pending prevents retry and ownership commit',async()=>{
+ const controller=new AbortController(),gate=deferred();let calls=0,entered;const started=new Promise(r=>entered=r);const x=knownExitOptions({signal:controller.signal,readCombined:async()=>{calls++;throw knownExitError()},writeReceipt:async()=>{entered();await gate.promise}});
+ const pending=commitCombinedTransaction(x.args);await started;controller.abort();gate.resolve();await assert.rejects(pending,/aborted/);assert.equal(calls,1);assert.equal(x.commits.length,0);
+});
+test('abort while the fresh pair is pending prevents any ownership commit',async()=>{
+ const controller=new AbortController(),gate=deferred();let calls=0,entered;const started=new Promise(r=>entered=r);
+ const x=knownExitOptions({signal:controller.signal,readCombined:async()=>{calls++;if(calls===1)throw knownExitError();entered();return gate.promise}});
+ const pending=commitCombinedTransaction(x.args);await started;controller.abort();gate.resolve(afterExit());await assert.rejects(pending,/aborted/);
+ assert.equal(calls,2);assert.equal(x.writes.length,1);assert.equal(x.commits.length,0);assert.equal(x.audit.reacquisitions.length,1);
+});
+test('PID appearing after failed-attempt receipt refuses the fresh sample',async()=>{
+ let childChecks=0,calls=0;const x=knownExitOptions({exists:id=>id===10?true:++childChecks>1,readCombined:async()=>{calls++;throw knownExitError()}});
+ await assert.rejects(commitCombinedTransaction(x.args));assert.equal(calls,1);assert.equal(x.writes.length,1);assert.equal(x.commits.length,0);assert.equal(x.audit.reacquisitions.length,1);
+});
+
+test('failed diagnostic receipt preserves bounded error evidence and never retries',async()=>{
+ let calls=0;const x=knownExitOptions({readCombined:async()=>{calls++;throw knownExitError()},writeReceipt:async()=>{throw Error('disk failure')}});
+ await assert.rejects(commitCombinedTransaction(x.args),error=>{assert.equal(error.reacquisition.kind,'known-owned-exit');assert.equal(error.reacquisition.helperPid,12);return true});
+ assert.equal(calls,1);assert.equal(x.commits.length,0);
+});
+
+test('delayed failed attempt and receipt are excluded from observed fresh sample start',async()=>{
+ let elapsed=100,reads=0;const x=knownExitOptions({now:()=>elapsed,readCombined:async()=>{reads++;if(reads===1){elapsed=1200;throw knownExitError()}elapsed=4200;return afterExit()},writeReceipt:async()=>{elapsed+=500}});
+ const value=await commitCombinedTransaction(x.args);assert.equal(value.reacquisition.attemptStartMonotonicMs,100);assert.equal(value.sampleStartMonotonicMs,1700);assert.equal(value.sampleEndMonotonicMs,4700);
+ assert.equal(value.sampleStartMonotonicMs-100,1600);assert.equal(reads,2);
+});
+
+test('failed fresh pair retains bounded first-attempt evidence in unavailable diagnostics',async()=>{
+ let calls=0;const x=knownExitOptions({readCombined:async()=>{calls++;if(calls===1)throw knownExitError();throw Error('fresh pair failed')}});
+ await assert.rejects(commitCombinedTransaction(x.args),error=>{const unavailable=unavailableCombinedSample(error);const evidence=memoryAnomalyEvidence(unavailable,{stage:'runtime',reason:'test',uid:501});assert.equal(evidence.available,false);assert.equal(evidence.reacquisition.identity.pid,11);assert.equal(evidence.reacquisition.helperPid,12);return true});
+ assert.equal(x.audit.reacquisitions.length,1);assert.equal(x.commits.length,0);
+});
+
+test('real publisher durably records an unaccepted failed attempt before a fresh pair',async()=>{
+ const {publishPendingReceipt}=await import('./owned-persist-observation.mjs');const fs=await import('node:fs/promises');const os=await import('node:os');const path=await import('node:path');
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'owned-receipt-'));let calls=0;const statuses=[];
+ try{const x=knownExitOptions({readCombined:async()=>{calls++;if(calls===1)throw knownExitError();const recorded=JSON.parse(await fs.readFile(path.join(dir,'receipt'),'utf8'));assert.equal(recorded.measurementCommit.status,'failed-attempt-recorded');assert.equal(recorded.measurementCommit.resourceAccepted,false);assert.equal(recorded.passed,false);return afterExit()},writeReceipt:async(data,signal)=>{statuses.push(data.measurementCommit.status);await publishPendingReceipt({receipt:path.join(dir,'receipt'),temp:path.join(dir,'temp'),data,signal})}});x.audit.passed=false;await commitCombinedTransaction(x.args);assert.equal(calls,2);assert.deepEqual(statuses,['failed-attempt-recorded','pending']);assert.equal(x.commits.length,1);assert.equal(JSON.parse(await fs.readFile(path.join(dir,'receipt'),'utf8')).measurementCommit.status,'pending')}
+ finally{await fs.rm(dir,{recursive:true,force:true})}
+});
+test('failed receipt write failure blocks the second actual measurement',async()=>{
+ const {publishPendingReceipt}=await import('./owned-persist-observation.mjs');let calls=0;const fs={open:async()=>{throw Error('disk failure')},rm:async()=>{}};
+ const x=knownExitOptions({readCombined:async()=>{calls++;throw knownExitError()},writeReceipt:(data,signal)=>publishPendingReceipt({receipt:'/receipt',temp:'/temp',data,signal,fs})});x.audit.passed=false;await assert.rejects(commitCombinedTransaction(x.args),/disk failure/);assert.equal(calls,1);assert.equal(x.commits.length,0)
 });

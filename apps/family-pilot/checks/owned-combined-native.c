@@ -7,10 +7,11 @@ struct entry {struct kinfo_proc k; const char *role;};
 struct census {struct entry *v; size_t n;};
 static int cmpentry(const void *a,const void *b){pid_t x=((const struct entry*)a)->k.kp_proc.p_pid,y=((const struct entry*)b)->k.kp_proc.p_pid;return (x>y)-(x<y);}
 static int fail(const char *phase,pid_t p,int error){fprintf(stderr,"combined-sample phase=%s pid=%d errno=%d\n",phase,(int)p,error);return 0;}
-static int fail_measure(const char *phase,pid_t p,const char *detail){
+static int fail_measure(const char *phase,pid_t p,const char *detail,const struct entry *entry){
  int id=!strcmp(detail,"identity-before")||!strcmp(detail,"identity-after");
  int error=id?diag_errno:(!strcmp(detail,"usage")?errno:0);
- fprintf(stderr,"combined-sample phase=%s pid=%d errno=%d detail=%s return=%d fault=%s\n",phase,(int)p,error,detail,id?diag_return:0,id?diag_fault:"none");return 0;
+ const struct kinfo_proc *k=&entry->k;
+ fprintf(stderr,"combined-sample phase=%s pid=%d errno=%d detail=%s return=%d fault=%s uid=%u startSec=%lld startUsec=%d ppid=%d\n",phase,(int)p,error,detail,id?diag_return:0,id?diag_fault:"none",k->kp_eproc.e_ucred.cr_uid,(long long)k->kp_proc.p_starttime.tv_sec,k->kp_proc.p_starttime.tv_usec,k->kp_eproc.e_ppid);return 0;
 }
 static int take_census(const pid_t *seeds,int n,struct census *out){
  int mib[4]={CTL_KERN,KERN_PROC,KERN_PROC_ALL,0},ok=0;struct kinfo_proc *items=NULL;size_t len=0;
@@ -47,9 +48,9 @@ int main(int argc,char **argv){
  int rootFound=0;for(size_t i=0;i<before.n;i++)if(before.v[i].k.kp_proc.p_pid==ids[0])rootFound=1;if(!rootFound){fail("root-missing",ids[0],0);goto done;}
  a=calloc(before.n,sizeof(*a));b=calloc(before.n,sizeof(*b));if(!a||!b){fail("allocation",0,errno);goto done;}
  double as=monotonic_ms();if(as<ce)goto clockfail;
- for(size_t i=0;i<before.n;i++){pid_t p=before.v[i].k.kp_proc.p_pid;const char *err=measure(p,&a[i]);if(err||!match_row(&before.v[i],&a[i])){if(err)fail_measure("measure-a",p,err);else fail("census-row-a",p,0);goto done;}}
+ for(size_t i=0;i<before.n;i++){pid_t p=before.v[i].k.kp_proc.p_pid;const char *err=measure(p,&a[i]);if(err||!match_row(&before.v[i],&a[i])){if(err)fail_measure("measure-a",p,err,&before.v[i]);else fail("census-row-a",p,0);goto done;}}
  struct system_read sa=system_sample();double ae=monotonic_ms(),bs=monotonic_ms();if(ae<as||bs<ae)goto clockfail;
- for(size_t i=0;i<before.n;i++){pid_t p=before.v[i].k.kp_proc.p_pid;const char *err=measure(p,&b[i]);if(err||!match_row(&before.v[i],&b[i])||!same(&a[i].id,&b[i].id)){if(err)fail_measure("measure-b",p,err);else fail("census-row-b",p,0);goto done;}}
+ for(size_t i=0;i<before.n;i++){pid_t p=before.v[i].k.kp_proc.p_pid;const char *err=measure(p,&b[i]);if(err||!match_row(&before.v[i],&b[i])||!same(&a[i].id,&b[i].id)){if(err)fail_measure("measure-b",p,err,&before.v[i]);else fail("census-row-b",p,0);goto done;}}
  struct system_read sb=system_sample();double be=monotonic_ms(),ds=monotonic_ms();if(be<bs||ds<be)goto clockfail;
  if(!sa.pressureValid||!sa.swapValid||!sb.pressureValid||!sb.swapValid){fail("system-memory",0,0);goto done;}
  if(!take_census(ids,n,&after))goto done;double de=monotonic_ms();if(de<ds)goto clockfail;if(!census_equal(&before,&after)){fail("census-changed",0,0);goto done;}

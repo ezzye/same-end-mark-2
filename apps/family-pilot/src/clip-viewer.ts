@@ -1,3 +1,4 @@
+import {BlobSource, EncodedPacketSink, Input, MP4} from 'mediabunny';
 import type {ClipCard} from './clip-contract';
 import type {ClipProgress} from './clip-room';
 import type {AdaptiveDeliveryPolicy,VideoContinuation} from './adaptive-delivery';
@@ -6,8 +7,23 @@ import {markAudioSafetyHold,markClipReconnect,markAutomaticClipTimeout} from './
 type Mode='pictures'|'highlights';
 type ReplayCue={id:string;clipId:string;issuedAtMs:number;expiresAtMs:number};
 type Request={id:string; action:'get'|'play'|'auto'; replay?:ReplayCue; presentation?:ReplayCue; focused?:boolean; resumable?:boolean; continuation?:VideoContinuation;transfer?:ClipCard};
-type Context={availableMoment?:(parentId:string)=>number;representation?:(parentId:string,automatic:boolean)=>ClipCard|{waitMs:number}|undefined;representationCurrent?:(parentId:string,transfer:ClipCard)=>boolean;canResume?:(id:string)=>boolean;discardResume?:(id?:string)=>void;retainResumeFor?:(id:string)=>void;cards:()=>ClipCard[]; has:(id:string)=>boolean; available:(id:string)=>number; download:(id:string,signal:AbortSignal,onProgress?:(progress:ClipProgress)=>void,localOnly?:boolean)=>Promise<Uint8Array[]>; delivery?:()=>AdaptiveDeliveryPolicy; current:()=>boolean; busy?:()=>boolean; beforeClear?:()=>void; beforeAutomaticPlay?:()=>boolean; onAutomaticEnd?:()=>void; onReplayAccepted?:()=>void; onPlaybackStart?:()=>void; programmeSelect?:(id:string,action:'play'|'skip')=>void; programmeReady?:(id:string,origin:'auto'|'manual')=>number|undefined|void; programmeClear?:(token:number)=>void; programmeEnd?:(id:string,reason:'ended'|'error')=>void; programmePause?:()=>boolean; programmeResume?:()=>void; video:HTMLVideoElement; status:(text:string)=>void; transfer:(text:string)=>void; changed:()=>void; now?:()=>number; monotonic?:()=>number};
+type Context={availableMoment?:(parentId:string)=>number;representation?:(parentId:string,automatic:boolean)=>ClipCard|{waitMs:number}|undefined;representationCurrent?:(parentId:string,transfer:ClipCard)=>boolean;canResume?:(id:string)=>boolean;discardResume?:(id?:string)=>void;retainResumeFor?:(id:string)=>void;cards:()=>ClipCard[]; has:(id:string)=>boolean; available:(id:string)=>number; download:(id:string,signal:AbortSignal,onProgress?:(progress:ClipProgress)=>void,localOnly?:boolean)=>Promise<Uint8Array[]>; delivery?:()=>AdaptiveDeliveryPolicy; current:()=>boolean; busy?:()=>boolean; beforeClear?:()=>void; beforeAutomaticPlay?:()=>boolean; onAutomaticEnd?:()=>void; onReplayAccepted?:()=>void; onPlaybackStart?:()=>void; programmeSelect?:(id:string,action:'play'|'skip')=>void; programmeReady?:(id:string,origin:'auto'|'manual',proof:ClipReadyProof)=>number|undefined|void; programmeClear?:(token:number)=>void; programmeEnd?:(id:string,reason:'ended'|'error')=>void; programmePause?:()=>boolean; programmeResume?:()=>void; video:HTMLVideoElement; status:(text:string)=>void; transfer:(text:string)=>void; changed:()=>void; now?:()=>number; monotonic?:()=>number};
 const MIB=1024*1024;
+/** Container evidence only; native decoding and audible output are separate facts. */
+export type ClipReadyProof={durationSeconds:number;audioTrack:'supported'|'absent'|'unknown'};
+async function inspectReadyAudio(chunks:Uint8Array[]):Promise<ClipReadyProof['audioTrack']>{
+ let input:Input|undefined,timer:ReturnType<typeof setTimeout>|undefined;
+ try{
+  input=new Input({source:new BlobSource(new Blob(chunks as BlobPart[])),formats:[MP4]});
+  const selected=input;
+  const inspect=async()=>{const tracks=await selected.getAudioTracks();if(!tracks.length)return 'absent' as const;if(tracks.length!==1)return 'unknown' as const;
+   const track=tracks[0],codec=await track.getCodec(),config=await track.getDecoderConfig();
+   if(codec!=='aac'||config?.codec!=='mp4a.40.2'||!Number.isFinite(config.sampleRate)||config.sampleRate<8000||config.sampleRate>192000||!Number.isInteger(config.numberOfChannels)||config.numberOfChannels<1||config.numberOfChannels>2)return 'unknown' as const;
+   for await(const packet of new EncodedPacketSink(track).packets()){if(Number.isFinite(packet.timestamp)&&Number.isFinite(packet.duration)&&packet.duration>0)return 'supported' as const;break}return 'unknown' as const;};
+  return await Promise.race([inspect(),new Promise<'unknown'>(resolve=>{timer=setTimeout(()=>resolve('unknown'),500)})]);
+ }catch{return 'unknown'}finally{if(timer)clearTimeout(timer);try{input?.dispose()}catch{/* A failed probe remains unknown. */}}
+}
+// A delayed or failed probe leaves a muted picture, never inferred audio.
 // A single bounded extension for a cold video probe with substantial, recent
 // peer-verified progress. Partial bytes do not train the delivery estimate.
 const VIDEO_PROBE_MAX_MS=60000, PROBE_MIN_BYTES=256*1024, PROBE_RECENT_MS=5000;
@@ -223,7 +239,9 @@ export function createClipViewer(ctx:Context){
    on('error',()=>{if(!owned()||!video.error)return;ctx.programmeEnd?.(c.clipId,'error');blocked=true;say('Clip could not play. Choose another clip or try again.');notify()});
    const expiry=setTimeout(()=>{if(current?.url!==url||stamp!==epoch)return;ctx.programmeEnd?.(c.clipId,'error');consumed.add(c.clipId);clearPlayer();say('Clip expired.');observe();notify();schedule()},Math.max(0,c.expiresAtMs-now()));
    current={id:c.clipId,origin:request.action==='auto'?'auto':'manual',replay:request.replay,presentation:request.presentation,url,expires:c.expiresAtMs,timer:expiry,handlers,promote:()=>{request.action='play'},canPromote:owned};
-   if(ctx.programmeReady){on('canplay',()=>{if(owned()){const token=ctx.programmeReady?.(c.clipId,current!.origin);if(typeof token==='number'&&owned())current!.programmeToken=token}});video.preload='auto';}
+   if(ctx.programmeReady){let canPlay=false,track:ClipReadyProof['audioTrack']|undefined,delivered=false;
+    const deliver=()=>{if(delivered||!owned()||!canPlay||track===undefined)return;const duration=Math.max(c.durationMs/1000,Number.isFinite(video.duration)&&video.duration>0?video.duration:0);if(!Number.isFinite(duration)||duration<=0||duration>180.25)return;delivered=true;const token=ctx.programmeReady?.(c.clipId,current!.origin,{durationSeconds:duration,audioTrack:track});if(typeof token==='number'&&owned())current!.programmeToken=token};
+    on('canplay',()=>{canPlay=true;deliver()});void inspectReadyAudio(chunks).then(value=>{track=value;deliver()});video.preload='auto';}
    video.src=url;video.classList.remove('hidden');
    if(ctx.programmeReady){notify();return;}
    try{const attempt=++playAttempt,playing=video.play();void Promise.resolve(playing).then(()=>{if(owned()&&attempt===playAttempt){paused=false;blocked=false;say('Playing clip.');notify()}},()=>{if(owned()&&attempt===playAttempt){blocked=true;paused=true;say('Playback needs your permission. Press Play this clip to play this ready clip.');notify()}})}catch{if(owned()){blocked=true;paused=true;say('Playback needs your permission. Press Play this clip to play this ready clip.')}}

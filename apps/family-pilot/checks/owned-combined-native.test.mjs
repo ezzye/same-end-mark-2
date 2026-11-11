@@ -10,3 +10,10 @@ test('faults retain exact identity errno and reject unsafe diagnostics',()=>{
  for(const stderr of ['combined-sample phase=measure-a pid=9999999999 errno=3\n','combined-sample phase=measure-a pid=123 errno=999999\n','combined-sample phase=private/path pid=1 errno=3\n'])assert.equal(normalizeFailure({stderr}).nativeFailure,null);
  assert.throws(()=>parseEnvelope('x'.repeat(4*1024*1024+1)));
 });
+test('collector exposes bounded census identity without private text',()=>{
+ const x=normalizeFailure({stderr:'combined-sample phase=measure-a pid=123 errno=3 detail=identity-before return=0 fault=proc-pidinfo uid=501 startSec=42 startUsec=12 ppid=10\n',code:3,killed:false});
+ assert.deepEqual(x.censusIdentity,{pid:123,uid:501,startSec:42,startUsec:12,ppid:10});
+ for(const suffix of [' uid=501 startSec=42 startUsec=1000000 ppid=10',' uid=501 startSec=0 startUsec=12 ppid=10',' uid=501 startSec=42 startUsec=12 ppid=9999999999']){
+  const bad=normalizeFailure({stderr:'combined-sample phase=measure-a pid=123 errno=3 detail=identity-before return=0 fault=proc-pidinfo'+suffix+'\n',code:3,killed:false});assert.equal(bad.censusIdentity,null);
+ }
+});

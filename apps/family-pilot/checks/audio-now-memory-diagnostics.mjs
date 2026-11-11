@@ -54,8 +54,22 @@ export function memoryAnomalyEvidence(value,{stage=null,reason=null,uid=null}={}
  result.censusIdentity=census&&result.nativeFailure&&census.pid===pid&&census.pid>0&&census.uid!==null&&census.startSec>0&&census.startUsec!==null&&census.startUsec<1000000&&census.ppid!==null?census:null;
  const combined=value?.combinedFailure,phases=['census-size','allocation','census','census-incomplete','census-count','census-identity','census-duplicate','arguments','root-missing','measure-a','measure-b','census-row-a','census-row-b','system-memory','census-changed','clock'];
  const allowedDetails=['identity-before','usage','identity-after','identity-changed','counter-range'],allowedFaults=['none','proc-pidinfo','pid','uid','status','zombie','start'];
- result.measurementProcedure=value?.measurementProcedure==='combined-native/1'?'combined-native/1':null;
+ const retry=value?.reacquisition,ri=retry?.identity,rf=retry?.nativeFailure,re=retry?.childExit;
+ result.reacquisition=retry?.kind==='known-owned-exit'&&ri&&Number.isSafeInteger(ri.pid)&&ri.pid>0&&ri.pid<=2147483647&&
+  Number.isSafeInteger(ri.uid)&&ri.uid>=0&&ri.uid<=4294967295&&Number.isSafeInteger(ri.startSec)&&ri.startSec>0&&
+  Number.isSafeInteger(ri.startUsec)&&ri.startUsec>=0&&ri.startUsec<1000000&&Number.isSafeInteger(ri.ppid)&&ri.ppid>=0&&ri.ppid<=2147483647&&Number.isSafeInteger(retry.helperPid)&&retry.helperPid>0&&retry.helperPid<=2147483647&&
+  rf?.phase==='measure-a'&&rf.pid===ri.pid&&rf.errno===3&&rf.detail==='identity-before'&&rf.returned===0&&rf.fault==='proc-pidinfo'&&
+  re?.code===3&&re.signal===null&&re.killed===false&&Number.isSafeInteger(retry.observedAtMs)&&retry.observedAtMs>=0&&time(retry.attemptStartMonotonicMs)!==null
+  ? {kind:'known-owned-exit',identity:{pid:ri.pid,uid:ri.uid,startSec:ri.startSec,startUsec:ri.startUsec,ppid:ri.ppid},
+     nativeFailure:{phase:rf.phase,pid:rf.pid,errno:rf.errno,detail:rf.detail,returned:rf.returned,fault:rf.fault},
+     childExit:{code:3,signal:null,killed:false},helperPid:retry.helperPid,observedAtMs:retry.observedAtMs,attemptStartMonotonicMs:retry.attemptStartMonotonicMs}:null;
+ result.measurementProcedure=['combined-native/1','combined-native/2'].includes(value?.measurementProcedure)?value.measurementProcedure:null;
  result.combinedFailure=combined&&phases.includes(combined.phase)&&Number.isSafeInteger(combined.pid)&&combined.pid>=0&&combined.pid<=2147483647&&Number.isSafeInteger(combined.errno)&&combined.errno>=0&&combined.errno<=65535&&(combined.detail==null||allowedDetails.includes(combined.detail))&&(combined.fault==null||allowedFaults.includes(combined.fault))&&(combined.returned==null||Number.isSafeInteger(combined.returned)&&Math.abs(combined.returned)<=2147483647)?{phase:combined.phase,pid:combined.pid,errno:combined.errno,detail:allowedDetails.includes(combined.detail)?combined.detail:null,returned:Number.isSafeInteger(combined.returned)&&Math.abs(combined.returned)<=2147483647?combined.returned:null,fault:allowedFaults.includes(combined.fault)?combined.fault:null}:null;
+ // A combined helper failure can carry its own validated before-census
+ // identity even when it is not eligible for reacquisition.
+ result.combinedCensusIdentity=census&&result.combinedFailure&&census.pid===result.combinedFailure.pid&&
+  census.pid>0&&census.pid<=2147483647&&census.uid!==null&&census.uid<=4294967295&&
+  census.startSec>0&&census.startUsec!==null&&census.startUsec<1000000&&census.ppid!==null&&census.ppid<=2147483647?census:null;
  const cw=value?.censusNativeWindow;result.censusNativeWindow=cw?.clock==='CLOCK_MONOTONIC milliseconds'&&['beforeStart','beforeEnd','afterStart','afterEnd'].every(k=>time(cw[k])!==null)?{beforeStart:cw.beforeStart,beforeEnd:cw.beforeEnd,afterStart:cw.afterStart,afterEnd:cw.afterEnd,clock:cw.clock}:null;
  result.failureDetail=value?.failureDetail?boundedNativeError({cause:value.failureDetail}):null;
  const encodedBytes=()=>Buffer.byteLength(JSON.stringify({resources:{samples:[{rawPair:result}]}},null,2),'utf8');
