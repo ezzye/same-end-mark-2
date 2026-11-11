@@ -315,3 +315,16 @@ for (const supported of [true,false]) test(`native terminal clock ${supported?'w
   if(!supported)assert(f.receiver.read(1));
  } finally {if(p)await p.close();await f.close()}
 });
+test('causal duplicate play before first acknowledgement',async()=>{
+ const f=setup();let p,release;try{p=await start(f);p.pause();globalThis.__retainedFake.playGate=new Promise(r=>release=r);const first=p.play();await Promise.resolve();f.element.paused=false;f.element.currentTime=.28;f.advanceAudio(30);await assert.rejects(p.play(),/position changed while paused/);release();await first;assert.equal(p.status().phase,'playing');assert.equal(p.status().native.state,'playing');await fill(p);assert.equal(f.receiver.status().ledger.cursor,.28);}finally{release?.();if(p)await p.close();await f.close()}
+});
+
+test('failed retry does not cancel explicit pause or grant unheard advancement',async()=>{
+ const f=setup();let p;try{p=await start(f);await p.play();p.pause();f.element.currentTime=.28;f.advanceAudio(30);await assert.rejects(p.play(),/position changed while paused/);assert.equal(p.status().phase,'paused');await fill(p);assert.equal(f.receiver.status().ledger.cursor,.25)}finally{if(p)await p.close();await f.close()}
+});
+test('reentrant pause during preflight supersedes play and prevents native start',async()=>{
+ const f=setup();let p,armed=false;try{p=await start(f,{canConsume:()=>{if(armed){armed=false;p.pause()}return true}});p.pause();const before=globalThis.__retainedFake.plays;armed=true;await assert.rejects(p.play(),/superseded/);assert.equal(globalThis.__retainedFake.plays,before);assert.equal(p.status().phase,'paused')}finally{if(p)await p.close();await f.close()}
+});
+test('a newer reentrant valid play supersedes its outer preflight',async()=>{
+ const f=setup();let p,armed=false,nested;try{p=await start(f,{canConsume:()=>{if(armed){armed=false;nested=p.play()}return true}});p.pause();armed=true;await assert.rejects(p.play(),/superseded/);await nested;assert.equal(p.status().phase,'playing');assert.equal(globalThis.__retainedFake.plays,1)}finally{if(p)await p.close();await f.close()}
+});

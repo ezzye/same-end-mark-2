@@ -282,14 +282,13 @@ export function createRetainedAudioPlayback(options: Options) {
             return Promise.reject(Error('Retained audio is not ready'));
         const selected = player;
         const fence = generation;
-        const attempt = ++playEpoch;
-        explicitlyPaused = false;
+        const previousEpoch = playEpoch;
         const work = (async () => {
             const position = sourcePosition();
             if (position === null || position !== lastHeard || !withinRange(position))
                 throw Error('Retained playback position changed while paused');
             const granted = options.canConsume?.() === true;
-            if (!current(fence, selected) || attempt !== playEpoch || sourcePosition() !== position)
+            if (!current(fence, selected) || sourcePosition() !== position || previousEpoch !== playEpoch)
                 throw Error('Retained audio play superseded');
             if (!granted || element.muted || !Number.isFinite(element.volume) || element.volume <= 0 || element.seeking)
                 throw Error('Retained audio owner grant unavailable');
@@ -299,10 +298,14 @@ export function createRetainedAudioPlayback(options: Options) {
             const requestedAt = (options.now ?? (() => performance.now()))();
             if (!Number.isFinite(requestedAt) || requestedAt < 0) throw Error('Invalid retained playback clock');
             const beforePlay = options.canConsume?.() === true;
-            if (!current(fence, selected) || attempt !== playEpoch || sourcePosition() !== position)
+            if (!current(fence, selected) || sourcePosition() !== position || previousEpoch !== playEpoch)
                 throw Error('Retained audio play superseded');
             if (!beforePlay || element.muted || !Number.isFinite(element.volume) || element.volume <= 0 || element.seeking)
                 throw Error('Retained audio owner grant unavailable');
+            // Failed preflight must not cancel an already pending native play.
+            if (previousEpoch !== playEpoch) throw Error('Retained audio play superseded');
+            const attempt = ++playEpoch;
+            explicitlyPaused = false;
             await selected.play();
             if (!current(fence, selected)) return;
             // The native helper owns cancellation of an older play. Do not
