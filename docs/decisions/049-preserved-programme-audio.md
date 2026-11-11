@@ -441,3 +441,29 @@ fence pending reconstruction; a fresh transport may explicitly retry after
 cleanup settles. Restart is registered before callback-capable work begins,
 and bridge settlement includes reconstruction and the current player.
 These component models do not qualify the complete automatic handover.
+
+
+### Shared accounting at the receive and playback boundaries
+
+Opt-in shared ledgers now claim capacity before live or authorized-history
+fetches, retain the claim across hashing, and release it only after the exact
+operation settles. Temporary capacity shortage waits without failing the
+source. Descriptor authorization precedes the trusted intake permission
+attestation before fetch and verified commit; lifecycle fences follow it.
+
+Native preparation and append hold scoped read claims. Each accounts for both
+the ledger read copy and the native helper copy, plus copied metadata. Init
+claims remain charged until native closure and operation settlement; unknown
+cleanup keeps the charge. Presence checks no longer create throwaway copies.
+The bridge accepts a shared pool and an intake-only permission gate.
+
+Failed slots can quiesce and settle reception while retaining a historical
+verified tail. This proves retained data, not renewed authorization, readiness
+or playback health. A failed slot asks the current clip owner to release its
+lease; otherwise its deadline heartbeat remains alive without receiving or
+playing. Owner retirement and close fence even reentrant clock callbacks.
+
+This connects the pool to the real receiver and playback components. The
+automatic two-slot controller and application policy integration remain
+unqualified. Component checks and static review do not establish native
+profile continuity, physical listening or a deployed automatic switch.

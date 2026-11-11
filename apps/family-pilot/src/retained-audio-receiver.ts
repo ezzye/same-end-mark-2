@@ -1,3 +1,4 @@
+import {SharedRetainedCapacityWait} from './shared-retained-budget';
 import {verifyAudioHead} from './live-audio-contract';
 import {verifyAudioRenditionHead} from './live-audio-rendition-contract';
 import {verifiedLegacyAudioView,verifiedRenditionAudioView} from './live-audio-view';
@@ -117,6 +118,7 @@ export function createRetainedAudioReceiver(options: Options) {
             catch(error){if(!transport.history||!(error instanceof Error)||error.message!=='Audio head gap')throw error;
                 if(inspected.view.state==='ended')ledger.observeTerminal(raw);pendingHead=JSON.parse(JSON.stringify(raw));pendingView=inspected.view;pendingSequence=inspected.signed.sequence;if(phase!=='error'&&!flight)phase='awaiting-media';notify();return {recordingId:inspected.view.recordingId,epochId:inspected.view.epochId,profile:inspected.view.profile,firstSequence:inspected.view.media[0].sequence,lastSequence:inspected.view.media.at(-1)!.sequence};}
         } catch (error) {
+            if (error instanceof SharedRetainedCapacityWait){phase='capacity-wait';detail=error.message;notify();throw error}
             if (error instanceof RetainedAudioReservationExhausted) throw error;
             const message = error instanceof Error ? error.message : String(error);
             if (/Audio (identity changed|head regressed|terminal state changed|terminal short fragment|issued time regressed|source envelope|index capacity)|Retained audio capacity/.test(message)||!transport.history&&/Audio head gap/.test(message)) fail(message);
@@ -232,6 +234,14 @@ export function createRetainedAudioReceiver(options: Options) {
                     if (options.beforeReceive?.() === false) { phase = 'owner-wait'; detail = 'Retained audio waiting for owner'; return; }
                     if (closed || generation !== fence || controller.signal.aborted || failed()) return;
                     if (!(useHistory?authorizedRepair(selected):authorized(selected))) { phase = 'awaiting-head'; return; }
+                    const incoming=options.ledger.sharedBudget?ledger.claimIncoming(selected.sequence):undefined;
+                    try {
+                    // Claiming invokes a caller-supplied clock; it can retire
+                    // this generation or revoke its owner/authorization.
+                    if (closed || generation !== fence || controller.signal.aborted || failed()) return;
+                    if (!(useHistory?authorizedRepair(selected):authorized(selected))) { phase = 'awaiting-head'; return; }
+                    if (options.beforeReceive?.() === false) { phase = 'owner-wait'; detail = 'Retained audio waiting for owner'; return; }
+                    if (closed || generation !== fence || controller.signal.aborted || failed()) return;
                     const bytes = useHistory ? await transport.history!.fetch(grant!,{...selected},controller.signal) : await transport.fetch({...selected}, controller.signal);
                     if (closed || generation !== fence || controller.signal.aborted || failed()) return;
                     if (options.beforeReceive?.() === false) { phase = 'owner-wait'; detail = 'Retained audio waiting for owner'; return; }
@@ -245,9 +255,10 @@ export function createRetainedAudioReceiver(options: Options) {
                     try {
                         await ledger.append(selected.sequence, bytes, () => {
                             if (closed || generation !== fence || controller.signal.aborted || failed()) return false;
+                            if (!(useHistory?authorizedRepair(selected):authorized(selected))) return false;
                             if (options.beforeReceive?.() === false) { ownerBlocked = true; return false; }
-                            return !closed && generation === fence && !controller.signal.aborted && !failed() && (useHistory?authorizedRepair(selected):authorized(selected));
-                        });
+                            return !closed && generation === fence && !controller.signal.aborted && !failed();
+                        },incoming);
                     } catch (error) {
                         if (ownerBlocked && !closed && generation === fence) { phase = 'owner-wait'; detail = 'Retained audio waiting for owner'; return; }
                         if (!closed && generation === fence && !(useHistory?authorizedRepair(selected):authorized(selected))) {
@@ -265,10 +276,11 @@ export function createRetainedAudioReceiver(options: Options) {
                     retryAt = 0;
                     detail = '';
                     phase = 'awaiting-media';
+                    } finally {if(incoming)ledger.finishIncoming(incoming)}
                 }
             } catch (error) {
                 if (closed || generation !== fence) return;
-                if (error instanceof RetainedAudioCapacityWait) {
+                if (error instanceof RetainedAudioCapacityWait || error instanceof SharedRetainedCapacityWait) {
                     phase = 'capacity-wait';
                     detail = error.message;
                 } else if (error instanceof RetainedAudioReservationExhausted) {
@@ -313,9 +325,9 @@ export function createRetainedAudioReceiver(options: Options) {
     return {
         updateHead, tick, suspend, rebind,
         begin: ledger.begin, advance: ledger.advance, previewReservation: ledger.previewReservation, reserve: ledger.reserve,
-        release: ledger.release, read: ledger.read, replayPlan: ledger.replayPlan, availableJoinPoint: ledger.availableJoinPoint,
+        release: ledger.release, read: ledger.read, claimRead: ledger.claimRead, finishRead: ledger.finishIncoming, hasRetained: ledger.hasRetained, sharedBudget: !!options.ledger.sharedBudget, replayPlan: ledger.replayPlan, availableJoinPoint: ledger.availableJoinPoint,
         verifiedTail: () => {
-            if (closed || !suspended || flight || failed()) throw Error('Receiver is not fenced');
+            if (closed || !suspended || flight) throw Error('Receiver is not fenced');
             return ledger.verifiedTail();
         },
         status: () => ({phase, detail, failures, retryAt, inFlight: !!flight, ledger: ledger.status(),

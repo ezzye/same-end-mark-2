@@ -1,3 +1,4 @@
+export class SharedRetainedCapacityWait extends Error { constructor(){super('Shared retained audio capacity exceeded');this.name='SharedRetainedCapacityWait'} }
 /** Session-local accounting, not a browser or process RSS measurement. */
 export function createSharedRetainedBudget() {
     const maxBytes = 64 * 1024 * 1024, maxEntries = 4096;
@@ -6,7 +7,7 @@ export function createSharedRetainedBudget() {
     const valid = (n: number) => Number.isSafeInteger(n) && n >= 0;
     const pool = {
         account() {
-            if (claims.size >= maxEntries) throw Error('Shared retained account limit exceeded');
+            if (claims.size >= maxEntries) throw new SharedRetainedCapacityWait();
             const token = Object.freeze({});
             claims.set(token, {bytes: 0, entries: 0});
             return token
@@ -23,7 +24,7 @@ export function createSharedRetainedBudget() {
                 nextEntries += c.entries - old.entries
             }
             if (nextBytes > maxBytes || nextEntries > maxEntries)
-                throw Error('Shared retained audio capacity exceeded');
+                throw new SharedRetainedCapacityWait();
             bytes = nextBytes;
             entries = nextEntries;
             for (const c of changes) claims.set(c.account, {bytes: c.bytes, entries: c.entries});

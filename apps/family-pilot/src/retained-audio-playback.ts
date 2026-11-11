@@ -1,3 +1,4 @@
+import {SharedRetainedCapacityWait} from './shared-retained-budget';
 import {AudioMp4Timing} from './audio-mp4-timing';
 import {createExperimentalNativeAudio} from './experimental-native-audio';
 import {presentationTimeFromSource, sourceTimeFromPresentation} from './live-audio-view';
@@ -31,6 +32,7 @@ export function createRetainedAudioPlayback(options: Options) {
     let cleanupError: string | undefined;
     let player: Native | undefined;
     let inspector: AudioMp4Timing | undefined;
+    let initClaim: object | undefined;
     let plan: NonNullable<ReturnType<Receiver['replayPlan']>> | undefined;
     let next = 0;
     let positioned = false;
@@ -151,7 +153,9 @@ export function createRetainedAudioPlayback(options: Options) {
         if (closed || generation !== fence) return;
         const selectedPlan = receiver.replayPlan();
         if (!selectedPlan) return;
-        const init = receiver.read(0);
+        const claim=receiver.sharedBudget?receiver.claimRead(0):undefined;
+        if (claim) initClaim=claim;
+        const init = receiver.read(0,claim);
         if (!init) throw Error('Verified audio init unavailable');
         if (closed || generation !== fence) return;
         plan = selectedPlan;
@@ -195,7 +199,10 @@ export function createRetainedAudioPlayback(options: Options) {
         // One finite batch; a later tick fills more without a queued poll loop.
         for (let count = 0; count < 8 && current(fence, selected); count++) {
             if (localDrain && (!localDrain.current() || next > localDrain.tail.sequence)) break;
-            const item = receiver.read(next);
+            if (!receiver.hasRetained(next)) break;
+            const readClaim=receiver.sharedBudget?receiver.claimRead(next):undefined;
+            try {
+            const item = receiver.read(next,readClaim);
             if (!item) break;
             const status = selected.snapshot();
             const last = status.buffered.at(-1);
@@ -226,6 +233,7 @@ export function createRetainedAudioPlayback(options: Options) {
                 notify();
                 if (!current(fence, selected)) return;
             }
+            } finally {if(readClaim)receiver.finishRead(readClaim)}
         }
         if (localDrain && !localDrain.current()) throw Error('Local drain fence superseded');
         const finalRange = snapshot()?.buffered.at(-1);
@@ -233,7 +241,7 @@ export function createRetainedAudioPlayback(options: Options) {
         const localEnd = !!localDrain && next === localDrain.tail.sequence + 1 && !!finalRange &&
             Math.abs(finalRange[1] - presentationForSource(localDrain.edge)) <= tolerance;
         if (current(fence, selected) && !endSignalled &&
-            (localEnd || receiver.status().phase === 'ended' && !receiver.read(next))) {
+            (localEnd || receiver.status().phase === 'ended' && !receiver.hasRetained(next))) {
             endSignalled = true;
             selected.end();
         }
@@ -265,7 +273,7 @@ export function createRetainedAudioPlayback(options: Options) {
         if (closed || pending || phase === 'error' || phase === 'ended') return;
         const fence = generation;
         phase = player ? phase : 'preparing';
-        const work = track(Promise.resolve().then(() => fill(fence)).catch(error => { if (!closed && generation === fence) fail(error); }));
+        const work = track(Promise.resolve().then(() => fill(fence)).catch(error => { if (!closed && generation === fence && !(error instanceof SharedRetainedCapacityWait)) fail(error); }));
         pending = work;
         void work.then(() => { if (pending === work) pending = undefined; });
     }
@@ -353,10 +361,12 @@ export function createRetainedAudioPlayback(options: Options) {
         phase = 'closed';
         const selected = player;
         closing = (async () => {
-            if (!selected) return;
+            if (!selected) {while(operations.size)await Promise.allSettled([...operations]);if(initClaim){receiver.finishRead(initClaim);initClaim=undefined}return}
             try { await selected.close(); } catch (error) { cleanupError ??= String(error); }
             try { const result = await selected.whenSettled(); if (!result.verified) throw Error('Native audio cleanup unverified'); }
             catch (error) { cleanupError ??= String(error); }
+            while(operations.size)await Promise.allSettled([...operations]);
+            if(!cleanupError&&initClaim){receiver.finishRead(initClaim);initClaim=undefined}
         })();
         return closing;
     }

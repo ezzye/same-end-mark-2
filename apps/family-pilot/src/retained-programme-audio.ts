@@ -173,14 +173,17 @@ export function createRetainedProgrammeAudio(options: Options) {
         open();if(entries.get(sequence)!==entry||entry.bytes||entry.descriptor!==descriptor||entry.freshUntil!==freshUntil||at>=freshUntil)throw Error('Object not authorized for retention');
         if([...flights.values()].some(f=>f.kind==='incoming'))throw Error('Shared retained operation already in flight');
         const length=entry.descriptor.lengthBytes;if(!Number.isSafeInteger(length)||length<=0||length>512*1024)throw Error('Invalid retained object length');
-        const account=options.sharedBudget!.account(),token=Object.freeze({});
-        try{options.sharedBudget!.replace([{account,bytes:2*length,entries:0}])}catch(error){options.sharedBudget!.close(account);throw error}
-        flights.set(token,{account,sequence,length,remaining:2*length,committing:false,kind:'incoming',readUsed:false});return token;
+        const metadata=size(entry.descriptor)+encoder.encode(entry.proof).byteLength+64,account=options.sharedBudget!.account(),token=Object.freeze({});
+        try{options.sharedBudget!.replace([{account,bytes:2*length+metadata,entries:0}])}catch(error){options.sharedBudget!.close(account);throw error}
+        flights.set(token,{account,sequence,length,remaining:2*length+metadata,committing:false,kind:'incoming',readUsed:false});return token;
     }
     function claimRead(sequence:number){
         open();if(!sharedAccount)throw Error('Shared retained budget unavailable');if([...flights.values()].some(f=>f.kind==='read'&&(f.sequence===0)===(sequence===0)))throw Error('Shared retained read already in flight');
         const entry=entries.get(sequence);if(!entry?.bytes)throw Error('Retained object unavailable');
-        const length=entry.bytes.length,readCost=length+size(entry.descriptor)+encoder.encode(entry.proof).byteLength+64,account=options.sharedBudget!.account(),token=Object.freeze({});
+        // The native adapter makes its own encoded-byte copy during append.
+        // This bounds owned JS copies and estimated metadata, not native MSE
+        // storage or total V8/process memory.
+        const length=entry.bytes.length,readCost=2*length+size(entry.descriptor)+encoder.encode(entry.proof).byteLength+64,account=options.sharedBudget!.account(),token=Object.freeze({});
         try{options.sharedBudget!.replace([{account,bytes:readCost,entries:0}])}catch(error){options.sharedBudget!.close(account);throw error}
         flights.set(token,{account,sequence,length,remaining:readCost,committing:false,kind:'read',readUsed:false});return token;
     }
@@ -561,6 +564,7 @@ export function createRetainedProgrammeAudio(options: Options) {
             profile: identity.profile, map: Object.freeze({...map}), sequence: entry.descriptor.sequence,
             endTicks, sourceNumerator: numerator.toString(), sourceDenominator: denominator.toString()});
     }
+    function hasRetained(sequence:number){open();return !!entries.get(sequence)?.bytes}
     function read(sequence: number, readClaim?: object) {
         open();
         const entry = entries.get(sequence);
@@ -568,7 +572,7 @@ export function createRetainedProgrammeAudio(options: Options) {
         return entry?.bytes ? {descriptor: {...entry.descriptor}, bytes: new Uint8Array(entry.bytes), signedProof: JSON.parse(entry.proof)} : undefined;
     }
     return {
-        acceptHead, append, claimIncoming, claimRead, finishIncoming, begin, advance, availableJoinPoint, replayPlan, previewReservation, reserve, release, read, verifiedTail,
+        acceptHead, append, claimIncoming, claimRead, finishIncoming, hasRetained, begin, advance, availableJoinPoint, replayPlan, previewReservation, reserve, release, read, verifiedTail,
         /** Latest authenticated discovery only; callers must still enforce room fetch authorization. */
         acceptRepair, observeTerminal, completeObservedTerminal,
         currentHead: () => identity ? {recordingId: identity.recordingId, epochId: identity.epochId,

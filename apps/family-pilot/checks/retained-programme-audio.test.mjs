@@ -1,7 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {webcrypto} from 'node:crypto';import {build} from 'esbuild';
 globalThis.crypto??=webcrypto;
-const built=await build({stdin:{contents:"export {createSharedRetainedBudget} from './src/shared-retained-budget';export {createRetainedProgrammeAudio} from './src/retained-programme-audio';export {signAudioRenditionHead} from './src/live-audio-rendition-contract';export {verifiedRenditionAudioView} from './src/live-audio-view';export {signAudioHead,LIVE_AUDIO_CONFIG,LIVE_AUDIO_MIME} from './src/live-audio-contract';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
-const {createSharedRetainedBudget,createRetainedProgrammeAudio,signAudioRenditionHead,signAudioHead,LIVE_AUDIO_CONFIG,LIVE_AUDIO_MIME,verifiedRenditionAudioView}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
+const built=await build({stdin:{contents:"export {createExperimentalNativeAudio} from './src/experimental-native-audio';export {createSharedRetainedBudget} from './src/shared-retained-budget';export {createRetainedProgrammeAudio} from './src/retained-programme-audio';export {signAudioRenditionHead} from './src/live-audio-rendition-contract';export {verifiedRenditionAudioView} from './src/live-audio-view';export {signAudioHead,LIVE_AUDIO_CONFIG,LIVE_AUDIO_MIME} from './src/live-audio-contract';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
+const {createExperimentalNativeAudio,createSharedRetainedBudget,createRetainedProgrammeAudio,signAudioRenditionHead,signAudioHead,LIVE_AUDIO_CONFIG,LIVE_AUDIO_MIME,verifiedRenditionAudioView}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 const pair=await crypto.subtle.generateKey({name:'Ed25519'},true,['sign','verify']),key=Buffer.from(await crypto.subtle.exportKey('raw',pair.publicKey)).toString('base64url');
 const map={timescale:48000,movieTimescale:1000,editMediaTimeTicks:0,firstPtsTicks:0,firstCommonTicks:0,commonTimescale:48000}, id=n=>n.toString(16).padStart(40,'0');
 const payload=n=>new Uint8Array(100).fill(n),sha=async b=>Buffer.from(await crypto.subtle.digest('SHA-256',b)).toString('hex');
@@ -236,26 +236,26 @@ test('two ledgers account retained metadata and close without touching each othe
 
 test('inflight two-copy charge transfers only committed copy and remains through close',async()=>{
  const pool=createSharedRetainedBudget(),options={roomId:'room',sourceKey:key,maxBytes:65536,maxEntries:20,maxDurationSeconds:60,sourceEnvelope:envelope,now:()=>100000,sharedBudget:pool};
- const a=createRetainedProgrammeAudio(options);a.acceptHead(await signed());const base=pool.status().bytes,claim=a.claimIncoming(0);assert.equal(pool.status().bytes,base+200);assert.throws(()=>a.claimIncoming(0),/flight/);
- await assert.rejects(a.append(0,payload(1),undefined,claim),/hash/);assert.equal(pool.status().bytes,base+200);
- await a.append(0,payload(0),undefined,claim);assert.equal(pool.status().bytes,base+200);a.close();assert.equal(pool.status().bytes,100);assert.equal(a.finishIncoming(claim),true);assert.equal(a.finishIncoming(claim),false);assert.equal(pool.status().bytes,0);
+ const a=createRetainedProgrammeAudio(options);a.acceptHead(await signed());const base=pool.status().bytes,claim=a.claimIncoming(0),flightBytes=pool.status().bytes-base;assert(flightBytes>200);assert.throws(()=>a.claimIncoming(0),/flight/);
+ await assert.rejects(a.append(0,payload(1),undefined,claim),/hash/);assert.equal(pool.status().bytes,base+flightBytes);
+ await a.append(0,payload(0),undefined,claim);assert.equal(pool.status().bytes,base+flightBytes);a.close();assert.equal(pool.status().bytes,flightBytes-100);assert.equal(a.finishIncoming(claim),true);assert.equal(a.finishIncoming(claim),false);assert.equal(pool.status().bytes,0);
 });
 test('shared candidate admission and reservation cannot evict old audio',async()=>{
  const pool=createSharedRetainedBudget(),options={roomId:'room',sourceKey:key,maxBytes:65536,maxEntries:20,maxDurationSeconds:60,sourceEnvelope:envelope,now:()=>100000,sharedBudget:pool};
  const a=createRetainedProgrammeAudio(options),b=createRetainedProgrammeAudio(options);try{
   const h=await signed();a.acceptHead(h);let t=a.claimIncoming(0);await a.append(0,payload(0),undefined,t);a.finishIncoming(t);t=a.claimIncoming(1);await a.append(1,payload(1),undefined,t);a.finishIncoming(t);a.begin(.25);
   const held=pool.account();const current=pool.status();pool.replace([{account:held,bytes:64*1024*1024-current.bytes,entries:4096-current.entries}]);assert.throws(()=>b.acceptHead(h),/capacity/);assert.equal(a.status().cursor,.25);pool.close(held);const read=a.claimRead(1);assert(a.read(1,read));assert.throws(()=>a.read(1,read),/claim/);assert(a.finishIncoming(read));
-  const lease=a.reserve(bounded());assert.equal(lease.ok,true);const reserved=pool.status().bytes;t=a.claimIncoming(2);assert.equal(pool.status().bytes,reserved+200);await a.append(2,payload(2),undefined,t);a.finishIncoming(t);assert(pool.status().bytes<=reserved);assert(a.release(lease.lease));
+  const lease=a.reserve(bounded());assert.equal(lease.ok,true);const reserved=pool.status().bytes;t=a.claimIncoming(2);assert(pool.status().bytes>reserved+200);await a.append(2,payload(2),undefined,t);a.finishIncoming(t);assert(pool.status().bytes<=reserved);assert(a.release(lease.lease));
  }finally{a.close();b.close()}
 });
 
 test('hash authorization abort retains flight until caller releases after settlement',async()=>{
  const pool=createSharedRetainedBudget(),a=createRetainedProgrammeAudio({roomId:'room',sourceKey:key,maxBytes:65536,maxEntries:20,maxDurationSeconds:60,sourceEnvelope:envelope,now:()=>100000,sharedBudget:pool});
- try{a.acceptHead(await signed());const before=pool.status().bytes,flight=a.claimIncoming(0);await assert.rejects(a.append(0,payload(0),()=>{assert.equal(a.finishIncoming(flight),false);return false},flight),/superseded/);assert.equal(pool.status().bytes,before+200);assert.equal(a.finishIncoming(flight),true);assert.equal(pool.status().bytes,before)}finally{a.close()}
+ try{a.acceptHead(await signed());const before=pool.status().bytes,flight=a.claimIncoming(0),flightBytes=pool.status().bytes-before;await assert.rejects(a.append(0,payload(0),()=>{assert.equal(a.finishIncoming(flight),false);return false},flight),/superseded/);assert.equal(pool.status().bytes,before+flightBytes);assert.equal(a.finishIncoming(flight),true);assert.equal(pool.status().bytes,before)}finally{a.close()}
 });
 test('closing a saved hold while a transfer is pending does not free that transfer',async()=>{
  const pool=createSharedRetainedBudget(),a=createRetainedProgrammeAudio({roomId:'room',sourceKey:key,maxBytes:65536,maxEntries:20,maxDurationSeconds:60,sourceEnvelope:envelope,now:()=>100000,sharedBudget:pool});
- a.acceptHead(await signed());for(const n of [0,1]){const t=a.claimIncoming(n);await a.append(n,payload(n),undefined,t);a.finishIncoming(t)}a.begin(.25);const lease=a.reserve(bounded());assert(lease.ok);const flight=a.claimIncoming(2),charged=pool.status().bytes;assert(a.release(lease.lease));assert(pool.status().bytes<charged);a.close();assert.equal(pool.status().bytes,200);assert(a.finishIncoming(flight));assert.equal(pool.status().bytes,0);
+ a.acceptHead(await signed());for(const n of [0,1]){const t=a.claimIncoming(n);await a.append(n,payload(n),undefined,t);a.finishIncoming(t)}a.begin(.25);const lease=a.reserve(bounded());assert(lease.ok);const beforeFlight=pool.status().bytes,flight=a.claimIncoming(2),charged=pool.status().bytes,flightBytes=charged-beforeFlight;assert(a.release(lease.lease));assert(pool.status().bytes<charged);a.close();assert.equal(pool.status().bytes,flightBytes);assert(a.finishIncoming(flight));assert.equal(pool.status().bytes,0);
 });
 
 test('incoming and init/media reads coexist in either acquisition order and retain exact charges on close',async()=>{
@@ -267,7 +267,7 @@ test('incoming and init/media reads coexist in either acquisition order and reta
   const all=pool.status().bytes;assert(all>stored+400,'both copied proofs and descriptors are included');assert(a.read(0,init));assert(a.read(1,media));
   assert.throws(()=>a.claimRead(0),/read already/);assert.throws(()=>a.claimRead(1),/read already/);assert.throws(()=>a.claimIncoming(2),/already in flight/);
   await a.append(2,payload(2),undefined,incoming);assert.equal(pool.status().bytes,all);
-  a.close();const afterClose=pool.status().bytes;assert(afterClose>300);assert(a.finishIncoming(init));assert(a.finishIncoming(media));assert.equal(pool.status().bytes,100);assert(a.finishIncoming(incoming));assert.equal(pool.status().bytes,0);assert.equal(a.finishIncoming(incoming),false);
+  a.close();const afterClose=pool.status().bytes;assert(afterClose>300);assert(a.finishIncoming(init));assert(a.finishIncoming(media));assert(pool.status().bytes>100);assert(a.finishIncoming(incoming));assert.equal(pool.status().bytes,0);assert.equal(a.finishIncoming(incoming),false);
  }
 });
 test('a denied concurrent read or incoming claim cannot consume or release existing claims',async()=>{
@@ -294,5 +294,14 @@ test('shared incoming claim rejects a head refresh performed inside the clock ca
  const pool=createSharedRetainedBudget();let trigger=false,a;const next=await signed({first:1,last:2,sequence:2,now:100001});
  const clock=()=>{if(trigger){trigger=false;a.acceptHead(next)}return 100001};
  a=createRetainedProgrammeAudio({roomId:'room',sourceKey:key,maxBytes:65536,maxEntries:20,maxDurationSeconds:60,sourceEnvelope:envelope,now:clock,sharedBudget:pool});
- try{a.acceptHead(await signed());trigger=true;assert.throws(()=>a.claimIncoming(0),/authorized/);const post=pool.status().bytes;const t=a.claimIncoming(0);assert.equal(pool.status().bytes,post+200);assert(a.finishIncoming(t))}finally{a.close()}assert.equal(pool.status().bytes,0);
+ try{a.acceptHead(await signed());trigger=true;assert.throws(()=>a.claimIncoming(0),/authorized/);const post=pool.status().bytes;const t=a.claimIncoming(0);assert(pool.status().bytes>post+200);assert(a.finishIncoming(t))}finally{a.close()}assert.equal(pool.status().bytes,0);
+});
+test('real native adapter keeps its additional copy charged until held append settles',async()=>{
+ const previousMedia=globalThis.MediaSource,oldCreate=URL.createObjectURL,oldRevoke=URL.revokeObjectURL;
+ class BufferFake extends EventTarget{updating=false;mode='';held=null;buffered={length:0};appendBuffer(v){this.held=v;this.updating=true} finish(){this.updating=false;this.dispatchEvent(new Event('updateend'))} abort(){this.updating=false;this.dispatchEvent(new Event('abort'))}}
+ class MediaFake extends EventTarget{static instance;static isTypeSupported(){return true}readyState='open';buffer=new BufferFake();constructor(){super();MediaFake.instance=this}addSourceBuffer(){return this.buffer}}
+ class AudioFake extends EventTarget{src='';paused=true;currentTime=0;buffered={length:0};disableRemotePlayback=false;pause(){} removeAttribute(){this.src=''}load(){}}
+ globalThis.MediaSource=MediaFake;URL.createObjectURL=()=> 'blob:shared-test';URL.revokeObjectURL=()=>{};
+ const pool=createSharedRetainedBudget(),a=createRetainedProgrammeAudio({roomId:'room',sourceKey:key,maxBytes:65536,maxEntries:20,maxDurationSeconds:60,sourceEnvelope:envelope,now:()=>100000,sharedBudget:pool});let native;
+ try{a.acceptHead(await signed());const t=a.claimIncoming(0);await a.append(0,payload(0),undefined,t);a.finishIncoming(t);const base=pool.status().bytes,read=a.claimRead(0),charged=pool.status().bytes-base;assert(charged>200);const item=a.read(0,read);native=createExperimentalNativeAudio(new AudioFake(),'audio/mp4; codecs="mp4a.40.2"');const pending=native.append('init',0,item.bytes);for(let i=0;i<20&&!MediaFake.instance?.buffer.held;i++)await new Promise(r=>setTimeout(r,0));const held=MediaFake.instance.buffer.held;assert(held);assert.notEqual(held,item.bytes);assert.equal(pool.status().bytes,base+charged);MediaFake.instance.buffer.finish();await pending;assert.equal(pool.status().bytes,base+charged);await native.close();await native.whenSettled();assert(a.finishIncoming(read));assert.equal(pool.status().bytes,base)}finally{if(native)await native.close();a.close();globalThis.MediaSource=previousMedia;URL.createObjectURL=oldCreate;URL.revokeObjectURL=oldRevoke}
 });

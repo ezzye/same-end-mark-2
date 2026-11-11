@@ -1,3 +1,4 @@
+import type {SharedRetainedBudget} from './shared-retained-budget';
 import {createRetainedAudioReceiver} from './retained-audio-receiver';
 import {createRetainedAudioPlayback} from './retained-audio-playback';
 import {RetainedAudioReservationExhausted, type RetainedAudioSourceEnvelope} from './retained-programme-audio';
@@ -12,8 +13,8 @@ type Options = {
     fetch: (descriptor: ObjectDescriptorV2, signal: AbortSignal) => Promise<Uint8Array>;
     current: () => boolean;
     /** Stable owner lifetime across transport changes. Omit for legacy one-lifetime behavior. */
-    ownerCurrent?: () => boolean; canConsume: () => boolean; changed?: () => void;
-    maxBytes: number; maxEntries: number; maxDurationSeconds: number;
+    ownerCurrent?: () => boolean; canReceive?: () => boolean; canConsume: () => boolean; changed?: () => void;
+    maxBytes: number; maxEntries: number; maxDurationSeconds: number; sharedBudget?: SharedRetainedBudget;
     /** Caller must independently establish this ceiling for this source. */
     sourceEnvelope?: RetainedAudioSourceEnvelope | null;
     now?: () => number; monotonicNow?: () => number;
@@ -64,9 +65,9 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
     };
     const receiver = createRetainedAudioReceiver({ledger: {roomId: options.roomId, sourceKey: options.sourceKey, expectedProfile: options.profile,
         maxBytes: options.maxBytes, maxEntries: options.maxEntries, maxDurationSeconds: options.maxDurationSeconds,
-        sourceEnvelope: options.sourceEnvelope, now: options.now},
+        sourceEnvelope: options.sourceEnvelope, now: options.now, sharedBudget: options.sharedBudget},
         history:transport.history,startAtSourceSeconds:options.startAtSourceSeconds,
-        fetch: fetchWithBridgeAbort, beforeReceive: () => usable() && deadlineAllowsReceive(), changed: notify});
+        fetch: fetchWithBridgeAbort, beforeReceive: () => usable() && deadlineAllowsReceive() && (options.canReceive?.() ?? true), changed: notify});
     const ownerCurrent = () => { try { return !closed && (options.ownerCurrent??options.current)(); } catch { return false; } };
     const current = () => { try { return ownerCurrent() && transport.current(); } catch { return false; } };
     const createPlayback = () => createRetainedAudioPlayback({receiver, element, canConsume: () => ownerCurrent() && !failed && options.canConsume(), now: clock, changed: notify});
@@ -81,11 +82,15 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
     function fail(error: unknown) {
         if (closed || failed || failing) return;
         failing = true;
-        clearTimer(); fetchAbort.abort();
+        fetchAbort.abort();
         // Keep the actual owner grant until the final audible position commits.
         try { playback.pause(); } catch (e) { cleanupError ??= String(e); }
         failed = error instanceof Error ? error.message : String(error);
         failing = false;
+        // A sounding clip owns this exact lease. Ask its owner to release it
+        // immediately; otherwise keep the deadline alive without receiving.
+        if (held && ownerCurrent()) { pressureBlocked = true; relievePressure(); }
+        if (!held) clearTimer();
         void closePlayer(); notify();
     }
     function close() {
@@ -112,8 +117,18 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
         return !pressureBlocked || relievePressure();
     }
     function tick() {
-        if (closed || failed || failing || restarting) return;
+        if (closed || failing || restarting) return;
         if (!ownerCurrent()) { void close(); return; }
+        if (failed) {
+            if (!held) { clearTimer(); return; }
+            let due = false;
+            try { due = clock() >= held.deadline; } catch { due = true; }
+            // The supplied clock can synchronously retire this owner or close.
+            if (due && !closed && ownerCurrent() && held) relievePressure();
+            if (!closed && !ownerCurrent()) { void close(); return; }
+            if (!held) clearTimer();
+            return;
+        }
         if (suspended) { try { deadlineAllowsReceive(); } catch(error) { fail(error); } return; }
         if (!current()) { void suspendTransport().catch(error=>fail(error)); return; }
         try {
@@ -199,7 +214,7 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
         return {ok: true as const, lease: {release: () => {
             if (released || closed || held !== token) return false;
             const ok = receiver.release(token.id);
-            if (ok) { released = true; held = undefined; pressureBlocked = false; }
+            if (ok) { released = true; held = undefined; pressureBlocked = false; if (failed) clearTimer(); }
             return ok;
         }}};
     }
@@ -215,6 +230,21 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
         if (!tail) throw Error('Verified contiguous audio tail unavailable');
         fencedTail = tail;
         return tail;
+    }
+    /** Stop and settle network work even after an operational failure.
+     *  The returned tail is historical evidence, not fetch or playback authority. */
+    async function quiesceReception() {
+        if (!ownerCurrent() || restarting) throw Error('Retained audio bridge unavailable');
+        receiveFenced = true;
+        const fence = ++receiveFenceGeneration;
+        await receiver.suspend();
+        if (!ownerCurrent() || fence !== receiveFenceGeneration || !receiveFenced)
+            throw Error('Retained audio quiesce superseded');
+        const settled = await receiver.whenSettled();
+        if (!ownerCurrent() || fence !== receiveFenceGeneration || !receiveFenced)
+            throw Error('Retained audio quiesce superseded');
+        return {verified: settled.verified, tail: receiver.verifiedTail() ?? null,
+            operationalError: failed ?? null};
     }
     /** Drain this exact receive fence without changing signed source state. */
     function beginLocalDrain() {
@@ -349,7 +379,7 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
         suspended=false;notify();
     }
     heartbeat = setHeartbeat(tick, 200);
-    return {updateHead, tick, play, pause, setMuted, fenceReception, beginLocalDrain, resumeReception, restartReceptionAfterDrain, suspendTransport, rebindTransport, pauseCommitted, previewReservation, reserve, close,
+    return {updateHead, tick, play, pause, setMuted, fenceReception, quiesceReception, beginLocalDrain, resumeReception, restartReceptionAfterDrain, suspendTransport, rebindTransport, pauseCommitted, previewReservation, reserve, close,
         status: () => ({closed, suspended, receiveFenced, restarting, failed: failed ?? null, pressureBlocked, identity: identity ? {...identity} : null, begun,
             startReserveSeconds: startReserve, receiver: receiver.status(), playback: playback.status()}),
         async whenSettled() {
