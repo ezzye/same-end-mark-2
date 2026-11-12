@@ -19,7 +19,7 @@ test('active, sourced and source-child elements are never touched; exceptions do
 });
 
 test('actual sound control primes only empty idle elements and preserves loaded media',async()=>{
- const {fixture}=await import('./clip-app-fixture.mjs');const f=await fixture();const log=[];
+ const {fixture}=await import('./clip-app-fixture.mjs');const f=await fixture();f.api.setRole('viewer');const log=[];
  for(const id of ['programme-live-audio','programme-live-audio-alternate','clip-player','clip-audio-player']) {
   const el=f.elements(id);el.paused=true;el.currentSrc='';el.srcObject=null;el.getAttribute=()=>null;el.querySelector=()=>null;
   el.play=()=>{log.push(id+':play');return Promise.reject(Error('empty'));};el.pause=()=>{log.push(id+':pause');};

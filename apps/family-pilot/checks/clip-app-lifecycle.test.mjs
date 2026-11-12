@@ -168,7 +168,7 @@ test('app keeps publication failure visible across later speech-recognition stat
 
 // Geometry and visible frames are verified separately by the native card-stream fixture.
 test('enabling sound returns to ready media while mute and explicit pause preserve reading position',async()=>{
- const f=await fixture(),video=f.elements('clip-player');f.api.connect();
+ const f=await fixture(),video=f.elements('clip-player');f.api.setRole('viewer');f.api.connect();
  const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];
  f.api.request('id','play');await tick();let reveals=0;f.api.stage.reveal=()=>reveals++;
  video.muted=true;f.elements('stream-sound').onclick();assert.equal(reveals,1);assert.equal(video.muted,true,'sound control never unmutes earlier video');
@@ -205,7 +205,7 @@ test('no audio, unsupported devices, opt-out and non-host never start model prep
 });
 
 test('automatic video waiting selects matching audio; global sound preserves a user pause',async()=>{
- const f=await fixture({defaults:true}),state=globalThis.__clip,audio=f.elements('clip-audio-player'),video=f.elements('clip-player');f.api.connect();
+ const f=await fixture({defaults:true}),state=globalThis.__clip,audio=f.elements('clip-audio-player'),video=f.elements('clip-player');f.api.setRole('viewer');f.api.connect();
  const clip={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:3*1024*1024,manifest:{lengthBytes:1}};
  const asset={clipId:'id',durationMs:30000,signature:'sig',issuedAtMs:Date.now(),expiresAtMs:clip.expiresAtMs,audioDescriptor:{lengthBytes:3}};
  f.room.list=()=>[clip];f.room.available=()=>1;let videoCalls=0;f.room.download=async()=>{videoCalls++;return [Uint8Array.of(1)]};
@@ -411,8 +411,8 @@ test('explicit Resume stream releases a stopped manual audio hold',async()=>{
  cards=[{clipId:'v',durationMs:30000,expiresAtMs,totalBytes:1,manifest:{lengthBytes:1}}];f.elements('audio-stop').onclick();await tick();assert.equal(videos,0);assert.equal(f.elements('audio-resume').hidden,true);f.elements('watch-start').onclick();await tick();await tick();assert.equal(videos,1);
 });
 test('fullscreen aliases share sound and live navigation state',async()=>{
- const f=await fixture(),video=f.elements('clip-player');f.api.connect();video.duration=30;video.currentTime=0;video.seekable={length:1,start:()=>0,end:()=>30};const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];
- f.api.request('id','play');await tick();f.elements('video-sound').onclick();assert.equal(f.elements('stream-sound').getAttribute('aria-pressed'),'true');assert.equal(f.elements('video-sound').getAttribute('aria-pressed'),'true');assert.equal(f.elements('video-back-live').hidden,true);
+ const f=await fixture(),video=f.elements('clip-player');f.api.setRole('viewer');f.api.connect();video.duration=30;video.currentTime=0;video.seekable={length:1,start:()=>0,end:()=>30};const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];
+ f.api.request('id','play');await tick();f.elements('video-sound').onclick();assert.equal(f.elements('stream-sound').getAttribute('aria-pressed'),'true');assert.equal(f.elements('video-sound').getAttribute('aria-pressed'),'true');assert.equal(f.elements('video-back-live').hidden,false);assert.equal(f.elements('video-back-live').disabled,f.elements('programme-back-live').disabled);assert.equal(f.elements('video-back-live').textContent,f.elements('programme-back-live').textContent);
  for(const id of ['stream-sound','video-sound','audio-sound'])assert.equal(f.elements(id).textContent,'Mute sound');
  assert.equal(video.muted,true);
 });
