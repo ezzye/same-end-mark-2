@@ -76,7 +76,7 @@ const enc = new TextEncoder();
 const MAX_FETCH_LEASES = 2, MAX_FETCH_LEASE_BYTES = 1024 * 1024, FETCH_LEASE_MS = 12000;
 // Keep issue times ordered during small corrections; expiry uses the current wall clock.
 const MAX_SOURCE_CLOCK_LEAD_MS = 1000;
-// Only immediately rejected hello admissions are retried, using the existing tick.
+// Retry rejected admissions and still-current expired metadata via the existing tick.
 const HELLO_RETRY_MS = 3000;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 // Both signed wire versions describe the same flat object with a different key order.
