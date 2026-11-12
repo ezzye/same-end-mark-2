@@ -1,6 +1,6 @@
 import {readableViewport} from './readable-viewport';
 import {isPersistentComposerControl} from './room-composer-layout';
-import {newestFirstMoments} from './timeline-order';
+import {newestFirstMoments,visibleTextBlocks} from './timeline-order';
 import {latestObstacles,latestPlacement} from './latest-control-layout';
 import {transcriptNeedsReview} from '../speech-concern.mjs';
 import type {MatchUpdate} from './match-contract';
@@ -76,7 +76,7 @@ const stamp=(element:HTMLElement,ms?:number)=>{const time=streamTime(ms);element
 /** Keyed updates keep existing controls and the reader's scroll anchor intact. */
 export function createTimelineView(container:HTMLOListElement, announce:HTMLElement, latest:HTMLButtonElement,
   state:(id:string)=>ClipState, action:(id:string,kind:ClipAction,presentation?:ClipReplay)=>void, correct?:(id:string,text:string)=>void, canCorrect:()=>boolean=()=>false, commentaryAction?:(id:string,kind:'edit'|'remove',text?:string)=>void, commentaryState:(entry:CommentaryEntry)=>'current'|'unknown'|'stale'=()=> 'unknown',matchAction?:(id:string,kind:'edit'|'remove',text?:string)=>void,pictureAction?:(id:string)=>void,replayAction?:(id:string)=>void,audioOptions?:TimelineAudioOptions, directorScroll?:{ownsWindow:()=>boolean;ownsElement:()=>boolean;mark:()=>void;write?:(change:()=>void)=>void;layout?:(change:()=>void)=>void}) {
-  const rows=new Map<string,Row>(),newAbove=new Set<string>(),programmeLabels=new Map<string,HTMLElement>(),mediaProof=new Map<string,{src:string;asset:string}>();let mediaUsability:((kind:'video'|'audio',clipId:string)=>boolean)|undefined;let lastItems:readonly TimelineItem[]=[];let programmeTime:ProgrammeTimeProvider=()=>undefined;let eventEvidence:(id:string)=>string|undefined=()=>undefined;let announcementVersion=0,readerIntent=false,preferReaderAnchor=false,editingIntent=false,initialised=false,ownedScrollY:number|undefined,ownedElementScrollTop:number|undefined;
+  const rows=new Map<string,Row>(),newUnread=new Set<string>(),programmeLabels=new Map<string,HTMLElement>(),mediaProof=new Map<string,{src:string;asset:string}>();let mediaUsability:((kind:'video'|'audio',clipId:string)=>boolean)|undefined;let lastItems:readonly TimelineItem[]=[];let programmeTime:ProgrammeTimeProvider=()=>undefined;let eventEvidence:(id:string)=>string|undefined=()=>undefined;let announcementVersion=0,readerIntent=false,preferReaderAnchor=false,editingIntent=false,initialised=false,ownedScrollY:number|undefined,ownedElementScrollTop:number|undefined;
   const programmeLabel=(kind:'clip'|'transcript',id:string)=>{try{return programmeTime(kind,id)}catch{return 'Programme position unknown'}};
   function updateProgrammeLabel(item:TimelineItem,row:Row){
     const clipId=item.type==='clip'?item.value.clipId:['audio','image','replay'].includes(item.type)?(item.value as ClipAudioAssetCard|ClipStillCard|ClipReplay).clipId:undefined;
@@ -95,7 +95,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   const refreshReaderPath=()=>{
     clearReaderPath();
     if(!preferReaderAnchor||!panel||mediaFollowing())return;
-    const candidates=[...rows.values()].map(row=>row.element);
+    const candidates=[...container.children];
     const snapshot=captureTimelineScroll(container,candidates,true,'start'),chosen=snapshot?.anchor;
     if(!chosen||(!snapshot.anchorFromCentre&&!candidates.includes(chosen as HTMLLIElement))||!panel.contains(chosen))return;
     let node:Element=chosen;
@@ -128,27 +128,26 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const editor=editingIntent&&!persistentEditing()&&active&&isEditing(active)&&visibleAnchor(active)?active:undefined;
     const player=protectSelectedMedia()?selectedMediaAnchor():undefined;
     const explicit=editor||player,restoreExplicit=explicit?captureExplicitLayoutAnchor(container,explicit):undefined;
-    const snapshot=explicit?undefined:captureTimelineScroll(container,[...rows.values()].map(row=>row.element),preferReaderAnchor,'start');
+    const snapshot=explicit?undefined:captureTimelineScroll(container,[...container.children],preferReaderAnchor,'start');
     return ()=>{if(container.ownerDocument?.fullscreenElement)return;const before=container.scrollTop;const position=restoreExplicit?restoreExplicit():snapshot&&snapshot.anchor!==latest?restoreTimelineScroll(snapshot,false,true):undefined;if(position!==undefined)ownedScrollY=position;if(Math.abs(container.scrollTop-before)>=1)ownedElementScrollTop=container.scrollTop};
   }
   const syncLatest=()=>{if(latestPressed)return;const restore=preserveLatestLayout(),change=()=>{layoutLatest();restore()};if(directorScroll?.layout)directorScroll.layout(change);else change()};
   function layoutLatest(){
     const slot=latest.parentElement;const empty=!!mediaUsability&&![...rows.values()].some(row=>!row.element.hidden);latest.hidden=empty;if(slot?.id==='timeline-latest-slot')slot.hidden=empty;
-    pruneSeenAbove();
-    const label=newAbove.size?`${newAbove.size} new · Back to latest`:'Back to latest';
+    const label=newUnread.size?`${newUnread.size} new · Back to latest`:'Back to latest';
     setText(latest,label);
     if(slot?.id==='timeline-latest-slot'&&slot.dataset.reserveLabel!==label)slot.dataset.reserveLabel=label;
-    const name=newAbove.size?`${newAbove.size} new ${newAbove.size===1?'item':'items'} above. Back to latest`:'Back to latest';
+    const name=newUnread.size?`${newUnread.size} new ${newUnread.size===1?'item':'items'}. Back to latest`:'Back to latest';
     if(latest.getAttribute('aria-label')!==name)latest.setAttribute('aria-label',name);
-    latest.title=name;latest.dataset.count=newAbove.size?String(newAbove.size):'';
+    latest.title=name;latest.dataset.count=newUnread.size?String(newUnread.size):'';
     const reset=()=>{delete latest.dataset.floating;delete latest.dataset.compact;for(const property of ['--latest-bottom','--latest-left','--latest-transform'])latest.style?.removeProperty?.(property)};
-    const show=(!editingIntent||persistentEditing())&&(container.ownerDocument?.activeElement===latest||!!newAbove.size);
+    const show=(!editingIntent||persistentEditing())&&(container.ownerDocument?.activeElement===latest||!!newUnread.size);
     if(!show||!viewport){reset();return}
     latest.dataset.floating='true';delete latest.dataset.compact;latest.style?.setProperty?.('--latest-bottom','12px');latest.style?.removeProperty?.('--latest-left');latest.style?.removeProperty?.('--latest-transform');
     const doc=container.ownerDocument,focused=doc?.activeElement,obstacles=[doc?.querySelector?.('#room-feed .composer'),doc?.getElementById?.('clip-player'),doc?.getElementById?.('clip-audio-player'),doc?.getElementById?.('stream-primary-controls'),focused!==latest&&focused!==doc?.body&&focused!==doc?.documentElement?focused:undefined].filter((node):node is HTMLElement=>!!node);
     const top=readableViewport(container,false,latest).top,initial=latest.getBoundingClientRect();
     const surrounding=doc?.body?.children?{root:doc.body,exclude:[container,latest]}:undefined;
-    const measured=latestObstacles([...rows.values()].map(row=>row.element),obstacles,viewport,top,surrounding);
+    const measured=latestObstacles([...container.children],obstacles,viewport,top,surrounding);
     let placement=measured.complete?latestPlacement(initial.width,initial.height,viewport.innerWidth,viewport.innerHeight,top,measured.rects):undefined;
     if(!placement&&measured.complete){
       latest.dataset.compact='true';const compact=latest.getBoundingClientRect();
@@ -162,12 +161,14 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const overlap=(a:DOMRect,b:DOMRect)=>a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a.bottom>b.top;
     if(!(rect.width>0&&rect.height>0&&rect.left>=0&&rect.right<=viewport.innerWidth&&rect.top>=top&&rect.bottom<=viewport.innerHeight&&!measured.rects.some(obstacle=>overlap(rect,obstacle as DOMRect))))reset();
   }
-  function pruneSeenAbove(){if(!viewport)return;const top=readableViewport(container,true,latest).top;for(const key of newAbove){const rect=rows.get(key)?.element.getBoundingClientRect();if(!rect||rect.bottom>top)newAbove.delete(key)}}
-  const pruneAbove=()=>{pruneSeenAbove();syncLatest()};
+  // A DOM arrival is not a read receipt. Only a subsequent user scroll or an
+  // explicit Latest action clears a visible item; owned layout shifts do not.
+  function observeVisibleUnread(){if(!viewport)return;const {top,bottom}=readableViewport(container,true,latest);for(const key of newUnread){const row=rows.get(key);if(!row||row.element.hidden)continue;const rect=row.element.getBoundingClientRect();if(rect.height>0&&rect.bottom>top&&rect.bottom<=bottom)newUnread.delete(key)}}
+  const observeUnread=()=>{observeVisibleUnread();syncLatest()};
   const navigate=()=>{releaseLatestPress(false);editingIntent=false;readerIntent=true;preferReader(true);ownedScrollY=undefined;ownedElementScrollTop=undefined;syncLatest()};
   for(const kind of ['wheel','touchmove'])viewport?.addEventListener(kind,navigate,{passive:true,capture:true});
   viewport?.addEventListener('resize',syncLatest,{passive:true});
-  const needsLatestLayout=()=>!!newAbove.size||container.ownerDocument?.activeElement===latest;
+  const needsLatestLayout=()=>!!newUnread.size||container.ownerDocument?.activeElement===latest;
   const resizeObserver=typeof ResizeObserver==='function'?new ResizeObserver(()=>{if(needsLatestLayout())syncLatest()}):undefined;
   for(const id of ['clip-player','clip-audio-player']){const media=container.ownerDocument?.getElementById?.(id);if(media)resizeObserver?.observe(media)}
   const composer=container.ownerDocument?.querySelector?.('#room-feed .composer');if(composer)resizeObserver?.observe(composer);if(panel)resizeObserver?.observe(panel);
@@ -181,8 +182,8 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   viewport?.addEventListener('keyup',deferLatestRelease,true);
   viewport?.addEventListener('input',()=>{editingIntent=true;refreshEditingAnchor();syncLatest()},true);
   viewport?.addEventListener('focusin',event=>{if(observedFocus)resizeObserver?.unobserve(observedFocus);const target=event.target as Element|null;observedFocus=target&&target!==latest?target:undefined;if(observedFocus)resizeObserver?.observe(observedFocus);editingIntent=isEditing(target);if(editingIntent)refreshEditingAnchor(target);else preferReader(false);syncLatest()},true);
-  viewport?.addEventListener('scroll',()=>{if(directorScroll?.ownsWindow()){pruneAbove();return;}if(ownedScrollY!==undefined&&Math.abs(viewport.scrollY-ownedScrollY)<1){ownedScrollY=undefined;pruneAbove();return}ownedScrollY=undefined;if(!mediaFollowing()&&!editingIntent){readerIntent=true;preferReader(true);pruneAbove()}},{passive:true});
-  container.addEventListener('scroll',()=>{if(directorScroll?.ownsElement()){pruneAbove();return;}if(ownedElementScrollTop!==undefined&&Math.abs(container.scrollTop-ownedElementScrollTop)<1){ownedElementScrollTop=undefined;pruneAbove();return}ownedElementScrollTop=undefined;if(!mediaFollowing()&&!editingIntent){readerIntent=true;preferReader(true);pruneAbove()}},{passive:true});
+  viewport?.addEventListener('scroll',()=>{if(directorScroll?.ownsWindow())return;if(ownedScrollY!==undefined&&Math.abs(viewport.scrollY-ownedScrollY)<1){ownedScrollY=undefined;return}ownedScrollY=undefined;if(!mediaFollowing()&&!editingIntent){readerIntent=true;preferReader(true);observeUnread()}},{passive:true});
+  container.addEventListener('scroll',()=>{if(directorScroll?.ownsElement())return;if(ownedElementScrollTop!==undefined&&Math.abs(container.scrollTop-ownedElementScrollTop)<1){ownedElementScrollTop=undefined;return}ownedElementScrollTop=undefined;if(!mediaFollowing()&&!editingIntent){readerIntent=true;preferReader(true);observeUnread()}},{passive:true});
   container.addEventListener('focusin',event=>{const target=event.target as Element|null;if(!target?.closest?.('#clip-playback, #audio-playback'))readerIntent=true});
   function matchRow(entry:MatchUpdate):MatchRow {
     const element=document.createElement('li'),label=document.createElement('small'),heading=document.createElement('strong'),body=document.createElement('p'),edit=document.createElement('button'),remove=document.createElement('button');
@@ -264,7 +265,8 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     header(element,'Transcript',label);body.className='card-body';summary.textContent='Transcript details';const note=document.createElement('small');note.textContent='Offsets can restart between captures; continuity is uncertain. Any gaps are shown below.';details.append(summary,note);body.append(prose,details);element.dataset.entryType='transcript';stamp(element);element.append(body);
     return {type:'transcript',element,label,body,prose,details,reviewActive:false,members:new Map()};
   }
-  function updateTranscript(row:TranscriptRow,passage:TranscriptPassage,active:Element|null):{removedFocus:boolean;added:boolean} {
+  function updateTranscript(row:TranscriptRow,passage:TranscriptPassage,active:Element|null):{removedFocus:boolean;addedVisible:boolean} {
+    const previousProse=row.prose.textContent||'';
     let removedFocus=false,added=false;const ids=new Set(passage.members.map(member=>member.id));
     for(const [id,member] of row.members)if(!ids.has(id)){
       if(active&&member.element.contains(active))removedFocus=true;
@@ -300,7 +302,8 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       member.details.hidden=!review;if(review&&member.body.parentElement!==member.details)member.details.append(member.body);else if(!review&&member.body.parentElement!==member.element)member.element.insertBefore(member.body,member.details);
       member.element.hidden=!shown;setText(member.body,shown);member.correct.textContent=review?'Edit or confirm words':'Correct this excerpt';member.correct.hidden=!canCorrect();
     }
-    return {removedFocus,added};
+    const currentProse=row.prose.textContent||'';
+    return {removedFocus,addedVisible:(added&&currentProse!==previousProse)||(!!previousProse&&currentProse.startsWith(previousProse)&&currentProse.length>previousProse.length)};
   }
   function commentaryRow(e:CommentaryEntry):CommentaryRow {
     const element=document.createElement('li'),label=document.createElement('strong'),body=document.createElement('p'),details=document.createElement('details'),summary=document.createElement('summary'),quotes=document.createElement('div'),caveat=document.createElement('p'),edit=document.createElement('button'),remove=document.createElement('button');
@@ -362,7 +365,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     }
     const displayItems=newestFirstMoments(items).filter(item=>item.type!=='transcript'||!item.value.uncertainStart&&completeTextEnd(item.value.members.map(member=>member.text).join(' '))>0);
     const beforeKeys=new Set(rows.keys());
-    const snapshot=captureTimelineScroll(container,[...rows.values()].map(row=>row.element),preferReaderAnchor,'start');
+    const snapshot=captureTimelineScroll(container,[...container.children],preferReaderAnchor,'start');
     const atStart=container.scrollTop<=24;
     const top=container.getBoundingClientRect().top,keys=new Set(displayItems.map(item=>item.key));
     const anchor=[...rows].filter(([key])=>keys.has(key)).map(([,row])=>row.element).find(node=>node.isConnected&&node.getBoundingClientRect().bottom>top);
@@ -387,7 +390,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       else if(item.type==='clip'&&row.type==='clip')updateClip(row,item.value);
       else if(item.type==='replay'&&row.type==='replay')updateReplay(row,item.value);
       else if(item.type==='commentary'&&row.type==='commentary'){const e=item.value,state=commentaryState(e),stale=state==='stale';setText(row.label,`Written from the transcript; it can be wrong${e.edited?' · Edited by sharer':''}${e.withdrawn?' · Removed':stale?' · Stale: transcript corrected':state==='unknown'?' · Current transcript unknown':''}`);setText(row.body,e.withdrawn?'Commentary removed':e.text);row.quotes.replaceChildren(...e.evidence.map(p=>{const q=document.createElement('p');q.textContent=`“${p.quote}” — signed transcript excerpt; this quote does not verify the claim`;return q}));row.edit.hidden=!canCorrect()||e.withdrawn||stale;row.remove.hidden=!canCorrect()||e.withdrawn;}
-      else if(item.type==='transcript'&&row.type==='transcript'){const result=updateTranscript(row,item.value,active);removedFocus=result.removedFocus||removedFocus;if(result.added&&items.at(-1)?.key===item.key)added=true}
+      else if(item.type==='transcript'&&row.type==='transcript'){const result=updateTranscript(row,item.value,active);removedFocus=result.removedFocus||removedFocus;if(result.addedVisible){beforeKeys.delete(item.key);if(items.at(-1)?.key===item.key)added=true}}
       updateProgrammeLabel(item,row);
       if(mediaUsability){
         let usable=true;
@@ -411,13 +414,51 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
         if(wasHidden&&usable){added=true;beforeKeys.delete(item.key)}
       }else row.element.hidden=item.type==='transcript'&&(!!item.value.uncertainStart||completeTextEnd(item.value.members.map(member=>member.text).join(' '))===0);
     }
-    // Existing card trees never move. Removing a barrier must not disconnect
-    // a player or retroactively group cards displayed above their own clip.
+    // Reorder only text rows. Media elements (including hidden media) never
+    // move; a focused text subtree is used as an anchor rather than moved.
+    const textItem=(item:TimelineItem)=>item.type==='text'||item.type==='transcript'||item.type==='commentary';
+    const blocks=visibleTextBlocks(displayItems,item=>!rows.get(item.key)?.element.hidden);
+    const desired=blocks.flat().map(item=>rows.get(item.key)!.element);
+    const actual=[...container.children].filter(element=>!((element as HTMLElement).hidden));
+    if(desired.length===actual.length&&desired.some((element,index)=>element!==actual[index])){
+      for(let index=0;index<blocks.length;index++){
+        const block=blocks[index];if(!block.length||!textItem(block[0]))continue;
+        const elements=block.map(item=>rows.get(item.key)!.element);
+        const boundary=blocks.slice(index+1).find(next=>next.length&&!textItem(next[0]));
+        const next=boundary?rows.get(boundary[0].key)!.element:null;
+        const focused=elements.find(element=>!!active&&element.contains(active));
+        if(focused){
+          // If an unhidden barrier overtook the focused row, defer its move.
+          const current=[...container.children].filter(element=>!((element as HTMLElement).hidden));
+          const prev=blocks.slice(0,index).reverse().find(prior=>prior.length&&!textItem(prior[0]));
+          const previous=prev?rows.get(prev[0].key)!.element:null;
+          const fi=current.indexOf(focused),pi=previous?current.indexOf(previous):-1,ni=next?current.indexOf(next):current.length;
+          if(fi<=pi||fi>=ni)continue;
+          const at=elements.indexOf(focused);
+          for(const element of elements.slice(0,at))container.insertBefore(element,focused);
+          for(const element of elements.slice(at+1))container.insertBefore(element,next);
+        }else for(const element of elements)container.insertBefore(element,next);
+      }
+    }
+    const grouped=new Map<string,string>();
+    const visibleRows=[...container.children].filter(element=>!((element as HTMLElement).hidden));
+    for(const block of blocks){
+      if(block.length<2||!textItem(block[0]))continue;
+      const elements=block.map(item=>rows.get(item.key)!.element),at=visibleRows.indexOf(elements[0]);
+      // A focused row may have deferred a move; do not falsely merge it across media.
+      if(at<0||elements.some((element,i)=>visibleRows[at+i]!==element))continue;
+      for(const [i,item] of block.entries()){
+        grouped.set(item.key,i===0?'start':i===block.length-1?'end':'middle');
+        const row=rows.get(item.key);
+        if(i>0&&item.type==='transcript'&&block[i-1].type==='transcript'&&row?.type==='transcript')row.label.textContent+=' · Timing between excerpts may have gaps or restart';
+      }
+    }
+    for(const [key,row] of rows){const group=grouped.get(key);if(group)row.element.dataset.textGroup=group;else delete row.element.dataset.textGroup}
     const itemByElement=new Map(items.map(item=>[rows.get(item.key)?.element,item]));
     const displayed=[...container.children].flatMap(element=>{const item=itemByElement.get(element as HTMLLIElement);return item&&!((element as HTMLElement).hidden)?[item]:[]});
     const roles=momentRoles(displayed),continued=chatContinuations(displayed);
     for(const [key,row] of rows){const role=roles.get(key);if(row.type==='text'){if(continued.has(key))row.element.dataset.chatContinuation='true';else delete row.element.dataset.chatContinuation}if(row.type==='audio'){const id=row.element.dataset.parentClipId||'',audio=audioOptions?.audioState(id),video=state(id);row.description.hidden=role==='part'&&!!audio?.parent?.signature&&audio.parent.signature===video.card?.signature&&!!audio.description?.signature&&audio.description.signature===video.description?.signature&&JSON.stringify(audio.description)===JSON.stringify(video.description);row.provenance.hidden=row.description.hidden}if(role){if(row.element.dataset.moment!==role)row.element.dataset.moment=role}else if(row.element.dataset.moment!==undefined)delete row.element.dataset.moment}
-    for(const key of newAbove)if(!keys.has(key)||rows.get(key)?.element.hidden||roles.get(key)==='part')newAbove.delete(key);
+    for(const key of newUnread)if(!keys.has(key)||rows.get(key)?.element.hidden||roles.get(key)==='part')newUnread.delete(key);
     const wasInitialised=initialised;
     if(items.length)initialised=true;
     if(removedFocus){try{latest.focus({preventScroll:true})}catch{latest.focus()}setText(announce,'An item is no longer available.');}
@@ -430,7 +471,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     if(directorScroll?.write)directorScroll.write(restore);else restore();
     // Count after compensation, when new arrivals have their real position
     // relative to the reader, editor or selected player.
-    if(wasInitialised&&(holding||snapshot&&!snapshot.atStart)&&viewport){const top=readableViewport(container,true,latest).top;for(const item of displayed){const row=rows.get(item.key);if(!beforeKeys.has(item.key)&&roles.get(item.key)!=='part'&&row&&row.element.getBoundingClientRect().bottom<=top)newAbove.add(item.key)}}
+    if(wasInitialised&&(holding||snapshot&&!snapshot.atStart)&&viewport){for(const item of displayed){const row=rows.get(item.key);if(!beforeKeys.has(item.key)&&roles.get(item.key)!=='part'&&row)newUnread.add(item.key)}}
     syncLatest();
     if(preferReaderAnchor)refreshReaderPath();
   }
@@ -443,7 +484,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const editor=editingIntent&&!persistentEditing()&&active&&isEditing(active)&&visible(active)?active:undefined;
     const player=persistentEditing()&&protectSelectedMedia()?selectedMediaAnchor():mediaFollowing()?selectedMediaAnchor(true):undefined;
     const explicit=editor||player,restoreExplicit=explicit?captureExplicitLayoutAnchor(container,explicit):undefined;
-    const snapshot=explicit?undefined:captureTimelineScroll(container,[...rows.values()].map(row=>row.element),preferReaderAnchor,'start');
+    const snapshot=explicit?undefined:captureTimelineScroll(container,[...container.children],preferReaderAnchor,'start');
     const restore=()=>{
       if(restoreExplicit){const position=restoreExplicit();if(position!==undefined)ownedScrollY=position}
       else if(snapshot){const beforeElement=container.scrollTop,position=restoreTimelineScroll(snapshot,false,true);if(position!==undefined)ownedScrollY=position;if(Math.abs(container.scrollTop-beforeElement)>=1)ownedElementScrollTop=container.scrollTop}
@@ -470,7 +511,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     if(directorScroll?.write)directorScroll.write(change);else change();
     if(preferReaderAnchor)refreshReaderPath();
   }
-  latest.addEventListener('click',()=>{releaseLatestPress(false);newAbove.clear();readerIntent=false;syncLatest();editingIntent=false;preferReader(false);const result=scrollTimelineLatest(container,'start');if(result?.surface==='document')ownedScrollY=result.position;else if(result?.surface==='element')ownedElementScrollTop=result.position;else container.scrollTop=0;directorScroll?.mark()});
+  latest.addEventListener('click',()=>{releaseLatestPress(false);newUnread.clear();readerIntent=false;syncLatest();editingIntent=false;preferReader(false);const result=scrollTimelineLatest(container,'start');if(result?.surface==='document')ownedScrollY=result.position;else if(result?.surface==='element')ownedElementScrollTop=result.position;else container.scrollTop=0;directorScroll?.mark()});
   function directorCandidates():DirectorCandidate[]{
     return [...directorItems].reverse().flatMap(item=>{
       const row=rows.get(item.key);if(!row||!row.element.isConnected)return [];
@@ -493,10 +534,10 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   }
   function layoutMedia(change:()=>void){
     const restore=preserveLatestLayout();
-    const update=()=>{change();restore();pruneSeenAbove()};
+    const update=()=>{change();restore()};
     if(directorScroll?.write)directorScroll.write(update);else update();
   }
-  return {render,layoutMedia,setMediaUsability(provider?:(kind:'video'|'audio',clipId:string)=>boolean){mediaUsability=provider;render(lastItems)},setEventEvidence(provider?:(id:string)=>string|undefined){eventEvidence=provider??(()=>undefined)},videoTargets(){return directorItems.flatMap<{key:string;id:string;element:HTMLElement;presentation?:ClipReplay}>(item=>{const row=rows.get(item.key);if(row?.element.hidden)return [];if(item.type==='clip'&&row?.type==='clip')return [{key:item.key,id:item.value.clipId,element:row.media,presentation:undefined}];if(item.type==='replay'&&row?.type==='replay')return [{key:item.key,id:item.value.clipId,element:row.media,presentation:item.value}];return []})},setProgrammeTime(provider?:ProgrammeTimeProvider){programmeTime=provider??(()=>undefined)},setDeliveryHold,refreshLatest:syncLatest,directorCandidates,directorTarget(key:string){return rows.get(key)?.element},audioMediaTarget(id:string){const row=rows.get(`audio:${id}`);return row?.type==='audio'&&row.element.dataset.parentClipId===id?row.media:undefined},mediaTarget(selection:{clipId:string;replayId?:string}){const row=rows.get(selection.replayId?`replay:${selection.replayId}`:`clip:${selection.clipId}`);return row&&(row.type==='clip'||row.type==='replay')&&((row.type==='clip'&&row.element.dataset.clipId===selection.clipId)||(row.type==='replay'&&row.element.dataset.parentClipId===selection.clipId))?row.media:undefined},announce(kind:'text'|'clip'|'transcript'|'replay'|'audio'){if(mediaUsability&&kind!=='text')return;const version=announcementVersion;queueMicrotask(()=>{if(version===announcementVersion){setText(announce,'');setText(announce,kind==='replay'?'An earlier highlight is available again.':kind==='text'?'New message.':kind==='clip'?'New clip.':kind==='audio'?'New clip audio.':'New automatic transcript.')}})},clear(){releaseLatestPress(false);directorItems=[];newAbove.clear();initialised=false;announcementVersion++;readerIntent=false;syncLatest();editingIntent=false;preferReader(false);ownedScrollY=undefined;ownedElementScrollTop=undefined;for(const row of rows.values())row.element.remove();lastItems=[];rows.clear();programmeLabels.clear();mediaProof.clear();setText(announce,'');}};
+  return {render,layoutMedia,setMediaUsability(provider?:(kind:'video'|'audio',clipId:string)=>boolean){mediaUsability=provider;render(lastItems)},setEventEvidence(provider?:(id:string)=>string|undefined){eventEvidence=provider??(()=>undefined)},videoTargets(){return directorItems.flatMap<{key:string;id:string;element:HTMLElement;presentation?:ClipReplay}>(item=>{const row=rows.get(item.key);if(row?.element.hidden)return [];if(item.type==='clip'&&row?.type==='clip')return [{key:item.key,id:item.value.clipId,element:row.media,presentation:undefined}];if(item.type==='replay'&&row?.type==='replay')return [{key:item.key,id:item.value.clipId,element:row.media,presentation:item.value}];return []})},setProgrammeTime(provider?:ProgrammeTimeProvider){programmeTime=provider??(()=>undefined)},setDeliveryHold,refreshLatest:syncLatest,directorCandidates,directorTarget(key:string){return rows.get(key)?.element},audioMediaTarget(id:string){const row=rows.get(`audio:${id}`);return row?.type==='audio'&&row.element.dataset.parentClipId===id?row.media:undefined},mediaTarget(selection:{clipId:string;replayId?:string}){const row=rows.get(selection.replayId?`replay:${selection.replayId}`:`clip:${selection.clipId}`);return row&&(row.type==='clip'||row.type==='replay')&&((row.type==='clip'&&row.element.dataset.clipId===selection.clipId)||(row.type==='replay'&&row.element.dataset.parentClipId===selection.clipId))?row.media:undefined},announce(kind:'text'|'clip'|'transcript'|'replay'|'audio'){if(mediaUsability&&kind!=='text')return;const version=announcementVersion;queueMicrotask(()=>{if(version===announcementVersion){setText(announce,'');setText(announce,kind==='replay'?'An earlier highlight is available again.':kind==='text'?'New message.':kind==='clip'?'New clip.':kind==='audio'?'New clip audio.':'New automatic transcript.')}})},clear(){releaseLatestPress(false);directorItems=[];newUnread.clear();initialised=false;announcementVersion++;readerIntent=false;syncLatest();editingIntent=false;preferReader(false);ownedScrollY=undefined;ownedElementScrollTop=undefined;for(const row of rows.values())row.element.remove();lastItems=[];rows.clear();programmeLabels.clear();mediaProof.clear();setText(announce,'');}};
 }
 
 // Supporter badge for chat lines (ADR-042): presentational only. The initial

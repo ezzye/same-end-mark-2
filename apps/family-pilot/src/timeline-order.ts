@@ -19,3 +19,15 @@ export function newestFirstMoments(items:readonly TimelineItem[]):TimelineItem[]
   }
   return moments.reverse().flat();
 }
+
+/** Group consecutive visible text as newest blocks with oldest-first reading.
+ * `items` is already newest-first; hidden media must not split a visible run.
+ * The rows remain individually signed/labelled and bounded by their source stores.
+ */
+export function visibleTextBlocks(items:readonly TimelineItem[],visible:(item:TimelineItem)=>boolean):TimelineItem[][] {
+  const text=(item:TimelineItem)=>item.type==='transcript'||item.type==='commentary'||item.type==='text';
+  const blocks:TimelineItem[][]=[];let run:TimelineItem[]=[];
+  const flush=()=>{if(run.length){blocks.push(run.reverse());run=[]}};
+  for(const item of items){if(!visible(item))continue;if(text(item))run.push(item);else{flush();blocks.push([item])}}
+  flush();return blocks;
+}

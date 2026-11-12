@@ -49,7 +49,7 @@ test('reading and typing preserve their actual anchor and draft through repeated
 });
 
 test('idle following stays at the top and explicit Latest reveals first without mutating media intent',()=>{
- const f=fixture();const a=message('a'),b=message('b');f.api.render([a]);f.api.render([a,b]);assert.equal(f.y,0);assert.equal(f.timeline.firstElementChild.children[1].children[1].textContent,b.value.text);f.emit('wheel');f.y=250;f.api.render([a,b,message('c')]);for(const listener of f.latest.listeners.get('click'))listener();assert.equal(f.timeline.firstElementChild.getBoundingClientRect().top,0);assert.equal(f.latest.textContent,'Back to latest');
+ const f=fixture();const a=message('a'),b=message('b');f.api.render([a]);f.api.render([a,b]);assert.equal(f.y,0);assert.equal(f.timeline.firstElementChild.children[1].children[1].textContent,a.value.text);assert.equal(f.timeline.children[1].children[1].children[1].textContent,b.value.text);f.emit('wheel');f.y=250;f.api.render([a,b,message('c')]);for(const listener of f.latest.listeners.get('click'))listener();assert.equal(f.timeline.firstElementChild.getBoundingClientRect().top,0);assert.equal(f.latest.textContent,'Back to latest');
 });
 
 test('fullscreen prevents automatic layout compensation',()=>{
@@ -63,8 +63,8 @@ test('resumed sound anchors its visible controls despite a hidden audio element 
  f.emit('wheel');f.panel.classList.add('media-following');const top=wrapper.getBoundingClientRect().top;api.render([clip,sound,message('new')]);assert.equal(wrapper.getBoundingClientRect().top,top);assert.equal(api.audioMediaTarget('one'),target);assert.equal(audio.parentElement,wrapper);assert.equal(audio.currentTime,2);assert.equal(audio.paused,false);
 });
 
-test('jumping beyond pending arrivals clears items no longer above the reading position',()=>{
- const f=fixture(),initial=[message(1),message(2),message(3)];f.api.render(initial);f.y=120;f.reader=f.timeline.children[1];f.emit('wheel');f.api.render([...initial,message(4)]);assert.equal(f.latest.dataset.count,'1');f.y=0;f.emit('scroll');assert.equal(f.latest.dataset.count,'');assert.equal(f.latest.textContent,'Back to latest');
+test('a user scroll clears an unread item when its end enters the viewport',()=>{
+ const f=fixture(),initial=[message(1),message(2),message(3)];f.api.render(initial);f.y=120;f.reader=f.timeline.children[1];f.emit('wheel');f.api.render([...initial,message(4)]);assert.equal(f.latest.dataset.count,'1');f.y=200;f.emit('scroll');assert.equal(f.latest.dataset.count,'');assert.equal(f.latest.textContent,'Back to latest');
 });
 
 
@@ -75,8 +75,8 @@ test('a delivery hold preserves the visible earlier-audio controls while its med
  api.setDeliveryHold(note,true);assert.equal(wrapper.getBoundingClientRect().top,top);api.setDeliveryHold(note,false);assert.equal(wrapper.getBoundingClientRect().top,top);assert.equal(audio.hidden,true);assert.equal(audio.currentSrc,'blob:sound');
 });
 
-test('owned layout revealing an unseen arrival prunes the counter without inventing reader intent',()=>{
- const f=fixture(),initial=[message(1),message(2),message(3)];f.api.render(initial);f.y=120;f.reader=f.timeline.children[1];f.emit('wheel');f.api.render([...initial,message(4)]);assert.equal(f.latest.dataset.count,'1');f.panel.classList.add('media-following');f.api.layoutMedia(()=>{f.y=0});f.api.refreshLatest();assert.equal(f.latest.dataset.count,'');assert.equal(f.latest.textContent,'Back to latest');
+test('owned layout revealing an unseen arrival does not pretend the reader observed it',()=>{
+ const f=fixture(),initial=[message(1),message(2),message(3)];f.api.render(initial);f.y=120;f.reader=f.timeline.children[1];f.emit('wheel');f.api.render([...initial,message(4)]);assert.equal(f.latest.dataset.count,'1');f.panel.classList.add('media-following');f.api.layoutMedia(()=>{f.y=0});f.api.refreshLatest();assert.equal(f.latest.dataset.count,'1');assert.equal(f.latest.textContent,'1 new · Back to latest');
 });
 
 test('wrapping the latest reservation cannot shift a focused composer after prepend compensation',()=>{

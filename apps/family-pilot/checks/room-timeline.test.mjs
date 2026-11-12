@@ -86,7 +86,7 @@ test('interleaved cards keep discovery order and existing transcript controls, f
  const f=viewFixture(),m=createRoomTimeline(),calls=[],a=transcript('a',0,10000),b=transcript('b',10500,20000),chat=text('chat'),video=clip('video');
  globalThis.window={prompt:()=>'<corrected literal>'};const view=createTimelineView(f.container,f.announcement,f.latest,()=>f.status,()=>{},(id,value)=>calls.push([id,value]),()=>true);
  m.addTranscript(a);m.addClip(video);view.render(m.reconcile([],[video],[a]));const row=rowOf(f.container,'transcript'),videoRow=rowOf(f.container,'clip'),member=find(row,n=>n.dataset.transcriptId==='a'),button=action(member,'correct-transcript');button.focus();
- m.addText(chat);m.addTranscript(b);view.render(m.reconcile([chat],[video],[a,b]));assert.equal(f.container.children[3],row);assert.equal(f.container.children[2],videoRow);assert.equal(find(row,n=>n.dataset.transcriptId==='a'),member);assert.equal(document.activeElement,button);assert(!find(row,n=>n.dataset.transcriptId==='b'));assert(find(f.container.children[0],n=>n.dataset.transcriptId==='b'));assert.deepEqual(f.container.children.map(node=>node.dataset.entryType),['transcript','text','clip','transcript']);assert.deepEqual(m.reconcile([chat],[video],[a,b]).map(item=>item.type),['transcript','clip','text','transcript']);assert.match(row.children[0].children[1].textContent,/Automatic transcript · may mishear/);
+ m.addText(chat);m.addTranscript(b);view.render(m.reconcile([chat],[video],[a,b]));assert.equal(f.container.children[3],row);assert.equal(f.container.children[2],videoRow);assert.equal(find(row,n=>n.dataset.transcriptId==='a'),member);assert.equal(document.activeElement,button);assert(!find(row,n=>n.dataset.transcriptId==='b'));assert(find(f.container.children[1],n=>n.dataset.transcriptId==='b'));assert.deepEqual(f.container.children.map(node=>node.dataset.entryType),['text','transcript','clip','transcript']);assert.deepEqual(m.reconcile([chat],[video],[a,b]).map(item=>item.type),['transcript','clip','text','transcript']);assert.match(row.children[0].children[1].textContent,/Automatic transcript · may mishear/);
  button.click();assert.deepEqual(calls,[['a','<corrected literal>']]);const revised={...a,revision:1,text:'<corrected literal>.'};view.render(m.reconcile([chat],[video],[revised,b]));assert.equal(find(row,n=>n.dataset.transcriptId==='a'),member);assert.match(find(member,n=>n.tag==='p').textContent,/<corrected literal>/);assert.match(find(member,n=>n.tag==='strong').textContent,/corrected by host/);assert.equal(document.activeElement,button);
 });
 test('passage pruning keeps at most 200 signed references and does not replace surviving group rows',()=>{
@@ -120,7 +120,7 @@ test('removing an excerpt preserves discovery order and the surviving card and m
  const survivingMember=find(laterRow,n=>n.dataset.transcriptId==='c');assert(survivingMember);
  const items=m.reconcile([chat],[],[a,c]);f.view.render(items);
  assert.deepEqual(items.map(item=>item.type),['transcript','text','transcript']);
- assert.equal(f.container.children[2],original);assert.equal(f.container.children[1],chatRow);assert.equal(f.container.children[0],laterRow);
+ assert.equal(f.container.children[0],original);assert.equal(f.container.children[1],chatRow);assert.equal(f.container.children[2],laterRow);
  assert.equal(find(laterRow,n=>n.dataset.transcriptId==='c'),survivingMember);
  assert.equal(items[2].value.members[0].id,'c');
 });
@@ -135,7 +135,7 @@ test('media follow retains reader intent while prepend compensation preserves it
  const appendRow=f.container.append.bind(f.container);f.container.append=(...nodes)=>{growth+=nodes.filter(node=>node.dataset.entryType==='transcript').length*100;appendRow(...nodes)};
  viewport.dispatchEvent(new Event('wheel'));assert(panelClasses.has('reader-anchoring'));panel.following=true;view.render(m.reconcile([],[],[a]));panel.following=false;assert(panelClasses.has('reader-anchoring'),'media following must not erase deliberate reading');
  m.addTranscript(b);view.render(m.reconcile([],[],[a,b]));assert.equal(viewport.scrollY,0);viewport.dispatchEvent(new Event('scroll'));
- m.addTranscript(c);view.render(m.reconcile([],[],[a,b,c]));assert.equal(viewport.scrollY,40);assert.equal(passage.getBoundingClientRect().top,initialTop);viewport.dispatchEvent(new Event('scroll'));assert(panelClasses.has('reader-anchoring'));view.clear();assert(!panelClasses.has('reader-anchoring'));
+ m.addTranscript(c);view.render(m.reconcile([],[],[a,b,c]));assert.equal(viewport.scrollY,0);assert.equal(passage.getBoundingClientRect().top,initialTop);viewport.dispatchEvent(new Event('scroll'));assert(panelClasses.has('reader-anchoring'));view.clear();assert(!panelClasses.has('reader-anchoring'));
 });
 test('director counts only signed transcript words and verifies the live decoded image cache',()=>{
  const oldRect=Node.prototype.getBoundingClientRect;
@@ -247,14 +247,14 @@ test('chat continuation follows displayed newest-first rows while preserving arr
  const f=viewFixture(),m=createRoomTimeline(),a={...text('a'),arrivedAtMs:120000,own:true,recipients:['p'],queued:['p'],accepted:[]},b={...text('b'),arrivedAtMs:121000},separator={...clip('break'),issuedAtMs:1000};
  m.addText(a);m.addText(b);const items=m.reconcile([a,b],[]);f.view.render(items);
  const newest=f.view.directorTarget(items[1].key),older=f.view.directorTarget(items[0].key),clock=newest.children.at(-1),receipt=older.children[2].children[2];
- assert.deepEqual(f.container.children,[newest,older]);assert.equal(older.dataset.chatContinuation,'true');assert.equal(newest.dataset.chatContinuation,undefined);
+ assert.deepEqual(f.container.children,[older,newest]);assert.equal(newest.dataset.chatContinuation,'true');assert.equal(older.dataset.chatContinuation,undefined);
  const acceptedDate=new Date(b.arrivedAtMs),acceptedLabel=`${String(acceptedDate.getHours()).padStart(2,'0')}:${String(acceptedDate.getMinutes()).padStart(2,'0')}`;
  assert.equal(newest.dataset.sharedAt,acceptedLabel);assert.equal(clock.textContent,'Arrived '+acceptedLabel);
  receipt.focus();a.accepted.push('p');f.view.render(items);
- assert.equal(f.view.directorTarget(items[1].key),newest);assert.equal(newest.children.at(-1),clock);assert.equal(document.activeElement,receipt);assert.match(receipt.textContent,/Accepted by 1/);assert.equal(older.dataset.chatContinuation,'true');
+ assert.equal(f.view.directorTarget(items[1].key),newest);assert.equal(newest.children.at(-1),clock);assert.equal(document.activeElement,receipt);assert.match(receipt.textContent,/Accepted by 1/);assert.equal(newest.dataset.chatContinuation,'true');
  f.view.render([items[0],{key:'clip:break',type:'clip',value:separator},items[1]]);
  assert.equal(older.dataset.chatContinuation,undefined);assert.equal(newest.children.at(-1),clock);assert.equal(document.activeElement,receipt);
- f.view.render(items);assert.equal(older.dataset.chatContinuation,'true');
+ f.view.render(items);assert.equal(newest.dataset.chatContinuation,'true');
  f.view.render([items[1]]);assert.equal(newest.dataset.chatContinuation,undefined);assert.equal(newest.children.at(-1),clock);assert.equal(document.activeElement,f.latest);
 });
 
@@ -264,7 +264,7 @@ test('new above counts only offscreen top-level rows, retains separated moments 
  try{f.view=createTimelineView(f.container,f.announcement,f.latest,()=>f.status,()=>{});const msg=i=>({key:'text:'+i,type:'text',value:text(String(i))}),initial=Array.from({length:5},(_,i)=>msg(i));Object.defineProperty(f.container,'scrollHeight',{configurable:true,get:()=>f.container.children.length?f.container.children.length*40:500});f.view.render([]);handlers.wheel({target:f.container});f.view.render(initial);assert.equal(f.latest.textContent,'Back to latest','first populated hydration is not new');handlers.wheel({target:f.container});const one=msg(5);f.view.render([...initial,one]);assert.equal(f.latest.textContent,'1 new · Back to latest');assert.equal(f.latest.dataset.floating,'true');const beforeOwnMutation=layoutWrites;for(let i=0;i<100;i++)mutationCallbacks.at(-1)([{target:f.latest}]);assert.equal(layoutWrites,beforeOwnMutation,'own button text mutations must not trigger observer feedback');mutationCallbacks.at(-1)([{target:f.container}]);assert(layoutWrites>beforeOwnMutation,'external feed changes still refresh placement');const focusedControl={matches:()=>false,getBoundingClientRect:()=>({top:45,bottom:70,left:100,right:275,width:175,height:25})};document.activeElement=focusedControl;handlers.focusin({target:focusedControl});assert(f.latest.getBoundingClientRect().bottom<=45,'pill avoids keyboard-focused control');viewport.innerHeight=100;handlers.resize();const afterResize=f.latest.getBoundingClientRect();assert(afterResize.bottom<=45||afterResize.top>=70,'resizing repositions around focused control');const blocker={matches:()=>false,getBoundingClientRect:()=>({top:0,bottom:viewport.innerHeight,left:0,right:viewport.innerWidth,width:viewport.innerWidth,height:viewport.innerHeight})};document.activeElement=blocker;handlers.focusin({target:blocker});assert.equal(f.latest.dataset.floating,undefined,'no safe space must not cover the focused control');assert.equal(f.latest.textContent,'1 new · Back to latest','count survives in-flow fallback');document.activeElement=null;handlers.focusin({target:null});viewport.innerHeight=80;handlers.resize();const oneRow=f.view.directorTarget(one.key),firstTime=oneRow.children.at(-1);one.value.accepted.push('p');f.view.render([...initial,one]);assert.equal(f.latest.textContent,'1 new · Back to latest');assert.equal(oneRow.children.at(-1),firstTime);
   const card={...clip('c'),issuedAtMs:1000,manifest:{sha256:'a'}},video={key:'clip:c',type:'clip',value:card},sound={key:'audio:c',type:'audio',value:audioAsset('c')};f.view.render([...initial,one,video,sound]);assert.equal(f.latest.textContent,'2 new · Back to latest','grouped sound must not add a count');
   const boundary=msg(6),picture={key:'image:c',type:'image',value:{clipId:'c',version:'semk2-clip-still/1',atMs:0,issuedAtMs:1000,width:1,height:1}};f.view.render([...initial,one,video,sound,boundary,picture]);assert.equal(f.latest.textContent,'4 new · Back to latest','separate picture is a top-level row');f.view.render([...initial,one,video,sound,picture,boundary]);assert.equal(f.latest.textContent,'4 new · Back to latest','existing rows never move to create a retroactive moment');assert.equal(f.view.directorTarget(picture.key).dataset.moment,undefined);
-  f.latest.focus();const focused=f.latest;f.view.render([...initial,one,video,sound,picture]);assert.equal(f.latest,focused);assert.equal(document.activeElement,focused);assert.equal(f.latest.textContent,'3 new · Back to latest','expired row pruned');f.container.scrollTop=120;f.container._listeners.scroll();assert.equal(f.latest.textContent,'2 new · Back to latest','seeing a counted row prunes it');following=true;f.view.refreshLatest();assert.equal(f.latest.textContent,'2 new · Back to latest','media following does not erase unseen new rows');assert.equal(document.activeElement,focused);const playing={getBoundingClientRect:()=>({top:40,bottom:75,left:100,right:275,width:175,height:35})};document.getElementById=id=>id==='timeline-latest'?f.latest:id==='clip-player'?playing:null;resizeCallbacks.at(-1)();assert(f.latest.getBoundingClientRect().bottom<=40,'focused pill repositions after media resize');following=false;f.latest.click();assert.equal(f.latest.textContent,'Back to latest');assert.equal(f.latest.dataset.floating,'true','focused button remains visible');document.activeElement=null;handlers.focusin({target:null});assert.equal(f.latest.dataset.floating,undefined);assert.equal(f.container.scrollTop,0);f.view.clear();assert.equal(f.latest.textContent,'Back to latest');
+  f.latest.focus();const focused=f.latest;f.view.render([...initial,one,video,sound,picture]);assert.equal(f.latest,focused);assert.equal(document.activeElement,focused);assert.equal(f.latest.textContent,'3 new · Back to latest','expired row pruned');f.container.scrollTop=f.container.children.indexOf(oneRow)*40;f.container._listeners.scroll();assert.equal(f.latest.textContent,'2 new · Back to latest','seeing a counted row prunes it');following=true;f.view.refreshLatest();assert.equal(f.latest.textContent,'2 new · Back to latest','media following does not erase unseen new rows');assert.equal(document.activeElement,focused);const playing={getBoundingClientRect:()=>({top:40,bottom:75,left:100,right:275,width:175,height:35})};document.getElementById=id=>id==='timeline-latest'?f.latest:id==='clip-player'?playing:null;resizeCallbacks.at(-1)();assert(f.latest.getBoundingClientRect().bottom<=40,'focused pill repositions after media resize');following=false;f.latest.click();assert.equal(f.latest.textContent,'Back to latest');assert.equal(f.latest.dataset.floating,'true','focused button remains visible');document.activeElement=null;handlers.focusin({target:null});assert.equal(f.latest.dataset.floating,undefined);assert.equal(f.container.scrollTop,0);f.view.clear();assert.equal(f.latest.textContent,'Back to latest');
  }finally{Node.prototype.getBoundingClientRect=oldRect;globalThis.ResizeObserver=oldResizeObserver;globalThis.MutationObserver=oldMutationObserver}
 });
 
@@ -284,7 +284,7 @@ test('timeline restoration claims only its own scroll before the focus detector 
  const container=new Node('ol');container.ownerDocument=doc;container.closest=()=>null;const marker=new Node(),latest=new Node('button'),director=createDirectorScroll(container),intent=createStreamScrollIntent({windowY:0,timelineY:0});
  const view=createTimelineView(container,marker,latest,()=>({available:1,local:false,busy:false}),()=>{},...Array(8).fill(undefined),director);const m=createRoomTimeline(),entries=Array.from({length:4},(_,i)=>text(String(i)));for(const entry of entries.slice(0,3))m.addText(entry);view.render(m.reconcile(entries.slice(0,3),[]));
  container.scrollTop=40;for(const listener of listeners)listener();assert.equal(intent.observe({windowY:0,timelineY:40},{window:director.ownsWindow(),timeline:director.ownsElement()}),true);
- m.addText(entries[3]);view.render(m.reconcile(entries,[]));assert.equal(container.scrollTop,80);assert.equal(director.ownsElement(),true);for(const listener of listeners)listener();assert.equal(intent.observe({windowY:0,timelineY:80},{window:director.ownsWindow(),timeline:director.ownsElement()}),false);
+ const reader=container.children[1],readerTop=reader.getBoundingClientRect().top;m.addText(entries[3]);view.render(m.reconcile(entries,[]));assert.equal(container.scrollTop,40);assert.equal(reader.getBoundingClientRect().top,readerTop);assert.equal(intent.observe({windowY:0,timelineY:40},{window:director.ownsWindow(),timeline:director.ownsElement()}),false);
  container.scrollTop=120;assert.equal(director.ownsElement(),false);for(const listener of listeners)listener();assert.equal(intent.observe({windowY:0,timelineY:120},{window:director.ownsWindow(),timeline:director.ownsElement()}),true);
 });
 
@@ -395,13 +395,13 @@ test('Latest uses one accessible compact target only when the full label has no 
   assert.equal(target.dataset.compact,'true');
   assert.equal(rect.width,44);assert.equal(rect.height,44);
   assert(rect.right<=60,'compact solver must avoid the protected content');
-  assert.equal(target.getAttribute('aria-label'),'1 new item above. Back to latest');
+  assert.equal(target.getAttribute('aria-label'),'1 new item. Back to latest');
   assert.equal(target.title,target.getAttribute('aria-label'));assert.equal(target.dataset.count,'1');
   const before=f.metrics();f.handlers.pointerdown({button:0,target});target.focus();f.handlers.focusin({target});
   f.view.render([...f.initial,f.one,f.message(6)]);f.handlers.resize();
   assert.deepEqual(f.metrics(),before,'pressed compact target keeps its count, name and placement');
-  f.handlers.pointercancel({target});assert.equal(target.dataset.count,'2');assert(f.view.directorTarget(f.one.key).getBoundingClientRect().bottom<=0);assert(f.view.directorTarget(f.message(6).key).getBoundingClientRect().bottom<=0);
-  assert.equal(target.getAttribute('aria-label'),'2 new items above. Back to latest');
+  f.handlers.pointercancel({target});assert.equal(target.dataset.count,'2');assert(f.view.directorTarget(f.one.key).getBoundingClientRect().top>=0);assert(f.view.directorTarget(f.message(6).key).getBoundingClientRect().top>=0);
+  assert.equal(target.getAttribute('aria-label'),'2 new items. Back to latest');
   f.setObstacle(undefined);f.view.refreshLatest();
   assert.equal(f.latest,target);assert.equal(document.activeElement,target);
   assert.equal(target.dataset.compact,undefined,'full caption returns when there is space');
@@ -418,7 +418,7 @@ test('pending Latest stays available during persistent composer typing but not a
   const originalGet=document.getElementById;document.getElementById=id=>id==='room-composer'?composer:originalGet(id);document.querySelector=selector=>selector==='#room-feed .composer'?composer:null;
   const style=document.defaultView.getComputedStyle;document.defaultView.getComputedStyle=element=>element===composer?{position:'sticky',display:'block',visibility:'visible',opacity:'1'}:style(element);
   document.activeElement=editor;f.handlers.focusin({target:editor});f.handlers.input({target:editor});
-  assert.equal(f.latest.dataset.count,'1');assert.equal(f.latest.dataset.floating,'true');assert.match(f.latest.getAttribute('aria-label'),/1 new item above/);assert.equal(document.activeElement,editor);
+  assert.equal(f.latest.dataset.count,'1');assert.equal(f.latest.dataset.floating,'true');assert.match(f.latest.getAttribute('aria-label'),/1 new item/);assert.equal(document.activeElement,editor);
   document.getElementById=originalGet;document.querySelector=()=>null;f.handlers.focusin({target:editor});f.handlers.input({target:editor});
   assert.equal(f.latest.dataset.floating,undefined,'ordinary inline editing remains protected');assert.equal(f.latest.dataset.count,'1');assert.equal(document.activeElement,editor);
  }finally{f.restore()}
@@ -429,7 +429,7 @@ test('Latest retains ordinary flow when neither full nor compact control fits sa
  try{
   assert.equal(f.latest.dataset.floating,undefined);
   assert.equal(f.latest.dataset.compact,undefined);
-  assert.equal(f.latest.getAttribute('aria-label'),'1 new item above. Back to latest');
+  assert.equal(f.latest.getAttribute('aria-label'),'1 new item. Back to latest');
   assert.equal(f.latest.textContent,'1 new · Back to latest');
  }finally{f.restore()}
 });
@@ -495,7 +495,7 @@ test('a sentence spanning chat is one chronological visible passage, with chat r
  m.addText(chat);m.addTranscript(b);f.view.render(m.reconcile([chat],[],[a,b]));
  const rows=f.container.children.filter(n=>n.dataset.entryType==='transcript'&&!n.hidden);assert.equal(rows.length,1);
  const prose=rows[0].children[1].children[0].textContent;
- assert.equal(prose,'He passes the ball to the striker.');assert(rowOf(f.container,'text'));assert.equal(f.container.children[0],rows[0],'completed passage is the latest event');
+ assert.equal(prose,'He passes the ball to the striker.');assert(rowOf(f.container,'text'));assert.equal(f.container.children[1],rows[0],'the latest text block reads in discovery order');
 });
 
 test('six adjacent sentence fragments survive the four-member boundary and a correction',()=>{
@@ -562,6 +562,39 @@ test('a correction-split pending tail still receives its continuation across cha
  assert.deepEqual(tail.value.members.map(entry=>entry.id),['split-4','split-ending']);
  const prose=f.container.children.filter(node=>node.dataset.entryType==='transcript')
   .map(row=>row.children[1].children[0].textContent);
- assert.deepEqual(prose,['The pass to the striker.','One two three four.']);
+ assert.deepEqual(prose,['One two three four.','The pass to the striker.']);
  assert.equal(f.container.children[1].dataset.entryType,'text');
+});
+
+test('reading blocks keep long transcript passages chronological and mark uncertain boundaries',()=>{
+ const f=viewFixture(),m=createRoomTimeline(),entries=Array.from({length:11},(_,i)=>transcript('long'+i,i*10000,(i+1)*10000,{text:`Sentence ${i}.`}));for(const e of entries)m.addTranscript(e);const items=m.reconcile([],[],entries);assert.equal(items.length,3);f.view.render(items);
+ const shown=f.container.children.filter(row=>!row.hidden&&row.dataset.entryType==='transcript');assert.deepEqual(shown.map(row=>row.children[1].children[0].textContent),['Sentence 0. Sentence 1. Sentence 2. Sentence 3.','Sentence 4. Sentence 5. Sentence 6. Sentence 7.','Sentence 8. Sentence 9. Sentence 10.']);assert.deepEqual(shown.map(row=>row.dataset.textGroup),['start','middle','end']);assert.match(shown[1].children[0].children[1].textContent,/gaps or restart/);
+});
+test('reading blocks combine mixed sources across hidden media without moving player or focused correction',()=>{
+ const f=viewFixture(),m=createRoomTimeline(),a=transcript('a',0,1000,{text:'First words.'}),b=transcript('b',2000,3000,{text:'Later words.'}),chat=text('chat','Hello'),clipItem={...clip('c'),manifest:{sha256:'a'}},ai={id:'ai',text:'A cautious update.',evidence:[],withdrawn:false};let ready=false;const view=createTimelineView(f.container,f.announcement,f.latest,()=>f.status,()=>{},()=>{},()=>true);view.setMediaUsability(()=>ready);m.addTranscript(a);m.addClip(clipItem);m.addText(chat);m.addCommentary(ai);m.addTranscript(b);const list=()=>m.reconcile([chat],[clipItem],[a,b],[ai]);view.render(list());const player=view.mediaTarget({clipId:'c'}),element=new Node('video');player.append(element);const first=f.container.children.find(row=>find(row,n=>n.dataset.transcriptId==='a')),button=action(first,'correct-transcript');button.focus();const visible=()=>f.container.children.filter(row=>!row.hidden).map(row=>row.dataset.entryType);assert.deepEqual(visible(),['transcript','text','commentary','transcript']);assert.equal(document.activeElement,button);assert.equal(element.parent,player);
+ ready=true;view.render(list());assert.equal(document.activeElement,button);assert.equal(element.parent,player);assert.deepEqual(visible(),['text','commentary','transcript','clip','transcript']);assert.equal(first.dataset.textGroup,undefined);ready=false;view.render(list());assert.deepEqual(visible(),['transcript','text','commentary','transcript']);assert.equal(document.activeElement,button);assert.equal(element.parent,player);
+});
+
+test('unread text is direction-neutral and requires a later viewport observation',()=>{
+ for(const [where,offset] of [['above',300],['within',220],['below',0]]){
+  const f=latestActivationFixture();try{f.latest.click();f.container.scrollTop=offset;f.handlers.wheel({target:f.container});const next=f.message(6);f.view.render([...f.initial,f.one,next]);const rect=f.view.directorTarget(next.key).getBoundingClientRect();if(where==='above')assert(rect.bottom<=0,where);else if(where==='within')assert(rect.top<80&&rect.bottom>0,where);else assert(rect.top>=80,where);assert.equal(f.latest.textContent,'1 new · Back to latest',where);assert.equal(f.latest.getAttribute('aria-label'),'1 new item. Back to latest');f.view.refreshLatest();assert.equal(f.latest.textContent,'1 new · Back to latest','rendering or layout is not observation');const index=f.container.children.indexOf(f.view.directorTarget(next.key));f.container.scrollTop=index*40+1;f.container._listeners.scroll();assert.equal(f.latest.textContent,'Back to latest','user scroll observed the new item');}finally{f.restore()}
+ }
+});
+test('hidden media becomes unread once it is actually ready while reading',()=>{
+ const f=latestActivationFixture();try{f.latest.click();let ready=false;f.view.setMediaUsability(()=>ready);const c={key:'clip:pending',type:'clip',value:{...clip('pending'),manifest:{sha256:'a'}}};f.handlers.wheel({target:f.container});f.view.render([...f.initial,f.one,c]);assert.equal(f.view.directorTarget(c.key).hidden,true);assert.equal(f.latest.textContent,'Back to latest');ready=true;f.view.render([...f.initial,f.one,c]);assert.equal(f.view.directorTarget(c.key).hidden,false);assert.equal(f.latest.textContent,'1 new · Back to latest');assert.equal(f.latest.getAttribute('aria-label'),'1 new item. Back to latest');}finally{f.restore()}
+});
+
+test('new signed excerpt in an existing visible passage is unread while the reader is held',()=>{
+ const f=latestActivationFixture();try{f.latest.click();const m=createRoomTimeline(),a=transcript('first',0,1000),b=transcript('next',1000,2000);m.addTranscript(a);const initial=m.reconcile([],[],[a]);f.view.render(initial);f.latest.click();f.handlers.wheel({target:f.container});m.addTranscript(b);const extended=m.reconcile([],[],[a,b]);assert.equal(extended[0].key,initial[0].key);f.view.render(extended);assert.equal(f.latest.textContent,'1 new · Back to latest');assert.equal(f.view.directorTarget(extended[0].key).children[1].children[0].textContent,'Excerpt first. Excerpt next.');}finally{f.restore()}
+});
+
+test('pending transcript fragments do not create unread notices until they complete visible prose',()=>{
+ const f=latestActivationFixture();try{f.latest.click();const m=createRoomTimeline(),a=transcript('complete',0,1000,{text:'Completed sentence.'}),b=transcript('pending',1000,2000,{text:'Beginning unfinished'}),c=transcript('finish',2000,3000,{text:'and finished.'});m.addTranscript(a);f.view.render(m.reconcile([],[],[a]));f.latest.click();f.handlers.wheel({target:f.container});m.addTranscript(b);f.view.render(m.reconcile([],[],[a,b]));assert.equal(f.latest.textContent,'Back to latest');assert.equal(f.container.children[0].children[1].children[0].textContent,'Completed sentence.');m.addTranscript(c);f.view.render(m.reconcile([],[],[a,b,c]));assert.equal(f.latest.textContent,'1 new · Back to latest');assert.equal(f.container.children[0].children[1].children[0].textContent,'Completed sentence. Beginning unfinished and finished.');}finally{f.restore()}
+});
+test('a tall unread row stays unread when only its beginning is visible',()=>{
+ const f=latestActivationFixture();try{f.latest.click();f.handlers.wheel({target:f.container});const next=f.message(6);f.view.render([...f.initial,f.one,next]);const row=f.view.directorTarget(next.key);let end=140;row.getBoundingClientRect=()=>({top:-60,bottom:end,height:end+60,left:0,right:375,width:375});assert.equal(f.latest.textContent,'1 new · Back to latest');f.container.scrollTop=1;f.container._listeners.scroll();assert.equal(f.latest.textContent,'1 new · Back to latest','visible beginning does not expose the end');end=55;f.container.scrollTop=2;f.container._listeners.scroll();assert.equal(f.latest.textContent,'Back to latest','a subsequent user scroll exposes the end');}finally{f.restore()}
+});
+
+test('correcting a pending fragment into a complete continuation signals only newly visible prose',()=>{
+ const f=latestActivationFixture();try{f.latest.click();const m=createRoomTimeline(),a=transcript('complete',0,1000,{text:'Completed sentence.'}),b=transcript('pending',1000,2000,{text:'Beginning unfinished'});m.addTranscript(a);m.addTranscript(b);f.view.render(m.reconcile([],[],[a,b]));f.latest.click();f.handlers.wheel({target:f.container});const correction={...b,revision:1,text:'Beginning finished.',signature:'new-signature'};f.view.render(m.reconcile([],[],[a,correction]));assert.equal(f.latest.textContent,'1 new · Back to latest');assert.equal(f.container.children[0].children[1].children[0].textContent,'Completed sentence. Beginning finished.');f.latest.click();const revised={...a,revision:1,text:'Edited sentence.',signature:'another-signature'};f.view.render(m.reconcile([],[],[revised,correction]));assert.equal(f.latest.textContent,'Back to latest','a rewrite of existing prose is not a new excerpt');}finally{f.restore()}
 });

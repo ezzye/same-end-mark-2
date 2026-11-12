@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
 
-const out=await build({stdin:{contents:"export {newestFirstMoments} from './src/timeline-order';",resolveDir:process.cwd(),sourcefile:'timeline-order-test.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
-const {newestFirstMoments}=await import('data:text/javascript;base64,'+Buffer.from(out.outputFiles[0].contents).toString('base64'));
+const out=await build({stdin:{contents:"export {newestFirstMoments,visibleTextBlocks} from './src/timeline-order';",resolveDir:process.cwd(),sourcefile:'timeline-order-test.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
+const {newestFirstMoments,visibleTextBlocks}=await import('data:text/javascript;base64,'+Buffer.from(out.outputFiles[0].contents).toString('base64'));
 
 const clip=id=>({key:'clip:'+id,type:'clip',value:{clipId:id}});
 const image=(id,key='image:'+id)=>({key,type:'image',value:{clipId:id}});
@@ -58,3 +58,8 @@ test('corrected and split transcript passages stay separate without reversing th
   const corrected={...first,value:{members:[{id:'one',text:'Another correction'},members[1]]}};
   assert.equal(newestFirstMoments([input[0],corrected,split])[1],corrected,'the helper uses the current canonical object for a stable key');
 });
+
+test('reading blocks are stable as text arrives and read chronologically',()=>{const entries=Array.from({length:11},(_,i)=>item(i%3===0?'commentary':'text',String(i)));const before=visibleTextBlocks(newestFirstMoments(entries.slice(0,10)),()=>true),after=visibleTextBlocks(newestFirstMoments(entries),()=>true);assert.deepEqual(before.map(keys),[entries.slice(0,10).map(x=>x.key)]);assert.deepEqual(after.map(keys),[entries.map(x=>x.key)]);assert.deepEqual(after[0].slice(0,10),before[0]);});
+test('hidden media does not split text, visible media keeps newest blocks separate',()=>{const a=item('transcript','a'),b=item('commentary','b'),v=clip('v');const stream=newestFirstMoments([a,v,b]);assert.deepEqual(visibleTextBlocks(stream,x=>x!==v).map(keys),[[a.key,b.key]]);assert.deepEqual(visibleTextBlocks(stream,()=>true).map(keys),[[b.key],[v.key],[a.key]])});
+
+test('host sees English transcript mode and the sound-first waiting message without changing defaults',async()=>{const {readFile}=await import('node:fs/promises');const html=await readFile('index.html','utf8');assert.match(html,/<input id="transcript-opt-in" type="checkbox" checked> Automatic English transcript/);assert.match(html,/Video is waiting for usable capacity\. Sound continues when available\./);assert.doesNotMatch(html,/Words, pictures and sound take priority/)});
