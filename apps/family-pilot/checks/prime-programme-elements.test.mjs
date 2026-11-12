@@ -39,3 +39,8 @@ test('actual join gesture calls all four before returning and skips an existing 
  const log=[],elements=['primary','alternate','video','audio'].map(n=>media(n,log));assert.equal(run(elements,null),true);
  assert.deepEqual(log.filter(x=>x.endsWith(':play')),['primary:play','alternate:play','video:play','audio:play']);log.length=0;assert.equal(run(elements,'viewer'),false);assert.deepEqual(log,[]);await new Promise(r=>setImmediate(r));
 });
+
+test('shared app fixture exposes source descendants like a media DOM element',async()=>{
+ const {Element}=await import('./clip-app-fixture.mjs');const parent=new Element(),wrapper=new Element(),source=new Element();source.tagName='SOURCE';wrapper.append(source);parent.append(wrapper);
+ assert.equal(parent.querySelector('source'),source);assert.equal(new Element().querySelector('source'),null);
+});
