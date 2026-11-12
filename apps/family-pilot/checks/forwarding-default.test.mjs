@@ -45,7 +45,7 @@ class Element extends EventTarget {
   constructor(){super();this.dataset={};this.style=fakeStyle();this.classList=fakeClassList();this.children=[];this.textContent='';this.value='';this.src='';this.currentSrc='';this.srcObject=null;this.buffered={length:0};}
   setAttribute(k,v){(this.attrs ||= {})[k]=String(v)}
   getAttribute(k){return this.attrs?.[k]??null}
-  getBoundingClientRect(){return {top:0,bottom:100}} contains(){return false} append(){} focus(){} cloneNode(){return new Element()} replaceWith(){} removeAttribute(){} pause(){} load(){}
+  getBoundingClientRect(){return {top:0,bottom:100}} contains(){return false} append(...nodes){this.children.push(...nodes)} replaceChildren(...nodes){this.children=[];this.append(...nodes)} focus(){} cloneNode(){return new Element()} replaceWith(){} removeAttribute(){} pause(){} load(){}
 }
 // Models the checkbox dirty-checked contract for controlled app tests; browser QA verifies native behavior.
 class Checkbox extends Element {
@@ -54,10 +54,10 @@ class Checkbox extends Element {
   get defaultChecked(){return this._defaultChecked} set defaultChecked(value){this._defaultChecked=value;if(!this.dirty)this._checked=value}
 }
 let serial=0;
-async function fixture({hints={},missing=false,beforeLoad,hold=false}={}){
+async function fixture({hints={},missing=false,missingDashboardOutput=false,beforeLoad,hold=false}={}){
   const elements=new Map(), checkbox=new Checkbox(),calls=[];
   if(beforeLoad)beforeLoad(checkbox);
-  globalThis.document={body:new Element(),querySelector:()=>null,createElement(){return new Element()},getElementById(id){if(id==='forwarding')return missing?null:checkbox;if(!elements.has(id))elements.set(id,new Element());return elements.get(id)}};
+  globalThis.document={body:new Element(),querySelector:()=>null,createElement(){return new Element()},getElementById(id){if(id==='transfer-dashboard-values'&&missingDashboardOutput)return null;if(id==='forwarding')return missing?null:checkbox;if(!elements.has(id))elements.set(id,new Element());return elements.get(id)}};
   globalThis.window=new EventTarget();window.top=window;window.self=window;globalThis.location=new URL('http://localhost/');
   Object.defineProperty(globalThis,'navigator',{configurable:true,value:hints});
   globalThis.fetch=async()=>({ok:true,json:async()=>({testMode:true,maxPeers:4,signalPath:'/signal'})});
@@ -109,6 +109,7 @@ test('missing control safely follows the selected policy',async()=>{
     assert.deepEqual(f.calls,[expected,expected]);
   }
 });
+test('Join and Leave continue when optional dashboard output markup is absent',async()=>{const f=await fixture({hints:phone,missingDashboardOutput:true});assert(f.get('transfer-dashboard'));assert.equal(f.get('transfer-dashboard-values'),null);f.get('join').onclick();await tick();assert.deepEqual(f.calls,[false]);f.get('leave').onclick();await tick();assert.equal(f.get('invite-output').value,'');});
 test('test API omitted choice follows UI while explicit booleans win',async()=>{
   const f=await fixture({hints:phone});const invite=f.get('invite-input').value;
   await f.api.join(invite);await f.api.join(invite,{forwarding:true});await f.api.join(invite,{forwarding:false});

@@ -64,9 +64,14 @@ export interface PeerEngine {
   has(infoHash: string): boolean;
   /** Inspect cache without extending an entry lifetime or changing LRU order. */
   peek?(infoHash: string): boolean;
+  /** Inspect a non-expired cache entry without purging or updating it. */
+  inspectCache?(infoHash:string): boolean;
   drop(infoHash: string): void;
   closePeer(peerId: string): void;
   stats(): Record<string, number | string>;
+  /** Read counters without purging, fetching or touching the cache. */
+  peekStats?(): Record<string, number | string>;
+  peekPeers?(): {id:string;identity:object;channel:string;state:string;bytesSent:number;bytesReceived:number}[];
   close(reason?:'reconnect'): void;
 }
 export interface MuxedTimingObject {sequence:number; mapping:AudioTimebase; fragment:VideoFragmentTime}

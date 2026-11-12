@@ -10,7 +10,7 @@ const hex=b=>Buffer.from(b).toString('hex');
 const hash=async(alg,b)=>hex(await crypto.subtle.digest(alg,b));
 function engine(remote){
   const cache=new Map();let fetches=0;
-  return {cache,get fetches(){return fetches},peek:id=>cache.has(id),drop:id=>cache.delete(id),
+  return {cache,get fetches(){return fetches},peek:id=>cache.has(id),inspectCache:id=>cache.has(id),drop:id=>cache.delete(id),
     async put(input){const bytes=input.bytes.slice(),{info}=await buildObjectInfo(bytes);const descriptor={kind:input.kind,track:input.track,sequence:input.sequence,mediaStartMs:input.mediaStartMs,durationMs:input.durationMs,mime:input.mime,codecConfigId:input.codecConfigId,lengthBytes:bytes.length,infoHash:await hash('SHA-1',info),sha256:await hash('SHA-256',bytes)};cache.set(descriptor.infoHash,bytes);return descriptor},
     async fetch(d){fetches++;const bytes=cache.get(d.infoHash)||remote?.cache.get(d.infoHash);if(!bytes)throw Error('missing');cache.set(d.infoHash,bytes.slice());return bytes.slice()}};
 }
@@ -145,3 +145,5 @@ test('local-only audio rejects a missing cache even with a connected supplier',a
   await assert.rejects(f.guest.download(card.clipId,new AbortController().signal,true),/no longer local/);assert.equal(f.guestEngine.fetches,1);
  }finally{f.host.clear();f.guest.clear()}
 });
+
+test('local audio inspection counts admitted cached assets without fetching or evicting',async()=>{const f=await setup();try{assert.deepEqual(f.host.inspectLocal(),{count:0,bytes:0});const card=await publish(f);assert.deepEqual(f.host.inspectLocal(),{count:1,bytes:3});assert.equal(f.hostEngine.fetches,0);f.hostEngine.cache.delete(card.audioDescriptor.infoHash);assert.deepEqual(f.host.inspectLocal(),{count:0,bytes:0})}finally{f.host.clear();f.guest.clear()}});

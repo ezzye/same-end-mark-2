@@ -37,3 +37,4 @@ test('v2 picture history uses background reserve and preserves chat under backpr
  assert.equal(f.budget.send('p',JSON.stringify({type:'clip-still-v2-card',id:56})),false);assert(f.budget.send('p',JSON.stringify({type:'room-text',text:'Hello'})));
  blocked=false;f.advance(5000);assert(f.calls.some(x=>x.raw.includes('Hello')));assert.equal(f.tasks.size,0);
 });
+test('queue inspection never pumps, validates, prunes or changes pending messages',()=>{let validations=0;const f=fixture(()=>false,()=>{validations++;return true});assert(f.budget.send('p','one'));const prior=validations,calls=f.calls.length,tasks=f.tasks.size;f.setTime(20000);assert.deepEqual(f.budget.inspect(),{peers:1,frames:1,bytes:3});assert.equal(validations,prior);assert.equal(f.calls.length,calls);assert.equal(f.tasks.size,tasks);f.budget.clear()});
