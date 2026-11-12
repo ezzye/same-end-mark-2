@@ -133,3 +133,9 @@ stream-control access being reviewed under [ADR 035](035-card-stream-look.md).
 These are scoped increments; GP-RENDITION, GP-QUEUE, GP-EXTRAS, GP-DIRECTOR,
 GP-LIVE-VIDEO and GP-EVENT retain their wider evidence requirements above. No GP
 gate is closed by these local results or by this ledger update.
+
+The subsequent GP-PLAYBACK early-stop candidate reuses an exact retained return
+already in progress rather than cancelling it with a duplicate Back to sound
+request; see [ADR 049](049-preserved-programme-audio.md#repeated-saved-source-return-requests--12-november-2026).
+Its paired-module reproduction and source review do not close the required native,
+constrained-path, listening or event gates.
