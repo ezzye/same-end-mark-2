@@ -1,3 +1,4 @@
+import {primeProgrammeElements} from './prime-programme-elements';
 import {createClipStorageDefault,createClipStoragePreference} from './clip-storage-default';
 import {createRoomAudioArchive, type RoomArchiveStatus} from './room-audio-archive';
 import {repairArchiveCursor} from './app-audio-archive-repair';
@@ -1259,7 +1260,7 @@ function setStreamSound(enable:boolean){
  renderStreamControls();
 }
 function toggleStreamSound(){
- const state=programme.state,enable=!!state.blocked||!streamSoundEnabled;if(enable&&modernAudio)void modernAudio.unlock().catch(()=>{});setStreamSound(enable);
+ const state=programme.state,enable=!!state.blocked||!streamSoundEnabled;if(enable)primeProgrammeElements([liveAudio,alternateLiveAudio,clipVideo,clipAudio]);if(enable&&modernAudio)void modernAudio.unlock().catch(()=>{});setStreamSound(enable);
  // Retrying a retained sound clip must start within this trusted gesture.
  const retry=enable&&!!state.blocked&&state.intent==='live'&&state.selection?.origin!=='manual'&&!(state.live.available&&state.live.decodable&&!state.live.positionExpired)&&audioPlayer.resumeReleasedAutomatic();
  const after=programme.state,unchanged=after.intent===state.intent&&after.selection?.token===state.selection?.token&&after.blocked===state.blocked;
@@ -1710,7 +1711,7 @@ async function leave(preserveFeed=false,deleteDisk=false,keepStory=false){
  }
 }
 let joiningSoundGesture=false;
-function beginJoinSound(){if(modernAudio)void modernAudio.unlock().catch(()=>{});if(role)return;joiningSoundGesture=true;try{const p=liveAudio.play();void Promise.resolve(p).catch(()=>{})}catch{}}
+function beginJoinSound(){if(modernAudio)void modernAudio.unlock().catch(()=>{});if(role)return;joiningSoundGesture=true;primeProgrammeElements([liveAudio,alternateLiveAudio,clipVideo,clipAudio]);}
 async function joinInvitation(invitation:string,forwarding=true,options:{recovery?:boolean;epoch?:number}={}){
  const freshSound=joiningSoundGesture&&!options.recovery;joiningSoundGesture=false;
  const url=new URL(invitation);if(url.origin!==location.origin)throw Error('Open this invitation in its original website.');
