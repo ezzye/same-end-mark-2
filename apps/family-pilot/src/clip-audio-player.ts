@@ -31,7 +31,7 @@ export function createClipAudioPlayer(ctx: Context) {
   const audio = ctx.audio;
   let epoch = 0, owned = false, reconnecting = false, paused = false, blocked = false, pending: string | undefined, waiting: string | undefined;
   let active: {id: string; abort: AbortController; timer: ReturnType<typeof setTimeout>} | undefined;
-  let selected: {card: ClipAudioAssetCard; url: string; timer: ReturnType<typeof setTimeout>; handlers: [string, EventListener][]} | undefined;
+  let selected: {card: ClipAudioAssetCard; url: string; timer: ReturnType<typeof setTimeout>; handlers: [string, EventListener][]; ready: boolean} | undefined;
   let playAttempt = 0;
   let userPaused = false, releasedAutomatic = false;
   let origin: 'auto' | 'manual' | undefined;
@@ -71,9 +71,15 @@ export function createClipAudioPlayer(ctx: Context) {
   function resume() {
     userPaused = false;
     const current = selected;
-    if (!current) { if (owned && (pending || active)) { paused = blocked = false; pump(); notify(); } return; }
+    if (!current) { if (pending || active) { paused = blocked = false; pump(); notify(); } return; }
     if (!cardFor(current.card.clipId)) return;
-    take(current.card.clipId); paused = blocked = false;
+    if (ctx.programmeReady && !current.ready) { paused = blocked = false; ctx.status('Waiting for the sound clip to become ready.'); notify(); return; }
+    const firstOwnership = !owned;
+    if (!owned && ctx.programmeSelect?.(current.card.clipId,origin??'manual') === false) return;
+    if (selected !== current || !ctx.current() || cardFor(current.card.clipId)?.signature !== current.card.signature) return;
+    if (!owned) take(current.card.clipId); paused = blocked = false;
+    if (selected !== current || !owned || !ctx.current()) return;
+    if (firstOwnership && ctx.programmeReady) { ctx.programmeReady(current.card.clipId,origin??'manual'); notify(); return; }
     if(ctx.programmeResume){ctx.programmeResume();notify();return}
     const attempt = ++playAttempt;
     // Called directly from the ready button before any asynchronous work.
@@ -131,10 +137,24 @@ export function createClipAudioPlayer(ctx: Context) {
         on('ended', () => { if (current()) { ctx.programmeEnd?.(id,'ended'); const automatic=origin==='auto';clearPlayer(); paused = blocked = false; ctx.status('Audio clip finished.'); release(); if(automatic)ctx.onAutomaticEnd?.();notify(); } });
         on('error', () => { if (identityCurrent()) { ctx.programmeEnd?.(id,'error'); stop('This audio clip could not play. Choose another clip.'); } });
         const expiry = setTimeout(() => { if (identityCurrent()) stop('Audio clip expired.'); }, Math.max(1, card.expiresAtMs - now()));
-        selected = {card, url, timer: expiry, handlers};
-        if(ctx.programmeReady){on('canplay',()=>{if(current())ctx.programmeReady?.(id,origin??'manual')});audio.preload='auto';}
+        selected = {card, url, timer: expiry, handlers, ready: !ctx.programmeReady};
+        if(ctx.programmeReady){on('canplay',()=>{
+          if (!identityCurrent() || !valid() || audio.getAttribute('src')!==url || audio.currentSrc!==url || audio.readyState<3 || audio.error) return;
+          selected!.ready = true;
+          notify();
+          if (!identityCurrent() || !valid() || paused || userPaused) return;
+          const selectedOrigin=origin??'manual';
+          if (!owned && ctx.programmeSelect?.(id,selectedOrigin) === false) {
+            if (identityCurrent() && origin===selectedOrigin && selectedOrigin==='auto') { autoPlayed.delete(id); recordFailure(id,card.expiresAtMs); clearPlayer(); origin=undefined; notify(); }
+            return;
+          }
+          if (!identityCurrent() || paused || userPaused || !valid() || origin!==selectedOrigin) return;
+          if (selectedOrigin==='auto') autoFailed.delete(id);
+          if (!owned) take(id);
+          if (current() && valid()) ctx.programmeReady?.(id,selectedOrigin);
+        });audio.preload='auto';}
         audio.src = url;
-        if (origin==='auto') { autoFailed.delete(id); autoPlayed.set(id,card.expiresAtMs); trim(autoPlayed); }
+        if (origin==='auto') { if (!ctx.programmeReady) autoFailed.delete(id); autoPlayed.set(id,card.expiresAtMs); trim(autoPlayed); }
         if (ctx.programmeReady) { ctx.status('Sound is ready to prepare.'); notify(); }
         else if (!paused) resume(); else { ctx.status('Sound is ready. Press Play this audio to listen.'); notify(); }
       } catch {
@@ -152,21 +172,20 @@ export function createClipAudioPlayer(ctx: Context) {
   return {
     select(id: string) {
       if (!ctx.current() || !cardFor(id)) return;
-      ctx.programmeSelect?.(id,'manual');
+      if (selected) ctx.programmeEnd?.(selected.card.clipId,'error');
       epoch++; cancelAdmission(); active?.abort.abort(); clearPlayer(); paused = blocked = userPaused = false; origin='manual';
-      pending = id; waiting = undefined; take(id); pump(); notify();
+      release(); pending = id; waiting = undefined; pump(); notify();
     },
     selectAutomatic(id: string): boolean {
       for (const [key, item] of autoFailed) if (item.expiry <= now()) autoFailed.delete(key);
       for (const [key, expiry] of autoPlayed) if (expiry <= now()) autoPlayed.delete(key);
       const card=cardFor(id), policy=ctx.delivery?.();
-      if (!ctx.current() || !card || !policy || !ctx.usable(id) || owned || active || pending || paused || (autoFailed.get(id)?.next ?? 0) > now() || autoPlayed.has(id)) return false;
+      if (!ctx.current() || !card || !policy || !ctx.usable(id) || owned || selected || active || pending || paused || (autoFailed.get(id)?.next ?? 0) > now() || autoPlayed.has(id)) return false;
       const local=!!ctx.has?.(id);
       const decision=policy.decide({kind:'audio',bytes:card.audioDescriptor.lengthBytes,local,atMs:mono()});
       if (!decision.allowed) return false;
       admission={policy,id:decision.reservationId,local,timeout:decision.probeTimeoutMs};
-      if (ctx.programmeSelect?.(id,'auto') === false) { cancelAdmission(); return false; }
-      userPaused=false; origin='auto'; pending=id; waiting=undefined; take(id); pump(); notify(); return true;
+      userPaused=false; origin='auto'; pending=id; waiting=undefined; pump(); notify(); return true;
     },
     releaseAutomaticBlock(id:string) {
       if(!owned||origin!=='auto'||!selected||selected.card.clipId!==id||cardFor(id)?.signature!==selected.card.signature||!ctx.current()||userPaused||active||pending||!audio.paused||!audio.muted||audio.getAttribute('src')!==selected.url)return false;
@@ -183,7 +202,7 @@ export function createClipAudioPlayer(ctx: Context) {
       notify();return true;
     },
     get hasReleasedAutomatic() { return releasedAutomatic; },
-    pause() { if (!owned) return; const newlyPaused = !userPaused; paused = userPaused = true; playAttempt++; if (newlyPaused) userEvent(ctx.onUserPause); if (selected) audio.pause(); ctx.status('Audio paused.'); notify(); },
+    pause() { if (!owned && !pending && !active && !selected) return; const newlyPaused = !userPaused; paused = userPaused = true; playAttempt++; if (newlyPaused) userEvent(ctx.onUserPause); if (selected) audio.pause(); ctx.status('Audio paused.'); notify(); },
     resume,
     stop,
     suspend() {
@@ -200,12 +219,14 @@ export function createClipAudioPlayer(ctx: Context) {
       if (pending && ctx.current()) pump();
     },
     canTakeManualControl(id:string,url:string) { return !!selected && selected.card.clipId===id && selected.url===url && audio.getAttribute('src')===url && cardFor(id)?.signature===selected.card.signature; },
+    canPresent(id:string) { const current=selected; return !!current && current.card.clipId===id && current.ready && ctx.current() && cardFor(id)?.signature===current.card.signature && (!ctx.has || ctx.has(id)) && audio.getAttribute('src')===current.url && audio.currentSrc===current.url && audio.readyState>=3 && !audio.error; },
     takeManualControl(id:string,url:string) { if(!selected || selected.card.clipId!==id || selected.url!==url || audio.getAttribute('src')!==url || cardFor(id)?.signature!==selected.card.signature)return false; origin='manual'; return true; },
-    get selection() { const id = selected?.card.clipId ?? pending ?? active?.id; return owned && id ? {clipId: id} : undefined; },
+    get selection() { const id = selected?.card.clipId ?? pending ?? (active?.abort.signal.aborted ? undefined : active?.id); return id ? {clipId: id} : undefined; },
+    get selectionGeneration() { return epoch; },
     get busy() { return !!active || !!pending; },
-    get canResume() { return (!!selected && (paused || blocked)) || (owned && paused && !!(pending || active)); },
+    get canResume() { return (!!selected && (paused || blocked)) || (paused && !!(pending || active)); },
     get ownsPlayback() { return owned; },
     get userPaused() { return userPaused; },
-    get origin() { return owned ? origin : undefined; },
+    get origin() { return owned || pending || active || selected ? origin : undefined; },
   };
 }

@@ -2,9 +2,9 @@ import type {TranscriptEntry} from './transcript-room';
 
 /** A presentation-only collection; every member remains a separate signed excerpt. */
 export type TranscriptPassage={members:TranscriptEntry[]};
-// Pair complete excerpts rather than growing a single card for a whole minute.
-export const PASSAGE_MAX_MEMBERS=2;
-export const PASSAGE_MAX_SPAN_MS=60000;
+// Group a bounded run of complete, separately signed excerpts.
+export const PASSAGE_MAX_MEMBERS=4;
+export const PASSAGE_MAX_SPAN_MS=90000;
 export const PASSAGE_MAX_GAP_MS=10000;
 
 /** V1 does not identify capture epochs, so a match never proves continuous audio. */

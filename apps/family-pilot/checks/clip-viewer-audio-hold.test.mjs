@@ -12,12 +12,17 @@ function setup(sharedPause=false,onAutomaticEnd){
  const video=new Media(),audio=new Media(),now=Date.now(),cards=[{clipId:'a',issuedAtMs:now,totalBytes:3,expiresAtMs:now+60000}],assets=[{clipId:'a',signature:'a',expiresAtMs:now+60000,audioDescriptor:{lengthBytes:3}}];
  let videoDownload=async(id,signal)=>{videoCalls.push({id,signal});return [Uint8Array.of(1,2,3)]};
  const viewer=createClipViewer({cards:()=>cards,has:()=>false,available:()=>1,download:(id,signal)=>videoDownload(id,signal),current:()=>true,video,status(){},transfer(){},changed(){}});
- const player=createClipAudioPlayer({...(onAutomaticEnd?{delivery:()=>({decide:()=>({allowed:true,reservationId:1}),begin:()=>true,settle(){},cancel(){}})}:{}),cards:()=>assets,current:()=>true,usable:()=>true,download:async(id,signal)=>{audioCalls.push({id,signal});return Uint8Array.of(1,2,3)},audio,
+ let audioDownload=async(id,signal)=>{audioCalls.push({id,signal});return Uint8Array.of(1,2,3)};
+ const player=createClipAudioPlayer({...(onAutomaticEnd?{delivery:()=>({decide:()=>({allowed:true,reservationId:1}),begin:()=>true,settle(){},cancel(){}})}:{}),cards:()=>assets,current:()=>true,usable:()=>true,download:(id,signal)=>audioDownload(id,signal),audio,
   acquire:()=>viewer.setHeld(true),release:()=>viewer.setHeld(false),onAutomaticEnd:()=>onAutomaticEnd?.(viewer.held),
   onUserPause:sharedPause?()=>{viewer.stop();viewer.setHeld(true)}:undefined,
   onUserPlay:sharedPause?()=>{if(viewer.userPaused){viewer.setHeld(true);viewer.start('highlights')}}:undefined,changed(){},status(){}});
- return {viewer,player,video,audio,cards,assets,videoCalls,audioCalls,created,revoked,set videoDownload(fn){videoDownload=fn},close(){player.stop();viewer.stop();globalThis.URL=originalURL}};
+ return {viewer,player,video,audio,cards,assets,videoCalls,audioCalls,created,revoked,set videoDownload(fn){videoDownload=fn},set audioDownload(fn){audioDownload=fn},close(){player.stop();viewer.stop();globalThis.URL=originalURL}};
 }
+
+test('an unfinished automatic sound download must not hold playing video',async()=>{
+ const h=setup(false,()=>{});try{const d=deferred();h.audioDownload=()=>d.promise;h.viewer.start('highlights');await tick();assert(h.video.playing);assert(h.player.selectAutomatic('a'));await tick();assert.equal(h.viewer.held,false);assert.equal(h.video.playing,true);assert.equal(h.player.ownsPlayback,false);h.player.stop();d.resolve(Uint8Array.of(1,2,3));await tick();assert.equal(h.audio.plays,0)}finally{h.close()}
+});
 
 test('audio selection holds video and its release resumes automatic viewing without resetting mode',async()=>{
  const h=setup();try{h.viewer.start('highlights');await tick();assert.equal(h.video.plays,1);
