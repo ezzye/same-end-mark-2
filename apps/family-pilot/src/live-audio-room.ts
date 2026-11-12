@@ -416,7 +416,8 @@ export function createLiveAudioRoom(o: Options) {
         return accepted;
     };
     // A current queue expiry proves local non-delivery, unlike an ordinary RTC
-    // failure. Give it a small separate allowance, paced and coalesced per peer.
+    // failure. At most three proven local losses or re-ready events can each
+    // fund one replacement attempt, paced and coalesced per peer.
     const deferLocalRecovery = (id:string, p:Peer) => {
         if (!active() || peers.get(id) !== p || !p.hello || p.connected || p.localRecovery || p.localRecoveries >= 3) return;
         const at = helloClock();
@@ -773,7 +774,7 @@ export function createLiveAudioRoom(o: Options) {
                     const wall = now();
                     if (Number.isFinite(wall) && wall >= 0) {
                         p.localRecovery = undefined;
-                        if (p.attempts >= 3) p.attempts = 0;
+                        if (p.attempts >= 3) p.attempts = 2;
                         p.nextRetry = 0;
                         reconnect(id);
                     }

@@ -63,7 +63,7 @@ for(const blockedId of ['a','b'])test(`proven local losses remain rate bounded f
   f.rooms.a.ready('b');f.rooms.b.ready('a');await f.advance(130000);
   const kind=blockedId==='a'?'queued:live-audio-reset':'queued:live-audio-reset-request';
   const attempts=f.events.filter(([id,type])=>id===blockedId&&type===kind).length;
-  assert.ok(attempts<=12,`local expiry cannot create an endless reset loop (${attempts})`);
+  assert.ok(attempts<=6,`local expiry cannot create an endless reset loop (${attempts})`);
   await f.advance(30000);
   assert.equal(f.events.filter(([id,type])=>id===blockedId&&type===kind).length,attempts);
  }finally{f.close()}
@@ -102,5 +102,17 @@ for(const action of ['capture','forget','close'])test(`deferred expiry cannot ou
   else if(action==='forget')f.rooms.a.forgetPeer('b');else f.rooms.a.close();
   await f.advance(4000);
   assert.equal(f.events.some(([id,type])=>id==='a'&&type==='queued:live-audio-reset'),false);
+ }finally{f.close()}
+});
+for(const blockedId of ['a','b'])test(`duplicate same-round expiries coalesce on ${blockedId}`,async()=>{
+ const f=fixture(blockedId);try{
+  f.rooms.a.ready('b');f.rooms.b.ready('a');await f.advance(100);
+  const other=blockedId==='a'?'b':'a',room=f.rooms[blockedId];
+  const signal=JSON.stringify({type:'live-audio-signal',version:1,round:0,signal:{kind:'offer'}});
+  const reset=JSON.stringify({type:blockedId==='a'?'live-audio-reset':'live-audio-reset-request',version:1,round:0});
+  for(let i=0;i<5;i++){room.queueExpired(other,signal);room.queueExpired(other,reset)}
+  await f.advance(3100);
+  const kind=blockedId==='a'?'queued:live-audio-reset':'queued:live-audio-reset-request';
+  assert.equal(f.events.filter(([id,type])=>id===blockedId&&type===kind).length,1,'one coalesced recovery, not one per expired frame');
  }finally{f.close()}
 });
