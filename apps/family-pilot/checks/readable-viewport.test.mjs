@@ -82,26 +82,25 @@ test('narrow viewport accounts for a wrapped stream control group without treati
  let b=readableViewport(container);assert.deepEqual(b.occlusions,[{top:530,bottom:630,left:8,right:312}]);assert.equal(visibleMediaFraction({left:0,right:320,top:350,bottom:520},b),1);visible=false;b=readableViewport(container);assert.equal(b.occlusions.length,0);
 });
 
-test('stream controls move above the actual intersecting composer and reset without oscillation',()=>{
- const viewport={width:320,height:640,top:0,bottom:640},bar={width:246,height:58},composer={left:0,right:320,top:507,bottom:710};
- assert.deepEqual(streamControlsPlacement(viewport,bar,composer),{flow:false,bottom:141,raised:true});
- assert.deepEqual(streamControlsPlacement(viewport,bar,composer),{flow:false,bottom:141,raised:true},'placement uses the original lower-right candidate, not the last moved position');
- assert.deepEqual(streamControlsPlacement(viewport,bar,{left:0,right:50,top:507,bottom:710}),{flow:false,bottom:8,raised:false},'a separate desktop sidebar does not move the controls');
- assert.deepEqual(streamControlsPlacement(viewport,bar,{left:0,right:320,top:40,bottom:710}),{flow:true,bottom:8,raised:false},'insufficient space falls back to flow');
- assert.equal(streamControlsPlacement(viewport,{width:0,height:0},composer),undefined,'unmeasured hidden bar does not acquire a position');
+test('flow fallback remains stable when its own height moves the composer',()=>{
+ const viewport={width:320,height:640,top:0,bottom:640},bar={width:246,height:58},composer={left:0,right:320,top:570,bottom:700};
+ assert.deepEqual(streamControlsPlacement(viewport,bar,composer),{flow:true,bottom:8});
+ assert.deepEqual(streamControlsPlacement(viewport,bar,{...composer,top:640,bottom:770},bar,70),{flow:true,bottom:8},'in-flow displacement cannot make the fixed collision disappear');
+ assert.deepEqual(streamControlsPlacement(viewport,bar,{left:0,right:50,top:507,bottom:710}),{flow:false,bottom:8},'a separate desktop sidebar does not move the controls');
+ assert.deepEqual(streamControlsPlacement(viewport,bar,{...composer,top:100,bottom:300},bar,70),{flow:false,bottom:8},'scrolling the composer well above the controls restores fixed mode');
+ assert.equal(streamControlsPlacement(viewport,{width:0,height:0},composer),undefined);
 });
 
-test('actual composer layout updates control position on scroll without moving focus or writing repeatedly',()=>{
- let top=507,seq=0,writes=0;const frames=new Map(),props=new Map(),style={getPropertyValue:k=>props.get(k)||'',getPropertyPriority:()=>'',setProperty(k,v){props.set(k,v);writes++},removeProperty:k=>props.delete(k)},controls={style,dataset:{},getBoundingClientRect:()=>({left:66,right:312,top:574,bottom:632,width:246,height:58})},input={},composer={style,contains:x=>x===input,getBoundingClientRect:()=>({left:0,right:320,top,bottom:top+200,width:320,height:200})};
+test('actual composer layout retains flow through reflow and restores fixed after scroll without moving focus',()=>{
+ let top=570,seq=0,writes=0;const frames=new Map(),props=new Map(),style={getPropertyValue:k=>props.get(k)||'',getPropertyPriority:()=>'',setProperty(k,v){props.set(k,v);writes++},removeProperty:k=>props.delete(k)},controls={style,dataset:{},getBoundingClientRect:()=>({left:66,right:312,top:574,bottom:632,width:246,height:58})},input={},composer={style,contains:x=>x===input,getBoundingClientRect:()=>({left:0,right:320,top,bottom:top+130,width:320,height:130})};
  const view=new EventTarget();Object.assign(view,{innerWidth:320,innerHeight:640,scrollX:0,scrollY:0,requestAnimationFrame:fn=>{const id=++seq;frames.set(id,fn);return id},cancelAnimationFrame:id=>frames.delete(id),getComputedStyle:e=>e===composer?{position:'sticky',display:'block',visibility:'visible',opacity:'1'}:{position:'fixed'},scrollBy(){throw Error('unexpected scroll')}});const doc={defaultView:view,activeElement:input,getElementById:id=>id==='stream-primary-controls'?controls:null};composer.ownerDocument=doc;
- const layout=createRoomComposerLayout(composer);assert.equal(props.get('--stream-controls-bottom'),'141px');assert.equal(controls.dataset.raised,'true');controls.getBoundingClientRect=()=>({left:179,right:312,top:390,bottom:499,width:133,height:109});const first=writes;layout.update();assert.equal(writes,first,'narrow raised geometry does not flip back to wide');assert.equal(controls.dataset.raised,'true');assert.equal(doc.activeElement,input);
- top=100;view.dispatchEvent(new Event('scroll'));for(const fn of frames.values())fn();frames.clear();assert.equal(props.get('--stream-controls-bottom'),'8px');assert.equal(controls.dataset.raised,undefined);assert.equal(doc.activeElement,input);layout.dispose();
+ const layout=createRoomComposerLayout(composer);assert.equal(controls.dataset.flow,'true');top=628;const first=writes;layout.update();assert.equal(writes,first);assert.equal(controls.dataset.flow,'true');assert.equal(doc.activeElement,input);
+ top=100;view.dispatchEvent(new Event('scroll'));for(const fn of frames.values())fn();frames.clear();assert.equal(controls.dataset.flow,undefined);assert.equal(doc.activeElement,input);layout.dispose();
 });
 
 test('stream controls respect an offset visual viewport bottom and visible-top fallback',()=>{
  const viewport={width:320,height:640,top:100,bottom:400},bar={width:246,height:58};
- assert.deepEqual(streamControlsPlacement(viewport,bar),{flow:false,bottom:248,raised:false});
- assert.deepEqual(streamControlsPlacement({...viewport,top:350},bar),{flow:true,bottom:248,raised:false},'no intersection does not override insufficient visual space');
- assert.deepEqual(streamControlsPlacement(viewport,bar,{left:0,right:320,top:350,bottom:500}),{flow:false,bottom:298,raised:true});
- assert.deepEqual(streamControlsPlacement(viewport,{width:133,height:160},{left:0,right:320,top:240,bottom:500},{width:246,height:58}),{flow:true,bottom:248,raised:false});
+ assert.deepEqual(streamControlsPlacement(viewport,bar),{flow:false,bottom:248});
+ assert.deepEqual(streamControlsPlacement({...viewport,top:350},bar),{flow:true,bottom:248});
+ assert.deepEqual(streamControlsPlacement(viewport,bar,{left:0,right:320,top:350,bottom:500}),{flow:true,bottom:248});
 });

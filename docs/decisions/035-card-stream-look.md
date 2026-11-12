@@ -137,10 +137,12 @@ at the lower right while the story-room controls are available. Help, data
 preferences and jump controls stay in normal flow. The actual control rectangle
 is an obstruction for media visibility and Latest placement; it does not shorten
 the whole viewport merely because it occupies one corner. When its default
-position would intersect the visible composer, the same controls move above it
-in a narrow right-hand column. Placement uses the visible viewport bounds; if
-there is insufficient room, the group returns to normal flow. It also uses
-normal flow at viewport heights of 320 pixels or less.
+position would intersect the visible composer, the same controls use their
+original normal-flow row above help and chat. Placement uses visible viewport
+bounds and conservatively includes the row's own height and margins in the
+collision check, so inserting it does not immediately switch it back to fixed.
+The group also uses normal flow when there is insufficient visible room or at
+viewport heights of 320 pixels or less.
 
 While a room-composer editor has focus the group is hidden, preserving the draft,
 focus and programme intent; it returns on blur. This trades temporary access to
@@ -158,8 +160,11 @@ listening and owner acceptance remain separate.
 
 A subsequent 320-pixel browser diagnostic retained a screenshot and hit targets:
 the visible composer covered both fixed buttons. This establishes the obstruction
-in that run, without changing the earlier unknown-cause record. The collision
-repair uses the actual composer rectangle and a stable default control size,
-rather than raising controls over chat or repeatedly switching widths. Narrow
-heading clearance, visual-viewport resizing and the unchanged mute/stop journey
-require browser qualification of the repaired build.
+in that run, without changing the earlier unknown-cause record. The first collision
+repair made the controls clickable but its raised column covered help text.
+That result is preserved. The simplified placement returns the same controls to
+their original row when needed, protecting chat and help without another floating
+layer. Normal-flow controls may be outside the viewport in some reading states;
+visible access in the declared viewing journey must still pass the browser hit
+test. Narrow layout, visual-viewport resizing and the mute/stop journey require
+browser qualification of the repaired build.
