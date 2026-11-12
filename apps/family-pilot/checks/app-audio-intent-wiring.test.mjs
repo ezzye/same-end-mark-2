@@ -4,13 +4,17 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {build} from 'esbuild';
 const source=await readFile('src/app.ts','utf8'),start=source.search(/function syncProgrammeLive\s*\(/),end=source.indexOf('\nfunction programmeSelected(',start);assert(start>=0&&end>start);
+const monitorStart=source.indexOf('function hostMonitorSafe('),monitorEnd=source.indexOf('\nfunction checkHostCapture(',monitorStart);assert(monitorStart>=0&&monitorEnd>monitorStart);
 const scaffold=`import {deriveProgrammeAudioIntent} from './src/programme-audio-intent';
 import {CHAT_ROOM_PROFILE} from './room-profile.mjs';
 import {needsRetainedReception} from './src/app-retained-health';
 import {subscribeRetainedAudio} from './src/app-retained-subscription';
+import {hostLiveStartReady,hostMonitorSupported} from './src/host-sound-intent';
 let role='viewer',roomProfile='semk2-room/1',syncingProgrammeAudio=false,policyAudioEpoch='r',lastActiveAudioProfile, lastAudioQualityDecision,programmeAudioToken,streamSoundEnabled=true;
 const x=globalThis.__audioIntentWiring,modernAudio=x.modernAudio,retainedAudio=x.retainedAudio,adaptiveRetainedAudio=x.adaptiveRetainedAudio,retainedSourceChoice=undefined,retainedHead=x.head,liveAudioRoom=x.room,programme=x.programme,viewer=x.viewer,audioPolicy=x.policy,roomDelivery=x.delivery,audioControlCost={estimate:()=>4096},audioPlayer={origin:null,stop(){}},activeViewer=()=>retainedAudio?x.retainedViewer:modernAudio.controller,activeAudio=()=>adaptiveRetainedAudio?.element()??modernAudio.controller.element();
 const offerRetainedSource=()=>{throw Error('Unexpected source choice')};let session=1,ws=null;
+let hostMonitorAllowed=false,hostMonitorStream;
+${source.slice(monitorStart,monitorEnd)}
 ${source.slice(start,end)}
 export {syncProgrammeLive};`;
 const bundle=await build({stdin:{contents:scaffold,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
