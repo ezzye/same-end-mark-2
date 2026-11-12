@@ -17,3 +17,7 @@ for(const modern of [false,true]) test(`rejected ${modern?'rendition':'legacy'} 
  allow=false;await room.finish();await room.whenRenditionsSettled();const count=attempts.length;room.beginCapture(Buffer.alloc(32,2).toString('base64url'));now+=3000;room.tick();assert.equal(attempts.length,count,'replacement capture fences old retry');room.forgetPeer('b');active=false;now+=3000;room.tick();assert.equal(attempts.length,count);
  }finally{room.close()}
 });
+test('expired signed head is never resurrected by a queued retry',async()=>{
+ const pair=await crypto.subtle.generateKey('Ed25519',true,['sign','verify']),key=Buffer.from(await crypto.subtle.exportKey('raw',pair.publicKey)).toString('base64url');let now=100000,allow=true;const sent=[];const room=createLiveAudioRoom({selfId:'a',roomId:'r',sourceKey:key,privateKey:pair.privateKey,iceServers:[],current:()=>true,canForward:()=>false,now:()=>now,clock:()=>now,send:(id,raw)=>{const m=JSON.parse(raw);if(m.type==='live-audio-head')sent.push(m);return allow}});
+ try{room.ready('b');room.receive('b',JSON.stringify({type:'live-audio-hello',version:1}));room.beginCapture(Buffer.alloc(32,1).toString('base64url'));allow=false;await room.publish({kind:'init',sequence:0,bytes:Uint8Array.of(1),mapping:map});await room.publish({kind:'media',sequence:1,bytes:Uint8Array.of(2),mapping:map,fragment:{startTicks:0,durationTicks:48000}});const count=sent.length;now+=15000;allow=true;room.tick();assert.equal(room.currentHead(),undefined);assert.equal(sent.length,count)}finally{room.close()}
+});

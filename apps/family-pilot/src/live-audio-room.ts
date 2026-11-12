@@ -57,7 +57,7 @@ type Options = {
 };
 type Peer = {
     hello: boolean;
-    headRetries: Map<string, {raw:string; nextAt:number}>;
+    headRetries: Map<string, {raw:string; nextAt:number|null}>;
     helloAttempt: number;
     helloRetry?: {nextAt: number | null; generation: number};
     connected: boolean;
@@ -277,13 +277,14 @@ export function createLiveAudioRoom(o: Options) {
     const deferHead = (id: string, raw: string) => {
         const p = peers.get(id); if (!active() || !p?.hello) return;
         let m: any; try { m = JSON.parse(raw); } catch { return; }
-        const key = m.type === 'live-audio-head' ? 'legacy' : m.type === 'live-audio-rendition-head' && (m.profile === 'aac96' || m.profile === 'aac48mono') ? m.profile : undefined;
+        const key = m.type === 'live-audio-rendition-subscribe' ? 'subscribe' : m.type === 'live-audio-head' ? 'legacy' : m.type === 'live-audio-rendition-head' && (m.profile === 'aac96' || m.profile === 'aac48mono') ? m.profile : undefined;
         if (!key) return;
-        const valid = key === 'legacy' ? !!usableLegacy() && same(m, head) && (needsLegacyMain(id) || !(o.enableRenditions && subscriptions.requested(id).some(profile => currentRendition(profile)))) : !!currentRendition(key as AudioRenditionProfile) && subscriptions.wants(id, key as AudioRenditionProfile) && same(m, currentRendition(key as AudioRenditionProfile));
+        const valid = key === 'subscribe' ? !!o.enableRenditions && same(m, subscriptionMessage()) : key === 'legacy' ? !!usableLegacy() && same(m, head) && (needsLegacyMain(id) || !(o.enableRenditions && subscriptions.requested(id).some(profile => currentRendition(profile)))) : !!currentRendition(key as AudioRenditionProfile) && subscriptions.wants(id, key as AudioRenditionProfile) && same(m, currentRendition(key as AudioRenditionProfile));
         if (!valid) return;
-        const at = helloClock(); if (at === undefined) return;
-        p.headRetries.set(key, {raw, nextAt: at + HELLO_RETRY_MS});
+        const at = helloClock();
+        p.headRetries.set(key, {raw, nextAt: at === undefined ? null : at + HELLO_RETRY_MS});
     };
+    const sendSubscription = (id: string) => { const raw = JSON.stringify(subscriptionMessage()); if (!o.send(id, raw)) deferHead(id, raw); };
     const sendLegacy = (id: string, h: LiveAudioHead) => {
         const raw = JSON.stringify(h); if (!o.send(id, raw)) deferHead(id, raw);
     };
@@ -300,7 +301,7 @@ export function createLiveAudioRoom(o: Options) {
                 return;
             }
             peer.headReplyAt = clock();
-            send(id, subscriptionMessage());
+            sendSubscription(id);
         }
         let modernSent = false;
         if (o.enableRenditions && subscriptions.negotiated(id)) for (const profile of subscriptions.requested(id)) {
@@ -430,7 +431,7 @@ export function createLiveAudioRoom(o: Options) {
         engine.closePeer(id);
         if (!send(id, { type: 'live-audio-reset', version: 1, round: p.round }))
             return false;
-        if (o.enableRenditions) send(id, subscriptionMessage());
+        if (o.enableRenditions) sendSubscription(id);
         void engine.connect(id, true).catch(() => { p.connected = false; notify(); });
         return true;
     };
@@ -484,7 +485,13 @@ export function createLiveAudioRoom(o: Options) {
     return {
         attach, ready: attach, recover: reconnect, newPath(id: string) { const p = peers.get(id); if (!p || now() - p.lastPathReset < 3000)
             return false; p.lastPathReset = now(); p.attempts = 0; p.nextRetry = 0; return reconnect(id); },
-        queueExpired(id: string, raw: string) { deferHead(id, raw); },
+        queueExpired(id: string, raw: string) {
+            const p = peers.get(id); if (!active() || !p) return;
+            try { const m = JSON.parse(raw); if (m.type === 'live-audio-hello' && exact(m, ['type', 'version']) && m.version === 1) {
+                const at = helloClock(); p.helloRetry = {nextAt: at === undefined ? null : at + HELLO_RETRY_MS, generation: p.generation}; return;
+            } } catch { return; }
+            deferHead(id, raw);
+        },
         canSend(id: string, raw: string) { try {
             if (!active() || !peers.has(id) || enc.encode(raw).length > 4096)
                 return false;
@@ -534,7 +541,7 @@ export function createLiveAudioRoom(o: Options) {
                         p.hello = true;
                         subscriptions.hello(id);
                         sendHello(id, p);
-                        if (o.enableRenditions) send(id, subscriptionMessage());
+                        if (o.enableRenditions) sendSubscription(id);
                         const token = ++p.generation;
                         if (p.helloRetry) p.helloRetry.generation = token;
                         void engine.connect(id, o.selfId < id).then(() => { if (active() && peers.get(id) === p && p.generation === token)
@@ -558,7 +565,7 @@ export function createLiveAudioRoom(o: Options) {
                     engine.closePeer(id);
                     p.connected = false;
                     p.nextRetry = now() + 3000;
-                    if (o.enableRenditions) send(id, subscriptionMessage());
+                    if (o.enableRenditions) sendSubscription(id);
                     void engine.connect(id, false).catch(() => notify());
                     return true;
                 }
@@ -726,9 +733,10 @@ export function createLiveAudioRoom(o: Options) {
             }
             const retryTime = p.headRetries.size ? helloClock() : undefined;
             if (retryTime !== undefined && active() && peers.get(id) === p) for (const [key, retry] of p.headRetries) {
+                if (retry.nextAt === null) { retry.nextAt = retryTime + HELLO_RETRY_MS; continue; }
                 if (retryTime < retry.nextAt) continue;
                 let m: any; try { m = JSON.parse(retry.raw); } catch { p.headRetries.delete(key); continue; }
-                const valid = key === 'legacy' ? !!usableLegacy() && same(m, head) && (needsLegacyMain(id) || !(o.enableRenditions && subscriptions.requested(id).some(profile => currentRendition(profile)))) : !!currentRendition(key as AudioRenditionProfile) && subscriptions.wants(id, key as AudioRenditionProfile) && same(m, currentRendition(key as AudioRenditionProfile));
+                const valid = key === 'subscribe' ? !!o.enableRenditions && same(m, subscriptionMessage()) : key === 'legacy' ? !!usableLegacy() && same(m, head) && (needsLegacyMain(id) || !(o.enableRenditions && subscriptions.requested(id).some(profile => currentRendition(profile)))) : !!currentRendition(key as AudioRenditionProfile) && subscriptions.wants(id, key as AudioRenditionProfile) && same(m, currentRendition(key as AudioRenditionProfile));
                 if (!p.hello || !valid) { p.headRetries.delete(key); continue; }
                 // Reserve pacing before calling the queue, which can invoke observers.
                 retry.nextAt = retryTime + HELLO_RETRY_MS;
@@ -749,7 +757,7 @@ export function createLiveAudioRoom(o: Options) {
         subscribe(profiles: AudioRenditionProfile[], priority: AudioRenditionProfile[] = profiles) {
             if (!active() || !o.enableRenditions || !Array.isArray(profiles) || profiles.length < 1 || profiles.length > 2 || Object.keys(profiles).length !== profiles.length || new Set(profiles).size !== profiles.length || profiles.some(p => p !== 'aac96' && p !== 'aac48mono') || !Array.isArray(priority) || priority.length < 1 || priority.length > 2 || Object.keys(priority).length !== priority.length || new Set(priority).size !== priority.length || priority.some(p => !profiles.includes(p))) throw Error('Invalid audio subscription');
             if (same(wantedProfiles, profiles) && same(priorityProfiles, priority)) return;
-            wantedProfiles = [...profiles]; priorityProfiles = [...priority]; for (const [id, p] of peers) if (p.hello) send(id, subscriptionMessage());
+            wantedProfiles = [...profiles]; priorityProfiles = [...priority]; for (const [id, p] of peers) if (p.hello) sendSubscription(id);
         },
         async whenRenditionsSettled() { await Promise.allSettled([...lowOperations]); return publisher ? publisher.whenSettled() : {pendingOperations: 0, pendingTimers: 0}; },
         inspectTransfer() { const h=usableLegacy(), last=h?.media.at(-1),m=h?.map,observed=now();return {counters:engine.peekStats?.(), peers:engine.peekPeers?.()??[], pending, pendingBytes, headAgeMs:h&&Number.isFinite(h.issuedAtMs)&&Number.isFinite(observed)&&observed>=h.issuedAtMs?observed-h.issuedAtMs:null, edgeMs:last&&m?1000*(m.firstCommonTicks/m.commonTimescale+(last.startTicks+last.durationTicks-m.firstPtsTicks)/m.timescale):null, state:h?.state??null}; },
