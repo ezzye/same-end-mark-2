@@ -139,3 +139,51 @@ already in progress rather than cancelling it with a duplicate Back to sound
 request; see [ADR 049](049-preserved-programme-audio.md#repeated-saved-source-return-requests--12-november-2026).
 Its paired-module reproduction and source review do not close the required native,
 constrained-path, listening or event gates.
+
+
+### R42 release and R43 default-processing evidence — 12 November 2026
+
+[PR #140](https://github.com/ezzye/same-end-mark-2/pull/140) merged as
+`16cb3c32e63a329a179138c20f4723917d434217`. Its application SHA-256 is
+`068f8c0ac12f161d067f68eac3e2943144294a1801b1c1f17b72831716881544`.
+Both existing AWS function packages and the public Pages assets were updated and
+independently read back. This confirms publication identity, not public programme
+playback. The owner’s README change was retained without edits.
+
+The release keeps stream controls clear of the composer in the reviewed narrow
+views and avoids cancelling an exact saved-audio return already in progress.
+All 3,127 source checks passed. Separate controlled local trials passed the
+210.040-second mute/end/unmute/early-stop journey and a 233.764-second automatic
+two-clip, pause and same-context rejoin journey. Transcript and AI generation were
+off in those two trials. The earlier failed runs remain historical evidence;
+the separately reproduced pending-return fault is not a retrospective diagnosis
+of the earlier intermittent retained-audio error.
+
+R43 then exercised the unchanged R42 application on one Mac with two browser
+contexts, generated fictional speech, a moving test image and a tone. The normal
+transcript, commentary and clip-caption options were on. A controlled local AI
+generator always returned unavailable; no external DeepSeek request was made.
+This declares the tested failure condition and does not qualify normal successful
+provider operation.
+
+| Evidence | Result and limit |
+| --- | --- |
+| Operator source and integrity | Independent review passed 101 deterministic operator checks and the corrected current inventory. The earlier inconsistent candidate remains recorded. |
+| Actual peer journey | The 216.545-second run passed two automatic sounding clip journeys, held source positions and saved returns, pause through a later card, same-recording page close/rejoin, and usable-only media observations. Independent review replayed retained playback samples. |
+| Local speech and provider failure | Bounded operator assertions recorded 19 nonempty speech completions and a signed transcript matching a displayed receiver entry. Validated clip-speech proofs reached two clip-caption requests; event-selection and commentary requests also received controlled 503 responses. Raw recognised words and worker events were not retained, so independent word-level or inference-event replay is unavailable. |
+| Resource envelope | 110 paired samples reported normal pressure, no swap growth and a peak owned-process ledger of 2,925,064,752 bytes, within the declared 3 GiB ceiling. This is one local envelope, not a universal device bound or a matched on/off comparison. |
+| Independent stream Editor | The retained still permits a limited reading review. It cannot establish moving-picture quality, audible intelligibility, transcript fidelity across the stream, or football engagement. Those perceptual checks remain unreviewed. |
+
+The independent quality receipt SHA-256 is
+`f6a2fa8de9893c5b484ef85c1275963312d3270a3aa808b4d7ac43b3522b80d9`.
+Raw diagnostics, identities, invitations and source media remain private.
+No application implementation changed in this evidence-only increment.
+
+GP-AUDIO, GP-PLAYBACK and GP-EXTRAS remain open. Next qualify refusal/error and
+missing-return cases, contiguous incoming-audio coverage and useful played-clip
+cadence on predeclared constrained paths, plus normal provider operation. An
+advancing received edge alone does not prove contiguous retained bytes. Retain
+actual delivered words and bounded media evidence for the Editor before claiming
+content fidelity or coherence. GP-RENDITION, GP-QUEUE, GP-DIRECTOR, GP-LIVE-VIDEO
+and GP-EVENT keep their complete requirements above, including physical devices,
+separate networks, the complete event and delayed tail, and human/owner acceptance.
