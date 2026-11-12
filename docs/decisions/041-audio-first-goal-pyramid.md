@@ -187,3 +187,19 @@ actual delivered words and bounded media evidence for the Editor before claiming
 content fidelity or coherence. GP-RENDITION, GP-QUEUE, GP-DIRECTOR, GP-LIVE-VIDEO
 and GP-EVENT keep their complete requirements above, including physical devices,
 separate networks, the complete event and delayed tail, and human/owner acceptance.
+
+
+### 12 November 2026: owner-requested text and source-sound repairs
+
+The owner reported reversed sentence fragments in the newest-first stream and
+duplicate local sound from the original programme tab and Same End. PRs #142
+and #143 shipped focused repairs; their source, browser, editorial and public
+publication evidence is recorded in ADR-035. Programme audio, video and images
+remain peer-delivered. The capture option does not mute or disable the outgoing
+audio track and makes no unconditional local-silence claim.
+
+GP-TOP and the broader protected-audio/automatic-clip acceptance gates remain
+open. This update does not replace viable constrained-path clip qualification,
+separate networks and devices, the richer director or full-event and delayed-tail
+acceptance. Preserve the staged constrained-test work and resume it against the
+current released source; do not treat these text/capture tests as that proof.

@@ -202,3 +202,36 @@ An adversarial correction case also reproduced a stale passage reference after
 reconciliation split a group. The assembler now follows the last discovered
 signed excerpt through the updated group mapping. Its regression verifies that
 an intervening chat cannot separate the pending beginning from its continuation.
+
+
+### 12 November 2026: readable passages and source-tab sound releases
+
+PR #142 (source `7ee67f1`) shipped the readable-passage presentation. The full
+source check passed 3,136 component tests plus build, types, standard tests and
+document validation. A controlled Chrome comparison of the actual old/new view
+and styles at desktop and 390-pixel width passed independent technical and
+Editor reading review. Sentences spanning chat, six fragments, corrections,
+reader position and drafts were exercised. The fixture used synthetic text;
+it did not qualify ASR accuracy or late out-of-order reconstruction.
+
+PR #143 (source `3eaacbf`) added the visible possible-gap label and requested
+local tab-audio suppression through one shared capture-options helper on all
+five capture paths. Build, types, standard checks, 3,141 component tests and
+documents passed. One generated-tab Chrome capture kept enabled audio for
+20 seconds, produced a nonzero encoded signal and played an unmuted test
+monitor. The browser reported the suppression setting; this establishes a
+requested setting, not physical speaker silence. The separate Editor passed
+the gap wording in actual desktop and phone-width stills. Host guidance had
+source-copy review only. A repeated composer paint in the component phone
+capture remains unexplained; production DOM duplication was not established.
+
+Both releases updated the existing AWS packages and Pages frontend. Public
+readback matched all 27 assets, including five fonts. The current released
+app hash is `fd6547ddd4e79c50819be0c8b7dc05410e361fbffad48c58563fd20d4ec54eed`;
+Pages commit is `5a93dedec00977e2fe38d1ec01364d52d424b66a`. The saved offline
+guide opened in the controlled browser and its Save control downloaded valid
+HTML. OS-native file sharing was not tested.
+
+These are scoped presentation/capture releases. Human listening, physical
+silence, actual public-room delivery on family devices, complete-event
+endurance, engagement and owner acceptance remain open.
