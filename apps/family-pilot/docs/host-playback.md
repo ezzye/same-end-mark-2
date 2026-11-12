@@ -1,6 +1,6 @@
 # Playback on the sharing laptop
 
-The sharing laptop can play its own captured programme through Same End. Its locally published, source-signed legacy audio head enters the existing retained audio player. Object reads still check the signed descriptor and verified local cache; no second raw-stream monitor or media-server path is introduced. Remote viewers keep their existing delivery path.
+The sharing laptop can play its own captured programme through Same End. The homepage can attach its already-selected capture while temporary storage opens; clip publication continues to wait for the existing storage and capacity checks. Its locally published, source-signed legacy audio head enters the existing retained audio player. Object reads still check the signed descriptor and verified local cache; no second raw-stream monitor or media-server path is introduced. Remote viewers keep their existing delivery path.
 
 The same programme owner coordinates live source sound, video sound and recorded audio. Source reception continues during a sounding clip, while the source playhead is held. The existing reservation and cursor rules govern return to the saved source position. A missing local object is a real gap, not permission to jump to current sound.
 
