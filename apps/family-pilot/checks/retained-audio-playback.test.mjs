@@ -5,7 +5,7 @@ import {webcrypto} from 'node:crypto';
 import {build} from 'esbuild';
 globalThis.crypto ??= webcrypto;
 const timing=`export class AudioMp4Timing {inspect(b){return {mapping:(globalThis.__retainedFake.mapping??{timescale:48000,movieTimescale:1000,editMediaTimeTicks:0,firstPtsTicks:0,firstCommonTicks:0,commonTimescale:48000}),fragment:{startTicks:(b[0]-1)*48000,durationTicks:48000}}}}`;
-const native=`export function createExperimentalNativeAudio(el,mime,onState,rolling){const ctl=globalThis.__retainedFake;const src='fake:'+ ++ctl.created;let playing=false,closed=false;const seq=[];const jobs=new Set();const track=p=>{jobs.add(p);void p.then(()=>jobs.delete(p),()=>jobs.delete(p));return p};const snap=()=>({state:closed?'closed':ctl.nativeError?'error':el.ended?'ended':playing?'playing':ctl.ending?'ending':'ready',intent:playing,currentTime:el.currentTime,buffered:seq.length?[[Math.max(0,seq[0]-1-(ctl.mapping?.editMediaTimeTicks??0)/48000),seq.at(-1)-(ctl.mapping?.editMediaTimeTicks??0)/48000+(ctl.endRangeOffset??0)]]:[],queuedBytes:0});return {append(kind,n){return track((async()=>{if(kind==='init')el.src=src;else{ctl.attempted.push(n);if(ctl.holdAppend===n)await ctl.appendGate;if(closed||el.src!==src)throw Error('closed');seq.push(n);ctl.appended.push(n);if(seq.length===1&&el.currentTime<seq[0]-1)el.currentTime=seq[0]-1}onState(snap())})())},play(){ctl.plays++;return track((async()=>{if(ctl.playGate)await ctl.playGate;if(!closed&&el.src===src){playing=true;el.paused=false;onState(snap())}})())},pause(){if(el.src===src){if(playing&&ctl.pauseAdvance)el.currentTime+=ctl.pauseAdvance;playing=false;el.paused=true;onState(snap())}},end(){ctl.endRequests=(ctl.endRequests??0)+1;ctl.ending=true;onState(snap());if(ctl.endFails)queueMicrotask(()=>{ctl.nativeError=true;playing=false;el.paused=true;onState(snap())})},async close(){closed=true;if(ctl.closeGate)await ctl.closeGate;if(el.src===src){el.paused=true;el.src=''}},async whenSettled(){while(jobs.size)await Promise.allSettled([...jobs]);return {verified:!ctl.closeFails}},snapshot:snap,ownsElement:()=>!closed&&el.src===src}}`;
+const native=`export function createExperimentalNativeAudio(el,mime,onState,rolling){const ctl=globalThis.__retainedFake;const src='fake:'+ ++ctl.created;let playing=false,closed=false;const seq=[];const jobs=new Set();const track=p=>{jobs.add(p);void p.then(()=>jobs.delete(p),()=>jobs.delete(p));return p};const snap=()=>({state:ctl.nativeState??(closed?'closed':ctl.nativeError?'error':el.ended?'ended':playing?'playing':ctl.ending?'ending':'ready'),intent:playing,currentTime:el.currentTime,buffered:seq.length?[[Math.max(0,seq[0]-1-(ctl.mapping?.editMediaTimeTicks??0)/48000),seq.at(-1)-(ctl.mapping?.editMediaTimeTicks??0)/48000+(ctl.endRangeOffset??0)]]:[],queuedBytes:0});return {append(kind,n){return track((async()=>{if(kind==='init')el.src=src;else{ctl.attempted.push(n);if(ctl.holdAppend===n)await ctl.appendGate;if(closed||el.src!==src)throw Error('closed');seq.push(n);ctl.appended.push(n);if(seq.length===1&&el.currentTime<seq[0]-1)el.currentTime=seq[0]-1}onState(snap())})())},play(){ctl.plays++;return track((async()=>{if(ctl.playGate)await ctl.playGate;if(!closed&&el.src===src){playing=true;el.paused=false;onState(snap())}})())},pause(){if(el.src===src){if(playing&&ctl.pauseAdvance)el.currentTime+=ctl.pauseAdvance;playing=false;el.paused=true;onState(snap())}},end(){ctl.endRequests=(ctl.endRequests??0)+1;ctl.ending=true;onState(snap());if(ctl.endFails)queueMicrotask(()=>{ctl.nativeError=true;playing=false;el.paused=true;onState(snap())})},async close(){closed=true;if(ctl.closeGate)await ctl.closeGate;if(el.src===src){el.paused=true;el.src=''}},async whenSettled(){while(jobs.size)await Promise.allSettled([...jobs]);return {verified:!ctl.closeFails}},snapshot:snap,ownsElement:()=>!closed&&el.src===src}}`;
 const bundle=await build({stdin:{contents:`export {createRetainedAudioPlayback} from './src/retained-audio-playback';export {retainedNativeHealth} from './src/app-retained-health';export {createProgrammePlayback} from './src/programme-playback';export {createRetainedAudioReceiver} from './src/retained-audio-receiver';export {signAudioRenditionHead} from './src/live-audio-rendition-contract';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'renderer-boundaries',setup(b){b.onResolve({filter:/\.\/(audio-mp4-timing|experimental-native-audio)$/},a=>({path:a.path,namespace:'fake'}));b.onLoad({filter:/.*/,namespace:'fake'},a=>({contents:a.path.includes('timing')?timing:native,loader:'js'}))}}]});
 const {createRetainedAudioPlayback,createRetainedAudioReceiver,signAudioRenditionHead,retainedNativeHealth,createProgrammePlayback}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
 const pair=await crypto.subtle.generateKey({name:'Ed25519'},true,['sign','verify']);
@@ -392,7 +392,7 @@ test('reentrant owner change cannot yield a playback deadline', async () => {
  try {
   playback = await start(f, {canConsume: () => { if (!allowed) f.element.src = 'replacement'; return true; }});
   await playback.play(); allowed = false;
-  assert.equal(playback.deadlineEvidence().state, 'unknown');
+  assert.equal(playback.deadlineEvidence().reason, 'fence');
   assert.equal(f.receiver.status().ledger.cursor, .25);
  } finally { if (playback) await playback.close(); await f.close(); }
 });
@@ -467,5 +467,42 @@ test('native read-ahead cap waiting does not inflate paired service and playback
   const timing = f.receiver.serviceTiming(); assert.ok(timing);
   assert.ok(timing.durationMs < 1000, 'intentional read-ahead wait is excluded');
   assert.equal(f.receiver.status().ledger.cursor, 5.25);
+ } finally { if (playback) await playback.close(); await f.close(); }
+});
+
+
+test('deadline accepts buffered ending playback and diagnoses unsafe state and ownership', async () => {
+ const f = setup(); let playback, granted = true;
+ try {
+  playback = await start(f, {canConsume: () => granted}); await playback.play();
+  f.advanceAudio(200); f.element.currentTime = .45;
+  const fake = globalThis.__retainedFake;
+  fake.nativeState = 'ending';
+  assert.equal(playback.deadlineEvidence().state, 'playing');
+  for (const state of ['ended', 'error', 'ready', 'malformed']) {
+   fake.nativeState = state;
+   assert.equal(playback.deadlineEvidence().reason, 'native-state');
+  }
+  fake.nativeState = 'ending'; granted = false;
+  assert.equal(playback.deadlineEvidence().reason, 'grant');
+  granted = true; f.element.seeking = true;
+  assert.equal(playback.deadlineEvidence().reason, 'position');
+  f.element.seeking = false; f.element.currentTime = 2;
+  assert.equal(playback.deadlineEvidence().reason, 'buffer');
+  f.element.currentTime = .45; f.element.src = 'other-owner';
+  assert.equal(playback.deadlineEvidence().reason, 'fence');
+ } finally { if (playback) await playback.close(); await f.close(); }
+});
+
+
+test('deadline unknown reasons identify missing source and invalid clock without moving cursor', async () => {
+ const f = setup(); let playback, time = 0;
+ try {
+  playback = createRetainedAudioPlayback({receiver: f.receiver, element: f.element, now: () => time, canConsume: () => true});
+  assert.equal(playback.deadlineEvidence().reason, 'source');
+  await f.receive(2); f.receiver.begin(.25); await fill(playback); await playback.play();
+  time = NaN;
+  assert.equal(playback.deadlineEvidence().reason, 'clock');
+  assert.equal(f.receiver.status().ledger.cursor, .25);
  } finally { if (playback) await playback.close(); await f.close(); }
 });

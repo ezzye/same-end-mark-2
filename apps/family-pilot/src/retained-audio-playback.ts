@@ -128,40 +128,47 @@ export function createRetainedAudioPlayback(options: Options) {
     // A coherent native snapshot estimates exhaustion without advancing the
     // committed cursor. Native buffering is not proof of decoder readiness.
     function deadlineEvidence() {
-        const unknown = {state: 'unknown' as const, deadlineAtMs: null, preparationMs: null};
+        type UnknownReason = 'source' | 'clock' | 'cursor' | 'native-state' | 'position' | 'buffer' | 'grant' | 'fence' | 'error';
+        const unknown = (reason: UnknownReason) => ({state: 'unknown' as const, deadlineAtMs: null, preparationMs: null, reason});
         try {
             const selected = player, selectedPlan = plan, fence = generation, attempt = playEpoch;
-            if (closed || !selected || !selectedPlan || !positioned || !current(fence, selected) ||
-                element.seeking || element.playbackRate !== 1) return unknown;
+            if (closed || !selected || !selectedPlan || !positioned) return unknown('source');
+            if (!current(fence, selected)) return unknown('fence');
+            if (element.seeking || element.playbackRate !== 1) return unknown('position');
             const at = (options.now ?? (() => performance.now()))();
             const native = selected.snapshot(), ledger = receiver.status().ledger;
-            if (!Number.isFinite(at) || at < 0 || lastHeard === undefined || lastHeardAt === undefined ||
-                at < lastHeardAt || ledger.cursor !== lastHeard || !Number.isFinite(native.currentTime)) return unknown;
+            if (!Number.isFinite(at) || at < 0 || (lastHeardAt !== undefined && at < lastHeardAt)) return unknown('clock');
+            if (lastHeard === undefined || lastHeardAt === undefined || ledger.cursor !== lastHeard) return unknown('cursor');
+            if (!Number.isFinite(native.currentTime)) return unknown('position');
             const source = seekPosition && native.currentTime === seekPosition.native && ledger.cursor === seekPosition.source
                 ? seekPosition.source : sourceTimeFromPresentation(native.currentTime, selectedPlan.map);
             const range = native.buffered.find(([start, end]) => Number.isFinite(start) && Number.isFinite(end) &&
                 start <= native.currentTime && native.currentTime < end);
-            if (!range || !Number.isFinite(source) || source < lastHeard ||
-                ledger.receivedEdge === null || source > ledger.receivedEdge) return unknown;
+            if (!range) return unknown('buffer');
+            if (!Number.isFinite(source) || source < lastHeard || ledger.receivedEdge === null || source > ledger.receivedEdge)
+                return unknown('position');
             if (element.paused) {
                 const owner = options.ownerCurrent?.() !== false;
-                if (!owner || phase !== 'paused' || source !== lastHeard ||
-                    !current(fence, selected) || attempt !== playEpoch) return unknown;
+                if (!owner || !current(fence, selected) || attempt !== playEpoch) return unknown('fence');
+                if (phase !== 'paused' || source !== lastHeard) return unknown('position');
                 return {state: 'held' as const, deadlineAtMs: null, preparationMs: null};
             }
             const granted = options.canConsume?.() === true;
             const after = (options.now ?? (() => performance.now()))(), latestNativeTime = element.currentTime;
-            if (!granted || unconfirmed || element.muted || !Number.isFinite(element.volume) || element.volume <= 0 ||
-                phase !== 'playing' || native.state !== 'playing' || source - lastHeard > (at - lastHeardAt) / 1000 + .05 ||
-                !Number.isFinite(after) || after < at || !Number.isFinite(latestNativeTime) ||
-                latestNativeTime < native.currentTime || latestNativeTime - native.currentTime > (after - at) / 1000 + .05 ||
-                !current(fence, selected) || attempt !== playEpoch || element.paused || element.seeking ||
-                element.playbackRate !== 1 || receiver.status().ledger.cursor !== lastHeard) return unknown;
+            if (!granted || unconfirmed || element.muted || !Number.isFinite(element.volume) || element.volume <= 0) return unknown('grant');
+            if (phase !== 'playing' || (native.state !== 'playing' && native.state !== 'ending')) return unknown('native-state');
+            if (!Number.isFinite(after) || after < at) return unknown('clock');
+            if (source - lastHeard > (at - lastHeardAt) / 1000 + .05 || !Number.isFinite(latestNativeTime) ||
+                latestNativeTime < native.currentTime || latestNativeTime - native.currentTime > (after - at) / 1000 + .05)
+                return unknown('position');
+            if (!current(fence, selected) || attempt !== playEpoch || element.paused || element.seeking ||
+                element.playbackRate !== 1 || receiver.status().ledger.cursor !== lastHeard) return unknown('fence');
             const deadlineAtMs = at + Math.max(0, range[1] - latestNativeTime) * 1000;
             return Number.isFinite(deadlineAtMs)
-                ? {state: 'playing' as const, deadlineAtMs, preparationMs: null} : unknown;
-        } catch { return unknown; }
+                ? {state: 'playing' as const, deadlineAtMs, preparationMs: null} : unknown('clock');
+        } catch { return unknown('error'); }
     }
+
     function presentationForSource(source:number) {
         if(!plan)throw Error('Retained audio plan unavailable');
         // Canonicalise the exact signed edit origin only. This is an equality
