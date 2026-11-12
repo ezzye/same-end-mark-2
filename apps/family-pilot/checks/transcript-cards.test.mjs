@@ -34,15 +34,15 @@ const transcript = (id, start, overrides = {}) => ({
 const now = Date.now();
 const clip = {clipId: 'clip', expiresAtMs: now + 120000, manifest: {sha256: 'hash'}};
 
-test('two complete signed excerpts per card, with all 200 authoritative entries retained and bounded eviction', () => {
+test('four complete signed excerpts per card, with all 200 authoritative entries retained and bounded eviction', () => {
   const timeline = createRoomTimeline();
   const all = Array.from({length: 201}, (_, i) => transcript(`t${i}`, i * 1000));
-  assert.equal(PASSAGE_MAX_MEMBERS, 2);
+  assert.equal(PASSAGE_MAX_MEMBERS, 4);
   for (const entry of all.slice(0, 200)) assert(timeline.addTranscript(entry));
 
   let rows = timeline.reconcile([], [], all.slice(0, 200));
-  assert.equal(rows.length, 100);
-  assert(rows.every(row => row.type === 'transcript' && row.value.members.length === 2));
+  assert.equal(rows.length, 50);
+  assert(rows.every(row => row.type === 'transcript' && row.value.members.length === 4));
   assert.deepEqual(rows.flatMap(row => row.value.members), all.slice(0, 200));
   assert.deepEqual(
     rows.flatMap(row => row.value.members).map(entry => entry.signature),
@@ -55,7 +55,7 @@ test('two complete signed excerpts per card, with all 200 authoritative entries 
   assert.deepEqual(rows.flatMap(row => row.value.members), all.slice(1));
   assert.equal(rows[0].key, firstKey);
   assert.equal(rows[0].value.members[0], all[1]);
-  assert.equal(rows.length, 101);
+  assert.equal(rows.length, 51);
 });
 
 test('each actual intervening stream item starts a new later transcript passage', () => {
@@ -136,7 +136,7 @@ test('gap, span, source and timing conditions continue to govern pairing', () =>
     transcript('other', 1000, {sourceKey: 'other'}),
     transcript('room', 1000, {roomId: 'other'}),
     transcript('back', 0),
-    transcript('span', 1000, {endMs: 60001}),
+    transcript('span', 1000, {endMs: 90001}),
     transcript('invalid', 1000, {endMs: 1000}),
   ];
   for (const entry of rejected) assert.equal(canAppendTranscript(passage, entry), false);

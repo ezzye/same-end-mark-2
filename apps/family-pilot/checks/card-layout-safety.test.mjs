@@ -8,6 +8,14 @@ const rule=selector=>{
  return html.slice(start+selector.length+1,html.indexOf('}',start));
 };
 
+test('native hidden state wins over presentation layout and real video reserves its own space',()=>{
+ assert.match(rule('[hidden]'),/display\s*:\s*none\s*!important/);
+ const video=rule('.card-media-active #clip-player');
+ assert.match(video,/position\s*:\s*relative/);
+ assert.doesNotMatch(video,/position\s*:\s*absolute/);
+ assert.match(rule('.card-media-active>.video-placeholder'),/display\s*:\s*none/);
+});
+
 test('the persistent composer reserves its space and the rail has no separate scrolling panel',()=>{
  const composer=rule('#room-feed .composer');
  assert.match(composer,/position\s*:\s*sticky/);

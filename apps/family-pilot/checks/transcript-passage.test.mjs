@@ -12,7 +12,7 @@ test('group span and member limits are explicit and bounded',()=>{
 });
 
 test('a long individual excerpt remains separate rather than joining more text',()=>{
- const group={members:[item('long',0,65000)]};assert(!canAppendTranscript(group,item('later',65000,66000)));
+ const group={members:[item('long',0,95000)]};assert(!canAppendTranscript(group,item('later',95000,96000)));
 });
 
 test('a zero-duration signed excerpt remains separate',()=>{assert(!canAppendTranscript({members:[item('zero',1000,1000)]},item('next',1000,2000)))});
