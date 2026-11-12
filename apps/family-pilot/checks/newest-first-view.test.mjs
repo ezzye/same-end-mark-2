@@ -160,3 +160,12 @@ test('collapsing a delivery note near document end avoids native clamping withou
   assert.equal(wrapper.parentElement,target);assert.equal(audio.parentElement,wrapper);assert.deepEqual([audio.hidden,audio.currentSrc,audio.currentTime,audio.paused],[true,'blob:existing-sound',5,false]);assert.equal(f.doc.activeElement,f.input);assert.deepEqual([f.input.value,f.input.selectionStart,f.input.selectionEnd],['Keep the audio draft',3,7]);
  }
 });
+
+test('transcript card label signals a positive time gap without claiming missing words',()=>{
+ const f=fixture(),entry=(id,startMs,endMs)=>({id,startMs,endMs,text:`Words ${id}.`,revision:0});
+ const first=entry('one',0,1000),second=entry('two',1000,2000);
+ const item={key:'transcript:one',type:'transcript',value:{members:[first,second]}};
+ const labels=()=>{const all=[];function walk(node){if(node.tag==='strong')all.push(node.textContent);node.children.forEach(walk)}walk(f.timeline);return all};
+ f.api.render([item]);assert(labels().includes('Automatic transcript · may mishear'));
+ f.api.render([{...item,value:{members:[first,{...second,startMs:1100}]}}]);assert(labels().includes('Automatic transcript · may mishear · may have gaps'));
+});
