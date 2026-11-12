@@ -341,7 +341,7 @@ export function createClipContextMoments(deps:Dependencies) {
     if(existing.some(c=>entry.startMs<c.entry.endMs+2000&&entry.endMs>c.entry.startMs-2000)||r.cues.length>=MAX_CUES)return;
     r.cues.push({entry,hint,received:now()});wake();
   }
-  return {start,stop,wake,restartRecording,observeTranscript,offerEvent,retainsEvent,resetTranscriptContext(){run?.adjacentScore.reset();run?.fallback?.resetTranscriptContext()},stats(){
+  return {start,stop,wake,restartRecording,observeTranscript,offerEvent,retainsEvent,inspect(){const last=run?.ring.at(-1);return {active:!!run,picker,publishing,publisherPending:!!closing,pending:run?.queue.length??0,latestMs:last&&last.kind==='media'?last.mediaStartMs+last.durationMs:null}},resetTranscriptContext(){run?.adjacentScore.reset();run?.fallback?.resetTranscriptContext()},stats(){
     pruneAttempts();
     const legacy=run?.fallback?.stats();
     const retiredBytes=retiredFallbacks.reduce((sum,old)=>sum+old.stats().retainedBytes,0);

@@ -45,6 +45,7 @@ export function createRoomMessageBudget(engineSend:(id:string,raw:string)=>boole
     schedule(delay);
   }
   return {
+    inspect(){let frames=0,bytes=0;for(const peer of peers.values()){frames+=peer.frames.length;bytes+=peer.bytes}return {peers:peers.size,frames,bytes};},
     send(id:string,raw:string):boolean {
       if(typeof id!=='string'||!id||typeof raw!=='string'||raw.length>4096)return false;
       const bytes=new TextEncoder().encode(raw).length;if(bytes>4096)return false;

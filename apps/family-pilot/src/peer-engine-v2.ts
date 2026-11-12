@@ -17,6 +17,8 @@ export interface PeerEngineV2 {
   has(infoHash: string, track: TrackV2): boolean;
   closePeer(peerId: string): void;
   stats(): Record<string, number|string>;
+  peekStats(): Record<string, number|string>;
+  peekPeers(): {id:string;identity:object;channel:string;state:string;bytesSent:number;bytesReceived:number}[];
   close(): void;
 }
 
@@ -48,9 +50,9 @@ export function createPeerEngineV2(options: PeerOptionsV2): PeerEngineV2 {
   const pendingPutBytes = {audio: 0, muxed: 0};
   const pendingPutCount = {audio: 0, muxed: 0};
   const pendingInit = {audio: 0, muxed: 0};
-  const stats = () => {
+  const stats = (peek = false) => {
     const result: Record<string, number|string> = {peerCount: peers.size, maxConnectionsPerPeer: 2, observerErrors: observerErrors.length};
-    const values = {muxed: muxed.stats(), audio: audio.stats()};
+    const values = {muxed: peek?muxed.peekStats():muxed.stats(), audio: peek?audio.peekStats():audio.stats()};
     for (const track of tracks) {
       for (const [key, value] of Object.entries(values[track])) {
         result[`${track}.${key}`] = value;
@@ -188,7 +190,7 @@ export function createPeerEngineV2(options: PeerOptionsV2): PeerEngineV2 {
     },
     has(hash, track) { return !closed && (track === 'audio' ? audio.has(hash) : muxed.has(hash)); },
     closePeer(id) { peers.delete(id); states.delete(id); try { muxed.closePeer(id); } finally { audio.closePeer(id); } },
-    stats,
+    stats:()=>stats(),peekStats:()=>stats(true),peekPeers:()=>[...muxed.peekPeers(),...audio.peekPeers()],
     close() {
       if (closed) return;
       closed = true;
