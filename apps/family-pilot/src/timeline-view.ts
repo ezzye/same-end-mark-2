@@ -7,7 +7,7 @@ import type {MatchUpdate} from './match-contract';
 import type {ClipCaptionEntry} from './clip-caption-room';
 import type {CommentaryEntry} from './commentary-room';
 import type {TranscriptEntry} from './transcript-room';
-import type {TranscriptPassage} from './transcript-passage';
+import {completeTextEnd,type TranscriptPassage} from './transcript-passage';
 import type {ClipCard} from './clip-contract';
 import type {FeedEntry} from './room-feed';
 import type {TimelineItem} from './room-timeline';
@@ -28,7 +28,7 @@ type TextRow={type:'text';element:HTMLLIElement;who:HTMLElement;body:HTMLElement
 type ClipRow={type:'clip';eventEvidence:HTMLElement;media:HTMLElement;time:HTMLElement;original:HTMLElement;sample:HTMLElement;chips:Record<'words'|'picture'|'sound'|'video',HTMLElement>;element:HTMLLIElement;label:HTMLElement;description:HTMLElement;provenance:HTMLElement;picture:HTMLImageElement;pictureButton:HTMLButtonElement;figure:HTMLElement;buttons:Record<ClipAction,HTMLButtonElement>;replay:HTMLButtonElement};
 type ReplayRow={type:'replay';media:HTMLElement;element:HTMLLIElement;heading:HTMLElement;body:HTMLElement;timing:HTMLElement;provenance:HTMLElement;original:HTMLElement;play:HTMLButtonElement;picture:HTMLImageElement;pictureButton:HTMLButtonElement;figure:HTMLElement};
 type TranscriptMemberRow={element:HTMLElement;gap:HTMLElement;time:HTMLElement;body:HTMLElement;details:HTMLDetailsElement;offset:HTMLElement;correct:HTMLButtonElement};
-type TranscriptRow={type:'transcript';element:HTMLLIElement;label:HTMLElement;body:HTMLElement;members:Map<string,TranscriptMemberRow>};
+type TranscriptRow={type:'transcript';element:HTMLLIElement;label:HTMLElement;body:HTMLElement;prose:HTMLElement;details:HTMLDetailsElement;members:Map<string,TranscriptMemberRow>};
 type CommentaryRow={type:'commentary';element:HTMLLIElement;label:HTMLElement;body:HTMLElement;quotes:HTMLElement;caveat:HTMLElement;edit:HTMLButtonElement;remove:HTMLButtonElement};
 type MatchRow={type:'match';element:HTMLLIElement;label:HTMLElement;heading:HTMLElement;body:HTMLElement;edit:HTMLButtonElement;remove:HTMLButtonElement};
 type ImageRow={type:'image';element:HTMLLIElement;title:HTMLElement;frame:HTMLElement;picture:HTMLImageElement;message:HTMLElement;button:HTMLButtonElement;timing:HTMLElement};
@@ -260,9 +260,9 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     row.play.setAttribute('aria-disabled',String(!card||!value.local&&!value.available));row.play.setAttribute('aria-label',`Play earlier video: ${card?clipMomentReference(card):'recorded clip'}`);row.pictureButton.setAttribute('aria-label',`Show earlier picture: ${card?clipMomentReference(card):'recorded clip'}`);row.pictureButton.hidden=!value.picture;row.pictureButton.setAttribute('aria-disabled',String(!value.picture?.available||value.picture.busy||!!value.picture.url));const poster=value.poster||(value.picture?.url?{url:value.picture.url,width:value.picture.width||0,height:value.picture.height||0}:undefined);renderVideoPoster(row.picture,poster,`Earlier highlight: ${card?clipMomentReference(card):'recorded clip'}`);
   }
   function transcriptRow():TranscriptRow {
-    const element=document.createElement('li'),label=document.createElement('strong'),body=document.createElement('div');
-    header(element,'Transcript',label);body.className='card-body';element.dataset.entryType='transcript';stamp(element);element.append(body);
-    return {type:'transcript',element,label,body,members:new Map()};
+    const element=document.createElement('li'),label=document.createElement('strong'),body=document.createElement('div'),prose=document.createElement('p'),details=document.createElement('details'),summary=document.createElement('summary');
+    header(element,'Transcript',label);body.className='card-body';summary.textContent='Transcript details';const note=document.createElement('small');note.textContent='Offsets can restart between captures; continuity is uncertain. Any gaps are shown below.';details.append(summary,note);body.append(prose,details);element.dataset.entryType='transcript';stamp(element);element.append(body);
+    return {type:'transcript',element,label,body,prose,details,members:new Map()};
   }
   function updateTranscript(row:TranscriptRow,passage:TranscriptPassage,active:Element|null):{removedFocus:boolean;added:boolean} {
     let removedFocus=false,added=false;const ids=new Set(passage.members.map(member=>member.id));
@@ -270,8 +270,10 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       if(active&&member.element.contains(active))removedFocus=true;
       member.element.remove();row.members.delete(id);
     }
-    setText(row.label,'Heard on the shared stream · automatic transcript; may mishear or be incomplete; offsets can restart between captures.');
+    setText(row.label,'Automatic transcript · may mishear');row.details.title='Audio offsets can restart between captures; continuity is uncertain.';
+    const full=passage.members.map(member=>member.text).join(' '), complete=passage.uncertainStart?0:completeTextEnd(full);setText(row.prose,full.slice(0,complete));let offset=0;
     for(const [index,entry] of passage.members.entries()){
+      const shown=entry.text.slice(0,Math.max(0,Math.min(entry.text.length,complete-offset)));offset+=entry.text.length+1;
       let member=row.members.get(entry.id);
       if(!member){
         const element=document.createElement('div'),gap=document.createElement('small'),time=document.createElement('strong'),body=document.createElement('p'),details=document.createElement('details'),summary=document.createElement('summary'),offsetDetails=document.createElement('details'),offsetSummary=document.createElement('summary'),offset=document.createElement('small'),button=document.createElement('button');
@@ -279,7 +281,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
         details.dataset.speechReview='';details.open=true;summary.textContent='Repetitive automatic transcript — may be inaccurate; repeated words may be genuine';details.append(summary);
         element.className='transcript-excerpt';gap.className='transcript-gap';time.tabIndex=-1;element.dataset.transcriptId=entry.id;button.type='button';button.dataset.action='correct-transcript';button.textContent='Correct this excerpt';
         button.addEventListener('click',()=>{const value=window.prompt('Correct automatic transcript',body.textContent||'');if(value!==null)correct?.(entry.id,value)});
-        element.append(gap,time,body,details,offsetDetails,button);row.body.append(element);member={element,gap,time,body,details,offset,correct:button};row.members.set(entry.id,member);added=true;
+        element.append(gap,time,body,details,offsetDetails,button);row.details.append(element);member={element,gap,time,body,details,offset,correct:button};row.members.set(entry.id,member);added=true;
       }
       const gapMs=index?entry.startMs-passage.members[index-1].endMs:0;
       member.gap.hidden=gapMs<=0;setText(member.gap,gapMs>0?(gapMs<50?'No excerpt for less than 0.1s':`No excerpt for ~${(gapMs/1000).toFixed(1)}s`):'');
@@ -288,7 +290,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       const review=transcriptNeedsReview(entry);member.correct.hidden=!canCorrect();
       if(!review&&!member.details.hidden&&active&&member.details.contains(active)){const target=member.correct.hidden?member.time:member.correct;try{target.focus({preventScroll:true})}catch{/* Avoid an uncontrolled scroll. */}}
       member.details.hidden=!review;if(review&&member.body.parentElement!==member.details)member.details.append(member.body);else if(!review&&member.body.parentElement!==member.element)member.element.insertBefore(member.body,member.details);
-      setText(member.body,entry.text);member.correct.textContent=review?'Edit or confirm words':'Correct this excerpt';member.correct.hidden=!canCorrect();
+      member.element.hidden=!shown;setText(member.body,shown);member.correct.textContent=review?'Edit or confirm words':'Correct this excerpt';member.correct.hidden=!canCorrect();
     }
     return {removedFocus,added};
   }
@@ -333,11 +335,28 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   }
   function renderItems(items:readonly TimelineItem[]){
     lastItems=items;directorItems=items;
-    const displayItems=newestFirstMoments(items);
+    // Pending fragments are available outside the card stream without asserting
+    // that a missing sentence or capture boundary has been reconstructed.
+    const pending=container.ownerDocument?.getElementById?.('transcript-pending') as HTMLDetailsElement|null;
+    const pendingContent=container.ownerDocument?.getElementById?.('transcript-pending-content');
+    if(pending&&pendingContent&&!pending.contains(document.activeElement)){
+      const fragments:{entry:TranscriptEntry;text:string}[]=[];
+      for(const item of items)if(item.type==='transcript'){
+        const full=item.value.members.map(member=>member.text).join(' '), end=item.value.uncertainStart?0:completeTextEnd(full);let offset=0;
+        for(const entry of item.value.members){const start=Math.max(0,Math.min(entry.text.length,end-offset));const text=entry.text.slice(start).trim();if(text)fragments.push({entry,text});offset+=entry.text.length+1}
+      }
+      const signature=JSON.stringify([canCorrect(),fragments.map(({entry,text})=>[entry.id,entry.signature,text])]);
+      if(pending.dataset.version!==signature){
+        const nodes=fragments.map(({entry,text})=>{const block=document.createElement('div'),label=document.createElement('small'),body=document.createElement('p'),button=document.createElement('button');label.textContent=`Audio ${(entry.startMs/1000).toFixed(1)}–${(entry.endMs/1000).toFixed(1)}s · automatic excerpt`;body.textContent=text;button.type='button';button.dataset.action='correct-transcript';button.textContent='Correct this excerpt';button.hidden=!canCorrect();button.addEventListener('click',()=>{const value=window.prompt('Correct automatic transcript',entry.text);if(value!==null)correct?.(entry.id,value)});block.append(label,body,button);return block});
+        pendingContent.replaceChildren(...nodes);pending.dataset.version=signature;
+      }
+      pending.hidden=fragments.length===0;
+    }
+    const displayItems=newestFirstMoments(items).filter(item=>item.type!=='transcript'||!item.value.uncertainStart&&completeTextEnd(item.value.members.map(member=>member.text).join(' '))>0);
     const beforeKeys=new Set(rows.keys());
     const snapshot=captureTimelineScroll(container,[...rows.values()].map(row=>row.element),preferReaderAnchor,'start');
     const atStart=container.scrollTop<=24;
-    const top=container.getBoundingClientRect().top,keys=new Set(items.map(item=>item.key));
+    const top=container.getBoundingClientRect().top,keys=new Set(displayItems.map(item=>item.key));
     const anchor=[...rows].filter(([key])=>keys.has(key)).map(([,row])=>row.element).find(node=>node.isConnected&&node.getBoundingClientRect().bottom>top);
     const before=anchor?.getBoundingClientRect().top;
     const active=document.activeElement;
@@ -376,13 +395,13 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
         }else if(item.type==='image'&&row.type==='image'){
           const url=state(stillId(item.value)).picture?.url;
           usable=!!url&&row.picture.getAttribute('src')===url&&row.picture.complete&&row.picture.naturalWidth>0;
-        }else if(item.type==='transcript')usable=item.value.members.some(member=>!!member.text.trim());
+        }else if(item.type==='transcript')usable=!item.value.uncertainStart&&completeTextEnd(item.value.members.map(member=>member.text).join(' '))>0;
         else if(item.type==='commentary')usable=!item.value.withdrawn&&!!item.value.text.trim();
         else if(item.type==='text')usable=!!item.value.text.trim();
         if(!usable&&(item.type==='transcript'||item.type==='commentary'||item.type==='text')&&active&&row.element.contains(active)&&isEditing(active))usable=true;
         const wasHidden=row.element.hidden;row.element.hidden=!usable;
         if(wasHidden&&usable){added=true;beforeKeys.delete(item.key)}
-      }else row.element.hidden=false;
+      }else row.element.hidden=item.type==='transcript'&&(!!item.value.uncertainStart||completeTextEnd(item.value.members.map(member=>member.text).join(' '))===0);
     }
     // Existing card trees never move. Removing a barrier must not disconnect
     // a player or retroactively group cards displayed above their own clip.
@@ -451,7 +470,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       if(kind!=='image'&&kind!=='transcript'&&kind!=='commentary'&&kind!=='score'&&kind!=='editorial'&&kind!=='chat')return [];
       if(!directorEntryEligible(item,item.type==='commentary'?commentaryState(item.value):'current'))return [];
       const content=row.type==='transcript'||row.type==='commentary'||row.type==='match'?row.body:row.type==='text'?row.body:undefined;
-      const bodyText=item.type==='transcript'?item.value.members.filter(member=>!transcriptNeedsReview(member)).map(member=>member.text).join(' '):content?.textContent||'';
+      const bodyText=item.type==='transcript'?(()=>{const full=item.value.members.map(member=>member.text).join(' '),end=item.value.uncertainStart?0:completeTextEnd(full);let offset=0;return item.value.members.map(member=>{const part=member.text.slice(0,Math.max(0,Math.min(member.text.length,end-offset)));offset+=member.text.length+1;return transcriptNeedsReview(member)?'':part}).join(' ')})():content?.textContent||'';
       if(item.type==='transcript'&&!bodyText.trim())return [];
       const words=directorWordCount(bodyText,row.type==='match'?row.heading.textContent||'':'');
       const rect=row.element.getBoundingClientRect(), viewport=container.ownerDocument.defaultView;
