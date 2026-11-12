@@ -67,7 +67,7 @@ test('moment marks follow the displayed rows while new events preserve existing 
  assert.deepEqual(container.children.slice(1),[cRow,iRow,aRow],'already displayed moment rows never move relative to one another');
  assert.equal(cRow.children.at(-1),clock);assert.equal(clock.textContent,'Shared '+cRow.dataset.sharedAt);assert.deepEqual([cRow.dataset.moment,iRow.dataset.moment,aRow.dataset.moment],['head','part','part']);
  const chat=container.children.find(n=>n.dataset.entryType==='text');assert.equal(chat.dataset.timeSource,'arrived');assert.equal(chat.children.at(-1).textContent,'Arrived '+chat.dataset.sharedAt);
- view.render([t,i,a]);assert.deepEqual(container.children,[chat,iRow,aRow]);assert.equal(iRow.dataset.moment,undefined);assert.equal(aRow.dataset.moment,undefined,'removing a moment head restores standalone presentation');
+ view.render([t,i,a]);assert.deepEqual(container.children,[iRow,aRow,chat],'only the text row moves to its block; retained media keep their order');assert.equal(iRow.dataset.moment,undefined);assert.equal(aRow.dataset.moment,undefined,'removing a moment head restores standalone presentation');
 });
 
 test('moment parts retain their own accessible content and audio target as grouping changes',()=>{
