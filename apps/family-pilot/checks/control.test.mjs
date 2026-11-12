@@ -125,3 +125,17 @@ test('membership revisions remain ordered through viewer replacement and stale s
   assert.equal(f.c.rooms.has(room.roomId),false,'a started room ends only after its final member leaves');
  }finally{await f.end()}
 });
+
+test('clip piece window is bounded and exposed only by local test configuration',async()=>{
+ for(const value of [0,3,5,'2',null]) assert.throws(()=>createControlServer({testMode:true,clipPieceWindow:value}),/clip piece window/);
+ assert.throws(()=>createControlServer({testMode:false,createSecret:key,clipPieceWindow:2}),/clip piece window/);
+ for(const value of [1,2,4]){const f=await fixture({clipPieceWindow:value});try{const data=await (await fetch(f.base+'/api/config')).json();assert.equal(data.clipPieceWindow,value)}finally{await f.end()}}
+ const f=await fixture();try{const data=await (await fetch(f.base+'/api/config')).json();assert.equal('clipPieceWindow' in data,false)}finally{await f.end()}
+});
+
+
+test('fixture-only capture is an explicit loopback test configuration',async()=>{
+ assert.throws(()=>createControlServer({testMode:false,createSecret:key,fixtureClipsOnly:true}),/fixture clips mode/);
+ for(const value of [null,1,'true'])assert.throws(()=>createControlServer({testMode:true,fixtureClipsOnly:value}),/fixture clips mode/);
+ const f=await fixture({fixtureClipsOnly:true});try{const config=await (await fetch(f.base+'/api/config')).json();assert.equal(config.fixtureClipsOnly,true)}finally{await f.end()}
+});

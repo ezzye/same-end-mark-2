@@ -170,3 +170,15 @@ test('playable supplier count is a unique fresh union of parent and child peers'
   receiver.forgetPeer('other');assert.equal(receiver.availablePlayable(f.parent.clipId),0);
  }finally{Date.now=clock;receiver.clear();f.host.clear()}
 });
+
+test('authenticated clip media requests carry the test window, manifest does not',async()=>{
+ const f=await fixture(),receiver=createClipRoom(),e=engine(f.hostEngine),calls=[];const fetch=e.fetch;
+ e.fetch=async(...args)=>{calls.push({hash:args[0].infoHash,option:args[6]});return fetch(...args)};
+ try{
+  receiver.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:e,clipPieceWindow:4,current:()=>true,peers:()=>['host'],send:()=>true,canForward:()=>true,changed(){}});
+  receiver.receive('host',JSON.stringify(f.parent));receiver.receive('host',JSON.stringify({type:'clip-have',clipIds:[f.parent.clipId]}));
+  await receiver.download(f.parent.clipId,new AbortController().signal);
+  assert.equal(calls[0].hash,f.parent.manifest.infoHash);assert.equal(calls[0].option,undefined);
+  assert.ok(calls.length>1);for(const call of calls.slice(1))assert.deepEqual(call.option,{pieceWindow:4});
+ }finally{receiver.clear();f.host.clear()}
+});

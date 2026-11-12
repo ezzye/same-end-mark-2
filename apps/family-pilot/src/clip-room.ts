@@ -13,7 +13,7 @@ import type {MediaInput,ObjectDescriptor,PeerEngine} from './contracts';
 const encoder=new TextEncoder(), decoder=new TextDecoder('utf-8',{fatal:true});
 export type ClipProgress={clipId:string;verifiedBytes:number;totalBytes:number;source:'peer'|'local';remoteVerifiedBytes?:number};
 type Stored={card:ClipCard;items:{descriptor:ObjectDescriptor;bytes:Uint8Array}[]};
-type Context={roomId:string;sourceKey:string;engine:PeerEngine;privateKey?:CryptoKey;current:()=>boolean;peers:()=>string[];send:(id:string,raw:string)=>boolean;canForward:()=>boolean;changed:()=>void;storageStatus?:(message:string)=>void;protectedClipIds?:()=>readonly string[];protectedMetadataClipIds?:()=>readonly string[];keepObject?:(hash:string)=>boolean};
+type Context={comparisonObject?:(id:string)=>((stage:'accepted'|'settled'|'invalid'|'queue-snapshot',value?:number)=>void)|undefined;clipPieceWindow?:1|2|4;roomId:string;sourceKey:string;engine:PeerEngine;privateKey?:CryptoKey;current:()=>boolean;peers:()=>string[];send:(id:string,raw:string)=>boolean;canForward:()=>boolean;changed:()=>void;storageStatus?:(message:string)=>void;protectedClipIds?:()=>readonly string[];protectedMetadataClipIds?:()=>readonly string[];keepObject?:(hash:string)=>boolean};
 export function createClipRoom(added?:(card:ClipCard)=>void){
  const resume=createClipResumePool(CLIP_ROOM_RETAINED_BYTES,5*60*1000);let resumeRoom='';
  const resumeIdentity=(card:ClipCard)=>{const parentId=childParents.get(card.clipId);return parentId?JSON.stringify([renditions.get(parentId)?.parentSignature,card]):JSON.stringify(card)};
@@ -281,7 +281,9 @@ export function createClipRoom(added?:(card:ClipCard)=>void){
   const parts:{descriptor:ObjectDescriptor;bytes:Uint8Array}[]=[{descriptor:card.manifest,bytes:manifestBytes}];let verifiedBytes=0,reportedBytes=0,remoteVerifiedBytes=0;for(const descriptor of manifest.objects){
    assertCurrent();const completedBytes=verifiedBytes;let open=true,objectReported=0,objectRemote=0;
    const progress=(p:{verifiedBytes:number;totalBytes:number;remoteVerifiedBytes?:number})=>{if(!open)return;try{assertCurrent();const remote=p.remoteVerifiedBytes??p.verifiedBytes;if(p.totalBytes!==descriptor.lengthBytes||!Number.isSafeInteger(p.verifiedBytes)||p.verifiedBytes<=objectReported||p.verifiedBytes>descriptor.lengthBytes||!Number.isSafeInteger(remote)||remote<objectRemote||remote>p.verifiedBytes)return;remoteVerifiedBytes+=remote-objectRemote;objectRemote=remote;objectReported=p.verifiedBytes;const count=completedBytes+objectReported;if(count>reportedBytes&&count<=card.totalBytes){reportedBytes=count;report(count,'peer',remoteVerifiedBytes)}}catch{/* Old, cancelled or expired transfer cannot publish progress. */}};
-   let data:Uint8Array;try{data=await c.engine.fetch(descriptor,suppliers(),signal,progress,lease(descriptor))}finally{open=false}
+   let observed:ReturnType<NonNullable<Context['comparisonObject']>>;try{observed=c.comparisonObject?.(id)}catch{/* Diagnostics are optional. */}
+   const observer=observed ? (stage:'accepted'|'settled'|'invalid'|'queue-snapshot',value?:number)=>{if(ctx===c && version===v && !signal.aborted)observed?.(stage,value)} : undefined;
+   let data:Uint8Array;try{data=await c.engine.fetch(descriptor,suppliers(),signal,progress,lease(descriptor),undefined,c.clipPieceWindow === undefined ? undefined : {pieceWindow:c.clipPieceWindow,...(observer ? {observe:observer} : {})})}finally{open=false}
    added.push(descriptor.infoHash);assertCurrent();if(childParents.has(id)&&!await verifyObjectBytes(data,descriptor))throw Error('Rendition object integrity failed');assertCurrent();parts.push({descriptor,bytes:data});verifiedBytes+=data.byteLength;if(verifiedBytes>reportedBytes){reportedBytes=verifiedBytes;report(verifiedBytes,'peer',remoteVerifiedBytes)}
   }
   assertCurrent();if(!parts.every(x=>c.engine.has(x.descriptor.infoHash)))throw Error('Clip could not be retained');

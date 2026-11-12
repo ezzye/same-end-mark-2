@@ -78,3 +78,23 @@ for(const kind of ['mismatch','reject']) test(`late ${kind} after automatic time
 test('late mismatching digest cannot poison a replacement identity',async()=>{
  const f=await fixture(),nativeCrypto=globalThis.crypto;let release,started=false,current='old',guardCalls=0;const gate=new Promise(r=>{release=r});Object.defineProperty(globalThis,'crypto',{configurable:true,value:{randomUUID:()=>nativeCrypto.randomUUID(),getRandomValues:a=>nativeCrypto.getRandomValues(a),subtle:{digest:async(algorithm,bytes)=>{if(algorithm==='SHA-1'&&bytes.byteLength===16384){started=true;await gate;return new Uint8Array(20).buffer}return nativeCrypto.subtle.digest(algorithm,bytes)}}}});try{const ac=new AbortController(),lease={alive:()=>current==='old',get:()=>undefined,put:()=>true,invalidate:()=>{guardCalls++;if(current==='old')current='invalid'}};const pending=f.reader.fetch(f.d,['b'],ac.signal,()=>{},lease);pending.catch(()=>{});await until(f.hasAck);f.ack();await until(()=>started);mod.exports.markAutomaticClipTimeout(ac.signal);ac.abort();await assert.rejects(pending);current='new';release();await f.reader.whenDigestsSettled();assert.equal(current,'new');assert.equal(guardCalls,1)}finally{release();Object.defineProperty(globalThis,'crypto',{configurable:true,value:nativeCrypto});f.close()}
 });
+
+test('per-request clip windows share one engine without changing still or audio requests',async()=>{
+ const f=await fixture();const native=globalThis.crypto;let release,blocking=false,requests=0;let gate;
+ Object.defineProperty(globalThis,'crypto',{configurable:true,value:{randomUUID:()=>native.randomUUID(),getRandomValues:a=>native.getRandomValues(a),subtle:{digest:async(algorithm,bytes)=>{if(blocking&&algorithm==='SHA-1'&&bytes.byteLength===16384)await gate;return native.subtle.digest(algorithm,bytes)}}}});
+ try{
+  const objects=[];
+  for(let n=0;n<5;n++){const bytes=new Uint8Array(50000).fill(n+11);const asset=n>=3;const d=await f.writer.put({kind:asset?'init':'media',track:'muxed',sequence:asset?0:n+2,mediaStartMs:0,durationMs:asset?0:1,mime:n===3?'image/jpeg':n===4?'audio/mp4; codecs=\"mp4a.40.2\"':'video/mp4',codecConfigId:n===3?'semk2-still/1':n===4?'semk2-audio-asset/1':'x',bytes});objects.push({d,bytes});}
+  f.onRequest(()=>requests++);
+  for(const [i,window] of [1,2,4,undefined,undefined].entries()){
+   gate=new Promise(r=>{release=r});blocking=true;requests=0;
+   const {d,bytes}=objects[i],events=[];const pending=f.reader.fetch(d,['b'],undefined,()=>{},undefined,undefined,window?{pieceWindow:window,observe:stage=>{events.push(stage);if(stage==='queue-snapshot')throw Error('observer failure')}}:undefined);
+   if(i===0){await until(f.hasAck);f.ack()}
+   await until(()=>requests===(window??1));await pause(30);
+   assert.equal(requests,window??1, i<3?'clip request window':'still/audio default window');
+   blocking=false;release();assert.deepEqual(await pending,bytes);
+   if(window){assert.equal(events.filter(x=>x==='accepted').length,4);assert.equal(events.filter(x=>x==='settled').length,4);assert.equal(events[0],'queue-snapshot')}
+  }
+  await assert.rejects(f.reader.fetch(objects[0].d,['b'],undefined,undefined,undefined,undefined,{pieceWindow:3}),/invalid request piece window/);
+ }finally{blocking=false;release?.();Object.defineProperty(globalThis,'crypto',{configurable:true,value:native});f.close()}
+});

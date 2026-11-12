@@ -1,3 +1,4 @@
+import {createRequire} from 'node:module';
 import {fakeStyle} from './fake-style.mjs';
 import {fakeClassList} from './fake-class-list.mjs';
 // Actual app message handler with controlled fake DOM, socket and peer boundaries.
@@ -20,7 +21,7 @@ const stubs={
  './capture-lifetime':`export const abortReason=s=>s.reason;export class CaptureEndedError extends Error{};export function createCaptureLifetime(){};export function selectCaptureTracks(){};export function ownCaptureTracks(){}`,
  './authority':`export const b64=()=>'';export const verifySourceSignature=()=>false;export const validateDescriptor=()=>{};export function createSourceIdentity(){};export function randomKey(){return 'K'.repeat(43)};export function signHead(){};export const verifyHead=(...a)=>globalThis.__fixture.verifyHead(...a);`,
 };
-const built=await build({stdin:{contents:app+`\nwindow.__membershipTest={connectRoom,joinInvitation,leave,ui,setClipRestore:fn=>{clips.restore=fn},suppliers,snapshot,processMedia,feed,validConfig,setConfig:v=>config=v,setIdentity:(id,key,invite)=>{roomId=id;sourceKey=key;lastInvitation=invite},prepareRecovery:()=>{config.viewerResume=true;viewerSessionKey='K'.repeat(43);lastInvitation='http://localhost/#room=rrrrrrrrrrrrrrrrrrrrrr&join='+('J'.repeat(43))+'&source='+('A'.repeat(43));},scheduleRecovery,cancelRecovery,getIntent:()=>wantsPlay,testDeliveryHold:(overrides,testRole)=>{if(testRole!==undefined)role=testRole;window.__holdDescriptors??={};for(const [k,v] of Object.entries(overrides)){window.__holdDescriptors[k]??=Object.getOwnPropertyDescriptor(viewer,k);Object.defineProperty(viewer,k,{value:v,configurable:true})}renderStreamControls()},restoreDeliveryViewer:()=>{for(const [k,v] of Object.entries(window.__holdDescriptors||{}))Object.defineProperty(viewer,k,v)}};`,resolveDir:process.cwd()+'/src',sourcefile:'app.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'app-boundaries',setup(b){b.onResolve({filter:/^\.\//},a=>stubs[a.path]?{path:a.path,namespace:'stub'}:undefined);b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}));}}]});
+const built=await build({stdin:{contents:app+`\nwindow.__membershipTest={connectRoom,joinInvitation,leave,ui,setClipRestore:fn=>{clips.restore=fn},setClipAttach:fn=>{clips.attach=fn},setClipPublish:fn=>{clips.publish=fn},setMomentState:(c,r,p)=>{config=c;role=r;roomProfile=p;activeRecordingId='capture-sentinel'},publishCapturedMoment,recording:()=>activeRecordingId,suppliers,snapshot,processMedia,feed,validConfig,setConfig:v=>config=v,setIdentity:(id,key,invite)=>{roomId=id;sourceKey=key;lastInvitation=invite},prepareRecovery:()=>{config.viewerResume=true;viewerSessionKey='K'.repeat(43);lastInvitation='http://localhost/#room=rrrrrrrrrrrrrrrrrrrrrr&join='+('J'.repeat(43))+'&source='+('A'.repeat(43));},scheduleRecovery,cancelRecovery,getIntent:()=>wantsPlay,testDeliveryHold:(overrides,testRole)=>{if(testRole!==undefined)role=testRole;window.__holdDescriptors??={};for(const [k,v] of Object.entries(overrides)){window.__holdDescriptors[k]??=Object.getOwnPropertyDescriptor(viewer,k);Object.defineProperty(viewer,k,{value:v,configurable:true})}renderStreamControls()},restoreDeliveryViewer:()=>{for(const [k,v] of Object.entries(window.__holdDescriptors||{}))Object.defineProperty(viewer,k,v)}};`,resolveDir:process.cwd()+'/src',sourcefile:'app.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'app-boundaries',setup(b){b.onResolve({filter:/^\.\//},a=>stubs[a.path]?{path:a.path,namespace:'stub'}:undefined);b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}));}}]});
 const dataUrl='data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'),tick=()=>new Promise(r=>setTimeout(r,0)),defer=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject}};
 class Element extends EventTarget{constructor(){super();this.style=fakeStyle();this.classList=fakeClassList();this.textContent='';this.children=[];this.value='';this.paused=true;this.src='';this.currentSrc='';this.srcObject=null;this.buffered={length:0};this.dataset={};this.attrs={};this.scrollTop=0;this.scrollHeight=0;this.clientHeight=100;}replaceChildren(){this.children=[]}append(...nodes){for(const n of nodes){n.parent=this;this.children.push(n)}}insertBefore(node,reference){node.remove();const index=this.children.indexOf(reference);if(index<0)return this.append(node);node.parent=this;this.children.splice(index,0,node)}remove(){if(this.parent)this.parent.children=this.parent.children.filter(x=>x!==this);this.parent=null}contains(node){return node===this||this.children.some(x=>x.contains(node))}get isConnected(){return !!this.parent}getBoundingClientRect(){return {top:0,bottom:100}}setAttribute(k,v){this.attrs[k]=v}getAttribute(k){return this.attrs[k]??null}focus(){}cloneNode(){return new Element()}replaceWith(){}removeAttribute(){this.src=''}pause(){this.paused=true}load(){}}
 class Socket {static OPEN=1;static instances=[];constructor(url,protocols){this.protocols=protocols;this.readyState=1;this.sent=[];this.welcomed=false;this.revision=0;Socket.instances.push(this)}send(value){this.sent.push(JSON.parse(value))}close(){this.readyState=3}emit(value,raw=false){value={...value};if(!raw&&value.type==='welcome'){if(value.revision===undefined)value.revision=0;if(value.expiresAtMs===undefined)value.expiresAtMs=Date.now()+60000;this.revision=value.revision;this.welcomed=true}else if(!raw&&(value.type==='peer-joined'||value.type==='peer-left')){if(value.revision===undefined)value.revision=this.welcomed?++this.revision:0;else if(this.welcomed&&Number.isSafeInteger(value.revision))this.revision=Math.max(this.revision,value.revision)}this.onmessage?.({data:JSON.stringify(value)})}}
@@ -276,3 +277,54 @@ test('welcome config rejects a non-boolean public creation setting',async()=>{
 
 
 test('malformed live chat membership invalidates peer work before roster mutation',async()=>{for(const delta of [{type:'peer-joined',peer:{...peer(B),roomChatVersion:1}},{type:'peer-left',id:A,revision:1.5},{type:'peer-joined',peer:peer('bad'),revision:2}]){const f=await setup('chat');try{const w=welcome(f,[{...peer(A),roomChatVersion:1}],false);w.head=null;w.revision=1;f.socket.emit(w);await f.join;f.socket.emit(delta,true);await tick();assert.equal(f.engines[0].closed,true);assert.deepEqual(f.api.suppliers(),[])}finally{await f.close()}}});
+
+test('test clip window is validated and reaches only the chat peer engine', async () => {
+ const base = {testMode:true,maxPeers:4,signalPath:'/signal',roomChatVersion:1,chatRoomProfile:'semk2-room/1'};
+ const realBuild=await build({stdin:{contents:"export {createPeerEngine} from './src/peer-engine'",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'cjs',write:false});
+ const module={exports:{}};new Function('module','exports','require',realBuild.outputFiles[0].text)(module,module.exports,createRequire(import.meta.url));const real=module.exports;
+ for (const windowSize of [1,2,4]) {
+  const f = await setup('chat');
+  try {
+   assert.equal(f.api.validConfig({...base,clipPieceWindow:windowSize}),true);
+   let clipOptions; f.api.setClipAttach(options=>{clipOptions=options});
+   f.api.setConfig({...base,clipPieceWindow:windowSize});
+   const message=welcome(f,[{...peer(A),roomChatVersion:1}],false); message.head=null;
+   f.socket.emit(message); await f.join;
+   assert.equal(f.engines[0].options.pieceWindow,undefined);
+   assert.equal(clipOptions.clipPieceWindow,windowSize);
+   const actualEngine=real.createPeerEngine(f.engines[0].options); actualEngine.close();
+  } finally { await f.close(); }
+ }
+ const f = await setup(false);
+ try {
+  for(const value of [0,3,5,'2',null,{},NaN]) assert.equal(f.api.validConfig({...base,clipPieceWindow:value}),false);
+  assert.equal(f.api.validConfig({...base,testMode:false,clipPieceWindow:2}),false);
+  for(const value of [null,1,'true'])assert.equal(f.api.validConfig({...base,fixtureClipsOnly:value}),false);
+  assert.equal(f.api.validConfig({...base,testMode:false,fixtureClipsOnly:true}),false);
+  const old=globalThis.location;
+  try { globalThis.location=new URL('https://example.com/'); assert.equal(f.api.validConfig({...base,clipPieceWindow:2}),false);assert.equal(f.api.validConfig({...base,fixtureClipsOnly:true}),false); } finally { globalThis.location=old; }
+  f.api.setConfig({...base,clipPieceWindow:4}); f.socket.emit(welcome(f,[peer(A)],false)); await f.join;
+  assert.equal(f.engines[0].options.pieceWindow,undefined,'legacy muxed keeps the default');
+ } finally { await f.close(); }
+ const audio=await setup(true);
+ try { audio.api.setConfig({...base,clipPieceWindow:4});audio.socket.emit(welcome(audio,[peer(A)],false));await audio.join;assert.equal(audio.engines[0].options.pieceWindow,undefined,'independent audio retains its own policy'); } finally {await audio.close()}
+});
+
+test('public chat cannot pass a test window even if a caller bypasses config validation',async()=>{
+ const f=await setup('chat');try{let clipOptions;f.api.setClipAttach(options=>{clipOptions=options});f.api.setConfig({testMode:false,maxPeers:4,signalPath:'/signal',roomChatVersion:1,chatRoomProfile:'semk2-room/1',clipPieceWindow:4});const msg=welcome(f,[{...peer(A),roomChatVersion:1}],false);msg.head=null;f.socket.emit(msg);await f.join;assert.equal(f.engines[0].options.pieceWindow,undefined);assert.equal(clipOptions.clipPieceWindow,undefined)}finally{await f.close()}
+});
+
+
+test('fixture-only host suppresses automatic publication without ending capture',async()=>{
+ const f=await setup('chat');try{
+  const msg=welcome(f,[{...peer(A),roomChatVersion:1}],false);msg.head=null;f.socket.emit(msg);await f.join;
+  let published=0;f.api.setClipPublish(async()=>{published++;return undefined});
+  const base={testMode:true,maxPeers:4,signalPath:'/signal',fixtureClipsOnly:true};
+  f.api.setMomentState(base,'host','semk2-room/1');await f.api.publishCapturedMoment('x',[],1,new AbortController().signal);
+  assert.equal(published,0);assert.equal(f.api.recording(),'capture-sentinel');
+  for(const [config,role,profile] of [[{...base,fixtureClipsOnly:false},'host','semk2-room/1'],[{...base,testMode:false},'host','semk2-room/1'],[base,'viewer','semk2-room/1'],[base,'host','independent-audio-v2']]){
+   f.api.setMomentState(config,role,profile);await f.api.publishCapturedMoment('x',[],1,new AbortController().signal);
+  }
+  assert.equal(published,4);assert.equal(f.api.recording(),'capture-sentinel');
+ }finally{await f.close()}
+});
