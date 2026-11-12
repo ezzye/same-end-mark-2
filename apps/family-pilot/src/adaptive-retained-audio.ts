@@ -110,7 +110,7 @@ export function createAdaptiveRetainedAudio(options: Options) {
         const canReceive = () => owner() && slot !== parked && (slot !== candidate || headroom());
         const bridge = options.makeBridge({ roomId: options.roomId, sourceKey: options.sourceKey, profile, element,
             ownerCurrent: owner, current: network, canReceive, canConsume: () => active === slot && outputWanted && grant(),
-            fetch: (d, signal) => transport.fetch(profile, d, signal),
+            fetch: (d, signal, proof) => transport.fetch(profile, d, signal, proof),
             history: { requester: transport.requester, request: (q, signal) => transport.request(q, signal), fetch: (g, d, signal) => transport.fetchHistory(g, d, signal) },
             sharedBudget: pool, maxBytes: 64 * 1024 * 1024, maxEntries: 4096, maxDurationSeconds: 3600,
             sourceEnvelope: options.sourceEnvelope, startAtSourceSeconds: startAt, now: options.now, monotonicNow: options.monotonicNow,
@@ -517,7 +517,7 @@ export function createAdaptiveRetainedAudio(options: Options) {
             const old = active.bridge.status();
             const profile = active.profile;
             const bound = { roomId: options.roomId, sourceKey: options.sourceKey, current: next.current,
-                fetch: (d: Parameters<BridgeOptions['fetch']>[0], signal: AbortSignal) => next.fetch(profile, d, signal),
+                fetch: (d: Parameters<BridgeOptions['fetch']>[0], signal: AbortSignal, proof?: (current:()=>boolean)=>void) => next.fetch(profile, d, signal, proof),
                 history: { requester: next.requester, request: next.request, fetch: next.fetchHistory } };
             if (old.playback.localDrain?.endSignalled)
                 await active.bridge.restartReceptionAfterDrain(bound);

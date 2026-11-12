@@ -217,7 +217,7 @@ export function createLiveAudioRoom(o: Options) {
         if (legacy && [legacy.init, ...legacy.media].some(d => d.infoHash === hash)) return true;
         return (['aac96', 'aac48mono'] as const).some(p => { const h = currentRendition(p); return !!h && (h.init[1] === hash || h.media.some(d => d[4] === hash)); });
     };
-    const engine = createObjectPeerEngine({ sharedSender: o.sharedSender, selfId: o.selfId, roomId: o.roomId, iceServers: o.iceServers, maxObjectBytes: 2 * 1024 * 1024, maxCacheBytes: 8 * 1024 * 1024, cacheTtlMs: 30000, expireInit: false, cacheEviction: 'media-first', pieceWindow: 4,
+    const engine = createObjectPeerEngine({ verifiedPathProvenance:true, sharedSender: o.sharedSender, selfId: o.selfId, roomId: o.roomId, iceServers: o.iceServers, maxObjectBytes: 2 * 1024 * 1024, maxCacheBytes: 8 * 1024 * 1024, cacheTtlMs: 30000, expireInit: false, cacheEviction: 'media-first', pieceWindow: 4,
         canServe: () => active() && (!!o.privateKey || o.canForward()), canServeHash: (hash,id) => authorizedHash(hash) || historyAllowed(hash,id), authorizeObject: async (hash,id)=>authorizedHash(hash)||historyAllowed(hash,id), loadObject: async (hash,id)=>historyAllowed(hash,id)?historyArchive.load(hash):undefined, onDelivery: o.onDelivery,
         sendSignal: (id, signal, current) => { if (!active() || !peers.get(id)?.hello || current && !current() || !send(id, { type: 'live-audio-signal', version: 1, round: peers.get(id)!.round, signal }))
             throw Error('Audio signal could not be queued'); },
@@ -400,7 +400,7 @@ export function createLiveAudioRoom(o: Options) {
         void engine.connect(id, true).catch(() => { p.connected = false; notify(); });
         return true;
     };
-    const fetchObject = async (d: ObjectDescriptorV2, signal?: AbortSignal, profile?: AudioRenditionProfile) => {
+    const fetchObject = async (d: ObjectDescriptorV2, signal?: AbortSignal, profile?: AudioRenditionProfile, onVerifiedRemote?: (current:()=>boolean)=>void) => {
             const fence = generation, h = profile ? currentRendition(profile) : usableLegacy(), started = now();
             const descriptors = h ? profile ? [expandAudioRenditionDescriptor((h as AudioRenditionHead).init, 'init', profile, h.map), ...(h as AudioRenditionHead).media.map(t => expandAudioRenditionDescriptor(t, 'media', profile, h.map))] : [(h as LiveAudioHead).init, ...(h as LiveAudioHead).media] : [];
             if (!active() || !h || !descriptors.some(x => sameDescriptor(x, d)))
@@ -429,7 +429,7 @@ export function createLiveAudioRoom(o: Options) {
                 signal?.addEventListener('abort', cancel, { once: true });
                 if (signal?.aborted) cancel();
                 timer = setTimer(expire, Math.max(0, deadline - now()));
-                const result = await engine.fetch({ ...descriptor, track: 'audio' }, suppliers, controller.signal);
+                const result = await engine.fetch({ ...descriptor, track: 'audio' }, suppliers, controller.signal, undefined, undefined, onVerifiedRemote);
                 if (controller.signal.aborted) {
                     if (cancellation.reason === 'deadline') throw new PeerFetchUnavailable('Audio fetch timed out');
                     throw new DOMException('Aborted', 'AbortError');
@@ -674,8 +674,8 @@ export function createLiveAudioRoom(o: Options) {
             if (o.enableRenditions) archiveTerminal(archiveGroup('aac96', capture), map, init, last, state, current);
         },
         requestAudioHistory, fetchAudioHistory,
-        fetch(d: ObjectDescriptorV2, signal?: AbortSignal) { return fetchObject(d, signal); },
-        fetchRendition(profile: AudioRenditionProfile, d: ObjectDescriptorV2, signal?: AbortSignal) { return fetchObject(d, signal, profile); },
+        fetch(d: ObjectDescriptorV2, signal?: AbortSignal, onVerifiedRemote?: (current:()=>boolean)=>void) { return fetchObject(d, signal, undefined, onVerifiedRemote); },
+        fetchRendition(profile: AudioRenditionProfile, d: ObjectDescriptorV2, signal?: AbortSignal, onVerifiedRemote?: (current:()=>boolean)=>void) { return fetchObject(d, signal, profile, onVerifiedRemote); },
         tick() { expireHistory(); if (head && head.expiresAtMs <= now() && !expired) {
             expired = true;
             generation++;

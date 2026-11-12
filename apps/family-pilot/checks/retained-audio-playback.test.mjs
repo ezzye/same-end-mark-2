@@ -14,7 +14,7 @@ const map={timescale:48000,movieTimescale:1000,editMediaTimeTicks:0,firstPtsTick
 const bytes=n=>new Uint8Array(100).fill(n%256),hash=n=>n.toString(16).padStart(40,'0');
 const digest=async b=>Buffer.from(await crypto.subtle.digest('SHA-256',b)).toString('hex');
 async function head(first,last,sequence,state='running'){const media=[];for(let n=first;n<=last;n++)media.push([n,(n-1)*48000,48000,100,hash(n+1),await digest(bytes(n))]);return signAudioRenditionHead({type:'live-audio-rendition-head',version:2,roomId:'room',sourceKey:key,recordingId:'R'.repeat(43),epochId:'E'.repeat(43),profile:'aac48mono',sequence,issuedAtMs:100000,expiresAtMs:115000,state,map,init:[100,hash(1),await digest(bytes(0))],media},pair.privateKey)}
-function setup(){let time=100000,audioNow=0,current,fetches=0;const receiver=createRetainedAudioReceiver({ledger:{roomId:'room',sourceKey:key,maxBytes:4*1024*1024,maxEntries:256,maxDurationSeconds:180,sourceEnvelope:{maxBytesPerSecond:100,burstBytes:0,minFragmentSeconds:1},now:()=>time},fetch:async d=>{fetches++;assert(d.sequence===0||current.media.some(x=>x[0]===d.sequence),'current head only');return bytes(d.sequence)}});const element={currentTime:0,paused:true,ended:false,seeking:false,muted:false,volume:1,playbackRate:1,src:''};globalThis.__retainedFake={created:0,appended:[],attempted:[],plays:0};return {receiver,element,get fetches(){return fetches},setTime(v){time=v},audioNow:()=>audioNow,advanceAudio(ms){audioNow+=ms},async receiveRange(first,last,seq){const h=await head(first,last,seq);receiver.updateHead(h);current=h;receiver.tick();await receiver.whenSettled()},async receive(n){const h=await head(Math.max(1,n-15),n,n);receiver.updateHead(h);current=h;receiver.tick();await receiver.whenSettled()},async finishHead(n){const h=await head(Math.max(1,n-15),n,n+1000,'ended');receiver.updateHead(h);current=h;receiver.tick();await receiver.whenSettled()},async close(){receiver.close();await receiver.whenSettled();delete globalThis.__retainedFake}}}
+function setup(config={}){let time=100000,audioNow=0,current,fetches=0,path=true;const receiver=createRetainedAudioReceiver({ledger:{roomId:'room',sourceKey:key,maxBytes:4*1024*1024,maxEntries:256,maxDurationSeconds:180,sourceEnvelope:{maxBytesPerSecond:100,burstBytes:0,minFragmentSeconds:1},now:()=>time},monotonicNow:()=>audioNow,fetch:async(d,_signal,proof)=>{fetches++;assert(d.sequence===0||current.media.some(x=>x[0]===d.sequence),'current head only');if(config.remote&&d.kind==='media'){audioNow+=20;proof?.(()=>path)}return bytes(d.sequence)}});const element={currentTime:0,paused:true,ended:false,seeking:false,muted:false,volume:1,playbackRate:1,src:''};globalThis.__retainedFake={created:0,appended:[],attempted:[],plays:0};return {receiver,element,get fetches(){return fetches},setTime(v){time=v},dropPath(){path=false},audioNow:()=>audioNow,advanceAudio(ms){audioNow+=ms},async receiveRange(first,last,seq){const h=await head(first,last,seq);receiver.updateHead(h);current=h;receiver.tick();await receiver.whenSettled()},async receive(n){const h=await head(Math.max(1,n-15),n,n);receiver.updateHead(h);current=h;receiver.tick();await receiver.whenSettled()},async finishHead(n){const h=await head(Math.max(1,n-15),n,n+1000,'ended');receiver.updateHead(h);current=h;receiver.tick();await receiver.whenSettled()},async close(){receiver.close();await receiver.whenSettled();delete globalThis.__retainedFake}}}
 async function start(f,extra={}){await f.receive(2);f.receiver.begin(.25);const playback=createRetainedAudioPlayback({receiver:f.receiver,element:f.element,canConsume:()=>true,now:f.audioNow,...extra});playback.tick();await playback.whenSettled();return playback}
 async function fill(playback){playback.tick();await playback.whenSettled()}
 
@@ -369,4 +369,103 @@ test('programme waits through asynchronous positioning and automatically starts 
 test('seek completion is fenced after owner replacement and close; heartbeat detects a missed event',async()=>{
  for(const mode of ['owner','replacement','closed','heartbeat']){const f=setup();let p,changed=0,owned=true,time=0;const el=Object.assign(new EventTarget(),f.element);f.element=el;Object.defineProperty(el,'currentTime',{configurable:true,get(){return time},set(value){time=value;if(value===.25)this.seeking=true}});
  try{await f.receive(2);f.receiver.begin(.25);p=createRetainedAudioPlayback({receiver:f.receiver,element:el,ownerCurrent:()=>owned,canConsume:()=>true,now:f.audioNow,changed:()=>changed++});await fill(p);assert.equal(el.seeking,true);if(mode==='owner')owned=false;if(mode==='replacement')el.src='replacement';if(mode==='closed')await p.close();const before=changed;el.seeking=false;if(mode==='heartbeat'){p.tick();await p.whenSettled();assert.ok(changed>before)}else{el.dispatchEvent(new Event('seeked'));assert.equal(changed,before)}assert.equal(f.receiver.status().ledger.cursor,.25);assert.equal(globalThis.__retainedFake.plays,0)}finally{await p?.close();await f.close()}}
+});
+test('coherent deadline observes between commits without advancing the saved cursor', async () => {
+ const f = setup(); let playback;
+ try {
+  playback = await start(f); await playback.play();
+  assert.equal(f.receiver.status().ledger.cursor, .25);
+  f.advanceAudio(200); f.element.currentTime = .45;
+  const evidence = playback.deadlineEvidence();
+  assert.equal(evidence.state, 'playing'); assert.ok(evidence.deadlineAtMs > f.audioNow());
+  assert.equal(f.receiver.status().ledger.cursor, .25);
+  f.element.seeking = true; assert.equal(playback.deadlineEvidence().state, 'unknown');
+  f.element.seeking = false; f.element.muted = true;
+  assert.equal(playback.deadlineEvidence().state, 'unknown');
+  f.element.muted = false; f.element.currentTime = .25; playback.pause();
+  assert.equal(playback.deadlineEvidence().state, 'held');
+  assert.equal(playback.deadlineEvidence().deadlineAtMs, null);
+ } finally { if (playback) await playback.close(); await f.close(); }
+});
+test('reentrant owner change cannot yield a playback deadline', async () => {
+ const f = setup(); let playback, allowed = true;
+ try {
+  playback = await start(f, {canConsume: () => { if (!allowed) f.element.src = 'replacement'; return true; }});
+  await playback.play(); allowed = false;
+  assert.equal(playback.deadlineEvidence().state, 'unknown');
+  assert.equal(f.receiver.status().ledger.cursor, .25);
+ } finally { if (playback) await playback.close(); await f.close(); }
+});
+test('real retained receiver and playback pair verified fetch through owned native append', async () => {
+ const f = setup({remote: true}); let playback;
+ try {
+  playback = await start(f); await playback.play(); await f.receive(3); await fill(playback);
+  const timing = f.receiver.serviceTiming(); assert.ok(timing); assert.ok(timing.durationMs >= 20);
+  f.advanceAudio(200); f.element.currentTime = .45;
+  assert.equal(playback.deadlineEvidence().state, 'playing');
+  assert.equal(f.receiver.status().ledger.cursor, .25);
+  f.dropPath(); assert.equal(timing.current(), false); assert.equal(f.receiver.serviceTiming(), null);
+ } finally { if (playback) await playback.close(); await f.close(); }
+});
+test('reentrant seek without a seeking event cannot yield a stale deadline', async () => {
+ const f = setup(); let playback, move = false;
+ try {
+  playback = await start(f, {canConsume: () => { if (move) f.element.currentTime += .5; return true; }});
+  await playback.play(); move = true;
+  assert.equal(playback.deadlineEvidence().state, 'unknown');
+  assert.equal(f.receiver.status().ledger.cursor, .25);
+ } finally { if (playback) await playback.close(); await f.close(); }
+});
+test('intentional clip hold cannot inflate service time and fresh playback recovers', async () => {
+ const f = setup({remote: true}); let playback;
+ try {
+  playback = await start(f); await playback.play(); await f.receive(3); await fill(playback);
+  const old = f.receiver.serviceTiming(); assert.ok(old);
+  playback.pause(); assert.equal(f.receiver.serviceTiming(), null);
+  f.advanceAudio(500000); await f.receive(4); await fill(playback);
+  assert.equal(f.receiver.serviceTiming(), null, 'held reception is not a service sample');
+  await playback.play(); await f.receive(5); await fill(playback);
+  const fresh = f.receiver.serviceTiming(); assert.ok(fresh);
+  assert.ok(fresh.durationMs < 1000, 'fresh work excludes the intentional hold');
+  assert.equal(old.current(), false);
+  f.advanceAudio(180000); assert.equal(f.receiver.serviceTiming(), null, 'stale evidence expires');
+ } finally { if (playback) await playback.close(); await f.close(); }
+});
+test('a naturally advancing native clock can yield a coherent between-commit deadline', async () => {
+ const f = setup(); let playback;
+ try {
+  playback = await start(f); await playback.play(); f.advanceAudio(200);
+  let position = .45;
+  Object.defineProperty(f.element, 'currentTime', {configurable: true,
+   get() { position += .001; return position; }, set(value) { position = value; }});
+  const evidence = playback.deadlineEvidence();
+  assert.equal(evidence.state, 'playing');
+  assert.ok(evidence.deadlineAtMs > f.audioNow());
+  assert.equal(f.receiver.status().ledger.cursor, .25);
+ } finally { if (playback) await playback.close(); await f.close(); }
+});
+test('ordinary read-ahead waiting is excluded from the next service estimate', async () => {
+ const f = setup({remote: true}); let playback;
+ try {
+  playback = await start(f); await playback.play();
+  await f.receive(3); f.advanceAudio(25000); await fill(playback);
+  const timing = f.receiver.serviceTiming(); assert.ok(timing);
+  assert.ok(timing.durationMs < 1000, 'scheduler wait is not network or append service');
+  assert.equal(f.receiver.status().ledger.cursor, .25);
+ } finally { if (playback) await playback.close(); await f.close(); }
+});
+test('native read-ahead cap waiting does not inflate paired service and playback recovers', async () => {
+ const f = setup({remote: true}); let playback;
+ try {
+  playback = await start(f); await playback.play();
+  for (let sequence = 3; sequence <= 32; sequence++) {
+   await f.receive(sequence); await fill(playback);
+  }
+  assert.ok(!globalThis.__retainedFake.appended.includes(30), 'native 29.5-second cap holds later fragments');
+  f.advanceAudio(5000); f.element.currentTime = 5.25; await fill(playback);
+  assert.ok(globalThis.__retainedFake.appended.includes(30), 'playback progress reopens native room');
+  const timing = f.receiver.serviceTiming(); assert.ok(timing);
+  assert.ok(timing.durationMs < 1000, 'intentional read-ahead wait is excluded');
+  assert.equal(f.receiver.status().ledger.cursor, 5.25);
+ } finally { if (playback) await playback.close(); await f.close(); }
 });

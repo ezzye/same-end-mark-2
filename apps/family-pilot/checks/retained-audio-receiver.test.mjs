@@ -311,3 +311,110 @@ test('verified cost weights unequal fragments and discards the oldest eight-samp
   assert.equal(f.receiver.status().verifiedPayloadBytesPerSecond, 100);
  } finally { await f.close(); }
 });
+test('verified remote and exact native append timing are paired and path fenced', async () => {
+ let at = 0, pathCurrent = true;
+ const receiver = createRetainedAudioReceiver({
+  ledger: {roomId: 'room', sourceKey: key, maxBytes: 65536, maxEntries: 64, maxDurationSeconds: 60, now: () => 100000},
+  monotonicNow: () => at,
+  fetch: async (descriptor, _signal, proof) => {
+   at += 20; if (descriptor.kind === 'media') proof?.(() => pathCurrent);
+   return bytes(descriptor.sequence);
+  },
+ });
+ try {
+  receiver.setServiceTimingEnabled(true); receiver.updateHead(await head(1, 1, 1));
+  receiver.tick(); await receiver.whenSettled();
+  const descriptor = receiver.read(1).descriptor;
+  assert.equal(receiver.serviceTiming(), null);
+  at += 7; receiver.completePreparation(1, descriptor.infoHash, 7);
+  assert.equal(receiver.serviceTiming().durationMs, 27);
+  assert.equal(receiver.serviceTiming().fetchMs, 20);
+  assert.equal(receiver.serviceTiming().appendMs, 7);
+  pathCurrent = false; assert.equal(receiver.serviceTiming(), null);
+ } finally { receiver.close(); await receiver.whenSettled(); }
+});
+test('unproven, corrupt or mismatched data never creates paired service evidence', async () => {
+ for (const kind of ['cache', 'bad', 'hash']) {
+  let at = 0;
+  const receiver = createRetainedAudioReceiver({
+   ledger: {roomId: 'room', sourceKey: key, maxBytes: 65536, maxEntries: 64, maxDurationSeconds: 60, now: () => 100000},
+   monotonicNow: () => at,
+   fetch: async (descriptor, _signal, proof) => {
+    at += 10; if (kind !== 'cache' && descriptor.kind === 'media') proof?.(() => true);
+    return kind === 'bad' && descriptor.sequence === 1 ? bytes(99) : bytes(descriptor.sequence);
+   },
+  });
+  try {
+   receiver.setServiceTimingEnabled(true); receiver.updateHead(await head(1, 1, 1));
+   receiver.tick(); await receiver.whenSettled();
+   receiver.completePreparation(1, kind === 'hash' ? '0'.repeat(40) : hash(2), 5);
+   assert.equal(receiver.serviceTiming(), null, kind);
+  } finally { receiver.close(); await receiver.whenSettled(); }
+ }
+});
+test('clock reversal permanently invalidates a handed-out timing capability', async () => {
+ let at = 100;
+ const receiver = createRetainedAudioReceiver({
+  ledger: {roomId: 'room', sourceKey: key, maxBytes: 65536, maxEntries: 64, maxDurationSeconds: 60, now: () => 100000},
+  monotonicNow: () => at,
+  fetch: async (descriptor, _signal, proof) => {
+   at += 10; if (descriptor.kind === 'media') proof?.(() => true); return bytes(descriptor.sequence);
+  },
+ });
+ try {
+  receiver.setServiceTimingEnabled(true); receiver.updateHead(await head(1, 1, 1));
+  receiver.tick(); await receiver.whenSettled();
+  const descriptor = receiver.read(1).descriptor; at += 5;
+  receiver.completePreparation(1, descriptor.infoHash, 5);
+  const old = receiver.serviceTiming(); assert.equal(old.current(), true);
+  at = 1; assert.equal(receiver.serviceTiming(), null);
+  at = 1000; assert.equal(old.current(), false); assert.equal(receiver.serviceTiming(), null);
+ } finally { receiver.close(); await receiver.whenSettled(); }
+});
+test('a delayed append cannot make an old network observation fresh again', async () => {
+ let at = 100;
+ const receiver = createRetainedAudioReceiver({
+  ledger: {roomId: 'room', sourceKey: key, maxBytes: 65536, maxEntries: 64, maxDurationSeconds: 60, now: () => 100000},
+  monotonicNow: () => at,
+  fetch: async (descriptor, _signal, proof) => {
+   at += 10; if (descriptor.kind === 'media') proof?.(() => true); return bytes(descriptor.sequence);
+  },
+ });
+ try {
+  receiver.setServiceTimingEnabled(true); receiver.updateHead(await head(1, 1, 1));
+  receiver.tick(); await receiver.whenSettled();
+  const descriptor = receiver.read(1).descriptor;
+  at = 110 + 179000; receiver.completePreparation(1, descriptor.infoHash, 5);
+  const timing = receiver.serviceTiming(); assert.ok(timing);
+  assert.equal(timing.atMs, 110, 'freshness starts at the queued request, not the later append');
+  at = 110 + 180000; assert.equal(receiver.serviceTiming(), null);
+ } finally { receiver.close(); await receiver.whenSettled(); }
+});
+test('reentrant path proof cannot publish or revive retired timing evidence', async () => {
+ for (const stage of ['pairing', 'issued']) {
+  let at = 0, reenter = false, receiver;
+  receiver = createRetainedAudioReceiver({
+   ledger: {roomId: 'room', sourceKey: key, maxBytes: 65536, maxEntries: 64, maxDurationSeconds: 60, now: () => 100000},
+   monotonicNow: () => at,
+   fetch: async (descriptor, _signal, proof) => {
+    at += 10;
+    if (descriptor.kind === 'media') proof?.(() => {
+     if (reenter) receiver.setServiceTimingEnabled(false);
+     return true;
+    });
+    return bytes(descriptor.sequence);
+   },
+  });
+  try {
+   receiver.setServiceTimingEnabled(true); receiver.updateHead(await head(1, 1, 1));
+   receiver.tick(); await receiver.whenSettled(); const descriptor = receiver.read(1).descriptor;
+   if (stage === 'pairing') reenter = true;
+   at += 5; receiver.completePreparation(1, descriptor.infoHash, 5);
+   if (stage === 'pairing') assert.equal(receiver.serviceTiming(), null);
+   else {
+    const timing = receiver.serviceTiming(); assert.ok(timing); reenter = true;
+    assert.equal(timing.current(), false); assert.equal(receiver.serviceTiming(), null);
+   }
+  } finally { receiver.close(); await receiver.whenSettled(); }
+ }
+});
