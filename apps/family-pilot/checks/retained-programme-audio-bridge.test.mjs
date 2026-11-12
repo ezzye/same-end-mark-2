@@ -6,8 +6,8 @@ import {build} from 'esbuild';
 globalThis.crypto ??= webcrypto;
 const timing=`export class AudioMp4Timing {inspect(b){return {mapping:{timescale:48000,movieTimescale:1000,editMediaTimeTicks:0,firstPtsTicks:0,firstCommonTicks:0,commonTimescale:48000},fragment:{startTicks:(b[0]-1)*48000,durationTicks:48000}}}}`;
 const native=`export function createExperimentalNativeAudio(el,mime,onState,rolling){const ctl=globalThis.__retainedFake;const src='fake:'+ ++ctl.created;let playing=false,closed=false;const seq=[];const jobs=new Set();const track=p=>{jobs.add(p);void p.then(()=>jobs.delete(p),()=>jobs.delete(p));return p};const snap=()=>({state:closed?'closed':el.ended?'ended':playing?'playing':'ready',intent:playing,currentTime:el.currentTime,buffered:seq.length?[[seq[0]-1,seq.at(-1)]]:[],queuedBytes:0});return {append(kind,n){return track((async()=>{if(kind==='init'){el.src=src;el.ended=false}else{ctl.attempted.push(n);if(ctl.holdAppend===n)await ctl.appendGate;if(closed||el.src!==src)throw Error('closed');seq.push(n);ctl.appended.push(n);if(seq.length===1&&el.currentTime<seq[0]-1)el.currentTime=seq[0]-1}onState(snap())})())},play(){ctl.plays++;return track((async()=>{if(ctl.playGate)await ctl.playGate;if(!closed&&el.src===src){playing=true;el.paused=false;onState(snap())}})())},pause(){if(el.src===src){if(playing&&ctl.pauseAdvance)el.currentTime+=ctl.pauseAdvance;playing=false;el.paused=true;onState(snap())}},end(){ctl.endRequests=(ctl.endRequests??0)+1},async close(){closed=true;if(ctl.closeGate)await ctl.closeGate;if(el.src===src){el.paused=true;el.src=''}},async whenSettled(){while(jobs.size)await Promise.allSettled([...jobs]);ctl.settleCalls=(ctl.settleCalls??0)+1;if(ctl.holdSettleCall===ctl.settleCalls){ctl.settleStarted?.();await ctl.settleGate}return {verified:!ctl.closeFails}},snapshot:snap,ownsElement:()=>!closed&&el.src===src}}`;
-const bundle=await build({stdin:{contents:`export {createSharedRetainedBudget} from './src/shared-retained-budget';export {signArchiveRecord,archiveRecordDescriptors} from './src/audio-archive-contract';export {signHistoryGrant} from './src/live-audio-history-contract';export {buildObjectInfo} from './src/object-integrity';export {createRetainedProgrammeAudioBridge} from './src/retained-programme-audio-bridge';export {signAudioRenditionHead} from './src/live-audio-rendition-contract';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'renderer-boundaries',setup(b){b.onResolve({filter:/\.\/(audio-mp4-timing|experimental-native-audio)$/},a=>({path:a.path,namespace:'fake'}));b.onLoad({filter:/.*/,namespace:'fake'},a=>({contents:a.path.includes('timing')?timing:native,loader:'js'}))}}]});
-const {createSharedRetainedBudget,createRetainedProgrammeAudioBridge,signAudioRenditionHead,signArchiveRecord,archiveRecordDescriptors,buildObjectInfo,signHistoryGrant}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
+const bundle=await build({stdin:{contents:`export {createProgrammePlayback} from './src/programme-playback';export {createSharedRetainedBudget} from './src/shared-retained-budget';export {signArchiveRecord,archiveRecordDescriptors} from './src/audio-archive-contract';export {signHistoryGrant} from './src/live-audio-history-contract';export {buildObjectInfo} from './src/object-integrity';export {createRetainedProgrammeAudioBridge} from './src/retained-programme-audio-bridge';export {signAudioRenditionHead} from './src/live-audio-rendition-contract';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'renderer-boundaries',setup(b){b.onResolve({filter:/\.\/(audio-mp4-timing|experimental-native-audio)$/},a=>({path:a.path,namespace:'fake'}));b.onLoad({filter:/.*/,namespace:'fake'},a=>({contents:a.path.includes('timing')?timing:native,loader:'js'}))}}]});
+const {createProgrammePlayback,createSharedRetainedBudget,createRetainedProgrammeAudioBridge,signAudioRenditionHead,signArchiveRecord,archiveRecordDescriptors,buildObjectInfo,signHistoryGrant}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
 const pair=await crypto.subtle.generateKey({name:'Ed25519'},true,['sign','verify']);
 const key=Buffer.from(await crypto.subtle.exportKey('raw',pair.publicKey)).toString('base64url');
 const map={timescale:48000,movieTimescale:1000,editMediaTimeTicks:0,firstPtsTicks:0,firstCommonTicks:0,commonTimescale:48000};
@@ -595,4 +595,51 @@ for(const retire of ['close','owner'])test(`failed deadline ignores reentrant ${
   const replacement=await head(1,6,2,{epoch:'F'.repeat(43)});assert.throws(()=>f.bridge.updateHead(replacement),/identity/i);
   assert.equal(calls,1);at=3000;armed=true;f.tick();assert.equal(calls,1);
  }finally{await f.close()}
+});
+
+
+test('reentrant programme owner preserves confirmed cursor through local EOS reconstruction',async()=>{
+ let programme,release;const f=setup({canConsume:()=>programme?.canConsumeLive===true});
+ const silent={mute(){},pause(){},play:async()=>{}};
+ try{
+  await ready(f);programme=createProgrammePlayback({ports:{live:{mute:v=>f.bridge.setMuted(v),pause:()=>f.bridge.pause(),play:()=>f.bridge.play()},audio:silent,video:silent},preservedLive:{pauseCommitted:()=>f.bridge.pauseCommitted(),previewReservation:()=>({ok:false}),reserve:()=>({ok:false})}});
+  const availability=(available)=>({sourceId:'same-recording',available,connected:true,decodable:true,startReady:available});
+  programme.setLive(availability(true));programme.backToLive();await new Promise(r=>setImmediate(r));assert.equal(programme.state.owner,'live');
+  await f.bridge.fenceReception();f.bridge.beginLocalDrain();f.bridge.tick();await f.drain();f.setMono(6000);f.element.currentTime=6;f.element.ended=true;f.element.paused=true;f.bridge.tick();await f.drain();
+  assert.equal(f.bridge.status().receiver.ledger.cursor,6);assert.equal(f.bridge.pauseCommitted(),true);
+  globalThis.__retainedFake.closeGate=new Promise(r=>release=r);const restarting=f.bridge.restartReceptionAfterDrain();await Promise.resolve();
+  assert.equal(f.bridge.status().restarting,true);assert.equal(f.bridge.pauseCommitted(),true);
+  f.element.seeking=true;assert.equal(f.bridge.pauseCommitted(),false);f.element.seeking=false;
+  f.element.muted=false;assert.equal(f.bridge.pauseCommitted(),false);f.element.muted=true;
+  programme.setLive(availability(false));
+  assert.equal(programme.state.soundError,null);assert.equal(f.element.muted,true);assert.equal(f.bridge.status().receiver.ledger.cursor,6);
+  release();await restarting;assert.equal(f.bridge.status().receiver.ledger.cursor,6);
+  f.bridge.updateHead(await head(5,7,2));f.bridge.tick();await f.drain();f.bridge.tick();await f.drain();
+  assert.equal(f.bridge.status().playback.sourceCurrentTime,6);programme.setLive(availability(true));await new Promise(r=>setImmediate(r));
+  assert.equal(programme.state.owner,'live');assert.equal(programme.state.soundError,null);assert.equal(f.bridge.status().receiver.ledger.cursor,6);assert.equal(f.element.muted,false);
+ }finally{release?.();await f.close()}
+});
+
+test('restart pause proof fails closed on retired owner and reentrant unmute',async()=>{
+ let owner=true,armed=false,release,f;
+ f=setup({ownerCurrent:()=>{if(armed){armed=false;f.element.muted=false}return owner}});
+ try{
+  await completedLocalDrain(f);globalThis.__retainedFake.closeGate=new Promise(r=>release=r);
+  const restarting=f.bridge.restartReceptionAfterDrain();await Promise.resolve();assert.equal(f.bridge.pauseCommitted(),true);
+  owner=false;assert.equal(f.bridge.pauseCommitted(),false);owner=true;
+  armed=true;assert.equal(f.bridge.pauseCommitted(),false);f.element.muted=true;
+  release();await restarting;assert.equal(f.bridge.status().receiver.ledger.cursor,6);
+ }finally{release?.();await f.close()}
+});
+
+
+test('restart pause proof rejects owner retired by second receiver status clock',async()=>{
+ let owner=true,armed=false,calls=0,release,mono=0;const f=setup({ownerCurrent:()=>owner,monotonicNow:()=>{if(armed&&++calls===2)owner=false;return mono}});f.setMono=n=>mono=n;
+ try{await completedLocalDrain(f);globalThis.__retainedFake.closeGate=new Promise(r=>release=r);const restarting=f.bridge.restartReceptionAfterDrain();await Promise.resolve();armed=true;const result=f.bridge.pauseCommitted();armed=false;assert.equal(calls,2);assert.equal(owner,false);assert.equal(result,false);owner=true;release();await restarting}finally{release?.();await f.close()}
+});
+
+test('restart pause proof rechecks mute after final owner callback',async()=>{
+ let armed=false,calls=0,mutate=false,release,mono=0,f;
+ f=setup({ownerCurrent:()=>{if(mutate){mutate=false;f.element.muted=false}return true},monotonicNow:()=>{if(armed&&++calls===2)mutate=true;return mono}});f.setMono=n=>mono=n;
+ try{await completedLocalDrain(f);globalThis.__retainedFake.closeGate=new Promise(r=>release=r);const restarting=f.bridge.restartReceptionAfterDrain();await Promise.resolve();armed=true;assert.equal(f.bridge.pauseCommitted(),false);armed=false;assert.equal(f.element.muted,false);f.element.muted=true;release();await restarting}finally{release?.();await f.close()}
 });
