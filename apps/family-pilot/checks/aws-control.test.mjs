@@ -200,3 +200,25 @@ test('AWS adapter consumes operator policy JSON at startup and freezes its snaps
 test('AWS exposes an immutable validated audio ladder snapshot and keeps media off the coordinator',async()=>{
  const {DEFAULT_AUDIO_DELIVERY_POLICY:defaults}=await import('../audio-delivery-policy.mjs');const input={...defaults,upHoldMs:45000};const f=fixture({adapter:{audioDeliveryPolicy:input}});input.upHoldMs=60000;const c=JSON.parse((await f.http('/api/config')).body);assert.equal(c.audioDeliveryPolicy.upHoldMs,45000);assert.equal(c.audioDeliveryPolicy.initialProfile,'aac48mono');const bad=fixture({adapter:{audioDeliveryPolicy:{...defaults,version:99}}});assert.equal(JSON.parse((await bad.http('/api/config')).body).audioDeliveryPolicy.enabled,false);assert.ok((await f.create()).roomId);
 });
+
+
+test('actual AWS room welcomes start protected audio sessions for host and receiver',async()=>{
+ const {build}=await import('esbuild');
+ const built=await build({entryPoints:['src/audio-archive-session.ts'],bundle:true,platform:'node',format:'esm',write:false});
+ const {createAudioArchiveSession}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
+ const f=fixture(),profile='semk2-room/1';
+ const created=await f.http('/api/rooms',{sourceKey,profile},{'x-create-key':secret});
+ assert.equal(created.statusCode,201);const room=JSON.parse(created.body);
+ assert.match(room.roomId,/^0-[A-Za-z0-9_-]{22}$/);
+ for(const [connection,role,token] of [['audio-host','host',room.hostToken],['audio-viewer','viewer',room.viewerToken]]){
+  const body={roomId:room.roomId,sourceKey,token,forwarding:true,roomChatVersion:1,profile};
+  const ticket=await f.http('/api/socket-ticket',body);assert.equal(ticket.statusCode,200);
+  assert.equal((await f.connect(connection,JSON.parse(ticket.body).ticket)).statusCode,200);
+  assert.equal((await f.message(connection,{type:'auth',...body})).statusCode,200);
+  const welcome=f.sent.find(([id,m])=>id===connection&&m.type==='welcome')[1];
+  const session=createAudioArchiveSession(welcome,{roomId:room.roomId,sourceKey,role,generation:1,current:()=>true,canForward:()=>true});
+  assert.equal(session.currentForNetwork(),true);
+  assert.equal(session.expiresAtMs,room.expiresAtMs);
+  session.invalidate();
+ }
+});

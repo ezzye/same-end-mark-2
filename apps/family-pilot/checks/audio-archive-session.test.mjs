@@ -94,3 +94,24 @@ test('callbacks cannot return authority after synchronously invalidating or repl
     const h=fixture();h.ready();h.forwarding=true;const final=h.session.lease(remote.id,'serve');
     h.options.canForward=()=>{h.session.invalidate();return true};assert.equal(final.current(),false);
 });
+
+// Both coordinator implementations are authenticated room authorities. The public
+// AWS adapter uses a slot prefix; local browser tests historically missed it.
+test('archive welcomes accept both local and public coordinator room identifiers',()=>{
+    for(const roomId of ['R'.repeat(22),...Array.from({length:32},(_,slot)=>`${slot}-${'R'.repeat(22)}`)]){
+        const f=fixture(),welcome={...f.welcome,roomId};
+        const session=createAudioArchiveSession(welcome,{...f.options,roomId});
+        assert.equal(session.roomId,roomId);
+        assert.equal(session.currentForNetwork(),true);
+        session.invalidate();
+    }
+});
+test('room identifier compatibility does not admit malformed or mismatched welcomes',()=>{
+    const f=fixture();
+    for(const roomId of ['', 'R'.repeat(21),'R'.repeat(23),`32-${'R'.repeat(22)}`,`00-${'R'.repeat(22)}`,`-1-${'R'.repeat(22)}`,`1-${'R'.repeat(21)}`,`1-${'R'.repeat(23)}`,`1-${'R'.repeat(21)}!`]){
+        assert.throws(()=>createAudioArchiveSession({...f.welcome,roomId},{...f.options,roomId}));
+    }
+    const roomId=`0-${'R'.repeat(22)}`;
+    assert.throws(()=>createAudioArchiveSession({...f.welcome,roomId},f.options));
+    assert.throws(()=>createAudioArchiveSession({...f.welcome,roomId,sourceKey:'T'.repeat(43)},{...f.options,roomId}));
+});
