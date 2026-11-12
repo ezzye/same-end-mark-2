@@ -15,3 +15,7 @@ Pending negotiation retries are paced and scoped to the active peer and session;
 ## Chat interruption and re-ready
 
 Two production-queue tests discard the queued clip-rendition hello or acknowledgement as chat readiness is lost, then re-ready both existing room peers. Before this follow-up the receiver did not select the signed small rendition; afterward both cases pass. Re-ready and duplicate hellos are coalesced and paced per peer, with pending work removed on peer removal. A parent-bound signed child may arrive before its acknowledgement; after both capability hellos it is validated with the existing signature, identity and expiry checks rather than discarded. These are simulated peer tests and do not establish the cause of the phone incident or playback on a device.
+
+## Current baseline: audio re-ready
+
+A production-queue test also discards an admitted, still-valid terminal rendition head on chat loss, before queue expiry. On the previous implementation the viewer did not receive that head after both peers became ready again. On re-ready the current peer now permits the current rendition to be offered again under its existing per-profile pacing and validity checks. The receiving room accepts the same signed terminal head in the test; repeated ready calls remain paced. Separate receiver tests cover an invalid then recovered clock, expired modern metadata, and a replaced capture. These use a stubbed object peer and do not prove playback or the cause of a phone incident.

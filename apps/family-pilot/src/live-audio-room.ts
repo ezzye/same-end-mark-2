@@ -483,7 +483,15 @@ export function createLiveAudioRoom(o: Options) {
             }
     };
     return {
-        attach, ready: attach, recover: reconnect, newPath(id: string) { const p = peers.get(id); if (!p || now() - p.lastPathReset < 3000)
+        attach, ready(id: string) {
+            // Chat loss can discard a locally admitted head before its queue deadline.
+            // Permit the current head to be offered again, retaining per-profile pacing.
+            const p = peers.get(id);
+            if (p?.hello) for (const state of Object.values(p.renditionReplies)) if (state) state.lastKey = '';
+            const accepted = attach(id);
+            if (p?.hello && peers.get(id) === p) sendHeads(id);
+            return accepted;
+        }, recover: reconnect, newPath(id: string) { const p = peers.get(id); if (!p || now() - p.lastPathReset < 3000)
             return false; p.lastPathReset = now(); p.attempts = 0; p.nextRetry = 0; return reconnect(id); },
         queueExpired(id: string, raw: string) {
             const p = peers.get(id); if (!active() || !p) return;
