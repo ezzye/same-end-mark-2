@@ -49,8 +49,9 @@ export function createAudioArchiveSession(welcome: unknown, options: Options) {
     const initialWall = now(), initialClock = clock();
     const roomId = own(welcome, 'roomId'), sourceKey = own(welcome, 'sourceKey'), selfId = own(welcome, 'selfId');
     const expiresAtMs = own(welcome, 'expiresAtMs'), revision = own(welcome, 'revision'), roster = own(welcome, 'peers');
+    // Local rooms use a random suffix; AWS rooms add their bounded storage slot.
     if (roomId !== options.roomId || sourceKey !== options.sourceKey || own(welcome, 'role') !== options.role ||
-        own(welcome, 'profile') !== 'semk2-room/1' || typeof roomId !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(roomId) ||
+        own(welcome, 'profile') !== 'semk2-room/1' || typeof roomId !== 'string' || !/^(?:[A-Za-z0-9_-]{22}|(?:[0-9]|[12][0-9]|3[01])-[A-Za-z0-9_-]{22})$/.test(roomId) ||
         typeof sourceKey !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(sourceKey) || !peerId(selfId) ||
         !integer(options.generation) || !integer(initialWall) || !Number.isFinite(initialClock) || initialClock < 0 ||
         !integer(expiresAtMs) || expiresAtMs <= initialWall || expiresAtMs - initialWall > MAX_ROOM_MS ||
