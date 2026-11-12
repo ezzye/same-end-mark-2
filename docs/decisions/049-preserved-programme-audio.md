@@ -605,3 +605,23 @@ current ownership, waveform continuity or hearing. An independent observer
 must associate the exact recording, generation and elements with actual DOM
 end, rate and first-playing events. Modeled tests compare enabled and disabled
 call counts and handover order; native profile qualification remains separate.
+
+
+## Repeated saved-source return requests — 12 November 2026
+
+A video skip can already start the saved-source return before its caller requests
+Back to sound. Repeating that request reuses the exact retained live grant when
+live intent is current, live is already pending or owns sound, and there is no
+selection, reservation lease, visual activity, transfer, unsafe output, sound
+error or blocked source change. Other requests retain their existing cancellation
+and ownership checks; a later explicit pause remains authoritative.
+
+An actual programme/receiver/retained-bridge module reproduction lets native
+playback advance 0.01 seconds before its play acknowledgement. The duplicate
+return previously cancelled it and produced the same pause-commit error class
+recorded during the browser's early-stop sequence. Reusing the pending grant
+passes that reproduction without changing pause-commit, cursor, admission or
+retention rules. This is a reproduced race matching the observed boundary, not
+proof of the native run's exact scheduling or the earlier intermittent failure's
+cause. Actual peer mute/end/unmute/early-stop and the ordinary repeated-clip
+journey must be qualified separately on the repaired build.

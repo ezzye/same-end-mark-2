@@ -104,3 +104,38 @@ Implementation begins with the smallest demonstrated gap in the actual two-peer 
 Preserve signing, hashes, expiry, room authority, forwarding consent and bounded storage. Programme media stays peer-to-peer; a hosted controller may coordinate authorised bounded metadata and editorial plans. TURN-assisted encrypted traversal is allowed and needs its own evidence; no CDN or HTTP programme-media fallback is authorised. A stopped source cannot produce new programme material.
 
 Keep source checks, exact deployment identity, controlled generated-content trials, physical devices, separate networks, whole-event endurance and owner acceptance separate. Record reading, watching and listening independently; unavailable perceptual checks remain not reviewed. None of these GP gates is closed by this ledger update.
+
+
+### R41 baseline update — 12 November 2026
+
+[PR #139](https://github.com/ezzye/same-end-mark-2/pull/139) merged as
+`13ebd5cafef9de7477873f4f5daae6c7c4fe1d6b`. The reviewed application SHA-256 is
+`47d01f897d1a7f2ef7ac71ba7016e937d73dce603ff641e0e9d5bb456ef28267`.
+AWS package download and public Pages asset readback matched that release.
+Those checks establish deployment identity, not public programme playback.
+
+Two controlled local generated-content runs, lasting 233.153 and 211.210 seconds,
+passed two automatic sounding video clips, held source positions, normal-speed
+saved returns, pause through a later card and same-context page close/rejoin.
+They used one Mac and two browser contexts on an unshaped local path. The three
+earlier failed runs remain evidence; an intermittent retained-audio error in
+one remains unexplained. A later targeted mute/stop run stopped before its
+first mute action when neither sound control passed a visibility/hit test.
+That run does not establish a mute or audio-playback failure.
+
+GP-AUDIO and GP-PLAYBACK remain open: qualify actual mute/unmute, early stop,
+refusal/error and missing-return cases, then compare protected sound with funded
+clips on a declared viable constrained path and separate networks. Source and
+archive priority implementations must be assessed on current code rather than
+treating the older PR #130 entry as the latest state. GP-TOP now includes R41's
+usable-only media reveal and owned synchronous layout reflow, with existing
+stream-control access being reviewed under [ADR 035](035-card-stream-look.md).
+These are scoped increments; GP-RENDITION, GP-QUEUE, GP-EXTRAS, GP-DIRECTOR,
+GP-LIVE-VIDEO and GP-EVENT retain their wider evidence requirements above. No GP
+gate is closed by these local results or by this ledger update.
+
+The subsequent GP-PLAYBACK early-stop candidate reuses an exact retained return
+already in progress rather than cancelling it with a duplicate Back to sound
+request; see [ADR 049](049-preserved-programme-audio.md#repeated-saved-source-return-requests--12-november-2026).
+Its paired-module reproduction and source review do not close the required native,
+constrained-path, listening or event gates.

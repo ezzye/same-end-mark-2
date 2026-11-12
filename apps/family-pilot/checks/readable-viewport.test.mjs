@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {build} from 'esbuild';
-const b=await build({stdin:{contents:"export * from './src/readable-viewport';export {createRoomComposerLayout} from './src/room-composer-layout';",resolveDir:process.cwd(),sourcefile:'readable-viewport-test.ts',loader:'ts'},bundle:true,format:'esm',platform:'node',write:false});const {readableViewport,correctReadableScroll,visibleMediaFraction,createRoomComposerLayout}=await import('data:text/javascript;base64,'+Buffer.from(b.outputFiles[0].text).toString('base64'));
+const b=await build({stdin:{contents:"export * from './src/readable-viewport';export {createRoomComposerLayout,streamControlsPlacement} from './src/room-composer-layout';",resolveDir:process.cwd(),sourcefile:'readable-viewport-test.ts',loader:'ts'},bundle:true,format:'esm',platform:'node',write:false});const {readableViewport,correctReadableScroll,visibleMediaFraction,createRoomComposerLayout,streamControlsPlacement}=await import('data:text/javascript;base64,'+Buffer.from(b.outputFiles[0].text).toString('base64'));
 function fixture({sticky=true,scoreTop=0,scoreHeight=80,nested=false,smooth=false}={}){let y=0;const scrollRequests=[];const score={getBoundingClientRect:()=>({top:scoreTop,bottom:scoreTop+scoreHeight,height:scoreHeight})},view={innerHeight:800,getComputedStyle:el=>el===score?{position:sticky?'sticky':'static'}:{overflowY:nested?'auto':'visible',scrollBehavior:smooth?'smooth':'auto'},scrollBy(options,d){scrollRequests.push(options);if(!smooth||options?.behavior==='instant')y+=typeof options==='object'?options.top:d}},doc={defaultView:view,getElementById:()=>score},container={ownerDocument:doc,scrollHeight:1000,clientHeight:400,scrollTop:0,getBoundingClientRect:()=>({top:40,bottom:440})};return{container,view,scrollRequests,get y(){return y}}}
 test('only a stuck, visible scoreboard reduces the readable height',()=>{for(const options of [{sticky:false},{scoreTop:30},{scoreHeight:0}])assert.equal(readableViewport(fixture(options).container).top,0);for(const height of [40,150,900]){const v=readableViewport(fixture({scoreHeight:height}).container);assert.equal(v.top,Math.min(height,800));assert.equal(v.height,800-v.top)}});
 test('nested surface is intersected and correction uses that surface',()=>{const f=fixture({nested:true,scoreHeight:100}),b=readableViewport(f.container);assert.deepEqual([b.top,b.bottom,b.height],[100,440,340]);correctReadableScroll(f.container,{getBoundingClientRect:()=>({top:70-f.container.scrollTop,bottom:200-f.container.scrollTop})});assert.equal(f.container.scrollTop,-30);assert.equal(f.y,0)});
@@ -69,4 +69,38 @@ test('the first Latest correction refreshes a newly stuck scoreboard before the 
  correctReadableScroll(container,target);
  assert.equal(properties.get('--composer-sticky-top'),'80px');assert.equal(target.getBoundingClientRect().top,composer.getBoundingClientRect().bottom);assert.deepEqual(scrolls,[{left:0,top:-180,behavior:'instant'}]);
  const position=y,count=writes.length;for(const fn of frames.values())fn();frames.clear();assert.equal(y,position);assert.equal(writes.length,count,'flushing deferred work must not move the offset after correction');layout.dispose();
+});
+
+test('visible fixed stream controls obstruct only their actual rectangle',()=>{
+ const controls={getBoundingClientRect:()=>({top:720,bottom:780,left:250,right:390})},view={innerWidth:400,innerHeight:800,getComputedStyle:e=>e===controls?{position:'fixed',display:'flex',visibility:'visible',opacity:'1'}:{overflowY:'visible'},scrollBy(){}},container={ownerDocument:{defaultView:view,getElementById:id=>id==='stream-primary-controls'?controls:null},scrollHeight:1000,clientHeight:1000,getBoundingClientRect:()=>({left:0,right:400,top:0,bottom:800})};
+ let bounds=readableViewport(container);assert.equal(bounds.occlusions.length,1);assert.equal(visibleMediaFraction({left:0,right:200,top:600,bottom:800},bounds),1);assert(visibleMediaFraction({left:200,right:390,top:600,bottom:800},bounds)<1);assert.equal(readableViewport(container,true,controls).occlusions.length,0);
+ view.getComputedStyle=e=>e===controls?{position:'fixed',display:'flex',visibility:'hidden',opacity:'1'}:{overflowY:'visible'};bounds=readableViewport(container);assert.equal(bounds.occlusions.length,0);
+});
+
+test('narrow viewport accounts for a wrapped stream control group without treating hidden controls as an obstacle',()=>{
+ let visible=true;const controls={getBoundingClientRect:()=>({top:530,bottom:630,left:8,right:312})},view={innerWidth:320,innerHeight:640,getComputedStyle:e=>e===controls?{position:'fixed',display:'flex',visibility:visible?'visible':'hidden',opacity:'1'}:{overflowY:'visible'},scrollBy(){}},container={ownerDocument:{defaultView:view,getElementById:id=>id==='stream-primary-controls'?controls:null},scrollHeight:1000,clientHeight:1000,getBoundingClientRect:()=>({left:0,right:320,top:0,bottom:900})};
+ let b=readableViewport(container);assert.deepEqual(b.occlusions,[{top:530,bottom:630,left:8,right:312}]);assert.equal(visibleMediaFraction({left:0,right:320,top:350,bottom:520},b),1);visible=false;b=readableViewport(container);assert.equal(b.occlusions.length,0);
+});
+
+test('flow fallback remains stable when its own height moves the composer',()=>{
+ const viewport={width:320,height:640,top:0,bottom:640},bar={width:246,height:58},composer={left:0,right:320,top:570,bottom:700};
+ assert.deepEqual(streamControlsPlacement(viewport,bar,composer),{flow:true,bottom:8});
+ assert.deepEqual(streamControlsPlacement(viewport,bar,{...composer,top:640,bottom:770},bar,70),{flow:true,bottom:8},'in-flow displacement cannot make the fixed collision disappear');
+ assert.deepEqual(streamControlsPlacement(viewport,bar,{left:0,right:50,top:507,bottom:710}),{flow:false,bottom:8},'a separate desktop sidebar does not move the controls');
+ assert.deepEqual(streamControlsPlacement(viewport,bar,{...composer,top:100,bottom:300},bar,70),{flow:false,bottom:8},'scrolling the composer well above the controls restores fixed mode');
+ assert.equal(streamControlsPlacement(viewport,{width:0,height:0},composer),undefined);
+});
+
+test('actual composer layout retains flow through reflow and restores fixed after scroll without moving focus',()=>{
+ let top=570,seq=0,writes=0;const frames=new Map(),props=new Map(),style={getPropertyValue:k=>props.get(k)||'',getPropertyPriority:()=>'',setProperty(k,v){props.set(k,v);writes++},removeProperty:k=>props.delete(k)},controls={style,dataset:{},getBoundingClientRect:()=>({left:66,right:312,top:574,bottom:632,width:246,height:58})},input={},composer={style,contains:x=>x===input,getBoundingClientRect:()=>({left:0,right:320,top,bottom:top+130,width:320,height:130})};
+ const view=new EventTarget();Object.assign(view,{innerWidth:320,innerHeight:640,scrollX:0,scrollY:0,requestAnimationFrame:fn=>{const id=++seq;frames.set(id,fn);return id},cancelAnimationFrame:id=>frames.delete(id),getComputedStyle:e=>e===composer?{position:'sticky',display:'block',visibility:'visible',opacity:'1'}:{position:'fixed'},scrollBy(){throw Error('unexpected scroll')}});const doc={defaultView:view,activeElement:input,getElementById:id=>id==='stream-primary-controls'?controls:null};composer.ownerDocument=doc;
+ const layout=createRoomComposerLayout(composer);assert.equal(controls.dataset.flow,'true');top=628;const first=writes;layout.update();assert.equal(writes,first);assert.equal(controls.dataset.flow,'true');assert.equal(doc.activeElement,input);
+ top=100;view.dispatchEvent(new Event('scroll'));for(const fn of frames.values())fn();frames.clear();assert.equal(controls.dataset.flow,undefined);assert.equal(doc.activeElement,input);layout.dispose();
+});
+
+test('stream controls respect an offset visual viewport bottom and visible-top fallback',()=>{
+ const viewport={width:320,height:640,top:100,bottom:400},bar={width:246,height:58};
+ assert.deepEqual(streamControlsPlacement(viewport,bar),{flow:false,bottom:248});
+ assert.deepEqual(streamControlsPlacement({...viewport,top:350},bar),{flow:true,bottom:248});
+ assert.deepEqual(streamControlsPlacement(viewport,bar,{left:0,right:320,top:350,bottom:500}),{flow:true,bottom:248});
 });

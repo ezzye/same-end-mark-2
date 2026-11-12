@@ -145,7 +145,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const show=(!editingIntent||persistentEditing())&&(container.ownerDocument?.activeElement===latest||!!newAbove.size);
     if(!show||!viewport){reset();return}
     latest.dataset.floating='true';delete latest.dataset.compact;latest.style?.setProperty?.('--latest-bottom','12px');latest.style?.removeProperty?.('--latest-left');latest.style?.removeProperty?.('--latest-transform');
-    const doc=container.ownerDocument,focused=doc?.activeElement,obstacles=[doc?.querySelector?.('#room-feed .composer'),doc?.getElementById?.('clip-player'),doc?.getElementById?.('clip-audio-player'),focused!==latest&&focused!==doc?.body&&focused!==doc?.documentElement?focused:undefined].filter((node):node is HTMLElement=>!!node);
+    const doc=container.ownerDocument,focused=doc?.activeElement,obstacles=[doc?.querySelector?.('#room-feed .composer'),doc?.getElementById?.('clip-player'),doc?.getElementById?.('clip-audio-player'),doc?.getElementById?.('stream-primary-controls'),focused!==latest&&focused!==doc?.body&&focused!==doc?.documentElement?focused:undefined].filter((node):node is HTMLElement=>!!node);
     const top=readableViewport(container,false,latest).top,initial=latest.getBoundingClientRect();
     const surrounding=doc?.body?.children?{root:doc.body,exclude:[container,latest]}:undefined;
     const measured=latestObstacles([...rows.values()].map(row=>row.element),obstacles,viewport,top,surrounding);

@@ -592,6 +592,11 @@ export function createProgrammePlayback(ctx: {
         },
         resumeVisual() { visualUserPaused = false; this.resume(); },
         backToLive() {
+            // A clip skip may already have started the saved-source return.
+            // Do not revoke that same in-flight grant and restart its native play.
+            if (ctx.preservedLive && intent === 'live' && !selection &&
+                (pending === 'live' || owner === 'live') && liveGrant && !lease && !visual.pending && !visual.playing &&
+                !unsafeVisual && !soundError && !sourceChangeBlocked && !transferInFlight && !orphanLeases.size) return;
             const cancelled = cancelPreparedVideo();
             if (cancelled === 'interrupted') return;
             if (cancelled === 'none') stopVisual();
