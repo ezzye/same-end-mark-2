@@ -65,6 +65,8 @@ type Peer = {
     round: number;
     attempts: number;
     nextRetry: number;
+    localRecoveries: number;
+    localRecovery?: {nextAt:number|null; generation:number; round:number; captureGeneration:number};
     lastPathReset: number;
     headReplyAt: number;
     headReplyTimer?: ReturnType<typeof setTimeout>;
@@ -230,6 +232,7 @@ export function createLiveAudioRoom(o: Options) {
             return; p.connected = state === 'connected'; if (p.connected) {
             p.attempts = 0;
             p.nextRetry = 0;
+            p.localRecoveries = 0; p.localRecovery = undefined;
         }
         else if (['failed', 'closed', 'disconnected'].includes(state) && p.hello) {
             p.nextRetry = now() + 3000;
@@ -412,9 +415,18 @@ export function createLiveAudioRoom(o: Options) {
         }
         return accepted;
     };
+    // A current queue expiry proves local non-delivery, unlike an ordinary RTC
+    // failure. Give it a small separate allowance, paced and coalesced per peer.
+    const deferLocalRecovery = (id:string, p:Peer) => {
+        if (!active() || peers.get(id) !== p || !p.hello || p.connected || p.localRecovery || p.localRecoveries >= 3) return;
+        const at = helloClock();
+        if (!active() || peers.get(id) !== p || p.connected) return;
+        p.localRecoveries++;
+        p.localRecovery = {nextAt: at === undefined ? null : at + HELLO_RETRY_MS, generation:p.generation, round:p.round, captureGeneration:generation};
+    };
     const attach = (id: string) => { if (!active() || !id || id === o.selfId || id.length > 256 || peers.size >= 7 && !peers.has(id))
         return false; if (!peers.has(id))
-        { peers.set(id, { hello: false, headRetries: new Map(), helloAttempt: 0, connected: false, generation: 0, round: 0, attempts: 0, nextRetry: 0, lastPathReset: -Infinity, headReplyAt: -Infinity, renditionReplies: {} }); subscriptions.add(id); } return sendHello(id, peers.get(id)!); };
+        { peers.set(id, { hello: false, headRetries: new Map(), helloAttempt: 0, connected: false, generation: 0, round: 0, attempts: 0, nextRetry: 0, localRecoveries: 0, lastPathReset: -Infinity, headReplyAt: -Infinity, renditionReplies: {} }); subscriptions.add(id); } return sendHello(id, peers.get(id)!); };
     const reconnect = (id: string) => {
         const p = peers.get(id);
         if (!active() || !p?.hello || p.attempts >= 3 || p.nextRetry > now())
@@ -488,6 +500,7 @@ export function createLiveAudioRoom(o: Options) {
             // Permit the current head to be offered again, retaining per-profile pacing.
             const p = peers.get(id);
             if (p?.hello) for (const state of Object.values(p.renditionReplies)) if (state) state.lastKey = '';
+            if (p?.hello && !p.connected) deferLocalRecovery(id, p);
             const accepted = attach(id);
             if (p?.hello && peers.get(id) === p) sendHeads(id);
             return accepted;
@@ -497,7 +510,9 @@ export function createLiveAudioRoom(o: Options) {
             const p = peers.get(id); if (!active() || !p) return;
             try { const m = JSON.parse(raw); if (m.type === 'live-audio-hello' && exact(m, ['type', 'version']) && m.version === 1) {
                 const at = helloClock(); p.helloRetry = {nextAt: at === undefined ? null : at + HELLO_RETRY_MS, generation: p.generation}; return;
-            } } catch { return; }
+            }
+            if (p.hello && m.version === 1 && m.round === p.round && ((m.type === 'live-audio-signal' && exact(m, ['type','version','round','signal'])) || ((m.type === 'live-audio-reset' || m.type === 'live-audio-reset-request') && exact(m, ['type','version','round'])))) { deferLocalRecovery(id, p); return; }
+            } catch { return; }
             deferHead(id, raw);
         },
         canSend(id: string, raw: string) { try {
@@ -749,6 +764,20 @@ export function createLiveAudioRoom(o: Options) {
                 // Reserve pacing before calling the queue, which can invoke observers.
                 retry.nextAt = retryTime + HELLO_RETRY_MS;
                 if (o.send(id, retry.raw) && p.headRetries.get(key) === retry) p.headRetries.delete(key);
+            }
+            const local = p.localRecovery, localTime = local ? helloClock() : undefined;
+            if (local && (local.generation !== p.generation || local.round !== p.round || local.captureGeneration !== generation || p.connected || !p.hello)) p.localRecovery = undefined;
+            else if (local && localTime !== undefined && active() && peers.get(id) === p) {
+                if (local.nextAt === null) local.nextAt = localTime + HELLO_RETRY_MS;
+                else if (localTime >= local.nextAt) {
+                    const wall = now();
+                    if (Number.isFinite(wall) && wall >= 0) {
+                        p.localRecovery = undefined;
+                        if (p.attempts >= 3) p.attempts = 0;
+                        p.nextRetry = 0;
+                        reconnect(id);
+                    }
+                }
             }
             if (active() && peers.get(id) === p && p.hello && !p.connected && p.nextRetry > 0 && p.nextRetry <= now()) reconnect(id);
         } },
