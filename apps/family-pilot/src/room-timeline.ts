@@ -3,7 +3,7 @@ import type {MatchUpdate} from './match-contract';
 import type {CommentaryEntry} from './commentary-room';
 import type {FeedEntry} from './room-feed';
 import type {TranscriptEntry} from './transcript-room';
-import {canAppendTranscript,type TranscriptPassage} from './transcript-passage';
+import {canAppendTranscript,completeTextEnd,passageComplete,type TranscriptPassage} from './transcript-passage';
 import type {ClipCard} from './clip-contract';
 import type {ClipReplay} from './clip-replay-contract';
 import {stillId,type ClipStillCard} from './clip-still-contract';
@@ -21,7 +21,7 @@ export type TimelineItem =
 
 /** Local discovery order only; the bounded source stores remain authoritative. */
 export function createRoomTimeline() {
-  let next = 0, transcriptSequence = 0;
+  let next = 0, transcriptSequence = 0, lastTranscriptId: string | undefined;
   const textKeys = new Map<FeedEntry,string>();
   const entries = new Map<string,TimelineItem>();
   // At most the same 200 IDs as the authoritative transcript store. Group keys
@@ -81,11 +81,23 @@ export function createRoomTimeline() {
     addTranscript(value:TranscriptEntry) {
       if(transcriptKeys.has(value.id))return false;
       while(transcriptKeys.size>=200)removeTranscript(transcriptKeys.keys().next().value!);
-      const last=[...entries.values()].at(-1);
-      const key=last?.type==='transcript'&&canAppendTranscript(last.value,value)?last.key:`transcript:${++transcriptSequence}`;
-      if(last?.type==='transcript'&&key===last.key)last.value.members.push(value);
-      else entries.set(key,{key,type:'transcript',value:{members:[value]}});
-      transcriptKeys.set(value.id,key);return true;
+      // Corrections can split a passage into new keys. Follow the last discovered
+      // signed excerpt through that split rather than keeping a stale group key.
+      const priorKey=lastTranscriptId?transcriptKeys.get(lastTranscriptId):undefined;
+      const last=[...entries.values()].at(-1), prior=priorKey?entries.get(priorKey):undefined;
+      const incomplete=prior?.type==='transcript'&&!passageComplete(prior.value);
+      // Compatible offsets can extend an unfinished phrase across feed events.
+      // Gaps and the missing capture identity remain explicit in the details.
+      const candidate=incomplete?prior:last;
+      const append=candidate?.type==='transcript'&&!candidate.value.uncertainStart&&canAppendTranscript(candidate.value,value);
+      const key=append?candidate!.key:`transcript:${++transcriptSequence}`;
+      if(append&&candidate?.type==='transcript'){
+        const previouslyVisible=!candidate.value.uncertainStart&&completeTextEnd(candidate.value.members.map(x=>x.text).join(' '))>0;
+        candidate.value.members.push(value);
+        if(!previouslyVisible&&completeTextEnd(candidate.value.members.map(x=>x.text).join(' '))>0){entries.delete(key);entries.set(key,candidate)}
+      }
+      else entries.set(key,{key,type:'transcript',value:{members:[value],...(incomplete&&prior?.type==='transcript'&&prior.value.members[0].roomId===value.roomId&&prior.value.members[0].sourceKey===value.sourceKey?{uncertainStart:true}:{})}});
+      lastTranscriptId=value.id;transcriptKeys.set(value.id,key);return true;
     },
     addCommentary(value:CommentaryEntry) {const key=`commentary:${value.id}`;if(entries.has(key))return false;entries.set(key,{key,type:'commentary',value});return true;},
     reconcile(text:readonly FeedEntry[], clips:readonly ClipCard[], transcripts:readonly TranscriptEntry[] = [], commentary:readonly CommentaryEntry[] = [], match:readonly MatchUpdate[] = [], replays:readonly ClipReplay[] = [], images:readonly ClipStillCard[] = [], audio:readonly ClipAudioAssetCard[] = []) {
@@ -122,6 +134,7 @@ export function createRoomTimeline() {
         if(item.type!=='transcript'||item.value.members.length<2){rebuilt.push(item);continue}
         const groups:TranscriptPassage[]=[];
         for(const member of item.value.members){const current=groups.at(-1);if(current&&canAppendTranscript(current,member))current.members.push(member);else groups.push({members:[member]})}
+        if(item.value.uncertainStart)groups[0].uncertainStart=true;
         item.value=groups[0];rebuilt.push(item);
         for(const group of groups.slice(1)){
           const key=`transcript:${++transcriptSequence}`;rebuilt.push({key,type:'transcript',value:group});
@@ -131,6 +144,6 @@ export function createRoomTimeline() {
       entries.clear();for(const item of rebuilt)entries.set(item.key,item);
       return rebuilt;
     },
-    clear() { entries.clear();textKeys.clear();transcriptKeys.clear();transcriptSequence=0;next=0; },
+    clear() { entries.clear();textKeys.clear();transcriptKeys.clear();transcriptSequence=0;lastTranscriptId=undefined;next=0; },
   };
 }

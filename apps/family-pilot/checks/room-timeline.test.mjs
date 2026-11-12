@@ -6,7 +6,7 @@ test('local accepted order separates peers with identical wire IDs and clip keys
 test('eviction and expiry prune local ordering; clear prevents cross-room history',()=>{const m=createRoomTimeline(),a=text('a'),b=text('b'),c=clip('c');m.addText(a);m.addClip(c);m.addText(b);assert.deepEqual(m.reconcile([b],[]).map(x=>x.value),[b]);m.clear();assert.deepEqual(m.reconcile([],[]),[]);const n=text('new');m.addText(n);assert.deepEqual(m.reconcile([n],[]).map(x=>x.value),[n])});
 test('feed insertion fires only for accepted text, including same UUID from different peers',()=>{const accepted=[],feed=createRoomFeed(()=>true,()=>{},()=>1000,e=>accepted.push(e)),id='12345678-1234-1234-1234-123456789abc',message=JSON.stringify({type:'text',id,name:'',text:'hello'});feed.receive('p1','viewer',message);feed.receive('p1','viewer',message);feed.receive('p2','viewer',message);feed.receive('p1','viewer',JSON.stringify({type:'ack',id}));assert.equal(accepted.length,2);assert.equal(feed.entries.length,2);assert.notEqual(accepted[0],accepted[1])});
 test('feed limit emits 201 insertions but retains only newest 200',()=>{let now=0;const accepted=[],feed=createRoomFeed(()=>true,()=>{},()=>{now+=1000;return now},e=>accepted.push(e));for(let i=0;i<201;i++){const id=`00000000-0000-0000-0000-${String(i).padStart(12,'0')}`;feed.receive('p','viewer',JSON.stringify({type:'text',id,name:'',text:'hello'}))}assert.equal(accepted.length,201);assert.equal(feed.entries.length,200);assert.equal(feed.entries.includes(accepted[0]),false)});
-class Node {constructor(tag='div'){this.tag=tag;this.children=[];this.parent=null;this.dataset={};this.attrs={};this.textContent='';this.style={};this.scrollTop=0;this.clientHeight=80;this._listeners={};}append(...nodes){for(const n of nodes){n.remove();n.parent=this;this.children.push(n)}}insertBefore(node,ref){node.remove();const index=this.children.indexOf(ref);if(index<0)return this.append(node);node.parent=this;this.children.splice(index,0,node)}get parentElement(){return this.parent}remove(){if(this.parent){this.parent.children=this.parent.children.filter(x=>x!==this);this.parent=null}}setAttribute(k,v){this.attrs[k]=v}getAttribute(k){return this.attrs[k]??null}removeAttribute(k){delete this.attrs[k]}addEventListener(k,fn){this._listeners[k]=fn}click(){this._listeners.click?.()}focus(){document.activeElement=this}contains(n){return n===this||this.children.some(x=>x.contains(n))}get isConnected(){return this.tag==='ol'||!!this.parent}get scrollHeight(){return this.children.length*40}getBoundingClientRect(){if(this.tag==='ol')return {top:0,bottom:80,height:80};const root=this.parent;if(root?.tag==='ol'){const top=root.children.indexOf(this)*40-root.scrollTop;return {top,bottom:top+40,height:40}}return {top:0,bottom:0,left:0,right:0,width:0,height:0}}}
+class Node {constructor(tag='div'){this.tag=tag;this.children=[];this.parent=null;this.dataset={};this.attrs={};this.textContent='';this.style={};this.scrollTop=0;this.clientHeight=80;this._listeners={};}append(...nodes){for(const n of nodes){n.remove();n.parent=this;this.children.push(n)}}replaceChildren(...nodes){for(const child of [...this.children])child.remove();this.append(...nodes)}insertBefore(node,ref){node.remove();const index=this.children.indexOf(ref);if(index<0)return this.append(node);node.parent=this;this.children.splice(index,0,node)}get parentElement(){return this.parent}remove(){if(this.parent){this.parent.children=this.parent.children.filter(x=>x!==this);this.parent=null}}setAttribute(k,v){this.attrs[k]=v}getAttribute(k){return this.attrs[k]??null}removeAttribute(k){delete this.attrs[k]}addEventListener(k,fn){this._listeners[k]=fn}click(){this._listeners.click?.()}focus(){document.activeElement=this}contains(n){return n===this||this.children.some(x=>x.contains(n))}get isConnected(){return this.tag==='ol'||!!this.parent}get scrollHeight(){return this.children.length*40}getBoundingClientRect(){if(this.tag==='ol')return {top:0,bottom:80,height:80};const root=this.parent;if(root?.tag==='ol'){const top=root.children.indexOf(this)*40-root.scrollTop;return {top,bottom:top+40,height:40}}return {top:0,bottom:0,left:0,right:0,width:0,height:0}}}
 function find(node,predicate){if(predicate(node))return node;for(const child of node.children){const found=find(child,predicate);if(found)return found}}
 const action=(node,name)=>find(node,n=>n.dataset.action===name);
 const rowOf=(container,type,id)=>container.children.find(row=>row.dataset.entryType===type&&(id===undefined||row.dataset.clipId===id||row.dataset.parentClipId===id));
@@ -81,13 +81,13 @@ test('two versions of a clip picture are separate timeline cards and expire with
  rows=model.reconcile([],[{...parent,manifest:{sha256:'b'}}],[],[],[],[],[first,second]);assert.equal(rows.filter(x=>x.type==='image').length,0);
 });
 
-const transcript=(id,startMs,endMs,extra={})=>({type:'automatic-transcript',version:'semk2-transcript/1',id,roomId:'room',sourceKey:'source',startMs,endMs,text:'Excerpt '+id,revision:0,signature:'signed',...extra});
+const transcript=(id,startMs,endMs,extra={})=>({type:'automatic-transcript',version:'semk2-transcript/1',id,roomId:'room',sourceKey:'source',startMs,endMs,text:'Excerpt '+id+'.',revision:0,signature:'signed',...extra});
 test('interleaved cards keep discovery order and existing transcript controls, focus and correction identity',()=>{
  const f=viewFixture(),m=createRoomTimeline(),calls=[],a=transcript('a',0,10000),b=transcript('b',10500,20000),chat=text('chat'),video=clip('video');
  globalThis.window={prompt:()=>'<corrected literal>'};const view=createTimelineView(f.container,f.announcement,f.latest,()=>f.status,()=>{},(id,value)=>calls.push([id,value]),()=>true);
  m.addTranscript(a);m.addClip(video);view.render(m.reconcile([],[video],[a]));const row=rowOf(f.container,'transcript'),videoRow=rowOf(f.container,'clip'),member=find(row,n=>n.dataset.transcriptId==='a'),button=action(member,'correct-transcript');button.focus();
- m.addText(chat);m.addTranscript(b);view.render(m.reconcile([chat],[video],[a,b]));assert.equal(f.container.children[3],row);assert.equal(f.container.children[2],videoRow);assert.equal(find(row,n=>n.dataset.transcriptId==='a'),member);assert.equal(document.activeElement,button);assert(!find(row,n=>n.dataset.transcriptId==='b'));assert(find(f.container.children[0],n=>n.dataset.transcriptId==='b'));assert.deepEqual(f.container.children.map(node=>node.dataset.entryType),['transcript','text','clip','transcript']);assert.deepEqual(m.reconcile([chat],[video],[a,b]).map(item=>item.type),['transcript','clip','text','transcript']);assert.match(row.children[0].children[1].textContent,/automatic transcript; may mishear or be incomplete; offsets can restart/);
- button.click();assert.deepEqual(calls,[['a','<corrected literal>']]);const revised={...a,revision:1,text:'<corrected literal>'};view.render(m.reconcile([chat],[video],[revised,b]));assert.equal(find(row,n=>n.dataset.transcriptId==='a'),member);assert.match(find(member,n=>n.tag==='p').textContent,/<corrected literal>/);assert.match(find(member,n=>n.tag==='strong').textContent,/corrected by host/);assert.equal(document.activeElement,button);
+ m.addText(chat);m.addTranscript(b);view.render(m.reconcile([chat],[video],[a,b]));assert.equal(f.container.children[3],row);assert.equal(f.container.children[2],videoRow);assert.equal(find(row,n=>n.dataset.transcriptId==='a'),member);assert.equal(document.activeElement,button);assert(!find(row,n=>n.dataset.transcriptId==='b'));assert(find(f.container.children[0],n=>n.dataset.transcriptId==='b'));assert.deepEqual(f.container.children.map(node=>node.dataset.entryType),['transcript','text','clip','transcript']);assert.deepEqual(m.reconcile([chat],[video],[a,b]).map(item=>item.type),['transcript','clip','text','transcript']);assert.match(row.children[0].children[1].textContent,/Automatic transcript · may mishear/);
+ button.click();assert.deepEqual(calls,[['a','<corrected literal>']]);const revised={...a,revision:1,text:'<corrected literal>.'};view.render(m.reconcile([chat],[video],[revised,b]));assert.equal(find(row,n=>n.dataset.transcriptId==='a'),member);assert.match(find(member,n=>n.tag==='p').textContent,/<corrected literal>/);assert.match(find(member,n=>n.tag==='strong').textContent,/corrected by host/);assert.equal(document.activeElement,button);
 });
 test('passage pruning keeps at most 200 signed references and does not replace surviving group rows',()=>{
  const m=createRoomTimeline(),all=Array.from({length:205},(_,i)=>transcript(String(i),i*1000,(i+1)*1000));for(const e of all)m.addTranscript(e);const rows=m.reconcile([],[],all);const members=rows.filter(r=>r.type==='transcript').flatMap(r=>r.value.members);assert.equal(members.length,200);assert.deepEqual(members.map(e=>e.id),all.slice(5).map(e=>e.id));assert(rows.every(r=>r.type!=='transcript'||r.value.members.length<=4));
@@ -144,7 +144,7 @@ test('director counts only signed transcript words and verifies the live decoded
   const f=viewFixture();
   const viewport={innerHeight:844,scrollY:0,getComputedStyle:()=>({overflowY:'visible',display:'block',visibility:'visible',opacity:'1'}),addEventListener(){}};
   f.container.ownerDocument={defaultView:viewport};f.container.closest=()=>null;
-  const words=Array.from({length:60},(_,i)=>`word${i}`),members=Array.from({length:4},(_,i)=>({id:`t${i}`,text:words.slice(i*15,i*15+15).join(' '),startMs:i*10000,endMs:i*10000+5000,signature:`sig${i}`,revision:0}));
+  const words=Array.from({length:60},(_,i)=>`word${i}`),members=Array.from({length:4},(_,i)=>({id:`t${i}`,text:words.slice(i*15,i*15+15).join(' ')+(i===3?'.':''),startMs:i*10000,endMs:i*10000+5000,signature:`sig${i}`,revision:0}));
   const item={key:'passage',type:'transcript',value:{members}};f.view.render([item]);
   const candidate=f.view.directorCandidates().find(c=>c.key==='passage');assert.equal(candidate.words,60);assert(candidate.readable);
   const buttons=[];const collect=n=>{if(n.dataset.action==='correct-transcript')buttons.push(n);n.children.forEach(collect)};collect(f.container);assert.equal(buttons.length,4);assert(buttons.every(button=>button.hidden));
@@ -173,16 +173,16 @@ test('generated caption is normalized across video, audio, replay and accessible
 test('review disclosure preserves words and keyed focus; director counts only safe members',()=>{
  const oldRect=Node.prototype.getBoundingClientRect;Node.prototype.getBoundingClientRect=()=>({top:0,bottom:200,height:200,width:300});
  try{const f=viewFixture();f.container.ownerDocument={defaultView:{innerHeight:844,scrollY:0,getComputedStyle:()=>({overflowY:'visible',display:'block',visibility:'visible',opacity:'1'}),addEventListener(){}}};f.container.closest=()=>null;
- const bad={id:'bad',text:'unchanged repeated words',startMs:0,endMs:100,signature:'a',revision:0,version:'semk2-transcript/2',concern:'repetitive-speech'},good={id:'good',text:'A safe phrase',startMs:100,endMs:200,signature:'b',revision:0};const item={key:'p',type:'transcript',value:{members:[bad,good]}};f.view.render([item]);
+ const bad={id:'bad',text:'unchanged repeated words.',startMs:0,endMs:100,signature:'a',revision:0,version:'semk2-transcript/2',concern:'repetitive-speech'},good={id:'good',text:'A safe phrase.',startMs:100,endMs:200,signature:'b',revision:0};const item={key:'p',type:'transcript',value:{members:[bad,good]}};f.view.render([item]);
  const disclosure=find(f.container,n=>n.dataset.speechReview!==undefined),button=action(f.container,'correct-transcript');assert(disclosure&&!disclosure.hidden);assert(find(disclosure,n=>n.textContent===bad.text));assert.equal(button.textContent,'Edit or confirm words');disclosure.open=true;button.focus();f.view.render([item]);assert.equal(document.activeElement,button);assert.equal(disclosure.open,true);assert.equal(f.view.directorCandidates()[0].words,3);
  f.view.render([{...item,value:{members:[bad]}}]);assert.equal(f.view.directorCandidates().length,0);
  }finally{Node.prototype.getBoundingClientRect=oldRect}
 });
 test('peer confirmation moves focused disclosure to the surviving transcript without scrolling',()=>{
- const f=viewFixture(),bad={id:'bad',text:'Original words',startMs:0,endMs:100,signature:'a',revision:0,version:'semk2-transcript/2',concern:'repetitive-speech'};const item={key:'p',type:'transcript',value:{members:[bad]}};
+ const f=viewFixture(),bad={id:'bad',text:'Original words.',startMs:0,endMs:100,signature:'a',revision:0,version:'semk2-transcript/2',concern:'repetitive-speech'};const item={key:'p',type:'transcript',value:{members:[bad]}};
  f.view.render([item]);const disclosure=find(f.container,n=>n.dataset.speechReview!==undefined),summary=disclosure.children[0];disclosure.open=true;summary.focus();f.container.scrollTop=40;
  const corrected={...bad,version:'semk2-transcript/1',revision:1,signature:'b'};delete corrected.concern;f.view.render([{...item,value:{members:[corrected]}}]);
- const timing=find(f.container,n=>n.tag==='summary'&&n.textContent==='Audio excerpt timing');assert(timing);assert.equal(!!timing.parentElement.open,false);assert.match(timing.parentElement.children[1].textContent,/Audio 0.0–0.1s/);assert.equal(disclosure.hidden,true);assert.equal(document.activeElement.tag,'strong');assert.notEqual(document.activeElement.parentElement,timing.parentElement);assert.match(document.activeElement.textContent,/corrected by host/);assert.equal(f.container.scrollTop,40);assert.equal(find(f.container,n=>n.tag==='p'&&n.textContent===bad.text).parentElement,disclosure.parentElement);
+ const timing=find(f.container,n=>n.tag==='summary'&&n.textContent==='Audio excerpt timing');assert(timing);assert.equal(!!timing.parentElement.open,false);assert.match(timing.parentElement.children[1].textContent,/Audio 0.0–0.1s/);assert.equal(disclosure.hidden,true);assert.equal(document.activeElement.tag,'strong');assert.notEqual(document.activeElement.parentElement,timing.parentElement);assert.match(document.activeElement.textContent,/corrected by host/);assert.equal(f.container.scrollTop,40);assert.equal(find(disclosure.parentElement,n=>n.tag==='p'&&n.textContent===bad.text).parentElement,disclosure.parentElement);
 });
 
 
@@ -461,7 +461,7 @@ test('image row reveals only its actual decoded image and retains its keyed node
  const row=rowOf(f.container,'image'),image=find(row,n=>n.tag==='img');assert.equal(image.loading,'eager');assert.equal(row.hidden,true);assert.equal(image.getAttribute('src'),'blob:image');image.complete=true;image.naturalWidth=640;image._listeners.load();await Promise.resolve();assert.equal(row.hidden,false);assert.equal(rowOf(f.container,'image'),row);image.naturalWidth=0;image._listeners.error();await Promise.resolve();assert.equal(row.hidden,true);
 });
 test('uncertain transcript words remain visible and clearly labelled; blank shells hide',()=>{
- const f=viewFixture(),bad={id:'bad',text:'uncertain words preserved',startMs:0,endMs:100,signature:'a',revision:0,version:'semk2-transcript/2',concern:'repetitive-speech'},good={id:'good',text:'A complete clear phrase',startMs:100,endMs:200,signature:'b',revision:0},item={key:'passage',type:'transcript',value:{members:[bad]}};f.view.setMediaUsability(()=>false);f.view.render([item]);const row=rowOf(f.container,'transcript'),review=find(row,n=>n.dataset.speechReview!==undefined);assert.equal(row.hidden,false);assert.equal(review.open,true);assert(find(row,n=>n.textContent===bad.text));assert.match(review.children[0].textContent,/may be inaccurate/);review.open=false;f.view.render([item]);assert.equal(review.open,false,'intentional disclosure choice survives rerender');f.view.render([{...item,value:{members:[bad,good]}}]);assert(find(row,n=>n.textContent===bad.text));assert(find(row,n=>n.textContent===good.text));f.view.render([{...item,value:{members:[{...bad,text:'   ',concern:undefined}]}}]);assert.equal(row.hidden,true);
+ const f=viewFixture(),bad={id:'bad',text:'uncertain words preserved.',startMs:0,endMs:100,signature:'a',revision:0,version:'semk2-transcript/2',concern:'repetitive-speech'},good={id:'good',text:'A complete clear phrase.',startMs:100,endMs:200,signature:'b',revision:0},item={key:'passage',type:'transcript',value:{members:[bad]}};f.view.setMediaUsability(()=>false);f.view.render([item]);const row=rowOf(f.container,'transcript'),review=find(row,n=>n.dataset.speechReview!==undefined);assert.equal(row.hidden,false);assert.equal(review.open,true);assert(find(row,n=>n.textContent===bad.text));assert.match(review.children[0].textContent,/may be inaccurate/);review.open=false;f.view.render([item]);assert.equal(review.open,false,'intentional disclosure choice survives rerender');f.view.render([{...item,value:{members:[bad,good]}}]);assert(find(row,n=>n.textContent===bad.text));assert(find(row,n=>n.textContent===good.text));f.view.render([{...item,value:{members:[{...bad,text:'   ',concern:undefined}]}}]);assert.equal(rowOf(f.container,'transcript'),undefined);
 });
 test('audio availability is not readiness, while its attached target survives later canplay',()=>{
  globalThis.document={activeElement:null,createElement:tag=>new Node(tag)};const container=new Node('ol'),parent={...clip('audio-parent'),manifest:{sha256:'a'},expiresAtMs:Date.now()+60000},asset=audioAsset('audio-parent');let ready=false;const view=createTimelineView(container,new Node(),new Node('button'),()=>({available:1,local:true,busy:false}),()=>{},undefined,undefined,undefined,undefined,undefined,undefined,undefined,{audioState:()=>({parent,available:1,local:true,busy:false}),playAudio:()=>{}});view.setMediaUsability((kind,id)=>kind==='audio'&&id==='audio-parent'&&ready);const model=createRoomTimeline();model.addClip(parent);model.addAudio(asset);const items=model.reconcile([],[parent],[],[],[],[],[],[asset]);view.render(items);const row=rowOf(container,'audio'),target=view.audioMediaTarget('audio-parent');assert(row.hidden&&target&&row.contains(target));ready=true;view.render(items);assert.equal(row.hidden,false);assert.equal(view.audioMediaTarget('audio-parent'),target);
@@ -485,4 +485,83 @@ test('feed visibility reflow is owned but a pending reader scroll is never adopt
  const item={key:'text:a',type:'text',value:text('a','visible')};view.setMediaUsability(()=>true);view.render([item]);const row=view.directorTarget(item.key);let hidden=row.hidden;Object.defineProperty(row,'hidden',{configurable:true,get:()=>hidden,set(value){const changed=hidden!==value;hidden=value;if(changed&&value)viewport.scrollY=20}});
  view.render([{...item,value:text('a','')}]);assert.equal(viewport.scrollY,20);assert.equal(intent.observe({windowY:20,timelineY:0},{window:director.ownsWindow(),timeline:director.ownsElement()}),false,'visibility reflow belongs to render');for(const listener of listeners)listener();
  viewport.scrollY=40;view.render([{...item,value:text('a','')}]);assert.equal(intent.observe({windowY:40,timelineY:0},{window:director.ownsWindow(),timeline:director.ownsElement()}),true,'an unobserved user movement remains unowned');
+});
+
+test('a sentence spanning chat is one chronological visible passage, with chat retained',()=>{
+ const m=createRoomTimeline(),f=viewFixture(),chat=text('chat','Hello');
+ const a=transcript('a',0,1000,{text:'He passes the ball to'}),b=transcript('b',1000,2000,{text:'the striker.'});
+ m.addTranscript(a);f.view.render(m.reconcile([],[],[a]));
+ assert.equal(f.container.children.filter(n=>n.dataset.entryType==='transcript'&&!n.hidden).length,0,'unfinished phrase is not a feed card');
+ m.addText(chat);m.addTranscript(b);f.view.render(m.reconcile([chat],[],[a,b]));
+ const rows=f.container.children.filter(n=>n.dataset.entryType==='transcript'&&!n.hidden);assert.equal(rows.length,1);
+ const prose=rows[0].children[1].children[0].textContent;
+ assert.equal(prose,'He passes the ball to the striker.');assert(rowOf(f.container,'text'));assert.equal(f.container.children[0],rows[0],'completed passage is the latest event');
+});
+
+test('six adjacent sentence fragments survive the four-member boundary and a correction',()=>{
+ const m=createRoomTimeline(),f=viewFixture(),fragments=['One','two','three','four','five','six.'].map((v,i)=>transcript(String(i),i*1000,(i+1)*1000,{text:v}));
+ for(let i=0;i<fragments.length;i++){m.addTranscript(fragments[i]);f.view.render(m.reconcile([],[],fragments.slice(0,i+1)));}
+ let row=rowOf(f.container,'transcript');assert(row&&!row.hidden);let items=m.reconcile([],[],fragments);assert.equal(items.filter(x=>x.type==='transcript').length,1);assert.deepEqual(items[0].value.members.map(x=>x.text),fragments.map(x=>x.text));
+ const corrected=fragments.map((v,i)=>i===1?{...v,text:'TWO',revision:1,signature:'revised'}:v);f.view.render(m.reconcile([],[],corrected));assert.equal(rowOf(f.container,'transcript'),row);assert.equal(find(row,n=>n.dataset.transcriptId==='1').children.find(n=>n.tag==='p').textContent,'TWO');
+});
+test('an incomplete sentence is not joined across a gap or shown as a dangling ending',()=>{
+ const m=createRoomTimeline(),f=viewFixture(),a=transcript('a',0,1000,{text:'The pass to'}),b=transcript('b',12001,13001,{text:'the striker.'}),c=transcript('c',13001,14001,{text:'Another chance.'});
+ for(const t of [a,b,c])m.addTranscript(t);const items=m.reconcile([],[],[a,b,c]);f.view.render(items);
+ const shown=f.container.children.filter(n=>n.dataset.entryType==='transcript'&&!n.hidden);assert.equal(shown.length,1);assert(find(shown[0],n=>n.dataset.transcriptId==='c'));assert(!find(shown[0],n=>n.dataset.transcriptId==='b'));
+});
+
+test('a correction removing the only sentence ending returns the card to pending',()=>{
+ const m=createRoomTimeline(),f=viewFixture(),a=transcript('a',0,1000,{text:'A finished sentence.'});m.addTranscript(a);f.view.render(m.reconcile([],[],[a]));assert(rowOf(f.container,'transcript'));
+ const changed={...a,revision:1,text:'A sentence awaiting',signature:'revised'};f.view.render(m.reconcile([],[],[changed]));assert.equal(rowOf(f.container,'transcript'),undefined);
+});
+
+test('one optional pending disclosure retains exact unfinished words and correction identity',()=>{
+ const m=createRoomTimeline(),f=viewFixture(),pending=new Node('details'),content=new Node('div');let requested;pending.append(content);
+ document.getElementById=id=>id==='transcript-pending'?pending:id==='transcript-pending-content'?content:null;f.container.ownerDocument=document;
+ globalThis.window={prompt:(_label,text)=>{requested=text;return 'Corrected sentence.'}};
+ const edits=[],view=createTimelineView(f.container,f.announcement,f.latest,()=>f.status,()=>{},(id,value)=>edits.push([id,value]),()=>true);
+ const a=transcript('a',0,1000,{text:'Finished. Beginning'});m.addTranscript(a);view.render(m.reconcile([],[],[a]));
+ assert.equal(pending.hidden,false);assert.equal(find(content,n=>n.tag==='p').textContent,'Beginning');action(content,'correct-transcript').click();assert.equal(requested,a.text);assert.deepEqual(edits,[['a','Corrected sentence.']]);
+ const b=transcript('b',1000,2000,{text:'continued.'});m.addTranscript(b);view.render(m.reconcile([],[],[a,b]));assert.equal(pending.hidden,true);assert.equal(content.children.length,0);
+});
+
+test('a short audio gap is shown in details while related speech stays in one passage',()=>{
+ const m=createRoomTimeline(),f=viewFixture(),a=transcript('a',0,1000,{text:'The pass to'}),b=transcript('b',2500,3500,{text:'the striker.'});m.addTranscript(a);m.addTranscript(b);f.view.render(m.reconcile([],[],[a,b]));
+ const row=rowOf(f.container,'transcript');assert.equal(row.children[1].children[0].textContent,'The pass to the striker.');const part=find(row,n=>n.dataset.transcriptId==='b');assert.equal(find(part,n=>n.className==='transcript-gap').textContent,'No excerpt for ~1.5s');
+});
+
+test('main-card correction prompts with the latest full signed excerpt including pending suffix',()=>{
+ const m=createRoomTimeline(),f=viewFixture(),seen=[],edits=[];
+ globalThis.window={prompt:(_label,value)=>{seen.push(value);return value}};
+ const view=createTimelineView(f.container,f.announcement,f.latest,()=>f.status,()=>{},(id,value)=>edits.push([id,value]),()=>true);
+ const original=transcript('a',0,1000,{text:'Finished. Beginning'});m.addTranscript(original);view.render(m.reconcile([],[],[original]));
+ const row=rowOf(f.container,'transcript'),button=action(row,'correct-transcript');assert.equal(row.children[1].children[0].textContent,'Finished.');button.click();
+ const corrected={...original,text:'Revised. More words',revision:1,signature:'revision'};view.render(m.reconcile([],[],[corrected]));button.click();
+ assert.deepEqual(seen,['Finished. Beginning','Revised. More words']);assert.deepEqual(edits,[['a','Finished. Beginning'],['a','Revised. More words']]);
+});
+test('repetitive transcript shows its specific warning next to prose and preserves disclosure intent',()=>{
+ const f=viewFixture(),bad={id:'bad',text:'Repeated repeated words.',startMs:0,endMs:100,signature:'a',revision:0,version:'semk2-transcript/2',concern:'repetitive-speech'},item={key:'p',type:'transcript',value:{members:[bad]}};
+ f.view.render([item]);const row=rowOf(f.container,'transcript'),prose=row.children[1].children[0],details=row.children[1].children[1];
+ assert.equal(prose.textContent,bad.text);assert.match(row.children[0].children[1].textContent,/repetitive words need review/);assert.equal(details.open,true);assert.match(find(details,n=>n.dataset.speechReview!==undefined).children[0].textContent,/may be inaccurate/);
+ details.open=false;f.view.render([item]);assert.equal(details.open,false);assert.equal(prose.textContent,bad.text);
+});
+
+test('a correction-split pending tail still receives its continuation across chat',()=>{
+ const model=createRoomTimeline(),f=viewFixture();
+ const entries=['One','two','three','four','The pass to'].map((body,i)=>
+  transcript(`split-${i}`,i*1000,(i+1)*1000,{text:body}));
+ for(const entry of entries)model.addTranscript(entry);
+ f.view.render(model.reconcile([],[],entries));
+ assert.equal(rowOf(f.container,'transcript'),undefined);
+ const corrected=entries.map((entry,i)=>i===3?{...entry,text:'four.',revision:1,signature:'corrected'}:entry);
+ f.view.render(model.reconcile([],[],corrected));
+ const chat=text('split-chat','What a pass!');model.addText(chat);
+ const ending=transcript('split-ending',5000,6000,{text:'the striker.'});model.addTranscript(ending);
+ const items=model.reconcile([chat],[],[...corrected,ending]);f.view.render(items);
+ const tail=items.find(item=>item.type==='transcript'&&item.value.members.some(entry=>entry.id==='split-4'));
+ assert.deepEqual(tail.value.members.map(entry=>entry.id),['split-4','split-ending']);
+ const prose=f.container.children.filter(node=>node.dataset.entryType==='transcript')
+  .map(row=>row.children[1].children[0].textContent);
+ assert.deepEqual(prose,['The pass to the striker.','One two three four.']);
+ assert.equal(f.container.children[1].dataset.entryType,'text');
 });
