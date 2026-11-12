@@ -1,5 +1,5 @@
 /** Bounded, local-only diagnostics for the controlled clip comparison. */
-type Stage = 'selected' | 'admitted' | 'progress' | 'completed' | 'accepted' | 'settled' | 'invalid' | 'queue-snapshot';
+type Stage = 'selected' | 'admitted' | 'progress' | 'remote-progress' | 'completed' | 'accepted' | 'settled' | 'invalid' | 'queue-snapshot';
 type Entry = {stage: Stage; atMs: number; clip: number; object?: number; value?: number};
 export function createClipComparisonObserver(now: () => number = () => performance.now()) {
   let enabled = false, generation = 0, overflow = false, nextObject = 0, lastAt = 0;
@@ -23,7 +23,7 @@ export function createClipComparisonObserver(now: () => number = () => performan
     clip(id: string) {
       if (!enabled) return undefined;
       const fence = generation;
-      return (stage: 'selected' | 'admitted' | 'progress' | 'completed', value?: number) => {
+      return (stage: 'selected' | 'admitted' | 'progress' | 'remote-progress' | 'completed', value?: number) => {
         if (enabled && generation === fence) record(id, stage, value);
       };
     },

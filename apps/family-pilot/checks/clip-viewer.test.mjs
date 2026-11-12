@@ -422,6 +422,19 @@ test('card expiry and explicit skip still end an adopted ordinary transfer',asyn
 test('comparison observes real selection, admission, verified progress and completion without controlling playback',async()=>{
  const stages=[];const h=setup(1,undefined,{comparison:id=>(stage,value)=>{stages.push({id,stage,value});if(stage==='admitted')throw Error('diagnostic failure')}});
  try{h.download=async(id,_signal,progress)=>{progress({clipId:id,totalBytes:1024,verifiedBytes:256,source:'peer',remoteVerifiedBytes:256});return [Uint8Array.of(1)]};h.viewer.start('highlights');await tick();await tick();
-  assert.deepEqual(stages.map(x=>x.stage),['selected','admitted','progress','completed']);assert.equal(stages[2].value,256);assert.equal(h.created.length,1);
+  assert.deepEqual(stages.map(x=>x.stage),['selected','admitted','progress','remote-progress','completed']);assert.equal(stages[2].value,256);assert.equal(stages[3].value,256);assert.equal(h.created.length,1);
  }finally{h.close()}
+});
+
+test('remote comparison bytes require current validated remote progress',async()=>{
+ const stages=[],d=deferred();const h=setup(1,undefined,{comparison:id=>(stage,value)=>stages.push({id,stage,value})});let report;
+ try{h.download=(_id,_signal,progress)=>{report=progress;return d.promise};h.viewer.start('highlights');await tick();
+  report({clipId:'c0',totalBytes:1024,verifiedBytes:100,source:'local',remoteVerifiedBytes:100});
+  report({clipId:'c0',totalBytes:1024,verifiedBytes:200,source:'peer',remoteVerifiedBytes:201});
+  report({clipId:'c0',totalBytes:1024,verifiedBytes:300,source:'peer',remoteVerifiedBytes:180});
+  report({clipId:'c0',totalBytes:1024,verifiedBytes:400,source:'peer',remoteVerifiedBytes:180});
+  assert.deepEqual(stages.filter(x=>x.stage==='remote-progress').map(x=>x.value),[180]);
+  h.viewer.stop();report({clipId:'c0',totalBytes:1024,verifiedBytes:500,source:'peer',remoteVerifiedBytes:300});d.resolve([Uint8Array.of(1)]);await tick();
+  assert.deepEqual(stages.filter(x=>x.stage==='remote-progress').map(x=>x.value),[180]);
+ }finally{d.resolve([Uint8Array.of(1)]);h.close()}
 });
