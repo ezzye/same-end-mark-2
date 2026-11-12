@@ -28,6 +28,10 @@ mechanism is verified; it is not a proven diagnosis of the reported session.
   Keep transfer details outside the content feed. Suppress the decorative waiting
   programme panel when there is no usable media; preserve actionable source-change
   choices and ordinary playback/permission controls.
+- Make the native hidden state win over author layout rules, and let the actual
+  video reserve its own layout space. A hidden property in a DOM fixture does not
+  prove rendered invisibility; qualify computed styles and video/control geometry
+  in the browser rather than relying on an empty poster to hold the space.
 - Do not select programme audio or hold video while an audio asset is downloading
   or awaiting native readiness. An accepted ready selection can take ownership.
   A newer explicit pause or manual choice invalidates a pending selection. A
