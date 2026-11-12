@@ -16,11 +16,12 @@ test('actual app feeds paired retained timing into the audio admission hold and 
 });
 test('test-mode retained diagnostics expose bounded deadline and service fields', async () => {
  const f = await fixture({testMode: true});
- const state = {failed: null, identity: {recordingId: 'r', epochId: 'e', profile: 'aac96'},
+ const state = {failed: null, failureDiagnostic: {origin:'playback',code:'playback-position',exceptionName:'unknown'}, identity: {recordingId: 'r', epochId: 'e', profile: 'aac96'},
   receiver: {ledger: {cursor: 1, receivedEdge: 2}, serviceTiming: {durationMs: 50, fetchMs: 40, appendMs: 10, atMs: 10, current: () => true}},
   playback: {deadline: {state: 'playing', deadlineAtMs: 100, preparationMs: null}, positioned: true, native: null}};
  f.api.testProgressHarness({status: () => state, close: async () => {}, pause() {}, setMuted() {}});
  const snapshot = window.sameEndPilotTest.retainedQualificationSnapshot();
+ assert.deepEqual(snapshot.failureDiagnostic,state.failureDiagnostic);
  assert.deepEqual(snapshot.deadline, state.playback.deadline);
  assert.deepEqual(snapshot.serviceTiming, {durationMs: 50, fetchMs: 40, appendMs: 10, atMs: 10});
  assert.equal('current' in snapshot.serviceTiming, false);

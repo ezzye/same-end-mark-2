@@ -39,6 +39,23 @@ function setup(extra={}){
 async function ready(f){f.bridge.updateHead(await head(1,6,1));f.bridge.tick();await f.drain();f.bridge.tick();await f.drain();assert.equal(f.bridge.status().begun,true);assert.equal(f.bridge.status().playback.phase,'ready');}
 const env={clipSeconds:2,recoverySeconds:1,maxBytesPerSecond:100,maxFragments:3};
 
+test('a second reservation after thirty seconds of retained audio preserves the exact cursor',async()=>{
+ const f=setup({profile:'aac96',diagnostics:true,allowReservations:true,onReservationExhausted:()=>{}}),long={clipSeconds:30,recoverySeconds:10,maxBytesPerSecond:100,maxFragments:40};
+ try{f.bridge.updateHead(await head(1,6,1,{profile:'aac96'}));f.bridge.tick();await f.drain();f.bridge.tick();await f.drain();assert.equal(f.bridge.status().playback.phase,'ready');f.bridge.setMuted(false);await f.bridge.play();f.bridge.pause();const first=f.bridge.reserve(long);assert(first.ok);const saved=f.bridge.status().receiver.ledger.cursor;
+  for(let n=7;n<=36;n++){f.setMono((n-6)*1000);f.bridge.updateHead(await head(Math.max(1,n-15),n,n-5,{profile:'aac96'}));await f.drain()}
+  assert.equal(f.bridge.status().receiver.ledger.cursor,saved);assert.equal(f.bridge.status().receiver.ledger.receivedEdge,36);assert(first.lease.release());f.bridge.setMuted(false);await f.bridge.play();f.setMono(30500);f.element.currentTime=saved+.5;f.bridge.pause();assert.equal(f.bridge.status().receiver.ledger.cursor,saved+.5);const second=f.bridge.reserve(long);assert(second.ok);assert.equal(f.bridge.status().failed,null);assert.equal(f.bridge.status().failureDiagnostic,null);assert(second.lease.release());
+ }finally{await f.close()}
+});
+
+test('test-mode bridge failure diagnostics use fixed origin and recognized code without private detail',async()=>{
+ const f=setup({diagnostics:true,monotonicNow:()=>NaN});try{f.bridge.tick();const s=f.bridge.status();assert(s.failed);assert.deepEqual(s.failureDiagnostic,{origin:'tick',code:'monotonic-clock',exceptionName:'Error'});assert(!JSON.stringify(s.failureDiagnostic).includes(s.failed))}finally{await f.close()}
+});
+
+test('unrecognized and inherited-property error text is never exported in diagnostics',async()=>{
+ for(const text of ['private token or URL','constructor']){const f=setup({diagnostics:true,monotonicNow:()=>{throw Error(text)}});try{f.bridge.tick();const d=f.bridge.status().failureDiagnostic;assert.deepEqual(d,{origin:'tick',code:'unknown',exceptionName:'Error'});assert(!JSON.stringify(d).includes(text))}finally{await f.close()}}
+ const f=setup({monotonicNow:()=>NaN});try{f.bridge.tick();assert.equal(f.bridge.status().failureDiagnostic,null)}finally{await f.close()}
+});
+
 test('real receiver retains newly received signed audio while paused, then resumes saved cursor',async()=>{
  const f=setup();try{await ready(f);f.bridge.setMuted(false);await f.bridge.play();f.setMono(500);f.element.currentTime=.5;f.bridge.pause();assert.equal(f.bridge.pauseCommitted(),true);f.bridge.setMuted(true);const saved=f.bridge.status().receiver.ledger.cursor;assert.equal(saved,.5);
   f.bridge.updateHead(await head(1,7,2));f.bridge.tick();await f.drain();assert.equal(f.bridge.status().receiver.ledger.receivedEdge,7);assert.equal(f.bridge.status().receiver.ledger.cursor,saved);f.bridge.setMuted(false);await f.bridge.play();assert.equal(f.element.currentTime,saved);assert.equal(f.element.playbackRate,1);
@@ -355,6 +372,9 @@ for(const missing of ['grant','mute','clock'])test(`local native end cannot comm
   f.bridge.tick();await f.drain();const state=f.bridge.status();assert.notEqual(state.playback.completion,'local-drain');
   assert.equal(state.receiver.ledger.cursor,0);assert(state.failed);
  }finally{await f.close()}
+});
+test('actual playback failure is attributed without exposing its raw detail',async()=>{
+ const f=setup({diagnostics:true});try{await ready(f);f.bridge.setMuted(false);await f.bridge.play();await f.bridge.fenceReception();f.bridge.beginLocalDrain();f.bridge.tick();await f.drain();f.grant(false);f.setMono(6000);f.element.currentTime=6;f.element.ended=true;f.element.paused=true;f.bridge.tick();await f.drain();const s=f.bridge.status();assert(s.failed);assert.equal(s.failureDiagnostic?.origin,'playback');assert.equal(typeof s.failureDiagnostic?.code,'string');assert(!JSON.stringify(s.failureDiagnostic).includes(s.failed))}finally{await f.close()}
 });
 test('local drain keeps a paused clip lease and never consumes behind the clip',async()=>{
  let lease;const f=setup({allowReservations:true,onReservationExhausted:()=>lease.release()});

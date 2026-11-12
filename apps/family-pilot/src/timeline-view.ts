@@ -133,10 +133,11 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   }
   const syncLatest=()=>{if(latestPressed)return;const restore=preserveLatestLayout(),change=()=>{layoutLatest();restore()};if(directorScroll?.layout)directorScroll.layout(change);else change()};
   function layoutLatest(){
+    const slot=latest.parentElement;const empty=!!mediaUsability&&![...rows.values()].some(row=>!row.element.hidden);latest.hidden=empty;if(slot?.id==='timeline-latest-slot')slot.hidden=empty;
     pruneSeenAbove();
     const label=newAbove.size?`${newAbove.size} new · Back to latest`:'Back to latest';
     setText(latest,label);
-    const slot=latest.parentElement;if(slot?.id==='timeline-latest-slot'&&slot.dataset.reserveLabel!==label)slot.dataset.reserveLabel=label;
+    if(slot?.id==='timeline-latest-slot'&&slot.dataset.reserveLabel!==label)slot.dataset.reserveLabel=label;
     const name=newAbove.size?`${newAbove.size} new ${newAbove.size===1?'item':'items'} above. Back to latest`:'Back to latest';
     if(latest.getAttribute('aria-label')!==name)latest.setAttribute('aria-label',name);
     latest.title=name;latest.dataset.count=newAbove.size?String(newAbove.size):'';

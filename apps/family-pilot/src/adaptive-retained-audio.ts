@@ -114,6 +114,7 @@ export function createAdaptiveRetainedAudio(options: Options) {
             history: { requester: transport.requester, request: (q, signal) => transport.request(q, signal), fetch: (g, d, signal) => transport.fetchHistory(g, d, signal) },
             sharedBudget: pool, maxBytes: 64 * 1024 * 1024, maxEntries: 4096, maxDurationSeconds: 3600,
             sourceEnvelope: options.sourceEnvelope, startAtSourceSeconds: startAt, now: options.now, monotonicNow: options.monotonicNow,
+            diagnostics: !!options.diagnostics,
             allowReservations: true, onReservationExhausted: options.onReservationExhausted, changed,
             allowLocalReplayWhileDisconnected: options.allowLocalReplayWhileDisconnected,
             onVerifiedObject: options.onVerifiedObject,

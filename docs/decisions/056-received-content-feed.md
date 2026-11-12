@@ -57,3 +57,10 @@ actual receiver feed. Source tests, deployment identity, controlled browser
 results, physical hearing, separate networks, full-event viewing and owner
 acceptance remain distinct. Hiding unavailable cards alone does not establish
 that the reported missing-media incident has been repaired.
+
+The controlled receiver run also exposed a retained-audio failure after its first
+clip. Test mode can report fixed failure-origin, recognized-code and exception
+categories to distinguish that path without exporting raw exception text. This
+diagnostic changes neither recovery policy nor audio priority; an unclassified
+cause remains unknown. Failed qualification is retained until a concrete repair
+passes the integrated journey.

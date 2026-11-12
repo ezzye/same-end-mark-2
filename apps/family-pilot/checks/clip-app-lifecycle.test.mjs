@@ -660,3 +660,13 @@ test('background clip preparation reveals usable media while reading, then prese
   target.getBoundingClientRect=()=>({top:0,bottom:100,left:0,right:100,width:100,height:100});f.api.observeVideoScroll(200,0);await new Promise(resolve=>setTimeout(resolve,350));await tick();assert.equal(plays,1);assert.equal(f.api.programme().selection?.id,'background');
  }finally{if(previous===undefined)delete globalThis.HTMLElement;else globalThis.HTMLElement=previous}
 });
+
+test('viewer match panel waits for a real score while host controls stay available',async()=>{
+ const f=await fixture();f.api.connect();f.api.setRole('viewer');f.api.renderClips();assert.equal(f.elements('match-panel').classList.contains('hidden'),true);
+ globalThis.__clip.matchScore={kind:'score',issuedAtMs:Date.now(),score:{home:'A',away:'B',homeGoals:1,awayGoals:0,minute:25}};f.api.renderClips();assert.equal(f.elements('match-panel').classList.contains('hidden'),false);assert.equal(f.elements('scoreboard-goals').textContent,'1–0');
+ globalThis.__clip.matchScore=undefined;f.api.renderClips();assert.equal(f.elements('match-panel').classList.contains('hidden'),true);f.api.setRole('host');f.api.renderClips();assert.equal(f.elements('match-panel').classList.contains('hidden'),false);
+});
+
+test('viewing settings remain accessible under connection details without an empty standalone box',async()=>{
+ const html=await readFile('index.html','utf8'),connection=html.indexOf('<summary>Connection details and viewing options</summary>'),settings=html.indexOf('<details id="viewing-options">'),prior=html.indexOf('<p id="clip-picture-status"');assert(connection>prior);assert(settings>connection);assert(html.indexOf('<summary>Temporary browser copies</summary>',settings)>settings);
+});

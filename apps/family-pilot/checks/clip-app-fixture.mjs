@@ -15,7 +15,7 @@ const stubs={
  './clip-picture-viewer':`export const createClipPictureViewer=ctx=>(globalThis.__clip.pictureContext=ctx,{clear(){globalThis.__clip.pictureClears=(globalThis.__clip.pictureClears||0)+1},suspend(){globalThis.__clip.pictureSuspends=(globalThis.__clip.pictureSuspends||0)+1},refresh(){},get(){},enableAuto(value){globalThis.__clip.pictureEnable.push(value)},busy:false})`,
  './clip-rendition-experiment':`export const createClipRenditionExperiment=()=>({convert:input=>globalThis.__clip.renditionConvert(input)})`,
  './clip-enrichment-reader':`export const createClipEnrichmentReader=read=>({read,clear(){}})`,
- './match-room':`export const createMatchRoom=()=>({attach(){},detach(){},clearLeave(){},list:()=>[],score:()=>undefined,ready(){},receive:()=>false,forgetPeer(){}})`,
+ './match-room':`export const createMatchRoom=()=>({attach(){},detach(){},clearLeave(){},list:()=>[],score:()=>globalThis.__clip.matchScore,ready(){},receive:()=>false,forgetPeer(){}})`,
  './match-context-view':`export const createMatchContextView=()=>({render(){},reset(){},destroy(){}})`,
  './room-message-budget':`export const createRoomMessageBudget=send=>({send,clear(){},forget(){},discardTranscripts(options){globalThis.__clip?.transcriptDiscards?.push(options)}})`,
  './clip-caption-controller':`export const createClipCaptionController=()=>({attach(){},detach(){},resetSource(){},enqueue(...args){globalThis.__clip.captionJobs.push(args)},enable(){}})`,
