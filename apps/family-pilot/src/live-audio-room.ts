@@ -57,6 +57,8 @@ type Options = {
 };
 type Peer = {
     hello: boolean;
+    helloAttempt: number;
+    helloRetry?: {nextAt: number | null; generation: number};
     connected: boolean;
     generation: number;
     round: number;
@@ -73,6 +75,8 @@ const enc = new TextEncoder();
 const MAX_FETCH_LEASES = 2, MAX_FETCH_LEASE_BYTES = 1024 * 1024, FETCH_LEASE_MS = 12000;
 // Keep issue times ordered during small corrections; expiry uses the current wall clock.
 const MAX_SOURCE_CLOCK_LEAD_MS = 1000;
+// Only immediately rejected hello admissions are retried, using the existing tick.
+const HELLO_RETRY_MS = 3000;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 // Both signed wire versions describe the same flat object with a different key order.
 // Compare exact own data fields without evaluating accessors or accepting extra fields.
@@ -377,9 +381,23 @@ export function createLiveAudioRoom(o: Options) {
         accept(candidate);
         broadcast();
     };
+    const helloClock = () => { try { const time = clock(); return Number.isFinite(time) && time >= 0 ? time : undefined; } catch { return undefined; } };
+    const sendHello = (id: string, p: Peer) => {
+        if (!active() || peers.get(id) !== p) return false;
+        const attempt = ++p.helloAttempt, peerGeneration = p.generation;
+        p.helloRetry = undefined;
+        const accepted = send(id, { type: 'live-audio-hello', version: 1 });
+        if (!active() || peers.get(id) !== p || p.helloAttempt !== attempt || p.generation !== peerGeneration) return accepted;
+        if (!accepted) {
+            const time = helloClock();
+            if (!active() || peers.get(id) !== p || p.helloAttempt !== attempt || p.generation !== peerGeneration) return accepted;
+            p.helloRetry = {nextAt: time === undefined ? null : time + HELLO_RETRY_MS, generation: peerGeneration};
+        }
+        return accepted;
+    };
     const attach = (id: string) => { if (!active() || !id || id === o.selfId || id.length > 256 || peers.size >= 7 && !peers.has(id))
         return false; if (!peers.has(id))
-        { peers.set(id, { hello: false, connected: false, generation: 0, round: 0, attempts: 0, nextRetry: 0, lastPathReset: -Infinity, headReplyAt: -Infinity, renditionReplies: {} }); subscriptions.add(id); } return send(id, { type: 'live-audio-hello', version: 1 }); };
+        { peers.set(id, { hello: false, helloAttempt: 0, connected: false, generation: 0, round: 0, attempts: 0, nextRetry: 0, lastPathReset: -Infinity, headReplyAt: -Infinity, renditionReplies: {} }); subscriptions.add(id); } return sendHello(id, peers.get(id)!); };
     const reconnect = (id: string) => {
         const p = peers.get(id);
         if (!active() || !p?.hello || p.attempts >= 3 || p.nextRetry > now())
@@ -498,9 +516,10 @@ export function createLiveAudioRoom(o: Options) {
                     if (!p.hello) {
                         p.hello = true;
                         subscriptions.hello(id);
-                        send(id, { type: 'live-audio-hello', version: 1 });
+                        sendHello(id, p);
                         if (o.enableRenditions) send(id, subscriptionMessage());
                         const token = ++p.generation;
+                        if (p.helloRetry) p.helloRetry.generation = token;
                         void engine.connect(id, o.selfId < id).then(() => { if (active() && peers.get(id) === p && p.generation === token)
                             sendHeads(id); }).catch(() => { if (peers.get(id) === p) {
                             p.connected = false;
@@ -681,9 +700,15 @@ export function createLiveAudioRoom(o: Options) {
             generation++;
             abortInvalidFetches('deadline');
             notify();
-        } refreshRetained(); abortInvalidFetches('deadline'); for (const [id, p] of peers)
-            if (p.hello && !p.connected && p.nextRetry > 0 && p.nextRetry <= now())
-                reconnect(id); },
+        } refreshRetained(); abortInvalidFetches('deadline'); for (const [id, p] of peers) {
+            const retry = p.helloRetry, time = retry ? helloClock() : undefined;
+            if (retry && active() && peers.get(id) === p && p.helloRetry === retry && retry.generation !== p.generation) p.helloRetry = undefined;
+            else if (retry && active() && peers.get(id) === p && p.helloRetry === retry && time !== undefined) {
+                if (retry.nextAt === null) retry.nextAt = time + HELLO_RETRY_MS;
+                else if (time >= retry.nextAt) sendHello(id, p);
+            }
+            if (active() && peers.get(id) === p && p.hello && !p.connected && p.nextRetry > 0 && p.nextRetry <= now()) reconnect(id);
+        } },
         currentHead() { const h = usableLegacy(); return h ? JSON.parse(JSON.stringify(h)) as LiveAudioHead : undefined; },
         currentRenditionHead: currentRendition,
         /** Counts cached objects without touching their retention age; no fetch or peer data is exposed. */
