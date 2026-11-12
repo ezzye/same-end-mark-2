@@ -70,3 +70,14 @@ test('the first Latest correction refreshes a newly stuck scoreboard before the 
  assert.equal(properties.get('--composer-sticky-top'),'80px');assert.equal(target.getBoundingClientRect().top,composer.getBoundingClientRect().bottom);assert.deepEqual(scrolls,[{left:0,top:-180,behavior:'instant'}]);
  const position=y,count=writes.length;for(const fn of frames.values())fn();frames.clear();assert.equal(y,position);assert.equal(writes.length,count,'flushing deferred work must not move the offset after correction');layout.dispose();
 });
+
+test('visible fixed stream controls obstruct only their actual rectangle',()=>{
+ const controls={getBoundingClientRect:()=>({top:720,bottom:780,left:250,right:390})},view={innerWidth:400,innerHeight:800,getComputedStyle:e=>e===controls?{position:'fixed',display:'flex',visibility:'visible',opacity:'1'}:{overflowY:'visible'},scrollBy(){}},container={ownerDocument:{defaultView:view,getElementById:id=>id==='stream-primary-controls'?controls:null},scrollHeight:1000,clientHeight:1000,getBoundingClientRect:()=>({left:0,right:400,top:0,bottom:800})};
+ let bounds=readableViewport(container);assert.equal(bounds.occlusions.length,1);assert.equal(visibleMediaFraction({left:0,right:200,top:600,bottom:800},bounds),1);assert(visibleMediaFraction({left:200,right:390,top:600,bottom:800},bounds)<1);assert.equal(readableViewport(container,true,controls).occlusions.length,0);
+ view.getComputedStyle=e=>e===controls?{position:'fixed',display:'flex',visibility:'hidden',opacity:'1'}:{overflowY:'visible'};bounds=readableViewport(container);assert.equal(bounds.occlusions.length,0);
+});
+
+test('narrow viewport accounts for a wrapped stream control group without treating hidden controls as an obstacle',()=>{
+ let visible=true;const controls={getBoundingClientRect:()=>({top:530,bottom:630,left:8,right:312})},view={innerWidth:320,innerHeight:640,getComputedStyle:e=>e===controls?{position:'fixed',display:'flex',visibility:visible?'visible':'hidden',opacity:'1'}:{overflowY:'visible'},scrollBy(){}},container={ownerDocument:{defaultView:view,getElementById:id=>id==='stream-primary-controls'?controls:null},scrollHeight:1000,clientHeight:1000,getBoundingClientRect:()=>({left:0,right:320,top:0,bottom:900})};
+ let b=readableViewport(container);assert.deepEqual(b.occlusions,[{top:530,bottom:630,left:8,right:312}]);assert.equal(visibleMediaFraction({left:0,right:320,top:350,bottom:520},b),1);visible=false;b=readableViewport(container);assert.equal(b.occlusions.length,0);
+});

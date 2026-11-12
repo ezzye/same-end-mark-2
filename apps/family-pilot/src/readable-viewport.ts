@@ -31,6 +31,13 @@ export function readableViewport(container:HTMLElement, intersect=true, exempt?:
  }
  const latest=doc?.getElementById?.('timeline-latest');
  const occlusions:Rectangle[]=[];
+ const streamControls=doc?.getElementById?.('stream-primary-controls');
+ if(streamControls&&streamControls!==exempt&&!(exempt&&streamControls.contains?.(exempt))){
+  const controlStyle=view?.getComputedStyle?.(streamControls),rect=streamControls.getBoundingClientRect();
+  if(controlStyle?.position==='fixed'&&controlStyle.display!=='none'&&controlStyle.visibility!=='hidden'&&controlStyle.visibility!=='collapse'&&controlStyle.opacity!=='0'&&validRectangle(rect)){
+   const clipped=intersection(rect,{top,bottom,left,right});if(area(clipped)>0)occlusions.push(clipped);
+  }
+ }
  const composer=doc?.getElementById?.('room-composer');
  if(composer&&composer!==exempt&&!(exempt&&composer.contains?.(exempt))){
   const style=view?.getComputedStyle?.(composer),rect=composer.getBoundingClientRect(),pin=Number.parseFloat(style?.top||'');

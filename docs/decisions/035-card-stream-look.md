@@ -128,3 +128,27 @@ The transcript-directed producer adds an audio-suggestion suffix that the earlie
 PR #117 extends the released design to the public homepage and host controls. The current common shell uses page `#080e12`, panels `#121d24`, rules `#33444e`, muted text `#afbec6`, secondary text `#d9e2e7` and signal/focus `#9befbe`, retaining the original type families and semantic card colours. The homepage uses a large photographic hero, explicit sharing/creation actions, a three-step guide, private-room listings and an invitation panel. The host sound monitor explicitly resets its local palette and colour scheme to dark. Atmosphere photography is labelled and does not imply current programme imagery. This supersedes the earlier shell colours without rewriting the earlier release evidence.
 
 Controls and their IDs, invitation credentials, consent, media targets, sound ownership and generated-card content/order are preserved. Decorative photographs have empty alternative text or are CSS backgrounds. Responsive grids collapse for phone widths; reduced-motion preference is respected. Fragment-navigation links were removed during critic review because app fragments can contain private hosting authorisation. See [the dated release record](../sitewide-design-release-2026-11-08.md) for checks and deployment scope.
+
+
+## Stream-control access follow-up — 12 November 2026
+
+The existing Start/Resume, Pause and Sound controls form one compact fixed group
+at the lower right while the story-room controls are available. Help, data
+preferences and jump controls stay in normal flow. The actual control rectangle
+is an obstruction for media visibility and Latest placement; it does not shorten
+the whole viewport merely because it occupies one corner. The group returns to
+normal flow at viewport heights of 320 pixels or less.
+
+While a room-composer editor has focus the group is hidden, preserving the draft,
+focus and programme intent; it returns on blur. This trades temporary access to
+the floating group for unobstructed typing. Existing in-card controls and their
+meaning remain. No source-audio ownership, pause, mute or cursor policy changes.
+
+The preceding R41 targeted run stopped before any mute click because neither
+sound candidate passed its visible hit test. Its screenshot shows a playing
+generated clip, but individual sound-control rectangles were not retained, so
+the exact cause remains unknown. Source rectangle tests are not browser layout
+proof. Qualification must inspect the new group at desktop and narrow viewport
+widths, composer focus/draft retention, actual mute/unmute and early clip return,
+with the ordinary two-clip/rejoin journey recorded separately. Physical devices,
+listening and owner acceptance remain separate.
