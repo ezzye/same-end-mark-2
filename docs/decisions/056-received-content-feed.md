@@ -32,6 +32,11 @@ mechanism is verified; it is not a proven diagnosis of the reported session.
   video reserve its own layout space. A hidden property in a DOM fixture does not
   prove rendered invisibility; qualify computed styles and video/control geometry
   in the browser rather than relying on an empty poster to hold the space.
+- Include synchronous row visibility and insertion changes in the director's
+  existing layout ownership guard. Browser scroll clamping can precede anchor
+  restoration; it must not become reader intent. The guard still rejects a
+  genuine earlier scroll that has not yet been observed. Remove the receiver's
+  empty settings-panel decoration while retaining its status and controls.
 - Do not select programme audio or hold video while an audio asset is downloading
   or awaiting native readiness. An accepted ready selection can take ownership.
   A newer explicit pause or manual choice invalidates a pending selection. A

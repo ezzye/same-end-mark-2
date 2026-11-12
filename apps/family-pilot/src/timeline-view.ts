@@ -327,6 +327,11 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   }
   let directorItems:readonly TimelineItem[]=[];
   function render(items:readonly TimelineItem[]){
+    // Include DOM visibility and insertion changes in the same owned layout as
+    // anchor restoration: browser scroll clamping can happen before restore.
+    if(directorScroll?.write)directorScroll.write(()=>renderItems(items));else renderItems(items);
+  }
+  function renderItems(items:readonly TimelineItem[]){
     lastItems=items;directorItems=items;
     const displayItems=newestFirstMoments(items);
     const beforeKeys=new Set(rows.keys());

@@ -477,3 +477,12 @@ test('Latest stays hidden until a real rendered feed item exists',()=>{
  const f=viewFixture(),model=createRoomTimeline(),card={...clip('unready'),manifest:{sha256:'a'}};f.view.setMediaUsability(()=>false);model.addClip(card);f.view.render(model.reconcile([],[card]));assert.equal(f.latest.hidden,true);
  const message={id:'real',text:'A complete message',arrivedAtMs:Date.now()};f.view.render([{key:'text:real',type:'text',value:message}]);assert.equal(f.latest.hidden,false);f.view.render([]);assert.equal(f.latest.hidden,true);
 });
+
+test('feed visibility reflow is owned but a pending reader scroll is never adopted',()=>{
+ const listeners=[],viewport={scrollY:0,innerHeight:80,innerWidth:400,getComputedStyle:()=>({overflowY:'auto'}),addEventListener:(name,fn)=>{if(name==='scroll')listeners.push(fn)},scrollBy(options,delta){this.scrollY+=typeof options==='object'?(options.top??0):(delta??0)}};
+ const doc={activeElement:null,body:new Node('body'),documentElement:new Node('html'),defaultView:viewport,createElement:tag=>new Node(tag),getElementById:()=>null};globalThis.document=doc;
+ const container=new Node('ol');container.ownerDocument=doc;container.closest=()=>null;const director=createDirectorScroll(container),intent=createStreamScrollIntent({windowY:0,timelineY:0});const view=createTimelineView(container,new Node(),new Node('button'),()=>({available:1,local:false,busy:false}),()=>{},...Array(8).fill(undefined),director);
+ const item={key:'text:a',type:'text',value:text('a','visible')};view.setMediaUsability(()=>true);view.render([item]);const row=view.directorTarget(item.key);let hidden=row.hidden;Object.defineProperty(row,'hidden',{configurable:true,get:()=>hidden,set(value){const changed=hidden!==value;hidden=value;if(changed&&value)viewport.scrollY=20}});
+ view.render([{...item,value:text('a','')}]);assert.equal(viewport.scrollY,20);assert.equal(intent.observe({windowY:20,timelineY:0},{window:director.ownsWindow(),timeline:director.ownsElement()}),false,'visibility reflow belongs to render');for(const listener of listeners)listener();
+ viewport.scrollY=40;view.render([{...item,value:text('a','')}]);assert.equal(intent.observe({windowY:40,timelineY:0},{window:director.ownsWindow(),timeline:director.ownsElement()}),true,'an unobserved user movement remains unowned');
+});
