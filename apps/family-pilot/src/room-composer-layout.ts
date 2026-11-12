@@ -1,3 +1,13 @@
+type ControlRect={top:number;bottom:number;left:number;right:number};
+/** Test the bar at its default bottom position, not its previous adjusted position. */
+export function streamControlsPlacement(view:{width:number;height:number;top:number;bottom:number},size:{width:number;height:number},composer?:ControlRect,defaultSize=size){
+ const gap=8,right=view.width-gap,left=right-Math.min(defaultSize.width,Math.max(0,view.width-16)),visibleBottom=Math.min(view.height,view.bottom),bottom=visibleBottom-gap,top=bottom-defaultSize.height;
+ if(![view.width,view.height,view.top,view.bottom,size.width,size.height].every(Number.isFinite)||size.width<=0||size.height<=0)return undefined;
+ const overlaps=!!composer&&[composer.left,composer.right,composer.top,composer.bottom].every(Number.isFinite)&&left<composer.right&&right>composer.left&&top<composer.bottom&&bottom>composer.top;
+ const base=view.height-visibleBottom+gap,wanted=overlaps?Math.max(base,view.height-composer!.top+gap):base;
+ return view.height-wanted-size.height<view.top+gap?{flow:true,bottom:base,raised:false}:{flow:false,bottom:wanted,raised:overlaps};
+}
+
 const registeredLayouts=new WeakMap<HTMLElement,()=>void>();
 
 /** Explicit reveals need current sticky offsets before measuring their targets. */
@@ -21,10 +31,10 @@ export function isPersistentComposerControl(container:HTMLElement,target:Element
  * focus or selection. Each kind of work has one bounded animation frame.
  */
 export function createRoomComposerLayout(composer:HTMLElement,options:{write?:(change:()=>void)=>void}={}):{update():void;dispose():void} {
-  const doc=composer.ownerDocument,view=doc?.defaultView,score=doc?.getElementById?.('scoreboard');
+  const doc=composer.ownerDocument,view=doc?.defaultView,score=doc?.getElementById?.('scoreboard'),controls=doc?.getElementById?.('stream-primary-controls');
   const property='--composer-sticky-top',saved=composer.style.getPropertyValue(property),priority=composer.style.getPropertyPriority(property);
   let pending:number|undefined,revealFrame:number|undefined,disposed=false,last:string|undefined;
-  let resized:{target:HTMLElement;x:number;y:number}|undefined;
+  let resized:{target:HTMLElement;x:number;y:number}|undefined,normalControls:{width:number;height:number}|undefined;
   const measure=()=>{
     if(disposed||!view||registeredLayouts.get(composer)!==update)return;
     const visualTop=Number.isFinite(view.visualViewport?.offsetTop)?Math.max(0,view.visualViewport!.offsetTop):0;
@@ -35,6 +45,19 @@ export function createRoomComposerLayout(composer:HTMLElement,options:{write?:(c
     }
     const value=`${Math.round(top*100)/100}px`;
     if(value!==last){composer.style.setProperty(property,value);last=value}
+    if(controls){
+      const cs=view.getComputedStyle(composer),cr=composer.getBoundingClientRect(),bar=controls.getBoundingClientRect(),visual=view.visualViewport;
+      const shown=cs.display!=='none'&&cs.visibility!=='hidden'&&cs.visibility!=='collapse'&&cs.opacity!=='0'&&cr.width>0&&cr.height>0;
+      if(!controls.dataset.raised&&!controls.dataset.flow&&bar.width>0&&bar.height>0)normalControls={width:bar.width,height:bar.height};
+      const buttons=[...(controls.querySelectorAll?.('button')||[])].filter(button=>{const style=view.getComputedStyle(button);return style.display!=='none'&&style.visibility!=='hidden'});
+      const stackedHeight=buttons.reduce((sum,button)=>sum+button.getBoundingClientRect().height,0)+(buttons.length?14+6*(buttons.length-1):0);
+      const placement=streamControlsPlacement({width:view.innerWidth,height:view.innerHeight,top,bottom:(visual?.offsetTop||0)+(visual?.height||view.innerHeight)},{width:bar.width,height:Math.max(bar.height,stackedHeight)},shown?cr:undefined,normalControls);
+      if(placement){const bottom=`${Math.round(placement.bottom*100)/100}px`,flow=placement.flow?'true':undefined;
+        if(controls.style.getPropertyValue('--stream-controls-bottom')!==bottom)controls.style.setProperty('--stream-controls-bottom',bottom);
+        const raised=placement.raised?'true':undefined;
+        if(controls.dataset.flow!==flow||controls.dataset.raised!==raised){const change=()=>{if(flow)controls.dataset.flow=flow;else delete controls.dataset.flow;if(raised)controls.dataset.raised=raised;else delete controls.dataset.raised};if(options.write)options.write(change);else change()}
+      }
+    }
   };
   const update=()=>{if(pending!==undefined){view?.cancelAnimationFrame(pending);pending=undefined}measure()};
   const schedule=()=>{if(!disposed&&view&&pending===undefined)pending=view.requestAnimationFrame(()=>{pending=undefined;measure()})};
@@ -66,7 +89,7 @@ export function createRoomComposerLayout(composer:HTMLElement,options:{write?:(c
   view?.visualViewport?.addEventListener('resize',resize,{passive:true});
   for(const event of ['wheel','touchmove','pointerdown','keydown','focusin','focusout'])view?.addEventListener(event,cancelReveal,{passive:true,capture:true});
   const observer=typeof ResizeObserver==='function'?new ResizeObserver(schedule):undefined;
-  if(score)observer?.observe(score);observer?.observe(composer);
+  if(score)observer?.observe(score);observer?.observe(composer);if(controls)observer?.observe(controls);
   update();
   return {update,dispose(){
     if(disposed)return;disposed=true;if(pending!==undefined)view?.cancelAnimationFrame(pending);pending=undefined;cancelReveal();

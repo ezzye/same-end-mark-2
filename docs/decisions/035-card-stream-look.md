@@ -136,7 +136,10 @@ The existing Start/Resume, Pause and Sound controls form one compact fixed group
 at the lower right while the story-room controls are available. Help, data
 preferences and jump controls stay in normal flow. The actual control rectangle
 is an obstruction for media visibility and Latest placement; it does not shorten
-the whole viewport merely because it occupies one corner. The group returns to
+the whole viewport merely because it occupies one corner. When its default
+position would intersect the visible composer, the same controls move above it
+in a narrow right-hand column. Placement uses the visible viewport bounds; if
+there is insufficient room, the group returns to normal flow. It also uses
 normal flow at viewport heights of 320 pixels or less.
 
 While a room-composer editor has focus the group is hidden, preserving the draft,
@@ -152,3 +155,11 @@ proof. Qualification must inspect the new group at desktop and narrow viewport
 widths, composer focus/draft retention, actual mute/unmute and early clip return,
 with the ordinary two-clip/rejoin journey recorded separately. Physical devices,
 listening and owner acceptance remain separate.
+
+A subsequent 320-pixel browser diagnostic retained a screenshot and hit targets:
+the visible composer covered both fixed buttons. This establishes the obstruction
+in that run, without changing the earlier unknown-cause record. The collision
+repair uses the actual composer rectangle and a stable default control size,
+rather than raising controls over chat or repeatedly switching widths. Narrow
+heading clearance, visual-viewport resizing and the unchanged mute/stop journey
+require browser qualification of the repaired build.

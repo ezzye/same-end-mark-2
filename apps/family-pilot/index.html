@@ -131,7 +131,9 @@ body.room-story:not(.room-host) #clips-panel{background:transparent;padding:0}
 /* Stream toolbar */
 #watch-stage,body.room-story #watch-stage{background:transparent;border:0;padding:4px 0;margin:0 0 6px}
 .stream-toolbar{display:flex;flex-wrap:wrap;gap:8px}
-#stream-primary-controls{position:fixed;right:max(8px,env(safe-area-inset-right));bottom:max(8px,env(safe-area-inset-bottom));z-index:6;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px;max-width:calc(100vw - 16px);padding:6px;background:var(--dugout);border:1px solid var(--touchline);border-radius:10px;box-shadow:0 4px 18px #0008}
+#stream-primary-controls{position:fixed;right:max(8px,env(safe-area-inset-right));bottom:max(var(--stream-controls-bottom,8px),env(safe-area-inset-bottom));z-index:6;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px;width:max-content;max-width:calc(100vw - 16px);padding:6px;background:var(--dugout);border:1px solid var(--touchline);border-radius:10px;box-shadow:0 4px 18px #0008}
+#stream-primary-controls[data-raised="true"]{width:min(133px,calc(100vw - 16px));flex-direction:column;align-items:stretch}
+#stream-primary-controls[data-flow="true"]{position:static;box-shadow:none}
 #stream-primary-controls button{margin:0}
 body:has(#room-composer :is(input:focus,textarea:focus,[contenteditable="true"]:focus)) #stream-primary-controls{visibility:hidden}
 @media(max-height:320px){#stream-primary-controls{position:static;box-shadow:none}}
