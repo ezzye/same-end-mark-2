@@ -168,3 +168,32 @@ layer. Normal-flow controls may be outside the viewport in some reading states;
 visible access in the declared viewing journey must still pass the browser hit
 test. Narrow layout, visual-viewport resizing and the mute/stop journey require
 browser qualification of the repaired build.
+
+## Transcript passages: presentation candidate — 12 November 2026
+
+The candidate presents the completed part of a transcript passage as one
+chronological paragraph. Related signed excerpts can join across intervening
+stream events, while the passage enters the newest-first stream when it first
+becomes readable. A collapsed Transcript details section retains individual
+excerpt timing, gap notices and correction controls. Source offsets do not
+identify capture epochs, so those details explicitly describe continuity as
+uncertain. Punctuation is an automatic transcription cue, not proof of a
+complete or accurate sentence.
+
+Unfinished or boundary-uncertain text remains available in one optional
+non-card disclosure, with the original excerpt available for correction. A
+short gap within the existing timing bounds is shown in the passage details;
+a larger gap or timing reset does not silently join fragments. Passage
+assembly has explicit member and time bounds. These are presentation limits,
+not expanded network, audio or retention quotas. The stream retains the
+existing keyed reading and media controls. Repetitive-speech concern remains
+visible next to the prose, with its review disclosure initially open; the
+stream director excludes the flagged excerpt from its word count.
+
+The candidate's focused source checks cover interleaving, six-part sentences,
+gaps and subsequent recovery, bounded pending text, corrections including a
+partly pending signed excerpt, review warnings, ordering and existing scroll
+and media-anchor behavior. These checks do not establish native browser layout,
+perceptual quality, production deployment or owner acceptance. Browser and
+Editor review of actual rendered passages remain pending; do not treat this
+candidate as released or as a change to programme-audio behavior.

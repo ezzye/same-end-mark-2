@@ -529,3 +529,19 @@ test('a short audio gap is shown in details while related speech stays in one pa
  const m=createRoomTimeline(),f=viewFixture(),a=transcript('a',0,1000,{text:'The pass to'}),b=transcript('b',2500,3500,{text:'the striker.'});m.addTranscript(a);m.addTranscript(b);f.view.render(m.reconcile([],[],[a,b]));
  const row=rowOf(f.container,'transcript');assert.equal(row.children[1].children[0].textContent,'The pass to the striker.');const part=find(row,n=>n.dataset.transcriptId==='b');assert.equal(find(part,n=>n.className==='transcript-gap').textContent,'No excerpt for ~1.5s');
 });
+
+test('main-card correction prompts with the latest full signed excerpt including pending suffix',()=>{
+ const m=createRoomTimeline(),f=viewFixture(),seen=[],edits=[];
+ globalThis.window={prompt:(_label,value)=>{seen.push(value);return value}};
+ const view=createTimelineView(f.container,f.announcement,f.latest,()=>f.status,()=>{},(id,value)=>edits.push([id,value]),()=>true);
+ const original=transcript('a',0,1000,{text:'Finished. Beginning'});m.addTranscript(original);view.render(m.reconcile([],[],[original]));
+ const row=rowOf(f.container,'transcript'),button=action(row,'correct-transcript');assert.equal(row.children[1].children[0].textContent,'Finished.');button.click();
+ const corrected={...original,text:'Revised. More words',revision:1,signature:'revision'};view.render(m.reconcile([],[],[corrected]));button.click();
+ assert.deepEqual(seen,['Finished. Beginning','Revised. More words']);assert.deepEqual(edits,[['a','Finished. Beginning'],['a','Revised. More words']]);
+});
+test('repetitive transcript shows its specific warning next to prose and preserves disclosure intent',()=>{
+ const f=viewFixture(),bad={id:'bad',text:'Repeated repeated words.',startMs:0,endMs:100,signature:'a',revision:0,version:'semk2-transcript/2',concern:'repetitive-speech'},item={key:'p',type:'transcript',value:{members:[bad]}};
+ f.view.render([item]);const row=rowOf(f.container,'transcript'),prose=row.children[1].children[0],details=row.children[1].children[1];
+ assert.equal(prose.textContent,bad.text);assert.match(row.children[0].children[1].textContent,/repetitive words need review/);assert.equal(details.open,true);assert.match(find(details,n=>n.dataset.speechReview!==undefined).children[0].textContent,/may be inaccurate/);
+ details.open=false;f.view.render([item]);assert.equal(details.open,false);assert.equal(prose.textContent,bad.text);
+});

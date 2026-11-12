@@ -27,8 +27,8 @@ type AudioRow={type:'audio';element:HTMLLIElement;media:HTMLElement;heading:HTML
 type TextRow={type:'text';element:HTMLLIElement;who:HTMLElement;body:HTMLElement;receipt:HTMLElement;receiptDetail:HTMLElement;receiptDetails:HTMLElement};
 type ClipRow={type:'clip';eventEvidence:HTMLElement;media:HTMLElement;time:HTMLElement;original:HTMLElement;sample:HTMLElement;chips:Record<'words'|'picture'|'sound'|'video',HTMLElement>;element:HTMLLIElement;label:HTMLElement;description:HTMLElement;provenance:HTMLElement;picture:HTMLImageElement;pictureButton:HTMLButtonElement;figure:HTMLElement;buttons:Record<ClipAction,HTMLButtonElement>;replay:HTMLButtonElement};
 type ReplayRow={type:'replay';media:HTMLElement;element:HTMLLIElement;heading:HTMLElement;body:HTMLElement;timing:HTMLElement;provenance:HTMLElement;original:HTMLElement;play:HTMLButtonElement;picture:HTMLImageElement;pictureButton:HTMLButtonElement;figure:HTMLElement};
-type TranscriptMemberRow={element:HTMLElement;gap:HTMLElement;time:HTMLElement;body:HTMLElement;details:HTMLDetailsElement;offset:HTMLElement;correct:HTMLButtonElement};
-type TranscriptRow={type:'transcript';element:HTMLLIElement;label:HTMLElement;body:HTMLElement;prose:HTMLElement;details:HTMLDetailsElement;members:Map<string,TranscriptMemberRow>};
+type TranscriptMemberRow={fullText:string;element:HTMLElement;gap:HTMLElement;time:HTMLElement;body:HTMLElement;details:HTMLDetailsElement;offset:HTMLElement;correct:HTMLButtonElement};
+type TranscriptRow={type:'transcript';element:HTMLLIElement;label:HTMLElement;body:HTMLElement;prose:HTMLElement;details:HTMLDetailsElement;reviewActive:boolean;members:Map<string,TranscriptMemberRow>};
 type CommentaryRow={type:'commentary';element:HTMLLIElement;label:HTMLElement;body:HTMLElement;quotes:HTMLElement;caveat:HTMLElement;edit:HTMLButtonElement;remove:HTMLButtonElement};
 type MatchRow={type:'match';element:HTMLLIElement;label:HTMLElement;heading:HTMLElement;body:HTMLElement;edit:HTMLButtonElement;remove:HTMLButtonElement};
 type ImageRow={type:'image';element:HTMLLIElement;title:HTMLElement;frame:HTMLElement;picture:HTMLImageElement;message:HTMLElement;button:HTMLButtonElement;timing:HTMLElement};
@@ -262,7 +262,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   function transcriptRow():TranscriptRow {
     const element=document.createElement('li'),label=document.createElement('strong'),body=document.createElement('div'),prose=document.createElement('p'),details=document.createElement('details'),summary=document.createElement('summary');
     header(element,'Transcript',label);body.className='card-body';summary.textContent='Transcript details';const note=document.createElement('small');note.textContent='Offsets can restart between captures; continuity is uncertain. Any gaps are shown below.';details.append(summary,note);body.append(prose,details);element.dataset.entryType='transcript';stamp(element);element.append(body);
-    return {type:'transcript',element,label,body,prose,details,members:new Map()};
+    return {type:'transcript',element,label,body,prose,details,reviewActive:false,members:new Map()};
   }
   function updateTranscript(row:TranscriptRow,passage:TranscriptPassage,active:Element|null):{removedFocus:boolean;added:boolean} {
     let removedFocus=false,added=false;const ids=new Set(passage.members.map(member=>member.id));
@@ -270,8 +270,14 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       if(active&&member.element.contains(active))removedFocus=true;
       member.element.remove();row.members.delete(id);
     }
-    setText(row.label,'Automatic transcript · may mishear');row.details.title='Audio offsets can restart between captures; continuity is uncertain.';
-    const full=passage.members.map(member=>member.text).join(' '), complete=passage.uncertainStart?0:completeTextEnd(full);setText(row.prose,full.slice(0,complete));let offset=0;
+    row.details.title='Audio offsets can restart between captures; continuity is uncertain.';
+    const full=passage.members.map(member=>member.text).join(' '), complete=passage.uncertainStart?0:completeTextEnd(full);
+    let reviewOffset=0,needsReview=false;
+    for(const entry of passage.members){if(reviewOffset<complete&&transcriptNeedsReview(entry))needsReview=true;reviewOffset+=entry.text.length+1}
+    if(needsReview&&!row.reviewActive)row.details.open=true;
+    row.reviewActive=needsReview;
+    setText(row.label,needsReview?'Automatic transcript · repetitive words need review':'Automatic transcript · may mishear');
+    setText(row.prose,full.slice(0,complete));let offset=0;
     for(const [index,entry] of passage.members.entries()){
       const shown=entry.text.slice(0,Math.max(0,Math.min(entry.text.length,complete-offset)));offset+=entry.text.length+1;
       let member=row.members.get(entry.id);
@@ -280,9 +286,10 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
         offsetSummary.textContent='Audio excerpt timing';offsetDetails.append(offsetSummary,offset);
         details.dataset.speechReview='';details.open=true;summary.textContent='Repetitive automatic transcript — may be inaccurate; repeated words may be genuine';details.append(summary);
         element.className='transcript-excerpt';gap.className='transcript-gap';time.tabIndex=-1;element.dataset.transcriptId=entry.id;button.type='button';button.dataset.action='correct-transcript';button.textContent='Correct this excerpt';
-        button.addEventListener('click',()=>{const value=window.prompt('Correct automatic transcript',body.textContent||'');if(value!==null)correct?.(entry.id,value)});
-        element.append(gap,time,body,details,offsetDetails,button);row.details.append(element);member={element,gap,time,body,details,offset,correct:button};row.members.set(entry.id,member);added=true;
+        button.addEventListener('click',()=>{const value=window.prompt('Correct automatic transcript',member?.fullText||'');if(value!==null)correct?.(entry.id,value)});
+        element.append(gap,time,body,details,offsetDetails,button);row.details.append(element);member={fullText:entry.text,element,gap,time,body,details,offset,correct:button};row.members.set(entry.id,member);added=true;
       }
+      member.fullText=entry.text;
       const gapMs=index?entry.startMs-passage.members[index-1].endMs:0;
       member.gap.hidden=gapMs<=0;setText(member.gap,gapMs>0?(gapMs<50?'No excerpt for less than 0.1s':`No excerpt for ~${(gapMs/1000).toFixed(1)}s`):'');
       const position=programmeLabel('transcript',entry.id);
