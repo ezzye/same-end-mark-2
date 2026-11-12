@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
-const bundle=await build({stdin:{contents:"export {createClipViewer} from './src/clip-viewer';export {createStreamDirector} from './src/stream-director'",resolveDir:process.cwd(),sourcefile:'viewer-test.ts',loader:'ts'},bundle:true,format:'esm',write:false});
-const {createClipViewer,createStreamDirector}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+const bundle=await build({stdin:{contents:"export {createClipViewer} from './src/clip-viewer';export {createStreamDirector} from './src/stream-director';export {createDirectorScroll} from './src/director-scroll';export {createStreamScrollIntent} from './src/stream-scroll-intent'",resolveDir:process.cwd(),sourcefile:'viewer-test.ts',loader:'ts'},bundle:true,format:'esm',write:false});
+const {createClipViewer,createStreamDirector,createDirectorScroll,createStreamScrollIntent}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 const tick=()=>new Promise(r=>setImmediate(r));
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject}};
 function setup(n=2,policy,hooks={}){
@@ -425,4 +425,17 @@ test('verified automatic clip prepares for native readiness while reading, witho
 test('stopping while a native-ready preparation waits prevents any later presentation',async()=>{
  let allowed=false,presentations=0;const h=setup(1,undefined,{beforeAutomaticPlay:()=>allowed,programmeReady:()=>{presentations++}});h.cards[0].durationMs=1000;h.video.paused=true;
  try{h.viewer.start('highlights');await tick();await tick();h.video.readyState=3;h.video.currentSrc=h.video.src;h.video.duration=1;h.video.dispatchEvent(new Event('canplay'));await tick();assert.equal(h.viewer.canPresent('c0'),true);h.viewer.stop();allowed=true;h.viewer.wakeAutomatic();await tick();assert.equal(presentations,0);assert.equal(h.video.getAttribute('src'),null)}finally{h.close()}
+});
+
+
+test('automatic clip end owns its complete app reflow but never adopts earlier reader movement',async()=>{
+ for(const priorReaderMovement of [false,true]){
+  const viewport={scrollY:0},container={scrollTop:0,ownerDocument:{defaultView:viewport},getBoundingClientRect(){viewport.scrollY+=pendingShift;pendingShift=0;return {top:0}}};let pendingShift=0;
+  const layout=createDirectorScroll(container);layout.move({scrollIntoView(){viewport.scrollY=500}});const intent=createStreamScrollIntent({windowY:500,timelineY:0});
+  const h=setup(1,undefined,{layoutAutomaticEnd:change=>layout.layout(change),programmeEnd:()=>{pendingShift-=20},beforeClear:()=>layout.write(()=>{pendingShift-=30}),onAutomaticEnd:()=>{pendingShift-=40}});
+  try{h.viewer.start('highlights');await tick();await tick();assert.equal(h.viewer.ownership?.origin,'auto');if(priorReaderMovement)viewport.scrollY+=15;h.video.ended=true;h.video.dispatchEvent(new Event('ended'));
+   container.getBoundingClientRect();const reading=intent.observe({windowY:viewport.scrollY,timelineY:0},{window:layout.ownsWindow(),timeline:layout.ownsElement()});
+   assert.equal(reading,priorReaderMovement,priorReaderMovement?'prior reader movement remains unowned':'the complete automatic end reflow is owned');
+  }finally{h.close()}
+ }
 });
