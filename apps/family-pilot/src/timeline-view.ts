@@ -276,7 +276,8 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     for(const entry of passage.members){if(reviewOffset<complete&&transcriptNeedsReview(entry))needsReview=true;reviewOffset+=entry.text.length+1}
     if(needsReview&&!row.reviewActive)row.details.open=true;
     row.reviewActive=needsReview;
-    setText(row.label,needsReview?'Automatic transcript · repetitive words need review':'Automatic transcript · may mishear');
+    const hasGap=passage.members.some((entry,index)=>index>0&&entry.startMs>passage.members[index-1].endMs);
+    setText(row.label,`${needsReview?'Automatic transcript · repetitive words need review':'Automatic transcript · may mishear'}${hasGap?' · may have gaps':''}`);
     setText(row.prose,full.slice(0,complete));let offset=0;
     for(const [index,entry] of passage.members.entries()){
       const shown=entry.text.slice(0,Math.max(0,Math.min(entry.text.length,complete-offset)));offset+=entry.text.length+1;

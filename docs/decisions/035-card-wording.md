@@ -38,3 +38,7 @@ Focused component and actual-app tests and type/build checks do not establish na
 - `npm run check` and `npm test`: 103/103. Source-focused wording checks also passed.
 
 The separate Editor reviewed the source wording and synthetic geometry screenshot. It has not yet reviewed a current football story recording or listened to audio. Passing counters do not establish enjoyment, grammatical accuracy of arbitrary generated text, or physical-device acceptance. Final-source qualification and deployment remain required.
+
+## Transcript passage gap label (12 November 2026)
+
+When adjacent excerpts within the same displayed passage have a positive time gap, the visible transcript label adds “may have gaps”. This signals uncertainty without asserting that words are missing; the existing details retain individual timing and gap durations. `newest-first-view.test.mjs` checks the label with contiguous and separated excerpts. This is source and fixture evidence only: actual generated content, reading, watching, listening, native layout and owner acceptance remain to be reviewed.

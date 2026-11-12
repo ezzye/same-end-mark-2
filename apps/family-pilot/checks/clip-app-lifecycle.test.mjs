@@ -670,3 +670,13 @@ test('viewer match panel waits for a real score while host controls stay availab
 test('viewing settings remain accessible under connection details without an empty standalone box',async()=>{
  const html=await readFile('index.html','utf8'),connection=html.indexOf('<summary>Connection details and viewing options</summary>'),settings=html.indexOf('<details id="viewing-options">'),prior=html.indexOf('<p id="clip-picture-status"');assert(connection>prior);assert(settings>connection);assert(html.indexOf('<summary>Temporary browser copies</summary>',settings)>settings);
 });
+
+test('manual capture requests quiet local playback once, handles rejection and never retries the picker',async()=>{
+ const f=await fixture();let calls=0,options; navigator.mediaDevices.getDisplayMedia=o=>{calls++;options=o;return Promise.reject(new DOMException('Denied','NotAllowedError'))};
+ await f.api.recordClip();assert.equal(calls,1);assert.equal(options.audio.suppressLocalAudioPlayback,true);assert.equal(f.api.capture(),undefined);
+});
+
+test('manual capture handles missing capture support and a video-only stream',async()=>{
+ const f=await fixture();delete navigator.mediaDevices.getDisplayMedia;await f.api.recordClip();assert.equal(f.api.capture(),undefined);assert.match(f.elements('clip-status').textContent,/unavailable/i);
+ navigator.mediaDevices.getDisplayMedia=()=>Promise.resolve(f.stream);await f.api.recordClip();assert(f.api.capture());assert.equal(f.stream.getAudioTracks().length,0);f.elements('clip-cancel').onclick();assert.equal(f.track.readyState,'ended');
+});
