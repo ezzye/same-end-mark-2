@@ -207,8 +207,22 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
     function pause() { if (outputUsable()) playback.pause(); }
     function pauseCommitted() {
         if (!outputUsable() || !identity || !begun || !element.paused) return false;
-        const r = receiver.status(), p = playback.status(), ledger = r.ledger;
-        return r.phase !== 'error' && !ledger.closed && ledger.recordingId === identity.recordingId && ledger.epochId === identity.epochId && ledger.profile === identity.profile &&
+        const r = receiver.status(), ledger = r.ledger;
+        const matchingLedger = r.phase !== 'error' && !ledger.closed && ledger.recordingId === identity.recordingId &&
+            ledger.epochId === identity.epochId && ledger.profile === identity.profile;
+        // Restart has already confirmed this exact cursor and silenced the old
+        // output. Preserve that proof while its native player is being replaced.
+        const fence = restartGeneration, cursor = restartCursor;
+        if (restarting && cursor !== undefined && matchingLedger && ledger.cursor === cursor &&
+            element.paused && element.muted && !element.seeking && !held && outputUsable()) {
+            const freshStatus = receiver.status(), fresh = freshStatus.ledger;
+            const ownerStillCurrent = outputUsable();
+            if (ownerStillCurrent && !closed && !failed && !failing && freshStatus.phase !== 'error' && restarting && restartGeneration === fence && restartCursor === cursor && !held &&
+                element.paused && element.muted && !element.seeking && !fresh.closed && fresh.cursor === cursor &&
+                fresh.recordingId === identity.recordingId && fresh.epochId === identity.epochId && fresh.profile === identity.profile) return true;
+        }
+        const p = playback.status();
+        return matchingLedger &&
             (p.phase === 'paused' || p.phase === 'ended' && p.completion === 'local-drain' && element.ended && p.native?.state === 'ended') &&
             !!p.native && p.positioned && p.sourceCurrentTime !== null && ledger.cursor !== null && p.sourceCurrentTime === ledger.cursor;
     }
@@ -375,8 +389,8 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
             receiveFenceGeneration++;
             // prepare() waits for replayPlan at the same cursor, including preroll.
             playback = createPlayback();
-            restartCursor = undefined;
             notify();
+            restartCursor = undefined;
         } catch (error) {
             if (!closed && ownerCurrent() && fence === restartGeneration &&
                 !(error instanceof DOMException && error.name === 'AbortError')) {
