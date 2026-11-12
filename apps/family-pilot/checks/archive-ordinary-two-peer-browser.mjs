@@ -81,13 +81,14 @@ try{
  if(faultType){
   await c.addInitScript(installMetadataSendFault,{types:viewer?[faultType]:['live-audio-head','live-audio-rendition-head'],holdMs:12500,armed:viewer});
   await c.addInitScript(()=>{
-   const observation=window.sameEndRecoveryObservation={samples:0,openChannelSamples:0,chatReadySamples:0,sawQueueExpiry:false,sawChatReady:false,lostChatReady:false};
+   const observation=window.sameEndRecoveryObservation={samples:0,openChannelSamples:0,chatReadySamples:0,sawQueueExpiry:false,sawChatReady:false,lostChatReady:false,queueExpiryEvidence:'unavailable'};
    setInterval(()=>{const f=window.sameEndMetadataFault?.snapshot();if(!f||f.firstAt===null)return;
     observation.samples=Math.min(1000000,observation.samples+1);
     if(f.channelState==='open')observation.openChannelSamples=Math.min(1000000,observation.openChannelSamples+1);
     const ready=/^1 chat connection ready/.test(document.querySelector('#chat-status')?.textContent||'');
     if(ready){observation.sawChatReady=true;observation.chatReadySamples=Math.min(1000000,observation.chatReadySamples+1)}else if(observation.sawChatReady)observation.lostChatReady=true;
-    if((document.querySelector('#transfer-dashboard-values')?.textContent||'').includes('latest issue: message expired'))observation.sawQueueExpiry=true;
+    const typed=window.sameEndPilotTest?.mediaRecoverySnapshot?.()?.validExpiredByType;
+    if(typed){observation.queueExpiryEvidence='typed-current-frames';if(Object.values(typed).some(value=>value>0))observation.sawQueueExpiry=true}
    },500);
   });
  }
@@ -106,7 +107,7 @@ try{
   const start=result.finalFaults.viewer.metadataFault,observed=result.finalFaults.viewer.recoveryObservation,heads=result.finalFaults.host.metadataFault;
   assert(start.rejected>0&&start.lastRejectedAt-start.firstAt>=9000,'startup fault must exercise sustained actual send refusal');
   assert(start.sent>0&&start.firstSentAt>=start.until&&start.channelState==='open'&&start.roomChatChannel,'startup metadata must send after recovery on the room channel');
-  assert(observed.sawQueueExpiry&&observed.sawChatReady&&!observed.lostChatReady&&observed.samples>0&&observed.openChannelSamples===observed.samples,'queue expiry must coincide with sampled open room and chat-ready state');
+  assert((recoveryExpectation==='before'||observed.sawQueueExpiry)&&observed.sawChatReady&&!observed.lostChatReady&&observed.samples>0&&observed.openChannelSamples===observed.samples,'queue expiry must coincide with sampled open room and chat-ready state');
   const typed=result.finalFaults.viewer.mediaRecovery?.validExpiredByType;
   if(recoveryExpectation==='after')assert(typed&&typed[faultType]>0,'the candidate must prove selected current metadata expiry');
   else assert.equal(typed,undefined,'the baseline has no typed expiry API');
