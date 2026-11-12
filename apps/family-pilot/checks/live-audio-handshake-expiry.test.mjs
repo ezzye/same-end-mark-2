@@ -94,12 +94,11 @@ test('invalid clock waits for a valid clock and the full pacing delay',async()=>
   await f.advance(200);assert.equal(f.events.some(([id,type])=>id==='a'&&type==='queued:live-audio-reset'),true);
  }finally{f.close()}
 });
-for(const action of ['capture','forget','close'])test(`deferred expiry cannot outlive ${action}`,async()=>{
+for(const action of ['forget','close'])test(`deferred expiry cannot outlive ${action}`,async()=>{
  const f=fixture('a');try{
   f.rooms.a.ready('b');f.rooms.b.ready('a');await f.advance(100);
   f.rooms.a.queueExpired('b',JSON.stringify({type:'live-audio-signal',version:1,round:0,signal:{kind:'offer'}}));
-  if(action==='capture')f.rooms.a.beginCapture('A'.repeat(43));
-  else if(action==='forget')f.rooms.a.forgetPeer('b');else f.rooms.a.close();
+  if(action==='forget')f.rooms.a.forgetPeer('b');else f.rooms.a.close();
   await f.advance(4000);
   assert.equal(f.events.some(([id,type])=>id==='a'&&type==='queued:live-audio-reset'),false);
  }finally{f.close()}
@@ -114,5 +113,17 @@ for(const blockedId of ['a','b'])test(`duplicate same-round expiries coalesce on
   await f.advance(3100);
   const kind=blockedId==='a'?'queued:live-audio-reset':'queued:live-audio-reset-request';
   assert.equal(f.events.filter(([id,type])=>id===blockedId&&type===kind).length,1,'one coalesced recovery, not one per expired frame');
+ }finally{f.close()}
+});
+
+for(const blockedId of ['a','b'])test(`capture replacement preserves current transport recovery for ${blockedId}`,async()=>{
+ const f=fixture(blockedId);try{
+  f.rooms.a.ready('b');f.rooms.b.ready('a');await f.advance(100);
+  const other=blockedId==='a'?'b':'a';
+  f.rooms[blockedId].queueExpired(other,JSON.stringify({type:'live-audio-signal',version:1,round:0,signal:{kind:'offer'}}));
+  f.rooms.a.beginCapture('A'.repeat(43));
+  f.open();await f.advance(20000);
+  assert.equal(f.rooms.a.stats().fakeConnected,true);
+  assert.equal(f.rooms.b.stats().fakeConnected,true);
  }finally{f.close()}
 });

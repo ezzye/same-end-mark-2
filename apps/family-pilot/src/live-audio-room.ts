@@ -66,7 +66,7 @@ type Peer = {
     attempts: number;
     nextRetry: number;
     localRecoveries: number;
-    localRecovery?: {nextAt:number|null; generation:number; round:number; captureGeneration:number};
+    localRecovery?: {nextAt:number|null; generation:number; round:number};
     lastPathReset: number;
     headReplyAt: number;
     headReplyTimer?: ReturnType<typeof setTimeout>;
@@ -423,7 +423,7 @@ export function createLiveAudioRoom(o: Options) {
         const at = helloClock();
         if (!active() || peers.get(id) !== p || p.connected) return;
         p.localRecoveries++;
-        p.localRecovery = {nextAt: at === undefined ? null : at + HELLO_RETRY_MS, generation:p.generation, round:p.round, captureGeneration:generation};
+        p.localRecovery = {nextAt: at === undefined ? null : at + HELLO_RETRY_MS, generation:p.generation, round:p.round};
     };
     const attach = (id: string) => { if (!active() || !id || id === o.selfId || id.length > 256 || peers.size >= 7 && !peers.has(id))
         return false; if (!peers.has(id))
@@ -767,7 +767,7 @@ export function createLiveAudioRoom(o: Options) {
                 if (o.send(id, retry.raw) && p.headRetries.get(key) === retry) p.headRetries.delete(key);
             }
             const local = p.localRecovery, localTime = local ? helloClock() : undefined;
-            if (local && (local.generation !== p.generation || local.round !== p.round || local.captureGeneration !== generation || p.connected || !p.hello)) p.localRecovery = undefined;
+            if (local && (local.generation !== p.generation || local.round !== p.round || p.connected || !p.hello)) p.localRecovery = undefined;
             else if (local && localTime !== undefined && active() && peers.get(id) === p) {
                 if (local.nextAt === null) local.nextAt = localTime + HELLO_RETRY_MS;
                 else if (localTime >= local.nextAt) {
