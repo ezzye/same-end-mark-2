@@ -22,7 +22,7 @@ type ReceivePhase = 'awaiting-head' | 'awaiting-media' | 'fetching' | 'owner-wai
 type Options = {
     ledger: LedgerOptions;
     /** Must independently enforce the room's current exact-descriptor permission. */
-    fetch: (descriptor: ObjectDescriptorV2, signal: AbortSignal) => Promise<Uint8Array>;
+    fetch: (descriptor: ObjectDescriptorV2, signal: AbortSignal, onVerifiedRemote?: (current:()=>boolean)=>void) => Promise<Uint8Array>;
     /** Return false to defer new fetches and uncommitted bytes without losing the ledger. */
     beforeReceive?: () => boolean;
     history?: {requester:string;request:(query:HistoryQuery,signal:AbortSignal)=>Promise<HistoryGrant>;fetch:(grant:HistoryGrant,descriptor:ObjectDescriptorV2,signal:AbortSignal)=>Promise<Uint8Array>};
@@ -59,6 +59,75 @@ export function createRetainedAudioReceiver(options: Options) {
     let pendingHead:unknown, pendingView:ReturnType<typeof verifiedLegacyAudioView>|undefined, pendingSequence=0;
     let grant:HistoryGrant|undefined, grantRequest:HistoryRequest|undefined;
     let requestedInitial=false;
+    // A request's exact remote path, source and object must survive until the
+    // corresponding owned native append. Timings never prove decoder readiness.
+    type FetchTiming = {
+        hash: string; start: number; verifiedAt: number; generation: number;
+        pathCurrent: () => boolean; recordingId: string; epochId: string; profile: string;
+    };
+    type PairedTiming = Omit<FetchTiming, 'hash' | 'start' | 'verifiedAt'> & {
+        durationMs: number; fetchMs: number; appendMs: number; atMs: number;
+    };
+    const fetchTimings = new Map<number, FetchTiming>();
+    let pairedTiming: PairedTiming | undefined;
+    let timingHigh = -1, timingEpoch = 0, timingEnabled = false;
+    function setServiceTimingEnabled(enabled: boolean) {
+        if (timingEnabled === enabled) return;
+        timingEnabled = enabled; timingEpoch++; fetchTimings.clear(); pairedTiming = undefined;
+    }
+    function timingNow() {
+        try {
+            const value = (options.monotonicNow ?? (() => performance.now()))();
+            if (Number.isFinite(value) && value >= 0 && value >= timingHigh) {
+                timingHigh = value;
+                return value;
+            }
+        } catch { /* Timing cannot break verified reception. */ }
+        fetchTimings.clear(); pairedTiming = undefined; timingEpoch++;
+        return NaN;
+    }
+    function pathValid(current: () => boolean) {
+        try { return current() === true; } catch { return false; }
+    }
+    function timingCurrent(sample: PairedTiming) {
+        const timingFence = timingEpoch;
+        const stillCurrent = () => {
+            const identity = ledger.status();
+            return timingEnabled && pairedTiming === sample && !closed && !failed() &&
+                generation === sample.generation && timingEpoch === timingFence &&
+                identity.recordingId === sample.recordingId && identity.epochId === sample.epochId &&
+                identity.profile === sample.profile;
+        };
+        return stillCurrent() && pathValid(sample.pathCurrent) && stillCurrent();
+    }
+    function completePreparation(sequence: number, hash: string, appendMs: number) {
+        const sample = fetchTimings.get(sequence);
+        fetchTimings.delete(sequence);
+        const at = timingNow(), timingFence = timingEpoch;
+        if (!sample || !Number.isFinite(at) || !Number.isFinite(appendMs) || appendMs < 0 ||
+            at < sample.verifiedAt || at - sample.start >= 180000) return;
+        const stillCurrent = () => {
+            const identity = ledger.status();
+            return timingEnabled && !closed && !failed() && timingEpoch === timingFence &&
+                generation === sample.generation && sample.hash === hash &&
+                identity.recordingId === sample.recordingId && identity.epochId === sample.epochId &&
+                identity.profile === sample.profile;
+        };
+        if (!stillCurrent() || !pathValid(sample.pathCurrent) || !stillCurrent()) return;
+        // Request queue time is included; deliberate read-ahead waiting between
+        // verified receipt and actual preparation is not service time.
+        pairedTiming = {durationMs: sample.verifiedAt - sample.start + appendMs,
+            fetchMs: sample.verifiedAt - sample.start, appendMs, atMs: sample.start, generation,
+            pathCurrent: sample.pathCurrent, recordingId: sample.recordingId,
+            epochId: sample.epochId, profile: sample.profile};
+    }
+    function serviceTiming() {
+        const at = timingNow(), sample = pairedTiming;
+        if (!sample || !Number.isFinite(at) || at < sample.atMs ||
+            at - sample.atMs >= 180000 || !timingCurrent(sample)) return null;
+        return {durationMs: sample.durationMs, fetchMs: sample.fetchMs, appendMs: sample.appendMs, atMs: sample.atMs,
+            current: () => timingCurrent(sample)};
+    }
     let verifiedMediaObjects = 0;
     let lastVerifiedMonoMs: number | null = null;
     let verifiedClockHighWater = -1;
@@ -253,7 +322,9 @@ export function createRetainedAudioReceiver(options: Options) {
                     if (!(useHistory?authorizedRepair(selected):authorized(selected))) { phase = 'awaiting-head'; return; }
                     if (options.beforeReceive?.() === false) { phase = 'owner-wait'; detail = 'Retained audio waiting for owner'; return; }
                     if (closed || generation !== fence || controller.signal.aborted || failed()) return;
-                    const bytes = useHistory ? await transport.history!.fetch(grant!,{...selected},controller.signal) : await transport.fetch({...selected}, controller.signal);
+                    const fetchStarted = timingNow(), timingFence = timingEpoch;
+                    let path: (() => boolean) | undefined;
+                    const bytes = useHistory ? await transport.history!.fetch(grant!,{...selected},controller.signal) : await transport.fetch({...selected}, controller.signal, proof=>{path=proof});
                     if (closed || generation !== fence || controller.signal.aborted || failed()) return;
                     if (options.beforeReceive?.() === false) { phase = 'owner-wait'; detail = 'Retained audio waiting for owner'; return; }
                     if (closed || generation !== fence || controller.signal.aborted || failed()) return;
@@ -280,6 +351,17 @@ export function createRetainedAudioReceiver(options: Options) {
                         throw error;
                     }
                     if (closed || generation !== fence || failed()) return;
+                    const verifiedAt = timingNow();
+                    if (timingEnabled && selected.kind === 'media' && path && pathValid(path) && Number.isFinite(fetchStarted) &&
+                        Number.isFinite(verifiedAt) && verifiedAt >= fetchStarted && generation === fence && timingEpoch === timingFence) {
+                        const identity = ledger.status();
+                        if (identity.recordingId && identity.epochId && identity.profile) {
+                            fetchTimings.set(selected.sequence, {hash: selected.infoHash, start: fetchStarted, verifiedAt,
+                                generation: fence, pathCurrent: path, recordingId: identity.recordingId,
+                                epochId: identity.epochId, profile: identity.profile});
+                        }
+                        while (fetchTimings.size > 8) fetchTimings.delete(fetchTimings.keys().next().value!);
+                    }
                     recordVerifiedMedia(selected, fence);
                     if (closed || generation !== fence || failed()) return;
                     const verifiedHead = ledger.currentHead();
@@ -311,6 +393,7 @@ export function createRetainedAudioReceiver(options: Options) {
                 }
             } catch (error) {
                 if (closed || generation !== fence) return;
+                fetchTimings.clear(); pairedTiming = undefined; timingEpoch++;
                 if (error instanceof RetainedAudioCapacityWait || error instanceof SharedRetainedCapacityWait) {
                     phase = 'capacity-wait';
                     detail = error.message;
@@ -384,7 +467,8 @@ export function createRetainedAudioReceiver(options: Options) {
             if (closed || !suspended || flight) throw Error('Receiver is not fenced');
             return ledger.verifiedTail();
         },
-        status: () => ({phase, detail, failures, retryAt, inFlight: !!flight, ledger: ledger.status(),
+        completePreparation, serviceTiming, setServiceTimingEnabled,
+        status: () => ({phase, detail, failures, retryAt, inFlight: !!flight, ledger: ledger.status(), serviceTiming:serviceTiming(),
             verifiedMediaObjects, lastVerifiedMonoMs,
             verifiedPayloadBytesPerSecond: verifiedRateWindow.length
                 ? verifiedRateWindow.reduce((sum, item) => sum + item.bytes, 0) /

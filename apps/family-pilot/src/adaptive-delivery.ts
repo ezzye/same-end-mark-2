@@ -11,7 +11,7 @@ type Charge = {at: number; bytes: number};
 type Reservation = {bytes: number; debit: number; begun: boolean; charge?: Charge; coldVideo?:boolean; continuationOffered?:boolean; continuationDeadline?:number};
 export type VideoContinuation = object;
 type Continuation = {token:VideoContinuation; origin:number; target:string; charge:Charge; settled:boolean; bytes:number; deadline:number; maxDeadline:number; generation:number};
-export type LiveAudioInput = {required:false} | {required:true; atMs:number; bufferSeconds:number|null; stalled:boolean; switching?:boolean; rateBytesPerSecond?:number; renditionCost?:LiveAudioCostEvidence};
+export type LiveAudioInput = {required:false} | {required:true; atMs:number; bufferSeconds:number|null; stalled:boolean; switching?:boolean; rateBytesPerSecond?:number; renditionCost?:LiveAudioCostEvidence; deadline?:{state:string;deadlineAtMs:number|null}; serviceTiming?:{durationMs:number;atMs:number;current:()=>boolean}|null};
 export type LiveAudioHealth = {required:boolean; critical:boolean; reason:string; reserveBytesPerSecond:number};
 
 // These are engineering bounds, not claims about link capacity. The admission
@@ -52,6 +52,7 @@ export class AdaptiveDeliveryPolicy {
   private lastFallbackProbe = -Infinity;
   private lastAudioProbe = -Infinity;
   private overshot = false;
+  private liveDeadline:{at:number;service:{durationMs:number;atMs:number;current:()=>boolean}}|undefined;
   private liveRequired = false;
   private liveCritical = true;
   private liveReason = 'live-audio-unavailable';
@@ -64,6 +65,7 @@ export class AdaptiveDeliveryPolicy {
     if (input?.required === false) {
       this.liveRequired=false;this.liveCritical=true;this.liveAt=-Infinity;this.liveReason='live-audio-unavailable';this.liveReserve=AUDIO_FLOOR*AUDIO_RESERVE_FACTOR;return;
     }
+    this.liveDeadline=undefined;
     const entering=!this.liveRequired;
     this.liveRequired=true;
     const rate=input?.rateBytesPerSecond;
@@ -75,6 +77,12 @@ export class AdaptiveDeliveryPolicy {
     const wasCritical=entering||this.liveAudioHealth(input.atMs).critical;
     this.refill(input.atMs);this.clock=input.atMs;if(entering)this.tokens=Math.min(this.tokens,INITIAL);
     this.liveAt=input.atMs;
+    const deadline = input.deadline, service = input.serviceTiming;
+    if (deadline?.state === 'playing' && typeof deadline.deadlineAtMs === 'number' &&
+        Number.isFinite(deadline.deadlineAtMs) && service && Number.isFinite(service.durationMs) &&
+        service.durationMs >= 0 && Number.isFinite(service.atMs) && service.atMs <= input.atMs &&
+        input.atMs - service.atMs < RATE_TTL && typeof service.current === 'function')
+      this.liveDeadline = {at: deadline.deadlineAtMs, service};
     const renditionReserve=input.renditionCost?liveAudioCostReserve(input.renditionCost,input.atMs):undefined;
     this.liveReserve=renditionReserve===undefined?Math.ceil(Math.max(AUDIO_FLOOR,rate??0)*AUDIO_RESERVE_FACTOR):
       Math.max(renditionReserve,Math.ceil(((rate??0)+input.renditionCost!.controlBytesPerSecond+(input.renditionCost!.transitioning?12000:0))*AUDIO_RESERVE_FACTOR));
@@ -85,11 +93,16 @@ export class AdaptiveDeliveryPolicy {
     else {this.liveCritical=false;this.liveReason='live-audio-healthy'}
   }
   /** Invalidate health after a source or path replacement; keep audio required. */
-  resetLiveAudio(){this.continuation=undefined;this.liveAt=-Infinity;this.liveCritical=true;this.liveReason='live-audio-unavailable';this.liveReserve=AUDIO_FLOOR*AUDIO_RESERVE_FACTOR}
+  resetLiveAudio(){this.liveDeadline=undefined;this.continuation=undefined;this.liveAt=-Infinity;this.liveCritical=true;this.liveReason='live-audio-unavailable';this.liveReserve=AUDIO_FLOOR*AUDIO_RESERVE_FACTOR}
   liveAudioHealth(now=this.clock):LiveAudioHealth {
     if(!this.liveRequired)return {required:false,critical:false,reason:'live-audio-not-required',reserveBytesPerSecond:0};
     if(!validTime(now)||now<this.liveAt||now-this.liveAt>AUDIO_HEALTH_TTL)return {required:true,critical:true,reason:'live-audio-health-stale',reserveBytesPerSecond:this.liveReserve};
-    return {required:true,critical:this.liveCritical,reason:this.liveReason,reserveBytesPerSecond:this.liveReserve};
+    let deadlineRisk = false;
+    const deadline = this.liveDeadline;
+    if (deadline && now >= deadline.service.atMs && now - deadline.service.atMs < RATE_TTL) {
+      try { deadlineRisk = deadline.service.current() && deadline.at <= now + deadline.service.durationMs; } catch { /* Unknown timing never relaxes baseline health. */ }
+    }
+    return {required:true,critical:this.liveCritical||deadlineRisk,reason:deadlineRisk?'saved-audio-deadline':this.liveReason,reserveBytesPerSecond:this.liveReserve};
   }
 
   /** Full new-room reset only. Old sinks remain invalid after this reset. */

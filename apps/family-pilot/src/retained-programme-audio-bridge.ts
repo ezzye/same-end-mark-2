@@ -12,7 +12,7 @@ import type {VerifiedRetainedAudioObject} from './retained-audio-receiver';
 type Profile = 'legacy' | 'aac96' | 'aac48mono';
 type Options = {
     roomId: string; sourceKey: string; profile: Profile; element: HTMLAudioElement;
-    fetch: (descriptor: ObjectDescriptorV2, signal: AbortSignal) => Promise<Uint8Array>;
+    fetch: (descriptor: ObjectDescriptorV2, signal: AbortSignal, onVerifiedRemote?: (current:()=>boolean)=>void) => Promise<Uint8Array>;
     current: () => boolean;
     /** Stable owner lifetime across transport changes. Omit for legacy one-lifetime behavior. */
     ownerCurrent?: () => boolean; canReceive?: () => boolean; canConsume: () => boolean; changed?: () => void;
@@ -56,7 +56,7 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
         clockHigh = value; return value;
     };
     const notify = () => { if (!queued) { queued = true; queueMicrotask(() => { queued = false; try { options.changed?.(); } catch { } }); } };
-    const fetchWithBridgeAbort: Options['fetch'] = async (descriptor, signal) => {
+    const fetchWithBridgeAbort: Options['fetch'] = async (descriptor, signal, onVerifiedRemote) => {
         const controller = new AbortController();
         const abort = () => controller.abort();
         if (signal.aborted || fetchAbort.signal.aborted) abort();
@@ -64,7 +64,7 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
             signal.addEventListener('abort', abort, {once: true});
             fetchAbort.signal.addEventListener('abort', abort, {once: true});
         }
-        try { return await transport.fetch(descriptor, controller.signal); }
+        try { return await transport.fetch(descriptor, controller.signal, onVerifiedRemote); }
         finally {
             signal.removeEventListener('abort', abort);
             fetchAbort.signal.removeEventListener('abort', abort);
@@ -73,7 +73,7 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
     const receiver = createRetainedAudioReceiver({ledger: {roomId: options.roomId, sourceKey: options.sourceKey, expectedProfile: options.profile,
         maxBytes: options.maxBytes, maxEntries: options.maxEntries, maxDurationSeconds: options.maxDurationSeconds,
         sourceEnvelope: options.sourceEnvelope, now: options.now, sharedBudget: options.sharedBudget},
-        history:transport.history,startAtSourceSeconds:options.startAtSourceSeconds,
+        history:transport.history,startAtSourceSeconds:options.startAtSourceSeconds,monotonicNow:options.monotonicNow,
         fetch: fetchWithBridgeAbort, beforeReceive: () => usable() && deadlineAllowsReceive() && (options.canReceive?.() ?? true),
         onVerifiedObject: options.onVerifiedObject, changed: notify});
     const ownerCurrent = () => { try { return !closed && (options.ownerCurrent??options.current)(); } catch { return false; } };
@@ -444,8 +444,12 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
     }
     heartbeat = setHeartbeat(tick, 200);
     return {updateHead, importArchiveWindow, tick, play, pause, setMuted, fenceReception, quiesceReception, beginLocalDrain, resumeReception, restartReceptionAfterDrain, suspendTransport, suspendNetwork, rebindTransport, pauseCommitted, previewReservation, reserve, close,
-        status: () => ({closed, suspended, receiveFenced, restarting, restoredTerminal, failed: failed ?? null, pressureBlocked, identity: identity ? {...identity} : null, begun,
-            startReserveSeconds: startReserve, restoreReservePending, receiver: receiver.status(), playback: playback.status()}),
+        status: () => {
+            const receiveStatus = receiver.status(), timing = receiveStatus.serviceTiming;
+            if (timing) receiveStatus.serviceTiming = {...timing, current: () => current() && timing.current()};
+            return {closed, suspended, receiveFenced, restarting, restoredTerminal, failed: failed ?? null, pressureBlocked, identity: identity ? {...identity} : null, begun,
+                startReserveSeconds: startReserve, restoreReservePending, receiver: receiveStatus, playback: playback.status()};
+        },
         async whenSettled() {
             if (closing) await closing; else if (playerClosing) await playerClosing;
             let selected: typeof playback, r: Awaited<ReturnType<typeof receiver.whenSettled>>,

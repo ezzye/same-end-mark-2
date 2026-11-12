@@ -212,3 +212,20 @@ test('room owner retains budgets and configured cooldown through recovery, then 
  const fallbackProbe=request(fallback.current,0,3*M);assert.equal(fallbackProbe.reason,'recovery-probe');finish(fallback.current,fallbackProbe,0,1,0);
  assert.equal(request(fallback.current,120000,3*M).reason,'recovery-probe');
 });
+test('a measured saved-audio deadline adds only a temporary path-bound hold', () => {
+ const policy = new Policy(); let pathCurrent = true;
+ const base = {required: true, atMs: 1000, bufferSeconds: 2, stalled: false};
+ policy.setLiveAudio(base); policy.setLiveAudio({...base, atMs: 2000});
+ assert.equal(policy.liveAudioHealth(2000).critical, false);
+ const serviceTiming = {durationMs: 1000, atMs: 2000, current: () => pathCurrent};
+ policy.setLiveAudio({...base, atMs: 2100, deadline: {state: 'playing', deadlineAtMs: 3000}, serviceTiming});
+ assert.equal(policy.liveAudioHealth(2100).reason, 'saved-audio-deadline');
+ pathCurrent = false; assert.equal(policy.liveAudioHealth(2100).critical, false);
+ pathCurrent = true;
+ policy.setLiveAudio({...base, atMs: 2200, deadline: {state: 'playing', deadlineAtMs: 5000}, serviceTiming});
+ assert.equal(policy.liveAudioHealth(2200).critical, false);
+ policy.setLiveAudio({...base, atMs: 2300, deadline: {state: 'unknown', deadlineAtMs: null}, serviceTiming: null});
+ assert.equal(policy.liveAudioHealth(2300).critical, false);
+ policy.setLiveAudio({...base, atMs: 2400, bufferSeconds: 0, deadline: {state: 'unknown', deadlineAtMs: null}});
+ assert.equal(policy.liveAudioHealth(2400).critical, true);
+});
