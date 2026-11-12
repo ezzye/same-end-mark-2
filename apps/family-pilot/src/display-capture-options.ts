@@ -3,5 +3,6 @@ export function displayCaptureOptions(frameRate: 15 | 30): DisplayMediaStreamOpt
   const audio: MediaTrackConstraints & {suppressLocalAudioPlayback: boolean} = {
     echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: true,
   };
-  return {video: {frameRate}, audio};
+  // A browser may ignore this hint; the user must still choose the programme tab.
+  return {video: {frameRate}, audio, selfBrowserSurface: 'exclude'} as DisplayMediaStreamOptions;
 }

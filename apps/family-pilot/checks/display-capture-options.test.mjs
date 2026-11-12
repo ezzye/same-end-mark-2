@@ -10,7 +10,7 @@ const {displayCaptureOptions}=await import('data:text/javascript;base64,'+Buffer
 test('fresh options request local suppression while retaining capture settings',()=>{
  for(const fps of [15,30]){
   const first=displayCaptureOptions(fps),second=displayCaptureOptions(fps);
-  assert.deepEqual(first,{video:{frameRate:fps},audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false,suppressLocalAudioPlayback:true}});
+  assert.deepEqual(first,{video:{frameRate:fps},selfBrowserSurface:'exclude',audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false,suppressLocalAudioPlayback:true}});
   assert.notEqual(first,second);assert.notEqual(first.audio,second.audio);assert.notEqual(first.video,second.video);
   first.audio.suppressLocalAudioPlayback=false;assert.equal(second.audio.suppressLocalAudioPlayback,true);
  }
