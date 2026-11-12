@@ -197,3 +197,8 @@ and media-anchor behavior. These checks do not establish native browser layout,
 perceptual quality, production deployment or owner acceptance. Browser and
 Editor review of actual rendered passages remain pending; do not treat this
 candidate as released or as a change to programme-audio behavior.
+
+An adversarial correction case also reproduced a stale passage reference after
+reconciliation split a group. The assembler now follows the last discovered
+signed excerpt through the updated group mapping. Its regression verifies that
+an intervening chat cannot separate the pending beginning from its continuation.

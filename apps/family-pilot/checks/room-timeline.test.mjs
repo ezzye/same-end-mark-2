@@ -545,3 +545,23 @@ test('repetitive transcript shows its specific warning next to prose and preserv
  assert.equal(prose.textContent,bad.text);assert.match(row.children[0].children[1].textContent,/repetitive words need review/);assert.equal(details.open,true);assert.match(find(details,n=>n.dataset.speechReview!==undefined).children[0].textContent,/may be inaccurate/);
  details.open=false;f.view.render([item]);assert.equal(details.open,false);assert.equal(prose.textContent,bad.text);
 });
+
+test('a correction-split pending tail still receives its continuation across chat',()=>{
+ const model=createRoomTimeline(),f=viewFixture();
+ const entries=['One','two','three','four','The pass to'].map((body,i)=>
+  transcript(`split-${i}`,i*1000,(i+1)*1000,{text:body}));
+ for(const entry of entries)model.addTranscript(entry);
+ f.view.render(model.reconcile([],[],entries));
+ assert.equal(rowOf(f.container,'transcript'),undefined);
+ const corrected=entries.map((entry,i)=>i===3?{...entry,text:'four.',revision:1,signature:'corrected'}:entry);
+ f.view.render(model.reconcile([],[],corrected));
+ const chat=text('split-chat','What a pass!');model.addText(chat);
+ const ending=transcript('split-ending',5000,6000,{text:'the striker.'});model.addTranscript(ending);
+ const items=model.reconcile([chat],[],[...corrected,ending]);f.view.render(items);
+ const tail=items.find(item=>item.type==='transcript'&&item.value.members.some(entry=>entry.id==='split-4'));
+ assert.deepEqual(tail.value.members.map(entry=>entry.id),['split-4','split-ending']);
+ const prose=f.container.children.filter(node=>node.dataset.entryType==='transcript')
+  .map(row=>row.children[1].children[0].textContent);
+ assert.deepEqual(prose,['The pass to the striker.','One two three four.']);
+ assert.equal(f.container.children[1].dataset.entryType,'text');
+});

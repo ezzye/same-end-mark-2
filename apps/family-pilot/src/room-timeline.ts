@@ -21,7 +21,7 @@ export type TimelineItem =
 
 /** Local discovery order only; the bounded source stores remain authoritative. */
 export function createRoomTimeline() {
-  let next = 0, transcriptSequence = 0, lastTranscriptKey: string | undefined;
+  let next = 0, transcriptSequence = 0, lastTranscriptId: string | undefined;
   const textKeys = new Map<FeedEntry,string>();
   const entries = new Map<string,TimelineItem>();
   // At most the same 200 IDs as the authoritative transcript store. Group keys
@@ -81,7 +81,10 @@ export function createRoomTimeline() {
     addTranscript(value:TranscriptEntry) {
       if(transcriptKeys.has(value.id))return false;
       while(transcriptKeys.size>=200)removeTranscript(transcriptKeys.keys().next().value!);
-      const last=[...entries.values()].at(-1), prior=lastTranscriptKey?entries.get(lastTranscriptKey):undefined;
+      // Corrections can split a passage into new keys. Follow the last discovered
+      // signed excerpt through that split rather than keeping a stale group key.
+      const priorKey=lastTranscriptId?transcriptKeys.get(lastTranscriptId):undefined;
+      const last=[...entries.values()].at(-1), prior=priorKey?entries.get(priorKey):undefined;
       const incomplete=prior?.type==='transcript'&&!passageComplete(prior.value);
       // Compatible offsets can extend an unfinished phrase across feed events.
       // Gaps and the missing capture identity remain explicit in the details.
@@ -94,7 +97,7 @@ export function createRoomTimeline() {
         if(!previouslyVisible&&completeTextEnd(candidate.value.members.map(x=>x.text).join(' '))>0){entries.delete(key);entries.set(key,candidate)}
       }
       else entries.set(key,{key,type:'transcript',value:{members:[value],...(incomplete&&prior?.type==='transcript'&&prior.value.members[0].roomId===value.roomId&&prior.value.members[0].sourceKey===value.sourceKey?{uncertainStart:true}:{})}});
-      lastTranscriptKey=key;transcriptKeys.set(value.id,key);return true;
+      lastTranscriptId=value.id;transcriptKeys.set(value.id,key);return true;
     },
     addCommentary(value:CommentaryEntry) {const key=`commentary:${value.id}`;if(entries.has(key))return false;entries.set(key,{key,type:'commentary',value});return true;},
     reconcile(text:readonly FeedEntry[], clips:readonly ClipCard[], transcripts:readonly TranscriptEntry[] = [], commentary:readonly CommentaryEntry[] = [], match:readonly MatchUpdate[] = [], replays:readonly ClipReplay[] = [], images:readonly ClipStillCard[] = [], audio:readonly ClipAudioAssetCard[] = []) {
@@ -141,6 +144,6 @@ export function createRoomTimeline() {
       entries.clear();for(const item of rebuilt)entries.set(item.key,item);
       return rebuilt;
     },
-    clear() { entries.clear();textKeys.clear();transcriptKeys.clear();transcriptSequence=0;lastTranscriptKey=undefined;next=0; },
+    clear() { entries.clear();textKeys.clear();transcriptKeys.clear();transcriptSequence=0;lastTranscriptId=undefined;next=0; },
   };
 }
