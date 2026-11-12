@@ -14,7 +14,7 @@ test('a selected real send is rejected for the declared interval then uses the o
   installMetadataSendFault({types:['live-audio-hello'],holdMs:12500});const ch=new f.Channel(),raw=JSON.stringify({type:'live-audio-hello',version:1});
   assert.throws(()=>ch.send(raw),{name:'OperationError'});f.setTime(13499);assert.throws(()=>ch.send(raw),{name:'OperationError'});assert.equal(f.delivered.length,0);
   f.setTime(13500);assert.equal(ch.send(raw),'native');assert.deepEqual(f.delivered,[raw]);
-  assert.deepEqual(f.snapshot(),{types:['live-audio-hello'],armed:true,holdMs:12500,firstAt:1000,until:13500,rejected:2,sent:1,lastRejectedAt:13499,firstSentAt:13500,channelState:'open',roomChatChannel:true});
+  assert.deepEqual(f.snapshot(),{types:['live-audio-hello'],byType:{'live-audio-hello':{rejected:2,sent:1,profiles:[]}},armed:true,holdMs:12500,firstAt:1000,until:13500,rejected:2,sent:1,lastRejectedAt:13499,firstSentAt:13500,channelState:'open',roomChatChannel:true});
 }));
 test('text, control, binary, invalid JSON and other metadata pass through unchanged',()=>fixture(f=>{
   installMetadataSendFault({types:['clip-rendition-hello'],holdMs:12500});const ch=new f.Channel(),items=['not JSON',JSON.stringify({type:'text',text:'generated fixture'}),JSON.stringify({type:'live-audio-hello',version:1}),new Uint8Array([1,2,3])];
