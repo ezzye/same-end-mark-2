@@ -39,6 +39,9 @@ export function createRoomTimeline() {
     addMatch(value:MatchUpdate) {const key=`match:${value.id}`;if(entries.has(key))return false;const old=[...entries.values()].filter(e=>e.type==='match');if(old.length>=60)entries.delete(old[0].key);entries.set(key,{key,type:'match',value});return true;},
     addText(value:FeedEntry) {
       if (textKeys.has(value)) return false;
+      // An authenticated arrival supersedes a display-only restored observation.
+      const previous=[...textKeys.keys()].find(e=>e.author && e.author===value.author && e.id===value.id);
+      if(previous){const key=textKeys.get(previous)!;textKeys.delete(previous);textKeys.set(value,key);entries.set(key,{key,type:'text',value});return false}
       if (textKeys.size>=200) {
         const oldest=textKeys.keys().next().value as FeedEntry;
         const key=textKeys.get(oldest)!;textKeys.delete(oldest);entries.delete(key);
@@ -47,6 +50,15 @@ export function createRoomTimeline() {
       textKeys.set(value,key);
       entries.set(key,{key,type:'text',value});
       return true;
+    },
+    restoreText(value:FeedEntry) {
+      if(textKeys.has(value))return;
+      const key=`text:${++next}`,item:TimelineItem={key,type:'text',value};
+      textKeys.set(value,key);
+      // Place restored texts among known text arrival times without rearranging existing rows.
+      const items=[...entries.values()];let index=items.findIndex(x=>x.type==='text' && (x.value.arrivedAtMs??0)>(value.arrivedAtMs??0));
+      if(index<0){let last=-1;for(let i=0;i<items.length;i++)if(items[i].type==='text')last=i;index=last<0?0:last+1}
+      items.splice(index,0,item);entries.clear();for(const x of items)entries.set(x.key,x);
     },
     addClip(value:ClipCard) {
       const key = `clip:${value.clipId}`;
