@@ -1,0 +1,214 @@
+Same End Mk 2 · Goal review · 13 November 2026
+A shared feed that can wait.
+============================
+
+A private stream of useful posts from several sharers. Watch, listen or read when you choose. Keep the story understandable when connections break and material arrives late.
+
+Recommended change: make the delivered product a populated, playable social feed. Automatic collection and editing continue; playback becomes a deliberate choice.
+
+Proposed replacement goal. Published for the owner to assign to an implementation agent. Publication alone does not retask the existing agent, alter the current application or claim the new experience is implemented.
+
+The replacement goal
+--------------------
+
+Build Same End Mk 2 as a private, browser-based, multi-sharer social feed distributed between peers using the existing BitTorrent-based media objects and tracker/coordinator. Automatically turn shared material into coherent posts, preferring video with relevant text, then audio with relevant text, then images with relevant text, with text-only posts when that is all that is available. Media plays only when the viewer chooses it. The feed remains useful through interruptions, resumes eligible transfers and reconciles late arrivals without duplication, false chronology or invented coverage.
+
+Success means people can follow and enjoy a well-populated account of the shared event despite delays. Continuous live playback, synchronised audience playheads and an uninterrupted background soundtrack are no longer required to complete this version.
+
+What changes from the current goal
+----------------------------------
+
+The 11 November brief makes protected incoming audio and its saved listening position the foundation, with automatic sounding clips and eventual continuous video. The current repository ledger carries that direction. Your proposal changes the governing experience, so it requires more than restyling cards. Current goal contract (https://github.com/ezzye/same-end-mark-2/blob/c139bb823f7c3069e03f6f3621758e536d0ffff2/docs/decisions/041-audio-first-goal-pyramid.md#governing-implementation-brief-11-november-2026).
+
+Decision: Experience
+Current direction: Follow a programme continuously.
+Proposed direction: Browse a coherent stream of posts.
+
+Decision: Playback
+Current direction: Automatic clips interrupt and return to source audio.
+Proposed direction: Click to play each post; no autoplay on arrival, scroll, recovery or completion.
+
+Decision: Priority
+Current direction: Protect continuous audio, then clips, then enrichment.
+Proposed direction: Prefer useful video posts, then audio, then image, then text; finish affordable work.
+
+Decision: Contributors
+Current direction: One captured programme is central.
+Proposed direction: Several authorised sharers contribute to one room feed.
+
+Decision: Recovery
+Current direction: Restore the continuous listening position.
+Proposed direction: Restore posts, reading position, per-post progress and missing transfers.
+
+Decision: Delay
+Current direction: Manage distance behind the live programme.
+Proposed direction: Use original event times, late-arrival labels and bounded catch-up summaries.
+
+Keep verified objects, peer forwarding, smaller media variants, temporary storage, local transcription and single-audible-player control. Reassess continuous-audio reservations, automatic takeover/return and live-video promotion against the new feed goal. Existing tests remain evidence for the old behaviours; passing them does not establish the new experience. Inspected implementation overview (https://github.com/ezzye/same-end-mark-2/blob/c139bb823f7c3069e03f6f3621758e536d0ffff2/README.md#how-it-works-technically).
+
+Three media types, plus a text fallback
+---------------------------------------
+
+1. Video + relevant transcript or AI text. A poster frame, duration, sharer, event time and clear Play button. Caption text must describe this clip, not a later moment.
+
+2. Audio + relevant transcript or AI text. A visible Play button, duration and readable words. Identify a source transcript separately from an AI summary.
+
+3. Image + relevant transcript or AI text. A useful still and matching context. Open/enlarge the still on request; offer Play when associated audio or an animated sequence actually exists.
+
+4. Transcript or AI text alone. A complete, worthwhile post when richer media is missing or unaffordable. Label AI text and retain its source references.
+
+Image interpretation: a static picture has nothing to play. The proposed button plays attached audio, if present; otherwise it says Open image. Text-to-speech is not assumed or added to the core scope.
+
+Use recognisable social-post structure: identity, media, caption, timing and a compact action area. Borrow the familiar presentation of X, Instagram, Reels and TikTok without adding public followers, engagement ranking, infinite autoplay or platform integrations to this goal.
+
+Prefer the richest useful representation of a moment. A ready audio or text post should not wait indefinitely for video. A later richer version can upgrade the same moment without stealing focus or generating four duplicate posts.
+
+Room feed - Illustrative layout
+
+Fictional content below; no programme media is embedded. Play controls are deliberately disabled in this review.
+
+Sharer A | Video · event 14:23 · received 14:26 · delayed
+The move, from build-up to finish
+[▶ Play video · 0:24]
+Poster and playback area
+
+AI summary · from this clip’s transcript
+A quick move down the right creates a chance. The source commentary describes the goalkeeper turning the shot away.
+
+Related moment · original source time retained
+
+Coverage gap · 14:24–14:26
+Earlier posts remain available. No account of the missing interval is being invented.
+
+Sharer B | Audio · event 14:22 · received 14:25
+[▶ Play · 0:18]
+
+Source transcript · illustrative
+“They have room on the right now. The winger is waiting for the pass.”
+
+Independent contribution · linked to the same event
+
+Sharer A | Image · event 14:21 · received 14:24
+[Illustrative still image]
+
+Sharer caption
+The shape before the attack developed.
+
+[▶ Play accompanying audio]
+
+Image stays still; Play is for an attached sound excerpt.
+
+Room recap | Text only · covers received posts up to 14:23
+AI summary · based on available posts
+The latest received sequence shows pressure building down the right. Coverage after 14:23 is incomplete.
+
+Recap scope stays explicit · no claim to current live state
+
+A feed that survives breaks
+---------------------------
+
+Capture → prepare a finite post → announce its signed metadata → transfer and verify pieces → show usable content → play on request
+
+When a connection drops
+-----------------------
+
+Keep saved posts readable and locally available media playable within the room’s access and retention rules. Preserve the selected post, reading anchor, drafts and playback position. Show a quiet connection state rather than blanking the feed. The selected post may finish from its local copy; a stall does not start different media.
+
+When a peer returns
+-------------------
+
+Compare post inventories, discover current holders and request missing pieces. Reuse verified progress where supported, with bounded retry and backoff. Persistent partial recovery across page closure is a new acceptance requirement, not something established by today’s complete-file storage. If it cannot be retained, explain that download restart.
+
+When nobody has the missing bytes
+---------------------------------
+
+Keep the text and provenance if available. Mark media as waiting for a holder, expired or unavailable. Recover when an authorised holder returns. A tracker cannot reconstruct lost content, and a stopped capture cannot supply events that were never recorded.
+
+When several people share
+-------------------------
+
+Give each authorised publisher its own identity, signing authority and capture session. Host permissions control who can publish; peers can seed without being publishers. Attribute every post and enforce per-sharer and room-wide upload, processing, storage and queue limits.
+
+One sharer stopping must not remove other sharers’ posts or end their capture. Fair scheduling prevents one prolific sharer from filling every download slot. Multi-sharer support is substantive work: the inspected capture path and publication wiring currently rely on a host role and source signing key. Capture guard in inspected source (https://github.com/ezzye/same-end-mark-2/blob/c139bb823f7c3069e03f6f3621758e536d0ffff2/apps/family-pilot/src/app.ts#L1331).
+
+When storage or bandwidth runs short
+------------------------------------
+
+Keep queues bounded. Reduce future clip size, duration or cadence; select audio, image or text when appropriate. Protect active playback and tiny control/text traffic, then fund useful video work fairly. Prefer video editorially without starving everything behind an unfinished video transfer. Do not silently evict the playing post.
+
+Editorial handling of delay
+---------------------------
+
+- Track event time, publication time and arrival time separately. Label unknown source time honestly. Keep per-source sequence and timing; do not assume different sharers’ clocks or programme delays agree.
+
+- Keep the screen stable. Default to newest received posts, clearly labelled with event time. Put arrivals behind a “new posts” control while the viewer reads or watches. A timeline view can group known event order without moving the active post.
+
+- Make late material understandable. Use labels such as “Earlier moment, received now”. Correct a recap when better evidence arrives; keep provenance and revision history. An upgrade never triggers playback.
+
+- Join related contributions carefully. Use stable post IDs, publisher/session IDs and asset hashes for exact deduplication. Link two people’s views of a moment while retaining their authorship. Different commentary is not automatically a duplicate.
+
+- Bridge known material, acknowledge gaps. Recaps cover received evidence, with explicit time coverage. Do not fill a break with invented action, replay old footage as fresh or fabricate posts to make the feed look busy.
+
+- Keep automatic editing bounded. Select useful moments with sufficient build-up and outcome; attach relevant text and avoid repetitive cards. Retain the existing AI boundary: permitted transcript text and metadata, not programme media or viewer chat. Deterministic post creation continues when AI is unavailable.
+
+The stream can feel active without being live. The product measure is useful received coverage and good recovery, not the number of cards generated or the shortest possible delay.
+
+Keep the P2P foundation
+-----------------------
+
+This is a store-and-forward application of the existing design: finite media objects, verified pieces and peers supplying one another. The inspected implementation describes immutable BitTorrent objects over WebRTC data channels, with hosted membership, signalling and metadata. Preserve that distinction; this review does not establish compatibility with arbitrary desktop torrent clients or require a transport rewrite. Same End transport description (https://github.com/ezzye/same-end-mark-2/blob/c139bb823f7c3069e03f6f3621758e536d0ffff2/README.md#coordinate-centrally-distribute-between-peers).
+
+The tracker helps participants discover holders; media remains peer-distributed. Standard BitTorrent separates tracker discovery from piece transfer and verification. Browser WebTorrent uses WebRTC transport, so “BitTorrent-based” and universal client interoperability are separate claims. BitTorrent protocol specification (https://www.bittorrent.org/beps/bep_0003.html); WebTorrent FAQ (https://webtorrent.io/faq).
+
+No HTTP programme-media origin, web seed or CDN fallback is added. Configured TURN-assisted encrypted peer paths remain permitted by the existing contract and must be identified and tested separately. Relaxed timing improves tolerance of intermittent service; it does not remove connectivity, browser suspension, access-expiry or storage limits.
+
+Declare how long posts and valid access should survive. Before claiming resilience to a sharer leaving, verify that another willing peer actually retains the relevant bytes. Multiple sharers alone do not provide redundant copies.
+
+A bounded implementation route
+------------------------------
+
+1. Replace the active goal and acceptance contract. Append a superseding decision to ADR 041, map existing GP identifiers to revised feed requirements, and preserve historical results. Remove automatic playback, continuous-audio priority and live-video promotion from this version’s completion gate. Re-pin current source before implementation because another chat is actively changing it.
+
+2. Deliver one complete feed journey. Reuse actual peer-delivered assets for the four post formats. Add relevant text, clear provenance and click-only media. Verify that new arrivals, scrolling, rejoin and another post ending never start playback. Preserve one audible player and per-post resume positions.
+
+3. Complete durable recovery. Define a versioned post record linking publisher, source session/time, related moment, asset variants, transcript/AI provenance and retention. Qualify inventory reconciliation, verified piece resumption, storage pressure and explicit unavailable states.
+
+4. Add two concurrent authorised sharers. Extend publisher permissions and validation before changing the capture button. Prove independent capture, attribution, fair delivery and continued operation when one leaves. Retain the current small-room scope before considering larger rooms.
+
+5. Qualify the delivered experience. Test real content and intended devices/networks with declared outages and retention limits. Use the repository’s separate stream Editor and design/usability reviews when changing delivered content. Read, watch and listen separately; record unperformed checks as unreviewed.
+
+Start with the usable feed and its recovery contract. Existing peer-path measurement work may still help this direction, but the old uninterrupted-listening target should not continue to determine every subsequent increment.
+
+What “done” should demonstrate
+------------------------------
+
+Set the event length, post cadence, supported outage duration, storage envelope and reconnect target before running acceptance. The following are proposed tests, not achieved results.
+
+1. A populated room from real incoming content. Two authorised sharers contribute; all four formats are exercised. Video gets first preference when useful and affordable. Text remains intelligible and relevant.
+
+2. No unsolicited playback. Join, scroll, receive, upgrade, reconnect, restore and end-of-post events remain silent. Only the viewer’s Play action starts media. Opening another post pauses the previous one; reading and mute choices survive arrivals.
+
+3. Ordinary interruption recovery. Test short and longer breaks, a supplier leaving mid-transfer, browser close/reopen and tracker reconnection. Measure resumed verified bytes, completed posts, duplicate count, recovery time and preserved intent. Test a tracker outage separately from a media-peer outage.
+
+4. Honest permanent gaps. Remove all holders of one asset. The app must retain valid available context, state the limit and continue with other posts. Returning a valid holder should repair the post without duplicating it.
+
+5. Multiple-sharer resilience. One publisher pauses or departs while the other continues. Their contributions remain correctly attributed; permitted peers can serve retained material independently of its original publisher.
+
+6. Coherent delayed storytelling. Deliberately deliver clips out of order, with gaps, overlapping contributions and contradictory text. Review labels, relevant transcripts, corrections, recap scope and lack of fabricated events.
+
+7. Bounded and enjoyable use. Demonstrate declared useful coverage and post-completion targets through the agreed session and catch-up period, with finite queues/storage. Separate physical-device, separate-network, human editorial and owner acceptance from laboratory checks.
+
+Basis and review limits
+-----------------------
+
+- Owner’s request in this chat, 13 November 2026: social-style media posts, click-to-play, multiple sharers, resilient populated feed and tolerance of delay.
+
+- The 11 November implementation brief was read during review. Its repository reconciliation and historical requirements remain available in ADR 041, linked above.
+
+- Repository snapshot inspected: c139bb8 · PR #160 (https://github.com/ezzye/same-end-mark-2/tree/c139bb823f7c3069e03f6f3621758e536d0ffff2). This is an evidence snapshot, not a claim about the newest deployment.
+
+- The implementation work reviewed on 13 November reported constrained local two-clip and retained-sound testing and was addressing stale peer measurements. Those are scoped reports; this document publication did not rerun the app or verify the public release.
+
+- This file is a proposed product and acceptance brief with illustrative post layouts. It does not demonstrate P2P transfer, actual media playback, human listening or multi-sharer implementation.
+
+Prepared and published as a revised brief on 13 November 2026 · Standalone HTML with inline CSS and minimal local JavaScript · No remote assets or analytics
