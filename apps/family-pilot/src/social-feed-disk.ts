@@ -1,0 +1,515 @@
+import { validateClipCard, type ClipCard } from "./clip-contract";
+import {
+  validateClipRenditionCard,
+  type ClipRenditionCard,
+} from "./clip-rendition-contract";
+import {
+  validateClipStillCard,
+  stillId,
+  type ClipStillCard,
+} from "./clip-still-contract";
+import {
+  validateClipAudioAssetCard,
+  type ClipAudioAssetCard,
+} from "./clip-audio-asset-contract";
+import {
+  validateClipCaptionEntry,
+  type ClipCaptionEntry,
+} from "./clip-caption-room";
+import type { ObjectDescriptor } from "./contracts";
+
+// This is a local observation of signed material, not an authority grant.
+export type SocialPostRecord = {
+  version: "same-end-local-post/1";
+  parent: ClipCard;
+  rendition?: ClipRenditionCard;
+  stills: ClipStillCard[];
+  audio?: ClipAudioAssetCard;
+  caption?: ClipCaptionEntry;
+  captureSession: null;
+  sourceOrder: null;
+  eventTime: null;
+  receivedAtMs: number;
+};
+export function validateSocialPost(
+  value: unknown,
+  room: string,
+  key: string,
+  now = Date.now(),
+  sanitize = false,
+): SocialPostRecord {
+  const r = value as SocialPostRecord;
+  if (
+    !r ||
+    typeof r !== "object" ||
+    Array.isArray(r) ||
+    r.version !== "same-end-local-post/1" ||
+    r.captureSession !== null ||
+    r.sourceOrder !== null ||
+    r.eventTime !== null ||
+    !Number.isSafeInteger(r.receivedAtMs) ||
+    r.receivedAtMs < 0 ||
+    r.receivedAtMs > now + 60000 ||
+    (!sanitize && (!Array.isArray(r.stills) || r.stills.length > 2)) ||
+    Object.keys(r).some(
+      (k) =>
+        ![
+          "version",
+          "parent",
+          "rendition",
+          "stills",
+          "audio",
+          "caption",
+          "captureSession",
+          "sourceOrder",
+          "eventTime",
+          "receivedAtMs",
+        ].includes(k),
+    )
+  )
+    throw Error("Invalid saved post");
+  if (new TextEncoder().encode(JSON.stringify(r)).length > 24576)
+    throw Error("Saved post too large");
+  const parent = validateClipCard(r.parent, room, key, now),
+    result: SocialPostRecord = {
+      version: "same-end-local-post/1",
+      parent,
+      stills: [],
+      captureSession: null,
+      sourceOrder: null,
+      eventTime: null,
+      receivedAtMs: r.receivedAtMs,
+    };
+  const optional = (work: () => void) => {
+    try {
+      work();
+    } catch (error) {
+      if (!sanitize) throw error;
+    }
+  };
+  if (r.rendition)
+    optional(() => {
+      result.rendition = validateClipRenditionCard(
+        r.rendition,
+        room,
+        key,
+        parent,
+        now,
+      );
+    });
+  const ids = new Set<string>();
+  for (const still of Array.isArray(r.stills) ? r.stills.slice(0, 2) : [])
+    optional(() => {
+      const valid = validateClipStillCard(still, room, key, parent, now),
+        id = stillId(valid);
+      if (ids.has(id)) throw Error("Duplicate saved image");
+      ids.add(id);
+      result.stills.push(valid);
+    });
+  if (r.audio)
+    optional(() => {
+      result.audio = validateClipAudioAssetCard(
+        r.audio,
+        room,
+        key,
+        parent,
+        now,
+      );
+    });
+  if (r.caption)
+    optional(() => {
+      result.caption = validateClipCaptionEntry(r.caption, room, key, parent);
+    });
+  return result;
+}
+const DB = "same-end-social-feed-v1",
+  MAX_POSTS = 64,
+  MAX_PIECES = 1024,
+  PIECE = 16384,
+  TTL = 5 * 60 * 1000;
+type Piece = {
+  ns: string;
+  clipId: string;
+  identity: string;
+  descriptor: string;
+  index: number;
+  bytes: Uint8Array;
+  until: number;
+};
+const req = <T>(r: IDBRequest<T>) =>
+  new Promise<T>((resolve, reject) => {
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = () => reject(r.error || Error("Feed storage failed"));
+  });
+function done(tx: IDBTransaction) {
+  const completion = new Promise<void>((resolve, reject) => {
+    const t = setTimeout(() => {
+      try {
+        tx.abort();
+      } catch {}
+      reject(Error("Feed storage timed out"));
+    }, 8000);
+    tx.oncomplete = () => {
+      clearTimeout(t);
+      resolve();
+    };
+    tx.onabort = tx.onerror = () => {
+      clearTimeout(t);
+      reject(tx.error || Error("Feed storage failed"));
+    };
+  });
+  // A request may still be pending when the transaction deadline fires.
+  void completion.catch(() => {});
+  return completion;
+}
+function open(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const r = indexedDB.open(DB, 1);
+    let ended = false;
+    const timer = setTimeout(() => {
+      ended = true;
+      reject(Error("Feed storage unavailable"));
+    }, 5000);
+    r.onupgradeneeded = () => {
+      if (ended) {
+        try {
+          r.transaction?.abort();
+        } catch {}
+        return;
+      }
+      r.result.createObjectStore("state", { keyPath: "ns" });
+      r.result.createObjectStore("posts", { keyPath: ["ns", "id"] });
+      r.result.createObjectStore("pieces", {
+        keyPath: ["ns", "id", "hash", "index"],
+      });
+    };
+    r.onerror = () => {
+      clearTimeout(timer);
+      if (!ended) reject(r.error || Error("Feed storage unavailable"));
+    };
+    r.onblocked = () => {
+      clearTimeout(timer);
+      if (!ended) {
+        ended = true;
+        reject(Error("Feed storage blocked"));
+      }
+    };
+    r.onsuccess = () => {
+      clearTimeout(timer);
+      if (ended) {
+        r.result.close();
+        return;
+      }
+      resolve(r.result);
+    };
+  });
+}
+const nsFor = (room: string, key: string) => JSON.stringify([room, key]);
+async function state(store: IDBObjectStore, ns: string, epoch: number) {
+  const s = await req(store.get(ns));
+  if (!s || s.epoch !== epoch)
+    throw Error("Feed storage changed in another page");
+}
+function abort(tx: IDBTransaction) {
+  try {
+    tx.abort();
+  } catch {}
+}
+export async function openSocialFeedDisk(room: string, key: string) {
+  const ns = nsFor(room, key),
+    db = await open();
+  let closed = false,
+    epoch = 0;
+  db.onversionchange = () => {
+    closed = true;
+    db.close();
+  };
+  const init = db.transaction("state", "readwrite"),
+    initial = done(init);
+  try {
+    const s = await req(init.objectStore("state").get(ns));
+    epoch = s?.epoch ?? 0;
+    if (!Number.isSafeInteger(epoch) || epoch < 0)
+      throw Error("Invalid feed storage generation");
+    if (!s) init.objectStore("state").put({ ns, epoch });
+    await initial;
+  } catch (e) {
+    abort(init);
+    await initial.catch(() => {});
+    db.close();
+    throw e;
+  }
+  const ensure = () => {
+    if (closed) throw Error("Feed storage closed");
+  };
+  async function posts() {
+    ensure();
+    const tx = db.transaction(["state", "posts"], "readwrite"),
+      end = done(tx),
+      store = tx.objectStore("posts");
+    try {
+      await state(tx.objectStore("state"), ns, epoch);
+      const rows = await req(store.getAll());
+      const out: SocialPostRecord[] = [];
+      for (const row of rows) {
+        if (row.ns !== ns) continue;
+        try {
+          const r = validateSocialPost(row.record, room, key, Date.now(), true);
+          if (row.id !== r.parent.clipId) throw Error("identity");
+          out.push(r);
+          if (JSON.stringify(r) !== JSON.stringify(row.record))
+            store.put({ ns, id: row.id, record: r });
+        } catch {
+          store.delete([ns, row.id]);
+        }
+      }
+      await end;
+      return out;
+    } catch (e) {
+      abort(tx);
+      await end.catch(() => {});
+      throw e;
+    }
+  }
+  async function savePost(record: SocialPostRecord) {
+    ensure();
+    validateSocialPost(record, room, key);
+    const tx = db.transaction(["state", "posts"], "readwrite"),
+      end = done(tx),
+      store = tx.objectStore("posts");
+    try {
+      await state(tx.objectStore("state"), ns, epoch);
+      const rows = await req(store.getAll());
+      let count = 0,
+        removed = 0;
+      let old: SocialPostRecord | undefined;
+      for (const row of rows) {
+        if (row.ns !== ns) continue;
+        try {
+          const valid = validateSocialPost(
+            row.record,
+            room,
+            key,
+            Date.now(),
+            true,
+          );
+          if (row.id !== valid.parent.clipId)
+            throw Error("Saved post identity mismatch");
+          count++;
+          if (row.id === record.parent.clipId) old = valid;
+        } catch {
+          store.delete([ns, row.id]);
+          removed++;
+        }
+      }
+      if (old && JSON.stringify(old.parent) !== JSON.stringify(record.parent))
+        throw Error("Saved post identity conflict");
+      if (!old && (count >= MAX_POSTS || rows.length - removed >= 256))
+        throw Error("Saved post limit reached");
+      let merged = record;
+      if (old) {
+        const stills = [...old.stills];
+        for (const item of record.stills)
+          if (
+            stills.length < 2 &&
+            !stills.some((x) => stillId(x) === stillId(item))
+          )
+            stills.push(item);
+        merged = {
+          ...record,
+          receivedAtMs: Math.min(old.receivedAtMs, record.receivedAtMs),
+          rendition: old.rendition ?? record.rendition,
+          stills,
+          audio: old.audio ?? record.audio,
+          caption: old.caption ?? record.caption,
+        };
+        validateSocialPost(merged, room, key);
+      }
+      store.put({ ns, id: record.parent.clipId, record: merged });
+      await end;
+    } catch (e) {
+      abort(tx);
+      await end.catch(() => {});
+      throw e;
+    }
+  }
+  async function pieces(clipId: string, identity: string) {
+    ensure();
+    const tx = db.transaction(["state", "pieces"], "readwrite"),
+      end = done(tx),
+      store = tx.objectStore("pieces");
+    try {
+      await state(tx.objectStore("state"), ns, epoch);
+      const rows = await req(store.getAll());
+      const out: Piece[] = [];
+      for (const row of rows) {
+        if (row.ns !== ns) continue;
+        if (!Number.isSafeInteger(row.until) || row.until <= Date.now()) {
+          store.delete([row.ns, row.id, row.hash, row.index]);
+          continue;
+        }
+        if (
+          row.id === clipId &&
+          row.identity === identity &&
+          typeof row.descriptor === "string" &&
+          row.descriptor.length <= 4096 &&
+          Number.isSafeInteger(row.index) &&
+          row.index >= 0 &&
+          row.bytes instanceof Uint8Array &&
+          row.bytes.length > 0 &&
+          row.bytes.length <= PIECE
+        )
+          out.push({
+            ns,
+            clipId,
+            identity,
+            descriptor: row.descriptor,
+            index: row.index,
+            bytes: row.bytes,
+            until: row.until,
+          });
+      }
+      await end;
+      return out;
+    } catch (e) {
+      abort(tx);
+      await end.catch(() => {});
+      throw e;
+    }
+  }
+  async function savePiece(
+    clipId: string,
+    identity: string,
+    descriptor: ObjectDescriptor,
+    index: number,
+    bytes: Uint8Array,
+    expires: number,
+  ) {
+    ensure();
+    if (
+      bytes.length < 1 ||
+      bytes.length > PIECE ||
+      !Number.isSafeInteger(index) ||
+      index < 0 ||
+      !Number.isSafeInteger(expires) ||
+      expires <= Date.now() ||
+      identity.length > 8192
+    )
+      throw Error("Invalid saved piece");
+    const desc = JSON.stringify(descriptor);
+    if (
+      desc.length > 4096 ||
+      index >= Math.ceil(descriptor.lengthBytes / PIECE) ||
+      bytes.length !== Math.min(PIECE, descriptor.lengthBytes - index * PIECE)
+    )
+      throw Error("Invalid saved piece");
+    const tx = db.transaction(["state", "pieces"], "readwrite"),
+      end = done(tx),
+      store = tx.objectStore("pieces");
+    try {
+      await state(tx.objectStore("state"), ns, epoch);
+      let count = await req(store.count());
+      const existing = await req(
+        store.get([ns, clipId, descriptor.infoHash, index]),
+      );
+      if (count >= MAX_PIECES && !existing) {
+        await new Promise<void>((resolve, reject) => {
+          const cursor = store.openCursor();
+          cursor.onerror = () =>
+            reject(cursor.error || Error("Feed cleanup failed"));
+          cursor.onsuccess = () => {
+            const row = cursor.result;
+            if (!row) {
+              resolve();
+              return;
+            }
+            const value = row.value;
+            if (
+              !Number.isSafeInteger(value.until) ||
+              value.until <= Date.now()
+            ) {
+              row.delete();
+              count--;
+            }
+            row.continue();
+          };
+        });
+      }
+      if (count >= MAX_PIECES && !existing)
+        throw Error("Feed progress storage full");
+      store.put({
+        ns,
+        id: clipId,
+        hash: descriptor.infoHash,
+        index,
+        identity,
+        descriptor: desc,
+        bytes: bytes.slice(),
+        until: Math.min(expires, Date.now() + TTL),
+      });
+      await end;
+    } catch (e) {
+      abort(tx);
+      await end.catch(() => {});
+      throw e;
+    }
+  }
+  async function removePieces(clipId: string) {
+    ensure();
+    const tx = db.transaction(["state", "pieces"], "readwrite"),
+      end = done(tx),
+      store = tx.objectStore("pieces");
+    try {
+      await state(tx.objectStore("state"), ns, epoch);
+      const rows = await req(store.getAll());
+      for (const r of rows)
+        if (r.ns === ns && r.id === clipId)
+          store.delete([r.ns, r.id, r.hash, r.index]);
+      await end;
+    } catch (e) {
+      abort(tx);
+      await end.catch(() => {});
+      throw e;
+    }
+  }
+  return {
+    posts,
+    savePost,
+    pieces,
+    savePiece,
+    removePieces,
+    close() {
+      closed = true;
+      db.close();
+    },
+  };
+}
+export async function deleteSocialFeedDisk(room: string, key: string) {
+  const ns = nsFor(room, key),
+    db = await open(),
+    tx = db.transaction(["state", "posts", "pieces"], "readwrite"),
+    end = done(tx);
+  try {
+    const states = tx.objectStore("state"),
+      old = await req(states.get(ns)),
+      epoch = (old?.epoch ?? 0) + 1;
+    if (!Number.isSafeInteger(epoch) || epoch < 1)
+      throw Error("Feed storage generation exhausted");
+    states.put({ ns, epoch });
+    for (const name of ["posts", "pieces"]) {
+      const store = tx.objectStore(name);
+      for (const row of await req(store.getAll()))
+        if (row.ns === ns)
+          store.delete(
+            name === "posts" ? [ns, row.id] : [ns, row.id, row.hash, row.index],
+          );
+    }
+    await end;
+  } catch (e) {
+    abort(tx);
+    await end.catch(() => {});
+    throw e;
+  } finally {
+    db.close();
+  }
+}

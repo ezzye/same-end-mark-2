@@ -7,7 +7,7 @@ export function createClipStoragePreference(getStore:()=>PreferenceStore|undefin
  return {get desired(){return desired},get persistent(){return persistent},set(value:boolean){desired=value;try{if(!store)throw Error('Preference unavailable');store.setItem(KEY,value?'on':'off');persistent=true}catch{persistent=false}}};
 }
 type View={checked:boolean;deleting:boolean;retry:boolean;message:string};
-type Ports={enabled:()=>boolean;busy:()=>boolean;enable:()=>Promise<void>;remove:(roomId:string,sourceKey:string)=>Promise<void>;beforeRemove:()=>void;show:(view:View)=>void};
+type Ports={enabled:()=>boolean;busy:()=>boolean;enable:()=>Promise<void>;remove:(roomId:string,sourceKey:string)=>Promise<void>;beforeRemove:()=>void;needsRetry?:()=>boolean;show:(view:View)=>void};
 type Binding={roomId:string;sourceKey:string;current:()=>boolean};
 /** One page owner. Async callbacks never mutate a later room's UI or storage. */
 export function createClipStorageDefault(ports:Ports,preference=createClipStoragePreference(),timers:{set:typeof setTimeout;clear:typeof clearTimeout}={set:(fn,ms)=>setTimeout(fn,ms),clear:id=>clearTimeout(id)}){
@@ -20,10 +20,10 @@ export function createClipStorageDefault(ports:Ports,preference=createClipStorag
  async function start(b:Binding,v:number){
   if(!active(b,v)||!preference.desired)return;
   if(deleting||attempting||ports.busy()){show(true,'Waiting to prepare temporary clip copies…');schedule(b,v);return}
-  if(ports.enabled()){show(true,'Temporary clip copies are on. Complete original and smaller videos made or downloaded here can be saved. The browser may remove them.'+note());return}
+  if(ports.enabled()&&!ports.needsRetry?.()){show(true,'Temporary clip copies are on. Complete original and smaller videos made or downloaded here can be saved. Saved incomplete download progress is eligible for reuse for up to five minutes. Expired data is removed during later storage cleanup; unsaved parts restart. The browser may remove saved copies.'+note());return}
   attempting=true;show(true,'Checking temporary clip storage…');
-  try{await ports.enable();if(active(b,v)&&preference.desired){if(ports.enabled())show(true,'Temporary clip copies are on. Complete original and smaller videos made or downloaded here can be saved. The browser may remove them.'+note());else show(true,'Temporary clip storage unavailable. Clips use memory only. Try again when it is available.'+note(),true)}}
-  catch{if(active(b,v)&&preference.desired)show(true,'Temporary clip storage unavailable. Clips use memory only. Try again when it is available.'+note(),true)}
+  try{await ports.enable();if(active(b,v)&&preference.desired){if(ports.enabled()){const retry=ports.needsRetry?.()===true;show(true,retry?'Complete video copies can be saved. Post context and partial progress storage is unavailable. Try again when storage is available.'+note():'Temporary clip copies are on. Complete original and smaller videos made or downloaded here can be saved. Saved incomplete download progress is eligible for reuse for up to five minutes. Expired data is removed during later storage cleanup; unsaved parts restart. The browser may remove saved copies.'+note(),retry)}else show(true,'Temporary clip storage unavailable. Clips use memory only. Try again when it is available.'+note(),true)}}
+  catch{if(active(b,v)&&preference.desired)show(true,ports.enabled()?'Complete video copies can be saved. Post context and partial progress storage is unavailable. Try again when storage is available.'+note():'Temporary clip storage unavailable. Clips use memory only. Try again when it is available.'+note(),true)}
   finally{attempting=false;if(binding&&binding!==b&&preference.desired)schedule(binding,epoch)}
  }
  async function remove(b:Binding,v:number){
@@ -37,7 +37,7 @@ export function createClipStorageDefault(ports:Ports,preference=createClipStorag
   detach(){clearTimer();binding=undefined;epoch++},
   choose(value:boolean){const b=binding;if(!b||!b.current()||deleting)return;preference.set(value);clearTimer();waits=0;const v=++epoch;if(value){void start(b,v);return}void remove(b,v)},
   delete(){const b=binding;if(!b||!b.current()||deleting)return;preference.set(false);clearTimer();const v=++epoch;void remove(b,v)},
-  retry(){const b=binding;if(!b||!b.current()||!preference.desired||deleting||attempting||ports.busy()||ports.enabled())return;clearTimer();waits=0;const v=++epoch;void start(b,v)},
+  retry(){const b=binding;if(!b||!b.current()||!preference.desired||deleting||attempting||ports.busy()||(ports.enabled()&&!ports.needsRetry?.()))return;clearTimer();waits=0;const v=++epoch;void start(b,v)},
   external(message:string){const b=binding;if(!b||!b.current()||deleting)return;const retry=preference.desired&&!attempting&&!ports.enabled();show(preference.desired,retry?message+' Try again when storage is available.':message,retry)},
  };
 }

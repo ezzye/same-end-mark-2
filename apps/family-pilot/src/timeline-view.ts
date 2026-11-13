@@ -341,6 +341,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       const body=row.media.parentElement;if(body&&row.buttons.play.parentElement!==body)body.append(row.buttons.play,row.audioButton,row.pictureButton);
       const activeAudio=!!sound?.selected,visual=!!poster?.url&&row.picture.complete&&row.picture.naturalWidth>0;
       const kind=activeAudio?'audio':local?'video':sound?.local?'audio':visual?'image':'text';
+      setText(row.time, timing + (kind === 'text' && available === 0 ? ' · Waiting for a peer to offer this video.' : ''));
       row.figure.hidden=!visual;
       if(title===card.caption)setText(row.label,kind==='video'?'Shared video':kind==='audio'?'Shared audio':kind==='image'?'Shared image':'Shared post');
       row.element.dataset.postFormat=kind;row.element.dataset.readiness=kind==='video'||kind==='audio'?'verified-copy; playback readiness checked on play':kind==='image'?'image loaded':'text';

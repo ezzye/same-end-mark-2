@@ -57,3 +57,5 @@ test('stale retry result cannot update a later room or delete either room',async
 test('a perpetually busy room stops automatic waiting and offers retry',()=>{
  const h=setup();h.busy=true;h.controller.attach(h.binding());for(let i=0;i<120;i++)h.jobs.at(-1)();assert.equal(h.jobs.length,120);assert.equal(h.views.at(-1).retry,true);assert.match(h.views.at(-1).message,/busy/i);assert.equal(h.events.length,0);
 });
+
+test('partial feed storage failure keeps complete copies enabled and offers retry',async()=>{let feed=false,calls=0;const views=[],pref=createClipStoragePreference(()=>undefined),controller=createClipStorageDefault({enabled:()=>true,needsRetry:()=>!feed,busy:()=>false,enable:async()=>{calls++;if(calls===2)feed=true},remove:async()=>{},beforeRemove(){},show:view=>views.push(view)},pref);controller.attach({roomId:'room',sourceKey:'key',current:()=>true});await new Promise(r=>setImmediate(r));assert.equal(calls,1);assert.match(views.at(-1).message,/Complete video copies can be saved/);assert.equal(views.at(-1).retry,true);controller.retry();await new Promise(r=>setImmediate(r));assert.equal(views.at(-1).retry,false);controller.detach()});

@@ -157,7 +157,7 @@ export function createControlServer(options={}){
     throw Error('Operation denied');
    }catch{send(ws,{type:'error',message:'Control request rejected'});ws.close(1008,'Request rejected')}
   });
-  ws.on('close',()=>{release();clearTimeout(authDeadline);if(member&&room&&room.members.get(member.id)===member){room.members.delete(member.id);room.membershipRevision++;for(const p of room.members.values())send(p.ws,{type:'peer-left',id:member.id,revision:room.membershipRevision});if(room.started&&room.members.size===0)rooms.delete(room.roomId)}});
+  ws.on('close',()=>{release();clearTimeout(authDeadline);if(member&&room&&room.members.get(member.id)===member){room.members.delete(member.id);room.membershipRevision++;for(const p of room.members.values())send(p.ws,{type:'peer-left',id:member.id,revision:room.membershipRevision});if(room.started&&room.members.size===0&&room.profile!==CHAT_ROOM_PROFILE)rooms.delete(room.roomId)}});
  });
  const sweep=setInterval(expireRooms,10000);sweep.unref();
  server.on('close',()=>{clearInterval(sweep);for(const ws of wss.clients)ws.terminate();wss.close()});
