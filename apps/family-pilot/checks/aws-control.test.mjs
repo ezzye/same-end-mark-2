@@ -120,7 +120,7 @@ test('public denial reports the actual rolling window reset and bounded request 
  const call=id=>f.run({rawPath:'/api/rooms',requestContext:{requestId:id,domainName:new URL(origin).host,http:{method:'POST',sourceIp:publicOptions.sourceIp}},headers:{origin},body:JSON.stringify({sourceKey})});
  for(let i=0;i<3;i++){assert.equal((await call('req-123=')).statusCode,201);f.advance(1000)}
  const before=structuredClone([...f.db]),r=await call('req-123='),body=JSON.parse(r.body);
- assert.equal(r.statusCode,429);assert.equal(body.code,'address-window');assert.deepEqual(body.reasons,['address-window']);assert.equal(body.retryAt,new Date(start+600000).toISOString());assert.equal(r.headers['Retry-After'],'597');assert.equal(body.requestId,'req-123=');assert.deepEqual([...f.db],before);
+ assert.equal(r.statusCode,429);assert.equal(body.code,'address-window');assert.deepEqual(body.reasons,['address-window']);assert.equal(body.retryAt,new Date(start+600000).toISOString());assert.match(body.error,/2026-11-05T00:05:00\.000Z \(UTC\)/);assert.equal(r.headers['Retry-After'],'597');assert.equal(body.requestId,'req-123=');assert.deepEqual([...f.db],before);
  assert.deepEqual(logs[0],{event:'public-admission-denied',requestId:'req-123=',reasons:['address-window'],time:new Date(start+3000).toISOString(),retryAt:body.retryAt});
  assert(!JSON.stringify(logs).includes(publicOptions.sourceIp));assert(!JSON.stringify(logs).includes(sourceKey));
  const bad=JSON.parse((await call('unsafe request id')).body);assert.equal(bad.requestId,undefined);assert.equal(logs[1].requestId,undefined);
@@ -131,7 +131,7 @@ test('daily denial reports all limits from one decision and midnight reset',asyn
  for(let i=0;i<10;i++){assert.equal((await f.http('/api/rooms',{sourceKey})).statusCode,201);f.advance(600000)}
  f.db.set('PUBLIC_DAY#2026-11-04',{version:1,data:{count:100}});
  const before=structuredClone([...f.db]),r=await f.http('/api/rooms',{sourceKey}),body=JSON.parse(r.body);
- assert.equal(r.statusCode,429);assert.deepEqual(body.reasons,['address-day','global-day']);assert.equal(body.code,'address-day');assert.equal(body.retryAt,'2026-11-05T00:00:00.000Z');assert.equal(r.headers['Retry-After'],String((Date.UTC(2026,10,5)-start-6000000)/1000));assert.deepEqual([...f.db],before);assert.deepEqual(logs[0].reasons,body.reasons);
+ assert.equal(r.statusCode,429);assert.deepEqual(body.reasons,['address-day','global-day']);assert.equal(body.code,'address-day');assert.equal(body.retryAt,'2026-11-05T00:00:00.000Z');assert.match(body.error,/2026-11-05T00:00:00\.000Z \(UTC\)/);assert.equal(r.headers['Retry-After'],String((Date.UTC(2026,10,5)-start-6000000)/1000));assert.deepEqual([...f.db],before);assert.deepEqual(logs[0].reasons,body.reasons);
 });
 test('public capacity and transaction contention have distinct untimed denials',async()=>{
  const logs=[],options={...publicOptions,clock:Date.UTC(2026,10,4,12),adapter:{...publicOptions.adapter,logAdmission:x=>logs.push(x)}},full=fixture(options);

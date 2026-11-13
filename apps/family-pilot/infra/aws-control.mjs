@@ -88,7 +88,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,iceServers=[
     const candidate=event.requestContext?.requestId;
     const requestId=typeof candidate==='string'&&/^[A-Za-z0-9_=-]{1,128}$/.test(candidate)?candidate:undefined;
     const retryAt=retryAtMs===undefined?undefined:new Date(retryAtMs).toISOString();
-    const code=reasons[0],error=code==='room-capacity'?'All room slots are currently in use. Please try again later.':code==='contention'?'Room creation is busy. Please try again shortly.':'Room creation limit reached. Please try again after the indicated time.';
+    const code=reasons[0],error=code==='room-capacity'?'All room slots are currently in use. Please try again later.':code==='contention'?'Room creation is busy. Please try again shortly.':`Room creation limit reached. Please try again at or after ${retryAt} (UTC).`;
     const record={event:'public-admission-denied',...(requestId?{requestId}:{}),reasons,time:new Date(nowMs).toISOString(),...(retryAt?{retryAt}:{})};
     try{logAdmission(record)}catch{} // Diagnostics must not change the admission decision.
     return answer(429,{error,code,reasons,...(retryAt?{retryAt}:{}),...(requestId?{requestId}:{})},retryAt?{'Retry-After':String(Math.max(0,Math.ceil((retryAtMs-nowMs)/1000)))}:{});
