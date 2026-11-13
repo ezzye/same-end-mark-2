@@ -1,3 +1,4 @@
+import {installObservedPreviewBlobs} from './observed-preview-blobs.mjs';
 import {readApplicationNotices} from '../dependency-notices.mjs';
 // Run ONLY from apps/family-pilot, after rebuilding dist/app.js from frozen source.
 // PILOT_BROWSER=/absolute/chrome PILOT_VERSION=x.y.z.w PILOT_REPORT=/private/new/report.json
@@ -96,8 +97,8 @@ async function prepareVideo(page,id){
 }
 async function inspectPlayingBlob(page,kind){
  return page.evaluate(async kind=>{
-  const id=kind==='video'?'clip-player':'clip-audio-player',e=document.getElementById(id),item=window.__socialWire.blobs.find(x=>x.url===e?.src);
-  if(!item)throw Error('selected media Blob missing');return window.__socialInspect(item.blob);
+  const id=kind==='video'?'clip-player':'clip-audio-player',e=document.getElementById(id);
+  return window.__socialInspect(window.__observedPreviewBlobs.get(e?.src));
  },kind);
 }
 async function pause(page,kind){
@@ -174,15 +175,14 @@ window.__socialDiskProof=async parent=>{
  async function context(isViewer){
   const c=await owned.browser.newContext(isViewer?{viewport:{width:390,height:844},isMobile:true,hasTouch:true}:{viewport:{width:1280,height:900}});contexts.push(c);
   if(recovery&&!isViewer)await c.addInitScript(installRecoveryOutage);
-  if(isViewer){await installSocialFeedObserver(c);await c.addInitScript({content:inspectorScript});await c.addInitScript(()=>{
-   const wire=window.__socialWire={cards:[],requests:[],blobs:[],sockets:[],overflow:false};
+  if(isViewer){await installSocialFeedObserver(c);await c.addInitScript(installObservedPreviewBlobs);await c.addInitScript({content:inspectorScript});await c.addInitScript(()=>{
+   const wire=window.__socialWire={cards:[],requests:[],sockets:[],overflow:false};
    const add=(a,x)=>{if(a.length<512)a.push(x);else wire.overflow=true};
    const pc=RTCPeerConnection,send=RTCDataChannel.prototype.send;
    const attach=ch=>ch.addEventListener('message',event=>{if(typeof event.data!=='string')return;try{const m=JSON.parse(event.data);if(['clip-card','clip-audio-asset-card','clip-still-card','export-permission-grant','export-permission-revoke'].includes(m.type))add(wire.cards,m)}catch{}});
    RTCDataChannel.prototype.send=function(data){if(typeof data==='string')try{const m=JSON.parse(data);if((m.op==='META_REQ'||m.op==='OPEN')&&m.hash)add(wire.requests,{op:m.op,hash:m.hash})}catch{}return Reflect.apply(send,this,[data])};
    window.RTCPeerConnection=new Proxy(pc,{construct(target,args,newTarget){const x=Reflect.construct(target,args,newTarget),create=x.createDataChannel.bind(x);x.createDataChannel=(...args)=>{const ch=create(...args);attach(ch);return ch};x.addEventListener('datachannel',e=>attach(e.channel));return x}});
    const ws=WebSocket;window.WebSocket=new Proxy(ws,{construct(target,args,newTarget){const x=Reflect.construct(target,args,newTarget);add(wire.sockets,x);return x}});
-   const create=URL.createObjectURL.bind(URL);URL.createObjectURL=x=>{const url=create(x);if(x instanceof Blob)add(wire.blobs,{url,blob:x});return url};
   });}
   await c.addInitScript(({isViewer})=>{if(navigator.mediaDevices){navigator.mediaDevices.getUserMedia=async()=>{throw Error('microphone disabled for generated fixture')};if(!isViewer){const native=navigator.mediaDevices.getDisplayMedia.bind(navigator.mediaDevices);navigator.mediaDevices.getDisplayMedia=async options=>{const stream=await native(options);window.__socialCapture={video:stream.getVideoTracks().length,audio:stream.getAudioTracks().length,suppression:options?.audio?.suppressLocalAudioPlayback===true};return stream}}}},{isViewer});
   const p=await c.newPage();pages.push(p);observeRequests(p,base,renditionCode);return {c,p};
@@ -240,7 +240,7 @@ window.__socialDiskProof=async parent=>{
  stage='image-post';let imageCard,imageAsset;
  await passiveCheckpoint(viewer,'image arrival',async()=>{imageCard=await actualPost(host,viewer,inputObjects,captions.image);await requirePost(viewer,imageCard.clipId,'text',captions.image);imageAsset=await asset(host,viewer,imageCard,'image',imageBytes);await requirePost(viewer,imageCard.clipId,'image',captions.image);await wait(viewer,id=>{const r=[...document.querySelectorAll('li[data-entry-type="clip"]')].find(e=>e.dataset.clipId===id),img=r?.querySelector('img');return img?.complete&&img.naturalWidth>0},imageCard.clipId,45000)},1000);
  await openImage(viewer,imageCard.clipId);
- const imageProof=await viewer.evaluate(async id=>{const row=[...document.querySelectorAll('li[data-entry-type=clip]')].find(e=>e.dataset.clipId===id),url=row?.querySelector('img')?.src,item=window.__socialWire.blobs.find(x=>x.url===url);if(!item)throw Error('Loaded image blob unavailable');const data=await item.blob.arrayBuffer();return [...new Uint8Array(await crypto.subtle.digest('SHA-256',data))].map(x=>x.toString(16).padStart(2,'0')).join('')},imageCard.clipId);assert.equal(imageProof,imageAsset.imageDescriptor.sha256);assert.equal(imageProof,hash(imageBytes));mark('imageWithTextOpenAndNoAutoplay');await passiveCheckpoint(viewer,'image screenshot',()=>screenshot(viewer,'image',imageCard.clipId),200);
+ const imageProof=await viewer.evaluate(async id=>{const row=[...document.querySelectorAll('li[data-entry-type=clip]')].find(e=>e.dataset.clipId===id),url=row?.querySelector('img')?.src;return (await window.__observedPreviewBlobs.inspect(url)).sha256},imageCard.clipId);assert.equal(imageProof,imageAsset.imageDescriptor.sha256);assert.equal(imageProof,hash(imageBytes));mark('imageWithTextOpenAndNoAutoplay');await passiveCheckpoint(viewer,'image screenshot',()=>screenshot(viewer,'image',imageCard.clipId),200);
  stage='audio-post';let audioCard,audioAsset;
  await passiveCheckpoint(viewer,'audio arrival',async()=>{audioCard=await actualPost(host,viewer,inputObjects,captions.audio);await requirePost(viewer,audioCard.clipId,'text',captions.audio);audioAsset=await asset(host,viewer,audioCard,'audio',audioBytes);await requirePost(viewer,audioCard.clipId,'audio',captions.audio)},1000);mark('audioWithTextAndNoArrivalPlay');
  await viewer.evaluate(({parent,audio,image})=>{window.__socialValidateCards(parent,audio,null);window.__socialValidateCards(image.parent,null,image.asset)}, {parent:audioCard,audio:audioAsset,image:{parent:imageCard,asset:imageAsset}});
