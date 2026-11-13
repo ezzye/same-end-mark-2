@@ -1011,3 +1011,33 @@ test("position status announces pending and rejection without clearing gap or re
   assert.equal(status.at(-1).readiness, "ready");
   await controller.close();
 });
+
+test('primary legacy and aac96 aliases survive slow archive initialization in either order', async () => {
+ for(const reverse of [false,true]){
+  const f=await fixture(),store=fakeStore();let release;const gate=new Promise(r=>{release=r});
+  const {controller,status}=setup(store,{privateKey:pair.privateKey,storeFactory:async()=>{await gate;return store}});
+  const legacy={...group,profile:'legacy'},groups=reverse?[group,legacy]:[legacy,group];
+  try{
+   for(const item of [f.init,f.media])for(const g of groups)assert.equal(controller.captureObject(g,map,item.descriptor,item.bytes,()=>true),'queued',`${g.profile} ${item.descriptor.kind}`);
+   f.init.bytes.fill(0);f.media.bytes.fill(0);
+   release();assert.equal(await controller.ready(),'ready');await controller.flush();
+   assert.deepEqual(store.commits.map(x=>x.proof.group.profile).sort(),['aac96','legacy']);assert.equal(status.some(x=>x.gap),false);
+  }finally{release();await controller.close()}
+ }
+});
+
+test('startup alias requires exact bytes, map, capture and complementary profiles',async()=>{
+ for(const variant of ['different-bytes','different-map','different-capture','same-profile']){
+  const f=await fixture(),store=fakeStore();let release;const gate=new Promise(r=>{release=r});const {controller,status}=setup(store,{privateKey:pair.privateKey,storeFactory:async()=>{await gate;return store}});
+  const legacy={...group,profile:'legacy'},candidate=variant==='same-profile'?legacy:variant==='different-capture'?{...group,recordingId:'S'.repeat(43),epochId:'S'.repeat(43)}:group;
+  const bytes=variant==='different-bytes'?new Uint8Array(f.init.bytes.length).fill(99):f.init.bytes;const mapping=variant==='different-map'?{...map,firstCommonTicks:1}:map;
+  try{assert.equal(controller.captureObject(legacy,map,f.init.descriptor,f.init.bytes,()=>true),'queued');assert.equal(controller.captureObject(candidate,mapping,f.init.descriptor,bytes,()=>true),'hole',variant);assert.deepEqual(status.at(-1).firstGap,{cause:'source-startup-limit',profile:candidate.profile,kind:'init',sequence:0});}finally{release();await controller.close()}
+ }
+});
+test('stale startup alias never gains publication authority',async()=>{
+ const f=await fixture(),store=fakeStore();let release,alive=true;const gate=new Promise(r=>{release=r});const {controller,status}=setup(store,{privateKey:pair.privateKey,storeFactory:async()=>{await gate;return store}}),legacy={...group,profile:'legacy'};
+ try{for(const x of [f.init,f.media]){assert.equal(controller.captureObject(legacy,map,x.descriptor,x.bytes,()=>true),'queued');assert.equal(controller.captureObject(group,map,x.descriptor,x.bytes,()=>alive),'queued')}alive=false;release();assert.equal(await controller.ready(),'ready');await controller.flush();assert.deepEqual(store.commits.map(x=>x.proof.group.profile),['legacy']);assert.equal(status.some(x=>x.gap),true)}finally{release();await controller.close()}
+});
+test('receiver first gap is bounded, typed, sticky and contains no identifiers',async()=>{
+ const f=await fixture(),store=fakeStore(),{controller,status}=setup(store);try{await controller.ready();assert.equal(controller.acceptVerifiedObject(receiver(f.init)),'queued');assert.equal(controller.acceptVerifiedObject(receiver(f.media)),'queued');assert.equal(controller.acceptVerifiedObject(receiver(f.media)),'hole');const first=status.at(-1).firstGap;assert.deepEqual(first,{cause:'receiver-capacity',profile:'aac96',kind:'media',sequence:1});assert(!JSON.stringify(first).includes(sourceKey));controller.acceptProof({...f.record,signature:'A'.repeat(86)});assert.deepEqual(status.at(-1).firstGap,first)}finally{await controller.close()}
+});
