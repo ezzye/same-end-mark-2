@@ -45,11 +45,11 @@ async function recoveryControlPresentation(context,base){
  const html=await readFile('index.html','utf8'),style=html.match(/<style>([\s\S]*?)<\/style>/)?.[1];
  const start=html.indexOf('<div id="programme-orientation"'),end=html.indexOf('<details class="stream-help">',start);
  assert(style&&start>=0&&end>start);
- const page=await context.newPage();pages.push(page);const observations=[];
+ const page=await context.newPage();pages.push(page);const observations=[];result.recoveryControlPresentation={scope:'CSS and markup fixture only; no sound recovery, physical-device or screen-reader acceptance',observations};
  try{
   for(const [width,height] of [[320,640],[390,844],[1280,900]]){
    await page.setViewportSize({width,height});
-   await page.setContent(`<!doctype html><base href="${base}"><style>${style}</style><body class="room-story"><main>${html.slice(start,end)}</main></body>`);
+   await page.setContent(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><base href="${base}"><style>${style}</style><body class="room-story"><main>${html.slice(start,end)}</main></body>`);
    await page.evaluate(()=>{document.querySelector('#programme-source-choice').classList.remove('hidden');document.querySelector('#programme-source-choice-note').textContent='Saved audio could not be checked. Retry temporary storage, or choose current shared sound.'});
    await page.evaluate(()=>document.fonts.ready);
    const observation=await page.evaluate(()=>{
@@ -59,8 +59,8 @@ async function recoveryControlPresentation(context,base){
     return {width:innerWidth,height:innerHeight,button:{left:r.left,right:r.right,top:r.top,bottom:r.bottom,height:r.height,width:r.width},warningAbove:w.bottom<=r.top,contrast:(Math.max(a,b)+.05)/(Math.min(a,b)+.05),describedBy:button.getAttribute('aria-describedby')};
    });
    observations.push(observation);
-   assert(observation.warningAbove&&observation.button.height>=48&&observation.button.top>=0&&observation.button.bottom<=height&&observation.button.left>=0&&observation.button.right<=width&&observation.contrast>=7,'recovery control must be visible with readable contrast and its skip warning');
    await screenshot(page,`recovery-control-${width}`);
+   assert(observation.warningAbove&&observation.button.height>=48&&observation.button.top>=0&&observation.button.bottom<=height&&observation.button.left>=0&&observation.button.right<=width&&observation.contrast>=7,'recovery control must be visible with readable contrast and its skip warning');
   }
  }finally{await page.close()}
  return {scope:'CSS and markup fixture only; no sound recovery, physical-device or screen-reader acceptance',observations};
