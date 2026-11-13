@@ -50,6 +50,21 @@ export async function observation(page){
  });
 }
 
+// Native calls are observed even when the browser rejects them. Require exactly
+// one call for each trusted Play/Resume; retries need their own explicit proof.
+export function assertPlayAttribution(before,after,post,player){
+ assert(before.observer&&!before.observer.overflow&&after.observer&&!after.observer.overflow,'viewer observer missing or overflow');
+ const calls=after.observer.calls.slice(before.observer.calls.length);
+ assert.equal(calls.length,1,'explicit action must make exactly one native play attempt');
+ assert.equal(calls[0].id,player,'native play targeted a different player');
+ assert.equal(calls[0].post,post,'native play targeted a different post');
+ return calls[0];
+}
+export async function assertNoPlaySinceNavigation(page){
+ const state=await observation(page);assert(state.observer&&!state.observer.overflow,'viewer observer missing or overflow');
+ assert.equal(state.observer.calls.length,0,'load or restore attempted native playback');return state;
+}
+
 export async function passiveCheckpoint(page, label, action, settleMs=1200){
  const before=await observation(page);assert(before.observer&&!before.observer.overflow,'viewer observer missing or overflow');
  await action();await page.waitForTimeout(settleMs);
@@ -89,12 +104,12 @@ export async function playPost(page,id,kind,timeout=45000){
   {kind,t:first.media.find(x=>x.id===(kind==='video'?'clip-player':'clip-audio-player')).time},{timeout:12000,polling:200});
  const after=await observation(page),click=after.observer.clicks.slice(before.observer.clicks.length).find(x=>x.post===id&&x.action===(kind==='video'?'play':'listen'));
  assert(click,'trusted click must identify the requested post');
- assert(after.observer.calls.length>before.observer.calls.length,'explicit play must attempt native playback');
+ const nativeCall=assertPlayAttribution(before,after,id,kind==='video'?'clip-player':'clip-audio-player');
  const active=after.media.find(x=>x.id===(kind==='video'?'clip-player':'clip-audio-player'));
  assert(active.readyState>=2,'native media must have current decoded data');
  if(kind==='video')assert(active.frames>0,'native video frames required');
  assert(after.observer.maxAudible<=1&&after.media.filter(x=>!x.paused&&!x.muted&&!x.ended).length<=1,'multiple audible players');
- return {click,active,before,after};
+ return {click,nativeCall,active,before,after};
 }
 
 export async function openImage(page,id){
