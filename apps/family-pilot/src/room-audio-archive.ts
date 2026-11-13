@@ -516,7 +516,8 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
       }
       if (
         startup.length >= 2 ||
-        startup.some((x) => x.descriptor.kind === d.kind)
+        startup.some((x) => x.descriptor.kind === d.kind &&
+          (same(x.group, g) || (x.alias && same(x.alias.group, g))))
       ) {
         status("gap", d.sequence, gapDetail("source-startup-limit", g, d));
         return "hole";

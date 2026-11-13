@@ -1031,7 +1031,17 @@ test('startup alias requires exact bytes, map, capture and complementary profile
   const f=await fixture(),store=fakeStore();let release;const gate=new Promise(r=>{release=r});const {controller,status}=setup(store,{privateKey:pair.privateKey,storeFactory:async()=>{await gate;return store}});
   const legacy={...group,profile:'legacy'},candidate=variant==='same-profile'?legacy:variant==='different-capture'?{...group,recordingId:'S'.repeat(43),epochId:'S'.repeat(43)}:group;
   const bytes=variant==='different-bytes'?new Uint8Array(f.init.bytes.length).fill(99):f.init.bytes;const mapping=variant==='different-map'?{...map,firstCommonTicks:1}:map;
-  try{assert.equal(controller.captureObject(legacy,map,f.init.descriptor,f.init.bytes,()=>true),'queued');assert.equal(controller.captureObject(candidate,mapping,f.init.descriptor,bytes,()=>true),'hole',variant);assert.deepEqual(status.at(-1).firstGap,{cause:'source-startup-limit',profile:candidate.profile,kind:'init',sequence:0});}finally{release();await controller.close()}
+  try{
+   assert.equal(controller.captureObject(legacy,map,f.init.descriptor,f.init.bytes,()=>true),'queued');
+   if(variant==='same-profile'){
+    assert.equal(controller.captureObject(candidate,mapping,f.init.descriptor,bytes,()=>true),'hole',variant);
+   }else{
+    assert.equal(controller.captureObject(candidate,mapping,f.init.descriptor,bytes,()=>true),'queued',variant);
+    // A mismatch occupies the second physical slot; it was not coalesced.
+    assert.equal(controller.captureObject(legacy,map,f.media.descriptor,f.media.bytes,()=>true),'hole',variant);
+   }
+   assert.equal(status.at(-1).firstGap.cause,'source-startup-limit');
+  }finally{release();await controller.close()}
  }
 });
 test('stale startup alias never gains publication authority',async()=>{
@@ -1082,4 +1092,22 @@ test('publisher dedup never grants stale, foreign, or failed source admissions',
    assert.equal(status.at(-1).gap,true);
   }finally{await controller.close()}
  }
+});
+
+test('default primary aliases and distinct mono init can occupy both startup object slots',async()=>{
+ const f=await fixture(),store=fakeStore();let release;const gate=new Promise(r=>{release=r});
+ const {controller,status}=setup(store,{privateKey:pair.privateKey,storeFactory:async()=>{await gate;return store}});
+ const legacy={...group,profile:'legacy'},mono={...group,profile:'aac48mono',epochId:'S'.repeat(43)};
+ const monoBytes=new Uint8Array(200).fill(55),monoInit=[200,...await info(monoBytes)];
+ const monoRecord=await a.signArchiveRecord({...f.record,group:mono,init:monoInit},pair.privateKey);
+ const monoDescriptor=a.archiveRecordDescriptors(monoRecord).init;
+ try{
+  assert.equal(controller.captureObject(legacy,map,f.init.descriptor,f.init.bytes,()=>true),'queued');
+  assert.equal(controller.captureObject(group,map,f.init.descriptor,f.init.bytes,()=>true),'queued');
+  assert.equal(controller.captureObject(mono,map,monoDescriptor,monoBytes,()=>true),'queued');
+  assert.equal(status.some(x=>x.gap),false);
+  assert.equal(controller.captureObject(mono,map,monoDescriptor,monoBytes,()=>true),'hole');
+  assert.equal(status.at(-1).firstGap.cause,'source-startup-limit');
+  release();assert.equal(await controller.ready(),'ready');
+ }finally{release();await controller.close()}
 });
