@@ -12,7 +12,7 @@ const source = existsSync(local)
 const built = await build({
   stdin: {
     contents:
-      "export * from './src/audio-archive-contract';export * from './src/audio-archive-store';export * from './src/object-integrity';export * from './src/archive-range-qualification'",
+      "export * from './src/audio-archive-contract';export * from './src/audio-archive-store';export * from './src/object-integrity';export * from './src/archive-range-qualification';export * from './src/app-audio-archive-local-read';export * from './src/room-audio-archive';export * from './src/retained-audio-receiver';export * from './src/live-audio-rendition-contract'",
     resolveDir: process.cwd(),
     loader: "ts",
   },
@@ -1392,5 +1392,70 @@ test('actual app range snapshot projects its lifetime scope for strict persisted
   active=false;assert.equal((await harness(s,extended,group.recordingId).run(0,2)).status,'unavailable');
   active=true;let release;const delayed=new Promise(r=>release=r),pending=harness(delayed,extended,group.recordingId);
   const check=pending.run(0,2);pending.replace();release(s);assert.equal((await check).status,'unavailable');
+ }finally{await s.close()}
+});
+
+
+test('restored window reads a later verified tail without P2P or duplicate archive admission',async()=>{
+ const s=await open(),all=[];try{
+  for(let n=126;n<=137;n++){const f=await fixture(n);all.push(f);assert.equal(await s.commitVerifiedRecordAndRefs(scope,f.record,f.objects,0),'committed')}
+  const cursor=await savedCursor(s,126),window=await s.restoreWindow(scope,cursor,0,new AbortController().signal);
+  assert.deepEqual(window.objects.filter(o=>o.descriptor.kind==='media').map(o=>o.descriptor.sequence),[126,127,128,129,130,131,132,133]);
+  const statuses=[],controller=a.createRoomAudioArchive({scope,expiresAtMs:123456,current:()=>true,onStatus:s=>statuses.push(s),onProof:()=>{},storeFactory:async()=>s});
+  let network=0,admissions=0;const receiver=a.createRetainedAudioReceiver({ledger:{...scope,maxBytes:1048576,maxEntries:128,maxDurationSeconds:600,now:()=>100000},
+   fetch:async()=>{network++;throw Error('unexpected P2P')},
+   loadVerifiedArchive:(g,m,d,signal)=>a.readOwnVerifiedArchiveObject(s,scope,123456,g,m,d,signal,()=>true),
+   onVerifiedObject:object=>{admissions++;controller.acceptVerifiedObject(object)}});
+  try{
+   await controller.ready();await receiver.importArchiveWindow({...window,cursor:cursor.sourceSeconds,localOwnerCurrent:()=>true});
+   const head=await a.signAudioRenditionHead({type:'live-audio-rendition-head',version:2,roomId:scope.roomId,sourceKey,recordingId:group.recordingId,epochId:group.epochId,profile:group.profile,sequence:1,issuedAtMs:100000,expiresAtMs:115000,state:'running',map,init:all[0].base.init,media:all.slice(8).map(f=>f.media)},key.privateKey);
+   receiver.updateHead(head);for(let n=0;n<4;n++){receiver.tick();await receiver.whenSettled()}
+   assert.equal(network,0);assert.equal(admissions,0);for(let n=134;n<=137;n++)assert.equal(receiver.read(n).bytes[0],n);
+   assert.equal(statuses.some(s=>s.gap),false);
+  }finally{receiver.close();await receiver.whenSettled();await controller.close()}
+ }finally{await s.close()}
+});
+
+test('local archive lookup rejects missing, corrupt, quarantined, mismatched and stale objects',async()=>{
+ for(const mode of ['missing','corrupt','quarantined','group','map','descriptor','policy','stale','deleted','aborted']){
+  const s=await open(),f=await fixture(),signal=new AbortController();let current=true;
+  try{
+   assert.equal(await s.commitVerifiedRecordAndRefs(scope,f.record,f.objects,0),'committed');
+   const object=f.objects[1],objectKey=JSON.stringify([scope.roomId,scope.sourceKey,object.descriptor.sha256,object.descriptor.lengthBytes]);
+   const objects=globalThis.indexedDB.data.get('objects');
+   if(mode==='missing')objects.delete(objectKey);
+   if(mode==='corrupt')objects.set(objectKey,new Uint8Array(object.bytes.length));
+   if(mode==='quarantined'){
+    const terminal=await a.signArchiveRecord({...f.base,type:'same-end-audio-archive-terminal',final:f.media,state:'ended'},key.privateKey);
+    const bad=await a.signArchiveRecord({...f.base,type:'same-end-audio-archive-terminal',final:null,state:'ended'},key.privateKey);
+    assert.equal(await s.commitVerifiedRecordAndRefs(scope,terminal,[],0),'committed');
+    assert.equal(await s.commitVerifiedRecordAndRefs(scope,bad,[],0),'conflict');
+   }
+   if(mode==='stale')current=false;
+   if(mode==='deleted')await s.deleteRoomAndAdvanceTombstone(scope);
+   if(mode==='aborted')signal.abort();
+   const g=mode==='group'?{...group,recordingId:'S'.repeat(43),epochId:'S'.repeat(43)}:group;
+   const m=mode==='map'?{...map,firstCommonTicks:1}:map;
+   const d=mode==='descriptor'?{...object.descriptor,durationTicks:object.descriptor.durationTicks+1}:object.descriptor;
+   const result=await a.readOwnVerifiedArchiveObject(s,scope,mode==='policy'?123457:123456,g,m,d,signal.signal,()=>current);
+   assert.equal(result,undefined,mode);
+  }finally{await s.close()}
+ }
+});
+
+
+test('local archive capability is revoked by later deletion before confirmation',async()=>{
+ const s=await open(),f=await fixture();try{
+  await s.commitVerifiedRecordAndRefs(scope,f.record,f.objects,0);const local=await a.readOwnVerifiedArchiveObject(s,scope,123456,group,map,f.objects[1].descriptor,new AbortController().signal,()=>true);
+  assert(local);assert.equal(await local.confirm(),true);await s.deleteRoomAndAdvanceTombstone(scope);assert.equal(await local.confirm(),false);
+ }finally{await s.close()}
+});
+
+
+test('local archive capability is revoked by quarantine after its initial read',async()=>{
+ const s=await open(),f=await fixture();try{
+  await s.commitVerifiedRecordAndRefs(scope,f.record,f.objects,0);const local=await a.readOwnVerifiedArchiveObject(s,scope,123456,group,map,f.objects[1].descriptor,new AbortController().signal,()=>true);assert(local);
+  const terminal=await a.signArchiveRecord({...f.base,type:'same-end-audio-archive-terminal',final:f.media,state:'ended'},key.privateKey),bad=await a.signArchiveRecord({...f.base,type:'same-end-audio-archive-terminal',final:null,state:'ended'},key.privateKey);
+  assert.equal(await s.commitVerifiedRecordAndRefs(scope,terminal,[],0),'committed');assert.equal(await s.commitVerifiedRecordAndRefs(scope,bad,[],0),'conflict');assert.equal(await local.confirm(),false);
  }finally{await s.close()}
 });

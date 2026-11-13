@@ -1,3 +1,4 @@
+import {readOwnVerifiedArchiveObject} from './app-audio-archive-local-read';
 import {createArchiveProofDemand} from './archive-proof-demand';
 import {archiveRangeQualification} from './archive-range-qualification';
 import {createTransferDashboard,type TransferSnapshot} from './transfer-dashboard';
@@ -312,6 +313,7 @@ let archiveStatus:RoomArchiveStatus|undefined;
 let archiveStart:(()=>void)|undefined;
 let archiveStore:ReturnType<typeof openAudioArchiveStore>|undefined;
 let archiveBoot=false, archiveMissing=false;
+let archiveLocalReplayRecording:string|undefined;
 let archiveWaitReason:'missing'|'unavailable'='missing',archiveRepairState:'idle'|'trying'|'timed-out'='idle';
 let archiveRepairCursor:ArchiveCursor|undefined,archiveRepairToken:object|undefined;
 let archiveRetryRepair:(()=>void)|undefined;
@@ -377,7 +379,7 @@ async function importSavedArchive(window:Extract<Awaited<ReturnType<NonNullable<
  type Owned={owner:NonNullable<typeof retainedOwner>;bridge:NonNullable<typeof retainedAudio>};
  return guardedArchiveImport<Owned>({current,eligible:()=>!retainedAudio&&liveAudioRoom===room,create:()=>{createRetainedBridge(window.cursor.group.profile,room,generation,socket);if(!retainedOwner||!retainedAudio)throw Error('Saved audio player unavailable');return {owner:retainedOwner,bridge:retainedAudio}},owns:value=>retainedOwner===value.owner&&retainedAudio===value.bridge&&value.owner.active,
   load:async value=>{await value.bridge.importArchiveWindow({records:window.records,objects:window.objects,cursor:window.cursor.sourceSeconds,localOwnerCurrent:()=>current()&&retainedOwner===value.owner&&retainedAudio===value.bridge&&value.owner.active&&scope.current()})},
-  commit:()=>{retainedSourceSeen=true},dispose:async value=>{if(retainedOwner===value.owner&&retainedAudio===value.bridge){value.owner.active=false;retainedOwner=undefined;retainedAudio=undefined;adaptiveRetainedAudio=undefined;await value.bridge.close()}}});
+  commit:()=>{retainedSourceSeen=true;archiveLocalReplayRecording=window.cursor.group.recordingId},dispose:async value=>{if(retainedOwner===value.owner&&retainedAudio===value.bridge){value.owner.active=false;retainedOwner=undefined;retainedAudio=undefined;adaptiveRetainedAudio=undefined;await value.bridge.close()}}});
 }
 function attemptArchiveRepair(cursor:ArchiveCursor,controller:NonNullable<typeof archiveController>,network:NonNullable<typeof archiveSession>,generation:number,socket:WebSocket){
  if(archiveRepairToken||!archiveMissing||retainedAudio)return;
@@ -416,7 +418,7 @@ function archiveStartNetwork(welcome:any,generation:number,socket:WebSocket,newR
   if(archiveController)void archiveController.close();
   const lifetime=network;archiveScope={roomId,sourceKey,expiresAtMs:network.expiresAtMs,current:()=>lifetime.roomLifetimeCurrent()};
   const scope=archiveScope,storePromise=archiveStore=openAudioArchiveStore();
-  archiveStatus=undefined;archiveProofInterests=[];
+  archiveStatus=undefined;archiveProofInterests=[];archiveLocalReplayRecording=undefined;
   archiveGapDemandCapture=config.testMode?createArchiveFirstGapObserver(value=>({jobs:value.jobs.map(job=>({...job}))})):undefined;
   archiveController=createRoomAudioArchive({qualificationDiagnostics:config.testMode,scope:{roomId,sourceKey},expiresAtMs:network.expiresAtMs,privateKey:newRole==='host'?sourcePrivate:undefined,current:()=>archiveScope===scope&&scope.current()&&storagePreference.desired,storeFactory:()=>storePromise,onStatus:value=>{if(archiveScope===scope){archiveGapDemandCapture?.observe(value.gap,()=>archiveProofDemand?.snapshot()??null);archiveStatus=value;archiveRender()}},onProof:(record,digest)=>{void archiveTransport?.announceProof(record,digest)}});
  }
@@ -465,6 +467,12 @@ function retainedTransport(room: ReturnType<typeof createLiveAudioRoom>, generat
   fetchHistory: room.fetchAudioHistory,
  };
 }
+const loadVerifiedArchive:NonNullable<Parameters<typeof createRetainedProgrammeAudioBridge>[0]['loadVerifiedArchive']>=async(group,map,descriptor,signal)=>{
+ const controller=archiveController,scope=archiveScope,store=archiveStore;
+ const current=()=>!!controller&&!!scope&&!!store&&archiveLocalReplayRecording===group.recordingId&&archiveController===controller&&archiveScope===scope&&archiveStore===store&&scope.current();
+ if(!store||!scope||!current())return undefined;
+ try{const opened=await store;if(!current()||signal.aborted)return undefined;return await readOwnVerifiedArchiveObject(opened,{roomId:scope.roomId,sourceKey:scope.sourceKey},scope.expiresAtMs,group,map,descriptor,signal,current)}catch{return undefined}
+};
 function createRetainedBridge(profile: 'legacy' | 'aac96' | 'aac48mono',room: ReturnType<typeof createLiveAudioRoom>,generation:number,socket:WebSocket) {
   if (!MediaSource.isTypeSupported('audio/mp4; codecs="mp4a.40.2"')) return;
   if (initialRetainedTimer !== undefined) { clearTimeout(initialRetainedTimer); initialRetainedTimer = undefined; }
@@ -483,12 +491,12 @@ function createRetainedBridge(profile: 'legacy' | 'aac96' | 'aac48mono',room: Re
     primaryElement: liveAudio,
     alternateElement: () => activeAudio() === liveAudio ? alternateLiveAudio : liveAudio,
     makeBridge: createRetainedProgrammeAudioBridge, transport: retainedTransport(room, generation, socket),
-    ownerCurrent: owned, allowLocalReplayWhileDisconnected: !!archiveScope, onVerifiedObject: event=>{if(role==='viewer')noteArchiveProofInterest(event.group);const result=archiveController?.acceptVerifiedObject(event);if(result==='queued'&&role==='viewer')archiveProofDemand?.request(event.group,event.descriptor.sequence,event.map,event.descriptor)}, onAudiblePositionCommitted: position=>archiveController?.commitPosition(position,owned), canConsumeProgramme: () => programme.canConsumeLive,
+    ownerCurrent: owned, allowLocalReplayWhileDisconnected: !!archiveScope, loadVerifiedArchive, onVerifiedObject: event=>{if(role==='viewer')noteArchiveProofInterest(event.group);const result=archiveController?.acceptVerifiedObject(event);if(result==='queued'&&role==='viewer')archiveProofDemand?.request(event.group,event.descriptor.sequence,event.map,event.descriptor)}, onAudiblePositionCommitted: position=>archiveController?.commitPosition(position,owned), canConsumeProgramme: () => programme.canConsumeLive,
     changed: notifier.changed, onReservationExhausted: expireClip, sourceEnvelope: PROGRAMME_AUDIO_SOURCE_ENVELOPE});
    retainedAudio = adaptiveRetainedAudio;
   } else {
    retainedAudio = createRetainedProgrammeAudioBridge({roomId, sourceKey, profile, element: liveAudio, diagnostics: config.testMode,
-    ownerCurrent: owned, allowLocalReplayWhileDisconnected: !!archiveScope, onVerifiedObject: event=>{if(role==='viewer')noteArchiveProofInterest(event.group);const result=archiveController?.acceptVerifiedObject(event);if(result==='queued'&&role==='viewer')archiveProofDemand?.request(event.group,event.descriptor.sequence,event.map,event.descriptor)}, onAudiblePositionCommitted: position=>archiveController?.commitPosition(position,owned), fetch: (descriptor, signal, proof) => retainedFetch(room, profile, descriptor, signal, proof),
+    ownerCurrent: owned, allowLocalReplayWhileDisconnected: !!archiveScope, loadVerifiedArchive, onVerifiedObject: event=>{if(role==='viewer')noteArchiveProofInterest(event.group);const result=archiveController?.acceptVerifiedObject(event);if(result==='queued'&&role==='viewer')archiveProofDemand?.request(event.group,event.descriptor.sequence,event.map,event.descriptor)}, onAudiblePositionCommitted: position=>archiveController?.commitPosition(position,owned), fetch: (descriptor, signal, proof) => retainedFetch(room, profile, descriptor, signal, proof),
     history: {requester: selfId, request: room.requestAudioHistory, fetch: room.fetchAudioHistory},
     current: () => generation === session && ws === socket && socket.readyState === WebSocket.OPEN && liveAudioRoom === room,
     canConsume: () => programme.canConsumeLive, changed: notifier.changed,

@@ -17,6 +17,8 @@ export type VerifiedRetainedAudioObject = Readonly<{
     copyBytes: () => Uint8Array;
 }>;
 
+export type LocalArchiveRead = (group:VerifiedRetainedAudioObject['group'],map:VerifiedRetainedAudioObject['map'],descriptor:ObjectDescriptorV2,signal:AbortSignal)=>Promise<{bytes:Uint8Array;current:()=>boolean;confirm:()=>Promise<boolean>}|undefined>;
+
 type LedgerOptions = Parameters<typeof createRetainedProgrammeAudio>[0];
 type ReceivePhase = 'awaiting-head' | 'awaiting-media' | 'fetching' | 'owner-wait' | 'capacity-wait' | 'retry-wait' | 'ended' | 'error' | 'closed';
 type Options = {
@@ -31,6 +33,7 @@ type Options = {
     /** Freshness for local verified-cost evidence; never a playback clock. */
     monotonicNow?: () => number;
     onVerifiedObject?: (object: VerifiedRetainedAudioObject) => void;
+    loadVerifiedArchive?: LocalArchiveRead;
 };
 const sameDescriptor = (a: ObjectDescriptorV2, b: ObjectDescriptorV2) =>
     a.kind === b.kind && a.track === b.track && a.sequence === b.sequence &&
@@ -324,7 +327,17 @@ export function createRetainedAudioReceiver(options: Options) {
                     if (closed || generation !== fence || controller.signal.aborted || failed()) return;
                     const fetchStarted = timingNow(), timingFence = timingEpoch;
                     let path: (() => boolean) | undefined;
-                    const bytes = useHistory ? await transport.history!.fetch(grant!,{...selected},controller.signal) : await transport.fetch({...selected}, controller.signal, proof=>{path=proof});
+                    const sourceHead=ledger.currentHead();
+                    let local:Awaited<ReturnType<LocalArchiveRead>>;
+                    try { local=sourceHead&&options.loadVerifiedArchive ? await options.loadVerifiedArchive(
+                        {recordingId:sourceHead.recordingId,epochId:sourceHead.epochId,profile:sourceHead.profile},
+                        sourceHead.map,selected,controller.signal) : undefined; } catch { local=undefined; }
+                    if (closed || generation !== fence || controller.signal.aborted || failed()) return;
+                    const localCurrent=()=>{try{return !!local&&local.current()}catch{return false}};
+                    let usedLocal=false;
+                    if(localCurrent())try { usedLocal=await local!.confirm() && localCurrent(); } catch { usedLocal=false; }
+                    if (closed || generation !== fence || controller.signal.aborted || failed()) return;
+                    const bytes = usedLocal ? local!.bytes : useHistory ? await transport.history!.fetch(grant!,{...selected},controller.signal) : await transport.fetch({...selected}, controller.signal, proof=>{path=proof});
                     if (closed || generation !== fence || controller.signal.aborted || failed()) return;
                     if (options.beforeReceive?.() === false) { phase = 'owner-wait'; detail = 'Retained audio waiting for owner'; return; }
                     if (closed || generation !== fence || controller.signal.aborted || failed()) return;
@@ -364,8 +377,11 @@ export function createRetainedAudioReceiver(options: Options) {
                     }
                     recordVerifiedMedia(selected, fence);
                     if (closed || generation !== fence || failed()) return;
+                    let locallyConfirmed=false;
+                    if(usedLocal && localCurrent())try { locallyConfirmed=await local!.confirm() && localCurrent(); } catch { locallyConfirmed=false; }
+                    if (closed || generation !== fence || controller.signal.aborted || failed()) return;
                     const verifiedHead = ledger.currentHead();
-                    if (verifiedHead && options.onVerifiedObject) {
+                    if (verifiedHead && options.onVerifiedObject && !locallyConfirmed) {
                         let available = true;
                         const copyBytes = () => {
                             if (!available || closed || generation !== fence || failed()) throw Error('Verified archive snapshot unavailable');

@@ -58,7 +58,7 @@ function setup(config={}) {
    return (config.bytesFor ?? bytes)(descriptor.sequence);
   } finally {concurrent--}
  };
- receiver=createRetainedAudioReceiver({ledger,fetch,changed:()=>config.changed?.(receiver),monotonicNow:config.monotonicNow});
+ receiver=createRetainedAudioReceiver({ledger,fetch,loadVerifiedArchive:config.local,onVerifiedObject:config.onVerified,changed:()=>config.changed?.(receiver),monotonicNow:config.monotonicNow});
  return {receiver,started,release:()=>heldRelease?.(),get fetches(){return fetches},get peak(){return peak},
   setTime(value){time=value},setClockHook(value){clockHook=value},clearHold(){hold=undefined},update(h){const result=receiver.updateHead(h);current=h;return result},
   async step(){receiver.tick();await receiver.whenSettled()},
@@ -417,4 +417,14 @@ test('reentrant path proof cannot publish or revive retired timing evidence', as
    }
   } finally { receiver.close(); await receiver.whenSettled(); }
  }
+});
+
+
+test('current verified local objects bypass P2P and duplicate archive admission; missing and stale results use P2P',async()=>{
+ const admitted=[],lookups=[];let confirms=0;const f=setup({local:async(_group,_map,d)=>{lookups.push(d.sequence);return d.sequence<=3?{bytes:bytes(d.sequence),current:()=>true,confirm:async()=>d.sequence===3?++confirms===1:true}:d.sequence===4?{bytes:bytes(99),current:()=>false,confirm:async()=>false}:undefined},onVerified:object=>admitted.push(object.descriptor.sequence)});
+ try{
+  f.update(await head(1,4,1));for(let n=0;n<5;n++)await f.step();
+  assert.deepEqual(lookups,[0,1,2,3,4]);assert.equal(f.fetches,1);assert.deepEqual(admitted,[3,4]);
+  for(let n=1;n<=4;n++)assert.equal(f.receiver.read(n).bytes[0],n);
+ }finally{await f.close()}
 });

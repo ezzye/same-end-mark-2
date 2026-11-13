@@ -43,6 +43,7 @@ type Options = {
     monotonicNow?: () => number;
     sourceEnvelope: NonNullable<BridgeOptions['sourceEnvelope']>;
     onVerifiedObject?: BridgeOptions['onVerifiedObject'];
+    loadVerifiedArchive?: BridgeOptions['loadVerifiedArchive'];
     onAudiblePositionCommitted?: BridgeOptions['onAudiblePositionCommitted'];
     allowLocalReplayWhileDisconnected?: boolean;
     diagnostics?: {elements: readonly {element: HTMLAudioElement; id: string}[]};
@@ -118,6 +119,7 @@ export function createAdaptiveRetainedAudio(options: Options) {
             allowReservations: true, onReservationExhausted: options.onReservationExhausted, changed,
             allowLocalReplayWhileDisconnected: options.allowLocalReplayWhileDisconnected,
             onVerifiedObject: options.onVerifiedObject,
+            loadVerifiedArchive:options.loadVerifiedArchive,
             onAudiblePositionCommitted: position => {
                 // A muted candidate never gets to save the programme's audible cursor.
                 if (!closed && active === slot) options.onAudiblePositionCommitted?.(position);

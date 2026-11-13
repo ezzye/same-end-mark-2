@@ -7,7 +7,7 @@ import type {ObjectDescriptorV2} from './contracts-v2';
 import type {PreservedEnvelope} from './programme-playback';
 import type {HistoryGrant,HistoryQuery} from './live-audio-history-contract';
 import type {AudibleAudioPosition} from './retained-audio-playback';
-import type {VerifiedRetainedAudioObject} from './retained-audio-receiver';
+import type {VerifiedRetainedAudioObject,LocalArchiveRead} from './retained-audio-receiver';
 
 type Profile = 'legacy' | 'aac96' | 'aac48mono';
 type Options = {
@@ -27,6 +27,7 @@ type Options = {
     /** Intermediate opt-in: owner must synchronously release its exact lease. */
     allowReservations?: boolean; onReservationExhausted?: () => void;
     onVerifiedObject?: (object: VerifiedRetainedAudioObject) => void;
+    loadVerifiedArchive?: LocalArchiveRead;
     onAudiblePositionCommitted?: (position: AudibleAudioPosition) => void;
     /** Requires a stable, independently deadline-bound room owner. */
     allowLocalReplayWhileDisconnected?: boolean;
@@ -107,7 +108,7 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
         sourceEnvelope: options.sourceEnvelope, now: options.now, sharedBudget: options.sharedBudget},
         history:transport.history,startAtSourceSeconds:options.startAtSourceSeconds,monotonicNow:options.monotonicNow,
         fetch: fetchWithBridgeAbort, beforeReceive: () => usable() && deadlineAllowsReceive() && (options.canReceive?.() ?? true),
-        onVerifiedObject: options.onVerifiedObject, changed: notify});
+        onVerifiedObject: options.onVerifiedObject, loadVerifiedArchive:options.loadVerifiedArchive, changed: notify});
     const ownerCurrent = () => { try { return !closed && (options.ownerCurrent??options.current)(); } catch { return false; } };
     const current = () => { try { return ownerCurrent() && transport.current(); } catch { return false; } };
     const createPlayback = () => createRetainedAudioPlayback({receiver, element, ownerCurrent, canConsume: () => ownerCurrent() && !failed && options.canConsume(),
