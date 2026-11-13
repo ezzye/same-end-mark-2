@@ -123,7 +123,7 @@ test('an exact quote validates source binding but cannot establish semantic enta
 
 test('clip-caption prompt treats unclear names and scores cautiously',async()=>{
  let prompt;const run=generate(async(_url,options)=>{prompt=JSON.parse(options.body).messages[0].content;return reply({text:'A save is heard.',evidence:[{ref:'1',quote:'A cross'}]})});await run({purpose:'clip-caption',transcripts:segments});
- assert.match(prompt,/Never silently repair garbled speech/);assert.match(prompt,/recognition is unclear or contradictory/);assert.match(prompt,/omit any score not clearly stated/);assert.match(prompt,/attributed to the audio/);assert.match(prompt,/Do not add visual claims/);
+ assert.match(prompt,/Never silently repair garbled speech/);assert.match(prompt,/recognition is unclear or contradictory/);assert.match(prompt,/omit any score not clearly stated/);assert.match(prompt,/attributed to the supplied transcript/);assert.match(prompt,/Do not add visual claims/);
 });
 
 test('instruction-like transcript stays user data and may yield no update',async()=>{
@@ -139,10 +139,12 @@ test('ambiguous recognition stays untrusted text in both caption and commentary 
   assert.match(body.messages[0].content,/Never silently repair garbled speech/);assert.match(body.messages[0].content,/recognition is unclear or contradictory/);assert.match(body.messages[0].content,/do not turn a spoken score into a verified fact/);
   assert.match(body.messages[0].content,/score or result clause is incomplete.*omit that entire clause/);
   assert.match(body.messages[0].content,/Never supply a missing relationship/);
-  assert.match(body.messages[0].content,/Audio attribution does not make a repaired claim supported/);
+  assert.match(body.messages[0].content,/Attribution to the transcript does not make a repaired claim supported/);
   assert.deepEqual(JSON.parse(body.messages[1].content),noisy.map((x,i)=>({ref:String(i+1),text:x.text})));
  }
 });
+
+
 
 
 test('commentary requests latest coherent source order and support for every returned qualifier',async()=>{
@@ -163,7 +165,21 @@ test('commentary requests latest coherent source order and support for every ret
 test('recorded-caption policy keeps sampled audio distinct from the current timeline',async()=>{
  let prompt;
  await generate(async(_url,options)=>{prompt=JSON.parse(options.body).messages[0].content;return reply({text:'',evidence:[]})})({purpose:'clip-caption',transcripts:segments});
- assert.match(prompt,/sampled clip audio/);assert.match(prompt,/do not present it as happening now/);
+ assert.match(prompt,/sampled clip transcript/);assert.match(prompt,/do not present it as happening now/);
  assert.match(prompt,/Every factual claim and qualifier.*exact quotes/);
  assert.doesNotMatch(prompt,/Use the latest coherent passage/);
+});
+
+test('fresh references follow source entries through ordering without exposing IDs',async()=>{
+ let body;const source=[{id:'later-id',revision:0,text:'The keeper catches it.',startMs:5000,endMs:7000},{id:'earlier-id',revision:0,text:'Jo crosses.',startMs:0,endMs:4000}];
+ await generate(async(_url,options)=>{body=JSON.parse(options.body);return reply({text:'The keeper catches it.',evidence:[{ref:'2',quote:'The keeper catches it.'}]})})({transcripts:source,freshRefs:[1]});
+ assert.deepEqual(JSON.parse(body.messages[1].content),[{ref:'1',text:'Jo crosses.',fresh:false},{ref:'2',text:'The keeper catches it.',fresh:true}]);
+ assert(!optionsContainIds(body));
+ function optionsContainIds(v){return JSON.stringify(v).includes('-id')}
+ for(const freshRefs of [[],[0],[3],[1,1],['1']])await assert.rejects(generate(async()=>reply(valid))({transcripts:source,freshRefs}),{code:'COMMENTARY_INPUT'});
+ await assert.rejects(generate(async()=>reply(valid))({transcripts:source,purpose:'clip-caption',freshRefs:[1]}),{code:'COMMENTARY_INPUT'});
+});
+
+test('prompts identify text as the only input and ask for self-contained supported context without forced quotations',async()=>{
+ for(const purpose of ['commentary','clip-caption']){let prompt;await generate(async(_u,o)=>{prompt=JSON.parse(o.body).messages[0].content;return reply({text:'',evidence:[]})})({purpose,transcripts:segments});assert.match(prompt,/only receive transcript text/);assert.match(prompt,/never claim to have heard, listened to, seen, or watched/);assert.match(prompt,/never write that the audio says, reports or corrects anything/);if(purpose==='commentary'){assert.match(prompt,/resolve pronouns and include the necessary earlier action/);assert.match(prompt,/clearly label it as a correction/);assert.match(prompt,/rejected claim only as rejected/);assert.match(prompt,/Do not connect an uncertain name, question, identity or role/);assert.match(prompt,/cite the earlier excerpt too/);assert.match(prompt,/do not present the earlier action as new/);assert.match(prompt,/Exact excerpts belong in evidence; the body need not quote them verbatim/);assert.match(prompt,/do not add filler or external football facts/)} }
 });

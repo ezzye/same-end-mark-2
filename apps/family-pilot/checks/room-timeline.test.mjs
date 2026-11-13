@@ -609,3 +609,34 @@ test('old empty reply controls are pruned before adding the 201st post',()=>{
  f.view.render(items.slice(0,200));assert.equal(f.container.children.filter(row=>find(row,n=>n.dataset.action==='reply')).length,200);
  f.view.render(items.slice(1));const newest=f.container.children.find(row=>find(row,n=>n.textContent==='message')&&find(row,n=>n.dataset.replyParent?.includes('200')));assert(newest);assert(find(newest,n=>n.dataset.action==='reply'));
 });
+
+test('a source correction preface and its statement render together in chronological order',()=>{
+ const f=viewFixture(),m=createRoomTimeline();
+ const a=transcript('prior',90000,100000,{text:'A player takes a shot.'});
+ const heading=transcript('heading',110000,117000,{text:'[ Silence ] Correction to the earlier description.'});
+ const statement=transcript('statement',120000,124000,{text:'It was a pass, not a shot.'});
+ m.addTranscript(a);m.addTranscript(heading);f.view.render(m.reconcile([],[],[a,heading]));
+ assert.equal(f.container.children.filter(n=>n.dataset.entryType==='transcript'&&!n.hidden).length,1,'heading is pending until it has a statement');
+ m.addTranscript(statement);f.view.render(m.reconcile([],[],[a,heading,statement]));
+ const rows=f.container.children.filter(n=>n.dataset.entryType==='transcript'&&!n.hidden),prose=rows.map(row=>row.children[1].children[0].textContent);
+ assert.deepEqual(prose,['[ Silence ] Correction to the earlier description. It was a pass, not a shot.','A player takes a shot.']);
+ const members=m.reconcile([],[],[a,heading,statement]).filter(r=>r.type==='transcript').flatMap(r=>r.value.members);assert.deepEqual(members,[a,heading,statement]);
+});
+
+test('revising a later excerpt to a pending heading keeps the earlier focused control and key',()=>{
+ const f=viewFixture(),m=createRoomTimeline(),first=transcript('first',0,1000,{text:'Earlier action.'}),second=transcript('second',1000,2000,{text:'Another sentence.'}),chat=text('member');
+ m.addTranscript(first);m.addTranscript(second);let items=m.reconcile([],[],[first,second]);const originalKey=items[0].key;f.view.render(items);
+ const row=rowOf(f.container,'transcript'),member=find(row,n=>n.dataset.transcriptId==='first'),control=action(member,'correct-transcript');control.focus();
+ const heading={...second,revision:1,signature:'revision-one',text:'Correction.'};items=m.reconcile([],[],[first,heading]);f.view.render(items);
+ assert.equal(items[0].key,originalKey);assert.equal(find(row,n=>n.dataset.transcriptId==='first'),member);assert.equal(document.activeElement,control);
+ m.addText(chat);const statement=transcript('after',2000,3000,{text:'It was a pass, not a shot.'});m.addTranscript(statement);items=m.reconcile([chat],[],[first,heading,statement]);f.view.render(items);
+ assert.equal(document.activeElement,control);assert.equal(find(row,n=>n.dataset.transcriptId==='first'),member);
+ const corrected=items.find(i=>i.type==='transcript'&&i.value.members.some(e=>e.id==='second'));assert.deepEqual(corrected.value.members.map(e=>[e.id,e.signature]),[['second','revision-one'],['after','signed']]);
+ const visible=f.container.children.filter(n=>n.dataset.entryType==='transcript'&&!n.hidden).map(n=>n.children[1].children[0].textContent);assert(visible.includes('Correction. It was a pass, not a shot.'));
+});
+
+
+test('delayed AI commentary shows the signed source offsets separately from arrival',()=>{
+ const f=viewFixture(),m=createRoomTimeline(),entry={id:'comment-1',text:'A pass was described.',model:'deepseek-flash',revision:0,edited:false,withdrawn:false,evidence:[{transcript:{startMs:12000,endMs:18500},quote:'a pass'}]};
+ m.addCommentary(entry);f.view.render(m.reconcile([],[],[],[entry]));const row=rowOf(f.container,'commentary');assert(row);assert(find(row,n=>typeof n.textContent==='string'&&n.textContent.includes('Source offsets 12.0–18.5s (may restart)')));assert(find(row,n=>typeof n.textContent==='string'&&n.textContent.includes('Arrived')));
+});

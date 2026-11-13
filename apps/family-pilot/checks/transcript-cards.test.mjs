@@ -141,3 +141,38 @@ test('gap, span, source and timing conditions continue to govern pairing', () =>
   ];
   for (const entry of rejected) assert.equal(canAppendTranscript(passage, entry), false);
 });
+
+test('a short correction heading waits with its nearby statement, even across another feed item',()=>{
+ for(const beforeCount of [1,3,4]){
+  const timeline=createRoomTimeline();const earlier=Array.from({length:beforeCount},(_,i)=>transcript('old'+i,i*1000));for(const entry of earlier)timeline.addTranscript(entry);
+  const preface=transcript('preface',beforeCount*1000,{text:'Correction to the earlier description.'});timeline.addTranscript(preface);
+  const message={id:'member',text:'A separate message.'};timeline.addText(message);
+  const corrected=transcript('corrected',(beforeCount+1)*1000,{text:'It was a pass, not a shot.'});timeline.addTranscript(corrected);
+  const rows=timeline.reconcile([message],[],[...earlier,preface,corrected]);const group=rows.find(r=>r.type==='transcript'&&r.value.members.some(t=>t.id==='preface'));
+  assert.deepEqual(group.value.members,[preface,corrected]);assert(rows.some(r=>r.type==='text'&&r.value===message));
+  assert.deepEqual(rows.filter(r=>r.type==='transcript').flatMap(r=>r.value.members).map(t=>t.id),[...earlier,preface,corrected].map(t=>t.id));
+ }
+});
+
+test('a disconnected or different-source heading cannot absorb or hide later source text',()=>{
+ for(const later of [transcript('later',25000,{text:'A new passage begins.'}),transcript('later',1000,{sourceKey:'other',text:'A new passage begins.'})]){
+  const t=createRoomTimeline(),heading=transcript('heading',0,{text:'Clarification.'});t.addTranscript(heading);t.addTranscript(later);const rows=t.reconcile([],[],[heading,later]);
+  assert.equal(rows.length,2);assert.deepEqual(rows[1].value.members,[later]);assert.equal(rows[1].value.uncertainStart,undefined);
+ }
+});
+
+test('a new editorial heading after an unfinished fragment starts its own visible correction',()=>{
+ const t=createRoomTimeline(),fragment=transcript('fragment',0,{text:'An unfinished earlier phrase'}),heading=transcript('head',1000,{text:'Clarification.'}),statement=transcript('body',2000,{text:'The ball went wide.'});
+ for(const e of [fragment,heading,statement])t.addTranscript(e);const rows=t.reconcile([],[],[fragment,heading,statement]);
+ assert.equal(rows.length,2);assert.deepEqual(rows[1].value.members,[heading,statement]);assert.equal(rows[1].value.uncertainStart,undefined);
+});
+
+test('revision to an editorial heading splits the earlier group and joins the next excerpt across chat',()=>{
+ const timeline=createRoomTimeline(),first=transcript('prior',0,{text:'Earlier action was described.'}),second=transcript('revised',1000,{text:'Another complete sentence.'});
+ timeline.addTranscript(first);timeline.addTranscript(second);let rows=timeline.reconcile([],[],[first,second]);const originalKey=rows[0].key;
+ const heading={...second,revision:1,signature:'signed-revised',text:'Correction.'};rows=timeline.reconcile([],[],[first,heading]);
+ assert.equal(rows.length,2);assert.equal(rows[0].key,originalKey);assert.deepEqual(rows[0].value.members,[first]);assert.deepEqual(rows[1].value.members,[heading]);const headingKey=rows[1].key;
+ const chat={id:'chat',text:'A member replies.'};timeline.addText(chat);const statement=transcript('next',2000,{text:'It was a pass, not a shot.'});timeline.addTranscript(statement);
+ rows=timeline.reconcile([chat],[],[first,heading,statement]);const group=rows.find(r=>r.type==='transcript'&&r.value.members.some(m=>m.id==='revised'));
+ assert.equal(group.key,headingKey);assert.deepEqual(group.value.members,[heading,statement]);assert.deepEqual(group.value.members.map(e=>e.signature),['signed-revised','signed-next']);assert(rows.some(r=>r.type==='text'&&r.value===chat));
+});

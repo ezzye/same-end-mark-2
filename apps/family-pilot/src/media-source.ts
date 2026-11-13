@@ -71,7 +71,7 @@ async function startCapturePublisher(stream: MediaStream, options: PublisherOpti
   if (!Number.isInteger(width) || !Number.isInteger(height) || width > 3840 || height > 2160 || frameRate > 60) throw new Error('Video dimensions or frame rate exceed the supported capture limits.');
   options.onState('starting', 'Preparing the live video encoder');
   const preparedConfig = await prepareVideoEncoder(options.signal, {width,height,frameRate,bitrate:videoBitrate});
-  const videoConfig: VideoEncodingConfig = {codec: 'avc', fullCodecString: preparedConfig.codec, bitrate: videoBitrate, keyFrameInterval: fragmentSeconds, transform: {width, height, fit: 'contain'}, onEncoderConfig: actual => {
+  const videoConfig: VideoEncodingConfig = {codec: 'avc', fullCodecString: preparedConfig.codec, bitrate: videoBitrate, keyFrameInterval: fragmentSeconds, sizeChangeBehavior: 'contain', transform: {width, height, fit: 'contain'}, onEncoderConfig: actual => {
     if(!sameProgrammeConfig(preparedConfig,actual)) throw Error('Live video encoder profile differs from preparation');
   }};
   // The audio encoder checks the first actual AudioData format. Track settings

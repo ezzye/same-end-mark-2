@@ -436,6 +436,9 @@ body.room-story #programme-orientation,body.room-story #stream-primary-controls,
 #room-timeline[data-social-feed="true"] [data-entry-type="transcript"] .card-body{background:transparent;padding:0}
 #room-timeline[data-social-feed="true"] [data-entry-type="commentary"] .card-kind{display:inline;color:var(--floodlight)}
 #room-timeline[data-social-feed="true"] [data-entry-type="commentary"] .card-header strong{font-weight:400;color:var(--soft)}
+/* Commentary uses the dark feed surface; its provenance and actions must not inherit the legacy light-card ink. */
+#room-timeline[data-social-feed="true"] [data-entry-type="commentary"] p.small,#room-timeline[data-social-feed="true"] [data-entry-type="commentary"] details>summary{color:var(--soft)}
+#room-timeline[data-social-feed="true"] [data-entry-type="commentary"] details p,#room-timeline[data-social-feed="true"] [data-entry-type="commentary"] button{color:var(--floodlight)}
 #room-timeline[data-social-feed="true"] img.clip-picture.picture-expanded{max-height:none}
 @media(max-width:699px){#room-feed .composer{display:grid;grid-template-columns:minmax(0,1fr) auto}#room-feed .composer .composer-name{grid-column:1/-1}#room-feed .composer label{font-size:12px}#room-feed .composer #chat-send{max-width:none}}
 

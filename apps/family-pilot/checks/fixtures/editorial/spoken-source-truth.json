@@ -1,0 +1,20 @@
+{
+  "description": "Author-created fictional football commentary, generated with macOS speech synthesis; no real match, broadcaster, private chat or programme media.",
+  "durationSeconds": 240,
+  "voice": "Samantha",
+  "rateWordsPerMinute": 155,
+  "segments": [
+    {"startSeconds": 3, "text": "In this fictional match, Mara passes the ball to Jo on the left."},
+    {"startSeconds": 19, "text": "Jo sends a cross towards the near post. The goalkeeper catches the cross."},
+    {"startSeconds": 38, "text": "The goalkeeper rolls the ball out to a defender, who passes towards halfway."},
+    {"startSeconds": 58, "text": "Mara receives the ball in midfield and passes it back to Jo."},
+    {"startSeconds": 78, "text": "Jo sends the ball down the left. A defender clears the ball away."},
+    {"startSeconds": 98, "text": "Jo takes a shot. The ball reaches Mara in midfield."},
+    {"startSeconds": 118, "text": "Correction to the earlier description: it was a pass, not a shot. Jo played the ball to Mara."},
+    {"startSeconds": 138, "text": "Mara returned the ball to Jo. The two players keep possession in midfield."},
+    {"startSeconds": 158, "text": "The goalkeeper collects a loose ball and rolls it to the defender."},
+    {"startSeconds": 178, "text": "The defender passes to Mara, who sends the ball out to Jo on the left."},
+    {"startSeconds": 198, "text": "Jo crosses towards the near post. A defender clears the cross away."},
+    {"startSeconds": 218, "text": "The ball returns to midfield. Mara passes it safely back to the defender."}
+  ]
+}
