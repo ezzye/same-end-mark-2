@@ -48,11 +48,16 @@ export function commentaryWindowCurrent(snapshot: readonly TranscriptEntry[], ne
     return true;
 }
 
+// This recognizes a scheduling cue only; it does not establish which event was corrected.
+export function isCorrectionCue(text:string):boolean {
+ return /^(?:\s*\[[^\]\r\n]{1,30}\]\s*){0,3}\s*(?:correction|clarification|retraction|to clarify|to correct the record)\b/iu.test(text);
+}
+
 /** A later explicit correction may make an older in-flight claim unsafe to
  * present after it. This is a conservative publication fence, not a claim
  * that the two excerpts concern the same event. */
 export function correctionAfter(snapshot:readonly TranscriptEntry[],newer:readonly TranscriptEntry[]):boolean {
  if(!snapshot.length)return false;
  const end=Math.max(...snapshot.map(t=>t.endMs));
- return newer.some(t=>t.startMs>=end&&/^(?:\s*\[[^\]\r\n]{1,30}\]\s*){0,3}\s*(?:correction|clarification|retraction|to clarify|to correct the record)\b/iu.test(t.text));
+ return newer.some(t=>t.startMs>=end&&isCorrectionCue(t.text));
 }

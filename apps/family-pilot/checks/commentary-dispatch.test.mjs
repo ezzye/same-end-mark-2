@@ -134,13 +134,13 @@ test('expired queued excerpts remain raw transcript and are never dispatched',()
  }finally{f.c.detach();f.q.detach()}
 }));
 
-test('a failed provider attempt consumes only its selected window and later windows survive',()=>withMocks(async({clock,calls})=>{
+test('a failed provider attempt retries its exact selected window and later windows survive',()=>withMocks(async({clock,calls})=>{
  const f=await setup();try{
   const busy=go(f.q,'busy','clip-caption');calls[0].deferred.resolve(response({}));await busy;
   await f.emit('An early passing move.',0,5000);await clock.tick(30000);await f.emit('A later clearance.',40000,45000);await clock.tick(30000);
   let body=JSON.parse(calls[1].options.body);assert.deepEqual(body.transcripts.map(t=>t.text),['An early passing move.']);calls[1].deferred.reject(Error('provider unavailable'));await flush();assert.equal(f.published.length,0);assert.equal(f.room.list().length,2);
-  await clock.tick(60000);assert.equal(calls.length,3);body=JSON.parse(calls[2].options.body);assert.deepEqual(body.transcripts.map(t=>t.text),['A later clearance.']);
-  calls[2].deferred.resolve(response({requestId:body.requestId,result:{text:'',model:'deepseek-flash',evidence:[]}}));await flush();assert.equal(f.room.list().length,2);
+  await clock.tick(60000);assert.equal(calls.length,3);body=JSON.parse(calls[2].options.body);assert.deepEqual(body.transcripts.map(t=>t.text),['An early passing move.']);
+  calls[2].deferred.resolve(response({requestId:body.requestId,result:{text:'',model:'deepseek-flash',evidence:[]}}));await flush();await clock.tick(60000);body=JSON.parse(calls[3].options.body);assert.deepEqual(body.transcripts.map(t=>t.text),['A later clearance.']);calls[3].deferred.resolve(response({requestId:body.requestId,result:{text:'',model:'deepseek-flash',evidence:[]}}));await flush();assert.equal(f.room.list().length,2);
  }finally{f.c.detach();f.q.detach()}
 }));
 
@@ -168,4 +168,47 @@ test('overflow during an active request preserves the generating phase and omiss
   assert.match(f.statuses.at(-1),/^Generating · Some older excerpts did not receive an AI update\.$/);
   const body=JSON.parse(calls[0].options.body);calls[0].deferred.resolve(response({requestId:body.requestId,result:{text:'',model:'deepseek-flash',evidence:[]}}));await flush();assert.match(f.statuses.at(-1),/^Waiting · Some older excerpts did not receive an AI update\.$/);
  }finally{f.c.detach();f.q.detach()}
+}));
+
+test('recorded spoken timing: failed oldest window, queued correction and later passages cannot starve',()=>withMocks(async({clock,calls})=>{
+ const f=await setup();try{
+  // Observed run: an event selection occupied the first shared slot; its oldest
+  // 0-23 second commentary window failed, with an explicit correction later.
+  const busy=go(f.q,'event','event-selection');calls[0].deferred.resolve(response({}));await busy;
+  await f.emit('In this fictional match, Mara passes the ball to Joe on the left.',257,7257);
+  await f.emit('Joe Sansa Cross.',10257,20257);
+  await f.emit('towards the near post. The goalkeeper catches the cross.',20257,23617);
+  for(let i=3;i<=8;i++)await f.emit(`Earlier source passage ${i}.`,i*10000+257,i*10000+7257);
+  await clock.tick(60000);assert.equal(calls.length,2);let body=JSON.parse(calls[1].options.body);assert.deepEqual(body.transcripts.map(t=>t.startMs),[257,10257,20257]);calls[1].deferred.reject(Error('injected provider failure'));await flush();
+  await f.emit('Correction to the earlier description.',110257,117257);await f.emit('It was a pass, not a shot.',120257,124257);await f.emit('The ball returns to midfield.',150257,157257);
+  await clock.tick(60000);assert.equal(calls.length,3,'correction window eventually receives the next shared slot');body=JSON.parse(calls[2].options.body);assert.deepEqual(body.transcripts.map(t=>t.startMs),[110257,120257]);const cited=body.transcripts[1];calls[2].deferred.resolve(response({requestId:body.requestId,result:{text:'A correction describes a pass.',model:'deepseek-flash',evidence:[{id:cited.id,revision:cited.revision,quote:'It was a pass, not a shot.'}]}}));await flush();assert.equal(f.published.length,1);assert(f.statuses.some(s=>s.includes('older excerpts did not receive')));
+  await clock.tick(60000);assert.equal(calls.length,4);body=JSON.parse(calls[3].options.body);assert(body.transcripts.some(t=>t.startMs===150257));calls[3].deferred.resolve(response({requestId:body.requestId,result:{text:'',model:'deepseek-flash',evidence:[]}}));await flush();assert.equal(f.room.list().length,12,'raw source transcript stays intact');
+ }finally{f.c.detach();f.q.detach()}
+}));
+
+test('failed selected window retries without new arrivals and releases later backlog after two failures',()=>withMocks(async({clock,calls})=>{
+ const f=await setup();try{await f.emit('Earlier complete passage.',0,5000);await f.emit('Later independent passage.',40000,45000);await clock.tick(30000);let body=JSON.parse(calls[0].options.body);assert.deepEqual(body.transcripts.map(t=>t.startMs),[0]);calls[0].deferred.reject(Error('failure'));await flush();await clock.tick(60000);assert.equal(calls.length,2);body=JSON.parse(calls[1].options.body);assert.deepEqual(body.transcripts.map(t=>t.startMs),[0]);calls[1].deferred.reject(Error('failure again'));await flush();await clock.tick(60000);assert.equal(calls.length,3);body=JSON.parse(calls[2].options.body);assert.deepEqual(body.transcripts.map(t=>t.startMs),[40000]);assert(f.statuses.some(s=>s.includes('older excerpts did not receive')));calls[2].deferred.resolve(response({requestId:body.requestId,result:{text:'',model:'deepseek-flash',evidence:[]}}));await flush()}finally{f.c.detach();f.q.detach()}
+}));
+
+test('timeout releases the slot and retries exact passage without new arrivals, ignoring late result',()=>withMocks(async({clock,calls})=>{
+ const f=await setup();try{await f.emit('The goalkeeper catches the ball.',0,4000);await clock.tick(30000);const first=JSON.parse(calls[0].options.body),cited=first.transcripts[0];await clock.tick(12000);assert.equal(f.published.length,0);calls[0].deferred.resolve(response({requestId:first.requestId,result:{text:'The goalkeeper catches the ball.',model:'deepseek-flash',evidence:[{id:cited.id,revision:cited.revision,quote:cited.text}]}}));await flush();await clock.tick(60000);assert.equal(calls.length,2);const second=JSON.parse(calls[1].options.body);assert.deepEqual(second.transcripts.map(t=>t.id),[cited.id]);calls[1].deferred.resolve(response({requestId:second.requestId,result:{text:'The goalkeeper catches the ball.',model:'deepseek-flash',evidence:[{id:cited.id,revision:cited.revision,quote:cited.text}]}}));await flush();assert.equal(f.published.length,1);assert.equal(f.published[0].current,true)}finally{f.c.detach();f.q.detach()}
+}));
+test('ordinary new frames during backoff do not change the failed retry window',()=>withMocks(async({clock,calls})=>{
+ const f=await setup();try{await f.emit('First complete passage.',0,4000);await clock.tick(30000);const first=JSON.parse(calls[0].options.body);calls[0].deferred.reject(Error('temporary'));await flush();await f.emit('Another complete passage.',5000,9000);await clock.tick(60000);const next=JSON.parse(calls[1].options.body);assert.deepEqual(next.transcripts.map(t=>t.id),first.transcripts.map(t=>t.id));calls[1].deferred.resolve(response({requestId:next.requestId,result:{text:'',model:'deepseek-flash',evidence:[]}}));await flush();await clock.tick(60000);const later=JSON.parse(calls[2].options.body);assert(later.transcripts.some(t=>t.startMs===5000));calls[2].deferred.resolve(response({requestId:later.requestId,result:{text:'',model:'deepseek-flash',evidence:[]}}));await flush()}finally{f.c.detach();f.q.detach()}
+}));
+
+test('correction arriving while shared slot is busy supersedes only earlier waiting work',()=>withMocks(async({clock,calls})=>{
+ const f=await setup();try{
+  const busy=go(f.q,'busy','clip-caption');calls[0].deferred.resolve(response({}));await busy;await f.emit('Earlier claim.',0,4000);await clock.tick(30000);
+  await f.emit('Correction to the earlier description.',11000,13000);await f.emit('It was a pass, not a shot.',14000,18000);await f.emit('A later independent passage.',50000,53000);
+  await clock.tick(30000);assert.equal(calls.length,2);let body=JSON.parse(calls[1].options.body);assert.deepEqual(body.transcripts.map(t=>t.startMs),[11000,14000]);assert(f.statuses.some(s=>s.includes('older excerpts did not receive')));calls[1].deferred.resolve(response({requestId:body.requestId,result:{text:'',model:'deepseek-flash',evidence:[]}}));await flush();await clock.tick(60000);body=JSON.parse(calls[2].options.body);assert(body.transcripts.some(t=>t.startMs===50000),JSON.stringify([body.transcripts.map(t=>t.startMs),f.statuses]));calls[2].deferred.resolve(response({requestId:body.requestId,result:{text:'',model:'deepseek-flash',evidence:[]}}));await flush();assert.equal(f.room.list().length,4);
+ }finally{f.c.detach();f.q.detach()}
+}));
+
+test('source reset during retry backoff cancels the old job and permits new source',()=>withMocks(async({clock,calls})=>{
+ const f=await setup();try{await f.emit('Old source passage.',0,4000);await clock.tick(30000);calls[0].deferred.reject(Error('temporary'));await flush();f.c.resetSource();await f.emit('Fresh source passage.',5000,9000);await clock.tick(60000);assert.equal(calls.length,2);const body=JSON.parse(calls[1].options.body);assert.deepEqual(body.transcripts.map(t=>t.text),['Fresh source passage.']);calls[1].deferred.resolve(response({requestId:body.requestId,result:{text:'',model:'deepseek-flash',evidence:[]}}));await flush()}finally{f.c.detach();f.q.detach()}
+}));
+
+test('an overlong correction fences an in-flight claim even though it cannot be model input',()=>withMocks(async({clock,calls})=>{
+ const f=await setup();try{await f.emit('A shot is described.',0,4000);await clock.tick(30000);const body=JSON.parse(calls[0].options.body),t=body.transcripts[0];await f.emit('Correction to the earlier description.',10000,35001);calls[0].deferred.resolve(response({requestId:body.requestId,result:{text:'A shot is described.',model:'deepseek-flash',evidence:[{id:t.id,revision:t.revision,quote:t.text}]}}));await flush();assert.equal(f.published.length,0);await clock.tick(60000);assert.equal(calls.length,1);assert.equal(f.room.list().length,2);assert(f.statuses.some(s=>s.includes('older excerpts did not receive')))}finally{f.c.detach();f.q.detach()}
 }));
