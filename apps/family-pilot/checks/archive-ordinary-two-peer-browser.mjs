@@ -47,7 +47,7 @@ async function waitSoundingClipAndReturn(page,iteration=0,beforeHold) {
  await wait(page,x=>{const s=window.sameEndPilotTest?.retainedQualificationSnapshot?.(),v=document.querySelector('#clip-player');return s?.programme?.owner==='video'&&!v.paused&&!v.muted&&v.currentTime>x+.5},a.video.currentTime,10000);
  const b=await sample(page);attempt.held=b;await screenshot(page,`phone-clip-${iteration}-b`);
  assert(a.video.ordinal!==null&&b.video.ordinal===a.video.ordinal&&b.video.visible&&b.video.frames>a.video.frames,'the same automatic clip must remain in view with advancing frames');
- assert(Math.abs(b.programme.sourceTime-a.programme.sourceTime)<.15,'saved source advanced during sounding clip');
+ assert(Number.isFinite(a.programme.sourceTime)&&Number.isFinite(b.programme.sourceTime)&&Math.abs(b.programme.sourceTime-a.programme.sourceTime)<.15,'saved source advanced during sounding clip');
  await wait(page,x=>{const s=window.sameEndPilotTest?.retainedQualificationSnapshot?.();return s?.programme?.owner==='live'&&Number.isFinite(s.sourceCurrentTime)&&s.sourceCurrentTime>=x-.15&&s.sourceCurrentTime<=x+2},b.programme.sourceTime,50000);
  const returned=await sample(page);attempt.returned=returned;
  assert.equal(returned.audio?.playbackRate,1,'source return must use normal speed');
@@ -57,7 +57,7 @@ async function waitSoundingClipAndReturn(page,iteration=0,beforeHold) {
  // verified rendition retains newer sound. Measure the programme frontier,
  // keeping the actual audible hold/return and the recording identity separate.
  assert(a.programme.recordingOrdinal!==null&&returned.programme.recordingOrdinal===a.programme.recordingOrdinal,'source recording must stay the same across a clip');
- assert(returned.programme.edge>=a.programme.edge+15,'incoming source coverage must recover while a clip plays');
+ assert(Number.isFinite(a.programme.edge)&&Number.isFinite(returned.programme.edge)&&returned.programme.edge>=a.programme.edge+15,'incoming source coverage must recover while a clip plays');
  attempt.completed=true;
  return {clip:a,held:b,returned};
 }
