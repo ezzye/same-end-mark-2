@@ -11,7 +11,7 @@ type Config={available:boolean;url:string;intervalMs:number;maxRequests:number};
 type Context={roomId:string;sourceKey:string;token:string;config:Config;current:()=>boolean;active:()=>boolean;transcripts:()=>TranscriptEntry[];publish:(result:ReturnType<typeof validateCommentaryResult>,snapshot:TranscriptEntry[],current:()=>boolean)=>Promise<unknown>;status:(s:string)=>void;request?:(body:unknown,signal:AbortSignal,purpose:'commentary',current?:()=>boolean,options?:{prepare?:()=>unknown})=>Promise<unknown>};
 /** One request at a time; only newly seen signed segments enter a bounded batch. */
 export function createCommentaryController(){
- let ctx:Context|undefined,enabled=false,generation=0,abort:AbortController|undefined,timer:ReturnType<typeof setTimeout>|undefined,last=0,count=0;const queued=new Map<string,TranscriptEntry>(),queuedAt=new Map<string,number>(),observed=new Map<string,string>();let accepted:TranscriptEntry[]=[],lastResult:CommentaryResult|undefined,omitted=false,phase='Off',correctionFence=-1;const attempts=new Map<string,number>();let retryJob:{snapshot:TranscriptEntry[];freshIds:Set<string>}|undefined;
+ let ctx:Context|undefined,enabled=false,generation=0,abort:AbortController|undefined,timer:ReturnType<typeof setTimeout>|undefined,last=0,count=0;const queued=new Map<string,TranscriptEntry>(),queuedAt=new Map<string,number>(),observed=new Map<string,string>();let accepted:TranscriptEntry[]=[],lastResult:CommentaryResult|undefined,omitted=false,phase='Off',correctionFence=-1,correctionEpoch=0;const attempts=new Map<string,number>();let retryJob:{snapshot:TranscriptEntry[];freshIds:Set<string>}|undefined;
  const status=(c:Context,text:string)=>{phase=text;c.status(omitted?`${text} · Some older excerpts did not receive an AI update.`:text)};
  const markOmitted=(c:Context)=>{omitted=true;status(c,phase)};
  const stopTimer=()=>{if(timer)clearTimeout(timer);timer=undefined};
@@ -26,10 +26,10 @@ export function createCommentaryController(){
   if(count>=c.config.maxRequests){status(c,'Unavailable');return}
   const v=generation,a=abort=new AbortController(),requestId=randomKey();count++;
   const availableAccepted=()=>accepted.filter(t=>currentSnapshot(c,[t]));
-  let snapshot=editorialWindow(availableAccepted(),[...queued.values()]),freshIds=new Set(queued.keys()),prepared=false;
+  let snapshot=editorialWindow(availableAccepted(),[...queued.values()]),freshIds=new Set(queued.keys()),prepared=false,snapshotCorrectionEpoch=correctionEpoch;
   const job:{state:'queued'|'inflight'|'retryable'|'completed'|'superseded'}={state:'queued'};
   const owned=()=>ctx===c&&enabled&&v===generation&&!a.signal.aborted;
-  const fenced=()=>correctionFence>=0&&snapshot.length>0&&Math.max(...snapshot.map(t=>t.endMs))<=correctionFence;
+  const fenced=()=>snapshotCorrectionEpoch!==correctionEpoch||(correctionFence>=0&&snapshot.length>0&&Math.max(...snapshot.map(t=>t.endMs))<=correctionFence);
   const valid=()=>{try{return owned()&&c.current()&&owned()&&c.active()&&owned()&&(!prepared||(currentSnapshot(c,snapshot)&&!fenced()&&!correctionAfter(snapshot,[...queued.values()])))&&owned()}catch{return false}};
   const prepare=()=>{
    if(!valid())return;
@@ -39,7 +39,7 @@ export function createCommentaryController(){
    if(!fresh.length)return;
    validateCommentaryInput(fresh,c.roomId,c.sourceKey);
    if(!valid()||!currentSnapshot(c,fresh)||!owned())return;
-   snapshot=fresh;job.state='inflight';const capturedIds=new Set(captured.map(t=>t.id));freshIds=retryJob?new Set(retryJob.freshIds):new Set(fresh.filter(t=>capturedIds.has(t.id)).map(t=>t.id));prepared=true;
+   snapshot=fresh;snapshotCorrectionEpoch=correctionEpoch;job.state='inflight';const capturedIds=new Set(captured.map(t=>t.id));freshIds=retryJob?new Set(retryJob.freshIds):new Set(fresh.filter(t=>capturedIds.has(t.id)).map(t=>t.id));prepared=true;
    return {roomId:c.roomId,sourceKey:c.sourceKey,requestId,transcripts:snapshot,freshRefs:snapshot.flatMap((t,i)=>freshIds.has(t.id)?[i+1]:[])};
   };
   status(c,'Generating');const timeout=c.request?undefined:setTimeout(()=>a.abort(),12000);
@@ -58,12 +58,15 @@ export function createCommentaryController(){
     if(job.state==='completed')markOmitted(c);status(c,'Error')}}}
   finally{clearTimeout(timeout);if(abort===a)abort=undefined;if(ctx===c&&enabled&&v===generation){last=performance.now();stopTimer();schedule()}}
  }
- return {attach(c:Context){invalidate();ctx=c;enabled=false;omitted=false;count=0;last=0;queued.clear();queuedAt.clear();attempts.clear();retryJob=undefined;correctionFence=-1;observed.clear();accepted=[];lastResult=undefined;status(c,c.config.available?'Off':'Unavailable')},enable(on:boolean){invalidate();enabled=on;omitted=false;queued.clear();queuedAt.clear();attempts.clear();retryJob=undefined;correctionFence=-1;observed.clear();accepted=[];lastResult=undefined;last=performance.now();const c=ctx;if(!c)return;if(!on){status(c,'Off');return}if(!c.config.available){enabled=false;status(c,'Unavailable');return}for(const t of c.transcripts())observed.set(t.id,JSON.stringify(t));status(c,'Waiting')},observe(){const c=ctx;if(!c||!enabled)return;for(const t of c.transcripts()){const raw=JSON.stringify(t),old=observed.get(t.id);if(old===raw)continue;observed.set(t.id,raw);
+ return {attach(c:Context){invalidate();ctx=c;enabled=false;omitted=false;count=0;last=0;queued.clear();queuedAt.clear();attempts.clear();retryJob=undefined;correctionFence=-1;correctionEpoch=0;observed.clear();accepted=[];lastResult=undefined;status(c,c.config.available?'Off':'Unavailable')},enable(on:boolean){invalidate();enabled=on;omitted=false;queued.clear();queuedAt.clear();attempts.clear();retryJob=undefined;correctionFence=-1;correctionEpoch=0;observed.clear();accepted=[];lastResult=undefined;last=performance.now();const c=ctx;if(!c)return;if(!on){status(c,'Off');return}if(!c.config.available){enabled=false;status(c,'Unavailable');return}for(const t of c.transcripts())observed.set(t.id,JSON.stringify(t));status(c,'Waiting')},observe(){const c=ctx;if(!c||!enabled)return;for(const t of c.transcripts()){const raw=JSON.stringify(t),old=observed.get(t.id);if(old===raw)continue;observed.set(t.id,raw);
   // A new or revised cue fences old work, even when noisy or overlong. It
   // still must meet ordinary safeguards before entering a model request.
-  if(c.active()&&isCorrectionCue(t.text)&&t.startMs>correctionFence){correctionFence=t.startMs;retryJob=undefined;let removed=0;for(const [id,prior] of queued)if(prior.startMs<correctionFence){removeQueued(id);removed++}accepted=[];lastResult=undefined;if(removed)markOmitted(c)}
+  const cue=c.active()&&isCorrectionCue(t.text);
+  // An observed cue fences all earlier dispatches even when signed source
+  // offsets overlap or the correction arrives out of order.
+  if(cue){correctionEpoch++;retryJob=undefined;if(t.startMs>=correctionFence){correctionFence=t.startMs;let removed=0;for(const [id,prior] of queued)if(id!==t.id&&prior.startMs<=correctionFence){removeQueued(id);removed++}if(removed)markOmitted(c)}accepted=[];lastResult=undefined}
   if(old!==undefined){removeQueued(t.id);accepted=[];lastResult=undefined;invalidate();status(c,'Waiting')}else if(c.active()){
-  if(t.startMs<correctionFence){markOmitted(c);continue}
+  if(t.startMs<correctionFence||(!cue&&t.startMs===correctionFence)){markOmitted(c);continue}
   if(transcriptNeedsReview(t)||t.endMs-t.startMs>MAX_COMMENTARY_WINDOW_MS)continue;
-  if(queued.size>=MAX_PENDING_FRAMES){removeQueued(queued.keys().next().value!);markOmitted(c)}queued.set(t.id,t);queuedAt.set(t.id,performance.now())}}if(observed.size>2000){const keep=new Set(c.transcripts().map(t=>t.id));for(const id of observed.keys())if(!keep.has(id))observed.delete(id)}schedule()},resetSource(){invalidate();omitted=false;queued.clear();queuedAt.clear();attempts.clear();retryJob=undefined;correctionFence=-1;observed.clear();accepted=[];lastResult=undefined;for(const t of ctx?.transcripts()||[])observed.set(t.id,JSON.stringify(t));last=performance.now();if(ctx)status(ctx,enabled?'Waiting':'Off')},detach(){invalidate();enabled=false;omitted=false;ctx=undefined;queued.clear();queuedAt.clear();attempts.clear();retryJob=undefined;correctionFence=-1;observed.clear();accepted=[];lastResult=undefined}};
+  if(queued.size>=MAX_PENDING_FRAMES){removeQueued(queued.keys().next().value!);markOmitted(c)}queued.set(t.id,t);queuedAt.set(t.id,performance.now())}}if(observed.size>2000){const keep=new Set(c.transcripts().map(t=>t.id));for(const id of observed.keys())if(!keep.has(id))observed.delete(id)}schedule()},resetSource(){invalidate();omitted=false;queued.clear();queuedAt.clear();attempts.clear();retryJob=undefined;correctionFence=-1;correctionEpoch=0;observed.clear();accepted=[];lastResult=undefined;for(const t of ctx?.transcripts()||[])observed.set(t.id,JSON.stringify(t));last=performance.now();if(ctx)status(ctx,enabled?'Waiting':'Off')},detach(){invalidate();enabled=false;omitted=false;ctx=undefined;queued.clear();queuedAt.clear();attempts.clear();retryJob=undefined;correctionFence=-1;correctionEpoch=0;observed.clear();accepted=[];lastResult=undefined}};
 }
