@@ -77,3 +77,7 @@ First reconcile this contract and deliver one complete peer-fed click-only journ
 The [13 November first-journey report](social-feed-first-journey-20261113.md) records the passing local synthetic journeys, retained failures, resolved Editor findings, scoped publication and subsequent public-site trial. It does not close any of the seven full acceptance groups.
 
 The [durable viewing report](durable-viewing-state-20261113.md) records PR #166, the passing local close/reopen case, exact AWS/Pages publication and the public-site capture/prepare/Play check. Per-post intent now has scoped local evidence; independent text persistence, multiple publishers and all full acceptance groups remain open.
+
+The [compact supporter feed report](compact-supporter-feed-20261113.md) records PR #170, the scoped local and public journeys, retained failures and exact release readback. All seven full acceptance groups remain open.
+
+The [supporter integration preflight](supporter-integration-preflight-20261113.md) identifies the remaining export-permission, independent-publisher and transcript-only DeepSeek dependencies. It is a source assessment, not proof of those capabilities.
