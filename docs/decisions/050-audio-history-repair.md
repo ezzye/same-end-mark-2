@@ -138,3 +138,26 @@ Module checks use the production message queue and explicitly fake negotiation p
 
 
 Automatic clip completion now keeps the synchronous programme return, player removal and resulting layout inside the existing scroll-ownership guard. A matching app-owned starting position may adopt the resulting reflow; a preceding reader movement remains authoritative. The native regression still requires two distinct in-view sounding clips and saved normal-speed source returns. Incoming retention is measured as the same-recording contiguous verified encoded frontier, which may extend through an overlapping begun rendition while the older rendition remains audible; it is not native playable reserve, an archive completeness claim or permission to skip unheard sound. Each attempt journals its observations before assertions, including failed attempts.
+
+### History request dispatch pacing — 13 November 2026
+
+The source already limits history requests from one peer to one per 250 ms.
+Fast local reads can exhaust an eight-fragment grant and trigger another request
+inside that interval. A controlled real-room test reproduces the source ignoring
+the second valid request; a later request succeeds. This does not retrospectively
+identify every timeout observed in a browser trial.
+
+The existing shared room request slot now waits 250 ms before dispatch, including
+its first request after a rebind. The original five-second deadline starts at
+invocation. Abort, close and resolution clear the dispatch timer; membership,
+source, signature, expiry and grant checks remain authoritative. The source rate
+limit, request size and timeout are unchanged. Independent rooms and variable
+network timing still require qualification; sender pacing is not a universal
+guarantee about arrival spacing.
+
+The instrumented baseline and candidate must retain the same automatic sounding
+clips, held source positions, normal-speed returns, verified audio coverage and
+completed-cursor rejoin. Fixed test-mode counters describe receiver-lifetime
+attempts, not current admission or hearing. Empty local reads can include hidden
+store errors. Native buffer and media-event observations must distinguish real
+waiting from delayed cursor reporting before claiming a pacing improvement.

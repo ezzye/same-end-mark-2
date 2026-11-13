@@ -203,7 +203,7 @@ export function createLiveAudioRoom(o: Options) {
             const abort=()=>cancelHistory('History request cancelled');const timer=setTimer(()=>cancelHistory('History request timed out'),5000);
             historyPending={request,resolve,reject,timer,abort,signal};signal.addEventListener('abort',abort,{once:true});
             if(signal.aborted){abort();return}
-            // Every room/profile shares the source's per-peer request limit. A
+            // Profiles in this room share one history request slot. A
             // full interval before dispatch also covers a recently rebound room.
             // The existing request deadline still starts at invocation.
             const pending=historyPending;
