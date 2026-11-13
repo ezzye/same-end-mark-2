@@ -26,7 +26,7 @@ const stubs = {
   "./media-source": `export const startPublisher=(stream,opts)=>globalThis.__fixture.publisher(stream,opts);`,
   "./playout": `export function createPlayout(){}`,
   "./capture-lifetime": `export const abortReason=s=>s.reason;export class CaptureEndedError extends Error{};export function createCaptureLifetime(stream,signal){return {signal,assertLive(){if(signal.aborted)throw signal.reason},wait:p=>p,cancel(){},dispose(){}}};export const selectCaptureTracks=s=>s;export const ownCaptureTracks=s=>()=>s.getTracks().forEach(t=>t.stop());`,
-  "./authority": `export const b64=()=>'';export const verifySourceSignature=()=>false;export const validateDescriptor=()=>{};export async function createSourceIdentity(){return {privateKey:{},publicKey:'key'}};export function randomKey(){return 'epoch'};export function signHead(){};export function verifyHead(){}`
+  "./authority": `export const unb64=text=>Uint8Array.from(atob(text.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));export const b64=()=>'';export const verifySourceSignature=()=>false;export const validateDescriptor=()=>{};export async function createSourceIdentity(){return {privateKey:{},publicKey:'key'}};export function randomKey(){return 'epoch'};export function signHead(){};export function verifyHead(){}`
 };
 const built = await build({
   stdin: {
