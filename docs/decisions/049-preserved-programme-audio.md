@@ -625,3 +625,19 @@ retention rules. This is a reproduced race matching the observed boundary, not
 proof of the native run's exact scheduling or the earlier intermittent failure's
 cause. Actual peer mute/end/unmute/early-stop and the ordinary repeated-clip
 journey must be qualified separately on the repaired build.
+
+## Native ending event order — 13 November 2026
+
+The media element can report `ended` before the native renderer has handled its
+`ended` event. At an authenticated source ending or current verified local drain,
+playback may wait up to one second for that event while the same audible owner,
+grant and playback intent remain valid. This wait does not commit source progress.
+An absent event or lost authority fails closed, including when the native clock
+already equals the signed endpoint exactly. Close and failure cancel the wait.
+
+After the event, the existing final buffered range, authenticated timestamp tick,
+source-position and heard-progress checks still govern completion. This changes
+event ordering, without widening the timing tolerance or skipping unheard audio.
+Playback-module regressions use a fake native adapter and cover missing events,
+invalid endings and lost intent or ownership. Real peer playback through the saved
+tail and reopening a completed cursor must be qualified separately.
