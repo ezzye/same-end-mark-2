@@ -131,7 +131,8 @@ async function archiveRoundTrip(host,page,context,base,invite,renditionCode){
  assert(expected.recordingId&&expected.epochId,'saved source identity required');
  stage='archive-close-and-rejoin';
  // A new page removes the old receiver's JavaScript/media state while retaining
- // only this browser context's real disk data. The sharer keeps its capture.
+ // only this browser context's real disk data. Capture continues in live mode;
+ // the declared ended-tail mode keeps the room open after capture stops.
  await timeout(page.close(),10000);
  const fresh=await context.newPage();pages.push(fresh);viewerPage=fresh;observePage(fresh,base,renditionCode);
  await fresh.bringToFront();await join(fresh,base,invite);
