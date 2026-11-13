@@ -1145,3 +1145,31 @@ test('publisher reconciliation retains busy, stale-fence and mismatched incoming
   }finally{release?.();await controller.close()}
  }
 });
+
+test('first receiver capacity snapshot preserves busy and unmatched pending evidence without IDs',async()=>{
+ const f=await fixture(),store=fakeStore();let release;store.setGate(new Promise(r=>{release=r}));
+ const {controller}=setup(store,{qualificationDiagnostics:true});
+ try{
+  await controller.ready();assert.equal(controller.acceptProof(f.record),'accepted');
+  assert.equal(controller.acceptVerifiedObject(receiver(f.init)),'queued');
+  const other=receiver(f.media);other.group={...group,recordingId:'S'.repeat(43),epochId:'S'.repeat(43)};
+  assert.equal(controller.acceptVerifiedObject(other),'queued');
+  assert.equal(controller.acceptVerifiedObject(receiver(f.media)),'hole');
+  const snap=controller.qualificationDiagnostics();assert.equal(snap.proofCount,1);
+  assert.deepEqual(snap.pending.map(({profile,kind,sequence,busy,hasMatchingProof})=>({profile,kind,sequence,busy,hasMatchingProof})),[
+   {profile:'aac96',kind:'init',sequence:0,busy:true,hasMatchingProof:true},
+   {profile:'aac96',kind:'media',sequence:1,busy:false,hasMatchingProof:false}]);
+  assert(snap.pending.every(x=>Number.isFinite(x.ageMs)&&x.ageMs>=0));assert(!JSON.stringify(snap).includes(group.recordingId));
+  snap.pending.length=0;assert.equal(controller.qualificationDiagnostics().pending.length,2);
+ }finally{release();await controller.close()}
+});
+
+test('first receiver expiry snapshot includes object before it is released',async()=>{
+ const f=await fixture(),store=fakeStore(),{controller,status}=setup(store,{qualificationDiagnostics:true});const clock=Date.now;let now=clock();
+ try{
+  Date.now=()=>now;await controller.ready();assert.equal(controller.acceptVerifiedObject(receiver(f.init)),'queued');
+  now+=5001;controller.acceptProof(f.record);
+  assert.equal(status.find(x=>x.firstGap)?.firstGap.cause,'receiver-expired');
+  const snap=controller.qualificationDiagnostics();assert.equal(snap.pending.length,1);assert.equal(snap.pending[0].kind,'init');assert.equal(snap.pending[0].ageMs,5001);assert.equal(snap.pending[0].hasMatchingProof,true);
+ }finally{Date.now=clock;await controller.close()}
+});

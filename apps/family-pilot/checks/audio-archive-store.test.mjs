@@ -1360,3 +1360,12 @@ test('range qualification verifies real persisted contiguous bytes and rejects m
   assert.equal((await a.archiveRangeQualification(s,scope,group.recordingId,0,181,()=>true)).status,'invalid');
  }finally{await s.close()}
 });
+
+test('range failure reports a safe fixed stage and code without exception contents',async()=>{
+ const s=await open();try{
+  const failing={...s,discoverPage:async()=>{throw Error('private-identifier-and-stack')}};
+  const result=await a.archiveRangeQualification(failing,scope,group.recordingId,0,1,()=>true);
+  assert.equal(result.status,'unavailable');assert.equal(result.stage,'discover');assert.equal(result.code,'exception');
+  assert(!JSON.stringify(result).includes('private-identifier'));
+ }finally{await s.close()}
+});

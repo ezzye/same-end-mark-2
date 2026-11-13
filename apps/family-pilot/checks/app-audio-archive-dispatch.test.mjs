@@ -81,3 +81,12 @@ test('receiver objects queued before transport binds recover together from one s
   assert.equal(saved.length,2);await new Promise(r=>setTimeout(r,300));assert.equal(coverageCalls,1);assert.equal(proofCalls,1);assert.equal(statuses.some(s=>s.gap),false);
  }finally{alive=false;demand.close();await controller.close();for(const t of p.transports.values())t.close()}
 });
+
+test('proof demand snapshot exposes bounded phase and timing without peer or group identifiers',async()=>{
+ let release;const gate=new Promise(r=>{release=r});let alive=true;
+ const demand=a.createArchiveProofDemand({current:()=>alive,transport:()=>({coverage:async()=>{await gate;return {items:[]}},getProof:async()=>record}),peers:()=>[bob],accept:()=>{}});
+ try{
+  demand.request(group,1);for(let n=0;n<30&&demand.snapshot().jobs[0]?.phase!=='coverage';n++)await tick();
+  const snap=demand.snapshot();assert.equal(snap.jobs.length,1);assert.equal(snap.jobs[0].phase,'coverage');assert.equal(snap.jobs[0].profile,'aac96');assert.equal(snap.jobs[0].sequence,1);assert(snap.jobs[0].remainingMs<=4500);assert(!JSON.stringify(snap).includes(group.recordingId));assert(!JSON.stringify(snap).includes(bob));
+ }finally{alive=false;release();demand.close()}
+});

@@ -78,6 +78,7 @@ export type RoomAudioArchiveOptions = Readonly<{
   onStatus: (status: RoomArchiveStatus) => void;
   onProof: (record: ArchiveRecord, digest: string) => void;
   storeFactory?: () => Promise<AudioArchiveStore>;
+  qualificationDiagnostics?: boolean;
   lockManager?: LockManagerLike | null;
 }>;
 type Publication = ReturnType<typeof createAudioArchivePublication>;
@@ -237,6 +238,12 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
   let readiness: RoomArchiveStatus["readiness"] = "starting";
   let hadGap = false;
   let firstGap: ArchiveFirstGap | undefined;
+  let receiverQueueAtFirstGap: {pending:{profile:ArchiveGroup['profile'];kind:ObjectDescriptorV2['kind'];sequence:number;busy:boolean;ageMs:number;hasMatchingProof:boolean}[];proofCount:number}|undefined;
+  const captureReceiverGap = () => {
+    if (!options.qualificationDiagnostics || firstGap || receiverQueueAtFirstGap) return;
+    const now=Date.now();
+    receiverQueueAtFirstGap={pending:incoming.slice(0,2).map(item=>({profile:item.group.profile,kind:item.descriptor.kind,sequence:item.descriptor.sequence,busy:item.busy,ageMs:Math.max(0,now-(item.expires-TTL)),hasMatchingProof:proofs.some(proof=>matches(proof,item))})),proofCount:proofs.length};
+  };
   let positionState: RoomArchiveStatus["position"] = "unknown";
   const writers = new Map<string, Promise<Writer | undefined>>();
   const abort = new AbortController();
@@ -326,6 +333,7 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
     }
     for (const item of [...incoming])
       if (!item.busy && item.expires <= now) {
+        captureReceiverGap();
         releaseIncoming(item);
         status("gap", item.descriptor.sequence, gapDetail("receiver-expired", item.group, item.descriptor));
       }
@@ -713,6 +721,7 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
         incoming.length >= 2 ||
         !byteCapacity(length)
       ) {
+        captureReceiverGap();
         status("gap", descriptor.sequence, gapDetail("receiver-capacity", group, descriptor));
         return "hole";
       }
@@ -1160,6 +1169,7 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
   }
   return {
     ready,
+    qualificationDiagnostics:()=>receiverQueueAtFirstGap?{pending:receiverQueueAtFirstGap.pending.map(item=>({...item})),proofCount:receiverQueueAtFirstGap.proofCount}:null,
     captureObject,
     captureTerminal,
     acceptProof,
