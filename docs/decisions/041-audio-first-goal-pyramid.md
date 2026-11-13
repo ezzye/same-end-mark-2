@@ -243,3 +243,47 @@ ordinary live-source rejoin and funded automatic clips on constrained paths.
 GP-RENDITION, GP-QUEUE, GP-EXTRAS, GP-DIRECTOR, GP-LIVE-VIDEO and GP-EVENT retain
 their full requirements, including separate networks, physical devices, coherent
 editorial content, the complete event and delayed tail, and owner acceptance.
+
+### R65 cached-audio history pacing — 13 November 2026
+
+[PR #155](https://github.com/ezzye/same-end-mark-2/pull/155) merged as
+`5cb6ee3f522c697a6aa2c1c0ff47f0ebb6d17ab7`; application SHA-256
+`0e767eb3d65aa51f1ece4c2f56ea6ced33c961cc0009966eeb06ecf3e0a3191e`.
+All 3,274 local checks passed across 343 files with 2,477 inputs unchanged.
+The source's 250 ms history-request limit and the original five-second request
+deadline remain unchanged. ADR-050 records the client's shared-slot dispatch
+pacing and its controlled real-room reproduction.
+
+The matched baseline and candidate used identical observation code, two local
+browser contexts on one Mac, generated content, default temporary storage and no
+supplementary generation. Both completed two automatic 30-second clips with
+soundtrack decode, held source positions, normal-speed returns, verified incoming
+audio coverage, the signed ending and a finished-cursor rejoin.
+
+The baseline tail advanced 60.432 seconds in 79.768 seconds. The candidate advanced
+60.407 seconds in 60.507 seconds, meeting the predeclared maximum five-second
+excess. Flat adjacent clock samples fell from 12 to zero; new history-request
+failures during the measured tail fell from 11 to zero. One failure existed
+before the candidate tail, so this is not a whole-session zero-error result.
+The complete journeys took 268.851 and 250.213 seconds respectively.
+
+Native waiting and a near-empty buffer aligned with baseline history timeouts;
+the returned media was local. A real-module test proves that an immediate second
+valid request can be ignored by the existing source rate limiter. The baseline
+did not record that exact source branch, so the comparison does not establish
+unique retrospective causality. Test counters describe receiver-lifetime attempts,
+and composite archive coverage alone does not prove every selected-profile copy
+was available before each lookup.
+
+Independent source, RAW and screenshot reviews and fresh process cleanup were
+completed. The candidate native report SHA-256 is
+`8602c014bb1f075622a7d12c0948a740adcffc01ef983e381f3621a099c979f6`;
+the matched baseline is
+`0e82585d98ce3c7510a7ebd07d6a10a42040a9fac2f1ccb508ab6680344dbeb7`.
+Raw reports, invitations, process identities and media remain private.
+
+This improves the declared cached-tail profile. GP-AUDIO and GP-PLAYBACK remain
+open for ordinary continuing-source rejoin and constrained-path clip cadence.
+Phone control overlap, separate networks and devices, human hearing and content
+quality, normal successful editorial-provider operation, continuous-video
+adaptation and full-event acceptance remain separate requirements.
