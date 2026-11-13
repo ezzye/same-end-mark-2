@@ -629,19 +629,21 @@ export function createAudioArchiveTransport(options: TransportOptions) {
       if (!options.onProofPush || !exact(msg,['type','version','group','sequence','proofDigest','record']) || !validGroup(msg.group) || !integer(msg.sequence) || !digestId(msg.proofDigest) || !room.mutual(peer)) return false;
       const state=rememberHints(peer),now=Date.now();if(!state || !state.current())return false;
       if(now-state.lastReceived<250)return true;
+      if(pushChecks>=6)return false;
+      // Charge the peer and the bounded verifier before any signature work,
+      // including malformed records that will fail verification.
+      state.lastReceived=now;pushChecks++;
       try {
         const record=verifyArchiveRecord(msg.record,scope);
         const media=record.type==='same-end-audio-archive'?record.media[0]:record.final;
-        if(record.policy.roomExpiresAtMs!==session.expiresAtMs || record.policy.forward!=='members-until-expiry' || !media || media[0]!==msg.sequence || !same(record.group,msg.group))return false;
-        if(pushChecks>=6)return false;
-        state.lastReceived=now;pushChecks++;
+        if(record.policy.roomExpiresAtMs!==session.expiresAtMs || record.policy.forward!=='members-until-expiry' || !media || media[0]!==msg.sequence || !same(record.group,msg.group)){pushChecks--;return false}
         const current=state.current;
         void archiveRecordDigest(record).then(digest=>{
           if(digest===msg.proofDigest && !closed && hints.get(peer)===state && current() && room.mutual(peer))
             try { options.onProofPush?.(peer,record) } catch { /* Observer cannot grant authority. */ }
         }).catch(()=>{}).finally(()=>{pushChecks--});
         return true;
-      } catch { return false; }
+      } catch { pushChecks--;return false; }
     }
     if (msg.type === 'audio-archive-proof-available') {
       if (!exact(msg, ['type','version','group','sequence','proofDigest']) || !validGroup(msg.group) ||

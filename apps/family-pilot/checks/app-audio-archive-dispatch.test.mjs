@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
 import { build } from 'esbuild';
 import { resolve } from 'node:path';
+import { readFile } from 'node:fs/promises';
 import Module from 'node:module';
 globalThis.crypto ??= webcrypto;
-const built = await build({ stdin: { contents: "export * from './src/audio-archive-room';export * from './src/audio-archive-session';export * from './src/audio-archive-contract';export * from './src/object-integrity';export * from './src/shared-send-arbiter';export * from './src/app-audio-archive-lifecycle';export * from './src/room-audio-archive';export * from './src/archive-proof-demand'", resolveDir: process.cwd(), loader: 'ts' }, bundle: true, platform: 'node', format: 'cjs', write: false });
+const built = await build({ stdin: { contents: "export * from './src/audio-archive-room';export * from './src/audio-archive-session';export * from './src/audio-archive-contract';export * from './src/object-integrity';export * from './src/shared-send-arbiter';export * from './src/app-audio-archive-lifecycle';export * from './src/room-audio-archive';export * from './src/archive-proof-demand'", resolveDir: process.cwd(), loader: 'ts' }, bundle: true, platform: 'node', format: 'cjs', write: false, plugins:[{name:'count-real-archive-verification',setup(b){b.onLoad({filter:/audio-archive-contract\.ts$/},async args=>{const source=await readFile(args.path,'utf8');const needle='export function verifyArchiveRecord(\n  raw: unknown,\n  scope: ArchiveScope,\n): ArchiveRecord {';assert(source.includes(needle));return {contents:source.replace(needle,needle+'\n  (globalThis as any).__r59VerifyCount=((globalThis as any).__r59VerifyCount||0)+1;'),loader:'ts'}})}}] });
 const mod = new Module(process.cwd() + '/archive-transport.cjs'); mod.filename = process.cwd() + '/archive-transport.cjs'; mod.paths = Module._nodeModulePaths(process.cwd()); mod._compile(built.outputFiles[0].text, mod.filename); const a = mod.exports;
 const keys = await crypto.subtle.generateKey('Ed25519', true, ['sign','verify']);
 const sourceKey = Buffer.from(await crypto.subtle.exportKey('raw', keys.publicKey)).toString('base64url');
@@ -160,8 +161,10 @@ test('proof push rejects forged signature, mismatched digest, expired policy and
   await ready(p);const transport=p.transports.get(alice),message={type:'live-audio-archive-proof-push',version:1,group,sequence:1,proofDigest:digest,record};
   assert.equal(transport.receiveChat('x'.repeat(16),JSON.stringify(message)),false);
   assert.equal(transport.receiveChat(bob,JSON.stringify({...message,record:{...record,signature:'A'.repeat(86)}})),false);
+  await new Promise(r=>setTimeout(r,275));
   const wrongPolicy=await a.signArchiveRecord({...record,policy:{...record.policy,roomExpiresAtMs:expiresAtMs+1}},keys.privateKey);
   assert.equal(transport.receiveChat(bob,JSON.stringify({...message,record:wrongPolicy})),false);
+  await new Promise(r=>setTimeout(r,275));
   assert.equal(transport.receiveChat(bob,JSON.stringify({...message,proofDigest:'0'.repeat(64)})),true);
   await new Promise(r=>setTimeout(r,300));assert.equal(received.length,0);
   assert.equal(transport.receiveChat(bob,JSON.stringify(message)),true);
@@ -185,4 +188,15 @@ test('sender cannot push a proof missing from its verified store',async()=>{
  const received=[],p=pair({onProofPush:(_peer,proof)=>received.push(proof)});
  try{await ready(p);p.stores.get(bob).getVerifiedRecord=async()=>undefined;assert.equal(await p.transports.get(bob).announceProof(record,digest),false);await new Promise(r=>setTimeout(r,300));assert.equal(received.length,0)}
  finally{for(const t of p.transports.values())t.close()}
+});
+
+
+test('mutual-peer invalid proof burst reaches real signature verifier only once per rate window',async()=>{
+ const p=pair({onProofPush:()=>{throw Error('forged proof accepted')}});try{
+  await ready(p);const transport=p.transports.get(alice),message={type:'live-audio-archive-proof-push',version:1,group,sequence:1,proofDigest:digest,record:{...record,signature:'A'.repeat(86)}};
+  const before=globalThis.__r59VerifyCount||0;
+  for(let n=0;n<50;n++)transport.receiveChat(bob,JSON.stringify(message));
+  assert.equal(globalThis.__r59VerifyCount-before,1);
+  await new Promise(r=>setTimeout(r,275));transport.receiveChat(bob,JSON.stringify(message));assert.equal(globalThis.__r59VerifyCount-before,2);
+ }finally{for(const t of p.transports.values())t.close()}
 });
