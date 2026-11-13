@@ -27,7 +27,7 @@ function fakeStore(supplier) {
     commitVerifiedRecordAndRefs: async (_, r, objects) => { assert.equal(await a.archiveRecordDigest(r), digest); assert.equal(await a.verifyObjectBytes(objects[0].bytes, objects[0].descriptor), true); commits.push(objects[0]); return 'committed'; }
   };
 }
-function pair({ forwardA = true, forwardB = true, actualEngine = false, onProofHint = undefined, early = undefined } = {}) {
+function pair({ forwardA = true, forwardB = true, actualEngine = false, onProofHint = undefined, onProofPush = undefined, early = undefined } = {}) {
   const transports = new Map(), engines = new Map(), stores = new Map(), sessions = new Map(), signals = [];
   for (const [self,other,forwarding] of [[alice,bob,forwardA],[bob,alice,forwardB]]) {
     const welcome = {roomId,sourceKey,selfId:self,role:'viewer',profile:'semk2-room/1',expiresAtMs,revision:1,peers:[{id:other,role:'viewer',forwarding:other === alice ? forwardA : forwardB,roomChatVersion:1}]};
@@ -41,7 +41,7 @@ function pair({ forwardA = true, forwardB = true, actualEngine = false, onProofH
         closePeer(){e.closes++;}, close(){}, sendChat(){return false}, async put(){throw Error('unused')}, whenDigestsSettled:async()=>{}, has:()=>false,peek:()=>false,drop(){},stats:()=>({}) };
       engines.set(self,e); return e;
     };
-    const t = a.createAudioArchiveTransport({session,store,deletionGeneration:0,onProofHint:self===alice?onProofHint:undefined,sharedSender:actualEngine ? a.createSharedSendArbiter() : {},iceServers:[],...(actualEngine ? {} : {engineFactory}),
+    const t = a.createAudioArchiveTransport({session,store,deletionGeneration:0,onProofHint:self===alice?onProofHint:undefined,onProofPush:self===alice?onProofPush:undefined,sharedSender:actualEngine ? a.createSharedSendArbiter() : {},iceServers:[],...(actualEngine ? {} : {engineFactory}),
       sendChat:(target,raw,current)=>{ queueMicrotask(()=>{if(current()){const delay=early&&self===bob&&target===alice&&JSON.parse(raw).type==='live-audio-archive-cap'&&!early.replayed;a.dispatchArchiveChat(raw,{account:()=>{},hasTransport:()=>!delay&&!!transports.get(target),receive:r=>transports.get(target)?.receiveChat(self,r),bufferCapability:r=>{if(delay)early.cap=r}})}}); return true; }});
     transports.set(self,t);
   }
@@ -138,4 +138,51 @@ test('accepted-proof identity memory expires oldest at the controller limit',asy
   const bytes=new Uint8Array(300).fill(1),t=await tuple(bytes),old=await a.signArchiveRecord({...record,media:[[1,0,48000,...t]]},keys.privateKey);
   demand.request(group,1,map,a.archiveRecordDescriptors(old).media);assert.equal(demand.snapshot().jobs.length,1);
  }finally{alive=false;demand.close()}
+});
+
+
+test('mutual peers push a stored signed proof directly and persist verified audio without proof RPC',async()=>{
+ let pushed=0,p,controller;const statuses=[],saved=[];
+ p=pair({onProofPush:(_peer,proof)=>{pushed++;assert.equal(controller.acceptProof(proof),'accepted')}});
+ const receiver=p.stores.get(alice);receiver.currentGeneration=async()=>0;receiver.close=async()=>{};receiver.commitVerifiedRecordAndRefs=async(_,proof,objects)=>{assert.equal(await a.archiveRecordDigest(proof),digest);saved.push(...objects);return 'committed'};
+ controller=a.createRoomAudioArchive({scope:{roomId,sourceKey},expiresAtMs,current:()=>true,onStatus:x=>statuses.push(x),onProof:()=>{},storeFactory:async()=>receiver});
+ try{
+  await controller.ready();await ready(p);
+  for(const object of [{descriptor:descriptors.init,bytes:initBytes},{descriptor:descriptors.media,bytes:mediaBytes}])assert.equal(controller.acceptVerifiedObject({group,map,descriptor:object.descriptor,copyBytes:()=>object.bytes.slice()}),'queued');
+  assert.equal(await p.transports.get(bob).announceProof(record,digest),true);
+  for(let n=0;n<150&&saved.length<2;n++)await tick();
+  assert.equal(pushed,1);assert.equal(saved.length,2);assert.equal(statuses.some(x=>x.gap),false);
+ }finally{await controller.close();for(const t of p.transports.values())t.close()}
+});
+
+test('proof push rejects forged signature, mismatched digest, expired policy and nonmember',async()=>{
+ const received=[],p=pair({onProofPush:(_peer,proof)=>received.push(proof)});try{
+  await ready(p);const transport=p.transports.get(alice),message={type:'live-audio-archive-proof-push',version:1,group,sequence:1,proofDigest:digest,record};
+  assert.equal(transport.receiveChat('x'.repeat(16),JSON.stringify(message)),false);
+  assert.equal(transport.receiveChat(bob,JSON.stringify({...message,record:{...record,signature:'A'.repeat(86)}})),false);
+  const wrongPolicy=await a.signArchiveRecord({...record,policy:{...record.policy,roomExpiresAtMs:expiresAtMs+1}},keys.privateKey);
+  assert.equal(transport.receiveChat(bob,JSON.stringify({...message,record:wrongPolicy})),false);
+  assert.equal(transport.receiveChat(bob,JSON.stringify({...message,proofDigest:'0'.repeat(64)})),true);
+  await new Promise(r=>setTimeout(r,300));assert.equal(received.length,0);
+  assert.equal(transport.receiveChat(bob,JSON.stringify(message)),true);
+  for(let n=0;n<100&&!received.length;n++)await tick();assert.equal(received.length,1);
+ }finally{for(const t of p.transports.values())t.close()}
+});
+
+test('bounded push queue retains short consecutive same-profile proof bursts',async()=>{
+ const received=[],p=pair({onProofPush:(_peer,proof)=>received.push(proof.media[0][0])}),supplier=p.stores.get(bob),records=new Map();
+ try{
+  await ready(p);for(let n=1;n<=4;n++){
+   const bytes=new Uint8Array(300).fill(n),t=await tuple(bytes),proof=await a.signArchiveRecord({...record,media:[[n,(n-1)*48000,48000,...t]]},keys.privateKey);records.set(await a.archiveRecordDigest(proof),proof);
+  }
+  supplier.getVerifiedRecord=async(_,d)=>records.get(d);
+  const results=await Promise.all([...records].map(([id,proof])=>p.transports.get(bob).announceProof(proof,id)));
+  assert(results.every(Boolean));for(let n=0;n<200&&received.length<4;n++)await tick();assert.deepEqual(received,[1,2,3,4]);
+ }finally{for(const t of p.transports.values())t.close()}
+});
+
+test('sender cannot push a proof missing from its verified store',async()=>{
+ const received=[],p=pair({onProofPush:(_peer,proof)=>received.push(proof)});
+ try{await ready(p);p.stores.get(bob).getVerifiedRecord=async()=>undefined;assert.equal(await p.transports.get(bob).announceProof(record,digest),false);await new Promise(r=>setTimeout(r,300));assert.equal(received.length,0)}
+ finally{for(const t of p.transports.values())t.close()}
 });

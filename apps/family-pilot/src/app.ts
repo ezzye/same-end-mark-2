@@ -427,7 +427,7 @@ function archiveStartNetwork(welcome:any,generation:number,socket:WebSocket,newR
    if(ready==='ready'){
     const store=await storePromise;const deletionGeneration=await store.currentGeneration({roomId:scope.roomId,sourceKey:scope.sourceKey});
     if(archiveController!==controller||archiveSession!==network||!network.currentForNetwork())return;
-    const transport=createAudioArchiveTransport({session:network,store,deletionGeneration,sharedSender,iceServers:welcome.iceServers,sendChat:(peer,raw,current)=>activeEngine()?.sendChat(peer,raw,current)??false,onProofHint:(peer,hint)=>archiveProofHint(transport,controller,peer,hint.proofDigest)});
+    const transport=createAudioArchiveTransport({session:network,store,deletionGeneration,sharedSender,iceServers:welcome.iceServers,sendChat:(peer,raw,current)=>activeEngine()?.sendChat(peer,raw,current)??false,onProofHint:(peer,hint)=>archiveProofHint(transport,controller,peer,hint.proofDigest),onProofPush:(_peer,proof)=>acceptArchiveProof(controller,proof)});
     archiveTransport=transport;
     for(const [id,binding] of archiveChat)if(binding.current()){transport.announce(id);const cap=archiveCaps.get(id);if(cap)transport.receiveChat(id,cap)}
     archiveCaps.clear();
