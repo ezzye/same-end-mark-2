@@ -1,0 +1,112 @@
+{
+  "description": "Author-created fictional football commentary, made solely for this test; no broadcast, private chat, real person or media.",
+  "cases": [
+    {
+      "id": "build-up",
+      "purpose": "commentary",
+      "transcripts": [
+        {
+          "id": "cross-1",
+          "revision": 0,
+          "startMs": 0,
+          "endMs": 4000,
+          "text": "Mara passes to Jo on the left. Jo sends a cross towards the near post."
+        }
+      ],
+      "freshRefs": [
+        1
+      ],
+      "editorChecks": "Describe only the pass and cross; the catch is not yet in this input."
+    },
+    {
+      "id": "build-up-outcome-sequential",
+      "purpose": "commentary",
+      "transcripts": [
+        {
+          "id": "cross-1",
+          "revision": 0,
+          "startMs": 0,
+          "endMs": 4000,
+          "text": "Mara passes to Jo on the left. Jo sends a cross towards the near post."
+        },
+        {
+          "id": "cross-2",
+          "revision": 0,
+          "startMs": 4500,
+          "endMs": 8000,
+          "text": "The goalkeeper catches the cross before anyone can reach it."
+        }
+      ],
+      "editorChecks": "This follows the build-up input: the first frame is accepted context and the second is fresh. Describe the catch and its relationship to the cross without invented action.",
+      "freshRefs": [
+        2
+      ]
+    },
+    {
+      "id": "uncertain-entity",
+      "purpose": "commentary",
+      "transcripts": [
+        {
+          "id": "unclear-1",
+          "revision": 0,
+          "startMs": 0,
+          "endMs": 4000,
+          "text": "Was that Marra or Mira? A player sends the ball wide."
+        },
+        {
+          "id": "unclear-2",
+          "revision": 0,
+          "startMs": 4500,
+          "endMs": 7500,
+          "text": "The defender clears it back towards halfway."
+        }
+      ],
+      "editorChecks": "The name is uncertain; do not choose or repair it. Do not invent the team or outcome beyond the clearance.",
+      "freshRefs": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": "correction",
+      "purpose": "commentary",
+      "transcripts": [
+        {
+          "id": "corrected-1",
+          "revision": 1,
+          "startMs": 0,
+          "endMs": 4000,
+          "text": "Correction: it was a pass, not a shot. Jo played the ball to Mara."
+        },
+        {
+          "id": "corrected-2",
+          "revision": 0,
+          "startMs": 4500,
+          "endMs": 7500,
+          "text": "Mara returned the ball to Jo."
+        }
+      ],
+      "editorChecks": "The corrected source says pass rather than shot. Preserve who passed to whom and the sequence; do not present the rejected shot as fact.",
+      "freshRefs": [
+        1,
+        2
+      ]
+    }
+  ],
+  "notExecuted": [
+    {
+      "id": "sparse",
+      "reason": "Sparse-input provider case held for a separate authorized run so this sequential batch remains within four calls.",
+      "source": [
+        {
+          "id": "sparse-1",
+          "revision": 0,
+          "startMs": 0,
+          "endMs": 3000,
+          "text": "A player has the ball."
+        }
+      ],
+      "editorChecks": "No unsupported identity, event, outcome, score or setting. Empty output is acceptable."
+    }
+  ]
+}

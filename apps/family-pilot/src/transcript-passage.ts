@@ -2,8 +2,18 @@ import type {TranscriptEntry} from './transcript-room';
 
 /** A presentation-only collection; every member remains a separate signed excerpt. */
 export type TranscriptPassage={members:TranscriptEntry[]; uncertainStart?:boolean};
+/** A short discourse heading carries no corrected facts by itself. Keep its
+ * signed words pending until a nearby source excerpt supplies the statement.
+ * This English scheduling cue never asserts that two events are related. */
+export function unresolvedEditorialLead(text:string):boolean {
+ // Recognition can prefix a discourse heading with a non-speech marker.
+ // Ignore only known markers for grouping; the signed text stays untouched.
+ const t=text.trim().replace(/^(?:\[\s*(?:silence|music|applause|laughter|noise|inaudible)\s*\]\s*){1,3}/iu,'');
+ if(!t||t.length>160)return false;
+ return /^(?:(?:correction|clarification|update|retraction)(?:\s+(?:to|of|on|about|regarding)\s+[^.!?:]+)?|(?:to clarify|to correct the record|one correction))[.!?:]$/iu.test(t);
+}
 /** Punctuation is a presentation cue, not evidence of correct recognition. */
-export function completeTextEnd(text:string):number { const re=/[.!?](?:["'”’)]*)?(?=\s|$)/gu; let match:RegExpExecArray|null, end=0; while((match=re.exec(text)))end=match.index+match[0].length; return end; }
+export function completeTextEnd(text:string):number { if(unresolvedEditorialLead(text))return 0; const re=/[.!?](?:["'”’)]*)?(?=\s|$)/gu; let match:RegExpExecArray|null, end=0; while((match=re.exec(text)))end=match.index+match[0].length; return end; }
 export function passageComplete(p:TranscriptPassage):boolean { const t=p.members.map(x=>x.text).join(' ');return completeTextEnd(t)===t.trimEnd().length; }
 // Group a bounded run of complete, separately signed excerpts.
 export const PASSAGE_MAX_MEMBERS=4;

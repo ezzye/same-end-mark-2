@@ -17,3 +17,9 @@ test('a long individual excerpt remains separate rather than joining more text',
 });
 
 test('a zero-duration signed excerpt remains separate',()=>{assert(!canAppendTranscript({members:[item('zero',1000,1000)]},item('next',1000,2000)))});
+
+test('standalone editorial headings wait for source words, without hiding a complete correction',async()=>{
+ const b=await build({entryPoints:['src/transcript-passage.ts'],bundle:true,format:'esm',platform:'node',write:false});const {completeTextEnd,unresolvedEditorialLead}=await import('data:text/javascript;base64,'+Buffer.from(b.outputFiles[0].contents).toString('base64'));
+ for(const text of ['[ Silence ] Correction to the earlier description.','[music] Clarification:','Correction.','Correction to the earlier description.','Clarification:','Update regarding the earlier report.','To clarify.','One correction.']){assert(unresolvedEditorialLead(text),text);assert.equal(completeTextEnd(text),0,text);assert.equal(completeTextEnd(text+' The claim was withdrawn.'),(text+' The claim was withdrawn.').length)}
+ for(const text of ['Correction: it was a pass.','The correction was announced.','An update has arrived.','Correction to the score: the home side is ahead.']){assert.equal(unresolvedEditorialLead(text),false,text);assert(completeTextEnd(text)>0,text)}
+});

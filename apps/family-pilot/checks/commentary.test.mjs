@@ -22,11 +22,11 @@ test('unmarked repetitive v1 speech is held while ordinary new speech still reac
  await transcripts.publish('The teams return to play.',200,300);ctl.observe();await new Promise(r=>setTimeout(r,15));assert.equal(requests.length,1);assert.equal(requests[0].transcripts[0].text,'The teams return to play.');ctl.detach();
 });
 
-test('backlogged ending and later action are not sent as one current commentary window',async()=>{
+test('backlogged ending and later action are dispatched as separate source windows',async()=>{
  const {transcripts,base}=await fixture(),requests=[];const ctl=createCommentaryController();
- ctl.attach({...base,token:'local',config:{available:true,url:'',intervalMs:30,maxRequests:2},active:()=>true,transcripts:()=>transcripts.list(),publish:async()=>{},status:()=>{},request:async body=>{requests.push(body);return {requestId:body.requestId,result:{text:'',evidence:[],model:'deepseek-flash'}}}});ctl.enable(true);
+ ctl.attach({...base,token:'local',config:{available:true,url:'',intervalMs:30,maxRequests:3},active:()=>true,transcripts:()=>transcripts.list(),publish:async()=>{},status:()=>{},request:async body=>{requests.push(body);return {requestId:body.requestId,result:{text:'',evidence:[],model:'deepseek-flash'}}}});ctl.enable(true);
  await transcripts.publish('The final whistle has gone',50000,56000);await transcripts.publish('The team has won',57000,64000);await transcripts.publish('An attack and a save',80000,88000);ctl.observe();
- for(let i=0;i<40&&!requests.length;i++)await new Promise(r=>setTimeout(r,5));assert.equal(requests.length,1);assert.deepEqual(requests[0].transcripts.map(t=>t.text),['An attack and a save']);ctl.detach();
+ for(let i=0;i<80&&requests.length<3;i++)await new Promise(r=>setTimeout(r,5));assert.equal(requests.length,3);assert.deepEqual(requests.map(r=>r.transcripts.filter((_,i)=>r.freshRefs.includes(i+1)).map(t=>t.text)),[['The final whistle has gone'],['The team has won'],['An attack and a save']]);ctl.detach();
 });
 
 test('nearby clear speech remains together and later speech does not invalidate an in-flight result',async()=>{

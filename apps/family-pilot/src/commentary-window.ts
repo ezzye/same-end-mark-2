@@ -1,8 +1,7 @@
 import type {TranscriptEntry} from './transcript-room';
 
 // Recording-relative times are comparable only within the controller's current source.
-const MAX_GAP_MS = 8000;
-const MAX_WINDOW_MS = 25000;
+export const MAX_COMMENTARY_WINDOW_MS = 25000;
 const ending = /\b(?:final whistle|full[ -]?time|(?:match|game) (?:is over|has ended|has finished)|(?:this|that|it) (?:ends|concludes) (?:our|the|this|that) (?:[a-z-]+\s+){0,2}(?:match|game))\b/i;
 const qualified = /\b(?:no|not|never|would|could|might|may|if|unless|before|until)\b|n['’]t\b/i;
 
@@ -13,7 +12,10 @@ function hasEndingCue(text: string): boolean {
 }
 
 function breaksAfter(previous: TranscriptEntry, next: TranscriptEntry): boolean {
-    return next.startMs - previous.endMs > MAX_GAP_MS ||
+    // A pause inside the already bounded source window must not erase useful
+    // context. The model sees the separate excerpts and must establish any
+    // relationship from their words; these offsets do not prove continuity.
+    return next.startMs - previous.endMs > MAX_COMMENTARY_WINDOW_MS ||
         (next.startMs >= previous.endMs && hasEndingCue(previous.text));
 }
 
@@ -22,9 +24,14 @@ export function latestCommentaryWindow(entries: readonly TranscriptEntry[]): Tra
     const ordered = [...entries].sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
     if (!ordered.length) return [];
     let start = ordered.length - 1;
-    const end = ordered[start].endMs;
-    while (start > 0 && !breaksAfter(ordered[start - 1], ordered[start]) &&
-        end - ordered[start - 1].startMs <= MAX_WINDOW_MS) start--;
+    let end = ordered[start].endMs;
+    if (end - ordered[start].startMs > MAX_COMMENTARY_WINDOW_MS) return [];
+    while (start > 0 && !breaksAfter(ordered[start - 1], ordered[start])) {
+        const candidateEnd = Math.max(end, ordered[start - 1].endMs);
+        if (candidateEnd - ordered[start - 1].startMs > MAX_COMMENTARY_WINDOW_MS) break;
+        end = candidateEnd;
+        start--;
+    }
     return ordered.slice(start);
 }
 
@@ -39,4 +46,13 @@ export function commentaryWindowCurrent(snapshot: readonly TranscriptEntry[], ne
         previous = item;
     }
     return true;
+}
+
+/** A later explicit correction may make an older in-flight claim unsafe to
+ * present after it. This is a conservative publication fence, not a claim
+ * that the two excerpts concern the same event. */
+export function correctionAfter(snapshot:readonly TranscriptEntry[],newer:readonly TranscriptEntry[]):boolean {
+ if(!snapshot.length)return false;
+ const end=Math.max(...snapshot.map(t=>t.endMs));
+ return newer.some(t=>t.startMs>=end&&/^(?:\s*\[[^\]\r\n]{1,30}\]\s*){0,3}\s*(?:correction|clarification|retraction|to clarify|to correct the record)\b/iu.test(t.text));
 }

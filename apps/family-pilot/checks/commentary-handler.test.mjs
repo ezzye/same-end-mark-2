@@ -71,9 +71,9 @@ test('valid reversed signed excerpts reach the provider in offset order with evi
  const f=fixture({provider:actual}),room=f.create();
  const earlier=f.proof(room,'A cross comes in.',60191,64191),later=f.proof(room,'The goalkeeper prepares the restart.',70191,77191);
  const reversed=Object.freeze([later,earlier]),e=f.event(room);
- e.body=JSON.stringify({...JSON.parse(e.body),transcripts:reversed});
+ e.body=JSON.stringify({...JSON.parse(e.body),transcripts:reversed,freshRefs:[1]});
  const result=await f.handler(e);assert.equal(result.statusCode,200);assert.equal(f.calls,1);
- assert.deepEqual(JSON.parse(providerBody.messages[1].content),[{ref:'1',text:earlier.text},{ref:'2',text:later.text}]);
+ assert.deepEqual(JSON.parse(providerBody.messages[1].content),[{ref:'1',text:earlier.text,fresh:false},{ref:'2',text:later.text,fresh:true}]);
  assert.deepEqual(JSON.parse(result.body).result.evidence,[{id:later.id,revision:later.revision,quote:later.text}]);
  assert.deepEqual(reversed,[later,earlier]);
  assert.match(providerBody.messages[0].content,/does not prove a shared recording or continuous action/);
@@ -119,4 +119,18 @@ test('public AI failures consume the daily allowance and roll over by UTC day',a
 test('public class is version-checked as part of the AI reservation',async()=>{
  const f=fixture({publicDayRequests:0}),r=f.create();let once=true;f.beforeTransact=()=>{if(once){once=false;const item=f.map.get('ROOM#0');item.data.creationClass='public';item.version++}};
  assert.equal((await f.handler(f.event(r))).statusCode,429);assert.equal(f.calls,0);assert.equal([...f.map.keys()].some(k=>k.startsWith('AI_')),false);
+});
+
+test('fresh source positions are validated before billing and passed only for commentary',async()=>{
+ let received;const f=fixture({provider:async input=>{received=input;const t=input.transcripts[1];return {text:'The ball is cleared.',model:'deepseek-flash',evidence:[{id:t.id,revision:t.revision,quote:'cleared'}]}}}),room=f.create();
+ const base=f.event(room),first=f.proof(room,'A cross.',0,1000),second=f.proof(room,'The ball is cleared.',1000,2000),body={...JSON.parse(base.body),transcripts:[first,second]};
+ for(const freshRefs of [[],[0],[3],[1,1],['1'],['arbitrary-id']]){const e={...base,body:JSON.stringify({...body,freshRefs})};assert.equal((await f.handler(e)).statusCode,400);assert.equal(f.calls,0)}
+ const badPurpose={...base,body:JSON.stringify({...body,purpose:'event-selection',freshRefs:[1]})};assert.equal((await f.handler(badPurpose)).statusCode,400);assert.equal(f.calls,0);
+ const good={...base,body:JSON.stringify({...body,freshRefs:[2]})};assert.equal((await f.handler(good)).statusCode,200);assert.deepEqual(received.freshRefs,[2]);assert.equal(f.calls,1);
+});
+
+test('overlong or overlapping signed source windows fail before provider reservation',async()=>{
+ const f=fixture(),room=f.create(),base=f.event(room);
+ const long=f.proof(room,'A long source frame.',0,25001),outer=f.proof(room,'A long overlap.',0,26000),inner=f.proof(room,'A later short frame.',10000,11000);
+ for(const transcripts of [[long],[outer,inner]]){const e={...base,body:JSON.stringify({...JSON.parse(base.body),transcripts,freshRefs:[1]})};assert.equal((await f.handler(e)).statusCode,400);assert.equal(f.calls,0)}
 });
