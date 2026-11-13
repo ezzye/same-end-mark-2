@@ -53,6 +53,9 @@ export function createRetainedAudioPlayback(options: Options) {
     let lastHeardAt: number | undefined;
     let unconfirmed = false;
     let endSignalled = false;
+    let endEventWait: ReturnType<typeof setTimeout> | undefined;
+    let endEventExpired = false;
+    let awaitedEndEvent = false;
     let localDrain: {tail: VerifiedTail; current: () => boolean; edge: number} | undefined;
     let completion: 'source-ended' | 'local-drain' | null = null;
     let prematureEndDiagnostic: Readonly<{
@@ -73,6 +76,7 @@ export function createRetainedAudioPlayback(options: Options) {
     function notify() { try { options.changed?.(); } catch { /* Playback observers do not own native cleanup. */ } }
     function fail(error: unknown) {
         if (closed) return;
+        clearTimeout(endEventWait); endEventWait = undefined;
         detail = error instanceof Error ? error.message : String(error);
         phase = 'error';
         try { player?.pause(); } catch { /* Native cleanup remains owned by close(). */ }
@@ -267,6 +271,27 @@ export function createRetainedAudioPlayback(options: Options) {
             let localDrainCurrent:boolean|null=null;
             const local = !!localDrain && (localDrainCurrent=localDrain.current()) &&
                 state.ledger.receivedEdge === localDrain.edge;
+            // The element's ended flag can precede delivery of its native ended
+            // event. Wait briefly for that event, without committing progress.
+            // All final position, buffer and continuity checks still run below.
+            if (observedElementEnded && snapshot()?.state === 'ending' && endSignalled &&
+                (local || state.phase === 'ended') && phase === 'playing' && !explicitlyPaused &&
+                current(fence, selected) && options.ownerCurrent?.() !== false && options.canConsume?.() === true &&
+                !element.muted && Number.isFinite(element.volume) && element.volume > 0 &&
+                !element.seeking && element.playbackRate === 1 && !endEventExpired) {
+                awaitedEndEvent = true;
+                if (!endEventWait) endEventWait = setTimeout(() => {
+                    endEventWait = undefined;
+                    endEventExpired = true;
+                    tick();
+                }, 1000);
+                return;
+            }
+            clearTimeout(endEventWait); endEventWait = undefined;
+            if (awaitedEndEvent && (phase !== 'playing' || explicitlyPaused || options.ownerCurrent?.() === false ||
+                options.canConsume?.() !== true || !current(fence, selected) || element.muted ||
+                !Number.isFinite(element.volume) || element.volume <= 0))
+                throw Error('Native audio end lost audible ownership');
             let guardElementEnded:boolean|null=null,sourcePositionChecked=false,checkedSourceTime:number|null=null;
             if (!endSignalled || (!local && state.phase !== 'ended') || !(guardElementEnded=element.ended) ||
                 (sourcePositionChecked=true, (checkedSourceTime=sourcePosition()) !== state.ledger.receivedEdge)) {
@@ -479,6 +504,7 @@ export function createRetainedAudioPlayback(options: Options) {
         if (closing) return closing;
         receiver.setServiceTimingEnabled(false);
         closed = true;
+        clearTimeout(endEventWait); endEventWait = undefined;
         generation++;
         playEpoch++;
         phase = 'closed';
