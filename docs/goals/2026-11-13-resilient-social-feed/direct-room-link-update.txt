@@ -1,0 +1,56 @@
+Same End Mk 2 - direct room links and immediate joining
+13 November 2026 - owner correction
+
+Owner decision
+==============
+Social posts must link directly to the private room. Anyone with that shared room link joins immediately. There is no invitation page, public listing step, access request, host approval or extra sign-in gate in this journey.
+
+The room is unlisted and accessible to anyone who has its shared link. Joining gives ordinary room participation; it does not grant capture/publishing authority, source signing rights or room administration. New participants can set or change their display name inside the room. Playback remains paused until explicit Play.
+
+Updated goal
+============
+Complete Same End Mk 2 as a private, resilient, multi-sharer supporter feed with the compact social-post design, useful automatic DeepSeek-edited posts, deliberate selected-media sharing, and robust tracker-coordinated P2P recovery. Every shared post carries one direct room link. Following it opens and joins that room immediately, then presents useful retained/current posts and the shared post when it is still available.
+
+This decision replaces the earlier public landing/request-to-join requirement and its host-approval step for followers of a shared room link. It does not remove source consent for outward media export or the separate grants required for independently authorised publishers. The updated agent-goal.txt is the full copy-ready assignment.
+
+Implementation sequence
+=======================
+1. Replace the outbound link contract. Define a stable direct room route and an intentionally shareable room-join capability or opaque join identifier. It must work without listing the room in a public directory. Optional post identity can select the shared post after admission.
+
+2. Implement immediate tracker admission. A valid shared room link mints the visitor their own bounded participant session without host approval. Existing authorised members resume directly. Do not reuse the host, administrator, publisher or another member's credentials. Publisher grants remain explicit and source-specific.
+
+3. Update the entire sharing surface. Use the direct room URL in video/audio/image/text captions, native share payloads, copied text, manual-copy fallback, downloaded caption files, room-link controls and the X composer route. Count the complete caption and link correctly. Keep selected-file export permission and truthful handoff status.
+
+4. Make the destination the room. Open its feed immediately after normal link admission, without an intermediate invitation/listing page. Preserve explicit Play and useful catch-up. Show full, ended, expired, revoked or temporarily unavailable states at that room destination.
+
+5. Integrate and qualify. Reconcile ADR 041 and the existing SF/GP acceptance ledger, runtime routing, tracker admission, share preview and browser cases. Continue audio/image export, DeepSeek content quality, independent publishers, durable posts/chat and churn recovery. Earlier request/approval trials remain historical evidence.
+
+Access and recovery contract
+============================
+The join capability is deliberately shareable and limited to room participation. A sharer may distribute it in an ordinary social post. Never embed host/admin credentials, source private keys, publishing-grant authority or a member session token. Treat old blanket exclusions of all join-bearing URLs as superseded only for this intentional room link.
+
+Keep room expiry, capacity, revocation and finite resource bounds effective. Provide an explicit owner-controlled way to disable or replace the shared joining link. Clarify whether that action only stops new joins or also removes existing members; never silently widen either meaning. An expired or invalid link must not start an invitation workflow.
+
+Existing valid room links should survive ordinary publisher joins/leaves and tracker reconnection/restart within their access lifetime. One publisher leaving must not end the other streams or invalidate the room link. During tracker unavailability, existing authorised peers and retained posts remain useful; new admission may wait with an honest same-room status. The tracker stays a metadata coordinator, never a programme-media origin.
+
+Acceptance for the revised journey
+==================================
+A fresh supported browser follows a shared post link and enters the correct unlisted room without a request, host approval, separate invitation page or extra login step. An existing member opens the same room directly.
+
+The link works while the room is absent from the public directory. A plain preview/crawler GET does not itself create a participant or reveal private programme content, membership or peer inventory.
+
+After admission, the newcomer receives useful retained/current posts; a shared-post reference selects the intended post if available. A missing post leaves the rest of the room usable. No navigation, join, recovery or preparation starts playback.
+
+Actual video, audio, image and own-text export packages contain the exact direct room URL and permitted selected content. Download/manual-copy fallback works. Distinguish a native handoff or composer opening from a completed social post.
+
+Joining does not enable tab capture or administrative actions. Independent publishing still requires its specific grant. Negative tests cover invalid/revoked/expired links, full/ended rooms, stale sessions and attempts to use a join capability as publisher/admin authority.
+
+Two independent sharers and multiple receivers exercise new joins, orderly and abrupt departures, supplier loss, holder return and tracker interruption. The room link, unrelated streams, verified partial work, readable posts and user intent recover within declared limits.
+
+Close the full goal only after the complete deployed journey, meaningful DeepSeek-enabled content, required editorial/usability review and intended-device/network evidence are recorded. Physical-device, real social-target and owner acceptance remain separate from synthetic browser checks.
+
+Release and evidence status
+===========================
+This package updates the goal and implementation plan; it does not claim the new admission flow is deployed. At this checkpoint, the earlier compact feed, replies and video-export releases have scoped evidence. Audio/image export and publisher/editorial work are in progress. The prior request-and-approval route does not satisfy this new direct-entry requirement.
+
+The original HTML/text/PDF brief remains a historical snapshot. This direct-room update takes precedence for social link destination and admission; the current supporter-feed steering and copy-ready goal incorporate it. All other accepted product, DeepSeek and P2P requirements remain in force.
