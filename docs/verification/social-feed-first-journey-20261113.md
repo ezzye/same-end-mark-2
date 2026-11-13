@@ -1,6 +1,6 @@
 # First scoped peer-fed social-feed journey — 13 November 2026
 
-This is evidence for the first increment of the [resilient social-feed contract](resilient-social-feed.md), not completion of its seven acceptance groups. The candidate remains subject to the subsequent display fixes, independent reviews and release verification.
+This is evidence for the first increment of the [resilient social-feed contract](resilient-social-feed.md), not completion of its seven acceptance groups. The initial trial below preceded the final display fixes. The publication section records the released candidate and its subsequent checks.
 
 ## Source and checks
 
@@ -36,10 +36,22 @@ Actual screenshots also exposed an empty media rectangle and a repeated caption.
 
 The initial claim that the draft screenshot scrolled the reader was **incorrect**: independent inspection of the frozen driver showed an untargeted screenshot call. That explanation is rejected. The later passing run used a settled wheel baseline and recorded coordinates; one successful run does not prove the earlier movement's cause.
 
-The separate stream Editor reviewed visible text and sampled still frames. The Editor identified a redundant Play action during audio playback and a floating mute control covering video text. Those findings require correction and fresh review before the affected display claims are accepted.
+The separate stream Editor reviewed visible text and sampled still frames. The Editor identified a redundant Play action during audio playback and a floating mute control covering video text. Those findings required correction and fresh review; the final recheck is recorded below.
 
 ## Remaining qualification
 
 All rows in the [social-feed acceptance matrix](../social-feed-acceptance-matrix.csv) remain open. In particular, this trial does not establish two independent authorised publishers, durable partial recovery, missing-holder repair, persistent per-post progress through page closure, the deterministic pending-readiness recovery negative, delayed/corrected real-event storytelling, WAN or TURN paths, physical devices, full-match coverage or owner acceptance.
 
-The fixture captions identify generated test content. Reading screenshots, seeing sampled frames and measuring decoded bytes do not constitute human listening, motion review, or evidence of an engaging football experience. No new deployment is established by these checks.
+The fixture captions identify generated test content. Reading screenshots, seeing sampled frames and measuring decoded bytes do not constitute human listening, motion review, or evidence of an engaging football experience. These checks alone establish no deployment; publication is recorded separately below.
+
+## Published increment and final recheck
+
+PR #162 merged as `34edf5325b0465c14845eee4f04b1a9fe74f5e40`. The merged tree and all frozen input bytes exactly matched the final candidate, `928e61ede64a5bd9bf2cee622295fb81e3d1324f`. Its complete check passed **3,313 component tests**, build, types and document validation without skips. The final local native trial again passed all 23 checks. The separate Editor confirmed that the conflicting audio Play action and obscured video caption were resolved in the sampled screenshots; this remains a static visual review, not human listening or motion acceptance.
+
+The existing AWS stack completed its code update. Both downloaded function packages matched all 30 prepared members, with configuration, concurrency, origins and bucket protections preserved. GitHub Pages published static commit `88f37535da4c0323f8b9e375574dc4f61f4f66bc`. Its successful build log recorded that exact checkout. Public readback verified all **27 assets, including five fonts**, the root page, apex redirect and AWS-served application files. Application SHA-256 is `ea72d2c7d3d3382593eae0b16c19f33bf5e390f91d2bd1a6e978f2a26c377ef6`.
+
+A subsequent browser journey used the actual public homepage and AWS signalling. One browser created a private room through Share a tab; a second browser received its invitation and automatically prepared a finite video in **43.103 seconds**. Explicit Play advanced 15 native frames and decoded AAC bytes from zero to 2,047, with one audible owner. The run completed in 48.611 seconds with no unexpected HTTP requests. Both contexts ran on one Mac with generated picture and sound. This is not a phone, WAN, perceptual audio or full-event result. A fresh check found all 47 recorded browser, helper and driver PIDs absent after reported resource cleanup.
+
+The source repository's hosted composer job did not execute: runner ID and executed step count were both zero, and GitHub reported failed recent payments or a spending-limit restriction. The native workflow was skipped. This is not green hosted CI; no billing settings were changed. The successful Pages build is separate evidence.
+
+The first single-publisher increment is available at [www.sameend.com](https://www.sameend.com). All seven full acceptance groups remain open, including independent publishers, durable partial recovery, missing-holder repair and intended-device, separate-network, real-content and owner acceptance.
