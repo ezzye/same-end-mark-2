@@ -30,12 +30,18 @@ try{
   const event={signalPath:req.url==='/signal',hostMatches:req.headers.host===new URL(base).host,originAbsent:!req.headers.origin,originMatches:req.headers.origin===new URL(base).origin,status:null,closed:false};evidence.upgrades.push(event);
   const write=socket.write;socket.write=function(chunk,...args){if(event.status===null){const match=/^HTTP\/1\.[01] (\d{3})/.exec(String(chunk).slice(0,16));if(match)event.status=Number(match[1])}return Reflect.apply(write,this,[chunk,...args])};socket.once('close',()=>event.closed=true);
  });
+ const documentResponse=await fetch(base,{redirect:'manual',signal:AbortSignal.timeout(5000)});assert.equal(documentResponse.status,200);assert.match(documentResponse.headers.get('content-type')||'',/^text\/html/);assert.equal(hash(Buffer.from(await documentResponse.arrayBuffer())),hash(await readFile('index.html')));evidence.localDocumentPreflight=true;
  const launch=launchResourceBrowser({executablePath,version,label:'two-publishers',autoplayPolicy:'document-user-activation-required',args:['--allow-loopback-in-peer-connection','--disable-features=WebRtcHideLocalIpsWithMdns',`--auto-select-tab-capture-source-by-title=${title}`]});try{owned=await bounded(launch,60000)}catch(error){await cleanupBounded(launch.then(x=>x.close()).catch(()=>{}),60000).catch(()=>errors.push('late-browser-cleanup'));throw error}
  async function app(){
   const c=await owned.browser.newContext({viewport:{width:1200,height:900},serviceWorkers:'block'});contexts.push(c);
   await c.route('**/*',async route=>{
    const u=new URL(route.request().url());
    if(u.origin!==new URL(base).origin||u.username||u.password){errors.push('blocked nonlocal HTTP request');await route.abort();return}
+   // Keep the browser's real loopback address-space classification for the
+   // locally served document. Replaying the main response via fulfill can make
+   // Chrome gate its local WebSocket as a public-to-loopback request. This exact
+   // local server route is preflighted below and contains no redirect handler.
+   if(route.request().isNavigationRequest()&&route.request().method()==='GET'&&u.pathname==='/'&&!u.search){await route.continue();return}
    try{const response=await route.fetch({maxRedirects:0,timeout:Math.min(10000,remaining())});recordResponse(u.pathname,response.status());if(response.status()>=300&&response.status()<400){errors.push('blocked HTTP redirect');await route.abort();return}await route.fulfill({response})}catch{errors.push('guarded HTTP request failed');await route.abort().catch(()=>{})}
   });
   assert.equal(typeof c.routeWebSocket,'function','WebSocket route guard unavailable');
