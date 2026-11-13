@@ -253,6 +253,7 @@ transport policies are unchanged.
 
 `checks/sound-choice-layout-browser.mjs` exercises the shipped markup, styles
 and actual reveal handler at phone, short landscape and desktop sizes. Its
-synthetic offered state checks contrast, target size, keyboard activation,+visible warning and action, toolbar overlap and disabled-state behaviour.
+synthetic offered state checks contrast, target size, keyboard activation,
+visible warning and action, toolbar overlap and disabled-state behaviour.
 It is a presentation check, separate from actual source recovery, screen-reader
 testing, physical-device listening and full-event acceptance.
