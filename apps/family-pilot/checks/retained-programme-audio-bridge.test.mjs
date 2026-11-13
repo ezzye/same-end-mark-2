@@ -5,7 +5,7 @@ import {webcrypto} from 'node:crypto';
 import {build} from 'esbuild';
 globalThis.crypto ??= webcrypto;
 const timing=`export class AudioMp4Timing {inspect(b){return {mapping:{timescale:48000,movieTimescale:1000,editMediaTimeTicks:0,firstPtsTicks:0,firstCommonTicks:0,commonTimescale:48000},fragment:{startTicks:(b[0]-1)*48000,durationTicks:48000}}}}`;
-const native=`export function createExperimentalNativeAudio(el,mime,onState,rolling){const ctl=globalThis.__retainedFake;const src='fake:'+ ++ctl.created;let playing=false,closed=false;const seq=[];const jobs=new Set();const track=p=>{jobs.add(p);void p.then(()=>jobs.delete(p),()=>jobs.delete(p));return p};const snap=()=>({state:closed?'closed':el.ended?'ended':playing?'playing':'ready',intent:playing,currentTime:el.currentTime,buffered:seq.length?[[seq[0]-1,seq.at(-1)]]:[],queuedBytes:0});return {append(kind,n){return track((async()=>{if(kind==='init'){el.src=src;el.ended=false}else{ctl.attempted.push(n);if(ctl.holdAppend===n)await ctl.appendGate;if(closed||el.src!==src)throw Error('closed');seq.push(n);ctl.appended.push(n);if(seq.length===1&&el.currentTime<seq[0]-1)el.currentTime=seq[0]-1}onState(snap())})())},play(){ctl.plays++;return track((async()=>{if(ctl.immediateStart){el.paused=false;el.currentTime+=ctl.immediateAdvance||0}if(ctl.playGate)await ctl.playGate;if(!closed&&el.src===src){playing=true;el.paused=false;onState(snap())}})())},pause(){if(el.src===src){if(playing&&ctl.pauseAdvance)el.currentTime+=ctl.pauseAdvance;playing=false;el.paused=true;onState(snap())}},end(){ctl.endRequests=(ctl.endRequests??0)+1},async close(){closed=true;if(ctl.closeGate)await ctl.closeGate;if(el.src===src){el.paused=true;el.src=''}},async whenSettled(){while(jobs.size)await Promise.allSettled([...jobs]);ctl.settleCalls=(ctl.settleCalls??0)+1;if(ctl.holdSettleCall===ctl.settleCalls){ctl.settleStarted?.();await ctl.settleGate}return {verified:!ctl.closeFails}},snapshot:snap,ownsElement:()=>!closed&&el.src===src}}`;
+const native=`export function createExperimentalNativeAudio(el,mime,onState,rolling){const ctl=globalThis.__retainedFake;const src='fake:'+ ++ctl.created;let playing=false,closed=false;const seq=[];const jobs=new Set();const track=p=>{jobs.add(p);void p.then(()=>jobs.delete(p),()=>jobs.delete(p));return p};const snap=()=>({state:closed?'closed':ctl.nativeState??(el.ended?'ended':playing?'playing':'ready'),intent:playing,currentTime:el.currentTime,buffered:seq.length?[[seq[0]-1,ctl.bufferEnd??seq.at(-1)]]:[],queuedBytes:0});ctl.dispatchNativeEnded=()=>{ctl.nativeState='ended';playing=false;onState(snap())};return {append(kind,n){return track((async()=>{if(kind==='init'){el.src=src;el.ended=false}else{ctl.attempted.push(n);if(ctl.holdAppend===n)await ctl.appendGate;if(closed||el.src!==src)throw Error('closed');seq.push(n);ctl.appended.push(n);if(seq.length===1&&el.currentTime<seq[0]-1)el.currentTime=seq[0]-1}onState(snap())})())},play(){ctl.plays++;return track((async()=>{if(ctl.immediateStart){el.paused=false;el.currentTime+=ctl.immediateAdvance||0}if(ctl.playGate)await ctl.playGate;if(!closed&&el.src===src){playing=true;el.paused=false;onState(snap())}})())},pause(){if(el.src===src){if(playing&&ctl.pauseAdvance)el.currentTime+=ctl.pauseAdvance;playing=false;el.paused=true;onState(snap())}},end(){ctl.endRequests=(ctl.endRequests??0)+1},async close(){closed=true;if(ctl.closeGate)await ctl.closeGate;if(el.src===src){el.paused=true;el.src=''}},async whenSettled(){while(jobs.size)await Promise.allSettled([...jobs]);ctl.settleCalls=(ctl.settleCalls??0)+1;if(ctl.holdSettleCall===ctl.settleCalls){ctl.settleStarted?.();await ctl.settleGate}return {verified:!ctl.closeFails}},snapshot:snap,ownsElement:()=>!closed&&el.src===src}}`;
 const bundle=await build({stdin:{contents:`export {createProgrammePlayback} from './src/programme-playback';export {createSharedRetainedBudget} from './src/shared-retained-budget';export {signArchiveRecord,archiveRecordDescriptors} from './src/audio-archive-contract';export {signHistoryGrant} from './src/live-audio-history-contract';export {buildObjectInfo} from './src/object-integrity';export {createRetainedProgrammeAudioBridge} from './src/retained-programme-audio-bridge';export {signAudioRenditionHead} from './src/live-audio-rendition-contract';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'renderer-boundaries',setup(b){b.onResolve({filter:/\.\/(audio-mp4-timing|experimental-native-audio)$/},a=>({path:a.path,namespace:'fake'}));b.onLoad({filter:/.*/,namespace:'fake'},a=>({contents:a.path.includes('timing')?timing:native,loader:'js'}))}}]});
 const {createProgrammePlayback,createSharedRetainedBudget,createRetainedProgrammeAudioBridge,signAudioRenditionHead,signArchiveRecord,archiveRecordDescriptors,buildObjectInfo,signHistoryGrant}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
 const pair=await crypto.subtle.generateKey({name:'Ed25519'},true,['sign','verify']);
@@ -709,5 +709,32 @@ test('unsignalled native end records the untested position guard without exposin
   const s=f.bridge.status(),d=s.playback.prematureEndDiagnostic;assert.equal(s.failureDiagnostic?.code,'premature-native-end');
   assert.equal(d.reason,'end-not-signalled');assert.equal(d.endSignalled,false);assert.equal(d.localDrainPresent,false);assert.equal(d.localDrainCurrent,null);assert.equal(d.localDrainEdgeMatches,null);assert.equal(d.guardElementEnded,null);assert.equal(d.sourcePositionChecked,false);assert.equal(d.checkedSourceTime,null);assert.equal(d.mappedSourceTime,5.98);
   s.failureDiagnostic.prematureEnd.reason='source-position-mismatch';assert.equal(f.bridge.status().failureDiagnostic.prematureEnd.reason,'end-not-signalled');
+ }finally{await f.close()}
+});
+
+async function endingOrderFixture(){
+ let owner=true;const f=setup({diagnostics:true,ownerCurrent:()=>owner});f.retire=()=>owner=false;await ready(f);f.bridge.setMuted(false);await f.bridge.play();
+ f.bridge.updateHead(await head(1,6,2,{state:'ended'}));await f.drain();assert.equal(globalThis.__retainedFake.endRequests,1);
+ f.setMono(6000);f.element.currentTime=6-1/1000000;f.element.ended=true;f.element.paused=true;globalThis.__retainedFake.nativeState='ending';globalThis.__retainedFake.bufferEnd=f.element.currentTime;
+ return f;
+}
+test('element ended before native ended waits without committing, then reconciles the authenticated tail',async()=>{
+ const f=await endingOrderFixture();try{const before=f.bridge.status().receiver.ledger.cursor;f.bridge.tick();await f.drain();assert.equal(f.bridge.status().receiver.ledger.cursor,before);assert.equal(f.bridge.status().failed,null);
+ globalThis.__retainedFake.dispatchNativeEnded();f.bridge.tick();await f.drain();assert.equal(f.bridge.status().receiver.ledger.cursor,6);assert.equal(f.bridge.status().playback.completion,'source-ended');
+ }finally{await f.close()}
+});
+for(const mode of ['bad-buffer','beyond-grid','grant','mute','pause','owner'])test(`delayed native ended rejects ${mode}`,async()=>{
+ const f=await endingOrderFixture();try{f.bridge.tick();await f.drain();const before=f.bridge.status().receiver.ledger.cursor;
+ if(mode==='bad-buffer')globalThis.__retainedFake.bufferEnd=5.9;
+ if(mode==='beyond-grid')f.element.currentTime=5.99;
+ if(mode==='grant')f.grant(false);
+ if(mode==='mute')f.element.muted=true;
+ if(mode==='pause')f.bridge.pause();
+ if(mode==='owner')f.retire();
+ globalThis.__retainedFake.nativeState='ended';f.bridge.tick();await f.drain();assert.notEqual(f.bridge.status().playback.completion,'source-ended');assert.equal(f.bridge.status().receiver.ledger.cursor,before);
+ }finally{await f.close()}
+});
+for(const exact of [false,true])test(`missing native ended event fails within the bounded wait (exact endpoint: ${exact})`,async()=>{
+ const f=await endingOrderFixture();try{if(exact){f.element.currentTime=6;globalThis.__retainedFake.bufferEnd=6}f.bridge.tick();await f.drain();const before=f.bridge.status().receiver.ledger.cursor;await new Promise(r=>setTimeout(r,1150));await f.drain();assert(f.bridge.status().failed);assert.equal(f.bridge.status().receiver.ledger.cursor,before);
  }finally{await f.close()}
 });
