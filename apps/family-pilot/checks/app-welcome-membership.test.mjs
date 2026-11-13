@@ -3,6 +3,11 @@ import {fakeClassList} from './fake-class-list.mjs';
 // Actual app message handler with controlled fake DOM, socket and peer boundaries.
 import test from 'node:test';import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';import {build} from 'esbuild';
 const entry=process.env.TEST_ORIGINAL||'src/app.ts',app=await readFile(entry,'utf8');
+// Keep identity creation deterministic for the membership fixture, while using
+// real key material for the production session export/restore boundary.
+const fixtureKeys=await crypto.subtle.generateKey({name:'Ed25519'},true,['sign','verify']);
+globalThis.__membershipSigningIdentity={privateKey:fixtureKeys.privateKey,publicKey:Buffer.from(await crypto.subtle.exportKey('raw',fixtureKeys.publicKey)).toString('base64url')};
+
 const stubs={
  // The real entry/focus view is qualified in invite-entry-browser.mjs; keep this non-UI boundary isolated.
  './invite-entry-view':`export const createInviteEntryView=()=>{let state='off';return {get state(){return state},set(next){state=next},restoreFocus(){}}}`,
@@ -18,7 +23,7 @@ const stubs={
  './media-source':`export function startPublisher(){}`,
  './playout':`export function createPlayout(){return {stats:()=>({}),close:async()=>{},pause(){},append:async()=>{}}}`,
  './capture-lifetime':`export const abortReason=s=>s.reason;export class CaptureEndedError extends Error{};export function createCaptureLifetime(){};export function selectCaptureTracks(){};export function ownCaptureTracks(){}`,
- './authority':`export const unb64=text=>Uint8Array.from(atob(text.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));export const b64=()=>'';export const verifySourceSignature=()=>false;export const validateDescriptor=()=>{};export function createSourceIdentity(){return {privateKey:{},publicKey:'A'.repeat(43)}};export function randomKey(){return 'K'.repeat(43)};export function signHead(){};export const verifyHead=(...a)=>globalThis.__fixture.verifyHead(...a);`,
+ './authority':`export const unb64=text=>Uint8Array.from(atob(text.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));export const b64=bytes=>btoa(String.fromCharCode(...bytes)).replace(/=/g,'').replace(/\\+/g,'-').replace(/\\//g,'_');export const verifySourceSignature=()=>false;export const validateDescriptor=()=>{};export function createSourceIdentity(){return globalThis.__membershipSigningIdentity};export function randomKey(){return 'K'.repeat(43)};export function signHead(){};export const verifyHead=(...a)=>globalThis.__fixture.verifyHead(...a);`,
 };
 const built=await build({stdin:{contents:app+`\nwindow.__membershipTest={connectRoom,joinInvitation,openInvitation,leave,ui,getRole:()=>role,setClipRestore:fn=>{clips.restore=fn},suppliers,snapshot,processMedia,feed,validConfig,setConfig:v=>config=v,setIdentity:(id,key,invite)=>{roomId=id;sourceKey=key;lastInvitation=invite},prepareRecovery:()=>{config.viewerResume=true;viewerSessionKey='K'.repeat(43);lastInvitation='http://localhost/#room=rrrrrrrrrrrrrrrrrrrrrr&join='+('J'.repeat(43))+'&source='+('A'.repeat(43));},scheduleRecovery,cancelRecovery,getIntent:()=>wantsPlay,testDeliveryHold:(overrides,testRole)=>{if(testRole!==undefined)role=testRole;window.__holdDescriptors??={};for(const [k,v] of Object.entries(overrides)){window.__holdDescriptors[k]??=Object.getOwnPropertyDescriptor(viewer,k);Object.defineProperty(viewer,k,{value:v,configurable:true})}renderStreamControls()},restoreDeliveryViewer:()=>{for(const [k,v] of Object.entries(window.__holdDescriptors||{}))Object.defineProperty(viewer,k,v)}};`,resolveDir:process.cwd()+'/src',sourcefile:'app.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,alias:{punycode:'punycode/'},plugins:[{name:'app-boundaries',setup(b){b.onResolve({filter:/^\.\//},a=>stubs[a.path]?{path:a.path,namespace:'stub'}:undefined);b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}));}}]});
 const dataUrl='data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'),tick=()=>new Promise(r=>setTimeout(r,0)),defer=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject}};
@@ -204,7 +209,7 @@ async function ticketFixture(role='viewer',options={}){
  globalThis.fetch=async(path,init)=>{if(path==='/api/config')return {ok:true,json:async()=>({testMode:false,maxPeers:4,signalPath:'/signal'})};if(path==='/api/directory')return {ok:true,json:async()=>({sourceKey:'A'.repeat(43),profile:'semk2-room/1'})};requests.push(JSON.parse(init.body));if(options.holdSecond&&requests.length===2)await gate;const denied=options.deny||(options.denySecond&&requests.length===2);return {ok:!denied,json:async()=>denied?{error:options.denialMessage||'denied'}:{ticket:String(requests.length).repeat(43)}}};
  globalThis.__fixture={engineCount:0,createEngine:()=>{globalThis.__fixture.engineCount++;return {connect:async()=>{},close(){},stats:()=>({})}},createViewer:()=>{throw Error('unexpected viewer')},selectMediaSource(){throw Error('unexpected media')},verifyHead(){throw Error('unexpected head')}};
  await import(dataUrl+'#'+(++n));await tick();const api=window.__membershipTest;api.setConfig({testMode:false,maxPeers:4,signalPath:'/signal',socketAuth:'ticket',viewerResume:true,roomChatVersion:1,chatRoomProfile:'semk2-room/1'});api.prepareRecovery();
- const info={roomId:'r'.repeat(22),sourceKey:'A'.repeat(43),token:'J'.repeat(43),profile:'semk2-room/1'};const start=Socket.instances.length;const join=options.directEntry?(api.openInvitation('http://localhost/#room='+info.roomId+'&share='+info.token),Promise.resolve()):api.connectRoom(info,role,false);void join.catch(()=>{});await tick();return {api,info,join,requests,releaseTicket,get sockets(){return Socket.instances.slice(start)},close:async()=>{releaseTicket();await api.leave();await join.catch(()=>{})}};
+ const info={roomId:'r'.repeat(22),sourceKey:'A'.repeat(43),token:'J'.repeat(43),profile:'semk2-room/1'};const start=Socket.instances.length;const join=options.directEntry?(api.openInvitation('http://localhost/#room='+info.roomId+'&share='+info.token),Promise.resolve()):api.connectRoom(info,role,false);void join.catch(()=>{});await tick();if(options.directEntry){const until=Date.now()+2000;while(Socket.instances.length===start&&Date.now()<until)await tick()}return {api,info,join,requests,releaseTicket,get sockets(){return Socket.instances.slice(start)},close:async()=>{releaseTicket();await api.leave();await join.catch(()=>{})}};
 }
 const failUpgrade=socket=>{socket.onerror?.();socket.onclose?.()};
 const chatWelcome=(info,role='viewer')=>({type:'welcome',...info,role,selfId:'aaaaaaaaaaaaaaaa',iceServers:[],peers:[],head:null});
@@ -307,7 +312,7 @@ test('public creation never sends a host fragment from a mixed public route',asy
 
 test('direct-entry upgrade race resets provisional role and displays full-room state',async()=>{
  const f=await ticketFixture('viewer',{directEntry:true,denySecond:true,denialMessage:'This room is full. Try again when someone leaves.'});try{
-  assert.equal(f.sockets.length,1);failUpgrade(f.sockets[0]);
+  assert.equal(f.sockets.length,1,JSON.stringify({status:elements.get('tune-in-status-text')?.textContent,warning:elements.get('warning')?.textContent,requests:f.requests.length}));failUpgrade(f.sockets[0]);
   for(let i=0;i<30&&!elements.get('tune-in-status-text')?.textContent.includes('This room is full.');i++)await tick();
   assert.equal(f.requests.length,2);assert.equal(f.sockets.length,1);
   assert.equal(f.sockets[0].readyState,3);assert.equal(f.api.getRole(),null);assert.equal(f.api.snapshot().joined,false);
