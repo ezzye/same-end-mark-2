@@ -34,7 +34,7 @@ const dir=dirname(report),ds=await lstat(dir);assert(ds.isDirectory()&&!ds.isSym
 const result={schema:'same-end-archive-ordinary-two-peer/1',profile:'generated canvas and tone; normal share-create; transcript, commentary, clip captions and stills disabled; default temporary storage on; no provider',passed:false,stages:[],clipAttempts:[],failure:null,cleanup:null,limits:'Native media/ledger progress only; no human hearing, WAN or physical-device claim.'};
 let owned,server,contexts=[],pages=[],stage='setup',timer,expired=false,coordinatorFixture,hostPage,viewerPage,errors=0;result.diagnostics=[];
 function diagnostic(value){errors++;if(result.diagnostics.length<24)result.diagnostics.push(value)}const begin=Date.now(),deadline=begin+(faultType||archiveMode?360000:300000);
-result.archiveQualification=archiveMode?{defaultStorage:true,twoClips:true,closeAndRejoin:true,postRejoinPlaybackSeconds:8,sourceEndsBeforeDiskAudit:sourceEndMode,wholeObservedAudioCoverage:sourceEndMode,fullSavedTailAndCompletedRejoin:fullTailMode,additionalAutomaticClips:fullTailMode?2:null,tailGraceSeconds:fullTailMode?20:null,terminalEvidence:sourceEndMode?'exact signed group terminal and verified final object; saved cursor may be earlier':null,maximumWorkMs:360000}:null;
+result.archiveQualification=archiveMode?{defaultStorage:true,twoClips:true,closeAndRejoin:true,postRejoinPlaybackSeconds:8,sourceEndsBeforeDiskAudit:true,sourceEndsBeforeRejoin:sourceEndMode,sourceEndsAfterRejoin:!sourceEndMode,wholeObservedAudioCoverage:true,fullSavedTailAndCompletedRejoin:fullTailMode,additionalAutomaticClips:fullTailMode?2:null,tailGraceSeconds:fullTailMode?20:null,terminalEvidence:'exact signed group terminal and verified final object; before or after rejoin as declared',maximumWorkMs:360000}:null;
 if(fullTailMode)result.limits+=' Full-tail proof covers this saved source only; no full-event, WAN, physical-device, or separate archive-transport error-counter claim.';
 result.peerOrder=peerOrder;result.dashboardForcedOpen=false;result.secondStageHistory=[];result.faultProfile=faultType?{viewer: faultType, expectedBuild:recoveryExpectation, startupHoldMs:12500, sourceHeadHoldDuringFirstClipMs:12500, repeatedAutomaticClips:repetitions, maximumWorkMs:360000}:null;
 const timeout=(p,ms)=>{let t;return Promise.race([p,new Promise((_,reject)=>{t=setTimeout(()=>reject(Error('bounded timeout')),ms)})]).finally(()=>clearTimeout(t))};
@@ -59,7 +59,7 @@ const inspectSource=element=>{
  const events=window.sameEndPacingMediaEvents?.[label];
  const bufferedAhead=rangeReadFailed||currentTime===null||rangeCount>128&&!containing?null:
   containing?Math.max(0,containing[1]-currentTime):0;
- return {label,currentTime,paused:element.paused,muted:element.muted,
+ return {label,active:element.id===test?.activeElementId,currentTime,paused:element.paused,muted:element.muted,
   volume:finite(element.volume),rate:finite(element.playbackRate),
   readyState:element.readyState,networkState:element.networkState,
   seeking:element.seeking,ended:element.ended,rangeCount,rangeReadFailed,
@@ -112,12 +112,30 @@ async function waitSoundingClipAndReturn(page,iteration=0,beforeHold) {
   return s?.programme?.owner==='video'&&s.programme.selection?.origin==='auto'&&v&&!v.paused&&!v.muted&&v.currentTime>0.5&&v.getVideoPlaybackQuality().totalVideoFrames>=5&&v.webkitAudioDecodedByteCount>0&&Number.isFinite(s.sourceCurrentTime)&&r.width>=200&&r.height>=100&&r.top>=-1&&r.bottom<=innerHeight+1&&r.left>=-1&&r.right<=innerWidth+1;
  },undefined,120000);
  const a=await sample(page),attempt={iteration,clip:a,held:null,returned:null,completed:false,coverageMetric:'same-recording contiguous verified encoded frontier; not native reserve'};result.clipAttempts.push(attempt);await screenshot(page,`phone-clip-${iteration}-a`);
+ assert(Number.isFinite(a.video.duration)&&a.video.duration>=28&&a.video.duration<=32,'ordinary automatic clip must contain roughly thirty seconds');
+ const endedBefore=await page.evaluate(()=>window.sameEndClipEndEvents.count);
  await beforeHold?.(a);
  await wait(page,x=>{const s=window.sameEndPilotTest?.retainedQualificationSnapshot?.(),v=document.querySelector('#clip-player');return s?.programme?.owner==='video'&&!v.paused&&!v.muted&&v.currentTime>x+.5},a.video.currentTime,10000);
  const b=await sample(page);attempt.held=b;await screenshot(page,`phone-clip-${iteration}-b`);
  assert(a.video.ordinal!==null&&b.video.ordinal===a.video.ordinal&&b.video.visible&&b.video.frames>a.video.frames,'the same automatic clip must remain in view with advancing frames');
  assert(Number.isFinite(a.programme.sourceTime)&&Number.isFinite(b.programme.sourceTime)&&Math.abs(b.programme.sourceTime-a.programme.sourceTime)<.15,'saved source advanced during sounding clip');
- await wait(page,x=>{const s=window.sameEndPilotTest?.retainedQualificationSnapshot?.();return s?.programme?.owner==='live'&&Number.isFinite(s.sourceCurrentTime)&&s.sourceCurrentTime>=x-.15&&s.sourceCurrentTime<=x+2},b.programme.sourceTime,50000);
+ // Observe the rest of the clip, rather than inferring a complete hold from
+ // the two early samples. Native completion is recorded before app callbacks.
+ attempt.holdSamples=[];
+ const returnDeadline=Math.min(deadline,Date.now()+50000);
+ while(Date.now()<returnDeadline){
+  const observed=await timeout(sample(page),Math.min(3000,remaining()));
+  assert(attempt.holdSamples.length<110,'ordinary clip hold sample bound');
+  attempt.holdSamples.push({atMs:Date.now()-begin,owner:observed.programme?.owner,sourceTime:observed.programme?.sourceTime,sourcePaused:observed.sourceDom.map(x=>x?.paused??null),sourceActive:observed.sourceDom.map(x=>x?.active??null),videoTime:observed.video?.currentTime,videoFrames:observed.video?.frames});
+  if(observed.programme?.owner==='live')break;
+  assert(observed.programme?.owner==='video'&&observed.video?.ordinal===a.video.ordinal,'ordinary clip must keep its audible ownership until return');
+  const activeSource=observed.sourceDom.filter(x=>x?.active);
+  assert(Number.isFinite(observed.programme.sourceTime)&&Math.abs(observed.programme.sourceTime-a.programme.sourceTime)<.15&&activeSource.length===1&&activeSource[0].paused===true&&observed.sourceDom.every(x=>x&&(x.paused||x.muted||x.volume===0)),'source sound must stay paused at sampled clip checkpoints');
+  await page.waitForTimeout(Math.min(500,remaining()));
+ }
+ attempt.nativeEnd=await page.evaluate(()=>({...window.sameEndClipEndEvents}));
+ assert(attempt.nativeEnd.count===endedBefore+1&&attempt.nativeEnd.trusted===true&&Math.abs(attempt.nativeEnd.duration-a.video.duration)<.15&&attempt.nativeEnd.time>=a.video.duration-.15,'ordinary automatic clip must reach its native ending');
+ await wait(page,x=>{const s=window.sameEndPilotTest?.retainedQualificationSnapshot?.();return s?.programme?.owner==='live'&&Number.isFinite(s.sourceCurrentTime)&&s.sourceCurrentTime>=x-.15&&s.sourceCurrentTime<=x+2},b.programme.sourceTime,Math.max(1,returnDeadline-Date.now()));
  const returned=await sample(page);attempt.returned=returned;
  assert.equal(returned.audio?.playbackRate,1,'source return must use normal speed');
  assert(returned.audio.decodedAudioBytes>0,'source audio must decode');
@@ -138,42 +156,14 @@ async function archiveRoundTrip(host,page,context,base,invite,renditionCode){
  await wait(page,()=>window.sameEndPilotTest?.retainedQualificationSnapshot?.().programme?.intent==='paused',undefined,10000);
  attempt.paused=await sample(page);
  await wait(page,()=>window.sameEndPilotTest?.archiveQualificationSnapshot?.().position==='saved',undefined,10000);
- if(sourceEndMode){
-  // Freshly declared ended-tail case: keep the original live-source profile above.
-  // Both complete clips received sound while the source was running. Only after
-  // their returns do we stop capture, retaining the room and its saved audio.
-  stage='archive-source-ended-tail';
-  await host.click('#moments-stop-global');
-  await wait(host,()=>document.querySelector('#story-capture-bar')?.classList.contains('hidden'),undefined,15000);
-  await wait(page,()=>window.sameEndPilotTest?.retainedQualificationSnapshot?.().receivePhase==='ended',undefined,30000);
-  const terminalDeadline=Math.min(deadline,Date.now()+30000);let terminal;attempt.savedTerminalObservations=[];
-  do {
-   terminal=await timeout(page.evaluate(()=>window.sameEndPilotTest.archiveTerminalSnapshot()),Math.max(1,Math.min(10000,terminalDeadline-Date.now())));
-   attempt.savedTerminalObservation=terminal;if(attempt.savedTerminalObservations.length<120)attempt.savedTerminalObservations.push(terminal);
-   if(terminal?.status==='ready'||Date.now()>=terminalDeadline)break;
-   await page.waitForTimeout(Math.max(1,Math.min(250,terminalDeadline-Date.now())));
-  }while(Date.now()<terminalDeadline);
-  assert(terminal?.status==='ready'&&Number.isFinite(terminal.sourceEndSeconds)&&terminal.sourceEndSeconds>attempt.paused.programme.sourceTime&&Number.isSafeInteger(terminal.finalSequence)&&terminal.finalSequence>0&&terminal.verifiedFinalBytes>0,'source terminal and final audio bytes must be verified independently of the saved cursor');
-  attempt.sourceEndedBeforeAudit={captureStopped:true,receiverPhase:'ended',savedTerminalVerified:true,terminal};
-  stage='archive-saved-window';
- }
+ if(sourceEndMode)attempt.sourceEndedBeforeAudit=await stopSourceForAudit(host,page,attempt);
 
- // Audit the actual stored source ranges that arrived during each clip,
- // including overlapping renditions of the same recording. A later valid
- // cursor window alone would not detect a missing middle audio fragment.
- for(const clip of result.clipAttempts){
-  const range={fromSeconds:clip.clip.programme.edge,toSeconds:clip.returned.programme.edge};
-  const stored=await timeout(page.evaluate(r=>window.sameEndPilotTest.archiveRangeSnapshot(r.fromSeconds,r.toSeconds),range),20000);
-  attempt.storedRanges.push({iteration:clip.iteration,...range,result:stored});
-  assert(stored?.status==='complete'&&stored.covered===true&&Number.isFinite(stored.contiguousThrough)&&stored.contiguousThrough>=range.toSeconds-.000001,'incoming audio during each clip must be continuously verified on disk');
- }
- if(sourceEndMode){
-  const fromSeconds=result.stages.find(entry=>entry.stage==='ordinary-homepage')?.observation?.programme?.sourceTime,toSeconds=attempt.sourceEndedBeforeAudit.terminal.sourceEndSeconds;
-  assert(Number.isFinite(fromSeconds)&&fromSeconds>=0&&Number.isFinite(toSeconds)&&toSeconds>fromSeconds&&toSeconds-fromSeconds<=180,'observed source-audio interval must fit the declared bounded audit');
-  const verified=await timeout(page.evaluate(r=>window.sameEndPilotTest.archiveRangeSnapshot(r.fromSeconds,r.toSeconds),{fromSeconds,toSeconds}),20000);
-  attempt.wholeObservedRange={fromSeconds,toSeconds,result:verified};
-  assert(verified?.status==='complete'&&verified.covered===true&&verified.contiguousThrough>=toSeconds-.000001,'all observed source audio through the signed ending must be verified on disk');
- }
+ // Verify the original clip-time received-edge intervals after source ending.
+ // Ordinary recovery may fill bytes before this audit; it does not establish
+ // first-arrival durability. A saved cursor window alone misses middle gaps.
+ if(sourceEndMode)await auditStoredClipRanges(page,attempt);
+ if(sourceEndMode)await auditObservedSourceRange(page,attempt,attempt.sourceEndedBeforeAudit.terminal);
+
  // restoreSaved authenticates bytes using the real store API; this probe does
  // not flush live queues, import a player or change the audible cursor.
  attempt.probe=await timeout(page.evaluate(()=>window.sameEndPilotTest.archiveRestoreSnapshot()),15000);
@@ -181,6 +171,7 @@ async function archiveRoundTrip(host,page,context,base,invite,renditionCode){
  assert(Number.isFinite(attempt.paused.programme.sourceTime)&&Math.abs(attempt.probe.sourceSeconds-attempt.paused.programme.sourceTime)<2,'saved cursor must match the paused source position');
  const expected=await page.evaluate(()=>{const s=window.sameEndPilotTest.retainedQualificationSnapshot();return {recordingId:s.identity?.recordingId,epochId:s.identity?.epochId,profile:s.identity?.profile}});
  assert(expected.recordingId&&expected.epochId,'saved source identity required');
+ if(!sourceEndMode)attempt.captureBeforeRejoin=await captureProgress(host,true);
  stage='archive-close-and-rejoin';
  // A new page removes the old receiver's JavaScript/media state while retaining
  // only this browser context's real disk data. Capture continues in live mode;
@@ -203,12 +194,64 @@ async function archiveRoundTrip(host,page,context,base,invite,renditionCode){
  attempt.reopenedAfterTail=await sample(fresh);
  assert(attempt.reopenedAfterTail.audio?.playbackRate===1&&attempt.reopenedAfterTail.audio.decodedAudioBytes>resumed.audio.decodedAudioBytes,'reopened saved tail must sustain normal-speed sound beyond its imported window');
  await screenshot(fresh,'phone-restored-tail');
+ if(!sourceEndMode){
+  attempt.captureAfterRejoin=await captureProgress(host,false);
+  const before=attempt.captureBeforeRejoin,after=attempt.captureAfterRejoin;
+  assert(before.audioLive&&before.videoLive&&after.audioLive&&after.videoLive&&after.sameRecording&&Number.isFinite(before.edge)&&Number.isFinite(after.edge)&&after.edge>=before.edge+8,'capture must continue producing sound across viewer page rejoin');
+  // Complete the live-source rejoin before stopping capture for a stable audit.
+  // This verifies range presence now, not durability before the page closed.
+  attempt.sourceEndedAfterRejoin=await stopSourceForAudit(host,fresh,attempt);
+  attempt.sameRecordingAtAudit=await fresh.evaluate(e=>{const id=window.sameEndPilotTest.retainedQualificationSnapshot().identity;return id?.recordingId===e.recordingId&&id?.epochId===e.epochId&&id?.profile===e.profile},expected);
+  assert(attempt.sameRecordingAtAudit,'post-rejoin audit must use the original recording');
+  await auditStoredClipRanges(fresh,attempt);
+  await auditObservedSourceRange(fresh,attempt,attempt.sourceEndedAfterRejoin.terminal);
+  attempt.postStopObservations={host:await sample(host),viewer:await sample(fresh)};
+ }
  if(fullTailMode)await qualifyFullSavedTail(fresh,context,base,invite,renditionCode,expected,attempt);
 
  result.stages.push({stage,observation:{probe:attempt.probe,resumed,sameRecording:attempt.sameRecording}});
  const end={host:await sample(host),viewer:await sample(viewerPage)};attempt.final=end;
  assert(end.host.archiveState?.gap===false&&end.viewer.archiveState?.gap===false&&attempt.before.viewer.archiveState?.gap===false,'ordinary source and receiver must not report an archive gap');
 }
+
+async function auditObservedSourceRange(page,attempt,terminal){
+  const fromSeconds=result.stages.find(entry=>entry.stage==='ordinary-homepage')?.observation?.programme?.sourceTime,toSeconds=terminal.sourceEndSeconds;
+  assert(Number.isFinite(fromSeconds)&&fromSeconds>=0&&Number.isFinite(toSeconds)&&toSeconds>fromSeconds&&toSeconds-fromSeconds<=180,'observed source-audio interval must fit the declared bounded audit');
+  const verified=await timeout(page.evaluate(r=>window.sameEndPilotTest.archiveRangeSnapshot(r.fromSeconds,r.toSeconds),{fromSeconds,toSeconds}),20000);
+  attempt.wholeObservedRange={fromSeconds,toSeconds,result:verified};
+  assert(verified?.status==='complete'&&verified.covered===true&&verified.contiguousThrough>=toSeconds-.000001,'all observed source audio through the signed ending must be verified on disk');
+}
+
+async function stopSourceForAudit(host,page,attempt){
+  stage=sourceEndMode?'archive-source-ended-tail':'archive-source-ended-after-rejoin';
+  await host.click('#moments-stop-global');
+  await wait(host,()=>document.querySelector('#story-capture-bar')?.classList.contains('hidden'),undefined,15000);
+  await wait(page,()=>window.sameEndPilotTest?.retainedQualificationSnapshot?.().receivePhase==='ended',undefined,30000);
+  const terminalDeadline=Math.min(deadline,Date.now()+30000);let terminal;attempt.savedTerminalObservations=[];
+  do {
+   terminal=await timeout(page.evaluate(()=>window.sameEndPilotTest.archiveTerminalSnapshot()),Math.max(1,Math.min(10000,terminalDeadline-Date.now())));
+   attempt.savedTerminalObservation=terminal;if(attempt.savedTerminalObservations.length<120)attempt.savedTerminalObservations.push(terminal);
+   if(terminal?.status==='ready'||Date.now()>=terminalDeadline)break;
+   await page.waitForTimeout(Math.max(1,Math.min(250,terminalDeadline-Date.now())));
+  }while(Date.now()<terminalDeadline);
+  assert(terminal?.status==='ready'&&Number.isFinite(terminal.sourceEndSeconds)&&terminal.sourceEndSeconds>attempt.paused.programme.sourceTime&&Number.isSafeInteger(terminal.finalSequence)&&terminal.finalSequence>0&&terminal.verifiedFinalBytes>0,'source terminal and final audio bytes must be verified independently of the saved cursor');
+  return {captureStopped:true,receiverPhase:'ended',savedTerminalVerified:true,terminal};
+}
+
+async function auditStoredClipRanges(page,attempt){
+ for(const clip of result.clipAttempts){
+  const range={fromSeconds:clip.clip.programme.edge,toSeconds:clip.returned.programme.edge};
+  const stored=await timeout(page.evaluate(r=>window.sameEndPilotTest.archiveRangeSnapshot(r.fromSeconds,r.toSeconds),range),20000);
+  attempt.storedRanges.push({iteration:clip.iteration,...range,result:stored});
+  assert(stored?.status==='complete'&&stored.covered===true&&Number.isFinite(stored.contiguousThrough)&&stored.contiguousThrough>=range.toSeconds-.000001,'original clip audio ranges must be authenticated and complete at audit');
+ }
+}
+
+async function captureProgress(page,remember){return page.evaluate(remember=>{
+ const stream=window.__ordinaryCaptureStream,id=window.sameEndPilotTest?.storyState?.().captureRecordingId;
+ if(remember)window.__ordinaryCaptureRecording=id;
+ return {audioLive:!!stream?.getAudioTracks().some(t=>t.readyState==='live'),videoLive:!!stream?.getVideoTracks().some(t=>t.readyState==='live'),sameRecording:!!id&&id===window.__ordinaryCaptureRecording,edge:window.sameEndPilotTest?.retainedQualificationSnapshot?.().receivedEdgeSeconds??null};
+},remember)}
 
 // Exact signed end and actual post-rejoin cursor define this bounded trial.
 async function qualifyFullSavedTail(page,context,base,invite,renditionCode,expected,attempt){
@@ -295,8 +338,9 @@ try{
    },500);
   });
  }
+ await c.addInitScript(()=>{window.sameEndClipEndEvents={count:0,time:null,duration:null,trusted:null};document.addEventListener('ended',event=>{if(event.target?.id!=='clip-player')return;const state=window.sameEndClipEndEvents;state.count=Math.min(1000000,state.count+1);state.time=event.target.currentTime;state.duration=event.target.duration;state.trusted=event.isTrusted},true)});
  await c.addInitScript(()=>{const make=()=>({playing:0,waiting:0,stalled:0,canplay:0,pause:0,ended:0,seeking:0,lastEvent:null,lastAtMs:null});window.sameEndPacingMediaEvents={primary:make(),alternate:make()};for(const type of ['playing','waiting','stalled','canplay','pause','ended','seeking'])document.addEventListener(type,event=>{const id=event.target?.id,label=id==='programme-live-audio'?'primary':id==='programme-live-audio-alternate'?'alternate':null;if(!label)return;const value=window.sameEndPacingMediaEvents[label];value[type]=Math.min(1000000,value[type]+1);value.lastEvent=type;value.lastAtMs=performance.now()},true)});
- await c.addInitScript(({viewer})=>{if(navigator.mediaDevices)navigator.mediaDevices.getUserMedia=async()=>{throw Error('microphone forbidden')};if(!viewer){const select=navigator.mediaDevices.getDisplayMedia.bind(navigator.mediaDevices);navigator.mediaDevices.getDisplayMedia=async options=>{const stream=await select(options);window.__captureSummary={audio:stream.getAudioTracks().length,video:stream.getVideoTracks().length,suppression:options?.audio?.suppressLocalAudioPlayback===true};return stream};document.addEventListener('DOMContentLoaded',()=>{for(const id of ['transcript-opt-in','commentary-opt-in','clip-caption-opt-in','clip-still-opt-in']){const el=document.getElementById(id);if(el)el.checked=false}},{once:true})}},{viewer});const p=await c.newPage();pages.push(p);observePage(p,base,renditionCode);return {c,p}}
+ await c.addInitScript(({viewer})=>{if(navigator.mediaDevices)navigator.mediaDevices.getUserMedia=async()=>{throw Error('microphone forbidden')};if(!viewer){const select=navigator.mediaDevices.getDisplayMedia.bind(navigator.mediaDevices);navigator.mediaDevices.getDisplayMedia=async options=>{const stream=await select(options);window.__ordinaryCaptureStream=stream;window.__captureSummary={audio:stream.getAudioTracks().length,video:stream.getVideoTracks().length,suppression:options?.audio?.suppressLocalAudioPlayback===true};return stream};document.addEventListener('DOMContentLoaded',()=>{for(const id of ['transcript-opt-in','commentary-opt-in','clip-caption-opt-in','clip-still-opt-in']){const el=document.getElementById(id);if(el)el.checked=false}},{once:true})}},{viewer});const p=await c.newPage();pages.push(p);observePage(p,base,renditionCode);return {c,p}}
  const renditionCode=await readBrowserRenditionCode();
  const h=await context(false),v=await context(true);hostPage=h.p;viewerPage=v.p;stage='recovery-control-presentation';result.recoveryControlPresentation=await recoveryControlPresentation(v.c,base);await h.p.goto(base);await wait(h.p,()=>!document.querySelector('#share-create')?.disabled,undefined);const fixture=await h.c.newPage();pages.push(fixture);await fixture.route(new URL('/__archive_fixture',base).href,r=>r.fulfill({status:200,contentType:'text/html',body:`<!doctype html><title>${title}</title><style>body{margin:0}canvas{width:100vw;height:100vh}button{position:absolute}</style><button>Start</button><canvas width="640" height="360"></canvas><script>let n=0,c=document.querySelector('canvas').getContext('2d');setInterval(()=>{c.fillStyle='#123';c.fillRect(0,0,640,360);c.fillStyle='#fe5';c.fillRect((n++*9)%550,80,90,90)},50);document.querySelector('button').onclick=async()=>{window.audio=new AudioContext();const o=audio.createOscillator(),g=audio.createGain();g.gain.value=.1;o.frequency.value=440;o.connect(g).connect(audio.destination);o.start();await audio.resume()}</script>`}));await fixture.goto(new URL('/__archive_fixture',base).href);await fixture.click('button');await wait(fixture,()=>window.audio?.state==='running',undefined);await h.p.bringToFront();stage='ordinary-homepage';await h.p.click('#share-create');await wait(h.p,()=>!!document.querySelector('#invite-output')?.value,undefined,30000);const invite=await h.p.locator('#invite-output').inputValue();assert(/^0-[A-Za-z0-9_-]{22}$/.test(new URLSearchParams(new URL(invite).hash.slice(1)).get('room')||''),'AWS-shaped room required');result.coordinator.roomShape='0- plus 22 characters';const capture=await h.p.evaluate(()=>window.__captureSummary??null);assert(capture?.audio>0&&capture?.video>0&&capture.suppression===true,'normal tab capture requires audio and video');result.capture=capture;await v.p.bringToFront();await join(v.p,base,invite);assert.equal(await v.p.locator('#transfer-dashboard').evaluate(e=>e.open),false,'diagnostic dashboard must remain closed');assert.equal(await v.p.locator('#clip-storage-opt-in').isChecked(),true);await wait(v.p,()=>/Programme audio storage is ready/.test(document.querySelector('#clip-storage-status')?.textContent||''),undefined,30000);const pressed=await v.p.locator('#stream-sound').getAttribute('aria-pressed');assert(['true','false'].includes(pressed),'sound state unavailable');if(pressed==='false')await v.p.click('#stream-sound');const ordinary=await waitSound(v.p);const connection=(ordinary.mediaRecovery?.audio?.connections||[]).filter(x=>x.state==='connected');assert.equal(connection.length,1,'one connected programme audio link required');assert.equal(connection[0].initiator,peerOrder==='viewer-initiator','programme audio initiator mismatch');result.observedViewerInitiator=connection[0].initiator;result.stages.push({stage,observation:ordinary});await screenshot(h.p,'desktop');await screenshot(v.p,'phone');stage='ordinary-automatic-sounding-clip';
  for(let index=0;index<repetitions;index++){
@@ -324,5 +368,5 @@ try{
 
 
  assert.equal(errors,0,'unexpected HTTP or page error');assert(!expired);result.passed=true;
-}catch(e){if(viewerPage&&!viewerPage.isClosed())try{result.secondStageHistory=await timeout(readSecondStageHistory(viewerPage),2000)}catch{}const allowed=['full tail requires a later signed end','full saved tail must keep its source and archive healthy','full saved tail peer must not report failure','full saved tail cursor must remain in the signed interval','full saved tail must not jump or rewind','saved sound must stay held during an automatic clip','full saved tail allows at most two automatic 30 second clips','automatic clip must return to its held source position','full saved tail must use normal playback speed','full saved tail must preserve live playback intent','full saved tail must reach its signed end within the declared budget','the completed cursor must be saved at the signed end','completed rejoin must retain the authoritative finished cursor','completed source must not restart after rejoin','invalid full-tail profile','observed source-audio interval must fit the declared bounded audit','all observed source audio through the signed ending must be verified on disk','source terminal and final audio bytes must be verified independently of the saved cursor','browser wait requires a synchronous predicate','reopened saved tail must sustain normal-speed sound beyond its imported window','recovery control must be visible with readable contrast and its skip warning','incoming audio during each clip must be continuously verified on disk','saved audio window must contain verified playable objects','saved cursor must match the paused source position','saved source identity required','reopened sound must use the saved source identity','reopened sound must decode at normal speed','reopened sound must resume the saved listening position','ordinary source and receiver must not report an archive gap','invalid archive profile','invalid source-end profile','source recording must stay the same across a clip','normal tab capture requires audio and video','AWS-shaped room required','sound state unavailable','saved source advanced during sounding clip','unexpected HTTP or page error','source return must use normal speed','source audio must decode','clip audio must continue decoding','incoming source coverage must recover while a clip plays','startup fault must exercise sustained actual send refusal','startup metadata must send after recovery on the room channel','actual queue expiry must occur while the room stays chat-ready','source metadata must resume after the clip-time outage','automatic clips must be distinct moments','the same automatic clip must remain in view with advancing frames','queue expiry must coincide with sampled open room and chat-ready state','the candidate must prove selected current metadata expiry','the baseline has no typed expiry API','one connected programme audio link required','programme audio initiator mismatch','diagnostic dashboard must remain closed'];result.failure={stage,reason:e instanceof assert.AssertionError?'assertion-failed':expired?'deadline':'operation-failed',name:['AssertionError','Error','TimeoutError','TypeError','AbortError','SyntaxError'].includes(e?.name)?e.name:'Other',assertion:allowed.includes(e?.message)?e.message:null};result.failureSamples={};for(const [label,page] of [['host',hostPage],['viewer',viewerPage]])if(page&&!page.isClosed())try{result.failureSamples[label]=await timeout(sample(page),2000)}catch{result.failureSamples[label]=null}if(faultType)result.finalFaults={host:result.failureSamples.host?.metadataFault??null,viewer:result.failureSamples.viewer?.metadataFault??null};process.exitCode=1}
+}catch(e){if(viewerPage&&!viewerPage.isClosed())try{result.secondStageHistory=await timeout(readSecondStageHistory(viewerPage),2000)}catch{}const allowed=['post-rejoin audit must use the original recording','ordinary automatic clip must contain roughly thirty seconds','ordinary clip hold sample bound','ordinary clip must keep its audible ownership until return','source sound must stay paused at sampled clip checkpoints','ordinary automatic clip must reach its native ending','capture must continue producing sound across viewer page rejoin','full tail requires a later signed end','full saved tail must keep its source and archive healthy','full saved tail peer must not report failure','full saved tail cursor must remain in the signed interval','full saved tail must not jump or rewind','saved sound must stay held during an automatic clip','full saved tail allows at most two automatic 30 second clips','automatic clip must return to its held source position','full saved tail must use normal playback speed','full saved tail must preserve live playback intent','full saved tail must reach its signed end within the declared budget','the completed cursor must be saved at the signed end','completed rejoin must retain the authoritative finished cursor','completed source must not restart after rejoin','invalid full-tail profile','observed source-audio interval must fit the declared bounded audit','all observed source audio through the signed ending must be verified on disk','source terminal and final audio bytes must be verified independently of the saved cursor','browser wait requires a synchronous predicate','reopened saved tail must sustain normal-speed sound beyond its imported window','recovery control must be visible with readable contrast and its skip warning','original clip audio ranges must be authenticated and complete at audit','saved audio window must contain verified playable objects','saved cursor must match the paused source position','saved source identity required','reopened sound must use the saved source identity','reopened sound must decode at normal speed','reopened sound must resume the saved listening position','ordinary source and receiver must not report an archive gap','invalid archive profile','invalid source-end profile','source recording must stay the same across a clip','normal tab capture requires audio and video','AWS-shaped room required','sound state unavailable','saved source advanced during sounding clip','unexpected HTTP or page error','source return must use normal speed','source audio must decode','clip audio must continue decoding','incoming source coverage must recover while a clip plays','startup fault must exercise sustained actual send refusal','startup metadata must send after recovery on the room channel','actual queue expiry must occur while the room stays chat-ready','source metadata must resume after the clip-time outage','automatic clips must be distinct moments','the same automatic clip must remain in view with advancing frames','queue expiry must coincide with sampled open room and chat-ready state','the candidate must prove selected current metadata expiry','the baseline has no typed expiry API','one connected programme audio link required','programme audio initiator mismatch','diagnostic dashboard must remain closed'];result.failure={stage,reason:e instanceof assert.AssertionError?'assertion-failed':expired?'deadline':'operation-failed',name:['AssertionError','Error','TimeoutError','TypeError','AbortError','SyntaxError'].includes(e?.name)?e.name:'Other',assertion:allowed.includes(e?.message)?e.message:null};result.failureSamples={};for(const [label,page] of [['host',hostPage],['viewer',viewerPage]])if(page&&!page.isClosed())try{result.failureSamples[label]=await timeout(sample(page),2000)}catch{result.failureSamples[label]=null}if(faultType)result.finalFaults={host:result.failureSamples.host?.metadataFault??null,viewer:result.failureSamples.viewer?.metadataFault??null};process.exitCode=1}
 finally{if(timer)clearTimeout(timer);const contextResults=await Promise.allSettled(contexts.map(c=>timeout(c.close(),10000)));if(contextResults.some(x=>x.status==='rejected'))result.passed=false;if(owned)try{const closed=await owned.close();result.cleanup={passed:closed?.passed===true};if(!result.cleanup.passed)result.passed=false}catch{result.passed=false}if(server)try{await timeout(new Promise((ok,no)=>server.server.close(e=>e?no(e):ok())),10000)}catch{result.passed=false}if(coordinatorFixture)try{await unlink(coordinatorFixture)}catch{result.passed=false}result.durationMs=Date.now()-begin;if(expired||!result.cleanup?.passed)result.passed=false;await writeFile(report,JSON.stringify(result,null,2)+'\n',{flag:'wx',mode:0o600});if(!result.passed)process.exitCode=1}

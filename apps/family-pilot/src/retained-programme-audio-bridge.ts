@@ -26,7 +26,7 @@ type Options = {
     clearHeartbeat?: (id: ReturnType<typeof setInterval>) => void;
     /** Intermediate opt-in: owner must synchronously release its exact lease. */
     allowReservations?: boolean; onReservationExhausted?: () => void;
-    onVerifiedObject?: (object: VerifiedRetainedAudioObject) => void;
+    onVerifiedObject?: (object: VerifiedRetainedAudioObject, signal: AbortSignal, remainingMediaMs: number | undefined) => void | Promise<void>;
     loadVerifiedArchive?: LocalArchiveRead;
     onAudiblePositionCommitted?: (position: AudibleAudioPosition) => void;
     /** Requires a stable, independently deadline-bound room owner. */

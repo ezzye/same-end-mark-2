@@ -228,6 +228,8 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
   let startup: BufferedObject[] = [];
   let terminal: BufferedTerminal | undefined;
   let incoming: PendingReceiver[] = [];
+  const receiverWaiters = new Set<() => void>();
+  const wakeReceiverWaiters = () => { for (const wake of [...receiverWaiters]) wake(); };
   const localCaptured: {group:ArchiveGroup; map:AudioTimebase; descriptor:ObjectDescriptorV2; current:Current; expires:number}[] = [];
   const proofs: ArchiveRecord[] = [];
   const terminalProofs: {
@@ -269,6 +271,7 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
     if (state === "gap") {
       hadGap = true;
       firstGap ??= first ?? gapDetail("other", undefined, {sequence});
+      wakeReceiverWaiters();
     }
     if (state === "position-pending") positionState = "pending";
     if (state === "position-saved") positionState = "saved";
@@ -318,6 +321,7 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
     if (index >= 0) {
       incoming.splice(index, 1);
       reserved -= item.bytes.length;
+      wakeReceiverWaiters();
     }
   };
   const cleanup = () => {
@@ -761,6 +765,44 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
       return "hole";
     }
   }
+  // The byte port has already been consumed synchronously. Pace the next
+  // remote fetch on this object's existing slot, without retaining more bytes.
+  function waitForReceiverSettlement(event: VerifiedRetainedAudioObject, signal: AbortSignal, remainingMediaMs?: number): Promise<void> {
+    if (signal.aborted || hadGap || !admitting()) return Promise.resolve();
+    const item = incoming.find(i => same(i.group,event.group) && same(i.map,event.map) && same(i.descriptor,event.descriptor));
+    if (!item) return Promise.resolve();
+    const deadline = item.expires;
+    // A media fragment may not consume more than its own source duration
+    // waiting for storage. Slow proof service then uses the existing two slots
+    // and reports actual pressure if it cannot keep up, while audio continues.
+    const duration = item.descriptor.kind === 'media' ? Math.min(item.descriptor.durationMs, remainingMediaMs ?? item.descriptor.durationMs) : 0;
+    const pacingDeadline = Number.isFinite(duration) && duration > 0
+      ? Math.min(deadline, Date.now() + duration) : item.descriptor.kind === 'media' ? Date.now() : deadline;
+    return new Promise(resolve => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const finish = () => {
+        if (timer !== undefined) clearTimeout(timer);
+        signal.removeEventListener('abort', finish);
+        receiverWaiters.delete(wake);
+        resolve();
+      };
+      const wake = () => { if (signal.aborted || hadGap || !admitting() || !incoming.includes(item)) finish(); };
+      receiverWaiters.add(wake);
+      signal.addEventListener('abort', finish, {once:true});
+      timer = setTimeout(() => {
+        if (Date.now() < deadline) { finish(); return; }
+        cleanup();
+        // A busy storage operation may still be unresolved at the same
+        // deadline. Report the missed persistence deadline without discarding it.
+        if (incoming.includes(item) && !hadGap) {
+          captureReceiverGap();
+          status("gap", item.descriptor.sequence, gapDetail("receiver-expired", item.group, item.descriptor));
+        }
+        finish();
+      }, Math.max(0, pacingDeadline - Date.now()));
+      wake();
+    });
+  }
   const locks: LockManagerLike | undefined =
     options.lockManager === undefined
       ? typeof navigator !== "undefined"
@@ -1065,6 +1107,7 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
     closing = true;
     lifecycle++;
     closed = true;
+    wakeReceiverWaiters();
     abort.abort();
     if (cursorTimer !== undefined) clearTimeout(cursorTimer);
     if (expiryTimer !== undefined) clearTimeout(expiryTimer);
@@ -1126,6 +1169,7 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
     if (closed || closing) return;
     closing = true;
     lifecycle++;
+    wakeReceiverWaiters();
     // The last captured audible coordinate is flushed while its owner is still current.
     await flush();
     // Retain writer locks until accepted cursor work has settled, without blocking shutdown forever.
@@ -1175,6 +1219,7 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
     captureTerminal,
     acceptProof,
     acceptVerifiedObject,
+    waitForReceiverSettlement,
     restoreSaved,
     commitPosition,
     flush,

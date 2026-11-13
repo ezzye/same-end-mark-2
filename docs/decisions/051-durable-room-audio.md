@@ -90,3 +90,29 @@ Supporting viewers request at most two groups actually observed for one recordin
 The continuing-source native range probe can return `changed` while healthy capture appends to the inventory; that is inconclusive, not proof of missing audio. A separately declared ended-tail profile runs two automatic clips with their sound and saved-position returns, then uses the ordinary stop-capture control while keeping the room open. It requires ended reception, a verified saved terminal, actual contiguous disk ranges and a fresh receiving page that decodes at the saved position at normal speed. A pass of that profile would qualify its ended-source case only. Continuing-source rejoin, live inventory auditing, constrained and separate-network delivery, physical-device listening and full-event retention remain separate gates. The phone recovery control has a large solid touch target and a concise visible skip warning; its layout fixture does not establish sound recovery.
 
 After importing a saved cursor window, the retained receiver may need objects beyond that window which are already present in its own archive. It now tries the exact group, mapping and descriptor in the current room's verified store before the existing authorized peer fetch. The store rechecks the signed proof and bytes; the receiver checks the owner and deletion generation before use and again before suppressing duplicate archive admission. Missing, corrupt, mismatched, quarantined or stale data takes the existing peer path. This does not grant a new remote fetch permission or enlarge any buffer, and a fresh native source-ended restore remains a separate qualification.
+
+### Receiver admission backpressure
+
+A reconnect can deliver verified audio faster than its matching archive records
+arrive. The two existing receiver slots can fill before the next object arrives,
+even when the sound itself remains usable. The receiver now permits its existing
+synchronous observation callback to return an admission-settlement promise.
+The byte-copy port remains valid only during that callback. Current verified
+audio is made available to playback and its incoming scratch reservation is
+released before waiting; the wait paces the next remote fetch.
+
+Settlement uses the admitted object's original lifetime and releases on commit,
+expiry, abort or archive shutdown. For media, the receiver also limits pacing to
+the fragment's source duration minus time already spent fetching and verifying;
+slow but non-expiring storage must not indefinitely throttle reception. A
+reported archive gap remains an incomplete
+storage state; it must not impose a fresh full wait on every subsequent fragment.
+Memory reception remains subject to its existing limits. No object count, byte
+quota, lifetime, room permission or saved listening position is enlarged or
+silently changed. Signed proofs and verified bytes remain necessary for durable
+archive admission and later restore.
+
+Fast delayed-proof, repeated missing-proof, tight shared-memory, cancellation and
+close cases require focused tests. Actual playback, incoming coverage, useful
+clip cadence and saved-position rejoin require the separate native and network
+qualification gates; a passing callback test does not establish them.

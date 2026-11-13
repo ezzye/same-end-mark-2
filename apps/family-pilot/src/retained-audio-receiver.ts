@@ -33,7 +33,7 @@ type Options = {
     /** Freshness for local verified-cost evidence; never a playback clock. */
     monotonicNow?: () => number;
     diagnostics?: boolean;
-    onVerifiedObject?: (object: VerifiedRetainedAudioObject) => void;
+    onVerifiedObject?: (object: VerifiedRetainedAudioObject, signal: AbortSignal, remainingMediaMs: number | undefined) => void | Promise<void>;
     loadVerifiedArchive?: LocalArchiveRead;
 };
 const sameDescriptor = (a: ObjectDescriptorV2, b: ObjectDescriptorV2) =>
@@ -345,7 +345,8 @@ export function createRetainedAudioReceiver(options: Options) {
                     if (options.beforeReceive?.() === false) { phase = 'owner-wait'; detail = 'Retained audio waiting for owner'; return; }
                     if (closed || generation !== fence || controller.signal.aborted || failed()) return;
                     if (!(useHistory?authorizedRepair(selected):authorized(selected))) { phase = 'awaiting-head'; return; }
-                    const incoming=options.ledger.sharedBudget?ledger.claimIncoming(selected.sequence):undefined;
+                    let incoming=options.ledger.sharedBudget?ledger.claimIncoming(selected.sequence):undefined;
+                    const releaseIncoming = () => { const claim=incoming; incoming=undefined; if(claim)ledger.finishIncoming(claim); };
                     try {
                     // Claiming invokes a caller-supplied clock; it can retire
                     // this generation or revoke its owner/authorization.
@@ -353,7 +354,7 @@ export function createRetainedAudioReceiver(options: Options) {
                     if (!(useHistory?authorizedRepair(selected):authorized(selected))) { phase = 'awaiting-head'; return; }
                     if (options.beforeReceive?.() === false) { phase = 'owner-wait'; detail = 'Retained audio waiting for owner'; return; }
                     if (closed || generation !== fence || controller.signal.aborted || failed()) return;
-                    const fetchStarted = timingNow(), timingFence = timingEpoch;
+                    const fetchStarted = timingNow(), timingFence = timingEpoch, pacingStarted = performance.now();
                     let path: (() => boolean) | undefined;
                     const sourceHead=ledger.currentHead();
                     let local:Awaited<ReturnType<LocalArchiveRead>>;
@@ -421,11 +422,24 @@ export function createRetainedAudioReceiver(options: Options) {
                                 return committed.bytes;
                             } finally { if (claim) ledger.finishIncoming(claim); }
                         };
-                        try { options.onVerifiedObject({
+                        let settlement: void | Promise<void> = undefined;
+                        try { settlement = options.onVerifiedObject({
                             group: Object.freeze({recordingId: verifiedHead.recordingId, epochId: verifiedHead.epochId, profile: verifiedHead.profile}),
                             map: Object.freeze({...verifiedHead.map}), descriptor: Object.freeze({...selected}), copyBytes,
-                        }); } catch { /* Archive denial or pressure must not stop live reception. */ }
+                        }, controller.signal, selected.kind === 'media' ? Math.max(0, selected.durationMs - Math.max(0, performance.now()-pacingStarted)) : undefined); } catch { /* Archive denial must not stop live reception. */ }
                         finally { available = false; }
+                        // Do not retain the fetch/append scratch reservation while
+                        // playback needs its own read claim during proof settlement.
+                        releaseIncoming();
+                        // The current fragment is already available in the ledger. Wake
+                        // playback before pacing the next remote fetch on archive space.
+                        notify();
+                        if (settlement) {
+                            let stop!: () => void;
+                            const stopped = new Promise<void>(resolve => { stop = resolve; if (controller.signal.aborted) resolve(); else controller.signal.addEventListener('abort', stop, {once:true}); });
+                            try { await Promise.race([Promise.resolve(settlement).catch(() => {}), stopped]); }
+                            finally { controller.signal.removeEventListener('abort', stop); }
+                        }
                     }
                     if (closed || generation !== fence || failed()) return;
                     if(completeTerminal())return;
@@ -433,7 +447,7 @@ export function createRetainedAudioReceiver(options: Options) {
                     retryAt = 0;
                     detail = '';
                     phase = 'awaiting-media';
-                    } finally {if(incoming)ledger.finishIncoming(incoming)}
+                    } finally {releaseIncoming()}
                 }
             } catch (error) {
                 if (closed || generation !== fence) return;
