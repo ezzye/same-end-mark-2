@@ -112,13 +112,13 @@ export async function launchOwnedBrowser(options) {
   }
   async function runtimeCheckpoint(name){if(!runtimeCensus)return checkpoint(name);try{await runtimeCensus.checkpoint(name)}catch{throw Error('owned browser inventory failed')}}
 
-  async function combinedResourceSample(readCombined){
+  async function combinedResourceSample(readCombined,checkChangedObservation){
     if(typeof readCombined!=='function'||!runtimeCensus)throw Error('combined resource queue unavailable');
     return runtimeCensus.exclusive(async({signal})=>{
       if(signal.aborted)throw Error('combined sample aborted');
       verifyRoot();
       try{return await commitCombinedTransaction({known,audit,rootPid:pid,uid:process.getuid(),exists:alive,
-        validateNativeSnapshot,reconcileNative,parseSystemMemory,readCombined,signal,token:'combined-'+randomUUID(),
+        validateNativeSnapshot,reconcileNative,parseSystemMemory,readCombined,checkChangedObservation,signal,token:'combined-'+randomUUID(),
         writeReceipt:async(nextAudit,writeSignal)=>{
           const tmp=receipt+'.'+randomUUID()+'.tmp';
           await publishPendingReceipt({receipt,temp:tmp,data:nextAudit,signal:writeSignal});

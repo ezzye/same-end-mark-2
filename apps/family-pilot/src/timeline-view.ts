@@ -36,7 +36,7 @@ export function timelineParentKeys(item:TimelineItem):string[]{
 export type ReplyOptions={entries:()=>readonly FeedEntry[];send:(parent:ParentRef,text:string)=>boolean};
 
 export type ClipAction='get'|'skip'|'play';
-export type ClipState={available:number;local:boolean;busy:boolean;card?:ClipCard;replayAllowed?:boolean;description?:ClipCaptionEntry;picture?:{url?:string;width?:number;height?:number;available:boolean;busy:boolean};poster?:{url:string;width:number;height:number;id?:string};momentPicture?:{local:boolean;reported:boolean}};
+export type ClipState={authorLabel?:string;available:number;local:boolean;busy:boolean;card?:ClipCard;replayAllowed?:boolean;description?:ClipCaptionEntry;picture?:{url?:string;width?:number;height?:number;available:boolean;busy:boolean};poster?:{url:string;width:number;height:number;id?:string};momentPicture?:{local:boolean;reported:boolean}};
 export type AudioState={parent?:ClipCard;description?:ClipCaptionEntry;available:number;local:boolean;busy:boolean;selected?:boolean};
 export type TimelineAudioOptions={audioState:(id:string)=>AudioState;playAudio:(id:string)=>void};
 export type ProgrammeTimeProvider=(kind:'clip'|'transcript',id:string)=>string|undefined;
@@ -401,7 +401,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       row.figure.hidden=!visual;
       if(title===card.caption)setText(row.label,kind==='video'?'Shared video':kind==='audio'?'Shared audio':kind==='image'?'Shared image':'Shared post');
       row.element.dataset.postFormat=kind;row.element.dataset.readiness=kind==='video'||kind==='audio'?'verified-copy; playback readiness checked on play':kind==='image'?'image loaded':'text';
-      const badge=row.element.querySelector?.('.card-kind');if(badge)setText(badge as HTMLElement,'Room sharer');
+      const badge=row.element.querySelector?.('.card-kind');if(badge)setText(badge as HTMLElement,state(card.clipId).authorLabel||'Room sharer');
       row.buttons.play.hidden=kind!=='video';row.audioButton.hidden=kind!=='audio'||activeAudio;row.pictureButton.hidden=kind!=='image';
       row.audioButton.setAttribute('aria-disabled',String(!!sound?.busy||!sound?.local&&!sound?.available));
       row.pictureButton.textContent=row.figure.classList?.contains('picture-expanded')?'Close image':'Open image';row.pictureButton.setAttribute('aria-disabled',String(!visual));

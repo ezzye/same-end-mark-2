@@ -1,5 +1,5 @@
 import {makeRoomDirectory,approvedViewer} from './room-directory.mjs';
-import {applyPublisherRecord,publisherSnapshot} from './publisher-registry.mjs';
+import {applyPublisherRecord,publisherSnapshot,PublisherStaleDecision} from './publisher-registry.mjs';
 import {parseFrontendOrigins} from './frontend-origins.mjs';
 import {CHAT_ROOM_PROFILE} from '../room-profile.mjs';
 import {deliverySettings,deliverySettingsFromJson} from '../delivery-policy.mjs';
@@ -63,7 +63,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,iceServers=[
   let body={};if(method==='POST'){if(event.isBase64Encoded||typeof event.body!=='string'||Buffer.byteLength(event.body)>2048)return answer(413,{error:'Request too large'});try{body=JSON.parse(event.body)}catch{return answer(400,{error:'Invalid request'})}}
   if(path==='/api/directory'&&['GET','POST'].includes(method)){const result=await directory(method,body);return answer(result.status,result.data);}
   if(method==='GET'&&path==='/health')return answer(200,{ok:true,mediaServer:false});
-  if(method==='GET'&&path==='/api/config')return answer(200,{testMode:false,deliveryPolicy,audioDeliveryPolicy,...(renditionAssets?{renditionWorker:renditionAssets.asset}:{}),publicCreation:admission.enabled,signalUrl,socketAuth:'ticket',viewerResume:true,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers:8,...(ai?{commentary:ai}:{})});
+  if(method==='GET'&&path==='/api/config')return answer(200,{testMode:false,deliveryPolicy,audioDeliveryPolicy,...(renditionAssets?{renditionWorker:renditionAssets.asset}:{}),publicCreation:admission.enabled,signalUrl,socketAuth:'ticket',viewerResume:true,publisherAuthority:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers:8,...(ai?{commentary:ai}:{})});
   if(method==='GET'&&(path==='/'||path==='/app.js')){const data=await readAsset(path);return answer(200,data,{'Content-Type':path==='/'?'text/html; charset=utf-8':'text/javascript; charset=utf-8'});}
   if(method==='GET'&&renditionAssets&&path===renditionAssets.asset.path)return {...answer(200,renditionAssets.bytes.toString('base64'),{'Content-Type':renditionAssets.asset.mime,'Cache-Control':'public, max-age=31536000, immutable'}),isBase64Encoded:true};
   if(method==='GET'&&Object.hasOwn(PAGE_ASSETS,path)){
@@ -153,8 +153,8 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,iceServers=[
     const host=Object.entries(room.members).find(([,p])=>p.ready&&p.role==='host'&&p.publisherSubscribed);if(host)await send(host[0],{type:'publisher-request',member:current.sessionHash,sourceKey:m.sourceKey,peerId:current.id});
    }
    else if(m.type==='publisher-authority'&&exactV2(m,['type','record'])&&current.role==='host'){
-    const {room}=await mutateRoom(item.data.roomId,r=>{const host=r.members[id];if(!host?.ready||host.id!==conn.data.memberId||host.role!=='host')throw Error('invalid host');applyPublisherRecord(r,m.record,now());});
-    const snapshot=publisherSnapshot(room,now());await Promise.all(Object.entries(room.members).filter(([,p])=>p.ready&&p.publisherSubscribed).map(([connection])=>send(connection,snapshot)));
+    let stale=false;const {room}=await mutateRoom(item.data.roomId,r=>{const host=r.members[id];if(!host?.ready||host.id!==conn.data.memberId||host.role!=='host')throw Error('invalid host');try{applyPublisherRecord(r,m.record,now())}catch(error){if(!(error instanceof PublisherStaleDecision))throw error;stale=true;return skipWrite}});
+    const snapshot=publisherSnapshot(room,now());if(stale)await send(id,{type:'publisher-stale',snapshot});else await Promise.all(Object.entries(room.members).filter(([,p])=>p.ready&&p.publisherSubscribed).map(([connection])=>send(connection,snapshot)));
    }
    else if(m.type==='signal'){if(!(item.data.profile===PROFILE_V2?exactV2(m,['type','to','data']):exact(m,['type','to','data']))||typeof m.to!=='string'||!(item.data.profile===PROFILE_V2?validSignalV2(m.data):validSignal(m.data)))throw Error('invalid signal');const target=Object.entries(item.data.members).find(([other,p])=>other!==id&&p.ready&&p.id===m.to);if(target)await send(target[0],{type:'signal',from:current.id,data:m.data});}
    else if(m.type==='head'&&current.role==='host'){if(item.data.profile===CHAT_ROOM_PROFILE)throw Error('Head prohibited');if(!exact(m,['type','head']))throw Error('invalid head');const head=item.data.profile===PROFILE_V2?validateHeadV2(m.head,item.data.roomId,item.data.sourceKey):validateHead(m.head,item.data.roomId);const {room,result}=await mutateRoom(item.data.roomId,r=>{if(!r.members[id]?.ready||r.members[id].id!==conn.data.memberId||r.members[id].role!=='host'||r.epochId&&r.epochId!==head.epochId)throw Error('invalid head');if(r.profile===PROFILE_V2){if(!shouldAcceptHeadV2(head,r.head))return skipWrite;validateHeadTransitionV2(head,r.head);validateWelcomeCapacityV2(head,r.roomId,r.sourceKey,r.expiresAtMs,iceServers);}else if(head.sequence<=r.lastHeadSequence)return false;r.head=head;r.epochId=head.epochId;r.lastHeadSequence=head.sequence;return true;});if(result)await broadcast(room,{type:'head',head},id);}

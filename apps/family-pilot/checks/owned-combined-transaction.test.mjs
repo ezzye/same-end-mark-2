@@ -97,3 +97,32 @@ test('failed receipt write failure blocks the second actual measurement',async()
  const {publishPendingReceipt}=await import('./owned-persist-observation.mjs');let calls=0;const fs={open:async()=>{throw Error('disk failure')},rm:async()=>{}};
  const x=knownExitOptions({readCombined:async()=>{calls++;throw knownExitError()},writeReceipt:(data,signal)=>publishPendingReceipt({receipt:'/receipt',temp:'/temp',data,signal,fs})});x.audit.passed=false;await assert.rejects(commitCombinedTransaction(x.args),/disk failure/);assert.equal(calls,1);assert.equal(x.commits.length,0)
 });
+
+function addedMembership(){const e=make();const added={...child,pid:12,ppid:10,startSec:22};e.after.records.push(added);return e}
+function stableAdded(){const e=addedMembership();const added=e.after.records[2];e.before.records.push({...added});for(const k of ['setA','setB'])e.memory[k].processes.push(row(added));return e}
+test('owned addition records complete unaccepted pair before one fresh pair',async()=>{
+ let calls=0;const x=transaction({checkChangedObservation:policy,readCombined:async()=>{calls++;if(calls===1)return addedMembership();assert.equal(x.writes[0].measurementCommit.status,'failed-attempt-recorded');return stableAdded()}});
+ const v=await commitCombinedTransaction(x.args);assert.equal(calls,2);assert.equal(x.commits.length,1);assert.equal(v.reacquisition.unknownInterval,true);assert.equal(v.reacquisition.difference.added[0].pid,12);assert.equal(v.reacquisition.observation.rows.length,2);assert.equal(policy(v),null);assert.equal(memoryAnomalyEvidence(v,{uid:501}).membershipReacquisition.unknownInterval,true);
+});
+test('changed pair guard and ambiguous identity failures never trigger retry',async()=>{
+ const changes=[e=>e.memory.setA.processes[0].ledgerChargeBytes=1001,e=>e.memory.setB.systemMemory.pressureLevel=2,e=>e.memory.setB.systemMemory.swapUsedBytes=101,e=>e.after.records[1].startSec++,e=>e.after.records[2].ppid=99,e=>e.after.records[2].uid=502,e=>e.memory.setA.processes.pop()];
+ for(const mutate of changes){let calls=0;const e=addedMembership();mutate(e);const x=transaction({checkChangedObservation:policy,readCombined:async()=>{calls++;return e}});await assert.rejects(commitCombinedTransaction(x.args));assert.equal(calls,1);assert.equal(x.commits.length,0)}
+});
+test('repeated membership churn, failed receipt, and no explicit policy fail closed',async()=>{
+ for(const mode of ['again','write','no-policy']){let calls=0;const x=transaction({...(mode==='no-policy'?{}:{checkChangedObservation:policy}),...(mode==='write'?{writeReceipt:async()=>{throw Error('disk failure')}}:{}),readCombined:async()=>{calls++;return addedMembership()}});await assert.rejects(commitCombinedTransaction(x.args));assert.equal(calls,mode==='again'?2:1);assert.equal(x.commits.length,0)}
+});
+test('changed observation pressure breach retains evidence and cannot reacquire',async()=>{
+ let calls=0;const e=addedMembership();e.memory.setB.systemMemory.pressureLevel=2;const x=transaction({checkChangedObservation:policy,readCombined:async()=>{calls++;return e}});
+ await assert.rejects(commitCombinedTransaction(x.args),error=>{const evidence=memoryAnomalyEvidence(unavailableCombinedSample(error),{uid:501});assert.equal(evidence.membershipReacquisition.observation.laterSystemMemory.pressureLevel,2);assert.equal(evidence.membershipReacquisition.unknownInterval,true);return true});assert.equal(calls,1);assert.equal(x.writes[0].measurementCommit.resourceAccepted,false);assert.equal(x.commits.length,0)
+});
+test('timeout or abort during fresh pair never commits after membership change',async()=>{
+ for(const mode of ['timeout','abort']){let calls=0;const controller=new AbortController(),gate=deferred();const x=transaction({signal:controller.signal,checkChangedObservation:policy,readCombined:async()=>{calls++;if(calls===1)return addedMembership();if(mode==='timeout')throw Object.assign(Error('timeout'),{childExit:{code:null,signal:'SIGTERM',killed:true}});await gate.promise;return stableAdded()}});const pending=commitCombinedTransaction(x.args);if(mode==='abort'){await new Promise(r=>setImmediate(r));controller.abort();gate.resolve()}await assert.rejects(pending);assert.equal(calls,2);assert.equal(x.commits.length,0);assert.equal(x.writes.length,1)}
+});
+test('repeated churn checks and reports the second complete pressure breach without a third read',async()=>{
+ let calls=0,checked=0;const x=transaction({checkChangedObservation:v=>{checked++;return policy(v)},readCombined:async()=>{calls++;if(calls===1)return addedMembership();const e=stableAdded();e.after.records.push({...child,pid:13,ppid:10,startSec:23});e.memory.setB.systemMemory.pressureLevel=2;return e}});
+ await assert.rejects(commitCombinedTransaction(x.args),error=>{assert.match(error.message,/resource guard/);const d=memoryAnomalyEvidence(unavailableCombinedSample(error),{uid:501});assert.equal(d.membershipReacquisition.followingObservation.observation.laterSystemMemory.pressureLevel,2);return true});assert.equal(calls,2);assert.equal(checked,2);assert.equal(x.writes.length,2);assert.equal(x.writes[1].reacquisitions.length,2);assert.equal(x.commits.length,0);
+});
+test('failed first changed receipt keeps unaccepted observation in failure diagnostics',async()=>{
+ let calls=0;const x=transaction({checkChangedObservation:policy,readCombined:async()=>{calls++;return addedMembership()},writeReceipt:async()=>{throw Error('disk failure')}});
+ await assert.rejects(commitCombinedTransaction(x.args),error=>{const d=memoryAnomalyEvidence(unavailableCombinedSample(error),{uid:501});assert.equal(d.membershipReacquisition.observation.ledgerChargeSumBytes,200);return true});assert.equal(calls,1);assert.equal(x.commits.length,0);
+});

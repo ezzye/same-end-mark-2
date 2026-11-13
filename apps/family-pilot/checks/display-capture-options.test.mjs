@@ -19,6 +19,6 @@ test('fresh options request local suppression while retaining capture settings',
 test('every actual app capture call uses the shared options with its original frame rate',async()=>{
  const source=await readFile('src/app.ts','utf8'),file=ts.createSourceFile('app.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS),calls=[];
  function visit(node){if(ts.isCallExpression(node)&&node.expression.getText(file)==='navigator.mediaDevices.getDisplayMedia')calls.push(node);ts.forEachChild(node,visit)}visit(file);
- assert.equal(calls.length,5);
- assert.deepEqual(calls.map(c=>c.arguments.map(a=>a.getText(file)).join(',')),['displayCaptureOptions(30)','displayCaptureOptions(15)','displayCaptureOptions(30)','displayCaptureOptions(30)','displayCaptureOptions(15)']);
+ assert.equal(calls.length,6);
+ assert.deepEqual(calls.map(c=>c.arguments.map(a=>a.getText(file)).join(',')),['displayCaptureOptions(30)','displayCaptureOptions(15)','displayCaptureOptions(15)','displayCaptureOptions(30)','displayCaptureOptions(30)','displayCaptureOptions(15)']);
 });

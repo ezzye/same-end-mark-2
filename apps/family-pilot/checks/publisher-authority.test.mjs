@@ -49,3 +49,20 @@ test('owner signing aborts if membership, owner, peer or sync changes during asy
  const {publisherSnapshot}=await import('../infra/publisher-registry.mjs');
  for(const changed of ['member','owner','peer','sync','expiry']){const f=setup(),t=f.now(),member=digest('r'.repeat(43)),source=pair(),room={roomId:'room',sourceKey:f.owner.publicKey,expiresAtMs:t+300000,members:{p:{id:'peer',role:'viewer',ready:true,sessionHash:member}},membershipRevision:1};let wall=t,mono=0,owner=true,peer=true,release,submitted=0;const c=createPublisherRegistry({roomId:room.roomId,ownerKey:room.sourceKey,roomExpiresAtMs:room.expiresAtMs,now:()=>wall,monotonic:()=>mono,isPeerCurrent:()=>peer});sync(c,publisherSnapshot(room,t));const waiting=new Promise(r=>release=r);const operation=c.submitOwnerRecord({member,sourceKey:source.publicKey,action:'grant',durationMs:120000,ownerGeneration:1,isOwnerCurrent:()=>owner,targetPeerId:'peer',targetPeerGeneration:1,sign:async data=>{await waiting;return sign(null,data,f.owner.privateKey).toString('base64url')},submit:()=>submitted++});if(changed==='member')c.membershipChanged(2);if(changed==='owner')owner=false;if(changed==='peer')peer=false;if(changed==='sync'){wall++;mono++;sync(c,publisherSnapshot(room,t+1))}if(changed==='expiry'){wall+=25000;mono+=25000}release();await assert.rejects(operation,/changed while signing/,changed);assert.equal(submitted,0,changed)}
 });
+
+test('a valid stale owner decision returns the current snapshot without disconnecting',async()=>{
+ const f=setup(),r=await f.create(),session='s'.repeat(43),source=pair();
+ await f.join(r,'host',r.hostToken);await f.join(r,'viewer',r.viewerToken,session);
+ await f.socket('host',{type:'publisher-sync'});
+ const grant=f.record(r,session,source.publicKey,1);
+ assert.equal((await f.socket('host',{type:'publisher-authority',record:grant})).statusCode,200);
+ assert.equal((await f.socket('host',{type:'publisher-authority',record:grant})).statusCode,200);
+ const stale=f.last('host','publisher-stale');assert.equal(stale.snapshot.records[0].generation,1);
+ assert.equal((await f.socket('host',{type:'ping'})).statusCode,200);
+ const renew=f.record(r,session,source.publicKey,2);await f.close('viewer');
+ assert.equal((await f.socket('host',{type:'publisher-authority',record:renew})).statusCode,200);
+ assert.equal(f.last('host','publisher-stale').snapshot.active.length,0);
+ assert.equal((await f.socket('host',{type:'ping'})).statusCode,200);
+ const forged={...grant,signature:pair().publicKey};
+ assert.equal((await f.socket('host',{type:'publisher-authority',record:forged})).statusCode,403);
+});

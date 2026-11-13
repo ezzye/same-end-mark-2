@@ -28,12 +28,13 @@ export function createResourceBrowserLauncher({launch=launchOwnedBrowser,createS
   const optionsFor=()=>({ledgerMaxBytes:policy.ledgerMaxBytes,swapGrowthMaxBytes:policy.swapGrowthMaxBytes,preflight:resources.preflight});
   const systemCheck=s=>systemMemoryFailure(s,{baseline:resources.preflight,swapGrowthMaxBytes:policy.swapGrowthMaxBytes})||runBaseline.system(s);
   const pairedCheck=(v)=>pairedMemoryFailure(v,optionsFor())||runBaseline.paired(v,optionsFor());
+  const checkChangedObservation=v=>{const raw=memoryAnomalyEvidence(v,{stage:'changed-census',reason:'unaccepted observation before reacquisition',uid:process.getuid()});return !pairedEvidenceComplete(raw)?'paired resource evidence incomplete or exceeds bound':pairedCheck(v)};
   const track=p=>{nativeInFlight=p.then(()=>{},()=>{});return p};
   const persist=async()=>{const temp=sidecar+'.'+randomUUID()+'.tmp';let f;try{f=await open(temp,'wx',0o600);await f.writeFile(JSON.stringify(resources,null,2)+'\n');await f.sync();await f.close();f=undefined;await rename(temp,sidecar)}finally{if(f)await f.close().catch(()=>{});await unlink(temp).catch(()=>{})}};
   function stop(why){if(resources.stop)return;resources.stop={reason:why,atMs:Date.now()};resources.status='stopping';if(ticker)clearInterval(ticker);if(owned)queueMicrotask(()=>{void close().catch(()=>{})})}
   async function sample(value){
    try{
-    if(value===undefined)value=await limit(track(sampler.sample(owned)),7000);
+    if(value===undefined)value=await limit(track(sampler.sample(owned,{checkChangedObservation})),7000);
     if(resources.samples.length>=policy.maxSamples){stop('resource sample limit reached');return}
     const raw=memoryAnomalyEvidence(value,{stage:'runtime',reason:'paired observation',uid:process.getuid()});resources.samples.push(raw);
     const why=!pairedEvidenceComplete(raw)?'paired resource evidence incomplete or exceeds bound':pairedCheck(value);if(why)stop(why);
@@ -67,7 +68,7 @@ export function createResourceBrowserLauncher({launch=launchOwnedBrowser,createS
    resources.provenance=sampler.provenance();resources.preflight=await limit(sampler.system(),6000);
    const beforeFailure=systemCheck(resources.preflight)||systemCheck(resources.preflight?.laterSample);if(beforeFailure)throw Error(beforeFailure);
    const pendingBrowser=launch({...options,runtimeAsyncCensus:true});try{owned=await limit(pendingBrowser,limits.launch??45000)}catch(e){lateBrowser=pendingBrowser.then(x=>x.close()).catch(()=>null);throw e}
-   const pendingAdmission=admit({sample:()=>track(sampler.sample(owned)),system:()=>track(sampler.system()),evidence:v=>memoryAnomalyEvidence(v,{stage:'admission',reason:'startup admission',uid:process.getuid()}),checkSystem:v=>systemCheck(v)||systemCheck(v?.laterSample),checkChanged:(v,s)=>changedCensusFailure(v,s,optionsFor())||(runBaseline.value&&changedCensusFailure(v,s,{...optionsFor(),preflight:runBaseline.value})),checkValue:(v,s)=>!pairedEvidenceComplete(s)?'paired resource evidence incomplete or exceeds bound':pairedCheck(v)});
+   const pendingAdmission=admit({sample:()=>track(sampler.sample(owned,{checkChangedObservation})),system:()=>track(sampler.system()),evidence:v=>memoryAnomalyEvidence(v,{stage:'admission',reason:'startup admission',uid:process.getuid()}),checkSystem:v=>systemCheck(v)||systemCheck(v?.laterSample),checkChanged:(v,s)=>changedCensusFailure(v,s,optionsFor())||(runBaseline.value&&changedCensusFailure(v,s,{...optionsFor(),preflight:runBaseline.value})),checkValue:(v,s)=>!pairedEvidenceComplete(s)?'paired resource evidence incomplete or exceeds bound':pairedCheck(v)});
    const admission=await limit(pendingAdmission,6000),{value,...evidence}=admission;resources.admission=evidence;if(!admission.accepted)throw Error('startup admission: '+admission.reason);
    await sample(value);if(resources.stop)throw Error(resources.stop.reason);
    resources.status='monitoring';ticker=setInterval(schedule,intervalMs);
