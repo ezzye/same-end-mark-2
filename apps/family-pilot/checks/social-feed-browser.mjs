@@ -207,11 +207,12 @@ window.__socialDiskProof=async parent=>{
  await playPost(viewer,switchCard.clipId,'audio');
  stage='reader-draft-and-video-arrival';
  await viewer.fill('#chat-text','Draft kept while another post arrives');
- await viewer.locator('li[data-entry-type="clip"]').last().scrollIntoViewIfNeeded();await viewer.mouse.wheel(0,-250);
+ await viewer.locator('li[data-entry-type="clip"]').last().scrollIntoViewIfNeeded();await viewer.mouse.wheel(0,-250);await viewer.waitForTimeout(250);
  const anchorBefore=await viewer.evaluate(id=>{const e=[...document.querySelectorAll('li[data-entry-type="clip"]')].find(x=>x.dataset.clipId===id);return e?.getBoundingClientRect().top},textCard.clipId);
  let videoCard;const arrival=await passiveCheckpoint(viewer,'video parent arrival while reading',async()=>{videoCard=await actualPost(host,viewer,inputObjects,captions.video);await requirePost(viewer,videoCard.clipId,'text',captions.video)},800);
  assert.equal(arrival.after.draft,'Draft kept while another post arrives');await passiveCheckpoint(viewer,'draft screenshot',()=>screenshot(viewer,'draft'),200);
  const anchorAfter=await viewer.evaluate(id=>{const e=[...document.querySelectorAll('li[data-entry-type="clip"]')].find(x=>x.dataset.clipId===id);return e?.getBoundingClientRect().top},textCard.clipId);
+ result.evidence.readingAnchor={before:anchorBefore,after:anchorAfter,delta:anchorAfter-anchorBefore};
  assert(Number.isFinite(anchorBefore)&&Number.isFinite(anchorAfter)&&Math.abs(anchorAfter-anchorBefore)<=24,'new post must preserve reading anchor');
  assert(await viewer.locator('#timeline-latest').isVisible(),'new posts control must be visible while reading earlier items');
  const latest=await passiveCheckpoint(viewer,'back to latest',async()=>{await viewer.click('#timeline-latest')},700);assert.equal(latest.after.draft,'Draft kept while another post arrives','draft must survive back to latest');assert(latest.after.scrollY<latest.before.scrollY,'back to latest must move toward newer posts');mark('draftAnchorAndNewPostsControl');
