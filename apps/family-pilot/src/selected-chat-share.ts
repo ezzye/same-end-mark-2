@@ -16,7 +16,7 @@ export function createSelectedChatShare(options: {
   title.textContent = "Share your post";
   const note = document.createElement("p");
   note.textContent =
-    "Only your own words are included. Add context so they make sense outside this room.";
+    "Only your own post text is included. Add context so it makes sense outside this room; a public room link is added when available.";
   const label = document.createElement("label");
   label.textContent = "Caption";
   const input = document.createElement("textarea");

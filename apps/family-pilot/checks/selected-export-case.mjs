@@ -5,9 +5,28 @@ import {observation, passiveCheckpoint, playPost} from './social-feed-journey-ob
 // Generated, source-signed media over the ordinary peer link. Native sharing
 // and clipboard are browser handoff stubs; downloaded bytes are actually read.
 export async function runSelectedExportCase({host, viewer, invite, inputObjects,
-  sourcePlayable, actualPost, prepareVideo, pause, wait, screenshot, hash, result}) {
+  sourcePlayable, audioBytes, imageBytes, actualPost, asset, requirePost, prepareVideo, pause, wait, screenshot, hash, result}) {
   const caption = 'Generated test: moving colours and a steady tone. 球⚽';
   const card = await actualPost(host, viewer, inputObjects, caption);
+  // First make an image-only post representation, then audio, before the video
+  // is fetched. Each default follows the format actually visible in the feed.
+  const imageCard = await asset(host, viewer, card, 'image', imageBytes);
+  await requirePost(viewer, card.clipId, 'image', caption);
+  const initialRow = viewer.locator(`li[data-clip-id="${card.clipId}"]`);
+  const initialDialog = viewer.locator('dialog.selected-share[open]');
+  await passiveCheckpoint(viewer, 'image default before video retrieval', async () => {
+    await initialRow.locator('[data-action="share-clip"]').click();
+    assert.match(await initialDialog.locator('[data-share-representation] option:checked').textContent(), /^Image at /);
+    await initialDialog.getByRole('button', {name:'Close', exact:true}).click();
+  }, 200);
+  const audioCard = await asset(host, viewer, card, 'audio', audioBytes);
+  await requirePost(viewer, card.clipId, 'audio', caption);
+  await passiveCheckpoint(viewer, 'audio default before video retrieval', async () => {
+    await initialRow.locator('[data-action="share-clip"]').click();
+    assert.equal(await initialDialog.locator('[data-share-representation] option:checked').textContent(), 'Audio excerpt');
+    await initialDialog.getByRole('button', {name:'Close', exact:true}).click();
+  }, 200);
+  result.checks.displayedFormatDefaults = true;
   await prepareVideo(viewer, card.clipId);
   await wait(viewer, id => [...document.querySelectorAll('li[data-entry-type="clip"]')]
     .some(row => row.dataset.clipId === id && row.dataset.postFormat === 'video'), card.clipId, 45000);
@@ -47,7 +66,7 @@ export async function runSelectedExportCase({host, viewer, invite, inputObjects,
   await passiveCheckpoint(viewer, 'denied source permission', async () => {
     assert.equal(await host.locator('#clip-export-opt-in').isChecked(), false);
     await row.locator('[data-action="share-clip"]').click();
-    await button('Prepare selected clip').click();
+    await button('Prepare selected media').click();
     await wait(viewer, () => document.querySelector('dialog.selected-share[open] [role="status"]')
       ?.textContent.includes('Permission was not received'), undefined, 10000);
     assert.equal(await button('Download media').isVisible(), false);
@@ -66,7 +85,7 @@ export async function runSelectedExportCase({host, viewer, invite, inputObjects,
     === 'Room listing saved. People can request an invitation.');
   await host.locator('#clip-export-opt-in').check();
   await passiveCheckpoint(viewer, 'prepare and download selected video', async () => {
-    await button('Prepare selected clip').click();
+    await button('Prepare selected media').click();
     await prepared();
     assert.equal(await button('Share file').isVisible(), false, 'unsupported native share stays hidden');
     await wait(viewer, () => {
@@ -110,7 +129,7 @@ export async function runSelectedExportCase({host, viewer, invite, inputObjects,
     await viewer.evaluate(() => Object.defineProperty(navigator, 'canShare', {
       configurable: true, value: data => data.files?.length === 1
     }));
-    await button('Prepare selected clip').click(); await prepared();
+    await button('Prepare selected media').click(); await prepared();
     await button('Share file').click();
     await wait(viewer, () => window.__exportHandoff.files.length === 1);
     const payload = await viewer.evaluate(() => window.__exportHandoff.files[0]);
@@ -144,15 +163,90 @@ export async function runSelectedExportCase({host, viewer, invite, inputObjects,
   result.evidence.explicitPreview = {oneActivatedPlay: true, muted: true, pausedAfter: true};
   result.checks.exportPreviewExplicitOnly = true;
 
+  // The earlier video lease is not authority for its derived representations.
+  // Observe signed responses on the viewer's peer channel and compare exact
+  // post/hash bindings before reading each downloaded and native-shared file.
+  const imageId = imageCard.version === 'semk2-clip-still/2'
+    ? `extra:${imageCard.clipId}:${imageCard.atMs}:${imageCard.imageDescriptor.sha256}` : imageCard.clipId;
+  const videoGrants = await viewer.evaluate(() => window.__socialWire.cards
+    .filter(c => c.type === 'export-permission-grant'));
+  assert(videoGrants.some(g => g.postId === card.clipId && g.sha256 === card.manifest.sha256 && g.signature));
+  for (const [kind, label, mime, name, bytes, postId, digest] of [
+    ['audio','Audio excerpt','audio/mp4','same-end-audio.m4a',audioBytes,card.clipId,audioCard.audioDescriptor.sha256],
+    ['image',`Image at ${(imageCard.atMs/1000).toFixed(1)}s`,'image/jpeg','same-end-image.jpg',imageBytes,imageId,imageCard.imageDescriptor.sha256],
+  ]) {
+    await passiveCheckpoint(viewer, `${kind} selection and verified preparation`, async () => {
+      await dialog.locator('[data-share-representation]').selectOption({label});
+      assert.equal(await button('Download media').isVisible(), false, 'video preparation must not carry over');
+      const prior = await viewer.evaluate(() => window.__socialWire.cards.filter(c => c.type === 'export-permission-grant').length);
+      assert(!(await viewer.evaluate(({postId,digest}) => window.__socialWire.cards.some(c => c.type === 'export-permission-grant' && c.postId === postId && c.sha256 === digest),{postId,digest})), 'a video grant must not grant this representation');
+      await button('Prepare selected media').click(); await prepared();
+      await wait(viewer, ({prior,postId,digest}) => {
+        const grants=window.__socialWire.cards.filter(c => c.type === 'export-permission-grant');
+        return grants.length>prior && grants.some(c=>c.postId===postId && c.sha256===digest && !!c.signature);
+      }, {prior,postId,digest}, 10000);
+      if (kind === 'image') {
+        await wait(viewer, () => {const img=document.querySelector('dialog.selected-share[open] img');return img && !img.hidden && img.complete && img.naturalWidth>0});
+        const previewHash = await dialog.locator('img').evaluate(async img => {
+          const data=await (await fetch(img.src)).arrayBuffer();
+          return [...new Uint8Array(await crypto.subtle.digest('SHA-256',data))].map(v=>v.toString(16).padStart(2,'0')).join('');
+        });
+        assert.equal(previewHash, digest, 'preview must show the selected signed JPEG');
+      } else {
+        assert.match(await dialog.innerText(), /not qualified as an X attachment/);
+        assert.equal(await button('Play muted preview').isVisible(), false);
+      }
+      await screenshot(viewer, `export-${kind}`);
+      const event=viewer.waitForEvent('download',{timeout:10000});
+      await button('Download media').click();
+      const download=await event;assert.equal(download.suggestedFilename(),name);
+      const stream=await download.createReadStream();assert(stream);
+      const chunks=[];for await(const chunk of stream)chunks.push(chunk);
+      const data=Buffer.concat(chunks);assert.equal(hash(data),hash(bytes));assert.equal(hash(data),digest);
+      const beforeFiles=await viewer.evaluate(()=>window.__exportHandoff.files.length);
+      await button('Share file').click();
+      await wait(viewer, count=>window.__exportHandoff.files.length>count,beforeFiles);
+      const handoff=await viewer.evaluate(()=>window.__exportHandoff.files.at(-1));
+      assert.equal(handoff.sha256,digest);assert.equal(handoff.type,mime);assert.equal(handoff.name,name);
+      await viewer.evaluate(()=>{window.__exportHandoff.copyMode='denied'});
+      await button('Copy caption').click();
+      await wait(viewer,()=>document.querySelector('dialog.selected-share[open] [role="status"]')?.textContent.includes('Select and copy the full prepared caption'));
+      assert.equal(await dialog.locator('[data-share-caption]').textContent(),handoff.text);
+      assert.match(handoff.text,/Source: clip supplied by the room sharer/);
+      await viewer.evaluate(()=>{window.__exportHandoff.copyMode='success'});
+      result.evidence[`${kind}SelectedDownload`]={sha256:digest,bytes:data.length,mime,exactSelectedFile:true,signedDistinctGrant:true,manualFullCaptionFallback:true};
+    }, 200);
+    if (kind === 'audio') {
+      await passiveCheckpoint(viewer, 'audio grant expiry', async () => {
+        await wait(viewer,()=>document.querySelector('dialog.selected-share[open] [role="status"]')?.textContent.includes('Permission or preparation expired'),undefined,38000);
+        assert.equal(await button('Download media').isVisible(),false);
+        assert.equal(await dialog.locator('[data-share-caption]').isVisible(),false);
+      }, 200);
+      result.checks.representationExpiry = true;
+    }
+  }
+  const peerProof = await viewer.evaluate(() => ({requests:window.__socialWire.requests,overflow:window.__socialWire.overflow}));
+  assert.equal(peerProof.overflow,false,'bounded peer observation must not overflow');
+  for (const descriptor of [audioCard.audioDescriptor,imageCard.imageDescriptor])
+    assert(peerProof.requests.some(r => r.op === 'OPEN' && r.hash === descriptor.infoHash), 'asset must arrive over the ordinary peer reader');
+  result.evidence.representationPeerDelivery = {audioInfoHash:audioCard.audioDescriptor.infoHash,imageInfoHash:imageCard.imageDescriptor.infoHash,observedPeerOpen:true};
+  result.checks.audioAndImageExactExport = true;
+  result.checks.representationSpecificGrants = true;
+  // Restore a fresh video preparation so withdrawal tests a live permission.
+  await dialog.locator('[data-share-representation]').selectOption({label:'Video excerpt'});
+  await button('Prepare selected media').click();await prepared();
+
   await passiveCheckpoint(viewer, 'withdrawal blocks prepared handoff', async () => {
     const revokes = await viewer.evaluate(() => window.__socialWire.cards
       .filter(card => card.type === 'export-permission-revoke').length);
     await host.locator('#clip-export-opt-in').uncheck();
     await wait(viewer, count => window.__socialWire.cards
       .filter(card => card.type === 'export-permission-revoke').length > count, revokes, 10000);
-    await button('Share file').click();
-    assert.equal(await viewer.evaluate(() => window.__exportHandoff.files.length), 1);
+    const before = await viewer.evaluate(() => window.__exportHandoff.files.length);
+    if (await button('Share file').isVisible()) await button('Share file').click();
+    assert.equal(await viewer.evaluate(() => window.__exportHandoff.files.length), before);
     assert.equal(await button('Download media').isVisible(), false);
+    assert.equal(await dialog.locator('[data-share-caption]').isVisible(), false, 'withdrawal must clear the manual fallback');
     await button('Close').click();
     await row.locator('[data-action="share-clip"]').click();
     assert.equal(await dialog.locator('textarea').inputValue(), caption);

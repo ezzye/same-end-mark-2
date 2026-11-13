@@ -1,0 +1,170 @@
+import { verifyObjectBytes } from "./object-integrity";
+import { validateClipCard, type ClipCard } from "./clip-contract";
+import {
+  validateClipAudioAssetCard,
+  type ClipAudioAssetCard,
+} from "./clip-audio-asset-contract";
+import {
+  stillId,
+  validateClipStillCard,
+  type ClipStillCard,
+} from "./clip-still-contract";
+import type { ExportBinding } from "./export-permission-room";
+
+export type ExportKind = "video" | "audio" | "image";
+export type ExportRepresentation = {
+  kind: ExportKind;
+  id: string;
+  binding: ExportBinding;
+  parent: ClipCard;
+  asset?: ClipAudioAssetCard | ClipStillCard;
+  expiresAtMs: number;
+  label: string;
+  mime: string;
+  filename: string;
+  durationMs?: number;
+};
+type Context = {
+  room: () => { roomId: string; sourceKey: string } | undefined;
+  parent: (id: string) => ClipCard | undefined;
+  audio: (id: string) => ClipAudioAssetCard | undefined;
+  images: () => ClipStillCard[];
+  videoAvailable: (id: string) => boolean;
+  audioAvailable: (id: string) => boolean;
+  imageAvailable: (id: string) => boolean;
+  readVideo: (id: string, signal: AbortSignal) => Promise<Uint8Array[]>;
+  readAudio: (id: string, signal: AbortSignal) => Promise<Uint8Array>;
+  readImage: (id: string, signal: AbortSignal) => Promise<Uint8Array>;
+};
+
+/** Explicit identity, authorisation scope and verified reader for each format. */
+export function createSelectedRepresentations(ctx: Context) {
+  function list(parent: ClipCard): ExportRepresentation[] {
+    const room = ctx.room();
+    if (!room || ctx.parent(parent.clipId) !== parent) return [];
+    try {
+      validateClipCard(parent, room.roomId, room.sourceKey);
+    } catch {
+      return [];
+    }
+    const sourceKey = parent.sourceKey,
+      result: ExportRepresentation[] = [];
+    if (ctx.videoAvailable(parent.clipId))
+      result.push({
+        kind: "video",
+        id: parent.clipId,
+        binding: {
+          sourceKey,
+          postId: parent.clipId,
+          sha256: parent.manifest.sha256,
+        },
+        parent,
+        expiresAtMs: parent.expiresAtMs,
+        label: "Video excerpt",
+        mime: "video/mp4",
+        filename: "same-end-clip.mp4",
+        durationMs: parent.durationMs,
+      });
+    const audio = ctx.audio(parent.clipId);
+    if (audio && ctx.audioAvailable(parent.clipId))
+      try {
+        validateClipAudioAssetCard(audio, room.roomId, room.sourceKey, parent);
+        result.push({
+          kind: "audio",
+          id: parent.clipId,
+          binding: {
+            sourceKey,
+            postId: parent.clipId,
+            sha256: audio.audioDescriptor.sha256,
+          },
+          parent,
+          asset: audio,
+          expiresAtMs: audio.expiresAtMs,
+          label: "Audio excerpt",
+          mime: "audio/mp4",
+          filename: "same-end-audio.m4a",
+          durationMs: audio.durationMs,
+        });
+      } catch {}
+    for (const image of ctx.images()) {
+      if (image.clipId !== parent.clipId) continue;
+      const id = stillId(image);
+      if (!ctx.imageAvailable(id)) continue;
+      try {
+        validateClipStillCard(image, room.roomId, room.sourceKey, parent);
+        result.push({
+          kind: "image",
+          id,
+          binding: {
+            sourceKey,
+            postId: id,
+            sha256: image.imageDescriptor.sha256,
+          },
+          parent,
+          asset: image,
+          expiresAtMs: image.expiresAtMs,
+          label: `Image at ${(image.atMs / 1000).toFixed(1)}s`,
+          mime: "image/jpeg",
+          filename: "same-end-image.jpg",
+        });
+      } catch {}
+    }
+    return result;
+  }
+  function current(r: ExportRepresentation): boolean {
+    return list(r.parent).some(
+      (candidate) =>
+        candidate.kind === r.kind &&
+        candidate.id === r.id &&
+        candidate.binding.sha256 === r.binding.sha256 &&
+        candidate.asset === r.asset &&
+        candidate.expiresAtMs === r.expiresAtMs,
+    );
+  }
+  async function read(
+    r: ExportRepresentation,
+    signal: AbortSignal,
+  ): Promise<Uint8Array[]> {
+    if (!current(r) || signal.aborted)
+      throw Error("Selected representation unavailable");
+    const parts =
+      r.kind === "video"
+        ? await ctx.readVideo(r.id, signal)
+        : [
+            r.kind === "audio"
+              ? await ctx.readAudio(r.id, signal)
+              : await ctx.readImage(r.id, signal),
+          ];
+    if (r.kind !== "video") {
+      const descriptor =
+        r.kind === "audio"
+          ? (r.asset as ClipAudioAssetCard).audioDescriptor
+          : (r.asset as ClipStillCard).imageDescriptor;
+      if (
+        parts.length !== 1 ||
+        !(await verifyObjectBytes(parts[0], descriptor))
+      )
+        throw Error("Selected representation integrity failed");
+    }
+    if (!current(r) || signal.aborted)
+      throw Error("Selected representation changed");
+    return parts;
+  }
+  function resolvePublished(binding: ExportBinding): boolean {
+    const room = ctx.room();
+    if (!room || room.sourceKey !== binding.sourceKey) return false;
+    const parentId = binding.postId.startsWith("extra:")
+      ? binding.postId.split(":")[1]
+      : binding.postId;
+    const parent = ctx.parent(parentId);
+    return (
+      !!parent &&
+      list(parent).some(
+        (r) =>
+          r.binding.postId === binding.postId &&
+          r.binding.sha256 === binding.sha256,
+      )
+    );
+  }
+  return { list, current, read, resolvePublished };
+}

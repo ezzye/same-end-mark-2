@@ -2,23 +2,37 @@ import { safeOutboundCaption } from "./outbound-safe";
 import twitterText from "twitter-text";
 import { publicRoomLink } from "./public-room-link";
 import type { ClipCard } from "./clip-contract";
+import type {
+  ExportKind,
+  ExportRepresentation,
+} from "./selected-representations";
 
 /** Exports only the exact signed clip selected by the user. Authority and byte
  * verification are supplied by the source-grant manager and clip room. */
 export function createSelectedMediaShare(options: {
-  current: (card: ClipCard) => boolean;
-  authorized: (card: ClipCard) => boolean;
-  request: (card: ClipCard) => boolean;
-  read: (card: ClipCard, signal: AbortSignal) => Promise<Uint8Array[]>;
-  listed: (roomId: string) => Promise<boolean>;
+  list: (card: ClipCard) => ExportRepresentation[];
+  current: (rep: ExportRepresentation) => boolean;
+  authorized: (rep: ExportRepresentation) => boolean;
+  request: (rep: ExportRepresentation) => boolean;
+  read: (
+    rep: ExportRepresentation,
+    signal: AbortSignal,
+  ) => Promise<Uint8Array[]>;
+  listed: (roomId: string, signal: AbortSignal) => Promise<boolean>;
 }) {
   const dialog = document.createElement("dialog");
   dialog.className = "selected-share";
   const title = document.createElement("h2");
-  title.textContent = "Share video excerpt";
+  title.textContent = "Share selected media";
   const note = document.createElement("p");
   note.textContent =
-    "This shares the original video excerpt for this post. The source author controls outward sharing. A handoff does not mean it was posted.";
+    "Choose a representation from this post. The source author controls outward sharing. A handoff does not mean it was posted.";
+  const selectionLabel = document.createElement("label");
+  selectionLabel.textContent = "Media";
+  const selection = document.createElement("select");
+  selection.dataset.shareRepresentation = "";
+  selectionLabel.append(selection);
+  const formatNote = document.createElement("p");
   const label = document.createElement("label");
   label.textContent = "Caption";
   const input = document.createElement("textarea");
@@ -37,6 +51,11 @@ export function createSelectedMediaShare(options: {
   preview.addEventListener("volumechange", () => {
     if (!preview.muted) preview.muted = true;
   });
+  const image = document.createElement("img");
+  image.hidden = true;
+  image.alt = "Selected image preview";
+  image.style.maxWidth = "100%";
+  image.style.maxHeight = "240px";
   const view = document.createElement("button");
   view.type = "button";
   view.textContent = "Play muted preview";
@@ -75,7 +94,7 @@ export function createSelectedMediaShare(options: {
     native = document.createElement("button"),
     close = document.createElement("button");
   for (const b of [prepare, download, copy, native, close]) b.type = "button";
-  prepare.textContent = "Prepare selected clip";
+  prepare.textContent = "Prepare selected media";
   download.textContent = "Download media";
   copy.textContent = "Copy caption";
   native.textContent = "Share file";
@@ -83,9 +102,12 @@ export function createSelectedMediaShare(options: {
   dialog.append(
     title,
     note,
+    selectionLabel,
+    formatNote,
     label,
     attribution,
     preview,
+    image,
     view,
     details,
     fullCaption,
@@ -100,19 +122,26 @@ export function createSelectedMediaShare(options: {
   document.body.append(dialog);
   let previewUrl = "",
     draftRoom = "";
-  let selected: ClipCard | undefined,
+  let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+  let selected: ExportRepresentation | undefined,
+    choices: ExportRepresentation[] = [],
     run = 0,
     abort: AbortController | undefined,
+    pendingAuthority:
+      | { rep: ExportRepresentation; operation: AbortController }
+      | undefined,
     prepared:
-      | { card: ClipCard; file: File; text: string; at: number }
+      | { rep: ExportRepresentation; file: File; text: string; at: number }
       | undefined;
   const drafts = new Map<string, string>();
 
-  const valid = (card: ClipCard) =>
-    options.current(card) &&
-    options.authorized(card) &&
-    card.expiresAtMs > Date.now();
+  const valid = (rep: ExportRepresentation) =>
+    options.current(rep) &&
+    options.authorized(rep) &&
+    rep.expiresAtMs > Date.now();
   const clear = () => {
+    if (expiryTimer !== undefined) clearTimeout(expiryTimer);
+    expiryTimer = undefined;
     if (previewUrl) {
       URL.revokeObjectURL(previewUrl);
       previewUrl = "";
@@ -120,6 +149,8 @@ export function createSelectedMediaShare(options: {
     preview.pause();
     preview.removeAttribute("src");
     preview.hidden = true;
+    image.removeAttribute("src");
+    image.hidden = true;
     view.hidden = true;
     view.textContent = "Play muted preview";
     details.textContent = "";
@@ -129,14 +160,19 @@ export function createSelectedMediaShare(options: {
     download.hidden = copy.hidden = native.hidden = true;
   };
   const update = () => {
-    if (selected) drafts.set(selected.clipId, input.value);
+    if (selected) drafts.set(selected.parent.clipId, input.value);
     const result = twitterText.parseTweet(
       input.value + "\n\n" + attribution.textContent,
     );
     fit.textContent = `X: ${result.weightedLength}/280 weighted characters before any public link${result.valid ? "" : " — edit to fit"}`;
     clear();
   };
-  input.addEventListener("input", update);
+  input.addEventListener("input", () => {
+    run++;
+    abort?.abort();
+    status.textContent = "";
+    update();
+  });
   close.onclick = () => dialog.close();
   dialog.addEventListener("close", () => {
     run++;
@@ -150,8 +186,8 @@ export function createSelectedMediaShare(options: {
     if (
       !p ||
       !selected ||
-      p.card !== selected ||
-      !valid(p.card) ||
+      p.rep !== selected ||
+      !valid(p.rep) ||
       Date.now() - p.at > 30000
     ) {
       clear();
@@ -161,10 +197,20 @@ export function createSelectedMediaShare(options: {
     return p;
   };
 
+  const watchAuthority = () => {
+    if (!prepared) return;
+    if (!valid(prepared.rep) || Date.now() - prepared.at > 30000) {
+      clear();
+      status.textContent = "Permission or preparation expired. Prepare again.";
+      return;
+    }
+    expiryTimer = setTimeout(watchAuthority, 1000);
+  };
+
   prepare.onclick = () => {
-    const card = selected;
-    if (!card || !options.current(card)) {
-      status.textContent = "This clip is no longer available.";
+    const rep = selected;
+    if (!rep || !options.current(rep)) {
+      status.textContent = "This media is no longer available.";
       return;
     }
     const text = input.value.trim();
@@ -176,12 +222,13 @@ export function createSelectedMediaShare(options: {
     const generation = ++run;
     abort?.abort();
     abort = new AbortController();
+    const operation = abort;
     clear();
-    status.textContent = "Preparing verified clip…";
+    status.textContent = "Preparing verified media…";
     void (async () => {
       try {
-        if (!options.authorized(card)) {
-          if (!options.request(card)) {
+        if (!options.authorized(rep)) {
+          if (!options.request(rep)) {
             status.textContent =
               "Permission could not be requested. Check the source author’s sharing setting and connection.";
             return;
@@ -190,59 +237,116 @@ export function createSelectedMediaShare(options: {
           const until = Date.now() + 5000;
           while (
             generation === run &&
-            options.current(card) &&
-            !options.authorized(card) &&
+            options.current(rep) &&
+            !options.authorized(rep) &&
             Date.now() < until
           )
             await new Promise((resolve) => setTimeout(resolve, 100));
           if (generation !== run) return;
-          if (!valid(card)) {
+          if (!valid(rep)) {
             status.textContent =
               "Permission was not received. The source author may need to enable outside sharing.";
             return;
           }
         }
-        status.textContent = "Preparing verified clip…";
-        const parts = await options.read(card, abort!.signal);
-        if (generation !== run || !valid(card) || input.value.trim() !== text)
-          return;
-        let listed = false;
+        status.textContent = "Preparing verified media…";
+        pendingAuthority = { rep, operation };
+        // The source grant can expire or be withdrawn during a peer fetch or
+        // directory request. Fence both even when a dependency never settles.
+        const deadline = Date.now() + 30000;
+        let guard: ReturnType<typeof setTimeout> | undefined;
+        const checkAuthority = () => {
+          if (operation.signal.aborted) return;
+          if (!valid(rep) || Date.now() >= deadline) {
+            operation.abort();
+            return;
+          }
+          guard = setTimeout(checkAuthority, 250);
+        };
+        const bounded = <T>(promise: Promise<T>): Promise<T> =>
+          new Promise((resolve, reject) => {
+            const cancelled = () =>
+              reject(new DOMException("Preparation cancelled", "AbortError"));
+            if (operation.signal.aborted) {
+              cancelled();
+              return;
+            }
+            operation.signal.addEventListener("abort", cancelled, {
+              once: true,
+            });
+            promise.then(
+              (value) => {
+                operation.signal.removeEventListener("abort", cancelled);
+                resolve(value);
+              },
+              (error) => {
+                operation.signal.removeEventListener("abort", cancelled);
+                reject(error);
+              },
+            );
+          });
+        checkAuthority();
         try {
-          listed = await options.listed(card.roomId);
-        } catch {}
-        if (generation !== run || !valid(card) || input.value.trim() !== text)
-          return;
-        const caption = `${text}\n\n${attribution.textContent}${listed ? "\n\nJoin our private watchalong: " + publicRoomLink(card.roomId) : ""}`;
-        const result = twitterText.parseTweet(caption);
-        fit.textContent = `X: ${result.weightedLength}/280 weighted characters${result.valid ? "" : " — edit to fit"}`;
-        const file = new File(parts as BlobPart[], "same-end-clip.mp4", {
-          type: "video/mp4",
-        });
-        prepared = { card, file, text: caption, at: Date.now() };
-        fullCaption.textContent = caption;
-        fullCaption.hidden = false;
-        previewUrl = URL.createObjectURL(file);
-        preview.src = previewUrl;
-        preview.hidden = false;
-        view.hidden = false;
-        details.textContent = `Video excerpt · ${(card.durationMs / 1000).toFixed(1)} seconds · ${(file.size / 1048576).toFixed(1)} MB`;
-        download.hidden = copy.hidden = false;
-        try {
-          native.hidden = !(
-            typeof navigator.share === "function" &&
-            typeof navigator.canShare === "function" &&
-            navigator.canShare({ files: [file] })
-          );
-        } catch {
-          native.hidden = true;
+          if (operation.signal.aborted)
+            throw new DOMException("Preparation cancelled", "AbortError");
+          const parts = await bounded(options.read(rep, operation.signal));
+          if (generation !== run || !valid(rep) || input.value.trim() !== text)
+            return;
+          let listed = false;
+          try {
+            listed = await bounded(
+              options.listed(rep.parent.roomId, operation.signal),
+            );
+          } catch (error) {
+            if (operation.signal.aborted) throw error;
+          }
+          if (generation !== run || !valid(rep) || input.value.trim() !== text)
+            return;
+          const caption = `${text}\n\n${attribution.textContent}${listed ? "\n\nJoin our private watchalong: " + publicRoomLink(rep.parent.roomId) : ""}`;
+          const result = twitterText.parseTweet(caption);
+          fit.textContent = `X: ${result.weightedLength}/280 weighted characters${result.valid ? "" : " — edit to fit"}`;
+          const file = new File(parts as BlobPart[], rep.filename, {
+            type: rep.mime,
+          });
+          prepared = { rep, file, text: caption, at: Date.now() };
+          fullCaption.textContent = caption;
+          fullCaption.hidden = false;
+          previewUrl = URL.createObjectURL(file);
+          if (rep.kind === "video") {
+            preview.src = previewUrl;
+            preview.hidden = false;
+            view.hidden = false;
+          } else if (rep.kind === "image") {
+            image.src = previewUrl;
+            image.hidden = false;
+          }
+          details.textContent = `${rep.label}${rep.durationMs ? ` · ${(rep.durationMs / 1000).toFixed(1)} seconds` : ""} · ${(file.size / 1048576).toFixed(1)} MB`;
+          download.hidden = copy.hidden = false;
+          try {
+            native.hidden = !(
+              typeof navigator.share === "function" &&
+              typeof navigator.canShare === "function" &&
+              navigator.canShare({ files: [file] })
+            );
+          } catch {
+            native.hidden = true;
+          }
+          status.textContent = listed
+            ? "Media and public request link prepared."
+            : "Media prepared. No confirmed public room link is available.";
+          watchAuthority();
+        } finally {
+          if (guard !== undefined) clearTimeout(guard);
+          if (pendingAuthority?.operation === operation)
+            pendingAuthority = undefined;
         }
-        status.textContent = listed
-          ? "Clip and public request link prepared."
-          : "Clip prepared. No confirmed public room link is available.";
       } catch {
-        if (generation === run)
-          status.textContent =
-            "Could not prepare this verified clip. Try again when it is available.";
+        if (generation === run) {
+          clear();
+          status.textContent = operation.signal.aborted
+            ? "Permission expired or preparation timed out. Prepare again."
+            : "Could not prepare this verified media. Try again when it is available.";
+        }
       }
     })();
   };
@@ -266,7 +370,8 @@ export function createSelectedMediaShare(options: {
         if (prepared === p) status.textContent = "Caption copied.";
       } catch {
         if (prepared === p)
-          status.textContent = "Could not copy. Select and copy the full prepared caption.";
+          status.textContent =
+            "Could not copy. Select and copy the full prepared caption.";
       }
     })();
   };
@@ -290,23 +395,77 @@ export function createSelectedMediaShare(options: {
       status.textContent = "Sharing is unavailable on this device.";
     }
   };
+  function choose() {
+    run++;
+    abort?.abort();
+    selected =
+      selection.value === "" ? undefined : choices[Number(selection.value)];
+    clear();
+    formatNote.textContent = !selected
+      ? choices.length
+        ? "The displayed media is no longer available. Choose another representation."
+        : "No verified or reported media copy is currently available."
+      : selected.kind === "audio"
+        ? "Audio can be downloaded or shared generally; it is not qualified as an X attachment."
+        : selected.kind === "video"
+          ? "This is the original video excerpt."
+          : "This is the selected JPEG image.";
+    prepare.disabled = !selected;
+    status.textContent = "";
+  }
+  selection.addEventListener("change", choose);
   clear();
   return {
-    open(card: ClipCard) {
+    open(card: ClipCard, preferred?: ExportKind, preferredImageId?: string) {
       if (draftRoom !== card.roomId) {
         drafts.clear();
         draftRoom = card.roomId;
       }
       if (drafts.size >= 200 && !drafts.has(card.clipId))
         drafts.delete(drafts.keys().next().value!);
-      run++;
-      abort?.abort();
-      selected = card;
+      choices = options.list(card);
+      const placeholder = document.createElement("option");
+      placeholder.value = "";
+      placeholder.textContent = "Choose media";
+      placeholder.disabled = true;
+      selection.replaceChildren(
+        placeholder,
+        ...choices.map((rep, index) => {
+          const option = document.createElement("option");
+          option.value = String(index);
+          option.textContent = rep.label;
+          return option;
+        }),
+      );
+      const chosen = choices.findIndex(
+        (rep) =>
+          rep.kind === preferred &&
+          (rep.kind !== "image" ||
+            !preferredImageId ||
+            rep.id === preferredImageId),
+      );
+      selection.value =
+        chosen >= 0
+          ? String(chosen)
+          : preferred
+            ? ""
+            : choices.length
+              ? "0"
+              : "";
       input.value = drafts.get(card.clipId) ?? card.caption;
-      status.textContent = "";
+      choose();
       update();
       if (!dialog.open) dialog.showModal();
       input.focus();
+    },
+    authorityChanged() {
+      if (pendingAuthority && !valid(pendingAuthority.rep))
+        pendingAuthority.operation.abort();
+      if (prepared && !valid(prepared.rep)) {
+        clear();
+        status.textContent =
+          "Permission or preparation expired. Prepare again.";
+      }
     },
     close() {
       if (dialog.open) dialog.close();
