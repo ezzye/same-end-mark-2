@@ -61,3 +61,5 @@ Review actual delivered material with a separate [stream Editor](card-stream-edi
 ## First implementation slice
 
 First reconcile this contract and deliver one complete peer-fed four-format click-only journey using existing components. Next qualify durable recovery and the versioned post record, then concurrent authorised sharers and the full declared experience. This ordering does not remove later requirements. Earlier continuous-source archives, saved audio returns and live-video promotion are optional historical capabilities, not blockers to this version unless a fault also prevents the new feed or its required recovery.
+
+The [13 November first-journey report](social-feed-first-journey-20261113.md) records the initial passing local synthetic journey, retained failures, Editor findings and exact limits. It does not close any of the seven full acceptance groups or establish a deployment.
