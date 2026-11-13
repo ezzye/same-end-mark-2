@@ -319,7 +319,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const words=!!description?.signature&&!!description.text.trim()&&description.clipId===card.clipId&&description.roomId===card.roomId&&description.sourceKey===card.sourceKey&&description.manifestSha256===card.manifest?.sha256&&description.durationMs===card.durationMs&&description.evidence.length>0;
     const sound=audioOptions?.audioState(card.clipId);
     const chip=(kind:'words'|'picture'|'sound'|'video',value:'here'|'reported'|'waiting',text:string)=>{const node=row.chips[kind];node.dataset.state=value;node.hidden=!!mediaUsability;setText(node,text)};
-    chip('words',words?'here':'waiting',words?'Words · sampled AI text here':'Words · no sampled text yet');
+    chip('words',words||socialFeed&&!!card.caption.trim()?'here':'waiting',words?'Words · sampled AI text here':socialFeed&&card.caption.trim()?'Words · sharer caption':'Words · no sampled text yet');
     chip('picture',momentPicture?.local?'here':momentPicture?.reported?'reported':'waiting',momentPicture?.local?'Picture · copy here':momentPicture?.reported?'Picture · copy reported':'Picture · not here yet');
     chip('sound',sound?.local?'here':sound?.available?'reported':'waiting',sound?.local?'Sound · copy here':sound?.available?'Sound · copy reported':'Sound · not here yet');
     chip('video',local?'here':available?'reported':'waiting',local?'Video · copy here':available?'Video · copy reported':'Video · not here yet');
@@ -337,6 +337,8 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       const body=row.media.parentElement;if(body&&row.buttons.play.parentElement!==body)body.append(row.buttons.play,row.audioButton,row.pictureButton);
       const activeAudio=!!sound?.selected,visual=!!poster?.url&&row.picture.complete&&row.picture.naturalWidth>0;
       const kind=activeAudio?'audio':local?'video':sound?.local?'audio':visual?'image':'text';
+      row.figure.hidden=!visual;
+      if(title===card.caption)setText(row.label,kind==='video'?'Shared video':kind==='audio'?'Shared audio':kind==='image'?'Shared image':'Shared post');
       row.element.dataset.postFormat=kind;row.element.dataset.readiness=kind==='video'||kind==='audio'?'verified-copy; playback readiness checked on play':kind==='image'?'image loaded':'text';
       const badge=row.element.querySelector?.('.card-kind');if(badge)setText(badge as HTMLElement,kind==='video'?'Video':kind==='audio'?'Audio':kind==='image'?'Image':'Post');
       row.buttons.play.hidden=kind!=='video';row.audioButton.hidden=kind!=='audio';row.pictureButton.hidden=kind!=='image';
