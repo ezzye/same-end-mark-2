@@ -640,3 +640,12 @@ test('delayed AI commentary shows the signed source offsets separately from arri
  const f=viewFixture(),m=createRoomTimeline(),entry={id:'comment-1',text:'A pass was described.',model:'deepseek-flash',revision:0,edited:false,withdrawn:false,evidence:[{transcript:{startMs:12000,endMs:18500},quote:'a pass'}]};
  m.addCommentary(entry);f.view.render(m.reconcile([],[],[],[entry]));const row=rowOf(f.container,'commentary');assert(row);assert(find(row,n=>typeof n.textContent==='string'&&n.textContent.includes('Source offsets 12.0–18.5s (may restart)')));assert(find(row,n=>typeof n.textContent==='string'&&n.textContent.includes('Arrived')));
 });
+
+test('restored member text does not split a pending correction passage or lose its source wording',()=>{
+ const f=viewFixture(),m=createRoomTimeline(),message={...text('restored','Earlier room message'),author:'peer',arrivedAtMs:1000};
+ const heading=transcript('heading',110000,117000,{text:'[ Silence ] Correction to the earlier description.'}),statement=transcript('statement',120000,124000,{text:'It was a pass, not a shot.'});
+ m.addTranscript(heading);m.restoreText(message);m.addTranscript(statement);
+ const items=m.reconcile([message],[],[heading,statement]);f.view.render(items);
+ assert.equal(items.filter(x=>x.type==='text').length,1);const passages=items.filter(x=>x.type==='transcript');assert.equal(passages.length,1);assert.deepEqual(passages[0].value.members.map(x=>x.text),[heading.text,statement.text]);
+ const visible=f.container.children.find(x=>x.dataset.entryType==='transcript'&&!x.hidden);assert(visible);assert.match(visible.children[1].children[0].textContent,/Correction to the earlier description\. It was a pass, not a shot\./);
+});
