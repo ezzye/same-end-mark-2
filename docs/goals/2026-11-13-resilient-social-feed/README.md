@@ -2,7 +2,7 @@
 
 The owner assigned the original social-feed goal and later supplied a compact X-style feed reference with an explicit request to steer the active implementation agent toward automatic standalone posts and supporter recruitment. The later steering below refines that active goal. These documents and the illustrative prototype are not proof that the final app implements or qualifies it. Preserve existing implementation progress and scoped evidence.
 
-- [Current supporter-feed steering](supporter-feed-steering.txt) - six post families, automatic content quality, compact UI, deliberate outward sharing and the safe request-to-join journey.
+- [Current supporter-feed steering](supporter-feed-steering.txt) - six post families, DeepSeek-led editorial quality, tracker-coordinated P2P churn resilience, compact UI, deliberate outward sharing and the safe request-to-join journey.
 - [Interactive supporter-feed design](supporter-feed-preview.html) - offline fictional reference; try local chat/replies, filters, media disclosures, share preview and join preview. No actual P2P media or social posting occurs.
 - [Original HTML brief and illustrative posts](same-end-mk2-social-feed-brief.html) - download the file and open it locally; Save HTML and Share file include a download fallback.
 - [Original plain-text brief](same-end-mk2-social-feed-brief.txt) - the same substantive brief in a readable text format.
