@@ -1,5 +1,7 @@
 # Two-publisher video slice — local implementation under review
 
+Current evidence: the later [integrated results](supporter-integration-results-20261113.md) qualify scoped additional-source image/audio and current-build video/departure cases. The chronological implementation and prepared-only statements below describe their earlier checkpoints; they are not the latest test status. Additional-source transcripts, AI and outward export remain open.
+
 The room owner keeps the existing capture path. A member may request sharing; the owner must approve a coordinator-committed, owner-signed grant before that member can choose a browser tab. The member uses an independently generated source key and the existing automatic finite-video capture and peer object transport. The additional source is labelled with a short member identifier; its descriptors are not treated as owner-authored. A publisher grant is not outward-sharing permission.
 
 The additional path is video-first: recorded video can include audio selected in the browser picker. It does **not** currently create a separate audio post, still image, transcript or AI description for the additional publisher. Outside sharing of that publisher's post is unavailable. The legacy owner's existing formats and export-permission path are separate. SF01 and SF05 remain open.

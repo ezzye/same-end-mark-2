@@ -1,5 +1,7 @@
 # Commentary backlog recovery: local implementation slice
 
+The later [integrated results](supporter-integration-results-20261113.md) record native7's technical request-recovery pass with actual DeepSeek and a separate editorial failure. Native6 remains failed; technical recovery does not qualify the delivered stream's content quality.
+
 The native6 run failed: after a deliberately failed commentary request for an older three-frame passage, later correction text was queued and no subsequent actual provider request or peer AI post was recorded. The local regression reproduces the observed source offsets and scheduling pattern; it does not establish the cause of every native failure or provide a successful native/provider result.
 
 A selected signed passage remains queued while in flight. A failed or timed-out request returns that exact passage to a single retry at the existing shared cadence, even if no new transcript arrives. A second failure supersedes that AI job, makes the existing omission warning visible and permits later windows to advance. A valid empty model response completes the job without implying a post. Existing total request, shared slot, six-frame, 25-second, 48-frame and ten-minute bounds remain in force; retries spend real request allowance and may delay later work by one cadence. Source reset, revision and opt-out fence old work and callbacks.
