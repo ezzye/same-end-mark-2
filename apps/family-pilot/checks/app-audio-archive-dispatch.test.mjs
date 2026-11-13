@@ -68,15 +68,16 @@ test('actual chat dispatch delivers proof and verified objects become a later su
 test('valid early capability is buffered until the shared store and transport are ready',async()=>{const early={replayed:false},p=pair({early});p.transports.get(bob).announce(alice);await tick();assert.ok(early.cap);p.transports.get(alice).announce(bob);early.replayed=true;p.transports.get(alice).receiveChat(bob,early.cap);await tick();assert.equal((await p.transports.get(alice).discover(bob)).items.length,1);for(const t of p.transports.values())t.close()});
 
 
-test('verified receiver objects recover matching proof through actual paired transport when hints are missed',async()=>{
+test('receiver objects queued before transport binds recover together from one signed proof',async()=>{
  const p=pair(),receiver=p.stores.get(alice),saved=[];receiver.currentGeneration=async()=>0;receiver.close=async()=>{};receiver.commitVerifiedRecordAndRefs=async(_,proof,objects)=>{assert.equal(await a.archiveRecordDigest(proof),digest);saved.push(...objects);return 'committed'};
  const statuses=[],controller=a.createRoomAudioArchive({scope:{roomId,sourceKey},expiresAtMs,current:()=>true,onStatus:x=>statuses.push(x),onProof:()=>{},storeFactory:async()=>receiver});
- let alive=true;const demand=a.createArchiveProofDemand({current:()=>alive,transport:()=>p.transports.get(alice),peers:()=>[bob],accept:proof=>controller.acceptProof(proof)});
+ let alive=true,bound=false,coverageCalls=0,proofCalls=0;const actual=p.transports.get(alice),tracked={coverage:(...args)=>{coverageCalls++;return actual.coverage(...args)},getProof:(...args)=>{proofCalls++;return actual.getProof(...args)}};const demand=a.createArchiveProofDemand({current:()=>alive,transport:()=>bound?tracked:undefined,peers:()=>[bob],accept:proof=>controller.acceptProof(proof)});
  try{await controller.ready();await ready(p);
   for(const object of [{descriptor:descriptors.init,bytes:initBytes},{descriptor:descriptors.media,bytes:mediaBytes}]){
    assert.equal(controller.acceptVerifiedObject({group,map,descriptor:object.descriptor,copyBytes:()=>object.bytes.slice()}),'queued');demand.request(group,object.descriptor.sequence);
   }
+  await new Promise(r=>setTimeout(r,300));assert.equal(saved.length,0);bound=true;
   for(let n=0;n<200&&saved.length<2;n++)await new Promise(r=>setTimeout(r,20));
-  assert.equal(saved.length,2);assert.equal(statuses.some(s=>s.gap),false);
+  assert.equal(saved.length,2);await new Promise(r=>setTimeout(r,300));assert.equal(coverageCalls,1);assert.equal(proofCalls,1);assert.equal(statuses.some(s=>s.gap),false);
  }finally{alive=false;demand.close();await controller.close();for(const t of p.transports.values())t.close()}
 });

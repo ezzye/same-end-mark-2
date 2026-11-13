@@ -417,6 +417,7 @@ function archiveStartNetwork(welcome:any,generation:number,socket:WebSocket,newR
  }
  archiveBoot=newRole==='viewer'&&!retainedAudio;
  const controller=archiveController!,scope=archiveScope!,storePromise=archiveStore!;
+ archiveProofDemand=createArchiveProofDemand({current:()=>archiveSession===network&&archiveController===controller&&archiveScope===scope&&network.currentForNetwork()&&scope.current(),transport:()=>archiveTransport,peers:()=>[...archiveChat.keys()],accept:proof=>{controller.acceptProof(proof)}});
   void (async()=>{
    const ready=await controller.ready();
    if(archiveController!==controller||archiveSession!==network)return;
@@ -425,7 +426,6 @@ function archiveStartNetwork(welcome:any,generation:number,socket:WebSocket,newR
     if(archiveController!==controller||archiveSession!==network||!network.currentForNetwork())return;
     const transport=createAudioArchiveTransport({session:network,store,deletionGeneration,sharedSender,iceServers:welcome.iceServers,sendChat:(peer,raw,current)=>activeEngine()?.sendChat(peer,raw,current)??false,onProofHint:(peer,hint)=>archiveProofHint(transport,controller,peer,hint.proofDigest)});
     archiveTransport=transport;
-    archiveProofDemand=createArchiveProofDemand({current:()=>archiveTransport===transport&&archiveController===controller&&network.currentForNetwork(),transport:()=>archiveTransport,peers:()=>[...archiveChat.keys()],accept:proof=>{controller.acceptProof(proof)}});
     for(const [id,binding] of archiveChat)if(binding.current()){transport.announce(id);const cap=archiveCaps.get(id);if(cap)transport.receiveChat(id,cap)}
     archiveCaps.clear();
    }

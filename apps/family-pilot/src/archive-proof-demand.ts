@@ -18,7 +18,14 @@ export function createArchiveProofDemand(options:{current:()=>boolean;transport:
      const item=page.items.find(item=>item.kind==='media'&&(job.sequence===0||item.sequence===job.sequence));
      if(!item)continue;
      const proof=await transport.getProof(peer,item.proofDigest);if(!current()||job.expires<=Date.now())break;
-     if(proof.type==='same-end-audio-archive'&&(job.sequence===0||proof.media[0][0]===job.sequence)&&proof.group.recordingId===job.group.recordingId&&proof.group.epochId===job.group.epochId&&proof.group.profile===job.group.profile){options.accept(proof);jobs.delete(key);break}
+     if(proof.type==='same-end-audio-archive'&&(job.sequence===0||proof.media[0][0]===job.sequence)&&proof.group.recordingId===job.group.recordingId&&proof.group.epochId===job.group.epochId&&proof.group.profile===job.group.profile){
+      options.accept(proof);
+      // One signed media record proves both its init and its media object.
+      for(const [pendingKey,pending] of jobs){
+       if(pending.group.recordingId===proof.group.recordingId&&pending.group.epochId===proof.group.epochId&&pending.group.profile===proof.group.profile&&(pending.sequence===0||pending.sequence===proof.media[0][0]))jobs.delete(pendingKey);
+      }
+      break
+     }
     }catch{/* A later attempt can use the same bounded admission. */}
    }
   }finally{
