@@ -326,6 +326,9 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     chip('video',local?'here':available?'reported':'waiting',local?'Video · copy here':available?'Video · copy reported':'Video · not here yet');
     row.replay.hidden=!canCorrect()||!replayAction;row.replay.setAttribute('aria-disabled',String(!state(card.clipId).replayAllowed||!local&&!available));
     row.element.dataset.local=String(local);
+    // Peer retrieval is admitted separately. A verified local poster must
+    // decode even while its figure is hidden; lazy decoding would deadlock.
+    row.picture.loading=socialFeed?'eager':'lazy';
     row.pictureButton.hidden=!picture;row.pictureButton.setAttribute('aria-disabled',String(!picture?.available||picture.busy||!!picture.url));row.pictureButton.setAttribute('aria-label',`Show picture: ${clipMomentReference(card)}`);const poster=state(card.clipId).poster||(picture?.url?{url:picture.url,width:picture.width||0,height:picture.height||0}:undefined);renderVideoPoster(row.picture,poster,`Picture from clip: ${clipMomentReference(card)}`);
     const fallback=displayClipCaption(card.caption),context=clipContextNote(card);
     setText(row.description,description?`AI from sampled audio: ${description.text} · May be wrong; does not verify visible action.`:fallback===card.caption?'':fallback);setText(row.sample,description?`Sampled audio ${description.evidence.map(p=>`${(p.transcript.sampleStartMs/1000).toFixed(1)}–${(p.transcript.sampleEndMs/1000).toFixed(1)}s`).join(', ')} · This does not describe the whole clip.`:'');

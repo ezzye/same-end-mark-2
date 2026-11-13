@@ -269,7 +269,12 @@ window.__socialDiskProof=async parent=>{
  result.evidence.receipts=[textCard,imageCard,audioCard,switchCard,videoCard].map(privateReceipt);result.evidence.image={parent:imageCard.clipId,sha256:imageAsset.imageDescriptor.sha256,infoHash:imageAsset.imageDescriptor.infoHash};
  result.evidence.positions={audioBeforeSwitch:audioPosition,audioAfterSwitch:resumedAudio.time,audioPause:audioPause.second.media.find(x=>x.id==='clip-audio-player').time,videoPause:videoPause.second.media.find(x=>x.id==='clip-player').time};
  assert.equal(result.diagnostics.length,0,'unexpected HTTP request or page error');
-}catch(e){if(viewer&&!viewer.isClosed())try{result.failureObservation=await cleanupBounded(observation(viewer),3000)}catch{}result.failure={stage,name:['AssertionError','Error','TimeoutError','TypeError','AbortError'].includes(e?.name)?e.name:'Other',message:String(e?.message||'failure').split(/[\r\n]/,1)[0].replace(/(?:https?|wss?):\/\/\S+/g,'[URL]').replace(/[A-Za-z0-9_-]{43,}/g,'[redacted]').slice(0,200)};process.exitCode=1}
+}catch(e){if(viewer&&!viewer.isClosed())try{result.failureObservation=await cleanupBounded(observation(viewer),3000)}catch{}result.failure={stage,name:['AssertionError','Error','TimeoutError','TypeError','AbortError'].includes(e?.name)?e.name:'Other',message:String(e?.message||'failure').split(/[\r\n]/,1)[0].replace(/(?:https?|wss?):\/\/\S+/g,'[URL]').replace(/[A-Za-z0-9_-]{43,}/g,'[redacted]').slice(0,200)};
+ try{if(viewer&&!viewer.isClosed()){
+  result.evidence.failureViewer=await bounded(observation(viewer),5000);
+  result.evidence.failureImages=await bounded(viewer.evaluate(()=>[...document.querySelectorAll('li[data-entry-type=clip]')].slice(0,64).map(row=>{const image=row.querySelector('img'),src=image?.getAttribute('src')||'';return {post:row.dataset.clipId,format:row.dataset.postFormat,sourceKind:src.startsWith('blob:')?'blob':src.startsWith('data:')?'data':src?'other':'none',loading:image?.loading,complete:image?.complete,width:image?.naturalWidth,figureHidden:row.querySelector('figure')?.hidden}})),5000);
+ }}catch{}
+ process.exitCode=1}
 finally{
  if(timer)clearTimeout(timer);
  const closed=await Promise.allSettled(contexts.map(c=>cleanupBounded(c.close(),12000)));const contextsClosed=closed.every(x=>x.status==='fulfilled');
