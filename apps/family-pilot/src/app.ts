@@ -1404,7 +1404,8 @@ $('stream-sound-choice-jump').onclick=()=>{
  const panel=$('programme-source-choice'),button=$<HTMLButtonElement>('programme-source-switch');
  if(panel.classList.contains('hidden')||button.disabled)return;
  panel.scrollIntoView({block:'center',behavior:'instant'});
- correctReadableScroll($('session-panel'),button);
+ // Keep the skip warning and its action together above floating stream controls.
+ correctReadableScroll($('session-panel'),$('programme-source-choice-action'));
  button.focus({preventScroll:true});
 };
 for(const id of ['video-back-live','audio-back-live'])$(id).onclick=backToProgrammeLive;

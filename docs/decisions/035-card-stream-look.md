@@ -235,3 +235,24 @@ HTML. OS-native file sharing was not tested.
 These are scoped presentation/capture releases. Human listening, physical
 silence, actual public-room delivery on family devices, complete-event
 endurance, engagement and owner acceptance remain open.
+
+### 13 November 2026: make the shared-sound choice easy to find
+
+The owner reported that choosing **Follow current shared sound** restored
+audio on a phone, but the control was difficult to see. That report does not
+pin the browser or release and does not establish automatic startup recovery.
+The existing released panel already has solid, contrasting colours.
+
+The choice now has a labelled **Shared sound options** heading and a distinct,
+full-width primary action. The skip warning stays immediately above that
+action and remains in its accessible description. The existing attention
+button reveals the warning and action together, then focuses the action;
+revealing the choice does not confirm it. Offering a choice does not move
+focus. Confirmation, paused intent, the global sound preference and all media
+transport policies are unchanged.
+
+`checks/sound-choice-layout-browser.mjs` exercises the shipped markup, styles
+and actual reveal handler at phone, short landscape and desktop sizes. Its
+synthetic offered state checks contrast, target size, keyboard activation,+visible warning and action, toolbar overlap and disabled-state behaviour.
+It is a presentation check, separate from actual source recovery, screen-reader
+testing, physical-device listening and full-event acceptance.
