@@ -1,6 +1,5 @@
 import { safeOutboundCaption } from "./outbound-safe";
 import twitterText from "twitter-text";
-import { publicRoomLink } from "./public-room-link";
 import type { ClipCard } from "./clip-contract";
 import type {
   ExportKind,
@@ -18,7 +17,7 @@ export function createSelectedMediaShare(options: {
     rep: ExportRepresentation,
     signal: AbortSignal,
   ) => Promise<Uint8Array[]>;
-  listed: (roomId: string, signal: AbortSignal) => Promise<boolean>;
+  link: (roomId: string, signal: AbortSignal, parent: ClipCard) => Promise<string>;
 }) {
   const dialog = document.createElement("dialog");
   dialog.className = "selected-share";
@@ -304,17 +303,9 @@ export function createSelectedMediaShare(options: {
           const parts = await bounded(options.read(rep, operation.signal));
           if (generation !== run || !valid(rep) || input.value.trim() !== text)
             return;
-          let listed = false;
-          try {
-            listed = await bounded(
-              options.listed(rep.parent.roomId, operation.signal),
-            );
-          } catch (error) {
-            if (operation.signal.aborted) throw error;
-          }
-          if (generation !== run || !valid(rep) || input.value.trim() !== text)
-            return;
-          const caption = `${contextualCaption(rep, text)}\n\n${attribution.textContent}${listed ? "\n\nJoin our private watchalong: " + publicRoomLink(rep.parent.roomId) : ""}`;
+          const link = await bounded(options.link(rep.parent.roomId, operation.signal, rep.parent));
+          if (generation !== run || !valid(rep) || input.value.trim() !== text) return;
+          const caption = `${contextualCaption(rep, text)}\n\n${attribution.textContent}\n\nJoin our private watchalong: ${link}`;
           const result = twitterText.parseTweet(caption);
           fit.textContent = `X: ${result.weightedLength}/280 weighted characters${result.valid ? "" : " — edit to fit"}`;
           const file = new File(parts as BlobPart[], rep.filename, {
@@ -343,9 +334,7 @@ export function createSelectedMediaShare(options: {
           } catch {
             native.hidden = true;
           }
-          status.textContent = listed
-            ? "Media and public request link prepared."
-            : "Media prepared. No confirmed public room link is available.";
+          status.textContent = "Media and shareable room link prepared.";
           watchAuthority();
         } finally {
           if (guard !== undefined) clearTimeout(guard);

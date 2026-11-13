@@ -26,7 +26,9 @@ import {packAudioRenditionDescriptor, type AudioMediaTuple} from './live-audio-r
 import {deriveProgrammeAudioIntent} from './programme-audio-intent';
 import {shareTabAndCreateRoom} from './share-tab-room';
 import {mountRoomDirectory} from './room-directory';
-import {parsePublicRoomRoute} from './public-room-link';
+import {parsePublicRoomRoute,parseDirectRoomLink,directRoomLink} from './public-room-link';
+import {ownShareReference} from './shared-post-reference';
+import {directViewerSession,clearDirectViewerSession} from './direct-viewer-session';
 import {createTranscriptEventSelection} from './transcript-event-selection';
 import {createLocalEventProvenance} from './local-event-provenance';
 import {readControlOrigin,roomRequestUrl} from './control-origin';
@@ -232,6 +234,8 @@ const exportPermissions=createExportPermissionRoom();
 let selectedMediaShare:ReturnType<typeof createSelectedMediaShare>|undefined;
 const timeline=createRoomTimeline();
 const directorScroll=createDirectorScroll($('room-timeline'));
+let sharedPostInteractionVersion=0;
+for(const type of ['pointerdown','keydown','wheel','touchstart'])document.addEventListener(type,event=>{if(event.isTrusted)sharedPostInteractionVersion++},{capture:true,passive:true});
 const timelineView=createTimelineView($<HTMLOListElement>('room-timeline'),$('timeline-announcement'),$<HTMLButtonElement>('timeline-latest'),
  id=>({card:allClips().find(c=>c.clipId===stillParentId(id)),authorLabel:sourceHub?.sourceFor(id)?`Member ${sourceHub.sourceFor(id)!.member.slice(0,8)}`:undefined,momentPicture:momentPictureState(id),poster:clipPoster(id),replayAllowed:matchCurrent()&&!replayPending,available:availablePlayableClip(id),local:hasPlayableClip(id),busy:clips.busy||!!sourceHub?.busy||viewer.busy||!!clipCapture,description:clipDescriptions.get(id),picture:stills.list().some(c=>stillId(c)===id)?{...pictures.get(id),available:stills.has(id)||stills.available(id)>0,busy:pictures.busy}:undefined}),
  (id,action,presentation)=>requestTimelineClip(id,action,presentation),
@@ -1075,7 +1079,7 @@ let clipCapture:ClipCapture|undefined;
 let lastClipCount=0,storageDeleting=false,storageRetry=false;
 let storageMessage='Temporary browser copies are off. Clips use memory only.',storageClipMessage=storageMessage;
 function beginDurableViewing(until:number){
- if(durableViewing&&durableUntil===until)return;durableViewing?.close();durableUntil=until;durableAnchorTouched=false;pendingDurableAnchor=null;
+ if(durableViewing&&durableUntil===until)return;durableViewing?.close();durableUntil=until;durableAnchorTouched=timelineView.hasSharedPost()&&!timelineView.canMoveSharedPost();pendingDurableAnchor=null;
  const d=createDurableViewing({viewing:async()=>{const store=clips.viewingStore();if(!store)throw Error('Storage unavailable');return store.viewing()},saveViewing:async value=>{const store=clips.viewingStore();if(!store)throw Error('Storage unavailable');await store.saveViewing(value)}},until,{failed:()=>{if(d===durableViewing){viewingStorageFailed=true;storageController.external('Could not save viewing position or draft on this device. Changes remain in this page.',true)}},changed:(state,fields)=>{
   if(d!==durableViewing||!localSocialPlaybackCurrent())return;
   if(fields.includes('draft'))$<HTMLInputElement>('chat-text').value=state.draft;
@@ -1086,8 +1090,9 @@ function beginDurableViewing(until:number){
 }
 function tryDurableAnchor(){
  const anchor=pendingDurableAnchor;if(!anchor||durableAnchorTouched||!localSocialPlaybackCurrent())return;
+ if(timelineView.hasMatchedSharedPost()){pendingDurableAnchor=null;return}
  if(anchor.expires<=Date.now()){pendingDurableAnchor=null;return}
- if(timelineView.restoreDurableAnchor(anchor.post,anchor.asset,anchor.offset))pendingDurableAnchor=null;
+ if(timelineView.restoreDurableAnchor(anchor.post,anchor.asset,anchor.offset)){timelineView.blockSharedPostScroll();pendingDurableAnchor=null;}
 }
 function saveDurableAnchor(){
  const anchor=timelineView.durableAnchor();
@@ -1095,7 +1100,7 @@ function saveDurableAnchor(){
 }
 $<HTMLInputElement>('chat-text').addEventListener('input',event=>{durableViewing?.update('draft',(event.target as HTMLInputElement).value.slice(0,4000))});
 for(const event of ['wheel','touchstart','pointerdown','keydown'] as const)document.addEventListener(event,()=>{durableAnchorTouched=true;pendingDurableAnchor=null},{capture:true,passive:true});
-window.addEventListener('scroll',()=>{if(durableAnchorTouched)saveDurableAnchor()},{passive:true,capture:true});
+window.addEventListener('scroll',event=>{if(event.isTrusted&&timelineView.hasSharedPost()){sharedPostInteractionVersion++;durableAnchorTouched=true;pendingDurableAnchor=null}if(durableAnchorTouched)saveDurableAnchor()},{passive:true,capture:true});
 document.addEventListener('visibilitychange',()=>{if(document.hidden){saveDurableAnchor();void durableViewing?.flush()}});
 const storageController=createClipStorageDefault({enabled:()=>clips.storageEnabled(),needsRetry:()=>!clips.postStorageEnabled()||viewingStorageFailed,busy:()=>clips.busy,enable:async()=>{const d=durableViewing;if(viewingStorageFailed&&d&&clips.postStorageEnabled()){if(await d.flush())viewingStorageFailed=false;return}await clips.enableStorage();if(d&&d===durableViewing&&clips.viewingStore())await d.hydrate()},remove:async(id,key)=>{archiveNetworkClose();const old=archiveController;archiveController=undefined;archiveScope=undefined;archiveStore=undefined;archiveBoot=false;archiveMissing=false;archiveHeads.clear();const [,result]=await Promise.all([clips.deleteStorage(id,key),old?.delete()]);if(old&&result!=='deleted')throw Error('Audio deletion unavailable')},beforeRemove:()=>{durableViewing?.close();durableViewing=undefined;durableUntil=0;viewingStorageFailed=false;cancelClipOperation();clearClipPlayer()},show:view=>{storageDeleting=view.deleting;storageRetry=view.retry||viewingStorageFailed||(storagePreference.desired&&(archiveStatus?.readiness==='unavailable'||archiveMissing&&(archiveWaitReason==='unavailable'||archiveRepairState==='timed-out')));storageClipMessage=viewingStorageFailed?'Could not save viewing position or draft on this device. Changes remain in this page. Try again when storage is available.':view.message;storageMessage=storageClipMessage+archiveStorageText();const box=$<HTMLInputElement>('clip-storage-opt-in');if(box)box.checked=view.checked;renderClips()}},storagePreference);
 function activateRoomStorage(current:()=>boolean){const room=joinedRoom;if(!room)return;queueMicrotask(()=>{if(current()&&joinedRoom===room)storageController.attach({...room,current:()=>current()&&joinedRoom===room})})}
@@ -1697,7 +1702,7 @@ async function connectRoom(info:{roomId:string;token:string;sourceKey:string;pro
     headFlushing=false;if(generation!==session||joinFailed)return;
     // Only verified, supported startup heads may activate transports or fetch.
     peersEnabled=true;renderFeed();for(const p of peers.values())void linkPeer(p).catch(error=>{if(generation===session)failure(error)});
-    joined=true;joinedRoom=roomProfile===CHAT_ROOM_PROFILE?{roomId,sourceKey}:undefined;if(joinedRoom){socialPlaybackAuthority.begin(roomId,sourceKey,m.expiresAtMs);viewingRoomUntil=m.expiresAtMs;beginDurableViewing(m.expiresAtMs)}showSession();if(joinedRoom)activateRoomStorage(()=>generation===session&&ws===activeSocket&&!signal.aborted&&activeSocket.readyState===WebSocket.OPEN);if(roomProfile===CHAT_ROOM_PROFILE){disposeKeepalive=startChatKeepalive({current:()=>generation===session&&ws===activeSocket&&!signal.aborted&&activeSocket.readyState===WebSocket.OPEN,send:()=>activeSocket.send(JSON.stringify({type:'ping'})),onError:error=>{if(generation===session&&ws===activeSocket){failure(error);activeSocket.close()}}});sessionSignal.addEventListener('abort',disposeKeepalive,{once:true});}resolve();return;
+    joined=true;if(newRole==='host')void refreshDirectLinkStatus(generation,info.roomId,info.token);joinedRoom=roomProfile===CHAT_ROOM_PROFILE?{roomId,sourceKey}:undefined;if(joinedRoom){socialPlaybackAuthority.begin(roomId,sourceKey,m.expiresAtMs);viewingRoomUntil=m.expiresAtMs;beginDurableViewing(m.expiresAtMs)}showSession();if(joinedRoom)activateRoomStorage(()=>generation===session&&ws===activeSocket&&!signal.aborted&&activeSocket.readyState===WebSocket.OPEN);if(roomProfile===CHAT_ROOM_PROFILE){disposeKeepalive=startChatKeepalive({current:()=>generation===session&&ws===activeSocket&&!signal.aborted&&activeSocket.readyState===WebSocket.OPEN,send:()=>activeSocket.send(JSON.stringify({type:'ping'})),onError:error=>{if(generation===session&&ws===activeSocket){failure(error);activeSocket.close()}}});sessionSignal.addEventListener('abort',disposeKeepalive,{once:true});}resolve();return;
    }
    if(publisherControl?.receive(m))return;
    if(m.type==='peer-joined'||m.type==='peer-left'){const disposition=applyPublisherMembershipDelta(m,membershipFloor,membershipRevisions,()=>{membershipBroken=true;archiveNetworkClose()},(revision,departed)=>publisherControl?.membership(revision,departed));if(disposition==='invalid')throw new MembershipOverflowError();if(disposition==='ignore')return;}
@@ -1714,7 +1719,12 @@ async function connectRoom(info:{roomId:string;token:string;sourceKey:string;pro
  }), 'Room join').finally(()=>signal.removeEventListener('abort',abortJoin));}catch(error){
   disposeKeepalive();disposeOutgoing();const reason=signal.aborted?abortReason(signal):error;
   if(socket){socket.onopen=null;socket.onmessage=null;socket.onclose=null;socket.onerror=null;socket.close()}
-  if(reason instanceof TicketUpgradeError&&newRole==='viewer'&&!retry?.attempted&&!signal.aborted&&generation===session&&!leaving)return connectRoom(info,newRole,forwarding,signal,{attempted:true,viewerKey:joinViewerKey},preserved);
+  if(reason instanceof TicketUpgradeError&&newRole==='viewer'&&!retry?.attempted&&!signal.aborted&&generation===session&&!leaving){
+   // The next ticket can fail before it owns a socket. Detach this failed
+   // attempt so that the replacement can still clear its provisional role.
+   if(ws===socket)ws=undefined;
+   return connectRoom(info,newRole,forwarding,signal,{attempted:true,viewerKey:joinViewerKey},preserved);
+  }
   if(generation===session&&!leaving&&ws===socket){
    const sameOwnedRoom=!signal.aborted&&newRole==='viewer'&&!!preserved&&
     preserved.roomId===info.roomId&&preserved.sourceKey===info.sourceKey&&
@@ -1790,6 +1800,7 @@ async function publishObject(object:MediaInput,generation:number,signal:AbortSig
  await publishHead(false,generation,signal);
 }
 async function beginPublishing(stream:MediaStream,ownedStream:MediaStream=stream,releaseCapture=ownCaptureTracks(ownedStream),profile?:typeof INDEPENDENT_AUDIO_PROFILE,picture:PicturePreset=picturePreset(undefined)){
+ $('direct-links-status').textContent='Checking shared link settings…';
  stream=selectCaptureTracks(stream);
  const generation=session;
  let productionError:unknown;
@@ -1818,6 +1829,7 @@ async function beginPublishing(stream:MediaStream,ownedStream:MediaStream=stream
 }
 
 async function startChatRoom(){
+ $('direct-links-status').textContent='Checking shared link settings…';
  checkRoomCapabilities();
  if(config.roomChatVersion!==1||config.chatRoomProfile!==CHAT_ROOM_PROFILE)throw Error('Private chat rooms are not supported by this service.');
  lastInvitation='';viewerSessionKey='';const expected=session+1;await leave(false,true);if(session!==expected)throw new DOMException('Room cancelled','AbortError');
@@ -1933,18 +1945,21 @@ async function leave(preserveFeed=false,deleteDisk=false,keepStory=false){
  }
 }
 async function joinInvitation(invitation:string,forwarding=true,options:{recovery?:boolean;epoch?:number}={}){
+ const interactionAtEntry=sharedPostInteractionVersion;
  const url=new URL(invitation);if(url.origin!==location.origin)throw Error('Open this invitation in its original website.');
- const p=new URLSearchParams(url.hash.slice(1)),id=p.get('room'),join=p.get('join'),key=p.get('source');
- const mode=p.get('mode');if(mode!==null&&mode!==INDEPENDENT_AUDIO_PROFILE&&mode!==CHAT_ROOM_PROFILE)throw Error('This invitation uses an unsupported sound mode. Open its original app.');
+ const p=new URLSearchParams(url.hash.slice(1)),direct=parseDirectRoomLink(url.hash);let id=p.get('room'),join=p.get('join'),key=p.get('source'),mode=p.get('mode');
+ if(p.has('share')){if(!direct||url.search)throw Error('This room link is invalid');let store:Storage|undefined;try{store=sessionStorage}catch{}if(!options.recovery&&config.viewerResume)viewerSessionKey=directViewerSession(store,direct.roomId,randomKey);const {response,data}=await roomRequest('/api/directory',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'direct-resolve',roomId:direct.roomId,token:direct.capability,...(viewerSessionKey?{viewerSessionKey}:{})})},controller.signal);if(!response.ok)throw Error(data.error||'This room link is unavailable');id=direct.roomId;join=direct.capability;key=data.sourceKey;mode=data.profile||null;}
+if(mode!==null&&mode!==INDEPENDENT_AUDIO_PROFILE&&mode!==CHAT_ROOM_PROFILE)throw Error('This invitation uses an unsupported sound mode. Open its original app.');
  if(mode===CHAT_ROOM_PROFILE){checkRoomCapabilities();if(config.roomChatVersion!==1||config.chatRoomProfile!==CHAT_ROOM_PROFILE)throw Error('This private chat room is not supported by this service.');}else checkViewerCapabilities();
  if(!id||!join||!key||!/^[A-Za-z0-9_-]{43}$/.test(join)||!/^[A-Za-z0-9_-]{43}$/.test(key))throw Error('The private invitation is incomplete');
- if(!options.recovery){cancelRecovery();pictureEpisodes=0;pictureLimitNotified=false;pictureWatchdog.reset();if(!viewerSessionKey||invitation!==lastInvitation)viewerSessionKey=config.viewerResume?randomKey():'';}
- const preserve=!!role&&roomId===id&&sourceKey===key&&lastInvitation===invitation;const sameStoredRoom=joinedRoom?.roomId===id&&joinedRoom?.sourceKey===key;const freshChoices={video:$<HTMLInputElement>('join-video-auto').checked,pictures:$<HTMLInputElement>('join-pictures-auto').checked};const expected=session+1;await leave(preserve,!sameStoredRoom);if(session!==expected||(options.recovery&&options.epoch!==recoveryEpoch))throw new DOMException('Join cancelled','AbortError');lastInvitation=invitation;wantsPlay=options.recovery?recoveryIntent:true;
+ if(!options.recovery){cancelRecovery();pictureEpisodes=0;pictureLimitNotified=false;pictureWatchdog.reset();if(!viewerSessionKey||invitation!==lastInvitation){let store:Storage|undefined;try{store=sessionStorage}catch{}viewerSessionKey=config.viewerResume?(direct?directViewerSession(store,id!,randomKey):randomKey()):'';}}
+ const preserve=!!role&&roomId===id&&sourceKey===key&&lastInvitation===invitation;const sameStoredRoom=joinedRoom?.roomId===id&&joinedRoom?.sourceKey===key;const freshChoices={video:$<HTMLInputElement>('join-video-auto').checked,pictures:$<HTMLInputElement>('join-pictures-auto').checked};const expected=session+1;await leave(preserve,!sameStoredRoom);if(session!==expected||(options.recovery&&options.epoch!==recoveryEpoch))throw new DOMException('Join cancelled','AbortError');lastInvitation=invitation;wantsPlay=options.recovery?recoveryIntent:!direct;
  if(mode===CHAT_ROOM_PROFILE&&!preserve&&!options.recovery){$<HTMLInputElement>('stream-video-auto').checked=freshChoices.video;$<HTMLInputElement>('clip-pictures-auto').checked=freshChoices.pictures;}
+ if(direct&&mode===CHAT_ROOM_PROFILE&&!preserve&&!options.recovery){programme.pause();timelineView.setSharedPost(direct.post,()=>{const active=document.activeElement as HTMLElement|null;return sharedPostInteractionVersion===interactionAtEntry&&!active?.matches('input,textarea,select,[contenteditable="true"]')})}
  const preserved:PreservedRoom|undefined=preserve?{roomId:id,sourceKey:key,owner:retainedOwner,bridge:retainedAudio}:undefined;
  await connectRoom({roomId:id,token:join,sourceKey:key,profile:mode===INDEPENDENT_AUDIO_PROFILE?INDEPENDENT_AUDIO_PROFILE:mode===CHAT_ROOM_PROFILE?CHAT_ROOM_PROFILE:undefined},'viewer',forwarding,controller.signal,undefined,preserved);
  setTuneIn('off');
- if(mode===CHAT_ROOM_PROFILE&&!preserve&&!options.recovery){programme.backToLive();pictures.enableAuto(freshChoices.pictures);if(freshChoices.video)startStreamWatching();}
+ if(mode===CHAT_ROOM_PROFILE&&!preserve&&!options.recovery){if(!direct)programme.backToLive();pictures.enableAuto(freshChoices.pictures);if(freshChoices.video)startStreamWatching();}
  if(config.testMode&&roomProfile!==CHAT_ROOM_PROFILE)enableAudioMeasurement();
 }
 async function renewStoryConnection(){
@@ -2156,6 +2171,7 @@ function syncWelcomeLocation(){
  if(parsePublicRoomRoute(location.search||'',location.hash).kind!=='none')return;
  const params=new URLSearchParams(location.hash.slice(1));
  document.body?.classList?.toggle('legacy-room',params.get('legacy')==='1');
+ if(params.has('share')){if(parseDirectRoomLink(location.hash)){openInvitation(location.href);return}message('This room link is invalid.',true);return}
  if(params.has('join')){$<HTMLInputElement>('invite-input').value=location.href;if(inviteEntry.take(location.href,location.hash)){openInvitation(location.href);return}message('Your private invitation is ready. Press Join and watch.')}
 }
 // Invitation entry (ADR-042): a complete invitation opens its room straight away,
@@ -2184,9 +2200,9 @@ function openInvitation(href:string){
  invitationBeingOpened=href;
  const attempt=++inviteEntryAttempt;
  setTuneIn('joining');cancelRecovery();
- void ui(async()=>{try{await joinInvitation(href,selectedForwarding())}catch(error){if(attempt===inviteEntryAttempt)setTuneIn(error instanceof DOMException&&error.name==='AbortError'?'off':'failed');throw error}if(attempt===inviteEntryAttempt)setTuneIn(role?'off':'failed')}).then(()=>{const reason=$('message').textContent?.trim();if(attempt===inviteEntryAttempt&&inviteEntryView.state==='failed'&&!role&&reason){const explanation=reason==='Control request rejected'?'The room may have ended, or this invitation may no longer be valid.':reason+(/[.!?]$/.test(reason)?'':'.');$('tune-in-status-text').textContent=explanation+' Try again, or ask the sender for a new invitation.'}});
+ void ui(async()=>{try{await joinInvitation(href,selectedForwarding())}catch(error){if(attempt===inviteEntryAttempt)setTuneIn(error instanceof DOMException&&error.name==='AbortError'?'off':'failed');throw error}if(attempt===inviteEntryAttempt)setTuneIn(role?'off':'failed')}).then(()=>{const reason=$('message').textContent?.trim();if(attempt===inviteEntryAttempt&&inviteEntryView.state==='failed'&&!role&&reason){const explanation=reason==='Control request rejected'?'The room may have ended, or this invitation may no longer be valid.':reason+(/[.!?]$/.test(reason)?'':'.');$('tune-in-status-text').textContent=reason.startsWith('This room is full.')?reason:explanation+(parseDirectRoomLink(new URL(href).hash)?' Try again, or ask the sender for a current room link.':' Try again, or ask the sender for a new invitation.')}});
 }
-$('tune-in-retry').onclick=()=>{const href=invitationBeingOpened;if(!href||!isCompleteInvitation(new URL(href).hash))return;openInvitation(href)};
+$('tune-in-retry').onclick=()=>{const href=invitationBeingOpened;if(!href||!(isCompleteInvitation(new URL(href).hash)||parseDirectRoomLink(new URL(href).hash)))return;openInvitation(href)};
 // Membership and connected peer links, not a claim about route type or delivery.
 function renderBroadcast(connected:number){
  const swarm=$('swarm');swarm.classList.toggle('hidden',!role||roomProfile!==CHAT_ROOM_PROFILE);
@@ -2218,7 +2234,7 @@ $('join').onclick=()=>{
 $('copy').onclick=()=>void ui(async()=>{await navigator.clipboard.writeText(lastInvitation);message('Invitation copied. Send it privately to your family.')});
 $('stop').onclick=()=>{cancelRecovery();void ui(stopPublishing)};
 $('chat-send').onclick=()=>{const input=$<HTMLInputElement>('chat-text');if(role&&feed.send($<HTMLInputElement>('chat-name').value,input.value,[...chatReady].filter(id=>peers.has(id)),role,undefined,selfId)){input.value='';durableViewing?.update('draft','');}else $('chat-status').textContent='Message not sent. Check the connection and message length, then try again.'};
-$('leave').onclick=()=>{inviteEntryAttempt++;invitationBeingOpened='';cancelRecovery();viewerSessionKey='';lastInvitation='';const epoch=recoveryEpoch;void leave(false,true).catch(error=>{if(epoch===recoveryEpoch)failure(error)})};
+$('leave').onclick=()=>{try{clearDirectViewerSession(sessionStorage)}catch{}inviteEntryAttempt++;invitationBeingOpened='';cancelRecovery();viewerSessionKey='';lastInvitation='';const epoch=recoveryEpoch;void leave(false,true).catch(error=>{if(epoch===recoveryEpoch)failure(error)})};
 $('cancel-action').onclick=()=>{inviteEntryAttempt++;invitationBeingOpened='';cancelRecovery();viewerSessionKey='';void leave().catch(failure);message('Cancelling the pending action.')};
 $('play').onclick=()=>{wantsPlay=true;recoveryIntent=true;if(testAudio)void testAudio.resume();void maybePlay(true)};
 $('pause').onclick=()=>{cancelPictureRecovery();wantsPlay=false;recoveryIntent=false;if(independentViewer)independentViewer.pause();else playout?.pause()};
@@ -2236,6 +2252,16 @@ $('copy-delivery').onclick=async()=>{try{await navigator.clipboard.writeText(hea
 setInterval(()=>{if(role==='viewer'&&roomProfile===CHAT_ROOM_PROFILE)adaptiveRetainedAudio?.tick()},200);
 setInterval(()=>{if(roomProfile===CHAT_ROOM_PROFILE){syncHostRenditionPressure();liveAudioRoom?.tick();activeViewer()?.tick();programmePositions.tick();clips.tick?.();sourceHub?.tick();audioAssets.tick();stills.tick?.();clipCaptions.tick?.();pictures.refresh();adaptStreamMedia();const state=(matchRoom.score()?.signature||'')+matchRoom.list().map(e=>e.signature).join('')+replays.list().map(e=>e.id).join('');if(state!==lastStoryState){lastStoryState=state;renderTimeline()}}if(roomProfile===CHAT_ROOM_PROFILE&&clips.list().length!==lastClipCount)renderClips();samplePictureWatchdog();if(role==='viewer'&&roomProfile!==CHAT_ROOM_PROFILE)sampleDeliveryHealth()},1100);
 setInterval(()=>{if(role){display();if(wantsPlay&&roomProfile!==CHAT_ROOM_PROFILE)void maybePlay();if(independentViewer){independentViewer.pump();if(config.testMode)enableAudioMeasurement()}else if(latestHead&&!processing){const generation=session;void processMedia().catch(error=>{if(generation===session)failure(error)})}}},1000);
+let directLinkEpoch=0,directLinkRevoking=false;
+async function directLinkControl(action:string,id:string,hostToken:string){
+ const {response,data}=await roomRequest('/api/directory',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,roomId:id,hostToken})},controller.signal);
+ if(!response.ok)throw Error(data.error||'Room link settings unavailable');return data;
+}
+async function refreshDirectLinkStatus(generation:number,id:string,hostToken:string){
+ const epoch=directLinkEpoch;try{const data=await directLinkControl('direct-status',id,hostToken);if(generation===session&&epoch===directLinkEpoch&&role==='host'&&roomId===id)$('direct-links-status').textContent=data.enabled?'Shared post links are enabled. Anyone with a link can join.':'Shared post links are disabled. Existing participants can stay or resume.';}catch{if(generation===session&&epoch===directLinkEpoch)$('direct-links-status').textContent='Could not check shared link settings.';}
+}
+$('direct-links-revoke').onclick=()=>{if(role!=='host'||directLinkRevoking)return;directLinkRevoking=true;directLinkEpoch++;selectedChatShare.close();selectedMediaShare?.close();const generation=session,id=roomId;void (async()=>{try{await directLinkControl('direct-revoke',id,token);if(session===generation)$('direct-links-status').textContent='Shared post links disabled. Existing participants can stay or resume. Previously copied links cannot admit new people.';}catch{if(session===generation)$('direct-links-status').textContent='Could not disable links. Try again.';}finally{directLinkRevoking=false}})()};
+$('direct-links-enable').onclick=()=>{if(role!=='host'||directLinkRevoking)return;directLinkRevoking=true;directLinkEpoch++;const generation=session,id=roomId;void (async()=>{try{await directLinkControl('direct-enable',id,token);if(session===generation)$('direct-links-status').textContent='New shared post links enabled. Previously revoked links remain invalid for new people.';}catch{if(session===generation)$('direct-links-status').textContent='Could not enable new links. Try again.';}finally{directLinkRevoking=false}})()};
 mountRoomDirectory({request:async(body?:unknown)=>{const {response,data}=await roomRequest('/api/directory',body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{},new AbortController().signal);if(!response.ok)throw Error(data.error||'Rooms unavailable');return data;},host:()=>role==='host'?{roomId,hostToken:token}:null,join:async(invite:string)=>{await ui(()=>joinInvitation(invite,selectedForwarding()));}});
 // The transfer panel samples only local read-only counters while it is open.
 function readTransferSnapshot():TransferSnapshot{
@@ -2255,7 +2281,13 @@ void(async()=>{const {response,data}=await roomRequest('/api/config',{},controll
 
 
 
-const selectedChatShare=createSelectedChatShare({current:entry=>!!role&&feed.entries.includes(entry)&&entry.own,roomId:()=>roomId,listed:async id=>{const {response,data}=await roomRequest('/api/directory',{},new AbortController().signal);return response.ok&&Array.isArray(data.rooms)&&data.rooms.some((room:{roomId:string})=>room.roomId===id)}});
+async function makeDirectRoomLink(id:string,signal:AbortSignal=new AbortController().signal,post?:string){
+ const generation=session,linkEpoch=directLinkEpoch,ownToken=token,ownRole=role;if(!ownRole||id!==roomId||directLinkRevoking)throw Error('Room unavailable');
+ const {response,data}=await roomRequest('/api/directory',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'direct-create',roomId:id,...(ownRole==='host'?{hostToken:ownToken}:{token:ownToken,...(viewerSessionKey?{viewerSessionKey}:{})})})},signal);
+ if(!response.ok||generation!==session||linkEpoch!==directLinkEpoch||directLinkRevoking||roomId!==id||role!==ownRole)throw Error(data.error||'Room unavailable');
+ return directRoomLink(location.origin,id,data.token,post);
+}
+const selectedChatShare=createSelectedChatShare({current:entry=>!!role&&feed.entries.includes(entry)&&entry.own,roomId:()=>roomId,link:(id,entry)=>{const post=ownShareReference(entry);if(!post)throw Error('Post reference unavailable');return makeDirectRoomLink(id,undefined,post)}});
 timelineView.setShareOwn(entry=>selectedChatShare.open(entry));
 
 const selectedRepresentations=createSelectedRepresentations({
@@ -2273,7 +2305,7 @@ selectedMediaShare=createSelectedMediaShare({
  authorized:rep=>exportPermissions.canExport(rep.binding),
  request:rep=>{if(role==='host')return exportPermissions.issueLocal(rep.binding);const source=[...chatReady].find(id=>peers.get(id)?.role==='host');return !!source&&exportPermissions.request(source,rep.binding)},
  read:selectedRepresentations.read,
- listed:async (id,signal)=>{const {response,data}=await roomRequest('/api/directory',{},signal);return response.ok&&Array.isArray(data.rooms)&&data.rooms.some((room:{roomId:string})=>room.roomId===id)},
+ link:(id,signal,parent)=>makeDirectRoomLink(id,signal,`clip:${parent.clipId}`),
 });
 timelineView.setShareClip((card,kind,imageId)=>{if(sourceClip(card.clipId)){message('Outside sharing for this member’s screen is not available yet. Their room-sharing approval does not grant outside sharing.',true);return}selectedMediaShare?.open(card,kind,imageId)});
 $<HTMLInputElement>('clip-export-opt-in').onchange=()=>{if($<HTMLInputElement>('clip-export-opt-in').checked)return;const generation=session;void(async()=>{for(let n=0;n<4&&generation===session&&!$<HTMLInputElement>('clip-export-opt-in').checked;n++){if(await exportPermissions.revokeAll())return;await new Promise(resolve=>setTimeout(resolve,500))}})()};

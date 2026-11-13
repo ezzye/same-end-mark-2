@@ -66,3 +66,19 @@ test('a valid stale owner decision returns the current snapshot without disconne
  const forged={...grant,signature:pair().publicKey};
  assert.equal((await f.socket('host',{type:'publisher-authority',record:forged})).statusCode,403);
 });
+
+test('direct-link viewer needs an owner grant and departure leaves the link and other publisher intact',async()=>{
+ const f=setup(),r=await f.create(),a='m'.repeat(43),b='n'.repeat(43),ka=pair(),kb=pair();
+ await f.join(r,'host',r.hostToken);await f.socket('host',{type:'publisher-sync'});
+ const create=await f.http('/api/directory',{action:'direct-create',roomId:r.roomId,hostToken:r.hostToken});assert.equal(create.statusCode,200);const token=JSON.parse(create.body).token;
+ const resolve=await f.http('/api/directory',{action:'direct-resolve',roomId:r.roomId,token});assert.equal(resolve.statusCode,200);
+ const aid=await f.join(r,'a',token,a),bid=await f.join(r,'b',token,b);assert.equal(f.last('a','welcome').role,'viewer');await f.socket('a',{type:'publisher-sync'});await f.socket('b',{type:'publisher-sync'});
+ const client=createPublisherRegistry({roomId:r.roomId,ownerKey:f.owner.publicKey,roomExpiresAtMs:r.expiresAtMs,now:f.now,monotonic:f.now,isPeerCurrent:()=>true});sync(client,f.last('a','publisher-snapshot'));
+ const can=(session,key,peerId)=>client.mayPublish({member:digest(session),sourceKey:key.publicKey,generation:1,peerId,peerGeneration:1});assert.equal(can(a,ka,aid),false);
+ assert.equal((await f.socket('a',{type:'publisher-request',sourceKey:ka.publicKey})).statusCode,200);assert.equal(f.last('host','publisher-request').member,digest(a));
+ assert.equal((await f.socket('host',{type:'publisher-authority',record:f.record(r,a,ka.publicKey,1)})).statusCode,200);assert.equal((await f.socket('host',{type:'publisher-authority',record:f.record(r,b,kb.publicKey,1)})).statusCode,200);
+ client.reconcile(f.last('a','publisher-snapshot'));assert.equal(can(a,ka,aid),true);assert.equal(can(b,kb,bid),true);
+ await f.close('a');f.advance(1001);await f.socket('b',{type:'publisher-sync'});client.reconcile(f.last('b','publisher-snapshot'));assert.equal(can(a,ka,aid),false);assert.equal(can(b,kb,bid),true);
+ assert.equal((await f.http('/api/directory',{action:'direct-resolve',roomId:r.roomId,token})).statusCode,200);
+ const denied=await f.http('/api/directory',{action:'direct-revoke',roomId:r.roomId,hostToken:token});assert.notEqual(denied.statusCode,200);
+});
