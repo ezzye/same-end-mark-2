@@ -103,7 +103,7 @@ try{
  assert.equal(hash(rebuilt.outputFiles[0].contents),hash(await readFile('dist/app.js')),'served application bundle must match frozen source');mark('servedBundleMatchesSource');
  stage='generate-fixture';
  const [movie,audio,image]=fixturePaths;
- await bounded(run(ffmpeg,['-hide_banner','-loglevel','error','-f','lavfi','-i','testsrc2=size=320x180:rate=15','-f','lavfi','-i','sine=frequency=440:sample_rate=48000','-t','30','-c:v','libx264','-profile:v','baseline','-level:v','3.0','-pix_fmt','yuv420p','-g','450','-keyint_min','450','-sc_threshold','0','-bf','0','-c:a','aac','-b:a','64k','-movflags','empty_moov+default_base_moof+frag_keyframe','-n',movie],{timeout:45000,maxBuffer:1024*1024}),50000);
+ await bounded(run(ffmpeg,['-hide_banner','-loglevel','error','-f','lavfi','-i','testsrc2=size=320x180:rate=15','-f','lavfi','-i','sine=frequency=440:sample_rate=48000','-t','30','-c:v','libx264','-profile:v','baseline','-level:v','3.0','-pix_fmt','yuv420p','-g','30','-keyint_min','30','-sc_threshold','0','-bf','0','-c:a','aac','-b:a','64k','-movflags','empty_moov+default_base_moof+frag_keyframe','-n',movie],{timeout:45000,maxBuffer:1024*1024}),50000);
  await bounded(run(ffmpeg,['-hide_banner','-loglevel','error','-f','lavfi','-i','sine=frequency=440:sample_rate=48000','-t','30','-c:a','aac','-b:a','64k','-movflags','+faststart','-n',audio],{timeout:45000,maxBuffer:1024*1024}),50000);
  await bounded(run(ffmpeg,['-hide_banner','-loglevel','error','-ss','2','-i',movie,'-frames:v','1','-q:v','4','-n',image],{timeout:30000,maxBuffer:1024*1024}),35000);
  const [movieBytes,audioBytes,imageBytes]=await Promise.all(fixturePaths.map(p=>readFile(p)));
@@ -114,10 +114,16 @@ try{
  assert(imageBytes.length<=48*1024&&audioBytes.length<=1024*1024&&movieBytes.length<=4*1024*1024,'fixture exceeds declared bounds');
  const boxes=[];for(let at=0;at<movieBytes.length;){const size=movieBytes.readUInt32BE(at),type=movieBytes.toString('ascii',at+4,at+8);assert(size>=8&&at+size<=movieBytes.length,'invalid MP4 box');boxes.push({type,bytes:movieBytes.subarray(at,at+size)});at+=size}
  const heads=boxes.filter(x=>x.type==='ftyp'||x.type==='moov'),frags=[];for(let i=0;i<boxes.length;i++)if(boxes[i].type==='moof'){assert.equal(boxes[i+1]?.type,'mdat');frags.push(Buffer.concat([boxes[i].bytes,boxes[++i].bytes]))}
- assert.equal(heads.length,2);assert.equal(frags.length,1,'one thirty-second fragmented source expected');
+ assert.equal(heads.length,2);assert.equal(frags.length,15,'fifteen two-second media objects expected');
  const init=Buffer.concat(heads.map(x=>x.bytes)),avcc=init.indexOf(Buffer.from('avcC'));assert(avcc>0&&init[avcc+4]===1,'H.264 configuration missing');
  const avc=init.subarray(avcc+5,avcc+8).toString('hex'),mime=`video/mp4; codecs="avc1.${avc}, mp4a.40.2"`,sourcePlayable=Buffer.concat([init,...frags]);
- const inputObjects=[{kind:'init',track:'muxed',sequence:0,mediaStartMs:0,durationMs:0,mime,codecConfigId:'r72-generated',bytes:[...init]},...frags.map((b,i)=>({kind:'media',track:'muxed',sequence:i+1,mediaStartMs:0,durationMs:30000,mime,codecConfigId:'r72-generated',bytes:[...b]}))];
+ const inputObjects=[{kind:'init',track:'muxed',sequence:0,mediaStartMs:0,durationMs:0,mime,codecConfigId:'r72-generated',bytes:[...init]},...frags.map((b,i)=>({kind:'media',track:'muxed',sequence:i+1,mediaStartMs:i*2000,durationMs:2000,mime,codecConfigId:'r72-generated',bytes:[...b]}))];
+ // Qualify generated transport metadata before starting a browser. A long
+ // playable post consists of finite media objects within the protocol bounds.
+ const metadata=await build({stdin:{contents:"export {validateDescriptor} from './src/authority'; export {buildObjectInfo} from './src/object-integrity';",resolveDir:process.cwd(),loader:'ts'},bundle:true,write:false,platform:'node',format:'esm'});
+ const {validateDescriptor,buildObjectInfo}=await import('data:text/javascript;base64,'+Buffer.from(metadata.outputFiles[0].contents).toString('base64'));
+ for(const object of inputObjects){const {bytes,...fields}=object,data=Uint8Array.from(bytes),{info}=await buildObjectInfo(data);validateDescriptor({...fields,lengthBytes:data.length,infoHash:createHash('sha1').update(info).digest('hex'),sha256:hash(data)})}
+ result.evidence.fixtureObjectMetadataValidated=inputObjects.length;
  result.evidence.sourceAssets={movie:{sha256:hash(movieBytes),playableSha256:hash(sourcePlayable),bytes:movieBytes.length,streams:videoInfo.streams,duration:videoInfo.format.duration,mime},audio:{sha256:hash(audioBytes),bytes:audioBytes.length,streams:audioInfo.streams,duration:audioInfo.format.duration},image:{sha256:hash(imageBytes),bytes:imageBytes.length,streams:imageInfo.streams,sourceTimeSeconds:2},captions};
  stage='prepare-inspector';
  const inspector=await build({stdin:{contents:`
