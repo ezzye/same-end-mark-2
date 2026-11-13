@@ -147,7 +147,7 @@ window.__socialDiskProof=async parent=>{
  timer=setTimeout(()=>{expired=true;void owned.close().catch(()=>{})},remaining());
  async function context(isViewer){
   const c=await owned.browser.newContext(isViewer?{viewport:{width:390,height:844},isMobile:true,hasTouch:true}:{viewport:{width:1280,height:900}});contexts.push(c);
-  if(isViewer){await installSocialFeedObserver(c);await c.addInitScript(()=>{
+  if(isViewer){await installSocialFeedObserver(c);await c.addInitScript({content:inspectorScript});await c.addInitScript(()=>{
    const wire=window.__socialWire={cards:[],requests:[],blobs:[],sockets:[],overflow:false};
    const add=(a,x)=>{if(a.length<512)a.push(x);else wire.overflow=true};
    const pc=RTCPeerConnection,send=RTCDataChannel.prototype.send;
@@ -167,7 +167,6 @@ window.__socialDiskProof=async parent=>{
  // This is an input preference, before join; it does not fake post or media readiness.
  await viewer.evaluate(()=>{document.querySelector('#join-video-auto').checked=false});await viewer.fill('#invite-input',invite);
  const joinEvidence=await passiveCheckpoint(viewer,'join',async()=>{await viewer.click('#join');await Promise.all([ready(host),ready(viewer)])},1200);mark('joinNoAutoplay');
- await viewer.addScriptTag({content:inspectorScript});
  assert.equal(await viewer.locator('#stream-video-auto').isChecked(),false,'staged video preparation preference');
  assert.equal(await viewer.locator('#clip-pictures-auto').isChecked(),true,'picture preparation required');
  assert(await host.evaluate(()=>typeof window.sameEndPilotTest?.publishFixtureClip==='function'&&typeof window.sameEndPilotTest?.publishFixtureAsset==='function'),'MISSING_SIGNED_FIXTURE_API');
