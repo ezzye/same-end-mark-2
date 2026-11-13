@@ -7,7 +7,7 @@ import {markAudioSafetyHold,markClipReconnect,markAutomaticClipTimeout} from './
 type Mode='pictures'|'highlights';
 type ReplayCue={id:string;clipId:string;issuedAtMs:number;expiresAtMs:number};
 type Request={id:string; action:'get'|'play'|'auto'; replay?:ReplayCue; presentation?:ReplayCue; focused?:boolean; resumable?:boolean; continuation?:VideoContinuation;transfer?:ClipCard;fallbackEligible?:boolean;fallbackTried?:boolean;adoptedReplay?:boolean};
-type Context={prepareOnly?:boolean;clickOnly?:boolean;localPlaybackCurrent?:()=>boolean;canContinueLocal?:()=>boolean;canStageAsset?:(id:string)=>boolean;fallbackChild?:(id:string)=>ClipCard|{waitMs:number}|undefined;canResumeAsset?:(id:string)=>boolean;availableMoment?:(parentId:string)=>number;representation?:(parentId:string,automatic:boolean)=>ClipCard|{waitMs:number}|undefined;representationCurrent?:(parentId:string,transfer:ClipCard)=>boolean;canResume?:(id:string)=>boolean;discardResume?:(id?:string)=>void;retainResumeFor?:(id:string)=>void;cards:()=>ClipCard[]; has:(id:string)=>boolean; available:(id:string)=>number; download:(id:string,signal:AbortSignal,onProgress?:(progress:ClipProgress)=>void,localOnly?:boolean)=>Promise<Uint8Array[]>; delivery?:()=>AdaptiveDeliveryPolicy; current:()=>boolean; busy?:()=>boolean; beforeClear?:()=>void; layoutAutomaticEnd?:(change:()=>void)=>void; beforeAutomaticPlay?:()=>boolean; onAutomaticEnd?:()=>void; onReplayAccepted?:()=>void; onPlaybackStart?:()=>void; programmeSelect?:(id:string,action:'play'|'skip')=>void; programmeReady?:(id:string,origin:'auto'|'manual',proof:ClipReadyProof)=>number|undefined|void; programmeClear?:(token:number)=>void; programmeEnd?:(id:string,reason:'ended'|'error')=>void; programmePause?:()=>boolean; programmeResume?:()=>void; video:HTMLVideoElement; status:(text:string)=>void; transfer:(text:string)=>void; changed:()=>void; now?:()=>number; monotonic?:()=>number};
+type Context={viewingPosition?:(post:string,asset:string,duration:number,expires:number,time?:number|null)=>number|undefined;prepareOnly?:boolean;clickOnly?:boolean;localPlaybackCurrent?:()=>boolean;canContinueLocal?:()=>boolean;canStageAsset?:(id:string)=>boolean;fallbackChild?:(id:string)=>ClipCard|{waitMs:number}|undefined;canResumeAsset?:(id:string)=>boolean;availableMoment?:(parentId:string)=>number;representation?:(parentId:string,automatic:boolean)=>ClipCard|{waitMs:number}|undefined;representationCurrent?:(parentId:string,transfer:ClipCard)=>boolean;canResume?:(id:string)=>boolean;discardResume?:(id?:string)=>void;retainResumeFor?:(id:string)=>void;cards:()=>ClipCard[]; has:(id:string)=>boolean; available:(id:string)=>number; download:(id:string,signal:AbortSignal,onProgress?:(progress:ClipProgress)=>void,localOnly?:boolean)=>Promise<Uint8Array[]>; delivery?:()=>AdaptiveDeliveryPolicy; current:()=>boolean; busy?:()=>boolean; beforeClear?:()=>void; layoutAutomaticEnd?:(change:()=>void)=>void; beforeAutomaticPlay?:()=>boolean; onAutomaticEnd?:()=>void; onReplayAccepted?:()=>void; onPlaybackStart?:()=>void; programmeSelect?:(id:string,action:'play'|'skip')=>void; programmeReady?:(id:string,origin:'auto'|'manual',proof:ClipReadyProof)=>number|undefined|void; programmeClear?:(token:number)=>void; programmeEnd?:(id:string,reason:'ended'|'error')=>void; programmePause?:()=>boolean; programmeResume?:()=>void; video:HTMLVideoElement; status:(text:string)=>void; transfer:(text:string)=>void; changed:()=>void; now?:()=>number; monotonic?:()=>number};
 const MIB=1024*1024;
 /** Container evidence only; native decoding and audible output are separate facts. */
 export type ClipReadyProof={durationSeconds:number;audioTrack:'supported'|'absent'|'unknown'};
@@ -39,7 +39,7 @@ export function createClipViewer(ctx:Context){
  let epoch=0, enabled=false, mode:Mode='pictures', suspended=false, held=false, preservingAudioHold=false, automaticHeld=false, manualHold=false, paused=false, blocked=false, userPaused=false;
  let active:{request:Request;abort:AbortController;local:boolean;reservationId?:number;idleTimer?:ReturnType<typeof setTimeout>;totalTimer?:ReturnType<typeof setTimeout>;expiryTimer?:ReturnType<typeof setTimeout>}|undefined, pending:Request|undefined, scheduled=false;
  let ready:{request:Request;card:ClipCard;signature:string;stamp:number;chunks:Uint8Array[];timer:ReturnType<typeof setTimeout>}|undefined;
- let current:{id:string;origin:'auto'|'manual';replay?:ReplayCue;presentation?:ReplayCue;url:string;programmeToken?:number;expires:number;timer:ReturnType<typeof setTimeout>;handlers:Array<[string,EventListener]>;promote:()=>void;canPromote:()=>boolean;deliver?:()=>void}|undefined;
+ let current:{id:string;asset:string;origin:'auto'|'manual';replay?:ReplayCue;presentation?:ReplayCue;url:string;programmeToken?:number;expires:number;timer:ReturnType<typeof setTimeout>;handlers:Array<[string,EventListener]>;promote:()=>void;canPromote:()=>boolean;deliver?:()=>void}|undefined;
  let replayConsumed=new Map<string,number>(), consumed=new Set<string>(), seen=new Set<string>(), failed=new Map<string,number>(), reservations:{at:number;bytes:number}[]=[];
  let lastTransfer='',progressTransfer='',newestAutomatic=-Infinity;
  const positions=new Map<string,{signature:string;time:number}>(),preparationRetry=new Map<string,number>();
@@ -55,7 +55,7 @@ export function createClipViewer(ctx:Context){
  const momentAvailability=(id:string)=>ctx.availableMoment?.(id)??ctx.available(id);
  const valid=(stamp:number,id:string,signal?:AbortSignal)=>stamp===epoch&&!suspended&&ctx.current()&&!signal?.aborted&&!!card(id);
  function clearPlayer(){
-  playAttempt++;const old=current;current=undefined;if(!old)return;if(ctx.clickOnly){const c=card(old.id),time=video.currentTime;if(c&&Number.isFinite(time)&&time>0&&!video.ended){positions.set(old.id,{signature:c.signature,time});while(positions.size>128)positions.delete(positions.keys().next().value!)}}if(old.programmeToken!==undefined)ctx.programmeClear?.(old.programmeToken);ctx.beforeClear?.();
+  playAttempt++;const old=current;current=undefined;if(!old)return;if(ctx.clickOnly){const c=card(old.id),time=video.currentTime;if(c&&Number.isFinite(time)&&time>=0&&!video.ended){ctx.viewingPosition?.(old.id,old.asset,video.duration,c.expiresAtMs,time);positions.set(old.id,{signature:c.signature+old.asset,time});while(positions.size>128)positions.delete(positions.keys().next().value!)}}if(old.programmeToken!==undefined)ctx.programmeClear?.(old.programmeToken);ctx.beforeClear?.();
   clearTimeout(old.timer);for(const [name,handler] of old.handlers)video.removeEventListener(name,handler);
   suppressPause=true;try{video.pause();video.removeAttribute('src');video.load()}catch{}suppressPause=false;
   video.classList.add('hidden');URL.revokeObjectURL(old.url);
@@ -253,6 +253,7 @@ export function createClipViewer(ctx:Context){
   finally{if(timeout&&request.resumable&&asset.clipId===c.clipId&&!request.fallbackTried)request.fallbackEligible=true;if(ctx.prepareOnly&&timeout&&stamp===epoch&&ctx.current()&&!suspended&&request.action==='auto'&&!pending&&card(c.clipId)){deferPreparation(c.clipId,5000)}else if(policy&&timeout&&stamp===epoch&&ctx.current()&&!suspended&&request.action==='auto'&&!pending&&card(c.clipId)){pending=request;automaticWait={clipId:c.clipId,reason:timeoutReason==='probe'?'probe-timeout':'peer-transfer-failed',retryAtMs:mono()+5000};if(!budgetTimer)budgetTimer=setTimeout(()=>{budgetTimer=undefined;schedule()},5000)}if(reservationId!==undefined){if(begun)policy!.settle(reservationId,mono(),asset.totalBytes+asset.manifest.lengthBytes,false);else policy!.cancel(reservationId)}if(active?.abort===abort){clearTimeout(active.idleTimer);clearTimeout(active.totalTimer);clearTimeout(active.expiryTimer);active=undefined;progressTransfer='';showTransfer()}if(!pending&&deferredAuto){pending=deferredAuto;deferredAuto=undefined}notify();schedule()}})();
  }
  function mount(request:Request,c:ClipCard,signature:string,stamp:number,chunks:Uint8Array[]){
+   const assetIdentity=request.transfer?.manifest.sha256??c.manifest.sha256;const savedDurable=request.action==='play'?ctx.viewingPosition?.(c.clipId,assetIdentity,request.transfer?.durationMs?request.transfer.durationMs/1000:c.durationMs/1000,c.expiresAtMs):undefined;
    const url=URL.createObjectURL(new Blob(chunks as BlobPart[],{type:'video/mp4'}));if(!valid(stamp,c.clipId)||JSON.stringify(card(c.clipId))!==signature){URL.revokeObjectURL(url);return}
    if(request.replay&&!request.focused)replayConsumed.set(request.replay.id,request.replay.expiresAtMs);
    clearPlayer();if(video.paused===false){URL.revokeObjectURL(url);return}video.muted=true;const handlers:Array<[string,EventListener]>=[];
@@ -261,7 +262,7 @@ export function createClipViewer(ctx:Context){
    on('ended',()=>{
     if(!owned()||!video.ended)return;
     const finish=()=>{
-     if(ctx.clickOnly)positions.delete(c.clipId);
+     if(ctx.clickOnly){positions.delete(c.clipId);ctx.viewingPosition?.(c.clipId,assetIdentity,video.duration,c.expiresAtMs,null)}
      ctx.programmeEnd?.(c.clipId,'ended');
      if(request.replay)replayConsumed.set(request.replay.id,request.replay.expiresAtMs);
      else consumed.add(c.clipId);
@@ -289,7 +290,7 @@ export function createClipViewer(ctx:Context){
    // decoder. Announcing or finishing a download does not make it playable.
    on('canplay',()=>{if(owned())notify()});
    const expiry=setTimeout(()=>{if(current?.url!==url||stamp!==epoch)return;ctx.programmeEnd?.(c.clipId,'error');consumed.add(c.clipId);clearPlayer();say('Clip expired.');observe();notify();schedule()},Math.max(0,c.expiresAtMs-now()));
-   current={id:c.clipId,origin:request.action==='auto'?'auto':'manual',replay:request.replay,presentation:request.presentation,url,expires:c.expiresAtMs,timer:expiry,handlers,promote:()=>{request.action='play'},canPromote:owned};
+   current={id:c.clipId,asset:assetIdentity,origin:request.action==='auto'?'auto':'manual',replay:request.replay,presentation:request.presentation,url,expires:c.expiresAtMs,timer:expiry,handlers,promote:()=>{request.action='play'},canPromote:owned};
    if(ctx.programmeReady){let canPlay=false,track:ClipReadyProof['audioTrack']|undefined,delivered=false;
     const deliver=()=>{
      if(delivered||!owned()||ctx.clickOnly&&!ctx.current()||!canPlay||track===undefined||video.error||video.readyState<3||video.currentSrc!==url||video.getAttribute('src')!==url)return;
@@ -301,7 +302,7 @@ export function createClipViewer(ctx:Context){
      delivered=true;ctx.onPlaybackStart?.();if(!owned())return;const token=ctx.programmeReady?.(c.clipId,current!.origin,{durationSeconds:duration,audioTrack:track});if(typeof token==='number'&&owned())current!.programmeToken=token;
     };
     current.deliver=deliver;on('canplay',()=>{canPlay=true;deliver()});void inspectReadyAudio(chunks).then(value=>{track=value;deliver()});video.preload='auto';}
-   if(ctx.clickOnly){const saved=positions.get(c.clipId);if(saved?.signature===c.signature)on('loadedmetadata',()=>{if(owned()&&Number.isFinite(video.duration)&&saved.time<video.duration)try{video.currentTime=saved.time}catch{}})}
+   if(ctx.clickOnly){const saved=positions.get(c.clipId),target=saved?.signature===c.signature+assetIdentity?saved.time:savedDurable;if(target!==undefined)on('loadedmetadata',()=>{if(owned()&&video.currentTime===0&&Number.isFinite(video.duration)&&Math.abs(video.duration-(request.transfer?.durationMs??c.durationMs)/1000)<=.25&&target<video.duration)try{video.currentTime=target}catch{}});on('timeupdate',()=>{if(owned()&&request.action==='play'&&Number.isFinite(video.currentTime)&&video.currentTime>=0&&!video.ended)ctx.viewingPosition?.(c.clipId,assetIdentity,video.duration,c.expiresAtMs,video.currentTime)})}
    video.src=url;video.classList.remove('hidden');
    if(ctx.programmeReady){notify();return;}
    ctx.onPlaybackStart?.();

@@ -57,7 +57,7 @@ let serial=0;
 async function fixture({hints={},missing=false,missingDashboardOutput=false,beforeLoad,hold=false}={}){
   const elements=new Map(), checkbox=new Checkbox(),calls=[];
   if(beforeLoad)beforeLoad(checkbox);
-  globalThis.document={body:new Element(),querySelector:()=>null,createElement(){return new Element()},getElementById(id){if(id==='transfer-dashboard-values'&&missingDashboardOutput)return null;if(id==='forwarding')return missing?null:checkbox;if(!elements.has(id))elements.set(id,new Element());return elements.get(id)}};
+  globalThis.document=Object.assign(new EventTarget(),{body:new Element(),querySelector:()=>null,createElement(){return new Element()},getElementById(id){if(id==='transfer-dashboard-values'&&missingDashboardOutput)return null;if(id==='forwarding')return missing?null:checkbox;if(!elements.has(id))elements.set(id,new Element());return elements.get(id)}});
   globalThis.window=new EventTarget();window.top=window;window.self=window;globalThis.location=new URL('http://localhost/');
   Object.defineProperty(globalThis,'navigator',{configurable:true,value:hints});
   globalThis.fetch=async()=>({ok:true,json:async()=>({testMode:true,maxPeers:4,signalPath:'/signal'})});

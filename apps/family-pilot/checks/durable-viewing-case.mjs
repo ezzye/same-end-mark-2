@@ -1,0 +1,109 @@
+import assert from 'node:assert/strict';
+import {observation, passiveCheckpoint, requirePost, playPost, assertNoPlaySinceNavigation, decodedAudioEvidence} from './social-feed-journey-observer.mjs';
+
+// Frozen case: 30 s generated media, one local publisher/viewer and real page close.
+// Resume tolerance: saved position -0.4 s through saved position +4 s after
+// observed advancing playback. Anchor: same signed row within 32 CSS px.
+export async function runDurableViewingCase(ctx) {
+ const {host,viewerContext,invite,base,inputObjects,audioBytes,actualPost,asset,prepareVideo,pause,ready,wait,observePage,screenshot,result}=ctx;
+ let viewer=ctx.viewer;
+ const step=name=>{result.evidence.durableViewingStage=name};
+ const audioCaption='Durable trial audio: generated tone and verified post.';
+ const videoCaption='Durable trial video: generated moving picture and tone.';
+ step('publish-audio');
+ const audio=await actualPost(host,viewer,inputObjects,audioCaption);
+ step('publish-audio-asset');
+ await asset(host,viewer,audio,'audio',audioBytes);
+ step('await-audio-post');
+ await requirePost(viewer,audio.clipId,'audio',audioCaption);
+ step('publish-video');
+ const video=await actualPost(host,viewer,inputObjects,videoCaption);
+ step('await-video-text');
+ await requirePost(viewer,video.clipId,'text',videoCaption);
+ step('prepare-video');
+ await prepareVideo(viewer,video.clipId);
+ step('await-video-post');
+ await requirePost(viewer,video.clipId,'video',videoCaption,60000);
+ step('play-audio');
+ await playPost(viewer,audio.clipId,'audio');
+ await viewer.waitForTimeout(2500);
+ step('pause-audio');
+ const audioPause=await pause(viewer,'audio');
+ const audioPosition=audioPause.second.media.find(x=>x.id==='clip-audio-player').time;
+ assert(Number.isFinite(audioPosition)&&audioPosition>=2,'audio pause requires at least two seconds of observed playback');
+ step('play-video');
+ await playPost(viewer,video.clipId,'video');
+ await viewer.waitForTimeout(2500);
+ step('pause-video');
+ const videoPause=await pause(viewer,'video');
+ const videoPosition=videoPause.second.media.find(x=>x.id==='clip-player').time;
+ assert(Number.isFinite(videoPosition)&&videoPosition>=2,'video pause requires at least two seconds of observed playback');
+ step('mute-selected-video');
+ const sound=viewer.locator('#video-sound');
+ assert.equal(await sound.getAttribute('aria-pressed'),'true','selected post must start unmuted for this mute test');
+ const mute=await passiveCheckpoint(viewer,'mute selected post',()=>sound.click(),200);
+ assert(mute.after.observer.clicks.slice(mute.before.observer.clicks.length).some(click=>click.id==='video-sound'&&click.post===video.clipId),'mute must use the selected post control');
+ assert.equal(await sound.getAttribute('aria-pressed'),'false','trusted mute must change the selected post preference');
+ step('write-draft');
+ await viewer.fill('#chat-text','Unsent durable trial draft');
+ // A trusted wheel establishes reader intent; the captured visible older row
+ // is read from the app's committed state, never planted in storage.
+ step('capture-reading-anchor');
+ await viewer.locator(`li[data-entry-type="clip"]`).last().scrollIntoViewIfNeeded();
+ await viewer.mouse.wheel(0,-150);
+ await viewer.waitForTimeout(1200);
+ step('read-committed-state');
+ const saved=await viewer.evaluate(async ({room,key})=>{
+  const request=r=>new Promise((resolve,reject)=>{r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});
+  const db=await request(indexedDB.open('same-end-social-feed-v1',1));
+  try{return (await request(db.transaction('state').objectStore('state').get(JSON.stringify([room,key]))))?.viewing}finally{db.close()}
+ },{room:video.roomId,key:video.sourceKey});
+ assert(saved?.positions?.some(p=>p.kind==='video'&&p.post===video.clipId));
+ assert(saved.positions.some(p=>p.kind==='audio'&&p.post===audio.clipId));
+ assert.equal(saved.draft,'Unsent durable trial draft');assert.equal(saved.muted,true);
+ assert.equal(saved.selected?.post,video.clipId);assert(saved.anchor?.post,'visible saved post anchor required');
+ step('read-anchor-before-close');
+ const anchorBefore=await viewer.evaluate(id=>[...document.querySelectorAll('li[data-entry-type="clip"]')].find(e=>e.dataset.clipId===id)?.getBoundingClientRect().top,saved.anchor.post);
+ assert(Number.isFinite(anchorBefore));
+ step('close-and-reopen');
+ await viewer.close();viewer=await viewerContext.newPage();observePage(viewer);ctx.setViewer(viewer);
+ step('load-fresh-page');
+ await viewer.goto(base,{waitUntil:'load'});await assertNoPlaySinceNavigation(viewer);
+ await wait(viewer,()=>!document.querySelector('#join')?.disabled);
+ step('prepare-rejoin');
+ await viewer.fill('#invite-input',invite);
+ // Match the original staged join: otherwise automatic video preparation can
+ // legitimately upgrade the audio-only row before its explicit audio Play.
+ await viewer.evaluate(()=>{document.querySelector('#join-video-auto').checked=false});
+ step('join-and-restore');
+ await passiveCheckpoint(viewer,'restore durable viewing state',async()=>{
+  await viewer.click('#join');await ready(viewer);
+  await wait(viewer,ids=>ids.every(id=>[...document.querySelectorAll('li[data-entry-type="clip"]')].some(e=>e.dataset.clipId===id)),[audio.clipId,video.clipId],60000);
+  await wait(viewer,()=>document.querySelector('#chat-text')?.value==='Unsent durable trial draft',undefined,20000);
+ },1200);
+ step('verify-restored-state');
+ const restored=await observation(viewer);
+ assert.equal(restored.draft,'Unsent durable trial draft');
+ assert.equal(await viewer.locator('#video-sound').getAttribute('aria-pressed'),'false');
+ const current=await viewer.evaluate(id=>{const row=[...document.querySelectorAll('li[data-entry-type="clip"]')].find(e=>e.dataset.clipId===id);return {selected:row?.getAttribute('aria-current'),top:row?.getBoundingClientRect().top,focus:document.activeElement?.id}},saved.selected.post);
+ assert.equal(current.selected,'true');
+ const anchorAfter=await viewer.evaluate(id=>[...document.querySelectorAll('li[data-entry-type="clip"]')].find(e=>e.dataset.clipId===id)?.getBoundingClientRect().top,saved.anchor.post);
+ assert(Number.isFinite(anchorAfter)&&Math.abs(anchorAfter-saved.anchor.offset)<=32,'saved reading anchor must return within 32 CSS px');
+ assert.notEqual(current.focus,'chat-text');assert.equal(restored.observer.calls.length,0);
+ step('resume-video');
+ const videoResume=await playPost(viewer,video.clipId,'video');
+ const vt=videoResume.active.time;assert(vt>=videoPosition-.4&&vt<=videoPosition+4,'video resumes matching saved position');
+ assert(decodedAudioEvidence(videoResume.before,videoResume.after,'clip-player').qualified,'video audio decode required');
+ step('screenshot-restored-video');
+ await passiveCheckpoint(viewer,'restored video screenshot',()=>screenshot(viewer,'video',video.clipId),200);
+ step('resume-audio');
+ const audioResume=await playPost(viewer,audio.clipId,'audio');
+ const at=audioResume.active.time;assert(at>=audioPosition-.4&&at<=audioPosition+4,'audio resumes matching saved position');
+ assert(decodedAudioEvidence(audioResume.before,audioResume.after,'clip-audio-player').qualified,'audio decode required');
+ step('screenshot-restored-audio');
+ await passiveCheckpoint(viewer,'restored audio screenshot',()=>screenshot(viewer,'audio',audio.clipId),200);
+ step('complete');
+ result.checks.durableViewingCloseReopen=true;
+ result.evidence.durableViewing={videoPosition,audioPosition,videoResumed:vt,audioResumed:at,anchorBefore,anchorSaved:saved.anchor.offset,anchorAfter,selected:saved.selected.post,noPlayBeforeAction:restored.observer.calls.length};
+ return viewer;
+}

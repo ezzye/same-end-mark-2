@@ -472,8 +472,33 @@ export async function openSocialFeedDisk(room: string, key: string) {
       throw e;
     }
   }
+  // Viewing data shares the same deletion generation as the signed post cache.
+  async function viewing() {
+    ensure();
+    const tx = db.transaction("state", "readonly"), end = done(tx);
+    try {
+      const row = await req(tx.objectStore("state").get(ns));
+      if (!row || row.epoch !== epoch) throw Error("Feed storage changed in another page");
+      await end;
+      return row.viewing as unknown;
+    } catch (e) { abort(tx); await end.catch(() => {}); throw e; }
+  }
+  async function saveViewing(value: unknown) {
+    ensure();
+    // Bound the entire local record, even if a caller malfunctions.
+    if (new TextEncoder().encode(JSON.stringify(value)).length > 32768) throw Error("Viewing state too large");
+    const tx = db.transaction("state", "readwrite"), end = done(tx), store = tx.objectStore("state");
+    try {
+      const row = await req(store.get(ns));
+      if (!row || row.epoch !== epoch) throw Error("Feed storage changed in another page");
+      store.put({ns, epoch, viewing: value});
+      await end;
+    } catch (e) { abort(tx); await end.catch(() => {}); throw e; }
+  }
   return {
     posts,
+    viewing,
+    saveViewing,
     savePost,
     pieces,
     savePiece,

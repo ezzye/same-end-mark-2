@@ -38,6 +38,6 @@ export function createClipStorageDefault(ports:Ports,preference=createClipStorag
   choose(value:boolean){const b=binding;if(!b||!b.current()||deleting)return;preference.set(value);clearTimer();waits=0;const v=++epoch;if(value){void start(b,v);return}void remove(b,v)},
   delete(){const b=binding;if(!b||!b.current()||deleting)return;preference.set(false);clearTimer();const v=++epoch;void remove(b,v)},
   retry(){const b=binding;if(!b||!b.current()||!preference.desired||deleting||attempting||ports.busy()||(ports.enabled()&&!ports.needsRetry?.()))return;clearTimer();waits=0;const v=++epoch;void start(b,v)},
-  external(message:string){const b=binding;if(!b||!b.current()||deleting)return;const retry=preference.desired&&!attempting&&!ports.enabled();show(preference.desired,retry?message+' Try again when storage is available.':message,retry)},
+  external(message:string,retryable=false){const b=binding;if(!b||!b.current()||deleting)return;const retry=preference.desired&&!attempting&&(retryable||!ports.enabled());show(preference.desired,retry?message+' Try again when storage is available.':message,retry)},
  };
 }

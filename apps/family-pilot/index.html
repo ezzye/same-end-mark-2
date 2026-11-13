@@ -147,6 +147,7 @@ body:has(#room-composer :is(input:focus,textarea:focus,[contenteditable="true"]:
 .delivery-hold-note{margin:8px 0;color:var(--soft);font-size:13px}
 
 /* The card stream: every card hangs off a spine of times. Shape tells you the type. */
+#room-timeline li.story-card[aria-current="true"]{outline:2px solid var(--green);outline-offset:3px}
 #room-timeline{position:relative}
 #room-timeline{--spine:64px}
 #room-timeline li.story-card{position:relative;background:transparent;border:0;border-radius:0;box-shadow:none;margin:0;padding:0 0 22px var(--spine);color:var(--floodlight)}
