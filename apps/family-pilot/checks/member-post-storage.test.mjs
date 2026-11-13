@@ -41,9 +41,14 @@ test('failed IndexedDB write stays pending and explicit retry persists it; reset
 });
 
 test('storage retry control replays a failed member write against an already enabled store',async()=>{
- const db=await openSocialFeedDisk(room,key),item=entry();let fails=true,view;const writes=createMemberPostWrites(()=>controller.external('Member save failed',true));
+ const db=await openSocialFeedDisk(room,key),item=entry();let fails=true,view,armed=false,finished;const retried=new Promise(resolve=>{finished=resolve});const writes=createMemberPostWrites(()=>controller.external('Member save failed',true));
  const store={saveMember:async(e,u)=>{if(fails){fails=false;throw Error('injected IDB failure')}await db.saveMember(e,u)}};
  const preference={desired:true,persistent:true,set(value){this.desired=value}};
- const controller=createClipStorageDefault({enabled:()=>true,busy:()=>false,needsRetry:()=>writes.failed,enable:()=>writes.flush(store,until,()=>true),remove:async()=>{},beforeRemove(){},show:value=>{view=value}},preference);
- controller.attach({roomId:room,sourceKey:key,current:()=>true});writes.add(item);await writes.flush(store,until,()=>true);assert.equal(view.retry,true);controller.retry();await new Promise(resolve=>setTimeout(resolve,0));assert.equal(writes.failed,false);assert.equal(view.retry,false);assert.equal((await db.memberPosts(until))[0].text,item.text);controller.detach();db.close();await deleteSocialFeedDisk(room,key);
+ const controller=createClipStorageDefault({enabled:()=>true,busy:()=>false,needsRetry:()=>writes.failed,enable:()=>writes.flush(store,until,()=>true),remove:async()=>{},beforeRemove(){},show:value=>{view=value;if(armed&&!value.retry&&value.message.includes('are on'))finished()}},preference);
+ controller.attach({roomId:room,sourceKey:key,current:()=>true});writes.add(item);await writes.flush(store,until,()=>true);assert.equal(view.retry,true);armed=true;controller.retry();await retried;assert.equal(writes.failed,false);assert.equal(view.retry,false);assert.equal((await db.memberPosts(until))[0].text,item.text);controller.detach();db.close();await deleteSocialFeedDisk(room,key);
+});
+
+test('a new store drains pending entries after an older room binding finishes',async()=>{
+ let finish,oldCurrent=true;const writes=createMemberPostWrites(()=>{}),old={saveMember:()=>new Promise(resolve=>{finish=resolve})},saved=[],fresh={saveMember:async e=>{saved.push(e.text)}};
+ writes.add(entry('first'));const oldFlush=writes.flush(old,until,()=>oldCurrent);oldCurrent=false;writes.add(entry('arrived during rebind'));const newFlush=writes.flush(fresh,until,()=>true);finish();await Promise.all([oldFlush,newFlush]);assert.deepEqual(saved,['first','arrived during rebind']);assert.equal(writes.failed,false);
 });
