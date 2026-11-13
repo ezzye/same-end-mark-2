@@ -1,13 +1,12 @@
 import { safeOutboundCaption } from "./outbound-safe";
 import twitterText from "twitter-text";
 import type { FeedEntry } from "./room-feed";
-import { publicRoomLink } from "./public-room-link";
 
 // The directory check and local authorship are rechecked on every handoff.
 // No received chat, source text, media or private reply context is included.
 export function createSelectedChatShare(options: {
   current: (entry: FeedEntry) => boolean;
-  listed: (roomId: string) => Promise<boolean>;
+  link: (roomId: string, entry: FeedEntry) => Promise<string>;
   roomId: () => string;
 }) {
   const dialog = document.createElement("dialog");
@@ -16,7 +15,7 @@ export function createSelectedChatShare(options: {
   title.textContent = "Share your post";
   const note = document.createElement("p");
   note.textContent =
-    "Only your own post text is included. Add context so it makes sense outside this room; a public room link is added when available.";
+    "Only your own post text is included. Add context so it makes sense outside this room; a shareable room link lets anyone who has it join.";
   const label = document.createElement("label");
   label.textContent = "Caption";
   const input = document.createElement("textarea");
@@ -72,12 +71,9 @@ export function createSelectedChatShare(options: {
         "Remove private links, invitation details or credentials before sharing.";
       return;
     }
-    let listed = false;
-    try {
-      listed = await options.listed(id);
-    } catch {
-      /* Unconfirmed is not public. */
-    }
+    let link: string;
+    try { link = await options.link(id, e); }
+    catch { status.textContent = "Could not prepare a room link. Try again."; return; }
     if (
       run !== generation ||
       selected !== e ||
@@ -86,9 +82,7 @@ export function createSelectedChatShare(options: {
       text !== input.value.trim()
     )
       return;
-    return listed
-      ? `${text}\n\nJoin our private watchalong: ${publicRoomLink(id)}`
-      : text;
+    return `${text}\n\nJoin our private watchalong: ${link}`;
   }
   copy.onclick = () => {
     void (async () => {
@@ -128,9 +122,7 @@ export function createSelectedChatShare(options: {
         const parsed = twitterText.parseTweet(prepared);
         fit.textContent = `X: ${parsed.weightedLength}/280 weighted characters${parsed.valid ? "" : " — edit to fit"}`;
         status.textContent =
-          prepared === input.value.trim()
-            ? "Text prepared. This room has no confirmed public link."
-            : "Text prepared; public listing confirmed just now.";
+          "Text prepared with a shareable room link.";
       }
     })();
   };

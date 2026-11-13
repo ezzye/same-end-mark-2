@@ -45,27 +45,9 @@ test('changing the fragment invalidates and restores a public target',async()=>{
  const f=setup(`?publicRoom=${id}`,[room(id)]);await tick();const stale=f.nodes.get('directory-rooms').children[0].children.at(-1);f.changeHash('#host=secret');await tick();assert.equal(f.nodes.get('directory-rooms').children.length,0);await stale.onsubmit({preventDefault(){}});assert.equal(f.calls.filter(x=>x?.action==='request').length,0);f.changeHash('');await tick();assert.equal(f.nodes.get('directory-rooms').children.length,1);assert.equal(f.joins.length,0);
 });
 
-test('host can copy only a confirmed public listing and unlisting or failure clears it',async()=>{
- const nodes=new Map();globalThis.document={hidden:false,activeElement:null,getElementById:id=>{if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id)},createElement:tag=>new Element(tag)};
- globalThis.location={search:'',hash:'#host=private',origin:'https://www.sameend.com'};globalThis.window={addEventListener(){}};
- const oldInterval=globalThis.setInterval,oldFormData=globalThis.FormData,oldNavigator=Object.getOwnPropertyDescriptor(globalThis,'navigator');globalThis.setInterval=()=>0;globalThis.FormData=class{get(key){return {listed:'on',title:'Title',description:'About',host:'Host'}[key]}};
- let listed=false,fail=false;const copies=[];Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:async text=>copies.push(text)}}});
- const request=async body=>{if(fail)throw Error('unavailable');if(!body)return {rooms:listed?[room(id)]:[]};if(body.action==='listing'){listed=body.listed;return {saved:true}};return {requests:[]}};
- try{
-  mountRoomDirectory({request,host:()=>({roomId:id,hostToken:'host-private'}),join:async()=>{}});await tick();const control=nodes.get('directory-copy-public'),form=nodes.get('directory-listing');control.hidden=true;
-  await form.onsubmit({preventDefault(){}});assert.equal(control.hidden,false);control.onclick();await tick();assert.deepEqual(copies,[`https://www.sameend.com/?publicRoom=${id}`]);
-  nodes.get('directory-unlist').onclick();assert.equal(control.hidden,true);await tick();
-  await form.onsubmit({preventDefault(){}});assert.equal(control.hidden,false);fail=true;control.onclick();await tick();assert.equal(control.hidden,true);assert.equal(copies.length,1);
-  fail=false;await form.onsubmit({preventDefault(){}});assert.equal(control.hidden,false);fail=true;await form.onsubmit({preventDefault(){}});assert.equal(control.hidden,true);
- }finally{globalThis.setInterval=oldInterval;globalThis.FormData=oldFormData;if(oldNavigator)Object.defineProperty(globalThis,'navigator',oldNavigator);else delete globalThis.navigator}
-});
-
-
-test('local HTTP serves the queried homepage without broadening API or media routes',async t=>{
- const control=createControlServer({testMode:true,iceServers:[]});await new Promise(resolve=>control.server.listen(0,'127.0.0.1',resolve));t.after(()=>control.close());const base=`http://127.0.0.1:${control.server.address().port}`;
- const plain=await fetch(base+'/'),target=await fetch(`${base}/?publicRoom=${id}`),mixed=await fetch(`${base}/?publicRoom=${id}#host=private`);
- assert.equal(plain.status,200);assert.equal(target.status,200);assert.match(target.headers.get('content-type'),/^text\/html/);assert.equal(await target.text(),await plain.text());assert.equal(mixed.status,200);
- const mixedUrl=new URL(`${base}/?publicRoom=${id}#host=private`);assert.equal(parsePublicRoomRoute(mixedUrl.search,mixedUrl.hash).kind,'invalid');
- for(const path of ['/api/directory?publicRoom='+id,'/api/config?publicRoom='+id,'/api/rooms?publicRoom='+id,'/media/programme.mp4?publicRoom='+id,'/app.js?publicRoom='+id])assert.equal((await fetch(base+path)).status,404,path);
- assert.equal((await fetch(`${base}/?publicRoom=${id}`,{method:'POST'})).status,404);
+test('shareable room links are fragment-only and reject authority pollution',async()=>{
+ const {directRoomLink,parseDirectRoomLink}=await load('public-room-link');const capability='C'.repeat(43),url=new URL(directRoomLink('https://www.sameend.com',id,capability));
+ assert.equal(url.search,'');assert.deepEqual(parseDirectRoomLink(url.hash),{roomId:id,capability});
+ for(const suffix of ['&host=secret','&source=secret','&join=secret','&share='+capability])assert.equal(parseDirectRoomLink(url.hash+suffix),undefined);
+ assert.throws(()=>directRoomLink(url.origin,id,'bad'));
 });

@@ -31,3 +31,66 @@ test('declines, bounded requests, host departure and directory CORS',async()=>{
  const g=fixture({adapter:{additionalFrontendOrigins:['https://sameend.com']}}),event={rawPath:'/api/directory',requestContext:{domainName:new URL(origin).host,http:{method:'OPTIONS'}},headers:{origin:'https://sameend.com','access-control-request-method':'POST','access-control-request-headers':'content-type'}};
  assert.equal((await g.run(event)).statusCode,204);assert.equal((await g.run({...event,headers:{...event.headers,origin:'https://unknown.invalid'}})).statusCode,403);
 });
+test('unlisted direct links join as viewers, revoke new joins, and leave existing members alone',async()=>{
+ const f=fixture(),r=await f.create();await f.connect('host',await f.ticket(r,r.hostToken));await f.auth('host',r,r.hostToken);
+ const action=(action,extra={})=>f.http('/api/directory',{action,roomId:r.roomId,...extra});
+ assert.deepEqual(data(await f.http('/api/directory')).rooms,[]);
+ assert.equal((await action('direct-create',{token:'X'.repeat(43)})).statusCode,400);
+ const cap=data(await action('direct-create',{hostToken:r.hostToken})).token;assert.match(cap,/^[\w-]{43}$/);assert.notEqual(cap,r.viewerToken);assert.notEqual(cap,r.hostToken);
+ assert.equal((await action('direct-resolve',{token:'X'.repeat(43)})).statusCode,400);
+ assert.equal(data(await action('direct-resolve',{token:cap})).sourceKey,sourceKey);
+ const t=await f.ticket(r,cap);assert.ok(t);await f.connect('viewer',t);assert.equal((await f.auth('viewer',r,cap)).statusCode,200);assert.equal(f.sent.find(([id,m])=>id==='viewer'&&m.type==='welcome')[1].role,'viewer');
+ assert.equal((await action('direct-revoke',{hostToken:cap})).statusCode,400);
+ assert.equal((await action('direct-revoke',{hostToken:r.hostToken})).statusCode,200);
+ assert.equal((await action('direct-resolve',{token:cap})).statusCode,400);assert.equal(await f.ticket(r,cap),undefined);assert.ok(f.db.has('CONN#viewer'));assert.equal(f.disconnected.includes('viewer'),false);
+ assert.ok(await f.ticket(r,r.viewerToken));f.advance(4*3600000+1);assert.equal((await action('direct-resolve',{token:cap})).statusCode,400);
+});
+test('one link is stable across repeated and concurrent preparation; revocation rotates it',async()=>{
+ const f=fixture(),r=await f.create();await f.connect('host',await f.ticket(r,r.hostToken));await f.auth('host',r,r.hostToken);
+ const action=(action,extra={})=>f.http('/api/directory',{action,roomId:r.roomId,...extra});
+ const first=data(await action('direct-create',{hostToken:r.hostToken})).token;
+ const results=await Promise.all(Array.from({length:150},()=>action('direct-create',{hostToken:r.hostToken})));
+ // Optimistic contention may return retry errors, but it cannot consume link slots.
+ for(const result of results.filter(x=>x.statusCode===200))assert.equal(data(result).token,first);
+ assert.equal(data(await action('direct-create',{token:first})).token,first);
+ assert.equal((await action('direct-revoke',{hostToken:r.hostToken})).statusCode,200);
+ assert.equal((await action('direct-resolve',{token:first})).statusCode,400);
+ assert.equal((await action('direct-create',{hostToken:r.hostToken})).statusCode,400);
+ assert.equal((await action('direct-enable',{hostToken:r.hostToken})).statusCode,200);
+ const second=data(await action('direct-create',{hostToken:r.hostToken})).token;assert.notEqual(second,first);
+ assert.equal((await action('direct-create',{token:first})).statusCode,400);
+});
+test('resolve leaves full and stale membership decisions to authoritative join',async()=>{
+ const f=fixture(),r=await f.create();await f.connect('host',await f.ticket(r,r.hostToken));await f.auth('host',r,r.hostToken);
+ const action=(action,extra={})=>f.http('/api/directory',{action,roomId:r.roomId,...extra});const cap=data(await action('direct-create',{hostToken:r.hostToken})).token;
+ const viewerSessionKey='J'.repeat(43),body={roomId:r.roomId,token:cap,sourceKey,forwarding:true,viewerSessionKey};
+ let t=data(await f.http('/api/socket-ticket',body)).ticket;await f.connect('same',t);await f.auth('same',r,cap);
+ for(let i=0;i<6;i++){t=await f.ticket(r,cap);await f.connect('v'+i,t);await f.auth('v'+i,r,cap)}
+ assert.equal((await action('direct-resolve',{token:cap})).statusCode,200);
+ assert.equal((await f.http('/api/socket-ticket',{roomId:r.roomId,token:cap,sourceKey,forwarding:true})).statusCode,403);
+ t=data(await f.http('/api/socket-ticket',body)).ticket;assert.ok(t,'same session can replace its previous membership in a full room');
+ assert.equal((await f.connect('replacement',t)).statusCode,200);assert.equal((await f.auth('replacement',r,cap)).statusCode,200);
+});
+test('revocation blocks new visitors while an admitted viewer can resume using their own bounded session',async()=>{
+ const f=fixture(),r=await f.create();await f.connect('host',await f.ticket(r,r.hostToken));await f.auth('host',r,r.hostToken);
+ const action=(action,extra={})=>f.http('/api/directory',{action,roomId:r.roomId,...extra}),cap=data(await action('direct-create',{hostToken:r.hostToken})).token,key='Y'.repeat(43),body={roomId:r.roomId,token:cap,sourceKey,forwarding:true,viewerSessionKey:key};
+ const t=data(await f.http('/api/socket-ticket',body)).ticket;await f.connect('guest',t);await f.auth('guest',r,cap);await action('direct-revoke',{hostToken:r.hostToken});
+ assert.equal((await action('direct-resolve',{token:cap})).statusCode,400);assert.equal((await action('direct-resolve',{token:cap,viewerSessionKey:'Z'.repeat(43)})).statusCode,400);
+ assert.equal((await action('direct-resolve',{token:cap,viewerSessionKey:key})).statusCode,200);const resume=data(await f.http('/api/socket-ticket',body)).ticket;assert.ok(resume);assert.equal((await f.connect('resume',resume)).statusCode,200);assert.equal((await f.auth('resume',r,cap)).statusCode,200);
+});
+test('owner disables direct creation for every credential until explicitly re-enabled',async()=>{
+ const f=fixture(),r=await f.create();await f.connect('host',await f.ticket(r,r.hostToken));await f.auth('host',r,r.hostToken);
+ const act=(action,extra={})=>f.http('/api/directory',{action,roomId:r.roomId,...extra});const cap=data(await act('direct-create',{hostToken:r.hostToken})).token,key='Z'.repeat(43),body={roomId:r.roomId,token:cap,sourceKey,forwarding:true,viewerSessionKey:key};
+ let t=data(await f.http('/api/socket-ticket',body)).ticket;await f.connect('guest',t);await f.auth('guest',r,cap);
+ assert.equal((await act('direct-revoke',{hostToken:r.hostToken})).statusCode,200);assert.equal(data(await act('direct-status',{hostToken:r.hostToken})).enabled,false);
+ for(const credentials of [{token:cap,viewerSessionKey:key},{token:r.viewerToken},{hostToken:r.hostToken}])assert.equal((await act('direct-create',credentials)).statusCode,400);
+ assert.equal((await act('direct-enable',{hostToken:r.viewerToken})).statusCode,400);assert.equal((await act('direct-enable',{hostToken:cap})).statusCode,400);assert.equal((await act('direct-status',{hostToken:cap})).statusCode,400);
+ assert.equal((await act('direct-resolve',{token:cap,viewerSessionKey:key})).statusCode,200);assert.equal((await act('direct-resolve',{token:cap})).statusCode,400);
+ assert.equal((await act('direct-enable',{hostToken:r.hostToken})).statusCode,200);const next=data(await act('direct-create',{token:r.viewerToken})).token;assert.notEqual(next,cap);assert.equal((await act('direct-resolve',{token:cap})).statusCode,400);assert.equal((await act('direct-resolve',{token:next})).statusCode,200);
+});
+test('delayed create loses a race with owner disabling',async()=>{
+ const f=fixture(),r=await f.create();await f.connect('host',await f.ticket(r,r.hostToken));await f.auth('host',r,r.hostToken);
+ const act=(action,extra={})=>f.http('/api/directory',{action,roomId:r.roomId,...extra});let release,started,delayed=false;const hold=new Promise(r=>release=r),seen=new Promise(r=>started=r);
+ f.setHook(async ops=>{if(!delayed&&ops.some(op=>op.data?.directJoinHash)){delayed=true;started();await hold}});
+ const pending=act('direct-create',{hostToken:r.hostToken});await seen;assert.equal((await act('direct-revoke',{hostToken:r.hostToken})).statusCode,200);release();assert.equal((await pending).statusCode,400);assert.equal(data(await act('direct-status',{hostToken:r.hostToken})).enabled,false);
+});

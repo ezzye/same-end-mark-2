@@ -43,3 +43,16 @@ test('PCM observation adds no transform or additional capture and is absent unle
  const p=await startPublisher(stream,{signal:new AbortController().signal,onObject:async()=>{},onState:()=>{}});
  assert.equal(mockOutput.a.c.onEncodedSample,undefined);assert.equal(mockOutput.a.c.transform,undefined);await p.stop();
 });
+
+test('pinned encoder contains changed input sizes in the original prepared output box',async()=>{
+ const {VideoSampleSource}=await import('mediabunny');const publisher=await startPublisher(stream,{signal:new AbortController().signal,width:640,height:360,frameRate:25,videoBitrate:420000,onObject:async()=>{},onState:()=>{}});
+ try{
+  const config=mockOutput.v.c;assert.equal(config.sizeChangeBehavior,'contain');assert.deepEqual(config.transform,{width:640,height:360,fit:'contain'});
+  const source=new VideoSampleSource(config);source._ensureValidAdd=()=>{};const encoder=source._encoder,outputs=[],transforms=[];
+  encoder.processAndEncode=async frame=>outputs.push([frame.displayWidth,frame.displayHeight]);
+  const frame=(width,height)=>({codedWidth:width,codedHeight:height,async transform(opts){transforms.push(opts);return {displayWidth:opts.width,displayHeight:opts.height,close(){}}}});
+  await encoder.add(frame(1200,652),false);await encoder.add(frame(1200,642),false);await encoder.add(frame(900,900),false);
+  assert.deepEqual(outputs,[[640,360],[640,360],[640,360]]);assert(transforms.every(x=>x.width===640&&x.height===360&&x.fit==='contain'));
+  const deny=new VideoSampleSource({...config,sizeChangeBehavior:'deny'});deny._ensureValidAdd=()=>{};deny._encoder.processAndEncode=async()=>{};await deny._encoder.add(frame(1200,652),false);await assert.rejects(deny._encoder.add(frame(1200,642),false),/Video sample size must remain constant/);
+ }finally{await publisher.stop()}
+});
