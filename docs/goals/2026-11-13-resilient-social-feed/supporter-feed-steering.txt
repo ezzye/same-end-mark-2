@@ -1,7 +1,7 @@
 Same End Mk 2 - supporter feed and sharing refinement - 13 November 2026
 
 Outcome
-=======
+-------
 Finish the existing social-feed goal as a usable product: a sharer chooses a browser tab, useful standalone posts appear automatically in a private room, members talk through ordinary posts, and a member can deliberately share a prepared post to bring more supporters back through a public request-to-join link. Preserve the shipped click-to-play, per-post intent and recovery work. This is a refinement of the active goal, not a fresh implementation or a return to continuous live playback.
 
 The owner supplied an X feed screenshot as visual reference, not as content to republish. supporter-feed-preview.html is an offline design/interaction reference with fictional posts and illustrative media. It is not the production app or proof of media playback, social handoff or P2P transport.
