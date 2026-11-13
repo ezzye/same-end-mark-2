@@ -1,12 +1,16 @@
 # Revised Same End Mk 2 social-feed goal
 
-Published 13 November 2026 for the owner to assign to an implementation agent. This package is a revised brief, not a claim that the app already implements it. Publication alone does not replace the running agent's goal. Once assigned, `agent-goal.txt` explicitly supersedes the older continuous-live-audio and automatic-playback completion requirements and directs the agent to reconcile the repository contracts.
+The owner assigned the original social-feed goal and later supplied a compact X-style feed reference with an explicit request to steer the active implementation agent toward automatic standalone posts and supporter recruitment. The later steering below refines that active goal. These documents and the illustrative prototype are not proof that the final app implements or qualifies it. Preserve existing implementation progress and scoped evidence.
 
-- [HTML brief and illustrative posts](same-end-mk2-social-feed-brief.html) - download the file and open it locally; Save HTML and Share file include a download fallback.
-- [Plain-text brief](same-end-mk2-social-feed-brief.txt) - the same substantive brief in a readable text format.
-- [PDF brief](same-end-mk2-social-feed-brief.pdf) - printable version with the same substantive content.
+- [Current supporter-feed steering](supporter-feed-steering.txt) - six post families, automatic content quality, compact UI, deliberate outward sharing and the safe request-to-join journey.
+- [Interactive supporter-feed design](supporter-feed-preview.html) - offline fictional reference; try local chat/replies, filters, media disclosures, share preview and join preview. No actual P2P media or social posting occurs.
+- [Original HTML brief and illustrative posts](same-end-mk2-social-feed-brief.html) - download the file and open it locally; Save HTML and Share file include a download fallback.
+- [Original plain-text brief](same-end-mk2-social-feed-brief.txt) - the same substantive brief in a readable text format.
+- [Original PDF brief](same-end-mk2-social-feed-brief.pdf) - printable version with the same substantive content.
 - [Copy-ready agent goal](agent-goal.txt) - paste the entire contents into the implementation agent's goal field.
+
+The later steering takes precedence over the original brief where it refines appearance, member chat and outward sharing. The original HTML/text/PDF remain a historical snapshot; the copy-ready goal includes the later instruction.
 
 All files are self-contained. External source links need internet access. The HTML has no remote assets or analytics. Share a downloaded file directly; GitHub's HTML file view is a source view, not a hosted preview. The illustrative media controls do not play actual programme content. Native device sharing was not exercised; the download fallback was verified.
 
-The brief reviews repository snapshot `c139bb823f7c3069e03f6f3621758e536d0ffff2`. Re-pin current main before implementation. Preserve the existing [ADR 041 evidence and goal history](../../decisions/041-audio-first-goal-pyramid.md) and [stream Editor contract](../../verification/card-stream-editor.md).
+The original brief reviews repository snapshot `c139bb823f7c3069e03f6f3621758e536d0ffff2`. Re-pin current main before implementation. Preserve the existing [ADR 041 evidence and goal history](../../decisions/041-audio-first-goal-pyramid.md) and [stream Editor contract](../../verification/card-stream-editor.md).

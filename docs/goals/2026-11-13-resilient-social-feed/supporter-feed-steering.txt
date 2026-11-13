@@ -1,0 +1,71 @@
+Same End Mk 2 - supporter feed and sharing refinement - 13 November 2026
+
+Outcome
+-------
+Finish the existing social-feed goal as a usable product: a sharer chooses a browser tab, useful standalone posts appear automatically in a private room, members talk through ordinary posts, and a member can deliberately share a prepared post to bring more supporters back through a public request-to-join link. Preserve the shipped click-to-play, per-post intent and recovery work. This is a refinement of the active goal, not a fresh implementation or a return to continuous live playback.
+
+The owner supplied an X feed screenshot as visual reference, not as content to republish. supporter-feed-preview.html is an offline design/interaction reference with fictional posts and illustrative media. It is not the production app or proof of media playback, social handoff or P2P transport.
+
+1. Product screen
+=================
+Use a compact, dark, single-column feed, approximately 640px wide on desktop, full width on phones. Small circular author identity; name and time on one row; natural-language text above media; subtle horizontal dividers; rounded media edges; modest controls. Desktop side areas may hold room/capture controls, but the feed is the dominant surface. On phones, put those controls behind a Room button. Preserve the Same End identity and existing accessible contrast.
+
+Use 15-16px body text with approximately 1.45 line spacing and clear keyboard/touch targets. Landscape clips fit the feed width. Portrait media stays portrait at a sensible maximum height, with no forced cropping, distortion or huge black surround. A still opens at its native aspect ratio. Media remains silent until Play. A static image has Open image, not a fake Play control.
+
+A compact room header gives the room name, private-room status, Invite and Share your tab. Do not invent live/member/source counts. Show actual sharing/paused/ended state only when known. A small composer asks "What's your take?" and creates a first-class member post in the same feed. Member chat must not be trapped in a separate technical panel.
+
+Keep Reply and Share visible. Add reactions or counts only if implemented and real; do not add decorative social proof, public followers or ranking. Arrivals must not move the reading anchor, hide controls, dismiss fullscreen or start another player. Show a small new-posts control when necessary. A selected post and its reply draft survive recovery.
+
+Remove repeated headings such as Video clip, Audio card, Received content, ready/verified/transfer labels, long capability explanations, storage and supplier diagnostics, object IDs and routine permission prose from individual posts. Move source/provenance, long transcripts, storage controls and diagnostics to compact disclosure or room settings. Keep information that affects a decision: author, truthful source time/delay, brief AI provenance, playable state and actionable failures. Remove copy, not necessary evidence or access controls.
+
+2. Six kinds of post
+====================
+A. Member-written chat: an ordinary text post with author, time, reply and an author-controlled share action. A reply offered for outward sharing must include enough context to stand alone without exporting someone else's private words.
+B. Automatic video: a meaningful clip from a shared tab plus relevant transcript and/or concise labelled AI text. Prefer these when useful and affordable.
+C. Automatic audio: a coherent sound excerpt plus matching transcript and/or AI text when audio is the useful available representation.
+D. Automatic image: a relevant still plus source-grounded text. Open image enlarges it. Play appears only for actual associated audio or an animated sequence.
+E. Transcript with AI text: a complete readable source passage with a concise, separately labelled interpretation or summary. Distinguish direct quotation, recognition and generated wording.
+F. AI commentary/factoid: a useful standalone observation supported by the permitted shared-tab transcript/metadata. External facts require an allowed cited source; an ungrounded memory or guess must not become a factoid. Describe inference as inference. Do not send programme video/audio/images or member chat to the external model.
+
+Video, audio, image and text remain the richness preference, not a rule that makes ready text starve behind unfinished video. Different representations of the same moment update one post rather than producing repetitive cards. Distinct members' views retain their authorship.
+
+3. Automatic creation and readiness
+===================================
+Capture -> bounded clip/ASR extraction -> complete moment -> supported caption -> verified usable representation -> coherent post -> optional share package. Build on the existing code and qualified primitives.
+
+Each post must pass a standalone-content gate: what happened or is being discussed, who/event context when known, why the excerpt is useful, accurate time/replay wording, complete language, and correspondence between text and attached media. Do not publish fragments such as "and then he...", generic repeated hype, transcript noise, empty caption templates or unsupported scores/names. Audio-derived AI may describe the commentary but cannot claim to have visually verified a tackle, goal or player identity.
+
+Choose a source window with enough build-up and outcome, not merely every arbitrary N seconds. Keep bounded cadence, CPU, model calls, queues and storage. Never invent posts during a capture gap. Late arrivals retain event time; corrections and richer variants keep stable identity. Use deterministic good-enough captions/transcripts if AI is unavailable. The feed should be useful without routine manual editing or score entry.
+
+Publish media posts only with correctly associated, usable media. If only useful text is available, publish a complete text post and attach a later verified variant in place without autoplay. Keep preparation progress out of the main post body; the share dialog may explain that an export is still being prepared. "Ready" means actual readiness for the action, not a metadata announcement.
+
+4. Share to bring people into the room
+=====================================
+Every permitted post offers a concise share preview: the standalone caption, accurate source/AI attribution where relevant, selected media if available and authorised, and an inviting link back. Suggested shape: "[What happened, with event context.] Join our private watchalong: [public room link]". Keep the editable caption concise; do not blindly truncate source meaning or append several duplicates of the link. Validate the target's current character and media rules; for X use its weighted character rules/library rather than JavaScript string length.
+
+Outward sharing is deliberate, never automatic publication. A sharer authorises whether prepared excerpts of their tab can be shared outside the room; members control sharing of their own chat. Do not export another member's private chat or a non-exportable source without its applicable permission. Put this choice into the ordinary capture/room flow and preview, not a repeated warning wall on every post.
+
+The default outbound link is a share-safe room landing/request-to-join URL, not a private bearer invitation, secret fragment, access token or source signing key. A public identifier grants no room membership or media access. Reuse the existing approval/request flow where possible. The landing page shows only intentionally public room title/description and a request-to-join action; it must not reveal the private feed, member list, programme or secrets. Handle full, ended, expired and temporarily unavailable rooms honestly. An authorised person approves access before the newcomer receives private material. Host-controlled revocation remains effective.
+
+A social composer URL can carry text and a link; do not claim it attaches locally held peer media. Where the browser and target support file sharing, offer the verified selected file with its caption/link using native sharing. Otherwise offer Download media + Copy caption/link, then let the member attach it in X or their chosen platform. X audio-only attachment may need a supported, separately costed video wrapper; if not qualified, offer a truthful text/link or image option rather than label a bare audio file "X-ready". Do not silently substitute the full original programme.
+
+A shared post may intentionally publish a selected copy on the chosen social platform. That is the owner's requested outward-sharing feature; it does not authorise Same End to add a central programme-media server, CDN or web seed. In-room media stays P2P. A social crawler cannot read private peer blobs; do not promise a video link preview unless a separately approved public preview design is implemented. A metadata-only room invitation is sufficient for the link-back path.
+
+Show truthful outcomes: "Caption copied", "File downloaded", "Composer opened" or "Handed to share app". These do not mean "Posted". Cancellation preserves the post and draft. Do not automate account login, token collection or social publication as part of this handoff.
+
+5. Integrated acceptance and next work
+======================================
+Use the existing assigned goal and SF/GP ledger. Extend the director/editor and top/feed requirements with the six post types, standalone-content gate and outward-sharing journey; do not discard previous failure evidence or give this a disconnected completion checklist. The earlier "no external platform integration" exclusion is superseded only for this deliberate standard share/export/link-back flow, not social-account automation or paid APIs.
+
+Prioritise one complete current-app journey: host shares a tab -> automatic useful post with associated media/text -> another member sees it and plays explicitly -> member posts or replies -> authorised share preview/export -> newcomer opens the safe link and requests access -> approved newcomer joins and receives useful retained/current posts. Verify this early alongside the two-concurrent-sharer and recovery requirements. A cosmetic feed, a fixed mockup or a link-only button is not completion of the usable app.
+
+Test all six post families with representative authorised content; actual meaning and media/text correspondence; media formats/aspect ratios; no autoplay on arrival/scroll/upgrade/reopen; stable reading/drafts; target character handling; native-file handoff where supported and the download fallback; cancellation and truthful status; no invitation/credential leakage in exported URLs, text or files; denied/expired/revoked requests; and two independent sharers with ordinary disruption. Do not publish a real social post merely to test without the owner's explicit instruction.
+
+Use the required separate stream Editor and design/usability critic on actual delivered content. Record reading, watching and listening separately; mark unavailable perception unreviewed. Preserve physical-device, separate-network, full-session and owner-acceptance gates. Complete implementation, checks, review and the existing authorised release/readback workflow. Keep working toward the usable app; report remaining gaps honestly rather than declaring this design artifact or another isolated infrastructure milestone complete.
+
+Reference sources checked 13 November 2026
+=========================================
+X character counting: https://docs.x.com/fundamentals/counting-characters
+Native Web Share API: https://developer.mozilla.org/en-US/docs/Web/API/Navigator/share
+X official share-button generator: https://publish.x.com/
+The legacy developer Web Intent page redirected to the general developer overview during this review; verify the current composer handoff on supported target devices during implementation. This prototype does not verify a live X handoff.
