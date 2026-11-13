@@ -1,4 +1,5 @@
 import {makeRoomDirectory,approvedViewer} from './infra/room-directory.mjs';
+import {applyPublisherRecord,publisherSnapshot} from './infra/publisher-registry.mjs';
 import {CHAT_ROOM_PROFILE} from './room-profile.mjs';
 import {deliverySettings,deliverySettingsFromJson} from './delivery-policy.mjs';
 import {audioDeliverySettings,audioDeliverySettingsFromJson} from './audio-delivery-policy.mjs';
@@ -143,6 +144,15 @@ export function createControlServer(options={}){
      return;
     }
     if(room.expiresAtMs<=Date.now()||room.members.get(member.id)!==member)throw Error('Room expired or member replaced');
+    if(m.type==='publisher-sync'&&(exactV2(m,['type'])||exactV2(m,['type','nonce'])&&safeKey(m.nonce))){
+     const now=Date.now();if(member.publisherSyncAt!==undefined&&now-member.publisherSyncAt<1000)throw Error('Sync rate');member.publisherSyncAt=now;member.publisherSubscribed=true;send(ws,{...publisherSnapshot(room,now),...(m.nonce?{syncNonce:m.nonce}:{})});return;
+    }
+    if(m.type==='publisher-request'&&exactV2(m,['type','sourceKey'])){
+     const now=Date.now();if(!member.sessionHash||member.role!=='viewer'||!validSourceKeyV2(m.sourceKey)||m.sourceKey===room.sourceKey||member.publisherRequestAt!==undefined&&now-member.publisherRequestAt<1000)throw Error('Invalid publisher request');member.publisherRequestAt=now;const host=[...room.members.values()].find(p=>p.role==='host'&&p.publisherSubscribed);if(host)send(host.ws,{type:'publisher-request',member:member.sessionHash,sourceKey:m.sourceKey,peerId:member.id});return;
+    }
+    if(m.type==='publisher-authority'&&exactV2(m,['type','record'])&&member.role==='host'){
+     applyPublisherRecord(room,m.record,Date.now());const snapshot=publisherSnapshot(room,Date.now());for(const peer of room.members.values())if(peer.publisherSubscribed)send(peer.ws,snapshot);return;
+    }
     if(m.type==='signal'){
      if(!(room.profile===PROFILE_V2?exactV2(m,['type','to','data']):exact(m,['type','to','data']))||typeof m.to!=='string'||!(room.profile===PROFILE_V2?validSignalV2(m.data):validSignal(m.data)))throw Error('Invalid signal');
      const target=room.members.get(m.to);if(target&&target!==member)send(target.ws,{type:'signal',from:member.id,data:m.data});return;
