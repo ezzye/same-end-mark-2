@@ -7,7 +7,7 @@ import {markAudioSafetyHold,markClipReconnect,markAutomaticClipTimeout} from './
 type Mode='pictures'|'highlights';
 type ReplayCue={id:string;clipId:string;issuedAtMs:number;expiresAtMs:number};
 type Request={id:string; action:'get'|'play'|'auto'; replay?:ReplayCue; presentation?:ReplayCue; focused?:boolean; resumable?:boolean; continuation?:VideoContinuation;transfer?:ClipCard;fallbackEligible?:boolean;fallbackTried?:boolean;adoptedReplay?:boolean};
-type Context={canStageAsset?:(id:string)=>boolean;fallbackChild?:(id:string)=>ClipCard|{waitMs:number}|undefined;canResumeAsset?:(id:string)=>boolean;availableMoment?:(parentId:string)=>number;representation?:(parentId:string,automatic:boolean)=>ClipCard|{waitMs:number}|undefined;representationCurrent?:(parentId:string,transfer:ClipCard)=>boolean;canResume?:(id:string)=>boolean;discardResume?:(id?:string)=>void;retainResumeFor?:(id:string)=>void;cards:()=>ClipCard[]; has:(id:string)=>boolean; available:(id:string)=>number; download:(id:string,signal:AbortSignal,onProgress?:(progress:ClipProgress)=>void,localOnly?:boolean)=>Promise<Uint8Array[]>; delivery?:()=>AdaptiveDeliveryPolicy; current:()=>boolean; busy?:()=>boolean; beforeClear?:()=>void; beforeAutomaticPlay?:()=>boolean; onAutomaticEnd?:()=>void; onReplayAccepted?:()=>void; onPlaybackStart?:()=>void; programmeSelect?:(id:string,action:'play'|'skip')=>void; programmeReady?:(id:string,origin:'auto'|'manual',proof:ClipReadyProof)=>number|undefined|void; programmeClear?:(token:number)=>void; programmeEnd?:(id:string,reason:'ended'|'error')=>void; programmePause?:()=>boolean; programmeResume?:()=>void; video:HTMLVideoElement; status:(text:string)=>void; transfer:(text:string)=>void; changed:()=>void; now?:()=>number; monotonic?:()=>number};
+type Context={canStageAsset?:(id:string)=>boolean;fallbackChild?:(id:string)=>ClipCard|{waitMs:number}|undefined;canResumeAsset?:(id:string)=>boolean;availableMoment?:(parentId:string)=>number;representation?:(parentId:string,automatic:boolean)=>ClipCard|{waitMs:number}|undefined;representationCurrent?:(parentId:string,transfer:ClipCard)=>boolean;canResume?:(id:string)=>boolean;discardResume?:(id?:string)=>void;retainResumeFor?:(id:string)=>void;cards:()=>ClipCard[]; has:(id:string)=>boolean; available:(id:string)=>number; download:(id:string,signal:AbortSignal,onProgress?:(progress:ClipProgress)=>void,localOnly?:boolean)=>Promise<Uint8Array[]>; delivery?:()=>AdaptiveDeliveryPolicy; current:()=>boolean; busy?:()=>boolean; beforeClear?:()=>void; layoutAutomaticEnd?:(change:()=>void)=>void; beforeAutomaticPlay?:()=>boolean; onAutomaticEnd?:()=>void; onReplayAccepted?:()=>void; onPlaybackStart?:()=>void; programmeSelect?:(id:string,action:'play'|'skip')=>void; programmeReady?:(id:string,origin:'auto'|'manual',proof:ClipReadyProof)=>number|undefined|void; programmeClear?:(token:number)=>void; programmeEnd?:(id:string,reason:'ended'|'error')=>void; programmePause?:()=>boolean; programmeResume?:()=>void; video:HTMLVideoElement; status:(text:string)=>void; transfer:(text:string)=>void; changed:()=>void; now?:()=>number; monotonic?:()=>number};
 const MIB=1024*1024;
 /** Container evidence only; native decoding and audible output are separate facts. */
 export type ClipReadyProof={durationSeconds:number;audioTrack:'supported'|'absent'|'unknown'};
@@ -251,7 +251,30 @@ export function createClipViewer(ctx:Context){
    clearPlayer();if(video.paused===false){URL.revokeObjectURL(url);return}video.muted=true;const handlers:Array<[string,EventListener]>=[];
    const on=(name:string,fn:EventListener)=>{handlers.push([name,fn]);video.addEventListener(name,fn)};
    const owned=()=>current?.url===url&&valid(stamp,c.clipId)&&JSON.stringify(card(c.clipId))===signature;
-   on('ended',()=>{if(!owned()||!video.ended)return;ctx.programmeEnd?.(c.clipId,'ended');if(request.replay)replayConsumed.set(request.replay.id,request.replay.expiresAtMs);else consumed.add(c.clipId);if(request.action==='auto'){const key=request.presentation?'replay:'+request.presentation.id:'clip:'+c.clipId;completedFocus.set(key,{clipId:c.clipId,replayId:request.presentation?.id});lastEndedFocusKey=key;while(completedFocus.size>128){const oldest=completedFocus.keys().next().value!;completedFocus.delete(oldest);departedFocus.delete(oldest)}}blocked=false;clearPlayer();if(request.action==='auto'&&!request.replay&&!(pending?.replay&&pending.replay.expiresAtMs>now())&&!(deferredAuto?.replay&&deferredAuto.replay.expiresAtMs>now()))ctx.onAutomaticEnd?.();say('Highlight finished.');observe();notify();schedule()});
+   on('ended',()=>{
+    if(!owned()||!video.ended)return;
+    const finish=()=>{
+     ctx.programmeEnd?.(c.clipId,'ended');
+     if(request.replay)replayConsumed.set(request.replay.id,request.replay.expiresAtMs);
+     else consumed.add(c.clipId);
+     if(request.action==='auto'){
+      const key=request.presentation?'replay:'+request.presentation.id:'clip:'+c.clipId;
+      completedFocus.set(key,{clipId:c.clipId,replayId:request.presentation?.id});
+      lastEndedFocusKey=key;
+      while(completedFocus.size>128){
+       const oldest=completedFocus.keys().next().value!;
+       completedFocus.delete(oldest);departedFocus.delete(oldest);
+      }
+     }
+     blocked=false;clearPlayer();
+     if(request.action==='auto'&&!request.replay&&!(pending?.replay&&pending.replay.expiresAtMs>now())&&!(deferredAuto?.replay&&deferredAuto.replay.expiresAtMs>now()))ctx.onAutomaticEnd?.();
+     say('Highlight finished.');observe();notify();schedule();
+    };
+    // Parking, hiding and their synchronous reflow form one owned layout.
+    // The app guard still lets a preceding reader movement cancel following.
+    if(request.action==='auto'&&ctx.layoutAutomaticEnd)ctx.layoutAutomaticEnd(finish);
+    else finish();
+   });
    on('pause',()=>{if(owned()&&video.paused&&!suppressPause&&!video.ended){if(ctx.programmePause?.())return;playAttempt++;paused=true;userPaused=true;say('Playback paused. Press Play this clip to continue.');notify()}});
    on('error',()=>{if(!owned()||!video.error)return;ctx.programmeEnd?.(c.clipId,'error');blocked=true;say('Clip could not play. Choose another clip or try again.');notify()});
    // Cards are presented only after this verified source reaches the native

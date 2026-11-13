@@ -1,0 +1,2 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {fixture} from './clip-app-fixture.mjs';
+test('app queue expiry routes the same peer and frame to audio and clips',async()=>{const f=await fixture(),seen=[];f.room.queueExpired=(...args)=>seen.push(['clip',...args]);const audio={queueExpired:(...args)=>seen.push(['audio',...args]),close(){}};const raw=JSON.stringify({type:'live-audio-hello',version:1});f.api.testQueueExpired(audio,'peer',raw);assert.deepEqual(seen,[['audio','peer',raw],['clip','peer',raw]])});

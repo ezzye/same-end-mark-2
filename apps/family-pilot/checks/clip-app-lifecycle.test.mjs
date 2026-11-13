@@ -680,3 +680,17 @@ test('manual capture handles missing capture support and a video-only stream',as
  const f=await fixture();delete navigator.mediaDevices.getDisplayMedia;await f.api.recordClip();assert.equal(f.api.capture(),undefined);assert.match(f.elements('clip-status').textContent,/unavailable/i);
  navigator.mediaDevices.getDisplayMedia=()=>Promise.resolve(f.stream);await f.api.recordClip();assert(f.api.capture());assert.equal(f.stream.getAudioTracks().length,0);f.elements('clip-cancel').onclick();assert.equal(f.track.readyState,'ended');
 });
+
+
+test('automatic end reflow preserves following and unobserved prior reader scroll still wins',async()=>{
+ for(const priorReaderMovement of [false,true]){
+  const f=await fixture({testMode:true,layoutViewport:true});f.api.setRole('viewer');f.api.connect();const card={clipId:'automatic-end',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1}};
+  f.room.list=()=>[card];f.room.has=()=>true;f.room.download=async()=>[Uint8Array.of(1)];f.api.addClip(card);f.api.renderClips();f.elements('watch-start').onclick();await tick();await tick();readyVideo(f);await tick();
+  const video=f.elements('clip-player');assert.equal(f.api.viewer.ownership?.origin,'auto');window.scrollY=500;f.api.stage.reveal();
+  // Model a browser scroll clamp flushed after the player is parked and hidden.
+  const add=video.classList.add.bind(video.classList);video.classList.add=(name)=>{add(name);if(name==='hidden'&&video.ended)window.scrollY=priorReaderMovement?410:400};
+  if(priorReaderMovement)window.scrollY=510;video.ended=true;video.dispatchEvent(new Event('ended'));window.dispatchEvent(new Event('scroll'));
+  const following=window.sameEndPilotTest.sharedLinkState().following;assert.equal(following.reading,priorReaderMovement,priorReaderMovement?'prior reader scroll remains authoritative':'automatic reflow does not become reading');
+  assert.equal(following.directorArmed,!priorReaderMovement);await f.api.leave();
+ }
+});
