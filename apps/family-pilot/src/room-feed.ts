@@ -1,4 +1,4 @@
-/** Ephemeral room feed. Peer identity is supplied by the authenticated link. */
+/** Peer identity for live entries is supplied by the authenticated link. */
 export type ParentRef={kind:'text'|'match'|'clip'|'replay'|'image'|'audio'|'transcript'|'commentary';id:string;author?:string};
 export type FeedEntry={id:string; author?:string; parent?:ParentRef; name:string; text:string; role:'host'|'viewer'; own:boolean; recipients:string[]; queued:string[]; accepted:string[]; notSent?:string[]; arrivedAtMs?:number};
 const bytes=(s:string)=>new TextEncoder().encode(s).length;
@@ -6,7 +6,7 @@ const validParent=(v:any):v is ParentRef=>!!v&&typeof v==='object'&&!Array.isArr
 export const parentKey=(v:ParentRef)=>JSON.stringify(v.kind==='text'?[v.kind,v.id,v.author]:[v.kind,v.id]);
 const validId=(s:unknown):s is string=>typeof s==='string'&&/^[a-f0-9-]{36}$/.test(s);
 export function createRoomFeed(send:(peer:string,raw:string)=>boolean,changed:()=>void,now=()=>Date.now(),added?:(entry:FeedEntry)=>void) {
- const entries:FeedEntry[]=[],seen=new Set<string>(),seenOrder:string[]=[];
+ const entries:FeedEntry[]=[],seen=new Set<string>(),seenOrder:string[]=[],restored=new WeakSet<FeedEntry>();
  const rate=new Map<string,{at:number;n:number}>();
  const allowed=(key:string)=>{const t=now(),r=rate.get(key);if(!r||t-r.at>=1000){if(!r&&rate.size>=32)rate.delete(rate.keys().next().value!);rate.set(key,{at:t,n:1});return true}return ++r.n<=10};
  const remember=(key:string)=>{seen.add(key);seenOrder.push(key);if(seenOrder.length>400)seen.delete(seenOrder.shift()!)};
@@ -26,9 +26,14 @@ export function createRoomFeed(send:(peer:string,raw:string)=>boolean,changed:()
    let m:any;try{m=JSON.parse(raw)}catch{return}if(!m||typeof m!=='object'||Array.isArray(m)||!validId(m.id))return;
    if(m.type==='ack'&&Object.keys(m).length===2){const e=entries.find(e=>e.own&&e.id===m.id);if(e&&e.queued.includes(peer)&&!e.accepted.includes(peer)){e.accepted.push(peer);if(e.notSent)e.notSent=e.notSent.filter(id=>id!==peer);notify();return true}return}
    if(!((m.type==='text'&&Object.keys(m).length===4)||(m.type==='reply'&&Object.keys(m).length===5&&validParent(m.parent)))||typeof m.name!=='string'||m.name.length>40||typeof m.text!=='string'||!m.text.trim()||m.text.length>1000)return;
-   const key=peer+':'+m.id;if(seen.has(key))return;remember(key);add({id:m.id,name:m.name,text:m.text,role,author:peer,...(m.type==='reply'?{parent:m.parent}:{}),own:false,recipients:[],queued:[],accepted:[]});
+   const key=peer+':'+m.id;const old=entries.find(e=>e.author===peer&&e.id===m.id&&restored.has(e));if(old){entries.splice(entries.indexOf(old),1)}else if(seen.has(key))return;if(!seen.has(key))remember(key);add({id:m.id,name:m.name,text:m.text,role,author:peer,...(m.type==='reply'?{parent:m.parent}:{}),own:false,recipients:[],queued:[],accepted:[]});
    if(allowed('local'))send(peer,JSON.stringify({type:'ack',id:m.id}));
    return true;
+  },
+  restore(saved:FeedEntry[]){
+   // Saved data is display-only: it cannot grant export or receipt authority.
+   for(const e of saved){const key=e.author+':'+e.id;if(seen.has(key)||entries.some(x=>x.author===e.author&&x.id===e.id))continue;const item={...e,own:false,recipients:[],queued:[],accepted:[]};restored.add(item);entries.push(item);}
+   entries.sort((a,b)=>(a.arrivedAtMs??0)-(b.arrivedAtMs??0));if(entries.length>200)entries.splice(0,entries.length-200);notify();
   },
   markNotSent(peer:string,id:string){const e=entries.find(e=>e.own&&e.id===id);if(!e||!e.queued.includes(peer)||e.accepted.includes(peer)||e.notSent?.includes(peer))return;(e.notSent??=[]).push(peer);notify()},
   clear(){entries.length=0;seen.clear();seenOrder.length=0;rate.clear();notify()}

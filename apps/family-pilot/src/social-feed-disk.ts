@@ -1,3 +1,4 @@
+import { parentKey, type FeedEntry } from "./room-feed";
 import { validateClipCard, type ClipCard } from "./clip-contract";
 import {
   validateClipRenditionCard,
@@ -121,6 +122,24 @@ export function validateSocialPost(
       result.caption = validateClipCaptionEntry(r.caption, room, key, parent);
     });
   return result;
+}
+// Local observations are unsigned. Never restore own/export authority or delivery claims.
+export function savedMember(entry: FeedEntry, until: number, now = Date.now()): FeedEntry {
+  if (!entry || typeof entry !== 'object' || !/^[a-f0-9-]{36}$/.test(entry.id) ||
+      typeof entry.author !== 'string' || !/^[A-Za-z0-9_-]{16}$/.test(entry.author) ||
+      typeof entry.name !== 'string' || entry.name.length > 40 || typeof entry.text !== 'string' ||
+      !entry.text.trim() || entry.text.length > 1000 || !['host','viewer'].includes(entry.role) ||
+      !Number.isSafeInteger(entry.arrivedAtMs) || entry.arrivedAtMs! < 0 || entry.arrivedAtMs! > now + 60000 ||
+      !Number.isSafeInteger(until) || until <= now || entry.arrivedAtMs! >= until) throw Error('Invalid saved member post');
+  if (entry.parent) {
+    const p = entry.parent;
+    if (!['text','match','clip','replay','image','audio','transcript','commentary'].includes(p.kind) ||
+        typeof p.id !== 'string' || !/^[A-Za-z0-9_:-]{1,180}$/.test(p.id) ||
+        (p.kind === 'text' ? typeof p.author !== 'string' || !/^[A-Za-z0-9_-]{16}$/.test(p.author) : p.author !== undefined)) throw Error('Invalid saved reply');
+    parentKey(p);
+  }
+  return {id:entry.id,author:entry.author,name:entry.name,text:entry.text,role:entry.role,
+    ...(entry.parent ? {parent: entry.parent.kind === 'text' ? {kind:entry.parent.kind,id:entry.parent.id,author:entry.parent.author} : {kind:entry.parent.kind,id:entry.parent.id}} : {}),arrivedAtMs:entry.arrivedAtMs,own:false,recipients:[],queued:[],accepted:[]};
 }
 const DB = "same-end-social-feed-v1",
   MAX_POSTS = 64,
@@ -491,12 +510,42 @@ export async function openSocialFeedDisk(room: string, key: string) {
     try {
       const row = await req(store.get(ns));
       if (!row || row.epoch !== epoch) throw Error("Feed storage changed in another page");
-      store.put({ns, epoch, viewing: value});
+      store.put({...row, ns, epoch, viewing: value});
       await end;
     } catch (e) { abort(tx); await end.catch(() => {}); throw e; }
   }
+  async function memberPosts(until: number) {
+    ensure();
+    const tx = db.transaction('state', 'readwrite'), end = done(tx), store = tx.objectStore('state');
+    try {
+      const row = await req(store.get(ns));
+      if (!row || row.epoch !== epoch) throw Error('Feed storage changed in another page');
+      const result: FeedEntry[] = [];
+      for (const item of Array.isArray(row.members) ? row.members.slice(-200) : []) {
+        try { if (item.until === until) result.push(savedMember(item.entry, until)); } catch {}
+      }
+      store.put({...row, members:result.map(entry=>({until,entry}))});
+      await end; return result;
+    } catch(e) { abort(tx); await end.catch(()=>{}); throw e; }
+  }
+  async function saveMember(entry: FeedEntry, until: number) {
+    ensure(); const valid = savedMember(entry, until);
+    const tx = db.transaction('state','readwrite'), end = done(tx), store = tx.objectStore('state');
+    try {
+      const row = await req(store.get(ns));
+      if (!row || row.epoch !== epoch) throw Error('Feed storage changed in another page');
+      const members: {until:number;entry:FeedEntry}[] = [];
+      for (const item of Array.isArray(row.members) ? row.members.slice(-200) : []) {
+        try { if(item.until === until) { const e=savedMember(item.entry,until); if(e.id!==valid.id || e.author!==valid.author) members.push({until,entry:e}); } } catch {}
+      }
+      members.push({until,entry:valid}); members.sort((a,b)=>a.entry.arrivedAtMs!-b.entry.arrivedAtMs!);
+      store.put({...row, members:members.slice(-200)}); await end;
+    } catch(e) { abort(tx); await end.catch(()=>{}); throw e; }
+  }
   return {
     posts,
+    memberPosts,
+    saveMember,
     viewing,
     saveViewing,
     savePost,
