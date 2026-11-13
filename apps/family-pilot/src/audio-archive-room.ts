@@ -247,9 +247,11 @@ export function createAudioArchiveTransport(options: TransportOptions) {
   const linkTokens = new Map<string, object>();
   const assemblies = new Map<string, SignalAssembly>();
   const pushPeers = new Map<string, () => boolean>();
+  const peerInterests = new Map<string, {current:()=>boolean;groups:ArchiveGroup[]}>();
+  let localInterests: ArchiveGroup[] = [];
   const proofVersions = new Map<string, number>();
   let proofChecks = 0, proofSerial = 0, pushChecks = 0;
-  const hints = new Map<string, { current: () => boolean; pending: Map<string, object>; lastSent: number; lastReceived: number; timer?: ReturnType<typeof setTimeout> }>();
+  const hints = new Map<string, { current: () => boolean; pending: Map<string, object>; lastSent: number; lastReceived: number; pushTokens:number; pushUpdatedAt:number; timer?: ReturnType<typeof setTimeout> }>();
   const signalOut = new Map<string, { frames: { message: object; current: () => boolean }[]; deadline: number; timer?: ReturnType<typeof setTimeout> }>();
   let closed = false, receiving = false;
   let engine: ObjectPeerEngine<'audio'>;
@@ -360,6 +362,7 @@ export function createAudioArchiveTransport(options: TransportOptions) {
     createObjectPeerEngine(engineOptions, 'audio', PREFIX + '1-');
 
   function forgetHints(peer: string) {
+    pushPeers.delete(peer);peerInterests.delete(peer);
     const state = hints.get(peer);
     if (state?.timer) clearTimeout(state.timer);
     hints.delete(peer);
@@ -371,7 +374,7 @@ export function createAudioArchiveTransport(options: TransportOptions) {
     if (old) forgetHints(peer);
     const current = chatFence(peer);
     if (!current() || hints.size >= 7) return undefined;
-    const state = { current, pending: new Map<string, object>(), lastSent: 0, lastReceived: 0,
+    const state = { current, pending: new Map<string, object>(), lastSent: 0, lastReceived: 0, pushTokens:6, pushUpdatedAt:Date.now(),
       timer: undefined as ReturnType<typeof setTimeout> | undefined };
     hints.set(peer, state);
     return state;
@@ -419,7 +422,8 @@ export function createAudioArchiveTransport(options: TransportOptions) {
         const hint = { type: 'audio-archive-proof-available', version: 1 as const,
           group: record.group, sequence: media[0], proofDigest };
         for (const peer of [...hints.keys()]) {
-          const push = pushPeers.get(peer);
+          const push = pushPeers.get(peer),interest=peerInterests.get(peer);
+          if(interest?.current() && !interest.groups.some(group=>same(group,record.group)))continue;
           const candidate = {...hint, type: PREFIX + 'proof-push', record};
           if (push?.() && new TextEncoder().encode(JSON.stringify(candidate)).length <= 4096)
             queueHint(peer, candidate);
@@ -431,7 +435,18 @@ export function createAudioArchiveTransport(options: TransportOptions) {
     })();
     try { return await settleOnAbort(work, controller.signal); } catch { return false; }
   }
-  function announcePush(peer:string) { if(options.onProofPush){const current=chatFence(peer);send(peer,{type:PREFIX+'proof-push-cap',version:1,supported:true},current)} }
+  function sendInterest(peer:string){
+    if(!options.onProofPush||!localInterests.length)return;
+    const current=chatFence(peer);send(peer,{type:PREFIX+'proof-interest',version:1,groups:localInterests},current);
+  }
+  function setProofInterest(group:ArchiveGroup){
+    if(!options.onProofPush||!validGroup(group))return;
+    if(localInterests.length&&localInterests[0].recordingId!==group.recordingId)localInterests=[];
+    if(localInterests.some(existing=>same(existing,group)))return;
+    if(localInterests.length>=2)localInterests.shift();
+    localInterests.push({...group});for(const peer of hints.keys())sendInterest(peer);
+  }
+  function announcePush(peer:string) { if(options.onProofPush){const current=chatFence(peer);send(peer,{type:PREFIX+'proof-push-cap',version:1,supported:true},current);sendInterest(peer)} }
   function announce(peer: string) { const sent = room.announce(peer); if (sent) {rememberHints(peer);announcePush(peer)} return sent; }
   function response(peer: string, request: any, type: string, body: object, current: () => boolean) {
     return send(peer, { type: PREFIX + type, version: 1, nonce: request.nonce,
@@ -625,14 +640,21 @@ export function createAudioArchiveTransport(options: TransportOptions) {
       if (!exact(msg,['type','version','supported']) || msg.supported !== true) return false;
       const state=rememberHints(peer);if(!state)return false;pushPeers.set(peer,state.current);return true;
     }
+    if (msg.type === PREFIX + 'proof-interest') {
+      if(!exact(msg,['type','version','groups'])||!Array.isArray(msg.groups)||msg.groups.length<1||msg.groups.length>2||msg.groups.some((group:unknown)=>!validGroup(group))||msg.groups.some((group:ArchiveGroup)=>group.recordingId!==msg.groups[0].recordingId)||(msg.groups.length===2&&same(msg.groups[0],msg.groups[1])))return false;
+      const state=rememberHints(peer);if(!state)return false;
+      const groups=msg.groups.map((group:ArchiveGroup)=>({...group}));peerInterests.set(peer,{current:state.current,groups});
+      for(const [key,value] of state.pending){const queued=value as {group?:ArchiveGroup};if(queued.group&&!groups.some((group:ArchiveGroup)=>same(group,queued.group)))state.pending.delete(key)}
+      return true;
+    }
     if (msg.type === PREFIX + 'proof-push') {
       if (!options.onProofPush || !exact(msg,['type','version','group','sequence','proofDigest','record']) || !validGroup(msg.group) || !integer(msg.sequence) || !digestId(msg.proofDigest) || !room.mutual(peer)) return false;
       const state=rememberHints(peer),now=Date.now();if(!state || !state.current())return false;
-      if(now-state.lastReceived<250)return true;
+      state.pushTokens=Math.min(6,state.pushTokens+Math.max(0,now-state.pushUpdatedAt)/250);state.pushUpdatedAt=now;
+      if(state.pushTokens<1)return true;
       if(pushChecks>=6)return false;
-      // Charge the peer and the bounded verifier before any signature work,
-      // including malformed records that will fail verification.
-      state.lastReceived=now;pushChecks++;
+      // Permit a small jitter burst while limiting sustained verification to four per second.
+      state.pushTokens--;pushChecks++;
       try {
         const record=verifyArchiveRecord(msg.record,scope);
         const media=record.type==='same-end-audio-archive'?record.media[0]:record.final;
@@ -677,7 +699,7 @@ export function createAudioArchiveTransport(options: TransportOptions) {
     return false;
   }
   function forgetPeer(peer: string) {
-    pushPeers.delete(peer);forgetHints(peer);
+    pushPeers.delete(peer);peerInterests.delete(peer);forgetHints(peer);
     pending.get(peer)?.reject(Error('Archive peer departed'));
     const queued = signalOut.get(peer);
     if (queued?.timer) clearTimeout(queued.timer);
@@ -692,7 +714,7 @@ export function createAudioArchiveTransport(options: TransportOptions) {
     closed = true;
     for (const op of operations) op.abort();
     for (const entry of pending.values()) entry.reject(Error('Archive transport closed'));
-    pending.clear(); for (const peer of [...hints.keys()]) forgetHints(peer); room.close(); engine.close(); for (const q of signalOut.values()) if (q.timer) clearTimeout(q.timer); signalOut.clear(); pushPeers.clear(); proofVersions.clear(); bindings.clear(); laneReadiness.clear(); linkTokens.clear(); receivePermits.clear(); assemblies.clear(); cursors.clear(); seen.clear();
+    pending.clear(); for (const peer of [...hints.keys()]) forgetHints(peer); room.close(); engine.close(); for (const q of signalOut.values()) if (q.timer) clearTimeout(q.timer); signalOut.clear(); pushPeers.clear(); peerInterests.clear();localInterests=[]; proofVersions.clear(); bindings.clear(); laneReadiness.clear(); linkTokens.clear(); receivePermits.clear(); assemblies.clear(); cursors.clear(); seen.clear();
   }
-  return { announce, announceProof, receiveChat, discover, coverage, getProof, fetchObject, forgetPeer, close, workingUsage: room.workingUsage };
+  return { announce, announceProof, setProofInterest, receiveChat, discover, coverage, getProof, fetchObject, forgetPeer, close, workingUsage: room.workingUsage };
 }

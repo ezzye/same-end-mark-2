@@ -8,7 +8,7 @@ import {createClipStorageDefault,createClipStoragePreference} from './clip-stora
 import {createRoomAudioArchive, type RoomArchiveStatus} from './room-audio-archive';
 import {repairArchiveCursor} from './app-audio-archive-repair';
 import {createArchiveFirstGapObserver,dispatchArchiveChat,guardedArchiveImport,archiveRestoreDisposition,validateArchiveMembershipDelta,validateStagedArchiveMembership,runBoundedArchiveRepair} from './app-audio-archive-lifecycle';
-import type {ArchiveCursor,ArchiveRecord} from './audio-archive-contract';
+import type {ArchiveCursor,ArchiveRecord,ArchiveGroup} from './audio-archive-contract';
 import {createAudioArchiveSession} from './audio-archive-session';
 import {createAudioArchiveTransport} from './audio-archive-room';
 import {openAudioArchiveStore} from './audio-archive-store';
@@ -320,6 +320,8 @@ const archiveChat=new Map<string,NonNullable<ReturnType<ReturnType<typeof create
 const archiveCaps=new Map<string,string>();
 const archiveProofHints=new Map<string,object>();
 let archiveProofDemand:ReturnType<typeof createArchiveProofDemand>|undefined;
+let archiveProofInterests:ArchiveGroup[]=[];
+function noteArchiveProofInterest(group:ArchiveGroup){if(archiveProofInterests.length&&archiveProofInterests[0].recordingId!==group.recordingId)archiveProofInterests=[];if(archiveProofInterests.some(existing=>existing.recordingId===group.recordingId&&existing.epochId===group.epochId&&existing.profile===group.profile))return;if(archiveProofInterests.length>=2)archiveProofInterests.shift();archiveProofInterests.push({...group});archiveTransport?.setProofInterest(group)}
 let archiveGapDemandCapture:ReturnType<typeof createArchiveFirstGapObserver<ReturnType<ReturnType<typeof createArchiveProofDemand>['snapshot']>>>|undefined;
 function archiveNetworkClose(){archiveProofDemand?.close();archiveProofDemand=undefined;archiveTransport?.close();archiveTransport=undefined;archiveSession?.invalidate();archiveSession=undefined;archiveChat.clear();archiveCaps.clear();archiveProofHints.clear();archiveRepairToken=undefined;archiveRetryRepair=undefined}
 function archiveChatState(id:string,ready:boolean){
@@ -414,7 +416,7 @@ function archiveStartNetwork(welcome:any,generation:number,socket:WebSocket,newR
   if(archiveController)void archiveController.close();
   const lifetime=network;archiveScope={roomId,sourceKey,expiresAtMs:network.expiresAtMs,current:()=>lifetime.roomLifetimeCurrent()};
   const scope=archiveScope,storePromise=archiveStore=openAudioArchiveStore();
-  archiveStatus=undefined;
+  archiveStatus=undefined;archiveProofInterests=[];
   archiveGapDemandCapture=config.testMode?createArchiveFirstGapObserver(value=>({jobs:value.jobs.map(job=>({...job}))})):undefined;
   archiveController=createRoomAudioArchive({qualificationDiagnostics:config.testMode,scope:{roomId,sourceKey},expiresAtMs:network.expiresAtMs,privateKey:newRole==='host'?sourcePrivate:undefined,current:()=>archiveScope===scope&&scope.current()&&storagePreference.desired,storeFactory:()=>storePromise,onStatus:value=>{if(archiveScope===scope){archiveGapDemandCapture?.observe(value.gap,()=>archiveProofDemand?.snapshot()??null);archiveStatus=value;archiveRender()}},onProof:(record,digest)=>{void archiveTransport?.announceProof(record,digest)}});
  }
@@ -428,7 +430,7 @@ function archiveStartNetwork(welcome:any,generation:number,socket:WebSocket,newR
     const store=await storePromise;const deletionGeneration=await store.currentGeneration({roomId:scope.roomId,sourceKey:scope.sourceKey});
     if(archiveController!==controller||archiveSession!==network||!network.currentForNetwork())return;
     const transport=createAudioArchiveTransport({session:network,store,deletionGeneration,sharedSender,iceServers:welcome.iceServers,sendChat:(peer,raw,current)=>activeEngine()?.sendChat(peer,raw,current)??false,onProofHint:(peer,hint)=>archiveProofHint(transport,controller,peer,hint.proofDigest),onProofPush:(_peer,proof)=>acceptArchiveProof(controller,proof)});
-    archiveTransport=transport;
+    archiveTransport=transport;for(const group of archiveProofInterests)transport.setProofInterest(group);
     for(const [id,binding] of archiveChat)if(binding.current()){transport.announce(id);const cap=archiveCaps.get(id);if(cap)transport.receiveChat(id,cap)}
     archiveCaps.clear();
    }
@@ -481,12 +483,12 @@ function createRetainedBridge(profile: 'legacy' | 'aac96' | 'aac48mono',room: Re
     primaryElement: liveAudio,
     alternateElement: () => activeAudio() === liveAudio ? alternateLiveAudio : liveAudio,
     makeBridge: createRetainedProgrammeAudioBridge, transport: retainedTransport(room, generation, socket),
-    ownerCurrent: owned, allowLocalReplayWhileDisconnected: !!archiveScope, onVerifiedObject: event=>{const result=archiveController?.acceptVerifiedObject(event);if(result==='queued'&&role==='viewer')archiveProofDemand?.request(event.group,event.descriptor.sequence,event.map,event.descriptor)}, onAudiblePositionCommitted: position=>archiveController?.commitPosition(position,owned), canConsumeProgramme: () => programme.canConsumeLive,
+    ownerCurrent: owned, allowLocalReplayWhileDisconnected: !!archiveScope, onVerifiedObject: event=>{if(role==='viewer')noteArchiveProofInterest(event.group);const result=archiveController?.acceptVerifiedObject(event);if(result==='queued'&&role==='viewer')archiveProofDemand?.request(event.group,event.descriptor.sequence,event.map,event.descriptor)}, onAudiblePositionCommitted: position=>archiveController?.commitPosition(position,owned), canConsumeProgramme: () => programme.canConsumeLive,
     changed: notifier.changed, onReservationExhausted: expireClip, sourceEnvelope: PROGRAMME_AUDIO_SOURCE_ENVELOPE});
    retainedAudio = adaptiveRetainedAudio;
   } else {
    retainedAudio = createRetainedProgrammeAudioBridge({roomId, sourceKey, profile, element: liveAudio, diagnostics: config.testMode,
-    ownerCurrent: owned, allowLocalReplayWhileDisconnected: !!archiveScope, onVerifiedObject: event=>{const result=archiveController?.acceptVerifiedObject(event);if(result==='queued'&&role==='viewer')archiveProofDemand?.request(event.group,event.descriptor.sequence,event.map,event.descriptor)}, onAudiblePositionCommitted: position=>archiveController?.commitPosition(position,owned), fetch: (descriptor, signal, proof) => retainedFetch(room, profile, descriptor, signal, proof),
+    ownerCurrent: owned, allowLocalReplayWhileDisconnected: !!archiveScope, onVerifiedObject: event=>{if(role==='viewer')noteArchiveProofInterest(event.group);const result=archiveController?.acceptVerifiedObject(event);if(result==='queued'&&role==='viewer')archiveProofDemand?.request(event.group,event.descriptor.sequence,event.map,event.descriptor)}, onAudiblePositionCommitted: position=>archiveController?.commitPosition(position,owned), fetch: (descriptor, signal, proof) => retainedFetch(room, profile, descriptor, signal, proof),
     history: {requester: selfId, request: room.requestAudioHistory, fetch: room.fetchAudioHistory},
     current: () => generation === session && ws === socket && socket.readyState === WebSocket.OPEN && liveAudioRoom === room,
     canConsume: () => programme.canConsumeLive, changed: notifier.changed,

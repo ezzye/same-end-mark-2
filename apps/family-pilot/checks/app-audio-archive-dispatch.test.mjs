@@ -191,12 +191,52 @@ test('sender cannot push a proof missing from its verified store',async()=>{
 });
 
 
-test('mutual-peer invalid proof burst reaches real signature verifier only once per rate window',async()=>{
+test('mutual-peer invalid proof burst is bounded to six then four per second',async()=>{
  const p=pair({onProofPush:()=>{throw Error('forged proof accepted')}});try{
   await ready(p);const transport=p.transports.get(alice),message={type:'live-audio-archive-proof-push',version:1,group,sequence:1,proofDigest:digest,record:{...record,signature:'A'.repeat(86)}};
   const before=globalThis.__r59VerifyCount||0;
   for(let n=0;n<50;n++)transport.receiveChat(bob,JSON.stringify(message));
-  assert.equal(globalThis.__r59VerifyCount-before,1);
-  await new Promise(r=>setTimeout(r,275));transport.receiveChat(bob,JSON.stringify(message));assert.equal(globalThis.__r59VerifyCount-before,2);
+  assert.equal(globalThis.__r59VerifyCount-before,6);
+  await new Promise(r=>setTimeout(r,275));transport.receiveChat(bob,JSON.stringify(message));assert.equal(globalThis.__r59VerifyCount-before,7);
+ }finally{for(const t of p.transports.values())t.close()}
+});
+
+test('proof interest keeps both warmed viewer profiles and suppresses unselected legacy pushes',async()=>{
+ const received=[],p=pair({onProofPush:(_peer,proof)=>received.push(proof.group.profile)}),supplier=p.stores.get(bob),records=new Map();
+ try{
+  await ready(p);const receiver=p.transports.get(alice);
+  const low={...group,profile:'aac48mono',epochId:'S'.repeat(43)},legacy={...group,profile:'legacy'};
+  receiver.setProofInterest(group);receiver.setProofInterest(low);receiver.setProofInterest(group);receiver.setProofInterest(low);
+  await tick();
+  for(const g of [legacy,group,low]){const proof=await a.signArchiveRecord({...record,group:g},keys.privateKey);records.set(await a.archiveRecordDigest(proof),proof)}
+  supplier.getVerifiedRecord=async(_,id)=>records.get(id);
+  const results=await Promise.all([...records].map(([id,proof])=>p.transports.get(bob).announceProof(proof,id)));
+  assert(results.every(Boolean));for(let n=0;n<150&&received.length<2;n++)await tick();
+  assert.deepEqual(received.sort(),['aac48mono','aac96']);
+ }finally{for(const t of p.transports.values())t.close()}
+});
+
+
+test('signed proofs arriving in a short network burst survive the token bucket',async()=>{
+ const received=[],p=pair({onProofPush:(_peer,proof)=>received.push(proof.media[0][0])});
+ try{
+  await ready(p);const transport=p.transports.get(alice);
+  for(let n=1;n<=4;n++){
+   const bytes=new Uint8Array(300).fill(n),t=await tuple(bytes),proof=await a.signArchiveRecord({...record,media:[[n,(n-1)*48000,48000,...t]]},keys.privateKey),proofDigest=await a.archiveRecordDigest(proof);
+   assert.equal(transport.receiveChat(bob,JSON.stringify({type:'live-audio-archive-proof-push',version:1,group,sequence:n,proofDigest,record:proof})),true);
+  }
+  for(let n=0;n<100&&received.length<4;n++)await tick();assert.deepEqual(received.sort(),[1,2,3,4]);
+ }finally{for(const t of p.transports.values())t.close()}
+});
+
+test('proof-interest messages are membership fenced and limited to two groups in one recording',async()=>{
+ const p=pair({onProofPush:()=>{}});try{
+  await ready(p);const source=p.transports.get(bob),type='live-audio-archive-proof-interest',low={...group,profile:'aac48mono',epochId:'S'.repeat(43)},foreign={...group,recordingId:'T'.repeat(43),epochId:'T'.repeat(43)};
+  const message=groups=>JSON.stringify({type,version:1,groups});
+  assert.equal(source.receiveChat('x'.repeat(16),message([group])),false);
+  assert.equal(source.receiveChat(alice,message([group,group])),false);
+  assert.equal(source.receiveChat(alice,message([group,low,group])),false);
+  assert.equal(source.receiveChat(alice,message([group,foreign])),false);
+  assert.equal(source.receiveChat(alice,message([group,low])),true);
  }finally{for(const t of p.transports.values())t.close()}
 });
