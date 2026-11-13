@@ -9,7 +9,7 @@ import type {CommentaryEntry} from './commentary-room';
 import type {TranscriptEntry} from './transcript-room';
 import {completeTextEnd,type TranscriptPassage} from './transcript-passage';
 import type {ClipCard} from './clip-contract';
-import type {FeedEntry} from './room-feed';
+import {parentKey,type FeedEntry,type ParentRef} from './room-feed';
 import type {TimelineItem} from './room-timeline';
 import type {ClipReplay} from './clip-replay-contract';
 import {stillId,type ClipStillCard} from './clip-still-contract';
@@ -17,6 +17,23 @@ import type {ClipAudioAssetCard} from './clip-audio-asset-contract';
 import {clipPresentation,clipMomentTitle,clipMomentReference,clipContextNote,displayClipCaption,sharedClipTime} from './clip-presentation';
 import {directorEntryEligible,directorWordCount,directorStillCurrent,type DirectorCandidate} from './stream-director-policy';
 import {captureTimelineScroll,restoreTimelineScroll,scrollTimelineLatest,captureExplicitLayoutAnchor} from './timeline-scroll-anchor';
+
+
+export function timelineParent(item:TimelineItem):ParentRef|undefined {
+ switch(item.type){
+  case 'text': return item.value.parent||!item.value.author?undefined:{kind:'text',id:item.value.id,author:item.value.author};
+  case 'clip': return {kind:'clip',id:item.value.clipId};
+  case 'audio': return {kind:'audio',id:item.value.clipId};
+  case 'image': return {kind:'image',id:stillId(item.value)};
+  case 'transcript': return item.value.members[0]?{kind:'transcript',id:item.value.members[0].id}:undefined;
+  default: return {kind:item.type,id:item.value.id};
+ }
+}
+export function timelineParentKeys(item:TimelineItem):string[]{
+ if(item.type==='transcript')return item.value.members.map(member=>parentKey({kind:'transcript',id:member.id}));
+ const parent=timelineParent(item);return parent?[parentKey(parent)]:[];
+}
+export type ReplyOptions={entries:()=>readonly FeedEntry[];send:(parent:ParentRef,text:string)=>boolean};
 
 export type ClipAction='get'|'skip'|'play';
 export type ClipState={available:number;local:boolean;busy:boolean;card?:ClipCard;replayAllowed?:boolean;description?:ClipCaptionEntry;picture?:{url?:string;width?:number;height?:number;available:boolean;busy:boolean};poster?:{url:string;width:number;height:number};momentPicture?:{local:boolean;reported:boolean}};
@@ -76,8 +93,46 @@ const stamp=(element:HTMLElement,ms?:number)=>{const time=streamTime(ms);element
 /** Keyed updates keep existing controls and the reader's scroll anchor intact. */
 export function createTimelineView(container:HTMLOListElement, announce:HTMLElement, latest:HTMLButtonElement,
   state:(id:string)=>ClipState, action:(id:string,kind:ClipAction,presentation?:ClipReplay)=>void, correct?:(id:string,text:string)=>void, canCorrect:()=>boolean=()=>false, commentaryAction?:(id:string,kind:'edit'|'remove',text?:string)=>void, commentaryState:(entry:CommentaryEntry)=>'current'|'unknown'|'stale'=()=> 'unknown',matchAction?:(id:string,kind:'edit'|'remove',text?:string)=>void,pictureAction?:(id:string)=>void,replayAction?:(id:string)=>void,audioOptions?:TimelineAudioOptions, directorScroll?:{ownsWindow:()=>boolean;ownsElement:()=>boolean;mark:()=>void;write?:(change:()=>void)=>void;layout?:(change:()=>void)=>void}) {
-  const rows=new Map<string,Row>(),newAbove=new Set<string>(),programmeLabels=new Map<string,HTMLElement>(),mediaProof=new Map<string,{src:string;asset:string}>();let mediaUsability:((kind:'video'|'audio',clipId:string)=>boolean)|undefined;let socialFeed=false;let lastItems:readonly TimelineItem[]=[];let programmeTime:ProgrammeTimeProvider=()=>undefined;let eventEvidence:(id:string)=>string|undefined=()=>undefined;let announcementVersion=0,readerIntent=false,preferReaderAnchor=false,editingIntent=false,initialised=false,ownedScrollY:number|undefined,ownedElementScrollTop:number|undefined;
+  const rows=new Map<string,Row>(),newAbove=new Set<string>(),programmeLabels=new Map<string,HTMLElement>(),mediaProof=new Map<string,{src:string;asset:string}>();let replyOptions:ReplyOptions|undefined;const replyViews=new Map<string,{root:HTMLElement;list:HTMLElement;input:HTMLTextAreaElement;status:HTMLElement;signature:string}>();let orphan:{root:HTMLElement;list:HTMLElement;drafts:HTMLElement}|undefined;let replyFocus:{input:HTMLTextAreaElement;start:number|null;end:number|null;direction:'forward'|'backward'|'none'|null}|undefined;let mediaUsability:((kind:'video'|'audio',clipId:string)=>boolean)|undefined;let socialFeed=false;let lastItems:readonly TimelineItem[]=[];let programmeTime:ProgrammeTimeProvider=()=>undefined;let eventEvidence:(id:string)=>string|undefined=()=>undefined;let announcementVersion=0,readerIntent=false,preferReaderAnchor=false,editingIntent=false,initialised=false,ownedScrollY:number|undefined,ownedElementScrollTop:number|undefined;
   const programmeLabel=(kind:'clip'|'transcript',id:string)=>{try{return programmeTime(kind,id)}catch{return 'Programme position unknown'}};
+
+  function renderReplies(item:TimelineItem,row:Row){
+    if(!replyOptions)return;
+    const parent=timelineParent(item);if(!parent)return;
+    const key=parentKey(parent);let view=replyViews.get(key);
+    if(!view){
+      if(replyViews.size>=200)return;
+      const root=document.createElement('section'),button=document.createElement('button'),list=document.createElement('div'),form=document.createElement('form'),input=document.createElement('textarea'),send=document.createElement('button'),cancel=document.createElement('button'),status=document.createElement('small');
+      root.className='inline-replies';root.dataset.replyParent=key;button.dataset.action='reply';status.dataset.replyStatus='';button.type='button';button.textContent='Reply';button.setAttribute('aria-expanded','false');form.hidden=true;input.maxLength=1000;input.rows=2;input.setAttribute('aria-label','Your reply');send.type='submit';send.textContent='Send reply';cancel.type='button';cancel.textContent='Cancel reply';cancel.dataset.action='cancel-reply';cancel.onclick=()=>{input.value='';status.textContent='';form.hidden=true;button.setAttribute('aria-expanded','false');render(lastItems)};status.setAttribute('role','status');
+      button.onclick=()=>{form.hidden=!form.hidden;button.setAttribute('aria-expanded',String(!form.hidden));if(!form.hidden)input.focus({preventScroll:true})};
+      form.onsubmit=event=>{event.preventDefault();if(replyOptions?.send(parent,input.value)){input.value='';status.textContent='Queued for at least one connection; receipt is shown when acknowledged.';queueMicrotask(()=>render(lastItems))}else status.textContent='Reply not sent. Check the connection and message length, then try again.'};
+      form.append(input,send,cancel,status);root.append(button,list,form);row.element.append(root);view={root,list,input,status,signature:''};replyViews.set(key,view);
+    }else if(view.root.parentElement!==row.element)moveView(view,row.element);
+    const keys=new Set(timelineParentKeys(item));const entries=replyOptions.entries().filter(e=>e.parent&&keys.has(parentKey(e.parent)));
+    const signature=JSON.stringify(entries.map(e=>[e.author,e.id,e.name,e.text,e.queued,e.accepted,e.notSent]));
+    if(signature!==view.signature){view.signature=signature;view.list.replaceChildren(...entries.map(e=>replyLine(e)))}
+  }
+  function replyLine(e:FeedEntry){const line=document.createElement('p'),who=document.createElement('strong'),body=document.createElement('span'),receipt=document.createElement('small');who.textContent=(e.own?'You':e.name||'Member')+': ';body.textContent=e.text;if(e.own)receipt.textContent=` · Accepted by ${e.accepted.length} of ${e.recipients.length}${e.notSent?.length?` · ${e.notSent.length} not sent`:''}${e.accepted.length+(e.notSent?.length||0)<e.recipients.length?' · Other receipts unknown':''}`;line.append(who,body,receipt);return line}
+  function ensureOrphan(){
+    if(!orphan){const root=document.createElement('section'),heading=document.createElement('h3'),list=document.createElement('div'),drafts=document.createElement('div');root.className='missing-replies';heading.textContent='Replies and drafts for unavailable posts';root.append(heading,list,drafts);container.after(root);orphan={root,list,drafts}}
+    return orphan;
+  }
+  function moveView(view:{root:HTMLElement;input:HTMLTextAreaElement},target:HTMLElement){
+    if(view.root.parentElement===target)return;
+    const captured=replyFocus?.input===view.input?replyFocus:undefined,focused=document.activeElement===view.input||!!captured,start=captured?.start??view.input.selectionStart,end=captured?.end??view.input.selectionEnd,direction=captured?.direction??view.input.selectionDirection;
+    target.append(view.root);
+    if(focused){try{view.input.focus({preventScroll:true});if(start!==null&&end!==null)view.input.setSelectionRange(start,end,direction??undefined)}catch{}}
+  }
+  function moveDraft(view:{root:HTMLElement;input:HTMLTextAreaElement;list:HTMLElement;signature:string}){if(view.list.children.length){view.list.replaceChildren();view.signature=''}const area=ensureOrphan();area.root.hidden=false;moveView(view,area.drafts)}
+  function renderOrphans(items:readonly TimelineItem[]){
+    if(!replyOptions)return;const keys=new Set(items.flatMap(timelineParentKeys));
+    const missing=replyOptions.entries().filter(e=>e.parent&&!keys.has(parentKey(e.parent)));
+    const drafts=[...replyViews].filter(([key,view])=>!keys.has(key)&&!!view.input.value);
+    for(const [,view] of drafts)moveDraft(view);
+    const area=ensureOrphan();const signature=JSON.stringify(missing.map(e=>[e.author,e.id,e.name,e.text,e.accepted,e.notSent]));
+    if(area.list.dataset.signature!==signature){area.list.dataset.signature=signature;area.list.replaceChildren(...missing.map(e=>replyLine(e)))}
+    area.root.hidden=!missing.length&&!drafts.length;
+  }
   function updateProgrammeLabel(item:TimelineItem,row:Row){
     const clipId=item.type==='clip'?item.value.clipId:['audio','image','replay'].includes(item.type)?(item.value as ClipAudioAssetCard|ClipStillCard|ClipReplay).clipId:undefined;
     const label=clipId?programmeLabel('clip',clipId):undefined;
@@ -312,7 +367,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const line=row.who.parentElement as HTMLElement|null,shown=e.own?'You':(e.name||'Participant');row.element.dataset.initial=supporterInitial(shown);if(line){line.dataset.initial=supporterInitial(shown);line.dataset.hue=String(supporterHue(shown));if(e.own)line.dataset.own='true';else delete line.dataset.own}
     setText(row.body,e.text);
     setText(row.receipt,e.own?`Accepted by ${e.accepted.length} of ${e.recipients.length} devices${e.notSent?.length?`; not sent to ${e.notSent.length} connection${e.notSent.length===1?'':'s'}`:''}; not read receipts.`:'');
-    setText(row.receiptDetail,e.own?`Queued for ${e.queued.length} of ${e.recipients.length} ready connections at send; accepted by ${e.accepted.length}; ${e.notSent?.length??0} not sent to their connection; ${e.queued.length-e.accepted.length-(e.notSent?.length??0)} not yet confirmed or unknown.`:'');row.receiptDetails.hidden=!e.own;
+    setText(row.receiptDetail,e.own?`Queued for ${e.queued.length} of ${e.recipients.length} ready connections at send; accepted by ${e.accepted.length}; ${e.notSent?.length??0} not sent to their connection; ${e.queued.filter(peer=>!e.accepted.includes(peer)&&!e.notSent?.includes(peer)).length} not yet confirmed or unknown.`:'');row.receiptDetails.hidden=!e.own;
   }
   function updateClip(row:ClipRow,card:ClipCard){
     const {available,local,busy,description,picture,momentPicture}=state(card.clipId);
@@ -389,6 +444,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const anchor=[...rows].filter(([key])=>keys.has(key)).map(([,row])=>row.element).find(node=>node.isConnected&&node.getBoundingClientRect().bottom>top);
     const before=anchor?.getBoundingClientRect().top;
     const active=document.activeElement;
+    const focusedReply=[...replyViews.values()].find(view=>view.input===active)?.input;replyFocus=focusedReply?{input:focusedReply,start:focusedReply.selectionStart,end:focusedReply.selectionEnd,direction:focusedReply.selectionDirection}:undefined;
     // Preserve the selected picture, including a deliberate visual pause, without
     // touching its media node, source or playback state. A persistent composer
     // holds its own position, so typing there retains the visible media anchor.
@@ -397,7 +453,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const preserveMedia=protectedMedia?captureExplicitLayoutAnchor(container,protectedMedia):undefined;
     const holding=readerIntent||editingIntent||!!protectedMedia||!!snapshot?.focused;
     let removedFocus=false,added=false;
-    for(const [key,row] of rows)if(!keys.has(key)){if(active&&row.element.contains(active))removedFocus=true;row.element.remove();rows.delete(key);programmeLabels.delete(key);mediaProof.delete(key)}
+    for(const [key,row] of rows)if(!keys.has(key)){for(const view of replyViews.values())if(view.input.value&&row.element.contains(view.root))moveDraft(view);if(active&&row.element.contains(active))removedFocus=true;row.element.remove();rows.delete(key);programmeLabels.delete(key);mediaProof.delete(key)}
     for(const [itemIndex,item] of displayItems.entries()){
       let row=rows.get(item.key);
       if(!row){row=item.type==='audio'?audioRow(item.value):item.type==='image'?imageRow(item.value):item.type==='replay'?replayRow(item.value):item.type==='match'?matchRow(item.value):item.type==='text'?textRow(item.value):item.type==='clip'?clipRow(item.value):item.type==='transcript'?transcriptRow():commentaryRow(item.value);rows.set(item.key,row);const clock=document.createElement('span');clock.className='stream-time';clock.textContent=`${row.element.dataset.timeSource==='shared'?'Shared':'Arrived'} ${row.element.dataset.sharedAt}`;row.element.append(clock);const next=displayItems.slice(itemIndex+1).map(candidate=>rows.get(candidate.key)?.element).find(Boolean);if(next)container.insertBefore(row.element,next);else container.append(row.element);added=true}
@@ -432,6 +488,16 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
         if(wasHidden&&usable){added=true;beforeKeys.delete(item.key)}
       }else row.element.hidden=item.type==='transcript'&&(!!item.value.uncertainStart||completeTextEnd(item.value.members.map(member=>member.text).join(' '))===0);
     }
+    const visibleItems=displayItems.filter(item=>!rows.get(item.key)?.element.hidden);
+    const liveReplyKeys=new Set(visibleItems.flatMap(timelineParentKeys));
+    const formKeys=new Set(visibleItems.flatMap(item=>{const ref=timelineParent(item);return ref?[parentKey(ref)]:[]}));
+    for(const [key,view] of replyViews)if(!formKeys.has(key)&&!view.input.value){view.root.remove();replyViews.delete(key)}
+    for(const item of visibleItems){const row=rows.get(item.key);if(row)renderReplies(item,row)}
+    for(const [key,view] of replyViews){
+      if(!formKeys.has(key)&&!view.input.value){view.root.remove();replyViews.delete(key);continue}
+      if(!formKeys.has(key)&&view.input.value&&liveReplyKeys.has(key)){const item=visibleItems.find(candidate=>timelineParentKeys(candidate).includes(key)),row=item&&rows.get(item.key);if(row)moveView(view,row.element);if(view.list.children.length){view.list.replaceChildren();view.signature=''}}
+    }
+    renderOrphans(visibleItems);
     // Existing card trees never move. Removing a barrier must not disconnect
     // a player or retroactively group cards displayed above their own clip.
     const itemByElement=new Map(items.map(item=>[rows.get(item.key)?.element,item]));
@@ -441,7 +507,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     for(const key of newAbove)if(!keys.has(key)||rows.get(key)?.element.hidden||roles.get(key)==='part')newAbove.delete(key);
     const wasInitialised=initialised;
     if(items.length)initialised=true;
-    if(removedFocus){try{latest.focus({preventScroll:true})}catch{latest.focus()}setText(announce,'An item is no longer available.');}
+    if(removedFocus&&!(replyFocus?.input.isConnected&&document.activeElement===replyFocus.input)){try{latest.focus({preventScroll:true})}catch{latest.focus()}setText(announce,'An item is no longer available.');}
     const restore=()=>{
       if(preserveMedia){const beforeElement=container.scrollTop,position=preserveMedia();if(position!==undefined)ownedScrollY=position;if(Math.abs(container.scrollTop-beforeElement)>=1)ownedElementScrollTop=container.scrollTop;}
       else if(snapshot){const beforeElement=container.scrollTop,windowPosition=restoreTimelineScroll(snapshot,added,readerIntent||editingIntent);if(windowPosition!==undefined)ownedScrollY=windowPosition;if(Math.abs(container.scrollTop-beforeElement)>=1)ownedElementScrollTop=container.scrollTop;}
@@ -454,6 +520,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     if(wasInitialised&&(holding||snapshot&&!snapshot.atStart)&&viewport){const top=readableViewport(container,true,latest).top;for(const item of displayed){const row=rows.get(item.key);if(!beforeKeys.has(item.key)&&roles.get(item.key)!=='part'&&row&&row.element.getBoundingClientRect().bottom<=top)newAbove.add(item.key)}}
     syncLatest();
     if(preferReaderAnchor)refreshReaderPath();
+    replyFocus=undefined;
   }
   // Preserve the active reader, editor or playing media while the note changes height.
   // Keep normal media-follow ownership and avoid a permanent spacer.
@@ -546,7 +613,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     readerIntent=true;preferReader(true);return true;
   }
   function selectDurablePost(post:string|null){for(const [key,row] of rows){if(row.type==='clip'){if(key==='clip:'+post)row.element.setAttribute('aria-current','true');else row.element.removeAttribute('aria-current')}}}
-  return {render,layoutMedia,durableAnchor,restoreDurableAnchor,selectDurablePost,setSocialFeed(value:boolean){socialFeed=value;container.dataset.socialFeed=String(value);render(lastItems)},setMediaUsability(provider?:(kind:'video'|'audio',clipId:string)=>boolean){mediaUsability=provider;render(lastItems)},setEventEvidence(provider?:(id:string)=>string|undefined){eventEvidence=provider??(()=>undefined)},videoTargets(){return directorItems.flatMap<{key:string;id:string;element:HTMLElement;presentation?:ClipReplay}>(item=>{const row=rows.get(item.key);if(row?.element.hidden)return [];if(item.type==='clip'&&row?.type==='clip')return [{key:item.key,id:item.value.clipId,element:row.media,presentation:undefined}];if(item.type==='replay'&&row?.type==='replay')return [{key:item.key,id:item.value.clipId,element:row.media,presentation:item.value}];return []})},setProgrammeTime(provider?:ProgrammeTimeProvider){programmeTime=provider??(()=>undefined)},setDeliveryHold,refreshLatest:syncLatest,directorCandidates,directorTarget(key:string){return rows.get(key)?.element},audioMediaTarget(id:string){const row=rows.get(socialFeed?`clip:${id}`:`audio:${id}`);return socialFeed?row?.type==='clip'&&row.element.dataset.clipId===id?row.media:undefined:row?.type==='audio'&&row.element.dataset.parentClipId===id?row.media:undefined},mediaTarget(selection:{clipId:string;replayId?:string}){const row=rows.get(selection.replayId?`replay:${selection.replayId}`:`clip:${selection.clipId}`);return row&&(row.type==='clip'||row.type==='replay')&&((row.type==='clip'&&row.element.dataset.clipId===selection.clipId)||(row.type==='replay'&&row.element.dataset.parentClipId===selection.clipId))?row.media:undefined},announce(kind:'text'|'clip'|'transcript'|'replay'|'audio'){if(mediaUsability&&kind!=='text')return;const version=announcementVersion;queueMicrotask(()=>{if(version===announcementVersion){setText(announce,'');setText(announce,kind==='replay'?'An earlier highlight is available again.':kind==='text'?'New message.':kind==='clip'?'New clip.':kind==='audio'?'New clip audio.':'New automatic transcript.')}})},clear(){releaseLatestPress(false);directorItems=[];newAbove.clear();initialised=false;announcementVersion++;readerIntent=false;syncLatest();editingIntent=false;preferReader(false);ownedScrollY=undefined;ownedElementScrollTop=undefined;for(const row of rows.values())row.element.remove();lastItems=[];rows.clear();programmeLabels.clear();mediaProof.clear();setText(announce,'');}};
+  return {render,layoutMedia,durableAnchor,restoreDurableAnchor,selectDurablePost,setSocialFeed(value:boolean){socialFeed=value;container.dataset.socialFeed=String(value);render(lastItems)},setMediaUsability(provider?:(kind:'video'|'audio',clipId:string)=>boolean){mediaUsability=provider;render(lastItems)},setEventEvidence(provider?:(id:string)=>string|undefined){eventEvidence=provider??(()=>undefined)},videoTargets(){return directorItems.flatMap<{key:string;id:string;element:HTMLElement;presentation?:ClipReplay}>(item=>{const row=rows.get(item.key);if(row?.element.hidden)return [];if(item.type==='clip'&&row?.type==='clip')return [{key:item.key,id:item.value.clipId,element:row.media,presentation:undefined}];if(item.type==='replay'&&row?.type==='replay')return [{key:item.key,id:item.value.clipId,element:row.media,presentation:item.value}];return []})},setProgrammeTime(provider?:ProgrammeTimeProvider){programmeTime=provider??(()=>undefined)},setDeliveryHold,refreshLatest:syncLatest,directorCandidates,directorTarget(key:string){return rows.get(key)?.element},audioMediaTarget(id:string){const row=rows.get(socialFeed?`clip:${id}`:`audio:${id}`);return socialFeed?row?.type==='clip'&&row.element.dataset.clipId===id?row.media:undefined:row?.type==='audio'&&row.element.dataset.parentClipId===id?row.media:undefined},mediaTarget(selection:{clipId:string;replayId?:string}){const row=rows.get(selection.replayId?`replay:${selection.replayId}`:`clip:${selection.clipId}`);return row&&(row.type==='clip'||row.type==='replay')&&((row.type==='clip'&&row.element.dataset.clipId===selection.clipId)||(row.type==='replay'&&row.element.dataset.parentClipId===selection.clipId))?row.media:undefined},announce(kind:'text'|'clip'|'transcript'|'replay'|'audio'){if(mediaUsability&&kind!=='text')return;const version=announcementVersion;queueMicrotask(()=>{if(version===announcementVersion){setText(announce,'');setText(announce,kind==='replay'?'An earlier highlight is available again.':kind==='text'?'New message.':kind==='clip'?'New clip.':kind==='audio'?'New clip audio.':'New automatic transcript.')}})},setReplies(options:ReplyOptions){replyOptions=options},clear(){for(const view of replyViews.values())view.root.remove();replyViews.clear();orphan?.root.remove();orphan=undefined;releaseLatestPress(false);directorItems=[];newAbove.clear();initialised=false;announcementVersion++;readerIntent=false;syncLatest();editingIntent=false;preferReader(false);ownedScrollY=undefined;ownedElementScrollTop=undefined;for(const row of rows.values())row.element.remove();lastItems=[];rows.clear();programmeLabels.clear();mediaProof.clear();setText(announce,'');}};
 }
 
 // Supporter badge for chat lines (ADR-042): presentational only. The initial

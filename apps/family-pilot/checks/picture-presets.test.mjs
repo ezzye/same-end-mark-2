@@ -53,7 +53,7 @@ const built = await build({
 });
 const url = "data:text/javascript;base64," + Buffer.from(built.outputFiles[0].contents).toString("base64");
 const tick = () => new Promise((r) => setTimeout(r, 0));
-class Element extends EventTarget {
+class Element extends EventTarget {remove(){if(!this.parent)return;const index=this.parent.children.indexOf(this);if(index>=0)this.parent.children.splice(index,1);this.parent=null}after(...nodes){const parent=this.parent;if(!parent)return;let index=parent.children.indexOf(this)+1;for(const node of nodes){if(node.parent){const old=node.parent.children.indexOf(node);if(old>=0){node.parent.children.splice(old,1);if(node.parent===parent&&old<index)index--}}node.parent=parent;parent.children.splice(index++,0,node)}}get parentElement(){return this.parent??null}
   constructor() {
     super();
     this.dataset = {};

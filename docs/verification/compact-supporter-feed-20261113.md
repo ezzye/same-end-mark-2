@@ -1,0 +1,15 @@
+# Compact supporter feed: R75 release evidence, 13 November 2026
+
+R75 is merged as [PR #170](https://github.com/ezzye/same-end-mark-2/pull/170), source commit `c1d59b031b384fa6766a3db724d44a8e9bf03c28`. The published Pages checkout is `4cf194d7b15c5f1cbefabba792efa5c5b53246ca`. This is a scoped release milestone; all seven [full social-feed acceptance groups](resilient-social-feed.md#full-acceptance-groups) remain open.
+
+The release makes the feed more compact and adds a host-controlled public request-to-join link. The public link identifies a listed room; the host approves a request and the visitor chooses Join. Private invitations remain bearer links and must be sent privately. Copying the public link was checked using a browser clipboard handoff stub, not the operating-system clipboard or an external social app. Selected-file sharing, author consent and visible per-post Reply and Share actions remain full-journey work.
+
+## Evidence and limits
+
+- The earlier full source run passed 3,350 checks; the final focused source run passed 100. These are different scopes and are not a single final full-suite count. Hosted source CI did not start: billing prevented any job steps from running.
+- Final local native trial 3 passed 27 checks, including a listed-room request and approval, two-way member chat, explicit media play, quiet arrivals, pause, rejoin and responsive-layout checks. It used synthetic content, one Mac and two browser contexts. The later reopens used the host's original private invitation; persistence of the approved requester's access across reopening was not established.
+- The first native trial failed during the room stage and remains part of the record. In native trial 2 the Editor found routine status details obscured the compact presentation; the subsequent change was re-reviewed in sampled trial 3 screenshots and that visual blocker was resolved in those samples. Visible Reply and Share actions remained a full-goal gap. This review does not establish usability on all devices or with all content.
+- The exact merged source and prepared assets were checked through AWS and Pages publication, provider checkout and public readback. Public verification passed for 27 assets, including five fonts. This establishes the checked deployment and bytes, not physical-device or owner acceptance.
+- The final public-site native trial passed its scoped generated canvas and 440 Hz tone journey: host listing and request-link copy handoff, visitor request, host approval, explicit Join, automatic finite preparation without Play, then explicit Play with advancing decoded video frames and decoded audio evidence. It used one Mac, two browser contexts and one publisher. The synthetic listing was unlisted and directory absence checked; owned cleanup was independently checked. No human listening, physical phone, separate network, WAN, real match or owner acceptance is claimed.
+
+The private run receipts and budget close are retained outside the repository. R75 budget accounting reports local usage collected, with cloud logging pending a coverage conflict; it does not supply a quota conversion or cost estimate.

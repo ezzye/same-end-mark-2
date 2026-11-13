@@ -41,7 +41,7 @@ const {defaultForwarding}=await import(dataUrl(policyBuilt));
 const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
 globalThis.setInterval=()=>0;globalThis.clearInterval=()=>{};
 
-class Element extends EventTarget {
+class Element extends EventTarget {remove(){if(!this.parent)return;const index=this.parent.children.indexOf(this);if(index>=0)this.parent.children.splice(index,1);this.parent=null}after(...nodes){const parent=this.parent;if(!parent)return;let index=parent.children.indexOf(this)+1;for(const node of nodes){if(node.parent){const old=node.parent.children.indexOf(node);if(old>=0){node.parent.children.splice(old,1);if(node.parent===parent&&old<index)index--}}node.parent=parent;parent.children.splice(index++,0,node)}}get parentElement(){return this.parent??null}
   constructor(){super();this.dataset={};this.style=fakeStyle();this.classList=fakeClassList();this.children=[];this.textContent='';this.value='';this.src='';this.currentSrc='';this.srcObject=null;this.buffered={length:0};}
   setAttribute(k,v){(this.attrs ||= {})[k]=String(v)}
   getAttribute(k){return this.attrs?.[k]??null}
