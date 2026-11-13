@@ -227,6 +227,7 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
   let startup: BufferedObject[] = [];
   let terminal: BufferedTerminal | undefined;
   let incoming: PendingReceiver[] = [];
+  const localCaptured: {group:ArchiveGroup; map:AudioTimebase; descriptor:ObjectDescriptorV2; current:Current; expires:number}[] = [];
   const proofs: ArchiveRecord[] = [];
   const terminalProofs: {
     record: ArchiveRecord;
@@ -481,6 +482,10 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
       groupValid(g);
       if (!(bytes instanceof Uint8Array)) throw Error("Invalid source bytes");
       const length = typedLength.call(bytes) as number;
+      const remember = () => {
+        while(localCaptured.length >= 16) localCaptured.shift();
+        localCaptured.push({group:g,map:m,descriptor:d,current:producer,expires:Date.now()+TTL});
+      };
       if (length !== d.lengthBytes) {
         status("gap", d.sequence, gapDetail("source-invalid", g, d));
         return "hole";
@@ -495,6 +500,7 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
           same(x.map, m) && same(x.descriptor, d));
         if (item && !item.alias && item.bytes.length === length && item.bytes.every((value, i) => value === bytes[i])) {
           item.alias = {group: g, current: producer};
+          remember();
           return "queued";
         }
       }
@@ -505,6 +511,7 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
       if (initialized && publication) {
         const result = publication.submitOwnedObject(g, m, d, bytes, producer);
         if (result === "hole") status("gap", d.sequence, gapDetail("source-publication", g, d));
+        else remember();
         return result;
       }
       if (
@@ -531,6 +538,7 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
         expires: Date.now() + TTL,
       });
       scheduleExpiry();
+      remember();
       return "queued";
     } catch {
       status("gap", undefined, gapDetail("source-invalid", group, descriptor));
@@ -682,6 +690,10 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
         map = snapshot(event.map);
       const copy = event.copyBytes;
       groupValid(group);
+      // Our publisher already owns this exact object and will report its own failure.
+      // Do not make the local retained player occupy the receiver proof queue too.
+      if (localCaptured.some(item => item.expires > Date.now() && safe(item.current) &&
+          same(item.group, group) && same(item.map, map) && same(item.descriptor, descriptor))) return "queued";
       const length = descriptor.lengthBytes;
       if (
         typeof copy !== "function" ||

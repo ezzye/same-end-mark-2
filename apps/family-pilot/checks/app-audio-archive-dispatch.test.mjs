@@ -5,7 +5,7 @@ import { build } from 'esbuild';
 import { resolve } from 'node:path';
 import Module from 'node:module';
 globalThis.crypto ??= webcrypto;
-const built = await build({ stdin: { contents: "export * from './src/audio-archive-room';export * from './src/audio-archive-session';export * from './src/audio-archive-contract';export * from './src/object-integrity';export * from './src/shared-send-arbiter';export * from './src/app-audio-archive-lifecycle';export * from './src/room-audio-archive'", resolveDir: process.cwd(), loader: 'ts' }, bundle: true, platform: 'node', format: 'cjs', write: false });
+const built = await build({ stdin: { contents: "export * from './src/audio-archive-room';export * from './src/audio-archive-session';export * from './src/audio-archive-contract';export * from './src/object-integrity';export * from './src/shared-send-arbiter';export * from './src/app-audio-archive-lifecycle';export * from './src/room-audio-archive';export * from './src/archive-proof-demand'", resolveDir: process.cwd(), loader: 'ts' }, bundle: true, platform: 'node', format: 'cjs', write: false });
 const mod = new Module(process.cwd() + '/archive-transport.cjs'); mod.filename = process.cwd() + '/archive-transport.cjs'; mod.paths = Module._nodeModulePaths(process.cwd()); mod._compile(built.outputFiles[0].text, mod.filename); const a = mod.exports;
 const keys = await crypto.subtle.generateKey('Ed25519', true, ['sign','verify']);
 const sourceKey = Buffer.from(await crypto.subtle.exportKey('raw', keys.publicKey)).toString('base64url');
@@ -66,3 +66,17 @@ test('actual chat dispatch delivers proof and verified objects become a later su
 });
 
 test('valid early capability is buffered until the shared store and transport are ready',async()=>{const early={replayed:false},p=pair({early});p.transports.get(bob).announce(alice);await tick();assert.ok(early.cap);p.transports.get(alice).announce(bob);early.replayed=true;p.transports.get(alice).receiveChat(bob,early.cap);await tick();assert.equal((await p.transports.get(alice).discover(bob)).items.length,1);for(const t of p.transports.values())t.close()});
+
+
+test('verified receiver objects recover matching proof through actual paired transport when hints are missed',async()=>{
+ const p=pair(),receiver=p.stores.get(alice),saved=[];receiver.currentGeneration=async()=>0;receiver.close=async()=>{};receiver.commitVerifiedRecordAndRefs=async(_,proof,objects)=>{assert.equal(await a.archiveRecordDigest(proof),digest);saved.push(...objects);return 'committed'};
+ const statuses=[],controller=a.createRoomAudioArchive({scope:{roomId,sourceKey},expiresAtMs,current:()=>true,onStatus:x=>statuses.push(x),onProof:()=>{},storeFactory:async()=>receiver});
+ let alive=true;const demand=a.createArchiveProofDemand({current:()=>alive,transport:()=>p.transports.get(alice),peers:()=>[bob],accept:proof=>controller.acceptProof(proof)});
+ try{await controller.ready();await ready(p);
+  for(const object of [{descriptor:descriptors.init,bytes:initBytes},{descriptor:descriptors.media,bytes:mediaBytes}]){
+   assert.equal(controller.acceptVerifiedObject({group,map,descriptor:object.descriptor,copyBytes:()=>object.bytes.slice()}),'queued');demand.request(group,object.descriptor.sequence);
+  }
+  for(let n=0;n<200&&saved.length<2;n++)await new Promise(r=>setTimeout(r,20));
+  assert.equal(saved.length,2);assert.equal(statuses.some(s=>s.gap),false);
+ }finally{alive=false;demand.close();await controller.close();for(const t of p.transports.values())t.close()}
+});

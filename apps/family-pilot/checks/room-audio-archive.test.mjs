@@ -1054,3 +1054,32 @@ test('current startup alias survives stale original for init and media',async()=
 test('receiver first gap is bounded, typed, sticky and contains no identifiers',async()=>{
  const f=await fixture(),store=fakeStore(),{controller,status}=setup(store);try{await controller.ready();assert.equal(controller.acceptVerifiedObject(receiver(f.init)),'queued');assert.equal(controller.acceptVerifiedObject(receiver(f.media)),'queued');assert.equal(controller.acceptVerifiedObject(receiver(f.media)),'hole');const first=status.at(-1).firstGap;assert.deepEqual(first,{cause:'receiver-capacity',profile:'aac96',kind:'media',sequence:1});assert(!JSON.stringify(first).includes(sourceKey));controller.acceptProof({...f.record,signature:'A'.repeat(86)});assert.deepEqual(status.at(-1).firstGap,first)}finally{await controller.close()}
 });
+
+test('locally captured objects are not queued again by retained host playback',async()=>{
+ const f=await fixture(),store=fakeStore(),{controller,status}=setup(store,{privateKey:pair.privateKey});
+ try{
+  assert.equal(await controller.ready(),'ready');
+  for(const item of [f.init,f.media])assert.equal(controller.captureObject(group,map,item.descriptor,item.bytes,()=>true),'queued');
+  for(const item of [f.init,f.media,f.media])assert.equal(controller.acceptVerifiedObject(receiver(item)),'queued');
+  await controller.flush();assert.equal(status.some(x=>x.gap),false);assert.equal(store.commits.length,1);
+ }finally{await controller.close()}
+});
+
+test('publisher dedup never grants stale, foreign, or failed source admissions',async()=>{
+ for(const variant of ['stale','foreign','different-descriptor','failed']){
+  const f=await fixture(),store=fakeStore();let current=true;const {controller,status}=setup(store,{privateKey:pair.privateKey});
+  try{
+   await controller.ready();
+   const bytes=variant==='failed'?new Uint8Array(1):f.init.bytes;
+   assert.equal(controller.captureObject(group,map,f.init.descriptor,bytes,()=>current),variant==='failed'?'hole':'queued');
+   if(variant==='stale')current=false;
+   const event=receiver(f.init);
+   if(variant==='foreign')event.group={...group,recordingId:'S'.repeat(43),epochId:'S'.repeat(43)};
+   if(variant==='different-descriptor')event.descriptor={...event.descriptor,sequence:42};
+   assert.equal(controller.acceptVerifiedObject(event),'queued',variant);
+   assert.equal(controller.acceptVerifiedObject(receiver(f.media)),'queued');
+   assert.equal(controller.acceptVerifiedObject(receiver(f.media)),'hole',variant);
+   assert.equal(status.at(-1).gap,true);
+  }finally{await controller.close()}
+ }
+});
