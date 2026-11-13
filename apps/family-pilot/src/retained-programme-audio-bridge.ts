@@ -7,7 +7,7 @@ import type {ObjectDescriptorV2} from './contracts-v2';
 import type {PreservedEnvelope} from './programme-playback';
 import type {HistoryGrant,HistoryQuery} from './live-audio-history-contract';
 import type {AudibleAudioPosition} from './retained-audio-playback';
-import type {VerifiedRetainedAudioObject} from './retained-audio-receiver';
+import type {VerifiedRetainedAudioObject,LocalArchiveRead} from './retained-audio-receiver';
 
 type Profile = 'legacy' | 'aac96' | 'aac48mono';
 type Options = {
@@ -27,6 +27,7 @@ type Options = {
     /** Intermediate opt-in: owner must synchronously release its exact lease. */
     allowReservations?: boolean; onReservationExhausted?: () => void;
     onVerifiedObject?: (object: VerifiedRetainedAudioObject) => void;
+    loadVerifiedArchive?: LocalArchiveRead;
     onAudiblePositionCommitted?: (position: AudibleAudioPosition) => void;
     /** Requires a stable, independently deadline-bound room owner. */
     allowLocalReplayWhileDisconnected?: boolean;
@@ -35,7 +36,7 @@ type Options = {
 };
 
 type FailureOrigin = 'receiver'|'playback'|'tick'|'transport'|'head'|'pause-commit'|'archive'|'reservation'|'restart';
-type FailureDiagnostic = {origin:FailureOrigin; code:string; exceptionName:string};
+type FailureDiagnostic = {origin:FailureOrigin; code:string; exceptionName:string; prematureEnd?: NonNullable<ReturnType<ReturnType<typeof createRetainedAudioPlayback>['status']>['prematureEndDiagnostic']>};
 const failureCodes:Readonly<Record<string,string>> = Object.freeze({
     'Unconfirmed audio advancement':'unconfirmed-advancement',
     'Unapproved audio position jump':'unapproved-position-jump',
@@ -107,10 +108,10 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
         sourceEnvelope: options.sourceEnvelope, now: options.now, sharedBudget: options.sharedBudget},
         history:transport.history,startAtSourceSeconds:options.startAtSourceSeconds,monotonicNow:options.monotonicNow,
         fetch: fetchWithBridgeAbort, beforeReceive: () => usable() && deadlineAllowsReceive() && (options.canReceive?.() ?? true),
-        onVerifiedObject: options.onVerifiedObject, changed: notify});
+        onVerifiedObject: options.onVerifiedObject, loadVerifiedArchive:options.loadVerifiedArchive, changed: notify});
     const ownerCurrent = () => { try { return !closed && (options.ownerCurrent??options.current)(); } catch { return false; } };
     const current = () => { try { return ownerCurrent() && transport.current(); } catch { return false; } };
-    const createPlayback = () => createRetainedAudioPlayback({receiver, element, ownerCurrent, canConsume: () => ownerCurrent() && !failed && options.canConsume(),
+    const createPlayback = () => createRetainedAudioPlayback({receiver, element, diagnostics:options.diagnostics, ownerCurrent, canConsume: () => ownerCurrent() && !failed && options.canConsume(),
         onAudiblePositionCommitted: options.onAudiblePositionCommitted, now: clock, changed: notify});
     let playback = createPlayback();
     function clearTimer() { if (heartbeat !== undefined) { try { clearHeartbeat(heartbeat); } catch (error) { cleanupError ??= String(error); } heartbeat = undefined; } }
@@ -120,7 +121,7 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
     }
     // An operational error must stop reception/output, but leave verified bytes
     // owned by this session until the caller explicitly closes it.
-    function fail(error: unknown, origin:FailureOrigin) {
+    function fail(error: unknown, origin:FailureOrigin, prematureEnd?:NonNullable<FailureDiagnostic['prematureEnd']>) {
         if (closed || failed || failing) return;
         failing = true;
         fetchAbort.abort();
@@ -131,7 +132,7 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
             let exceptionName='unknown';
             try { if (error instanceof Error && ['Error','TypeError','RangeError','AbortError','InvalidStateError','QuotaExceededError','NotSupportedError'].includes(error.name)) exceptionName=error.name; } catch { /* Diagnostic must not alter recovery. */ }
             const exact=failed.startsWith('Error: ')?failed.slice(7):failed;
-            failureDiagnostic={origin,code:Object.hasOwn(failureCodes,exact)?failureCodes[exact]:'unknown',exceptionName};
+            failureDiagnostic={origin,code:Object.hasOwn(failureCodes,exact)?failureCodes[exact]:'unknown',exceptionName,...(prematureEnd?{prematureEnd:{...prematureEnd}}:{})};
         }
         failing = false;
         // A sounding clip owns this exact lease. Ask its owner to release it
@@ -215,7 +216,7 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
             refreshRestoreReserve();
             if (begun) playback.tick();
             const p = playback.status();
-            if (p.phase === 'error') fail(p.detail || 'Retained playback failed','playback');
+            if (p.phase === 'error') fail(p.detail || 'Retained playback failed','playback',p.prematureEndDiagnostic??undefined);
         } catch (error) { fail(error,'tick'); }
     }
     function updateHead(raw: unknown) {
@@ -499,7 +500,7 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
         status: () => {
             const receiveStatus = receiver.status(), timing = receiveStatus.serviceTiming;
             if (timing) receiveStatus.serviceTiming = {...timing, current: () => current() && timing.current()};
-            return {closed, suspended, receiveFenced, restarting, restoredTerminal, failed: failed ?? null, failureDiagnostic:options.diagnostics?failureDiagnostic:null, pressureBlocked, identity: identity ? {...identity} : null, begun,
+            return {closed, suspended, receiveFenced, restarting, restoredTerminal, failed: failed ?? null, failureDiagnostic:options.diagnostics&&failureDiagnostic?{...failureDiagnostic,...(failureDiagnostic.prematureEnd?{prematureEnd:{...failureDiagnostic.prematureEnd}}:{})}:null, pressureBlocked, identity: identity ? {...identity} : null, begun,
                 startReserveSeconds: startReserve, restoreReservePending, receiver: receiveStatus, playback: playback.status()};
         },
         async whenSettled() {

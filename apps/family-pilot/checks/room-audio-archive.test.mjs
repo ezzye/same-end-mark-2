@@ -1011,3 +1011,174 @@ test("position status announces pending and rejection without clearing gap or re
   assert.equal(status.at(-1).readiness, "ready");
   await controller.close();
 });
+
+test('primary legacy and aac96 aliases survive slow archive initialization in either order', async () => {
+ for(const reverse of [false,true]){
+  const f=await fixture(),store=fakeStore();let release;const gate=new Promise(r=>{release=r});
+  const {controller,status}=setup(store,{privateKey:pair.privateKey,storeFactory:async()=>{await gate;return store}});
+  const legacy={...group,profile:'legacy'},groups=reverse?[group,legacy]:[legacy,group];
+  try{
+   for(const item of [f.init,f.media])for(const g of groups)assert.equal(controller.captureObject(g,map,item.descriptor,item.bytes,()=>true),'queued',`${g.profile} ${item.descriptor.kind}`);
+   f.init.bytes.fill(0);f.media.bytes.fill(0);
+   release();assert.equal(await controller.ready(),'ready');await controller.flush();
+   assert.deepEqual(store.commits.map(x=>x.proof.group.profile).sort(),['aac96','legacy']);assert.equal(status.some(x=>x.gap),false);
+  }finally{release();await controller.close()}
+ }
+});
+
+test('startup alias requires exact bytes, map, capture and complementary profiles',async()=>{
+ for(const variant of ['different-bytes','different-map','different-capture','same-profile']){
+  const f=await fixture(),store=fakeStore();let release;const gate=new Promise(r=>{release=r});const {controller,status}=setup(store,{privateKey:pair.privateKey,storeFactory:async()=>{await gate;return store}});
+  const legacy={...group,profile:'legacy'},candidate=variant==='same-profile'?legacy:variant==='different-capture'?{...group,recordingId:'S'.repeat(43),epochId:'S'.repeat(43)}:group;
+  const bytes=variant==='different-bytes'?new Uint8Array(f.init.bytes.length).fill(99):f.init.bytes;const mapping=variant==='different-map'?{...map,firstCommonTicks:1}:map;
+  try{
+   assert.equal(controller.captureObject(legacy,map,f.init.descriptor,f.init.bytes,()=>true),'queued');
+   if(variant==='same-profile'){
+    assert.equal(controller.captureObject(candidate,mapping,f.init.descriptor,bytes,()=>true),'hole',variant);
+   }else{
+    assert.equal(controller.captureObject(candidate,mapping,f.init.descriptor,bytes,()=>true),'queued',variant);
+    // A mismatch occupies the second physical slot; it was not coalesced.
+    assert.equal(controller.captureObject(legacy,map,f.media.descriptor,f.media.bytes,()=>true),'hole',variant);
+   }
+   assert.equal(status.at(-1).firstGap.cause,'source-startup-limit');
+  }finally{release();await controller.close()}
+ }
+});
+test('stale startup alias never gains publication authority',async()=>{
+ const f=await fixture(),store=fakeStore();let release,alive=true;const gate=new Promise(r=>{release=r});const {controller,status}=setup(store,{privateKey:pair.privateKey,storeFactory:async()=>{await gate;return store}}),legacy={...group,profile:'legacy'};
+ try{for(const x of [f.init,f.media]){assert.equal(controller.captureObject(legacy,map,x.descriptor,x.bytes,()=>true),'queued');assert.equal(controller.captureObject(group,map,x.descriptor,x.bytes,()=>alive),'queued')}alive=false;release();assert.equal(await controller.ready(),'ready');await controller.flush();assert.deepEqual(store.commits.map(x=>x.proof.group.profile),['legacy']);assert.equal(status.some(x=>x.gap),true)}finally{release();await controller.close()}
+});
+test('current startup alias survives stale original for init and media',async()=>{
+ for(const originalProfile of ['legacy','aac96']){
+  const f=await fixture(),store=fakeStore();let release,alive=true;const gate=new Promise(r=>{release=r});
+  const {controller,status}=setup(store,{privateKey:pair.privateKey,storeFactory:async()=>{await gate;return store}}),legacy={...group,profile:'legacy'};
+  const original=originalProfile==='legacy'?legacy:group,alias=originalProfile==='legacy'?group:legacy;
+  try{
+   for(const x of [f.init,f.media]){assert.equal(controller.captureObject(original,map,x.descriptor,x.bytes,()=>alive),'queued');assert.equal(controller.captureObject(alias,map,x.descriptor,x.bytes,()=>true),'queued')}
+   alive=false;release();assert.equal(await controller.ready(),'ready');await controller.flush();
+   assert.deepEqual(store.commits.map(x=>x.proof.group.profile),[alias.profile]);
+   assert.equal(status.some(x=>x.gap),true);
+  }finally{release();await controller.close()}
+ }
+});
+test('receiver first gap is bounded, typed, sticky and contains no identifiers',async()=>{
+ const f=await fixture(),store=fakeStore(),{controller,status}=setup(store);try{await controller.ready();assert.equal(controller.acceptVerifiedObject(receiver(f.init)),'queued');assert.equal(controller.acceptVerifiedObject(receiver(f.media)),'queued');assert.equal(controller.acceptVerifiedObject(receiver(f.media)),'hole');const first=status.at(-1).firstGap;assert.deepEqual(first,{cause:'receiver-capacity',profile:'aac96',kind:'media',sequence:1});assert(!JSON.stringify(first).includes(sourceKey));controller.acceptProof({...f.record,signature:'A'.repeat(86)});assert.deepEqual(status.at(-1).firstGap,first)}finally{await controller.close()}
+});
+
+test('locally captured objects are not queued again by retained host playback',async()=>{
+ const f=await fixture(),store=fakeStore(),{controller,status}=setup(store,{privateKey:pair.privateKey});
+ try{
+  assert.equal(await controller.ready(),'ready');
+  for(const item of [f.init,f.media])assert.equal(controller.captureObject(group,map,item.descriptor,item.bytes,()=>true),'queued');
+  for(const item of [f.init,f.media,f.media])assert.equal(controller.acceptVerifiedObject(receiver(item)),'queued');
+  await controller.flush();assert.equal(status.some(x=>x.gap),false);assert.equal(store.commits.length,1);
+ }finally{await controller.close()}
+});
+
+test('publisher dedup never grants stale, foreign, or failed source admissions',async()=>{
+ for(const variant of ['stale','foreign','different-descriptor','failed']){
+  const f=await fixture(),store=fakeStore();let current=true;const {controller,status}=setup(store,{privateKey:pair.privateKey});
+  try{
+   await controller.ready();
+   const bytes=variant==='failed'?new Uint8Array(1):f.init.bytes;
+   assert.equal(controller.captureObject(group,map,f.init.descriptor,bytes,()=>current),variant==='failed'?'hole':'queued');
+   if(variant==='stale')current=false;
+   const event=receiver(f.init);
+   if(variant==='foreign')event.group={...group,recordingId:'S'.repeat(43),epochId:'S'.repeat(43)};
+   if(variant==='different-descriptor')event.descriptor={...event.descriptor,sequence:42};
+   assert.equal(controller.acceptVerifiedObject(event),'queued',variant);
+   assert.equal(controller.acceptVerifiedObject(receiver(f.media)),'queued');
+   assert.equal(controller.acceptVerifiedObject(receiver(f.media)),'hole',variant);
+   assert.equal(status.at(-1).gap,true);
+  }finally{await controller.close()}
+ }
+});
+
+test('default primary aliases and distinct mono init can occupy both startup object slots',async()=>{
+ const f=await fixture(),store=fakeStore();let release;const gate=new Promise(r=>{release=r});
+ const {controller,status}=setup(store,{privateKey:pair.privateKey,storeFactory:async()=>{await gate;return store}});
+ const legacy={...group,profile:'legacy'},mono={...group,profile:'aac48mono',epochId:'S'.repeat(43)};
+ const monoBytes=new Uint8Array(200).fill(55),monoInit=[200,...await info(monoBytes)];
+ const monoRecord=await a.signArchiveRecord({...f.record,group:mono,init:monoInit},pair.privateKey);
+ const monoDescriptor=a.archiveRecordDescriptors(monoRecord).init;
+ try{
+  assert.equal(controller.captureObject(legacy,map,f.init.descriptor,f.init.bytes,()=>true),'queued');
+  assert.equal(controller.captureObject(group,map,f.init.descriptor,f.init.bytes,()=>true),'queued');
+  assert.equal(controller.captureObject(mono,map,monoDescriptor,monoBytes,()=>true),'queued');
+  assert.equal(status.some(x=>x.gap),false);
+  assert.equal(controller.captureObject(mono,map,monoDescriptor,monoBytes,()=>true),'hole');
+  assert.equal(status.at(-1).firstGap.cause,'source-startup-limit');
+  release();assert.equal(await controller.ready(),'ready');
+ }finally{release();await controller.close()}
+});
+
+test('retained ingress before publisher admission does not occupy receiver slots',async()=>{
+ const f=await fixture(),store=fakeStore(),{controller,status}=setup(store,{privateKey:pair.privateKey});
+ try{
+  assert.equal(await controller.ready(),'ready');
+  for(const item of [f.init,f.media]){
+   assert.equal(controller.acceptVerifiedObject(receiver(item)),'queued');
+   assert.equal(controller.captureObject(group,map,item.descriptor,item.bytes,()=>true),'queued');
+  }
+  const next={...f.media,descriptor:{...f.media.descriptor,sequence:2}};
+  assert.equal(controller.acceptVerifiedObject(receiver(next)),'queued');
+  assert.equal(status.some(x=>x.gap),false);
+ }finally{await controller.close()}
+});
+
+
+test('publisher reconciliation retains busy, stale-fence and mismatched incoming objects',async()=>{
+ for(const variant of ['busy','stale','mismatch']){
+  const f=await fixture(),store=fakeStore(),{controller}=setup(store,{privateKey:pair.privateKey});let release;
+  try{
+   await controller.ready();
+   if(variant==='busy'){
+    const gate=new Promise(r=>{release=r});store.setGate(gate);
+    assert.equal(controller.acceptProof(f.record),'accepted');
+   }
+   const event=receiver(f.init);
+   if(variant==='mismatch')event.map={...map,firstCommonTicks:1};
+   assert.equal(controller.acceptVerifiedObject(event),'queued');
+   assert.equal(controller.captureObject(group,map,f.init.descriptor,f.init.bytes,()=>variant!=='stale'),variant==='stale'?'hole':'queued');
+   assert.equal(controller.acceptVerifiedObject(receiver(f.media)),'queued');
+   assert.equal(controller.acceptVerifiedObject(receiver(f.media)),'hole',variant);
+  }finally{release?.();await controller.close()}
+ }
+});
+
+test('first receiver capacity snapshot preserves busy and unmatched pending evidence without IDs',async()=>{
+ const f=await fixture(),store=fakeStore();let release;store.setGate(new Promise(r=>{release=r}));
+ const {controller}=setup(store,{qualificationDiagnostics:true});
+ try{
+  await controller.ready();assert.equal(controller.acceptProof(f.record),'accepted');
+  assert.equal(controller.acceptVerifiedObject(receiver(f.init)),'queued');
+  const other=receiver(f.media);other.group={...group,recordingId:'S'.repeat(43),epochId:'S'.repeat(43)};
+  assert.equal(controller.acceptVerifiedObject(other),'queued');
+  assert.equal(controller.acceptVerifiedObject(receiver(f.media)),'hole');
+  const snap=controller.qualificationDiagnostics();assert.equal(snap.proofCount,1);
+  assert.deepEqual(snap.pending.map(({profile,kind,sequence,busy,hasMatchingProof})=>({profile,kind,sequence,busy,hasMatchingProof})),[
+   {profile:'aac96',kind:'init',sequence:0,busy:true,hasMatchingProof:true},
+   {profile:'aac96',kind:'media',sequence:1,busy:false,hasMatchingProof:false}]);
+  assert(snap.pending.every(x=>Number.isFinite(x.ageMs)&&x.ageMs>=0));assert(!JSON.stringify(snap).includes(group.recordingId));
+  snap.pending.length=0;assert.equal(controller.qualificationDiagnostics().pending.length,2);
+ }finally{release();await controller.close()}
+});
+
+test('first receiver expiry snapshot includes object before it is released',async()=>{
+ const f=await fixture(),store=fakeStore(),{controller,status}=setup(store,{qualificationDiagnostics:true});const clock=Date.now;let now=clock();
+ try{
+  Date.now=()=>now;await controller.ready();assert.equal(controller.acceptVerifiedObject(receiver(f.init)),'queued');
+  now+=5001;controller.acceptProof(f.record);
+  assert.equal(status.find(x=>x.firstGap)?.firstGap.cause,'receiver-expired');
+  const snap=controller.qualificationDiagnostics();assert.equal(snap.pending.length,1);assert.equal(snap.pending[0].kind,'init');assert.equal(snap.pending[0].ageMs,5001);assert.equal(snap.pending[0].hasMatchingProof,true);
+ }finally{Date.now=clock;await controller.close()}
+});
+
+test('qualification generation is test-only and retires with the controller',async()=>{
+ const first=setup(fakeStore()),second=setup(fakeStore(),{qualificationDiagnostics:true});
+ try{
+  await first.controller.ready();await second.controller.ready();
+  assert.equal(first.controller.qualificationGeneration(),null);assert.equal(second.controller.qualificationGeneration(),0);
+  await second.controller.close();assert.equal(second.controller.qualificationGeneration(),null);
+ }finally{await first.controller.close();await second.controller.close()}
+});

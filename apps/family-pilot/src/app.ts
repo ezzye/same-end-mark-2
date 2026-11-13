@@ -1,3 +1,7 @@
+import {archiveTerminalQualification} from './archive-terminal-qualification';
+import {readOwnVerifiedArchiveObject} from './app-audio-archive-local-read';
+import {createArchiveProofDemand} from './archive-proof-demand';
+import {archiveRangeQualification} from './archive-range-qualification';
 import {createTransferDashboard,type TransferSnapshot} from './transfer-dashboard';
 import {createHostSoundIntent,forwardOwnHostAudioHead,hostLiveStartReady,hostMonitorSupported} from './host-sound-intent';
 import {displayCaptureOptions} from './display-capture-options';
@@ -5,8 +9,8 @@ import {primeProgrammeElements} from './prime-programme-elements';
 import {createClipStorageDefault,createClipStoragePreference} from './clip-storage-default';
 import {createRoomAudioArchive, type RoomArchiveStatus} from './room-audio-archive';
 import {repairArchiveCursor} from './app-audio-archive-repair';
-import {dispatchArchiveChat,guardedArchiveImport,archiveRestoreDisposition,validateArchiveMembershipDelta,validateStagedArchiveMembership,runBoundedArchiveRepair} from './app-audio-archive-lifecycle';
-import type {ArchiveCursor} from './audio-archive-contract';
+import {createArchiveFirstGapObserver,dispatchArchiveChat,guardedArchiveImport,archiveRestoreDisposition,validateArchiveMembershipDelta,validateStagedArchiveMembership,runBoundedArchiveRepair} from './app-audio-archive-lifecycle';
+import type {ArchiveCursor,ArchiveRecord,ArchiveGroup} from './audio-archive-contract';
 import {createAudioArchiveSession} from './audio-archive-session';
 import {createAudioArchiveTransport} from './audio-archive-room';
 import {openAudioArchiveStore} from './audio-archive-store';
@@ -310,6 +314,7 @@ let archiveStatus:RoomArchiveStatus|undefined;
 let archiveStart:(()=>void)|undefined;
 let archiveStore:ReturnType<typeof openAudioArchiveStore>|undefined;
 let archiveBoot=false, archiveMissing=false;
+let archiveLocalReplayRecording:string|undefined;
 let archiveWaitReason:'missing'|'unavailable'='missing',archiveRepairState:'idle'|'trying'|'timed-out'='idle';
 let archiveRepairCursor:ArchiveCursor|undefined,archiveRepairToken:object|undefined;
 let archiveRetryRepair:(()=>void)|undefined;
@@ -317,7 +322,11 @@ const archiveHeads=new Map<'legacy'|'aac96'|'aac48mono',any>();
 const archiveChat=new Map<string,NonNullable<ReturnType<ReturnType<typeof createAudioArchiveSession>['bindChat']>>>();
 const archiveCaps=new Map<string,string>();
 const archiveProofHints=new Map<string,object>();
-function archiveNetworkClose(){archiveTransport?.close();archiveTransport=undefined;archiveSession?.invalidate();archiveSession=undefined;archiveChat.clear();archiveCaps.clear();archiveProofHints.clear();archiveRepairToken=undefined;archiveRetryRepair=undefined}
+let archiveProofDemand:ReturnType<typeof createArchiveProofDemand>|undefined;
+let archiveProofInterests:ArchiveGroup[]=[];
+function noteArchiveProofInterest(group:ArchiveGroup){if(archiveProofInterests.length&&archiveProofInterests[0].recordingId!==group.recordingId)archiveProofInterests=[];if(archiveProofInterests.some(existing=>existing.recordingId===group.recordingId&&existing.epochId===group.epochId&&existing.profile===group.profile))return;if(archiveProofInterests.length>=2)archiveProofInterests.shift();archiveProofInterests.push({...group});archiveTransport?.setProofInterest(group)}
+let archiveGapDemandCapture:ReturnType<typeof createArchiveFirstGapObserver<ReturnType<ReturnType<typeof createArchiveProofDemand>['snapshot']>>>|undefined;
+function archiveNetworkClose(){archiveProofDemand?.close();archiveProofDemand=undefined;archiveTransport?.close();archiveTransport=undefined;archiveSession?.invalidate();archiveSession=undefined;archiveChat.clear();archiveCaps.clear();archiveProofHints.clear();archiveRepairToken=undefined;archiveRetryRepair=undefined}
 function archiveChatState(id:string,ready:boolean){
  if(!ready){archiveChat.get(id)?.ready(false);archiveChat.delete(id);archiveCaps.delete(id);archiveProofHints.delete(id);archiveTransport?.forgetPeer(id);return}
  const binding=archiveSession?.bindChat(id);if(!binding||!binding.ready(true))return;archiveChat.set(id,binding);archiveTransport?.announce(id);if(archiveRepairState==='timed-out')archiveRetryRepair?.();
@@ -325,13 +334,42 @@ function archiveChatState(id:string,ready:boolean){
 function archiveReceive(id:string,raw:string){
  return dispatchArchiveChat(raw,{account:bytes=>audioControlCost.record(bytes,performance.now()),hasTransport:()=>!!archiveTransport,receive:value=>{archiveTransport?.receiveChat(id,value)},bufferCapability:value=>{if(archiveChat.get(id)?.current())archiveCaps.set(id,value)}});
 }
+function acceptArchiveProof(controller:NonNullable<typeof archiveController>,proof:ArchiveRecord){const accepted=controller.acceptProof(proof)==='accepted';if(accepted&&archiveController===controller)archiveProofDemand?.satisfy(proof);return accepted}
 function archiveProofHint(transport:NonNullable<typeof archiveTransport>,controller:NonNullable<typeof archiveController>,peer:string,digest:string){
  const token={};archiveProofHints.set(peer,token);let attempts=0;
  const pull=()=>{
   if(archiveProofHints.get(peer)!==token||archiveTransport!==transport||archiveController!==controller||++attempts>8)return;
-  void transport.getProof(peer,digest).then(proof=>{if(archiveProofHints.get(peer)===token&&archiveTransport===transport){controller.acceptProof(proof);archiveProofHints.delete(peer)}}).catch(()=>{if(archiveProofHints.get(peer)===token&&archiveTransport===transport)setTimeout(pull,300)});
+  void transport.getProof(peer,digest).then(proof=>{if(archiveProofHints.get(peer)===token&&archiveTransport===transport){acceptArchiveProof(controller,proof);archiveProofHints.delete(peer)}}).catch(()=>{if(archiveProofHints.get(peer)===token&&archiveTransport===transport)setTimeout(pull,300)});
  };
  pull();
+}
+async function archiveRestoreSnapshot(){
+ const controller=archiveController,scope=archiveScope;
+ const current=()=>!!controller&&!!scope&&archiveController===controller&&archiveScope===scope&&scope.current();
+ if(!controller||!scope||!current())return {status:'unavailable'};
+ try{
+  const result=await controller.restoreSaved();if(!current())return {status:'closed'};
+  if(result.status!=='ready')return {status:result.status};
+  const {cursor,objects}=result.window,media=objects.filter(object=>object.descriptor.kind==='media');
+  const sequences=media.map(object=>object.descriptor.sequence);
+  return {status:'ready',ended:result.window.ended,profile:cursor.group.profile,sourceSeconds:cursor.sourceSeconds,mediaObjects:media.length,objects:objects.length,totalBytes:objects.reduce((sum,object)=>sum+object.bytes.byteLength,0),firstSequence:sequences.length?Math.min(...sequences):null,lastSequence:sequences.length?Math.max(...sequences):null};
+ }catch{return {status:current()?'unavailable':'closed'}}
+}
+async function archiveRangeSnapshot(fromSeconds:number,toSeconds:number){
+ const controller=archiveController,scope=archiveScope,store=archiveStore,owner=retainedAudio,recordingId=owner?.status().identity?.recordingId;
+ let active=true;const current=()=>active&&!!controller&&!!scope&&!!store&&!!owner&&archiveController===controller&&archiveScope===scope&&archiveStore===store&&retainedAudio===owner&&owner.status().identity?.recordingId===recordingId&&scope.current();
+ let stage='binding';const empty=(status:string,code=status)=>({status,stage,code,fromSeconds,toSeconds,contiguousThrough:fromSeconds,covered:false,verifiedMedia:0,verifiedBytes:0,profiles:[]});
+ if(!store||!scope||!recordingId||!current())return empty('unavailable','missing');
+ let timer:ReturnType<typeof setTimeout>|undefined;
+ try{return await Promise.race([(async()=>{stage='open-store';const opened=await store;if(!current())return empty('unavailable','stale');stage='qualification';return archiveRangeQualification(opened,{roomId:scope.roomId,sourceKey:scope.sourceKey},recordingId,fromSeconds,toSeconds,current)})(),new Promise<ReturnType<typeof empty>>(resolve=>{timer=setTimeout(()=>resolve(empty('timeout')),15000)})])}catch{return empty('unavailable','exception')}finally{active=false;if(timer!==undefined)clearTimeout(timer)}
+}
+async function archiveTerminalSnapshot(){
+ const controller=archiveController,scope=archiveScope,store=archiveStore,owner=retainedAudio,identity=owner?.status().identity;
+ const group=identity?{recordingId:identity.recordingId,epochId:identity.epochId,profile:identity.profile}:undefined;
+ let active=true;const current=()=>{try{const now=owner?.status().identity;return active&&!!controller&&!!scope&&!!store&&!!owner&&!!group&&archiveController===controller&&archiveScope===scope&&archiveStore===store&&retainedAudio===owner&&scope.current()&&now?.recordingId===group.recordingId&&now?.epochId===group.epochId&&now?.profile===group.profile}catch{return false}};
+ const empty=(status:string)=>({status,profile:group?.profile??null,finalSequence:null,sourceEndSeconds:null,verifiedFinalBytes:0});
+ if(!store||!scope||!group||!current())return empty('unavailable');let timer:ReturnType<typeof setTimeout>|undefined;
+ try{return await Promise.race([(async()=>{const opened=await store;if(!current())return empty('closed');const generation=controller!.qualificationGeneration();if(generation===null)return empty('unavailable');return archiveTerminalQualification(opened,{roomId:scope.roomId,sourceKey:scope.sourceKey},scope.expiresAtMs,group,generation,current)})(),new Promise<ReturnType<typeof empty>>(resolve=>{timer=setTimeout(()=>resolve(empty('timeout')),15000)})])}catch{return empty('unavailable')}finally{active=false;if(timer!==undefined)clearTimeout(timer)}
 }
 function archiveStorageText(){
  if(!storagePreference.desired)return ' Programme audio uses memory only.';
@@ -350,7 +388,7 @@ async function importSavedArchive(window:Extract<Awaited<ReturnType<NonNullable<
  type Owned={owner:NonNullable<typeof retainedOwner>;bridge:NonNullable<typeof retainedAudio>};
  return guardedArchiveImport<Owned>({current,eligible:()=>!retainedAudio&&liveAudioRoom===room,create:()=>{createRetainedBridge(window.cursor.group.profile,room,generation,socket);if(!retainedOwner||!retainedAudio)throw Error('Saved audio player unavailable');return {owner:retainedOwner,bridge:retainedAudio}},owns:value=>retainedOwner===value.owner&&retainedAudio===value.bridge&&value.owner.active,
   load:async value=>{await value.bridge.importArchiveWindow({records:window.records,objects:window.objects,cursor:window.cursor.sourceSeconds,localOwnerCurrent:()=>current()&&retainedOwner===value.owner&&retainedAudio===value.bridge&&value.owner.active&&scope.current()})},
-  commit:()=>{retainedSourceSeen=true},dispose:async value=>{if(retainedOwner===value.owner&&retainedAudio===value.bridge){value.owner.active=false;retainedOwner=undefined;retainedAudio=undefined;adaptiveRetainedAudio=undefined;await value.bridge.close()}}});
+  commit:()=>{retainedSourceSeen=true;archiveLocalReplayRecording=window.cursor.group.recordingId},dispose:async value=>{if(retainedOwner===value.owner&&retainedAudio===value.bridge){value.owner.active=false;retainedOwner=undefined;retainedAudio=undefined;adaptiveRetainedAudio=undefined;await value.bridge.close()}}});
 }
 function attemptArchiveRepair(cursor:ArchiveCursor,controller:NonNullable<typeof archiveController>,network:NonNullable<typeof archiveSession>,generation:number,socket:WebSocket){
  if(archiveRepairToken||!archiveMissing||retainedAudio)return;
@@ -361,7 +399,7 @@ function attemptArchiveRepair(cursor:ArchiveCursor,controller:NonNullable<typeof
  const roomCurrent=()=>bindingCurrent()&&performance.now()<deadline;
  const eligible=()=>!retainedAudio;
  void runBoundedArchiveRepair({current:bindingCurrent,eligible,now:()=>performance.now(),deadline,peers:()=>[...archiveChat.keys()],wait:()=>new Promise(resolve=>setTimeout(resolve,1000)),attempt:async id=>{
-  if(!await repairArchiveCursor(transport,id,cursor,()=>roomCurrent()&&eligible(),deadline,record=>controller.acceptProof(record)))return false;
+  if(!await repairArchiveCursor(transport,id,cursor,()=>roomCurrent()&&eligible(),deadline,record=>acceptArchiveProof(controller,record)))return false;
   if(!roomCurrent()||!eligible())return false;
   const restored=await controller.restoreSaved();
   if(!roomCurrent()||!eligible()||restored.status!=='ready'||restored.window.cursor.commitOrder!==cursor.commitOrder)return false;
@@ -389,19 +427,21 @@ function archiveStartNetwork(welcome:any,generation:number,socket:WebSocket,newR
   if(archiveController)void archiveController.close();
   const lifetime=network;archiveScope={roomId,sourceKey,expiresAtMs:network.expiresAtMs,current:()=>lifetime.roomLifetimeCurrent()};
   const scope=archiveScope,storePromise=archiveStore=openAudioArchiveStore();
-  archiveStatus=undefined;
-  archiveController=createRoomAudioArchive({scope:{roomId,sourceKey},expiresAtMs:network.expiresAtMs,privateKey:newRole==='host'?sourcePrivate:undefined,current:()=>archiveScope===scope&&scope.current()&&storagePreference.desired,storeFactory:()=>storePromise,onStatus:value=>{if(archiveScope===scope){archiveStatus=value;archiveRender()}},onProof:(record,digest)=>{void archiveTransport?.announceProof(record,digest)}});
+  archiveStatus=undefined;archiveProofInterests=[];archiveLocalReplayRecording=undefined;
+  archiveGapDemandCapture=config.testMode?createArchiveFirstGapObserver(value=>({jobs:value.jobs.map(job=>({...job}))})):undefined;
+  archiveController=createRoomAudioArchive({qualificationDiagnostics:config.testMode,scope:{roomId,sourceKey},expiresAtMs:network.expiresAtMs,privateKey:newRole==='host'?sourcePrivate:undefined,current:()=>archiveScope===scope&&scope.current()&&storagePreference.desired,storeFactory:()=>storePromise,onStatus:value=>{if(archiveScope===scope){archiveGapDemandCapture?.observe(value.gap,()=>archiveProofDemand?.snapshot()??null);archiveStatus=value;archiveRender()}},onProof:(record,digest)=>{void archiveTransport?.announceProof(record,digest)}});
  }
  archiveBoot=newRole==='viewer'&&!retainedAudio;
  const controller=archiveController!,scope=archiveScope!,storePromise=archiveStore!;
+ archiveProofDemand=createArchiveProofDemand({current:()=>archiveSession===network&&archiveController===controller&&archiveScope===scope&&network.currentForNetwork()&&scope.current(),transport:()=>archiveTransport,peers:()=>[...archiveChat.keys()],accept:proof=>controller.acceptProof(proof)==='accepted'});
   void (async()=>{
    const ready=await controller.ready();
    if(archiveController!==controller||archiveSession!==network)return;
    if(ready==='ready'){
     const store=await storePromise;const deletionGeneration=await store.currentGeneration({roomId:scope.roomId,sourceKey:scope.sourceKey});
     if(archiveController!==controller||archiveSession!==network||!network.currentForNetwork())return;
-    const transport=createAudioArchiveTransport({session:network,store,deletionGeneration,sharedSender,iceServers:welcome.iceServers,sendChat:(peer,raw,current)=>activeEngine()?.sendChat(peer,raw,current)??false,onProofHint:(peer,hint)=>archiveProofHint(transport,controller,peer,hint.proofDigest)});
-    archiveTransport=transport;
+    const transport=createAudioArchiveTransport({session:network,store,deletionGeneration,sharedSender,iceServers:welcome.iceServers,sendChat:(peer,raw,current)=>activeEngine()?.sendChat(peer,raw,current)??false,onProofHint:(peer,hint)=>archiveProofHint(transport,controller,peer,hint.proofDigest),onProofPush:(_peer,proof)=>acceptArchiveProof(controller,proof)});
+    archiveTransport=transport;for(const group of archiveProofInterests)transport.setProofInterest(group);
     for(const [id,binding] of archiveChat)if(binding.current()){transport.announce(id);const cap=archiveCaps.get(id);if(cap)transport.receiveChat(id,cap)}
     archiveCaps.clear();
    }
@@ -436,6 +476,12 @@ function retainedTransport(room: ReturnType<typeof createLiveAudioRoom>, generat
   fetchHistory: room.fetchAudioHistory,
  };
 }
+const loadVerifiedArchive:NonNullable<Parameters<typeof createRetainedProgrammeAudioBridge>[0]['loadVerifiedArchive']>=async(group,map,descriptor,signal)=>{
+ const controller=archiveController,scope=archiveScope,store=archiveStore;
+ const current=()=>!!controller&&!!scope&&!!store&&archiveLocalReplayRecording===group.recordingId&&archiveController===controller&&archiveScope===scope&&archiveStore===store&&scope.current();
+ if(!store||!scope||!current())return undefined;
+ try{const opened=await store;if(!current()||signal.aborted)return undefined;return await readOwnVerifiedArchiveObject(opened,{roomId:scope.roomId,sourceKey:scope.sourceKey},scope.expiresAtMs,group,map,descriptor,signal,current)}catch{return undefined}
+};
 function createRetainedBridge(profile: 'legacy' | 'aac96' | 'aac48mono',room: ReturnType<typeof createLiveAudioRoom>,generation:number,socket:WebSocket) {
   if (!MediaSource.isTypeSupported('audio/mp4; codecs="mp4a.40.2"')) return;
   if (initialRetainedTimer !== undefined) { clearTimeout(initialRetainedTimer); initialRetainedTimer = undefined; }
@@ -454,12 +500,12 @@ function createRetainedBridge(profile: 'legacy' | 'aac96' | 'aac48mono',room: Re
     primaryElement: liveAudio,
     alternateElement: () => activeAudio() === liveAudio ? alternateLiveAudio : liveAudio,
     makeBridge: createRetainedProgrammeAudioBridge, transport: retainedTransport(room, generation, socket),
-    ownerCurrent: owned, allowLocalReplayWhileDisconnected: !!archiveScope, onVerifiedObject: event=>archiveController?.acceptVerifiedObject(event), onAudiblePositionCommitted: position=>archiveController?.commitPosition(position,owned), canConsumeProgramme: () => programme.canConsumeLive,
+    ownerCurrent: owned, allowLocalReplayWhileDisconnected: !!archiveScope, loadVerifiedArchive, onVerifiedObject: event=>{if(role==='viewer')noteArchiveProofInterest(event.group);const result=archiveController?.acceptVerifiedObject(event);if(result==='queued'&&role==='viewer')archiveProofDemand?.request(event.group,event.descriptor.sequence,event.map,event.descriptor)}, onAudiblePositionCommitted: position=>archiveController?.commitPosition(position,owned), canConsumeProgramme: () => programme.canConsumeLive,
     changed: notifier.changed, onReservationExhausted: expireClip, sourceEnvelope: PROGRAMME_AUDIO_SOURCE_ENVELOPE});
    retainedAudio = adaptiveRetainedAudio;
   } else {
    retainedAudio = createRetainedProgrammeAudioBridge({roomId, sourceKey, profile, element: liveAudio, diagnostics: config.testMode,
-    ownerCurrent: owned, allowLocalReplayWhileDisconnected: !!archiveScope, onVerifiedObject: event=>archiveController?.acceptVerifiedObject(event), onAudiblePositionCommitted: position=>archiveController?.commitPosition(position,owned), fetch: (descriptor, signal, proof) => retainedFetch(room, profile, descriptor, signal, proof),
+    ownerCurrent: owned, allowLocalReplayWhileDisconnected: !!archiveScope, loadVerifiedArchive, onVerifiedObject: event=>{if(role==='viewer')noteArchiveProofInterest(event.group);const result=archiveController?.acceptVerifiedObject(event);if(result==='queued'&&role==='viewer')archiveProofDemand?.request(event.group,event.descriptor.sequence,event.map,event.descriptor)}, onAudiblePositionCommitted: position=>archiveController?.commitPosition(position,owned), fetch: (descriptor, signal, proof) => retainedFetch(room, profile, descriptor, signal, proof),
     history: {requester: selfId, request: room.requestAudioHistory, fetch: room.fetchAudioHistory},
     current: () => generation === session && ws === socket && socket.readyState === WebSocket.OPEN && liveAudioRoom === room,
     canConsume: () => programme.canConsumeLive, changed: notifier.changed,
@@ -2085,6 +2131,6 @@ function readTransferSnapshot():TransferSnapshot{
 }
 const transferPanel=$<HTMLDetailsElement>('transfer-dashboard'),transferOutput=$('transfer-dashboard-values');
 if(transferPanel&&transferOutput){transferDashboard=createTransferDashboard({panel:transferPanel,output:transferOutput,document,visible:()=>document.visibilityState==='visible',setTimer:(fn,ms)=>setTimeout(fn,ms),clearTimer:id=>clearTimeout(id),read:readTransferSnapshot});}
-void(async()=>{const {response,data}=await roomRequest('/api/config',{},controller.signal);if(!response.ok)throw Error('The room service is unavailable. Please reload.');if(!validConfig(data))throw Error('The room service could not be prepared. Refresh and try again.');config=data;roomDelivery=new RoomDeliveryPolicy(config.deliveryPolicy);$('startup-guidance').classList.add('hidden');syncWelcomeLocation();if(config.testMode){(window as any).sameEndPilotTest={mediaRecoverySnapshot:testMediaRecoverySnapshot,retainedQualificationSnapshot:()=>{const b=retainedAudio?.status(),l=b?.receiver.ledger,p=b?.playback;return {deadline:b?.playback.deadline??{state:'unknown',deadlineAtMs:null,preparationMs:null,reason:'source'},serviceTiming:b?.receiver.serviceTiming?{durationMs:b.receiver.serviceTiming.durationMs,fetchMs:b.receiver.serviceTiming.fetchMs,appendMs:b.receiver.serviceTiming.appendMs,atMs:b.receiver.serviceTiming.atMs}:null,activeElementId:activeAudio().id,quality:adaptiveRetainedAudio?.qualityStatus()??null,failure:b?.failed??null,failureDiagnostic:b?.failureDiagnostic??null,identity:b?.identity??null,cursorSeconds:l?.cursor??null,receivedEdgeSeconds:adaptiveRetainedAudio?.programmeReceivedEdge()??l?.receivedEdge??null,activeLedgerEdgeSeconds:l?.receivedEdge??null,playbackPhase:p?.phase??null,native:p?.native??null,positioning:p?.positioning??null,sourceCurrentTime:p?.sourceCurrentTime??null,canConsumeLive:programme.canConsumeLive,programme:programme.state,clips:clips.list().map(c=>({id:c.clipId,durationMs:c.durationMs,position:programmePositions.get('clip',c.clipId)??null}))}},publishFixtureClip,eventProvenance:testEventProvenance,sharedLinkState:()=>({following:followingState(),hidden:document.hidden,policy:roomDelivery.current.liveAudioHealth(performance.now()),directorWaiting:director.waiting,viewer:viewer.debugSnapshot(),programme:programme.state,audioPlayer:{ownsPlayback:audioPlayer.ownsPlayback,busy:audioPlayer.busy,userPaused:audioPlayer.userPaused,origin:audioPlayer.origin??null},clipRoom:clips.debugSnapshot()}),enableTrace,traceSnapshot,audioState:testProgrammeAudioState,createAndPublish:async(options:{independentAudio?:boolean}={})=>{await leave();const stream=await synthetic();return beginPublishing(stream,stream,ownCaptureTracks(stream),options.independentAudio?INDEPENDENT_AUDIO_PROFILE:undefined)},join:(invite:string,options:{forwarding?:boolean}={})=>joinInvitation(invite,options.forwarding ?? selectedForwarding()),snapshot,storyState:()=>({...moments.stats(),sourceAudioState:transcriptSource?.track?.readyState,captureRecordingId:activeRecordingId??null,captureAudioFailure:captureAudioFailure??null,liveRecordingId:activeViewer()?.status().recordingId??null,liveAudioRecovery:(()=>{const s=activeViewer()?.status();return s?{state:s.state,sourceState:s.sourceState,failureClass:s.failureClass,retryAttempts:s.retryAttempts,retryExhausted:s.retryExhausted,positionExpired:s.positionExpired,joiningLatest:s.joiningLatest}:null})(),roomConnected:ws?.readyState===WebSocket.OPEN,recoveryStatus:{attempts:recoveryAttempts,running:recoveryRunning,timerPending:recoveryTimer!==undefined}}),renewStoryConnection:()=>storyConnection.lost(),resources:()=>{const source=independentSource?.stats(),engine=independentEngine?.stats();return {source:source?{pendingBytes:source.pendingBytes,pendingHeads:source.pendingHeads,pendingObjects:source.pendingObjects,audioObjects:source.audioObjects,muxedObjects:source.muxedObjects}:null,engine:engine?Object.fromEntries(Object.entries(engine).filter(([,value])=>typeof value==='number')):null,viewer:independentViewer?.resourceStats()??null}},leave,pause:()=>{cancelPictureRecovery();wantsPlay=false;if(independentViewer)independentViewer.pause();else playout?.pause()},play:async()=>{wantsPlay=true;await maybePlay(true)},stopPublisher:stopPublishing};}})().catch(()=>{failure(Error('The room service could not be prepared. Refresh and try again, or try another device.'));});
+void(async()=>{const {response,data}=await roomRequest('/api/config',{},controller.signal);if(!response.ok)throw Error('The room service is unavailable. Please reload.');if(!validConfig(data))throw Error('The room service could not be prepared. Refresh and try again.');config=data;roomDelivery=new RoomDeliveryPolicy(config.deliveryPolicy);$('startup-guidance').classList.add('hidden');syncWelcomeLocation();if(config.testMode){(window as any).sameEndPilotTest={archiveTerminalSnapshot,archiveRangeSnapshot,archiveRestoreSnapshot,archiveDemandSnapshot:()=>archiveProofDemand?.snapshot()??{jobs:[]},archiveQualificationSnapshot:()=>({readiness:archiveStatus?.readiness??null,gap:archiveStatus?.gap??null,position:archiveStatus?.position??null,firstGap:archiveStatus?.firstGap?{...archiveStatus.firstGap}:null,receiverQueueAtFirstGap:archiveController?.qualificationDiagnostics()??null,demandAtFirstGap:archiveGapDemandCapture?.snapshot()??null}),mediaRecoverySnapshot:testMediaRecoverySnapshot,retainedQualificationSnapshot:()=>{const b=retainedAudio?.status(),l=b?.receiver.ledger,p=b?.playback;return {deadline:b?.playback.deadline??{state:'unknown',deadlineAtMs:null,preparationMs:null,reason:'source'},serviceTiming:b?.receiver.serviceTiming?{durationMs:b.receiver.serviceTiming.durationMs,fetchMs:b.receiver.serviceTiming.fetchMs,appendMs:b.receiver.serviceTiming.appendMs,atMs:b.receiver.serviceTiming.atMs}:null,activeElementId:activeAudio().id,quality:adaptiveRetainedAudio?.qualityStatus()??null,failure:b?.failed??null,failureDiagnostic:b?.failureDiagnostic??null,identity:b?.identity??null,receivePhase:b?.receiver.phase??null,cursorSeconds:l?.cursor??null,receivedEdgeSeconds:adaptiveRetainedAudio?.programmeReceivedEdge()??l?.receivedEdge??null,activeLedgerEdgeSeconds:l?.receivedEdge??null,playbackPhase:p?.phase??null,native:p?.native??null,positioning:p?.positioning??null,sourceCurrentTime:p?.sourceCurrentTime??null,canConsumeLive:programme.canConsumeLive,programme:programme.state,clips:clips.list().map(c=>({id:c.clipId,durationMs:c.durationMs,position:programmePositions.get('clip',c.clipId)??null}))}},publishFixtureClip,eventProvenance:testEventProvenance,sharedLinkState:()=>({following:followingState(),hidden:document.hidden,policy:roomDelivery.current.liveAudioHealth(performance.now()),directorWaiting:director.waiting,viewer:viewer.debugSnapshot(),programme:programme.state,audioPlayer:{ownsPlayback:audioPlayer.ownsPlayback,busy:audioPlayer.busy,userPaused:audioPlayer.userPaused,origin:audioPlayer.origin??null},clipRoom:clips.debugSnapshot()}),enableTrace,traceSnapshot,audioState:testProgrammeAudioState,createAndPublish:async(options:{independentAudio?:boolean}={})=>{await leave();const stream=await synthetic();return beginPublishing(stream,stream,ownCaptureTracks(stream),options.independentAudio?INDEPENDENT_AUDIO_PROFILE:undefined)},join:(invite:string,options:{forwarding?:boolean}={})=>joinInvitation(invite,options.forwarding ?? selectedForwarding()),snapshot,storyState:()=>({...moments.stats(),sourceAudioState:transcriptSource?.track?.readyState,captureRecordingId:activeRecordingId??null,captureAudioFailure:captureAudioFailure??null,liveRecordingId:activeViewer()?.status().recordingId??null,liveAudioRecovery:(()=>{const s=activeViewer()?.status();return s?{state:s.state,sourceState:s.sourceState,failureClass:s.failureClass,retryAttempts:s.retryAttempts,retryExhausted:s.retryExhausted,positionExpired:s.positionExpired,joiningLatest:s.joiningLatest}:null})(),roomConnected:ws?.readyState===WebSocket.OPEN,recoveryStatus:{attempts:recoveryAttempts,running:recoveryRunning,timerPending:recoveryTimer!==undefined}}),renewStoryConnection:()=>storyConnection.lost(),resources:()=>{const source=independentSource?.stats(),engine=independentEngine?.stats();return {source:source?{pendingBytes:source.pendingBytes,pendingHeads:source.pendingHeads,pendingObjects:source.pendingObjects,audioObjects:source.audioObjects,muxedObjects:source.muxedObjects}:null,engine:engine?Object.fromEntries(Object.entries(engine).filter(([,value])=>typeof value==='number')):null,viewer:independentViewer?.resourceStats()??null}},leave,pause:()=>{cancelPictureRecovery();wantsPlay=false;if(independentViewer)independentViewer.pause();else playout?.pause()},play:async()=>{wantsPlay=true;await maybePlay(true)},stopPublisher:stopPublishing};}})().catch(()=>{failure(Error('The room service could not be prepared. Refresh and try again, or try another device.'));});
 
 

@@ -200,3 +200,25 @@ test('a candidate still seeking cannot authorize adaptive handover at the bounda
 test('adaptive readiness withholds a cold restored decoder until its reserve is qualified',async()=>{
  const f=fixture();try{f.slots[0].state.restoreReservePending=true;assert.equal(f.c.programmeAvailability().startReady,false);f.slots[0].state.restoreReservePending=false;assert.equal(f.c.programmeAvailability().startReady,true)}finally{await f.c.close()}
 });
+
+test('old native failure during a warmed transition parks target without advancing cursor',async()=>{
+ const f=fixture();try{
+  f.c.updateHead('aac96',await head('aac96','A'));f.c.updateHead('aac48mono',await head('aac48mono','B'));f.c.setMuted(false);await f.c.play();
+  assert(f.c.requestProfile('aac48mono'));await turn();f.c.tick();assert.equal(f.c.qualityStatus().stage,'draining');
+  const old=f.slots[0],target=f.slots[1];old.state.receiver.ledger.cursor=5.98;old.state.failed='Native audio ended before verified source completion';old.state.playback.phase='closed';old.o.element.paused=true;
+  target.state.receiver.ledger.receivedEdge=127;f.c.tick();await f.c.whenSettled();
+  assert.equal(f.c.qualityStatus().stage,'parked');assert.equal(old.state.receiver.ledger.cursor,5.98);assert.equal(target.state.closed,false);assert.equal(target.o.element.muted,true);
+ }finally{await f.c.close()}
+});
+
+test('old failure while warming preserves user mute, saved cursor and target data',async()=>{
+ const f=fixture();try{
+  f.c.updateHead('aac96',await head('aac96','A'));f.c.updateHead('aac48mono',await head('aac48mono','B'));f.c.setMuted(false);await f.c.play();
+  assert(f.c.requestProfile('aac48mono'));await turn();const old=f.slots[0],target=f.slots[1];
+  target.state.playback.positioned=false;target.state.receiver.ledger.receivedEdge=12;
+  f.c.pause();f.c.setMuted(true);old.state.receiver.ledger.cursor=3;old.state.failed='decoder';old.state.playback.phase='closed';
+  f.c.tick();await f.c.whenSettled();assert.equal(f.c.qualityStatus().stage,'parked');
+  assert.equal(old.state.receiver.ledger.cursor,3);assert.equal(target.state.closed,false);assert.equal(target.o.element.muted,true);assert.equal(target.o.element.paused,true);
+  assert.equal(f.slots.filter(slot=>!slot.o.element.muted&&!slot.o.element.paused).length,0);
+ }finally{await f.c.close()}
+});

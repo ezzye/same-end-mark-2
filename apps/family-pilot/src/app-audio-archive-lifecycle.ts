@@ -50,3 +50,12 @@ export function validateStagedArchiveMembership(message:{type?:unknown;revision?
  if(typeof id!=='string'||!/^[A-Za-z0-9_-]{16}$/.test(id)||!Number.isSafeInteger(revision)||(revision as number)<0||(revision as number)>floor){invalidate();return 'invalid'}
  return 'ignore';
 }
+
+/** A test-only observer takes one snapshot at the first gap for this controller. */
+export function createArchiveFirstGapObserver<T>(copy:(value:T)=>T){
+ let seen=false,value:T|null=null;
+ return {
+  observe(gap:boolean,read:()=>T|null){if(!gap||seen)return;seen=true;try{const next=read();value=next===null?null:copy(next)}catch{value=null}},
+  snapshot(){try{return value===null?null:copy(value)}catch{return null}}
+ };
+}

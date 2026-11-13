@@ -36,6 +36,12 @@ export type VerifiedRetainedAudioObject = Readonly<{
   descriptor: ObjectDescriptorV2;
   copyBytes: () => Uint8Array;
 }>;
+export type ArchiveFirstGap = Readonly<{
+  cause: "source-startup-limit" | "source-startup-expired" | "source-invalid" | "source-capacity" | "source-publication" | "source-publication-capacity-or-stale" | "source-publication-group-limit" | "source-publication-conflict" | "source-publication-stale" | "source-publication-quota" | "source-publication-discontinuity" | "receiver-capacity" | "receiver-expired" | "receiver-invalid" | "receiver-commit" | "proof-invalid" | "terminal-expired" | "terminal-capacity" | "terminal-commit" | "shutdown-unpaired" | "other";
+  profile: "legacy" | "aac96" | "aac48mono" | null;
+  kind: "init" | "media" | "terminal" | null;
+  sequence: number | null;
+}>;
 export type RoomArchiveStatus = Readonly<{
   state:
     | "ready"
@@ -49,6 +55,7 @@ export type RoomArchiveStatus = Readonly<{
   sequence?: number;
   readiness: "starting" | "ready" | "unavailable" | "closed";
   gap: boolean;
+  firstGap?: ArchiveFirstGap;
   position: "unknown" | "pending" | "saved" | "unavailable";
 }>;
 export type RestoreSavedResult =
@@ -71,6 +78,7 @@ export type RoomAudioArchiveOptions = Readonly<{
   onStatus: (status: RoomArchiveStatus) => void;
   onProof: (record: ArchiveRecord, digest: string) => void;
   storeFactory?: () => Promise<AudioArchiveStore>;
+  qualificationDiagnostics?: boolean;
   lockManager?: LockManagerLike | null;
 }>;
 type Publication = ReturnType<typeof createAudioArchivePublication>;
@@ -81,6 +89,7 @@ type BufferedObject = {
   bytes: Uint8Array;
   current: Current;
   expires: number;
+  alias?: {group: ArchiveGroup; current: Current};
 };
 type BufferedTerminal = {
   group: ArchiveGroup;
@@ -219,6 +228,7 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
   let startup: BufferedObject[] = [];
   let terminal: BufferedTerminal | undefined;
   let incoming: PendingReceiver[] = [];
+  const localCaptured: {group:ArchiveGroup; map:AudioTimebase; descriptor:ObjectDescriptorV2; current:Current; expires:number}[] = [];
   const proofs: ArchiveRecord[] = [];
   const terminalProofs: {
     record: ArchiveRecord;
@@ -227,6 +237,13 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
   }[] = [];
   let readiness: RoomArchiveStatus["readiness"] = "starting";
   let hadGap = false;
+  let firstGap: ArchiveFirstGap | undefined;
+  let receiverQueueAtFirstGap: {pending:{profile:ArchiveGroup['profile'];kind:ObjectDescriptorV2['kind'];sequence:number;busy:boolean;ageMs:number;hasMatchingProof:boolean}[];proofCount:number}|undefined;
+  const captureReceiverGap = () => {
+    if (!options.qualificationDiagnostics || firstGap || receiverQueueAtFirstGap) return;
+    const now=Date.now();
+    receiverQueueAtFirstGap={pending:incoming.slice(0,2).map(item=>({profile:item.group.profile,kind:item.descriptor.kind,sequence:item.descriptor.sequence,busy:item.busy,ageMs:Math.max(0,now-(item.expires-TTL)),hasMatchingProof:proofs.some(proof=>matches(proof,item))})),proofCount:proofs.length};
+  };
   let positionState: RoomArchiveStatus["position"] = "unknown";
   const writers = new Map<string, Promise<Writer | undefined>>();
   const abort = new AbortController();
@@ -236,7 +253,12 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
       | { position: AudibleAudioPosition; owner: Current }
       | undefined,
     positionTask: Promise<void> | undefined;
-  const status = (state: RoomArchiveStatus["state"], sequence?: number) => {
+  const gapDetail = (cause: ArchiveFirstGap["cause"], group?: Partial<ArchiveGroup>, descriptor?: {kind?: unknown; sequence?: unknown}): ArchiveFirstGap => Object.freeze({
+    cause, profile: group?.profile === "legacy" || group?.profile === "aac96" || group?.profile === "aac48mono" ? group.profile : null,
+    kind: descriptor?.kind === "init" || descriptor?.kind === "media" || descriptor?.kind === "terminal" ? descriptor.kind : null,
+    sequence: Number.isSafeInteger(descriptor?.sequence) && (descriptor!.sequence as number) >= 0 ? descriptor!.sequence as number : null,
+  });
+  const status = (state: RoomArchiveStatus["state"], sequence?: number, first?: ArchiveFirstGap) => {
     if (state === "ready") {
       if (closed || closing) return;
       readiness = "ready";
@@ -244,7 +266,10 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
     if (state === "storage-unavailable")
       readiness = closed || closing ? "closed" : "unavailable";
     if (state === "deleted" || state === "closed") readiness = "closed";
-    if (state === "gap") hadGap = true;
+    if (state === "gap") {
+      hadGap = true;
+      firstGap ??= first ?? gapDetail("other", undefined, {sequence});
+    }
     if (state === "position-pending") positionState = "pending";
     if (state === "position-saved") positionState = "saved";
     if (state === "position-unavailable") positionState = "unavailable";
@@ -252,6 +277,7 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
       state,
       readiness,
       gap: hadGap,
+      ...(firstGap ? {firstGap} : {}),
       position: positionState,
       ...(sequence === undefined ? {} : { sequence }),
     };
@@ -302,22 +328,23 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
       if (index >= 0) {
         startup.splice(index, 1);
         releaseStartup(item);
-        status("gap", item.descriptor.sequence);
+        status("gap", item.descriptor.sequence, gapDetail("source-startup-expired", item.group, item.descriptor));
       }
     }
     for (const item of [...incoming])
       if (!item.busy && item.expires <= now) {
+        captureReceiverGap();
         releaseIncoming(item);
-        status("gap", item.descriptor.sequence);
+        status("gap", item.descriptor.sequence, gapDetail("receiver-expired", item.group, item.descriptor));
       }
     if (terminal && terminal.expires <= now) {
       terminal = undefined;
-      status("gap");
+      status("gap", undefined, gapDetail("terminal-expired", undefined, {kind:"terminal"}));
     }
     for (const item of [...terminalProofs])
       if (!item.busy && item.expires <= now) {
         terminalProofs.splice(terminalProofs.indexOf(item), 1);
-        status("gap");
+        status("gap", undefined, gapDetail("terminal-expired", item.record.group, {kind:"terminal"}));
       }
   };
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -382,7 +409,10 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
               }
             }
           },
-          onGap: (_group, sequence) => status("gap", sequence ?? undefined),
+          onGap: (group, sequence, reason) => {
+            const cause: ArchiveFirstGap["cause"] = reason === "capacity-or-stale" ? "source-publication-capacity-or-stale" : reason === "group-capacity" ? "source-publication-group-limit" : reason === "group-conflict" || reason === "terminal-conflict" || reason === "conflict" ? "source-publication-conflict" : reason === "stale" ? "source-publication-stale" : reason === "quota" ? "source-publication-quota" : reason === "source-discontinuity" ? "source-publication-discontinuity" : "source-publication";
+            status("gap", sequence ?? undefined, gapDetail(cause, group, {kind:sequence===null?"terminal":"media",sequence}));
+          },
         });
       }
       initialized = true;
@@ -395,20 +425,17 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
       );
       startup = [];
       for (const item of buffered) {
-        if (!active() || !safe(item.current) || !publication) {
-          releaseStartup(item);
-          status("gap", item.descriptor.sequence);
-          continue;
-        }
-        const result = publication.submitOwnedObject(
-          item.group,
-          item.map,
-          item.descriptor,
-          item.bytes,
-          item.current,
-        );
+        const submit = (group: ArchiveGroup, current: Current) => {
+          if (!active() || !publication || !safe(current)) {
+            status("gap", item.descriptor.sequence, gapDetail("source-publication-stale", group, item.descriptor));
+            return;
+          }
+          if (publication.submitOwnedObject(group, item.map, item.descriptor, item.bytes, current) === "hole")
+            status("gap", item.descriptor.sequence, gapDetail("source-publication", group, item.descriptor));
+        };
+        submit(item.group, item.current);
+        if (item.alias) submit(item.alias.group, item.alias.current);
         releaseStartup(item);
-        if (result === "hole") status("gap", item.descriptor.sequence);
       }
       if (terminal) {
         const item = terminal;
@@ -463,21 +490,49 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
       groupValid(g);
       if (!(bytes instanceof Uint8Array)) throw Error("Invalid source bytes");
       const length = typedLength.call(bytes) as number;
-      if (length !== d.lengthBytes || !byteCapacity(length)) {
-        status("gap", d.sequence);
+      const remember = () => {
+        while(localCaptured.length >= 16) localCaptured.shift();
+        localCaptured.push({group:g,map:m,descriptor:d,current:producer,expires:Date.now()+TTL});
+        // The retained player can observe a published object before this callback.
+        // Transfer responsibility only after source admission and under its fence.
+        if (safe(producer)) for (const item of [...incoming])
+          if (!item.busy && same(item.group,g) && same(item.map,m) && same(item.descriptor,d))
+            releaseIncoming(item);
+      };
+      if (length !== d.lengthBytes) {
+        status("gap", d.sequence, gapDetail("source-invalid", g, d));
+        return "hole";
+      }
+      if (!initialized) cleanup();
+      // Legacy and aac96 publish the same owned source object under separate
+      // signed groups. Share the bounded startup copy only for this exact pair.
+      if (!initialized && (g.profile === "legacy" || g.profile === "aac96")) {
+        const other = g.profile === "legacy" ? "aac96" : "legacy";
+        const item = startup.find(x => x.group.profile === other &&
+          x.group.recordingId === g.recordingId && x.group.epochId === g.epochId &&
+          same(x.map, m) && same(x.descriptor, d));
+        if (item && !item.alias && item.bytes.length === length && item.bytes.every((value, i) => value === bytes[i])) {
+          item.alias = {group: g, current: producer};
+          remember();
+          return "queued";
+        }
+      }
+      if (!byteCapacity(length)) {
+        status("gap", d.sequence, gapDetail("source-capacity", g, d));
         return "hole";
       }
       if (initialized && publication) {
         const result = publication.submitOwnedObject(g, m, d, bytes, producer);
-        if (result === "hole") status("gap", d.sequence);
+        if (result === "hole") status("gap", d.sequence, gapDetail("source-publication", g, d));
+        else remember();
         return result;
       }
-      cleanup();
       if (
         startup.length >= 2 ||
-        startup.some((x) => x.descriptor.kind === d.kind)
+        startup.some((x) => x.descriptor.kind === d.kind &&
+          (same(x.group, g) || (x.alias && same(x.alias.group, g))))
       ) {
-        status("gap", d.sequence);
+        status("gap", d.sequence, gapDetail("source-startup-limit", g, d));
         return "hole";
       }
       reserved += length;
@@ -497,9 +552,10 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
         expires: Date.now() + TTL,
       });
       scheduleExpiry();
+      remember();
       return "queued";
     } catch {
-      status("gap");
+      status("gap", undefined, gapDetail("source-invalid", group, descriptor));
       return "hole";
     }
   }
@@ -573,9 +629,9 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
         .commitVerifiedRecordAndRefs(scope, selected, [owned], expected)
         .then((result) => {
           if (result !== "committed" && result !== "idempotent")
-            status("gap", item.descriptor.sequence);
+            status("gap", item.descriptor.sequence, gapDetail("receiver-commit", item.group, item.descriptor));
         })
-        .catch(() => status("gap", item.descriptor.sequence))
+        .catch(() => status("gap", item.descriptor.sequence, gapDetail("receiver-commit", item.group, item.descriptor)))
         .finally(() => {
           releaseIncoming(item);
           scheduleExpiry();
@@ -595,9 +651,9 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
       void target
         .commitVerifiedRecordAndRefs(scope, item.record, [], expected)
         .then((result) => {
-          if (result !== "committed" && result !== "idempotent") status("gap");
+          if (result !== "committed" && result !== "idempotent") status("gap", undefined, gapDetail("terminal-commit", item.record.group, {kind:"terminal"}));
         })
-        .catch(() => status("gap"))
+        .catch(() => status("gap", undefined, gapDetail("terminal-commit", item.record.group, {kind:"terminal"})))
         .finally(() => {
           const index = terminalProofs.indexOf(item);
           if (index >= 0) terminalProofs.splice(index, 1);
@@ -617,7 +673,7 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
         !terminalProofs.some((item) => same(item.record, record))
       ) {
         if (terminalProofs.length >= 6) {
-          status("gap");
+          status("gap", undefined, gapDetail("terminal-capacity", record.group, {kind:"terminal"}));
           return "rejected";
         }
         terminalProofs.push({ record, expires: Date.now() + TTL, busy: false });
@@ -632,7 +688,7 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
       pumpTerminals();
       return admitting() ? "accepted" : "rejected";
     } catch {
-      status("gap");
+      status("gap", undefined, gapDetail("proof-invalid"));
       return "rejected";
     }
   }
@@ -648,15 +704,25 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
         map = snapshot(event.map);
       const copy = event.copyBytes;
       groupValid(group);
+      // Our publisher already owns this exact object and will report its own failure.
+      // Do not make the local retained player occupy the receiver proof queue too.
+      if (localCaptured.some(item => item.expires > Date.now() && safe(item.current) &&
+          same(item.group, group) && same(item.map, map) && same(item.descriptor, descriptor))) return "queued";
       const length = descriptor.lengthBytes;
       if (
         typeof copy !== "function" ||
         !Number.isSafeInteger(length) ||
-        length <= 0 ||
+        length <= 0
+      ) {
+        status("gap", descriptor.sequence, gapDetail("receiver-invalid", group, descriptor));
+        return "hole";
+      }
+      if (
         incoming.length >= 2 ||
         !byteCapacity(length)
       ) {
-        status("gap", descriptor.sequence);
+        captureReceiverGap();
+        status("gap", descriptor.sequence, gapDetail("receiver-capacity", group, descriptor));
         return "hole";
       }
       if (proofs.some((p) => same(p.group, group) && !same(p.map, map)))
@@ -691,7 +757,7 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
       return "queued";
     } catch {
       if (charged) reserved -= charged;
-      status("gap");
+      status("gap", undefined, gapDetail("receiver-invalid", event?.group, event?.descriptor));
       return "hole";
     }
   }
@@ -1103,6 +1169,8 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
   }
   return {
     ready,
+    qualificationGeneration:()=>options.qualificationDiagnostics&&initialized&&active()&&!closing&&generation>=0?generation:null,
+    qualificationDiagnostics:()=>receiverQueueAtFirstGap?{pending:receiverQueueAtFirstGap.pending.map(item=>({...item})),proofCount:receiverQueueAtFirstGap.proofCount}:null,
     captureObject,
     captureTerminal,
     acceptProof,

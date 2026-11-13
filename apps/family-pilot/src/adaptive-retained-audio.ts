@@ -43,6 +43,7 @@ type Options = {
     monotonicNow?: () => number;
     sourceEnvelope: NonNullable<BridgeOptions['sourceEnvelope']>;
     onVerifiedObject?: BridgeOptions['onVerifiedObject'];
+    loadVerifiedArchive?: BridgeOptions['loadVerifiedArchive'];
     onAudiblePositionCommitted?: BridgeOptions['onAudiblePositionCommitted'];
     allowLocalReplayWhileDisconnected?: boolean;
     diagnostics?: {elements: readonly {element: HTMLAudioElement; id: string}[]};
@@ -118,6 +119,7 @@ export function createAdaptiveRetainedAudio(options: Options) {
             allowReservations: true, onReservationExhausted: options.onReservationExhausted, changed,
             allowLocalReplayWhileDisconnected: options.allowLocalReplayWhileDisconnected,
             onVerifiedObject: options.onVerifiedObject,
+            loadVerifiedArchive:options.loadVerifiedArchive,
             onAudiblePositionCommitted: position => {
                 // A muted candidate never gets to save the programme's audible cursor.
                 if (!closed && active === slot) options.onAudiblePositionCommitted?.(position);
@@ -558,6 +560,16 @@ export function createAdaptiveRetainedAudio(options: Options) {
         try {
             active.bridge.tick();
             candidate?.bridge.tick();
+            // A target prepared at the old received edge cannot safely take
+            // ownership if the old player failed before its cursor got there.
+            // Preserve both ledgers and expose the existing recovery choice.
+            if (candidate && !failedOldRecovery && active.bridge.status().failed &&
+                (stage === 'preparing' || stage === 'draining')) {
+                const token = generation;
+                stage = 'rolling-back';
+                void later(() => rollback(token));
+                return;
+            }
             if (candidate && headroom()) {
                 const head = pending.get(candidate.profile);
                 if (head) {

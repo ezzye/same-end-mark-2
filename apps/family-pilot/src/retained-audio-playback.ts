@@ -24,6 +24,7 @@ type Options = {
     /** Stable local room ownership, independent of the provisional sound grant. */
     ownerCurrent?: () => boolean;
     now?: () => number;
+    diagnostics?: boolean;
     /** Called only after an owned, audible normal-speed advance commits. Never awaited. */
     onAudiblePositionCommitted?: (position: AudibleAudioPosition) => void;
 };
@@ -54,6 +55,14 @@ export function createRetainedAudioPlayback(options: Options) {
     let endSignalled = false;
     let localDrain: {tail: VerifiedTail; current: () => boolean; edge: number} | undefined;
     let completion: 'source-ended' | 'local-drain' | null = null;
+    let prematureEndDiagnostic: Readonly<{
+        reason:'end-not-signalled'|'source-not-ended-or-drain'|'element-not-ended'|'source-position-mismatch';
+        endSignalled:boolean; localDrainPresent:boolean; localDrainCurrent:boolean|null; localDrainEdgeMatches:boolean|null;
+        receiverPhase:string; playbackPhase:string; elementEnded:boolean; guardElementEnded:boolean|null; elementPaused:boolean; elementMuted:boolean;
+        nativeState:string|null; nativeTime:number|null; nativeDuration:number|null; nativeBufferedEnd:number|null; playbackRate:number|null;
+        mappedSourceTime:number|null; checkedSourceTime:number|null; sourcePositionChecked:boolean;
+        cursor:number|null; receivedEdge:number|null; localDrainEdge:number|null;
+    }> | null = null;
     const operations = new Set<Promise<unknown>>();
 
     function track<T>(promise: Promise<T>) {
@@ -252,13 +261,30 @@ export function createRetainedAudioPlayback(options: Options) {
         const selected = player;
         if (!selected || !plan || !inspector || !current(fence, selected)) return;
         if (snapshot()?.state === 'error') throw Error(snapshot()?.detail || 'Native retained audio failed');
-        if (element.ended || snapshot()?.state === 'ended') {
+        const observedElementEnded=element.ended;
+        if (observedElementEnded || snapshot()?.state === 'ended') {
             const state = receiver.status();
-            const local = !!localDrain && localDrain.current() &&
+            let localDrainCurrent:boolean|null=null;
+            const local = !!localDrain && (localDrainCurrent=localDrain.current()) &&
                 state.ledger.receivedEdge === localDrain.edge;
-            if (!endSignalled || (!local && state.phase !== 'ended') || !element.ended ||
-                sourcePosition() !== state.ledger.receivedEdge)
+            let guardElementEnded:boolean|null=null,sourcePositionChecked=false,checkedSourceTime:number|null=null;
+            if (!endSignalled || (!local && state.phase !== 'ended') || !(guardElementEnded=element.ended) ||
+                (sourcePositionChecked=true, (checkedSourceTime=sourcePosition()) !== state.ledger.receivedEdge)) {
+                if(options.diagnostics) try {
+                    const native=snapshot(),finite=(value:unknown)=>typeof value==='number'&&Number.isFinite(value)?value:null;
+                    const nativeTime=finite(element.currentTime),nativeDuration=finite(element.duration);
+                    const nativeBufferedEnd=finite(native?.buffered.at(-1)?.[1]);
+                    const mapped=nativeTime!==null&&plan?finite(sourceTimeFromPresentation(nativeTime,plan.map)):null;
+                    const reason=!endSignalled?'end-not-signalled':!local&&state.phase!=='ended'?'source-not-ended-or-drain':guardElementEnded===false?'element-not-ended':'source-position-mismatch';
+                    prematureEndDiagnostic=Object.freeze({reason,endSignalled,localDrainPresent:!!localDrain,localDrainCurrent,
+                        localDrainEdgeMatches:localDrain&&localDrainCurrent?state.ledger.receivedEdge===localDrain.edge:null,
+                        receiverPhase:state.phase,playbackPhase:phase,elementEnded:observedElementEnded,guardElementEnded,elementPaused:element.paused,
+                        elementMuted:element.muted,nativeState:native?.state??null,nativeTime,nativeDuration,nativeBufferedEnd,playbackRate:finite(element.playbackRate),
+                        mappedSourceTime:mapped,checkedSourceTime:finite(checkedSourceTime),sourcePositionChecked,
+                        cursor:finite(state.ledger.cursor),receivedEdge:finite(state.ledger.receivedEdge),localDrainEdge:finite(localDrain?.edge)});
+                } catch { /* Diagnostics never affect the failure. */ }
                 throw Error('Native audio ended before verified source completion');
+            }
             if (local && (phase !== 'playing' || options.canConsume?.() !== true || element.muted ||
                 !Number.isFinite(element.volume) || element.volume <= 0))
                 throw Error('Local audio drain lacks an audible grant');
@@ -478,6 +504,7 @@ export function createRetainedAudioPlayback(options: Options) {
     }
     return {tick, play, pause, close, whenSettled, deadlineEvidence, beginLocalDrain, cancelLocalDrain, status: () => ({phase, detail, completion, localDrain: localDrain ? {endSignalled, sequence: localDrain.tail.sequence} : null,
         sourceCurrentTime: positioned ? sourcePosition() : null, positioned, native: snapshot() ?? null, deadline:deadlineEvidence(),
+        ...(options.diagnostics?{prematureEndDiagnostic}:{}),
         // Evidence only; never changes the saved cursor or selects another range.
         positioning: plan ? {map:{...plan.map},cursor:plan.cursor,firstSequence:plan.firstSequence,
             targetPresentation:presentationForSource(plan.cursor),nextSequence:next} : null})};
