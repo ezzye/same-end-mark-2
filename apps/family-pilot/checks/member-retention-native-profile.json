@@ -1,0 +1,26 @@
+{
+  "schema": "same-end-member-retention-native-profile/1",
+  "status": "prepared only; independent review and fresh clearance required before launch",
+  "sourceBase": "9756c743",
+  "topology": "one Mac, one owned Chrome for Testing process, two isolated browser contexts, loopback coordinator, authenticated peer channels and actual IndexedDB",
+  "caseDeadlineSeconds": 240,
+  "cleanupDeadlineSeconds": 75,
+  "operatorOuterLimitSeconds": 330,
+  "resourceLimits": "existing owned-resource policy: 3 GiB ledger, 256 MiB swap growth, normal pressure, 2 second samples",
+  "acceptance": [
+    "actual owner and viewer post plus reply travel between authenticated peers",
+    "live own post opens own-text share dialog with its own text only",
+    "browser IndexedDB commits author, stable id, arrival, reply parent and main composer draft",
+    "viewer page reload and authorized rejoin restore visible posts, reply and draft",
+    "restored own text and reply have no own share or delivery-receipt controls",
+    "same authenticated author's repeated ID replaces saved card without duplicate and keeps reply and draft",
+    "no media play, audio resume or scheduled audio on join, chat, reload or collision"
+  ],
+  "limits": [
+    "synthetic text and a page reload; no browser-process closure or cross-device proof",
+    "no media fixture: silence here does not qualify media autoplay or playback",
+    "no portable signed history or late-join completeness",
+    "no deployed service, external provider, physical devices, WAN or owner acceptance",
+    "resource or cleanup uncertainty is a failed or unknown run and requires inspection before another browser"
+  ]
+}
