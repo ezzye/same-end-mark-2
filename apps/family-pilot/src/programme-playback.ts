@@ -52,6 +52,8 @@ export function createProgrammePlayback(ctx: {
     changed?: () => void;
     automaticAudioBlocked?: (id: string, token: number) => void;
     preservedLive?: PreservedLive;
+    /** Feed playback requires an explicit post selection; never start source sound. */
+    clickOnly?: boolean;
 }) {
     let visual: { playing: boolean; pending: boolean; blocked: boolean } = { playing: false, pending: false, blocked: false };
     let visualGeneration = 0, visualUserPaused = false, visualRequests = 0, unsafeVisual = false;
@@ -79,7 +81,7 @@ export function createProgrammePlayback(ctx: {
     }
     catch { } return muted || paused; };
     const liveUsable = () => !!live.sourceId && live.available && live.decodable && !live.positionExpired;
-    const needsReservation = () => { try { return !!ctx.preservedLive && ctx.preservedLive.requiresReservation?.() !== false; } catch { return true; } };
+    const needsReservation = () => { try { return !ctx.clickOnly && !!ctx.preservedLive && ctx.preservedLive.requiresReservation?.() !== false; } catch { return true; } };
     const recordedVideo = () => selection?.kind === 'video' && selection.sound === 'recorded' && selection.ready && !selection.finished;
     const liveReady = (jump = jumpOnLive) => !sourceChangeBlocked && liveUsable() && (ctx.preservedLive ? live.startReady !== false : jump && live.returnReady !== undefined ? live.returnReady : live.startReady !== false);
     const snapshot = () => ({ intent, previousIntent, owner, pending, blocked, soundError, ...(ctx.preservedLive ? {sourceChangeBlocked} : {}), visual: { ...visual }, live: { ...live }, selection: selection ? { ...selection } : undefined });
@@ -149,6 +151,7 @@ export function createProgrammePlayback(ctx: {
         return !soundError;
     }
     function start(kind: SoundKind, jump = false, preserveBlocked?: SoundKind) {
+        if (ctx.clickOnly && (kind === 'live' || !selection || selection.origin !== 'manual')) return;
         if (needsReservation() && (kind === 'video' && recordedVideo() || kind === 'audio')) { startPreservedClip(); return; }
         if (unsafeVisual || orphanLeases.size > 0 || (ctx.preservedLive && (transferInFlight || !!soundError)) || intent === 'paused' || (kind === 'live' && !liveReady(jump)))
             return;
@@ -391,6 +394,7 @@ export function createProgrammePlayback(ctx: {
         });
     }
     function maybeLive() {
+        if (ctx.clickOnly) return;
         if (intent !== 'live' || !liveReady()) return;
         if (ctx.preservedLive) {
             // A ready clip is only a request: restore the saved source first
@@ -415,7 +419,7 @@ export function createProgrammePlayback(ctx: {
             else { selection.finished = true; selection.finishReason = reason; selection.returnAllowed = false; }
             notify(); return;
         }
-        const mayReturn = automaticReturn && intent === 'live' && (selection.origin === 'auto' && selection.returnAllowed || !!ctx.preservedLive && (kind === 'video' || kind === 'audio'));
+        const mayReturn = !ctx.clickOnly && automaticReturn && intent === 'live' && (selection.origin === 'auto' && selection.returnAllowed || !!ctx.preservedLive && (kind === 'video' || kind === 'audio'));
         const cancelled = kind === 'video' ? cancelPreparedVideo() : 'none';
         if (cancelled === 'interrupted') return;
         if (cancelled === 'none' && (owner === kind || pending === kind))
@@ -439,7 +443,7 @@ export function createProgrammePlayback(ctx: {
     return {
         get state() { return snapshot(); },
         /** Permission only; the native bridge must also verify its own audibility and element ownership. */
-        get canConsumeLive() { return !!ctx.preservedLive && liveGrant; },
+        get canConsumeLive() { return !ctx.clickOnly && !!ctx.preservedLive && liveGrant; },
         setLive(next: LiveAvailability) {
             const changedSource = live.sourceId !== next.sourceId;
             const replacement = !!ctx.preservedLive && !!live.sourceId && changedSource;
@@ -480,7 +484,7 @@ export function createProgrammePlayback(ctx: {
         },
         /** Selection is only a request. Call clipReady after media can actually start. */
         selectClip(kind: ClipKind, id: string, origin: 'auto' | 'manual', videoSound?: VideoSound) {
-            if (!id || (origin === 'auto' && (intent !== 'live' || !!selection)))
+            if (!id || (ctx.clickOnly && origin !== 'manual') || (origin === 'auto' && (intent !== 'live' || !!selection)))
                 return undefined;
             if (kind === 'audio' && origin === 'auto' && liveUsable()) return undefined;
             if (origin === 'manual' && kind === 'audio' && !needsReservation()) {
@@ -498,11 +502,12 @@ export function createProgrammePlayback(ctx: {
                 visualUserPaused = false;
                 if (origin === 'manual' && (intent === 'manual' || intent === 'paused' && previousIntent === 'manual')) { if (intent !== 'paused') intent = 'live'; previousIntent = 'live'; jumpOnLive = true; }
             }
+            if (ctx.clickOnly) intent = previousIntent = 'manual';
             selection = { kind, id, token: ++nextToken, origin, ready: false, returnAllowed: origin === 'auto', sound: kind === 'video' && videoSound?.sound === 'recorded' && videoSound.hasVerifiedAudio === true ? 'recorded' : 'live' };
             // A replacement request must not leave the listener silent while
             // its media downloads. Restore the saved source under its existing
             // intent; readiness will perform the reserved handoff afterwards.
-            if (intent === 'live' && (kind === 'video' || kind === 'audio' && needsReservation())) maybeLive();
+            if (!ctx.clickOnly && intent === 'live' && (kind === 'video' || kind === 'audio' && needsReservation())) maybeLive();
             notify();
             return selection.token;
         },
@@ -525,7 +530,7 @@ export function createProgrammePlayback(ctx: {
                 return;
             selection.ready = true;
             if (envelope) selection.envelope = {...envelope};
-            if (intent !== 'paused') {
+            if (intent !== 'paused' && !(ctx.clickOnly && selection.kind === 'video' && visualUserPaused)) {
                 if (selection.kind === 'video' && selection.sound !== 'recorded') startVisual(); else start(selection.kind);
             }
             notify();
@@ -567,7 +572,7 @@ export function createProgrammePlayback(ctx: {
         },
         clearVisual(token: number) {
             if (selection?.kind === 'video' && selection.token === token && !selection.finished) {
-                const returnSaved = !!ctx.preservedLive && intent === 'live' && (owner === 'video' || pending === 'video');
+                const returnSaved = !ctx.clickOnly && !!ctx.preservedLive && intent === 'live' && (owner === 'video' || pending === 'video');
                 const cancelled = cancelPreparedVideo();
                 if (cancelled === 'interrupted') return;
                 if (cancelled === 'none') {
@@ -592,6 +597,7 @@ export function createProgrammePlayback(ctx: {
         },
         resumeVisual() { visualUserPaused = false; this.resume(); },
         backToLive() {
+            if (ctx.clickOnly) { this.pause(); return; }
             // A clip skip may already have started the saved-source return.
             // Do not revoke that same in-flight grant and restart its native play.
             if (ctx.preservedLive && intent === 'live' && !selection &&

@@ -8,6 +8,13 @@ const rule=selector=>{
  return html.slice(start+selector.length+1,html.indexOf('}',start));
 };
 
+test('social feed hides the floating stream controls and retains each selected post sound control',()=>{
+ assert.match(html,/body\.room-story #stream-primary-controls[^{}]*\{display:none!important\}/);
+ for(const id of ['video-sound','audio-sound','audio-resume','audio-pause-current'])assert.match(html,new RegExp(`id="${id}"`));
+ const app=readFileSync(new URL('../src/app.ts',import.meta.url),'utf8');
+ assert(app.includes("for(const id of ['video-sound','audio-sound'])$(id).onclick=toggleStreamSound"));
+});
+
 test('native hidden state wins over presentation layout and real video reserves its own space',()=>{
  assert.match(rule('[hidden]'),/display\s*:\s*none\s*!important/);
  const video=rule('.card-media-active #clip-player');

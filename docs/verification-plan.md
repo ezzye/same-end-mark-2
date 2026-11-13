@@ -1,5 +1,7 @@
 # Verification and release gates
 
+**Current social-feed version, 13 November 2026:** use the [resilient social-feed acceptance contract](verification/resilient-social-feed.md) and its [matrix](social-feed-acceptance-matrix.csv). The historical continuous-playback envelopes below remain evidence/planning references for those profiles. Join, scrolling, arrival, richer upgrades, reconnect, restore and the end of a post must remain silent in the current feed; startup timing begins at an explicit Play action. Continuous background sound, automatic takeover/return, live-edge lag and live-video promotion do not gate this version. Retain applicable integrity, authority, peer-transport, resource, device and evidence checks without treating old autoplay tests as the current product oracle.
+
 **Status:** specification only. No tests in this plan have been run as part of this documentation work. All targets below are proposed, not achieved. Evidence ledger IDs refer only to their recorded scope; a future test gets a new sanitized evidence record and must never retrofit a historical observation into Mark 2 proof. The owner must approve device scope, budgets, sample sizes and thresholds before execution. Acceptance is per named version/configuration; failures and unknown combinations remain visible.
 
 ## Oracle and measurement

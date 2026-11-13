@@ -33,6 +33,19 @@ function fixture({nested=false,wrapReserve=false,persistentComposer}={}){
 const message=id=>({key:'text:'+id,type:'text',value:{id,name:'Fan',text:'Message '+id,role:'viewer',own:false,recipients:[],queued:[],accepted:[]}});
 const clip={key:'clip:one',type:'clip',value:{clipId:'one',caption:'Shared clip',durationMs:10000,totalBytes:1024,issuedAtMs:1000}};
 
+test('social audio selection replaces the outer Play with the selected player controls',()=>{
+ const f=fixture(),sound={local:true,available:1,busy:false,selected:false};
+ const api=createTimelineView(f.timeline,new f.Element(),f.latest,()=>({local:false,available:0,busy:false}),()=>{},undefined,()=>false,undefined,undefined,undefined,undefined,undefined,{audioState:()=>sound,playAudio(){}});
+ api.setSocialFeed(true);api.render([clip]);
+ const descendants=node=>[node,...node.children.flatMap(descendants)];
+ const button=descendants(f.timeline).find(node=>node.dataset.action==='listen');
+ assert(button);assert.equal(button.hidden,false);
+ sound.selected=true;api.render([clip]);assert.equal(button.hidden,true);
+ // Pausing retains the selection, so its mounted player owns the resume control.
+ api.render([clip]);assert.equal(button.hidden,true);
+ sound.selected=false;api.render([clip]);assert.equal(button.hidden,false);
+});
+
 test('prepends never detach selected video or change its source/time/pause/mute, including visual pause',()=>{
  for(const nested of [false,true])for(const paused of [false,true]){
   const f=fixture({nested});f.api.render([clip]);const row=f.timeline.firstElementChild,target=f.api.mediaTarget({clipId:'one'}),playback=new f.Element(),video=new f.Element('video');playback.append(video);target.append(playback);video.id='clip-player';video.setAttribute('src','blob:existing');video.currentSrc='blob:existing';video.currentTime=3;video.paused=paused;video.muted=true;f.player=video;if(!paused)f.panel.classList.add('media-following');

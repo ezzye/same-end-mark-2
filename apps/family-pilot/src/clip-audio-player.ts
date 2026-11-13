@@ -2,6 +2,9 @@ import type {AdaptiveDeliveryPolicy} from './adaptive-delivery';
 import type {ClipAudioAssetCard} from './clip-audio-asset-contract';
 
 type Context = {
+  clickOnly?: boolean;
+  localPlaybackCurrent?:()=>boolean;
+  canContinueLocal?:()=>boolean;
   cards: () => readonly ClipAudioAssetCard[];
   current: () => boolean;
   usable: (id: string) => boolean;
@@ -36,6 +39,7 @@ export function createClipAudioPlayer(ctx: Context) {
   let userPaused = false, releasedAutomatic = false;
   let origin: 'auto' | 'manual' | undefined;
   let admission: {policy: AdaptiveDeliveryPolicy; id?: number; local: boolean; timeout?: number} | undefined;
+  const positions = new Map<string,{signature:string;time:number}>();
   const autoFailed = new Map<string, {expiry:number;next:number;attempt:number}>();
   const autoPlayed = new Map<string, number>();
   const trim = <T>(map:Map<string,T>) => { while(map.size>128) map.delete(map.keys().next().value!); };
@@ -55,6 +59,7 @@ export function createClipAudioPlayer(ctx: Context) {
     playAttempt++;
     const old = selected; selected = undefined; releasedAutomatic = false;
     if (!old) return;
+    if(ctx.clickOnly&&Number.isFinite(audio.currentTime)&&audio.currentTime>0&&!audio.ended){positions.set(old.card.clipId,{signature:old.card.signature,time:audio.currentTime});while(positions.size>128)positions.delete(positions.keys().next().value!)}
     ctx.beforeClear?.(); clearTimeout(old.timer);
     for (const [name, fn] of old.handlers) audio.removeEventListener(name, fn);
     try { audio.pause(); audio.removeAttribute('src'); audio.load(); } catch { /* Finish releasing the URL. */ }
@@ -134,7 +139,7 @@ export function createClipAudioPlayer(ctx: Context) {
         const current = () => identityCurrent() && owned && !releasedAutomatic;
         on('play', () => { if (current() && !audio.paused) { take(id); paused = blocked = userPaused = false; userEvent(ctx.onUserPlay); ctx.status('Playing shared audio.'); notify(); } });
         on('pause', () => { if (current() && !audio.ended) { if(ctx.programmePause?.())return; playAttempt++; const newlyPaused = !userPaused; paused = userPaused = true; if (newlyPaused) userEvent(ctx.onUserPause); ctx.status('Audio paused. Press Play this audio to continue.'); notify(); } });
-        on('ended', () => { if (current()) { ctx.programmeEnd?.(id,'ended'); const automatic=origin==='auto';clearPlayer(); paused = blocked = false; ctx.status('Audio clip finished.'); release(); if(automatic)ctx.onAutomaticEnd?.();notify(); } });
+        on('ended', () => { if (current()) { if(ctx.clickOnly)positions.delete(id);ctx.programmeEnd?.(id,'ended'); const automatic=origin==='auto';clearPlayer(); paused = blocked = false; ctx.status('Audio clip finished.'); release(); if(automatic)ctx.onAutomaticEnd?.();notify(); } });
         on('error', () => { if (identityCurrent()) { ctx.programmeEnd?.(id,'error'); stop('This audio clip could not play. Choose another clip.'); } });
         const expiry = setTimeout(() => { if (identityCurrent()) stop('Audio clip expired.'); }, Math.max(1, card.expiresAtMs - now()));
         selected = {card, url, timer: expiry, handlers, ready: !ctx.programmeReady};
@@ -153,6 +158,7 @@ export function createClipAudioPlayer(ctx: Context) {
           if (!owned) take(id);
           if (current() && valid()) ctx.programmeReady?.(id,selectedOrigin);
         });audio.preload='auto';}
+        if(ctx.clickOnly){const saved=positions.get(id);if(saved?.signature===card.signature)on('loadedmetadata',()=>{if(identityCurrent()&&Number.isFinite(audio.duration)&&saved.time<audio.duration)try{audio.currentTime=saved.time}catch{}})}
         audio.src = url;
         if (origin==='auto') { if (!ctx.programmeReady) autoFailed.delete(id); autoPlayed.set(id,card.expiresAtMs); trim(autoPlayed); }
         if (ctx.programmeReady) { ctx.status('Sound is ready to prepare.'); notify(); }
@@ -207,6 +213,7 @@ export function createClipAudioPlayer(ctx: Context) {
     stop,
     suspend() {
       if (origin === 'auto') { stop(); return; }
+      if(ctx.clickOnly){if(!selected||!ctx.localPlaybackCurrent?.()||!ctx.canContinueLocal?.())stop('Reconnected media is paused. Press Play to resume.');else{active?.abort.abort();pending=undefined;waiting=undefined}reconnecting=true;return;}
       reconnecting = true;
       if (!selected && (pending || active)) { const id = pending ?? active!.id; epoch++; active?.abort.abort(); if (active) clearTimeout(active.timer); pending = id; ctx.status('Reconnecting to continue your selected sound clip…'); }
       notify();

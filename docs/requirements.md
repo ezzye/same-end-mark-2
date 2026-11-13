@@ -2,6 +2,8 @@
 
 These are normative design requirements for Mark 2. “Must” states the intended baseline, not evidence of an implementation. The acceptance cases and evidence mapping are maintained separately. Where a numeric value is proposed, release gates must validate it before it is advertised. The pinned Mark 1 snapshot is historical evidence, not a Mark 2 result.
 
+**Current product scope, 13 November 2026:** the owner assigned the [resilient social-feed goal](goals/2026-11-13-resilient-social-feed/agent-goal.txt). Its [contract and acceptance mapping](verification/resilient-social-feed.md) govern this version. R001–R024 and R027–R039 retain their applicable transport, trust, resource and evidence requirements, applied per authorised publisher/session where relevant. R025's synchronisation applies inside a selected finite post; a room-wide continuous timeline is not required. R026's optional audience synchronisation and R035's live-lag targets are not completion gates for this version. Measure finite-post preparation, explicit-play startup, useful received coverage and recovery instead. The later owner implementation/release authorisation in [AGENTS.md](../AGENTS.md) supersedes R040's original documentation-only prohibition. Historical live-profile requirements and results below are preserved, not claimed as feed acceptance.
+
 ## Product and boundaries
 
 - **R001** Media bytes must travel only over peer-to-peer links using the BitTorrent peer protocol; no HTTP/HTTPS media origin, CDN, segment fallback, or central media server is permitted.

@@ -11,7 +11,7 @@ function setup(options={}){
  class Audio extends EventTarget{src='';ended=false;playing=false;plays=0;readyState=3;error=null;get currentSrc(){return this.src}play(){this.plays++;this.playing=true;this.dispatchEvent(new Event('play'));return Promise.resolve()}pause(){if(this.playing){this.playing=false;this.dispatchEvent(new Event('pause'))}}getAttribute(k){return k==='src'?(this.src||null):null}removeAttribute(){this.src=''}load(){}}
  const audio=new Audio(),cards=['a','b','c'].map(clipId=>({clipId,signature:clipId,expiresAtMs:Date.now()+60000,audioDescriptor:{lengthBytes:3}}));
  let current=true,usable=true,changes=0,download=async(id,signal)=>{calls.push({id,signal});return Uint8Array.of(1,2,3)};
- const player=createClipAudioPlayer({cards:()=>cards,current:()=>current,usable:()=>usable,download:(id,signal,localOnly)=>download(id,signal,localOnly),audio,delivery:options.delivery,has:options.has,now:options.now,programmeSelect:options.programmeSelect,programmeReady:options.programmeReady,programmeEnd:options.programmeEnd,programmePause:options.programmePause,programmeResume:options.programmeResume,onUserPause:options.onUserPause,onUserPlay:options.onUserPlay,
+ const player=createClipAudioPlayer({clickOnly:options.clickOnly,localPlaybackCurrent:options.localPlaybackCurrent,canContinueLocal:options.canContinueLocal,cards:()=>cards,current:()=>current,usable:()=>usable,download:(id,signal,localOnly)=>download(id,signal,localOnly),audio,delivery:options.delivery,has:options.has,now:options.now,programmeSelect:options.programmeSelect,programmeReady:options.programmeReady,programmeEnd:options.programmeEnd,programmePause:options.programmePause,programmeResume:options.programmeResume,onUserPause:options.onUserPause,onUserPlay:options.onUserPlay,
   acquire:id=>acquired.push(id),release:()=>releases.push(true),changed(){changes++},status:text=>statuses.push(text)});
  return {player,audio,cards,calls,statuses,created,revoked,acquired,releases,get changes(){return changes},set current(value){current=value},set usable(value){usable=value},set download(value){download=value},close(){player.stop();globalThis.URL=originalURL}};
 }
@@ -185,4 +185,19 @@ test('reentrant manual replacement during released retry keeps the newer selecti
  let h,replace=false;const policy={decide:()=>({allowed:true}),begin:()=>true,settle(){},cancel(){}};
  h=setup({delivery:()=>policy,has:()=>true,programmeSelect:(id,origin)=>{if(replace&&id==='a'&&origin==='manual'){replace=false;h.player.select('b')}return true},programmeReady:()=>{}});
  try{h.audio.paused=true;h.audio.muted=true;assert(h.player.selectAutomatic('a'));await tick();h.audio.dispatchEvent(new Event('canplay'));assert(h.player.releaseAutomaticBlock('a'));replace=true;assert.equal(h.player.resumeReleasedAutomatic(),false);await tick();assert.equal(h.player.selection?.clipId,'b');assert.equal(h.player.origin,'manual')}finally{h.close()}
+});
+
+test('click-only audio preserves each post position and does not restart after reconnect',async()=>{
+ const h=setup({clickOnly:true});h.audio.duration=30;h.audio.currentTime=0;
+ try{h.player.select('a');await tick();h.audio.currentTime=8;h.player.select('b');await tick();h.audio.currentTime=4;h.player.select('a');await tick();h.audio.currentTime=0;h.audio.dispatchEvent(new Event('loadedmetadata'));assert.equal(h.audio.currentTime,8);const before=h.audio.plays;h.player.suspend();h.player.reattach();await tick();assert.equal(h.audio.plays,before)}finally{h.close()}
+});
+
+test('a verified playing audio post can finish during suspension without starting another',async()=>{
+ const h=setup({clickOnly:true,localPlaybackCurrent:()=>true,canContinueLocal:()=>true});
+ try{h.player.select('a');await tick();const before=h.audio.plays;h.player.suspend();assert.equal(h.revoked.length,0);h.audio.ended=true;h.audio.dispatchEvent(new Event('ended'));h.player.reattach();await tick();assert.equal(h.audio.plays,before);assert.equal(h.player.ownsPlayback,false)}finally{h.close()}
+});
+
+test('pending audio readiness is retired on reconnect and cannot start later',async()=>{
+ const events=[],h=setup({clickOnly:true,localPlaybackCurrent:()=>true,canContinueLocal:()=>false,programmeSelect:()=>true,programmeReady:()=>events.push('ready')});
+ try{h.player.select('a');await tick();h.player.suspend();h.player.reattach();h.audio.dispatchEvent(new Event('canplay'));await tick();assert.deepEqual(events,[]);assert.equal(h.audio.plays,0)}finally{h.close()}
 });
