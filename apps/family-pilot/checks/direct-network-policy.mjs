@@ -1,0 +1,3 @@
+// Only the driver's ephemeral local coordinator can carry network traffic.
+export function allowDirectNetwork(url,base){try{const u=new URL(url),b=new URL(base);return ['http:','https:','ws:','wss:'].includes(u.protocol)&&u.hostname===b.hostname&&u.port===b.port&&(['http:','ws:'].includes(u.protocol))}catch{return false}}
+export function assertLocalSharedLink(url,base,room,capability){const u=new URL(url),b=new URL(base),p=new URLSearchParams(u.hash.slice(1));if(u.origin!==b.origin||u.pathname!=='/'||u.search||p.get('room')!==room||p.get('share')!==capability)throw Error('Shared URL does not target the owned room');return u}

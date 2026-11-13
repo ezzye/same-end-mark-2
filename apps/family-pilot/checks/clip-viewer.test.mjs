@@ -493,3 +493,40 @@ test('durable video seeks only the selected asset and matching native duration',
  h.cards[0].manifest.sha256='b'.repeat(64);h.viewer.request('c0','play');await tick();await tick();h.video.currentTime=0;h.video.dispatchEvent(new Event('loadedmetadata'));assert.equal(h.video.currentTime,0,'different asset must not reuse a saved position');assert(calls.some(x=>x[1]==='b'.repeat(64)&&x[4]===undefined));
  }finally{h.close()}
 });
+
+test('after owner departure a new survivor post prepares without disturbing a manually selected or paused post',async()=>{
+ const local=new Set(['c0']),peers=new Set(['owner','survivor']);let plays=0;
+ const h=setup(1,undefined,{prepareOnly:true,clickOnly:true,localPlaybackCurrent:()=>true,has:id=>local.has(id),available:id=>id==='survivor-post'&&peers.has('survivor')?1:0});
+ h.video.play=()=>{plays++;h.video.paused=false;return Promise.resolve()};
+ h.download=async id=>{h.calls.push(id);local.add(id);return [Uint8Array.of(1)]};
+ try{
+  h.viewer.start('highlights');await tick();h.viewer.request('c0','play');await tick();await tick();assert.equal(plays,1);assert.equal(h.viewer.selection.clipId,'c0');const source=h.video.src;
+  h.video.currentTime=7;h.video.paused=true;h.video.dispatchEvent(new Event('pause'));peers.delete('owner');
+  h.cards.push({clipId:'survivor-post',totalBytes:1024,expiresAtMs:1000000,manifest:{lengthBytes:100}});h.viewer.observe();await tick();await tick();
+  assert(local.has('survivor-post'));assert.equal(plays,1);assert.equal(h.viewer.selection.clipId,'c0');assert.equal(h.video.src,source);assert.equal(h.video.currentTime,7);assert.equal(h.video.paused,true);
+  h.video.ended=true;h.video.dispatchEvent(new Event('ended'));await tick();assert.equal(plays,1);
+ }finally{h.close()}
+});
+
+test('automatic preparation continues after a manual post finishes and a different source arrives',async()=>{
+ const local=new Set(['c0']),peers=new Set(['owner','survivor']);let plays=0;const h=setup(1,undefined,{prepareOnly:true,clickOnly:true,localPlaybackCurrent:()=>true,has:id=>local.has(id),available:id=>id==='survivor-post'&&peers.has('survivor')?1:0});
+ h.video.play=()=>{plays++;h.video.paused=false;return Promise.resolve()};h.download=async id=>{h.calls.push(id);local.add(id);return [Uint8Array.of(1)]};
+ try{h.viewer.start('highlights');h.viewer.request('c0','play');await tick();await tick();assert.equal(plays,1);peers.delete('owner');h.video.ended=true;h.video.dispatchEvent(new Event('ended'));await tick();h.cards.push({clipId:'survivor-post',totalBytes:1024,expiresAtMs:1000000,manifest:{lengthBytes:100}});h.viewer.observe();await tick();await tick();assert(local.has('survivor-post'));assert.equal(plays,1);assert.equal(h.viewer.selection,undefined)}finally{h.close()}
+});
+
+test('a newly deferred post retries at its own earlier deadline without another render',async()=>{
+ let attempts=0;const policy={decide:({atMs})=>++attempts===1?{allowed:false,reason:'delivery-budget',retryAtMs:atMs+1000}:{allowed:true},begin:()=>true,cancel(){},settle(){}},local=new Set();
+ const h=setup(2,policy,{prepareOnly:true,clickOnly:true,localPlaybackCurrent:()=>true,has:id=>local.has(id)}),timers=fakeTimers(h);h.cards[1].totalBytes=4*1024*1024;h.download=async id=>{h.calls.push(id);local.add(id);return [Uint8Array.of(1)]};
+ try{h.viewer.start('highlights');await tick();h.viewer.observe();await tick();assert.equal(attempts,1);assert.deepEqual(h.calls,[]);timers.advance(1000);await tick();await tick();assert.deepEqual(h.calls,['c0']);assert(local.has('c0'))}finally{h.close();timers.restore()}
+});
+
+test('an earlier retry firing keeps the later deferred post scheduled without new arrivals',async()=>{
+ const local=new Set();let decisions=0;const policy={decide:({bytes,atMs})=>{decisions++;if(bytes===1101&&atMs<2000)return {allowed:false,reason:'delivery-budget',retryAtMs:2000};if(bytes===1100&&atMs<4000)return {allowed:false,reason:'delivery-budget',retryAtMs:4000};return {allowed:true}},begin:()=>true,cancel(){},settle(){}};
+ const h=setup(2,policy,{prepareOnly:true,clickOnly:true,localPlaybackCurrent:()=>true,has:id=>local.has(id)}),timers=fakeTimers(h);h.cards[1].totalBytes=1001;h.cards[0].totalBytes=1000;h.download=async id=>{h.calls.push(id);local.add(id);return [Uint8Array.of(1)]};
+ try{h.viewer.start('highlights');await tick();h.viewer.observe();await tick();assert.equal(decisions,2);timers.advance(1000);await tick();await tick();assert.deepEqual(h.calls,['c1']);timers.advance(2000);await tick();await tick();assert.deepEqual(h.calls,['c1','c0'])}finally{h.close();timers.restore()}
+});
+
+test('automatic preparation continues through the queue after a transfer settles without a render callback',async()=>{
+ const local=new Set();let plays=0;const h=setup(3,undefined,{prepareOnly:true,clickOnly:true,localPlaybackCurrent:()=>true,has:id=>local.has(id),changed:()=>{}});h.video.play=()=>{plays++;return Promise.resolve()};h.download=async id=>{h.calls.push(id);local.add(id);return [Uint8Array.of(1)]};
+ try{h.viewer.start('highlights');for(let i=0;i<6;i++)await tick();assert.deepEqual(new Set(h.calls),new Set(['c0','c1','c2']));assert.equal(plays,0);assert.equal(h.created.length,0)}finally{h.close()}
+});

@@ -1,0 +1,4 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {prepareCapturedPost} from './prepare-captured-post.mjs';
+const never=()=>new Promise(()=>{});
+test('never settling read and click hit deadline',async()=>{await assert.rejects(prepareCapturedPost({read:never,clickGet:never,wait:never,deadlineMs:10}),/deadline/);await assert.rejects(prepareCapturedPost({read:async()=>({getVisible:true,getEnabled:true}),clickGet:never,wait:never,deadlineMs:10}),/deadline/)});
+test('requests only once and waits for genuine playable state',async()=>{let reads=0,clicks=0;const result=await prepareCapturedPost({read:async()=>++reads===1?{getVisible:true,getEnabled:true}:{playVisible:true,playEnabled:true},clickGet:async()=>clicks++,wait:async()=>{},deadlineMs:100});assert.equal(clicks,1);assert.equal(result.requested,true)});

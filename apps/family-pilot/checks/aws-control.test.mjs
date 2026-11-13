@@ -224,3 +224,14 @@ test('actual AWS room welcomes start protected audio sessions for host and recei
 });
 
 test('social room authority survives empty membership only until original expiry',async()=>{const f=fixture(),profile='semk2-room/1',r=JSON.parse((await f.http('/api/rooms',{sourceKey,profile},{'x-create-key':secret})).body),body=token=>({roomId:r.roomId,token,sourceKey,forwarding:true,profile,roomChatVersion:1});const ticket=async token=>JSON.parse((await f.http('/api/socket-ticket',body(token))).body).ticket;let t=await ticket(r.hostToken);assert.equal((await f.connect('host',t)).statusCode,200);assert.equal((await f.message('host',{type:'auth',...body(r.hostToken)})).statusCode,200);await f.run({requestContext:{routeKey:'$disconnect',connectionId:'host'}});assert.equal(f.db.get('ROOM#0').data.expiresAtMs,r.expiresAtMs);assert.equal(await ticket('invalid'),undefined);t=await ticket(r.viewerToken);assert.ok(t);assert.equal((await f.connect('viewer',t)).statusCode,200);assert.equal((await f.message('viewer',{type:'auth',...body(r.viewerToken)})).statusCode,200);const welcome=f.sent.filter(([id,m])=>id==='viewer'&&m.type==='welcome').at(-1)[1];assert.deepEqual(welcome.peers,[]);assert.equal(welcome.expiresAtMs,r.expiresAtMs);await f.run({requestContext:{routeKey:'$disconnect',connectionId:'viewer'}});f.setTime(r.expiresAtMs);assert.equal(await ticket(r.viewerToken),undefined);const replacement=await f.create();assert.ok(replacement.roomId.startsWith('0-'));assert.notEqual(replacement.roomId,r.roomId)});
+
+test('AWS capacity race is diagnosed by the existing bounded ticket retry without leaking to invalid tokens',async()=>{
+ const f=fixture(),r=await f.create(),tickets=await Promise.all(Array.from({length:9},()=>f.ticket(r,r.viewerToken)));
+ for(let i=0;i<8;i++){assert.equal((await f.connect('capacity-'+i,tickets[i])).statusCode,200);await f.auth('capacity-'+i,r,r.viewerToken);}
+ // WebSocket upgrades cannot expose their HTTP body to browser JS. The app's
+ // one existing retry asks for a fresh ticket and receives the precise status.
+ assert.equal((await f.connect('raced',tickets[8])).statusCode,403);
+ const request=token=>f.http('/api/socket-ticket',{roomId:r.roomId,token,sourceKey,forwarding:true});
+ const invalid=await request('invalid');assert.equal(invalid.statusCode,403);assert.equal(JSON.parse(invalid.body).code,undefined);
+ const full=await request(r.viewerToken);assert.equal(full.statusCode,403);assert.deepEqual(JSON.parse(full.body),{error:'This room is full. Try again when someone leaves.',code:'room-full'});
+});
