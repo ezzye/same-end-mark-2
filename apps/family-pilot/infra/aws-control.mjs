@@ -28,7 +28,7 @@ const available=(room,now)=>room&&room.expiresAtMs>now&&(!room.pendingUntil||roo
 const copy=x=>structuredClone(x);
 
 // Storage contract supports optimistic, multi-item compare-and-swap; tests inject a memory implementation.
-export function makeAdapter({store,post,disconnect,secret,signalUrl,iceServers=[],now=()=>Date.now(),readAsset,readTranscriptionAsset,readFontAsset,commentary,additionalFrontendOrigins=[],publicCreation=false,publicIdentitySecret,deliveryPolicy,audioDeliveryPolicy,renditionAssets}={}){
+export function makeAdapter({store,post,disconnect,secret,signalUrl,iceServers=[],now=()=>Date.now(),readAsset,readTranscriptionAsset,readFontAsset,commentary,additionalFrontendOrigins=[],publicCreation=false,publicIdentitySecret,deliveryPolicy,audioDeliveryPolicy,renditionAssets,logAdmission=entry=>console.log(JSON.stringify(entry))}={}){
  deliveryPolicy=deliveryPolicy===undefined?deliverySettingsFromJson(process.env.PILOT_DELIVERY_POLICY_JSON):deliverySettings(deliveryPolicy);
  audioDeliveryPolicy=audioDeliveryPolicy===undefined?audioDeliverySettingsFromJson(process.env.PILOT_AUDIO_DELIVERY_POLICY_JSON):audioDeliverySettings(audioDeliveryPolicy);
  if(!store||!post||!disconnect||typeof secret!=='string'||secret.length<32||!/^wss:\/\//.test(signalUrl||''))throw Error('Invalid coordinator configuration');
@@ -84,17 +84,29 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,iceServers=[
    if(isPublic&&!admission.enabled)return answer(403,{error:'Host access key required'});
    if(!(exact(body,['sourceKey'])&&body.profile===undefined||exactV2(body,['sourceKey','profile'])&&[PROFILE_V2,CHAT_ROOM_PROFILE].includes(body.profile))||!safeKey(body.sourceKey)||body.profile!==undefined&&!validSourceKeyV2(body.sourceKey))return answer(400,{error:'Invalid source key'});
    const nowMs=now(),hostToken=random(32),viewerToken=random(32);
+   const denied=(reasons,retryAtMs)=>{
+    const candidate=event.requestContext?.requestId;
+    const requestId=typeof candidate==='string'&&/^[A-Za-z0-9_=-]{1,128}$/.test(candidate)?candidate:undefined;
+    const retryAt=retryAtMs===undefined?undefined:new Date(retryAtMs).toISOString();
+    const code=reasons[0],error=code==='room-capacity'?'All room slots are currently in use. Please try again later.':code==='contention'?'Room creation is busy. Please try again shortly.':`Room creation limit reached. Please try again at or after ${retryAt} (UTC).`;
+    const record={event:'public-admission-denied',...(requestId?{requestId}:{}),reasons,time:new Date(nowMs).toISOString(),...(retryAt?{retryAt}:{})};
+    try{logAdmission(record)}catch{} // Diagnostics must not change the admission decision.
+    return answer(429,{error,code,reasons,...(retryAt?{retryAt}:{}),...(requestId?{requestId}:{})},retryAt?{'Retry-After':String(Math.max(0,Math.ceil((retryAtMs-nowMs)/1000)))}:{});
+   };
    // Retry optimistic conflicts; never reserve a quota without its room slot.
-   for(let attempt=0;attempt<8;attempt++)for(let slot=0;slot<32;slot++){
+   let attemptedLastScan=false;
+   for(let attempt=0;attempt<8;attempt++){attemptedLastScan=false;for(let slot=0;slot<32;slot++){
     const key=`ROOM#${slot}`,old=await store.get(key);if(old&&available(old.data,nowMs))continue;
+    attemptedLastScan=true;
     const roomId=`${slot}-${random(16)}`,expiresAtMs=nowMs+4*3600000,room={roomId,hostHash:hash(hostToken),viewerHash:hash(viewerToken),sourceKey:body.sourceKey,...(body.profile?{profile:body.profile}:{}),...(isPublic?{creationClass:'public'}:{}),expiresAtMs,pendingUntil:nowMs+120000,members:{},head:null,lastHeadSequence:-1,epochId:null};
     const op={key,expected:old?.version,data:room,expiresAtMs};
     const result=isPublic?await admission.reserve(event.requestContext?.http?.sourceIp,nowMs,op):await store.transact([op])?'created':'retry';
     if(result==='created')return answer(201,{roomId,hostToken,viewerToken,sourceKey:body.sourceKey,expiresAtMs,...(body.profile?{profile:body.profile}:{})});
     if(result==='identity')return answer(403,{error:'Room creation unavailable'});
     if(result==='unavailable')return answer(503,{error:'Room creation unavailable'});
-    if(result==='limit')return answer(429,{error:'Room creation is busy. Please try again later.'});
-   }
+    if(typeof result==='object')return denied(result.reasons,result.retryAtMs);
+   }}
+   if(isPublic)return denied([attemptedLastScan?'contention':'room-capacity']);
    return answer(429,{error:'Room creation is busy. Please try again later.'});
   }
   if(method==='POST'&&path==='/api/socket-ticket'){

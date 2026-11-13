@@ -115,6 +115,32 @@ test('v2 chat ticket rejects missing and extra fields',async()=>{
 test('chat room tickets bind profile and capability, and head is prohibited',async()=>{const f=fixture(),profile='semk2-room/1';assert.equal(JSON.parse((await f.http('/api/config',undefined,{},'GET')).body).chatRoomProfile,profile);const r=JSON.parse((await f.http('/api/rooms',{sourceKey,profile},{'x-create-key':secret})).body),base={roomId:r.roomId,token:r.hostToken,sourceKey,forwarding:true,profile};for(const bad of [base,{...base,roomChatVersion:2},{...base,roomChatVersion:1,extra:1},{...base,profile:'unknown',roomChatVersion:1}])assert.equal((await f.http('/api/socket-ticket',bad)).statusCode,400);const good={...base,roomChatVersion:1},ticket=JSON.parse((await f.http('/api/socket-ticket',good)).body).ticket;assert.equal((await f.connect('h',ticket)).statusCode,200);assert.equal((await f.message('h',{type:'auth',...good,profile:'independent-audio-v2'})).statusCode,403);const ticket2=JSON.parse((await f.http('/api/socket-ticket',good)).body).ticket;assert.equal((await f.connect('h2',ticket2)).statusCode,200);assert.equal((await f.message('h2',{type:'auth',...good})).statusCode,200);assert.equal(f.sent.find(([id,m])=>id==='h2'&&m.type==='welcome')[1].head,null);assert.equal((await f.message('h2',{type:'head',head:{}})).statusCode,403)});
 
 const publicOptions={adapter:{publicCreation:true,publicIdentitySecret:'I'.repeat(43)},sourceIp:'192.0.2.10'};
+test('public denial reports the actual rolling window reset and bounded request correlation',async()=>{
+ const logs=[],start=Date.UTC(2026,10,4,23,55),f=fixture({...publicOptions,clock:start,adapter:{...publicOptions.adapter,logAdmission:x=>logs.push(x)}});
+ const call=id=>f.run({rawPath:'/api/rooms',requestContext:{requestId:id,domainName:new URL(origin).host,http:{method:'POST',sourceIp:publicOptions.sourceIp}},headers:{origin},body:JSON.stringify({sourceKey})});
+ for(let i=0;i<3;i++){assert.equal((await call('req-123=')).statusCode,201);f.advance(1000)}
+ const before=structuredClone([...f.db]),r=await call('req-123='),body=JSON.parse(r.body);
+ assert.equal(r.statusCode,429);assert.equal(body.code,'address-window');assert.deepEqual(body.reasons,['address-window']);assert.equal(body.retryAt,new Date(start+600000).toISOString());assert.match(body.error,/2026-11-05T00:05:00\.000Z \(UTC\)/);assert.equal(r.headers['Retry-After'],'597');assert.equal(body.requestId,'req-123=');assert.deepEqual([...f.db],before);
+ assert.deepEqual(logs[0],{event:'public-admission-denied',requestId:'req-123=',reasons:['address-window'],time:new Date(start+3000).toISOString(),retryAt:body.retryAt});
+ assert(!JSON.stringify(logs).includes(publicOptions.sourceIp));assert(!JSON.stringify(logs).includes(sourceKey));
+ const bad=JSON.parse((await call('unsafe request id')).body);assert.equal(bad.requestId,undefined);assert.equal(logs[1].requestId,undefined);
+ f.setTime(start+600000);assert.equal((await call('req-next')).statusCode,201);
+});
+test('daily denial reports all limits from one decision and midnight reset',async()=>{
+ const start=Date.UTC(2026,10,4,12),logs=[],f=fixture({...publicOptions,clock:start,adapter:{...publicOptions.adapter,logAdmission:x=>logs.push(x)}});
+ for(let i=0;i<10;i++){assert.equal((await f.http('/api/rooms',{sourceKey})).statusCode,201);f.advance(600000)}
+ f.db.set('PUBLIC_DAY#2026-11-04',{version:1,data:{count:100}});
+ const before=structuredClone([...f.db]),r=await f.http('/api/rooms',{sourceKey}),body=JSON.parse(r.body);
+ assert.equal(r.statusCode,429);assert.deepEqual(body.reasons,['address-day','global-day']);assert.equal(body.code,'address-day');assert.equal(body.retryAt,'2026-11-05T00:00:00.000Z');assert.match(body.error,/2026-11-05T00:00:00\.000Z \(UTC\)/);assert.equal(r.headers['Retry-After'],String((Date.UTC(2026,10,5)-start-6000000)/1000));assert.deepEqual([...f.db],before);assert.deepEqual(logs[0].reasons,body.reasons);
+});
+test('public capacity and transaction contention have distinct untimed denials',async()=>{
+ const logs=[],options={...publicOptions,clock:Date.UTC(2026,10,4,12),adapter:{...publicOptions.adapter,logAdmission:x=>logs.push(x)}},full=fixture(options);
+ for(let i=0;i<32;i++)full.db.set(`ROOM#${i}`,{version:1,data:{expiresAtMs:Date.UTC(2026,10,4,13)}});
+ let r=await full.http('/api/rooms',{sourceKey});assert.equal(JSON.parse(r.body).code,'room-capacity');assert.equal(r.headers['Retry-After'],undefined);assert.equal(full.db.size,32);
+ const busy=fixture(options);busy.setHook(ops=>{const op=ops[0];busy.db.set(op.key,{version:(busy.db.get(op.key)?.version??0)+1,data:{expiresAtMs:0}})});
+ r=await busy.http('/api/rooms',{sourceKey});assert.equal(JSON.parse(r.body).code,'contention');assert.equal(r.headers['Retry-After'],undefined);assert.equal([...busy.db.keys()].some(k=>k.startsWith('PUBLIC_')),false);
+ assert.deepEqual(logs.map(x=>x.reasons),[['room-capacity'],['contention']]);assert(logs.every(x=>!('retryAt' in x)));
+});
 test('anonymous creation is opt-in, requires AWS identity, and cannot downgrade bad host keys',async()=>{
  const off=fixture();assert.equal(JSON.parse((await off.http('/api/config')).body).publicCreation,false);assert.equal((await off.http('/api/rooms',{sourceKey})).statusCode,403);
  const missing=fixture({adapter:publicOptions.adapter});assert.equal((await missing.http('/api/rooms',{sourceKey},{'x-forwarded-for':'192.0.2.10'})).statusCode,403);
