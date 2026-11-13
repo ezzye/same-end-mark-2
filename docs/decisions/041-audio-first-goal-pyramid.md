@@ -287,3 +287,53 @@ open for ordinary continuing-source rejoin and constrained-path clip cadence.
 Phone control overlap, separate networks and devices, human hearing and content
 quality, normal successful editorial-provider operation, continuous-video
 adaptation and full-event acceptance remain separate requirements.
+
+
+### R68 reconnect archive admission — 13 November 2026
+
+[PR #158](https://github.com/ezzye/same-end-mark-2/pull/158) merged as
+`db6256a8b8de45c8a0ddf44ad990e765e01a46a1`; application SHA-256
+`c57e83892d7d731b94eb1e40fc007cd47c8335739b7392a6210f1a79efe76691`.
+All 3,283 local checks passed across 343 files with 2,478 inputs unchanged.
+ADR-051 records bounded archive admission pacing: current audio is available
+before waiting, incoming scratch memory is released first, and slow storage
+does not acquire an unlimited delay budget. Object, byte, lifetime, authority
+and saved-position limits remain unchanged.
+
+The first continuing-source baseline ended during an inventory audit with
+`changed`, which did not prove missing bytes. A newly declared ordering kept
+capture active through page close/rejoin, then stopped it for the existing strict
+signed-ending and stored-range checks. That baseline reopened the saved audio,
+but failed overall with a receiver-capacity archive gap. A real-module
+reproduction showed a third verified fragment left uncommitted when its matching
+proof arrived after the two staging slots filled. All failures remain retained.
+
+The candidate's 189.599-second local Mac trial used two Chrome contexts, a
+generated moving image and tone, default temporary storage, and no supplementary
+transcript, AI, caption or still generation. Two automatic clips reached trusted
+native endings at 30.096 and 30.049 seconds. Each had 58 bounded source-hold
+checkpoints and a normal-speed return. The saved 65.102-second position reopened
+at 65.703 seconds and advanced to 73.725 seconds. Capture tracks remained live
+and the host-observed received frontier advanced from 134.303 to 173.637 seconds
+through rejoin. This is a page reopen in the same browser context.
+
+After capture stopped, the signed 174.148-second ending, both original clip-time
+received-edge ranges and the complete observed 0.607–174.148-second source range
+were verified in storage across received renditions. Neither participant reported
+an archive gap. This proves authenticated presence at audit time, not that every
+byte was already durable during a clip or before page close; ordinary recovery
+may have filled data. Sampled holds and native completion do not establish
+uninterrupted real-time playback or physical hearing.
+
+Independent source, RAW, fresh process-cleanup and all 11 screenshot reviews
+completed. The sampled owned-process ledger peaked at 2,256,595,344 bytes. The
+retained stills support reading review; continuous watching, human listening and
+football usefulness were not reviewed. Existing phone-control overlap, dark
+host-card text and a potentially stale jump action remain GP-TOP issues.
+
+GP-AUDIO and GP-PLAYBACK remain open for predeclared viable constrained-path
+clip cadence, ordinary network changes, storage limits and full-event recovery.
+GP-RENDITION, GP-QUEUE, GP-EXTRAS, GP-DIRECTOR, GP-LIVE-VIDEO and GP-EVENT retain
+their full requirements, including richer successful editorial operation,
+physical devices, separate networks, the complete event and delayed tail, and
+owner acceptance. This is a scoped reliability increment, not completion.
