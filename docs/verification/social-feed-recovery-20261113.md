@@ -42,6 +42,54 @@ Independent raw reviews confirmed the scoped observations and resource records f
 
 A separate Editor read the actual waiting and playing card screenshots. It found two misleading labels: a stale first-post waiting message and the generic use of “highlight” for recorded content. Both have been changed to neutral post/clip wording. Final checks of those copy changes, publication and public verification remain pending. Reading and static-image review are distinct from unperformed motion and listening review, real-match assessment and owner acceptance.
 
+## Final release evidence, 13 November 2026
+
+The final copy-corrected source passed the third complete regression run: build,
+types, standard/component/document checks, 3,327 tests in 349 files, with no
+skipped, cancelled or failed tests. All 2,620 frozen inputs remained unchanged.
+The recorded precommit HEAD differs from the candidate commit; every one of the
+25 committed changed paths is present in that matching inventory.
+
+Native run 5 passed all seven recovery checks on the final bundle. The trial
+observed 79,206 bytes sent and 10,240 dropped before disconnection. The receiver
+restored one signed post without a holder or unsolicited playback. The saved
+piece was reused; after the holder returned, the wire requested only missing
+indexes, and the final playable bytes matched the source. The return-through-play
+interval was 35.482 seconds. The separate Editor confirmed both targeted wording
+corrections in actual waiting and playing screenshots. Its remaining presentation
+notes were non-blocking; this was static-image review, not motion or listening
+acceptance.
+
+PR #164 merged as `b9251d9fc7d01f09b869f80c781abcf4436b0f3b`, with the exact
+qualified candidate tree. Both existing AWS functions were updated, and their
+downloaded ZIPs and all 30 members matched the prepared package. Existing
+configuration, concurrency, origins and bucket public-access protections were
+preserved. Pages commit `8b97379d3a249c6e3ca73c7a19d703d883031280` built and
+deployed successfully in run `43433638080`. The actual build checkout, all 27
+served assets including five font files, apex redirect and AWS frontend assets
+were verified. Older content-addressed application files were retained.
+
+The public native journey on `https://www.sameend.com` passed four checks:
+normal homepage tab capture, automatic finite-video preparation, explicit Play
+and production configuration. It captured one video and one audio track from a
+generated canvas and tone. The receiver prepared its video in 43.093 seconds;
+Play produced 15 native frames and decoded audio growth from 0 to 2,048 bytes.
+The test reported no unexpected network requests. Independent raw review found
+24 complete resource samples within the declared limits, zero observed swap
+growth and unchanged frozen inputs. Fresh exact-owned cleanup confirmed all
+47 known browser/driver/helper process identities absent after the run.
+
+These are one-Mac, two-context synthetic tests. They do not establish intended
+physical-device, separate-network, TURN, real-football, human-hearing, endurance
+or owner acceptance. The source repository's hosted composer job
+`43432728254` did not start: zero steps ran, and GitHub reported failed account
+payments or a spending-limit restriction. Local checks and the successful Pages
+build are separate results; hosted source CI is not green.
+
+The earlier failed runs and pending statements above describe their recorded
+points in qualification. This addendum resolves the final-copy, publication and
+public-path checks only. All SF acceptance gates remain open.
+
 ## Remaining full-goal requirements
 
 This case does not prove persistent playback positions, reading anchors or drafts; independently durable transcript-only/editorial posts; all supplementary media bytes; two concurrent authorised publishers; permanent loss of every stored copy; longer retention; real-match editorial quality; intended physical devices; separate networks or TURN paths; endurance or owner acceptance. The [full acceptance matrix](../social-feed-acceptance-matrix.csv) remains open. Those requirements remain part of the assigned goal.
