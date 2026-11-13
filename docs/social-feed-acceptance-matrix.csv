@@ -1,0 +1,8 @@
+group_id,gp_ids,required_result,evidence,status
+SF-01,GP-RENDITION GP-EXTRAS GP-DIRECTOR,Populated four-format useful feed from two authorised sharers,Actual peer objects and matching text; stable moment upgrades; richer media affordable,open
+SF-02,GP-PLAYBACK GP-AUDIO GP-TOP,Explicit Play only and preserved per-post intent,Silent trigger matrix; single audible owner; pause mute progress reading and draft observations,open
+SF-03,GP-QUEUE GP-EVENT,Durable ordinary interruption and page-reopen recovery,Verified partial bytes reused; inventory reconciliation; separate tracker and media outages; measured completion and recovery,open
+SF-04,GP-QUEUE GP-EXTRAS GP-EVENT,Honest absent expired or invalid media with holder return,All holders removed; usable valid context retained; other posts continue; same post repaired without duplication,open
+SF-05,GP-QUEUE GP-EVENT,Two concurrent independently authorised publishers,Independent keys and sessions; fair bounded work; one departure does not stop the other; real retained seeding copies,open
+SF-06,GP-TOP GP-EXTRAS GP-DIRECTOR,Coherent delayed and corrected storytelling,Out-of-order contributions; separate times and authorship; relevant words; recap coverage and revisions; no invention,open
+SF-07,GP-EVENT GP-QUEUE GP-DIRECTOR,Bounded useful and enjoyable session and catch-up,Predeclared envelope and useful completion targets; resource measurements; physical devices and networks; actual Editor and owner acceptance,open

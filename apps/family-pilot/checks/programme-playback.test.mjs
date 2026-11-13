@@ -137,3 +137,22 @@ test('automatic audio recovery callback does not bypass an unsafe quiet failure 
 test('a synchronous changed observer cannot send an obsolete automatic-audio rejection callback',async()=>{
  for(const action of ['replace','pause','manual']){let f,armed=false;const notices=[];f=playingWithoutLive({changed:()=>{if(!armed||f.p.state.blocked!=='audio')return;armed=false;if(action==='pause')f.p.pause();else f.p.selectClip(action==='replace'?'video':'audio','new','manual')},automaticAudioBlocked:(id,token)=>notices.push({id,token})});const t=f.p.selectClip('audio','old','auto');f.p.clipReady(t);armed=true;f.e.audio.attempts[0].reject(Error('blocked'));await tick();assert.deepEqual(notices,[]);assert.equal(f.p.releaseBlockedAutomaticAudio(t),false);if(action==='pause')assert.equal(f.p.state.intent,'paused');else assert.equal(f.p.state.selection.id,'new')}
 });
+
+test('click-only feed never starts source or automatic selections and fences late playback',async()=>{
+ const f=fixture(undefined,{clickOnly:true});f.p.setLive(live());f.p.backToLive();f.p.resume();assert.equal(f.e.live.attempts.length,0);
+ assert.equal(f.p.selectClip('video','auto','auto'),undefined);
+ const first=f.p.selectClip('video','one','manual',{sound:'recorded',hasVerifiedAudio:true});f.p.clipReady(first);assert.equal(f.e.video.attempts.length,1);
+ const late=f.e.video.attempts[0],second=f.p.selectClip('audio','two','manual');f.p.clipReady(second);assert.equal(f.e.audio.attempts.length,1);
+ f.e.audio.attempts[0].resolve();await tick();late.resolve();await tick();assert.equal(f.p.state.owner,'audio');assert.equal(f.e.video.muted,true);
+ f.p.clipEnded(second);f.p.setLive(live());assert.equal(f.e.live.attempts.length,0);assert.equal(f.e.audio.muted,true);
+});
+
+test('click-only pending decoder cannot start after pause, replacement or automatic-ready event',async()=>{
+ const f=fixture(undefined,{clickOnly:true}),old=f.p.selectClip('audio','a','manual');f.p.pause();f.p.clipReady(old);assert.equal(f.e.audio.attempts.length,0);
+ const fresh=f.p.selectClip('video','b','manual',{sound:'recorded',hasVerifiedAudio:true});f.p.clipReady(old);assert.equal(f.e.audio.attempts.length,0);f.p.clipReady(fresh);assert.equal(f.e.video.attempts.length,1);
+ f.p.pause();f.e.video.attempts[0].resolve();await tick();assert.equal(f.e.video.muted,true);assert.equal(f.e.video.playing,false);
+});
+
+test('click-only video readiness cannot override a visual pause',async()=>{
+ const f=fixture(undefined,{clickOnly:true}),token=f.p.selectClip('video','v','manual',{sound:'recorded',hasVerifiedAudio:true});f.p.pauseVisual();f.p.clipReady(token);assert.equal(f.e.video.attempts.length,0);f.p.resumeVisual();assert.equal(f.e.video.attempts.length,1);f.e.video.attempts[0].resolve();await tick();assert.equal(f.p.state.owner,'video');
+});

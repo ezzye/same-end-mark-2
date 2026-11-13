@@ -439,3 +439,49 @@ test('automatic clip end owns its complete app reflow but never adopts earlier r
   }finally{h.close()}
  }
 });
+
+test('automatic feed preparation verifies a clip without mounting or playing it',async()=>{
+ const h=setup(1,undefined,{prepareOnly:true,clickOnly:true,localPlaybackCurrent:()=>true});let plays=0;h.video.play=()=>{plays++;return Promise.resolve()};
+ try{h.viewer.start('highlights');await tick();await tick();assert.deepEqual(h.calls,['c0']);assert.equal(h.created.length,0);assert.equal(plays,0);h.viewer.request('c0','play');await tick();await tick();assert.equal(h.created.length,1);assert.equal(plays,1)}finally{h.close()}
+});
+
+test('click-only video remembers each post position and reconnect does not start it',async()=>{
+ const h=setup(2,undefined,{prepareOnly:true,clickOnly:true,localPlaybackCurrent:()=>true});let plays=0;h.video.play=()=>{plays++;return Promise.resolve()};h.video.duration=30;h.video.currentTime=0;
+ try{h.viewer.request('c0','play');await tick();await tick();h.video.currentTime=8;h.viewer.request('c1','play');await tick();await tick();h.video.currentTime=4;h.viewer.request('c0','play');await tick();await tick();h.video.currentTime=0;h.video.dispatchEvent(new Event('loadedmetadata'));assert.equal(h.video.currentTime,8);const before=plays;h.viewer.suspend();h.viewer.reattach();await tick();await tick();assert.equal(plays,before)}finally{h.close()}
+});
+
+test('feed preparation continues while a post is paused and visits older available posts',async()=>{
+ const local=new Set(),h=setup(3,undefined,{prepareOnly:true,clickOnly:true,localPlaybackCurrent:()=>true,has:id=>local.has(id)});let plays=0;
+ h.video.play=()=>{plays++;return Promise.resolve()};h.download=async id=>{h.calls.push(id);local.add(id);return [Uint8Array.of(1)]};
+ try{
+  h.viewer.start('highlights');await tick();await tick();h.viewer.request('c0','play');await tick();await tick();const before=plays;
+  h.video.paused=true;h.video.dispatchEvent(new Event('pause'));h.viewer.observe();await tick();await tick();h.viewer.observe();await tick();await tick();
+  assert(local.has('c1')&&local.has('c2'));assert.equal(plays,before,'background preparation must not play another post');
+ }finally{h.close()}
+});
+
+test('a verified playing video stays mounted through ordinary suspension and never restarts on reattach',async()=>{
+ const h=setup(1,undefined,{prepareOnly:true,clickOnly:true,localPlaybackCurrent:()=>true,canContinueLocal:()=>true});let plays=0;h.video.paused=true;h.video.play=()=>{plays++;h.video.paused=false;return Promise.resolve()};
+ try{h.viewer.request('c0','play');await tick();await tick();const before=plays;assert.equal(h.created.length,1);h.viewer.suspend();assert.equal(h.revoked.length,0);h.viewer.reattach();await tick();assert.equal(plays,before);assert.equal(h.viewer.selection.clipId,'c0')}finally{h.close()}
+});
+
+test('pending video readiness is retired on reconnect and cannot start later',async()=>{
+ const events=[],h=setup(1,undefined,{prepareOnly:true,clickOnly:true,localPlaybackCurrent:()=>true,canContinueLocal:()=>false,programmeSelect(){},programmeReady:()=>events.push('ready')});
+ try{h.viewer.request('c0','play');await tick();await tick();h.viewer.suspend();h.viewer.reattach();h.video.dispatchEvent(new Event('canplay'));await tick();assert.deepEqual(events,[]);assert.equal(h.revoked.length,1)}finally{h.close()}
+});
+
+test('an oversized automatic feed video does not block a smaller eligible post',async()=>{
+ const policy={decide:()=>({allowed:true}),begin:()=>true,cancel(){},settle(){}},h=setup(2,policy,{prepareOnly:true,clickOnly:true});h.cards[1].totalBytes=4*1024*1024;
+ try{h.viewer.start('highlights');await tick();h.viewer.observe();await tick();await tick();assert.deepEqual(h.calls,['c0']);assert.equal(h.created.length,0)}finally{h.close()}
+});
+
+test('a failed automatic feed transfer permits an older available post to prepare',async()=>{
+ const policy={decide:()=>({allowed:true}),begin:()=>true,cancel(){},settle(){}},h=setup(2,policy,{prepareOnly:true,clickOnly:true});
+ h.download=async id=>{h.calls.push(id);if(id==='c1')throw Error('supplier unavailable');return [Uint8Array.of(1)]};
+ try{h.viewer.start('highlights');await tick();await tick();h.viewer.observe();await tick();await tick();assert.deepEqual(h.calls,['c1','c0']);assert.equal(h.created.length,0)}finally{h.close()}
+});
+
+test('manual Get prepares a video without selecting or starting playback',async()=>{
+ let plays=0,selections=0;const h=setup(1,undefined,{prepareOnly:true,clickOnly:true,programmeSelect:()=>{selections++}});h.video.play=()=>{plays++;return Promise.resolve()};
+ try{h.viewer.request('c0','get');await tick();await tick();assert.deepEqual(h.calls,['c0']);assert.equal(h.created.length,0);assert.equal(plays,0);assert.equal(selections,0)}finally{h.close()}
+});

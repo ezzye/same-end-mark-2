@@ -1,8 +1,8 @@
 # ADR 041: Protect live sound, then delayed video, then enrichment
 
-Status: accepted product direction; implementation and qualification are staged.
+Status: historical directions below are superseded by the accepted 13 November 2026 social-feed assignment; implementation and qualification remain staged.
 
-The current governing contract is [the 11 November implementation brief reconciliation](#governing-implementation-brief-11-november-2026) below. Earlier decisions and measurements remain historical evidence of their stated scope.
+The current governing contract is [the 13 November social-feed assignment](#governing-social-feed-assignment-13-november-2026) below, with its [acceptance contract](../verification/resilient-social-feed.md). The 11 November brief and earlier decisions and measurements remain historical evidence of their stated scope.
 
 ## Source and scope
 
@@ -411,3 +411,27 @@ GP-QUEUE, GP-EXTRAS, GP-DIRECTOR, GP-LIVE-VIDEO and GP-EVENT remain open. Next:
 qualify supplier/path freshness, first-piece and completion service, then
 matched request windows and funded cadence, while preserving this protected
 sound-and-clips journey. The whole product goal remains active.
+
+## Governing social-feed assignment: 13 November 2026
+
+The owner has now explicitly assigned the [resilient social-feed brief](../goals/2026-11-13-resilient-social-feed/same-end-mk2-social-feed-brief.txt) and [implementation goal](../goals/2026-11-13-resilient-social-feed/agent-goal.txt), published in PR #161 at `2998dfe7a58f01aabe47296b1327eff687bc8f84`. That assignment supersedes the earlier continuous-audio and automatic-playback completion requirements. The publication originally offered a proposed brief; the subsequent explicit owner assignment makes it the governing direction. Earlier decisions and results above remain historical evidence.
+
+Build an automatically populated private feed of finite posts, preferring useful affordable video with relevant text, then audio with relevant text, an image with relevant text and worthwhile text alone. Exact representations upgrade one moment without duplicate posts, focus theft or a playback start. Every playable post requires explicit Play. Join, scroll, arrival, upgrade, replay announcement, recovery, restore, rejoin and the end of another post remain silent. One audible owner, per-post positions, pause, mute, reading anchors and drafts remain authoritative.
+
+The [current acceptance contract](../verification/resilient-social-feed.md) and [matrix](../social-feed-acceptance-matrix.csv) retain all seven required acceptance groups, including two independently authorised sharers, durable recovery and real-content/device/network/owner acceptance. A first single-publisher implementation is only a milestone. No gate is closed by this contract update.
+
+| Existing ID | Current requirement in this version | Required evidence and state |
+| --- | --- | --- |
+| GP-AUDIO | Explicitly selected finite audio or a video's own sound; one audible owner; no continuous background soundtrack or automatic source return. Protect active playback and small control/text work. | Open: SF-02 and SF-07. Test explicit starts, switching, pause, mute and late callbacks; distinguish decode from hearing. |
+| GP-PLAYBACK | Only an explicit per-post Play authorises playback. All automatic collection, readiness, focus, upgrade, arrival, recovery and end triggers stay silent. Preserve per-post positions. | Open: SF-02 and SF-03; actual peer/browser trigger matrix and reopen observations. |
+| GP-RENDITION | Prefer the richest useful affordable ready representation and verified smaller variants; useful words or lighter media need not wait for video. | Open: SF-01 and SF-07; actual bytes, authentic variants, readiness, one-moment upgrades and useful completion. |
+| GP-QUEUE | Fair bounded preparation and eligible verified-progress recovery; an unfinished video cannot starve all other posts or publishers. | Open: SF-03 through SF-05 and SF-07; interruptions, holders, storage pressure, exact inventories and source/room limits. |
+| GP-TOP | Stable newest-received posts with separate event time; arrivals behind a new-posts control during reading/watching; upgrades retain active media and drafts. | Open: SF-02 and SF-06; actual narrow/desktop reading, playing, arrival and correction cases. |
+| GP-EXTRAS | Images and complete relevant source/AI text are first-class useful posts and representations, with truthful provenance and available-context fallback. | Open: SF-01, SF-04 and SF-06. Caption relevance, readable text, unavailable media and Open image actions require actual evidence. |
+| GP-DIRECTOR | Bounded automatic useful collection/editing; separate source/publication/arrival timing, retained authorship, honest late labels and evidence-scoped revised recaps. AI failure leaves deterministic posts. | Open: SF-01, SF-06 and SF-07. Actual delivered words, picture, sound and participant engagement require separate Editor/usability review. |
+| GP-LIVE-VIDEO | Removed from this version's completion gate. Continuous live video and synchronised audience playheads are optional historical capabilities. | Not required for this version; earlier results and unqualified profiles remain recorded, not converted into new feed acceptance. |
+| GP-EVENT | Resilient useful session and catch-up period with two authorised independent publishers and real retained copies, within declared access and resource limits. | Open: all SF groups, especially SF-03 through SF-07; physical devices, separate networks, actual content, human review and owner acceptance remain required. |
+
+Preserve browser-only peer media, signing, hashes, scoped authority, expiry, forwarding consent and finite storage. A tracker cannot reconstruct lost bytes. No HTTP programme-media origin, CDN, web seed or central fallback is authorised. Configured encrypted TURN remains separately identified and qualified. The existing AI boundary permits transcript text and metadata, not programme media or viewer chat. No TTS, public followers, engagement ranking or external platform integration is added to this core goal.
+
+The unmerged path-measurement candidate and the subsequent bounded diagnostic trial remain isolated historical work. Their short local journeys completed two sounding clips and a rejoin but failed a continuous-audio archive check. Those failures are retained privately; the observed missing supplier-handler entry does not establish the cause. No such candidate was deployed. Retain applicable transport findings for future post recovery; do not let the superseded uninterrupted-listening target determine the new implementation order.

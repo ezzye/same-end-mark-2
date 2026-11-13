@@ -565,3 +565,18 @@ test('a correction-split pending tail still receives its continuation across cha
  assert.deepEqual(prose,['The pass to the striker.','One two three four.']);
  assert.equal(f.container.children[1].dataset.entryType,'text');
 });
+
+test('social feed keeps one moment row while ready representations change without selecting playback',()=>{
+ globalThis.document={activeElement:null,createElement:tag=>new Node(tag)};
+ const container=new Node('ol'),announcement=new Node(),latest=new Node('button'),calls=[];
+ const parent={...clip('p'),caption:'A real caption',manifest:{sha256:'a'},issuedAtMs:1000,expiresAtMs:Date.now()+60000};
+ const asset=audioAsset('p'),still={clipId:'p',manifestSha256:'a',expiresAtMs:Date.now()+60000,issuedAtMs:1000,atMs:1500,width:640,height:360};
+ const state={available:1,local:false,busy:false,card:parent,poster:undefined},audio={parent,available:1,local:false,busy:false,selected:false};
+ const view=createTimelineView(container,announcement,latest,()=>state,(id,action)=>calls.push([id,action]),undefined,undefined,undefined,undefined,undefined,undefined,undefined,{audioState:()=>audio,playAudio:id=>calls.push([id,'audio'])});
+ const m=createRoomTimeline();m.addClip(parent);m.addAudio(asset);m.addImage(still);const items=()=>m.reconcile([],[parent],[],[],[],[],[still],[asset]);
+ view.setSocialFeed(true);view.render(items());const row=container.children[0];assert.equal(container.children.length,1);assert.equal(row.dataset.postFormat,'text');
+ state.poster={url:'blob:image',width:640,height:360};const image=find(row,n=>n.tag==='img');image.complete=true;image.naturalWidth=640;view.render(items());assert.equal(container.children[0],row);assert.equal(row.dataset.postFormat,'image');
+ audio.local=true;view.render(items());assert.equal(row.dataset.postFormat,'audio');const audioButton=action(row,'listen');audioButton.click();assert.deepEqual(calls,[['p','audio']]);
+ audio.selected=true;state.local=true;view.render(items());assert.equal(row.dataset.postFormat,'audio');assert.equal(container.children[0],row);assert.deepEqual(calls,[['p','audio']]);
+ audio.selected=false;view.render(items());assert.equal(row.dataset.postFormat,'video');assert.equal(container.children.length,1);assert.deepEqual(calls,[['p','audio']]);
+});

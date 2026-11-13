@@ -1,0 +1,257 @@
+// Run ONLY from apps/family-pilot, after rebuilding dist/app.js from frozen source.
+// PILOT_BROWSER=/absolute/chrome PILOT_VERSION=x.y.z.w PILOT_REPORT=/private/new/report.json
+// PILOT_FFMPEG=/absolute/ffmpeg PILOT_FFPROBE=/absolute/ffprobe node checks/social-feed-browser.mjs
+// This is one local publisher and one viewer, never release qualification.
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {readFile,writeFile,readdir,lstat,realpath,unlink} from 'node:fs/promises';
+import {dirname,resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {build} from 'esbuild';
+import {launchResourceBrowser} from './owned-resource-browser.mjs';
+import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
+import {readBrowserRenditionCode,allowedRenditionCodeRequest} from './rendition-browser-assets.mjs';
+import {PAGE_ASSETS} from '../photo-assets.mjs';
+import {installSocialFeedObserver,observation,passiveCheckpoint,requirePost,playPost,openImage,decodedAudioEvidence} from './social-feed-journey-observer.mjs';
+
+const {PILOT_BROWSER:chrome,PILOT_VERSION:version,PILOT_REPORT:report,PILOT_FFMPEG:ffmpeg,PILOT_FFPROBE:ffprobe}=process.env;
+assert(chrome?.startsWith('/')&&/^\d+(?:\.\d+){3}$/.test(version||'')&&report?.startsWith('/')&&resolve(report)===report&&ffmpeg?.startsWith('/')&&ffprobe?.startsWith('/'),'absolute browser, report, ffmpeg, ffprobe and exact version required');
+const dir=dirname(report),st=await lstat(dir);
+assert(st.isDirectory()&&!st.isSymbolicLink()&&st.uid===process.getuid()&&(st.mode&0o777)===0o700&&await realpath(dir)===dir,'report directory must be owned, real and mode 0700');
+assert.equal(await lstat(report).catch(e=>e.code==='ENOENT'?null:Promise.reject(e)),null,'report already exists');
+const hash=b=>createHash('sha256').update(b).digest('hex'),run=promisify(execFile);
+const fixturePaths=['.source.mp4','.source.m4a','.source.jpg'].map(x=>report+x);
+for(const p of fixturePaths)assert.equal(await lstat(p).catch(e=>e.code==='ENOENT'?null:Promise.reject(e)),null,'fixture path already exists');
+const profile={durationSeconds:30,video:'ffmpeg testsrc2 320x180 15fps, H.264 and 440Hz AAC',audio:'440Hz AAC audio-only',image:'JPEG extracted from source at 2 seconds',stagedPosts:5,network:'one Mac, loopback only, two contexts',elapsedLimitMs:360000,storage:'application temporary storage default',audibility:'native decoded bytes; no human hearing claim',representations:'real signed parent, audio and still; receiver auto video preparation disabled for staging'};
+const result={schema:'same-end-social-feed-two-peer/1',profile,passed:false,checks:{},evidence:{},diagnostics:[],failure:null,cleanup:null,limits:['one publisher only; two authorised simultaneous sharers not tested','no physical device, separate network, WAN, TURN or full-event claim','generated fixture captions supplied by test; ASR, AI and actual football editorial quality not assessed','same-context close/rejoin does not establish durable partial transfer or general draft persistence']};
+let server,owned,coordinatorFixture,contexts=[],pages=[],timer,expired=false,stage='setup',host,viewer,inputsBefore,inputsAfter,paths=[];
+const begin=Date.now(),deadline=begin+profile.elapsedLimitMs;
+const remaining=()=>Math.max(1,deadline-Date.now());
+const bounded=(p,ms=30000)=>{let t;return Promise.race([p,new Promise((_,reject)=>{t=setTimeout(()=>reject(Error('bounded timeout')),Math.min(ms,remaining()))})]).finally(()=>clearTimeout(t))};
+const cleanupBounded=(p,ms)=>{let t;return Promise.race([p,new Promise((_,reject)=>{t=setTimeout(()=>reject(Error('cleanup timeout')),ms)})]).finally(()=>clearTimeout(t))};
+const wait=(p,fn,arg,ms=30000)=>{assert(fn.constructor.name!=='AsyncFunction');return p.waitForFunction(fn,arg,{timeout:Math.min(ms,remaining()),polling:200})};
+const ready=p=>wait(p,()=>document.querySelector('#chat-status')?.textContent.startsWith('1 chat connection')&&!document.querySelector('#chat-send')?.disabled,undefined,40000);
+const walk=async dir=>(await readdir(dir,{recursive:true,withFileTypes:true})).filter(e=>e.isFile()).map(e=>resolve(e.parentPath||e.path,e.name));
+const inputs=async()=>Object.fromEntries(await Promise.all(paths.map(async p=>[p,hash(await readFile(p))])));
+const mark=(key,value=true)=>{result.checks[key]=value};
+const limited=(list,value)=>{if(list.length<50)list.push(value);else if(!list.some(x=>x.type==='overflow'))list.push({type:'overflow'})};
+function observeRequests(p,base,renditionCode){
+ p.on('pageerror',e=>limited(result.diagnostics,{type:'pageerror',name:['Error','TypeError','ReferenceError','RangeError','DOMException'].includes(e?.name)?e.name:'Other'}));
+ p.on('request',r=>{try{if(allowedRenditionCodeRequest(renditionCode,new URL(base).origin,r.url(),r.method(),r.postData()))return;const u=new URL(r.url());if(!['http:','https:'].includes(u.protocol))return;const directory=u.pathname==='/api/directory'&&['GET','POST'].includes(r.method());if(u.origin!==new URL(base).origin||u.search||(!directory&&!['/','/app.js','/api/config','/api/rooms','/api/socket-ticket',...Object.keys(PAGE_ASSETS)].includes(u.pathname)))limited(result.diagnostics,{type:'http',category:u.origin!==new URL(base).origin?'external':u.pathname.startsWith('/api/')?'other-api':'other',query:!!u.search})}catch{limited(result.diagnostics,{type:'http-parse'})}});
+}
+const captions={text:'Generated test pattern: this is the complete text-only fallback for a synthetic moment.',image:'Generated test pattern: a still frame from the moving synthetic picture.',audio:'Generated test pattern: a 440 Hz tone accompanies the moving picture.',video:'Generated test pattern: moving colours and a 440 Hz tone play together.',switchAudio:'Generated test pattern: another tone post checks switching and listening position.'};
+const privateReceipt=card=>({clipId:card.clipId,caption:card.caption,manifestSha256:card.manifest.sha256,manifestInfoHash:card.manifest.infoHash,objectCount:card.objectCount,totalBytes:card.totalBytes,durationMs:card.durationMs,issuedAtMs:card.issuedAtMs});
+async function actualPost(host,viewer,objects,caption){
+ const card=await host.evaluate(async({objects,caption})=>{
+  const t=window.sameEndPilotTest;
+  if(typeof t?.publishFixtureClip!=='function'||typeof t?.publishFixtureAsset!=='function')throw Error('MISSING_SIGNED_FIXTURE_API');
+  return t.publishFixtureClip(objects.map(o=>({...o,bytes:Uint8Array.from(o.bytes)})),30000,caption);
+ },{objects,caption});
+ assert(card?.clipId&&card?.signature&&card?.manifest?.sha256,'signed parent receipt required');
+ (result.evidence.receipts??=[]).push(privateReceipt(card));
+ await wait(viewer,id=>window.__socialWire?.cards.some(c=>c.type==='clip-card'&&c.clipId===id),card.clipId,45000);
+ return card;
+}
+async function asset(host,viewer,card,kind,bytes){
+ const value=await host.evaluate(async({id,kind,bytes})=>window.sameEndPilotTest.publishFixtureAsset(id,kind,kind==='audio'?{bytes:Uint8Array.from(bytes),durationMs:30000}:{bytes:Uint8Array.from(bytes),width:320,height:180,atMs:2000}),{id:card.clipId,kind,bytes:[...bytes]});
+ assert(value?.signature&&value?.clipId===card.clipId&&value?.manifestSha256===card.manifest.sha256,'signed asset and exact parent required');
+ const descriptor=kind==='audio'?value.audioDescriptor:value.imageDescriptor;(result.evidence.assetReceipts??=[]).push({kind,clipId:value.clipId,sha256:descriptor.sha256,infoHash:descriptor.infoHash,bytes:descriptor.lengthBytes});
+ await wait(viewer,({id,kind})=>window.__socialWire?.cards.some(c=>c.clipId===id&&c.type===(kind==='audio'?'clip-audio-asset-card':'clip-still-card')),{id:card.clipId,kind},45000);
+ return value;
+}
+async function prepareVideo(page,id){
+ const rows=page.locator('li[data-entry-type="clip"]');let row;
+ for(let i=0;i<await rows.count();i++)if(await rows.nth(i).getAttribute('data-clip-id')===id)row=rows.nth(i);
+ assert(row,'parent missing for video preparation');await row.locator('details > summary').click();
+ const get=row.locator('[data-action="get"]');await get.waitFor({state:'visible'});await wait(page,id=>{const r=[...document.querySelectorAll('li[data-entry-type="clip"]')].find(x=>x.dataset.clipId===id);return r?.querySelector('[data-action="get"]')?.getAttribute('aria-disabled')==='false'},id,30000);
+ await get.click();
+}
+async function inspectPlayingBlob(page,kind){
+ return page.evaluate(async kind=>{
+  const id=kind==='video'?'clip-player':'clip-audio-player',e=document.getElementById(id),item=window.__socialWire.blobs.find(x=>x.url===e?.src);
+  if(!item)throw Error('selected media Blob missing');return window.__socialInspect(item.blob);
+ },kind);
+}
+async function pause(page,kind){
+ const media=kind==='video'?'clip-player':'clip-audio-player',button=kind==='video'?'watch-pause-current':'audio-pause-current';
+ await page.locator('#'+button).click();await wait(page,id=>document.getElementById(id)?.paused,media,10000);
+ const first=await observation(page);await page.waitForTimeout(700);const second=await observation(page);
+ const a=first.media.find(x=>x.id===media),b=second.media.find(x=>x.id===media);assert(Math.abs(b.time-a.time)<.15,'paused position advanced');return {first,second};
+}
+async function resume(page,kind,id){
+ const media=kind==='video'?'clip-player':'clip-audio-player',button=kind==='video'?'watch-resume':'audio-resume',before=await observation(page),prior=before.media.find(x=>x.id===media)?.time;
+ await page.locator('#'+button).click();await wait(page,({media,id,prior})=>{const e=document.getElementById(media);return e&&!e.paused&&e.currentTime>=prior&&e.closest('li[data-clip-id]')?.dataset.clipId===id},{media,id,prior},20000);
+ const after=await observation(page);assert(after.observer.clicks.slice(before.observer.clicks.length).some(x=>x.id===button&&x.post===id),'trusted resume belongs to selected post');return {before,after};
+}
+try{
+ stage='freeze-inputs';
+ const renditionCode=await readBrowserRenditionCode();
+ paths=[...new Set([...(await Promise.all(['src','dist','infra','assets','node_modules'].map(walk))).flat(),...(await readdir('.')).filter(x=>/\.(mjs|mts|json)$/.test(x)).map(x=>resolve(x)),...OWNED_RESOURCE_INPUTS.map(x=>resolve(x)),...renditionCode.inputPaths.map(x=>resolve(x)),resolve('index.html'),resolve('checks/social-feed-browser.mjs'),resolve('checks/social-feed-journey-observer.mjs'),resolve('checks/rendition-browser-assets.mjs'),await realpath(chrome),await realpath(ffmpeg),await realpath(ffprobe),await realpath(process.execPath)])].sort();
+ inputsBefore=await bounded(inputs(),30000);result.inputCount=paths.length;
+ const notices=await Promise.all(['@noble/curves','@noble/hashes'].map(async name=>{const license=await readFile(resolve('node_modules',name,'LICENSE'),'utf8');assert(!license.includes('*/'));return `/*!\n${name}\n${license}\n*/`}));
+ const rebuilt=await build({entryPoints:['src/app.ts'],bundle:true,platform:'browser',format:'iife',write:false,target:['chrome120','safari17'],sourcemap:false,banner:{js:notices.join('\n')}});
+ assert.equal(hash(rebuilt.outputFiles[0].contents),hash(await readFile('dist/app.js')),'served application bundle must match frozen source');mark('servedBundleMatchesSource');
+ stage='generate-fixture';
+ const [movie,audio,image]=fixturePaths;
+ await bounded(run(ffmpeg,['-hide_banner','-loglevel','error','-f','lavfi','-i','testsrc2=size=320x180:rate=15','-f','lavfi','-i','sine=frequency=440:sample_rate=48000','-t','30','-c:v','libx264','-profile:v','baseline','-level:v','3.0','-pix_fmt','yuv420p','-g','450','-keyint_min','450','-sc_threshold','0','-bf','0','-c:a','aac','-b:a','64k','-movflags','empty_moov+default_base_moof+frag_keyframe','-n',movie],{timeout:45000,maxBuffer:1024*1024}),50000);
+ await bounded(run(ffmpeg,['-hide_banner','-loglevel','error','-f','lavfi','-i','sine=frequency=440:sample_rate=48000','-t','30','-c:a','aac','-b:a','64k','-movflags','+faststart','-n',audio],{timeout:45000,maxBuffer:1024*1024}),50000);
+ await bounded(run(ffmpeg,['-hide_banner','-loglevel','error','-ss','2','-i',movie,'-frames:v','1','-q:v','4','-n',image],{timeout:30000,maxBuffer:1024*1024}),35000);
+ const [movieBytes,audioBytes,imageBytes]=await Promise.all(fixturePaths.map(p=>readFile(p)));
+ const probe=async p=>JSON.parse((await run(ffprobe,['-v','error','-show_entries','stream=codec_name,codec_type,width,height,sample_rate,channels:format=duration','-of','json',p],{timeout:10000,maxBuffer:1024*1024})).stdout);
+ const [videoInfo,audioInfo,imageInfo]=await Promise.all(fixturePaths.map(probe));
+ assert(videoInfo.streams.some(s=>s.codec_type==='video'&&s.codec_name==='h264'&&s.width===320&&s.height===180)&&videoInfo.streams.some(s=>s.codec_type==='audio'&&s.codec_name==='aac'),'source H.264 and AAC required');
+ assert(audioInfo.streams.length===1&&audioInfo.streams[0].codec_name==='aac'&&imageInfo.streams.some(s=>s.codec_name==='mjpeg'&&s.width===320&&s.height===180),'AAC-only and JPEG fixture required');
+ assert(imageBytes.length<=48*1024&&audioBytes.length<=1024*1024&&movieBytes.length<=4*1024*1024,'fixture exceeds declared bounds');
+ const boxes=[];for(let at=0;at<movieBytes.length;){const size=movieBytes.readUInt32BE(at),type=movieBytes.toString('ascii',at+4,at+8);assert(size>=8&&at+size<=movieBytes.length,'invalid MP4 box');boxes.push({type,bytes:movieBytes.subarray(at,at+size)});at+=size}
+ const heads=boxes.filter(x=>x.type==='ftyp'||x.type==='moov'),frags=[];for(let i=0;i<boxes.length;i++)if(boxes[i].type==='moof'){assert.equal(boxes[i+1]?.type,'mdat');frags.push(Buffer.concat([boxes[i].bytes,boxes[++i].bytes]))}
+ assert.equal(heads.length,2);assert.equal(frags.length,1,'one thirty-second fragmented source expected');
+ const init=Buffer.concat(heads.map(x=>x.bytes)),avcc=init.indexOf(Buffer.from('avcC'));assert(avcc>0&&init[avcc+4]===1,'H.264 configuration missing');
+ const avc=init.subarray(avcc+5,avcc+8).toString('hex'),mime=`video/mp4; codecs="avc1.${avc}, mp4a.40.2"`,sourcePlayable=Buffer.concat([init,...frags]);
+ const inputObjects=[{kind:'init',track:'muxed',sequence:0,mediaStartMs:0,durationMs:0,mime,codecConfigId:'r72-generated',bytes:[...init]},...frags.map((b,i)=>({kind:'media',track:'muxed',sequence:i+1,mediaStartMs:0,durationMs:30000,mime,codecConfigId:'r72-generated',bytes:[...b]}))];
+ result.evidence.sourceAssets={movie:{sha256:hash(movieBytes),playableSha256:hash(sourcePlayable),bytes:movieBytes.length,streams:videoInfo.streams,duration:videoInfo.format.duration,mime},audio:{sha256:hash(audioBytes),bytes:audioBytes.length,streams:audioInfo.streams,duration:audioInfo.format.duration},image:{sha256:hash(imageBytes),bytes:imageBytes.length,streams:imageInfo.streams,sourceTimeSeconds:2},captions};
+ stage='prepare-inspector';
+ const inspector=await build({stdin:{contents:`
+import {Input,BlobSource,MP4} from 'mediabunny';
+import {validateClipCard,validateClipManifest} from './src/clip-contract';
+import {validateClipAudioAssetCard} from './src/clip-audio-asset-contract';
+import {validateClipStillCard} from './src/clip-still-contract';
+import {verifyObjectBytes} from './src/object-integrity';
+window.__socialInspect=async blob=>{const input=new Input({source:new BlobSource(blob),formats:[MP4]});try{const video=await input.getVideoTracks(),audio=await input.getAudioTracks();const data=await blob.arrayBuffer();return {videoCount:video.length,audioCount:audio.length,videoCodec:video.length===1?await video[0].getCodecParameterString():null,audioCodec:audio.length===1?await audio[0].getCodecParameterString():null,bytes:blob.size,sha256:[...new Uint8Array(await crypto.subtle.digest('SHA-256',data))].map(x=>x.toString(16).padStart(2,'0')).join('')}}finally{input.dispose()}};
+window.__socialValidateCards=(parent,audio,image)=>{validateClipCard(parent,parent.roomId,parent.sourceKey);if(audio)validateClipAudioAssetCard(audio,parent.roomId,parent.sourceKey,parent);if(image)validateClipStillCard(image,parent.roomId,parent.sourceKey,parent);return true};
+window.__socialDiskProof=async parent=>{
+ const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('same-end-temporary-clips-v1');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)}),ns=JSON.stringify([parent.roomId,parent.sourceKey]);
+ const request=r=>new Promise((resolve,reject)=>{r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)}),done=tx=>new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onerror=tx.onabort=()=>reject(tx.error)});
+ try{const tx=db.transaction(['clips-v2','parts-v2'],'readonly'),complete=done(tx),headerP=request(tx.objectStore('clips-v2').get([ns,parent.clipId])),partP=request(tx.objectStore('parts-v2').get([ns,parent.clipId,0]));const [header,part]=await Promise.all([headerP,partP]);await complete;if(!header||!part||header.card.signature!==parent.signature||JSON.stringify(part.descriptor)!==JSON.stringify(parent.manifest))throw Error('Verified disk manifest absent');validateClipCard(header.card,parent.roomId,parent.sourceKey);const bytes=new Uint8Array(await part.data.arrayBuffer());if(!await verifyObjectBytes(bytes,parent.manifest))throw Error('Manifest integrity failed');const m=validateClipManifest(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes)),parent);const t=db.transaction(['clips-v2','parts-v2'],'readonly'),finished=done(t),jobs=m.objects.map((_,i)=>request(t.objectStore('parts-v2').get([ns,parent.clipId,i+1]))),rows=await Promise.all(jobs);await finished;for(let i=0;i<rows.length;i++){const row=rows[i],d=m.objects[i];if(!row||JSON.stringify(row.descriptor)!==JSON.stringify(d)||!await verifyObjectBytes(new Uint8Array(await row.data.arrayBuffer()),d))throw Error('Part integrity failed')}return {valid:true,mime:m.objects[0].mime,objects:m.objects.length,hashes:m.objects.map(x=>x.infoHash)}}finally{db.close()}
+};`,resolveDir:process.cwd(),sourcefile:'social-feed-inspector.ts',loader:'ts'},bundle:true,platform:'browser',format:'iife',write:false});
+ const inspectorScript=Buffer.from(inspector.outputFiles[0].contents).toString();result.evidence.inspectorSha256=hash(inspectorScript);
+ stage='local-coordinator';
+ const original=await readFile('server.mjs','utf8'),needle='const roomId=encode(16),hostToken=',memberNeedle='member={id:encode(12),role,';
+ assert.equal(original.split(needle).length,2);assert.equal(original.split(memberNeedle).length,2);
+ let coordinator=original.replace(needle,"const roomId='0-'+encode(16),hostToken=").replace(memberNeedle,"member={id:role==='host'?'AAAAAAAAAAAAAAAA':'ZZZZZZZZZZZZZZZZ',role,").replaceAll('import.meta.url',JSON.stringify(pathToFileURL(resolve('server.mjs')).href));
+ coordinator=coordinator.replace(/(from\s*['"])(\.\/[^'"]+)(['"])/g,(_m,a,p,b)=>a+pathToFileURL(resolve(p)).href+b).replace("from 'ws'","from '"+import.meta.resolve('ws')+"'");
+ const coordinatorPath=report+'.coordinator.mjs';await writeFile(coordinatorPath,coordinator,{flag:'wx',mode:0o600});coordinatorFixture=coordinatorPath;
+ const {createControlServer}=await import(pathToFileURL(coordinatorFixture).href);server=createControlServer({testMode:true,maxPeers:8,iceServers:[],commentaryGenerate:async()=>{throw Error('provider disabled')}});
+ await bounded(new Promise((ok,no)=>{server.server.once('error',no);server.server.listen(0,'127.0.0.1',ok)}));const base=`http://127.0.0.1:${server.server.address().port}/`;
+ result.evidence.coordinator={kind:'local test coordinator with AWS-shaped room id and deterministic test peer order',sourceSha256:hash(original)};
+ stage='launch';owned=await launchResourceBrowser({executablePath:chrome,version,label:'social-feed-two-peer',autoplayPolicy:'document-user-activation-required',args:['--allow-loopback-in-peer-connection','--disable-features=WebRtcHideLocalIpsWithMdns','--auto-select-tab-capture-source-by-title=Same End R72 generated canvas and tone']});
+ timer=setTimeout(()=>{expired=true;void owned.close().catch(()=>{})},remaining());
+ async function context(isViewer){
+  const c=await owned.browser.newContext(isViewer?{viewport:{width:390,height:844},isMobile:true,hasTouch:true}:{viewport:{width:1280,height:900}});contexts.push(c);
+  if(isViewer){await installSocialFeedObserver(c);await c.addInitScript(()=>{
+   const wire=window.__socialWire={cards:[],requests:[],blobs:[],sockets:[],overflow:false};
+   const add=(a,x)=>{if(a.length<512)a.push(x);else wire.overflow=true};
+   const pc=RTCPeerConnection,send=RTCDataChannel.prototype.send;
+   const attach=ch=>ch.addEventListener('message',event=>{if(typeof event.data!=='string')return;try{const m=JSON.parse(event.data);if(['clip-card','clip-audio-asset-card','clip-still-card'].includes(m.type))add(wire.cards,m)}catch{}});
+   RTCDataChannel.prototype.send=function(data){if(typeof data==='string')try{const m=JSON.parse(data);if((m.op==='META_REQ'||m.op==='OPEN')&&m.hash)add(wire.requests,{op:m.op,hash:m.hash})}catch{}return Reflect.apply(send,this,[data])};
+   window.RTCPeerConnection=new Proxy(pc,{construct(target,args,newTarget){const x=Reflect.construct(target,args,newTarget),create=x.createDataChannel.bind(x);x.createDataChannel=(...args)=>{const ch=create(...args);attach(ch);return ch};x.addEventListener('datachannel',e=>attach(e.channel));return x}});
+   const ws=WebSocket;window.WebSocket=new Proxy(ws,{construct(target,args,newTarget){const x=Reflect.construct(target,args,newTarget);add(wire.sockets,x);return x}});
+   const create=URL.createObjectURL.bind(URL);URL.createObjectURL=x=>{const url=create(x);if(x instanceof Blob)add(wire.blobs,{url,blob:x});return url};
+  });}
+  await c.addInitScript(({isViewer})=>{if(navigator.mediaDevices){navigator.mediaDevices.getUserMedia=async()=>{throw Error('microphone disabled for generated fixture')};if(!isViewer){const native=navigator.mediaDevices.getDisplayMedia.bind(navigator.mediaDevices);navigator.mediaDevices.getDisplayMedia=async options=>{const stream=await native(options);window.__socialCapture={video:stream.getVideoTracks().length,audio:stream.getAudioTracks().length,suppression:options?.audio?.suppressLocalAudioPlayback===true};return stream}}}},{isViewer});
+  const p=await c.newPage();pages.push(p);observeRequests(p,base,renditionCode);return {c,p};
+ }
+ const hc=await context(false),vc=await context(true);host=hc.p;viewer=vc.p;
+ stage='room';await host.goto(base,{waitUntil:'load'});await wait(host,()=>!document.querySelector('#start-chat')?.disabled);await host.click('#start-chat');await wait(host,()=>!!document.querySelector('#invite-output')?.value,undefined,30000);const invite=await host.locator('#invite-output').inputValue();
+ assert(/^0-[A-Za-z0-9_-]{22}$/.test(new URLSearchParams(new URL(invite).hash.slice(1)).get('room')||''),'AWS-shaped room required');
+ await viewer.goto(base,{waitUntil:'load'});await wait(viewer,()=>!document.querySelector('#join')?.disabled);
+ // This is an input preference, before join; it does not fake post or media readiness.
+ await viewer.evaluate(()=>{document.querySelector('#join-video-auto').checked=false});await viewer.fill('#invite-input',invite);
+ const joinEvidence=await passiveCheckpoint(viewer,'join',async()=>{await viewer.click('#join');await Promise.all([ready(host),ready(viewer)])},1200);mark('joinNoAutoplay');
+ await viewer.addScriptTag({content:inspectorScript});
+ assert.equal(await viewer.locator('#stream-video-auto').isChecked(),false,'staged video preparation preference');
+ assert.equal(await viewer.locator('#clip-pictures-auto').isChecked(),true,'picture preparation required');
+ assert(await host.evaluate(()=>typeof window.sameEndPilotTest?.publishFixtureClip==='function'&&typeof window.sameEndPilotTest?.publishFixtureAsset==='function'),'MISSING_SIGNED_FIXTURE_API');
+ // Controllers are normally enabled by screen capture. The fixture publishes source assets directly and never starts capture or an external provider.
+ mark('normalRoomWithTwoPeers');result.evidence.join={calls:joinEvidence.after.observer.calls.length};
+ stage='text-fallback';let textCard;
+ await passiveCheckpoint(viewer,'text arrival',async()=>{textCard=await actualPost(host,viewer,inputObjects,captions.text);await requirePost(viewer,textCard.clipId,'text',captions.text)},1000);mark('textFallbackAndNoArrivalPlay');
+ stage='image-post';let imageCard,imageAsset;
+ await passiveCheckpoint(viewer,'image arrival',async()=>{imageCard=await actualPost(host,viewer,inputObjects,captions.image);await requirePost(viewer,imageCard.clipId,'text',captions.image);imageAsset=await asset(host,viewer,imageCard,'image',imageBytes);await requirePost(viewer,imageCard.clipId,'image',captions.image);await wait(viewer,id=>{const r=[...document.querySelectorAll('li[data-entry-type="clip"]')].find(e=>e.dataset.clipId===id),img=r?.querySelector('img');return img?.complete&&img.naturalWidth>0},imageCard.clipId,45000)},1000);
+ await openImage(viewer,imageCard.clipId);
+ const imageProof=await viewer.evaluate(async id=>{const row=[...document.querySelectorAll('li[data-entry-type=clip]')].find(e=>e.dataset.clipId===id),url=row?.querySelector('img')?.src,item=window.__socialWire.blobs.find(x=>x.url===url);if(!item)throw Error('Loaded image blob unavailable');const data=await item.blob.arrayBuffer();return [...new Uint8Array(await crypto.subtle.digest('SHA-256',data))].map(x=>x.toString(16).padStart(2,'0')).join('')},imageCard.clipId);assert.equal(imageProof,imageAsset.imageDescriptor.sha256);assert.equal(imageProof,hash(imageBytes));mark('imageWithTextOpenAndNoAutoplay');
+ stage='audio-post';let audioCard,audioAsset;
+ await passiveCheckpoint(viewer,'audio arrival',async()=>{audioCard=await actualPost(host,viewer,inputObjects,captions.audio);await requirePost(viewer,audioCard.clipId,'text',captions.audio);audioAsset=await asset(host,viewer,audioCard,'audio',audioBytes);await requirePost(viewer,audioCard.clipId,'audio',captions.audio)},1000);mark('audioWithTextAndNoArrivalPlay');
+ await viewer.evaluate(({parent,audio,image})=>{window.__socialValidateCards(parent,audio,null);window.__socialValidateCards(image.parent,null,image.asset)}, {parent:audioCard,audio:audioAsset,image:{parent:imageCard,asset:imageAsset}});
+ const audioPlay=await playPost(viewer,audioCard.clipId,'audio');
+ const audioDecode=decodedAudioEvidence(audioPlay.before,audioPlay.after,'clip-audio-player');assert(audioDecode.qualified,'AAC native decoded-byte counter unavailable');
+ const audioBlob=await inspectPlayingBlob(viewer,'audio');assert.equal(audioBlob.audioCount,1);assert.equal(audioBlob.videoCount,0);assert.match(audioBlob.audioCodec,/^mp4a\.40\.2/);assert.equal(audioBlob.sha256,hash(audioBytes),'played audio must match signed fixture bytes');
+ assert.equal(audioAsset.audioDescriptor.sha256,audioBlob.sha256);mark('trustedAudioWithValidatedAacAndNativeDecode');
+ result.evidence.audio={receipt:{clipId:audioCard.clipId,sha256:audioAsset.audioDescriptor.sha256,infoHash:audioAsset.audioDescriptor.infoHash},blob:audioBlob,decode:audioDecode};
+ stage='mute-pause-resume';
+ const beforeMute=await observation(viewer);await viewer.click('#audio-sound');const muted=await observation(viewer);assert.notEqual(muted.media.find(x=>x.id==='clip-audio-player').muted,beforeMute.media.find(x=>x.id==='clip-audio-player').muted,'trusted mute must change selected audio');await viewer.click('#audio-sound');const unmuted=await observation(viewer);assert.equal(unmuted.media.find(x=>x.id==='clip-audio-player').muted,beforeMute.media.find(x=>x.id==='clip-audio-player').muted,'trusted unmute must restore');
+ const audioPause=await pause(viewer,'audio');await resume(viewer,'audio',audioCard.clipId);mark('audioPauseMuteAndResume');
+ stage='upgrade-selected-audio';
+ const upgrade=await passiveCheckpoint(viewer,'richer video arrival while audio selected',async()=>{await prepareVideo(viewer,audioCard.clipId);await wait(viewer,id=>window.sameEndPilotTest?.sharedLinkState()?.clipRoom?.cards?.some(c=>c.clipId===id&&(c.memory?.complete||c.disk?.indexed)),audioCard.clipId,60000)},800);
+ const selectedAfter=upgrade.after.media.find(x=>x.id==='clip-audio-player');assert(selectedAfter?.post===audioCard.clipId&&!selectedAfter.paused,'selected audio must survive richer video arrival');assert.equal(upgrade.after.posts.filter(x=>x.id===audioCard.clipId).length,1,'upgrade must remain one post');assert.equal(upgrade.after.posts.find(x=>x.id===audioCard.clipId)?.format,'audio','selected lower representation must remain displayed');mark('upgradePreservesSelectedAudio');
+ stage='second-audio-for-switching';let switchCard,switchAsset;
+ await passiveCheckpoint(viewer,'second audio arrival',async()=>{switchCard=await actualPost(host,viewer,inputObjects,captions.switchAudio);switchAsset=await asset(host,viewer,switchCard,'audio',audioBytes);await requirePost(viewer,switchCard.clipId,'audio',captions.switchAudio)},700);
+ await viewer.evaluate(({parent,audio})=>window.__socialValidateCards(parent,audio,null),{parent:switchCard,audio:switchAsset});
+ await playPost(viewer,switchCard.clipId,'audio');
+ stage='reader-draft-and-video-arrival';
+ await viewer.fill('#chat-text','Draft kept while another post arrives');
+ await viewer.locator('li[data-entry-type="clip"]').last().scrollIntoViewIfNeeded();await viewer.mouse.wheel(0,-250);
+ const anchorBefore=await viewer.evaluate(id=>{const e=[...document.querySelectorAll('li[data-entry-type="clip"]')].find(x=>x.dataset.clipId===id);return e?.getBoundingClientRect().top},textCard.clipId);
+ let videoCard;const arrival=await passiveCheckpoint(viewer,'video parent arrival while reading',async()=>{videoCard=await actualPost(host,viewer,inputObjects,captions.video);await requirePost(viewer,videoCard.clipId,'text',captions.video)},800);
+ assert.equal(arrival.after.draft,'Draft kept while another post arrives');
+ const anchorAfter=await viewer.evaluate(id=>{const e=[...document.querySelectorAll('li[data-entry-type="clip"]')].find(x=>x.dataset.clipId===id);return e?.getBoundingClientRect().top},textCard.clipId);
+ assert(Number.isFinite(anchorBefore)&&Number.isFinite(anchorAfter)&&Math.abs(anchorAfter-anchorBefore)<=24,'new post must preserve reading anchor');
+ assert(await viewer.locator('#timeline-latest').isVisible(),'new posts control must be visible while reading earlier items');
+ const latest=await passiveCheckpoint(viewer,'back to latest',async()=>{await viewer.click('#timeline-latest')},700);assert.equal(latest.after.draft,'Draft kept while another post arrives','draft must survive back to latest');assert(latest.after.scrollY<latest.before.scrollY,'back to latest must move toward newer posts');mark('draftAnchorAndNewPostsControl');
+ const savedImage=arrival.after.posts.find(x=>x.id===imageCard.clipId);assert(savedImage?.imageLoaded&&savedImage.expanded,'loaded open image retained across arrival');mark('loadedImageRetained');
+ await passiveCheckpoint(viewer,'prepare video',async()=>{await prepareVideo(viewer,videoCard.clipId);await requirePost(viewer,videoCard.clipId,'video',captions.video,60000)},800);mark('videoWithTextAndNoPreparationPlay');
+ // Get is a preparation gesture, not permission to play. Only this post's Play grants intent.
+ stage='video-switch';const audioPosition=(await observation(viewer)).media.find(x=>x.id==='clip-audio-player').time;
+ const videoPlay=await playPost(viewer,videoCard.clipId,'video');const videoDecode=decodedAudioEvidence(videoPlay.before,videoPlay.after,'clip-player');assert(videoDecode.qualified,'video native decoded-audio counter unavailable');
+ const videoBlob=await inspectPlayingBlob(viewer,'video');assert.equal(videoBlob.videoCount,1);assert.equal(videoBlob.audioCount,1);assert.match(videoBlob.videoCodec,/^avc1\./);assert.match(videoBlob.audioCodec,/^mp4a\.40\.2/);assert.equal(videoBlob.sha256,hash(sourcePlayable),'played video must match source objects');
+ const videoProof=await viewer.evaluate(parent=>window.__socialDiskProof(parent),videoCard);assert(videoProof.valid&&videoProof.mime===mime&&videoProof.mime.includes('mp4a.40.2'),'validated received manifest must advertise AAC');
+ const videoWire=await viewer.evaluate(()=>({requests:window.__socialWire.requests,overflow:window.__socialWire.overflow}));assert(!videoWire.overflow);assert(videoWire.requests.some(r=>r.op==='OPEN'&&r.hash===videoCard.manifest.infoHash),'video manifest must be fetched over peer channel');assert(videoProof.hashes.every(h=>videoWire.requests.some(r=>r.op==='OPEN'&&r.hash===h)),'all validated video objects must be fetched over peer channel');assert(videoWire.requests.some(r=>r.op==='OPEN'&&r.hash===audioAsset.audioDescriptor.infoHash),'audio must be fetched over peer channel');
+ assert(videoPlay.after.media.find(x=>x.id==='clip-audio-player').paused,'switching posts must pause audio');mark('trustedVideoWithSignedManifestNativeFramesAndAac');
+ result.evidence.video={receipt:privateReceipt(videoCard),blob:videoBlob,manifest:videoProof,decode:videoDecode};
+ const videoMuteBefore=await observation(viewer);await viewer.click('#video-sound');const videoMuteAfter=await observation(viewer);assert.notEqual(videoMuteBefore.media.find(x=>x.id==='clip-player').muted,videoMuteAfter.media.find(x=>x.id==='clip-player').muted,'video mute must change selected player');await viewer.click('#video-sound');
+ const videoPause=await pause(viewer,'video');await resume(viewer,'video',videoCard.clipId);mark('videoPauseMuteAndResume');
+ stage='switch-back';const resumeAudio=await playPost(viewer,switchCard.clipId,'audio');const resumedAudio=resumeAudio.after.media.find(x=>x.id==='clip-audio-player');assert(resumedAudio.time>=audioPosition-.25,'switching back must retain audio position');assert(resumeAudio.after.media.find(x=>x.id==='clip-player').paused,'switching back must pause video');mark('switchAndPerPostPosition');
+ // Explicitly let the selected audio end; passive completion cannot start another post.
+ stage='end-of-post';await passiveCheckpoint(viewer,'other post end',async()=>{await wait(viewer,id=>window.__socialFeedObserver?.snapshot().ends.some(e=>e.id==='clip-audio-player'&&e.post===id&&e.trusted),switchCard.clipId,40000)},1000);mark('noPlayAtPostEnd');
+ stage='automatic-capture';
+ // A separate real capture case: source media is an owned synthetic tab, and
+ // the automatically generated parent is received over the ordinary peer link.
+ await viewer.close();viewer=await vc.c.newPage();pages.push(viewer);observeRequests(viewer,base,renditionCode);await viewer.goto(base,{waitUntil:'load'});await wait(viewer,()=>!document.querySelector('#join')?.disabled);assert.equal(await viewer.locator('#join-video-auto').isChecked(),true,'default automatic video preparation required');await viewer.fill('#invite-input',invite);await passiveCheckpoint(viewer,'reopen with default automatic preparation',async()=>{await viewer.click('#join');await ready(viewer);await wait(viewer,ids=>ids.every(id=>[...document.querySelectorAll('li[data-entry-type=clip]')].some(e=>e.dataset.clipId===id)),[textCard.clipId,imageCard.clipId,audioCard.clipId,switchCard.clipId,videoCard.clipId],60000)},1200);await viewer.addScriptTag({content:inspectorScript});mark('defaultRejoinNoAutoplay');
+ const source=await hc.c.newPage();pages.push(source);await source.setContent(`<!doctype html><title>Same End R72 generated canvas and tone</title><button>Start generated source</button><canvas width="640" height="360"></canvas><script>const c=document.querySelector('canvas').getContext('2d');let n=0;setInterval(()=>{c.fillStyle='#183';c.fillRect(0,0,640,360);c.fillStyle='#fe4';c.fillRect((n++*8)%550,90,90,90)},50);document.querySelector('button').onclick=async e=>{e.currentTarget.hidden=true;window.sound=new AudioContext();const o=sound.createOscillator(),g=sound.createGain();o.frequency.value=440;g.gain.value=.1;o.connect(g).connect(sound.destination);o.start();await sound.resume()}</script>`);
+ await source.click('button');await wait(source,()=>window.sound?.state==='running');
+ await host.evaluate(()=>{for(const id of ['transcript-opt-in','commentary-opt-in','clip-caption-opt-in']){const e=document.getElementById(id);e.checked=false;e.dispatchEvent(new Event('change',{bubbles:true}))}});
+ const known=await viewer.evaluate(()=>window.__socialWire.cards.filter(c=>c.type==='clip-card').map(c=>c.clipId));
+ await host.bringToFront();let captured;
+ await passiveCheckpoint(viewer,'automatic captured post arrival',async()=>{await host.click('#moments-start');await wait(host,()=>window.__socialCapture?.audio>0&&window.__socialCapture?.video>0,undefined,30000);await wait(viewer,known=>window.__socialWire.cards.some(c=>c.type==='clip-card'&&!known.includes(c.clipId)),known,85000);captured=await viewer.evaluate(known=>window.__socialWire.cards.find(c=>c.type==='clip-card'&&!known.includes(c.clipId)),known);await wait(viewer,card=>[...document.querySelectorAll('li[data-entry-type=clip]')].some(e=>e.dataset.clipId===card.clipId&&e.textContent.includes(card.caption)),{clipId:captured.clipId,caption:captured.caption},30000)},800);
+ await viewer.evaluate(card=>window.__socialValidateCards(card,null,null),captured);
+ await passiveCheckpoint(viewer,'automatically prepare captured video',async()=>{await wait(viewer,id=>[...document.querySelectorAll('li[data-entry-type=clip]')].some(e=>e.dataset.clipId===id&&e.dataset.postFormat==='video'),captured.clipId,85000)},800);
+ const autoManifest=await viewer.evaluate(card=>window.__socialDiskProof(card),captured),autoRequests=await viewer.evaluate(()=>window.__socialWire.requests);
+ assert(autoManifest.valid&&autoRequests.some(r=>r.op==='OPEN'&&r.hash===captured.manifest.infoHash)&&autoManifest.hashes.every(h=>autoRequests.some(r=>r.op==='OPEN'&&r.hash===h)),'automatic capture media must be verified and fetched from the peer');
+ result.evidence.automaticCapture={source:'owned generated canvas and 440 Hz tab; no real football',capture:await host.evaluate(()=>window.__socialCapture),parent:privateReceipt(captured),manifest:autoManifest,asr:'disabled',ai:'disabled'};
+ await host.click('#moments-stop');mark('automaticCapturedPostDeliveredOverP2P');
+ stage='replay';
+ await passiveCheckpoint(viewer,'replay arrival',async()=>{const rows=host.locator('li[data-entry-type="clip"]');let row;for(let i=0;i<await rows.count();i++)if(await rows.nth(i).getAttribute('data-clip-id')===videoCard.clipId)row=rows.nth(i);assert(row);await row.locator('details > summary').click();await row.locator('[data-action="replay"]').click();await wait(viewer,id=>[...document.querySelectorAll('li[data-entry-type="replay"]')].some(x=>x.dataset.parentClipId===id),videoCard.clipId,30000)},1000);mark('replayArrivalNoPlay');
+ stage='scroll';await passiveCheckpoint(viewer,'scroll',async()=>{await viewer.mouse.wheel(0,600);await viewer.mouse.wheel(0,-350)},1000);mark('scrollNoPlay');
+ stage='reconnect';await viewer.fill('#chat-text','Draft kept while another post arrives');await passiveCheckpoint(viewer,'socket interruption and recovery',async()=>{const n=await viewer.evaluate(()=>{const sockets=window.__socialWire.sockets.filter(s=>s.readyState===WebSocket.OPEN);sockets.forEach(s=>s.close());return sockets.length});assert(n>0,'open viewer socket required');await wait(viewer,()=>window.sameEndPilotTest?.storyState()?.roomConnected===false,undefined,10000);await ready(viewer)},1200);mark('reconnectNoPlay');
+ assert.equal((await observation(viewer)).draft,'Draft kept while another post arrives','draft must survive reconnect');
+ stage='same-context-close-rejoin';await viewer.close();viewer=await vc.c.newPage();pages.push(viewer);observeRequests(viewer,base,renditionCode);await viewer.goto(base,{waitUntil:'load'});await wait(viewer,()=>!document.querySelector('#join')?.disabled);await viewer.evaluate(()=>{document.querySelector('#join-video-auto').checked=false});await viewer.fill('#invite-input',invite);
+ await passiveCheckpoint(viewer,'same-context reopen and join',async()=>{await viewer.click('#join');await ready(viewer);await wait(viewer,id=>[...document.querySelectorAll('li[data-entry-type="clip"]')].some(x=>x.dataset.clipId===id),videoCard.clipId,60000)},1200);mark('reopenNoPlay');
+ result.evidence.receipts=[textCard,imageCard,audioCard,switchCard,videoCard].map(privateReceipt);result.evidence.image={parent:imageCard.clipId,sha256:imageAsset.imageDescriptor.sha256,infoHash:imageAsset.imageDescriptor.infoHash};
+ result.evidence.positions={audioBeforeSwitch:audioPosition,audioAfterSwitch:resumedAudio.time,audioPause:audioPause.second.media.find(x=>x.id==='clip-audio-player').time,videoPause:videoPause.second.media.find(x=>x.id==='clip-player').time};
+ assert.equal(result.diagnostics.length,0,'unexpected HTTP request or page error');
+}catch(e){if(viewer&&!viewer.isClosed())try{result.failureObservation=await cleanupBounded(observation(viewer),3000)}catch{}result.failure={stage,name:['AssertionError','Error','TimeoutError','TypeError','AbortError'].includes(e?.name)?e.name:'Other',message:String(e?.message||'failure').split(/[\r\n]/,1)[0].replace(/(?:https?|wss?):\/\/\S+/g,'[URL]').replace(/[A-Za-z0-9_-]{43,}/g,'[redacted]').slice(0,200)};process.exitCode=1}
+finally{
+ if(timer)clearTimeout(timer);
+ const closed=await Promise.allSettled(contexts.map(c=>cleanupBounded(c.close(),12000)));const contextsClosed=closed.every(x=>x.status==='fulfilled');
+ let browserCleanup=null;if(owned)try{browserCleanup=await cleanupBounded(owned.close(),60000)}catch{}
+ let serverClosed=!server;if(server)try{await cleanupBounded(new Promise((ok,no)=>server.server.close(e=>e?no(e):ok())),10000);serverClosed=true}catch{}
+ let temporaryRemoved=true;for(const p of [...fixturePaths,...(coordinatorFixture?[coordinatorFixture]:[])])try{await unlink(p)}catch(e){if(e.code!=='ENOENT')temporaryRemoved=false}
+ let unchanged=false;try{if(inputsBefore){inputsAfter=await cleanupBounded(inputs(),30000);unchanged=JSON.stringify(inputsBefore)===JSON.stringify(inputsAfter)}}catch{}
+ result.cleanup={contextsClosed,browserPassed:browserCleanup?.passed===true,serverClosed,temporaryRemoved,resourceSidecar:browserCleanup?.resources?.passed===true};
+ result.inputs={before:inputsBefore??null,after:inputsAfter??null,unchanged};result.durationMs=Date.now()-begin;
+ const required=['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','textFallbackAndNoArrivalPlay','imageWithTextOpenAndNoAutoplay','audioWithTextAndNoArrivalPlay','trustedAudioWithValidatedAacAndNativeDecode','audioPauseMuteAndResume','upgradePreservesSelectedAudio','draftAnchorAndNewPostsControl','loadedImageRetained','videoWithTextAndNoPreparationPlay','trustedVideoWithSignedManifestNativeFramesAndAac','videoPauseMuteAndResume','switchAndPerPostPosition','noPlayAtPostEnd','defaultRejoinNoAutoplay','automaticCapturedPostDeliveredOverP2P','replayArrivalNoPlay','scrollNoPlay','reconnectNoPlay','reopenNoPlay'];
+ result.passed=!result.failure&&!expired&&required.every(k=>result.checks[k]===true)&&result.diagnostics.length===0&&Object.values(result.cleanup).every(Boolean)&&unchanged;
+ await writeFile(report,JSON.stringify(result,null,2)+'\n',{flag:'wx',mode:0o600});
+ if(!result.passed)process.exitCode=1;
+}
