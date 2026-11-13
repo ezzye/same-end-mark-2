@@ -251,7 +251,30 @@ export function createClipViewer(ctx:Context){
    clearPlayer();if(video.paused===false){URL.revokeObjectURL(url);return}video.muted=true;const handlers:Array<[string,EventListener]>=[];
    const on=(name:string,fn:EventListener)=>{handlers.push([name,fn]);video.addEventListener(name,fn)};
    const owned=()=>current?.url===url&&valid(stamp,c.clipId)&&JSON.stringify(card(c.clipId))===signature;
-   on('ended',()=>{if(!owned()||!video.ended)return;const finish=()=>{ctx.programmeEnd?.(c.clipId,'ended');if(request.replay)replayConsumed.set(request.replay.id,request.replay.expiresAtMs);else consumed.add(c.clipId);if(request.action==='auto'){const key=request.presentation?'replay:'+request.presentation.id:'clip:'+c.clipId;completedFocus.set(key,{clipId:c.clipId,replayId:request.presentation?.id});lastEndedFocusKey=key;while(completedFocus.size>128){const oldest=completedFocus.keys().next().value!;completedFocus.delete(oldest);departedFocus.delete(oldest)}}blocked=false;clearPlayer();if(request.action==='auto'&&!request.replay&&!(pending?.replay&&pending.replay.expiresAtMs>now())&&!(deferredAuto?.replay&&deferredAuto.replay.expiresAtMs>now()))ctx.onAutomaticEnd?.();say('Highlight finished.');observe();notify();schedule()};if(request.action==='auto'&&ctx.layoutAutomaticEnd)ctx.layoutAutomaticEnd(finish);else finish()});
+   on('ended',()=>{
+    if(!owned()||!video.ended)return;
+    const finish=()=>{
+     ctx.programmeEnd?.(c.clipId,'ended');
+     if(request.replay)replayConsumed.set(request.replay.id,request.replay.expiresAtMs);
+     else consumed.add(c.clipId);
+     if(request.action==='auto'){
+      const key=request.presentation?'replay:'+request.presentation.id:'clip:'+c.clipId;
+      completedFocus.set(key,{clipId:c.clipId,replayId:request.presentation?.id});
+      lastEndedFocusKey=key;
+      while(completedFocus.size>128){
+       const oldest=completedFocus.keys().next().value!;
+       completedFocus.delete(oldest);departedFocus.delete(oldest);
+      }
+     }
+     blocked=false;clearPlayer();
+     if(request.action==='auto'&&!request.replay&&!(pending?.replay&&pending.replay.expiresAtMs>now())&&!(deferredAuto?.replay&&deferredAuto.replay.expiresAtMs>now()))ctx.onAutomaticEnd?.();
+     say('Highlight finished.');observe();notify();schedule();
+    };
+    // Parking, hiding and their synchronous reflow form one owned layout.
+    // The app guard still lets a preceding reader movement cancel following.
+    if(request.action==='auto'&&ctx.layoutAutomaticEnd)ctx.layoutAutomaticEnd(finish);
+    else finish();
+   });
    on('pause',()=>{if(owned()&&video.paused&&!suppressPause&&!video.ended){if(ctx.programmePause?.())return;playAttempt++;paused=true;userPaused=true;say('Playback paused. Press Play this clip to continue.');notify()}});
    on('error',()=>{if(!owned()||!video.error)return;ctx.programmeEnd?.(c.clipId,'error');blocked=true;say('Clip could not play. Choose another clip or try again.');notify()});
    // Cards are presented only after this verified source reaches the native
