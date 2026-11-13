@@ -1,3 +1,4 @@
+import {readApplicationNotices} from '../dependency-notices.mjs';
 // Native checkbox and authenticated control membership only; no programme media.
 import {launchOwnedBrowser} from './owned-browser.mjs';
 import {createControlServer} from '../server.mjs';
@@ -74,10 +75,7 @@ async function dependencies(base) {
 }
 const deps = await dependencies(root);
 assert.deepEqual(deps, await dependencies(referenceRoot), "dependency inventory differs");
-const notices = await Promise.all(["@noble/curves", "@noble/hashes"].map(async (n) => `/*!
-${n}
-${await readFile(`node_modules/${n}/LICENSE`, "utf8")}
-*/`));
+const notices = await readApplicationNotices();
 const built = await build({ entryPoints: ["src/app.ts"], bundle: true, platform: "browser", format: "iife", write: false, target: ["chrome120", "safari17"], sourcemap: false, metafile: true, banner: { js: notices.join("\n") } });
 const virtualInputs = Object.keys(built.metafile.inputs).filter((p) => p.startsWith("(disabled):")).sort();
 const paths = [.../* @__PURE__ */ new Set([...sources, ...deps, "dist/app.js", ...Object.keys(built.metafile.inputs).filter((p) => !p.startsWith("(disabled):"))])].sort();

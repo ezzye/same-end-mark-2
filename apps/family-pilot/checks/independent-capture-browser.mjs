@@ -1,3 +1,4 @@
+import {readApplicationNotices} from '../dependency-notices.mjs';
 // Real UI, production control config, named generated-tab capture only.
 import {launchOwnedBrowser} from './owned-browser.mjs';
 import {createControlServer} from '../server.mjs';
@@ -24,7 +25,7 @@ async function dependencyInputs(root){
 }
 const dependencies=await dependencyInputs(executionRoot);
 assert.deepEqual(dependencies,await dependencyInputs(resolve(referenceRoot)),'dependency inventories differ');
-const notices=await Promise.all(['@noble/curves','@noble/hashes'].map(async n=>`/*!\n${n}\n${await readFile(`node_modules/${n}/LICENSE`,'utf8')}\n*/`));
+const notices = await readApplicationNotices();
 const rebuilt=await build({entryPoints:['src/app.ts'],bundle:true,platform:'browser',format:'iife',write:false,target:['chrome120','safari17'],sourcemap:false,metafile:true,banner:{js:notices.join('\n')}});
 const virtualInputs=Object.keys(rebuilt.metafile.inputs).filter(p=>p.startsWith('(disabled):')).sort();
 const paths=[...new Set([...sources,...dependencies,'dist/app.js',...Object.keys(rebuilt.metafile.inputs).filter(p=>!p.startsWith('(disabled):'))])].sort();

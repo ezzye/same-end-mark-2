@@ -1,3 +1,4 @@
+import {readApplicationNotices} from '../dependency-notices.mjs';
 import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 import {publicAppAssets,allowedPublicRequest} from './public-app-assets.mjs';
 // Production-control smoke with real capture of a named generated tab only.
@@ -69,7 +70,7 @@ for (const [path, asset] of Object.entries(PHOTO_ASSETS)) {
     assert.equal(assetHashes[path], asset.sha256, `Photo pin: ${path}`);
     for (const root of ['assets', 'dist']) assert.equal(hash(await readFile(root + path)), asset.sha256, `Local photo differs: ${root + path}`);
 }
-const notices = await Promise.all(['@noble/curves','@noble/hashes'].map(async name => { const license=await readFile(`node_modules/${name}/LICENSE`,'utf8');assert(!license.includes('*/'));return `/*!\n${name}\n${license}\n*/`; }));
+const notices = await readApplicationNotices();
 const cleanBuild=await build({entryPoints:['src/app.ts'],bundle:true,platform:'browser',format:'iife',write:false,target:['chrome120','safari17'],sourcemap:false,metafile:true,banner:{js:notices.join('\n')}});
 assert.equal(hash(cleanBuild.outputFiles[0].contents),assetHashes[publicAssets.appPath],'Deployed asset differs from clean source build');
 virtualInputs=Object.keys(cleanBuild.metafile.inputs).filter(path=>path.startsWith('(disabled):')).sort();

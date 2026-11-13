@@ -30,7 +30,7 @@ const app=source.replace(connectCall,'await globalThis.__fixture.connect(forward
   .replace('if(config.testMode&&roomProfile!==CHAT_ROOM_PROFILE)enableAudioMeasurement();','');
 assert.notEqual(app,source);
 const built=await build({stdin:{contents:app,resolveDir:process.cwd()+'/src',sourcefile:'app.ts',loader:'ts'},
-  bundle:true,platform:'node',format:'esm',write:false,
+  bundle:true,platform:'node',format:'esm',write:false,alias:{punycode:'punycode/'},
   plugins:[{name:'app-boundaries',setup(b){
     b.onResolve({filter:/^\.\//},a=>stubs[a.path]?{path:a.path,namespace:'stub'}:undefined);
     b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}));
@@ -41,7 +41,7 @@ const {defaultForwarding}=await import(dataUrl(policyBuilt));
 const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
 globalThis.setInterval=()=>0;globalThis.clearInterval=()=>{};
 
-class Element extends EventTarget {remove(){if(!this.parent)return;const index=this.parent.children.indexOf(this);if(index>=0)this.parent.children.splice(index,1);this.parent=null}after(...nodes){const parent=this.parent;if(!parent)return;let index=parent.children.indexOf(this)+1;for(const node of nodes){if(node.parent){const old=node.parent.children.indexOf(node);if(old>=0){node.parent.children.splice(old,1);if(node.parent===parent&&old<index)index--}}node.parent=parent;parent.children.splice(index++,0,node)}}get parentElement(){return this.parent??null}
+class Element extends EventTarget {insertBefore(node,before){node.parent=this;const index=this.children.indexOf(before);if(index<0)this.children.push(node);else this.children.splice(index,0,node);return node}remove(){if(!this.parent)return;const index=this.parent.children.indexOf(this);if(index>=0)this.parent.children.splice(index,1);this.parent=null}after(...nodes){const parent=this.parent;if(!parent)return;let index=parent.children.indexOf(this)+1;for(const node of nodes){if(node.parent){const old=node.parent.children.indexOf(node);if(old>=0){node.parent.children.splice(old,1);if(node.parent===parent&&old<index)index--}}node.parent=parent;parent.children.splice(index++,0,node)}}get parentElement(){return this.parent??null}
   constructor(){super();this.dataset={};this.style=fakeStyle();this.classList=fakeClassList();this.children=[];this.textContent='';this.value='';this.src='';this.currentSrc='';this.srcObject=null;this.buffered={length:0};}
   setAttribute(k,v){(this.attrs ||= {})[k]=String(v)}
   getAttribute(k){return this.attrs?.[k]??null}

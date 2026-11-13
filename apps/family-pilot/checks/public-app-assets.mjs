@@ -1,3 +1,4 @@
+import {readApplicationNotices} from '../dependency-notices.mjs';
 // Public-gate adapter: locally verify a prepared static variant against source,
 // then use only these exact paths and origins for remote/browser checks.
 import {readFile} from 'node:fs/promises';
@@ -44,7 +45,7 @@ export function allowedPublicRequest(spec,url,method,headers={}){
  return false;
 }
 export async function cleanAppHash(){
- const notices=await Promise.all(['@noble/curves','@noble/hashes'].map(async name=>{const license=await readFile(`node_modules/${name}/LICENSE`,'utf8');assert(!license.includes('*/'));return `/*!\n${name}\n${license}\n*/`;}));
+ const notices = await readApplicationNotices();
  const result=await build({entryPoints:['src/app.ts'],bundle:true,platform:'browser',format:'iife',write:false,target:['chrome120','safari17'],sourcemap:false,banner:{js:notices.join('\n')}});
  return hash(result.outputFiles[0].contents);
 }

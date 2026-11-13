@@ -1,3 +1,4 @@
+import {readApplicationNotices} from '../dependency-notices.mjs';
 // Opt-in C3 resource gate. Generated A/V, local control and real app/peer/MSE.
 // Requires an explicit owned browser and exact version. No invite/SDP/URL is logged.
 import assert from 'node:assert/strict';
@@ -33,7 +34,7 @@ const executablePath=await realpath(executable),binaryHash=await sha(executableP
 const compilerPath=await realpath(execFileSync('/usr/bin/xcrun',['--find','cc'],{encoding:'utf8',timeout:10000}).trim()),compilerHash=await sha(compilerPath);
 const framework=await realpath(resolve(executablePath,'../../Frameworks/Google Chrome Framework.framework/Versions',expected));
 const frameworkBefore=await inventory(framework);
-const notices=await Promise.all(['@noble/curves','@noble/hashes'].map(async n=>`/*!\n${n}\n${await readFile(`node_modules/${n}/LICENSE`,'utf8')}\n*/`));
+const notices = await readApplicationNotices();
 const buildOptions={entryPoints:['src/app.ts'],bundle:true,platform:'browser',format:'iife',write:false,target:['chrome120','safari17'],sourcemap:false,banner:{js:notices.join('\n')}};
 const privateBundle=(await build({...buildOptions,absWorkingDir:cwd})).outputFiles[0].contents;
 const digest=x=>createHash('sha256').update(x).digest('hex');
