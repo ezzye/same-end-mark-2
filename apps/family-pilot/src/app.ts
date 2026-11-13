@@ -23,7 +23,7 @@ import {createLocalEventProvenance} from './local-event-provenance';
 import {readControlOrigin,roomRequestUrl} from './control-origin';
 import {createComposerScrollReserve} from './composer-scroll-reserve';
 import {createRoomComposerLayout} from './room-composer-layout';
-import {readableViewport,visibleMediaFraction,targetUnobscured} from './readable-viewport';
+import {readableViewport,visibleMediaFraction,targetUnobscured,correctReadableScroll} from './readable-viewport';
 import {stillId,stillParentId} from './clip-still-contract';
 import {RoomDeliveryPolicy} from './room-delivery-policy';
 import {preferSmallClip,createClipRepresentationWindow} from './clip-representation-policy';
@@ -1404,6 +1404,7 @@ $('stream-sound-choice-jump').onclick=()=>{
  const panel=$('programme-source-choice'),button=$<HTMLButtonElement>('programme-source-switch');
  if(panel.classList.contains('hidden')||button.disabled)return;
  panel.scrollIntoView({block:'center',behavior:'instant'});
+ correctReadableScroll($('session-panel'),button);
  button.focus({preventScroll:true});
 };
 for(const id of ['video-back-live','audio-back-live'])$(id).onclick=backToProgrammeLive;
