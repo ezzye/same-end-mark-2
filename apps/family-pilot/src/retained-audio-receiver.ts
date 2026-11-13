@@ -32,6 +32,7 @@ type Options = {
     changed?: () => void;
     /** Freshness for local verified-cost evidence; never a playback clock. */
     monotonicNow?: () => number;
+    diagnostics?: boolean;
     onVerifiedObject?: (object: VerifiedRetainedAudioObject) => void;
     loadVerifiedArchive?: LocalArchiveRead;
 };
@@ -49,6 +50,33 @@ const sameDescriptor = (a: ObjectDescriptorV2, b: ObjectDescriptorV2) =>
  */
 export function createRetainedAudioReceiver(options: Options) {
     const now = options.ledger.now ?? Date.now;
+    // Test-only receiver-lifetime aggregates include retired operations; no identities,
+    // payloads or unbounded history. An empty local read may also hide store errors.
+    type DiagnosticKind = 'historyRequest' | 'remoteFetch' | 'historyFetch' | 'localRead' | 'localConfirm';
+    const diagnostics = options.diagnostics ? Object.fromEntries(
+        (['historyRequest', 'remoteFetch', 'historyFetch', 'localRead', 'localConfirm'] as const)
+            .map(key => [key, {started: 0, succeeded: 0, empty: 0, failed: 0, lastDurationMs: null as number | null}])
+    ) as Record<DiagnosticKind, {started:number; succeeded:number; empty:number; failed:number; lastDurationMs:number|null}> : undefined;
+    const diagnosticTime = () => { try { const n = performance.now(); return Number.isFinite(n) && n >= 0 ? n : null; } catch { return null; } };
+    function measured<T>(kind: DiagnosticKind, work: () => Promise<T>, success: (value:T)=>boolean = () => true): Promise<T> {
+        if (!diagnostics) return work();
+        return (async () => {
+        const counter = diagnostics[kind], start = diagnosticTime();
+        counter.started = Math.min(1000000, counter.started + 1);
+        try {
+            const value = await work();
+            const key = success(value) ? 'succeeded' : 'empty';
+            counter[key] = Math.min(1000000, counter[key] + 1);
+            return value;
+        } catch (error) {
+            counter.failed = Math.min(1000000, counter.failed + 1);
+            throw error;
+        } finally {
+            const end = diagnosticTime();
+            counter.lastDurationMs = start !== null && end !== null && end >= start ? Math.min(180000, end - start) : null;
+        }
+        })();
+    }
     let clockHighWater = -1;
     let phase: ReceivePhase = 'awaiting-head';
     let detail = '';
@@ -247,7 +275,7 @@ export function createRetainedAudioReceiver(options: Options) {
         let query:HistoryQuery;
         if(options.startAtSourceSeconds!==undefined&&!requestedInitial&&!ledger.status().initRetained)query={profile:view.profile,recordingId:view.recordingId,epochId:view.epochId,sourceTimeSeconds:options.startAtSourceSeconds};
         else {const next=ledger.status().nextSequence;if(next===null)return false;query={profile:view.profile,recordingId:view.recordingId,epochId:view.epochId,fromSequence:next};}
-        let result:HistoryGrant;try{result=await history.request(query,controller.signal)}catch(error){if(controller.signal.aborted||error instanceof AudioHistoryGone)throw error;throw new PeerFetchUnavailable('Retained audio history temporarily unavailable')}
+        let result:HistoryGrant;try{result=await measured('historyRequest',()=>history.request(query,controller.signal))}catch(error){if(controller.signal.aborted||error instanceof AudioHistoryGone)throw error;throw new PeerFetchUnavailable('Retained audio history temporarily unavailable')}
         if(closed||generation!==fence||controller.signal.aborted)return false;
         const candidate=verifyHistoryGrant(result,options.ledger.roomId,options.ledger.sourceKey,clock());
         const request:HistoryRequest={type:'live-audio-history-request',version:1,requester:history.requester,nonce:candidate.nonce,query};
@@ -329,15 +357,15 @@ export function createRetainedAudioReceiver(options: Options) {
                     let path: (() => boolean) | undefined;
                     const sourceHead=ledger.currentHead();
                     let local:Awaited<ReturnType<LocalArchiveRead>>;
-                    try { local=sourceHead&&options.loadVerifiedArchive ? await options.loadVerifiedArchive(
+                    try { local=sourceHead&&options.loadVerifiedArchive ? await measured('localRead',()=>options.loadVerifiedArchive!(
                         {recordingId:sourceHead.recordingId,epochId:sourceHead.epochId,profile:sourceHead.profile},
-                        sourceHead.map,selected,controller.signal) : undefined; } catch { local=undefined; }
+                        sourceHead.map,selected,controller.signal),value=>!!value) : undefined; } catch { local=undefined; }
                     if (closed || generation !== fence || controller.signal.aborted || failed()) return;
                     const localCurrent=()=>{try{return !!local&&local.current()}catch{return false}};
                     let usedLocal=false;
-                    if(localCurrent())try { usedLocal=await local!.confirm() && localCurrent(); } catch { usedLocal=false; }
+                    if(localCurrent())try { usedLocal=await measured('localConfirm',()=>local!.confirm(),value=>value === true) && localCurrent(); } catch { usedLocal=false; }
                     if (closed || generation !== fence || controller.signal.aborted || failed()) return;
-                    const bytes = usedLocal ? local!.bytes : useHistory ? await transport.history!.fetch(grant!,{...selected},controller.signal) : await transport.fetch({...selected}, controller.signal, proof=>{path=proof});
+                    const bytes = usedLocal ? local!.bytes : useHistory ? await measured('historyFetch',()=>transport.history!.fetch(grant!,{...selected},controller.signal)) : await measured('remoteFetch',()=>transport.fetch({...selected}, controller.signal, proof=>{path=proof}));
                     if (closed || generation !== fence || controller.signal.aborted || failed()) return;
                     if (options.beforeReceive?.() === false) { phase = 'owner-wait'; detail = 'Retained audio waiting for owner'; return; }
                     if (closed || generation !== fence || controller.signal.aborted || failed()) return;
@@ -378,7 +406,7 @@ export function createRetainedAudioReceiver(options: Options) {
                     recordVerifiedMedia(selected, fence);
                     if (closed || generation !== fence || failed()) return;
                     let locallyConfirmed=false;
-                    if(usedLocal && localCurrent())try { locallyConfirmed=await local!.confirm() && localCurrent(); } catch { locallyConfirmed=false; }
+                    if(usedLocal && localCurrent())try { locallyConfirmed=await measured('localConfirm',()=>local!.confirm(),value=>value === true) && localCurrent(); } catch { locallyConfirmed=false; }
                     if (closed || generation !== fence || controller.signal.aborted || failed()) return;
                     const verifiedHead = ledger.currentHead();
                     if (verifiedHead && options.onVerifiedObject && !locallyConfirmed) {
@@ -485,6 +513,7 @@ export function createRetainedAudioReceiver(options: Options) {
         },
         completePreparation, serviceTiming, setServiceTimingEnabled,
         status: () => ({phase, detail, failures, retryAt, inFlight: !!flight, ledger: ledger.status(), serviceTiming:serviceTiming(),
+            diagnostics: diagnostics ? Object.fromEntries(Object.entries(diagnostics).map(([key,value])=>[key,{...value}])) : null,
             verifiedMediaObjects, lastVerifiedMonoMs,
             verifiedPayloadBytesPerSecond: verifiedRateWindow.length
                 ? verifiedRateWindow.reduce((sum, item) => sum + item.bytes, 0) /
