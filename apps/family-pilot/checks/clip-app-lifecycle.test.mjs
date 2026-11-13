@@ -217,8 +217,8 @@ test('app forwards picture local-only and explicit audio and video requests',asy
  await state.pictureContext.download('id',new AbortController().signal,true);assert.equal(pictureLocal,true);
  const card={clipId:'id',durationMs:30000,signature:'sig',expiresAtMs:Date.now()+60000,issuedAtMs:Date.now(),audioDescriptor:{lengthBytes:3}};
  state.assets.list=()=>[card];state.assets.has=()=>true;state.assets.download=async(_id,_signal,local)=>{audioLocal=local;return Uint8Array.of(1,2,3)};
- // Explicit audio selection uses the actual timeline handler.
- globalThis.__clip.playAudio('id');await tick();assert.equal(audioLocal,undefined);f.api.audioPlayer.stop();
+ // Explicit audio selection permits peer retrieval through the shared source adapter.
+ globalThis.__clip.playAudio('id');await tick();assert.equal(audioLocal,false);f.api.audioPlayer.stop();
  const clip={clipId:'video',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};f.room.list=()=>[clip];f.room.has=()=>true;f.room.download=async(_id,_signal,_progress,local)=>{videoLocal=local;return [Uint8Array.of(1)]};
  f.api.request('video','get');for(let i=0;i<4;i++)await tick();assert.equal(videoLocal,false);assert.equal(f.api.viewer.selection,undefined);
 });
