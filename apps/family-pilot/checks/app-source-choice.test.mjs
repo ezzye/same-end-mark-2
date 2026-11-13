@@ -28,10 +28,10 @@ test('unverified cleanup and expired source never activate',async()=>{for(const 
 test('a recovery offer for old source cannot replace pending fresh source choice',async()=>{const f=makeHarness();await turn();f.offer('new','source-change');f.offer('old','recovery');assert.equal(f.state().offered,'new');const p=f.confirm();f.release();assert.equal(await p,true);assert(f.log.includes('activate:new'))});
 
 test('source confirmation does not mutate the global sound preference',async()=>{const f=makeHarness();await turn();f.sound(false);f.offer('new');const p=f.confirm();f.release();assert.equal(await p,true);assert.equal(f.soundEnabled(),false)});
-async function runHead(identity,head,profile){
+async function runHead(identity,head,profile,roomProfile="legacy"){
  const a=original.indexOf('function acceptRetainedHead('),b=original.indexOf('const programmePositions=',a);assert(a>=0&&b>a);const handler=original.slice(a,b);
- const fixture=`export function run(identity:any,head:any,profile:any){let archiveBoot=false,archiveMissing=false,archiveHeads=new Map();function renderProgramme(){}let session=1,ws={},liveAudioRoom={},adaptiveRetainedAudio=identity.profile==='legacy'?undefined:{},retainedAudio={status:()=>({identity})},audioPolicy={settings:{enabled:true}},offers=[];const room=liveAudioRoom,socket=ws;function offerRetainedSource(id:any,_r:any,_g:any,_s:any,reason:any){offers.push({id,reason})}${handler}acceptRetainedHead(head,profile,room,1,socket);return offers}`;
- const code=await build({stdin:{contents:fixture,resolveDir:appDir,loader:'ts'},bundle:true,format:'esm',platform:'node',write:false});const {run}=await import('data:text/javascript;base64,'+Buffer.from(code.outputFiles[0].contents).toString('base64'));return run(identity,head,profile);
+ const fixture=`export function run(identity:any,head:any,profile:any,roomProfile:any){const CHAT_ROOM_PROFILE="social";let archiveBoot=false,archiveMissing=false,archiveHeads=new Map();function renderProgramme(){}let session=1,ws={},liveAudioRoom={},adaptiveRetainedAudio=identity.profile==='legacy'?undefined:{},retainedAudio={status:()=>({identity})},audioPolicy={settings:{enabled:true}},offers=[];const room=liveAudioRoom,socket=ws;function offerRetainedSource(id:any,_r:any,_g:any,_s:any,reason:any){offers.push({id,reason})}${handler}acceptRetainedHead(head,profile,room,1,socket);return offers}`;
+ const code=await build({stdin:{contents:fixture,resolveDir:appDir,loader:'ts'},bundle:true,format:'esm',platform:'node',write:false});const {run}=await import('data:text/javascript;base64,'+Buffer.from(code.outputFiles[0].contents).toString('base64'));return run(identity,head,profile,roomProfile);
 }
 test('actual head handler ignores same legacy epoch and offers a distinct legacy epoch while modern is active',async()=>{
  const identity={recordingId:'old',epochId:'old-modern',profile:'aac96'};
@@ -40,4 +40,10 @@ test('actual head handler ignores same legacy epoch and offers a distinct legacy
 });
 test('actual head handler offers late modern source when legacy bridge owns sound',async()=>{
  assert.deepEqual(await runHead({recordingId:'old',epochId:'old',profile:'legacy'},{recordingId:'new-modern',epochId:'modern-epoch',profile:'aac96'},'aac96'),[{id:'new-modern',reason:'source-change'}]);
+});
+
+test('social feed suppresses both retained-source offers on head arrival',async()=>{
+ const identity={recordingId:'old',epochId:'old',profile:'legacy'};
+ assert.deepEqual(await runHead(identity,{recordingId:'new',epochId:'new',profile:'aac96'},'aac96','social'),[]);
+ assert.deepEqual(await runHead({...identity,profile:'aac96'},{epochId:'another'},'legacy','social'),[]);
 });

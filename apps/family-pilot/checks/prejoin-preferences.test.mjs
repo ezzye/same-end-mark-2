@@ -2,7 +2,7 @@ import {fakeStyle} from './fake-style.mjs';
 import {fakeClassList} from './fake-class-list.mjs';
 import test from 'node:test';import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';import {build} from 'esbuild';
 const rawSource=await readFile('src/app.ts','utf8');
-const source=rawSource.replace("await connectRoom({roomId:created.roomId,token:created.hostToken,sourceKey,profile:CHAT_ROOM_PROFILE},'host',true,signal);", "role='host';roomProfile=CHAT_ROOM_PROFILE;ws={readyState:WebSocket.OPEN,close(){}};liveAudioRoom=globalThis.__clip.hostRoom;if(globalThis.__clip.realRoom){joinedRoom={roomId:'room',sourceKey};clips.attach({roomId:'room',sourceKey,engine:{drop(){},has(){return false}},privateKey:sourcePrivate,current:()=>true,peers:()=>[],send:()=>true,canForward:()=>true,changed:()=>{}});activateRoomStorage(()=>true)};").replace("const {response,data:created}=await roomRequest('/api/rooms',{method:'POST',headers:{'Content-Type':'application/json',...(hostAccess?{'X-Create-Key':hostAccess}:{})},body:JSON.stringify({sourceKey,profile:CHAT_ROOM_PROFILE})},signal);", "const response={ok:true},created={profile:CHAT_ROOM_PROFILE,sourceKey,roomId:'room',hostToken:'host',viewerToken:'viewer',expiresAtMs:Date.now()+60000};");
+const source=rawSource.replace("await connectRoom({roomId:created.roomId,token:created.hostToken,sourceKey,profile:CHAT_ROOM_PROFILE},'host',true,signal);", "role='host';roomProfile=CHAT_ROOM_PROFILE;ws={readyState:WebSocket.OPEN,close(){}};joinedRoom={roomId:'room',sourceKey};socialPlaybackAuthority.begin('room',sourceKey,Date.now()+60000);liveAudioRoom=globalThis.__clip.hostRoom;if(globalThis.__clip.realRoom){joinedRoom={roomId:'room',sourceKey};clips.attach({roomId:'room',sourceKey,engine:{drop(){},has(){return false}},privateKey:sourcePrivate,current:()=>true,peers:()=>[],send:()=>true,canForward:()=>true,changed:()=>{}});activateRoomStorage(()=>true)};").replace("const {response,data:created}=await roomRequest('/api/rooms',{method:'POST',headers:{'Content-Type':'application/json',...(hostAccess?{'X-Create-Key':hostAccess}:{})},body:JSON.stringify({sourceKey,profile:CHAT_ROOM_PROFILE})},signal);", "const response={ok:true},created={profile:CHAT_ROOM_PROFILE,sourceKey,roomId:'room',hostToken:'host',viewerToken:'viewer',expiresAtMs:Date.now()+60000};");
 const stubs={
  // The real entry/focus view is qualified in invite-entry-browser.mjs; keep this non-UI boundary isolated.
  './retained-programme-audio-bridge':`export const createRetainedProgrammeAudioBridge=o=>globalThis.__clip.createBridge(o)`,
@@ -32,11 +32,11 @@ const stubs={
  './capture-lifetime':`export const abortReason=s=>s.reason;export class CaptureEndedError extends Error{};export const selectCaptureTracks=s=>s;export const ownCaptureTracks=s=>()=>s.getTracks().forEach(t=>t.stop());export function createCaptureLifetime(){}`,
  './authority':`export const b64=()=>'';export const verifySourceSignature=()=>false;export async function createSourceIdentity(){return {privateKey:'key',publicKey:'A'.repeat(43)}};export function randomKey(){return 'K'.repeat(43)};export function signHead(){};export function verifyHead(){}`,
 };
-const built=await build({stdin:{contents:source+`\nwindow.__clipApp={prepare:()=>{role='host';roomProfile=CHAT_ROOM_PROFILE},authenticate:()=>{joinedRoom={roomId:'room',sourceKey:'A'.repeat(43)}},setConfig:v=>config=v,connect:()=>{ws={readyState:WebSocket.OPEN,close(){}}},watch:()=>({enabled:viewer.enabled,mode:viewer.mode,suspended:viewer.suspended}),request:(id,action)=>viewer.request(id,action),userPaused:()=>viewer.userPaused,reattach:()=>viewer.reattach(),startChatRoom,joinInvitation,recordClip,finishClip,clearClipPlayer,leave,renderClips,addClip:card=>timeline.addClip(card),capture:()=>clipCapture,programme:()=>programme.state,soundEnabled:()=>streamSoundEnabled,acceptHostHead:head=>acceptRoomLegacyHead('host',head,liveAudioRoom,session,ws),retained:()=>retainedAudio,sourceChoice:()=>retainedSourceChoice?.state()};`,resolveDir:process.cwd()+'/src',sourcefile:'app.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'boundaries',setup(b){b.onResolve({filter:/^\.\//},a=>stubs[a.path]?{path:a.path,namespace:'stub'}:undefined);b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}))}}]});
+const built=await build({stdin:{contents:source+`\nwindow.__clipApp={prepare:()=>{role='host';roomProfile=CHAT_ROOM_PROFILE},authenticate:()=>{joinedRoom={roomId:'room',sourceKey:'A'.repeat(43)}},setConfig:v=>config=v,connect:()=>{ws={readyState:WebSocket.OPEN,close(){}};joinedRoom={roomId:'room',sourceKey:'A'.repeat(43)};socialPlaybackAuthority.begin(joinedRoom.roomId,joinedRoom.sourceKey,Date.now()+60000)},watch:()=>({enabled:viewer.enabled,mode:viewer.mode,suspended:viewer.suspended}),request:(id,action)=>viewer.request(id,action),userPaused:()=>viewer.userPaused,reattach:()=>viewer.reattach(),startChatRoom,joinInvitation,recordClip,finishClip,clearClipPlayer,leave,renderClips,addClip:card=>timeline.addClip(card),capture:()=>clipCapture,programme:()=>programme.state,soundEnabled:()=>streamSoundEnabled,acceptHostHead:head=>acceptRoomLegacyHead('host',head,liveAudioRoom,session,ws),retained:()=>retainedAudio,sourceChoice:()=>retainedSourceChoice?.state()};`,resolveDir:process.cwd()+'/src',sourcefile:'app.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'boundaries',setup(b){b.onResolve({filter:/^\.\//},a=>stubs[a.path]?{path:a.path,namespace:'stub'}:undefined);b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}))}}]});
 globalThis.setInterval=()=>0;globalThis.clearInterval=()=>{};
 const url='data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'),tick=()=>new Promise(r=>setTimeout(r,0)),defer=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve}};
 class Element extends EventTarget{constructor(){super();this.style=fakeStyle();this.classList=fakeClassList();this.textContent='';this.children=[];this.value='';this.paused=true;this.src='';this.currentSrc='';this.srcObject=null;this.buffered={length:0};this.dataset={};this.attrs={};this.scrollTop=0;this.scrollHeight=0;this.clientHeight=100;}replaceChildren(){this.children=[]}append(...nodes){for(const n of nodes){n.parent=this;this.children.push(n)}}remove(){if(this.parent)this.parent.children=this.parent.children.filter(x=>x!==this);this.parent=null}contains(node){return node===this||this.children.some(x=>x.contains(node))}querySelector(){return null}get isConnected(){return !!this.parent}getBoundingClientRect(){return {top:0,bottom:100}}setAttribute(k,v){this.attrs[k]=v}getAttribute(k){return k==='src'?(this.src||null):(this.attrs[k]??null)}focus(){}cloneNode(){return new Element()}replaceWith(){}removeAttribute(){this.src=''}pause(){this.paused=true}play(){this.paused=false;return Promise.resolve()}load(){}}
-let serial=0;async function fixture({checkedBefore=false,realRoom}={}){const els=new Map(),elements=id=>{if(!els.has(id))els.set(id,new Element());return els.get(id)},gate=defer(),track={readyState:'live',getSettings:()=>({displaySurface:'browser'}),addEventListener(){},removeEventListener(){},stop(){this.readyState='ended'}},stream={getTracks:()=>[track],getVideoTracks:()=>[track],getAudioTracks:()=>[],addEventListener(){},removeEventListener(){},clone(){return this}};elements('clip-storage-opt-in').checked=checkedBefore;globalThis.document={body:new Element(),querySelector:()=>null,getElementById:elements,createElement:()=>new Element()};globalThis.window=new EventTarget();window.top=window;window.self=window;globalThis.location=new URL('http://localhost/');Object.defineProperty(globalThis,'navigator',{configurable:true,value:{mediaDevices:{getDisplayMedia:()=>gate.promise}}});globalThis.fetch=async()=>({ok:true,json:async()=>({testMode:false,maxPeers:4,signalPath:'/signal'})});let opts,publisher={stop:async()=>{}};const room={hasPlayable:id=>room.has(id),availablePlayable:id=>room.available(id),representation:id=>room.list().find(c=>c.clipId===id),representationCurrent:(id,asset)=>JSON.stringify(room.list().find(c=>c.clipId===id))===JSON.stringify(asset),discardResume(){},retainResumeFor(){},hasResume:()=>false,list:()=>[],has:()=>false,available:()=>0,storageEnabled:()=>false,diskBytes:0,deleteStorage:async()=>{},clearStorage:async()=>{},closeStorage(){},clear(){},detach(){},get busy(){return false},get used(){return 0},download:()=>new Promise(()=>{})};globalThis.__clip={room:realRoom||room,realRoom:!!realRoom,audioEvents:[],start:async(s,o)=>{opts=o;return publisher}};await import(url+'#'+(++serial));await tick();elements('clip-caption').value='Test';window.__clipApp.prepare();return {api:window.__clipApp,elements,gate,track,stream,get options(){return opts},room}};
+let serial=0;async function fixture({checkedBefore=false,realRoom}={}){const els=new Map(),elements=id=>{if(!els.has(id))els.set(id,new Element());return els.get(id)},gate=defer(),track={readyState:'live',getSettings:()=>({displaySurface:'browser'}),addEventListener(){},removeEventListener(){},stop(){this.readyState='ended'}},stream={getTracks:()=>[track],getVideoTracks:()=>[track],getAudioTracks:()=>[],addEventListener(){},removeEventListener(){},clone(){return this}};for(const id of ['stream-video-auto','join-video-auto','join-pictures-auto','clip-pictures-auto','clip-audio-opt-in','clip-still-opt-in','transcript-opt-in','clip-caption-opt-in','commentary-opt-in'])elements(id).checked=true;elements('clip-storage-opt-in').checked=checkedBefore;globalThis.document={body:new Element(),querySelector:()=>null,getElementById:elements,createElement:()=>new Element()};globalThis.window=new EventTarget();window.top=window;window.self=window;globalThis.location=new URL('http://localhost/');Object.defineProperty(globalThis,'navigator',{configurable:true,value:{mediaDevices:{getDisplayMedia:()=>gate.promise}}});globalThis.fetch=async()=>({ok:true,json:async()=>({testMode:false,maxPeers:4,signalPath:'/signal'})});let opts,publisher={stop:async()=>{}};const room={hasPlayable:id=>room.has(id),availablePlayable:id=>room.available(id),representation:id=>room.list().find(c=>c.clipId===id),representationCurrent:(id,asset)=>JSON.stringify(room.list().find(c=>c.clipId===id))===JSON.stringify(asset),discardResume(){},retainResumeFor(){},hasResume:()=>false,list:()=>[],has:()=>false,available:()=>0,storageEnabled:()=>false,diskBytes:0,deleteStorage:async()=>{},clearStorage:async()=>{},closeStorage(){},clear(){},detach(){},get busy(){return false},get used(){return 0},download:()=>new Promise(()=>{})};globalThis.__clip={room:realRoom||room,realRoom:!!realRoom,audioEvents:[],start:async(s,o)=>{opts=o;return publisher}};await import(url+'#'+(++serial));await tick();elements('clip-caption').value='Test';window.__clipApp.prepare();return {api:window.__clipApp,elements,gate,track,stream,get options(){return opts},room}};
 test('fresh join applies the selected data choices before connection begins',async()=>{
  const f=await fixture();f.api.setConfig({testMode:false,maxPeers:4,signalPath:'/signal',roomChatVersion:1,chatRoomProfile:'semk2-room/1'});
  f.elements('join-video-auto').checked=false;f.elements('join-pictures-auto').checked=false;
@@ -45,7 +45,7 @@ test('fresh join applies the selected data choices before connection begins',asy
 });
 test('host starting capture does not resume a deliberately paused clip',async()=>{
  const f=await fixture(),video=f.elements('clip-player');f.api.connect();f.elements('watch-start').onclick();
- const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.available=()=>1;f.room.download=async()=>[Uint8Array.of(1)];
+ const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1}};f.room.list=()=>[card];f.room.available=()=>1;f.room.download=async()=>[Uint8Array.of(1)];
  let plays=0;video.play=()=>{plays++;video.paused=false;return Promise.resolve()};
  f.api.request('id','play');await tick();assert(video.src);video.currentSrc=video.src;video.readyState=3;video.duration=30;video.dispatchEvent(new Event('canplay'));await tick();f.elements('stream-video-auto').checked=true;video.pause();video.dispatchEvent(new Event('pause'));
  assert.equal(f.api.userPaused(),true);assert.equal(f.elements('stream-video-auto').checked,true);const before=plays;
@@ -53,10 +53,10 @@ test('host starting capture does not resume a deliberately paused clip',async()=
  f.elements('moments-stop-global').onclick();f.gate.resolve(f.stream);await tick();await f.api.leave();
 });
 
-test('fresh host starts automatic preview and later capture respects a native pause',async()=>{
+test('fresh host prepares posts and later capture respects a native pause',async()=>{
  const f=await fixture(),video=f.elements('clip-player');f.api.setConfig({testMode:false,maxPeers:4,signalPath:'/signal',roomChatVersion:1,chatRoomProfile:'semk2-room/1'});
  await f.api.startChatRoom();assert.equal(f.api.watch().enabled,true);assert.equal(f.api.userPaused(),false);
- const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.available=()=>1;f.room.download=async()=>[Uint8Array.of(1)];
+ const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1}};f.room.list=()=>[card];f.room.available=()=>1;f.room.download=async()=>[Uint8Array.of(1)];
  let plays=0;video.play=()=>{plays++;video.paused=false;return Promise.resolve()};f.api.request('id','play');await tick();assert(video.src);video.currentSrc=video.src;video.readyState=3;video.duration=30;video.dispatchEvent(new Event('canplay'));await tick();video.pause();video.dispatchEvent(new Event('pause'));
  assert.equal(f.api.userPaused(),true);const before=plays;f.elements('moments-start').onclick();await tick();assert.equal(f.api.userPaused(),true);assert.equal(f.elements('stream-video-auto').checked,true);assert.equal(plays,before);assert.equal(video.paused,true);
  f.elements('moments-stop-global').onclick();f.gate.resolve(f.stream);await tick();await f.api.leave();
@@ -74,7 +74,7 @@ test('a fresh host room preserves an audio opt-out and applies it to capture',as
 
 test('blocked play exposes explicit controls and an obsolete native play cannot undo pause',async()=>{
  const f=await fixture(),video=f.elements('clip-player');f.api.connect();f.elements('watch-start').onclick();
- const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.available=()=>1;f.room.download=async()=>[Uint8Array.of(1)];
+ const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1}};f.room.list=()=>[card];f.room.available=()=>1;f.room.download=async()=>[Uint8Array.of(1)];
  video.play=()=>Promise.reject(Error('blocked'));f.api.request('id','play');await tick();assert(video.src);video.currentSrc=video.src;video.readyState=3;video.duration=30;video.dispatchEvent(new Event('canplay'));await tick();
  assert.equal(f.api.programme().visual.blocked,true);assert.equal(f.elements('watch-start').hidden,true);assert.equal(f.elements('watch-resume').hidden,false);assert.equal(video.controls,false);
  f.elements('watch-stop').onclick();video.paused=false;video.dispatchEvent(new Event('play'));await tick();
@@ -84,59 +84,73 @@ test('blocked play exposes explicit controls and an obsolete native play cannot 
 
 test('stream pause preserves the mounted picture while picture pause does not pause the stream',async()=>{
  const f=await fixture(),video=f.elements('clip-player');f.api.connect();f.elements('watch-start').onclick();
- const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.available=()=>1;f.room.download=async()=>[Uint8Array.of(1)];
+ const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1}};f.room.list=()=>[card];f.room.available=()=>1;f.room.download=async()=>[Uint8Array.of(1)];
  video.play=()=>{video.paused=false;return Promise.resolve()};f.api.request('id','play');await tick();assert(video.src);video.currentSrc=video.src;video.readyState=3;video.duration=30;video.dispatchEvent(new Event('canplay'));await tick();video.currentTime=12;
- f.elements('watch-pause-current').onclick();assert.equal(f.api.programme().intent,'live');assert.equal(f.api.programme().visual.playing,false);assert.equal(video.currentTime,12);
+ f.elements('watch-pause-current').onclick();assert.equal(f.api.programme().intent,'manual');assert.equal(f.api.programme().visual.playing,false);assert.equal(video.currentTime,12);
  f.elements('watch-resume').onclick();await tick();assert.equal(f.api.programme().visual.playing,true);
  const src=video.src;f.elements('watch-stop').onclick();assert.equal(f.api.programme().intent,'paused');assert.equal(video.src,src);assert.equal(video.currentTime,12);assert.equal(video.paused,true);
  globalThis.HTMLElement=Element;f.elements('timeline-latest').dispatchEvent(new Event('click'));assert.equal(f.api.programme().intent,'paused');
- f.elements('watch-start').onclick();await tick();assert.equal(f.api.programme().intent,'live');assert.equal(video.src,src);assert.equal(video.currentTime,12);assert.equal(video.paused,false);
+ f.elements('watch-start').onclick();await tick();assert.equal(f.api.programme().intent,'manual');assert.equal(video.src,src);assert.equal(video.currentTime,12);assert.equal(video.paused,false);
  await f.api.leave();
 });
 
-test('actual homepage share carries trusted sound intent through room creation and admits only its late local head',async()=>{
- const f=await fixture(),oldMediaSource=globalThis.MediaSource;let currentId='',accepted=[];
- const head=()=>({epochId:currentId,state:'running',expiresAtMs:Date.now()+10000});
- globalThis.MediaSource={isTypeSupported:()=>true};
- globalThis.__clip.hostRoom={beginCapture:id=>{currentId=id},sourceCaptureId:()=>currentId,currentHead:head,currentRenditionHead:()=>undefined,isActive:()=>true,fetch(){},fetchRendition(){},requestAudioHistory(){},fetchAudioHistory(){},tick(){},close(){},finish:async()=>{}};
- globalThis.__clip.createBridge=()=>({updateHead:h=>accepted.push(h),status:()=>({identity:accepted.length?{recordingId:accepted[0].epochId,epochId:accepted[0].epochId,profile:'legacy'}:undefined,receiver:{phase:'waiting',ledger:{recordingId:null,receivedEdge:null,cursor:null},failures:0},playback:{phase:'waiting',native:null,positioned:false}}),tick(){},setMuted(){},pause(){},close:async()=>{},whenSettled:async()=>({verified:true})});
- f.api.setConfig({testMode:false,maxPeers:4,signalPath:'/signal',roomChatVersion:1,chatRoomProfile:'semk2-room/1'});f.stream.getAudioTracks=()=>[f.track];
- try{f.elements('share-create').onclick({isTrusted:true});assert.equal(f.api.soundEnabled(),false,'picker has not returned');f.gate.resolve(f.stream);for(let i=0;i<12&&!currentId;i++)await tick();assert(currentId,'capture starts after room creation');assert.equal(f.api.soundEnabled(),true,'selected audio consumes the original trusted intent after leave/reset');const own=head();f.api.acceptHostHead(own);assert.equal(accepted.length,1);assert.equal(f.api.retained()!=null,true);f.api.acceptHostHead({...own,epochId:'stale'});assert.equal(accepted.length,1,'stale source cannot replace the current capture');currentId='new-recording';f.api.acceptHostHead(head());assert.equal(accepted.length,1,'new recording does not replace held source');assert.equal(f.api.sourceChoice()?.offered,'new-recording','new recording requires an explicit source choice');}finally{await f.api.leave().catch(()=>{});globalThis.MediaSource=oldMediaSource}
+function watchMediaPlays(f){
+ const calls=[];
+ for(const id of ['programme-live-audio','programme-live-audio-alternate','clip-player','clip-audio-player'])f.elements(id).play=()=>{calls.push(id);return Promise.resolve()};
+ return calls;
+}
+const roomConfig={testMode:false,maxPeers:4,signalPath:'/signal',roomChatVersion:1,chatRoomProfile:'semk2-room/1'};
+async function settleCapture(){for(let i=0;i<20;i++)await tick()}
+
+test('homepage sharing starts finite capture without playing or attaching background sound',async()=>{
+ const f=await fixture(),calls=watchMediaPlays(f);f.api.setConfig(roomConfig);f.stream.getAudioTracks=()=>[f.track];
+ try{
+  f.elements('share-create').onclick({isTrusted:true});f.gate.resolve(f.stream);await settleCapture();
+  assert(f.options,'finite source publisher starts after room creation');assert.deepEqual(calls,[]);
+  assert.equal(f.api.retained(),undefined);assert.equal(f.api.programme().owner,null);
+ }finally{await f.api.leave().catch(()=>{})}
 });
 
-test('actual in-room sharing enables sound only after audio selection and respects explicit mute or pause',async()=>{
+test('in-room capture preserves mute or pause and cannot start a player',async()=>{
  for(const choice of ['default','muted','paused','no-audio','cancelled']){
-  const f=await fixture();f.api.setConfig({testMode:false,maxPeers:4,signalPath:'/signal',roomChatVersion:1,chatRoomProfile:'semk2-room/1'});await f.api.startChatRoom();
-  if(choice==='muted'){f.elements('stream-sound').onclick();f.elements('stream-sound').onclick();assert.equal(f.api.soundEnabled(),false)}
+  const f=await fixture();f.api.setConfig(roomConfig);await f.api.startChatRoom();const calls=watchMediaPlays(f);
+  if(choice==='muted')f.elements('stream-sound').onclick();
   if(choice==='paused')f.elements('watch-stop').onclick();
+  const sound=f.api.soundEnabled();
   if(choice!=='no-audio')f.stream.getAudioTracks=()=>[f.track];
-  f.elements('moments-start').onclick({isTrusted:true});assert.equal(f.api.soundEnabled(),false,'waiting for capture');
-  if(choice==='cancelled')f.elements('moments-stop-global').onclick();f.gate.resolve(f.stream);for(let i=0;i<8;i++)await tick();
-  assert.equal(f.api.soundEnabled(),choice==='default',choice);if(choice==='paused')assert.equal(f.api.programme().intent,'paused');await f.api.leave().catch(()=>{});
+  try{
+   f.elements('moments-start').onclick({isTrusted:true});
+   if(choice==='cancelled')f.elements('moments-stop-global').onclick();
+   f.gate.resolve(f.stream);await settleCapture();
+   assert.equal(f.api.soundEnabled(),sound,choice);assert.deepEqual(calls,[],choice);assert.equal(f.api.programme().owner,null);
+   if(choice==='paused')assert.equal(f.api.programme().intent,'paused');
+   if(choice!=='cancelled')assert(f.options,'finite capture continues independently of playback');
+   else assert.equal(f.options,undefined,'cancelled picker must not start a source publisher');
+  }finally{await f.api.leave().catch(()=>{})}
  }
 });
 
-
-test('host monitor rejects screen, window and unknown capture even on explicit sound request',async()=>{
+test('screen and window sharing never attach or start a local source monitor',async()=>{
  for(const surface of ['monitor','window',undefined]){
-  const f=await fixture();f.track.getSettings=()=>({displaySurface:surface});f.stream.getAudioTracks=()=>[f.track];
-  f.api.setConfig({testMode:false,maxPeers:4,signalPath:'/signal',roomChatVersion:1,chatRoomProfile:'semk2-room/1'});await f.api.startChatRoom();
-  f.elements('moments-start').onclick({isTrusted:true});f.gate.resolve(f.stream);for(let i=0;i<8;i++)await tick();
-  assert.equal(f.api.soundEnabled(),false,String(surface));f.elements('stream-sound').onclick();assert.equal(f.api.soundEnabled(),false,'explicit sound cannot bypass unsupported capture');
-  assert.match(f.elements('moments-audio-status').textContent,/browser tab/);await f.api.leave().catch(()=>{});
+  const f=await fixture(),calls=watchMediaPlays(f);f.track.getSettings=()=>({displaySurface:surface});f.stream.getAudioTracks=()=>[f.track];f.api.setConfig(roomConfig);await f.api.startChatRoom();
+  try{
+   f.elements('moments-start').onclick({isTrusted:true});f.gate.resolve(f.stream);await settleCapture();
+   assert(f.options);assert.deepEqual(calls,[]);assert.equal(f.api.retained(),undefined);
+   f.elements('stream-sound').onclick();f.elements('stream-sound').onclick();assert.deepEqual(calls,[],'sound preference must not start a monitor');
+  }finally{await f.api.leave().catch(()=>{})}
  }
 });
 
-
-test('host sound fails closed when capture settings change after selection',async()=>{
- const f=await fixture();let surface='browser';f.track.getSettings=()=>({displaySurface:surface});f.stream.getAudioTracks=()=>[f.track];
- f.api.setConfig({testMode:false,maxPeers:4,signalPath:'/signal',roomChatVersion:1,chatRoomProfile:'semk2-room/1'});await f.api.startChatRoom();
- f.elements('moments-start').onclick({isTrusted:true});f.gate.resolve(f.stream);for(let i=0;i<8;i++)await tick();assert.equal(f.api.soundEnabled(),true);
- surface='monitor';f.elements('stream-sound').onclick();assert.equal(f.api.soundEnabled(),false);f.elements('stream-sound').onclick();assert.equal(f.api.soundEnabled(),false);await f.api.leave().catch(()=>{});
+test('changing capture surface cannot start a player or override post mute preference',async()=>{
+ const f=await fixture(),calls=watchMediaPlays(f);let surface='browser';f.track.getSettings=()=>({displaySurface:surface});f.stream.getAudioTracks=()=>[f.track];f.api.setConfig(roomConfig);await f.api.startChatRoom();
+ try{
+  f.elements('moments-start').onclick({isTrusted:true});f.gate.resolve(f.stream);await settleCapture();assert(f.options);
+  surface='monitor';f.elements('stream-sound').onclick();assert.equal(f.api.soundEnabled(),false);
+  f.elements('stream-sound').onclick();assert.equal(f.api.soundEnabled(),true);assert.deepEqual(calls,[]);assert.equal(f.api.programme().owner,null);
+ }finally{await f.api.leave().catch(()=>{})}
 });
 
-
-test('previously qualified browser capture retains sound eligibility after its track ends',async()=>{
+test('ending browser capture retains post sound preference',async()=>{
  const f=await fixture();let surface='browser';f.track.getSettings=()=>({displaySurface:surface});f.stream.getAudioTracks=()=>[f.track];
  f.api.setConfig({testMode:false,maxPeers:4,signalPath:'/signal',roomChatVersion:1,chatRoomProfile:'semk2-room/1'});await f.api.startChatRoom();
  f.elements('moments-start').onclick({isTrusted:true});f.gate.resolve(f.stream);for(let i=0;i<8;i++)await tick();assert.equal(f.api.soundEnabled(),true);
@@ -152,5 +166,5 @@ test('homepage starts selected capture while default clip storage is opening',as
  const room=createClipRoom(),f=await fixture({realRoom:room}),oldMediaSource=globalThis.MediaSource;let recording='';globalThis.MediaSource={isTypeSupported:()=>true};
  globalThis.__clip.hostRoom={beginCapture:id=>{recording=id},sourceCaptureId:()=>recording,currentHead:()=>undefined,currentRenditionHead:()=>undefined,isActive:()=>true,close(){},finish:async()=>{}};
  f.api.setConfig({testMode:false,maxPeers:4,signalPath:'/signal',roomChatVersion:1,chatRoomProfile:'semk2-room/1'});f.stream.getAudioTracks=()=>[f.track];
- try{f.elements('share-create').onclick({isTrusted:true});f.gate.resolve(f.stream);for(let i=0;i<15&&!diskStarted;i++)await tick();assert.equal(diskStarted,true);assert.equal(room.busy,true,'real clip room owns pending storage');for(let i=0;i<5;i++)await tick();assert(recording,'selected capture starts before storage resolves');assert.equal(f.track.readyState,'live');assert.equal(room.busy,true,'recording does not bypass storage ownership');diskGate.resolve();for(let i=0;i<5;i++)await tick();assert.equal(room.busy,false)}finally{diskGate.resolve();await f.api.leave().catch(()=>{});globalThis.MediaSource=oldMediaSource}
+ try{f.elements('share-create').onclick({isTrusted:true});f.gate.resolve(f.stream);for(let i=0;i<15&&!diskStarted;i++)await tick();assert.equal(diskStarted,true);assert.equal(room.busy,true,'real clip room owns pending storage');for(let i=0;i<5;i++)await tick();assert(f.options,'finite source publisher starts before storage resolves');assert.equal(f.track.readyState,'live');assert.equal(room.busy,true,'recording does not bypass storage ownership');diskGate.resolve();for(let i=0;i<5;i++)await tick();assert.equal(room.busy,false)}finally{diskGate.resolve();await f.api.leave().catch(()=>{});globalThis.MediaSource=oldMediaSource}
 });
