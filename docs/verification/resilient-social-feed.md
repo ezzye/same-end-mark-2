@@ -84,4 +84,4 @@ The [supporter integration preflight](supporter-integration-preflight-20261113.m
 
 The [peer-delivered replies report](feed-replies-20261113.md) records PR #171, the final local and public trials, exact release readback and retained failures. Full-page persistence of member chat/replies remains part of SF-03 and is still open; this release preserves drafts within the current page rather than claiming durable conversation recovery.
 
-The [selected-post export report](selected-post-export-20261113.md) records source-consented video and own-text export, the passing local peer/browser trial and retained test-loader failures. Image/audio export, real native/X target compatibility, multiple publishers and all full acceptance groups remain open.
+The [selected-post export report](selected-post-export-20261113.md) records source-consented video and own-text export, PR #172, exact AWS/Pages publication, passing local and public peer/browser trials, and retained test-loader and public-trial failures. Combined image/audio export, real native/X target compatibility, multiple publishers and all full acceptance groups remain open.
