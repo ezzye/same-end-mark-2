@@ -64,3 +64,18 @@ test('restarting a mono rendition with the same identifier fences earlier produc
   const old=s.objects[0].current;assert.equal(old(),true);s.room.beginRendition('aac48mono',id(2));assert.equal(old(),false);await s.room.publishRendition('aac48mono',object('init'));assert.equal(s.objects[1].current(),true);
  }finally{s.room.close()}
 });
+
+test('history source drops a second immediate valid grant request despite retained contiguous media',async()=>{
+ let now=100000;const replies=[];
+ const s=setup({now:()=>now,send:(_id,raw)=>{const value=JSON.parse(raw);if(value.type==='live-audio-history-grant')replies.push(value);return true}});
+ const req=(seq,nonce)=>JSON.stringify({type:'live-audio-history-request',version:1,requester:'viewer',nonce:id(nonce),query:{profile:'aac96',recordingId:id(1),epochId:id(1),fromSequence:seq}});
+ const waitReply=async n=>{for(let i=0;i<100&&replies.length<n;i++)await new Promise(r=>setTimeout(r,1));assert.equal(replies.length,n)};
+ try{
+  s.room.beginCapture(id(1));await s.room.publish(object('init'));
+  for(let n=1;n<=16;n++)await s.room.publish(object('media',n));
+  s.room.attach('viewer');s.room.receive('viewer',JSON.stringify({type:'live-audio-hello',version:1}));
+  s.room.receive('viewer',req(1,10));await waitReply(1);assert.equal(replies[0].media.length,8);
+  s.room.receive('viewer',req(9,11));await new Promise(r=>setTimeout(r,20));assert.equal(replies.length,1);
+  now+=251;s.room.receive('viewer',req(9,12));await waitReply(2);assert.equal(replies[1].media.length,8);
+ }finally{s.room.close()}
+});

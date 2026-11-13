@@ -58,7 +58,7 @@ function setup(config={}) {
    return (config.bytesFor ?? bytes)(descriptor.sequence);
   } finally {concurrent--}
  };
- receiver=createRetainedAudioReceiver({ledger,fetch,loadVerifiedArchive:config.local,onVerifiedObject:config.onVerified,changed:()=>config.changed?.(receiver),monotonicNow:config.monotonicNow});
+ receiver=createRetainedAudioReceiver({ledger,fetch,diagnostics:config.diagnostics,loadVerifiedArchive:config.local,onVerifiedObject:config.onVerified,changed:()=>config.changed?.(receiver),monotonicNow:config.monotonicNow});
  return {receiver,started,release:()=>heldRelease?.(),get fetches(){return fetches},get peak(){return peak},
   setTime(value){time=value},setClockHook(value){clockHook=value},clearHold(){hold=undefined},update(h){const result=receiver.updateHead(h);current=h;return result},
   async step(){receiver.tick();await receiver.whenSettled()},
@@ -426,5 +426,69 @@ test('current verified local objects bypass P2P and duplicate archive admission;
   f.update(await head(1,4,1));for(let n=0;n<5;n++)await f.step();
   assert.deepEqual(lookups,[0,1,2,3,4]);assert.equal(f.fetches,1);assert.deepEqual(admitted,[3,4]);
   for(let n=1;n<=4;n++)assert.equal(f.receiver.read(n).bytes[0],n);
+ }finally{await f.close()}
+});
+
+
+test('test-only receive diagnostics preserve playback outcomes and expose bounded private aggregates',async()=>{
+ const results=[];
+ for(const enabled of [false,true]){
+  let reads=0, confirms=0, mono=0;
+  const f=setup({diagnostics:enabled,monotonicNow:()=>{mono+=200000;return mono},local:async(_g,_m,d)=>{
+   reads++;
+   if(d.sequence===0)return undefined;
+   return {bytes:bytes(d.sequence),current:()=>true,confirm:async()=>{confirms++;return true}};
+  }});
+  try{
+   f.update(await head(1,2,1));await f.step();
+   const state=f.receiver.status();results.push({phase:state.phase,edge:state.ledger.receivedEdge,fetches:f.fetches,reads,confirms,mono});
+   if(!enabled)assert.equal(state.diagnostics,null);
+   else {
+    const d=state.diagnostics;
+    assert.deepEqual(Object.keys(d).sort(),['historyFetch','historyRequest','localConfirm','localRead','remoteFetch']);
+    assert.equal(d.localRead.started,3);assert.equal(d.localRead.succeeded,2);assert.equal(d.localRead.empty,1);assert.equal(d.localRead.failed,0);assert(d.localRead.lastDurationMs>=0 && d.localRead.lastDurationMs<=180000);
+    assert.equal(d.localConfirm.succeeded,4);assert.equal(d.remoteFetch.succeeded,1);
+    const serialized=JSON.stringify(d);assert(!serialized.includes(key));assert(!serialized.includes('sequence'));assert(serialized.length<1000);
+    d.localRead.started=0;assert.equal(f.receiver.status().diagnostics.localRead.started,3);
+   }
+  }finally{await f.close()}
+ }
+ assert.deepEqual(results[0],results[1]);
+});
+
+test('diagnostics distinguish failed history request from local cache and peer fetch',async()=>{
+ let calls=0;const receiver=createRetainedAudioReceiver({diagnostics:true,
+  ledger:{roomId:'room',sourceKey:key,maxBytes:65536,maxEntries:64,maxDurationSeconds:60,now:()=>100000},
+  startAtSourceSeconds:0,history:{requester:'P'.repeat(43),request:async()=>{calls++;throw Error('private reason')},fetch:async()=>{throw Error('unexpected')}},
+  fetch:async()=>{throw Error('unexpected')}});
+ try{
+  receiver.updateHead(await head(1,1,1));receiver.tick();await receiver.whenSettled();
+  const state=receiver.status();assert.equal(state.phase,'retry-wait');assert.equal(calls,1);
+  assert.equal(state.diagnostics.historyRequest.failed,1);assert.equal(state.diagnostics.localRead.started,0);
+  assert(!JSON.stringify(state.diagnostics).includes('private reason'));
+ }finally{receiver.close();await receiver.whenSettled()}
+});
+
+test('diagnostic counters remain bounded receiver-lifetime observations across a retired fetch',async()=>{
+ const f=setup({diagnostics:true,hold:1});
+ try{
+  f.update(await head(1,1,1));f.receiver.tick();await f.started;
+  const closing=f.receiver.suspend();f.release();await closing;
+  const state=f.receiver.status();
+  assert.equal(state.ledger.receivedEdge,null);
+  assert.equal(state.diagnostics.remoteFetch.started,2);
+  assert.equal(state.diagnostics.remoteFetch.succeeded,2);
+  assert.equal(state.diagnostics.remoteFetch.failed,0);
+  assert.equal(f.receiver.read(1),undefined);
+ }finally{await f.close()}
+});
+
+test('diagnostics distinguish a thrown local read from an empty local result',async()=>{
+ const f=setup({diagnostics:true,local:async()=>{throw Error('private local failure')}});
+ try{
+  f.update(await head(1,1,1));await f.step();
+  const d=f.receiver.status().diagnostics;
+  assert.equal(d.localRead.failed,2);assert.equal(d.localRead.empty,0);
+  assert.equal(d.remoteFetch.succeeded,2);assert(!JSON.stringify(d).includes('private local failure'));
  }finally{await f.close()}
 });

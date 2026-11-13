@@ -106,7 +106,7 @@ export function createRetainedProgrammeAudioBridge(options: Options) {
     const receiver = createRetainedAudioReceiver({ledger: {roomId: options.roomId, sourceKey: options.sourceKey, expectedProfile: options.profile,
         maxBytes: options.maxBytes, maxEntries: options.maxEntries, maxDurationSeconds: options.maxDurationSeconds,
         sourceEnvelope: options.sourceEnvelope, now: options.now, sharedBudget: options.sharedBudget},
-        history:transport.history,startAtSourceSeconds:options.startAtSourceSeconds,monotonicNow:options.monotonicNow,
+        history:transport.history,startAtSourceSeconds:options.startAtSourceSeconds,monotonicNow:options.monotonicNow,diagnostics:options.diagnostics,
         fetch: fetchWithBridgeAbort, beforeReceive: () => usable() && deadlineAllowsReceive() && (options.canReceive?.() ?? true),
         onVerifiedObject: options.onVerifiedObject, loadVerifiedArchive:options.loadVerifiedArchive, changed: notify});
     const ownerCurrent = () => { try { return !closed && (options.ownerCurrent??options.current)(); } catch { return false; } };
