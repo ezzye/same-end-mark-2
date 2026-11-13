@@ -1169,6 +1169,7 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
   }
   return {
     ready,
+    qualificationGeneration:()=>options.qualificationDiagnostics&&initialized&&active()&&!closing&&generation>=0?generation:null,
     qualificationDiagnostics:()=>receiverQueueAtFirstGap?{pending:receiverQueueAtFirstGap.pending.map(item=>({...item})),proofCount:receiverQueueAtFirstGap.proofCount}:null,
     captureObject,
     captureTerminal,

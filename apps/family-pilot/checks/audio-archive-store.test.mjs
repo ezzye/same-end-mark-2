@@ -12,7 +12,7 @@ const source = existsSync(local)
 const built = await build({
   stdin: {
     contents:
-      "export * from './src/audio-archive-contract';export * from './src/audio-archive-store';export * from './src/object-integrity';export * from './src/archive-range-qualification';export * from './src/app-audio-archive-local-read';export * from './src/room-audio-archive';export * from './src/retained-audio-receiver';export * from './src/live-audio-rendition-contract'",
+      "export * from './src/audio-archive-contract';export * from './src/audio-archive-store';export * from './src/object-integrity';export * from './src/archive-range-qualification';export * from './src/archive-terminal-qualification';export * from './src/app-audio-archive-local-read';export * from './src/room-audio-archive';export * from './src/retained-audio-receiver';export * from './src/live-audio-rendition-contract'",
     resolveDir: process.cwd(),
     loader: "ts",
   },
@@ -1458,4 +1458,53 @@ test('local archive capability is revoked by quarantine after its initial read',
   const terminal=await a.signArchiveRecord({...f.base,type:'same-end-audio-archive-terminal',final:f.media,state:'ended'},key.privateKey),bad=await a.signArchiveRecord({...f.base,type:'same-end-audio-archive-terminal',final:null,state:'ended'},key.privateKey);
   assert.equal(await s.commitVerifiedRecordAndRefs(scope,terminal,[],0),'committed');assert.equal(await s.commitVerifiedRecordAndRefs(scope,bad,[],0),'conflict');assert.equal(await local.confirm(),false);
  }finally{await s.close()}
+});
+
+
+test('terminal qualification verifies final bytes independently of an earlier saved cursor',async()=>{
+ const s=await open();try{
+  const items=[];for(let n=1;n<=4;n++){const f=await fixture(n);items.push(f);assert.equal(await s.commitVerifiedRecordAndRefs(scope,f.record,f.objects,0),'committed')}
+  const last=items.at(-1),terminal=await a.signArchiveRecord({...last.base,type:'same-end-audio-archive-terminal',final:last.media,state:'ended'},key.privateKey);
+  assert.equal(await s.commitVerifiedRecordAndRefs(scope,terminal,[],0),'committed');
+  const cursor=await savedCursor(s,1.5),window=await s.restoreWindow(scope,cursor,0,new AbortController().signal);assert.equal(window.ended,false);
+  const result=await a.archiveTerminalQualification(s,scope,123456,group,0,()=>true);
+  assert.deepEqual(result,{status:'ready',profile:'aac96',finalSequence:4,sourceEndSeconds:4,verifiedFinalBytes:200});
+  assert(!JSON.stringify(result).includes(group.recordingId));
+ }finally{await s.close()}
+});
+
+test('terminal qualification never passes missing, corrupt, quarantined, mismatched, deleted or stale evidence',async()=>{
+ for(const mode of ['missing-terminal','missing-media','corrupt-media','quarantined','group','policy','deleted','stale','error-terminal']){
+  const s=await open(),f=await fixture();try{
+   await s.commitVerifiedRecordAndRefs(scope,f.record,f.objects,0);
+   const terminal=await a.signArchiveRecord({...f.base,type:'same-end-audio-archive-terminal',final:f.media,state:mode==='error-terminal'?'error':'ended'},key.privateKey);
+   if(mode!=='missing-terminal')assert.equal(await s.commitVerifiedRecordAndRefs(scope,terminal,[],0),'committed');
+   if(mode==='quarantined'){
+    const bad=await a.signArchiveRecord({...f.base,type:'same-end-audio-archive-terminal',final:null,state:'ended'},key.privateKey);
+    assert.equal(await s.commitVerifiedRecordAndRefs(scope,bad,[],0),'conflict');
+   }
+   if(mode==='missing-media'||mode==='corrupt-media'){
+    const d=f.objects[1].descriptor,k=JSON.stringify([scope.roomId,scope.sourceKey,d.sha256,d.lengthBytes]),objects=globalThis.indexedDB.data.get('objects');
+    if(mode==='missing-media')objects.delete(k);else objects.set(k,new Uint8Array(d.lengthBytes));
+   }
+   if(mode==='deleted')await s.deleteRoomAndAdvanceTombstone(scope);
+   const g=mode==='group'?{...group,recordingId:'S'.repeat(43),epochId:'S'.repeat(43)}:group;
+   const result=await a.archiveTerminalQualification(s,scope,mode==='policy'?123457:123456,g,0,()=>mode!=='stale');
+   assert.notEqual(result.status,'ready',mode);assert.equal(result.finalSequence,null,mode);assert.equal(result.verifiedFinalBytes,0,mode);
+  }finally{await s.close()}
+ }
+});
+
+
+test('terminal qualification rejects owner retirement during a real store read',async()=>{
+ const s=await open(),f=await fixture();let alive=true;try{
+  await s.commitVerifiedRecordAndRefs(scope,f.record,f.objects,0);const terminal=await a.signArchiveRecord({...f.base,type:'same-end-audio-archive-terminal',final:f.media,state:'ended'},key.privateKey);await s.commitVerifiedRecordAndRefs(scope,terminal,[],0);
+  const wrapped={...s,getVerifiedRecord:async(...args)=>{const record=await s.getVerifiedRecord(...args);alive=false;return record}};
+  const result=await a.archiveTerminalQualification(wrapped,scope,123456,group,0,()=>alive);assert.notEqual(result.status,'ready');assert.equal(result.verifiedFinalBytes,0);
+ }finally{await s.close()}
+});
+
+
+test('terminal qualification rejects a different controller deletion generation',async()=>{
+ const s=await open(),f=await fixture();try{await s.commitVerifiedRecordAndRefs(scope,f.record,f.objects,0);const terminal=await a.signArchiveRecord({...f.base,type:'same-end-audio-archive-terminal',final:f.media,state:'ended'},key.privateKey);await s.commitVerifiedRecordAndRefs(scope,terminal,[],0);assert.equal((await a.archiveTerminalQualification(s,scope,123456,group,1,()=>true)).status,'changed')}finally{await s.close()}
 });

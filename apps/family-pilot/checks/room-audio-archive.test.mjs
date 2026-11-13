@@ -1173,3 +1173,12 @@ test('first receiver expiry snapshot includes object before it is released',asyn
   const snap=controller.qualificationDiagnostics();assert.equal(snap.pending.length,1);assert.equal(snap.pending[0].kind,'init');assert.equal(snap.pending[0].ageMs,5001);assert.equal(snap.pending[0].hasMatchingProof,true);
  }finally{Date.now=clock;await controller.close()}
 });
+
+test('qualification generation is test-only and retires with the controller',async()=>{
+ const first=setup(fakeStore()),second=setup(fakeStore(),{qualificationDiagnostics:true});
+ try{
+  await first.controller.ready();await second.controller.ready();
+  assert.equal(first.controller.qualificationGeneration(),null);assert.equal(second.controller.qualificationGeneration(),0);
+  await second.controller.close();assert.equal(second.controller.qualificationGeneration(),null);
+ }finally{await first.controller.close();await second.controller.close()}
+});
