@@ -288,6 +288,8 @@ export function createRetainedAudioPlayback(options: Options) {
                 return;
             }
             clearTimeout(endEventWait); endEventWait = undefined;
+            if (awaitedEndEvent && snapshot()?.state !== 'ended')
+                throw Error('Native audio ended event unavailable');
             if (awaitedEndEvent && (phase !== 'playing' || explicitlyPaused || options.ownerCurrent?.() === false ||
                 options.canConsume?.() !== true || !current(fence, selected) || element.muted ||
                 !Number.isFinite(element.volume) || element.volume <= 0))
