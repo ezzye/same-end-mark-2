@@ -1,0 +1,47 @@
+# Durable social-feed recovery increment
+
+Status: implementation and qualification in progress. The published first increment remains the release described in [the first-journey report](social-feed-first-journey-20261113.md). This document does not establish a new deployment or close SF-03/SF-04.
+
+## Intended behavior
+
+Temporary storage retains a versioned local post record containing the signed parent and independently signed clip-linked representations and captions. Restoration validates the current room, source identity, signed content and expiry. A stored record grants no publishing, membership or forwarding authority. Fields not present in the signed source, including capture-session identity and event time, remain unknown.
+
+Incomplete downloads retain individual pieces in bounded IndexedDB storage. A committed candidate piece is not reported as verified merely because it came from disk. The peer engine checks its length and hash against authenticated torrent metadata before using it, and verifies the completed object's SHA-256. The final playable post must still match the signed manifest.
+
+The existing temporary-storage preference controls the new store as well as complete clip copies. Deleting copies fences pending writes. Storage failure leaves useful available context; it must not claim that progress was saved. Existing explicit-play controls remain authoritative on restoration and repair.
+
+## Predeclared local browser case
+
+Run the existing managed two-browser harness with `PILOT_SOCIAL_RECOVERY=1`. Its exact source/build, resource ledger and private report are recorded before drawing conclusions. Use one publisher and one mobile-sized viewer context on the same Mac, a local metadata coordinator, and generated H.264/AAC content. This is not a physical phone or a separate-network test.
+
+- Session and catch-up deadline: five minutes for the complete native run; 20 seconds to observe committed progress; 30 seconds to restore text; 60 seconds for preparation after holder return.
+- Input: one finite 30-second generated video post, made from independently verified media objects, plus a complete explanatory caption. No real match, AI output or human listening claim.
+- Interruption: allow 80,000 outgoing bulk-channel bytes, then inject bulk loss. Require at least one committed 16 KiB piece of an incomplete media object before closing the receiver page.
+- Missing holder: disconnect the only holder's peer channels and metadata socket and set its context offline. Reopen the receiver in a fresh page with the same browser storage. The original signed context must remain visible as one post without a media-readiness claim or a playback attempt.
+- Return: restore the holder's connectivity with default automatic preparation enabled on the reopened receiver. Preparation must complete without pressing Get; playback may not start. Inspect actual BitTorrent piece requests and prove that committed, subsequently validated piece indexes are skipped, missing indexes are requested, and the final playback blob matches the original source hash.
+- Playback: explicit Play must produce native video frames and decoded audio evidence. No playback attempt is permitted on join, restore or holder return.
+- Bounds: incomplete pieces are eligible for at most five minutes, within the post's signed expiry; candidate-piece storage is capped at 1,024 pieces/16 MiB. Post metadata is capped at 64 records per room. These are implementation bounds, not full-session retention acceptance.
+
+Raw reports, invitations, participant identifiers and diagnostics stay outside the repository. Failed runs remain part of the evidence. Resource/cleanup verification and independent critique are required before reporting the native case as passing.
+
+## Failures retained during qualification
+
+The first full regression run passed 3,322 of 3,323 component tests. A lifecycle fixture omitted the new storage interface; updating that mock preserved the original assertion, and the 107 affected checks passed afterward. This does not replace the required final full regression run.
+
+Native run 1 reached the fresh-page rejoin but displayed no restored post. Both the local and AWS coordinators deleted a started room when its last participant disconnected, so the viewer could not authenticate before restoring local context. The fix preserves an empty social room until its original expiry, within the existing room cap. Original token, source and profile validation still applies. An empty room occupies a slot for the remaining lifetime, up to four hours, and is not publicly listed without a connected host. The two coordinator suites pass 53 checks; native confirmation remains pending.
+
+The next native run adds progressive stage evidence, an explicit zero-holder check and automatic preparation on return. It uses a 600 kb/s generated video, within the existing automatic preparation size limit. The initial 800 kb/s fixture and failed run remain recorded separately. Neither run changes the source-integrity or click-to-play requirements.
+
+Native run 2 verified one restored signed post and a committed 16 KiB candidate piece after closing the receiver page. With zero peers, zero fresh holder claims and no complete local media, the caption and waiting message remained visible, with no playback attempt. The run then failed waiting 40 seconds for the holder to reconnect, so it did not establish completed byte reuse or playback. Source inspection found that the host's reconnect path required active capture, excluding an idle host with retained posts. Correction and a new native run are required. The report inherited an incorrect fixture count of five; the actual run staged one post, as recorded by the independent review. Five minutes describes reuse eligibility, not guaranteed physical deletion from a closed browser.
+
+Idle social-room hosts now reconnect with their existing in-memory credentials and original expiry, without starting capture or playback. Explicit Leave, page closure and expiry fence those attempts. This retry path has eight attempts with a maximum eight-second delay; longer outages after retry exhaustion remain outside the demonstrated case.
+
+Native run 3 passed the disconnected-holder recovery path, including authenticated reuse of a saved piece and explicit playback. Its declared bulk-loss threshold was not reached, so it proves disconnection, not injected loss. Native run 4 added a positive loss observation: 79,206 bytes sent and 10,240 dropped before holder disconnection. A fresh receiver page restored the signed post and candidate progress. Automatic preparation on holder return made no Get or Play request; the recorded piece index was skipped on the actual wire, and the completed 2,491,374-byte playback blob matched the original source hash. Explicit Play produced native frames and AAC decoded-byte growth. The full run took 48.597 seconds; the return-through-playback interval was 35.509 seconds. Neither counter is a human listening assessment.
+
+Independent raw reviews confirmed the scoped observations and resource records for runs 1–4; fresh exact-owned cleanup checks followed each run. The second complete regression run passed 3,327 tests in 349 files, plus build, types and document checks, with unchanged frozen inputs and no skipped tests.
+
+A separate Editor read the actual waiting and playing card screenshots. It found two misleading labels: a stale first-post waiting message and the generic use of “highlight” for recorded content. Both have been changed to neutral post/clip wording. Final checks of those copy changes, publication and public verification remain pending. Reading and static-image review are distinct from unperformed motion and listening review, real-match assessment and owner acceptance.
+
+## Remaining full-goal requirements
+
+This case does not prove persistent playback positions, reading anchors or drafts; independently durable transcript-only/editorial posts; all supplementary media bytes; two concurrent authorised publishers; permanent loss of every stored copy; longer retention; real-match editorial quality; intended physical devices; separate networks or TURN paths; endurance or owner acceptance. The [full acceptance matrix](../social-feed-acceptance-matrix.csv) remains open. Those requirements remain part of the assigned goal.

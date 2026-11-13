@@ -3,6 +3,7 @@
 // PILOT_FFMPEG=/absolute/ffmpeg PILOT_FFPROBE=/absolute/ffprobe node checks/social-feed-browser.mjs
 // This is one local publisher and one viewer, never release qualification.
 import assert from 'node:assert/strict';
+import {runSocialFeedRecovery, installRecoveryOutage} from './social-feed-recovery-case.mjs';
 import {createHash} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
@@ -16,6 +17,7 @@ import {readBrowserRenditionCode,allowedRenditionCodeRequest} from './rendition-
 import {PAGE_ASSETS} from '../photo-assets.mjs';
 import {installSocialFeedObserver,observation,passiveCheckpoint,requirePost,playPost,openImage,decodedAudioEvidence,assertPlayAttribution,assertNoPlaySinceNavigation} from './social-feed-journey-observer.mjs';
 
+const recovery = process.env.PILOT_SOCIAL_RECOVERY === '1';
 const {PILOT_BROWSER:chrome,PILOT_VERSION:version,PILOT_REPORT:report,PILOT_FFMPEG:ffmpeg,PILOT_FFPROBE:ffprobe}=process.env;
 assert(chrome?.startsWith('/')&&/^\d+(?:\.\d+){3}$/.test(version||'')&&report?.startsWith('/')&&resolve(report)===report&&ffmpeg?.startsWith('/')&&ffprobe?.startsWith('/'),'absolute browser, report, ffmpeg, ffprobe and exact version required');
 const dir=dirname(report),st=await lstat(dir);
@@ -25,8 +27,9 @@ const hash=b=>createHash('sha256').update(b).digest('hex'),run=promisify(execFil
 const fixturePaths=['.source.mp4','.source.m4a','.source.jpg'].map(x=>report+x);
 const screenshotPaths=Object.fromEntries(['text','image','audio','video','draft'].map(name=>[name,report+'.viewer-'+name+'.png']));
 for(const p of [...fixturePaths,...Object.values(screenshotPaths)])assert.equal(await lstat(p).catch(e=>e.code==='ENOENT'?null:Promise.reject(e)),null,'fixture path already exists');
-const profile={durationSeconds:30,video:'ffmpeg testsrc2 320x180 15fps, H.264 and 440Hz AAC',audio:'440Hz AAC audio-only',image:'JPEG extracted from source at 2 seconds',stagedPosts:5,network:'one Mac, loopback only, two contexts',elapsedLimitMs:360000,storage:'application temporary storage default',audibility:'native decoded bytes; no human hearing claim',representations:'real signed parent, audio and still; receiver video preparation and host supplementary generation disabled only for deterministic staging; default finite capture generation restored in separate case'};
-const result={schema:'same-end-social-feed-two-peer/1',profile,passed:false,checks:{},evidence:{},diagnostics:[],failure:null,cleanup:null,limits:['one publisher only; two authorised simultaneous sharers not tested','no physical device, separate network, WAN, TURN or full-event claim','generated fixture captions supplied by test; ASR, AI and actual football editorial quality not assessed','same-context close/rejoin does not establish durable partial transfer or general draft persistence','no deterministic held in-flight completion or preemption negative','mixed-format default automatic preparation is not separately qualified']};
+const profile={durationSeconds:30,video:'ffmpeg testsrc2 320x180 15fps, H.264 and 440Hz AAC',audio:'440Hz AAC audio-only',image:'JPEG extracted from source at 2 seconds',stagedPosts:5,network:'one Mac, loopback only, two contexts',elapsedLimitMs:recovery?300000:360000,storage:'application temporary storage default',audibility:'native decoded bytes; no human hearing claim',representations:'real signed parent, audio and still; receiver video preparation and host supplementary generation disabled only for deterministic staging; default finite capture generation restored in separate case'};
+const result={schema:recovery?'same-end-social-feed-recovery/1':'same-end-social-feed-two-peer/1',profile,passed:false,checks:{},evidence:{},diagnostics:[],failure:null,cleanup:null,limits:['one publisher only; two authorised simultaneous sharers not tested','no physical device, separate network, WAN, TURN or full-event claim','generated fixture captions supplied by test; ASR, AI and actual football editorial quality not assessed','same-context close/rejoin does not establish durable partial transfer or general draft persistence','no deterministic held in-flight completion or preemption negative','mixed-format default automatic preparation is not separately qualified']};
+if(recovery){result.profile.stagedPosts=1;result.profile.representations='One signed finite video post, real peer pieces and receiver page close; all holders temporarily disconnected; explicit native playback after repair';result.limits=['one publisher; no multipublisher acceptance','same Mac and local coordinator; no separate network or physical-device acceptance','candidate pieces committed in IndexedDB are revalidated against peer metadata; no unperformed perceptual listening claim','five-minute candidate reuse eligibility (physical cleanup is lazy) and 64 metadata posts are not a full-event retention qualification','does not establish durable reading anchors, drafts, per-post positions, transcript-only records or all supplementary asset bytes'];}
 let server,owned,coordinatorFixture,contexts=[],pages=[],timer,expired=false,stage='setup',host,viewer,inputsBefore,inputsAfter,paths=[];
 const begin=Date.now(),deadline=begin+profile.elapsedLimitMs;
 const remaining=()=>Math.max(1,deadline-Date.now());
@@ -96,14 +99,14 @@ async function resume(page,kind,id){
 try{
  stage='freeze-inputs';
  const renditionCode=await readBrowserRenditionCode();
- paths=[...new Set([...(await Promise.all(['src','dist','infra','assets','node_modules'].map(walk))).flat(),...(await readdir('.')).filter(x=>/\.(mjs|mts|json)$/.test(x)).map(x=>resolve(x)),...OWNED_RESOURCE_INPUTS.map(x=>resolve(x)),...renditionCode.inputPaths.map(x=>resolve(x)),resolve('index.html'),resolve('checks/social-feed-browser.mjs'),resolve('checks/social-feed-journey-observer.mjs'),resolve('checks/rendition-browser-assets.mjs'),await realpath(chrome),await realpath(ffmpeg),await realpath(ffprobe),await realpath(process.execPath)])].sort();
+ paths=[...new Set([...(await Promise.all(['src','dist','infra','assets','node_modules'].map(walk))).flat(),...(await readdir('.')).filter(x=>/\.(mjs|mts|json)$/.test(x)).map(x=>resolve(x)),...OWNED_RESOURCE_INPUTS.map(x=>resolve(x)),...renditionCode.inputPaths.map(x=>resolve(x)),resolve('index.html'),resolve('checks/social-feed-browser.mjs'),resolve('checks/social-feed-journey-observer.mjs'),resolve('checks/social-feed-recovery-case.mjs'),resolve('checks/clip-resume-wire-observer.mjs'),resolve('checks/rendition-browser-assets.mjs'),await realpath(chrome),await realpath(ffmpeg),await realpath(ffprobe),await realpath(process.execPath)])].sort();
  inputsBefore=await bounded(inputs(),30000);result.inputCount=paths.length;
  const notices=await Promise.all(['@noble/curves','@noble/hashes'].map(async name=>{const license=await readFile(resolve('node_modules',name,'LICENSE'),'utf8');assert(!license.includes('*/'));return `/*!\n${name}\n${license}\n*/`}));
  const rebuilt=await build({entryPoints:['src/app.ts'],bundle:true,platform:'browser',format:'iife',write:false,target:['chrome120','safari17'],sourcemap:false,banner:{js:notices.join('\n')}});
  assert.equal(hash(rebuilt.outputFiles[0].contents),hash(await readFile('dist/app.js')),'served application bundle must match frozen source');mark('servedBundleMatchesSource');
  stage='generate-fixture';
  const [movie,audio,image]=fixturePaths;
- await bounded(run(ffmpeg,['-hide_banner','-loglevel','error','-f','lavfi','-i','testsrc2=size=320x180:rate=15','-f','lavfi','-i','sine=frequency=440:sample_rate=48000','-t','30','-c:v','libx264','-profile:v','baseline','-level:v','3.0','-pix_fmt','yuv420p','-g','30','-keyint_min','30','-sc_threshold','0','-bf','0','-c:a','aac','-b:a','64k','-movflags','empty_moov+default_base_moof+frag_keyframe','-n',movie],{timeout:45000,maxBuffer:1024*1024}),50000);
+ await bounded(run(ffmpeg,['-hide_banner','-loglevel','error','-f','lavfi','-i','testsrc2=size=320x180:rate=15','-f','lavfi','-i','sine=frequency=440:sample_rate=48000','-t','30','-c:v','libx264','-profile:v','baseline','-level:v','3.0','-pix_fmt','yuv420p','-g','30','-keyint_min','30','-sc_threshold','0','-bf','0',...(recovery?['-b:v','600k','-minrate','600k','-maxrate','600k','-bufsize','1200k']:[]),'-c:a','aac','-b:a','64k','-movflags','empty_moov+default_base_moof+frag_keyframe','-n',movie],{timeout:45000,maxBuffer:1024*1024}),50000);
  await bounded(run(ffmpeg,['-hide_banner','-loglevel','error','-f','lavfi','-i','sine=frequency=440:sample_rate=48000','-t','30','-c:a','aac','-b:a','64k','-movflags','+faststart','-n',audio],{timeout:45000,maxBuffer:1024*1024}),50000);
  await bounded(run(ffmpeg,['-hide_banner','-loglevel','error','-ss','2','-i',movie,'-frames:v','1','-q:v','4','-n',image],{timeout:30000,maxBuffer:1024*1024}),35000);
  const [movieBytes,audioBytes,imageBytes]=await Promise.all(fixturePaths.map(p=>readFile(p)));
@@ -128,6 +131,8 @@ try{
  stage='prepare-inspector';
  const inspector=await build({stdin:{contents:`
 import {Input,BlobSource,MP4} from 'mediabunny';
+import {installClipResumeWireObserver} from './checks/clip-resume-wire-observer.mjs';
+if(${recovery})window.__recoveryWire=installClipResumeWireObserver();
 import {validateClipCard,validateClipManifest} from './src/clip-contract';
 import {validateClipAudioAssetCard} from './src/clip-audio-asset-contract';
 import {validateClipStillCard} from './src/clip-still-contract';
@@ -153,6 +158,7 @@ window.__socialDiskProof=async parent=>{
  timer=setTimeout(()=>{expired=true;void owned.close().catch(()=>{})},remaining());
  async function context(isViewer){
   const c=await owned.browser.newContext(isViewer?{viewport:{width:390,height:844},isMobile:true,hasTouch:true}:{viewport:{width:1280,height:900}});contexts.push(c);
+  if(recovery&&!isViewer)await c.addInitScript(installRecoveryOutage);
   if(isViewer){await installSocialFeedObserver(c);await c.addInitScript({content:inspectorScript});await c.addInitScript(()=>{
    const wire=window.__socialWire={cards:[],requests:[],blobs:[],sockets:[],overflow:false};
    const add=(a,x)=>{if(a.length<512)a.push(x);else wire.overflow=true};
@@ -181,6 +187,10 @@ window.__socialDiskProof=async parent=>{
  await host.evaluate(()=>{for(const id of ['clip-still-opt-in','clip-audio-opt-in','transcript-opt-in','commentary-opt-in','clip-caption-opt-in']){const e=document.getElementById(id);e.checked=false;e.dispatchEvent(new Event('change',{bubbles:true}))}});
  // Controllers are normally enabled by screen capture. The fixture publishes source assets directly and never starts capture or an external provider.
  mark('normalRoomWithTwoPeers');result.evidence.join={calls:joinEvidence.after.observer.calls.length};
+ if(recovery){
+  stage='durable-recovery';
+  viewer=await runSocialFeedRecovery({host,hostContext:hc.c,viewerContext:vc.c,viewer,invite,base,inputObjects,actualPost,prepareVideo,ready,wait,observePage:p=>{pages.push(p);observeRequests(p,base,renditionCode)},setViewer:p=>{viewer=p},hash,sourcePlayable,inspectPlayingBlob,screenshot,result});
+ }else{
  stage='text-fallback';let textCard;
  await passiveCheckpoint(viewer,'text arrival',async()=>{textCard=await actualPost(host,viewer,inputObjects,captions.text);await requirePost(viewer,textCard.clipId,'text',captions.text)},1000);mark('textFallbackAndNoArrivalPlay');await passiveCheckpoint(viewer,'text screenshot',()=>screenshot(viewer,'text',textCard.clipId),200);
  stage='image-post';let imageCard,imageAsset;
@@ -269,9 +279,12 @@ window.__socialDiskProof=async parent=>{
  await passiveCheckpoint(viewer,'same-context reopen and join',async()=>{await viewer.click('#join');await ready(viewer);await wait(viewer,id=>[...document.querySelectorAll('li[data-entry-type="clip"]')].some(x=>x.dataset.clipId===id),videoCard.clipId,60000)},1200);mark('reopenNoPlay');
  result.evidence.receipts=[textCard,imageCard,audioCard,switchCard,videoCard].map(privateReceipt);result.evidence.image={parent:imageCard.clipId,sha256:imageAsset.imageDescriptor.sha256,infoHash:imageAsset.imageDescriptor.infoHash};
  result.evidence.positions={audioBeforeSwitch:audioPosition,audioAfterSwitch:resumedAudio.time,audioPause:audioPause.second.media.find(x=>x.id==='clip-audio-player').time,videoPause:videoPause.second.media.find(x=>x.id==='clip-player').time};
+ }
  assert.equal(result.diagnostics.length,0,'unexpected HTTP request or page error');
 }catch(e){if(viewer&&!viewer.isClosed())try{result.failureObservation=await cleanupBounded(observation(viewer),3000)}catch{}result.failure={stage,name:['AssertionError','Error','TimeoutError','TypeError','AbortError'].includes(e?.name)?e.name:'Other',message:String(e?.message||'failure').split(/[\r\n]/,1)[0].replace(/(?:https?|wss?):\/\/\S+/g,'[URL]').replace(/[A-Za-z0-9_-]{43,}/g,'[redacted]').slice(0,200)};
  try{if(viewer&&!viewer.isClosed()){
+  if(recovery&&host&&!host.isClosed())result.evidence.recoveryHostFailureState=await cleanupBounded(host.evaluate(()=>({online:navigator.onLine,snapshot:window.sameEndPilotTest?.snapshot(),story:window.sameEndPilotTest?.storyState(),chat:document.querySelector('#chat-status')?.textContent,error:document.querySelector('#error')?.textContent})),3000);
+  if(recovery)result.evidence.recoveryFailureState=await cleanupBounded(viewer.evaluate(()=>({snapshot:window.sameEndPilotTest?.snapshot(),storage:document.querySelector('#clip-storage-status')?.textContent,errors:document.querySelector('#error')?.textContent,story:window.sameEndPilotTest?.storyState()})),3000);
   result.evidence.failureViewer=await bounded(observation(viewer),5000);
   result.evidence.failureImages=await bounded(viewer.evaluate(()=>[...document.querySelectorAll('li[data-entry-type=clip]')].slice(0,64).map(row=>{const image=row.querySelector('img'),src=image?.getAttribute('src')||'';return {post:row.dataset.clipId,format:row.dataset.postFormat,sourceKind:src.startsWith('blob:')?'blob':src.startsWith('data:')?'data':src?'other':'none',loading:image?.loading,complete:image?.complete,width:image?.naturalWidth,figureHidden:row.querySelector('figure')?.hidden}})),5000);
  }}catch{}
@@ -285,7 +298,7 @@ finally{
  let unchanged=false;try{if(inputsBefore){inputsAfter=await cleanupBounded(inputs(),30000);unchanged=JSON.stringify(inputsBefore)===JSON.stringify(inputsAfter)}}catch{}
  result.cleanup={contextsClosed,browserPassed:browserCleanup?.passed===true,serverClosed,temporaryRemoved,resourceSidecar:browserCleanup?.resources?.passed===true};
  result.inputs={before:inputsBefore??null,after:inputsAfter??null,unchanged};result.durationMs=Date.now()-begin;
- const required=['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','textFallbackAndNoArrivalPlay','imageWithTextOpenAndNoAutoplay','audioWithTextAndNoArrivalPlay','trustedAudioWithValidatedAacAndNativeDecode','audioPauseMuteAndResume','upgradePreservesSelectedAudio','draftAnchorAndNewPostsControl','loadedImageRetained','videoWithTextAndNoPreparationPlay','trustedVideoWithSignedManifestNativeFramesAndAac','videoPauseMuteAndResume','localVideoContinuesDuringOutageWithoutPlay','switchAndPerPostPosition','noPlayAtPostEnd','defaultRejoinNoAutoplay','automaticCapturedPostDeliveredOverP2P','replayArrivalNoPlay','scrollNoPlay','reconnectNoPlay','reopenNoPlay'];
+ const required=recovery?['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','durableContextWithoutHolder','durablePartialReusedAcrossPageClose','returningHolderRepairsSamePostSilently','recoveredPostExplicitPlayback']:['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','textFallbackAndNoArrivalPlay','imageWithTextOpenAndNoAutoplay','audioWithTextAndNoArrivalPlay','trustedAudioWithValidatedAacAndNativeDecode','audioPauseMuteAndResume','upgradePreservesSelectedAudio','draftAnchorAndNewPostsControl','loadedImageRetained','videoWithTextAndNoPreparationPlay','trustedVideoWithSignedManifestNativeFramesAndAac','videoPauseMuteAndResume','localVideoContinuesDuringOutageWithoutPlay','switchAndPerPostPosition','noPlayAtPostEnd','defaultRejoinNoAutoplay','automaticCapturedPostDeliveredOverP2P','replayArrivalNoPlay','scrollNoPlay','reconnectNoPlay','reopenNoPlay'];
  result.passed=!result.failure&&!expired&&required.every(k=>result.checks[k]===true)&&result.diagnostics.length===0&&Object.values(result.cleanup).every(Boolean)&&unchanged;
  await writeFile(report,JSON.stringify(result,null,2)+'\n',{flag:'wx',mode:0o600});
  if(!result.passed)process.exitCode=1;
