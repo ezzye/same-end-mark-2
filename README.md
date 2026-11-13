@@ -160,6 +160,7 @@ The following documents retain the architecture, evidence and development detail
 
 | Document | Purpose |
 |---|---|
+| [Revised social-feed goal for assignment](docs/goals/2026-11-13-resilient-social-feed/README.md) | 13 November brief in HTML, text and PDF, plus a copy-ready agent goal; proposed direction, not implemented behaviour |
 | [Architecture](docs/architecture.md) | Components, responsibilities, media path, trust and failure boundaries |
 | [Lessons learned](docs/lessons-learned.md) | Failures and corrections that the new design must address |
 | [Evidence ledger](docs/evidence/mark1-evidence-ledger.md) | Twenty-three scoped evidence records, including unsuccessful and unverified results |
