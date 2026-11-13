@@ -203,3 +203,43 @@ open. This update does not replace viable constrained-path clip qualification,
 separate networks and devices, the richer director or full-event and delayed-tail
 acceptance. Preserve the staged constrained-test work and resume it against the
 current released source; do not treat these text/capture tests as that proof.
+
+### R64 saved-audio ending and completed rejoin — 13 November 2026
+
+[PR #153](https://github.com/ezzye/same-end-mark-2/pull/153) merged as
+`be4c3105d694576e734dde7a592ea20396bbae17`. The application SHA-256 is
+`5d2c3a41d9184f1f28c7284e1879d0533d2a03e480250611d50165991ff95f82`.
+Its bounded native-end confirmation follows ADR-049; the final buffered-range,
+authenticated-tick and ownership checks remain unchanged. All 3,266 local source
+checks passed across 342 files, with 2,476 inventoried inputs unchanged.
+
+One 268.038-second local Mac browser trial used two peer contexts, a generated
+moving rectangle and tone, and default temporary storage. It completed two
+automatic 30-second clips with soundtrack decode, held source positions and
+normal-speed returns. The observed source interval was verified on disk through
+its signed ending. A fresh page resumed the saved source, reached the exact
+signed endpoint, saved an ended cursor, and reopened that finished cursor without
+restarting programme audio during five seconds of observation. Recorded clips
+could still play. The merged tree matched the qualified candidate exactly.
+
+This proves the tested ending/rejoin condition, not uninterrupted sound. The
+remaining 60.248 seconds of source advancement took 79.673 seconds, with no
+additional clip holds. Eleven sampled intervals had an unchanged cursor, totaling
+11.111 seconds; the longest contiguous observed hold was 2.023 seconds. Retry-wait
+states were recorded, but their cause and audible continuity remain unconfirmed.
+One resource sample lacked complete lifetime peaks. All 12 stills were reviewed;
+human hearing, physical phones and full-event resource bounds were not qualified.
+
+Both AWS packages and the 27 public Pages assets, including five fonts, were read
+back after publication. This confirms deployment identity, not public programme
+playback. The native report SHA-256 is
+`3556b2bca2a4badd57c6a780b25fee88a940b54bdf28ab11738e6ed053e9eb9a`;
+the independent RAW review is
+`1ba4ea33b84ec39fe0db4e7ed87cf858907778cc7d08452440e65e008aef8244`.
+Raw reports, process identities and source media remain private.
+
+GP-AUDIO and GP-PLAYBACK remain open: investigate saved-tail pacing, then qualify
+ordinary live-source rejoin and funded automatic clips on constrained paths.
+GP-RENDITION, GP-QUEUE, GP-EXTRAS, GP-DIRECTOR, GP-LIVE-VIDEO and GP-EVENT retain
+their full requirements, including separate networks, physical devices, coherent
+editorial content, the complete event and delayed tail, and owner acceptance.
