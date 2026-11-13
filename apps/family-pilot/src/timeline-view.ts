@@ -316,10 +316,11 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   }
   function updateClip(row:ClipRow,card:ClipCard){
     const {available,local,busy,description,picture,momentPicture}=state(card.clipId);
+    const captionAvailable=typeof card.caption==='string'&&!!card.caption.trim();
     const words=!!description?.signature&&!!description.text.trim()&&description.clipId===card.clipId&&description.roomId===card.roomId&&description.sourceKey===card.sourceKey&&description.manifestSha256===card.manifest?.sha256&&description.durationMs===card.durationMs&&description.evidence.length>0;
     const sound=audioOptions?.audioState(card.clipId);
     const chip=(kind:'words'|'picture'|'sound'|'video',value:'here'|'reported'|'waiting',text:string)=>{const node=row.chips[kind];node.dataset.state=value;node.hidden=!!mediaUsability;setText(node,text)};
-    chip('words',words||socialFeed&&!!card.caption.trim()?'here':'waiting',words?'Words · sampled AI text here':socialFeed&&card.caption.trim()?'Words · sharer caption':'Words · no sampled text yet');
+    chip('words',words||socialFeed&&captionAvailable?'here':'waiting',words?'Words · sampled AI text here':socialFeed&&captionAvailable?'Words · sharer caption':'Words · no sampled text yet');
     chip('picture',momentPicture?.local?'here':momentPicture?.reported?'reported':'waiting',momentPicture?.local?'Picture · copy here':momentPicture?.reported?'Picture · copy reported':'Picture · not here yet');
     chip('sound',sound?.local?'here':sound?.available?'reported':'waiting',sound?.local?'Sound · copy here':sound?.available?'Sound · copy reported':'Sound · not here yet');
     chip('video',local?'here':available?'reported':'waiting',local?'Video · copy here':available?'Video · copy reported':'Video · not here yet');
