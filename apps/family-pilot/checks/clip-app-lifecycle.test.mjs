@@ -32,7 +32,7 @@ test('app startup and room leave preserve validated policy without renewing spen
 });
 test('cancel while picker is pending stops late returned tracks and never starts publisher',async()=>{const f=await fixture(),pending=f.api.recordClip();f.elements('clip-cancel').onclick();f.gate.resolve(f.stream);await pending;assert.equal(f.track.readyState,'ended');assert.equal(f.options,undefined);assert.equal(f.api.capture(),undefined)});
 test('capture-ended during active recording releases tracks and clears UI ownership',async()=>{const f=await fixture(),pending=f.api.recordClip();f.gate.resolve(f.stream);await pending;assert.ok(f.api.capture());f.options.onState('capture-ended','Capture stopped');assert.equal(f.track.readyState,'ended');assert.equal(f.api.capture(),undefined);assert.equal(f.elements('clip-status').textContent,'Capture stopped')});
-test('cancel selected download aborts only its operation',async()=>{const f=await fixture();let signal;f.api.connect();f.api.authenticatePlayback();const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.available=()=>1;f.room.download=(id,s)=>{signal=s;return new Promise((resolve,reject)=>s.addEventListener('abort',()=>reject(s.reason),{once:true}))};f.api.request('id','get');await tick();assert.equal(signal.aborted,false);f.elements('clip-download-cancel').onclick();await tick();assert.equal(signal.aborted,true);assert.match(f.elements('clip-status').textContent,/Download cancelled/)});
+test('cancel selected download aborts only its operation',async()=>{const f=await fixture();let signal;f.api.connect();f.api.authenticatePlayback();const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};f.room.list=()=>[card];f.room.available=()=>1;f.room.download=(id,s)=>{signal=s;return new Promise((resolve,reject)=>s.addEventListener('abort',()=>reject(s.reason),{once:true}))};f.api.request('id','get');await tick();assert.equal(signal.aborted,false);f.elements('clip-download-cancel').onclick();await tick();assert.equal(signal.aborted,true);assert.match(f.elements('clip-status').textContent,/Download cancelled/)});
 test('capture ends during publisher preparation and late publisher is stopped',async()=>{const f=await fixture(),gate=defer();let stopped=0,options;globalThis.__clip.start=async(s,o)=>{options=o;return gate.promise};const pending=f.api.recordClip();f.gate.resolve(f.stream);await tick();options.onState('capture-ended','Capture stopped');gate.resolve({stop:async()=>{stopped++}});await pending;assert.equal(f.track.readyState,'ended');assert.equal(f.api.capture(),undefined);assert.equal(stopped,1)});
 test('an overdue capture callback stops tracks and cannot emit another fragment',async()=>{const f=await fixture(),pending=f.api.recordClip();f.gate.resolve(f.stream);await pending;f.api.capture().startedAt=performance.now()-180001;await assert.rejects(f.options.onObject({bytes:new Uint8Array([1])}),/three minutes/);assert.equal(f.track.readyState,'ended');assert.equal(f.options.signal.aborted,true);f.elements('clip-cancel').onclick()});
 
@@ -71,7 +71,7 @@ test('unjoined storage cannot open; authenticated attach enables it asynchronous
 test('unavailable storage exposes a nondestructive retry in the room',async()=>{const f=await fixture();let opens=0,deletes=0;f.room.enableStorage=async()=>{opens++;f.room._storage=true};f.room.deleteStorage=async()=>{deletes++};f.api.authenticate();f.api.attachStorage();await tick();assert.equal(opens,1);f.room._storage=false;f.api.storageExternal('Temporary browser copies unavailable.');const button=f.elements('clip-storage-retry');assert.equal(button.hidden,false);assert.equal(button.disabled,false);button.onclick();await tick();assert.equal(opens,2);assert.equal(deletes,0);assert.equal(button.hidden,true)});
 test('failed delete reports failure instead of claiming success',async()=>{const f=await fixture();f.api.authenticate();f.api.attachStorage();await tick();f.room.deleteStorage=async()=>{throw Error('blocked')};f.elements('clip-storage-delete').onclick();await tick();assert.match(f.elements('clip-storage-status').textContent,/Could not delete/)});
 
-test('hiding a focused clip player moves focus to Latest without moving unrelated focus',async()=>{const f=await fixture(),video=f.elements('clip-player'),latest=f.elements('timeline-latest'),other=f.elements('chat-text');f.api.connect();f.api.authenticatePlayback();const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];latest.focus=()=>{document.activeElement=latest};f.api.request('id','play');await tick();document.activeElement=video;f.api.clearClipPlayer();assert.equal(document.activeElement,latest);f.api.request('id','play');await tick();document.activeElement=other;f.api.clearClipPlayer();assert.equal(document.activeElement,other)});
+test('hiding a focused clip player moves focus to Latest without moving unrelated focus',async()=>{const f=await fixture(),video=f.elements('clip-player'),latest=f.elements('timeline-latest'),other=f.elements('chat-text');f.api.connect();f.api.authenticatePlayback();const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];latest.focus=()=>{document.activeElement=latest};f.api.request('id','play');await tick();document.activeElement=video;f.api.clearClipPlayer();assert.equal(document.activeElement,latest);f.api.request('id','play');await tick();document.activeElement=other;f.api.clearClipPlayer();assert.equal(document.activeElement,other)});
 test('Leave from focused clip player moves focus out of the hidden session',async()=>{const f=await fixture(),video=f.elements('clip-player'),latest=f.elements('timeline-latest'),join=f.elements('join');latest.focus=()=>{document.activeElement=latest};join.focus=()=>{document.activeElement=join};document.activeElement=video;await f.api.leave();assert.equal(document.activeElement,join)});
 
 test('explicit Leave button focus moves to Join before its panel is hidden',async()=>{const f=await fixture(),leave=f.elements('leave'),panel=f.elements('session-panel'),join=f.elements('join');panel.contains=node=>node===leave;join.focus=()=>{document.activeElement=join};document.activeElement=leave;await f.api.leave(false,true);assert.equal(document.activeElement,join)});
@@ -93,7 +93,7 @@ test('cancel download pauses automatic clips without changing picture consent',a
 // These controlled pause events verify intent state; actual trusted sound/frames are checked in the browser fixture.
 test('enabling sound keeps an explicitly paused clip paused until Play',async()=>{
  const f=await fixture(),video=f.elements('clip-player');f.api.connect();f.api.authenticatePlayback();
- const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];
+ const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];
  let plays=0;video.play=()=>{plays++;video.paused=false;return Promise.resolve()};
  f.api.request('id','play');await tick();readyVideo(f);await tick();video.pause();video.dispatchEvent(new Event('pause'));
  assert.equal(f.api.userPaused(),true);const before=plays;f.elements('stream-sound').onclick();
@@ -102,7 +102,7 @@ test('enabling sound keeps an explicitly paused clip paused until Play',async()=
 });
 test('paused intent survives reconnect and enabling sound cannot restart fetching',async()=>{
  const f=await fixture(),video=f.elements('clip-player');f.api.connect();f.api.authenticatePlayback();
- const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1}};f.room.list=()=>[card];let fetched=0;f.room.available=()=>1;f.room.download=async()=>{fetched++;return [Uint8Array.of(1)]};
+ const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};f.room.list=()=>[card];let fetched=0;f.room.available=()=>1;f.room.download=async()=>{fetched++;return [Uint8Array.of(1)]};
  f.api.request('id','play');await tick();readyVideo(f);await tick();assert.equal(fetched,1);video.pause();video.dispatchEvent(new Event('pause'));assert.equal(f.api.userPaused(),true);
  await f.api.leave(true);f.api.prepare();f.api.connect();f.api.authenticatePlayback();f.api.reattach();
  const before=fetched;f.elements('stream-sound').onclick();await tick();
@@ -169,7 +169,7 @@ test('app keeps publication failure visible across later speech-recognition stat
 // Geometry and visible frames are verified separately by the native card-stream fixture.
 test('enabling sound returns to ready media while mute and explicit pause preserve reading position',async()=>{
  const f=await fixture(),video=f.elements('clip-player');f.api.setRole('viewer');f.api.connect();f.api.authenticatePlayback();
- const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];
+ const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];
  f.api.request('id','play');await tick();let reveals=0;f.api.stage.reveal=()=>reveals++;
  video.muted=true;f.elements('stream-sound').onclick();assert.equal(reveals,0);assert.equal(video.muted,true,'sound control does not move focus to media');
  f.elements('stream-sound').onclick();assert.equal(reveals,0);assert.equal(video.muted,true);
@@ -206,7 +206,7 @@ test('no audio, unsupported devices, opt-out and non-host never start model prep
 
 test('automatic audio preparation never selects or plays the post',async()=>{
  const f=await fixture({defaults:true}),state=globalThis.__clip,audio=f.elements('clip-audio-player');f.api.setRole('viewer');f.api.connect();f.api.authenticatePlayback();
- const clip={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:4*1024*1024,manifest:{lengthBytes:1}},asset={clipId:'id',durationMs:30000,signature:'sig',issuedAtMs:Date.now(),expiresAtMs:clip.expiresAtMs,audioDescriptor:{lengthBytes:3}};
+ const clip={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:4*1024*1024,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}},asset={clipId:'id',durationMs:30000,signature:'sig',issuedAtMs:Date.now(),expiresAtMs:clip.expiresAtMs,audioDescriptor:{lengthBytes:3}};
  f.room.list=()=>[clip];f.room.available=()=>1;state.assets.list=()=>[asset];state.assets.available=()=>1;let fetches=0,plays=0;state.assets.download=async()=>{fetches++;return Uint8Array.of(1,2,3)};audio.play=()=>{plays++;return Promise.resolve()};
  f.elements('watch-start').onclick();f.api.renderClips();for(let i=0;i<5;i++)await tick();assert(fetches>0);assert.equal(plays,0);assert.equal(f.api.audioPlayer.selection,undefined);assert.notEqual(f.api.programme().owner,'audio');
 });
@@ -219,7 +219,7 @@ test('app forwards picture local-only and explicit audio and video requests',asy
  state.assets.list=()=>[card];state.assets.has=()=>true;state.assets.download=async(_id,_signal,local)=>{audioLocal=local;return Uint8Array.of(1,2,3)};
  // Explicit audio selection uses the actual timeline handler.
  globalThis.__clip.playAudio('id');await tick();assert.equal(audioLocal,undefined);f.api.audioPlayer.stop();
- const clip={clipId:'video',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1}};f.room.list=()=>[clip];f.room.has=()=>true;f.room.download=async(_id,_signal,_progress,local)=>{videoLocal=local;return [Uint8Array.of(1)]};
+ const clip={clipId:'video',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};f.room.list=()=>[clip];f.room.has=()=>true;f.room.download=async(_id,_signal,_progress,local)=>{videoLocal=local;return [Uint8Array.of(1)]};
  f.api.request('video','get');for(let i=0;i<4;i++)await tick();assert.equal(videoLocal,false);assert.equal(f.api.viewer.selection,undefined);
 });
 
@@ -232,7 +232,7 @@ test('preparation failure then Leave cancels retry; late source work stays cance
 
 test('manual video ownership and its user pause prevent automatic audio interruption',async()=>{
  const f=await fixture({defaults:true}),state=globalThis.__clip;f.api.connect();f.api.authenticatePlayback();
- const clip={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1}};f.room.list=()=>[clip];f.room.available=()=>1;f.room.download=async()=>[Uint8Array.of(1)];
+ const clip={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};f.room.list=()=>[clip];f.room.available=()=>1;f.room.download=async()=>[Uint8Array.of(1)];
  state.assets.list=()=>[{clipId:'id',durationMs:30000,signature:'s',issuedAtMs:Date.now(),expiresAtMs:clip.expiresAtMs,audioDescriptor:{lengthBytes:3}}];state.assets.available=()=>1;let calls=0;state.assets.download=async()=>{calls++;return Uint8Array.of(1,2,3)};
  f.api.request('id','play');await tick();readyVideo(f);await tick();const owner=f.api.programme().selection?.token;f.api.adaptStreamMedia();assert.equal(f.api.programme().selection?.token,owner);
  const video=f.elements('clip-player');video.pause();video.dispatchEvent(new Event('pause'));assert(f.api.userPaused());f.api.adaptStreamMedia();await tick();assert.equal(f.api.programme().selection?.token,owner);assert(f.api.userPaused());
@@ -247,7 +247,7 @@ test('model readiness for source B cannot enqueue an earlier source A clip',asyn
 });
 
 test('paused audio selection does not prevent video preparation or resume itself',async()=>{
- const f=await fixture({defaults:true}),state=globalThis.__clip,audio=f.elements('clip-audio-player');f.api.connect();f.api.authenticatePlayback();let plays=0;audio.play=()=>{plays++;audio.paused=false;return Promise.resolve()};const expiry=Date.now()+60000,asset={clipId:'audio',durationMs:30000,signature:'a',issuedAtMs:Date.now(),expiresAtMs:expiry,audioDescriptor:{lengthBytes:3}};state.assets.list=()=>[asset];state.assets.has=()=>true;state.assets.download=async()=>Uint8Array.of(1,2,3);let cards=[],fetches=0;f.room.list=()=>cards;f.room.available=()=>1;f.room.download=async()=>{fetches++;return [Uint8Array.of(1)]};f.elements('watch-start').onclick();globalThis.__clip.playAudio('audio');await tick();readyAudio(f);await tick();assert(f.api.audioPlayer.ownsPlayback);f.elements('watch-stop').onclick();const before=plays;assert.equal(f.api.programme().intent,'paused');cards=[{clipId:'video',durationMs:30000,issuedAtMs:Date.now(),expiresAtMs:expiry,totalBytes:1,manifest:{lengthBytes:1}}];f.api.renderClips();await tick();await tick();assert.equal(fetches,1);assert.equal(plays,before);assert.equal(f.api.programme().intent,'paused');
+ const f=await fixture({defaults:true}),state=globalThis.__clip,audio=f.elements('clip-audio-player');f.api.connect();f.api.authenticatePlayback();let plays=0;audio.play=()=>{plays++;audio.paused=false;return Promise.resolve()};const expiry=Date.now()+60000,asset={clipId:'audio',durationMs:30000,signature:'a',issuedAtMs:Date.now(),expiresAtMs:expiry,audioDescriptor:{lengthBytes:3}};state.assets.list=()=>[asset];state.assets.has=()=>true;state.assets.download=async()=>Uint8Array.of(1,2,3);let cards=[],fetches=0;f.room.list=()=>cards;f.room.available=()=>1;f.room.download=async()=>{fetches++;return [Uint8Array.of(1)]};f.elements('watch-start').onclick();globalThis.__clip.playAudio('audio');await tick();readyAudio(f);await tick();assert(f.api.audioPlayer.ownsPlayback);f.elements('watch-stop').onclick();const before=plays;assert.equal(f.api.programme().intent,'paused');cards=[{clipId:'video',durationMs:30000,issuedAtMs:Date.now(),expiresAtMs:expiry,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}}];f.api.renderClips();await tick();await tick();assert.equal(fetches,1);assert.equal(plays,before);assert.equal(f.api.programme().intent,'paused');
 });
 
 test('transcriber generation changes clear pending adjacent score speech',async()=>{
@@ -337,7 +337,7 @@ test('ordinary audio play, sound toggle and source change do not clear reader ve
 
 test('explicit clip Play resumes a selection after pause, while Get leaves pause in force',async()=>{
  const f=await fixture(),video=f.elements('clip-player');f.api.connect();f.api.authenticatePlayback();
- const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];
+ const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];
  let plays=0;video.play=()=>{plays++;video.paused=false;return Promise.resolve()};
  f.api.request('id','play');await tick();readyVideo(f);await tick();assert.equal(plays,1);video.pause();video.dispatchEvent(new Event('pause'));assert(f.api.userPaused());
  f.api.request('id','get');await tick();assert.equal(plays,1);assert(f.api.userPaused());
@@ -351,7 +351,7 @@ test('source-audio recovery cannot reserve or start sound automatically',async()
 });
 
 test('nearby picture pause freezes picture while preserving stream intent',async()=>{
- const f=await fixture(),video=f.elements('clip-player');f.api.connect();f.api.authenticatePlayback();const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];
+ const f=await fixture(),video=f.elements('clip-player');f.api.connect();f.api.authenticatePlayback();const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];
  let plays=0;video.play=()=>{plays++;video.paused=false;return Promise.resolve()};f.api.request('id','play');await tick();readyVideo(f);await tick();
  const button=f.elements('watch-pause-current');assert.equal(button.hidden,false);assert.equal(f.elements('audio-pause-current').hidden,true);
  button.onclick();await tick();assert.equal(f.api.programme().intent,'manual','picture pause preserves the selected post');assert(video.paused);assert.equal(button.hidden,true);assert.equal(plays,1);
@@ -359,7 +359,7 @@ test('nearby picture pause freezes picture while preserving stream intent',async
 
 test('seeking an explicitly played video preserves its token and does not start another post',async()=>{
  const f=await fixture(),video=f.elements('clip-player');f.api.connect();f.api.authenticatePlayback();video.duration=30;video.currentTime=0;video.seekable={length:1,start:()=>0,end:()=>30};
- const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1}};f.room.list=()=>[card];f.room.has=()=>true;f.room.download=async()=>[Uint8Array.of(1)];
+ const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};f.room.list=()=>[card];f.room.has=()=>true;f.room.download=async()=>[Uint8Array.of(1)];
  let plays=0;video.play=()=>{plays++;video.paused=false;return Promise.resolve()};f.api.addClip(card);f.api.renderClips();f.api.request('id','play');await tick();await tick();readyVideo(f);await tick();const before=f.api.programme();assert.equal(before.visual.playing,true);assert.equal(video.muted,true);assert.equal(before.selection.origin,'manual');const url=video.src;
  const slider=f.elements('video-seek');assert.equal(slider.disabled,false);slider.dispatchEvent(new Event('pointerdown'));slider.value='12';slider.dispatchEvent(new Event('input'));
  assert.equal(video.currentTime,12);assert.equal(video.src,url);assert.equal(plays,1);assert.equal(f.api.programme().visual.playing,true);assert.equal(video.muted,true);assert.equal(f.api.programme().selection.token,before.selection.token);assert.equal(f.api.programme().selection.origin,'manual');
@@ -367,7 +367,7 @@ test('seeking an explicitly played video preserves its token and does not start 
 });
 test('seeking while paused does not start or unmute video',async()=>{
  const f=await fixture(),video=f.elements('clip-player');f.api.connect();f.api.authenticatePlayback();video.duration=30;video.currentTime=0;video.seekable={length:1,start:()=>0,end:()=>30};
- const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];let plays=0;video.play=()=>{plays++;video.paused=false;return Promise.resolve()};
+ const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];let plays=0;video.play=()=>{plays++;video.paused=false;return Promise.resolve()};
  f.api.request('id','play');await tick();readyVideo(f);await tick();f.elements('watch-pause-current').onclick();await tick();const slider=f.elements('video-seek');slider.dispatchEvent(new Event('pointerdown'));slider.value='9';slider.dispatchEvent(new Event('input'));
  assert.equal(video.currentTime,9);assert.equal(plays,1);assert(video.paused);assert(video.muted);assert.equal(f.api.programme().intent,'manual','picture-only pause preserves the selected post');
 });
@@ -389,7 +389,7 @@ test('sound aliases do not resume explicitly paused audio',async()=>{
 });
 
 test('failed playback reports unavailable rather than finished',async()=>{
- const f=await fixture(),video=f.elements('clip-player');f.api.connect();f.api.authenticatePlayback();video.duration=30;video.seekable={length:1,start:()=>0,end:()=>30};const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];f.api.addClip(card);f.api.renderClips();f.api.request('id','play');await tick();video.error={code:3};video.dispatchEvent(new Event('error'));await tick();assert.equal(f.api.programme().selection.finishReason,'error');assert.match(f.elements('video-programme-position').textContent,/unavailable/i);
+ const f=await fixture(),video=f.elements('clip-player');f.api.connect();f.api.authenticatePlayback();video.duration=30;video.seekable={length:1,start:()=>0,end:()=>30};const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];f.api.addClip(card);f.api.renderClips();f.api.request('id','play');await tick();video.error={code:3};video.dispatchEvent(new Event('error'));await tick();assert.equal(f.api.programme().selection.finishReason,'error');assert.match(f.elements('video-programme-position').textContent,/unavailable/i);
 });
 
 
@@ -406,12 +406,12 @@ test('ending a selected post does not restart ended source audio',async()=>{
 });
 
 test('automatic ready video remains unmounted until an explicit Play',async()=>{
- const f=await fixture(),video=f.elements('clip-player');f.api.connect();f.api.authenticatePlayback();const card={clipId:'first',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1}};let local=false,plays=0;f.room.list=()=>[card];f.room.has=()=>local;f.room.available=()=>1;f.room.download=async()=>{local=true;return [Uint8Array.of(1)]};video.play=()=>{plays++;video.paused=false;return Promise.resolve()};
+ const f=await fixture(),video=f.elements('clip-player');f.api.connect();f.api.authenticatePlayback();const card={clipId:'first',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};let local=false,plays=0;f.room.list=()=>[card];f.room.has=()=>local;f.room.available=()=>1;f.room.download=async()=>{local=true;return [Uint8Array.of(1)]};video.play=()=>{plays++;video.paused=false;return Promise.resolve()};
  f.api.addClip(card);f.api.renderClips();f.elements('watch-start').onclick();await tick();await tick();assert(local);assert.equal(video.src,'');assert.equal(plays,0);f.api.request('first','play');await tick();readyVideo(f);await tick();assert.equal(plays,1);assert.equal(f.api.viewer.selection.clipId,'first');
 });
 
 test('video status follows the next native playing event after a highlight ends',async()=>{
- const f=await fixture(),video=f.elements('clip-player');f.api.connect();f.api.authenticatePlayback();f.api.setRole('viewer');const now=Date.now(),cards=['first','second'].map(clipId=>({clipId,durationMs:30000,expiresAtMs:now+60000,totalBytes:1,manifest:{lengthBytes:1}}));f.room.list=()=>cards;f.room.download=async()=>[Uint8Array.of(1)];
+ const f=await fixture(),video=f.elements('clip-player');f.api.connect();f.api.authenticatePlayback();f.api.setRole('viewer');const now=Date.now(),cards=['first','second'].map(clipId=>({clipId,durationMs:30000,expiresAtMs:now+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}}));f.room.list=()=>cards;f.room.download=async()=>[Uint8Array.of(1)];
  video.play=()=>{video.paused=false;return Promise.resolve()};f.api.request('first','play');await tick();readyVideo(f);await tick();video.currentSrc=video.src;video.readyState=4;video.dispatchEvent(new Event('playing'));video.ended=true;video.dispatchEvent(new Event('ended'));await tick();assert.match(f.elements('watch-status').textContent,/finished/i);
  video.ended=false;const start=defer();video.play=()=>{video.paused=false;return start.promise};f.api.request('second','play');await tick();readyVideo(f);await tick();assert.match(f.elements('watch-status').textContent,/prepar/i);assert.doesNotMatch(f.elements('watch-status').textContent,/playing/i);
  start.resolve();await tick();assert.doesNotMatch(f.elements('watch-status').textContent,/playing/i);assert.match(f.elements('programme-state').textContent,/waiting for playback/i);video.currentSrc='blob:old-source';video.dispatchEvent(new Event('playing'));assert.doesNotMatch(f.elements('watch-status').textContent,/playing/i);video.currentSrc=video.src;video.readyState=2;video.dispatchEvent(new Event('playing'));assert.doesNotMatch(f.elements('watch-status').textContent,/playing/i);video.readyState=4;video.dispatchEvent(new Event('playing'));assert.match(f.elements('watch-status').textContent,/playing/i);assert.match(f.elements('stream-status').textContent,/playing/i);assert.match(f.elements('programme-state').textContent,/Earlier clip playing/);video.readyState=4;video.paused=false;video.ended=false;for(const name of ['waiting','pause','ended','emptied','error']){video.dispatchEvent(new Event(name));assert.match(f.elements('watch-status').textContent,/playing/i,`${name} while current video remains playable`);assert.equal(f.api.programme().visual.playing,true)}video.readyState=2;video.dispatchEvent(new Event('waiting'));assert.doesNotMatch(f.elements('watch-status').textContent,/playing/i);video.readyState=4;video.dispatchEvent(new Event('playing'));assert.match(f.elements('watch-status').textContent,/playing/i);
@@ -484,7 +484,7 @@ test('Latest navigation retains the source and ownership of a manually chosen vi
  const previous=globalThis.HTMLElement;globalThis.HTMLElement=Element;
  try{
   const f=await fixture({testMode:true});f.api.connect();f.api.authenticatePlayback();f.elements('watch-start').onclick();
-  const card={clipId:'manual',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1};f.room.list=()=>[card];f.room.has=()=>true;f.room.download=async()=>[Uint8Array.of(1)];
+  const card={clipId:'manual',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'b'.repeat(64)}};f.room.list=()=>[card];f.room.has=()=>true;f.room.download=async()=>[Uint8Array.of(1)];
   f.api.request('manual','play');await tick();f.api.observeVideoScroll(100,0);
   const video=f.elements('clip-player'),source=video.src,selection=f.api.programme().selection;assert(source);assert.equal(f.api.viewer.ownership.origin,'manual');
   let plays=0;video.play=()=>{plays++;return Promise.resolve()};
@@ -496,7 +496,7 @@ test('Latest navigation retains the source and ownership of a manually chosen vi
 test('toolbar scroll, global pause, Latest and hidden document retain the explicitly played video and position',async()=>{
  const previous=globalThis.HTMLElement;globalThis.HTMLElement=Element;
  try{
-  const f=await fixture({testMode:true});f.api.connect();f.api.authenticatePlayback();const card={clipId:'automatic',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1}};
+  const f=await fixture({testMode:true});f.api.connect();f.api.authenticatePlayback();const card={clipId:'automatic',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};
   f.room.list=()=>[card];f.room.has=()=>true;f.room.download=async()=>[Uint8Array.of(1)];f.api.addClip(card);f.api.renderClips();f.api.request('automatic','play');await tick();await tick();readyVideo(f);await tick();
   const video=f.elements('clip-player'),source=video.src;assert(source);video.currentTime=7;
   const target=f.api.timelineView.videoTargets().find(x=>x.id==='automatic');assert(target);target.element.getBoundingClientRect=()=>({top:-500,bottom:-200,left:0,right:100,width:100,height:300});
@@ -509,7 +509,7 @@ test('toolbar scroll, global pause, Latest and hidden document retain the explic
 });
 
 test('picture pause holds focus synchronously before the native pause event',async()=>{
- const f=await fixture();f.api.connect();f.api.authenticatePlayback();const card={clipId:'automatic',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1}};
+ const f=await fixture();f.api.connect();f.api.authenticatePlayback();const card={clipId:'automatic',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};
  f.room.list=()=>[card];f.room.has=()=>true;f.room.download=async()=>[Uint8Array.of(1)];f.api.addClip(card);f.api.renderClips();f.api.request('automatic','play');await tick();await tick();readyVideo(f);await tick();
  const video=f.elements('clip-player');assert(video.src);assert.equal(f.api.videoFocusHeld(),true);
  f.elements('watch-pause-current').onclick();assert.equal(f.api.videoFocusHeld(),true);assert.equal(f.api.viewer.userPaused,false,'native pause event has not fired');
@@ -586,7 +586,7 @@ test('rendered return wording follows retained and legacy implementations',async
 });
 
 test('background clip preparation and scrolling never start media',async()=>{
- const f=await fixture({testMode:true,layoutViewport:true}),video=f.elements('clip-player');f.api.connect();f.api.authenticatePlayback();const card={clipId:'background',caption:'A moment',durationMs:30000,issuedAtMs:Date.now(),expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1}};let local=false,fetches=0,plays=0;
+ const f=await fixture({testMode:true,layoutViewport:true}),video=f.elements('clip-player');f.api.connect();f.api.authenticatePlayback();const card={clipId:'background',caption:'A moment',durationMs:30000,issuedAtMs:Date.now(),expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};let local=false,fetches=0,plays=0;
  f.room.list=()=>[card];f.room.has=()=>local;f.room.available=()=>1;f.room.download=async()=>{fetches++;local=true;return [Uint8Array.of(1)]};video.play=()=>{plays++;return Promise.resolve()};f.api.addClip(card);f.api.renderClips();f.elements('watch-start').onclick();f.api.observeVideoScroll(100,0);await tick();await tick();assert.equal(fetches,1);assert.equal(video.src,'');assert.equal(plays,0);f.api.observeVideoScroll(200,0);await tick();assert.equal(plays,0);assert.equal(f.api.viewer.selection,undefined);
 });
 
@@ -612,5 +612,15 @@ test('manual capture handles missing capture support and a video-only stream',as
 
 
 test('post end never starts another video or overrides reader movement',async()=>{
- const f=await fixture({testMode:true,layoutViewport:true});f.api.setRole('viewer');f.api.connect();f.api.authenticatePlayback();const card={clipId:'end',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1}};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];const video=f.elements('clip-player');let plays=0;video.play=()=>{plays++;video.paused=false;return Promise.resolve()};f.api.addClip(card);f.api.renderClips();f.api.request('end','play');await tick();readyVideo(f);await tick();window.scrollY=510;window.dispatchEvent(new Event('scroll'));video.ended=true;video.dispatchEvent(new Event('ended'));await tick();assert.equal(plays,1);assert.equal(f.api.programme().selection.finishReason,'ended');assert.equal(window.scrollY,510);
+ const f=await fixture({testMode:true,layoutViewport:true});f.api.setRole('viewer');f.api.connect();f.api.authenticatePlayback();const card={clipId:'end',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];const video=f.elements('clip-player');let plays=0;video.play=()=>{plays++;video.paused=false;return Promise.resolve()};f.api.addClip(card);f.api.renderClips();f.api.request('end','play');await tick();readyVideo(f);await tick();window.scrollY=510;window.dispatchEvent(new Event('scroll'));video.ended=true;video.dispatchEvent(new Event('ended'));await tick();assert.equal(plays,1);assert.equal(f.api.programme().selection.finishReason,'ended');assert.equal(window.scrollY,510);
+});
+
+test('Leave pauses an active post before a held durable write settles',async()=>{
+ const f=await fixture(),video=f.elements('clip-player'),gate=defer();f.api.connect();f.api.authenticatePlayback();
+ const card={clipId:'held',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};
+ f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];video.play=()=>{video.paused=false;return Promise.resolve()};
+ f.api.request('held','play');await tick();readyVideo(f);await tick();assert.equal(video.paused,false,'fixture must have an active selected video');
+ let closed=false;f.api.testSetDurable({flush:()=>gate.promise,close:()=>{closed=true}});const leaving=f.api.leave(false);
+ assert.equal(video.paused,true,'Leave must pause synchronously before storage completes');assert.equal(closed,false);
+ gate.resolve(true);await leaving;assert.equal(closed,true);
 });

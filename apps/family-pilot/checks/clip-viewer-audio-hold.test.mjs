@@ -9,7 +9,7 @@ function setup(sharedPause=false,onAutomaticEnd){
  const originalURL=globalThis.URL,created=[],revoked=[],videoCalls=[],audioCalls=[];
  globalThis.URL={createObjectURL(){const url='blob:'+created.length;created.push(url);return url},revokeObjectURL(url){revoked.push(url)}};
  class Media extends EventTarget{classList={add(){},remove(){}};src='';ended=false;paused=true;playing=false;plays=0;play(){this.plays++;this.playing=true;this.paused=false;this.dispatchEvent(new Event('play'));return Promise.resolve()}pause(){this.paused=true;if(this.playing){this.playing=false;this.dispatchEvent(new Event('pause'))}}removeAttribute(){this.src=''}load(){}}
- const video=new Media(),audio=new Media(),now=Date.now(),cards=[{clipId:'a',issuedAtMs:now,totalBytes:3,expiresAtMs:now+60000}],assets=[{clipId:'a',signature:'a',expiresAtMs:now+60000,audioDescriptor:{lengthBytes:3}}];
+ const video=new Media(),audio=new Media(),now=Date.now(),cards=[{clipId:'a',durationMs:30000,manifest:{sha256:'a'.repeat(64)},issuedAtMs:now,totalBytes:3,expiresAtMs:now+60000}],assets=[{clipId:'a',signature:'a',expiresAtMs:now+60000,audioDescriptor:{lengthBytes:3}}];
  let videoDownload=async(id,signal)=>{videoCalls.push({id,signal});return [Uint8Array.of(1,2,3)]};
  const viewer=createClipViewer({cards:()=>cards,has:()=>false,available:()=>1,download:(id,signal)=>videoDownload(id,signal),current:()=>true,video,status(){},transfer(){},changed(){}});
  let audioDownload=async(id,signal)=>{audioCalls.push({id,signal});return Uint8Array.of(1,2,3)};
@@ -34,7 +34,7 @@ test('audio selection holds video and its release resumes automatic viewing with
 test('hold cancels an abort-resistant video fetch and latest pending plays only after release',async()=>{
  const h=setup();try{const d=deferred();h.videoDownload=(id,signal)=>{h.videoCalls.push({id,signal});return h.videoCalls.length===1?d.promise:Promise.resolve([Uint8Array.of(1,2,3)])};
   h.viewer.start('highlights');await tick();h.player.select('a');await tick();assert(h.videoCalls[0].signal.aborted);
-  h.cards.push({clipId:'new',issuedAtMs:Date.now()+1,totalBytes:3,expiresAtMs:Date.now()+60000});h.viewer.observe();d.resolve([Uint8Array.of(1,2,3)]);await tick();
+  h.cards.push({clipId:'new',durationMs:30000,manifest:{sha256:'b'.repeat(64)},issuedAtMs:Date.now()+1,totalBytes:3,expiresAtMs:Date.now()+60000});h.viewer.observe();d.resolve([Uint8Array.of(1,2,3)]);await tick();
   assert.equal(h.video.plays,0);assert.deepEqual(h.videoCalls.map(x=>x.id),['a']);h.player.stop();await tick();await tick();
   assert.deepEqual(h.videoCalls.map(x=>x.id),['a','new']);assert.equal(h.video.plays,1);
  }finally{h.close()}

@@ -446,7 +446,7 @@ test('automatic feed preparation verifies a clip without mounting or playing it'
 });
 
 test('click-only video remembers each post position and reconnect does not start it',async()=>{
- const h=setup(2,undefined,{prepareOnly:true,clickOnly:true,localPlaybackCurrent:()=>true});let plays=0;h.video.play=()=>{plays++;return Promise.resolve()};h.video.duration=30;h.video.currentTime=0;
+ const h=setup(2,undefined,{prepareOnly:true,clickOnly:true,localPlaybackCurrent:()=>true});h.cards.forEach((card,i)=>{card.durationMs=30000;card.manifest.sha256=String(i).repeat(64)});let plays=0;h.video.play=()=>{plays++;return Promise.resolve()};h.video.duration=30;h.video.currentTime=0;
  try{h.viewer.request('c0','play');await tick();await tick();h.video.currentTime=8;h.viewer.request('c1','play');await tick();await tick();h.video.currentTime=4;h.viewer.request('c0','play');await tick();await tick();h.video.currentTime=0;h.video.dispatchEvent(new Event('loadedmetadata'));assert.equal(h.video.currentTime,8);const before=plays;h.viewer.suspend();h.viewer.reattach();await tick();await tick();assert.equal(plays,before)}finally{h.close()}
 });
 
@@ -484,4 +484,12 @@ test('a failed automatic feed transfer permits an older available post to prepar
 test('manual Get prepares a video without selecting or starting playback',async()=>{
  let plays=0,selections=0;const h=setup(1,undefined,{prepareOnly:true,clickOnly:true,programmeSelect:()=>{selections++}});h.video.play=()=>{plays++;return Promise.resolve()};
  try{h.viewer.request('c0','get');await tick();await tick();assert.deepEqual(h.calls,['c0']);assert.equal(h.created.length,0);assert.equal(plays,0);assert.equal(selections,0)}finally{h.close()}
+});
+
+test('durable video seeks only the selected asset and matching native duration',async()=>{
+ const calls=[],h=setup(1,undefined,{prepareOnly:true,clickOnly:true,localPlaybackCurrent:()=>true,viewingPosition:(...args)=>{calls.push(args);if(args[1]==='a'.repeat(64)&&args[4]===undefined)return 8}});
+ h.cards[0].durationMs=30000;h.cards[0].manifest.sha256='a'.repeat(64);h.video.currentTime=0;h.video.duration=20;
+ try{h.viewer.request('c0','play');await tick();await tick();h.video.dispatchEvent(new Event('loadedmetadata'));assert.equal(h.video.currentTime,0,'wrong native duration must not seek');h.video.duration=30;h.video.dispatchEvent(new Event('loadedmetadata'));assert.equal(h.video.currentTime,8);h.video.currentTime=0;h.video.dispatchEvent(new Event('timeupdate'));assert(calls.some(x=>x[1]==='a'.repeat(64)&&x[4]===0),'explicit seek to zero must be saved');
+ h.cards[0].manifest.sha256='b'.repeat(64);h.viewer.request('c0','play');await tick();await tick();h.video.currentTime=0;h.video.dispatchEvent(new Event('loadedmetadata'));assert.equal(h.video.currentTime,0,'different asset must not reuse a saved position');assert(calls.some(x=>x[1]==='b'.repeat(64)&&x[4]===undefined));
+ }finally{h.close()}
 });

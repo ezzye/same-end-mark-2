@@ -182,3 +182,11 @@ test('transcript card label signals a positive time gap without claiming missing
  f.api.render([item]);assert(labels().includes('Automatic transcript · may mishear'));
  f.api.render([{...item,value:{members:[first,{...second,startMs:1100}]}}]);assert(labels().includes('Automatic transcript · may mishear · may have gaps'));
 });
+
+test('durable reader anchor follows stable chat identity across changed local keys',()=>{
+ const f=fixture(),first=message('stable-id');f.api.render([first]);f.reader=f.timeline.children[0];f.y=-100;
+ const saved=f.api.durableAnchor();assert.equal(saved.post,'text:stable-id');assert.equal(saved.asset,'stable-id');
+ const recreated={...first,key:'text:99'};f.api.render([recreated]);f.y=80;
+ assert.equal(f.api.restoreDurableAnchor(saved.post,saved.asset,saved.offset),true);
+ assert.equal(f.api.restoreDurableAnchor(saved.post,'other-message',saved.offset),false);
+});
