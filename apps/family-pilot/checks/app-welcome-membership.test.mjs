@@ -18,7 +18,7 @@ const stubs={
  './media-source':`export function startPublisher(){}`,
  './playout':`export function createPlayout(){return {stats:()=>({}),close:async()=>{},pause(){},append:async()=>{}}}`,
  './capture-lifetime':`export const abortReason=s=>s.reason;export class CaptureEndedError extends Error{};export function createCaptureLifetime(){};export function selectCaptureTracks(){};export function ownCaptureTracks(){}`,
- './authority':`export const b64=()=>'';export const verifySourceSignature=()=>false;export const validateDescriptor=()=>{};export function createSourceIdentity(){};export function randomKey(){return 'K'.repeat(43)};export function signHead(){};export const verifyHead=(...a)=>globalThis.__fixture.verifyHead(...a);`,
+ './authority':`export const b64=()=>'';export const verifySourceSignature=()=>false;export const validateDescriptor=()=>{};export function createSourceIdentity(){return {privateKey:{},publicKey:'A'.repeat(43)}};export function randomKey(){return 'K'.repeat(43)};export function signHead(){};export const verifyHead=(...a)=>globalThis.__fixture.verifyHead(...a);`,
 };
 const built=await build({stdin:{contents:app+`\nwindow.__membershipTest={connectRoom,joinInvitation,leave,ui,setClipRestore:fn=>{clips.restore=fn},suppliers,snapshot,processMedia,feed,validConfig,setConfig:v=>config=v,setIdentity:(id,key,invite)=>{roomId=id;sourceKey=key;lastInvitation=invite},prepareRecovery:()=>{config.viewerResume=true;viewerSessionKey='K'.repeat(43);lastInvitation='http://localhost/#room=rrrrrrrrrrrrrrrrrrrrrr&join='+('J'.repeat(43))+'&source='+('A'.repeat(43));},scheduleRecovery,cancelRecovery,getIntent:()=>wantsPlay,testDeliveryHold:(overrides,testRole)=>{if(testRole!==undefined)role=testRole;window.__holdDescriptors??={};for(const [k,v] of Object.entries(overrides)){window.__holdDescriptors[k]??=Object.getOwnPropertyDescriptor(viewer,k);Object.defineProperty(viewer,k,{value:v,configurable:true})}renderStreamControls()},restoreDeliveryViewer:()=>{for(const [k,v] of Object.entries(window.__holdDescriptors||{}))Object.defineProperty(viewer,k,v)}};`,resolveDir:process.cwd()+'/src',sourcefile:'app.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'app-boundaries',setup(b){b.onResolve({filter:/^\.\//},a=>stubs[a.path]?{path:a.path,namespace:'stub'}:undefined);b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}));}}]});
 const dataUrl='data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'),tick=()=>new Promise(r=>setTimeout(r,0)),defer=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject}};
@@ -278,3 +278,28 @@ test('welcome config rejects a non-boolean public creation setting',async()=>{
 test('malformed live chat membership invalidates peer work before roster mutation',async()=>{for(const delta of [{type:'peer-joined',peer:{...peer(B),roomChatVersion:1}},{type:'peer-left',id:A,revision:1.5},{type:'peer-joined',peer:peer('bad'),revision:2}]){const f=await setup('chat');try{const w=welcome(f,[{...peer(A),roomChatVersion:1}],false);w.head=null;w.revision=1;f.socket.emit(w);await f.join;f.socket.emit(delta,true);await tick();assert.equal(f.engines[0].closed,true);assert.deepEqual(f.api.suppliers(),[])}finally{await f.close()}}});
 
 test('media fixture reflects a loaded src attribute and source descendants',()=>{const media=new Element(),source=new Element();media.src='blob:loaded';assert.equal(media.getAttribute('src'),'blob:loaded');source.tagName='SOURCE';media.append(source);assert.equal(media.querySelector('source'),source)});
+
+test('public selectors suppress private automatic entry while private invitations retain it',async()=>{
+ const originalLocation=globalThis.location,originalFetch=globalThis.fetch;
+ try{
+  const room='r'.repeat(22),fragment=`#room=${room}&join=${'J'.repeat(43)}&source=${'A'.repeat(43)}`;
+  for(const search of [`?publicRoom=${room}`,`?publicRoom=${room}&publicRoom=${room}`,'?publicRoom=bad','']){
+   elements.clear();globalThis.window=new EventTarget();window.top=window;window.self=window;globalThis.location=new URL(`http://localhost/${search}${fragment}`);const paths=[];
+   globalThis.fetch=async url=>{const path=new URL(url,location.origin).pathname;paths.push(path);if(path==='/api/config')return {ok:true,json:async()=>({testMode:false,maxPeers:4,signalPath:'/signal'})};if(path==='/api/directory')return {ok:true,json:async()=>({rooms:[]})};return {ok:false,json:async()=>({error:'unavailable'})}};
+   await import(dataUrl+'#'+(++n));await tick();await tick();
+   if(search)assert.equal(paths.includes('/api/socket-ticket'),false);
+   assert.equal(elements.get('invite-input')?.value===location.href,search==='');
+   if(!search)assert.notEqual(elements.get('tune-in-title')?.textContent,undefined);
+  }
+ }finally{globalThis.location=originalLocation;globalThis.fetch=originalFetch}
+});
+
+
+test('public creation never sends a host fragment from a mixed public route',async()=>{
+ const originalLocation=globalThis.location,originalFetch=globalThis.fetch;
+ try{for(const search of ['?publicRoom='+('r'.repeat(22)),'?publicRoom=invalid','']){
+  elements.clear();globalThis.window=new EventTarget();window.top=window;window.self=window;globalThis.location=new URL(`http://localhost/${search}#host=credential`);const creates=[];
+  globalThis.fetch=async (url,init)=>{const path=new URL(url,location.origin).pathname;if(path==='/api/config')return {ok:true,json:async()=>({testMode:false,publicCreation:true,maxPeers:4,signalPath:'/signal',roomChatVersion:1,chatRoomProfile:'semk2-room/1'})};if(path==='/api/directory')return {ok:true,json:async()=>({rooms:[]})};if(path==='/api/rooms')creates.push(init);return {ok:false,json:async()=>({error:'unavailable'})}};
+  await import(dataUrl+'#'+(++n));await tick();elements.get('start-chat').onclick();await tick();await tick();assert.equal(creates.length,1);assert.equal(creates[0].headers['X-Create-Key'],search?undefined:'credential',search||'private route');
+ }}finally{globalThis.location=originalLocation;globalThis.fetch=originalFetch}
+});

@@ -1,0 +1,13 @@
+import assert from 'node:assert/strict';
+import {build} from 'esbuild';
+import {localLandingUrl,allowedPublicLandingRequest} from './public-room-landing-case.mjs';
+const bundle=await build({entryPoints:['src/public-room-link.ts'],bundle:true,platform:'node',format:'esm',write:false});
+const {publicRoomLink}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
+const id='0-'+'A'.repeat(22), canonical=publicRoomLink(id), local=localLandingUrl(canonical,'http://127.0.0.1:1234/',id);
+assert.equal(local,'http://127.0.0.1:1234/?publicRoom='+id);
+for(const invalid of [canonical+'#join=secret',canonical+'&join=secret','https://example.com/?publicRoom='+id,'https://www.sameend.com/?publicRoom=wrong'])assert.throws(()=>localLandingUrl(invalid,'http://127.0.0.1:1234/',id));
+const request=(url,method='GET',type='document')=>({url:()=>url,method:()=>method,resourceType:()=>type});
+assert(allowedPublicLandingRequest(request(local),local));
+for(const r of [request(local,'POST'),request(local,'GET','fetch'),request(local+'&x=1'),request('http://127.0.0.1:1234/')])assert(!allowedPublicLandingRequest(r,local));
+assert(!allowedPublicLandingRequest(request(local),undefined));
+console.log('public room landing URL and network allowlist checks passed');

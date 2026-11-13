@@ -190,3 +190,36 @@ test('durable reader anchor follows stable chat identity across changed local ke
  assert.equal(f.api.restoreDurableAnchor(saved.post,saved.asset,saved.offset),true);
  assert.equal(f.api.restoreDurableAnchor(saved.post,'other-message',saved.offset),false);
 });
+
+test('social posts keep readable text before media and preserve member attribution',()=>{
+ const f=fixture(),calls=[];
+ const api=createTimelineView(f.timeline,new f.Element(),f.latest,()=>({local:true,available:1,busy:false}),(...args)=>calls.push(args));
+ api.setSocialFeed(true);api.render([clip,message('a')]);
+ const chat=f.timeline.children[0],row=f.timeline.children[1],body=row.children[1];
+ assert.equal(chat.dataset.initial,'F');assert.equal(chat.children[1].children[0].textContent,'Fan: ');assert.equal(chat.children[1].children[1].textContent,'Message a');
+ assert.equal(body.children[0].textContent,'Shared clip');assert.equal(body.children[1],api.mediaTarget({clipId:'one'}));
+ assert.equal(calls.length,0,'rendering must not start playback');
+});
+
+test('a loaded standalone still offers an explicit open image action',()=>{
+ const f=fixture(),still={key:'image:one',type:'image',value:{clipId:'one',version:'semk2-clip-still/1',issuedAtMs:1000,atMs:500,width:320,height:180,imageDescriptor:{}}};
+ const api=createTimelineView(f.timeline,new f.Element(),f.latest,()=>({local:true,available:1,busy:false,picture:{url:'blob:picture',available:true,busy:false}}),()=>{});
+ api.setSocialFeed(true);api.render([still]);
+ const body=f.timeline.firstElementChild.children[1],button=body.children.find(node=>node.dataset.action==='picture');
+ assert.equal(button.hidden,false);assert.equal(button.textContent,'Open image');assert.match(button.getAttribute('aria-label'),/^Open image:/);assert.equal(button.getAttribute('aria-disabled'),'false');
+});
+
+test('social manual captions remain visible before and after AI enrichment',()=>{
+ const f=fixture(),manual={...clip,value:{...clip.value,caption:'A supporter explains this moment.'}},state={local:true,available:1,busy:false};
+ const api=createTimelineView(f.timeline,new f.Element(),f.latest,()=>state,()=>{});api.setSocialFeed(true);api.render([manual]);
+ const row=f.timeline.firstElementChild,description=row.children[1].children[0];assert.equal(description.textContent,'A supporter explains this moment.');
+ state.description={text:'The commentary discusses a pass.',evidence:[]};api.render([manual]);
+ assert.equal(f.timeline.firstElementChild,row);assert.match(description.textContent,/A supporter explains this moment\./);assert.match(description.textContent,/AI from sampled audio: The commentary discusses a pass\./);
+});
+
+test('standalone still retains hidden state until a picture is loaded',()=>{
+ const f=fixture(),still={key:'image:one',type:'image',value:{clipId:'one',version:'semk2-clip-still/1',issuedAtMs:1000,atMs:500,width:320,height:180,imageDescriptor:{}}},state={local:false,available:0,busy:false,picture:{available:false,busy:false}};
+ const api=createTimelineView(f.timeline,new f.Element(),f.latest,()=>state,()=>{});api.setSocialFeed(true);api.render([still]);const picture=f.timeline.firstElementChild.children[1].children[0];assert.equal(picture.hidden,true);
+ state.picture={available:true,busy:true};api.render([still]);assert.equal(picture.hidden,true);
+ state.picture={url:'blob:picture',available:true,busy:false};api.render([still]);assert.equal(picture.hidden,false);assert.equal(picture.getAttribute('src'),'blob:picture');
+});

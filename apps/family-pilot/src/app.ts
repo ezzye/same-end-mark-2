@@ -20,6 +20,7 @@ import {packAudioRenditionDescriptor, type AudioMediaTuple} from './live-audio-r
 import {deriveProgrammeAudioIntent} from './programme-audio-intent';
 import {shareTabAndCreateRoom} from './share-tab-room';
 import {mountRoomDirectory} from './room-directory';
+import {parsePublicRoomRoute} from './public-room-link';
 import {createTranscriptEventSelection} from './transcript-event-selection';
 import {createLocalEventProvenance} from './local-event-provenance';
 import {readControlOrigin,roomRequestUrl} from './control-origin';
@@ -1753,7 +1754,7 @@ async function beginPublishing(stream:MediaStream,ownedStream:MediaStream=stream
  $('host-profile').textContent=profile? 'Sound priority preview. Keep the host computer awake while the group watches.':profileNotice(stream.getAudioTracks().length?'sound-track':'soundless',true);
  captureCleanup=releaseCapture;preview.srcObject=new MediaStream(stream.getTracks());
  const identity=await lifetime.wait(createSourceIdentity(),'Source identity creation');current();sourcePrivate=identity.privateKey;sourceKey=identity.publicKey;sourceEpoch=randomKey();
- const hostAccess=new URLSearchParams(location.hash.slice(1)).get('host')||'';
+ const hostAccess=privateHostAccess();
  const {response,data:created}=await roomRequest('/api/rooms',{method:'POST',headers:{'Content-Type':'application/json',...(hostAccess?{'X-Create-Key':hostAccess}:{})},body:JSON.stringify({sourceKey,...(profile?{profile}:{})})},lifetime.signal);
  current();if(!response.ok)throw Error(created.error||'Cannot create a room. Open your private hosting link.');
  await connectRoom({roomId:created.roomId,token:created.hostToken,sourceKey,profile},'host',true,lifetime.signal);current();
@@ -1776,7 +1777,7 @@ async function startChatRoom(){
  const current=()=>{if(generation!==session||signal.aborted)throw new DOMException('Room cancelled','AbortError')};
  try{
   const identity=await createSourceIdentity();current();sourcePrivate=identity.privateKey;sourceKey=identity.publicKey;
-  const hostAccess=new URLSearchParams(location.hash.slice(1)).get('host')||'';
+  const hostAccess=privateHostAccess();
   const {response,data:created}=await roomRequest('/api/rooms',{method:'POST',headers:{'Content-Type':'application/json',...(hostAccess?{'X-Create-Key':hostAccess}:{})},body:JSON.stringify({sourceKey,profile:CHAT_ROOM_PROFILE})},signal);current();
   if(!response.ok)throw Error(created.error||'Cannot create a room. Open your private hosting link.');
   if(created.profile!==CHAT_ROOM_PROFILE||created.sourceKey!==sourceKey)throw Error('The room response did not match the request.');
@@ -2091,9 +2092,10 @@ async function synthetic(){
  const audio=new AudioContext({sampleRate:48000}),osc=audio.createOscillator(),gain=audio.createGain(),dest=audio.createMediaStreamDestination();osc.frequency.value=440;gain.gain.value=.2;osc.connect(gain);gain.connect(dest);osc.start();await audio.resume();
  const stream=canvas.captureStream(20);stream.addTrack(dest.stream.getAudioTracks()[0]);syntheticCleanup=()=>{clearInterval(draw);osc.stop();void audio.close()};return stream;
 }
+function privateHostAccess(){return parsePublicRoomRoute(location.search||'',location.hash).kind==='none'?new URLSearchParams(location.hash.slice(1)).get('host')||'':''}
 let uiBusy=false, welcomeLocationPending=false;
 function updateWelcomeControls(){
- const canHost=!!config&&(config.testMode||config.publicCreation===true||!!new URLSearchParams(location.hash.slice(1)).get('host'));
+ const canHost=!!config&&(config.testMode||config.publicCreation===true||(parsePublicRoomRoute(location.search||'',location.hash).kind==='none'&&!!new URLSearchParams(location.hash.slice(1)).get('host')));
  $('host-start-controls').classList.remove('hidden');
  $<HTMLButtonElement>('share-create').disabled=uiBusy||!canHost||typeof navigator.mediaDevices?.getDisplayMedia!=='function';
  $('private-host-guidance').classList.toggle('hidden',canHost);
@@ -2103,6 +2105,7 @@ function updateWelcomeControls(){
 function syncWelcomeLocation(){
  if(!config||uiBusy||role||leaving){welcomeLocationPending=true;return}
  welcomeLocationPending=false;updateWelcomeControls();
+ if(parsePublicRoomRoute(location.search||'',location.hash).kind!=='none')return;
  const params=new URLSearchParams(location.hash.slice(1));
  document.body?.classList?.toggle('legacy-room',params.get('legacy')==='1');
  if(params.has('join')){$<HTMLInputElement>('invite-input').value=location.href;if(inviteEntry.take(location.href,location.hash)){openInvitation(location.href);return}message('Your private invitation is ready. Press Join and watch.')}

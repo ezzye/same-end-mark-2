@@ -100,7 +100,7 @@ export function createControlServer(options={}){
     rooms.set(roomId,{roomId,hostHash:hash(hostToken),viewerHash:hash(viewerToken),sourceKey:body.sourceKey,profile:body.profile,expiresAtMs,pendingUntil:Date.now()+pendingTtlMs,members:new Map(),membershipRevision:0,head:null,lastHeadSequence:-1,epochId:null});
     return reply(res,201,{roomId,hostToken,viewerToken,sourceKey:body.sourceKey,expiresAtMs,...(body.profile?{profile:body.profile}:{})});
    }
-   if(req.method==='GET'&&['/','/app.js'].includes(req.url)){
+   if(req.method==='GET'&&(req.url==='/'||req.url.startsWith('/?')||req.url==='/app.js')){
     const js=req.url==='/app.js';const body=await readFile(new URL(js?'./dist/app.js':'./index.html',import.meta.url));res.writeHead(200,{...security,'Content-Type':js?'text/javascript; charset=utf-8':'text/html; charset=utf-8'});res.end(body);return;
    }
    if(req.method==='GET'&&req.url.startsWith('/rendition/')){
