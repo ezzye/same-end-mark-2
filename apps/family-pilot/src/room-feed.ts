@@ -30,10 +30,10 @@ export function createRoomFeed(send:(peer:string,raw:string)=>boolean,changed:()
    if(allowed('local'))send(peer,JSON.stringify({type:'ack',id:m.id}));
    return true;
   },
-  restore(saved:FeedEntry[]){
+  restore(saved:FeedEntry[], beforeNotify?:(entries:FeedEntry[])=>void){
    // Saved data is display-only: it cannot grant export or receipt authority.
-   for(const e of saved){const key=e.author+':'+e.id;if(seen.has(key)||entries.some(x=>x.author===e.author&&x.id===e.id))continue;const item={...e,own:false,recipients:[],queued:[],accepted:[]};restored.add(item);entries.push(item);}
-   entries.sort((a,b)=>(a.arrivedAtMs??0)-(b.arrivedAtMs??0));if(entries.length>200)entries.splice(0,entries.length-200);notify();
+   const inserted:FeedEntry[]=[];for(const e of saved){const key=e.author+':'+e.id;if(seen.has(key)||entries.some(x=>x.author===e.author&&x.id===e.id))continue;const item={...e,own:false,recipients:[],queued:[],accepted:[]};restored.add(item);entries.push(item);inserted.push(item);}
+   entries.sort((a,b)=>(a.arrivedAtMs??0)-(b.arrivedAtMs??0));if(entries.length>200)entries.splice(0,entries.length-200);const retained=inserted.filter(e=>entries.includes(e)).sort((a,b)=>(a.arrivedAtMs??0)-(b.arrivedAtMs??0));beforeNotify?.(retained);notify();return retained;
   },
   markNotSent(peer:string,id:string){const e=entries.find(e=>e.own&&e.id===id);if(!e||!e.queued.includes(peer)||e.accepted.includes(peer)||e.notSent?.includes(peer))return;(e.notSent??=[]).push(peer);notify()},
   clear(){entries.length=0;seen.clear();seenOrder.length=0;rate.clear();notify()}
