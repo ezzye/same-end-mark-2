@@ -12,7 +12,7 @@ const source = existsSync(local)
 const built = await build({
   stdin: {
     contents:
-      "export * from './src/audio-archive-contract';export * from './src/audio-archive-store';export * from './src/object-integrity'",
+      "export * from './src/audio-archive-contract';export * from './src/audio-archive-store';export * from './src/object-integrity';export * from './src/archive-range-qualification'",
     resolveDir: process.cwd(),
     loader: "ts",
   },
@@ -1337,4 +1337,26 @@ test("restore rejects an older recording when a newer room cursor commits during
     gate.restore();
     await s.close();
   }
+});
+
+
+test('range qualification verifies real persisted contiguous bytes and rejects missing or foreign media', async()=>{
+ const s=await open();try{
+  const f1=await fixture(1),f2=await fixture(2),f3=await fixture(3);
+  for(const f of [f1,f3])assert.equal(await s.commitVerifiedRecordAndRefs(scope,f.record,f.objects,0),'committed');
+  let result=await a.archiveRangeQualification(s,scope,group.recordingId,0,3,()=>true);
+  assert.equal(result.status,'complete');assert.equal(result.covered,false);assert.equal(result.contiguousThrough,1);
+  assert.equal((await a.archiveRangeQualification(s,scope,'X'.repeat(43),0,3,()=>true)).covered,false);
+  assert.equal(await s.commitVerifiedRecordAndRefs(scope,f2.record,f2.objects,0),'committed');
+  result=await a.archiveRangeQualification(s,scope,group.recordingId,0,3,()=>true);
+  assert.equal(result.status,'complete');assert.equal(result.covered,true);assert.equal(result.verifiedMedia,3);assert.equal(result.verifiedBytes,600);
+  const limited={...s,discoverPage:async(...args)=>{const page=await s.discoverPage(...args);return {...page,groups:Array(7).fill(page.groups[0])}}};
+  assert.equal((await a.archiveRangeQualification(limited,scope,group.recordingId,0,3,()=>true)).status,'limit');
+  const objects=globalThis.indexedDB.data.get('objects');const d=f2.objects[1].descriptor;
+  const objectKey=JSON.stringify([scope.roomId,scope.sourceKey,d.sha256,d.lengthBytes]);
+  objects.set(objectKey,new Uint8Array(d.lengthBytes));
+  result=await a.archiveRangeQualification(s,scope,group.recordingId,0,3,()=>true);
+  assert.notEqual(result.covered,true);
+  assert.equal((await a.archiveRangeQualification(s,scope,group.recordingId,0,181,()=>true)).status,'invalid');
+ }finally{await s.close()}
 });
