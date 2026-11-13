@@ -6,8 +6,11 @@ globalThis.crypto ??= webcrypto;
 const bundle = await build({stdin:{contents:`
  export {createRetainedAudioReceiver} from './src/retained-audio-receiver';
  export {signAudioRenditionHead} from './src/live-audio-rendition-contract';
+ export {createRoomAudioArchive} from './src/room-audio-archive';
+ export {signArchiveRecord} from './src/audio-archive-contract';
+ export {createSharedRetainedBudget} from './src/shared-retained-budget';
  export {PeerFetchUnavailable} from './src/peer-fetch-errors';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
-const {createRetainedAudioReceiver,signAudioRenditionHead,PeerFetchUnavailable} = await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
+const {createRetainedAudioReceiver,signAudioRenditionHead,createRoomAudioArchive,signArchiveRecord,createSharedRetainedBudget,PeerFetchUnavailable} = await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
 const pair = await crypto.subtle.generateKey({name:'Ed25519'},true,['sign','verify']);
 const key = Buffer.from(await crypto.subtle.exportKey('raw',pair.publicKey)).toString('base64url');
 const map = {timescale:48000,movieTimescale:1000,editMediaTimeTicks:0,firstPtsTicks:0,firstCommonTicks:0,commonTimescale:48000};
@@ -34,6 +37,105 @@ test('archive snapshot is the committed verified copy, independent of mutation d
   assert.throws(()=>savedCopy(),/unavailable/);
  }finally{release?.();if(original)Object.defineProperty(subtle,'digest',original);else delete subtle.digest;receiver.close();await receiver.whenSettled()}
 });
+test('archive settlement paces the next fetch after current verified audio becomes available',async()=>{
+ let release,entered,copy;
+ const gate=new Promise(r=>release=r),started=new Promise(r=>entered=r);
+ const f=setup({onVerified:object=>{if(object.descriptor.sequence===1){copy=object.copyBytes;entered();return gate}}});
+ try{
+  f.update(await head(1,3,1));f.receiver.tick();await started;
+  assert.equal(f.receiver.read(1).bytes[0],1);
+  assert.throws(()=>copy(),/unavailable/);
+  assert.equal(f.fetches,2);
+  release();await f.receiver.whenSettled();assert.equal(f.receiver.read(3).bytes[0],3);
+ }finally{release();await f.close()}
+});
+test('receiver close cancels an unsettled archive wait',async()=>{
+ let entered;const started=new Promise(r=>entered=r);
+ const f=setup({onVerified:object=>{if(object.descriptor.sequence===1){entered();return new Promise(()=>{})}}});
+ f.update(await head(1,2,1));f.receiver.tick();await started;
+ await f.close();assert.equal(f.fetches,2);
+});
+test('tight shared budget permits playback read while archive proof is pending',async()=>{
+ const pool=createSharedRetainedBudget(), held=pool.account();let release,entered,f;
+ const gate=new Promise(r=>release=r),started=new Promise(r=>entered=r);
+ f=setup({sharedBudget:pool,onVerified:event=>{
+  if(event.descriptor.sequence!==1)return;
+  assert.equal(event.copyBytes()[0],1);
+  const before=pool.status().bytes,probe=f.receiver.claimRead(1),cost=pool.status().bytes-before;
+  assert(f.receiver.finishRead(probe));
+  pool.replace([{account:held,bytes:pool.status().maxBytes-pool.status().bytes-(cost-1),entries:0}]);
+  entered();return gate;
+ }});
+ try{
+  f.update(await head(1,2,1));f.receiver.tick();await started;
+  // The observer has returned but the proof has not settled. This is the
+  // same read claim used by native playback, with only tight shared headroom.
+  await new Promise(r=>setTimeout(r,0));
+  const claim=f.receiver.claimRead(1);assert.equal(f.receiver.read(1,claim).bytes[0],1);
+  assert(f.receiver.finishRead(claim));
+  await f.receiver.suspend();
+  pool.close(held);const before=pool.status().bytes;release();await new Promise(r=>setTimeout(r,0));
+  assert.equal(pool.status().bytes,before,'retired settlement must not release a later generation claim');
+ }finally{release();pool.close(held);await f.close()}
+ assert.equal(pool.status().bytes,0);
+});
+test('real receiver and archive pace a burst until delayed signed proofs commit',async()=>{
+ const signed=await head(1,3,1), records=[];
+ const group={recordingId:signed.recordingId,epochId:signed.epochId,profile:signed.profile};
+ for(const media of signed.media) records.push(await signArchiveRecord({type:'same-end-audio-archive',version:1,roomId:'room',sourceKey:key,group,policy:{roomExpiresAtMs:115000,forward:'members-until-expiry'},map,init:signed.init,media:[media]},pair.privateKey));
+ const commits=[],statuses=[],pending=[];
+ const store={currentGeneration:async()=>0,commitVerifiedRecordAndRefs:async(_scope,_record,objects)=>{commits.push(objects[0].descriptor.sequence);return 'committed'},close:async()=>{}};
+ const archive=createRoomAudioArchive({scope:{roomId:'room',sourceKey:key},expiresAtMs:115000,current:()=>true,onStatus:s=>statuses.push(s),onProof:()=>{},storeFactory:async()=>store});
+ await archive.ready();
+ const f=setup({onVerified:(event,signal,remainingMediaMs)=>{
+  assert.equal(archive.acceptVerifiedObject(event),'queued');
+  const record=records[event.descriptor.sequence===0?0:event.descriptor.sequence-1];
+  pending.push(setTimeout(()=>archive.acceptProof(record),20));
+  return archive.waitForReceiverSettlement(event,signal,remainingMediaMs);
+ }});
+ try{
+  f.update(signed);f.receiver.tick();await f.receiver.whenSettled();await archive.flush();
+  assert.deepEqual(commits,[0,1,2,3]);assert.equal(f.receiver.read(3).bytes[0],3);
+  assert.equal(statuses.some(status=>status.gap),false);
+ }finally{for(const timer of pending)clearTimeout(timer);await f.close();await archive.close()}
+});
+test('after first archive expiry missing and late proofs do not repeatedly stall reception',async()=>{
+ const signed=await head(1,3,1), group={recordingId:signed.recordingId,epochId:signed.epochId,profile:signed.profile};
+ const late=await signArchiveRecord({type:'same-end-audio-archive',version:1,roomId:'room',sourceKey:key,group,policy:{roomExpiresAtMs:115000,forward:'members-until-expiry'},map,init:signed.init,media:[signed.media[2]]},pair.privateKey);
+ const statuses=[],store={currentGeneration:async()=>0,commitVerifiedRecordAndRefs:async()=> 'committed',close:async()=>{}};
+ const archive=createRoomAudioArchive({scope:{roomId:'room',sourceKey:key},expiresAtMs:115000,current:()=>true,onStatus:s=>statuses.push(s),onProof:()=>{},storeFactory:async()=>store});
+ await archive.ready();const realNow=Date.now;let now=realNow(),timer;
+ const f=setup({onVerified:(event,signal,remainingMediaMs)=>{
+  const result=archive.acceptVerifiedObject(event);
+  if(event.descriptor.sequence===0)timer=setTimeout(()=>{now+=5001;archive.acceptProof(late)},10);
+  if(result==='queued')return archive.waitForReceiverSettlement(event,signal,remainingMediaMs);
+ }});
+ try{
+  Date.now=()=>now;f.update(signed);f.receiver.tick();await f.receiver.whenSettled();
+  assert.equal(statuses.find(s=>s.firstGap)?.firstGap?.cause,'receiver-expired');
+  assert.equal(f.receiver.read(3).bytes[0],3);assert.equal(f.fetches,4);
+  assert.equal(f.receiver.status().ledger.receivedEdge,3);
+ }finally{clearTimeout(timer);Date.now=realNow;await f.close();await archive.close()}
+});
+test('slow non-expired proof service cannot repeatedly hold each fragment beyond its source duration',async()=>{
+ const signed=await head(1,4,1),group={recordingId:signed.recordingId,epochId:signed.epochId,profile:signed.profile};
+ const records=[];for(const media of signed.media)records.push(await signArchiveRecord({type:'same-end-audio-archive',version:1,roomId:'room',sourceKey:key,group,policy:{roomExpiresAtMs:115000,forward:'members-until-expiry'},map,init:signed.init,media:[media]},pair.privateKey));
+ const statuses=[],timers=[],store={currentGeneration:async()=>0,commitVerifiedRecordAndRefs:async()=> 'committed',close:async()=>{}};
+ const archive=createRoomAudioArchive({scope:{roomId:'room',sourceKey:key},expiresAtMs:115000,current:()=>true,onStatus:s=>statuses.push(s),onProof:()=>{},storeFactory:async()=>store});await archive.ready();
+ const f=setup({onVerified:(event,signal,remainingMediaMs)=>{
+  const result=archive.acceptVerifiedObject(event),seq=event.descriptor.sequence;
+  if(seq===0)archive.acceptProof(records[0]);
+  else timers.push(setTimeout(()=>archive.acceptProof(records[seq-1]),3000));
+  if(result==='queued')return archive.waitForReceiverSettlement(event,signal,remainingMediaMs);
+ }});
+ const started=performance.now();
+ try{
+  f.update(signed);f.receiver.tick();await f.receiver.whenSettled();
+  assert.equal(f.receiver.read(4).bytes[0],4);assert.equal(f.receiver.status().ledger.receivedEdge,4);
+  assert.equal(statuses.find(s=>s.firstGap)?.firstGap?.cause,'receiver-capacity');
+  assert(performance.now()-started<4000,'audio reception must not wait for each slow proof');
+ }finally{for(const timer of timers)clearTimeout(timer);await f.close();await archive.close()}
+});
 async function head(first,last,sequence,extra={}) {
  const media=[];
  for(let n=first;n<=last;n++) media.push([n,(n-1)*48000,48000,100,hash(n+1),await digest(bytes(n))]);
@@ -46,7 +148,7 @@ function setup(config={}) {
  let time=100000,current,heldRelease,heldStarted,fetches=0,concurrent=0,peak=0,receiver,clockHook,hold=config.hold;
  const started=new Promise(resolve=>{heldStarted=resolve});
  const ledger={roomId:'room',sourceKey:key,maxBytes:4*1024*1024,maxEntries:256,maxDurationSeconds:180,
-  sourceEnvelope:{maxBytesPerSecond:100,burstBytes:0,minFragmentSeconds:1},now:()=>{clockHook?.();return time}};
+  sourceEnvelope:{maxBytesPerSecond:100,burstBytes:0,minFragmentSeconds:1},now:()=>{clockHook?.();return time},...(config.sharedBudget?{sharedBudget:config.sharedBudget}:{})};
  const fetch=async(descriptor,signal)=>{
   fetches++;concurrent++;peak=Math.max(peak,concurrent);
   try {

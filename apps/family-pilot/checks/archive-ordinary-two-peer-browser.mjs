@@ -34,7 +34,7 @@ const dir=dirname(report),ds=await lstat(dir);assert(ds.isDirectory()&&!ds.isSym
 const result={schema:'same-end-archive-ordinary-two-peer/1',profile:'generated canvas and tone; normal share-create; transcript, commentary, clip captions and stills disabled; default temporary storage on; no provider',passed:false,stages:[],clipAttempts:[],failure:null,cleanup:null,limits:'Native media/ledger progress only; no human hearing, WAN or physical-device claim.'};
 let owned,server,contexts=[],pages=[],stage='setup',timer,expired=false,coordinatorFixture,hostPage,viewerPage,errors=0;result.diagnostics=[];
 function diagnostic(value){errors++;if(result.diagnostics.length<24)result.diagnostics.push(value)}const begin=Date.now(),deadline=begin+(faultType||archiveMode?360000:300000);
-result.archiveQualification=archiveMode?{defaultStorage:true,twoClips:true,closeAndRejoin:true,postRejoinPlaybackSeconds:8,sourceEndsBeforeDiskAudit:true,sourceEndsBeforeRejoin:sourceEndMode,sourceEndsAfterRejoin:!sourceEndMode,wholeObservedAudioCoverage:sourceEndMode,fullSavedTailAndCompletedRejoin:fullTailMode,additionalAutomaticClips:fullTailMode?2:null,tailGraceSeconds:fullTailMode?20:null,terminalEvidence:'exact signed group terminal and verified final object; before or after rejoin as declared',maximumWorkMs:360000}:null;
+result.archiveQualification=archiveMode?{defaultStorage:true,twoClips:true,closeAndRejoin:true,postRejoinPlaybackSeconds:8,sourceEndsBeforeDiskAudit:true,sourceEndsBeforeRejoin:sourceEndMode,sourceEndsAfterRejoin:!sourceEndMode,wholeObservedAudioCoverage:true,fullSavedTailAndCompletedRejoin:fullTailMode,additionalAutomaticClips:fullTailMode?2:null,tailGraceSeconds:fullTailMode?20:null,terminalEvidence:'exact signed group terminal and verified final object; before or after rejoin as declared',maximumWorkMs:360000}:null;
 if(fullTailMode)result.limits+=' Full-tail proof covers this saved source only; no full-event, WAN, physical-device, or separate archive-transport error-counter claim.';
 result.peerOrder=peerOrder;result.dashboardForcedOpen=false;result.secondStageHistory=[];result.faultProfile=faultType?{viewer: faultType, expectedBuild:recoveryExpectation, startupHoldMs:12500, sourceHeadHoldDuringFirstClipMs:12500, repeatedAutomaticClips:repetitions, maximumWorkMs:360000}:null;
 const timeout=(p,ms)=>{let t;return Promise.race([p,new Promise((_,reject)=>{t=setTimeout(()=>reject(Error('bounded timeout')),ms)})]).finally(()=>clearTimeout(t))};
@@ -162,13 +162,8 @@ async function archiveRoundTrip(host,page,context,base,invite,renditionCode){
  // Ordinary recovery may fill bytes before this audit; it does not establish
  // first-arrival durability. A saved cursor window alone misses middle gaps.
  if(sourceEndMode)await auditStoredClipRanges(page,attempt);
- if(sourceEndMode){
-  const fromSeconds=result.stages.find(entry=>entry.stage==='ordinary-homepage')?.observation?.programme?.sourceTime,toSeconds=attempt.sourceEndedBeforeAudit.terminal.sourceEndSeconds;
-  assert(Number.isFinite(fromSeconds)&&fromSeconds>=0&&Number.isFinite(toSeconds)&&toSeconds>fromSeconds&&toSeconds-fromSeconds<=180,'observed source-audio interval must fit the declared bounded audit');
-  const verified=await timeout(page.evaluate(r=>window.sameEndPilotTest.archiveRangeSnapshot(r.fromSeconds,r.toSeconds),{fromSeconds,toSeconds}),20000);
-  attempt.wholeObservedRange={fromSeconds,toSeconds,result:verified};
-  assert(verified?.status==='complete'&&verified.covered===true&&verified.contiguousThrough>=toSeconds-.000001,'all observed source audio through the signed ending must be verified on disk');
- }
+ if(sourceEndMode)await auditObservedSourceRange(page,attempt,attempt.sourceEndedBeforeAudit.terminal);
+
  // restoreSaved authenticates bytes using the real store API; this probe does
  // not flush live queues, import a player or change the audible cursor.
  attempt.probe=await timeout(page.evaluate(()=>window.sameEndPilotTest.archiveRestoreSnapshot()),15000);
@@ -209,6 +204,7 @@ async function archiveRoundTrip(host,page,context,base,invite,renditionCode){
   attempt.sameRecordingAtAudit=await fresh.evaluate(e=>{const id=window.sameEndPilotTest.retainedQualificationSnapshot().identity;return id?.recordingId===e.recordingId&&id?.epochId===e.epochId&&id?.profile===e.profile},expected);
   assert(attempt.sameRecordingAtAudit,'post-rejoin audit must use the original recording');
   await auditStoredClipRanges(fresh,attempt);
+  await auditObservedSourceRange(fresh,attempt,attempt.sourceEndedAfterRejoin.terminal);
   attempt.postStopObservations={host:await sample(host),viewer:await sample(fresh)};
  }
  if(fullTailMode)await qualifyFullSavedTail(fresh,context,base,invite,renditionCode,expected,attempt);
@@ -216,6 +212,14 @@ async function archiveRoundTrip(host,page,context,base,invite,renditionCode){
  result.stages.push({stage,observation:{probe:attempt.probe,resumed,sameRecording:attempt.sameRecording}});
  const end={host:await sample(host),viewer:await sample(viewerPage)};attempt.final=end;
  assert(end.host.archiveState?.gap===false&&end.viewer.archiveState?.gap===false&&attempt.before.viewer.archiveState?.gap===false,'ordinary source and receiver must not report an archive gap');
+}
+
+async function auditObservedSourceRange(page,attempt,terminal){
+  const fromSeconds=result.stages.find(entry=>entry.stage==='ordinary-homepage')?.observation?.programme?.sourceTime,toSeconds=terminal.sourceEndSeconds;
+  assert(Number.isFinite(fromSeconds)&&fromSeconds>=0&&Number.isFinite(toSeconds)&&toSeconds>fromSeconds&&toSeconds-fromSeconds<=180,'observed source-audio interval must fit the declared bounded audit');
+  const verified=await timeout(page.evaluate(r=>window.sameEndPilotTest.archiveRangeSnapshot(r.fromSeconds,r.toSeconds),{fromSeconds,toSeconds}),20000);
+  attempt.wholeObservedRange={fromSeconds,toSeconds,result:verified};
+  assert(verified?.status==='complete'&&verified.covered===true&&verified.contiguousThrough>=toSeconds-.000001,'all observed source audio through the signed ending must be verified on disk');
 }
 
 async function stopSourceForAudit(host,page,attempt){

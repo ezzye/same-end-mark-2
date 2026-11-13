@@ -297,6 +297,65 @@ test("receiver pressure is bounded and mismatched map does not pair", async () =
   assert.ok(status.some((x) => x.state === "gap"));
   await controller.close();
 });
+test("paced rejoin burst commits three distinct verified objects after delayed proofs", async () => {
+  const f = await fixture(), store = fakeStore(), { controller, status } = setup(store);
+  await controller.ready();
+  const records = [], objects = [];
+  for (let sequence = 1; sequence <= 3; sequence++) {
+    const bytes = new Uint8Array(200).fill(sequence + 20);
+    const media = [sequence, (sequence - 1) * 48000, 48000, bytes.length, ...(await info(bytes))];
+    const { signature, ...body } = f.record;
+    const record = await a.signArchiveRecord({ ...body, media: [media] }, pair.privateKey);
+    records.push(record);
+    objects.push({ group, map, descriptor: a.archiveRecordDescriptors(record).media, bytes });
+  }
+  const abort = new AbortController();
+  for (let i = 0; i < objects.length; i++) {
+    const event = receiver(objects[i]);
+    assert.equal(controller.acceptVerifiedObject(event), "queued");
+    let settled = false;
+    const waiting = controller.waitForReceiverSettlement(event, abort.signal).then(() => { settled = true; });
+    await tick(); assert.equal(settled, false);
+    assert.equal(controller.acceptProof(records[i]), "accepted");
+    await waiting;
+  }
+  await controller.flush();
+  assert.deepEqual(store.commits.map(item => item.objects[0].descriptor.sequence).sort(), [1, 2, 3]);
+  assert.equal(status.some(item => item.gap), false);
+  await controller.close();
+});
+test("receiver capacity wait is released on cancellation and archive close", async () => {
+  for (const mode of ["abort", "close"]) {
+    const f = await fixture(), { controller } = setup(fakeStore());
+    await controller.ready();
+    controller.acceptVerifiedObject(receiver(f.init));
+    controller.acceptVerifiedObject(receiver(f.media));
+    const abort = new AbortController();
+    const waiting = controller.waitForReceiverSettlement(receiver(f.media), abort.signal);
+    if (mode === "abort") abort.abort(); else await controller.close();
+    await waiting;
+    await controller.close();
+  }
+});
+test("expired unpaired admission releases its wait and reservation with an honest gap", async () => {
+  const f = await fixture(), store = fakeStore(), { controller, status } = setup(store);
+  const realNow = Date.now; let now = realNow();
+  try {
+    Date.now = () => now;
+    await controller.ready();
+    const event = receiver(f.media), abort = new AbortController();
+    assert.equal(controller.acceptVerifiedObject(event), "queued");
+    const waiting = controller.waitForReceiverSettlement(event, abort.signal);
+    now += 5001;
+    // Processing another proof invokes the ordinary expiry cleanup.
+    assert.equal(controller.acceptProof(f.record), "accepted");
+    await waiting;
+    assert.equal(status.find(item => item.firstGap)?.firstGap?.cause, "receiver-expired");
+    assert.equal(controller.acceptVerifiedObject(receiver(f.media)), "queued");
+    await controller.flush();
+    assert.equal(store.commits.length, 1);
+  } finally { Date.now = realNow; await controller.close(); }
+});
 test("lock absence prevents persistent cursor claims and lock ownership holds through close", async () => {
   const store = fakeStore(),
     first = setup(store, { lockManager: null });
