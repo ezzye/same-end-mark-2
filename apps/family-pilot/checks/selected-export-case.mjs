@@ -106,7 +106,7 @@ export async function runSelectedExportCase({host, viewer, invite, inputObjects,
     await wait(viewer, () => window.__exportHandoff.copies.length === 1);
     const text = await viewer.evaluate(() => window.__exportHandoff.copies[0]);
     const roomId = new URLSearchParams(new URL(invite).hash.slice(1)).get('room');
-    const expected = `${caption}\n\nSource: clip supplied by the room sharer.\n\nJoin our private watchalong: https://www.sameend.com/?publicRoom=${roomId}`;
+    const expected = `Video excerpt from this source moment.\n\nSource context: ${caption}\n\nSource: clip supplied by the room sharer.\n\nJoin our private watchalong: https://www.sameend.com/?publicRoom=${roomId}`;
     assert.equal(text, expected);
     await viewer.evaluate(() => { window.__exportHandoff.copyMode = 'denied'; });
     await button('Copy caption').click();
@@ -142,6 +142,7 @@ export async function runSelectedExportCase({host, viewer, invite, inputObjects,
     await wait(viewer, () => document.querySelector('dialog.selected-share[open] [role="status"]')
       ?.textContent.includes('Share cancelled'));
     assert.equal(await dialog.locator('textarea').inputValue(), caption);
+    await viewer.evaluate(() => { window.__exportHandoff.mode = 'success'; });
     result.evidence.nativeFileHandoff = {selectedSha256: payload.sha256, cancellationKeepsDraft: true,
       browserStub: true, actualExternalTarget: false, posted: false};
   }, 200);
@@ -187,10 +188,8 @@ export async function runSelectedExportCase({host, viewer, invite, inputObjects,
       }, {prior,postId,digest}, 10000);
       if (kind === 'image') {
         await wait(viewer, () => {const img=document.querySelector('dialog.selected-share[open] img');return img && !img.hidden && img.complete && img.naturalWidth>0});
-        const previewHash = await dialog.locator('img').evaluate(async img => {
-          const data=await (await fetch(img.src)).arrayBuffer();
-          return [...new Uint8Array(await crypto.subtle.digest('SHA-256',data))].map(v=>v.toString(16).padStart(2,'0')).join('');
-        });
+        const previewHash = await dialog.locator('img').evaluate(async img =>
+          (await window.__observedPreviewBlobs.inspect(img.src)).sha256);
         assert.equal(previewHash, digest, 'preview must show the selected signed JPEG');
       } else {
         assert.match(await dialog.innerText(), /not qualified as an X attachment/);
@@ -212,7 +211,7 @@ export async function runSelectedExportCase({host, viewer, invite, inputObjects,
       await button('Copy caption').click();
       await wait(viewer,()=>document.querySelector('dialog.selected-share[open] [role="status"]')?.textContent.includes('Select and copy the full prepared caption'));
       assert.equal(await dialog.locator('[data-share-caption]').textContent(),handoff.text);
-      assert.match(handoff.text,/Source: clip supplied by the room sharer/);
+      assert.equal(handoff.text,`${kind === 'audio' ? 'Audio excerpt' : 'Still image'} from this source moment.\n\nSource context: ${caption}\n\nSource: clip supplied by the room sharer.\n\nJoin our private watchalong: https://www.sameend.com/?publicRoom=${new URLSearchParams(new URL(invite).hash.slice(1)).get('room')}`);
       await viewer.evaluate(()=>{window.__exportHandoff.copyMode='success'});
       result.evidence[`${kind}SelectedDownload`]={sha256:digest,bytes:data.length,mime,exactSelectedFile:true,signedDistinctGrant:true,manualFullCaptionFallback:true};
     }, 200);

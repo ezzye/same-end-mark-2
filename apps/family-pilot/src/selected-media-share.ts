@@ -159,10 +159,22 @@ export function createSelectedMediaShare(options: {
     prepared = undefined;
     download.hidden = copy.hidden = native.hidden = true;
   };
+  const contextualCaption = (rep: ExportRepresentation, text: string) => {
+    const kind =
+      rep.kind === "audio"
+        ? "Audio excerpt"
+        : rep.kind === "image"
+          ? "Still image"
+          : "Video excerpt";
+    return `${kind} from this source moment.\n\nSource context: ${text}`;
+  };
   const update = () => {
     if (selected) drafts.set(selected.parent.clipId, input.value);
+    const text = selected
+      ? contextualCaption(selected, input.value)
+      : input.value;
     const result = twitterText.parseTweet(
-      input.value + "\n\n" + attribution.textContent,
+      text + "\n\n" + attribution.textContent,
     );
     fit.textContent = `X: ${result.weightedLength}/280 weighted characters before any public link${result.valid ? "" : " — edit to fit"}`;
     clear();
@@ -302,7 +314,7 @@ export function createSelectedMediaShare(options: {
           }
           if (generation !== run || !valid(rep) || input.value.trim() !== text)
             return;
-          const caption = `${text}\n\n${attribution.textContent}${listed ? "\n\nJoin our private watchalong: " + publicRoomLink(rep.parent.roomId) : ""}`;
+          const caption = `${contextualCaption(rep, text)}\n\n${attribution.textContent}${listed ? "\n\nJoin our private watchalong: " + publicRoomLink(rep.parent.roomId) : ""}`;
           const result = twitterText.parseTweet(caption);
           fit.textContent = `X: ${result.weightedLength}/280 weighted characters${result.valid ? "" : " — edit to fit"}`;
           const file = new File(parts as BlobPart[], rep.filename, {
@@ -413,7 +425,10 @@ export function createSelectedMediaShare(options: {
     prepare.disabled = !selected;
     status.textContent = "";
   }
-  selection.addEventListener("change", choose);
+  selection.addEventListener("change", () => {
+    choose();
+    update();
+  });
   clear();
   return {
     open(card: ClipCard, preferred?: ExportKind, preferredImageId?: string) {
