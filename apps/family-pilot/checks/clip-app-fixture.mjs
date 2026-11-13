@@ -31,7 +31,7 @@ const stubs={
  './clip-contract':`export const CLIP_MAX_BYTES=33554432,CLIP_MAX_OBJECTS=96,CLIP_MAX_AGE=1800000;export function validateClipCard(){throw Error('Unexpected clip validation in isolated app fixture')}`,
  './media-source':`export const startPublisher=(...args)=>globalThis.__clip.start(...args)`,
  './capture-lifetime':`export const abortReason=s=>s.reason;export class CaptureEndedError extends Error{};export const selectCaptureTracks=s=>s;export const ownCaptureTracks=s=>()=>s.getTracks().forEach(t=>t.stop());export function createCaptureLifetime(){}`,
- './authority':`export const b64=()=>'';export const verifySourceSignature=()=>false;export function createSourceIdentity(){};export function randomKey(){return 'K'.repeat(43)};export function signHead(){};export function verifyHead(){}`,
+ './authority':`export const unb64=text=>Uint8Array.from(atob(text.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));export const b64=()=>'';export const verifySourceSignature=()=>false;export function createSourceIdentity(){};export function randomKey(){return 'K'.repeat(43)};export function signHead(){};export function verifyHead(){}`,
 };
 const deliveryMatch=source.match(/onDelivery:(event=>\{if\(generation===session&&liveAudioRoom===room\)\{audioPolicy\?\.observe\(event\);noteRemoteAudioDelivery\(event\)\}\}),onControlReceived/);
 const actualDelivery=deliveryMatch?.[1]??'(event=>{})';
