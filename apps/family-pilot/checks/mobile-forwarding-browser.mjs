@@ -1,3 +1,4 @@
+import {readApplicationNotices} from '../dependency-notices.mjs';
 import { launchOwnedBrowser } from "./owned-browser.mjs";
 import { mobileLeafTransform, mobileMasterTransform } from "./mobile-leaf-transform.mjs";
 import { installMobileLateJoinObserver } from "./mobile-latejoin-observer.mjs";
@@ -36,10 +37,7 @@ async function dependencies(base) {
 }
 const deps = await dependencies(root);
 assert.deepEqual(deps, await dependencies(referenceRoot), "dependency inventory differs");
-const notices = await Promise.all(["@noble/curves", "@noble/hashes"].map(async (n) => `/*!
-${n}
-${await readFile(`node_modules/${n}/LICENSE`, "utf8")}
-*/`));
+const notices = await readApplicationNotices();
 const built = await build({ entryPoints: ["src/app.ts"], bundle: true, platform: "browser", format: "iife", write: false, target: ["chrome120", "safari17"], sourcemap: false, metafile: true, banner: { js: notices.join("\n") } });
 const leafSource = mobileLeafTransform(await readFile('src/app.ts', 'utf8'));
 let masterTransformHits=0;

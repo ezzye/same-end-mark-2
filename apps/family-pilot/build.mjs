@@ -7,13 +7,8 @@ import {PHOTO_ASSETS} from './photo-assets.mjs';
 import {RENDITION_WORKER_VERSION} from './rendition-assets.mjs';
 import './scripts/patch-mediabunny.mjs';
 
-// Distribute the complete notices with the bundled verifier, even when the
-// upstream module headers contain only an abbreviated license reference.
-const notices = await Promise.all(['@noble/curves', '@noble/hashes'].map(async name => {
-  const license = await readFile(new URL(`./node_modules/${name}/LICENSE`, import.meta.url), 'utf8');
-  if (license.includes('*/')) throw new Error('Dependency notice needs comment-safe review.');
-  return `/*!\n${name}\n${license}\n*/`;
-}));
+import {readApplicationNotices} from './dependency-notices.mjs';
+const notices = await readApplicationNotices();
 // A fingerprinted, cacheable executable prevents a fresh megabyte of code
 // from being downloaded every time the bounded encoder worker is replaced.
 const rendition=await build({entryPoints:['src/clip-rendition-experiment-worker.ts'],bundle:true,platform:'browser',format:'iife',write:false,target:['chrome120','safari17'],sourcemap:false,banner:{js:notices.join('\n')}});

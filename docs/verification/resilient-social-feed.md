@@ -81,3 +81,7 @@ The [durable viewing report](durable-viewing-state-20261113.md) records PR #166,
 The [compact supporter feed report](compact-supporter-feed-20261113.md) records PR #170, the scoped local and public journeys, retained failures and exact release readback. All seven full acceptance groups remain open.
 
 The [supporter integration preflight](supporter-integration-preflight-20261113.md) identifies the remaining export-permission, independent-publisher and transcript-only DeepSeek dependencies. It is a source assessment, not proof of those capabilities.
+
+The [peer-delivered replies report](feed-replies-20261113.md) records PR #171, the final local and public trials, exact release readback and retained failures. Full-page persistence of member chat/replies remains part of SF-03 and is still open; this release preserves drafts within the current page rather than claiming durable conversation recovery.
+
+The [selected-post export report](selected-post-export-20261113.md) records source-consented video and own-text export, the passing local peer/browser trial and retained test-loader failures. Image/audio export, real native/X target compatibility, multiple publishers and all full acceptance groups remain open.
