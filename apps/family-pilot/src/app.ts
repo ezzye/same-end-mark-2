@@ -295,7 +295,12 @@ function renderRetainedSourceChoice() {
  }
  const current = retainedSourceChoice?.state();
  const panel = $('programme-source-choice'), button = $<HTMLButtonElement>('programme-source-switch');
- panel.classList.toggle('hidden', !role || (!current?.offered && !(archiveMissing&&!retainedAudio&&archiveHeads.size)));
+ const offered=!!role&&(!!current?.offered||!!(archiveMissing&&!retainedAudio&&archiveHeads.size));
+ panel.classList.toggle('hidden', !offered);
+ const attention=$<HTMLButtonElement>('stream-sound-choice-jump');
+ attention.classList.toggle('hidden', !offered);
+ attention.disabled=!!current?.busy;
+ attention.textContent=sourceChoiceReason==='recovery'||archiveMissing?'Sound needs attention — Show choices':'Shared sound changed — Show choices';
  button.disabled = !!current?.busy;
  button.textContent = current?.busy ? 'Switching sound…' : 'Follow current shared sound';
  $('programme-source-choice-note').textContent = archiveMissing&&!retainedAudio ? archiveWaitReason==='unavailable'?'Saved audio could not be checked. Retry temporary storage, or choose current shared sound.':archiveRepairState==='timed-out'?'Saved audio is still missing. Retry temporary storage, or choose current shared sound.':'The latest saved listening position is missing audio. Checking peers; you can choose current shared sound.' : current?.busy ? 'Closing the previous sound before switching…' :
@@ -1395,6 +1400,12 @@ for(const [kind,media] of [['live',liveAudio],['live',alternateLiveAudio],['vide
 function backToProgrammeLive(){const status=activeViewer()?.status();if(role==='viewer'&&(retainedAudio?retainedTerminalConsumed(retainedAudio.status()):status?.sourceState==='ended'&&status?.native?.state==='ended')&&!programme.state.selection&&!viewer.selection&&!audioPlayer.ownsPlayback)return;explicitProgrammePause=false;const selected=viewer.selection;if(selected)viewer.request(selected.clipId,'skip');if(audioPlayer.ownsPlayback)audioPlayer.stop();viewer.releaseManualHold();if(status?.positionExpired||status?.state==='error'||!!status?.failureClass&&!status.native){activeViewer()?.rejoin();syncProgrammeLive()}programme.backToLive()}
 $('programme-source-switch').onclick=()=>{if(archiveMissing&&!retainedAudio){archiveMissing=false;archiveRepairToken=undefined;archiveRepairCursor=undefined;archiveRepairState='idle';const pending=[...archiveHeads.entries()];archiveHeads.clear();const room=liveAudioRoom,socket=ws,generation=session;if(room&&socket)for(const [profile,head] of pending)acceptRetainedHead(head,profile,room,generation,socket);archiveRender();renderProgramme();return}void retainedSourceChoice?.confirm().then(()=>renderProgramme())};
 $('programme-back-live').onclick=backToProgrammeLive;
+$('stream-sound-choice-jump').onclick=()=>{
+ const panel=$('programme-source-choice'),button=$<HTMLButtonElement>('programme-source-switch');
+ if(panel.classList.contains('hidden')||button.disabled)return;
+ panel.scrollIntoView({block:'center',behavior:'instant'});
+ button.focus({preventScroll:true});
+};
 for(const id of ['video-back-live','audio-back-live'])$(id).onclick=backToProgrammeLive;
 $('stream-playing-jump').onclick=()=>{director.rearm();clipStage.reveal()};
 function followLatestStream(){
