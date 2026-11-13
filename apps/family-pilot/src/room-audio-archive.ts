@@ -416,20 +416,16 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
       );
       startup = [];
       for (const item of buffered) {
-        if (!active() || !safe(item.current) || !publication) {
-          releaseStartup(item);
-          status("gap", item.descriptor.sequence, gapDetail("source-publication-stale", item.group, item.descriptor));
-          continue;
-        }
-        const result = publication.submitOwnedObject(
-          item.group, item.map, item.descriptor, item.bytes, item.current,
-        );
-        if (result === "hole") status("gap", item.descriptor.sequence, gapDetail("source-publication", item.group, item.descriptor));
-        if (item.alias) {
-          if (!safe(item.alias.current) || publication.submitOwnedObject(
-            item.alias.group, item.map, item.descriptor, item.bytes, item.alias.current,
-          ) === "hole") status("gap", item.descriptor.sequence, gapDetail("source-publication", item.alias.group, item.descriptor));
-        }
+        const submit = (group: ArchiveGroup, current: Current) => {
+          if (!active() || !publication || !safe(current)) {
+            status("gap", item.descriptor.sequence, gapDetail("source-publication-stale", group, item.descriptor));
+            return;
+          }
+          if (publication.submitOwnedObject(group, item.map, item.descriptor, item.bytes, current) === "hole")
+            status("gap", item.descriptor.sequence, gapDetail("source-publication", group, item.descriptor));
+        };
+        submit(item.group, item.current);
+        if (item.alias) submit(item.alias.group, item.alias.current);
         releaseStartup(item);
       }
       if (terminal) {

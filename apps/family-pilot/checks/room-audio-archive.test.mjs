@@ -1038,6 +1038,19 @@ test('stale startup alias never gains publication authority',async()=>{
  const f=await fixture(),store=fakeStore();let release,alive=true;const gate=new Promise(r=>{release=r});const {controller,status}=setup(store,{privateKey:pair.privateKey,storeFactory:async()=>{await gate;return store}}),legacy={...group,profile:'legacy'};
  try{for(const x of [f.init,f.media]){assert.equal(controller.captureObject(legacy,map,x.descriptor,x.bytes,()=>true),'queued');assert.equal(controller.captureObject(group,map,x.descriptor,x.bytes,()=>alive),'queued')}alive=false;release();assert.equal(await controller.ready(),'ready');await controller.flush();assert.deepEqual(store.commits.map(x=>x.proof.group.profile),['legacy']);assert.equal(status.some(x=>x.gap),true)}finally{release();await controller.close()}
 });
+test('current startup alias survives stale original for init and media',async()=>{
+ for(const originalProfile of ['legacy','aac96']){
+  const f=await fixture(),store=fakeStore();let release,alive=true;const gate=new Promise(r=>{release=r});
+  const {controller,status}=setup(store,{privateKey:pair.privateKey,storeFactory:async()=>{await gate;return store}}),legacy={...group,profile:'legacy'};
+  const original=originalProfile==='legacy'?legacy:group,alias=originalProfile==='legacy'?group:legacy;
+  try{
+   for(const x of [f.init,f.media]){assert.equal(controller.captureObject(original,map,x.descriptor,x.bytes,()=>alive),'queued');assert.equal(controller.captureObject(alias,map,x.descriptor,x.bytes,()=>true),'queued')}
+   alive=false;release();assert.equal(await controller.ready(),'ready');await controller.flush();
+   assert.deepEqual(store.commits.map(x=>x.proof.group.profile),[alias.profile]);
+   assert.equal(status.some(x=>x.gap),true);
+  }finally{release();await controller.close()}
+ }
+});
 test('receiver first gap is bounded, typed, sticky and contains no identifiers',async()=>{
  const f=await fixture(),store=fakeStore(),{controller,status}=setup(store);try{await controller.ready();assert.equal(controller.acceptVerifiedObject(receiver(f.init)),'queued');assert.equal(controller.acceptVerifiedObject(receiver(f.media)),'queued');assert.equal(controller.acceptVerifiedObject(receiver(f.media)),'hole');const first=status.at(-1).firstGap;assert.deepEqual(first,{cause:'receiver-capacity',profile:'aac96',kind:'media',sequence:1});assert(!JSON.stringify(first).includes(sourceKey));controller.acceptProof({...f.record,signature:'A'.repeat(86)});assert.deepEqual(status.at(-1).firstGap,first)}finally{await controller.close()}
 });
