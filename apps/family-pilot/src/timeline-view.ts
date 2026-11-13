@@ -345,7 +345,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       if(title===card.caption)setText(row.label,kind==='video'?'Shared video':kind==='audio'?'Shared audio':kind==='image'?'Shared image':'Shared post');
       row.element.dataset.postFormat=kind;row.element.dataset.readiness=kind==='video'||kind==='audio'?'verified-copy; playback readiness checked on play':kind==='image'?'image loaded':'text';
       const badge=row.element.querySelector?.('.card-kind');if(badge)setText(badge as HTMLElement,kind==='video'?'Video':kind==='audio'?'Audio':kind==='image'?'Image':'Post');
-      row.buttons.play.hidden=kind!=='video';row.audioButton.hidden=kind!=='audio';row.pictureButton.hidden=kind!=='image';
+      row.buttons.play.hidden=kind!=='video';row.audioButton.hidden=kind!=='audio'||activeAudio;row.pictureButton.hidden=kind!=='image';
       row.audioButton.setAttribute('aria-disabled',String(!!sound?.busy||!sound?.local&&!sound?.available));
       row.pictureButton.textContent=row.figure.classList?.contains('picture-expanded')?'Close image':'Open image';row.pictureButton.setAttribute('aria-disabled',String(!visual));
       row.buttons.get.hidden=local||!available;row.buttons.skip.hidden=true;
