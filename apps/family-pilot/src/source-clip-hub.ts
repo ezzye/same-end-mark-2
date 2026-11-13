@@ -1,9 +1,12 @@
 import {createClipRoom} from './clip-room';
+import {createClipStillRoom} from './clip-still-room';
+import {createClipAudioAssets} from './clip-audio-assets';
+import {stillId,stillParentId} from './clip-still-contract';
 import {validateClipCard,type ClipCard} from './clip-contract';
 import type {MediaInput,PeerEngine} from './contracts';
 
 type Source = {member:string;sourceKey:string;generation:number};
-type Context = Source & {room:ReturnType<typeof createClipRoom>;privateKey?:CryptoKey;local:boolean;publishing?:Source};
+type Context = Source & {room:ReturnType<typeof createClipRoom>;stills:ReturnType<typeof createClipStillRoom>;audio:ReturnType<typeof createClipAudioAssets>;privateKey?:CryptoKey;local:boolean;publishing?:Source};
 type Admission = Source & {peerId:string;clipId:string;signature:string;expiresAtMs:number};
 type Options = {
  roomId:string; expiresAtMs:number; engine:PeerEngine; current:()=>boolean;
@@ -11,12 +14,14 @@ type Options = {
  // This callback must consult the current authenticated coordinator registry and
  // actual peer/session generation. It is never inferred from an envelope.
  mayPublish:(source:Source,peer:string,local:boolean)=>boolean;
- keepObject?:(hash:string)=>boolean; changed:()=>void; added:(card:ClipCard,source:Source)=>void;
+ keepObject?:(hash:string)=>boolean; otherAssets?:()=>{count:number;bytes:number}; changed:()=>void; added:(card:ClipCard,source:Source)=>void;
 };
 const validSource=(s:Source)=>/^[a-f0-9]{64}$/.test(s.member)&&/^[A-Za-z0-9_-]{43}$/.test(s.sourceKey)&&Number.isSafeInteger(s.generation)&&s.generation>0;
 const key=(s:Source)=>JSON.stringify([s.member,s.sourceKey]);
 const sameGrant=(a:Source,b:Source)=>key(a)===key(b)&&a.generation===b.generation;
 const types=new Set(['clip-card','clip-have','clip-withdraw','clip-hello']);
+const assetTypes=new Set(['clip-still-card','clip-still-hello','clip-still-want','clip-still-have','clip-still-v2-card','clip-still-v2-hello','clip-still-v2-want','clip-still-v2-have','clip-audio-asset-card','clip-audio-asset-hello','clip-audio-asset-have','clip-audio-asset-withdraw']);
+const isAssetCard=(type:string)=>type==='clip-still-card'||type==='clip-still-v2-card'||type==='clip-audio-asset-card';
 
 /** Additional publisher contexts. Legacy owner clips remain in the existing room.
  * Admission is page-local metadata evidence, not proof of complete media or a
@@ -24,15 +29,26 @@ const types=new Set(['clip-card','clip-have','clip-withdraw','clip-hello']);
 export function createSourceClipHub(initial:Options){
  let options=initial;
  const contexts=new Map<string,Context>(),admissions=new Map<string,Admission>();
- let closed=false;
+ let closed=false;const assetReservations=new Map<symbol,number>();
+ // Shared across source contexts and existing owner assets, not a per-source budget.
+ const assetRoom=()=>{const other=options.otherAssets?.()??{count:0,bytes:0};const images=[...contexts.values()].flatMap(c=>c.stills.list()),audio=[...contexts.values()].flatMap(c=>c.audio.list());return {count:other.count+images.length+audio.length+assetReservations.size,bytes:other.bytes+images.reduce((n,x)=>n+x.imageDescriptor.lengthBytes,0)+audio.reduce((n,x)=>n+x.audioDescriptor.lengthBytes,0)+[...assetReservations.values()].reduce((n,x)=>n+x,0)}};
+ const reserveAsset=(bytes:number)=>{const usage=assetRoom();if(usage.count>=64||usage.bytes+bytes>32*1024*1024)throw Error('Shared enrichment budget full');const token=Symbol();assetReservations.set(token,bytes);return ()=>assetReservations.delete(token)};
  const current=()=>!closed&&options.current()&&Date.now()<options.expiresAtMs;
  const sourceOf=(c:Context):Source=>({member:c.member,sourceKey:c.sourceKey,generation:c.generation});
  const find=(id:string)=>[...contexts.values()].find(c=>c.room.list().some(card=>card.clipId===id));
  const liveAdmissions=()=>{for(const [id,a] of admissions)if(a.expiresAtMs<=Date.now()||!find(id))admissions.delete(id)};
  function attach(c:Context){
+  const assetSend=(peer:string,raw:string)=>{if(!current())return false;let payload:any;try{payload=JSON.parse(raw)}catch{return false}if(!assetTypes.has(payload?.type))return false;
+   // An asset descriptor may only be emitted by its authorized creator, or by
+   // a peer which already admitted that exact signed descriptor locally.
+   if(isAssetCard(payload.type)){const accepted=payload.type==='clip-audio-asset-card'?c.audio.get(payload.clipId):c.stills.list().find(x=>stillId(x)===(payload.type==='clip-still-v2-card'?stillId(payload):payload.clipId));if(!accepted||JSON.stringify(accepted)!==JSON.stringify(payload))return false;}
+   return options.send(peer,JSON.stringify({type:'source-asset/1',source:sourceOf(c),payload}));};
+  const common={roomId:options.roomId,sourceKey:c.sourceKey,engine:options.engine,privateKey:c.privateKey,current,peers:options.peers,send:assetSend,canForward:()=>c.local||options.canForward(),changed:options.changed,card:(id:string)=>c.room.list().find(x=>x.clipId===id)};
+  const keepOther=(hash:string)=>!!options.keepObject?.(hash)||[...contexts.values()].some(x=>x.room.ownsObject(hash)||x.audio.ownsObject(hash)||x!==c&&x.stills.ownsObject(hash));
+  c.stills.attach({...common,keepObject:keepOther});c.audio.attach({...common,keepObject:(hash:string)=>!!options.keepObject?.(hash)||[...contexts.values()].some(x=>x.room.ownsObject(hash)||x.stills.ownsObject(hash)||x.audio.ownsObject(hash))});
   c.room.attach({roomId:options.roomId,sourceKey:c.sourceKey,engine:options.engine,privateKey:c.privateKey,
    current,peers:options.peers,canForward:()=>c.local||options.canForward(),changed:options.changed,maxExpiresAtMs:options.expiresAtMs,
-   keepObject:hash=>!!options.keepObject?.(hash)||[...contexts.values()].some(other=>other!==c&&other.room.ownsObject(hash)),
+   keepObject:hash=>!!options.keepObject?.(hash)||[...contexts.values()].some(other=>other.stills.ownsObject(hash)||other.audio.ownsObject(hash)||other!==c&&other.room.ownsObject(hash)),
    send:(peer,raw)=>{if(!current())return false;let payload:any;try{payload=JSON.parse(raw)}catch{return false}
     if(!types.has(payload?.type))return false;
     // A new descriptor can only be sent by its currently authorized publisher.
@@ -48,13 +64,26 @@ export function createSourceClipHub(initial:Options){
   if(contexts.size>=2||[...contexts.values()].some(c=>c.sourceKey===source.sourceKey&&c.member!==source.member||c.member===source.member&&c.sourceKey!==source.sourceKey))throw Error('Publisher context limit reached');
   const local=!!privateKey;
   const room=createClipRoom(card=>{const c=contexts.get(id);if(!c)return;liveAdmissions();if(c.publishing&&sameGrant(c.publishing,sourceOf(c))&&options.mayPublish(c.publishing,'',true))admissions.set(card.clipId,{...c.publishing,peerId:'self',clipId:card.clipId,signature:card.signature,expiresAtMs:card.expiresAtMs});const admitted=admissions.get(card.clipId);if(admitted)options.added(card,admitted)});
-  const context:Context={...source,room,privateKey,local};contexts.set(id,context);
+  const stills=createClipStillRoom(()=>options.changed()),audio=createClipAudioAssets(()=>options.changed());
+  const context:Context={...source,room,stills,audio,privateKey,local};contexts.set(id,context);
   attach(context);
  }
  function receive(peer:string,raw:string){
-  let m:any;try{m=JSON.parse(raw)}catch{return false}if(m?.type!=='source-clip/1')return false;
+  let m:any;try{m=JSON.parse(raw)}catch{return false}if(m?.type!=='source-clip/1'&&m?.type!=='source-asset/1')return false;
   if(!current()||!options.peers().includes(peer)||Object.keys(m).sort().join(',')!=='payload,source,type'||!m.source||Object.keys(m.source).sort().join(',')!=='generation,member,sourceKey'||!validSource(m.source))return true;
-  const c=contexts.get(key(m.source));if(!c||!sameGrant(c,m.source)||!m.payload||!types.has(m.payload.type))return true;
+  const c=contexts.get(key(m.source));if(!c||!sameGrant(c,m.source)||!m.payload)return true;
+  if(m.type==='source-asset/1'){
+   if(!assetTypes.has(m.payload.type))return true;
+   if(isAssetCard(m.payload.type)){
+    const parent=admissions.get(m.payload.clipId);if(!parent)return true;
+    const previous=m.payload.type==='clip-audio-asset-card'?c.audio.get(m.payload.clipId):c.stills.list().find(x=>stillId(x)===(m.payload.type==='clip-still-v2-card'?stillId(m.payload):m.payload.clipId));
+    if(!previous&&(!sameGrant(parent,m.source)||!options.mayPublish(m.source,peer,false)||assetRoom().count>=64))return true;
+    if(!previous){const length=m.payload.type==='clip-audio-asset-card'?m.payload.audioDescriptor?.lengthBytes:m.payload.imageDescriptor?.lengthBytes;if(!Number.isSafeInteger(length)||length<1||assetRoom().bytes+length>32*1024*1024)return true;}
+    if(previous&&JSON.stringify(previous)!==JSON.stringify(m.payload))return true;
+   }
+   (m.payload.type.startsWith('clip-audio-')?c.audio:c.stills).receive(peer,JSON.stringify(m.payload));return true;
+  }
+  if(!types.has(m.payload.type))return true;
   if(m.payload.type==='clip-card'){
    if(!options.mayPublish(m.source,peer,false))return true;
    try{
@@ -72,12 +101,12 @@ export function createSourceClipHub(initial:Options){
  }
  return {
   register,receive,
-  detach(){for(const c of contexts.values())c.room.detach()},
+  detach(){for(const c of contexts.values()){c.room.detach();c.stills.detach();c.audio.detach()}},
   async rebind(next:Options){if(next.roomId!==options.roomId||next.expiresAtMs!==options.expiresAtMs||closed)throw Error('Source room changed');options=next;for(const c of contexts.values())attach(c);for(const c of contexts.values())await c.room.restore()},
-  canSend(peer:string,raw:string){try{const m=JSON.parse(raw),c=contexts.get(key(m.source));return !!c&&sameGrant(c,m.source)&&m.type==='source-clip/1'&&types.has(m.payload?.type)&&(m.payload.type!=='clip-card'||c.local&&!!admissions.get(m.payload.clipId)&&sameGrant(admissions.get(m.payload.clipId)!,m.source)&&options.mayPublish(m.source,peer,true))&&c.room.canSend(peer,JSON.stringify(m.payload))}catch{return false}},
-  ready(peer:string){for(const c of contexts.values())c.room.ready(peer)},
-  tick(){for(const c of contexts.values())c.room.tick()},
-  forgetPeer(peer:string){for(const c of contexts.values())c.room.forgetPeer(peer)},
+  canSend(peer:string,raw:string){try{const m=JSON.parse(raw),c=contexts.get(key(m.source));if(m.type==='source-asset/1')return !!c&&sameGrant(c,m.source)&&assetTypes.has(m.payload?.type)&&(m.payload.type.startsWith('clip-audio-')?c.audio:c.stills).canSend(peer,JSON.stringify(m.payload));return !!c&&sameGrant(c,m.source)&&m.type==='source-clip/1'&&types.has(m.payload?.type)&&(m.payload.type!=='clip-card'||c.local&&!!admissions.get(m.payload.clipId)&&sameGrant(admissions.get(m.payload.clipId)!,m.source)&&options.mayPublish(m.source,peer,true))&&c.room.canSend(peer,JSON.stringify(m.payload))}catch{return false}},
+  ready(peer:string){for(const c of contexts.values()){c.room.ready(peer);c.stills.ready(peer);c.audio.ready(peer)}},
+  tick(){for(const c of contexts.values()){c.room.tick();c.stills.tick();c.audio.tick()}},
+  forgetPeer(peer:string){for(const c of contexts.values()){c.room.forgetPeer(peer);c.stills.forgetPeer(peer);c.audio.forgetPeer(peer)}},
   list(){return [...contexts.values()].flatMap(c=>c.room.list())},
   sourceFor(id:string){liveAdmissions();const a=admissions.get(id);return a?{member:a.member,sourceKey:a.sourceKey,generation:a.generation}:undefined},
   admission(id:string){liveAdmissions();const a=admissions.get(id);return a?{...a,verifiedComplete:find(id)?.room.has(id)===true}:undefined},
@@ -87,12 +116,17 @@ export function createSourceClipHub(initial:Options){
   hasPlayable(id:string){return find(id)?.room.hasPlayable(id)??false},availablePlayable(id:string){return find(id)?.room.availablePlayable(id)??0},
   async download(id:string,signal:AbortSignal,onProgress?:Parameters<ReturnType<typeof createClipRoom>['download']>[2],localOnly=false){const c=find(id);if(!c)throw Error('Source clip unavailable');return c.room.download(id,signal,onProgress,localOnly)},
   async publish(source:Source,caption:string,objects:MediaInput[],duration:number,signal:AbortSignal){const c=contexts.get(key(source));if(!c?.local||c.publishing||!sameGrant(c,source)||!options.mayPublish(source,'',true))throw Error('Publisher authorization unavailable');const valid=()=>current()&&sameGrant(c,source)&&options.mayPublish(source,'',true);c.publishing=source;try{return await c.room.publish(caption,objects,duration,signal,valid)}finally{if(c.publishing===source)c.publishing=undefined}},
-  canServeHash(hash:string){return current()&&[...contexts.values()].some(c=>(c.local||options.canForward())&&c.room.canServeHash(hash))},
-  async authorizeObject(hash:string){if(!current())return false;for(const c of contexts.values())if((c.local||options.canForward())&&c.room.canServeHash(hash)&&await c.room.authorizeObject(hash))return true;return false},
-  async loadObject(hash:string){if(!current())return undefined;for(const c of contexts.values())if((c.local||options.canForward())&&c.room.canServeHash(hash)){const result=await c.room.loadObject(hash);if(result)return result}return undefined},
+  audioInput(id:string,signal:AbortSignal){const c=find(id);if(!c)throw Error('Source clip unavailable');return c.room.audioInput(id,signal)},
+  async publishStill(source:Source,card:ClipCard,input:Parameters<ReturnType<typeof createClipStillRoom>['publish']>[1],signal:AbortSignal,valid:()=>boolean,isExtra=false){const c=contexts.get(key(source));const currentGrant=()=>current()&&!!c&&c.local&&sameGrant(c,source)&&options.mayPublish(source,'',true)&&valid();if(!c||!currentGrant()||admissions.get(card.clipId)?.generation!==source.generation)throw Error('Publisher authorization unavailable');const release=reserveAsset(input.bytes.length);try{return await c.stills.publish(card,input,signal,currentGrant,isExtra)}finally{release()}},
+  async publishAudio(source:Source,card:ClipCard,input:Parameters<ReturnType<typeof createClipAudioAssets>['publish']>[1],signal:AbortSignal,valid:()=>boolean){const c=contexts.get(key(source));const currentGrant=()=>current()&&!!c&&c.local&&sameGrant(c,source)&&options.mayPublish(source,'',true)&&valid();if(!c||!currentGrant()||admissions.get(card.clipId)?.generation!==source.generation)throw Error('Publisher authorization unavailable');const release=reserveAsset(input.bytes.length);try{return await c.audio.publish(card,input,signal,currentGrant)}finally{release()}},
+  images(){return [...contexts.values()].flatMap(c=>c.stills.list())},imageHas(id:string){return find(stillParentId(id))?.stills.has(id)??false},imageAvailable(id:string){return find(stillParentId(id))?.stills.available(id)??0},imageDownload(id:string,signal:AbortSignal,localOnly=false){const c=find(stillParentId(id));if(!c)throw Error('Source picture unavailable');return c.stills.download(id,signal,localOnly)},
+  audios(){return [...contexts.values()].flatMap(c=>c.audio.list())},audioHas(id:string){return find(id)?.audio.has(id)??false},audioAvailable(id:string){return find(id)?.audio.available(id)??0},audioDownload(id:string,signal:AbortSignal,localOnly=false){const c=find(id);if(!c)throw Error('Source audio unavailable');return c.audio.download(id,signal,localOnly)},
+  canServeHash(hash:string){return current()&&[...contexts.values()].some(c=>(c.local||options.canForward())&&(c.room.canServeHash(hash)||c.stills.canServeHash(hash)||c.audio.canServeHash(hash)))},
+  async authorizeObject(hash:string){if(!current())return false;for(const c of contexts.values())if(c.local||options.canForward()){if(c.room.canServeHash(hash)&&await c.room.authorizeObject(hash))return true;if(c.stills.canServeHash(hash)&&await c.stills.authorizeObject(hash))return true;if(c.audio.canServeHash(hash)&&await c.audio.authorizeObject(hash))return true};return false},
+  async loadObject(hash:string){if(!current())return undefined;for(const c of contexts.values())if(c.local||options.canForward()){for(const room of [c.room,c.stills])if(room.canServeHash(hash)){const result=await room.loadObject(hash);if(result)return result}}return undefined},
   hasLocalPublisher(){return [...contexts.values()].some(c=>c.local)},
-  ownsObject(hash:string){return [...contexts.values()].some(c=>c.room.ownsObject(hash))},
+  ownsObject(hash:string){return [...contexts.values()].some(c=>c.room.ownsObject(hash)||c.stills.ownsObject(hash)||c.audio.ownsObject(hash))},
   get used(){return [...contexts.values()].reduce((n,c)=>n+c.room.used,0)},get busy(){return [...contexts.values()].some(c=>c.room.busy)},
-  clear(){closed=true;for(const c of contexts.values())c.room.clear();contexts.clear();admissions.clear()}
+  clear(){closed=true;for(const c of contexts.values()){c.stills.clear();c.audio.clear();c.room.clear()}contexts.clear();admissions.clear()}
  };
 }

@@ -6,7 +6,7 @@ import {validateClipJpeg} from './clip-jpeg';
 import {verifyObjectBytes} from './object-integrity';
 import type {PeerEngine,ObjectDescriptor} from './contracts';
 
-type Context={roomId:string;sourceKey:string;engine:PeerEngine;privateKey?:CryptoKey;current:()=>boolean;peers:()=>string[];send:(id:string,raw:string)=>boolean;canForward:()=>boolean;changed:()=>void;card:(clipId:string)=>ClipCard|undefined};
+type Context={roomId:string;sourceKey:string;engine:PeerEngine;privateKey?:CryptoKey;current:()=>boolean;peers:()=>string[];send:(id:string,raw:string)=>boolean;canForward:()=>boolean;changed:()=>void;card:(clipId:string)=>ClipCard|undefined;keepObject?:(hash:string)=>boolean};
 type Stored={descriptor:ObjectDescriptor;bytes:Uint8Array;owner:symbol;engine:WeakRef<PeerEngine>};
 type Pacer={next:number;pending:number;cancel:Set<()=>void>};
 const extra=(id:string)=>id.startsWith('extra:');
@@ -26,7 +26,7 @@ export function createClipStillRoom(added:(card:ClipStillCard)=>void=()=>{}){
   for(const hash of owned.pendingDrops){
    if(owned.holds.has(hash))continue;
    owned.pendingDrops.delete(hash);
-   if(![...stored.values()].some(x=>x.owner===owned.owner&&x.descriptor.infoHash===hash))owned.engine.drop(hash);
+   if(![...stored.values()].some(x=>x.owner===owned.owner&&x.descriptor.infoHash===hash)&&!(ctx?.engine===owned.engine&&ctx.keepObject?.(hash)))owned.engine.drop(hash);
   }
  }
  function hold(owned:Ledger,hash:string) {

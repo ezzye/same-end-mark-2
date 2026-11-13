@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import {createHash,webcrypto} from 'node:crypto';
 import {build} from 'esbuild';
 Object.defineProperty(globalThis,'crypto',{configurable:true,value:webcrypto});
-const built=await build({stdin:{contents:`export {createSourceClipHub} from './src/source-clip-hub';export {createSourceIdentity} from './src/authority';export {buildObjectInfo} from './src/object-integrity';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
+const built=await build({stdin:{contents:`export {createSourceClipHub} from './src/source-clip-hub';export {createSourceIdentity} from './src/authority';export {buildObjectInfo} from './src/object-integrity';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'test-audio-inspector',setup(b){b.onResolve({filter:/^\.\/clip-audio-asset-source$/},()=>({path:'inspector',namespace:'test'}));b.onLoad({filter:/.*/,namespace:'test'},()=>({contents:'export const inspectClipAudioAsset=async()=>({durationMs:2000})',loader:'js'}))}}]});
 const {createSourceClipHub,createSourceIdentity,buildObjectInfo}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 const digest=(name,b)=>createHash(name).update(b).digest('hex');
 const input=(kind,sequence,bytes)=>({kind,track:'muxed',sequence,mediaStartMs:0,durationMs:sequence?2000:0,mime:'video/mp4; codecs="avc1.42E01E"',codecConfigId:'test',bytes});
 const items=n=>[input('init',0,Uint8Array.of(1,2)),input('media',1,new Uint8Array(n).fill(3))];
-function engine(all){const cache=new Map();return {cache,async put(input){const {bytes,...rest}=input,copy=bytes.slice(),info=await buildObjectInfo(copy),d={...rest,lengthBytes:copy.length,infoHash:digest('sha1',info.info),sha256:digest('sha256',copy)};cache.set(d.infoHash,copy);return d},has:id=>cache.has(id),drop:id=>cache.delete(id),async fetch(d,peers,signal,_progress,lease){if(signal.aborted)throw Error('aborted');const found=peers.map(p=>all.get(p)?.cache.get(d.infoHash)).find(Boolean);if(!found||digest('sha256',found)!==d.sha256)throw Error('missing or invalid bytes');const bytes=found.slice();lease?.put(0,bytes);cache.set(d.infoHash,bytes);return bytes}}}
+function engine(all){const cache=new Map();return {cache,async put(input){const {bytes,...rest}=input,copy=bytes.slice(),info=await buildObjectInfo(copy),d={...rest,lengthBytes:copy.length,infoHash:digest('sha1',info.info),sha256:digest('sha256',copy)};cache.set(d.infoHash,copy);return d},has:id=>cache.has(id),peek:id=>cache.has(id),drop:id=>cache.delete(id),async fetch(d,peers,signal,_progress,lease){if(signal.aborted)throw Error('aborted');const found=peers.map(p=>all.get(p)?.cache.get(d.infoHash)).find(Boolean);if(!found||digest('sha256',found)!==d.sha256)throw Error('missing or invalid bytes');const bytes=found.slice();lease?.put(0,bytes);cache.set(d.infoHash,bytes);return bytes}}}
 test('two independent publishers route only authorized descriptors and survive one departure',async()=>{
  const a=await createSourceIdentity(),b=await createSourceIdentity(),sources=[{member:'a'.repeat(64),sourceKey:a.publicKey,generation:1},{member:'b'.repeat(64),sourceKey:b.publicKey,generation:1}];
  const engines=new Map(),hubs=new Map(),links=new Set(['a','b','v']),allowed=new Set(['a','b']),out=[];const expiresAtMs=Date.now()+120000;
@@ -68,4 +68,38 @@ test('ticking refreshes holder claims past thirty seconds and expires them when 
  const make=(id,eng)=>createSourceClipHub({roomId:'room',expiresAtMs:expires,engine:eng,current:()=>true,peers:()=>[id==='p'?'v':'p'],send:(to,raw)=>{queue.push({from:id,to,raw});return true},canForward:()=>true,mayPublish:(_s,peer,local)=>local?id==='p':peer==='p',changed(){},added(){}});
  const producer=make('p',pe),viewer=make('v',ve);producer.register(source,identity.privateKey);viewer.register(source);const drain=async()=>{for(let cycle=0;cycle<8;cycle++){await Promise.resolve();while(queue.length){const x=queue.shift();(x.to==='p'?producer:viewer).receive(x.from,x.raw)}}};
  try{producer.ready('v');viewer.ready('p');await drain();const card=await producer.publish(source,'Live holder',items(13),2000,new AbortController().signal);await drain();assert.equal(viewer.available(card.clipId),1);for(let i=0;i<4;i++){wall+=11000;mono+=11000;producer.tick();viewer.tick();await drain();assert.equal(viewer.available(card.clipId),1)}wall+=31000;mono+=31000;viewer.tick();await drain();assert.equal(viewer.available(card.clipId),0)}finally{producer.clear();viewer.clear();Date.now=oldDate;Object.defineProperty(globalThis,'performance',{configurable:true,value:oldPerf})}
+});
+
+const jpeg=Uint8Array.from(Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAACAAIDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDi6KKK+ZP3E//Z','base64'));
+
+test('source-bound still and audio survive unrelated departure and reject forged or revoked additions',async()=>{
+ const a=await createSourceIdentity(),b=await createSourceIdentity(),sources=[{member:'a'.repeat(64),sourceKey:a.publicKey,generation:1},{member:'b'.repeat(64),sourceKey:b.publicKey,generation:1}];
+ const engines=new Map(),hubs=new Map(),links=new Set(['a','b','v']),allowed=new Set(['a','b']),wire=[],expiresAtMs=Date.now()+120000;
+ for(const id of links)engines.set(id,engine(engines));
+ for(const id of links){const hub=createSourceClipHub({roomId:'room',expiresAtMs,engine:engines.get(id),current:()=>links.has(id),peers:()=>[...links].filter(x=>x!==id),canForward:()=>true,send:(to,raw)=>{wire.push({from:id,to,raw});return true},mayPublish:(s,peer,local)=>{const who=s.member[0];return allowed.has(who)&&links.has(who)&&(local?id===who:peer===who)},changed(){},added(){}});hubs.set(id,hub);for(const source of sources)hub.register(source,id===source.member[0]?(id==='a'?a.privateKey:b.privateKey):undefined)}
+ const drain=()=>{let n=0;while(wire.length){if(++n>2000)throw Error('message loop');const m=wire.shift();if(links.has(m.to)&&links.has(m.from))hubs.get(m.to).receive(m.from,m.raw)}};
+ try{
+  for(const id of links)for(const peer of links)if(id!==peer)hubs.get(id).ready(peer);drain();
+  const ca=await hubs.get('a').publish(sources[0],'A',items(11),2000,new AbortController().signal),cb=await hubs.get('b').publish(sources[1],'B',items(12),2000,new AbortController().signal);drain();
+  const v=hubs.get('v'),sig=new AbortController().signal;
+  await hubs.get('b').publishStill(sources[1],cb,{bytes:jpeg,width:2,height:2,atMs:100},sig,()=>true);drain();
+  await hubs.get('b').publishAudio(sources[1],cb,{bytes:Uint8Array.of(1,2,3),durationMs:2000},sig,()=>true);drain();
+  assert.equal(v.images().length,1);assert.equal(v.audios().length,1);assert.equal(v.images()[0].sourceKey,b.publicKey);assert.equal(v.audios()[0].sourceKey,b.publicKey);assert.equal(v.imageAvailable(cb.clipId),1);assert.equal(v.audioAvailable(cb.clipId),1);
+  assert.deepEqual(await v.imageDownload(cb.clipId,sig),jpeg);assert.deepEqual([...await v.audioDownload(cb.clipId,sig)],[1,2,3]);
+  const tampered={type:'source-asset/1',source:sources[1],payload:{...v.images()[0],width:3}};v.receive('a',JSON.stringify(tampered));assert.equal(v.images().length,1);
+  allowed.delete('a');links.delete('a');for(const id of links)hubs.get(id).forgetPeer('a');assert(v.imageHas(cb.clipId));assert(v.audioHas(cb.clipId));assert.equal(v.sourceFor(ca.clipId).member,sources[0].member);
+  allowed.delete('b');await assert.rejects(hubs.get('b').publishStill(sources[1],cb,{bytes:jpeg,width:2,height:2,atMs:300},sig,()=>true,true),/authorization/);
+ }finally{for(const hub of hubs.values())hub.clear()}
+});
+
+test('source enrichments share a bounded budget with existing room assets',async()=>{
+ const identity=await createSourceIdentity(),source={member:'d'.repeat(64),sourceKey:identity.publicKey,generation:1},engines=new Map(),e=engine(engines);let count=64;
+ const hub=createSourceClipHub({roomId:'room',expiresAtMs:Date.now()+120000,engine:e,current:()=>true,peers:()=>[],send:()=>true,canForward:()=>true,otherAssets:()=>({count,bytes:0}),mayPublish:()=>true,changed(){},added(){}});hub.register(source,identity.privateKey);
+ try{const card=await hub.publish(source,'Bounded',items(5),2000,new AbortController().signal);await assert.rejects(hub.publishStill(source,card,{bytes:jpeg,width:2,height:2,atMs:1},new AbortController().signal,()=>true),/budget/);count=63;await hub.publishStill(source,card,{bytes:jpeg,width:2,height:2,atMs:1},new AbortController().signal,()=>true);await assert.rejects(hub.publishAudio(source,card,{bytes:Uint8Array.of(1),durationMs:2000},new AbortController().signal,()=>true),/budget/)}finally{hub.clear()}
+});
+
+test('a delayed still cannot commit after its publisher grant is withdrawn',async()=>{
+ const identity=await createSourceIdentity(),source={member:'e'.repeat(64),sourceKey:identity.publicKey,generation:1},engines=new Map(),e=engine(engines);let authorized=true,release,entered;
+ const hub=createSourceClipHub({roomId:'room',expiresAtMs:Date.now()+120000,engine:e,current:()=>true,peers:()=>[],send:()=>true,canForward:()=>true,mayPublish:()=>authorized,changed(){},added(){}});hub.register(source,identity.privateKey);
+ try{const signal=new AbortController().signal,card=await hub.publish(source,'Window',items(6),2000,signal);const put=e.put,seen=new Promise(r=>entered=r),gate=new Promise(r=>release=r);e.put=async input=>{const result=await put(input);entered();await gate;return result};const pending=hub.publishStill(source,card,{bytes:jpeg,width:2,height:2,atMs:1},signal,()=>true);await seen;authorized=false;release();await assert.rejects(pending,/cancelled/i);assert.equal(hub.images().length,0)}finally{release?.();hub.clear()}
 });
