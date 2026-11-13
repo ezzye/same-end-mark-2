@@ -337,3 +337,77 @@ GP-RENDITION, GP-QUEUE, GP-EXTRAS, GP-DIRECTOR, GP-LIVE-VIDEO and GP-EVENT retai
 their full requirements, including richer successful editorial operation,
 physical devices, separate networks, the complete event and delayed tail, and
 owner acceptance. This is a scoped reliability increment, not completion.
+
+### R69 constrained shared-link audio and clips — 13 November 2026
+
+The current application passed a declared, bounded two-peer local trial with
+all host data-channel application egress sharing a 65,000-byte/s token bucket
+and a 32-KiB burst. This is an application-byte model, without emulated RTT or
+packet loss. Queued sends can outlive application cancellation. The configured
+cap is not a measured minimum WAN capacity, and it need not bind throughout the
+trial. Programme media still travelled over actual peer data channels; the
+local coordinator carried metadata only.
+
+The qualified test source was `90a8045f07fd44984dffed3b153ee00c86b5f4aa`.
+Its application bundle was byte-identical to deployed R68. Build, types,
+standard checks, all 3,284 component tests in 344 files and document validation
+passed with all 2,480 frozen input hashes unchanged. The only implementation
+changes in this increment are an opt-in browser-test profile and its small
+shared-egress wrapper and behavioural test. This evidence entry changes no
+application behaviour and requires no new media-service deployment.
+
+The run declared two distinct automatic clips of roughly 30 seconds, a
+120-second source-offer-to-play deadline and a maximum 150-second gap measured
+from first advancing source sound through the second clip's return. In the
+195.127-second run both clips reached trusted native endings, at 30.135798 and
+30.048612 seconds. Their declared video-object bytes were 406,126 and 439,628;
+these exclude other protocol/control traffic. Playback began 20.013 and
+15.523 seconds after their offers; the maximum measured start gap, including
+leading and trailing boundaries, was 55.982 seconds. Each clip had 58 sampled
+held-source checkpoints, visible advancing frames and decoded recorded sound.
+Source reception advanced during each clip and returned to its held position
+at normal speed. These counters do not establish human audibility or
+continuous perceptual observation.
+
+The same-profile fresh-page rejoin preserved the recording and resumed from
+saved source position 69.385291 seconds at 70.012683, reaching 78.024352 after
+the next eight seconds. Capture tracks remained live and the host-observed
+frontier advanced across rejoin. Only afterwards was capture stopped for the
+signed terminal and final-object audit. Consecutive audits, each at most 170
+seconds under the unchanged 180-second range API limit, verified coverage from
+0.572107 to 177.72408163265305 seconds. Both original clip-time audio ranges
+were complete and neither peer reported an archive gap. This establishes
+presence at the final audit; recovery may have filled missing material and it
+does not prove original durability before page close.
+
+The shaper recorded no errors or drops at the declared snapshots. After the
+audit its queued, native-buffered and native-unconfirmed byte counts were zero;
+peak queued/native aggregate was 8,555 bytes and peak queue age was 110 ms.
+These are local shaper observations, separate from receiver integrity and
+playback. Sampled offer, selection and transfer counts were two each; actual
+admission transitions, correlated first-piece latency and per-object useful
+service remain unknown. No request-window comparison or P2 completion claim
+is made.
+
+Independent source and RAW review, fresh exact-owned process/file cleanup and
+eight actual screenshot reviews completed. All 122 observed browser/helper/
+driver process IDs were absent at fresh inspection; owned profiles and sampler
+files were removed. Ninety-seven paired resource observations had a maximum
+owned-process ledger charge of 2,246,911,968 bytes, under the unchanged 3-GiB
+trial guard. This is not a measurement of unique physical RAM.
+
+The screenshots retain existing GP-TOP issues: floating global controls cover
+the in-card Pause control, host buffered-card text has low contrast, a finished
+highlight can retain a jump-to-playing action, and the narrow chat placeholder
+is clipped. Continuous watching, listening, representative football action and
+engagement, physical devices, separate networks and the full event/tail were
+not reviewed. Transcript, commentary, captions and still generation were off
+for this declared transport trial; enabling enrichment within the same resource
+budget remains unqualified.
+
+This closes one local constrained-profile evidence gap in GP-AUDIO and
+GP-PLAYBACK. Their real-network and full-event requirements, GP-RENDITION,
+GP-QUEUE, GP-EXTRAS, GP-DIRECTOR, GP-LIVE-VIDEO and GP-EVENT remain open. Next:
+qualify supplier/path freshness, first-piece and completion service, then
+matched request windows and funded cadence, while preserving this protected
+sound-and-clips journey. The whole product goal remains active.
