@@ -34,7 +34,7 @@ const dir=dirname(report),ds=await lstat(dir);assert(ds.isDirectory()&&!ds.isSym
 const result={schema:'same-end-archive-ordinary-two-peer/1',profile:'generated canvas and tone; normal share-create; transcript, commentary, clip captions and stills disabled; default temporary storage on; no provider',passed:false,stages:[],clipAttempts:[],failure:null,cleanup:null,limits:'Native media/ledger progress only; no human hearing, WAN or physical-device claim.'};
 let owned,server,contexts=[],pages=[],stage='setup',timer,expired=false,coordinatorFixture,hostPage,viewerPage,errors=0;result.diagnostics=[];
 function diagnostic(value){errors++;if(result.diagnostics.length<24)result.diagnostics.push(value)}const begin=Date.now(),deadline=begin+(faultType||archiveMode?360000:300000);
-result.archiveQualification=archiveMode?{defaultStorage:true,twoClips:true,closeAndRejoin:true,postRejoinPlaybackSeconds:8,sourceEndsBeforeDiskAudit:sourceEndMode,wholeObservedAudioCoverage:sourceEndMode,fullSavedTailAndCompletedRejoin:fullTailMode,additionalAutomaticClips:fullTailMode?2:null,tailGraceSeconds:fullTailMode?20:null,terminalEvidence:sourceEndMode?'exact signed group terminal and verified final object; saved cursor may be earlier':null,maximumWorkMs:360000}:null;
+result.archiveQualification=archiveMode?{defaultStorage:true,twoClips:true,closeAndRejoin:true,postRejoinPlaybackSeconds:8,sourceEndsBeforeDiskAudit:true,sourceEndsBeforeRejoin:sourceEndMode,sourceEndsAfterRejoin:!sourceEndMode,wholeObservedAudioCoverage:sourceEndMode,fullSavedTailAndCompletedRejoin:fullTailMode,additionalAutomaticClips:fullTailMode?2:null,tailGraceSeconds:fullTailMode?20:null,terminalEvidence:'exact signed group terminal and verified final object; before or after rejoin as declared',maximumWorkMs:360000}:null;
 if(fullTailMode)result.limits+=' Full-tail proof covers this saved source only; no full-event, WAN, physical-device, or separate archive-transport error-counter claim.';
 result.peerOrder=peerOrder;result.dashboardForcedOpen=false;result.secondStageHistory=[];result.faultProfile=faultType?{viewer: faultType, expectedBuild:recoveryExpectation, startupHoldMs:12500, sourceHeadHoldDuringFirstClipMs:12500, repeatedAutomaticClips:repetitions, maximumWorkMs:360000}:null;
 const timeout=(p,ms)=>{let t;return Promise.race([p,new Promise((_,reject)=>{t=setTimeout(()=>reject(Error('bounded timeout')),ms)})]).finally(()=>clearTimeout(t))};
@@ -156,35 +156,12 @@ async function archiveRoundTrip(host,page,context,base,invite,renditionCode){
  await wait(page,()=>window.sameEndPilotTest?.retainedQualificationSnapshot?.().programme?.intent==='paused',undefined,10000);
  attempt.paused=await sample(page);
  await wait(page,()=>window.sameEndPilotTest?.archiveQualificationSnapshot?.().position==='saved',undefined,10000);
- if(sourceEndMode){
-  // Freshly declared ended-tail case: keep the original live-source profile above.
-  // Both complete clips received sound while the source was running. Only after
-  // their returns do we stop capture, retaining the room and its saved audio.
-  stage='archive-source-ended-tail';
-  await host.click('#moments-stop-global');
-  await wait(host,()=>document.querySelector('#story-capture-bar')?.classList.contains('hidden'),undefined,15000);
-  await wait(page,()=>window.sameEndPilotTest?.retainedQualificationSnapshot?.().receivePhase==='ended',undefined,30000);
-  const terminalDeadline=Math.min(deadline,Date.now()+30000);let terminal;attempt.savedTerminalObservations=[];
-  do {
-   terminal=await timeout(page.evaluate(()=>window.sameEndPilotTest.archiveTerminalSnapshot()),Math.max(1,Math.min(10000,terminalDeadline-Date.now())));
-   attempt.savedTerminalObservation=terminal;if(attempt.savedTerminalObservations.length<120)attempt.savedTerminalObservations.push(terminal);
-   if(terminal?.status==='ready'||Date.now()>=terminalDeadline)break;
-   await page.waitForTimeout(Math.max(1,Math.min(250,terminalDeadline-Date.now())));
-  }while(Date.now()<terminalDeadline);
-  assert(terminal?.status==='ready'&&Number.isFinite(terminal.sourceEndSeconds)&&terminal.sourceEndSeconds>attempt.paused.programme.sourceTime&&Number.isSafeInteger(terminal.finalSequence)&&terminal.finalSequence>0&&terminal.verifiedFinalBytes>0,'source terminal and final audio bytes must be verified independently of the saved cursor');
-  attempt.sourceEndedBeforeAudit={captureStopped:true,receiverPhase:'ended',savedTerminalVerified:true,terminal};
-  stage='archive-saved-window';
- }
+ if(sourceEndMode)attempt.sourceEndedBeforeAudit=await stopSourceForAudit(host,page,attempt);
 
- // Audit the actual stored source ranges that arrived during each clip,
- // including overlapping renditions of the same recording. A later valid
- // cursor window alone would not detect a missing middle audio fragment.
- for(const clip of result.clipAttempts){
-  const range={fromSeconds:clip.clip.programme.edge,toSeconds:clip.returned.programme.edge};
-  const stored=await timeout(page.evaluate(r=>window.sameEndPilotTest.archiveRangeSnapshot(r.fromSeconds,r.toSeconds),range),20000);
-  attempt.storedRanges.push({iteration:clip.iteration,...range,result:stored});
-  assert(stored?.status==='complete'&&stored.covered===true&&Number.isFinite(stored.contiguousThrough)&&stored.contiguousThrough>=range.toSeconds-.000001,'incoming audio during each clip must be continuously verified on disk');
- }
+ // Verify the original clip-time received-edge intervals after source ending.
+ // Ordinary recovery may fill bytes before this audit; it does not establish
+ // first-arrival durability. A saved cursor window alone misses middle gaps.
+ if(sourceEndMode)await auditStoredClipRanges(page,attempt);
  if(sourceEndMode){
   const fromSeconds=result.stages.find(entry=>entry.stage==='ordinary-homepage')?.observation?.programme?.sourceTime,toSeconds=attempt.sourceEndedBeforeAudit.terminal.sourceEndSeconds;
   assert(Number.isFinite(fromSeconds)&&fromSeconds>=0&&Number.isFinite(toSeconds)&&toSeconds>fromSeconds&&toSeconds-fromSeconds<=180,'observed source-audio interval must fit the declared bounded audit');
@@ -226,12 +203,44 @@ async function archiveRoundTrip(host,page,context,base,invite,renditionCode){
   attempt.captureAfterRejoin=await captureProgress(host,false);
   const before=attempt.captureBeforeRejoin,after=attempt.captureAfterRejoin;
   assert(before.audioLive&&before.videoLive&&after.audioLive&&after.videoLive&&after.sameRecording&&Number.isFinite(before.edge)&&Number.isFinite(after.edge)&&after.edge>=before.edge+8,'capture must continue producing sound across viewer page rejoin');
+  // Complete the live-source rejoin before stopping capture for a stable audit.
+  // This verifies range presence now, not durability before the page closed.
+  attempt.sourceEndedAfterRejoin=await stopSourceForAudit(host,fresh,attempt);
+  attempt.sameRecordingAtAudit=await fresh.evaluate(e=>{const id=window.sameEndPilotTest.retainedQualificationSnapshot().identity;return id?.recordingId===e.recordingId&&id?.epochId===e.epochId&&id?.profile===e.profile},expected);
+  assert(attempt.sameRecordingAtAudit,'post-rejoin audit must use the original recording');
+  await auditStoredClipRanges(fresh,attempt);
+  attempt.postStopObservations={host:await sample(host),viewer:await sample(fresh)};
  }
  if(fullTailMode)await qualifyFullSavedTail(fresh,context,base,invite,renditionCode,expected,attempt);
 
  result.stages.push({stage,observation:{probe:attempt.probe,resumed,sameRecording:attempt.sameRecording}});
  const end={host:await sample(host),viewer:await sample(viewerPage)};attempt.final=end;
  assert(end.host.archiveState?.gap===false&&end.viewer.archiveState?.gap===false&&attempt.before.viewer.archiveState?.gap===false,'ordinary source and receiver must not report an archive gap');
+}
+
+async function stopSourceForAudit(host,page,attempt){
+  stage=sourceEndMode?'archive-source-ended-tail':'archive-source-ended-after-rejoin';
+  await host.click('#moments-stop-global');
+  await wait(host,()=>document.querySelector('#story-capture-bar')?.classList.contains('hidden'),undefined,15000);
+  await wait(page,()=>window.sameEndPilotTest?.retainedQualificationSnapshot?.().receivePhase==='ended',undefined,30000);
+  const terminalDeadline=Math.min(deadline,Date.now()+30000);let terminal;attempt.savedTerminalObservations=[];
+  do {
+   terminal=await timeout(page.evaluate(()=>window.sameEndPilotTest.archiveTerminalSnapshot()),Math.max(1,Math.min(10000,terminalDeadline-Date.now())));
+   attempt.savedTerminalObservation=terminal;if(attempt.savedTerminalObservations.length<120)attempt.savedTerminalObservations.push(terminal);
+   if(terminal?.status==='ready'||Date.now()>=terminalDeadline)break;
+   await page.waitForTimeout(Math.max(1,Math.min(250,terminalDeadline-Date.now())));
+  }while(Date.now()<terminalDeadline);
+  assert(terminal?.status==='ready'&&Number.isFinite(terminal.sourceEndSeconds)&&terminal.sourceEndSeconds>attempt.paused.programme.sourceTime&&Number.isSafeInteger(terminal.finalSequence)&&terminal.finalSequence>0&&terminal.verifiedFinalBytes>0,'source terminal and final audio bytes must be verified independently of the saved cursor');
+  return {captureStopped:true,receiverPhase:'ended',savedTerminalVerified:true,terminal};
+}
+
+async function auditStoredClipRanges(page,attempt){
+ for(const clip of result.clipAttempts){
+  const range={fromSeconds:clip.clip.programme.edge,toSeconds:clip.returned.programme.edge};
+  const stored=await timeout(page.evaluate(r=>window.sameEndPilotTest.archiveRangeSnapshot(r.fromSeconds,r.toSeconds),range),20000);
+  attempt.storedRanges.push({iteration:clip.iteration,...range,result:stored});
+  assert(stored?.status==='complete'&&stored.covered===true&&Number.isFinite(stored.contiguousThrough)&&stored.contiguousThrough>=range.toSeconds-.000001,'original clip audio ranges must be authenticated and complete at audit');
+ }
 }
 
 async function captureProgress(page,remember){return page.evaluate(remember=>{
@@ -355,5 +364,5 @@ try{
 
 
  assert.equal(errors,0,'unexpected HTTP or page error');assert(!expired);result.passed=true;
-}catch(e){if(viewerPage&&!viewerPage.isClosed())try{result.secondStageHistory=await timeout(readSecondStageHistory(viewerPage),2000)}catch{}const allowed=['ordinary automatic clip must contain roughly thirty seconds','ordinary clip hold sample bound','ordinary clip must keep its audible ownership until return','source sound must stay paused at sampled clip checkpoints','ordinary automatic clip must reach its native ending','capture must continue producing sound across viewer page rejoin','full tail requires a later signed end','full saved tail must keep its source and archive healthy','full saved tail peer must not report failure','full saved tail cursor must remain in the signed interval','full saved tail must not jump or rewind','saved sound must stay held during an automatic clip','full saved tail allows at most two automatic 30 second clips','automatic clip must return to its held source position','full saved tail must use normal playback speed','full saved tail must preserve live playback intent','full saved tail must reach its signed end within the declared budget','the completed cursor must be saved at the signed end','completed rejoin must retain the authoritative finished cursor','completed source must not restart after rejoin','invalid full-tail profile','observed source-audio interval must fit the declared bounded audit','all observed source audio through the signed ending must be verified on disk','source terminal and final audio bytes must be verified independently of the saved cursor','browser wait requires a synchronous predicate','reopened saved tail must sustain normal-speed sound beyond its imported window','recovery control must be visible with readable contrast and its skip warning','incoming audio during each clip must be continuously verified on disk','saved audio window must contain verified playable objects','saved cursor must match the paused source position','saved source identity required','reopened sound must use the saved source identity','reopened sound must decode at normal speed','reopened sound must resume the saved listening position','ordinary source and receiver must not report an archive gap','invalid archive profile','invalid source-end profile','source recording must stay the same across a clip','normal tab capture requires audio and video','AWS-shaped room required','sound state unavailable','saved source advanced during sounding clip','unexpected HTTP or page error','source return must use normal speed','source audio must decode','clip audio must continue decoding','incoming source coverage must recover while a clip plays','startup fault must exercise sustained actual send refusal','startup metadata must send after recovery on the room channel','actual queue expiry must occur while the room stays chat-ready','source metadata must resume after the clip-time outage','automatic clips must be distinct moments','the same automatic clip must remain in view with advancing frames','queue expiry must coincide with sampled open room and chat-ready state','the candidate must prove selected current metadata expiry','the baseline has no typed expiry API','one connected programme audio link required','programme audio initiator mismatch','diagnostic dashboard must remain closed'];result.failure={stage,reason:e instanceof assert.AssertionError?'assertion-failed':expired?'deadline':'operation-failed',name:['AssertionError','Error','TimeoutError','TypeError','AbortError','SyntaxError'].includes(e?.name)?e.name:'Other',assertion:allowed.includes(e?.message)?e.message:null};result.failureSamples={};for(const [label,page] of [['host',hostPage],['viewer',viewerPage]])if(page&&!page.isClosed())try{result.failureSamples[label]=await timeout(sample(page),2000)}catch{result.failureSamples[label]=null}if(faultType)result.finalFaults={host:result.failureSamples.host?.metadataFault??null,viewer:result.failureSamples.viewer?.metadataFault??null};process.exitCode=1}
+}catch(e){if(viewerPage&&!viewerPage.isClosed())try{result.secondStageHistory=await timeout(readSecondStageHistory(viewerPage),2000)}catch{}const allowed=['post-rejoin audit must use the original recording','ordinary automatic clip must contain roughly thirty seconds','ordinary clip hold sample bound','ordinary clip must keep its audible ownership until return','source sound must stay paused at sampled clip checkpoints','ordinary automatic clip must reach its native ending','capture must continue producing sound across viewer page rejoin','full tail requires a later signed end','full saved tail must keep its source and archive healthy','full saved tail peer must not report failure','full saved tail cursor must remain in the signed interval','full saved tail must not jump or rewind','saved sound must stay held during an automatic clip','full saved tail allows at most two automatic 30 second clips','automatic clip must return to its held source position','full saved tail must use normal playback speed','full saved tail must preserve live playback intent','full saved tail must reach its signed end within the declared budget','the completed cursor must be saved at the signed end','completed rejoin must retain the authoritative finished cursor','completed source must not restart after rejoin','invalid full-tail profile','observed source-audio interval must fit the declared bounded audit','all observed source audio through the signed ending must be verified on disk','source terminal and final audio bytes must be verified independently of the saved cursor','browser wait requires a synchronous predicate','reopened saved tail must sustain normal-speed sound beyond its imported window','recovery control must be visible with readable contrast and its skip warning','original clip audio ranges must be authenticated and complete at audit','saved audio window must contain verified playable objects','saved cursor must match the paused source position','saved source identity required','reopened sound must use the saved source identity','reopened sound must decode at normal speed','reopened sound must resume the saved listening position','ordinary source and receiver must not report an archive gap','invalid archive profile','invalid source-end profile','source recording must stay the same across a clip','normal tab capture requires audio and video','AWS-shaped room required','sound state unavailable','saved source advanced during sounding clip','unexpected HTTP or page error','source return must use normal speed','source audio must decode','clip audio must continue decoding','incoming source coverage must recover while a clip plays','startup fault must exercise sustained actual send refusal','startup metadata must send after recovery on the room channel','actual queue expiry must occur while the room stays chat-ready','source metadata must resume after the clip-time outage','automatic clips must be distinct moments','the same automatic clip must remain in view with advancing frames','queue expiry must coincide with sampled open room and chat-ready state','the candidate must prove selected current metadata expiry','the baseline has no typed expiry API','one connected programme audio link required','programme audio initiator mismatch','diagnostic dashboard must remain closed'];result.failure={stage,reason:e instanceof assert.AssertionError?'assertion-failed':expired?'deadline':'operation-failed',name:['AssertionError','Error','TimeoutError','TypeError','AbortError','SyntaxError'].includes(e?.name)?e.name:'Other',assertion:allowed.includes(e?.message)?e.message:null};result.failureSamples={};for(const [label,page] of [['host',hostPage],['viewer',viewerPage]])if(page&&!page.isClosed())try{result.failureSamples[label]=await timeout(sample(page),2000)}catch{result.failureSamples[label]=null}if(faultType)result.finalFaults={host:result.failureSamples.host?.metadataFault??null,viewer:result.failureSamples.viewer?.metadataFault??null};process.exitCode=1}
 finally{if(timer)clearTimeout(timer);const contextResults=await Promise.allSettled(contexts.map(c=>timeout(c.close(),10000)));if(contextResults.some(x=>x.status==='rejected'))result.passed=false;if(owned)try{const closed=await owned.close();result.cleanup={passed:closed?.passed===true};if(!result.cleanup.passed)result.passed=false}catch{result.passed=false}if(server)try{await timeout(new Promise((ok,no)=>server.server.close(e=>e?no(e):ok())),10000)}catch{result.passed=false}if(coordinatorFixture)try{await unlink(coordinatorFixture)}catch{result.passed=false}result.durationMs=Date.now()-begin;if(expired||!result.cleanup?.passed)result.passed=false;await writeFile(report,JSON.stringify(result,null,2)+'\n',{flag:'wx',mode:0o600});if(!result.passed)process.exitCode=1}
