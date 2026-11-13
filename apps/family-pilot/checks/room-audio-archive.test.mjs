@@ -1111,3 +1111,37 @@ test('default primary aliases and distinct mono init can occupy both startup obj
   release();assert.equal(await controller.ready(),'ready');
  }finally{release();await controller.close()}
 });
+
+test('retained ingress before publisher admission does not occupy receiver slots',async()=>{
+ const f=await fixture(),store=fakeStore(),{controller,status}=setup(store,{privateKey:pair.privateKey});
+ try{
+  assert.equal(await controller.ready(),'ready');
+  for(const item of [f.init,f.media]){
+   assert.equal(controller.acceptVerifiedObject(receiver(item)),'queued');
+   assert.equal(controller.captureObject(group,map,item.descriptor,item.bytes,()=>true),'queued');
+  }
+  const next={...f.media,descriptor:{...f.media.descriptor,sequence:2}};
+  assert.equal(controller.acceptVerifiedObject(receiver(next)),'queued');
+  assert.equal(status.some(x=>x.gap),false);
+ }finally{await controller.close()}
+});
+
+
+test('publisher reconciliation retains busy, stale-fence and mismatched incoming objects',async()=>{
+ for(const variant of ['busy','stale','mismatch']){
+  const f=await fixture(),store=fakeStore(),{controller}=setup(store,{privateKey:pair.privateKey});let release;
+  try{
+   await controller.ready();
+   if(variant==='busy'){
+    const gate=new Promise(r=>{release=r});store.setGate(gate);
+    assert.equal(controller.acceptProof(f.record),'accepted');
+   }
+   const event=receiver(f.init);
+   if(variant==='mismatch')event.map={...map,firstCommonTicks:1};
+   assert.equal(controller.acceptVerifiedObject(event),'queued');
+   assert.equal(controller.captureObject(group,map,f.init.descriptor,f.init.bytes,()=>variant!=='stale'),variant==='stale'?'hole':'queued');
+   assert.equal(controller.acceptVerifiedObject(receiver(f.media)),'queued');
+   assert.equal(controller.acceptVerifiedObject(receiver(f.media)),'hole',variant);
+  }finally{release?.();await controller.close()}
+ }
+});

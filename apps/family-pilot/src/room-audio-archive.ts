@@ -485,6 +485,11 @@ export function createRoomAudioArchive(options: RoomAudioArchiveOptions) {
       const remember = () => {
         while(localCaptured.length >= 16) localCaptured.shift();
         localCaptured.push({group:g,map:m,descriptor:d,current:producer,expires:Date.now()+TTL});
+        // The retained player can observe a published object before this callback.
+        // Transfer responsibility only after source admission and under its fence.
+        if (safe(producer)) for (const item of [...incoming])
+          if (!item.busy && same(item.group,g) && same(item.map,m) && same(item.descriptor,d))
+            releaseIncoming(item);
       };
       if (length !== d.lengthBytes) {
         status("gap", d.sequence, gapDetail("source-invalid", g, d));
