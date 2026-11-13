@@ -687,3 +687,27 @@ test('unexpected native end before a verified source end fails closed rather tha
   assert.equal(state.failureDiagnostic?.code,'premature-native-end');assert.notEqual(state.playback.completion,'local-drain');assert.notEqual(state.receiver.phase,'ended');assert.notEqual(state.receiver.ledger.cursor,6);
  }finally{await f.close()}
 });
+
+test('premature end diagnostic captures exact controlled-drain guard without changing behavior',async()=>{
+ async function run(diagnostics){const f=setup({diagnostics});try{
+  await ready(f);f.element.duration=6;f.bridge.setMuted(false);await f.bridge.play();await f.bridge.fenceReception();f.bridge.beginLocalDrain();f.bridge.tick();await f.drain();
+  f.setMono(5980);f.element.currentTime=5.98;f.element.ended=true;f.element.paused=true;f.bridge.tick();await f.drain();
+  const s=f.bridge.status();return {diagnostic:s.playback.prematureEndDiagnostic,nested:s.failureDiagnostic?.prematureEnd,failed:s.failed,cursor:s.receiver.ledger.cursor,completion:s.playback.completion};
+ }finally{await f.close()}}
+ const off=await run(false),on=await run(true);
+ assert.equal(on.failed,off.failed);assert.equal(on.cursor,off.cursor);assert.equal(on.completion,off.completion);assert.equal(off.diagnostic,undefined);
+ assert(on.diagnostic);const d=on.diagnostic;assert.deepEqual(on.nested,d);assert.equal(d.reason,'source-position-mismatch');
+ assert.equal(d.endSignalled,true);assert.equal(d.localDrainPresent,true);assert.equal(d.localDrainCurrent,true);assert.equal(d.localDrainEdgeMatches,true);
+ assert.equal(d.elementEnded,true);assert.equal(d.guardElementEnded,true);assert.equal(d.nativeState,'ended');assert.equal(d.sourcePositionChecked,true);assert.equal(d.checkedSourceTime,5.98);
+ assert.equal(d.nativeTime,5.98);assert.equal(d.nativeDuration,6);assert.equal(d.nativeBufferedEnd,6);assert.equal(d.receivedEdge,6);assert.equal(d.localDrainEdge,6);
+ assert.equal(d.mappedSourceTime,5.98);assert(!JSON.stringify(d).includes('R'.repeat(43)));
+});
+
+test('unsignalled native end records the untested position guard without exposing details',async()=>{
+ const f=setup({diagnostics:true});try{
+  await ready(f);f.bridge.setMuted(false);await f.bridge.play();f.setMono(5980);f.element.currentTime=5.98;f.element.ended=true;f.element.paused=true;f.bridge.tick();await f.drain();
+  const s=f.bridge.status(),d=s.playback.prematureEndDiagnostic;assert.equal(s.failureDiagnostic?.code,'premature-native-end');
+  assert.equal(d.reason,'end-not-signalled');assert.equal(d.endSignalled,false);assert.equal(d.localDrainPresent,false);assert.equal(d.localDrainCurrent,null);assert.equal(d.localDrainEdgeMatches,null);assert.equal(d.guardElementEnded,null);assert.equal(d.sourcePositionChecked,false);assert.equal(d.checkedSourceTime,null);assert.equal(d.mappedSourceTime,5.98);
+  s.failureDiagnostic.prematureEnd.reason='source-position-mismatch';assert.equal(f.bridge.status().failureDiagnostic.prematureEnd.reason,'end-not-signalled');
+ }finally{await f.close()}
+});
