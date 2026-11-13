@@ -560,6 +560,16 @@ export function createAdaptiveRetainedAudio(options: Options) {
         try {
             active.bridge.tick();
             candidate?.bridge.tick();
+            // A target prepared at the old received edge cannot safely take
+            // ownership if the old player failed before its cursor got there.
+            // Preserve both ledgers and expose the existing recovery choice.
+            if (candidate && !failedOldRecovery && active.bridge.status().failed &&
+                (stage === 'preparing' || stage === 'draining')) {
+                const token = generation;
+                stage = 'rolling-back';
+                void later(() => rollback(token));
+                return;
+            }
             if (candidate && headroom()) {
                 const head = pending.get(candidate.profile);
                 if (head) {

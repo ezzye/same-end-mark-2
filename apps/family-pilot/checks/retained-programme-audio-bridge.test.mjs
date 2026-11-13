@@ -679,3 +679,11 @@ test('a later explicit pause still wins over a pending saved-source return',asyn
  globalThis.__retainedFake.playGate=new Promise(r=>release=r);programme.skipClip(token);assert.equal(programme.state.pending,'live');programme.backToLive();programme.pause();assert.equal(programme.state.intent,'paused');assert.equal(f.element.muted,true);release();await new Promise(r=>setImmediate(r));assert.equal(programme.state.intent,'paused');assert.equal(programme.state.owner,null);assert.equal(f.element.muted,true);
  }finally{release?.();await f.close()}
 });
+
+test('unexpected native end before a verified source end fails closed rather than claiming the tail',async()=>{
+ const f=setup({diagnostics:true});try{
+  await ready(f);f.bridge.setMuted(false);await f.bridge.play();f.setMono(5980);f.element.currentTime=5.98;f.element.ended=true;f.element.paused=true;
+  f.bridge.tick();await f.drain();const state=f.bridge.status();
+  assert.equal(state.failureDiagnostic?.code,'premature-native-end');assert.notEqual(state.playback.completion,'local-drain');assert.notEqual(state.receiver.phase,'ended');assert.notEqual(state.receiver.ledger.cursor,6);
+ }finally{await f.close()}
+});
