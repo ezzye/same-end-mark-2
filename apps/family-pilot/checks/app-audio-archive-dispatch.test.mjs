@@ -71,10 +71,10 @@ test('valid early capability is buffered until the shared store and transport ar
 test('receiver objects queued before transport binds recover together from one signed proof',async()=>{
  const p=pair(),receiver=p.stores.get(alice),saved=[];receiver.currentGeneration=async()=>0;receiver.close=async()=>{};receiver.commitVerifiedRecordAndRefs=async(_,proof,objects)=>{assert.equal(await a.archiveRecordDigest(proof),digest);saved.push(...objects);return 'committed'};
  const statuses=[],controller=a.createRoomAudioArchive({scope:{roomId,sourceKey},expiresAtMs,current:()=>true,onStatus:x=>statuses.push(x),onProof:()=>{},storeFactory:async()=>receiver});
- let alive=true,bound=false,coverageCalls=0,proofCalls=0;const actual=p.transports.get(alice),tracked={coverage:(...args)=>{coverageCalls++;return actual.coverage(...args)},getProof:(...args)=>{proofCalls++;return actual.getProof(...args)}};const demand=a.createArchiveProofDemand({current:()=>alive,transport:()=>bound?tracked:undefined,peers:()=>[bob],accept:proof=>controller.acceptProof(proof)});
+ let alive=true,bound=false,coverageCalls=0,proofCalls=0;const actual=p.transports.get(alice),tracked={coverage:(...args)=>{coverageCalls++;return actual.coverage(...args)},getProof:(...args)=>{proofCalls++;return actual.getProof(...args)}};const demand=a.createArchiveProofDemand({current:()=>alive,transport:()=>bound?tracked:undefined,peers:()=>[bob],accept:proof=>controller.acceptProof(proof)==='accepted'});
  try{await controller.ready();await ready(p);
   for(const object of [{descriptor:descriptors.init,bytes:initBytes},{descriptor:descriptors.media,bytes:mediaBytes}]){
-   assert.equal(controller.acceptVerifiedObject({group,map,descriptor:object.descriptor,copyBytes:()=>object.bytes.slice()}),'queued');demand.request(group,object.descriptor.sequence);
+   assert.equal(controller.acceptVerifiedObject({group,map,descriptor:object.descriptor,copyBytes:()=>object.bytes.slice()}),'queued');demand.request(group,object.descriptor.sequence,map,object.descriptor);
   }
   await new Promise(r=>setTimeout(r,300));assert.equal(saved.length,0);bound=true;
   for(let n=0;n<200&&saved.length<2;n++)await new Promise(r=>setTimeout(r,20));
@@ -84,9 +84,58 @@ test('receiver objects queued before transport binds recover together from one s
 
 test('proof demand snapshot exposes bounded phase and timing without peer or group identifiers',async()=>{
  let release;const gate=new Promise(r=>{release=r});let alive=true;
- const demand=a.createArchiveProofDemand({current:()=>alive,transport:()=>({coverage:async()=>{await gate;return {items:[]}},getProof:async()=>record}),peers:()=>[bob],accept:()=>{}});
+ const demand=a.createArchiveProofDemand({current:()=>alive,transport:()=>({coverage:async()=>{await gate;return {items:[]}},getProof:async()=>record}),peers:()=>[bob],accept:()=>true});
  try{
-  demand.request(group,1);for(let n=0;n<30&&demand.snapshot().jobs[0]?.phase!=='coverage';n++)await tick();
+  demand.request(group,1,map,descriptors.media);for(let n=0;n<30&&demand.snapshot().jobs[0]?.phase!=='coverage';n++)await tick();
   const snap=demand.snapshot();assert.equal(snap.jobs.length,1);assert.equal(snap.jobs[0].phase,'coverage');assert.equal(snap.jobs[0].profile,'aac96');assert.equal(snap.jobs[0].sequence,1);assert(snap.jobs[0].remainingMs<=4500);assert(!JSON.stringify(snap).includes(group.recordingId));assert(!JSON.stringify(snap).includes(bob));
  }finally{alive=false;release();demand.close()}
+});
+
+test('accepted out-of-order proofs retire stale demand so newer verified media gets its slots',async()=>{
+ const p=pair(),receiver=p.stores.get(alice),saved=[];receiver.currentGeneration=async()=>0;receiver.close=async()=>{};receiver.commitVerifiedRecordAndRefs=async(_,proof,objects)=>{assert.equal(a.verifyArchiveRecord(proof,{roomId,sourceKey}).signature,proof.signature);saved.push(...objects);return 'committed'};
+ const controller=a.createRoomAudioArchive({scope:{roomId,sourceKey},expiresAtMs,current:()=>true,onStatus:()=>{},onProof:()=>{},storeFactory:async()=>receiver});
+ let release;const blocked=new Promise(r=>{release=r});let alive=true,calls=0,acceptCalls=0;
+ const actual=p.transports.get(alice),demand=a.createArchiveProofDemand({current:()=>alive,transport:()=>({coverage:async(...args)=>{if(++calls===1)await blocked;return actual.coverage(...args)},getProof:(...args)=>actual.getProof(...args)}),peers:()=>[bob],accept:proof=>{acceptCalls++;return controller.acceptProof(proof)==='accepted'}});
+ const receive=object=>{assert.equal(controller.acceptVerifiedObject({group,map,descriptor:object.descriptor,copyBytes:()=>object.bytes.slice()}),'queued');demand.request(group,object.descriptor.sequence,map,object.descriptor)};
+ try{
+  await controller.ready();await ready(p);
+  receive({descriptor:descriptors.init,bytes:initBytes});receive({descriptor:descriptors.media,bytes:mediaBytes});
+  for(let n=0;n<50&&demand.snapshot().jobs[0]?.phase!=='coverage';n++)await tick();
+  assert.equal(controller.acceptProof(record),'accepted');demand.satisfy(record);
+  for(let n=0;n<100&&saved.length<2;n++)await tick();assert.equal(saved.length,2);
+  const objects=[];
+  for(const n of [2,3]){const bytes=new Uint8Array(300).fill(n+3),t=await tuple(bytes);const signed=await a.signArchiveRecord({...record,media:[[n,(n-1)*48000,48000,...t]]},keys.privateKey);objects.push({descriptor:a.archiveRecordDescriptors(signed).media,bytes})}
+  for(const object of objects)receive(object);
+  assert.deepEqual(demand.snapshot().jobs.map(x=>x.sequence).sort(),[2,3]);
+  for(let n=0;n<100&&calls<2;n++)await tick();assert(calls>=2,'retired blocked operation must not hold the logical worker');
+  // An already accepted proof does not use a slot again.
+  demand.request(group,1,map,descriptors.media);assert.deepEqual(demand.snapshot().jobs.map(x=>x.sequence).sort(),[2,3]);
+  release();await new Promise(r=>setTimeout(r,150));assert.equal(acceptCalls,0,'late retired response cannot accept an obsolete proof');
+ }finally{alive=false;release();demand.close();await controller.close();for(const t of p.transports.values())t.close()}
+});
+
+
+test('proof reconciliation requires exact signed mapping and descriptor',async()=>{
+ let alive=true;const demand=a.createArchiveProofDemand({current:()=>alive,transport:()=>undefined,peers:()=>[],accept:()=>true});
+ try{
+  demand.request(group,1,map,descriptors.media);
+  const wrongMap={...map,firstCommonTicks:1},different=await a.signArchiveRecord({...record,map:wrongMap},keys.privateKey);
+  demand.satisfy(different);assert.equal(demand.snapshot().jobs.length,1);
+  const bytes=new Uint8Array(300).fill(17),t=await tuple(bytes),wrongBytes=await a.signArchiveRecord({...record,media:[[1,0,48000,...t]]},keys.privateKey);
+  demand.satisfy(wrongBytes);assert.equal(demand.snapshot().jobs.length,1);
+  demand.satisfy(record);assert.equal(demand.snapshot().jobs.length,0);
+  demand.request(group,1,{...map,firstCommonTicks:2},descriptors.media);assert.equal(demand.snapshot().jobs.length,1);
+ }finally{alive=false;demand.close()}
+});
+
+test('accepted-proof identity memory expires oldest at the controller limit',async()=>{
+ let alive=true;const demand=a.createArchiveProofDemand({current:()=>alive,transport:()=>undefined,peers:()=>[],accept:()=>true});
+ try{
+  for(let n=1;n<=17;n++){
+   const bytes=new Uint8Array(300).fill(n),t=await tuple(bytes),proof=await a.signArchiveRecord({...record,media:[[n,(n-1)*48000,48000,...t]]},keys.privateKey);
+   demand.satisfy(proof);if(n===1){const d=a.archiveRecordDescriptors(proof).media;demand.request(group,1,map,d);assert.equal(demand.snapshot().jobs.length,0)}
+  }
+  const bytes=new Uint8Array(300).fill(1),t=await tuple(bytes),old=await a.signArchiveRecord({...record,media:[[1,0,48000,...t]]},keys.privateKey);
+  demand.request(group,1,map,a.archiveRecordDescriptors(old).media);assert.equal(demand.snapshot().jobs.length,1);
+ }finally{alive=false;demand.close()}
 });

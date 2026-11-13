@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
 import { build } from "esbuild";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 globalThis.crypto ??= webcrypto;
 const local = resolve("source-signature.mjs");
@@ -1367,5 +1367,30 @@ test('range failure reports a safe fixed stage and code without exception conten
   const result=await a.archiveRangeQualification(failing,scope,group.recordingId,0,1,()=>true);
   assert.equal(result.status,'unavailable');assert.equal(result.stage,'discover');assert.equal(result.code,'exception');
   assert(!JSON.stringify(result).includes('private-identifier'));
+ }finally{await s.close()}
+});
+
+
+test('actual app range snapshot projects its lifetime scope for strict persisted-store reads', async()=>{
+ const source=readFileSync(new URL('../src/app.ts',import.meta.url),'utf8');
+ const start=source.indexOf('async function archiveRangeSnapshot('),end=source.indexOf('function archiveStorageText()',start);
+ assert(start>=0&&end>start);
+ const code=await build({stdin:{contents:`import {archiveRangeQualification} from './src/archive-range-qualification';
+ export function harness(store:any,scope:any,recordingId:string){
+ let archiveController={},archiveScope=scope,archiveStore=store,retainedAudio={status:()=>({identity:{recordingId}})};
+ ${source.slice(start,end)}
+ return {run:archiveRangeSnapshot,replace:()=>{archiveController={}}};
+ }`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
+ const {harness}=await import('data:text/javascript;base64,'+Buffer.from(code.outputFiles[0].contents).toString('base64'));
+ const s=await open();try{
+  for(const n of [1,2]){const f=await fixture(n);assert.equal(await s.commitVerifiedRecordAndRefs(scope,f.record,f.objects,0),'committed')}
+  let active=true;const extended={...scope,expiresAtMs:123456,current:()=>active};
+  assert.throws(()=>structuredClone(extended));
+  await assert.rejects(s.currentGeneration(extended),/Invalid archive fields/,'store retains its exact scope boundary');
+  const result=await harness(s,extended,group.recordingId).run(0,2);
+  assert.equal(result.status,'complete');assert.equal(result.covered,true);assert.equal(result.verifiedMedia,2);
+  active=false;assert.equal((await harness(s,extended,group.recordingId).run(0,2)).status,'unavailable');
+  active=true;let release;const delayed=new Promise(r=>release=r),pending=harness(delayed,extended,group.recordingId);
+  const check=pending.run(0,2);pending.replace();release(s);assert.equal((await check).status,'unavailable');
  }finally{await s.close()}
 });

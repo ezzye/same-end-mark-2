@@ -8,7 +8,7 @@ import {createClipStorageDefault,createClipStoragePreference} from './clip-stora
 import {createRoomAudioArchive, type RoomArchiveStatus} from './room-audio-archive';
 import {repairArchiveCursor} from './app-audio-archive-repair';
 import {createArchiveFirstGapObserver,dispatchArchiveChat,guardedArchiveImport,archiveRestoreDisposition,validateArchiveMembershipDelta,validateStagedArchiveMembership,runBoundedArchiveRepair} from './app-audio-archive-lifecycle';
-import type {ArchiveCursor} from './audio-archive-contract';
+import type {ArchiveCursor,ArchiveRecord} from './audio-archive-contract';
 import {createAudioArchiveSession} from './audio-archive-session';
 import {createAudioArchiveTransport} from './audio-archive-room';
 import {openAudioArchiveStore} from './audio-archive-store';
@@ -329,11 +329,12 @@ function archiveChatState(id:string,ready:boolean){
 function archiveReceive(id:string,raw:string){
  return dispatchArchiveChat(raw,{account:bytes=>audioControlCost.record(bytes,performance.now()),hasTransport:()=>!!archiveTransport,receive:value=>{archiveTransport?.receiveChat(id,value)},bufferCapability:value=>{if(archiveChat.get(id)?.current())archiveCaps.set(id,value)}});
 }
+function acceptArchiveProof(controller:NonNullable<typeof archiveController>,proof:ArchiveRecord){const accepted=controller.acceptProof(proof)==='accepted';if(accepted&&archiveController===controller)archiveProofDemand?.satisfy(proof);return accepted}
 function archiveProofHint(transport:NonNullable<typeof archiveTransport>,controller:NonNullable<typeof archiveController>,peer:string,digest:string){
  const token={};archiveProofHints.set(peer,token);let attempts=0;
  const pull=()=>{
   if(archiveProofHints.get(peer)!==token||archiveTransport!==transport||archiveController!==controller||++attempts>8)return;
-  void transport.getProof(peer,digest).then(proof=>{if(archiveProofHints.get(peer)===token&&archiveTransport===transport){controller.acceptProof(proof);archiveProofHints.delete(peer)}}).catch(()=>{if(archiveProofHints.get(peer)===token&&archiveTransport===transport)setTimeout(pull,300)});
+  void transport.getProof(peer,digest).then(proof=>{if(archiveProofHints.get(peer)===token&&archiveTransport===transport){acceptArchiveProof(controller,proof);archiveProofHints.delete(peer)}}).catch(()=>{if(archiveProofHints.get(peer)===token&&archiveTransport===transport)setTimeout(pull,300)});
  };
  pull();
 }
@@ -355,7 +356,7 @@ async function archiveRangeSnapshot(fromSeconds:number,toSeconds:number){
  let stage='binding';const empty=(status:string,code=status)=>({status,stage,code,fromSeconds,toSeconds,contiguousThrough:fromSeconds,covered:false,verifiedMedia:0,verifiedBytes:0,profiles:[]});
  if(!store||!scope||!recordingId||!current())return empty('unavailable','missing');
  let timer:ReturnType<typeof setTimeout>|undefined;
- try{return await Promise.race([(async()=>{stage='open-store';const opened=await store;if(!current())return empty('unavailable','stale');stage='qualification';return archiveRangeQualification(opened,scope,recordingId,fromSeconds,toSeconds,current)})(),new Promise<ReturnType<typeof empty>>(resolve=>{timer=setTimeout(()=>resolve(empty('timeout')),15000)})])}catch{return empty('unavailable','exception')}finally{active=false;if(timer!==undefined)clearTimeout(timer)}
+ try{return await Promise.race([(async()=>{stage='open-store';const opened=await store;if(!current())return empty('unavailable','stale');stage='qualification';return archiveRangeQualification(opened,{roomId:scope.roomId,sourceKey:scope.sourceKey},recordingId,fromSeconds,toSeconds,current)})(),new Promise<ReturnType<typeof empty>>(resolve=>{timer=setTimeout(()=>resolve(empty('timeout')),15000)})])}catch{return empty('unavailable','exception')}finally{active=false;if(timer!==undefined)clearTimeout(timer)}
 }
 function archiveStorageText(){
  if(!storagePreference.desired)return ' Programme audio uses memory only.';
@@ -385,7 +386,7 @@ function attemptArchiveRepair(cursor:ArchiveCursor,controller:NonNullable<typeof
  const roomCurrent=()=>bindingCurrent()&&performance.now()<deadline;
  const eligible=()=>!retainedAudio;
  void runBoundedArchiveRepair({current:bindingCurrent,eligible,now:()=>performance.now(),deadline,peers:()=>[...archiveChat.keys()],wait:()=>new Promise(resolve=>setTimeout(resolve,1000)),attempt:async id=>{
-  if(!await repairArchiveCursor(transport,id,cursor,()=>roomCurrent()&&eligible(),deadline,record=>controller.acceptProof(record)))return false;
+  if(!await repairArchiveCursor(transport,id,cursor,()=>roomCurrent()&&eligible(),deadline,record=>acceptArchiveProof(controller,record)))return false;
   if(!roomCurrent()||!eligible())return false;
   const restored=await controller.restoreSaved();
   if(!roomCurrent()||!eligible()||restored.status!=='ready'||restored.window.cursor.commitOrder!==cursor.commitOrder)return false;
@@ -419,7 +420,7 @@ function archiveStartNetwork(welcome:any,generation:number,socket:WebSocket,newR
  }
  archiveBoot=newRole==='viewer'&&!retainedAudio;
  const controller=archiveController!,scope=archiveScope!,storePromise=archiveStore!;
- archiveProofDemand=createArchiveProofDemand({current:()=>archiveSession===network&&archiveController===controller&&archiveScope===scope&&network.currentForNetwork()&&scope.current(),transport:()=>archiveTransport,peers:()=>[...archiveChat.keys()],accept:proof=>{controller.acceptProof(proof)}});
+ archiveProofDemand=createArchiveProofDemand({current:()=>archiveSession===network&&archiveController===controller&&archiveScope===scope&&network.currentForNetwork()&&scope.current(),transport:()=>archiveTransport,peers:()=>[...archiveChat.keys()],accept:proof=>controller.acceptProof(proof)==='accepted'});
   void (async()=>{
    const ready=await controller.ready();
    if(archiveController!==controller||archiveSession!==network)return;
@@ -480,12 +481,12 @@ function createRetainedBridge(profile: 'legacy' | 'aac96' | 'aac48mono',room: Re
     primaryElement: liveAudio,
     alternateElement: () => activeAudio() === liveAudio ? alternateLiveAudio : liveAudio,
     makeBridge: createRetainedProgrammeAudioBridge, transport: retainedTransport(room, generation, socket),
-    ownerCurrent: owned, allowLocalReplayWhileDisconnected: !!archiveScope, onVerifiedObject: event=>{const result=archiveController?.acceptVerifiedObject(event);if(result==='queued'&&role==='viewer')archiveProofDemand?.request(event.group,event.descriptor.sequence)}, onAudiblePositionCommitted: position=>archiveController?.commitPosition(position,owned), canConsumeProgramme: () => programme.canConsumeLive,
+    ownerCurrent: owned, allowLocalReplayWhileDisconnected: !!archiveScope, onVerifiedObject: event=>{const result=archiveController?.acceptVerifiedObject(event);if(result==='queued'&&role==='viewer')archiveProofDemand?.request(event.group,event.descriptor.sequence,event.map,event.descriptor)}, onAudiblePositionCommitted: position=>archiveController?.commitPosition(position,owned), canConsumeProgramme: () => programme.canConsumeLive,
     changed: notifier.changed, onReservationExhausted: expireClip, sourceEnvelope: PROGRAMME_AUDIO_SOURCE_ENVELOPE});
    retainedAudio = adaptiveRetainedAudio;
   } else {
    retainedAudio = createRetainedProgrammeAudioBridge({roomId, sourceKey, profile, element: liveAudio, diagnostics: config.testMode,
-    ownerCurrent: owned, allowLocalReplayWhileDisconnected: !!archiveScope, onVerifiedObject: event=>{const result=archiveController?.acceptVerifiedObject(event);if(result==='queued'&&role==='viewer')archiveProofDemand?.request(event.group,event.descriptor.sequence)}, onAudiblePositionCommitted: position=>archiveController?.commitPosition(position,owned), fetch: (descriptor, signal, proof) => retainedFetch(room, profile, descriptor, signal, proof),
+    ownerCurrent: owned, allowLocalReplayWhileDisconnected: !!archiveScope, onVerifiedObject: event=>{const result=archiveController?.acceptVerifiedObject(event);if(result==='queued'&&role==='viewer')archiveProofDemand?.request(event.group,event.descriptor.sequence,event.map,event.descriptor)}, onAudiblePositionCommitted: position=>archiveController?.commitPosition(position,owned), fetch: (descriptor, signal, proof) => retainedFetch(room, profile, descriptor, signal, proof),
     history: {requester: selfId, request: room.requestAudioHistory, fetch: room.fetchAudioHistory},
     current: () => generation === session && ws === socket && socket.readyState === WebSocket.OPEN && liveAudioRoom === room,
     canConsume: () => programme.canConsumeLive, changed: notifier.changed,
