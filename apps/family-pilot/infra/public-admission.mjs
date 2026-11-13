@@ -27,7 +27,11 @@ export function makePublicAdmission({store,enabled=false,secret}){
    if(!validWindow(current)||!validWindow(previous)||!validCount(ipDay)||!validCount(globalDay))return 'unavailable';
    const recent=item=>(item?.data.times||[]).filter(t=>t>now-600000);
    const currentTimes=recent(current),previousTimes=recent(previous);
-   if(currentTimes.length+previousTimes.length>=3||(ipDay?.data.count||0)>=10||(globalDay?.data.count||0)>=100)return 'limit';
+   const times=[...currentTimes,...previousTimes].sort((a,b)=>a-b), limits=[];
+   if(times.length>=3)limits.push({code:'address-window',retryAtMs:times[times.length-3]+600000});
+   if((ipDay?.data.count||0)>=10)limits.push({code:'address-day',retryAtMs:dayEnd});
+   if((globalDay?.data.count||0)>=100)limits.push({code:'global-day',retryAtMs:dayEnd});
+   if(limits.length)return {reasons:limits.map(x=>x.code),retryAtMs:Math.max(...limits.map(x=>x.retryAtMs))};
    const ops=[
     {key:keys[0],expected:current?.version,data:{times:[...currentTimes,now]},expiresAtMs:dayEnd+600000},
     {key:keys[1],expected:previous?.version,check:true},
