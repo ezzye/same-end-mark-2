@@ -5,10 +5,10 @@ import {build} from 'esbuild';
 const bundle=await build({entryPoints:['src/manifest-discovery.ts'],bundle:true,format:'esm',write:false,platform:'node'});
 const {createManifestDiscovery}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
 const hash='a'.repeat(64);
-function fixture(){
+function fixture(deferUntilReady=false){
  const state={time:100,active:true,forward:true,local:false,offered:false,ready:new Set(['laptop']),control:[],sent:[],accepted:[]};
  const service=createManifestDiscovery({
-  now:()=>state.time,current:()=>state.active,canForward:()=>state.forward,
+  deferUntilReady,now:()=>state.time,current:()=>state.active,canForward:()=>state.forward,
   ready:p=>state.ready.has(p),entries:()=>[{local:state.local,offered:state.offered,card:{clipId:'clip',manifest:{sha256:hash}}}],
   control:m=>state.control.push(m),direct:(p,raw)=>{state.sent.push([p,JSON.parse(raw)]);return true},
   confirm:(...args)=>state.accepted.push(args)
@@ -49,4 +49,39 @@ test('a missing lookup or disappearing copy leaves peer discovery available',()=
  assert.equal(state.control.length,1);assert.deepEqual(state.accepted,[]);
  const request=JSON.stringify({type:'holder-check/1',hash});service.receive('laptop',request);assert.equal(state.sent.length,0);
  state.local=true;service.receive('laptop',request);assert.deepEqual(state.sent,[['laptop',{type:'holder-confirm/1',hash}]]);
+});
+
+test('an early directory reply can be confirmed when the named peer opens its channel',()=>{
+ const {service,state}=fixture(true);
+ state.ready.clear();
+ service.run();
+ service.result(hash,['laptop','laptop']);
+ service.receive('laptop',confirm);
+ assert.deepEqual(state.sent,[]);
+ state.time+=6600;
+ state.ready.add('laptop');
+ service.peerReady('laptop');
+ service.peerReady('laptop');
+ assert.deepEqual(state.sent,[['laptop',{type:'holder-check/1',hash}]]);
+ service.receive('laptop',confirm);
+ assert.deepEqual(state.accepted,[['laptop','clip',hash]]);
+});
+
+test('deferred checks are dropped when superseded, withdrawn, expired or already offered',()=>{
+ for(const cause of ['departed','local','offered','expired','left','baseline']){
+  const {service,state}=fixture(cause!=='baseline');
+  state.ready.clear();
+  service.run();
+  service.result(hash,['laptop']);
+  if(cause==='departed')service.forget('laptop');
+  if(cause==='expired')state.time+=15000;
+  if(cause==='left')state.active=false;
+  if(cause==='local')state.local=true;
+  if(cause==='offered')state.offered=true;
+  state.ready.add('laptop');
+  service.peerReady('laptop');
+  service.receive('laptop',confirm);
+  assert.deepEqual(state.sent,[],cause);
+  assert.deepEqual(state.accepted,[],cause);
+ }
 });
