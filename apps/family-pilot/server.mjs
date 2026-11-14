@@ -67,13 +67,13 @@ export function createControlServer(options={}){
  const createSecret=options.createSecret??process.env.PILOT_CREATE_SECRET;
  if(!testMode && (typeof createSecret!=='string'||createSecret.length<16))throw Error('PILOT_CREATE_SECRET of at least 16 characters is required');
  const createHashValue=createSecret?hash(createSecret):null;
- const snapshot=localRoomSnapshot(options.stateFile??process.env.PILOT_STATE_FILE,createSecret);
+ const maxRooms=options.maxRooms??32, maxPeers=options.maxPeers??8;
+ const snapshot=localRoomSnapshot(options.stateFile??process.env.PILOT_STATE_FILE,createSecret,maxRooms);
  for(const room of snapshot?.load()??[])rooms.set(room.roomId,room);
  let storageFailed=false;const persist=()=>{if(storageFailed)throw Error('Local room storage unavailable');try{snapshot?.save(rooms)}catch(error){storageFailed=true;throw error}};
  const pendingTtlMs=options.pendingTtlMs??120000, creationLimit=options.creationLimit??8;
  const maxPendingSockets=options.maxPendingSockets??64, maxPendingPerIp=options.maxPendingPerIp??16;
  let pendingSockets=0; const pendingByIp=new Map();
- const maxRooms=options.maxRooms??32, maxPeers=options.maxPeers??8;
  const iceServers=options.iceServers??JSON.parse(process.env.PILOT_ICE_SERVERS||'[{"urls":"stun:stun.l.google.com:19302"}]');
  const allowedOrigins=new Set(options.allowedOrigins??(process.env.PILOT_ALLOWED_ORIGINS||'').split(',').filter(Boolean));
  const security={ 'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Cache-Control':'no-store','Permissions-Policy':'camera=(), microphone=(), display-capture=(self)','Content-Security-Policy':"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; connect-src 'self' ws: wss:; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"};
@@ -190,15 +190,15 @@ export function createControlServer(options={}){
     throw Error('Operation denied');
    }catch(error){send(ws,{type:'error',message:error instanceof RoomCapacityError?error.message:'Control request rejected',...(error instanceof RoomCapacityError?{code:'room-full'}:{})});ws.close(1008,'Request rejected')}
   });
-  ws.on('close',()=>{release();clearTimeout(authDeadline);if(member&&room&&room.members.get(member.id)===member){room.members.delete(member.id);room.membershipRevision++;for(const p of room.members.values())send(p.ws,{type:'peer-left',id:member.id,revision:room.membershipRevision});if(room.started&&room.members.size===0&&room.profile!==CHAT_ROOM_PROFILE){rooms.delete(room.roomId);try{persist()}catch{}}}});
+  ws.on('close',()=>{release();clearTimeout(authDeadline);if(member&&room&&rooms.get(room.roomId)===room&&room.members.get(member.id)===member){room.members.delete(member.id);room.membershipRevision++;for(const p of room.members.values())send(p.ws,{type:'peer-left',id:member.id,revision:room.membershipRevision});if(room.started&&room.members.size===0&&room.profile!==CHAT_ROOM_PROFILE){rooms.delete(room.roomId);try{persist()}catch{}}}});
  });
  const sweep=setInterval(()=>{try{expireRooms()}catch{}},10000);sweep.unref();
  server.on('close',()=>{clearInterval(sweep);for(const ws of wss.clients)ws.terminate();wss.close()});
- return {server,close:async()=>{for(const ws of wss.clients)ws.terminate();await new Promise(resolve=>server.close(resolve))},rooms};
+ return {server,close:async()=>{const closed=[...wss.clients].map(ws=>new Promise(resolve=>{if(ws.readyState===WebSocket.CLOSED)return resolve();ws.once('close',resolve);ws.terminate()}));await Promise.all(closed);await new Promise(resolve=>server.close(resolve));if(storageFailed)throw Error('Local room storage unavailable')},rooms};
 }
 if(process.argv[1]===fileURLToPath(import.meta.url)){
  const port=Number(process.env.PORT||4180),bind=process.env.BIND||'127.0.0.1';
  const control=createControlServer();control.server.listen(port,bind,()=>console.log(`Same End pilot ready on port ${port}; metadata control only`));
- for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>control.close().then(()=>process.exit(0)));
+ for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>control.close().then(()=>process.exit(0),error=>{console.error(error.message);process.exit(1)}));
 }
 
