@@ -16,10 +16,10 @@ const encoder=new TextEncoder(), decoder=new TextDecoder('utf-8',{fatal:true});
 export type ClipProgress={clipId:string;verifiedBytes:number;totalBytes:number;source:'peer'|'local';remoteVerifiedBytes?:number};
 type Stored={card:ClipCard;items:{descriptor:ObjectDescriptor;bytes:Uint8Array}[]};
 type Context={selfId?:string;holderObserved?:(card:ClipCard,peer:string,via:'peer'|'tracker')=>void;roomId:string;sourceKey:string;storageOwnerKey?:string;mediaOnlyStorage?:boolean;acceptStored?:(card:ClipCard,family?:import('./clip-storage').DiskHeader['family'])=>Promise<boolean>;engine:PeerEngine;privateKey?:CryptoKey;current:()=>boolean;peers:()=>string[];send:(id:string,raw:string)=>boolean;canForward:()=>boolean;changed:()=>void;storageStatus?:(message:string)=>void;maxExpiresAtMs?:number;protectedClipIds?:()=>readonly string[];protectedMetadataClipIds?:()=>readonly string[];keepObject?:(hash:string)=>boolean;proofs?:(id:string)=>Pick<SocialPostRecord,'stills'|'audio'|'caption'|'recognition'|'passages'>;restoreProofs?:(record:SocialPostRecord)=>void};
-export function createClipRoom(added?:(card:ClipCard)=>void){
+export function createClipRoom(added?:(card:ClipCard,via?:'peer'|'tracker')=>void){
  const resume=createClipResumePool(CLIP_ROOM_RETAINED_BYTES,5*60*1000);let resumeRoom='';
  const resumeIdentity=(card:ClipCard)=>{const parentId=childParents.get(card.clipId);return parentId?JSON.stringify([renditions.get(parentId)?.parentSignature,card]):JSON.stringify(card)};
- const emitAdded=(card:ClipCard)=>{if(!receivedAt.has(card.clipId))receivedAt.set(card.clipId,Date.now());try{added?.(card)}catch{/* Rendering observers cannot undo an accepted clip. */}};
+ const emitAdded=(card:ClipCard,via?:'peer'|'tracker')=>{if(!receivedAt.has(card.clipId))receivedAt.set(card.clipId,Date.now());try{added?.(card,via)}catch{/* Rendering observers cannot undo an accepted clip. */}};
  let ctx:Context|undefined,version=0,busy=false;const disk=createClipDisk();let feed:Awaited<ReturnType<typeof openSocialFeedDisk>>|undefined;let pieceWrites=0,restoringPosts=false,storageEpoch=0;let postStorageFailure:'blocked'|'unavailable'|undefined;const receivedAt=new Map<string,number>();
  function persistPost(id:string){const c=ctx,store=feed,card=cards.get(id);if(!c||!store||!card||!c.current()||restoringPosts)return;const proofs=c.proofs?.(id)??{stills:[]};const record:SocialPostRecord={version:'same-end-local-post/1',parent:card,rendition:renditions.get(id),...proofs,captureSession:null,sourceOrder:null,eventTime:null,receivedAtMs:receivedAt.get(id)??Date.now()};void store.savePost(record).catch(()=>{if(ctx===c&&feed===store)c.storageStatus?.('Post context could not be saved. It remains available in this page.')})}
 const syncing=new Map<string,symbol>(), lastSync=new Map<string,{wall:number;mono:number}>();const diskOnly=new Set<string>(), evictedDiskCards=new Map<string,number>();const cards=new Map<string,ClipCard>(),stored=new Map<string,Stored>(),availability=new Map<string,Map<string,{wall:number;mono:number}>>(), pins=new Map<string,Set<symbol>>();let used=0, lastRefresh: {wall:number;mono:number}|undefined;
@@ -349,7 +349,12 @@ const syncing=new Map<string,symbol>(), lastSync=new Map<string,{wall:number;mon
    notify();return true;
   }
   if(m.type!=='clip-card')return false;
-  try{purge();const card=validateClipCard(m,c.roomId,c.sourceKey);const old=cards.get(card.clipId);if(old&&JSON.stringify(old)!==JSON.stringify(card))return true;if(!old&&!childParents.has(card.clipId)&&makeCardRoom(card)){cards.set(card.clipId,card);emitAdded(card);persistPost(card.clipId);notify()}return true}catch{return true}
+  acceptCard(m,c,'peer');return true;
+ }
+ // A coordinator description is only another route for the signed card. It
+ // never claims a holder or grants access to any media object.
+ function acceptCard(m:unknown,c:Context,via:'peer'|'tracker'){
+  try{if(ctx!==c||!c.current()||encoder.encode(JSON.stringify(m)).length>4096)return false;purge();const card=validateClipCard(m,c.roomId,c.sourceKey);const old=cards.get(card.clipId);if(old)return JSON.stringify(old)===JSON.stringify(card);if(childParents.has(card.clipId)||!makeCardRoom(card))return false;cards.set(card.clipId,card);emitAdded(card,via);persistPost(card.clipId);notify();return true}catch{return false}
  }
  function canSend(peer:string,raw:string){
   const c=ctx;if(!c||!c.current()||!c.peers().includes(peer)||encoder.encode(raw).length>4096)return false;
@@ -624,7 +629,7 @@ const syncing=new Map<string,symbol>(), lastSync=new Map<string,{wall:number;mon
   const original=resume.find(resumeIdentity(parent))?.snapshot(),partial=resume.find(resumeIdentity(child))?.snapshot();
   if(canStageAsset(child.clipId)&&cheaperSmallClip(parent,child,original,partial,available))return child;
  }
- return {directoryEntries,confirmHolder,rendition(parentId:string){purge();return renditions.get(parentId)},fallbackChild,canStageAsset,canResumeAsset(id:string){const card=asset(id);return !!card&&!!resume.find(resumeIdentity(card))},canResume(id:string){return familyHasResume(id)},discardResume(id?:string){if(!id||familyHasResume(id))resume.clear()},retainResumeFor(id:string){if(!familyHasResume(id))resume.clear()},
+ return {ingestDescription(value:unknown){const c=ctx;return !!c&&acceptCard(value,c,'tracker')},directoryEntries,confirmHolder,rendition(parentId:string){purge();return renditions.get(parentId)},fallbackChild,canStageAsset,canResumeAsset(id:string){const card=asset(id);return !!card&&!!resume.find(resumeIdentity(card))},canResume(id:string){return familyHasResume(id)},discardResume(id?:string){if(!id||familyHasResume(id))resume.clear()},retainResumeFor(id:string){if(!familyHasResume(id))resume.clear()},
  representation(parentId:string,preferSmall:boolean){
   purge();
   const parent=cards.get(parentId);if(!parent)return;
