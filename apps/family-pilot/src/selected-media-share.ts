@@ -26,6 +26,8 @@ export function createSelectedMediaShare(options: {
   dialog.className = "selected-share";
   const title = document.createElement("h2");
   title.textContent = "Share selected media";
+  title.tabIndex = -1;
+  title.autofocus = true;
   title.id = "selected-media-share-title";
   dialog.setAttribute("aria-labelledby", title.id);
   const note = document.createElement("p");
@@ -211,8 +213,12 @@ export function createSelectedMediaShare(options: {
     input.value = fullOriginal;
     input.dispatchEvent(new Event("input"));
   };
+  let returnFocus: HTMLElement | null = null;
   close.onclick = () => dialog.close();
   dialog.addEventListener("close", () => {
+    const previous = returnFocus;
+    returnFocus = null;
+    if (previous?.isConnected && document.activeElement !== previous) previous.focus();
     run++;
     abort?.abort();
     abort = undefined;
@@ -529,8 +535,11 @@ export function createSelectedMediaShare(options: {
       sourceAuthor = options.author?.(card) || "the room sharer";
       choose();
       update();
-      if (!dialog.open) dialog.showModal();
-      input.focus();
+      if (!dialog.open) {
+        returnFocus = document.activeElement as HTMLElement | null;
+        dialog.showModal();
+      }
+      title.focus();
     },
     authorityChanged() {
       if (pendingAuthority && !valid(pendingAuthority.rep))
