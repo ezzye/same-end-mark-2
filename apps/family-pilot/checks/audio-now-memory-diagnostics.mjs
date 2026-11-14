@@ -63,6 +63,9 @@ export function memoryAnomalyEvidence(value,{stage=null,reason=null,uid=null}={}
   ? {kind:'known-owned-exit',identity:{pid:ri.pid,uid:ri.uid,startSec:ri.startSec,startUsec:ri.startUsec,ppid:ri.ppid},
      nativeFailure:{phase:rf.phase,pid:rf.pid,errno:rf.errno,detail:rf.detail,returned:rf.returned,fault:rf.fault},
      childExit:{code:3,signal:null,killed:false},helperPid:retry.helperPid,observedAtMs:retry.observedAtMs,attemptStartMonotonicMs:retry.attemptStartMonotonicMs}:null;
+ const membership=value?.reacquisition?.kind==='owned-membership-change'?value.reacquisition:null;
+ result.membershipReacquisition=membership?{kind:membership.kind,unknownInterval:true,attemptStartMonotonicMs:time(membership.attemptStartMonotonicMs),censusNativeWindow:membership.censusNativeWindow,difference:{addedCount:membership.difference.added.length,removedCount:membership.difference.removed.length,added:membership.difference.added.slice(0,32).map(identity),removed:membership.difference.removed.slice(0,32).map(identity),truncated:membership.difference.added.length>32||membership.difference.removed.length>32},observation:memoryAnomalyEvidence(membership.observation,{stage,reason:'unaccepted changed census observation',uid})}:null;
+ if(membership?.followingObservation){const second=membership.followingObservation,d=second.difference;result.membershipReacquisition.followingObservation={kind:second.kind,unknownInterval:true,attemptStartMonotonicMs:time(second.attemptStartMonotonicMs),censusNativeWindow:second.censusNativeWindow,difference:{addedCount:d.added.length,removedCount:d.removed.length,added:d.added.slice(0,32).map(identity),removed:d.removed.slice(0,32).map(identity),truncated:d.added.length>32||d.removed.length>32},observation:memoryAnomalyEvidence(second.observation,{stage,reason:'unaccepted repeated changed census observation',uid})};}
  result.measurementProcedure=['combined-native/1','combined-native/2'].includes(value?.measurementProcedure)?value.measurementProcedure:null;
  result.combinedFailure=combined&&phases.includes(combined.phase)&&Number.isSafeInteger(combined.pid)&&combined.pid>=0&&combined.pid<=2147483647&&Number.isSafeInteger(combined.errno)&&combined.errno>=0&&combined.errno<=65535&&(combined.detail==null||allowedDetails.includes(combined.detail))&&(combined.fault==null||allowedFaults.includes(combined.fault))&&(combined.returned==null||Number.isSafeInteger(combined.returned)&&Math.abs(combined.returned)<=2147483647)?{phase:combined.phase,pid:combined.pid,errno:combined.errno,detail:allowedDetails.includes(combined.detail)?combined.detail:null,returned:Number.isSafeInteger(combined.returned)&&Math.abs(combined.returned)<=2147483647?combined.returned:null,fault:allowedFaults.includes(combined.fault)?combined.fault:null}:null;
  // A combined helper failure can carry its own validated before-census
@@ -74,6 +77,9 @@ export function memoryAnomalyEvidence(value,{stage=null,reason=null,uid=null}={}
  result.failureDetail=value?.failureDetail?boundedNativeError({cause:value.failureDetail}):null;
  const encodedBytes=()=>Buffer.byteLength(JSON.stringify({resources:{samples:[{rawPair:result}]}},null,2),'utf8');
  while(encodedBytes()>MAX_DIAGNOSTIC_BYTES&&result.rows?.length){result.rows.pop();if(result.laterRows?.length)result.laterRows.pop();result.rowsTruncated=true;if(result.laterRows!==null)result.laterRowsTruncated=true}
+ for(const nested of [result.membershipReacquisition?.observation,result.membershipReacquisition?.followingObservation?.observation]){
+  while(encodedBytes()>MAX_DIAGNOSTIC_BYTES&&nested?.rows?.length){nested.rows.pop();if(nested.laterRows?.length)nested.laterRows.pop();nested.rowsTruncated=true;if(nested.laterRows!==null)nested.laterRowsTruncated=true}
+ }
  if(encodedBytes()>MAX_DIAGNOSTIC_BYTES)throw Error('memory diagnostic metadata exceeds bound');
  return result;
 }

@@ -1,3 +1,4 @@
+import {validateNativeSnapshot} from './owned-process-native-state.mjs';
 import {boundedNativeError} from './owned-browser-safety.mjs';
 import {fingerprintOwnedResourceInputs,sameOwnedResourceInputs} from './owned-resource-inputs.mjs';
 import {createCombinedNative} from './owned-combined-native.mjs';
@@ -24,15 +25,16 @@ export async function createOwnedMemorySampler(){
  const before=await fingerprintOwnedResourceInputs(),native=await createCombinedNative();let after=null,unchanged=false,closed=false,closing;const pending=new Set();
  const track=p=>{pending.add(p);p.then(()=>pending.delete(p),()=>pending.delete(p));return p};
  return {
-  sample(owned){
+  sample(owned,{checkChangedObservation}={}){
    if(closed)return Promise.resolve({available:false,identityComplete:false,reason:'sampler closed',measurementProcedure:'combined-native/2'});
-   return track((async()=>{try{if(typeof owned?.combinedResourceSample!=='function')throw Error('combined owner unavailable');return await owned.combinedResourceSample(ids=>native.sample(ids))}
+   return track((async()=>{try{if(typeof owned?.combinedResourceSample!=='function')throw Error('combined owner unavailable');return await owned.combinedResourceSample(ids=>native.sample(ids),checkChangedObservation)}
     catch(e){return unavailableCombinedSample(e)}})());
   },
   system(){
    if(closed)return Promise.resolve({available:false,reason:'sampler closed'});
    return track((async()=>{try{
     const x=await native.sample([process.pid]),a=x.memory.setA,b=x.memory.setB;
+    requireMatchingSystemCensuses(x);
     const aa=a.processes.filter(r=>r.pid===process.pid),bb=b.processes.filter(r=>r.pid===process.pid);
     if(aa.length!==1||bb.length!==1||aa[0].uid!==process.getuid()||['pid','uid','startSec','startUsec'].some(k=>aa[0][k]!==bb[0][k]))throw Error('self identity unavailable');
     const first=parseSystemMemory(a.systemMemory),later=parseSystemMemory(b.systemMemory);if(!first.available||!later.available)throw Error('paired system reading unavailable');return {...first,laterSample:later};
@@ -41,6 +43,14 @@ export async function createOwnedMemorySampler(){
   provenance(){return {procedure:'combined-native/2',...native.provenance(),inputIntegrity:{before,after,unchanged},nativeSchema:1,counterUnits:{memory:'bytes',cpu:'mach_absolute_time_ticks',nativeWindow:'CLOCK_MONOTONIC milliseconds'}}},
   close(){if(!closing){closed=true;closing=(async()=>{await Promise.allSettled([...pending]);let error=null;try{await native.close()}catch(e){error=e}try{after=await fingerprintOwnedResourceInputs();unchanged=sameOwnedResourceInputs(before,after);if(!unchanged)throw Error('owned resource inputs changed')}catch(e){error??=e}if(error)throw error})()}return closing}
  };
+}
+// System-only callers do not run the ownership transaction. Preserve the
+// helper's original fail-closed identity comparison for those callers.
+export function requireMatchingSystemCensuses(x){
+ const before=validateNativeSnapshot(x?.before),after=validateNativeSnapshot(x?.after);
+ if(x.before.recordSize!==x.after.recordSize||!before.length||before.length!==after.length)throw Error('system census changed');
+ const byPid=new Map(before.map(r=>[r.pid,r]));
+ if(after.some(r=>{const b=byPid.get(r.pid);return !b||['uid','startSec','startUsec'].some(k=>r[k]!==b[k])}))throw Error('system census changed');
 }
 const safe=(n,min=0)=>Number.isSafeInteger(n)&&n>=min;
 // Native validity flags distinguish real zero swap use from an unavailable read.

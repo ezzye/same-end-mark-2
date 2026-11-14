@@ -85,3 +85,9 @@ test('changed census preserves validated pair and cannot hide native data errors
  }
  const broken=paired([r],[{...r,ledgerChargeBytes:undefined}]);const invalid=await collectMemory(owner(),{sampleNative:async()=>broken});assert.equal(invalid.available,false);assert.notEqual(invalid.reason,'census changed during sample');
 });
+
+test('system-only census comparison rejects changed membership and reused identities',async()=>{
+ const {requireMatchingSystemCensuses}=await import('./owned-process-memory.mjs');const row={pid:1,ppid:0,uid:501,status:2,startSec:2,startUsec:0,role:'other'};const snap=records=>({schema:1,recordSize:648,records});
+ const valid={before:snap([row]),after:snap([{...row}])};assert.doesNotThrow(()=>requireMatchingSystemCensuses(valid));
+ for(const after of [snap([]),snap([{...row,startSec:3}]),snap([{...row,uid:502}]),snap([row,{...row,pid:2}]),snap([row,row])])assert.throws(()=>requireMatchingSystemCensuses({...valid,after}));
+});

@@ -1,3 +1,4 @@
+import {validateFreshRefs} from './fresh-refs.mjs';
 import {COMMENTARY_PROMPT, CLIP_CAPTION_PROMPT} from './commentary-prompts.mjs';
 import {containsNumericalScore} from './numerical-score-policy.mjs';
 import {EVENT_SELECTION_PROMPT} from './event-selection-prompt.mjs';
@@ -11,11 +12,17 @@ const fail = (code,safeDetail) => Object.assign(new Error(code), { code, ...(saf
 // An empty text and evidence array is the only successful no-update result.
 export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs = 8000 }) {
   if (typeof apiKey !== 'string' || !apiKey || typeof fetchImpl !== 'function' || !Number.isFinite(timeoutMs) || timeoutMs <= 0) throw fail('COMMENTARY_CONFIG');
-  return async function generate({ transcripts, signal, purpose = 'commentary' } = {}) {
+  return async function generate({ transcripts, signal, purpose = 'commentary', freshRefs } = {}) {
     if (!['commentary','clip-caption','event-selection'].includes(purpose)) throw fail('COMMENTARY_INPUT');
     if (!Array.isArray(transcripts) || transcripts.length < 1 || transcripts.length > (purpose === 'clip-caption' ? 2 : 6) || transcripts.some(segment => !segment || typeof segment.text !== 'string' || !segment.text.trim() || segment.text.length > 500 || !['string', 'number'].includes(typeof segment.id) || !['string', 'number'].includes(typeof segment.revision))) throw fail('COMMENTARY_INPUT');
     if (new Set(transcripts.map(segment => segment.id)).size !== transcripts.length) throw fail('COMMENTARY_INPUT');
     if (bytes(transcripts.map(segment => segment.text).join('')) > 6000) throw fail('COMMENTARY_INPUT');
+    let freshEntries;
+    if (freshRefs !== undefined) {
+      if (purpose !== 'commentary') throw fail('COMMENTARY_INPUT');
+      try { validateFreshRefs(freshRefs, transcripts.length); } catch { throw fail('COMMENTARY_INPUT'); }
+      freshEntries = new Set(freshRefs.map(ref => transcripts[ref - 1]));
+    }
     // Preserve evidence identity while numbering a caller's reversed live excerpts.
     // V1 offsets cannot establish a common recording epoch or semantic continuity.
     if (purpose === 'commentary' && transcripts.every(segment => Number.isFinite(segment.startMs) && Number.isFinite(segment.endMs))) {
@@ -33,7 +40,7 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
     const work = async () => {
       const messages = [
         { role: 'system', content: (purpose === 'event-selection' ? EVENT_SELECTION_PROMPT : purpose === 'clip-caption' ? CLIP_CAPTION_PROMPT : COMMENTARY_PROMPT) },
-        { role: 'user', content: JSON.stringify(transcripts.map((segment, index) => purpose === 'event-selection' ? { index, text: segment.text } : { ref: String(index + 1), text: segment.text })) }
+        { role: 'user', content: JSON.stringify(transcripts.map((segment, index) => purpose === 'event-selection' ? { index, text: segment.text } : { ref: String(index + 1), text: segment.text, ...(freshEntries ? { fresh: freshEntries.has(segment) } : {}) })) }
       ];
       let response;
       try {

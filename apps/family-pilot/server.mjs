@@ -1,4 +1,5 @@
 import {makeRoomDirectory,approvedViewer,admittedViewerSession,rememberViewerSession,RoomCapacityError} from './infra/room-directory.mjs';
+import {applyPublisherRecord,publisherSnapshot,PublisherStaleDecision} from './infra/publisher-registry.mjs';
 import {CHAT_ROOM_PROFILE} from './room-profile.mjs';
 import {deliverySettings,deliverySettingsFromJson} from './delivery-policy.mjs';
 import {audioDeliverySettings,audioDeliverySettingsFromJson} from './audio-delivery-policy.mjs';
@@ -85,7 +86,7 @@ export function createControlServer(options={}){
    if(!allowed(req))return reply(res,403,{error:'Origin denied'});
    if(req.url==='/api/directory'&&['GET','POST'].includes(req.method)){let body={};if(req.method==='POST'){let size=0;const chunks=[];for await(const chunk of req){size+=chunk.length;if(size>2048)return reply(res,413,{error:'Request too large'});chunks.push(chunk)}try{body=JSON.parse(Buffer.concat(chunks).toString())}catch{return reply(res,400,{error:'Invalid request'})}}const result=await directory(req.method,body);return reply(res,result.status,result.data);}
    if(req.method==='GET'&&req.url==='/health')return reply(res,200,{ok:true,mediaServer:false});
-   if(req.method==='GET'&&req.url==='/api/config'){const built=await renditionAssets;return reply(res,200,{testMode,deliveryPolicy,audioDeliveryPolicy,...(built?{renditionWorker:built.asset}:{}),signalPath:'/signal',viewerResume:true,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers,...(options.commentaryGenerate?{commentary:{available:true,url:`http://${req.headers.host}/api/commentary`,intervalMs:30000,maxRequests:240}}:{})});}
+   if(req.method==='GET'&&req.url==='/api/config'){const built=await renditionAssets;return reply(res,200,{testMode,deliveryPolicy,audioDeliveryPolicy,...(built?{renditionWorker:built.asset}:{}),signalPath:'/signal',viewerResume:true,publisherAuthority:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers,...(options.commentaryGenerate?{commentary:{available:true,url:`http://${req.headers.host}/api/commentary`,intervalMs:30000,maxRequests:240}}:{})});}
    if(req.method==='POST'&&req.url==='/api/commentary'&&options.commentaryGenerate){
     const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>20000)return reply(res,413,{code:'COMMENTARY_SIZE'});chunks.push(chunk)}
     const endpoint=makeCommentaryHandler({store:aiStore,generate:options.commentaryGenerate,origin:`http://${req.headers.host}`,roomKeyForId:id=>typeof id==='string'&&/^[A-Za-z0-9_-]{22}$/.test(id)?'ROOM#'+id:undefined});
@@ -144,6 +145,15 @@ export function createControlServer(options={}){
      return;
     }
     if(room.expiresAtMs<=Date.now()||room.members.get(member.id)!==member)throw Error('Room expired or member replaced');
+    if(m.type==='publisher-sync'&&(exactV2(m,['type'])||exactV2(m,['type','nonce'])&&safeKey(m.nonce))){
+     const now=Date.now();if(member.publisherSyncAt!==undefined&&now-member.publisherSyncAt<1000)throw Error('Sync rate');member.publisherSyncAt=now;member.publisherSubscribed=true;send(ws,{...publisherSnapshot(room,now),...(m.nonce?{syncNonce:m.nonce}:{})});return;
+    }
+    if(m.type==='publisher-request'&&exactV2(m,['type','sourceKey'])){
+     const now=Date.now();if(!member.sessionHash||member.role!=='viewer'||!validSourceKeyV2(m.sourceKey)||m.sourceKey===room.sourceKey||member.publisherRequestAt!==undefined&&now-member.publisherRequestAt<1000)throw Error('Invalid publisher request');member.publisherRequestAt=now;const host=[...room.members.values()].find(p=>p.role==='host'&&p.publisherSubscribed);if(host)send(host.ws,{type:'publisher-request',member:member.sessionHash,sourceKey:m.sourceKey,peerId:member.id});return;
+    }
+    if(m.type==='publisher-authority'&&exactV2(m,['type','record'])&&member.role==='host'){
+     try{applyPublisherRecord(room,m.record,Date.now())}catch(error){if(!(error instanceof PublisherStaleDecision))throw error;send(ws,{type:'publisher-stale',snapshot:publisherSnapshot(room,Date.now())});return}const snapshot=publisherSnapshot(room,Date.now());for(const peer of room.members.values())if(peer.publisherSubscribed)send(peer.ws,snapshot);return;
+    }
     if(m.type==='signal'){
      if(!(room.profile===PROFILE_V2?exactV2(m,['type','to','data']):exact(m,['type','to','data']))||typeof m.to!=='string'||!(room.profile===PROFILE_V2?validSignalV2(m.data):validSignal(m.data)))throw Error('Invalid signal');
      const target=room.members.get(m.to);if(target&&target!==member)send(target.ws,{type:'signal',from:member.id,data:m.data});return;

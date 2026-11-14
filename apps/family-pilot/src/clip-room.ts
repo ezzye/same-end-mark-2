@@ -14,7 +14,7 @@ import type {MediaInput,ObjectDescriptor,PeerEngine} from './contracts';
 const encoder=new TextEncoder(), decoder=new TextDecoder('utf-8',{fatal:true});
 export type ClipProgress={clipId:string;verifiedBytes:number;totalBytes:number;source:'peer'|'local';remoteVerifiedBytes?:number};
 type Stored={card:ClipCard;items:{descriptor:ObjectDescriptor;bytes:Uint8Array}[]};
-type Context={roomId:string;sourceKey:string;engine:PeerEngine;privateKey?:CryptoKey;current:()=>boolean;peers:()=>string[];send:(id:string,raw:string)=>boolean;canForward:()=>boolean;changed:()=>void;storageStatus?:(message:string)=>void;protectedClipIds?:()=>readonly string[];protectedMetadataClipIds?:()=>readonly string[];keepObject?:(hash:string)=>boolean;proofs?:(id:string)=>Pick<SocialPostRecord,'stills'|'audio'|'caption'>;restoreProofs?:(record:SocialPostRecord)=>void};
+type Context={roomId:string;sourceKey:string;engine:PeerEngine;privateKey?:CryptoKey;current:()=>boolean;peers:()=>string[];send:(id:string,raw:string)=>boolean;canForward:()=>boolean;changed:()=>void;storageStatus?:(message:string)=>void;maxExpiresAtMs?:number;protectedClipIds?:()=>readonly string[];protectedMetadataClipIds?:()=>readonly string[];keepObject?:(hash:string)=>boolean;proofs?:(id:string)=>Pick<SocialPostRecord,'stills'|'audio'|'caption'>;restoreProofs?:(record:SocialPostRecord)=>void};
 export function createClipRoom(added?:(card:ClipCard)=>void){
  const resume=createClipResumePool(CLIP_ROOM_RETAINED_BYTES,5*60*1000);let resumeRoom='';
  const resumeIdentity=(card:ClipCard)=>{const parentId=childParents.get(card.clipId);return parentId?JSON.stringify([renditions.get(parentId)?.parentSignature,card]):JSON.stringify(card)};
@@ -164,7 +164,7 @@ const syncing=new Map<string,symbol>(), lastSync=new Map<string,{wall:number;mon
    const clipId=randomKey();if(asset(clipId)||disk.has(clipId))throw Error('Clip identity collision');const manifest:ClipManifest={version:'semk2-clip-manifest/1',roomId:c.roomId,sourceKey:c.sourceKey,clipId,objects:parts.map(p=>p.descriptor)},manifestBytes=encoder.encode(JSON.stringify(manifest));
    if(manifestBytes.length>65536||size+manifestBytes.length>CLIP_ROOM_RETAINED_BYTES)throw Error('Clip manifest exceeds available memory');
    const md=await c.engine.put({kind:'init',track:'muxed',sequence:0,mediaStartMs:0,durationMs:0,mime:CLIP_MANIFEST_MIME,codecConfigId:'clip-manifest/1',bytes:manifestBytes});added.push(md.infoHash);assertCurrent();
-   const now=Date.now(),unsigned={type:'clip-card' as const,version:'semk2-clip/1' as const,roomId:c.roomId,sourceKey:c.sourceKey,clipId,caption:caption.trim(),issuedAtMs:now,expiresAtMs:now+CLIP_MAX_AGE,durationMs,totalBytes:size,objectCount:parts.length,manifest:md};
+   const now=Date.now(),unsigned={type:'clip-card' as const,version:'semk2-clip/1' as const,roomId:c.roomId,sourceKey:c.sourceKey,clipId,caption:caption.trim(),issuedAtMs:now,expiresAtMs:Math.min(now+CLIP_MAX_AGE,c.maxExpiresAtMs??Number.MAX_SAFE_INTEGER),durationMs,totalBytes:size,objectCount:parts.length,manifest:md};
    const card=await signClipCard(unsigned,c.privateKey);assertCurrent();validateClipCard(card,c.roomId,c.sourceKey);validateClipManifest(manifest,card);
    const all=[{descriptor:md,bytes:manifestBytes},...parts];if(!all.every(x=>c.engine.has(x.descriptor.infoHash)))throw Error('Clip could not be retained');
    cardVictim(card);

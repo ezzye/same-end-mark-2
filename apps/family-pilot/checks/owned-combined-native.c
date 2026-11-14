@@ -37,7 +37,6 @@ static int take_census(const pid_t *seeds,int n,struct census *out){
  for(size_t i=1;i<out->n;i++)if(out->v[i-1].k.kp_proc.p_pid==out->v[i].k.kp_proc.p_pid)return fail("census-duplicate",out->v[i].k.kp_proc.p_pid,0);
  return 1;
 }
-static int census_equal(const struct census *a,const struct census *b){if(a->n!=b->n)return 0;for(size_t i=0;i<a->n;i++){const struct kinfo_proc *x=&a->v[i].k,*y=&b->v[i].k;if(x->kp_proc.p_pid!=y->kp_proc.p_pid||x->kp_eproc.e_ucred.cr_uid!=y->kp_eproc.e_ucred.cr_uid||x->kp_proc.p_starttime.tv_sec!=y->kp_proc.p_starttime.tv_sec||x->kp_proc.p_starttime.tv_usec!=y->kp_proc.p_starttime.tv_usec)return 0;}return 1;}
 static int match_row(const struct entry *e,const struct row *r){return (uint32_t)e->k.kp_proc.p_pid==r->id.pbi_pid&&e->k.kp_eproc.e_ucred.cr_uid==r->id.pbi_uid&&(uint64_t)e->k.kp_proc.p_starttime.tv_sec==r->id.pbi_start_tvsec&&(uint64_t)e->k.kp_proc.p_starttime.tv_usec==r->id.pbi_start_tvusec;}
 static void print_census(const struct census *c){printf("{\"schema\":1,\"recordSize\":%zu,\"records\":[",sizeof(struct kinfo_proc));for(size_t i=0;i<c->n;i++){const struct kinfo_proc *k=&c->v[i].k;printf("%s{\"pid\":%d,\"ppid\":%d,\"uid\":%u,\"status\":%d,\"startSec\":%lld,\"startUsec\":%d,\"role\":\"%s\"}",i?",":"",k->kp_proc.p_pid,k->kp_eproc.e_ppid,k->kp_eproc.e_ucred.cr_uid,k->kp_proc.p_stat,(long long)k->kp_proc.p_starttime.tv_sec,k->kp_proc.p_starttime.tv_usec,c->v[i].role);}printf("]}");}
 int main(int argc,char **argv){
@@ -53,7 +52,7 @@ int main(int argc,char **argv){
  for(size_t i=0;i<before.n;i++){pid_t p=before.v[i].k.kp_proc.p_pid;const char *err=measure(p,&b[i]);if(err||!match_row(&before.v[i],&b[i])||!same(&a[i].id,&b[i].id)){if(err)fail_measure("measure-b",p,err,&before.v[i]);else fail("census-row-b",p,0);goto done;}}
  struct system_read sb=system_sample();double be=monotonic_ms(),ds=monotonic_ms();if(be<bs||ds<be)goto clockfail;
  if(!sa.pressureValid||!sa.swapValid||!sb.pressureValid||!sb.swapValid){fail("system-memory",0,0);goto done;}
- if(!take_census(ids,n,&after))goto done;double de=monotonic_ms();if(de<ds)goto clockfail;if(!census_equal(&before,&after)){fail("census-changed",0,0);goto done;}
+ if(!take_census(ids,n,&after))goto done;double de=monotonic_ms();if(de<ds)goto clockfail;
  printf("{\"schema\":1,\"before\":");print_census(&before);printf(",\"after\":");print_census(&after);printf(",\"memory\":{\"schema\":2,\"setA\":{\"startMonotonicMs\":%.6f,\"endMonotonicMs\":%.6f,\"processes\":",as,ae);print_rows(a,(int)before.n);printf(",\"systemMemory\":");print_system(&sa);printf("},\"setB\":{\"startMonotonicMs\":%.6f,\"endMonotonicMs\":%.6f,\"processes\":",bs,be);print_rows(b,(int)before.n);printf(",\"systemMemory\":");print_system(&sb);printf("}},\"window\":{\"beforeStart\":%.6f,\"beforeEnd\":%.6f,\"afterStart\":%.6f,\"afterEnd\":%.6f,\"clock\":\"CLOCK_MONOTONIC milliseconds\"}}\n",cs,ce,ds,de);rc=0;goto done;
 clockfail:fail("clock",0,errno);
 done:free(ids);free(a);free(b);free(before.v);free(after.v);return rc;

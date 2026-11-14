@@ -28,7 +28,7 @@ test('gaps, overlap and ordinary recap have distinct window policies',()=>{
  assert.deepEqual(latestCommentaryWindow([ending,overlap]),[ending,overlap]);
  assert.equal(commentaryWindowCurrent([ending],[overlap]),true);
  const ordinary=entry('The team are discussing the chance.',1000,5000);
- const boundary=entry('The next passage starts.',13000,14000),gap=entry('The next passage starts.',13001,14000);
+ const boundary=entry('The next passage starts.',24000,26000),gap=entry('The next passage starts.',30001,31000);
  assert.deepEqual(latestCommentaryWindow([ordinary,boundary]),[ordinary,boundary]);
  assert.deepEqual(latestCommentaryWindow([ordinary,gap]),[gap]);
  assert.equal(commentaryWindowCurrent([ordinary],[gap]),false);
@@ -36,4 +36,24 @@ test('gaps, overlap and ordinary recap have distinct window policies',()=>{
  const recap=entry('Earlier they won a cup match.',70191,74191);
  assert.deepEqual(latestCommentaryWindow([ongoing,recap]),[ongoing,recap]);
  assert.equal(commentaryWindowCurrent([],[]),false);
+});
+
+test('small timing variation and short pauses do not erase context inside the total window',()=>{
+ const previous=entry('The ball is sent out to the left.',180559,182519);
+ for(const offset of [-500,-40,0,40,500,2000]){
+  const next=entry('(unclear name crosses towards the near post)',190559+offset,197559+offset);
+  assert.deepEqual(latestCommentaryWindow([previous,next]),[previous,next]);
+  assert.equal(commentaryWindowCurrent([previous],[next]),true);
+ }
+ const beyondWindow=entry('A later independent passage.',205559,206559);
+ assert.deepEqual(latestCommentaryWindow([previous,beyondWindow]),[beyondWindow]);
+});
+
+test('actual maximum minus minimum source time never exceeds 25 seconds, including overlaps',()=>{
+ const long=entry('One indivisible long frame.',0,25001);
+ assert.deepEqual(latestCommentaryWindow([long]),[]);
+ const overlap=entry('An earlier frame extends over the next.',0,26000),latest=entry('Newer.',10000,12000);
+ assert.deepEqual(latestCommentaryWindow([overlap,latest]),[latest]);
+ const fits=entry('A long but valid overlap.',0,25000);
+ assert.deepEqual(latestCommentaryWindow([fits,latest]),[fits,latest]);
 });

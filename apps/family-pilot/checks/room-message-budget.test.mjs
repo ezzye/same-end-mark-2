@@ -38,3 +38,10 @@ test('v2 picture history uses background reserve and preserves chat under backpr
  blocked=false;f.advance(5000);assert(f.calls.some(x=>x.raw.includes('Hello')));assert.equal(f.tasks.size,0);
 });
 test('queue inspection never pumps, validates, prunes or changes pending messages',()=>{let validations=0;const f=fixture(()=>false,()=>{validations++;return true});assert(f.budget.send('p','one'));const prior=validations,calls=f.calls.length,tasks=f.tasks.size;f.setTime(20000);assert.deepEqual(f.budget.inspect(),{peers:1,frames:1,bytes:3});assert.equal(validations,prior);assert.equal(f.calls.length,calls);assert.equal(f.tasks.size,tasks);f.budget.clear()});
+
+test('source-wrapped asset history preserves chat and withdrawal reserve',()=>{
+ let blocked=true;const f=fixture(()=>!blocked),frame=(type,id)=>JSON.stringify({type:'source-asset/1',source:{member:'m',sourceKey:'k',generation:1},payload:{type,id}});
+ for(let i=0;i<56;i++)assert(f.budget.send('p',frame(i%2?'clip-audio-asset-have':'clip-still-card',i)));
+ assert.equal(f.budget.send('p',frame('clip-still-card',56)),false);assert(f.budget.send('p',JSON.stringify({type:'room-text',text:'Hello'})));assert(f.budget.send('p',frame('clip-audio-asset-withdraw',57)));
+ blocked=false;f.advance(5000);assert(f.calls.some(x=>x.raw.includes('Hello')));assert(f.calls.some(x=>x.raw.includes('clip-audio-asset-withdraw')));assert.equal(f.tasks.size,0);
+});

@@ -3,7 +3,7 @@ import type {MatchUpdate} from './match-contract';
 import type {CommentaryEntry} from './commentary-room';
 import type {FeedEntry} from './room-feed';
 import type {TranscriptEntry} from './transcript-room';
-import {canAppendTranscript,completeTextEnd,passageComplete,type TranscriptPassage} from './transcript-passage';
+import {canAppendTranscript,completeTextEnd,passageComplete,unresolvedEditorialLead,type TranscriptPassage} from './transcript-passage';
 import type {ClipCard} from './clip-contract';
 import type {ClipReplay} from './clip-replay-contract';
 import {stillId,type ClipStillCard} from './clip-still-contract';
@@ -39,6 +39,9 @@ export function createRoomTimeline() {
     addMatch(value:MatchUpdate) {const key=`match:${value.id}`;if(entries.has(key))return false;const old=[...entries.values()].filter(e=>e.type==='match');if(old.length>=60)entries.delete(old[0].key);entries.set(key,{key,type:'match',value});return true;},
     addText(value:FeedEntry) {
       if (textKeys.has(value)) return false;
+      // An authenticated arrival supersedes a display-only restored observation.
+      const previous=[...textKeys.keys()].find(e=>e.author && e.author===value.author && e.id===value.id);
+      if(previous){const key=textKeys.get(previous)!;textKeys.delete(previous);textKeys.set(value,key);entries.set(key,{key,type:'text',value});return false}
       if (textKeys.size>=200) {
         const oldest=textKeys.keys().next().value as FeedEntry;
         const key=textKeys.get(oldest)!;textKeys.delete(oldest);entries.delete(key);
@@ -47,6 +50,15 @@ export function createRoomTimeline() {
       textKeys.set(value,key);
       entries.set(key,{key,type:'text',value});
       return true;
+    },
+    restoreText(value:FeedEntry) {
+      if(textKeys.has(value))return;
+      const key=`text:${++next}`,item:TimelineItem={key,type:'text',value};
+      textKeys.set(value,key);
+      // Place restored texts among known text arrival times without rearranging existing rows.
+      const items=[...entries.values()];let index=items.findIndex(x=>x.type==='text' && (x.value.arrivedAtMs??0)>(value.arrivedAtMs??0));
+      if(index<0){let last=-1;for(let i=0;i<items.length;i++)if(items[i].type==='text')last=i;index=last<0?0:last+1}
+      items.splice(index,0,item);entries.clear();for(const x of items)entries.set(x.key,x);
     },
     addClip(value:ClipCard) {
       const key = `clip:${value.clipId}`;
@@ -86,9 +98,13 @@ export function createRoomTimeline() {
       const priorKey=lastTranscriptId?transcriptKeys.get(lastTranscriptId):undefined;
       const last=[...entries.values()].at(-1), prior=priorKey?entries.get(priorKey):undefined;
       const incomplete=prior?.type==='transcript'&&!passageComplete(prior.value);
+      const editorialLead=prior?.type==='transcript'&&unresolvedEditorialLead(prior.value.members.map(t=>t.text).join(' '));
+      const newEditorialLead=unresolvedEditorialLead(value.text);
       // Compatible offsets can extend an unfinished phrase across feed events.
       // Gaps and the missing capture identity remain explicit in the details.
-      const candidate=incomplete?prior:last;
+      // Start a new pending passage at a standalone editorial heading, so the
+      // heading is not stranded at the previous card's member limit.
+      const candidate=newEditorialLead?undefined:(incomplete?prior:last);
       const append=candidate?.type==='transcript'&&!candidate.value.uncertainStart&&canAppendTranscript(candidate.value,value);
       const key=append?candidate!.key:`transcript:${++transcriptSequence}`;
       if(append&&candidate?.type==='transcript'){
@@ -96,7 +112,7 @@ export function createRoomTimeline() {
         candidate.value.members.push(value);
         if(!previouslyVisible&&completeTextEnd(candidate.value.members.map(x=>x.text).join(' '))>0){entries.delete(key);entries.set(key,candidate)}
       }
-      else entries.set(key,{key,type:'transcript',value:{members:[value],...(incomplete&&prior?.type==='transcript'&&prior.value.members[0].roomId===value.roomId&&prior.value.members[0].sourceKey===value.sourceKey?{uncertainStart:true}:{})}});
+      else entries.set(key,{key,type:'transcript',value:{members:[value],...(incomplete&&!editorialLead&&!newEditorialLead&&prior?.type==='transcript'&&prior.value.members[0].roomId===value.roomId&&prior.value.members[0].sourceKey===value.sourceKey?{uncertainStart:true}:{})}});
       lastTranscriptId=value.id;transcriptKeys.set(value.id,key);return true;
     },
     addCommentary(value:CommentaryEntry) {const key=`commentary:${value.id}`;if(entries.has(key))return false;entries.set(key,{key,type:'commentary',value});return true;},
@@ -133,7 +149,7 @@ export function createRoomTimeline() {
       for(const item of ordered){
         if(item.type!=='transcript'||item.value.members.length<2){rebuilt.push(item);continue}
         const groups:TranscriptPassage[]=[];
-        for(const member of item.value.members){const current=groups.at(-1);if(current&&canAppendTranscript(current,member))current.members.push(member);else groups.push({members:[member]})}
+        for(const member of item.value.members){const current=groups.at(-1);if(current&&!unresolvedEditorialLead(member.text)&&canAppendTranscript(current,member))current.members.push(member);else groups.push({members:[member]})}
         if(item.value.uncertainStart)groups[0].uncertainStart=true;
         item.value=groups[0];rebuilt.push(item);
         for(const group of groups.slice(1)){

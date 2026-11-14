@@ -1,0 +1,11 @@
+# Prepared two-publisher browser qualification, 13 November 2026
+
+Status: design only. No browser launched and no two-publisher journey has passed. The application integration must be independently reviewed before this test is implemented or run.
+
+Use the repository owned-browser resource guard and its evidence/cleanup protocol. Desktop Chrome is the primary target. Declare a 3 GiB process-tree cap, stop on guard pressure or failed checkpoints, and enforce a 240-second total deadline. Predeclare generated-only source material, a post cadence compatible with the implemented automatic segmenter, and timestamps for every actual capture and accepted post. Record a failed or incomplete result when the deadline or resource guard trips. No fixture may inject a clip card or object to substitute for capture.
+
+Create two distinct generated source tabs and three independent application contexts: room owner/source A, approved source B and viewer C. Each generated tab must be independently selected by a native `getDisplayMedia` picker, with separate source private keys and capture sessions. Verify the grant through the coordinator snapshot before B captures. Observe verified, playable, source-attributed posts from A and B at C; explicitly click Play and verify no player starts on joining, receipt, upgrade, reconnect or clip end. Track the single audible owner, draft and reading positions.
+
+Stop or disconnect A, while B's capture remains live; require a *new*, later B post to arrive at C and play only after its explicit click. Repeat with the owner transport departing and B remaining, if distinct from A's departure. Test cancellation of B's picker and revocation during pending work; late results must not produce an admitted post. Capture checkpoints before launching, before each picker and before departure, plus process-tree resource evidence and cleanup. Record browser capabilities and actual source/post identities in private evidence without invitations, credentials or user programme content.
+
+This synthetic same-machine test cannot establish separate-network, physical-device, durability, editorial, deployed-service or owner acceptance. The application needs a source-scoped routing and acceptance implementation before the test can be authored against real controls.
