@@ -14,6 +14,8 @@ export function createSelectedChatShare(options: {
   dialog.className = "selected-share";
   const title = document.createElement("h2");
   title.textContent = "Share your post";
+  title.id = "selected-chat-share-title";
+  dialog.setAttribute("aria-labelledby", title.id);
   const note = document.createElement("p");
   note.textContent =
     "Only your own post text is included. Add context so it makes sense outside this room; a shareable room link lets anyone who has it join.";

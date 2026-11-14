@@ -133,3 +133,60 @@ test('only a repeated source note is omitted; reversals, questions and extended 
   text=original;ui.open(card);const dialog=body.children[0],input=dialog.children.find(e=>e.tag==='label'&&e.children[0]?.tag==='textarea').children[0];assert.equal(input.value,suggested);ui.close();
  }
 });
+
+for (const outcome of ['cancel', 'handoff']) {
+ test(`native ${outcome} after preparation expiry still reports the result of the original gesture`, async t => {
+  const f = fixture(async () => [Uint8Array.of(1)]);
+  let resolveShare, rejectShare, calls = 0;
+  navigator.share = () => {
+   calls++;
+   return new Promise((resolve, reject) => { resolveShare = resolve; rejectShare = reject; });
+  };
+  f.button('Prepare selected media').click();
+  await tick();
+  f.button('Share file').click();
+  f.button('Share file').click();
+  assert.equal(calls, 1, 'one share sheet per user handoff');
+  const expired = Date.now() + 31000;
+  t.mock.method(Date, 'now', () => expired);
+  f.ui.authorityChanged();
+  // Exercise ready() after the preparation lifetime without waiting in real time.
+  f.button('Copy caption').click();
+  assert(f.button('Share file').hidden);
+  if (outcome === 'cancel') rejectShare(new DOMException('Cancelled', 'AbortError'));
+  else resolveShare();
+  await tick();
+  const status = f.dialog.children.find(e => e.textContent.includes('Prepare again.'));
+  assert.match(status.textContent, outcome === 'cancel' ? /Share cancelled/ : /Handed to share app/);
+  assert(f.button('Download media').hidden);
+  assert.equal(f.getCopied(), '');
+ });
+}
+
+test('a chooser result cannot update a different draft', async () => {
+ const f = fixture(async () => [Uint8Array.of(1)]);
+ let finish;
+ navigator.share = () => new Promise(resolve => { finish = resolve; });
+ f.button('Prepare selected media').click();
+ await tick();
+ f.button('Share file').click();
+ f.ui.close();
+ f.ui.open(f.card);
+ finish();
+ await tick();
+ assert(!f.dialog.children.some(e => e.textContent.includes('Handed to share app')));
+});
+
+test('native capability is checked for the selected file and the prepared room caption together', async () => {
+ const f = fixture(async () => [Uint8Array.of(1)]);
+ let tested;
+ navigator.canShare = data => { tested = data; return !data.text; };
+ f.button('Prepare selected media').click();
+ await tick();
+ assert.equal(tested.files[0].size, 1);
+ assert(tested.text.endsWith(directLink));
+ assert(f.button('Share file').hidden);
+ assert.equal(f.button('Download media').hidden, false);
+ assert.equal(f.button('Copy caption').hidden, false);
+ assert(f.dialog.children.some(e => e.textContent.includes('Attach the downloaded file')));
+});

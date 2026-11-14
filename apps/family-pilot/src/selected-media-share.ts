@@ -26,6 +26,8 @@ export function createSelectedMediaShare(options: {
   dialog.className = "selected-share";
   const title = document.createElement("h2");
   title.textContent = "Share selected media";
+  title.id = "selected-media-share-title";
+  dialog.setAttribute("aria-labelledby", title.id);
   const note = document.createElement("p");
   note.textContent =
     "Choose a representation from this post. The source author controls outward sharing. A handoff does not mean it was posted.";
@@ -152,6 +154,13 @@ export function createSelectedMediaShare(options: {
     options.current(rep) &&
     options.authorized(rep) &&
     rep.expiresAtMs > Date.now();
+  let handoffOutcome = "";
+  const expiredNotice = () =>
+    [handoffOutcome, "Permission or preparation expired. Prepare again."].filter(Boolean).join(" ");
+  const resetHandoff = () => {
+    handoffOutcome = "";
+    native.disabled = false;
+  };
   const clear = () => {
     if (expiryTimer !== undefined) clearTimeout(expiryTimer);
     expiryTimer = undefined;
@@ -182,6 +191,7 @@ export function createSelectedMediaShare(options: {
   const attributionFor = (kind: ExportKind, author: string, text: string, ai: boolean, recognition: boolean, edited: boolean) =>
     `${partialContext ? `Partial ${mediaLabels[kind].toLowerCase()}` : mediaLabels[kind]} from ${author === "the room sharer" ? "the sharer" : author}${text.trim() && ai ? (edited ? " · Edited AI caption from sampled speech (uncertain)" : " · AI caption from sampled speech (uncertain)") : text.trim() && recognition ? (edited ? " · Edited speech recognition (uncertain)" : " · Speech recognition (uncertain)") : ""}.`;
   const update = () => {
+    resetHandoff();
     attribution.textContent = selected
       ? attributionFor(selected.kind, sourceAuthor, input.value, draftAI, draftRecognition, draftEdited)
       : "";
@@ -219,7 +229,7 @@ export function createSelectedMediaShare(options: {
       Date.now() - p.at > 30000
     ) {
       clear();
-      status.textContent = "Permission or preparation expired. Prepare again.";
+      status.textContent = expiredNotice();
       return;
     }
     return p;
@@ -229,7 +239,7 @@ export function createSelectedMediaShare(options: {
     if (!prepared) return;
     if (!valid(prepared.rep) || Date.now() - prepared.at > 30000) {
       clear();
-      status.textContent = "Permission or preparation expired. Prepare again.";
+      status.textContent = expiredNotice();
       return;
     }
     expiryTimer = setTimeout(watchAuthority, 1000);
@@ -248,6 +258,7 @@ export function createSelectedMediaShare(options: {
       return;
     }
     const generation = ++run;
+    resetHandoff();
     abort?.abort();
     abort = new AbortController();
     const operation = abort;
@@ -346,12 +357,14 @@ export function createSelectedMediaShare(options: {
             native.hidden = !(
               typeof navigator.share === "function" &&
               typeof navigator.canShare === "function" &&
-              navigator.canShare({ files: [file] })
+              navigator.canShare({ files: [file], text: caption })
             );
           } catch {
             native.hidden = true;
           }
-          status.textContent = "Media and shareable room link prepared.";
+          status.textContent = native.hidden
+            ? "Attach the downloaded file and paste the copied caption with its room link."
+            : "File and room link ready. If your share app leaves out the caption, use Copy caption.";
           watchAuthority();
         } finally {
           if (guard !== undefined) clearTimeout(guard);
@@ -393,24 +406,28 @@ export function createSelectedMediaShare(options: {
       }
     })();
   };
-  native.onclick = () => {
+  native.onclick = async () => {
+    if (native.disabled) return;
     const p = ready();
     if (!p) return;
+    const attempt = run;
+    native.disabled = true;
+    handoffOutcome = "";
+    let outcome: string;
     try {
-      void navigator
-        .share({ files: [p.file], text: p.text })
-        .then(() => {
-          if (prepared === p) status.textContent = "Handed to share app.";
-        })
-        .catch((err) => {
-          if (prepared === p)
-            status.textContent =
-              err?.name === "AbortError"
-                ? "Share cancelled. Your draft is kept."
-                : "Could not open the share app.";
-        });
-    } catch {
-      status.textContent = "Sharing is unavailable on this device.";
+      await navigator.share({ files: [p.file], text: p.text });
+      outcome = "Handed to share app.";
+    } catch (error) {
+      outcome = (error as Error | null)?.name === "AbortError"
+        ? "Share cancelled. Your draft is kept."
+        : "Could not share. Download the file, then paste the copied caption in your app.";
+    }
+    // An open system chooser can outlast the file grant. Report its outcome
+    // only on the same draft, without restoring expired file or link actions.
+    if (attempt === run && dialog.open) {
+      native.disabled = false;
+      handoffOutcome = outcome;
+      status.textContent = prepared === p ? outcome : expiredNotice();
     }
   };
   function choose() {
@@ -519,8 +536,7 @@ export function createSelectedMediaShare(options: {
         pendingAuthority.operation.abort();
       if (prepared && !valid(prepared.rep)) {
         clear();
-        status.textContent =
-          "Permission or preparation expired. Prepare again.";
+        status.textContent = expiredNotice();
       }
     },
     close() {
