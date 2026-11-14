@@ -3,7 +3,8 @@ import {randomKey} from './authority';
 import {CommentaryRetryableError,CommentaryRateLimitError} from './ai-request';
 import {decodeClipAudio,type ClipAudioFocus} from './clip-audio';
 import {acquireLocalSpeechLease,localTranscriberPrepared} from './local-transcriber';
-import {signClipAudioProof,completeRecognition} from './clip-caption-room';
+import {signClipAudioProof} from './clip-caption-room';
+import {completeRecognition,qualifiedClipSample,spansUnsampledAudio} from './clip-source-reading';
 import {validateCommentaryResult,type CommentaryResult} from './commentary-contract';
 import type {ClipAudioProof} from './clip-caption-contract';
 import type {ClipCard} from './clip-contract';
@@ -74,17 +75,22 @@ export function createClipCaptionController(){
     try{
       const proofs=await prepareProofs(c,card,signature,focus,a.signal,current,check);check();
       if(!proofs.length){c.status('No usable speech sample, or repetitive speech needs review. Original clip caption kept.');return}
-      const recognition=proofs.find(p=>completeRecognition(p.text));if(recognition&&c.publishRecognition){recognitionPublished=!!(await c.publishRecognition(card,recognition,current));check()}
+      const qualified=qualifiedClipSample(proofs);
+      const recognition=qualified ?? proofs.find(p=>completeRecognition(p.text));
+      if(recognition&&completeRecognition(recognition.text)&&c.publishRecognition){recognitionPublished=!!(await c.publishRecognition(card,recognition,current));check()}
       // The companion is separately authenticated and only follows the first
       // sample in this job. Missing/omitted or separated windows cannot join.
-      if(recognitionPublished&&c.publishPassages&&proofs.length===2&&recognition===proofs[0]&&proofs[0].sampleEndMs===proofs[1].sampleStartMs){await c.publishPassages(card,proofs[0],proofs[1],current);check()}
-      if(!c.available){c.status(recognitionPublished?'Speech recognition added from sampled clip audio. It may be wrong.':'No speech recognition sample was added. The original clip caption remains available.');return}
+      if(recognitionPublished&&!qualified&&c.publishPassages&&proofs.length===2&&recognition===proofs[0]&&proofs[0].sampleEndMs===proofs[1].sampleStartMs){await c.publishPassages(card,proofs[0],proofs[1],current);check()}
+      if(qualified||!c.available){c.status(recognitionPublished?'Speech recognition added from sampled clip audio. It may be wrong.':'No speech recognition sample was added. The original clip caption remains available.');return}
       c.status('Caption queued from this clip’s sampled speech…');
       let requestId=randomKey(),data:unknown,result:CommentaryResult|undefined;
       const publishResult=async(value:any,id:string,fence:()=>boolean)=>{
         if(!fence())throw new DOMException('Clip caption cancelled.','AbortError');
         if(!value||Object.keys(value).sort().join(',')!=='requestId,result'||value.requestId!==id)throw Error('Invalid caption response.');
         const validated=validateCommentaryResult(value.result,proofs,'clip-caption');
+        const cited=proofs.filter(p=>validated.evidence.some(ref=>ref.id===p.id&&ref.revision===p.revision));
+        if(spansUnsampledAudio(cited))return {text:'',evidence:[],model:validated.model};
+
         if(!fence())throw new DOMException('Clip caption cancelled.','AbortError');
         if(validated.text)await c.publish(card,validated,proofs,fence);
         if(!fence())throw new DOMException('Clip caption cancelled.','AbortError');

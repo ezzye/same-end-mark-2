@@ -29,3 +29,49 @@ test('two validated passages keep exact evidence while normalising displayed sen
  const card={clipId:'same',roomId:'room',sourceKey:'one',manifest:{sha256:'hash'},durationMs:2000},primary={type:'clip-audio-transcript',version:'semk2-clip-audio/1',clipId:'same',roomId:'room',sourceKey:'one',manifestSha256:'hash',durationMs:2000,text:'A pass into the box.',signature:'first'},secondary={...primary,text:'the goalkeeper makes a save.',signature:'second'},pair={type:'clip-audio-passages/1',primary,secondary};
  const result=chooseClipDescription(card,undefined,[primary],[pair]);assert.equal(result.text,'A pass into the box. The goalkeeper makes a save.');assert.equal(result.evidence[1].quote,'the goalkeeper makes a save.');assert.equal(result.evidence[1].transcript,secondary);assert.equal(chooseClipDescription(card,undefined,[{...primary,signature:'different'}],[pair]).text,primary.text);
 });
+
+test('source qualifications override legacy AI wording on the exact clip and retain source attribution',()=>{
+ const card={roomId:'room',sourceKey:'host',clipId:'clip',durationMs:20000,manifest:{sha256:'hash'}};
+ const base={type:'clip-audio-transcript',roomId:'room',sourceKey:'host',clipId:'clip',manifestSha256:'hash',durationMs:20000};
+ const first={...base,signature:'opening',sampleStartMs:0,sampleEndMs:10000,text:'The commentator says it was a goal.'};
+ const corrected={...base,signature:'outcome',sampleStartMs:10000,sampleEndMs:20000,text:'Correction: it was a save, not a goal.'};
+ const ai={...base,type:'ai-clip-caption',signature:'signed',text:'They took a shot and scored.',evidence:[{transcript:first,quote:'a goal.'}]};
+ const pair={type:'clip-audio-passages/1',primary:first,secondary:corrected};
+ const result=chooseClipDescription(card,ai,[first],[pair]);
+ assert.equal(result.text,first.text+' '+corrected.text);
+ assert.ok(isRecognition(result));
+ for (const text of ['No goal.','Not a goal.','No, it was a save.','The referee has ruled the goal out.','The goal was not given.','The earlier goal is shown again.','On the replay the keeper made a save.','It may have been a foul, but I cannot tell.']){
+  const proof={...corrected,text};
+  const entry={...ai,evidence:[{transcript:proof,quote:'a'}]};
+  const selected=chooseClipDescription(card,entry,[]);
+  assert.equal(selected.text,text); assert.equal(selected.evidence[0].quote,text); assert.ok(isRecognition(selected));
+ }
+ const fragment={...corrected,text:'Correction: the goalkeeper'};
+ assert.equal(chooseClipDescription(card,{...ai,evidence:[{transcript:fragment,quote:'goalkeeper'}]},[first]),undefined);
+ assert.equal(chooseClipDescription(card,ai,[{...corrected,sourceKey:'another'}]),ai);
+});
+
+
+test('disconnected citations cannot become one AI play, while a single supported event remains usable',()=>{
+ const card={roomId:'room',sourceKey:'host',clipId:'clip',durationMs:30000,manifest:{sha256:'hash'}};
+ const a={type:'clip-audio-transcript',roomId:'room',sourceKey:'host',clipId:'clip',durationMs:30000,manifestSha256:'hash',signature:'a',sampleStartMs:0,sampleEndMs:10000,text:'Green United win a corner.'};
+ const b={...a,signature:'b',sampleStartMs:20000,sampleEndMs:30000,text:'The goalkeeper makes a save.'};
+ const ai={...a,type:'ai-clip-caption',text:'The corner led to a save.',evidence:[{transcript:b,quote:b.text},{transcript:a,quote:a.text}]};
+ assert.equal(chooseClipDescription(card,ai,[]).text,a.text);
+ assert.ok(isRecognition(chooseClipDescription(card,ai,[])));
+ const single={...ai,text:'The goalkeeper made a save.',evidence:ai.evidence.slice(0,1)};
+ assert.equal(chooseClipDescription(card,single,[]),single);
+});
+
+test('a looped recognition can display an exact concise excerpt and keeps the full signed source',()=>{
+ const opening='That was not a goal. The goalkeeper made a save. On the replay, the goalkeeper made a save.';
+ const repeated=opening+' That was not a goal. The goalkeeper made a save. On the replay.';
+ const proof={text:repeated};
+ const shown=recognitionDescription(proof);
+ assert.equal(shown.text,opening);
+ assert.equal(shown.evidence[0].quote,repeated);
+ assert.equal(shown.evidence[0].transcript,proof);
+ for(const later of ['That was a goal.','That was not a goal. The goalkeeper made a second save.','That was not a goalkeeping error.']){
+  const text=opening+' '+later;assert.equal(recognitionDescription({text}).text,text);
+ }
+});
