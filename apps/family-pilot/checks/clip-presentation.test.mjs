@@ -50,3 +50,14 @@ test('event-shaped near matches remain literal rather than proving origin or chr
   assert.equal(clipMomentTitle({caption,issuedAtMs:1000}),caption);assert.equal(clipPresentation({caption,issuedAtMs:1000}).caption,caption);
  }
 });
+
+test('signed dated source notes preserve exact text and partial context',async()=>{
+ const out=await build({entryPoints:['src/clip-context-moments.ts','src/clip-presentation.ts'],outdir:'out',bundle:true,platform:'node',format:'esm',write:false});
+ const modules=await Promise.all(out.outputFiles.map(f=>import('data:text/javascript;base64,'+Buffer.from(f.contents).toString('base64'))));
+ const {sourceNoteCaption}=modules.find(m=>m.sourceNoteCaption),{clipSourceNote,clipContextNote}=modules.find(m=>m.clipSourceNote);
+ const note='Archive: Qatar v Ecuador, 2022. Same penalty replayed. Generated voice.';
+ const caption=sourceNoteCaption(note,'Recorded moment · about 2026-11-14T09:00:15Z · audio hint: penalty · partial context');
+ assert.equal(caption.length<=120,true);assert.equal(clipSourceNote({caption}),note);assert.equal(clipContextNote({caption}),'Partial context');assert.match(caption,/ · partial · possible · Source: /);
+ assert.equal(clipSourceNote({caption:'Source: a manually supplied caption'}),undefined);
+ assert.throws(()=>sourceNoteCaption('x'.repeat(72),'Recorded moment · 2026-11-14T09:00:15Z'));
+});

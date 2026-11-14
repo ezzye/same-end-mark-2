@@ -15,9 +15,17 @@ function recordedCaptionInfo(caption:string){
  return {possible:!!match[2],partial:!!match[3]};
 }
 
+/** The dated marker is produced only for automatic clips with a sharer note. */
+function sourceNoteInfo(caption:string){
+ const match=/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z)( · partial)?( · possible)? · Source: (.+)$/.exec(caption);
+ if(!match || !Number.isFinite(Date.parse(match[1])) || new Date(match[1]).toISOString().slice(0,16)+'Z'!==match[1])return;
+ return {note:match[4],partial:!!match[2],possible:!!match[3]};
+}
+export function clipSourceNote(card:Pick<ClipCard,'caption'>){return sourceNoteInfo(card.caption)?.note}
+
 export function displayClipCaption(caption:string){
  const info=recordedCaptionInfo(caption);
- return info?.possible?'Audio suggests a possible moment':info?'From the shared screen':caption;
+ return sourceNoteInfo(caption)?.note ?? (info?.possible?'Audio suggests a possible moment':info?'From the shared screen':caption);
 }
 
 type ClipMoment=Pick<ClipCard,'caption'|'issuedAtMs'>;
@@ -35,7 +43,7 @@ export function clipMomentReference(card:ClipMoment){
 
 /** Keep context loss visible even when a later AI description adds useful words. */
 export function clipContextNote(card:Pick<ClipCard,'caption'>){
- return recordedCaptionInfo(card.caption)?.partial?'Partial context':'';
+ return recordedCaptionInfo(card.caption)?.partial||sourceNoteInfo(card.caption)?.partial?'Partial context':'';
 }
 
 /** Publication time is known; a caption's reported capture time is not inferred. */
