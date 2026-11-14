@@ -360,3 +360,20 @@ test('saved source audio requires fresh exact live admission and verified bytes'
   allowed=false;viewer.clearLocalAudio();assert.equal(await viewer.restoreSavedAudio(parent,audio,Uint8Array.of(1,2,3),source,()=>true),false);
  }finally{producer.clear();viewer.clear()}
 });
+
+test('source speech fallback is bound, authorised and replays only from a current publisher',async()=>{
+ const identity=await createSourceIdentity(),source={member:'c'.repeat(64),sourceKey:identity.publicKey,generation:1},all=new Map(),wire=[],expiresAtMs=Date.now()+120000;let authorised=true;
+ for(const id of ['p','v','late'])all.set(id,engine(all));
+ const make=id=>{const hub=createSourceClipHub({roomId:'room',expiresAtMs,engine:all.get(id),current:()=>true,peers:()=>['p','v','late'].filter(x=>x!==id),send:(to,raw)=>{wire.push({from:id,to,raw});return true},canForward:()=>true,mayPublish:(_s,peer,local)=>authorised&&(local?id==='p':peer==='p'),changed(){},added(){}});hub.register(source,id==='p'?identity.privateKey:undefined);return hub};
+ const p=make('p'),v=make('v'),late=make('late');
+ try{
+  const card=await p.publish(source,'Original',items(9),2000,new AbortController().signal),cardRaw=wire.find(x=>x.to==='v'&&JSON.parse(x.raw).payload.type==='clip-card').raw;v.receive('p',cardRaw);wire.length=0;
+  const proof=await signClipAudioProof({type:'clip-audio-transcript',version:'semk2-clip-audio/1',roomId:'room',sourceKey:source.sourceKey,clipId:card.clipId,manifestSha256:card.manifest.sha256,durationMs:card.durationMs,sampleStartMs:0,sampleEndMs:2000,id:randomKey(),revision:0,text:'A shot and a goal.'},identity.privateKey,card);
+  assert.equal(p.publishRecognition(source,card,proof,()=>false),false);assert.equal(v.publishRecognition(source,card,proof,()=>true),false);
+  assert.equal(p.publishRecognition(source,card,proof,()=>true),true);const frame=wire.find(x=>x.to==='v'&&JSON.parse(x.raw).payload.type==='clip-audio-transcript').raw;
+  v.receive('late',frame);v.receive('p',JSON.stringify({...JSON.parse(frame),payload:{...proof,manifestSha256:'f'.repeat(64)}}));assert.equal(v.recognitions().length,0);
+  v.receive('p',frame);assert.equal(v.recognitions()[0].text,proof.text);assert.equal(v.canSend('late',frame),false);
+  late.receive('p',frame);assert.equal(late.recognitions().length,0);wire.length=0;late.receive('p',cardRaw);const want=wire.find(x=>x.from==='late'&&x.to==='p'&&JSON.parse(x.raw).payload.type==='clip-caption-want');assert(want);p.receive('late',want.raw);const replay=wire.find(x=>x.from==='p'&&x.to==='late'&&JSON.parse(x.raw).payload.type==='clip-audio-transcript');assert(replay);late.receive('p',replay.raw);assert.equal(late.recognitions().length,1);
+  authorised=false;assert.equal(p.canSend('late',frame),false);assert.equal(p.publishRecognition(source,card,proof,()=>true),false);const newViewer=make('v');try{newViewer.receive('p',cardRaw);newViewer.receive('p',frame);assert.equal(newViewer.recognitions().length,0)}finally{newViewer.clear()}
+ }finally{p.clear();v.clear();late.clear()}
+});

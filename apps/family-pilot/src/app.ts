@@ -946,7 +946,7 @@ const clipStillController=createClipStillController();
 const clipDescriptions=new Map<string,ClipCaptionEntry>();
 function captionFor(card:ClipCard|undefined){
  if(!card?.manifest)return undefined;
- return chooseClipDescription(card,clipDescriptions.get(cardCaptionKey(card)),clipCaptions.recognitions());
+ return chooseClipDescription(card,clipDescriptions.get(cardCaptionKey(card)),[...clipCaptions.recognitions(),...(sourceHub?.recognitions()??[])]);
 }
 const pendingSpeechCaptions=new Map<string,{source:TranscriptSource;focus?:ClipFocus}>();
 const clipReader=createClipEnrichmentReader((id,signal)=>clips.audioInput(id,signal),id=>clips.list().find(c=>c.clipId===id)?.signature);
@@ -1350,7 +1350,7 @@ type AdditionalSource={member:string;sourceKey:string;generation:number};
 let extraCaptureSource:AdditionalSource|undefined,extraExportConsentSource:AdditionalSource|undefined;
 function additionalCurrent(){return !!extraCaptureSource&&!!publisherControl?.mayPublish(extraCaptureSource,'',true)&&!!sourceHub&&role==='viewer'&&roomProfile===CHAT_ROOM_PROFILE}
 const extraSpeechReadiness=createSourceSpeechReadiness<TranscriptSource>({
- wanted:()=>!!config.commentary?.available&&!!$<HTMLInputElement>('publisher-caption-opt-in')?.checked,
+ wanted:()=>!!$<HTMLInputElement>('publisher-caption-opt-in')?.checked,
  current:source=>additionalCurrent()&&source===extraSpeechSource,
  supported:localTranscriberSupported,prepared:localTranscriberPrepared,
  prepare:(signal,onProgress)=>prepareLocalTranscriber({signal,onProgress}),
@@ -1365,6 +1365,7 @@ function startExtraEnrichment(source:AdditionalSource){
  extraAiRequests.attach({url:config.commentary?.url||'/api/commentary',token:credential,intervalMs:30000,maxRequests:80,scope:roomId+':'+source.sourceKey,current});
  extraCaptionController.attach({roomId,sourceKey:source.sourceKey,privateKey:identity.privateKey,available:!!config.commentary?.available,current,card:id=>sourceHub?.list().find(c=>c.clipId===id),read:extraReader.read,
   request:(body,signal,purpose,valid,options)=>extraAiRequests.request({...body as object,publisher:{generation:source.generation,peerId:peer}},signal,purpose,valid,options),
+  publishRecognition:(card,proof,valid)=>sourceHub?.publishRecognition(source,card,proof,valid)??false,
   publish:async(card,result,proofs,valid)=>{const entry=await sourceHub!.publishCaption(source,card,result,proofs,valid);if(entry&&valid()&&config.publisherCaptionIndex===1){const pending=extraPostCommits.get(card.clipId);void (async()=>{try{if(pending)await pending;if(!valid())return;if(!publisherControl)throw Error('Publisher unavailable');await publisherControl.commitCaption(source,card,entry,valid);await sourceHub?.refreshCommitted()}catch{if(valid()){const el=$('publisher-caption-status');if(el)el.textContent='Description added; availability for later joiners could not be confirmed.'}}})()}return entry},status:text=>{const el=$('publisher-caption-status');if(el)el.textContent=text}});
  extraCaptionController.enable($<HTMLInputElement>('publisher-caption-opt-in').checked);
 }
