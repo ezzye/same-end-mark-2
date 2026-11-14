@@ -168,9 +168,9 @@ export function createSelectedChatShare(options: {
       status.textContent = "Prepare the share again.";
       return;
     }
-    const text = prepared, run = ++generation, room = preparedRoom, availability = preparedAvailability, at = preparedAt;
+    const text = prepared, run = ++generation, room = preparedRoom, availability = preparedAvailability;
     const current = () => run === generation && selected === e && options.current(e) &&
-      options.roomId() === room && options.availability?.(e) === availability && Date.now() - at <= 30000;
+      options.roomId() === room && options.availability?.(e) === availability;
     prepared = "";
     native.hidden = true;
     try {
