@@ -128,7 +128,7 @@ test('removing an excerpt preserves discovery order and the surviving card and m
 test('media follow retains reader intent while prepend compensation preserves its document anchor',()=>{
  const f=viewFixture(),m=createRoomTimeline(),viewport=new EventTarget(),panelClasses=new Set(),panel={following:false,contains:()=>false,classList:{contains(name){return name==='media-following'?panel.following:panelClasses.has(name)},toggle(name,enabled){if(enabled)panelClasses.add(name);else panelClasses.delete(name)}}};let growth=0;
  viewport.innerHeight=600;viewport.scrollY=0;viewport.getComputedStyle=()=>({overflowY:'visible'});viewport.scrollBy=(options,delta)=>{viewport.scrollY+=typeof options==='object'?(options.top??0):(delta??0)};
- document.defaultView=viewport;document.body={};document.documentElement={};f.container.ownerDocument=document;f.container.closest=()=>panel;f.container.getBoundingClientRect=()=>({top:-viewport.scrollY,bottom:580+growth-viewport.scrollY,height:580+growth});
+ document.defaultView=viewport;document.body={};document.documentElement={};document.getElementById=()=>null;f.container.ownerDocument=document;f.container.closest=()=>panel;f.container.getBoundingClientRect=()=>({top:-viewport.scrollY,bottom:580+growth-viewport.scrollY,height:580+growth});
  const view=createTimelineView(f.container,f.announcement,f.latest,()=>f.status,()=>{}),a=transcript('a',0,1000),b=transcript('b',1000,2000),c=transcript('c',13000,14000);m.addTranscript(a);view.render(m.reconcile([],[],[a]));
  const passage=f.container.children[0];passage.getBoundingClientRect=()=>{const top=f.container.children.indexOf(passage)*40-viewport.scrollY;return {top,bottom:top+40,height:40}};const initialTop=passage.getBoundingClientRect().top;
  const body=passage.children[1],append=body.append.bind(body);body.append=(...nodes)=>{growth+=100;append(...nodes)};
@@ -158,7 +158,7 @@ test('director counts only signed transcript words and verifies the live decoded
 test('wheel after focused composer anchors reading card until input resumes',()=>{
  let y=0;const listeners={};globalThis.document={activeElement:null,body:{},documentElement:{},createElement:tag=>new Node(tag)};
  const viewport={innerHeight:844,get scrollY(){return y},scrollBy(options,delta){y+=typeof options==='object'?(options.top??0):(delta??0)},getComputedStyle:()=>({overflowY:'visible'}),addEventListener(type,fn){(listeners[type]??=[]).push(fn)}};
- const container=new Node('ol');container.ownerDocument={defaultView:viewport,body:document.body,documentElement:document.documentElement,get activeElement(){return document.activeElement}};container.closest=()=>null;container.getBoundingClientRect=()=>({top:-y,bottom:1200-y,height:1200});
+ const container=new Node('ol');container.ownerDocument={defaultView:viewport,body:document.body,documentElement:document.documentElement,getElementById:()=>null,get activeElement(){return document.activeElement}};container.closest=()=>null;container.getBoundingClientRect=()=>({top:-y,bottom:1200-y,height:1200});
  const composer=new Node('textarea');composer.getBoundingClientRect=()=>({top:500+(container.children.length-1)*120-y,bottom:540+(container.children.length-1)*120-y,height:40});document.activeElement=composer;composer.parent=new Node();
  const view=createTimelineView(container,new Node(),new Node('button'),()=>({available:0,local:false,busy:false}),()=>{});
  const a={key:'a',type:'text',value:text('a')},b={key:'b',type:'text',value:text('b')},c={key:'c',type:'text',value:text('c')};view.render([a]);
