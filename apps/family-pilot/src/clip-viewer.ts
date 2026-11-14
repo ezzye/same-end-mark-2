@@ -42,6 +42,8 @@ export function createClipViewer(ctx:Context){
  let current:{id:string;signature:string;asset:string;origin:'auto'|'manual';replay?:ReplayCue;presentation?:ReplayCue;url:string;played:boolean;programmeToken?:number;expires:number;timer:ReturnType<typeof setTimeout>;handlers:Array<[string,EventListener]>;promote:()=>void;canPromote:()=>boolean;deliver?:()=>void}|undefined;
  let replayConsumed=new Map<string,number>(), consumed=new Set<string>(), seen=new Set<string>(), failed=new Map<string,number>(), reservations:{at:number;bytes:number}[]=[];
  let lastTransfer='',progressTransfer='',newestAutomatic=-Infinity;
+ // Keep the selected file identity after the player releases its object URL.
+ const lastPlayed=new Map<string,{parentSignature:string;manifest:string}>();
  const positions=new Map<string,{signature:string;time:number}>(),preparationRetry=new Map<string,number>();
  let preparationRetryTimer:ReturnType<typeof setTimeout>|undefined,lastPreparationDeferralReason:string|undefined;
  function schedulePreparationRetry(){
@@ -293,7 +295,13 @@ export function createClipViewer(ctx:Context){
    const owned=()=>current?.url===url&&(ctx.clickOnly?stamp===epoch&&!!ctx.localPlaybackCurrent?.()&&!!card(c.clipId):valid(stamp,c.clipId))&&JSON.stringify(card(c.clipId))===signature;
    // A mounted source may still be waiting for its first decoder or Play.
    // Only an already-started selection may remain paused through reconnect.
-   const markPlayed=()=>{if(current?.url===url&&owned())current.played=true};
+   const markPlayed=()=>{
+    if(current?.url!==url||!owned()||current.played)return;
+    current.played=true;
+    lastPlayed.delete(c.clipId);
+    lastPlayed.set(c.clipId,{parentSignature:c.signature,manifest:assetIdentity});
+    if(lastPlayed.size>128)lastPlayed.delete(lastPlayed.keys().next().value!);
+   };
    on('playing',()=>{if(video.currentSrc===url&&!video.paused)markPlayed()});
    on('ended',()=>{
     if(!owned()||!video.ended)return;
@@ -353,8 +361,14 @@ export function createClipViewer(ctx:Context){
   void Promise.resolve(play).then(()=>{if(current===owned&&stamp===epoch&&attempt===playAttempt){say('Playing clip.');notify()}},()=>{if(current===owned&&stamp===epoch&&attempt===playAttempt){paused=true;blocked=true;say('Playback needs your permission. Press Play this clip to try again.');notify()}});
  }
  return {
-  start(selected:Mode){focusManaged=false;focusKey=undefined;lastEndedFocusKey=undefined;completedFocus.clear();departedFocus.clear();manualHold=false;invalidate();newestAutomatic=-Infinity;enabled=true;mode=selected;suspended=false;paused=false;blocked=false;userPaused=false;seen=new Set();consumed=new Set();replayConsumed.clear();failed.clear();say(ctx.prepareOnly?'Preparing posts automatically. Choose Play to watch.':selected==='highlights'?'Watching the latest highlights automatically.':'Pictures are on; choose clips in the timeline.');observe();notify()},
-  stop(){if(preparationRetryTimer!==undefined)clearTimeout(preparationRetryTimer);preparationRetryTimer=undefined;preparationRetry.clear();lastPreparationDeferralReason=undefined;ctx.discardResume?.();focusManaged=false;focusKey=undefined;lastEndedFocusKey=undefined;completedFocus.clear();departedFocus.clear();manualHold=false;invalidate();enabled=false;suspended=false;held=false;preservingAudioHold=false;paused=false;blocked=false;userPaused=true;seen.clear();consumed.clear();replayConsumed.clear();failed.clear();say('Automatic viewing is off.');notify()},
+  selectedVideoManifest(postId:string){
+   if(current?.id===postId)return current.asset;
+   const last=lastPlayed.get(postId),parent=card(postId);
+   if(last&&parent&&parent.signature===last.parentSignature)return last.manifest;
+   if(ready?.card.clipId===postId)return ready.request.transfer?.manifest.sha256??ready.card.manifest.sha256;
+  },
+  start(selected:Mode){lastPlayed.clear();focusManaged=false;focusKey=undefined;lastEndedFocusKey=undefined;completedFocus.clear();departedFocus.clear();manualHold=false;invalidate();newestAutomatic=-Infinity;enabled=true;mode=selected;suspended=false;paused=false;blocked=false;userPaused=false;seen=new Set();consumed=new Set();replayConsumed.clear();failed.clear();say(ctx.prepareOnly?'Preparing posts automatically. Choose Play to watch.':selected==='highlights'?'Watching the latest highlights automatically.':'Pictures are on; choose clips in the timeline.');observe();notify()},
+  stop(){lastPlayed.clear();if(preparationRetryTimer!==undefined)clearTimeout(preparationRetryTimer);preparationRetryTimer=undefined;preparationRetry.clear();lastPreparationDeferralReason=undefined;ctx.discardResume?.();focusManaged=false;focusKey=undefined;lastEndedFocusKey=undefined;completedFocus.clear();departedFocus.clear();manualHold=false;invalidate();enabled=false;suspended=false;held=false;preservingAudioHold=false;paused=false;blocked=false;userPaused=true;seen.clear();consumed.clear();replayConsumed.clear();failed.clear();say('Automatic viewing is off.');notify()},
   suspend(){
    const pausedPlayback=current?.played&&video.paused&&!video.ended&&!video.error;
    if(ctx.clickOnly&&current?.canPromote()&&(ctx.canContinueLocal?.()||pausedPlayback)){suspended=true;clearReady();if(active){markClipReconnect(active.abort.signal);active.abort.abort()}pending=undefined;deferredAuto=undefined;if(budgetTimer)clearTimeout(budgetTimer);budgetTimer=undefined;notify();return}

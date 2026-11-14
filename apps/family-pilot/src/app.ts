@@ -2592,6 +2592,17 @@ const selectedRepresentations=createSelectedRepresentations({
  sourceAllowed:card=>{const source=sourceHub?.sourceFor(card.clipId);return !!source&&source.sourceKey===card.sourceKey&&sourceHub?.list().includes(card)===true},
  audio:id=>allAudio().find(asset=>asset.clipId===id),images:allImages,
  videoAvailable:id=>sourceClip(id)?!!sourceHub&&(sourceHub.has(id)||sourceHub.available(id)>0):clips.has(id)||clips.available(id)>0,
+ smallVideo:parent=>{
+  const owner=clipOwner(parent.clipId);
+  if(owner?.card!==parent)return;
+  const envelope=owner.kind==='source'?sourceHub?.rendition(parent.clipId):clips.rendition(parent.clipId);
+  if(envelope&&clipAssetOwner(envelope.child.clipId)?.card===parent)return envelope;
+ },
+ smallVideoLocal:id=>{
+  const owner=clipAssetOwner(id);
+  return owner?.kind==='source'?!!sourceHub?.has(id):owner?.kind==='primary'&&clips.has(id);
+ },
+ readSmallVideo:downloadVerifiedLocalVideo,
  audioAvailable:id=>audioHas(id)||audioAvailable(id)>0,
  imageAvailable:id=>imageHas(id)||imageAvailable(id)>0,
  readVideo:async(id,signal)=>{const result=await (sourceClip(id)?sourceHub!.audioInput(id,signal):clips.audioInput(id,signal));return result.parts},
@@ -2606,6 +2617,9 @@ selectedMediaShare=createSelectedMediaShare({
  caption:card=>{const e=captionFor(card);return e?{text:e.text,ai:!isRecognition(e),recognition:isRecognition(e)}:undefined},
  link:(id,signal,parent)=>makeDirectRoomLink(id,signal,clipShareReference(parent)),
 });
-timelineView.setShareClip((card,kind,imageId)=>selectedMediaShare?.open(card,kind,imageId));
+timelineView.setShareClip((card,kind,imageId)=>{
+ const manifest=kind==='video'||kind===undefined?viewer.selectedVideoManifest(card.clipId):undefined;
+ selectedMediaShare?.open(card,kind,imageId,manifest);
+});
 $<HTMLInputElement>('publisher-export-opt-in').onchange=()=>{const box=$<HTMLInputElement>('publisher-export-opt-in');if(box.checked){const source=publisherControl?.self();if(!source||!publisherControl?.mayPublish(source,'',true)){box.checked=false;message('Screen-sharing permission is needed before enabling outside sharing.',true)}else extraExportConsentSource=source;selectedMediaShare?.authorityChanged();return}extraExportConsentSource=undefined;selectedMediaShare?.authorityChanged();const generation=session;void(async()=>{for(let n=0;n<4&&generation===session&&!$<HTMLInputElement>('publisher-export-opt-in').checked;n++){if(await sourceHub?.revokeLocalExports())return;await new Promise(resolve=>setTimeout(resolve,500))}})()};
 $<HTMLInputElement>('clip-export-opt-in').onchange=()=>{if($<HTMLInputElement>('clip-export-opt-in').checked)return;const generation=session;void(async()=>{for(let n=0;n<4&&generation===session&&!$<HTMLInputElement>('clip-export-opt-in').checked;n++){if(await exportPermissions.revokeAll())return;await new Promise(resolve=>setTimeout(resolve,500))}})()};

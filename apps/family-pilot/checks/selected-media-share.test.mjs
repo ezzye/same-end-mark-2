@@ -6,7 +6,7 @@ import Module from 'node:module';
 const {outputFiles}=await build({entryPoints:['src/selected-media-share.ts'],bundle:true,platform:'node',format:'cjs',write:false});
 const mod=new Module(process.cwd()+'/selected-share-test.cjs');mod.filename=process.cwd()+'/selected-share-test.cjs';mod._compile(outputFiles[0].text,mod.filename);
 const {createSelectedMediaShare}=mod.exports;
-class Element {constructor(tag){this.tag=tag;this.children=[];this.listeners={};this.hidden=false;this.value='';this.textContent='';this.open=false;this.style={};this.dataset={}}append(...nodes){this.children.push(...nodes)}replaceChildren(...nodes){this.children=[...nodes]}insertBefore(node,before){this.children.splice(this.children.indexOf(before),0,node)}setAttribute(){}removeAttribute(){}addEventListener(type,fn){(this.listeners[type]??=[]).push(fn)}dispatch(type){for(const fn of this.listeners[type]||[])fn()}dispatchEvent(event){this.dispatch(event.type)}showModal(){this.open=true}close(){this.open=false;this.dispatch('close')}focus(){}pause(){}play(){this.playCalls=(this.playCalls||0)+1;return Promise.resolve()}click(){this.onclick?.()}}
+class Element {constructor(tag){this.tag=tag;this.children=[];this.listeners={};this.hidden=false;this.value='';this.textContent='';this.open=false;this.style={};this.dataset={};this.isConnected=true}append(...nodes){this.children.push(...nodes)}replaceChildren(...nodes){this.children=[...nodes]}insertBefore(node,before){this.children.splice(this.children.indexOf(before),0,node)}setAttribute(){}removeAttribute(){}addEventListener(type,fn){(this.listeners[type]??=[]).push(fn)}dispatch(type){for(const fn of this.listeners[type]||[])fn()}dispatchEvent(event){this.dispatch(event.type)}showModal(){this.open=true}close(){this.open=false;this.dispatch('close')}focus(){document.activeElement=this}pause(){}play(){this.playCalls=(this.playCalls||0)+1;return Promise.resolve()}click(){this.onclick?.()}}
 let active=[];afterEach(()=>{for(const ui of active)ui.close();active=[]});
 const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
 function fixture(read,initialAllowed=true,onRequest=()=>{},onLink=()=>{}){const body=new Element('body');globalThis.document={body,createElement:t=>new Element(t)};let copied='',shared=0,allowed=initialAllowed;Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:async t=>{copied=t}},share:async()=>{shared++},canShare:()=>true}});const card={roomId:'AAAAAAAAAAAAAAAAAAAAAA',sourceKey:'source',clipId:'clip',durationMs:1000,caption:'My view',manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000};const rep={kind:'video',id:card.clipId,parent:card,binding:{sourceKey:'source',postId:'clip',sha256:'hash'},expiresAtMs:card.expiresAtMs,label:'Video excerpt',mime:'video/mp4',filename:'same-end-clip.mp4',durationMs:card.durationMs};const ui=createSelectedMediaShare({list:()=>[rep],current:c=>c===rep,authorized:()=>allowed,request:()=>{onRequest(()=>{allowed=true});return true},read,link:async(...args)=>{onLink(...args);return directLink}});active.push(ui);ui.open(card);const dialog=body.children[0],button=t=>dialog.children.find(x=>x.tag==='button'&&x.textContent===t);return {ui,card,dialog,button,setAllowed:v=>allowed=v,getCopied:()=>copied,getShared:()=>shared}}
@@ -26,8 +26,25 @@ function multiFixture(){
  const allowed=new Set(choices.map(r=>r.kind)),calls=[];let shared;
  Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:async()=>{}},canShare:()=>true,share:async data=>{shared=data}}});
  const ui=createSelectedMediaShare({list:()=>choices,current:r=>choices.includes(r),authorized:r=>allowed.has(r.kind),request:()=>false,read:async r=>{calls.push(r.kind);return [Uint8Array.of(r.byte)]},link:async()=>directLink});active.push(ui);
- return {ui,card,choices,allowed,calls,getShared:()=>shared,open(kind){ui.open(card,kind);const dialog=body.children[0];return {dialog,button:t=>dialog.children.find(x=>x.tag==='button'&&x.textContent===t),select:dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='select').children[0]}}};
+ return {ui,card,choices,allowed,calls,getShared:()=>shared,open(kind,manifest){ui.open(card,kind,undefined,manifest);const dialog=body.children[0];return {dialog,button:t=>dialog.children.find(x=>x.tag==='button'&&x.textContent===t),select:dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='select').children[0]}}};
 }
+test('video share uses the displayed version, and asks for a new choice if that version disappeared',async()=>{
+ const f=multiFixture(),original=f.choices[0];
+ const small={...original,id:'child',label:'Smaller video excerpt',filename:'smaller.mp4',asset:{},byte:9,
+  binding:{...original.binding,postId:f.card.clipId,sha256:'child-hash'}};
+ f.choices.push(small);
+ let v=f.open('video','child-hash');
+ assert.equal(f.choices[Number(v.select.value)],small);
+ assert.ok(v.dialog.children.some(e=>e.textContent.includes('Anyone with the included room link can join')));
+ v.button('Prepare selected media').click();await tick();v.button('Share file').click();await tick();
+ const file=f.getShared().files[0];assert.equal(file.name,'smaller.mp4');
+ assert.deepEqual([...new Uint8Array(await file.arrayBuffer())],[9]);
+ f.ui.close();v=f.open('video',original.binding.sha256);assert.equal(f.choices[Number(v.select.value)],original);
+ f.ui.close();v=f.open('video');assert.equal(f.choices[Number(v.select.value)],small);
+ f.ui.close();f.choices.pop();v=f.open('video','child-hash');
+ assert.equal(v.select.value,'');assert.equal(v.button('Prepare selected media').disabled,true);
+ assert.deepEqual(f.calls,['video']);
+});
 for(const kind of ['audio','image'])test(`${kind} selects and hands off only its own file and permission`,async()=>{const f=multiFixture(),v=f.open(kind);assert.equal(f.choices[Number(v.select.value)].kind,kind);v.button('Prepare selected media').click();await tick();assert.deepEqual(f.calls,[kind]);assert.equal(v.button('Play muted preview').hidden,true);if(kind==='audio')assert.match(v.dialog.children.find(x=>x.tag==='p'&&x.textContent.includes('not qualified')).textContent,/not qualified/);v.button('Share file').click();await tick();const data=f.getShared(),rep=f.choices.find(r=>r.kind===kind);assert.equal(data.files[0].type,rep.mime);assert.equal(data.files[0].name,rep.filename);assert.deepEqual([...new Uint8Array(await data.files[0].arrayBuffer())],[rep.byte]);assert.match(data.text,new RegExp(`^My view\\n\\n${kind==='audio'?'Audio':'Image'} from the sharer` ));assert.match(data.text,/&share=/)});
 for(const kind of ['video','audio','image'])test(`${kind} denies and revokes only the selected representation`,async()=>{const f=multiFixture(),v=f.open(kind);f.allowed.delete(kind);v.button('Prepare selected media').click();await tick();assert.equal(f.calls.length,0);assert.equal(v.button('Share file').hidden,true);f.allowed.add(kind);v.button('Prepare selected media').click();await tick();assert.equal(v.button('Share file').hidden,false);f.allowed.delete(kind);f.ui.authorityChanged();assert.equal(v.button('Share file').hidden,true);assert.equal(v.dialog.children.find(x=>Object.hasOwn(x.dataset,'shareCaption')).hidden,true)});
 for(const kind of ['video','audio','image'])test(`${kind} expiry clears the preview and full caption before handoff`,async()=>{const f=multiFixture(),v=f.open(kind);v.button('Prepare selected media').click();await tick();f.choices.find(r=>r.kind===kind).expiresAtMs=Date.now()-1;f.ui.authorityChanged();assert.equal(v.button('Share file').hidden,true);assert.equal(v.dialog.children.find(x=>Object.hasOwn(x.dataset,'shareCaption')).hidden,true);assert.equal(f.getShared(),undefined)});
@@ -189,4 +206,13 @@ test('native capability is checked for the selected file and the prepared room c
  assert.equal(f.button('Download media').hidden, false);
  assert.equal(f.button('Copy caption').hidden, false);
  assert(f.dialog.children.some(e => e.textContent.includes('Attach the downloaded file')));
+});
+
+
+test('media and text share dialogs focus their heading and restore the invoking control',async()=>{
+ const body=new Element('body'),trigger=new Element('button');globalThis.document={body,activeElement:trigger,createElement:t=>new Element(t)};
+ const card={roomId:'room',sourceKey:'source',clipId:'clip',manifest:{sha256:'hash'},caption:'',expiresAtMs:Date.now()+60000};
+ const ui=createSelectedMediaShare({list:()=>[],current:()=>true,authorized:()=>true,request:()=>false,read:async()=>[],link:async()=>directLink});active.push(ui);ui.open(card,'video');
+ let dialog=body.children[0],heading=dialog.children.find(x=>x.tag==='h2'),input=dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea').children[0];assert.equal(document.activeElement,heading);assert.equal(heading.tabIndex,-1);assert.equal(heading.autofocus,true);assert.notEqual(document.activeElement,input);ui.close();assert.equal(document.activeElement,trigger);
+ const bundle=await build({entryPoints:['src/selected-chat-share.ts'],bundle:true,platform:'node',format:'cjs',write:false});const mod=new Module(process.cwd()+'/chat-focus-test.cjs');mod.filename=process.cwd()+'/chat-focus-test.cjs';mod._compile(bundle.outputFiles[0].text,mod.filename);const chat=mod.exports.createSelectedChatShare({current:()=>true,link:async()=>directLink,roomId:()=> 'room'});chat.open({id:'post',own:true,text:'Hello'});dialog=body.children[1];heading=dialog.children.find(x=>x.tag==='h2');input=dialog.children.find(x=>x.tag==='label').children[0];assert.equal(document.activeElement,heading);assert.equal(heading.tabIndex,-1);assert.equal(heading.autofocus,true);assert.notEqual(document.activeElement,input);chat.close();assert.equal(document.activeElement,trigger);
 });

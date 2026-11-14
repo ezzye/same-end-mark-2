@@ -14,6 +14,8 @@ export function createSelectedChatShare(options: {
   dialog.className = "selected-share";
   const title = document.createElement("h2");
   title.textContent = "Share your post";
+  title.tabIndex = -1;
+  title.autofocus = true;
   title.id = "selected-chat-share-title";
   dialog.setAttribute("aria-labelledby", title.id);
   const note = document.createElement("p");
@@ -53,8 +55,12 @@ export function createSelectedChatShare(options: {
     if (selected) drafts.set(selected.id, input.value);
   };
   input.addEventListener("input", update);
+  let returnFocus: HTMLElement | null = null;
   close.onclick = () => dialog.close();
   dialog.addEventListener("close", () => {
+    const previous = returnFocus;
+    returnFocus = null;
+    if (previous?.isConnected && document.activeElement !== previous) previous.focus();
     generation++;
     selected = undefined;
     fullCaption.textContent = "";
@@ -215,8 +221,11 @@ export function createSelectedChatShare(options: {
         ? "This is a reply. Add your own context; the other post is not included."
         : "";
       update();
-      if (!dialog.open) dialog.showModal();
-      input.focus();
+      if (!dialog.open) {
+        returnFocus = document.activeElement as HTMLElement | null;
+        dialog.showModal();
+      }
+      title.focus();
     },
     close() {
       if (dialog.open) dialog.close();

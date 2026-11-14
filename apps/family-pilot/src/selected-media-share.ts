@@ -26,11 +26,13 @@ export function createSelectedMediaShare(options: {
   dialog.className = "selected-share";
   const title = document.createElement("h2");
   title.textContent = "Share selected media";
+  title.tabIndex = -1;
+  title.autofocus = true;
   title.id = "selected-media-share-title";
   dialog.setAttribute("aria-labelledby", title.id);
   const note = document.createElement("p");
   note.textContent =
-    "Choose a representation from this post. The source author controls outward sharing. A handoff does not mean it was posted.";
+    "Choose what to share from this post. The source author controls media sharing. Anyone with the included room link can join while it is valid.";
   const selectionLabel = document.createElement("label");
   selectionLabel.textContent = "Media";
   const selection = document.createElement("select");
@@ -211,8 +213,12 @@ export function createSelectedMediaShare(options: {
     input.value = fullOriginal;
     input.dispatchEvent(new Event("input"));
   };
+  let returnFocus: HTMLElement | null = null;
   close.onclick = () => dialog.close();
   dialog.addEventListener("close", () => {
+    const previous = returnFocus;
+    returnFocus = null;
+    if (previous?.isConnected && document.activeElement !== previous) previous.focus();
     run++;
     abort?.abort();
     abort = undefined;
@@ -443,7 +449,7 @@ export function createSelectedMediaShare(options: {
       : selected.kind === "audio"
         ? "Audio can be downloaded or shared generally; it is not qualified as an X attachment."
         : selected.kind === "video"
-          ? "This is the selected video excerpt."
+          ? selected.asset ? "The smaller video is available on this device." : "This is the selected video excerpt."
           : "This is the selected JPEG image.";
     prepare.disabled = !selected;
     status.textContent = "";
@@ -454,7 +460,7 @@ export function createSelectedMediaShare(options: {
   });
   clear();
   return {
-    open(card: ClipCard, preferred?: ExportKind, preferredImageId?: string) {
+    open(card: ClipCard, preferred?: ExportKind, preferredImageId?: string, videoManifest?: string) {
       if (draftRoom !== card.roomId) {
         drafts.clear();
         draftRoom = card.roomId;
@@ -476,17 +482,18 @@ export function createSelectedMediaShare(options: {
           return option;
         }),
       );
-      const chosen = choices.findIndex(
-        (rep) =>
-          rep.kind === preferred &&
-          (rep.kind !== "image" ||
-            !preferredImageId ||
-            rep.id === preferredImageId),
-      );
+      let chosen: number;
+      if (videoManifest) {
+        chosen = choices.findIndex(rep => rep.kind === "video" && rep.binding.sha256 === videoManifest);
+      } else {
+        chosen = choices.findIndex(rep => rep.kind === "video" && !!rep.asset && (!preferred || preferred === "video"));
+        if (chosen < 0) chosen = choices.findIndex(rep => rep.kind === preferred &&
+          (preferred !== "image" || !preferredImageId || rep.id === preferredImageId));
+      }
       selection.value =
         chosen >= 0
           ? String(chosen)
-          : preferred
+          : preferred || videoManifest
             ? ""
             : choices.length
               ? "0"
@@ -528,8 +535,11 @@ export function createSelectedMediaShare(options: {
       sourceAuthor = options.author?.(card) || "the room sharer";
       choose();
       update();
-      if (!dialog.open) dialog.showModal();
-      input.focus();
+      if (!dialog.open) {
+        returnFocus = document.activeElement as HTMLElement | null;
+        dialog.showModal();
+      }
+      title.focus();
     },
     authorityChanged() {
       if (pendingAuthority && !valid(pendingAuthority.rep))
