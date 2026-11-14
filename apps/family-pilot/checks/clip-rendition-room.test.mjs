@@ -2,9 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash,webcrypto} from 'node:crypto';
 import {build} from 'esbuild';
+import 'fake-indexeddb/auto';
 Object.defineProperty(globalThis,'crypto',{configurable:true,value:webcrypto});
-const built=await build({stdin:{contents:`export {createClipRoom} from './src/clip-room';export {createSourceIdentity} from './src/authority';export {buildObjectInfo} from './src/object-integrity';export {markClipResumableError} from './src/audio-safety-cancellation';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
-const {createClipRoom,createSourceIdentity,buildObjectInfo,markClipResumableError}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
+const built=await build({stdin:{contents:`export {createClipRoom} from './src/clip-room';export {openSocialFeedDisk} from './src/social-feed-disk';export {createSourceIdentity} from './src/authority';export {buildObjectInfo} from './src/object-integrity';export {markClipResumableError} from './src/audio-safety-cancellation';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
+const {createClipRoom,openSocialFeedDisk,createSourceIdentity,buildObjectInfo,markClipResumableError}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 const digest=(name,b)=>createHash(name).update(b).digest('hex');
 function engine(source){const cache=new Map();return {cache,async put(input){const {bytes,...rest}=input,copy=bytes.slice(),info=await buildObjectInfo(copy),d={...rest,lengthBytes:copy.length,infoHash:digest('sha1',info.info),sha256:digest('sha256',copy)};cache.set(d.infoHash,copy);return d},has:id=>cache.has(id),drop:id=>cache.delete(id),async fetch(d,_peers,_signal,_progress,lease){const bytes=source?.cache.get(d.infoHash);if(!bytes)throw Error('missing source');lease?.put(0,bytes);cache.set(d.infoHash,bytes.slice());return bytes.slice()}}}
 const item=(kind,sequence,bytes)=>({kind,track:'muxed',sequence,mediaStartMs:0,durationMs:sequence?2000:0,mime:'video/mp4; codecs="avc1.42E01E"',codecConfigId:'test',bytes});
@@ -57,6 +58,29 @@ test('original resumable progress remains selected after the smaller child appea
   assert.equal(receiver.representation(f.parent.clipId,true).clipId,f.parent.clipId);receiver.retainResumeFor(envelope.child.clipId);assert(receiver.canResume(f.parent.clipId));
   await receiver.download(f.parent.clipId,new AbortController().signal);assert.equal(receiver.has(f.parent.clipId),true);
  }finally{receiver.clear();f.host.clear()}
+});
+
+test('reopening chooses the offered video with less left to download when the original is nearly saved',async()=>{
+ const f=await fixture(), receiver=createClipRoom();
+ const envelope=await f.host.publishRendition(f.parent,items(200),2000,new AbortController().signal),child=envelope.child;
+ const store=await openSocialFeedDisk('room',f.identity.publicKey);
+ try{
+  await store.savePost({version:'same-end-local-post/1',parent:f.parent,rendition:envelope,stills:[],captureSession:null,sourceOrder:null,eventTime:null,receivedAtMs:Date.now()});
+  const manifestBytes=f.hostEngine.cache.get(f.parent.manifest.infoHash);
+  const manifest=JSON.parse(new TextDecoder().decode(manifestBytes));
+  // The manifest and media were committed before the first page closed. Only init is missing.
+  for(const descriptor of [f.parent.manifest,manifest.objects[1]]){
+   await store.savePiece(f.parent.clipId,JSON.stringify(f.parent),descriptor,0,f.hostEngine.cache.get(descriptor.infoHash),f.parent.expiresAtMs);
+  }
+  store.close();
+  receiver.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:engine(f.hostEngine),current:()=>true,peers:()=>['host'],send:()=>true,canForward:()=>false,changed(){}});
+  await receiver.enableStorage();hello(receiver,'host');
+  receiver.receive('host',JSON.stringify({type:'clip-rendition-have',clipIds:[child.clipId]}));
+  assert.equal(receiver.representation(f.parent.clipId,true)?.clipId,child.clipId,'only the smaller version is offered');
+  receiver.receive('host',JSON.stringify({type:'clip-have',clipIds:[f.parent.clipId]}));
+  assert.equal(receiver.representation(f.parent.clipId,true)?.clipId,f.parent.clipId,'two bytes of init cost less than a new smaller video');
+  assert.equal(receiver.hasPlayable(f.parent.clipId),false,'partial copies are never announced as playable');
+ }finally{store.close();await receiver.deleteStorage('room',f.identity.publicKey);receiver.clear();f.host.clear()}
 });
 
 test('optional child is evicted before a visible parent and expires with its parent',async()=>{

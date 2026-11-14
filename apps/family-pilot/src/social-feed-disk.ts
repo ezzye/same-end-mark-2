@@ -23,6 +23,7 @@ import {
 } from "./clip-caption-room";
 import type {ClipAudioProof} from './clip-caption-contract';
 import type { ObjectDescriptor } from "./contracts";
+import { validateDescriptor } from "./authority";
 
 // This is a local observation of signed material, not an authority grant.
 export type SocialPostRecord = {
@@ -382,6 +383,72 @@ export async function openSocialFeedDisk(room: string, key: string) {
       throw e;
     }
   }
+  // Read one room's committed rows on reopen. These byte counts only guide
+  // rendition selection. Fetch still checks every reused piece against fresh metadata.
+  type Estimate = {identity: string; bytes: number; expiries: {until: number; bytes: number}[]};
+  const savedProgress = new Map<string, Estimate>();
+  const pieceRange = (id: string) => IDBKeyRange.bound([ns, id], [ns, id + "\u0000"], false, true);
+  async function restorePieceEstimates(posts: SocialPostRecord[]) {
+    ensure();
+    savedProgress.clear();
+    const accepted = new Map<string, {identity: string; limit: number; manifest: string}>();
+    for (const {parent, rendition} of posts) {
+      accepted.set(parent.clipId, {identity: JSON.stringify(parent), limit: parent.totalBytes + parent.manifest.lengthBytes, manifest: JSON.stringify(parent.manifest)});
+      if (!rendition) continue;
+      const child = rendition.child;
+      accepted.set(child.clipId, {identity: JSON.stringify([rendition.parentSignature, child]), limit: child.totalBytes + child.manifest.lengthBytes, manifest: JSON.stringify(child.manifest)});
+    }
+    if (!accepted.size) return;
+    const tx = db.transaction(["state", "pieces"], "readonly"), end = done(tx);
+    try {
+      await state(tx.objectStore("state"), ns, epoch);
+      const range = IDBKeyRange.bound([ns], [ns + "\u0000"], false, true);
+      const cursor = tx.objectStore("pieces").openCursor(range);
+      const now = Date.now();
+      await new Promise<void>((resolve, reject) => {
+        cursor.onerror = () => reject(cursor.error || Error("Saved transfer lookup failed"));
+        cursor.onsuccess = () => {
+          const item = cursor.result;
+          if (!item) { resolve(); return; }
+          const row = item.value, card = accepted.get(row.id);
+          if (card && row.identity === card.identity && Number.isSafeInteger(row.until) && row.until > now &&
+              row.bytes instanceof Uint8Array && typeof row.descriptor === "string" && row.descriptor.length <= 4096) {
+            try {
+              const descriptor: ObjectDescriptor = JSON.parse(row.descriptor);
+              if (row.descriptor !== card.manifest) validateDescriptor(descriptor);
+              const length = Math.min(PIECE, descriptor.lengthBytes - row.index * PIECE);
+              if (descriptor.infoHash === row.hash && Number.isSafeInteger(row.index) && row.index >= 0 &&
+                  length > 0 && row.bytes.length === length) {
+                const saved = savedProgress.get(row.id) ?? {identity: card.identity, bytes: 0, expiries: []};
+                saved.bytes += length;
+                saved.expiries.push({until: row.until, bytes: length});
+                savedProgress.set(row.id, saved);
+              }
+            } catch { /* A malformed descriptor offers no estimate. */ }
+          }
+          item.continue();
+        };
+      });
+      await end;
+      for (const [id, saved] of savedProgress) {
+        if (saved.bytes > accepted.get(id)!.limit) savedProgress.delete(id);
+        else saved.expiries.sort((a, b) => b.until - a.until);
+      }
+    } catch (error) {
+      savedProgress.clear();
+      abort(tx);
+      await end.catch(() => {});
+      throw error;
+    }
+  }
+  function estimatedSavedBytes(id: string, identity: string) {
+    const saved = savedProgress.get(id);
+    if (closed || !saved || saved.identity !== identity) return 0;
+    const now = Date.now();
+    while (saved.expiries.length && saved.expiries[saved.expiries.length - 1].until <= now)
+      saved.bytes -= saved.expiries.pop()!.bytes;
+    return saved.bytes;
+  }
   async function pieces(clipId: string, identity: string) {
     ensure();
     const tx = db.transaction(["state", "pieces"], "readwrite"),
@@ -389,7 +456,7 @@ export async function openSocialFeedDisk(room: string, key: string) {
       store = tx.objectStore("pieces");
     try {
       await state(tx.objectStore("state"), ns, epoch);
-      const rows = await req(store.getAll());
+      const rows = await req(store.getAll(pieceRange(clipId)));
       const out: Piece[] = [];
       for (const row of rows) {
         if (row.ns !== ns) continue;
@@ -505,15 +572,13 @@ export async function openSocialFeedDisk(room: string, key: string) {
   }
   async function removePieces(clipId: string) {
     ensure();
+    savedProgress.delete(clipId);
     const tx = db.transaction(["state", "pieces"], "readwrite"),
       end = done(tx),
       store = tx.objectStore("pieces");
     try {
       await state(tx.objectStore("state"), ns, epoch);
-      const rows = await req(store.getAll());
-      for (const r of rows)
-        if (r.ns === ns && r.id === clipId)
-          store.delete([r.ns, r.id, r.hash, r.index]);
+      store.delete(pieceRange(clipId));
       await end;
     } catch (e) {
       abort(tx);
@@ -638,6 +703,8 @@ export async function openSocialFeedDisk(room: string, key: string) {
     pieces,
     savePiece,
     removePieces,
+    restorePieceEstimates,
+    estimatedSavedBytes,
     close() {
       closed = true;
       db.close();

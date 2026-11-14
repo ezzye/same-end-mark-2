@@ -20,6 +20,49 @@ test('restored posts retain receipt order even when compound IDs sort oppositely
 test('namespace, signature, expiry, and corrupted records are checked on restore',async()=>{const f=await fixture(),other=await fixture(),a=await open(f),b=await open(other);await a.savePost(f.record);assert.deepEqual(await b.posts(),[]);assert.throws(()=>validateSocialPost({...f.record,parent:{...f.parent,caption:'tampered'}},f.room,f.identity.publicKey));assert.throws(()=>validateSocialPost(f.record,f.room,f.identity.publicKey,f.parent.expiresAtMs));const db=await new Promise((res,rej)=>{const r=indexedDB.open('same-end-social-feed-v1');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});await new Promise((res,rej)=>{const tx=db.transaction('posts','readwrite');tx.objectStore('posts').put({ns:JSON.stringify([f.room,f.identity.publicKey]),id:f.parent.clipId,record:{...f.record,parent:{...f.parent,caption:'tampered'}}});tx.oncomplete=res;tx.onerror=()=>rej(tx.error)});assert.deepEqual(await a.posts(),[]);db.close();a.close();b.close();await deleteSocialFeedDisk(f.room,f.identity.publicKey);await deleteSocialFeedDisk(other.room,other.identity.publicKey)});
 test('committed pieces persist separately, are scoped to exact identity, expire and are fenced by deletion',async()=>{const f=await fixture(),a=await open(f),identity=JSON.stringify(f.parent),bytes=new Uint8Array(16384).fill(7);await a.savePiece(f.parent.clipId,identity,desc,0,bytes,Date.now()+30000);bytes[0]=9;const rows=await a.pieces(f.parent.clipId,identity);assert.equal(rows.length,1);assert.equal(rows[0].bytes[0],7);assert.deepEqual(await a.pieces(f.parent.clipId,'other'),[]);await assert.rejects(a.savePiece(f.parent.clipId,identity,desc,1,new Uint8Array(2),Date.now()+10000));await deleteSocialFeedDisk(f.room,f.identity.publicKey);await assert.rejects(a.savePiece(f.parent.clipId,identity,desc,0,bytes,Date.now()+30000),/changed/);a.close();const b=await open(f);assert.deepEqual(await b.pieces(f.parent.clipId,identity),[]);b.close()});
 
+test('reopen estimates discard malformed rows, ignore stale identities and expire each piece separately',async t=>{
+ const f=await fixture(),store=await open(f),identity=JSON.stringify(f.parent),start=Date.now();
+ const media={...desc,mime:'video/mp4; codecs="avc1.42E01E"'};
+ let now=start;t.mock.method(Date,'now',()=>now);
+ let db;
+ try{
+  await store.savePiece(f.parent.clipId,identity,media,0,new Uint8Array(16384),start+1000);
+  await store.savePiece(f.parent.clipId,identity,media,1,new Uint8Array(3616),start+20000);
+  await store.savePiece(f.parent.clipId,'earlier identity',{...media,infoHash:'1'.repeat(40)},0,new Uint8Array(16384),start+30000);
+  db=await new Promise((resolve,reject)=>{const request=indexedDB.open('same-end-social-feed-v1');request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error)});
+  await new Promise((resolve,reject)=>{
+   const tx=db.transaction('pieces','readwrite');
+   tx.objectStore('pieces').put({ns:JSON.stringify([f.room,f.identity.publicKey]),id:f.parent.clipId,hash:'2'.repeat(40),index:0,identity,descriptor:'invalid',bytes:new Uint8Array(16384),until:start+30000});
+   tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);
+  });
+  await store.restorePieceEstimates([f.record]);
+  assert.equal(store.estimatedSavedBytes(f.parent.clipId,identity),20000);
+  assert.equal(store.estimatedSavedBytes(f.parent.clipId,'earlier identity'),0);
+  now=start+1000;
+  assert.equal(store.estimatedSavedBytes(f.parent.clipId,identity),3616);
+  await store.removePieces(f.parent.clipId);
+  assert.equal(store.estimatedSavedBytes(f.parent.clipId,identity),0);
+ }finally{db?.close();store.close();await deleteSocialFeedDisk(f.room,f.identity.publicKey)}
+});
+
+test('an estimate cursor failure leaves the reopened post and draft usable',async t=>{
+ const f=await fixture(),store=await open(f),receiver=createClipRoom();
+ await store.savePost(f.record);await store.saveViewing({draft:'Keep this thought'});
+ store.close();
+ const native=IDBObjectStore.prototype.openCursor;
+ t.mock.method(IDBObjectStore.prototype,'openCursor',function(...args){
+  if(this.name==='pieces')throw Error('Estimate cursor unavailable');
+  return native.apply(this,args);
+ });
+ try{
+  receiver.attach({roomId:f.room,sourceKey:f.identity.publicKey,engine:{drop(){},has(){return false}},current:()=>true,peers:()=>[],send:()=>false,canForward:()=>false,changed(){}});
+  await receiver.enableStorage();
+  assert.equal(receiver.list()[0]?.clipId,f.parent.clipId);
+  assert.equal(receiver.postStorageEnabled(),true);
+  assert.equal((await receiver.viewingStore().viewing()).draft,'Keep this thought');
+ }finally{receiver.clear();await deleteSocialFeedDisk(f.room,f.identity.publicKey)}
+});
+
 test('invalid optional proof is discarded without losing valid parent text',async()=>{const f=await fixture(),a=await open(f);await a.savePost(f.record);const db=await new Promise((res,rej)=>{const r=indexedDB.open('same-end-social-feed-v1');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});await new Promise((res,rej)=>{const tx=db.transaction('posts','readwrite');tx.objectStore('posts').put({ns:JSON.stringify([f.room,f.identity.publicKey]),id:f.parent.clipId,record:{...f.record,stills:[{signature:'bad'}]}});tx.oncomplete=res;tx.onerror=()=>rej(tx.error)});const result=await a.posts();assert.equal(result.length,1);assert.equal(result[0].parent.caption,'A useful moment');assert.deepEqual(result[0].stills,[]);assert.deepEqual((await a.posts())[0].stills,[]);db.close();a.close();await deleteSocialFeedDisk(f.room,f.identity.publicKey)});
 
 test('concurrent tab snapshots merge signed representations and keep original arrival',async()=>{const f=await fixture(),a=await open(f),b=await open(f),at=f.parent.issuedAtMs,common={roomId:f.room,sourceKey:f.identity.publicKey,clipId:f.parent.clipId,manifestSha256:f.parent.manifest.sha256,issuedAtMs:at,expiresAtMs:f.parent.expiresAtMs};const still=await signClipStillCard({type:'clip-still-card',version:'semk2-clip-still/1',...common,atMs:0,width:2,height:2,imageDescriptor:{kind:'init',track:'muxed',sequence:0,mediaStartMs:0,durationMs:0,mime:'image/jpeg',codecConfigId:'semk2-still/1',lengthBytes:10,infoHash:'1'.repeat(40),sha256:'2'.repeat(64)}},f.identity.privateKey);const audio=await signClipAudioAssetCard({type:'clip-audio-asset-card',version:'semk2-audio-asset/1',...common,durationMs:1000,audioDescriptor:{kind:'init',track:'muxed',sequence:0,mediaStartMs:0,durationMs:0,mime:'audio/mp4; codecs="mp4a.40.2"',codecConfigId:'semk2-audio-asset/1',lengthBytes:10,infoHash:'3'.repeat(40),sha256:'4'.repeat(64)}},f.identity.privateKey);await Promise.all([a.savePost({...f.record,stills:[still]}),b.savePost({...f.record,receivedAtMs:at+1,audio})]);const [result]=await a.posts();assert.equal(result.receivedAtMs,f.record.receivedAtMs);assert.equal(result.stills[0].signature,still.signature);assert.equal(result.audio.signature,audio.signature);a.close();b.close();await deleteSocialFeedDisk(f.room,f.identity.publicKey)});
