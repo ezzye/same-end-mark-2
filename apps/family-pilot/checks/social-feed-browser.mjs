@@ -178,7 +178,7 @@ window.__socialDiskProof=async parent=>{
  const inspectorScript=Buffer.from(inspector.outputFiles[0].contents).toString();result.evidence.inspectorSha256=hash(inspectorScript);
  stage='local-coordinator';
  const original=await readFile('server.mjs','utf8');
- let coordinator=makeFixtureCoordinatorSource(original).replaceAll('import.meta.url',JSON.stringify(pathToFileURL(resolve('server.mjs')).href));
+ let coordinator=makeFixtureCoordinatorSource(original,{localRoomId:savedAudioOutage}).replaceAll('import.meta.url',JSON.stringify(pathToFileURL(resolve('server.mjs')).href));
  coordinator=coordinator.replace(/(from\s*['"])(\.\/[^'"]+)(['"])/g,(_m,a,p,b)=>a+pathToFileURL(resolve(p)).href+b).replace("from 'ws'","from '"+import.meta.resolve('ws')+"'");
  const coordinatorPath=report+'.coordinator.mjs';await writeFile(coordinatorPath,coordinator,{flag:'wx',mode:0o600});coordinatorFixture=coordinatorPath;
  const {createControlServer}=await import(pathToFileURL(coordinatorFixture).href);
@@ -186,7 +186,7 @@ window.__socialDiskProof=async parent=>{
  const coordinatorOptions={testMode:true,maxPeers:8,iceServers:[],commentaryGenerate:async()=>{throw Error('provider disabled')},...(savedAudioOutage?{stateFile,createSecret:coordinatorSecret}:{})};
  server=createControlServer(coordinatorOptions);
  await bounded(new Promise((ok,no)=>{server.server.once('error',no);server.server.listen(0,'127.0.0.1',ok)}));const base=`http://127.0.0.1:${server.server.address().port}/`;
- result.evidence.coordinator={kind:'local test coordinator with AWS-shaped room id and deterministic test peer order',sourceSha256:hash(original)};
+ result.evidence.coordinator={kind:savedAudioOutage?'restartable local coordinator with native room id':'local test coordinator with AWS-shaped room id and deterministic test peer order',sourceSha256:hash(original)};
  stage='launch';owned=await launchResourceBrowser({executablePath:chrome,version,label:'social-feed-two-peer',autoplayPolicy:'document-user-activation-required',args:['--allow-loopback-in-peer-connection','--disable-features=WebRtcHideLocalIpsWithMdns','--auto-select-tab-capture-source-by-title=Same End R72 generated canvas and tone']});
  timer=setTimeout(()=>{expired=true;void owned.close().catch(()=>{})},remaining());
  async function context(isViewer){
@@ -206,7 +206,8 @@ window.__socialDiskProof=async parent=>{
  }
  const hc=await context(false),vc=await context(true);host=hc.p;viewer=vc.p;
  stage='room';await host.goto(base,{waitUntil:'load'});await wait(host,()=>!document.querySelector('#start-chat')?.disabled);await host.click('#start-chat');await wait(host,()=>!!document.querySelector('#invite-output')?.value,undefined,30000);const invite=await host.locator('#invite-output').inputValue();
- assert(/^0-[A-Za-z0-9_-]{22}$/.test(new URLSearchParams(new URL(invite).hash.slice(1)).get('room')||''),'AWS-shaped room required');
+ const invitedId=new URLSearchParams(new URL(invite).hash.slice(1)).get('room')||'';
+ assert((savedAudioOutage?/^[A-Za-z0-9_-]{22}$/:/^0-[A-Za-z0-9_-]{22}$/).test(invitedId),'unexpected room identifier for this coordinator');
  let joinEvidence;
  if(publicLanding){
   const linkBundle=await build({entryPoints:['src/public-room-link.ts'],bundle:true,platform:'node',format:'esm',write:false});
