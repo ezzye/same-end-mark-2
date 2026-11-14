@@ -227,3 +227,5 @@ The [phone post-sharing trial](mobile-post-share-20261114.md) follows a source-a
 [Smaller video from a second room member](additional-publisher-smaller-video-20261114.md) describes the publisher, viewer and retained-copy paths, including what a new arrival can obtain after the original sharer leaves.
 
 [Physical and public two-sharer playback](additional-publisher-smaller-video-20261114.md#qualification-and-release) adds scoped evidence for SF-01, SF-02 and SF-03, including a cellular viewer getting an already-admitted smaller clip from a remaining holder and a late viewer playing a clip on the production site.
+
+[Sharing the video a supporter watched](iphone-android-selected-video-20261114.md) records SF-02 and SF-07 evidence on two iPhone Simulator runtimes and a cellular Pixel. The viewer can export the exact authorised small file, and opening Share preserves the available screen space.
