@@ -203,3 +203,5 @@ The [public release and Pixel trial](last-holder-return-20261114.md#public-relea
 The [adjacent speech comparison](adjacent-speech-on-a-football-post-20261114.md) records a receiver reading a cross and its outcome together, including the recognition error, local speech fallback, delayed companion repair and separate Wi-Fi-to-cellular playback evidence.
 
 [Public release and cellular playback](adjacent-speech-on-a-football-post-20261114.md#public-release) records the verified application, scope of the mobile trial and remaining real-programme checks.
+
+The [phone post-sharing trial](mobile-post-share-20261114.md) follows a source-authorised selected file and direct room link, including the original chooser timeout, preserved drafts and the distinction between invoking the phone chooser and the receiving app saving a file.
