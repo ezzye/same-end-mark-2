@@ -12,7 +12,7 @@ export function recognitionNetworkDecision({url,method,body,origin,pagePaths=[],
  if(renditionAllowed)return result(true,'rendition-code');
  if(m==='GET'&&(['/', '/app.js','/api/config','/api/directory'].includes(u.pathname)||staticPaths.includes(u.pathname)))return result(true,u.pathname==='/api/directory'?'directory-read':'static');
  if(m==='POST'&&['/api/rooms','/api/socket-ticket'].includes(u.pathname))return result(true,'room-control');
- if(m==='POST'&&u.pathname==='/api/directory'&&typeof body==='string'&&body.length<=2048){try{const b=JSON.parse(body);if(b&&Object.keys(b).sort().join(',')==='action,hostToken,roomId'&&b.action==='review'&&/^[A-Za-z0-9_-]{43}$/.test(b.hostToken)&&/^[A-Za-z0-9_-]{22}$/.test(b.roomId))return result(true,'directory-review')}catch{}}
+ if(m==='POST'&&u.pathname==='/api/directory'&&typeof body==='string'&&body.length<=2048){try{const b=JSON.parse(body);if(b&&Object.keys(b).sort().join(',')==='action,hostToken,roomId'&&['review','direct-status'].includes(b.action)&&typeof b.hostToken==='string'&&/^[A-Za-z0-9_-]{43}$/.test(b.hostToken)&&typeof b.roomId==='string'&&/^[A-Za-z0-9_-]{22}$/.test(b.roomId))return result(true,b.action==='review'?'directory-review':'directory-direct-status')}catch{}}
  return result(false,'other');
 }
 
