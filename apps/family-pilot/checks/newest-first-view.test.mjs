@@ -220,10 +220,10 @@ test('a loaded standalone still offers an explicit open image action',()=>{
 });
 
 test('social manual captions remain visible before and after AI enrichment',()=>{
- const f=fixture(),manual={...clip,value:{...clip.value,caption:'A supporter explains this moment.'}},state={local:true,available:1,busy:false};
+ const f=fixture(),manual={...clip,value:{...clip.value,manifest:{sha256:'hash'},caption:'A supporter explains this moment.'}},state={local:true,available:1,busy:false};
  const api=createTimelineView(f.timeline,new f.Element(),f.latest,()=>state,()=>{});api.setSocialFeed(true);api.render([manual]);
  const row=f.timeline.firstElementChild,description=row.children[1].children[0];assert.equal(description.textContent,'A supporter explains this moment.');
- state.description={text:'The commentary discusses a pass.',evidence:[]};api.render([manual]);
+ state.description={clipId:manual.value.clipId,roomId:manual.value.roomId,sourceKey:manual.value.sourceKey,manifestSha256:manual.value.manifest.sha256,durationMs:manual.value.durationMs,signature:'signed',text:'The commentary discusses a pass.',evidence:[{transcript:{sampleStartMs:0,sampleEndMs:1000}}]};api.render([manual]);
  assert.equal(f.timeline.firstElementChild,row);assert.match(description.textContent,/A supporter explains this moment\./);assert.match(description.textContent,/AI · from audio: The commentary discusses a pass\./);const details=row.children.find(node=>node.tag==='div').children.find(node=>node.tag==='details');assert(details.children.some(node=>/May be wrong; does not verify visible action.*Sampled audio/.test(node.textContent)));
 });
 
