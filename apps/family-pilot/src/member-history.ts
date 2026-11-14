@@ -41,7 +41,7 @@ export function createMemberHistory(o:{roomId:string;selfId:string;role:'host'|'
   pin(id:string,announce=false,persist=true){const raw=records.get(id);if(!raw)return false;pins.delete(id);pins.add(id);while(pins.size>8)pins.delete(pins.values().next().value!);trim();if(persist)o.persistPin(id);if(announce&&JSON.parse(raw).author===o.selfId)for(const peerId of o.peers()){o.send(peerId,raw);o.send(peerId,JSON.stringify({type:'member-history-pin/1',ref:id}))}return true},
   has(id:string){return live()&&records.has(id)},
   pins(){return [...pins]},
-  notifyRestored(){if(restoreTimer!==undefined)clearTimeout(restoreTimer);restoreTimer=setTimeout(()=>{restoreTimer=undefined;if(live())for(const p of o.peers())o.send(p,JSON.stringify({type:'member-history-ready/1'}))},1200)},
+  notifyRestored(current:()=>boolean=()=>true){if(restoreTimer!==undefined)clearTimeout(restoreTimer);restoreTimer=setTimeout(()=>{restoreTimer=undefined;if(live()&&current())for(const p of o.peers()){if(!live()||!current())return;o.send(p,JSON.stringify({type:'member-history-ready/1'}))}},1200)},
   retained(){return [...records.values()]},
   receive(sender:string,raw:string){if(typeof raw!=='string'||raw.length>4096||new TextEncoder().encode(raw).length>4096)return false;let m:any;try{m=JSON.parse(raw)}catch{return false}if(m?.type==='member-history-request/1'){
     if(!live()||!peer(sender)||!exact(m,['type','selected'])||!(m.selected===null||typeof m.selected==='string'&&/^text:[A-Za-z0-9_-]{16}:[a-f0-9-]{36}$/.test(m.selected)))return true;

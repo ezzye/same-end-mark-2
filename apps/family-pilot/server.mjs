@@ -147,7 +147,7 @@ export function createControlServer(options={}){
     }
     if(room.expiresAtMs<=Date.now()||room.members.get(member.id)!==member)throw Error('Room expired or member replaced');
     if(m.type==='member-bind'&&exactV2(m,['type','key'])&&room.profile===CHAT_ROOM_PROFILE){
-     registerMemberBinding(room,member,m.key,Date.now());member.memberBindingSubscribed=true;
+     if(!registerMemberBinding(room,member,m.key,Date.now()))return;member.memberBindingSubscribed=true;
      const snapshot=memberBindingSnapshot(room);for(const peer of room.members.values())if(peer.memberBindingSubscribed)send(peer.ws,snapshot);return;
     }
     if(m.type==='member-bindings-sync'&&exactV2(m,['type'])&&room.profile===CHAT_ROOM_PROFILE){const time=Date.now();if(member.memberBindingSyncAt!==undefined&&time-member.memberBindingSyncAt<1000)return;member.memberBindingSyncAt=time;member.memberBindingSubscribed=true;send(ws,memberBindingSnapshot(room));return;}
