@@ -205,6 +205,13 @@ window.__socialDiskProof=async parent=>{
  stage='local-coordinator';
  const original=await readFile('server.mjs','utf8');
  let coordinator=makeFixtureCoordinatorSource(original,{localRoomId:savedAudioOutage||recognitionNative}).replaceAll('import.meta.url',JSON.stringify(pathToFileURL(resolve('server.mjs')).href));
+ if(archiveFootball){
+  // Only the fixture coordinator permits this DNS-mapped loopback origin.
+  const hosts='for(const origin of allowedOrigins){try{validHosts.add(new URL(origin).host)}catch{}}';
+  const originCheck='return allowedOrigins.has(origin)||((host===';
+  assert(coordinator.includes(hosts)&&coordinator.includes(originCheck),'fixture origin guards changed');
+  coordinator=coordinator.replace(hosts,hosts+'validHosts.add(`archive.sameend.com:${port}`);').replace(originCheck,'return (host===`archive.sameend.com:${port}`&&origin===`http://${host}`)||allowedOrigins.has(origin)||((host===');
+ }
  coordinator=coordinator.replace(/(from\s*['"])(\.\/[^'"]+)(['"])/g,(_m,a,p,b)=>a+pathToFileURL(resolve(p)).href+b).replace("from 'ws'","from '"+import.meta.resolve('ws')+"'");
  const coordinatorPath=report+'.coordinator.mjs';await writeFile(coordinatorPath,coordinator,{flag:'wx',mode:0o600});coordinatorFixture=coordinatorPath;
  const {createControlServer}=await import(pathToFileURL(coordinatorFixture).href);
