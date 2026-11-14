@@ -17,3 +17,12 @@ test('unknown paths, external origins, queries, provider and HTTP media stay blo
 test('status ledger aggregates sanitized decisions and flags overflow',()=>{
  const ledger={entries:[],overflow:false},d=run('/api/directory');recordRecognitionNetwork(ledger,d,200);recordRecognitionNetwork(ledger,d,200);assert.equal(ledger.entries[0].count,2);assert(!JSON.stringify(ledger).includes('127.0.0.1'));for(let n=0;n<64;n++)recordRecognitionNetwork(ledger,{...d,path:'/safe-'+n},404);assert.equal(ledger.entries.length,64);assert.equal(ledger.overflow,true);
 });
+test('archive direct-create is narrowly gated to local control metadata',()=>{
+ const body={action:'direct-create',roomId:'r'.repeat(22),token:'t'.repeat(43)};
+ const request=b=>decide({...base,url:origin+'/api/directory',method:'POST',body:JSON.stringify(b),allowDirectCreate:true});
+ assert.equal(request(body).category,'directory-direct-create');
+ assert.equal(request({...body,viewerSessionKey:'s'.repeat(43)}).allow,true);
+ assert.equal(run('/api/directory','POST',JSON.stringify(body)).allow,false);
+ for(const b of [{...body,media:'private'}, {...body,token:'short'}, {...body,viewerSessionKey:'short'}, {...body,action:'direct-revoke'}])assert.equal(request(b).allow,false);
+ assert.equal(decide({...base,url:'https://outside.example/api/directory',method:'POST',body:JSON.stringify(body),allowDirectCreate:true}).allow,false);
+});
