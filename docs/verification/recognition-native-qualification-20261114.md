@@ -19,7 +19,7 @@ After the release tests are complete, create a fresh private directory and choos
 
 ```sh
 PILOT_RECOGNITION_NATIVE=1 \
-PILOT_BROWSER='/Users/errolelliott/IdeaProjects/same-end-mark-2/apps/family-pilot/.local/chrome-for-testing/156.0.8078.73/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing' \
+PILOT_BROWSER="${PILOT_CHROME_ROOT:?Set this to the maintained Chrome-for-Testing directory}/156.0.8078.73/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" \
 PILOT_VERSION='156.0.8078.73' \
 PILOT_FFMPEG='/opt/homebrew/bin/ffmpeg' \
 PILOT_FFPROBE='/opt/homebrew/bin/ffprobe' \
