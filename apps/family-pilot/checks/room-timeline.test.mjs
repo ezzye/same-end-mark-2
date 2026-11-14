@@ -687,3 +687,56 @@ test('AI card retains bounded exact signed samples in existing details without d
  f.status.description={...description,manifestSha256:'different'};f.view.render(items());assert.equal(find(details,n=>n.textContent.includes('Automatic speech recognition ·')),undefined);f.status.description={...description,sourceKey:'other'};f.view.render(items());assert.equal(find(details,n=>n.textContent.includes('Automatic speech recognition ·')),undefined);
  f.status.description={...bound(card,'A clear source sentence.'),type:'clip-audio-transcript',kind:'speech-recognition',evidence:[{transcript:{...proof,text:'A clear source sentence.'}}]};f.view.render(items());assert.match(body.textContent,/Speech recognition from a clip sample/);assert.equal(find(details,n=>n.textContent.includes('Automatic speech recognition ·')),undefined);assert.equal(document.activeElement,play);
 });
+
+test('social feed keeps readable posts and local playback when all remote video holders leave', () => {
+ globalThis.document = {activeElement:null, createElement:tag => new Node(tag)};
+ const container = new Node('ol');
+ const calls = [];
+ const states = {missing:{available:1, local:false, busy:false}, saved:{available:1, local:true, busy:false}};
+ const view = createTimelineView(container, new Node(), new Node('button'), id => states[id],
+  (id, kind) => calls.push([id, kind]));
+ view.setSocialFeed(true);
+ const model = createRoomTimeline();
+ const missing = {...clip('missing'), caption:'A sharer caption remains readable.'};
+ const saved = {...clip('saved'), caption:'A previously saved post.'};
+ const message = text('chat', 'A readable message.');
+ model.addClip(missing);
+ model.addClip(saved);
+ model.addText(message);
+ const items = () => model.reconcile([message], [missing, saved]);
+ view.render(items());
+ const missingRow = rowOf(container, 'clip', 'missing');
+ const savedRow = rowOf(container, 'clip', 'saved');
+ const chatRow = rowOf(container, 'text');
+ const get = action(missingRow, 'get');
+ const play = action(savedRow, 'play');
+ const time = find(missingRow, node => node.className === 'card-time');
+ assert.equal(get.hidden, false);
+ assert.equal(play.hidden, false);
+ assert.equal(missingRow.children[1].children[0].textContent, missing.caption);
+ assert(find(chatRow, node => node.textContent === message.text));
+
+ states.missing.available = 0;
+ states.saved.available = 0;
+ view.render(items());
+ assert.equal(time.textContent, 'Waiting for a peer to offer this video.');
+ assert.equal(get.hidden, true);
+ assert.equal(get.getAttribute('aria-disabled'), 'true');
+ get.click();
+ assert.deepEqual(calls, []);
+ assert.equal(missingRow.children[1].children[0].textContent, missing.caption);
+ assert(find(chatRow, node => node.textContent === message.text));
+ assert.equal(play.hidden, false);
+ assert.equal(play.getAttribute('aria-disabled'), 'false');
+ play.click();
+ assert.deepEqual(calls, [['saved', 'play']]);
+
+ states.missing.available = 1;
+ view.render(items());
+ assert.equal(rowOf(container, 'clip', 'missing'), missingRow);
+ assert.equal(time.textContent, '');
+ assert.equal(get.hidden, false);
+ assert.equal(get.getAttribute('aria-disabled'), 'false');
+ get.click();
+ assert.deepEqual(calls, [['saved', 'play'], ['missing', 'get']]);
+});
