@@ -208,6 +208,13 @@ export function createSourceClipHub(initial:Options){
    if(!c||!valid())throw Error('Local source clip unavailable');
    return c.room.readLocal(transferId,signal,valid);
   },
+  audioHasLocal(id:string){return find(id)?.audio.hasLocal(id)??false},
+  clearLocalAudio(){for(const c of contexts.values())c.audio.clearLocal()},
+  async readLocalAudio(id:string,signal:AbortSignal,authorised:()=>boolean){
+   const c=find(id),admission=admissions.get(id),attempt=epoch,parent=c?.room.list().find(card=>card.clipId===id);
+   const valid=()=>!closed&&epoch===attempt&&Date.now()<options.expiresAtMs&&authorised()&&!!c&&!!parent&&!!admission&&admissions.get(id)===admission&&admission.expiresAtMs>Date.now()&&admission.signature===parent.signature&&sameGrant(admission,sourceOf(c))&&c.room.list().some(card=>card===parent);
+   if(!c||!valid())throw Error('Local source audio unavailable');return c.audio.readLocal(id,signal,valid);
+  },
   async download(id:string,signal:AbortSignal,onProgress?:Parameters<ReturnType<typeof createClipRoom>['download']>[2],localOnly=false){const c=find(id);if(!c||!pool.acquire(c))throw Error('Source clip unavailable');const card=c.room.list().find(x=>x.clipId===id)!;const engine=options.engine,release=clipBudget.reserve(c.room.has(id)?0:Math.max(0,card.totalBytes+card.manifest.lengthBytes-c.room.reservationFor(id)));try{return await c.room.download(id,signal,onProgress,localOnly)}finally{releaseAfterDigests(release,engine)}},
   async publish(source:Source,caption:string,objects:MediaInput[],duration:number,signal:AbortSignal){const c=contexts.get(key(source));if(!c?.local||c.publishing||!sameGrant(c,source)||!options.mayPublish(source,'',true))throw Error('Publisher authorization unavailable');if(!pool.acquire(c))throw Error('Source transport unavailable');const valid=()=>current()&&sameGrant(c,source)&&options.mayPublish(source,'',true),engine=options.engine,release=clipBudget.reserve(objects.reduce((n,x)=>n+x.bytes.length,65536));c.publishing=source;try{return await c.room.publish(caption,objects,duration,signal,valid)}finally{releaseAfterDigests(release,engine);if(c.publishing===source)c.publishing=undefined}},
   exportCan(binding:ExportBinding){const c=find(stillParentId(binding.postId)),a=admissions.get(stillParentId(binding.postId));return !!c&&!!a&&sameGrant(a,sourceOf(c))&&binding.sourceKey===c.sourceKey&&!!options.resolveExport?.(binding)&&c.exports.canExport(binding)},

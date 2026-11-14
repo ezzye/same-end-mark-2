@@ -18,7 +18,10 @@ const aborted=()=>new DOMException('Audio asset cancelled','AbortError');
 
 /** Signed metadata and verified cache ownership; payload bytes live only in the peer engine. */
 export function createClipAudioAssets(added:(card:ClipAudioAssetCard)=>void=()=>{}){
-  let ctx:Context|undefined,version=0,binding='',lastEngine:PeerEngine|undefined,lastRefresh:Clock|undefined;
+  let ctx:Context|undefined,localContext:Context|undefined,version=0,localVersion=0,binding='',lastEngine:PeerEngine|undefined,lastRefresh:Clock|undefined;
+  const localBytes=new Map<string,Uint8Array>();let localSize=0;
+  const forgetLocal=(id:string)=>{const bytes=localBytes.get(id);if(bytes){localSize-=bytes.length;localBytes.delete(id)}};
+  const retainLocal=(id:string,bytes:Uint8Array)=>{forgetLocal(id);while(localSize+bytes.length>32*1024*1024&&localBytes.size)forgetLocal(localBytes.keys().next().value!);localBytes.set(id,bytes.slice());localSize+=bytes.length};
   const cards=new Map<string,ClipAudioAssetCard>(),validLocal=new Set<string>(),parentSignatures=new Map<string,string>();
   const pendingHashes=new Map<string,Set<symbol>>();
   const availability=new Map<string,Map<string,Clock>>(),syncing=new Map<string,symbol>(),lastSync=new Map<string,Clock>();
@@ -46,7 +49,7 @@ export function createClipAudioAssets(added:(card:ClipAudioAssetCard)=>void=()=>
     for(const [id,card] of cards){
       const parent=currentParent(c,id);
       if(!parent||parent.manifest.sha256!==card.manifestSha256||parent.signature!==parentSignatures.get(id)||parent.expiresAtMs!==card.expiresAtMs||card.expiresAtMs<=now){
-        cards.delete(id);parentSignatures.delete(id);const had=validLocal.delete(id);for(const claims of availability.values())claims.delete(id);
+        cards.delete(id);parentSignatures.delete(id);forgetLocal(id);const had=validLocal.delete(id);for(const claims of availability.values())claims.delete(id);
         if(had){lost.push(id);dropUnowned(c,card.audioDescriptor.infoHash)}
       } else if(validLocal.has(id)&&!c.engine.peek?.(card.audioDescriptor.infoHash)){validLocal.delete(id);lost.push(id)}
     }
@@ -60,7 +63,7 @@ export function createClipAudioAssets(added:(card:ClipAudioAssetCard)=>void=()=>
     const accepted=Object.freeze({...card,audioDescriptor:Object.freeze({...card.audioDescriptor})});
     cards.set(card.clipId,accepted);parentSignatures.set(card.clipId,parent.signature);try{added(accepted)}catch{}notify();return true;
   }
-  function clearState(){cards.clear();validLocal.clear();parentSignatures.clear();pendingHashes.clear();availability.clear();syncing.clear();lastSync.clear();publishing.clear();downloads.clear();rates.clear();lastRefresh=undefined}
+  function clearState(){localVersion++;localBytes.clear();localSize=0;cards.clear();validLocal.clear();parentSignatures.clear();pendingHashes.clear();availability.clear();syncing.clear();lastSync.clear();publishing.clear();downloads.clear();rates.clear();lastRefresh=undefined}
   async function announce(peer:string){
     const c=ctx,v=version;if(!c||syncing.has(peer))return;const token=Symbol();syncing.set(peer,token);
     try{
@@ -93,7 +96,7 @@ export function createClipAudioAssets(added:(card:ClipAudioAssetCard)=>void=()=>
       const signed=await signClipAudioAssetCard({type:'clip-audio-asset-card',version:'semk2-audio-asset/1',roomId:c.roomId,sourceKey:c.sourceKey,clipId:parent.clipId,manifestSha256:parent.manifest.sha256,issuedAtMs:now,expiresAtMs:parent.expiresAtMs,durationMs:inspected.durationMs,audioDescriptor:descriptor},c.privateKey);
       check(c,v,parent,signal,ownerCurrent);validateClipAudioAssetCard(signed,c.roomId,c.sourceKey,parent);
       if(!c.engine.peek(descriptor.infoHash)||!accept(signed,parent))throw Error('Audio asset could not be retained');
-      validLocal.add(parent.clipId);committed=true;broadcast(signed);if(c.canForward())broadcast({type:'clip-audio-asset-have',clipIds:[parent.clipId]});notify();return cards.get(parent.clipId)!;
+      validLocal.add(parent.clipId);retainLocal(parent.clipId,bytes);committed=true;broadcast(signed);if(c.canForward())broadcast({type:'clip-audio-asset-have',clipIds:[parent.clipId]});notify();return cards.get(parent.clipId)!;
     }finally{if(descriptor)releaseHash(descriptor.infoHash,token);if(publishing.get(parent.clipId)===token)publishing.delete(parent.clipId);if(ctx===c&&version===v&&!committed&&descriptor)dropUnowned(c,descriptor.infoHash)}
   }
   async function download(id:string,signal:AbortSignal,localOnly=false){
@@ -109,7 +112,7 @@ export function createClipAudioAssets(added:(card:ClipAudioAssetCard)=>void=()=>
       if(cards.get(id)!==card||!await verifyObjectBytes(bytes,card.audioDescriptor))throw Error('Audio asset integrity failed');
       check(c,v,parent,signal);const inspected=await inspectClipAudioAsset(bytes,parent.durationMs,signal);check(c,v,parent,signal);
       if(cards.get(id)!==card||Math.abs(inspected.durationMs-card.durationMs)>50||!c.engine.peek(card.audioDescriptor.infoHash))throw Error('Audio asset changed or duration mismatch');
-      validLocal.add(id);committed=true;if(c.canForward())broadcast({type:'clip-audio-asset-have',clipIds:[id]});notify();return bytes;
+      validLocal.add(id);retainLocal(id,bytes);committed=true;if(c.canForward())broadcast({type:'clip-audio-asset-have',clipIds:[id]});notify();return bytes;
     }finally{releaseHash(card.audioDescriptor.infoHash,token);if(downloads.get(id)===token)downloads.delete(id);if(ctx===c&&version===v&&!committed&&!cached)dropUnowned(c,card.audioDescriptor.infoHash)}
   }
   function receive(peer:string,raw:string){
@@ -135,10 +138,19 @@ export function createClipAudioAssets(added:(card:ClipAudioAssetCard)=>void=()=>
     return false;
   }
   return {
-    attach(c:Context){const next=JSON.stringify([c.roomId,c.sourceKey]);if(binding&&binding!==next){const old=ctx;const hashes=[...cards.values()].map(card=>card.audioDescriptor.infoHash);clearState();if(old)for(const hash of hashes)if(!old.keepObject?.(hash))old.engine.drop(hash)}else if(lastEngine&&lastEngine!==c.engine)validLocal.clear();binding=next;ctx=c;lastEngine=c.engine;version++;availability.clear();syncing.clear();lastSync.clear();rates.clear();lastRefresh=undefined;purge();notify()},
+    attach(c:Context){const next=JSON.stringify([c.roomId,c.sourceKey]);if(binding&&binding!==next){const old=ctx;const hashes=[...cards.values()].map(card=>card.audioDescriptor.infoHash);clearState();if(old)for(const hash of hashes)if(!old.keepObject?.(hash))old.engine.drop(hash)}else if(lastEngine&&lastEngine!==c.engine)validLocal.clear();binding=next;ctx=c;localContext=c;localVersion++;lastEngine=c.engine;version++;availability.clear();syncing.clear();lastSync.clear();rates.clear();lastRefresh=undefined;purge();notify()},
     detach(){version++;ctx=undefined;availability.clear();syncing.clear();lastSync.clear();rates.clear();lastRefresh=undefined},
-    clear(){const c=ctx;version++;const hashes=[...cards.values()].map(card=>card.audioDescriptor.infoHash);clearState();if(c)for(const hash of hashes)if(!c.keepObject?.(hash))c.engine.drop(hash);ctx=undefined;lastEngine=undefined;binding=''},
+    clear(){const c=ctx;version++;const hashes=[...cards.values()].map(card=>card.audioDescriptor.infoHash);clearState();if(c)for(const hash of hashes)if(!c.keepObject?.(hash))c.engine.drop(hash);ctx=undefined;localContext=undefined;lastEngine=undefined;binding=''},
     publish,download,receive,canSend,tick,
+    clearLocal(){localVersion++;localBytes.clear();localSize=0},
+    hasLocal(id:string){const c=localContext,card=cards.get(id),parent=c&&currentParent(c,id);return !!c&&!!card&&!!parent&&parent.signature===parentSignatures.get(id)&&parent.manifest.sha256===card.manifestSha256&&parent.expiresAtMs===card.expiresAtMs&&card.expiresAtMs>Date.now()&&localBytes.has(id)},
+    async readLocal(id:string,signal:AbortSignal,authorised:()=>boolean){
+      const c=localContext,card=cards.get(id),parent=c&&currentParent(c,id),bytes=localBytes.get(id),v=localVersion;
+      const checkLocal=()=>{if(!c||localContext!==c||localVersion!==v||signal.aborted||!authorised()||!card||cards.get(id)!==card||!parent||!same(currentParent(c,id),parent)||parent.signature!==parentSignatures.get(id)||parent.manifest.sha256!==card.manifestSha256||parent.expiresAtMs!==card.expiresAtMs||card.expiresAtMs<=Date.now()||localBytes.get(id)!==bytes)throw aborted()};
+      checkLocal();if(!bytes)throw Error('Local audio unavailable');validateClipAudioAssetCard(card!,c!.roomId,c!.sourceKey,parent!);const copy=bytes.slice();
+      if(!await verifyObjectBytes(copy,card!.audioDescriptor))throw Error('Audio asset integrity failed');checkLocal();
+      const inspected=await inspectClipAudioAsset(copy,parent!.durationMs,signal);checkLocal();if(Math.abs(inspected.durationMs-card!.durationMs)>50)throw Error('Audio asset duration mismatch');return copy;
+    },
     ready(peer:string){if(ctx?.current()){send(peer,{type:'clip-audio-asset-hello'});void announce(peer).catch(()=>{})}},
     forgetPeer(peer:string){availability.delete(peer);syncing.delete(peer);lastSync.delete(peer);rates.delete(peer);notify()},
     inspectLocal(){if(!ctx?.engine.inspectCache)return null;let count=0,bytes=0;for(const card of cards.values())if(card.expiresAtMs>Date.now()&&validLocal.has(card.clipId)&&!!ctx?.engine.inspectCache?.(card.audioDescriptor.infoHash)){count++;bytes+=card.audioDescriptor.lengthBytes}return {count,bytes};},
