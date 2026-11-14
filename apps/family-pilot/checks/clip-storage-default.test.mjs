@@ -59,3 +59,9 @@ test('a perpetually busy room stops automatic waiting and offers retry',()=>{
 });
 
 test('partial feed storage failure keeps complete copies enabled and offers retry',async()=>{let feed=false,calls=0;const views=[],pref=createClipStoragePreference(()=>undefined),controller=createClipStorageDefault({enabled:()=>true,needsRetry:()=>!feed,busy:()=>false,enable:async()=>{calls++;if(calls===2)feed=true},remove:async()=>{},beforeRemove(){},show:view=>views.push(view)},pref);controller.attach({roomId:'room',sourceKey:'key',current:()=>true});await new Promise(r=>setImmediate(r));assert.equal(calls,1);assert.match(views.at(-1).message,/Complete video copies can be saved/);assert.equal(views.at(-1).retry,true);controller.retry();await new Promise(r=>setImmediate(r));assert.equal(views.at(-1).retry,false);controller.detach()});
+
+test('blocked post-store upgrade explains closing old tabs and retries without deleting',async()=>{
+ let feed=false,reason='blocked',attempts=0;const views=[],pref=createClipStoragePreference(()=>undefined);
+ const controller=createClipStorageDefault({enabled:()=>true,needsRetry:()=>!feed,failureReason:()=>reason,busy:()=>false,enable:async()=>{if(++attempts===2){feed=true;reason=undefined}},remove:async()=>{throw Error('unexpected deletion')},beforeRemove(){},show:view=>views.push(view)},pref);
+ controller.attach({roomId:'room',sourceKey:'key',current:()=>true});await tick();assert.equal(views.at(-1).retry,true);assert.match(views.at(-1).message,/close other Same End tabs/i);assert.match(views.at(-1).message,/retry/i);controller.retry();await tick();assert.equal(attempts,2);assert.equal(views.at(-1).retry,false);assert.equal(pref.desired,true);controller.detach();
+});
