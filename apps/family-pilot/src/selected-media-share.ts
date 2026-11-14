@@ -135,7 +135,7 @@ export function createSelectedMediaShare(options: {
       | { rep: ExportRepresentation; file: File; text: string; at: number }
       | undefined;
   const drafts = new Map<string, {text:string; ai:boolean}>();
-  let draftKey = "", draftAI = false;
+  let draftKey = "", draftAI = false, sourceAuthor = "the room sharer";
 
   const valid = (rep: ExportRepresentation) =>
     options.current(rep) &&
@@ -161,23 +161,15 @@ export function createSelectedMediaShare(options: {
     prepared = undefined;
     download.hidden = copy.hidden = native.hidden = true;
   };
-  const contextualCaption = (rep: ExportRepresentation, text: string) => {
-    const kind =
-      rep.kind === "audio"
-        ? "Audio excerpt"
-        : rep.kind === "image"
-          ? "Still image"
-          : "Video excerpt";
-    return `${kind} from this source moment.\n\nSource context: ${text}`;
-  };
+  const mediaLabels: Record<ExportKind, string> = {video: "Video excerpt", audio: "Audio excerpt", image: "Still image"};
+  const inviteLine = "Join our private watchalong:";
+  const captionWithSource = (text: string) => `${text.trim()}\n\n${attribution.textContent}`;
   const update = () => {
-    const text = selected
-      ? contextualCaption(selected, input.value)
-      : input.value;
-    const result = twitterText.parseTweet(
-      text + "\n\n" + attribution.textContent,
-    );
-    fit.textContent = `X: ${result.weightedLength}/280 weighted characters before any public link${result.valid ? "" : " — edit to fit"}`;
+    attribution.textContent = selected
+      ? `${mediaLabels[selected.kind]} from ${sourceAuthor}${draftAI ? " · AI caption from clip audio" : ""}.`
+      : "";
+    const result = twitterText.parseTweet(`${captionWithSource(input.value)}\n${inviteLine}`);
+    fit.textContent = `X: ${result.weightedLength}/280 weighted characters before the room link${result.valid ? "" : " — edit to fit"}`;
     clear();
   };
   input.addEventListener("input", () => {
@@ -308,7 +300,7 @@ export function createSelectedMediaShare(options: {
             return;
           const link = await bounded(options.link(rep.parent.roomId, operation.signal, rep.parent));
           if (generation !== run || !valid(rep) || input.value.trim() !== text) return;
-          const caption = `${contextualCaption(rep, text)}\n\n${attribution.textContent}\n\nJoin our private watchalong: ${link}`;
+          const caption = `${captionWithSource(text)}\n${inviteLine} ${link}`;
           const result = twitterText.parseTweet(caption);
           fit.textContent = `X: ${result.weightedLength}/280 weighted characters${result.valid ? "" : " — edit to fit"}`;
           const file = new File(parts as BlobPart[], rep.filename, {
@@ -463,8 +455,7 @@ export function createSelectedMediaShare(options: {
       const initial = drafts.get(draftKey) ?? options.caption?.(card) ?? {text:card.caption, ai:false};
       input.value = initial.text;
       draftAI = initial.ai;
-      const author = options.author?.(card) || "the room sharer";
-      attribution.textContent = draftAI ? `Source: clip supplied by ${author}; caption generated from sampled audio by AI and may be wrong.` : `Source: clip supplied by ${author}.`;
+      sourceAuthor = options.author?.(card) || "the room sharer";
       choose();
       update();
       if (!dialog.open) dialog.showModal();
