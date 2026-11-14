@@ -30,7 +30,7 @@ test('the persistent composer reserves its space and the rail has no separate sc
  assert.match(composer,/--composer-sticky-top/);
  assert.equal((html.match(/id="room-composer"/g)||[]).length,1);
  assert(html.indexOf('id="room-composer"')<html.indexOf('id="room-stream"'));
- assert(html.indexOf('id="room-stream"')<html.indexOf('<h2>Your stream</h2>'));
+ assert.match(html, /<div id="room-stream">[^]*?<h2 id="se-feed-title">Room feed<\/h2>/);
  for(const selector of ['body.room-story .room-rail']){
   const css=rule(selector);
   assert.doesNotMatch(css,/position\s*:\s*(?:sticky|fixed)/);
