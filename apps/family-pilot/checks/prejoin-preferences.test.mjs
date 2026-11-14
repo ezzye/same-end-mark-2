@@ -18,7 +18,7 @@ const stubs={
  './match-context-view':`export const createMatchContextView=()=>({render(){},reset(){},destroy(){}})`,
  './room-message-budget':`export const createRoomMessageBudget=send=>({send,clear(){},forget(){},discardTranscripts(options){globalThis.__clip?.transcriptDiscards?.push(options)}})`,
  './clip-caption-controller':`export const createClipCaptionController=()=>({attach(){},detach(){},resetSource(){},enqueue(){},enable(){}})`,
- './clip-caption-room':`export const validateClipCaptionEntry=()=>{throw Error('Caption validation outside this fixture')}; export const createClipCaptionRoom=()=>({attach(){},detach(){},clear(){},list:()=>[],request(){},ready(){},receive:()=>false,forgetPeer(){}})`,
+ './clip-caption-room':`export const validateClipCaptionEntry=()=>{throw Error('Caption validation outside this fixture')}; export const validateClipRecognition=()=>{throw Error('Recognition validation outside this fixture')}; export const createClipCaptionRoom=()=>({attach(){},detach(){},clear(){},list:()=>[],recognitions:()=>[],publish(){},publishRecognition(){},restore(){},restoreRecognition(){},request(){},ready(){},tick(){},canSend:()=>false,receive:()=>false,forgetPeer(){}})`,
  './ai-request-queue':`export const createAiRequestQueue=()=>({attach(){},detach(){},setInterval(){},request(){}})`,
  './peer-engine':`export function isCleanPeerFetchAbort(){return false};export function createPeerEngine(){};export function createObjectPeerEngine(){}` ,
  './peer-engine-v2':`export function createPeerEngineV2(){}` ,

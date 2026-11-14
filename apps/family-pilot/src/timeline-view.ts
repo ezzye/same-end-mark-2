@@ -5,8 +5,7 @@ import {newestFirstMoments} from './timeline-order';
 import {latestObstacles,latestPlacement} from './latest-control-layout';
 import {transcriptNeedsReview} from '../speech-concern.mjs';
 import type {MatchUpdate} from './match-contract';
-import type {ClipCaptionEntry} from './clip-caption-room';
-import {boundClipCaption} from './clip-caption-binding';
+import {boundClipCaption,isRecognition,type ClipDescription} from './clip-caption-binding';
 import type {CommentaryEntry} from './commentary-room';
 import type {TranscriptEntry} from './transcript-room';
 import {completeTextEnd,correctionLead,type TranscriptPassage} from './transcript-passage';
@@ -40,8 +39,8 @@ export function timelineParentKeys(item:TimelineItem):string[]{
 export type ReplyOptions={entries:()=>readonly FeedEntry[];send:(parent:ParentRef,text:string)=>boolean};
 
 export type ClipAction='get'|'skip'|'play';
-export type ClipState={authorLabel?:string;available:number;local:boolean;busy:boolean;card?:ClipCard;replayAllowed?:boolean;description?:ClipCaptionEntry;picture?:{url?:string;width?:number;height?:number;available:boolean;busy:boolean};poster?:{url:string;width:number;height:number;id?:string};momentPicture?:{local:boolean;reported:boolean}};
-export type AudioState={parent?:ClipCard;description?:ClipCaptionEntry;available:number;local:boolean;busy:boolean;selected?:boolean};
+export type ClipState={authorLabel?:string;available:number;local:boolean;busy:boolean;card?:ClipCard;replayAllowed?:boolean;description?:ClipDescription;picture?:{url?:string;width?:number;height?:number;available:boolean;busy:boolean};poster?:{url:string;width:number;height:number;id?:string};momentPicture?:{local:boolean;reported:boolean}};
+export type AudioState={parent?:ClipCard;description?:ClipDescription;available:number;local:boolean;busy:boolean;selected?:boolean};
 export type TimelineAudioOptions={audioState:(id:string)=>AudioState;playAudio:(id:string)=>void};
 export type ProgrammeTimeProvider=(kind:'clip'|'transcript',id:string)=>string|undefined;
 type AudioRow={type:'audio';element:HTMLLIElement;media:HTMLElement;heading:HTMLElement;description:HTMLElement;timing:HTMLElement;availability:HTMLElement;original:HTMLElement;provenance:HTMLElement;button:HTMLButtonElement};
@@ -304,7 +303,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   }
   function updateAudio(row:AudioRow,card:ClipAudioAssetCard){
     const value=audioOptions?.audioState(card.clipId),parent=value?.parent,description=value?.description;
-    const present=parent?clipPresentation(parent,boundClipCaption(parent,description)?.text):undefined;
+    const bound=parent?boundClipCaption(parent,description):undefined;const present=parent?clipPresentation(parent,bound?.text,false,!!bound&&isRecognition(bound)):undefined;
     setText(row.heading,parent?clipMomentTitle(parent):'Audio from shared clip');
     setText(row.description,present?present.caption:'Shared clip audio');
     setText(row.timing,`${(card.durationMs/1000).toFixed(1)} seconds · ${Math.ceil(card.audioDescriptor.lengthBytes/1024)} KB · Audio shared ${sharedClipTime(card.issuedAtMs)}${parent?` · Clip first shared ${sharedClipTime(parent.issuedAtMs)}`:''}`);
@@ -331,7 +330,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   function updateReplay(row:ReplayRow,cue:ClipReplay){
     const value=state(cue.clipId),card=value.card;
     setText(row.heading,card?clipMomentTitle(card):'Earlier video');
-    const text=card?clipPresentation(card,boundClipCaption(card,value.description)?.text,true):undefined;
+    const bound=card?boundClipCaption(card,value.description):undefined;const text=card?clipPresentation(card,bound?.text,true,!!bound&&isRecognition(bound)):undefined;
     setText(row.body,text?text.caption:'Earlier clip is unavailable.');setText(row.timing,text?`${text.timing} · replay shared ${sharedClipTime(cue.issuedAtMs)}`:'');setText(row.provenance,text?.provenance||'');row.original.hidden=!text;setText(row.original,text?`Sharer’s original caption: ${text.original}`:'');
     row.play.setAttribute('aria-disabled',String(!card||!value.local&&!value.available));row.play.setAttribute('aria-label',`Play earlier video: ${card?clipMomentReference(card):'recorded clip'}`);row.pictureButton.setAttribute('aria-label',`Show earlier picture: ${card?clipMomentReference(card):'recorded clip'}`);row.pictureButton.hidden=!value.picture;row.pictureButton.setAttribute('aria-disabled',String(!value.picture?.available||value.picture.busy||!!value.picture.url));const poster=value.poster||(value.picture?.url?{url:value.picture.url,width:value.picture.width||0,height:value.picture.height||0}:undefined);renderVideoPoster(row.picture,poster,`Earlier highlight: ${card?clipMomentReference(card):'recorded clip'}`);
   }
@@ -396,7 +395,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const description=boundClipCaption(card,proposedDescription),words=!!description;
     const sound=audioOptions?.audioState(card.clipId);
     const chip=(kind:'words'|'picture'|'sound'|'video',value:'here'|'reported'|'waiting',text:string)=>{const node=row.chips[kind];node.dataset.state=value;node.hidden=!!mediaUsability&&!socialFeed;setText(node,text)};
-    chip('words',words||socialFeed&&captionAvailable?'here':'waiting',words?'Words · sampled AI text here':socialFeed&&captionAvailable?'Words · sharer caption':'Words · no sampled text yet');
+    chip('words',words||socialFeed&&captionAvailable?'here':'waiting',words?(isRecognition(description!)?'Words · speech recognition':'Words · sampled AI text here'):socialFeed&&captionAvailable?'Words · sharer caption':'Words · no sampled text yet');
     chip('picture',momentPicture?.local?'here':momentPicture?.reported?'reported':'waiting',momentPicture?.local?'Picture · copy here':momentPicture?.reported?'Picture · copy reported':'Picture · not here yet');
     chip('sound',sound?.local?'here':sound?.available?'reported':'waiting',sound?.local?'Sound · copy here':sound?.available?'Sound · copy reported':'Sound · not here yet');
     chip('video',local?'here':available?'reported':'waiting',local?'Video · copy here':available?'Video · copy reported':'Video · not here yet');
@@ -407,7 +406,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     row.picture.loading=socialFeed?'eager':'lazy';
     row.pictureButton.hidden=!picture;row.pictureButton.setAttribute('aria-disabled',String(!picture?.available||picture.busy||!!picture.url));row.pictureButton.setAttribute('aria-label',`Show picture: ${clipMomentReference(card)}`);const poster=state(card.clipId).poster||(picture?.url?{url:picture.url,width:picture.width||0,height:picture.height||0,id:undefined}:undefined);row.element.dataset.shareImageId=poster?.id||'';renderVideoPoster(row.picture,poster,`Picture from clip: ${clipMomentReference(card)}`);
     const fallback=displayClipCaption(card.caption),context=clipContextNote(card);
-    setText(row.description,description?`${socialFeed&&fallback===card.caption&&fallback.trim()?`${fallback}\n\n`:''}AI · from audio: ${description.text}`:fallback===card.caption?'':fallback);setText(row.sample,description?`AI from sampled audio. May be wrong; does not verify visible action. Sampled audio ${description.evidence.map(p=>`${(p.transcript.sampleStartMs/1000).toFixed(1)}–${(p.transcript.sampleEndMs/1000).toFixed(1)}s`).join(', ')} · This does not describe the whole clip.`:'');
+    setText(row.description,description?`${socialFeed&&fallback===card.caption&&fallback.trim()?`${fallback}\n\n`:''}${isRecognition(description)?'Speech recognition from a clip sample · may be wrong':'AI · from audio'}: ${description.text}`:fallback===card.caption?'':fallback);setText(row.sample,description?`${isRecognition(description)?'Speech recognition':'AI'} from sampled audio. May be wrong; does not verify visible action. Sampled audio ${description.evidence.map(p=>`${(p.transcript.sampleStartMs/1000).toFixed(1)}–${(p.transcript.sampleEndMs/1000).toFixed(1)}s`).join(', ')} · This does not describe the whole clip.`:'');
     const title=clipMomentTitle(card);setText(row.label,title);
     // Automatic titles already show the first-shared time; manual titles stay literal.
     const timing=[title===card.caption&&Number.isFinite(card.issuedAtMs)?`First shared ${sharedClipTime(card.issuedAtMs)}`:'',!mediaUsability?(local?'Copy on this device':available?`${available} ${available===1?'person reports':'people report'} a copy`:'Copy availability unknown'):'',context||''].filter(Boolean).join(' · ');setText(row.time,timing);

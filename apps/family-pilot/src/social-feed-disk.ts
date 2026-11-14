@@ -17,6 +17,8 @@ import {
   validateClipCaptionEntry,
   type ClipCaptionEntry,
 } from "./clip-caption-room";
+import {validateClipRecognition} from './clip-caption-room';
+import type {ClipAudioProof} from './clip-caption-contract';
 import type { ObjectDescriptor } from "./contracts";
 
 // This is a local observation of signed material, not an authority grant.
@@ -27,6 +29,7 @@ export type SocialPostRecord = {
   stills: ClipStillCard[];
   audio?: ClipAudioAssetCard;
   caption?: ClipCaptionEntry;
+  recognition?: ClipAudioProof;
   captureSession: null;
   sourceOrder: null;
   eventTime: null;
@@ -61,6 +64,7 @@ export function validateSocialPost(
           "stills",
           "audio",
           "caption",
+          "recognition",
           "captureSession",
           "sourceOrder",
           "eventTime",
@@ -117,6 +121,7 @@ export function validateSocialPost(
         now,
       );
     });
+  if (r.recognition) optional(()=>{result.recognition=validateClipRecognition(r.recognition,room,key,parent)});
   if (r.caption)
     optional(() => {
       result.caption = validateClipCaptionEntry(r.caption, room, key, parent);
@@ -344,6 +349,7 @@ export async function openSocialFeedDisk(room: string, key: string) {
           stills,
           audio: old.audio ?? record.audio,
           caption: old.caption ?? record.caption,
+          recognition: old.recognition ?? record.recognition,
         };
         validateSocialPost(merged, room, key);
       }

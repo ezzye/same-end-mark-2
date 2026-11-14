@@ -3,7 +3,7 @@ import {randomKey} from './authority';
 import {CommentaryRetryableError,CommentaryRateLimitError} from './ai-request';
 import {decodeClipAudio,type ClipAudioFocus} from './clip-audio';
 import {acquireLocalSpeechLease,localTranscriberPrepared} from './local-transcriber';
-import {signClipAudioProof} from './clip-caption-room';
+import {signClipAudioProof,completeRecognition} from './clip-caption-room';
 import {validateCommentaryResult,type CommentaryResult} from './commentary-contract';
 import type {ClipAudioProof} from './clip-caption-contract';
 import type {ClipCard} from './clip-contract';
@@ -23,6 +23,7 @@ type Context={
   read:(id:string,signal:AbortSignal)=>Promise<{card:ClipCard;parts:Uint8Array[]}>;
   request:(body:unknown,signal:AbortSignal,purpose:'clip-caption',current?:()=>boolean,options?:{recovery?:boolean})=>Promise<unknown>;
   publish:(card:ClipCard,result:CommentaryResult,proofs:ClipAudioProof[],current:()=>boolean)=>Promise<unknown>;
+  publishRecognition?:(card:ClipCard,proof:ClipAudioProof,current:()=>boolean)=>unknown;
   status:(text:string)=>void;
 };
 
@@ -40,6 +41,7 @@ async function prepareProofs(c:Context,card:ClipCard,signature:string,focus:Clip
   for(const window of windows){
    check();const result=await new Promise<import('./shared-speech-worker').SpeechResult>((resolve,reject)=>lease.submit(window.pcm,{result:resolve,error:reject}));check();
    // Proofs are based only on this completed clip's decoded sample.
+   if(result.omittedSegments>0)continue;
    const words=result.segments.map(segment=>segment.text.trim()).filter(Boolean).join(' ').trim();
    if(repetitiveSpeech(words)||!words||words.length>350||new TextEncoder().encode(words).length>500)continue;
    const proof=await signClipAudioProof({type:'clip-audio-transcript',version:'semk2-clip-audio/1',roomId:c.roomId,sourceKey:c.sourceKey,clipId:card.clipId,manifestSha256:card.manifest.sha256,durationMs:card.durationMs,sampleStartMs:window.startMs,sampleEndMs:window.endMs,id:randomKey(),revision:0,text:words},c.privateKey,card,current);check();if(proof)proofs.push(proof);
@@ -67,9 +69,12 @@ export function createClipCaptionController(){
     pending=undefined;activeJob=job;const a=abort=new AbortController();
     const current=()=>ctx===c&&enabled&&v===generation&&!a.signal.aborted&&c.current()&&card.expiresAtMs>Date.now()&&card.signature===signature&&c.card(card.clipId)?.signature===signature;
     const check=()=>{if(!current())throw new DOMException('Clip caption cancelled.','AbortError')};
+    let recognitionPublished=false;
     try{
       const proofs=await prepareProofs(c,card,signature,focus,a.signal,current,check);check();
       if(!proofs.length){c.status('No usable speech sample, or repetitive speech needs review. Original clip caption kept.');return}
+      const recognition=proofs.find(p=>completeRecognition(p.text));if(recognition&&c.publishRecognition){recognitionPublished=!!(await c.publishRecognition(card,recognition,current));check()}
+      if(!c.available){c.status(recognitionPublished?'Speech recognition added from sampled clip audio. It may be wrong.':'No speech recognition sample was added. The original clip caption remains available.');return}
       c.status('Caption queued from this clip’s sampled speech…');
       let requestId=randomKey(),data:unknown,result:CommentaryResult|undefined;
       const publishResult=async(value:any,id:string,fence:()=>boolean)=>{
@@ -103,9 +108,9 @@ export function createClipCaptionController(){
         }finally{clearTimeout(timer);a.signal.removeEventListener('abort',cancel);child.signal.removeEventListener('abort',onAbort)}
       }
       if(!result)result=await publishResult(data,requestId,current);
-      c.status(result.text?'AI description added from sampled clip audio. It can be wrong.':'No supported AI description. Original clip caption kept.');
+      c.status(result.text?'AI description added from sampled clip audio. It can be wrong.':recognitionPublished?'No supported AI description. Speech recognition from sampled audio remains available and may be wrong.':'No supported AI description. Original clip caption kept.');
     }catch{
-      if(ctx===c&&enabled&&v===generation&&c.current())c.status('AI clip description unavailable. Original caption and clip are ready.');
+      if(ctx===c&&enabled&&v===generation&&c.current())c.status(recognitionPublished?'AI description unavailable. Speech recognition from sampled audio remains available and may be wrong.':'AI clip description unavailable. Original caption and clip are ready.');
     }finally{
       if(abort===a){abort=undefined;activeJob=undefined}
       if(ctx===c&&enabled&&v===generation)void run();
@@ -113,7 +118,7 @@ export function createClipCaptionController(){
   }
   return {
     attach(c:Context){invalidate();ctx=c;enabled=false;c.status(c.available?'AI clip descriptions are off.':'AI clip descriptions unavailable.')},
-    enable(on:boolean){invalidate();enabled=on&&!!ctx?.available;ctx?.status(enabled?'New clips will be described from sampled audio.':'AI clip descriptions are off.')},
+    enable(on:boolean){invalidate();enabled=on&&!!ctx&&(ctx.available||!!ctx.publishRecognition);ctx?.status(enabled?(ctx.available?'New clips will use sampled speech recognition and AI descriptions.':'New clips can use sampled speech recognition; AI descriptions are unavailable.'):'Clip speech recognition and AI descriptions are off.')},
     enqueue(card:ClipCard,focus?:ClipAudioFocus){
       const c=ctx,v=generation,initialPending=pending;if(!c||!enabled)return;
       const sourceCurrent=c.current();if(ctx!==c||!enabled||generation!==v||pending!==initialPending)return;
