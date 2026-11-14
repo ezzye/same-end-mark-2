@@ -1,5 +1,6 @@
 import { safeOutboundCaption } from "./outbound-safe";
 import twitterText from "twitter-text";
+import { clipSourceNote } from "./clip-presentation";
 import type { ClipCard } from "./clip-contract";
 import type {
   ExportKind,
@@ -34,6 +35,8 @@ export function createSelectedMediaShare(options: {
   selection.dataset.shareRepresentation = "";
   selectionLabel.append(selection);
   const formatNote = document.createElement("p");
+  const sourceNote = document.createElement("p");
+  sourceNote.dataset.shareSourceNote = "";
   const label = document.createElement("label");
   label.textContent = "Caption";
   const input = document.createElement("textarea");
@@ -105,6 +108,7 @@ export function createSelectedMediaShare(options: {
     note,
     selectionLabel,
     formatNote,
+    sourceNote,
     label,
     attribution,
     preview,
@@ -163,7 +167,9 @@ export function createSelectedMediaShare(options: {
   };
   const mediaLabels: Record<ExportKind, string> = {video: "Video excerpt", audio: "Audio excerpt", image: "Still image"};
   const inviteLine = "Join our private watchalong:";
-  const captionWithSource = (text: string) => `${text.trim()}\n\n${attribution.textContent}`;
+  let shareableNote = "";
+  const captionWithSource = (text: string) =>
+    [shareableNote, text.trim(), attribution.textContent].filter(Boolean).join("\n\n");
   const update = () => {
     attribution.textContent = selected
       ? `${mediaLabels[selected.kind]} from ${sourceAuthor}${draftAI ? (draftEdited ? " · Edited AI caption based on sampled speech recognition; may be wrong" : " · AI caption based on sampled speech recognition; may be wrong") : draftRecognition ? (draftEdited ? " · Edited from speech recognition of sampled clip audio; may be wrong" : " · Speech recognition from sampled clip audio; may be wrong") : ""}.`
@@ -173,7 +179,7 @@ export function createSelectedMediaShare(options: {
     clear();
   };
   input.addEventListener("input", () => {
-    draftEdited = draftAI ? input.value.trim() !== draftOriginal.trim() : true;
+    draftEdited = input.value.trim() !== draftOriginal.trim();
     if (selected) drafts.set(draftKey, {text:input.value, ai:draftAI,recognition:draftRecognition,edited:draftEdited,original:draftOriginal});
     run++;
     abort?.abort();
@@ -221,7 +227,7 @@ export function createSelectedMediaShare(options: {
       return;
     }
     const text = input.value.trim();
-    if (!text || !safeOutboundCaption(text)) {
+    if ((!text && !shareableNote) || !safeOutboundCaption(text)) {
       status.textContent =
         "Add a caption without private links, invitation details or credentials.";
       return;
@@ -453,7 +459,11 @@ export function createSelectedMediaShare(options: {
             : choices.length
               ? "0"
               : "";
-      const initial = drafts.get(draftKey) ?? options.caption?.(card) ?? {text:card.caption, ai:false};
+      const signedNote = clipSourceNote(card);
+      shareableNote = signedNote && safeOutboundCaption(signedNote) ? `Sharer’s note · ${signedNote}` : "";
+      sourceNote.hidden = !signedNote;
+      sourceNote.textContent = shareableNote || (signedNote ? "The source note was left out because it may contain a private link or key." : "");
+      const initial = drafts.get(draftKey) ?? options.caption?.(card) ?? {text:signedNote ? "" : card.caption, ai:false};
       input.value = initial.text;
       draftAI = initial.ai;
       draftRecognition = 'recognition' in initial && initial.recognition === true;

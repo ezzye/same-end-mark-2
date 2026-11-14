@@ -75,3 +75,23 @@ test('AI share retains accurate provenance across edits, reopen, formats, restor
  input.value='My edited account.';input.dispatch('input');assert.match(attribution().textContent,new RegExp(edited));assert.equal(dialog.children.find(x=>Object.hasOwn(x.dataset,'shareCaption')).hidden,true);currentAI='Later AI result.';ui.close();ui.open(card,'audio');assert.equal(input.value,'My edited account.');assert.match(attribution().textContent,new RegExp('Audio excerpt from Member abc12345 · '+edited));button('Prepare selected media').click();await tick();button('Copy caption').click();button('Share file').click();await tick();assert.equal(copied,full());assert.equal(shared.text,full());assert.equal(shared.files[0].name,'audio.mp4');assert.match(full(),new RegExp(edited));assert.equal(full().split(directLink).length,2);assert.match(fit(),new RegExp(`X: ${twitterText.parseTweet(full()).weightedLength}/280`));
  select.value='2';select.dispatch('change');assert.match(attribution().textContent,new RegExp('Still image from Member abc12345 · '+edited));input.value='A shot is saved.';input.dispatch('input');assert.doesNotMatch(attribution().textContent,/Edited/);assert.match(attribution().textContent,new RegExp(label));ui.close();ui.open(card,'image');assert.equal(input.value,'A shot is saved.');assert.doesNotMatch(attribution().textContent,/Edited/);button('Prepare selected media').click();await tick();button('Share file').click();await tick();assert.equal(shared.text,full());assert.equal(shared.files[0].name,'image.mp4');assert.match(full(),new RegExp(label));assert.doesNotMatch(full(),/Edited AI/);
 });
+
+test('source note travels with an authorised excerpt, stays independent of edits and excludes private credentials',async()=>{
+ const f=fixture(async()=>[Uint8Array.of(7)]);
+ const source='Archive match. One penalty replayed with generated narration.';
+ const signed=note=>`2026-11-14T09:00Z · partial · Source: ${note}`;
+ const box=f.dialog.children.find(x=>Object.hasOwn(x.dataset,'shareSourceNote'));
+ const input=f.dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea').children[0];
+ const full=f.dialog.children.find(x=>Object.hasOwn(x.dataset,'shareCaption'));
+ f.ui.close();f.card.caption=signed(source);f.ui.open(f.card);
+ assert.equal(input.value,'');assert.equal(box.textContent,`Sharer’s note · ${source}`);
+ f.button('Prepare selected media').click();await tick();assert.equal(full.textContent.split(source).length,2);
+ input.value='My take on the penalty.';input.dispatch('input');f.ui.close();f.ui.open(f.card);
+ assert.equal(input.value,'My take on the penalty.');f.button('Prepare selected media').click();await tick();
+ assert.match(full.textContent,/Sharer’s note · Archive match\.[\s\S]*My take on the penalty\./);
+ f.button('Copy caption').click();await tick();assert.equal(f.getCopied(),full.textContent);
+ f.ui.close();f.card.clipId='different';f.card.caption=signed('https://example.test/?private=demo');f.ui.open(f.card);
+ assert.equal(input.value,'');assert.match(box.textContent,/left out/);assert.doesNotMatch(box.textContent,/example\.test/);
+ input.value='Another post';input.dispatch('input');f.button('Prepare selected media').click();await tick();
+ assert.doesNotMatch(full.textContent,/Sharer’s note|example\.test|penalty/);
+});
