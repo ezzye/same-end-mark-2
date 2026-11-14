@@ -132,6 +132,7 @@ export function createClipViewer(ctx:Context){
  }
  function request(id:string,action:'get'|'play'|'skip',manualReplayCue?:ReplayCue){
   if(!card(id))return;
+  if(action==='get'&&((pending?.id===id&&pending.action==='get')||(active?.request.id===id&&active.request.action==='get'&&!active.abort.signal.aborted)))return;
   if(!ctx.current()){
    if(action==='skip'){
     if(active?.request.id===id||current?.id===id||pending?.id===id){ctx.programmeSelect?.(id,'skip');invalidate();paused=userPaused;blocked=false;say('Skipped. The clip remains in the timeline.');notify()}
@@ -150,7 +151,7 @@ export function createClipViewer(ctx:Context){
    else {active.request.presentation=presentation;notify()}
    return;
   }
-  epoch++;active?.abort.abort();progressTransfer='';showTransfer();clearPlayer();blocked=false;if(action==='play')userPaused=false;paused=userPaused;pending={id,action,presentation};say(action==='get'?'Getting selected clip…':'Preparing selected clip…');schedule();
+  epoch++;active?.abort.abort();progressTransfer='';showTransfer();clearPlayer();blocked=false;if(action==='play')userPaused=false;paused=userPaused;pending={id,action,presentation};say(action==='get'?'Getting selected clip…':'Preparing selected clip…');notify();schedule();
  }
  // An explicit offline choice may read only an already verified copy for the
  // still-authorised room. It never enters the normal peer-download pump.
@@ -472,6 +473,7 @@ export function createClipViewer(ctx:Context){
   },
   get held(){return held},
   request, replay, resume, observe, wakeAutomatic(){schedule()}, get readyAutomatic(){return !!ready}, clearTransfer(){progressTransfer='';lastTransfer='';showTransfer()},
+  manualGetState(id:string){if(pending?.id===id&&pending.action==='get')return 'queued' as const;if(active?.request.id===id&&active.request.action==='get'&&!active.abort.signal.aborted)return 'preparing' as const;return undefined},
   get selection(){const selected=current||active?.request;return selected?{clipId:selected.id,...(selected.presentation?{replayId:selected.presentation.id,replayIssuedAtMs:selected.presentation.issuedAtMs}:{})}:undefined},
   // Preparation is a transfer, not a request to display a player. Keep it
   // in selection for transfer ownership, but only present deliberate playback.
