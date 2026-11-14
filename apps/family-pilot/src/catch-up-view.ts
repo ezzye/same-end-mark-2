@@ -38,11 +38,11 @@ function detail(entry:RecapExcerpt,source:string){
 /** Keep the selection steady until the reader asks for new posts. Corrections and
  * withdrawals apply immediately to the selected sources. This view owns no media. */
 export function createCatchUpView({opener,dialog,read,target,sourceLabel}:Options){
-  const list=dialog?.querySelector<HTMLOListElement>('#catch-up-posts');
-  const coverage=dialog?.querySelector<HTMLElement>('#catch-up-coverage');
-  const status=dialog?.querySelector<HTMLElement>('#catch-up-status');
-  const refresh=dialog?.querySelector<HTMLButtonElement>('#catch-up-refresh');
-  const close=dialog?.querySelector<HTMLButtonElement>('#catch-up-close');
+  const list=dialog?.querySelector?.<HTMLOListElement>('#catch-up-posts');
+  const coverage=dialog?.querySelector?.<HTMLElement>('#catch-up-coverage');
+  const status=dialog?.querySelector?.<HTMLElement>('#catch-up-status');
+  const refresh=dialog?.querySelector?.<HTMLButtonElement>('#catch-up-refresh');
+  const close=dialog?.querySelector?.<HTMLButtonElement>('#catch-up-close');
   // During an update, an older page may be paired with a newer client.
   // Keep the rest of that room usable if the catch-up controls are missing.
   if(!opener||!list||!coverage||!status||!refresh||!close||typeof dialog.showModal!=='function'){
