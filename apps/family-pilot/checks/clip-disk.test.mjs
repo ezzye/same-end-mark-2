@@ -56,7 +56,7 @@ test('smaller child survives reload alone, under one parent and serves its verif
   f.store.rows.delete(parent.clipId);f.room.clear();
   const events=[],next=createClipRoom(c=>events.push(c.clipId));next.attach({...f.context,engine:makeEngine()});await next.enableStorage();
   assert.deepEqual(next.list().map(c=>c.clipId),[parent.clipId]);assert.deepEqual(events,[parent.clipId]);assert.equal(next.representation(parent.clipId,true).clipId,child.clipId);assert(next.hasPlayable(parent.clipId));
-  assert(next.canServeHash(child.manifest.infoHash));assert(await next.loadObject(child.manifest.infoHash));assert.deepEqual((await next.download(child.clipId,new AbortController().signal)).map(x=>x.length),[1,200]);next.clear();
+  assert(next.canServeHash(child.manifest.infoHash));assert(await next.loadObject(child.manifest.infoHash));assert.deepEqual((await next.download(child.clipId,new AbortController().signal)).map(x=>x.length),[1,200]);next.detach();assert.deepEqual((await next.readLocal(child.clipId,new AbortController().signal,()=>true)).map(x=>x.length),[1,200]);next.clear();
  }finally{f.room.clear()}
 });
 
@@ -88,4 +88,51 @@ test('crypto digest failure during restore preserves the disk record',async()=>{
   const next=createClipRoom();next.attach({...f.context,engine:makeEngine()});await assert.rejects(next.enableStorage(),/crypto unavailable/);assert(f.store.rows.has(card.clipId));
   Object.defineProperty(crypto.subtle,'digest',{configurable:true,value:original});await next.enableStorage();assert(next.has(card.clipId));next.clear();
  }finally{Object.defineProperty(crypto.subtle,'digest',{configurable:true,value:original});f.room.clear()}
+});
+
+test('verified local playback survives disconnection for memory and disk copies',async()=>{
+ for(const diskCopy of [false,true]){
+  const f=await setup();
+  try{
+   if(diskCopy)await f.room.enableStorage();
+   const card=await f.room.publish('offline',[input('init',0,[1,2]),input('media',1,[3,4])],2000,new AbortController().signal);
+   f.room.detach();
+   const bytes=await f.room.readLocal(card.clipId,new AbortController().signal,()=>true);
+   assert.deepEqual(bytes.map(x=>[...x]),[[1,2],[3,4]]);
+   bytes[0][0]=99;
+   assert.deepEqual((await f.room.readLocal(card.clipId,new AbortController().signal,()=>true)).map(x=>[...x]),[[1,2],[3,4]]);
+   await assert.rejects(f.room.readLocal(card.clipId,new AbortController().signal,()=>false),/cancelled/);
+  }finally{f.room.clear()}
+ }
+});
+
+test('offline disk read is fenced by abort, room change, deletion, authority and expiry',async()=>{
+ for(const action of ['abort','room','delete','authority','expiry']){
+  const f=await setup();let gate;const oldNow=Date.now;
+  try{
+   await f.room.enableStorage();
+   const card=await f.room.publish('offline',[input('init',0,[1]),input('media',1,[2])],2000,new AbortController().signal);
+   f.room.detach();gate=defer();f.store.setReadGate(gate);
+   const controller=new AbortController();let authorised=true;
+   const pending=f.room.readLocal(card.clipId,controller.signal,()=>authorised);
+   await new Promise(r=>setTimeout(r,0));
+   if(action==='abort')controller.abort();
+   if(action==='authority')authorised=false;
+   if(action==='room')f.room.attach({...f.context,roomId:'another-room'});
+   if(action==='delete')f.room.closeStorage();
+   if(action==='expiry')Date.now=()=>card.expiresAtMs+1;
+   gate.resolve();await assert.rejects(pending,undefined,action);
+  }finally{Date.now=oldNow;gate?.resolve();f.room.clear()}
+ }
+});
+
+test('offline reads reject damaged disk bytes and never fetch absent copies',async()=>{
+ const f=await setup();
+ try{
+  await f.room.enableStorage();
+  const card=await f.room.publish('offline',[input('init',0,[1]),input('media',1,[2])],2000,new AbortController().signal);
+  f.room.detach();f.store.rows.get(card.clipId).items[2].bytes[0]^=1;
+  await assert.rejects(f.room.readLocal(card.clipId,new AbortController().signal,()=>true),/integrity/i);
+  await assert.rejects(f.room.readLocal('missing',new AbortController().signal,()=>true),/unavailable/);
+ }finally{f.room.clear()}
 });

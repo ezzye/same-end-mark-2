@@ -323,3 +323,22 @@ test('newcomer receives exact committed signed caption with retained video after
   assert.equal(n.exportRequest({sourceKey:source.sourceKey,postId:card.clipId,sha256:card.manifest.sha256}),false);
  }finally{for(const hub of hubs.values())hub.clear()}
 });
+
+test('disconnected source local read keeps its admitted identity and denies changed authority',async()=>{
+ const identity=await createSourceIdentity();
+ const source={member:'c'.repeat(64),sourceKey:identity.publicKey,generation:1};
+ const all=new Map(),e=engine(all);let online=true,allowed=true;
+ const hub=createSourceClipHub({roomId:'room',expiresAtMs:Date.now()+120000,engine:e,current:()=>online,peers:()=>[],send:()=>true,canForward:()=>true,mayPublish:()=>true,changed(){},added(){}});
+ hub.register(source,identity.privateKey);
+ try{
+  const card=await hub.publish(source,'Saved',items(9),2000,new AbortController().signal);
+  hub.detach();online=false;
+  assert.equal((await hub.readLocal(card.clipId,new AbortController().signal,()=>allowed))[1].length,9);
+  allowed=false;
+  await assert.rejects(hub.readLocal(card.clipId,new AbortController().signal,()=>allowed),/unavailable/);
+  allowed=true;
+  await assert.rejects(hub.readLocal('unknown',new AbortController().signal,()=>allowed),/unavailable/);
+  hub.clear();
+  await assert.rejects(hub.readLocal(card.clipId,new AbortController().signal,()=>allowed),/unavailable/);
+ }finally{hub.clear()}
+});
