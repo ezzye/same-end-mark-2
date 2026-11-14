@@ -49,10 +49,11 @@ export function installRecoveryOutage() {
 
 export async function runSocialFeedRecovery(ctx) {
  const {host, hostContext, viewerContext, invite, base, inputObjects, actualPost, prepareVideo,
-  ready, wait, observePage, hash, sourcePlayable, inspectPlayingBlob, screenshot, result} = ctx;
+  ready, wait, observePage, hash, sourcePlayable, inspectPlayingBlob, screenshot, result, scenario} = ctx;
  let viewer = ctx.viewer;
  const caption = 'Generated recovery test: moving colours and a tone remain the same saved post after an interruption.';
  const step = name => { result.evidence.recoveryStage = name; };
+ if(scenario?.beforeRecovery)await scenario.beforeRecovery(viewer);
  step('publish');
  const card = await actualPost(host, viewer, inputObjects, caption);
  const poll = async (read, accept, timeout = 20000) => {
@@ -84,6 +85,7 @@ export async function runSocialFeedRecovery(ctx) {
  result.evidence.recovery = {scope: 'one publisher, real page closure, all holders temporarily disconnected, same-origin IndexedDB retained', card: {clipId: card.clipId, manifestSha256: card.manifest.sha256}, outage, committedBefore: before};
  step('disconnect-holder-and-close-receiver');
  assert(outage.sent > 0, 'outage injection must follow real P2P data');
+ if(scenario?.beforeClose)await scenario.beforeClose(viewer);
  await hostContext.setOffline(true);
  await host.evaluate(() => window.__recoveryOutage.disconnect());
  await viewer.close();
@@ -117,10 +119,13 @@ export async function runSocialFeedRecovery(ctx) {
   result.evidence.recovery = {scope: 'one publisher, real page closure, all holders temporarily disconnected, same-origin IndexedDB retained',card: {clipId: card.clipId, manifestSha256: card.manifest.sha256},outage,committedBefore: before,committedAfter: restored,missingHolder: missing,unavailable};
  result.checks.durableContextWithoutHolder = true;
  await screenshot(viewer, 'text', card.clipId);
+ if(scenario?.whileMissing)await scenario.whileMissing(viewer,card);
+ const callsBeforeReturn=(await observation(viewer)).observer.calls.length;
  await host.evaluate(() => { window.__recoveryOutage.enabled = false; });
  step('return-holder');
  const returnAt = Date.now(); await hostContext.setOffline(false);
  await Promise.all([ready(host), ready(viewer)]);
+ if(scenario?.beforeRepair)await scenario.beforeRepair(viewer,card);
  await passiveCheckpoint(viewer, 'holder return and resumed preparation', async () => {
   await requirePost(viewer, card.clipId, 'video', caption, 60000);
  }, 800);
@@ -131,7 +136,8 @@ export async function runSocialFeedRecovery(ctx) {
  for (const piece of partial) assert(!requests.some(request => request.index === piece.index), 'verified saved piece must not be requested again');
  const final = await observation(viewer);
  assert.equal(final.posts.filter(p => p.id === card.clipId).length, 1, 'holder return must repair one post');
- assert.equal(final.observer.calls.length, 0, 'repair must remain silent');
+ assert.equal(final.observer.calls.length,callsBeforeReturn,'repair must remain silent');
+ if(scenario?.afterRepair)await scenario.afterRepair(viewer,card,final);
  step('explicit-play-recovered-post');
  const playback = await playPost(viewer, card.clipId, 'video');
  const decode = decodedAudioEvidence(playback.before, playback.after, 'clip-player');
@@ -143,6 +149,7 @@ export async function runSocialFeedRecovery(ctx) {
  result.checks.durablePartialReusedAcrossPageClose = true;
  result.checks.returningHolderRepairsSamePostSilently = true;
  result.checks.recoveredPostExplicitPlayback = true;
+ if(scenario?.afterAPlay)await scenario.afterAPlay(viewer,card);
  await screenshot(viewer, 'video', card.clipId);
  return viewer;
 }
