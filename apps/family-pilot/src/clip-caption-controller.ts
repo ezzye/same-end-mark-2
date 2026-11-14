@@ -24,6 +24,7 @@ type Context={
   request:(body:unknown,signal:AbortSignal,purpose:'clip-caption',current?:()=>boolean,options?:{recovery?:boolean})=>Promise<unknown>;
   publish:(card:ClipCard,result:CommentaryResult,proofs:ClipAudioProof[],current:()=>boolean)=>Promise<unknown>;
   publishRecognition?:(card:ClipCard,proof:ClipAudioProof,current:()=>boolean)=>unknown;
+  publishPassages?:(card:ClipCard,primary:ClipAudioProof,secondary:ClipAudioProof,current:()=>boolean)=>unknown;
   status:(text:string)=>void;
 };
 
@@ -74,6 +75,9 @@ export function createClipCaptionController(){
       const proofs=await prepareProofs(c,card,signature,focus,a.signal,current,check);check();
       if(!proofs.length){c.status('No usable speech sample, or repetitive speech needs review. Original clip caption kept.');return}
       const recognition=proofs.find(p=>completeRecognition(p.text));if(recognition&&c.publishRecognition){recognitionPublished=!!(await c.publishRecognition(card,recognition,current));check()}
+      // The companion is separately authenticated and only follows the first
+      // sample in this job. Missing/omitted or separated windows cannot join.
+      if(recognitionPublished&&c.publishPassages&&proofs.length===2&&recognition===proofs[0]&&proofs[0].sampleEndMs===proofs[1].sampleStartMs){await c.publishPassages(card,proofs[0],proofs[1],current);check()}
       if(!c.available){c.status(recognitionPublished?'Speech recognition added from sampled clip audio. It may be wrong.':'No speech recognition sample was added. The original clip caption remains available.');return}
       c.status('Caption queued from this clip’s sampled speech…');
       let requestId=randomKey(),data:unknown,result:CommentaryResult|undefined;

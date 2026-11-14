@@ -24,3 +24,8 @@ test('owner and additional source recognition with the same clip ID use the comp
  assert.equal(chooseClipDescription({...card,sourceKey:'additional'},undefined,[owner,additional]).text,additional.text);
  assert.equal(chooseClipDescription({...card,sourceKey:'additional',manifest:{sha256:'different'}},undefined,[owner,additional]),undefined);
 });
+
+test('two validated passages keep exact evidence while normalising displayed sentence case',()=>{
+ const card={clipId:'same',roomId:'room',sourceKey:'one',manifest:{sha256:'hash'},durationMs:2000},primary={type:'clip-audio-transcript',version:'semk2-clip-audio/1',clipId:'same',roomId:'room',sourceKey:'one',manifestSha256:'hash',durationMs:2000,text:'A pass into the box.',signature:'first'},secondary={...primary,text:'the goalkeeper makes a save.',signature:'second'},pair={type:'clip-audio-passages/1',primary,secondary};
+ const result=chooseClipDescription(card,undefined,[primary],[pair]);assert.equal(result.text,'A pass into the box. The goalkeeper makes a save.');assert.equal(result.evidence[1].quote,'the goalkeeper makes a save.');assert.equal(result.evidence[1].transcript,secondary);assert.equal(chooseClipDescription(card,undefined,[{...primary,signature:'different'}],[pair]).text,primary.text);
+});

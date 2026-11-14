@@ -4,3 +4,11 @@ function fixture(n=64){let clock=0,allowed=true,serial=0,peers=['p'];const timer
 test('64 metadata frames resume the same cursor after backpressure and repair dropped admission',()=>{const f=fixture();f.allowed=false;f.sync.start('p');f.advance(3000);assert.equal(f.sent.length,0);f.allowed=true;f.advance(33000);assert.equal(f.sent.length,64);assert.deepEqual(f.sent.map(x=>x.raw),f.frames);assert(f.sent.every((x,i)=>!i||x.at-f.sent[i-1].at>=500));f.sync.tick();f.advance(33000);assert.equal(f.sent.length,128);f.sync.clear();assert.equal(f.timers.size,0)});
 test('only eight peers and 64 UTF-8 bounded frames are queued; clear cancels every timer',()=>{const f=fixture(70);f.peers=Array.from({length:9},(_,i)=>'p'+i);f.frames[0]='é'.repeat(2049);f.sync.tick();f.advance(33000);assert.equal(new Set(f.sent.map(x=>x.p)).size,8);assert.equal(f.sent.length,8*63);assert(f.sent.every(x=>Buffer.byteLength(x.raw)<=4096));f.sync.clear();assert.equal(f.timers.size,0)});
 test('peer loss and generation clear discard pending snapshots without a late send',()=>{const f=fixture();f.sync.start('p');assert.equal(f.sent.length,1);f.peers=[];f.advance(1000);assert.equal(f.sent.length,1);assert.equal(f.timers.size,0);f.peers=['p'];f.sync.start('p');f.sync.clear();const n=f.sent.length;f.advance(100000);assert.equal(f.sent.length,n)});
+
+
+test('over-capacity repair eventually includes the later frames for each receiver', () => {
+ const f=fixture(130);f.peers=['p','q'];
+ for(let sweep=0;sweep<3;sweep++){f.sync.tick();f.advance(45000)}
+ for(const peer of ['p','q'])assert.deepEqual(f.sent.filter(x=>x.p===peer).map(x=>x.raw),f.frames);
+ f.sync.forget('p');f.sync.start('p');assert.equal(f.sent.at(-1).raw,f.frames[0]);f.sync.clear();
+});

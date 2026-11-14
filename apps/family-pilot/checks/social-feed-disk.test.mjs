@@ -43,3 +43,24 @@ test('recognition survives post storage only for an exact signed parent binding'
  const f=await fixture(),store=await open(f),card=f.parent,proof=await signClipAudioProof({type:'clip-audio-transcript',version:'semk2-clip-audio/1',roomId:f.room,sourceKey:f.identity.publicKey,clipId:card.clipId,manifestSha256:card.manifest.sha256,durationMs:card.durationMs,sampleStartMs:0,sampleEndMs:10000,id:randomKey(),revision:0,text:'The crowd is watching the game.'},f.identity.privateKey,card);
  await store.savePost({...f.record,recognition:proof});store.close();const reopened=await open(f),rows=await reopened.posts();assert.equal(rows[0].recognition.signature,proof.signature);assert.equal(rows[0].recognition.text,proof.text);assert.throws(()=>validateSocialPost({...f.record,recognition:{...proof,clipId:randomKey()}},f.room,f.identity.publicKey));assert.throws(()=>validateSocialPost({...f.record,recognition:{...proof,text:'A different complete looking sentence.'}},f.room,f.identity.publicKey));reopened.close();await deleteSocialFeedDisk(f.room,f.identity.publicKey);
 });
+
+test('adjacent signed samples survive a subsequent primary-only save and a reopen, with a legacy-readable post', async () => {
+ const f=await fixture(), store=await open(f), card=f.parent;
+ const sample=(start,text)=>signClipAudioProof({type:'clip-audio-transcript',version:'semk2-clip-audio/1',roomId:f.room,sourceKey:f.identity.publicKey,clipId:card.clipId,manifestSha256:card.manifest.sha256,durationMs:card.durationMs,sampleStartMs:start,sampleEndMs:start+10000,id:randomKey(),revision:0,text},f.identity.privateKey,card);
+ const primary=await sample(0,'Green United pass into the box.');
+ const secondary=await sample(10000,'the goalkeeper makes a save.');
+ const passages={type:'clip-audio-passages/1',primary,secondary};
+ await store.savePost({...f.record,recognition:primary,passages});
+ await store.savePost({...f.record,recognition:primary});
+ store.close();
+ const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('same-end-social-feed-v1');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});
+ const row=await new Promise((resolve,reject)=>{const r=db.transaction('posts').objectStore('posts').get([JSON.stringify([f.room,f.identity.publicKey]),card.clipId]);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});db.close();
+ assert.equal('passages' in row.record,false);
+ assert.equal(row.record.recognition.signature,primary.signature);
+ const reopened=await open(f);const [saved]=await reopened.posts();assert.deepEqual(saved.passages,passages);
+ const altered={...passages,secondary:{...secondary,text:'Another outcome.'}};
+ assert.throws(()=>validateSocialPost({...saved,passages:altered},f.room,f.identity.publicKey));
+ const repaired=validateSocialPost({...saved,passages:altered},f.room,f.identity.publicKey,Date.now(),true);
+ assert.equal(repaired.passages,undefined);assert.equal(repaired.recognition.signature,primary.signature);
+ reopened.close();await deleteSocialFeedDisk(f.room,f.identity.publicKey);
+});

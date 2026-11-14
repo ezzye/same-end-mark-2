@@ -17,12 +17,14 @@ export function createPacedRoomSnapshot(options: Options) {
   const setTimer = options.setTimer ?? setTimeout;
   const clearTimer = options.clearTimer ?? clearTimeout;
   const jobs = new Map<string, Job>();
+  const nextFrame = new Map<string, number>();
   let nextSweep = 0;
 
   function forget(peer: string) {
     const job = jobs.get(peer);
     if (job?.timer !== undefined) clearTimer(job.timer);
     jobs.delete(peer);
+    nextFrame.delete(peer);
   }
   function step(peer: string, job: Job) {
     job.timer = undefined;
@@ -31,14 +33,20 @@ export function createPacedRoomSnapshot(options: Options) {
       return;
     }
     while (job.index < job.frames.length && !options.valid(peer, job.frames[job.index])) job.index++;
-    if (job.index >= job.frames.length) { forget(peer); return; }
+    if (job.index >= job.frames.length) { jobs.delete(peer); return; }
     if (options.send(peer, job.frames[job.index])) job.index++;
     job.timer = setTimer(() => step(peer, job), 500);
   }
   function start(peer: string) {
     if (jobs.has(peer) || jobs.size >= 8 || !options.peers().includes(peer)) return;
-    const frames = options.frames().slice(0, CLIP_ROOM_CARD_LIMIT)
-      .filter(raw => new TextEncoder().encode(raw).length <= 4096);
+    const available = options.frames();
+    const previous = nextFrame.get(peer) ?? 0;
+    const start = previous < available.length ? previous : 0;
+    const end = Math.min(available.length, start + CLIP_ROOM_CARD_LIMIT);
+    // The per-peer batch stays bounded while later sweeps reach other frames.
+    if (end < available.length) nextFrame.set(peer, end);
+    else nextFrame.delete(peer);
+    const frames = available.slice(start, end).filter(raw => new TextEncoder().encode(raw).length <= 4096);
     if (!frames.length) return;
     const job: Job = {frames, index: 0, started: now()};
     jobs.set(peer, job);
@@ -48,11 +56,12 @@ export function createPacedRoomSnapshot(options: Options) {
     start,
     forget,
     tick() {
+      for (const peer of nextFrame.keys()) if (!options.peers().includes(peer)) forget(peer);
       for (const peer of jobs.keys()) if (!options.peers().includes(peer)) forget(peer);
       if (now() < nextSweep) return;
       nextSweep = now() + 45_000;
       for (const peer of options.peers().slice(0, 8)) start(peer);
     },
-    clear() { for (const peer of [...jobs.keys()]) forget(peer); nextSweep = 0; },
+    clear() { for (const peer of [...jobs.keys()]) forget(peer); nextFrame.clear(); nextSweep = 0; },
   };
 }

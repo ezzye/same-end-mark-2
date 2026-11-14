@@ -265,3 +265,20 @@ test('local recognition is published without an AI provider and omitted speech i
 test('provider-unavailable status never claims recognition was added when admission refuses',async()=>{
  const f=fixture(),card=f.add('refused');f.c.available=false;f.c.publishRecognition=()=>false;f.h.acquire=()=>({ready:Promise.resolve(),submit(_pcm,cb){cb.result({segments:[{text:'A clear example of recognised speech.',startMs:0,endMs:1000}],omittedSegments:0,adjustedSegments:0})},release(){}});f.controller.attach(f.c);f.controller.enable(true);f.controller.enqueue(card);await tick();assert.equal(f.calls.requests.length,0);assert(f.calls.statuses.some(s=>s==='No speech recognition sample was added. The original clip caption remains available.'));assert(!f.calls.statuses.some(s=>s.startsWith('Speech recognition added')));f.controller.detach();
 });
+
+test('contiguous local speech preserves buildup and outcome without AI',async()=>{
+ const f=fixture(),card=f.add('outcome'),found=[];f.c.available=false;
+ f.h.decode=async()=>[{startMs:0,endMs:6000,pcm:new Float32Array(96000)},{startMs:6000,endMs:12000,pcm:new Float32Array(96000)}];
+ let i=0;f.h.acquire=()=>({ready:Promise.resolve(),submit(_pcm,cb){const text=['Green United are attacking, a pass into the box.','the goalkeeper makes a save.'][i++];cb.result({segments:[{text,startMs:0,endMs:1000}],omittedSegments:0,adjustedSegments:0})},release(){}});
+ f.c.publishRecognition=(_card,proof)=>{found.push(proof);return true};f.c.publishPassages=(_card,first,second)=>{assert.equal(first,found[0]);found.push(second);return true};f.controller.attach(f.c);f.controller.enable(true);f.controller.enqueue(card);await tick();
+ assert.deepEqual(found.map(p=>p.text),['Green United are attacking, a pass into the box.','the goalkeeper makes a save.']);f.controller.detach();
+});
+
+test('no companion follows a gap, omitted window, or refused primary',async()=>{
+ for(const mode of ['gap','omitted','refused']){
+  const f=fixture(),card=f.add(mode);f.c.available=false;let companions=0,index=0;
+  f.h.decode=async()=>[{startMs:0,endMs:6000,pcm:new Float32Array(96000)},{startMs:mode==='gap'?6001:6000,endMs:12000,pcm:new Float32Array(96000)}];
+  f.h.acquire=()=>({ready:Promise.resolve(),submit(_pcm,cb){const second=index++===1;cb.result({segments:[{text:second?'the goalkeeper makes a save.':'Green United are attacking, a pass into the box.',startMs:0,endMs:1000}],omittedSegments:second&&mode==='omitted'?1:0,adjustedSegments:0})},release(){}});
+  f.c.publishRecognition=()=>mode!=='refused';f.c.publishPassages=()=>{companions++;return true};f.controller.attach(f.c);f.controller.enable(true);f.controller.enqueue(card);await tick();assert.equal(companions,0,mode);f.controller.detach();
+ }
+});
