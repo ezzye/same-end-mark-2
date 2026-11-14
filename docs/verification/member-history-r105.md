@@ -1,4 +1,4 @@
-# Member text catch-up: R105 local implementation evidence
+# Member text catch-up: local implementation evidence (iteration 105)
 
 This records a bounded implementation slice, not a release or acceptance result.
 

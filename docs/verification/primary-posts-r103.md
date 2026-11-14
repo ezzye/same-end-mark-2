@@ -1,4 +1,4 @@
-# Automatic video, matching text and selected export: R103
+# Automatic video, matching text and selected export: iteration 103
 
 This is local evidence for an intermediate candidate, not deployment or whole-goal acceptance. All SF-01 through SF-07 remain open.
 
