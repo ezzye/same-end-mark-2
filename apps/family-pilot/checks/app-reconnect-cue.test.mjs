@@ -34,3 +34,6 @@ test('room expiry removes the cue and the selected player',async()=>{
 test('a later global pause updates the cue and a seek updates its position',async()=>{
  const {f,v}=await selected(),cue=f.elements('clip-reconnect-cue');f.elements('watch-pause-current').onclick();f.api.viewer.suspend();f.api.viewer.reattach();f.elements('watch-stop').onclick();assert.equal(cue.textContent,'Reconnected. Clip paused at 0:08. Resume stream, then choose Play this clip.');v.currentTime=12;v.dispatchEvent(new Event('seeked'));assert.equal(cue.textContent,'Reconnected. Clip paused at 0:12. Resume stream, then choose Play this clip.');
 });
+test('idle audio cannot overwrite the retained video recovery cue with a conflicting status',async()=>{
+ const {f}=await selected(),cue=f.elements('clip-reconnect-cue'),status=f.elements('watch-status');f.elements('clip-playback').closest=()=>({});f.elements('watch-pause-current').onclick();f.api.audioPlayer.suspend();assert.notEqual(status.textContent,'Reconnected media is paused. Press Play to resume.');f.api.viewer.suspend();f.api.viewer.reattach();assert.equal(cue.textContent,'Reconnected. Clip paused at 0:08. Play this clip to continue.');assert.equal(cue.hidden,false);assert.equal(status.hidden,true);f.api.viewer.stop();assert.equal(cue.hidden,true);assert.equal(status.hidden,false);
+});

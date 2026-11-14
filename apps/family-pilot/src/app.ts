@@ -888,13 +888,13 @@ const clipStage=createClipCardStage({
 
 clipAudio.muted=true;clipAudio.controls=false;
 const audioStage=createClipCardStage({playback:$('audio-playback'),media:clipAudio,parking:$('audio-player-parking'),timeline:$('room-timeline'),jump:$<HTMLButtonElement>('stream-audio-jump'),target:selection=>timelineView.audioMediaTarget(selection.clipId),ready:()=>!!clipAudio.getAttribute('src'),ownsDirectorScroll:()=>directorScroll.ownsWindow(),moveOwned:target=>directorScroll.move(target,'nearest'),onFollowingMediaChange:active=>{audioFollowing(active);timelineView.refreshLatest()}});
-function clearRetainedClipCue(){const cue=$('clip-reconnect-cue');if(cue){cue.hidden=true;cue.textContent=''}}
+function clearRetainedClipCue(){const cue=$('clip-reconnect-cue');if(cue){cue.hidden=true;cue.textContent='';refreshMountedWatchStatus()}}
 function showRetainedClipCue(){
  const cue=$('clip-reconnect-cue');if(!cue||!localSocialPlaybackCurrent()||!viewer.playbackSelection||!clipVideo.paused)return;
  const position=clipVideo.readyState>=1&&clipVideo.currentSrc===clipVideo.getAttribute('src')&&Number.isFinite(clipVideo.currentTime)&&clipVideo.currentTime>=0?Math.floor(clipVideo.currentTime):undefined;
  const at=position===undefined?'':` at ${formatClipPosition(position)}`;
  const action=programme.state.intent==='paused'?(programme.visualPaused?'Resume stream, then choose Play this clip.':'Resume stream to continue.'):'Play this clip to continue.';
- cue.textContent=`Reconnected. Clip paused${at}. ${action}`;cue.hidden=false;renderStreamControls();
+ cue.textContent=`Reconnected. Clip paused${at}. ${action}`;cue.hidden=false;refreshMountedWatchStatus();renderStreamControls();
 }
 function streamStatus(text:string){
  directorScroll.layout(()=>writeStreamStatus(text));
@@ -903,7 +903,7 @@ function writeStreamStatus(text:string){
  for(const id of ['watch-status','stream-status']){const element=$(id);if(element)element.textContent=text;}
  refreshMountedWatchStatus();
 }
-function refreshMountedWatchStatus(){const status=$('watch-status'),playback=$('clip-playback');if(status&&playback)updateMountedWatchStatus(status,playback,roomProfile===CHAT_ROOM_PROFILE)}
+function refreshMountedWatchStatus(){const status=$('watch-status'),playback=$('clip-playback');if(status&&playback)updateMountedWatchStatus(status,playback,roomProfile===CHAT_ROOM_PROFILE,!$('clip-reconnect-cue').hidden)}
 function renderStreamControls(){
  directorScroll.layout(writeStreamControls);
 }
