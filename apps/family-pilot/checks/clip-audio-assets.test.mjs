@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {build} from 'esbuild';
 Object.defineProperty(globalThis,'crypto',{configurable:true,value:webcrypto});
-const built=await build({stdin:{contents:"export * from './src/clip-audio-asset-contract';export * from './src/clip-audio-assets';export * from './src/clip-contract';export {createSourceIdentity,randomKey} from './src/authority';export {buildObjectInfo} from './src/object-integrity';",resolveDir:process.cwd(),sourcefile:'audio-test.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,
+const built=await build({stdin:{contents:"export {PartialSupplierUnresponsive} from './src/peer-fetch-errors';export * from './src/clip-audio-asset-contract';export * from './src/clip-audio-assets';export * from './src/clip-contract';export {createSourceIdentity,randomKey} from './src/authority';export {buildObjectInfo} from './src/object-integrity';",resolveDir:process.cwd(),sourcefile:'audio-test.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,
   plugins:[{name:'inspection-boundary',setup(b){b.onResolve({filter:/^\.\/clip-audio-asset-source$/},()=>({path:'inspector',namespace:'test'}));b.onLoad({filter:/.*/,namespace:'test'},()=>({contents:'export const inspectClipAudioAsset=(...args)=>globalThis.__inspectAudio(...args)',loader:'js'}))}}]});
-const {createClipAudioAssets,signClipAudioAssetCard,validateClipAudioAssetCard,signClipCard,createSourceIdentity,randomKey,buildObjectInfo}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
+const {PartialSupplierUnresponsive,createClipAudioAssets,signClipAudioAssetCard,validateClipAudioAssetCard,signClipCard,createSourceIdentity,randomKey,buildObjectInfo}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 const hex=b=>Buffer.from(b).toString('hex');
 const hash=async(alg,b)=>hex(await crypto.subtle.digest(alg,b));
 function engine(remote){
@@ -205,4 +205,23 @@ test('missing fragment sources fall back to the legacy complete signed audio',as
  const f=await setup(),bytes=new Uint8Array(70000).map((_,i)=>i%251+1),card=await f.host.publish(f.parent,{bytes,durationMs:9000},new AbortController().signal),frag=f.wires.find(x=>x.type==='clip-audio-fragment-card');
  for(const m of [card,frag,{type:'clip-audio-fragment-have',clipId:card.clipId,audioSha256:card.audioDescriptor.sha256,indices:[]},{type:'clip-audio-asset-have',clipIds:[card.clipId]}])f.guest.receive('host',JSON.stringify(m));
  assert.deepEqual(await f.guest.download(card.clipId,new AbortController().signal),bytes);assert(f.guest.has(card.clipId));assert.equal(f.guest.fragmentStats().partialObjects,0);assert.equal(f.guest.canServeHash(frag.manifest.infoHash),false);f.guest.clear();f.host.clear();
+});
+
+test('an unresponsive partial audio supplier starts the next attempt with a fresh object lease',async t=>{
+ const f=await setup();t.after(()=>{f.guest.clear();f.host.clear()});
+ const bytes=Uint8Array.from({length:150000},(_,i)=>i%251);
+ const card=await f.host.publish(f.parent,{bytes,durationMs:9000},new AbortController().signal);
+ f.guest.detach();f.guest.attach({selfId:'',roomId:'room',sourceKey:f.identity.publicKey,
+   engine:f.guestEngine,current:()=>true,card:()=>f.parent,changed(){},canForward:()=>true,peers:()=>['host','helper'],send:()=>true});
+ for(const m of f.wires)f.guest.receive('host',JSON.stringify(m));
+ const offer=f.wires.find(m=>m.type==='clip-audio-fragment-have');
+ f.guest.receive('helper',JSON.stringify({...offer,indices:[0]}));
+ const fetch=f.guestEngine.fetch.bind(f.guestEngine);let stalledHash,cleanRetry=false;
+ f.guestEngine.fetch=async(d,peers,signal,progress,lease)=>{
+   if(peers[0]==='helper'){stalledHash=d.infoHash;assert(lease.put(0,Uint8Array.of(12)));throw new PartialSupplierUnresponsive()}
+   if(stalledHash===d.infoHash){assert.equal(lease.get(0),undefined);cleanRetry=true}
+   return fetch(d,peers,signal,progress,lease);
+ };
+ assert.deepEqual(await f.guest.download(card.clipId,new AbortController().signal),bytes);
+ assert(cleanRetry);
 });

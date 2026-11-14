@@ -7,7 +7,7 @@ import {verifyObjectBytes} from './object-integrity';
 import type {PeerEngine,ObjectDescriptor,ObjectResumeLease} from './contracts';
 import {AUDIO_FRAGMENT_SIZE,AUDIO_FRAGMENT_CONFIG,AUDIO_FRAGMENT_MIME,signAudioFragmentCard,validateAudioFragmentCard,validateAudioFragmentManifest,type AudioFragmentCard} from './clip-audio-fragment-contract';
 import {fetchFromFragmentSuppliers} from './fragment-fetch';
-import {PeerFetchUnavailable} from './peer-fetch-errors';
+import {PeerFetchUnavailable,PartialSupplierUnresponsive} from './peer-fetch-errors';
 
 type Context={roomId:string;sourceKey:string;selfId?:string;engine:PeerEngine;privateKey?:CryptoKey;current:()=>boolean;
   peers:()=>string[];send:(peer:string,raw:string)=>boolean;canForward:()=>boolean;changed:()=>void;
@@ -178,9 +178,14 @@ export function createClipAudioAssets(added:(card:ClipAudioAssetCard)=>void=()=>
         try {
           const bytes=await fetchFromFragmentSuppliers(descriptor,partial,complete,signal,undefined,lease,
             async(d,peers,child,progress,resume)=>{
-              const data=await c!.engine.fetch(d,peers,child,progress,resume);
-              selected=peers[0];
-              return data;
+              try {
+                const data=await c!.engine.fetch(d,peers,child,progress,resume);
+                selected=peers[0];
+                return data;
+              } catch(error) {
+                if(error instanceof PartialSupplierUnresponsive)pieces.clear();
+                throw error;
+              }
             },{onSupplierUnavailable(peer){fragmentCooldowns.set(peer,Date.now()+30000)}});
           return {bytes,selected};
         }catch(error){check(c!,v,parent!,signal);throw error}
