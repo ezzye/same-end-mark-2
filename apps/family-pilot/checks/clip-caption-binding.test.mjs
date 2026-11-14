@@ -1,6 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {build} from 'esbuild';
 const out=await build({entryPoints:['src/clip-caption-binding.ts'],bundle:true,platform:'node',format:'esm',write:false});
-const {boundClipCaption,cardCaptionKey,captionBindingKey}=await import('data:text/javascript;base64,'+Buffer.from(out.outputFiles[0].contents).toString('base64'));
+const {boundClipCaption,cardCaptionKey,captionBindingKey,recognitionDescription,isRecognition,chooseClipDescription}=await import('data:text/javascript;base64,'+Buffer.from(out.outputFiles[0].contents).toString('base64'));
 test('same clip ID from different sources retains each authenticated caption under its full binding',()=>{
  const card={clipId:'same',roomId:'room',sourceKey:'one',manifest:{sha256:'hash'},durationMs:2000};
  const a={clipId:'same',roomId:'room',sourceKey:'one',manifestSha256:'hash',durationMs:2000,signature:'signed',text:'First',evidence:[{}]};
@@ -8,4 +8,9 @@ test('same clip ID from different sources retains each authenticated caption und
  const entries=new Map([a,b].map(e=>[captionBindingKey(e),e]));
  assert.equal(boundClipCaption(card,entries.get(cardCaptionKey(card))),a);assert.equal(boundClipCaption(other,entries.get(cardCaptionKey(other))),b);
  assert.equal(boundClipCaption(card,b),undefined);assert.equal(boundClipCaption({...card,manifest:{sha256:'changed'}},a),undefined);
+});
+
+
+test('recognition presentation keeps exact source binding and distinguishes AI',()=>{
+ const card={clipId:'same',roomId:'room',sourceKey:'one',manifest:{sha256:'hash'},durationMs:2000},proof={type:'clip-audio-transcript',version:'semk2-clip-audio/1',clipId:'same',roomId:'room',sourceKey:'one',manifestSha256:'hash',durationMs:2000,sampleStartMs:0,sampleEndMs:1000,text:'The crowd is watching the game.',signature:'signed'};const recognition=recognitionDescription(proof);assert.equal(boundClipCaption(card,recognition).text,proof.text);assert.equal(isRecognition(recognition),true);const ai={...recognition,type:'ai-clip-caption',text:'AI description'};assert.equal(chooseClipDescription(card,ai,[proof]).text,'AI description');assert.equal(chooseClipDescription(card,undefined,[proof]).text,proof.text);assert.equal(boundClipCaption({...card,sourceKey:'other'},recognition),undefined);assert.equal(boundClipCaption({...card,manifest:{sha256:'other'}},recognition),undefined);
 });

@@ -6,7 +6,7 @@ const modules={
  './authority':`export const randomKey=()=>globalThis.__clipTest.key();`,
  './clip-audio':`export const decodeClipAudio=(...args)=>globalThis.__clipTest.decode(...args);`,
  './local-transcriber':`export const localTranscriberPrepared=()=>globalThis.__clipTest.prepared;export const acquireLocalSpeechLease=(...args)=>globalThis.__clipTest.acquire(...args);`,
- './clip-caption-room':`export const signClipAudioProof=(...args)=>globalThis.__clipTest.sign(...args);`,
+ './clip-caption-room':`export const signClipAudioProof=(...args)=>globalThis.__clipTest.sign(...args);export const completeRecognition=text=>/^[A-Z].*[.!?]$/.test(text)&&text.split(/\\s+/).length>=5;`,
  './commentary-contract':`export const validateCommentaryResult=(...args)=>globalThis.__clipTest.validate(...args);`,
 };
 const bundle=await build({stdin:{contents:"export {createClipCaptionController} from './src/clip-caption-controller';export {boundedRequest,CommentaryRetryableError,CommentaryRateLimitError} from './src/ai-request';export {createAiRequestQueue} from './src/ai-request-queue';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'browser',format:'esm',write:false,plugins:[{name:'test-dependencies',setup(b){
@@ -254,4 +254,9 @@ test('rate-limited caption retries once after bounded jitter without re-reading 
   f.c.request=async(body,signal,purpose,current,options)=>{f.calls.requests.push({body,signal,purpose,options});if(++requests===1)throw new CommentaryRateLimitError(30000);return {requestId:body.requestId,result:{text:'Goal',evidence:[],model:'deepseek-flash'}}};
   try{f.controller.enqueue(card);await tick();await tick();assert.equal(requests,1);await clock.advance(29999);assert.equal(requests,1);if(cancel)f.controller.enable(false);await clock.advance(1);assert.equal(requests,cancel?1:2);assert.equal(f.calls.publish.length,cancel?0:1);assert.equal(f.calls.read.length,1);if(!cancel){assert.notEqual(f.calls.requests[0].body.requestId,f.calls.requests[1].body.requestId);assert.equal(f.calls.requests[1].options.recovery,true)}}finally{f.controller.detach();Math.random=oldRandom;clock.restore()}
  }
+});
+
+
+test('local recognition is published without an AI provider and omitted speech is rejected',async()=>{
+ for(const omitted of [0,1]){const f=fixture(),card=f.add('offline'),found=[];f.c.available=false;f.c.publishRecognition=(card,proof,current)=>{assert(current());found.push({card,proof});return true};f.h.acquire=()=>({ready:Promise.resolve(),submit(_pcm,cb){cb.result({segments:[{text:'A clear example of recognised speech.',startMs:0,endMs:1000}],omittedSegments:omitted,adjustedSegments:0})},release(){}});f.controller.attach(f.c);f.controller.enable(true);f.controller.enqueue(card);await tick();assert.equal(f.calls.requests.length,0);assert.equal(found.length,omitted?0:1);if(found.length)assert.equal(found[0].proof.text,'A clear example of recognised speech.');f.controller.detach()}
 });
