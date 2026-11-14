@@ -215,3 +215,5 @@ The [phone post-sharing trial](mobile-post-share-20261114.md) follows a source-a
 [Second-sharer release and cellular receiver](clip-source-corrections-20261114.md#second-sharer-release-and-cellular-checks) records a corrected source reading, the family approval flow and bounded mobile playback evidence.
 
 [Paused post through tracker restart](social-feed-recovery-20261113.md#paused-post-through-tracker-restart) records SF-02 and SF-03 evidence for a physical cellular viewer, original invitation, expiry handling and the public client. Other device, churn and owner gates remain open.
+
+[Cellular viewer while the last holder is away](last-holder-return-20261114.md#cellular-viewer-while-the-last-holder-is-away) adds physical SF-03 and SF-04 evidence for absent suppliers, useful fallback media and restoration from one returning disk-backed peer.
