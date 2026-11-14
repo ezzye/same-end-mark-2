@@ -55,7 +55,7 @@ export async function runDurableViewingCase(ctx) {
  step('read-committed-state');
  const saved=await viewer.evaluate(async ({room,key})=>{
   const request=r=>new Promise((resolve,reject)=>{r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});
-  const db=await request(indexedDB.open('same-end-social-feed-v1',1));
+  const db=await request(indexedDB.open('same-end-social-feed-v1'));
   try{return (await request(db.transaction('state').objectStore('state').get(JSON.stringify([room,key]))))?.viewing}finally{db.close()}
  },{room:video.roomId,key:video.sourceKey});
  assert(saved?.positions?.some(p=>p.kind==='video'&&p.post===video.clipId));

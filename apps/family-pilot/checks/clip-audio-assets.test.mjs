@@ -157,3 +157,10 @@ test('verified local audio survives detach but respects parent, authority and de
  authorised=true;f.host.clearLocal();assert.equal(f.host.hasLocal(card.clipId),false);await assert.rejects(f.host.readLocal(card.clipId,signal,()=>authorised));
  f.host.clear();f.guest.clear();
 });
+
+test('restored bytes require exact signed card, integrity and current authority',async()=>{
+ const f=await setup(),card=await publish(f),bytes=Uint8Array.of(1,2,3);let allowed=true;
+ f.guest.restore(card);await assert.rejects(f.guest.restoreLocal(card,Uint8Array.of(2,2,3),()=>allowed));assert.equal(f.guest.hasLocal(card.clipId),false);
+ await f.guest.restoreLocal(card,bytes,()=>allowed);assert.deepEqual([...await f.guest.readLocal(card.clipId,new AbortController().signal,()=>allowed)],[1,2,3]);f.guest.clearLocal();allowed=false;
+ await assert.rejects(f.guest.restoreLocal(card,bytes,()=>allowed));assert.equal(f.guest.hasLocal(card.clipId),false);f.host.clear();f.guest.clear();
+});
