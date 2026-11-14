@@ -282,3 +282,15 @@ test('member history bindings are registered only for authenticated sessions and
  assert.equal((await f.message('v',{type:'member-bindings-sync'})).statusCode,200);assert.equal(f.sent.length,synced,'recovery snapshots are rate limited');
  await f.run({requestContext:{routeKey:'$disconnect',connectionId:'v'}});assert.equal((await f.message('v',{type:'member-bind',key})).statusCode,403);const newcomer=await add('n',r.viewerToken);assert.equal((await f.message('n',{type:'member-bindings-sync'})).statusCode,200);snapshot=f.sent.findLast(([id,m])=>id==='n'&&m.type==='member-bindings')[1];assert.equal(snapshot.records[0].peerId,viewer);assert.notEqual(newcomer,viewer);assert(!JSON.stringify(snapshot).includes('token'));
 });
+
+test('TURN is only delivered to admitted members and refresh is rate limited',async()=>{
+ let calls=0;const turn={iceServers:[{urls:['turn:relay.example:443?transport=tcp'],username:'u',credential:'p'}],expiresAtMs:Date.now()+300000};const f=fixture({adapter:{iceServers:[{urls:'stun:example'}],turnProvider:async()=>{calls++;return turn}}}),r=await f.create();
+ assert.equal((await f.message('nobody',{type:'ice-config-request'})).statusCode,403);assert.equal(calls,0);
+ const t=await f.ticket(r,r.hostToken);await f.connect('h',t);assert.equal(calls,0);await f.auth('h',r,r.hostToken);
+ const w=f.sent.find(([id,m])=>id==='h'&&m.type==='welcome')[1];assert.equal(w.iceRefresh,true);assert.equal(w.iceStaticCount,1);assert.deepEqual(w.iceServers,[{urls:'stun:example'},...turn.iceServers]);assert.equal(w.iceExpiresAtMs,turn.expiresAtMs);
+ await f.message('h',{type:'ice-config-request'});assert.equal(f.sent.at(-1)[1].type,'ice-config');assert.equal(calls,2);await f.message('h',{type:'ice-config-request'});assert.equal(calls,2);f.advance(30000);await f.message('h',{type:'ice-config-request'});assert.equal(calls,3);
+});
+
+test('TURN provider failure preserves authenticated direct welcome',async()=>{
+ const f=fixture({adapter:{iceServers:[{urls:'stun:example'}],turnProvider:async()=>{throw Error('down')}}}),r=await f.create(),t=await f.ticket(r,r.hostToken);await f.connect('h',t);assert.equal((await f.auth('h',r,r.hostToken)).statusCode,200);const w=f.sent.at(-1)[1];assert.deepEqual(w.iceServers,[{urls:'stun:example'}]);assert.equal(w.iceRefresh,true);await f.message('h',{type:'ice-config-request'});assert.deepEqual(f.sent.at(-1)[1],{type:'ice-config',iceServers:[]});
+});
