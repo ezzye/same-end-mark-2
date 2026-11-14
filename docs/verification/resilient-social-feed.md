@@ -209,3 +209,5 @@ The [phone post-sharing trial](mobile-post-share-20261114.md) follows a source-a
 [Android handoff and public release](mobile-post-share-20261114.md#public-release-and-independent-review) records the exact client, separate newcomer journey and receiving-app limits for SF-01 and SF-02.
 
 [Corrections and replays on recorded clips](clip-source-corrections-20261114.md) covers source wording on qualified speech, a comparison with actual DeepSeek outputs, and reconciliation of older signed captions and late corrections.
+
+[Public release and physical correction playback](clip-source-corrections-20261114.md#physical-pixel-and-release) adds scoped SF-01, SF-02 and SF-06 evidence for the signed reading on a cellular receiver.
