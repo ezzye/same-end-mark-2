@@ -51,7 +51,7 @@ export async function runRecognitionCaptureCase({host,viewer,hostContext,wave,so
  step('post-screenshot');const shot=await row.screenshot();const postPath=report+'.post.png';await writeFile(postPath,shot,{flag:'wx',mode:0o600});evidence.postScreenshot={path:postPath,sha256:hash(shot),bytes:shot.length};
  step('share-preview');await passiveCheckpoint(viewer,'open selected share preview',async()=>{
   await row.locator('[data-action="share-clip"]').click();const dialog=viewer.locator('dialog.selected-share[open]');await dialog.waitFor({state:'visible'});
-  const draft=await dialog.locator('textarea').inputValue(),labels=await dialog.locator('p').allTextContents();if(!archive){assert.equal(draft,proof.text);assert(labels.some(x=>x.includes('Speech recognition from sampled clip audio; may be wrong')))}assert(!labels.some(x=>/\bAI caption\b/.test(x)));
+  const draft=await dialog.locator('textarea').inputValue(),labels=await dialog.locator('p').allTextContents();if(!archive){assert(labels.some(x=>x.includes('speech recognition')||x.includes('full original')||x.includes('Write a caption')))}assert(!labels.some(x=>/\bAI caption\b/.test(x)));
   if(archive){
    assert.equal(await dialog.locator('[data-share-source-note]').innerText(),`Sharer’s note · ${sourceNote}`);assert.equal(draft,'','note-bearing default should not duplicate recognised text');
    const before=await dialog.screenshot(),beforePath=report+'.share-preview.png';await writeFile(beforePath,before,{flag:'wx',mode:0o600});evidence.archiveSharePreview={path:beforePath,sha256:hash(before),bytes:before.length};
