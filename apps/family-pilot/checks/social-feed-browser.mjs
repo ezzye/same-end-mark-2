@@ -1,3 +1,6 @@
+import {runRecognitionCaptureCase,installTrackerControlProbe,assertTrackerControlOnly} from './recognition-capture-case.mjs';
+import {inspectFixtureWave} from './fixture-wave.mjs';
+import {ASR_HTTP_ASSETS} from '../asr-assets.mjs';
 import {runDurableAudioCase} from './durable-audio-case.mjs';
 import {runSavedAudioOutageCase,installAudioStartProbe} from './saved-audio-outage-case.mjs';
 import {randomBytes} from 'node:crypto';
@@ -29,6 +32,7 @@ import {readBrowserRenditionCode,allowedRenditionCodeRequest} from './rendition-
 import {PAGE_ASSETS} from '../photo-assets.mjs';
 import {installSocialFeedObserver,observation,passiveCheckpoint,requirePost,playPost,openImage,decodedAudioEvidence,assertPlayAttribution,assertNoPlaySinceNavigation} from './social-feed-journey-observer.mjs';
 
+const recognitionNative = process.env.PILOT_RECOGNITION_NATIVE === '1';
 const durableAudio = process.env.PILOT_DURABLE_AUDIO === '1';
 const savedAudioOutage = process.env.PILOT_SAVED_AUDIO_OUTAGE === '1';
 const signedTranscript = process.env.PILOT_SIGNED_TRANSCRIPT === '1';
@@ -38,7 +42,7 @@ const durableViewing = process.env.PILOT_DURABLE_VIEWING === '1';
 const feedReplies = process.env.PILOT_FEED_REPLIES === '1';
 const selectedExport = process.env.PILOT_SELECTED_EXPORT === '1';
 const publicLanding = process.env.PILOT_PUBLIC_ROOM_LANDING === '1';
-assert([durableAudio,savedAudioOutage,signedTranscript,oneMoment,recovery,durableViewing,publicLanding,feedReplies,selectedExport].filter(Boolean).length<=1,'choose one case');
+assert([recognitionNative,durableAudio,savedAudioOutage,signedTranscript,oneMoment,recovery,durableViewing,publicLanding,feedReplies,selectedExport].filter(Boolean).length<=1,'choose one case');
 let declaredPublicLandingUrl;
 const {PILOT_BROWSER:chrome,PILOT_VERSION:version,PILOT_REPORT:report,PILOT_FFMPEG:ffmpeg,PILOT_FFPROBE:ffprobe}=process.env;
 assert(chrome?.startsWith('/')&&/^\d+(?:\.\d+){3}$/.test(version||'')&&report?.startsWith('/')&&resolve(report)===report&&ffmpeg?.startsWith('/')&&ffprobe?.startsWith('/'),'absolute browser, report, ffmpeg, ffprobe and exact version required');
@@ -48,9 +52,11 @@ assert.equal(await lstat(report).catch(e=>e.code==='ENOENT'?null:Promise.reject(
 const hash=b=>createHash('sha256').update(b).digest('hex'),run=promisify(execFile);
 const fixturePaths=['.source.mp4','.source.m4a','.source.jpg'].map(x=>report+x);
 const screenshotPaths=Object.fromEntries(['text','image','audio','video','draft',...(publicLanding?['chat','desktop']:[]),...(feedReplies?['replies','reply-draft','missing-reply','evicted-draft']:[]),...(selectedExport?['export-preview','export-audio','export-image','export-own-text']:[]),...(signedTranscript?['signed-transcript-mobile','signed-transcript-desktop']:[])].map(name=>[name,report+'.viewer-'+name+'.png']));
-for(const p of [...fixturePaths,...Object.values(screenshotPaths)])assert.equal(await lstat(p).catch(e=>e.code==='ENOENT'?null:Promise.reject(e)),null,'fixture path already exists');
-const profile={durationSeconds:30,video:'ffmpeg testsrc2 320x180 15fps, H.264 and 440Hz AAC',audio:'440Hz AAC audio-only',image:'JPEG extracted from source at 2 seconds',stagedPosts:5,network:'one Mac, loopback only, two contexts',elapsedLimitMs:recovery?300000:360000,storage:'application temporary storage default',audibility:'native decoded bytes; no human hearing claim',representations:'real signed parent, audio and still; receiver video preparation and host supplementary generation disabled only for deterministic staging; default finite capture generation restored in separate case'};
+const recognitionArtifacts=recognitionNative?['.captured.mp4','.post.png','.share-preview.png'].map(s=>report+s):[];
+for(const p of [...fixturePaths,...Object.values(screenshotPaths),...recognitionArtifacts])assert.equal(await lstat(p).catch(e=>e.code==='ENOENT'?null:Promise.reject(e)),null,'fixture path already exists');
+const profile={durationSeconds:30,video:'ffmpeg testsrc2 320x180 15fps, H.264 and 440Hz AAC',audio:'440Hz AAC audio-only',image:'JPEG extracted from source at 2 seconds',stagedPosts:5,network:'one Mac, loopback only, two contexts',elapsedLimitMs:recognitionNative?480000:recovery?300000:360000,storage:'application temporary storage default',audibility:'native decoded bytes; no human hearing claim',representations:'real signed parent, audio and still; receiver video preparation and host supplementary generation disabled only for deterministic staging; default finite capture generation restored in separate case'};
 const result={schema:recovery?'same-end-social-feed-recovery/1':'same-end-social-feed-two-peer/1',profile,passed:false,checks:{},evidence:{},diagnostics:[],failure:null,cleanup:null,limits:['one publisher only; two authorised simultaneous sharers not tested','no physical device, separate network, WAN, TURN or full-event claim','generated fixture captions supplied by test; ASR, AI and actual football editorial quality not assessed','same-context close/rejoin does not establish durable partial transfer or general draft persistence','no deterministic held in-flight completion or preemption negative','mixed-format default automatic preparation is not separately qualified']};
+if(recognitionNative){result.schema='same-end-recognition-native/1';result.profile.stagedPosts=1;result.profile.video='actual browser capture of generated moving canvas';result.profile.audio='vetted fictional spoken WAV played into the captured tab';result.profile.representations='Actual automatic capture of vetted synthetic spoken WAV and moving canvas; opted-in local ASR; AI provider unavailable';result.limits=['One local host and viewer, one Mac, no separate network or physical device','Generated fictional speech only; no human listening or editorial acceptance','Primary publisher only; no additional publisher recovery qualification','Completion checks cannot establish ASR accuracy or picture correspondence'];}
 if(durableAudio){result.schema='same-end-durable-audio/1';result.profile.stagedPosts=1;result.profile.representations='Source-signed generated AAC over peer; ordinary automatic preparation, page reopen and sole source departure';result.limits.push('signed room expiry checked future; actual expiry and wrong-room negatives require separate tests');}
 if(savedAudioOutage){result.schema='same-end-saved-audio-outage/1';result.profile.stagedPosts=1;result.profile.representations='One source-signed AAC post received before local coordinator loss';}
 if(signedTranscript){result.schema='same-end-signed-transcript-peer/1';result.profile.stagedPosts=2;result.profile.representations='Two generated source-signed clips and a controlled source-signed transcript and positions, delivered via local peer link';result.limits.push('controlled text and fixture positions are not ASR or semantic editorial evidence');}
@@ -73,7 +79,7 @@ const mark=(key,value=true)=>{result.checks[key]=value};
 const limited=(list,value)=>{if(list.length<50)list.push(value);else if(!list.some(x=>x.type==='overflow'))list.push({type:'overflow'})};
 function observeRequests(p,base,renditionCode){
  p.on('pageerror',e=>limited(result.diagnostics,{type:'pageerror',name:['Error','TypeError','ReferenceError','RangeError','DOMException'].includes(e?.name)?e.name:'Other'}));
- p.on('request',r=>{try{if(allowedRenditionCodeRequest(renditionCode,new URL(base).origin,r.url(),r.method(),r.postData()) || allowedPublicLandingRequest(r,declaredPublicLandingUrl))return;const u=new URL(r.url());if(!['http:','https:'].includes(u.protocol))return;const directory=u.pathname==='/api/directory'&&['GET','POST'].includes(r.method());if(u.origin!==new URL(base).origin||u.search||(!directory&&!['/','/app.js','/api/config','/api/rooms','/api/socket-ticket',...Object.keys(PAGE_ASSETS)].includes(u.pathname)))limited(result.diagnostics,{type:'http',category:u.origin!==new URL(base).origin?'external':u.pathname.startsWith('/api/')?'other-api':'other',query:!!u.search})}catch{limited(result.diagnostics,{type:'http-parse'})}});
+ p.on('request',r=>{try{if(allowedRenditionCodeRequest(renditionCode,new URL(base).origin,r.url(),r.method(),r.postData()) || allowedPublicLandingRequest(r,declaredPublicLandingUrl))return;const u=new URL(r.url());if(!['http:','https:'].includes(u.protocol))return;const directory=u.pathname==='/api/directory'&&['GET','POST'].includes(r.method());if(u.origin!==new URL(base).origin||u.search||(!directory&&!['/','/app.js','/api/config','/api/rooms','/api/socket-ticket',...Object.keys(PAGE_ASSETS),...(recognitionNative?Object.keys(ASR_HTTP_ASSETS):[])].includes(u.pathname)))limited(result.diagnostics,{type:'http',category:u.origin!==new URL(base).origin?'external':u.pathname.startsWith('/api/')?'other-api':'other',query:!!u.search})}catch{limited(result.diagnostics,{type:'http-parse'})}});
 }
 const captions={text:'Generated test pattern: this is the complete text-only fallback for a synthetic moment.',image:'Generated test pattern: a still frame from the moving synthetic picture.',audio:'Generated test pattern: a 440 Hz tone accompanies the moving picture.',video:'Generated test pattern: moving colours and a 440 Hz tone play together.',switchAudio:'Generated test pattern: another tone post checks switching and listening position.'};
 const privateReceipt=card=>({clipId:card.clipId,caption:card.caption,manifestSha256:card.manifest.sha256,manifestInfoHash:card.manifest.infoHash,objectCount:card.objectCount,totalBytes:card.totalBytes,durationMs:card.durationMs,issuedAtMs:card.issuedAtMs});
@@ -129,7 +135,7 @@ async function resume(page,kind,id){
 try{
  stage='freeze-inputs';
  const renditionCode=await readBrowserRenditionCode();
- paths=[...new Set([...(await Promise.all(['src','dist','infra','assets','node_modules'].map(walk))).flat(),...(await readdir('.')).filter(x=>/\.(mjs|mts|json)$/.test(x)).map(x=>resolve(x)),...OWNED_RESOURCE_INPUTS.map(x=>resolve(x)),...renditionCode.inputPaths.map(x=>resolve(x)),resolve('index.html'),resolve('checks/social-feed-browser.mjs'),resolve('checks/durable-audio-case.mjs'),resolve('checks/durable-audio-case.test.mjs'),resolve('checks/saved-audio-outage-case.mjs'),resolve('checks/saved-audio-outage-case.test.mjs'),resolve('checks/social-feed-journey-observer.mjs'),resolve('checks/social-feed-recovery-case.mjs'),resolve('checks/social-feed-coordinator-fixture.mjs'),resolve('checks/durable-viewing-case.mjs'),resolve('checks/feed-replies-case.mjs'),resolve('checks/selected-export-case.mjs'),resolve('checks/one-moment-case.mjs'),resolve('checks/signed-transcript-peer-case.mjs'),resolve('checks/public-room-landing-case.mjs'),resolve('checks/clip-resume-wire-observer.mjs'),resolve('checks/rendition-browser-assets.mjs'),await realpath(chrome),await realpath(ffmpeg),await realpath(ffprobe),await realpath(process.execPath)])].sort();
+ paths=[...new Set([...(await Promise.all(['src','dist','infra','assets','node_modules'].map(walk))).flat(),...(await readdir('.')).filter(x=>/\.(mjs|mts|json)$/.test(x)).map(x=>resolve(x)),...OWNED_RESOURCE_INPUTS.map(x=>resolve(x)),...renditionCode.inputPaths.map(x=>resolve(x)),resolve('index.html'),resolve('checks/social-feed-browser.mjs'),...(recognitionNative?[resolve('checks/recognition-capture-case.mjs'),resolve('checks/recognition-capture-case.test.mjs'),resolve('checks/fixture-wave.mjs'),resolve('checks/fixtures/fictional-football-72s.wav'),resolve('checks/fixtures/fictional-football-72s.json')]:[]),resolve('checks/durable-audio-case.mjs'),resolve('checks/durable-audio-case.test.mjs'),resolve('checks/saved-audio-outage-case.mjs'),resolve('checks/saved-audio-outage-case.test.mjs'),resolve('checks/social-feed-journey-observer.mjs'),resolve('checks/social-feed-recovery-case.mjs'),resolve('checks/social-feed-coordinator-fixture.mjs'),resolve('checks/durable-viewing-case.mjs'),resolve('checks/feed-replies-case.mjs'),resolve('checks/selected-export-case.mjs'),resolve('checks/one-moment-case.mjs'),resolve('checks/signed-transcript-peer-case.mjs'),resolve('checks/public-room-landing-case.mjs'),resolve('checks/clip-resume-wire-observer.mjs'),resolve('checks/rendition-browser-assets.mjs'),await realpath(chrome),await realpath(ffmpeg),await realpath(ffprobe),await realpath(process.execPath)])].sort();
  inputsBefore=await bounded(inputs(),30000);result.inputCount=paths.length;
  const notices = await readApplicationNotices();
  const rebuilt=await build({entryPoints:['src/app.ts'],bundle:true,platform:'browser',format:'iife',write:false,target:['chrome120','safari17'],sourcemap:false,banner:{js:notices.join('\n')}});
@@ -159,12 +165,15 @@ try{
  for(const object of inputObjects){const {bytes,...fields}=object,data=Uint8Array.from(bytes),{info}=await buildObjectInfo(data);validateDescriptor({...fields,lengthBytes:data.length,infoHash:createHash('sha1').update(info).digest('hex'),sha256:hash(data)})}
  result.evidence.fixtureObjectMetadataValidated=inputObjects.length;
  result.evidence.sourceAssets={movie:{sha256:hash(movieBytes),playableSha256:hash(sourcePlayable),bytes:movieBytes.length,streams:videoInfo.streams,duration:videoInfo.format.duration,mime},audio:{sha256:hash(audioBytes),bytes:audioBytes.length,streams:audioInfo.streams,duration:audioInfo.format.duration},image:{sha256:hash(imageBytes),bytes:imageBytes.length,streams:imageInfo.streams,sourceTimeSeconds:2},captions};
+ if(recognitionNative){result.evidence.unusedHarnessFixture=result.evidence.sourceAssets;delete result.evidence.sourceAssets;}
  stage='prepare-inspector';
  const inspector=await build({stdin:{contents:`
 import {Input,BlobSource,MP4} from 'mediabunny';
 import {installClipResumeWireObserver} from './checks/clip-resume-wire-observer.mjs';
 if(${recovery})window.__recoveryWire=installClipResumeWireObserver();
 import {validateClipCard,validateClipManifest} from './src/clip-contract';
+import {validateClipRecognition} from './src/clip-caption-room';
+window.__socialValidateRecognition=(card,proof)=>validateClipRecognition(proof,card.roomId,card.sourceKey,card);
 import {validateClipAudioAssetCard} from './src/clip-audio-asset-contract';
 import {validateClipStillCard} from './src/clip-still-contract';
 import {validateTranscript} from './src/transcript-room';
@@ -181,25 +190,27 @@ window.__socialDiskProof=async parent=>{
  const inspectorScript=Buffer.from(inspector.outputFiles[0].contents).toString();result.evidence.inspectorSha256=hash(inspectorScript);
  stage='local-coordinator';
  const original=await readFile('server.mjs','utf8');
- let coordinator=makeFixtureCoordinatorSource(original,{localRoomId:savedAudioOutage}).replaceAll('import.meta.url',JSON.stringify(pathToFileURL(resolve('server.mjs')).href));
+ let coordinator=makeFixtureCoordinatorSource(original,{localRoomId:savedAudioOutage||recognitionNative}).replaceAll('import.meta.url',JSON.stringify(pathToFileURL(resolve('server.mjs')).href));
  coordinator=coordinator.replace(/(from\s*['"])(\.\/[^'"]+)(['"])/g,(_m,a,p,b)=>a+pathToFileURL(resolve(p)).href+b).replace("from 'ws'","from '"+import.meta.resolve('ws')+"'");
  const coordinatorPath=report+'.coordinator.mjs';await writeFile(coordinatorPath,coordinator,{flag:'wx',mode:0o600});coordinatorFixture=coordinatorPath;
  const {createControlServer}=await import(pathToFileURL(coordinatorFixture).href);
  const stateFile=report+'.state.json', coordinatorSecret=randomBytes(32).toString('base64url');
- const coordinatorOptions={testMode:true,maxPeers:8,iceServers:[],commentaryGenerate:async()=>{throw Error('provider disabled')},...(savedAudioOutage?{stateFile,createSecret:coordinatorSecret}:{})};
+ const coordinatorOptions={testMode:true,maxPeers:8,iceServers:[],...(!recognitionNative?{commentaryGenerate:async()=>{throw Error('provider disabled')}}:{}),...(savedAudioOutage?{stateFile,createSecret:coordinatorSecret}:{})};
  server=createControlServer(coordinatorOptions);
  await bounded(new Promise((ok,no)=>{server.server.once('error',no);server.server.listen(0,'127.0.0.1',ok)}));const base=`http://127.0.0.1:${server.server.address().port}/`;
- result.evidence.coordinator={kind:savedAudioOutage?'restartable local coordinator with native room id':'local test coordinator with AWS-shaped room id and deterministic test peer order',sourceSha256:hash(original)};
+ if(recognitionNative){const config=await (await fetch(new URL('/api/config',base))).json();assert(!config.commentary?.available,'provider must be unavailable');result.evidence.provider={available:false,requests:0};}
+ result.evidence.coordinator={kind:recognitionNative?'local coordinator with native room id':savedAudioOutage?'restartable local coordinator with native room id':'local test coordinator with AWS-shaped room id and deterministic test peer order',sourceSha256:hash(original)};
  stage='launch';owned=await launchResourceBrowser({executablePath:chrome,version,label:'social-feed-two-peer',autoplayPolicy:'document-user-activation-required',args:['--allow-loopback-in-peer-connection','--disable-features=WebRtcHideLocalIpsWithMdns','--auto-select-tab-capture-source-by-title=Same End R72 generated canvas and tone']});
  timer=setTimeout(()=>{expired=true;void owned.close().catch(()=>{})},remaining());
  async function context(isViewer){
   const c=await owned.browser.newContext(isViewer?{viewport:{width:390,height:844},isMobile:true,hasTouch:true}:{viewport:{width:1280,height:900}});contexts.push(c);
   if(recovery&&!isViewer)await c.addInitScript(installRecoveryOutage);
-  if(isViewer){await installSocialFeedObserver(c);if(savedAudioOutage||durableAudio)await c.addInitScript(installAudioStartProbe);await c.addInitScript(installObservedPreviewBlobs);await c.addInitScript({content:inspectorScript});await c.addInitScript(()=>{
+  if(recognitionNative){await c.addInitScript(installTrackerControlProbe);await c.route('**/*',route=>{const r=route.request(),u=new URL(r.url()),ok=u.origin===new URL(base).origin&&!u.search&&(['GET','POST'].includes(r.method()))&&(['/', '/app.js','/api/config','/api/rooms','/api/socket-ticket',...Object.keys(PAGE_ASSETS),...Object.keys(ASR_HTTP_ASSETS)].includes(u.pathname)||allowedRenditionCodeRequest(renditionCode,new URL(base).origin,r.url(),r.method(),r.postData()));if(!ok){if(u.pathname==='/api/commentary')result.evidence.provider.requests++;limited(result.diagnostics,{type:'blocked-request',category:u.pathname==='/api/commentary'?'provider':'other'});return route.abort()}return route.continue()});}
+  if(isViewer){await installSocialFeedObserver(c);if(savedAudioOutage||durableAudio||recognitionNative)await c.addInitScript(installAudioStartProbe);await c.addInitScript(installObservedPreviewBlobs);await c.addInitScript({content:inspectorScript});await c.addInitScript(()=>{
    const wire=window.__socialWire={cards:[],requests:[],sockets:[],overflow:false};
    const add=(a,x)=>{if(a.length<512)a.push(x);else wire.overflow=true};
    const pc=RTCPeerConnection,send=RTCDataChannel.prototype.send;
-   const attach=ch=>ch.addEventListener('message',event=>{if(typeof event.data!=='string')return;try{const m=JSON.parse(event.data);if(['clip-card','clip-audio-asset-card','clip-still-card','export-permission-grant','export-permission-revoke','automatic-transcript','programme-position'].includes(m.type))add(wire.cards,m)}catch{}});
+   const attach=ch=>ch.addEventListener('message',event=>{if(typeof event.data!=='string')return;try{const m=JSON.parse(event.data);if(['clip-card','clip-audio-asset-card','clip-still-card','export-permission-grant','export-permission-revoke','automatic-transcript','programme-position','clip-audio-transcript'].includes(m.type))add(wire.cards,m)}catch{}});
    RTCDataChannel.prototype.send=function(data){if(typeof data==='string')try{const m=JSON.parse(data);if((m.op==='META_REQ'||m.op==='OPEN')&&m.hash)add(wire.requests,{op:m.op,hash:m.hash})}catch{}return Reflect.apply(send,this,[data])};
    window.RTCPeerConnection=new Proxy(pc,{construct(target,args,newTarget){const x=Reflect.construct(target,args,newTarget),create=x.createDataChannel.bind(x);x.createDataChannel=(...args)=>{const ch=create(...args);attach(ch);return ch};x.addEventListener('datachannel',e=>attach(e.channel));return x}});
    const ws=WebSocket;window.WebSocket=new Proxy(ws,{construct(target,args,newTarget){const x=Reflect.construct(target,args,newTarget);add(wire.sockets,x);return x}});
@@ -210,7 +221,7 @@ window.__socialDiskProof=async parent=>{
  const hc=await context(false),vc=await context(true);host=hc.p;viewer=vc.p;
  stage='room';await host.goto(base,{waitUntil:'load'});await wait(host,()=>!document.querySelector('#start-chat')?.disabled);await host.click('#start-chat');await wait(host,()=>!!document.querySelector('#invite-output')?.value,undefined,30000);const invite=await host.locator('#invite-output').inputValue();
  const invitedId=new URLSearchParams(new URL(invite).hash.slice(1)).get('room')||'';
- assert((savedAudioOutage?/^[A-Za-z0-9_-]{22}$/:/^0-[A-Za-z0-9_-]{22}$/).test(invitedId),'unexpected room identifier for this coordinator');
+ assert((savedAudioOutage||recognitionNative?/^[A-Za-z0-9_-]{22}$/:/^0-[A-Za-z0-9_-]{22}$/).test(invitedId),'unexpected room identifier for this coordinator');
  let joinEvidence;
  if(publicLanding){
   const linkBundle=await build({entryPoints:['src/public-room-link.ts'],bundle:true,platform:'node',format:'esm',write:false});
@@ -219,16 +230,16 @@ window.__socialDiskProof=async parent=>{
  }else{
   await viewer.goto(base,{waitUntil:'load'});await assertNoPlaySinceNavigation(viewer);await wait(viewer,()=>!document.querySelector('#join')?.disabled);
   // This is an input preference, before join; it does not fake post or media readiness.
-  await viewer.evaluate(()=>{document.querySelector('#join-video-auto').checked=false});await viewer.fill('#invite-input',invite);
+  if(!recognitionNative)await viewer.evaluate(()=>{document.querySelector('#join-video-auto').checked=false});await viewer.fill('#invite-input',invite);
   joinEvidence=await passiveCheckpoint(viewer,'join',async()=>{await viewer.click('#join');await Promise.all([ready(host),ready(viewer)])},1200);
  }
  mark('joinNoAutoplay');
- assert.equal(await viewer.locator('#stream-video-auto').isChecked(),false,'staged video preparation preference');
+ assert.equal(await viewer.locator('#stream-video-auto').isChecked(),recognitionNative,'video preparation preference');
  assert.equal(await viewer.locator('#clip-pictures-auto').isChecked(),true,'picture preparation required');
  assert(await host.evaluate(()=>typeof window.sameEndPilotTest?.publishFixtureClip==='function'&&typeof window.sameEndPilotTest?.publishFixtureAsset==='function'),'MISSING_SIGNED_FIXTURE_API');
  // Deterministic representation fixtures use explicit signed assets. Suppress
  // supplementary host jobs here so they cannot race the fixture publication.
- await host.evaluate(()=>{for(const id of ['clip-still-opt-in','clip-audio-opt-in','transcript-opt-in','commentary-opt-in','clip-caption-opt-in']){const e=document.getElementById(id);e.checked=false;e.dispatchEvent(new Event('change',{bubbles:true}))}});
+ if(!recognitionNative)await host.evaluate(()=>{for(const id of ['clip-still-opt-in','clip-audio-opt-in','transcript-opt-in','commentary-opt-in','clip-caption-opt-in']){const e=document.getElementById(id);e.checked=false;e.dispatchEvent(new Event('change',{bubbles:true}))}});
  // Controllers are normally enabled by screen capture. The fixture publishes source assets directly and never starts capture or an external provider.
  mark('normalRoomWithTwoPeers');result.evidence.join={calls:joinEvidence.after.observer.calls.length};
  if(publicLanding){
@@ -243,7 +254,11 @@ window.__socialDiskProof=async parent=>{
   await passiveCheckpoint(viewer,'public room chat screenshot',()=>screenshot(viewer,'chat'),200);
  }
 
- if(durableAudio){
+ if(recognitionNative){
+  stage='recognition-native';const wave=await readFile('checks/fixtures/fictional-football-72s.wav');result.evidence.recognitionFixture=inspectFixtureWave(wave);const sourceManifest=JSON.parse(await readFile('checks/fixtures/fictional-football-72s.json','utf8'));
+  await runRecognitionCaptureCase({host,viewer,hostContext:hc.c,wave,sourceManifest,report,wait,hash,inspectPlayingBlob,result});
+  const tracker=await Promise.all([host,viewer].map(p=>p.evaluate(()=>({...window.__recognitionTracker}))));assertTrackerControlOnly(tracker);result.evidence.tracker={binaryFrames:0,nonJsonFrames:0,mediaShapedFields:0,scope:'observed browser WebSocket frames and strict local HTTP allowlist; no network-process packet audit',states:tracker};result.checks.recognitionTrackerNoMedia=true;
+ }else if(durableAudio){
   stage='durable-audio';
   viewer=await runDurableAudioCase({host,hostContext:hc.c,viewerContext:vc.c,viewer,invite,base,inputObjects,audioBytes,actualPost,asset,wait,hash,inspectPlayingBlob,observePage:p=>{pages.push(p);observeRequests(p,base,renditionCode)},setViewer:p=>{viewer=p},result});
  }else if(savedAudioOutage){
@@ -387,7 +402,7 @@ finally{
  let unchanged=false;try{if(inputsBefore){inputsAfter=await cleanupBounded(inputs(),30000);unchanged=JSON.stringify(inputsBefore)===JSON.stringify(inputsAfter)}}catch{}
  result.cleanup={contextsClosed,browserPassed:browserCleanup?.passed===true,serverClosed,temporaryRemoved,resourceSidecar:browserCleanup?.resources?.passed===true};
  result.inputs={before:inputsBefore??null,after:inputsAfter??null,unchanged};result.durationMs=Date.now()-begin;
- const required=durableAudio?['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','audioPersistedFromPeer','sameRoomRestoreWithNoSharer','restoredAudioExplicitNativePlay','optOutDeletesAndDoesNotRestore']:savedAudioOutage?['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','savedAudioPeerReceipt','savedAudioCoordinatorDown','savedAudioOfflineDecoded','savedAudioNoAutoOnRejoin','savedAudioExplicitResumeAtPosition','savedAudioPausedAgain','savedAudioOutage']:signedTranscript?['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','signedTranscriptBinding','signedTranscriptMismatch','signedTranscriptAmbiguity','signedTranscriptRestored','signedTranscriptPresentation','signedTranscriptFocusedCorrection']:oneMoment?['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','oneMomentJourney']:selectedExport?['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','exportRequiresSourcePermission','verifiedSelectedDownloadAndCaption','nativeFileHandoffAndCancel','audioAndImageExactExport','representationSpecificGrants','representationExpiry','displayedFormatDefaults','revocationBlocksPreparedExport','ownTextOnlyExport','exportPreservesPlayback','exportPreviewExplicitOnly','exportRoomUnlisted']:feedReplies?['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','peerRepliesBeforePlay','replyDraftAndPlaybackPreserved','unavailableParentReplyVisible','evictedReplyDraftPreservesFocus']:durableViewing?['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','durableViewingCloseReopen']:recovery?['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','durableContextWithoutHolder','durablePartialReusedAcrossPageClose','returningHolderRepairsSamePostSilently','recoveredPostExplicitPlayback']:['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','textFallbackAndNoArrivalPlay','imageWithTextOpenAndNoAutoplay','audioWithTextAndNoArrivalPlay','trustedAudioWithValidatedAacAndNativeDecode','audioPauseMuteAndResume','upgradePreservesSelectedAudio','draftAnchorAndNewPostsControl','loadedImageRetained','videoWithTextAndNoPreparationPlay','trustedVideoWithSignedManifestNativeFramesAndAac','videoPauseMuteAndResume','localVideoContinuesDuringOutageWithoutPlay','switchAndPerPostPosition','noPlayAtPostEnd','defaultRejoinNoAutoplay','automaticCapturedPostDeliveredOverP2P','replayArrivalNoPlay','scrollNoPlay','reconnectNoPlay','reopenNoPlay'];
+ const required=recognitionNative?['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','recognitionAutomaticCapturedPost','recognitionSignedPeerPassage','recognitionExplicitNativePlay','recognitionSharePreview','recognitionTrackerNoMedia']:durableAudio?['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','audioPersistedFromPeer','sameRoomRestoreWithNoSharer','restoredAudioExplicitNativePlay','optOutDeletesAndDoesNotRestore']:savedAudioOutage?['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','savedAudioPeerReceipt','savedAudioCoordinatorDown','savedAudioOfflineDecoded','savedAudioNoAutoOnRejoin','savedAudioExplicitResumeAtPosition','savedAudioPausedAgain','savedAudioOutage']:signedTranscript?['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','signedTranscriptBinding','signedTranscriptMismatch','signedTranscriptAmbiguity','signedTranscriptRestored','signedTranscriptPresentation','signedTranscriptFocusedCorrection']:oneMoment?['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','oneMomentJourney']:selectedExport?['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','exportRequiresSourcePermission','verifiedSelectedDownloadAndCaption','nativeFileHandoffAndCancel','audioAndImageExactExport','representationSpecificGrants','representationExpiry','displayedFormatDefaults','revocationBlocksPreparedExport','ownTextOnlyExport','exportPreservesPlayback','exportPreviewExplicitOnly','exportRoomUnlisted']:feedReplies?['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','peerRepliesBeforePlay','replyDraftAndPlaybackPreserved','unavailableParentReplyVisible','evictedReplyDraftPreservesFocus']:durableViewing?['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','durableViewingCloseReopen']:recovery?['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','durableContextWithoutHolder','durablePartialReusedAcrossPageClose','returningHolderRepairsSamePostSilently','recoveredPostExplicitPlayback']:['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','textFallbackAndNoArrivalPlay','imageWithTextOpenAndNoAutoplay','audioWithTextAndNoArrivalPlay','trustedAudioWithValidatedAacAndNativeDecode','audioPauseMuteAndResume','upgradePreservesSelectedAudio','draftAnchorAndNewPostsControl','loadedImageRetained','videoWithTextAndNoPreparationPlay','trustedVideoWithSignedManifestNativeFramesAndAac','videoPauseMuteAndResume','localVideoContinuesDuringOutageWithoutPlay','switchAndPerPostPosition','noPlayAtPostEnd','defaultRejoinNoAutoplay','automaticCapturedPostDeliveredOverP2P','replayArrivalNoPlay','scrollNoPlay','reconnectNoPlay','reopenNoPlay'];
  if(publicLanding)required.push('publicRoomLanding','publicRoomCopyHandoff','publicRoomTwoWayChatNoAutoplay','compactResponsiveLayout');
  result.passed=!result.failure&&!expired&&required.every(k=>result.checks[k]===true)&&result.diagnostics.length===0&&Object.values(result.cleanup).every(Boolean)&&unchanged;
  await writeFile(report,JSON.stringify(result,null,2)+'\n',{flag:'wx',mode:0o600});
