@@ -173,3 +173,4 @@ test('simultaneous owner and additional publisher both obtain turns, and departu
  // Once the other source leaves, the last source can use the next ordinary slot.
  if(winner===0)delete r.data.members.v;else delete r.data.members.h;r.version++;f.setTime(f.time+30000);assert.equal((await f.handler(make[winner]())).statusCode,200);assert.equal(f.calls,4);
 });
+test('isolated pilot slots retain the same host authentication',async()=>{for(const slot of [32,33,34]){const f=fixture(),room=f.create(slot),event=f.event(room);assert.equal((await f.handler({...event,headers:{...event.headers,authorization:'Bearer '+viewer}})).statusCode,403);assert.equal((await f.handler(event)).statusCode,200)}const f=fixture(),room=f.create(35);assert.notEqual((await f.handler(f.event(room))).statusCode,200)});

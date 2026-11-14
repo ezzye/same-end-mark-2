@@ -1,3 +1,4 @@
+import {descriptionAllowed,validDescription} from './description-relay.mjs';
 import {holderInventoryValid,holderLookupValid,replaceHolderInventory,holderLookupAllowed,findHolders} from './holder-directory.mjs';
 import {makeRoomDirectory,approvedViewer,admittedViewerSession,rememberViewerSession,RoomCapacityError} from './room-directory.mjs';
 import {applyPublisherRecord,publisherSnapshot,PublisherStaleDecision} from './publisher-registry.mjs';
@@ -27,7 +28,7 @@ const safeKey=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{43}$/.test(s);
 const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Permissions-Policy':'camera=(), microphone=(), display-capture=(self)','Content-Security-Policy':"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; connect-src 'self' wss:; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"};
 const response=(statusCode,body,extra={})=>({statusCode,headers:{...headers,...extra},body:typeof body==='string'?body:JSON.stringify(body)});
 const normalize=h=>Object.fromEntries(Object.entries(h||{}).map(([k,v])=>[k.toLowerCase(),v]));
-const keyForRoom=id=>/^([0-9]|[12][0-9]|3[01])-[A-Za-z0-9_-]{22}$/.test(id||'')?`ROOM#${id.split('-')[0]}`:null;
+const keyForRoom=id=>/^([0-9]|[12][0-9]|3[0-4])-[A-Za-z0-9_-]{22}$/.test(id||'')?`ROOM#${id.split('-')[0]}`:null;
 const available=(room,now)=>room&&room.expiresAtMs>now&&(!room.pendingUntil||room.pendingUntil>now);
 const copy=x=>structuredClone(x);
 
@@ -44,6 +45,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
  const security=ai?{...headers,'Content-Security-Policy':headers['Content-Security-Policy'].replace("connect-src 'self' wss:","connect-src 'self' wss: "+new URL(ai.url).origin)}:headers;
  const answerBase=(status,body,extra={})=>({...response(status,body,extra),headers:{...security,...extra}});
  async function getRoom(id){const key=keyForRoom(id);if(!key)return null;const item=await store.get(key);return item?.data?.roomId===id?item:null;}
+ const relayGate=async room=>{if(!/^3[2-4]-/.test(room.roomId))return null;try{const gate=await store.get('DESCRIPTION-PILOT');return descriptionAllowed(gate?.data,room,now())?gate:null}catch{return null}};
  const skipWrite=Symbol('skipWrite');
  const roomWrite=(item,room)=>({key:keyForRoom(room.roomId),expected:item.version,data:room,expiresAtMs:room.expiresAtMs});
  async function mutateRoom(id,fn){for(let attempt=0;attempt<8;attempt++){const item=await getRoom(id);if(!item||!available(item.data,now()))throw Error('Room unavailable');const room=copy(item.data);const result=fn(room);if(result===skipWrite)return {room,result:false};if(await store.transact([roomWrite(item,room)]))return {room,result};}throw Error('Concurrent room update');}
@@ -60,10 +62,10 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
   if((method==='POST'||method==='OPTIONS')&&!trusted)return answer(403,{error:'Origin required'});
   if(method==='OPTIONS'){
    const requested=String(h['access-control-request-headers']||'').toLowerCase().split(',').map(x=>x.trim()).filter(Boolean), requestedMethod=h['access-control-request-method'];
-   const route=(['/api/config','/api/directory'].includes(path)&&requestedMethod==='GET')||(['/api/rooms','/api/socket-ticket','/api/directory'].includes(path)&&requestedMethod==='POST');
-   const validHeaders=requestedMethod==='GET'?requested.length===0:requested.every(x=>['content-type','x-create-key'].includes(x))&&(path==='/api/rooms'||!requested.includes('x-create-key'));
+   const route=(['/api/config','/api/directory'].includes(path)&&requestedMethod==='GET')||(['/api/rooms','/api/pilot-rooms','/api/socket-ticket','/api/directory'].includes(path)&&requestedMethod==='POST');
+   const validHeaders=requestedMethod==='GET'?requested.length===0:requested.every(x=>['content-type','x-create-key'].includes(x))&&(['/api/rooms','/api/pilot-rooms'].includes(path)||!requested.includes('x-create-key'));
    if(!route||!validHeaders)return answer(403,{error:'Preflight denied'});
-   return answer(204,'',{'Access-Control-Allow-Methods':requestedMethod,'Access-Control-Allow-Headers':path==='/api/rooms'?'content-type, x-create-key':'content-type','Access-Control-Max-Age':'300'});
+   return answer(204,'',{'Access-Control-Allow-Methods':requestedMethod,'Access-Control-Allow-Headers':['/api/rooms','/api/pilot-rooms'].includes(path)?'content-type, x-create-key':'content-type','Access-Control-Max-Age':'300'});
   }
   let body={};if(method==='POST'){if(event.isBase64Encoded||typeof event.body!=='string'||Buffer.byteLength(event.body)>2048)return answer(413,{error:'Request too large'});try{body=JSON.parse(event.body)}catch{return answer(400,{error:'Invalid request'})}}
   if(path==='/api/directory'&&['GET','POST'].includes(method)){const result=await directory(method,body);return answer(result.status,result.data);}
@@ -83,9 +85,10 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
    if(data.length>4*1024*1024||asset.bytes!==undefined&&data.length!==asset.bytes)return answer(503,{error:'Local transcription asset incomplete'});
    return {...answer(200,data.toString('base64'),{'Content-Type':asset.mime}),isBase64Encoded:true};
   }
-  if(method==='POST'&&path==='/api/rooms'){
+  if(method==='POST'&&['/api/rooms','/api/pilot-rooms'].includes(path)){
+   const isPilot=path==='/api/pilot-rooms';
    const hasKey=Object.hasOwn(h,'x-create-key');
-   if(hasKey&&!equal(h['x-create-key'],secretHash))return answer(403,{error:'Host access key required'});
+   if((isPilot&&!hasKey)||(hasKey&&!equal(h['x-create-key'],secretHash)))return answer(403,{error:'Host access key required'});
    const isPublic=!hasKey;
    if(isPublic&&!admission.enabled)return answer(403,{error:'Host access key required'});
    if(!(exact(body,['sourceKey'])&&body.profile===undefined||exactV2(body,['sourceKey','profile'])&&[PROFILE_V2,CHAT_ROOM_PROFILE].includes(body.profile))||!safeKey(body.sourceKey)||body.profile!==undefined&&!validSourceKeyV2(body.sourceKey))return answer(400,{error:'Invalid source key'});
@@ -101,7 +104,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
    };
    // Retry optimistic conflicts; never reserve a quota without its room slot.
    let attemptedLastScan=false;
-   for(let attempt=0;attempt<8;attempt++){attemptedLastScan=false;for(let slot=0;slot<32;slot++){
+   for(let attempt=0;attempt<8;attempt++){attemptedLastScan=false;for(let slot=isPilot?32:0;slot<(isPilot?35:32);slot++){
     const key=`ROOM#${slot}`,old=await store.get(key);if(old&&available(old.data,nowMs))continue;
     attemptedLastScan=true;
     const roomId=`${slot}-${random(16)}`,expiresAtMs=nowMs+4*3600000,room={roomId,hostHash:hash(hostToken),viewerHash:hash(viewerToken),sourceKey:body.sourceKey,...(body.profile?{profile:body.profile}:{}),...(isPublic?{creationClass:'public'}:{}),expiresAtMs,pendingUntil:nowMs+120000,members:{},head:null,lastHeadSequence:-1,epochId:null};
@@ -175,8 +178,27 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
    }
   }return response(403,'Denied');
  }
- async function message(event){const id=event.requestContext.connectionId,conn=await store.get(`CONN#${id}`);if(!conn||conn.data.expiresAtMs<=now())return response(403,'Denied');if(event.isBase64Encoded||typeof event.body!=='string'||Buffer.byteLength(event.body)>30*1024){await disconnect(id);return response(413,'Rejected');}let m;try{m=JSON.parse(event.body)}catch{await disconnect(id);return response(400,'Rejected')};try{const item=await getRoom(conn.data.roomId);if(!item||!available(item.data,now()))throw Error('expired');const current=item.data.members[id];if(!current||current.id!==conn.data.memberId)throw Error('missing member');if(!current.ready){if(!(exact(m,['type','roomId','token','sourceKey','forwarding','roomChatVersion'])&&m.profile===undefined||(exactV2(m,['type','roomId','token','sourceKey','forwarding','profile'])||exactV2(m,['type','roomId','token','sourceKey','forwarding','profile','roomChatVersion']))&&[PROFILE_V2,CHAT_ROOM_PROFILE].includes(m.profile))||(m.profile===CHAT_ROOM_PROFILE&&m.roomChatVersion!==1)||m.roomChatVersion!==conn.data.roomChatVersion||current.roomChatVersion!==conn.data.roomChatVersion||m.type!=='auth'||m.profile===PROFILE_V2&&typeof m.forwarding!=='boolean'||m.roomId!==item.data.roomId||m.sourceKey!==conn.data.sourceKey||m.profile!==conn.data.profile||!(conn.data.role==='host'?equal(m.token,item.data.hostHash):(equal(m.token,item.data.viewerHash)||approvedViewer(item.data,m.token)||admittedViewerSession(item.data,current.sessionHash,m.token))))throw Error('invalid auth');const {room}=await mutateRoom(conn.data.roomId,r=>{if(!r.members[id]||r.members[id].ready||!(conn.data.role==='host'?equal(m.token,r.hostHash):(equal(m.token,r.viewerHash)||approvedViewer(r,m.token)||admittedViewerSession(r,r.members[id]?.sessionHash,m.token))))throw Error('invalid member');r.members[id].ready=true;if(r.members[id].role==='viewer')rememberViewerSession(r,r.members[id].sessionHash,m.token);r.membershipRevision=(r.membershipRevision||0)+1;if(r.members[id].role==='host'){r.started=true;r.pendingUntil=null;}});const peers=Object.entries(room.members).filter(([other,p])=>other!==id&&p.ready).map(([,p])=>({id:p.id,role:p.role,forwarding:p.forwarding,...(p.roomChatVersion===1?{roomChatVersion:1}:{})}));await send(id,{type:'welcome',roomId:room.roomId,selfId:current.id,role:current.role,sourceKey:room.sourceKey,expiresAtMs:room.expiresAtMs,peers,iceServers,head:room.head,revision:room.membershipRevision,...(room.profile?{profile:room.profile}:{})});await broadcast(room,{type:'peer-joined',peer:{id:current.id,role:current.role,forwarding:current.forwarding,...(current.roomChatVersion===1?{roomChatVersion:1}:{})},revision:room.membershipRevision},id);return response(200,'');}
-   if(holderLookup&&item.data.profile===CHAT_ROOM_PROFILE&&m.type==='holder-inventory'){
+ async function message(event){const id=event.requestContext.connectionId,conn=await store.get(`CONN#${id}`);if(!conn||conn.data.expiresAtMs<=now())return response(403,'Denied');if(event.isBase64Encoded||typeof event.body!=='string'||Buffer.byteLength(event.body)>30*1024){await disconnect(id);return response(413,'Rejected');}let m;try{m=JSON.parse(event.body)}catch{await disconnect(id);return response(400,'Rejected')};try{const item=await getRoom(conn.data.roomId);if(!item||!available(item.data,now()))throw Error('expired');const current=item.data.members[id];if(!current||current.id!==conn.data.memberId)throw Error('missing member');if(!current.ready){if(!(exact(m,['type','roomId','token','sourceKey','forwarding','roomChatVersion'])&&m.profile===undefined||(exactV2(m,['type','roomId','token','sourceKey','forwarding','profile'])||exactV2(m,['type','roomId','token','sourceKey','forwarding','profile','roomChatVersion']))&&[PROFILE_V2,CHAT_ROOM_PROFILE].includes(m.profile))||(m.profile===CHAT_ROOM_PROFILE&&m.roomChatVersion!==1)||m.roomChatVersion!==conn.data.roomChatVersion||current.roomChatVersion!==conn.data.roomChatVersion||m.type!=='auth'||m.profile===PROFILE_V2&&typeof m.forwarding!=='boolean'||m.roomId!==item.data.roomId||m.sourceKey!==conn.data.sourceKey||m.profile!==conn.data.profile||!(conn.data.role==='host'?equal(m.token,item.data.hostHash):(equal(m.token,item.data.viewerHash)||approvedViewer(item.data,m.token)||admittedViewerSession(item.data,current.sessionHash,m.token))))throw Error('invalid auth');const {room}=await mutateRoom(conn.data.roomId,r=>{if(!r.members[id]||r.members[id].ready||!(conn.data.role==='host'?equal(m.token,r.hostHash):(equal(m.token,r.viewerHash)||approvedViewer(r,m.token)||admittedViewerSession(r,r.members[id]?.sessionHash,m.token))))throw Error('invalid member');r.members[id].ready=true;if(r.members[id].role==='viewer')rememberViewerSession(r,r.members[id].sessionHash,m.token);r.membershipRevision=(r.membershipRevision||0)+1;if(r.members[id].role==='host'){r.started=true;r.pendingUntil=null;}});const peers=Object.entries(room.members).filter(([other,p])=>other!==id&&p.ready).map(([,p])=>({id:p.id,role:p.role,forwarding:p.forwarding,...(p.roomChatVersion===1?{roomChatVersion:1}:{})}));await send(id,{type:'welcome',roomId:room.roomId,selfId:current.id,role:current.role,sourceKey:room.sourceKey,expiresAtMs:room.expiresAtMs,peers,iceServers,head:room.head,revision:room.membershipRevision,...(room.profile?{profile:room.profile}:{}),...(await relayGate(room)?{descriptionRelay:1}:{})});await broadcast(room,{type:'peer-joined',peer:{id:current.id,role:current.role,forwarding:current.forwarding,...(current.roomChatVersion===1?{roomChatVersion:1}:{})},revision:room.membershipRevision},id);return response(200,'');}
+   if(m.type==='description-put'||m.type==='description-get'){
+    // Feature failure or a disabled cohort must never interrupt normal P2P.
+    try{
+     const gate=await relayGate(item.data);
+     if(gate&&m.type==='description-put'&&exactV2(m,['type','card'])&&current.role==='host'&&validDescription(m.card,item.data,now())){
+      const k=`DESCRIPTION#${item.data.roomId}`;
+      for(let attempt=0;attempt<3;attempt++){
+       const live=await getRoom(item.data.roomId),peer=live?.data?.members?.[id];
+       if(!live||!available(live.data,now())||!peer?.ready||peer.id!==conn.data.memberId||peer.role!=='host'||!descriptionAllowed(gate.data,live.data,now())||!validDescription(m.card,live.data,now()))break;
+       const previous=await store.get(k);if(previous&&previous.data.card.issuedAtMs>=m.card.issuedAtMs)break;
+       const until=Math.min(m.card.expiresAtMs,live.data.expiresAtMs,gate.data.expiresAtMs,now()+1800000);
+       if(await store.transact([{key:k,expected:previous?.version,data:{card:m.card,expiresAtMs:until},expiresAtMs:until},{key:keyForRoom(live.data.roomId),expected:live.version,check:true},{key:`CONN#${id}`,expected:conn.version,check:true},{key:'DESCRIPTION-PILOT',expected:gate.version,check:true}]))break;
+      }
+     }else if(m.type==='description-get'&&exactV2(m,['type','nonce'])&&typeof m.nonce==='string'&&/^[A-Za-z0-9_-]{22}$/.test(m.nonce)){
+      let card=null;if(gate){const row=await store.get(`DESCRIPTION#${item.data.roomId}`);if(row?.data?.expiresAtMs>now()&&validDescription(row.data.card,item.data,now()))card=row.data.card;}
+      await send(id,{type:'description-result',nonce:m.nonce,card});
+     }
+    }catch{} // P2P discovery remains independent of this optional relay.
+   }
+   else if(holderLookup&&item.data.profile===CHAT_ROOM_PROFILE&&m.type==='holder-inventory'){
     if(holderInventoryValid(m))try{await mutateRoom(item.data.roomId,r=>{const p=r.members[id];if(!p?.ready||p.id!==conn.data.memberId)return skipWrite;return replaceHolderInventory(p,m.hashes,now())||skipWrite})}catch{} // Directory errors must not break the room.
    }
    else if(holderLookup&&item.data.profile===CHAT_ROOM_PROFILE&&m.type==='holder-lookup'){

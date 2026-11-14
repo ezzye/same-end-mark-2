@@ -52,3 +52,14 @@ test('shareable room links are fragment-only and reject authority pollution',asy
  for(const suffix of ['&host=secret','&source=secret','&join=secret','&share='+capability])assert.equal(parseDirectRoomLink(url.hash+suffix),undefined);
  assert.throws(()=>directRoomLink(url.origin,id,'bad'));
 });
+
+test('private links support every reserved pilot slot and reject higher slots',async()=>{
+ const {directRoomLink,parseDirectRoomLink}=await load('public-room-link');
+ const share='C'.repeat(43), suffix='R'.repeat(22);
+ for(const slot of [32,33,34]){
+  const roomId=slot+'-'+suffix;
+  const url=new URL(directRoomLink('https://www.sameend.com',roomId,share));
+  assert.equal(parseDirectRoomLink(url.hash)?.roomId,roomId);
+ }
+ assert.equal(parseDirectRoomLink('#room=35-'+suffix+'&share='+share),undefined);
+});
