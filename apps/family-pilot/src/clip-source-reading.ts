@@ -35,3 +35,20 @@ export function completeRecognition(text:string):boolean {
   const startAllowed=/^[\p{Lu}\p{Lt}]/u.test(text) || /^(?:correction\b|on (?:the )?replay\b)/i.test(text);
   return startAllowed && text.split(/\s+/u).length>=5;
 }
+
+/** Trim only a repeated tail of the same signed sample. A changed outcome,
+ * qualifier or name keeps the whole passage. The original proof is retained. */
+export function clipReadingExcerpt(text:string):string {
+  // Require a repeated complete sentence. A bare replay lead-in is the only
+  // partial sentence we drop, and only when it opens the same earlier clause.
+  for(const end of text.matchAll(/[.!?]\s+/gu)){
+    const opening=text.slice(0,end.index+1);
+    const tail=text.slice(end.index+end[0].length);
+    if(tail.length<12 || !/[.!?]\s+/.test(opening))continue;
+    if(opening.startsWith(tail) && /[.!?]$/u.test(tail) &&
+        (tail.length===opening.length || opening[tail.length]===' '))return opening;
+    const replay=/^(.*[.!?]\s+)(On (?:the )?replay)[.!]$/iu.exec(tail);
+    if(replay && opening.startsWith(replay[1]+replay[2]+','))return opening;
+  }
+  return text;
+}

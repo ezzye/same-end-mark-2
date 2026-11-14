@@ -62,3 +62,16 @@ test('disconnected citations cannot become one AI play, while a single supported
  const single={...ai,text:'The goalkeeper made a save.',evidence:ai.evidence.slice(0,1)};
  assert.equal(chooseClipDescription(card,single,[]),single);
 });
+
+test('a looped recognition can display an exact concise excerpt and keeps the full signed source',()=>{
+ const opening='That was not a goal. The goalkeeper made a save. On the replay, the goalkeeper made a save.';
+ const repeated=opening+' That was not a goal. The goalkeeper made a save. On the replay.';
+ const proof={text:repeated};
+ const shown=recognitionDescription(proof);
+ assert.equal(shown.text,opening);
+ assert.equal(shown.evidence[0].quote,repeated);
+ assert.equal(shown.evidence[0].transcript,proof);
+ for(const later of ['That was a goal.','That was not a goal. The goalkeeper made a second save.','That was not a goalkeeping error.']){
+  const text=opening+' '+later;assert.equal(recognitionDescription({text}).text,text);
+ }
+});
