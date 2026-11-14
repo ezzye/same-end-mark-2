@@ -82,7 +82,7 @@ export function createClipAudioPlayer(ctx: Context) {
     userPaused = false;
     const current = selected;
     if (!current) { if (pending || active) { paused = blocked = false; pump(); notify(); } return; }
-    if (!cardFor(current.card.clipId)) return;
+    if (!playbackCurrent() || cardFor(current.card.clipId)?.signature !== current.card.signature) { stop('This audio clip is no longer available.'); return; }
     if (ctx.programmeReady && !current.ready) { paused = blocked = false; ctx.status('Waiting for the sound clip to become ready.'); notify(); return; }
     const firstOwnership = !owned;
     if (!owned && ctx.programmeSelect?.(current.card.clipId,origin??'manual') === false) return;

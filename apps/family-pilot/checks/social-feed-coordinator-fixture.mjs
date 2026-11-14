@@ -7,7 +7,7 @@ export function fixturePeerId(role, sequence) {
 export function makeFixtureCoordinatorSource(original) {
  const room='const roomId=encode(16),hostToken=',member='member={id:encode(12),role,',anchor="const encode=n=>randomBytes(n).toString('base64url');";
  for(const needle of [room,member,anchor])if(original.split(needle).length!==2)throw Error('Coordinator fixture source mismatch');
- return original.replace(room,"const roomId='0-'+encode(16),hostToken=")
+ return original.replace(room,"const roomId='0-'+encode(15),hostToken=")
   .replace(anchor,`${anchor}\nconst fixturePeerId=${fixturePeerId.toString()};let fixturePeerSequence=0;`)
   .replace(member,'member={id:fixturePeerId(role,++fixturePeerSequence),role,');
 }

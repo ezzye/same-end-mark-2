@@ -218,3 +218,12 @@ test('offline local read cannot mount after authority loss or replacement',async
  let allowed=true;const d=deferred(),h=setup({clickOnly:true,localPlaybackCurrent:()=>allowed,downloadVerifiedLocal:()=>d.promise});
  try{h.current=false;h.player.select('a');allowed=false;d.resolve(Uint8Array.of(1,2,3));await tick();assert.equal(h.created.length,0);assert.equal(h.player.ownsPlayback,false);assert.equal(h.calls.length,0)}finally{h.close()}
 });
+
+test('withdrawn audio admission between local read and canplay blocks both start and resume',async()=>{
+ const ready=[],h=setup({clickOnly:true,localPlaybackCurrent:()=>true,downloadVerifiedLocal:async()=>Uint8Array.of(1,2,3),programmeSelect:()=>true,programmeReady:id=>ready.push(id)});
+ try{
+  h.current=false;h.player.select('a');await tick();assert.equal(h.created.length,1);
+  h.cards.splice(0,h.cards.length);h.audio.dispatchEvent(new Event('canplay'));h.player.resume();
+  assert.deepEqual(ready,[]);assert.equal(h.audio.plays,0);assert.equal(h.player.ownsPlayback,false);assert.equal(h.revoked.length,1);
+ }finally{h.close()}
+});

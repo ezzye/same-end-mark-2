@@ -16,7 +16,7 @@ const same=(a:unknown,b:unknown)=>canonicalize(a)===canonicalize(b);
 const length=(raw:string)=>new TextEncoder().encode(raw).length;
 const aborted=()=>new DOMException('Audio asset cancelled','AbortError');
 
-/** Signed metadata and verified cache ownership; payload bytes live only in the peer engine. */
+/** Signed audio with a bounded, page-local verified copy for explicit playback during reconnect. */
 export function createClipAudioAssets(added:(card:ClipAudioAssetCard)=>void=()=>{}){
   let ctx:Context|undefined,localContext:Context|undefined,version=0,localVersion=0,binding='',lastEngine:PeerEngine|undefined,lastRefresh:Clock|undefined;
   const localBytes=new Map<string,Uint8Array>();let localSize=0;
