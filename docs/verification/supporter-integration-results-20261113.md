@@ -1,8 +1,8 @@
 # Integrated supporter-feed increment — 13 November 2026
 
-This is a scoped release candidate, not completion of the social-feed goal. The runtime tested at `d1ee654f81b0e500ea73b751c8e631a37b363696` combines direct room admission, independently granted additional publishers, separate additional-source pictures and audio, local member-post retention, and bounded commentary-job recovery. Programme objects remain peer-to-peer. Playback still requires explicit Play. Retained-publisher metadata portability is separate, unmerged work.
+This is a scoped release candidate, not completion of the social-feed goal. The runtime tested at `6541303c31ebb5aeda78bb7d9065647f96a147ce` combines direct room admission, independently granted additional publishers, separate additional-source pictures and audio, local member-post retention, and bounded commentary-job recovery. Programme objects remain peer-to-peer. Playback still requires explicit Play. Retained-publisher metadata portability is separate, unmerged work.
 
-The full local run passed 3,540 tests in 379 files, build, type checking and documentation validation. Its 4,734 frozen source, dependency, model and build inputs remained unchanged. The application SHA-256 was `45fca68454c9383fcd04abc1f1e8c7501f6e25f9454a99420858f98fe9a3be29`.
+The latest full local run passed 3,547 tests in 382 files, build, type checking and documentation validation. Its 4,741 frozen source, dependency, model and build inputs remained unchanged. The application SHA-256 was `c59f38f770fa73ad40caa683d41614800f8465e08f29c0a6d40cd422027ade46`. Earlier full runs that failed on outdated test stubs remain recorded failures. The following four native journeys used the earlier `d1ee654` runtime; the subsequent publisher-reload journey below used `6541303`.
 
 | Actual local browser run | Observed result | Scope limit |
 | --- | --- | --- |
@@ -12,6 +12,16 @@ The full local run passed 3,540 tests in 379 files, build, type checking and doc
 | Two publishers video 7 | The current-build case passed: independent capture and signed posts, explicit video playback, retained selection and draft after owner departure, and a new surviving-publisher post received and played with decoded generated AAC. | Local generated tabs, not physical devices, WAN, full-session stability or human listening. |
 
 All four results received independent raw-evidence and exact-owned cleanup reviews. The video review confirmed generated frames before and after capture resize, retained selection and draft after owner departure, and a newly issued surviving-publisher post with decoded generated AAC after explicit Play. Private diagnostic artifacts remain outside the repository. Earlier failed trials remain failed; a later pass does not establish their unknown causes.
+
+## Publisher reload follow-up — 14 November 2026
+
+A direct-link participant now restores its session and verified signing-key pair together. A still-valid, source-specific grant therefore survives ordinary page reload without a second approval or automatic capture. Revoked and expired grants remain fenced. Corrupt, legacy or unavailable session storage produces a fresh viewer identity; it cannot promise grant recovery and may temporarily leave the old membership slot occupied.
+
+The actual local native reload trial passed 13 checks in 106 seconds. It created a link through the host's own text-post share UI, admitted the additional publisher, obtained its owner-approved grant, then reloaded with the owner present and again after the owner left. The coordinator retained the same member, source and grant. No automatic capture or playback was observed around reload. The remaining viewer kept its earlier verified post, selection and unsent draft. After explicit tab reselection, a new surviving-publisher post was received and played on request, with decoded video and generated AAC sound.
+
+The separate critic inspected raw observations, the complete frozen input inventory and resource/cleanup records. Fresh cleanup verified 83 owned process identities absent. Membership was sampled every 10 ms; this cannot exclude shorter transient peaks. This is one Mac with generated tabs, not browser-process shutdown, physical-device, WAN, human hearing, editorial or owner acceptance. The native report hash is `8406900419373a2a70b80bbad0c16894f6180c16ec47be99626011b19d3dd1c7`; independent review is `37f5cc023adea207e101436ec31575f8705f4561621d56c4f086465f6a7a0bc7`.
+
+The GitHub hosted check did not start because account billing/spending limits blocked the job. Local validation is recorded separately; hosted CI is not claimed green. Publishing and public behavior remain separate release gates.
 
 ## Editorial result remains a failure
 
