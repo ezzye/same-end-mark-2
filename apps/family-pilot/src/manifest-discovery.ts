@@ -9,6 +9,7 @@ type Options = {
  control:(frame:object)=>void;
  direct:(peer:string,raw:string)=>boolean;
  confirm:(peer:string,id:string,hash:string)=>void;
+ deferUntilReady?:boolean;
  now?:()=>number;
 };
 const isHash=(value:unknown):value is string=>typeof value==='string'&&/^[0-9a-f]{64}$/.test(value);
@@ -18,7 +19,9 @@ const isHash=(value:unknown):value is string=>typeof value==='string'&&/^[0-9a-f
 export function createManifestDiscovery(options:Options) {
  const clock=options.now??(()=>performance.now());
  const lookups=new Map<string,number>();
- const pending=new Map<string,Set<string>>();
+ // Each named peer can be checked once per directory response. Only a peer
+ // that was actually asked may confirm availability.
+ const probes=new Map<string,{waiting:Set<string>;sent:Map<string,number>}>();
  const inbound=new Map<string,{at:number;count:number}>();
  let lastInventory='',sentAt=-Infinity,lastQuery=-Infinity;
  function run(){
@@ -29,21 +32,47 @@ export function createManifestDiscovery(options:Options) {
   if((inventory!==lastInventory&&(now-sentAt>=1100||!hashes.length))||(hashes.length>0&&now-sentAt>=15000)){
    options.control({type:'holder-inventory',hashes});lastInventory=inventory;sentAt=now;
   }
-  for(const [hash,at] of lookups)if(now-at>=15000){lookups.delete(hash);pending.delete(hash)}
+  for(const [hash,at] of lookups)if(now-at>=15000){lookups.delete(hash);probes.delete(hash)}
   if(now-lastQuery<175||lookups.size>=64)return;
   const entry=entries.find(e=>!e.local&&!e.offered&&!lookups.has(e.card.manifest.sha256));
   if(!entry)return;
   const hash=entry.card.manifest.sha256;
   options.control({type:'holder-lookup',hash});lookups.set(hash,now);lastQuery=now;
  }
+ function wanted(hash:string){
+  return options.entries().some(e=>e.card.manifest.sha256===hash&&!e.local&&!e.offered);
+ }
+ function ask(hash:string,peer:string){
+  const probe=probes.get(hash);
+  if(!probe||!probe.waiting.delete(peer))return;
+  if(options.direct(peer,JSON.stringify({type:'holder-check/1',hash})))probe.sent.set(peer,clock());
+ }
+ function peerReady(peer:string){
+  if(!options.deferUntilReady||!options.current()||!options.ready(peer))return;
+  for(const [hash,probe] of probes){
+   if(!probe.waiting.has(peer))continue;
+   const lookupAt=lookups.get(hash);
+   if(lookupAt===undefined||clock()-lookupAt>=15000||!wanted(hash)){
+    probe.waiting.clear();
+   }else{
+    ask(hash,peer);
+   }
+  }
+ }
  function result(hash:unknown,peers:unknown){
   if(!options.current()||!isHash(hash)||!Array.isArray(peers)||peers.length>8)return;
   const requestedAt=lookups.get(hash);
-  if(requestedAt===undefined||clock()-requestedAt>=5000)return;
-  if(!options.entries().some(e=>e.card.manifest.sha256===hash&&!e.local&&!e.offered))return;
-  const requests=new Set<string>();pending.set(hash,requests);
-  for(const peer of peers)if(typeof peer==='string'&&options.ready(peer)&&!requests.has(peer)){
-   if(options.direct(peer,JSON.stringify({type:'holder-check/1',hash})))requests.add(peer);
+  if(requestedAt===undefined||clock()-requestedAt>=5000||probes.has(hash)||!wanted(hash))return;
+  const waiting=new Set<string>();
+  probes.set(hash,{waiting,sent:new Map()});
+  for(const peer of new Set(peers)){
+   if(typeof peer!=='string')continue;
+   if(options.ready(peer)){
+    waiting.add(peer);
+    ask(hash,peer);
+   }else if(options.deferUntilReady){
+    waiting.add(peer);
+   }
   }
  }
  function receive(peer:string,raw:string){
@@ -58,11 +87,17 @@ export function createManifestDiscovery(options:Options) {
    if(limit&&now-limit.at<1000&&limit.count>=8)return true;
    inbound.set(peer,limit&&now-limit.at<1000?{at:limit.at,count:limit.count+1}:{at:now,count:1});
    if(options.entries().some(e=>e.local&&e.card.manifest.sha256===hash))options.direct(peer,JSON.stringify({type:'holder-confirm/1',hash}));
-  }else if(pending.get(hash)?.delete(peer)&&now-(lookups.get(hash)??-Infinity)<5000){
+  }else{
+   const sent=probes.get(hash)?.sent;
+   const at=sent?.get(peer);
+   if(at===undefined||!sent?.delete(peer)||now-at>=5000)return true;
    const entry=options.entries().find(e=>e.card.manifest.sha256===hash&&!e.local);
    if(entry)options.confirm(peer,entry.card.clipId,hash);
   }
   return true;
  }
- return {run,result,receive,forget(peer:string){inbound.delete(peer);for(const peers of pending.values())peers.delete(peer)}};
+ return {run,result,receive,peerReady,forget(peer:string){
+  inbound.delete(peer);
+  for(const probe of probes.values()){probe.waiting.delete(peer);probe.sent.delete(peer)}
+ }};
 }
