@@ -1,3 +1,4 @@
+import {createPublisherRequestView} from './publisher-request-view';
 import {createUnifiedEntry} from './unified-entry';
 import {updateMountedWatchStatus} from './social-player-status';
 import {createClipOwnerBinding} from './clip-owner-binding';
@@ -1405,6 +1406,24 @@ const extraMoments=createClipContextMoments({
  sourceChanged:source=>{if(!source){$<HTMLInputElement>('publisher-source-note').value='';$<HTMLInputElement>('publisher-source-note').disabled=false}extraPendingCaption=undefined;extraSpeechSource=source;extraCaptionController.resetSource();extraSpeechReadiness.update(source)},
  changed:text=>{const el=$('publisher-status');if(el)el.textContent=text;renderPublisher();renderClips()}
 });
+const publisherRequestsBox=$('publisher-requests');
+const publisherGrantsBox=document.createElement('div');publisherRequestsBox.after(publisherGrantsBox);
+const publisherAction=async(request:{member:string;sourceKey:string;peerId:string},action:'grant'|'revoke')=>{
+ const control=publisherControl;if(!control)throw Error('Owner unavailable');
+ await control.decide(request,action);
+ if(publisherControl!==control||!control.isCurrent())return false;
+ const grant=control.grants().find((g:{member:string;sourceKey:string;peerId:string})=>g.member===request.member&&g.sourceKey===request.sourceKey);
+ return action==='grant'?grant?.peerId===request.peerId:!grant;
+};
+const publisherStatus=(text:string)=>{$('publisher-status').textContent=text};
+const publisherRequestView=createPublisherRequestView(publisherRequestsBox,{
+ label:r=>`Member ${r.member.slice(0,8)} requests screen sharing. `,button:'Approve sharing',approve:true,
+ action:r=>publisherAction(r,'grant'),success:'Sharing approved.',status:publisherStatus
+});
+const publisherGrantView=createPublisherRequestView(publisherGrantsBox,{
+ label:r=>`Member ${r.member.slice(0,8)} can share. `,button:'Withdraw sharing permission',
+ action:r=>publisherAction(r,'revoke'),success:'Sharing permission withdrawn.',status:publisherStatus
+});
 function renderPublisher(){
  const panel=$('publisher-panel');if(!panel)return;
  const visible=!!publisherControl&&roomProfile===CHAT_ROOM_PROFILE;
@@ -1412,7 +1431,7 @@ function renderPublisher(){
  const requests=visible&&role==='host'?publisherControl!.requests():[];
  panel.classList.toggle('hidden',!visible);
  if(shortcut)shortcut.hidden=!visible || role!=='viewer'&&!requests.length;
- if(!visible)return;
+ if(!visible){publisherRequestView.clear();publisherGrantView.clear();return}
  const self=publisherControl?.self(),authorized=!!self&&!!publisherControl?.mayPublish(self,'',true);
  $('publisher-caption-controls').classList.toggle('hidden',role!=='viewer');
  $('publisher-request').classList.toggle('hidden',role!=='viewer'||authorized||extraMoments.active);
@@ -1424,8 +1443,8 @@ function renderPublisher(){
     ? (requests.length>1?`Review ${requests.length} sharing requests`:'Review sharing request')
     : (authorized?'Share your screen':'Request to share your screen');
  }
- const box=$('publisher-requests');box.replaceChildren();for(const request of requests){const row=document.createElement('p'),button=document.createElement('button');row.textContent=`Member ${request.member.slice(0,8)} requests screen sharing. `;button.type='button';button.textContent='Approve sharing';button.dataset.publisherApprove=request.member;button.onclick=()=>{button.disabled=true;void publisherControl?.decide(request).then(()=>{if($('publisher-status'))$('publisher-status').textContent='Sharing approved.'},error=>{if($('publisher-status'))$('publisher-status').textContent=error instanceof Error?error.message:'Approval failed.'}).finally(renderPublisher)};row.append(button);box.append(row)}
- if(role==='host')for(const grant of publisherControl?.grants()??[]){const row=document.createElement('p'),button=document.createElement('button');row.textContent=`Member ${grant.member.slice(0,8)} can share. `;button.type='button';button.textContent='Withdraw sharing permission';button.onclick=()=>{button.disabled=true;void publisherControl?.decide(grant,'revoke').then(()=>{$('publisher-status').textContent='Sharing permission withdrawn.'},error=>{$('publisher-status').textContent=error instanceof Error?error.message:'Withdrawal failed.'}).finally(renderPublisher)};row.append(button);box.append(row)}
+ publisherRequestView.update(requests);
+ publisherGrantView.update(role==='host'?publisherControl?.grants()??[]:[]);
 }
 $('publisher-request').onclick=()=>{void publisherControl?.request().then(()=>{$('publisher-status').textContent='Request sent. The owner must approve before you can share.';renderPublisher()},error=>{$('publisher-status').textContent=error instanceof Error?error.message:'Request failed.'})};
 $('publisher-start').onclick=()=>{const self=publisherControl?.self();if(!self||!publisherControl?.mayPublish(self,'',true)||typeof navigator.mediaDevices?.getDisplayMedia!=='function')return;extraCaptureSource=self;startExtraEnrichment(self);extraStillController.enable(true);extraAudioController.enable(true);extraMoments.start($<HTMLInputElement>('publisher-source-note').value);$<HTMLInputElement>('publisher-source-note').disabled=extraMoments.active;if(!extraMoments.active)$<HTMLInputElement>('publisher-source-note').value='';renderPublisher()};
@@ -1775,7 +1794,7 @@ async function connectRoom(info:{roomId:string;token:string;sourceKey:string;pro
   signal.addEventListener('abort',abortJoin,{once:true});if(signal.aborted)abortJoin();
   activeSocket.onopen=()=>{if(signal.aborted||generation!==session||ws!==activeSocket){abortJoin();return}opened=true;activeSocket.send(JSON.stringify({type:'auth',roomId,token,sourceKey,forwarding,...(config.roomChatVersion===1?{roomChatVersion:1}:{}),...(newRole==='viewer'&&config.viewerResume&&!config.socketAuth&&joinViewerKey?{viewerSessionKey:joinViewerKey}:{}),...(roomProfile?{profile:roomProfile}:{})}))};
   activeSocket.onerror=()=>{if(ws!==activeSocket)return;if(!joined)joinFailed=true;reject(ticket&&!opened&&!receivedBeforeOpen?new TicketUpgradeError('Cannot reach the private room coordinator'):Error('Cannot reach the private room coordinator'))};
-  activeSocket.onclose=()=>{if(ws!==activeSocket)return;extraExportConsentSource=undefined;$<HTMLInputElement>('publisher-export-opt-in').checked=false;selectedMediaShare?.authorityChanged();stopExtraEnrichment();extraStillController.enable(false);extraAudioController.enable(false);extraReader.clear();extraMoments.stop('Sharing paused because the room connection ended.');extraCaptureSource=undefined;publisherControl?.close();memberHistory?.close();memberHistory=undefined;suspendMemberHistory(feed,config.memberHistory===1&&roomProfile===CHAT_ROOM_PROFILE);automaticFollowing.update(false);disposeKeepalive();disposeOutgoing();if(!joined)joinFailed=true;if(!joined&&signal.aborted){reject(abortReason(signal));return}if(generation!==session||leaving){reject(new DOMException('Join cancelled','AbortError'));return}if(!joined&&ticket&&!opened&&!receivedBeforeOpen){reject(new TicketUpgradeError('Cannot reach the private room coordinator'));return}if(joined&&newRole==='viewer'&&config.viewerResume)scheduleRecovery();else if(joined&&newRole==='host'&&storyOwner&&moments.active)storyConnection.lost();else if(joined&&newRole==='host'&&roomProfile===CHAT_ROOM_PROFILE)reconnectIdleHost();else message(roomProfile===CHAT_ROOM_PROFILE?'The room connection was interrupted. Leave and start a new room to invite people again.':'The room connection was interrupted. Existing verified playback may continue; use Rejoin live if it stops.',true);reject(Error('The room connection closed'))};
+  activeSocket.onclose=()=>{if(ws!==activeSocket)return;publisherRequestView.clear();publisherGrantView.clear();extraExportConsentSource=undefined;$<HTMLInputElement>('publisher-export-opt-in').checked=false;selectedMediaShare?.authorityChanged();stopExtraEnrichment();extraStillController.enable(false);extraAudioController.enable(false);extraReader.clear();extraMoments.stop('Sharing paused because the room connection ended.');extraCaptureSource=undefined;publisherControl?.close();memberHistory?.close();memberHistory=undefined;suspendMemberHistory(feed,config.memberHistory===1&&roomProfile===CHAT_ROOM_PROFILE);automaticFollowing.update(false);disposeKeepalive();disposeOutgoing();if(!joined)joinFailed=true;if(!joined&&signal.aborted){reject(abortReason(signal));return}if(generation!==session||leaving){reject(new DOMException('Join cancelled','AbortError'));return}if(!joined&&ticket&&!opened&&!receivedBeforeOpen){reject(new TicketUpgradeError('Cannot reach the private room coordinator'));return}if(joined&&newRole==='viewer'&&config.viewerResume)scheduleRecovery();else if(joined&&newRole==='host'&&storyOwner&&moments.active)storyConnection.lost();else if(joined&&newRole==='host'&&roomProfile===CHAT_ROOM_PROFILE)reconnectIdleHost();else message(roomProfile===CHAT_ROOM_PROFILE?'The room connection was interrupted. Leave and start a new room to invite people again.':'The room connection was interrupted. Existing verified playback may continue; use Rejoin live if it stops.',true);reject(Error('The room connection closed'))};
   activeSocket.onmessage=event=>{if(!opened)receivedBeforeOpen=true;void(async()=>{
    if(generation!==session||ws!==activeSocket||membershipBroken||(!joined&&signal.aborted))return;
    const m=JSON.parse(event.data);if(!m||typeof m!=='object'||Array.isArray(m))throw Error('Invalid room message');if(m.type==='error'){lastControlError=m.message==='Control request rejected'?'Control request rejected':'other';throw Error(m.message||'Room request rejected')}
