@@ -1936,7 +1936,7 @@ function stopPublishing():Promise<void>{
  return stoppingPublisher;
 }
 async function leave(preserveFeed=false,deleteDisk=false,keepStory=false){
- memberHistory?.close();memberHistory=undefined;suspendMemberHistory(feed,preserveFeed&&config.memberHistory===1&&roomProfile===CHAT_ROOM_PROFILE);if(!preserveFeed)memberHistorySelected=undefined;
+ memberHistory?.close();memberHistory=undefined;suspendMemberHistory(feed,config.memberHistory===1&&roomProfile===CHAT_ROOM_PROFILE);if(!preserveFeed)memberHistorySelected=undefined;
  if(!preserveFeed){memberWrites.reset();memberHydrateFailed=false;idleHostConnection.stop();idleHostOwner=undefined;}
  if(!preserveFeed)socialPlaybackAuthority.clear();
  if(!preserveFeed){transferQueueFailure=null;for(const key of Object.keys(mediaQueueExpirations))delete mediaQueueExpirations[key];const panel=$<HTMLDetailsElement>('transfer-dashboard');if(panel)panel.open=false}transferDashboard?.suspend();

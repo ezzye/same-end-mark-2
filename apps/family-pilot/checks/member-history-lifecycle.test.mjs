@@ -30,3 +30,17 @@ test('restoration rechecks during callbacks and delayed readiness after an opt-o
  let current=true,guard,restored=[];const result=await restoreSignedMemberSnapshot({current:()=>current,readPosts:async()=>['one','two'],readPins:async()=>['pin'],restore:r=>{restored.push(r);current=false},pin:r=>restored.push(r),notify:g=>{guard=g}});assert.equal(result,false);assert.deepEqual(restored,['one']);assert.equal(guard,undefined);
  let timer,wires=[];const old=globalThis.setTimeout;globalThis.setTimeout=fn=>{timer=fn;return 1};try{const h=createMemberHistory({roomId:'r',selfId:'AAAAAAAAAAAAAAAA',role:'host',expiresAtMs:Date.now()+10000,current:()=>true,send:(p,r)=>{wires.push(r);return true},peers:()=>['BBBBBBBBBBBBBBBB'],selected:()=>undefined,canRelay:()=>true,deliver:()=>true,persist:()=>{},persistPin:()=>{},sync:()=>{}});current=true;h.notifyRestored(()=>current);current=false;timer();assert.deepEqual(wires,[]);h.close()}finally{globalThis.setTimeout=old}
 });
+test('inline reply keeps its draft while a non-preserving leave waits for durable flush',async()=>{
+ const self='abcdefghijklmnop',peer='qrstuvwxyzABCDEF',frames=[],f=createRoomFeed((p,r)=>{frames.push([p,r]);return true},()=>{}),parent={kind:'text',id:crypto.randomUUID(),author:peer};let draft='Still composing',finish;
+ f.setSigner(()=>'{"type":"member-post/1"}',()=>{},true);
+ const delayedFlush=new Promise(resolve=>{finish=resolve});
+ const pendingLeave=(async()=>{suspendMemberHistory(f,true);await delayedFlush})();
+ // This is the same synchronous callback used by the inline reply composer.
+ const sendReply=(parent,text)=>f.send('Host',text,[peer],'host',parent,self);
+ if(sendReply(parent,draft))draft='';
+ assert.equal(draft,'Still composing');assert.equal(f.entries.length,0);assert.deepEqual(frames,[]);
+ const start=source.indexOf('async function leave('),flush=source.indexOf('await exitingDurable.flush()',start),roleCleared=source.indexOf('role=null;',start),prefix=source.slice(start,flush);
+ assert(start>=0&&flush>start&&roleCleared>flush);assert.match(prefix,/suspendMemberHistory\(feed,config\.memberHistory===1&&roomProfile===CHAT_ROOM_PROFILE\)/);assert.doesNotMatch(prefix,/suspendMemberHistory\(feed,preserveFeed&&/);
+ assert.match(source,/timelineView\.setReplies\(\{entries:.*?send:\(parent,text\)=>!!role&&feed\.send\(/s);
+ finish();await pendingLeave;
+});
