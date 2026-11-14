@@ -28,3 +28,9 @@ node checks/social-feed-browser.mjs
 ```
 
 The qualification uses the pinned Chrome for Testing binary. Verify its version before the run. Save and protect the report plus `.captured.mp4`, `.post.png`, `.share-preview.png` and resource evidence together. The source fixture remains at `checks/fixtures/fictional-football-72s.wav`; its expected hash and scenario description are in `checks/fixtures/fictional-football-README.md`. No qualification browser was launched during preparation.
+
+### Native1 diagnostic and follow-up
+
+The first native run produced a signed source-bound sample, actual receiver Play with native video/audio decode, and a labelled share preview, but the run failed its HTTP guard on eleven `blocked-request/other` observations. That report did not retain request paths or methods, so those exact requests cannot be identified from the saved evidence. Source inspection found the recognition-specific guard omitted the normal local directory endpoint: the app requests a directory listing on mount, polls while visible, and the host can send a metadata-only review request. The revised guard admits only exact same-origin directory GET and bounded, correctly shaped host-review POST; HTTP media, provider requests, unrelated actions, unknown paths, queries and external origins remain blocked. Future reports record only safe fixed paths or `[redacted]`, method, decision category and blocked or HTTP error status; request bodies, tokens and query values are never recorded. This is a hypothesis for native1's failure, not retrospective proof of its paths.
+
+The generated script explicitly names Green United; an independent Editor has reported the recognised buildup and team name as supported by the supplied script and exact captured audio. This is an editorial finding for that sample, not a general ASR accuracy result. The recognised passage ends before the outcome; the interface does not infer a result.
