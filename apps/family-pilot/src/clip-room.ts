@@ -425,7 +425,9 @@ const syncing=new Map<string,symbol>(), lastSync=new Map<string,{wall:number;mon
   try{
    const restored=await disk.enable(diskContext(c,v));check(c,v);
    let opened:Awaited<ReturnType<typeof openSocialFeedDisk>>|undefined;
-   if(!c.mediaOnlyStorage)try{opened=await openSocialFeedDisk(c.roomId,c.sourceKey);check(c,v);if(storageEpoch!==storageVersion)throw new DOMException('Storage cancelled','AbortError');const posts=await opened.posts();check(c,v);if(storageEpoch!==storageVersion)throw new DOMException('Storage cancelled','AbortError');feed?.close();feed=opened;opened=undefined;postStorageFailure=undefined;restoringPosts=true;for(const record of posts){const card=record.parent,old=cards.get(card.clipId);if(old&&JSON.stringify(old)!==JSON.stringify(card))continue;if(!old&&!childParents.has(card.clipId)&&makeCardRoom(card)){receivedAt.set(card.clipId,record.receivedAtMs);cards.set(card.clipId,card);emitAdded(card)}if(!cards.has(card.clipId))continue;if(!receivedAt.has(card.clipId))receivedAt.set(card.clipId,record.receivedAtMs);if(record.rendition&&!renditions.has(card.clipId)&&cards.size+renditions.size<CLIP_ROOM_CARD_LIMIT&&!asset(record.rendition.child.clipId)){renditions.set(card.clipId,record.rendition);childParents.set(record.rendition.child.clipId,card.clipId)}c.restoreProofs?.(record)}restoringPosts=false;for(const id of cards.keys())persistPost(id)}catch(error){opened?.close();restoringPosts=false;if(ctx!==c||version!==v||storageEpoch!==storageVersion)throw error;feed?.close();feed=undefined;postStorageFailure=error instanceof Error&&(error.message==='Feed storage blocked'||error.message==='Feed storage unavailable'&&postStorageFailure==='blocked')?'blocked':'unavailable';c.storageStatus?.(postStorageFailure==='blocked'?'Saved post storage is blocked by another tab. Close other Same End tabs, then use Retry.':'Post context and partial progress storage unavailable. Complete video copies can still be saved.')}
+   if(!c.mediaOnlyStorage)try{opened=await openSocialFeedDisk(c.roomId,c.sourceKey);check(c,v);if(storageEpoch!==storageVersion)throw new DOMException('Storage cancelled','AbortError');const posts=await opened.posts();
+    // Storage for posts and drafts remains useful if only the optional byte estimate fails.
+    await opened.restorePieceEstimates(posts).catch(()=>{});check(c,v);if(storageEpoch!==storageVersion)throw new DOMException('Storage cancelled','AbortError');feed?.close();feed=opened;opened=undefined;postStorageFailure=undefined;restoringPosts=true;for(const record of posts){const card=record.parent,old=cards.get(card.clipId);if(old&&JSON.stringify(old)!==JSON.stringify(card))continue;if(!old&&!childParents.has(card.clipId)&&makeCardRoom(card)){receivedAt.set(card.clipId,record.receivedAtMs);cards.set(card.clipId,card);emitAdded(card)}if(!cards.has(card.clipId))continue;if(!receivedAt.has(card.clipId))receivedAt.set(card.clipId,record.receivedAtMs);if(record.rendition&&!renditions.has(card.clipId)&&cards.size+renditions.size<CLIP_ROOM_CARD_LIMIT&&!asset(record.rendition.child.clipId)){renditions.set(card.clipId,record.rendition);childParents.set(record.rendition.child.clipId,card.clipId)}c.restoreProofs?.(record)}restoringPosts=false;for(const id of cards.keys())persistPost(id)}catch(error){opened?.close();restoringPosts=false;if(ctx!==c||version!==v||storageEpoch!==storageVersion)throw error;feed?.close();feed=undefined;postStorageFailure=error instanceof Error&&(error.message==='Feed storage blocked'||error.message==='Feed storage unavailable'&&postStorageFailure==='blocked')?'blocked':'unavailable';c.storageStatus?.(postStorageFailure==='blocked'?'Saved post storage is blocked by another tab. Close other Same End tabs, then use Retry.':'Post context and partial progress storage unavailable. Complete video copies can still be saved.')}
 
    for(const record of restored){
     const card=record.family?.parent||record.card;check(c,v);if(storageEpoch!==storageVersion)throw new DOMException('Storage cancelled','AbortError');if(evictedDiskCards.has(card.clipId))continue;
@@ -492,7 +494,31 @@ const syncing=new Map<string,symbol>(), lastSync=new Map<string,{wall:number;mon
   if(canStageAsset(child.clipId)&&cheaperSmallClip(parent,child,original,partial,available))return child;
  }
  return {fallbackChild,canStageAsset,canResumeAsset(id:string){const card=asset(id);return !!card&&!!resume.find(resumeIdentity(card))},canResume(id:string){return familyHasResume(id)},discardResume(id?:string){if(!id||familyHasResume(id))resume.clear()},retainResumeFor(id:string){if(!familyHasResume(id))resume.clear()},
- representation(parentId:string,preferSmall:boolean){purge();const parent=cards.get(parentId);if(!parent)return;const child=renditions.get(parentId)?.child;for(const card of [parent,child])if(card&&!!resume.find(resumeIdentity(card)))return card;const claims=(id:string)=>!!ctx&&ctx.peers().some(peer=>availability.get(peer)?.has(id));if(preferSmall&&parent.totalBytes+parent.manifest.lengthBytes>3*1024*1024&&child&&(hasLocal(child.clipId)||claims(child.clipId)))return child;if(hasLocal(parentId))return parent;if(child&&hasLocal(child.clipId))return child;if(child&&(preferSmall||!claims(parentId))&&claims(child.clipId))return child;return parent},
+ representation(parentId:string,preferSmall:boolean){
+  purge();
+  const parent=cards.get(parentId);if(!parent)return;
+  const child=renditions.get(parentId)?.child;
+  if(!child)return parent;
+  for(const card of [parent,child])if(resume.find(resumeIdentity(card)))return card;
+  const offered=(id:string)=>!!ctx&&ctx.peers().some(peer=>availability.get(peer)?.has(id));
+  const parentLocal=hasLocal(parentId),childLocal=hasLocal(child.clipId);
+  const parentOffered=offered(parentId),childOffered=offered(child.clipId);
+  if(preferSmall&&parent.totalBytes+parent.manifest.lengthBytes>3*1024*1024&&(childLocal||childOffered))return child;
+  if(!parentLocal&&!childLocal&&parentOffered&&childOffered&&feed){
+   const parentSaved=feed.estimatedSavedBytes(parentId,resumeIdentity(parent));
+   const childSaved=feed.estimatedSavedBytes(child.clipId,resumeIdentity(child));
+   const originalBytes=parent.totalBytes+parent.manifest.lengthBytes;
+   const smallBytes=child.totalBytes+child.manifest.lengthBytes;
+   // Only change the ordinary preference if the estimated remainder of the
+   // partially saved option is cheaper. An estimate never makes a clip ready.
+   const originalRemaining=originalBytes-parentSaved,smallRemaining=smallBytes-childSaved;
+   if(parentSaved>0&&originalRemaining<smallRemaining)return parent;
+   if(childSaved>0&&smallRemaining<originalRemaining)return child;
+  }
+  if(parentLocal)return parent;
+  if(childLocal||(preferSmall||!parentOffered)&&childOffered)return child;
+  return parent;
+ },
  hasPlayable(parentId:string){purge();if(!cards.has(parentId))return false;return familyCards(parentId).some(card=>hasLocal(card.clipId))},
  availablePlayable(parentId:string){purge();if(!ctx||!cards.has(parentId))return 0;const ids=familyCards(parentId).map(card=>card.clipId);return new Set(ctx.peers().filter(peer=>ids.some(id=>availability.get(peer)?.has(id)))).size},
  localRepresentation(parentId:string,transferId:string){purge();const parent=cards.get(parentId);if(!parent)return;const transfer=transferId===parentId?parent:renditions.get(parentId)?.child;return transfer?.clipId===transferId?transfer:undefined},
