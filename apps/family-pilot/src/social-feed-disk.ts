@@ -291,7 +291,11 @@ export async function openSocialFeedDisk(room: string, key: string) {
         }
       }
       await end;
-      return out;
+      // IndexedDB returns compound keys in clip-ID order. Preserve actual
+      // arrival order for consumers that prepare the newest post first.
+      return out.sort((a, b) => a.receivedAtMs - b.receivedAtMs ||
+        a.parent.issuedAtMs - b.parent.issuedAtMs ||
+        (a.parent.clipId < b.parent.clipId ? -1 : a.parent.clipId > b.parent.clipId ? 1 : 0));
     } catch (e) {
       abort(tx);
       await end.catch(() => {});

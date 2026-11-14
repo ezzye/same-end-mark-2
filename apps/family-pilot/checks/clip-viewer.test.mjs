@@ -526,6 +526,10 @@ test('an earlier retry firing keeps the later deferred post scheduled without ne
  try{h.viewer.start('highlights');await tick();h.viewer.observe();await tick();assert.equal(decisions,2);timers.advance(1000);await tick();await tick();assert.deepEqual(h.calls,['c1']);timers.advance(2000);await tick();await tick();assert.deepEqual(h.calls,['c1','c0'])}finally{h.close();timers.restore()}
 });
 
+test('arrival-ordered restored posts prepare the latest then fairly reach the older post without autoplay',async()=>{
+ const local=new Set(),h=setup(2,undefined,{prepareOnly:true,clickOnly:true,has:id=>local.has(id)}),pending=deferred();let plays=0;h.video.play=()=>{plays++;return Promise.resolve()};h.download=id=>{h.calls.push(id);if(id==='c1')return pending.promise.then(()=>{local.add(id);return [Uint8Array.of(1)]});local.add(id);return Promise.resolve([Uint8Array.of(2)])};
+ try{h.viewer.start('highlights');await tick();assert.deepEqual(h.calls,['c1'],'newer restored post must be prepared first');pending.resolve();for(let i=0;i<6;i++)await tick();assert.deepEqual(h.calls,['c1','c0'],'older available post must not starve after the first completes');assert.equal(plays,0);assert.equal(h.created.length,0)}finally{h.close()}
+});
 test('automatic preparation continues through the queue after a transfer settles without a render callback',async()=>{
  const local=new Set();let plays=0;const h=setup(3,undefined,{prepareOnly:true,clickOnly:true,localPlaybackCurrent:()=>true,has:id=>local.has(id),changed:()=>{}});h.video.play=()=>{plays++;return Promise.resolve()};h.download=async id=>{h.calls.push(id);local.add(id);return [Uint8Array.of(1)]};
  try{h.viewer.start('highlights');for(let i=0;i<6;i++)await tick();assert.deepEqual(new Set(h.calls),new Set(['c0','c1','c2']));assert.equal(plays,0);assert.equal(h.created.length,0)}finally{h.close()}
