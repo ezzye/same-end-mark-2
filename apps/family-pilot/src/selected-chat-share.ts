@@ -68,8 +68,8 @@ export function createSelectedChatShare(options: {
       status.textContent = "This post is no longer available.";
       return;
     }
-    note.textContent = availability === 'identity' || availability === 'older'
-      ? 'The link opens the room; this older post cannot be offered to new participants. Copy its text and post again if you want to offer it.'
+    note.textContent = availability === 'identity' || availability === 'older' || availability === 'exhausted'
+      ? 'The link opens the room; this post cannot be offered to additional participants. Copy its text and post again if you want to offer it.'
       : 'Only your own post text is included. Add context so it makes sense outside this room; a shareable room link lets anyone who has it join.';
     if (!safeOutboundCaption(text)) {
       status.textContent =
@@ -191,8 +191,8 @@ export function createSelectedChatShare(options: {
       fullCaption.hidden = true;
       input.value = drafts.get(entry.id) ?? entry.text;
       const availability = options.availability?.(entry);
-      note.textContent = availability === 'identity' || availability === 'older'
-        ? 'The link opens the room; this older post cannot be offered to new participants. Copy its text and post again if you want to offer it.'
+      note.textContent = availability === 'identity' || availability === 'older' || availability === 'exhausted'
+        ? 'The link opens the room; this post cannot be offered to additional participants. Copy its text and post again if you want to offer it.'
         : 'Only your own post text is included. Add context so it makes sense outside this room; a shareable room link lets anyone who has it join.';
       status.textContent = entry.parent
         ? "This is a reply. Add your own context; the other post is not included."

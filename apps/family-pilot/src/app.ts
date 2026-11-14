@@ -2309,8 +2309,8 @@ async function makeDirectRoomLink(id:string,signal:AbortSignal=new AbortControll
  if(!response.ok||generation!==session||linkEpoch!==directLinkEpoch||directLinkRevoking||roomId!==id||role!==ownRole)throw Error(data.error||'Room unavailable');
  return directRoomLink(location.origin,id,data.token,post);
 }
-const selectedChatShare=createSelectedChatShare({current:entry=>!!role&&feed.entries.includes(entry)&&entry.own,roomId:()=>roomId,availability:entry=>feed.replayState(entry,selfId),link:(id,entry)=>{const state=feed.replayState(entry,selfId);const post=state==='older'||state==='identity'?undefined:ownShareReference(entry);return makeDirectRoomLink(id,undefined,post)}});
-timelineView.setTextReplayNotice(entry=>{const state=feed.replayState(entry,selfId);return state==='identity'?'Your connection identity changed. This post cannot be replayed to new participants; copy its text and post again.':state==='older'?'Only your eight most recent solo posts are offered to new participants. Copy this text and post again to offer it.':''});
+const selectedChatShare=createSelectedChatShare({current:entry=>!!role&&feed.entries.includes(entry)&&entry.own,roomId:()=>roomId,availability:entry=>feed.replayState(entry,selfId),link:(id,entry)=>{const state=feed.replayState(entry,selfId);const post=state==='older'||state==='identity'||state==='exhausted'?undefined:ownShareReference(entry);return makeDirectRoomLink(id,undefined,post)}});
+timelineView.setTextReplayNotice(entry=>{const state=feed.replayState(entry,selfId);return state==='identity'?'Your connection identity changed. This post cannot be replayed to new participants; copy its text and post again.':state==='older'?'Only your eight most recent solo posts are offered to new participants. Copy this text and post again to offer it.':state==='exhausted'?'This post has used its seven connection slots, including unsuccessful attempts. Copy this text and post again to offer it to someone new.':''});
 timelineView.setShareOwn(entry=>selectedChatShare.open(entry));
 
 const selectedRepresentations=createSelectedRepresentations({

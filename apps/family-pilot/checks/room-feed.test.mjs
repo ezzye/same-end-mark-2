@@ -76,3 +76,11 @@ test('duplicate exact live text can be acknowledged again, conflicting duplicate
  f.receive('host','host',raw);f.receive('host','host',raw);assert.equal(f.entries.length,1);assert.equal(sent.length,2);
  f.receive('host','host',JSON.stringify({type:'text',id,name:'Host',text:'Changed'}));assert.equal(sent.length,2);assert.equal(f.entries[0].text,'Original');
 });
+
+test('seven recorded recipients exhaust new admission but retain retry and acknowledgement for existing peers',()=>{
+ const self='abcdefghijklmnop',peers=Array.from({length:8},(_,i)=>String(i).repeat(16)),sent=[];
+ const f=createRoomFeed((peer,raw)=>{sent.push(peer);return true},()=>{});assert(f.send('','A bounded post',[],'host',undefined,self));const e=f.entries[0];
+ for(const peer of peers.slice(0,7))f.ready(peer,self);assert.equal(e.recipients.length,7);assert.equal(f.replayState(e,self),'exhausted');
+ f.ready(peers[7],self);assert.equal(sent.length,7);assert.equal(f.canRetry(self,[peers[7]]),false);assert.equal(f.canRetry(self,[peers[0]]),true);
+ f.retry(self,[peers[0]]);assert.equal(sent.length,8);f.receive(peers[0],'viewer',JSON.stringify({type:'ack',id:e.id}));assert.deepEqual(e.accepted,[peers[0]]);
+});

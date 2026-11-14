@@ -11,7 +11,7 @@ export function createRoomFeed(send:(peer:string,raw:string)=>boolean,changed:()
  const rate=new Map<string,{at:number;n:number}>();
  const allowed=(key:string)=>{const t=now(),r=rate.get(key);if(!r||t-r.at>=1000){if(!r&&rate.size>=32)rate.delete(rate.keys().next().value!);rate.set(key,{at:t,n:1});return true}return ++r.n<=10};
  const remember=(key:string)=>{seen.add(key);seenOrder.push(key);if(seenOrder.length>400)seen.delete(seenOrder.shift()!)};
- const replayState=(e:FeedEntry,self:string):'ordinary'|'eligible'|'older'|'identity'=>{if(!solo.has(e)||!e.own||!entries.includes(e))return 'ordinary';if(e.author!==self)return 'identity';return entries.filter(x=>solo.has(x)&&x.own&&x.author===self).slice(-8).includes(e)?'eligible':'older'};
+ const replayState=(e:FeedEntry,self:string):'ordinary'|'eligible'|'older'|'identity'|'exhausted'=>{if(!solo.has(e)||!e.own||!entries.includes(e))return 'ordinary';if(e.author!==self)return 'identity';if(!entries.filter(x=>solo.has(x)&&x.own&&x.author===self).slice(-8).includes(e))return 'older';return e.recipients.length>=7?'exhausted':'eligible'};
  const notify=()=>{try{changed()}catch{/* An observer cannot undo accepted chat. */}};
  const add=(e:FeedEntry)=>{const arrival=now();if(Number.isFinite(arrival)&&Number.isFinite(new Date(arrival).getTime()))e.arrivedAtMs=arrival;entries.push(e);if(entries.length>200)entries.shift();try{added?.(e)}catch{/* An observer cannot undo accepted chat. */}notify()};
  return {
@@ -27,7 +27,7 @@ export function createRoomFeed(send:(peer:string,raw:string)=>boolean,changed:()
   // Only this page's own solo posts, under the current authenticated identity, may be replayed.
   // Restored observations are display-only and never enter this set.
   replayState,
-  canRetry(self:string,peers:string[]){return peers.some(peer=>entries.some(e=>replayState(e,self)==='eligible'&&!e.accepted.includes(peer)&&(e.recipients.includes(peer)||e.recipients.length<7)))},
+  canRetry(self:string,peers:string[]){return peers.some(peer=>entries.some(e=>['eligible','exhausted'].includes(replayState(e,self))&&!e.accepted.includes(peer)&&(e.recipients.includes(peer)||e.recipients.length<7)))},
   retry(self:string,peers:string[]){if(!allowed('local'))return;for(const peer of [...new Set(peers)].slice(0,7))this.ready(peer,self,true)},
   ready(peer:string,self:string,force=false){
    if(!/^[A-Za-z0-9_-]{16}$/.test(self)||!peer||peer===self)return;
