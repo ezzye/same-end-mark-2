@@ -16,8 +16,10 @@ import {
 import {
   validateClipCaptionEntry,
   type ClipCaptionEntry,
+  type ClipAudioPassages,
+  validateClipAudioPassages,
+  validateClipRecognition,
 } from "./clip-caption-room";
-import {validateClipRecognition} from './clip-caption-room';
 import type {ClipAudioProof} from './clip-caption-contract';
 import type { ObjectDescriptor } from "./contracts";
 
@@ -30,6 +32,7 @@ export type SocialPostRecord = {
   audio?: ClipAudioAssetCard;
   caption?: ClipCaptionEntry;
   recognition?: ClipAudioProof;
+  passages?: ClipAudioPassages;
   captureSession: null;
   sourceOrder: null;
   eventTime: null;
@@ -65,6 +68,7 @@ export function validateSocialPost(
           "audio",
           "caption",
           "recognition",
+          "passages",
           "captureSession",
           "sourceOrder",
           "eventTime",
@@ -122,6 +126,11 @@ export function validateSocialPost(
       );
     });
   if (r.recognition) optional(()=>{result.recognition=validateClipRecognition(r.recognition,room,key,parent)});
+  if (r.passages) optional(() => {
+    const pair = validateClipAudioPassages(r.passages, room, key, parent);
+    if (pair.primary.signature !== result.recognition?.signature) throw Error("Saved passages do not match the recognition");
+    result.passages = pair;
+  });
   if (r.caption)
     optional(() => {
       result.caption = validateClipCaptionEntry(r.caption, room, key, parent);
@@ -269,6 +278,16 @@ export async function openSocialFeedDisk(room: string, key: string) {
   const ensure = () => {
     if (closed) throw Error("Feed storage closed");
   };
+  // Older clients validate the fields inside record strictly. Keep the optional
+  // companion outside that record so they can still open the same saved post.
+  type StoredPost = {ns: string; id: string; record: SocialPostRecord; passages?: ClipAudioPassages};
+  const readStoredPost = (row: StoredPost) => validateSocialPost(
+    row.passages ? {...row.record, passages: row.passages} : row.record, room, key, Date.now(), true,
+  );
+  function storedPost(record: SocialPostRecord): StoredPost {
+    const {passages, ...legacy} = record;
+    return {ns, id: record.parent.clipId, record: legacy, ...(passages ? {passages} : {})};
+  }
   async function posts() {
     ensure();
     const tx = db.transaction(["state", "posts"], "readwrite"),
@@ -281,11 +300,12 @@ export async function openSocialFeedDisk(room: string, key: string) {
       for (const row of rows) {
         if (row.ns !== ns) continue;
         try {
-          const r = validateSocialPost(row.record, room, key, Date.now(), true);
+          const r = readStoredPost(row);
           if (row.id !== r.parent.clipId) throw Error("identity");
           out.push(r);
-          if (JSON.stringify(r) !== JSON.stringify(row.record))
-            store.put({ ns, id: row.id, record: r });
+          const clean = storedPost(r);
+          if (JSON.stringify(clean.record) !== JSON.stringify(row.record) || JSON.stringify(clean.passages) !== JSON.stringify(row.passages))
+            store.put(clean);
         } catch {
           store.delete([ns, row.id]);
         }
@@ -317,13 +337,7 @@ export async function openSocialFeedDisk(room: string, key: string) {
       for (const row of rows) {
         if (row.ns !== ns) continue;
         try {
-          const valid = validateSocialPost(
-            row.record,
-            room,
-            key,
-            Date.now(),
-            true,
-          );
+          const valid = readStoredPost(row);
           if (row.id !== valid.parent.clipId)
             throw Error("Saved post identity mismatch");
           count++;
@@ -354,10 +368,11 @@ export async function openSocialFeedDisk(room: string, key: string) {
           audio: old.audio ?? record.audio,
           caption: old.caption ?? record.caption,
           recognition: old.recognition ?? record.recognition,
+          passages: old.passages ?? record.passages,
         };
         validateSocialPost(merged, room, key);
       }
-      store.put({ ns, id: record.parent.clipId, record: merged });
+      store.put(storedPost(merged));
       await end;
     } catch (e) {
       abort(tx);
