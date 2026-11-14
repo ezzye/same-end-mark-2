@@ -10,7 +10,9 @@ function installRetained(f){
   play(){log.push(['play',f.api.programmer().canConsumeLive,media.muted]);return gate.promise.then(()=>{if(media.muted)throw Error('native play cancelled by mute');media.paused=false;phase='playing'})},
   previewReservation:()=>({ok:true}),reserve:()=>{leases++;let released=false;return {ok:true,lease:{release(){if(released)return false;released=true;releases++;return true}}}},
   close:async()=>{},tick(){}};
- f.api.setRetainedHarness(bridge);const programme=f.api.programmer();programme.setLive({sourceId:'r',available:true,connected:true,decodable:true,startReady:true});programme.backToLive();
+ f.api.setRetainedHarness(bridge);
+ f.api.authenticatePlayback();
+ const programme=f.api.programmer();programme.setLive({sourceId:'r',available:true,connected:true,decodable:true,startReady:true});programme.backToLive();
  return {bridge,media,gate,log,programme,get leases(){return leases},get releases(){return releases}};
 }
 test('live readiness and queued volume events never start background sound',async()=>{const f=await fixture({queuedVolumeEvents:true}),x=installRetained(f);await tick();assert.equal(x.programme.canConsumeLive,false);assert.notEqual(x.programme.state.pending,'live');assert.equal(x.log.filter(e=>e[0]==='play').length,0);x.media.muted=false;await tick();assert.equal(x.media.muted,true)});
