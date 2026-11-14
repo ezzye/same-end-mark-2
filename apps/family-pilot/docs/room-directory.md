@@ -2,6 +2,8 @@
 
 **Current owner direction, 13 November 2026:** outward shared posts link directly to an unlisted private room. Anyone with the intentionally shared link joins immediately as an ordinary participant, without a listing, request, approval or extra sign-in. The shareable room-join capability conveys no host, administrator, source-signing or publishing authority; source consent remains necessary for media export. Playback waits for explicit Play. A host can disable shared-link admissions and explicitly enable new links; existing admitted participants can remain and resume with their own sessions. Full, ended, expired, revoked and temporarily unavailable states must be honest at the same room destination.
 
+The selected-media preview budgets one room link when suggesting a caption and counts the actual link when preparing it. Safe, distinct original words are included in full when they fit. Members can restore the full original or edit their own wording. A signed source note, media author, partial capture and AI or sampled-speech attribution remain separate. A prepared file and caption can be handed to a share app or downloaded and copied separately.
+
 The directory and request/approval workflow described below is retained as historical design and evidence. It is not the acceptance route for shared post links. This direction does not establish deployment, end-to-end qualification or owner acceptance.
 
 ## Historical homepage room directory and host approval
