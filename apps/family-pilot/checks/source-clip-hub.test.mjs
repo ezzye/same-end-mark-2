@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import {createHash,webcrypto} from 'node:crypto';
 import {build} from 'esbuild';
 Object.defineProperty(globalThis,'crypto',{configurable:true,value:webcrypto});
-const built=await build({stdin:{contents:`export {createSourceClipHub} from './src/source-clip-hub';export {createSourceIdentity} from './src/authority';export {buildObjectInfo} from './src/object-integrity';export {createClipAudioAssets} from './src/clip-audio-assets';export {signClipCard} from './src/clip-contract';export {randomKey} from './src/authority';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'test-audio-inspector',setup(b){b.onResolve({filter:/^\.\/clip-audio-asset-source$/},()=>({path:'inspector',namespace:'test'}));b.onLoad({filter:/.*/,namespace:'test'},()=>({contents:'export const inspectClipAudioAsset=async()=>({durationMs:2000})',loader:'js'}))}}]});
-const {createSourceClipHub,createSourceIdentity,buildObjectInfo,createClipAudioAssets,signClipCard,randomKey}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
+const built=await build({stdin:{contents:`export {createSourceClipHub} from './src/source-clip-hub';export {createSourceIdentity} from './src/authority';export {buildObjectInfo} from './src/object-integrity';export {createClipAudioAssets} from './src/clip-audio-assets';export {signClipCard} from './src/clip-contract';export {randomKey} from './src/authority';export {signClipAudioProof} from './src/clip-caption-room';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'test-audio-inspector',setup(b){b.onResolve({filter:/^\.\/clip-audio-asset-source$/},()=>({path:'inspector',namespace:'test'}));b.onLoad({filter:/.*/,namespace:'test'},()=>({contents:'export const inspectClipAudioAsset=async()=>({durationMs:2000})',loader:'js'}))}}]});
+const {createSourceClipHub,createSourceIdentity,buildObjectInfo,createClipAudioAssets,signClipCard,randomKey,signClipAudioProof}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 const digest=(name,b)=>createHash(name).update(b).digest('hex');
 const input=(kind,sequence,bytes)=>({kind,track:'muxed',sequence,mediaStartMs:0,durationMs:sequence?2000:0,mime:'video/mp4; codecs="avc1.42E01E"',codecConfigId:'test',bytes});
 const items=n=>[input('init',0,Uint8Array.of(1,2)),input('media',1,new Uint8Array(n).fill(3))];
@@ -116,4 +116,34 @@ test('expiring owner audio preserves a shared object still owned by another sour
   assert.equal(ownerAsset.audioDescriptor.infoHash,otherAsset.audioDescriptor.infoHash);const hash=ownerAsset.audioDescriptor.infoHash;assert(e.cache.has(hash));
   parentLive=false;assert.equal(ownerAudio.has(parent.clipId),false);assert.equal(hub.audioHas(child.clipId),true);assert.deepEqual([...await hub.audioDownload(child.clipId,signal,true)],[4,5,6]);assert(e.cache.has(hash));
  }finally{ownerAudio.clear();hub.clear()}
+});
+
+
+test('source captions require the authenticated publisher and exact admitted source, and survive unrelated departure',async()=>{
+ const identity=await createSourceIdentity(),other=await createSourceIdentity(),source={member:'b'.repeat(64),sourceKey:identity.publicKey,generation:1},foreign={member:'a'.repeat(64),sourceKey:other.publicKey,generation:1};
+ const engines=new Map(),wire=[],links=new Set(['p','v','attacker','owner']),expiresAtMs=Date.now()+120000;let authorized=true;
+ for(const id of links)engines.set(id,engine(engines));
+ const make=id=>{const hub=createSourceClipHub({roomId:'room',expiresAtMs,engine:engines.get(id),current:()=>links.has(id),peers:()=>[...links].filter(x=>x!==id),send:(to,raw)=>{wire.push({from:id,to,raw});return true},canForward:()=>true,mayPublish:(s,peer,local)=>s.member===source.member&&authorized&&(local?id==='p':peer==='p'),changed(){},added(){}});hub.register(source,id==='p'?identity.privateKey:undefined);hub.register(foreign);return hub};
+ const producer=make('p'),viewer=make('v'),signal=new AbortController().signal;
+ try{
+  const card=await producer.publish(source,'B',items(11),2000,signal),cardRaw=wire.find(m=>m.to==='v'&&JSON.parse(m.raw).payload.type==='clip-card').raw;viewer.receive('p',cardRaw);wire.length=0;
+  const proof=await signClipAudioProof({type:'clip-audio-transcript',version:'semk2-clip-audio/1',roomId:'room',sourceKey:source.sourceKey,clipId:card.clipId,manifestSha256:card.manifest.sha256,durationMs:card.durationMs,sampleStartMs:0,sampleEndMs:2000,id:randomKey(),revision:0,text:'A shot and a goal.'},identity.privateKey,card);
+  const result={text:'A shot is described.',model:'deepseek-flash',evidence:[{id:proof.id,revision:0,quote:'shot'}]};
+  await assert.rejects(viewer.publishCaption(source,card,result,[proof],()=>true),/authorization/);
+  await assert.rejects(producer.publishCaption(foreign,card,result,[proof],()=>true),/authorization/);
+  links.delete('owner');producer.forgetPeer('owner');viewer.forgetPeer('owner');
+  await producer.publishCaption(source,card,result,[proof],()=>true);const raw=wire.find(m=>m.to==='v'&&JSON.parse(m.raw).payload.type==='ai-clip-caption').raw;
+  viewer.receive('attacker',raw);assert.equal(viewer.captions().length,0);
+  const envelope=JSON.parse(raw);viewer.receive('p',JSON.stringify({...envelope,source:foreign}));viewer.receive('p',JSON.stringify({...envelope,payload:{...envelope.payload,manifestSha256:'f'.repeat(64)}}));viewer.receive('p',JSON.stringify({...envelope,source:{...source,generation:2}}));assert.equal(viewer.captions().length,0);
+  links.delete('attacker');viewer.receive('p',raw);assert.equal(viewer.captions().length,1);assert.equal(viewer.captions()[0].sourceKey,source.sourceKey);
+  // A newcomer may see a paced caption before the parent card. Admission of the
+  // card requests a fresh descriptor from the authorized publisher.
+  links.add('late');engines.set('late',engine(engines));const late=make('late');
+  try{late.receive('p',raw);assert.equal(late.captions().length,0);wire.length=0;late.receive('p',cardRaw);const want=wire.find(m=>m.from==='late'&&m.to==='p'&&JSON.parse(m.raw).payload.type==='clip-caption-want');assert(want);producer.receive('late',want.raw);const replay=wire.find(m=>m.from==='p'&&m.to==='late'&&JSON.parse(m.raw).payload.type==='ai-clip-caption');assert(replay);late.receive('p',replay.raw);assert.equal(late.captions().length,1)}finally{late.clear();links.delete('late')}
+  const second=await producer.publish(source,'Another',items(12),2000,signal);
+  // A mismatched signed sample is always rejected.
+  await assert.rejects(producer.publishCaption(source,second,result,[proof],()=>true));
+  authorized=false;assert.equal(producer.canSend('v',raw),false);assert.equal(viewer.captions().length,1);
+  await assert.rejects(producer.publishCaption(source,card,result,[proof],()=>true),/authorization/);
+ }finally{producer.clear();viewer.clear()}
 });
