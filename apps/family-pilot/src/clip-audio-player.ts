@@ -2,6 +2,8 @@ import type {AdaptiveDeliveryPolicy} from './adaptive-delivery';
 import type {ClipAudioAssetCard} from './clip-audio-asset-contract';
 
 type Context = {
+  downloadVerifiedLocal?: (id:string,signal:AbortSignal)=>Promise<Uint8Array>;
+  hasVerifiedLocal?: (id:string)=>boolean;
   viewingPosition?:(post:string,asset:string,duration:number,expires:number,time?:number|null)=>number|undefined;
   clickOnly?: boolean;
   localPlaybackCurrent?:()=>boolean;
@@ -50,6 +52,8 @@ export function createClipAudioPlayer(ctx: Context) {
   };
   const mono = () => performance.now();
   const cancelAdmission = () => { if (admission?.id !== undefined) admission.policy.cancel(admission.id); admission = undefined; };
+  const localCurrent = () => !!ctx.clickOnly && !!ctx.localPlaybackCurrent?.();
+  const playbackCurrent = () => ctx.current() || localCurrent();
   const cardFor = (id: string) => ctx.cards().find(c => c.clipId === id && c.expiresAtMs > now());
   const notify = () => ctx.changed();
   const userEvent = (callback: (() => void) | undefined) => { try { callback?.(); } catch { /* Playback cleanup must not depend on observers. */ } };
@@ -78,13 +82,13 @@ export function createClipAudioPlayer(ctx: Context) {
     userPaused = false;
     const current = selected;
     if (!current) { if (pending || active) { paused = blocked = false; pump(); notify(); } return; }
-    if (!cardFor(current.card.clipId)) return;
+    if (!playbackCurrent() || cardFor(current.card.clipId)?.signature !== current.card.signature) { stop('This audio clip is no longer available.'); return; }
     if (ctx.programmeReady && !current.ready) { paused = blocked = false; ctx.status('Waiting for the sound clip to become ready.'); notify(); return; }
     const firstOwnership = !owned;
     if (!owned && ctx.programmeSelect?.(current.card.clipId,origin??'manual') === false) return;
-    if (selected !== current || !ctx.current() || cardFor(current.card.clipId)?.signature !== current.card.signature) return;
+    if (selected !== current || !playbackCurrent() || cardFor(current.card.clipId)?.signature !== current.card.signature) return;
     if (!owned) take(current.card.clipId); paused = blocked = false;
-    if (selected !== current || !owned || !ctx.current()) return;
+    if (selected !== current || !owned || !playbackCurrent()) return;
     if (firstOwnership && ctx.programmeReady) { ctx.programmeReady(current.card.clipId,origin??'manual'); notify(); return; }
     if(ctx.programmeResume){ctx.programmeResume();notify();return}
     const attempt = ++playAttempt;
@@ -100,12 +104,15 @@ export function createClipAudioPlayer(ctx: Context) {
     notify();
   }
   function pump() {
-    if (active || paused || reconnecting || !pending || !ctx.current()) return;
+    if (active || paused || !pending || (!ctx.current() && !(origin==='manual' && localCurrent() && ctx.downloadVerifiedLocal))) return;
+    const offline = !ctx.current();
+    if (reconnecting && !offline) return;
     const id = pending;
+    const localRead = origin==='manual' && localCurrent() && !!ctx.downloadVerifiedLocal && (offline || !!ctx.hasVerifiedLocal?.(id));
     const sourceCard = cardFor(id);
     const card = sourceCard ? {...sourceCard,audioDescriptor:{...sourceCard.audioDescriptor}} : undefined;
     if (!card) { pending = undefined; cancelAdmission(); release(); origin=undefined; ctx.status('This audio clip is no longer available.'); notify(); return; }
-    if (!ctx.usable(id)) {
+    if (!localRead && !ctx.usable(id)) {
       if (origin === 'auto') { pending=undefined; cancelAdmission(); release(); origin=undefined; notify(); return; }
       if (waiting !== id) { waiting = id; ctx.status('Waiting for a participant with this sound clip.'); notify(); }
       return;
@@ -115,20 +122,20 @@ export function createClipAudioPlayer(ctx: Context) {
     if (reserved?.id !== undefined && !reserved.policy.begin(reserved.id, mono())) { reserved.policy.cancel(reserved.id); release(); origin=undefined; notify(); return; }
     const timer = setTimeout(() => abort.abort(), Math.max(1, Math.min(reserved?.timeout ?? 300_000, card.expiresAtMs - now())));
     active = {id, abort, timer};
-    ctx.status('Getting the selected sound clip from a participant…'); notify();
-    const valid = () => stamp === epoch && !abort.signal.aborted && ctx.current() && cardFor(id)?.signature === card.signature;
+    ctx.status(localRead?'Reading saved audio…':'Getting the selected sound clip from a participant…'); notify();
+    const valid = () => stamp === epoch && !abort.signal.aborted && (localRead ? localCurrent() : ctx.current()) && cardFor(id)?.signature === card.signature;
     let failureRecorded=false;
     const failed = () => {
       if (stamp !== epoch || failureRecorded) return;
       failureRecorded=true;
       if (origin==='auto') recordFailure(id,card.expiresAtMs);
-      ctx.status('The sound clip could not be retrieved. Try again when a participant has it.'); release(); origin=undefined; notify();
+      ctx.status(localRead?'Saved audio could not be read. Try again when a participant has it.':'The sound clip could not be retrieved. Try again when a participant has it.'); release(); origin=undefined; notify();
     };
     const onAbort=()=>failed();
     abort.signal.addEventListener('abort',onAbort,{once:true});
     void (async () => {
       try {
-        const bytes = await ctx.download(id, abort.signal, reserved?.local);
+        const bytes = await (localRead ? ctx.downloadVerifiedLocal!(id,abort.signal) : ctx.download(id, abort.signal, reserved?.local));
         if (!valid()) { if (stamp === epoch) ctx.status('This audio clip is no longer available.'); return; }
         if (bytes.byteLength !== card.audioDescriptor.lengthBytes) throw Error('Audio size changed.');
         clearPlayer();
@@ -178,7 +185,7 @@ export function createClipAudioPlayer(ctx: Context) {
   }
   return {
     select(id: string) {
-      if (!ctx.current() || !cardFor(id)) return;
+      if (!playbackCurrent() || !cardFor(id)) return;
       if (selected) ctx.programmeEnd?.(selected.card.clipId,'error');
       epoch++; cancelAdmission(); active?.abort.abort(); clearPlayer(); paused = blocked = userPaused = false; origin='manual';
       release(); pending = id; waiting = undefined; pump(); notify();
@@ -214,7 +221,17 @@ export function createClipAudioPlayer(ctx: Context) {
     stop,
     suspend() {
       if (origin === 'auto') { stop(); return; }
-      if(ctx.clickOnly){if(!selected||!ctx.localPlaybackCurrent?.()||!ctx.canContinueLocal?.())stop('Reconnected media is paused. Press Play to resume.');else{active?.abort.abort();pending=undefined;waiting=undefined}reconnecting=true;return;}
+      if(ctx.clickOnly){
+        // A verified, manually selected sound may be playing or deliberately
+        // paused. Preserve the loaded element in both cases; reconnect must not
+        // call play or discard its position. Unready work still cannot start.
+        const keep=!!selected&&origin==='manual'&&!!ctx.localPlaybackCurrent?.()&&
+          cardFor(selected.card.clipId)?.signature===selected.card.signature&&
+          (ctx.canContinueLocal?.()===true || (owned&&selected.ready&&audio.paused&&audio.getAttribute('src')===selected.url));
+        if(!keep)stop('Reconnected media is paused. Press Play to resume.');
+        else{active?.abort.abort();pending=undefined;waiting=undefined}
+        reconnecting=true;notify();return;
+      }
       reconnecting = true;
       if (!selected && (pending || active)) { const id = pending ?? active!.id; epoch++; active?.abort.abort(); if (active) clearTimeout(active.timer); pending = id; ctx.status('Reconnecting to continue your selected sound clip…'); }
       notify();
@@ -227,7 +244,7 @@ export function createClipAudioPlayer(ctx: Context) {
       if (pending && ctx.current()) pump();
     },
     canTakeManualControl(id:string,url:string) { return !!selected && selected.card.clipId===id && selected.url===url && audio.getAttribute('src')===url && cardFor(id)?.signature===selected.card.signature; },
-    canPresent(id:string) { const current=selected; return !!current && current.card.clipId===id && current.ready && ctx.current() && cardFor(id)?.signature===current.card.signature && (!ctx.has || ctx.has(id)) && audio.getAttribute('src')===current.url && audio.currentSrc===current.url && audio.readyState>=3 && !audio.error; },
+    canPresent(id:string) { const current=selected; return !!current && current.card.clipId===id && current.ready && playbackCurrent() && cardFor(id)?.signature===current.card.signature && (!ctx.has || ctx.has(id)) && audio.getAttribute('src')===current.url && audio.currentSrc===current.url && audio.readyState>=3 && !audio.error; },
     takeManualControl(id:string,url:string) { if(!selected || selected.card.clipId!==id || selected.url!==url || audio.getAttribute('src')!==url || cardFor(id)?.signature!==selected.card.signature)return false; origin='manual'; return true; },
     get selection() { const id = selected?.card.clipId ?? pending ?? (active?.abort.signal.aborted ? undefined : active?.id); return id ? {clipId: id} : undefined; },
     get selectionGeneration() { return epoch; },

@@ -332,11 +332,16 @@ test('disconnected source local read keeps its admitted identity and denies chan
  hub.register(source,identity.privateKey);
  try{
   const card=await hub.publish(source,'Saved',items(9),2000,new AbortController().signal);
-  hub.detach();online=false;
+  await hub.publishAudio(source,card,{bytes:Uint8Array.of(1,2,3),durationMs:2000},new AbortController().signal,()=>true);
+  hub.detach();online=false;e.cache.clear();
+  assert.equal(hub.audioHasLocal(card.clipId),true);
+  assert.deepEqual([...await hub.readLocalAudio(card.clipId,new AbortController().signal,()=>allowed)],[1,2,3]);
   assert.equal((await hub.readLocal(card.clipId,new AbortController().signal,()=>allowed))[1].length,9);
   allowed=false;
+  await assert.rejects(hub.readLocalAudio(card.clipId,new AbortController().signal,()=>allowed),/unavailable/);
   await assert.rejects(hub.readLocal(card.clipId,new AbortController().signal,()=>allowed),/unavailable/);
-  allowed=true;
+  allowed=true;hub.clearLocalAudio();assert.equal(hub.audioHasLocal(card.clipId),false);
+  await assert.rejects(hub.readLocalAudio(card.clipId,new AbortController().signal,()=>allowed));
   await assert.rejects(hub.readLocal('unknown',new AbortController().signal,()=>allowed),/unavailable/);
   hub.clear();
   await assert.rejects(hub.readLocal(card.clipId,new AbortController().signal,()=>allowed),/unavailable/);

@@ -147,3 +147,13 @@ test('local-only audio rejects a missing cache even with a connected supplier',a
 });
 
 test('local audio inspection counts admitted cached assets without fetching or evicting',async()=>{const f=await setup();try{assert.deepEqual(f.host.inspectLocal(),{count:0,bytes:0});const card=await publish(f);assert.deepEqual(f.host.inspectLocal(),{count:1,bytes:3});assert.equal(f.hostEngine.fetches,0);f.hostEngine.cache.delete(card.audioDescriptor.infoHash);assert.deepEqual(f.host.inspectLocal(),{count:0,bytes:0})}finally{f.host.clear();f.guest.clear()}});
+
+
+test('verified local audio survives detach but respects parent, authority and deletion',async()=>{
+ const f=await setup(),card=await publish(f),signal=new AbortController().signal;let authorised=true;
+ f.host.detach();f.hostEngine.cache.clear();assert.equal(f.host.hasLocal(card.clipId),true);
+ assert.deepEqual([...await f.host.readLocal(card.clipId,signal,()=>authorised)],[1,2,3]);assert.equal(f.hostEngine.fetches,0);
+ authorised=false;await assert.rejects(f.host.readLocal(card.clipId,signal,()=>authorised),{name:'AbortError'});
+ authorised=true;f.host.clearLocal();assert.equal(f.host.hasLocal(card.clipId),false);await assert.rejects(f.host.readLocal(card.clipId,signal,()=>authorised));
+ f.host.clear();f.guest.clear();
+});

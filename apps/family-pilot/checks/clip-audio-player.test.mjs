@@ -11,7 +11,7 @@ function setup(options={}){
  class Audio extends EventTarget{src='';ended=false;playing=false;plays=0;readyState=3;error=null;get currentSrc(){return this.src}play(){this.plays++;this.playing=true;this.dispatchEvent(new Event('play'));return Promise.resolve()}pause(){if(this.playing){this.playing=false;this.dispatchEvent(new Event('pause'))}}getAttribute(k){return k==='src'?(this.src||null):null}removeAttribute(){this.src=''}load(){}}
  const audio=new Audio(),cards=['a','b','c'].map(clipId=>({clipId,signature:clipId,expiresAtMs:Date.now()+60000,audioDescriptor:{lengthBytes:3}}));
  let current=true,usable=true,changes=0,download=async(id,signal)=>{calls.push({id,signal});return Uint8Array.of(1,2,3)};
- const player=createClipAudioPlayer({viewingPosition:options.viewingPosition,clickOnly:options.clickOnly,localPlaybackCurrent:options.localPlaybackCurrent,canContinueLocal:options.canContinueLocal,cards:()=>cards,current:()=>current,usable:()=>usable,download:(id,signal,localOnly)=>download(id,signal,localOnly),audio,delivery:options.delivery,has:options.has,now:options.now,programmeSelect:options.programmeSelect,programmeReady:options.programmeReady,programmeEnd:options.programmeEnd,programmePause:options.programmePause,programmeResume:options.programmeResume,onUserPause:options.onUserPause,onUserPlay:options.onUserPlay,
+ const player=createClipAudioPlayer({downloadVerifiedLocal:options.downloadVerifiedLocal,viewingPosition:options.viewingPosition,clickOnly:options.clickOnly,localPlaybackCurrent:options.localPlaybackCurrent,canContinueLocal:options.canContinueLocal,cards:()=>cards,current:()=>current,usable:()=>usable,download:(id,signal,localOnly)=>download(id,signal,localOnly),audio,delivery:options.delivery,has:options.has,now:options.now,programmeSelect:options.programmeSelect,programmeReady:options.programmeReady,programmeEnd:options.programmeEnd,programmePause:options.programmePause,programmeResume:options.programmeResume,onUserPause:options.onUserPause,onUserPlay:options.onUserPlay,
   acquire:id=>acquired.push(id),release:()=>releases.push(true),changed(){changes++},status:text=>statuses.push(text)});
  return {player,audio,cards,calls,statuses,created,revoked,acquired,releases,get changes(){return changes},set current(value){current=value},set usable(value){usable=value},set download(value){download=value},close(){player.stop();globalThis.URL=originalURL}};
 }
@@ -205,4 +205,41 @@ test('pending audio readiness is retired on reconnect and cannot start later',as
 test('explicit audio seek to zero replaces the old saved position',async()=>{
  const events=[],h=setup({clickOnly:true,viewingPosition:(...args)=>{events.push(args)}});h.audio.duration=30;h.audio.currentTime=0;
  try{h.player.select('a');await tick();h.audio.currentTime=8;h.audio.dispatchEvent(new Event('timeupdate'));h.audio.currentTime=0;h.audio.dispatchEvent(new Event('timeupdate'));h.player.select('b');await tick();assert(events.some(x=>x[0]==='a'&&x[4]===0))}finally{h.close()}
+});
+
+
+test('offline explicit play uses only verified local reader and honours pause during read',async()=>{
+ let allowed=true,reads=0;const d=deferred(),events=[];
+ const h=setup({clickOnly:true,localPlaybackCurrent:()=>allowed,downloadVerifiedLocal:()=>{reads++;return d.promise},programmeSelect:id=>(events.push('select:'+id),true),programmeReady:id=>events.push('ready:'+id)});
+ try{h.current=false;h.player.suspend();h.player.select('a');assert.equal(reads,1);assert.equal(h.calls.length,0);h.player.pause();d.resolve(Uint8Array.of(1,2,3));await tick();h.audio.dispatchEvent(new Event('canplay'));assert.deepEqual(events,[]);h.player.resume();assert.deepEqual(events,['select:a','ready:a']);assert.equal(h.player.ownsPlayback,true);allowed=false;h.player.stop()}finally{h.close()}
+});
+
+test('offline local read cannot mount after authority loss or replacement',async()=>{
+ let allowed=true;const d=deferred(),h=setup({clickOnly:true,localPlaybackCurrent:()=>allowed,downloadVerifiedLocal:()=>d.promise});
+ try{h.current=false;h.player.select('a');allowed=false;d.resolve(Uint8Array.of(1,2,3));await tick();assert.equal(h.created.length,0);assert.equal(h.player.ownsPlayback,false);assert.equal(h.calls.length,0)}finally{h.close()}
+});
+
+test('withdrawn audio admission between local read and canplay blocks both start and resume',async()=>{
+ const ready=[],h=setup({clickOnly:true,localPlaybackCurrent:()=>true,downloadVerifiedLocal:async()=>Uint8Array.of(1,2,3),programmeSelect:()=>true,programmeReady:id=>ready.push(id)});
+ try{
+  h.current=false;h.player.select('a');await tick();assert.equal(h.created.length,1);
+  h.cards.splice(0,h.cards.length);h.audio.dispatchEvent(new Event('canplay'));h.player.resume();
+  assert.deepEqual(ready,[]);assert.equal(h.audio.plays,0);assert.equal(h.player.ownsPlayback,false);assert.equal(h.revoked.length,1);
+ }finally{h.close()}
+});
+
+
+test('manual paused audio retains loaded position through reconnect and only resumes on explicit action',async()=>{
+ let resumed=0;const h=setup({clickOnly:true,localPlaybackCurrent:()=>true,canContinueLocal:()=>false,programmeSelect:()=>true,programmeReady(){},programmeResume:()=>resumed++});
+ h.audio.duration=30;h.audio.currentTime=0;h.audio.paused=true;
+ try{h.player.select('a');await tick();h.audio.dispatchEvent(new Event('canplay'));assert(h.player.ownsPlayback);h.audio.currentTime=8;h.player.pause();const src=h.audio.src,plays=h.audio.plays;
+  h.current=false;h.player.suspend();assert.equal(h.audio.src,src);assert.equal(h.audio.currentTime,8);assert.equal(h.revoked.length,0);assert(h.player.userPaused);
+  h.current=true;h.player.reattach();await tick();assert.equal(h.audio.src,src);assert.equal(h.audio.currentTime,8);assert.equal(h.audio.plays,plays);assert.equal(resumed,0);assert(h.player.userPaused);
+  h.player.resume();assert.equal(resumed,1);assert.equal(h.audio.currentTime,8);assert.equal(h.player.userPaused,false);
+ }finally{h.close()}
+});
+
+test('programme-paused ready audio is preserved but revoked authority and unready audio are not',async()=>{
+ let allowed=true;const h=setup({clickOnly:true,localPlaybackCurrent:()=>allowed,canContinueLocal:()=>false,programmeSelect:()=>true,programmeReady(){}});h.audio.paused=true;
+ try{h.player.select('a');await tick();h.audio.dispatchEvent(new Event('canplay'));assert(h.player.ownsPlayback);h.player.suspend();assert.equal(h.revoked.length,0);h.player.reattach();allowed=false;h.player.suspend();assert.deepEqual(h.revoked,['blob:0'])}finally{h.close()}
 });
