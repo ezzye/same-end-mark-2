@@ -136,3 +136,46 @@ test('primary signed child routes through its admitted parent for remote, resume
   extra=[{...f.parent,sourceKey:'other',signature:'different'}];assert.equal(owner(child.clipId),undefined);extra=[];assert.equal(owner(child.clipId),undefined);
  }finally{receiver.clear();f.host.clear()}
 });
+
+test('all holders leaving preserves signed captions and local copies; a returning holder restores fetch', async () => {
+ const f = await fixture();
+ const receiver = createClipRoom();
+ const e = engine(f.hostEngine);
+ let peers = ['old', 'new'];
+ let fetches = 0;
+ try {
+  const saved = await f.host.publish('Already downloaded', items(500), 2000, new AbortController().signal);
+  receiver.attach({roomId:'room', sourceKey:f.identity.publicKey, engine:e, current:()=>true,
+   peers:()=>peers, send:()=>true, canForward:()=>true, changed(){}});
+  for (const card of [f.parent, saved]) receiver.receive('old', JSON.stringify(card));
+  for (const peer of peers) receiver.receive(peer, JSON.stringify({type:'clip-have', clipIds:[f.parent.clipId, saved.clipId]}));
+  await receiver.download(saved.clipId, new AbortController().signal);
+  const fetch = e.fetch;
+  e.fetch = async (...args) => { fetches++; return fetch(...args); };
+
+  peers = [];
+  receiver.forgetPeer('old');
+  receiver.forgetPeer('new');
+  assert.equal(receiver.available(f.parent.clipId), 0);
+  assert.equal(receiver.has(f.parent.clipId), false);
+  assert.deepEqual(receiver.list().find(c => c.clipId === f.parent.clipId), f.parent);
+  assert(f.parent.signature);
+  assert.equal(f.parent.caption, 'Moment');
+  await assert.rejects(receiver.download(f.parent.clipId, new AbortController().signal), PeerFetchUnavailable);
+  assert.equal(fetches, 0);
+  assert(receiver.has(saved.clipId));
+  assert.deepEqual((await receiver.download(saved.clipId, new AbortController().signal))[1], new Uint8Array(500).fill(3));
+  assert.equal(fetches, 0);
+
+  peers = ['old'];
+  assert.equal(receiver.available(f.parent.clipId), 0, 'a reconnected peer needs a fresh inventory claim');
+  receiver.receive('old', JSON.stringify({type:'clip-have', clipIds:[f.parent.clipId]}));
+  assert.equal(receiver.available(f.parent.clipId), 1);
+  assert.deepEqual((await receiver.download(f.parent.clipId, new AbortController().signal))[1], new Uint8Array(10000).fill(3));
+  assert(receiver.has(f.parent.clipId));
+  assert(fetches > 0);
+ } finally {
+  receiver.clear();
+  f.host.clear();
+ }
+});
