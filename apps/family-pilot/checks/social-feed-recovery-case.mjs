@@ -126,9 +126,9 @@ export async function runSocialFeedRecovery(ctx) {
  const returnAt = Date.now(); await hostContext.setOffline(false);
  await Promise.all([ready(host), ready(viewer)]);
  if(scenario?.beforeRepair)await scenario.beforeRepair(viewer,card);
- await passiveCheckpoint(viewer, 'holder return and resumed preparation', async () => {
+ try{await passiveCheckpoint(viewer, 'holder return and resumed preparation', async () => {
   await requirePost(viewer, card.clipId, 'video', caption, 60000);
- }, 800);
+ }, 800)}catch(error){if(scenario?.onRepairFailure)try{await Promise.race([scenario.onRepairFailure(viewer,card,partial),new Promise((_,reject)=>setTimeout(()=>reject(Error('repair failure evidence timeout')),3000))])}catch{result.evidence.repairFailureDetails={unavailable:true}}throw error}
  const wire = await viewer.evaluate(() => window.__recoveryWire.snapshot());
  assert.deepEqual(wire.errors, [], 'wire observer must parse the real request stream');
  const requests = wire.events.filter(event => event.type === 'request' && event.hash === partial[0].hash);
