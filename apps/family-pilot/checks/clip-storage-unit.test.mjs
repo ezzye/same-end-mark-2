@@ -95,3 +95,4 @@ test('missing native terminal event rejects after bounded settlement grace and s
  try{await assert.rejects(openClipStorage('room','key'),/could not be opened/);assert(aborted&&closed);assert(delays.includes(1000));cursor.onsuccess();assert.equal(puts,0);assert.equal(deleteCount,0);assert.deepEqual([...names],legacy);req.error=new DOMException('late abort','AbortError');req.onerror()}
  finally{globalThis.setTimeout=native;if(previous)Object.defineProperty(globalThis,'indexedDB',previous);else delete globalThis.indexedDB}
 });
+test('same-owner source namespaces share the original room byte and count ceilings',()=>{const m=1024*1024;assert.deepEqual(planDiskEvictions([{id:'own',bytes:8*m,issuedAtMs:1}],30*m,10*m,[],22*m,1),['own']);assert.throws(()=>planDiskEvictions([],32*m,1,[],32*m,1),/full/);assert.throws(()=>planDiskEvictions([],64,1,[],64,64),/full/)});

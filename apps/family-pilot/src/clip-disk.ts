@@ -15,6 +15,8 @@ type DiskClip = {
 type Context = {
     roomId: string;
     sourceKey: string;
+    ownerKey?: string;
+    acceptStored?: (card: ClipCard) => Promise<boolean>;
     engine: PeerEngine;
     current: () => boolean;
     status: (message: string) => void;
@@ -77,7 +79,7 @@ export function createClipDisk() {
             opened = await openClipStorage(c.roomId, c.sourceKey, () => {
                 if (opened && storage === opened && context)
                     disableOnError(Error('Temporary storage changed in another page. Enable it again to use browser copies.'));
-            });
+            }, c.ownerKey);
             current(c, v);
             storage = opened;
             const headers = await opened.headers();
@@ -97,6 +99,8 @@ export function createClipDisk() {
                     const manifest = checked(()=>validateClipManifest(JSON.parse(decoder.decode(manifestBytes)),card));
                     for (let i = 0; i < manifest.objects.length; i++)
                         await verify(c, v, opened, card.clipId, i + 1, manifest.objects[i], h.writeId);
+                    current(c, v);
+                    if (c.acceptStored && !await c.acceptStored(family?.parent || card)) { current(c, v); continue; }
                     current(c, v);
                     if (entries.size < CLIP_ROOM_CARD_LIMIT)
                         entries.set(card.clipId, { card, family, descriptors: [card.manifest, ...manifest.objects], bytes: h.bytes, writeId: h.writeId });
