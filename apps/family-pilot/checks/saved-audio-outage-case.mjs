@@ -16,7 +16,8 @@ export async function runSavedAudioOutageCase({host,viewer,base,inputObjects,aud
  await requirePost(viewer,parent.clipId,'audio',caption);
  assert.equal(audio.audioDescriptor.sha256,hash(audioBytes),'signed audio receipt must identify fixture');
  await viewer.evaluate(({parent,audio})=>window.__socialValidateCards(parent,audio,null),{parent,audio});
- const download=await viewer.evaluate(id=>window.sameEndPilotTest.prepareFixtureAudio(id),parent.clipId);
+ await wait(viewer,id=>!!window.sameEndPilotTest?.fixtureAudioReady(id),parent.clipId,45000);
+ const download=await viewer.evaluate(id=>window.sameEndPilotTest.fixtureAudioReady(id),parent.clipId);
  assert.deepEqual(download,{id:parent.clipId,sha256:audio.audioDescriptor.sha256,bytes:audio.audioDescriptor.lengthBytes},'successful verified receipt must match signed audio');
  const wire=await viewer.evaluate(()=>({cards:window.__socialWire.cards,requests:window.__socialWire.requests,overflow:window.__socialWire.overflow}));
  assert(!wire.overflow&&wire.cards.some(c=>c.signature===audio.signature),'receiver observed the exact signed audio receipt');
@@ -34,6 +35,6 @@ export async function runSavedAudioOutageCase({host,viewer,base,inputObjects,aud
  await restartCoordinator();await ready(viewer);await viewer.waitForTimeout(1200);
  const after=await observation(viewer),later=after.media.find(x=>x.id==='clip-audio-player'),earlier=before.media.find(x=>x.id==='clip-audio-player');
  assert(later?.paused&&Math.abs(later.time-earlier.time)<.15,'pause must survive restart');assert.equal(after.observer.calls.length,before.observer.calls.length,'rejoin attempted playback');assert.deepEqual(await viewer.evaluate(()=>({...window.__savedAudioStarts})),webAudio,'rejoin started WebAudio');
- result.evidence.savedAudioOutage={receipt:{...download,infoHash:audio.audioDescriptor.infoHash,priorHttpStatus:receipt.status},blob,decode,playSeconds:play.active.time,pausedAt:later.time,scope:'one generated signed AAC post delivered over local P2P; no physical listening or separate network'};
+ result.evidence.savedAudioOutage={receipt:{...download,infoHash:audio.audioDescriptor.infoHash,priorHttpStatus:receipt.status},blob,decode,playSeconds:play.active.time,pausedAt:later.time,acquisition:'automatic social audio preparation; passive test-only receipt does not trigger download',scope:'one generated signed AAC post delivered over local P2P; no physical listening or separate network'};
  result.checks.savedAudioOutage=true;
 }
