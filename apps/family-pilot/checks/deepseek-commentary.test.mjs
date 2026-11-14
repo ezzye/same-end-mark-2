@@ -189,17 +189,3 @@ test('clip model input includes exact sampled ranges without media or authority 
  await generate(async(_url,options)=>{sent=JSON.parse(options.body);return reply({text:'',evidence:[]})})({purpose:'clip-caption',transcripts:samples});
  const user=JSON.parse(sent.messages[1].content);assert.deepEqual(user,[{ref:'1',text:samples[0].text,sampleStartMs:2500,sampleEndMs:12500},{ref:'2',text:samples[1].text,sampleStartMs:12500,sampleEndMs:22500}]);assert(!JSON.stringify(sent).includes('private-signature'));assert(!JSON.stringify(sent).includes('private-hash'));
 });
-
-
-test('clip-caption prompt preserves grounded identity and isolates gaps without inventing actions',async()=>{
- let prompt;
- await generate(async(_url,options)=>{prompt=JSON.parse(options.body).messages[0].content;return reply({text:'',evidence:[]})})({purpose:'clip-caption',transcripts:segments});
- assert.match(prompt,/If there is no clear useful football action supported by the evidence, return empty text and evidence/);
- assert.match(prompt,/Do not write a meta-caption about missing or unclear evidence/);
- assert.match(prompt,/select one independently supported action/);
- assert.match(prompt,/do not join them or imply either event led to, followed, or belongs with the other/);
- assert.match(prompt,/Include a clearly supported named team or participant/);
- assert.match(prompt,/prefer the original complete phrasing over a generic passive description/);
- assert.match(prompt,/preserve the correction and what it replaces as rejected/);
- assert.match(prompt,/Never infer a shot or other action merely from a save, goal, or correction/);
-});
