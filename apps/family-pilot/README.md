@@ -66,6 +66,10 @@ npm run test:capture
 
 For a controlled cross-network capture-path check, `PILOT_REAL_CAPTURE=1` makes the local Chrome host capture a named synthetic browser tab through the real `getDisplayMedia` API; it does not select or record a personal screen. Remote viewers remain disposable synthetic test peers.
 
+## Restarting a laptop coordinator
+
+To keep an unexpired supporter room through a process restart, give the local coordinator an absolute `PILOT_STATE_FILE` path in a private directory and use the same `PILOT_CREATE_SECRET` on each start. Restart it on the same address and port so the original room link still reaches it. Room access and publisher commitments are restored from the file. Video remains on the participating devices. See [local coordinator setup and recovery limits](../../docs/verification/local-coordinator-restart-20261114.md).
+
 ## Cloud control and operating limits
 
 `infra/aws-control-template.json` creates an isolated Lambda HTTPS endpoint, API Gateway WebSocket endpoint and one DynamoDB state table. HTTPS serves the application and control metadata; WebSocket carries authentication, signed live metadata and bounded SDP/ICE. Browser programme objects travel only over peer data channels. A private S3 object is a deployment artifact, not a runtime media origin. Google STUN is configured only for address discovery; it receives connection metadata, not programme media. No TURN relay is currently configured in this pilot.
