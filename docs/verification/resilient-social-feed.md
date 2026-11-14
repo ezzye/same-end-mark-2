@@ -143,3 +143,17 @@ The [three-peer handover trial](available-during-repair-20261114.md#switching-to
 The [four-context shared-post journey](direct-room-links-20261113.md#a-shared-post-from-a-second-publisher-reaches-a-fresh-browser) adds evidence for deliberate play, independent publisher attribution and direct admission. A fresh member played the selected publisher’s video on request while the exporting member shared its audio and sampled caption. All seven SF groups still require the remaining acceptance checks.
 
 The [retained caption and direct-link trial](retained-publisher-caption-context-20261114.md#a-friend-opens-the-shared-post-after-both-publishers-leave) adds SF-01, SF-02, SF-03 and SF-07 evidence. A newcomer joined immediately through an actual selected-post link after the owner and publisher left. It received the original publisher’s caption and played the same video bytes from the remaining holder. The three attempts, revised caption presentation, separate export permission and qualification limits are recorded there. The complete requirement groups remain open.
+
+### Preparing video while reading or listening, 14 November 2026
+
+A background download previously attached the shared video player to a post before anyone pressed Play. This could cover a useful preview with empty controls. Playback presentation now follows a deliberate selection. A post can offer Get video next to its caption, still or playable audio when a supplier has the video. Once the verified copy is ready it offers Play video.
+
+Three local peer-room trials on candidate `98cdd2a` used generated material, two native Chromium contexts on one Mac and the normal peer media path. Each had an independent review of the terminal evidence. No external model calls were needed.
+
+| Trial | What the receiver did | Observed result |
+| --- | --- | --- |
+| Capture, read and play | Received a newly captured clip and its sampled transcript. Opened the video, paused it and resumed. | The ready card showed its poster and Play video. The player remained parked until the click. The receiver decoded a 275,529-byte H.264/AAC clip. Pause at 1.19 seconds retained the frame. Explicit resume advanced from 1.26 seconds. The run took 49.9 seconds. |
+| Upgrade one moment | Read text, opened the still, played the audio, chose Get video, then chose Play video. | The same post retained its caption. Audio continued throughout retrieval. Draft, selected text and reading position survived arrival. The measured anchor moved 0 pixels. Only the two chosen plays occurred. The run took 29.5 seconds. |
+| Tracker outage | Received a signed audio post before the local coordinator stopped. Played it during the outage, paused, rejoined and resumed. | A fresh HTTP request failed while the tracker was down. The browser decoded the cached clip. It stayed paused across restart, then resumed the same audio at 2.80 seconds after a pause at 2.72 seconds. The run took 19.7 seconds. |
+
+The independent Editor read the sampled transcript and inspected the ready, playing and paused cards, plus a frame from the generated clip. The ready action and playback state were visible. The seek label and the collapsed caption disclosure could be clearer. The generated scene and independently probed audio track provide limited editorial evidence. The Editor did not listen to this capture. The earlier physical Pixel check established audible speech in a locally supplied export. A cellular peer-room journey and real football editorial acceptance remain separate.
