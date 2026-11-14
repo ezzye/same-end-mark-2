@@ -200,7 +200,7 @@ export function createSourceClipHub(initial:Options){
   async readLocal(parentId:string,signal:AbortSignal,authorised:()=>boolean,transferId=parentId){
    const c=find(parentId),admission=admissions.get(parentId),attempt=epoch;
    const parent=c?.room.list().find(card=>card.clipId===parentId);
-   const transfer=c?.room.representation(parentId,false);
+   const transfer=c?.room.localRepresentation(parentId,transferId);
    const valid=()=>!closed&&epoch===attempt&&Date.now()<options.expiresAtMs&&authorised()&&!!c&&!!parent&&!!admission&&
     admissions.get(parentId)===admission&&admission.expiresAtMs>Date.now()&&admission.signature===parent.signature&&
     sameGrant(admission,sourceOf(c))&&c.room.list().some(card=>card===parent)&&

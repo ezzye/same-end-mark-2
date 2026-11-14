@@ -53,6 +53,7 @@ test('smaller child survives reload alone, under one parent and serves its verif
   const parent=await f.room.publish('Moment',[input('init',0,[1]),input('media',1,new Uint8Array(10000).fill(3))],2000,new AbortController().signal);
   const envelope=await f.room.publishRendition(parent,[input('init',0,[1]),input('media',1,new Uint8Array(200).fill(4))],2000,new AbortController().signal),child=envelope.child;
   assert(f.store.rows.has(parent.clipId));assert(f.store.rows.has(child.clipId));
+  assert.equal(f.room.localRepresentation(parent.clipId,parent.clipId),parent);assert.equal(f.room.localRepresentation(parent.clipId,child.clipId).clipId,child.clipId);assert.equal(f.room.localRepresentation(parent.clipId,'unknown'),undefined);
   f.store.rows.delete(parent.clipId);f.room.clear();
   const events=[],next=createClipRoom(c=>events.push(c.clipId));next.attach({...f.context,engine:makeEngine()});await next.enableStorage();
   assert.deepEqual(next.list().map(c=>c.clipId),[parent.clipId]);assert.deepEqual(events,[parent.clipId]);assert.equal(next.representation(parent.clipId,true).clipId,child.clipId);assert(next.hasPlayable(parent.clipId));
@@ -134,5 +135,33 @@ test('offline reads reject damaged disk bytes and never fetch absent copies',asy
   f.room.detach();f.store.rows.get(card.clipId).items[2].bytes[0]^=1;
   await assert.rejects(f.room.readLocal(card.clipId,new AbortController().signal,()=>true),/integrity/i);
   await assert.rejects(f.room.readLocal('missing',new AbortController().signal,()=>true),/unavailable/);
+ }finally{f.room.clear()}
+});
+
+test('disk local read works after socket loss before detach without revoking storage',async()=>{
+ const f=await setup();let connected=true;
+ try{
+  f.room.attach({...f.context,current:()=>connected});
+  await f.room.enableStorage();
+  const card=await f.room.publish('pre-detach',[input('init',0,[1]),input('media',1,[2])],2000,new AbortController().signal);
+  connected=false;
+  assert.deepEqual((await f.room.readLocal(card.clipId,new AbortController().signal,()=>true)).map(x=>[...x]),[[1],[2]]);
+  assert.equal(f.room.storageEnabled(),true);
+  assert.equal(f.room.has(card.clipId),true);
+  // The local-only override must not re-enable serving to peers.
+  assert.equal(await f.room.authorizeObject(card.manifest.infoHash),false);
+  assert.equal(f.room.storageEnabled(),true);f.room.detach();
+  assert.deepEqual((await f.room.readLocal(card.clipId,new AbortController().signal,()=>true)).map(x=>[...x]),[[1],[2]]);
+ }finally{f.room.clear()}
+});
+
+test('repeated detach preserves a valid offline disk binding',async()=>{
+ const f=await setup();
+ try{
+  await f.room.enableStorage();
+  const card=await f.room.publish('repeat detach',[input('init',0,[1]),input('media',1,[2])],2000,new AbortController().signal);
+  f.room.detach();f.room.detach();
+  assert.deepEqual((await f.room.readLocal(card.clipId,new AbortController().signal,()=>true)).map(x=>[...x]),[[1],[2]]);
+  assert.equal(f.room.storageEnabled(),true);
  }finally{f.room.clear()}
 });

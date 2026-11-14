@@ -51,18 +51,18 @@ export function createClipDisk() {
         notifyRemoved(context, removed);
         context?.status(error instanceof Error ? error.message : 'Temporary storage unavailable. Using memory only.');
     };
-    async function verify(c: Context, v: number, store: Storage, id: string, index: number, descriptor: ObjectDescriptor, writeId: string) {
-        current(c, v);
+    async function verify(c: Context, v: number, store: Storage, id: string, index: number, descriptor: ObjectDescriptor, writeId: string, check: () => void = () => current(c, v)) {
+        check();
         let part: Awaited<ReturnType<Storage['read']>>;
         try { part = await store.read(id, index, descriptor, writeId); }
         catch (error) { if (error instanceof Error && error.message === 'Temporary clip incomplete') throw new DamagedClip(error.message); throw error; }
         if (part.header.writeId !== writeId) throw Error('Temporary clip changed');
-        current(c, v);
+        check();
         if (!await verifyObjectBytes(part.bytes, descriptor))
             throw new DamagedClip('Temporary clip integrity failed');
-        current(c, v);
+        check();
         await store.valid();
-        current(c, v);
+        check();
         return part.bytes;
     }
     async function enable(c: Context) {
@@ -179,7 +179,7 @@ export function createClipDisk() {
             return true;
         }
         catch (error) {
-            if (context === c && version === v)
+            if (context === c && version === v && !(error instanceof DOMException && error.name === 'AbortError'))
                 disableOnError(error);
             return false;
         }
@@ -214,7 +214,7 @@ export function createClipDisk() {
                 return { descriptor: clip.descriptors[index], bytes };
             }
             catch (error) {
-                if (context === c && version === v) {
+                if (context === c && version === v && !(error instanceof DOMException && error.name === 'AbortError')) {
                     if (error instanceof DamagedClip || clip.card.expiresAtMs<=Date.now()) { try { await store.remove(id, clip.writeId); if (context===c && version===v && entries.get(id)===clip) { entries.delete(id); notifyRemoved(c, [[id,clip]]); } } catch { if(context===c && version===v) disableOnError(error); } } else disableOnError(error);
                     c.status('A temporary copy is unavailable or damaged.');
                 }
@@ -222,13 +222,21 @@ export function createClipDisk() {
             } finally { unpin(); }
         }
     }
-    async function readClip(id: string, signal: AbortSignal) {
+    async function readClip(id: string, signal: AbortSignal, localCheck?: () => void) {
         const c = context, store = storage, v = version, clip = entries.get(id);
         if (!c || !store || !clip || revoked)
             throw Error('Temporary clip unavailable');
+        // Only this read may use a caller's local authority; all network-serving
+        // operations continue to require the transport context to be current.
+        const check = () => {
+            if (!localCheck) return current(c, v);
+            if (context !== c || version !== v || storage !== store || revoked || entries.get(id) !== clip)
+                throw new DOMException('Storage operation cancelled', 'AbortError');
+            localCheck();
+        };
         const chunks: Uint8Array[] = [], unpin = pin(id);
         try {
-            const manifestBytes = await verify(c, v, store, id, 0, clip.card.manifest, clip.writeId);
+            const manifestBytes = await verify(c, v, store, id, 0, clip.card.manifest, clip.writeId, check);
             if (clip.family) checked(()=>validateClipRenditionCard(clip.family!.envelope,c.roomId,c.sourceKey,clip.family!.parent));
             const manifest = checked(()=>validateClipManifest(JSON.parse(decoder.decode(manifestBytes)),clip.card));
             if (JSON.stringify([clip.card.manifest, ...manifest.objects]) !== JSON.stringify(clip.descriptors))
@@ -236,19 +244,19 @@ export function createClipDisk() {
             for (let i = 1; i < clip.descriptors.length; i++) {
                 if (signal.aborted || clip.card.expiresAtMs <= Date.now())
                     throw Error('Clip expired or cancelled');
-                const part = await verify(c, v, store, id, i, clip.descriptors[i], clip.writeId);
-                current(c, v);
+                const part = await verify(c, v, store, id, i, clip.descriptors[i], clip.writeId, check);
+                check();
                 chunks.push(part);
             }
             await store.valid();
-            current(c, v);
-            await store.validClip(id, clip.writeId);current(c, v);
+            check();
+            await store.validClip(id, clip.writeId);check();
             if (entries.get(id)!==clip || signal.aborted || clip.card.expiresAtMs <= Date.now())
                 throw Error('Clip expired or cancelled');
             return chunks;
         }
         catch (error) {
-            if (!signal.aborted && context === c && version === v) {
+            if (!signal.aborted && !(error instanceof DOMException && error.name === 'AbortError') && context === c && version === v) {
                 if (error instanceof DamagedClip || clip.card.expiresAtMs<=Date.now()) { try { await store.remove(id, clip.writeId); if (context===c && version===v && entries.get(id)===clip) { entries.delete(id); notifyRemoved(c, [[id,clip]]); } } catch { if(context===c && version===v) disableOnError(error); } } else disableOnError(error);
                 c.status('A temporary copy is unavailable or damaged.');
             }
