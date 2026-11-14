@@ -4,9 +4,9 @@ export function installClipResumeWireObserver({maxEvents=8192,maxBuffer=131072}=
  const original=RTCDataChannel.prototype.send, OriginalPC=RTCPeerConnection, opens=new Map(), streams=new WeakMap(), channelOwners=new WeakMap(), streamList=[], births=[];let nextPc=0,nextOpen=0;
  const register=(ch,pcId)=>{channelOwners.set(ch,pcId);ch.addEventListener('message',event=>{if(typeof event.data!=='string')return;try{const m=JSON.parse(event.data);if(m.op==='OPEN'&&Number.isInteger(m.slot)&&Number.isInteger(m.g)&&/^[0-9a-f]{40}$/.test(m.hash)){recordOpen(pcId,m,'incoming')}}catch{}})};
  const WrappedPC=new Proxy(OriginalPC,{construct(target,args,newTarget){const pc=Reflect.construct(target,args,newTarget),pcId=++nextPc,create=pc.createDataChannel.bind(pc);if(births.length>=128)fail('peer limit');else births.push({pcId,phase});pc.createDataChannel=(...a)=>{const ch=create(...a);register(ch,pcId);return ch};pc.addEventListener('datachannel',event=>register(event.channel,pcId));return pc}});globalThis.RTCPeerConnection=WrappedPC;
- const events=[], errors=[];let phase='initial';
+ const events=[], errors=[];let phase='initial',phaseAt=performance.now();
  const fail=s=>{if(errors.length<32)errors.push(s)};
- const push=x=>{if(events.length>=maxEvents){fail('event limit');return}events.push({...x,phase})};
+ const push=x=>{if(events.length>=maxEvents){fail('event limit');return}events.push({...x,phase,phaseElapsedMs:Math.max(0,Math.round(performance.now()-phaseAt))})};
  const recordOpen=(pcId,m,direction)=>{const entry={type:'open',openId:++nextOpen,pcId,direction,hash:m.hash,slot:m.slot,gen:m.g,openPhase:phase};opens.set(pcId+':'+m.slot+':'+m.g,entry);push(entry)};
  const hex=a=>Array.from(a,x=>x.toString(16).padStart(2,'0')).join('');
  function parse(ch,data){
@@ -25,5 +25,5 @@ export function installClipResumeWireObserver({maxEvents=8192,maxBuffer=131072}=
  }
  function send(data){try{if(typeof data==='string'){if(/(?:^|-)slot-[01]$/.test(this.label)){fail('nonbinary slot frame');return Reflect.apply(original,this,[data])}let m;try{m=JSON.parse(data)}catch{return Reflect.apply(original,this,[data])}if(m.op==='OPEN'&&Number.isInteger(m.slot)&&Number.isInteger(m.g)&&/^[0-9a-f]{40}$/.test(m.hash)){const pcId=channelOwners.get(this);if(!pcId){fail('unowned control channel');return Reflect.apply(original,this,[data])}recordOpen(pcId,m,'outgoing')}}else parse(this,data)}catch{fail('observer parse failure')}return Reflect.apply(original,this,[data])}
  RTCDataChannel.prototype.send=send;
- return {setPhase(value){phase=String(value)},snapshot(){return {events:events.map(x=>({...x})),births:births.map(x=>({...x})),streams:streamList.map(s=>({pcId:s.pcId,slot:s.slot,gen:s.gen,openId:s.open?.openId,hash:s.hash??null,handshake:s.handshake,buffered:s.buf.length,fin:s.fin})),errors:[...errors]}},close(){if(RTCDataChannel.prototype.send!==send){fail('send hook replaced');return false}RTCDataChannel.prototype.send=original;if(globalThis.RTCPeerConnection!==WrappedPC){fail('peer constructor hook replaced');return false}globalThis.RTCPeerConnection=OriginalPC;return errors.length===0}};
+ return {setPhase(value){phase=String(value);phaseAt=performance.now()},snapshot(){return {events:events.map(x=>({...x})),births:births.map(x=>({...x})),streams:streamList.map(s=>({pcId:s.pcId,slot:s.slot,gen:s.gen,openId:s.open?.openId,hash:s.hash??null,handshake:s.handshake,buffered:s.buf.length,fin:s.fin})),errors:[...errors]}},close(){if(RTCDataChannel.prototype.send!==send){fail('send hook replaced');return false}RTCDataChannel.prototype.send=original;if(globalThis.RTCPeerConnection!==WrappedPC){fail('peer constructor hook replaced');return false}globalThis.RTCPeerConnection=OriginalPC;return errors.length===0}};
 }
