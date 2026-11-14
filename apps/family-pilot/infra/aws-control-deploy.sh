@@ -84,6 +84,11 @@ if identity_file:
  params.append({'ParameterKey':'PublicIdentitySecret','ParameterValue':identity})
 elif 'PublicIdentitySecret' in previous: params.append({'ParameterKey':'PublicIdentitySecret','UsePreviousValue':True})
 elif os.environ.get('PUBLIC_CREATION_ENABLED')=='true': raise ValueError('A public identity secret file is required')
+holder_lookup=os.environ.get('PILOT_HOLDER_LOOKUP')
+if holder_lookup is not None:
+ assert holder_lookup in ('0','1'), 'Invalid holder lookup setting'
+ params.append({'ParameterKey':'HolderLookupEnabled','ParameterValue':holder_lookup})
+elif 'HolderLookupEnabled' in previous: params.append({'ParameterKey':'HolderLookupEnabled','UsePreviousValue':True})
 policy=os.environ.get('PILOT_DELIVERY_POLICY_JSON')
 if policy is not None:
  assert len(policy)<=2048, 'Delivery policy exceeds size limit'

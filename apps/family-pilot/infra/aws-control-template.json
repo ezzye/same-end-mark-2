@@ -16,6 +16,12 @@
       "MaxLength": 128,
       "AllowedPattern": "[A-Za-z0-9_-]+"
     },
+    "HolderLookupEnabled": {
+      "Type": "String",
+      "Default": "0",
+      "AllowedValues": ["0", "1"],
+      "Description": "Optional room-scoped ephemeral holder discovery."
+    },
     "DeliveryPolicyJson": {
       "Type": "String",
       "Default": "",
@@ -219,6 +225,9 @@
             },
             "WS_ENDPOINT": {
               "Fn::Sub": "https://${WsApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/pilot"
+            },
+            "PILOT_HOLDER_LOOKUP": {
+              "Ref": "HolderLookupEnabled"
             },
             "PILOT_DELIVERY_POLICY_JSON": {
               "Ref": "DeliveryPolicyJson"

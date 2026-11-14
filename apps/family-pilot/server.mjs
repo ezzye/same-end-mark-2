@@ -1,3 +1,4 @@
+import {holderInventoryValid,holderLookupValid,replaceHolderInventory,holderLookupAllowed,findHolders} from './infra/holder-directory.mjs';
 import {localRoomSnapshot} from './infra/local-room-snapshot.mjs';
 import {makeRoomDirectory,approvedViewer,admittedViewerSession,rememberViewerSession,RoomCapacityError} from './infra/room-directory.mjs';
 import {applyPublisherRecord,publisherSnapshot,PublisherStaleDecision} from './infra/publisher-registry.mjs';
@@ -60,6 +61,7 @@ export function validSignalV2(data){
 
 export function createControlServer(options={}){
  const rooms=new Map(),limiter=new Map();
+ const holderLookup=options.holderLookup??process.env.PILOT_HOLDER_LOOKUP==='1';
  const renditionAssets=readRenditionAssets(new URL('./dist/',import.meta.url)).catch(()=>undefined);
  const deliveryPolicy=options.deliveryPolicy!==undefined?deliverySettings(options.deliveryPolicy):deliverySettingsFromJson(process.env.PILOT_DELIVERY_POLICY_JSON);
  const audioDeliveryPolicy=options.audioDeliveryPolicy!==undefined?audioDeliverySettings(options.audioDeliveryPolicy):audioDeliverySettingsFromJson(process.env.PILOT_AUDIO_DELIVERY_POLICY_JSON);
@@ -93,7 +95,7 @@ export function createControlServer(options={}){
    if(!allowed(req))return reply(res,403,{error:'Origin denied'});
    if(req.url==='/api/directory'&&['GET','POST'].includes(req.method)){let body={};if(req.method==='POST'){let size=0;const chunks=[];for await(const chunk of req){size+=chunk.length;if(size>2048)return reply(res,413,{error:'Request too large'});chunks.push(chunk)}try{body=JSON.parse(Buffer.concat(chunks).toString())}catch{return reply(res,400,{error:'Invalid request'})}}const result=await directory(req.method,body);return reply(res,result.status,result.data);}
    if(req.method==='GET'&&req.url==='/health')return reply(res,200,{ok:true,mediaServer:false});
-   if(req.method==='GET'&&req.url==='/api/config'){const built=await renditionAssets;return reply(res,200,{testMode,deliveryPolicy,audioDeliveryPolicy,...(built?{renditionWorker:built.asset}:{}),signalPath:'/signal',viewerResume:true,publisherAuthority:1,memberHistory:1,publisherPostIndex:1,publisherPostPerSource:32,publisherCaptionIndex:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers,...(options.commentaryGenerate?{commentary:{available:true,url:`http://${req.headers.host}/api/commentary`,intervalMs:30000,maxRequests:240}}:{})});}
+   if(req.method==='GET'&&req.url==='/api/config'){const built=await renditionAssets;return reply(res,200,{testMode,deliveryPolicy,audioDeliveryPolicy,...(holderLookup?{holderLookup:1}:{}),...(built?{renditionWorker:built.asset}:{}),signalPath:'/signal',viewerResume:true,publisherAuthority:1,memberHistory:1,publisherPostIndex:1,publisherPostPerSource:32,publisherCaptionIndex:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers,...(options.commentaryGenerate?{commentary:{available:true,url:`http://${req.headers.host}/api/commentary`,intervalMs:30000,maxRequests:240}}:{})});}
    if(req.method==='POST'&&req.url==='/api/commentary'&&options.commentaryGenerate){
     const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>20000)return reply(res,413,{code:'COMMENTARY_SIZE'});chunks.push(chunk)}
     const endpoint=makeCommentaryHandler({store:aiStore,generate:options.commentaryGenerate,origin:`http://${req.headers.host}`,roomKeyForId:id=>typeof id==='string'&&/^[A-Za-z0-9_-]{22}$/.test(id)?'ROOM#'+id:undefined});
@@ -134,7 +136,7 @@ export function createControlServer(options={}){
   let member=null,room=null,count=0,controlBytes=0,windowAt=Date.now();
   const authDeadline=setTimeout(()=>ws.terminate(),10000);
   ws.on('error',()=>{});
-  ws.on('message',(raw,binary)=>{
+  ws.on('message',async(raw,binary)=>{
    try{
     if(storageFailed)throw Error('Local room storage unavailable');
     if(binary)throw Error('Binary control is prohibited');
@@ -153,6 +155,22 @@ export function createControlServer(options={}){
      return;
     }
     if(room.expiresAtMs<=Date.now()||room.members.get(member.id)!==member)throw Error('Room expired or member replaced');
+    if(holderLookup&&room.profile===CHAT_ROOM_PROFILE&&m.type==='holder-inventory'){
+     if(holderInventoryValid(m)&&replaceHolderInventory(member,m.hashes,Date.now())&&options.holderDirectory){
+      delete member.holderHashes;
+      const at=member.holderHookAt=Math.max(Date.now(),(member.holderHookAt??0)+1);
+      try{await options.holderDirectory.replace({roomId:room.roomId,memberId:member.id,hashes:m.hashes,now:at})}catch{}
+     }return;
+    }
+    if(holderLookup&&room.profile===CHAT_ROOM_PROFILE&&m.type==='holder-lookup'){
+     if(holderLookupValid(m)){
+      let peers=[];if(holderLookupAllowed(member,Date.now())){
+       if(options.holderDirectory){try{const found=await options.holderDirectory.lookup({roomId:room.roomId,memberId:member.id,hash:m.hash,now:Date.now()});if(Array.isArray(found))peers=found.filter(id=>{const p=room.members.get(id);return id!==member.id&&p&&p.ws.readyState===WebSocket.OPEN&&(p.role==='host'||p.forwarding)&&p.holderExpiresAt>Date.now()}).slice(0,maxPeers)}catch{}}
+       else peers=findHolders([...room.members.values()].filter(p=>p.ws.readyState===WebSocket.OPEN),member.id,m.hash,Date.now());
+      }
+      if(rooms.get(room.roomId)===room&&room.members.get(member.id)===member&&room.expiresAtMs>Date.now()&&ws.readyState===WebSocket.OPEN&&ws.bufferedAmount<512*1024)ws.send(JSON.stringify({type:'holder-result',hash:m.hash,peers}));
+     }return;
+    }
     if(m.type==='member-bind'&&exactV2(m,['type','key'])&&room.profile===CHAT_ROOM_PROFILE){
      if(!registerMemberBinding(room,member,m.key,Date.now()))return;persist();member.memberBindingSubscribed=true;
      const snapshot=memberBindingSnapshot(room);for(const peer of room.members.values())if(peer.memberBindingSubscribed)send(peer.ws,snapshot);return;

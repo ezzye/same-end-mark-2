@@ -14,7 +14,7 @@ import type {MediaInput,ObjectDescriptor,PeerEngine} from './contracts';
 const encoder=new TextEncoder(), decoder=new TextDecoder('utf-8',{fatal:true});
 export type ClipProgress={clipId:string;verifiedBytes:number;totalBytes:number;source:'peer'|'local';remoteVerifiedBytes?:number};
 type Stored={card:ClipCard;items:{descriptor:ObjectDescriptor;bytes:Uint8Array}[]};
-type Context={roomId:string;sourceKey:string;storageOwnerKey?:string;mediaOnlyStorage?:boolean;acceptStored?:(card:ClipCard,family?:import('./clip-storage').DiskHeader['family'])=>Promise<boolean>;engine:PeerEngine;privateKey?:CryptoKey;current:()=>boolean;peers:()=>string[];send:(id:string,raw:string)=>boolean;canForward:()=>boolean;changed:()=>void;storageStatus?:(message:string)=>void;maxExpiresAtMs?:number;protectedClipIds?:()=>readonly string[];protectedMetadataClipIds?:()=>readonly string[];keepObject?:(hash:string)=>boolean;proofs?:(id:string)=>Pick<SocialPostRecord,'stills'|'audio'|'caption'|'recognition'|'passages'>;restoreProofs?:(record:SocialPostRecord)=>void};
+type Context={holderObserved?:(card:ClipCard,peer:string,via:'peer'|'tracker')=>void;roomId:string;sourceKey:string;storageOwnerKey?:string;mediaOnlyStorage?:boolean;acceptStored?:(card:ClipCard,family?:import('./clip-storage').DiskHeader['family'])=>Promise<boolean>;engine:PeerEngine;privateKey?:CryptoKey;current:()=>boolean;peers:()=>string[];send:(id:string,raw:string)=>boolean;canForward:()=>boolean;changed:()=>void;storageStatus?:(message:string)=>void;maxExpiresAtMs?:number;protectedClipIds?:()=>readonly string[];protectedMetadataClipIds?:()=>readonly string[];keepObject?:(hash:string)=>boolean;proofs?:(id:string)=>Pick<SocialPostRecord,'stills'|'audio'|'caption'|'recognition'|'passages'>;restoreProofs?:(record:SocialPostRecord)=>void};
 export function createClipRoom(added?:(card:ClipCard)=>void){
  const resume=createClipResumePool(CLIP_ROOM_RETAINED_BYTES,5*60*1000);let resumeRoom='';
  const resumeIdentity=(card:ClipCard)=>{const parentId=childParents.get(card.clipId);return parentId?JSON.stringify([renditions.get(parentId)?.parentSignature,card]):JSON.stringify(card)};
@@ -240,6 +240,18 @@ const syncing=new Map<string,symbol>(), lastSync=new Map<string,{wall:number;mon
    renditionBroadcast(envelope);if(c.canForward()&&(stored.has(clipId)||(authorized&&disk.has(clipId))))renditionBroadcast({type:'clip-rendition-have',clipIds:[clipId]});notify();return envelope;
   }finally{if(!committed&&ctx===c&&version===v)dropHashes(added);release();finishBusy(c,v)}
  }
+ function confirmHolder(peer:string,id:string,hash:string,via:'peer'|'tracker'){
+  const c=ctx,card=asset(id);
+  if(!c?.current()||!c.peers().includes(peer)||!card||card.expiresAtMs<=Date.now()||card.manifest.sha256!==hash)return false;
+  let claims=availability.get(peer);if(!claims){claims=new Map();availability.set(peer,claims)}
+  if(!claims.has(id)&&claims.size>=CLIP_ROOM_CARD_LIMIT)return false;
+  claims.set(id,stamp());c.holderObserved?.(card,peer,via);return true;
+ }
+ function directoryEntries(){
+  purge();const c=ctx;if(!c?.current())return [];
+  const peers=c.peers();
+  return [...cards.values(),...[...renditions.values()].map(e=>e.child)].map(card=>({card,local:hasLocal(card.clipId),offered:peers.some(peer=>availability.get(peer)?.has(card.clipId))}));
+ }
  function receive(peer:string,raw:string){
   const c=ctx;if(!c||!c.current()||!c.peers().includes(peer)||encoder.encode(raw).length>4096)return false;
   let m:any;try{m=JSON.parse(raw)}catch{return false}if(!m||typeof m!=='object'||Array.isArray(m))return false;
@@ -257,12 +269,12 @@ const syncing=new Map<string,symbol>(), lastSync=new Map<string,{wall:number;mon
   if(m.type==='clip-rendition-have'||m.type==='clip-rendition-withdraw'){
    if(!renditionPeers.has(peer)||Object.keys(m).length!==2||!Array.isArray(m.clipIds)||m.clipIds.length>CLIP_INVENTORY_CHUNK||!m.clipIds.every((id:unknown)=>typeof id==='string'&&id.length<=64))return true;
    purge();let claims=availability.get(peer);if(!claims){claims=new Map();availability.set(peer,claims)}
-   for(const id of m.clipIds){if(m.type==='clip-rendition-withdraw')claims.delete(id);else if(childParents.has(id)&&(claims.has(id)||claims.size<CLIP_ROOM_CARD_LIMIT))claims.set(id,stamp())}notify();return true;
+   for(const id of m.clipIds){if(m.type==='clip-rendition-withdraw')claims.delete(id);else if(childParents.has(id)&&(claims.has(id)||claims.size<CLIP_ROOM_CARD_LIMIT)){claims.set(id,stamp());const card=asset(id);if(card)c.holderObserved?.(card,peer,'peer')}}notify();return true;
   }
   if(m.type==='clip-have'||m.type==='clip-withdraw'){
    if(Object.keys(m).length!==2||!Array.isArray(m.clipIds)||m.clipIds.length>CLIP_INVENTORY_CHUNK||!m.clipIds.every((id:unknown)=>typeof id==='string'&&id.length<=64))return true;
    purge();let claims=availability.get(peer);if(!claims){claims=new Map();availability.set(peer,claims)}
-   for(const id of m.clipIds){if(m.type==='clip-withdraw')claims.delete(id);else if(cards.has(id)&&(claims.has(id)||claims.size<CLIP_ROOM_CARD_LIMIT))claims.set(id,stamp())}
+   for(const id of m.clipIds){if(m.type==='clip-withdraw')claims.delete(id);else if(cards.has(id)&&(claims.has(id)||claims.size<CLIP_ROOM_CARD_LIMIT)){claims.set(id,stamp());const card=asset(id);if(card)c.holderObserved?.(card,peer,'peer')}}
    notify();return true;
   }
   if(m.type!=='clip-card')return false;
@@ -493,7 +505,7 @@ const syncing=new Map<string,symbol>(), lastSync=new Map<string,{wall:number;mon
   const original=resume.find(resumeIdentity(parent))?.snapshot(),partial=resume.find(resumeIdentity(child))?.snapshot();
   if(canStageAsset(child.clipId)&&cheaperSmallClip(parent,child,original,partial,available))return child;
  }
- return {rendition(parentId:string){purge();return renditions.get(parentId)},fallbackChild,canStageAsset,canResumeAsset(id:string){const card=asset(id);return !!card&&!!resume.find(resumeIdentity(card))},canResume(id:string){return familyHasResume(id)},discardResume(id?:string){if(!id||familyHasResume(id))resume.clear()},retainResumeFor(id:string){if(!familyHasResume(id))resume.clear()},
+ return {directoryEntries,confirmHolder(peer:string,id:string,hash:string){if(confirmHolder(peer,id,hash,'tracker'))notify()},rendition(parentId:string){purge();return renditions.get(parentId)},fallbackChild,canStageAsset,canResumeAsset(id:string){const card=asset(id);return !!card&&!!resume.find(resumeIdentity(card))},canResume(id:string){return familyHasResume(id)},discardResume(id?:string){if(!id||familyHasResume(id))resume.clear()},retainResumeFor(id:string){if(!familyHasResume(id))resume.clear()},
  representation(parentId:string,preferSmall:boolean){
   purge();
   const parent=cards.get(parentId);if(!parent)return;
