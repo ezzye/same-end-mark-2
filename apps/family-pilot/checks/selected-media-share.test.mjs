@@ -26,8 +26,25 @@ function multiFixture(){
  const allowed=new Set(choices.map(r=>r.kind)),calls=[];let shared;
  Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:async()=>{}},canShare:()=>true,share:async data=>{shared=data}}});
  const ui=createSelectedMediaShare({list:()=>choices,current:r=>choices.includes(r),authorized:r=>allowed.has(r.kind),request:()=>false,read:async r=>{calls.push(r.kind);return [Uint8Array.of(r.byte)]},link:async()=>directLink});active.push(ui);
- return {ui,card,choices,allowed,calls,getShared:()=>shared,open(kind){ui.open(card,kind);const dialog=body.children[0];return {dialog,button:t=>dialog.children.find(x=>x.tag==='button'&&x.textContent===t),select:dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='select').children[0]}}};
+ return {ui,card,choices,allowed,calls,getShared:()=>shared,open(kind,manifest){ui.open(card,kind,undefined,manifest);const dialog=body.children[0];return {dialog,button:t=>dialog.children.find(x=>x.tag==='button'&&x.textContent===t),select:dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='select').children[0]}}};
 }
+test('video share uses the displayed version, and asks for a new choice if that version disappeared',async()=>{
+ const f=multiFixture(),original=f.choices[0];
+ const small={...original,id:'child',label:'Smaller video excerpt',filename:'smaller.mp4',asset:{},byte:9,
+  binding:{...original.binding,postId:f.card.clipId,sha256:'child-hash'}};
+ f.choices.push(small);
+ let v=f.open('video','child-hash');
+ assert.equal(f.choices[Number(v.select.value)],small);
+ assert.ok(v.dialog.children.some(e=>e.textContent.includes('Anyone with the included room link can join')));
+ v.button('Prepare selected media').click();await tick();v.button('Share file').click();await tick();
+ const file=f.getShared().files[0];assert.equal(file.name,'smaller.mp4');
+ assert.deepEqual([...new Uint8Array(await file.arrayBuffer())],[9]);
+ f.ui.close();v=f.open('video',original.binding.sha256);assert.equal(f.choices[Number(v.select.value)],original);
+ f.ui.close();v=f.open('video');assert.equal(f.choices[Number(v.select.value)],small);
+ f.ui.close();f.choices.pop();v=f.open('video','child-hash');
+ assert.equal(v.select.value,'');assert.equal(v.button('Prepare selected media').disabled,true);
+ assert.deepEqual(f.calls,['video']);
+});
 for(const kind of ['audio','image'])test(`${kind} selects and hands off only its own file and permission`,async()=>{const f=multiFixture(),v=f.open(kind);assert.equal(f.choices[Number(v.select.value)].kind,kind);v.button('Prepare selected media').click();await tick();assert.deepEqual(f.calls,[kind]);assert.equal(v.button('Play muted preview').hidden,true);if(kind==='audio')assert.match(v.dialog.children.find(x=>x.tag==='p'&&x.textContent.includes('not qualified')).textContent,/not qualified/);v.button('Share file').click();await tick();const data=f.getShared(),rep=f.choices.find(r=>r.kind===kind);assert.equal(data.files[0].type,rep.mime);assert.equal(data.files[0].name,rep.filename);assert.deepEqual([...new Uint8Array(await data.files[0].arrayBuffer())],[rep.byte]);assert.match(data.text,new RegExp(`^My view\\n\\n${kind==='audio'?'Audio':'Image'} from the sharer` ));assert.match(data.text,/&share=/)});
 for(const kind of ['video','audio','image'])test(`${kind} denies and revokes only the selected representation`,async()=>{const f=multiFixture(),v=f.open(kind);f.allowed.delete(kind);v.button('Prepare selected media').click();await tick();assert.equal(f.calls.length,0);assert.equal(v.button('Share file').hidden,true);f.allowed.add(kind);v.button('Prepare selected media').click();await tick();assert.equal(v.button('Share file').hidden,false);f.allowed.delete(kind);f.ui.authorityChanged();assert.equal(v.button('Share file').hidden,true);assert.equal(v.dialog.children.find(x=>Object.hasOwn(x.dataset,'shareCaption')).hidden,true)});
 for(const kind of ['video','audio','image'])test(`${kind} expiry clears the preview and full caption before handoff`,async()=>{const f=multiFixture(),v=f.open(kind);v.button('Prepare selected media').click();await tick();f.choices.find(r=>r.kind===kind).expiresAtMs=Date.now()-1;f.ui.authorityChanged();assert.equal(v.button('Share file').hidden,true);assert.equal(v.dialog.children.find(x=>Object.hasOwn(x.dataset,'shareCaption')).hidden,true);assert.equal(f.getShared(),undefined)});

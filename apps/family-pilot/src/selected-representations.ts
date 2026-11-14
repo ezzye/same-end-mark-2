@@ -9,6 +9,7 @@ import {
   validateClipStillCard,
   type ClipStillCard,
 } from "./clip-still-contract";
+import { validateClipRenditionCard, type ClipRenditionCard } from "./clip-rendition-contract";
 import type { ExportBinding } from "./export-permission-room";
 
 export type ExportKind = "video" | "audio" | "image";
@@ -17,7 +18,7 @@ export type ExportRepresentation = {
   id: string;
   binding: ExportBinding;
   parent: ClipCard;
-  asset?: ClipAudioAssetCard | ClipStillCard;
+  asset?: ClipAudioAssetCard | ClipStillCard | ClipRenditionCard;
   expiresAtMs: number;
   label: string;
   mime: string;
@@ -28,6 +29,9 @@ type Context = {
   room: () => { roomId: string; sourceKey: string } | undefined;
   parent: (id: string) => ClipCard | undefined;
   sourceAllowed?: (parent: ClipCard) => boolean;
+  smallVideo?: (parent: ClipCard) => ClipRenditionCard | undefined;
+  smallVideoLocal?: (childId: string) => boolean;
+  readSmallVideo?: (parentId: string, childId: string, signal: AbortSignal) => Promise<Uint8Array[]>;
   audio: (id: string) => ClipAudioAssetCard | undefined;
   images: () => ClipStillCard[];
   videoAvailable: (id: string) => boolean;
@@ -40,6 +44,15 @@ type Context = {
 
 /** Explicit identity, authorisation scope and verified reader for each format. */
 export function createSelectedRepresentations(ctx: Context) {
+  function signedSmall(parent: ClipCard): ClipRenditionCard | undefined {
+    const room = ctx.room();
+    if (!room || ctx.parent(parent.clipId) !== parent ||
+        (parent.sourceKey !== room.sourceKey && !ctx.sourceAllowed?.(parent))) return;
+    try {
+      const envelope = ctx.smallVideo?.(parent);
+      if (envelope) return validateClipRenditionCard(envelope, room.roomId, parent.sourceKey, parent);
+    } catch {}
+  }
   function list(parent: ClipCard): ExportRepresentation[] {
     const room = ctx.room();
     if (!room || ctx.parent(parent.clipId) !== parent) return [];
@@ -67,6 +80,17 @@ export function createSelectedRepresentations(ctx: Context) {
         filename: "same-end-clip.mp4",
         durationMs: parent.durationMs,
       });
+    const small = signedSmall(parent);
+    if (small && ctx.smallVideoLocal?.(small.child.clipId) && ctx.readSmallVideo) {
+      if (result.length) result[0].label = "Original video excerpt";
+      result.push({
+        kind: "video", id: small.child.clipId,
+        binding: {sourceKey, postId: parent.clipId, sha256: small.child.manifest.sha256},
+        parent, asset: small, expiresAtMs: small.expiresAtMs,
+        label: "Smaller video excerpt", mime: "video/mp4",
+        filename: "same-end-smaller-clip.mp4", durationMs: small.child.durationMs,
+      });
+    }
     const audio = ctx.audio(parent.clipId);
     if (audio && ctx.audioAvailable(parent.clipId))
       try {
@@ -119,7 +143,11 @@ export function createSelectedRepresentations(ctx: Context) {
         candidate.kind === r.kind &&
         candidate.id === r.id &&
         candidate.binding.sha256 === r.binding.sha256 &&
-        candidate.asset === r.asset &&
+        candidate.binding.sourceKey === r.binding.sourceKey &&
+        candidate.binding.postId === r.binding.postId &&
+        (r.kind === "video" && r.id !== r.parent.clipId
+          ? JSON.stringify(candidate.asset) === JSON.stringify(r.asset)
+          : candidate.asset === r.asset) &&
         candidate.expiresAtMs === r.expiresAtMs,
     );
   }
@@ -131,7 +159,9 @@ export function createSelectedRepresentations(ctx: Context) {
       throw Error("Selected representation unavailable");
     const parts =
       r.kind === "video"
-        ? await ctx.readVideo(r.id, signal)
+        ? r.id === r.parent.clipId
+          ? await ctx.readVideo(r.id, signal)
+          : await ctx.readSmallVideo!(r.parent.clipId, r.id, signal)
         : [
             r.kind === "audio"
               ? await ctx.readAudio(r.id, signal)
@@ -159,8 +189,13 @@ export function createSelectedRepresentations(ctx: Context) {
       ? binding.postId.split(":")[1]
       : binding.postId;
     const parent = ctx.parent(parentId);
+    if (!parent || parent.sourceKey !== binding.sourceKey) return false;
+    // A source may grant a signed small representation after its own bytes were
+    // evicted. Exact signed metadata is sufficient here; reads still require a
+    // complete, verified local copy on the requesting device.
+    const small = signedSmall(parent);
+    if (small && binding.postId === parent.clipId && binding.sha256 === small.child.manifest.sha256) return true;
     return (
-      !!parent && parent.sourceKey === binding.sourceKey &&
       list(parent).some(
         (r) =>
           r.binding.postId === binding.postId &&

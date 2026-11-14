@@ -347,12 +347,14 @@ test('a late smaller copy cannot replace verified original pieces after an audio
 });
 test('manual adoption keeps the selected smaller asset and a stale binding prevents playback',async()=>{
  for(const stale of [false,true]){
-  let valid=true,choices=0;const child={clipId:'small',totalBytes:500,expiresAtMs:1000000,manifest:{lengthBytes:80}},d=deferred();
+  let valid=true,choices=0;const child={clipId:'small',totalBytes:500,expiresAtMs:1000000,manifest:{lengthBytes:80,sha256:'child-hash'}},d=deferred();
   const policy={decide:()=>({allowed:true,reservationId:1}),begin:()=>true,settle(){},cancel(){}};
   const h=setup(1,policy,{representation:()=>{choices++;return child},representationCurrent:()=>valid});
   try{
    h.download=id=>{h.calls.push(id);return d.promise};h.viewer.start('highlights');await tick();h.viewer.request('c0','play');
    if(stale)valid=false;d.resolve([new Uint8Array(500)]);await tick();assert.deepEqual(h.calls,['small']);assert.equal(choices,1);
+   assert.equal(h.viewer.selectedVideoManifest('c0'),stale?undefined:'child-hash');
+   assert.equal(h.viewer.selectedVideoManifest('another-post'),undefined);
    assert.equal(h.created.length,stale?0:1);if(!stale)assert.deepEqual(h.viewer.selection,{clipId:'c0'});
   }finally{h.close()}
  }
