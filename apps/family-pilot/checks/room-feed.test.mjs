@@ -13,7 +13,7 @@ test('receipts report queued and accepted recipients, ignoring duplicates and st
 });
 test('incoming text is bounded, deduplicated and attributed to its link',()=>{
  let now=0;const sent=[];const f=createRoomFeed((id,raw)=>{sent.push([id,raw]);return true},()=>{},()=>now);const id=crypto.randomUUID();const raw=JSON.stringify({type:'text',id,name:'<b>',text:'<img>'});
- f.receive('peer','host',raw);f.receive('peer','host',raw);assert.equal(f.entries.length,1);assert.equal(f.entries[0].role,'host');assert.equal(f.entries[0].text,'<img>');assert.equal(sent.length,1);
+ f.receive('peer','host',raw);f.receive('peer','host',raw);assert.equal(f.entries.length,1);assert.equal(f.entries[0].role,'host');assert.equal(f.entries[0].text,'<img>');assert.equal(sent.length,2);
  f.receive('peer','viewer',JSON.stringify({type:'text',id:crypto.randomUUID(),name:'',text:'x'.repeat(1001)}));assert.equal(f.entries.length,1);
 });
 test('send rate and storage stay bounded; empty destinations preserve draft',()=>{
@@ -26,3 +26,61 @@ test('UTF-8 and wire size limits are enforced',()=>{
 });
 
 test('oversized input is rejected before UTF-8 allocation',()=>{const f=createRoomFeed(()=>true,()=>{}),old=globalThis.TextEncoder;globalThis.TextEncoder=class{encode(){throw Error('unexpected allocation')}};try{assert.doesNotThrow(()=>f.receive('peer','viewer','x'.repeat(4097)))}finally{globalThis.TextEncoder=old}});
+
+
+test('solo host post is local first, replayed only by its live author, and acknowledged honestly',()=>{
+ const hostId='abcdefghijklmnop',guestId='qrstuvwxyzABCDEF',wires=[];
+ const host=createRoomFeed((peer,raw)=>{wires.push([peer,raw]);return true},()=>{});
+ assert.equal(host.send('Host','Welcome to the match',[],'host',undefined,hostId),true);
+ const post=host.entries[0];assert.equal(post.own,true);assert.deepEqual(post.recipients,[]);assert.deepEqual(post.queued,[]);assert.deepEqual(post.accepted,[]);
+ host.ready(guestId,'otheridentity123');assert.equal(wires.length,0);
+ host.ready(guestId,hostId);assert.equal(wires.length,1);assert.deepEqual(post.queued,[guestId]);assert.deepEqual(post.accepted,[]);
+ const acknowledgements=[];const guest=createRoomFeed((peer,raw)=>{acknowledgements.push([peer,raw]);return true},()=>{});
+ guest.receive(hostId,'host',wires[0][1]);assert.equal(guest.entries[0].text,post.text);assert.equal(guest.entries[0].author,hostId);
+ host.receive(guestId,'viewer',acknowledgements[0][1]);assert.deepEqual(post.accepted,[guestId]);host.ready(guestId,hostId);assert.equal(wires.length,1);
+});
+test('restored observations cannot become own posts or be replayed',()=>{
+ const hostId='abcdefghijklmnop',guestId='qrstuvwxyzABCDEF',wires=[],feed=createRoomFeed((...args)=>{wires.push(args);return true},()=>{});
+ feed.restore([{id:crypto.randomUUID(),author:hostId,name:'Host',text:'Old observation',role:'host',own:true,recipients:[],queued:[],accepted:[]}]);
+ assert.equal(feed.entries[0].own,false);feed.ready(guestId,hostId);assert.equal(wires.length,0);
+ assert.equal(feed.send('','no identity',[],'host'),false);assert.equal(feed.send('','viewer',[],'viewer',undefined,hostId),false);
+});
+test('solo replay is bounded and failed queue is not an acceptance',()=>{
+ let now=0,success=false;const hostId='abcdefghijklmnop',guestId='qrstuvwxyzABCDEF',frames=[];
+ const f=createRoomFeed((peer,raw)=>{frames.push(raw);return success},()=>{},()=>now);
+ for(let i=0;i<12;i++){now+=1000;assert(f.send('',`post ${i}`,[],'host',undefined,hostId))}
+ f.ready(guestId,hostId);assert.equal(frames.length,8);assert.equal(f.entries[4].notSent[0],guestId);assert.deepEqual(f.entries[4].accepted,[]);
+ success=true;f.ready(guestId,hostId);assert.equal(frames.length,16);assert.deepEqual(f.entries[4].queued,[guestId]);assert.deepEqual(f.entries[4].notSent,[]);assert.deepEqual(f.entries[4].accepted,[]);
+});
+
+test('unacknowledged solo replay may retry after a channel goes away',()=>{
+ const hostId='abcdefghijklmnop',guestId='qrstuvwxyzABCDEF',frames=[];
+ const f=createRoomFeed((peer,raw)=>{frames.push(raw);return true},()=>{});
+ assert(f.send('','Awaiting receipt',[],'host',undefined,hostId));f.ready(guestId,hostId);f.ready(guestId,hostId);assert.equal(frames.length,1);
+ f.unready(guestId);f.ready(guestId,hostId);assert.equal(frames.length,2);assert.deepEqual(f.entries[0].accepted,[]);
+});
+
+test('identity change and eight-post limit expose non-replayable states',()=>{
+ let now=0;const a='abcdefghijklmnop',b='qrstuvwxyzABCDEF',peer='1234567890abcdef',wires=[];const f=createRoomFeed((p,raw)=>{wires.push(raw);return true},()=>{},()=>now);
+ for(let i=0;i<9;i++){now+=1000;assert(f.send('',`Post ${i}`,[],'host',undefined,a))}
+ assert.equal(f.replayState(f.entries[0],a),'older');assert.equal(f.replayState(f.entries[1],a),'eligible');assert.equal(f.replayState(f.entries[1],b),'identity');
+ f.ready(peer,b);assert.equal(wires.length,0);f.ready(peer,a);assert.equal(wires.length,8);
+});
+test('manual retry works on a ready connection after enqueue failure or discard',()=>{
+ let success=false;const self='abcdefghijklmnop',peer='qrstuvwxyzABCDEF',wires=[];const f=createRoomFeed((p,raw)=>{wires.push(raw);return success},()=>{});
+ assert(f.send('','Retry me',[],'host',undefined,self));const e=f.entries[0];f.ready(peer,self);assert.deepEqual(e.notSent,[peer]);assert(f.canRetry(self,[peer]));
+ success=true;f.retry(self,[peer]);assert.deepEqual(e.queued,[peer]);assert.deepEqual(e.accepted,[]);f.markNotSent(peer,e.id);f.retry(self,[peer]);assert.equal(wires.length,3);
+});
+test('duplicate exact live text can be acknowledged again, conflicting duplicate cannot',()=>{
+ const sent=[],f=createRoomFeed((peer,raw)=>{sent.push(raw);return true},()=>{}),id=crypto.randomUUID(),raw=JSON.stringify({type:'text',id,name:'Host',text:'Original'});
+ f.receive('host','host',raw);f.receive('host','host',raw);assert.equal(f.entries.length,1);assert.equal(sent.length,2);
+ f.receive('host','host',JSON.stringify({type:'text',id,name:'Host',text:'Changed'}));assert.equal(sent.length,2);assert.equal(f.entries[0].text,'Original');
+});
+
+test('seven recorded recipients exhaust new admission but retain retry and acknowledgement for existing peers',()=>{
+ const self='abcdefghijklmnop',peers=Array.from({length:8},(_,i)=>String(i).repeat(16)),sent=[];
+ const f=createRoomFeed((peer,raw)=>{sent.push(peer);return true},()=>{});assert(f.send('','A bounded post',[],'host',undefined,self));const e=f.entries[0];
+ for(const peer of peers.slice(0,7))f.ready(peer,self);assert.equal(e.recipients.length,7);assert.equal(f.replayState(e,self),'exhausted');
+ f.ready(peers[7],self);assert.equal(sent.length,7);assert.equal(f.canRetry(self,[peers[7]]),false);assert.equal(f.canRetry(self,[peers[0]]),true);
+ f.retry(self,[peers[0]]);assert.equal(sent.length,8);f.receive(peers[0],'viewer',JSON.stringify({type:'ack',id:e.id}));assert.deepEqual(e.accepted,[peers[0]]);
+});

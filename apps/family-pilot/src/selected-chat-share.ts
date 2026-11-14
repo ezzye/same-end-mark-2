@@ -8,6 +8,7 @@ export function createSelectedChatShare(options: {
   current: (entry: FeedEntry) => boolean;
   link: (roomId: string, entry: FeedEntry) => Promise<string>;
   roomId: () => string;
+  availability?: (entry: FeedEntry) => string;
 }) {
   const dialog = document.createElement("dialog");
   dialog.className = "selected-share";
@@ -61,11 +62,15 @@ export function createSelectedChatShare(options: {
     const e = selected,
       run = generation,
       id = options.roomId(),
-      text = input.value.trim();
+      text = input.value.trim(),
+      availability = e && options.availability?.(e);
     if (!e || !options.current(e) || !text) {
       status.textContent = "This post is no longer available.";
       return;
     }
+    note.textContent = availability === 'identity' || availability === 'older' || availability === 'exhausted'
+      ? 'The link opens the room; this post cannot be offered to additional participants. Copy its text and post again if you want to offer it.'
+      : 'Only your own post text is included. Add context so it makes sense outside this room; a shareable room link lets anyone who has it join.';
     if (!safeOutboundCaption(text)) {
       status.textContent =
         "Remove private links, invitation details or credentials before sharing.";
@@ -78,6 +83,7 @@ export function createSelectedChatShare(options: {
       run !== generation ||
       selected !== e ||
       !options.current(e) ||
+      availability !== options.availability?.(e) ||
       id !== options.roomId() ||
       text !== input.value.trim()
     )
@@ -104,7 +110,8 @@ export function createSelectedChatShare(options: {
   // then expose a separate button for the user gesture.
   let prepared = "",
     preparedRoom = "",
-    preparedAt = 0;
+    preparedAt = 0,
+    preparedAvailability: string | undefined;
   const prepare = document.createElement("button");
   prepare.type = "button";
   prepare.textContent = "Prepare share text";
@@ -118,6 +125,7 @@ export function createSelectedChatShare(options: {
         fullCaption.textContent = prepared;
         fullCaption.hidden = false;
         preparedRoom = options.roomId();
+        preparedAvailability = selected && options.availability?.(selected);
         preparedAt = Date.now();
         const parsed = twitterText.parseTweet(prepared);
         fit.textContent = `X: ${parsed.weightedLength}/280 weighted characters${parsed.valid ? "" : " — edit to fit"}`;
@@ -139,6 +147,7 @@ export function createSelectedChatShare(options: {
       !options.current(e) ||
       !prepared ||
       options.roomId() !== preparedRoom ||
+      options.availability?.(e) !== preparedAvailability ||
       Date.now() - preparedAt > 30000
     ) {
       status.textContent = "Prepare the share again.";
@@ -181,6 +190,10 @@ export function createSelectedChatShare(options: {
       fullCaption.textContent = "";
       fullCaption.hidden = true;
       input.value = drafts.get(entry.id) ?? entry.text;
+      const availability = options.availability?.(entry);
+      note.textContent = availability === 'identity' || availability === 'older' || availability === 'exhausted'
+        ? 'The link opens the room; this post cannot be offered to additional participants. Copy its text and post again if you want to offer it.'
+        : 'Only your own post text is included. Add context so it makes sense outside this room; a shareable room link lets anyone who has it join.';
       status.textContent = entry.parent
         ? "This is a reply. Add your own context; the other post is not included."
         : "";

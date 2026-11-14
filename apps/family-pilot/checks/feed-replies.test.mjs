@@ -10,7 +10,8 @@ test('reply travels over actual feed receiver and acknowledges only validated fr
  let time=1000;const aw=[],bw=[];const a=createRoomFeed((peer,raw)=>{aw.push([peer,raw]);return true},()=>{},()=>time);const b=createRoomFeed((peer,raw)=>{bw.push([peer,raw]);return true},()=>{},()=>time);
  const parent={kind:'text',id:crypto.randomUUID(),author:alice};assert(a.send('Alice','A complete reply',[bob],'viewer',parent,alice));
  const wire=aw[0][1];assert.equal(JSON.parse(wire).type,'reply');assert.equal(b.receive(alice,'viewer',wire),true);assert.equal(b.entries[0].author,alice);assert.deepEqual(b.entries[0].parent,parent);assert.equal(b.entries[0].text,'A complete reply');assert.equal(a.entries[0].accepted.length,0);assert(a.receive(bob,'viewer',bw[0][1]));assert.deepEqual(a.entries[0].accepted,[bob]);
- assert.equal(b.receive(alice,'viewer',wire),undefined);assert.equal(b.entries.length,1);assert.equal(bw.length,1);
+ assert.equal(b.receive(alice,'viewer',wire),undefined);assert.equal(b.entries.length,1);assert.equal(bw.length,2);assert.deepEqual(JSON.parse(bw[1][1]),{type:'ack',id:JSON.parse(wire).id});
+ const altered=JSON.stringify({...JSON.parse(wire),text:'Changed reply'});assert.equal(b.receive(alice,'viewer',altered),undefined);assert.equal(bw.length,2,'a changed duplicate is not acknowledged');assert.equal(b.entries[0].text,'A complete reply');
 });
 test('reject malicious references, forwarded claims, oversized input and preserve unsent draft contract',()=>{
  const sent=[];const f=createRoomFeed((p,r)=>{sent.push(r);return false},()=>{});const p={kind:'clip',id:'clip_123'};assert.equal(f.send('x','draft',['peer'],'viewer',p),false);assert.equal(f.entries.length,0);
