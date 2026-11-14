@@ -360,6 +360,21 @@ test('manual adoption keeps the selected smaller asset and a stale binding preve
  }
 });
 
+test('sharing after playback ends remembers the watched version until the room or signed post changes',async()=>{
+ const child={clipId:'small',totalBytes:500,expiresAtMs:1000000,manifest:{lengthBytes:80,sha256:'played-small'}};
+ const h=setup(1,undefined,{representation:()=>child,representationCurrent:()=>true});
+ try{
+  h.viewer.start('pictures');h.viewer.request('c0','play');await tick();
+  assert.equal(h.viewer.selectedVideoManifest('c0'),'played-small');
+  h.video.ended=true;h.video.dispatchEvent(new Event('ended'));await tick();
+  assert.equal(h.viewer.selection,undefined);
+  assert.equal(h.viewer.selectedVideoManifest('c0'),'played-small');
+  const original=h.cards[0];h.cards[0]={...original,signature:'replacement'};
+  assert.equal(h.viewer.selectedVideoManifest('c0'),undefined);
+  h.cards[0]=original;h.viewer.stop();
+  assert.equal(h.viewer.selectedVideoManifest('c0'),undefined);
+ }finally{h.close()}
+});
 test('preparation grace spends nothing and an arriving smaller copy can end the wait early',async()=>{
  let child,decisions=0,notifications=0;const policy={decide:()=>{decisions++;return {allowed:true}},begin:()=>true,cancel(){},settle(){}};
  const h=setup(1,policy,{representation:()=>child??{waitMs:5000},changed:()=>notifications++}),t=fakeTimers(h);
