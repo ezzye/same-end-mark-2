@@ -443,7 +443,9 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       const badge=row.element.querySelector?.('.card-kind');if(badge)setText(badge as HTMLElement,state(card.clipId).authorLabel||'Room sharer');
       // Keep the current audio player in place when video arrives, while still
       // offering the viewer an explicit choice to switch to the ready video.
-      row.buttons.play.hidden=kind!=='video'&&!(activeAudio&&local);row.audioButton.hidden=kind!=='audio'||activeAudio;row.pictureButton.hidden=kind!=='image';
+      row.buttons.play.hidden=!local;
+      row.audioButton.hidden=!sound?.local||activeAudio;
+      row.pictureButton.hidden=kind!=='image';
       row.audioButton.setAttribute('aria-disabled',String(!!sound?.busy||!sound?.local&&!sound?.available));
       row.pictureButton.textContent=row.figure.classList?.contains('picture-expanded')?'Close image':'Open image';row.pictureButton.setAttribute('aria-disabled',String(!visual));
       row.buttons.get.textContent=manualGet?(manualGet==='queued'?'Video queued…':'Preparing video…'):'Get video';row.buttons.get.hidden=local||!available&&!manualGet;row.buttons.skip.hidden=true;

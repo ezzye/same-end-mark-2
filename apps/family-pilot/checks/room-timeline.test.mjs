@@ -589,6 +589,33 @@ test('social feed keeps one moment row while ready representations change withou
  audio.selected=false;view.render(items());assert.equal(row.dataset.postFormat,'video');assert.equal(get.hidden,true);assert.equal(container.children.length,1);assert.deepEqual(calls,[['p','audio'],['p','get'],['p','play']]);
 });
 
+test('a ready audio choice survives video arriving before the listener presses Play',()=>{
+ globalThis.document={activeElement:null,createElement:tag=>new Node(tag)};
+ const parent={...clip('upgrade'),manifest:{sha256:'a'},issuedAtMs:1000,expiresAtMs:Date.now()+60000};
+ const video={available:1,local:false,card:parent};
+ const sound={parent,available:0,local:true,selected:false};
+ const container=new Node('ol'),calls=[];
+ const view=createTimelineView(container,new Node(),new Node('button'),()=>video,
+  (id,kind)=>calls.push([id,kind]),undefined,undefined,undefined,undefined,undefined,undefined,undefined,
+  {audioState:()=>sound,playAudio:id=>calls.push([id,'audio'])});
+ const items=[{key:'clip:upgrade',type:'clip',value:parent}];
+ view.setSocialFeed(true);view.render(items);
+ const row=container.children[0],listen=action(row,'listen');
+ assert.equal(listen.hidden,false);
+ listen.focus();
+ video.local=true;view.render(items);
+ assert.equal(row.dataset.postFormat,'video');
+ assert.equal(action(row,'play').hidden,false);
+ assert.equal(action(row,'listen'),listen);
+ assert.equal(listen.hidden,false,'video readiness must not withdraw an unselected verified audio copy');
+ assert.equal(document.activeElement,listen);
+ assert.deepEqual(calls,[]);
+ listen.click();assert.deepEqual(calls,[['upgrade','audio']]);
+ sound.local=false;view.render(items);
+ assert.equal(listen.hidden,true,'an evicted audio copy is no longer offered');
+ assert.equal(action(row,'play').hidden,false);
+});
+
 test('social clip displays AI text only when its signed description binds to that clip',()=>{
  globalThis.document={activeElement:null,createElement:tag=>new Node(tag)};
  const card={...clip('bound'),roomId:'room',sourceKey:'source',caption:'Sharer caption',durationMs:2000,manifest:{sha256:'hash'}};
