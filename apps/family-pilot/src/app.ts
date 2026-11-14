@@ -32,7 +32,7 @@ import {deriveProgrammeAudioIntent} from './programme-audio-intent';
 import {shareTabAndCreateRoom} from './share-tab-room';
 import {mountRoomDirectory} from './room-directory';
 import {parsePublicRoomRoute,parseDirectRoomLink,directRoomLink} from './public-room-link';
-import {ownShareReference} from './shared-post-reference';
+import {ownShareReference,clipShareReference} from './shared-post-reference';
 import {directViewerSession,clearDirectViewerSession} from './direct-viewer-session';
 import {createTranscriptEventSelection} from './transcript-event-selection';
 import {createLocalEventProvenance} from './local-event-provenance';
@@ -2424,7 +2424,7 @@ selectedMediaShare=createSelectedMediaShare({
  read:selectedRepresentations.read,
  author:card=>{const source=sourceClip(card.clipId)?sourceHub?.sourceFor(card.clipId):undefined;return source?`Member ${source.member.slice(0,8)}`:'the room sharer'},
  caption:card=>{const e=captionFor(card);return e?{text:e.text,ai:!isRecognition(e),recognition:isRecognition(e)}:undefined},
- link:(id,signal,parent)=>makeDirectRoomLink(id,signal,`clip:${parent.clipId}`),
+ link:(id,signal,parent)=>makeDirectRoomLink(id,signal,clipShareReference(parent)),
 });
 timelineView.setShareClip((card,kind,imageId)=>selectedMediaShare?.open(card,kind,imageId));
 $<HTMLInputElement>('publisher-export-opt-in').onchange=()=>{const box=$<HTMLInputElement>('publisher-export-opt-in');if(box.checked){const source=publisherControl?.self();if(!source||!publisherControl?.mayPublish(source,'',true)){box.checked=false;message('Screen-sharing permission is needed before enabling outside sharing.',true)}else extraExportConsentSource=source;selectedMediaShare?.authorityChanged();return}extraExportConsentSource=undefined;selectedMediaShare?.authorityChanged();const generation=session;void(async()=>{for(let n=0;n<4&&generation===session&&!$<HTMLInputElement>('publisher-export-opt-in').checked;n++){if(await sourceHub?.revokeLocalExports())return;await new Promise(resolve=>setTimeout(resolve,500))}})()};

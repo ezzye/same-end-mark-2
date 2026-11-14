@@ -109,7 +109,7 @@ export async function runSelectedExportCase({host, viewer, invite, inputObjects,
     await button('Copy caption').click();
     await wait(viewer, () => window.__exportHandoff.copies.length === 1);
     const text = await viewer.evaluate(() => window.__exportHandoff.copies[0]);
-    const expected = `${caption}\n\nVideo excerpt from the room sharer.\nJoin our private watchalong: ${checkLink(text, 'clip:'+card.clipId)}`;
+    const expected = `${caption}\n\nVideo excerpt from the room sharer.\nJoin our private watchalong: ${checkLink(text, `clip2:${card.clipId}:${card.sourceKey}:${card.manifest.sha256}`)}`;
     assert.equal(text, expected);
     await viewer.evaluate(() => { window.__exportHandoff.copyMode = 'denied'; });
     await button('Copy caption').click();
@@ -214,7 +214,7 @@ export async function runSelectedExportCase({host, viewer, invite, inputObjects,
       await button('Copy caption').click();
       await wait(viewer,()=>document.querySelector('dialog.selected-share[open] [role="status"]')?.textContent.includes('Select and copy the full prepared caption'));
       assert.equal(await dialog.locator('[data-share-caption]').textContent(),handoff.text);
-      assert.equal(handoff.text,`${caption}\n\n${kind === 'audio' ? 'Audio excerpt' : 'Still image'} from the room sharer.\nJoin our private watchalong: ${checkLink(handoff.text, 'clip:'+card.clipId)}`);
+      assert.equal(handoff.text,`${caption}\n\n${kind === 'audio' ? 'Audio excerpt' : 'Still image'} from the room sharer.\nJoin our private watchalong: ${checkLink(handoff.text, `clip2:${card.clipId}:${card.sourceKey}:${card.manifest.sha256}`)}`);
       await viewer.evaluate(()=>{window.__exportHandoff.copyMode='success'});
       result.evidence[`${kind}SelectedDownload`]={sha256:digest,bytes:data.length,mime,exactSelectedFile:true,signedDistinctGrant:true,manualFullCaptionFallback:true};
     }, 200);
