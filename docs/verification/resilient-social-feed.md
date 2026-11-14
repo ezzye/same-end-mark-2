@@ -231,3 +231,5 @@ The [phone post-sharing trial](mobile-post-share-20261114.md) follows a source-a
 [Sharing the video a supporter watched](iphone-android-selected-video-20261114.md) records SF-02 and SF-07 evidence on two iPhone Simulator runtimes and a cellular Pixel. The viewer can export the exact authorised small file, and opening Share preserves the available screen space.
 
 [Android 16 peer transfer repair](iphone-android-selected-video-20261114.md#android-16-peer-transfer-repair) adds WebView 133 Get and deliberate Play evidence to SF-02. The phone could read the signed note before the fix. Preparing and playing the video exercised a separate peer transport path.
+
+[Consecutive room viewers](consecutive-room-viewers-20261114.md) measures access to the same pre-existing signed post after the first viewer leaves and records the bounded announcement-retry regression. The SF-02 and SF-03 groups remain open.
