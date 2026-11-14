@@ -211,3 +211,5 @@ The [phone post-sharing trial](mobile-post-share-20261114.md) follows a source-a
 [Corrections and replays on recorded clips](clip-source-corrections-20261114.md) covers source wording on qualified speech, a comparison with actual DeepSeek outputs, and reconciliation of older signed captions and late corrections.
 
 [Public release and physical correction playback](clip-source-corrections-20261114.md#physical-pixel-and-release) adds scoped SF-01, SF-02 and SF-06 evidence for the signed reading on a cellular receiver.
+
+[Second-sharer release and cellular receiver](clip-source-corrections-20261114.md#second-sharer-release-and-cellular-checks) records a corrected source reading, the family approval flow and bounded mobile playback evidence.
