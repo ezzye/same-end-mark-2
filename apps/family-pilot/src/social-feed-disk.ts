@@ -542,10 +542,45 @@ export async function openSocialFeedDisk(room: string, key: string) {
       store.put({...row, members:members.slice(-200)}); await end;
     } catch(e) { abort(tx); await end.catch(()=>{}); throw e; }
   }
+  // Stored bytes are untrusted until checked against a fresh authenticated
+  // coordinator snapshot and the author's signature after rejoining.
+  const signedRef=(raw:string)=>{try{const v=JSON.parse(raw);return `text:${v.author}:${v.id}`}catch{return ''}};
+  const cleanPins=(row:any,until:number):string[]=>row.signedMembersUntil===until&&Array.isArray(row.signedMemberPins)?row.signedMemberPins.filter((v:unknown)=>typeof v==='string'&&/^text:[A-Za-z0-9_-]{16}:[a-f0-9-]{36}$/.test(v)).slice(-8):[];
+  const trimSigned=(values:string[],pins:string[])=>{const p=new Set(pins);return [...values.filter(x=>p.has(signedRef(x))).slice(-8),...values.filter(x=>!p.has(signedRef(x))).slice(-32)]};
+  async function signedMembers(until:number):Promise<string[]> {
+    ensure();const tx=db.transaction('state','readonly'),end=done(tx);
+    try{const row=await req(tx.objectStore('state').get(ns));if(!row||row.epoch!==epoch)throw Error('Feed storage changed in another page');await end;
+      return until>Date.now()&&row.signedMembersUntil===until&&Array.isArray(row.signedMembers)?row.signedMembers.filter((x:unknown)=>typeof x==='string'&&x.length<=4096).slice(-40):[];
+    }catch(e){abort(tx);await end.catch(()=>{});throw e}
+  }
+  async function saveSignedMember(raw:string,until:number) {
+    ensure();if(typeof raw!=='string'||new TextEncoder().encode(raw).length>4096||until<=Date.now())throw Error('Invalid signed member post');
+    const tx=db.transaction('state','readwrite'),end=done(tx),store=tx.objectStore('state');
+    try{const row=await req(store.get(ns));if(!row||row.epoch!==epoch)throw Error('Feed storage changed in another page');
+      const values:string[]=row.signedMembersUntil===until&&Array.isArray(row.signedMembers)?row.signedMembers.filter((x:unknown)=>typeof x==='string'&&x.length<=4096).slice(-40):[];
+      if(!values.includes(raw))values.push(raw);store.put({...row,signedMembersUntil:until,signedMembers:trimSigned(values,cleanPins(row,until))});await end;
+    }catch(e){abort(tx);await end.catch(()=>{});throw e}
+  }
+  async function signedMemberPins(until:number):Promise<string[]> {
+    ensure();const tx=db.transaction('state','readonly'),end=done(tx);
+    try{const row=await req(tx.objectStore('state').get(ns));if(!row||row.epoch!==epoch)throw Error('Feed storage changed in another page');await end;return until>Date.now()?cleanPins(row,until):[]}catch(e){abort(tx);await end.catch(()=>{});throw e}
+  }
+  async function pinSignedMember(ref:string,until:number) {
+    ensure();if(!/^text:[A-Za-z0-9_-]{16}:[a-f0-9-]{36}$/.test(ref)||until<=Date.now())throw Error('Invalid signed member reference');
+    const tx=db.transaction('state','readwrite'),end=done(tx),store=tx.objectStore('state');
+    try{const row=await req(store.get(ns));if(!row||row.epoch!==epoch)throw Error('Feed storage changed in another page');const pins=cleanPins(row,until).filter(x=>x!==ref);pins.push(ref);
+      const values:string[]=row.signedMembersUntil===until&&Array.isArray(row.signedMembers)?row.signedMembers.filter((x:unknown)=>typeof x==='string'&&x.length<=4096).slice(-40):[];
+      store.put({...row,signedMembersUntil:until,signedMemberPins:pins.slice(-8),signedMembers:trimSigned(values,pins.slice(-8))});await end;
+    }catch(e){abort(tx);await end.catch(()=>{});throw e}
+  }
   return {
     posts,
     memberPosts,
     saveMember,
+    signedMembers,
+    saveSignedMember,
+    signedMemberPins,
+    pinSignedMember,
     viewing,
     saveViewing,
     savePost,
