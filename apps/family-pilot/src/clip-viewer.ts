@@ -133,7 +133,9 @@ export function createClipViewer(ctx:Context){
  function request(id:string,action:'get'|'play'|'skip',manualReplayCue?:ReplayCue){
   if(!card(id))return;
   if(!ctx.current()){
-   if(action==='play')playVerifiedLocal(id);
+   if(action==='skip'){
+    if(active?.request.id===id||current?.id===id||pending?.id===id){ctx.programmeSelect?.(id,'skip');invalidate();paused=userPaused;blocked=false;say('Skipped. The clip remains in the timeline.');notify()}
+   }else if(action==='play')playVerifiedLocal(id);
    return;
   }
   if(action==='play'||action==='skip'){forgetCompletedFor(id);ctx.programmeSelect?.(id,action)}
@@ -158,7 +160,11 @@ export function createClipViewer(ctx:Context){
   try{const choice=ctx.representation?.(id,false);if(choice&&!('waitMs' in choice)&&ctx.has(choice.clipId))asset=choice}catch{/* Use the original copy if available. */}
   if(!ctx.has(asset.clipId)||ctx.representationCurrent&&!ctx.representationCurrent(id,asset))return;
   // A prior aborted operation retains its slot until it settles.
-  if(active)return;
+  if(active){
+   if(active.request.id!==id){const old=active.request.id;ctx.programmeSelect?.(old,'skip');epoch++;active.abort.abort();clearPlayer();pending=undefined;deferredAuto=undefined;say('Cancelling the previous clip. Choose Play again when it finishes.');notify()}
+   else say('The saved clip is still preparing.');
+   return;
+  }
   ctx.programmeSelect?.(id,'play');forgetCompletedFor(id);ctx.retainResumeFor?.(id);clearReady();epoch++;pending=undefined;deferredAuto=undefined;clearPlayer();blocked=false;userPaused=false;paused=false;
   const request:Request={id,action:'play',transfer:asset},abort=new AbortController(),stamp=epoch,signature=JSON.stringify(c);
   const validLocal=()=>stamp===epoch&&!abort.signal.aborted&&!!ctx.localPlaybackCurrent?.()&&!!card(id)&&JSON.stringify(card(id))===signature&&(!ctx.representationCurrent||ctx.representationCurrent(id,asset));
