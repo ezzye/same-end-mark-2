@@ -203,7 +203,14 @@ test('a current committed index lets a holder supply a source-signed post to a n
   authorised=false;links.delete('p');hubs.get('h').forgetPeer('p');hubs.get('h').register({...source,generation:2});links.add('n');forward=false;await hubs.get('h').refreshCommitted();hubs.get('n').ready('h');await drain();assert.equal(hubs.get('n').list().length,0,'disabled forwarding does not share retained metadata');forward=true;hubs.get('n').ready('h');await drain();
   assert.equal(hubs.get('n').list().length,1);assert.equal(hubs.get('n').sourceFor(card.clipId).member,source.member);assert.equal(hubs.get('n').has(card.clipId),false);
   const data=await hubs.get('n').download(card.clipId,new AbortController().signal);assert.equal(data[1].length,10);assert.equal(hubs.get('n').admission(card.clipId).verifiedComplete,true);
-  receipt=undefined;assert.equal(hubs.get('n').has(card.clipId),true);assert.equal((await hubs.get('n').download(card.clipId,new AbortController().signal,undefined,true))[1].length,10,'already verified copy remains usable while index is unavailable');
+  // A queued retained card must be re-authorised at retry time, even when an
+  // earlier enqueue succeeded. Removing the committed proof fences the retry.
+  const retained=JSON.stringify({type:'source-retained/1',source,payload:card});
+  assert.equal(hubs.get('h').canSend('n',retained),true);
+  hubs.get('h').queueExpired('n',retained);wire.length=0;receipt=undefined;
+  const originalPerformance=globalThis.performance,after=originalPerformance.now()+3100;
+  try{Object.defineProperty(globalThis,'performance',{configurable:true,value:{now:()=>after}});hubs.get('h').tick();assert.equal(wire.some(m=>m.from==='h'&&JSON.parse(m.raw).type==='source-retained/1'),false)}finally{Object.defineProperty(globalThis,'performance',{configurable:true,value:originalPerformance})}
+  assert.equal(hubs.get('n').has(card.clipId),true);assert.equal((await hubs.get('n').download(card.clipId,new AbortController().signal,undefined,true))[1].length,10,'already verified copy remains usable while index is unavailable');
   await assert.rejects(hubs.get('h').publish(source,'Holder cannot publish',items(5),2000,new AbortController().signal),/authorization/);
  }finally{for(const hub of hubs.values())hub.clear()}
 });
