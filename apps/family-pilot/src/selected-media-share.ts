@@ -17,6 +17,7 @@ export function createSelectedMediaShare(options: {
     rep: ExportRepresentation,
     signal: AbortSignal,
   ) => Promise<Uint8Array[]>;
+  caption?: (card: ClipCard) => {text:string; ai:boolean} | undefined;
   link: (roomId: string, signal: AbortSignal, parent: ClipCard) => Promise<string>;
 }) {
   const dialog = document.createElement("dialog");
@@ -132,7 +133,8 @@ export function createSelectedMediaShare(options: {
     prepared:
       | { rep: ExportRepresentation; file: File; text: string; at: number }
       | undefined;
-  const drafts = new Map<string, string>();
+  const drafts = new Map<string, {text:string; ai:boolean}>();
+  let draftKey = "", draftAI = false;
 
   const valid = (rep: ExportRepresentation) =>
     options.current(rep) &&
@@ -168,7 +170,6 @@ export function createSelectedMediaShare(options: {
     return `${kind} from this source moment.\n\nSource context: ${text}`;
   };
   const update = () => {
-    if (selected) drafts.set(selected.parent.clipId, input.value);
     const text = selected
       ? contextualCaption(selected, input.value)
       : input.value;
@@ -179,6 +180,7 @@ export function createSelectedMediaShare(options: {
     clear();
   };
   input.addEventListener("input", () => {
+    if (selected) drafts.set(draftKey, {text:input.value, ai:draftAI});
     run++;
     abort?.abort();
     status.textContent = "";
@@ -425,7 +427,8 @@ export function createSelectedMediaShare(options: {
         drafts.clear();
         draftRoom = card.roomId;
       }
-      if (drafts.size >= 200 && !drafts.has(card.clipId))
+      draftKey = `${card.roomId}:${card.sourceKey}:${card.clipId}:${card.manifest.sha256}`;
+      if (drafts.size >= 200 && !drafts.has(draftKey))
         drafts.delete(drafts.keys().next().value!);
       choices = options.list(card);
       const placeholder = document.createElement("option");
@@ -456,7 +459,10 @@ export function createSelectedMediaShare(options: {
             : choices.length
               ? "0"
               : "";
-      input.value = drafts.get(card.clipId) ?? card.caption;
+      const initial = drafts.get(draftKey) ?? options.caption?.(card) ?? {text:card.caption, ai:false};
+      input.value = initial.text;
+      draftAI = initial.ai;
+      attribution.textContent = draftAI ? "Source: clip supplied by the room sharer; caption generated from sampled audio by AI and may be wrong." : "Source: clip supplied by the room sharer.";
       choose();
       update();
       if (!dialog.open) dialog.showModal();

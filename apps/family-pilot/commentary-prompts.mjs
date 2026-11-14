@@ -15,7 +15,7 @@ export const COMMENTARY_PROMPT = [
 export const CLIP_CAPTION_PROMPT = [
   'Write a short, cautious caption for a recorded football clip using only the supplied transcript excerpts derived from its decoded audio.',
   SOURCE_CAUTION,
-  'Describe only what the supplied sampled clip transcript supports. It may be from earlier in the match; do not present it as happening now. Do not add visual claims, score verification or invented names or events.',
+  'Describe only what the supplied sampled clip transcript supports. It may be from earlier in the match; do not present it as happening now. Write a complete standalone sentence identifying the clearest supported action and outcome where both are explicit. Preserve the source chronology, but do not infer that one action caused, belongs to, or was performed by the subject of another merely because they appear together. If the connection is unclear, describe only the independently supported action. Each excerpt carries its clip-relative sample range in milliseconds. Adjacent ranges are consecutive sampled audio, not proof that uncertain references or actions are related. If ranges have a gap, do not bridge it or suggest continuity. This is automatic speech recognition and may be wrong. The clip is a recording; do not imply it is happening now. Do not add visual claims, score verification or invented names or events.',
   QUOTED_SUPPORT,
   'If there is no useful evidence, return empty text and evidence.',
   JSON_SHAPE,

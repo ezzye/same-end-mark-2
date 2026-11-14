@@ -40,7 +40,7 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
     const work = async () => {
       const messages = [
         { role: 'system', content: (purpose === 'event-selection' ? EVENT_SELECTION_PROMPT : purpose === 'clip-caption' ? CLIP_CAPTION_PROMPT : COMMENTARY_PROMPT) },
-        { role: 'user', content: JSON.stringify(transcripts.map((segment, index) => purpose === 'event-selection' ? { index, text: segment.text } : { ref: String(index + 1), text: segment.text, ...(freshEntries ? { fresh: freshEntries.has(segment) } : {}) })) }
+        { role: 'user', content: JSON.stringify(transcripts.map((segment, index) => purpose === 'event-selection' ? { index, text: segment.text } : { ref: String(index + 1), text: segment.text, ...(purpose === 'clip-caption' ? { sampleStartMs: segment.sampleStartMs, sampleEndMs: segment.sampleEndMs } : {}), ...(freshEntries ? { fresh: freshEntries.has(segment) } : {}) })) }
       ];
       let response;
       try {

@@ -227,3 +227,13 @@ test('overlapping correction fences earlier in-flight claim and the correction s
   await clock.tick(60000);assert.equal(calls.length,2,'correction becomes eligible without any new arrival');body=JSON.parse(calls[1].options.body);assert.deepEqual(body.transcripts.map(t=>t.text),['Correction: it was a pass.']);const corrected=body.transcripts[0];calls[1].deferred.resolve(response({requestId:body.requestId,result:{text:'A correction describes a pass.',model:'deepseek-flash',evidence:[{id:corrected.id,revision:corrected.revision,quote:corrected.text}]}}));await flush();assert.equal(f.published.length,1);assert.equal(f.published[0].current,true);assert(f.statuses.some(s=>s.includes('older excerpts did not receive')));
  }finally{f.c.detach();f.q.detach()}
 }));
+
+for(const outcome of ['empty','failure'])test(`accepted context is cleared after ${outcome} before later work`,()=>withMocks(async({clock,calls})=>{
+ const f=await setup();try{
+  await f.emit('A player crosses.',0,4000);await clock.tick(30000);let body=JSON.parse(calls[0].options.body),first=body.transcripts[0];calls[0].deferred.resolve(response({requestId:body.requestId,result:{text:'A player crosses.',model:'deepseek-flash',evidence:[{id:first.id,revision:first.revision,quote:first.text}]}}));await flush();
+  await f.emit('An unclear passage.',5000,9000);await clock.tick(60000);body=JSON.parse(calls[1].options.body);
+  if(outcome==='empty')calls[1].deferred.resolve(response({requestId:body.requestId,result:{text:'',model:'deepseek-flash',evidence:[]}}));else calls[1].deferred.reject(Error('failed'));await flush();
+  if(outcome==='failure'){await clock.tick(60000);calls[2].deferred.reject(Error('failed again'));await flush()}
+  await f.emit('The ball is cleared.',10000,14000);await clock.tick(60000);body=JSON.parse(calls.at(-1).options.body);assert.deepEqual(body.transcripts.map(t=>t.text),['The ball is cleared.']);calls.at(-1).deferred.resolve(response({requestId:body.requestId,result:{text:'',model:'deepseek-flash',evidence:[]}}));await flush();
+ }finally{f.c.detach();f.q.detach()}
+}));

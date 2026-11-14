@@ -17,8 +17,12 @@ export function clipAudioRanges(durationMs:number, focus?:ClipAudioFocus) {
     const split=Math.min(startMs+10000,startMs+length);
     return split===startMs+length ? [{startMs,endMs:split}] : [{startMs,endMs:split},{startMs:split,endMs:startMs+length}];
   }
-  const first = {startMs:0, endMs:Math.min(durationMs,10000)};
-  return durationMs <= 10000 ? [first] : [first,{startMs:Math.max(10000,durationMs-10000),endMs:durationMs}];
+  // Keep a continuous central passage for automatic clips, rather than
+  // presenting disconnected opening and closing samples as one event.
+  const length=Math.min(durationMs,20000);
+  const startMs=Math.floor((durationMs-length)/2);
+  const split=Math.min(startMs+10000,startMs+length);
+  return split===startMs+length ? [{startMs,endMs:split}] : [{startMs,endMs:split},{startMs:split,endMs:startMs+length}];
 }
 
 /** Local, seeked AAC decode. No AudioContext/full-program PCM allocation or network URL. */
