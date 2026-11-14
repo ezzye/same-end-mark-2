@@ -20,23 +20,22 @@ export function makePublicAdmission({store,enabled=false,secret}){
    const day=new Date(now).toISOString().slice(0,10),dayEnd=Date.parse(day+'T00:00:00Z')+86400000;
    const digest=date=>createHmac('sha256',secret).update(date+'\0'+ip).digest('hex');
    const previousDay=new Date(Date.parse(day+'T00:00:00Z')-86400000).toISOString().slice(0,10);
-   const keys=[`PUBLIC_IP_WINDOW#${day}#${digest(day)}`,`PUBLIC_IP_WINDOW#${previousDay}#${digest(previousDay)}`,`PUBLIC_IP_DAY#${day}#${digest(day)}`,`PUBLIC_DAY#${day}`];
-   const [current,previous,ipDay,globalDay]=await Promise.all(keys.map(k=>store.get(k)));
+   const windowKey=date=>`PUBLIC_IP_WINDOW#${date}#${digest(date)}`;
+   const currentKey=windowKey(day),previousKey=windowKey(previousDay),globalKey=`PUBLIC_DAY#${day}`;
+   const [current,previous,globalDay]=await Promise.all([currentKey,previousKey,globalKey].map(k=>store.get(k)));
    const validWindow=item=>!item||Array.isArray(item.data?.times)&&item.data.times.length<=3&&item.data.times.every(t=>Number.isSafeInteger(t)&&t>=0&&t<=now);
    const validCount=item=>!item||Number.isSafeInteger(item.data?.count)&&item.data.count>=0;
-   if(!validWindow(current)||!validWindow(previous)||!validCount(ipDay)||!validCount(globalDay))return 'unavailable';
+   if(!validWindow(current)||!validWindow(previous)||!validCount(globalDay))return 'unavailable';
    const recent=item=>(item?.data.times||[]).filter(t=>t>now-600000);
    const currentTimes=recent(current),previousTimes=recent(previous);
    const times=[...currentTimes,...previousTimes].sort((a,b)=>a-b), limits=[];
    if(times.length>=3)limits.push({code:'address-window',retryAtMs:times[times.length-3]+600000});
-   if((ipDay?.data.count||0)>=10)limits.push({code:'address-day',retryAtMs:dayEnd});
    if((globalDay?.data.count||0)>=100)limits.push({code:'global-day',retryAtMs:dayEnd});
    if(limits.length)return {reasons:limits.map(x=>x.code),retryAtMs:Math.max(...limits.map(x=>x.retryAtMs))};
    const ops=[
-    {key:keys[0],expected:current?.version,data:{times:[...currentTimes,now]},expiresAtMs:dayEnd+600000},
-    {key:keys[1],expected:previous?.version,check:true},
-    {key:keys[2],expected:ipDay?.version,data:{count:(ipDay?.data.count||0)+1},expiresAtMs:dayEnd+86400000},
-    {key:keys[3],expected:globalDay?.version,data:{count:(globalDay?.data.count||0)+1},expiresAtMs:dayEnd+86400000}
+    {key:currentKey,expected:current?.version,data:{times:[...currentTimes,now]},expiresAtMs:dayEnd+600000},
+    {key:previousKey,expected:previous?.version,check:true},
+    {key:globalKey,expected:globalDay?.version,data:{count:(globalDay?.data.count||0)+1},expiresAtMs:dayEnd+86400000}
    ];
    return await store.transact([roomOp,...ops])?'created':'retry';
   }

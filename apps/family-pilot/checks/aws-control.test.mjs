@@ -1,3 +1,4 @@
+import {createHmac} from 'node:crypto';
 import test from 'node:test';import assert from 'node:assert/strict';import {makeAdapter} from '../infra/aws-control.mjs';
 const sourceKey='A'.repeat(43),origin='https://example.lambda-url.eu-west-2.on.aws',secret='S'.repeat(43);
 function fixture(options={}){let time=options.clock??Date.now(),hook,postHook;const db=new Map(),sent=[],disconnected=[];const store={async get(k){return structuredClone(db.get(k)||null)},async transact(ops){if(hook)await hook(ops);if(ops.some(o=>(db.get(o.key)?.version)!==o.expected))return false;for(const o of ops)if(o.check)continue;else if(o.remove)db.delete(o.key);else db.set(o.key,{version:(o.expected??0)+1,data:structuredClone(o.data)});return true}};const run=makeAdapter({store,secret,...options.adapter,signalUrl:'wss://example.execute-api.eu-west-2.amazonaws.com/pilot',post:async(id,data)=>{const value=JSON.parse(data);if(postHook)await postHook(id,value);sent.push([id,value])},disconnect:async id=>disconnected.push(id),readAsset:async()=>'<html></html>',now:()=>time});const http=async(path,body,extra={})=>run({rawPath:path,requestContext:{domainName:new URL(origin).host,http:{method:body?'POST':'GET',...(options.sourceIp?{sourceIp:options.sourceIp}:{})}},headers:{origin,...extra},...(body?{body:JSON.stringify(body)}:{})});const create=async()=>{const r=await http('/api/rooms',{sourceKey},{'x-create-key':secret});return JSON.parse(r.body)};const ticket=async(room,token)=>{const r=await http('/api/socket-ticket',{roomId:room.roomId,token,sourceKey,forwarding:true});return JSON.parse(r.body).ticket};const connect=async(id,t)=>run({requestContext:{routeKey:'$connect',connectionId:id},headers:{origin,'sec-websocket-protocol':`semk2, ${t}`}});const message=async(id,m)=>run({requestContext:{routeKey:'$default',connectionId:id},body:JSON.stringify(m)});const auth=(id,r,t)=>message(id,{type:'auth',roomId:r.roomId,token:t,sourceKey,forwarding:true});return {db,sent,disconnected,run,http,create,ticket,connect,message,auth,setHook:x=>hook=x,setPostHook:x=>postHook=x,advance:ms=>time+=ms,setTime:t=>time=t}}
@@ -126,12 +127,12 @@ test('public denial reports the actual rolling window reset and bounded request 
  const bad=JSON.parse((await call('unsafe request id')).body);assert.equal(bad.requestId,undefined);assert.equal(logs[1].requestId,undefined);
  f.setTime(start+600000);assert.equal((await call('req-next')).statusCode,201);
 });
-test('daily denial reports all limits from one decision and midnight reset',async()=>{
+test('overlapping burst and service-wide limits report the later retry time',async()=>{
  const start=Date.UTC(2026,10,4,12),logs=[],f=fixture({...publicOptions,clock:start,adapter:{...publicOptions.adapter,logAdmission:x=>logs.push(x)}});
- for(let i=0;i<10;i++){assert.equal((await f.http('/api/rooms',{sourceKey})).statusCode,201);f.advance(600000)}
+ for(let i=0;i<3;i++)assert.equal((await f.http('/api/rooms',{sourceKey})).statusCode,201);
  f.db.set('PUBLIC_DAY#2026-11-04',{version:1,data:{count:100}});
  const before=structuredClone([...f.db]),r=await f.http('/api/rooms',{sourceKey}),body=JSON.parse(r.body);
- assert.equal(r.statusCode,429);assert.deepEqual(body.reasons,['address-day','global-day']);assert.equal(body.code,'address-day');assert.equal(body.retryAt,'2026-11-05T00:00:00.000Z');assert.match(body.error,/2026-11-05T00:00:00\.000Z \(UTC\)/);assert.equal(r.headers['Retry-After'],String((Date.UTC(2026,10,5)-start-6000000)/1000));assert.deepEqual([...f.db],before);assert.deepEqual(logs[0].reasons,body.reasons);
+ assert.equal(r.statusCode,429);assert.deepEqual(body.reasons,['address-window','global-day']);assert.equal(body.code,'address-window');assert.equal(body.retryAt,'2026-11-05T00:00:00.000Z');assert.match(body.error,/2026-11-05T00:00:00\.000Z \(UTC\)/);assert.equal(r.headers['Retry-After'],String((Date.UTC(2026,10,5)-start)/1000));assert.deepEqual([...f.db],before);assert.deepEqual(logs[0].reasons,body.reasons);
 });
 test('public capacity and transaction contention have distinct untimed denials',async()=>{
  const logs=[],options={...publicOptions,clock:Date.UTC(2026,10,4,12),adapter:{...publicOptions.adapter,logAdmission:x=>logs.push(x)}},full=fixture(options);
@@ -171,10 +172,17 @@ test('public daily and global limits remain atomic despite different rooms and a
  assert.equal((await f.http('/api/rooms',{sourceKey},{'x-create-key':secret})).statusCode,201);
  f.advance(86400000);assert.equal((await f.http('/api/rooms',{sourceKey})).statusCode,201);
 });
-test('IP daily limit outlives ten-minute windows and expired room slots',async()=>{
- const f=fixture({...publicOptions,clock:Date.UTC(2026,10,4,12)});
- for(let i=0;i<10;i++){assert.equal((await f.http('/api/rooms',{sourceKey})).statusCode,201);f.advance(600000)}
- assert.equal((await f.http('/api/rooms',{sourceKey})).statusCode,429);
+test('a returning public host can start again after ten rooms without modifying legacy address-day records',async()=>{
+ const day='2026-11-04',f=fixture({...publicOptions,clock:Date.UTC(2026,10,4,6)});
+ const create=()=>f.http('/api/rooms',{sourceKey});
+ for(let i=0;i<10;i++){assert.equal((await create()).statusCode,201);f.advance(600000)}
+ assert(![...f.db.keys()].some(k=>k.startsWith('PUBLIC_IP_DAY#')));
+ // Model a host who already reached the old cap before the coordinator was updated.
+ const digest=createHmac('sha256',publicOptions.adapter.publicIdentitySecret).update(day+'\0'+publicOptions.sourceIp).digest('hex');
+ const legacyKey='PUBLIC_IP_DAY#'+day+'#'+digest,legacy={version:10,data:{count:10}};
+ f.db.set(legacyKey,structuredClone(legacy));
+ assert.equal((await create()).statusCode,201);assert.deepEqual(f.db.get(legacyKey),legacy);
+ assert.equal(f.db.get('PUBLIC_DAY#'+day).data.count,11);
 });
 
 test('global creation quota is shared across independent AWS source addresses',async()=>{
