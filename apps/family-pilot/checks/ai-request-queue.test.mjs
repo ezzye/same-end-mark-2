@@ -82,3 +82,6 @@ test('a shared public AI limit is reported for any purpose without affecting the
  const pending=go(q,'caption','clip-caption');calls[0].deferred.resolve(new Response(JSON.stringify({code:'COMMENTARY_PUBLIC_LIMIT'}),{status:429,headers:{'content-type':'application/json; charset=utf-8'}}));
  const outcome=await pending;assert.equal(outcome.ok,false);assert.equal(outcome.error.name,'CommentaryPublicLimitError');assert.match(outcome.error.message,/Video and chat can continue/);assert.equal(notices,1);q.detach();
 }));
+
+
+test('only bounded exact 429 room delays reach the retry queue',async()=>{const original=globalThis.fetch;try{for(const [body,expected] of [[{code:'COMMENTARY_LIMIT',retryAfterMs:30000},true],[{code:'COMMENTARY_LIMIT',retryAfterMs:60001},false],[{code:'COMMENTARY_LIMIT',retryAfterMs:0},false],[{code:'COMMENTARY_LIMIT',retryAfterMs:30000,detail:'private'},false]]){globalThis.fetch=async()=>new Response(JSON.stringify(body),{status:429,headers:{'content-type':'application/json'}});const result=await settled(boundedRequest('https://owned.example/',{},new AbortController().signal));assert.equal(result.error.name==='CommentaryRateLimitError',expected);if(expected)assert.equal(result.error.retryAfterMs,30000)}}finally{globalThis.fetch=original}});
