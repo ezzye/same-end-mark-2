@@ -101,6 +101,7 @@ export async function runSelectedSpeechExport({
         " · Speech recognition from sampled clip audio; may be wrong",
     ),
   );
+  const preparedAt = Date.now();
   const links = preparedCaption.match(/https?:\/\/\S+/gu) || [];
   assert.equal(links.length, 1);
   const link = new URL(links[0]),
@@ -191,4 +192,5 @@ export async function runSelectedSpeechExport({
     externalPost: false,
   };
   checks.realDownloadAndDeniedClipboardFallback = true;
+  return { link: links[0], preparedAt };
 }
