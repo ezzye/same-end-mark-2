@@ -1,4 +1,4 @@
-import {clipReadingExcerpt,completeRecognition,qualifiedClipSample,spansUnsampledAudio} from './clip-source-reading';
+import {clipReadingExcerpt,completeRecognition,qualifiedClipSample,supportsClipCaption} from './clip-source-reading';
 import type {ClipCard} from './clip-contract';
 import type {ClipCaptionEntry,ClipAudioPassages} from './clip-caption-room';
 import type {ClipAudioProof} from './clip-caption-contract';
@@ -36,7 +36,8 @@ export function chooseClipDescription(card:ClipCard|undefined,ai:ClipCaptionEntr
  }
  if(selected){
    const cited=selected.evidence.map(entry=>entry.transcript);
-   if(!spansUnsampledAudio(cited))return selected;
+   if(supportsClipCaption(selected.text,selected.evidence))return selected;
+   if(pair)return passageDescription(pair);
    const standalone=[...cited].sort((a,b)=>a.sampleStartMs-b.sampleStartMs).find(p=>completeRecognition(p.text));
    if(standalone)return boundClipCaption(card,recognitionDescription(standalone));
  }

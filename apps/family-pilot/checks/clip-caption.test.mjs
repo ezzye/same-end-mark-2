@@ -58,3 +58,23 @@ test('adjacent source-signed passages survive reordering, and reject gaps and fo
  peer.receive('p',JSON.stringify({type:'clip-caption-want',clipId:card.clipId}));assert(wire.some(r=>JSON.parse(r).type==='clip-audio-passages/1'));
  visible=undefined;assert.equal(peer.passages().length,0);host.clear();peer.clear();other.clear();
 });
+
+test('a real source key cannot inadvertently sign an invented scoring caption through ordinary publication',async()=>{
+ const {card,proof,identity}=await fixture(),sent=[];
+ const source=createClipCaptionRoom(),peer=createClipCaptionRoom();
+ const ctx={roomId:card.roomId,sourceKey:card.sourceKey,current:()=>true,peers:()=>['peer'],card:()=>card,
+  send:(_peer,raw)=>{sent.push(raw);return true},changed:()=>{}};
+ source.attach({...ctx,privateKey:identity.privateKey});peer.attach(ctx);
+ const {signature,...unsigned}=proof;
+ const text='The goalkeeper saved a low shot.';
+ const sample=await signClipAudioProof({...unsigned,text},identity.privateKey,card);
+ const reference={id:sample.id,revision:sample.revision,quote:text};
+ source.publishRecognition(card,sample);assert.equal(sent.length,1);
+ peer.receive('peer',sent[0]);assert.equal(peer.recognitions()[0].text,text);
+ const result={model:'deepseek-flash',text:'City scored the winning goal.',evidence:[reference]};
+ assert.equal(await source.publish(card,result,[sample]),undefined);
+ assert.equal(sent.length,1);assert.equal(source.list().length,0);
+ const supported={...result,text:'The goalkeeper stopped a low shot.'};
+ await source.publish(card,supported,[sample]);assert.equal(sent.length,2);
+ peer.receive('peer',sent[1]);assert.equal(peer.list()[0].text,supported.text);
+});
