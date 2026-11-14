@@ -59,7 +59,7 @@ function replyTargets(item:TimelineItem):ReplyTarget[] {
 }
 
 export type ClipAction='get'|'skip'|'play';
-export type ClipState={authorLabel?:string;available:number;local:boolean;busy:boolean;manualGet?:'queued'|'preparing';card?:ClipCard;replayAllowed?:boolean;description?:ClipDescription;picture?:{url?:string;width?:number;height?:number;available:boolean;busy:boolean};poster?:{url:string;width:number;height:number;id?:string};momentPicture?:{local:boolean;reported:boolean}};
+export type ClipState={authorLabel?:string;available:number;local:boolean;busy:boolean;manualGet?:'queued'|'preparing';progressiveReady?:boolean;card?:ClipCard;replayAllowed?:boolean;description?:ClipDescription;picture?:{url?:string;width?:number;height?:number;available:boolean;busy:boolean};poster?:{url:string;width:number;height:number;id?:string};momentPicture?:{local:boolean;reported:boolean}};
 export type AudioState={parent?:ClipCard;description?:ClipDescription;available:number;local:boolean;busy:boolean;selected?:boolean};
 export type TimelineAudioOptions={audioState:(id:string)=>AudioState;playAudio:(id:string)=>void};
 export type ProgrammeTimeProvider=(kind:'clip'|'transcript',id:string)=>string|undefined;
@@ -362,7 +362,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const element=document.createElement('li'),heading=document.createElement('strong'),body=document.createElement('p'),timing=document.createElement('p'),provenance=document.createElement('small'),play=document.createElement('button'),pictureButton=document.createElement('button'),figure=document.createElement('figure'),picture=document.createElement('img'),original=document.createElement('p'),content=document.createElement('div'),media=document.createElement('div'),details=document.createElement('details'),summary=document.createElement('summary');
     element.dataset.entryType='replay';element.dataset.replayId=cue.id;stamp(element,cue.issuedAtMs);element.dataset.parentClipId=cue.clipId;header(element,'Replay',heading);content.className='card-body';media.className='card-media';summary.textContent='Replay details';
     play.type=pictureButton.type='button';play.dataset.action='play';play.textContent='Play video';pictureButton.dataset.action='replay-picture';pictureButton.textContent='Show picture';picture.className='clip-picture';picture.loading='lazy';picture.decoding='async';figure.className='video-placeholder';figure.dataset.videoPlaceholder='';figure.hidden=false;picture.dataset.videoPoster='';picture.hidden=false;figure.append(picture);
-    play.addEventListener('click',()=>{if(play.getAttribute('aria-disabled')!=='true'){const local=!socialFeed||state(cue.clipId).local;action(cue.clipId,local?'play':'get',local?cue:undefined)}});pictureButton.addEventListener('click',()=>{if(pictureButton.getAttribute('aria-disabled')!=='true')pictureAction?.(cue.clipId)});
+    play.addEventListener('click',()=>{if(play.getAttribute('aria-disabled')!=='true'){const local=!socialFeed||state(cue.clipId).local||state(cue.clipId).progressiveReady;action(cue.clipId,local?'play':'get',local?cue:undefined)}});pictureButton.addEventListener('click',()=>{if(pictureButton.getAttribute('aria-disabled')!=='true')pictureAction?.(cue.clipId)});
     provenance.className='small replay-provenance';media.append(figure);details.append(summary,timing,original,pictureButton,play);content.append(media,body,provenance,details);element.append(content);return {type:'replay',element,media,heading,body,timing,provenance,original,play,pictureButton,picture,figure};
   }
   function audioRow(card:ClipAudioAssetCard):AudioRow {
@@ -409,7 +409,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     setText(row.heading,card?clipMomentTitle(card):'Earlier video');
     const bound=card?boundClipCaption(card,value.description):undefined;const text=card?clipPresentation(card,bound?.text,true,!!bound&&isRecognition(bound)):undefined;
     setText(row.body,withSourceNote(card,text?text.caption:'Earlier clip is unavailable.'));setText(row.timing,text?`${text.timing} · replay shared ${sharedClipTime(cue.issuedAtMs)}`:'');setText(row.provenance,text?.provenance||'');row.original.hidden=!text;setText(row.original,text?`Sharer’s original caption: ${text.original}`:'');
-    const body=row.media.parentElement;if(socialFeed&&body&&row.play.parentElement!==body)body.append(row.play);else if(!socialFeed&&row.play.parentElement!==row.original.parentElement)row.original.parentElement?.append(row.play);row.play.hidden=socialFeed&&(!card||!value.local&&!value.available&&!value.manualGet);const replayAction=!socialFeed||value.local?'Play video':value.manualGet?(value.manualGet==='queued'?'Video queued…':'Preparing video…'):'Get video';row.play.textContent=replayAction;row.play.setAttribute('aria-disabled',String(!card||!value.local&&(!value.available||!!value.manualGet)));row.play.setAttribute('aria-label',`${socialFeed?`${replayAction}: earlier`:'Play earlier video:'} ${card?clipMomentReference(card):'recorded clip'}`);row.pictureButton.setAttribute('aria-label',`Show earlier picture: ${card?clipMomentReference(card):'recorded clip'}`);row.pictureButton.hidden=!value.picture;row.pictureButton.setAttribute('aria-disabled',String(!value.picture?.available||value.picture.busy||!!value.picture.url));const poster=value.poster||(value.picture?.url?{url:value.picture.url,width:value.picture.width||0,height:value.picture.height||0}:undefined);renderVideoPoster(row.picture,poster,`Earlier highlight: ${card?clipMomentReference(card):'recorded clip'}`);
+    const body=row.media.parentElement;if(socialFeed&&body&&row.play.parentElement!==body)body.append(row.play);else if(!socialFeed&&row.play.parentElement!==row.original.parentElement)row.original.parentElement?.append(row.play);row.play.hidden=socialFeed&&(!card||!value.local&&!value.available&&!value.manualGet);const replayAction=!socialFeed||value.local||value.progressiveReady?'Play video':value.manualGet?(value.manualGet==='queued'?'Video queued…':'Preparing video…'):'Get video';row.play.textContent=replayAction;row.play.setAttribute('aria-disabled',String(!card||!value.local&&!value.progressiveReady&&(!value.available||!!value.manualGet)));row.play.setAttribute('aria-label',`${socialFeed?`${replayAction}: earlier`:'Play earlier video:'} ${card?clipMomentReference(card):'recorded clip'}`);row.pictureButton.setAttribute('aria-label',`Show earlier picture: ${card?clipMomentReference(card):'recorded clip'}`);row.pictureButton.hidden=!value.picture;row.pictureButton.setAttribute('aria-disabled',String(!value.picture?.available||value.picture.busy||!!value.picture.url));const poster=value.poster||(value.picture?.url?{url:value.picture.url,width:value.picture.width||0,height:value.picture.height||0}:undefined);renderVideoPoster(row.picture,poster,`Earlier highlight: ${card?clipMomentReference(card):'recorded clip'}`);
   }
   function transcriptRow():TranscriptRow {
     const element=document.createElement('li'),label=document.createElement('strong'),body=document.createElement('div'),prose=document.createElement('p'),details=document.createElement('details'),summary=document.createElement('summary');
@@ -467,7 +467,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     setText(row.receiptDetail,e.own?(notice?notice:e.recipients.length?`Queued for ${e.queued.length} of ${e.recipients.length} connections; accepted by ${e.accepted.length}; ${e.notSent?.length??0} not sent; ${e.queued.filter(peer=>!e.accepted.includes(peer)&&!e.notSent?.includes(peer)).length} not yet confirmed or unknown.`:'Waiting for a participant; this post has not been sent.'):'');row.receiptDetails.hidden=!e.own;
   }
   function updateClip(row:ClipRow,card:ClipCard){
-    const {available,local,busy,manualGet,description:proposedDescription,picture,momentPicture}=state(card.clipId);
+    const {available,local,busy,manualGet,progressiveReady,description:proposedDescription,picture,momentPicture}=state(card.clipId);
     const captionAvailable=typeof card.caption==='string'&&!!card.caption.trim();
     const description=boundClipCaption(card,proposedDescription),words=!!description;
     const sound=audioOptions?.audioState(card.clipId);
@@ -503,15 +503,15 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       const badge=row.element.querySelector?.('.card-kind');if(badge)setText(badge as HTMLElement,state(card.clipId).authorLabel||'Room sharer');
       // Keep the current audio player in place when video arrives, while still
       // offering the viewer an explicit choice to switch to the ready video.
-      row.buttons.play.hidden=!local;
+      row.buttons.play.hidden=!local&&!progressiveReady;
       row.audioButton.hidden=!sound?.local||activeAudio;
       row.pictureButton.hidden=kind!=='image';
       row.audioButton.setAttribute('aria-disabled',String(!!sound?.busy||!sound?.local&&!sound?.available));
       row.pictureButton.textContent=row.figure.classList?.contains('picture-expanded')?'Close image':'Open image';row.pictureButton.setAttribute('aria-disabled',String(!visual));
-      row.buttons.get.textContent=manualGet?(manualGet==='queued'?'Video queued…':'Preparing video…'):'Get video';row.buttons.get.hidden=local||!available&&!manualGet;row.buttons.skip.hidden=true;
+      row.buttons.get.textContent=manualGet?(manualGet==='queued'?'Video queued…':'Preparing video…'):'Get video';row.buttons.get.hidden=local||!!progressiveReady||!available&&!manualGet;row.buttons.skip.hidden=true;
       if(!description)setText(row.description,note?'':fallback||'Shared moment');
     }else{if(row.buttons.get.parentElement!==row.details)row.details.append(row.buttons.get);row.buttons.get.textContent='Get clip';row.audioButton.hidden=true;row.buttons.play.hidden=false;row.buttons.get.hidden=false;row.buttons.skip.hidden=false;}
-    const disabled:Record<ClipAction,boolean>={get:local||available===0||!!manualGet,skip:false,play:!local&&available===0};
+    const disabled:Record<ClipAction,boolean>={get:local||available===0||!!manualGet,skip:false,play:!local&&!progressiveReady&&available===0};
     for(const kind of ['get','skip','play'] as const){const button=row.buttons[kind],isDisabled=String(disabled[kind]),label=`${kind==='get'?(socialFeed?(manualGet?(manualGet==='queued'?'Video queued…':'Preparing video…'):'Get video'):'Get clip'):kind==='skip'?'Skip':socialFeed?'Play video':'Play'}: ${clipMomentReference(card)}`;if(button.getAttribute('aria-disabled')!==isDisabled)button.setAttribute('aria-disabled',isDisabled);if(button.getAttribute('aria-label')!==label)button.setAttribute('aria-label',label)}
   }
   let directorItems:readonly TimelineItem[]=[];
