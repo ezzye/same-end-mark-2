@@ -1,3 +1,5 @@
+import {runSavedAudioOutageCase,installAudioStartProbe} from './saved-audio-outage-case.mjs';
+import {randomBytes} from 'node:crypto';
 import {installObservedPreviewBlobs} from './observed-preview-blobs.mjs';
 import {readApplicationNotices} from '../dependency-notices.mjs';
 // Run ONLY from apps/family-pilot, after rebuilding dist/app.js from frozen source.
@@ -26,6 +28,7 @@ import {readBrowserRenditionCode,allowedRenditionCodeRequest} from './rendition-
 import {PAGE_ASSETS} from '../photo-assets.mjs';
 import {installSocialFeedObserver,observation,passiveCheckpoint,requirePost,playPost,openImage,decodedAudioEvidence,assertPlayAttribution,assertNoPlaySinceNavigation} from './social-feed-journey-observer.mjs';
 
+const savedAudioOutage = process.env.PILOT_SAVED_AUDIO_OUTAGE === '1';
 const signedTranscript = process.env.PILOT_SIGNED_TRANSCRIPT === '1';
 const oneMoment = process.env.PILOT_ONE_MOMENT === '1';
 const recovery = process.env.PILOT_SOCIAL_RECOVERY === '1';
@@ -33,7 +36,7 @@ const durableViewing = process.env.PILOT_DURABLE_VIEWING === '1';
 const feedReplies = process.env.PILOT_FEED_REPLIES === '1';
 const selectedExport = process.env.PILOT_SELECTED_EXPORT === '1';
 const publicLanding = process.env.PILOT_PUBLIC_ROOM_LANDING === '1';
-assert([signedTranscript,oneMoment,recovery,durableViewing,publicLanding,feedReplies,selectedExport].filter(Boolean).length<=1,'choose one case');
+assert([savedAudioOutage,signedTranscript,oneMoment,recovery,durableViewing,publicLanding,feedReplies,selectedExport].filter(Boolean).length<=1,'choose one case');
 let declaredPublicLandingUrl;
 const {PILOT_BROWSER:chrome,PILOT_VERSION:version,PILOT_REPORT:report,PILOT_FFMPEG:ffmpeg,PILOT_FFPROBE:ffprobe}=process.env;
 assert(chrome?.startsWith('/')&&/^\d+(?:\.\d+){3}$/.test(version||'')&&report?.startsWith('/')&&resolve(report)===report&&ffmpeg?.startsWith('/')&&ffprobe?.startsWith('/'),'absolute browser, report, ffmpeg, ffprobe and exact version required');
@@ -46,6 +49,7 @@ const screenshotPaths=Object.fromEntries(['text','image','audio','video','draft'
 for(const p of [...fixturePaths,...Object.values(screenshotPaths)])assert.equal(await lstat(p).catch(e=>e.code==='ENOENT'?null:Promise.reject(e)),null,'fixture path already exists');
 const profile={durationSeconds:30,video:'ffmpeg testsrc2 320x180 15fps, H.264 and 440Hz AAC',audio:'440Hz AAC audio-only',image:'JPEG extracted from source at 2 seconds',stagedPosts:5,network:'one Mac, loopback only, two contexts',elapsedLimitMs:recovery?300000:360000,storage:'application temporary storage default',audibility:'native decoded bytes; no human hearing claim',representations:'real signed parent, audio and still; receiver video preparation and host supplementary generation disabled only for deterministic staging; default finite capture generation restored in separate case'};
 const result={schema:recovery?'same-end-social-feed-recovery/1':'same-end-social-feed-two-peer/1',profile,passed:false,checks:{},evidence:{},diagnostics:[],failure:null,cleanup:null,limits:['one publisher only; two authorised simultaneous sharers not tested','no physical device, separate network, WAN, TURN or full-event claim','generated fixture captions supplied by test; ASR, AI and actual football editorial quality not assessed','same-context close/rejoin does not establish durable partial transfer or general draft persistence','no deterministic held in-flight completion or preemption negative','mixed-format default automatic preparation is not separately qualified']};
+if(savedAudioOutage){result.schema='same-end-saved-audio-outage/1';result.profile.stagedPosts=1;result.profile.representations='One source-signed AAC post received before local coordinator loss';}
 if(signedTranscript){result.schema='same-end-signed-transcript-peer/1';result.profile.stagedPosts=2;result.profile.representations='Two generated source-signed clips and a controlled source-signed transcript and positions, delivered via local peer link';result.limits.push('controlled text and fixture positions are not ASR or semantic editorial evidence');}
 if(oneMoment){result.schema='same-end-one-moment-trial/1';result.profile.stagedPosts=1;result.profile.representations='One signed parent and peer-delivered image, audio and video, staged with automatic video preparation disabled';}
 if(publicLanding)result.limits.push('later reopen tests use the original private host invitation; persistence of the approved requester invitation is not tested');
@@ -122,7 +126,7 @@ async function resume(page,kind,id){
 try{
  stage='freeze-inputs';
  const renditionCode=await readBrowserRenditionCode();
- paths=[...new Set([...(await Promise.all(['src','dist','infra','assets','node_modules'].map(walk))).flat(),...(await readdir('.')).filter(x=>/\.(mjs|mts|json)$/.test(x)).map(x=>resolve(x)),...OWNED_RESOURCE_INPUTS.map(x=>resolve(x)),...renditionCode.inputPaths.map(x=>resolve(x)),resolve('index.html'),resolve('checks/social-feed-browser.mjs'),resolve('checks/social-feed-journey-observer.mjs'),resolve('checks/social-feed-recovery-case.mjs'),resolve('checks/social-feed-coordinator-fixture.mjs'),resolve('checks/durable-viewing-case.mjs'),resolve('checks/feed-replies-case.mjs'),resolve('checks/selected-export-case.mjs'),resolve('checks/one-moment-case.mjs'),resolve('checks/signed-transcript-peer-case.mjs'),resolve('checks/public-room-landing-case.mjs'),resolve('checks/clip-resume-wire-observer.mjs'),resolve('checks/rendition-browser-assets.mjs'),await realpath(chrome),await realpath(ffmpeg),await realpath(ffprobe),await realpath(process.execPath)])].sort();
+ paths=[...new Set([...(await Promise.all(['src','dist','infra','assets','node_modules'].map(walk))).flat(),...(await readdir('.')).filter(x=>/\.(mjs|mts|json)$/.test(x)).map(x=>resolve(x)),...OWNED_RESOURCE_INPUTS.map(x=>resolve(x)),...renditionCode.inputPaths.map(x=>resolve(x)),resolve('index.html'),resolve('checks/social-feed-browser.mjs'),resolve('checks/saved-audio-outage-case.mjs'),resolve('checks/saved-audio-outage-case.test.mjs'),resolve('checks/social-feed-journey-observer.mjs'),resolve('checks/social-feed-recovery-case.mjs'),resolve('checks/social-feed-coordinator-fixture.mjs'),resolve('checks/durable-viewing-case.mjs'),resolve('checks/feed-replies-case.mjs'),resolve('checks/selected-export-case.mjs'),resolve('checks/one-moment-case.mjs'),resolve('checks/signed-transcript-peer-case.mjs'),resolve('checks/public-room-landing-case.mjs'),resolve('checks/clip-resume-wire-observer.mjs'),resolve('checks/rendition-browser-assets.mjs'),await realpath(chrome),await realpath(ffmpeg),await realpath(ffprobe),await realpath(process.execPath)])].sort();
  inputsBefore=await bounded(inputs(),30000);result.inputCount=paths.length;
  const notices = await readApplicationNotices();
  const rebuilt=await build({entryPoints:['src/app.ts'],bundle:true,platform:'browser',format:'iife',write:false,target:['chrome120','safari17'],sourcemap:false,banner:{js:notices.join('\n')}});
@@ -133,6 +137,7 @@ try{
  await bounded(run(ffmpeg,['-hide_banner','-loglevel','error','-f','lavfi','-i','sine=frequency=440:sample_rate=48000','-t','30','-c:a','aac','-b:a','64k','-movflags','+faststart','-n',audio],{timeout:45000,maxBuffer:1024*1024}),50000);
  await bounded(run(ffmpeg,['-hide_banner','-loglevel','error','-ss','2','-i',movie,'-frames:v','1','-q:v','4','-n',image],{timeout:30000,maxBuffer:1024*1024}),35000);
  const [movieBytes,audioBytes,imageBytes]=await Promise.all(fixturePaths.map(p=>readFile(p)));
+ if(savedAudioOutage){const analysis=await bounded(run(ffmpeg,['-hide_banner','-i',audio,'-af','volumedetect','-f','null','-'],{timeout:15000,maxBuffer:1024*1024}),20000);const m=analysis.stderr.match(/mean_volume:\s*(-?[\d.]+) dB/);assert(m&&Number(m[1]) > -60,'fixture must decode to non-silent audio');result.evidence.offlineAudioAnalysis={meanDb:Number(m[1]),method:'ffmpeg volumedetect of generated AAC fixture',humanListening:false};}
  const probe=async p=>JSON.parse((await run(ffprobe,['-v','error','-show_entries','stream=codec_name,codec_type,width,height,sample_rate,channels:format=duration','-of','json',p],{timeout:10000,maxBuffer:1024*1024})).stdout);
  const [videoInfo,audioInfo,imageInfo]=await Promise.all(fixturePaths.map(probe));
  assert(videoInfo.streams.some(s=>s.codec_type==='video'&&s.codec_name==='h264'&&s.width===320&&s.height===180)&&videoInfo.streams.some(s=>s.codec_type==='audio'&&s.codec_name==='aac'),'source H.264 and AAC required');
@@ -176,7 +181,10 @@ window.__socialDiskProof=async parent=>{
  let coordinator=makeFixtureCoordinatorSource(original).replaceAll('import.meta.url',JSON.stringify(pathToFileURL(resolve('server.mjs')).href));
  coordinator=coordinator.replace(/(from\s*['"])(\.\/[^'"]+)(['"])/g,(_m,a,p,b)=>a+pathToFileURL(resolve(p)).href+b).replace("from 'ws'","from '"+import.meta.resolve('ws')+"'");
  const coordinatorPath=report+'.coordinator.mjs';await writeFile(coordinatorPath,coordinator,{flag:'wx',mode:0o600});coordinatorFixture=coordinatorPath;
- const {createControlServer}=await import(pathToFileURL(coordinatorFixture).href);server=createControlServer({testMode:true,maxPeers:8,iceServers:[],commentaryGenerate:async()=>{throw Error('provider disabled')}});
+ const {createControlServer}=await import(pathToFileURL(coordinatorFixture).href);
+ const stateFile=report+'.state.json', coordinatorSecret=randomBytes(32).toString('base64url');
+ const coordinatorOptions={testMode:true,maxPeers:8,iceServers:[],commentaryGenerate:async()=>{throw Error('provider disabled')},...(savedAudioOutage?{stateFile,createSecret:coordinatorSecret}:{})};
+ server=createControlServer(coordinatorOptions);
  await bounded(new Promise((ok,no)=>{server.server.once('error',no);server.server.listen(0,'127.0.0.1',ok)}));const base=`http://127.0.0.1:${server.server.address().port}/`;
  result.evidence.coordinator={kind:'local test coordinator with AWS-shaped room id and deterministic test peer order',sourceSha256:hash(original)};
  stage='launch';owned=await launchResourceBrowser({executablePath:chrome,version,label:'social-feed-two-peer',autoplayPolicy:'document-user-activation-required',args:['--allow-loopback-in-peer-connection','--disable-features=WebRtcHideLocalIpsWithMdns','--auto-select-tab-capture-source-by-title=Same End R72 generated canvas and tone']});
@@ -184,7 +192,7 @@ window.__socialDiskProof=async parent=>{
  async function context(isViewer){
   const c=await owned.browser.newContext(isViewer?{viewport:{width:390,height:844},isMobile:true,hasTouch:true}:{viewport:{width:1280,height:900}});contexts.push(c);
   if(recovery&&!isViewer)await c.addInitScript(installRecoveryOutage);
-  if(isViewer){await installSocialFeedObserver(c);await c.addInitScript(installObservedPreviewBlobs);await c.addInitScript({content:inspectorScript});await c.addInitScript(()=>{
+  if(isViewer){await installSocialFeedObserver(c);if(savedAudioOutage)await c.addInitScript(installAudioStartProbe);await c.addInitScript(installObservedPreviewBlobs);await c.addInitScript({content:inspectorScript});await c.addInitScript(()=>{
    const wire=window.__socialWire={cards:[],requests:[],sockets:[],overflow:false};
    const add=(a,x)=>{if(a.length<512)a.push(x);else wire.overflow=true};
    const pc=RTCPeerConnection,send=RTCDataChannel.prototype.send;
@@ -231,7 +239,13 @@ window.__socialDiskProof=async parent=>{
   await passiveCheckpoint(viewer,'public room chat screenshot',()=>screenshot(viewer,'chat'),200);
  }
 
- if(recovery){
+ if(savedAudioOutage){
+  stage='saved-audio-outage';
+  const port=server.server.address().port;
+  await runSavedAudioOutageCase({host,viewer,base,inputObjects,audioBytes,actualPost,asset,requirePost,inspectPlayingBlob,pause,ready,wait,hash,result,
+   stopCoordinator:async()=>{await bounded(server.close(),10000);server=undefined},
+   restartCoordinator:async()=>{server=createControlServer(coordinatorOptions);await bounded(new Promise((ok,no)=>{server.server.once('error',no);server.server.listen(port,'127.0.0.1',ok)}),10000)} });
+ }else if(recovery){
   stage='durable-recovery';
   viewer=await runSocialFeedRecovery({host,hostContext:hc.c,viewerContext:vc.c,viewer,invite,base,inputObjects,actualPost,prepareVideo,ready,wait,observePage:p=>{pages.push(p);observeRequests(p,base,renditionCode)},setViewer:p=>{viewer=p},hash,sourcePlayable,inspectPlayingBlob,screenshot,result});
  }else if(signedTranscript){
@@ -362,11 +376,11 @@ finally{
  const closed=await Promise.allSettled(contexts.map(c=>cleanupBounded(c.close(),12000)));const contextsClosed=closed.every(x=>x.status==='fulfilled');
  let browserCleanup=null;if(owned)try{browserCleanup=await cleanupBounded(owned.close(),60000)}catch{}
  let serverClosed=!server;if(server)try{await cleanupBounded(new Promise((ok,no)=>server.server.close(e=>e?no(e):ok())),10000);serverClosed=true}catch{}
- let temporaryRemoved=true;for(const p of [...fixturePaths,...(coordinatorFixture?[coordinatorFixture]:[])])try{await unlink(p)}catch(e){if(e.code!=='ENOENT')temporaryRemoved=false}
+ let temporaryRemoved=true;for(const p of [...fixturePaths,...(coordinatorFixture?[coordinatorFixture]:[]),...(savedAudioOutage?[report+'.state.json']:[])])try{await unlink(p)}catch(e){if(e.code!=='ENOENT')temporaryRemoved=false}
  let unchanged=false;try{if(inputsBefore){inputsAfter=await cleanupBounded(inputs(),30000);unchanged=JSON.stringify(inputsBefore)===JSON.stringify(inputsAfter)}}catch{}
  result.cleanup={contextsClosed,browserPassed:browserCleanup?.passed===true,serverClosed,temporaryRemoved,resourceSidecar:browserCleanup?.resources?.passed===true};
  result.inputs={before:inputsBefore??null,after:inputsAfter??null,unchanged};result.durationMs=Date.now()-begin;
- const required=signedTranscript?['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','signedTranscriptBinding','signedTranscriptMismatch','signedTranscriptAmbiguity','signedTranscriptRestored','signedTranscriptPresentation','signedTranscriptFocusedCorrection']:oneMoment?['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','oneMomentJourney']:selectedExport?['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','exportRequiresSourcePermission','verifiedSelectedDownloadAndCaption','nativeFileHandoffAndCancel','audioAndImageExactExport','representationSpecificGrants','representationExpiry','displayedFormatDefaults','revocationBlocksPreparedExport','ownTextOnlyExport','exportPreservesPlayback','exportPreviewExplicitOnly','exportRoomUnlisted']:feedReplies?['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','peerRepliesBeforePlay','replyDraftAndPlaybackPreserved','unavailableParentReplyVisible','evictedReplyDraftPreservesFocus']:durableViewing?['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','durableViewingCloseReopen']:recovery?['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','durableContextWithoutHolder','durablePartialReusedAcrossPageClose','returningHolderRepairsSamePostSilently','recoveredPostExplicitPlayback']:['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','textFallbackAndNoArrivalPlay','imageWithTextOpenAndNoAutoplay','audioWithTextAndNoArrivalPlay','trustedAudioWithValidatedAacAndNativeDecode','audioPauseMuteAndResume','upgradePreservesSelectedAudio','draftAnchorAndNewPostsControl','loadedImageRetained','videoWithTextAndNoPreparationPlay','trustedVideoWithSignedManifestNativeFramesAndAac','videoPauseMuteAndResume','localVideoContinuesDuringOutageWithoutPlay','switchAndPerPostPosition','noPlayAtPostEnd','defaultRejoinNoAutoplay','automaticCapturedPostDeliveredOverP2P','replayArrivalNoPlay','scrollNoPlay','reconnectNoPlay','reopenNoPlay'];
+ const required=savedAudioOutage?['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','savedAudioOutage']:signedTranscript?['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','signedTranscriptBinding','signedTranscriptMismatch','signedTranscriptAmbiguity','signedTranscriptRestored','signedTranscriptPresentation','signedTranscriptFocusedCorrection']:oneMoment?['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','oneMomentJourney']:selectedExport?['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','exportRequiresSourcePermission','verifiedSelectedDownloadAndCaption','nativeFileHandoffAndCancel','audioAndImageExactExport','representationSpecificGrants','representationExpiry','displayedFormatDefaults','revocationBlocksPreparedExport','ownTextOnlyExport','exportPreservesPlayback','exportPreviewExplicitOnly','exportRoomUnlisted']:feedReplies?['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','peerRepliesBeforePlay','replyDraftAndPlaybackPreserved','unavailableParentReplyVisible','evictedReplyDraftPreservesFocus']:durableViewing?['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','durableViewingCloseReopen']:recovery?['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','durableContextWithoutHolder','durablePartialReusedAcrossPageClose','returningHolderRepairsSamePostSilently','recoveredPostExplicitPlayback']:['servedBundleMatchesSource','joinNoAutoplay','normalRoomWithTwoPeers','textFallbackAndNoArrivalPlay','imageWithTextOpenAndNoAutoplay','audioWithTextAndNoArrivalPlay','trustedAudioWithValidatedAacAndNativeDecode','audioPauseMuteAndResume','upgradePreservesSelectedAudio','draftAnchorAndNewPostsControl','loadedImageRetained','videoWithTextAndNoPreparationPlay','trustedVideoWithSignedManifestNativeFramesAndAac','videoPauseMuteAndResume','localVideoContinuesDuringOutageWithoutPlay','switchAndPerPostPosition','noPlayAtPostEnd','defaultRejoinNoAutoplay','automaticCapturedPostDeliveredOverP2P','replayArrivalNoPlay','scrollNoPlay','reconnectNoPlay','reopenNoPlay'];
  if(publicLanding)required.push('publicRoomLanding','publicRoomCopyHandoff','publicRoomTwoWayChatNoAutoplay','compactResponsiveLayout');
  result.passed=!result.failure&&!expired&&required.every(k=>result.checks[k]===true)&&result.diagnostics.length===0&&Object.values(result.cleanup).every(Boolean)&&unchanged;
  await writeFile(report,JSON.stringify(result,null,2)+'\n',{flag:'wx',mode:0o600});
