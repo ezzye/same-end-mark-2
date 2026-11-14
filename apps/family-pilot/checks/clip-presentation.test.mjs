@@ -61,3 +61,11 @@ test('signed dated source notes preserve exact text and partial context',async()
  assert.equal(clipSourceNote({caption:'Source: a manually supplied caption'}),undefined);
  assert.throws(()=>sourceNoteCaption('x'.repeat(72),'Recorded moment · 2026-11-14T09:00:15Z'));
 });
+
+test('source note captions use neutral titles and readable original details',()=>{
+ const card={caption:'2026-11-14T09:00Z · partial · possible · Source: Archive replay.',issuedAtMs:1000};
+ assert.equal(clipMomentTitle(card),`Possible moment · first shared ${sharedClipTime(1000)}`);
+ assert.equal(clipMomentReference(card),clipMomentTitle(card));
+ assert.equal(clipPresentation(card).original,'Archive replay.');
+ assert.equal(clipPresentation(card).caption,'Archive replay.');
+});

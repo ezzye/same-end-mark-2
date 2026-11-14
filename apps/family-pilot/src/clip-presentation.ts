@@ -32,13 +32,13 @@ type ClipMoment=Pick<ClipCard,'caption'|'issuedAtMs'>;
 
 /** A shared reference across media cards, not a capture time or match clock. */
 export function clipMomentTitle(card:ClipMoment){
- const info=recordedCaptionInfo(card.caption);
+ const info=recordedCaptionInfo(card.caption)||sourceNoteInfo(card.caption);
  return info?`${info.possible?'Possible moment':'Screen clip'} · first shared ${sharedClipTime(card.issuedAtMs)}`:card.caption;
 }
 
 /** Manual captions stay literal in headings; controls also identify their clip. */
 export function clipMomentReference(card:ClipMoment){
- return recordedCaptionInfo(card.caption)?clipMomentTitle(card):`${card.caption} · first shared ${sharedClipTime(card.issuedAtMs)}`;
+ return (recordedCaptionInfo(card.caption)||sourceNoteInfo(card.caption))?clipMomentTitle(card):`${card.caption} · first shared ${sharedClipTime(card.issuedAtMs)}`;
 }
 
 /** Keep context loss visible even when a later AI description adds useful words. */
@@ -54,6 +54,6 @@ export function clipPresentation(card:ClipCard,description?:string,replay=false,
   caption:description||displayClipCaption(card.caption),
   timing:`First shared ${sharedClipTime(card.issuedAtMs)} · times supplied by the sharer${suffix}`,
   provenance:(description?(recognition?'Speech recognition from sampled clip audio · may be wrong; does not verify the picture.':'AI description of sampled clip audio · may be wrong; does not verify the picture.'):'Caption supplied by the sharer.')+suffix,
-  original:card.caption,
+  original:clipSourceNote(card) ?? card.caption,
  };
 }
