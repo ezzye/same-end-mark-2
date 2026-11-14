@@ -943,7 +943,10 @@ const clipCaptionController=createClipCaptionController();
 const audioController=createClipAudioAssetController();
 const clipStillController=createClipStillController();
 const clipDescriptions=new Map<string,ClipCaptionEntry>();
-function captionFor(card:ClipCard|undefined){return card?boundClipCaption(card,clipDescriptions.get(cardCaptionKey(card))):undefined}
+function captionFor(card:ClipCard|undefined){
+ if(!card?.manifest)return undefined;
+ return boundClipCaption(card,clipDescriptions.get(cardCaptionKey(card)));
+}
 const pendingSpeechCaptions=new Map<string,{source:TranscriptSource;focus?:ClipFocus}>();
 const clipReader=createClipEnrichmentReader((id,signal)=>clips.audioInput(id,signal),id=>clips.list().find(c=>c.clipId===id)?.signature);
 const renditionController=createClipRenditionController();
