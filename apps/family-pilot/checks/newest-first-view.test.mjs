@@ -6,12 +6,13 @@ const {createTimelineView,configureRoomControls}=await import('data:text/javascr
 
 // Layout arithmetic is deterministic fixture geometry, not native browser output.
 function fixture({nested=false,wrapReserve=false,persistentComposer}={}){
- let y=0,reflow=0,selected,reader,scrollCalls=0;const events=new Map(),all=[];
+ let y=0,reflow=0,selected,reader,scrollCalls=0,actions=0;const events=new Map(),all=[];
  const view={innerWidth:persistentComposer==='top'?390:1000,innerHeight:700,get scrollY(){return y},scrollBy(options,delta){y+=typeof options==='object'?(options.top??0):(delta??0);scrollCalls++},getComputedStyle(node){return {overflowY:node===timeline&&nested?'auto':'visible',display:node.hidden?'none':'block',visibility:'visible',opacity:'1',position:node===composer&&persistentComposer?'sticky':'static',top:persistentComposer==='side'?'40px':'0px'}},addEventListener(k,fn){const list=events.get(k)||[];list.push(fn);events.set(k,list)}};
  const doc={defaultView:view,activeElement:null,fullscreenElement:null,createElement:t=>new Element(t),getElementById:id=>all.find(n=>n.id===id)||null,querySelector:q=>q==='#room-feed .composer'?composer:null,elementFromPoint:()=>reader||null};
  class Element{
   constructor(tag='div'){this.tag=tag;this.children=[];this.parentElement=null;this.dataset={};this.attributes={};this.textContent='';this.hidden=false;this.scrollTop=0;this.clientHeight=400;this.listeners=new Map();this.ownerDocument=doc;this.moves=0;this.style={setProperty(){},removeProperty(){}};const classes=new Set();this.classList={add:(...v)=>v.forEach(c=>classes.add(c)),remove:(...v)=>v.forEach(c=>classes.delete(c)),contains:c=>classes.has(c),toggle:(c,on)=>{if(on)classes.add(c);else classes.delete(c)}};all.push(this)}
   append(...nodes){for(const node of nodes){if(node.parentElement)node.moves++;node.remove();node.parentElement=this;this.children.push(node)}}
+  replaceChildren(...nodes){for(const node of [...this.children])node.remove();this.append(...nodes)}
   insertBefore(node,next){if(node.parentElement)node.moves++;node.remove();const at=this.children.indexOf(next);node.parentElement=this;this.children.splice(at<0?this.children.length:at,0,node)}
   remove(){if(this.parentElement){const p=this.parentElement;this.parentElement=null;p.children.splice(p.children.indexOf(this),1)}}
   get firstElementChild(){return this.children[0]}get lastElementChild(){return this.children.at(-1)}get scrollHeight(){return this===timeline?this.children.length*180:400}
@@ -26,9 +27,9 @@ function fixture({nested=false,wrapReserve=false,persistentComposer}={}){
  }
  const body=new Element(),panel=new Element(),feed=new Element(),timeline=new Element('ol'),composer=new Element(),input=new Element('input'),latest=new Element('button'),announcement=new Element();doc.body=body;doc.documentElement=body;panel.id='session-panel';feed.id='room-feed';timeline.id='room-timeline';if(nested)timeline.clientHeight=100;composer.className='composer';if(persistentComposer)composer.id='room-composer';latest.id='timeline-latest';body.append(panel);panel.append(feed);if(persistentComposer)feed.append(composer,timeline,latest,announcement);else feed.append(timeline,latest,composer,announcement);composer.append(input);
  globalThis.document=doc;
- const api=createTimelineView(timeline,announcement,latest,()=>({local:true,available:1,busy:false}),()=>{});
+ const api=createTimelineView(timeline,announcement,latest,()=>({local:true,available:1,busy:false}),()=>{actions++});
  const emit=(type,event={})=>{for(const listener of events.get(type)||[])listener({target:timeline,...event})};
- return {api,doc,panel,timeline,input,latest,Element,emit,get y(){return y},set y(v){y=v},set reflow(v){reflow=v},get calls(){return scrollCalls},set reader(v){reader=v},set player(v){selected=v}};
+ return {api,doc,panel,timeline,input,latest,Element,emit,get y(){return y},set y(v){y=v},set reflow(v){reflow=v},get calls(){return scrollCalls},get actions(){return actions},set reader(v){reader=v},set player(v){selected=v}};
 }
 const message=id=>({key:'text:'+id,type:'text',value:{id,name:'Fan',text:'Message '+id,role:'viewer',own:false,recipients:[],queued:[],accepted:[]}});
 const clip={key:'clip:one',type:'clip',value:{clipId:'one',caption:'Shared clip',durationMs:10000,totalBytes:1024,issuedAtMs:1000}};
@@ -242,4 +243,15 @@ test('social clip retains routine status in details while keeping known context 
  assert(details.children.some(node=>node.textContent.includes('Shared ')&&node.textContent.includes('Arrived ')));assert(details.children.some(node=>node.textContent.includes('Copy on this device')));
  assert.equal(header.children.find(node=>node.className==='card-time').textContent,'');assert.equal(body.children[0].textContent,manual.value.caption);assert.equal(body.children[1],api.mediaTarget({clipId:'one'}));
  api.setProgrammeTime(()=>'Clip ends ≈ 2m behind latest received sound');api.render([manual]);assert.equal(f.timeline.firstElementChild,row);assert.equal(programme.parentElement,header);assert.match(programme.textContent,/2m behind/);
+});
+
+
+test('linked correction moves into clip details without changing draft or selected video',()=>{
+ const f=fixture({persistentComposer:'top'}),pending=new f.Element('details'),pendingContent=new f.Element('div');pending.id='transcript-pending';pendingContent.id='transcript-pending-content';pending.append(pendingContent);f.timeline.parentElement.append(pending);const card={...clip,value:{...clip.value,roomId:'room',sourceKey:'source',signature:'clip-signature',manifest:{sha256:'hash'}}};
+ const entry={id:'fragment',roomId:'room',sourceKey:'source',signature:'entry-signature',revision:0,text:'Correction to the earlier description, it was a pass, not a',startMs:1200,endMs:2000};
+ const part={key:'transcript:fragment',type:'transcript',value:{members:[entry]}},complete={key:'transcript:complete',type:'transcript',value:{members:[{...entry,id:'complete',text:'The defender clears the ball.',signature:'complete-signature'}]}};
+ const pos=(kind,id)=>kind==='clip'?{roomId:'room',sourceKey:'source',subject:{kind,id,signature:'clip-signature'},recordingId:'r',startMs:0,endMs:5000,uncertaintyMs:0}:{roomId:'room',sourceKey:'source',subject:{kind,id,signature:id==='fragment'?'entry-signature':'complete-signature'},recordingId:'r',startMs:1200,endMs:2000,uncertaintyMs:0};
+ f.api.setSocialFeed(true);f.api.setFragmentPosition(pos);f.api.render([card,complete]);const target=f.api.mediaTarget({clipId:'one'}),video=new f.Element('video');video.id='clip-player';video.currentSrc='blob:clip';video.currentTime=12;video.paused=false;target.append(video);f.player=video;f.input.value='Unsent draft';f.doc.activeElement=f.input;f.emit('focusin',{target:f.input});f.emit('input',{target:f.input});const y=f.input.getBoundingClientRect().top;
+ f.api.render([card,complete,part]);const nodes=n=>[n,...n.children.flatMap(nodes)],all=nodes(f.timeline),fragment=all.find(n=>n.dataset.transcriptFragments!==undefined);assert(fragment);assert(all.some(n=>n.textContent===entry.text));assert.equal(all.filter(n=>n.dataset.entryType==='transcript').length,1);assert.equal(f.input.value,'Unsent draft');assert.equal(f.input.getBoundingClientRect().top,y);assert.equal(video.currentSrc,'blob:clip');assert.equal(video.currentTime,12);assert.equal(video.paused,false);assert.equal(video.parentElement,target);assert.equal(f.actions,0);assert.equal(pending.hidden,true);
+ f.api.setFragmentPosition((kind,id)=>kind==='transcript'?{...pos(kind,id),subject:{kind,id,signature:'stale'}}:pos(kind,id));f.api.render([card,complete,part]);assert.equal(pending.hidden,false);assert(pendingContent.children.some(x=>x.children.some(y=>y.textContent===entry.text)));assert.equal(fragment.children.length,0);
 });

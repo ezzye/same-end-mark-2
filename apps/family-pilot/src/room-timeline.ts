@@ -3,7 +3,7 @@ import type {MatchUpdate} from './match-contract';
 import type {CommentaryEntry} from './commentary-room';
 import type {FeedEntry} from './room-feed';
 import type {TranscriptEntry} from './transcript-room';
-import {canAppendTranscript,completeTextEnd,passageComplete,unresolvedEditorialLead,type TranscriptPassage} from './transcript-passage';
+import {canAppendTranscript,completeTextEnd,passageComplete,unresolvedEditorialLead,correctionLead,type TranscriptPassage} from './transcript-passage';
 import type {ClipCard} from './clip-contract';
 import type {ClipReplay} from './clip-replay-contract';
 import {stillId,type ClipStillCard} from './clip-still-contract';
@@ -99,7 +99,7 @@ export function createRoomTimeline() {
       const last=[...entries.values()].at(-1), prior=priorKey?entries.get(priorKey):undefined;
       const incomplete=prior?.type==='transcript'&&!passageComplete(prior.value);
       const editorialLead=prior?.type==='transcript'&&unresolvedEditorialLead(prior.value.members.map(t=>t.text).join(' '));
-      const newEditorialLead=unresolvedEditorialLead(value.text);
+      const newEditorialLead=unresolvedEditorialLead(value.text)||correctionLead(value.text);
       // Compatible offsets can extend an unfinished phrase across feed events.
       // Gaps and the missing capture identity remain explicit in the details.
       // Start a new pending passage at a standalone editorial heading, so the
@@ -149,7 +149,7 @@ export function createRoomTimeline() {
       for(const item of ordered){
         if(item.type!=='transcript'||item.value.members.length<2){rebuilt.push(item);continue}
         const groups:TranscriptPassage[]=[];
-        for(const member of item.value.members){const current=groups.at(-1);if(current&&!unresolvedEditorialLead(member.text)&&canAppendTranscript(current,member))current.members.push(member);else groups.push({members:[member]})}
+        for(const member of item.value.members){const current=groups.at(-1);if(current&&!unresolvedEditorialLead(member.text)&&!correctionLead(member.text)&&canAppendTranscript(current,member))current.members.push(member);else groups.push({members:[member]})}
         if(item.value.uncertainStart)groups[0].uncertainStart=true;
         item.value=groups[0];rebuilt.push(item);
         for(const group of groups.slice(1)){

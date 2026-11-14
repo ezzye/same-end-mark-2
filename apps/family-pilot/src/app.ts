@@ -932,6 +932,7 @@ function testEventProvenance(clipId:unknown){
  const clipPosition=programmePositions.get('clip',clipId);
  return {scope:{roomId,sourceKey},card:{clipId:card.clipId,signature:card.signature},current:found!.current,event:structuredClone(event),subjects,clipPosition:clipPosition?structuredClone(clipPosition):null};
 }
+timelineView.setFragmentPosition((kind,id)=>programmePositions.get(kind,id));
 timelineView.setEventEvidence(id=>{
  const result=localEventProvenance.get(id,{scope:{roomId,sourceKey},subject:key=>transcripts.list().find(t=>t.id===key),position:key=>programmePositions.get('transcript',key)});
  if(!result)return;
