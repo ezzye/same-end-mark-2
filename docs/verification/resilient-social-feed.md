@@ -201,3 +201,5 @@ The [last-holder return trial](last-holder-return-20261114.md) adds native SF-03
 The [public release and Pixel trial](last-holder-return-20261114.md#public-release) record the combined client and the separate Wi-Fi-to-cellular transfer. The Pixel could deliberately retrieve and play the source-matching clip from an active sharer. Physical last-holder disappearance and public creation remain separate acceptance cases.
 
 The [adjacent speech comparison](adjacent-speech-on-a-football-post-20261114.md) records a receiver reading a cross and its outcome together, including the recognition error, local speech fallback, delayed companion repair and separate Wi-Fi-to-cellular playback evidence.
+
+[Public release and cellular playback](adjacent-speech-on-a-football-post-20261114.md#public-release) records the verified application, scope of the mobile trial and remaining real-programme checks.
