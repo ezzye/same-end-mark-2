@@ -368,8 +368,8 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     setText(row.who,(e.own?'You':(e.name||'Participant'))+': ');
     const line=row.who.parentElement as HTMLElement|null,shown=e.own?'You':(e.name||'Participant');row.element.dataset.initial=supporterInitial(shown);if(line){line.dataset.initial=supporterInitial(shown);line.dataset.hue=String(supporterHue(shown));if(e.own)line.dataset.own='true';else delete line.dataset.own}
     setText(row.body,e.text);
-    setText(row.receipt,e.own?`Accepted by ${e.accepted.length} of ${e.recipients.length} devices${e.notSent?.length?`; not sent to ${e.notSent.length} connection${e.notSent.length===1?'':'s'}`:''}; not read receipts.`:'');
-    setText(row.receiptDetail,e.own?`Queued for ${e.queued.length} of ${e.recipients.length} ready connections at send; accepted by ${e.accepted.length}; ${e.notSent?.length??0} not sent to their connection; ${e.queued.filter(peer=>!e.accepted.includes(peer)&&!e.notSent?.includes(peer)).length} not yet confirmed or unknown.`:'');row.receiptDetails.hidden=!e.own;
+    setText(row.receipt,e.own?(e.recipients.length?`Accepted by ${e.accepted.length} of ${e.recipients.length} devices${e.notSent?.length?`; not sent to ${e.notSent.length} connection${e.notSent.length===1?'':'s'}`:''}; not read receipts.`:'Created on this device; no recipients yet.'):'');
+    setText(row.receiptDetail,e.own?(e.recipients.length?`Queued for ${e.queued.length} of ${e.recipients.length} connections; accepted by ${e.accepted.length}; ${e.notSent?.length??0} not sent; ${e.queued.filter(peer=>!e.accepted.includes(peer)&&!e.notSent?.includes(peer)).length} not yet confirmed or unknown.`:'Waiting for a participant; this post has not been sent.'):'');row.receiptDetails.hidden=!e.own;
   }
   function updateClip(row:ClipRow,card:ClipCard){
     const {available,local,busy,description,picture,momentPicture}=state(card.clipId);

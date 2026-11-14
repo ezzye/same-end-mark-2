@@ -7,6 +7,7 @@ export const parentKey=(v:ParentRef)=>JSON.stringify(v.kind==='text'?[v.kind,v.i
 const validId=(s:unknown):s is string=>typeof s==='string'&&/^[a-f0-9-]{36}$/.test(s);
 export function createRoomFeed(send:(peer:string,raw:string)=>boolean,changed:()=>void,now=()=>Date.now(),added?:(entry:FeedEntry)=>void) {
  const entries:FeedEntry[]=[],seen=new Set<string>(),seenOrder:string[]=[],restored=new WeakSet<FeedEntry>();
+ const solo=new WeakSet<FeedEntry>(),attempted=new WeakMap<FeedEntry,Set<string>>();
  const rate=new Map<string,{at:number;n:number}>();
  const allowed=(key:string)=>{const t=now(),r=rate.get(key);if(!r||t-r.at>=1000){if(!r&&rate.size>=32)rate.delete(rate.keys().next().value!);rate.set(key,{at:t,n:1});return true}return ++r.n<=10};
  const remember=(key:string)=>{seen.add(key);seenOrder.push(key);if(seenOrder.length>400)seen.delete(seenOrder.shift()!)};
@@ -16,11 +17,25 @@ export function createRoomFeed(send:(peer:string,raw:string)=>boolean,changed:()
   entries,
   send(name:string,text:string,peers:string[],role:'host'|'viewer',parent?:ParentRef,author?:string){
    name=name.trim();text=text.trim();const ids=[...new Set(peers)].slice(0,7);
-   if(!ids.length||!text||text.length>1000||name.length>40||parent&&!validParent(parent)||!allowed('local'))return false;
+   const localOnly=!ids.length&&role==='host'&&!parent&&typeof author==='string'&&/^[A-Za-z0-9_-]{16}$/.test(author);
+   if((!ids.length&&!localOnly)||!text||text.length>1000||name.length>40||parent&&!validParent(parent)||!allowed('local'))return false;
    const id=crypto.randomUUID(),raw=JSON.stringify(parent?{type:'reply',id,name,text,parent}:{type:'text',id,name,text});if(bytes(raw)>4096)return false;
-   const sent=ids.filter(peer=>send(peer,raw));if(!sent.length)return false;
-   add({id,name,text,role,author,...(parent?{parent}:{}),own:true,recipients:ids,queued:sent,accepted:[],...(sent.length<ids.length?{notSent:ids.filter(peer=>!sent.includes(peer))}:{})});return true;
+   const sent=ids.filter(peer=>send(peer,raw));if(!sent.length&&!localOnly)return false;
+   const entry:FeedEntry={id,name,text,role,author,...(parent?{parent}:{}),own:true,recipients:ids,queued:sent,accepted:[],...(sent.length<ids.length?{notSent:ids.filter(peer=>!sent.includes(peer))}:{})};if(localOnly)solo.add(entry);add(entry);return true;
   },
+  // Only this page's own solo posts, under the current authenticated identity, may be replayed.
+  // Restored observations are display-only and never enter this set.
+  ready(peer:string,self:string){
+   if(!/^[A-Za-z0-9_-]{16}$/.test(self)||!peer||peer===self)return;
+   let changed=false;for(const e of entries.filter(e=>solo.has(e)&&e.own&&e.author===self).slice(-8)){
+    if(e.accepted.includes(peer)||attempted.get(e)?.has(peer)||!e.recipients.includes(peer)&&e.recipients.length>=7)continue;
+    const raw=JSON.stringify({type:'text',id:e.id,name:e.name,text:e.text});
+    if(!e.recipients.includes(peer))e.recipients.push(peer);
+    if(send(peer,raw)){let peers=attempted.get(e);if(!peers){peers=new Set();attempted.set(e,peers)}peers.add(peer);if(!e.queued.includes(peer))e.queued.push(peer);if(e.notSent)e.notSent=e.notSent.filter(id=>id!==peer)}else if(!e.notSent?.includes(peer))(e.notSent??=[]).push(peer);
+    changed=true;
+   }if(changed)notify();
+  },
+  unready(peer:string){for(const e of entries)attempted.get(e)?.delete(peer)},
   receive(peer:string,role:'host'|'viewer',raw:string){
    if(typeof raw!=='string'||raw.length>4096||!allowed(peer)||bytes(raw)>4096)return;
    let m:any;try{m=JSON.parse(raw)}catch{return}if(!m||typeof m!=='object'||Array.isArray(m)||!validId(m.id))return;
