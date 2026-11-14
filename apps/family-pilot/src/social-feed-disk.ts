@@ -15,6 +15,7 @@ import {
 } from "./clip-audio-asset-contract";
 import {
   validateClipCaptionEntry,
+  preferIncomingReading,
   type ClipCaptionEntry,
   type ClipAudioPassages,
   validateClipAudioPassages,
@@ -360,6 +361,7 @@ export async function openSocialFeedDisk(room: string, key: string) {
             !stills.some((x) => stillId(x) === stillId(item))
           )
             stills.push(item);
+        const reading = preferIncomingReading(old,record) ? record : old;
         merged = {
           ...record,
           receivedAtMs: Math.min(old.receivedAtMs, record.receivedAtMs),
@@ -367,8 +369,8 @@ export async function openSocialFeedDisk(room: string, key: string) {
           stills,
           audio: old.audio ?? record.audio,
           caption: old.caption ?? record.caption,
-          recognition: old.recognition ?? record.recognition,
-          passages: old.passages ?? record.passages,
+          recognition: reading.recognition,
+          passages: reading.passages,
         };
         validateSocialPost(merged, room, key);
       }

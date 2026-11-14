@@ -282,3 +282,18 @@ test('no companion follows a gap, omitted window, or refused primary',async()=>{
   f.c.publishRecognition=()=>mode!=='refused';f.c.publishPassages=()=>{companions++;return true};f.controller.attach(f.c);f.controller.enable(true);f.controller.enqueue(card);await tick();assert.equal(companions,0,mode);f.controller.detach();
  }
 });
+
+test('source corrections supersede the first call before any AI or network publication',async()=>{
+ for(const ending of ['Correction: it was a save, not a goal.','No goal.','Correction: it was a']){
+  const f=fixture(),published=[],card=f.add('corrected');
+  f.h.decode=async()=>[{startMs:0,endMs:6000,pcm:new Float32Array(96000)}, {startMs:6000,endMs:12000,pcm:new Float32Array(96000)}];
+  const words=['The commentator says it was a goal.',ending];
+  f.h.acquire=()=>({ready:Promise.resolve(),submit(_pcm,cb){cb.result({segments:[{text:words.shift()}],omittedSegments:0})},release(){}});
+  f.c.publishRecognition=(_card,proof)=>{published.push(proof.text);return true};
+  f.controller.attach(f.c);f.controller.enable(true);f.controller.enqueue(card);await tick();
+  assert.deepEqual(published,ending.endsWith('.')?[ending]:[]);
+  assert.equal(f.calls.requests.length,0);
+  assert.deepEqual(f.calls.publish,[]);
+  f.controller.detach();
+ }
+});

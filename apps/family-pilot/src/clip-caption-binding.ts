@@ -1,3 +1,4 @@
+import {completeRecognition,qualifiedClipSample,spansUnsampledAudio} from './clip-source-reading';
 import type {ClipCard} from './clip-contract';
 import type {ClipCaptionEntry,ClipAudioPassages} from './clip-caption-room';
 import type {ClipAudioProof} from './clip-caption-contract';
@@ -13,11 +14,35 @@ export function boundClipCaption(card:ClipCard|undefined,entry:ClipDescription|u
  return card?.manifest&&entry?.signature&&entry.text.trim()&&entry.evidence.length&&cardCaptionKey(card)===captionBindingKey(entry)?entry:undefined;
 }
 
-/** A validated AI description takes precedence over a matching source proof. */
+/** Prefer the signed words when a source qualifies an event or identifies a replay. */
 export function chooseClipDescription(card:ClipCard|undefined,ai:ClipCaptionEntry|undefined,proofs:readonly ClipAudioProof[],passages:readonly ClipAudioPassages[]=[]):ClipDescription|undefined {
- const selected=boundClipCaption(card,ai);if(selected||!card?.manifest)return selected;
- const proof=proofs.find(p=>cardCaptionKey(card)===captionBindingKey(p));if(!proof)return;
- const pair=passages.find(p=>JSON.stringify(p.primary)===JSON.stringify(proof)&&cardCaptionKey(card)===captionBindingKey(p.secondary));
- if(pair)return boundClipCaption(card,{...recognitionDescription(proof),text:proof.text+' '+pair.secondary.text[0].toLocaleUpperCase('en')+pair.secondary.text.slice(1),evidence:[{transcript:proof,quote:proof.text},{transcript:pair.secondary,quote:pair.secondary.text}]});
- return boundClipCaption(card,recognitionDescription(proof));
+ if(!card?.manifest)return;
+ const key=cardCaptionKey(card);
+ const selected=boundClipCaption(card,ai);
+ const proof=proofs.find(p=>key===captionBindingKey(p));
+ const pair=proof && passages.find(p=>p.primary.signature===proof.signature && key===captionBindingKey(p.primary) && key===captionBindingKey(p.secondary));
+ const samples:ClipAudioProof[]=[];
+ if(proof)samples.push(proof);
+ if(pair)samples.push(pair.secondary);
+ if(selected)for(const entry of selected.evidence)samples.push(entry.transcript);
+ const qualified=qualifiedClipSample(samples);
+ if(qualified){
+   if(pair && (qualified.signature===pair.primary.signature || qualified.signature===pair.secondary.signature))return passageDescription(pair);
+   if(completeRecognition(qualified.text))return boundClipCaption(card,recognitionDescription(qualified));
+   return;
+ }
+ if(selected){
+   const cited=selected.evidence.map(entry=>entry.transcript);
+   if(!spansUnsampledAudio(cited))return selected;
+   const standalone=[...cited].sort((a,b)=>a.sampleStartMs-b.sampleStartMs).find(p=>completeRecognition(p.text));
+   if(standalone)return boundClipCaption(card,recognitionDescription(standalone));
+ }
+ if(pair)return passageDescription(pair);
+ if(proof)return boundClipCaption(card,recognitionDescription(proof));
+}
+
+function passageDescription(pair:ClipAudioPassages):ClipDescription {
+ const {primary,secondary}=pair;
+ return {...recognitionDescription(primary),text:primary.text+' '+secondary.text[0].toLocaleUpperCase('en')+secondary.text.slice(1),
+   evidence:[{transcript:primary,quote:primary.text},{transcript:secondary,quote:secondary.text}]};
 }

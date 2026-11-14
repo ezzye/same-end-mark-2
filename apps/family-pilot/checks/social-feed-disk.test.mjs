@@ -64,3 +64,16 @@ test('adjacent signed samples survive a subsequent primary-only save and a reope
  assert.equal(repaired.passages,undefined);assert.equal(repaired.recognition.signature,primary.signature);
  reopened.close();await deleteSocialFeedDisk(f.room,f.identity.publicKey);
 });
+
+test('a later signed correction replaces saved opening words and survives older snapshots and reopen',async()=>{
+ const f=await fixture(),card=f.parent,store=await open(f);
+ const sample=(start,text)=>signClipAudioProof({type:'clip-audio-transcript',version:'semk2-clip-audio/1',roomId:f.room,sourceKey:f.identity.publicKey,clipId:card.clipId,manifestSha256:card.manifest.sha256,durationMs:card.durationMs,sampleStartMs:start,sampleEndMs:start+10000,id:randomKey(),revision:0,text},f.identity.privateKey,card);
+ const opening=await sample(0,'The commentator says it was a goal.');
+ const correction=await sample(10000,'The referee has ruled the goal out.');
+ for(const recognition of [opening,correction,opening])await store.savePost({...f.record,recognition});
+ store.close();
+ const reopened=await open(f),[post]=await reopened.posts();
+ assert.equal(post.recognition.signature,correction.signature);
+ assert.equal(post.parent.signature,card.signature);
+ reopened.close();await deleteSocialFeedDisk(f.room,f.identity.publicKey);
+});
