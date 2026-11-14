@@ -1,7 +1,8 @@
 // Instrumentation installed before navigation; data is observational only.
 import assert from 'node:assert/strict';
-export async function instrumentDirectViewer(page){
- await page.addInitScript(()=>{
+export async function instrumentDirectViewer(page, options={}){
+ await page.addInitScript(({captureBlobs})=>{
+  if(captureBlobs){const refs=new Map(),create=URL.createObjectURL.bind(URL),revoke=URL.revokeObjectURL.bind(URL);window.__directBlobRefs=refs;URL.createObjectURL=value=>{const url=create(value);if(value instanceof Blob){refs.set(url,value);while(refs.size>32)refs.delete(refs.keys().next().value)}return url};URL.revokeObjectURL=url=>{refs.delete(url);return revoke(url)}}
   const state=window.__directProbe={plays:0,resumes:0,audioStarts:0,runningContexts:0,captures:0,welcome:null,feedBeforeWelcome:false,trustedPlay:0};
   const play=HTMLMediaElement.prototype.play;HTMLMediaElement.prototype.play=function(...args){state.plays++;return Reflect.apply(play,this,args)};
   for(const ctor of [window.AudioContext,window.webkitAudioContext])if(ctor&&!ctor.prototype.__directWrapped){const resume=ctor.prototype.resume;ctor.prototype.resume=function(...args){state.resumes++;return Reflect.apply(resume,this,args)};ctor.prototype.__directWrapped=true}
@@ -12,7 +13,7 @@ export async function instrumentDirectViewer(page){
   document.addEventListener('click',e=>{if(e.isTrusted&&e.target.closest?.('[data-action="play"]'))state.trustedPlay++},true);
   const check=()=>{if(!state.welcome&&document.querySelector('#room-timeline li'))state.feedBeforeWelcome=true};
   new MutationObserver(check).observe(document,{subtree:true,childList:true});document.addEventListener('DOMContentLoaded',check);
- });
+ },options);
 }
 export async function assertPausedViewer(page){const s=await page.evaluate(()=>window.__directProbe);assert.equal(s.plays,0,'no media play before explicit intent');assert.equal(s.resumes,0,'no audio resume before explicit intent');assert.equal(s.audioStarts,0,'no scheduled audio before explicit intent');assert.equal(s.captures,0,'viewer did not request capture');assert.equal(s.feedBeforeWelcome,false,'no private feed before welcome');return s}
 // Check the outbound contract without leaking its capability into output.
