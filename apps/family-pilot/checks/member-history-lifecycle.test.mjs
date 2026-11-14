@@ -23,7 +23,9 @@ test('late storage reads cannot restore after opt-out, opt-out then re-enable, o
   resolvePosts(['private']);resolvePins(['selected']);if(change==='off')desired=false;else if(change==='delete-and-reenable'){desired=false;epoch++;desired=true}else authority=false;
   assert.equal(await pending,false,change);assert.deepEqual(observed,[],change);
  }
- assert.match(source,/beforeRemove:\(\)=>\{memberStorageEpoch\+\+/);
+ const removal=source.match(/beforeRemove:\(\)=>\{([^}]*)\}/)?.[1];assert(removal,'storage removal callback required');
+ assert.match(removal,/audioPlayer\.stop\(\);audioAssets\.clearLocal\(\);sourceHub\?\.clearLocalAudio\(\);memberStorageEpoch\+\+/);
+ assert.match(removal,/memberWrites\.reset\(\).*?durableViewing\?\.close\(\);durableViewing=undefined/s);
  assert.match(source,/restoreSignedMemberSnapshot\(\{current,readPosts:/);
 });
 test('restoration rechecks during callbacks and delayed readiness after an opt-out',async()=>{
