@@ -1,6 +1,6 @@
 import { safeOutboundCaption } from "./outbound-safe";
 import twitterText from "twitter-text";
-import { clipSourceNote } from "./clip-presentation";
+import { clipContextNote, clipSourceNote } from "./clip-presentation";
 import type { ClipCard } from "./clip-contract";
 import type {
   ExportKind,
@@ -46,6 +46,7 @@ export function createSelectedMediaShare(options: {
   useFull.type = "button";
   useFull.textContent = "Use full original caption";
   useFull.hidden = true;
+  const suggestionNote = document.createElement("p");
   const attribution = document.createElement("p");
   attribution.textContent = "Source: clip supplied by the room sharer.";
   const preview = document.createElement("video");
@@ -115,6 +116,7 @@ export function createSelectedMediaShare(options: {
     sourceNote,
     label,
     useFull,
+    suggestionNote,
     attribution,
     preview,
     image,
@@ -172,14 +174,16 @@ export function createSelectedMediaShare(options: {
   };
   const mediaLabels: Record<ExportKind, string> = {video: "Video excerpt", audio: "Audio excerpt", image: "Still image"};
   const inviteLine = "Join our private watchalong:";
-  let shareableNote = "", fullOriginal = "";
+  let shareableNote = "", fullOriginal = "", partialContext = false;
   // twitter-text counts valid URLs at X’s transformed URL length.
   const linkAllowance = "https://example.com/room";
   const captionWithSource = (text: string) =>
     [shareableNote, text.trim(), attribution.textContent].filter(Boolean).join("\n\n");
+  const attributionFor = (kind: ExportKind, author: string, text: string, ai: boolean, recognition: boolean, edited: boolean) =>
+    `${mediaLabels[kind]} from ${author}${partialContext ? " · Partial context" : ""}${text.trim() && ai ? (edited ? " · Edited AI caption; sampled speech may be wrong" : " · AI caption; sampled speech may be wrong") : text.trim() && recognition ? (edited ? " · Edited recognition; may be wrong" : " · Sampled speech recognition; may be wrong") : ""}.`;
   const update = () => {
     attribution.textContent = selected
-      ? `${mediaLabels[selected.kind]} from ${sourceAuthor}${input.value.trim() && draftAI ? (draftEdited ? " · Edited AI caption; sampled speech may be wrong" : " · AI caption; sampled speech may be wrong") : input.value.trim() && draftRecognition ? (draftEdited ? " · Edited recognition; may be wrong" : " · Sampled speech recognition; may be wrong") : ""}.`
+      ? attributionFor(selected.kind, sourceAuthor, input.value, draftAI, draftRecognition, draftEdited)
       : "";
     const result = twitterText.parseTweet(`${captionWithSource(input.value)}\n${inviteLine} ${linkAllowance}`);
     fit.textContent = `X: ${result.weightedLength}/280 weighted characters including room link allowance${result.valid ? "" : " — edit to fit"}`;
@@ -471,6 +475,7 @@ export function createSelectedMediaShare(options: {
               ? "0"
               : "";
       const signedNote = clipSourceNote(card);
+      partialContext = !!clipContextNote(card);
       shareableNote = signedNote && safeOutboundCaption(signedNote) ? `Sharer’s note · ${signedNote}` : "";
       sourceNote.hidden = !signedNote;
       sourceNote.textContent = shareableNote || (signedNote ? "The source note was left out because it may contain a private link or key." : "");
@@ -478,31 +483,20 @@ export function createSelectedMediaShare(options: {
       const saved = drafts.get(draftKey);
       fullOriginal = saved?.original ?? source.text;
       useFull.hidden = !fullOriginal;
-      // A signed note is a complete, independently attributed suggestion.
-      // Otherwise retain only whole sentences that fit with attribution and link.
+      // Do not extract a prefix: a later correction may reverse its meaning.
+      // A safe source note stands alone; otherwise offer only the entire source.
       let suggestion = source.text;
+      suggestionNote.textContent = "";
       if (!saved) {
-        if (shareableNote || !safeOutboundCaption(source.text)) suggestion = "";
+        if (shareableNote) suggestion = "";
         else {
-          const provenance = source.ai ? " · AI caption; sampled speech may be wrong" :
-            ("recognition" in source && source.recognition ? " · Sampled speech recognition; may be wrong" : "");
           const author = options.author?.(card) || "the room sharer";
           const kind = choices[Number(selection.value)]?.kind || "video";
-          const suffix = `${mediaLabels[kind]} from ${author}${provenance}.\n${inviteLine} ${linkAllowance}`;
-          if (!twitterText.parseTweet(`${suggestion}\n\n${suffix}`).valid) {
+          const recognition = "recognition" in source && source.recognition === true;
+          const suffix = attributionFor(kind, author, source.text, source.ai, recognition, false);
+          if (!safeOutboundCaption(source.text) || !twitterText.parseTweet(`${source.text}\n\n${suffix}\n${inviteLine} ${linkAllowance}`).valid) {
             suggestion = "";
-            // When sentence segmentation is unavailable, do not guess at a cut.
-            const Segmenter = (Intl as unknown as {Segmenter?: new (...args: any[]) => {segment: (text: string) => Iterable<{segment: string}>}}).Segmenter;
-            if (Segmenter) {
-              let prefix = "";
-              for (const part of new Segmenter(undefined, {granularity: "sentence"}).segment(source.text)) {
-                prefix += part.segment;
-                const candidate = prefix.trim();
-                if (!/[.!?。！？][”’"']*$/u.test(candidate)) break;
-                if (!twitterText.parseTweet(`${candidate}\n\n${suffix}`).valid) break;
-                suggestion = candidate;
-              }
-            }
+            suggestionNote.textContent = "Write a caption to fit. The full original is available above; check it for context and private details.";
           }
         }
       }
