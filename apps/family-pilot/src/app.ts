@@ -1104,13 +1104,13 @@ function renderScoreboard(latest:MatchUpdate|null|undefined){const board=documen
 function renderMatch(){const inRoom=!!role&&roomProfile===CHAT_ROOM_PROFILE,score=inRoom?matchRoom.score():null,visible=inRoom&&(role==='host'||!!score?.score);$('match-panel').classList.toggle('hidden',!visible);renderScoreboard(score);if(!visible)return;const connected=ws?.readyState===WebSocket.OPEN&&(role==='host'||[...chatReady].some(id=>peers.get(id)?.role==='host'));ensureMatchView().render({host:role==='host',latest:matchRoom.score(),connected,pending:matchPending});$<HTMLButtonElement>('match-refresh').disabled=!visible||!connected;$('match-status').textContent=matchNotice||(connected?'Scores and notes are supplied by the sharer and may be out of date. Request updates if needed.':'Waiting for the sharer. Retained scores and notes may be out of date.')}
 $('match-refresh').onclick=()=>{matchNotice='';for(const id of chatReady)if(role==='host'||peers.get(id)?.role==='host')matchRoom.ready(id)};
 let lastVideoPresentation:ReturnType<typeof videoSelection>|undefined,lastAudioPresentation:{clipId:string}|undefined;
-function videoSelection(){return viewer.selection}
+function videoSelection(){return viewer.playbackSelection}
 function renderTimeline(){
  directorScroll.layout(writeTimeline);
 }
 function writeTimeline(){
  clipDescriptions.clear();for(const entry of [...clipCaptions.list(),...(sourceHub?.captions()??[])])clipDescriptions.set(captionBindingKey(entry),entry);renderMatch();commentary.observe(transcripts.list());commentaryController.observe();for(const image of allImages())timeline.addImage(image);for(const asset of allAudio())timeline.addAudio(asset);timelineView.render(timeline.reconcile(feed.entries.filter(entry=>!entry.parent),allClips(),transcripts.list(),commentary.list(),matchRoom.list(),replays.list(),allImages(),allAudio()));tryDurableAnchor();const savedSelection=durableViewing?.snapshot().selected;if(savedSelection&&clips.list().some(c=>c.clipId===savedSelection.post&&c.manifest.sha256===savedSelection.asset&&c.expiresAtMs===savedSelection.expires))timelineView.selectDurablePost(savedSelection.post);renderClipContext();
- const video=viewer.selection,audio=audioPlayer.selection,finished=programme.state.selection;if(video)lastVideoPresentation=video;if(audio)lastAudioPresentation=audio;
+ const video=viewer.playbackSelection,audio=audioPlayer.selection,finished=programme.state.selection;if(video)lastVideoPresentation=video;if(audio)lastAudioPresentation=audio;
  const retainedVideo=finished?.kind==='video'&&finished.finished&&lastVideoPresentation?.clipId===finished.id?lastVideoPresentation:undefined;
  const retainedAudio=finished?.kind==='audio'&&finished.finished&&lastAudioPresentation?.clipId===finished.id?lastAudioPresentation:undefined;
  timelineView.layoutMedia(()=>{clipStage.update(video??retainedVideo);audioStage.update(audio??retainedAudio);refreshMountedWatchStatus()});

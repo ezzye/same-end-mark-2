@@ -473,6 +473,9 @@ export function createClipViewer(ctx:Context){
   get held(){return held},
   request, replay, resume, observe, wakeAutomatic(){schedule()}, get readyAutomatic(){return !!ready}, clearTransfer(){progressTransfer='';lastTransfer='';showTransfer()},
   get selection(){const selected=current||active?.request;return selected?{clipId:selected.id,...(selected.presentation?{replayId:selected.presentation.id,replayIssuedAtMs:selected.presentation.issuedAtMs}:{})}:undefined},
+  // Preparation is a transfer, not a request to display a player. Keep it
+  // in selection for transfer ownership, but only present deliberate playback.
+  get playbackSelection(){const selected=current||((active?.request.action==='play')?active.request:undefined);return selected?{clipId:selected.id,...(selected.presentation?{replayId:selected.presentation.id,replayIssuedAtMs:selected.presentation.issuedAtMs}:{})}:undefined},
   canPresent(id:string){return !!current&&current.id===id&&current.canPromote()&&!video.error&&video.readyState>=3&&video.getAttribute('src')===current.url&&video.currentSrc===current.url&&Number.isFinite(video.duration)&&video.duration>0},
   get automaticWait(){return pending?.action==='auto'&&pending.id===automaticWait?.clipId?automaticWait:undefined},
   get ownership(){const selected=current?{origin:current.origin,clipId:current.id,phase:'playing' as const}:active?{origin:active.request.action==='auto'?'auto' as const:'manual' as const,clipId:active.request.id,phase:'fetching' as const}:undefined;return selected},
