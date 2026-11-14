@@ -780,3 +780,51 @@ test('manual Get feedback follows the selected video and restores retry without 
  states.a.manualGet=undefined;states.a.available=1;view.render(items);assert.equal(getA.textContent,'Get video');assert.equal(getA.getAttribute('aria-disabled'),'false');getA.click();assert.deepEqual(calls.at(-1),['a','get']);
  states.a.local=true;states.a.manualGet='preparing';view.render(items);assert.equal(getA.hidden,true);assert.equal(action(rowA,'play').getAttribute('aria-disabled'),'false');action(rowA,'play').click();assert.deepEqual(calls.at(-1),['a','play']);
 });
+
+test('durable reply restores quietly, failed send keeps text, and cancel clears it',()=>{
+ const f=viewFixture(),sent=[],saved=[],parent={kind:'clip',id:'durable'},expires=Date.now()+60000;
+ const item={key:'clip:durable',type:'clip',value:{...clip('durable'),signature:'signed-a',expiresAtMs:expires}};
+ f.view.setReplies({entries:()=>[],send:(p,t)=>{sent.push([p,t]);return false},saveDraft:(...args)=>{saved.push(args);return true}});
+ f.view.render([item]);f.view.restoreReplyDrafts([{parent,binding:'signed-a',expires,text:'Private thought'}]);
+ const row=rowOf(f.container,'clip','durable'),input=find(row,n=>n.tag==='textarea'),form=find(row,n=>n.tag==='form');
+ assert.equal(input.value,'Private thought');assert.notEqual(document.activeElement,input);assert.deepEqual(sent,[]);
+ form.onsubmit({preventDefault(){}});assert.equal(input.value,'Private thought');assert.equal(sent.length,1);
+ assert(!saved.some(x=>x[3]===''),'failed send must not clear the saved draft');
+ action(row,'cancel-reply').onclick();assert.equal(input.value,'');assert(saved.some(x=>x[3]===''));
+});
+
+test('replacement media with the same id cannot receive a draft for a different signature',()=>{
+ const f=viewFixture(),expires=Date.now()+60000,parent={kind:'clip',id:'same'},sent=[];
+ const item=signature=>({key:'clip:same',type:'clip',value:{...clip('same'),signature,expiresAtMs:expires}});
+ f.view.setReplies({entries:()=>[],send:(p,t)=>{sent.push([p,t]);return true},saveDraft:()=>true});
+ f.view.render([item('old-signature')]);f.view.restoreReplyDrafts([{parent,binding:'old-signature',expires,text:'For the old clip'}]);
+ f.view.render([item('new-signature')]);const row=rowOf(f.container,'clip','same'),input=find(row,n=>n.tag==='textarea');
+ assert(!input||input.value!=='For the old clip');assert.deepEqual(sent,[]);
+ const orphan=f.container.afterNode;assert(orphan&&!orphan.hidden);assert(find(orphan,n=>n.tag==='textarea'&&n.value==='For the old clip'));
+});
+
+test('missing parent restores as disabled draft and recovers only when matching content returns',()=>{
+ const f=viewFixture(),expires=Date.now()+60000,parent={kind:'clip',id:'lost'},sent=[];
+ const item={key:'clip:lost',type:'clip',value:{...clip('lost'),signature:'signed-lost',expiresAtMs:expires}};
+ f.view.setReplies({entries:()=>[],send:(p,t)=>{sent.push([p,t]);return true},saveDraft:()=>true});
+ f.view.render([]);f.view.restoreReplyDrafts([{parent,binding:'signed-lost',expires,text:'Still here'}]);
+ const orphan=f.container.afterNode,input=find(orphan,n=>n.tag==='textarea'),form=find(orphan,n=>n.tag==='form');assert(orphan&&!orphan.hidden);assert.equal(input.value,'Still here');
+ form.onsubmit({preventDefault(){}});assert.deepEqual(sent,[]);assert.equal(input.value,'Still here');
+ f.view.render([item]);const row=rowOf(f.container,'clip','lost');assert(row.contains(input));assert.equal(input.value,'Still here');form.onsubmit({preventDefault(){}});assert.deepEqual(sent,[[parent,'Still here']]);
+});
+
+test('restored transcript draft remains bound to its exact grouped member',()=>{
+ const f=viewFixture(),expires=Date.now()+60000,a=transcript('a',0,1000,{signature:'signed-a',expiresAtMs:expires}),b=transcript('b',1000,2000,{signature:'signed-b',expiresAtMs:expires}),parent={kind:'transcript',id:'b'},sent=[];
+ f.view.setReplies({entries:()=>[],send:(p,t)=>{sent.push([p,t]);return true},saveDraft:()=>true});
+ f.view.render([{key:'transcript:group',type:'transcript',value:{members:[a,b]}}]);
+ f.view.restoreReplyDrafts([{parent,binding:'signed-b',expires,text:'About B'}]);
+ const input=find(f.container,n=>n.tag==='textarea'&&n.value==='About B');assert(input);find(input.parent,n=>n.tag==='form')?.onsubmit({preventDefault(){}});
+ assert.deepEqual(sent,[[parent,'About B']]);
+});
+
+test('a draft storage limit leaves the typed reply visible and reports failure',()=>{
+ const f=viewFixture(),expires=Date.now()+60000,item={key:'clip:full',type:'clip',value:{...clip('full'),signature:'signed-full',expiresAtMs:expires}};
+ f.view.setReplies({entries:()=>[],send:()=>false,saveDraft:()=>false});f.view.render([item]);
+ const row=rowOf(f.container,'clip','full'),input=find(row,n=>n.tag==='textarea');action(row,'reply').onclick();input.value='Keep my words';input.oninput();
+ assert.equal(input.value,'Keep my words');const status=find(row,n=>n.dataset.replyStatus!==undefined);assert.match(status.textContent,/not saved|only.*(?:page|tab)|storage|limit/i);
+});

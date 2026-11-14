@@ -43,6 +43,6 @@ test('inline reply keeps its draft while a non-preserving leave waits for durabl
  assert.equal(draft,'Still composing');assert.equal(f.entries.length,0);assert.deepEqual(frames,[]);
  const start=source.indexOf('async function leave('),flush=source.indexOf('await exitingDurable.flush()',start),roleCleared=source.indexOf('role=null;',start),prefix=source.slice(start,flush);
  assert(start>=0&&flush>start&&roleCleared>flush);assert.match(prefix,/suspendMemberHistory\(feed,config\.memberHistory===1&&roomProfile===CHAT_ROOM_PROFILE\)/);assert.doesNotMatch(prefix,/suspendMemberHistory\(feed,preserveFeed&&/);
- assert.match(source,/timelineView\.setReplies\(\{entries:.*?send:\(parent,text\)=>!!role&&feed\.send\(/s);
+ assert.match(source,/timelineView\.setReplies\(\{\s*entries:.*?send:\(parent,text\)=>!!role&&feed\.send\(/s);
  finish();await pendingLeave;
 });

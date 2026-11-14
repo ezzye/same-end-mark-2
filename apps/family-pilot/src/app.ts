@@ -1129,7 +1129,15 @@ const memberWrites=createMemberPostWrites(()=>storageController.external('Could 
 function flushMembers(){const store=clips.viewingStore(),until=viewingRoomUntil;if(!store||!until||!localSocialPlaybackCurrent()||!storagePreference.desired)return Promise.resolve();return memberWrites.flush(store,until,()=>clips.viewingStore()===store&&viewingRoomUntil===until&&localSocialPlaybackCurrent()&&storagePreference.desired)}
 const feed=createRoomFeed((id,raw)=>roomMessages.send(id,raw),()=>renderFeed(),()=>Date.now(),entry=>{liveMemberEntries.add(entry);if(storagePreference.desired&&localSocialPlaybackCurrent()){memberWrites.add(entry);void flushMembers()}if(!entry.parent&&timeline.addText(entry))timelineView.announce('text')});
 async function hydrateMembers(){const store=clips.viewingStore(),until=viewingRoomUntil,epoch=memberStorageEpoch;if(!store||!until)return;const current=()=>clips.viewingStore()===store&&viewingRoomUntil===until&&memberStorageEpoch===epoch&&localSocialPlaybackCurrent()&&storagePreference.desired;try{const entries=await store.memberPosts(until);if(!current())return;const h=memberHistory;if(h){const saved=await store.signedMembers(until);if(!current()||memberHistory!==h)return;for(const raw of saved)h.restore(raw);const pins=await store.signedMemberPins(until);if(!current()||memberHistory!==h)return;for(const ref of pins)h.pin(ref,false,false);h.notifyRestored(current);for(const ref of h.pins()){if(!current()||memberHistory!==h)return;await store.pinSignedMember(ref,until)}for(const raw of h.retained()){if(!current()||memberHistory!==h)return;await store.saveSignedMember(raw,until);}if(!current()||memberHistory!==h)return;}feed.restore(entries,restored=>{for(const entry of restored)if(!entry.parent)timeline.restoreText(entry)});for(const entry of feed.entries)if(liveMemberEntries.has(entry))memberWrites.add(entry);memberHydrateFailed=false;await flushMembers()}catch{if(current()){memberHydrateFailed=true;storageController.external('Could not restore member posts on this device. New messages remain in this page.',true)}}}
-timelineView.setReplies({entries:()=>feed.entries,send:(parent,text)=>!!role&&feed.send($<HTMLInputElement>('chat-name').value,text,[...chatReady].filter(id=>peers.has(id)),role,parent,selfId)});
+timelineView.setReplies({
+ entries:()=>feed.entries,
+ send:(parent,text)=>!!role&&feed.send($<HTMLInputElement>('chat-name').value,text,[...chatReady].filter(id=>peers.has(id)),role,parent,selfId),
+ saveDraft:(parent,binding,_parentExpiry,text)=>{
+  if(!role||!binding||!localSocialPlaybackCurrent()||!storagePreference.desired||!durableViewing)return false;
+  // Keep the member's own words until room expiry even when the original post leaves.
+  return durableViewing.setReplyDraft(parent,role+':'+binding,viewingRoomUntil,text);
+ }
+});
 const matchRoom=createMatchRoom(entry=>{if(entry.kind==='score')scoreReceipt={signature:entry.signature,at:performance.now()};timeline.addMatch(entry)});
 let matchPending=false,matchNotice='',lastStoryState='';
 let matchContextView:ReturnType<typeof createMatchContextView>|undefined;
@@ -1164,10 +1172,15 @@ type ClipCapture={generation:number;request:number;controller:AbortController;re
 let clipCapture:ClipCapture|undefined;
 let lastClipCount=0,storageDeleting=false,storageRetry=false;
 let storageMessage='Temporary browser copies are off. Clips use memory only.',storageClipMessage=storageMessage;
+function replyDraftsForRole(drafts:readonly import('./durable-viewing-state').ReplyDraft[]){
+ const prefix=role+':';return drafts.filter(d=>d.binding.startsWith(prefix)).map(d=>({...d,binding:d.binding.slice(prefix.length)}));
+}
 function beginDurableViewing(until:number){
  if(durableViewing&&durableUntil===until)return;durableViewing?.close();durableUntil=until;durableAnchorTouched=timelineView.hasSharedPost()&&!timelineView.canMoveSharedPost();pendingDurableAnchor=null;
- const d=createDurableViewing({viewing:async()=>{const store=clips.viewingStore();if(!store)throw Error('Storage unavailable');return store.viewing()},saveViewing:async value=>{const store=clips.viewingStore();if(!store)throw Error('Storage unavailable');await store.saveViewing(value)}},until,{failed:()=>{if(d===durableViewing){viewingStorageFailed=true;storageController.external('Could not save viewing position or draft on this device. Changes remain in this page.',true)}},changed:(state,fields)=>{
+ const reportUnsaved=(drafts:readonly import('./durable-viewing-state').ReplyDraft[])=>{if(d===durableViewing&&localSocialPlaybackCurrent())timelineView.markUnsavedReplyDrafts(replyDraftsForRole(drafts))};
+ const d=createDurableViewing({viewing:async()=>{const store=clips.viewingStore();if(!store)throw Error('Storage unavailable');return store.viewing()},saveViewing:async (value,patches)=>{const store=clips.viewingStore();if(!store)throw Error('Storage unavailable');return store.saveViewing(value,patches)}},until,{replyDraftsRejected:reportUnsaved,replyDraftWritesFailed:reportUnsaved,failed:()=>{if(d===durableViewing){viewingStorageFailed=true;storageController.external('Could not save viewing position or draft on this device. Changes remain in this page.',true)}},changed:(state,fields)=>{
   if(d!==durableViewing||!localSocialPlaybackCurrent())return;
+  if(fields.includes('replyDrafts'))timelineView.restoreReplyDrafts(replyDraftsForRole(state.replyDrafts));
   if(fields.includes('draft'))$<HTMLInputElement>('chat-text').value=state.draft;
   if(fields.includes('muted')){streamSoundEnabled=!state.muted;const owner=programme.state.owner;if(owner==='video')programmeMute(clipVideo,state.muted);else if(owner==='audio')programmeMute(clipAudio,state.muted);renderStreamControls()}
   if(fields.includes('selected')&&state.selected&&clips.list().some(c=>c.clipId===state.selected!.post&&c.manifest.sha256===state.selected!.asset&&c.expiresAtMs===state.selected!.expires))timelineView.selectDurablePost(state.selected.post);
