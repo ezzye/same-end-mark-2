@@ -16,9 +16,10 @@ export function fitsClipDiskQuota(total: number, roomCount: number, bytes: numbe
         && total + bytes <= CLIP_DISK_CAP;
 }
 /** Plan only same-room evictions; caller commits deletions and insertion atomically. */
-export function planDiskEvictions(candidates: readonly {id:string;bytes:number;issuedAtMs:number}[], total: number, bytes: number, protectedIds: readonly string[] = []) {
+export function planDiskEvictions(candidates: readonly {id:string;bytes:number;issuedAtMs:number}[], total: number, bytes: number, protectedIds: readonly string[] = [], otherRoomBytes = 0, otherRoomCount = 0) {
     if (!Number.isSafeInteger(total) || total < 0 || !Number.isSafeInteger(bytes) || bytes <= 0 || bytes > CLIP_ROOM_RETAINED_BYTES || candidates.some(x=>!Number.isSafeInteger(x.bytes)||x.bytes<=0||!Number.isSafeInteger(x.issuedAtMs))) throw Error('Invalid temporary storage quota');
-    let count=candidates.length, roomBytes=candidates.reduce((n,x)=>n+x.bytes,0);
+    if (!Number.isSafeInteger(otherRoomBytes) || otherRoomBytes < 0 || !Number.isSafeInteger(otherRoomCount) || otherRoomCount < 0) throw Error('Invalid temporary storage quota');
+    let count=candidates.length+otherRoomCount, roomBytes=candidates.reduce((n,x)=>n+x.bytes,otherRoomBytes);
     if (!Number.isSafeInteger(roomBytes) || roomBytes>total) throw Error('Invalid temporary storage quota');
     const selected:string[]=[], protectedSet=new Set(protectedIds);
     for (const h of [...candidates].sort((a,b)=>a.issuedAtMs-b.issuedAtMs || a.id.localeCompare(b.id))) {
@@ -93,7 +94,7 @@ async function bounded<T>(work: Promise<T>) {
             clearTimeout(timer);
     }
 }
-const namespace = (roomId: string, sourceKey: string) => JSON.stringify([roomId, sourceKey]);
+const namespace = (roomId: string, sourceKey: string, ownerKey?: string) => JSON.stringify(ownerKey && ownerKey !== sourceKey ? [roomId, ownerKey, sourceKey] : [roomId, sourceKey]);
 function openDatabase(create: boolean, onReady?: (db: IDBDatabase) => void, onVersionChange?: () => void): Promise<IDBDatabase | null> {
     return new Promise((resolve, reject) => {
         if (typeof indexedDB === 'undefined') { reject(Error('Temporary browser storage is unavailable')); return; }
@@ -244,12 +245,12 @@ const validHeader = (h: DiskHeader) => !!h
 function validLiveHeader(h: DiskHeader) {
     try {
         const scope = JSON.parse(h.ns);
-        if (!Array.isArray(scope) || scope.length !== 2 || typeof scope[0] !== 'string' || typeof scope[1] !== 'string')
+        if (!Array.isArray(scope) || (scope.length !== 2 && scope.length !== 3) || scope.some(x=>typeof x !== 'string'))
             return false;
-        const c = validateClipCard(h.card, scope[0], scope[1]);
+        const c = validateClipCard(h.card, scope[0], scope.at(-1));
         if (h.family) {
             if (h.family.kind !== 'small-video/1') return false;
-            const e = validateClipRenditionCard(h.family.envelope, scope[0], scope[1], h.family.parent);
+            const e = validateClipRenditionCard(h.family.envelope, scope[0], scope.at(-1), h.family.parent);
             if (JSON.stringify(e.child) !== JSON.stringify(c)) return false;
         }
         return c.clipId === h.id && c.expiresAtMs === h.expiresAtMs && h.count === c.objectCount + 1 && h.bytes === c.totalBytes + c.manifest.lengthBytes;
@@ -292,8 +293,8 @@ function abort(tx: IDBTransaction) {
     catch {
     }
 }
-export async function openClipStorage(roomId: string, sourceKey: string, onInvalidated?: () => void) {
-    const ns = namespace(roomId, sourceKey);
+export async function openClipStorage(roomId: string, sourceKey: string, onInvalidated?: () => void, ownerKey?: string) {
+    const ns = namespace(roomId, sourceKey, ownerKey), owner = ownerKey || sourceKey;
     let epoch = 0, closed = false, initialization: Promise<void> | undefined;
     // Initialize the namespace when the connection opens. Explicit deletion uses
     // a versionchange transaction to fence earlier open connections.
@@ -396,7 +397,7 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
                 throw new DOMException('Cancelled', 'AbortError');
             await fence(names, ns, epoch);
             assertTransaction(tx);
-            let total = 0, roomBytes = 0;
+            let total = 0, otherRoomBytes = 0, otherRoomCount = 0;
             const cleanup: Promise<void>[] = [], candidates: DiskHeader[] = [], evicted: DiskHeader[] = [];
             const protectedSet = new Set(protectedIds);
             await each(clips, c => {
@@ -407,7 +408,12 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
                 if (!own) {
                     if (!validHeader(h) || !Array.isArray(key) || key[0] !== h.ns || key[1] !== h.id)
                         throw Error('Temporary storage quota cannot be verified');
+                    const scope = JSON.parse(h.ns);
+                    if (!Array.isArray(scope) || (scope.length !== 2 && scope.length !== 3) || scope.some(x=>typeof x !== 'string')) throw Error('Temporary storage quota cannot be verified');
+                    const sameOwner=scope[0] === roomId && scope[1] === owner;
+                    if (sameOwner && h.expiresAtMs <= Date.now()) { c.delete(); cleanup.push(deletePartKeys(parts,h.ns,h.id)); return; }
                     total += h.bytes;
+                    if (sameOwner) { otherRoomBytes += h.bytes; otherRoomCount++; }
                     return;
                 }
                 if (!validHeader(h) || key[1] !== h.id || h.ns !== ns) {
@@ -421,14 +427,14 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
                     return;
                 }
                 if (h.id === card.clipId) return;
-                total += h.bytes;roomBytes += h.bytes;candidates.push(h);
+                total += h.bytes;candidates.push(h);
             });
             await Promise.all(cleanup);
             assertTransaction(tx);
             const bytes = items.reduce((n, x) => n + x.bytes.byteLength, 0);
             if (items.length < 3 || items.length > 97 || bytes !== card.totalBytes + card.manifest.lengthBytes || bytes > CLIP_ROOM_RETAINED_BYTES)
                 throw Error('Invalid temporary clip size');
-            const selected = planDiskEvictions(candidates.map(h=>({id:h.id,bytes:h.bytes,issuedAtMs:h.card.issuedAtMs})), total, bytes, protectedIds);
+            const selected = planDiskEvictions(candidates.map(h=>({id:h.id,bytes:h.bytes,issuedAtMs:h.card.issuedAtMs})), total, bytes, protectedIds, otherRoomBytes, otherRoomCount);
             const byId = new Map(candidates.map(h=>[h.id,h]));
             for (const id of selected) {
                 const h=byId.get(id)!;clips.delete([ns,id]);await deletePartKeys(parts,ns,id);assertTransaction(tx);evicted.push(h);
@@ -575,7 +581,7 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
 }
 /** Delete-only access, including after a reload without enabling storage. */
 class UpgradeSupersededError extends Error {}
-function upgradeDelete(version: number, ns: string): Promise<void> {
+function upgradeDelete(version: number, ns: string, entireRoom = false): Promise<void> {
     return new Promise((resolve, reject) => {
         let settled = false, tx: IDBTransaction | undefined, deletion: Promise<void> | undefined;
         const r = indexedDB.open(CLIP_DB_NAME, version), timer = setTimeout(() => finish(Error('Temporary storage deletion is blocked by another page')), 8000);
@@ -604,18 +610,28 @@ function upgradeDelete(version: number, ns: string): Promise<void> {
             const active = tx, done = completed(active);
             deletion = (async () => {
                 try {
-                    const names = active.objectStore('namespaces-v2'), state = await request(names.get(ns)) as Namespace | undefined;
+                    const names = active.objectStore('namespaces-v2');
+                    const [room, owner] = JSON.parse(ns), scopes = new Set<string>([ns]);
+                    if (entireRoom) await each(names, c => {
+                        const key = c.primaryKey;
+                        if (typeof key !== 'string') throw Error('Temporary storage scope cannot be verified');
+                        let scope: unknown; try { scope = JSON.parse(key); } catch { throw Error('Temporary storage scope cannot be verified'); }
+                        if (!Array.isArray(scope) || (scope.length !== 2 && scope.length !== 3) || scope.some(x=>typeof x !== 'string')) throw Error('Temporary storage scope cannot be verified');
+                        if (scope[0] === room && scope[1] === owner) scopes.add(key);
+                    });
                     assertTransaction(active);
-                    const epoch = (state?.epoch ?? 0) + 1;
-                    if (!Number.isSafeInteger(epoch))
-                        throw Error('Temporary storage generation exhausted');
-                    names.put({ ns, epoch });
+                    for (const scope of scopes) {
+                        const state = await request(names.get(scope)) as Namespace | undefined;
+                        const epoch = (state?.epoch ?? 0) + 1;
+                        if (!Number.isSafeInteger(epoch)) throw Error('Temporary storage generation exhausted');
+                        names.put({ ns: scope, epoch });
+                    }
                     await each(active.objectStore('clips-v2'), c => {
                         const key = c.primaryKey;
-                        if (Array.isArray(key) && key[0] === ns)
+                        if (Array.isArray(key) && typeof key[0] === 'string' && scopes.has(key[0]))
                             c.delete();
                     });
-                    await deletePartKeys(active.objectStore('parts-v2'), ns);
+                    for (const scope of scopes) await deletePartKeys(active.objectStore('parts-v2'), scope);
                     await done;
                 }
                 catch (error) {
@@ -641,7 +657,7 @@ function upgradeDelete(version: number, ns: string): Promise<void> {
         };
     });
 }
-async function deleteClipStorageInner(roomId: string, sourceKey: string) {
+async function deleteClipStorageInner(roomId: string, sourceKey: string, entireRoom = false) {
     const ns = namespace(roomId, sourceKey);
     let last: unknown;
     // A versionchange waits for every earlier connection to close, including a tab
@@ -655,7 +671,7 @@ async function deleteClipStorageInner(roomId: string, sourceKey: string) {
         if (!Number.isSafeInteger(next))
             throw Error('Temporary storage version exhausted');
         try {
-            await upgradeDelete(next, ns);
+            await upgradeDelete(next, ns, entireRoom);
             return;
         }
         catch (error) {
