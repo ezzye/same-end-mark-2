@@ -48,7 +48,9 @@ test('source qualifications override legacy AI wording on the exact clip and ret
  }
  const fragment={...corrected,text:'Correction: the goalkeeper'};
  assert.equal(chooseClipDescription(card,{...ai,evidence:[{transcript:fragment,quote:'goalkeeper'}]},[first]),undefined);
- assert.equal(chooseClipDescription(card,ai,[{...corrected,sourceKey:'another'}]),ai);
+ const unrelated={...corrected,sourceKey:'another'};
+ const supported={...ai,text:first.text,evidence:[{transcript:first,quote:first.text}]};
+ assert.equal(chooseClipDescription(card,supported,[unrelated]),supported);
 });
 
 
@@ -74,4 +76,35 @@ test('a looped recognition can display an exact concise excerpt and keeps the fu
  for(const later of ['That was a goal.','That was not a goal. The goalkeeper made a second save.','That was not a goalkeeping error.']){
   const text=opening+' '+later;assert.equal(recognitionDescription({text}).text,text);
  }
+});
+
+test('a scoring claim needs a complete utterance in the signed clip sample',()=>{
+ const card={roomId:'room',sourceKey:'host',clipId:'clip',durationMs:20000,manifest:{sha256:'hash'}};
+ const base={type:'clip-audio-transcript',roomId:'room',sourceKey:'host',clipId:'clip',manifestSha256:'hash',durationMs:20000,signature:'sample',sampleStartMs:0,sampleEndMs:10000};
+ const choose=(text,caption,quote=text)=>{
+  const transcript={...base,text};
+  const ai={...base,type:'ai-clip-caption',text:caption,signature:'caption',evidence:[{transcript,quote}]};
+  return chooseClipDescription(card,ai,[]);
+ };
+ for(const [speech,caption] of [
+  ['The goalkeeper saved a low shot.','Green scored the winning goal.'],
+  ['The ball rolled across the goal line for a corner.','City scored.'],
+  ['Nobody said Mr. Green scored.','Green scored.'],
+  ['The announcer denied this report: “Listen. Green scored.”','Green scored.'],
+  ['The goalkeeper saved a low shot.','Green found the net.'],
+  ['The goalkeeper saved a low shot.','City make it two-nil.'],
+  ['The goalkeeper saved a low shot.','Green have taken the lead.'],
+  ['Nobody said that Green scored the winning goal.','Green scored the winning goal.'],
+  ['Did Green score the winning goal?','Green scored the winning goal.'],
+  ['Green scored from the spot. Blue cleared their lines.','Blue scored from the spot.'],
+  ['Green scored from the spot.','Green scored from the spot. It was the winner.'],
+ ]){
+  const shown=choose(speech,caption);
+  assert.ok(isRecognition(shown));assert.equal(shown.text,speech);assert.equal(shown.evidence[0].transcript.text,speech);
+ }
+ assert.ok(isRecognition(choose('Blue kick off. Green scored from the spot.','Green scored from the spot!')));
+ assert.equal(choose('Green scored from the spot.','Green scored from the spot!').type,'ai-clip-caption');
+ assert.ok(isRecognition(choose('Green scored from the spot.','Green scored from the spot.','from the spot')));
+ assert.equal(choose('The goalkeeper saved a low shot.','The goalkeeper stopped a low shot.').type,'ai-clip-caption');
+ assert.equal(choose('Near the goal','Green scored the winning goal.'),undefined);
 });

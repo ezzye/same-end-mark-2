@@ -4,7 +4,7 @@ import {CommentaryRetryableError,CommentaryRateLimitError} from './ai-request';
 import {decodeClipAudio,type ClipAudioFocus} from './clip-audio';
 import {acquireLocalSpeechLease,localTranscriberPrepared} from './local-transcriber';
 import {signClipAudioProof} from './clip-caption-room';
-import {completeRecognition,qualifiedClipSample,spansUnsampledAudio} from './clip-source-reading';
+import {completeRecognition,qualifiedClipSample,supportsClipCaption} from './clip-source-reading';
 import {validateCommentaryResult,type CommentaryResult} from './commentary-contract';
 import type {ClipAudioProof} from './clip-caption-contract';
 import type {ClipCard} from './clip-contract';
@@ -88,8 +88,8 @@ export function createClipCaptionController(){
         if(!fence())throw new DOMException('Clip caption cancelled.','AbortError');
         if(!value||Object.keys(value).sort().join(',')!=='requestId,result'||value.requestId!==id)throw Error('Invalid caption response.');
         const validated=validateCommentaryResult(value.result,proofs,'clip-caption');
-        const cited=proofs.filter(p=>validated.evidence.some(ref=>ref.id===p.id&&ref.revision===p.revision));
-        if(spansUnsampledAudio(cited))return {text:'',evidence:[],model:validated.model};
+        const cited=validated.evidence.map(ref=>({quote:ref.quote,transcript:proofs.find(p=>p.id===ref.id&&p.revision===ref.revision)!}));
+        if(!supportsClipCaption(validated.text,cited))return {text:'',evidence:[],model:validated.model};
 
         if(!fence())throw new DOMException('Clip caption cancelled.','AbortError');
         if(validated.text)await c.publish(card,validated,proofs,fence);

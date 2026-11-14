@@ -1,4 +1,4 @@
-import {completeRecognition, qualifiedClipSample, spansUnsampledAudio} from './clip-source-reading';
+import {completeRecognition, qualifiedClipSample, supportsClipCaption} from './clip-source-reading';
 import {CLIP_ROOM_CARD_LIMIT} from './clip-policy';
 import {createPacedRoomSnapshot} from './paced-room-snapshot';
 import canonicalize from 'canonicalize';
@@ -98,7 +98,24 @@ export function createClipCaptionRoom(added:(entry:ClipCaptionEntry)=>void=()=>{
   publishRecognition(card:ClipCard,proof:ClipAudioProof,stillCurrent:()=>boolean=()=>true){const c=ctx;if(!c?.privateKey||!c.current()||!stillCurrent()||!sameCard(validCard(c,card.clipId),card))return false;const e=validateClipRecognition(proof,c.roomId,c.sourceKey,card);if(!stillCurrent()||!applyReading(e))return false;for(const peer of c.peers())send(peer,JSON.stringify(e));return true},
   restore(entry:ClipCaptionEntry){const c=ctx;if(!c?.current())return;try{const parent=validCard(c,entry.clipId);if(parent)apply(validateClipCaptionEntry(entry,c.roomId,c.sourceKey,parent))}catch{}},
   attach(c:Context){sync.clear();ctx=c;version++;purge()},detach(){sync.clear();ctx=undefined;version++;rates.clear()},clear(){sync.clear();ctx=undefined;version++;entries.clear();recognitions.clear();passageEntries.clear();seen.clear();rates.clear()},list(){purge();return [...entries.values()]},
-  async publish(card:ClipCard,result:CommentaryResult,proofs:ClipAudioProof[],stillCurrent:()=>boolean=()=>true){const c=ctx,v=version;if(!c?.privateKey||!c.current()||pending>=4||!sameCard(validCard(c,card.clipId),card)||!stillCurrent())throw Error('Clip caption unavailable');const input=validateClipCaptionInput(proofs,c.roomId,c.sourceKey);for(const p of input)validateClipAudioProof(p,c.roomId,c.sourceKey,binding(card));const valid=validateCommentaryResult(result,input,'clip-caption');if(!valid.text||qualifiedClipSample(input)||spansUnsampledAudio(input.filter(t=>valid.evidence.some(e=>e.id===t.id))))return;pending++;try{const unsigned:Unsigned={type:'ai-clip-caption',version:'semk2-clip-caption/1',roomId:c.roomId,sourceKey:c.sourceKey,clipId:card.clipId,manifestSha256:card.manifest.sha256,durationMs:card.durationMs,text:valid.text,model:valid.model,evidence:valid.evidence.map(p=>({transcript:input.find(t=>t.id===p.id&&t.revision===p.revision)!,quote:p.quote}))};const signature=b64(new Uint8Array(await crypto.subtle.sign('Ed25519',c.privateKey,payload(unsigned))));if(ctx!==c||v!==version||!c.current()||!stillCurrent()||!sameCard(validCard(c,card.clipId),card))return;const e=validateClipCaptionEntry({...unsigned,signature},c.roomId,c.sourceKey,card);if(!apply(e))throw Error('Clip caption already exists or limit reached');const raw=JSON.stringify(e);for(const peer of c.peers())send(peer,raw);return e}finally{pending--}},
+  async publish(card:ClipCard,result:CommentaryResult,proofs:ClipAudioProof[],stillCurrent:()=>boolean=()=>true){
+   const c=ctx,v=version;
+   if(!c?.privateKey||!c.current()||pending>=4||!sameCard(validCard(c,card.clipId),card)||!stillCurrent())throw Error('Clip caption unavailable');
+   const input=validateClipCaptionInput(proofs,c.roomId,c.sourceKey);
+   for(const p of input)validateClipAudioProof(p,c.roomId,c.sourceKey,binding(card));
+   const valid=validateCommentaryResult(result,input,'clip-caption');
+   const evidence=valid.evidence.map(ref=>({transcript:input.find(p=>p.id===ref.id&&p.revision===ref.revision)!,quote:ref.quote}));
+   if(!valid.text||qualifiedClipSample(input)||!supportsClipCaption(valid.text,evidence))return;
+   pending++;
+   try{
+    const unsigned:Unsigned={type:'ai-clip-caption',version:'semk2-clip-caption/1',roomId:c.roomId,sourceKey:c.sourceKey,clipId:card.clipId,manifestSha256:card.manifest.sha256,durationMs:card.durationMs,text:valid.text,model:valid.model,evidence};
+    const signature=b64(new Uint8Array(await crypto.subtle.sign('Ed25519',c.privateKey,payload(unsigned))));
+    if(ctx!==c||v!==version||!c.current()||!stillCurrent()||!sameCard(validCard(c,card.clipId),card))return;
+    const e=validateClipCaptionEntry({...unsigned,signature},c.roomId,c.sourceKey,card);
+    if(!apply(e))throw Error('Clip caption already exists or limit reached');
+    const raw=JSON.stringify(e);for(const peer of c.peers())send(peer,raw);return e;
+   }finally{pending--}
+  },
   request(peer:string,clipId:string){if(ctx?.current()&&validCard(ctx,clipId))send(peer,JSON.stringify({type:'clip-caption-want',clipId}))},
   ready(peer:string){const c=ctx;if(!c||!c.current())return;send(peer,JSON.stringify({type:'clip-caption-hello'}));sync.start(peer)},
   tick:sync.tick,canSend:currentFrame,
