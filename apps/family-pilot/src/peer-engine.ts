@@ -17,6 +17,9 @@ export function isCleanPeerFetchAbort(error:unknown){return !!error&&typeof erro
 function engineAbort(){const error=new DOMException('Aborted','AbortError');engineAbortErrors.add(error);return error}
 function isEngineAbort(error:unknown){return !!error&&typeof error==='object'&&engineAbortErrors.has(error)}
 // Browser-only, bounded BEP 3 object transport. Signalling and descriptor trust are supplied by the caller.
+// The browser BitTorrent wire converts peer IDs and info hashes with these methods.
+import 'core-js-typed-arrays/modules/es.uint8-array.to-hex.js';
+import 'core-js-typed-arrays/modules/es.uint8-array.from-hex.js';
 // @ts-ignore packages ship JavaScript without TypeScript declarations
 import Wire from 'bittorrent-protocol';
 // @ts-ignore packages ship JavaScript without TypeScript declarations

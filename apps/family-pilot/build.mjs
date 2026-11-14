@@ -9,9 +9,10 @@ import './scripts/patch-mediabunny.mjs';
 
 import {readApplicationNotices} from './dependency-notices.mjs';
 const notices = await readApplicationNotices();
+const workerNotices = await readApplicationNotices({ includePeerTransport: false });
 // A fingerprinted, cacheable executable prevents a fresh megabyte of code
 // from being downloaded every time the bounded encoder worker is replaced.
-const rendition=await build({entryPoints:['src/clip-rendition-experiment-worker.ts'],bundle:true,platform:'browser',format:'iife',write:false,target:['chrome120','safari17'],sourcemap:false,banner:{js:notices.join('\n')}});
+const rendition=await build({entryPoints:['src/clip-rendition-experiment-worker.ts'],bundle:true,platform:'browser',format:'iife',write:false,target:['chrome120','safari17'],sourcemap:false,banner:{js:workerNotices.join('\n')}});
 const renditionBytes=rendition.outputFiles[0].contents,renditionHash=createHash('sha256').update(renditionBytes).digest('hex');
 if(renditionBytes.length>2*1024*1024)throw Error('Rendition executable exceeds its asset limit');
 const renditionPath='/rendition/small-video-'+renditionHash.slice(0,16)+'.js';

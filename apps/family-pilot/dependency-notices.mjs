@@ -9,8 +9,9 @@ export const DEPENDENCY_NOTICE_FILES = [
   ['punycode', 'LICENSE-MIT.txt'],
 ];
 
-export async function readApplicationNotices() {
-  return Promise.all(DEPENDENCY_NOTICE_FILES.map(async ([name, file]) => {
+export async function readApplicationNotices({ includePeerTransport = true } = {}) {
+  const files = includePeerTransport ? [...DEPENDENCY_NOTICE_FILES, ['core-js-typed-arrays', 'LICENSE']] : DEPENDENCY_NOTICE_FILES;
+  return Promise.all(files.map(async ([name, file]) => {
     const license = await readFile(new URL(`./node_modules/${name}/${file}`, import.meta.url), 'utf8');
     if (license.includes('*/')) throw new Error('Dependency notice needs comment-safe review.');
     return `/*!\n${name}\n${license}\n*/`;
