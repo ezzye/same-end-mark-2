@@ -347,3 +347,16 @@ test('disconnected source local read keeps its admitted identity and denies chan
   await assert.rejects(hub.readLocal(card.clipId,new AbortController().signal,()=>allowed),/unavailable/);
  }finally{hub.clear()}
 });
+
+test('saved source audio requires fresh exact live admission and verified bytes',async()=>{
+ const identity=await createSourceIdentity(),source={member:'a'.repeat(64),sourceKey:identity.publicKey,generation:1},all=new Map(),expiresAtMs=Date.now()+120000,signal=new AbortController().signal;let allowed=true;
+ const common={roomId:'room',expiresAtMs,current:()=>true,send:()=>true,canForward:()=>false,changed(){},added(){}};
+ const producer=createSourceClipHub({...common,peers:()=>[],mayPublish:(_s,_p,local)=>local,engine:engine(all)}),viewer=createSourceClipHub({...common,peers:()=>['publisher'],mayPublish:(_s,p,local)=>!local&&p==='publisher'&&allowed,engine:engine(all)});producer.register(source,identity.privateKey);viewer.register(source);
+ try{const parent=await producer.publish(source,'saved',items(5),2000,signal),audio=await producer.publishAudio(source,parent,{bytes:Uint8Array.of(1,2,3),durationMs:2000},signal,()=>true);
+  assert.equal(await viewer.restoreSavedAudio(parent,audio,Uint8Array.of(1,2,3),source,()=>true),false);
+  viewer.receive('publisher',JSON.stringify({type:'source-clip/1',source,payload:parent}));viewer.receive('publisher',JSON.stringify({type:'source-asset/1',source,payload:audio}));
+  assert.equal(await viewer.restoreSavedAudio(parent,audio,Uint8Array.of(9,2,3),source,()=>true),false);assert.equal(viewer.audioHasLocal(parent.clipId),false);
+  assert.equal(await viewer.restoreSavedAudio(parent,audio,Uint8Array.of(1,2,3),source,()=>true),true);assert.deepEqual([...await viewer.readLocalAudio(parent.clipId,signal,()=>true)],[1,2,3]);
+  allowed=false;viewer.clearLocalAudio();assert.equal(await viewer.restoreSavedAudio(parent,audio,Uint8Array.of(1,2,3),source,()=>true),false);
+ }finally{producer.clear();viewer.clear()}
+});
