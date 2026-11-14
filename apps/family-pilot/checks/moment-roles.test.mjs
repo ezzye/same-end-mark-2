@@ -5,7 +5,7 @@ import {build} from 'esbuild';
 const out=await build({stdin:{contents:"export {momentRoles,chatContinuations,streamTime,createTimelineView} from './src/timeline-view';export {stillId} from './src/clip-still-contract';",resolveDir:process.cwd(),sourcefile:'moment-test.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
 const {momentRoles,chatContinuations,streamTime,createTimelineView,stillId}=await import('data:text/javascript;base64,'+Buffer.from(out.outputFiles[0].contents).toString('base64'));
 
-const clip=id=>({key:'clip:'+id,type:'clip',value:{clipId:id,caption:'Recorded moment',issuedAtMs:1000,durationMs:2000,totalBytes:1024}});
+const clip=id=>({key:'clip:'+id,type:'clip',value:{clipId:id,roomId:'room',sourceKey:'source',manifest:{sha256:'test-hash'},caption:'Recorded moment',issuedAtMs:1000,durationMs:2000,totalBytes:1024}});
 const image=id=>({key:'image:'+id,type:'image',value:{clipId:id,version:'semk2-clip-still/1',atMs:1,issuedAtMs:1000,width:16,height:9}});
 const audio=id=>({key:'audio:'+id,type:'audio',value:{clipId:id,issuedAtMs:1000,durationMs:2000,audioDescriptor:{lengthBytes:100}}});
 const text=n=>({key:'text:'+n,type:'text',value:{id:'t'+n,name:'',text:'hi',role:'viewer',own:false,recipients:[],queued:[],accepted:[]}});
@@ -87,14 +87,14 @@ test('moment parts retain their own accessible content and audio target as group
 
 test('grouped sound suppresses only a duplicate caption and restores its own context when separated',()=>{
  globalThis.document={activeElement:null,createElement:t=>new Node(t)};
- const container=new Node('ol'),c=clip('a'),a=audio('a');c.value.signature='signed-parent';const description={text:'A sampled description',evidence:[],signature:'signed-caption'},video={card:c.value,available:1,local:true,busy:false,description};
+ const container=new Node('ol'),c=clip('a'),a=audio('a');c.value.signature='signed-parent';const description={clipId:'a',roomId:'room',sourceKey:'source',manifestSha256:'test-hash',durationMs:2000,text:'A sampled description',evidence:[{transcript:{sampleStartMs:0,sampleEndMs:1000}}],signature:'signed-caption'},video={card:c.value,available:1,local:true,busy:false,description};
  let audioDescription=description,audioParent=c.value;
  const view=createTimelineView(container,new Node(),new Node('button'),()=>video,()=>{},undefined,()=>false,undefined,undefined,undefined,undefined,undefined,{audioState:()=>({parent:audioParent,description:audioDescription,available:1,local:true,busy:false}),playAudio(){}});
  view.render([c,a]);const sound=container.children[1],caption=sound.children[1].children[1];assert.equal(caption.hidden,true);assert.equal(caption.textContent,description.text);
  audioDescription={...description,evidence:[{quote:'different proof'}]};view.render([c,a]);assert.equal(caption.hidden,false,'different evidence must remain visible');
  audioDescription={...description,signature:'other-signature'};view.render([c,a]);assert.equal(caption.hidden,false,'different signature must remain visible');
  audioDescription=description;audioParent={...c.value,signature:'other-parent'};view.render([c,a]);assert.equal(caption.hidden,false,'different parent must remain visible');audioParent=c.value;
- audioDescription={text:'Different audio context'};view.render([c,a]);assert.equal(caption.hidden,false);assert.equal(caption.textContent,'Different audio context');
+ audioDescription={...description,text:'Different audio context'};view.render([c,a]);assert.equal(caption.hidden,false);assert.equal(caption.textContent,'Different audio context');
  audioDescription=description;view.render([text(2),a]);assert.equal(caption.hidden,false);assert.equal(caption.textContent,description.text);
 });
 

@@ -87,6 +87,7 @@ import type {ClipFocus} from './clip-focus';
 import {createClipPictureViewer} from './clip-picture-viewer';
 import {createClipEnrichmentReader} from './clip-enrichment-reader';
 import type {ClipCaptionEntry} from './clip-caption-room';
+import {boundClipCaption,captionBindingKey,cardCaptionKey} from './clip-caption-binding';
 import type {ClipCard} from './clip-contract';
 import {createMatchRoom} from './match-room';
 import {createMatchContextView} from './match-context-view';
@@ -242,9 +243,9 @@ const directorScroll=createDirectorScroll($('room-timeline'));
 let sharedPostInteractionVersion=0;
 for(const type of ['pointerdown','keydown','wheel','touchstart'])document.addEventListener(type,event=>{if(event.isTrusted)sharedPostInteractionVersion++},{capture:true,passive:true});
 const timelineView=createTimelineView($<HTMLOListElement>('room-timeline'),$('timeline-announcement'),$<HTMLButtonElement>('timeline-latest'),
- id=>({card:allClips().find(c=>c.clipId===stillParentId(id)),authorLabel:sourceHub?.sourceFor(stillParentId(id))?`Member ${sourceHub.sourceFor(stillParentId(id))!.member.slice(0,8)}`:undefined,momentPicture:momentPictureState(id),poster:clipPoster(id),replayAllowed:matchCurrent()&&!replayPending,available:availablePlayableClip(id),local:hasPlayableClip(id),busy:clips.busy||!!sourceHub?.busy||viewer.busy||!!clipCapture,description:clipDescriptions.get(id),picture:allImages().some(c=>stillId(c)===id)?{...pictures.get(id),available:imageHas(id)||imageAvailable(id)>0,busy:pictures.busy}:undefined}),
+ id=>({card:allClips().find(c=>c.clipId===stillParentId(id)),authorLabel:sourceHub?.sourceFor(stillParentId(id))?`Member ${sourceHub.sourceFor(stillParentId(id))!.member.slice(0,8)}`:undefined,momentPicture:momentPictureState(id),poster:clipPoster(id),replayAllowed:matchCurrent()&&!replayPending,available:availablePlayableClip(id),local:hasPlayableClip(id),busy:clips.busy||!!sourceHub?.busy||viewer.busy||!!clipCapture,description:captionFor(allClips().find(c=>c.clipId===stillParentId(id))),picture:allImages().some(c=>stillId(c)===id)?{...pictures.get(id),available:imageHas(id)||imageAvailable(id)>0,busy:pictures.busy}:undefined}),
  (id,action,presentation)=>requestTimelineClip(id,action,presentation),
- (id,text)=>{const generation=session,old=programmePositions.get('transcript',id);void transcripts.correct(id,text).then(entry=>{if(entry&&old&&generation===session)void programmePositions.publish('transcript',id,{recordingId:old.recordingId,startMs:old.startMs,endMs:old.endMs,precision:old.precision,uncertaintyMs:old.uncertaintyMs},undefined,()=>generation===session).catch(()=>{})}).catch(()=>{if(generation===session)transcriptStatus('Correction could not be shared. Use 1–500 characters.')})},()=>role==='host',(id,kind,text)=>{try{void (kind==='edit'?commentary.edit(id,text||''):commentary.remove(id)).catch(()=>commentaryStatus('Error'))}catch{commentaryStatus('Error')}},entry=>commentary.proofState(entry),(id,kind,text)=>{const entry=matchRoom.list().find(e=>e.id===id);if(entry?.editorial)void shareMatch(()=>matchRoom.publishEditorial({id,title:entry.editorial!.title,text:text||'',remove:kind==='remove'},matchCurrent))},id=>void pictures.open(id),id=>void shareReplay(id),{audioState:id=>({parent:allClips().find(c=>c.clipId===id),description:clipDescriptions.get(id),available:audioAvailable(id),local:audioHas(id),busy:(audioPlayer.busy&&audioPlayer.selection?.clipId===id)||socialAudioPreparation.isPreparing(id),selected:audioPlayer.selection?.clipId===id}),playAudio:playTimelineAudio},directorScroll);
+ (id,text)=>{const generation=session,old=programmePositions.get('transcript',id);void transcripts.correct(id,text).then(entry=>{if(entry&&old&&generation===session)void programmePositions.publish('transcript',id,{recordingId:old.recordingId,startMs:old.startMs,endMs:old.endMs,precision:old.precision,uncertaintyMs:old.uncertaintyMs},undefined,()=>generation===session).catch(()=>{})}).catch(()=>{if(generation===session)transcriptStatus('Correction could not be shared. Use 1–500 characters.')})},()=>role==='host',(id,kind,text)=>{try{void (kind==='edit'?commentary.edit(id,text||''):commentary.remove(id)).catch(()=>commentaryStatus('Error'))}catch{commentaryStatus('Error')}},entry=>commentary.proofState(entry),(id,kind,text)=>{const entry=matchRoom.list().find(e=>e.id===id);if(entry?.editorial)void shareMatch(()=>matchRoom.publishEditorial({id,title:entry.editorial!.title,text:text||'',remove:kind==='remove'},matchCurrent))},id=>void pictures.open(id),id=>void shareReplay(id),{audioState:id=>({parent:allClips().find(c=>c.clipId===id),description:captionFor(allClips().find(c=>c.clipId===id)),available:audioAvailable(id),local:audioHas(id),busy:(audioPlayer.busy&&audioPlayer.selection?.clipId===id)||socialAudioPreparation.isPreparing(id),selected:audioPlayer.selection?.clipId===id}),playAudio:playTimelineAudio},directorScroll);
 timelineView.setSharedPostFallback($('shared-post-fallback'));
 const clipVideo=$<HTMLVideoElement>('clip-player');
 clipVideo.muted=true;clipVideo.controls=false;
@@ -941,6 +942,7 @@ const clipCaptionController=createClipCaptionController();
 const audioController=createClipAudioAssetController();
 const clipStillController=createClipStillController();
 const clipDescriptions=new Map<string,ClipCaptionEntry>();
+function captionFor(card:ClipCard|undefined){return card?boundClipCaption(card,clipDescriptions.get(cardCaptionKey(card))):undefined}
 const pendingSpeechCaptions=new Map<string,{source:TranscriptSource;focus?:ClipFocus}>();
 const clipReader=createClipEnrichmentReader((id,signal)=>clips.audioInput(id,signal),id=>clips.list().find(c=>c.clipId===id)?.signature);
 const renditionController=createClipRenditionController();
@@ -1085,7 +1087,7 @@ function renderTimeline(){
  directorScroll.layout(writeTimeline);
 }
 function writeTimeline(){
- clipDescriptions.clear();for(const entry of [...clipCaptions.list(),...(sourceHub?.captions()??[])])clipDescriptions.set(entry.clipId,entry);renderMatch();commentary.observe(transcripts.list());commentaryController.observe();for(const image of allImages())timeline.addImage(image);for(const asset of allAudio())timeline.addAudio(asset);timelineView.render(timeline.reconcile(feed.entries.filter(entry=>!entry.parent),allClips(),transcripts.list(),commentary.list(),matchRoom.list(),replays.list(),allImages(),allAudio()));tryDurableAnchor();const savedSelection=durableViewing?.snapshot().selected;if(savedSelection&&clips.list().some(c=>c.clipId===savedSelection.post&&c.manifest.sha256===savedSelection.asset&&c.expiresAtMs===savedSelection.expires))timelineView.selectDurablePost(savedSelection.post);renderClipContext();
+ clipDescriptions.clear();for(const entry of [...clipCaptions.list(),...(sourceHub?.captions()??[])])clipDescriptions.set(captionBindingKey(entry),entry);renderMatch();commentary.observe(transcripts.list());commentaryController.observe();for(const image of allImages())timeline.addImage(image);for(const asset of allAudio())timeline.addAudio(asset);timelineView.render(timeline.reconcile(feed.entries.filter(entry=>!entry.parent),allClips(),transcripts.list(),commentary.list(),matchRoom.list(),replays.list(),allImages(),allAudio()));tryDurableAnchor();const savedSelection=durableViewing?.snapshot().selected;if(savedSelection&&clips.list().some(c=>c.clipId===savedSelection.post&&c.manifest.sha256===savedSelection.asset&&c.expiresAtMs===savedSelection.expires))timelineView.selectDurablePost(savedSelection.post);renderClipContext();
  const video=viewer.selection,audio=audioPlayer.selection,finished=programme.state.selection;if(video)lastVideoPresentation=video;if(audio)lastAudioPresentation=audio;
  const retainedVideo=finished?.kind==='video'&&finished.finished&&lastVideoPresentation?.clipId===finished.id?lastVideoPresentation:undefined;
  const retainedAudio=finished?.kind==='audio'&&finished.finished&&lastAudioPresentation?.clipId===finished.id?lastAudioPresentation:undefined;
@@ -1450,7 +1452,7 @@ function clipNotice(text:string){const e=$('clip-status');if(e)e.textContent=tex
 function renderClipContext(){
  const panel=$('clip-context'),selection=viewer.selection,card=selection&&clips.list().find(c=>c.clipId===selection.clipId);
  if(!panel)return;panel.classList.toggle('hidden',!card);if(!card){for(const id of ['clip-context-heading','clip-context-caption','clip-context-original','clip-context-time','clip-context-source'])$(id).textContent='';return}
- const text=clipPresentation(card,clipDescriptions.get(card.clipId)?.text,!!selection?.replayId);
+ const text=clipPresentation(card,captionFor(card)?.text,!!selection?.replayId);
  const original=$('clip-context-original');original.classList.toggle('hidden',text.caption===text.original);original.textContent=text.caption===text.original?'':`Sharer’s original caption: ${text.original}`;
  $('clip-context-heading').textContent=text.heading;$('clip-context-caption').textContent=text.caption;$('clip-context-time').textContent=text.timing;$('clip-context-source').textContent=text.provenance;
 }
@@ -2374,7 +2376,7 @@ selectedMediaShare=createSelectedMediaShare({
  request:rep=>{if(sourceClip(rep.parent.clipId))return sourceHub?.exportRequest(rep.binding)??false;if(role==='host')return exportPermissions.issueLocal(rep.binding);const source=[...chatReady].find(id=>peers.get(id)?.role==='host');return !!source&&exportPermissions.request(source,rep.binding)},
  read:selectedRepresentations.read,
  author:card=>{const source=sourceHub?.sourceFor(card.clipId);return source?`Member ${source.member.slice(0,8)}`:'the room sharer'},
- caption:card=>{const e=clipDescriptions.get(card.clipId);return e&&e.roomId===card.roomId&&e.sourceKey===card.sourceKey&&e.manifestSha256===card.manifest.sha256&&e.durationMs===card.durationMs?{text:e.text,ai:true}:undefined},
+ caption:card=>{const e=captionFor(card);return e?{text:e.text,ai:true}:undefined},
  link:(id,signal,parent)=>makeDirectRoomLink(id,signal,`clip:${parent.clipId}`),
 });
 timelineView.setShareClip((card,kind,imageId)=>selectedMediaShare?.open(card,kind,imageId));
