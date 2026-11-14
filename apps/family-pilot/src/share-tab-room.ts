@@ -9,3 +9,16 @@ export async function shareTabAndCreateRoom({choose,current,create,attach}:{choo
   attach(stream);transferred=true;
  }finally{if(!transferred)for(const track of stream.getTracks())track.stop();}
 }
+
+
+export function roomCreationError(status:number, data:{error?:string; reasons?:unknown; retryAt?:unknown}) {
+ const limits = Array.isArray(data.reasons) ? data.reasons : [];
+ if (status === 429 && limits.includes('address-day') && typeof data.retryAt === 'string') {
+  const date = new Date(data.retryAt);
+  if (Number.isFinite(date.getTime())) {
+   const format = new Intl.DateTimeFormat(undefined, {day:'numeric', month:'short', hour:'numeric', minute:'2-digit', timeZoneName:'short'});
+   return new Error(`This internet connection has reached its daily limit for new rooms. Try again after ${format.format(date)}. You can still use a room that’s already open.`);
+  }
+ }
+ return new Error(data.error || 'Could not create the room. Please try again.');
+}

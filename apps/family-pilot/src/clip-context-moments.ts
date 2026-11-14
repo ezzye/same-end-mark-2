@@ -31,7 +31,7 @@ type Dependencies = Omit<Base,'publish'> & {
 type Cue = {entry:MomentTranscript; hint:Hint; received:RoundClock};
 type Job = {objects:readonly MediaInput[]; cue?:Cue; event?:{value:TranscriptEvent;current:()=>boolean}; coverage:'complete'|'partial'; requested:SourceInterval; cueStart:number; cueEnd:number; at:RoundClock};
 type Session = {
-  abort:AbortController; childAbort:AbortController; master?:MediaStream; releaseMaster?:()=>void;
+  sourceNote:string; abort:AbortController; childAbort:AbortController; master?:MediaStream; releaseMaster?:()=>void;
   child?:MediaStream; releaseChild?:()=>void; publisher?:Publisher; publisherOperation?:Promise<void>;
   listeners:Array<()=>void>; source?:RoundClock; earliest?:number; clock?:CaptureMediaClock;
   ring:MediaInput[]; cues:Cue[]; ids:Map<string,number>; adjacentScore:ReturnType<typeof createAdjacentScoreCue>; timer?:ReturnType<typeof setTimeout>;
@@ -49,6 +49,18 @@ function hintFor(text:string):Hint|undefined {
 }
 function end(o:MediaInput){return o.mediaStartMs+o.durationMs}
 function release(stream:MediaStream){for(const track of stream.getTracks())track.stop()}
+
+/** Encode a sharer note in the existing signed caption without changing the wire schema. */
+export function sourceNoteCaption(note:string, automaticCaption:string){
+  if(!note)return automaticCaption;
+  if(note.length>71 || /[\r\n]/.test(note))throw Error('Invalid source note');
+  const match=/^Recorded moment · (?:about )?(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}):\d{2}(?:\.\d{3})?Z.*?( · partial (?:clip|context))?$/.exec(automaticCaption);
+  if(!match)throw Error('Automatic caption unavailable');
+  const possible=/ · (?:Audio suggests a possible moment|audio hint: )/.test(automaticCaption);
+  const caption=`${match[1]}Z${match[2]?' · partial':''}${possible?' · possible':''} · Source: ${note}`;
+  if(caption.length>120)throw Error('Source note does not fit');
+  return caption;
+}
 
 /** Continuous capture and a bounded local, keyframe-aligned context ring. */
 export function createClipContextMoments(deps:Dependencies) {
@@ -129,7 +141,7 @@ export function createClipContextMoments(deps:Dependencies) {
           },
           publish:async(caption,objects,duration,signal)=>{
             if(!valid(r)||publishing||!reserve())throw Error('Automatic clip allowance reached or publication busy');
-            publishing=true;try{return await deps.publish(caption,objects,duration,signal)}finally{publishing=false}
+            publishing=true;try{return await deps.publish(sourceNoteCaption(r.sourceNote,caption),objects,duration,signal)}finally{publishing=false}
           }
         });
         r.fallback=old;r.transitioning=false;old.start();
@@ -221,7 +233,7 @@ export function createClipContextMoments(deps:Dependencies) {
         if(!r.source||!r.clock||!Number.isFinite(result.sourceStartMs))throw Error('Capture clock unavailable.');
         const originMidpoint=(r.clock.originEarliestMonoMs+r.clock.originLatestMonoMs)/2;
         const startWall=r.source.wall+(originMidpoint-r.source.mono)+result.sourceStartMs;
-        const caption=`Recorded moment · about ${new Date(startWall).toISOString().replace('.000Z','Z')}${suffix}`.slice(0,120);
+        const caption=sourceNoteCaption(r.sourceNote,`Recorded moment · about ${new Date(startWall).toISOString().replace('.000Z','Z')}${suffix}`);
         const context:ClipLocalContext={recordingId:r.recording?.recordingId,cueMediaStartMs:job.cueStart,cueMediaEndMs:job.cueEnd,sourceStartMs:result.sourceStartMs,sourceEndMs:result.sourceEndMs,coverage,hint:job.cue?.hint,...(job.event?{eventCurrent:()=>eventCurrent(r,job),event:job.event.value}:{})};
         publishing=true;
         try{await deps.publish(caption,result.objects,result.durationMs,r.abort.signal,context);if(valid(r))say('Recorded moment shared. Audio hints may be wrong.')}
@@ -305,11 +317,13 @@ export function createClipContextMoments(deps:Dependencies) {
       startContinuous(r);schedule(r);return true;
     }finally{closing--}
   }
-  function start(){
+  function start(sourceNote=''){
+    sourceNote=sourceNote.trim();
+    if(sourceNote.length>71 || /[\r\n]/.test(sourceNote))throw Error('Source note must be 71 characters or fewer on one line.');
     for(let i=retiredFallbacks.length-1;i>=0;i--){const stats=retiredFallbacks[i].stats();if(!stats.picker&&!stats.publisherPending&&!stats.publishing)retiredFallbacks.splice(i,1)}
     if(run||picker||closing||exporting||publishing||retiredFallbacks.length)return;
     recentlySelected.length=0;
-    const clock=now();const r:Session={abort:new AbortController(),childAbort:new AbortController(),listeners:[],ring:[],cues:[],ids:new Map(),adjacentScore:createAdjacentScoreCue(),queue:[],baselineDone:false,lastSelection:clock,transitioning:false};run=r;
+    const clock=now();const r:Session={sourceNote,abort:new AbortController(),childAbort:new AbortController(),listeners:[],ring:[],cues:[],ids:new Map(),adjacentScore:createAdjacentScoreCue(),queue:[],baselineDone:false,lastSelection:clock,transitioning:false};run=r;
     picker=true;let selected:Promise<MediaStream>;
     try{selected=deps.choose()}catch(error){picker=false;stop(error instanceof Error?error.message:'Could not choose a source.');return}
     say('Choose a tab or screen. Sharing stays active until you stop.');

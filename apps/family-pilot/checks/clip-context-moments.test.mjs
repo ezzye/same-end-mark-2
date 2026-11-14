@@ -233,3 +233,10 @@ test('recording PCM observer uses the recording identity and fences samples afte
  h.controller.start();await tick();const options=h.options,sample={timestamp:1.25};assert.doesNotThrow(()=>options.onAudioSample(sample));assert.equal(samples.length,1);assert.equal(samples[0].id,starts[0]);assert.equal(samples[0].sample,sample);
  h.controller.stop();options.onAudioSample(sample);assert.equal(samples.length,1);
 });
+
+test('source note belongs to its capture and is not reused on the next capture',async()=>{
+  const h=harness();h.controller.start('Archive: Qatar v Ecuador, 2022. Same penalty replayed.');await tick();await h.fragments(1,5);await tick();
+  assert.match(h.publications[0][0],/ · Source: Archive: Qatar v Ecuador, 2022\. Same penalty replayed\.$/);
+  h.controller.stop();await tick();h.controller.start();await tick();await h.fragments(1,5);await tick();
+  assert.match(h.publications.at(-1)[0],/^Recorded moment · /);h.controller.stop();
+});

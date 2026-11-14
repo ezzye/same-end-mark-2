@@ -15,27 +15,35 @@ function recordedCaptionInfo(caption:string){
  return {possible:!!match[2],partial:!!match[3]};
 }
 
+/** The dated marker is produced only for automatic clips with a sharer note. */
+function sourceNoteInfo(caption:string){
+ const match=/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z)( · partial)?( · possible)? · Source: (.+)$/.exec(caption);
+ if(!match || !Number.isFinite(Date.parse(match[1])) || new Date(match[1]).toISOString().slice(0,16)+'Z'!==match[1])return;
+ return {note:match[4],partial:!!match[2],possible:!!match[3]};
+}
+export function clipSourceNote(card:Pick<ClipCard,'caption'>){return sourceNoteInfo(card.caption)?.note}
+
 export function displayClipCaption(caption:string){
  const info=recordedCaptionInfo(caption);
- return info?.possible?'Audio suggests a possible moment':info?'From the shared screen':caption;
+ return sourceNoteInfo(caption)?.note ?? (info?.possible?'Audio suggests a possible moment':info?'From the shared screen':caption);
 }
 
 type ClipMoment=Pick<ClipCard,'caption'|'issuedAtMs'>;
 
 /** A shared reference across media cards, not a capture time or match clock. */
 export function clipMomentTitle(card:ClipMoment){
- const info=recordedCaptionInfo(card.caption);
+ const info=recordedCaptionInfo(card.caption)||sourceNoteInfo(card.caption);
  return info?`${info.possible?'Possible moment':'Screen clip'} · first shared ${sharedClipTime(card.issuedAtMs)}`:card.caption;
 }
 
 /** Manual captions stay literal in headings; controls also identify their clip. */
 export function clipMomentReference(card:ClipMoment){
- return recordedCaptionInfo(card.caption)?clipMomentTitle(card):`${card.caption} · first shared ${sharedClipTime(card.issuedAtMs)}`;
+ return (recordedCaptionInfo(card.caption)||sourceNoteInfo(card.caption))?clipMomentTitle(card):`${card.caption} · first shared ${sharedClipTime(card.issuedAtMs)}`;
 }
 
 /** Keep context loss visible even when a later AI description adds useful words. */
 export function clipContextNote(card:Pick<ClipCard,'caption'>){
- return recordedCaptionInfo(card.caption)?.partial?'Partial context':'';
+ return recordedCaptionInfo(card.caption)?.partial||sourceNoteInfo(card.caption)?.partial?'Partial context':'';
 }
 
 /** Publication time is known; a caption's reported capture time is not inferred. */
@@ -46,6 +54,6 @@ export function clipPresentation(card:ClipCard,description?:string,replay=false,
   caption:description||displayClipCaption(card.caption),
   timing:`First shared ${sharedClipTime(card.issuedAtMs)} · times supplied by the sharer${suffix}`,
   provenance:(description?(recognition?'Speech recognition from sampled clip audio · may be wrong; does not verify the picture.':'AI description of sampled clip audio · may be wrong; does not verify the picture.'):'Caption supplied by the sharer.')+suffix,
-  original:card.caption,
+  original:clipSourceNote(card) ?? card.caption,
  };
 }

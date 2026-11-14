@@ -17,7 +17,7 @@ import type {TimelineItem} from './room-timeline';
 import type {ClipReplay} from './clip-replay-contract';
 import {stillId,type ClipStillCard} from './clip-still-contract';
 import type {ClipAudioAssetCard} from './clip-audio-asset-contract';
-import {clipPresentation,clipMomentTitle,clipMomentReference,clipContextNote,displayClipCaption,sharedClipTime} from './clip-presentation';
+import {clipPresentation,clipMomentTitle,clipMomentReference,clipContextNote,clipSourceNote,displayClipCaption,sharedClipTime} from './clip-presentation';
 import {directorEntryEligible,directorWordCount,directorStillCurrent,type DirectorCandidate} from './stream-director-policy';
 import {captureTimelineScroll,restoreTimelineScroll,scrollTimelineLatest,captureExplicitLayoutAnchor} from './timeline-scroll-anchor';
 
@@ -45,7 +45,7 @@ export type TimelineAudioOptions={audioState:(id:string)=>AudioState;playAudio:(
 export type ProgrammeTimeProvider=(kind:'clip'|'transcript',id:string)=>string|undefined;
 type AudioRow={type:'audio';element:HTMLLIElement;media:HTMLElement;heading:HTMLElement;description:HTMLElement;timing:HTMLElement;availability:HTMLElement;original:HTMLElement;provenance:HTMLElement;button:HTMLButtonElement};
 type TextRow={type:'text';element:HTMLLIElement;who:HTMLElement;body:HTMLElement;receipt:HTMLElement;receiptDetail:HTMLElement;receiptDetails:HTMLElement;replayNotice:HTMLElement};
-type ClipRow={details:HTMLDetailsElement;chipRow:HTMLElement;detailTime:HTMLElement;receivedAt:number;audioButton:HTMLButtonElement;type:'clip';eventEvidence:HTMLElement;fragments:HTMLElement;media:HTMLElement;time:HTMLElement;original:HTMLElement;sample:HTMLElement;chips:Record<'words'|'picture'|'sound'|'video',HTMLElement>;element:HTMLLIElement;label:HTMLElement;description:HTMLElement;provenance:HTMLElement;picture:HTMLImageElement;pictureButton:HTMLButtonElement;figure:HTMLElement;buttons:Record<ClipAction,HTMLButtonElement>;replay:HTMLButtonElement};
+type ClipRow={sourceNote:HTMLElement;details:HTMLDetailsElement;chipRow:HTMLElement;detailTime:HTMLElement;receivedAt:number;audioButton:HTMLButtonElement;type:'clip';eventEvidence:HTMLElement;fragments:HTMLElement;media:HTMLElement;time:HTMLElement;original:HTMLElement;sample:HTMLElement;chips:Record<'words'|'picture'|'sound'|'video',HTMLElement>;element:HTMLLIElement;label:HTMLElement;description:HTMLElement;provenance:HTMLElement;picture:HTMLImageElement;pictureButton:HTMLButtonElement;figure:HTMLElement;buttons:Record<ClipAction,HTMLButtonElement>;replay:HTMLButtonElement};
 type ReplayRow={type:'replay';media:HTMLElement;element:HTMLLIElement;heading:HTMLElement;body:HTMLElement;timing:HTMLElement;provenance:HTMLElement;original:HTMLElement;play:HTMLButtonElement;picture:HTMLImageElement;pictureButton:HTMLButtonElement;figure:HTMLElement};
 type TranscriptMemberRow={fullText:string;element:HTMLElement;gap:HTMLElement;time:HTMLElement;body:HTMLElement;details:HTMLDetailsElement;offset:HTMLElement;correct:HTMLButtonElement};
 type TranscriptRow={type:'transcript';element:HTMLLIElement;label:HTMLElement;body:HTMLElement;prose:HTMLElement;details:HTMLDetailsElement;reviewActive:boolean;members:Map<string,TranscriptMemberRow>};
@@ -292,8 +292,11 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     for(const kind of ['get','skip','play'] as const){const button=document.createElement('button');button.type='button';button.dataset.action=kind;button.textContent=kind==='get'?'Get clip':kind==='skip'?'Skip':'Play video';button.addEventListener('click',()=>{if(button.getAttribute('aria-disabled')!=='true')action(card.clipId,kind)});buttons[kind]=button;}
     const audioButton=document.createElement('button');audioButton.type='button';audioButton.dataset.action='listen';audioButton.textContent='Play audio';audioButton.addEventListener('click',()=>{if(audioButton.getAttribute('aria-disabled')!=='true')audioOptions?.playAudio(card.clipId)});
     audioButton.hidden=true;media.append(figure);details.append(buttons.play,buttons.get,buttons.skip,pictureButton);
-    const replay=document.createElement('button');replay.type='button';replay.dataset.action='replay';replay.textContent='Show again to the room';replay.addEventListener('click',()=>{if(!replay.hidden&&replay.getAttribute('aria-disabled')!=='true')replayAction?.(card.clipId)});details.append(replay);body.append(description,media,details,audioButton);element.append(body);
-    return {type:'clip',details,chipRow,detailTime,receivedAt:Date.now(),audioButton,element,eventEvidence,fragments,media,time,original,sample,chips,label,description,provenance,picture,pictureButton,figure,buttons,replay};
+    const replay=document.createElement('button');replay.type='button';replay.dataset.action='replay';replay.textContent='Show again to the room';replay.addEventListener('click',()=>{if(!replay.hidden&&replay.getAttribute('aria-disabled')!=='true')replayAction?.(card.clipId)});details.append(replay);
+    const sourceNote=document.createElement('p');sourceNote.className='small';sourceNote.dataset.sourceNote='';sourceNote.hidden=true;
+    if(clipSourceNote(card))body.append(sourceNote);
+    body.append(description,media,details,audioButton);element.append(body);
+    return {type:'clip',sourceNote,details,chipRow,detailTime,receivedAt:Date.now(),audioButton,element,eventEvidence,fragments,media,time,original,sample,chips,label,description,provenance,picture,pictureButton,figure,buttons,replay};
   }
   function replayRow(cue:ClipReplay):ReplayRow{
     const element=document.createElement('li'),heading=document.createElement('strong'),body=document.createElement('p'),timing=document.createElement('p'),provenance=document.createElement('small'),play=document.createElement('button'),pictureButton=document.createElement('button'),figure=document.createElement('figure'),picture=document.createElement('img'),original=document.createElement('p'),content=document.createElement('div'),media=document.createElement('div'),details=document.createElement('details'),summary=document.createElement('summary');
@@ -311,14 +314,18 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     summary.textContent='Audio details';provenance.className='small audio-provenance';details.append(summary,timing,original,button);body.append(media,description,provenance,availability,details);element.append(body);
     return {type:'audio',element,media,heading,description,timing,availability,original,provenance,button};
   }
+  function withSourceNote(card:ClipCard|undefined, text:string){
+    const note=card&&clipSourceNote(card);
+    return note ? [`Sharer’s note · ${note}`,text!==note?text:''].filter(Boolean).join('\n\n') : text;
+  }
   function updateAudio(row:AudioRow,card:ClipAudioAssetCard){
     const value=audioOptions?.audioState(card.clipId),parent=value?.parent,description=value?.description;
     const bound=parent?boundClipCaption(parent,description):undefined;const present=parent?clipPresentation(parent,bound?.text,false,!!bound&&isRecognition(bound)):undefined;
     setText(row.heading,parent?clipMomentTitle(parent):'Audio from shared clip');
-    setText(row.description,present?present.caption:'Shared clip audio');
+    setText(row.description,withSourceNote(parent,present?present.caption:'Shared clip audio'));
     setText(row.timing,`${(card.durationMs/1000).toFixed(1)} seconds · ${Math.ceil(card.audioDescriptor.lengthBytes/1024)} KB · Audio shared ${sharedClipTime(card.issuedAtMs)}${parent?` · Clip first shared ${sharedClipTime(parent.issuedAtMs)}`:''}`);
     setText(row.provenance,present?.provenance||'Audio supplied by the sharer.');
-    setText(row.original,parent?`Sharer’s original caption: ${parent.caption}`:'');
+    setText(row.original,present?`Sharer’s original caption: ${present.original}`:'');
     const available=value?.available||0,local=!!value?.local,busy=!!value?.busy;
     setText(row.availability,busy?'Getting the sound…':local?'Audio copy on this device':available?`Audio copy reported by ${available} participant${available===1?'':'s'}.`:'Audio copy unavailable.');
     row.availability.hidden=!!mediaUsability;
@@ -333,7 +340,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   }
   function updateImage(row:ImageRow,still:ClipStillCard){
     const value=state(stillId(still)),picture=value.picture,frame=`Frame ${(still.atMs/1000).toFixed(1)}s into this video`,reference=value.card?clipMomentReference(value.card):'recorded clip';
-    setText(row.title,value.card?clipMomentTitle(value.card):'Picture from a video');setText(row.frame,frame);row.button.setAttribute('aria-label',`${picture?.url?(row.picture.classList.contains('picture-expanded')?'Close image':'Open image'):'Load picture'}: ${reference} · ${frame}`);row.picture.hidden=!picture?.url;row.button.hidden=!!picture?.url&&!socialFeed;row.button.textContent=picture?.url?(row.picture.classList.contains('picture-expanded')?'Close image':'Open image'):'Load picture';row.button.setAttribute('aria-disabled',String(!picture?.url&&(!picture?.available||picture.busy)));setText(row.message,picture?.url?'':picture?.busy?'Loading picture…':picture?.available?'Picture available from a participant.':'Waiting for a picture copy.');
+    setText(row.title,value.card?clipMomentTitle(value.card):'Picture from a video');setText(row.frame,frame);row.button.setAttribute('aria-label',`${picture?.url?(row.picture.classList.contains('picture-expanded')?'Close image':'Open image'):'Load picture'}: ${reference} · ${frame}`);row.picture.hidden=!picture?.url;row.button.hidden=!!picture?.url&&!socialFeed;row.button.textContent=picture?.url?(row.picture.classList.contains('picture-expanded')?'Close image':'Open image'):'Load picture';row.button.setAttribute('aria-disabled',String(!picture?.url&&(!picture?.available||picture.busy)));setText(row.message,withSourceNote(value.card,picture?.url?'':picture?.busy?'Loading picture…':picture?.available?'Picture available from a participant.':'Waiting for a picture copy.'));
     if(picture?.url){if(row.picture.getAttribute('src')!==picture.url)row.picture.setAttribute('src',picture.url);row.picture.alt=`Picture from video: ${reference} · ${frame}`;row.picture.width=still.width;row.picture.height=still.height}else row.picture.removeAttribute('src');
     setText(row.timing,`Captured ${(still.atMs/1000).toFixed(1)} seconds into the shared video · Picture shared ${sharedClipTime(still.issuedAtMs)}`);
   }
@@ -341,7 +348,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const value=state(cue.clipId),card=value.card;
     setText(row.heading,card?clipMomentTitle(card):'Earlier video');
     const bound=card?boundClipCaption(card,value.description):undefined;const text=card?clipPresentation(card,bound?.text,true,!!bound&&isRecognition(bound)):undefined;
-    setText(row.body,text?text.caption:'Earlier clip is unavailable.');setText(row.timing,text?`${text.timing} · replay shared ${sharedClipTime(cue.issuedAtMs)}`:'');setText(row.provenance,text?.provenance||'');row.original.hidden=!text;setText(row.original,text?`Sharer’s original caption: ${text.original}`:'');
+    setText(row.body,withSourceNote(card,text?text.caption:'Earlier clip is unavailable.'));setText(row.timing,text?`${text.timing} · replay shared ${sharedClipTime(cue.issuedAtMs)}`:'');setText(row.provenance,text?.provenance||'');row.original.hidden=!text;setText(row.original,text?`Sharer’s original caption: ${text.original}`:'');
     const body=row.media.parentElement;if(socialFeed&&body&&row.play.parentElement!==body)body.append(row.play);else if(!socialFeed&&row.play.parentElement!==row.original.parentElement)row.original.parentElement?.append(row.play);row.play.hidden=socialFeed&&(!card||!value.local&&!value.available);row.play.textContent=!socialFeed||value.local?'Play video':'Get video';row.play.setAttribute('aria-disabled',String(!card||!value.local&&!value.available));row.play.setAttribute('aria-label',`${socialFeed?(value.local?'Play video: earlier':'Get video: earlier'):'Play earlier video:'} ${card?clipMomentReference(card):'recorded clip'}`);row.pictureButton.setAttribute('aria-label',`Show earlier picture: ${card?clipMomentReference(card):'recorded clip'}`);row.pictureButton.hidden=!value.picture;row.pictureButton.setAttribute('aria-disabled',String(!value.picture?.available||value.picture.busy||!!value.picture.url));const poster=value.poster||(value.picture?.url?{url:value.picture.url,width:value.picture.width||0,height:value.picture.height||0}:undefined);renderVideoPoster(row.picture,poster,`Earlier highlight: ${card?clipMomentReference(card):'recorded clip'}`);
   }
   function transcriptRow():TranscriptRow {
@@ -416,12 +423,14 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     row.picture.loading=socialFeed?'eager':'lazy';
     row.pictureButton.hidden=!picture;row.pictureButton.setAttribute('aria-disabled',String(!picture?.available||picture.busy||!!picture.url));row.pictureButton.setAttribute('aria-label',`Show picture: ${clipMomentReference(card)}`);const poster=state(card.clipId).poster||(picture?.url?{url:picture.url,width:picture.width||0,height:picture.height||0,id:undefined}:undefined);row.element.dataset.shareImageId=poster?.id||'';renderVideoPoster(row.picture,poster,`Picture from clip: ${clipMomentReference(card)}`);
     const fallback=displayClipCaption(card.caption),context=clipContextNote(card);
-    setText(row.description,description?`${socialFeed&&fallback===card.caption&&fallback.trim()?`${fallback}\n\n`:''}${isRecognition(description)?'Speech recognition from a clip sample · may be wrong':'AI · from audio'}: ${description.text}${isRecognition(description)?'':' · may be wrong'}`:fallback===card.caption?'':fallback);const speech=sampledSpeech(description,card);setText(row.sample,description?`${isRecognition(description)?'Speech recognition':'AI'} from sampled audio. May be wrong; does not verify visible action. Sampled audio ${[...new Set(description.evidence.map(p=>`${(p.transcript.sampleStartMs/1000).toFixed(1)}–${(p.transcript.sampleEndMs/1000).toFixed(1)}s`))].join(', ')} · This does not describe the whole clip.${speech?`\n${speech}`:''}`:'');
+    const note=clipSourceNote(card);
+    row.sourceNote.hidden=!note;setText(row.sourceNote,note?`Sharer’s note · ${note}`:'');
+    setText(row.description,description?`${socialFeed&&fallback===card.caption&&fallback.trim()?`${fallback}\n\n`:''}${isRecognition(description)?'Speech recognition from a clip sample · may be wrong':'AI · from audio'}: ${description.text}${isRecognition(description)?'':' · may be wrong'}`:fallback===card.caption||note?'':fallback);const speech=sampledSpeech(description,card);setText(row.sample,description?`${isRecognition(description)?'Speech recognition':'AI'} from sampled audio. May be wrong; does not verify visible action. Sampled audio ${[...new Set(description.evidence.map(p=>`${(p.transcript.sampleStartMs/1000).toFixed(1)}–${(p.transcript.sampleEndMs/1000).toFixed(1)}s`))].join(', ')} · This does not describe the whole clip.${speech?`\n${speech}`:''}`:'');
     const title=clipMomentTitle(card);setText(row.label,title);
     // Automatic titles already show the first-shared time; manual titles stay literal.
     const timing=[title===card.caption&&Number.isFinite(card.issuedAtMs)?`First shared ${sharedClipTime(card.issuedAtMs)}`:'',!mediaUsability?(local?'Copy on this device':available?`${available} ${available===1?'person reports':'people report'} a copy`:'Copy availability unknown'):'',context||''].filter(Boolean).join(' · ');setText(row.time,timing);
     row.detailTime.hidden=!socialFeed;setText(row.detailTime,`Shared ${sharedClipTime(card.issuedAtMs)} · Arrived ${sharedClipTime(row.receivedAt)}`);const chipParent=socialFeed?row.details:row.element.children[0];if(row.chipRow.parentElement!==chipParent)chipParent.append(row.chipRow);
-    setText(row.original,`Sharer’s original caption: ${card.caption}`);let evidence='';try{evidence=eventEvidence(card.clipId)||''}catch{}setText(row.eventEvidence,evidence);row.eventEvidence.hidden=!evidence;
+    setText(row.original,`Sharer’s original caption: ${clipSourceNote(card)??card.caption}`);let evidence='';try{evidence=eventEvidence(card.clipId)||''}catch{}setText(row.eventEvidence,evidence);row.eventEvidence.hidden=!evidence;
     setText(row.provenance,`${(card.durationMs/1000).toFixed(1)} seconds · ${(card.totalBytes/1048576).toFixed(1)} MiB · ${local?'Copy on this device':available?`${available} ${available===1?'person reports':'people report'} a copy`:'Copy availability unknown'}`);
     if(socialFeed){
       const body=row.media.parentElement;if(body&&row.buttons.play.parentElement!==body)body.append(row.buttons.play,row.buttons.get,row.audioButton,row.pictureButton);
@@ -438,7 +447,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       row.audioButton.setAttribute('aria-disabled',String(!!sound?.busy||!sound?.local&&!sound?.available));
       row.pictureButton.textContent=row.figure.classList?.contains('picture-expanded')?'Close image':'Open image';row.pictureButton.setAttribute('aria-disabled',String(!visual));
       row.buttons.get.textContent='Get video';row.buttons.get.hidden=local||!available;row.buttons.skip.hidden=true;
-      if(!description)setText(row.description,fallback||'Shared moment');
+      if(!description)setText(row.description,note?'':fallback||'Shared moment');
     }else{if(row.buttons.get.parentElement!==row.details)row.details.append(row.buttons.get);row.buttons.get.textContent='Get clip';row.audioButton.hidden=true;row.buttons.play.hidden=false;row.buttons.get.hidden=false;row.buttons.skip.hidden=false;}
     const disabled:Record<ClipAction,boolean>={get:local||available===0,skip:false,play:!local&&available===0};
     for(const kind of ['get','skip','play'] as const){const button=row.buttons[kind],isDisabled=String(disabled[kind]),label=`${kind==='get'?(socialFeed?'Get video':'Get clip'):kind==='skip'?'Skip':socialFeed?'Play video':'Play'}: ${clipMomentReference(card)}`;if(button.getAttribute('aria-disabled')!==isDisabled)button.setAttribute('aria-disabled',isDisabled);if(button.getAttribute('aria-label')!==label)button.setAttribute('aria-label',label)}
