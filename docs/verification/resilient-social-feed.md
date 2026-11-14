@@ -89,3 +89,5 @@ The [peer-delivered replies report](feed-replies-20261113.md) records PR #171, t
 The [selected-post export report](selected-post-export-20261113.md) records source-consented video and own-text export, PR #172, exact AWS/Pages publication, passing local and public peer/browser trials, and retained test-loader and public-trial failures. Combined image/audio export, real native/X target compatibility, multiple publishers and all full acceptance groups remain open.
 
 The [direct room link report](direct-room-links-20261113.md) records the scoped 14-check local journey: immediate unlisted-room entry, automatic preparation with explicit Play, selected-post entry and host-controlled link generations. It retains earlier failures and keeps production, device, editorial and all SF acceptance groups separate.
+
+The [two-sharer and late-joining member report](two-sharer-feed-and-member-recovery-20261114.md) records the combined default editorial and selected-media checks on two independent captures, the separate signed parent/reply relay after both authors left, and the unqualified cases. It does not close any full acceptance group.

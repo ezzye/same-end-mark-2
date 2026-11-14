@@ -1,5 +1,7 @@
 import {makeRoomDirectory,approvedViewer,admittedViewerSession,rememberViewerSession,RoomCapacityError} from './infra/room-directory.mjs';
 import {applyPublisherRecord,publisherSnapshot,PublisherStaleDecision} from './infra/publisher-registry.mjs';
+import {registerMemberBinding,memberBindingSnapshot} from './infra/member-bindings.mjs';
+import {commitPublisherPost,commitPublisherCaption,readPublisherPostIndex,publisherPostSnapshotFor} from './infra/publisher-post-index.mjs';
 import {CHAT_ROOM_PROFILE} from './room-profile.mjs';
 import {deliverySettings,deliverySettingsFromJson} from './delivery-policy.mjs';
 import {audioDeliverySettings,audioDeliverySettingsFromJson} from './audio-delivery-policy.mjs';
@@ -77,7 +79,7 @@ export function createControlServer(options={}){
  const expireRooms=()=>{const now=Date.now();for(const [id,room]of rooms)if(room.expiresAtMs<=now||(room.pendingUntil&&room.pendingUntil<=now)){for(const p of room.members.values())p.ws.close(1008,'Room expired');rooms.delete(id)};for(const [ip,item] of limiter)if(now-item.at>60000)limiter.delete(ip)};
  const reply=(res,status,data)=>{res.writeHead(status,{...security,'Content-Type':'application/json'});res.end(JSON.stringify(data))};
  const aiState=new Map();
- const aiRoomRecord=k=>{const r=rooms.get(k.slice(5));if(!r)return null;const data={roomId:r.roomId,sourceKey:r.sourceKey,profile:r.profile,hostHash:r.hostHash.toString('hex'),expiresAtMs:r.expiresAtMs,started:!r.pendingUntil,members:Object.fromEntries([...r.members].sort(([a],[b])=>a.localeCompare(b)).map(([id,m])=>[id,{role:m.role,ready:true}]))};return {version:parseInt(hash(JSON.stringify(data)).toString('hex').slice(0,12),16),data}};
+ const aiRoomRecord=k=>{const r=rooms.get(k.slice(5));if(!r)return null;const data={roomId:r.roomId,sourceKey:r.sourceKey,profile:r.profile,hostHash:r.hostHash.toString('hex'),expiresAtMs:r.expiresAtMs,started:!r.pendingUntil,publisherRegistry:r.publisherRegistry,members:Object.fromEntries([...r.members].sort(([a],[b])=>a.localeCompare(b)).map(([id,m])=>[id,{id:m.id,role:m.role,ready:true,...(m.sessionHash?{sessionHash:m.sessionHash}:{})}]))};return {version:parseInt(hash(JSON.stringify(data)).toString('hex').slice(0,12),16),data}};
  const aiStore={async get(k){return k.startsWith('ROOM#')?aiRoomRecord(k):aiState.has(k)?structuredClone(aiState.get(k)):null},async transact(ops){if(ops.some(o=>(o.key.startsWith('ROOM#')?aiRoomRecord(o.key):aiState.get(o.key))?.version!==o.expected))return false;for(const o of ops)if(!o.check)aiState.set(o.key,{version:(o.expected??0)+1,data:structuredClone(o.data)});return true}};
 
  const directory=makeRoomDirectory({maxPeers,directSecret:createSecret||encode(32),hostAuthorised:(r,t)=>equal(t,r.hostHash),viewerAuthorised:(r,t)=>equal(t,r.viewerHash),list:async()=>{expireRooms();return [...rooms.values()]},mutate:async(id,fn)=>{expireRooms();const room=rooms.get(id);if(!room)throw Error('Room unavailable');fn(room);}});
@@ -86,7 +88,7 @@ export function createControlServer(options={}){
    if(!allowed(req))return reply(res,403,{error:'Origin denied'});
    if(req.url==='/api/directory'&&['GET','POST'].includes(req.method)){let body={};if(req.method==='POST'){let size=0;const chunks=[];for await(const chunk of req){size+=chunk.length;if(size>2048)return reply(res,413,{error:'Request too large'});chunks.push(chunk)}try{body=JSON.parse(Buffer.concat(chunks).toString())}catch{return reply(res,400,{error:'Invalid request'})}}const result=await directory(req.method,body);return reply(res,result.status,result.data);}
    if(req.method==='GET'&&req.url==='/health')return reply(res,200,{ok:true,mediaServer:false});
-   if(req.method==='GET'&&req.url==='/api/config'){const built=await renditionAssets;return reply(res,200,{testMode,deliveryPolicy,audioDeliveryPolicy,...(built?{renditionWorker:built.asset}:{}),signalPath:'/signal',viewerResume:true,publisherAuthority:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers,...(options.commentaryGenerate?{commentary:{available:true,url:`http://${req.headers.host}/api/commentary`,intervalMs:30000,maxRequests:240}}:{})});}
+   if(req.method==='GET'&&req.url==='/api/config'){const built=await renditionAssets;return reply(res,200,{testMode,deliveryPolicy,audioDeliveryPolicy,...(built?{renditionWorker:built.asset}:{}),signalPath:'/signal',viewerResume:true,publisherAuthority:1,memberHistory:1,publisherPostIndex:1,publisherPostPerSource:32,publisherCaptionIndex:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers,...(options.commentaryGenerate?{commentary:{available:true,url:`http://${req.headers.host}/api/commentary`,intervalMs:30000,maxRequests:240}}:{})});}
    if(req.method==='POST'&&req.url==='/api/commentary'&&options.commentaryGenerate){
     const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>20000)return reply(res,413,{code:'COMMENTARY_SIZE'});chunks.push(chunk)}
     const endpoint=makeCommentaryHandler({store:aiStore,generate:options.commentaryGenerate,origin:`http://${req.headers.host}`,roomKeyForId:id=>typeof id==='string'&&/^[A-Za-z0-9_-]{22}$/.test(id)?'ROOM#'+id:undefined});
@@ -145,8 +147,22 @@ export function createControlServer(options={}){
      return;
     }
     if(room.expiresAtMs<=Date.now()||room.members.get(member.id)!==member)throw Error('Room expired or member replaced');
+    if(m.type==='member-bind'&&exactV2(m,['type','key'])&&room.profile===CHAT_ROOM_PROFILE){
+     if(!registerMemberBinding(room,member,m.key,Date.now()))return;member.memberBindingSubscribed=true;
+     const snapshot=memberBindingSnapshot(room);for(const peer of room.members.values())if(peer.memberBindingSubscribed)send(peer.ws,snapshot);return;
+    }
+    if(m.type==='member-bindings-sync'&&exactV2(m,['type'])&&room.profile===CHAT_ROOM_PROFILE){const time=Date.now();if(member.memberBindingSyncAt!==undefined&&time-member.memberBindingSyncAt<1000)return;member.memberBindingSyncAt=time;member.memberBindingSubscribed=true;send(ws,memberBindingSnapshot(room));return;}
     if(m.type==='publisher-sync'&&(exactV2(m,['type'])||exactV2(m,['type','nonce'])&&safeKey(m.nonce))){
      const now=Date.now();if(member.publisherSyncAt!==undefined&&now-member.publisherSyncAt<1000)throw Error('Sync rate');member.publisherSyncAt=now;member.publisherSubscribed=true;send(ws,{...publisherSnapshot(room,now),...(m.nonce?{syncNonce:m.nonce}:{})});return;
+    }
+    if(m.type==='publisher-post-sync'&&(exactV2(m,['type','nonce'])||exactV2(m,['type','nonce','maxPerSource'])&&m.maxPerSource===32||exactV2(m,['type','nonce','maxPerSource','includeCaptions'])&&m.maxPerSource===32&&m.includeCaptions===1)&&safeKey(m.nonce)){
+     try{const now=Date.now();if(member.postSyncAt!==undefined&&now-member.postSyncAt<1000)throw Error('Sync rate');const snapshot=readPublisherPostIndex(room,member.id,now,m.includeCaptions===1);member.postSyncAt=now;member.postSubscribed=true;send(ws,{type:'publisher-post-snapshot',nonce:m.nonce,...publisherPostSnapshotFor(snapshot,m.maxPerSource)})}catch{send(ws,{type:'publisher-post-error',nonce:m.nonce})}return;
+    }
+    if(m.type==='publisher-caption-commit'&&exactV2(m,['type','nonce','proof'])&&safeKey(m.nonce)){
+     try{const now=Date.now();if(member.postCommitAt!==undefined&&now-member.postCommitAt<1000)throw Error('Commit rate');member.postCommitAt=now;const result=commitPublisherCaption(room,member.id,m.proof,now);send(ws,{type:'publisher-post-committed',nonce:m.nonce,revision:result.revision});if(result.inserted)for(const p of room.members.values())if(p.postSubscribed)send(p.ws,{type:'publisher-post-changed'});}catch{send(ws,{type:'publisher-post-error',nonce:m.nonce})}return;
+    }
+    if(m.type==='publisher-post-commit'&&exactV2(m,['type','nonce','proof'])&&safeKey(m.nonce)){
+     try{const now=Date.now();if(member.postCommitAt!==undefined&&now-member.postCommitAt<1000)throw Error('Commit rate');member.postCommitAt=now;const result=commitPublisherPost(room,member.id,m.proof,now);send(ws,{type:'publisher-post-committed',nonce:m.nonce,revision:result.revision});if(result.inserted)for(const p of room.members.values())if(p.postSubscribed)send(p.ws,{type:'publisher-post-changed'});}catch{send(ws,{type:'publisher-post-error',nonce:m.nonce})}return;
     }
     if(m.type==='publisher-request'&&exactV2(m,['type','sourceKey'])){
      const now=Date.now();if(!member.sessionHash||member.role!=='viewer'||!validSourceKeyV2(m.sourceKey)||m.sourceKey===room.sourceKey||member.publisherRequestAt!==undefined&&now-member.publisherRequestAt<1000)throw Error('Invalid publisher request');member.publisherRequestAt=now;const host=[...room.members.values()].find(p=>p.role==='host'&&p.publisherSubscribed);if(host)send(host.ws,{type:'publisher-request',member:member.sessionHash,sourceKey:m.sourceKey,peerId:member.id});return;

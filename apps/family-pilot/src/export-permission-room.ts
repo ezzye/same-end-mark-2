@@ -56,6 +56,7 @@ export function createExportPermissionRoom() {
         at: number;
         count: number;
     }>();
+    const outbound = new Map<string, {peer:string; epoch:number}>();
     const pending = new Map<string, {
         peer: string;
         nonce: string;
@@ -98,8 +99,12 @@ export function createExportPermissionRoom() {
             grants.delete(k); for (const [k, end] of local)
         if (t >= end || t < end - LEASE)
             local.delete(k); }
-    function send(c: ExportPermissionContext, p: string, m: unknown) { if (peerActive(c, p))
-        return c.send(p, JSON.stringify(m)); return false; }
+    function send(c: ExportPermissionContext, p: string, m: unknown) {
+        if (!peerActive(c, p)) return false;
+        const raw=JSON.stringify(m), id=JSON.stringify([p,raw]);
+        if(outbound.size>=256)outbound.delete(outbound.keys().next().value!);
+        outbound.set(id,{peer:p,epoch});const sent=c.send(p,raw);if(!sent)outbound.delete(id);return sent;
+    }
     async function sign(c: ExportPermissionContext, body: Omit<Decision, 'signature'>) { return { ...body, signature: b64(new Uint8Array(await crypto.subtle.sign('Ed25519', c.privateKey!, payload(body)))) }; }
     async function issue(c: ExportPermissionContext, v: number, peer: string, r: Request) { const b = pick(r), e = epoch; if (!c.privateKey || r.sourceKey !== c.sourceKey || isAll(b) || pendingSigns >= MAX_SIGNS || !c.resolvePublished(b) || !c.consent(b))
         return; pendingSigns++; try {
@@ -140,8 +145,17 @@ export function createExportPermissionRoom() {
         pendingRevokes--;
     } }
     return {
-        attach(c: ExportPermissionContext) { generation++; ctx = c; pending.clear(); grants.clear(); local.clear(); rates.clear(); lastClock = -1; lastMonotonic = -1; lastWall = -1; },
-        detach() { generation++; ctx = undefined; pending.clear(); grants.clear(); local.clear(); rates.clear(); lastClock = -1; lastMonotonic = -1; lastWall = -1; },
+        attach(c: ExportPermissionContext) { generation++; ctx = c; pending.clear(); grants.clear(); local.clear(); rates.clear(); outbound.clear(); lastClock = -1; lastMonotonic = -1; lastWall = -1; },
+        detach() { generation++; ctx = undefined; pending.clear(); grants.clear(); local.clear(); rates.clear(); outbound.clear(); lastClock = -1; lastMonotonic = -1; lastWall = -1; },
+        canSend(peer:string,raw:string) {
+            const c=ctx;if(!c?.current()||!peerActive(c,peer))return false;
+            const sent=outbound.get(JSON.stringify([peer,raw]));if(!sent||sent.epoch!==epoch)return false;
+            let m:any;try{m=JSON.parse(raw)}catch{return false}
+            const t=now(c);if(!validTime(t)||!validBinding(m)||m.sourceKey!==c.sourceKey)return false;
+            if(m.type==='export-permission-request'){const p=pending.get(key(m));return !!p&&p.peer===peer&&p.nonce===m.nonce&&t>=p.at&&t-p.at<LEASE&&c.authority(peer,m.sourceKey)}
+            if(m.type==='export-permission-grant')return !!c.privateKey&&validTime(m.expiresAt)&&t<m.expiresAt&&c.resolvePublished(m)&&c.consent(m);
+            return m.type==='export-permission-revoke'&&!!c.privateKey&&validTime(m.expiresAt)&&t<m.expiresAt;
+        },
         request(peer: string, b: ExportBinding) { const c = ctx; if (!c?.current() || !validBinding(b) || isAll(b) || !peerActive(c, peer) || !c.authority(peer, b.sourceKey))
             return false; prune(c); const k = key(b); if (!pending.has(k) && pending.size >= LIMIT)
             return false; const t = now(c); if (!validTime(t))

@@ -6,6 +6,7 @@ import {readApplicationNotices} from '../dependency-notices.mjs';
 // This is one local publisher and one viewer, never release qualification.
 import assert from 'node:assert/strict';
 import {runSocialFeedRecovery, installRecoveryOutage} from './social-feed-recovery-case.mjs';
+import {makeFixtureCoordinatorSource} from './social-feed-coordinator-fixture.mjs';
 import {runFeedRepliesCase} from './feed-replies-case.mjs';
 import {runSelectedExportCase} from './selected-export-case.mjs';
 import {runDurableViewingCase} from './durable-viewing-case.mjs';
@@ -115,7 +116,7 @@ async function resume(page,kind,id){
 try{
  stage='freeze-inputs';
  const renditionCode=await readBrowserRenditionCode();
- paths=[...new Set([...(await Promise.all(['src','dist','infra','assets','node_modules'].map(walk))).flat(),...(await readdir('.')).filter(x=>/\.(mjs|mts|json)$/.test(x)).map(x=>resolve(x)),...OWNED_RESOURCE_INPUTS.map(x=>resolve(x)),...renditionCode.inputPaths.map(x=>resolve(x)),resolve('index.html'),resolve('checks/social-feed-browser.mjs'),resolve('checks/social-feed-journey-observer.mjs'),resolve('checks/social-feed-recovery-case.mjs'),resolve('checks/durable-viewing-case.mjs'),resolve('checks/feed-replies-case.mjs'),resolve('checks/selected-export-case.mjs'),resolve('checks/public-room-landing-case.mjs'),resolve('checks/clip-resume-wire-observer.mjs'),resolve('checks/rendition-browser-assets.mjs'),await realpath(chrome),await realpath(ffmpeg),await realpath(ffprobe),await realpath(process.execPath)])].sort();
+ paths=[...new Set([...(await Promise.all(['src','dist','infra','assets','node_modules'].map(walk))).flat(),...(await readdir('.')).filter(x=>/\.(mjs|mts|json)$/.test(x)).map(x=>resolve(x)),...OWNED_RESOURCE_INPUTS.map(x=>resolve(x)),...renditionCode.inputPaths.map(x=>resolve(x)),resolve('index.html'),resolve('checks/social-feed-browser.mjs'),resolve('checks/social-feed-journey-observer.mjs'),resolve('checks/social-feed-recovery-case.mjs'),resolve('checks/social-feed-coordinator-fixture.mjs'),resolve('checks/durable-viewing-case.mjs'),resolve('checks/feed-replies-case.mjs'),resolve('checks/selected-export-case.mjs'),resolve('checks/public-room-landing-case.mjs'),resolve('checks/clip-resume-wire-observer.mjs'),resolve('checks/rendition-browser-assets.mjs'),await realpath(chrome),await realpath(ffmpeg),await realpath(ffprobe),await realpath(process.execPath)])].sort();
  inputsBefore=await bounded(inputs(),30000);result.inputCount=paths.length;
  const notices = await readApplicationNotices();
  const rebuilt=await build({entryPoints:['src/app.ts'],bundle:true,platform:'browser',format:'iife',write:false,target:['chrome120','safari17'],sourcemap:false,banner:{js:notices.join('\n')}});
@@ -162,9 +163,8 @@ window.__socialDiskProof=async parent=>{
 };`,resolveDir:process.cwd(),sourcefile:'social-feed-inspector.ts',loader:'ts'},bundle:true,platform:'browser',format:'iife',write:false});
  const inspectorScript=Buffer.from(inspector.outputFiles[0].contents).toString();result.evidence.inspectorSha256=hash(inspectorScript);
  stage='local-coordinator';
- const original=await readFile('server.mjs','utf8'),needle='const roomId=encode(16),hostToken=',memberNeedle='member={id:encode(12),role,';
- assert.equal(original.split(needle).length,2);assert.equal(original.split(memberNeedle).length,2);
- let coordinator=original.replace(needle,"const roomId='0-'+encode(16),hostToken=").replace(memberNeedle,"member={id:role==='host'?'AAAAAAAAAAAAAAAA':'ZZZZZZZZZZZZZZZZ',role,").replaceAll('import.meta.url',JSON.stringify(pathToFileURL(resolve('server.mjs')).href));
+ const original=await readFile('server.mjs','utf8');
+ let coordinator=makeFixtureCoordinatorSource(original).replaceAll('import.meta.url',JSON.stringify(pathToFileURL(resolve('server.mjs')).href));
  coordinator=coordinator.replace(/(from\s*['"])(\.\/[^'"]+)(['"])/g,(_m,a,p,b)=>a+pathToFileURL(resolve(p)).href+b).replace("from 'ws'","from '"+import.meta.resolve('ws')+"'");
  const coordinatorPath=report+'.coordinator.mjs';await writeFile(coordinatorPath,coordinator,{flag:'wx',mode:0o600});coordinatorFixture=coordinatorPath;
  const {createControlServer}=await import(pathToFileURL(coordinatorFixture).href);server=createControlServer({testMode:true,maxPeers:8,iceServers:[],commentaryGenerate:async()=>{throw Error('provider disabled')}});

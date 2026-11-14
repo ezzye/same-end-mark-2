@@ -27,6 +27,7 @@ export type ExportRepresentation = {
 type Context = {
   room: () => { roomId: string; sourceKey: string } | undefined;
   parent: (id: string) => ClipCard | undefined;
+  sourceAllowed?: (parent: ClipCard) => boolean;
   audio: (id: string) => ClipAudioAssetCard | undefined;
   images: () => ClipStillCard[];
   videoAvailable: (id: string) => boolean;
@@ -43,7 +44,8 @@ export function createSelectedRepresentations(ctx: Context) {
     const room = ctx.room();
     if (!room || ctx.parent(parent.clipId) !== parent) return [];
     try {
-      validateClipCard(parent, room.roomId, room.sourceKey);
+      if (parent.sourceKey !== room.sourceKey && !ctx.sourceAllowed?.(parent)) return [];
+      validateClipCard(parent, room.roomId, parent.sourceKey);
     } catch {
       return [];
     }
@@ -68,7 +70,7 @@ export function createSelectedRepresentations(ctx: Context) {
     const audio = ctx.audio(parent.clipId);
     if (audio && ctx.audioAvailable(parent.clipId))
       try {
-        validateClipAudioAssetCard(audio, room.roomId, room.sourceKey, parent);
+        validateClipAudioAssetCard(audio, room.roomId, sourceKey, parent);
         result.push({
           kind: "audio",
           id: parent.clipId,
@@ -91,7 +93,7 @@ export function createSelectedRepresentations(ctx: Context) {
       const id = stillId(image);
       if (!ctx.imageAvailable(id)) continue;
       try {
-        validateClipStillCard(image, room.roomId, room.sourceKey, parent);
+        validateClipStillCard(image, room.roomId, sourceKey, parent);
         result.push({
           kind: "image",
           id,
@@ -152,13 +154,13 @@ export function createSelectedRepresentations(ctx: Context) {
   }
   function resolvePublished(binding: ExportBinding): boolean {
     const room = ctx.room();
-    if (!room || room.sourceKey !== binding.sourceKey) return false;
+    if (!room) return false;
     const parentId = binding.postId.startsWith("extra:")
       ? binding.postId.split(":")[1]
       : binding.postId;
     const parent = ctx.parent(parentId);
     return (
-      !!parent &&
+      !!parent && parent.sourceKey === binding.sourceKey &&
       list(parent).some(
         (r) =>
           r.binding.postId === binding.postId &&

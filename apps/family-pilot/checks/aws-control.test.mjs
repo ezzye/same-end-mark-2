@@ -261,3 +261,16 @@ test('AWS capacity race is diagnosed by the existing bounded ticket retry withou
  const invalid=await request('invalid');assert.equal(invalid.statusCode,403);assert.equal(JSON.parse(invalid.body).code,undefined);
  const full=await request(r.viewerToken);assert.equal(full.statusCode,403);assert.deepEqual(JSON.parse(full.body),{error:'This room is full. Try again when someone leaves.',code:'room-full'});
 });
+
+test('member history bindings are registered only for authenticated sessions and survive author departure',async()=>{
+ const f=fixture(),profile='semk2-room/1',r=JSON.parse((await f.http('/api/rooms',{sourceKey,profile},{'x-create-key':secret})).body);
+ async function add(id,token){const body={roomId:r.roomId,token,sourceKey,profile,forwarding:true,roomChatVersion:1};const ticket=JSON.parse((await f.http('/api/socket-ticket',body)).body).ticket;assert.equal((await f.connect(id,ticket)).statusCode,200);assert.equal((await f.message(id,{type:'auth',...body})).statusCode,200);return f.sent.findLast(([peer,m])=>peer===id&&m.type==='welcome')[1].selfId}
+ const host=await add('h',r.hostToken),viewer=await add('v',r.viewerToken),key=Buffer.alloc(32,7).toString('base64url');
+ assert.equal((await f.message('v',{type:'member-bind',key})).statusCode,200);let snapshot=f.sent.findLast(([id,m])=>id==='v'&&m.type==='member-bindings')[1];assert.equal(snapshot.records[0].peerId,viewer);assert.equal(snapshot.records[0].role,'viewer');assert.equal(snapshot.records[0].key,key);assert.notEqual(viewer,host);
+ const roomKey=`ROOM#${r.roomId.split('-')[0]}`,version=f.db.get(roomKey).version,sent=f.sent.length;
+ for(let i=0;i<20;i++)assert.equal((await f.message('v',{type:'member-bind',key})).statusCode,200);
+ assert.equal(f.db.get(roomKey).version,version,'duplicate registrations do not write');assert.equal(f.sent.length,sent,'duplicate registrations do not broadcast');
+ assert.equal((await f.message('v',{type:'member-bindings-sync'})).statusCode,200);assert.equal(f.sent.at(-1)[1].type,'member-bindings');const synced=f.sent.length;
+ assert.equal((await f.message('v',{type:'member-bindings-sync'})).statusCode,200);assert.equal(f.sent.length,synced,'recovery snapshots are rate limited');
+ await f.run({requestContext:{routeKey:'$disconnect',connectionId:'v'}});assert.equal((await f.message('v',{type:'member-bind',key})).statusCode,403);const newcomer=await add('n',r.viewerToken);assert.equal((await f.message('n',{type:'member-bindings-sync'})).statusCode,200);snapshot=f.sent.findLast(([id,m])=>id==='n'&&m.type==='member-bindings')[1];assert.equal(snapshot.records[0].peerId,viewer);assert.notEqual(newcomer,viewer);assert(!JSON.stringify(snapshot).includes('token'));
+});

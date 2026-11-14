@@ -1,6 +1,6 @@
 import {repetitiveSpeech} from '../speech-concern.mjs';
 import {randomKey} from './authority';
-import {CommentaryRetryableError} from './ai-request';
+import {CommentaryRetryableError,CommentaryRateLimitError} from './ai-request';
 import {decodeClipAudio,type ClipAudioFocus} from './clip-audio';
 import {acquireLocalSpeechLease,localTranscriberPrepared} from './local-transcriber';
 import {signClipAudioProof} from './clip-caption-room';
@@ -83,14 +83,19 @@ export function createClipCaptionController(){
       };
       try{data=await c.request({roomId:c.roomId,sourceKey:c.sourceKey,requestId,purpose:'clip-caption',transcripts:proofs},a.signal,'clip-caption',current);check()}
       catch(error){
-        check();if(!(error instanceof CommentaryRetryableError))throw error;
+        check();if(!(error instanceof CommentaryRetryableError)&&!(error instanceof CommentaryRateLimitError))throw error;
         const child=new AbortController(),deadline=performance.now()+90000;
         const retryCurrent=()=>current()&&performance.now()<deadline&&!child.signal.aborted;
         const cancel=()=>child.abort();a.signal.addEventListener('abort',cancel,{once:true});if(a.signal.aborted)cancel();
         const timer=setTimeout(cancel,Math.max(0,Math.min(90000,card.expiresAtMs-Date.now())));
         let onAbort:()=>void=()=>{};
         try{
-          requestId=randomKey();c.status('Retrying the clip description once…');
+          requestId=randomKey();c.status(error instanceof CommentaryRateLimitError?'Another sharer is using the AI slot. Retrying once…':'Retrying the clip description once…');
+          if(error instanceof CommentaryRateLimitError){
+            const delay=Math.min(61500,error.retryAfterMs+Math.floor(Math.random()*1501));
+            await new Promise<void>((resolve,reject)=>{const stop=()=>{clearTimeout(timer);child.signal.removeEventListener('abort',stop);reject(new DOMException('Clip caption retry cancelled.','AbortError'))};const timer=setTimeout(()=>{child.signal.removeEventListener('abort',stop);resolve()},delay);child.signal.addEventListener('abort',stop,{once:true});if(child.signal.aborted)stop()});
+          }
+          if(!retryCurrent())throw new DOMException('Clip caption retry cancelled.','AbortError');
           const interrupted=new Promise<never>((_,reject)=>{onAbort=()=>reject(new DOMException('Clip caption retry cancelled.','AbortError'));child.signal.addEventListener('abort',onAbort,{once:true});if(child.signal.aborted)onAbort()});
           const retryWork=async()=>{if(!retryCurrent())throw new DOMException('Clip caption retry cancelled.','AbortError');const response=await c.request({roomId:c.roomId,sourceKey:c.sourceKey,requestId,purpose:'clip-caption',transcripts:proofs},child.signal,'clip-caption',retryCurrent,{recovery:true});return publishResult(response,requestId,retryCurrent)};
           result=await Promise.race([retryWork(),interrupted]);

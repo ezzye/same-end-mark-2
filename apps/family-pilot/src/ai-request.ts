@@ -3,6 +3,9 @@ const RESPONSE_LIMIT=12*1024, ERROR_LIMIT=512;
 export class CommentaryRetryableError extends Error {
  constructor(){super('AI request failed.');this.name='CommentaryRetryableError'}
 }
+export class CommentaryRateLimitError extends Error {
+ constructor(readonly retryAfterMs:number){super('AI room is busy.');this.name='CommentaryRateLimitError'}
+}
 export class CommentaryPublicLimitError extends Error {
  constructor(){super('The shared daily AI allowance is reached. Video and chat can continue.');this.name='CommentaryPublicLimitError'}
 }
@@ -29,6 +32,7 @@ export async function boundedRequest(url:string,init:RequestInit,signal:AbortSig
    if(response.status===429&&/^application\/json(?:;\s*charset=utf-8)?$/i.test(response.headers.get('content-type')||'')){
     let body:unknown;try{body=await readJson(response,ERROR_LIMIT)}catch{throw Error('Request failed')}
     if(body&&typeof body==='object'&&!Array.isArray(body)&&Object.keys(body).length===1&&(body as {code?:unknown}).code==='COMMENTARY_PUBLIC_LIMIT')throw new CommentaryPublicLimitError();
+    const rate=body as {code?:unknown;retryAfterMs?:unknown};if(rate&&Object.keys(rate).sort().join(',')==='code,retryAfterMs'&&rate.code==='COMMENTARY_LIMIT'&&Number.isSafeInteger(rate.retryAfterMs)&&Number(rate.retryAfterMs)>=1&&Number(rate.retryAfterMs)<=60000)throw new CommentaryRateLimitError(Number(rate.retryAfterMs));
    }else if(response.status===503&&/^application\/json(?:;\s*charset=utf-8)?$/i.test(response.headers.get('content-type')||'')){
     let body:unknown;try{body=await readJson(response,ERROR_LIMIT,true)}catch{throw Error('Request failed')}
     if(body&&typeof body==='object'&&!Array.isArray(body)&&Object.keys(body).length===1&&(body as {code?:unknown}).code==='COMMENTARY_FAILED')throw new CommentaryRetryableError();

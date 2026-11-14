@@ -26,7 +26,7 @@ test('origin preflight permits precisely the required headers and no wildcard',a
  const f=fixture(),e={rawPath:'/',requestContext:{http:{method:'OPTIONS'}},headers:{origin,'access-control-request-method':'POST','access-control-request-headers':'authorization, content-type'}};const ok=await f.handler(e);assert.equal(ok.statusCode,204);assert.equal(ok.headers['Access-Control-Allow-Origin'],origin);assert.equal((await f.handler({...e,headers:{...e.headers,'access-control-request-headers':'x-unknown'}})).statusCode,403);
 });
 test('duplicate concurrent IDs reserve all quota records atomically and bill once',async()=>{
- const f=fixture(),r=f.create(),e=f.event(r);const results=await Promise.all([f.handler(e),f.handler(e),f.handler(e)]);assert.deepEqual(results.map(r=>r.statusCode).sort(),[200,409,409]);assert.equal(f.calls,1);assert.equal(f.transactions.length,1);assert.equal(f.transactions[0].length,4);
+ const f=fixture(),r=f.create(),e=f.event(r);const results=await Promise.all([f.handler(e),f.handler(e),f.handler(e)]);assert.deepEqual(results.map(r=>r.statusCode).sort(),[200,409,409]);assert.equal(f.calls,1);assert.equal(f.transactions.length,1);assert.equal(f.transactions[0].length,5);
  f.setTime(f.time+31000);assert.equal((await f.handler(e)).statusCode,409);assert.equal(f.calls,1);
 });
 test('provider failure consumes the reservation; a duplicate can never rebill it',async()=>{
@@ -133,4 +133,43 @@ test('overlong or overlapping signed source windows fail before provider reserva
  const f=fixture(),room=f.create(),base=f.event(room);
  const long=f.proof(room,'A long source frame.',0,25001),outer=f.proof(room,'A long overlap.',0,26000),inner=f.proof(room,'A later short frame.',10000,11000);
  for(const transcripts of [[long],[outer,inner]]){const e={...base,body:JSON.stringify({...JSON.parse(base.body),transcripts,freshRefs:[1]})};assert.equal((await f.handler(e)).statusCode,400);assert.equal(f.calls,0)}
+});
+
+// The additional publisher has a distinct key and member session; neither a
+// viewer token nor the room owner's departure grants or removes that authority.
+test('additional publisher clip requests require the active coordinator session and current signed generation',async()=>{
+ const f=fixture(),room=f.create(),session=randomBytes(32).toString('base64url'),member=hash(session),other=generateKeyPairSync('ed25519'),otherKey=other.publicKey.export({type:'spki',format:'der'}).subarray(-32).toString('base64url'),peerId=randomBytes(12).toString('base64url');
+ const ownerRoom=f.map.get('ROOM#0'),data=ownerRoom.data;delete data.members.h;data.members.v={id:peerId,role:'viewer',ready:true,sessionHash:member};
+ const unsigned={version:'semk2-publisher/1',roomId:room,member,sourceKey:otherKey,generation:1,action:'grant',issuedAtMs:f.time,expiresAtMs:f.time+120000};
+ const signedRecord={...unsigned,signature:sign(null,Buffer.from(canonicalize({domain:'same-end.publisher-authority.v1',record:unsigned})),pair.privateKey).toString('base64url')};data.publisherRegistry={revision:1,records:{[member]:signedRecord}};
+ const sample={type:'clip-audio-transcript',version:'semk2-clip-audio/1',roomId:room,sourceKey:otherKey,clipId:randomBytes(32).toString('base64url'),manifestSha256:'a'.repeat(64),durationMs:20000,sampleStartMs:0,sampleEndMs:10000,id:randomBytes(32).toString('base64url'),revision:0,text:'The Green team lead two goals to one.'};
+ const proof={...sample,signature:sign(null,Buffer.from(canonicalize({domain:'same-end.clip-audio-transcript.v1',entry:sample})),other.privateKey).toString('base64url')};
+ const e=f.event(room),body={roomId:room,sourceKey:otherKey,requestId:randomBytes(32).toString('base64url'),purpose:'clip-caption',transcripts:[proof],publisher:{generation:1,peerId}};e.headers.authorization='Bearer '+session;e.body=JSON.stringify(body);
+ for(const bad of [ {...e,headers:{...e.headers,authorization:'Bearer '+viewer}}, {...e,body:JSON.stringify({...body,publisher:{generation:2,peerId}})}, {...e,body:JSON.stringify({...body,publisher:{generation:1,peerId:randomBytes(12).toString('base64url')}})}, {...e,body:JSON.stringify({...body,sourceKey,transcripts:[proof]})}, {...e,body:JSON.stringify({...body,purpose:'commentary'})} ])assert.notEqual((await f.handler(bad)).statusCode,200);
+ assert.equal(f.calls,0);assert.equal((await f.handler(e)).statusCode,200);assert.equal(f.calls,1);assert.equal((await f.handler(e)).statusCode,409);
+ assert(!JSON.stringify([...f.map.values()]).includes(sample.text));
+ // One source cannot consume another's reserved portion of the room allowance.
+ f.setTime(f.time+31000);f.map.set('AI_SOURCE#'+room+'#'+hash(otherKey),{version:2,data:{count:80}});
+ assert.equal((await f.handler({...e,body:JSON.stringify({...body,requestId:randomBytes(32).toString('base64url')})})).statusCode,429);
+ data.members.h={role:'host',ready:true};ownerRoom.version++;assert.equal((await f.handler(f.event(room))).statusCode,200);assert.equal(f.calls,2);
+});
+
+for(const change of ['withdrawal','session replacement'])test('publisher '+change+' while provider works suppresses its result',async()=>{
+ let release,entered;const ready=new Promise(r=>entered=r),wait=new Promise(r=>release=r);
+ const f=fixture({provider:async({transcripts:[t]})=>{entered();await wait;return {text:'The Green team lead.',model:'deepseek-flash',evidence:[{id:t.id,revision:0,quote:'The Green team'}]}}}),room=f.create(),session=randomBytes(32).toString('base64url'),member=hash(session),identity=generateKeyPairSync('ed25519'),publicKey=identity.publicKey.export({type:'spki',format:'der'}).subarray(-32).toString('base64url'),peerId=randomBytes(12).toString('base64url'),r=f.map.get('ROOM#0');
+ r.data.members={v:{id:peerId,role:'viewer',ready:true,sessionHash:member}};const grant={version:'semk2-publisher/1',roomId:room,member,sourceKey:publicKey,generation:1,action:'grant',issuedAtMs:f.time,expiresAtMs:f.time+120000};r.data.publisherRegistry={revision:1,records:{[member]:{...grant,signature:sign(null,Buffer.from(canonicalize({domain:'same-end.publisher-authority.v1',record:grant})),pair.privateKey).toString('base64url')}}};
+ const sample={type:'clip-audio-transcript',version:'semk2-clip-audio/1',roomId:room,sourceKey:publicKey,clipId:randomBytes(32).toString('base64url'),manifestSha256:'b'.repeat(64),durationMs:20000,sampleStartMs:0,sampleEndMs:10000,id:randomBytes(32).toString('base64url'),revision:0,text:'The Green team lead.'},proof={...sample,signature:sign(null,Buffer.from(canonicalize({domain:'same-end.clip-audio-transcript.v1',entry:sample})),identity.privateKey).toString('base64url')};
+ const e=f.event(room);e.headers.authorization='Bearer '+session;e.body=JSON.stringify({roomId:room,sourceKey:publicKey,requestId:randomBytes(32).toString('base64url'),purpose:'clip-caption',transcripts:[proof],publisher:{generation:1,peerId}});const pending=f.handler(e);await ready;if(change==='session replacement')r.data.members.v.id=randomBytes(12).toString('base64url');else {const revoke={...grant,generation:2,action:'revoke'};r.data.publisherRegistry.records[member]={...revoke,signature:sign(null,Buffer.from(canonicalize({domain:'same-end.publisher-authority.v1',record:revoke})),pair.privateKey).toString('base64url')}}r.version++;release();assert.equal((await pending).statusCode,409);assert.equal(f.calls,1);
+});
+
+test('simultaneous owner and additional publisher both obtain turns, and departure releases grace',async()=>{
+ const f=fixture(),room=f.create(),session=randomBytes(32).toString('base64url'),member=hash(session),identity=generateKeyPairSync('ed25519'),pubKey=identity.publicKey.export({type:'spki',format:'der'}).subarray(-32).toString('base64url'),peerId=randomBytes(12).toString('base64url'),r=f.map.get('ROOM#0');
+ r.data.members.v={id:peerId,role:'viewer',ready:true,sessionHash:member};const grant={version:'semk2-publisher/1',roomId:room,member,sourceKey:pubKey,generation:1,action:'grant',issuedAtMs:f.time,expiresAtMs:f.time+600000};r.data.publisherRegistry={revision:1,records:{[member]:{...grant,signature:sign(null,Buffer.from(canonicalize({domain:'same-end.publisher-authority.v1',record:grant})),pair.privateKey).toString('base64url')}}};
+ const sample={type:'clip-audio-transcript',version:'semk2-clip-audio/1',roomId:room,sourceKey:pubKey,clipId:randomBytes(32).toString('base64url'),manifestSha256:'b'.repeat(64),durationMs:20000,sampleStartMs:0,sampleEndMs:10000,id:randomBytes(32).toString('base64url'),revision:0,text:'The Green team lead.'},proof={...sample,signature:sign(null,Buffer.from(canonicalize({domain:'same-end.clip-audio-transcript.v1',entry:sample})),identity.privateKey).toString('base64url')};
+ const additional=()=>{const e=f.event(room);e.headers.authorization='Bearer '+session;e.body=JSON.stringify({roomId:room,sourceKey:pubKey,requestId:randomBytes(32).toString('base64url'),purpose:'clip-caption',transcripts:[proof],publisher:{generation:1,peerId}});return e};
+ const make=[()=>f.event(room),additional],first=await Promise.all(make.map(m=>f.handler(m())));assert.deepEqual(first.map(x=>x.statusCode).sort(),[200,429]);const winner=first.findIndex(x=>x.statusCode===200),loser=1-winner;assert.equal(JSON.parse(first[loser].body).retryAfterMs,30000);
+ f.setTime(f.time+30000);const held=await f.handler(make[winner]());assert.equal(held.statusCode,429);assert.equal(JSON.parse(held.body).retryAfterMs,30000);assert.equal((await f.handler(make[loser]())).statusCode,200);
+ f.setTime(f.time+30000);assert.equal((await f.handler(make[winner]())).statusCode,200);assert.equal(f.calls,3);
+ // Once the other source leaves, the last source can use the next ordinary slot.
+ if(winner===0)delete r.data.members.v;else delete r.data.members.h;r.version++;f.setTime(f.time+30000);assert.equal((await f.handler(make[winner]())).statusCode,200);assert.equal(f.calls,4);
 });

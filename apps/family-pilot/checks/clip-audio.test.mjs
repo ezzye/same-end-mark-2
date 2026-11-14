@@ -15,11 +15,11 @@ function fixture(){
  globalThis.__audioTest=h;return h;
 }
 
-test('fixed first and last non-overlapping ranges and bounded PCM come from decoded samples',async()=>{
+test('a continuous central passage and bounded PCM come from decoded samples',async()=>{
  const h=fixture(),windows=await decodeClipAudio(card(),parts(),new AbortController().signal);
- assert.deepEqual(clipAudioRanges(25000),[{startMs:0,endMs:10000},{startMs:15000,endMs:25000}]);
+ assert.deepEqual(clipAudioRanges(25000),[{startMs:2500,endMs:12500},{startMs:12500,endMs:22500}]);
  assert.deepEqual(clipAudioRanges(12000),[{startMs:0,endMs:10000},{startMs:10000,endMs:12000}]);
- assert.deepEqual(h.ranges,[[0,10],[15,25]]);assert.deepEqual(windows.map(w=>[w.startMs,w.endMs,w.pcm.length]),[[0,10000,160000],[15000,25000,160000]]);
+ assert.deepEqual(h.ranges,[[2.5,12.5],[12.5,22.5]]);assert.deepEqual(windows.map(w=>[w.startMs,w.endMs,w.pcm.length]),[[2500,12500,160000],[12500,22500,160000]]);
  assert(windows.every(w=>w.pcm.every(x=>x===.25||x===0)&&w.pcm.filter(x=>x===.25).length>w.pcm.length*.999));assert.equal(h.blob.size,3);assert.equal(h.closed,314);assert.equal(h.disposed,1);
 });
 

@@ -9,11 +9,11 @@ const modules={
  './clip-caption-room':`export const signClipAudioProof=(...args)=>globalThis.__clipTest.sign(...args);`,
  './commentary-contract':`export const validateCommentaryResult=(...args)=>globalThis.__clipTest.validate(...args);`,
 };
-const bundle=await build({stdin:{contents:"export {createClipCaptionController} from './src/clip-caption-controller';export {boundedRequest,CommentaryRetryableError} from './src/ai-request';export {createAiRequestQueue} from './src/ai-request-queue';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'browser',format:'esm',write:false,plugins:[{name:'test-dependencies',setup(b){
+const bundle=await build({stdin:{contents:"export {createClipCaptionController} from './src/clip-caption-controller';export {boundedRequest,CommentaryRetryableError,CommentaryRateLimitError} from './src/ai-request';export {createAiRequestQueue} from './src/ai-request-queue';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'browser',format:'esm',write:false,plugins:[{name:'test-dependencies',setup(b){
  b.onResolve({filter:/^\.\//},args=>modules[args.path]?{path:args.path,namespace:'test-module'}:undefined);
  b.onLoad({filter:/.*/,namespace:'test-module'},args=>({contents:modules[args.path],loader:'js'}));
 }}]});
-const {createClipCaptionController,boundedRequest,CommentaryRetryableError,createAiRequestQueue}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+const {createClipCaptionController,boundedRequest,CommentaryRetryableError,CommentaryRateLimitError,createAiRequestQueue}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject}};
 const makeCard=(id='one')=>({clipId:id,signature:'signed-'+id,manifest:{sha256:'sha-'+id},durationMs:12000,expiresAtMs:Date.now()+60000,objectCount:2,totalBytes:2});
@@ -246,4 +246,12 @@ test('actual editorial-decline HTTP response never triggers caption retry or pub
   assert.equal(attempts,1);assert.equal(f.calls.requests.length,1);assert.equal(f.calls.publish.length,0);
   assert(f.calls.statuses.some(s=>/Original caption and clip are ready/.test(s)));
  }finally{f.controller.detach();globalThis.fetch=original}
+});
+
+
+test('rate-limited caption retries once after bounded jitter without re-reading and cancellation fences it',async()=>{
+ for(const cancel of [false,true]){const clock=retryClock(),oldRandom=Math.random;Math.random=()=>0;const f=fixture(),card=f.add('rate');let requests=0;card.expiresAtMs=Date.now()+180000;
+  f.c.request=async(body,signal,purpose,current,options)=>{f.calls.requests.push({body,signal,purpose,options});if(++requests===1)throw new CommentaryRateLimitError(30000);return {requestId:body.requestId,result:{text:'Goal',evidence:[],model:'deepseek-flash'}}};
+  try{f.controller.enqueue(card);await tick();await tick();assert.equal(requests,1);await clock.advance(29999);assert.equal(requests,1);if(cancel)f.controller.enable(false);await clock.advance(1);assert.equal(requests,cancel?1:2);assert.equal(f.calls.publish.length,cancel?0:1);assert.equal(f.calls.read.length,1);if(!cancel){assert.notEqual(f.calls.requests[0].body.requestId,f.calls.requests[1].body.requestId);assert.equal(f.calls.requests[1].options.recovery,true)}}finally{f.controller.detach();Math.random=oldRandom;clock.restore()}
+ }
 });

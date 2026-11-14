@@ -7,7 +7,7 @@ const WINDOW=1000,MAX_ATTEMPTS=16,TRANSCRIPT_WINDOW=10000,MAX_TRANSCRIPTS=30,PAC
 // Repeated history can be retried. Leave room for chat, receipts and withdrawals.
 function transcriptFrame(raw:string){try{const frame=JSON.parse(raw);return {transcript:frame?.type==='automatic-transcript',correction:frame?.type==='automatic-transcript'&&Number.isInteger(frame.revision)&&frame.revision>0}}catch{return {transcript:false,correction:false}}}
 function backgroundFrame(raw:string){
-  try{const frame=JSON.parse(raw);const type=(frame?.type==='source-clip/1'||frame?.type==='source-asset/1')?frame.payload?.type:frame?.type;return ['clip-card','clip-have','clip-rendition-card','clip-rendition-have','clip-still-card','clip-still-have','clip-still-v2-card','clip-still-v2-have','ai-clip-caption','clip-audio-asset-card','clip-audio-asset-have'].includes(type)}catch{return false}
+  try{const frame=JSON.parse(raw);const type=(frame?.type==='source-clip/1'||frame?.type==='source-asset/1'||frame?.type==='source-caption/1'||frame?.type==='source-retained-caption/1'||frame?.type==='source-retained/1')?frame.payload?.type:frame?.type;return ['clip-card','clip-have','clip-rendition-card','clip-rendition-have','clip-still-card','clip-still-have','clip-still-v2-card','clip-still-v2-have','ai-clip-caption','clip-audio-asset-card','clip-audio-asset-have'].includes(type)}catch{return false}
 }
 
 /** A bounded local queue; true means queued locally, not received or acknowledged. */
@@ -19,7 +19,7 @@ export function createRoomMessageBudget(engineSend:(id:string,raw:string)=>boole
   function cancelTimer(){if(timer!==undefined){clearTimer(timer);timer=undefined}}
   function report(reason:'queue-full'|'expired'|'peer-limit'|'clock'|'invalidated'){try{timers.onFailure?.(reason)}catch{/* Observers cannot change queue cleanup. */}}
   function reportClock(){if(!clockNotified){clockNotified=true;report('clock')}}
-  function discarded(peer:string,raw:string){try{const m=JSON.parse(raw);if((m?.type==='text'||m?.type==='reply')&&typeof m.id==='string'&&/^[a-f0-9-]{36}$/.test(m.id))timers.onDiscardedText?.(peer,m.id)}catch{/* Cleanup must not depend on observers or message parsing. */}}
+  function discarded(peer:string,raw:string){try{const m=JSON.parse(raw);if((m?.type==='text'||m?.type==='reply'||m?.type==='member-post/1')&&typeof m.id==='string'&&/^[a-f0-9-]{36}$/.test(m.id))timers.onDiscardedText?.(peer,m.id)}catch{/* Cleanup must not depend on observers or message parsing. */}}
   function prune(peer:Peer,time:number,id:string){while(peer.attempts.length&&peer.attempts[0]<=time-WINDOW)peer.attempts.shift();while(peer.transcripts.length&&peer.transcripts[0]<=time-TRANSCRIPT_WINDOW)peer.transcripts.shift();while(peer.frames.length&&peer.frames[0].queuedAt+DEADLINE<=time){const frame=peer.frames.shift()!;peer.bytes-=frame.bytes;let valid=true;try{valid=timers.valid?.(id,frame.raw)!==false}catch{valid=false}report(valid?'expired':'invalidated');if(valid)try{timers.onExpired?.(id,frame.raw)}catch{/* Observers cannot change queue cleanup. */}discarded(id,frame.raw)}}
   function clean(time:number){for(const [id,peer] of peers){prune(peer,time,id);if(!peer.frames.length&&!peer.attempts.length&&!peer.transcripts.length)peers.delete(id)}}
   function schedule(delay:number){cancelTimer();if(![...peers.values()].some(peer=>peer.frames.length))return;timer=setTimer(tick,Math.max(1,delay))}

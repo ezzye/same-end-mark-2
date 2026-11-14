@@ -45,3 +45,15 @@ test('source-wrapped asset history preserves chat and withdrawal reserve',()=>{
  assert.equal(f.budget.send('p',frame('clip-still-card',56)),false);assert(f.budget.send('p',JSON.stringify({type:'room-text',text:'Hello'})));assert(f.budget.send('p',frame('clip-audio-asset-withdraw',57)));
  blocked=false;f.advance(5000);assert(f.calls.some(x=>x.raw.includes('Hello')));assert(f.calls.some(x=>x.raw.includes('clip-audio-asset-withdraw')));assert.equal(f.tasks.size,0);
 });
+
+test('source-wrapped caption history leaves room for chat',()=>{
+ let blocked=true;const f=fixture(()=>!blocked),frame=id=>JSON.stringify({type:'source-caption/1',source:{member:'m',sourceKey:'k',generation:1},payload:{type:'ai-clip-caption',id}});
+ for(let i=0;i<56;i++)assert(f.budget.send('p',frame(i)));
+ assert.equal(f.budget.send('p',frame(56)),false);assert(f.budget.send('p',JSON.stringify({type:'room-text',text:'Hello'})));
+ blocked=false;f.advance(5000);assert(f.calls.some(x=>x.raw.includes('Hello')));assert.equal(f.tasks.size,0);
+});
+
+test('retained video and caption replay preserve room for member chat',()=>{
+ let blocked=true;const f=fixture(()=>!blocked),frame=(id)=>JSON.stringify({type:id%2?'source-retained-caption/1':'source-retained/1',source:{member:'m',sourceKey:'k',generation:1},payload:{type:id%2?'ai-clip-caption':'clip-card',id}});
+ for(let i=0;i<56;i++)assert(f.budget.send('p',frame(i)));assert.equal(f.budget.send('p',frame(56)),false);assert(f.budget.send('p',JSON.stringify({type:'room-text',text:'Hello'})));blocked=false;f.advance(5000);assert(f.calls.some(x=>x.raw.includes('Hello')));assert.equal(f.tasks.size,0);
+});

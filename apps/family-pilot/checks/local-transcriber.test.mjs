@@ -179,3 +179,15 @@ test('complete worker result is assessed before the first segment and shares one
  assert.equal(seen.length,10);assert.deepEqual(seen.map(x=>x.segment.text),segments.map(x=>x.text));assert(seen.every(x=>x.evidence===seen[0].evidence&&x.evidence.concern==='repetitive-speech'));await run.stop();
  }finally{await f.close()}
 });
+
+test('stop discards the unfinished boundary and ignores late audio and worker callbacks',async()=>{
+ const f=await fixture();try{
+  await f.module.prepareLocalTranscriber();const seen=[];const run=await f.start({onSegment:s=>seen.push(s)});
+  const node=f.nodes[0],worker=f.workers[0],lateAudio=node.port.onmessage,lateWorker=worker.onmessage;
+  let frame=0;for(let i=0;i<80;i++){lateAudio({data:{type:'pcm',frame,pcm:new Float32Array(2048).fill(.1).buffer}});frame+=2048}
+  assert.equal(worker.messages.filter(x=>x.type==='chunk').length,1);
+  await run.stop();lateAudio({data:{type:'pcm',frame,pcm:new Float32Array(2048).fill(.1).buffer}});
+  lateWorker({data:{type:'result',id:1,segments:[{text:'late',startMs:0,endMs:1000}],memoryBytes:1}});
+  assert.deepEqual(seen,[]);assert.equal(worker.messages.filter(x=>x.type==='chunk').length,1);assert.equal(f.original.readyState,'live');
+ }finally{await f.close()}
+});

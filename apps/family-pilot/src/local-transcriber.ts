@@ -1,6 +1,7 @@
 import {repetitiveSpeech} from '../speech-concern.mjs';
 import {ASR_MODEL, ASR_RUNTIME} from '../asr-assets.mjs';
 import {createSharedSpeechWorker, type SpeechLease} from './shared-speech-worker';
+import {createSpeechBoundaries} from './speech-boundaries';
 
 type Segment = {text: string; startMs: number; endMs: number};
 /** Local evidence only; never added to the published transcript wire format. */
@@ -11,7 +12,7 @@ type Options = {
   onSegment: (segment: Segment, evidence: SpeechWindowEvidence) => void;
   onState?: (state: string) => void; onError?: (error: Error) => void;
 };
-const RATE = 16000, WINDOW = RATE * 10;
+const RATE = 16000;
 let prepared: Uint8Array | undefined, preparing = false;
 // CacheStorage writes cannot be cancelled. Retain the slot until the actual
 // operation settles, even if the requesting source times out or is cancelled.
@@ -134,6 +135,7 @@ export async function createLocalTranscriber(options: Options): Promise<{stop():
   const stopNow = () => {
     if (stopped) return;
     stopped = true;
+    boundaries.abort();
     if (watch) clearInterval(watch);
     options.signal?.removeEventListener('abort', cancel);
     options.track.removeEventListener('ended', ended); clone.removeEventListener('ended', ended);
@@ -148,7 +150,7 @@ export async function createLocalTranscriber(options: Options): Promise<{stop():
   options.signal?.addEventListener('abort', cancel, {once: true});
   options.track.addEventListener('ended', ended, {once: true}); clone.addEventListener('ended', ended, {once: true});
 
-  let samples = new Float32Array(WINDOW), used = 0, firstFrame = 0, expectedFrame: number | undefined, anchor: number | undefined, continuity = 0;
+  let expectedFrame: number | undefined, anchor: number | undefined, continuity = 0;
   const enqueue = (pcm:Float32Array, startMs:number) => {
     const windowContinuity=continuity, windowStart=Math.round(startMs), windowEnd=Math.round(startMs+pcm.length/16);
     lease!.submit(pcm, {
@@ -169,6 +171,11 @@ export async function createLocalTranscriber(options: Options): Promise<{stop():
       error: error => { if (error.message === 'Speech window superseded.') state('behind'); else if (error.name !== 'AbortError') fail(error); }
     });
   };
+  const boundaries = createSpeechBoundaries(({pcm, startSample}) => {
+    // Preserve the fixed-window silence policy; R92 did not gate candidate windows.
+    let energy=0; for(const value of pcm) energy+=value*value;
+    if(Math.sqrt(energy/pcm.length)>=0.002) enqueue(pcm,Math.max(0,anchor!+startSample/16));
+  });
   try {
     state('preparing');
     context = new AudioContext({sampleRate: RATE});
@@ -185,17 +192,8 @@ export async function createLocalTranscriber(options: Options): Promise<{stop():
         if (m?.type !== 'pcm' || !(m.pcm instanceof ArrayBuffer) || m.pcm.byteLength !== 2048 * 4 || !Number.isSafeInteger(m.frame) || m.frame < 0) throw Error('Invalid shared audio samples.');
         const block = new Float32Array(m.pcm);
         if (anchor === undefined) anchor = Math.max(0, performance.now() - options.sourceStartedAt - block.length / 16) - m.frame / 16;
-        if (expectedFrame !== undefined && m.frame !== expectedFrame) { used = 0; continuity++; state('behind'); }
-        if (!used) firstFrame = m.frame;
-        for (let index = 0; index < block.length;) {
-          const count = Math.min(WINDOW - used, block.length - index);
-          samples.set(block.subarray(index, index + count), used); used += count; index += count;
-          if (used === WINDOW) {
-            let energy = 0; for (const value of samples) energy += value * value;
-            if (Math.sqrt(energy / WINDOW) >= 0.002) enqueue(samples, Math.max(0, anchor + firstFrame / 16));
-            samples = new Float32Array(WINDOW); used = 0; firstFrame = m.frame + index;
-          }
-        }
+        if (expectedFrame !== undefined && m.frame !== expectedFrame) { boundaries.reset(); continuity++; state('behind'); }
+        boundaries.push(block,m.frame);
         expectedFrame = m.frame + block.length;
         node!.port.postMessage({type: 'credit'});
       } catch (error) { fail(error instanceof Error ? error : Error('Shared audio processing failed.')); }

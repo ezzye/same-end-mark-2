@@ -74,15 +74,19 @@ export async function runSelectedExportCase({host, viewer, invite, inputObjects,
   }, 200);
   result.checks.exportRequiresSourcePermission = true;
 
-  await host.locator('#directory-host > summary').click();
-  const listing = host.locator('#directory-listing');
-  await listing.locator('[name="title"]').fill('Synthetic selected-export room');
-  await listing.locator('[name="description"]').fill('Generated local export trial');
-  await listing.locator('[name="host"]').fill('Synthetic source');
-  await listing.locator('[name="listed"]').check();
-  await listing.locator('button[type="submit"], button:not([type])').first().click();
-  await wait(host, () => document.querySelector('#directory-host-status')?.textContent
-    === 'Room listing saved. People can request an invitation.');
+  const roomId = new URLSearchParams(new URL(invite).hash.slice(1)).get('room');
+  const checkLink = (text, post) => {
+    const links = text.match(/https?:\/\/\S+/gu) || [];
+    assert.equal(links.length, 1);
+    const u = new URL(links[0]), params = new URLSearchParams(u.hash.slice(1));
+    assert.equal(u.origin, new URL(invite).origin); assert.equal(u.search, ''); assert.equal(u.pathname, '/');
+    assert.deepEqual([...params.keys()].sort(), ['post', 'room', 'share']);
+    assert.equal(params.get('room'), roomId); assert.match(params.get('share'), /^[A-Za-z0-9_-]{43}$/);
+    if (post) assert.equal(params.get('post'), post); else assert.match(params.get('post'), /^text:[\w-]{16}:[0-9a-f-]{36}$/);
+    return u.href;
+  };
+  const listing = host.locator('#directory-listing [name="listed"]');
+  assert.equal(await listing.isChecked(), false, 'sharing must not require listing the room');
   await host.locator('#clip-export-opt-in').check();
   await passiveCheckpoint(viewer, 'prepare and download selected video', async () => {
     await button('Prepare selected media').click();
@@ -105,8 +109,7 @@ export async function runSelectedExportCase({host, viewer, invite, inputObjects,
     await button('Copy caption').click();
     await wait(viewer, () => window.__exportHandoff.copies.length === 1);
     const text = await viewer.evaluate(() => window.__exportHandoff.copies[0]);
-    const roomId = new URLSearchParams(new URL(invite).hash.slice(1)).get('room');
-    const expected = `Video excerpt from this source moment.\n\nSource context: ${caption}\n\nSource: clip supplied by the room sharer.\n\nJoin our private watchalong: https://www.sameend.com/?publicRoom=${roomId}`;
+    const expected = `${caption}\n\nVideo excerpt from the room sharer.\nJoin our private watchalong: ${checkLink(text, 'clip:'+card.clipId)}`;
     assert.equal(text, expected);
     await viewer.evaluate(() => { window.__exportHandoff.copyMode = 'denied'; });
     await button('Copy caption').click();
@@ -121,7 +124,7 @@ export async function runSelectedExportCase({host, viewer, invite, inputObjects,
     const fit = (await dialog.locator('p').allTextContents()).find(text => text.startsWith('X: '));
     assert(fit?.startsWith(`X: ${twitterText.parseTweet(expected).weightedLength}/280`));
     result.evidence.selectedDownload = {sha256: hash(bytes), bytes: bytes.length,
-      mime: 'video/mp4', exactSelectedClip: true, publicLinkOnly: true, weightedFit: true, manualFullCaptionFallback: true};
+      mime: 'video/mp4', exactSelectedClip: true, directRoomLinkOnly: true, weightedFit: true, manualFullCaptionFallback: true};
   }, 200);
   result.checks.verifiedSelectedDownloadAndCaption = true;
 
@@ -211,7 +214,7 @@ export async function runSelectedExportCase({host, viewer, invite, inputObjects,
       await button('Copy caption').click();
       await wait(viewer,()=>document.querySelector('dialog.selected-share[open] [role="status"]')?.textContent.includes('Select and copy the full prepared caption'));
       assert.equal(await dialog.locator('[data-share-caption]').textContent(),handoff.text);
-      assert.equal(handoff.text,`${kind === 'audio' ? 'Audio excerpt' : 'Still image'} from this source moment.\n\nSource context: ${caption}\n\nSource: clip supplied by the room sharer.\n\nJoin our private watchalong: https://www.sameend.com/?publicRoom=${new URLSearchParams(new URL(invite).hash.slice(1)).get('room')}`);
+      assert.equal(handoff.text,`${caption}\n\n${kind === 'audio' ? 'Audio excerpt' : 'Still image'} from the room sharer.\nJoin our private watchalong: ${checkLink(handoff.text, 'clip:'+card.clipId)}`);
       await viewer.evaluate(()=>{window.__exportHandoff.copyMode='success'});
       result.evidence[`${kind}SelectedDownload`]={sha256:digest,bytes:data.length,mime,exactSelectedFile:true,signedDistinctGrant:true,manualFullCaptionFallback:true};
     }, 200);
@@ -283,9 +286,10 @@ export async function runSelectedExportCase({host, viewer, invite, inputObjects,
     await dialog.locator('textarea').fill(boundary);
     await button('Prepare share text').click();
     await wait(viewer, () => document.querySelector('dialog.selected-share[open] [role="status"]')
-      ?.textContent.includes('public listing confirmed'));
-    const roomId = new URLSearchParams(new URL(invite).hash.slice(1)).get('room');
-    const fullText = `${boundary}\n\nJoin our private watchalong: https://www.sameend.com/?publicRoom=${roomId}`;
+      ?.textContent.includes('Text prepared with a shareable room link'));
+    const preparedText = await dialog.locator('[data-share-caption]').textContent();
+    const fullText = `${boundary}\n\nJoin our private watchalong: ${checkLink(preparedText)}`;
+    assert.equal(preparedText, fullText);
     const weighted = twitterText.parseTweet(fullText);
     assert(weighted.weightedLength > 280 && !weighted.valid);
     const fit = (await dialog.locator('p').allTextContents()).find(text => text.startsWith('X: '));
@@ -303,8 +307,6 @@ export async function runSelectedExportCase({host, viewer, invite, inputObjects,
   result.evidence.exportPlayback = {positionBefore: position, positionAfter: player.time,
     samePlayer: true, paused: true, unsolicitedPlay: false, explicitMutedPreviewPlays: 1};
   result.checks.exportPreservesPlayback = true;
-  await listing.locator('[name="listed"]').uncheck();
-  await listing.locator('button[type="submit"], button:not([type])').first().click();
-  await wait(host, () => document.querySelector('#directory-host-status')?.textContent === 'Room listing saved.');
+  assert.equal(await listing.isChecked(), false, 'the room remained unlisted');
   result.checks.exportRoomUnlisted = true;
 }

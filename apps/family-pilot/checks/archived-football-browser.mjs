@@ -511,7 +511,7 @@ async function run() {
   checks.separateAudio = true;
   if(editorMode)await captureEditorMedia(viewer,'#clip-audio-player','selected-audio.mp4',clipId,assets.audio.audioDescriptor.lengthBytes,false,assets.audio.audioDescriptor.sha256);
   enter("asr-ai");
-  await viewer.waitForFunction(() => archiveProbe.received.some((x) => x.type === "automatic-transcript" && /ecuador|qatar|penalt/i.test(x.text)) && document.querySelector("li[data-entry-type=commentary]") && [...document.querySelectorAll("li[data-entry-type=clip] .card-body > p")].some((x) => /AI from sampled audio/.test(x.textContent)), null, { timeout: remaining() });
+  await viewer.waitForFunction(() => archiveProbe.received.some((x) => x.type === "automatic-transcript" && /ecuador|qatar|penalt/i.test(x.text)) && document.querySelector("li[data-entry-type=commentary]") && [...document.querySelectorAll("li[data-entry-type=clip] .card-body > p")].some((x) => /AI · from audio/.test(x.textContent)), null, { timeout: remaining() });
   const transcripts = await viewer.evaluate(() => archiveProbe.received.filter((x) => x.type === "automatic-transcript" && /ecuador|qatar|penalt/i.test(x.text)));
   for (const t of transcripts) validateTranscript(t, t.roomId, t.sourceKey);
   const sent = await host.evaluate(() => archiveProbe.outgoing.filter((x) => x.type === "automatic-transcript"));
@@ -522,8 +522,8 @@ async function run() {
   assert(observations.ai.some((x) => x.purpose === "commentary" && x.status >= 200 && x.status < 300 && x.evidenceValid) && observations.ai.some((x) => x.purpose === "clip-caption" && x.status >= 200 && x.status < 300 && x.evidenceValid), "live gateway commentary and clip-caption evidence required");
   observations.audioAiProvenance = await checkAiAudioPresentation(viewer);
   const aiUi = await viewer.evaluate(() => {
-    const commentary = document.querySelector("li[data-entry-type=commentary]"), clip = [...document.querySelectorAll("li[data-entry-type=clip]")].find((r) => /AI from sampled audio/.test(r.querySelector(".card-body > p")?.textContent || ""));
-    return { commentary: !!commentary, commentaryCaveat: /AI can be wrong/.test(commentary?.textContent || ""), description: !!clip, descriptionCaveat: /AI from sampled audio:.*May be wrong; does not verify visible action/.test(clip?.querySelector(".card-body > p")?.textContent || ""), original: /Sharer’s original caption:/.test(clip?.textContent || "") };
+    const commentary = document.querySelector("li[data-entry-type=commentary]"), clip = [...document.querySelectorAll("li[data-entry-type=clip]")].find((r) => /AI · from audio/.test(r.querySelector(".card-body > p")?.textContent || ""));
+    return { commentary: !!commentary, commentaryCaveat: /AI can be wrong/.test(commentary?.textContent || ""), description: !!clip, descriptionCaveat: /AI · from audio:/.test(clip?.querySelector(".card-body > p")?.textContent || "") && /AI from sampled audio\. May be wrong; does not verify visible action\. Sampled audio/.test(clip?.querySelector(".card-body > details")?.textContent || ""), original: /Sharer’s original caption:/.test(clip?.textContent || "") };
   });
   observations.aiUi = aiUi;
   assert(Object.values(aiUi).every(Boolean), "AI labels and original missing");

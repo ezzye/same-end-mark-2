@@ -135,3 +135,15 @@ test('local capacity is explained only after a valid join capability',async()=>{
   const [,full]=await join(f,room,room.viewerToken);assert.equal(full.code,'room-full');assert.equal(full.message,'This room is full. Try again when someone leaves.');
  }finally{await f.end()}
 });
+
+test('local member bindings use authenticated peer identity and remain after departure',async()=>{
+ const f=await fixture();try{const profile='semk2-room/1',r=await (await fetch(f.base+'/api/rooms',{method:'POST',body:JSON.stringify({sourceKey,profile})})).json();
+ async function add(token){const ws=await wsOpen(f),welcome=receive(ws);ws.send(JSON.stringify({type:'auth',roomId:r.roomId,token,sourceKey,forwarding:true,roomChatVersion:1,profile}));return [ws,await welcome]}
+ const [host]=await add(r.hostToken),joined=receive(host),[author,w]=await add(r.viewerToken);await joined;
+ const hostSync=receive(host);host.send(JSON.stringify({type:'member-bindings-sync'}));await hostSync;
+ const hostBind=receive(host),response=receive(author),key=Buffer.alloc(32,8).toString('base64url');author.send(JSON.stringify({type:'member-bind',key}));const snap=await response;await hostBind;assert.equal(snap.records[0].peerId,w.selfId);assert.equal(snap.records[0].role,'viewer');
+ const unsolicited=[];host.on('message',wire=>{const m=JSON.parse(wire.toString());if(m.type==='member-bindings')unsolicited.push(m)});
+ for(let i=0;i<20;i++)author.send(JSON.stringify({type:'member-bind',key}));const recovery=receive(author);author.send(JSON.stringify({type:'member-bindings-sync'}));assert.equal((await recovery).type,'member-bindings');assert.deepEqual(unsolicited,[],'duplicate binds are not broadcast');
+ const left=receive(host);author.close();await left;const [newcomer]=await add(r.viewerToken);const observed=receive(newcomer);newcomer.send(JSON.stringify({type:'member-bindings-sync'}));assert.equal((await observed).records[0].peerId,w.selfId);
+ }finally{await f.end()}
+});

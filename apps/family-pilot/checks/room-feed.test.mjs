@@ -77,10 +77,20 @@ test('duplicate exact live text can be acknowledged again, conflicting duplicate
  f.receive('host','host',JSON.stringify({type:'text',id,name:'Host',text:'Changed'}));assert.equal(sent.length,2);assert.equal(f.entries[0].text,'Original');
 });
 
-test('seven recorded recipients exhaust new admission but retain retry and acknowledgement for existing peers',()=>{
- const self='abcdefghijklmnop',peers=Array.from({length:8},(_,i)=>String(i).repeat(16)),sent=[];
+test('receipt bookkeeping is bounded to concurrent peers and released on departure',()=>{
+ const self='abcdefghijklmnop',peers=Array.from({length:9},(_,i)=>String(i).repeat(16)),sent=[];
  const f=createRoomFeed((peer,raw)=>{sent.push(peer);return true},()=>{});assert(f.send('','A bounded post',[],'host',undefined,self));const e=f.entries[0];
- for(const peer of peers.slice(0,7))f.ready(peer,self);assert.equal(e.recipients.length,7);assert.equal(f.replayState(e,self),'exhausted');
- f.ready(peers[7],self);assert.equal(sent.length,7);assert.equal(f.canRetry(self,[peers[7]]),false);assert.equal(f.canRetry(self,[peers[0]]),true);
- f.retry(self,[peers[0]]);assert.equal(sent.length,8);f.receive(peers[0],'viewer',JSON.stringify({type:'ack',id:e.id}));assert.deepEqual(e.accepted,[peers[0]]);
+ for(const peer of peers.slice(0,7))f.ready(peer,self);assert.equal(e.recipients.length,7);f.ready(peers[7],self);assert.equal(sent.length,7);
+ f.unready(peers[0]);f.ready(peers[7],self);assert.equal(sent.length,8);assert.equal(e.recipients.length,7);assert(!e.recipients.includes(peers[0]));
+ f.unready(peers[1]);f.ready(peers[8],self);assert.equal(sent.length,9);assert.equal(e.recipients.length,7);
+});
+test('live original viewer posts and replies replay only from the original authenticated identity',()=>{
+ const a='abcdefghijklmnop',b='qrstuvwxyzABCDEF',c='1234567890abcdef',frames=[];const f=createRoomFeed((peer,raw)=>{frames.push([peer,JSON.parse(raw)]);return true},()=>{});const parent={kind:'text',id:crypto.randomUUID(),author:b};
+ assert(f.send('Alice','Reply',[b],'viewer',parent,a));frames.length=0;f.ready(c,a);assert.equal(frames.length,1);assert.equal(frames[0][1].type,'reply');assert.deepEqual(frames[0][1].parent,parent);f.ready(b,'1111111111111111');assert.equal(frames.length,1);
+});
+test('signed originals lose own and export authority when their session ends',()=>{
+ const self='abcdefghijklmnop',peer='qrstuvwxyzABCDEF',f=createRoomFeed(()=>true,()=>{});f.setSigner(()=>'{"type":"member-post/1"}',()=>{},true);assert(f.send('Alice','Own words',[peer],'viewer',undefined,self));const post=f.entries[0];assert.equal(post.own,true);assert(f.isSigned(post));f.demoteSigned();assert.equal(post.own,false);assert.deepEqual(post.recipients,[]);assert.deepEqual(post.accepted,[]);
+});
+test('required signing unavailable preserves the composer contract',()=>{
+ const f=createRoomFeed(()=>true,()=>{});f.setSigner(()=>undefined,()=>{},true);assert.equal(f.send('','draft',['peer'],'viewer',undefined,'abcdefghijklmnop'),false);assert.equal(f.entries.length,0);
 });

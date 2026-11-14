@@ -1,4 +1,4 @@
-import {boundedRequest,CommentaryRetryableError,CommentaryPublicLimitError} from './ai-request';
+import {boundedRequest,CommentaryRetryableError,CommentaryPublicLimitError,CommentaryRateLimitError} from './ai-request';
 
 type Purpose='commentary'|'clip-caption'|'event-selection';
 type Config={url:string;token:string;intervalMs:number;maxRequests:number;current:()=>boolean;scope?:string;onPublicLimit?:()=>void};
@@ -59,7 +59,7 @@ export function createAiRequestQueue(){
       return v===generation&&config===c&&!job.signal.aborted;
     };
     void boundedRequest(c.url,{method:'POST',headers:{Authorization:'Bearer '+c.token,'Content-Type':'application/json'},body,credentials:'omit',redirect:'error'},a.signal)
-      .then(value=>{if(stillCurrent())job.resolve(value);else job.reject(cancelled())},error=>{if(!stillCurrent())job.reject(cancelled());else {if(error instanceof CommentaryPublicLimitError)try{c.onPublicLimit?.()}catch{}job.reject(error instanceof CommentaryRetryableError||error instanceof CommentaryPublicLimitError?error:Error('AI request unavailable.'))}})
+      .then(value=>{if(stillCurrent())job.resolve(value);else job.reject(cancelled())},error=>{if(!stillCurrent())job.reject(cancelled());else {if(error instanceof CommentaryPublicLimitError)try{c.onPublicLimit?.()}catch{}job.reject(error instanceof CommentaryRetryableError||error instanceof CommentaryPublicLimitError||error instanceof CommentaryRateLimitError?error:Error('AI request unavailable.'))}})
       .finally(()=>{clearTimeout(timeout);remove(job);if(v!==generation)return;running=undefined;abort=undefined;last=performance.now();pump()});
   }
   function detach(){

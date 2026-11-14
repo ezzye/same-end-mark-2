@@ -52,3 +52,10 @@ test('a new store drains pending entries after an older room binding finishes',a
  let finish,oldCurrent=true;const writes=createMemberPostWrites(()=>{}),old={saveMember:()=>new Promise(resolve=>{finish=resolve})},saved=[],fresh={saveMember:async e=>{saved.push(e.text)}};
  writes.add(entry('first'));const oldFlush=writes.flush(old,until,()=>oldCurrent);oldCurrent=false;writes.add(entry('arrived during rebind'));const newFlush=writes.flush(fresh,until,()=>true);finish();await Promise.all([oldFlush,newFlush]);assert.deepEqual(saved,['first','arrived during rebind']);assert.equal(writes.failed,false);
 });
+test('signed envelopes and selected pins survive reopening under bounds; deletion fences stale writers',async()=>{
+ const db=await openSocialFeedDisk(room,key),firstId=crypto.randomUUID(),first=JSON.stringify({author,id:firstId,text:'original'}),ref=`text:${author}:${firstId}`;
+ await db.saveSignedMember(first,until);await db.pinSignedMember(ref,until);
+ for(let i=0;i<45;i++)await db.saveSignedMember(JSON.stringify({author,id:crypto.randomUUID(),text:String(i)}),until);
+ db.close();const reopened=await openSocialFeedDisk(room,key),rows=await reopened.signedMembers(until);assert.equal(rows.length,33);assert(rows.includes(first));assert.deepEqual(await reopened.signedMemberPins(until),[ref]);
+ await deleteSocialFeedDisk(room,key);await assert.rejects(reopened.saveSignedMember(first,until),/changed/);reopened.close();const cleared=await openSocialFeedDisk(room,key);assert.deepEqual(await cleared.signedMembers(until),[]);assert.deepEqual(await cleared.signedMemberPins(until),[]);cleared.close();await deleteSocialFeedDisk(room,key);
+});
