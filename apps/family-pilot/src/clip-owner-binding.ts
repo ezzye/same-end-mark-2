@@ -18,7 +18,16 @@ export function createClipOwnerBinding(primary:()=>readonly ClipCard[],sources:(
  }
  const matches=(asset:{clipId:string;sourceKey:string;manifestSha256:string},owners:Map<string,Owner>)=>{const card=owners.get(asset.clipId)?.card;return !!card&&card.sourceKey===asset.sourceKey&&card.manifest.sha256===asset.manifestSha256};
  return {resolve(id:string){return snapshot().get(id)},cards(){return [...snapshot().values()].map(owner=>owner.card)},
-  resolveAsset(id:string,parentFor:(id:string)=>string|undefined){const owners=snapshot(),parent=parentFor(id);if(!parent||parent===id)return owners.get(id);if(owners.has(id)||primary().some(c=>c.clipId===id)||sources().some(c=>c.clipId===id)||conflicted(id))return;const owner=owners.get(parent);return owner?.kind==='primary'?owner:undefined},
+  resolveAsset(id:string,primaryParent:(id:string)=>string|undefined,sourceParent?:(id:string)=>string|null|undefined){
+   const owners=snapshot(),host=primaryParent(id),source=sourceParent?.(id);
+   if(source===null||(host!==undefined&&source!==undefined)){remember(id);return}
+   if(conflicted(id))return;
+   const parent=host??source;
+   if(!parent||parent===id)return owners.get(id);
+   if(primary().some(card=>card.clipId===id)||sources().some(card=>card.clipId===id)){remember(id);return}
+   const owner=owners.get(parent);
+   return owner?.kind===(host!==undefined?'primary':'source')?owner:undefined;
+  },
   matches(asset:{clipId:string;sourceKey:string;manifestSha256:string}){return matches(asset,snapshot())},filterAssets<T extends {clipId:string;sourceKey:string;manifestSha256:string}>(assets:readonly T[]){const owners=snapshot();return assets.filter(asset=>matches(asset,owners))},
   clear(){conflicts.clear()}};
 }

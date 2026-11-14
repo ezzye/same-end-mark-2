@@ -24,3 +24,26 @@ test('many individual conflicts do not blanket-hide unrelated cards',()=>{
 test('repeated reconciliations leave a full mixed feed in its prior order',()=>{
  const timeline=createRoomTimeline(),cards=Array.from({length:72},(_,i)=>({...primary,clipId:'id-'+i,sourceKey:i%2?'extra':'primary'}));for(const card of cards)timeline.addClip(card);const before=timeline.reconcile([],cards).map(x=>x.value.clipId);assert.equal(before.length,64);for(let i=0;i<5;i++)assert.deepEqual(timeline.reconcile([],cards).map(x=>x.value.clipId),before);
 });
+
+test('a smaller copy belongs to the exact admitted additional publisher and never becomes a second post',()=>{
+ const binding=createClipOwnerBinding(()=>[primary],()=>[{...extra,clipId:'other'}],()=>({sourceKey:'extra'}));
+ const none=()=>undefined,source=id=>id==='small'?'other':undefined;
+ assert.equal(binding.resolveAsset('small',none,source)?.kind,'source');
+ assert.equal(binding.resolveAsset('small',none,source)?.card.clipId,'other');
+ assert.equal(binding.resolveAsset('small',source,none),undefined);
+ assert.equal(binding.resolve('small'),undefined);
+ assert.equal(binding.cards().length,2);
+});
+
+test('ambiguous transfer IDs stay quarantined after one claimant leaves',()=>{
+ for(const collideWithParent of [true,false]){
+  let host=collideWithParent?[{...primary,clipId:'small'}]:[primary];
+  let primaryAsset=id=>id==='small'?(collideWithParent?'small':'same'):undefined;
+  const source=id=>id==='small'?'other':undefined;
+  const binding=createClipOwnerBinding(()=>host,()=>[{...extra,clipId:'other'}],()=>({sourceKey:'extra'}));
+  assert.equal(binding.resolveAsset('small',primaryAsset,source),undefined);
+  host=[];primaryAsset=()=>undefined;
+  assert.equal(binding.resolveAsset('small',primaryAsset,source),undefined);
+  binding.clear();assert.equal(binding.resolveAsset('small',primaryAsset,source)?.card.clipId,'other');
+ }
+});

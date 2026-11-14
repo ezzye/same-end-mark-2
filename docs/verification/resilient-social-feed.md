@@ -223,3 +223,5 @@ The [phone post-sharing trial](mobile-post-share-20261114.md) follows a source-a
 [A cellular viewer reopens a partly downloaded video](available-during-repair-20261114.md#a-cellular-viewer-reopens-a-partly-downloaded-video) records SF-02 and SF-03 evidence for ordinary page closure, verified retained pieces, fresh Get and Play, and the separate two-size selection result.
 
 [A smaller video from an ordinary tab with sound](natural-smaller-video-20261114.md) adds physical SF-01 through SF-03 evidence. A Pixel on mobile data deliberately played a peer-delivered smaller version of one signed post. The original and smaller version contained the same 1,294 AAC packets.
+
+[Smaller video from a second room member](additional-publisher-smaller-video-20261114.md) describes the publisher, viewer and retained-copy paths, including what a new arrival can obtain after the original sharer leaves.
