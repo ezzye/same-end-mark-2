@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import {createHash,webcrypto} from 'node:crypto';
 import {build} from 'esbuild';
 Object.defineProperty(globalThis,'crypto',{configurable:true,value:webcrypto});
-const built=await build({stdin:{contents:`export {createClipRoom} from './src/clip-room';export {createSourceIdentity} from './src/authority';export {buildObjectInfo} from './src/object-integrity';export {markClipResumableError} from './src/audio-safety-cancellation';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
-const {createClipRoom,createSourceIdentity,buildObjectInfo,markClipResumableError}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
+const built=await build({stdin:{contents:`export {createClipRoom} from './src/clip-room';export {createSourceIdentity} from './src/authority';export {buildObjectInfo} from './src/object-integrity';export {markClipResumableError} from './src/audio-safety-cancellation';export {PeerFetchUnavailable} from './src/peer-fetch-errors';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
+const {createClipRoom,createSourceIdentity,buildObjectInfo,markClipResumableError,PeerFetchUnavailable}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 const digest=(name,b)=>createHash(name).update(b).digest('hex');
-function engine(source){const cache=new Map();return {cache,async put(input){const {bytes,...rest}=input,copy=bytes.slice(),info=await buildObjectInfo(copy),d={...rest,lengthBytes:copy.length,infoHash:digest('sha1',info.info),sha256:digest('sha256',copy)};cache.set(d.infoHash,copy);return d},has:id=>cache.has(id),drop:id=>cache.delete(id),async fetch(d,_peers,_signal,_progress,lease){const bytes=source?.cache.get(d.infoHash);if(!bytes)throw Error('missing source');lease?.put(0,bytes);cache.set(d.infoHash,bytes.slice());return bytes.slice()}}}
+function engine(source){const cache=new Map();return {cache,async put(input){const {bytes,...rest}=input,copy=bytes.slice(),info=await buildObjectInfo(copy),d={...rest,lengthBytes:copy.length,infoHash:digest('sha1',info.info),sha256:digest('sha256',copy)};cache.set(d.infoHash,copy);return d},has:id=>cache.has(id),drop:id=>cache.delete(id),async fetch(d,_peers,_signal,_progress,lease){const bytes=source?.cache.get(d.infoHash);if(!bytes)throw Error('missing source');if(lease)for(let i=0;i<bytes.length;i+=16384)lease.put(i/16384,bytes.slice(i,i+16384));cache.set(d.infoHash,bytes.slice());return bytes.slice()}}}
 const item=(kind,sequence,bytes)=>({kind,track:'muxed',sequence,mediaStartMs:0,durationMs:sequence?2000:0,mime:'video/mp4; codecs="avc1.42E01E"',codecConfigId:'test',bytes});
 const items=n=>[item('init',0,Uint8Array.of(1,2)),item('media',1,new Uint8Array(n).fill(3))];
 async function fixture(n=10000){
@@ -68,4 +68,59 @@ test('room preflight protects stored originals and existing reservation when chi
   const stored=await receiver.publish('Retained',filler,2000,new AbortController().signal);assert(receiver.has(stored.clipId));receiver.receive('host',JSON.stringify(f.parent));receiver.receive('host',JSON.stringify({type:'clip-have',clipIds:[f.parent.clipId]}));await assert.rejects(receiver.download(f.parent.clipId,new AbortController().signal));assert(receiver.canResumeAsset(f.parent.clipId));
   receiver.receive('host',JSON.stringify(envelope));receiver.receive('host',JSON.stringify({type:'clip-rendition-have',clipIds:[envelope.child.clipId]}));assert.equal(receiver.canStageAsset(envelope.child.clipId),false);assert.equal(receiver.fallbackChild(f.parent.clipId),undefined);await assert.rejects(receiver.download(envelope.child.clipId,new AbortController().signal),/Not enough room/);assert(receiver.canResumeAsset(f.parent.clipId));assert(receiver.has(stored.clipId));assert(receiver.used<max);
  }finally{receiver.clear();f.host.clear()}
+});
+
+
+test('new holder repairs a failed manifest or media object with the same verified-piece lease',async()=>{
+ for(const target of ['manifest','media']){
+  const f=await fixture(20000),receiver=createClipRoom(),e=engine(f.hostEngine),calls=[];let failed=false,retained;
+  try{
+   receiver.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:e,current:()=>true,peers:()=>['old','new'],send:()=>true,canForward:()=>true,changed(){}});
+   receiver.receive('old',JSON.stringify(f.parent));receiver.receive('old',JSON.stringify({type:'clip-have',clipIds:[f.parent.clipId]}));
+   const fetch=e.fetch;e.fetch=async(d,peers,signal,progress,lease)=>{const selected=target==='manifest'?d.infoHash===f.parent.manifest.infoHash:d.kind==='media';if(!selected)return fetch(d,peers,signal,progress,lease);calls.push([...peers]);if(!failed){failed=true;const bytes=f.hostEngine.cache.get(d.infoHash);const size=Math.min(16384,bytes.length);retained=bytes.slice(0,size);assert(lease.put(0,retained));receiver.receive('new',JSON.stringify({type:'clip-have',clipIds:[f.parent.clipId]}));throw new PeerFetchUnavailable('lost holder')}assert.deepEqual(lease.get(0),retained);return fetch(d,peers,signal,progress,lease)};
+   const result=await receiver.download(f.parent.clipId,new AbortController().signal);assert.deepEqual(calls,[['old'],['new']]);assert.equal(result[1].length,20000);assert(receiver.has(f.parent.clipId));
+  }finally{receiver.clear();f.host.clear()}
+ }
+});
+
+test('alternate refresh excludes withdrawn, absent, cancelled, invalid and unchanged holders',async()=>{
+ for(const mode of ['withdrawn','absent','cancelled','invalid','unchanged','integrity','revoked']){
+  const f=await fixture(),receiver=createClipRoom(),e=engine(f.hostEngine),abort=new AbortController();let current=true,calls=0;
+  try{
+   receiver.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:e,current:()=>current,peers:()=>mode==='absent'?['old']:['old','new'],send:()=>true,canForward:()=>true,changed(){}});receiver.receive('old',JSON.stringify(f.parent));receiver.receive('old',JSON.stringify({type:'clip-have',clipIds:[f.parent.clipId]}));
+   e.fetch=async(_d,_peers,_signal,_progress,lease)=>{calls++;if(mode!=='unchanged')receiver.receive('new',JSON.stringify({type:'clip-have',clipIds:[f.parent.clipId]}));if(mode==='withdrawn')receiver.receive('new',JSON.stringify({type:'clip-withdraw',clipIds:[f.parent.clipId]}));if(mode==='cancelled')abort.abort();if(mode==='invalid')lease.invalidate();if(mode==='revoked')current=false;if(mode==='integrity')throw Error('integrity rejected');throw new PeerFetchUnavailable('unavailable')};
+   await assert.rejects(receiver.download(f.parent.clipId,abort.signal));assert.equal(calls,1,mode);
+  }finally{receiver.clear();f.host.clear()}
+ }
+});
+
+test('zero initial holders and a second unavailable fetch never trigger an extra retry',async()=>{
+ const f=await fixture(),receiver=createClipRoom(),e=engine(f.hostEngine);let calls=0;
+ try{receiver.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:e,current:()=>true,peers:()=>['old','new','third'],send:()=>true,canForward:()=>true,changed(){}});receiver.receive('old',JSON.stringify(f.parent));e.fetch=async()=>{calls++;receiver.receive(calls===1?'new':'third',JSON.stringify({type:'clip-have',clipIds:[f.parent.clipId]}));throw new PeerFetchUnavailable('lost')};await assert.rejects(receiver.download(f.parent.clipId,new AbortController().signal));assert.equal(calls,0);receiver.receive('old',JSON.stringify({type:'clip-have',clipIds:[f.parent.clipId]}));await assert.rejects(receiver.download(f.parent.clipId,new AbortController().signal));assert.equal(calls,2)}finally{receiver.clear();f.host.clear()}
+});
+
+test('expired availability and clip expiry fence late holder retries',async()=>{
+ for(const mode of ['stale','expired']){
+  const f=await fixture(),receiver=createClipRoom(),e=engine(f.hostEngine),now=Date.now;let offset=0,calls=0;
+  try{Date.now=()=>now()+offset;receiver.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:e,current:()=>true,peers:()=>['old','new'],send:()=>true,canForward:()=>true,changed(){}});receiver.receive('old',JSON.stringify(f.parent));receiver.receive('old',JSON.stringify({type:'clip-have',clipIds:[f.parent.clipId]}));e.fetch=async()=>{calls++;receiver.receive('new',JSON.stringify({type:'clip-have',clipIds:[f.parent.clipId]}));offset=mode==='stale'?31000:f.parent.expiresAtMs-now()+1;throw new PeerFetchUnavailable('lost')};await assert.rejects(receiver.download(f.parent.clipId,new AbortController().signal));assert.equal(calls,1,mode)}finally{Date.now=now;receiver.clear();f.host.clear()}
+ }
+});
+
+test('remote progress remains cumulative across a new holder without recounting seeded pieces',async()=>{
+ for(const locallySeeded of [false,true]){
+  const f=await fixture(49152),receiver=createClipRoom(),e=engine(f.hostEngine),reports=[];let attempts=0;
+  try{
+   receiver.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:e,current:()=>true,peers:()=>['old','new'],send:()=>true,canForward:()=>true,changed(){}});receiver.receive('old',JSON.stringify(f.parent));receiver.receive('old',JSON.stringify({type:'clip-have',clipIds:[f.parent.clipId]}));
+   const fetch=e.fetch;e.fetch=async(d,peers,signal,progress,lease)=>{if(d.kind!=='media')return fetch(d,peers,signal,progress,lease);attempts++;const data=f.hostEngine.cache.get(d.infoHash),seed=locallySeeded?16384:0;
+    if(attempts===1){if(seed){lease.put(0,data.slice(0,seed));progress({verifiedBytes:seed,totalBytes:d.lengthBytes,remoteVerifiedBytes:0})}lease.put(seed/16384,data.slice(seed,seed+16384));progress({verifiedBytes:seed+16384,totalBytes:d.lengthBytes,remoteVerifiedBytes:16384});receiver.receive('new',JSON.stringify({type:'clip-have',clipIds:[f.parent.clipId]}));throw new PeerFetchUnavailable('lost')}
+    assert.deepEqual(peers,['new']);assert(lease.get(seed/16384));progress({verifiedBytes:seed+16384,totalBytes:d.lengthBytes,remoteVerifiedBytes:0});progress({verifiedBytes:data.length,totalBytes:d.lengthBytes,remoteVerifiedBytes:data.length-seed-16384});return fetch(d,peers,signal,progress,lease)
+   };
+   await receiver.download(f.parent.clipId,new AbortController().signal,p=>reports.push(p));const final=reports.at(-1);assert.equal(final.verifiedBytes,f.parent.totalBytes);assert.equal(final.remoteVerifiedBytes,49152-(locallySeeded?16384:0));assert(reports.every((r,i)=>!i||r.verifiedBytes>=reports[i-1].verifiedBytes&&r.remoteVerifiedBytes>=reports[i-1].remoteVerifiedBytes));assert.equal(attempts,2);
+  }finally{receiver.clear();f.host.clear()}
+ }
+});
+
+test('invalidated resume cannot commit an in-memory completed clip',async()=>{
+ const f=await fixture(),receiver=createClipRoom(),e=engine(f.hostEngine);
+ try{receiver.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:e,current:()=>true,peers:()=>['old'],send:()=>true,canForward:()=>true,changed(){}});receiver.receive('old',JSON.stringify(f.parent));receiver.receive('old',JSON.stringify({type:'clip-have',clipIds:[f.parent.clipId]}));const fetch=e.fetch;e.fetch=async(d,...args)=>{const value=await fetch(d,...args);if(d.kind==='media')args[3].invalidate();return value};await assert.rejects(receiver.download(f.parent.clipId,new AbortController().signal),/resume expired before commit/);assert.equal(receiver.has(f.parent.clipId),false);assert.equal(receiver.used,0)}finally{receiver.clear();f.host.clear()}
 });
