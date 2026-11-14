@@ -233,3 +233,5 @@ The [phone post-sharing trial](mobile-post-share-20261114.md) follows a source-a
 [Android 16 peer transfer repair](iphone-android-selected-video-20261114.md#android-16-peer-transfer-repair) adds WebView 133 Get and deliberate Play evidence to SF-02. The phone could read the signed note before the fix. Preparing and playing the video exercised a separate peer transport path.
 
 [Consecutive room viewers](consecutive-room-viewers-20261114.md) measures access to the same pre-existing signed post after the first viewer leaves and records the bounded announcement-retry regression. The SF-02 and SF-03 groups remain open.
+
+[Selected video recovery from a partial holder](late-fragment-handover-20261114.md) records two regression cases for same-object supplier discovery, including a returning member, and a separate real WebRTC complete-holder transfer with playable generated media.
