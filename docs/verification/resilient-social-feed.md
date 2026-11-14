@@ -91,3 +91,5 @@ The [selected-post export report](selected-post-export-20261113.md) records sour
 The [direct room link report](direct-room-links-20261113.md) records the scoped 14-check local journey: immediate unlisted-room entry, automatic preparation with explicit Play, selected-post entry and host-controlled link generations. It retains earlier failures and keeps production, device, editorial and all SF acceptance groups separate.
 
 The [two-sharer and late-joining member report](two-sharer-feed-and-member-recovery-20261114.md) records the combined default editorial and selected-media checks on two independent captures, the separate signed parent/reply relay after both authors left, and the unqualified cases. It does not close any full acceptance group.
+
+The [tracker capacity recovery candidate](tracker-capacity-recovery-20261114.md) records bounded social-room stale-connection probing, the preserved lost-slot reproduction and its limits. It is not part of the deployed PR #179 until separately integrated and verified.
