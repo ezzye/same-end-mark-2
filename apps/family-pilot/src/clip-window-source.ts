@@ -104,7 +104,7 @@ type TrackData = {
     config: VideoDecoderConfig | AudioDecoderConfig;
     packets: EncodedPacket[];
 };
-async function read(input: Input, check: () => void) { const vs = await input.getVideoTracks(), as = await input.getAudioTracks(), all = await input.getTracks(); check(); if (vs.length !== 1 || as.length > 1 || all.length !== 1 + as.length)
+async function read(input: Input, check: () => void, allowEmptyVideo = false) { const vs = await input.getVideoTracks(), as = await input.getAudioTracks(), all = await input.getTracks(); check(); if (vs.length !== 1 || as.length > 1 || all.length !== 1 + as.length)
     throw Error('Unsupported clip track set'); const tracks: TrackData[] = []; for (const [track, kind] of [[vs[0], 'video'], ...(as.length ? [[as[0], 'audio'] as const] : [])] as const) {
     const codec = await track.getCodec(), config = await track.getDecoderConfig(), first = await track.getFirstTimestamp();
     check();
@@ -127,6 +127,10 @@ async function read(input: Input, check: () => void) { const vs = await input.ge
             throw Error('Gap or overlap in clip track');
         previous = packet.timestamp;
         packets.push(packet);
+    }
+    if (!packets.length && allowEmptyVideo && kind === 'video') {
+        tracks.push({ track, config, packets });
+        continue;
     }
     if (!packets.length || Math.abs(packets[0].timestamp - first) > 0.1 || kind === 'video' && packets[0].type !== 'key')
         throw Error('Clip does not start at a verified video keyframe');
@@ -217,17 +221,29 @@ export async function remuxClipWindow(objects: readonly MediaInput[], signal: Ab
             for (let i = 1; i < objects.length; i++) {
                 const part = make([init.bytes, objects[i].bytes]);
                 try {
-                    const ts = await read(part, check);
+                    const ts = await read(part, check, i > 1 && i === objects.length - 1);
                     if (ts.length !== tracks.length || ts.some((t, j) => !sameConfig(t.config, tracks[j].config)))
                         throw Error('Incompatible fragment configuration');
                     if (ts.some(t => !offsets.has(t.track.id))) throw Error('Track timebase mismatch');
+                    // A fragmented MP4 can finish with a few AAC packets after its final frame.
+                    // The combined track and all earlier video packets are still mandatory.
+                    const present = ts.filter(t => t.packets.length);
+                    if (!ts[0].packets.length) {
+                        const lastVideo = tracks[0].packets.at(-1)!;
+                        const firstAudio = ts[1]?.packets[0], lastAudio = ts[1]?.packets.at(-1);
+                        const videoEnd = lastVideo.timestamp + lastVideo.duration;
+                        if (!firstAudio || !lastAudio || totals[0] !== tracks[0].packets.length ||
+                            lastAudio.timestamp + lastAudio.duration - firstAudio.timestamp > 0.25 ||
+                            Math.abs(lastAudio.timestamp + lastAudio.duration - videoEnd) > 0.25)
+                            throw Error('Unsupported trailing audio fragment');
+                    }
                     const rawTime = (t: TrackData, p: EncodedPacket) => p.timestamp + offsets.get(t.track.id)!;
-                    const fragmentStart = Math.min(...ts.map(t => rawTime(t, t.packets[0])));
-                    const startTolerance = Math.max(...ts.map(t => t.packets[0].duration)) * 1000 + 5;
+                    const fragmentStart = Math.min(...present.map(t => rawTime(t, t.packets[0])));
+                    const startTolerance = Math.max(...present.map(t => t.packets[0].duration)) * 1000 + 5;
                     if (Math.abs(fragmentStart * 1000 - objects[i].mediaStartMs) > startTolerance)
                         throw Error(`Fragment start does not match metadata (sequence ${objects[i].sequence}, declared ${objects[i].mediaStartMs} ms, packet ${Math.round(fragmentStart * 1000)} ms, allowance ${Math.round(startTolerance)} ms)`);
                     lastPacketEnd = Math.max(...ts.flatMap(t => t.packets.map(p => rawTime(t, p) + p.duration)));
-                    finalPacketTolerance = Math.max(...ts.map(t => t.packets[t.packets.length - 1].duration));
+                    finalPacketTolerance = Math.max(...present.map(t => t.packets[t.packets.length - 1].duration));
                     for (let j = 0; j < ts.length; j++) {
                         for (const p of ts[j].packets) {
                             const q = tracks[j].packets[totals[j]++];

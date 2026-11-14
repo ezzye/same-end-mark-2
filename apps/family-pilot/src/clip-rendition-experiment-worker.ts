@@ -26,18 +26,18 @@ function description(config:AudioDecoderConfig){
  const bytes=ArrayBuffer.isView(value)?new Uint8Array(value.buffer,value.byteOffset,value.byteLength):new Uint8Array(value);
  if(bytes.length>65536)throw Error('Audio config limit');return bytes;
 }
-async function copiedAudio(original:InputAudioTrack,copy:InputAudioTrack){
+async function copiedAudio(original:InputAudioTrack,copy:InputAudioTrack,origin:number){
  const [a,b]=await Promise.all([original.getDecoderConfig(),copy.getDecoderConfig()]);check();
  if(!a||!b||a.codec!=='mp4a.40.2'||b.codec!==a.codec||a.sampleRate!==b.sampleRate||a.numberOfChannels!==b.numberOfChannels)throw Error('Audio configuration changed');
  const x=description(a),y=description(b);if(x.length!==y.length||!x.every((v,i)=>v===y[i]))throw Error('Audio configuration changed');
    const left=new EncodedPacketSink(original).packets()[Symbol.asyncIterator](),right=new EncodedPacketSink(copy).packets()[Symbol.asyncIterator]();let count=0,bytes=0;
    try{while(true){check();const [a,b]=await Promise.all([left.next(),right.next()]);if(a.done||b.done){if(a.done!==b.done||!count)throw Error('Audio packet count');break}const x=a.value,y=b.value;
-    if(++count>10000||(bytes+=x.data.length)>3*1024*1024||!x.data.length||x.data.length!==y.data.length||!Number.isFinite(x.timestamp)||!Number.isFinite(y.timestamp)||!Number.isFinite(x.duration)||!Number.isFinite(y.duration)||Math.abs(x.timestamp-y.timestamp)>0.003||Math.abs(x.duration-y.duration)>0.003||!x.data.every((v,i)=>v===y.data[i]))throw Error('Audio packet changed');
+    if(++count>10000||(bytes+=x.data.length)>3*1024*1024||!x.data.length||x.data.length!==y.data.length||!Number.isFinite(x.timestamp)||!Number.isFinite(y.timestamp)||!Number.isFinite(x.duration)||!Number.isFinite(y.duration)||Math.abs(x.timestamp-origin-y.timestamp)>0.003||Math.abs(x.duration-y.duration)>0.003||!x.data.every((v,i)=>v===y.data[i]))throw Error('Audio packet changed');
    }}finally{await left.return?.(undefined);await right.return?.(undefined)}
 }
-async function videoClock(original:InputVideoTrack,copy:InputVideoTrack){
+async function videoClock(original:InputVideoTrack,copy:InputVideoTrack,origin:number){
  const times=await Promise.all([original.getFirstTimestamp(),original.computeDuration(),copy.getFirstTimestamp(),copy.computeDuration()]);check();
- if(times.some(t=>!Number.isFinite(t))||Math.abs(times[0]-times[2])>0.1||Math.abs(times[1]-times[3])>0.1)throw Error('Video clock changed');
+ if(times.some(t=>!Number.isFinite(t))||Math.abs(times[0]-times[2])>0.1||Math.abs(times[1]-times[3])>0.1||Math.abs(times[0]-origin-times[2])>0.1||Math.abs(times[1]-origin-times[3])>0.1)throw Error('Video clock changed');
 }
 
 async function run(parent:ClipCard,manifest:Uint8Array,parts:Uint8Array[]){
@@ -58,6 +58,10 @@ async function run(parent:ClipCard,manifest:Uint8Array,parts:Uint8Array[]){
   const input=open(parts),inputVideos=await input.getVideoTracks();check();const inputAudio=await input.getAudioTracks();check();const inputAll=await input.getTracks();check();
   if(inputVideos.length!==1||inputAudio.length>1||inputAll.length!==1+inputAudio.length||await inputVideos[0].getCodec()!=='avc'||inputAudio.length&&await inputAudio[0].getCodec()!=='aac')throw Error('Unsupported input tracks');
   check();
+  // Include the encoder's leading AAC packets. Conversion normally trims at
+  // zero, which can drop pre-roll. Both tracks use the same time origin.
+  const origin=Math.min(0,await input.getFirstTimestamp());check();
+  if(!Number.isFinite(origin)||origin < -0.1)throw Error('Unsupported capture pre-roll');
   let ftyp:Uint8Array|undefined,initial:Uint8Array|undefined,moof:{bytes:Uint8Array;time:number}|undefined;
   const fragments:{bytes:Uint8Array;time:number}[]=[];let total=0;
   const count=(bytes:Uint8Array)=>{check();total+=bytes.length;if(total>LIMIT)throw Error('Output limit');return bytes};
@@ -68,7 +72,7 @@ async function run(parent:ClipCard,manifest:Uint8Array,parts:Uint8Array[]){
    onMdat(data){if(!moof)throw Error('Missing moof');const mdat=count(box(data,'mdat'));if(fragments.length&&moof.time<=fragments[fragments.length-1].time)throw Error('Fragment order');fragments.push({bytes:concat(moof.bytes,mdat),time:moof.time});moof=undefined}
   }),target:new AppendOnlyStreamTarget(new WritableStream<Uint8Array>({write(){check()}}))});
   mediaWorkStarted=true;
-  conversion=await Conversion.init({input,output,tracks:'all',video:{width:320,height:180,fit:'contain',frameRate:15,codec:'avc',bitrate:180000,forceTranscode:true,hardwareAcceleration:'no-preference'},audio:{codec:'aac',forceTranscode:false},showWarnings:false});check();
+  conversion=await Conversion.init({input,output,tracks:'all',trim:{start:origin},video:{width:320,height:180,fit:'contain',frameRate:15,codec:'avc',bitrate:180000,forceTranscode:true,hardwareAcceleration:'no-preference'},audio:{codec:'aac',forceTranscode:false},showWarnings:false});check();
   if(!conversion.isValid||conversion.discardedTracks.length||conversion.utilizedTracks.length!==inputAll.length)throw Error('Unsupported conversion');
   failurePhase='convert';await conversion.execute();check();
   failurePhase='inspect';
@@ -78,7 +82,7 @@ async function run(parent:ClipCard,manifest:Uint8Array,parts:Uint8Array[]){
   const videoCodec=await videos[0].getCodecParameterString(),audioCodec=audio.length?await audio[0].getCodecParameterString():null;
   if(!videoCodec||!/^avc1\.[0-9a-fA-F]{6}$/.test(videoCodec)||audio.length&&audioCodec!=='mp4a.40.2')throw Error('Unexpected output codecs');
   // Check the intermediate and the actual final bytes, not conversion options alone.
-  if(audio.length){failurePhase='audio';await copiedAudio(inputAudio[0],audio[0])}
+  if(audio.length){failurePhase='audio';await copiedAudio(inputAudio[0],audio[0],origin)}
   failurePhase='inspect';
   const durationMs=Math.round((await converted.computeDuration())*1000);check();
   if(!Number.isSafeInteger(durationMs)||durationMs<1||Math.abs(durationMs-parent.durationMs)>250)throw Error('Output duration');
@@ -94,8 +98,8 @@ async function run(parent:ClipCard,manifest:Uint8Array,parts:Uint8Array[]){
   if(!Number.isFinite(verified.sourceStartMs)||Math.abs(verified.sourceStartMs)>3)throw Error('Remux moved the parent clock');
   const final=open(verified.objects.map(item=>item.bytes)),finalVideos=await final.getVideoTracks(),finalAudio=await final.getAudioTracks();check();
   if(finalVideos.length!==1||finalAudio.length!==inputAudio.length)throw Error('Final tracks changed');
-  await videoClock(inputVideos[0],finalVideos[0]);
-  if(finalAudio.length){failurePhase='audio';await copiedAudio(inputAudio[0],finalAudio[0])}
+  await videoClock(inputVideos[0],finalVideos[0],origin);
+  if(finalAudio.length){failurePhase='audio';await copiedAudio(inputAudio[0],finalAudio[0],origin)}
   pipelineSettled=true;failurePhase='benefit';
   const size=verified.objects.reduce((n,item)=>n+item.bytes.length,0);
   if(size>LIMIT||Math.abs(verified.durationMs-parent.durationMs)>250)throw Error('Invalid verified output');

@@ -987,12 +987,13 @@ function attachRenditionPreparation(current:()=>boolean){
 }
 function syncHostRenditionPressure(){
  if(role!=='host'||roomProfile!==CHAT_ROOM_PROFILE)return;
- const required=moments.active&&!!transcriptSource?.track;
+ // Audio embedded in a captured post does not start a programme-sound publisher.
+ const required=!!activeRecordingId&&liveAudioRoom?.sourceCaptureId()===activeRecordingId;
  if(!required){renditionController.setHeld(hostRenditionAudioGate.held({required:false,failed:false}));return}
  let held=true;
  try{
   const head=liveAudioRoom?.currentHead(),progress=liveAudioRoom?.stats();
-  held=hostRenditionAudioGate.held({required:true,failed:audioInterrupted||!!captureAudioFailure||!activeRecordingId,expectedEpoch:activeRecordingId,epoch:head?.epochId,state:head?.state,edgeMs:progress?.commonEdgeMs,headAgeMs:progress?.headAgeMs});
+  held=hostRenditionAudioGate.held({required:true,failed:audioInterrupted||!!captureAudioFailure,expectedEpoch:activeRecordingId,epoch:head?.epochId,state:head?.state,edgeMs:progress?.commonEdgeMs,headAgeMs:progress?.headAgeMs});
  }catch{/* Unavailable source health cannot admit optional conversion. */}
  renditionController.setHeld(held);
 }
