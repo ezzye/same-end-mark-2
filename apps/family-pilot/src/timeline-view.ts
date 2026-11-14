@@ -453,7 +453,13 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       if(!end)suppressed.add(item.key);
       for(const entry of item.value.members){const start=Math.max(0,Math.min(entry.text.length,end-offset));const text=entry.text.slice(start).trim();if(text)fragments.push({entry,text,...(socialFeed?{clipId:fragmentClip(entry,clips,fragmentPosition)}:{})});offset+=entry.text.length+1}
     }
-    const fragmentNodes=(parts:typeof fragments)=>parts.map(({entry,text})=>{const block=document.createElement('div'),label=document.createElement('small'),body=document.createElement('p'),button=document.createElement('button');label.textContent=`Audio ${(entry.startMs/1000).toFixed(1)}–${(entry.endMs/1000).toFixed(1)}s · automatic excerpt, may be incomplete or misheard`;body.textContent=text;button.type='button';button.dataset.action='correct-transcript';button.textContent='Correct this excerpt';button.hidden=!canCorrect();button.addEventListener('click',()=>{const value=window.prompt('Correct automatic transcript',entry.text);if(value!==null)correct?.(entry.id,value)});block.append(label,body,button);return block});
+    const fragmentNodes=(parts:typeof fragments)=>parts.map(({entry,text})=>{const block=document.createElement('div'),label=document.createElement('small'),body=document.createElement('p'),button=document.createElement('button');label.textContent=`Audio ${(entry.startMs/1000).toFixed(1)}–${(entry.endMs/1000).toFixed(1)}s · automatic excerpt, may be incomplete or misheard`;body.textContent=text;button.type='button';button.dataset.action='correct-transcript';button.textContent='Correct this excerpt';button.hidden=!canCorrect();button.addEventListener('click',()=>{
+      const current=()=>lastItems.flatMap(item=>item.type==='transcript'?item.value.members:[]).find(member=>member.id===entry.id&&member.roomId===entry.roomId&&member.sourceKey===entry.sourceKey);
+      const before=current();if(!before||!canCorrect()||!correct)return;
+      const value=window.prompt('Correct automatic transcript',before.text);if(value===null)return;
+      const after=current();if(!after||after.revision!==before.revision||after.signature!==before.signature||!canCorrect()){setText(announce,'This transcript changed while you were editing. Open the correction again to review the latest words.');return}
+      correct(before.id,value);
+    });block.append(label,body,button);return block});
     const versionOf=(parts:typeof fragments)=>JSON.stringify([canCorrect(),parts.map(({entry,text})=>[entry.id,entry.signature,text])]);
     const pending=container.ownerDocument?.getElementById?.('transcript-pending') as HTMLDetailsElement|null;
     const pendingContent=container.ownerDocument?.getElementById?.('transcript-pending-content');

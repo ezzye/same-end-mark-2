@@ -13,5 +13,7 @@ export function fragmentClip(entry:TranscriptEntry,clips:readonly ClipCard[],pos
   if(!clip||clip.roomId!==entry.roomId||clip.sourceKey!==entry.sourceKey||clip.subject.kind!=='clip'||clip.subject.id!==card.clipId||clip.subject.signature!==card.signature||clip.recordingId!==transcript.recordingId)return false;
   return transcript.startMs-transcript.uncertaintyMs>=clip.startMs+clip.uncertaintyMs&&transcript.endMs+transcript.uncertaintyMs<=clip.endMs-clip.uncertaintyMs;
  });
- return matches.length===1?matches[0].clipId:undefined;
+ // The renderer addresses clip rows by ID. A second sharer with the same ID
+ // makes that address ambiguous even when only one signed interval matches.
+ return matches.length===1&&clips.filter(card=>card.clipId===matches[0].clipId).length===1?matches[0].clipId:undefined;
 }
