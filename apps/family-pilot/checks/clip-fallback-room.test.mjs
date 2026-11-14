@@ -83,6 +83,80 @@ test('new holder repairs a failed manifest or media object with the same verifie
  }
 });
 
+for (const returning of ['another member', 'the same member']) {
+ test(`an interrupted Get reuses its piece when ${returning} makes a fresh offer later`, async t => {
+  const f = await fixture(32768), receiver = createClipRoom(), e = engine(f.hostEngine);
+  const replacement = returning === 'the same member' ? 'old' : 'new';
+  const peers = new Set(['old']), calls = [], lost = Promise.withResolvers();
+  const claim = peer => receiver.receive(peer, JSON.stringify({type:'clip-have', clipIds:[f.parent.clipId]}));
+  const fetch = e.fetch;
+  t.after(() => {receiver.clear(); f.host.clear()});
+  receiver.attach({roomId:'room', sourceKey:f.identity.publicKey, engine:e, current:()=>true,
+   peers:()=>[...peers], send:()=>true, canForward:()=>true, changed(){}});
+  receiver.receive('old', JSON.stringify(f.parent)); claim('old');
+  e.fetch = async (d, ids, signal, progress, lease) => {
+   if (d.kind !== 'media') return fetch(d, ids, signal, progress, lease);
+   calls.push(ids);
+   const data = f.hostEngine.cache.get(d.infoHash);
+   if (calls.length === 1) {
+    assert(lease.put(0, data.slice(0, 16384)));
+    progress({verifiedBytes:16384, remoteVerifiedBytes:16384, totalBytes:d.lengthBytes});
+    peers.delete('old'); receiver.forgetPeer('old'); lost.resolve();
+    throw new PeerFetchUnavailable('supplier left');
+   }
+   assert.deepEqual(lease.get(0), data.slice(0, 16384));
+   return fetch(d, ids, signal, progress, lease);
+  };
+  const result = receiver.download(f.parent.clipId, new AbortController().signal);
+  result.catch(()=>{}); // Observe a possible rejection before the future offer.
+  await lost.promise;
+  await new Promise(resolve=>setImmediate(resolve));
+  peers.add('passing');
+  claim('passing');
+  receiver.receive('passing', JSON.stringify({type:'clip-withdraw', clipIds:[f.parent.clipId]}));
+  await new Promise(resolve=>setImmediate(resolve));
+  peers.add(replacement);
+  receiver.receive(replacement, JSON.stringify({type:'clip-have', clipIds:['another-clip']}));
+  assert.deepEqual(calls, [['old']]);
+  claim(replacement);
+  const parts = await result;
+  assert.deepEqual(calls, [['old'], [replacement]]);
+  assert.equal(parts[1].length, 32768);
+  assert(receiver.has(f.parent.clipId));
+ });
+}
+
+for (const ending of ['timeout','cancel','detach']) {
+ test(`a pending supplier handover releases its slot on ${ending}`, async t => {
+  const f = await fixture(32768), receiver = createClipRoom(), e = engine(f.hostEngine);
+  const abort = new AbortController(), lost = Promise.withResolvers(), fetch = e.fetch;
+  let attempts = 0;
+  t.after(() => {receiver.clear(); f.host.clear()});
+  receiver.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:e,current:()=>true,
+   peers:()=>['old','new'],send:()=>true,canForward:()=>true,changed(){}});
+  receiver.receive('old',JSON.stringify(f.parent));
+  receiver.receive('old',JSON.stringify({type:'clip-have',clipIds:[f.parent.clipId]}));
+  e.fetch = async (d, ids, signal, progress, lease) => {
+   if(d.kind!=='media')return fetch(d,ids,signal,progress,lease);
+   attempts++;
+   assert(lease.put(0,f.hostEngine.cache.get(d.infoHash).slice(0,16384)));
+   progress({verifiedBytes:16384,totalBytes:d.lengthBytes,remoteVerifiedBytes:16384});
+   lost.resolve();throw new PeerFetchUnavailable('supplier left');
+  };
+  t.mock.timers.enable({apis:['setTimeout']});
+  const result=receiver.download(f.parent.clipId,abort.signal);
+  const rejection=assert.rejects(result, ending==='timeout'?PeerFetchUnavailable:{name:'AbortError'});
+  await lost.promise;await new Promise(resolve=>setImmediate(resolve));
+  if(ending==='timeout')t.mock.timers.tick(15000);
+  else if(ending==='cancel')abort.abort();
+  else receiver.detach();
+  await rejection;
+  receiver.receive('new',JSON.stringify({type:'clip-have',clipIds:[f.parent.clipId]}));
+  assert.equal(attempts,1);
+  assert.equal(receiver.busy,false);
+ });
+}
+
 test('alternate refresh excludes withdrawn, absent, cancelled, invalid and unchanged holders',async()=>{
  for(const mode of ['withdrawn','absent','cancelled','invalid','unchanged','integrity','revoked']){
   const f=await fixture(),receiver=createClipRoom(),e=engine(f.hostEngine),abort=new AbortController();let current=true,calls=0;
