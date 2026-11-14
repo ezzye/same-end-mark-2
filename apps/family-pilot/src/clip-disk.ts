@@ -17,7 +17,7 @@ type Context = {
     roomId: string;
     sourceKey: string;
     ownerKey?: string;
-    acceptStored?: (card: ClipCard) => Promise<boolean>;
+    acceptStored?: (card: ClipCard, family?: DiskHeader['family']) => Promise<boolean>;
     engine: PeerEngine;
     current: () => boolean;
     status: (message: string) => void;
@@ -101,7 +101,7 @@ export function createClipDisk() {
                     for (let i = 0; i < manifest.objects.length; i++)
                         await verify(c, v, opened, card.clipId, i + 1, manifest.objects[i], h.writeId);
                     current(c, v);
-                    if (c.acceptStored && !await c.acceptStored(family?.parent || card)) { current(c, v); continue; }
+                    if (c.acceptStored && !await c.acceptStored(family?.parent || card, family)) { current(c, v); continue; }
                     current(c, v);
                     if (entries.size < CLIP_ROOM_CARD_LIMIT)
                         entries.set(card.clipId, { card, family, descriptors: [card.manifest, ...manifest.objects], bytes: h.bytes, writeId: h.writeId, caption:h.caption });

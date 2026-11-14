@@ -442,3 +442,27 @@ test('a second sharer can correct a call across its authorised peer path',async(
   assert.equal(publisher.canSend('viewer',changed),false);
  }finally{publisher.clear();viewer.clear()}
 });
+
+test('publisher signed small video negotiates and downloads through source hub, with grant-bound admission',async()=>{
+ const identity=await createSourceIdentity(),source={member:'6'.repeat(64),sourceKey:identity.publicKey,generation:1},engines=new Map(),wire=[];let allowed=true;
+ const expiresAtMs=Date.now()+120000;for(const id of ['p','v','late'])engines.set(id,engine(engines));
+ const hubs=new Map();for(const id of engines.keys()) {const hub=createSourceClipHub({roomId:'room',expiresAtMs,engine:engines.get(id),current:()=>true,peers:()=>[...engines.keys()].filter(x=>x!==id),send:(to,raw)=>{wire.push({from:id,to,raw});return true},canForward:()=>true,mayPublish:(_s,peer,local)=>allowed&&(local?id==='p':peer==='p'),changed(){},added(){}});hubs.set(id,hub);hub.register(source,id==='p'?identity.privateKey:undefined)}
+ const drain=async()=>{for(let i=0;i<10;i++){await Promise.resolve();let limit=1000;while(wire.length&&limit--){const m=wire.shift();hubs.get(m.to).receive(m.from,m.raw)}assert(limit>0)}};
+ try{
+  for(const [id,h] of hubs)for(const peer of engines.keys())if(peer!==id)h.ready(peer);await drain();
+  const signal=new AbortController().signal,p=hubs.get('p'),v=hubs.get('v'),late=hubs.get('late');const parent=await p.publish(source,'Parent',items(20000),2000,signal);await drain();
+  const envelope=await p.publishRendition(source,parent,items(3000),2000,signal,()=>true);const packets=wire.filter(x=>JSON.parse(x.raw).payload.type==='clip-rendition-card');assert(packets.length);const raw=packets.find(x=>x.to==='late').raw;
+  wire.splice(0,wire.length,...wire.filter(x=>x.to!=='late'));await drain();assert.equal(v.parentForAsset(envelope.child.clipId),parent.clipId);assert.equal(v.available(envelope.child.clipId),1);assert.equal(v.representationCurrent(parent.clipId,envelope.child),true);assert.equal((await v.download(envelope.child.clipId,signal))[1].length,3000);assert.equal(v.has(envelope.child.clipId),true);
+  const forged=JSON.parse(raw);forged.payload.parentSignature='forged';late.receive('p',JSON.stringify(forged));assert.equal(late.parentForAsset(envelope.child.clipId),undefined);
+  assert.equal(p.canSend('late',raw),true);allowed=false;assert.equal(p.canSend('late',raw),false);late.receive('p',raw);assert.equal(late.parentForAsset(envelope.child.clipId),undefined);v.receive('p',raw);assert.equal(v.has(envelope.child.clipId),true);assert.equal((await v.download(envelope.child.clipId,signal))[1].length,3000);
+  await assert.rejects(p.publishRendition(source,parent,items(500),2000,signal,()=>true),/authorization/i);
+ }finally{for(const h of hubs.values())h.clear()}
+});
+
+test('an already-admitted child can be retrieved from retaining peer after publisher leaves',async()=>{
+ const identity=await createSourceIdentity(),source={member:'6'.repeat(64),sourceKey:identity.publicKey,generation:1},engines=new Map(),wire=[],peers=new Set(['p','v','late']);let allowed=true;
+ const expiresAtMs=Date.now()+120000;for(const id of peers)engines.set(id,engine(engines));
+ const hubs=new Map();for(const id of engines.keys()){const hub=createSourceClipHub({roomId:'room',expiresAtMs,engine:engines.get(id),current:()=>true,peers:()=>[...peers].filter(x=>x!==id),send:(to,raw)=>{wire.push({from:id,to,raw});return true},canForward:()=>true,mayPublish:(_s,peer,local)=>allowed&&(local?id==='p':peer==='p'),changed(){},added(){}});hubs.set(id,hub);hub.register(source,id==='p'?identity.privateKey:undefined)}
+ const drain=async()=>{for(let i=0;i<10;i++){await Promise.resolve();let limit=1000;while(wire.length&&limit--){const m=wire.shift();if(peers.has(m.from)&&peers.has(m.to))hubs.get(m.to).receive(m.from,m.raw)}assert(limit>0)}};
+ try{for(const [id,h] of hubs)for(const peer of peers)if(peer!==id)h.ready(peer);await drain();const s=new AbortController().signal,p=hubs.get('p'),v=hubs.get('v'),late=hubs.get('late');const parent=await p.publish(source,'Parent',items(10000),2000,s);await drain();const child=await p.publishRendition(source,parent,items(3000),2000,s,()=>true);await drain();assert.equal(late.parentForAsset(child.child.clipId),parent.clipId);await v.download(parent.clipId,s);await v.download(child.child.clipId,s);await drain();allowed=false;peers.delete('p');for(const id of peers)hubs.get(id).forgetPeer('p');for(const id of peers)for(const peer of peers)if(id!==peer)hubs.get(id).ready(peer);await drain();assert.equal(late.available(child.child.clipId),1,'retainer should announce child availability');assert.equal((await late.download(child.child.clipId,s))[1].length,3000)}finally{for(const h of hubs.values())h.clear()}
+});

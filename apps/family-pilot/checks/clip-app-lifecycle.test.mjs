@@ -651,3 +651,24 @@ test('Leave pauses an active post before a held durable write settles',async()=>
  assert.equal(video.paused,true,'Leave must pause synchronously before storage completes');assert.equal(closed,false);
  gate.resolve(true);await leaving;assert.equal(closed,true);
 });
+
+
+test('additional capture prepares its own smaller copy with captions off and drops a result when permission ends',async()=>{
+ const previousWorker=globalThis.Worker;globalThis.Worker=function(){};
+ const f=await fixture(),source={member:'member',sourceKey:'source',generation:2};
+ const card={clipId:'extra',sourceKey:'source',signature:'bound',durationMs:1000,totalBytes:30000,objectCount:2,manifest:{lengthBytes:2},expiresAtMs:Date.now()+60000};
+ const metadata={version:'small-video-worker/1',path:'/rendition/small-video-'+ 'a'.repeat(16)+'.js',sha256:'a'.repeat(64),bytes:100,mime:'text/javascript; charset=utf-8'};
+ const results=[],reads=[],conversions=[],pending=defer();let allowed=true;
+ const hub={list:()=>[card],publish:async()=>card,audioInput:async id=>{reads.push(id);return {card,parts:[Uint8Array.of(1)],manifestBytes:Uint8Array.of(2,3)}},
+  publishRendition:async(...args)=>{results.push(args)}};
+ f.api.setConfig({testMode:false,maxPeers:4,signalPath:'/signal',renditionWorker:metadata});
+ globalThis.__clip.renditionConvert=input=>{conversions.push(input);return pending.promise};
+ const extra=f.api.extraRenditionHarness(source,hub,()=>allowed);
+ try{
+  assert.equal(await extra.publish('Additional moment',[],1000,new AbortController().signal),card);
+  await tick();assert.deepEqual(reads,['extra']);assert.equal(conversions[0].parent,card);
+  assert.equal(conversions[0].current(),true);
+  allowed=false;assert.equal(conversions[0].current(),false);
+  pending.resolve({available:true,objects:[],durationMs:1000});await tick();assert.deepEqual(results,[]);
+ }finally{extra.stop();globalThis.Worker=previousWorker}
+});
