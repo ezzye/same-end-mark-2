@@ -272,7 +272,7 @@ export function createClipViewer(ctx:Context){
    verified=p.verifiedBytes;if(request.action==='auto'&&p.source==='peer')request.resumable=true;lastProgress=clock();const remote=p.remoteVerifiedBytes;if(p.source==='peer'&&typeof remote==='number'&&Number.isSafeInteger(remote)&&remote>peerVerified&&remote<=verified){peerVerified=remote;lastPeerProgress=lastProgress;}progressTransfer=`${p.source==='local'?'Local clip ready':'Piece hashes checked; whole clip verification pending'}: ${(verified/MIB).toFixed(2)} of ${(asset.totalBytes/MIB).toFixed(2)} MiB.`;showTransfer();if(request.action==='auto')armIdle();
   };
   // Keep the slot occupied until the underlying operation settles, even if it ignores abort.
-  void (async()=>{let begun=false,progressive:ReturnType<typeof createClipProgressiveSource>,progressiveFailed=false,completeChunks:Uint8Array[]|undefined;try{
+  void (async()=>{let begun=false,progressive:ReturnType<typeof createClipProgressiveSource>,progressiveFailed=false,progressiveMounted=false,completeChunks:Uint8Array[]|undefined;try{
    if(!stillValid()){if(reservationId!==undefined)policy!.cancel(reservationId);return}
    if(request.action!=='auto'&&reservationId!==undefined){policy!.cancel(reservationId);reservationId=undefined}
    if(reservationId!==undefined){if(!policy!.begin(reservationId,mono())){policy!.cancel(reservationId);throw Error('Delivery admission expired')}begun=true;}
@@ -280,20 +280,21 @@ export function createClipViewer(ctx:Context){
    const onVerifiedFragment=(part:Uint8Array,index:number,descriptor:ObjectDescriptor)=>{
     if(!stillValid()||progressiveFailed)return;
     if(index===0){
-     progressive=createClipProgressiveSource(descriptor.mime,asset.durationMs/1000,()=>{progressiveFailed=true;if(current?.url===progressive?.url){clearPlayer();if(completeChunks&&stillValid()){if(request.action==='play'){ctx.programmeSelect?.(c.clipId,'play');mount(request,c,signature,stamp,completeChunks)}else say('Clip ready. Press Play in the timeline.')}else say('Preparing the complete video…');notify()}});
+     progressive=createClipProgressiveSource(descriptor.mime,asset.durationMs/1000,()=>{progressiveFailed=true;if(progressive&&current?.url===progressive.url){clearPlayer();if(request.action==='play')ctx.programmeEnd?.(c.clipId,'error');if(completeChunks&&stillValid()){say('Clip ready. Press Play in the timeline.')}else say('Preparing the complete video…');notify()}});
      if(!progressive){progressiveFailed=true;return}
      mount(request,c,signature,stamp,opening,false,progressive);
      if(current?.url!==progressive.url){progressive.close();URL.revokeObjectURL(progressive.url);progressive=undefined;progressiveFailed=true;return}
+     progressiveMounted=true;
     }
     if(!progressive)return;
-    opening.push(part);progressive.append(part);
+    if(opening.length<2)opening.push(part);progressive.append(part);
    };
    const progressiveEnabled=ctx.progressive?.()&&!wasLocal&&(request.action==='get'||request.action==='play');
    const chunks=await ctx.download(asset.clipId,abort.signal,progress,!!policy&&wasLocal&&request.action==='auto',progressiveEnabled?{startupFirst:true,onVerifiedFragment}:undefined);if(!stillValid())return;if(request.action==='auto'&&deadlineExceeded())return;
    const bytes=chunks.reduce((n,x)=>n+x.byteLength,0),ms=Math.max(1,elapsed(start));if(!wasLocal)lastTransfer=`Last completed clip: ${(bytes/MIB).toFixed(2)} MiB of application payload in ${(ms/1000).toFixed(1)} seconds (about ${(bytes*8/ms/1000).toFixed(2)} Mbit/s). May include cached objects; this is not line capacity, total network traffic or a speed test.`;else lastTransfer=`Last completed clip: ${(bytes/MIB).toFixed(2)} MiB read from a local copy in ${(ms/1000).toFixed(1)} seconds. No network throughput measured.`;
    progressTransfer='';showTransfer();
    if(progressive&&!progressiveFailed&&current?.url===progressive.url){completeChunks=chunks;progressive.finish();if(request.action==='get')say('Clip ready. Press Play in the timeline.');return}
-   if(request.action==='get'||request.action==='auto'&&ctx.prepareOnly){if(request.action==='auto')consumed.add(c.clipId);say('Clip ready. Press Play in the timeline.');return}
+   if(request.action==='get'||progressiveFailed&&progressiveMounted||request.action==='auto'&&ctx.prepareOnly){if(request.action==='auto')consumed.add(c.clipId);say('Clip ready. Press Play in the timeline.');return}
    if(request.action==='auto'&&!request.replay&&ctx.beforeAutomaticPlay){
     // Delivery accounting ends at verified retrieval, before any presentation wait.
     if(reservationId!==undefined){if(begun)policy!.settle(reservationId,mono(),asset.totalBytes+asset.manifest.lengthBytes,false);else policy!.cancel(reservationId);reservationId=undefined}
