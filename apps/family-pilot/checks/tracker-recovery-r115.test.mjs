@@ -64,8 +64,8 @@ test('unauthorized callers cannot cause probes; timeouts keep live capacity and 
 
 
 test('host admission probes an existing host without evicting a healthy idle connection',async()=>{
- const f=setup(),r=await f.create();await f.join(r,'host',r.hostToken);await f.join(r,'viewer',r.viewerToken,'a'.repeat(43));const req={roomId:r.roomId,token:r.hostToken,sourceKey:f.owner.publicKey,forwarding:true,profile:r.profile,roomChatVersion:1};let gone=false,probes=0;
- f.setPostHook(async(id,m)=>{if(id==='host'&&m.type==='pong'){probes++;if(gone){const e=Error();e.name='GoneException';throw e}}});assert.equal((await f.http('/api/socket-ticket',req)).statusCode,403);assert(f.db.has('CONN#host'));f.advance(10001);gone=true;assert.equal((await f.http('/api/socket-ticket',req)).statusCode,200);assert(!f.db.has('CONN#host'));assert.equal(probes,2);
+ const f=setup(),r=await f.create();await f.join(r,'host',r.hostToken);const req={roomId:r.roomId,token:r.hostToken,sourceKey:f.owner.publicKey,forwarding:true,profile:r.profile,roomChatVersion:1};let gone=false,probes=0;
+ f.setPostHook(async(id,m)=>{if(id==='host'&&m.type==='pong'){probes++;if(gone){const e=Error();e.name='GoneException';throw e}}});assert.equal((await f.http('/api/socket-ticket',req)).statusCode,403);assert(f.db.has('CONN#host'));f.advance(10001);gone=true;const replacement=await f.http('/api/socket-ticket',req);assert.equal(replacement.statusCode,200);assert(!f.db.has('CONN#host'));assert.equal(probes,2);const ticket=JSON.parse(replacement.body).ticket;assert.equal((await f.run({requestContext:{routeKey:'$connect',connectionId:'host-new'},headers:{origin:'https://example.test','sec-websocket-protocol':`semk2, ${ticket}`}})).statusCode,200);assert.equal((await f.socket('host-new',{type:'auth',...req})).statusCode,200);assert.equal(f.last('host-new','welcome').role,'host');
 });
 
 test('missing or mismatched same-session connection fails before issuing a ticket',async()=>{
@@ -76,4 +76,10 @@ test('probe aborts timed out posts and bounds failing or hung departure notifica
  const f=setup(),r=await f.create();await f.join(r,'host',r.hostToken);for(let i=0;i<7;i++)await f.join(r,'v'+i,r.viewerToken,String(i).repeat(43));let aborted=0;
  f.setPostHook(async(id,m,opt)=>{if(m.type==='pong'&&id==='v0'){const e=Error();e.name='GoneException';throw e}if(m.type==='peer-left'&&id==='v1')throw Error('transient');if(m.type==='peer-left'&&id==='v2')await new Promise(resolve=>opt.abortSignal.addEventListener('abort',()=>{aborted++;resolve()},{once:true}))});
  const resp=await f.http('/api/socket-ticket',{roomId:r.roomId,token:r.viewerToken,sourceKey:f.owner.publicKey,forwarding:true,profile:r.profile,roomChatVersion:1,viewerSessionKey:'z'.repeat(43)});assert.equal(resp.statusCode,200);assert(!f.db.has('CONN#v0'));assert(f.db.has('CONN#v1'));assert(f.db.has('CONN#v2'));assert.equal(aborted,1);
+});
+
+
+test('legacy host conflict does not probe and last-member departure still expires the room',async()=>{
+ const f=setup(),create=await f.http('/api/rooms',{sourceKey:f.owner.publicKey},{'x-create-key':'s'.repeat(43)});assert.equal(create.statusCode,201);const r=JSON.parse(create.body);await f.join(r,'host',r.hostToken);let probes=0;f.setPostHook(async(_id,m)=>{if(m.type==='pong')probes++});
+ const req={roomId:r.roomId,token:r.hostToken,sourceKey:f.owner.publicKey,forwarding:true,roomChatVersion:1};assert.equal((await f.http('/api/socket-ticket',req)).statusCode,403);assert.equal(probes,0);await f.close('host');assert.equal((await f.http('/api/socket-ticket',req)).statusCode,403);
 });
