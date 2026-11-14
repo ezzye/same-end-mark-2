@@ -39,6 +39,7 @@ export type DiskHeader = {
     id: string;
     card: ClipCard;
     family?: { kind: 'small-video/1'; parent: ClipCard; envelope: ClipRenditionCard };
+    caption?: unknown;
     count: number;
     bytes: number;
     expiresAtMs: number;
@@ -446,7 +447,7 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
             assertTransaction(tx);
             if (card.expiresAtMs <= Date.now())
                 throw Error('Clip expired');
-            const h: DiskHeader = { ns, id: card.clipId, card, ...(family ? {family} : {}), count: items.length, bytes, expiresAtMs: card.expiresAtMs, writeId: crypto.randomUUID() };
+            const h: DiskHeader = { ns, id: card.clipId, card, ...(family ? {family} : {}), ...(old && JSON.stringify(old.card) === JSON.stringify(card) && old.caption ? {caption:old.caption} : {}), count: items.length, bytes, expiresAtMs: card.expiresAtMs, writeId: crypto.randomUUID() };
             clips.put(h);
             items.forEach((part, index) => parts.put({ ns, id: card.clipId, index, descriptor: part.descriptor, data: new Blob([part.bytes as BlobPart]) }));
             await done;
@@ -520,6 +521,19 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
             await done;
         } catch (e) { abort(tx); await done.catch(()=>{}); throw e; }
     }
+    async function saveCaption(id:string, writeId:string, caption:unknown, allowed:()=>boolean) {
+        ensure();
+        if (new TextEncoder().encode(JSON.stringify(caption)).length > 4096) throw Error('Temporary caption too large');
+        const tx=db.transaction(['namespaces-v2','clips-v2'],'readwrite'), done=completed(tx);
+        try {
+            await fence(tx.objectStore('namespaces-v2'),ns,epoch);
+            const clips=tx.objectStore('clips-v2'), h=await request(clips.get([ns,id])) as DiskHeader | undefined;
+            assertTransaction(tx);
+            if (!h || !validHeader(h) || h.writeId!==writeId || h.expiresAtMs<=Date.now() || !allowed()) throw Error('Temporary clip changed');
+            clips.put({...h,caption});
+            await done;
+        } catch(e) { abort(tx); await done.catch(()=>{}); throw e; }
+    }
     async function remove(id: string, expectedWriteId?: string) {
         ensure();
         const tx = db.transaction(['namespaces-v2', 'clips-v2', 'parts-v2'], 'readwrite'), done = completed(tx);
@@ -572,6 +586,7 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
         read: (id: string, index: number, expected: ObjectDescriptor, expectedWriteId?: string) => bounded(read(id, index, expected, expectedWriteId)),
         valid: () => bounded(valid()),
         validClip: (id: string, writeId: string) => bounded(validClip(id, writeId)),
+        saveCaption: (id:string, writeId:string, caption:unknown, allowed:()=>boolean) => bounded(saveCaption(id,writeId,caption,allowed)),
         remove: (id: string, expectedWriteId?: string) => bounded(remove(id, expectedWriteId)),
         clear: () => bounded(clear()),
         close() {
