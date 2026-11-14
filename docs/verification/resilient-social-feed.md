@@ -225,3 +225,5 @@ The [phone post-sharing trial](mobile-post-share-20261114.md) follows a source-a
 [A smaller video from an ordinary tab with sound](natural-smaller-video-20261114.md) adds physical SF-01 through SF-03 evidence. A Pixel on mobile data deliberately played a peer-delivered smaller version of one signed post. The original and smaller version contained the same 1,294 AAC packets.
 
 [Smaller video from a second room member](additional-publisher-smaller-video-20261114.md) describes the publisher, viewer and retained-copy paths, including what a new arrival can obtain after the original sharer leaves.
+
+[Physical and public two-sharer playback](additional-publisher-smaller-video-20261114.md#qualification-and-release) adds scoped evidence for SF-01, SF-02 and SF-03, including a cellular viewer getting an already-admitted smaller clip from a remaining holder and a late viewer playing a clip on the production site.
