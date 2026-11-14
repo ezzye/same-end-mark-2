@@ -228,7 +228,7 @@ export function createClipAudioPlayer(ctx: Context) {
         const keep=!!selected&&origin==='manual'&&!!ctx.localPlaybackCurrent?.()&&
           cardFor(selected.card.clipId)?.signature===selected.card.signature&&
           (ctx.canContinueLocal?.()===true || (owned&&selected.ready&&audio.paused&&audio.getAttribute('src')===selected.url));
-        if(!keep)stop('Reconnected media is paused. Press Play to resume.');
+        if(!keep)stop(selected||pending||active?'Reconnected media is paused. Press Play to resume.':'');
         else{active?.abort.abort();pending=undefined;waiting=undefined}
         reconnecting=true;notify();return;
       }

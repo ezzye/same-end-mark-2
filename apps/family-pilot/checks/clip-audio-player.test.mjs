@@ -243,3 +243,9 @@ test('programme-paused ready audio is preserved but revoked authority and unread
  let allowed=true;const h=setup({clickOnly:true,localPlaybackCurrent:()=>allowed,canContinueLocal:()=>false,programmeSelect:()=>true,programmeReady(){}});h.audio.paused=true;
  try{h.player.select('a');await tick();h.audio.dispatchEvent(new Event('canplay'));assert(h.player.ownsPlayback);h.player.suspend();assert.equal(h.revoked.length,0);h.player.reattach();allowed=false;h.player.suspend();assert.deepEqual(h.revoked,['blob:0'])}finally{h.close()}
 });
+test('suspending an idle social audio player emits no misleading reconnect status',()=>{
+ const h=setup({clickOnly:true,localPlaybackCurrent:()=>true});try{h.player.suspend();h.player.reattach();assert.deepEqual(h.statuses,[])}finally{h.close()}
+});
+test('suspending a selected unready social audio request still reports the interruption',()=>{
+ const h=setup({clickOnly:true,localPlaybackCurrent:()=>true}),d=deferred();try{h.download=()=>d.promise;h.player.select('a');h.player.suspend();assert.equal(h.statuses.at(-1),'Reconnected media is paused. Press Play to resume.');d.resolve(Uint8Array.of(1,2,3))}finally{h.close()}
+});
