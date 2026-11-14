@@ -23,3 +23,5 @@ The baseline received a real DeepSeek caption with the replay marker missing. An
 ## Corrections from a second authorised sharer
 
 A separate two-hub regression exposed a discrepancy. The additional sharer replaced the opening goal call with its signed correction, but the receiver's publisher wrapper discarded the second proof before the caption room could inspect it. The wrapper now lets an existing clip reuse its recognition slot. The caption room verifies the signature, clip and sampled words, then selects the reading. A different peer, a stale grant and modified words are checked before they can replace a reading. A delayed opening message cannot overwrite the correction. The active publisher still needs permission to issue a new reading.
+
+The feed header now offers the host a Review sharing request action while a request is pending. Activating it opens Room and focuses the approval. New requests leave the reading position alone. A viewer who requests sharing from the feed sees the request result inside the open Room controls.

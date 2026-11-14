@@ -1406,13 +1406,25 @@ const extraMoments=createClipContextMoments({
  changed:text=>{const el=$('publisher-status');if(el)el.textContent=text;renderPublisher();renderClips()}
 });
 function renderPublisher(){
- const panel=$('publisher-panel');if(!panel)return;const visible=!!publisherControl&&roomProfile===CHAT_ROOM_PROFILE;panel.classList.toggle('hidden',!visible);if(!visible)return;
+ const panel=$('publisher-panel');if(!panel)return;
+ const visible=!!publisherControl&&roomProfile===CHAT_ROOM_PROFILE;
+ const shortcut=$<HTMLButtonElement>('unified-add-tab');
+ const requests=visible&&role==='host'?publisherControl!.requests():[];
+ panel.classList.toggle('hidden',!visible);
+ if(shortcut)shortcut.hidden=!visible || role!=='viewer'&&!requests.length;
+ if(!visible)return;
  const self=publisherControl?.self(),authorized=!!self&&!!publisherControl?.mayPublish(self,'',true);
  $('publisher-caption-controls').classList.toggle('hidden',role!=='viewer');
  $('publisher-request').classList.toggle('hidden',role!=='viewer'||authorized||extraMoments.active);
  $('publisher-start').classList.toggle('hidden',role!=='viewer'||!authorized||extraMoments.active);
- $('publisher-stop').classList.toggle('hidden',role!=='viewer'||!extraMoments.active);const shortcut=document.getElementById('unified-add-tab') as HTMLButtonElement|null;if(shortcut){shortcut.hidden=role!=='viewer';shortcut.disabled=extraMoments.active;shortcut.textContent=authorized?'Share your screen':'Request to share your screen'}
- const box=$('publisher-requests');box.replaceChildren();if(role==='host')for(const request of publisherControl?.requests()??[]){const row=document.createElement('p'),button=document.createElement('button');row.textContent=`Member ${request.member.slice(0,8)} requests screen sharing. `;button.type='button';button.textContent='Approve sharing';button.onclick=()=>{button.disabled=true;void publisherControl?.decide(request).then(()=>{if($('publisher-status'))$('publisher-status').textContent='Sharing approved.'},error=>{if($('publisher-status'))$('publisher-status').textContent=error instanceof Error?error.message:'Approval failed.'}).finally(renderPublisher)};row.append(button);box.append(row)}
+ $('publisher-stop').classList.toggle('hidden',role!=='viewer'||!extraMoments.active);
+ if(shortcut){
+  shortcut.disabled=role==='viewer'&&extraMoments.active;
+  shortcut.textContent=role==='host'
+    ? (requests.length>1?`Review ${requests.length} sharing requests`:'Review sharing request')
+    : (authorized?'Share your screen':'Request to share your screen');
+ }
+ const box=$('publisher-requests');box.replaceChildren();for(const request of requests){const row=document.createElement('p'),button=document.createElement('button');row.textContent=`Member ${request.member.slice(0,8)} requests screen sharing. `;button.type='button';button.textContent='Approve sharing';button.dataset.publisherApprove=request.member;button.onclick=()=>{button.disabled=true;void publisherControl?.decide(request).then(()=>{if($('publisher-status'))$('publisher-status').textContent='Sharing approved.'},error=>{if($('publisher-status'))$('publisher-status').textContent=error instanceof Error?error.message:'Approval failed.'}).finally(renderPublisher)};row.append(button);box.append(row)}
  if(role==='host')for(const grant of publisherControl?.grants()??[]){const row=document.createElement('p'),button=document.createElement('button');row.textContent=`Member ${grant.member.slice(0,8)} can share. `;button.type='button';button.textContent='Withdraw sharing permission';button.onclick=()=>{button.disabled=true;void publisherControl?.decide(grant,'revoke').then(()=>{$('publisher-status').textContent='Sharing permission withdrawn.'},error=>{$('publisher-status').textContent=error instanceof Error?error.message:'Withdrawal failed.'}).finally(renderPublisher)};row.append(button);box.append(row)}
 }
 $('publisher-request').onclick=()=>{void publisherControl?.request().then(()=>{$('publisher-status').textContent='Request sent. The owner must approve before you can share.';renderPublisher()},error=>{$('publisher-status').textContent=error instanceof Error?error.message:'Request failed.'})};
@@ -2482,7 +2494,21 @@ document.getElementById('unified-invite-copy')?.addEventListener?.('click',()=>{
 document.getElementById('unified-invite-share')?.addEventListener?.('click',()=>{void (async()=>{try{const link=role==='host'?lastInvitation:await unifiedInviteLink();if(!link)return;if(!navigator.share){unifiedInviteStatus('Sharing is unavailable here. Try Copy link.');return}try{await navigator.share({title:'Join my room',url:link});unifiedInviteStatus('')}catch(error){if(!(error instanceof Error&&error.name==='AbortError'))unifiedInviteStatus('Sharing was unavailable. Try Copy link.')}}catch(error){unifiedInviteStatus(error instanceof Error?error.message:'Room link unavailable.')}})()});
 (document.querySelectorAll?.<HTMLButtonElement>('[data-start-tab]')??[]).forEach(button=>button.addEventListener?.('click',()=>{const target=$<HTMLButtonElement>('share-create');if(!target.disabled)target.click()}));
 document.getElementById('unified-leave')?.addEventListener?.('click',()=>$('leave').click());
-document.getElementById('unified-add-tab')?.addEventListener?.('click',()=>{if(role==='host')$('moments-start').click();else if(role==='viewer'){const self=publisherControl?.self();if(self&&publisherControl?.mayPublish(self,'',true))$('publisher-start').click();else $('publisher-request').click();$('publisher-panel').scrollIntoView?.({block:'nearest'})}});
+document.getElementById('unified-add-tab')?.addEventListener?.('click',()=>{
+ if(!publisherControl||!role)return;
+ const controls=$<HTMLDetailsElement>('room-controls');
+ if(role==='host'){
+  if(!publisherControl.requests().length){renderPublisher();return}
+  controls.open=true;
+  $('publisher-requests').querySelector<HTMLButtonElement>('button[data-publisher-approve]:not(:disabled)')?.focus();
+  return;
+ }
+ controls.open=true;
+ const self=publisherControl.self();
+ if(self&&publisherControl.mayPublish(self,'',true))$('publisher-start').click();
+ else $('publisher-request').click();
+ $('publisher-status').focus();
+});
 const memberPostAvailability=(entry:Parameters<typeof feed.replayState>[0])=>{if(feed.isSigned(entry)){if(entry.author!==selfId)return 'identity';const ref=ownShareReference(entry);return ref&&memberHistory?.has(ref)?'eligible':'older'}return feed.replayState(entry,selfId)};
 const selectedChatShare=createSelectedChatShare({current:entry=>!!role&&feed.entries.includes(entry)&&entry.own,roomId:()=>roomId,availability:memberPostAvailability,link:(id,entry)=>{const state=memberPostAvailability(entry);const post=state==='older'||state==='identity'?undefined:ownShareReference(entry);if(post)memberHistory?.pin(post,true);return makeDirectRoomLink(id,undefined,post)}});
 timelineView.setTextReplayNotice(entry=>{const state=memberPostAvailability(entry);return state==='identity'?'Your connection identity changed. This post cannot be replayed to new participants; copy its text and post again.':state==='older'?'This post is no longer retained for catch-up. Copy its text and post again to offer it.':''});
