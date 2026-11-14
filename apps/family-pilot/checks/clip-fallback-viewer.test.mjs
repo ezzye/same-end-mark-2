@@ -36,3 +36,15 @@ test('an expired signed card clears its owned player before its wall timer',asyn
  const h=setup(1,undefined,{clickOnly:true,prepareOnly:true});h.cards[0].signature='signed-source-card';h.cards[0].sourceKey='source';h.cards[0].expiresAtMs=2000;
  try{h.viewer.request('c0','play');for(let i=0;i<8&&!h.created.length;i++)await tick();assert(h.created.length);h.clock=2001;h.viewer.observe();assert.deepEqual(h.revoked,['blob:0']);assert.equal(h.viewer.selection,undefined)}finally{h.close()}
 });
+
+test('manual Get exposes queued and active states, suppresses repeats and permits retry after failure',async()=>{
+ const first=deferred(), second=deferred(), h=setup(2,undefined,{clickOnly:true,prepareOnly:true});
+ try{
+  h.busy=true;h.download=id=>{h.calls.push(id);return h.calls.length===1?first.promise:second.promise};
+  h.viewer.request('c0','get');assert.equal(h.viewer.manualGetState('c0'),'queued');assert.equal(h.viewer.manualGetState('c1'),undefined);
+  h.viewer.request('c0','get');await tick();assert.deepEqual(h.calls,[]);
+  h.busy=false;h.viewer.reattach();await tick();assert.deepEqual(h.calls,['c0']);assert.equal(h.viewer.manualGetState('c0'),'preparing');
+  h.viewer.request('c0','get');assert.deepEqual(h.calls,['c0']);first.reject(Error('unavailable'));await tick();assert.equal(h.viewer.manualGetState('c0'),undefined);
+  h.viewer.request('c0','get');assert.equal(h.viewer.manualGetState('c0'),'queued');await tick();assert.deepEqual(h.calls,['c0','c0']);assert.equal(h.viewer.manualGetState('c0'),'preparing');second.reject(Error('unavailable'));await tick();assert.equal(h.viewer.manualGetState('c0'),undefined);
+ }finally{h.close()}
+});
