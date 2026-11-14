@@ -465,6 +465,49 @@ test('a verified playing video stays mounted through ordinary suspension and nev
  try{h.viewer.request('c0','play');await tick();await tick();const before=plays;assert.equal(h.created.length,1);h.viewer.suspend();assert.equal(h.revoked.length,0);h.viewer.reattach();await tick();assert.equal(plays,before);assert.equal(h.viewer.selection.clipId,'c0')}finally{h.close()}
 });
 
+test('a paused social video keeps its player, mute and position through a tracker reconnect',async()=>{
+ const h=setup(1,undefined,{prepareOnly:true,clickOnly:true,localPlaybackCurrent:()=>true,canContinueLocal:()=>false});
+ let plays=0;
+ h.video.play=()=>{plays++;h.video.paused=false;return Promise.resolve()};
+ try{
+  h.viewer.request('c0','play');
+  await tick();
+  h.video.currentTime=8;
+  h.video.muted=true;
+  h.video.paused=true;
+  h.video.dispatchEvent(new Event('pause'));
+  const source=h.video.src;
+  h.viewer.suspend();
+  h.viewer.reattach();
+  await tick();
+  assert.equal(h.viewer.playbackSelection?.clipId,'c0');
+  assert.equal(h.video.src,source);
+  assert.equal(h.video.currentTime,8);
+  assert.equal(h.video.muted,true);
+  assert.equal(h.video.paused,true);
+  assert.equal(plays,1);
+  assert.deepEqual(h.revoked,[]);
+  h.viewer.resume();
+  assert.equal(plays,2);
+  assert.equal(h.video.currentTime,8);
+ }finally{h.close()}
+});
+
+test('a changed signed card cannot retain a paused player during reconnect',async()=>{
+ const h=setup(1,undefined,{prepareOnly:true,clickOnly:true,localPlaybackCurrent:()=>true,canContinueLocal:()=>false});
+ try{
+  h.cards[0].signature='original';
+  h.viewer.request('c0','play');
+  await tick();
+  h.video.paused=true;
+  h.video.dispatchEvent(new Event('pause'));
+  h.cards[0].signature='replacement';
+  h.viewer.suspend();
+  assert.equal(h.viewer.playbackSelection,undefined);
+  assert.deepEqual(h.revoked,h.created);
+ }finally{h.close()}
+});
+
 test('pending video readiness is retired on reconnect and cannot start later',async()=>{
  const events=[],h=setup(1,undefined,{prepareOnly:true,clickOnly:true,localPlaybackCurrent:()=>true,canContinueLocal:()=>false,programmeSelect(){},programmeReady:()=>events.push('ready')});
  try{h.viewer.request('c0','play');await tick();await tick();h.viewer.suspend();h.viewer.reattach();h.video.dispatchEvent(new Event('canplay'));await tick();assert.deepEqual(events,[]);assert.equal(h.revoked.length,1)}finally{h.close()}

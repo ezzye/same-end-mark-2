@@ -2104,7 +2104,8 @@ async function leave(preserveFeed=false,deleteDisk=false,keepStory=false){
  independentEngine=undefined;independentSource=undefined;independentViewer=undefined;roomProfile=undefined;roomIceServers=[];
  oldIndependentSource?.close();oldIndependentViewer?.pause();
  oldController.abort();if(publishTimer)clearInterval(publishTimer);publishTimer=undefined;
- captureLifetime?.cancel(abortReason(oldController.signal));captureLifetime?.dispose();captureLifetime=undefined;$<HTMLInputElement>('invite-output').value='';
+ captureLifetime?.cancel(abortReason(oldController.signal));captureLifetime?.dispose();captureLifetime=undefined;
+ if(!preserveFeed)$<HTMLInputElement>('invite-output').value='';
  captureCleanup?.();captureCleanup=undefined;syntheticCleanup?.();syntheticCleanup=undefined;
  oldSocket?.close();oldEngine?.close(preserveFeed?'reconnect':undefined);oldIndependentEngine?.close();try{oldPlayer.pause()}catch{}
  // Detach the old element before awaiting cleanup, so a replacement session owns a different player.
@@ -2156,9 +2157,10 @@ async function renewStoryConnection(){
  sourcePrivate=owner.privateKey;sourceKey=owner.sourceKey;
  await connectRoom({roomId:owner.roomId,sourceKey:owner.sourceKey,token:owner.token,profile:CHAT_ROOM_PROFILE},'host',true);
  if(storyOwner!==owner||!moments.active||session!==expected)return;
+ // The room and its invitation are usable as soon as the host rejoins.
+ lastInvitation=owner.invitation;$<HTMLInputElement>('invite-output').value=owner.invitation;
  if(!await moments.restartRecording()){audioInterrupted=true;renderProgramme();throw Error('Screen recording could not restart after reconnecting.');}
  if(storyOwner!==owner||!moments.active||session!==expected)return;
- lastInvitation=owner.invitation;$<HTMLInputElement>('invite-output').value=owner.invitation;
  audioController.enable(choices.audio);clipStillController.enable(choices.pictures);clipCaptionController.enable(choices.captions);commentaryController.enable(choices.commentary);
  speechReadiness.update(transcriptSource);
  moments.wake();
