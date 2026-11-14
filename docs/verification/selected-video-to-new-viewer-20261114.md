@@ -1,0 +1,11 @@
+# Selected video to a new viewer — local browser evidence
+
+On 14 November 2026, the `e6e5510` application with the accompanying test-only changes passed two serial local runs in Chrome for Testing 156.0.8078.4 on one Mac. A generated tab supplied the video and tone; no editorial provider or public room was used. The test-only coordinator carried metadata, while the application transferred media between browser peers.
+
+In selected-export mode, an ordinary receiving viewer deliberately played the captured clip, opened its Share preview and downloaded the selected video. The paused preview, downloaded bytes and original peer playback matched. Its caption contained one direct selected-post room link and excluded the two unrelated member messages. A fresh browser context opened that exact link, joined as an ordinary viewer, selected the matching post and prepared its media without autoplay. After a trusted Play click, it decoded video frames from the selected post. Its played file matched the download at 403,165 bytes and SHA-256 `7925dfaa08c8f477196dbde1b0e31a4ad90c0e08bc6896b8c0e8ed36f388305b`.
+
+The default direct-room browser mode also passed its selected-post, missing-post fallback, admission, reload, revocation, synthetic full/expired room and explicit playback checks. Both runs reported unchanged input hashes, a passing resource audit and closed cleanup. The selected run started at 22:09:04 UTC; the default run at 22:10:05 UTC. The 50 focused deterministic checks and the local build also passed.
+
+Private local evidence is retained in the operator's `steady-post-actions-20261114/final-export/`: `selected-01.json` (SHA-256 `488d113503ee2bb7963ae3893f526b684217f8d85a7b4958c63fa0658297d1af`), `default-01.json` (SHA-256 `7d45c6e0a88932fd5d36f6bc2c4d378b9d17a6a668389940ec48abbdc0809f6d`), their resource sidecars and the generated received clip. Reports are not public release artifacts.
+
+This evidence is local and synthetic. It does not establish deployed behaviour, an actual social-platform or native-share handoff, separate-network or physical-device operation, listening quality, independent editorial review, or owner acceptance. Earlier failed and successful attempts remain separate historical evidence.
