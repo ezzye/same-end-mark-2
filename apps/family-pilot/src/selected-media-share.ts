@@ -134,8 +134,8 @@ export function createSelectedMediaShare(options: {
     prepared:
       | { rep: ExportRepresentation; file: File; text: string; at: number }
       | undefined;
-  const drafts = new Map<string, {text:string; ai:boolean;recognition?:boolean;edited?:boolean}>();
-  let draftKey = "", draftAI = false, draftRecognition = false, draftEdited = false, sourceAuthor = "the room sharer";
+  const drafts = new Map<string, {text:string; ai:boolean;recognition?:boolean;edited?:boolean;original:string}>();
+  let draftKey = "", draftAI = false, draftRecognition = false, draftEdited = false, draftOriginal = "", sourceAuthor = "the room sharer";
 
   const valid = (rep: ExportRepresentation) =>
     options.current(rep) &&
@@ -166,15 +166,15 @@ export function createSelectedMediaShare(options: {
   const captionWithSource = (text: string) => `${text.trim()}\n\n${attribution.textContent}`;
   const update = () => {
     attribution.textContent = selected
-      ? `${mediaLabels[selected.kind]} from ${sourceAuthor}${draftAI ? " · AI caption from clip audio" : draftRecognition ? (draftEdited ? " · Edited from speech recognition of sampled clip audio; may be wrong" : " · Speech recognition from sampled clip audio; may be wrong") : ""}.`
+      ? `${mediaLabels[selected.kind]} from ${sourceAuthor}${draftAI ? (draftEdited ? " · Edited AI caption based on sampled speech recognition; may be wrong" : " · AI caption based on sampled speech recognition; may be wrong") : draftRecognition ? (draftEdited ? " · Edited from speech recognition of sampled clip audio; may be wrong" : " · Speech recognition from sampled clip audio; may be wrong") : ""}.`
       : "";
     const result = twitterText.parseTweet(`${captionWithSource(input.value)}\n${inviteLine}`);
     fit.textContent = `X: ${result.weightedLength}/280 weighted characters before the room link${result.valid ? "" : " — edit to fit"}`;
     clear();
   };
   input.addEventListener("input", () => {
-    draftEdited = true;
-    if (selected) drafts.set(draftKey, {text:input.value, ai:draftAI,recognition:draftRecognition,edited:true});
+    draftEdited = draftAI ? input.value.trim() !== draftOriginal.trim() : true;
+    if (selected) drafts.set(draftKey, {text:input.value, ai:draftAI,recognition:draftRecognition,edited:draftEdited,original:draftOriginal});
     run++;
     abort?.abort();
     status.textContent = "";
@@ -458,6 +458,7 @@ export function createSelectedMediaShare(options: {
       draftAI = initial.ai;
       draftRecognition = 'recognition' in initial && initial.recognition === true;
       draftEdited = 'edited' in initial && initial.edited === true;
+      draftOriginal = 'original' in initial && typeof initial.original === 'string' ? initial.original : initial.text;
       sourceAuthor = options.author?.(card) || "the room sharer";
       choose();
       update();
