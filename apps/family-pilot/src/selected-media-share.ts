@@ -180,7 +180,7 @@ export function createSelectedMediaShare(options: {
   const captionWithSource = (text: string) =>
     [shareableNote, text.trim(), attribution.textContent].filter(Boolean).join("\n\n");
   const attributionFor = (kind: ExportKind, author: string, text: string, ai: boolean, recognition: boolean, edited: boolean) =>
-    `${partialContext ? `Partial ${mediaLabels[kind].toLowerCase()}` : mediaLabels[kind]} from ${author === "the room sharer" ? "the sharer" : author}${text.trim() && ai ? (edited ? " · Edited AI caption (uncertain)" : " · AI caption (uncertain)") : text.trim() && recognition ? (edited ? " · Edited speech recognition (uncertain)" : " · Speech recognition (uncertain)") : ""}.`;
+    `${partialContext ? `Partial ${mediaLabels[kind].toLowerCase()}` : mediaLabels[kind]} from ${author === "the room sharer" ? "the sharer" : author}${text.trim() && ai ? (edited ? " · Edited AI caption from sampled speech (uncertain)" : " · AI caption from sampled speech (uncertain)") : text.trim() && recognition ? (edited ? " · Edited speech recognition (uncertain)" : " · Speech recognition (uncertain)") : ""}.`;
   const update = () => {
     attribution.textContent = selected
       ? attributionFor(selected.kind, sourceAuthor, input.value, draftAI, draftRecognition, draftEdited)
