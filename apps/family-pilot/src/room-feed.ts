@@ -11,6 +11,7 @@ export function createRoomFeed(send:(peer:string,raw:string)=>boolean,changed:()
  const rate=new Map<string,{at:number;n:number}>();
  const allowed=(key:string)=>{const t=now(),r=rate.get(key);if(!r||t-r.at>=1000){if(!r&&rate.size>=32)rate.delete(rate.keys().next().value!);rate.set(key,{at:t,n:1});return true}return ++r.n<=10};
  const remember=(key:string)=>{seen.add(key);seenOrder.push(key);if(seenOrder.length>400)seen.delete(seenOrder.shift()!)};
+ const replayState=(e:FeedEntry,self:string):'ordinary'|'eligible'|'older'|'identity'=>{if(!solo.has(e)||!e.own||!entries.includes(e))return 'ordinary';if(e.author!==self)return 'identity';return entries.filter(x=>solo.has(x)&&x.own&&x.author===self).slice(-8).includes(e)?'eligible':'older'};
  const notify=()=>{try{changed()}catch{/* An observer cannot undo accepted chat. */}};
  const add=(e:FeedEntry)=>{const arrival=now();if(Number.isFinite(arrival)&&Number.isFinite(new Date(arrival).getTime()))e.arrivedAtMs=arrival;entries.push(e);if(entries.length>200)entries.shift();try{added?.(e)}catch{/* An observer cannot undo accepted chat. */}notify()};
  return {
@@ -25,10 +26,13 @@ export function createRoomFeed(send:(peer:string,raw:string)=>boolean,changed:()
   },
   // Only this page's own solo posts, under the current authenticated identity, may be replayed.
   // Restored observations are display-only and never enter this set.
-  ready(peer:string,self:string){
+  replayState,
+  canRetry(self:string,peers:string[]){return peers.some(peer=>entries.some(e=>replayState(e,self)==='eligible'&&!e.accepted.includes(peer)&&(e.recipients.includes(peer)||e.recipients.length<7)))},
+  retry(self:string,peers:string[]){if(!allowed('local'))return;for(const peer of [...new Set(peers)].slice(0,7))this.ready(peer,self,true)},
+  ready(peer:string,self:string,force=false){
    if(!/^[A-Za-z0-9_-]{16}$/.test(self)||!peer||peer===self)return;
    let changed=false;for(const e of entries.filter(e=>solo.has(e)&&e.own&&e.author===self).slice(-8)){
-    if(e.accepted.includes(peer)||attempted.get(e)?.has(peer)||!e.recipients.includes(peer)&&e.recipients.length>=7)continue;
+    if(e.accepted.includes(peer)||!force&&attempted.get(e)?.has(peer)||!e.recipients.includes(peer)&&e.recipients.length>=7)continue;
     const raw=JSON.stringify({type:'text',id:e.id,name:e.name,text:e.text});
     if(!e.recipients.includes(peer))e.recipients.push(peer);
     if(send(peer,raw)){let peers=attempted.get(e);if(!peers){peers=new Set();attempted.set(e,peers)}peers.add(peer);if(!e.queued.includes(peer))e.queued.push(peer);if(e.notSent)e.notSent=e.notSent.filter(id=>id!==peer)}else if(!e.notSent?.includes(peer))(e.notSent??=[]).push(peer);
@@ -41,7 +45,7 @@ export function createRoomFeed(send:(peer:string,raw:string)=>boolean,changed:()
    let m:any;try{m=JSON.parse(raw)}catch{return}if(!m||typeof m!=='object'||Array.isArray(m)||!validId(m.id))return;
    if(m.type==='ack'&&Object.keys(m).length===2){const e=entries.find(e=>e.own&&e.id===m.id);if(e&&e.queued.includes(peer)&&!e.accepted.includes(peer)){e.accepted.push(peer);if(e.notSent)e.notSent=e.notSent.filter(id=>id!==peer);notify();return true}return}
    if(!((m.type==='text'&&Object.keys(m).length===4)||(m.type==='reply'&&Object.keys(m).length===5&&validParent(m.parent)))||typeof m.name!=='string'||m.name.length>40||typeof m.text!=='string'||!m.text.trim()||m.text.length>1000)return;
-   const key=peer+':'+m.id;const old=entries.find(e=>e.author===peer&&e.id===m.id&&restored.has(e));if(old){entries.splice(entries.indexOf(old),1)}else if(seen.has(key))return;if(!seen.has(key))remember(key);add({id:m.id,name:m.name,text:m.text,role,author:peer,...(m.type==='reply'?{parent:m.parent}:{}),own:false,recipients:[],queued:[],accepted:[]});
+   const key=peer+':'+m.id;const old=entries.find(e=>e.author===peer&&e.id===m.id&&restored.has(e));if(old){entries.splice(entries.indexOf(old),1)}else if(seen.has(key)){const existing=entries.find(e=>!e.own&&e.author===peer&&e.id===m.id);if(existing&&existing.role===role&&existing.name===m.name&&existing.text===m.text&&JSON.stringify(existing.parent??null)===JSON.stringify(m.type==='reply'?m.parent:null)&&allowed('local'))send(peer,JSON.stringify({type:'ack',id:m.id}));return}if(!seen.has(key))remember(key);add({id:m.id,name:m.name,text:m.text,role,author:peer,...(m.type==='reply'?{parent:m.parent}:{}),own:false,recipients:[],queued:[],accepted:[]});
    if(allowed('local'))send(peer,JSON.stringify({type:'ack',id:m.id}));
    return true;
   },
