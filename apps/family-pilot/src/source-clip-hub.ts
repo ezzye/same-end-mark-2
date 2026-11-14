@@ -414,13 +414,13 @@ export function createSourceClipHub(initial:Options){
    const valid=()=>epoch===attempt&&authorised()&&!!c&&admittedAudioParent(c,id)&&admissions.get(id)===admission&&c.room.list().some(card=>card===parent);
    if(!c||!valid())throw Error('Local source audio unavailable');return c.audio.readLocal(id,signal,valid);
   },
-  async download(id:string,signal:AbortSignal,onProgress?:Parameters<ReturnType<typeof createClipRoom>['download']>[2],localOnly=false){
+  async download(id:string,signal:AbortSignal,onProgress?:Parameters<ReturnType<typeof createClipRoom>['download']>[2],localOnly=false,downloadOptions?:Parameters<ReturnType<typeof createClipRoom>['download']>[4]){
    const c=assetContext(id);if(!c||!pool.acquire(c))throw Error('Source clip unavailable');
    const parent=c.room.parentForAsset(id),card=parent&&c.room.localRepresentation(parent,id);
    if(!card)throw Error('Source clip unavailable');
    const bytes=card.totalBytes+card.manifest.lengthBytes;
    const engine=options.engine,release=clipBudget.reserve(c.room.has(id)?0:Math.max(0,bytes-c.room.reservationFor(id)));
-   try{const result=await c.room.download(id,signal,onProgress,localOnly);await reconcileStoredCaptions();return result}
+   try{const result=await c.room.download(id,signal,onProgress,localOnly,downloadOptions);await reconcileStoredCaptions();return result}
    finally{releaseAfterDigests(release,engine)}
   },
   async publish(source:Source,caption:string,objects:MediaInput[],duration:number,signal:AbortSignal){const c=contexts.get(key(source));if(!c?.local||c.publishing||!sameGrant(c,source)||!options.mayPublish(source,'',true))throw Error('Publisher authorization unavailable');if(!pool.acquire(c))throw Error('Source transport unavailable');const valid=()=>current()&&sameGrant(c,source)&&options.mayPublish(source,'',true),engine=options.engine,release=clipBudget.reserve(objects.reduce((n,x)=>n+x.bytes.length,65536));c.publishing=source;try{return await c.room.publish(caption,objects,duration,signal,valid)}finally{releaseAfterDigests(release,engine);if(c.publishing===source)c.publishing=undefined}},

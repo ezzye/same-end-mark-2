@@ -286,3 +286,26 @@ test('unresponsive partial discards its current pieces before the complete holde
   receiver.receive('helper',JSON.stringify({type:'clip-fragments',clipId:f.card.clipId,manifestSha256:f.card.manifest.sha256,indices:[0,1,2]}));
   assert.deepEqual(await receiver.download(f.card.clipId,new AbortController().signal),f.inputs.map(x=>x.bytes));assert.equal(failedHash,undefined);
 });
+
+test('startup download delivers verified objects in playback order and isolates observers', async t => {
+  const f=await setup(), receiver=createClipRoom(), e=engine({host:f.he}), delivered=[];
+  t.after(()=>{receiver.clear();f.host.clear()});
+  receiver.attach({selfId:'alice',roomId:'room',sourceKey:f.identity.publicKey,engine:e,current:()=>true,peers:()=>['host'],send:()=>true,canForward:()=>true,changed(){}});
+  receiver.receive('host',JSON.stringify(f.card));receiver.receive('host',JSON.stringify({type:'clip-have',clipIds:[f.card.clipId]}));
+  const result=await receiver.download(f.card.clipId,new AbortController().signal,undefined,false,{startupFirst:true,onVerifiedFragment:(bytes,index,descriptor)=>{
+    assert.deepEqual(bytes,f.inputs[index].bytes);assert.equal(descriptor.sequence,index);delivered.push(index);bytes.fill(0);if(index===0)throw Error('observer failed');
+  }});
+  assert.deepEqual(delivered,[0,1,2]);assert.deepEqual(result,f.inputs.map(x=>x.bytes));
+  assert.deepEqual(e.calls.slice(1).map(x=>x.d.sequence),[0,1,2]);
+  const local=[];await receiver.download(f.card.clipId,new AbortController().signal,undefined,false,{startupFirst:true,onVerifiedFragment:(bytes,index)=>local.push(index)});assert.deepEqual(local,[0,1,2]);
+});
+
+test('startup download never delivers a corrupt fragment', async t => {
+  const f=await setup(),receiver=createClipRoom(),e=engine({host:f.he}),delivered=[];
+  t.after(()=>{receiver.clear();f.host.clear()});
+  const fetch=e.fetch.bind(e);e.fetch=async(d,...args)=>{const bytes=await fetch(d,...args);if(d.kind==='media'&&d.sequence===1)bytes[0]^=1;return bytes};
+  receiver.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:e,current:()=>true,peers:()=>['host'],send:()=>true,canForward:()=>true,changed(){}});
+  receiver.receive('host',JSON.stringify(f.card));receiver.receive('host',JSON.stringify({type:'clip-have',clipIds:[f.card.clipId]}));
+  await assert.rejects(receiver.download(f.card.clipId,new AbortController().signal,undefined,false,{startupFirst:true,onVerifiedFragment:(_bytes,index)=>delivered.push(index)}),/integrity/);
+  assert.deepEqual(delivered,[0]);assert.equal(receiver.has(f.card.clipId),false);
+});
