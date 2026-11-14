@@ -1,4 +1,5 @@
 import { parentKey, type FeedEntry } from "./room-feed";
+import {mergeReplyDraftPatches, type ReplyDraftPatch, type ViewingState} from "./durable-viewing-state";
 import { validateClipCard, type ClipCard } from "./clip-contract";
 import {
   validateClipRenditionCard,
@@ -616,16 +617,25 @@ export async function openSocialFeedDisk(room: string, key: string) {
       return row.viewing as unknown;
     } catch (e) { abort(tx); await end.catch(() => {}); throw e; }
   }
-  async function saveViewing(value: unknown) {
+  async function saveViewing(value: unknown, patches: readonly ReplyDraftPatch[] = []) {
     ensure();
     // Bound the entire local record, even if a caller malfunctions.
-    if (new TextEncoder().encode(JSON.stringify(value)).length > 32768) throw Error("Viewing state too large");
+    if (new TextEncoder().encode(JSON.stringify(value)).length > 524288) throw Error("Viewing state too large");
     const tx = db.transaction("state", "readwrite"), end = done(tx), store = tx.objectStore("state");
     try {
       const row = await req(store.get(ns));
       if (!row || row.epoch !== epoch) throw Error("Feed storage changed in another page");
-      store.put({...row, ns, epoch, viewing: value});
+      const incoming = value as ViewingState;
+      let viewing: unknown = value, rejected: ReplyDraftPatch[] = [];
+      if (incoming && incoming.version === 1 && Number.isSafeInteger(incoming.until) && incoming.until > Date.now()) {
+        const merged = mergeReplyDraftPatches(row.viewing, incoming, patches);
+        viewing = {...incoming, replyDrafts: merged.drafts}; rejected = merged.rejected;
+      } else if (patches.length) throw Error('Invalid viewing state');
+      else if (value && typeof value === 'object' && row.viewing?.replyDrafts) viewing = {...value, replyDrafts: row.viewing.replyDrafts};
+      if (new TextEncoder().encode(JSON.stringify(viewing)).length > 524288) throw Error("Viewing state too large");
+      store.put({...row, ns, epoch, viewing});
       await end;
+      return {rejected};
     } catch (e) { abort(tx); await end.catch(() => {}); throw e; }
   }
   async function memberPosts(until: number) {
