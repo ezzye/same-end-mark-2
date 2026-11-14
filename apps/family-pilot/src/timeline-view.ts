@@ -54,6 +54,16 @@ type MatchRow={type:'match';element:HTMLLIElement;label:HTMLElement;heading:HTML
 type ImageRow={type:'image';element:HTMLLIElement;title:HTMLElement;frame:HTMLElement;picture:HTMLImageElement;message:HTMLElement;button:HTMLButtonElement;timing:HTMLElement};
 type Row=AudioRow|TextRow|ClipRow|ReplayRow|TranscriptRow|CommentaryRow|MatchRow|ImageRow;
 const setText=(node:HTMLElement,text:string)=>{if(node.textContent!==text)node.textContent=text};
+/** Keep the original bounded signed samples in the existing disclosure. */
+function sampledSpeech(description:ClipDescription|undefined,card:ClipCard){
+ if(!description||isRecognition(description))return '';
+ const samples=new Map<string,string[]>();
+ for(const evidence of description.evidence.slice(0,2)){
+  const p=evidence?.transcript;if(!p||typeof p.text!=='string'||!p.text.trim()||p.text.length>500||!Number.isSafeInteger(p.sampleStartMs)||!Number.isSafeInteger(p.sampleEndMs)||p.sampleStartMs<0||p.sampleEndMs<=p.sampleStartMs||p.sampleEndMs>card.durationMs)continue;
+  const ranges=samples.get(p.text)??[],range=`${(p.sampleStartMs/1000).toFixed(1)}–${(p.sampleEndMs/1000).toFixed(1)}s`;if(!ranges.includes(range))ranges.push(range);samples.set(p.text,ranges);
+ }
+ return [...samples].map(([text,ranges])=>`Automatic speech recognition · ${ranges.join(', ')} · may be wrong: ${text}`).join('\n');
+}
 function renderVideoPoster(image:HTMLImageElement,poster:{url:string;width:number;height:number}|undefined,description:string){
  if(!poster?.url){image.removeAttribute('src');image.hidden=true;image.alt='';return}
  if(image.getAttribute('src')!==poster.url)image.setAttribute('src',poster.url);
@@ -406,7 +416,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     row.picture.loading=socialFeed?'eager':'lazy';
     row.pictureButton.hidden=!picture;row.pictureButton.setAttribute('aria-disabled',String(!picture?.available||picture.busy||!!picture.url));row.pictureButton.setAttribute('aria-label',`Show picture: ${clipMomentReference(card)}`);const poster=state(card.clipId).poster||(picture?.url?{url:picture.url,width:picture.width||0,height:picture.height||0,id:undefined}:undefined);row.element.dataset.shareImageId=poster?.id||'';renderVideoPoster(row.picture,poster,`Picture from clip: ${clipMomentReference(card)}`);
     const fallback=displayClipCaption(card.caption),context=clipContextNote(card);
-    setText(row.description,description?`${socialFeed&&fallback===card.caption&&fallback.trim()?`${fallback}\n\n`:''}${isRecognition(description)?'Speech recognition from a clip sample · may be wrong':'AI · from audio'}: ${description.text}`:fallback===card.caption?'':fallback);setText(row.sample,description?`${isRecognition(description)?'Speech recognition':'AI'} from sampled audio. May be wrong; does not verify visible action. Sampled audio ${description.evidence.map(p=>`${(p.transcript.sampleStartMs/1000).toFixed(1)}–${(p.transcript.sampleEndMs/1000).toFixed(1)}s`).join(', ')} · This does not describe the whole clip.`:'');
+    setText(row.description,description?`${socialFeed&&fallback===card.caption&&fallback.trim()?`${fallback}\n\n`:''}${isRecognition(description)?'Speech recognition from a clip sample · may be wrong':'AI · from audio'}: ${description.text}${isRecognition(description)?'':' · may be wrong'}`:fallback===card.caption?'':fallback);const speech=sampledSpeech(description,card);setText(row.sample,description?`${isRecognition(description)?'Speech recognition':'AI'} from sampled audio. May be wrong; does not verify visible action. Sampled audio ${[...new Set(description.evidence.map(p=>`${(p.transcript.sampleStartMs/1000).toFixed(1)}–${(p.transcript.sampleEndMs/1000).toFixed(1)}s`))].join(', ')} · This does not describe the whole clip.${speech?`\n${speech}`:''}`:'');
     const title=clipMomentTitle(card);setText(row.label,title);
     // Automatic titles already show the first-shared time; manual titles stay literal.
     const timing=[title===card.caption&&Number.isFinite(card.issuedAtMs)?`First shared ${sharedClipTime(card.issuedAtMs)}`:'',!mediaUsability?(local?'Copy on this device':available?`${available} ${available===1?'person reports':'people report'} a copy`:'Copy availability unknown'):'',context||''].filter(Boolean).join(' · ');setText(row.time,timing);
