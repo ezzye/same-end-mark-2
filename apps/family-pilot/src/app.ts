@@ -202,8 +202,9 @@ function viewingPosition(kind:'video'|'audio',post:string,asset:string,duration:
  d.update('positions',next.slice(-64));
 }
 
-const socialPlaybackAuthority=createSocialPlaybackAuthority({onExpire:()=>{programme.pause();streamStatus('Room access has expired.')}});
+const socialPlaybackAuthority=createSocialPlaybackAuthority({onExpire:()=>{programme.pause();viewer.stop();audioPlayer.stop();programme.reset();streamStatus('Room access has expired.')}});
 function localSocialPlaybackCurrent(){return !!joinedRoom&&socialPlaybackAuthority.valid(joinedRoom.roomId,joinedRoom.sourceKey)}
+function requireSocialPlaybackAuthority(){if((joinedRoom||roomProfile===CHAT_ROOM_PROFILE)&&!localSocialPlaybackCurrent())throw Error('Room access has expired.')}
 
 let ws:WebSocket|undefined,engine:PeerEngine|undefined,publisher:Publisher|undefined,playout:Playout|undefined;
 let independentEngine:ReturnType<typeof createPeerEngineV2>|undefined;
@@ -647,8 +648,8 @@ const clipSoundEvidence=observeMediaPlaying(clipVideo,()=>renderProgramme());
 let refreshAutomaticAnchoring=()=>{};
 const programme=createProgrammePlayback({clickOnly:true,ports:{
  live:{mute:value=>{if(retainedAudio)retainedAudio.setMuted(value||!streamSoundEnabled||!hostMonitorSafe());else if(modernAudio)modernAudio.controller.setMuted(value||!streamSoundEnabled||!hostMonitorSafe());else programmeMute(liveAudio,value)},pause:()=>{if(retainedAudio){retainedAudio.pause();return}modernAudio?.controller.setProgrammeIntent(deriveProgrammeAudioIntent(programme.state,streamSoundEnabled));activeViewer()?.pause({keepLatest:programme.state.intent!=='paused'});},play:()=>{if(!hostMonitorSafe()){setStreamSound(false);throw Error('Local sound requires a browser-tab share')}modernAudio?.controller.setProgrammeIntent(deriveProgrammeAudioIntent(programme.state,streamSoundEnabled));const a=activeViewer();if(!a)throw Error('Waiting for live sound');return a.play()},seekLatest:()=>{if(modernAudio){modernAudio.controller.seekLatest();return}const ranges=liveAudio.buffered;if(ranges.length){const end=ranges.end(ranges.length-1);liveAudio.currentTime=liveReturnPosition(ranges.start(ranges.length-1),end)}}},
- video:{mute:value=>programmeMute(clipVideo,value),pause:()=>clipVideo.pause(),play:()=>clipVideo.play()},
- audio:{mute:value=>programmeMute(clipAudio,value),pause:()=>clipAudio.pause(),play:()=>clipAudio.play()},
+ video:{mute:value=>programmeMute(clipVideo,value),pause:()=>clipVideo.pause(),play:()=>{requireSocialPlaybackAuthority();return clipVideo.play()}},
+ audio:{mute:value=>programmeMute(clipAudio,value),pause:()=>clipAudio.pause(),play:()=>{requireSocialPlaybackAuthority();return clipAudio.play()}},
 },get preservedLive(){
  // Legacy rooms have no retained ledger to commit or reserve. Once a retained
  // source has appeared, its protection persists until the room is left.
@@ -856,6 +857,7 @@ function programmePause(kind:ClipKind){if(kind==='video'){if(programme.state.int
 function programmeResume(){programme.resume()}
 function rememberSelectedPost(id:string){const card=allClips().find(c=>c.clipId===id);if(!card?.manifest?.sha256)return;durableViewing?.update('selected',{post:id,asset:card.manifest.sha256,expires:card.expiresAtMs});timelineView.selectDurablePost(id)}
 function playTimelineAudio(id:string){
+ try{requireSocialPlaybackAuthority()}catch{return}
  rememberSelectedPost(id);audioPlayer.stop();
  const previous=viewer.ownership;
  if(previous?.origin==='manual')viewer.request(previous.clipId,'skip');
@@ -866,6 +868,7 @@ function playTimelineAudio(id:string){
  audioStage.follow();audioPlayer.select(id);audioStage.reveal();
 }
 function requestTimelineClip(id:string,action:'get'|'play'|'skip',presentation?:Parameters<typeof viewer.request>[2]){
+ if(action==='play'){try{requireSocialPlaybackAuthority()}catch{return}}
  if(action==='play'){rememberSelectedPost(id);audioPlayer.stop();explicitProgrammePause=false}
  viewer.request(id,action,presentation);
 }
@@ -1594,7 +1597,7 @@ $('moments-stop-global').onclick=()=>moments.stop('Match story recording stopped
 $('moments-stop').onclick=()=>moments.stop('Match story recording stopped. Earlier shared clips remain available until they expire.');
 $('clip-still-opt-in').onchange=()=>clipStillController.enable($<HTMLInputElement>('clip-still-opt-in').checked);
 $('clip-pictures-auto').onchange=()=>pictures.enableAuto($<HTMLInputElement>('clip-pictures-auto').checked);
-$('watch-start').onclick=event=>{const state=programme.state,wasExplicitPause=explicitProgrammePause;explicitProgrammePause=false;if(state.intent==='paused'&&wasExplicitPause){if(event?.isTrusted){automaticFollowing.update(false);automaticFollowing.rearm()}if(state.selection?.finished&&!audioPlayer.ownsPlayback&&!viewer.selection){viewer.releaseManualHold();programme.backToLive();startStreamWatching()}else programme.resume();refreshAutomaticAnchoring();return}if(!audioPlayer.ownsPlayback&&!viewer.selection&&state.selection?.finished){viewer.releaseManualHold();programme.backToLive()}else if(state.intent==='paused'||state.blocked)programme.resume();if(audioPlayer.ownsPlayback){director.rearm();audioPlayer.resume()}else startStreamWatching()};
+$('watch-start').onclick=event=>{try{requireSocialPlaybackAuthority()}catch{return}const state=programme.state,wasExplicitPause=explicitProgrammePause;explicitProgrammePause=false;if(state.intent==='paused'&&wasExplicitPause){if(event?.isTrusted){automaticFollowing.update(false);automaticFollowing.rearm()}if(state.selection?.finished&&!audioPlayer.ownsPlayback&&!viewer.selection){viewer.releaseManualHold();programme.backToLive();startStreamWatching()}else programme.resume();refreshAutomaticAnchoring();return}if(!audioPlayer.ownsPlayback&&!viewer.selection&&state.selection?.finished){viewer.releaseManualHold();programme.backToLive()}else if(state.intent==='paused'||state.blocked)programme.resume();if(audioPlayer.ownsPlayback){director.rearm();audioPlayer.resume()}else startStreamWatching()};
 $('audio-resume').onclick=()=>{director.rearm();audioStage.follow();audioPlayer.resume();audioStage.reveal()};
 $('audio-stop').onclick=()=>{explicitProgrammePause=true;programme.pause();if(programmeAudioToken)programme.skipClip(programmeAudioToken);audioPlayer.stop('Audio stopped.')};
 $('stream-audio-jump').onclick=()=>{director.rearm();audioStage.reveal()};
@@ -1632,7 +1635,8 @@ for(const event of ['waiting','pause','ended','emptied','error'] as const)clipVi
  if(relevant){videoPlayingEvidence=undefined;renderProgramme()}
 });
 for(const media of [clipVideo,clipAudio,liveAudio,alternateLiveAudio])media.addEventListener('volumechange',()=>{if(synchronisingSound)return;const kind=media===clipVideo?'video':media===clipAudio?'audio':'live';if(kind==='live'&&media!==activeAudio()){if(!media.muted)programmeMute(media,true,true);return;}if(programme.state.owner===kind)setStreamSound(!media.muted&&media.volume>0);else if(kind==='live'&&provisionalLiveSound()){if(media.muted||media.volume<=0)setStreamSound(false)}else if(!media.muted)programmeMute(media,true,kind==='live')});
-for(const [kind,media] of [['live',liveAudio],['live',alternateLiveAudio],['video',clipVideo],['audio',clipAudio]] as const){media.addEventListener('pause',()=>{if(kind==='live'&&media!==activeAudio())return;if(kind==='live'&&media.paused&&!media.ended&&programme.state.owner===kind){if(retainedAudio?.status().playback.phase==='paused')return;if(audioPlayer.selection&&!audioPlayer.ownsPlayback)audioPlayer.stop();explicitProgrammePause=true;programme.pause()}});media.addEventListener('play',()=>{if(kind==='live'&&media!==activeAudio()){programmeMute(media,true,true);media.pause();return;}if(kind==='video'?(programme.state.visual.pending||programme.state.visual.playing):(programme.state.pending===kind||programme.state.owner===kind))return;programmeMute(media,true,kind==='live');try{media.pause()}catch{}})}
+for(const media of [clipVideo,clipAudio])for(const event of ['playing','timeupdate','seeking'] as const)media.addEventListener(event,()=>{try{requireSocialPlaybackAuthority()}catch{programmeMute(media,true);try{media.pause()}catch{}}});
+for(const [kind,media] of [['live',liveAudio],['live',alternateLiveAudio],['video',clipVideo],['audio',clipAudio]] as const){media.addEventListener('pause',()=>{if(kind==='live'&&media!==activeAudio())return;if(kind==='live'&&media.paused&&!media.ended&&programme.state.owner===kind){if(retainedAudio?.status().playback.phase==='paused')return;if(audioPlayer.selection&&!audioPlayer.ownsPlayback)audioPlayer.stop();explicitProgrammePause=true;programme.pause()}});media.addEventListener('play',()=>{if(kind!=='live'){try{requireSocialPlaybackAuthority()}catch{programmeMute(media,true);try{media.pause()}catch{}return}}if(kind==='live'&&media!==activeAudio()){programmeMute(media,true,true);media.pause();return;}if(kind==='video'?(programme.state.visual.pending||programme.state.visual.playing):(programme.state.pending===kind||programme.state.owner===kind))return;programmeMute(media,true,kind==='live');try{media.pause()}catch{}})}
 function backToProgrammeLive(){const status=activeViewer()?.status();if(role==='viewer'&&(retainedAudio?retainedTerminalConsumed(retainedAudio.status()):status?.sourceState==='ended'&&status?.native?.state==='ended')&&!programme.state.selection&&!viewer.selection&&!audioPlayer.ownsPlayback)return;explicitProgrammePause=false;const selected=viewer.selection;if(selected)viewer.request(selected.clipId,'skip');if(audioPlayer.ownsPlayback)audioPlayer.stop();viewer.releaseManualHold();if(status?.positionExpired||status?.state==='error'||!!status?.failureClass&&!status.native){activeViewer()?.rejoin();syncProgrammeLive()}programme.backToLive()}
 $('programme-source-switch').onclick=()=>{if(archiveMissing&&!retainedAudio){archiveMissing=false;archiveRepairToken=undefined;archiveRepairCursor=undefined;archiveRepairState='idle';const pending=[...archiveHeads.entries()];archiveHeads.clear();const room=liveAudioRoom,socket=ws,generation=session;if(room&&socket)for(const [profile,head] of pending)acceptRetainedHead(head,profile,room,generation,socket);archiveRender();renderProgramme();return}void retainedSourceChoice?.confirm().then(()=>renderProgramme())};
 $('programme-back-live').onclick=backToProgrammeLive;
