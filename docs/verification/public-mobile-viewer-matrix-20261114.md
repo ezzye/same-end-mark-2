@@ -20,3 +20,20 @@ The coordinator initially returned an address-window HTTP 429. Following its ret
 An independent reviewer checked playback screenshots, the receiver polling and the browser counters. A negative periodic sample before Get appears is consistent with the observer completing immediately once Get becomes available. Decoder byte counts and an advancing audio clock are separate from a listening check.
 
 Both test hosts left. The lab closed the owned simulator instances and Android test tab or emulator. The host browser cleanup audits reported failure and retained their lab profiles. This limits the resource-cleanup assurance for the test harness.
+
+## Repeat on the released scoring-caption update
+
+The public HTTPS client and all 29 published assets were checked against the release manifest. The app hash was `120d041387514dae62c0bb744202ec4125683b6ac94247e2cfc1918a576c27d9` (source merge `16e9eba2`). One Mac shared a generated football animation and synthetic speech into one new private room. These trials cover the viewer experience with a signed post. They did not exercise the DeepSeek service or a subscription broadcast.
+
+| Viewer | Evidence after a deliberate Play |
+| --- | --- |
+| iPhone 13 simulator, iOS 26.5 Safari | The player clock advanced from 0:01 to 0:07 of 0:29. The screenshots show different ball and player positions inside the playing card. |
+| iPhone 18 Pro simulator, iOS 27.0 Safari | Get video followed by Play video opened the clip. The clock moved from 0:00 to 0:06 of 0:29, with different positions on the pitch. |
+| Pixel 9a emulator, Android 16 Chrome 133 | Get to enabled Play took 57.8 seconds. Video advanced from 0.39 to 3.40 seconds at 640 × 360. The later sample counted 88 frames, two dropped, and 36,709 decoded audio bytes. |
+| Physical Pixel 10 Pro XL, Android 17 Chrome 157, cellular data | Get to enabled Play took 42.1 seconds. Video advanced from 0.54 to 3.55 seconds at 640 × 360. The later sample counted 90 frames with zero dropped and 38,282 decoded audio bytes. |
+
+Chrome recorded zero play calls before the tap on each Android viewer. Both iOS runs used native touches and screenshot pairs. The early attempts landed on the share sheet while the interface moved. Nothing was sent. After the sheet was closed and the controls settled, deliberate Play and advancing pitch images were observed. Safari speaker output, exact peer routes and the state of every sharer were unmeasured. Only the physical Pixel used a separate mobile network. No listener assessed speaker sound in these trials.
+
+Xcode on the test Mac offered iOS 26.5 and 27.0. Attempts to obtain iOS 17.5, 18.4 and 18.5 returned “not available for download”. An iPhone 13 profile on iOS 26.5 provides no evidence about Safari on iOS 17 or 18.
+
+The test host left, the disposable invitation was removed, the two owned iOS simulator instances were deleted, and the two owned Android debugging forwards were removed. The host browser's cleanup audit returned false. Full browser cleanup remains unverified. Readiness time, smoothness beyond the sampled intervals, physical iPhone behaviour, performance through an entire match and capacity at 100 viewers remain open.
