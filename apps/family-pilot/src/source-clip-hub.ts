@@ -41,7 +41,7 @@ const isAssetCard=(type:string)=>type==='clip-still-card'||type==='clip-still-v2
  * portable pre-revocation attestation. Disk restoration requires fresh source and audio admission. */
 export function createSourceClipHub(initial:Options){
  let options=initial;
- const contexts=new Map<string,Context>(),admissions=new Map<string,Admission>(),portable=new Map<string,{signature:string;hash:string}>(),discoveries=new Map<string,string>();const portableCaptions=new Map<string,{signature:string;hash:string}>(),pendingCaptions=new Map<string,symbol>();let captionCursor=0;const pendingRetained=new Set<string>(),pendingHaves=new Map<string,Map<string,string>>();
+ const contexts=new Map<string,Context>(),admissions=new Map<string,Admission>(),portable=new Map<string,{signature:string;hash:string}>(),discoveries=new Map<string,string>();const portableCaptions=new Map<string,{signature:string;hash:string}>(),restoredCaptions=new Set<string>(),pendingCaptions=new Map<string,symbol>();let captionCursor=0;const pendingRetained=new Set<string>(),pendingHaves=new Map<string,Map<string,string>>();
  let closed=false,epoch=0,captionReservations=0,refreshing:Promise<void>|undefined,storageWanted=false,storageEpoch=0;const storagePending=new Map<Context,Promise<void>>(),storageRescan=new Set<Context>(),storageFailures=new Set<Context>(),storageIndex=new Map<string,string>();const assetReservations=new Map<symbol,number>();
  // Shared across source contexts and existing owner assets, not a per-source budget.
  const assetRoom=()=>{const other=options.otherAssets?.()??{count:0,bytes:0};const images=[...contexts.values()].flatMap(c=>c.stills.list()),audio=[...contexts.values()].flatMap(c=>c.audio.list());return {count:other.count+images.length+audio.length+assetReservations.size,bytes:other.bytes+images.reduce((n,x)=>n+x.imageDescriptor.lengthBytes,0)+audio.reduce((n,x)=>n+x.audioDescriptor.lengthBytes,0)+[...assetReservations.values()].reduce((n,x)=>n+x,0)}};
@@ -61,6 +61,75 @@ export function createSourceClipHub(initial:Options){
  async function refreshPortable(){liveAdmissions();for(const c of contexts.values())for(const card of c.room.list()){const admission=admissions.get(card.clipId),proof=options.committed?.(card.clipId);if(!admission||!proof||!sameGrant(admission,proof.entry)||proof.entry.expiresAtMs!==card.expiresAtMs)continue;try{const hash=await publisherPostCardDigest(card);if(current()&&options.committed?.(card.clipId)?.entry.cardSha256===hash&&admissions.get(card.clipId)===admission)portable.set(card.clipId,{signature:card.signature,hash})}catch{}}}
  const eligibleCaption=(entry:ClipCaptionEntry,source:Source)=>{const card=find(entry.clipId)?.room.list().find(x=>x.clipId===entry.clipId),proof=options.committedCaption?.(entry.clipId),cached=portableCaptions.get(entry.clipId);return !!card&&eligible(card,source)&&!!proof&&sameGrant(proof.entry,source)&&proof.entry.cardSha256===portable.get(entry.clipId)?.hash&&!!cached&&cached.hash===proof.captionSha256&&cached.signature===entry.signature};
  async function refreshPortableCaptions(){for(const c of contexts.values())for(const entry of c.captions.list()){const a=admissions.get(entry.clipId),proof=options.committedCaption?.(entry.clipId);if(!a||!proof||!sameGrant(a,proof.entry))continue;try{const hash=await publisherCaptionDigest(entry);if(current()&&options.committedCaption?.(entry.clipId)?.captionSha256===hash&&admissions.get(entry.clipId)===a)portableCaptions.set(entry.clipId,{signature:entry.signature,hash})}catch{}}}
+ // A saved caption is merely a candidate. Re-admit the verified media parent first,
+ // then independently check the current authenticated commitment and signature.
+ const captionStoragePending = new Set<string>();
+ let captionReconcile: Promise<void> | undefined;
+ let captionRescan = false;
+ async function reconcileStoredCaptionsOnce() {
+  if (!storageWanted || !current()) return;
+  const session = epoch, storageSession = storageEpoch;
+  for (const c of contexts.values()) {
+   for (const card of c.room.list()) {
+    const id = card.clipId;
+    const admission = admissions.get(id);
+    const proof = options.committedCaption?.(id);
+    if (!admission || !proof || !c.room.has(id) || !eligible(card, admission) ||
+        !sameGrant(admission, proof.entry) || captionStoragePending.has(id)) continue;
+
+    const existing = c.captions.list().find(entry => entry.clipId === id);
+    const candidate = existing ?? c.room.storedCaption(id);
+    if (!candidate) continue;
+    try {
+     if (new TextEncoder().encode(JSON.stringify(candidate)).length > 4096) continue;
+    } catch { continue; }
+
+    captionStoragePending.add(id);
+    try {
+     const entry = validateClipCaptionEntry(candidate, options.roomId, c.sourceKey, card);
+     const hash = await publisherCaptionDigest(entry);
+     const stillAuthorized = () => {
+      const latest = options.committedCaption?.(id);
+      return session === epoch && storageSession === storageEpoch && storageWanted && current() &&
+       admissions.get(id) === admission && eligible(card, admission) && c.room.has(id) &&
+       !!latest && hash === proof.captionSha256 && latest.captionSha256 === hash &&
+       JSON.stringify(latest.entry) === JSON.stringify(proof.entry);
+     };
+     if (!stillAuthorized()) continue;
+
+     if (!existing) {
+      const total = [...contexts.values()].reduce((n, x) => n + x.captions.list().length, 0);
+      if (total + captionReservations + pendingCaptions.size + captionStoragePending.size > 64) continue;
+      restoredCaptions.add(id);
+      c.captions.restore(entry);
+      if (!c.captions.list().some(saved => saved.clipId === id && saved.signature === entry.signature)) {
+       restoredCaptions.delete(id);
+       continue;
+      }
+     }
+     portableCaptions.set(id, {signature: entry.signature, hash});
+     if (!existing) options.changed();
+     if (JSON.stringify(c.room.storedCaption(id)) !== JSON.stringify(entry)) {
+      await c.room.saveStoredCaption(id, entry, stillAuthorized);
+     }
+    } catch { /* Invalid optional context never prevents the clip playing. */ }
+    finally { captionStoragePending.delete(id); }
+   }
+  }
+ }
+ function reconcileStoredCaptions(): Promise<void> {
+  captionRescan = true;
+  if (!captionReconcile) {
+   const run = async () => {
+    while (captionRescan) {
+     captionRescan = false;
+     await reconcileStoredCaptionsOnce();
+    }
+   };
+   captionReconcile = run().finally(() => { captionReconcile = undefined; });
+  }
+  return captionReconcile;
+ }
  function requestRetainedCaption(peer:string,id:string){const admission=admissions.get(id),proof=options.committedCaption?.(id),c=find(id);if(!admission||!proof||!sameGrant(admission,proof.entry)||!c||c.captions.list().some(e=>e.clipId===id))return false;return options.send(peer,JSON.stringify({type:'source-retained-caption-want/1',source:{member:admission.member,sourceKey:admission.sourceKey,generation:admission.generation},payload:{type:'clip-caption-want',clipId:id}}))}
  function attachExports(c:Context){
   const source=sourceOf(c);
@@ -118,7 +187,7 @@ export function createSourceClipHub(initial:Options){
   reclaimEmpty();if(contexts.size>=(retained?64:66)||[...contexts.values()].some(c=>c.sourceKey===source.sourceKey&&c.member!==source.member||c.member===source.member&&c.sourceKey!==source.sourceKey))throw Error('Publisher context limit reached');
   const local=!!privateKey;
   const room=createClipRoom(card=>{const c=contexts.get(id);if(!c)return;liveAdmissions();if(c.publishing&&sameGrant(c.publishing,sourceOf(c))&&options.mayPublish(c.publishing,'',true))admissions.set(card.clipId,{...c.publishing,peerId:'self',clipId:card.clipId,signature:card.signature,expiresAtMs:card.expiresAtMs});const admitted=admissions.get(card.clipId);if(admitted)options.added(card,admitted)});
-  const stills=createClipStillRoom(()=>options.changed()),audio=createClipAudioAssets(()=>options.changed()),captions=createClipCaptionRoom(()=>options.changed()),exports=createExportPermissionRoom();
+  const stills=createClipStillRoom(()=>options.changed()),audio=createClipAudioAssets(()=>options.changed()),captions=createClipCaptionRoom(()=>{options.changed();void reconcileStoredCaptions()}),exports=createExportPermissionRoom();
   const context:Context={...source,room,stills,audio,captions,exports,privateKey,local,active:!retained,bound:false};contexts.set(id,context);syncPool();
   if(!pool.acquire(context)){if(retained)bind(context);else{contexts.delete(id);syncPool();throw Error('Source transport unavailable')}}
   startStorage(context);
@@ -127,7 +196,7 @@ export function createSourceClipHub(initial:Options){
   if(!storageWanted||!options.ownerKey||!current())return;
   if(storagePending.has(c)){if(force)storageRescan.add(c);return}if(c.room.busy){storageRescan.add(c);return}
   if(c.room.storageEnabled()&&!force)return;
-  storageRescan.delete(c);storageFailures.delete(c);const attempt=storageEpoch;const task=c.room.enableStorage().then(()=>{if(storageWanted&&attempt===storageEpoch&&current())options.changed()}).catch(()=>{if(storageWanted&&attempt===storageEpoch){storageFailures.add(c);options.onStorageFailure?.()}}).finally(()=>{if(storagePending.get(c)===task)storagePending.delete(c);if(storageWanted&&attempt===storageEpoch&&storageRescan.delete(c))startStorage(c,true)});storagePending.set(c,task);
+  storageRescan.delete(c);storageFailures.delete(c);const attempt=storageEpoch;const task=c.room.enableStorage().then(async()=>{if(storageWanted&&attempt===storageEpoch&&current()){options.changed();await reconcileStoredCaptions()}}).catch(()=>{if(storageWanted&&attempt===storageEpoch){storageFailures.add(c);options.onStorageFailure?.()}}).finally(()=>{if(storagePending.get(c)===task)storagePending.delete(c);if(storageWanted&&attempt===storageEpoch&&storageRescan.delete(c))startStorage(c,true)});storagePending.set(c,task);
  }
  function receive(peer:string,raw:string){
   if(typeof raw!=='string'||new TextEncoder().encode(raw).length>4096)return false;let m:any;try{m=JSON.parse(raw)}catch{return false}if(m?.type!=='source-clip/1'&&m?.type!=='source-asset/1'&&m?.type!=='source-retained/1'&&m?.type!=='source-caption/1'&&m?.type!=='source-export/1'&&m?.type!=='source-retained-caption/1'&&m?.type!=='source-retained-caption-want/1')return false;
@@ -142,9 +211,9 @@ export function createSourceClipHub(initial:Options){
   if(m.type==='source-retained-caption/1'){
    if(!c||!pool.acquire(c))return true;const context=c;
    const id=m.payload?.clipId,admission=admissions.get(id),proof=options.committedCaption?.(id),card=c.room.list().find(x=>x.clipId===id);
-   if(!admission||!proof||!card||!sameGrant(admission,m.source)||!sameGrant(proof.entry,m.source)||!eligible(card,admission)||pendingCaptions.size>=8||pendingCaptions.has(id))return true;
+   if(!admission||!proof||!card||!sameGrant(admission,m.source)||!sameGrant(proof.entry,m.source)||!eligible(card,admission)||pendingCaptions.size>=8||pendingCaptions.has(id)||(!c.captions.list().some(e=>e.clipId===id)&&[...contexts.values()].reduce((n,x)=>n+x.captions.list().length,0)+captionReservations+pendingCaptions.size+captionStoragePending.size>=64))return true;
    const attempt=epoch,snapshot=structuredClone(m.payload),token=Symbol();pendingCaptions.set(id,token);let timer:ReturnType<typeof setTimeout>;const deadline=new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(Error('Retained caption validation timed out')),5000)});
-   void Promise.race([publisherCaptionDigest(snapshot),deadline]).then(hash=>{const latest=options.committedCaption?.(id),parent=admissions.get(id);if(attempt!==epoch||!current()||!options.peers().includes(peer)||hash!==proof.captionSha256||!latest||latest.captionSha256!==hash||JSON.stringify(latest.entry)!==JSON.stringify(proof.entry)||parent!==admission)return;try{const entry=validateClipCaptionEntry(snapshot,options.roomId,context.sourceKey,card);context.captions.receive(peer,JSON.stringify(entry));if(context.captions.list().some(e=>e.clipId===id&&e.signature===entry.signature))portableCaptions.set(id,{signature:entry.signature,hash})}catch{}}).catch(()=>{}).finally(()=>{clearTimeout(timer);if(pendingCaptions.get(id)===token)pendingCaptions.delete(id)});return true;
+   void Promise.race([publisherCaptionDigest(snapshot),deadline]).then(hash=>{const latest=options.committedCaption?.(id),parent=admissions.get(id);if(attempt!==epoch||!current()||!options.peers().includes(peer)||hash!==proof.captionSha256||!latest||latest.captionSha256!==hash||JSON.stringify(latest.entry)!==JSON.stringify(proof.entry)||parent!==admission)return;try{const entry=validateClipCaptionEntry(snapshot,options.roomId,context.sourceKey,card);const already=context.captions.list().some(e=>e.clipId===id);if(!already&&[...contexts.values()].reduce((n,x)=>n+x.captions.list().length,0)+captionReservations>=64)return;context.captions.receive(peer,JSON.stringify(entry));if(context.captions.list().some(e=>e.clipId===id&&e.signature===entry.signature))portableCaptions.set(id,{signature:entry.signature,hash})}catch{}}).catch(()=>{}).finally(()=>{clearTimeout(timer);if(pendingCaptions.get(id)===token)pendingCaptions.delete(id)});return true;
   }
   if(m.type==='source-retained/1'){
    const proof=options.committed?.(m.payload.clipId);if(!proof||!sameGrant(proof.entry,m.source)||pendingRetained.size>=8||pendingRetained.has(m.payload.clipId)||m.payload.type!=='clip-card')return true;
@@ -221,7 +290,7 @@ export function createSourceClipHub(initial:Options){
    for(const k of [...storageIndex.keys()])if(!grouped.has(k))storageIndex.delete(k);
    for(const id of discoveries.values()){const proof=options.committed?.(id);if(proof){const {member,sourceKey,generation}=proof.entry;for(const peer of options.peers())options.send(peer,JSON.stringify({type:'source-clip/1',source:{member,sourceKey,generation},payload:{type:'clip-hello'}}))}}
   },
-  refreshCommitted(){if(refreshing)return refreshing;const attempt=epoch;const run=(async()=>{await refreshPortable();await refreshPortableCaptions();if(attempt===epoch&&current()){const ids=[...admissions.keys()],selected=Array.from({length:Math.min(8,ids.length)},(_,i)=>ids[(captionCursor+i)%ids.length]);captionCursor+=selected.length;for(const peer of options.peers()){for(const c of pool.attached()){c.room.ready(peer);c.captions.ready(peer)}for(const id of selected)requestRetainedCaption(peer,id)}}})();refreshing=run.finally(()=>{refreshing=undefined});return refreshing},
+  refreshCommitted(){if(refreshing)return refreshing;const attempt=epoch;const run=(async()=>{await refreshPortable();await refreshPortableCaptions();await reconcileStoredCaptions();if(attempt===epoch&&current()){const ids=[...admissions.keys()],selected=Array.from({length:Math.min(8,ids.length)},(_,i)=>ids[(captionCursor+i)%ids.length]);captionCursor+=selected.length;for(const peer of options.peers()){for(const c of pool.attached()){c.room.ready(peer);c.captions.ready(peer)}for(const id of selected)requestRetainedCaption(peer,id)}}})();refreshing=run.finally(()=>{refreshing=undefined});return refreshing},
   detach(){epoch++;if(helloTimer)clearTimeout(helloTimer);helloTimer=undefined;waitingHellos.clear();pool.detachAll();for(const c of contexts.values()){c.room.detach();c.stills.detach();c.audio.detach();c.captions.detach();c.exports.detach();c.bound=false}},
   async rebind(next:Options){if(next.roomId!==options.roomId||next.ownerKey!==options.ownerKey||next.expiresAtMs!==options.expiresAtMs||closed)throw Error('Source room changed');epoch++;if(helloTimer)clearTimeout(helloTimer);helloTimer=undefined;waitingHellos.clear();pool.detachAll();for(const c of contexts.values()){c.room.detach();c.stills.detach();c.audio.detach();c.captions.detach();c.exports.detach();c.bound=false}options=next;for(const c of contexts.values()){bind(c);await c.room.restore();if(c.active&&!pool.acquire(c))throw Error('Source restore busy')}},
   canSend(peer:string,raw:string){try{const m=JSON.parse(raw),c=contexts.get(key(m.source));if(m.type==='source-retained-caption-want/1'){const a=admissions.get(m.payload?.clipId),proof=options.committedCaption?.(m.payload?.clipId);return !!a&&!!proof&&sameGrant(a,m.source)&&sameGrant(proof.entry,m.source)&&m.payload?.type==='clip-caption-want'&&Object.keys(m.payload).length===2}if(m.type==='source-retained-caption/1'){const a=admissions.get(m.payload?.clipId);return !!c&&!!a&&(c.local||options.canForward())&&c.room.has(m.payload.clipId)&&sameGrant(a,m.source)&&eligibleCaption(m.payload,a)&&c.captions.canSend(peer,JSON.stringify(m.payload))}if(m.type==='source-retained/1')return !!c&&(c.local||options.canForward())&&m.payload?.type==='clip-card'&&c.room.has(m.payload.clipId)&&eligible(m.payload,m.source)&&c.room.canSend(peer,JSON.stringify(m.payload));if(m.type==='source-export/1')return !!c&&sameGrant(c,m.source)&&exportTypes.has(m.payload?.type)&&c.exports.canSend(peer,JSON.stringify(m.payload));if(m.type==='source-caption/1')return !!c&&sameGrant(c,m.source)&&captionTypes.has(m.payload?.type)&&(m.payload.type!=='clip-audio-transcript'||c.local&&!!admissions.get(m.payload.clipId)&&sameGrant(admissions.get(m.payload.clipId)!,m.source)&&options.mayPublish(m.source,peer,true))&&(m.payload.type!=='ai-clip-caption'||!c.local||!!admissions.get(m.payload.clipId)&&sameGrant(admissions.get(m.payload.clipId)!,m.source)&&options.mayPublish(m.source,peer,true))&&c.captions.canSend(peer,JSON.stringify(m.payload));if(m.type==='source-asset/1')return !!c&&sameGrant(c,m.source)&&assetTypes.has(m.payload?.type)&&(m.payload.type.startsWith('clip-audio-')?c.audio:c.stills).canSend(peer,JSON.stringify(m.payload));if(!c&&m.type==='source-clip/1'&&m.payload?.type==='clip-hello'&&Object.keys(m.payload).length===1){const id=discoveries.get(key(m.source)),proof=id&&options.committed?.(id);return !!proof&&sameGrant(proof.entry,m.source)}return !!c&&sameGrant(c,m.source)&&m.type==='source-clip/1'&&types.has(m.payload?.type)&&(m.payload.type!=='clip-card'||c.local&&!!admissions.get(m.payload.clipId)&&sameGrant(admissions.get(m.payload.clipId)!,m.source)&&options.mayPublish(m.source,peer,true))&&c.room.canSend(peer,JSON.stringify(m.payload))}catch{return false}},
@@ -261,12 +330,12 @@ export function createSourceClipHub(initial:Options){
    const valid=()=>epoch===attempt&&authorised()&&!!c&&admittedAudioParent(c,id)&&admissions.get(id)===admission&&c.room.list().some(card=>card===parent);
    if(!c||!valid())throw Error('Local source audio unavailable');return c.audio.readLocal(id,signal,valid);
   },
-  async download(id:string,signal:AbortSignal,onProgress?:Parameters<ReturnType<typeof createClipRoom>['download']>[2],localOnly=false){const c=find(id);if(!c||!pool.acquire(c))throw Error('Source clip unavailable');const card=c.room.list().find(x=>x.clipId===id)!;const engine=options.engine,release=clipBudget.reserve(c.room.has(id)?0:Math.max(0,card.totalBytes+card.manifest.lengthBytes-c.room.reservationFor(id)));try{return await c.room.download(id,signal,onProgress,localOnly)}finally{releaseAfterDigests(release,engine)}},
+  async download(id:string,signal:AbortSignal,onProgress?:Parameters<ReturnType<typeof createClipRoom>['download']>[2],localOnly=false){const c=find(id);if(!c||!pool.acquire(c))throw Error('Source clip unavailable');const card=c.room.list().find(x=>x.clipId===id)!;const engine=options.engine,release=clipBudget.reserve(c.room.has(id)?0:Math.max(0,card.totalBytes+card.manifest.lengthBytes-c.room.reservationFor(id)));try{const result=await c.room.download(id,signal,onProgress,localOnly);await reconcileStoredCaptions();return result}finally{releaseAfterDigests(release,engine)}},
   async publish(source:Source,caption:string,objects:MediaInput[],duration:number,signal:AbortSignal){const c=contexts.get(key(source));if(!c?.local||c.publishing||!sameGrant(c,source)||!options.mayPublish(source,'',true))throw Error('Publisher authorization unavailable');if(!pool.acquire(c))throw Error('Source transport unavailable');const valid=()=>current()&&sameGrant(c,source)&&options.mayPublish(source,'',true),engine=options.engine,release=clipBudget.reserve(objects.reduce((n,x)=>n+x.bytes.length,65536));c.publishing=source;try{return await c.room.publish(caption,objects,duration,signal,valid)}finally{releaseAfterDigests(release,engine);if(c.publishing===source)c.publishing=undefined}},
   exportCan(binding:ExportBinding){const c=find(stillParentId(binding.postId)),a=admissions.get(stillParentId(binding.postId));return !!c&&!!a&&sameGrant(a,sourceOf(c))&&binding.sourceKey===c.sourceKey&&!!options.resolveExport?.(binding)&&c.exports.canExport(binding)},
   exportRequest(binding:ExportBinding){const c=find(stillParentId(binding.postId)),a=admissions.get(stillParentId(binding.postId));if(!c||!a||!sameGrant(a,sourceOf(c))||binding.sourceKey!==c.sourceKey||!options.resolveExport?.(binding))return false;if(c.local)return c.exports.issueLocal(binding);const peer=options.publisherPeer?.(sourceOf(c));return !!peer&&c.exports.request(peer,binding)},
   async revokeLocalExports(){return (await Promise.all([...contexts.values()].filter(c=>c.local).map(c=>c.exports.revokeAll()))).every(Boolean)},
-  captions(){return [...contexts.values()].flatMap(c=>c.captions.list())},
+  captions(){return [...contexts.values()].flatMap(c=>c.captions.list().filter(entry=>{if(!restoredCaptions.has(entry.clipId))return true;const a=admissions.get(entry.clipId);return !!a&&eligibleCaption(entry,a)}))},
   recognitions(){if(!current())return [];return [...contexts.values()].flatMap(c=>c.captions.recognitions().filter(entry=>{const a=admissions.get(entry.clipId),peer=a&&(options.publisherPeer?.(a)??a.peerId);return !!a&&a.expiresAtMs>Date.now()&&sameGrant(a,sourceOf(c))&&a.signature===c.room.list().find(card=>card.clipId===entry.clipId)?.signature&&(c.local?options.mayPublish(a,'',true):!!peer&&options.peers().includes(peer)&&options.mayPublish(a,peer,false))}))},
   publishRecognition(source:Source,card:ClipCard,proof:ClipAudioProof,valid:()=>boolean){const c=contexts.get(key(source));const currentGrant=()=>current()&&!!c&&c.local&&sameGrant(c,source)&&options.mayPublish(source,'',true)&&valid();const a=admissions.get(card.clipId);if(!c||!currentGrant()||!a||!sameGrant(a,source)||a.signature!==card.signature||[...contexts.values()].reduce((n,x)=>n+x.captions.recognitions().length,0)>=64)return false;return c.captions.publishRecognition(card,proof,currentGrant)},
   async publishCaption(source:Source,card:ClipCard,result:CommentaryResult,proofs:ClipAudioProof[],valid:()=>boolean){const c=contexts.get(key(source));const currentGrant=()=>current()&&!!c&&c.local&&sameGrant(c,source)&&options.mayPublish(source,'',true)&&valid();if(!c||!currentGrant()||!admissions.get(card.clipId)||!sameGrant(admissions.get(card.clipId)!,source))throw Error('Publisher authorization unavailable');if([...contexts.values()].reduce((n,x)=>n+x.captions.list().length,0)+captionReservations>=64)throw Error('Shared caption budget full');captionReservations++;try{return await c.captions.publish(card,result,proofs,currentGrant)}finally{captionReservations--}},
@@ -281,6 +350,6 @@ export function createSourceClipHub(initial:Options){
   hasLocalPublisher(){return [...contexts.values()].some(c=>c.local)},
   ownsObject(hash:string){return [...contexts.values()].some(c=>c.room.ownsObject(hash)||c.stills.ownsObject(hash)||c.audio.ownsObject(hash))},
   get used(){return [...contexts.values()].reduce((n,c)=>n+c.room.used,0)},get busy(){return [...contexts.values()].some(c=>c.room.busy)},
-  clear(){closed=true;epoch++;storageWanted=false;storageEpoch++;if(helloTimer)clearTimeout(helloTimer);helloTimer=undefined;waitingHellos.clear();pool.clear();for(const c of contexts.values()){c.stills.clear();c.audio.clear();c.captions.clear();c.exports.detach();c.room.clear()}contexts.clear();admissions.clear();portable.clear();portableCaptions.clear();pendingCaptions.clear();discoveries.clear();pendingRetained.clear();pendingHaves.clear()}
+  clear(){closed=true;epoch++;storageWanted=false;storageEpoch++;if(helloTimer)clearTimeout(helloTimer);helloTimer=undefined;waitingHellos.clear();pool.clear();for(const c of contexts.values()){c.stills.clear();c.audio.clear();c.captions.clear();c.exports.detach();c.room.clear()}contexts.clear();admissions.clear();portable.clear();portableCaptions.clear();restoredCaptions.clear();pendingCaptions.clear();discoveries.clear();pendingRetained.clear();pendingHaves.clear()}
  };
 }

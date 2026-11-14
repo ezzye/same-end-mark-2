@@ -11,6 +11,7 @@ type DiskClip = {
     descriptors: ObjectDescriptor[];
     bytes: number;
     writeId: string;
+    caption?: unknown;
 };
 type Context = {
     roomId: string;
@@ -103,7 +104,7 @@ export function createClipDisk() {
                     if (c.acceptStored && !await c.acceptStored(family?.parent || card)) { current(c, v); continue; }
                     current(c, v);
                     if (entries.size < CLIP_ROOM_CARD_LIMIT)
-                        entries.set(card.clipId, { card, family, descriptors: [card.manifest, ...manifest.objects], bytes: h.bytes, writeId: h.writeId });
+                        entries.set(card.clipId, { card, family, descriptors: [card.manifest, ...manifest.objects], bytes: h.bytes, writeId: h.writeId, caption:h.caption });
                 }
                 catch (error) {
                     current(c, v);
@@ -153,7 +154,7 @@ export function createClipDisk() {
             await store.valid();
             current(c, v);
             if (signal?.aborted) throw new DOMException('Storage save cancelled','AbortError');
-            entries.set(card.clipId, { card, family, descriptors: items.map(x => x.descriptor), bytes: items.reduce((n, x) => n + x.bytes.length, 0), writeId: header.writeId });
+            entries.set(card.clipId, { card, family, descriptors: items.map(x => x.descriptor), bytes: items.reduce((n, x) => n + x.bytes.length, 0), writeId: header.writeId, caption:header.caption });
             accepted=true;
             return header.writeId;
         }
@@ -167,6 +168,19 @@ export function createClipDisk() {
                 c.status('Temporary storage unavailable or full. This clip stays in memory.');
             return false;
         } finally { releaseSave(store); }
+    }
+    async function saveCaption(id:string, caption:unknown, allowed:()=>boolean=()=>true) {
+        const c=context, store=storage, v=version, item=entries.get(id) ?? [...entries.values()].find(x=>x.family?.parent.clipId===id);
+        if (!c || !store || !item || revoked) return false;
+        try {
+            current(c,v); await store.saveCaption(item.card.clipId,item.writeId,caption,()=>context===c && version===v && storage===store && !revoked && allowed()); current(c,v);
+            if (entries.get(item.card.clipId)!==item || item.card.expiresAtMs<=Date.now() || !allowed()) return false;
+            item.caption=structuredClone(caption); return true;
+        } catch { if(context===c && version===v) c.status('Caption could not be saved. It remains available in this page.'); return false; }
+    }
+    function storedCaption(id:string) {
+        const item=entries.get(id) ?? [...entries.values()].find(x=>x.family?.parent.clipId===id);
+        return !revoked && item && item.card.expiresAtMs>Date.now() ? item.caption : undefined;
     }
     async function authorize(hash: string) {
         const c = context, store = storage, v = version;
@@ -325,7 +339,7 @@ export function createClipDisk() {
         context = undefined;
         revoked = false;
     }
-    return { enable, rebind, save, authorize, load, readClip, clear, discard, discardById, forget, pinnedIds:()=>[...pins.keys()], expire, close, has(id: string) {
+    return { enable, rebind, save, saveCaption, storedCaption, authorize, load, readClip, clear, discard, discardById, forget, pinnedIds:()=>[...pins.keys()], expire, close, has(id: string) {
             const c = entries.get(id);
             return !!c && c.card.expiresAtMs > Date.now() && !revoked;
         }, debugDescribe(id: string) {
