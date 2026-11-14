@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {observation, passiveCheckpoint, playPost, openImage, decodedAudioEvidence} from './social-feed-journey-observer.mjs';
+import {observation, passiveCheckpoint, playPost, openImage, decodedAudioEvidence, assertNoPlaySinceNavigation} from './social-feed-journey-observer.mjs';
 
 // One genuine signed parent, with peer-delivered generated representations.
 export async function runOneMomentCase({host,viewer,inputObjects,audioBytes,imageBytes,sourcePlayable,mime,actualPost,asset,requirePost,prepareVideo,inspectPlayingBlob,wait,hash,screenshot,result}) {
@@ -18,6 +18,13 @@ export async function runOneMomentCase({host,viewer,inputObjects,audioBytes,imag
  await passiveCheckpoint(viewer,'opened decoded image screenshot',()=>screenshot(viewer,'image',parent.clipId),200);
  const imageHash=await viewer.evaluate(async id=>{const r=[...document.querySelectorAll('li[data-entry-type=clip]')].find(e=>e.dataset.clipId===id);return (await window.__observedPreviewBlobs.inspect(r.querySelector('img').src)).sha256},parent.clipId);
  assert.equal(imageHash,hash(imageBytes));assert.equal(imageHash,image.imageDescriptor.sha256);
+ // The signed parent is advertised by its publisher, while only the useful
+ // image fallback is local. The download affordance must be visible in-card.
+ const rows=viewer.locator('li[data-entry-type=clip]');let row;
+ for(let i=0;i<await rows.count();i++)if(await rows.nth(i).getAttribute('data-clip-id')===parent.clipId)row=rows.nth(i);
+ assert(row,'signed parent post missing');
+ await wait(viewer,id=>{const r=[...document.querySelectorAll('li[data-entry-type=clip]')].find(e=>e.dataset.clipId===id);return r?.dataset.local==='false'&&r.querySelector('[data-action=get]')?.getAttribute('aria-disabled')==='false'},parent.clipId,30000);
+ const get=row.locator('[data-action=get]');assert(await get.isVisible(),'advertised remote video must offer visible Get video');assert.match(await get.innerText(),/get video/i);assert(await row.locator('img').isVisible(),'decoded image fallback must remain visible before download');assert((await row.innerText()).includes(caption),'caption fallback must remain readable');await assertNoPlaySinceNavigation(viewer);
  await passiveCheckpoint(viewer,'audio arrival',async()=>{audio=await asset(host,viewer,parent,'audio',audioBytes);await requirePost(viewer,parent.clipId,'audio',caption)},800);
  await viewer.evaluate(({parent,audio,image})=>window.__socialValidateCards(parent,audio,image),{parent,audio,image});
  const sound=await playPost(viewer,parent.clipId,'audio');
@@ -25,10 +32,7 @@ export async function runOneMomentCase({host,viewer,inputObjects,audioBytes,imag
  const audioDecode=decodedAudioEvidence(sound.before,sound.after,'clip-audio-player');assert(audioDecode.qualified);
  await viewer.fill('#chat-text','Draft preserved during this moment');
  const anchor=()=>viewer.evaluate(id=>{const r=[...document.querySelectorAll('li[data-entry-type=clip]')].find(e=>e.dataset.clipId===id);return r?.getBoundingClientRect().top},parent.clipId);
- const row=viewer.locator('li[data-entry-type=clip]').filter({has:viewer.locator('[data-action=get]')});
- assert.equal(await row.count(),1);
- await row.locator('details > summary').click();
- const get=row.locator('[data-action=get]');await get.waitFor({state:'visible'});
+ await get.waitFor({state:'visible'});
  await wait(viewer,id=>{const r=[...document.querySelectorAll('li[data-entry-type=clip]')].find(e=>e.dataset.clipId===id);return r?.querySelector('[data-action=get]')?.getAttribute('aria-disabled')==='false'},parent.clipId,30000);
  await get.scrollIntoViewIfNeeded();
  let beforeAnchor,focusBefore;
@@ -49,6 +53,7 @@ export async function runOneMomentCase({host,viewer,inputObjects,audioBytes,imag
  assert.equal(upgrade.after.draft,'Draft preserved during this moment');
  assert(Number.isFinite(beforeAnchor)&&Number.isFinite(afterAnchor)&&Math.abs(afterAnchor-beforeAnchor)<=24,'reading anchor moved');
  assert.equal(upgrade.after.posts.filter(p=>p.id===parent.clipId).length,1);assert.equal(upgrade.after.posts.find(p=>p.id===parent.clipId).format,'audio');
+ assert.equal(await row.getAttribute('data-local'),'true','same card must expose a local verified copy');assert((await row.innerText()).includes(caption),'fallback caption must remain useful after upgrade');
  const videoButton=row.locator('[data-action=play]');assert(await videoButton.isVisible(),'ready video must be directly selectable while audio plays');
  const video=await playPost(viewer,parent.clipId,'video');
  const stopped=video.after.media.find(m=>m.id==='clip-audio-player');assert(stopped.paused,'audio must pause when video plays');
