@@ -30,7 +30,7 @@ import {createAudioArchiveTransport} from './audio-archive-room';
 import {openAudioArchiveStore} from './audio-archive-store';
 import {packAudioRenditionDescriptor, type AudioMediaTuple} from './live-audio-rendition-contract';
 import {deriveProgrammeAudioIntent} from './programme-audio-intent';
-import {shareTabAndCreateRoom} from './share-tab-room';
+import {roomCreationError,shareTabAndCreateRoom} from './share-tab-room';
 import {mountRoomDirectory} from './room-directory';
 import {parsePublicRoomRoute,parseDirectRoomLink,directRoomLink} from './public-room-link';
 import {ownShareReference,clipShareReference} from './shared-post-reference';
@@ -1951,7 +1951,7 @@ async function startChatRoom(){
   const identity=await createSourceIdentity();current();sourcePrivate=identity.privateKey;sourceKey=identity.publicKey;
   const hostAccess=privateHostAccess();
   const {response,data:created}=await roomRequest('/api/rooms',{method:'POST',headers:{'Content-Type':'application/json',...(hostAccess?{'X-Create-Key':hostAccess}:{})},body:JSON.stringify({sourceKey,profile:CHAT_ROOM_PROFILE})},signal);current();
-  if(!response.ok)throw Error(created.error||'Cannot create a room. Open your private hosting link.');
+  if(!response.ok)throw roomCreationError(response.status,created);
   if(created.profile!==CHAT_ROOM_PROFILE||created.sourceKey!==sourceKey)throw Error('The room response did not match the request.');
   await connectRoom({roomId:created.roomId,token:created.hostToken,sourceKey,profile:CHAT_ROOM_PROFILE},'host',true,signal);current();chatRoomExpiresAt=created.expiresAtMs;chatRoomDeadlineMono=performance.now()+Math.max(0,created.expiresAtMs-Date.now());
   const invite=new URL(location.origin+'/');invite.hash=new URLSearchParams({room:created.roomId,join:created.viewerToken,source:sourceKey,mode:CHAT_ROOM_PROFILE}).toString();lastInvitation=invite.href;$<HTMLInputElement>('invite-output').value=lastInvitation;
@@ -2336,10 +2336,17 @@ function renderBroadcastSound(){
  const panel=$('programme-orientation');if(panel&&panel.dataset.sound!==sound)panel.dataset.sound=sound;
 }
 window.addEventListener('hashchange',syncWelcomeLocation);
-async function ui(action:()=>Promise<unknown>){if(uiBusy)return;uiBusy=true;const setting=$<HTMLSelectElement>('picture-preset');if(setting)setting.disabled=true;message('');$('cancel-action').classList.remove('hidden');for(const id of ['start','start-chat','share-create','join'])$<HTMLButtonElement>(id).disabled=true;try{await action()}catch(error){if(error instanceof CaptureEndedError)message(error.message);else if(!(error instanceof DOMException&&error.name==='AbortError'))failure(error)}finally{directorScroll.write(()=>{uiBusy=false;if(setting)setting.disabled=role==='host';$('cancel-action').classList.add('hidden');updateWelcomeControls();inviteEntryView.restoreFocus()});if(welcomeLocationPending)syncWelcomeLocation()}}
+async function ui(action:()=>Promise<unknown>,homeCreate=false){if(uiBusy)return;uiBusy=true;
+ const homeError=$('home-create-error');homeError.textContent='';homeError.classList.add('hidden');
+ const setting=$<HTMLSelectElement>('picture-preset');if(setting)setting.disabled=true;message('');$('cancel-action').classList.remove('hidden');for(const id of ['start','start-chat','share-create','join'])$<HTMLButtonElement>(id).disabled=true;try{await action()}catch(error){if(error instanceof CaptureEndedError)message(error.message);else if(!(error instanceof DOMException&&error.name==='AbortError')){
+  if(homeCreate&&!role){
+   lastError=error instanceof Error?error.message:'Could not start sharing.';
+   homeError.classList.remove('hidden');homeError.textContent=lastError;
+  }else failure(error);
+ }}finally{directorScroll.write(()=>{uiBusy=false;if(setting)setting.disabled=role==='host';$('cancel-action').classList.add('hidden');updateWelcomeControls();inviteEntryView.restoreFocus()});if(welcomeLocationPending)syncWelcomeLocation()}}
 $('start').onclick=()=>{cancelRecovery();void ui(async()=>{if(typeof navigator.mediaDevices?.getDisplayMedia!=='function')throw Error('Screen sharing is unavailable here. Use a computer with an up-to-date regular browser to start the cast.');const picture=picturePreset($<HTMLSelectElement>('picture-preset')?.value);const profile=$<HTMLInputElement>('independent-audio')?.checked?INDEPENDENT_AUDIO_PROFILE:undefined;const request=++captureRequest;const generation=session;const returned=await navigator.mediaDevices.getDisplayMedia(displayCaptureOptions(30));const stream=selectCaptureTracks(returned),releaseCapture=ownCaptureTracks(returned);if(request!==captureRequest||generation!==session){releaseCapture();return}try{await leave(false,true);await beginPublishing(stream,returned,releaseCapture,profile,picture)}catch(error){releaseCapture();throw error}})};
-$('share-create').onclick=()=>{cancelRecovery();void ui(async()=>{if(typeof navigator.mediaDevices?.getDisplayMedia!=='function')throw Error('To share a tab, use Chrome or Edge on a computer. You can still join a room on this device.');const request=++captureRequest,generation=session,sourceNote=$<HTMLInputElement>('homepage-source-note').value;$<HTMLInputElement>('homepage-source-note').value='';await shareTabAndCreateRoom({choose:()=>navigator.mediaDevices.getDisplayMedia(displayCaptureOptions(15)),current:()=>request===captureRequest&&generation===session,create:startChatRoom,attach:stream=>{homepageCapture=stream;try{startRoomMoments(sourceNote);if(homepageCapture)throw Error('The room is ready. Choose Share screen and sound in your room to start sharing.');}finally{homepageCapture=undefined;}}});});};
-$('start-chat').onclick=()=>{cancelRecovery();void ui(startChatRoom)};
+$('share-create').onclick=()=>{cancelRecovery();void ui(async()=>{if(typeof navigator.mediaDevices?.getDisplayMedia!=='function')throw Error('To share a tab, use Chrome or Edge on a computer. You can still join a room on this device.');const request=++captureRequest,generation=session,sourceNote=$<HTMLInputElement>('homepage-source-note').value;$<HTMLInputElement>('homepage-source-note').value='';await shareTabAndCreateRoom({choose:()=>navigator.mediaDevices.getDisplayMedia(displayCaptureOptions(15)),current:()=>request===captureRequest&&generation===session,create:startChatRoom,attach:stream=>{homepageCapture=stream;try{startRoomMoments(sourceNote);if(homepageCapture)throw Error('The room is ready. Choose Share screen and sound in your room to start sharing.');}finally{homepageCapture=undefined;}}});},true);};
+$('start-chat').onclick=()=>{cancelRecovery();void ui(startChatRoom,true)};
 $('join').onclick=()=>{
  cancelRecovery();
  const href=$<HTMLInputElement>('invite-input').value;
