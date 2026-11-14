@@ -219,3 +219,5 @@ The [phone post-sharing trial](mobile-post-share-20261114.md) follows a source-a
 [Cellular viewer while the last holder is away](last-holder-return-20261114.md#cellular-viewer-while-the-last-holder-is-away) adds physical SF-03 and SF-04 evidence for absent suppliers, useful fallback media and restoration from one returning disk-backed peer.
 
 [Cellular viewer changes video supplier mid-download](available-during-repair-20261114.md#cellular-viewer-changes-video-supplier-mid-download) records SF-03 and SF-04 partial-transfer reuse on the actual phone, with both early and late replacement offers.
+
+[A cellular viewer reopens a partly downloaded video](available-during-repair-20261114.md#a-cellular-viewer-reopens-a-partly-downloaded-video) records SF-02 and SF-03 evidence for ordinary page closure, verified retained pieces, fresh Get and Play, and the separate two-size selection result.
