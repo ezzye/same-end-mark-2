@@ -96,9 +96,9 @@ export async function runSelectedSpeechExport({
   assert(preparedCaption?.startsWith(recognition.payload.text + "\n\n"));
   assert(
     preparedCaption.includes(
-      "Audio excerpt from " +
+      "Audio from " +
         author +
-        " · Speech recognition from sampled clip audio; may be wrong",
+        " · Speech recognition (uncertain)",
     ),
   );
   const preparedAt = Date.now();
@@ -113,7 +113,7 @@ export async function runSelectedSpeechExport({
   assert.equal(params.get("room"), parent.payload.roomId);
   assert.equal(params.get("post"), `clip2:${parent.payload.clipId}:${parent.payload.sourceKey}:${parent.payload.manifest.sha256}`);
   assert.match(params.get("share"), /^[A-Za-z0-9_-]{43}$/);
-  assert(preparedCaption.includes("Join our private watchalong: " + links[0]));
+  assert(preparedCaption.includes("Join our room: " + links[0]));
   setStage("download-audio");
   const downloadPromise = viewer.p.waitForEvent("download", {
     timeout: Math.min(15000, remaining()),

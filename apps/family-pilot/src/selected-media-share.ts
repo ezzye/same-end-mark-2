@@ -172,15 +172,15 @@ export function createSelectedMediaShare(options: {
     prepared = undefined;
     download.hidden = copy.hidden = native.hidden = true;
   };
-  const mediaLabels: Record<ExportKind, string> = {video: "Video excerpt", audio: "Audio excerpt", image: "Still image"};
-  const inviteLine = "Join our private watchalong:";
+  const mediaLabels: Record<ExportKind, string> = {video: "Video", audio: "Audio", image: "Image"};
+  const inviteLine = "Join our room:";
   let shareableNote = "", fullOriginal = "", partialContext = false;
   // twitter-text counts valid URLs at X’s transformed URL length.
   const linkAllowance = "https://example.com/room";
   const captionWithSource = (text: string) =>
     [shareableNote, text.trim(), attribution.textContent].filter(Boolean).join("\n\n");
   const attributionFor = (kind: ExportKind, author: string, text: string, ai: boolean, recognition: boolean, edited: boolean) =>
-    `${mediaLabels[kind]} from ${author}${partialContext ? " · Partial context" : ""}${text.trim() && ai ? (edited ? " · Edited AI caption; sampled speech may be wrong" : " · AI caption; sampled speech may be wrong") : text.trim() && recognition ? (edited ? " · Edited recognition; may be wrong" : " · Sampled speech recognition; may be wrong") : ""}.`;
+    `${partialContext ? `Partial ${mediaLabels[kind].toLowerCase()}` : mediaLabels[kind]} from ${author === "the room sharer" ? "the sharer" : author}${text.trim() && ai ? (edited ? " · Edited AI caption (uncertain)" : " · AI caption (uncertain)") : text.trim() && recognition ? (edited ? " · Edited speech recognition (uncertain)" : " · Speech recognition (uncertain)") : ""}.`;
   const update = () => {
     attribution.textContent = selected
       ? attributionFor(selected.kind, sourceAuthor, input.value, draftAI, draftRecognition, draftEdited)
@@ -483,21 +483,23 @@ export function createSelectedMediaShare(options: {
       const saved = drafts.get(draftKey);
       fullOriginal = saved?.original ?? source.text;
       useFull.hidden = !fullOriginal;
-      // Do not extract a prefix: a later correction may reverse its meaning.
-      // A safe source note stands alone; otherwise offer only the entire source.
+      // Never extract a prefix: later words may correct or reverse it.
+      // Include the complete safe caption alongside a note only when distinct and fitting.
       let suggestion = source.text;
       suggestionNote.textContent = "";
       if (!saved) {
-        if (shareableNote) suggestion = "";
-        else {
-          const author = options.author?.(card) || "the room sharer";
-          const kind = choices[Number(selection.value)]?.kind || "video";
-          const recognition = "recognition" in source && source.recognition === true;
-          const suffix = attributionFor(kind, author, source.text, source.ai, recognition, false);
-          if (!safeOutboundCaption(source.text) || !twitterText.parseTweet(`${source.text}\n\n${suffix}\n${inviteLine} ${linkAllowance}`).valid) {
-            suggestion = "";
+        const author = options.author?.(card) || "the room sharer";
+        const kind = choices[Number(selection.value)]?.kind || "video";
+        const recognition = "recognition" in source && source.recognition === true;
+        const suffix = attributionFor(kind, author, source.text, source.ai, recognition, false);
+        const combined = [shareableNote, source.text.trim(), suffix].filter(Boolean).join("\n\n") + `\n${inviteLine} ${linkAllowance}`;
+        const normalized = (value: string) => value.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+        const noteWords = normalized(signedNote || ""), captionWords = normalized(source.text);
+        const redundant = !!noteWords && !!captionWords && (noteWords.includes(captionWords) || captionWords.includes(noteWords));
+        if (!source.text.trim() || !safeOutboundCaption(source.text) || redundant || !twitterText.parseTweet(combined).valid) {
+          suggestion = "";
+          if (!shareableNote && source.text.trim())
             suggestionNote.textContent = "Write a caption to fit. The full original is available above; check it for context and private details.";
-          }
         }
       }
       const initial = saved ?? {...source, text:suggestion};
