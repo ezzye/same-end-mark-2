@@ -411,6 +411,17 @@ test('automatic ready video remains unmounted until an explicit Play',async()=>{
  f.api.addClip(card);f.api.renderClips();f.elements('watch-start').onclick();await tick();await tick();assert(local);assert.equal(video.src,'');assert.equal(plays,0);f.api.request('first','play');await tick();readyVideo(f);await tick();assert.equal(plays,1);assert.equal(f.api.viewer.selection.clipId,'first');
 });
 
+test('automatic transfer selection leaves the ready social card playable without mounting a player',async()=>{
+ const f=await fixture(),video=f.elements('clip-player'),gate=defer();f.api.connect();f.api.authenticatePlayback();f.api.timelineView.setSocialFeed(true);
+ const card={clipId:'prepared',caption:'A moment',durationMs:30000,issuedAtMs:Date.now(),expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};let local=false,plays=0;
+ f.room.list=()=>[card];f.room.has=()=>local;f.room.available=()=>1;f.room.download=async()=>gate.promise;video.play=()=>{plays++;video.paused=false;return Promise.resolve()};
+ f.api.addClip(card);f.api.renderClips();f.elements('watch-start').onclick();await tick();assert.equal(f.api.viewer.selection.clipId,'prepared');
+ local=true;f.api.renderClips();const nodes=root=>[root,...root.children.flatMap(nodes)],row=f.elements('room-timeline').children[0],play=nodes(row).find(node=>node.dataset.action==='play');
+ assert.equal(f.elements('clip-playback').parentElement,f.elements('clip-player-parking'));assert.equal(f.elements('clip-playback').hidden,true);assert.equal(play.hidden,false);assert.equal(play.getAttribute('aria-disabled'),'false');assert.equal(plays,0);
+ gate.resolve([Uint8Array.of(1)]);await tick();await tick();assert.equal(f.elements('clip-playback').hidden,true);assert.equal(plays,0);
+ play.dispatchEvent(new Event('click'));await tick();readyVideo(f);await tick();assert.equal(plays,1);assert.notEqual(f.elements('clip-playback').parentElement,f.elements('clip-player-parking'));
+});
+
 test('video status follows the next native playing event after a highlight ends',async()=>{
  const f=await fixture(),video=f.elements('clip-player');f.api.connect();f.api.authenticatePlayback();f.api.setRole('viewer');const now=Date.now(),cards=['first','second'].map(clipId=>({clipId,durationMs:30000,expiresAtMs:now+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}}));f.room.list=()=>cards;f.room.download=async()=>[Uint8Array.of(1)];
  video.play=()=>{video.paused=false;return Promise.resolve()};f.api.request('first','play');await tick();readyVideo(f);await tick();video.currentSrc=video.src;video.readyState=4;video.dispatchEvent(new Event('playing'));video.ended=true;video.dispatchEvent(new Event('ended'));await tick();assert.match(f.elements('watch-status').textContent,/finished/i);
