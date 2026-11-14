@@ -149,12 +149,17 @@ export function createControlServer(options={}){
      const role=equal(m.token,room.hostHash)?'host':(equal(m.token,room.viewerHash)||approvedViewer(room,m.token)||admittedViewerSession(room,sessionHash,m.token))?'viewer':null;
      if(sessionHash&&role!=='viewer')throw Error('Join unavailable');const previous=sessionHash?[...room.members.values()].find(p=>p.role==='viewer'&&p.sessionHash===sessionHash):undefined;if(!role||role==='host'&&[...room.members.values()].some(p=>p.role==='host'))throw Error('Join unavailable');if(room.members.size-(previous?1:0)>=maxPeers)throw new RoomCapacityError();if(previous){room.members.delete(previous.id);room.membershipRevision++;for(const p of room.members.values())send(p.ws,{type:'peer-left',id:previous.id,revision:room.membershipRevision});previous.ws.close(1000,'Viewer replaced');}
      if(role==='host'){room.pendingUntil=null;room.started=true;}else rememberViewerSession(room,sessionHash,m.token);persist();release();member={id:encode(12),role,forwarding:role==='host'||m.forwarding===true,...(m.roomChatVersion===1?{roomChatVersion:1}:{}),ws,...(sessionHash?{sessionHash}:{})};
-     const peers=[...room.members.values()].map(({id,role,forwarding,roomChatVersion})=>({id,role,forwarding,...(roomChatVersion===1?{roomChatVersion:1}:{})}));room.members.set(member.id,member);room.membershipRevision++;clearTimeout(authDeadline);
-     send(ws,{type:'welcome',roomId:room.roomId,selfId:member.id,role,sourceKey:room.sourceKey,expiresAtMs:room.expiresAtMs,peers,iceServers,head:room.head,revision:room.membershipRevision,...(room.profile?{profile:room.profile}:{})});
+     room.members.set(member.id,member);room.membershipRevision++;clearTimeout(authDeadline);
+     const turn=options.turnProvider?await Promise.resolve().then(()=>options.turnProvider(`${room.roomId}:${member.id}`)).catch(()=>null):null;if(rooms.get(room.roomId)!==room||room.members.get(member.id)!==member||room.expiresAtMs<=Date.now()||ws.readyState!==WebSocket.OPEN)return;const peers=[...room.members.values()].filter(p=>p!==member).map(({id,role,forwarding,roomChatVersion})=>({id,role,forwarding,...(roomChatVersion===1?{roomChatVersion:1}:{})}));
+     const welcome={type:'welcome',roomId:room.roomId,selfId:member.id,role,sourceKey:room.sourceKey,expiresAtMs:room.expiresAtMs,peers,iceServers:[...iceServers,...(turn?.iceServers||[])],...(options.turnProvider?{iceRefresh:true,iceStaticCount:iceServers.length}:{}),...(turn?{iceExpiresAtMs:turn.expiresAtMs}:{}),head:room.head,revision:room.membershipRevision,...(room.profile?{profile:room.profile}:{})};if(Buffer.byteLength(JSON.stringify(welcome))>30*1024&&turn){welcome.iceServers=iceServers;delete welcome.iceExpiresAtMs;}send(ws,welcome);
      for(const p of room.members.values())if(p!==member)send(p.ws,{type:'peer-joined',peer:{id:member.id,role,forwarding:member.forwarding,...(member.roomChatVersion===1?{roomChatVersion:1}:{})},revision:room.membershipRevision});
      return;
     }
     if(room.expiresAtMs<=Date.now()||room.members.get(member.id)!==member)throw Error('Room expired or member replaced');
+    if(options.turnProvider&&m.type==='ice-config-request'&&exactV2(m,['type'])){
+     const at=Date.now();if(member.turnRequestedAt!==undefined&&at-member.turnRequestedAt<30000)return;member.turnRequestedAt=at;
+     const turn=await Promise.resolve().then(()=>options.turnProvider(`${room.roomId}:${member.id}`)).catch(()=>null);if(rooms.get(room.roomId)===room&&room.members.get(member.id)===member&&room.expiresAtMs>Date.now()&&ws.readyState===WebSocket.OPEN)send(ws,{type:'ice-config',iceServers:turn?.iceServers||[],...(turn?{expiresAtMs:turn.expiresAtMs}:{})});return;
+    }
     if(holderLookup&&room.profile===CHAT_ROOM_PROFILE&&m.type==='holder-inventory'){
      if(holderInventoryValid(m)&&replaceHolderInventory(member,m.hashes,Date.now())&&options.holderDirectory){
       member.holderHookHasOffers=m.hashes.length>0;delete member.holderHashes;

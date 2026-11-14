@@ -1,0 +1,21 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Room WebRTC traversal channel used to issue expiring TURN credentials.",
+  "Resources": {
+    "RoomTraversal": {
+      "Type": "AWS::KinesisVideo::SignalingChannel",
+      "Properties": {
+        "Name": { "Ref": "AWS::StackName" },
+        "Type": "SINGLE_MASTER",
+        "MessageTtlSeconds": 60,
+        "Tags": [{ "Key": "Application", "Value": "SameEndMk2" }]
+      }
+    }
+  },
+  "Outputs": {
+    "ChannelArn": {
+      "Description": "Use as PilotTurnChannelArn in the room coordinator stack in this region.",
+      "Value": { "Fn::GetAtt": ["RoomTraversal", "Arn"] }
+    }
+  }
+}

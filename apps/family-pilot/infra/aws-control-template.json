@@ -19,7 +19,10 @@
     "HolderLookupEnabled": {
       "Type": "String",
       "Default": "0",
-      "AllowedValues": ["0", "1"],
+      "AllowedValues": [
+        "0",
+        "1"
+      ],
       "Description": "Optional room-scoped ephemeral holder discovery."
     },
     "DeliveryPolicyJson": {
@@ -79,6 +82,13 @@
       "Default": "",
       "MaxLength": 2048,
       "Description": "Optional versioned live-audio selection policy JSON. Empty uses defaults; unsupported or invalid settings disable optional audio renditions."
+    },
+    "PilotTurnChannelArn": {
+      "Type": "String",
+      "Default": "",
+      "MaxLength": 1024,
+      "AllowedPattern": "(|arn:[a-z0-9-]+:kinesisvideo:[a-z0-9-]+:[0-9]{12}:channel/[a-zA-Z0-9_.-]+/[0-9]+)",
+      "Description": "Optional same-region existing Kinesis signaling channel ARN for temporary TURN credentials."
     }
   },
   "Resources": {
@@ -174,6 +184,32 @@
                 }
               ]
             }
+          },
+          {
+            "Fn::If": [
+              "TurnEnabled",
+              {
+                "PolicyName": "turn-credentials",
+                "PolicyDocument": {
+                  "Version": "2012-10-17",
+                  "Statement": [
+                    {
+                      "Effect": "Allow",
+                      "Action": [
+                        "kinesisvideo:GetSignalingChannelEndpoint",
+                        "kinesisvideo:GetIceServerConfig"
+                      ],
+                      "Resource": {
+                        "Ref": "PilotTurnChannelArn"
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "Ref": "AWS::NoValue"
+              }
+            ]
           }
         ]
       }
@@ -259,6 +295,9 @@
             },
             "PILOT_AUDIO_DELIVERY_POLICY_JSON": {
               "Ref": "AudioDeliveryPolicyJson"
+            },
+            "PILOT_TURN_CHANNEL_ARN": {
+              "Ref": "PilotTurnChannelArn"
             }
           }
         }
@@ -585,6 +624,18 @@
     }
   },
   "Conditions": {
+    "TurnEnabled": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "PilotTurnChannelArn"
+            },
+            ""
+          ]
+        }
+      ]
+    },
     "HasDeepseekKey": {
       "Fn::Not": [
         {

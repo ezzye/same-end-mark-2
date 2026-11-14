@@ -147,3 +147,11 @@ test('local member bindings use authenticated peer identity and remain after dep
  const left=receive(host);author.close();await left;const [newcomer]=await add(r.viewerToken);const observed=receive(newcomer);newcomer.send(JSON.stringify({type:'member-bindings-sync'}));assert.equal((await observed).records[0].peerId,w.selfId);
  }finally{await f.end()}
 });
+
+test('local TURN credentials require admission and refresh falls back without closing the room',async()=>{
+ let calls=0;const turn={iceServers:[{urls:['turn:relay.example'],username:'u',credential:'p'}],expiresAtMs:Date.now()+300000};const f=await fixture({turnProvider:async()=>{calls++;return calls===1?turn:null}});try{
+  const room=(await create(f)).body;const bad=await wsOpen(f),closed=once(bad,'close');bad.send(JSON.stringify({type:'ice-config-request'}));await closed;assert.equal(calls,0);
+  const [host,w]=await join(f,room,room.hostToken);assert.equal(w.iceRefresh,true);assert.equal(w.iceStaticCount,w.iceServers.length-1);assert.equal(w.iceExpiresAtMs,turn.expiresAtMs);assert.deepEqual(w.iceServers.at(-1),turn.iceServers[0]);
+  const got=receive(host);host.send(JSON.stringify({type:'ice-config-request'}));assert.deepEqual(await got,{type:'ice-config',iceServers:[]});assert.equal(host.readyState,WebSocket.OPEN);assert.equal(calls,2);
+ }finally{await f.end()}
+});
