@@ -561,8 +561,18 @@ test('host publication automatically prepares the smaller peer asset from the ve
  }finally{globalThis.Worker=nativeWorker}
 });
 
+test('tab sound in a post does not hold smaller video preparation while no programme sound is being published',async()=>{
+ const f=await fixture(),held=[],input={};
+ const restore=f.api.hostRenditionHarness(input);f.api.renditionController.setHeld=value=>held.push(value);
+ try{
+  f.api.syncHostRenditionPressure();assert.equal(held.at(-1),false);
+  input.publisherId='previous-capture';f.api.syncHostRenditionPressure();assert.equal(held.at(-1),false);
+  input.publisherId='epoch';f.api.syncHostRenditionPressure();assert.equal(held.at(-1),true,'an active publisher is protected before its first head');
+ }finally{restore()}
+});
+
 test('host source audio health is wired to the optional conversion hold',async()=>{
- const f=await fixture(),held=[],input={head:{epochId:'epoch',state:'running'},stats:{headAgeMs:100,commonEdgeMs:2000}};
+ const f=await fixture(),held=[],input={publisherId:'epoch',head:{epochId:'epoch',state:'running'},stats:{headAgeMs:100,commonEdgeMs:2000}};
  const restore=f.api.hostRenditionHarness(input);f.api.renditionController.setHeld=value=>held.push(value);
  try{f.api.syncHostRenditionPressure();assert.equal(held.at(-1),true);await tick();input.stats.commonEdgeMs=2200;f.api.syncHostRenditionPressure();assert.equal(held.at(-1),false);input.stats.headAgeMs=2000;f.api.syncHostRenditionPressure();assert.equal(held.at(-1),true);
   input.stats.headAgeMs=100;input.stats.commonEdgeMs=2500;f.api.syncHostRenditionPressure();assert.equal(held.at(-1),true);await tick();input.stats.commonEdgeMs=2700;f.api.syncHostRenditionPressure();assert.equal(held.at(-1),false);
