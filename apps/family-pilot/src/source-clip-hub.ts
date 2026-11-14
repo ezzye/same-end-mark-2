@@ -9,7 +9,7 @@ import {stillId,stillParentId} from './clip-still-contract';
 import {validateClipCard,type ClipCard} from './clip-contract';
 import {publisherPostCardDigest,publisherCaptionDigest,validateCommittedPublisherCard,type CommittedPublisherPost} from './publisher-post-card';
 import type {MediaInput,PeerEngine} from './contracts';
-import {CLIP_ROOM_RETAINED_BYTES} from './clip-policy';
+import {CLIP_ROOM_CARD_LIMIT,CLIP_ROOM_RETAINED_BYTES} from './clip-policy';
 import {createSourceClipBudget} from './source-clip-budget';
 import {createSourceContextPool} from './source-context-pool';
 
@@ -139,7 +139,13 @@ export function createSourceClipHub(initial:Options){
    authority:(peer,key)=>key===source.sourceKey&&sameGrant(c,source)&&options.mayPublish(source,peer,false),
    resolvePublished:matching,consent:()=>c.local&&sameGrant(c,source)&&options.mayPublish(source,'',true)&&!!options.exportConsent?.(source),changed:options.changed});
  }
- const recognitionCount=()=>[...contexts.values()].reduce((count,c)=>count+c.captions.recognitions().length,0);
+ // A different signed reading for an existing clip uses its original slot.
+ // The caption room validates its binding and selects the strongest source reading.
+ function hasRecognitionSlot(c:Context,clipId:string){
+  if(c.captions.recognitions().some(proof=>proof.clipId===clipId))return true;
+  const count=[...contexts.values()].reduce((n,context)=>n+context.captions.recognitions().length,0);
+  return count<CLIP_ROOM_CARD_LIMIT;
+ }
  function recognitionVisible(c:Context,id:string){
   const admission=admissions.get(id);
   if(!admission||admission.expiresAtMs<=Date.now()||!sameGrant(admission,sourceOf(c))||
@@ -246,8 +252,7 @@ export function createSourceClipHub(initial:Options){
     const primary=m.payload.type==='clip-audio-passages/1'?m.payload.primary:m.payload;
     const id=primary?.clipId, parent=admissions.get(id);
     if(!parent||!sameGrant(parent,m.source)||!options.mayPublish(m.source,peer,false))return true;
-    const previous=c.captions.recognitions().find(e=>e.clipId===id);
-    if(previous?JSON.stringify(previous)!==JSON.stringify(primary):recognitionCount()>=64)return true;
+    if(!hasRecognitionSlot(c,id))return true;
    }
    if(m.payload.type==='ai-clip-caption'){
     const parent=admissions.get(m.payload.clipId),previous=c.captions.list().find(e=>e.clipId===m.payload.clipId);
@@ -357,7 +362,7 @@ export function createSourceClipHub(initial:Options){
   publishRecognition(source:Source,card:ClipCard,proof:ClipAudioProof,valid:()=>boolean){
    const c=contexts.get(key(source));
    const allowed=()=>current()&&!!c&&c.local&&sameGrant(c,source)&&recognitionVisible(c,card.clipId)&&valid();
-   if(!c||!allowed()||recognitionCount()>=64)return false;
+   if(!c||!allowed()||!hasRecognitionSlot(c,card.clipId))return false;
    return c.captions.publishRecognition(card,proof,allowed);
   },
   publishPassages(source:Source,card:ClipCard,primary:ClipAudioProof,secondary:ClipAudioProof,valid:()=>boolean){

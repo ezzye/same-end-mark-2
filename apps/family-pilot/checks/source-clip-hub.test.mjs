@@ -394,3 +394,51 @@ test('additional publisher passages require current grant and replay in either o
  authorised=false;assert.equal(p.canSend('late',frame),false);assert.equal(v.passages().length,0);assert.equal(p.publishPassages(source,card,a,b,()=>true),false);
  }finally{p.clear();v.clear();late.clear()}
 });
+
+test('a second sharer can correct a call across its authorised peer path',async()=>{
+ const identity=await createSourceIdentity();
+ const source={member:'e'.repeat(64),sourceKey:identity.publicKey,generation:1};
+ const engines=new Map(),frames=[],expiry=Date.now()+120000;
+ let authorised=true;
+ const hub=id=>{
+  const transport=engine(engines);
+  engines.set(id,transport);
+  const value=createSourceClipHub({
+   roomId:'room',expiresAtMs:expiry,engine:transport,current:()=>true,peers:()=>['publisher','viewer','other'].filter(peer=>peer!==id),
+   send:(to,raw)=>{frames.push({from:id,to,raw});return true},
+   canForward:()=>true,mayPublish:(_source,peer,local)=>authorised&&(local?id==='publisher':peer==='publisher'),
+   changed(){},added(){},
+  });
+  value.register(source,id==='publisher'?identity.privateKey:undefined);
+  return value;
+ };
+ const publisher=hub('publisher'),viewer=hub('viewer');
+ try{
+  const card=await publisher.publish(source,'Second sharer',items(4),2000,new AbortController().signal);
+  const frame=type=>frames.findLast(f=>f.to==='viewer'&&JSON.parse(f.raw).payload.type===type).raw;
+  viewer.receive('publisher',frame('clip-card'));
+  const sample=(start,text)=>signClipAudioProof({
+   type:'clip-audio-transcript',version:'semk2-clip-audio/1',roomId:'room',sourceKey:source.sourceKey,
+   clipId:card.clipId,manifestSha256:card.manifest.sha256,durationMs:card.durationMs,
+   sampleStartMs:start,sampleEndMs:start+1000,id:randomKey(),revision:0,text,
+  },identity.privateKey,card);
+  const primary=await sample(0,'The commentator says it was a goal.');
+  const correction=await sample(1000,'The referee has ruled the goal out.');
+  assert(publisher.publishRecognition(source,card,primary,()=>true));
+  const opening=frame('clip-audio-transcript');viewer.receive('publisher',opening);
+  assert(publisher.publishRecognition(source,card,correction,()=>true));
+  const changed=frame('clip-audio-transcript');
+  viewer.receive('other',changed);
+  const unsigned=JSON.parse(changed);
+  viewer.receive('publisher',JSON.stringify({...unsigned,source:{...source,generation:2}}));
+  viewer.receive('publisher',JSON.stringify({...unsigned,payload:{...correction,text:'Correction: the match is over.'}}));
+  assert.equal(viewer.recognitions()[0].signature,primary.signature);
+  viewer.receive('publisher',changed);viewer.receive('publisher',opening);
+  assert.deepEqual(viewer.recognitions().map(e=>e.signature),[correction.signature]);
+  assert.equal(publisher.canSend('viewer',opening),false);
+  assert.equal(publisher.canSend('viewer',changed),true);
+  authorised=false;
+  assert.equal(viewer.recognitions().length,0);
+  assert.equal(publisher.canSend('viewer',changed),false);
+ }finally{publisher.clear();viewer.clear()}
+});
