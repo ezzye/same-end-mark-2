@@ -363,7 +363,7 @@ export function createSourceClipHub(initial:Options){
   publishPassages(source:Source,card:ClipCard,primary:ClipAudioProof,secondary:ClipAudioProof,valid:()=>boolean){
    const c=contexts.get(key(source));
    const allowed=()=>current()&&!!c&&c.local&&sameGrant(c,source)&&recognitionVisible(c,card.clipId)&&valid();
-   if(!c||!allowed())return false;
+   if(!c||!allowed()||!c.captions.recognitions().some(e=>e.clipId===card.clipId&&JSON.stringify(e)===JSON.stringify(primary)))return false;
    return c.captions.publishPassages(card,primary,secondary,allowed);
   },
   async publishCaption(source:Source,card:ClipCard,result:CommentaryResult,proofs:ClipAudioProof[],valid:()=>boolean){const c=contexts.get(key(source));const currentGrant=()=>current()&&!!c&&c.local&&sameGrant(c,source)&&options.mayPublish(source,'',true)&&valid();if(!c||!currentGrant()||!admissions.get(card.clipId)||!sameGrant(admissions.get(card.clipId)!,source))throw Error('Publisher authorization unavailable');if([...contexts.values()].reduce((n,x)=>n+x.captions.list().length,0)+captionReservations>=64)throw Error('Shared caption budget full');captionReservations++;try{return await c.captions.publish(card,result,proofs,currentGrant)}finally{captionReservations--}},
