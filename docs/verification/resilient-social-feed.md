@@ -205,3 +205,5 @@ The [adjacent speech comparison](adjacent-speech-on-a-football-post-20261114.md)
 [Public release and cellular playback](adjacent-speech-on-a-football-post-20261114.md#public-release) records the verified application, scope of the mobile trial and remaining real-programme checks.
 
 The [phone post-sharing trial](mobile-post-share-20261114.md) follows a source-authorised selected file and direct room link, including the original chooser timeout, preserved drafts and the distinction between invoking the phone chooser and the receiving app saving a file.
+
+[Android handoff and public release](mobile-post-share-20261114.md#public-release-and-independent-review) records the exact client, separate newcomer journey and receiving-app limits for SF-01 and SF-02.
