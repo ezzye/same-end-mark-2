@@ -381,7 +381,7 @@ try {
   const observed=(key)=>()=>{observations.aiJointWait[key]=Math.round(performance.now()-runStartedMono)};
   let outcomes;try{
     outcomes=await Promise.allSettled([
-      auto.waitForFunction((id2) => document.querySelector(`li[data-entry-type="clip"][data-clip-id="${id2}"] .card-body`)?.textContent.includes("AI from sampled audio"), id, {timeout:aiWaitMs}).then(observed('selectedCaptionObservedAtMs')),
+      auto.waitForFunction((id2) => document.querySelector(`li[data-entry-type="clip"][data-clip-id="${id2}"] .card-body`)?.textContent.includes("AI · from audio"), id, {timeout:aiWaitMs}).then(observed('selectedCaptionObservedAtMs')),
       auto.waitForFunction(() => document.querySelectorAll('li[data-entry-type="commentary"]').length >= 2, null, {timeout:aiWaitMs}).then(observed('twoCommentaryObservedAtMs'))
     ]);
   }finally{

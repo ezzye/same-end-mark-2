@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
 const out=await build({entryPoints:['src/timeline-view.ts'],bundle:true,platform:'node',format:'esm',write:false});
-const {createTimelineView}=await import('data:text/javascript;base64,'+Buffer.from(out.outputFiles[0].text).toString('base64'));
+const {createTimelineView,configureRoomControls}=await import('data:text/javascript;base64,'+Buffer.from(out.outputFiles[0].text).toString('base64'));
 
 // Layout arithmetic is deterministic fixture geometry, not native browser output.
 function fixture({nested=false,wrapReserve=false,persistentComposer}={}){
@@ -33,13 +33,14 @@ function fixture({nested=false,wrapReserve=false,persistentComposer}={}){
 const message=id=>({key:'text:'+id,type:'text',value:{id,name:'Fan',text:'Message '+id,role:'viewer',own:false,recipients:[],queued:[],accepted:[]}});
 const clip={key:'clip:one',type:'clip',value:{clipId:'one',caption:'Shared clip',durationMs:10000,totalBytes:1024,issuedAtMs:1000}};
 
-test('room controls start collapsed on a phone and resizing never closes edited settings',()=>{
- const f=fixture(),controls=new f.Element('details');controls.id='room-controls';controls.open=true;f.panel.append(controls);
- let change;f.doc.defaultView.matchMedia=()=>({matches:false,addEventListener(_type,listener){change=listener}});
- createTimelineView(f.timeline,new f.Element(),new f.Element('button'),()=>({local:true,available:1,busy:false}),()=>{});
- assert.equal(controls.open,false);
- controls.open=true;change({matches:false});assert.equal(controls.open,true);
- controls.open=false;change({matches:true});assert.equal(controls.open,true);
+test('room controls follow the viewport until a deliberate choice, without hiding focused settings',async()=>{
+ const listeners={},summaryListeners={},doc={activeElement:null},summary={addEventListener:(name,fn)=>summaryListeners[name]=fn};
+ const setting={},room={open:true,ownerDocument:doc,querySelector:()=>summary,contains:el=>el===setting,addEventListener:(name,fn)=>listeners[name]=fn};
+ let change;const wide={matches:true,addEventListener:(_name,fn)=>change=fn};configureRoomControls(room,wide);assert.equal(room.open,true);
+ wide.matches=false;doc.activeElement=setting;change();assert.equal(room.open,true,'focused setting remains visible');
+ doc.activeElement=null;listeners.focusout();await Promise.resolve();assert.equal(room.open,false,'deferred default applies after focus leaves');
+ wide.matches=true;change();assert.equal(room.open,true);wide.matches=false;change();assert.equal(room.open,false,'desktop to mobile uses mobile default');
+ summaryListeners.click({isTrusted:true});room.open=true;wide.matches=true;change();wide.matches=false;change();assert.equal(room.open,true,'explicit mobile choice survives resize');
 });
 
 test('social audio selection replaces the outer Play with the selected player controls',()=>{
@@ -223,7 +224,7 @@ test('social manual captions remain visible before and after AI enrichment',()=>
  const api=createTimelineView(f.timeline,new f.Element(),f.latest,()=>state,()=>{});api.setSocialFeed(true);api.render([manual]);
  const row=f.timeline.firstElementChild,description=row.children[1].children[0];assert.equal(description.textContent,'A supporter explains this moment.');
  state.description={text:'The commentary discusses a pass.',evidence:[]};api.render([manual]);
- assert.equal(f.timeline.firstElementChild,row);assert.match(description.textContent,/A supporter explains this moment\./);assert.match(description.textContent,/AI from sampled audio: The commentary discusses a pass\./);
+ assert.equal(f.timeline.firstElementChild,row);assert.match(description.textContent,/A supporter explains this moment\./);assert.match(description.textContent,/AI · from audio: The commentary discusses a pass\./);const details=row.children.find(node=>node.tag==='div').children.find(node=>node.tag==='details');assert(details.children.some(node=>/May be wrong; does not verify visible action.*Sampled audio/.test(node.textContent)));
 });
 
 test('standalone still retains hidden state until a picture is loaded',()=>{

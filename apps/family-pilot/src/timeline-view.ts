@@ -91,14 +91,21 @@ export function chatContinuations(items:readonly TimelineItem[]):Set<string>{
 const stampArrived=(element:HTMLElement,arrival?:number)=>{const time=streamTime(undefined,typeof arrival==='number'&&Number.isFinite(arrival)&&Number.isFinite(new Date(arrival).getTime())?arrival:Date.now());element.dataset.sharedAt=time.label;element.dataset.timeSource='arrived'};
 const stamp=(element:HTMLElement,ms?:number)=>{const time=streamTime(ms);element.dataset.sharedAt=time.label;element.dataset.timeSource=time.source};
 
+/** Follow responsive defaults until an explicit user choice; never hide a focused setting. */
+export function configureRoomControls(room:HTMLDetailsElement,wide:MediaQueryList){
+ const summary=room.querySelector('summary');let chosen=false;
+ const apply=()=>{if(chosen)return;if(wide.matches){room.open=true;return}const active=room.ownerDocument.activeElement;if(active&&active!==summary&&room.contains(active))return;room.open=false};
+ summary?.addEventListener('click',event=>{if(event.isTrusted)chosen=true});
+ room.addEventListener('focusout',()=>queueMicrotask(apply));
+ wide.addEventListener?.('change',apply);apply();
+}
+
 /** Keyed updates keep existing controls and the reader's scroll anchor intact. */
 export function createTimelineView(container:HTMLOListElement, announce:HTMLElement, latest:HTMLButtonElement,
   state:(id:string)=>ClipState, action:(id:string,kind:ClipAction,presentation?:ClipReplay)=>void, correct?:(id:string,text:string)=>void, canCorrect:()=>boolean=()=>false, commentaryAction?:(id:string,kind:'edit'|'remove',text?:string)=>void, commentaryState:(entry:CommentaryEntry)=>'current'|'unknown'|'stale'=()=> 'unknown',matchAction?:(id:string,kind:'edit'|'remove',text?:string)=>void,pictureAction?:(id:string)=>void,replayAction?:(id:string)=>void,audioOptions?:TimelineAudioOptions, directorScroll?:{ownsWindow:()=>boolean;ownsElement:()=>boolean;mark:()=>void;write?:(change:()=>void)=>void;layout?:(change:()=>void)=>void}) {
-  // Start room controls collapsed on narrow screens. Never close them on resize,
-  // so a setting or draft being edited remains available.
   const roomControls=container.ownerDocument?.getElementById('room-controls') as HTMLDetailsElement|null;
   const wide=container.ownerDocument?.defaultView?.matchMedia?.('(min-width: 1100px)');
-  if(roomControls&&wide){roomControls.open=wide.matches;wide.addEventListener?.('change',event=>{if(event.matches)roomControls.open=true})}
+  if(roomControls&&wide)configureRoomControls(roomControls,wide);
   const sharedTarget=createSharedPostTarget(),replyReferences=new Map<string,HTMLElement>();
   const rows=new Map<string,Row>(),newAbove=new Set<string>(),programmeLabels=new Map<string,HTMLElement>(),mediaProof=new Map<string,{src:string;asset:string}>();let replyOptions:ReplyOptions|undefined;let textReplayNotice:(entry:FeedEntry)=>string=()=>'';let shareOwn:((entry:FeedEntry)=>void)|undefined;let shareClip:((card:ClipCard,kind?:'video'|'audio'|'image',imageId?:string)=>void)|undefined;const replyViews=new Map<string,{root:HTMLElement;list:HTMLElement;input:HTMLTextAreaElement;status:HTMLElement;signature:string}>();let orphan:{root:HTMLElement;list:HTMLElement;drafts:HTMLElement}|undefined;let replyFocus:{input:HTMLTextAreaElement;start:number|null;end:number|null;direction:'forward'|'backward'|'none'|null}|undefined;let mediaUsability:((kind:'video'|'audio',clipId:string)=>boolean)|undefined;let socialFeed=false;let lastItems:readonly TimelineItem[]=[];let programmeTime:ProgrammeTimeProvider=()=>undefined;let eventEvidence:(id:string)=>string|undefined=()=>undefined;let announcementVersion=0,readerIntent=false,preferReaderAnchor=false,editingIntent=false,initialised=false,ownedScrollY:number|undefined,ownedElementScrollTop:number|undefined;
   const programmeLabel=(kind:'clip'|'transcript',id:string)=>{try{return programmeTime(kind,id)}catch{return 'Programme position unknown'}};
@@ -394,7 +401,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     row.picture.loading=socialFeed?'eager':'lazy';
     row.pictureButton.hidden=!picture;row.pictureButton.setAttribute('aria-disabled',String(!picture?.available||picture.busy||!!picture.url));row.pictureButton.setAttribute('aria-label',`Show picture: ${clipMomentReference(card)}`);const poster=state(card.clipId).poster||(picture?.url?{url:picture.url,width:picture.width||0,height:picture.height||0,id:undefined}:undefined);row.element.dataset.shareImageId=poster?.id||'';renderVideoPoster(row.picture,poster,`Picture from clip: ${clipMomentReference(card)}`);
     const fallback=displayClipCaption(card.caption),context=clipContextNote(card);
-    setText(row.description,description?`${socialFeed&&fallback===card.caption&&fallback.trim()?`${fallback}\n\n`:''}AI from sampled audio: ${description.text} · May be wrong; does not verify visible action.`:fallback===card.caption?'':fallback);setText(row.sample,description?`Sampled audio ${description.evidence.map(p=>`${(p.transcript.sampleStartMs/1000).toFixed(1)}–${(p.transcript.sampleEndMs/1000).toFixed(1)}s`).join(', ')} · This does not describe the whole clip.`:'');
+    setText(row.description,description?`${socialFeed&&fallback===card.caption&&fallback.trim()?`${fallback}\n\n`:''}AI · from audio: ${description.text}`:fallback===card.caption?'':fallback);setText(row.sample,description?`AI from sampled audio. May be wrong; does not verify visible action. Sampled audio ${description.evidence.map(p=>`${(p.transcript.sampleStartMs/1000).toFixed(1)}–${(p.transcript.sampleEndMs/1000).toFixed(1)}s`).join(', ')} · This does not describe the whole clip.`:'');
     const title=clipMomentTitle(card);setText(row.label,title);
     // Automatic titles already show the first-shared time; manual titles stay literal.
     const timing=[title===card.caption&&Number.isFinite(card.issuedAtMs)?`First shared ${sharedClipTime(card.issuedAtMs)}`:'',!mediaUsability?(local?'Copy on this device':available?`${available} ${available===1?'person reports':'people report'} a copy`:'Copy availability unknown'):'',context||''].filter(Boolean).join(' · ');setText(row.time,timing);
