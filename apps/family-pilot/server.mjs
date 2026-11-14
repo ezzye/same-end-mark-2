@@ -1,3 +1,4 @@
+import {localRoomSnapshot} from './infra/local-room-snapshot.mjs';
 import {makeRoomDirectory,approvedViewer,admittedViewerSession,rememberViewerSession,RoomCapacityError} from './infra/room-directory.mjs';
 import {applyPublisherRecord,publisherSnapshot,PublisherStaleDecision} from './infra/publisher-registry.mjs';
 import {registerMemberBinding,memberBindingSnapshot} from './infra/member-bindings.mjs';
@@ -66,25 +67,29 @@ export function createControlServer(options={}){
  const createSecret=options.createSecret??process.env.PILOT_CREATE_SECRET;
  if(!testMode && (typeof createSecret!=='string'||createSecret.length<16))throw Error('PILOT_CREATE_SECRET of at least 16 characters is required');
  const createHashValue=createSecret?hash(createSecret):null;
+ const maxRooms=options.maxRooms??32, maxPeers=options.maxPeers??8;
+ const snapshot=localRoomSnapshot(options.stateFile??process.env.PILOT_STATE_FILE,createSecret,maxRooms);
+ for(const room of snapshot?.load()??[])rooms.set(room.roomId,room);
+ let storageFailed=false;const persist=()=>{if(storageFailed)throw Error('Local room storage unavailable');try{snapshot?.save(rooms)}catch(error){storageFailed=true;throw error}};
  const pendingTtlMs=options.pendingTtlMs??120000, creationLimit=options.creationLimit??8;
  const maxPendingSockets=options.maxPendingSockets??64, maxPendingPerIp=options.maxPendingPerIp??16;
  let pendingSockets=0; const pendingByIp=new Map();
- const maxRooms=options.maxRooms??32, maxPeers=options.maxPeers??8;
  const iceServers=options.iceServers??JSON.parse(process.env.PILOT_ICE_SERVERS||'[{"urls":"stun:stun.l.google.com:19302"}]');
  const allowedOrigins=new Set(options.allowedOrigins??(process.env.PILOT_ALLOWED_ORIGINS||'').split(',').filter(Boolean));
  const security={ 'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Cache-Control':'no-store','Permissions-Policy':'camera=(), microphone=(), display-capture=(self)','Content-Security-Policy':"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; connect-src 'self' ws: wss:; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"};
  const isLoopback=req=>['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
  const allowed=(req)=>{const address=server.address();if(!address||typeof address==='string')return false;const port=address.port;const host=req.headers.host;if(typeof host!=='string')return false;const validHosts=new Set([`127.0.0.1:${port}`,`localhost:${port}`,`[::1]:${port}`]);for(const origin of allowedOrigins){try{validHosts.add(new URL(origin).host)}catch{}}if(!validHosts.has(host))return false;const origin=req.headers.origin;if(!origin)return true;return allowedOrigins.has(origin)||((host===`127.0.0.1:${port}`||host===`localhost:${port}`||host===`[::1]:${port}`)&&origin===`http://${host}`);};
  const limit=(req)=>{const key=req.socket.remoteAddress||'unknown',now=Date.now();const old=limiter.get(key)||{at:now,n:0};if(now-old.at>60000){old.at=now;old.n=0}old.n++;limiter.set(key,old);if(limiter.size>10000)limiter.clear();return old.n<=creationLimit};
- const expireRooms=()=>{const now=Date.now();for(const [id,room]of rooms)if(room.expiresAtMs<=now||(room.pendingUntil&&room.pendingUntil<=now)){for(const p of room.members.values())p.ws.close(1008,'Room expired');rooms.delete(id)};for(const [ip,item] of limiter)if(now-item.at>60000)limiter.delete(ip)};
+ const expireRooms=()=>{const now=Date.now();let changed=false;for(const [id,room]of rooms)if(room.expiresAtMs<=now||(room.pendingUntil&&room.pendingUntil<=now)){for(const p of room.members.values())p.ws.close(1008,'Room expired');rooms.delete(id);changed=true};if(changed)persist();for(const [ip,item] of limiter)if(now-item.at>60000)limiter.delete(ip)};
  const reply=(res,status,data)=>{res.writeHead(status,{...security,'Content-Type':'application/json'});res.end(JSON.stringify(data))};
  const aiState=new Map();
  const aiRoomRecord=k=>{const r=rooms.get(k.slice(5));if(!r)return null;const data={roomId:r.roomId,sourceKey:r.sourceKey,profile:r.profile,hostHash:r.hostHash.toString('hex'),expiresAtMs:r.expiresAtMs,started:!r.pendingUntil,publisherRegistry:r.publisherRegistry,members:Object.fromEntries([...r.members].sort(([a],[b])=>a.localeCompare(b)).map(([id,m])=>[id,{id:m.id,role:m.role,ready:true,...(m.sessionHash?{sessionHash:m.sessionHash}:{})}]))};return {version:parseInt(hash(JSON.stringify(data)).toString('hex').slice(0,12),16),data}};
  const aiStore={async get(k){return k.startsWith('ROOM#')?aiRoomRecord(k):aiState.has(k)?structuredClone(aiState.get(k)):null},async transact(ops){if(ops.some(o=>(o.key.startsWith('ROOM#')?aiRoomRecord(o.key):aiState.get(o.key))?.version!==o.expected))return false;for(const o of ops)if(!o.check)aiState.set(o.key,{version:(o.expected??0)+1,data:structuredClone(o.data)});return true}};
 
- const directory=makeRoomDirectory({maxPeers,directSecret:createSecret||encode(32),hostAuthorised:(r,t)=>equal(t,r.hostHash),viewerAuthorised:(r,t)=>equal(t,r.viewerHash),list:async()=>{expireRooms();return [...rooms.values()]},mutate:async(id,fn)=>{expireRooms();const room=rooms.get(id);if(!room)throw Error('Room unavailable');fn(room);}});
+ const directory=makeRoomDirectory({maxPeers,directSecret:createSecret||encode(32),hostAuthorised:(r,t)=>equal(t,r.hostHash),viewerAuthorised:(r,t)=>equal(t,r.viewerHash),list:async()=>{expireRooms();return [...rooms.values()]},mutate:async(id,fn)=>{expireRooms();const room=rooms.get(id);if(!room)throw Error('Room unavailable');fn(room);persist();}});
  const server=http.createServer(async(req,res)=>{
   try{
+   if(storageFailed)return reply(res,503,{error:'Local room storage unavailable'});
    if(!allowed(req))return reply(res,403,{error:'Origin denied'});
    if(req.url==='/api/directory'&&['GET','POST'].includes(req.method)){let body={};if(req.method==='POST'){let size=0;const chunks=[];for await(const chunk of req){size+=chunk.length;if(size>2048)return reply(res,413,{error:'Request too large'});chunks.push(chunk)}try{body=JSON.parse(Buffer.concat(chunks).toString())}catch{return reply(res,400,{error:'Invalid request'})}}const result=await directory(req.method,body);return reply(res,result.status,result.data);}
    if(req.method==='GET'&&req.url==='/health')return reply(res,200,{ok:true,mediaServer:false});
@@ -101,7 +106,7 @@ export function createControlServer(options={}){
     const body=JSON.parse(Buffer.concat(chunks).toString());if(!(exact(body,['sourceKey'])&&body.profile===undefined||exactV2(body,['sourceKey','profile'])&&[PROFILE_V2,CHAT_ROOM_PROFILE].includes(body.profile))||!safeKey(body.sourceKey)||body.profile!==undefined&&!validSourceKeyV2(body.sourceKey))return reply(res,400,{error:'A valid source key is required'});expireRooms();if(rooms.size>=maxRooms)return reply(res,429,{error:'Please retry later'});
     const roomId=encode(16),hostToken=encode(32),viewerToken=encode(32),expiresAtMs=Date.now()+4*3600000;
     rooms.set(roomId,{roomId,hostHash:hash(hostToken),viewerHash:hash(viewerToken),sourceKey:body.sourceKey,profile:body.profile,expiresAtMs,pendingUntil:Date.now()+pendingTtlMs,members:new Map(),membershipRevision:0,head:null,lastHeadSequence:-1,epochId:null});
-    return reply(res,201,{roomId,hostToken,viewerToken,sourceKey:body.sourceKey,expiresAtMs,...(body.profile?{profile:body.profile}:{})});
+    persist();return reply(res,201,{roomId,hostToken,viewerToken,sourceKey:body.sourceKey,expiresAtMs,...(body.profile?{profile:body.profile}:{})});
    }
    if(req.method==='GET'&&(req.url==='/'||req.url.startsWith('/?')||req.url==='/app.js')){
     const js=req.url==='/app.js';const body=await readFile(new URL(js?'./dist/app.js':'./index.html',import.meta.url));res.writeHead(200,{...security,'Content-Type':js?'text/javascript; charset=utf-8':'text/html; charset=utf-8'});res.end(body);return;
@@ -131,6 +136,7 @@ export function createControlServer(options={}){
   ws.on('error',()=>{});
   ws.on('message',(raw,binary)=>{
    try{
+    if(storageFailed)throw Error('Local room storage unavailable');
     if(binary)throw Error('Binary control is prohibited');
     if(Date.now()-windowAt>1000){windowAt=Date.now();count=0;controlBytes=0}controlBytes+=raw.length;if(++count>100||controlBytes>128*1024)throw Error('Rate limit');
     const m=JSON.parse(raw.toString());
@@ -140,7 +146,7 @@ export function createControlServer(options={}){
      const sessionHash=m.viewerSessionKey?hash(m.viewerSessionKey).toString('hex'):undefined;
      const role=equal(m.token,room.hostHash)?'host':(equal(m.token,room.viewerHash)||approvedViewer(room,m.token)||admittedViewerSession(room,sessionHash,m.token))?'viewer':null;
      if(sessionHash&&role!=='viewer')throw Error('Join unavailable');const previous=sessionHash?[...room.members.values()].find(p=>p.role==='viewer'&&p.sessionHash===sessionHash):undefined;if(!role||role==='host'&&[...room.members.values()].some(p=>p.role==='host'))throw Error('Join unavailable');if(room.members.size-(previous?1:0)>=maxPeers)throw new RoomCapacityError();if(previous){room.members.delete(previous.id);room.membershipRevision++;for(const p of room.members.values())send(p.ws,{type:'peer-left',id:previous.id,revision:room.membershipRevision});previous.ws.close(1000,'Viewer replaced');}
-     if(role==='host'){room.pendingUntil=null;room.started=true;}else rememberViewerSession(room,sessionHash,m.token);release();member={id:encode(12),role,forwarding:role==='host'||m.forwarding===true,...(m.roomChatVersion===1?{roomChatVersion:1}:{}),ws,...(sessionHash?{sessionHash}:{})};
+     if(role==='host'){room.pendingUntil=null;room.started=true;}else rememberViewerSession(room,sessionHash,m.token);persist();release();member={id:encode(12),role,forwarding:role==='host'||m.forwarding===true,...(m.roomChatVersion===1?{roomChatVersion:1}:{}),ws,...(sessionHash?{sessionHash}:{})};
      const peers=[...room.members.values()].map(({id,role,forwarding,roomChatVersion})=>({id,role,forwarding,...(roomChatVersion===1?{roomChatVersion:1}:{})}));room.members.set(member.id,member);room.membershipRevision++;clearTimeout(authDeadline);
      send(ws,{type:'welcome',roomId:room.roomId,selfId:member.id,role,sourceKey:room.sourceKey,expiresAtMs:room.expiresAtMs,peers,iceServers,head:room.head,revision:room.membershipRevision,...(room.profile?{profile:room.profile}:{})});
      for(const p of room.members.values())if(p!==member)send(p.ws,{type:'peer-joined',peer:{id:member.id,role,forwarding:member.forwarding,...(member.roomChatVersion===1?{roomChatVersion:1}:{})},revision:room.membershipRevision});
@@ -148,7 +154,7 @@ export function createControlServer(options={}){
     }
     if(room.expiresAtMs<=Date.now()||room.members.get(member.id)!==member)throw Error('Room expired or member replaced');
     if(m.type==='member-bind'&&exactV2(m,['type','key'])&&room.profile===CHAT_ROOM_PROFILE){
-     if(!registerMemberBinding(room,member,m.key,Date.now()))return;member.memberBindingSubscribed=true;
+     if(!registerMemberBinding(room,member,m.key,Date.now()))return;persist();member.memberBindingSubscribed=true;
      const snapshot=memberBindingSnapshot(room);for(const peer of room.members.values())if(peer.memberBindingSubscribed)send(peer.ws,snapshot);return;
     }
     if(m.type==='member-bindings-sync'&&exactV2(m,['type'])&&room.profile===CHAT_ROOM_PROFILE){const time=Date.now();if(member.memberBindingSyncAt!==undefined&&time-member.memberBindingSyncAt<1000)return;member.memberBindingSyncAt=time;member.memberBindingSubscribed=true;send(ws,memberBindingSnapshot(room));return;}
@@ -156,19 +162,19 @@ export function createControlServer(options={}){
      const now=Date.now();if(member.publisherSyncAt!==undefined&&now-member.publisherSyncAt<1000)throw Error('Sync rate');member.publisherSyncAt=now;member.publisherSubscribed=true;send(ws,{...publisherSnapshot(room,now),...(m.nonce?{syncNonce:m.nonce}:{})});return;
     }
     if(m.type==='publisher-post-sync'&&(exactV2(m,['type','nonce'])||exactV2(m,['type','nonce','maxPerSource'])&&m.maxPerSource===32||exactV2(m,['type','nonce','maxPerSource','includeCaptions'])&&m.maxPerSource===32&&m.includeCaptions===1)&&safeKey(m.nonce)){
-     try{const now=Date.now();if(member.postSyncAt!==undefined&&now-member.postSyncAt<1000)throw Error('Sync rate');const snapshot=readPublisherPostIndex(room,member.id,now,m.includeCaptions===1);member.postSyncAt=now;member.postSubscribed=true;send(ws,{type:'publisher-post-snapshot',nonce:m.nonce,...publisherPostSnapshotFor(snapshot,m.maxPerSource)})}catch{send(ws,{type:'publisher-post-error',nonce:m.nonce})}return;
+     try{const now=Date.now();if(member.postSyncAt!==undefined&&now-member.postSyncAt<1000)throw Error('Sync rate');const snapshot=readPublisherPostIndex(room,member.id,now,m.includeCaptions===1);persist();member.postSyncAt=now;member.postSubscribed=true;send(ws,{type:'publisher-post-snapshot',nonce:m.nonce,...publisherPostSnapshotFor(snapshot,m.maxPerSource)})}catch{send(ws,{type:'publisher-post-error',nonce:m.nonce})}return;
     }
     if(m.type==='publisher-caption-commit'&&exactV2(m,['type','nonce','proof'])&&safeKey(m.nonce)){
-     try{const now=Date.now();if(member.postCommitAt!==undefined&&now-member.postCommitAt<1000)throw Error('Commit rate');member.postCommitAt=now;const result=commitPublisherCaption(room,member.id,m.proof,now);send(ws,{type:'publisher-post-committed',nonce:m.nonce,revision:result.revision});if(result.inserted)for(const p of room.members.values())if(p.postSubscribed)send(p.ws,{type:'publisher-post-changed'});}catch{send(ws,{type:'publisher-post-error',nonce:m.nonce})}return;
+     try{const now=Date.now();if(member.postCommitAt!==undefined&&now-member.postCommitAt<1000)throw Error('Commit rate');member.postCommitAt=now;const result=commitPublisherCaption(room,member.id,m.proof,now);persist();send(ws,{type:'publisher-post-committed',nonce:m.nonce,revision:result.revision});if(result.inserted)for(const p of room.members.values())if(p.postSubscribed)send(p.ws,{type:'publisher-post-changed'});}catch{send(ws,{type:'publisher-post-error',nonce:m.nonce})}return;
     }
     if(m.type==='publisher-post-commit'&&exactV2(m,['type','nonce','proof'])&&safeKey(m.nonce)){
-     try{const now=Date.now();if(member.postCommitAt!==undefined&&now-member.postCommitAt<1000)throw Error('Commit rate');member.postCommitAt=now;const result=commitPublisherPost(room,member.id,m.proof,now);send(ws,{type:'publisher-post-committed',nonce:m.nonce,revision:result.revision});if(result.inserted)for(const p of room.members.values())if(p.postSubscribed)send(p.ws,{type:'publisher-post-changed'});}catch{send(ws,{type:'publisher-post-error',nonce:m.nonce})}return;
+     try{const now=Date.now();if(member.postCommitAt!==undefined&&now-member.postCommitAt<1000)throw Error('Commit rate');member.postCommitAt=now;const result=commitPublisherPost(room,member.id,m.proof,now);persist();send(ws,{type:'publisher-post-committed',nonce:m.nonce,revision:result.revision});if(result.inserted)for(const p of room.members.values())if(p.postSubscribed)send(p.ws,{type:'publisher-post-changed'});}catch{send(ws,{type:'publisher-post-error',nonce:m.nonce})}return;
     }
     if(m.type==='publisher-request'&&exactV2(m,['type','sourceKey'])){
      const now=Date.now();if(!member.sessionHash||member.role!=='viewer'||!validSourceKeyV2(m.sourceKey)||m.sourceKey===room.sourceKey||member.publisherRequestAt!==undefined&&now-member.publisherRequestAt<1000)throw Error('Invalid publisher request');member.publisherRequestAt=now;const host=[...room.members.values()].find(p=>p.role==='host'&&p.publisherSubscribed);if(host)send(host.ws,{type:'publisher-request',member:member.sessionHash,sourceKey:m.sourceKey,peerId:member.id});return;
     }
     if(m.type==='publisher-authority'&&exactV2(m,['type','record'])&&member.role==='host'){
-     try{applyPublisherRecord(room,m.record,Date.now())}catch(error){if(!(error instanceof PublisherStaleDecision))throw error;send(ws,{type:'publisher-stale',snapshot:publisherSnapshot(room,Date.now())});return}const snapshot=publisherSnapshot(room,Date.now());for(const peer of room.members.values())if(peer.publisherSubscribed)send(peer.ws,snapshot);return;
+     try{applyPublisherRecord(room,m.record,Date.now())}catch(error){if(!(error instanceof PublisherStaleDecision))throw error;send(ws,{type:'publisher-stale',snapshot:publisherSnapshot(room,Date.now())});return}persist();const snapshot=publisherSnapshot(room,Date.now());for(const peer of room.members.values())if(peer.publisherSubscribed)send(peer.ws,snapshot);return;
     }
     if(m.type==='signal'){
      if(!(room.profile===PROFILE_V2?exactV2(m,['type','to','data']):exact(m,['type','to','data']))||typeof m.to!=='string'||!(room.profile===PROFILE_V2?validSignalV2(m.data):validSignal(m.data)))throw Error('Invalid signal');
@@ -184,15 +190,15 @@ export function createControlServer(options={}){
     throw Error('Operation denied');
    }catch(error){send(ws,{type:'error',message:error instanceof RoomCapacityError?error.message:'Control request rejected',...(error instanceof RoomCapacityError?{code:'room-full'}:{})});ws.close(1008,'Request rejected')}
   });
-  ws.on('close',()=>{release();clearTimeout(authDeadline);if(member&&room&&room.members.get(member.id)===member){room.members.delete(member.id);room.membershipRevision++;for(const p of room.members.values())send(p.ws,{type:'peer-left',id:member.id,revision:room.membershipRevision});if(room.started&&room.members.size===0&&room.profile!==CHAT_ROOM_PROFILE)rooms.delete(room.roomId)}});
+  ws.on('close',()=>{release();clearTimeout(authDeadline);if(member&&room&&rooms.get(room.roomId)===room&&room.members.get(member.id)===member){room.members.delete(member.id);room.membershipRevision++;for(const p of room.members.values())send(p.ws,{type:'peer-left',id:member.id,revision:room.membershipRevision});if(room.started&&room.members.size===0&&room.profile!==CHAT_ROOM_PROFILE){rooms.delete(room.roomId);try{persist()}catch{}}}});
  });
- const sweep=setInterval(expireRooms,10000);sweep.unref();
+ const sweep=setInterval(()=>{try{expireRooms()}catch{}},10000);sweep.unref();
  server.on('close',()=>{clearInterval(sweep);for(const ws of wss.clients)ws.terminate();wss.close()});
- return {server,close:async()=>{for(const ws of wss.clients)ws.terminate();await new Promise(resolve=>server.close(resolve))},rooms};
+ return {server,close:async()=>{const closed=[...wss.clients].map(ws=>new Promise(resolve=>{if(ws.readyState===WebSocket.CLOSED)return resolve();ws.once('close',resolve);ws.terminate()}));await Promise.all(closed);await new Promise(resolve=>server.close(resolve));if(storageFailed)throw Error('Local room storage unavailable')},rooms};
 }
 if(process.argv[1]===fileURLToPath(import.meta.url)){
  const port=Number(process.env.PORT||4180),bind=process.env.BIND||'127.0.0.1';
  const control=createControlServer();control.server.listen(port,bind,()=>console.log(`Same End pilot ready on port ${port}; metadata control only`));
- for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>control.close().then(()=>process.exit(0)));
+ for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>control.close().then(()=>process.exit(0),error=>{console.error(error.message);process.exit(1)}));
 }
 

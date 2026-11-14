@@ -197,6 +197,17 @@ export function createSourceClipHub(initial:Options){
   canStageAsset(id:string){return find(id)?.room.canStageAsset(id)??false},canResume(id:string){return find(id)?.room.canResume(id)??false},canResumeAsset(id:string){return find(id)?.room.canResumeAsset(id)??false},discardResume(id?:string){if(id)find(id)?.room.discardResume(id);else for(const c of contexts.values())c.room.discardResume()},retainResumeFor(id:string){find(id)?.room.retainResumeFor(id)},
   representation(id:string){return find(id)?.room.representation(id,false)},representationCurrent(id:string,card:ClipCard){return find(id)?.room.representationCurrent(id,card)??false},
   hasPlayable(id:string){return find(id)?.room.hasPlayable(id)??false},availablePlayable(id:string){return find(id)?.room.availablePlayable(id)??0},
+  async readLocal(parentId:string,signal:AbortSignal,authorised:()=>boolean,transferId=parentId){
+   const c=find(parentId),admission=admissions.get(parentId),attempt=epoch;
+   const parent=c?.room.list().find(card=>card.clipId===parentId);
+   const transfer=c?.room.localRepresentation(parentId,transferId);
+   const valid=()=>!closed&&epoch===attempt&&Date.now()<options.expiresAtMs&&authorised()&&!!c&&!!parent&&!!admission&&
+    admissions.get(parentId)===admission&&admission.expiresAtMs>Date.now()&&admission.signature===parent.signature&&
+    sameGrant(admission,sourceOf(c))&&c.room.list().some(card=>card===parent)&&
+    !!transfer&&transfer.clipId===transferId&&c.room.representationCurrent(parentId,transfer);
+   if(!c||!valid())throw Error('Local source clip unavailable');
+   return c.room.readLocal(transferId,signal,valid);
+  },
   async download(id:string,signal:AbortSignal,onProgress?:Parameters<ReturnType<typeof createClipRoom>['download']>[2],localOnly=false){const c=find(id);if(!c||!pool.acquire(c))throw Error('Source clip unavailable');const card=c.room.list().find(x=>x.clipId===id)!;const engine=options.engine,release=clipBudget.reserve(c.room.has(id)?0:Math.max(0,card.totalBytes+card.manifest.lengthBytes-c.room.reservationFor(id)));try{return await c.room.download(id,signal,onProgress,localOnly)}finally{releaseAfterDigests(release,engine)}},
   async publish(source:Source,caption:string,objects:MediaInput[],duration:number,signal:AbortSignal){const c=contexts.get(key(source));if(!c?.local||c.publishing||!sameGrant(c,source)||!options.mayPublish(source,'',true))throw Error('Publisher authorization unavailable');if(!pool.acquire(c))throw Error('Source transport unavailable');const valid=()=>current()&&sameGrant(c,source)&&options.mayPublish(source,'',true),engine=options.engine,release=clipBudget.reserve(objects.reduce((n,x)=>n+x.bytes.length,65536));c.publishing=source;try{return await c.room.publish(caption,objects,duration,signal,valid)}finally{releaseAfterDigests(release,engine);if(c.publishing===source)c.publishing=undefined}},
   exportCan(binding:ExportBinding){const c=find(stillParentId(binding.postId)),a=admissions.get(stillParentId(binding.postId));return !!c&&!!a&&sameGrant(a,sourceOf(c))&&binding.sourceKey===c.sourceKey&&!!options.resolveExport?.(binding)&&c.exports.canExport(binding)},
