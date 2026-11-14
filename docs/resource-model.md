@@ -16,7 +16,7 @@ admittedEdges = min(additionalEdges, CPU limit, memory limit,
                     browser/session limit, rooted coverage limit, relay limit)
 ```
 
-Use rolling conservative goodput, not the network interface's advertised speed or a one-off peak. The source must also sustain encoding the offered ladder. A forwarder does not decode/re-encode; its constraints are verified object availability, hashing, session handling, memory and egress. Browser suspension makes a previously strong peer unsuitable until revalidated. Mobile viewers are leaves by default, and forwarding on a metered connection requires explicit consent.
+Use rolling conservative goodput, not the network interface's advertised speed or a one-off peak. The source must also sustain encoding the offered ladder. A forwarder does not decode/re-encode; its constraints are verified object availability, hashing, session handling, memory and egress. Browser suspension makes a previously strong peer unsuitable until revalidated. In the family pilot every viewer initially enables forwarding, including on a metered connection. The sharing preference can disable it. Viewers can advertise verified post fragments while downloading.
 
 **Illustrative arithmetic:** video 4.000 Mbit/s plus audio 0.128 Mbit/s, 15% overhead and 30% upload headroom gives 4.7472 Mbit/s reserved per edge. With no existing reservations, a measured 20 Mbit/s bottleneck allows at most two such edges under this model; 50 Mbit/s allows at most seven. CPU, TURN and coverage can lower that result. This does not explain Mark 1's observed limit: Mark 1 also had a configured two-slot policy, and the new limit must be dynamic and measured.
 

@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {fileURLToPath} from 'node:url';
 import {build} from 'esbuild';
 import {createControlServer} from '../server.mjs';
-const built=await build({entryPoints:[new URL('../src/public-room-link.ts',import.meta.url).pathname,new URL('../src/room-directory.ts',import.meta.url).pathname],bundle:true,format:'esm',platform:'neutral',outdir:'out',write:false});
+const built=await build({entryPoints:[fileURLToPath(new URL('../src/public-room-link.ts',import.meta.url)),fileURLToPath(new URL('../src/room-directory.ts',import.meta.url))],bundle:true,format:'esm',platform:'neutral',outdir:'out',write:false});
 const load=async name=>import('data:text/javascript;base64,'+Buffer.from(built.outputFiles.find(f=>f.path.endsWith(name+'.js')).text).toString('base64'));
 const {publicRoomLink,parsePublicRoomRoute}=await load('public-room-link');
 const {mountRoomDirectory}=await load('room-directory');

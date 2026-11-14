@@ -22,7 +22,7 @@ export function createClipResumePool(limit:number,ttlMs:number,now=()=>Date.now(
    if(!state){const allocated=[...entry.objects.values()].reduce((sum,item)=>sum+item.bytes.length,0);if(!Number.isSafeInteger(pieceSize)||pieceSize<1||!Number.isSafeInteger(descriptor.lengthBytes)||descriptor.lengthBytes<1||allocated+descriptor.lengthBytes>entry.reserved){remove(entry);throw Error('Clip resume reservation exceeded')};state={signature,pieceSize,bytes:new Uint8Array(descriptor.lengthBytes),present:new Set()};entry.objects.set(descriptor.infoHash,state)}
    const object=state;
    const range=(index:number)=>{if(!Number.isSafeInteger(index)||index<0||index>=Math.ceil(object.bytes.length/pieceSize))throw Error('Invalid resume piece');const start=index*pieceSize;return {start,length:Math.min(pieceSize,object.bytes.length-start)}};
-   return Object.freeze({alive,get(index:number){if(!alive()||!object.present.has(index))return undefined;const {start,length}=range(index);return object.bytes.slice(start,start+length)},put(index:number,bytes:Uint8Array){if(!alive())return false;const {start,length}=range(index);if(bytes.length!==length)throw Error('Invalid resume piece length');object.bytes.set(bytes,start);object.present.add(index);return true}});
+   return Object.freeze({alive,discard(){if(alive())object.present.clear()},get(index:number){if(!alive()||!object.present.has(index))return undefined;const {start,length}=range(index);return object.bytes.slice(start,start+length)},put(index:number,bytes:Uint8Array){if(!alive())return false;const {start,length}=range(index);if(bytes.length!==length)throw Error('Invalid resume piece length');object.bytes.set(bytes,start);object.present.add(index);return true}});
   }});
  }
  return {

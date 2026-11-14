@@ -17,6 +17,7 @@ type Source = {member:string;sourceKey:string;generation:number};
 type Context = Source & {room:ReturnType<typeof createClipRoom>;stills:ReturnType<typeof createClipStillRoom>;audio:ReturnType<typeof createClipAudioAssets>;captions:ReturnType<typeof createClipCaptionRoom>;exports:ReturnType<typeof createExportPermissionRoom>;privateKey?:CryptoKey;local:boolean;active:boolean;bound:boolean;publishing?:Source};
 type Admission = Source & {peerId:string;clipId:string;signature:string;expiresAtMs:number};
 type Options = {
+ selfId?:string;
  holderObserved?:(card:ClipCard,peer:string,via:'peer'|'tracker')=>void;
  roomId:string; ownerKey?:string; onStorageFailure?:()=>void; expiresAtMs:number; engine:PeerEngine; current:()=>boolean;
  peers:()=>string[]; send:(peer:string,raw:string)=>boolean; canForward:()=>boolean;
@@ -31,8 +32,8 @@ type Options = {
 const validSource=(s:Source)=>/^[a-f0-9]{64}$/.test(s.member)&&/^[A-Za-z0-9_-]{43}$/.test(s.sourceKey)&&Number.isSafeInteger(s.generation)&&s.generation>0;
 const key=(s:Source)=>JSON.stringify([s.member,s.sourceKey]);
 const sameGrant=(a:Source,b:Source)=>key(a)===key(b)&&a.generation===b.generation;
-const types=new Set(['clip-card','clip-have','clip-withdraw','clip-hello','clip-rendition-hello','clip-rendition-ack','clip-rendition-card','clip-rendition-have','clip-rendition-withdraw']);
-const assetTypes=new Set(['clip-still-card','clip-still-hello','clip-still-want','clip-still-have','clip-still-v2-card','clip-still-v2-hello','clip-still-v2-want','clip-still-v2-have','clip-audio-asset-card','clip-audio-asset-hello','clip-audio-asset-have','clip-audio-asset-withdraw']);
+const types=new Set(['clip-card','clip-have','clip-fragments','clip-withdraw','clip-hello','clip-rendition-hello','clip-rendition-ack','clip-rendition-card','clip-rendition-have','clip-rendition-withdraw']);
+const assetTypes=new Set(['clip-still-card','clip-still-hello','clip-still-want','clip-still-have','clip-still-v2-card','clip-still-v2-hello','clip-still-v2-want','clip-still-v2-have','clip-audio-asset-card','clip-audio-asset-hello','clip-audio-asset-have','clip-audio-asset-withdraw','clip-audio-fragment-card','clip-audio-fragment-have']);
 const exportTypes=new Set(['export-permission-request','export-permission-grant','export-permission-revoke']);
 const captionTypes=new Set(['ai-clip-caption','clip-audio-passages/1','clip-audio-transcript','clip-caption-hello','clip-caption-want']);
 const isAssetCard=(type:string)=>type==='clip-still-card'||type==='clip-still-v2-card'||type==='clip-audio-asset-card';
@@ -181,12 +182,13 @@ export function createSourceClipHub(initial:Options){
    // An asset descriptor may only be emitted by its authorized creator, or by
    // a peer which already admitted that exact signed descriptor locally.
    if(isAssetCard(payload.type)){const accepted=payload.type==='clip-audio-asset-card'?c.audio.get(payload.clipId):c.stills.list().find(x=>stillId(x)===(payload.type==='clip-still-v2-card'?stillId(payload):payload.clipId));if(!accepted||JSON.stringify(accepted)!==JSON.stringify(payload))return false;}
+   if(payload.type==='clip-audio-fragment-card'&&JSON.stringify(c.audio.getFragmentCard(payload.clipId))!==JSON.stringify(payload))return false;
    return options.send(peer,JSON.stringify({type:'source-asset/1',source:sourceOf(c),payload}));};
-  const common={roomId:options.roomId,sourceKey:c.sourceKey,engine:options.engine,privateKey:c.privateKey,current,peers:options.peers,send:assetSend,canForward:()=>c.local||options.canForward(),changed:options.changed,card:(id:string)=>c.room.list().find(x=>x.clipId===id)};
+  const common={selfId:options.selfId,roomId:options.roomId,sourceKey:c.sourceKey,engine:options.engine,privateKey:c.privateKey,current,peers:options.peers,send:assetSend,canForward:()=>c.local||options.canForward(),changed:options.changed,card:(id:string)=>c.room.list().find(x=>x.clipId===id)};
   const keepOther=(hash:string)=>!!options.keepObject?.(hash)||[...contexts.values()].some(x=>x.room.ownsObject(hash)||x.audio.ownsObject(hash)||x!==c&&x.stills.ownsObject(hash));
   c.captions.attach({roomId:options.roomId,sourceKey:c.sourceKey,privateKey:c.privateKey,current,peers:options.peers,changed:options.changed,card:common.card,send:(peer,raw)=>{if(!current())return false;let payload:any;try{payload=JSON.parse(raw)}catch{return false}if(!captionTypes.has(payload?.type))return false;if(payload.type==='clip-audio-passages/1'){const id=payload.primary?.clipId,accepted=c.captions.passages().find(e=>e.primary.clipId===id),admitted=admissions.get(id);return !!accepted&&JSON.stringify(accepted)===JSON.stringify(payload)&&!!admitted&&c.local&&sameGrant(admitted,sourceOf(c))&&options.mayPublish(sourceOf(c),peer,true)&&options.send(peer,JSON.stringify({type:'source-caption/1',source:sourceOf(c),payload}))}if(payload.type==='clip-audio-transcript'){const accepted=c.captions.recognitions().find(e=>e.clipId===payload.clipId),admitted=admissions.get(payload.clipId);return !!accepted&&JSON.stringify(accepted)===JSON.stringify(payload)&&!!admitted&&c.local&&sameGrant(admitted,sourceOf(c))&&options.mayPublish(sourceOf(c),peer,true)&&options.send(peer,JSON.stringify({type:'source-caption/1',source:sourceOf(c),payload}))}if(payload.type==='ai-clip-caption'){const accepted=c.captions.list().find(e=>e.clipId===payload.clipId),admitted=admissions.get(payload.clipId);if(!accepted||JSON.stringify(accepted)!==JSON.stringify(payload)||!admitted)return false;if(c.local&&sameGrant(admitted,sourceOf(c))&&options.mayPublish(sourceOf(c),peer,true))return options.send(peer,JSON.stringify({type:'source-caption/1',source:sourceOf(c),payload}));if((c.local||options.canForward())&&c.room.has(payload.clipId)&&eligibleCaption(accepted,admitted))return options.send(peer,JSON.stringify({type:'source-retained-caption/1',source:{member:admitted.member,sourceKey:admitted.sourceKey,generation:admitted.generation},payload}));return false}return options.send(peer,JSON.stringify({type:'source-caption/1',source:sourceOf(c),payload}))}});
   c.stills.attach({...common,keepObject:keepOther});c.audio.attach({...common,retained:(parent,card,bytes)=>{const admission=admissions.get(parent.clipId);if(admission&&admission.signature===parent.signature)options.retainAudio?.(parent,card,bytes,{member:admission.member,sourceKey:admission.sourceKey,generation:admission.generation})},keepObject:(hash:string)=>!!options.keepObject?.(hash)||[...contexts.values()].some(x=>x.room.ownsObject(hash)||x.stills.ownsObject(hash)||x.audio.ownsObject(hash))});
-  c.room.attach({holderObserved:options.holderObserved,roomId:options.roomId,sourceKey:c.sourceKey,engine:options.engine,privateKey:c.privateKey,
+  c.room.attach({selfId:options.selfId,holderObserved:options.holderObserved,roomId:options.roomId,sourceKey:c.sourceKey,engine:options.engine,privateKey:c.privateKey,
    current,peers:options.peers,canForward:()=>c.local||options.canForward(),changed:options.changed,maxExpiresAtMs:options.expiresAtMs,
    storageOwnerKey:options.ownerKey,mediaOnlyStorage:true,storageStatus:message=>{if(/unavailable|full|could not|failed|blocked|changed/i.test(message)){storageFailures.add(c);options.onStorageFailure?.()}},acceptStored:async (card,family)=>{
     const proof=options.committed?.(card.clipId),attempt=storageEpoch,session=epoch;
@@ -292,6 +294,14 @@ export function createSourceClipHub(initial:Options){
   }
   if(m.type==='source-asset/1'){
    if(!assetTypes.has(m.payload.type))return true;
+   if(m.payload.type==='clip-audio-fragment-card'||m.payload.type==='clip-audio-fragment-have'){
+    const parent=admissions.get(m.payload.clipId);
+    if(!parent||!sameGrant(parent,m.source)||!admittedAudioParent(c,m.payload.clipId))return true;
+    if(m.payload.type==='clip-audio-fragment-card'){
+     const previous=c.audio.getFragmentCard(m.payload.clipId);
+     if(previous?JSON.stringify(previous)!==JSON.stringify(m.payload):!options.mayPublish(m.source,peer,false))return true;
+    }
+   }
    if(isAssetCard(m.payload.type)){
     const parent=admissions.get(m.payload.clipId);if(!parent)return true;
     const previous=m.payload.type==='clip-audio-asset-card'?c.audio.get(m.payload.clipId):c.stills.list().find(x=>stillId(x)===(m.payload.type==='clip-still-v2-card'?stillId(m.payload):m.payload.clipId));
@@ -302,6 +312,11 @@ export function createSourceClipHub(initial:Options){
    (m.payload.type.startsWith('clip-audio-')?c.audio:c.stills).receive(peer,JSON.stringify(m.payload));if(m.payload.type==='clip-audio-asset-card'&&c.audio.get(m.payload.clipId)?.signature===m.payload.signature)options.restoreCandidate?.();return true;
   }
   if(!types.has(m.payload.type))return true;
+  if(m.payload.type==='clip-fragments'){
+   const parentId=c.room.parentForAsset(m.payload.clipId);
+   const admission=parentId&&admissions.get(parentId);
+   if(!admission||!sameGrant(admission,m.source))return true;
+  }
   if(m.payload.type==='clip-rendition-card'){
    const parent=admissions.get(m.payload.parentClipId),card=c.room.list().find(x=>x.clipId===m.payload.parentClipId),previous=c.room.rendition(m.payload.parentClipId);
    if(!parent||!card||parent.signature!==card.signature||!sameGrant(parent,m.source))return true;

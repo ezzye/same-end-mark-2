@@ -1,6 +1,8 @@
 # Phone and tablet forwarding defaults
 
-The family pilot uses browser-provided hints to choose an initial forwarding setting. Recognised phone and tablet hints, including Android tablets and iPad-style Mac user agents with multiple touch points, default to receive-only. An explicit browser Save-Data setting also defaults to receive-only. Desktop and unrecognised or inaccessible hints retain the previous forwarding-on default. Hints are local convenience inputs: they do not establish device identity, capacity, compatibility or permission, and they are not sent to the room service or saved.
+**14 November update.** Room viewers now share verified media automatically on all devices. The following checks describe the earlier mobile policy. See the [verified post fragment protocol](../apps/family-pilot/docs/verified-post-fragments.md).
+
+The 1 November build used browser-provided hints to choose an initial forwarding setting. Recognised phone and tablet hints, including Android tablets and iPad-style Mac user agents with multiple touch points, default to receive-only. An explicit browser Save-Data setting also defaults to receive-only. Desktop and unrecognised or inaccessible hints retain the previous forwarding-on default. Hints are local convenience inputs: they do not establish device identity, capacity, compatibility or permission, and they are not sent to the room service or saved.
 
 The setting changes the checkbox's native default once, rather than repeatedly setting its current value. This preserves a person's explicit checkbox interaction, including a change made before the application script loads. Join and Rejoin read the selected value; the test API uses the same selection when its option is omitted. An older page without the control falls back to the local policy. A person can opt in to forwarding on a phone or opt out on a desktop.
 

@@ -1,5 +1,7 @@
 # Private family live-casting pilot
 
+[Automatic room sharing and verified post fragments](docs/verified-post-fragments.md)
+
 Browser publishers capture a user-selected tab/screen with optional shared audio, encode one H.264 fragmented-MP4 timeline (with AAC when a sound track is selected), and seed complete immutable BitTorrent objects over persistent WebRTC data channels. Viewers verify source-signed metadata, piece hashes and the whole-object digest before appending or forwarding. There is no HTTP programme-media handler, web seed, CDN or native-client fallback.
 
 This is a limited pilot profile, not the fully qualified Mark 2 baseline. See [the pilot profile decision](../../docs/decisions/007-family-pilot.md). Qualification claims are configuration-specific; failed tests are retained. A public URL or a successful ICE connection alone is not playback evidence.

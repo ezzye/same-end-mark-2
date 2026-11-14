@@ -1,0 +1,288 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash, webcrypto } from 'node:crypto';
+import { build } from 'esbuild';
+Object.defineProperty(globalThis, 'crypto', { configurable: true, value: webcrypto });
+const built = await build({
+  stdin: {
+    contents: `export {createClipRoom} from './src/clip-room';export {createSourceIdentity} from './src/authority';export {buildObjectInfo} from './src/object-integrity';export {PeerFetchUnavailable,PartialSupplierUnresponsive} from './src/peer-fetch-errors';`,
+    resolveDir: process.cwd(),
+    loader: 'ts',
+  },
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  write: false,
+});
+const { createClipRoom, createSourceIdentity, buildObjectInfo, PeerFetchUnavailable, PartialSupplierUnresponsive } = await import(
+  'data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].contents).toString('base64')
+);
+const digest = (name, b) => createHash(name).update(b).digest('hex');
+function engine(sources = {}) {
+  const cache = new Map(),
+    calls = [];
+  return {
+    cache,
+    calls,
+    async put(input) {
+      const { bytes, ...rest } = input,
+        copy = bytes.slice(),
+        info = await buildObjectInfo(copy),
+        d = {
+          ...rest,
+          lengthBytes: copy.length,
+          infoHash: digest('sha1', info.info),
+          sha256: digest('sha256', copy),
+        };
+      cache.set(d.infoHash, copy);
+      return d;
+    },
+    has: (id) => cache.has(id),
+    drop: (id) => cache.delete(id),
+    async fetch(d, peers, signal, progress, lease) {
+      calls.push({ d, peers: [...peers] });
+      for (const peer of peers) {
+        const source = sources[peer];
+        if (source?.cache.has(d.infoHash)) {
+          const bytes = source.cache.get(d.infoHash).slice();
+          cache.set(d.infoHash, bytes);
+          return bytes;
+        }
+      }
+      throw new PeerFetchUnavailable('missing');
+    },
+  };
+}
+const item = (kind, sequence, value) => ({
+  kind,
+  track: 'muxed',
+  sequence,
+  mediaStartMs: sequence ? 1000 * (sequence - 1) : 0,
+  durationMs: sequence ? 1000 : 0,
+  mime: 'video/mp4; codecs="avc1.42E01E"',
+  codecConfigId: 'test',
+  bytes: new Uint8Array(100 + sequence).fill(value),
+});
+async function setup() {
+  const identity = await createSourceIdentity(),
+    host = createClipRoom(),
+    he = engine();
+  host.attach({
+    roomId: 'room',
+    sourceKey: identity.publicKey,
+    privateKey: identity.privateKey,
+    engine: he,
+    current: () => true,
+    peers: () => [],
+    send: () => true,
+    canForward: () => true,
+    changed() {},
+  });
+  const inputs = [item('init', 0, 1), item('media', 1, 2), item('media', 2, 3)];
+  const card = await host.publish('Moment', inputs, 2000, new AbortController().signal);
+  return { identity, host, he, card, inputs };
+}
+test('verified partial object is served before completion; ordered result and cancellation are preserved', async (t) => {
+  const f = await setup(),
+    helper = createClipRoom(),
+    receiver = createClipRoom(),
+    helperE = engine({ host: f.he }),
+    recvE = engine({ host: f.he, helper: helperE }),
+    messages = [];
+  let release,
+    held = false,
+    forward = true;
+  const gate = new Promise((r) => (release = r)),
+    base = helperE.fetch;
+  helperE.fetch = async (d, ...args) => {
+    if (
+      d.infoHash !== f.card.manifest.infoHash &&
+      helperE.calls.filter((x) => x.d.infoHash !== f.card.manifest.infoHash).length === 1 &&
+      !held
+    ) {
+      held = true;
+      await gate;
+    }
+    return base(d, ...args);
+  };
+  t.after(() => {
+    release();
+    helper.clear();
+    receiver.clear();
+    f.host.clear();
+  });
+  const attach = (room, e, peers, send, canForward = () => true) =>
+    room.attach({
+      roomId: 'room',
+      sourceKey: f.identity.publicKey,
+      engine: e,
+      current: () => true,
+      peers: () => peers,
+      send,
+      canForward,
+      changed() {},
+    });
+  attach(receiver, recvE, ['host', 'helper'], () => true);
+  attach(
+    helper,
+    helperE,
+    ['host', 'receiver'],
+    (peer, raw) => {
+      const m = JSON.parse(raw);
+      if (m.type === 'clip-fragments') {
+        messages.push(m);
+        receiver.receive('helper', raw);
+      }
+      return true;
+    },
+    () => forward,
+  );
+  for (const room of [helper, receiver]) {
+    room.receive('host', JSON.stringify(f.card));
+    room.receive('host', JSON.stringify({ type: 'clip-have', clipIds: [f.card.clipId] }));
+  }
+  const abort = new AbortController(),
+    help = helper.download(f.card.clipId, abort.signal);
+  help.catch(() => {});
+  while (!held) await new Promise((r) => setImmediate(r));
+  assert(messages.length >= 1);
+  const first = helperE.calls.find((x) => x.d.infoHash !== f.card.manifest.infoHash).d;
+  assert(helper.canServeHash(first.infoHash));
+  assert(await helper.authorizeObject(first.infoHash));
+  forward = false;
+  assert.equal(helper.canServeHash(first.infoHash), false);
+  assert.equal(await helper.authorizeObject(first.infoHash), false);
+  forward = true;
+  const result = await receiver.download(f.card.clipId, new AbortController().signal);
+  assert.deepEqual(
+    result,
+    f.inputs.map((x) => x.bytes),
+  );
+  assert(recvE.calls.some((x) => x.d.infoHash === first.infoHash && x.peers.includes('helper')));
+  abort.abort();
+  release();
+  await assert.rejects(help);
+  assert.equal(helper.canServeHash(first.infoHash), false);
+});
+test('stable member ranks choose different initial media objects', async (t) => {
+  const f = await setup(),
+    rooms = [],
+    first = [];
+  t.after(() => {
+    for (const r of rooms) r.clear();
+    f.host.clear();
+  });
+  for (const id of ['alice', 'bob']) {
+    const room = createClipRoom(),
+      e = engine({ host: f.he }),
+      abort = new AbortController(),
+      base = e.fetch;
+    rooms.push(room);
+    e.fetch = async (d, ...args) => {
+      if (d.infoHash !== f.card.manifest.infoHash) {
+        first.push(d.infoHash);
+        abort.abort();
+        throw new DOMException('cancelled', 'AbortError');
+      }
+      return base(d, ...args);
+    };
+    room.attach({
+      selfId: id,
+      roomId: 'room',
+      sourceKey: f.identity.publicKey,
+      engine: e,
+      current: () => true,
+      peers: () => ['host', id === 'alice' ? 'bob' : 'alice'],
+      send: () => true,
+      canForward: () => true,
+      changed() {},
+    });
+    room.receive('host', JSON.stringify(f.card));
+    room.receive('host', JSON.stringify({ type: 'clip-have', clipIds: [f.card.clipId] }));
+    await assert.rejects(room.download(f.card.clipId, abort.signal));
+  }
+  assert.notEqual(first[0], first[1]);
+});
+
+test('failed partial supplier cools down across objects and verified progress survives fallback', async (t) => {
+  const f = await setup(),
+    receiver = createClipRoom(),
+    e = engine({ host: f.he }),
+    calls = [],
+    reports = [];
+  t.after(() => {
+    receiver.clear();
+    f.host.clear();
+  });
+  const base = e.fetch.bind(e);
+  let seeded = false;
+  e.fetch = async (d, peers, signal, progress, lease) => {
+    calls.push({ hash: d.infoHash, peer: peers[0] });
+    if (peers[0] === 'helper') {
+      const bytes = f.he.cache.get(d.infoHash);
+      assert(bytes);
+      assert(lease.put(0, bytes));
+      seeded = true;
+      progress?.({
+        verifiedBytes: bytes.length,
+        totalBytes: bytes.length,
+        remoteVerifiedBytes: bytes.length,
+      });
+      throw new PeerFetchUnavailable('helper left');
+    }
+    if (seeded && d.infoHash !== f.card.manifest.infoHash) {
+      assert(lease.get(0));
+      seeded = false;
+    }
+    const bytes = await base(d, peers, signal, progress, lease);
+    progress?.({ verifiedBytes: bytes.length, totalBytes: bytes.length, remoteVerifiedBytes: bytes.length });
+    return bytes;
+  };
+  receiver.attach({
+    roomId: 'room',
+    sourceKey: f.identity.publicKey,
+    engine: e,
+    current: () => true,
+    peers: () => ['host', 'helper'],
+    send: () => true,
+    canForward: () => true,
+    changed() {},
+  });
+  receiver.receive('host', JSON.stringify(f.card));
+  receiver.receive('host', JSON.stringify({ type: 'clip-have', clipIds: [f.card.clipId] }));
+  receiver.receive(
+    'helper',
+    JSON.stringify({
+      type: 'clip-fragments',
+      clipId: f.card.clipId,
+      manifestSha256: f.card.manifest.sha256,
+      indices: [0, 1, 2],
+    }),
+  );
+  const result = await receiver.download(f.card.clipId, new AbortController().signal, (p) =>
+    reports.push(p.verifiedBytes),
+  );
+  assert.deepEqual(
+    result,
+    f.inputs.map((x) => x.bytes),
+  );
+  assert.equal(calls.filter((x) => x.peer === 'helper').length, 1);
+  assert.equal(calls.filter((x) => x.peer === 'host' && x.hash !== f.card.manifest.infoHash).length, 3);
+  assert(reports.length > 0);
+  assert(reports.every((n, i) => i === 0 || n > reports[i - 1]));
+});
+
+test('unresponsive partial discards its current pieces before the complete holder retry', async t => {
+  const f=await setup(), receiver=createClipRoom(), e=engine({host:f.he});
+  t.after(()=>{receiver.clear();f.host.clear()});
+  const fetch=e.fetch.bind(e);let failedHash;
+  e.fetch=async(d,peers,signal,progress,lease)=>{
+    if(peers[0]==='helper'){failedHash=d.infoHash;assert(lease.put(0,f.he.cache.get(d.infoHash)));throw new PartialSupplierUnresponsive()}
+    if(d.infoHash===failedHash){assert.equal(lease.get(0),undefined);failedHash=undefined}
+    return fetch(d,peers,signal,progress,lease);
+  };
+  receiver.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:e,current:()=>true,peers:()=>['host','helper'],send:()=>true,canForward:()=>true,changed(){}});
+  receiver.receive('host',JSON.stringify(f.card));receiver.receive('host',JSON.stringify({type:'clip-have',clipIds:[f.card.clipId]}));
+  receiver.receive('helper',JSON.stringify({type:'clip-fragments',clipId:f.card.clipId,manifestSha256:f.card.manifest.sha256,indices:[0,1,2]}));
+  assert.deepEqual(await receiver.download(f.card.clipId,new AbortController().signal),f.inputs.map(x=>x.bytes));assert.equal(failedHash,undefined);
+});

@@ -2,3 +2,8 @@
 export class PeerFetchUnavailable extends Error {
     constructor(message: string) { super(message); this.name = 'PeerFetchUnavailable'; }
 }
+
+/** A speculative partial source failed its local cancellation handshake. */
+export class PartialSupplierUnresponsive extends PeerFetchUnavailable {
+ constructor(){super('Partial supplier did not acknowledge cancellation');this.name='PartialSupplierUnresponsive'}
+}

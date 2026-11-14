@@ -35,9 +35,7 @@ const built=await build({stdin:{contents:app,resolveDir:process.cwd()+'/src',sou
     b.onResolve({filter:/^\.\//},a=>stubs[a.path]?{path:a.path,namespace:'stub'}:undefined);
     b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}));
   }}]});
-const policyBuilt=await build({entryPoints:['src/forwarding-default.ts'],bundle:true,platform:'node',format:'esm',write:false});
 const dataUrl=result=>'data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].contents).toString('base64');
-const {defaultForwarding}=await import(dataUrl(policyBuilt));
 const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
 globalThis.setInterval=()=>0;globalThis.clearInterval=()=>{};
 
@@ -69,28 +67,10 @@ async function fixture({hints={},missing=false,missingDashboardOutput=false,befo
 }
 const phone={userAgent:'Mozilla/5.0 (Linux; Android 14; Pixel)'};
 
-test('phone, tablet, disguised iPad and strict Save-Data default to receive-only',()=>{
-  for(const hints of [phone,{userAgent:'Android Tablet'},{userAgent:'iPhone'},{userAgent:'iPad'},
-    {userAgent:'Generic Tablet'},{userAgent:'Generic Mobile'},{userAgent:'Kindle'},
-    {userAgent:'Mozilla/5.0 (Macintosh; Intel Mac OS X)',maxTouchPoints:5},
-    {userAgent:'desktop',connection:{saveData:true}}])assert.equal(defaultForwarding(hints),false);
-});
-test('desktop, absent and malformed hints preserve default forwarding',()=>{
-  for(const hints of [undefined,null,{}, {userAgent:'Macintosh',maxTouchPoints:1},
-    {userAgent:'Windows NT',connection:{saveData:'true'}},{userAgent:42},
-    {userAgent:'Android'.padEnd(1025,'x')},{userAgent:'Macintosh',maxTouchPoints:'5'}])assert.equal(defaultForwarding(hints),true);
-});
-test('throwing and proxy getters are contained independently',()=>{
-  const broken=new Proxy({},{get(){throw Error('blocked')}});
-  assert.equal(defaultForwarding(broken),true);
-  assert.equal(defaultForwarding({get userAgent(){throw Error('blocked')},connection:{saveData:true}}),false);
-  assert.equal(defaultForwarding({userAgent:'Android',get connection(){throw Error('blocked')}}),false);
-  assert.equal(defaultForwarding({userAgent:'desktop',connection:broken}),true);
-});
 test('phone default reaches Join and persists through Rejoin',async()=>{
-  const f=await fixture({hints:phone});assert.equal(f.checkbox.checked,false);
+  const f=await fixture({hints:phone});assert.equal(f.checkbox.checked,true);
   f.get('join').onclick();await tick();f.get('rejoin').onclick();await tick();
-  assert.deepEqual(f.calls,[false,false]);
+  assert.deepEqual(f.calls,[true,true]);
 });
 test('explicit opt-in and opt-out win before Join and survive Rejoin',async()=>{
   for(const [hints,choice] of [[phone,true],[{userAgent:'desktop'},false]]){
@@ -104,16 +84,16 @@ test('pre-load toggle back to original is still an explicit choice',async()=>{
   assert.equal(f.checkbox.checked,true);f.get('join').onclick();await tick();assert.deepEqual(f.calls,[true]);
 });
 test('missing control safely follows the selected policy',async()=>{
-  for(const [hints,expected] of [[phone,false],[{userAgent:'desktop'},true]]){
+  for(const [hints,expected] of [[phone,true],[{userAgent:'desktop'},true]]){
     const f=await fixture({hints,missing:true});f.get('join').onclick();await tick();f.get('rejoin').onclick();await tick();
     assert.deepEqual(f.calls,[expected,expected]);
   }
 });
-test('Join and Leave continue when optional dashboard output markup is absent',async()=>{const f=await fixture({hints:phone,missingDashboardOutput:true});assert(f.get('transfer-dashboard'));assert.equal(f.get('transfer-dashboard-values'),null);f.get('join').onclick();await tick();assert.deepEqual(f.calls,[false]);f.get('leave').onclick();await tick();assert.equal(f.get('invite-output').value,'');});
+test('Join and Leave continue when optional dashboard output markup is absent',async()=>{const f=await fixture({hints:phone,missingDashboardOutput:true});assert(f.get('transfer-dashboard'));assert.equal(f.get('transfer-dashboard-values'),null);f.get('join').onclick();await tick();assert.deepEqual(f.calls,[true]);f.get('leave').onclick();await tick();assert.equal(f.get('invite-output').value,'');});
 test('test API omitted choice follows UI while explicit booleans win',async()=>{
   const f=await fixture({hints:phone});const invite=f.get('invite-input').value;
   await f.api.join(invite);await f.api.join(invite,{forwarding:true});await f.api.join(invite,{forwarding:false});
-  assert.deepEqual(f.calls,[false,true,false]);
+  assert.deepEqual(f.calls,[true,true,false]);
 });
 test('cancelled Join leaves choice intact for a later attempt',async()=>{
   const f=await fixture({hints:phone,hold:true});f.checkbox.checked=true;f.get('join').onclick();await tick();
