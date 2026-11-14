@@ -14,6 +14,8 @@ export function createSelectedChatShare(options: {
   dialog.className = "selected-share";
   const title = document.createElement("h2");
   title.textContent = "Share your post";
+  title.id = "selected-chat-share-title";
+  dialog.setAttribute("aria-labelledby", title.id);
   const note = document.createElement("p");
   note.textContent =
     "Only your own post text is included. Add context so it makes sense outside this room; a shareable room link lets anyone who has it join.";
@@ -58,9 +60,9 @@ export function createSelectedChatShare(options: {
     fullCaption.textContent = "";
     fullCaption.hidden = true;
   });
-  async function payload(): Promise<string | undefined> {
+  async function payload(run: number): Promise<string | undefined> {
     const e = selected,
-      run = generation,
+      startedAt = Date.now(),
       id = options.roomId(),
       text = input.value.trim(),
       availability = e && options.availability?.(e);
@@ -76,33 +78,41 @@ export function createSelectedChatShare(options: {
         "Remove private links, invitation details or credentials before sharing.";
       return;
     }
+    const current = () => run === generation && selected === e &&
+      options.current(e) && availability === options.availability?.(e) &&
+      id === options.roomId() && text === input.value.trim() &&
+      Date.now() - startedAt <= 30000;
     let link: string;
     try { link = await options.link(id, e); }
-    catch { status.textContent = "Could not prepare a room link. Try again."; return; }
-    if (
-      run !== generation ||
-      selected !== e ||
-      !options.current(e) ||
-      availability !== options.availability?.(e) ||
-      id !== options.roomId() ||
-      text !== input.value.trim()
-    )
-      return;
+    catch { if (current()) status.textContent = "Could not prepare a room link. Try again."; return; }
+    if (!current()) return;
     return `${text}\n\nJoin our private watchalong: ${link}`;
+  }
+  function begin(): number {
+    prepared = "";
+    native.hidden = true;
+    fullCaption.textContent = "";
+    fullCaption.hidden = true;
+    status.textContent = "";
+    return ++generation;
   }
   copy.onclick = () => {
     void (async () => {
-      const text = await payload();
+      const run = begin();
+      const text = await payload(run);
       if (!text) return;
       fullCaption.textContent = text;
       fullCaption.hidden = false;
       const parsed = twitterText.parseTweet(text);
       fit.textContent = `X: ${parsed.weightedLength}/280 weighted characters${parsed.valid ? "" : " — edit to fit"}`;
+      const e = selected, room = options.roomId(), availability = e && options.availability?.(e), startedAt = Date.now();
+      const current = () => run === generation && !!e && selected === e && options.current(e) &&
+        room === options.roomId() && availability === options.availability?.(e) && Date.now() - startedAt <= 30000;
       try {
         await navigator.clipboard.writeText(text);
-        if (selected) status.textContent = "Caption copied.";
+        if (current()) status.textContent = "Caption copied.";
       } catch {
-        status.textContent = "Could not copy. Select and copy the full prepared caption.";
+        if (current()) status.textContent = "Could not copy. Select and copy the full prepared caption.";
       }
     })();
   };
@@ -119,7 +129,10 @@ export function createSelectedChatShare(options: {
   native.hidden = true;
   prepare.onclick = () => {
     void (async () => {
-      prepared = (await payload()) || "";
+      const run = begin();
+      const result = await payload(run);
+      if (run !== generation) return;
+      prepared = result || "";
       native.hidden = !prepared || typeof navigator.share !== "function";
       if (prepared) {
         fullCaption.textContent = prepared;
@@ -135,6 +148,8 @@ export function createSelectedChatShare(options: {
     })();
   };
   input.addEventListener("input", () => {
+    generation++;
+    status.textContent = "";
     fullCaption.textContent = "";
     fullCaption.hidden = true;
     prepared = "";
@@ -153,24 +168,26 @@ export function createSelectedChatShare(options: {
       status.textContent = "Prepare the share again.";
       return;
     }
-    const text = prepared;
+    const text = prepared, run = ++generation, room = preparedRoom, availability = preparedAvailability;
+    const current = () => run === generation && selected === e && options.current(e) &&
+      options.roomId() === room && options.availability?.(e) === availability;
     prepared = "";
     native.hidden = true;
     try {
       void navigator
         .share({ text })
         .then(() => {
-          if (selected === e) status.textContent = "Handed to share app.";
+          if (current()) status.textContent = "Handed to share app.";
         })
         .catch((err) => {
-          if (selected === e)
+          if (current())
             status.textContent =
               err?.name === "AbortError"
                 ? "Share cancelled. Your draft is kept."
                 : "Could not open the share app.";
         });
     } catch {
-      status.textContent = "Sharing is unavailable on this device.";
+      if (current()) status.textContent = "Sharing is unavailable on this device.";
     }
   };
   return {
