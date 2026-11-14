@@ -19,12 +19,12 @@ After the release tests are complete, create a fresh private directory and choos
 
 ```sh
 PILOT_RECOGNITION_NATIVE=1 \
-PILOT_BROWSER='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' \
-PILOT_VERSION='156.0.8078.82' \
+PILOT_BROWSER='/Users/errolelliott/IdeaProjects/same-end-mark-2/apps/family-pilot/.local/chrome-for-testing/156.0.8078.73/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing' \
+PILOT_VERSION='156.0.8078.73' \
 PILOT_FFMPEG='/opt/homebrew/bin/ffmpeg' \
 PILOT_FFPROBE='/opt/homebrew/bin/ffprobe' \
 PILOT_REPORT='/absolute/private-0700-directory/recognition-native.json' \
 node checks/social-feed-browser.mjs
 ```
 
-The browser version shown was read from the installed app bundle during preparation; verify it still matches the executable before a later run. Save and protect the report plus `.captured.mp4`, `.post.png`, `.share-preview.png` and resource evidence together. The source fixture remains at `checks/fixtures/fictional-football-72s.wav`; its expected hash and scenario description are in `checks/fixtures/fictional-football-README.md`. No qualification browser was launched during preparation.
+The qualification uses the pinned Chrome for Testing binary. Verify its version before the run. Save and protect the report plus `.captured.mp4`, `.post.png`, `.share-preview.png` and resource evidence together. The source fixture remains at `checks/fixtures/fictional-football-72s.wav`; its expected hash and scenario description are in `checks/fixtures/fictional-football-README.md`. No qualification browser was launched during preparation.
