@@ -36,6 +36,7 @@
     "bencode": "4.0.1",
     "bittorrent-protocol": "5.0.9",
     "canonicalize": "2.1.0",
+    "core-js-typed-arrays": "npm:core-js@3.51.0",
     "events": "3.3.0",
     "mediabunny": "1.65.0",
     "twitter-text": "3.1.0",
