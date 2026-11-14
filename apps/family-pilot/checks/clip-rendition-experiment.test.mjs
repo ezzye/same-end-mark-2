@@ -104,7 +104,7 @@ test('worker entry distinguishes uncertain initialization failure from a settled
  const stub=`
   export class BlobSource {constructor() {}}
   const video={async getCodec(){if(globalThis.simulate==='codec-pending'){globalThis.codecStarted=true;await globalThis.releaseCodec}return 'avc'},async getCodecParameterString(){return 'avc1.42E01E'},async getDisplayWidth(){return 320},async getDisplayHeight(){return 180},async getFirstTimestamp(){return 0},async computeDuration(){return 1}};
-  export class Input {constructor(){const index=++globalThis.openInputs;this.video={...video,getFirstTimestamp:async()=>globalThis.simulate==='video-shift'&&index===3?.2:0}} async getVideoTracks(){return [this.video]} async getAudioTracks(){return []} async getTracks(){return [video]} async computeDuration(){return 1} dispose(){}}
+  export class Input {constructor(){const index=++globalThis.openInputs;this.video={...video,getFirstTimestamp:async()=>globalThis.simulate==='video-shift'&&index===3?.2:0}} async getVideoTracks(){return [this.video]} async getAudioTracks(){return []} async getTracks(){return [this.video]} async getFirstTimestamp(){return this.video.getFirstTimestamp()} async computeDuration(){return 1} dispose(){}}
   export class Mp4OutputFormat {constructor(options){this.options=options}}
   export class AppendOnlyStreamTarget {constructor(){}}
   export class Output {constructor(options){globalThis.outputCalls=(globalThis.outputCalls||0)+1;this.state='pending';this.format=options.format} async cancel(){this.state='canceled';if(globalThis.simulate==='cancel-pending')await globalThis.releaseOutput;if(globalThis.simulate==='cancel-fail')throw Error('release failed')}}
