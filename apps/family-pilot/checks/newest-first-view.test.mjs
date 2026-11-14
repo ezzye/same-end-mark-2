@@ -33,6 +33,15 @@ function fixture({nested=false,wrapReserve=false,persistentComposer}={}){
 const message=id=>({key:'text:'+id,type:'text',value:{id,name:'Fan',text:'Message '+id,role:'viewer',own:false,recipients:[],queued:[],accepted:[]}});
 const clip={key:'clip:one',type:'clip',value:{clipId:'one',caption:'Shared clip',durationMs:10000,totalBytes:1024,issuedAtMs:1000}};
 
+test('room controls start collapsed on a phone and resizing never closes edited settings',()=>{
+ const f=fixture(),controls=new f.Element('details');controls.id='room-controls';controls.open=true;f.panel.append(controls);
+ let change;f.doc.defaultView.matchMedia=()=>({matches:false,addEventListener(_type,listener){change=listener}});
+ createTimelineView(f.timeline,new f.Element(),new f.Element('button'),()=>({local:true,available:1,busy:false}),()=>{});
+ assert.equal(controls.open,false);
+ controls.open=true;change({matches:false});assert.equal(controls.open,true);
+ controls.open=false;change({matches:true});assert.equal(controls.open,true);
+});
+
 test('social audio selection replaces the outer Play with the selected player controls',()=>{
  const f=fixture(),sound={local:true,available:1,busy:false,selected:false};
  const api=createTimelineView(f.timeline,new f.Element(),f.latest,()=>({local:false,available:0,busy:false}),()=>{},undefined,()=>false,undefined,undefined,undefined,undefined,undefined,{audioState:()=>sound,playAudio(){}});
