@@ -22,7 +22,7 @@ export function assertPreserved(before,after,id,draft){
 export async function runAvailableDuringRepair(ctx){
  const {host,longInputObjects,longAudioBytes,actualPost,asset,wait,hash,inspectPlayingBlob,pause,resume,result}=ctx;
  const text='Generated sound post: this audio remains available while another post waits.',draft='Draft stays while the missing post is repaired.';
- let second,secondAudio,before,afterSound;
+ let second,secondAudio,before,afterSound,beforeSwitch;
  const progress=(step,state={})=>{result.evidence.availableStage=step;const entries=result.evidence.availableProgress??=[];if(entries.length>=24)throw Error('available progress evidence limit');entries.push({step,...state})};
  const scenario={
   async beforeRecovery(viewer){
@@ -46,8 +46,27 @@ export async function runAvailableDuringRepair(ctx){
   async afterRepair(viewer,missing,final){
    progress('confirm-preserved-after-repair');const media=final.media.find(x=>x.id==='clip-audio-player'),after={...media,draft:final.draft,calls:final.observer.calls.length,src:await viewer.locator('#clip-audio-player').evaluate(e=>e.currentSrc||e.src),maxAudible:final.observer.maxAudible,audible:final.media.filter(x=>!x.paused&&!x.muted&&!x.ended).length};assertPreserved(before,after,second.clipId,draft);assert(after.time>before.repairTime+.15,'sound must advance after repair starts');const monitor=await viewer.evaluate(()=>{const m=window.__r125PlaybackMonitor;clearInterval(m.timer);return {samples:m.samples,events:m.events,overflow:m.overflow}});assert(!monitor.overflow&&monitor.samples.length>=3&&monitor.events.length===0,'sound interruption or missing sample evidence');for(let i=0;i<monitor.samples.length;i++){const x=monitor.samples[i];assert(!x.paused&&!x.muted&&x.same&&x.audible===1,'selected sound lost sole audible ownership');if(i){const prev=monitor.samples[i-1],dt=x.at-prev.at;assert(dt>0&&dt<=900&&Math.abs((x.time-prev.time)-dt/1000)<.5,'sound clock stalled during return or repair')}}const proof=await viewer.evaluate(card=>window.__socialDiskProof(card),missing),wire=await host.evaluate(()=>window.__r125HostWire.snapshot());assert.deepEqual(wire.errors,[]);const hashes=new Set(proof.hashes);assert(wire.events.slice(before.repairWireOffset).some(e=>e.type==='piece'&&e.direction==='outgoing'&&e.length>0&&hashes.has(e.hash)),'a matching missing-video piece must be sent while the selected sound is playing');result.evidence.availablePost.repairMonitoring={samples:monitor.samples.length,events:monitor.events.length,matchingPeerPiece:true};assert.equal(final.posts.filter(x=>x.id===missing.clipId).length,1);assert.equal(final.posts.filter(x=>x.id===second.clipId).length,1);afterSound=after;result.evidence.availablePost.repairPlayback={before:before.time,after:after.time,draftPreserved:true,samePlayerSource:true,soleAudible:true};result.checks.otherPostAndDraftSurviveRepair=true;
   },
+  async beforeAPlay(viewer){
+   const state=await observation(viewer),audio=state.media.find(x=>x.id==='clip-audio-player');
+   beforeSwitch={...audio,calls:state.observer.calls.length,draft:state.draft};
+   assert(!audio.paused&&!audio.muted&&audio.post===second.clipId&&audio.time>=afterSound.time,'B must still be sounding immediately before the deliberate switch');
+   assert.equal(state.draft,draft);
+  },
   async afterAPlay(viewer){
-   progress('switch-to-repaired-video');const read=async()=>{const state=await observation(viewer),a=state.media.find(x=>x.id==='clip-audio-player');return {...a,src:await viewer.locator('#clip-audio-player').evaluate(e=>e.currentSrc||e.src),draft:state.draft}};const first=await read();assert(first.paused&&first.src===afterSound.src&&first.time>=afterSound.time-.15&&first.time<=afterSound.time+2&&first.draft===draft,'switch must pause and retain the prior audio source, position and draft');await viewer.waitForTimeout(700);const later=await read();assert(later.paused&&later.src===first.src&&Math.abs(later.time-first.time)<.15,'old audio must remain paused and stationary');result.checks.repairedPlayPausesPriorAudio=true;
+   progress('switch-to-repaired-video');const switched=await observation(viewer),audio=switched.media.find(x=>x.id==='clip-audio-player'),video=switched.media.find(x=>x.id==='clip-player');
+   assert(audio.paused&&video&&!video.paused&&switched.draft===draft,'deliberate A play must pause B and preserve the draft');
+   assert.equal(switched.observer.calls.length,beforeSwitch.calls+1,'only the deliberate A play may start media');
+   await viewer.evaluate(()=>{window.__r125ReturnPlaying=[];document.querySelector('#clip-audio-player').addEventListener('playing',function(){window.__r125ReturnPlaying.push(this.currentTime)},{once:true})});
+   progress('explicit-return-to-saved-audio',{beforeSwitchTime:beforeSwitch.time});
+   const resumed=await playPost(viewer,second.clipId,'audio'),firstTimes=await viewer.evaluate(()=>window.__r125ReturnPlaying),first=firstTimes[0],after=resumed.after,returned=after.media.find(x=>x.id==='clip-audio-player'),stoppedVideo=after.media.find(x=>x.id==='clip-player');
+   result.evidence.availablePost.returnToAudio={beforeSwitchTime:beforeSwitch.time,firstPlayingTime:first??null,afterTime:returned?.time??null,videoPaused:stoppedVideo?.paused??null,draftPreserved:after.draft===draft};
+   assert(Number.isFinite(first)&&first>=beforeSwitch.time-.3&&first<=beforeSwitch.time+3,'explicit B play must restore the saved listening position');
+   assert(stoppedVideo?.paused&&returned&&!returned.paused&&!returned.muted&&returned.post===second.clipId,'returning to B must pause A and make B the audible owner');
+   assert.equal(after.media.filter(x=>!x.paused&&!x.muted&&!x.ended).length,1,'exactly one player may sound');
+   assert.equal(after.draft,draft);assert.equal(after.observer.calls.length,switched.observer.calls.length+1,'return to B must have exactly one explicit native play');
+   const blob=await inspectPlayingBlob(viewer,'audio');assert.equal(blob.sha256,hash(longAudioBytes));assert.equal(blob.audioCount,1);assert.equal(blob.videoCount,0);assert.match(blob.audioCodec,/^mp4a\.40\.2/);assert(decodedAudioEvidence(resumed.before,resumed.after,'clip-audio-player').qualified);
+   result.checks.repairedPlayPausesPriorAudio=true;result.checks.explicitReturnRestoresAudioPosition=true;
+
   }
  };
  return runSocialFeedRecovery({...ctx,scenario});

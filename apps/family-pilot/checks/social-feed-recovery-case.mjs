@@ -139,6 +139,7 @@ export async function runSocialFeedRecovery(ctx) {
  assert.equal(final.observer.calls.length,callsBeforeReturn,'repair must remain silent');
  if(scenario?.afterRepair)await scenario.afterRepair(viewer,card,final);
  step('explicit-play-recovered-post');
+ if(scenario?.beforeAPlay)await scenario.beforeAPlay(viewer,card);
  const playback = await playPost(viewer, card.clipId, 'video');
  const decode = decodedAudioEvidence(playback.before, playback.after, 'clip-player');
  assert(decode.qualified, 'recovered video must show native AAC decoded-byte progress');
