@@ -101,6 +101,7 @@ export async function runSelectedSpeechExport({
         " · Speech recognition from sampled clip audio; may be wrong",
     ),
   );
+  const preparedAt = Date.now();
   const links = preparedCaption.match(/https?:\/\/\S+/gu) || [];
   assert.equal(links.length, 1);
   const link = new URL(links[0]),
@@ -110,7 +111,7 @@ export async function runSelectedSpeechExport({
   assert.equal(link.search, "");
   assert.deepEqual([...params.keys()].sort(), ["post", "room", "share"]);
   assert.equal(params.get("room"), parent.payload.roomId);
-  assert.equal(params.get("post"), "clip:" + parent.payload.clipId);
+  assert.equal(params.get("post"), `clip2:${parent.payload.clipId}:${parent.payload.sourceKey}:${parent.payload.manifest.sha256}`);
   assert.match(params.get("share"), /^[A-Za-z0-9_-]{43}$/);
   assert(preparedCaption.includes("Join our private watchalong: " + links[0]));
   setStage("download-audio");
@@ -191,4 +192,5 @@ export async function runSelectedSpeechExport({
     externalPost: false,
   };
   checks.realDownloadAndDeniedClipboardFallback = true;
+  return { link: links[0], preparedAt };
 }

@@ -451,3 +451,10 @@ The host must be able to disable shared-link admission and explicitly enable new
 The [direct room link qualification](../verification/direct-room-links-20261113.md) provides scoped local evidence for this correction, including a fixed preparation/playback distinction. It does not close any full SF group or establish production/device acceptance.
 
 The later [integrated supporter-feed results](../verification/supporter-integration-results-20261113.md) add current-build local evidence for additional-source pictures/audio, two-publisher video and departure, member-post page reload and actual DeepSeek failure recovery. The separate Editor still failed the delivered stream for content quality. All SF groups remain open; portable newcomer history, broader recovery, content quality, intended devices/networks, listening and owner acceptance remain required.
+
+
+### Source-bound selected clips, 14 November 2026
+
+A newly shared clip reference includes the clip identifier, publisher public key and signed manifest digest. The receiver uses this reference when selecting the post, including its audio and picture representations. Membership, the right to publish, and permission to export an excerpt continue to use their existing separate checks.
+
+Older clip-only references remain readable. If the local catalogue observes two owners claiming the same clip identifier, it withholds both until the ambiguity clears and the identifier leaves a bounded history of 256 recent conflicts. An old link opened by a fresh client carries no proof of which author originally shared it. Tabs running a previous client can reject the new reference format. Opening the current build in a fresh tab resolves that version mismatch.

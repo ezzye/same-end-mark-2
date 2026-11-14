@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';
-import {fixture,Element,tick,defer} from './clip-app-fixture.mjs';
+import {fixture,Element,tick,defer,bindFixtureAudioParents} from './clip-app-fixture.mjs';
 function readyAudio(f){const audio=f.elements('clip-audio-player');assert(audio.src,'complete selected audio source required');audio.currentSrc=audio.src;audio.readyState=3;audio.error=null;audio.dispatchEvent(new Event('canplay'));}
 function readyVideo(f){const video=f.elements('clip-player');assert(video.src,'complete selected video source required');video.currentSrc=video.src;video.readyState=3;video.duration=video.duration||30;video.error=null;video.dispatchEvent(new Event('canplay'));}
 test('app startup and room leave preserve validated policy without renewing spent allowance',async()=>{
@@ -207,16 +207,17 @@ test('no audio, unsupported devices, opt-out and non-host never start model prep
 test('automatic audio preparation never selects or plays the post',async()=>{
  const f=await fixture({defaults:true}),state=globalThis.__clip,audio=f.elements('clip-audio-player');f.api.setRole('viewer');f.api.connect();f.api.authenticatePlayback();
  const clip={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:4*1024*1024,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}},asset={clipId:'id',durationMs:30000,signature:'sig',issuedAtMs:Date.now(),expiresAtMs:clip.expiresAtMs,audioDescriptor:{lengthBytes:3}};
- f.room.list=()=>[clip];f.room.available=()=>1;state.assets.list=()=>[asset];state.assets.available=()=>1;let fetches=0,plays=0;state.assets.download=async()=>{fetches++;return Uint8Array.of(1,2,3)};audio.play=()=>{plays++;return Promise.resolve()};
+ f.room.list=()=>[clip];f.room.available=()=>1;bindFixtureAudioParents(f);state.assets.list=()=>[asset];state.assets.available=()=>1;let fetches=0,plays=0;state.assets.download=async()=>{fetches++;return Uint8Array.of(1,2,3)};audio.play=()=>{plays++;return Promise.resolve()};
  f.elements('watch-start').onclick();f.api.renderClips();for(let i=0;i<5;i++)await tick();assert(fetches>0);assert.equal(plays,0);assert.equal(f.api.audioPlayer.selection,undefined);assert.notEqual(f.api.programme().owner,'audio');
 });
 
 test('app forwards picture local-only and explicit audio and video requests',async()=>{
  const f=await fixture({defaults:true}),state=globalThis.__clip;f.api.connect();f.api.authenticatePlayback();let pictureLocal,audioLocal,videoLocal;
  state.stills.download=async(_id,_signal,local)=>{pictureLocal=local;return Uint8Array.of(1)};
+ f.room.list=()=>[{clipId:'id',sourceKey:'fixture-source',manifest:{sha256:'fixture-manifest'}}];
  await state.pictureContext.download('id',new AbortController().signal,true);assert.equal(pictureLocal,true);
  const card={clipId:'id',durationMs:30000,signature:'sig',expiresAtMs:Date.now()+60000,issuedAtMs:Date.now(),audioDescriptor:{lengthBytes:3}};
- state.assets.list=()=>[card];state.assets.has=()=>true;state.assets.download=async(_id,_signal,local)=>{audioLocal=local;return Uint8Array.of(1,2,3)};
+ bindFixtureAudioParents(f);state.assets.list=()=>[card];state.assets.has=()=>true;state.assets.download=async(_id,_signal,local)=>{audioLocal=local;return Uint8Array.of(1,2,3)};
  // Explicit audio selection permits peer retrieval through the shared source adapter.
  globalThis.__clip.playAudio('id');await tick();assert.equal(audioLocal,false);f.api.audioPlayer.stop();
  const clip={clipId:'video',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};f.room.list=()=>[clip];f.room.has=()=>true;f.room.download=async(_id,_signal,_progress,local)=>{videoLocal=local;return [Uint8Array.of(1)]};
@@ -233,7 +234,7 @@ test('preparation failure then Leave cancels retry; late source work stays cance
 test('manual video ownership and its user pause prevent automatic audio interruption',async()=>{
  const f=await fixture({defaults:true}),state=globalThis.__clip;f.api.connect();f.api.authenticatePlayback();
  const clip={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};f.room.list=()=>[clip];f.room.available=()=>1;f.room.download=async()=>[Uint8Array.of(1)];
- state.assets.list=()=>[{clipId:'id',durationMs:30000,signature:'s',issuedAtMs:Date.now(),expiresAtMs:clip.expiresAtMs,audioDescriptor:{lengthBytes:3}}];state.assets.available=()=>1;let calls=0;state.assets.download=async()=>{calls++;return Uint8Array.of(1,2,3)};
+ bindFixtureAudioParents(f);state.assets.list=()=>[{clipId:'id',durationMs:30000,signature:'s',issuedAtMs:Date.now(),expiresAtMs:clip.expiresAtMs,audioDescriptor:{lengthBytes:3}}];state.assets.available=()=>1;let calls=0;state.assets.download=async()=>{calls++;return Uint8Array.of(1,2,3)};
  f.api.request('id','play');await tick();readyVideo(f);await tick();const owner=f.api.programme().selection?.token;f.api.adaptStreamMedia();assert.equal(f.api.programme().selection?.token,owner);
  const video=f.elements('clip-player');video.pause();video.dispatchEvent(new Event('pause'));assert(f.api.userPaused());f.api.adaptStreamMedia();await tick();assert.equal(f.api.programme().selection?.token,owner);assert(f.api.userPaused());
 });
@@ -247,7 +248,7 @@ test('model readiness for source B cannot enqueue an earlier source A clip',asyn
 });
 
 test('paused audio selection does not prevent video preparation or resume itself',async()=>{
- const f=await fixture({defaults:true}),state=globalThis.__clip,audio=f.elements('clip-audio-player');f.api.connect();f.api.authenticatePlayback();let plays=0;audio.play=()=>{plays++;audio.paused=false;return Promise.resolve()};const expiry=Date.now()+60000,asset={clipId:'audio',durationMs:30000,signature:'a',issuedAtMs:Date.now(),expiresAtMs:expiry,audioDescriptor:{lengthBytes:3}};state.assets.list=()=>[asset];state.assets.has=()=>true;state.assets.download=async()=>Uint8Array.of(1,2,3);let cards=[],fetches=0;f.room.list=()=>cards;f.room.available=()=>1;f.room.download=async()=>{fetches++;return [Uint8Array.of(1)]};f.elements('watch-start').onclick();globalThis.__clip.playAudio('audio');await tick();readyAudio(f);await tick();assert(f.api.audioPlayer.ownsPlayback);f.elements('watch-stop').onclick();const before=plays;assert.equal(f.api.programme().intent,'paused');cards=[{clipId:'video',durationMs:30000,issuedAtMs:Date.now(),expiresAtMs:expiry,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}}];f.api.renderClips();await tick();await tick();assert.equal(fetches,1);assert.equal(plays,before);assert.equal(f.api.programme().intent,'paused');
+ const f=await fixture({defaults:true}),state=globalThis.__clip,audio=f.elements('clip-audio-player');f.api.connect();f.api.authenticatePlayback();let plays=0;audio.play=()=>{plays++;audio.paused=false;return Promise.resolve()};const expiry=Date.now()+60000,asset={clipId:'audio',durationMs:30000,signature:'a',issuedAtMs:Date.now(),expiresAtMs:expiry,audioDescriptor:{lengthBytes:3}};bindFixtureAudioParents(f);state.assets.list=()=>[asset];state.assets.has=()=>true;state.assets.download=async()=>Uint8Array.of(1,2,3);let cards=[],fetches=0;f.room.list=()=>cards;f.room.available=()=>1;f.room.download=async()=>{fetches++;return [Uint8Array.of(1)]};f.elements('watch-start').onclick();globalThis.__clip.playAudio('audio');await tick();readyAudio(f);await tick();assert(f.api.audioPlayer.ownsPlayback);f.elements('watch-stop').onclick();const before=plays;assert.equal(f.api.programme().intent,'paused');cards=[{clipId:'video',durationMs:30000,issuedAtMs:Date.now(),expiresAtMs:expiry,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}}];f.api.renderClips();await tick();await tick();assert.equal(fetches,1);assert.equal(plays,before);assert.equal(f.api.programme().intent,'paused');
 });
 
 test('transcriber generation changes clear pending adjacent score speech',async()=>{
@@ -302,7 +303,7 @@ test('Retry does not restart preparation, starting or active recognizer, but wor
 for(const control of ['watch-start','audio-resume','stream-audio-jump'])test(`${control} explicitly rearms director for the next automatic audio end`,async()=>{
  const f=await fixture({defaults:true});f.api.connect();f.api.authenticatePlayback();
  const now=Date.now(),asset={clipId:'audio',durationMs:30000,signature:'sig',issuedAtMs:now,expiresAtMs:now+60000,audioDescriptor:{lengthBytes:3}};
- f.api.assets.list=()=>[asset];f.api.assets.available=()=>1;f.api.assets.download=async()=>Uint8Array.of(1,2,3);
+ bindFixtureAudioParents(f);f.api.assets.list=()=>[asset];f.api.assets.available=()=>1;f.api.assets.download=async()=>Uint8Array.of(1,2,3);
  const target=new Element();f.api.timelineView.directorCandidates=()=>[{key:'chat',kind:'chat',words:3,readable:true,version:'1'}];f.api.timelineView.directorTarget=()=>target;
  target.getBoundingClientRect=()=>({top:0,bottom:100,left:0,right:100,width:100,height:100});
  window.innerWidth=390;window.innerHeight=844;window.getComputedStyle=()=>({overflowY:'visible'});document.defaultView=window;f.elements('room-timeline').ownerDocument=document;f.elements('room-timeline').closest=()=>null;f.elements('room-timeline').closest=()=>null;
@@ -325,7 +326,7 @@ test('actual app director refuses local coverage when neither side can fit its t
 test('ordinary audio play, sound toggle and source change do not clear reader veto',async()=>{
  const f=await fixture({defaults:true});f.api.connect();f.api.authenticatePlayback();
  const now=Date.now(),asset={clipId:'audio',durationMs:30000,signature:'sig',issuedAtMs:now,expiresAtMs:now+60000,audioDescriptor:{lengthBytes:3}};
- f.api.assets.list=()=>[asset];f.api.assets.available=()=>1;f.api.assets.download=async()=>Uint8Array.of(1,2,3);
+ bindFixtureAudioParents(f);f.api.assets.list=()=>[asset];f.api.assets.available=()=>1;f.api.assets.download=async()=>Uint8Array.of(1,2,3);
  const target=new Element();f.api.timelineView.directorCandidates=()=>[{key:'chat',kind:'chat',words:3,readable:true,version:'1'}];f.api.timelineView.directorTarget=()=>target;
  window.innerHeight=844;window.getComputedStyle=()=>({overflowY:'visible'});document.defaultView=window;f.elements('room-timeline').ownerDocument=document;f.elements('room-timeline').closest=()=>null;f.elements('room-timeline').closest=()=>null;
  // Automatic excerpts are eligible only after the stream has been started.
@@ -373,11 +374,11 @@ test('seeking while paused does not start or unmute video',async()=>{
 });
 
 test('seeking explicitly selected audio retains its token and does not start video',async()=>{
- const f=await fixture(),state=globalThis.__clip,audio=f.elements('clip-audio-player');f.api.connect();f.api.authenticatePlayback();audio.duration=30;audio.currentTime=0;audio.seekable={length:1,start:()=>0,end:()=>30};const asset={clipId:'sound',durationMs:30000,signature:'a',issuedAtMs:Date.now(),expiresAtMs:Date.now()+60000,audioDescriptor:{lengthBytes:3}};state.assets.list=()=>[asset];state.assets.has=()=>true;state.assets.download=async()=>Uint8Array.of(1,2,3);globalThis.__clip.playAudio('sound');await tick();readyAudio(f);await tick();const token=f.api.programme().selection.token;const slider=f.elements('audio-seek');slider.dispatchEvent(new Event('pointerdown'));slider.value='8';slider.dispatchEvent(new Event('input'));assert.equal(audio.currentTime,8);assert.equal(f.api.programme().selection.token,token);assert.equal(f.api.audioPlayer.origin,'manual');assert.equal(f.elements('clip-player').paused,true);
+ const f=await fixture(),state=globalThis.__clip,audio=f.elements('clip-audio-player');f.api.connect();f.api.authenticatePlayback();audio.duration=30;audio.currentTime=0;audio.seekable={length:1,start:()=>0,end:()=>30};const asset={clipId:'sound',durationMs:30000,signature:'a',issuedAtMs:Date.now(),expiresAtMs:Date.now()+60000,audioDescriptor:{lengthBytes:3}};bindFixtureAudioParents(f);state.assets.list=()=>[asset];state.assets.has=()=>true;state.assets.download=async()=>Uint8Array.of(1,2,3);globalThis.__clip.playAudio('sound');await tick();readyAudio(f);await tick();const token=f.api.programme().selection.token;const slider=f.elements('audio-seek');slider.dispatchEvent(new Event('pointerdown'));slider.value='8';slider.dispatchEvent(new Event('input'));assert.equal(audio.currentTime,8);assert.equal(f.api.programme().selection.token,token);assert.equal(f.api.audioPlayer.origin,'manual');assert.equal(f.elements('clip-player').paused,true);
 });
 
 test('stopping manually selected audio never starts a different post',async()=>{
- const f=await fixture(),state=globalThis.__clip,audio=f.elements('clip-audio-player');f.api.connect();f.api.authenticatePlayback();const asset={clipId:'sound',durationMs:30000,signature:'a',issuedAtMs:Date.now(),expiresAtMs:Date.now()+60000,audioDescriptor:{lengthBytes:3}};state.assets.list=()=>[asset];state.assets.has=()=>true;state.assets.download=async()=>Uint8Array.of(1,2,3);globalThis.__clip.playAudio('sound');await tick();readyAudio(f);await tick();assert.equal(f.api.audioPlayer.origin,'manual');f.elements('audio-stop').onclick();await tick();assert.equal(audio.paused,true);assert.equal(f.elements('clip-player').paused,true);assert.notEqual(f.api.programme().owner,'video');
+ const f=await fixture(),state=globalThis.__clip,audio=f.elements('clip-audio-player');f.api.connect();f.api.authenticatePlayback();const asset={clipId:'sound',durationMs:30000,signature:'a',issuedAtMs:Date.now(),expiresAtMs:Date.now()+60000,audioDescriptor:{lengthBytes:3}};bindFixtureAudioParents(f);state.assets.list=()=>[asset];state.assets.has=()=>true;state.assets.download=async()=>Uint8Array.of(1,2,3);globalThis.__clip.playAudio('sound');await tick();readyAudio(f);await tick();assert.equal(f.api.audioPlayer.origin,'manual');f.elements('audio-stop').onclick();await tick();assert.equal(audio.paused,true);assert.equal(f.elements('clip-player').paused,true);assert.notEqual(f.api.programme().owner,'video');
 });
 
 test('sound aliases share the mute preference without starting playback',async()=>{
@@ -385,7 +386,7 @@ test('sound aliases share the mute preference without starting playback',async()
 });
 
 test('sound aliases do not resume explicitly paused audio',async()=>{
- const f=await fixture(),state=globalThis.__clip,audio=f.elements('clip-audio-player');f.api.connect();f.api.authenticatePlayback();const asset={clipId:'sound',durationMs:30000,signature:'a',issuedAtMs:Date.now(),expiresAtMs:Date.now()+60000,audioDescriptor:{lengthBytes:3}};state.assets.list=()=>[asset];state.assets.has=()=>true;state.assets.download=async()=>Uint8Array.of(1,2,3);let plays=0;audio.play=()=>{plays++;audio.paused=false;return Promise.resolve()};globalThis.__clip.playAudio('sound');await tick();readyAudio(f);await tick();audio.currentTime=8;f.elements('watch-stop').onclick();const before=plays,source=audio.src;f.elements('audio-sound').onclick();f.elements('stream-sound').onclick();assert.equal(f.api.programme().intent,'paused');assert.equal(audio.paused,true);assert.equal(audio.currentTime,8);assert.equal(audio.src,source);assert.equal(plays,before);
+ const f=await fixture(),state=globalThis.__clip,audio=f.elements('clip-audio-player');f.api.connect();f.api.authenticatePlayback();const asset={clipId:'sound',durationMs:30000,signature:'a',issuedAtMs:Date.now(),expiresAtMs:Date.now()+60000,audioDescriptor:{lengthBytes:3}};bindFixtureAudioParents(f);state.assets.list=()=>[asset];state.assets.has=()=>true;state.assets.download=async()=>Uint8Array.of(1,2,3);let plays=0;audio.play=()=>{plays++;audio.paused=false;return Promise.resolve()};globalThis.__clip.playAudio('sound');await tick();readyAudio(f);await tick();audio.currentTime=8;f.elements('watch-stop').onclick();const before=plays,source=audio.src;f.elements('audio-sound').onclick();f.elements('stream-sound').onclick();assert.equal(f.api.programme().intent,'paused');assert.equal(audio.paused,true);assert.equal(audio.currentTime,8);assert.equal(audio.src,source);assert.equal(plays,before);
 });
 
 test('failed playback reports unavailable rather than finished',async()=>{
@@ -435,7 +436,7 @@ test('legacy recovery request does not start source audio',async()=>{
 test('Back retries a missing fatal player even when stalled display masks its error',()=>{const fPromise=fixture();return fPromise.then(f=>{f.api.connect();f.api.authenticatePlayback();let joins=0,plays=0;const state={epochId:'epoch',positionExpired:false,joiningLatest:false,sourceState:'running',state:'waiting',failureClass:'unrecoverable',retryAttempts:3,retryExhausted:true,recordingId:null,receivedEdgeMs:null,stalled:true,bufferSeconds:0,native:undefined};f.api.setLiveAudioHarness({status:()=>state,rejoin(){joins++;return true},pause(){},play(){plays++;return Promise.resolve()},close(){}},{currentHead:()=>({}),close(){}});f.elements('programme-back-live').onclick();assert.equal(joins,1);assert.equal(plays,0)})});
 
 test('source recovery cannot replace a manually selected audio post',async()=>{
- const f=await fixture(),state=globalThis.__clip;f.api.connect();f.api.authenticatePlayback();const expiresAtMs=Date.now()+60000,asset={clipId:'sound',durationMs:30000,signature:'a',issuedAtMs:Date.now(),expiresAtMs,audioDescriptor:{lengthBytes:3}};state.assets.list=()=>[asset];state.assets.has=()=>true;state.assets.download=async()=>Uint8Array.of(1,2,3);let live={epochId:'a',sourceState:'running',state:'waiting',recordingId:null,bufferSeconds:0,native:undefined};f.api.setLiveAudioHarness({status:()=>live,pause(){},play(){throw Error('unexpected source playback')},close(){}},{currentHead:()=>({}),close(){}});
+ const f=await fixture(),state=globalThis.__clip;f.api.connect();f.api.authenticatePlayback();const expiresAtMs=Date.now()+60000,asset={clipId:'sound',durationMs:30000,signature:'a',issuedAtMs:Date.now(),expiresAtMs,audioDescriptor:{lengthBytes:3}};bindFixtureAudioParents(f);state.assets.list=()=>[asset];state.assets.has=()=>true;state.assets.download=async()=>Uint8Array.of(1,2,3);let live={epochId:'a',sourceState:'running',state:'waiting',recordingId:null,bufferSeconds:0,native:undefined};f.api.setLiveAudioHarness({status:()=>live,pause(){},play(){throw Error('unexpected source playback')},close(){}},{currentHead:()=>({}),close(){}});
  globalThis.__clip.playAudio('sound');await tick();readyAudio(f);await tick();const token=f.api.programme().selection.token;live={...live,state:'ready',recordingId:'a',bufferSeconds:3,startReady:true,native:{state:'ready',buffered:[[0,3]]}};f.api.syncProgrammeLive();await tick();assert.equal(f.api.programme().selection.token,token);assert.equal(f.api.audioPlayer.origin,'manual');
 });
 

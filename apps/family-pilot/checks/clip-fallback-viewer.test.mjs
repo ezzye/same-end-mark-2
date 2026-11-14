@@ -26,3 +26,13 @@ test('a child that cannot reserve memory is not admitted or charged',async()=>{
  const h=setup(1,policy,{canResume:()=>true,canResumeAsset:()=>true,representationCurrent:()=>true,fallbackChild:()=>child,canStageAsset:()=>false});
  try{h.download=(id,_s,p)=>{h.calls.push(id);progress=p;return first.promise};h.viewer.start('highlights');await tick();progress({clipId:'c0',totalBytes:1024,verifiedBytes:100,remoteVerifiedBytes:100,source:'peer'});h.viewer.setAutomaticHeld(true);first.reject(Error('held'));await tick();h.viewer.setAutomaticHeld(false);await tick();assert.deepEqual(h.calls,['c0']);assert.equal(events.length,1)}finally{h.close()}
 });
+
+test('a playing clip cannot remain attributed to a replacement card with the same ID',async()=>{
+ const h=setup(1,undefined,{clickOnly:true,prepareOnly:true});h.cards[0].signature='first';h.cards[0].sourceKey='first-source';
+ try{h.viewer.request('c0','play');for(let i=0;i<8&&!h.viewer.selection;i++)await tick();for(let i=0;i<8&&!h.created.length;i++)await tick();assert(h.created.length);h.cards[0]={...h.cards[0],signature:'second',sourceKey:'second-source'};h.viewer.observe();assert.deepEqual(h.revoked,['blob:0']);assert.equal(h.viewer.selection,undefined)}finally{h.close()}
+});
+
+test('an expired signed card clears its owned player before its wall timer',async()=>{
+ const h=setup(1,undefined,{clickOnly:true,prepareOnly:true});h.cards[0].signature='signed-source-card';h.cards[0].sourceKey='source';h.cards[0].expiresAtMs=2000;
+ try{h.viewer.request('c0','play');for(let i=0;i<8&&!h.created.length;i++)await tick();assert(h.created.length);h.clock=2001;h.viewer.observe();assert.deepEqual(h.revoked,['blob:0']);assert.equal(h.viewer.selection,undefined)}finally{h.close()}
+});

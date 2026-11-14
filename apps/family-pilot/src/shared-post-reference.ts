@@ -1,10 +1,17 @@
 import type {FeedEntry} from './room-feed';
+import type {ClipCard} from './clip-contract';
 const CLIP=/^[A-Za-z0-9_-]{43}$/;
 const PEER=/^[A-Za-z0-9_-]{16}$/;
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 export function validSharedPost(ref:unknown):ref is string {
  if(typeof ref!=='string')return false;const parts=ref.split(':');
- return parts.length===2&&parts[0]==='clip'&&CLIP.test(parts[1])||parts.length===3&&parts[0]==='text'&&PEER.test(parts[1])&&UUID.test(parts[2]);
+ return parts.length===4&&parts[0]==='clip2'&&CLIP.test(parts[1])&&CLIP.test(parts[2])&&/^[a-f0-9]{64}$/.test(parts[3])||parts.length===2&&parts[0]==='clip'&&CLIP.test(parts[1])||parts.length===3&&parts[0]==='text'&&PEER.test(parts[1])&&UUID.test(parts[2]);
+}
+/** Public descriptor fields only; this reference contains no signing authority. */
+export function clipShareReference(card:ClipCard):string {const ref=`clip2:${card.clipId}:${card.sourceKey}:${card.manifest.sha256}`;if(!validSharedPost(ref))throw Error('Invalid clip reference');return ref}
+export function matchesSharedClip(ref:string,value:{clipId:string;sourceKey:string;manifest?:{sha256:string};manifestSha256?:string}):boolean {
+ if(!validSharedPost(ref))return false;const p=ref.split(':');if(p[0]==='clip')return p[1]===value.clipId;
+ return p[0]==='clip2'&&p[1]===value.clipId&&p[2]===value.sourceKey&&p[3]===(value.manifest?.sha256??value.manifestSha256);
 }
 export function textPostReference(entry:Pick<FeedEntry,'author'|'id'>):string|undefined {const ref=`text:${entry.author||''}:${entry.id}`;return validSharedPost(ref)?ref:undefined}
 /** A share of a member's words selects those words; missing identity falls back to the room. */

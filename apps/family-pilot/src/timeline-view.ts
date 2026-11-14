@@ -1,4 +1,4 @@
-import {createSharedPostTarget,textPostReference} from './shared-post-reference';
+import {createSharedPostTarget,textPostReference,matchesSharedClip} from './shared-post-reference';
 import {readableViewport} from './readable-viewport';
 import {isPersistentComposerControl} from './room-composer-layout';
 import {newestFirstMoments} from './timeline-order';
@@ -568,8 +568,8 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     if(wasInitialised&&(holding||snapshot&&!snapshot.atStart)&&viewport){const top=readableViewport(container,true,latest).top;for(const item of displayed){const row=rows.get(item.key);if(!beforeKeys.has(item.key)&&roles.get(item.key)!=='part'&&row&&row.element.getBoundingClientRect().bottom<=top)newAbove.add(item.key)}}
     syncLatest();
     const ref=sharedTarget.current();let target:HTMLElement|undefined;
-    if(ref?.startsWith('clip:')){
-      const id=ref.slice(5);for(const kind of ['clip','audio','image'] as const){const item=displayed.find(v=>v.type===kind&&v.value.clipId===id);const row=item&&rows.get(item.key);if(row&&!row.element.hidden){target=row.element;break}}
+    if(ref?.startsWith('clip:')||ref?.startsWith('clip2:')){
+      for(const kind of ['clip','audio','image'] as const){const item=displayed.find(v=>v.type===kind&&matchesSharedClip(ref,v.value));const row=item&&rows.get(item.key);if(row&&!row.element.hidden){target=row.element;break}}
     }else if(ref?.startsWith('text:')){
       const item=displayed.find(v=>v.type==='text'&&textPostReference(v.value)===ref);const row=item&&rows.get(item.key);target=row?.element||replyReferences.get(ref);if(target&&!target.isConnected)target=undefined;
     }
