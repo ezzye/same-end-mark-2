@@ -9,3 +9,6 @@ Real photographs, not generated images, downloaded from Unsplash on 2026-11-07 a
 | `behind-the-crowd-*.webp` | [people watching football game on stadium](https://unsplash.com/photos/people-watching-football-game-on-stadium-1yLt0422fYQ) | dominik hofbauer |
 
 To replace a photo, keep the file name and size class, then update its byte count and SHA-256 in `photo-assets.mjs`.
+
+
+`listening-room-*.webp` — Original AI-generated listening-session artwork made for the Same End design. An illustration of the service, never a preview of a private room.

@@ -1,3 +1,4 @@
+import {createUnifiedEntry} from './unified-entry';
 import {updateMountedWatchStatus} from './social-player-status';
 import {createClipOwnerBinding} from './clip-owner-binding';
 import {createSignedFixtureSeam} from './signed-fixture-seam';
@@ -740,7 +741,7 @@ function writeProgramme() {
     const pos = $('programme-position');
     if (pos) {
         const age = selection ? formatProgrammeAge(position, status?.recordingId && typeof status.receivedEdgeMs === 'number' ? { recordingId: status.recordingId, edgeMs: Math.floor(status.receivedEdgeMs) } : undefined) : undefined;
-        pos.textContent = selection ? selection.finished ? (selection.kind === 'video' ? pictureFinished(selection.finishReason) : finishedClipStatus(selection.finishReason, terminalConsumed)) : age === 'Position unknown' ? 'Recorded clip · programme position unknown' : `Recorded clip ends ${age}` : state.owner === 'live' ? 'Following received sound. Match minute is supplied separately.' : 'Programme position unknown.';
+        pos.textContent = selection ? selection.finished ? (selection.kind === 'video' ? pictureFinished(selection.finishReason) : finishedClipStatus(selection.finishReason, terminalConsumed)) : age === 'Position unknown' ? 'Recorded clip · programme position unknown' : `Recorded clip ends ${age}` : state.owner === 'live' ? 'Following received sound.' : 'Programme position unknown.';
     }
     for(const id of ['video-programme-position','audio-programme-position']){const label=$(id);if(label)label.textContent=pos?.textContent||'Programme position unknown.'}
     const score = $('programme-score-age'), latestScore = matchRoom.score();
@@ -1409,7 +1410,7 @@ function renderPublisher(){
  $('publisher-caption-controls').classList.toggle('hidden',role!=='viewer');
  $('publisher-request').classList.toggle('hidden',role!=='viewer'||authorized||extraMoments.active);
  $('publisher-start').classList.toggle('hidden',role!=='viewer'||!authorized||extraMoments.active);
- $('publisher-stop').classList.toggle('hidden',role!=='viewer'||!extraMoments.active);
+ $('publisher-stop').classList.toggle('hidden',role!=='viewer'||!extraMoments.active);const shortcut=document.getElementById('unified-add-tab') as HTMLButtonElement|null;if(shortcut){shortcut.hidden=role!=='viewer';shortcut.disabled=extraMoments.active;shortcut.textContent=authorized?'Share your screen':'Request to share your screen'}
  const box=$('publisher-requests');box.replaceChildren();if(role==='host')for(const request of publisherControl?.requests()??[]){const row=document.createElement('p'),button=document.createElement('button');row.textContent=`Member ${request.member.slice(0,8)} requests screen sharing. `;button.type='button';button.textContent='Approve sharing';button.onclick=()=>{button.disabled=true;void publisherControl?.decide(request).then(()=>{if($('publisher-status'))$('publisher-status').textContent='Sharing approved.'},error=>{if($('publisher-status'))$('publisher-status').textContent=error instanceof Error?error.message:'Approval failed.'}).finally(renderPublisher)};row.append(button);box.append(row)}
  if(role==='host')for(const grant of publisherControl?.grants()??[]){const row=document.createElement('p'),button=document.createElement('button');row.textContent=`Member ${grant.member.slice(0,8)} can share. `;button.type='button';button.textContent='Withdraw sharing permission';button.onclick=()=>{button.disabled=true;void publisherControl?.decide(grant,'revoke').then(()=>{$('publisher-status').textContent='Sharing permission withdrawn.'},error=>{$('publisher-status').textContent=error instanceof Error?error.message:'Withdrawal failed.'}).finally(renderPublisher)};row.append(button);box.append(row)}
 }
@@ -1635,6 +1636,15 @@ $('watch-resume').onclick=()=>{director.rearm();audioPlayer.stop();clipStage.fol
 $('clip-caption-opt-in').onchange=()=>{clipCaptionController.enable($<HTMLInputElement>('clip-caption-opt-in').checked);speechReadiness.update(transcriptSource)};
 $('commentary-opt-in').onchange=()=>{transcriptEventSelection.cancel();commentaryController.enable($<HTMLInputElement>('commentary-opt-in').checked)};
 $('transcript-opt-in').onchange=()=>{stopTranscript();speechReadiness.update(transcriptSource);if(!transcriptEnabled())transcriptStatus('Automatic live transcription is off.');else if(!transcriptSource)transcriptStatus('Share a tab with sound to start automatic transcription.');};
+// Entry choices mirror the existing controls; their defaults remain authoritative.
+for(const [entryId,actualId] of [['entry-transcript','transcript-opt-in'],['entry-commentary','commentary-opt-in'],['entry-captions','clip-caption-opt-in']]){
+ const entry=document.getElementById(entryId) as HTMLInputElement|null,actual=document.getElementById(actualId) as HTMLInputElement|null;
+ if(!entry||!actual)continue;entry.checked=actual.checked;
+ entry.addEventListener?.('change',()=>{actual.checked=entry.checked;actual.dispatchEvent?.(new Event('change',{bubbles:true}))});
+ actual.addEventListener?.('change',()=>{entry.checked=actual.checked});
+}
+const entryDeviceHint=document.getElementById('entry-device-hint');if(entryDeviceHint)entryDeviceHint.hidden=typeof navigator.mediaDevices?.getDisplayMedia==='function';
+
 $('transcript-prepare').onclick=()=>{if(role!=='host'||speechReadiness.busy||transcriptStarting||transcriptActive)return;if(!transcriptSource?.track){transcriptStatus('Share a tab with sound to prepare transcription automatically.');return}speechReadiness.update(transcriptSource)};
 $('clip-record').onclick=()=>void recordClip();$('clip-finish').onclick=()=>void finishClip();$('clip-cancel').onclick=()=>{cancelClipOperation();clipNotice('Clip cancelled.');renderClips()};
 
@@ -1670,6 +1680,9 @@ function sampleDeliveryHealth(){
  $('delivery-report').textContent=healthReport(health);
  $('delivery-suggestion').classList.toggle('hidden',health.state!=='Low and shrinking buffer');
 }
+const unifiedEntry=createUnifiedEntry();
+let unifiedRoomName='';
+function setUnifiedRoomName(name:string){unifiedRoomName=name.trim();const el=document.getElementById('unified-room-name');if(el)el.textContent=unifiedRoomName||'Private room'}
 function message(text:string,error=false){const e=$('message');e.textContent=text;e.classList.toggle('hidden',!text);e.classList.toggle('error',error)}
 function failure(error:unknown){lastError=error instanceof Error?error.message:'The operation failed';message(lastError,true)}
 function send(value:unknown){if(ws?.readyState!==WebSocket.OPEN)throw Error('The room coordinator is unavailable');ws.send(JSON.stringify(value))}
@@ -1680,7 +1693,7 @@ function display(){
  $('connection-state').textContent=connected?`${connected} peer connection${connected===1?'':'s'}`:'Finding a usable peer path';
  const stats=activeStats();$('buffer-state').textContent=stats?`${Number(stats.bufferedSeconds||0).toFixed(1)} seconds`:'Waiting for video';
  $('members-state').textContent=`${peers.size+1} participant${peers.size?'s':''}`;renderBroadcast(connected);
- $('room-status').textContent=role?(roomProfile===CHAT_ROOM_PROFILE?(role==='host'?'Hosting a private chat room':'Joined a private match room'):(role==='host'?'Hosting a private room':'Joined a private room')):'No room joined';
+ $('room-status').textContent=role?(roomProfile===CHAT_ROOM_PROFILE?(role==='host'?'Hosting a private chat room':'Joined a private room'):(role==='host'?'Hosting a private room':'Joined a private room')):'No room joined';
  $('diagnostics').textContent=JSON.stringify(snapshot(),null,2);
 }
 function showSession(){
@@ -1688,9 +1701,10 @@ function showSession(){
  transferDashboard?.resume();
 }
 function writeSession(){
+ unifiedEntry.room();setUnifiedRoomName(unifiedRoomName);updateUnifiedInvite();
  document.body?.classList?.toggle('legacy-room',roomProfile!==CHAT_ROOM_PROFILE);
  $('welcome').classList.add('hidden');$('session-panel').classList.remove('hidden');
- $('host-panel').classList.toggle('hidden',role!=='host');$('viewer-panel').classList.toggle('hidden',role!=='viewer');const chat=roomProfile===CHAT_ROOM_PROFILE;document.body?.classList?.toggle('room-story',chat);document.body?.classList?.toggle('room-host',chat&&role==='host');for(const id of ['host-media','viewer-media','reserve-panel','stop'])$(id)?.classList.toggle('hidden',chat);if($('host-title'))$('host-title').textContent=chat?'Your private match room':'Your cast';if($('viewer-title'))$('viewer-title').textContent=chat?'Private match room':'Family cast';$('rejoin').textContent=chat?'Rejoin room':'Rejoin live';$('clips-panel')?.classList.toggle('hidden',!chat);$('watch-stage')?.classList.toggle('hidden',!chat);$('clip-host')?.classList.toggle('hidden',!chat||role!=='host');
+ $('host-panel').classList.toggle('hidden',role!=='host');$('viewer-panel').classList.toggle('hidden',role!=='viewer');const chat=roomProfile===CHAT_ROOM_PROFILE;document.body?.classList?.toggle('room-story',chat);document.body?.classList?.toggle('room-host',chat&&role==='host');for(const id of ['host-media','viewer-media','reserve-panel','stop'])$(id)?.classList.toggle('hidden',chat);if($('host-title'))$('host-title').textContent=chat?'Your private room':'Your cast';if($('viewer-title'))$('viewer-title').textContent=chat?'Private room':'Family cast';$('rejoin').textContent=chat?'Rejoin room':'Rejoin live';$('clips-panel')?.classList.toggle('hidden',!chat);$('watch-stage')?.classList.toggle('hidden',!chat);$('clip-host')?.classList.toggle('hidden',!chat||role!=='host');
  const settings=$('clips-panel'),feedPanel=$('room-feed');
  // Leave an already positioned panel in place when the room reconnects.
  // ADR-035: room controls live in the side rail beside the stream; without the
@@ -1957,7 +1971,7 @@ async function beginPublishing(stream:MediaStream,ownedStream:MediaStream=stream
  const started=await startPublisher(stream,{signal:lifetime.signal,onObject:source?source.onMuxedObject:object=>publishObject(object,generation,lifetime.signal),...(source?{experimentalAudio:source.audio,onMuxedTimingObject:source.onMuxedTimingObject,onMuxedTerminalAudioOnly:source.onMuxedTerminalAudioOnly,onMuxedTimingError:source.onMuxedTimingError}:{}),onState:(state,detail)=>{if(generation!==session)return;publisherState=state;$('publisher-state').textContent=detail||state;if(state==='error'){reportProductionError(Error(detail||'The source stopped producing video'));void stopPublishing().catch(reportProductionError)}else if(state==='capture-ended'){message(detail||'Screen sharing ended.');if(publisher)void stopPublishing().catch(error=>{if(generation===session)failure(error)})}display()},...picture,fragmentSeconds:2});
  try{current()}catch(error){await started.stop().catch(()=>{});throw error}publisher=started;
  if(source){await lifetime.wait(limit(source.ready,'Sound priority startup'),'Sound priority startup');current()}
- const invite=new URL(location.origin+'/');invite.hash=new URLSearchParams({room:created.roomId,join:created.viewerToken,source:sourceKey,...(profile?{mode:profile}:{})}).toString();lastInvitation=invite.href;$<HTMLInputElement>('invite-output').value=lastInvitation;
+ const invite=new URL(location.origin+'/');invite.hash=new URLSearchParams({room:created.roomId,join:created.viewerToken,source:sourceKey,...(profile?{mode:profile}:{})}).toString();lastInvitation=invite.href;$<HTMLInputElement>('invite-output').value=lastInvitation;updateUnifiedInvite();
  publishTimer=setInterval(()=>{if(generation===session)void(source?source.heartbeat():publishHead(false,generation,lifetime.signal)).catch(error=>{if(generation===session&&!lifetime.signal.aborted)failure(error)})},10000);
  return {inviteUrl:lastInvitation};
  }catch(error){lifetime.dispose();if(captureLifetime===lifetime)captureLifetime=undefined;releaseCapture();if(generation===session)await leave();throw productionError??error}
@@ -1977,7 +1991,7 @@ async function startChatRoom(){
   if(!response.ok)throw roomCreationError(response.status,created);
   if(created.profile!==CHAT_ROOM_PROFILE||created.sourceKey!==sourceKey)throw Error('The room response did not match the request.');
   await connectRoom({roomId:created.roomId,token:created.hostToken,sourceKey,profile:CHAT_ROOM_PROFILE},'host',true,signal);current();chatRoomExpiresAt=created.expiresAtMs;chatRoomDeadlineMono=performance.now()+Math.max(0,created.expiresAtMs-Date.now());
-  const invite=new URL(location.origin+'/');invite.hash=new URLSearchParams({room:created.roomId,join:created.viewerToken,source:sourceKey,mode:CHAT_ROOM_PROFILE}).toString();lastInvitation=invite.href;$<HTMLInputElement>('invite-output').value=lastInvitation;
+  const invite=new URL(location.origin+'/');invite.hash=new URLSearchParams({room:created.roomId,join:created.viewerToken,source:sourceKey,mode:CHAT_ROOM_PROFILE}).toString();lastInvitation=invite.href;$<HTMLInputElement>('invite-output').value=lastInvitation;updateUnifiedInvite();
   $<HTMLInputElement>('clip-pictures-auto').checked=true;pictures.enableAuto(true);
   if($<HTMLInputElement>('stream-video-auto').checked)startStreamWatching();
   streamStatus('Invite people, then share your screen and sound. The first short clip appears automatically.');
@@ -2066,7 +2080,7 @@ async function leave(preserveFeed=false,deleteDisk=false,keepStory=false){
  $('host-profile').textContent='';$('viewer-profile').textContent='Waiting for the source profile.';
  deliveryHealth.reset();demandSequence=-1;demandChangedAt=0;health={state:'Measuring',trend:'Unavailable'};$('delivery-report').textContent=healthReport(health);$('delivery-suggestion').classList.add('hidden');$('copy-delivery-status').textContent='';
  role=null;sourcePrivate=undefined;sourceObjects=[];sourceEpoch='';headSequence=0;headChain=Promise.resolve();stoppingPublisher=undefined;latestHead=undefined;acceptedSequence=-1;acceptedEpoch='';peers.clear();peerStates.clear();laneStates.clear();membershipFloor=0;membershipRevisions.clear();peersEnabled=false;peerEvents=[];lastControlError='';processing=false;nextSequence=undefined;initAppended=false;wantsPlay=false;playing=false;receivedObjects=0;lastError='';analyser=undefined;audioSignalPeak=0;audioToneDb=-120;preview.srcObject=null;
- if(!preserveFeed){$('welcome').classList.remove('hidden');for(const id of ['host-panel','viewer-panel','session-panel'])$(id).classList.add('hidden')}else $('room-status').textContent='Reconnecting…';if(!preserveFeed&&(timelineHadFocus||(deleteDisk&&sessionHadFocus))){try{$('join').focus({preventScroll:true})}catch{$('join').focus()}}display();
+ if(!preserveFeed){setUnifiedRoomName('');unifiedEntry.home();$('welcome').classList.remove('hidden');for(const id of ['host-panel','viewer-panel','session-panel'])$(id).classList.add('hidden')}else $('room-status').textContent='Reconnecting…';if(!preserveFeed&&(timelineHadFocus||(deleteDisk&&sessionHadFocus))){const target=document.getElementById('directory-heading')??$('join');try{target.focus({preventScroll:true})}catch{target.focus()}}display();
  try {
   await oldPublisher?.stop().catch(()=>{});
   try {await oldIndependentViewer?.close()}catch{/* Finish the remaining detached-session cleanup. */}
@@ -2300,14 +2314,14 @@ function updateWelcomeControls(){
  const canHost=!!config&&(config.testMode||config.publicCreation===true||(parsePublicRoomRoute(location.search||'',location.hash).kind==='none'&&!!new URLSearchParams(location.hash.slice(1)).get('host')));
  $('host-start-controls').classList.remove('hidden');
  $<HTMLButtonElement>('share-create').disabled=uiBusy||!canHost||typeof navigator.mediaDevices?.getDisplayMedia!=='function';
- $('private-host-guidance').classList.toggle('hidden',canHost);
+ $('private-host-guidance').classList.toggle('hidden',canHost);(document.querySelectorAll?.<HTMLButtonElement>('[data-start-tab]')??[]).forEach(button=>{button.disabled=$<HTMLButtonElement>('share-create').disabled});
  for(const id of ['start','start-chat'])$<HTMLButtonElement>(id).disabled=uiBusy||!canHost;
  $<HTMLButtonElement>('join').disabled=uiBusy||!config;
 }
 function syncWelcomeLocation(){
  if(!config||uiBusy||role||leaving){welcomeLocationPending=true;return}
  welcomeLocationPending=false;updateWelcomeControls();
- if(parsePublicRoomRoute(location.search||'',location.hash).kind!=='none')return;
+ if(parsePublicRoomRoute(location.search||'',location.hash).kind!=='none'){unifiedEntry.board();return;}
  const params=new URLSearchParams(location.hash.slice(1));
  document.body?.classList?.toggle('legacy-room',params.get('legacy')==='1');
  if(params.has('share')){if(parseDirectRoomLink(location.hash)){openInvitation(location.href);return}message('This room link is invalid.',true);return}
@@ -2330,7 +2344,7 @@ function setTuneIn(state:'off'|'joining'|'failed'){
 function writeTuneIn(state:'off'|'joining'|'failed'){
  if(state==='off')invitationBeingOpened='';
  $('tune-in-tab').textContent=state==='failed'?'Invitation':'Private room';$('tune-in-retry-actions').hidden=state!=='failed';$('tune-in-cancel').hidden=state!=='joining';
- $('tune-in-title').textContent=state==='failed'?'This room didn’t open':'You’re invited to watch the match together';
+ $('tune-in-title').textContent=state==='failed'?'This room didn’t open':'You’re invited to join the room';
  $('tune-in-status-text').textContent=state==='failed'?'Try again, or ask the sender for a new invitation.':'Tuning in to the group…';
  inviteEntryView.set(state,role==='viewer'?(roomProfile===CHAT_ROOM_PROFILE?$('programme-orientation'):$('play')):$('join'));
 }
@@ -2409,7 +2423,7 @@ async function refreshDirectLinkStatus(generation:number,id:string,hostToken:str
 }
 $('direct-links-revoke').onclick=()=>{if(role!=='host'||directLinkRevoking)return;directLinkRevoking=true;directLinkEpoch++;selectedChatShare.close();selectedMediaShare?.close();const generation=session,id=roomId;void (async()=>{try{await directLinkControl('direct-revoke',id,token);if(session===generation)$('direct-links-status').textContent='Shared post links disabled. Existing participants can stay or resume. Previously copied links cannot admit new people.';}catch{if(session===generation)$('direct-links-status').textContent='Could not disable links. Try again.';}finally{directLinkRevoking=false}})()};
 $('direct-links-enable').onclick=()=>{if(role!=='host'||directLinkRevoking)return;directLinkRevoking=true;directLinkEpoch++;const generation=session,id=roomId;void (async()=>{try{await directLinkControl('direct-enable',id,token);if(session===generation)$('direct-links-status').textContent='New shared post links enabled. Previously revoked links remain invalid for new people.';}catch{if(session===generation)$('direct-links-status').textContent='Could not enable new links. Try again.';}finally{directLinkRevoking=false}})()};
-mountRoomDirectory({request:async(body?:unknown)=>{const {response,data}=await roomRequest('/api/directory',body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{},new AbortController().signal);if(!response.ok)throw Error(data.error||'Rooms unavailable');return data;},host:()=>role==='host'?{roomId,hostToken:token}:null,join:async(invite:string)=>{await ui(()=>joinInvitation(invite,selectedForwarding()));}});
+mountRoomDirectory({request:async(body?:unknown)=>{const {response,data}=await roomRequest('/api/directory',body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{},new AbortController().signal);if(!response.ok)throw Error(data.error||'Rooms unavailable');return data;},host:()=>role==='host'?{roomId,hostToken:token}:null,join:async(invite:string,title?:string)=>{await ui(()=>joinInvitation(invite,selectedForwarding()));if(role)setUnifiedRoomName(title||'');},onTitle:setUnifiedRoomName});
 // The transfer panel samples only local read-only counters while it is open.
 function readTransferSnapshot():TransferSnapshot{
  const media=activeEngine(),audio=liveAudioRoom,mediaCounters=media?.peekStats?.(),audioInfo=audio?.inspectTransfer(),activity=[...(media?.peekPeers?.()??[]).map(p=>({...p,label:p.channel==='audio'?'Sound lane':'Video/object lane'})),...(audioInfo?.peers??[]).map(p=>({...p,label:'Programme sound'}))];
@@ -2441,6 +2455,33 @@ async function makeDirectRoomLink(id:string,signal:AbortSignal=new AbortControll
  if(!response.ok||generation!==session||linkEpoch!==directLinkEpoch||directLinkRevoking||roomId!==id||role!==ownRole)throw Error(data.error||'Room unavailable');
  return directRoomLink(location.origin,id,data.token,post);
 }
+function updateUnifiedInvite(){
+ const section=document.getElementById('unified-invite');if(!section)return;
+ const available=role==='host'&&!!lastInvitation||role==='viewer'&&!!roomId;
+ section.hidden=!available;
+}
+async function unifiedInviteLink(){
+ if(role==='host')return lastInvitation;
+ if(role!=='viewer')return '';
+ // The coordinator checks current membership and the host's link setting.
+ // Never mint a viewer link merely because a room was opened.
+ const generation=session,id=roomId;
+ const link=await makeDirectRoomLink(id);
+ if(generation!==session||role!=='viewer'||roomId!==id)throw Error('Room unavailable');
+ return link;
+}
+function unifiedInviteStatus(text:string){const el=document.getElementById('unified-invite-status');if(el)el.textContent=text}
+function selectHostInvite(){
+ if(role!=='host')return false;const input=document.getElementById('invite-output') as HTMLInputElement|null;
+ if(!input?.value)return false;const controls=document.getElementById('room-controls') as HTMLDetailsElement|null;if(controls)controls.open=true;
+ input.focus?.();input.select?.();return true;
+}
+function inviteCopyFailed(){unifiedInviteStatus(selectHostInvite()?'Copy unavailable. The room link is selected below; copy it and send it privately.':'Copy unavailable. Try sharing the link instead.')}
+document.getElementById('unified-invite-copy')?.addEventListener?.('click',()=>{void (async()=>{try{const link=role==='host'?lastInvitation:await unifiedInviteLink();if(!link)return;if(!navigator.clipboard?.writeText){inviteCopyFailed();return}try{await navigator.clipboard.writeText(link);unifiedInviteStatus('Room link copied. Send it privately.')}catch{inviteCopyFailed()}}catch(error){unifiedInviteStatus(error instanceof Error?error.message:'Room link unavailable.')}})()});
+document.getElementById('unified-invite-share')?.addEventListener?.('click',()=>{void (async()=>{try{const link=role==='host'?lastInvitation:await unifiedInviteLink();if(!link)return;if(!navigator.share){unifiedInviteStatus('Sharing is unavailable here. Try Copy link.');return}try{await navigator.share({title:'Join my room',url:link});unifiedInviteStatus('')}catch(error){if(!(error instanceof Error&&error.name==='AbortError'))unifiedInviteStatus('Sharing was unavailable. Try Copy link.')}}catch(error){unifiedInviteStatus(error instanceof Error?error.message:'Room link unavailable.')}})()});
+(document.querySelectorAll?.<HTMLButtonElement>('[data-start-tab]')??[]).forEach(button=>button.addEventListener?.('click',()=>{const target=$<HTMLButtonElement>('share-create');if(!target.disabled)target.click()}));
+document.getElementById('unified-leave')?.addEventListener?.('click',()=>$('leave').click());
+document.getElementById('unified-add-tab')?.addEventListener?.('click',()=>{if(role==='host')$('moments-start').click();else if(role==='viewer'){const self=publisherControl?.self();if(self&&publisherControl?.mayPublish(self,'',true))$('publisher-start').click();else $('publisher-request').click();$('publisher-panel').scrollIntoView?.({block:'nearest'})}});
 const memberPostAvailability=(entry:Parameters<typeof feed.replayState>[0])=>{if(feed.isSigned(entry)){if(entry.author!==selfId)return 'identity';const ref=ownShareReference(entry);return ref&&memberHistory?.has(ref)?'eligible':'older'}return feed.replayState(entry,selfId)};
 const selectedChatShare=createSelectedChatShare({current:entry=>!!role&&feed.entries.includes(entry)&&entry.own,roomId:()=>roomId,availability:memberPostAvailability,link:(id,entry)=>{const state=memberPostAvailability(entry);const post=state==='older'||state==='identity'?undefined:ownShareReference(entry);if(post)memberHistory?.pin(post,true);return makeDirectRoomLink(id,undefined,post)}});
 timelineView.setTextReplayNotice(entry=>{const state=memberPostAvailability(entry);return state==='identity'?'Your connection identity changed. This post cannot be replayed to new participants; copy its text and post again.':state==='older'?'This post is no longer retained for catch-up. Copy its text and post again to offer it.':''});
