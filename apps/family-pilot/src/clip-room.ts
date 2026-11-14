@@ -325,7 +325,12 @@ const syncing=new Map<string,symbol>(), lastSync=new Map<string,{wall:number;mon
   let refreshed=false;
   const fetchObject=async(descriptor:ObjectDescriptor,initial:string[],progress?:Parameters<PeerEngine['fetch']>[3])=>{
    const objectLease=lease(descriptor);
-   const attempt=async(peers:string[])=>{let active=true;try{return await c.engine.fetch(descriptor,peers,signal,progress?p=>{if(active)progress(p)}:undefined,objectLease)}finally{active=false}};
+   let priorRemote=0;
+   const attempt=async(peers:string[])=>{let active=true,attemptRemote=0,attemptVerified=0;try{return await c.engine.fetch(descriptor,peers,signal,progress?p=>{
+    if(!active)return;const remote=p.remoteVerifiedBytes??p.verifiedBytes;
+    if(p.totalBytes!==descriptor.lengthBytes||!Number.isSafeInteger(p.verifiedBytes)||p.verifiedBytes<attemptVerified||p.verifiedBytes>descriptor.lengthBytes||!Number.isSafeInteger(remote)||remote<attemptRemote||remote>p.verifiedBytes)return;
+    attemptVerified=p.verifiedBytes;attemptRemote=remote;progress({...p,remoteVerifiedBytes:Math.min(p.verifiedBytes,priorRemote+remote)});
+   }:undefined,objectLease)}finally{active=false;priorRemote+=attemptRemote}};
    try{return await attempt(initial)}catch(error){
     if(!(error instanceof PeerFetchUnavailable)||!initial.length||refreshed||!objectLease.alive())throw error;
     assertCurrent();const attempted=new Set(initial),newHolders=suppliers().filter(peer=>!attempted.has(peer));
@@ -347,7 +352,7 @@ const syncing=new Map<string,symbol>(), lastSync=new Map<string,{wall:number;mon
    if(disk.enabled){const family=parentId&&parent&&envelope?{kind:'small-video/1' as const,parent,envelope}:undefined;saved=await disk.save(card,parts,signal,[...protectedIds()],family)}
    assertCurrent();authorized=await disk.authorize('');assertCurrent();
    if(saved&&!authorized){await disk.discard(id,saved).catch(()=>{});saved=false;assertCurrent()}
-   if(saved&&!entry.alive())throw Error('Clip resume expired before commit');
+   if(!entry.alive())throw Error('Clip resume expired before commit');
    const memoryVictims=saved?[]:planMemory(card.totalBytes+card.manifest.lengthBytes,childParents.has(id),entry);
    assertCurrent();const staged=new Set(added);for(const victim of memoryVictims)removeMemory(victim,staged);
    if(!saved){used+=parts.reduce((n,x)=>n+x.bytes.length,0);stored.set(id,{card,items:parts})}

@@ -105,3 +105,22 @@ test('expired availability and clip expiry fence late holder retries',async()=>{
   try{Date.now=()=>now()+offset;receiver.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:e,current:()=>true,peers:()=>['old','new'],send:()=>true,canForward:()=>true,changed(){}});receiver.receive('old',JSON.stringify(f.parent));receiver.receive('old',JSON.stringify({type:'clip-have',clipIds:[f.parent.clipId]}));e.fetch=async()=>{calls++;receiver.receive('new',JSON.stringify({type:'clip-have',clipIds:[f.parent.clipId]}));offset=mode==='stale'?31000:f.parent.expiresAtMs-now()+1;throw new PeerFetchUnavailable('lost')};await assert.rejects(receiver.download(f.parent.clipId,new AbortController().signal));assert.equal(calls,1,mode)}finally{Date.now=now;receiver.clear();f.host.clear()}
  }
 });
+
+test('remote progress remains cumulative across a new holder without recounting seeded pieces',async()=>{
+ for(const locallySeeded of [false,true]){
+  const f=await fixture(49152),receiver=createClipRoom(),e=engine(f.hostEngine),reports=[];let attempts=0;
+  try{
+   receiver.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:e,current:()=>true,peers:()=>['old','new'],send:()=>true,canForward:()=>true,changed(){}});receiver.receive('old',JSON.stringify(f.parent));receiver.receive('old',JSON.stringify({type:'clip-have',clipIds:[f.parent.clipId]}));
+   const fetch=e.fetch;e.fetch=async(d,peers,signal,progress,lease)=>{if(d.kind!=='media')return fetch(d,peers,signal,progress,lease);attempts++;const data=f.hostEngine.cache.get(d.infoHash),seed=locallySeeded?16384:0;
+    if(attempts===1){if(seed){lease.put(0,data.slice(0,seed));progress({verifiedBytes:seed,totalBytes:d.lengthBytes,remoteVerifiedBytes:0})}lease.put(seed/16384,data.slice(seed,seed+16384));progress({verifiedBytes:seed+16384,totalBytes:d.lengthBytes,remoteVerifiedBytes:16384});receiver.receive('new',JSON.stringify({type:'clip-have',clipIds:[f.parent.clipId]}));throw new PeerFetchUnavailable('lost')}
+    assert.deepEqual(peers,['new']);assert(lease.get(seed/16384));progress({verifiedBytes:seed+16384,totalBytes:d.lengthBytes,remoteVerifiedBytes:0});progress({verifiedBytes:data.length,totalBytes:d.lengthBytes,remoteVerifiedBytes:data.length-seed-16384});return fetch(d,peers,signal,progress,lease)
+   };
+   await receiver.download(f.parent.clipId,new AbortController().signal,p=>reports.push(p));const final=reports.at(-1);assert.equal(final.verifiedBytes,f.parent.totalBytes);assert.equal(final.remoteVerifiedBytes,49152-(locallySeeded?16384:0));assert(reports.every((r,i)=>!i||r.verifiedBytes>=reports[i-1].verifiedBytes&&r.remoteVerifiedBytes>=reports[i-1].remoteVerifiedBytes));assert.equal(attempts,2);
+  }finally{receiver.clear();f.host.clear()}
+ }
+});
+
+test('invalidated resume cannot commit an in-memory completed clip',async()=>{
+ const f=await fixture(),receiver=createClipRoom(),e=engine(f.hostEngine);
+ try{receiver.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:e,current:()=>true,peers:()=>['old'],send:()=>true,canForward:()=>true,changed(){}});receiver.receive('old',JSON.stringify(f.parent));receiver.receive('old',JSON.stringify({type:'clip-have',clipIds:[f.parent.clipId]}));const fetch=e.fetch;e.fetch=async(d,...args)=>{const value=await fetch(d,...args);if(d.kind==='media')args[3].invalidate();return value};await assert.rejects(receiver.download(f.parent.clipId,new AbortController().signal),/resume expired before commit/);assert.equal(receiver.has(f.parent.clipId),false);assert.equal(receiver.used,0)}finally{receiver.clear();f.host.clear()}
+});
