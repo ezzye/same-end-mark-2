@@ -113,6 +113,8 @@ import {createClipContextMoments, type ClipLocalContext} from './clip-context-mo
 import {createTranscriptCueContext} from './transcript-cue-context';
 import {createStoryConnection} from './story-connection';
 import {createRoomTimeline} from './room-timeline';
+import {buildReceivedRecap} from './received-recap';
+import {createCatchUpView} from './catch-up-view';
 import {createTimelineView,streamTime} from './timeline-view';
 import type {MatchUpdate} from './match-contract';
 import {createClipRoom} from './clip-room';
@@ -263,6 +265,24 @@ const timelineView=createTimelineView($<HTMLOListElement>('room-timeline'),$('ti
  (id,action,presentation)=>requestTimelineClip(id,action,presentation),
  (id,text)=>{const generation=session,old=programmePositions.get('transcript',id);void transcripts.correct(id,text).then(entry=>{if(entry&&old&&generation===session)void programmePositions.publish('transcript',id,{recordingId:old.recordingId,startMs:old.startMs,endMs:old.endMs,precision:old.precision,uncertaintyMs:old.uncertaintyMs},undefined,()=>generation===session).catch(()=>{})}).catch(()=>{if(generation===session)transcriptStatus('Correction could not be shared. Use 1–500 characters.')})},()=>role==='host',(id,kind,text)=>{try{void (kind==='edit'?commentary.edit(id,text||''):commentary.remove(id)).catch(()=>commentaryStatus('Error'))}catch{commentaryStatus('Error')}},entry=>commentary.proofState(entry),(id,kind,text)=>{const entry=matchRoom.list().find(e=>e.id===id);if(entry?.editorial)void shareMatch(()=>matchRoom.publishEditorial({id,title:entry.editorial!.title,text:text||'',remove:kind==='remove'},matchCurrent))},id=>void pictures.open(id),id=>void shareReplay(id),{audioState:id=>({parent:allClips().find(c=>c.clipId===id),description:captionFor(allClips().find(c=>c.clipId===id)),available:audioAvailable(id),local:audioHas(id),busy:(audioPlayer.busy&&audioPlayer.selection?.clipId===id)||socialAudioPreparation.isPreparing(id),selected:audioPlayer.selection?.clipId===id}),playAudio:playTimelineAudio},directorScroll);
 timelineView.setSharedPostFallback($('shared-post-fallback'));
+const catchUp=createCatchUpView({
+  opener:$<HTMLButtonElement>('room-catch-up'),dialog:$<HTMLDialogElement>('catch-up-dialog'),
+  read:()=>buildReceivedRecap(localSocialPlaybackCurrent()?timelineView.recapPosts():[],{
+    description:id=>captionFor(allClips().find(card=>card.clipId===id)),
+    commentaryState:entry=>commentary.proofState(entry),
+    fragmentPosition:(kind,id)=>programmePositions.get(kind,id),
+  }),
+  target:entry=>{
+    const target=timelineView.recapTarget(entry.key)??(entry.correction?timelineView.correctionTarget(entry.sourceKey,entry.sourceId):undefined);
+    for(let parent=target?.parentElement;parent;parent=parent.parentElement)if(parent instanceof HTMLDetailsElement)parent.open=true;
+    return target;
+  },
+  sourceLabel:entry=>{
+    if(entry.sourceKey===sourceKey)return 'Room sharer';
+    const publisher=sourceHub?.sourceFor(entry.sourceId);
+    return publisher?.sourceKey===entry.sourceKey?`Member ${publisher.member.slice(0,8)}`:'Contributing sharer '+entry.sourceKey.slice(0,8);
+  },
+});
 const clipVideo=$<HTMLVideoElement>('clip-player');
 clipVideo.muted=true;clipVideo.controls=false;
 let streamSoundEnabled=true, synchronisingSound=false, explicitProgrammePause=false;
@@ -1155,7 +1175,7 @@ function renderTimeline(){
  directorScroll.layout(writeTimeline);
 }
 function writeTimeline(){
- clipDescriptions.clear();for(const entry of [...clipCaptions.list(),...(sourceHub?.captions()??[])])clipDescriptions.set(captionBindingKey(entry),entry);renderMatch();commentary.observe(transcripts.list());commentaryController.observe();for(const image of allImages())timeline.addImage(image);for(const asset of allAudio())timeline.addAudio(asset);timelineView.render(timeline.reconcile(feed.entries.filter(entry=>!entry.parent),allClips(),transcripts.list(),commentary.list(),matchRoom.list(),replays.list(),allImages(),allAudio()));tryDurableAnchor();const savedSelection=durableViewing?.snapshot().selected;if(savedSelection&&clips.list().some(c=>c.clipId===savedSelection.post&&c.manifest.sha256===savedSelection.asset&&c.expiresAtMs===savedSelection.expires))timelineView.selectDurablePost(savedSelection.post);renderClipContext();
+ clipDescriptions.clear();for(const entry of [...clipCaptions.list(),...(sourceHub?.captions()??[])])clipDescriptions.set(captionBindingKey(entry),entry);renderMatch();commentary.observe(transcripts.list());commentaryController.observe();for(const image of allImages())timeline.addImage(image);for(const asset of allAudio())timeline.addAudio(asset);timelineView.render(timeline.reconcile(feed.entries.filter(entry=>!entry.parent),allClips(),transcripts.list(),commentary.list(),matchRoom.list(),replays.list(),allImages(),allAudio()));catchUp.sync();tryDurableAnchor();const savedSelection=durableViewing?.snapshot().selected;if(savedSelection&&clips.list().some(c=>c.clipId===savedSelection.post&&c.manifest.sha256===savedSelection.asset&&c.expiresAtMs===savedSelection.expires))timelineView.selectDurablePost(savedSelection.post);renderClipContext();
  const video=viewer.playbackSelection,audio=audioPlayer.selection,finished=programme.state.selection;if(video)lastVideoPresentation=video;if(audio)lastAudioPresentation=audio;
  const retainedVideo=finished?.kind==='video'&&finished.finished&&lastVideoPresentation?.clipId===finished.id?lastVideoPresentation:undefined;
  const retainedAudio=finished?.kind==='audio'&&finished.finished&&lastAudioPresentation?.clipId===finished.id?lastAudioPresentation:undefined;
@@ -2154,6 +2174,7 @@ function stopPublishing():Promise<void>{
  return stoppingPublisher;
 }
 async function leave(preserveFeed=false,deleteDisk=false,keepStory=false){
+ if(!preserveFeed)catchUp.clear();
  memberHistory?.close();memberHistory=undefined;suspendMemberHistory(feed,config.memberHistory===1&&roomProfile===CHAT_ROOM_PROFILE);if(!preserveFeed)memberHistorySelected=undefined;
  if(!preserveFeed){publisherVideoStorageFailed=false;memberWrites.reset();memberHydrateFailed=false;idleHostConnection.stop();idleHostOwner=undefined;}
  if(!preserveFeed)socialPlaybackAuthority.clear();

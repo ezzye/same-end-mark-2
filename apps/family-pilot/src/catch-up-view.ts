@@ -1,0 +1,104 @@
+import {sharedClipTime} from './clip-presentation';
+import type {ReceivedRecap,RecapExcerpt} from './received-recap';
+
+type Options={
+  opener:HTMLButtonElement;
+  dialog:HTMLDialogElement;
+  read:()=>ReceivedRecap;
+  target:(item:RecapExcerpt)=>HTMLElement|undefined;
+  sourceLabel:(entry:RecapExcerpt)=>string;
+};
+
+function identity(entry:RecapExcerpt){
+  return JSON.stringify([entry.sourceKey,entry.key.split(':',1)[0],entry.sourceId]);
+}
+
+function clock(ms:number){
+  const seconds=Math.floor(ms/1000);
+  return Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
+}
+
+function detail(entry:RecapExcerpt,source:string){
+  const provenance=entry.kind==='ai'?(entry.edited?'AI commentary, edited by the sharer':'AI commentary'):
+    entry.correction?'Transcript correction, check the original words':
+    entry.kind==='transcript'||entry.kind==='clip-transcript'?'Automatic transcript':
+    entry.reportType==='score'?'Reported score':'Editorial note';
+  const parts=[source,provenance];
+  if(entry.revised)parts.push('Updated');
+  if(entry.position){
+    const p=entry.position;
+    parts.push(`${p.precision==='estimated'?'Approx. recording':'Recording'} ${clock(p.startMs)}–${clock(p.endMs)}`);
+  }else if(entry.sourceStartMs!==undefined&&entry.sourceEndMs!==undefined){
+    parts.push(`Speech sample ${clock(entry.sourceStartMs)}–${clock(entry.sourceEndMs)}`);
+  }
+  if(entry.sharedAtMs!==undefined)parts.push('Shared '+sharedClipTime(entry.sharedAtMs));
+  return parts.join(' · ');
+}
+
+/** Keep the selection steady until the reader asks for new posts. Corrections and
+ * withdrawals apply immediately to the selected sources. This view owns no media. */
+export function createCatchUpView({opener,dialog,read,target,sourceLabel}:Options){
+  const list=dialog?.querySelector<HTMLOListElement>('#catch-up-posts');
+  const coverage=dialog?.querySelector<HTMLElement>('#catch-up-coverage');
+  const status=dialog?.querySelector<HTMLElement>('#catch-up-status');
+  const refresh=dialog?.querySelector<HTMLButtonElement>('#catch-up-refresh');
+  const close=dialog?.querySelector<HTMLButtonElement>('#catch-up-close');
+  // During an update, an older page may be paired with a newer client.
+  // Keep the rest of that room usable if the catch-up controls are missing.
+  if(!opener||!list||!coverage||!status||!refresh||!close||typeof dialog.showModal!=='function'){
+    if(opener)opener.hidden=true;
+    return {sync(){},clear(){}};
+  }
+  const rows=new Map<string,{item:RecapExcerpt;node:HTMLLIElement;meta:HTMLElement;body:HTMLElement}>();
+
+  const clearRows=()=>{
+    rows.clear();list.replaceChildren();status.textContent='';refresh.hidden=true;
+  }
+  const render=(reselect:boolean)=>{
+    if(!dialog.open)return;
+    const recap=read();
+    const current=new Map(recap.candidates.map(item=>[identity(item),item]));
+    const wanted=reselect?recap.items:[...rows.keys()].flatMap(id=>current.get(id)??[]);
+    const ids=new Set(wanted.map(identity));
+    let changed=false,removed=false,lostFocus=false;
+    for(const [id,row] of rows){
+      if(ids.has(id))continue;
+      lostFocus||=row.node.contains(dialog.ownerDocument.activeElement);
+      row.node.remove();rows.delete(id);removed=true;
+    }
+    for(const item of wanted){
+      const id=identity(item);
+      let row=rows.get(id);
+      if(!row){
+        const doc=dialog.ownerDocument,node=doc.createElement('li'),meta=doc.createElement('small'),body=doc.createElement('p'),jump=doc.createElement('button');
+        jump.type='button';jump.textContent='Go to post';
+        jump.onclick=()=>{
+          render(false);
+          const latest=rows.get(id)?.item,element=latest&&target(latest);
+          if(!element){status.textContent='This post is no longer available.';return}
+          dialog.close();element.tabIndex=-1;element.focus({preventScroll:true});element.scrollIntoView({block:'center',behavior:'instant'});
+        };
+        node.append(meta,body,jump);list.append(node);row={item,node,meta,body};rows.set(id,row);
+      }else if(row.item.text!==item.text)changed=true;
+      const label=detail(item,sourceLabel(item));
+      if(row.meta.textContent!==label)row.meta.textContent=label;
+      if(row.body.textContent!==item.text)row.body.textContent=item.text;
+      row.item=item;
+    }
+    if(reselect){
+      // Row reuse preserves the identity of the original post buttons.
+      for(const item of wanted)list.append(rows.get(identity(item))!.node);
+    }
+    refresh.hidden=!recap.items.some(item=>!ids.has(identity(item)));
+    if(lostFocus)(refresh.hidden?close:refresh).focus({preventScroll:true});
+    const note=!wanted.length?(recap.items.length?'New updates are available.':'No complete match updates have reached this feed yet.'):
+      reselect?'':removed?'An update was removed from this selection.':changed?'An update has been corrected.':undefined;
+    if(note!==undefined&&status.textContent!==note)status.textContent=note;
+    if(coverage.textContent!==recap.limitation)coverage.textContent=recap.limitation;
+  }
+  opener.onclick=()=>{clearRows();dialog.showModal();render(true)};
+  close.onclick=()=>dialog.close();
+  refresh.onclick=()=>{render(true);close.focus({preventScroll:true})};
+  dialog.addEventListener('close',()=>{if(!dialog.open)clearRows()});
+  return {sync:()=>render(false),clear:()=>{if(dialog.open)dialog.close();clearRows()}};
+}
