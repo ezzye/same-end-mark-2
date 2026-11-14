@@ -1,3 +1,4 @@
+import {updateMountedWatchStatus} from './social-player-status';
 import {createClipOwnerBinding} from './clip-owner-binding';
 import {createSignedFixtureSeam} from './signed-fixture-seam';
 import {suspendMemberHistory} from './member-history-lifecycle';
@@ -887,7 +888,9 @@ function streamStatus(text:string){
 }
 function writeStreamStatus(text:string){
  for(const id of ['watch-status','stream-status']){const element=$(id);if(element)element.textContent=text;}
+ refreshMountedWatchStatus();
 }
+function refreshMountedWatchStatus(){const status=$('watch-status'),playback=$('clip-playback');if(status&&playback)updateMountedWatchStatus(status,playback,roomProfile===CHAT_ROOM_PROFILE)}
 function renderStreamControls(){
  directorScroll.layout(writeStreamControls);
 }
@@ -1110,7 +1113,7 @@ function writeTimeline(){
  const video=viewer.selection,audio=audioPlayer.selection,finished=programme.state.selection;if(video)lastVideoPresentation=video;if(audio)lastAudioPresentation=audio;
  const retainedVideo=finished?.kind==='video'&&finished.finished&&lastVideoPresentation?.clipId===finished.id?lastVideoPresentation:undefined;
  const retainedAudio=finished?.kind==='audio'&&finished.finished&&lastAudioPresentation?.clipId===finished.id?lastAudioPresentation:undefined;
- timelineView.layoutMedia(()=>{clipStage.update(video??retainedVideo);audioStage.update(audio??retainedAudio)});
+ timelineView.layoutMedia(()=>{clipStage.update(video??retainedVideo);audioStage.update(audio??retainedAudio);refreshMountedWatchStatus()});
  const videoPresentation=video??retainedVideo,audioPresentation=audio??retainedAudio;
  const videoTarget=videoPresentation&&timelineView.mediaTarget(videoPresentation),audioTarget=audioPresentation&&timelineView.audioMediaTarget(audioPresentation.clipId);
  if(videoTarget)videoTarget.classList.toggle('card-media-active',!!video);if(audioTarget)audioTarget.classList.toggle('card-media-active',!!audio);
@@ -1490,7 +1493,7 @@ function startStreamWatching(){
  if(viewer.enabled)viewer.observe();else viewer.start('highlights');
  refreshAutomaticAnchoring();traceFollowing('watch-start');
 
- if(!clips.list().length)streamStatus('Posts appear below. Choose Play when a video or audio post is ready.');
+ if(!allClips().length)streamStatus('Posts appear below. Choose Play when a video or audio post is ready.');
  renderStreamControls();
 }
 function clearClipPlayer(){stopWatching()}
