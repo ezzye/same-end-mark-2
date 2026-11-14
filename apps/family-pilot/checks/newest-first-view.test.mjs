@@ -269,3 +269,23 @@ test('focused fragment correction reads current revision and rejects revision du
   }finally{globalThis.window=originalWindow}
  }
 });
+
+test('focused fragment follows ambiguity and resolved association without stale copies',async()=>{
+ const f=fixture({correctTranscript:()=>{}}),pending=new f.Element('details'),content=new f.Element('div');pending.id='transcript-pending';content.id='transcript-pending-content';pending.append(content);f.timeline.parentElement.append(pending);
+ const card={...clip,value:{...clip.value,roomId:'room',sourceKey:'source',signature:'cs',manifest:{sha256:'hash'}}},other={...card,key:'clip:two',value:{...card.value,clipId:'two',signature:'cs2'}};
+ const entry={id:'f',roomId:'room',sourceKey:'source',signature:'ts',revision:0,text:'Correction: the incomplete passage',startMs:1000,endMs:2000},item={key:'transcript:f',type:'transcript',value:{members:[entry]}};
+ let mismatch=false;const position=(kind,id)=>({roomId:'room',sourceKey:'source',subject:{kind,id,signature:kind==='transcript'?'ts':id==='one'?'cs':'cs2'},recordingId:kind==='transcript'&&mismatch?'different':'r',startMs:kind==='clip'?0:1000,endMs:kind==='clip'?10000:2000,uncertaintyMs:0});
+ const nodes=n=>[n,...n.children.flatMap(nodes)],button=n=>nodes(n).find(x=>x.dataset.action==='correct-transcript'),copies=()=>[...nodes(f.timeline),...nodes(content)].filter(n=>n.textContent===entry.text).length;
+ f.api.setSocialFeed(true);f.api.setFragmentPosition(position);f.api.render([card,item]);let focused=button(f.timeline);focused.focus();assert.equal(copies(),1);
+ mismatch=true;f.api.render([card,item]);focused=button(content);assert.equal(copies(),1);assert.equal(f.doc.activeElement,focused);assert.equal(pending.hidden,false);assert.equal(pending.open,true);
+ mismatch=false;f.api.render([card,other,item]);assert.equal(copies(),1);assert.equal(f.doc.activeElement,focused,'ambiguity keeps the pending control');
+ f.api.render([card,item]);focused=button(f.timeline);assert.equal(copies(),1);assert.equal(f.doc.activeElement,focused);assert.equal(pending.hidden,true);
+ mismatch=true;f.api.render([card,item]);focused=button(content);focused.listeners.get('blur')[0]();f.doc.activeElement=f.input;await Promise.resolve();assert.equal(copies(),1);assert.equal(pending.hidden,false);
+});
+
+test('another fragment can move while a pending correction stays focused',()=>{
+ const f=fixture({correctTranscript:()=>{}}),pending=new f.Element('details'),content=new f.Element('div');pending.id='transcript-pending';content.id='transcript-pending-content';pending.append(content);f.timeline.parentElement.append(pending);
+ const card={...clip,value:{...clip.value,roomId:'room',sourceKey:'source',signature:'cs',manifest:{sha256:'hash'}}},e=id=>({id,roomId:'room',sourceKey:'source',signature:'s'+id,revision:0,text:'Correction: fragment '+id,startMs:1000,endMs:2000}),a=e('a'),b=e('b'),item=x=>({key:'transcript:'+x.id,type:'transcript',value:{members:[x]}});let linkB=false;
+ f.api.setSocialFeed(true);f.api.setFragmentPosition((kind,id)=>kind==='clip'?{roomId:'room',sourceKey:'source',subject:{kind,id,signature:'cs'},recordingId:'r',startMs:0,endMs:10000,uncertaintyMs:0}:id==='b'&&linkB?{roomId:'room',sourceKey:'source',subject:{kind,id,signature:'sb'},recordingId:'r',startMs:1000,endMs:2000,uncertaintyMs:0}:undefined);f.api.render([card,item(a),item(b)]);
+ const nodes=n=>[n,...n.children.flatMap(nodes)],control=nodes(content).find(n=>n.dataset.fragmentKey===JSON.stringify(['room','source','a']));control.focus();linkB=true;f.api.render([card,item(a),item(b)]);assert.equal(f.doc.activeElement,control);assert.equal(nodes(content).filter(n=>n.textContent===b.text).length,0);assert.equal(nodes(f.timeline).filter(n=>n.textContent===b.text).length,1);
+});

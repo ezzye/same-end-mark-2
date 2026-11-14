@@ -453,7 +453,17 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       if(!end)suppressed.add(item.key);
       for(const entry of item.value.members){const start=Math.max(0,Math.min(entry.text.length,end-offset));const text=entry.text.slice(start).trim();if(text)fragments.push({entry,text,...(socialFeed?{clipId:fragmentClip(entry,clips,fragmentPosition)}:{})});offset+=entry.text.length+1}
     }
-    const fragmentNodes=(parts:typeof fragments)=>parts.map(({entry,text})=>{const block=document.createElement('div'),label=document.createElement('small'),body=document.createElement('p'),button=document.createElement('button');label.textContent=`Audio ${(entry.startMs/1000).toFixed(1)}–${(entry.endMs/1000).toFixed(1)}s · automatic excerpt, may be incomplete or misheard`;body.textContent=text;button.type='button';button.dataset.action='correct-transcript';button.textContent='Correct this excerpt';button.hidden=!canCorrect();button.addEventListener('click',()=>{
+    const activeFragment=document.activeElement as HTMLElement|null;
+    const fragmentKey=(entry:TranscriptEntry)=>JSON.stringify([entry.roomId,entry.sourceKey,entry.id]);
+    const focusedFragment=activeFragment?.dataset.fragmentKey;
+    const pendingElement=container.ownerDocument?.getElementById?.('transcript-pending') as HTMLDetailsElement|null;
+    const oldFragmentPlace=focusedFragment?(pendingElement?.contains(activeFragment)?'pending':[...rows.values()].find(row=>row.type==='clip'&&row.fragments.contains(activeFragment))?.element.dataset.clipId):undefined;
+    const desiredFragment=focusedFragment?fragments.find(part=>fragmentKey(part.entry)===focusedFragment):undefined;
+    const desiredFragmentPlace=desiredFragment?(desiredFragment.clipId||'pending'):undefined;
+    const moveFragmentFocus=!!focusedFragment&&oldFragmentPlace!==desiredFragmentPlace;
+    let fragmentFocusTarget:HTMLButtonElement|undefined, reconcileFragmentFocus=moveFragmentFocus;
+    const keysOf=(parts:typeof fragments)=>JSON.stringify(parts.map(part=>fragmentKey(part.entry)));
+    const fragmentNodes=(parts:typeof fragments,keepFocused=false)=>parts.map(({entry,text})=>{if(keepFocused&&fragmentKey(entry)===focusedFragment&&activeFragment?.parentElement){fragmentFocusTarget=activeFragment as HTMLButtonElement;return activeFragment.parentElement}const block=document.createElement('div'),label=document.createElement('small'),body=document.createElement('p'),button=document.createElement('button');label.textContent=`Audio ${(entry.startMs/1000).toFixed(1)}–${(entry.endMs/1000).toFixed(1)}s · automatic excerpt, may be incomplete or misheard`;body.textContent=text;button.type='button';button.dataset.action='correct-transcript';button.dataset.fragmentKey=fragmentKey(entry);button.textContent='Correct this excerpt';button.hidden=!canCorrect();if(moveFragmentFocus&&button.dataset.fragmentKey===focusedFragment&&!button.hidden)fragmentFocusTarget=button;button.addEventListener('blur',()=>queueMicrotask(()=>render(lastItems)));button.addEventListener('click',()=>{
       const current=()=>lastItems.flatMap(item=>item.type==='transcript'?item.value.members:[]).find(member=>member.id===entry.id&&member.roomId===entry.roomId&&member.sourceKey===entry.sourceKey);
       const before=current();if(!before||!canCorrect()||!correct)return;
       const value=window.prompt('Correct automatic transcript',before.text);if(value===null)return;
@@ -461,12 +471,11 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       correct(before.id,value);
     });block.append(label,body,button);return block});
     const versionOf=(parts:typeof fragments)=>JSON.stringify([canCorrect(),parts.map(({entry,text})=>[entry.id,entry.signature,text])]);
-    const pending=container.ownerDocument?.getElementById?.('transcript-pending') as HTMLDetailsElement|null;
+    const pending=pendingElement;
     const pendingContent=container.ownerDocument?.getElementById?.('transcript-pending-content');
-    if(pending&&pendingContent&&!pending.contains(document.activeElement)){
-      const unplaced=fragments.filter(part=>!part.clipId),signature=versionOf(unplaced);
-      if(pending.dataset.version!==signature){pendingContent.replaceChildren(...fragmentNodes(unplaced));pending.dataset.version=signature}
-      pending.hidden=unplaced.length===0;
+    if(pending&&pendingContent){
+      const unplaced=fragments.filter(part=>!part.clipId),signature=versionOf(unplaced),keys=keysOf(unplaced),focused=pending.contains(activeFragment),membershipChanged=pending.dataset.fragmentKeys!==keys;
+      if(!focused||moveFragmentFocus||membershipChanged){if(focused&&!moveFragmentFocus&&membershipChanged)reconcileFragmentFocus=true;if(pending.dataset.version!==signature){pendingContent.replaceChildren(...fragmentNodes(unplaced,focused&&!moveFragmentFocus));pending.dataset.version=signature}pending.dataset.fragmentKeys=keys;pending.hidden=unplaced.length===0}
     }
     const displayItems=newestFirstMoments(items).filter(item=>!socialFeed||item.type!=='audio'&&item.type!=='image'||!items.some(parent=>parent.type==='clip'&&parent.value.clipId===item.value.clipId&&parent.value.manifest.sha256===item.value.manifestSha256)).filter(item=>item.type!=='transcript'||!suppressed.has(item.key));
     const beforeKeys=new Set(rows.keys());
@@ -489,10 +498,9 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     for(const [itemIndex,item] of displayItems.entries()){
       let row=rows.get(item.key);
       if(!row){row=item.type==='audio'?audioRow(item.value):item.type==='image'?imageRow(item.value):item.type==='replay'?replayRow(item.value):item.type==='match'?matchRow(item.value):item.type==='text'?textRow(item.value):item.type==='clip'?clipRow(item.value):item.type==='transcript'?transcriptRow():commentaryRow(item.value);rows.set(item.key,row);const clock=document.createElement('span');clock.className='stream-time';clock.textContent=`${row.element.dataset.timeSource==='shared'?'Shared':'Arrived'} ${row.element.dataset.sharedAt}`;row.element.append(clock);const next=displayItems.slice(itemIndex+1).map(candidate=>rows.get(candidate.key)?.element).find(Boolean);if(next)container.insertBefore(row.element,next);else container.append(row.element);added=true}
-      if(item.type==='clip'&&row.type==='clip'&&!row.fragments.contains(active)){
-        const linked=fragments.filter(part=>part.clipId===item.value.clipId),signature=versionOf(linked);
-        if(row.fragments.dataset.version!==signature&&(linked.length||row.fragments.dataset.version!==undefined)){const title=document.createElement('strong');title.textContent='Related automatic excerpts · may be incomplete or misheard';row.fragments.replaceChildren(...(linked.length?[title,...fragmentNodes(linked)]:[]));row.fragments.dataset.version=signature}
-        row.fragments.hidden=linked.length===0;
+      if(item.type==='clip'&&row.type==='clip'){
+        const linked=fragments.filter(part=>part.clipId===item.value.clipId),signature=versionOf(linked),keys=keysOf(linked),focused=row.fragments.contains(active),membershipChanged=row.fragments.dataset.fragmentKeys!==keys;
+        if(!focused||moveFragmentFocus||membershipChanged){if(focused&&!moveFragmentFocus&&membershipChanged)reconcileFragmentFocus=true;if(row.fragments.dataset.version!==signature&&(linked.length||row.fragments.dataset.version!==undefined)){const title=document.createElement('strong');title.textContent='Related automatic excerpts · may be incomplete or misheard';row.fragments.replaceChildren(...(linked.length?[title,...fragmentNodes(linked,focused&&!moveFragmentFocus)]:[]));row.fragments.dataset.version=signature}row.fragments.dataset.fragmentKeys=keys;row.fragments.hidden=linked.length===0}
       }
       if(item.type==='audio'&&row.type==='audio'){updateAudio(row,item.value);const parent=state(item.value.clipId).card;let button=shareClip?row.element.querySelector<HTMLButtonElement>('[data-action=share-media]'):null;if(shareClip&&parent){if(!button){button=document.createElement('button');button.type='button';button.dataset.action='share-media';button.textContent='Share';row.element.append(button)}button.onclick=()=>shareClip?.(parent,'audio')}else button?.remove();}
       else if(item.type==='image'&&row.type==='image'){updateImage(row,item.value);const parent=state(item.value.clipId).card;let button=shareClip?row.element.querySelector<HTMLButtonElement>('[data-action=share-media]'):null;if(shareClip&&parent){if(!button){button=document.createElement('button');button.type='button';button.dataset.action='share-media';button.textContent='Share';row.element.append(button)}const id=stillId(item.value);button.onclick=()=>shareClip?.(parent,'image',id)}else button?.remove();}
@@ -540,11 +548,15 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const itemByElement=new Map(items.map(item=>[rows.get(item.key)?.element,item]));
     const displayed=[...container.children].flatMap(element=>{const item=itemByElement.get(element as HTMLLIElement);return item&&!((element as HTMLElement).hidden)?[item]:[]});
     const roles=momentRoles(displayed),continued=chatContinuations(displayed);
+    if(reconcileFragmentFocus){
+      if(fragmentFocusTarget){if(desiredFragmentPlace==='pending'&&pending)pending.open=true;else {const destination=rows.get(`clip:${desiredFragmentPlace}`);if(destination?.type==='clip')destination.details.open=true}try{fragmentFocusTarget.focus({preventScroll:true})}catch{fragmentFocusTarget.focus()}}
+      else if(activeFragment&&document.activeElement===activeFragment){try{latest.focus({preventScroll:true})}catch{latest.focus()}}
+    }
     for(const [key,row] of rows){const role=roles.get(key);if(row.type==='text'){if(continued.has(key))row.element.dataset.chatContinuation='true';else delete row.element.dataset.chatContinuation}if(row.type==='audio'){const id=row.element.dataset.parentClipId||'',audio=audioOptions?.audioState(id),video=state(id);row.description.hidden=role==='part'&&!!audio?.parent?.signature&&audio.parent.signature===video.card?.signature&&!!audio.description?.signature&&audio.description.signature===video.description?.signature&&JSON.stringify(audio.description)===JSON.stringify(video.description);row.provenance.hidden=row.description.hidden}if(role){if(row.element.dataset.moment!==role)row.element.dataset.moment=role}else if(row.element.dataset.moment!==undefined)delete row.element.dataset.moment}
     for(const key of newAbove)if(!keys.has(key)||rows.get(key)?.element.hidden||roles.get(key)==='part')newAbove.delete(key);
     const wasInitialised=initialised;
     if(items.length)initialised=true;
-    if(removedFocus&&!(replyFocus?.input.isConnected&&document.activeElement===replyFocus.input)){try{latest.focus({preventScroll:true})}catch{latest.focus()}setText(announce,'An item is no longer available.');}
+    if(removedFocus&&!(fragmentFocusTarget&&document.activeElement===fragmentFocusTarget)&&!(replyFocus?.input.isConnected&&document.activeElement===replyFocus.input)){try{latest.focus({preventScroll:true})}catch{latest.focus()}setText(announce,'An item is no longer available.');}
     const restore=()=>{
       if(preserveMedia){const beforeElement=container.scrollTop,position=preserveMedia();if(position!==undefined)ownedScrollY=position;if(Math.abs(container.scrollTop-beforeElement)>=1)ownedElementScrollTop=container.scrollTop;}
       else if(snapshot){const beforeElement=container.scrollTop,windowPosition=restoreTimelineScroll(snapshot,added,readerIntent||editingIntent);if(windowPosition!==undefined)ownedScrollY=windowPosition;if(Math.abs(container.scrollTop-beforeElement)>=1)ownedElementScrollTop=container.scrollTop;}
