@@ -29,3 +29,6 @@ export function canAppendTranscript(passage:TranscriptPassage,next:TranscriptEnt
  if(!Number.isSafeInteger(next.startMs)||!Number.isSafeInteger(next.endMs)||next.startMs>=next.endMs)return false;
  return next.startMs>=last.endMs&&next.startMs-last.endMs<=PASSAGE_MAX_GAP_MS&&next.endMs-first.startMs<=PASSAGE_MAX_SPAN_MS;
 }
+
+/** A correction cue signals caution, not an identified earlier claim. */
+export function correctionLead(text:string):boolean {return /^(?:\[\s*(?:silence|music|applause|laughter|noise|inaudible)\s*\]\s*){0,3}(?:correction|clarification|retraction|to clarify|to correct the record|one correction)\b/iu.test(text.trim())}
