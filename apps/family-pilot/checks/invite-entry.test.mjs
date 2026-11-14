@@ -2,7 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
-const out=await build({entryPoints:[new URL('../src/invite-entry.ts',import.meta.url).pathname],bundle:true,format:'esm',platform:'neutral',write:false});
+import {fileURLToPath} from 'node:url';
+const out=await build({entryPoints:[fileURLToPath(new URL('../src/invite-entry.ts',import.meta.url))],bundle:true,format:'esm',platform:'neutral',write:false});
 const {isCompleteInvitation,createInviteEntry,swarmLabel}=await import('data:text/javascript;base64,'+Buffer.from(out.outputFiles[0].text).toString('base64'));
 const t43='A'.repeat(43),s43='b_'.repeat(21)+'c';
 
@@ -26,7 +27,7 @@ test('swarm label counts people and peer links without claiming direct network r
 });
 
 test('chat supporter badges use the shown name only',async()=>{
- const tv=await build({stdin:{contents:"export {supporterInitial,supporterHue} from './src/timeline-view.ts'",resolveDir:new URL('..',import.meta.url).pathname,loader:'ts'},bundle:true,format:'esm',platform:'browser',write:false});
+ const tv=await build({stdin:{contents:"export {supporterInitial,supporterHue} from './src/timeline-view.ts'",resolveDir:fileURLToPath(new URL('..',import.meta.url)),loader:'ts'},bundle:true,format:'esm',platform:'browser',write:false});
  const {supporterInitial,supporterHue}=await import('data:text/javascript;base64,'+Buffer.from(tv.outputFiles[0].text).toString('base64'));
  assert.equal(supporterInitial('  émile'),'É');assert.equal(supporterInitial('🙂 Sam'),'S');assert.equal(supporterInitial('!!'),'?');assert.equal(supporterInitial('You'),'Y');
  assert.equal(supporterHue('Sam'),supporterHue(' sam '));for(const n of ['A','Bea','Chen','Dara','Eli','Fola'])assert(supporterHue(n)>=0&&supporterHue(n)<6);

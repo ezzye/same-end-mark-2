@@ -466,3 +466,37 @@ test('an already-admitted child can be retrieved from retaining peer after publi
  const drain=async()=>{for(let i=0;i<10;i++){await Promise.resolve();let limit=1000;while(wire.length&&limit--){const m=wire.shift();if(peers.has(m.from)&&peers.has(m.to))hubs.get(m.to).receive(m.from,m.raw)}assert(limit>0)}};
  try{for(const [id,h] of hubs)for(const peer of peers)if(peer!==id)h.ready(peer);await drain();const s=new AbortController().signal,p=hubs.get('p'),v=hubs.get('v'),late=hubs.get('late');const parent=await p.publish(source,'Parent',items(10000),2000,s);await drain();const child=await p.publishRendition(source,parent,items(3000),2000,s,()=>true);await drain();assert.equal(late.parentForAsset(child.child.clipId),parent.clipId);await v.download(parent.clipId,s);await v.download(child.child.clipId,s);await drain();allowed=false;peers.delete('p');for(const id of peers)hubs.get(id).forgetPeer('p');for(const id of peers)for(const peer of peers)if(id!==peer)hubs.get(id).ready(peer);await drain();assert.equal(late.available(child.child.clipId),1,'retainer should announce child availability');assert.equal((await late.download(child.child.clipId,s))[1].length,3000)}finally{for(const h of hubs.values())h.clear()}
 });
+
+test('additional publisher must introduce a fragment manifest before a holder can advertise it',async t=>{
+ const identity=await createSourceIdentity(),source={member:'c'.repeat(64),sourceKey:identity.publicKey,generation:1};
+ const engines=new Map(),hubs=new Map(),wire=[],expiresAtMs=Date.now()+120000;
+ for(const id of ['publisher','helper','viewer'])engines.set(id,engine(engines));
+ for(const [id,e] of engines){
+  const hub=createSourceClipHub({selfId:id,roomId:'room',expiresAtMs,engine:e,current:()=>true,
+   peers:()=>[...engines.keys()].filter(peer=>peer!==id),canForward:()=>true,
+   send:(to,raw)=>{wire.push({from:id,to,raw});return true},
+   mayPublish:(_source,peer,local)=>local?id==='publisher':peer==='publisher',changed(){},added(){}});
+  hub.register(source,id==='publisher'?identity.privateKey:undefined);
+  hubs.set(id,hub);t.after(()=>hub.clear());
+ }
+ const publisher=hubs.get('publisher'),viewer=hubs.get('viewer'),signal=new AbortController().signal;
+ const parent=await publisher.publish(source,'Clip',items(9),2000,signal);
+ const bytes=Uint8Array.from({length:135000},(_,i)=>(i*7)%251);
+ await publisher.publishAudio(source,parent,{bytes,durationMs:2000},signal,()=>true);
+ const frames=wire.filter(m=>m.from==='publisher'&&m.to==='viewer').map(m=>JSON.parse(m.raw));
+ const deliver=(sender,m)=>viewer.receive(sender,JSON.stringify(m));
+ for(const m of frames.filter(m=>!m.payload?.type?.startsWith('clip-audio-fragment-')))deliver('publisher',m);
+ const card=frames.find(m=>m.payload?.type==='clip-audio-fragment-card'),have=frames.find(m=>m.payload?.type==='clip-audio-fragment-have');
+ assert.ok(card);assert.ok(have);
+ const e=engines.get('viewer'),fetch=e.fetch.bind(e),reads=[];
+ e.fetch=(d,...args)=>{reads.push(d.infoHash);return fetch(d,...args)};
+ deliver('helper',card);
+ deliver('publisher',{...card,source:{...source,generation:2}});
+ deliver('helper',have);
+ await viewer.audioDownload(parent.clipId,signal);
+ assert.deepEqual(reads,[viewer.audios()[0].audioDescriptor.infoHash]);
+ e.cache.clear();reads.length=0;
+ deliver('publisher',card);deliver('publisher',have);
+ assert.deepEqual(await viewer.audioDownload(parent.clipId,signal),bytes);
+ assert(reads.includes(card.payload.manifest.infoHash));
+});

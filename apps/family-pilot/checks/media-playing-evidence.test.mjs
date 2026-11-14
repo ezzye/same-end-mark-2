@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
+import {fileURLToPath} from 'node:url';
 
-const built=await build({entryPoints:[new URL('../src/media-playing-evidence.ts',import.meta.url).pathname],bundle:true,format:'esm',platform:'neutral',write:false});
+const built=await build({entryPoints:[fileURLToPath(new URL('../src/media-playing-evidence.ts',import.meta.url))],bundle:true,format:'esm',platform:'neutral',write:false});
 const {observeMediaPlaying}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].text).toString('base64'));
 function setup(){
  const media=Object.assign(new EventTarget(),{src:'blob:one',currentSrc:'blob:one',currentTime:0,paused:false,muted:false,ended:false,seeking:false,volume:1,playbackRate:1,readyState:4});

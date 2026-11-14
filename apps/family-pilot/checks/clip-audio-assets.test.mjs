@@ -164,3 +164,45 @@ test('restored bytes require exact signed card, integrity and current authority'
  await f.guest.restoreLocal(card,bytes,()=>allowed);assert.deepEqual([...await f.guest.readLocal(card.clipId,new AbortController().signal,()=>allowed)],[1,2,3]);f.guest.clearLocal();allowed=false;
  await assert.rejects(f.guest.restoreLocal(card,bytes,()=>allowed));assert.equal(f.guest.hasLocal(card.clipId),false);f.host.clear();f.guest.clear();
 });
+
+test('large signed audio forwards verified fragments during download and verifies full audio before playback',async()=>{
+ const f=await setup(),bytes=new Uint8Array(150000);for(let i=0;i<bytes.length;i++)bytes[i]=(i*31+(i>>11))%251+1;
+ const card=await f.host.publish(f.parent,{bytes,durationMs:9000},new AbortController().signal);
+ const frag=f.wires.find(x=>x.type==='clip-audio-fragment-card'),have=f.wires.find(x=>x.type==='clip-audio-fragment-have');assert(frag&&have);assert.deepEqual(have.indices,[0,1,2]);
+ f.guest.receive('host',JSON.stringify(card));f.guest.receive('host',JSON.stringify({...frag,audioSha256:'f'.repeat(64)}));f.guest.receive('host',JSON.stringify(frag));f.guest.receive('host',JSON.stringify(have));
+ const sent=[],fetch=f.guestEngine.fetch.bind(f.guestEngine);let release,entered;const gate=new Promise(r=>release=r),ready=new Promise(r=>entered=r);let calls=0;
+ f.guest.detach();f.guest.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:f.guestEngine,current:()=>true,card:id=>id===f.parent.clipId?f.parent:undefined,changed(){},canForward:()=>true,peers:()=>['host'],send:(_p,raw)=>{sent.push(JSON.parse(raw));return true}});
+ f.guest.receive('host',JSON.stringify(frag));f.guest.receive('host',JSON.stringify(have));
+ f.guestEngine.fetch=async(...args)=>{calls++;if(calls===3){entered();await gate}return fetch(...args)};
+ const task=f.guest.download(card.clipId,new AbortController().signal);await ready;
+ const partial=sent.find(x=>x.type==='clip-audio-fragment-have'&&x.indices.length===1);assert.deepEqual(partial?.indices,[0]);assert.equal(f.guest.has(card.clipId),false);
+ release();assert.deepEqual(await task,bytes);assert(f.guest.has(card.clipId));assert(sent.some(x=>x.type==='clip-audio-fragment-have'&&x.indices.length===3));
+ f.guest.detach();assert.equal(f.guest.canServeHash(frag.manifest.infoHash),false);f.host.clear();f.guest.clear();
+});
+
+test('cancelled audio fragment transfer withdraws forwarding authority',async()=>{
+ const f=await setup(),bytes=new Uint8Array(70000).map((_,i)=>i%251+1);const card=await f.host.publish(f.parent,{bytes,durationMs:9000},new AbortController().signal);
+ const frag=f.wires.find(x=>x.type==='clip-audio-fragment-card'),have=f.wires.find(x=>x.type==='clip-audio-fragment-have');for(const m of [card,frag,have])f.guest.receive('host',JSON.stringify(m));
+ const fetch=f.guestEngine.fetch.bind(f.guestEngine);let enter,release,calls=0;const entered=new Promise(r=>enter=r),gate=new Promise(r=>release=r);f.guestEngine.fetch=async(...args)=>{if(++calls===3){enter();await gate}return fetch(...args)};
+ const abort=new AbortController(),task=f.guest.download(card.clipId,abort.signal);await entered;abort.abort();release();await assert.rejects(task,{name:'AbortError'});assert.equal(f.guest.canServeHash(frag.manifest.infoHash),false);f.host.clear();f.guest.clear();
+});
+
+test('a second viewer prefers an independently verified fragment from an incomplete viewer',async()=>{
+ const f=await setup(),bytes=new Uint8Array(150000).map((_,i)=>(i*31+(i>>11))%251+1),card=await f.host.publish(f.parent,{bytes,durationMs:9000},new AbortController().signal);
+ const frag=f.wires.find(x=>x.type==='clip-audio-fragment-card'),hostHave=f.wires.find(x=>x.type==='clip-audio-fragment-have');for(const m of [card,frag,hostHave])f.guest.receive('host',JSON.stringify(m));
+ const partial=[],fetch=f.guestEngine.fetch.bind(f.guestEngine);let entered,release,calls=0;const ready=new Promise(r=>entered=r),gate=new Promise(r=>release=r);
+ f.guest.detach();f.guest.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:f.guestEngine,selfId:'',current:()=>true,card:id=>id===f.parent.clipId?f.parent:undefined,changed(){},canForward:()=>true,peers:()=>['host'],send:(_p,raw)=>{partial.push(JSON.parse(raw));return true}});
+ f.guest.receive('host',JSON.stringify(frag));f.guest.receive('host',JSON.stringify(hostHave));f.guestEngine.fetch=async(...args)=>{if(++calls===3){entered();await gate}return fetch(...args)};
+ const first=f.guest.download(card.clipId,new AbortController().signal);await ready;const claim=partial.find(x=>x.type==='clip-audio-fragment-have'&&x.indices.length===1);assert.deepEqual(claim.indices,[0]);
+ const thirdEngine=engine(),third=createClipAudioAssets(),routes=[];thirdEngine.fetch=async(d,ids)=>{const peer=ids[0],source=peer==='guest'?f.guestEngine:f.hostEngine;routes.push({peer,hash:d.infoHash});const data=source.cache.get(d.infoHash);if(!data)throw Error('missing');thirdEngine.cache.set(d.infoHash,data.slice());return data.slice()};
+ third.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:thirdEngine,selfId:'',current:()=>true,card:id=>id===f.parent.clipId?f.parent:undefined,changed(){},canForward:()=>true,peers:()=>['host','guest'],send:()=>true});
+ for(const m of [card,frag,hostHave])third.receive('host',JSON.stringify(m));third.receive('guest',JSON.stringify(frag));third.receive('guest',JSON.stringify(claim));
+ assert.deepEqual(await third.download(card.clipId,new AbortController().signal),bytes);assert.equal(third.fragmentStats().partialObjects,1);assert.equal(third.fragmentStats().partialBytes,65536);assert(routes.some(x=>x.peer==='guest'));assert.equal(f.guest.has(card.clipId),false);
+ release();await first;third.clear();f.guest.clear();f.host.clear();
+});
+
+test('missing fragment sources fall back to the legacy complete signed audio',async()=>{
+ const f=await setup(),bytes=new Uint8Array(70000).map((_,i)=>i%251+1),card=await f.host.publish(f.parent,{bytes,durationMs:9000},new AbortController().signal),frag=f.wires.find(x=>x.type==='clip-audio-fragment-card');
+ for(const m of [card,frag,{type:'clip-audio-fragment-have',clipId:card.clipId,audioSha256:card.audioDescriptor.sha256,indices:[]},{type:'clip-audio-asset-have',clipIds:[card.clipId]}])f.guest.receive('host',JSON.stringify(m));
+ assert.deepEqual(await f.guest.download(card.clipId,new AbortController().signal),bytes);assert(f.guest.has(card.clipId));assert.equal(f.guest.fragmentStats().partialObjects,0);assert.equal(f.guest.canServeHash(frag.manifest.infoHash),false);f.guest.clear();f.host.clear();
+});
