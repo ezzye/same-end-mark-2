@@ -205,16 +205,23 @@ window.__socialDiskProof=async parent=>{
  stage='local-coordinator';
  const original=await readFile('server.mjs','utf8');
  let coordinator=makeFixtureCoordinatorSource(original,{localRoomId:savedAudioOutage||recognitionNative}).replaceAll('import.meta.url',JSON.stringify(pathToFileURL(resolve('server.mjs')).href));
+ if(archiveFootball){
+  // Only the fixture coordinator permits this DNS-mapped loopback origin.
+  const hosts='for(const origin of allowedOrigins){try{validHosts.add(new URL(origin).host)}catch{}}';
+  const originCheck='return allowedOrigins.has(origin)||((host===';
+  assert(coordinator.includes(hosts)&&coordinator.includes(originCheck),'fixture origin guards changed');
+  coordinator=coordinator.replace(hosts,hosts+'validHosts.add(`archive.sameend.com:${port}`);').replace(originCheck,'return (host===`archive.sameend.com:${port}`&&origin===`http://${host}`)||allowedOrigins.has(origin)||((host===');
+ }
  coordinator=coordinator.replace(/(from\s*['"])(\.\/[^'"]+)(['"])/g,(_m,a,p,b)=>a+pathToFileURL(resolve(p)).href+b).replace("from 'ws'","from '"+import.meta.resolve('ws')+"'");
  const coordinatorPath=report+'.coordinator.mjs';await writeFile(coordinatorPath,coordinator,{flag:'wx',mode:0o600});coordinatorFixture=coordinatorPath;
  const {createControlServer}=await import(pathToFileURL(coordinatorFixture).href);
  const stateFile=report+'.state.json', coordinatorSecret=randomBytes(32).toString('base64url');
  const coordinatorOptions={testMode:true,maxPeers:8,iceServers:[],...(!recognitionNative?{commentaryGenerate:async()=>{throw Error('provider disabled')}}:{}),...(savedAudioOutage?{stateFile,createSecret:coordinatorSecret}:{})};
  server=createControlServer(coordinatorOptions);
- await bounded(new Promise((ok,no)=>{server.server.once('error',no);server.server.listen(0,'127.0.0.1',ok)}));const base=`http://127.0.0.1:${server.server.address().port}/`;
- if(recognitionNative){const config=await (await fetch(new URL('/api/config',base))).json();assert(!config.commentary?.available,'provider must be unavailable');result.evidence.provider={available:false,requests:0};}
+ await bounded(new Promise((ok,no)=>{server.server.once('error',no);server.server.listen(0,'127.0.0.1',ok)}));const loopbackBase=`http://127.0.0.1:${server.server.address().port}/`;const base=archiveFootball?`http://archive.sameend.com:${server.server.address().port}/`:loopbackBase;
+ if(recognitionNative){const config=await (await fetch(new URL('/api/config',loopbackBase))).json();assert(!config.commentary?.available,'provider must be unavailable');result.evidence.provider={available:false,requests:0};}
  result.evidence.coordinator={kind:recognitionNative?'local coordinator with native room id':savedAudioOutage?'restartable local coordinator with native room id':'local test coordinator with AWS-shaped room id and deterministic test peer order',sourceSha256:hash(original)};
- stage='launch';owned=await launchResourceBrowser({executablePath:chrome,version,label:'social-feed-two-peer',autoplayPolicy:'document-user-activation-required',args:['--allow-loopback-in-peer-connection','--disable-features=WebRtcHideLocalIpsWithMdns',`--auto-select-tab-capture-source-by-title=${archiveFootball?'Same End Archived Football Test':'Same End R72 generated canvas and tone'}`]});
+ stage='launch';owned=await launchResourceBrowser({executablePath:chrome,version,label:'social-feed-two-peer',autoplayPolicy:'document-user-activation-required',args:[...(archiveFootball?['--host-resolver-rules=MAP archive.sameend.com 127.0.0.1','--no-proxy-server',`--unsafely-treat-insecure-origin-as-secure=${new URL(base).origin}`]:[]),'--allow-loopback-in-peer-connection','--disable-features=WebRtcHideLocalIpsWithMdns',`--auto-select-tab-capture-source-by-title=${archiveFootball?'Same End Archived Football Test':'Same End R72 generated canvas and tone'}`]});
  timer=setTimeout(()=>{expired=true;void owned.close().catch(()=>{})},remaining());
  async function context(isViewer){
   const c=await owned.browser.newContext(isViewer?{viewport:{width:390,height:844},isMobile:true,hasTouch:true}:{viewport:{width:1280,height:900}});contexts.push(c);

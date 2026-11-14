@@ -1,6 +1,6 @@
 import { safeOutboundCaption } from "./outbound-safe";
 import twitterText from "twitter-text";
-import { clipSourceNote } from "./clip-presentation";
+import { clipContextNote, clipSourceNote } from "./clip-presentation";
 import type { ClipCard } from "./clip-contract";
 import type {
   ExportKind,
@@ -42,6 +42,11 @@ export function createSelectedMediaShare(options: {
   const input = document.createElement("textarea");
   input.rows = 5;
   label.append(input);
+  const useFull = document.createElement("button");
+  useFull.type = "button";
+  useFull.textContent = "Use full original caption";
+  useFull.hidden = true;
+  const suggestionNote = document.createElement("p");
   const attribution = document.createElement("p");
   attribution.textContent = "Source: clip supplied by the room sharer.";
   const preview = document.createElement("video");
@@ -110,6 +115,8 @@ export function createSelectedMediaShare(options: {
     formatNote,
     sourceNote,
     label,
+    useFull,
+    suggestionNote,
     attribution,
     preview,
     image,
@@ -165,17 +172,21 @@ export function createSelectedMediaShare(options: {
     prepared = undefined;
     download.hidden = copy.hidden = native.hidden = true;
   };
-  const mediaLabels: Record<ExportKind, string> = {video: "Video excerpt", audio: "Audio excerpt", image: "Still image"};
-  const inviteLine = "Join our private watchalong:";
-  let shareableNote = "";
+  const mediaLabels: Record<ExportKind, string> = {video: "Video", audio: "Audio", image: "Image"};
+  const inviteLine = "Join our room:";
+  let shareableNote = "", fullOriginal = "", partialContext = false;
+  // twitter-text counts valid URLs at X’s transformed URL length.
+  const linkAllowance = "https://example.com/room";
   const captionWithSource = (text: string) =>
     [shareableNote, text.trim(), attribution.textContent].filter(Boolean).join("\n\n");
+  const attributionFor = (kind: ExportKind, author: string, text: string, ai: boolean, recognition: boolean, edited: boolean) =>
+    `${partialContext ? `Partial ${mediaLabels[kind].toLowerCase()}` : mediaLabels[kind]} from ${author === "the room sharer" ? "the sharer" : author}${text.trim() && ai ? (edited ? " · Edited AI caption from sampled speech (uncertain)" : " · AI caption from sampled speech (uncertain)") : text.trim() && recognition ? (edited ? " · Edited speech recognition (uncertain)" : " · Speech recognition (uncertain)") : ""}.`;
   const update = () => {
     attribution.textContent = selected
-      ? `${mediaLabels[selected.kind]} from ${sourceAuthor}${draftAI ? (draftEdited ? " · Edited AI caption based on sampled speech recognition; may be wrong" : " · AI caption based on sampled speech recognition; may be wrong") : draftRecognition ? (draftEdited ? " · Edited from speech recognition of sampled clip audio; may be wrong" : " · Speech recognition from sampled clip audio; may be wrong") : ""}.`
+      ? attributionFor(selected.kind, sourceAuthor, input.value, draftAI, draftRecognition, draftEdited)
       : "";
-    const result = twitterText.parseTweet(`${captionWithSource(input.value)}\n${inviteLine}`);
-    fit.textContent = `X: ${result.weightedLength}/280 weighted characters before the room link${result.valid ? "" : " — edit to fit"}`;
+    const result = twitterText.parseTweet(`${captionWithSource(input.value)}\n${inviteLine} ${linkAllowance}`);
+    fit.textContent = `X: ${result.weightedLength}/280 weighted characters including room link allowance${result.valid ? "" : " — edit to fit"}`;
     clear();
   };
   input.addEventListener("input", () => {
@@ -186,6 +197,10 @@ export function createSelectedMediaShare(options: {
     status.textContent = "";
     update();
   });
+  useFull.onclick = () => {
+    input.value = fullOriginal;
+    input.dispatchEvent(new Event("input"));
+  };
   close.onclick = () => dialog.close();
   dialog.addEventListener("close", () => {
     run++;
@@ -411,7 +426,7 @@ export function createSelectedMediaShare(options: {
       : selected.kind === "audio"
         ? "Audio can be downloaded or shared generally; it is not qualified as an X attachment."
         : selected.kind === "video"
-          ? "This is the original video excerpt."
+          ? "This is the selected video excerpt."
           : "This is the selected JPEG image.";
     prepare.disabled = !selected;
     status.textContent = "";
@@ -460,15 +475,39 @@ export function createSelectedMediaShare(options: {
               ? "0"
               : "";
       const signedNote = clipSourceNote(card);
+      partialContext = !!clipContextNote(card);
       shareableNote = signedNote && safeOutboundCaption(signedNote) ? `Sharer’s note · ${signedNote}` : "";
       sourceNote.hidden = !signedNote;
       sourceNote.textContent = shareableNote || (signedNote ? "The source note was left out because it may contain a private link or key." : "");
-      const initial = drafts.get(draftKey) ?? options.caption?.(card) ?? {text:signedNote ? "" : card.caption, ai:false};
+      const source = options.caption?.(card) ?? {text:signedNote ? "" : card.caption, ai:false};
+      const saved = drafts.get(draftKey);
+      fullOriginal = saved?.original ?? source.text;
+      useFull.hidden = !fullOriginal;
+      // Never extract a prefix: later words may correct or reverse it.
+      // Include the complete safe caption alongside a note only when distinct and fitting.
+      let suggestion = source.text;
+      suggestionNote.textContent = "";
+      if (!saved) {
+        const author = options.author?.(card) || "the room sharer";
+        const kind = choices[Number(selection.value)]?.kind || "video";
+        const recognition = "recognition" in source && source.recognition === true;
+        const suffix = attributionFor(kind, author, source.text, source.ai, recognition, false);
+        const combined = [shareableNote, source.text.trim(), suffix].filter(Boolean).join("\n\n") + `\n${inviteLine} ${linkAllowance}`;
+        // Punctuation and symbols can change a score or turn a claim into a question.
+        const sameWords = (value: string) => value.normalize("NFC").trim().replace(/\s+/gu, " ");
+        const redundant = !!shareableNote && sameWords(signedNote!) === sameWords(source.text);
+        if (!source.text.trim() || !safeOutboundCaption(source.text) || redundant || !twitterText.parseTweet(combined).valid) {
+          suggestion = "";
+          if (!shareableNote && source.text.trim())
+            suggestionNote.textContent = "Write a caption to fit. The full original is available above; check it for context and private details.";
+        }
+      }
+      const initial = saved ?? {...source, text:suggestion};
       input.value = initial.text;
       draftAI = initial.ai;
       draftRecognition = 'recognition' in initial && initial.recognition === true;
-      draftEdited = 'edited' in initial && initial.edited === true;
-      draftOriginal = 'original' in initial && typeof initial.original === 'string' ? initial.original : initial.text;
+      draftOriginal = 'original' in initial && typeof initial.original === 'string' ? initial.original : source.text;
+      draftEdited = 'edited' in initial ? initial.edited === true : initial.text.trim() !== draftOriginal.trim();
       sourceAuthor = options.author?.(card) || "the room sharer";
       choose();
       update();
