@@ -437,66 +437,72 @@ const syncing=new Map<string,symbol>(), lastSync=new Map<string,{wall:number;mon
   // inventory catches up with a supplier departure.
   let refreshed=false,receivedPayload=false;
   // An unavailable partial holder should not delay every subsequent object.
-  const partialCooldown=new Map<string,number>();
-  const fetchObject=async(descriptor:ObjectDescriptor,initial:string[],progress?:Parameters<PeerEngine['fetch']>[3],partial:string[]=[],selected?:(partial:boolean)=>void)=>{
+  type FragmentInventory=NonNullable<ReturnType<typeof fragmentClaims.get>>;
+  const partialCooldown=new WeakMap<FragmentInventory,number>();
+  const fetchObject=async(descriptor:ObjectDescriptor,initial:string[],progress?:Parameters<PeerEngine['fetch']>[3],partialSuppliers?:()=>string[],selected?:(partial:boolean)=>void)=>{
    const objectLease=lease(descriptor);
-   // forgetPeer drops the inventory on disconnect. A rejoined peer may use
-   // the same member ID, but must have supplied a new inventory to qualify.
+   // A rejoined full supplier must have supplied a new inventory. A partial
+   // supplier may only stand in for this particular signed manifest object.
    const attemptedInventories=new Map(initial.map(peer=>[peer,availability.get(peer)]));
+   const initialPartial=partialSuppliers?.()??[];
+   const initialFragmentInventories=new Map(initialPartial.map(peer=>[peer,fragmentClaims.get(peer)]));
    let priorRemote=0;
-   const attempt=async(peers:string[])=>{let active=true,attemptRemote=0,attemptVerified=0;try{return await c.engine.fetch(descriptor,peers,signal,progress?p=>{
-    if(!active)return;const remote=p.remoteVerifiedBytes??p.verifiedBytes;
-    if(p.totalBytes!==descriptor.lengthBytes||!Number.isSafeInteger(p.verifiedBytes)||p.verifiedBytes<attemptVerified||p.verifiedBytes>descriptor.lengthBytes||!Number.isSafeInteger(remote)||remote<attemptRemote||remote>p.verifiedBytes)return;
-    attemptVerified=p.verifiedBytes;attemptRemote=remote;if(remote>0)receivedPayload=true;progress({...p,remoteVerifiedBytes:Math.min(p.verifiedBytes,priorRemote+remote)});
-   }:undefined,objectLease)}finally{active=false;priorRemote+=attemptRemote}};
-   try {
-    if (!partial.length) {
-     const result=await attempt(initial);
-     selected?.(false);
+   const attempt=async(complete:string[],partial:string[])=>{
+    let active=true,attemptRemote=0,attemptVerified=0;
+    const onProgress:Parameters<PeerEngine['fetch']>[3]=progress?p=>{
+     if(!active)return;const remote=p.remoteVerifiedBytes??p.verifiedBytes;
+     if(p.totalBytes!==descriptor.lengthBytes||!Number.isSafeInteger(p.verifiedBytes)||p.verifiedBytes<attemptVerified||p.verifiedBytes>descriptor.lengthBytes||!Number.isSafeInteger(remote)||remote<attemptRemote||remote>p.verifiedBytes)return;
+     attemptVerified=p.verifiedBytes;attemptRemote=remote;if(remote>0)receivedPayload=true;
+     progress({...p,remoteVerifiedBytes:Math.min(p.verifiedBytes,priorRemote+remote)});
+    }:undefined;
+    try{
+     if(!partial.length){
+      const bytes=await c.engine.fetch(descriptor,complete,signal,onProgress,objectLease);
+      selected?.(false);
+      return bytes;
+     }
+     const roundInventories=new Map(partial.map(peer=>[peer,fragmentClaims.get(peer)]));
+     let chosen='';
+     const result=await fetchFromFragmentSuppliers(descriptor,partial,complete,signal,onProgress,objectLease,
+      async(d,peers,attemptSignal,onPiece,resume)=>{
+       try{
+        const bytes=await c.engine.fetch(d,peers,attemptSignal,onPiece,resume);
+        chosen=peers[0];
+        return bytes;
+       }catch(error){
+        if(error instanceof PartialSupplierUnresponsive)objectLease.discard();
+        throw error;
+       }
+      },
+      {onSupplierUnavailable:peer=>{
+       const inventory=roundInventories.get(peer);
+       if(inventory)partialCooldown.set(inventory,Date.now()+30000);
+      }},
+     );
+     selected?.(partial.includes(chosen));
      return result;
-    }
-    let chosen='';
-    const result=await fetchFromFragmentSuppliers(
-     descriptor,partial,initial,signal,
-     progress?p=>{
-      if ((p.remoteVerifiedBytes??p.verifiedBytes)>0) receivedPayload=true;
-      progress(p);
-     }:undefined,
-     objectLease,
-     async(d,peers,attemptSignal,onProgress,resume)=>{
-      try {
-       const bytes=await c.engine.fetch(d,peers,attemptSignal,onProgress,resume);
-       chosen=peers[0];
-       return bytes;
-      } catch(error) {
-       if(error instanceof PartialSupplierUnresponsive) objectLease.discard();
-       throw error;
-      }
-     },
-     {onSupplierUnavailable:peer=>{
-      if (partial.includes(peer)) partialCooldown.set(peer,Date.now()+30000);
-     }},
-    );
-    selected?.(partial.includes(chosen));
-    return result;
-   } catch(error){
+    }finally{active=false;priorRemote+=attemptRemote}
+   };
+   try{return await attempt(initial,initialPartial)}catch(error){
     if(!(error instanceof PeerFetchUnavailable)||refreshed||!objectLease.alive())throw error;
     assertCurrent();
-    const alternatives=()=>suppliers().filter(peer=>attemptedInventories.get(peer)!==availability.get(peer));
+    const alternatives=()=>({
+     complete:suppliers().filter(peer=>attemptedInventories.get(peer)!==availability.get(peer)),
+     partial:(partialSuppliers?.()??[]).filter(peer=>initialFragmentInventories.get(peer)!==fragmentClaims.get(peer)),
+    });
+    const offered=()=>{const {complete,partial}=alternatives();return complete.length+partial.length>0};
     let holders=alternatives();
     const started=stamp();
-    // Allow one inventory refresh plus transit, even if an offer is withdrawn
-    // before this download gets to use it.
     const limit=Math.min(CLIP_INVENTORY_REFRESH_MS+5_000,card.expiresAtMs-started.wall);
-    while(!holders.length){
+    while(!holders.complete.length&&!holders.partial.length){
      if(!receivedPayload||elapsed(started)>=limit)throw error;
-     const changed=await waitForHolder(()=>!objectLease.alive()||alternatives().length>0,signal,started,limit);
+     const changed=await waitForHolder(()=>!objectLease.alive()||offered(),signal,started,limit);
      assertCurrent();
      if(!changed||!objectLease.alive())throw error;
      holders=alternatives();
     }
     refreshed=true;
-    const result=await attempt(holders);if(partial.length)selected?.(false);return result;
+    return attempt(holders.complete,holders.partial);
    }
   };
   savedPieces=feed?await feed.pieces(id,identity).catch(()=>{if(ctx===c&&version===v)c.storageStatus?.('Saved transfer progress could not be read; this download is restarting.');return []}):[];assertCurrent();
@@ -512,13 +518,13 @@ const syncing=new Map<string,symbol>(), lastSync=new Map<string,{wall:number;mon
    const progress=(p:{verifiedBytes:number;totalBytes:number;remoteVerifiedBytes?:number})=>{if(!open)return;try{assertCurrent();const remote=p.remoteVerifiedBytes??p.verifiedBytes;if(p.totalBytes!==descriptor.lengthBytes||!Number.isSafeInteger(p.verifiedBytes)||p.verifiedBytes<=objectReported||p.verifiedBytes>descriptor.lengthBytes||!Number.isSafeInteger(remote)||remote<objectRemote||remote>p.verifiedBytes)return;remoteVerifiedBytes+=remote-objectRemote;objectRemote=remote;objectReported=p.verifiedBytes;const count=completedBytes+objectReported;if(count>reportedBytes&&count<=card.totalBytes){reportedBytes=count;report(count,'peer',remoteVerifiedBytes)}}catch{/* Old, cancelled or expired transfer cannot publish progress. */}};
    const partialSuppliers=()=>{
     purge();
-    return c.peers().filter(peer=>
-     fragmentClaims.get(peer)?.get(id)?.indices.has(index) &&
-     !availability.get(peer)?.has(id) &&
-     (partialCooldown.get(peer)??0)<=Date.now(),
-    );
+    return c.peers().filter(peer=>{
+     const inventory=fragmentClaims.get(peer);
+     return inventory?.get(id)?.indices.has(index) && !availability.get(peer)?.has(id) &&
+      (partialCooldown.get(inventory)??0)<=Date.now();
+    });
    };
-   let data:Uint8Array,selectedPartial:boolean|undefined;try{data=await fetchObject(descriptor,suppliers(),progress,partialSuppliers(),value=>{selectedPartial=value})}finally{open=false}
+   let data:Uint8Array,selectedPartial:boolean|undefined;try{data=await fetchObject(descriptor,suppliers(),progress,partialSuppliers,value=>{selectedPartial=value})}finally{open=false}
    added.push(descriptor.infoHash);assertCurrent();if(!await verifyObjectBytes(data,descriptor))throw Error('Clip object integrity failed');assertCurrent();if(!c.engine.has(descriptor.infoHash))throw Error('Clip object could not be retained');if(selectedPartial===true){fragmentTransfer.partialObjects++;fragmentTransfer.partialBytes+=data.byteLength}else if(selectedPartial===false){fragmentTransfer.fallbackObjects++;fragmentTransfer.fallbackBytes+=data.byteLength}ordered[index]={descriptor,bytes:data};if(options?.startupFirst)emit(data,index,descriptor);partial.indices.set(index,descriptor);announceFragments(id);verifiedBytes+=data.byteLength;if(verifiedBytes>reportedBytes){reportedBytes=verifiedBytes;report(verifiedBytes,'peer',remoteVerifiedBytes)}
   }
   const parts=[{descriptor:card.manifest,bytes:manifestBytes},...ordered];

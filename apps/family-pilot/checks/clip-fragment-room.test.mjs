@@ -309,3 +309,99 @@ test('startup download never delivers a corrupt fragment', async t => {
   await assert.rejects(receiver.download(f.card.clipId,new AbortController().signal,undefined,false,{startupFirst:true,onVerifiedFragment:(_bytes,index)=>delivered.push(index)}),/integrity/);
   assert.deepEqual(delivered,[0]);assert.equal(receiver.has(f.card.clipId),false);
 });
+
+test('a late matching fragment-only supplier rescues the selected object without losing verified progress', async t => {
+  const f = await setup(), receiver = createClipRoom(), e = engine({host: f.he, helper: f.he});
+  const abort = new AbortController(), calls = [], reports = [];
+  let failCurrent, failed = new Promise(resolve => { failCurrent = resolve; });
+  const base = e.fetch.bind(e);
+  e.fetch = async (d, peers, signal, progress, lease) => {
+    calls.push({sequence: d.sequence, hash: d.infoHash, peers: [...peers]});
+    if (d.infoHash !== f.card.manifest.infoHash && d.sequence === 0 && peers.includes('host')) {
+      const bytes = f.he.cache.get(d.infoHash);
+      assert(lease.put(0, bytes));
+      progress?.({verifiedBytes: bytes.length, totalBytes: bytes.length, remoteVerifiedBytes: bytes.length});
+      failCurrent();
+      throw new PeerFetchUnavailable('host left during object');
+    }
+    if (d.infoHash !== f.card.manifest.infoHash && d.sequence === 0 && peers.includes('helper')) {
+      assert.deepEqual(lease.get(0), f.inputs[0].bytes);
+    }
+    return base(d, peers, signal, progress, lease);
+  };
+  t.after(() => { abort.abort(); receiver.clear(); f.host.clear(); });
+  receiver.attach({roomId:'room', sourceKey:f.identity.publicKey, engine:e, current:()=>true,
+    peers:()=>['host','helper'], send:()=>true, canForward:()=>true, changed() {}});
+  receiver.receive('host', JSON.stringify(f.card));
+  receiver.receive('host', JSON.stringify({type:'clip-have', clipIds:[f.card.clipId]}));
+  const download = receiver.download(f.card.clipId, abort.signal, p => reports.push(p.verifiedBytes), false, {startupFirst:true});
+  download.catch(() => {});
+  await failed;
+  const claim = (indices, manifestSha256 = f.card.manifest.sha256) => receiver.receive('helper', JSON.stringify({
+    type:'clip-fragments', clipId:f.card.clipId, manifestSha256, indices,
+  }));
+  claim([0], '0'.repeat(64)); // A claim for a different manifest must not qualify.
+  claim([1]); // A valid claim for a different object must not trigger this retry.
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(calls.filter(c => c.sequence === 0 && c.hash !== f.card.manifest.infoHash).length, 1);
+  claim([0]);
+  const timeout = setTimeout(() => abort.abort(), 500);
+  let result;
+  try { result = await download; } finally { clearTimeout(timeout); }
+  assert.deepEqual(result, f.inputs.map(x => x.bytes));
+  assert(calls.some(c => c.sequence === 0 && c.hash !== f.card.manifest.infoHash && c.peers.includes('helper')));
+  assert(reports.length && reports.every((n, i) => i === 0 || n > reports[i-1]));
+});
+
+test('a rejoined fragment supplier can retry under the same member id without losing progress', async t => {
+  const f = await setup(), receiver = createClipRoom(), e = engine({host: f.he, helper: f.he});
+  const abort = new AbortController(), calls = [];
+  let failedHost;
+  const hostFailed = new Promise(resolve => { failedHost = resolve; });
+  const base = e.fetch.bind(e);
+  let rejoined = false;
+  e.fetch = async (d, peers, signal, progress, lease) => {
+    if (d.infoHash !== f.card.manifest.infoHash && d.sequence === 0) {
+      calls.push([...peers]);
+      if (peers.includes('helper')) {
+        if (!rejoined) {
+          const bytes = f.he.cache.get(d.infoHash);
+          assert(lease.put(0, bytes));
+          progress?.({verifiedBytes: bytes.length, totalBytes: bytes.length, remoteVerifiedBytes: bytes.length});
+          throw new PeerFetchUnavailable('helper disconnected');
+        }
+        assert.deepEqual(lease.get(0), f.inputs[0].bytes);
+      } else if (peers.includes('host')) {
+        failedHost();
+        throw new PeerFetchUnavailable('host disconnected');
+      }
+    }
+    return base(d, peers, signal, progress, lease);
+  };
+  t.after(() => { abort.abort(); receiver.clear(); f.host.clear(); });
+  receiver.attach({roomId:'room', sourceKey:f.identity.publicKey, engine:e, current:()=>true,
+    peers:()=>['host','helper'], send:()=>true, canForward:()=>true, changed() {}});
+  receiver.receive('host', JSON.stringify(f.card));
+  receiver.receive('host', JSON.stringify({type:'clip-have', clipIds:[f.card.clipId]}));
+  const claim = () => receiver.receive('helper', JSON.stringify({type:'clip-fragments', clipId:f.card.clipId,
+    manifestSha256:f.card.manifest.sha256, indices:[0]}));
+  claim();
+  const download = receiver.download(f.card.clipId, abort.signal, undefined, false, {startupFirst:true});
+  download.catch(() => {});
+  await hostFailed;
+  await new Promise(resolve => setImmediate(resolve));
+  const attemptsBeforeDuplicate = calls.length;
+  assert(calls.some(peers => peers.includes('helper')));
+  assert(calls.some(peers => peers.includes('host')));
+  claim();
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(calls.length, attemptsBeforeDuplicate, 'duplicate claim must not retry a failed supplier');
+  receiver.forgetPeer('helper');
+  rejoined = true;
+  claim();
+  const timeout = setTimeout(() => abort.abort(), 500);
+  let result;
+  try { result = await download; } finally { clearTimeout(timeout); }
+  assert.deepEqual(result, f.inputs.map(x => x.bytes));
+  assert.equal(calls.filter(peers => peers.includes('helper')).length, 2);
+});
