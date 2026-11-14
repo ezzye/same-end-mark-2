@@ -123,3 +123,13 @@ test('short distinct recognition accompanies a signed note and the edited archiv
  const ui=createSelectedMediaShare({list:()=>[rep],current:()=>true,authorized:()=>true,request:()=>true,read:async()=>[Uint8Array.of(1)],link:async()=>directLink,caption:()=>({text:original,ai:false,recognition:true})});active.push(ui);ui.open(card);const dialog=body.children[0],input=dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea').children[0],button=t=>dialog.children.find(x=>x.textContent===t),full=()=>dialog.children.find(x=>Object.hasOwn(x.dataset,'shareCaption')).textContent,fit=()=>dialog.children.find(x=>x.textContent.startsWith('X:')).textContent;assert.equal(input.value,original);button('Prepare selected media').click();await tick();assert.match(full(),/The keeper dives to his left/);assert.match(full(),/Speech recognition \(uncertain\)/);assert(tw.parseTweet(full()).valid);
  input.value=edit;input.dispatch('input');ui.close();ui.open(card);assert.equal(input.value,edit);button('Prepare selected media').click();await tick();assert(full().includes(note));assert(full().includes(edit));assert(full().includes('Partial video from the sharer · Edited speech recognition (uncertain).'));assert(tw.parseTweet(full()).valid);assert.match(fit(),new RegExp(`X: ${tw.parseTweet(full()).weightedLength}/280`));
 });
+
+test('only a repeated source note is omitted; reversals, questions and extended captions survive',()=>{
+ const body=new Element('body');globalThis.document={body,createElement:t=>new Element(t)};
+ const card={roomId:'room',sourceKey:'source',clipId:'clip',caption:'2026-11-14T09:00Z · Source: Penalty',manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000};
+ const rep={kind:'video',parent:card,expiresAtMs:card.expiresAtMs,label:'video',mime:'video/mp4',filename:'video.mp4'};
+ let text='Not a penalty.';const ui=createSelectedMediaShare({list:()=>[rep],current:()=>true,authorized:()=>true,request:()=>true,read:async()=>[Uint8Array.of(1)],link:async()=>directLink,caption:()=>({text,ai:false,recognition:true})});active.push(ui);
+ for (const [original,suggested] of [['Not a penalty.','Not a penalty.'],['Penalty?','Penalty?'],['Penalty reversed.','Penalty reversed.'],['Penalty','']]){
+  text=original;ui.open(card);const dialog=body.children[0],input=dialog.children.find(e=>e.tag==='label'&&e.children[0]?.tag==='textarea').children[0];assert.equal(input.value,suggested);ui.close();
+ }
+});

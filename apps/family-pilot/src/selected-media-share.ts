@@ -493,9 +493,9 @@ export function createSelectedMediaShare(options: {
         const recognition = "recognition" in source && source.recognition === true;
         const suffix = attributionFor(kind, author, source.text, source.ai, recognition, false);
         const combined = [shareableNote, source.text.trim(), suffix].filter(Boolean).join("\n\n") + `\n${inviteLine} ${linkAllowance}`;
-        const normalized = (value: string) => value.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-        const noteWords = normalized(signedNote || ""), captionWords = normalized(source.text);
-        const redundant = !!noteWords && !!captionWords && (noteWords.includes(captionWords) || captionWords.includes(noteWords));
+        // Punctuation and symbols can change a score or turn a claim into a question.
+        const sameWords = (value: string) => value.normalize("NFC").trim().replace(/\s+/gu, " ");
+        const redundant = !!shareableNote && sameWords(signedNote!) === sameWords(source.text);
         if (!source.text.trim() || !safeOutboundCaption(source.text) || redundant || !twitterText.parseTweet(combined).valid) {
           suggestion = "";
           if (!shareableNote && source.text.trim())
