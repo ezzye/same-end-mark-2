@@ -260,3 +260,8 @@ test('rate-limited caption retries once after bounded jitter without re-reading 
 test('local recognition is published without an AI provider and omitted speech is rejected',async()=>{
  for(const omitted of [0,1]){const f=fixture(),card=f.add('offline'),found=[];f.c.available=false;f.c.publishRecognition=(card,proof,current)=>{assert(current());found.push({card,proof});return true};f.h.acquire=()=>({ready:Promise.resolve(),submit(_pcm,cb){cb.result({segments:[{text:'A clear example of recognised speech.',startMs:0,endMs:1000}],omittedSegments:omitted,adjustedSegments:0})},release(){}});f.controller.attach(f.c);f.controller.enable(true);f.controller.enqueue(card);await tick();assert.equal(f.calls.requests.length,0);assert.equal(found.length,omitted?0:1);if(found.length)assert.equal(found[0].proof.text,'A clear example of recognised speech.');f.controller.detach()}
 });
+
+
+test('provider-unavailable status never claims recognition was added when admission refuses',async()=>{
+ const f=fixture(),card=f.add('refused');f.c.available=false;f.c.publishRecognition=()=>false;f.h.acquire=()=>({ready:Promise.resolve(),submit(_pcm,cb){cb.result({segments:[{text:'A clear example of recognised speech.',startMs:0,endMs:1000}],omittedSegments:0,adjustedSegments:0})},release(){}});f.controller.attach(f.c);f.controller.enable(true);f.controller.enqueue(card);await tick();assert.equal(f.calls.requests.length,0);assert(f.calls.statuses.some(s=>s==='No speech recognition sample was added. The original clip caption remains available.'));assert(!f.calls.statuses.some(s=>s.startsWith('Speech recognition added')));f.controller.detach();
+});

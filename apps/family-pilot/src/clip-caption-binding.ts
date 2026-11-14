@@ -15,6 +15,6 @@ export function boundClipCaption(card:ClipCard|undefined,entry:ClipDescription|u
 
 /** A validated AI description takes precedence over a matching source proof. */
 export function chooseClipDescription(card:ClipCard|undefined,ai:ClipCaptionEntry|undefined,proofs:readonly ClipAudioProof[]):ClipDescription|undefined {
- const selected=boundClipCaption(card,ai);if(selected||!card)return selected;
+ const selected=boundClipCaption(card,ai);if(selected||!card?.manifest)return selected;
  const proof=proofs.find(p=>cardCaptionKey(card)===captionBindingKey(p));return proof?boundClipCaption(card,recognitionDescription(proof)):undefined;
 }

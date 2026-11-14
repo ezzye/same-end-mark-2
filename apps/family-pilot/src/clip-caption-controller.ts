@@ -74,7 +74,7 @@ export function createClipCaptionController(){
       const proofs=await prepareProofs(c,card,signature,focus,a.signal,current,check);check();
       if(!proofs.length){c.status('No usable speech sample, or repetitive speech needs review. Original clip caption kept.');return}
       const recognition=proofs.find(p=>completeRecognition(p.text));if(recognition&&c.publishRecognition){recognitionPublished=!!(await c.publishRecognition(card,recognition,current));check()}
-      if(!c.available){c.status(recognition?'Speech recognition added from sampled clip audio. It may be wrong.':'No complete speech recognition sample. Original clip caption kept.');return}
+      if(!c.available){c.status(recognitionPublished?'Speech recognition added from sampled clip audio. It may be wrong.':'No speech recognition sample was added. The original clip caption remains available.');return}
       c.status('Caption queued from this clip’s sampled speech…');
       let requestId=randomKey(),data:unknown,result:CommentaryResult|undefined;
       const publishResult=async(value:any,id:string,fence:()=>boolean)=>{
