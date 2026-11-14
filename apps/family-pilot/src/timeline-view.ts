@@ -455,7 +455,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     }
     const activeFragment=document.activeElement as HTMLElement|null;
     const fragmentKey=(entry:TranscriptEntry)=>JSON.stringify([entry.roomId,entry.sourceKey,entry.id]);
-    const focusedFragment=activeFragment?.dataset.fragmentKey;
+    const focusedFragment=activeFragment?.dataset?.fragmentKey;
     const pendingElement=container.ownerDocument?.getElementById?.('transcript-pending') as HTMLDetailsElement|null;
     const oldFragmentPlace=focusedFragment?(pendingElement?.contains(activeFragment)?'pending':[...rows.values()].find(row=>row.type==='clip'&&row.fragments.contains(activeFragment))?.element.dataset.clipId):undefined;
     const desiredFragment=focusedFragment?fragments.find(part=>fragmentKey(part.entry)===focusedFragment):undefined;
