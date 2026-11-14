@@ -1,5 +1,6 @@
 import type {SharedSendHandle} from './shared-send-arbiter';
 import {PeerFetchUnavailable} from './peer-fetch-errors';
+import {createPeerLinkRepair} from './peer-link-repair';
 import {trace} from './pipeline-trace';
 import {createChatReceiveLimit} from './chat-receive-limit';
 import {buildObjectInfo} from './object-integrity';
@@ -79,6 +80,8 @@ export type ObjectPeerOptions<T extends ObjectTrack = 'muxed'> = Omit<PeerOption
  dataSendClass?: 'essential'|'optional';
  /** Only enable for room-scoped, non-live clip assets. */
  measuredSupplierSelection?: boolean;
+ /** Enables selective renegotiation for current members of an explicit-play room. */
+ allowLinkRepair?: (peerId:string)=>boolean;
  /** Track selected ICE-pair generation for optional audio timing evidence. */
  verifiedPathProvenance?: boolean;
  onDataReady?: (peerId:string,ready:boolean,linkToken:object)=>void;
@@ -95,6 +98,25 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
  const digestTasks=new Set<Promise<unknown>>();
  const drainDigests=async()=>{while(digestTasks.size)await Promise.allSettled([...digestTasks])};
  const links = new Map<string, Link>(), cache = new Map<string, Entry<T>>(); let closed = false, cacheBytes = 0, progressDigests = 0;const reconnectShutdown=Error('engine reconnect shutdown');let reconnectClosing=false; const pendingLoads=new Map<string,Promise<void>>();let loadTail:Promise<void>=Promise.resolve();
+ const dataChannelsOpen = (link:Link) => link.control?.readyState==='open' && link.slots.every(slot => slot.channel?.readyState==='open');
+ const repairReady = (link:Link) => dataChannelsOpen(link) && link.chat?.readyState==='open';
+ const allowRepair=options.allowLinkRepair;
+ const repair = allowRepair && createPeerLinkRepair({
+  selfId:options.selfId,
+  allowed:id=>!closed && allowRepair(id),
+  onRetire(id,token){
+   const link=links.get(id);
+   if(link?.token===token && !repairReady(link))stop(id,'repair attempt expired',link,new PeerFetchUnavailable('peer repair timed out'));
+  },
+  onRepair(id,previousToken) {
+   const link=links.get(id);
+   if(link){
+    if(link.token!==previousToken || repairReady(link))return;
+    stop(id,'repair attempt expired',link,new PeerFetchUnavailable('peer repair timed out'));
+   }
+   void api.connect(id,true).catch(()=>{ /* The repair controller owns the bounded retry. */ });
+  }
+ });
  const delivery = createDeliveryObserver(options.onDelivery);
  const supplierSelection=createSupplierSelection<Link>();
  const rankSuppliers=track==='muxed'&&options.measuredSupplierSelection===true;
@@ -122,7 +144,7 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
   const release=t.releaseServing;t.releaseServing=undefined;
   if(release)void t.pending.then(()=>{try{release()}catch{}},()=>{try{release()}catch{}});
  };
- const stop = (id: string, reason = 'closed', expected?: Link, cause:Error = new Error(reason)) => { const l=links.get(id); if (!l || l.closed || (expected && l !== expected)) return; l.closeCause=cause;l.closed=true;supplierSelection.reset(l);links.delete(id);for(const handle of l.senders.values())handle.close();l.senders.clear();if(l.chat)try{options.onChatState?.(id,false)}catch{} delivery.resetPath(); for (const m of l.metas.values()) m.reject(cause); l.metas.clear(); for (const slot of l.slots) { for (const job of slot.queue.splice(0)) { if(job.abort)job.signal?.removeEventListener('abort',job.abort); job.reject(cause); } failure(slot.transfer,cause); disposeTransfer(slot.transfer); slot.transfer=undefined; try {slot.channel?.close();} catch {} } try {l.chat?.close();l.control?.close();l.pc.close();} catch {} try{options.onLinkClosed?.(id,l.token)}catch{} counters.activePC = Math.max(0,Number(counters.activePC)-1); options.onState(id,'closed',reason); report(); };
+ const stop = (id: string, reason = 'closed', expected?: Link, cause:Error = new Error(reason)) => { const l=links.get(id); if (!l || l.closed || (expected && l !== expected)) return; l.closeCause=cause;l.closed=true;supplierSelection.reset(l);links.delete(id);if(repair){if(cause instanceof PeerFetchUnavailable && reason!=='archive permission revoked')repair.closed(id,l.token);else repair.forget(id);}for(const handle of l.senders.values())handle.close();l.senders.clear();if(l.chat)try{options.onChatState?.(id,false)}catch{} delivery.resetPath(); for (const m of l.metas.values()) m.reject(cause); l.metas.clear(); for (const slot of l.slots) { for (const job of slot.queue.splice(0)) { if(job.abort)job.signal?.removeEventListener('abort',job.abort); job.reject(cause); } failure(slot.transfer,cause); disposeTransfer(slot.transfer); slot.transfer=undefined; try {slot.channel?.close();} catch {} } try {l.chat?.close();l.control?.close();l.pc.close();} catch {} try{options.onLinkClosed?.(id,l.token)}catch{} counters.activePC = Math.max(0,Number(counters.activePC)-1); options.onState(id,'closed',reason); report(); };
  const until = async (predicate: () => boolean, l: Link, t?: Transfer, signal?: AbortSignal, ms=TIMEOUT) => { const end=Date.now()+ms; while (true) { if (signal?.aborted) throw engineAbort(); if (t?.failed) throw t.failed; if (l.closed) throw l.closeCause ?? Error('peer closed'); if (predicate()) return; if (Date.now()>end) throw new PeerFetchUnavailable('peer timeout'); await wait(10); } };
  const enqueue = <T>(s: Slot, task: () => Promise<T>, signal?: AbortSignal): Promise<T> => {
   ensureOpen(); if(signal?.aborted) return Promise.reject(engineAbort());
@@ -164,13 +186,13 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
    if(!options.chatAllowed?.(id)||l.chat||!ch.ordered||ch.maxRetransmits!==null||ch.maxPacketLifeTime!==null){ch.close();return;}
    l.chat=ch;
    if(options.sharedSender)l.senders.set(ch,options.sharedSender.register(ch,id,'essential'));
-   ch.onopen=()=>{if(current())try{options.onChatState?.(id,true)}catch{}};
+   ch.onopen=()=>{if(current()){if(repairReady(l))repair?.ready(id,l.token);try{options.onChatState?.(id,true)}catch{}}};
    ch.onclose=()=>{if(current())try{options.onChatState?.(id,false)}catch{}l.senders.get(ch)?.close();l.senders.delete(ch);if(l.chat===ch)l.chat=undefined;};
    ch.onerror=()=>{try{ch.close()}catch{}};
    ch.onmessage=e=>{if(!current())return;if(!l.chatLimit.accept(e.data)){try{ch.close()}catch{}return;}try{options.onChatMessage?.(id,e.data)}catch{}};
   } catch {l.senders.get(ch)?.close();l.senders.delete(ch);if(l.chat===ch)l.chat=undefined;try{ch.close()}catch{}}
  };
- const reportDataReady = (id:string,l:Link) => { if(closed||l.closed||links.get(id)!==l)return; const ready=l.control?.readyState==='open'&&l.slots.every(s=>s.channel?.readyState==='open'); try{options.onDataReady?.(id,!!ready,l.token)}catch{} };
+ const reportDataReady = (id:string,l:Link) => { if(closed||l.closed||links.get(id)!==l)return; const ready=dataChannelsOpen(l); if(ready && repairReady(l))repair?.ready(id,l.token); try{options.onDataReady?.(id,!!ready,l.token)}catch{} };
  const setupChannel = (id: string,l: Link,ch: RTCDataChannel) => { if(ch.label===namespace+'room-chat-1'){setupChat(id,l,ch);return;} if(closed||l.closed){ch.close();return;} if(!ch.label.startsWith(namespace)){ch.close();stop(id,'invalid channel namespace',l);return;} const label=ch.label.slice(namespace.length); if(label==='control'){if(l.control){stop(id,'duplicate control',l);return;} l.control=ch;try{if(options.sharedSender)l.senders.set(ch,options.sharedSender.register(ch,id,'essential'))}catch{ch.close();stop(id,'sender registration failed',l);return} ch.onmessage=e=>{if(!options.loadObject&&!options.authorizeObject&&!options.captureServe){void controlMessage(id,l,e.data);return}
    // Capture the local capability on arrival, before an earlier disk job can
    // delay this message and a replacement grant can take its place.
@@ -243,7 +265,7 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
   const generation=link.signalGeneration;
   return () => !closed && !link.closed && links.get(id)===link && link.signalGeneration===generation;
  };
- const create = (id: string, initiator: boolean) => {if(closed)throw Error('engine closed');if(!id||id===options.selfId||id.length>256)throw Error('invalid peer');let l=links.get(id);if(l)return l; const pc=new RTCPeerConnection({iceServers:options.iceServers});l={token:{},bytesSent:0,bytesReceived:0,pathEpoch:0,pc,senders:new Map(),chatLimit:createChatReceiveLimit(),slots:[{gen:0,active:false,queue:[]},{gen:0,active:false,queue:[]}],candidates:[],makingOffer:false,signalGeneration:0,oldIceUfrags:new Set(),iceSuperseded:false,closed:false,metas:new Map(),signalChain:Promise.resolve(),controlChain:Promise.resolve(),controlQueued:0};links.set(id,l);try{options.onLinkCreated?.(id,l.token)}catch{}delivery.resetPath();count('pcCreated');count('activePC'); const link=l;pc.onicecandidate=e=>{
+ const create = (id: string, initiator: boolean) => {if(closed)throw Error('engine closed');if(!id||id===options.selfId||id.length>256)throw Error('invalid peer');let l=links.get(id);if(l)return l; const pc=new RTCPeerConnection({iceServers:options.iceServers});l={token:{},bytesSent:0,bytesReceived:0,pathEpoch:0,pc,senders:new Map(),chatLimit:createChatReceiveLimit(),slots:[{gen:0,active:false,queue:[]},{gen:0,active:false,queue:[]}],candidates:[],makingOffer:false,signalGeneration:0,oldIceUfrags:new Set(),iceSuperseded:false,closed:false,metas:new Map(),signalChain:Promise.resolve(),controlChain:Promise.resolve(),controlQueued:0};links.set(id,l);repair?.created(id,l.token);try{options.onLinkCreated?.(id,l.token)}catch{}delivery.resetPath();count('pcCreated');count('activePC'); const link=l;pc.onicecandidate=e=>{
   if(!e.candidate||link.closed||links.get(id)!==link)return;
   try{
    const candidate=e.candidate.toJSON();
@@ -256,9 +278,22 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
     }
    }
    const current=signalOwner(id,link);
-   options.sendSignal(id,{candidate},current);
+   const data=repair ? repair.outbound(id,{candidate},link.token) : {candidate};
+   if(data)options.sendSignal(id,data,current);
   }catch{failIceOwnership(id,link);}
  };pc.ondatachannel=e=>setupChannel(id,link,e.channel);pc.onconnectionstatechange=()=>{if(closed||link.closed)return;options.onState(id,pc.connectionState);if(pc.connectionState==='disconnected'){link.pathEpoch++;supplierSelection.reset(link);delivery.resetPath();}if(['failed','closed'].includes(pc.connectionState))stop(id,pc.connectionState,link,new PeerFetchUnavailable('peer connection unavailable'));if(pc.connectionState==='connected'&&options.verifiedPathProvenance){try{const ice=pc.sctp?.transport?.iceTransport;if(ice&&ice!==link.pathMonitor&&typeof ice.getSelectedCandidatePair==='function'&&'onselectedcandidatepairchange' in ice&&selectedPairKey(ice)){ice.addEventListener('selectedcandidatepairchange',()=>{if(!link.closed&&links.get(id)===link&&link.pathMonitor===ice){link.pathEpoch++;supplierSelection.reset(link)}});link.pathEpoch++;link.pathMonitor=ice}}catch{link.pathMonitor=undefined}}if(pc.connectionState==='connected')void pc.getStats().then(stats=>{if(closed||link.closed)return;stats.forEach(x=>{if(x.type==='transport'&&x.selectedCandidatePairId){const pair=stats.get(x.selectedCandidatePairId),local=pair&&stats.get(pair.localCandidateId),remote=pair&&stats.get(pair.remoteCandidateId);counters.route=[local?.candidateType,remote?.candidateType].filter(Boolean).join('/')||'unknown';report();}})}).catch(()=>{});};if(initiator){for(const name of ['control','slot-0','slot-1']){setupChannel(id,link,pc.createDataChannel(namespace+name,{ordered:true}));count('channels');}if(options.chatAllowed?.(id))try{setupChat(id,link,pc.createDataChannel(namespace+'room-chat-1',{ordered:true}));}catch{}}return l; };
+ // Gather candidates into replacement SDP so ICE from an old connection
+ // cannot arrive on its own and reopen a retired link. Initial calls use trickle ICE.
+ async function sendDescription(id:string,link:Link,current:()=>boolean){
+  if(repair?.isRepair(id,link.token)){
+   const deadline=performance.now()+4000;
+   while(current() && link.pc.iceGatheringState!=='complete' && performance.now()<deadline)await wait(25);
+  }
+  if(!current() || !link.pc.localDescription)return;
+  const description=link.pc.localDescription.toJSON();
+  const signal=repair ? repair.outbound(id,{description},link.token) : {description};
+  if(signal)options.sendSignal(id,signal,current);
+ }
  const api: ObjectPeerEngine<T> = {
   async connect(id,initiator){
    initiator=initiator && options.selfId < id;
@@ -272,11 +307,12 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
     const offer=await l.pc.createOffer();ensureOpen();if(l.closed||links.get(id)!==l)throw Error('peer closed');if(!current())return;
     l.iceUfrag=descriptionUfrag(offer);
     await l.pc.setLocalDescription(offer);ensureOpen();if(l.closed||links.get(id)!==l)throw Error('peer closed');if(!current())return;
-    count('offers');options.sendSignal(id,{description:l.pc.localDescription?.toJSON()},current);report();
+    count('offers');await sendDescription(id,l,current);report();
    }catch(e){if(current())stop(id,'offer failed',l);throw e;}
    finally{l.makingOffer=false;}
   },
   async handleSignal(id,data){
+   if(repair){data=repair.inbound(id,data);if(!data)return;}
    const l=create(id,false);
    let owned=signalOwner(id,l);
    l.signalChain=l.signalChain.then(async()=>{
@@ -301,7 +337,7 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
       const answer=await l.pc.createAnswer();if(l.closed||links.get(id)!==l)throw Error('peer closed');if(!current())return;
       l.iceUfrag=descriptionUfrag(answer);
       await l.pc.setLocalDescription(answer);ensureOpen();if(l.closed||links.get(id)!==l)throw Error('peer closed');if(!current())return;
-      options.sendSignal(id,{description:l.pc.localDescription?.toJSON()},current);
+      await sendDescription(id,l,current);
      }
     }else if(msg.candidate){
      if(typeof msg.candidate.candidate!=='string'||msg.candidate.candidate.length>4096)throw Error('invalid candidate');
@@ -377,15 +413,15 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
    }catch{return false}
   },
   whenDigestsSettled:drainDigests,
-  has(hash){return !closed && !!get(hash);},peek(hash){if(closed)return false;purge();return cache.has(hash);},inspectCache(hash){if(closed)return false;const entry=cache.get(hash);return !!entry&&(!(options.expireInit||entry.descriptor.kind!=='init')||Date.now()-entry.touched<=(options.cacheTtlMs??TTL));},drop(hash){const e=cache.get(hash);if(e){cache.delete(hash);cacheBytes-=e.bytes.length;report()}},closePeer(id){stop(id,'closed',undefined,new PeerFetchUnavailable('peer closed'));},revokeServe(id,hash){const l=links.get(id);if(!l)return;const s=l.slots.find(slot=>slot.transfer?.serving&&slot.transfer.hash===hash),t=s?.transfer;if(!s||!t)return;
+  has(hash){return !closed && !!get(hash);},peek(hash){if(closed)return false;purge();return cache.has(hash);},inspectCache(hash){if(closed)return false;const entry=cache.get(hash);return !!entry&&(!(options.expireInit||entry.descriptor.kind!=='init')||Date.now()-entry.touched<=(options.cacheTtlMs??TTL));},drop(hash){const e=cache.get(hash);if(e){cache.delete(hash);cacheBytes-=e.bytes.length;report()}},closePeer(id){repair?.forget(id);stop(id,'closed',undefined,new PeerFetchUnavailable('peer closed'));},revokeServe(id,hash){const l=links.get(id);if(!l)return;const s=l.slots.find(slot=>slot.transfer?.serving&&slot.transfer.hash===hash),t=s?.transfer;if(!s||!t)return;
    // Both ordered FINs prove the object exchange is complete. A final ACK may
    // still be in flight; retire locally without renegotiating this healthy link.
    if(t.ownFin&&t.remoteFin){if(!t.closeAck)s.retiredAck=t.gen;retire(s,t);return;}
-   stop(id,'archive permission revoked',l,new PeerFetchUnavailable('archive permission revoked'));},stats(){purge();return {...counters,cacheBytes};},peekStats(){return {...counters,cacheBytes};},peekPeers(){return [...links].slice(0,8).map(([id,l])=>({id,identity:l.token,channel:track,state:l.pc.connectionState||'unknown',bytesSent:l.bytesSent,bytesReceived:l.bytesReceived}));},close(reason){if(closed)return;reconnectClosing=reason==='reconnect';closed=true;for(const id of [...links.keys()])stop(id,'closed',undefined,reconnectClosing?reconnectShutdown:undefined);cache.clear();cacheBytes=0;report();}
+   stop(id,'archive permission revoked',l,new PeerFetchUnavailable('archive permission revoked'));},stats(){purge();return {...counters,cacheBytes};},peekStats(){return {...counters,cacheBytes};},peekPeers(){return [...links].slice(0,8).map(([id,l])=>({id,identity:l.token,channel:track,state:l.pc.connectionState||'unknown',bytesSent:l.bytesSent,bytesReceived:l.bytesReceived}));},close(reason){if(closed)return;reconnectClosing=reason==='reconnect';closed=true;repair?.close();for(const id of [...links.keys()])stop(id,'closed',undefined,reconnectClosing?reconnectShutdown:undefined);cache.clear();cacheBytes=0;report();}
  };return api;
 }
 
 /** Legacy rooms retain the same channels, cache, signaling and failure behavior. */
-export function createPeerEngine(options: PeerOptions & {measuredSupplierSelection?:boolean}): PeerEngine {
+export function createPeerEngine(options: PeerOptions & {measuredSupplierSelection?:boolean;allowLinkRepair?:(id:string)=>boolean}): PeerEngine {
  return createObjectPeerEngine(options, 'muxed');
 }
