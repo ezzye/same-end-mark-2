@@ -227,3 +227,19 @@ test('withdrawn audio admission between local read and canplay blocks both start
   assert.deepEqual(ready,[]);assert.equal(h.audio.plays,0);assert.equal(h.player.ownsPlayback,false);assert.equal(h.revoked.length,1);
  }finally{h.close()}
 });
+
+
+test('manual paused audio retains loaded position through reconnect and only resumes on explicit action',async()=>{
+ let resumed=0;const h=setup({clickOnly:true,localPlaybackCurrent:()=>true,canContinueLocal:()=>false,programmeSelect:()=>true,programmeReady(){},programmeResume:()=>resumed++});
+ h.audio.duration=30;h.audio.currentTime=0;h.audio.paused=true;
+ try{h.player.select('a');await tick();h.audio.dispatchEvent(new Event('canplay'));assert(h.player.ownsPlayback);h.audio.currentTime=8;h.player.pause();const src=h.audio.src,plays=h.audio.plays;
+  h.current=false;h.player.suspend();assert.equal(h.audio.src,src);assert.equal(h.audio.currentTime,8);assert.equal(h.revoked.length,0);assert(h.player.userPaused);
+  h.current=true;h.player.reattach();await tick();assert.equal(h.audio.src,src);assert.equal(h.audio.currentTime,8);assert.equal(h.audio.plays,plays);assert.equal(resumed,0);assert(h.player.userPaused);
+  h.player.resume();assert.equal(resumed,1);assert.equal(h.audio.currentTime,8);assert.equal(h.player.userPaused,false);
+ }finally{h.close()}
+});
+
+test('programme-paused ready audio is preserved but revoked authority and unready audio are not',async()=>{
+ let allowed=true;const h=setup({clickOnly:true,localPlaybackCurrent:()=>allowed,canContinueLocal:()=>false,programmeSelect:()=>true,programmeReady(){}});h.audio.paused=true;
+ try{h.player.select('a');await tick();h.audio.dispatchEvent(new Event('canplay'));assert(h.player.ownsPlayback);h.player.suspend();assert.equal(h.revoked.length,0);h.player.reattach();allowed=false;h.player.suspend();assert.deepEqual(h.revoked,['blob:0'])}finally{h.close()}
+});

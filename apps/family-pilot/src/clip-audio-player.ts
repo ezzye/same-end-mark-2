@@ -221,7 +221,17 @@ export function createClipAudioPlayer(ctx: Context) {
     stop,
     suspend() {
       if (origin === 'auto') { stop(); return; }
-      if(ctx.clickOnly){if(!selected||!ctx.localPlaybackCurrent?.()||!ctx.canContinueLocal?.())stop('Reconnected media is paused. Press Play to resume.');else{active?.abort.abort();pending=undefined;waiting=undefined}reconnecting=true;return;}
+      if(ctx.clickOnly){
+        // A verified, manually selected sound may be playing or deliberately
+        // paused. Preserve the loaded element in both cases; reconnect must not
+        // call play or discard its position. Unready work still cannot start.
+        const keep=!!selected&&origin==='manual'&&!!ctx.localPlaybackCurrent?.()&&
+          cardFor(selected.card.clipId)?.signature===selected.card.signature&&
+          (ctx.canContinueLocal?.()===true || (owned&&selected.ready&&audio.paused&&audio.getAttribute('src')===selected.url));
+        if(!keep)stop('Reconnected media is paused. Press Play to resume.');
+        else{active?.abort.abort();pending=undefined;waiting=undefined}
+        reconnecting=true;notify();return;
+      }
       reconnecting = true;
       if (!selected && (pending || active)) { const id = pending ?? active!.id; epoch++; active?.abort.abort(); if (active) clearTimeout(active.timer); pending = id; ctx.status('Reconnecting to continue your selected sound clip…'); }
       notify();
