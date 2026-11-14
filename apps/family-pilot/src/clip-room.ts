@@ -240,12 +240,15 @@ const syncing=new Map<string,symbol>(), lastSync=new Map<string,{wall:number;mon
    renditionBroadcast(envelope);if(c.canForward()&&(stored.has(clipId)||(authorized&&disk.has(clipId))))renditionBroadcast({type:'clip-rendition-have',clipIds:[clipId]});notify();return envelope;
   }finally{if(!committed&&ctx===c&&version===v)dropHashes(added);release();finishBusy(c,v)}
  }
- function confirmHolder(peer:string,id:string,hash:string,via:'peer'|'tracker'){
+ function recordHolder(c:Context,claims:Map<string,ReturnType<typeof stamp>>,card:ClipCard,peer:string,via:'peer'|'tracker'){
+  if(!claims.has(card.clipId)&&claims.size>=CLIP_ROOM_CARD_LIMIT)return false;
+  claims.set(card.clipId,stamp());c.holderObserved?.(card,peer,via);return true;
+ }
+ function confirmHolder(peer:string,id:string,hash:string){
   const c=ctx,card=asset(id);
-  if(!c?.current()||!c.peers().includes(peer)||!card||card.expiresAtMs<=Date.now()||card.manifest.sha256!==hash)return false;
+  if(!c?.current()||!c.peers().includes(peer)||!card||card.expiresAtMs<=Date.now()||card.manifest.sha256!==hash)return;
   let claims=availability.get(peer);if(!claims){claims=new Map();availability.set(peer,claims)}
-  if(!claims.has(id)&&claims.size>=CLIP_ROOM_CARD_LIMIT)return false;
-  claims.set(id,stamp());c.holderObserved?.(card,peer,via);return true;
+  if(recordHolder(c,claims,card,peer,'tracker'))notify();
  }
  function directoryEntries(){
   purge();const c=ctx;if(!c?.current())return [];
@@ -269,12 +272,12 @@ const syncing=new Map<string,symbol>(), lastSync=new Map<string,{wall:number;mon
   if(m.type==='clip-rendition-have'||m.type==='clip-rendition-withdraw'){
    if(!renditionPeers.has(peer)||Object.keys(m).length!==2||!Array.isArray(m.clipIds)||m.clipIds.length>CLIP_INVENTORY_CHUNK||!m.clipIds.every((id:unknown)=>typeof id==='string'&&id.length<=64))return true;
    purge();let claims=availability.get(peer);if(!claims){claims=new Map();availability.set(peer,claims)}
-   for(const id of m.clipIds){if(m.type==='clip-rendition-withdraw')claims.delete(id);else if(childParents.has(id)&&(claims.has(id)||claims.size<CLIP_ROOM_CARD_LIMIT)){claims.set(id,stamp());const card=asset(id);if(card)c.holderObserved?.(card,peer,'peer')}}notify();return true;
+   for(const id of m.clipIds){if(m.type==='clip-rendition-withdraw')claims.delete(id);else if(childParents.has(id)){const card=asset(id);if(card)recordHolder(c,claims,card,peer,'peer')}}notify();return true;
   }
   if(m.type==='clip-have'||m.type==='clip-withdraw'){
    if(Object.keys(m).length!==2||!Array.isArray(m.clipIds)||m.clipIds.length>CLIP_INVENTORY_CHUNK||!m.clipIds.every((id:unknown)=>typeof id==='string'&&id.length<=64))return true;
    purge();let claims=availability.get(peer);if(!claims){claims=new Map();availability.set(peer,claims)}
-   for(const id of m.clipIds){if(m.type==='clip-withdraw')claims.delete(id);else if(cards.has(id)&&(claims.has(id)||claims.size<CLIP_ROOM_CARD_LIMIT)){claims.set(id,stamp());const card=asset(id);if(card)c.holderObserved?.(card,peer,'peer')}}
+   for(const id of m.clipIds){if(m.type==='clip-withdraw')claims.delete(id);else {const card=cards.get(id);if(card)recordHolder(c,claims,card,peer,'peer')}}
    notify();return true;
   }
   if(m.type!=='clip-card')return false;
@@ -505,7 +508,7 @@ const syncing=new Map<string,symbol>(), lastSync=new Map<string,{wall:number;mon
   const original=resume.find(resumeIdentity(parent))?.snapshot(),partial=resume.find(resumeIdentity(child))?.snapshot();
   if(canStageAsset(child.clipId)&&cheaperSmallClip(parent,child,original,partial,available))return child;
  }
- return {directoryEntries,confirmHolder(peer:string,id:string,hash:string){if(confirmHolder(peer,id,hash,'tracker'))notify()},rendition(parentId:string){purge();return renditions.get(parentId)},fallbackChild,canStageAsset,canResumeAsset(id:string){const card=asset(id);return !!card&&!!resume.find(resumeIdentity(card))},canResume(id:string){return familyHasResume(id)},discardResume(id?:string){if(!id||familyHasResume(id))resume.clear()},retainResumeFor(id:string){if(!familyHasResume(id))resume.clear()},
+ return {directoryEntries,confirmHolder,rendition(parentId:string){purge();return renditions.get(parentId)},fallbackChild,canStageAsset,canResumeAsset(id:string){const card=asset(id);return !!card&&!!resume.find(resumeIdentity(card))},canResume(id:string){return familyHasResume(id)},discardResume(id?:string){if(!id||familyHasResume(id))resume.clear()},retainResumeFor(id:string){if(!familyHasResume(id))resume.clear()},
  representation(parentId:string,preferSmall:boolean){
   purge();
   const parent=cards.get(parentId);if(!parent)return;

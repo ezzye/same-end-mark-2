@@ -37,7 +37,9 @@ export function createManifestDiscovery(options:Options) {
   options.control({type:'holder-lookup',hash});lookups.set(hash,now);lastQuery=now;
  }
  function result(hash:unknown,peers:unknown){
-  if(!options.current()||!isHash(hash)||!Array.isArray(peers)||peers.length>8||!lookups.has(hash)||clock()-lookups.get(hash)!>=5000)return;
+  if(!options.current()||!isHash(hash)||!Array.isArray(peers)||peers.length>8)return;
+  const requestedAt=lookups.get(hash);
+  if(requestedAt===undefined||clock()-requestedAt>=5000)return;
   if(!options.entries().some(e=>e.card.manifest.sha256===hash&&!e.local&&!e.offered))return;
   const requests=new Set<string>();pending.set(hash,requests);
   for(const peer of peers)if(typeof peer==='string'&&options.ready(peer)&&!requests.has(peer)){

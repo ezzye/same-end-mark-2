@@ -180,7 +180,19 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
     if(holderInventoryValid(m))try{await mutateRoom(item.data.roomId,r=>{const p=r.members[id];if(!p?.ready||p.id!==conn.data.memberId)return skipWrite;return replaceHolderInventory(p,m.hashes,now())||skipWrite})}catch{} // Directory errors must not break the room.
    }
    else if(holderLookup&&item.data.profile===CHAT_ROOM_PROFILE&&m.type==='holder-lookup'){
-    if(holderLookupValid(m)){let peers=[];try{const rateKey=`HOLDER-RATE#${id}`,rateItem=await store.get(rateKey),rate=copy(rateItem?.data||{});if(holderLookupAllowed(rate,now())&&await store.transact([{key:rateKey,expected:rateItem?.version,data:rate,expiresAtMs:now()+60000}])){const result=findHolders(Object.values(item.data.members),current.id,m.hash,now());const candidates=Object.entries(item.data.members).filter(([,p])=>result.includes(p.id));const alive=await Promise.all(candidates.map(async([connection,p])=>await boundedPost(connection,{type:'pong'})==='ok'?p.id:null));peers=alive.filter(Boolean)}}catch{};try{await post(id,JSON.stringify({type:'holder-result',hash:m.hash,peers}))}catch{}} // best effort; no disconnect for congestion
+    if(holderLookupValid(m)){
+     let peers=[];
+     try{
+      const rateKey=`HOLDER-RATE#${id}`,rateItem=await store.get(rateKey),rate=copy(rateItem?.data||{});
+      if(holderLookupAllowed(rate,now())&&await store.transact([{key:rateKey,expected:rateItem?.version,data:rate,expiresAtMs:now()+60000}])){
+       const candidates=findHolders(Object.values(item.data.members),current.id,m.hash,now());
+       const connections=Object.entries(item.data.members).filter(([,member])=>candidates.includes(member.id));
+       const available=await Promise.all(connections.map(async([connection,member])=>await boundedPost(connection,{type:'pong'})==='ok'?member.id:null));
+       peers=available.filter(Boolean);
+      }
+     }catch{/* Let normal peer discovery handle a busy or unavailable directory. */}
+     try{await post(id,JSON.stringify({type:'holder-result',hash:m.hash,peers}))}catch{/* Receiver may already have left. */}
+    }
    }
    else if(m.type==='member-bind'&&exactV2(m,['type','key'])&&item.data.profile===CHAT_ROOM_PROFILE){
     const {room,result}=await mutateRoom(item.data.roomId,r=>{const peer=r.members[id];if(!peer?.ready||peer.id!==conn.data.memberId)throw Error('invalid member');if(!registerMemberBinding(r,peer,m.key,now()))return skipWrite;peer.memberBindingSubscribed=true;return true;});

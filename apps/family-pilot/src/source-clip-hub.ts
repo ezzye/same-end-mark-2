@@ -358,7 +358,7 @@ export function createSourceClipHub(initial:Options){
   tick(){pool.trim();for(const c of [...storageRescan])if(!c.room.busy&&!storagePending.has(c))startStorage(c,true);for(const c of pool.attached()){c.room.tick();c.stills.tick();c.audio.tick();c.captions.tick()}},
   forgetPeer(peer:string){for(const c of contexts.values()){c.room.forgetPeer(peer);c.stills.forgetPeer(peer);c.audio.forgetPeer(peer);c.captions.forgetPeer(peer)}},
   directoryEntries(){return [...contexts.values()].flatMap(c=>c.room.directoryEntries().filter(e=>{
-   const parent=c.room.parentForAsset(e.card.clipId);return !!parent&&!!admissions.get(parent)&&assetContext(e.card.clipId)===c;
+   const parent=c.room.parentForAsset(e.card.clipId);return !!parent&&admissions.has(parent)&&assetContext(e.card.clipId)===c;
   }))},
   confirmHolder(peer:string,id:string,hash:string){const c=assetContext(id),parent=c?.room.parentForAsset(id);if(c&&parent&&admissions.has(parent))c.room.confirmHolder(peer,id,hash)},
   list(){return [...contexts.values()].flatMap(c=>c.room.list())},

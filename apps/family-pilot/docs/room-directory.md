@@ -6,6 +6,12 @@ The selected-media preview budgets one room link when suggesting a caption and c
 
 The directory and request/approval workflow described below is retained as historical design and evidence. It is not the acceptance route for shared post links. This direction does not establish deployment, end-to-end qualification or owner acceptance.
 
+## Looking up a clip holder
+
+The coordinator can advertise `holderLookup: 1` for private supporter-feed rooms. Enable it on a self-hosted coordinator with `PILOT_HOLDER_LOOKUP=1`. The AWS deployment uses the same setting and the existing DynamoDB control table. The CloudFormation default is off, and deployments preserve the previous setting unless the operator supplies a value.
+
+A willing holder sends the SHA-256 manifest hashes of up to 64 complete local representations. It replaces this list when its inventory changes and renews it every 15 seconds. The coordinator ignores offers older than 30 seconds and checks the current room membership before returning a candidate. A receiver that already has a signed clip description can look up that exact manifest. The receiver asks each suggested connected peer for confirmation and then verifies the manifest and media through the usual transfer path. A missing, expired or unavailable directory leaves peer announcements active. No new AWS resource is required.
+
 ## Historical homepage room directory and host approval
 
 The homepage lists only active rooms whose host explicitly saves a public listing. Existing rooms start unlisted. A host supplies a room title (80 characters), description (400) and display name (60). These details, occupancy, capacity and expiry are public; participant identities, source keys and invitation credentials are not.

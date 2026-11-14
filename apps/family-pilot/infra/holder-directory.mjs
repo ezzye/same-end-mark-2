@@ -4,6 +4,7 @@ export const holderInventoryValid = m => m && Object.keys(m).length===2 && m.typ
 export const holderLookupValid = m => m && Object.keys(m).length===2 && m.type==='holder-lookup' && holderHash(m.hash);
 export function replaceHolderInventory(member, hashes, now) {
  if (!(member.role==='host'||member.forwarding)) return false;
+ if (!hashes.length&&!(member.holderHashes?.length||member.holderHookHasOffers)) return false;
  // Empty inventory always withdraws promptly, even within the update window.
  if (hashes.length && member.holderInventoryAt!==undefined && now-member.holderInventoryAt<1000) return false;
  member.holderInventoryAt=now;

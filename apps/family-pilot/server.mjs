@@ -157,7 +157,7 @@ export function createControlServer(options={}){
     if(room.expiresAtMs<=Date.now()||room.members.get(member.id)!==member)throw Error('Room expired or member replaced');
     if(holderLookup&&room.profile===CHAT_ROOM_PROFILE&&m.type==='holder-inventory'){
      if(holderInventoryValid(m)&&replaceHolderInventory(member,m.hashes,Date.now())&&options.holderDirectory){
-      delete member.holderHashes;
+      member.holderHookHasOffers=m.hashes.length>0;delete member.holderHashes;
       const at=member.holderHookAt=Math.max(Date.now(),(member.holderHookAt??0)+1);
       try{await options.holderDirectory.replace({roomId:room.roomId,memberId:member.id,hashes:m.hashes,now:at})}catch{}
      }return;
