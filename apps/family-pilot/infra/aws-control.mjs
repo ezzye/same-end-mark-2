@@ -1,6 +1,7 @@
 import {makeRoomDirectory,approvedViewer,admittedViewerSession,rememberViewerSession,RoomCapacityError} from './room-directory.mjs';
 import {applyPublisherRecord,publisherSnapshot,PublisherStaleDecision} from './publisher-registry.mjs';
 import {registerMemberBinding,memberBindingSnapshot} from './member-bindings.mjs';
+import {commitPublisherPost,commitPublisherCaption,readPublisherPostIndex,publisherPostSnapshotFor} from './publisher-post-index.mjs';
 import {parseFrontendOrigins} from './frontend-origins.mjs';
 import {CHAT_ROOM_PROFILE} from '../room-profile.mjs';
 import {deliverySettings,deliverySettingsFromJson} from '../delivery-policy.mjs';
@@ -64,7 +65,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,iceServers=[
   let body={};if(method==='POST'){if(event.isBase64Encoded||typeof event.body!=='string'||Buffer.byteLength(event.body)>2048)return answer(413,{error:'Request too large'});try{body=JSON.parse(event.body)}catch{return answer(400,{error:'Invalid request'})}}
   if(path==='/api/directory'&&['GET','POST'].includes(method)){const result=await directory(method,body);return answer(result.status,result.data);}
   if(method==='GET'&&path==='/health')return answer(200,{ok:true,mediaServer:false});
-  if(method==='GET'&&path==='/api/config')return answer(200,{testMode:false,deliveryPolicy,audioDeliveryPolicy,...(renditionAssets?{renditionWorker:renditionAssets.asset}:{}),publicCreation:admission.enabled,signalUrl,socketAuth:'ticket',viewerResume:true,publisherAuthority:1,memberHistory:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers:8,...(ai?{commentary:ai}:{})});
+  if(method==='GET'&&path==='/api/config')return answer(200,{testMode:false,deliveryPolicy,audioDeliveryPolicy,...(renditionAssets?{renditionWorker:renditionAssets.asset}:{}),publicCreation:admission.enabled,signalUrl,socketAuth:'ticket',viewerResume:true,publisherAuthority:1,memberHistory:1,publisherPostIndex:1,publisherPostPerSource:32,publisherCaptionIndex:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers:8,...(ai?{commentary:ai}:{})});
   if(method==='GET'&&(path==='/'||path==='/app.js')){const data=await readAsset(path);return answer(200,data,{'Content-Type':path==='/'?'text/html; charset=utf-8':'text/javascript; charset=utf-8'});}
   if(method==='GET'&&renditionAssets&&path===renditionAssets.asset.path)return {...answer(200,renditionAssets.bytes.toString('base64'),{'Content-Type':renditionAssets.asset.mime,'Cache-Control':'public, max-age=31536000, immutable'}),isBase64Encoded:true};
   if(method==='GET'&&Object.hasOwn(PAGE_ASSETS,path)){
@@ -167,6 +168,15 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,iceServers=[
    else if(m.type==='publisher-sync'&&(exactV2(m,['type'])||exactV2(m,['type','nonce'])&&safeKey(m.nonce))){
     const {room}=await mutateRoom(item.data.roomId,r=>{const peer=r.members[id];if(!peer?.ready||peer.id!==conn.data.memberId)throw Error('invalid member');if(peer.publisherSyncAt!==undefined&&now()-peer.publisherSyncAt<1000)throw Error('sync rate');peer.publisherSyncAt=now();peer.publisherSubscribed=true;});
     await send(id,{...publisherSnapshot(room,now()),...(m.nonce?{syncNonce:m.nonce}:{})});
+   }
+   else if(m.type==='publisher-post-sync'&&(exactV2(m,['type','nonce'])||exactV2(m,['type','nonce','maxPerSource'])&&m.maxPerSource===32||exactV2(m,['type','nonce','maxPerSource','includeCaptions'])&&m.maxPerSource===32&&m.includeCaptions===1)&&safeKey(m.nonce)){
+    try{const {result}=await mutateRoom(item.data.roomId,r=>{const peer=r.members[id],at=now();if(!peer?.ready||peer.id!==conn.data.memberId||peer.postSyncAt!==undefined&&at-peer.postSyncAt<1000)throw Error('invalid member');const snapshot=readPublisherPostIndex(r,peer.id,at,m.includeCaptions===1);peer.postSyncAt=at;peer.postSubscribed=true;return snapshot});await send(id,{type:'publisher-post-snapshot',nonce:m.nonce,...publisherPostSnapshotFor(result,m.maxPerSource)})}catch{await send(id,{type:'publisher-post-error',nonce:m.nonce})}
+   }
+   else if(m.type==='publisher-caption-commit'&&exactV2(m,['type','nonce','proof'])&&safeKey(m.nonce)){
+    try{await mutateRoom(item.data.roomId,r=>{const peer=r.members[id],at=now();if(!peer?.ready||peer.id!==conn.data.memberId||peer.postCommitAt!==undefined&&at-peer.postCommitAt<1000)throw Error('invalid member');peer.postCommitAt=at;return true});const {room,result}=await mutateRoom(item.data.roomId,r=>{const peer=r.members[id];if(!peer?.ready||peer.id!==conn.data.memberId)throw Error('invalid member');return commitPublisherCaption(r,peer.id,m.proof,now())});await send(id,{type:'publisher-post-committed',nonce:m.nonce,revision:result.revision});if(result.inserted)await Promise.all(Object.entries(room.members).filter(([,p])=>p.ready&&p.postSubscribed).map(([connection])=>send(connection,{type:'publisher-post-changed'})))}catch{await send(id,{type:'publisher-post-error',nonce:m.nonce})}
+   }
+   else if(m.type==='publisher-post-commit'&&exactV2(m,['type','nonce','proof'])&&safeKey(m.nonce)){
+    try{await mutateRoom(item.data.roomId,r=>{const peer=r.members[id],at=now();if(!peer?.ready||peer.id!==conn.data.memberId||peer.postCommitAt!==undefined&&at-peer.postCommitAt<1000)throw Error('invalid member');peer.postCommitAt=at;return true});const {room,result}=await mutateRoom(item.data.roomId,r=>{const peer=r.members[id];if(!peer?.ready||peer.id!==conn.data.memberId)throw Error('invalid member');return commitPublisherPost(r,peer.id,m.proof,now())});await send(id,{type:'publisher-post-committed',nonce:m.nonce,revision:result.revision});if(result.inserted)await Promise.all(Object.entries(room.members).filter(([,p])=>p.ready&&p.postSubscribed).map(([connection])=>send(connection,{type:'publisher-post-changed'})))}catch{await send(id,{type:'publisher-post-error',nonce:m.nonce})}
    }
    else if(m.type==='publisher-request'&&exactV2(m,['type','sourceKey'])){
     if(!current.sessionHash||current.role!=='viewer'||!validSourceKeyV2(m.sourceKey)||m.sourceKey===item.data.sourceKey)throw Error('invalid publisher request');

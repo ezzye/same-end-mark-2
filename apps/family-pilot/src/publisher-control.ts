@@ -1,17 +1,24 @@
 import {validateArchiveMembershipDelta} from './app-audio-archive-lifecycle';
 import {createPublisherRegistry} from '../publisher-client-registry.mjs';
-import {b64,createSourceIdentity} from './authority';
+import {b64,createSourceIdentity,randomKey} from './authority';
+import {createPublisherPostRegistry} from '../publisher-post-client.mjs';
+import {publisherPostPayload,publisherCaptionPayload} from '../publisher-post-contract.mjs';
+import {publisherPostCardDigest,publisherCaptionDigest,type CommittedPublisherPost} from './publisher-post-card';
+import {validateClipCard,type ClipCard} from './clip-contract';
+import {validateClipCaptionEntry,type ClipCaptionEntry} from './clip-caption-room';
 
 type Source={member:string;sourceKey:string;generation:number};
 type Request={member:string;sourceKey:string;peerId:string};
 export type PublisherIdentityState={identity?:Awaited<ReturnType<typeof createSourceIdentity>>;member?:string};
 type Options={identityState?:PublisherIdentityState;roomId:string;ownerKey:string;expiresAtMs:number;selfId:string;sessionGeneration:number;viewerKey:string;ownerPrivate?:CryptoKey;
  current:()=>boolean;peerCurrent:(peer:string)=>boolean;send:(message:unknown)=>void;
- changed:()=>void; onSources:(sources:Source[],local?:{source:Source;privateKey:CryptoKey})=>void; onRevoked:()=>void};
+ postIndex?:boolean;postPerSource?:32;captionIndex?:boolean;onPostIndex?:(entries:CommittedPublisherPost[])=>void;changed:()=>void; onSources:(sources:Source[],local?:{source:Source;privateKey:CryptoKey})=>void; onRevoked:()=>void};
 
 /** Owns one authenticated coordinator connection. A send is never a grant. */
 export function createPublisherControl(o:Options){
  let closed=false,snapshot:any,bindings=new Map<string,string>(),requests=new Map<string,Request>(),identity:Awaited<ReturnType<typeof createSourceIdentity>>|undefined=o.identityState?.identity,member=o.identityState?.member??'',pendingSync:{nonce:string;resolve:()=>void;reject:(e:Error)=>void;timer:ReturnType<typeof setTimeout>}|undefined;
+ let postPending:{nonce:string;promise:Promise<void>;resolve:()=>void;reject:(e:Error)=>void;timer:ReturnType<typeof setTimeout>}|undefined,postTimer:ReturnType<typeof setTimeout>|undefined,lastPostSync=-Infinity;const postCommits=new Map<string,{resolve:()=>void;reject:(e:Error)=>void;timer:ReturnType<typeof setTimeout>}>();
+ const postRegistry=o.postIndex?createPublisherPostRegistry({roomExpiresAtMs:o.expiresAtMs,maxPerSource:o.captionIndex?32:o.postPerSource??8,includeCaptions:o.captionIndex===true}):undefined;
  let chain=Promise.resolve(),requesting=false,lastRequest=-Infinity,lastSync=-Infinity,refreshTimer:ReturnType<typeof setTimeout>|undefined,waiters=new Set<()=>void>();
  const live=()=>!closed&&o.current();
  const registry=createPublisherRegistry({roomId:o.roomId,ownerKey:o.ownerKey,roomExpiresAtMs:o.expiresAtMs,
@@ -28,6 +35,35 @@ export function createPublisherControl(o:Options){
   const m=registry.beginSync();lastSync=performance.now();
   return new Promise<void>((resolve,reject)=>{const timer=setTimeout(()=>{if(pendingSync?.nonce===m.nonce){pendingSync=undefined;signal();reject(Error('Publisher sync timed out'))}},5000);pendingSync={nonce:m.nonce,resolve,reject,timer};try{o.send(m)}catch{clearTimeout(timer);pendingSync=undefined;reject(Error('Publisher sync unavailable'))}});
  }
+ function schedulePost(ms=20000){if(postTimer!==undefined)clearTimeout(postTimer);if(live()&&postRegistry)postTimer=setTimeout(()=>{postTimer=undefined;void syncPosts().catch(()=>{}).finally(()=>schedulePost())},ms)}
+ function syncPosts():Promise<void>{
+  if(!live()||!postRegistry)return Promise.reject(Error('Post index unavailable'));if(postPending)return postPending.promise;
+  const delay=Math.max(0,1100-(performance.now()-lastPostSync));if(delay)return new Promise((resolve,reject)=>setTimeout(()=>{void syncPosts().then(resolve,reject)},delay));
+  const m=postRegistry.beginSync();lastPostSync=performance.now();let resolve!:()=>void,reject!:(e:Error)=>void;const promise=new Promise<void>((ok,no)=>{resolve=ok;reject=no});
+  const timer=setTimeout(()=>{if(postPending?.nonce===m.nonce){postPending=undefined;reject(Error('Post index timed out'))}},5000);postPending={nonce:m.nonce,promise,resolve,reject,timer};try{o.send(o.captionIndex?{...m,maxPerSource:32,includeCaptions:1}:o.postPerSource===32?{...m,maxPerSource:32}:m)}catch{clearTimeout(timer);postPending=undefined;reject(Error('Post index unavailable'))}return promise;
+ }
+ async function commitPost(source:Source,card:ClipCard){
+  if(!postRegistry||!identity||!live()||postCommits.size>=1||source.member!==member||source.sourceKey!==identity.publicKey||card.roomId!==o.roomId||card.sourceKey!==source.sourceKey||!mayPublish(source,'',true))throw Error('Publisher post authority unavailable');
+  const own=identity,original=card;card=validateClipCard(structuredClone(card),o.roomId,source.sourceKey);const cardSha256=await publisherPostCardDigest(card);if(!live()||own!==identity||!mayPublish(source,'',true)||JSON.stringify(original)!==JSON.stringify(card))throw Error('Publisher post cancelled');
+  const unsigned={version:'semk2-source-post/1',roomId:o.roomId,...source,clipId:card.clipId,cardSha256,expiresAtMs:card.expiresAtMs};
+  const signature=b64(new Uint8Array(await crypto.subtle.sign('Ed25519',own.privateKey,new Uint8Array(publisherPostPayload(unsigned)))));if(!live()||own!==identity||!mayPublish(source,'',true)||JSON.stringify(original)!==JSON.stringify(card))throw Error('Publisher post cancelled');
+  if(postCommits.size>=1)throw Error('Publisher post busy');const nonce=randomKey();await new Promise<void>((resolve,reject)=>{const timer=setTimeout(()=>{postCommits.delete(nonce);reject(Error('Publisher post commit timed out'))},5000);postCommits.set(nonce,{resolve,reject,timer});try{o.send({type:'publisher-post-commit',nonce,proof:{...unsigned,signature}})}catch{clearTimeout(timer);postCommits.delete(nonce);reject(Error('Publisher post commit unavailable'))}});
+  if(!live())throw Error('Publisher post cancelled');await syncPosts();const found=postRegistry.find(card.clipId);if(!found||found.entry.member!==source.member||found.entry.sourceKey!==source.sourceKey||found.entry.generation!==source.generation||found.entry.cardSha256!==cardSha256)throw Error('Publisher post was not confirmed');return found;
+ }
+ async function commitCaption(source:Source,card:ClipCard,entry:ClipCaptionEntry,stillCurrent:()=>boolean=()=>true){
+  if(!o.captionIndex||!postRegistry||!identity||!live()||!stillCurrent()||source.member!==member||source.sourceKey!==identity.publicKey||!mayPublish(source,'',true))throw Error('Publisher caption authority unavailable');
+  const deadline=performance.now()+6000;while(postCommits.size&&performance.now()<deadline&&live()&&stillCurrent()&&mayPublish(source,'',true))await new Promise(resolve=>setTimeout(resolve,250));
+  if(postCommits.size||!live()||!stillCurrent()||!mayPublish(source,'',true))throw Error('Publisher caption busy');
+  // Coordinator commits are limited to one per second per member.
+  await new Promise(resolve=>setTimeout(resolve,1100));if(postCommits.size||!live()||!stillCurrent()||!mayPublish(source,'',true))throw Error('Publisher caption cancelled');
+  if(!postRegistry.find(card.clipId))await syncPosts();
+  const own=identity,original=entry,parent=validateClipCard(structuredClone(card),o.roomId,source.sourceKey),snapshot=validateClipCaptionEntry(structuredClone(entry),o.roomId,source.sourceKey,parent),cardSha256=await publisherPostCardDigest(parent),captionSha256=await publisherCaptionDigest(snapshot),indexed=postRegistry.find(parent.clipId);
+  if(!live()||!stillCurrent()||own!==identity||!mayPublish(source,'',true)||JSON.stringify(original)!==JSON.stringify(snapshot)||!indexed||indexed.entry.cardSha256!==cardSha256||indexed.entry.member!==source.member||indexed.entry.generation!==source.generation)throw Error('Publisher caption cancelled');
+  const unsigned={version:'semk2-source-caption/1',roomId:o.roomId,...source,clipId:parent.clipId,cardSha256,captionSha256,expiresAtMs:parent.expiresAtMs};
+  const signature=b64(new Uint8Array(await crypto.subtle.sign('Ed25519',own.privateKey,new Uint8Array(publisherCaptionPayload(unsigned)))));if(!live()||!stillCurrent()||own!==identity||!mayPublish(source,'',true)||JSON.stringify(original)!==JSON.stringify(snapshot))throw Error('Publisher caption cancelled');
+  if(postCommits.size>=1||!stillCurrent())throw Error('Publisher caption busy');const nonce=randomKey();await new Promise<void>((resolve,reject)=>{const timer=setTimeout(()=>{postCommits.delete(nonce);reject(Error('Publisher caption commit timed out'))},5000);postCommits.set(nonce,{resolve,reject,timer});try{o.send({type:'publisher-caption-commit',nonce,proof:{...unsigned,signature}})}catch{clearTimeout(timer);postCommits.delete(nonce);reject(Error('Publisher caption commit unavailable'))}});
+  if(!live()||!stillCurrent())throw Error('Publisher caption cancelled');await syncPosts();const found=postRegistry.caption(parent.clipId);if(!found||found.captionSha256!==captionSha256||found.entry.cardSha256!==cardSha256)throw Error('Publisher caption was not confirmed');return found;
+ }
  function update(value:any){
   if(!registry.reconcile(value))return;
   snapshot=value;bindings=new Map(value.active.map((x:any)=>[x.peerId,x.member]));
@@ -40,6 +76,9 @@ export function createPublisherControl(o:Options){
  }
  function receive(message:any){
   if(!live())return false;
+  if(message?.type==='publisher-post-snapshot'&&postRegistry){const p=postPending;if(!p||p.nonce!==message.nonce)return true;try{postRegistry.reconcile(message);postPending=undefined;clearTimeout(p.timer);o.onPostIndex?.(postRegistry.entries());p.resolve()}catch{postPending=undefined;clearTimeout(p.timer);p.reject(Error('Post index rejected'))}return true}
+  if(message?.type==='publisher-post-changed'&&postRegistry){schedulePost(1200);return true}
+  if(message?.type==='publisher-post-committed'||message?.type==='publisher-post-error'){const p=postCommits.get(message.nonce);if(p){postCommits.delete(message.nonce);clearTimeout(p.timer);message.type==='publisher-post-committed'?p.resolve():p.reject(Error('Publisher post rejected'))}else if(message.type==='publisher-post-error'){const q=postPending;if(q&&q.nonce===message.nonce){postPending=undefined;clearTimeout(q.timer);q.reject(Error('Post index rejected'))}}return true}
   if(message?.type==='publisher-snapshot'){update(message);return true}
   if(message?.type==='publisher-stale'){update(message.snapshot);return true}
   if(message?.type==='publisher-request'&&o.ownerPrivate){
@@ -71,9 +110,9 @@ export function createPublisherControl(o:Options){
  function mayPublish(source:Source,peer:string,local:boolean){if(!live())return false;const q={...source,peerId:local?o.selfId:peer};return local?registry.mayPublishSelf({...q,sessionGeneration:o.sessionGeneration}):registry.mayPublish({...q,peerGeneration:o.sessionGeneration})}
  function membership(revision:number,departed?:string){if(!live())return;if(departed){registry.peerLeft(departed,revision);bindings.delete(departed);for(const [m,r] of requests)if(r.peerId===departed)requests.delete(m)}else registry.membershipChanged(revision);schedule(1200);signal()}
  const watchdog=setInterval(()=>{if(!live())return;const record=snapshot?.records?.find((r:any)=>r.member===member&&r.sourceKey===identity?.publicKey&&r.action==='grant');if(record&&!mayPublish({member,sourceKey:record.sourceKey,generation:record.generation},'',true))o.onRevoked()},1000);
- function close(){closed=true;clearInterval(watchdog);if(refreshTimer!==undefined)clearTimeout(refreshTimer);if(pendingSync){clearTimeout(pendingSync.timer);pendingSync.reject(Error('Publisher connection closed'));pendingSync=undefined}registry.clear();signal()}
- schedule(0);
- return {receive,request,decide,mayPublish,membership,close,peerFor:(source:Source)=>{const peer=snapshot?.active?.find((x:any)=>x.member===source.member)?.peerId;return typeof peer==='string'&&mayPublish(source,peer,false)?peer:undefined},requests:()=>[...requests.values()],grants:()=>snapshot?.records?.filter((r:any)=>r.action==='grant').map((r:any)=>({member:r.member,sourceKey:r.sourceKey,peerId:snapshot.active.find((a:any)=>a.member===r.member)?.peerId??''}))??[],self:()=>{const r=snapshot?.records?.find((r:any)=>r.member===member&&r.sourceKey===identity?.publicKey&&r.action==='grant');return r?{member,sourceKey:r.sourceKey,generation:r.generation}:undefined}};
+ function close(){closed=true;clearInterval(watchdog);if(refreshTimer!==undefined)clearTimeout(refreshTimer);if(postTimer!==undefined)clearTimeout(postTimer);postRegistry?.clear();if(postPending){clearTimeout(postPending.timer);postPending.reject(Error('Post index closed'));postPending=undefined}for(const p of postCommits.values()){clearTimeout(p.timer);p.reject(Error('Post commit closed'))}postCommits.clear();if(pendingSync){clearTimeout(pendingSync.timer);pendingSync.reject(Error('Publisher connection closed'));pendingSync=undefined}registry.clear();signal()}
+ schedule(0);schedulePost(0);
+ return {receive,request,decide,mayPublish,membership,close,peerFor:(source:Source)=>{const peer=snapshot?.active?.find((x:any)=>x.member===source.member)?.peerId;return typeof peer==='string'&&mayPublish(source,peer,false)?peer:undefined},commitPost,commitCaption,caption:(id:string)=>postRegistry?.caption(id),post:(id:string)=>postRegistry?.find(id),postEntries:()=>postRegistry?.entries()??[],requests:()=>[...requests.values()],grants:()=>snapshot?.records?.filter((r:any)=>r.action==='grant').map((r:any)=>({member:r.member,sourceKey:r.sourceKey,peerId:snapshot.active.find((a:any)=>a.member===r.member)?.peerId??''}))??[],self:()=>{const r=snapshot?.records?.find((r:any)=>r.member===member&&r.sourceKey===identity?.publicKey&&r.action==='grant');return r?{member,sourceKey:r.sourceKey,generation:r.generation}:undefined}};
 }
 
 /** Reject duplicate or reordered deltas before they can fence publisher leases. */

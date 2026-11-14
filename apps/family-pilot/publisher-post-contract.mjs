@@ -1,0 +1,24 @@
+import canonicalize from 'canonicalize';
+import {verifySourceSignature} from './source-signature.mjs';
+
+// The digest is SHA-256 of canonical JSON for the complete signed clip card.
+// This proof contains no card text, descriptors, media, invitation or key.
+const fields=['version','roomId','member','sourceKey','generation','clipId','cardSha256','expiresAtMs','signature'];
+const key=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{43}$/.test(s)&&'AEIMQUYcgkosw048'.includes(s[42]);
+const int=n=>Number.isSafeInteger(n)&&n>=0;
+export const publisherPostPayload=record=>new TextEncoder().encode(canonicalize({domain:'same-end.publisher-post-commit.v1',record})||'');
+export function validatePublisherPostCommit(record,roomId,roomExpiresAtMs){
+ if(!record||typeof record!=='object'||Array.isArray(record)||Object.keys(record).length!==fields.length||!fields.every(k=>Object.hasOwn(record,k))||record.version!=='semk2-source-post/1'||record.roomId!==roomId||typeof record.member!=='string'||!/^[a-f0-9]{64}$/.test(record.member)||!key(record.sourceKey)||!int(record.generation)||record.generation<1||record.generation>1000000||!key(record.clipId)||typeof record.cardSha256!=='string'||!/^[a-f0-9]{64}$/.test(record.cardSha256)||!int(record.expiresAtMs)||record.expiresAtMs>roomExpiresAtMs)throw Error('Invalid publisher post commitment');
+ const {signature,...unsigned}=record;
+ if(!verifySourceSignature(signature,publisherPostPayload(unsigned),record.sourceKey))throw Error('Publisher post signature rejected');
+ return record;
+}
+
+// A second immutable metadata-only commitment authorises relay of one exact
+// source-signed caption. It never grants publication or export rights.
+const captionFields=['version','roomId','member','sourceKey','generation','clipId','cardSha256','captionSha256','expiresAtMs','signature'];
+export const publisherCaptionPayload=record=>new TextEncoder().encode(canonicalize({domain:'same-end.publisher-caption-commit.v1',record})||'');
+export function validatePublisherCaptionCommit(record,roomId,roomExpiresAtMs){
+ if(!record||typeof record!=='object'||Array.isArray(record)||Object.keys(record).length!==captionFields.length||!captionFields.every(k=>Object.hasOwn(record,k))||record.version!=='semk2-source-caption/1'||record.roomId!==roomId||typeof record.member!=='string'||!/^[a-f0-9]{64}$/.test(record.member)||!key(record.sourceKey)||!int(record.generation)||record.generation<1||record.generation>1000000||!key(record.clipId)||typeof record.cardSha256!=='string'||!/^[a-f0-9]{64}$/.test(record.cardSha256)||typeof record.captionSha256!=='string'||!/^[a-f0-9]{64}$/.test(record.captionSha256)||!int(record.expiresAtMs)||record.expiresAtMs>roomExpiresAtMs)throw Error('Invalid publisher caption commitment');
+ const {signature,...unsigned}=record;if(!verifySourceSignature(signature,publisherCaptionPayload(unsigned),record.sourceKey))throw Error('Publisher caption signature rejected');return record;
+}

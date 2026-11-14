@@ -143,6 +143,7 @@ export function createClipAudioAssets(added:(card:ClipAudioAssetCard)=>void=()=>
     forgetPeer(peer:string){availability.delete(peer);syncing.delete(peer);lastSync.delete(peer);rates.delete(peer);notify()},
     inspectLocal(){if(!ctx?.engine.inspectCache)return null;let count=0,bytes=0;for(const card of cards.values())if(card.expiresAtMs>Date.now()&&validLocal.has(card.clipId)&&!!ctx?.engine.inspectCache?.(card.audioDescriptor.infoHash)){count++;bytes+=card.audioDescriptor.lengthBytes}return {count,bytes};},
     restore(card:ClipAudioAssetCard){const c=ctx;if(!c?.current())return;try{const parent=currentParent(c,card.clipId);if(parent)accept(validateClipAudioAssetCard(card,c.roomId,c.sourceKey,parent),parent)}catch{}},
+    get busy(){return !!(publishing.size||downloads.size||syncing.size)},
     list(){purge();return [...cards.values()]},get(id:string){purge();return cards.get(id)},
     has(id:string){purge();return inCache(id)},available(id:string){purge();return ctx?.peers().filter(peer=>availability.get(peer)?.has(id)).length||0},
     ownsObject(hash:string){return [...cards.values()].some(card=>card.audioDescriptor.infoHash===hash&&validLocal.has(card.clipId)&&!!ctx?.engine.peek?.(hash))},
