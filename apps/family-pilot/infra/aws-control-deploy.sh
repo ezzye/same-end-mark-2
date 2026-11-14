@@ -10,7 +10,7 @@ fi
 work="$(mktemp -d "${TMPDIR:-/tmp}/semk2-package.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 npm run build >/dev/null
-./node_modules/.bin/esbuild infra/aws-control.mjs --bundle --platform=node --format=esm --target=node22 --external:@aws-sdk/* --banner:js="import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" --outfile="$work/aws-control.mjs" >/dev/null
+./node_modules/.bin/esbuild infra/aws-control.mjs --bundle --platform=node --format=esm --target=node22 --external:@aws-sdk/client-dynamodb --external:@aws-sdk/client-apigatewaymanagementapi --banner:js="import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" --outfile="$work/aws-control.mjs" >/dev/null
 ./node_modules/.bin/esbuild infra/ai-commentary.mjs --bundle --platform=node --format=esm --target=node22 --external:@aws-sdk/* --banner:js="import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" --outfile="$work/ai-commentary.mjs" >/dev/null
 cp index.html "$work/index.html"
 cp dist/app.js "$work/app.js"
@@ -84,6 +84,12 @@ if identity_file:
  params.append({'ParameterKey':'PublicIdentitySecret','ParameterValue':identity})
 elif 'PublicIdentitySecret' in previous: params.append({'ParameterKey':'PublicIdentitySecret','UsePreviousValue':True})
 elif os.environ.get('PUBLIC_CREATION_ENABLED')=='true': raise ValueError('A public identity secret file is required')
+turn_arn=os.environ.get('PILOT_TURN_CHANNEL_ARN')
+if turn_arn is not None:
+ import re
+ assert not turn_arn or re.fullmatch(r'arn:[a-z0-9-]+:kinesisvideo:[a-z0-9-]+:[0-9]{12}:channel/[a-zA-Z0-9_.-]+/[0-9]+',turn_arn), 'Invalid TURN channel ARN'
+ params.append({'ParameterKey':'PilotTurnChannelArn','ParameterValue':turn_arn})
+elif 'PilotTurnChannelArn' in previous: params.append({'ParameterKey':'PilotTurnChannelArn','UsePreviousValue':True})
 holder_lookup=os.environ.get('PILOT_HOLDER_LOOKUP')
 if holder_lookup is not None:
  assert holder_lookup in ('0','1'), 'Invalid holder lookup setting'
