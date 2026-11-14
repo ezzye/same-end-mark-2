@@ -7,7 +7,7 @@ export async function committedFeed(page, parent) {
  return page.evaluate(async parent => {
   const request = r => new Promise((resolve, reject) => { r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
   if (!(await indexedDB.databases()).some(db => db.name === 'same-end-social-feed-v1')) return {posts: [], pieces: []};
-  const db = await request(indexedDB.open('same-end-social-feed-v1', 1));
+  const db = await request(indexedDB.open('same-end-social-feed-v1'));
   try {
    const ns = JSON.stringify([parent.roomId, parent.sourceKey]);
    const tx = db.transaction(['posts', 'pieces'], 'readonly');
