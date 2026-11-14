@@ -199,3 +199,5 @@ The [physical Pixel and release check](individual-peer-link-recovery-20261114.md
 The [last-holder return trial](last-holder-return-20261114.md) adds native SF-03 and SF-04 evidence. A receiver kept a signed caption, chat and draft while all suppliers were away. When the sole saved copy returned, the receiver saw its video request progress and deliberately played the matching file in 8.017 seconds.
 
 The [public release and Pixel trial](last-holder-return-20261114.md#public-release) record the combined client and the separate Wi-Fi-to-cellular transfer. The Pixel could deliberately retrieve and play the source-matching clip from an active sharer. Physical last-holder disappearance and public creation remain separate acceptance cases.
+
+The [adjacent speech comparison](adjacent-speech-on-a-football-post-20261114.md) records a receiver reading a cross and its outcome together, including the recognition error, local speech fallback, delayed companion repair and separate Wi-Fi-to-cellular playback evidence.
