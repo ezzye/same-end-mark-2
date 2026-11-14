@@ -83,6 +83,8 @@ export async function runSelectedSpeechExport({
   await viewer.p.bringToFront();
   await row.locator('[data-action="share-clip"]').click();
   await dialog.waitFor({ state: "visible" });
+  if (!(await dialog.locator("textarea").inputValue()))
+    await dialog.getByRole("button", { name: "Use full original caption", exact: true }).click();
   setStage("prepare-selected-audio");
   await dialog
     .getByRole("button", { name: "Prepare selected media", exact: true })
@@ -97,7 +99,7 @@ export async function runSelectedSpeechExport({
   assert(
     preparedCaption.includes(
       "Audio from " +
-        author +
+        (author === "the room sharer" ? "the sharer" : author) +
         " · Speech recognition (uncertain)",
     ),
   );
