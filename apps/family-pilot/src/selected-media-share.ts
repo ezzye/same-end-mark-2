@@ -17,6 +17,7 @@ export function createSelectedMediaShare(options: {
     rep: ExportRepresentation,
     signal: AbortSignal,
   ) => Promise<Uint8Array[]>;
+  author?: (card: ClipCard) => string;
   caption?: (card: ClipCard) => {text:string; ai:boolean} | undefined;
   link: (roomId: string, signal: AbortSignal, parent: ClipCard) => Promise<string>;
 }) {
@@ -462,7 +463,8 @@ export function createSelectedMediaShare(options: {
       const initial = drafts.get(draftKey) ?? options.caption?.(card) ?? {text:card.caption, ai:false};
       input.value = initial.text;
       draftAI = initial.ai;
-      attribution.textContent = draftAI ? "Source: clip supplied by the room sharer; caption generated from sampled audio by AI and may be wrong." : "Source: clip supplied by the room sharer.";
+      const author = options.author?.(card) || "the room sharer";
+      attribution.textContent = draftAI ? `Source: clip supplied by ${author}; caption generated from sampled audio by AI and may be wrong.` : `Source: clip supplied by ${author}.`;
       choose();
       update();
       if (!dialog.open) dialog.showModal();

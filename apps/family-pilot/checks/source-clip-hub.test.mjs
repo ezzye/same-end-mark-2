@@ -168,3 +168,26 @@ test('additional source sampled speech reaches gateway once and produces a verif
   const frame=wire.find(m=>m.to==='v'&&JSON.parse(m.raw).payload.type==='ai-clip-caption');assert(frame);receiver.receive('p',frame.raw);assert.equal(receiver.captions().length,1);assert.equal(calls,1);assert.equal(modelInput.transcripts[0].text,'A shot and a goal.');assert(!JSON.stringify(modelInput).includes('0.25'));assert.equal(receiver.captions()[0].sourceKey,source.sourceKey);
  }finally{controller.detach();producer.clear();receiver.clear();delete globalThis.__captionPipeline}
 });
+
+test('additional source alone grants exact video, audio and image exports and withdrawal fences queued decisions',async()=>{
+ const identity=await createSourceIdentity(),source={member:'e'.repeat(64),sourceKey:identity.publicKey,generation:1},all=new Map(),wire=[],hubs=new Map(),peers=['p','v','r'];let authorized=true,consent=false,generation=1;
+ for(const id of peers)all.set(id,engine(all));
+ for(const id of peers){let hub;hub=createSourceClipHub({roomId:'room',expiresAtMs:Date.now()+120000,engine:all.get(id),current:()=>true,peers:()=>peers.filter(x=>x!==id),canForward:()=>true,
+  send:(to,raw)=>{if(JSON.parse(raw).type==='source-export/1'&&!hub.canSend(to,raw))return false;wire.push({from:id,to,raw});return true},
+  mayPublish:(s,peer,local)=>authorized&&s.generation===generation&&(local?id==='p':peer==='p'),publisherPeer:()=>authorized?'p':undefined,exportConsent:()=>id==='p'&&consent,
+  resolveExport:b=>{const parentId=b.postId.startsWith('extra:')?b.postId.split(':')[1]:b.postId,card=hub.list().find(c=>c.clipId===parentId&&c.sourceKey===b.sourceKey);return !!card&&([card.manifest.sha256,...hub.audios().filter(a=>a.clipId===parentId).map(a=>a.audioDescriptor.sha256),...hub.images().filter(a=>a.clipId===parentId).map(a=>a.imageDescriptor.sha256)].includes(b.sha256))},changed(){},added(){}});hub.register(source,id==='p'?identity.privateKey:undefined);hubs.set(id,hub)}
+ const p=hubs.get('p'),v=hubs.get('v'),drain=async()=>{for(let i=0;i<8;i++){await new Promise(r=>setImmediate(r));while(wire.length){const m=wire.shift();hubs.get(m.to).receive(m.from,m.raw)}}};
+ try{
+  const signal=new AbortController().signal,card=await p.publish(source,'Member clip',items(10),2000,signal);await drain();const image=await p.publishStill(source,card,{bytes:jpeg,width:2,height:2,atMs:100},signal,()=>true),audio=await p.publishAudio(source,card,{bytes:Uint8Array.of(1,2,3),durationMs:2000},signal,()=>true);await drain();
+  const bindings=[{sourceKey:source.sourceKey,postId:card.clipId,sha256:card.manifest.sha256},{sourceKey:source.sourceKey,postId:card.clipId,sha256:audio.audioDescriptor.sha256},{sourceKey:source.sourceKey,postId:`extra:${card.clipId}:${image.atMs}:${image.imageDescriptor.sha256}`,sha256:image.imageDescriptor.sha256}];
+  assert.equal(p.exportRequest(bindings[0]),false);assert(v.exportRequest(bindings[0]));await drain();assert.equal(v.exportCan(bindings[0]),false);
+  consent=true;for(const b of bindings){assert(p.exportRequest(b));assert(p.exportCan(b));assert(v.exportRequest(b));await drain();assert.equal(v.exportCan(b),true)}
+  assert.equal(v.exportCan({...bindings[0],sourceKey:'A'.repeat(43)}),false);assert.equal(v.exportRequest({...bindings[0],sha256:'f'.repeat(64)}),false);
+  consent=false;assert.equal(await p.revokeLocalExports(),true);await drain();for(const b of bindings)assert.equal(v.exportCan(b),false);
+  consent=true;assert(v.exportRequest(bindings[0]));const req=wire.find(m=>m.from==='v'&&m.to==='p');wire.length=0;p.receive('v',req.raw);await new Promise(r=>setTimeout(r,10));const grant=wire.find(m=>JSON.parse(m.raw).payload.type==='export-permission-grant');assert(grant);assert(p.canSend('v',grant.raw));consent=false;assert(!p.canSend('v',grant.raw));await p.revokeLocalExports();v.receive('r',grant.raw);const forged=JSON.parse(grant.raw);v.receive('p',JSON.stringify({...forged,source:{...source,sourceKey:'A'.repeat(43)}}));v.receive('p',JSON.stringify({...forged,payload:{...forged.payload,sha256:'f'.repeat(64)}}));assert.equal(v.exportCan(bindings[0]),false);wire.length=0;
+  consent=true;assert(v.exportRequest(bindings[0]));await drain();assert(v.exportCan(bindings[0]));
+  authorized=false;assert.equal(v.exportCan(bindings[0]),false);authorized=true;assert.equal(v.exportCan(bindings[0]),false);assert(v.exportRequest(bindings[0]));await drain();assert(v.exportCan(bindings[0]));
+  generation=2;const regrant={...source,generation};p.register(regrant,identity.privateKey);v.register(regrant);assert.equal(v.exportCan(bindings[0]),false);assert.equal(v.exportRequest(bindings[0]),false);v.receive('p',grant.raw);assert.equal(v.exportCan(bindings[0]),false);
+  authorized=false;assert.equal(p.exportRequest(bindings[0]),false);assert.equal(v.exportRequest(bindings[0]),false);
+ }finally{for(const hub of hubs.values())hub.clear()}
+});
