@@ -7,7 +7,7 @@ export type MediaControls = {
   promoteManual:(identity:ClipIdentity)=>boolean;
 };
 const same=(a:ClipIdentity|undefined,b:ClipIdentity|undefined)=>!!a&&!!b&&a.kind===b.kind&&a.id===b.id&&a.token===b.token&&a.media===b.media&&a.source===b.source;
-const format=(seconds:number)=>{const total=Math.max(0,Math.floor(seconds));return `${Math.floor(total/60)}:${String(total%60).padStart(2,'0')}`};
+export const formatClipPosition=(seconds:number)=>{const total=Math.max(0,Math.floor(seconds));return `${Math.floor(total/60)}:${String(total%60).padStart(2,'0')}`};
 
 export function createProgrammeMediaControls(o:MediaControls){
  let source:ClipIdentity|undefined,disposed=false,range=o.range;
@@ -23,8 +23,8 @@ export function createProgrammeMediaControls(o:MediaControls){
   const valid=current(), duration=valid?source!.media.duration:NaN, ranges=seekable(), position=valid&&Number.isFinite(source!.media.currentTime)?source!.media.currentTime:0;
   range.disabled=!valid||!ranges.length; range.min='0';range.max=Number.isFinite(duration)&&duration>0?String(duration):'0';range.step='0.1';
   range.value=String(Math.max(0,Math.min(Number.isFinite(duration)?duration:0,position)));
-  range.setAttribute('aria-valuetext',Number.isFinite(duration)&&duration>0?`${format(position)} of ${format(duration)}`:'Position unavailable');
-  o.time.textContent=Number.isFinite(duration)&&duration>0?`${format(position)} / ${format(duration)}`:'Position unavailable';
+  range.setAttribute('aria-valuetext',Number.isFinite(duration)&&duration>0?`${formatClipPosition(position)} of ${formatClipPosition(duration)}`:'Position unavailable');
+  o.time.textContent=Number.isFinite(duration)&&duration>0?`${formatClipPosition(position)} / ${formatClipPosition(duration)}`:'Position unavailable';
   const full=o.document.fullscreenElement===o.fullscreenTarget;o.fullscreen.hidden=!valid||!supported();o.fullscreen.disabled=o.fullscreen.hidden||exitPending;o.fullscreen.setAttribute('aria-pressed',String(full));o.fullscreen.setAttribute('aria-label',full?'Exit fullscreen':'Enter fullscreen');
  }
  function unbind(){if(source)for(const name of mediaEvents)source.media.removeEventListener(name,refresh);source=undefined;}
