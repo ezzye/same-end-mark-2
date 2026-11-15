@@ -239,28 +239,25 @@ export function createSourceClipHub(initial:Options){
   startStorage(context);
  }
  // At most one selected download waits per source, without holding media budget.
- const storageWaiters = new Set<Context>();
- async function waitForStorage(c:Context, signal:AbortSignal) {
-  if (!storagePending.has(c)) return;
-  if (storageWaiters.has(c)) throw Error('A clip is already waiting for storage');
-  storageWaiters.add(c);
-  const deadline=performance.now()+30000;
-  try {
-   while (storagePending.has(c)) {
-    if (signal.aborted) throw new DOMException('Clip cancelled','AbortError');
-    const remaining=deadline-performance.now();
-    if (remaining<=0) throw Error('Clip preparation timed out waiting for storage');
-    const pending=storagePending.get(c)!;
-    await new Promise<void>((resolve,reject)=>{
-     let done=false;let timer:ReturnType<typeof setTimeout>;
-     const finish=(error?:Error)=>{if(done)return;done=true;clearTimeout(timer);signal.removeEventListener('abort',abort);error?reject(error):resolve()};
-     const abort=()=>finish(new DOMException('Clip cancelled','AbortError'));
-     signal.addEventListener('abort',abort,{once:true});
-     timer=setTimeout(()=>finish(Error('Clip preparation timed out waiting for storage')),remaining);
-     if(signal.aborted)abort();else void pending.then(()=>finish(),()=>finish());
-    });
-   }
-  } finally { storageWaiters.delete(c); }
+ const storageWaiters = new Map<Context,{cancel:()=>void}>();
+ function cancelStorageWaiters(){for(const waiter of [...storageWaiters.values()])waiter.cancel()}
+ function waitForStorage(c:Context, signal:AbortSignal):Promise<void> {
+  if (!storagePending.has(c)) return Promise.resolve();
+  if (storageWaiters.has(c)) return Promise.reject(Error('A clip is already waiting for storage'));
+  return new Promise((resolve,reject)=>{
+   let done=false;let timer:ReturnType<typeof setTimeout>;
+   const finish=(error?:Error)=>{
+    if(done)return;done=true;clearTimeout(timer);signal.removeEventListener('abort',abort);
+    if(storageWaiters.get(c)===waiter)storageWaiters.delete(c);
+    error?reject(error):resolve();
+   };
+   const abort=()=>finish(new DOMException('Clip cancelled','AbortError'));
+   const waiter={cancel:abort};storageWaiters.set(c,waiter);
+   const advance=()=>{if(done)return;const pending=storagePending.get(c);if(!pending){finish();return}void pending.then(advance,advance)};
+   signal.addEventListener('abort',abort,{once:true});
+   timer=setTimeout(()=>finish(Error('Clip preparation timed out waiting for storage')),30000);
+   if(signal.aborted)abort();else advance();
+  });
  }
  function startStorage(c:Context,force=false){
   if(!storageWanted||!options.ownerKey||!current())return;
@@ -369,7 +366,7 @@ export function createSourceClipHub(initial:Options){
  return {
   register,receive,
   async enableStorage(){if(!storageWanted){storageWanted=true;storageEpoch++}for(const id of discoveries.values()){const proof=options.committed?.(id);if(proof&&!contexts.has(key(proof.entry)))try{register(proof.entry,undefined,true)}catch{}}for(const c of contexts.values())startStorage(c,storageFailures.has(c));await Promise.all([...storagePending.values()])},
-  closeStorage(){storageWanted=false;storageEpoch++;storageRescan.clear();storageFailures.clear();storageIndex.clear();for(const c of contexts.values())c.room.closeStorage()},
+  closeStorage(){cancelStorageWaiters();storageWanted=false;storageEpoch++;storageRescan.clear();storageFailures.clear();storageIndex.clear();for(const c of contexts.values())c.room.closeStorage()},
   storageSummaries(){return Array.from(contexts.values(),c=>c.room.storageSummary())},
   storedClipStatus(id:string){const c=find(id);if(!c)return null;return {source:sourceOf(c),card:c.room.debugSnapshot().cards.find(row=>row.clipId===id)??null}},
   syncSources(sources:Source[],local?:{source:Source;privateKey:CryptoKey}){
@@ -386,8 +383,8 @@ export function createSourceClipHub(initial:Options){
    for(const id of discoveries.values()){const proof=options.committed?.(id);if(proof){const {member,sourceKey,generation}=proof.entry;for(const peer of options.peers())options.send(peer,JSON.stringify({type:'source-clip/1',source:{member,sourceKey,generation},payload:{type:'clip-hello'}}))}}
   },
   refreshCommitted(){if(refreshing)return refreshing;const attempt=epoch;const run=(async()=>{await refreshPortable();await refreshPortableCaptions();await reconcileStoredCaptions();if(attempt===epoch&&current()){const ids=[...admissions.keys()],selected=Array.from({length:Math.min(8,ids.length)},(_,i)=>ids[(captionCursor+i)%ids.length]);captionCursor+=selected.length;for(const peer of options.peers()){for(const c of pool.attached()){c.room.ready(peer);c.captions.ready(peer)}for(const id of selected)requestRetainedCaption(peer,id)}}})();refreshing=run.finally(()=>{refreshing=undefined});return refreshing},
-  detach(){epoch++;if(helloTimer)clearTimeout(helloTimer);helloTimer=undefined;waitingHellos.clear();pool.detachAll();for(const c of contexts.values()){c.room.detach();c.stills.detach();c.audio.detach();c.captions.detach();c.exports.detach();c.bound=false}},
-  async rebind(next:Options){if(next.roomId!==options.roomId||next.ownerKey!==options.ownerKey||next.expiresAtMs!==options.expiresAtMs||closed)throw Error('Source room changed');epoch++;if(helloTimer)clearTimeout(helloTimer);helloTimer=undefined;waitingHellos.clear();pool.detachAll();for(const c of contexts.values()){c.room.detach();c.stills.detach();c.audio.detach();c.captions.detach();c.exports.detach();c.bound=false}options=next;for(const c of contexts.values()){bind(c);await c.room.restore();if(c.active&&!pool.acquire(c))throw Error('Source restore busy')}},
+  detach(){cancelStorageWaiters();epoch++;if(helloTimer)clearTimeout(helloTimer);helloTimer=undefined;waitingHellos.clear();pool.detachAll();for(const c of contexts.values()){c.room.detach();c.stills.detach();c.audio.detach();c.captions.detach();c.exports.detach();c.bound=false}},
+  async rebind(next:Options){if(next.roomId!==options.roomId||next.ownerKey!==options.ownerKey||next.expiresAtMs!==options.expiresAtMs||closed)throw Error('Source room changed');cancelStorageWaiters();epoch++;if(helloTimer)clearTimeout(helloTimer);helloTimer=undefined;waitingHellos.clear();pool.detachAll();for(const c of contexts.values()){c.room.detach();c.stills.detach();c.audio.detach();c.captions.detach();c.exports.detach();c.bound=false}options=next;for(const c of contexts.values()){bind(c);await c.room.restore();if(c.active&&!pool.acquire(c))throw Error('Source restore busy')}},
   canSend(peer:string,raw:string){try{const m=JSON.parse(raw),c=contexts.get(key(m.source));if(m.type==='source-retained-caption-want/1'){const a=admissions.get(m.payload?.clipId),proof=options.committedCaption?.(m.payload?.clipId);return !!a&&!!proof&&sameGrant(a,m.source)&&sameGrant(proof.entry,m.source)&&m.payload?.type==='clip-caption-want'&&Object.keys(m.payload).length===2}if(m.type==='source-retained-caption/1'){const a=admissions.get(m.payload?.clipId);return !!c&&!!a&&(c.local||options.canForward())&&c.room.has(m.payload.clipId)&&sameGrant(a,m.source)&&eligibleCaption(m.payload,a)&&c.captions.canSend(peer,JSON.stringify(m.payload))}if(m.type==='source-retained/1')return !!c&&(c.local||options.canForward())&&m.payload?.type==='clip-card'&&c.room.has(m.payload.clipId)&&eligible(m.payload,m.source)&&c.room.canSend(peer,JSON.stringify(m.payload));if(m.type==='source-export/1')return !!c&&sameGrant(c,m.source)&&exportTypes.has(m.payload?.type)&&c.exports.canSend(peer,JSON.stringify(m.payload));if(m.type==='source-caption/1')return !!c&&sameGrant(c,m.source)&&captionTypes.has(m.payload?.type)&&(!['clip-audio-transcript','clip-audio-passages/1'].includes(m.payload.type)||(()=>{const id=m.payload.type==='clip-audio-transcript'?m.payload.clipId:m.payload.primary?.clipId;return c.local&&!!admissions.get(id)&&sameGrant(admissions.get(id)!,m.source)&&options.mayPublish(m.source,peer,true)})())&&(m.payload.type!=='ai-clip-caption'||!c.local||!!admissions.get(m.payload.clipId)&&sameGrant(admissions.get(m.payload.clipId)!,m.source)&&options.mayPublish(m.source,peer,true))&&c.captions.canSend(peer,JSON.stringify(m.payload));if(m.type==='source-asset/1')return !!c&&sameGrant(c,m.source)&&assetTypes.has(m.payload?.type)&&(m.payload.type.startsWith('clip-audio-')?c.audio:c.stills).canSend(peer,JSON.stringify(m.payload));if(!c&&m.type==='source-clip/1'&&m.payload?.type==='clip-hello'&&Object.keys(m.payload).length===1){const id=discoveries.get(key(m.source)),proof=id&&options.committed?.(id);return !!proof&&sameGrant(proof.entry,m.source)}if(m.type==='source-clip/1'&&m.payload?.type==='clip-rendition-card'){
    const source=c&&outboundRenditionSource(c,peer,m.payload);
    return !!c&&!!source&&sameGrant(source,m.source)&&c.room.canSend(peer,JSON.stringify(m.payload));
@@ -496,6 +493,6 @@ export function createSourceClipHub(initial:Options){
   hasLocalPublisher(){return [...contexts.values()].some(c=>c.local)},
   ownsObject(hash:string){return [...contexts.values()].some(c=>c.room.ownsObject(hash)||c.stills.ownsObject(hash)||c.audio.ownsObject(hash))},
   get used(){return [...contexts.values()].reduce((n,c)=>n+c.room.used,0)},get busy(){return [...contexts.values()].some(c=>c.room.busy)},
-  clear(){closed=true;epoch++;storageWanted=false;storageEpoch++;if(helloTimer)clearTimeout(helloTimer);helloTimer=undefined;waitingHellos.clear();pool.clear();for(const c of contexts.values()){c.stills.clear();c.audio.clear();c.captions.clear();c.exports.detach();c.room.clear()}contexts.clear();admissions.clear();portable.clear();portableCaptions.clear();restoredCaptions.clear();pendingCaptions.clear();discoveries.clear();pendingRetained.clear();pendingHaves.clear()}
+  clear(){cancelStorageWaiters();closed=true;epoch++;storageWanted=false;storageEpoch++;if(helloTimer)clearTimeout(helloTimer);helloTimer=undefined;waitingHellos.clear();pool.clear();for(const c of contexts.values()){c.stills.clear();c.audio.clear();c.captions.clear();c.exports.detach();c.room.clear()}contexts.clear();admissions.clear();portable.clear();portableCaptions.clear();restoredCaptions.clear();pendingCaptions.clear();discoveries.clear();pendingRetained.clear();pendingHaves.clear()}
  };
 }

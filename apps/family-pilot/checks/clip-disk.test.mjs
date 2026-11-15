@@ -167,6 +167,7 @@ test('repeated detach preserves a valid offline disk binding',async()=>{
 });
 
 test('additional source disk child needs an independent live admission; original remains recoverable',async()=>{
+ for(const lifecycle of ['detach','rebind','clear']){
  const f=await setup(),signal=new AbortController().signal,source={member:'a'.repeat(64),sourceKey:f.identity.publicKey,generation:1},expiresAtMs=Date.now()+120000,wire=[];let allowed=true,receipt;
  f.room.clear();const options=engine=>({roomId:'room',ownerKey:source.sourceKey,expiresAtMs,engine,current:()=>true,peers:()=>['publisher'],send:(to,raw)=>{wire.push(raw);return true},canForward:()=>true,mayPublish:(_s,peer,local)=>allowed&&(local||peer==='publisher'),changed(){},added(){},committed:id=>id===receipt?.entry.clipId?receipt:undefined});
  const publisher=createSourceClipHub(options(f.engine));publisher.register(source,f.identity.privateKey);
@@ -180,12 +181,13 @@ test('additional source disk child needs an independent live admission; original
   const wrap=payload=>JSON.stringify({type:'source-clip/1',source,payload});viewer.ready('publisher');viewer.receive('publisher',wrap({type:'clip-rendition-hello'}));viewer.receive('publisher',wrap({type:'clip-rendition-ack'}));viewer.receive('publisher',wrap(child));assert.equal(viewer.parentForAsset(child.child.clipId),undefined);
   const restoreGate=defer(),beforeOpens=f.store.getOpenCount();f.store.setOpenGate(restoreGate);
   allowed=true;viewer.receive('publisher',wrap(child));assert.equal(viewer.parentForAsset(child.child.clipId),parent.clipId);
-  const abort=new AbortController(),cancelled=viewer.download(child.child.clipId,abort.signal);abort.abort();await assert.rejects(cancelled,{name:'AbortError'});
+  const abort=new AbortController(),cancelled=viewer.download(child.child.clipId,abort.signal);abort.abort();
+  let settled=false;const download=viewer.download(child.child.clipId,signal).finally(()=>{settled=true});await assert.rejects(cancelled,{name:'AbortError'});
   viewer.discover([receipt.entry]); // A second rescan is queued while the first is blocked.
-  let settled=false;const download=viewer.download(child.child.clipId,signal).finally(()=>{settled=true});
   await new Promise(r=>setImmediate(r));assert.equal(settled,false,'selection should wait while the source restore owns the room');
   restoreGate.resolve();assert.deepEqual((await download).map(x=>[...x]),[[6],[7]]);assert.equal(viewer.has(child.child.clipId),true);assert(f.store.getOpenCount()>=beforeOpens+2,'both rescans completed before download');
   const revokedGate=defer();f.store.setOpenGate(revokedGate);viewer.discover([]);viewer.discover([receipt.entry]);
-  const revoked=viewer.download(child.child.clipId,signal);viewer.detach();revokedGate.resolve();await assert.rejects(revoked,{name:'AbortError'});
+  const revoked=viewer.download(child.child.clipId,signal);let rebinding;if(lifecycle==='rebind')rebinding=viewer.rebind(options(makeEngine()));else viewer[lifecycle]();await assert.rejects(revoked,{name:'AbortError'});revokedGate.resolve();await rebinding;
  }finally{publisher.clear();viewer?.clear()}
+ }
 });
