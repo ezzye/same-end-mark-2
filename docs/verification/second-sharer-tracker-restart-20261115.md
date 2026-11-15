@@ -24,3 +24,15 @@ Private retained receipts contain diagnostic material and are not reproduced her
 | Candidate 04 | `956e2e10aafb0899aa6d32d48da44c5b8a7adc5d1af6e5725636f335a5c56540` |
 
 These runs qualify this local generated-content scenario only. They do not establish a deployed coordinator restart, physical-device or separate-network recovery, human audibility, real-match editorial quality, prolonged endurance or owner acceptance. SF-03 and SF-05 remain open.
+
+## Public frontend and failed client retry
+
+PR #297 shipped source `c10256e5` to the `mark2-live` Pages branch at `cd98fb6a`. The public homepage, manifest and all 29 listed asset digests matched the staged release. The browser bundle SHA-256 was `755d404989295717734a2a6462bf6cfa4cca810ebb9518aee1e9cff843a50b30`. The local suite passed 4,069 tests with zero skips. GitHub reported a billing block before its hosted composer check started. The hosted native job was skipped.
+
+Two trials used the public service, three isolated browser contexts on one Mac, two generated tab captures and an unlisted room created for that trial. The test deliberately closed only the additional publisher’s browser socket and refused that client’s reconnect attempts for four seconds. The other participants and public coordinator were left running. The first trial reconnected but lost the original capture. Its request policy also rejected five requests. The repeat included the app’s own-room status reads, distinguished network-policy failures from application failures and recorded track state at socket close and 100 ms later. The repeat saw zero unexpected requests and zero commentary requests, and again lost the original capture. Both runs closed their browser resources.
+
+On the repeat, both captured tracks were live 100 ms after the initial code 1000 close. Both were still live when the first replacement socket closed with code 1013 before welcome. Within the next 100 ms both tracks ended. The client later reconnected, but there was no original track to resume. This evidence covers a scripted client interruption on the public app. A physical network switch and a production tracker restart were outside this trial.
+
+The fix retains an already suspended capture through an eligible same-room retry within the original deadline. It requires fresh publishing authority before restarting the encoder. Explicit Stop, expired scope and access denial release the capture. Focused tests cover consecutive failed retries and grant confirmation.
+
+The SHA-256 of the private instrumented failure receipt is `f3db20228fe44258c45d29f058d04e23005d24188bf2f811cf1978a3d02575d3`.
