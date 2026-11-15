@@ -20,3 +20,4 @@ The independent Editor read the exported caption and inspected eight frames from
 
 The local multi-format export journey initially rejected the public source verification key embedded in the selected post reference. The check now verifies the exact bound post reference and permits that public key only at its single expected occurrence. The original private join value remains excluded from the caption.
 The next run downloaded the correct file but timed out attempting to prepare it again after toggling the harness from download-only to native sharing. The ready dialog now offers the handoff actions. The test reopens the post’s Share dialog to exercise a fresh native preparation.
+A third run passed exact audio and image export, then exposed an obsolete whole-audio transfer assertion. The updated observation checks either the whole-object request or the signed fragment manifest and every expected fragment’s peer request, alongside the existing file digest comparison.

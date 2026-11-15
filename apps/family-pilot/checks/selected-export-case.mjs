@@ -236,11 +236,26 @@ export async function runSelectedExportCase({host, viewer, invite, inputObjects,
       result.checks.representationExpiry = true;
     }
   }
-  const peerProof = await viewer.evaluate(() => ({requests:window.__socialWire.requests,overflow:window.__socialWire.overflow}));
+  const peerProof = await viewer.evaluate(id => ({
+    opens:window.__socialWire.requests.filter(r => r.op === 'OPEN').map(r => r.hash),
+    fragment:window.__socialWire.cards.find(c => c.type === 'clip-audio-fragment-card' && c.clipId === id),
+    overflow:window.__socialWire.overflow,
+  }),card.clipId);
   assert.equal(peerProof.overflow,false,'bounded peer observation must not overflow');
-  for (const descriptor of [audioCard.audioDescriptor,imageCard.imageDescriptor])
-    assert(peerProof.requests.some(r => r.op === 'OPEN' && r.hash === descriptor.infoHash), 'asset must arrive over the ordinary peer reader');
-  result.evidence.representationPeerDelivery = {audioInfoHash:audioCard.audioDescriptor.infoHash,imageInfoHash:imageCard.imageDescriptor.infoHash,observedPeerOpen:true};
+  assert(peerProof.opens.includes(imageCard.imageDescriptor.infoHash),'image must arrive over the peer reader');
+  const wholeAudio = peerProof.opens.includes(audioCard.audioDescriptor.infoHash);
+  let partCount = 0;
+  if (!wholeAudio) {
+    assert(peerProof.fragment,'fragmented audio needs its signed manifest card');
+    await viewer.evaluate(([fragment,audio,parent]) => window.__socialValidateAudioFragment(fragment,audio,parent),
+      [peerProof.fragment,audioCard,card]);
+    assert(peerProof.opens.includes(peerProof.fragment.manifest.infoHash),'audio manifest must arrive over the peer reader');
+    const expected = await viewer.evaluate(bytes => window.__socialExpectedAudioParts(bytes),Array.from(audioBytes));
+    assert(expected.length > 0 && expected.every(hash => peerProof.opens.includes(hash)),'every audio fragment must arrive over the peer reader');
+    partCount = expected.length;
+  }
+  result.evidence.representationPeerDelivery = {audioInfoHash:audioCard.audioDescriptor.infoHash,imageInfoHash:imageCard.imageDescriptor.infoHash,
+    observedPeerOpen:true,wholeAudio,observedAudioFragments:partCount};
   result.checks.audioAndImageExactExport = true;
   result.checks.representationSpecificGrants = true;
   // Restore a fresh video preparation so withdrawal tests a live permission.
