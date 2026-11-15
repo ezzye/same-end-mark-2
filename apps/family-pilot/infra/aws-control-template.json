@@ -72,10 +72,10 @@
     },
     "PublicAiDayLimit": {
       "Type": "Number",
-      "Default": 100,
+      "Default": 100000,
       "MinValue": 0,
-      "MaxValue": 512,
-      "Description": "Shared daily AI request ceiling for public rooms."
+      "MaxValue": 100000,
+      "Description": "Maximum AI requests reserved across publicly created rooms per UTC day."
     },
     "AudioDeliveryPolicyJson": {
       "Type": "String",

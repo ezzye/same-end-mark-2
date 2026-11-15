@@ -95,7 +95,7 @@ for name,env in [('PublicCreationEnabled','PUBLIC_CREATION_ENABLED'),('PublicAiD
  value=os.environ.get(env)
  if value is not None:
   if name=='PublicCreationEnabled': assert value in ('true','false'), 'Invalid public creation setting'
-  else: assert value.isdigit() and 0<=int(value)<=512, 'Invalid public AI limit'
+  else: assert value.isdigit() and 0<=int(value)<=100000, 'Invalid public AI limit'
   params.append({'ParameterKey':name,'ParameterValue':value})
  elif name in previous: params.append({'ParameterKey':name,'UsePreviousValue':True})
 identity_file=os.environ.get('PUBLIC_IDENTITY_SECRET_FILE')
