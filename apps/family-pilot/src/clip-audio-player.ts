@@ -37,7 +37,7 @@ export function createClipAudioPlayer(ctx: Context) {
   const audio = ctx.audio;
   let epoch = 0, owned = false, reconnecting = false, paused = false, blocked = false, pending: string | undefined, waiting: string | undefined;
   let active: {id: string; abort: AbortController; timer: ReturnType<typeof setTimeout>} | undefined;
-  let selected: {card: ClipAudioAssetCard; url: string; timer: ReturnType<typeof setTimeout>; handlers: [string, EventListener][]; ready: boolean} | undefined;
+  let selected: {card: ClipAudioAssetCard; url: string; timer: ReturnType<typeof setTimeout>; handlers: [string, EventListener][]; ready: boolean; preparationTimer?: ReturnType<typeof setTimeout>; retryPreparation: boolean; checkReady: () => void} | undefined;
   let playAttempt = 0;
   let userPaused = false, releasedAutomatic = false;
   let origin: 'auto' | 'manual' | undefined;
@@ -65,7 +65,7 @@ export function createClipAudioPlayer(ctx: Context) {
     const old = selected; selected = undefined; releasedAutomatic = false;
     if (!old) return;
     if(ctx.clickOnly&&Number.isFinite(audio.currentTime)&&audio.currentTime>=0&&!audio.ended){ctx.viewingPosition?.(old.card.clipId,old.card.audioDescriptor.sha256,audio.duration,old.card.expiresAtMs,audio.currentTime);positions.set(old.card.clipId,{signature:old.card.signature,time:audio.currentTime});while(positions.size>128)positions.delete(positions.keys().next().value!)}
-    ctx.beforeClear?.(); clearTimeout(old.timer);
+    ctx.beforeClear?.(); clearTimeout(old.timer); clearTimeout(old.preparationTimer);
     for (const [name, fn] of old.handlers) audio.removeEventListener(name, fn);
     try { audio.pause(); audio.removeAttribute('src'); audio.load(); } catch { /* Finish releasing the URL. */ }
     URL.revokeObjectURL(old.url);
@@ -78,12 +78,39 @@ export function createClipAudioPlayer(ctx: Context) {
     if (text) ctx.status(text);
     notify();
   }
+  function prepareManual(current: NonNullable<typeof selected>, armTimeout = true) {
+    clearTimeout(current.preparationTimer);
+    const valid = () => selected === current && origin === 'manual' && !reconnecting && playbackCurrent() && cardFor(current.card.clipId)?.signature === current.card.signature && audio.getAttribute('src') === current.url;
+    const offerRetry = () => {
+      if (!valid() || current.ready) return;
+      current.retryPreparation = true; paused = userPaused = true;
+      ctx.status('Sound is taking longer to prepare. Press Play this audio to retry.'); notify();
+    };
+    if (!valid()) return;
+    current.preparationTimer = undefined;
+    if (armTimeout) {
+      const timer = setTimeout(() => { if (current.preparationTimer === timer) { current.preparationTimer = undefined; if (valid() && !paused && !userPaused) current.checkReady(); offerRetry(); } }, 10_000);
+      current.preparationTimer = timer;
+    }
+    try { audio.load(); } catch { clearTimeout(current.preparationTimer); current.preparationTimer = undefined; offerRetry(); }
+  }
   function resume() {
     userPaused = false;
     const current = selected;
     if (!current) { if (pending || active) { paused = blocked = false; pump(); notify(); } return; }
     if (!playbackCurrent() || cardFor(current.card.clipId)?.signature !== current.card.signature) { stop('This audio clip is no longer available.'); return; }
-    if (ctx.programmeReady && !current.ready) { paused = blocked = false; ctx.status('Waiting for the sound clip to become ready.'); notify(); return; }
+    if (ctx.programmeReady && !current.ready) {
+      if (origin === 'manual') {
+        paused = blocked = userPaused = false; current.retryPreparation = false;
+        // Native readiness may have changed without a delivered canplay event.
+        current.checkReady();
+        if (selected === current && !current.ready && !paused && !userPaused) {
+          ctx.status('Preparing audio…'); notify();
+          if (selected === current && !paused && !userPaused) prepareManual(current);
+        }
+      } else { paused = blocked = false; ctx.status('Waiting for the sound clip to become ready.'); notify(); }
+      return;
+    }
     const firstOwnership = !owned;
     if (!owned && ctx.programmeSelect?.(current.card.clipId,origin??'manual') === false) return;
     if (selected !== current || !playbackCurrent() || cardFor(current.card.clipId)?.signature !== current.card.signature) return;
@@ -150,10 +177,11 @@ export function createClipAudioPlayer(ctx: Context) {
         on('ended', () => { if (current()) { if(ctx.clickOnly)positions.delete(id);ctx.viewingPosition?.(id,card.audioDescriptor.sha256,audio.duration,card.expiresAtMs,null);ctx.programmeEnd?.(id,'ended'); const automatic=origin==='auto';clearPlayer(); paused = blocked = false; ctx.status('Audio clip finished.'); release(); if(automatic)ctx.onAutomaticEnd?.();notify(); } });
         on('error', () => { if (identityCurrent()) { ctx.programmeEnd?.(id,'error'); stop('This audio clip could not play. Choose another clip.'); } });
         const expiry = setTimeout(() => { if (identityCurrent()) stop('Audio clip expired.'); }, Math.max(1, card.expiresAtMs - now()));
-        selected = {card, url, timer: expiry, handlers, ready: !ctx.programmeReady};
-        if(ctx.programmeReady){on('canplay',()=>{
+        selected = {card, url, timer: expiry, handlers, ready: !ctx.programmeReady, retryPreparation: false, checkReady: () => {}};
+        if(ctx.programmeReady){const checkReady = () => {
           if (!identityCurrent() || !valid() || audio.getAttribute('src')!==url || audio.currentSrc!==url || audio.readyState<3 || audio.error) return;
-          selected!.ready = true;
+          selected!.ready = true; clearTimeout(selected!.preparationTimer); selected!.preparationTimer = undefined; selected!.retryPreparation = false;
+          if (paused || userPaused) ctx.status('Sound is ready. Press Play this audio to listen.');
           notify();
           if (!identityCurrent() || !valid() || paused || userPaused) return;
           const selectedOrigin=origin??'manual';
@@ -165,11 +193,17 @@ export function createClipAudioPlayer(ctx: Context) {
           if (selectedOrigin==='auto') autoFailed.delete(id);
           if (!owned) take(id);
           if (current() && valid()) ctx.programmeReady?.(id,selectedOrigin);
-        });audio.preload='auto';}
+        };selected.checkReady = checkReady;on('canplay',checkReady);audio.preload='auto';}
         if(ctx.clickOnly){const saved=positions.get(id),durable=origin==='manual'?ctx.viewingPosition?.(id,card.audioDescriptor.sha256,card.durationMs/1000,card.expiresAtMs):undefined,target=saved?.signature===card.signature?saved.time:durable;if(target!==undefined)on('loadedmetadata',()=>{if(identityCurrent()&&audio.currentTime===0&&Number.isFinite(audio.duration)&&(!Number.isFinite(card.durationMs)||Math.abs(audio.duration-card.durationMs/1000)<=.25)&&target<audio.duration)try{audio.currentTime=target}catch{}});on('timeupdate',()=>{if(identityCurrent()&&origin==='manual'&&Number.isFinite(audio.currentTime)&&audio.currentTime>=0&&!audio.ended)ctx.viewingPosition?.(id,card.audioDescriptor.sha256,audio.duration,card.expiresAtMs,audio.currentTime)})}
         audio.src = url;
         if (origin==='auto') { if (!ctx.programmeReady) autoFailed.delete(id); autoPlayed.set(id,card.expiresAtMs); trim(autoPlayed); }
-        if (ctx.programmeReady) { ctx.status('Sound is ready to prepare.'); notify(); }
+        if (ctx.programmeReady) {
+          ctx.status('Preparing audio…'); notify();
+          // Ask the media element to begin preparing this exact verified source.
+          if (identityCurrent() && valid() && audio.getAttribute('src') === url) {
+            if (origin === 'manual') prepareManual(selected!, !userPaused);
+          }
+        }
         else if (!paused) resume(); else { ctx.status('Sound is ready. Press Play this audio to listen.'); notify(); }
       } catch {
         failed();
@@ -216,7 +250,7 @@ export function createClipAudioPlayer(ctx: Context) {
       notify();return true;
     },
     get hasReleasedAutomatic() { return releasedAutomatic; },
-    pause() { if (!owned && !pending && !active && !selected) return; const newlyPaused = !userPaused; paused = userPaused = true; playAttempt++; if (newlyPaused) userEvent(ctx.onUserPause); if (selected) audio.pause(); ctx.status('Audio paused.'); notify(); },
+    pause() { if (!owned && !pending && !active && !selected) return; if (selected) { clearTimeout(selected.preparationTimer); selected.preparationTimer = undefined; } const newlyPaused = !userPaused; paused = userPaused = true; playAttempt++; if (newlyPaused) userEvent(ctx.onUserPause); if (selected) audio.pause(); ctx.status('Audio paused.'); notify(); },
     resume,
     stop,
     suspend() {
@@ -233,6 +267,7 @@ export function createClipAudioPlayer(ctx: Context) {
         reconnecting=true;notify();return;
       }
       reconnecting = true;
+      if (selected && origin === 'manual' && !selected.ready) { clearTimeout(selected.preparationTimer); selected.preparationTimer = undefined; selected.retryPreparation = true; paused = userPaused = true; ctx.status('Sound preparation was interrupted. Press Play this audio to retry.'); }
       if (!selected && (pending || active)) { const id = pending ?? active!.id; epoch++; active?.abort.abort(); if (active) clearTimeout(active.timer); pending = id; ctx.status('Reconnecting to continue your selected sound clip…'); }
       notify();
     },
@@ -249,7 +284,7 @@ export function createClipAudioPlayer(ctx: Context) {
     get selection() { const id = selected?.card.clipId ?? pending ?? (active?.abort.signal.aborted ? undefined : active?.id); return id ? {clipId: id} : undefined; },
     get selectionGeneration() { return epoch; },
     get busy() { return !!active || !!pending; },
-    get canResume() { return (!!selected && (paused || blocked)) || (paused && !!(pending || active)); },
+    get canResume() { return (!!selected && (paused || blocked || selected.retryPreparation)) || (paused && !!(pending || active)); },
     get ownsPlayback() { return owned; },
     get userPaused() { return userPaused; },
     get origin() { return owned || pending || active || selected ? origin : undefined; },

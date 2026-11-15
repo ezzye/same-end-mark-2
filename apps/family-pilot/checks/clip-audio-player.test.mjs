@@ -249,3 +249,89 @@ test('suspending an idle social audio player emits no misleading reconnect statu
 test('suspending a selected unready social audio request still reports the interruption',()=>{
  const h=setup({clickOnly:true,localPlaybackCurrent:()=>true}),d=deferred();try{h.download=()=>d.promise;h.player.select('a');h.player.suspend();assert.equal(h.statuses.at(-1),'Reconnected media is paused. Press Play to resume.');d.resolve(Uint8Array.of(1,2,3))}finally{h.close()}
 });
+
+test('programme preparation explicitly loads the selected source before native readiness',async()=>{
+ const events=[],h=setup({programmeSelect:(...args)=>(events.push(['select',...args]),true),programmeReady:(...args)=>events.push(['ready',...args])});
+ try{
+  h.audio.readyState=0;
+  h.audio.load=()=>{if(!h.audio.src)return;assert.equal(h.audio.preload,'auto');const source=h.audio.src;queueMicrotask(()=>{if(h.audio.src!==source)return;h.audio.readyState=3;h.audio.dispatchEvent(new Event('canplay'))})};
+  h.player.select('a');await tick();
+  assert.deepEqual(events,[['select','a','manual'],['ready','a','manual']]);
+  assert.equal(h.audio.plays,0);assert.equal(h.player.selection?.clipId,'a');
+ }finally{h.close()}
+});
+
+test('manual readiness timeout stays silent until one retry authorizes the matching readiness',async()=>{
+ const nativeTimeout=globalThis.setTimeout,timers=[],events=[];
+ const h=setup({programmeSelect:(...v)=>(events.push(['select',...v]),true),programmeReady:(...v)=>events.push(['ready',...v])});
+ try{
+  globalThis.setTimeout=(fn,ms)=>{if(ms===10000){const timer={fn};timers.push(timer);return timer}return nativeTimeout(fn,ms)};
+  let loads=0;h.audio.load=()=>{loads++};h.audio.readyState=0;
+  h.player.select('a');await tick();assert.equal(loads,1);assert.equal(h.player.canResume,false);
+  timers[0].fn();assert(h.player.canResume);assert.match(h.statuses.at(-1),/retry/);assert.deepEqual(events,[]);
+  h.player.resume();assert.equal(loads,2);assert.deepEqual(events,[]);
+  h.audio.readyState=3;h.audio.dispatchEvent(new Event('canplay'));assert.deepEqual(events,[['select','a','manual'],['ready','a','manual']]);assert.equal(h.audio.plays,0);
+ }finally{h.close();globalThis.setTimeout=nativeTimeout}
+});
+
+test('manual load failure offers retry and stale timeout cannot affect replacement or stopped selection',async()=>{
+ const nativeTimeout=globalThis.setTimeout,timers=[],h=setup({programmeReady(){}});
+ try{
+  globalThis.setTimeout=(fn,ms)=>{if(ms===10000){const timer={fn};timers.push(timer);return timer}return nativeTimeout(fn,ms)};
+  let fail=true;h.audio.load=()=>{if(fail){fail=false;throw Error('load failed')}};
+  h.player.select('a');await tick();assert(h.player.canResume);assert.match(h.statuses.at(-1),/retry/);
+  h.player.select('b');await tick();const count=h.statuses.length;timers[0].fn();assert.equal(h.statuses.length,count);assert.equal(h.player.selection.clipId,'b');
+  h.player.stop();const after=h.statuses.length;timers.at(-1).fn();assert.equal(h.statuses.length,after);assert.equal(h.player.selection,undefined);
+ }finally{h.close();globalThis.setTimeout=nativeTimeout}
+});
+
+test('reconnect fences unready audio and requires a deliberate retry',async()=>{
+ const h=setup({programmeReady(){}});try{h.player.select('a');await tick();h.player.suspend();h.player.reattach();assert(h.player.canResume);assert.match(h.statuses.at(-1),/retry/);h.audio.dispatchEvent(new Event('canplay'));assert.equal(h.player.ownsPlayback,false)}finally{h.close()}
+});
+
+test('pause and expiry fence a queued preparation timeout',async()=>{
+ const nativeTimeout=globalThis.setTimeout,timers=[],h=setup({programmeReady(){}});
+ try{globalThis.setTimeout=(fn,ms)=>{if(ms===10000){const timer={fn};timers.push(timer);return timer}return nativeTimeout(fn,ms)};
+  h.audio.readyState=0;h.player.select('a');await tick();h.player.pause();const pausedCount=h.statuses.length;timers[0].fn();assert.equal(h.statuses.length,pausedCount);
+  h.player.resume();assert.equal(timers.length,2);h.cards[0].expiresAtMs=0;h.player.observe();const expiredCount=h.statuses.length;timers[1].fn();assert.equal(h.statuses.length,expiredCount);assert.equal(h.player.selection,undefined);
+ }finally{h.close();globalThis.setTimeout=nativeTimeout}
+});
+
+test('deadline accepts exact native readiness when canplay notification is missing',async()=>{
+ const nativeTimeout=globalThis.setTimeout,timers=[],events=[],h=setup({programmeSelect:id=>(events.push('select:'+id),true),programmeReady:id=>events.push('ready:'+id)});
+ try{globalThis.setTimeout=(fn,ms)=>{if(ms===10000){const timer={fn};timers.push(timer);return timer}return nativeTimeout(fn,ms)};
+  h.audio.readyState=0;h.player.select('a');await tick();h.audio.readyState=3;timers[0].fn();assert.deepEqual(events,['select:a','ready:a']);assert.equal(h.player.canResume,false);
+ }finally{h.close();globalThis.setTimeout=nativeTimeout}
+});
+
+test('retry uses exact ready source immediately and rejects a different current source',async()=>{
+ const nativeTimeout=globalThis.setTimeout,timers=[],events=[],h=setup({programmeSelect:id=>(events.push('select:'+id),true),programmeReady:id=>events.push('ready:'+id)});
+ try{globalThis.setTimeout=(fn,ms)=>{if(ms===10000){const timer={fn};timers.push(timer);return timer}return nativeTimeout(fn,ms)};
+  let loads=0;h.audio.load=()=>loads++;h.audio.readyState=0;h.player.select('a');await tick();timers[0].fn();
+  Object.defineProperty(h.audio,'currentSrc',{configurable:true,get:()=> 'blob:other'});h.audio.readyState=3;h.audio.dispatchEvent(new Event('canplay'));assert.deepEqual(events,[]);assert(h.player.canResume);
+  delete h.audio.currentSrc;h.player.resume();assert.equal(loads,1);assert.deepEqual(events,['select:a','ready:a']);
+ }finally{h.close();globalThis.setTimeout=nativeTimeout}
+});
+
+test('late readiness without retry remains silent; synchronous retry readiness honors replacement',async()=>{
+ const nativeTimeout=globalThis.setTimeout,timers=[],events=[];let h;
+ h=setup({programmeSelect:id=>{events.push('select:'+id);if(id==='a')h.player.select('b');return true},programmeReady:id=>events.push('ready:'+id)});
+ try{globalThis.setTimeout=(fn,ms)=>{if(ms===10000){const timer={fn};timers.push(timer);return timer}return nativeTimeout(fn,ms)};
+  h.audio.readyState=0;let loads=0;h.audio.load=()=>{loads++;if(loads===2){h.audio.readyState=3;h.audio.dispatchEvent(new Event('canplay'))}};
+  h.player.select('a');await tick();timers[0].fn();h.audio.readyState=3;h.audio.dispatchEvent(new Event('canplay'));assert.deepEqual(events,[]);
+  // Force a fresh unready selection to exercise a synchronous event from retry load.
+  h.player.select('a');await tick();h.audio.readyState=0;timers.at(-1).fn();loads=1;h.player.resume();await tick();
+  assert.deepEqual(events,['select:a']);assert.equal(h.player.selection?.clipId,'b');assert.equal(h.player.ownsPlayback,false);
+ }finally{h.close();globalThis.setTimeout=nativeTimeout}
+});
+
+test('click-only reconnect retires unready manual selection; a new deliberate selection can play',async()=>{
+ const nativeTimeout=globalThis.setTimeout,timers=[],events=[];
+ const h=setup({clickOnly:true,localPlaybackCurrent:()=>true,canContinueLocal:()=>false,programmeSelect:id=>(events.push('select:'+id),true),programmeReady:id=>events.push('ready:'+id)});
+ try{
+  globalThis.setTimeout=(fn,ms)=>{if(ms===10000){const timer={fn};timers.push(timer);return timer}return nativeTimeout(fn,ms)};
+  h.audio.readyState=0;h.player.select('a');await tick();const stale=timers[0];h.player.suspend();h.player.reattach();
+  stale.fn();h.audio.readyState=3;h.audio.dispatchEvent(new Event('canplay'));assert.deepEqual(events,[]);assert.equal(h.player.selection,undefined);assert.equal(h.audio.plays,0);
+  h.audio.readyState=0;h.player.select('a');await tick();h.audio.readyState=3;h.audio.dispatchEvent(new Event('canplay'));assert.deepEqual(events,['select:a','ready:a']);assert(h.player.ownsPlayback);
+ }finally{h.close();globalThis.setTimeout=nativeTimeout}
+});
