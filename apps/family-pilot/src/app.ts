@@ -283,6 +283,7 @@ const catchUp=createCatchUpView({
     description:id=>captionFor(allClips().find(card=>card.clipId===id)),
     commentaryState:entry=>commentary.proofState(entry),
     fragmentPosition:(kind,id)=>programmePositions.get(kind,id),
+    discoveryOrder:(kind,id)=>timeline.discoveryOrder(kind,id),
   }),
   target:entry=>{
     const target=timelineView.recapTarget(entry.key)??(entry.correction?timelineView.correctionTarget(entry.sourceKey,entry.sourceId):undefined);

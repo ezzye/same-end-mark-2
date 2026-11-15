@@ -15,7 +15,7 @@ const files=[...await walk('src'),...await walk('dist'),...(await readdir('.')).
 const inputs=[...new Set(files)],hashes=async()=>Object.fromEntries(await Promise.all(inputs.map(async n=>[n,hash(await readFile(n))]))),before=await hashes();
 const control=publicMode?undefined:createControlServer({testMode:true,maxPeers:8,iceServers:[]});
 let base,secret,owned,audit,failure,stage='setup';const pages=[],contexts=[],errors=[],checks={};
-const required=catchUp?['receivedSigned','opening','arrivalRefresh','correction','jump','removal','privacy']:['unknown','score','quickGoal','editorial','editRemove','rejoin','lateViewer','forgery','refreshAndDraft','leaveClear','privacy','narrow'];
+const required=catchUp?['receivedSigned','opening','arrivalRefresh','correction','jump','removal','individualDiscoveryAndClocks','privacy']:['unknown','score','quickGoal','editorial','editRemove','rejoin','lateViewer','forgery','refreshAndDraft','leaveClear','privacy','narrow'];
 const bounded=async(p,ms=20000)=>{let t;try{return await Promise.race([p,new Promise((_,reject)=>{t=setTimeout(()=>reject(Error('deadline')),ms)})])}finally{clearTimeout(t)}};
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const ready=(p,n)=>p.waitForFunction(n=>document.querySelector('#chat-status')?.textContent.startsWith(n+' chat connection')&&!document.querySelector('#chat-send').disabled,n,{timeout:30000});
