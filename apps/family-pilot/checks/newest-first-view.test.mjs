@@ -421,6 +421,10 @@ test('source words are marked only for the exact excerpt ids and revisions a sta
  for(const e of [skipped,cited,after,revised]){assert.equal(card(e).hidden,false,'source words stay shown');assert.equal(card(e).style.opacity??'','','never dimmed')}
  // Marking does not replace nodes: the same elements, so focus and position survive.
  const before=member(cited),focus=nodes(card(after)).find(n=>n.tabIndex===-1||n.tag==='button');f.doc.activeElement=focus;f.api.render([...items,post]);assert.equal(member(cited),before);assert.equal(f.doc.activeElement,focus);
+ // A separately signed conflicting version can have the very same id and revision.
+ const conflict={...cited,text:'A different decision.',signature:'different-signed-words'};
+ f.api.render([row(conflict),post]);assert.equal(member(conflict).dataset.cited,undefined);
+ f.api.render([...items,{...post,value:{...value,version:'semk2-commentary/1'}}]);assert.equal(member(cited).dataset.cited,undefined);
  // A withdrawn post cites nothing; the marks go and the words remain.
  f.api.render([...items,{...post,value:{...value,withdrawn:true,text:'',headline:''}}]);assert.equal(card(cited).dataset.cited,undefined);assert.equal(member(cited).dataset.cited,undefined);assert.equal(card(cited).hidden,false);
  // Two excerpts in one passage: the passage is marked, the uncited excerpt inside it is not.

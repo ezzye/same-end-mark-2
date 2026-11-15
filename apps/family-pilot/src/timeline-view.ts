@@ -568,10 +568,16 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   }
   function renderItems(items:readonly TimelineItem[]){
     lastItems=items;directorItems=items;
-    // Source words: exactly the signed excerpts (id and revision) that a standing Editor post cites. Nothing the Editor skipped is marked,
-    // nothing is hidden or dimmed, and marking sets attributes only, so focus and scroll position are untouched.
-    const citedExcerpts=new Set<string>();
-    for(const item of items)if(item.type==='commentary'&&!item.value.withdrawn&&commentaryState(item.value)!=='stale')for(const proof of item.value.evidence)citedExcerpts.add(`${proof.transcript.sourceKey}:${proof.transcript.id}:${proof.transcript.revision}`);
+    // Both stores admit verified entries. The signature identifies the complete
+    // signed passage even when two different texts claim the same revision.
+    const citationKey = (entry: TranscriptEntry) =>
+      [entry.roomId, entry.sourceKey, entry.id, entry.revision, entry.signature].join(':');
+    const citedExcerpts = new Set<string>();
+    for (const item of items) {
+      if (item.type !== 'commentary' || item.value.version !== 'semk2-commentary/2' ||
+          item.value.withdrawn || commentaryState(item.value) === 'stale') continue;
+      for (const {transcript} of item.value.evidence) citedExcerpts.add(citationKey(transcript));
+    }
     // Signed recording positions place an excerpt only when one clip unambiguously contains it.
     const fragments:{entry:TranscriptEntry;text:string;clipId?:string}[]=[];
     const clips=items.filter((item):item is Extract<TimelineItem,{type:'clip'}>=>item.type==='clip').map(item=>item.value);
@@ -676,8 +682,22 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
         const momentClip=socialFeed&&!e.withdrawn&&!stale?e.evidence.map(p=>fragmentClip(p.transcript,clips,fragmentPosition)).find(id=>!!id):undefined,momentRow=momentClip?rows.get(`clip:${momentClip}`):undefined;if(momentClip&&momentRow?.type==='clip'&&!momentRow.element.hidden){row.clip.dataset.clipId=momentClip;row.clip.hidden=false}else{delete row.clip.dataset.clipId;row.clip.hidden=true}
         row.quotes.replaceChildren(...displayedEvidence.map(p=>{const q=document.createElement('p');q.textContent=`“${p.quote}” — signed transcript excerpt; this quote does not verify the claim`;return q}));row.edit.hidden=!canCorrect()||e.withdrawn||stale;row.remove.hidden=!canCorrect()||e.withdrawn;}
       else if(item.type==='transcript'&&row.type==='transcript'){const result=updateTranscript(row,item.value,active);removedFocus=result.removedFocus||removedFocus;if(result.added&&items.at(-1)?.key===item.key)added=true;
-        let any=false;for(const entry of item.value.members){const cited=citedExcerpts.has(`${entry.sourceKey}:${entry.id}:${entry.revision}`),element=row.members.get(entry.id)?.element;any=any||cited;if(element){if(cited){element.dataset.cited='true';element.title='Cited by an Editor post'}else if(element.dataset.cited){delete element.dataset.cited;element.removeAttribute('title')}}}
-        if(any)row.element.dataset.cited='true';else if(row.element.dataset.cited)delete row.element.dataset.cited}
+        let hasCitation = false;
+        for (const entry of item.value.members) {
+          const element = row.members.get(entry.id)?.element;
+          if (!element) continue;
+          if (citedExcerpts.has(citationKey(entry))) {
+            hasCitation = true;
+            element.dataset.cited = 'true';
+            element.title = 'Cited by an Editor post';
+          } else if (element.dataset.cited) {
+            delete element.dataset.cited;
+            element.removeAttribute('title');
+          }
+        }
+        if (hasCitation) row.element.dataset.cited = 'true';
+        else delete row.element.dataset.cited;
+      }
       updateProgrammeLabel(item,row);
       if(mediaUsability&&!socialFeed){
         let usable=true;
