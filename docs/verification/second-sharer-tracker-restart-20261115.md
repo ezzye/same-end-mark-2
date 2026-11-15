@@ -36,3 +36,5 @@ On the repeat, both captured tracks were live 100 ms after the initial code 1000
 The fix retains an already suspended capture through an eligible same-room retry within the original deadline. It requires fresh publishing authority before restarting the encoder. Explicit Stop, expired scope and access denial release the capture. Focused tests cover consecutive failed retries and grant confirmation.
 
 The SHA-256 of the private instrumented failure receipt is `f3db20228fe44258c45d29f058d04e23005d24188bf2f811cf1978a3d02575d3`.
+
+The follow-up candidate passed 4,072 local tests with zero skips. In a separate 108.753-second loopback trial, the test restarted its own coordinator, refused exactly two additional-sharer connections before welcome and waited for the owner and receiver to rejoin. The original additional publisher resumed with the same authenticated member, signing key and grant generation. The receiver obtained a new post issued after reconnection and decoded its green scene after deliberate Play. Browser resource limits, cleanup and input hashes passed. The private receipt SHA-256 is `a8fc1b6feb0f94e26f35e196440863ef73b6f0a3ae6e567e2047c0d652aa47f9`.
