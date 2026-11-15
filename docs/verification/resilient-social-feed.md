@@ -249,3 +249,5 @@ See the [four-minute two-sharer room and saved-post timing checks](sustained-roo
 [Mobile post playback and late preview placement](mobile-post-preview-20261115.md) records the public iPhone and Android receiver checks, the moving Play button and the focused SF-02 comparison.
 
 [Sharing a clip after its caption changes](corrected-outward-caption-20261115.md) records the SF-06 and SF-07 checks for an open share dialog, a member's draft, an authorised exact file and a fresh viewer following its private link.
+
+[Opening a shared reply after its authors have left](reopened-member-reply-20261115.md) records the SF-03, SF-06 and SF-07 checks for a sole holder reopening its tab and serving an older conversation to a newcomer.

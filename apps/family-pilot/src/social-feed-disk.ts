@@ -1,4 +1,5 @@
 import {earliestReceipt, receiptTime} from './post-receipt-time';
+import {memberTextParent} from './member-text-parent';
 import { parentKey, type FeedEntry } from "./room-feed";
 import {mergeReplyDraftPatches, type ReplyDraftPatch, type ViewingState} from "./durable-viewing-state";
 import { validateClipCard, type ClipCard } from "./clip-contract";
@@ -709,7 +710,16 @@ export async function openSocialFeedDisk(room: string, key: string) {
   // coordinator snapshot and the author's signature after rejoining.
   const signedRef=(raw:string)=>{try{const v=JSON.parse(raw);return `text:${v.author}:${v.id}`}catch{return ''}};
   const cleanPins=(row:any,until:number):string[]=>row.signedMembersUntil===until&&Array.isArray(row.signedMemberPins)?row.signedMemberPins.filter((v:unknown)=>typeof v==='string'&&/^text:[A-Za-z0-9_-]{16}:[a-f0-9-]{36}$/.test(v)).slice(-8):[];
-  const trimSigned=(values:string[],pins:string[])=>{const p=new Set(pins);return [...values.filter(x=>p.has(signedRef(x))).slice(-8),...values.filter(x=>!p.has(signedRef(x))).slice(-32)]};
+  function trimSigned(values:string[],pins:string[]){
+    const selected=new Set(pins);
+    const pinned=values.filter(raw=>selected.has(signedRef(raw))).slice(-8);
+    const others=values.filter(raw=>!selected.has(signedRef(raw)));
+    if(others.length<=32)return [...pinned,...others];
+    const parents=new Set(pinned.map(memberTextParent));
+    const keep=new Set(others.filter(raw=>parents.has(signedRef(raw))).slice(-32));
+    for(let i=others.length-1;i>=0&&keep.size<32;i--)keep.add(others[i]);
+    return [...pinned,...others.filter(raw=>keep.has(raw)).slice(-32)];
+  }
   async function signedMembers(until:number):Promise<string[]> {
     ensure();const tx=db.transaction('state','readonly'),end=done(tx);
     try{const row=await req(tx.objectStore('state').get(ns));if(!row||row.epoch!==epoch)throw Error('Feed storage changed in another page');await end;

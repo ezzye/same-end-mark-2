@@ -59,3 +59,31 @@ test('signed envelopes and selected pins survive reopening under bounds; deletio
  db.close();const reopened=await openSocialFeedDisk(room,key),rows=await reopened.signedMembers(until);assert.equal(rows.length,33);assert(rows.includes(first));assert.deepEqual(await reopened.signedMemberPins(until),[ref]);
  await deleteSocialFeedDisk(room,key);await assert.rejects(reopened.saveSignedMember(first,until),/changed/);reopened.close();const cleared=await openSocialFeedDisk(room,key);assert.deepEqual(await cleared.signedMembers(until),[]);assert.deepEqual(await cleared.signedMemberPins(until),[]);cleared.close();await deleteSocialFeedDisk(room,key);
 });
+
+test('a pinned reply keeps its text parent within the existing 32 other disk records after reopen',async()=>{
+ const namespace='member-thread-room';
+ const db=await openSocialFeedDisk(namespace,key);
+ const question=entry('Which side won the corner?');
+ const reply={...entry('The team in red.'),author:'bbbbbbbbbbbbbbbb',parent:{kind:'text',author:question.author,id:question.id}};
+ const original=JSON.stringify(question), answer=JSON.stringify(reply);
+ const ref=`text:${reply.author}:${reply.id}`;
+ // The reply and its pin can reach a holder before the parent.
+ await db.saveSignedMember(answer,until);
+ await db.pinSignedMember(ref,until);
+ await db.saveSignedMember(original,until);
+ const later=[];
+ for(let i=0;i<45;i++){
+  const raw=JSON.stringify(entry(`Later post ${i}`));
+  await db.saveSignedMember(raw,until);
+  later.push(raw);
+ }
+ db.close();
+ const reopened=await openSocialFeedDisk(namespace,key);
+ try{
+  assert.deepEqual(await reopened.signedMemberPins(until),[ref]);
+  assert.deepEqual(await reopened.signedMembers(until),[answer,original,...later.slice(-31)]);
+ }finally{
+  reopened.close();
+  await deleteSocialFeedDisk(namespace,key);
+ }
+});
