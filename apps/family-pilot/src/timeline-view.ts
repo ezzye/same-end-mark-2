@@ -568,6 +568,16 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   }
   function renderItems(items:readonly TimelineItem[]){
     lastItems=items;directorItems=items;
+    // Both stores admit verified entries. The signature identifies the complete
+    // signed passage even when two different texts claim the same revision.
+    const citationKey = (entry: TranscriptEntry) =>
+      [entry.roomId, entry.sourceKey, entry.id, entry.revision, entry.signature].join(':');
+    const citedExcerpts = new Set<string>();
+    for (const item of items) {
+      if (item.type !== 'commentary' || item.value.version !== 'semk2-commentary/2' ||
+          item.value.withdrawn || commentaryState(item.value) === 'stale') continue;
+      for (const {transcript} of item.value.evidence) citedExcerpts.add(citationKey(transcript));
+    }
     // Signed recording positions place an excerpt only when one clip unambiguously contains it.
     const fragments:{entry:TranscriptEntry;text:string;clipId?:string}[]=[];
     const clips=items.filter((item):item is Extract<TimelineItem,{type:'clip'}>=>item.type==='clip').map(item=>item.value);
@@ -671,7 +681,23 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
         setText(row.caveat,kind==='explainer'?'General background from the Same End glossary, chosen by AI. Not taken from the broadcast.':'AI can be wrong, even with exact quotes.');
         const momentClip=socialFeed&&!e.withdrawn&&!stale?e.evidence.map(p=>fragmentClip(p.transcript,clips,fragmentPosition)).find(id=>!!id):undefined,momentRow=momentClip?rows.get(`clip:${momentClip}`):undefined;if(momentClip&&momentRow?.type==='clip'&&!momentRow.element.hidden){row.clip.dataset.clipId=momentClip;row.clip.hidden=false}else{delete row.clip.dataset.clipId;row.clip.hidden=true}
         row.quotes.replaceChildren(...displayedEvidence.map(p=>{const q=document.createElement('p');q.textContent=`“${p.quote}” — signed transcript excerpt; this quote does not verify the claim`;return q}));row.edit.hidden=!canCorrect()||e.withdrawn||stale;row.remove.hidden=!canCorrect()||e.withdrawn;}
-      else if(item.type==='transcript'&&row.type==='transcript'){const result=updateTranscript(row,item.value,active);removedFocus=result.removedFocus||removedFocus;if(result.added&&items.at(-1)?.key===item.key)added=true}
+      else if(item.type==='transcript'&&row.type==='transcript'){const result=updateTranscript(row,item.value,active);removedFocus=result.removedFocus||removedFocus;if(result.added&&items.at(-1)?.key===item.key)added=true;
+        let hasCitation = false;
+        for (const entry of item.value.members) {
+          const element = row.members.get(entry.id)?.element;
+          if (!element) continue;
+          if (citedExcerpts.has(citationKey(entry))) {
+            hasCitation = true;
+            element.dataset.cited = 'true';
+            element.title = 'Cited by an Editor post';
+          } else if (element.dataset.cited) {
+            delete element.dataset.cited;
+            element.removeAttribute('title');
+          }
+        }
+        if (hasCitation) row.element.dataset.cited = 'true';
+        else delete row.element.dataset.cited;
+      }
       updateProgrammeLabel(item,row);
       if(mediaUsability&&!socialFeed){
         let usable=true;

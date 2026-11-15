@@ -181,3 +181,5 @@ Sizes are estimates, not measurements. Check first whether the sharer's saved pr
 
 - **15 Nov 2026, Phase 4 captions on current main.** The submitted word-membership check accepted a reversed pass and a claim supported only by an uncited sample. The integrated caption policy selects a complete cited utterance with limited, order-preserving editing. Both accepted and declined cases left the peer’s video playable in local Mac browser checks. See [ADR-059](../../decisions/059-editor-voice-clip-captions.md) for the policy, fallback and limits. The remaining three slices are separate.
 - **15 Nov 2026, share one Editor post (ADR-060 §1, patch 2).** The sharer's link carries `ai:<entry id>:<source key>`; a newcomer is admitted and taken to that card; a missing post leaves the room usable; the source line is added at export outside the editable caption. Newcomer check: `checks/editor-share-newcomer-browser.mjs`.
+
+- **15 Nov 2026, source words (ADR-060 §2, patch 3).** Only excerpts whose exact id and revision a standing Editor post cites are marked, by attribute and an edge line; nothing is dimmed or hidden.

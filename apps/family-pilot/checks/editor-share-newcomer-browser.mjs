@@ -22,6 +22,8 @@ try{
  await host.waitForFunction(()=>parseInt(document.querySelector('#chat-status').textContent,10)>=1,null,{timeout:60000});
  await host.evaluate(async words=>{await sameEndPilotTest.enableFixtureEditor();await sameEndPilotTest.publishFixtureTranscript(words,0,9000)},first);await hasPost(host,first);
  await host.evaluate(async words=>{await sameEndPilotTest.publishFixtureTranscript(words,45000,52000)},second);await hasPost(host,second);
+ const sourceWords=await host.evaluate(()=>[...document.querySelectorAll('#room-timeline > li[data-entry-type="transcript"]')].map(e=>({cited:e.dataset.cited,hidden:e.hidden,opacity:getComputedStyle(e.querySelector('.card-body')).opacity})));
+ log.sourceWords=sourceWords;assert(sourceWords.length>=2&&sourceWords.every(w=>w.cited==='true'&&!w.hidden&&w.opacity==='1'),'cited source words are marked, shown and not dimmed');log.checks.citedSourceWordsReadable=true;
  await step('sharer prepares share text for one post');
  const card=host.locator('#room-timeline > li[data-entry-type="commentary"]',{hasText:'Penalty given'});await card.locator('[data-action="share-editor"]').click();
  const dialog=host.locator('dialog.selected-share[open]');const draft=await dialog.locator('textarea').inputValue();assert.equal(draft,'Penalty given. '+first);
