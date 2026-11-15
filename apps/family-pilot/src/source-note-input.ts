@@ -14,6 +14,7 @@ export function sourceNoteError(value:string):string {
 }
 
 export function bindSourceNote(input:HTMLInputElement,status:HTMLElement) {
+  let acquired=false;
   function update() {
     const message=sourceNoteError(input.value);
     input.setCustomValidity?.(message);
@@ -24,6 +25,16 @@ export function bindSourceNote(input:HTMLInputElement,status:HTMLElement) {
   input.addEventListener('input',update);
   update();
   return {
+    sourceChanged(hasSource:boolean) {
+      if(hasSource){
+        acquired=true;
+      }else {
+        if(acquired)input.value='';
+        acquired=false;
+        input.disabled=false;
+        update();
+      }
+    },
     check() {
       if(update())return true;
       const details=input.closest('details');

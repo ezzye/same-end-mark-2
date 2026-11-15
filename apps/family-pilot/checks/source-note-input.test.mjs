@@ -5,6 +5,8 @@ import {build} from 'esbuild';
 
 const bundle=await build({entryPoints:['src/source-note-input.ts'],bundle:true,platform:'node',format:'esm',write:false});
 const {bindSourceNote,sourceNoteError}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
+const captureBundle=await build({entryPoints:['src/clip-context-moments.ts'],bundle:true,platform:'node',format:'esm',write:false});
+const {createClipContextMoments}=await import('data:text/javascript;base64,'+Buffer.from(captureBundle.outputFiles[0].contents).toString('base64'));
 
 function fixture() {
  const details={open:false};
@@ -66,13 +68,40 @@ test('each sharing action checks its note before starting',async()=>{
  assert.match(app,/\$\('publisher-start'\)\.onclick=\(\)=>\{if\(!publisherSourceNote\.check\(\)\)return;/);
 });
 
-test('capture stop and failed start do not erase the in-room source-note drafts',async()=>{
- const app=await readFile('src/app.ts','utf8');
- const hostCallback=app.match(/sourceChanged:source=>\{renditionController\.resetSource\(\);[^\n]+/)[0];
- const publisherCallback=app.match(/sourceChanged:source=>\{if\(extraCaptureSource\)[^\n]+/)[0];
- const hostStart=app.match(/function startRoomMoments\([^\n]+/)[0];
- const publisherStart=app.match(/\$\('publisher-start'\)\.onclick=[^\n]+/)[0];
- for(const line of [hostCallback,publisherCallback,hostStart,publisherStart]) {
-  assert.doesNotMatch(line,/source-note'\)\.value=''/);
+test('cancelled capture preserves its draft; ending an acquired capture clears the used note',async()=>{
+ for(const field of ['host','additional publisher']) {
+  const {input,control}=fixture();
+  const track={readyState:'live',addEventListener(){},removeEventListener(){},stop(){}};
+  const stream={getTracks:()=>[track],getAudioTracks:()=>[],getVideoTracks:()=>[track],addEventListener(){},removeEventListener(){},clone(){return this}};
+  let accept=false;
+  const capture=createClipContextMoments({
+   choose:()=>accept?Promise.resolve(stream):Promise.reject(Error('Picker cancelled')),
+   publisher:async()=>({stop:async()=>{}}),
+   publish:async()=>{},
+   capacity:()=>({used:0,count:0,busy:false}),
+   current:()=>true,
+   ready:()=>true,
+   sourceChanged:source=>control.sourceChanged(!!source),
+   changed:()=>{},
+   setTimer:()=>1,
+   clearTimer:()=>{}
+  });
+  input.value=`${field} draft`;
+  capture.start(input.value);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(input.value,`${field} draft`);
+
+  accept=true;
+  capture.start(input.value);
+  await new Promise(resolve=>setImmediate(resolve));
+  capture.stop();
+  assert.equal(input.value,'');
+  assert.equal(input.disabled,false);
+
+  input.value='A different source';
+  accept=false;
+  capture.start(input.value);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(input.value,'A different source');
  }
 });
