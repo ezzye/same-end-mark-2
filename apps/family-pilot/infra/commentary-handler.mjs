@@ -12,13 +12,8 @@ const exact=(v,keys)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v
 const key=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{43}$/.test(v);
 const roomKey=id=>typeof id==='string'&&/^([0-9]|[12][0-9]|3[0-4])-[A-Za-z0-9_-]{22}$/.test(id)?'ROOM#'+id.split('-')[0]:undefined;
 const matches=(token,digest)=>typeof digest==='string'&&/^[a-f0-9]{64}$/.test(digest)&&timingSafeEqual(Buffer.from(hash(token),'hex'),Buffer.from(digest,'hex'));
-// The daily counters apply across rooms. Each reservation counts, including failed provider calls.
-export const AI_DAY_CEILING=100_000;
-const limits={intervalMs:30000,roomRequests:240,sourceRequestsWithPublishers:80,dayRequests:AI_DAY_CEILING};
-export const COMMENTARY_LIMITS=Object.freeze(limits);
 /** Separate text-only endpoint: room control and programme media never await it. */
-export function makeCommentaryHandler({store,generate,origin,additionalFrontendOrigins=[],now=Date.now,roomKeyForId=roomKey,reportError=()=>{},publicDayRequests=AI_DAY_CEILING}={}){
- if(!Number.isSafeInteger(publicDayRequests)||publicDayRequests<0||publicDayRequests>AI_DAY_CEILING)throw Error('Invalid public AI limit');
+export function makeCommentaryHandler({store,generate,origin,additionalFrontendOrigins=[],now=Date.now,roomKeyForId=roomKey,reportError=()=>{}}={}){
  if(!store||typeof origin!=='string'||!/^https?:\/\//.test(origin)||new URL(origin).origin!==origin)throw Error('Invalid commentary configuration');
  const allowedOrigins=parseFrontendOrigins(additionalFrontendOrigins);
  return async event=>{
@@ -52,39 +47,26 @@ export function makeCommentaryHandler({store,generate,origin,additionalFrontendO
    };
    if(!authorised(room,t))return reply(403,{code:'COMMENTARY_HOST'},true);
    if(typeof generate!=='function')return reply(503,{code:'COMMENTARY_UNAVAILABLE'},true);
-   // These counters authenticate source-signed input, not its freshness, truth,
-   // acceptance by another peer, or the accuracy of the recognizer.
-   const day=new Date(t).toISOString().slice(0,10),quotaKey='AI_ROOM#'+body.roomId,globalKey='AI_DAY#'+day,requestKey='AI_REQ#'+body.roomId+'#'+hash(body.requestId);
+   // Claim this request ID against the authorised room revision before calling
+   // the provider. Different IDs have no shared counter or timing dependency.
+   const roomStateKey=roomKeyForId(body.roomId);
+   const requestKey='AI_REQ#'+body.roomId+'#'+hash(body.requestId);
    let reserved=false;
+   let authorization=item;
    for(let attempt=0;attempt<8;attempt++){
-    const authorization=await store.get(roomKeyForId(body.roomId)),authorized=authorization?.data;
+    const authorized=authorization?.data;
     if(!authorised(authorized,now()))return reply(403,{code:'COMMENTARY_HOST'},true);
     if(authorized.creationClass!==undefined&&authorized.creationClass!=='public')return reply(503,{code:'COMMENTARY_UNAVAILABLE'},true);
-    const publicKey='AI_PUBLIC_DAY#'+day,isPublic=authorized.creationClass==='public';
-    const sourceQuotaKey='AI_SOURCE#'+body.roomId+'#'+hash(body.sourceKey);
-    const [seen,q,g,p,sq]=await Promise.all([store.get(requestKey),store.get(quotaKey),store.get(globalKey),isPublic?store.get(publicKey):null,store.get(sourceQuotaKey)]);
-    if(seen)return reply(409,{code:'COMMENTARY_DUPLICATE'},true);
-    const qt=q?.data||{count:0,lastAt:undefined},gt=g?.data||{count:0},pt=p?.data||{count:0},st=sq?.data||{count:0};
-    if(qt.lastSource!==undefined&&!/^[a-f0-9]{64}$/.test(qt.lastSource)||!Number.isSafeInteger(qt.count)||qt.count<0||!Number.isSafeInteger(gt.count)||gt.count<0||!Number.isSafeInteger(pt.count)||pt.count<0||!Number.isSafeInteger(st.count)||st.count<0||qt.lastAt!==undefined&&!Number.isSafeInteger(qt.lastAt))return reply(503,{code:'COMMENTARY_UNAVAILABLE'},true);
-    if(isPublic&&pt.count>=publicDayRequests)return reply(429,{code:'COMMENTARY_PUBLIC_LIMIT'},true);
-    const hasPublishers=Object.values(authorized.publisherRegistry?.records||{}).some(r=>r.action==='grant'&&r.expiresAtMs>now());
-    if(qt.count>=limits.roomRequests||st.count>=(hasPublishers?limits.sourceRequestsWithPublishers:limits.roomRequests)||gt.count>=limits.dayRequests)return reply(429,{code:'COMMENTARY_LIMIT'},true);
-    // Reserve one ordinary interval for another currently connected source.
-    // A silent or departed source cannot hold the slot beyond the grace period.
-    const activeSources=new Set();
-    if(Object.values(authorized.members||{}).some(m=>m.role==='host'&&m.ready))activeSources.add(hash(authorized.sourceKey));
-    for(const record of Object.values(authorized.publisherRegistry?.records||{})){
-     if(Object.values(authorized.members||{}).some(m=>m.role==='viewer'&&m.ready&&m.sessionHash===record?.member)&&publisherMayPublish(record,{roomId:authorized.roomId,ownerKey:authorized.sourceKey,roomExpiresAtMs:authorized.expiresAtMs,member:record.member,sourceKey:record.sourceKey,generation:record.generation,peerMember:record.member,now:t}))activeSources.add(hash(record.sourceKey));
-    }
-    const sourceHash=hash(body.sourceKey),otherActive=[...activeSources].some(source=>source!==sourceHash);
-    const spacing=qt.lastSource===sourceHash&&otherActive?limits.intervalMs*2:limits.intervalMs;
-    if(qt.lastAt!==undefined&&t-qt.lastAt<spacing)return reply(429,{code:'COMMENTARY_LIMIT',retryAfterMs:Math.min(60000,Math.max(1,spacing-(t-qt.lastAt)))},true);
-    const ops=[{key:roomKeyForId(body.roomId),expected:authorization.version,check:true},{key:quotaKey,expected:q?.version,data:{count:qt.count+1,lastAt:t,lastSource:sourceHash},expiresAtMs:room.expiresAtMs},{key:sourceQuotaKey,expected:sq?.version,data:{count:st.count+1},expiresAtMs:room.expiresAtMs},{key:globalKey,expected:g?.version,data:{count:gt.count+1},expiresAtMs:Date.parse(day+'T00:00:00Z')+3*86400000},{key:requestKey,expected:undefined,data:{reservedAt:t},expiresAtMs:room.expiresAtMs}];
-    if(isPublic)ops.push({key:publicKey,expected:p?.version,data:{count:pt.count+1},expiresAtMs:Date.parse(day+'T00:00:00Z')+3*86400000});
-    if(await store.transact(ops)){reserved=true;break}
+    if(await store.get(requestKey))return reply(409,{code:'COMMENTARY_DUPLICATE'},true);
+    reserved=await store.transact([
+     {key:roomStateKey,expected:authorization.version,check:true},
+     {key:requestKey,expected:undefined,data:{reservedAt:t},expiresAtMs:authorized.expiresAtMs}
+    ]);
+    if(reserved)break;
+    authorization=await store.get(roomStateKey);
    }
    if(!reserved)return reply(503,{code:'COMMENTARY_UNAVAILABLE'},true);
-   // Reservation precedes billing. Failed or uncertain provider calls consume it;
+   // Reservation precedes billing. Failed or uncertain provider calls retain the claim;
    // duplicates never replay a call, and no transcript/output is persisted.
    const beforeProvider=(await store.get(roomKeyForId(body.roomId)))?.data;
    if(!authorised(beforeProvider,now()))return reply(409,{code:'COMMENTARY_STALE'},true);

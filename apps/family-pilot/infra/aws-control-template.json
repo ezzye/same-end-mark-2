@@ -70,13 +70,6 @@
       "AllowedPattern": "[A-Za-z0-9_-]*",
       "Description": "Independent secret for short-lived hashed network identity; required when public creation is enabled."
     },
-    "PublicAiDayLimit": {
-      "Type": "Number",
-      "Default": 100000,
-      "MinValue": 0,
-      "MaxValue": 100000,
-      "Description": "Maximum AI requests reserved across publicly created rooms per UTC day."
-    },
     "AudioDeliveryPolicyJson": {
       "Type": "String",
       "Default": "",
@@ -499,7 +492,7 @@
                   "Condition": {
                     "ForAllValues:StringLike": {
                       "dynamodb:LeadingKeys": [
-                        "AI_*"
+                        "AI_REQ#*"
                       ]
                     }
                   }
@@ -545,7 +538,6 @@
         "Handler": "ai-commentary.handler",
         "MemorySize": 256,
         "Timeout": 20,
-        "ReservedConcurrentExecutions": 2,
         "Code": {
           "S3Bucket": {
             "Ref": "ArtifactBucket"
@@ -567,9 +559,6 @@
             },
             "ADDITIONAL_FRONTEND_ORIGINS": {
               "Ref": "AdditionalFrontendOrigins"
-            },
-            "PUBLIC_AI_DAY_LIMIT": {
-              "Ref": "PublicAiDayLimit"
             }
           }
         }

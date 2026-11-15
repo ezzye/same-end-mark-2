@@ -43,7 +43,8 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
  const admission=makePublicAdmission({store,enabled:publicCreation,secret:publicIdentitySecret});
  const allowedOrigins=parseFrontendOrigins(additionalFrontendOrigins);
  const secretHash=hash(secret);
- const ai=commentary&&typeof commentary.url==='string'&&/^https:\/\/[a-z0-9]+\.lambda-url\.eu-west-1\.on\.aws\/$/.test(commentary.url)?{available:commentary.available===true,url:commentary.url,intervalMs:30000,maxRequests:240,editor:1}:undefined;
+ // Older cached pages require these historical wire values to recognise the coordinator.
+ const ai=commentary&&typeof commentary.url==='string'&&/^https:\/\/[a-z0-9]+\.lambda-url\.eu-west-1\.on\.aws\/$/.test(commentary.url)?{available:commentary.available===true,url:commentary.url,requestPolicy:'unmetered',intervalMs:30000,maxRequests:240,editor:1}:undefined;
  const security=ai?{...headers,'Content-Security-Policy':headers['Content-Security-Policy'].replace("connect-src 'self' wss:","connect-src 'self' wss: "+new URL(ai.url).origin)}:headers;
  const answerBase=(status,body,extra={})=>({...response(status,body,extra),headers:{...security,...extra}});
  async function getRoom(id){const key=keyForRoom(id);if(!key)return null;const item=await store.get(key);return item?.data?.roomId===id?item:null;}

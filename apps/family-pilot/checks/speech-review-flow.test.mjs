@@ -8,7 +8,7 @@ const fixture=JSON.parse(await readFile('checks/fixtures/speech-review-observed.
 test('observed complete result is signed unchanged but held from automatic commentary',async()=>{
  const source=await createSourceIdentity(),sent=[],requests=[];const room=createTranscriptRoom(()=>{});const current=()=>true;
  const commentary=createCommentaryController();room.attach({roomId:'room',sourceKey:source.publicKey,privateKey:source.privateKey,current,peers:()=>['peer'],send:(_id,raw)=>{sent.push(raw);return true},changed:()=>commentary.observe()});
- commentary.attach({roomId:'room',sourceKey:source.publicKey,token:'local',config:{available:true,url:'',intervalMs:1,maxRequests:2},current,active:current,transcripts:()=>room.list(),status:()=>{},publish:async()=>{},request:async body=>{requests.push(body);return {requestId:body.requestId,result:{text:'',evidence:[],model:'deepseek-flash'}}}});commentary.enable(true);
+ commentary.attach({roomId:'room',sourceKey:source.publicKey,token:'local',config:{available:true,url:'',editorialBatchMs:1,maxRequests:2},current,active:current,transcripts:()=>room.list(),status:()=>{},publish:async()=>{},request:async body=>{requests.push(body);return {requestId:body.requestId,result:{text:'',evidence:[],model:'deepseek-flash'}}}});commentary.enable(true);
  const publisher=createLiveTranscriptPublisher();publisher.start({current,publish:room.publish,status:()=>{}});
  const evidence={concern:'repetitive-speech'};for(const s of fixture.segments)publisher.enqueue(s,evidence);
  await new Promise(r=>setTimeout(r,100));publisher.stop();commentary.detach();

@@ -235,7 +235,7 @@ async function desk(responder,profile='football'){
  const f=await room(),bodies=[],statuses=[],original=globalThis.fetch;
  globalThis.fetch=async(_url,init)=>{const body=JSON.parse(init.body);bodies.push(body);return new Response(JSON.stringify({requestId:body.requestId,result:responder(body,bodies.length)}),{status:200})};
  const c=createCommentaryController();
- c.attach({roomId:'room',sourceKey:f.source.publicKey,token:'t',config:{available:true,url:'https://owned.example/',intervalMs:0,maxRequests:20},current:()=>true,active:()=>true,transcripts:()=>f.transcripts.list(),publish:(result,snapshot,current)=>f.host.publish(result,snapshot,current),status:s=>statuses.push(s),
+ c.attach({roomId:'room',sourceKey:f.source.publicKey,token:'t',config:{available:true,url:'https://owned.example/',editorialBatchMs:0,maxRequests:20},current:()=>true,active:()=>true,transcripts:()=>f.transcripts.list(),publish:(result,snapshot,current)=>f.host.publish(result,snapshot,current),status:s=>statuses.push(s),
   editor:{story:()=>editorStory(f.host.list(),f.host.proofState),brief:()=>'Cup tie, archive',profile:()=>profile,revise:(id,post,snapshot,current)=>f.host.revise(id,post,snapshot,current)}});
  c.enable(true);
  const until=async condition=>{for(let i=0;i<400&&!condition();i++)await new Promise(r=>setTimeout(r,5));assert.ok(condition(),'timed out')};
@@ -268,7 +268,7 @@ test('the desk keeps a notebook from the notes, forgets what a corrected excerpt
  }finally{d.close()}
  const f=await room(),bodies=[],original=globalThis.fetch;globalThis.fetch=async(_u,init)=>{const body=JSON.parse(init.body);bodies.push(body);const t=body.transcripts.at(-1);return new Response(JSON.stringify({requestId:body.requestId,result:{text:'A pass.',model:'deepseek-flash',evidence:[{id:t.id,revision:0,quote:t.text}]}}),{status:200})};
  const c=createCommentaryController();
- try{c.attach({roomId:'room',sourceKey:f.source.publicKey,token:'t',config:{available:true,url:'https://owned.example/',intervalMs:0,maxRequests:5},current:()=>true,active:()=>true,transcripts:()=>f.transcripts.list(),publish:(r,s,cur)=>f.host.publish(r,s,cur),status:()=>{}});c.enable(true);
+ try{c.attach({roomId:'room',sourceKey:f.source.publicKey,token:'t',config:{available:true,url:'https://owned.example/',editorialBatchMs:0,maxRequests:5},current:()=>true,active:()=>true,transcripts:()=>f.transcripts.list(),publish:(r,s,cur)=>f.host.publish(r,s,cur),status:()=>{}});c.enable(true);
   for(let i=0;i<8;i++)await f.transcripts.publish('Play number '+i+' carries on.',2000+i*9000,7000+i*9000);c.observe();for(let i=0;i<400&&!f.host.list().length;i++)await new Promise(r=>setTimeout(r,5));
   assert.ok(!('purpose' in bodies[0])&&!('context' in bodies[0]));assert.ok(bodies[0].transcripts.length<=6&&bodies[0].transcripts.at(-1).endMs-bodies[0].transcripts[0].startMs<=25000);assert.equal(f.host.list()[0].version,'semk2-commentary/1');
  }finally{c.detach();globalThis.fetch=original}

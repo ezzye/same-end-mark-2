@@ -91,13 +91,12 @@ if additional is not None:
 elif 'AdditionalFrontendOrigins' in previous: params.append({'ParameterKey':'AdditionalFrontendOrigins','UsePreviousValue':True})
 # Preserve launch settings unless explicitly supplied. The identity secret is
 # read into the mode-600 CloudFormation parameter file, never an argument.
-for name,env in [('PublicCreationEnabled','PUBLIC_CREATION_ENABLED'),('PublicAiDayLimit','PUBLIC_AI_DAY_LIMIT')]:
- value=os.environ.get(env)
- if value is not None:
-  if name=='PublicCreationEnabled': assert value in ('true','false'), 'Invalid public creation setting'
-  else: assert value.isdigit() and 0<=int(value)<=100000, 'Invalid public AI limit'
-  params.append({'ParameterKey':name,'ParameterValue':value})
- elif name in previous: params.append({'ParameterKey':name,'UsePreviousValue':True})
+public_creation=os.environ.get('PUBLIC_CREATION_ENABLED')
+if public_creation is not None:
+ assert public_creation in ('true','false'), 'Invalid public creation setting'
+ params.append({'ParameterKey':'PublicCreationEnabled','ParameterValue':public_creation})
+elif 'PublicCreationEnabled' in previous:
+ params.append({'ParameterKey':'PublicCreationEnabled','UsePreviousValue':True})
 identity_file=os.environ.get('PUBLIC_IDENTITY_SECRET_FILE')
 if identity_file:
  identity=open(identity_file).read().strip()
