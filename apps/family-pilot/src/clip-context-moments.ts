@@ -50,6 +50,13 @@ function hintFor(text:string):Hint|undefined {
 function end(o:MediaInput){return o.mediaStartMs+o.durationMs}
 function release(stream:MediaStream){for(const track of stream.getTracks())track.stop()}
 
+/** The capture and its settings use the same one-line source-note limit. */
+export function validateSourceNote(note:string){
+  const trimmed=note.trim();
+  if(trimmed.length>71 || /[\r\n]/.test(trimmed))throw Error('Source note must be 71 characters or fewer on one line.');
+  return trimmed;
+}
+
 /** Encode a sharer note in the existing signed caption without changing the wire schema. */
 export function sourceNoteCaption(note:string, automaticCaption:string){
   if(!note)return automaticCaption;
@@ -335,8 +342,7 @@ export function createClipContextMoments(deps:Dependencies) {
     }finally{closing--}
   }
   function start(sourceNote=''){
-    sourceNote=sourceNote.trim();
-    if(sourceNote.length>71 || /[\r\n]/.test(sourceNote))throw Error('Source note must be 71 characters or fewer on one line.');
+    sourceNote=validateSourceNote(sourceNote);
     for(let i=retiredFallbacks.length-1;i>=0;i--){const stats=retiredFallbacks[i].stats();if(!stats.picker&&!stats.publisherPending&&!stats.publishing)retiredFallbacks.splice(i,1)}
     if(run||picker||closing||exporting||publishing||retiredFallbacks.length)return;
     recentlySelected.length=0;
