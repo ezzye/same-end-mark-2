@@ -89,3 +89,4 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [060 — Sharing, source words and Save data around Editor posts](060-editor-posts-in-the-room.md): patches, not released. One section per patch.
 - [061 — Bounding the capture origin by observation](061-capture-origin-bounds.md): patch, not released, not run on a real capture. Capture provenance and the first encoded packet conservatively bound media origin; slow or unknown capture falls back.
 - [062 — On-screen text: an optional trial on the sharer's laptop](062-on-screen-text-trial.md): patch, not released, off by default. Scoreboard and clock read locally; shown to the sharer as an unconfirmed screen reading.
+- [063 — Listed rooms can be joined from the homepage](063-listed-rooms-open-directly.md): proposed; explicit listing consent, separate revocable listing admission, and an approval path when shared links are off.

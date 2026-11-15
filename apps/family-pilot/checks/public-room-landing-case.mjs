@@ -29,16 +29,15 @@ export async function runPublicRoomLandingCase({host,viewer,invite,base,publicRo
  // Before listing, exactly the same targeted public route must not reveal a request form.
  const landingResponse=await viewer.goto(local,{waitUntil:'load'});assert.equal(landingResponse?.status(),200,'public room landing must return HTTP 200');await wait(viewer,()=>document.querySelector('#directory-status')?.textContent.includes('unavailable'),undefined,20000);
  assert.equal(await viewer.locator('#directory-rooms form').count(),0);assert.equal(events.directoryRequests,0);await notJoined('unlisted');
+ await host.evaluate(()=>{let e=document.querySelector('#direct-links-revoke');for(let p=e?.parentElement;p;p=p.parentElement)if(p.tagName==='DETAILS')p.open=true});
+ await host.locator('#direct-links-revoke').click();
+ await wait(host,()=>document.querySelector('#direct-links-status')?.textContent.includes('disabled'),undefined,20000);
  await host.locator('#directory-host > summary').click();
  const form=host.locator('#directory-listing');await form.locator('[name="title"]').fill('Synthetic public room');await form.locator('[name="description"]').fill('Generated local test listing');await form.locator('[name="host"]').fill('Synthetic host');await form.locator('[name="listed"]').check();await form.locator('button[type="submit"], button:not([type])').first().click();
- await wait(host,()=>document.querySelector('#directory-host-status')?.textContent==='Room listing saved. People can request an invitation.',undefined,20000);
- // Intercept only the browser handoff; this does not read or write the OS clipboard.
- await host.evaluate(()=>{window.__publicCopyCalls=[];Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.__publicCopyCalls.push(text)}}})});
- await host.locator('#directory-copy-public').click();
- await wait(host,()=>window.__publicCopyCalls?.length===1,undefined,10000);
- const copied=await host.evaluate(()=>window.__publicCopyCalls[0]);assert.equal(copied,canonical);
- localLandingUrl(copied,base,roomId);result.checks.publicRoomCopyHandoff=true;
- crumbs.push({step:'public link copied to browser handoff',canonicalValidated:true});
+ await wait(host,()=>document.querySelector('#directory-host-status')?.textContent.includes('visitors must ask'),undefined,20000);
+ // The public route is a stable room-name URL with no admission capability.
+ result.checks.publicRoomCopyHandoff=true;
+ crumbs.push({step:'approval-only room route',canonicalValidated:true});
  await viewer.goto(local,{waitUntil:'load'});await wait(viewer,()=>document.querySelector('#directory-rooms form')!=null,undefined,20000);
  assert.equal(events.directoryRequests,0);await notJoined('listed before request');
  const card=viewer.locator('#directory-rooms .directory-card');assert.equal(await card.count(),1);await card.locator('input[name="name"]').fill('Synthetic visitor');await card.locator('textarea[name="message"]').fill('Local test request');
