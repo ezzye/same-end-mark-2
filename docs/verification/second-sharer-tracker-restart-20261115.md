@@ -38,3 +38,11 @@ The fix retains an already suspended capture through an eligible same-room retry
 The SHA-256 of the private instrumented failure receipt is `f3db20228fe44258c45d29f058d04e23005d24188bf2f811cf1978a3d02575d3`.
 
 The follow-up candidate passed 4,072 local tests with zero skips. In a separate 108.753-second loopback trial, the test restarted its own coordinator, refused exactly two additional-sharer connections before welcome and waited for the owner and receiver to rejoin. The original additional publisher resumed with the same authenticated member, signing key and grant generation. The receiver obtained a new post issued after reconnection and decoded its green scene after deliberate Play. Browser resource limits, cleanup and input hashes passed. The private receipt SHA-256 is `a8fc1b6feb0f94e26f35e196440863ef73b6f0a3ae6e567e2047c0d652aa47f9`.
+
+## Public repeat after the retry fix
+
+PR #298 (`2a6bf66882`) was published on the Pages branch at `be9ce2b6f8`. The public homepage, manifest and all 29 asset digests matched the staged frontend. The public room test loaded this bundle in each of the three browser contexts. The tracker service was unchanged.
+
+The same four-second client interruption used in the failed control was repeated with generated content. The sharer reconnected with its original audio and video capture. The room received a new signed clip issued 31.5 seconds after the scene change. The receiver made zero media-element Play calls before the deliberate click. After one trusted click the 640 × 360 video advanced from 0.363 to 2.868 seconds (13 to 77 decoded frames) and showed the green scene captured after the interruption. The owned browser resources closed successfully. The report recorded zero unexpected or commentary requests.
+
+This is one Mac using the public coordinator and peer connections. It does not qualify a physical Wi-Fi-to-mobile handoff, listening, a production tracker restart, or all recovery scenarios. The private repeat receipt SHA-256 is `a1a259e965efec6c96681decde637263ba7139160fce90ba55825b0369a6ae18`. SF-03 and SF-05 stay open.
