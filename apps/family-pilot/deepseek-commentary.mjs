@@ -99,6 +99,7 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
         if (!segment || !segment.text.includes(item.quote)) throw fail('COMMENTARY_RESPONSE','UNMATCHED_QUOTE');
         return { id: segment.id, revision: segment.revision, quote: item.quote, sourceText: segment.text };
       });
+      let resultText = output.text;
       // In a fresh correction window require a complete correction-bearing
       // sentence in one signed source, with no later apparent qualification.
       // Older correction context must not block a later independent fresh update.
@@ -112,6 +113,16 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
         // samples therefore cannot safely establish which one supersedes another.
         const otherClipCorrection = purpose === 'clip-caption' && transcripts.some(segment => segment !== source && correctionCue.test(segment.text));
         if (!source || (freshEntries && !freshEntries.has(source)) || !candidate.quote.includes(output.text) || !correctionSentence(source.text, output.text) || laterMayQualify || otherClipCorrection) throw fail('COMMENTARY_POLICY');
+        // A standalone heading can provide a neutral label only with explicit
+        // adjacent signed source/timing and a fresh contrast-bearing sentence.
+        const heading = transcripts[transcripts.indexOf(source) - 1];
+        const contrast = /\b(?:not|rather than|instead of|wasn['’]t|isn['’]t)\b/iu.test(output.text);
+        const gap = heading && source.startMs - heading.endMs;
+        if (purpose === 'commentary' && freshEntries?.has(source) && contrast && source.text.trimStart().startsWith(output.text) && heading && typeof source.sourceKey === 'string' && source.sourceKey === heading.sourceKey && /^(?:correction\b|to correct the record\b)/iu.test(heading.text) && headingOnly.test(heading.text) && Number.isSafeInteger(heading.startMs) && Number.isSafeInteger(heading.endMs) && Number.isSafeInteger(source.startMs) && Number.isSafeInteger(source.endMs) && heading.startMs < heading.endMs && source.startMs < source.endMs && gap >= 0 && gap <= 10000 && heading.text.length <= 120 && bytes(heading.text) <= 160) {
+          resultText = `Transcript correction: ${output.text}`;
+          if (resultText.length > 400 || bytes(resultText) > 640) throw fail('COMMENTARY_POLICY');
+          verifiedEvidence.push({id:heading.id,revision:heading.revision,quote:heading.text,sourceText:heading.text});
+        }
       }
       // Models sometimes cite two exact passages from the same signed source.
       // Validate both first, then retain all declared support within the wire caps.
@@ -130,13 +141,13 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
       }
       // Decline the whole summary, retaining the original signed transcript.
       // Do not silently strip a clause or retry an editorial policy decision.
-      if (containsNumericalScore(output.text)) throw fail('COMMENTARY_POLICY');
+      if (containsNumericalScore(resultText)) throw fail('COMMENTARY_POLICY');
       const usage = {};
       for (const [source, target] of [['prompt_tokens', 'promptTokens'], ['completion_tokens', 'completionTokens'], ['prompt_cache_hit_tokens', 'cachedTokens']]) {
         const value = envelope.usage?.[source];
         if (Number.isSafeInteger(value) && value >= 0) usage[target] = value;
       }
-      const result = { text: output.text, evidence, model: 'deepseek-flash', usage };
+      const result = { text: resultText, evidence, model: 'deepseek-flash', usage };
       if (bytes(JSON.stringify(result)) > 8192) throw fail('COMMENTARY_RESPONSE');
       return result;
     };

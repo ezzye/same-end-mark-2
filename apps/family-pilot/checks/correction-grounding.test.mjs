@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createDeepseekCommentary} from '../deepseek-commentary.mjs';
+import {validateCommentaryResult} from '../commentary-contract.mjs';
 const response = content => new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(content)}}]}));
 const run = (output, transcripts, purpose='commentary', freshRefs) => createDeepseekCommentary({apiKey:'test',fetchImpl:async()=>response(output)})({transcripts,purpose,...(freshRefs?{freshRefs}:{})});
 const s=(id,text)=>({id,revision:0,text});
@@ -45,4 +46,18 @@ test('later corrections, qualifications and incomplete tails prevent selecting a
  const sources=[s('first','It was a pass, not a shot.'),s('second','Actually, it was a shot.')];
  const first={text:sources[0].text,evidence:[{ref:'1',quote:sources[0].text}]};
  for(const purpose of ['commentary','clip-caption']) await assert.rejects(run(first,sources,purpose),{code:'COMMENTARY_POLICY'});
+});
+test('formatting replay of earlier actual provider result with synthetic source identity and timing',async()=>{
+ const input=[{...s('heading','Correction to the earlier description.'),sourceKey:'same',startMs:110257,endMs:117257},{...s('statement','It was a pass, not a shot. Joe played the ball tomorrow.'),sourceKey:'same',startMs:120257,endMs:124257}];
+ const candidate={text:'It was a pass, not a shot.',evidence:[{ref:'2',quote:input[1].text}]};
+ const result=await run(candidate,input,'commentary',[2]);
+ assert.equal(result.text,'Transcript correction: It was a pass, not a shot.');
+ assert.deepEqual(result.evidence,[{id:'statement',revision:0,quote:input[1].text},{id:'heading',revision:0,quote:input[0].text}]);
+ assert.doesNotThrow(()=>validateCommentaryResult({text:result.text,evidence:result.evidence,model:result.model},input));
+ assert.equal((await run(candidate,input)).text,candidate.text);
+ for(const changed of [
+  [{...input[0],endMs:100000},input[1]],
+  [{...input[0],sourceKey:'other'},input[1]],
+  [{...input[0],text:'An unrelated heading.'},input[1]],
+ ]) assert.equal((await run(candidate,changed,'commentary',[2])).text,candidate.text);
 });
