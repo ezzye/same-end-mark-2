@@ -58,3 +58,24 @@ The original request ended after about 30 seconds at 2,555,904 bytes. The app re
 The candidate delivered all 4,194,304 bytes over 48.090 seconds on the first request and prepared the verified model. The viewer received the source-signed recognition “Green United are attacking, a pass into the box.” It belonged to the played clip and the 5.024–15.024 second sample. Before the user's Play action the receiver recorded no automatic play. The separate audio matched the signed digest, played following one trusted click and decoded to a non-silent signal. Chromium reported a request abort just after the server sent the final bytes. The observed model verification and subsequent recognition establish that the transfer was usable. The trial does not establish a clean browser network completion event, a faster recognition engine, physical speaker sound or DeepSeek output.
 
 The focused regressions exercise steady transfers, positive-byte progress, empty chunks, the final end-of-stream wait, incomplete, oversized or altered data, stalled verification and cancellation. The ten-minute limit applies per network preparation attempt. Existing retries can extend elapsed time across attempts. The room can continue sharing posts while the model is unavailable.
+
+### Production playback and editorial review
+
+[PR 288](https://github.com/ezzye/same-end-mark-2/pull/288) merged at `6dca436b`. The full suite passed 4,027 checks. The public frontend `app-ff5e00d7803e1a00.js` was published at hosting commit `f50d5736`. All 29 public manifest assets matched their expected bytes, hashes and response types. The coordinator required no change.
+
+In a new unlisted production room, a Mac shared generated moving video and speech. An ordinary viewer joined using the private invitation, received the verified clip and source-bound speech and played it with a trusted tap. The 640 × 360 video advanced from frame 14 to 76 over 2.5 seconds. Both participants loaded the released client. This short, normal-speed test used separate browser contexts on the same Mac. The test blocked a provider-bound request before it was sent. This test qualifies neither DeepSeek nor a second network.
+
+The public card's two adjacent signed samples covered 5.022–15.022 and 15.022–25.022 seconds within the same clip. The Editor read the card and compared its wording with the generated source script. The first sample conveyed the attack, pass and save. The second turned “Goal for Green United” into “Gulfo Green United” and “now lead Blue City” into “now let Blue City”. Its visible warning was appropriate, but the Editor rejected the wording as a reliable goal update. Human listening and viewing of moving video were unassessed. A separate local capture took a single snapshot of the signed proofs and displayed text: two verified, adjacent samples accounted for a complete final-whistle post, but recognition heard “two goals to win” instead of “two goals to one”. That local observation is about a different clip. It cannot retrospectively identify the origin of every word in the earlier slow-download screenshot.
+
+The next transcription-quality gate requires improved wording on held-out audio, especially team names, decisive actions and scores. A model's signature can establish whose bytes and words were received. Score correctness still requires separate evidence. Full-match resilience and physical-device qualification remain open.
+
+### Comparing two local English models
+
+We used the shipped JavaScript and WebAssembly recogniser on the same Mac with two sets of English weights. Ten fixed ten-second windows contained six football scenes and four retrospective passages from one generated voice. Each model received the same 16 kHz mono PCM, with English greedy decoding and no prompt. The reference contained 157 words. Both sets of windows contained the complete spoken passages. Each model ran in a fresh Node process. These were offline fixture measurements.
+
+| Model | Model bytes | Word edits | Median inference per ten seconds | Independent text review |
+| --- | ---: | ---: | ---: | --- |
+| Shipped tiny.en q5_1 | 32,166,155 | 4 | 4.34 s | 8 pass, 1 borderline, 1 fail |
+| [base.en q5_1](https://huggingface.co/ggerganov/whisper.cpp/blob/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.en-q5_1.bin) | 59,721,011 | 6 | 10.50 s | 8 pass, 2 fail |
+
+Both produced “Gulfo” for the goal announcement. The larger model lost the header in another scene. Both conveyed the retrospective passages and the final winner and score correctly. Moving the start of the goal sample by two seconds also failed to recover the goal wording with the shipped recogniser. The independent Editor compared text with the fixtures. No listener assessment or accuracy estimate for real matches or phone-side inference is available. We kept the shipped weights. A useful next comparison would include held-out speakers, crowd noise and decisive actions.
