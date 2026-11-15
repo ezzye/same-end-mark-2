@@ -450,14 +450,18 @@ window.__socialDiskProof=async parent=>{
  await source.click('button');await wait(source,()=>window.sound?.state==='running');
  await host.evaluate(()=>{for(const id of ['clip-still-opt-in','clip-audio-opt-in']){const e=document.getElementById(id);e.checked=true;e.dispatchEvent(new Event('change',{bubbles:true}))}});
  await host.evaluate(()=>{for(const id of ['transcript-opt-in','commentary-opt-in','clip-caption-opt-in']){const e=document.getElementById(id);e.checked=false;e.dispatchEvent(new Event('change',{bubbles:true}))}});
- const known=await viewer.evaluate(()=>window.__socialWire.cards.filter(c=>c.type==='clip-card').map(c=>c.clipId));
+ // Restored cards can already be on screen before their peer announcements
+ // arrive on this new page. Do not mistake a delayed old announcement for a
+ // newly captured post.
+ const known=await viewer.evaluate(ids=>[...new Set([...ids,...window.__socialWire.cards.filter(c=>c.type==='clip-card').map(c=>c.clipId),...[...document.querySelectorAll('li[data-entry-type=clip]')].map(e=>e.dataset.clipId).filter(Boolean)])],[textCard.clipId,imageCard.clipId,audioCard.clipId,switchCard.clipId,videoCard.clipId]);
  await host.bringToFront();let captured;
  await passiveCheckpoint(viewer,'automatic captured post arrival',async()=>{await host.click('#moments-start');await wait(host,()=>window.__socialCapture?.audio>0&&window.__socialCapture?.video>0,undefined,30000);await wait(viewer,known=>window.__socialWire.cards.some(c=>c.type==='clip-card'&&!known.includes(c.clipId)),known,85000);captured=await viewer.evaluate(known=>window.__socialWire.cards.find(c=>c.type==='clip-card'&&!known.includes(c.clipId)),known);await wait(viewer,card=>[...document.querySelectorAll('li[data-entry-type=clip]')].some(e=>e.dataset.clipId===card.clipId&&e.textContent.includes(card.caption)),{clipId:captured.clipId,caption:captured.caption},30000)},800);
  await viewer.evaluate(card=>window.__socialValidateCards(card,null,null),captured);
  await passiveCheckpoint(viewer,'automatically prepare captured video',async()=>{await wait(viewer,id=>[...document.querySelectorAll('li[data-entry-type=clip]')].some(e=>e.dataset.clipId===id&&e.dataset.postFormat==='video'),captured.clipId,85000)},800);
- const autoManifest=await viewer.evaluate(card=>window.__socialDiskProof(card),captured),autoRequests=await viewer.evaluate(()=>window.__socialWire.requests);
- assert(autoManifest.valid&&autoRequests.some(r=>r.op==='OPEN'&&r.hash===captured.manifest.infoHash)&&autoManifest.hashes.every(h=>autoRequests.some(r=>r.op==='OPEN'&&r.hash===h)),'automatic capture media must be verified and fetched from the peer');
- result.evidence.automaticCapture={source:'owned generated canvas and 440 Hz tab; no real football',capture:await host.evaluate(()=>window.__socialCapture),parent:privateReceipt(captured),manifest:autoManifest,asr:'disabled',ai:'disabled'};
+ const autoManifest=await viewer.evaluate(card=>window.__socialDiskProof(card),captured),autoWire=await viewer.evaluate(()=>({requests:window.__socialWire.requests,overflow:window.__socialWire.overflow}));
+ const autoPeer={manifestOpen:autoWire.requests.some(r=>r.op==='OPEN'&&r.hash===captured.manifest.infoHash),objectOpens:autoManifest.hashes.map(h=>autoWire.requests.some(r=>r.op==='OPEN'&&r.hash===h)),overflow:autoWire.overflow};
+ result.evidence.automaticCapture={source:'owned generated canvas and 440 Hz tab; no real football',capture:await host.evaluate(()=>window.__socialCapture),parent:privateReceipt(captured),manifest:autoManifest,peer: autoPeer,asr:'disabled',ai:'disabled'};
+ assert(!known.includes(captured.clipId)&&autoManifest.valid&&!autoPeer.overflow&&autoPeer.manifestOpen&&autoPeer.objectOpens.every(Boolean),'automatic capture media must be verified and fetched from the peer');
  await host.click('#moments-stop');mark('automaticCapturedPostDeliveredOverP2P');
  stage='replay';
  await passiveCheckpoint(viewer,'replay arrival',async()=>{const rows=host.locator('li[data-entry-type="clip"]');let row;for(let i=0;i<await rows.count();i++)if(await rows.nth(i).getAttribute('data-clip-id')===videoCard.clipId)row=rows.nth(i);assert(row);await row.locator('details > summary').click();await row.locator('[data-action="replay"]').click();await wait(viewer,id=>[...document.querySelectorAll('li[data-entry-type="replay"]')].some(x=>x.dataset.parentClipId===id),videoCard.clipId,30000)},1000);mark('replayArrivalNoPlay');
