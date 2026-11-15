@@ -209,6 +209,13 @@ function releaseDurableOpening(owner=durableViewing){if(owner!==durableOpeningOw
 function startDurableOpening(){if(durableViewing&&!durableOpening){durableOpeningOwner=durableViewing;durableOpening=new Promise<void>(resolve=>{finishDurableOpening=resolve})}}
 let durableViewing:ReturnType<typeof createDurableViewing>|undefined;let durableUntil=0,viewingRoomUntil=0,durableAnchorTouched=false,viewingStorageFailed=false;
 let pendingDurableAnchor:ViewingAnchor|null=null;
+let readingRestoreTimer:ReturnType<typeof setTimeout>|undefined;
+let cancelPendingFrameRead:(()=>void)|undefined;
+function finishReadingRestore(){
+ if(readingRestoreTimer!==undefined)clearTimeout(readingRestoreTimer);
+ readingRestoreTimer=undefined;pendingDurableAnchor=null;
+ const cancel=cancelPendingFrameRead;cancelPendingFrameRead=undefined;cancel?.();
+}
 function viewingPosition(kind:'video'|'audio',post:string,asset:string,duration:number,expires:number,time?:number|null){
  const d=durableViewing;if(!d)return;
  const list=d.snapshot().positions;
@@ -283,7 +290,7 @@ const timelineView=createTimelineView($<HTMLOListElement>('room-timeline'),$('ti
  },
  (id,action,presentation)=>requestTimelineClip(id,action,presentation),
  (id,text)=>{const generation=session,old=programmePositions.get('transcript',id);void transcripts.correct(id,text).then(entry=>{if(entry&&old&&generation===session)void programmePositions.publish('transcript',id,{recordingId:old.recordingId,startMs:old.startMs,endMs:old.endMs,precision:old.precision,uncertaintyMs:old.uncertaintyMs},undefined,()=>generation===session).catch(()=>{})}).catch(()=>{if(generation===session)transcriptStatus('Correction could not be shared. Use 1–500 characters.')})},()=>role==='host',(id,kind,text)=>{try{void (kind==='edit'?commentary.edit(id,text||''):commentary.remove(id)).catch(()=>commentaryStatus('Error'))}catch{commentaryStatus('Error')}},entry=>commentary.proofState(entry),(id,kind,text)=>{const entry=matchRoom.list().find(e=>e.id===id);if(entry?.editorial)void shareMatch(()=>matchRoom.publishEditorial({id,title:entry.editorial!.title,text:text||'',remove:kind==='remove'},matchCurrent))},id=>void pictures.open(id),id=>void shareReplay(id),{audioState:id=>({parent:allClips().find(c=>c.clipId===id),description:captionFor(allClips().find(c=>c.clipId===id)),available:audioAvailable(id),local:audioHas(id),busy:(audioPlayer.busy&&audioPlayer.selection?.clipId===id)||socialAudioPreparation.isPreparing(id),selected:audioPlayer.selection?.clipId===id}),playAudio:playTimelineAudio},directorScroll);
-timelineView.setSharedPostFallback($('shared-post-fallback'));
+timelineView.setSharedPostFallback($('shared-post-fallback'),tryDurableAnchor);
 const catchUp=createCatchUpView({
   opener:$<HTMLButtonElement>('room-catch-up'),dialog:$<HTMLDialogElement>('catch-up-dialog'),
   read:()=>buildReceivedRecap(localSocialPlaybackCurrent()?timelineView.recapPosts():[],{
@@ -1206,14 +1213,22 @@ function renderTimeline(){
 function writeTimeline(){
  clipDescriptions.clear();for(const entry of [...clipCaptions.list(),...(sourceHub?.captions()??[])])clipDescriptions.set(captionBindingKey(entry),entry);
  selectedMediaShare?.sourceChanged();
- renderMatch();commentary.observe(transcripts.list());commentaryController.observe();for(const image of allImages())timeline.addImage(image);for(const asset of allAudio())timeline.addAudio(asset);timelineView.render(timeline.reconcile(feed.entries.filter(entry=>!entry.parent),allClips(),transcripts.list(),commentary.list(),matchRoom.list(),replays.list(),allImages(),allAudio()));catchUp.sync();tryDurableAnchor();const savedSelection=durableViewing?.snapshot().selected;if(savedSelection&&clips.list().some(c=>c.clipId===savedSelection.post&&c.manifest.sha256===savedSelection.asset&&c.expiresAtMs===savedSelection.expires))timelineView.selectDurablePost(savedSelection.post);renderClipContext();
+ renderMatch();commentary.observe(transcripts.list());commentaryController.observe();for(const image of allImages())timeline.addImage(image);for(const asset of allAudio())timeline.addAudio(asset);timelineView.render(timeline.reconcile(feed.entries.filter(entry=>!entry.parent),allClips(),transcripts.list(),commentary.list(),matchRoom.list(),replays.list(),allImages(),allAudio()));catchUp.sync();const savedSelection=durableViewing?.snapshot().selected;if(savedSelection&&allClips().some(c=>c.clipId===savedSelection.post&&c.manifest.sha256===savedSelection.asset&&c.expiresAtMs===savedSelection.expires))timelineView.selectDurablePost(savedSelection.post);renderClipContext();
  const video=viewer.playbackSelection,audio=audioPlayer.selection,finished=programme.state.selection;if(video)lastVideoPresentation=video;if(audio)lastAudioPresentation=audio;
  const retainedVideo=finished?.kind==='video'&&finished.finished&&lastVideoPresentation?.clipId===finished.id?lastVideoPresentation:undefined;
  const retainedAudio=finished?.kind==='audio'&&finished.finished&&lastAudioPresentation?.clipId===finished.id?lastAudioPresentation:undefined;
+ if(viewer.pausedPreviewPost)clipStage.reading();
  timelineView.layoutMedia(()=>{clipStage.update(video??retainedVideo);audioStage.update(audio??retainedAudio);refreshMountedWatchStatus()});
  const videoPresentation=video??retainedVideo,audioPresentation=audio??retainedAudio;
  const videoTarget=videoPresentation&&timelineView.mediaTarget(videoPresentation),audioTarget=audioPresentation&&timelineView.audioMediaTarget(audioPresentation.clipId);
- if(videoTarget)videoTarget.classList.toggle('card-media-active',!!video);if(audioTarget)audioTarget.classList.toggle('card-media-active',!!audio);
+ if(videoTarget){
+  videoTarget.classList.toggle('card-media-active',!!video);
+  if(viewer.pausedPreviewPost===videoPresentation?.clipId){
+   videoTarget.dataset.pausedPreview='';$('stream-playing-jump').hidden=true;
+  }else delete videoTarget.dataset.pausedPreview;
+ }
+ tryDurableAnchor();
+ if(audioTarget)audioTarget.classList.toggle('card-media-active',!!audio);
  renderStreamControls();timelineView.refreshLatest();director.revalidate();if(readingVideoFocus)updateVideoFocus();
  renderUsableProgrammeOrientation();
 }
@@ -1227,7 +1242,7 @@ function replyDraftsForRole(drafts:readonly import('./durable-viewing-state').Re
  const prefix=role+':';return drafts.filter(d=>d.binding.startsWith(prefix)).map(d=>({...d,binding:d.binding.slice(prefix.length)}));
 }
 function beginDurableViewing(until:number){
- if(durableViewing&&durableUntil===until)return;releaseDurableOpening();durableViewing?.close();durableUntil=until;durableAnchorTouched=timelineView.hasSharedPost()&&!timelineView.canMoveSharedPost();pendingDurableAnchor=null;
+ if(durableViewing&&durableUntil===until)return;releaseDurableOpening();durableViewing?.close();durableUntil=until;durableAnchorTouched=timelineView.hasSharedPost()&&!timelineView.canMoveSharedPost();finishReadingRestore();
  const reportUnsaved=(drafts:readonly import('./durable-viewing-state').ReplyDraft[])=>{if(d===durableViewing&&localSocialPlaybackCurrent())timelineView.markUnsavedReplyDrafts(replyDraftsForRole(drafts))};
  const d=createDurableViewing({viewing:async()=>{const store=clips.viewingStore();if(!store)throw Error('Storage unavailable');return store.viewing()},saveViewing:async (value,patches)=>{const store=clips.viewingStore();if(!store)throw Error('Storage unavailable');return store.saveViewing(value,patches)}},until,{replyDraftsRejected:reportUnsaved,replyDraftWritesFailed:reportUnsaved,failed:()=>{if(d===durableViewing){viewingStorageFailed=true;storageController.external('Could not save viewing position or draft on this device. Changes remain in this page.',true)}},changed:(state,fields)=>{
   if(d!==durableViewing||!localSocialPlaybackCurrent())return;
@@ -1235,23 +1250,58 @@ function beginDurableViewing(until:number){
   if(fields.includes('replyDrafts'))timelineView.restoreReplyDrafts(replyDraftsForRole(state.replyDrafts));
   if(fields.includes('draft'))$<HTMLInputElement>('chat-text').value=state.draft;
   if(fields.includes('muted')){streamSoundEnabled=!state.muted;const owner=programme.state.owner;if(owner==='video')programmeMute(clipVideo,state.muted);else if(owner==='audio')programmeMute(clipAudio,state.muted);renderStreamControls()}
-  if(fields.includes('selected')&&state.selected&&clips.list().some(c=>c.clipId===state.selected!.post&&c.manifest.sha256===state.selected!.asset&&c.expiresAtMs===state.selected!.expires))timelineView.selectDurablePost(state.selected.post);
+  if(fields.includes('selected')&&state.selected&&allClips().some(c=>c.clipId===state.selected!.post&&c.manifest.sha256===state.selected!.asset&&c.expiresAtMs===state.selected!.expires))timelineView.selectDurablePost(state.selected.post);
   if(fields.includes('anchor')&&!durableAnchorTouched){pendingDurableAnchor=state.anchor;tryDurableAnchor()}
  }});durableViewing=d;if(storagePreference.desired)startDurableOpening();
 }
-function tryDurableAnchor(){
+function tryDurableAnchor(finalAttempt=false){
  const anchor=pendingDurableAnchor;if(!anchor||durableAnchorTouched||!localSocialPlaybackCurrent())return;
- if(timelineView.hasMatchedSharedPost()){pendingDurableAnchor=null;return}
- if(anchor.expires<=Date.now()){pendingDurableAnchor=null;return}
- if(timelineView.restoreDurableAnchor(anchor.post,anchor.asset,anchor.offset)){timelineView.blockSharedPostScroll();pendingDurableAnchor=null;}
+ if(timelineView.hasMatchedSharedPost()){finishReadingRestore();return}
+ if(timelineView.waitingForSharedPost())return;
+ if(anchor.expires<=Date.now()){finishReadingRestore();return}
+ let waitForFrame=false,keepVisible=true;
+ if(anchor.pausedVideo&&!finalAttempt){
+  const card=clipOwner(anchor.post)?.card,scope=durableViewing,hash=anchor.pausedVideo;
+  const status=viewer.pausedPreviewStatus;
+  const previous=status?.postId===anchor.post&&status.assetHash===hash?status.state:undefined;
+  if(card?.manifest.sha256===anchor.asset&&card.expiresAtMs===anchor.expires&&hasPlayableClip(anchor.post)&&
+     (!previous||previous==='busy')){
+   const cancel=viewer.restorePausedLocal(anchor.post,hash,()=>scope===durableViewing&&
+    (viewer.pausedPreviewPost===anchor.post||pendingDurableAnchor===anchor&&!durableAnchorTouched));
+   cancelPendingFrameRead=()=>{if(viewer.pausedPreviewStatus?.state==='reading')cancel()};
+  }
+  const attempt=viewer.pausedPreviewStatus;
+  const fallback=attempt?.postId===anchor.post&&attempt.assetHash===hash&&
+   (attempt.state==='failed'||attempt.state==='unavailable');
+  keepVisible=viewer.pausedPreviewPost!==anchor.post;
+  waitForFrame=!fallback&&(keepVisible||!viewer.canPresent(anchor.post));
+ }
+ const placed=timelineView.restoreDurableAnchor(anchor.post,anchor.asset,anchor.offset,anchor.detailsOpen,keepVisible);
+ if(placed&&!waitForFrame||finalAttempt){
+  if(placed!==undefined)timelineView.blockSharedPostScroll();
+  finishReadingRestore();
+ }else if(placed!==undefined&&readingRestoreTimer===undefined){
+  // Start the window when the signed row first exists, even on a late join.
+  // A failed or evicted asset cannot keep repositioning a reader indefinitely.
+  readingRestoreTimer=setTimeout(()=>{if(pendingDurableAnchor===anchor)tryDurableAnchor(true)},10000);
+ }
 }
 function saveDurableAnchor(){
+ if(!durableViewing||!durableAnchorTouched&&(!durableViewing.hydrated||pendingDurableAnchor))return;
  const anchor=timelineView.durableAnchor();
- durableViewing?.update('anchor',anchor?{...anchor,expires:Math.min(anchor.expires??viewingRoomUntil,viewingRoomUntil)}:null);
+ if(!anchor){if(durableAnchorTouched)durableViewing.update('anchor',null);return}
+ const ownsFrame=viewer.playbackSelection?.clipId===anchor.post&&clipVideo.paused&&
+  !clipVideo.ended&&clipVideo.readyState>=2&&timelineView.mediaTarget({clipId:anchor.post})?.contains(clipVideo);
+ const pausedVideo=ownsFrame?viewer.selectedVideoManifest(anchor.post):undefined;
+ durableViewing.update('anchor',{...anchor,...(pausedVideo?{pausedVideo}:{}),
+  expires:Math.min(anchor.expires??viewingRoomUntil,viewingRoomUntil)});
 }
 $<HTMLInputElement>('chat-text').addEventListener('input',event=>{durableViewing?.update('draft',(event.target as HTMLInputElement).value.slice(0,4000))});
-for(const event of ['wheel','touchstart','pointerdown','keydown'] as const)document.addEventListener(event,()=>{durableAnchorTouched=true;pendingDurableAnchor=null},{capture:true,passive:true});
-window.addEventListener('scroll',event=>{if(event.isTrusted&&timelineView.hasSharedPost()){const owned=event.target===document||event.target===window?directorScroll.ownsWindow():event.target===$('room-timeline')&&directorScroll.ownsElement();if(!owned)sharedPostInteractionVersion++;durableAnchorTouched=true;pendingDurableAnchor=null}if(durableAnchorTouched)saveDurableAnchor()},{passive:true,capture:true});
+for(const event of ['wheel','touchstart','pointerdown','keydown'] as const)document.addEventListener(event,input=>{if(input.isTrusted){durableAnchorTouched=true;finishReadingRestore()}},{capture:true,passive:true});
+window.addEventListener('scroll',event=>{if(event.isTrusted&&timelineView.hasSharedPost()){const owned=event.target===document||event.target===window?directorScroll.ownsWindow():event.target===$('room-timeline')&&directorScroll.ownsElement();if(!owned){sharedPostInteractionVersion++;durableAnchorTouched=true;finishReadingRestore()}}if(durableAnchorTouched)saveDurableAnchor()},{passive:true,capture:true});
+for(const event of ['loadeddata','canplay','resize','seeked'])clipVideo.addEventListener(event,()=>{
+ if(pendingDurableAnchor)requestAnimationFrame(()=>tryDurableAnchor());
+});
 document.addEventListener('visibilitychange', () => {
  if (document.hidden) { saveDurableAnchor(); void durableViewing?.flush(); }
  else if (document.visibilityState === 'visible') cleanUpExpiredClips();
@@ -2278,7 +2328,7 @@ async function leave(preserveFeed=false,deleteDisk=false,keepStory=false){
  if(!preserveFeed){transferQueueFailure=null;for(const key of Object.keys(mediaQueueExpirations))delete mediaQueueExpirations[key];const panel=$<HTMLDetailsElement>('transfer-dashboard');if(panel)panel.open=false}transferDashboard?.suspend();
  storageController.detach();
  const exitingDurable=preserveFeed?undefined:durableViewing;
- if(!preserveFeed){releaseDurableOpening(exitingDurable);durableViewing=undefined;durableUntil=0;viewingRoomUntil=0;viewingStorageFailed=false;pendingDurableAnchor=null;}
+ if(!preserveFeed){releaseDurableOpening(exitingDurable);durableViewing=undefined;durableUntil=0;viewingRoomUntil=0;viewingStorageFailed=false;finishReadingRestore();}
  archiveNetworkClose();archiveStart=undefined;archiveBoot=false;archiveHeads.clear();
  if(initialRetainedTimer!==undefined){clearTimeout(initialRetainedTimer);initialRetainedTimer=undefined;}
  retainedSourceChoice?.close();retainedSourceChoice=undefined;sourceChoiceBridge=undefined;
