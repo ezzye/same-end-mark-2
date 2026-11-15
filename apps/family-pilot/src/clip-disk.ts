@@ -1,3 +1,4 @@
+import {receiptTime} from './post-receipt-time';
 import { openClipStorage, type DiskPart, type DiskHeader } from './clip-storage';
 import { validateClipRenditionCard } from './clip-rendition-contract';
 import { verifyObjectBytes } from './object-integrity';
@@ -6,6 +7,7 @@ import type { ObjectDescriptor, PeerEngine } from './contracts';
 import { CLIP_ROOM_CARD_LIMIT } from './clip-policy';
 type Storage = Awaited<ReturnType<typeof openClipStorage>>;
 type DiskClip = {
+    receivedAtMs?:number;
     card: ClipCard;
     family?: DiskHeader['family'];
     descriptors: ObjectDescriptor[];
@@ -104,7 +106,7 @@ export function createClipDisk() {
                     if (c.acceptStored && !await c.acceptStored(family?.parent || card, family)) { current(c, v); continue; }
                     current(c, v);
                     if (entries.size < CLIP_ROOM_CARD_LIMIT)
-                        entries.set(card.clipId, { card, family, descriptors: [card.manifest, ...manifest.objects], bytes: h.bytes, writeId: h.writeId, caption:h.caption });
+                        entries.set(card.clipId, { card, family, descriptors: [card.manifest, ...manifest.objects], bytes: h.bytes, writeId: h.writeId, caption:h.caption, receivedAtMs:receiptTime(h.receivedAtMs) });
                 }
                 catch (error) {
                     current(c, v);
@@ -115,7 +117,7 @@ export function createClipDisk() {
             }
             current(c, v);
             c.status('Temporary browser copies enabled. Browsers may remove them.');
-            return [...entries.values()].map(x => ({card:x.card, family:x.family}));
+            return [...entries.values()].map(x => ({card:x.card, family:x.family, receivedAtMs:x.receivedAtMs}));
         }
         catch (error) {
             opened?.close();
@@ -129,7 +131,7 @@ export function createClipDisk() {
             throw error;
         }
     }
-    async function save(card: ClipCard, items: DiskPart[], signal?: AbortSignal, protectedIds: readonly string[] = [], family?: DiskHeader['family']) {
+    async function save(card: ClipCard, items: DiskPart[], signal?: AbortSignal, protectedIds: readonly string[] = [], family?: DiskHeader['family'], receivedAtMs?:number) {
         const c = context, store = storage, v = version;
         if (!c || !store || revoked)
             return false;
@@ -137,7 +139,7 @@ export function createClipDisk() {
         retainSave(store);
         try {
             current(c, v);
-            const header = committed = await store.save(card, items, signal, [...new Set([...protectedIds,...pins.keys()])], family);
+            const header = committed = await store.save(card, items, signal, [...new Set([...protectedIds,...pins.keys()])], family, receivedAtMs);
             // A same-room rebind can happen while the transaction commits. Reconcile
             // committed evictions by writeId before checking this operation's version.
             const live=context;
@@ -154,7 +156,7 @@ export function createClipDisk() {
             await store.valid();
             current(c, v);
             if (signal?.aborted) throw new DOMException('Storage save cancelled','AbortError');
-            entries.set(card.clipId, { card, family, descriptors: items.map(x => x.descriptor), bytes: items.reduce((n, x) => n + x.bytes.length, 0), writeId: header.writeId, caption:header.caption });
+            entries.set(card.clipId, { card, family, descriptors: items.map(x => x.descriptor), bytes: items.reduce((n, x) => n + x.bytes.length, 0), writeId: header.writeId, caption:header.caption, receivedAtMs:receiptTime(header.receivedAtMs) });
             accepted=true;
             return header.writeId;
         }

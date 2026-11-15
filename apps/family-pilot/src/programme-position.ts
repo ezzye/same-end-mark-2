@@ -1,4 +1,5 @@
 import canonicalize from 'canonicalize';
+import type {ClipCard} from './clip-contract';
 import { b64, verifySourceSignature } from './authority';
 import { createPacedRoomSnapshot } from './paced-room-snapshot';
 export type ProgrammeSubjectKind = 'clip' | 'transcript';
@@ -35,7 +36,7 @@ type Context = {
     peers: () => string[];
     send: (peer: string, raw: string) => boolean;
     subject: (kind: ProgrammeSubjectKind, id: string) => PositionSubject | undefined;
-    changed: () => void;
+    changed: (position?: ProgrammePosition) => void;
     canForward?: () => boolean;
 };
 type Unsigned = Omit<ProgrammePosition, 'signature'>;
@@ -71,6 +72,20 @@ export function validateProgrammePosition(value: unknown, roomId: string, source
         throw Error('Programme position signature rejected');
     return e;
 }
+export function positionForClip(card: ClipCard | undefined, position: ProgrammePosition | undefined): ProgrammePosition | undefined {
+    if (card && position?.roomId === card.roomId && position?.sourceKey === card.sourceKey &&
+        position?.subject.kind === 'clip' && position.subject.id === card.clipId && position.subject.signature === card.signature)
+        return position;
+}
+
+/** Relative to this capture session; independent of the match clock and live audio. */
+export function formatRecordingWindow(position: Pick<ProgrammePosition,'startMs'|'endMs'|'precision'>): string {
+    const clock = (ms:number) => {
+        const seconds=Math.floor(Math.max(0,ms)/1000);
+        return Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
+    };
+    return `${position.precision==='estimated'?'About ':''}${clock(position.startMs)}–${clock(position.endMs)} into the sharer’s recording`;
+}
 /** Age is relative to the latest received sound, never wall-clock or an inferred live edge. */
 export function formatProgrammeAge(ref: Pick<ProgrammePosition, 'recordingId' | 'endMs'> | undefined, latest: {
     recordingId: string;
@@ -93,8 +108,8 @@ export function createProgrammePositions() {
     // Keep only source-side issuance floors, with a fixed page-lifetime limit.
     // A different room must not inherit another room's wall-clock correction.
     const issuedFloors = new Map<string, number>();
-    const notify = () => { try {
-        ctx?.changed();
+    const notify = (position?: ProgrammePosition) => { try {
+        ctx?.changed(position);
     }
     catch { } };
     const subjectFor = (c: Context, kind: ProgrammeSubjectKind, id: string) => { try {
@@ -156,7 +171,7 @@ export function createProgrammePositions() {
             entries.delete(entries.keys().next().value!);
         entries.delete(id);
         entries.set(id, JSON.parse(JSON.stringify(e)));
-        notify();
+        notify(e);
         return true;
     }
     return {
@@ -207,6 +222,17 @@ export function createProgrammePositions() {
             finally {
                 pending--;
             }
+        },
+        restore(value: unknown) {
+            const c = ctx;
+            if (!c?.current()) return false;
+            try {
+                const e = value as ProgrammePosition;
+                if (!e?.subject || !['clip', 'transcript'].includes(e.subject.kind) || typeof e.subject.id !== 'string') return false;
+                const subject = subjectFor(c, e.subject.kind, e.subject.id);
+                if (!subject) return false;
+                return apply(validateProgrammePosition(e, c.roomId, c.sourceKey, subject));
+            } catch { return false; }
         },
         canSend: validRaw,
         ready(peer: string) { if (ctx?.current() && ctx.peers().includes(peer))

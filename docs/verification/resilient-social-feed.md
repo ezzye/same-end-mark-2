@@ -235,3 +235,5 @@ The [phone post-sharing trial](mobile-post-share-20261114.md) follows a source-a
 [Consecutive room viewers](consecutive-room-viewers-20261114.md) measures access to the same pre-existing signed post after the first viewer leaves and records the bounded announcement-retry regression. The SF-02 and SF-03 groups remain open.
 
 [Selected video recovery from a partial holder](late-fragment-handover-20261114.md) records two regression cases for same-object supplier discovery, including a returning member, and a separate real WebRTC complete-holder transfer with playable generated media.
+
+See the [four-minute two-sharer room and saved-post timing checks](sustained-room-and-reopened-post-time-20261115.md) for repeat-post and zero-peer reopen evidence.
