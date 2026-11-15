@@ -118,7 +118,7 @@ test('archive note is the complete fitting default and full uncertain recognitio
  const note='Archived 2022 Qatar v Ecuador: one repeated goal; generated narration.',original='This voice is generated. An Valencia converted this penalty for Ecuador. It was the opening goal. Ecuador led Qatar one no.';
  const card={roomId:'room',sourceKey:'source',clipId:'clip',caption:`2026-11-14T09:00Z · partial · Source: ${note}`,manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000},rep={kind:'video',parent:card,expiresAtMs:card.expiresAtMs,label:'video',mime:'video/mp4',filename:'video.mp4'};
  const ui=createSelectedMediaShare({list:()=>[rep],current:()=>true,authorized:()=>true,request:()=>true,read:async()=>[Uint8Array.of(1)],link:async()=>directLink,caption:()=>({text:original,ai:false,recognition:true})});active.push(ui);ui.open(card);const dialog=body.children[0],button=t=>dialog.children.find(x=>x.textContent===t),input=dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea').children[0],fit=()=>dialog.children.find(x=>x.textContent.startsWith('X:')).textContent,full=()=>dialog.children.find(x=>Object.hasOwn(x.dataset,'shareCaption')).textContent;
- assert.equal(input.value,'');const before=fit();assert.match(before,/including room link allowance/);button('Prepare selected media').click();await tick();const tw=(await import('twitter-text')).default;assert(tw.parseTweet(full()).valid);assert.match(full(),new RegExp(note));assert.match(full(),/Partial video/);assert.doesNotMatch(full(),/Valencia|recognition/);assert.match(before,new RegExp(`X: ${tw.parseTweet(full()).weightedLength}/280`));button('Copy caption').click();await tick();assert.equal(copied,full());
+ assert.equal(input.value,'');const before=fit();assert.match(before,/including room link allowance/);button('Prepare selected media').click();await tick();const tw=(await import('twitter-text')).default;assert(tw.parseTweet(full()).valid);assert.match(full(),new RegExp(note));assert.match(full(),/Sharer’s video, limited context/);assert.doesNotMatch(full(),/Valencia|recognition/);assert.match(before,new RegExp(`X: ${tw.parseTweet(full()).weightedLength}/280`));button('Copy caption').click();await tick();assert.equal(copied,full());
  button('Use full original caption').click();assert.equal(input.value,original);button('Prepare selected media').click();await tick();assert.match(full(),/Speech recognition \(uncertain\)/);assert.match(full(),/Ecuador led Qatar one no/);input.value='My own edit.';input.dispatch('input');ui.close();ui.open(card);assert.equal(input.value,'My own edit.');button('Use full original caption').click();assert.equal(input.value,original);
 });
 
@@ -138,7 +138,7 @@ test('short distinct recognition accompanies a signed note and the edited archiv
  const tw=(await import('twitter-text')).default,body=new Element('body');globalThis.document={body,createElement:t=>new Element(t)};const note='Archived 2022 Qatar v Ecuador: one repeated goal; generated narration.',edit='Enner Valencia scored Ecuador’s opening penalty against Qatar. Ecuador led 1–0.',original='The keeper dives to his left.';
  const card={roomId:'room',sourceKey:'source',clipId:'clip',caption:`2026-11-14T09:00Z · partial · Source: ${note}`,manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000},rep={kind:'video',parent:card,expiresAtMs:card.expiresAtMs,label:'video',mime:'video/mp4',filename:'video.mp4'};
  const ui=createSelectedMediaShare({list:()=>[rep],current:()=>true,authorized:()=>true,request:()=>true,read:async()=>[Uint8Array.of(1)],link:async()=>directLink,caption:()=>({text:original,ai:false,recognition:true})});active.push(ui);ui.open(card);const dialog=body.children[0],input=dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea').children[0],button=t=>dialog.children.find(x=>x.textContent===t),full=()=>dialog.children.find(x=>Object.hasOwn(x.dataset,'shareCaption')).textContent,fit=()=>dialog.children.find(x=>x.textContent.startsWith('X:')).textContent;assert.equal(input.value,original);button('Prepare selected media').click();await tick();assert.match(full(),/The keeper dives to his left/);assert.match(full(),/Speech recognition \(uncertain\)/);assert(tw.parseTweet(full()).valid);
- input.value=edit;input.dispatch('input');ui.close();ui.open(card);assert.equal(input.value,edit);button('Prepare selected media').click();await tick();assert(full().includes(note));assert(full().includes(edit));assert(full().includes('Partial video from the sharer · Edited speech recognition (uncertain).'));assert(tw.parseTweet(full()).valid);assert.match(fit(),new RegExp(`X: ${tw.parseTweet(full()).weightedLength}/280`));
+ input.value=edit;input.dispatch('input');ui.close();ui.open(card);assert.equal(input.value,edit);button('Prepare selected media').click();await tick();assert(full().includes(note));assert(full().includes(edit));assert(full().includes('Sharer’s video, limited context · Edited speech recognition (uncertain).'));assert(tw.parseTweet(full()).valid);assert.match(fit(),new RegExp(`X: ${tw.parseTweet(full()).weightedLength}/280`));
 });
 
 test('only a repeated source note is omitted; reversals, questions and extended captions survive',()=>{
@@ -215,4 +215,40 @@ test('media and text share dialogs focus their heading and restore the invoking 
  const ui=createSelectedMediaShare({list:()=>[],current:()=>true,authorized:()=>true,request:()=>false,read:async()=>[],link:async()=>directLink});active.push(ui);ui.open(card,'video');
  let dialog=body.children[0],heading=dialog.children.find(x=>x.tag==='h2'),input=dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea').children[0];assert.equal(document.activeElement,heading);assert.equal(heading.tabIndex,-1);assert.equal(heading.autofocus,true);assert.notEqual(document.activeElement,input);ui.close();assert.equal(document.activeElement,trigger);
  const bundle=await build({entryPoints:['src/selected-chat-share.ts'],bundle:true,platform:'node',format:'cjs',write:false});const mod=new Module(process.cwd()+'/chat-focus-test.cjs');mod.filename=process.cwd()+'/chat-focus-test.cjs';mod._compile(bundle.outputFiles[0].text,mod.filename);const chat=mod.exports.createSelectedChatShare({current:()=>true,link:async()=>directLink,roomId:()=> 'room'});chat.open({id:'post',own:true,text:'Hello'});dialog=body.children[1];heading=dialog.children.find(x=>x.tag==='h2');input=dialog.children.find(x=>x.tag==='label').children[0];assert.equal(document.activeElement,heading);assert.equal(heading.tabIndex,-1);assert.equal(heading.autofocus,true);assert.notEqual(document.activeElement,input);chat.close();assert.equal(document.activeElement,trigger);
+});
+
+test('preparing media replaces the focused action and returns focus on permission loss', async () => {
+  const {dialog, button, setAllowed, ui} = fixture(async () => [Uint8Array.of(1)]);
+  const prepare = button('Prepare selected media'), share = button('Share file');
+  prepare.focus();
+  prepare.click();
+  await tick();
+  assert.equal(prepare.hidden, true);
+  assert.equal(document.activeElement, share);
+  const previewIndex = dialog.children.findIndex(el => el.tag === 'video');
+  for (const name of ['Share file', 'Download media', 'Copy caption']) {
+    assert(dialog.children.indexOf(button(name)) < previewIndex);
+  }
+  setAllowed(false);
+  ui.authorityChanged();
+  assert.equal(prepare.hidden, false);
+  assert.equal(share.hidden, true);
+  assert.equal(document.activeElement, prepare);
+});
+
+test('file fallback focuses the first available action without stealing focus from an editor', async () => {
+  const {dialog, button, ui, setAllowed} = fixture(async () => [Uint8Array.of(1)]);
+  navigator.canShare = () => false;
+  const prepare = button('Prepare selected media');
+  prepare.focus();
+  prepare.click();
+  await tick();
+  assert.equal(document.activeElement, button('Copy caption'));
+  assert.equal(button('Share file').hidden, true);
+  const editor = dialog.children.find(el => el.tag === 'label' && el.children[0]?.tag === 'textarea').children[0];
+  editor.focus();
+  setAllowed(false);
+  ui.authorityChanged();
+  assert.equal(prepare.hidden, false);
+  assert.equal(document.activeElement, editor);
 });
