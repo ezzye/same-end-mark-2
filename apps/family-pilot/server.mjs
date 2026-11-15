@@ -52,7 +52,14 @@ export function validateHead(h,roomId){
 export function validSignal(data){
  if(!data||typeof data!=='object'||Array.isArray(data))return false;
  if(exact(data,['description'])&&data.description){const d=data.description;return exact(d,['type','sdp'])&&['offer','answer'].includes(d.type)&&typeof d.sdp==='string'&&d.sdp.length<=24576&&d.sdp.startsWith('v=0\r\n')&&/\r\nm=application /.test(d.sdp)&&!/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(d.sdp)&&!/(^|\r\n)m=(audio|video) /.test(d.sdp)&&d.sdp.split('\r\n').every(line=>!line||/^[a-z]=[^\r\n]*$/.test(line));}
- if(exact(data,['candidate'])&&data.candidate){const c=data.candidate;return exact(c,['candidate','sdpMid','sdpMLineIndex','usernameFragment'])&&typeof c.candidate==='string'&&c.candidate.length<=2048&&/^candidate:[A-Za-z0-9+/=_-]+ [1-9][0-9]* (?:udp|tcp) [0-9]+ [A-Za-z0-9.:%_-]+ [0-9]+ typ (?:host|srflx|prflx|relay)(?: [A-Za-z0-9.:_%+\/-]+)*$/i.test(c.candidate)&&(c.sdpMid==null||typeof c.sdpMid==='string'&&c.sdpMid.length<=64)&&(c.sdpMLineIndex==null||integer(c.sdpMLineIndex,0,255))&&(c.usernameFragment==null||typeof c.usernameFragment==='string'&&/^[A-Za-z0-9+/=_-]{1,256}$/.test(c.usernameFragment));}
+ if(exact(data,['candidate'])&&data.candidate){
+  const c=data.candidate;
+  if(!exact(c,['candidate','sdpMid','sdpMLineIndex','usernameFragment'])||typeof c.candidate!=='string'||c.candidate.length>2048)return false;
+  // Firefox sends an empty candidate to signal the end of gathering for this ICE generation.
+  // The peer passes it to addIceCandidate with the same routing and generation fields.
+  const validValue=c.candidate===''||/^candidate:[A-Za-z0-9+/=_-]+ [1-9][0-9]* (?:udp|tcp) [0-9]+ [A-Za-z0-9.:%_-]+ [0-9]+ typ (?:host|srflx|prflx|relay)(?: [A-Za-z0-9.:_%+\/-]+)*$/i.test(c.candidate);
+  return validValue&&(c.sdpMid==null||typeof c.sdpMid==='string'&&c.sdpMid.length<=64)&&(c.sdpMLineIndex==null||integer(c.sdpMLineIndex,0,255))&&(c.usernameFragment==null||typeof c.usernameFragment==='string'&&/^[A-Za-z0-9+/=_-]{1,256}$/.test(c.usernameFragment));
+ }
  return false;
 }
 

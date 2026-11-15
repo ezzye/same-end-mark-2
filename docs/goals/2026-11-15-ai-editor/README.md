@@ -47,8 +47,8 @@ First use: sharing football with family. It must be flexible enough for any vide
 | 5 | Profiles | Football and general built, chosen by the sharer. **Reading on-screen text not started** |
 | 6 | Local retention: stills, sound, more video | **Not started** (session transcript done in Phase 1) |
 | 7 | Bandwidth: text-first posts, significance-driven delivery, data saver | **Not started** |
-| — | Two-page browser run (Chromium, real provider) | Passed. Firefox viewer failed on connection stability; WebKit not run. `checks/editor-desk-browser.mjs` |
-| — | Real capture and speech recognition in a browser, Android phone, independent Editor reading, design review, commit, deploy | **Not done** |
+| — | Two-page browser run (Chromium, real provider) | Chrome and WebKit passed the earlier desktop checks. Firefox recovery now has a [dedicated outage test](../../verification/editor-reconnect-20261115.md). |
+| — | Real capture, local speech recognition and delivery to a physical Android phone | The [first production run](../../verification/editor-desk-mac-release-20261115.md) delivered a signed post. The independent reader flagged a team attribution, addressed by PR #305. |
 
 ## How the AI path works today
 
@@ -174,3 +174,5 @@ Sizes are estimates, not measurements. Check first whether the sharer's saved pr
 - **15 Nov 2026, Mac release qualification.** Integrated the submitted desk with the post-first room, preserving member posting, explicit playback and the current capture controls. A developed post retains its earlier signed sources; a rejected revision does not update the notebook. A changed transcript invalidates a settled note derived from it. The gateway requires fresh supporting evidence. Corrections with clear signed wording retain that wording even if the provider proposes unsupported details. Viewer disclosures retain inspectable quotes and offsets below the headline. See the [Mac release checks](../../verification/editor-desk-mac-release-20261115.md).
 
 - **15 Nov 2026, unnamed passer.** The physical receiver trial showed a model joining a named attack to an unnamed pass. For football, the gateway now takes a complete fresh signed passage when a nearby delivery has no clear actor. Derived headlines, revisions and notes are discarded on fallback. The production transcript replay with real DeepSeek yielded “The goalkeeper makes a save.” Focused tests exercise alternative model wording, different teams, skipped excerpts, stale sources and correction precedence. An empty provider decision remains valid.
+
+- **15 Nov 2026, Firefox outage.** An empty end-of-candidates message closed the signalling connection. The coordinator now passes this message to the peer. The sharer also replays retained, signed Editor posts when the peer channel opens. The [outage checks](../../verification/editor-reconnect-20261115.md) distinguish a stable connection from recovery of an actual missed post.

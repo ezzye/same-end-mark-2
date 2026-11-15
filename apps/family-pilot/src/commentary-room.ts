@@ -1,3 +1,4 @@
+import {createCommentaryReplay,type ReplayItem} from './commentary-replay';
 import canonicalize from 'canonicalize';
 import {b64,randomKey,verifySourceSignature} from './authority';
 import {validateTranscript,type TranscriptEntry} from './transcript-room';
@@ -26,6 +27,34 @@ const editorial=(e:CommentaryEntry,withdrawn=false)=>e.version==='semk2-commenta
 export function createCommentaryRoom(added:(entry:CommentaryEntry)=>void){
  let ctx:Context|undefined,version=0,pending=0;const entries=new Map<string,CommentaryEntry>(),seen=new Set<string>(),rates=new Map<string,{at:number;count:number}>();
  const history=new Map<string,{revision:number;canonical:string}>();
+ const ackPeers=new Set<string>(),syncPeers=new Set<string>();
+ const pendingSnapshots=new Map<string,string>(),controlRates=new Map<string,{at:number;count:number}>();
+ function allowControl(peer:string,type:string){const k=peer+':'+type,now=Date.now(),r=controlRates.get(k);if(!r||now-r.at>=10000){controlRates.set(k,{at:now,count:1});return true}return ++r.count<=40}
+ const replayQueue=createCommentaryReplay({
+  current:peer=>!!ctx?.privateKey&&ctx.current()&&ctx.peers().includes(peer),
+  valid:item=>item.kind==='post'?entries.get(item.id)?.signature===item.signature:history.get(item.id)?.canonical===item.rawProof,
+  send:(peer,raw)=>ctx?.send(peer,raw)??false,
+ });
+ function postItem(e:CommentaryEntry,modern:boolean):ReplayItem {
+  const marker=modern?JSON.stringify({type:'commentary-snapshot/1',id:e.id,revision:e.revision,signature:e.signature}):undefined;
+  return {kind:'post',id:e.id,revision:e.revision,signature:e.signature,raw:JSON.stringify(e),marker};
+ }
+ function replay(peer:string,modern:boolean) {
+  const c=ctx;if(!c?.privateKey||!c.current()||!c.peers().includes(peer))return;
+  const proofs:ReplayItem[]=[];
+  if(modern){
+   observe(c.transcripts());
+   const ids=new Set([...entries.values()].flatMap(e=>e.evidence.map(p=>p.transcript.id)));
+   for(const id of ids){
+    const h=history.get(id);if(!h||h.revision===0)continue;
+    try{
+     const t=validateTranscript(JSON.parse(h.canonical),c.roomId,c.sourceKey);
+     proofs.push({kind:'proof',id:t.id,revision:t.revision,signature:t.signature,raw:JSON.stringify({type:'commentary-proof/1',transcript:t}),rawProof:h.canonical});
+    }catch{}
+   }
+  }
+  replayQueue.start(peer,[...proofs,...[...entries.values()].map(e=>postItem(e,modern))],modern);
+ }
  // Current transcript cards and evidence on visible commentary must survive history rotation.
  // Other observations are retained in insertion/revision order up to the fixed limit.
  function observe(transcripts:readonly TranscriptEntry[]){
@@ -43,17 +72,26 @@ export function createCommentaryRoom(added:(entry:CommentaryEntry)=>void){
  function proofState(e:CommentaryEntry):'current'|'unknown'|'stale'{if(ctx)observe(ctx.transcripts());let unknown=false;for(const p of e.evidence){const h=history.get(p.transcript.id);if(!h){unknown=true;continue}if(h.revision>p.transcript.revision)return 'stale';if(h.revision!==p.transcript.revision||h.canonical!==canonicalize(p.transcript))unknown=true}return unknown?'unknown':'current'}
  const stale=(e:CommentaryEntry)=>proofState(e)==='stale';
  function validateKnown(e:CommentaryEntry){for(const p of e.evidence){const h=history.get(p.transcript.id);if(h&&h.revision===p.transcript.revision&&h.canonical!==canonicalize(p.transcript))throw Error('Conflicting transcript history')}}
- function apply(e:CommentaryEntry){const old=entries.get(e.id);if(!old&&(seen.has(e.id)||seen.size>=2000))return false;if(old){
+ function apply(e:CommentaryEntry,snapshot=false){const old=entries.get(e.id);if(!old&&(seen.has(e.id)||seen.size>=2000))return false;if(old){
   if(e.revision<=old.revision||old.withdrawn||old.version!==e.version)return false;
-  // An Editor update may replace words, label and evidence of a post the sharer has not edited.
-  // Every other revision may change the words or withdraw the post, never its label or evidence.
-  const update=e.version==='semk2-commentary/2'&&e.updated===true&&!e.edited&&!e.withdrawn&&!old.edited&&!old.updated;
-  // A developed post retains every original proof: correcting any source must still mark it stale.
-  if(update&&!old.evidence.every(p=>e.evidence.some(q=>canonicalize(p)===canonicalize(q))))return false;
-  if(!update&&(canonicalize(e.evidence)!==canonicalize(old.evidence)||old.kind!==e.kind||old.significance!==e.significance||(!e.withdrawn&&old.headline!==e.headline)||(e.updated??false)!==(old.updated??false)))return false;
+  const changedUpdate=e.version==='semk2-commentary/2'&&e.updated===true&&!old.updated;
+  if(snapshot){
+   // A skipped Editor update is valid only before any sharer edit and must
+   // retain all previously signed evidence. Edits and withdrawals never undo.
+   if(old.edited&&!e.edited)return false;
+   if(old.updated&&!e.updated)return false;
+   if(!changedUpdate&&!e.edited&&!e.withdrawn&&e.text!==old.text)return false;
+   if(changedUpdate){
+    if(old.edited||!old.evidence.every(p=>e.evidence.some(q=>canonicalize(p)===canonicalize(q))))return false;
+   }else if(canonicalize(e.evidence)!==canonicalize(old.evidence)||old.kind!==e.kind||old.significance!==e.significance||(!e.withdrawn&&old.headline!==e.headline))return false;
+  }else{
+   const update=changedUpdate&&!e.edited&&!e.withdrawn&&!old.edited;
+   if(update&&!old.evidence.every(p=>e.evidence.some(q=>canonicalize(p)===canonicalize(q))))return false;
+   if(!update&&(canonicalize(e.evidence)!==canonicalize(old.evidence)||old.kind!==e.kind||old.significance!==e.significance||(!e.withdrawn&&old.headline!==e.headline)||(e.updated??false)!==(old.updated??false)))return false;
+  }
  }if(!old&&entries.size>=200)entries.delete(entries.keys().next().value!);entries.set(e.id,e);if(!old){seen.add(e.id);added(e)}ctx?.changed();return true}
- async function issue(base:Omit<Unsigned,'signature'|'type'|'version'|'roomId'|'sourceKey'|'id'|'revision'>,id=randomKey(),revision=0,stillCurrent:()=>boolean=()=>true){const c=ctx,v=version;if(!c?.privateKey||!c.current()||pending>=8)throw Error('Commentary unavailable');pending++;try{const unsigned:Unsigned={type:'ai-commentary',version:base.headline===undefined?'semk2-commentary/1':'semk2-commentary/2',roomId:c.roomId,sourceKey:c.sourceKey,id,revision,...base};const signature=b64(new Uint8Array(await crypto.subtle.sign('Ed25519',c.privateKey,payload(unsigned))));if(ctx!==c||version!==v||!c.current()||!stillCurrent())return;const e=validateCommentaryEntry({...unsigned,signature},c.roomId,c.sourceKey,c.transcripts());validateKnown(e);if((!e.withdrawn&&stale(e))||!apply(e))throw Error('Commentary stale or limit reached');const raw=JSON.stringify(e);for(const peer of c.peers())c.send(peer,raw)}finally{pending--}}
- return {attach(c:Context){ctx=c;version++;observe(c.transcripts())},detach(){ctx=undefined;version++;rates.clear()},clear(){ctx=undefined;version++;entries.clear();seen.clear();rates.clear();history.clear()},list(){return [...entries.values()]},historySize(){return history.size},stale,proofState,observe,publish(result:CommentaryResult|EditorPost,transcripts:TranscriptEntry[],current:()=>boolean){const valid=isEditorResult(result)?validateEditorResult(result,transcripts):validateCommentaryResult(result,transcripts);if(!valid.text)return Promise.resolve();return issue({...(isEditorResult(valid)?{kind:valid.kind,headline:valid.headline,significance:valid.significance,updated:false}:{}),text:valid.text,model:valid.model,evidence:valid.evidence.map(p=>({transcript:transcripts.find(t=>t.id===p.id&&t.revision===p.revision)!,quote:p.quote})),edited:false,withdrawn:false},undefined,0,current)},/** The Editor replaces its own earlier post with the complete account of the same moment. */
+ async function issue(base:Omit<Unsigned,'signature'|'type'|'version'|'roomId'|'sourceKey'|'id'|'revision'>,id=randomKey(),revision=0,stillCurrent:()=>boolean=()=>true){const c=ctx,v=version;if(!c?.privateKey||!c.current()||pending>=8)throw Error('Commentary unavailable');pending++;try{const unsigned:Unsigned={type:'ai-commentary',version:base.headline===undefined?'semk2-commentary/1':'semk2-commentary/2',roomId:c.roomId,sourceKey:c.sourceKey,id,revision,...base};const signature=b64(new Uint8Array(await crypto.subtle.sign('Ed25519',c.privateKey,payload(unsigned))));if(ctx!==c||version!==v||!c.current()||!stillCurrent())return;const e=validateCommentaryEntry({...unsigned,signature},c.roomId,c.sourceKey,c.transcripts());validateKnown(e);if((!e.withdrawn&&stale(e))||!apply(e))throw Error('Commentary stale or limit reached');const raw=JSON.stringify(e);for(const peer of c.peers()){c.send(peer,raw);if(ackPeers.has(peer))replayQueue.append(peer,postItem(e,true))}}finally{pending--}}
+ return {attach(c:Context){replayQueue.clear();ackPeers.clear();syncPeers.clear();pendingSnapshots.clear();controlRates.clear();ctx=c;version++;observe(c.transcripts())},detach(){replayQueue.clear();ackPeers.clear();syncPeers.clear();pendingSnapshots.clear();controlRates.clear();ctx=undefined;version++;rates.clear()},clear(){replayQueue.clear();ackPeers.clear();syncPeers.clear();pendingSnapshots.clear();controlRates.clear();ctx=undefined;version++;entries.clear();seen.clear();rates.clear();history.clear()},list(){return [...entries.values()]},canSend(raw:string){try{const m=JSON.parse(raw);if(m.type==='ai-commentary'||m.type==='commentary-snapshot/1')return entries.get(m.id)?.signature===m.signature;if(m.type==='commentary-proof/1')return history.get(m.transcript?.id)?.canonical===canonicalize(m.transcript);return true}catch{return false}},historySize(){return history.size},stale,proofState,observe,publish(result:CommentaryResult|EditorPost,transcripts:TranscriptEntry[],current:()=>boolean){const valid=isEditorResult(result)?validateEditorResult(result,transcripts):validateCommentaryResult(result,transcripts);if(!valid.text)return Promise.resolve();return issue({...(isEditorResult(valid)?{kind:valid.kind,headline:valid.headline,significance:valid.significance,updated:false}:{}),text:valid.text,model:valid.model,evidence:valid.evidence.map(p=>({transcript:transcripts.find(t=>t.id===p.id&&t.revision===p.revision)!,quote:p.quote})),edited:false,withdrawn:false},undefined,0,current)},/** The Editor replaces its own earlier post with the complete account of the same moment. */
   revise(id:string,result:EditorPost,transcripts:TranscriptEntry[],current:()=>boolean){const e=entries.get(id),valid=validateEditorResult(result,transcripts);if(!e||e.version!=='semk2-commentary/2'||e.revision>=99||e.withdrawn||e.edited||e.updated||stale(e)||!valid.text)throw Error('Commentary unavailable');
    // Preserve the whole earlier proof alongside the new one, or decline the combined post.
    const evidence=valid.evidence.map(p=>({transcript:transcripts.find(t=>t.id===p.id&&t.revision===p.revision)!,quote:p.quote}));
@@ -64,5 +102,17 @@ export function createCommentaryRoom(added:(entry:CommentaryEntry)=>void){
     if(!same)evidence.push(prior);
    }
    if(evidence.length>2)throw Error('Commentary unavailable');
-   return issue({kind:valid.kind,headline:valid.headline,significance:valid.significance,updated:true,text:valid.text,model:valid.model,evidence,edited:false,withdrawn:false},id,e.revision+1,current)},edit(id:string,text:string){const e=entries.get(id);if(!e||e.revision>=99||e.withdrawn||stale(e))throw Error('Commentary unavailable');return issue({...editorial(e),text:text.trim(),model:e.model,evidence:e.evidence,edited:true,withdrawn:false},id,e.revision+1)},remove(id:string){const e=entries.get(id);if(!e||e.revision>=99||e.withdrawn)throw Error('Commentary unavailable');return issue({...editorial(e,true),text:'',model:e.model,evidence:e.evidence,edited:e.edited,withdrawn:true},id,e.revision+1)},receive(peer:string,raw:string){if(raw.length>4096)return false;let m:any;try{m=JSON.parse(raw)}catch{return false}if(m?.type!=='ai-commentary')return false;const c=ctx;if(!c||!c.current())return true;const now=Date.now(),rate=rates.get(peer);if(!rate||now-rate.at>=10000)rates.set(peer,{at:now,count:1});else if(++rate.count>40)return true;try{observe(c.transcripts());const e=validateCommentaryEntry(m,c.roomId,c.sourceKey,c.transcripts());validateKnown(e);apply(e)}catch{}return true},forgetPeer(id:string){rates.delete(id)}};
+   return issue({kind:valid.kind,headline:valid.headline,significance:valid.significance,updated:true,text:valid.text,model:valid.model,evidence,edited:false,withdrawn:false},id,e.revision+1,current)},edit(id:string,text:string){const e=entries.get(id);if(!e||e.revision>=99||e.withdrawn||stale(e))throw Error('Commentary unavailable');return issue({...editorial(e),text:text.trim(),model:e.model,evidence:e.evidence,edited:true,withdrawn:false},id,e.revision+1)},remove(id:string){const e=entries.get(id);if(!e||e.revision>=99||e.withdrawn)throw Error('Commentary unavailable');return issue({...editorial(e,true),text:'',model:e.model,evidence:e.evidence,edited:e.edited,withdrawn:true},id,e.revision+1)},ready(peer:string){const c=ctx;if(!c||!c.current()||!c.peers().includes(peer))return;if(c.privateKey)replay(peer,false);else {syncPeers.add(peer);c.send(peer,JSON.stringify({type:'commentary-hello/1'}))}},receive(peer:string,raw:string){if(raw.length>4096)return false;let m:any;try{m=JSON.parse(raw)}catch{return false}if(!['ai-commentary','commentary-hello/1','commentary-ack/1','commentary-proof/1','commentary-snapshot/1'].includes(m?.type))return false;const c=ctx;if(!c||!c.current())return true;
+ if(m.type==='commentary-hello/1'){if(c.privateKey&&c.peers().includes(peer)&&Object.keys(m).length===1&&!ackPeers.has(peer)){ackPeers.add(peer);replay(peer,true)}return true}
+ if(m.type==='commentary-proof/1'){if(!allowControl(peer,m.type))return true;if(!c.privateKey&&syncPeers.has(peer)&&Object.keys(m).sort().join(',')==='transcript,type')try{const t=validateTranscript(m.transcript,c.roomId,c.sourceKey);observe([t]);c.changed();c.send(peer,JSON.stringify({type:'commentary-ack/1',id:t.id,revision:t.revision,signature:t.signature}))}catch{}return true}
+ if(m.type==='commentary-ack/1'){
+  if(Object.keys(m).sort().join(',')==='id,revision,signature,type')replayQueue.acknowledge(peer,m.id,m.revision,m.signature);
+  return true;
+ }
+ if(m.type==='commentary-snapshot/1'){
+  if(!allowControl(peer,m.type))return true;
+  if(!c.privateKey&&syncPeers.has(peer)&&Object.keys(m).sort().join(',')==='id,revision,signature,type'&&key(m.id)&&Number.isInteger(m.revision)&&m.revision>=0&&m.revision<=99&&typeof m.signature==='string'&&m.signature.length<=100)pendingSnapshots.set(peer,m.signature);
+  return true;
+ }
+const now=Date.now(),rate=rates.get(peer);if(!rate||now-rate.at>=10000)rates.set(peer,{at:now,count:1});else if(++rate.count>40)return true;try{observe(c.transcripts());const e=validateCommentaryEntry(m,c.roomId,c.sourceKey,c.transcripts());validateKnown(e);const snapshot=pendingSnapshots.get(peer)===e.signature;pendingSnapshots.delete(peer);apply(e,snapshot);if(!c.privateKey&&syncPeers.has(peer))c.send(peer,JSON.stringify({type:'commentary-ack/1',id:e.id,revision:e.revision,signature:e.signature}))}catch{}return true},forgetPeer(id:string){replayQueue.stop(id);ackPeers.delete(id);syncPeers.delete(id);pendingSnapshots.delete(id);for(const k of controlRates.keys())if(k.startsWith(id+':'))controlRates.delete(k);rates.delete(id)}};
 }
