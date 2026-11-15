@@ -89,7 +89,7 @@ export interface PublisherOptions {
   onMuxedTerminalAudioOnly?: (sequence:number)=>Promise<void>;
   onMuxedTimingError?: (error:Error)=>void;
   /** Bounds on when media time zero was captured. 'earliest' is called immediately before the encoder pipeline starts
-   * reading the tracks (encoder preparation is already over); 'latest' when the first encoded video packet is seen.
+   * reading the tracks (encoder preparation is already over); 'latest' when the first encoded audio or video packet is seen.
    * Observation only: a throwing observer is ignored. */
   onMediaOrigin?: (bound:'earliest'|'latest')=>void;
 }
