@@ -82,6 +82,7 @@ export function createDurableViewing(store: Store, until: number, options: {
   const now = options.now ?? Date.now;
   let value = cleanViewing(null, until, now()), closed = false, hydrated = false, revision = 0, written = 0;
   let timer: ReturnType<typeof setTimeout> | undefined, pending: Promise<boolean> | undefined;
+  let hydration: Promise<void> | undefined;
   const touched = new Set<Field>(), touchedPositions = new Set<string>(), touchedReplies = new Set<string>();
   const dirtyReplies = new Map<string, {patch: ReplyDraftPatch; revision: number}>();
   const snapshot = () => cleanViewing(value, until, now());
@@ -136,7 +137,9 @@ export function createDurableViewing(store: Store, until: number, options: {
         revision++;
       }
     },
-    async hydrate() {
+    hydrate() {
+      if (hydration) return hydration;
+      const operation = (async () => {
       const data = await store.viewing();
       if (closed) return;
       const saved = cleanViewing(data, until, now()), applied: Field[] = [];
@@ -156,7 +159,12 @@ export function createDurableViewing(store: Store, until: number, options: {
       options.changed?.(snapshot(), applied);
       if (rejectedReplies.length) { for (const d of rejectedReplies) dirtyReplies.delete(replyKey(d.parent, d.binding)); options.replyDraftsRejected?.(rejectedReplies); }
       if (revision !== written) schedule();
+      })();
+      hydration = operation;
+      void operation.finally(() => { if (hydration === operation) hydration = undefined; }).catch(() => {});
+      return operation;
     },
+    waitForHydration() { return hydration; },
     update, snapshot, flush,
     setReplyDraft(parent: ParentRef, binding: string, expires: number, text: string) {
       if (closed || !validParent(parent) || !id(binding) || !Number.isSafeInteger(expires) || expires <= now() || expires > until || typeof text !== 'string' || text.length > 1000) return false;
