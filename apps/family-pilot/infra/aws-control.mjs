@@ -1,3 +1,4 @@
+import {ROOM_LIFETIME_MS} from '../room-lifetime.mjs';
 import {descriptionAllowed,validDescription} from './description-relay.mjs';
 import {makeKinesisTurnProvider} from './turn-provider.mjs';
 import {holderInventoryValid,holderLookupValid,replaceHolderInventory,holderLookupAllowed,findHolders} from './holder-directory.mjs';
@@ -108,7 +109,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
    for(let attempt=0;attempt<8;attempt++){attemptedLastScan=false;for(let slot=isPilot?32:0;slot<(isPilot?35:32);slot++){
     const key=`ROOM#${slot}`,old=await store.get(key);if(old&&available(old.data,nowMs))continue;
     attemptedLastScan=true;
-    const roomId=`${slot}-${random(16)}`,expiresAtMs=nowMs+4*3600000,room={roomId,hostHash:hash(hostToken),viewerHash:hash(viewerToken),sourceKey:body.sourceKey,...(body.profile?{profile:body.profile}:{}),...(isPublic?{creationClass:'public'}:{}),expiresAtMs,pendingUntil:nowMs+120000,members:{},head:null,lastHeadSequence:-1,epochId:null};
+    const roomId=`${slot}-${random(16)}`,expiresAtMs=nowMs+ROOM_LIFETIME_MS,room={roomId,hostHash:hash(hostToken),viewerHash:hash(viewerToken),sourceKey:body.sourceKey,...(body.profile?{profile:body.profile}:{}),...(isPublic?{creationClass:'public'}:{}),expiresAtMs,pendingUntil:nowMs+120000,members:{},head:null,lastHeadSequence:-1,epochId:null};
     const op={key,expected:old?.version,data:room,expiresAtMs};
     const result=isPublic?await admission.reserve(event.requestContext?.http?.sourceIp,nowMs,op):await store.transact([op])?'created':'retry';
     if(result==='created')return answer(201,{roomId,hostToken,viewerToken,sourceKey:body.sourceKey,expiresAtMs,...(body.profile?{profile:body.profile}:{})});
@@ -195,7 +196,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
        const live=await getRoom(item.data.roomId),peer=live?.data?.members?.[id];
        if(!live||!available(live.data,now())||!peer?.ready||peer.id!==conn.data.memberId||peer.role!=='host'||!descriptionAllowed(gate.data,live.data,now())||!validDescription(m.card,live.data,now()))break;
        const previous=await store.get(k);if(previous&&previous.data.card.issuedAtMs>=m.card.issuedAtMs)break;
-       const until=Math.min(m.card.expiresAtMs,live.data.expiresAtMs,gate.data.expiresAtMs,now()+1800000);
+       const until=Math.min(m.card.expiresAtMs,live.data.expiresAtMs,gate.data.expiresAtMs);
        if(await store.transact([{key:k,expected:previous?.version,data:{card:m.card,expiresAtMs:until},expiresAtMs:until},{key:keyForRoom(live.data.roomId),expected:live.version,check:true},{key:`CONN#${id}`,expected:conn.version,check:true},{key:'DESCRIPTION-PILOT',expected:gate.version,check:true}]))break;
       }
      }else if(m.type==='description-get'&&exactV2(m,['type','nonce'])&&typeof m.nonce==='string'&&/^[A-Za-z0-9_-]{22}$/.test(m.nonce)){

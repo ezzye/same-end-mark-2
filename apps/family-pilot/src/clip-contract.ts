@@ -1,8 +1,10 @@
+import {ROOM_LIFETIME_MS} from '../room-lifetime.mjs';
 import canonicalize from 'canonicalize';
 import {b64,verifySourceSignature,validateDescriptor} from './authority';
 import type {ObjectDescriptor} from './contracts';
 
-export const CLIP_MAX_BYTES=32*1024*1024, CLIP_MAX_OBJECTS=96, CLIP_MAX_AGE=30*60*1000;
+export const CLIP_MAX_BYTES=32*1024*1024, CLIP_MAX_OBJECTS=96;
+export const LEGACY_CLIP_LIFETIME_MS = 30 * 60 * 1000;
 export const CLIP_MANIFEST_MIME='application/vnd.same-end.clip+json';
 export type ClipCard={type:'clip-card';version:'semk2-clip/1';roomId:string;sourceKey:string;clipId:string;caption:string;issuedAtMs:number;expiresAtMs:number;durationMs:number;totalBytes:number;objectCount:number;manifest:ObjectDescriptor;signature:string};
 export type ClipManifest={version:'semk2-clip-manifest/1';roomId:string;sourceKey:string;clipId:string;objects:ObjectDescriptor[]};
@@ -34,7 +36,7 @@ function verifyClipSignature(signature:unknown,card:Omit<ClipCard,'signature'>,s
 export async function signClipCard(card:Omit<ClipCard,'signature'>,privateKey:CryptoKey):Promise<ClipCard>{return {...card,signature:b64(new Uint8Array(await crypto.subtle.sign('Ed25519',privateKey,payload(card))))}}
 export function validateClipCard(card:unknown,roomId:string,sourceKey:string,now=Date.now()):ClipCard{
  const c=card as ClipCard;
- if(!exact(c,['type','version','roomId','sourceKey','clipId','caption','issuedAtMs','expiresAtMs','durationMs','totalBytes','objectCount','manifest','signature'])||c.type!=='clip-card'||c.version!=='semk2-clip/1'||c.roomId!==roomId||c.sourceKey!==sourceKey||!key(sourceKey)||!key(c.clipId)||typeof c.caption!=='string'||!c.caption.trim()||c.caption.length>120||!integer(c.issuedAtMs,0,Number.MAX_SAFE_INTEGER)||!integer(c.expiresAtMs,c.issuedAtMs,Number.MAX_SAFE_INTEGER)||c.expiresAtMs-c.issuedAtMs>CLIP_MAX_AGE||c.expiresAtMs<=now||c.issuedAtMs>now+60000||!integer(c.durationMs,1,180000)||!integer(c.totalBytes,1,CLIP_MAX_BYTES)||!integer(c.objectCount,2,CLIP_MAX_OBJECTS))throw Error('Invalid clip card');
+ if(!exact(c,['type','version','roomId','sourceKey','clipId','caption','issuedAtMs','expiresAtMs','durationMs','totalBytes','objectCount','manifest','signature'])||c.type!=='clip-card'||c.version!=='semk2-clip/1'||c.roomId!==roomId||c.sourceKey!==sourceKey||!key(sourceKey)||!key(c.clipId)||typeof c.caption!=='string'||!c.caption.trim()||c.caption.length>120||!integer(c.issuedAtMs,0,Number.MAX_SAFE_INTEGER)||!integer(c.expiresAtMs,c.issuedAtMs,Number.MAX_SAFE_INTEGER)||c.expiresAtMs-c.issuedAtMs>ROOM_LIFETIME_MS||c.expiresAtMs<=now||c.issuedAtMs>now+60000||!integer(c.durationMs,1,180000)||!integer(c.totalBytes,1,CLIP_MAX_BYTES)||!integer(c.objectCount,2,CLIP_MAX_OBJECTS))throw Error('Invalid clip card');
  const d=c.manifest;if(!exact(d,['kind','track','sequence','mediaStartMs','durationMs','mime','codecConfigId','lengthBytes','infoHash','sha256'])||d.kind!=='init'||d.track!=='muxed'||d.sequence!==0||d.mediaStartMs!==0||d.durationMs!==0||d.mime!==CLIP_MANIFEST_MIME||d.codecConfigId!=='clip-manifest/1'||!integer(d.lengthBytes,1,65536)||typeof d.infoHash!=='string'||!/^[a-f0-9]{40}$/.test(d.infoHash)||typeof d.sha256!=='string'||!/^[a-f0-9]{64}$/.test(d.sha256)||c.totalBytes+d.lengthBytes>CLIP_MAX_BYTES)throw Error('Invalid clip manifest reference');
  const {signature,...unsigned}=c;if(!verifyClipSignature(signature,unsigned,sourceKey))throw Error('Clip signature rejected');return c;
 }

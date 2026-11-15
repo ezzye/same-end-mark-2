@@ -1,7 +1,7 @@
 import {earliestReceipt} from './post-receipt-time';
 import { validateClipRenditionCard, validateClipRenditionManifest, type ClipRenditionCard } from './clip-rendition-contract';
 import { verifyObjectBytes } from './object-integrity';
-import { validateClipCard, validateClipManifest, type ClipCard } from './clip-contract';
+import { LEGACY_CLIP_LIFETIME_MS, validateClipCard, validateClipManifest, type ClipCard } from './clip-contract';
 import type { ObjectDescriptor } from './contracts';
 import { CLIP_ROOM_CARD_LIMIT, CLIP_ROOM_RETAINED_BYTES } from './clip-policy';
 export const CLIP_DB_NAME = 'same-end-temporary-clips-v1', CLIP_DISK_CAP = 128 * 1024 * 1024;
@@ -39,6 +39,7 @@ export type DiskPart = {
     bytes: Uint8Array;
 };
 export type DiskHeader = {
+    format?: 'clip-family/1' | 'clip-room-deadline/1';
     receivedAtMs?: number;
     ns: string;
     id: string;
@@ -227,7 +228,7 @@ function each(store: IDBObjectStore, fn: (cursor: IDBCursorWithValue) => void): 
 const unsupportedHeader = (h: unknown) => {
     if (!h || typeof h !== 'object') return false;
     const row = h as Record<string, unknown>;
-    if (row.format !== undefined && row.format !== 'clip-family/1') return true;
+    if (row.format !== undefined && row.format !== 'clip-family/1' && row.format !== 'clip-room-deadline/1') return true;
     if (row.family !== undefined) {
         const family = row.family as Record<string, unknown> | null;
         if (!family || typeof family !== 'object' || family.kind !== 'small-video/1') return true;
@@ -508,7 +509,9 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
                 throw Error('Clip expired');
             const samePost = !!old && JSON.stringify(old.card) === JSON.stringify(card);
             const receipt = earliestReceipt(samePost ? old.receivedAtMs : undefined, receivedAtMs);
-            const h: DiskHeader = { ns, id: card.clipId, card, ...(receipt === undefined ? {} : {receivedAtMs:receipt}), ...(family ? {family} : {}), ...(samePost && old.caption ? {caption:old.caption} : {}), count: items.length, bytes, expiresAtMs: card.expiresAtMs, writeId: crypto.randomUUID() };
+            // Old tabs skip unfamiliar formats; without the marker they can discard a valid long clip as invalid.
+            const format = card.expiresAtMs - card.issuedAtMs > LEGACY_CLIP_LIFETIME_MS ? 'clip-room-deadline/1' : undefined;
+            const h: DiskHeader = { ns, id: card.clipId, card, ...(format ? {format} : {}), ...(receipt === undefined ? {} : {receivedAtMs:receipt}), ...(family ? {family} : {}), ...(samePost && old.caption ? {caption:old.caption} : {}), count: items.length, bytes, expiresAtMs: card.expiresAtMs, writeId: crypto.randomUUID() };
             clips.put(h);
             items.forEach((part, index) => parts.put({ ns, id: card.clipId, index, descriptor: part.descriptor, data: new Blob([part.bytes as BlobPart]) }));
             await done;
