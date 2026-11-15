@@ -672,3 +672,15 @@ test('additional capture prepares its own smaller copy with captions off and dro
   pending.resolve({available:true,objects:[],durationMs:1000});await tick();assert.deepEqual(results,[]);
  }finally{extra.stop();globalThis.Worker=previousWorker}
 });
+
+test('a fresh viewing owner hydrates an already-open store and does not rehydrate on retry',async()=>{
+ const f=await fixture(),until=Date.now()+60000;let reads=0;
+ f.room._storage=true;f.room.viewingStore=()=>({viewing:async()=>{reads++;return {version:1,until,draft:'saved',muted:false,selected:null,anchor:null,positions:[],replyDrafts:[]}},saveViewing:async()=>{}});
+ f.api.authenticatePlayback(until);f.api.testBeginDurable(until);f.api.attachStorage();await tick();await tick();assert.equal(reads,1);assert.equal(f.api.testDurableState().draft,'saved');f.api.attachStorage();await tick();assert.equal(reads,1);
+});
+
+test('a failed read from an already-open store is retried for the same viewing owner',async()=>{
+ const f=await fixture(),until=Date.now()+60000;let reads=0;
+ f.room._storage=true;f.room.viewingStore=()=>({viewing:async()=>{if(++reads===1)throw Error('blocked');return {version:1,until,draft:'recovered',muted:false,selected:null,anchor:null,positions:[],replyDrafts:[]}},saveViewing:async()=>{}});
+ f.api.authenticatePlayback(until);f.api.testBeginDurable(until);f.api.attachStorage();await tick();await tick();assert.equal(reads,1);f.elements('clip-storage-retry').onclick();await tick();await tick();assert.equal(reads,2);assert.equal(f.api.testDurableState().draft,'recovered');
+});

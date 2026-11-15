@@ -11,7 +11,7 @@ function setup(options={}){
  class Audio extends EventTarget{src='';ended=false;playing=false;plays=0;readyState=3;error=null;get currentSrc(){return this.src}play(){this.plays++;this.playing=true;this.dispatchEvent(new Event('play'));return Promise.resolve()}pause(){if(this.playing){this.playing=false;this.dispatchEvent(new Event('pause'))}}getAttribute(k){return k==='src'?(this.src||null):null}removeAttribute(){this.src=''}load(){}}
  const audio=new Audio(),cards=['a','b','c'].map(clipId=>({clipId,signature:clipId,expiresAtMs:Date.now()+60000,audioDescriptor:{lengthBytes:3}}));
  let current=true,usable=true,changes=0,download=async(id,signal)=>{calls.push({id,signal});return Uint8Array.of(1,2,3)};
- const player=createClipAudioPlayer({downloadVerifiedLocal:options.downloadVerifiedLocal,viewingPosition:options.viewingPosition,clickOnly:options.clickOnly,localPlaybackCurrent:options.localPlaybackCurrent,canContinueLocal:options.canContinueLocal,cards:()=>cards,current:()=>current,usable:()=>usable,download:(id,signal,localOnly)=>download(id,signal,localOnly),audio,delivery:options.delivery,has:options.has,now:options.now,programmeSelect:options.programmeSelect,programmeReady:options.programmeReady,programmeEnd:options.programmeEnd,programmePause:options.programmePause,programmeResume:options.programmeResume,onUserPause:options.onUserPause,onUserPlay:options.onUserPlay,
+ const player=createClipAudioPlayer({waitForPosition:options.waitForPosition,downloadVerifiedLocal:options.downloadVerifiedLocal,viewingPosition:options.viewingPosition,clickOnly:options.clickOnly,localPlaybackCurrent:options.localPlaybackCurrent,canContinueLocal:options.canContinueLocal,cards:()=>cards,current:()=>current,usable:()=>usable,download:(id,signal,localOnly)=>download(id,signal,localOnly),audio,delivery:options.delivery,has:options.has,now:options.now,programmeSelect:options.programmeSelect,programmeReady:options.programmeReady,programmeEnd:options.programmeEnd,programmePause:options.programmePause,programmeResume:options.programmeResume,onUserPause:options.onUserPause,onUserPlay:options.onUserPlay,
   acquire:id=>acquired.push(id),release:()=>releases.push(true),changed(){changes++},status:text=>statuses.push(text)});
  return {player,audio,cards,calls,statuses,created,revoked,acquired,releases,get changes(){return changes},set current(value){current=value},set usable(value){usable=value},set download(value){download=value},close(){player.stop();globalThis.URL=originalURL}};
 }
@@ -189,7 +189,7 @@ test('reentrant manual replacement during released retry keeps the newer selecti
 
 test('click-only audio preserves each post position and does not restart after reconnect',async()=>{
  const h=setup({clickOnly:true});h.audio.duration=30;h.audio.currentTime=0;
- try{h.player.select('a');await tick();h.audio.currentTime=8;h.player.select('b');await tick();h.audio.currentTime=4;h.player.select('a');await tick();h.audio.currentTime=0;h.audio.dispatchEvent(new Event('loadedmetadata'));assert.equal(h.audio.currentTime,8);const before=h.audio.plays;h.player.suspend();h.player.reattach();await tick();assert.equal(h.audio.plays,before)}finally{h.close()}
+ try{h.player.select('a');await tick();h.audio.dispatchEvent(new Event('loadedmetadata'));h.audio.currentTime=8;h.player.select('b');await tick();h.audio.currentTime=0;h.audio.dispatchEvent(new Event('loadedmetadata'));h.audio.currentTime=4;h.player.select('a');await tick();h.audio.currentTime=0;h.audio.dispatchEvent(new Event('loadedmetadata'));assert.equal(h.audio.currentTime,8);const before=h.audio.plays;h.player.suspend();h.player.reattach();await tick();assert.equal(h.audio.plays,before)}finally{h.close()}
 });
 
 test('a verified playing audio post can finish during suspension without starting another',async()=>{
@@ -204,7 +204,7 @@ test('pending audio readiness is retired on reconnect and cannot start later',as
 
 test('explicit audio seek to zero replaces the old saved position',async()=>{
  const events=[],h=setup({clickOnly:true,viewingPosition:(...args)=>{events.push(args)}});h.audio.duration=30;h.audio.currentTime=0;
- try{h.player.select('a');await tick();h.audio.currentTime=8;h.audio.dispatchEvent(new Event('timeupdate'));h.audio.currentTime=0;h.audio.dispatchEvent(new Event('timeupdate'));h.player.select('b');await tick();assert(events.some(x=>x[0]==='a'&&x[4]===0))}finally{h.close()}
+ try{h.player.select('a');await tick();h.audio.dispatchEvent(new Event('loadedmetadata'));h.audio.currentTime=8;h.audio.dispatchEvent(new Event('timeupdate'));h.audio.currentTime=0;h.audio.dispatchEvent(new Event('timeupdate'));h.player.select('b');await tick();assert(events.some(x=>x[0]==='a'&&x[4]===0))}finally{h.close()}
 });
 
 
@@ -334,4 +334,31 @@ test('click-only reconnect retires unready manual selection; a new deliberate se
   stale.fn();h.audio.readyState=3;h.audio.dispatchEvent(new Event('canplay'));assert.deepEqual(events,[]);assert.equal(h.player.selection,undefined);assert.equal(h.audio.plays,0);
   h.audio.readyState=0;h.player.select('a');await tick();h.audio.readyState=3;h.audio.dispatchEvent(new Event('canplay'));assert.deepEqual(events,['select:a','ready:a']);assert(h.player.ownsPlayback);
  }finally{h.close();globalThis.setTimeout=nativeTimeout}
+});
+
+test('unready audio does not replace a saved position when switched',async()=>{
+ const saved=new Map([['a',8]]),h=setup({clickOnly:true,viewingPosition:(id,_asset,_duration,_expires,time)=>{if(time===undefined)return saved.get(id);if(time===null)saved.delete(id);else saved.set(id,time)}});h.audio.duration=30;h.audio.currentTime=0;
+ try{h.player.select('a');await tick();h.player.select('b');await tick();assert.equal(saved.get('a'),8);h.player.select('a');await tick();h.audio.currentTime=0;h.audio.dispatchEvent(new Event('loadedmetadata'));assert.equal(h.audio.currentTime,8)}finally{h.close()}
+});
+
+test('late restored audio position waits for metadata and does not play',async()=>{
+ let saved;const h=setup({clickOnly:true,viewingPosition:(_id,_asset,_duration,_expires,time)=>time===undefined?saved:undefined,programmeSelect:()=>true,programmeReady(){}});h.audio.duration=30;h.audio.currentTime=0;
+ try{h.player.select('a');await tick();saved=8;h.player.restorePosition();assert.equal(h.audio.currentTime,0);h.audio.dispatchEvent(new Event('loadedmetadata'));assert.equal(h.audio.currentTime,8);assert.equal(h.audio.plays,0)}finally{h.close()}
+});
+
+test('end removes a saved audio position without writing it back during cleanup',async()=>{
+ const writes=[],h=setup({clickOnly:true,viewingPosition:(...args)=>writes.push(args[4])});h.audio.duration=30;h.audio.currentTime=0;
+ try{h.player.select('a');await tick();h.audio.dispatchEvent(new Event('loadedmetadata'));h.audio.currentTime=8;h.audio.dispatchEvent(new Event('ended'));assert.equal(writes.at(-1),null)}finally{h.close()}
+});
+
+test('pending position hydration gates explicit audio until saved offset is applied',async()=>{
+ const pending=deferred(),ready=[],writes=[];let saved;
+ const h=setup({clickOnly:true,waitForPosition:()=>pending.promise,viewingPosition:(_id,_asset,_duration,_expires,time)=>{if(time===undefined)return saved;writes.push(time)},programmeSelect:()=>true,programmeReady:()=>ready.push(h.audio.currentTime)});
+ h.audio.duration=30;h.audio.currentTime=0;
+ try{h.player.select('a');await tick();h.audio.dispatchEvent(new Event('loadedmetadata'));h.audio.dispatchEvent(new Event('canplay'));assert.deepEqual(ready,[]);assert.deepEqual(writes,[]);saved=8;pending.resolve();await tick();assert.deepEqual(ready,[8]);assert.equal(h.audio.plays,0)}finally{h.close()}
+});
+
+test('pause while position hydration waits does not trigger playback when it completes',async()=>{
+ const pending=deferred(),ready=[];const h=setup({clickOnly:true,waitForPosition:()=>pending.promise,programmeSelect:()=>true,programmeReady:()=>ready.push(true)});h.audio.duration=30;h.audio.currentTime=0;
+ try{h.player.select('a');await tick();h.audio.dispatchEvent(new Event('loadedmetadata'));h.audio.dispatchEvent(new Event('canplay'));h.player.pause();pending.resolve();await tick();assert.deepEqual(ready,[]);assert.equal(h.audio.plays,0)}finally{h.close()}
 });

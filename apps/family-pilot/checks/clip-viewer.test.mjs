@@ -464,7 +464,7 @@ test('automatic feed preparation verifies a clip without mounting or playing it'
 
 test('click-only video remembers each post position and reconnect does not start it',async()=>{
  const h=setup(2,undefined,{prepareOnly:true,clickOnly:true,localPlaybackCurrent:()=>true});h.cards.forEach((card,i)=>{card.durationMs=30000;card.manifest.sha256=String(i).repeat(64)});let plays=0;h.video.play=()=>{plays++;return Promise.resolve()};h.video.duration=30;h.video.currentTime=0;
- try{h.viewer.request('c0','play');await tick();await tick();h.video.currentTime=8;h.viewer.request('c1','play');await tick();await tick();h.video.currentTime=4;h.viewer.request('c0','play');await tick();await tick();h.video.currentTime=0;h.video.dispatchEvent(new Event('loadedmetadata'));assert.equal(h.video.currentTime,8);const before=plays;h.viewer.suspend();h.viewer.reattach();await tick();await tick();assert.equal(plays,before)}finally{h.close()}
+ try{h.viewer.request('c0','play');await tick();await tick();h.video.dispatchEvent(new Event('loadedmetadata'));h.video.currentTime=8;h.viewer.request('c1','play');await tick();await tick();h.video.currentTime=0;h.video.dispatchEvent(new Event('loadedmetadata'));h.video.currentTime=4;h.viewer.request('c0','play');await tick();await tick();h.video.currentTime=0;h.video.dispatchEvent(new Event('loadedmetadata'));assert.equal(h.video.currentTime,8);const before=plays;h.viewer.suspend();h.viewer.reattach();await tick();await tick();assert.equal(plays,before)}finally{h.close()}
 });
 
 test('feed preparation continues while a post is paused and visits older available posts',async()=>{
@@ -593,4 +593,19 @@ test('arrival-ordered restored posts prepare the latest then fairly reach the ol
 test('automatic preparation continues through the queue after a transfer settles without a render callback',async()=>{
  const local=new Set();let plays=0;const h=setup(3,undefined,{prepareOnly:true,clickOnly:true,localPlaybackCurrent:()=>true,has:id=>local.has(id),changed:()=>{}});h.video.play=()=>{plays++;return Promise.resolve()};h.download=async id=>{h.calls.push(id);local.add(id);return [Uint8Array.of(1)]};
  try{h.viewer.start('highlights');for(let i=0;i<6;i++)await tick();assert.deepEqual(new Set(h.calls),new Set(['c0','c1','c2']));assert.equal(plays,0);assert.equal(h.created.length,0)}finally{h.close()}
+});
+
+test('unready video does not replace a saved position when switched',async()=>{
+ const saved=new Map([['c0',8]]),h=setup(2,undefined,{prepareOnly:true,clickOnly:true,localPlaybackCurrent:()=>true,viewingPosition:(id,_asset,_duration,_expires,time)=>{if(time===undefined)return saved.get(id);if(time===null)saved.delete(id);else saved.set(id,time)}});h.cards.forEach((c,i)=>{c.durationMs=30000;c.manifest.sha256=String(i).repeat(64)});h.video.duration=30;h.video.currentTime=0;
+ try{h.viewer.request('c0','play');await tick();await tick();h.viewer.request('c1','play');await tick();await tick();assert.equal(saved.get('c0'),8);h.viewer.request('c0','play');await tick();await tick();h.video.currentTime=0;h.video.dispatchEvent(new Event('loadedmetadata'));assert.equal(h.video.currentTime,8)}finally{h.close()}
+});
+
+test('video keeps separate in-memory positions for different signed copies',async()=>{
+ let variant='a';const h=setup(1,undefined,{prepareOnly:true,clickOnly:true,localPlaybackCurrent:()=>true,representation:()=>({...h.cards[0],manifest:{...h.cards[0].manifest,sha256:variant.repeat(64)}})});h.cards[0].durationMs=30000;h.cards[0].manifest.sha256='a'.repeat(64);h.video.duration=30;h.video.currentTime=0;
+ try{h.viewer.request('c0','play');await tick();await tick();h.video.dispatchEvent(new Event('loadedmetadata'));h.video.currentTime=8;variant='b';h.viewer.request('c0','play');await tick();await tick();h.video.currentTime=0;h.video.dispatchEvent(new Event('loadedmetadata'));h.video.currentTime=4;variant='a';h.viewer.request('c0','play');await tick();await tick();h.video.currentTime=0;h.video.dispatchEvent(new Event('loadedmetadata'));assert.equal(h.video.currentTime,8)}finally{h.close()}
+});
+
+test('late restored video position is applied only before movement and never starts playback',async()=>{
+ let saved;const h=setup(1,undefined,{prepareOnly:true,clickOnly:true,localPlaybackCurrent:()=>true,viewingPosition:(_id,_asset,_d,_e,time)=>time===undefined?saved:undefined,programmeReady(){}});h.cards[0].durationMs=30000;h.cards[0].manifest.sha256='a'.repeat(64);h.video.duration=30;h.video.currentTime=0;let plays=0;h.video.play=()=>{plays++;return Promise.resolve()};
+ try{h.viewer.request('c0','play');await tick();await tick();h.video.dispatchEvent(new Event('loadedmetadata'));saved=8;h.viewer.restorePosition();assert.equal(h.video.currentTime,8);assert.equal(plays,0)}finally{h.close()}
 });

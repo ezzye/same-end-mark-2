@@ -1,7 +1,9 @@
+import {createMediaPositionLifecycle} from './media-position-lifecycle';
 import type {AdaptiveDeliveryPolicy} from './adaptive-delivery';
 import type {ClipAudioAssetCard} from './clip-audio-asset-contract';
 
 type Context = {
+  waitForPosition?:()=>Promise<unknown>|undefined;
   downloadVerifiedLocal?: (id:string,signal:AbortSignal)=>Promise<Uint8Array>;
   hasVerifiedLocal?: (id:string)=>boolean;
   viewingPosition?:(post:string,asset:string,duration:number,expires:number,time?:number|null)=>number|undefined;
@@ -37,7 +39,7 @@ export function createClipAudioPlayer(ctx: Context) {
   const audio = ctx.audio;
   let epoch = 0, owned = false, reconnecting = false, paused = false, blocked = false, pending: string | undefined, waiting: string | undefined;
   let active: {id: string; abort: AbortController; timer: ReturnType<typeof setTimeout>} | undefined;
-  let selected: {card: ClipAudioAssetCard; url: string; timer: ReturnType<typeof setTimeout>; handlers: [string, EventListener][]; ready: boolean; preparationTimer?: ReturnType<typeof setTimeout>; retryPreparation: boolean; checkReady: () => void} | undefined;
+  let selected: {card: ClipAudioAssetCard; url: string; timer: ReturnType<typeof setTimeout>; handlers: [string, EventListener][]; ready: boolean; preparationTimer?: ReturnType<typeof setTimeout>; retryPreparation: boolean; checkReady: () => void; savePosition?:()=>void; restorePosition?:()=>void; positionReady?:(retry:()=>void)=>boolean; disposePosition?:()=>void} | undefined;
   let playAttempt = 0;
   let userPaused = false, releasedAutomatic = false;
   let origin: 'auto' | 'manual' | undefined;
@@ -62,9 +64,9 @@ export function createClipAudioPlayer(ctx: Context) {
 
   function clearPlayer() {
     playAttempt++;
-    const old = selected; selected = undefined; releasedAutomatic = false;
+    const old = selected; releasedAutomatic = false;
     if (!old) return;
-    if(ctx.clickOnly&&Number.isFinite(audio.currentTime)&&audio.currentTime>=0&&!audio.ended){ctx.viewingPosition?.(old.card.clipId,old.card.audioDescriptor.sha256,audio.duration,old.card.expiresAtMs,audio.currentTime);positions.set(old.card.clipId,{signature:old.card.signature,time:audio.currentTime});while(positions.size>128)positions.delete(positions.keys().next().value!)}
+    old.savePosition?.(); old.disposePosition?.(); selected = undefined;
     ctx.beforeClear?.(); clearTimeout(old.timer); clearTimeout(old.preparationTimer);
     for (const [name, fn] of old.handlers) audio.removeEventListener(name, fn);
     try { audio.pause(); audio.removeAttribute('src'); audio.load(); } catch { /* Finish releasing the URL. */ }
@@ -174,7 +176,7 @@ export function createClipAudioPlayer(ctx: Context) {
         const current = () => identityCurrent() && owned && !releasedAutomatic;
         on('play', () => { if (current() && !audio.paused) { take(id); paused = blocked = userPaused = false; userEvent(ctx.onUserPlay); ctx.status('Playing shared audio.'); notify(); } });
         on('pause', () => { if (current() && !audio.ended) { if(ctx.programmePause?.())return; playAttempt++; const newlyPaused = !userPaused; paused = userPaused = true; if (newlyPaused) userEvent(ctx.onUserPause); ctx.status('Audio paused. Press Play this audio to continue.'); notify(); } });
-        on('ended', () => { if (current()) { if(ctx.clickOnly)positions.delete(id);ctx.viewingPosition?.(id,card.audioDescriptor.sha256,audio.duration,card.expiresAtMs,null);ctx.programmeEnd?.(id,'ended'); const automatic=origin==='auto';clearPlayer(); paused = blocked = false; ctx.status('Audio clip finished.'); release(); if(automatic)ctx.onAutomaticEnd?.();notify(); } });
+        on('ended', () => { if (current()) { if(ctx.clickOnly)positions.delete(id);if(selected)selected.savePosition=undefined;ctx.viewingPosition?.(id,card.audioDescriptor.sha256,audio.duration,card.expiresAtMs,null);ctx.programmeEnd?.(id,'ended'); const automatic=origin==='auto';clearPlayer(); paused = blocked = false; ctx.status('Audio clip finished.'); release(); if(automatic)ctx.onAutomaticEnd?.();notify(); } });
         on('error', () => { if (identityCurrent()) { ctx.programmeEnd?.(id,'error'); stop('This audio clip could not play. Choose another clip.'); } });
         const expiry = setTimeout(() => { if (identityCurrent()) stop('Audio clip expired.'); }, Math.max(1, card.expiresAtMs - now()));
         selected = {card, url, timer: expiry, handlers, ready: !ctx.programmeReady, retryPreparation: false, checkReady: () => {}};
@@ -185,6 +187,7 @@ export function createClipAudioPlayer(ctx: Context) {
           notify();
           if (!identityCurrent() || !valid() || paused || userPaused) return;
           const selectedOrigin=origin??'manual';
+          if(selectedOrigin==='manual'&&selected?.positionReady&&!selected.positionReady(checkReady))return;
           if (!owned && ctx.programmeSelect?.(id,selectedOrigin) === false) {
             if (identityCurrent() && origin===selectedOrigin && selectedOrigin==='auto') { autoPlayed.delete(id); recordFailure(id,card.expiresAtMs); clearPlayer(); origin=undefined; notify(); }
             return;
@@ -194,7 +197,18 @@ export function createClipAudioPlayer(ctx: Context) {
           if (!owned) take(id);
           if (current() && valid()) ctx.programmeReady?.(id,selectedOrigin);
         };selected.checkReady = checkReady;on('canplay',checkReady);audio.preload='auto';}
-        if(ctx.clickOnly){const saved=positions.get(id),durable=origin==='manual'?ctx.viewingPosition?.(id,card.audioDescriptor.sha256,card.durationMs/1000,card.expiresAtMs):undefined,target=saved?.signature===card.signature?saved.time:durable;if(target!==undefined)on('loadedmetadata',()=>{if(identityCurrent()&&audio.currentTime===0&&Number.isFinite(audio.duration)&&(!Number.isFinite(card.durationMs)||Math.abs(audio.duration-card.durationMs/1000)<=.25)&&target<audio.duration)try{audio.currentTime=target}catch{}});on('timeupdate',()=>{if(identityCurrent()&&origin==='manual'&&Number.isFinite(audio.currentTime)&&audio.currentTime>=0&&!audio.ended)ctx.viewingPosition?.(id,card.audioDescriptor.sha256,audio.duration,card.expiresAtMs,audio.currentTime)})}
+        if(ctx.clickOnly){
+          const position=createMediaPositionLifecycle({
+            media:audio,on,current:identityCurrent,owned:()=>selected?.url===url,
+            manual:()=>origin==='manual',
+            durationMatches:()=>Number.isFinite(audio.duration)&&(!Number.isFinite(card.durationMs)||Math.abs(audio.duration-card.durationMs/1000)<=.25),
+            read:()=>{const saved=positions.get(id);return saved?.signature===card.signature?saved.time:ctx.viewingPosition?.(id,card.audioDescriptor.sha256,audio.duration,card.expiresAtMs)},
+            write:time=>{ctx.viewingPosition?.(id,card.audioDescriptor.sha256,audio.duration,card.expiresAtMs,time);positions.set(id,{signature:card.signature,time});trim(positions)},
+            waitForRead:ctx.waitForPosition,
+          });
+          selected.savePosition=position.save;selected.restorePosition=position.restore;
+          selected.positionReady=position.ready;selected.disposePosition=position.dispose;
+        }
         audio.src = url;
         if (origin==='auto') { if (!ctx.programmeReady) autoFailed.delete(id); autoPlayed.set(id,card.expiresAtMs); trim(autoPlayed); }
         if (ctx.programmeReady) {
@@ -250,6 +264,7 @@ export function createClipAudioPlayer(ctx: Context) {
       notify();return true;
     },
     get hasReleasedAutomatic() { return releasedAutomatic; },
+    restorePosition() { selected?.restorePosition?.(); },
     pause() { if (!owned && !pending && !active && !selected) return; if (selected) { clearTimeout(selected.preparationTimer); selected.preparationTimer = undefined; } const newlyPaused = !userPaused; paused = userPaused = true; playAttempt++; if (newlyPaused) userEvent(ctx.onUserPause); if (selected) audio.pause(); ctx.status('Audio paused.'); notify(); },
     resume,
     stop,

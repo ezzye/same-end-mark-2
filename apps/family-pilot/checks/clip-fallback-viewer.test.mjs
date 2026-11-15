@@ -172,3 +172,11 @@ test('Get waits for an in-flight progressively mounted Play and preserves it',as
   a.resolve([Uint8Array.of(1)]);await tick();await tick();assert.deepEqual(h.calls,['c0','c1']);b.resolve([Uint8Array.of(2)]);await tick();assert.equal(h.video.src,url);assert.equal(h.video.currentTime,5);assert.equal(h.video.muted,false);assert.equal(h.viewer.selection.clipId,'c0');
  }finally{h.close();globalThis.MediaSource=oldMediaSource}
 });
+
+test('promoting progressive Get to Play restores saved offset without an unsolicited start',async()=>{
+ const oldMediaSource=globalThis.MediaSource, transfer=deferred();let fragment,plays=0;
+ globalThis.MediaSource=class extends EventTarget {static isTypeSupported(){return true}};
+ const h=setup(1,undefined,{clickOnly:true,prepareOnly:true,localPlaybackCurrent:()=>true,progressive:()=>true,viewingPosition:(_id,_asset,_duration,_expires,time)=>time===undefined?8:undefined,programmeReady(){}});
+ h.cards[0].durationMs=30000;h.cards[0].manifest.sha256='a'.repeat(64);h.video.duration=30;h.video.currentTime=0;h.video.play=()=>{plays++;return Promise.resolve()};
+ try{h.download=(_id,_signal,_progress,_local,options)=>{fragment=options.onVerifiedFragment;return transfer.promise};h.viewer.request('c0','get');await tick();fragment(Uint8Array.of(1),0,{mime:'video/mp4'});h.video.dispatchEvent(new Event('loadedmetadata'));assert.equal(h.video.currentTime,0);h.viewer.request('c0','play');assert.equal(h.video.currentTime,8);assert.equal(plays,0);transfer.resolve([Uint8Array.of(1)]);await tick()}finally{h.close();globalThis.MediaSource=oldMediaSource}
+});
