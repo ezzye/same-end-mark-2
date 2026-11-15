@@ -30,7 +30,7 @@ try{
  await dialog.locator('textarea').fill('What a moment for the home side.');await dialog.locator('button',{hasText:'Prepare share text'}).click();
  await host.waitForFunction(()=>!document.querySelector('dialog.selected-share[open] [data-share-caption]').hidden,null,{timeout:20000});
  const exported=await dialog.locator('[data-share-caption]').textContent();log.exported=exported.replace(/share=[A-Za-z0-9_-]+/,'share=…');
- assert.match(exported,/^What a moment for the home side\.\n\nAI-written from the commentary; it can be wrong\.\n\nJoin our private watchalong: http/);log.checks.disclosureSurvivesEditing=true;
+ assert.match(exported,/^What a moment for the home side\.\n\nFrom an AI post based on the room transcript\. The transcript and AI can be wrong\.\n\nJoin our private watchalong: http/);log.checks.disclosureSurvivesEditing=true;
  const link=exported.match(/https?:\/\/\S+$/)[0],params=new URLSearchParams(new URL(link).hash.slice(1)),reference=params.get('post');
  assert.match(reference,/^ai:[A-Za-z0-9_-]{43}:[A-Za-z0-9_-]{43}$/);assert.equal(new URL(link).search,'');log.checks.linkCarriesSignedPostReference=true;
  await dialog.locator('button',{hasText:'Close'}).click();
