@@ -4,11 +4,11 @@ import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
 
 const app=await readFile(new URL('../src/app.ts',import.meta.url),'utf8');
-const helper=app.slice(app.indexOf('function suspendExtraCaptureForReconnect(){'),app.indexOf('\nfunction resumeExtraCaptureAfterGrant('));
+const helper=app.slice(app.indexOf('function suspendExtraCaptureForReconnect(){'),app.indexOf('\nfunction handleExtraCaptureSocketClose('));
 
 test('socket close invokes the real suspension helper, which stops recording and bounds held tracks',async()=>{
  const close=app.slice(app.indexOf('activeSocket.onclose=event=>'),app.indexOf('activeSocket.onmessage=event=>'));
- assert.match(close,/extraMoments\.canRetainCapture\(\)\)suspendExtraCaptureForReconnect\(\)/);
+ assert.match(close,/handleExtraCaptureSocketClose\(!!\(socialSession/);assert.match(close,/!joined&&\[1000,1001,1006,1011,1012,1013\]\.includes\(event\?\.code\)&&!signal\.aborted&&generation===session&&!leaving/);
  let suspended=0,stopped=0,callback,delay;
  const context={extraCaptureRecoveryEpoch:0,extraCaptureSuspended:false,extraCaptureSource:{member:'member'},extraCaptureRoom:{wallDeadline:Date.now()+300000,monoDeadline:300000},extraCaptureTimer:undefined,extraMoments:{suspendRecording(){suspended++;return Promise.resolve(true)},stop(){stopped++}},Date,performance:{now:()=>0},clearTimeout(){},setTimeout(fn,ms){callback=fn;delay=ms;return 1},renderPublisher(){}};
  vm.runInNewContext(helper.replaceAll('scope!.','scope.')+'\nsuspendExtraCaptureForReconnect();',context);await Promise.resolve();
@@ -22,4 +22,23 @@ test('a second close suspends an already restarted encoder without extending the
  const context={extraCaptureRecoveryEpoch:0,extraCaptureResuming:undefined,extraCaptureSuspended:false,extraCaptureSource:source,extraCaptureRoom:{wallDeadline:Date.now()+300000,monoDeadline:300000},extraCaptureTimer:undefined,session:1,publisherControl:control,extraMoments:{suspendRecording(){pauses++;return Promise.resolve(true)},resumeRecording(){starts++;return new Promise(r=>resolveResume=r)},stop(){},wake(){}},Date,performance:{now:()=>0},clearTimeout(){},setTimeout(){timers++;return 1},renderPublisher(){},extraCaptureCurrent:()=>true,additionalCurrent:()=>true,startExtraEnrichment(){throw Error('stale resume must not enrich')},extraStillController:{enable(){}},extraAudioController:{enable(){}}};
  const {transform}=await import('esbuild');const both=app.slice(app.indexOf('function suspendExtraCaptureForReconnect(){'),app.indexOf("const publisherRequestsBox=$('publisher-requests');"));const js=(await transform(both,{loader:'ts'})).code;
  vm.createContext(context);vm.runInContext(js,context);context.suspendExtraCaptureForReconnect();context.resumeExtraCaptureAfterGrant(source);context.resumeExtraCaptureAfterGrant(source);assert.equal(starts,1);context.suspendExtraCaptureForReconnect();assert.equal(pauses,2);assert.equal(timers,1);resolveResume(true);await Promise.resolve();await Promise.resolve();assert.equal(context.extraCaptureSuspended,true);
+});
+
+
+test('joined close then failed same-room retries preserve only the original bounded capture until fresh authority',async()=>{
+ const {transform}=await import('esbuild');const both=app.slice(app.indexOf('function suspendExtraCaptureForReconnect(){'),app.indexOf("const publisherRequestsBox=$('publisher-requests');"));const js=(await transform(both,{loader:'ts'})).code;
+ let pauses=0,timers=0,stops=0,resumes=0,ready=false;const source={member:'m',sourceKey:'s',generation:2},control={};
+ const ctx={extraCaptureRecoveryEpoch:0,extraCaptureResuming:undefined,extraCaptureSuspended:false,extraCaptureSource:source,extraCaptureRoom:{roomId:'r',sourceKey:'k',wallDeadline:Date.now()+300000,monoDeadline:300000},extraCaptureTimer:undefined,session:1,publisherControl:control,extraCaptureCurrent:()=>true,additionalCurrent:()=>ready,extraMoments:{suspendRecording(){pauses++;return Promise.resolve(true)},canRetainCapture:()=>true,resumeRecording(check){resumes++;return Promise.resolve(check())},stop(){stops++;ctx.extraCaptureSuspended=false;ctx.extraCaptureSource=undefined},wake(){}},Date,performance:{now:()=>0},clearTimeout(){},setTimeout(){timers++;return 1},renderPublisher(){},startExtraEnrichment(){},extraStillController:{enable(){}},extraAudioController:{enable(){}}};
+ vm.createContext(ctx);vm.runInContext(js,ctx);ctx.handleExtraCaptureSocketClose(true,false);await Promise.resolve();assert.equal(pauses,1);assert.equal(timers,1);
+ for(let i=0;i<3;i++)ctx.handleExtraCaptureSocketClose(false,true);assert.equal(stops,0);assert.equal(pauses,1);assert.equal(timers,1);assert.equal(resumes,0);
+ ready=true;ctx.resumeExtraCaptureAfterGrant(source);await Promise.resolve();await Promise.resolve();assert.equal(resumes,1);assert.equal(ctx.extraCaptureSuspended,false);
+ ctx.handleExtraCaptureSocketClose(true,false);await Promise.resolve();ctx.extraMoments.stop();ctx.handleExtraCaptureSocketClose(false,true);assert.equal(resumes,1);
+});
+test('failed retries cannot retain expired or foreign room scope',async()=>{
+ const {transform}=await import('esbuild');const fn=app.slice(app.indexOf('function handleExtraCaptureSocketClose('),app.indexOf('\nfunction resumeExtraCaptureAfterGrant('));const js=(await transform(fn,{loader:'ts'})).code;
+ for(const [valid,retry] of [[false,true],[true,false]]){let stops=0;const ctx={extraCaptureCurrent:()=>valid,extraCaptureSuspended:true,extraCaptureSource:{},extraCaptureRoom:{},extraMoments:{canRetainCapture:()=>true,stop(){stops++}},suspendExtraCaptureForReconnect(){throw Error('unexpected')}};vm.createContext(ctx);vm.runInContext(js,ctx);ctx.handleExtraCaptureSocketClose(false,retry);assert.equal(stops,1)}
+});
+test('denied room recovery retires held capture without needing an interrupted socket',async()=>{
+ const {transform}=await import('esbuild');const fn=app.slice(app.indexOf('function retireDeniedRecovery('),app.indexOf('// Keep already admitted peers'));const js=(await transform(fn,{loader:'ts'})).code;let stops=0;const ctx={roomId:'room',extraCaptureSuspended:true,extraCaptureRoom:{roomId:'room'},extraMoments:{stop(){stops++}},ws:undefined,interruptedRoomSockets:new WeakSet(),activeEngine:()=>undefined};vm.createContext(ctx);vm.runInContext(js,ctx);ctx.retireDeniedRecovery(503,'room');ctx.retireDeniedRecovery(403,'different');assert.equal(stops,0);ctx.retireDeniedRecovery(403,'room');assert.equal(stops,1);
+ assert.match(app,/reason instanceof RoomTicketError&&preserved&&generation===session&&!leaving/);
 });
