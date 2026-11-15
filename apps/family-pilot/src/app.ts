@@ -1609,6 +1609,16 @@ function suspendExtraCaptureForReconnect(){
  renderPublisher();
 }
 
+function handleExtraCaptureSocketClose(joinedSession:boolean,failedSameRoomRetry:boolean){
+ const retainable=extraCaptureCurrent()&&extraMoments.canRetainCapture();
+ if(joinedSession&&retainable){suspendExtraCaptureForReconnect();return}
+ // A replacement that fails before welcome has no authority to end the held
+ // capture. Its original deadline remains in force and publication stays off.
+ if(failedSameRoomRetry&&extraCaptureSuspended&&retainable)return;
+ extraMoments.stop('Sharing paused because the room connection ended.');
+ extraCaptureSource=undefined;extraCaptureRoom=undefined;
+}
+
 function resumeExtraCaptureAfterGrant(local:AdditionalSource){
  const source=extraCaptureSource,control=publisherControl,generation=session,epoch=extraCaptureRecoveryEpoch;
  if(!extraCaptureSuspended||!source||extraCaptureResuming===epoch)return;
@@ -2000,8 +2010,9 @@ async function requestRoomTicket(info:RoomConnectionInfo,newRole:'host'|'viewer'
 class RoomTicketError extends Error {constructor(readonly status:number,message:string){super(message)}}
 
 function retireDeniedRecovery(status:number,expectedRoom:string){
- if(![401,403,404,410].includes(status)||roomId!==expectedRoom||!ws||!interruptedRoomSockets.delete(ws))return;
- activeEngine()?.close();
+ if(![401,403,404,410].includes(status)||roomId!==expectedRoom)return;
+ if(extraCaptureSuspended&&extraCaptureRoom?.roomId===expectedRoom)extraMoments.stop('Sharing stopped because room access was denied.');
+ if(ws&&interruptedRoomSockets.delete(ws))activeEngine()?.close();
 }
 
 // Keep already admitted peers while the coordinator is unreachable. A replacement
@@ -2063,14 +2074,14 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
    const keepPeers=socialSession&&[1006,1011,1012,1013].includes(event?.code)&&localSocialPlaybackCurrent()&&hasUsablePeer();
    if(keepPeers)interruptedRoomSockets.add(activeSocket);
    else if(socialSession)activeEngine()?.close();
-   clipStartupModeForRoom='baseline';manifestDiscovery=undefined;publisherRequestView.clear();publisherGrantView.clear();extraExportConsentSource=undefined;$<HTMLInputElement>('publisher-export-opt-in').checked=false;selectedMediaShare?.authorityChanged();stopExtraEnrichment();extraStillController.enable(false);extraAudioController.enable(false);extraReader.clear();if(socialSession&&newRole==='viewer'&&config.viewerResume&&extraCaptureCurrent()&&extraMoments.canRetainCapture())suspendExtraCaptureForReconnect();else{extraMoments.stop('Sharing paused because the room connection ended.');extraCaptureSource=undefined;extraCaptureRoom=undefined}publisherControl?.close();memberHistory?.close();memberHistory=undefined;suspendMemberHistory(feed,config.memberHistory===1&&roomProfile===CHAT_ROOM_PROFILE);automaticFollowing.update(false);disposeIce();disposeKeepalive();
+   clipStartupModeForRoom='baseline';manifestDiscovery=undefined;publisherRequestView.clear();publisherGrantView.clear();extraExportConsentSource=undefined;$<HTMLInputElement>('publisher-export-opt-in').checked=false;selectedMediaShare?.authorityChanged();stopExtraEnrichment();extraStillController.enable(false);extraAudioController.enable(false);extraReader.clear();handleExtraCaptureSocketClose(!!(socialSession&&newRole==='viewer'&&config.viewerResume),!!(!joined&&[1000,1001,1006,1011,1012,1013].includes(event?.code)&&!signal.aborted&&generation===session&&!leaving&&newRole==='viewer'&&config.viewerResume&&preserved&&preserved.roomId===info.roomId&&preserved.sourceKey===info.sourceKey&&roomId===info.roomId&&sourceKey===info.sourceKey));publisherControl?.close();memberHistory?.close();memberHistory=undefined;suspendMemberHistory(feed,config.memberHistory===1&&roomProfile===CHAT_ROOM_PROFILE);automaticFollowing.update(false);disposeIce();disposeKeepalive();
    // Signalling has stopped. Existing RTC object lanes still need their shared
    // sender until the authenticated session ends or the peer actually leaves.
    if(keepPeers)outgoing.dispose();else disposeOutgoing();
    if(!joined)joinFailed=true;if(!joined&&signal.aborted){reject(abortReason(signal));return}if(generation!==session||leaving){reject(new DOMException('Join cancelled','AbortError'));return}if(!joined&&ticket&&!opened&&!receivedBeforeOpen){reject(new TicketUpgradeError('Cannot reach the private room coordinator'));return}if(joined&&newRole==='viewer'&&config.viewerResume)scheduleRecovery();else if(joined&&newRole==='host'&&storyOwner&&moments.active)storyConnection.lost();else if(joined&&newRole==='host'&&roomProfile===CHAT_ROOM_PROFILE)reconnectIdleHost();else message(roomProfile===CHAT_ROOM_PROFILE?'The room connection was interrupted. Leave and start a new room to invite people again.':'The room connection was interrupted. Existing verified playback may continue; use Rejoin live if it stops.',true);reject(Error('The room connection closed'))};
   activeSocket.onmessage=event=>{if(!opened)receivedBeforeOpen=true;void(async()=>{
    if(generation!==session||ws!==activeSocket||membershipBroken||(!joined&&signal.aborted))return;
-   const m=JSON.parse(event.data);if(!m||typeof m!=='object'||Array.isArray(m))throw Error('Invalid room message');if(m.type==='error'){lastControlError=m.message==='Control request rejected'?'Control request rejected':'other';throw Error(m.message||'Room request rejected')}
+   const m=JSON.parse(event.data);if(!m||typeof m!=='object'||Array.isArray(m))throw Error('Invalid room message');if(m.type==='error'){if(!joined&&preserved&&extraCaptureSuspended&&extraCaptureRoom?.roomId===info.roomId)extraMoments.stop('Sharing stopped because room access was denied.');lastControlError=m.message==='Control request rejected'?'Control request rejected':'other';throw Error(m.message||'Room request rejected')}
    if(m.type===undefined)throw Error(classifyUntypedMessage(m));
    if(!welcomeSeen&&m.type!=='welcome'){queueBeforeWelcome(m,sizeOf(m));return;}
    if(m.type==='welcome'){
@@ -2198,6 +2209,7 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
   }
  }), 'Room join').finally(()=>signal.removeEventListener('abort',abortJoin));}catch(error){
   disposeIce();disposeKeepalive();disposeOutgoing();const reason=signal.aborted?abortReason(signal):error;
+  if(reason instanceof RoomTicketError&&preserved&&generation===session&&!leaving)retireDeniedRecovery(reason.status,info.roomId);
   if(socket){socket.onopen=null;socket.onmessage=null;socket.onclose=null;socket.onerror=null;socket.close()}
   if(reason instanceof TicketUpgradeError&&newRole==='viewer'&&!retry?.attempted&&!signal.aborted&&generation===session&&!leaving){
    // The next ticket can fail before it owns a socket. Detach this failed
