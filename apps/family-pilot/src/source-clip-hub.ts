@@ -238,6 +238,30 @@ export function createSourceClipHub(initial:Options){
   if(!pool.acquire(context)){if(retained)bind(context);else{contexts.delete(id);syncPool();throw Error('Source transport unavailable')}}
   startStorage(context);
  }
+ // At most one selected download waits per source, without holding media budget.
+ const storageWaiters = new Set<Context>();
+ async function waitForStorage(c:Context, signal:AbortSignal) {
+  if (!storagePending.has(c)) return;
+  if (storageWaiters.has(c)) throw Error('A clip is already waiting for storage');
+  storageWaiters.add(c);
+  const deadline=performance.now()+30000;
+  try {
+   while (storagePending.has(c)) {
+    if (signal.aborted) throw new DOMException('Clip cancelled','AbortError');
+    const remaining=deadline-performance.now();
+    if (remaining<=0) throw Error('Clip preparation timed out waiting for storage');
+    const pending=storagePending.get(c)!;
+    await new Promise<void>((resolve,reject)=>{
+     let done=false;let timer:ReturnType<typeof setTimeout>;
+     const finish=(error?:Error)=>{if(done)return;done=true;clearTimeout(timer);signal.removeEventListener('abort',abort);error?reject(error):resolve()};
+     const abort=()=>finish(new DOMException('Clip cancelled','AbortError'));
+     signal.addEventListener('abort',abort,{once:true});
+     timer=setTimeout(()=>finish(Error('Clip preparation timed out waiting for storage')),remaining);
+     if(signal.aborted)abort();else void pending.then(()=>finish(),()=>finish());
+    });
+   }
+  } finally { storageWaiters.delete(c); }
+ }
  function startStorage(c:Context,force=false){
   if(!storageWanted||!options.ownerKey||!current())return;
   if(storagePending.has(c)){if(force)storageRescan.add(c);return}if(c.room.busy){storageRescan.add(c);return}
@@ -419,6 +443,9 @@ export function createSourceClipHub(initial:Options){
    const c=assetContext(id);if(!c||!pool.acquire(c))throw Error('Source clip unavailable');
    const parent=c.room.parentForAsset(id),card=parent&&c.room.localRepresentation(parent,id);
    if(!card)throw Error('Source clip unavailable');
+   const attempt=epoch,signature=card.signature;
+   if(storagePending.has(c)) await waitForStorage(c,signal);
+   if(signal.aborted||epoch!==attempt||!current()||assetContext(id)!==c||c.room.parentForAsset(id)!==parent||c.room.localRepresentation(parent,id)?.signature!==signature)throw new DOMException('Clip cancelled','AbortError');
    const bytes=card.totalBytes+card.manifest.lengthBytes;
    const engine=options.engine,release=clipBudget.reserve(c.room.has(id)?0:Math.max(0,bytes-c.room.reservationFor(id)));
    try{const result=await c.room.download(id,signal,onProgress,localOnly,downloadOptions);await reconcileStoredCaptions();return result}
