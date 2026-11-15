@@ -390,3 +390,19 @@ test('recap lookup finds only the matching visible post and does not move focus 
  assert.equal(f.api.recapTarget('commentary:missing'),undefined);target.hidden=true;assert.equal(f.api.recapTarget('commentary:desk'),undefined,'hidden target is not navigable');target.hidden=false;
  f.api.render([message('other'),post]);assert.equal(f.api.recapTarget('commentary:desk'),target,'normal rerenders preserve the target');assert.equal(f.doc.activeElement,f.input,'rerender does not steal focus');
 });
+
+test('an Editor post offers Share only where the app allows it, and a shared link selects exactly that signed post',()=>{
+ const f=fixture(),id='E'.repeat(43),source='S'.repeat(43),heard={id:'heard',roomId:'room',sourceKey:source,signature:'s1',revision:0,text:'The referee points to the spot.',startMs:1200,endMs:2000};
+ const value={id,version:'semk2-commentary/2',kind:'key-moment',headline:'Penalty given',significance:3,updated:false,text:'The referee points to the spot.',model:'deepseek-flash',revision:0,edited:false,withdrawn:false,sourceKey:source,evidence:[{transcript:heard,quote:'points to the spot'}]};
+ const post={key:'commentary:'+id,type:'commentary',value},other={key:'commentary:other',type:'commentary',value:{...value,id:'F'.repeat(43),headline:'Play goes on'}};
+ const nodes=n=>[n,...n.children.flatMap(nodes)],shares=()=>nodes(f.timeline).filter(n=>n.dataset.action==='share-editor'&&!n.hidden),card=key=>f.timeline.children.find(r=>r.dataset.entryType==='commentary'&&nodes(r).some(n=>n.textContent===key));
+ f.api.render([post,other]);assert.equal(shares().length,0,'no Share without the app\'s permission');
+ let opened;f.api.setShareEditor({allowed:e=>e.id===id,open:e=>{opened=e.id}});f.api.render([post,other]);assert.equal(shares().length,1);shares()[0].onclick();assert.equal(opened,id);
+ f.api.setShareEditor({allowed:()=>false,open(){}});f.api.render([post,other]);assert.equal(shares().length,0);
+ // A newcomer's link: wrong source key matches nothing; the right one marks that card only.
+ f.api.setSharedPost(`ai:${id}:${'T'.repeat(43)}`,()=>false);f.api.render([post,other]);assert.equal(f.api.hasMatchedSharedPost(),false);
+ f.api.setSharedPost(`ai:${id}:${source}`,()=>false);f.api.render([post,other]);assert.equal(f.api.hasMatchedSharedPost(),true);
+ assert.equal(card('Penalty given').dataset.sharedPost,`ai:${id}:${source}`);assert.equal(card('Play goes on').dataset.sharedPost,undefined);
+ // Withdrawn: not a destination, and the rest of the room still renders.
+ f.api.setSharedPost(`ai:${id}:${source}`,()=>false);f.api.render([{...post,value:{...value,withdrawn:true,text:'',headline:''}},other]);assert.equal(f.api.hasMatchedSharedPost(),false);assert(card('Play goes on'));
+});
