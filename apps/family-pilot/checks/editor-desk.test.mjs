@@ -335,3 +335,16 @@ test('editor corrects with canonical fresh source, preserves ordering and refuse
  const qualified=[...sources,{id:'later',revision:0,startMs:2000,endMs:3000,text:'However, the referee is still reviewing it.'}];
  await assert.rejects(generate({transcripts:qualified,purpose:'editor',freshRefs:[1,3]}),{code:'COMMENTARY_POLICY'});
 });
+
+test('caption context carries the note, profile and notebook names only, and is absent in plain mode',async()=>{
+ const d=await desk(body=>{const t=fresh(body);return result(body,{headline:'Rossi breaks clear',notes:[{op:'person',name:'Rossi',note:'forward',id:t.id,revision:0},{op:'open',text:'Rossi through on goal',id:t.id,revision:0}]})});
+ try{
+  assert.deepEqual(d.c.captionContext(),{brief:'Cup tie, archive',story:[],profile:'football'},'an empty notebook is left out');
+  await d.say(['Rossi breaks clear of the defence.',2000,6000]);await d.until(()=>d.f.host.list().length===1);
+  const context=d.c.captionContext();
+  assert.equal(context.brief,'Cup tie, archive');assert.deepEqual(context.story,[],'no posts ride along');assert.deepEqual(context.notebook.people,[{name:'Rossi',note:'forward'}]);assert.deepEqual(context.notebook.threads,[]);assert.deepEqual(context.notebook.settled,[]);
+  assert.equal(context.revise,undefined);assert.equal(context.explained,undefined);
+  d.c.enable(false);assert.equal(d.c.captionContext(),undefined,'switched off, captions are plain');
+ }finally{d.close()}
+ const plain=createCommentaryController();assert.equal(plain.captionContext(),undefined);
+});

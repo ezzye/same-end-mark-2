@@ -1,9 +1,11 @@
+import {supportsClipCaption} from './clip-caption-evidence.mjs';
+import {groundedEditorCaption} from './editor-caption-policy.mjs';
 import {validateFreshRefs} from './fresh-refs.mjs';
 import {COMMENTARY_PROMPT, CLIP_CAPTION_PROMPT} from './commentary-prompts.mjs';
 import {containsNumericalScore} from './numerical-score-policy.mjs';
 import {EVENT_SELECTION_PROMPT} from './event-selection-prompt.mjs';
 import {validateEventSelectionResult} from './event-selection-contract.mjs';
-import {editorPrompt} from './editor-prompts.mjs';
+import {editorPrompt, editorCaptionPrompt} from './editor-prompts.mjs';
 import {hasUnsupportedActorClaim,hasUnnamedDelivery,actorFallback} from './editor-actor-policy.mjs';
 import {EDITOR_MODEL_KINDS, EDITOR_LIMITS, validateEditorContext, validateEditorFields, validateEditorNotes} from './editor-contract.mjs';
 import {EDITOR_DEFAULT_PROFILE, editorGlossary, glossaryMatches, glossaryQuote} from './editor-glossary.mjs';
@@ -39,8 +41,12 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
     if (!['commentary','clip-caption','event-selection','editor'].includes(purpose)) throw fail('COMMENTARY_INPUT');
     // The Editor's continuity context is unsigned background, never evidence.
     let editorContext;
-    if (context !== undefined && purpose !== 'editor') throw fail('COMMENTARY_INPUT');
-    if (purpose === 'editor') { try { editorContext = validateEditorContext(context ?? { brief: '', story: [] }); } catch { throw fail('COMMENTARY_INPUT'); } }
+    if (context !== undefined && purpose !== 'editor' && purpose !== 'clip-caption') throw fail('COMMENTARY_INPUT');
+    if (purpose === 'editor' || context !== undefined) { try { editorContext = validateEditorContext(context ?? { brief: '', story: [] }); } catch { throw fail('COMMENTARY_INPUT'); } }
+    // A clip caption with context is written in the Editor's voice. Its context carries
+    // names for spelling only: no posts, threads, sub-editing notes or explained terms.
+    const deskCaption = purpose === 'clip-caption' && editorContext !== undefined;
+    if (deskCaption && (editorContext.story.length || editorContext.revise || editorContext.explained)) throw fail('COMMENTARY_INPUT');
     if (!Array.isArray(transcripts) || transcripts.length < 1 || transcripts.length > (purpose === 'clip-caption' ? 2 : purpose === 'editor' ? EDITOR_LIMITS.excerpts : 6) || transcripts.some(segment => !segment || typeof segment.text !== 'string' || !segment.text.trim() || segment.text.length > 500 || !['string', 'number'].includes(typeof segment.id) || !['string', 'number'].includes(typeof segment.revision))) throw fail('COMMENTARY_INPUT');
     if (new Set(transcripts.map(segment => segment.id)).size !== transcripts.length) throw fail('COMMENTARY_INPUT');
     if (bytes(transcripts.map(segment => segment.text).join('')) > (purpose === 'editor' ? EDITOR_LIMITS.textBytes : 6000)) throw fail('COMMENTARY_INPUT');
@@ -67,8 +73,8 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
     const work = async () => {
       const excerpts = transcripts.map((segment, index) => purpose === 'event-selection' ? { index, text: segment.text } : { ref: String(index + 1), text: segment.text, ...(purpose === 'clip-caption' ? { sampleStartMs: segment.sampleStartMs, sampleEndMs: segment.sampleEndMs } : {}), ...(freshEntries ? { fresh: freshEntries.has(segment) } : {}) });
       const messages = [
-        { role: 'system', content: (purpose === 'editor' ? editorPrompt(editorContext.profile ?? EDITOR_DEFAULT_PROFILE) : purpose === 'event-selection' ? EVENT_SELECTION_PROMPT : purpose === 'clip-caption' ? CLIP_CAPTION_PROMPT : COMMENTARY_PROMPT) },
-        { role: 'user', content: JSON.stringify(purpose === 'editor' ? { brief: editorContext.brief, story: editorContext.story, ...(editorContext.notebook ? { notebook: editorContext.notebook } : {}), ...(editorContext.revise ? { revise: editorContext.revise } : {}), glossary: Object.keys(editorGlossary(editorContext.profile ?? EDITOR_DEFAULT_PROFILE)).filter(term => !(editorContext.explained ?? []).includes(term)), excerpts } : excerpts) }
+        { role: 'system', content: (purpose === 'editor' ? editorPrompt(editorContext.profile ?? EDITOR_DEFAULT_PROFILE) : deskCaption ? editorCaptionPrompt(editorContext.profile ?? EDITOR_DEFAULT_PROFILE) : purpose === 'event-selection' ? EVENT_SELECTION_PROMPT : purpose === 'clip-caption' ? CLIP_CAPTION_PROMPT : COMMENTARY_PROMPT) },
+        { role: 'user', content: JSON.stringify(purpose === 'editor' ? { brief: editorContext.brief, story: editorContext.story, ...(editorContext.notebook ? { notebook: editorContext.notebook } : {}), ...(editorContext.revise ? { revise: editorContext.revise } : {}), glossary: Object.keys(editorGlossary(editorContext.profile ?? EDITOR_DEFAULT_PROFILE)).filter(term => !(editorContext.explained ?? []).includes(term)), excerpts } : deskCaption ? { brief: editorContext.brief, ...(editorContext.notebook ? { notebook: { programme: editorContext.notebook.programme, people: editorContext.notebook.people } } : {}), excerpts } : excerpts) }
       ];
       let response;
       try {
@@ -220,7 +226,16 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
       // Decline the whole summary, retaining the original signed transcript.
       // Do not silently strip a clause or retry an editorial policy decision.
       // The score policy is a football rule; other profiles keep their numbers.
-      if ((purpose !== 'editor' || profile === 'football') && (containsNumericalScore(resultText) || (editorial && containsNumericalScore(editorial.headline)))) throw fail('COMMENTARY_POLICY');
+      if (((purpose !== 'editor' && !deskCaption) || profile === 'football') && (containsNumericalScore(resultText) || (editorial && containsNumericalScore(editorial.headline)))) throw fail('COMMENTARY_POLICY');
+      if (deskCaption && resultText) {
+        const cited = evidence.map(ref => ({
+          quote: ref.quote,
+          transcript: transcripts.find(sample => sample.id === ref.id && sample.revision === ref.revision),
+        }));
+        if (!supportsClipCaption(resultText, cited) || !groundedEditorCaption(resultText, cited, profile)) {
+          throw fail('COMMENTARY_POLICY');
+        }
+      }
       const usage = usageOf();
       let result = { text: resultText, evidence, model: 'deepseek-flash', usage };
       if (purpose === 'editor') {

@@ -1,4 +1,4 @@
-import {SOURCE_CAUTION, QUOTED_SUPPORT, SOURCE_ORDER} from './commentary-prompts.mjs';
+import {SOURCE_CAUTION, QUOTED_SUPPORT, SOURCE_ORDER, CLIP_SOURCE_RULES, JSON_SHAPE} from './commentary-prompts.mjs';
 
 // Editorial guidance for the live-desk Editor. It shapes voice and structure; it
 // is not a semantic validator and cannot guarantee accurate or enjoyable posts.
@@ -34,3 +34,11 @@ export function editorPrompt(profile = 'football') {
 }
 
 export const EDITOR_PROMPT = editorPrompt('football');
+
+const CAPTION_ROLE = "You are the live-desk editor of a private watch-along room, writing the caption for one recorded clip. Use only the supplied transcript excerpts, which were sampled from that clip's own audio. You may also receive \"brief\", a one-line label typed by the sharer, and \"notebook\", your own record of the programme and of names as recognised. They provide spelling background only. Keep names as recognised in the clip; do not resolve an ambiguous or differently spelled name from the notebook. The clip must establish who acted: name a person or a side only if the clip's excerpts name them doing it. If the excerpts give only the action, caption the action.";
+const CAPTION_VOICE = "House style: one short caption in the voice of a warm, knowledgeable fan telling friends what this clip holds. Prefer the complete excerpt that tells someone what happened and, when clearly stated, the outcome. A passage reporting a save, a goal or another concrete action is more informative than a fragment naming only a player and a position. Keep every sentence of the selected utterance in order. You may trim an opening \"Well,\" or shorten a football phrase such as \"plays a pass to\" to \"passes to\". For scoring or a correction keep the whole utterance verbatim. Keep questions, negation, names, roles and recipients intact. Never combine samples. Lead with the action, never with \"the transcript describes\". Use the speakers' own words for things. No stock hype, no added counts, firsts, superlatives or judgements, no side taken, and no question to the room in a caption.";
+
+/** Clip captions in the Editor's voice. The evidence rules are those of the plain clip caption. */
+export function editorCaptionPrompt(profile = 'football') {
+  return [CAPTION_ROLE, CAPTION_VOICE, profile === 'general' ? GENERAL_CAUTION : SOURCE_CAUTION, CLIP_SOURCE_RULES, QUOTED_SUPPORT, JSON_SHAPE, 'For this clip choose exactly ONE complete excerpt short enough to quote in full, even when two are provided. Set evidence to one entry with that excerpt’s ref and its entire original text as quote. By default use that same text for the caption, including its punctuation and every sentence. Optional house-style edits are limited to the shortened phrases described above. If no self-contained excerpt fits, return {"text":"","evidence":[]}. Text must be at most 120 characters and 240 UTF-8 bytes.'].join(' ');
+}
