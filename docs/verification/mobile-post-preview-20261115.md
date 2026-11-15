@@ -49,3 +49,19 @@ Safari evidence consists of visible player states, clocks and captured frames. O
 The first Android matrix run established playback but left the audio playing during an attempted pause after Share. A focused real-touch test then found the visible Pause button, recorded the click and saw the player stay paused at 2.571 seconds for 1.6 seconds. Another trial starting with only audio did not establish an open media-share dialog.
 
 The matched retest followed Get video, Play video, Play audio and Prepare selected media. The browser showed that the harness's positional selector for the last button actually matched Play muted preview. A verified tap on the labelled Close button dismissed the dialog. The next touch hit Pause this audio. The player remained paused at 3.901 seconds immediately afterward and 1.4 seconds later. The earlier unpaused observation remains recorded. No social post was sent.
+
+## Public receiver check for the secondary-caption release
+
+The Mac used native Chrome tab capture to share a generated training pitch and spoken commentary. The host stopped capture after the first 30-second video post. The two temporary native Safari simulators and the Android Chrome emulator all opened the same unlisted production invitation. The public manifest, all 29 assets and the script response in the host matched the staged release for [PR 286](https://github.com/ezzye/same-end-mark-2/pull/286). Android observed the deployed script path. The Safari trials did not hash the script inside each simulator.
+
+| Receiver | Separate audio after Play | Video after Play |
+| --- | --- | --- |
+| iPhone SE, second generation, iOS 26.5, Safari | Player clock advanced from 0:03 to 0:10 | Clock advanced from 0:03 to 0:09 and players changed position |
+| iPhone 18 Pro, iOS 27.0, Safari | Clock advanced from 0:04 to 0:10 | Clock advanced from 0:03 to 0:10 and players changed position |
+| Pixel 9a emulator, Android 16/API 36, Chrome 157 | Clock advanced from 0.50 to 3.01 seconds. The receiver decoded non-silent audio in 566 of 600 windows. Pause held at 3.16 seconds for 1.4 seconds. | Get video at 22.8 seconds, ready at 41 seconds. Clock advanced from 0.42 to 2.93 seconds and frames rose from 12 to 74. |
+
+The first automated Safari tap in each initial run did not establish playback. Repeating the tap after settling the scroll activated the player. In a fresh SE simulator, the native Play audio target stayed at the same position in three samples taken two seconds apart. One tap started shared audio and the clock advanced from 0:03 to 0:10 without a retry. Screenshots in the initial trials show a change in viewport position between samples. Movement at the instant of the missed taps was not observed, so the original cause remains open. The Editor independently inspected pitch-only crops and the on-screen clocks for both devices. The changes in player position were visible without the clock or other controls in the crop. On a small phone the composer and the expanded player controls occupied substantial screen space. The Android observer recorded zero play calls before deliberate selection.
+
+The simulators used the Mac's network. iOS 26.5 was the oldest installed runtime. These checks did not cover iOS 17/18, physical iPhones, phone-speaker audibility, a mobile-data handover, protected broadcasts or match-length playback. The connected Android 17 Pixel had a locked screen and LTE when checked.
+
+The temporary simulators and Android emulator were shut down and the host left the unlisted room. The host cleanup census missed a periodic sample. On follow-up the browser was confirmed to have exited, without remaining owned processes or open profile files. Only its identified temporary profile was removed.

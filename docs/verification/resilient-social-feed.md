@@ -257,3 +257,5 @@ The published follow-up to the [shared-reply recovery check](reopened-member-rep
 The [two iPhone simulator and Android emulator checks](mobile-post-preview-20261115.md) cover deliberate playback of the peer-received video and separate audio on the release containing that follow-up.
 
 The [two-sharer resource trial](sustained-room-and-reopened-post-time-20261115.md) records the outstanding match-length gate and measured browser baseline. [Additional-source caption startup](primary-caption-context-20261114.md) records which clip identities reach caption processing when speech model preparation spans several completed clips.
+
+The [public receiver checks for PR 286](mobile-post-preview-20261115.md#public-receiver-check-for-the-secondary-caption-release) record the deliberate audio and video plays on Safari 26.5 and 27.0 simulator runtimes and Chrome on Android 16. The [matched caption experiment](primary-caption-context-20261114.md#secondary-publisher-cold-start-on-15-november) identifies the first clip recovered by the new handoff and the later misrecognised score.
