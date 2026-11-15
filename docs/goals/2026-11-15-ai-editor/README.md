@@ -187,3 +187,9 @@ Sizes are estimates, not measurements. Check first whether the sharer's saved pr
 - **15 Nov 2026, Save data (ADR-060 §3, patch 4).** Optional key-moments-only automatic video for a viewer; queued and running routine video is dropped when the choice changes, requests are kept, and received video bytes are counted on the receiver. A measured saving on a real capture is still to do.
 
 - **15 Nov 2026, capture timing (ADR-061, patch 5).** The contextual recorder bounds media time zero by the pipeline start and the first encoded packet instead of by startup and the first fragment. Component-tested only; the Mac Chrome captures must be repeated. Retention limits unchanged.
+
+- **15 Nov 2026, on-screen text trial (ADR-062, patch 6).** Optional, sharer only, off by default. The recogniser (tesseract.js, pinned, same-origin, 7 MB) loads only when ticked; stills are cropped and read in the page and never sent; a reading is shown to the sharer as unconfirmed and reaches the room only as the sharer's own post. Generated graphics only so far: four of six scores read, none wrong. Real broadcast pictures and capture impact are unmeasured.
+
+### Where things stand after the six patches
+
+Patches 1 to 6 on `63eaa5a` are in `.local/improvements/phase4-on-63eaa5a/` on the Mac (git-ignored), to be applied in order with `git am`. None is merged or deployed. Release order asked for by the owner: captions, share, source words, Save data; then capture timing and the on-screen text trial once tried on a real capture. Not started: any use of a screen reading by the Editor; longer local retention (waits on a real-capture result for ADR-061); a measured Save data saving.

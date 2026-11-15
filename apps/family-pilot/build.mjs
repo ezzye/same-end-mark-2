@@ -3,6 +3,7 @@ import {readFile, mkdir, writeFile, readdir} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {ASR_MODEL, ASR_RUNTIME, ASR_HTTP_ASSETS} from './asr-assets.mjs';
 import {PAGE_ASSETS} from './photo-assets.mjs';
+import {OCR_RUNTIME, OCR_HTTP_ASSETS} from './ocr-assets.mjs';
 import {RENDITION_WORKER_VERSION} from './rendition-assets.mjs';
 import './scripts/patch-mediabunny.mjs';
 
@@ -36,6 +37,17 @@ for (const [path, asset] of Object.entries(ASR_HTTP_ASSETS)) {
   if (createHash('sha256').update(bytes).digest('hex') !== asset.sha256) throw Error('Pinned transcription runtime changed.');
   await writeFile('dist' + path, bytes);
 }
+// On-screen text trial: the pinned recogniser is copied from the installed packages and the small engine is its own
+// bundle, so none of it is in app.js and none of it is fetched until the sharer turns the trial on.
+await mkdir('dist/ocr/core',{recursive:true});await mkdir('dist/ocr/lang',{recursive:true});
+for (const [path, asset] of Object.entries(OCR_HTTP_ASSETS)) {
+  if (!asset.module) continue;
+  const bytes = await readFile(new URL('./node_modules/' + asset.module, import.meta.url));
+  if (bytes.length !== asset.bytes || createHash('sha256').update(bytes).digest('hex') !== asset.sha256) throw Error('Pinned screen-reading asset changed: ' + path);
+  await writeFile('dist' + path, bytes);
+}
+await build({entryPoints:['src/screen-reading-engine.ts'],bundle:true,platform:'browser',format:'esm',outfile:'dist'+OCR_RUNTIME.engine,target:['chrome120','safari17'],sourcemap:false,minify:true});
+await writeFile('dist/ocr/NOTICE.txt',(await Promise.all([['tesseract.js','LICENSE.md'],['tesseract.js-core','LICENSE'],['@tesseract.js-data/eng','README.md']].map(async([name,file])=>name+'\n\n'+await readFile(new URL(`./node_modules/${name}/${file}`,import.meta.url),'utf8')))).join('\n\n------------------------------\n\n'));
 // The public page, local server and coordinator all serve the same pinned assets.
 await mkdir('dist/fonts', {recursive:true});
 await mkdir('dist/photos', {recursive:true});

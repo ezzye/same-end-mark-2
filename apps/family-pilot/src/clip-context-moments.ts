@@ -21,6 +21,7 @@ export type ClipLocalContext = {recordingId?:string; cueMediaStartMs:number; cue
 type ExportResult = Awaited<ReturnType<typeof remuxClipWindow>>;
 type Dependencies = Omit<Base,'publish'> & {
   publish:(caption:string, objects:MediaInput[], duration:number, signal:AbortSignal, context?:ClipLocalContext)=>Promise<unknown>;
+  captureAccepted?:(stream:MediaStream)=>void;
   recordingStarted?:(recording:CaptureRecording)=>ExperimentalAudioRemux|undefined;
   recordingAudioSample?:(recordingId:string,sample:AudioSample)=>void;
   recordingClock?:(recording:CaptureRecording & {originLatestMonoMs:number})=>void;
@@ -371,6 +372,8 @@ export function createClipContextMoments(deps:Dependencies) {
           const ended=()=>{if(run===r)stop('Sharing ended. Automatic moments stopped.')};track.addEventListener('ended',ended,{once:true});r.listeners.push(()=>track.removeEventListener('ended',ended));
         }
         r.source=now();r.lastSelection=r.source;
+        try{deps.captureAccepted?.(stream)}catch{/* Optional observer */}
+        if(!valid(r))return;
         source({track:stream.getAudioTracks()[0],startedAt:r.source.mono,signal:r.abort.signal});
         startContinuous(r);schedule(r);
       }catch(error){stop(error instanceof Error?error.message:'Sharing could not start.')}

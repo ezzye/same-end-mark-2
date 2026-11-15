@@ -283,3 +283,9 @@ test('capture origin is bounded by the pipeline start and the first encoded pack
  const stalled=await run({prep:500,first:4300,fragment:2000});assert.equal(stalled.clocks.length,0,'a first packet more than four seconds after the pipeline start is still uncertain');
  const quick=await run({prep:100,first:40,fragment:2000});assert.equal(quick.clocks.length,1);assert.equal(quick.clocks[0].originEarliestMonoMs,0,'the margin never moves the bound before the recording began');assert.equal(quick.clocks[0].originLatestMonoMs,140);
 });
+
+ test('accepted capture callback is fenced against cancelled or ended picker results',async()=>{
+  let finish;const accepted=[];const stream=new Stream();const h=harness({choose:()=>new Promise(r=>finish=r),captureAccepted:s=>accepted.push(s)});h.controller.start();h.controller.stop();finish(stream);await tick();assert.equal(accepted.length,0);assert(stream.getTracks().every(t=>t.readyState==='ended'));
+  const good=harness({captureAccepted:s=>accepted.push(s)});good.controller.start();await tick();assert.equal(accepted.at(-1),good.master);good.controller.stop();
+  const dead=new Stream();dead.getVideoTracks()[0].stop();const bad=harness({choose:async()=>dead,captureAccepted:s=>accepted.push(s)});bad.controller.start();await tick();assert.equal(accepted.length,1);assert(dead.getTracks().every(t=>t.readyState==='ended'));
+ });
