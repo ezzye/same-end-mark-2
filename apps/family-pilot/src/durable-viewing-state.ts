@@ -130,13 +130,6 @@ export function createDurableViewing(store: Store, until: number, options: {
     value = {...value, [field]: next}; revision++; schedule();
   }
   return {
-    claimPosition(kind: ViewingPosition['kind'], post: string, asset: string) {
-      if (!hydrated && !closed) {
-        touched.add('positions');
-        touchedPositions.add(JSON.stringify([kind, post, asset]));
-        revision++;
-      }
-    },
     hydrate() {
       if (hydration) return hydration;
       const operation = (async () => {
@@ -165,6 +158,7 @@ export function createDurableViewing(store: Store, until: number, options: {
       return operation;
     },
     waitForHydration() { return hydration; },
+    get hydrated() { return hydrated; },
     update, snapshot, flush,
     setReplyDraft(parent: ParentRef, binding: string, expires: number, text: string) {
       if (closed || !validParent(parent) || !id(binding) || !Number.isSafeInteger(expires) || expires <= now() || expires > until || typeof text !== 'string' || text.length > 1000) return false;

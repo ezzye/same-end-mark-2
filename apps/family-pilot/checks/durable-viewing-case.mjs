@@ -87,6 +87,15 @@ export async function runDurableViewingCase(ctx) {
  step('read-anchor-before-close');
  const anchorBefore=await viewer.evaluate(id=>[...document.querySelectorAll('li[data-entry-type="clip"]')].find(e=>e.dataset.clipId===id)?.getBoundingClientRect().top,saved.anchor.post);
  assert(Number.isFinite(anchorBefore));
+ const anchorGeometry=async(page,id,offset)=>page.evaluate(({id,offset})=>{
+  const row=[...document.querySelectorAll('li[data-entry-type="clip"]')].find(e=>e.dataset.clipId===id);
+  if(!row)return null;
+  const top=row.getBoundingClientRect().top,maxScroll=Math.max(0,document.documentElement.scrollHeight-innerHeight);
+  const desiredScroll=scrollY+top-offset;
+  return {top,offset,scrollY,maxScroll,desiredScroll,reachable:desiredScroll>=-1&&desiredScroll<=maxScroll+1,viewportHeight:innerHeight,documentHeight:document.documentElement.scrollHeight,rows:[...document.querySelectorAll('li[data-entry-type="clip"]')].map(e=>({id:e.dataset.clipId,top:e.getBoundingClientRect().top,height:e.getBoundingClientRect().height,detailsOpen:!!e.querySelector('details[open]')}))};
+ },{id,offset});
+ const geometryBefore=await anchorGeometry(viewer,saved.anchor.post,saved.anchor.offset);
+ result.evidence.anchorGeometry={before:geometryBefore};
  step('close-and-reopen');
  await viewer.close();viewer=await viewerContext.newPage();observePage(viewer);ctx.setViewer(viewer);
  step('load-fresh-page');
@@ -110,7 +119,9 @@ export async function runDurableViewingCase(ctx) {
  const current=await viewer.evaluate(id=>{const row=[...document.querySelectorAll('li[data-entry-type="clip"]')].find(e=>e.dataset.clipId===id);return {selected:row?.getAttribute('aria-current'),top:row?.getBoundingClientRect().top,focus:document.activeElement?.id}},saved.selected.post);
  assert.equal(current.selected,'true');
  const anchorAfter=await viewer.evaluate(id=>[...document.querySelectorAll('li[data-entry-type="clip"]')].find(e=>e.dataset.clipId===id)?.getBoundingClientRect().top,saved.anchor.post);
- assert(Number.isFinite(anchorAfter)&&Math.abs(anchorAfter-saved.anchor.offset)<=32,'saved reading anchor must return within 32 CSS px');
+ const geometryAfter=await anchorGeometry(viewer,saved.anchor.post,saved.anchor.offset);
+ result.evidence.anchorGeometry.after=geometryAfter;
+ assert(Number.isFinite(anchorAfter)&&Math.abs(anchorAfter-saved.anchor.offset)<=32,`saved reading anchor must return within 32 CSS px: expected ${saved.anchor.offset}, observed ${anchorAfter}, desired scroll ${geometryAfter?.desiredScroll}, max scroll ${geometryAfter?.maxScroll}, reachable ${geometryAfter?.reachable}`);
  assert.notEqual(current.focus,'chat-text');assert.equal(restored.observer.calls.length,0);
  step('resume-video');
  const videoResume=await playPost(viewer,video.clipId,'video');
