@@ -36,10 +36,10 @@ export async function runPublicRoomLandingCase({host,viewer,invite,base,publicRo
  const form=host.locator('#directory-listing');await form.locator('[name="title"]').fill('Synthetic public room');await form.locator('[name="description"]').fill('Generated local test listing');await form.locator('[name="host"]').fill('Synthetic host');await form.locator('[name="listed"]').check();await form.locator('button[type="submit"], button:not([type])').first().click();
  await wait(host,()=>document.querySelector('#directory-host-status')?.textContent.includes('visitors must ask'),undefined,20000);
  // The public route is a stable room-name URL with no admission capability.
- result.checks.publicRoomCopyHandoff=true;
- crumbs.push({step:'approval-only room route',canonicalValidated:true});
  await viewer.goto(local,{waitUntil:'load'});await wait(viewer,()=>document.querySelector('#directory-rooms form')!=null,undefined,20000);
  assert.equal(events.directoryRequests,0);await notJoined('listed before request');
+ result.checks.approvalOnlyPublicRouteObserved=true;
+ crumbs.push({step:'approval-only route displayed',canonicalValidated:true});
  const card=viewer.locator('#directory-rooms .directory-card');assert.equal(await card.count(),1);await card.locator('input[name="name"]').fill('Synthetic visitor');await card.locator('textarea[name="message"]').fill('Local test request');
  await card.getByRole('button',{name:'Request invitation'}).click();await wait(viewer,()=>document.querySelector('#directory-rooms')?.textContent.includes('Request sent'),undefined,20000);
  assert.equal(events.directoryRequests,1);await notJoined('request pending');
