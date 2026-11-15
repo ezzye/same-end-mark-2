@@ -10,7 +10,7 @@ class Track extends EventTarget { constructor(kind){super();this.kind=kind;this.
 class Stream extends EventTarget {
   constructor(tracks=[new Track('video'),new Track('audio')]){super();this.tracks=tracks}
   getTracks(){return this.tracks} getVideoTracks(){return this.tracks.filter(t=>t.kind==='video')}
-  getAudioTracks(){return this.tracks.filter(t=>t.kind==='audio')}
+  getAudioTracks(){return this.tracks.filter(t=>t.kind==='audio')} removeTrack(t){this.tracks=this.tracks.filter(x=>x!==t)}
   clone(){return new Stream(this.tracks.map(t=>new Track(t.kind)))}
 }
 globalThis.MediaStream=Stream;
@@ -85,7 +85,7 @@ test('terminal fallback failure releases the master and clears the source',async
   const h=harness({remux:async()=>{throw Error('unsupported')}});
   h.controller.start();await tick();await h.fragments(1,5);await tick();await tick();
   assert.equal(h.calls.length,2);assert(h.controller.active);assert(h.sources.at(-1));
-  h.options.onState('error','Fallback failed.');await tick();
+  h.options.onState('error','Fallback failed.');await new Promise(r=>setTimeout(r,150));await tick();
   assert.equal(h.controller.active,false);assert.equal(h.sources.at(-1),undefined);
   assert(h.master.getTracks().every(t=>t.readyState==='ended'));
 });
@@ -286,3 +286,30 @@ test('capture bounds include picker provenance, prebuffered frames, and delayed 
   const good=harness({captureAccepted:s=>accepted.push(s)});good.controller.start();await tick();assert.equal(accepted.at(-1),good.master);good.controller.stop();
   const dead=new Stream();dead.getVideoTracks()[0].stop();const bad=harness({choose:async()=>dead,captureAccepted:s=>accepted.push(s)});bad.controller.start();await tick();assert.equal(accepted.length,1);assert(dead.getTracks().every(t=>t.readyState==='ended'));
  });
+
+test('audio loss keeps the master picture and switches to a silent recorder',async()=>{
+ const h=harness();h.controller.start();await tick();const video=h.master.getVideoTracks()[0],audio=h.master.getAudioTracks()[0];audio.stop();audio.dispatchEvent(new Event('ended'));await tick();await tick();
+ assert.equal(video.readyState,'live');assert.equal(h.controller.active,true);assert.equal(h.chooseCount,1);assert(h.calls.length>=2);assert.equal(h.calls.at(-1).getAudioTracks().length,0);assert(h.sources.at(-1));assert.equal(h.sources.at(-1).track,undefined);h.controller.stop();assert.equal(video.readyState,'ended');
+});
+test('audio loss in fallback keeps picture and restarts silently',async()=>{
+ const h=harness({remux:async()=>{throw Error('unsupported')}});h.controller.start();await tick();await h.fragments(1,5);await tick();await tick();assert.equal(h.calls.length,2);const video=h.master.getVideoTracks()[0],audio=h.master.getAudioTracks()[0];audio.stop();audio.dispatchEvent(new Event('ended'));await new Promise(r=>setTimeout(r,150));await tick();assert.equal(video.readyState,'live');assert.equal(h.controller.active,true);assert(h.calls.length>=3);assert.equal(h.calls.at(-1).getAudioTracks().length,0);h.controller.stop();
+});
+test('video end reports reselect once, while intentional stop does not',async()=>{
+ const events=[];const h=harness({captureEnded:k=>events.push(k)});h.controller.start();await tick();const video=h.master.getVideoTracks()[0];video.stop();video.dispatchEvent(new Event('ended'));await tick();assert.deepEqual(events,['video']);assert.equal(h.controller.active,false);
+ const x=harness({captureEnded:k=>events.push(k)});x.controller.start();await tick();x.controller.stop();assert.deepEqual(events,['video']);
+});
+
+test('audio end during suspension does not restart before authorised resume',async()=>{
+ const h=harness();h.controller.start();await tick();await h.controller.suspendRecording();const audio=h.master.getAudioTracks()[0],video=h.master.getVideoTracks()[0];audio.stop();audio.dispatchEvent(new Event('ended'));await tick();assert.equal(h.calls.length,1);assert.equal(video.readyState,'live');assert.equal(await h.controller.resumeRecording(()=>false),false);assert.equal(h.calls.length,1);assert.equal(await h.controller.resumeRecording(()=>true),true);await tick();assert.equal(h.calls.length,2);assert.equal(h.calls.at(-1).getAudioTracks().length,0);h.controller.stop();
+});
+test('audio end fences a fallback still waiting for publication',async()=>{
+ let finish;const h=harness({publish:()=>new Promise(r=>{finish=r})});h.controller.start();await tick();await h.fragments(1,5);assert(finish);h.options.onState('error','fallback requested');await tick();const audio=h.master.getAudioTracks()[0];audio.stop();audio.dispatchEvent(new Event('ended'));await tick();finish();await tick();await tick();assert.equal(h.calls.length,2);assert.equal(h.calls.at(-1).getAudioTracks().length,0);h.controller.stop();
+});
+
+test('clone ending before master audio notification does not end picture',async()=>{
+ const h=harness({remux:async()=>{throw Error('unsupported')}});h.controller.start();await tick();await h.fragments(1,5);await tick();await tick();h.options.onState('capture-ended','clone ended');const audio=h.master.getAudioTracks()[0],video=h.master.getVideoTracks()[0];audio.stop();audio.dispatchEvent(new Event('ended'));await new Promise(r=>setTimeout(r,150));await tick();assert.equal(video.readyState,'live');assert.equal(h.controller.active,true);assert.equal(h.calls.at(-1).getAudioTracks().length,0);h.controller.stop();
+});
+
+test('reconnect restarts fallback without releasing master picture',async()=>{
+ const h=harness({remux:async()=>{throw Error('unsupported')}});h.controller.start();await tick();await h.fragments(1,5);await tick();await tick();assert.equal(h.calls.length,2);const video=h.master.getVideoTracks()[0];assert.equal(await h.controller.restartRecording(),true);await new Promise(r=>setTimeout(r,150));await tick();assert.equal(video.readyState,'live');assert.equal(h.chooseCount,1);assert(h.calls.length>=3);h.controller.stop();
+});
