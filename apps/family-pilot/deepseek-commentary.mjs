@@ -4,6 +4,7 @@ import {containsNumericalScore} from './numerical-score-policy.mjs';
 import {EVENT_SELECTION_PROMPT} from './event-selection-prompt.mjs';
 import {validateEventSelectionResult} from './event-selection-contract.mjs';
 import {editorPrompt} from './editor-prompts.mjs';
+import {hasUnsupportedActorClaim,hasUnnamedDelivery,actorFallback} from './editor-actor-policy.mjs';
 import {EDITOR_MODEL_KINDS, EDITOR_LIMITS, validateEditorContext, validateEditorFields, validateEditorNotes} from './editor-contract.mjs';
 import {EDITOR_DEFAULT_PROFILE, editorGlossary, glossaryMatches, glossaryQuote} from './editor-glossary.mjs';
 const ENDPOINT = 'https://api.deepseek.com/chat/completions';
@@ -118,18 +119,42 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
         else { try { validateEditorFields(editorial, false); } catch { throw fail('COMMENTARY_RESPONSE','RESULT_SHAPE_OR_LIMIT'); } }
       }
       if (!exactKeys(output, ['text', 'evidence']) || typeof output.text !== 'string' || output.text.length > (purpose === 'clip-caption' ? 120 : 400) || bytes(output.text) > (purpose === 'clip-caption' ? 240 : 640) || !Array.isArray(output.evidence) || output.evidence.length > 2 || (output.text !== '' && !output.text.trim()) || (output.text === '' ? output.evidence.length !== 0 : output.evidence.length === 0)) throw fail('COMMENTARY_RESPONSE','RESULT_SHAPE_OR_LIMIT');
-      const verifiedEvidence = output.evidence.map(item => {
+      let verifiedEvidence = output.evidence.map(item => {
         if (!exactKeys(item, ['ref', 'quote']) || typeof item.ref !== 'string' || !(purpose === 'editor' ? /^(?:[1-9]|1[0-2])$/ : /^[1-6]$/).test(item.ref) || typeof item.quote !== 'string' || !item.quote.trim() || item.quote.length > 120 || bytes(item.quote) > 160) throw fail('COMMENTARY_RESPONSE');
         const segment = transcripts[Number(item.ref) - 1];
         if (!segment || !segment.text.includes(item.quote)) throw fail('COMMENTARY_RESPONSE','UNMATCHED_QUOTE');
         return { id: segment.id, revision: segment.revision, quote: item.quote, sourceText: segment.text };
       });
       if (purpose === 'editor' && output.text && freshEntries && !verifiedEvidence.some(item => [...freshEntries].some(segment => segment.id === item.id && segment.revision === item.revision))) throw fail('COMMENTARY_POLICY');
+      // This tripwire covers only certain named football actions. It cannot
+      // establish general truth: exact ASR itself can be incomplete or wrong.
+      // On a hit, retain one complete fresh source verbatim, with a neutral label
+      // and no model-generated notebook, revision or explainer. Never splice a
+      // convenient phrase out of a longer source or borrow stale evidence.
+      const actorWindow = purpose === 'editor' && profile === 'football' ? transcripts.map((segment, index) => {
+        const cited = verifiedEvidence.some(item => item.id === segment.id && item.revision === segment.revision);
+        const previousSplit = freshEntries?.has(transcripts[index + 1]) && !/[.!?]["'”’)]*$/u.test(segment.text.trim());
+        return cited || freshEntries?.has(segment) || previousSplit ? segment.text : '.';
+      }) : [];
+      // Keep a boundary for every excluded excerpt: filtering then joining could
+      // connect an old named subject to an unrelated later anonymous action.
+      const unnamedDelivery = hasUnnamedDelivery(actorWindow);
+      if (unnamedDelivery && !output.text) proposed = {};
+      // Corrections retain the stricter correction policy below, even when the
+      // same window also contains an ambiguous delivery.
+      const correctionWindow = transcripts.some(segment => (!freshEntries || freshEntries.has(segment)) && correctionCue.test(segment.text));
+      if (purpose === 'editor' && profile === 'football' && output.text && !correctionWindow && !correctionCue.test(output.text) && (unnamedDelivery || hasUnsupportedActorClaim(editorial.headline, output.text, verifiedEvidence.map(item => item.sourceText))) ) {
+        const fallback = actorFallback(transcripts, freshEntries);
+        if (!fallback) throw fail('COMMENTARY_POLICY');
+        output.text = fallback.text;
+        verifiedEvidence = fallback.evidence;
+        editorial = {kind:fallback.kind,headline:'From the commentary',significance:1};
+        proposed = {};
+      }
       let resultText = output.text;
       // In a fresh correction window require a complete correction-bearing
       // sentence in one signed source, with no later apparent qualification.
       // Older correction context must not block a later independent fresh update.
-      const correctionWindow = transcripts.some(segment => (!freshEntries || freshEntries.has(segment)) && correctionCue.test(segment.text));
       if (output.text && (correctionWindow || correctionCue.test(output.text))) {
         const candidate = verifiedEvidence.length === 1 && verifiedEvidence[0];
         const source = candidate && transcripts.find(segment => segment.id === candidate.id && segment.revision === candidate.revision);
