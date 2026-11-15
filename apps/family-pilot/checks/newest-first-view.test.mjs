@@ -240,11 +240,27 @@ test('social clip retains routine status in details while keeping known context 
  const api=createTimelineView(f.timeline,new f.Element(),f.latest,()=>state,()=>{});api.setSocialFeed(true);api.setProgrammeTime(()=>'Programme position unknown');api.render([manual]);
  const row=f.timeline.firstElementChild,header=row.children[0],body=row.children[1],details=body.children.find(node=>node.tag==='details'),chipRow=details.children.find(node=>node.className==='arrival-chips'),programme=details.children.find(node=>node.className==='programme-time');
  assert(chipRow);assert.equal(chipRow.children.length,4);assert(chipRow.children.every(node=>!node.hidden));assert.equal(programme.textContent,'Programme position unknown');
- assert(details.children.some(node=>node.textContent.includes('Shared ')&&node.textContent.includes('Arrived ')));assert(details.children.some(node=>node.textContent.includes('Copy on this device')));
+ assert(details.children.some(node=>node.textContent.includes('Shared ')&&node.textContent.includes('Original arrival unknown')));assert(details.children.some(node=>node.textContent.includes('Copy on this device')));
  assert.equal(header.children.find(node=>node.className==='card-time').textContent,'');assert.equal(body.children[0].textContent,manual.value.caption);assert.equal(body.children[1],api.mediaTarget({clipId:'one'}));
  api.setProgrammeTime(()=>'Clip ends ≈ 2m behind latest received sound');api.render([manual]);assert.equal(f.timeline.firstElementChild,row);assert.equal(programme.parentElement,header);assert.match(programme.textContent,/2m behind/);
 });
 
+
+test('social clip shows the original local arrival and only its own signed recording interval',()=>{
+ const f=fixture(), receivedAtMs=1710000000000;
+ const card={...clip,value:{...clip.value,roomId:'room',sourceKey:'sharer',signature:'original'}};
+ const position={roomId:'room',sourceKey:'sharer',subject:{kind:'clip',id:'one',signature:'original'},startMs:5000,endMs:15000,precision:'estimated'};
+ const api=createTimelineView(f.timeline,new f.Element(),f.latest,()=>({local:true,available:1,busy:false,receivedAtMs}),()=>{});
+ api.setSocialFeed(true);
+ const arrival=new Date(receivedAtMs).toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+ const detail=()=>f.timeline.firstElementChild.children[1].children.find(n=>n.tag==='details').children.find(n=>n.textContent.includes('Arrived ')).textContent;
+ api.setFragmentPosition(()=>position);api.render([card]);
+ const original=detail();assert(original.includes('Arrived '+arrival));assert(original.includes('About 0:05–0:15 into the sharer’s recording'));
+ api.render([]);api.render([card]);assert.equal(detail(),original);
+ for (const other of [{...position,sourceKey:'other'},{...position,roomId:'other'},{...position,subject:{...position.subject,signature:'stale'}}]) {
+   api.setFragmentPosition(()=>other);api.render([card]);assert(detail().includes('Arrived '+arrival));assert(!detail().includes('recording'));
+ }
+});
 
 test('linked correction moves into clip details without changing draft or selected video',()=>{
  const f=fixture({persistentComposer:'top'}),pending=new f.Element('details'),pendingContent=new f.Element('div');pending.id='transcript-pending';pendingContent.id='transcript-pending-content';pending.append(pendingContent);f.timeline.parentElement.append(pending);const card={...clip,value:{...clip.value,roomId:'room',sourceKey:'source',signature:'clip-signature',manifest:{sha256:'hash'}}};

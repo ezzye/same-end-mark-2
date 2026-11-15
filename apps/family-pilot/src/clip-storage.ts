@@ -1,3 +1,4 @@
+import {earliestReceipt} from './post-receipt-time';
 import { validateClipRenditionCard, validateClipRenditionManifest, type ClipRenditionCard } from './clip-rendition-contract';
 import { verifyObjectBytes } from './object-integrity';
 import { validateClipCard, validateClipManifest, type ClipCard } from './clip-contract';
@@ -35,6 +36,7 @@ export type DiskPart = {
     bytes: Uint8Array;
 };
 export type DiskHeader = {
+    receivedAtMs?: number;
     ns: string;
     id: string;
     card: ClipCard;
@@ -370,7 +372,7 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
             throw e;
         }
     }
-    async function save(card: ClipCard, items: DiskPart[], signal?: AbortSignal, protectedIds: readonly string[] = [], family?: DiskHeader['family']) {
+    async function save(card: ClipCard, items: DiskPart[], signal?: AbortSignal, protectedIds: readonly string[] = [], family?: DiskHeader['family'], receivedAtMs?:number) {
         ensure();
         if (signal?.aborted)
             throw new DOMException('Cancelled', 'AbortError');
@@ -447,7 +449,9 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
             assertTransaction(tx);
             if (card.expiresAtMs <= Date.now())
                 throw Error('Clip expired');
-            const h: DiskHeader = { ns, id: card.clipId, card, ...(family ? {family} : {}), ...(old && JSON.stringify(old.card) === JSON.stringify(card) && old.caption ? {caption:old.caption} : {}), count: items.length, bytes, expiresAtMs: card.expiresAtMs, writeId: crypto.randomUUID() };
+            const samePost = !!old && JSON.stringify(old.card) === JSON.stringify(card);
+            const receipt = earliestReceipt(samePost ? old.receivedAtMs : undefined, receivedAtMs);
+            const h: DiskHeader = { ns, id: card.clipId, card, ...(receipt === undefined ? {} : {receivedAtMs:receipt}), ...(family ? {family} : {}), ...(samePost && old.caption ? {caption:old.caption} : {}), count: items.length, bytes, expiresAtMs: card.expiresAtMs, writeId: crypto.randomUUID() };
             clips.put(h);
             items.forEach((part, index) => parts.put({ ns, id: card.clipId, index, descriptor: part.descriptor, data: new Blob([part.bytes as BlobPart]) }));
             await done;
@@ -582,7 +586,7 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
     }
     return {
         headers: () => bounded(headers()),
-        save: (card: ClipCard, items: DiskPart[], signal?: AbortSignal, protectedIds?: readonly string[], family?: DiskHeader['family']) => bounded(save(card, items, signal, protectedIds, family)),
+        save: (card: ClipCard, items: DiskPart[], signal?: AbortSignal, protectedIds?: readonly string[], family?: DiskHeader['family'], receivedAtMs?:number) => bounded(save(card, items, signal, protectedIds, family,receivedAtMs)),
         read: (id: string, index: number, expected: ObjectDescriptor, expectedWriteId?: string) => bounded(read(id, index, expected, expectedWriteId)),
         valid: () => bounded(valid()),
         validClip: (id: string, writeId: string) => bounded(validClip(id, writeId)),

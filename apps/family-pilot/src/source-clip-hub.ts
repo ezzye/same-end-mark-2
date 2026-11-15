@@ -377,6 +377,7 @@ export function createSourceClipHub(initial:Options){
   }))},
   confirmHolder(peer:string,id:string,hash:string){const c=assetContext(id),parent=c?.room.parentForAsset(id);if(c&&parent&&admissions.has(parent))c.room.confirmHolder(peer,id,hash)},
   list(){return [...contexts.values()].flatMap(c=>c.room.list())},
+  firstReceivedAt(id:string){const admission=admissions.get(id);return admission&&contexts.get(key(admission))?.room.firstReceivedAt(id)},
   sourceFor(id:string){liveAdmissions();const a=admissions.get(id);return a?{member:a.member,sourceKey:a.sourceKey,generation:a.generation}:undefined},
   admission(id:string){liveAdmissions();const a=admissions.get(id);return a?{...a,verifiedComplete:find(id)?.room.has(id)===true}:undefined},
   has(id:string){return assetContext(id)?.room.has(id)??false},available(id:string){return assetContext(id)?.room.available(id)??0},

@@ -1,3 +1,4 @@
+import {earliestReceipt, receiptTime} from './post-receipt-time';
 import { parentKey, type FeedEntry } from "./room-feed";
 import {mergeReplyDraftPatches, type ReplyDraftPatch, type ViewingState} from "./durable-viewing-state";
 import { validateClipCard, type ClipCard } from "./clip-contract";
@@ -25,6 +26,7 @@ import {
 import type {ClipAudioProof} from './clip-caption-contract';
 import type { ObjectDescriptor } from "./contracts";
 import { validateDescriptor } from "./authority";
+import { validateProgrammePosition, type ProgrammePosition } from "./programme-position";
 
 // This is a local observation of signed material, not an authority grant.
 export type SocialPostRecord = {
@@ -36,10 +38,11 @@ export type SocialPostRecord = {
   caption?: ClipCaptionEntry;
   recognition?: ClipAudioProof;
   passages?: ClipAudioPassages;
+  position?: ProgrammePosition;
   captureSession: null;
   sourceOrder: null;
   eventTime: null;
-  receivedAtMs: number;
+  receivedAtMs: number | null;
 };
 export function validateSocialPost(
   value: unknown,
@@ -57,9 +60,7 @@ export function validateSocialPost(
     r.captureSession !== null ||
     r.sourceOrder !== null ||
     r.eventTime !== null ||
-    !Number.isSafeInteger(r.receivedAtMs) ||
-    r.receivedAtMs < 0 ||
-    r.receivedAtMs > now + 60000 ||
+    (r.receivedAtMs !== null && receiptTime(r.receivedAtMs,now) === undefined) ||
     (!sanitize && (!Array.isArray(r.stills) || r.stills.length > 2)) ||
     Object.keys(r).some(
       (k) =>
@@ -72,6 +73,7 @@ export function validateSocialPost(
           "caption",
           "recognition",
           "passages",
+          "position",
           "captureSession",
           "sourceOrder",
           "eventTime",
@@ -99,6 +101,11 @@ export function validateSocialPost(
       if (!sanitize) throw error;
     }
   };
+  if (r.position) optional(() => {
+    const position = validateProgrammePosition(r.position, room, key, {signature: parent.signature, expiresAtMs: parent.expiresAtMs, durationMs: parent.durationMs}, now);
+    if (position.subject.kind !== "clip" || position.subject.id !== parent.clipId) throw Error("Saved position does not match the clip");
+    result.position = position;
+  });
   if (r.rendition)
     optional(() => {
       result.rendition = validateClipRenditionCard(
@@ -248,6 +255,7 @@ async function state(store: IDBObjectStore, ns: string, epoch: number) {
   const s = await req(store.get(ns));
   if (!s || s.epoch !== epoch)
     throw Error("Feed storage changed in another page");
+  return s;
 }
 function abort(tx: IDBTransaction) {
   try {
@@ -285,11 +293,32 @@ export async function openSocialFeedDisk(room: string, key: string) {
   // companion outside that record so they can still open the same saved post.
   type StoredPost = {ns: string; id: string; record: SocialPostRecord; passages?: ClipAudioPassages};
   const readStoredPost = (row: StoredPost) => validateSocialPost(
-    row.passages ? {...row.record, passages: row.passages} : row.record, room, key, Date.now(), true,
+    {...row.record, receivedAtMs:row.record.receivedAtMs===0?null:row.record.receivedAtMs,
+     ...(row.passages?{passages:row.passages}:{})}, room, key, Date.now(), true,
   );
   function storedPost(record: SocialPostRecord): StoredPost {
-    const {passages, ...legacy} = record;
-    return {ns, id: record.parent.clipId, record: legacy, ...(passages ? {passages} : {})};
+    const {passages, position, ...legacy} = record;
+    // Legacy clients require a nonnegative number. Zero predates the app and
+    // represents an unavailable arrival only on disk.
+    return {ns, id: record.parent.clipId, record: {...legacy,receivedAtMs:record.receivedAtMs??0}, ...(passages ? {passages} : {})};
+  }
+  // The state row is preserved by older clients when they rewrite post rows.
+  // Rebuild this bounded index from authenticated parent records on every access.
+  function positionFor(index: unknown, parent: ClipCard): ProgrammePosition | undefined {
+    if (!index || typeof index !== "object" || Array.isArray(index)) return;
+    try {
+      const value = (index as Record<string, unknown>)[parent.clipId];
+      const proof = validateProgrammePosition(value, room, key, {signature: parent.signature, expiresAtMs: parent.expiresAtMs, durationMs: parent.durationMs});
+      if (proof.subject.kind === "clip" && proof.subject.id === parent.clipId) return proof;
+    } catch {}
+  }
+  function writePositions(store: IDBObjectStore, row: any, index: Record<string, ProgrammePosition>) {
+    const next = Object.keys(index).length ? index : undefined;
+    if (JSON.stringify(row.positions) !== JSON.stringify(next)) {
+      const updated = {...row};
+      if (next) updated.positions = next; else delete updated.positions;
+      store.put(updated);
+    }
   }
   async function posts() {
     ensure();
@@ -297,14 +326,17 @@ export async function openSocialFeedDisk(room: string, key: string) {
       end = done(tx),
       store = tx.objectStore("posts");
     try {
-      await state(tx.objectStore("state"), ns, epoch);
+      const stateStore = tx.objectStore("state"), stateRow = await state(stateStore, ns, epoch);
       const rows = await req(store.getAll());
+      const positions: Record<string, ProgrammePosition> = {};
       const out: SocialPostRecord[] = [];
       for (const row of rows) {
         if (row.ns !== ns) continue;
         try {
           const r = readStoredPost(row);
           if (row.id !== r.parent.clipId) throw Error("identity");
+          const position = positionFor(stateRow.positions, r.parent);
+          if (position && Object.keys(positions).length < MAX_POSTS) { positions[r.parent.clipId] = position; r.position = position; }
           out.push(r);
           const clean = storedPost(r);
           if (JSON.stringify(clean.record) !== JSON.stringify(row.record) || JSON.stringify(clean.passages) !== JSON.stringify(row.passages))
@@ -313,10 +345,11 @@ export async function openSocialFeedDisk(room: string, key: string) {
           store.delete([ns, row.id]);
         }
       }
+      writePositions(stateStore, stateRow, positions);
       await end;
       // IndexedDB returns compound keys in clip-ID order. Preserve actual
       // arrival order for consumers that prepare the newest post first.
-      return out.sort((a, b) => a.receivedAtMs - b.receivedAtMs ||
+      return out.sort((a, b) => (a.receivedAtMs ?? -1) - (b.receivedAtMs ?? -1) ||
         a.parent.issuedAtMs - b.parent.issuedAtMs ||
         (a.parent.clipId < b.parent.clipId ? -1 : a.parent.clipId > b.parent.clipId ? 1 : 0));
     } catch (e) {
@@ -332,8 +365,9 @@ export async function openSocialFeedDisk(room: string, key: string) {
       end = done(tx),
       store = tx.objectStore("posts");
     try {
-      await state(tx.objectStore("state"), ns, epoch);
+      const stateStore = tx.objectStore("state"), stateRow = await state(stateStore, ns, epoch);
       const rows = await req(store.getAll());
+      const positions: Record<string, ProgrammePosition> = {};
       let count = 0,
         removed = 0;
       let old: SocialPostRecord | undefined;
@@ -344,6 +378,8 @@ export async function openSocialFeedDisk(room: string, key: string) {
           if (row.id !== valid.parent.clipId)
             throw Error("Saved post identity mismatch");
           count++;
+          const position = positionFor(stateRow.positions, valid.parent);
+          if (position && Object.keys(positions).length < MAX_POSTS) { positions[valid.parent.clipId] = position; valid.position = position; }
           if (row.id === record.parent.clipId) old = valid;
         } catch {
           store.delete([ns, row.id]);
@@ -366,16 +402,19 @@ export async function openSocialFeedDisk(room: string, key: string) {
         const reading = preferIncomingReading(old,record) ? record : old;
         merged = {
           ...record,
-          receivedAtMs: Math.min(old.receivedAtMs, record.receivedAtMs),
+          receivedAtMs: earliestReceipt(old.receivedAtMs, record.receivedAtMs) ?? null,
           rendition: old.rendition ?? record.rendition,
           stills,
           audio: old.audio ?? record.audio,
           caption: old.caption ?? record.caption,
           recognition: reading.recognition,
           passages: reading.passages,
+          position: old.position && (!record.position || old.position.issuedAtMs >= record.position.issuedAtMs) ? old.position : record.position,
         };
         validateSocialPost(merged, room, key);
       }
+      if (merged.position) positions[merged.parent.clipId] = merged.position;
+      writePositions(stateStore, stateRow, positions);
       store.put(storedPost(merged));
       await end;
     } catch (e) {

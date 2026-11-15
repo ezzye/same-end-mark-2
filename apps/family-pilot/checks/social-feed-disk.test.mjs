@@ -4,8 +4,8 @@ import {webcrypto} from 'node:crypto';
 import 'fake-indexeddb/auto';
 import {build} from 'esbuild';
 Object.defineProperty(globalThis,'crypto',{configurable:true,value:webcrypto});
-const built=await build({stdin:{contents:`export * from './src/social-feed-disk';export {createSourceIdentity,randomKey} from './src/authority';export {signClipCard} from './src/clip-contract';export {signClipStillCard} from './src/clip-still-contract';export {signClipAudioAssetCard} from './src/clip-audio-asset-contract';export {createClipRoom} from './src/clip-room';export {signClipAudioProof} from './src/clip-caption-room';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
-const {openSocialFeedDisk,deleteSocialFeedDisk,validateSocialPost,createSourceIdentity,randomKey,signClipCard,signClipStillCard,signClipAudioAssetCard,createClipRoom,signClipAudioProof}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
+const built=await build({stdin:{contents:`export * from './src/social-feed-disk';export {createSourceIdentity,randomKey} from './src/authority';export {signClipCard} from './src/clip-contract';export {signClipStillCard} from './src/clip-still-contract';export {signClipAudioAssetCard} from './src/clip-audio-asset-contract';export {createClipRoom} from './src/clip-room';export {signClipAudioProof} from './src/clip-caption-room';export {createProgrammePositions,formatProgrammeAge} from './src/programme-position';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
+const {openSocialFeedDisk,deleteSocialFeedDisk,validateSocialPost,createSourceIdentity,randomKey,signClipCard,signClipStillCard,signClipAudioAssetCard,createClipRoom,signClipAudioProof,createProgrammePositions,formatProgrammeAge}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 async function fixture(){const identity=await createSourceIdentity(),room=randomKey(),now=Date.now();const manifest={kind:'init',track:'muxed',sequence:0,mediaStartMs:0,durationMs:0,mime:'application/vnd.same-end.clip+json',codecConfigId:'clip-manifest/1',lengthBytes:120,infoHash:'a'.repeat(40),sha256:'b'.repeat(64)};const parent=await signClipCard({type:'clip-card',version:'semk2-clip/1',roomId:room,sourceKey:identity.publicKey,clipId:randomKey(),caption:'A useful moment',issuedAtMs:now,expiresAtMs:now+30000,durationMs:20000,totalBytes:20000,objectCount:2,manifest},identity.privateKey);return {identity,room,parent,record:{version:'same-end-local-post/1',parent,stills:[],captureSession:null,sourceOrder:null,eventTime:null,receivedAtMs:now}}}
 const open=async(f)=>openSocialFeedDisk(f.room,f.identity.publicKey);
 const desc={kind:'media',track:'muxed',sequence:1,mediaStartMs:0,durationMs:1000,mime:'video/mp4',codecConfigId:'test',lengthBytes:20000,infoHash:'c'.repeat(40),sha256:'d'.repeat(64)};
@@ -119,4 +119,75 @@ test('a later signed correction replaces saved opening words and survives older 
  assert.equal(post.recognition.signature,correction.signature);
  assert.equal(post.parent.signature,card.signature);
  reopened.close();await deleteSocialFeedDisk(f.room,f.identity.publicKey);
+});
+
+
+test('signed position persists through clip room bindings and cannot roll back a newer live proof',async()=>{
+ const f=await fixture(), source=createProgrammePositions(), subject=()=>({signature:f.parent.signature,expiresAtMs:f.parent.expiresAtMs,durationMs:f.parent.durationMs});
+ const base={roomId:f.room,sourceKey:f.identity.publicKey,current:()=>true,peers:()=>['peer'],send:()=>true,subject,changed:()=>{}};
+ source.attach({...base,privateKey:f.identity.privateKey});
+ const input={recordingId:randomKey(),startMs:1000,endMs:21000,precision:'exact',uncertaintyMs:0};
+ const old=await source.publish('clip',f.parent.clipId,input), newer=await source.publish('clip',f.parent.clipId,{...input,startMs:2000,endMs:22000});
+ const store=await open(f);await store.savePost({...f.record,position:old});store.close();
+ assert.throws(()=>validateSocialPost({...f.record,position:{...old,endMs:old.endMs+1}},f.room,f.identity.publicKey));
+ assert.equal(validateSocialPost({...f.record,position:{...old,endMs:old.endMs+1}},f.room,f.identity.publicKey,Date.now(),true).position,undefined);
+ assert.equal(validateSocialPost(f.record,f.room,f.identity.publicKey).position,undefined);
+ const positions=createProgrammePositions(),room=createClipRoom();
+ positions.attach({...base,privateKey:undefined,subject:(_kind,id)=>room.list().find(c=>c.clipId===id)?subject():undefined,changed:p=>{if(p?.subject.kind==='clip')room.persistPost(p.subject.id)}});
+ room.attach({roomId:f.room,sourceKey:f.identity.publicKey,engine:{drop(){},has(){return false}},current:()=>true,peers:()=>['peer'],send:()=>false,canForward:()=>false,changed(){},proofs:id=>({stills:[],position:positions.get('clip',id)}),restoreProofs:r=>{if(r.position)positions.restore(r.position)}});
+ await room.enableStorage();assert.deepEqual(positions.get('clip',f.parent.clipId),old);
+ assert.equal(formatProgrammeAge(positions.get('clip',f.parent.clipId),{recordingId:input.recordingId,edgeMs:31000}),'≈ 10s behind latest received sound');
+ positions.receive('peer',JSON.stringify(newer));assert.deepEqual(positions.get('clip',f.parent.clipId),newer);
+ assert.equal(positions.restore(old),false);assert.equal(positions.restore({...newer,startMs:3000}),false);
+ await new Promise(r=>setTimeout(r,30));room.clear();positions.clear();
+ const reopened=await open(f);assert.deepEqual((await reopened.posts())[0].position,newer);await reopened.savePost({...f.record,position:old});assert.deepEqual((await reopened.posts())[0].position,newer);reopened.close();source.clear();await deleteSocialFeedDisk(f.room,f.identity.publicKey);
+});
+
+test('live signed position arriving before storage opens wins over the older saved position',async()=>{
+ const f=await fixture(),subject={signature:f.parent.signature,expiresAtMs:f.parent.expiresAtMs,durationMs:f.parent.durationMs};
+ const common={roomId:f.room,sourceKey:f.identity.publicKey,current:()=>true,peers:()=>['peer'],send:()=>true,changed:()=>{}};
+ const source=createProgrammePositions();source.attach({...common,privateKey:f.identity.privateKey,subject:()=>subject});
+ const input={recordingId:randomKey(),startMs:0,endMs:20000,precision:'exact',uncertaintyMs:0},old=await source.publish('clip',f.parent.clipId,input),latest=await source.publish('clip',f.parent.clipId,{...input,startMs:1000,endMs:21000});
+ const store=await open(f);await store.savePost({...f.record,position:old});store.close();
+ const room=createClipRoom(),positions=createProgrammePositions();positions.attach({...common,subject:(_kind,id)=>room.list().some(c=>c.clipId===id)?subject:undefined,changed:p=>{if(p?.subject.kind==='clip')room.persistPost(p.subject.id)}});
+ room.attach({...common,engine:{drop(){},has(){return false}},canForward:()=>false,proofs:id=>({stills:[],position:positions.get('clip',id)}),restoreProofs:r=>{if(r.position)positions.restore(r.position)}});
+ room.receive('peer',JSON.stringify(f.parent));positions.receive('peer',JSON.stringify(latest));await room.enableStorage();assert.deepEqual(positions.get('clip',f.parent.clipId),latest);
+ await new Promise(r=>setTimeout(r,30));room.clear();positions.clear();const reopened=await open(f);assert.deepEqual((await reopened.posts())[0].position,latest);reopened.close();source.clear();await deleteSocialFeedDisk(f.room,f.identity.publicKey);
+});
+
+test('legacy saved media may lack an original arrival and a later save keeps the earliest known receipt',async()=>{
+ const f=await fixture(),store=await open(f);
+ try{
+  await store.savePost({...f.record,receivedAtMs:null});
+  assert.equal((await store.posts())[0].receivedAtMs,null);
+  const first=Date.now()-120000;
+  for(const time of [first,first+60000,null])await store.savePost({...f.record,receivedAtMs:time});
+  assert.equal((await store.posts())[0].receivedAtMs,first);
+ }finally{store.close()}
+});
+
+test('previous production release can read and rewrite a post while preserving the private position index',async t=>{
+ const {execFileSync}=await import('node:child_process');
+ const base='418d74d2d62ea20e3464203a687ee63aa29487eb:apps/family-pilot/src/social-feed-disk.ts';
+ let legacySource;
+ try { legacySource=execFileSync('git',['show',base],{encoding:'utf8',stdio:['ignore','pipe','pipe']}); }
+ catch { return t.skip('Full Git history is required to execute the previous production client'); }
+ const legacyBundle=await build({stdin:{contents:legacySource,resolveDir:process.cwd()+'/src',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
+ const legacy=await import('data:text/javascript;base64,'+Buffer.from(legacyBundle.outputFiles[0].contents).toString('base64'));
+ const f=await fixture(),positions=createProgrammePositions();positions.attach({roomId:f.room,sourceKey:f.identity.publicKey,privateKey:f.identity.privateKey,current:()=>true,peers:()=>[],send:()=>true,changed:()=>{},subject:()=>({signature:f.parent.signature,expiresAtMs:f.parent.expiresAtMs,durationMs:f.parent.durationMs})});
+ const proof=await positions.publish('clip',f.parent.clipId,{recordingId:randomKey(),startMs:0,endMs:20000,precision:'exact',uncertaintyMs:0});
+ const current=await open(f);await current.savePost({...f.record,receivedAtMs:null,position:proof});const prior=await legacy.openSocialFeedDisk(f.room,f.identity.publicKey);
+ const oldRows=await prior.posts();assert.equal(oldRows.length,1);assert.equal(oldRows[0].receivedAtMs,0);assert.equal(oldRows[0].position,undefined);
+ await Promise.all([prior.savePost(oldRows[0]),current.savePost({...f.record,receivedAtMs:null,position:proof}),prior.saveViewing({draft:'preserved by old client'})]);
+ const [saved]=await current.posts();assert.equal(saved.receivedAtMs,null);assert.deepEqual(saved.position,proof);assert.equal((await current.viewing()).draft,'preserved by old client');
+ prior.close();current.close();positions.clear();await deleteSocialFeedDisk(f.room,f.identity.publicKey);
+});
+
+test('damaged or orphaned private positions are removed without losing the post',async()=>{
+ const f=await fixture(),store=await open(f);await store.savePost(f.record);
+ const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('same-end-social-feed-v1');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)}),ns=JSON.stringify([f.room,f.identity.publicKey]);
+ await new Promise((resolve,reject)=>{const tx=db.transaction('state','readwrite'),os=tx.objectStore('state'),get=os.get(ns);get.onsuccess=()=>os.put({...get.result,positions:{[f.parent.clipId]:{signature:'forged'},[randomKey()]:{signature:'orphan'}}});tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error)});
+ const [post]=await store.posts();assert.equal(post.parent.clipId,f.parent.clipId);assert.equal(post.position,undefined);
+ const row=await new Promise((resolve,reject)=>{const tx=db.transaction('state','readonly'),get=tx.objectStore('state').get(ns);get.onsuccess=()=>resolve(get.result);get.onerror=()=>reject(get.error)});assert.equal(row.positions,undefined);
+ db.close();store.close();await deleteSocialFeedDisk(f.room,f.identity.publicKey);
 });
