@@ -199,7 +199,7 @@ test('durable reader anchor follows stable chat identity across changed local ke
  const saved=f.api.durableAnchor();assert.equal(saved.post,'text:stable-id');assert.equal(saved.asset,'stable-id');
  const recreated={...first,key:'text:99'};f.api.render([recreated]);f.y=80;
  assert.equal(f.api.restoreDurableAnchor(saved.post,saved.asset,saved.offset),true);
- assert.equal(f.api.restoreDurableAnchor(saved.post,'other-message',saved.offset),false);
+ assert.equal(f.api.restoreDurableAnchor(saved.post,'other-message',saved.offset),undefined);
 });
 
 test('social posts keep readable text before media and preserve member attribution',()=>{
@@ -336,4 +336,21 @@ test('an exact AI-selected correction appears once while its signed transcript i
  view.render([revision,commentary]);assert.deepEqual(shown().sort(),['commentary','transcript']);
  const edited={...commentary,value:{...commentary.value,edited:true}};
  view.render([original,edited]);assert.deepEqual(shown().sort(),['commentary','transcript']);
+});
+
+test('restoring a signed disclosure on document and nested scrolling keeps it open without playback',()=>{
+ for(const nested of [false,true]){
+  const f=fixture({nested}),post={...clip,value:{...clip.value,manifest:{sha256:'signed'},expiresAtMs:8000}};
+  f.api.render([post]);const row=f.timeline.firstElementChild;
+  const details=row.children[1].children.find(node=>node.tag==='details');
+  assert.ok(details);details.open=true;f.reader=row;f.y=nested?100:-100;
+  const saved=f.api.durableAnchor();
+  assert.equal(saved.detailsOpen,true);
+  details.open=false;
+  if(nested)f.timeline.scrollTop+=24;else f.y+=24;
+  assert.equal(f.api.restoreDurableAnchor(saved.post,'unrelated',saved.offset,true),undefined);
+  assert.equal(details.open,false);
+  assert.equal(f.api.restoreDurableAnchor(saved.post,saved.asset,saved.offset,true),true);
+  assert.equal(details.open,true);assert.equal(f.actions,0);
+ }
 });

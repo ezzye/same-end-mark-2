@@ -5,7 +5,10 @@ export type ViewingPosition = {
   post: string; asset: string; kind: 'video' | 'audio';
   seconds: number; duration: number; expires: number;
 };
-export type ViewingAnchor = {post: string; asset: string; offset: number; expires: number};
+export type ViewingAnchor = {
+  post: string; asset: string; offset: number; expires: number;
+  detailsOpen?: true; pausedVideo?: string;
+};
 export type ViewingSelection = {post: string; asset: string; expires: number};
 export type ReplyDraft = {parent: ParentRef; binding: string; expires: number; text: string};
 export type ViewingState = {
@@ -32,7 +35,9 @@ export function cleanViewing(value: unknown, until: number, now = Date.now()): V
     empty.selected = {post: selected.post, asset: selected.asset, expires: selected.expires};
   const a = x.anchor;
   if (a && id(a.post) && id(a.asset) && finite(a.offset) && Math.abs(a.offset) <= 100000 && Number.isSafeInteger(a.expires) && a.expires > now && a.expires <= until)
-    empty.anchor = {post: a.post, asset: a.asset, offset: a.offset, expires: a.expires};
+    empty.anchor = {post: a.post, asset: a.asset, offset: a.offset, expires: a.expires,
+      ...(a.detailsOpen === true ? {detailsOpen: true} : {}),
+      ...(id(a.pausedVideo) ? {pausedVideo: a.pausedVideo} : {})};
   if (Array.isArray(x.positions)) {
     const seen = new Set<string>();
     for (const p of x.positions.slice(0, 64)) {

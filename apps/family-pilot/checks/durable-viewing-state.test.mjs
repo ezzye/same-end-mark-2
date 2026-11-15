@@ -89,3 +89,14 @@ test('failed draft deletion reports its tombstone and retries it',async()=>{
  await c.hydrate();c.setReplyDraft(parent,'sig',8000,'');assert.equal(await c.flush(),false);
  assert.deepEqual(failed,[{parent,binding:'sig',expires:8000,text:''}]);assert.equal(await c.flush(),true);assert.deepEqual(writes[1],failed);c.close();
 });
+
+test('reading presentation is optional, finite and scoped to the retained anchor',()=>{
+ const anchor={post:'post',asset:'signed-manifest',offset:-406.3,expires:8000};
+ const clean=a=>cleanViewing({...base,anchor:a},until,now).anchor;
+ assert.deepEqual(clean(anchor),anchor);
+ const expanded={...anchor,detailsOpen:true,pausedVideo:'f'.repeat(64)};
+ assert.deepEqual(clean(expanded),expanded);
+ assert.deepEqual(clean({...anchor,detailsOpen:'true',pausedVideo:[]}),anchor);
+ assert.deepEqual(clean({...anchor,pausedVideo:'x'.repeat(257)}),anchor);
+ assert.equal(clean({...expanded,expires:now}),null);
+});

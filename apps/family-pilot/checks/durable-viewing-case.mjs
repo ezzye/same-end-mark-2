@@ -102,6 +102,14 @@ export async function runDurableViewingCase(ctx) {
   const inner=timeline?{scrollTop:timeline.scrollTop,scrollHeight:timeline.scrollHeight,clientHeight:timeline.clientHeight,maxScroll:Math.max(0,timeline.scrollHeight-timeline.clientHeight),overflowY:getComputedStyle(timeline).overflowY}:null;
   return {top,offset,scrollY,maxScroll,desiredScroll,inner,reachable:desiredScroll>=-1&&desiredScroll<=maxScroll+1,viewportHeight:innerHeight,documentHeight:document.documentElement.scrollHeight,rows:[...document.querySelectorAll('li[data-entry-type="clip"]')].map(e=>({id:e.dataset.clipId,top:e.getBoundingClientRect().top,height:e.getBoundingClientRect().height,detailsOpen:!!e.querySelector('details[open]')}))};
  },{id,offset});
+ // Read only native evidence from the actual anchored post before any new Play.
+ const presentation=page=>page.evaluate(id=>{
+  const row=Array.from(document.querySelectorAll('li[data-entry-type="clip"]')).find(el=>el.dataset.clipId===id);
+  const player=row?.querySelector('#clip-player'),summary=row&&Array.from(row.querySelectorAll('summary')).find(el=>el.textContent==='Clip details and options');
+  return {open:summary?.parentElement?.open===true,frame:player?.currentSrc?.startsWith('blob:')&&player.videoWidth>0?
+   {paused:player.paused,time:player.currentTime,width:player.videoWidth,height:player.videoHeight}:null};
+ },saved.anchor.post);
+ const presentationBefore=await presentation(viewer);
  const geometryBefore=await anchorGeometry(viewer,saved.anchor.post,saved.anchor.offset);
  result.evidence.anchorGeometry={before:geometryBefore};
  step('close-and-reopen');
@@ -129,6 +137,16 @@ export async function runDurableViewingCase(ctx) {
  const anchorAfter=await viewer.evaluate(id=>[...document.querySelectorAll('li[data-entry-type="clip"]')].find(e=>e.dataset.clipId===id)?.getBoundingClientRect().top,saved.anchor.post);
  const geometryAfter=await anchorGeometry(viewer,saved.anchor.post,saved.anchor.offset);
  result.evidence.anchorGeometry.after=geometryAfter;
+ const presentationAfter=await presentation(viewer);
+ result.evidence.readingPresentation={before:presentationBefore,after:presentationAfter};
+ if(presentationBefore.open)assert(presentationAfter.open,'the signed post disclosure must still be open');
+ if(presentationBefore.frame?.paused){
+  assert(saved.anchor.pausedVideo,'the displayed paused representation must be saved');
+  assert(presentationAfter.frame?.paused,'the retained frame must be visible and paused before Play');
+  assert.equal(presentationAfter.frame.width,presentationBefore.frame.width);
+  assert.equal(presentationAfter.frame.height,presentationBefore.frame.height);
+  assert(Math.abs(presentationAfter.frame.time-presentationBefore.frame.time)<=.4,'the displayed frame must be within 0.4 s of its paused bookmark');
+ }
  const anchorPass=Number.isFinite(anchorAfter)&&Math.abs(anchorAfter-saved.anchor.offset)<=32;
  if(!expanded)assert(anchorPass,'saved reading anchor must return within 32 CSS px');
  assert.notEqual(current.focus,'chat-text');assert.equal(restored.observer.calls.length,0);
