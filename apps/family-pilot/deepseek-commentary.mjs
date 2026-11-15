@@ -8,6 +8,10 @@ const encoder = new TextEncoder();
 const bytes = value => encoder.encode(value).byteLength;
 const exactKeys = (value, keys) => value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 const fail = (code,safeDetail) => Object.assign(new Error(code), { code, ...(safeDetail?{safeDetail}:{}) });
+// This is a scheduling/editorial cue, not an assertion that a correction is true
+// or that two excerpts describe the same event. Unrecognised phrasings remain a
+// limitation of this narrow guard.
+const correctionCue = /\b(?:correction|clarification|retraction|corrected|i (?:meant|was wrong|stand corrected)|rather than|instead of|not (?:a |the )?\w+|no goal|(?:wasn['’]t|isn['’]t|was not|is not)\b|(?:ruled (?:out|offside)|disallowed|overturned|chalked off))\b/iu;
 
 // An empty text and evidence array is the only successful no-update result.
 export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs = 8000 }) {
@@ -80,6 +84,15 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
         if (!segment || !segment.text.includes(item.quote)) throw fail('COMMENTARY_RESPONSE','UNMATCHED_QUOTE');
         return { id: segment.id, revision: segment.revision, quote: item.quote, sourceText: segment.text };
       });
+      // In a fresh correction window require one complete signed source excerpt,
+      // not a model paraphrase or a selected fragment that can omit negation.
+      // Older correction context must not block a later independent fresh update.
+      const correctionWindow = transcripts.some(segment => (!freshEntries || freshEntries.has(segment)) && correctionCue.test(segment.text));
+      if (output.text && (correctionWindow || correctionCue.test(output.text))) {
+        const candidate = verifiedEvidence.length === 1 && verifiedEvidence[0];
+        const source = candidate && transcripts.find(segment => segment.id === candidate.id && segment.revision === candidate.revision);
+        if (!source || (freshEntries && !freshEntries.has(source)) || !correctionCue.test(source.text) || output.text !== source.text || source.text !== source.text.trim() || !/^[\p{Lu}\p{Lt}]/u.test(source.text) || !/[.!](?:["'”’)]*)$/u.test(source.text) || source.text.length > 120 || bytes(source.text) > 160) throw fail('COMMENTARY_POLICY');
+      }
       // Models sometimes cite two exact passages from the same signed source.
       // Validate both first, then retain all declared support within the wire caps.
       const evidence = [];

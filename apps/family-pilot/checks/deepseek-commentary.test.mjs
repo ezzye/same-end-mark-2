@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createDeepseekCommentary } from '../deepseek-commentary.mjs';
+import './correction-grounding.test.mjs';
 
 const segments = [{ id: 'private-id', revision: 7, text: 'A cross comes in. It is cleared away.', startMs: 100, endMs: 200 }];
 const reply = (content, extra = {}) => new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify(content) } }], ...extra }), { status: 200 });
