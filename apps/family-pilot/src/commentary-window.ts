@@ -11,24 +11,24 @@ function hasEndingCue(text: string): boolean {
     return text.split(/[.!?;]+/).some(sentence => ending.test(sentence) && !qualified.test(sentence));
 }
 
-function breaksAfter(previous: TranscriptEntry, next: TranscriptEntry): boolean {
+function breaksAfter(previous: TranscriptEntry, next: TranscriptEntry, maxMs = MAX_COMMENTARY_WINDOW_MS): boolean {
     // A pause inside the already bounded source window must not erase useful
     // context. The model sees the separate excerpts and must establish any
     // relationship from their words; these offsets do not prove continuity.
-    return next.startMs - previous.endMs > MAX_COMMENTARY_WINDOW_MS ||
+    return next.startMs - previous.endMs > maxMs ||
         (next.startMs >= previous.endMs && hasEndingCue(previous.text));
 }
 
 /** Return the newest continuous source-time window, leaving older backlogged words behind. */
-export function latestCommentaryWindow(entries: readonly TranscriptEntry[]): TranscriptEntry[] {
+export function latestCommentaryWindow(entries: readonly TranscriptEntry[], maxMs = MAX_COMMENTARY_WINDOW_MS): TranscriptEntry[] {
     const ordered = [...entries].sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
     if (!ordered.length) return [];
     let start = ordered.length - 1;
     let end = ordered[start].endMs;
-    if (end - ordered[start].startMs > MAX_COMMENTARY_WINDOW_MS) return [];
-    while (start > 0 && !breaksAfter(ordered[start - 1], ordered[start])) {
+    if (end - ordered[start].startMs > maxMs) return [];
+    while (start > 0 && !breaksAfter(ordered[start - 1], ordered[start], maxMs)) {
         const candidateEnd = Math.max(end, ordered[start - 1].endMs);
-        if (candidateEnd - ordered[start - 1].startMs > MAX_COMMENTARY_WINDOW_MS) break;
+        if (candidateEnd - ordered[start - 1].startMs > maxMs) break;
         end = candidateEnd;
         start--;
     }

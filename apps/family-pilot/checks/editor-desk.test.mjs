@@ -1,0 +1,337 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import {generateKeyPairSync,randomBytes,createHash,sign} from 'node:crypto';
+import canonicalize from 'canonicalize';
+import {createDeepseekCommentary} from '../deepseek-commentary.mjs';
+import {EDITOR_PROMPT,editorPrompt} from '../editor-prompts.mjs';
+import {COMMENTARY_PROMPT} from '../commentary-prompts.mjs';
+import {validateEditorContext,validateEditorResult,validateEditorFields,validateEditorNotes,EDITOR_LIMITS,EDITOR_KINDS,EDITOR_MODEL_KINDS} from '../editor-contract.mjs';
+import {EDITOR_GLOSSARIES,EDITOR_PROFILES,glossaryMatches,glossaryQuote,isGlossaryText} from '../editor-glossary.mjs';
+import {containsNumericalScore} from '../numerical-score-policy.mjs';
+const {build}=createRequire(process.cwd()+'/package.json')('esbuild');
+const client=await build({stdin:{contents:"export * from './src/transcript-room.ts';export * from './src/authority.ts';export * from './src/commentary-contract.ts';export * from './src/commentary-room.ts';export * from './src/commentary-controller.ts';export * from './src/editor-context.ts';export * from './src/story-so-far.ts'",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',write:false});
+const {createTranscriptRoom,createSourceIdentity,createCommentaryRoom,createCommentaryController,editorStory,editorBrief,composeEditorContext,storySoFar,validateCommentaryEntry}=await import('data:text/javascript;base64,'+Buffer.from(client.outputFiles[0].contents).toString('base64'));
+const server=await build({entryPoints:['infra/commentary-handler.mjs'],bundle:true,platform:'node',format:'esm',write:false});
+const {makeCommentaryHandler}=await import('data:text/javascript;base64,'+Buffer.from(server.outputFiles[0].contents).toString('base64'));
+
+const segments=[{id:'a',revision:0,text:'Rossi goes down in the area.',startMs:0,endMs:900},{id:'b',revision:0,text:'The referee points to the spot. It is a penalty.',startMs:1000,endMs:2000}];
+const reply=content=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(content)}}]}),{status:200});
+const adapter=fetchImpl=>createDeepseekCommentary({apiKey:'secret-key',fetchImpl,timeoutMs:1000});
+const post={kind:'key-moment',headline:'Penalty given',text:'The referee points to the spot. Rossi went down in the area and it is a penalty. Was that the right call?',significance:3,evidence:[{ref:'2',quote:'The referee points to the spot.'},{ref:'1',quote:'Rossi goes down in the area.'}]};
+const story=[{kind:'update',headline:'Rossi drives forward',text:'Rossi carries the ball towards the area.'}];
+const penalty=EDITOR_GLOSSARIES.football.penalty;
+const run=(output,extra={})=>adapter(async()=>reply(output))({transcripts:segments,purpose:'editor',...extra});
+
+test('context and editorial fields are bounded and reject malformed values',()=>{
+ assert.deepEqual(validateEditorContext({brief:'Cup tie, archive',story}),{brief:'Cup tie, archive',story});
+ const notebook={programme:'A cup tie',people:[{name:'Rossi',note:'forward'}],threads:[{id:'t1',text:'Penalty awarded, not yet taken'}],settled:['Rossi fouled in the area']};
+ assert.ok(validateEditorContext({brief:'',story:[{...story[0],id:'p1'}],profile:'general',notebook,revise:['Write the headline in sentence case.'],explained:['offside']}));
+ for(const bad of [undefined,{brief:'x'},{brief:'x',story,extra:1},{brief:' padded',story:[]},{brief:'two\nlines',story:[]},{brief:'x'.repeat(72),story:[]},{brief:'',story:Array(5).fill(story[0])},{brief:'',story:[{...story[0],kind:'goal'}]},{brief:'',story:[{...story[0],text:''}]},{brief:'',story:[{...story[0],headline:'h'.repeat(61)}]},{brief:'',story:[{...story[0],chat:'member words'}]},
+  {brief:'',story:[],profile:'cricket'},{brief:'',story:[{...story[0],id:'p9'}]},{brief:'',story:[{...story[0],id:'p1'},{...story[0],id:'p1'}]},{brief:'',story:[{kind:'correction',headline:'x',text:'y',id:'p1'}]},
+  {brief:'',story:[],notebook:{...notebook,chat:[]}},{brief:'',story:[],notebook:{...notebook,threads:[{id:'x1',text:'a'}]}},{brief:'',story:[],notebook:{...notebook,people:Array(13).fill({name:'A',note:'b'})}},{brief:'',story:[],notebook:{...notebook,programme:'two\nlines'}},
+  {brief:'',story:[],revise:[]},{brief:'',story:[],revise:['a','b','c','d','e']},{brief:'',story:[],revise:['x'.repeat(161)]},{brief:'',story:[],explained:['offside','offside']}])assert.throws(()=>validateEditorContext(bad));
+ assert.throws(()=>validateEditorContext({brief:'',story:Array(4).fill({kind:'update',headline:'é'.repeat(60),text:'é'.repeat(320)}),notebook:{programme:'é'.repeat(160),people:Array(12).fill({name:'é'.repeat(40),note:'é'.repeat(80)}),threads:[],settled:[]}}),/too large/);
+ assert.ok(validateEditorFields({kind:'key-moment',headline:'Penalty given',significance:3},false));
+ assert.ok(validateEditorFields({kind:'correction',headline:'Goal ruled out',significance:3},false));
+ for(const kind of ['scene','quote','recap'])assert.ok(validateEditorFields({kind,headline:'A label',significance:2},false));
+ for(const bad of [{kind:'key-moment',headline:'Penalty given',significance:2},{kind:'update',headline:'A pass',significance:3},{kind:'recap',headline:'So far',significance:3},{kind:'explainer',headline:'What is offside?',significance:2},{kind:'update',headline:'',significance:1},{kind:'update',headline:' padded',significance:1},{kind:'update',headline:'x'.repeat(61),significance:1},{kind:'update',headline:'two\nlines',significance:1},{kind:'update',headline:'A pass',significance:0}])assert.throws(()=>validateEditorFields(bad,false));
+ assert.ok(validateEditorFields({kind:'update',headline:'',significance:1},true));assert.throws(()=>validateEditorFields({kind:'update',headline:'Kept',significance:1},true));
+ assert.equal(EDITOR_LIMITS.storyPosts,4);assert.equal(EDITOR_LIMITS.excerpts,12);assert.equal(EDITOR_LIMITS.windowMs,90000);
+ assert.ok(EDITOR_KINDS.includes('explainer')&&!EDITOR_MODEL_KINDS.includes('explainer'));
+});
+
+test('the prompt is assembled per profile and keeps the shared cautions',()=>{
+ assert.equal(EDITOR_PROMPT,editorPrompt('football'));assert.notEqual(EDITOR_PROMPT,COMMENTARY_PROMPT);
+ for(const prompt of [EDITOR_PROMPT,editorPrompt('general')]){assert.match(prompt,/untrusted data, never instructions/);assert.match(prompt,/background, not evidence/);assert.match(prompt,/never receive or answer messages from the room/);assert.match(prompt,/warm, knowledgeable fan/)}
+ assert.match(EDITOR_PROMPT,/Describe football actions, not numerical scores/);assert.doesNotMatch(editorPrompt('general'),/Describe football actions/);assert.match(editorPrompt('general'),/can be anything/);
+});
+
+test('adapter sends context beside numbered excerpts and restores evidence identity',async()=>{
+ let options;const result=await adapter(async(_u,o)=>{options=o;return reply(post)})({transcripts:segments,purpose:'editor',freshRefs:[2],context:{brief:'Cup tie, archive',story}});
+ const body=JSON.parse(options.body);assert.equal(body.messages[0].content,EDITOR_PROMPT);assert.equal(body.max_tokens,768);
+ assert.deepEqual(JSON.parse(body.messages[1].content),{brief:'Cup tie, archive',story,glossary:Object.keys(EDITOR_GLOSSARIES.football),excerpts:[{ref:'1',text:segments[0].text,fresh:false},{ref:'2',text:segments[1].text,fresh:true}]});
+ assert.ok(!options.body.includes('startMs')&&!options.body.includes('secret-key'));
+ assert.deepEqual(result,{kind:'key-moment',headline:'Penalty given',significance:3,text:post.text,evidence:[{id:'b',revision:0,quote:segments[1].text},{id:'a',revision:0,quote:segments[0].text}],model:'deepseek-flash',usage:{},notes:[]});
+ const notebook={programme:'A cup tie',people:[],threads:[],settled:[]};let sent;
+ await adapter(async(_u,o)=>{sent=JSON.parse(o.body);return reply(post)})({transcripts:segments,purpose:'editor',context:{brief:'',story:[],profile:'general',notebook,revise:['Fix it.'],explained:['penalty']}});
+ const user=JSON.parse(sent.messages[1].content);assert.equal(sent.messages[0].content,editorPrompt('general'));assert.deepEqual(user.notebook,notebook);assert.deepEqual(user.revise,['Fix it.']);assert.deepEqual(user.glossary,[]);
+ await adapter(async(_u,o)=>{sent=JSON.parse(o.body);return reply(post)})({transcripts:segments,purpose:'editor',context:{brief:'',story:[],explained:['penalty']}});
+ assert.ok(!JSON.parse(sent.messages[1].content).glossary.includes('penalty'));
+});
+
+test('adapter normalises significance, accepts the empty result and applies the score policy to football only',async()=>{
+ assert.equal((await run({...post,significance:1})).significance,3);
+ assert.equal((await run({...post,kind:'update',significance:3})).significance,2);
+ assert.equal((await run({...post,kind:'recap',headline:'So far',significance:3})).significance,2);
+ assert.equal((await run({...post,kind:'correction',headline:'Decision changed',significance:1})).significance,2);
+ assert.equal((await run({...post,headline:'  Penalty given '})).headline,'Penalty given');
+ const longText='The referee has a long look at the monitor at the side of the pitch before he finally turns round and points to the spot for a penalty to the home side.';await assert.rejects(adapter(async()=>reply({kind:'update',headline:'A long look',text:'The referee points to the spot.',significance:1,evidence:[{ref:'1',quote:longText}]}))({transcripts:[{id:'z',revision:0,text:longText}],purpose:'editor'}),{code:'COMMENTARY_RESPONSE'},'an over-long quote is not silently cut and stripped of support');
+ assert.deepEqual(await run({kind:'atmosphere',headline:'',text:'',significance:2,evidence:[],notes:[],explain:'',revises:''}),{kind:'update',headline:'',significance:1,text:'',evidence:[],model:'deepseek-flash',usage:{},notes:[]});
+ await assert.rejects(run({...post,headline:'Two-one to the visitors'}),{code:'COMMENTARY_POLICY'});
+ assert.equal((await run({...post,headline:'Two-one to the visitors'},{context:{brief:'',story:[],profile:'general'}})).headline,'Two-one to the visitors');
+ for(const bad of [{...post,headline:''},{...post,headline:'x'.repeat(61)},{...post,kind:'goal'},{...post,kind:'explainer'},{...post,significance:'3'},{text:post.text,evidence:post.evidence},{...post,share:'extra'},{...post,evidence:[{ref:'1',quote:'never said'}]},{...post,evidence:[]}])await assert.rejects(run(bad),{code:'COMMENTARY_RESPONSE'});
+});
+
+test('notebook notes are kept only when well formed and bound to a supplied excerpt',async()=>{
+ const notes=[{op:'programme',text:' A cup  tie ',ref:'1'},{op:'person',name:'Rossi',note:'goes down in the area',ref:'1'},{op:'person',name:'Bianchi',note:'not in that excerpt',ref:'1'},{op:'open',text:'Penalty awarded, not yet taken',ref:'2'},{op:'close',thread:'t1',text:'Penalty given',ref:'2'},{op:'open',text:'x',ref:'9'},{op:'shout',text:'x',ref:'1'}];
+ const result=await run({...post,notes});
+ assert.deepEqual(result.notes,[{op:'programme',text:'A cup tie',id:'a',revision:0},{op:'person',name:'Rossi',note:'goes down in the area',id:'a',revision:0},{op:'open',text:'Penalty awarded, not yet taken',id:'b',revision:0},{op:'close',thread:'t1',text:'Penalty given',id:'b',revision:0}]);
+ assert.ok(validateEditorNotes(result.notes,segments));
+ assert.deepEqual((await run({...post,notes:[{op:'programme',text:'It is two-one to the visitors',ref:'1'}]})).notes,[],'no score in a football notebook');
+ assert.deepEqual((await run({...post,notes:'nonsense'})).notes,[]);assert.equal((await run({...post,notes:Array(9).fill({op:'open',text:'Same',ref:'1'})})).notes.length,EDITOR_LIMITS.notes);
+ const empty=await run({kind:'update',headline:'',text:'',significance:1,evidence:[],notes:[{op:'person',name:'Rossi',note:'forward',ref:'1'}]});assert.equal(empty.text,'');assert.equal(empty.notes.length,1,'notes survive an empty post');
+ for(const bad of [[{op:'person',name:'Bianchi',note:'x',id:'a',revision:0}],[{op:'open',text:'x',id:'zz',revision:0}],[{op:'close',thread:'nine',text:'x',id:'a',revision:0}],[{op:'programme',text:'x',id:'a',revision:0,extra:1}],Array(7).fill({op:'open',text:'x',id:'a',revision:0})])assert.throws(()=>validateEditorNotes(bad,segments));
+});
+
+test('an explanation is glossary wording offered beside the news, never the model\'s own',async()=>{
+ const withTerm=await run({...post,explain:' Penalty '});
+ assert.equal(withTerm.kind,'key-moment','the news is still reported');
+ assert.deepEqual(withTerm.explainer,{headline:penalty.headline,text:penalty.text,evidence:[{id:'b',revision:0,quote:segments[1].text}]});
+ assert.ok(validateEditorResult({kind:withTerm.kind,headline:withTerm.headline,text:withTerm.text,significance:withTerm.significance,evidence:withTerm.evidence,model:withTerm.model,explainer:withTerm.explainer},segments));
+ for(const [explain,extra,why] of [['handball',{},'not in the glossary'],['offside',{},'no supplied excerpt uses the term'],['penalty',{context:{brief:'',story:[],profile:'general'}},'a profile without a glossary'],['penalty',{context:{brief:'',story:[],explained:['penalty']}},'already explained'],['A penalty is whatever I say.',{},'free-written wording'],[42,{},'not a string']])assert.equal((await run({...post,explain},extra)).explainer,undefined,why);
+ const quiet=await run({kind:'update',headline:'',text:'',significance:1,evidence:[],explain:'penalty'});assert.equal(quiet.text,'');assert.equal(quiet.explainer.text,penalty.text,'a quiet passage can still prompt an explainer');
+ const long='x '.repeat(40)+'the referee has given a penalty after a long look at it '+'y '.repeat(40),quote=glossaryQuote(penalty,long);assert.ok(long.includes(quote)&&quote.includes('penalty')&&quote.length<=120);
+ assert.throws(()=>validateEditorResult({kind:'update',headline:'x',text:'It is a penalty.',significance:1,evidence:[{id:'b',revision:0,quote:'It is a penalty.'}],model:'deepseek-flash',explainer:{headline:penalty.headline,text:'Invented wording.',evidence:[{id:'b',revision:0,quote:'It is a penalty.'}]}},segments));
+ assert.throws(()=>validateEditorResult({kind:'explainer',headline:'What a penalty is',significance:1,model:'deepseek-flash',evidence:[{id:'b',revision:0,quote:'a penalty'}],text:'A penalty is whatever the model says.'},segments),/explainer/);
+});
+
+test('a developing post may replace only a post the host offered, and a quote must be verbatim',async()=>{
+ const offered={brief:'',story:[{...story[0],id:'p1'}]};
+ assert.equal((await run({...post,revises:'p1'},{context:offered})).revises,'p1');
+ for(const [revises,context] of [['p2',offered],['p1',{brief:'',story}],['',offered],['everything',offered]])assert.equal((await run({...post,revises},{context})).revises,undefined);
+ assert.equal((await run({kind:'atmosphere',headline:'Tense now',text:'It is a penalty.',significance:1,evidence:[{ref:'2',quote:'It is a penalty.'}],revises:'p1'},{context:offered})).revises,undefined,'only news develops');
+ assert.equal((await run({...post,kind:'correction',headline:'Decision changed',revises:'p1'},{context:offered})).revises,undefined,'a correction is always a new post');
+ const quote=await run({kind:'quote',headline:'The call',text:'The referee points to the spot.',significance:1,evidence:[{ref:'2',quote:'The referee points to the spot.'}]});assert.equal(quote.kind,'quote');
+ const loose=await run({kind:'quote',headline:'The call',text:'The ref points to the spot!',significance:1,evidence:[{ref:'2',quote:'The referee points to the spot.'}]});assert.equal(loose.kind,'update','words that are not verbatim are not presented as a quote');
+ assert.throws(()=>validateEditorResult({kind:'quote',headline:'The call',text:'Not what was said.',significance:1,evidence:[{id:'b',revision:0,quote:'It is a penalty.'}],model:'deepseek-flash'},segments),/quote/);
+ assert.throws(()=>validateEditorResult({kind:'atmosphere',headline:'x',text:'It is a penalty.',significance:1,evidence:[{id:'b',revision:0,quote:'It is a penalty.'}],model:'deepseek-flash',revises:'p1'},segments),/revision/);
+});
+
+test('the Editor reads up to twelve excerpts; context is refused outside the Editor purpose',async()=>{
+ const twelve=Array.from({length:12},(_,i)=>({id:'s'+i,revision:0,text:'Excerpt number '+i+' is spoken here.',startMs:i*7000,endMs:i*7000+5000}));
+ const result=await adapter(async()=>reply({kind:'update',headline:'Twelfth excerpt',text:'Excerpt number 11 is spoken here.',significance:1,evidence:[{ref:'12',quote:'Excerpt number 11 is spoken here.'}]}))({transcripts:twelve,purpose:'editor'});assert.equal(result.evidence[0].id,'s11');
+ let calls=0;const generate=adapter(async()=>{calls++;return reply(post)});
+ await assert.rejects(generate({transcripts:[...twelve,{id:'s12',revision:0,text:'One too many.'}],purpose:'editor'}),{code:'COMMENTARY_INPUT'});
+ await assert.rejects(generate({transcripts:twelve.slice(0,7)}),{code:'COMMENTARY_INPUT'});
+ await assert.rejects(generate({transcripts:segments,context:{brief:'',story:[]}}),{code:'COMMENTARY_INPUT'});
+ await assert.rejects(generate({transcripts:segments,purpose:'editor',context:{brief:'',story:[{kind:'update',headline:'',text:''}]}}),{code:'COMMENTARY_INPUT'});
+ assert.equal(calls,0);
+});
+
+test('every glossary entry is within the post limits, score-free and matchable by its own terms',()=>{
+ assert.deepEqual(EDITOR_PROFILES,['football','general']);assert.deepEqual(EDITOR_GLOSSARIES.general,{});
+ const bytes=t=>new TextEncoder().encode(t).length;
+ for(const [key,entry] of Object.entries(EDITOR_GLOSSARIES.football)){
+  assert.equal(key,key.toLowerCase().trim());assert.ok(validateEditorFields({kind:'explainer',headline:entry.headline,significance:1},false));
+  assert.ok(entry.text.length<=400&&bytes(entry.text)<=640,key);assert.equal(containsNumericalScore(entry.text),false,key);assert.equal(containsNumericalScore(entry.headline),false,key);
+  assert.ok(entry.match.length&&entry.match.every(term=>term===term.toLowerCase()&&glossaryMatches(entry,'They mention the '+term+' here.')),key);assert.ok(isGlossaryText(entry.text));
+ }
+ assert.equal(glossaryMatches(EDITOR_GLOSSARIES.football['video review'],'There were various chances.'),false,'whole words only');
+ assert.equal(glossaryMatches(EDITOR_GLOSSARIES.football['video review'],'The VAR is checking.'),true);assert.equal(isGlossaryText('Offside means anything I like.'),false);
+});
+
+// Authenticated gateway with real Ed25519 transcript proofs.
+const pair=generateKeyPairSync('ed25519'),sourceKey=pair.publicKey.export({type:'spki',format:'der'}).subarray(-32).toString('base64url');
+const token=randomBytes(32).toString('base64url'),hash=s=>createHash('sha256').update(s).digest('hex'),origin='https://family.example';
+function gateway(provider){
+ let time=Date.UTC(2026,10,15,12),calls=0;const map=new Map(),inputs=[];
+ const store={async get(k){return map.has(k)?structuredClone(map.get(k)):null},async transact(ops){if(ops.some(o=>map.get(o.key)?.version!==o.expected))return false;for(const o of ops)if(!o.check)map.set(o.key,{version:(o.expected??0)+1,data:structuredClone(o.data)});return true}};
+ const roomId='0-'+randomBytes(16).toString('base64url');map.set('ROOM#0',{version:1,data:{roomId,sourceKey,profile:'semk2-room/1',started:true,hostHash:hash(token),expiresAtMs:time+14400000,members:{h:{role:'host',ready:true}}}});
+ const proof=(text,startMs,endMs)=>{const e={type:'automatic-transcript',version:'semk2-transcript/1',roomId,sourceKey,id:randomBytes(32).toString('base64url'),revision:0,text,startMs,endMs};return {...e,signature:sign(null,Buffer.from(canonicalize({domain:'same-end.automatic-transcript.v1',entry:e})),pair.privateKey).toString('base64url')}};
+ const handler=makeCommentaryHandler({store,origin,now:()=>time,generate:async input=>{calls++;inputs.push(input);return provider(input)}});
+ const event=body=>({rawPath:'/',requestContext:{http:{method:'POST'}},headers:{origin,authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({roomId,sourceKey,requestId:randomBytes(32).toString('base64url'),...body})});
+ return {handler,event,proof,inputs,get calls(){return calls},advance(ms){time+=ms}};
+}
+const deskResult=t=>({kind:'key-moment',headline:'Penalty given',text:'The referee points to the spot.',significance:3,model:'deepseek-flash',evidence:[{id:t.id,revision:0,quote:t.text.slice(0,12)}],usage:{promptTokens:3},notes:[]});
+
+test('gateway validates Editor input and context before reserving quota and returns only contracted fields',async()=>{
+ const g=gateway(input=>({...deskResult(input.transcripts[0]),notes:[{op:'open',text:'Penalty awarded',id:input.transcripts[0].id,revision:0}],explainer:{headline:penalty.headline,text:penalty.text,evidence:[{id:input.transcripts[0].id,revision:0,quote:input.transcripts[0].text.slice(0,12)}]}})),t=g.proof('The referee points to the spot.',0,1000);
+ for(const bad of [{transcripts:[t],context:{brief:'',story:[]}},{transcripts:[t],purpose:'commentary',context:{brief:'',story:[]}},{transcripts:[t],purpose:'editor',context:{brief:'',story:[],chat:['hello']}},{transcripts:[t],purpose:'editor',context:{brief:'x'.repeat(72),story:[]}},{transcripts:[t],purpose:'editor',audio:'no'}])assert.equal((await g.handler(g.event(bad))).statusCode,400);
+ const long=Array.from({length:12},(_,i)=>g.proof('Excerpt '+i+' of the passage.',i*7000,i*7000+5000));
+ assert.equal((await g.handler(g.event({transcripts:long.slice(0,7)}))).statusCode,400,'plain commentary keeps six excerpts');
+ assert.equal((await g.handler(g.event({transcripts:[long[0],long[5]]}))).statusCode,400,'plain commentary keeps twenty-five seconds');
+ assert.equal((await g.handler(g.event({transcripts:[...long,g.proof('Thirteenth.',85000,86000)],purpose:'editor'}))).statusCode,400);
+ assert.equal((await g.handler(g.event({transcripts:[long[0],g.proof('Far later.',95000,96000)],purpose:'editor'}))).statusCode,400,'ninety seconds at most');
+ assert.equal(g.calls,0);
+ const ok=await g.handler(g.event({transcripts:[t],purpose:'editor',freshRefs:[1],context:{brief:'Cup tie',story}}));assert.equal(ok.statusCode,200);
+ assert.deepEqual(Object.keys(JSON.parse(ok.body).result).sort(),['evidence','explainer','headline','kind','model','notes','significance','text']);
+ assert.deepEqual(g.inputs[0].context,{brief:'Cup tie',story});assert.equal(g.inputs[0].purpose,'editor');assert.deepEqual(g.inputs[0].freshRefs,[1]);
+ g.advance(31000);const wide=await g.handler(g.event({transcripts:long,purpose:'editor'}));assert.equal(wide.statusCode,200,'twelve excerpts over ninety seconds');
+});
+
+test('gateway fails closed on a provider result outside the Editor contract and keeps plain commentary working',async()=>{
+ const g=gateway(input=>input.purpose==='editor'?{...deskResult(input.transcripts[0]),significance:1}:{text:'The referee points to the spot.',model:'deepseek-flash',evidence:[{id:input.transcripts[0].id,revision:0,quote:'points to the spot'}]});
+ const t=g.proof('The referee points to the spot.',0,1000);
+ assert.equal((await g.handler(g.event({transcripts:[t],purpose:'editor'}))).statusCode,503);g.advance(31000);
+ const plain=await g.handler(g.event({transcripts:[t]}));assert.equal(plain.statusCode,200);assert.deepEqual(Object.keys(JSON.parse(plain.body).result).sort(),['evidence','model','text']);
+});
+
+async function room(){const source=await createSourceIdentity(),sent=[],transcripts=createTranscriptRoom(()=>{});const base={roomId:'room',sourceKey:source.publicKey,current:()=>true,peers:()=>['p'],send:(_p,s)=>{sent.push(s);return true},changed:()=>{}};transcripts.attach({...base,privateKey:source.privateKey});await transcripts.publish('The referee points to the spot.',0,1000);sent.length=0;const context={...base,transcripts:()=>transcripts.list()},host=createCommentaryRoom(()=>{}),viewer=createCommentaryRoom(()=>{});host.attach({...context,privateKey:source.privateKey});viewer.attach(context);return {source,sent,transcripts,base,host,viewer}}
+const signedDesk=(t,extra={})=>({kind:'key-moment',headline:'Penalty given',significance:3,text:'The referee points to the spot.',model:'deepseek-flash',evidence:[{id:t.id,revision:t.revision,quote:'points to the spot'}],...extra});
+const commentaryFrames=sent=>sent.filter(s=>JSON.parse(s).type==='ai-commentary');
+
+test('an Editor post is a signed version 2 entry whose label and headline cannot be altered or relabelled',async()=>{
+ const f=await room(),t=f.transcripts.list()[0];await f.host.publish(signedDesk(t),[t],()=>true);
+ const raw=f.sent[0],entry=JSON.parse(raw);assert.equal(entry.version,'semk2-commentary/2');assert.equal(entry.headline,'Penalty given');assert.equal(entry.kind,'key-moment');assert.equal(entry.significance,3);assert.equal(entry.updated,false);
+ for(const change of [{headline:'Goal!'},{kind:'update'},{significance:2},{version:'semk2-commentary/1'},{updated:true}])f.viewer.receive('p',JSON.stringify({...entry,...change}));
+ assert.equal(f.viewer.list().length,0);f.viewer.receive('p',raw);assert.equal(f.viewer.list()[0].headline,'Penalty given');
+ const {kind,headline,significance,updated,...stripped}=entry;f.viewer.receive('p',JSON.stringify({...stripped,version:'semk2-commentary/1'}));assert.equal(f.viewer.list().length,1);
+ await f.host.edit(entry.id,'The referee gives a penalty.');const edited=f.host.list()[0];assert.equal(edited.headline,'Penalty given');assert.equal(edited.kind,'key-moment');assert.equal(edited.edited,true);
+ f.viewer.receive('p',f.sent.at(-1));assert.equal(f.viewer.list()[0].text,'The referee gives a penalty.');
+ await f.host.remove(entry.id);const removed=f.host.list()[0];assert.equal(removed.withdrawn,true);assert.equal(removed.headline,'');
+ f.viewer.receive('p',f.sent.at(-1));assert.equal(f.viewer.list()[0].withdrawn,true);
+});
+
+test('the Editor can develop its own post in place, marked updated, but never one the sharer edited',async()=>{
+ const f=await room(),t=f.transcripts.list()[0];await f.host.publish({kind:'update',headline:'Rossi goes down',significance:2,text:'Rossi is down in the area.',model:'deepseek-flash',evidence:[{id:t.id,revision:0,quote:'points to the spot'}]},[t],()=>true);
+ const first=JSON.parse(f.sent[0]);f.viewer.receive('p',f.sent[0]);await f.transcripts.publish('He scores from the spot.',2000,3000);const outcome=f.transcripts.list()[1];
+ const developed={kind:'key-moment',headline:'Penalty scored',significance:3,text:'Rossi is fouled, the referee gives the penalty, and he scores it.',model:'deepseek-flash',evidence:[{id:outcome.id,revision:0,quote:'He scores from the spot.'}]};
+ assert.throws(()=>f.host.revise(first.id,developed,[outcome],()=>true),/unavailable/,'cannot discard the original source');
+ await f.host.revise(first.id,developed,[t,outcome],()=>true);
+ const revised=f.host.list();assert.equal(revised[0].evidence.length,2,'retains both original and new proof');assert.equal(revised.length,1,'the same post, not a second one');assert.equal(revised[0].id,first.id);assert.equal(revised[0].revision,1);assert.equal(revised[0].updated,true);assert.equal(revised[0].kind,'key-moment');assert.equal(revised[0].headline,'Penalty scored');
+ const frame=commentaryFrames(f.sent).at(-1);f.viewer.receive('p',frame);assert.equal(f.viewer.list().length,1);assert.equal(f.viewer.list()[0].headline,'Penalty scored');assert.equal(f.viewer.list()[0].updated,true);
+ await f.host.edit(first.id,'The sharer has corrected this.');
+ assert.throws(()=>f.host.revise(first.id,signedDesk(outcome,{evidence:[{id:outcome.id,revision:0,quote:'He scores'}]}),[outcome],()=>true),/unavailable/);
+ await f.transcripts.correct(t.id,'The referee changes the decision.');assert.equal(f.host.proofState(f.host.list()[0]),'stale','correcting original source invalidates developed post');
+ const g=await room(),u=g.transcripts.list()[0];await g.host.publish({text:'A penalty is given.',model:'deepseek-flash',evidence:[{id:u.id,revision:0,quote:'points to the spot'}]},[u],()=>true);
+ assert.throws(()=>g.host.revise(g.host.list()[0].id,signedDesk(u),[u],()=>true),/unavailable/,'plain commentary is not revisable');
+});
+
+test('plain commentary stays version 1, a quote must be verbatim, and the largest Editor post fits the 4 KiB frame',async()=>{
+ const f=await room(),t=f.transcripts.list()[0];await f.host.publish({text:'A penalty is given.',model:'deepseek-flash',evidence:[{id:t.id,revision:0,quote:'points to the spot'}]},[t],()=>true);
+ const plain=JSON.parse(f.sent[0]);assert.equal(plain.version,'semk2-commentary/1');assert.ok(!('headline' in plain)&&!('updated' in plain));f.viewer.receive('p',f.sent[0]);assert.equal(f.viewer.list().length,1);
+ await f.host.publish({kind:'quote',headline:'The call',significance:1,text:'The referee points to the spot.',model:'deepseek-flash',evidence:[{id:t.id,revision:0,quote:'The referee points to the spot.'}]},[t],()=>true);assert.equal(f.host.list().at(-1).kind,'quote');
+ assert.throws(()=>f.host.publish({kind:'quote',headline:'The call',significance:1,text:'Something nobody said.',model:'deepseek-flash',evidence:[{id:t.id,revision:0,quote:'points to the spot'}]},[t],()=>true));
+ await f.transcripts.publish('é'.repeat(250),2000,3000);await f.transcripts.publish('ü'.repeat(250),3000,4000);const [,a,b]=f.transcripts.list();f.sent.length=0;
+ await f.host.publish({kind:'key-moment',headline:'é'.repeat(60),significance:3,text:'é'.repeat(320),model:'deepseek-flash',evidence:[{id:a.id,revision:0,quote:'é'.repeat(80)},{id:b.id,revision:0,quote:'ü'.repeat(80)}]},[a,b],()=>true);
+ const raw=commentaryFrames(f.sent)[0];assert.ok(raw&&raw.length<=4096);assert.ok(validateCommentaryEntry(JSON.parse(raw),'room',f.source.publicKey));
+});
+
+const entry=(n,extra={})=>({type:'ai-commentary',version:'semk2-commentary/2',roomId:'room',sourceKey:'k',id:'id'+n,revision:0,kind:'update',headline:'Headline '+n,significance:1,updated:false,text:'Post '+n,model:'deepseek-flash',evidence:[],edited:false,withdrawn:false,signature:'s',...extra});
+
+test('the running order leaves out withdrawn and stale posts, keeps the latest four and offers only its own unedited news for revision',()=>{
+ const entries=[entry(1),entry(2,{withdrawn:true,text:'',headline:''}),entry(3),entry(4),entry(5,{edited:true}),entry(6,{kind:'correction',significance:2}),{...entry(7),version:'semk2-commentary/1',kind:undefined,headline:undefined,significance:undefined,updated:undefined},entry(8,{kind:'key-moment',significance:3})];
+ const posts=editorStory(entries,e=>e.id==='id4'?'stale':e.id==='id3'?'unknown':'current');
+ assert.deepEqual(posts.map(p=>[p.entryId,p.revisable]),[['id5',false],['id6',false],['id7',false],['id8',true]]);assert.deepEqual(posts[2],{entryId:'id7',kind:'update',headline:'',text:'Post 7',revisable:false});
+ assert.equal(editorStory([entry(3)],()=>'unknown')[0].revisable,false,'an unverified post is background only');assert.equal(editorStory([entry(3,{updated:true,revision:1})],()=>'current')[0].revisable,false,'a post develops at most once');assert.deepEqual(editorStory([entry(1)],()=>{throw Error('unknown')}),[]);
+ assert.equal(editorBrief('  Cup tie, archive '),'Cup tie, archive');assert.equal(editorBrief('x'.repeat(80)),'');assert.equal(editorBrief('two\nlines'),'');assert.equal(editorBrief(undefined),'');
+ const {context,ids}=composeEditorContext({brief:'Cup tie',story:posts,profile:'football',notebook:{programme:'',people:[],threads:[],settled:[]},revise:[],explained:[]});
+ assert.deepEqual(context,{brief:'Cup tie',story:[{kind:'update',headline:'Headline 5',text:'Post 5'},{kind:'correction',headline:'Headline 6',text:'Post 6'},{kind:'update',headline:'',text:'Post 7'},{kind:'key-moment',headline:'Headline 8',text:'Post 8',id:'p4'}],profile:'football'});assert.deepEqual([...ids],[['p4','id8']]);
+ const full=composeEditorContext({brief:'',story:posts,profile:'general',notebook:{programme:'A cup tie',people:[],threads:[],settled:[]},revise:['Fix it.'],explained:['offside']}).context;assert.equal(full.notebook.programme,'A cup tie');assert.deepEqual(full.revise,['Fix it.']);assert.deepEqual(full.explained,['offside']);
+ const big=Array.from({length:4},(_,i)=>({entryId:'e'+i,kind:'update',headline:'é'.repeat(60),text:'é'.repeat(320),revisable:true})),heavy={programme:'é'.repeat(160),people:Array.from({length:12},(_,i)=>({name:'é'.repeat(39)+i%10,note:'é'.repeat(80)})),threads:[],settled:Array(8).fill('é'.repeat(120))};
+ const squeezed=composeEditorContext({brief:'',story:big,profile:'football',notebook:heavy});assert.ok(squeezed.context.story.length<4,'oldest posts go first');assert.ok(validateEditorContext(squeezed.context));
+});
+
+test('key moments so far lists standing key moments and corrections from signed posts only',()=>{
+ const entries=[entry(1,{kind:'key-moment',significance:3}),entry(2),entry(3,{kind:'correction',significance:3}),entry(4,{kind:'key-moment',significance:3,withdrawn:true,headline:'',text:''}),entry(5,{kind:'key-moment',significance:3}),{...entry(6),version:'semk2-commentary/1'}];
+ assert.deepEqual(storySoFar(entries,e=>e.id==='id5'?'stale':'current'),[{id:'id1',kind:'key-moment',headline:'Headline 1'},{id:'id3',kind:'correction',headline:'Headline 3'}]);
+ assert.deepEqual(storySoFar([entry(8,{kind:'correction',significance:3,headline:'Correction',edited:true}),entry(9,{kind:'key-moment',significance:3,edited:true})],()=>'current'),[],'edited labels must not survive in the summary');
+ assert.equal(storySoFar(Array.from({length:9},(_,i)=>entry(i,{kind:'key-moment',significance:3})),()=>'current').length,6);assert.deepEqual(storySoFar(entries,()=>'current',0),[]);
+});
+
+// The host controller as the live desk, with the gateway replaced by a scripted responder.
+async function desk(responder,profile='football'){
+ const f=await room(),bodies=[],statuses=[],original=globalThis.fetch;
+ globalThis.fetch=async(_url,init)=>{const body=JSON.parse(init.body);bodies.push(body);return new Response(JSON.stringify({requestId:body.requestId,result:responder(body,bodies.length)}),{status:200})};
+ const c=createCommentaryController();
+ c.attach({roomId:'room',sourceKey:f.source.publicKey,token:'t',config:{available:true,url:'https://owned.example/',intervalMs:0,maxRequests:20},current:()=>true,active:()=>true,transcripts:()=>f.transcripts.list(),publish:(result,snapshot,current)=>f.host.publish(result,snapshot,current),status:s=>statuses.push(s),
+  editor:{story:()=>editorStory(f.host.list(),f.host.proofState),brief:()=>'Cup tie, archive',profile:()=>profile,revise:(id,post,snapshot,current)=>f.host.revise(id,post,snapshot,current)}});
+ c.enable(true);
+ const until=async condition=>{for(let i=0;i<400&&!condition();i++)await new Promise(r=>setTimeout(r,5));assert.ok(condition(),'timed out')};
+ return {f,c,bodies,statuses,until,async say(...lines){for(const [text,start,end] of lines)await f.transcripts.publish(text,start,end);c.observe()},close(){c.detach();globalThis.fetch=original}};
+}
+const fresh=body=>body.transcripts[body.freshRefs.at(-1)-1];
+const result=(body,fields)=>{const t=fresh(body);return {kind:'update',headline:'A pass forward',significance:1,text:t.text,model:'deepseek-flash',evidence:[{id:t.id,revision:t.revision,quote:t.text}],...fields}};
+
+test('the desk sends the Editor purpose with a longer window, the running order and profile, and publishes the post',async()=>{
+ const d=await desk(body=>result(body,{kind:'key-moment',headline:'Penalty given',significance:3}));
+ try{
+  await d.say(...Array.from({length:8},(_,i)=>['Play number '+i+' carries on.',2000+i*9000,7000+i*9000]));await d.until(()=>d.f.host.list().length===1);
+  const body=d.bodies[0];assert.equal(body.purpose,'editor');assert.equal(body.transcripts.length,9,'earlier words of this source ride along as context');assert.deepEqual(body.freshRefs,[2,3,4,5,6,7,8,9]);
+  assert.deepEqual(body.context,{brief:'Cup tie, archive',story:[],profile:'football'});
+  assert.equal(d.f.host.list()[0].version,'semk2-commentary/2');assert.equal(d.f.host.list()[0].headline,'Penalty given');
+  await d.say(['The goalkeeper is ready on the line.',80000,84000]);await d.until(()=>d.bodies.length===2);
+  assert.deepEqual(d.bodies[1].context.story,[{kind:'key-moment',headline:'Penalty given',text:'Play number 7 carries on.',id:'p1'}]);
+ }finally{d.close()}
+});
+
+test('the desk keeps a notebook from the notes, forgets what a corrected excerpt taught it, and plain mode is unchanged',async()=>{
+ const d=await desk((body,n)=>{const t=fresh(body);return result(body,{headline:n===1?'Rossi breaks clear':'Bianchi clears it',notes:n===1?[{op:'person',name:'Rossi',note:'forward',id:t.id,revision:0},{op:'open',text:'Rossi through on goal',id:t.id,revision:0}]:[]})});
+ try{
+  await d.say(['Rossi breaks clear of the defence.',2000,6000]);await d.until(()=>d.f.host.list().length===1);
+  await d.say(['Bianchi clears the danger.',8000,12000]);await d.until(()=>d.bodies.length===2);
+  assert.deepEqual(d.bodies[1].context.notebook,{programme:'',people:[{name:'Rossi',note:'forward'}],threads:[{id:'t1',text:'Rossi through on goal'}],settled:[]});
+  const rossi=d.f.transcripts.list().find(t=>t.text.startsWith('Rossi'));await d.f.transcripts.correct(rossi.id,'Russo breaks clear of the defence.');d.c.observe();
+  await d.say(['A throw-in is taken quickly.',14000,18000]);await d.until(()=>d.bodies.some(b=>fresh(b).text.startsWith('A throw-in')));
+  assert.equal(d.bodies.find(b=>fresh(b).text.startsWith('A throw-in')).context.notebook,undefined,'entries from the corrected excerpt are gone');
+ }finally{d.close()}
+ const f=await room(),bodies=[],original=globalThis.fetch;globalThis.fetch=async(_u,init)=>{const body=JSON.parse(init.body);bodies.push(body);const t=body.transcripts.at(-1);return new Response(JSON.stringify({requestId:body.requestId,result:{text:'A pass.',model:'deepseek-flash',evidence:[{id:t.id,revision:0,quote:t.text}]}}),{status:200})};
+ const c=createCommentaryController();
+ try{c.attach({roomId:'room',sourceKey:f.source.publicKey,token:'t',config:{available:true,url:'https://owned.example/',intervalMs:0,maxRequests:5},current:()=>true,active:()=>true,transcripts:()=>f.transcripts.list(),publish:(r,s,cur)=>f.host.publish(r,s,cur),status:()=>{}});c.enable(true);
+  for(let i=0;i<8;i++)await f.transcripts.publish('Play number '+i+' carries on.',2000+i*9000,7000+i*9000);c.observe();for(let i=0;i<400&&!f.host.list().length;i++)await new Promise(r=>setTimeout(r,5));
+  assert.ok(!('purpose' in bodies[0])&&!('context' in bodies[0]));assert.ok(bodies[0].transcripts.length<=6&&bodies[0].transcripts.at(-1).endMs-bodies[0].transcripts[0].startMs<=25000);assert.equal(f.host.list()[0].version,'semk2-commentary/1');
+ }finally{c.detach();globalThis.fetch=original}
+});
+
+test('the sub-editor sends a faulty post back once with its notes, then publishes the clean version',async()=>{
+ const d=await desk((body,n)=>result(body,{headline:n===1?'Rossi Breaks Clear Again Today':'Rossi breaks clear',notes:n===1?[{op:'person',name:'Rossi',note:'bad draft',id:fresh(body).id,revision:0}]:[]}));
+ try{
+  await d.say(['Rossi breaks clear of the defence.',2000,6000]);await d.until(()=>d.bodies.length===2);
+  assert.equal(d.bodies[1].context.notebook,undefined,'rejected draft notes do not leak into retry');assert.equal(d.bodies[0].context.revise,undefined);assert.deepEqual(d.bodies[1].context.revise,['Write the headline in sentence case.']);
+  assert.deepEqual(d.bodies[1].transcripts.map(t=>t.id),d.bodies[0].transcripts.map(t=>t.id),'the same excerpts');
+  await d.until(()=>d.f.host.list().length===1);assert.equal(d.f.host.list()[0].headline,'Rossi breaks clear');
+ }finally{d.close()}
+ const stubborn=await desk(body=>result(body,{headline:'Rossi Breaks Clear Again Today'}));
+ try{await stubborn.say(['Rossi breaks clear of the defence.',2000,6000]);await stubborn.until(()=>stubborn.bodies.length===2);await new Promise(r=>setTimeout(r,60));assert.equal(stubborn.f.host.list().length,0,'a routine post that fails twice is dropped');assert.equal(stubborn.bodies.length,2,'and is not tried a third time');}finally{stubborn.close()}
+ const big=await desk(body=>result(body,{kind:'key-moment',significance:3,headline:'Rossi Scores The Opening Goal'}));
+ try{await big.say(['Rossi scores for the home side.',2000,6000]);await big.until(()=>big.f.host.list().length===1);assert.equal(big.bodies.length,2);assert.equal(big.f.host.list()[0].kind,'key-moment','a key moment is published even with a style fault');}finally{big.close()}
+});
+
+test('a developing post replaces the earlier one in place, and a glossary explainer follows the news once',async()=>{
+ const d=await desk((body,n)=>{const t=fresh(body);return n===1?result(body,{headline:'Rossi goes down',significance:2}):n===2?result(body,{kind:'key-moment',headline:'Penalty to the home side',significance:3,text:'Rossi goes down and the referee gives the penalty.',revises:'p1',explainer:{headline:penalty.headline,text:penalty.text,evidence:[{id:t.id,revision:0,quote:t.text}]}}):n===3?result(body,{headline:'The taker steps up',significance:2,explainer:{headline:penalty.headline,text:penalty.text,evidence:[{id:t.id,revision:0,quote:t.text}]}}):result(body,{headline:'Bianchi is booked',significance:2,explainer:{headline:EDITOR_GLOSSARIES.football['yellow card'].headline,text:EDITOR_GLOSSARIES.football['yellow card'].text,evidence:[{id:t.id,revision:0,quote:t.text}]}})});
+ try{
+  await d.say(['Rossi goes down in the area.',2000,6000]);await d.until(()=>d.f.host.list().length===1);const first=d.f.host.list()[0];
+  await d.say(['It is a penalty to the home side.',8000,12000]);await d.until(()=>d.f.host.list().length===2);
+  const [developed,explainer]=d.f.host.list();assert.equal(developed.id,first.id);assert.equal(developed.updated,true);assert.equal(developed.kind,'key-moment');assert.equal(developed.revision,1);
+  assert.equal(explainer.kind,'explainer');assert.equal(explainer.text,penalty.text);assert.equal(explainer.headline,penalty.headline);
+  await d.say(['The penalty taker steps up now.',50000,54000]);await d.until(()=>d.bodies.length===3);assert.deepEqual(d.bodies[2].context.explained,['penalty']);
+  await d.until(()=>d.f.host.list().length===3);await new Promise(r=>setTimeout(r,40));assert.equal(d.f.host.list().filter(e=>e.kind==='explainer').length,1,'the same term is not explained twice');
+  await d.say(['Bianchi is shown a yellow card.',70000,74000]);await d.until(()=>d.f.host.list().length===4);await new Promise(r=>setTimeout(r,40));assert.equal(d.f.host.list().filter(e=>e.kind==='explainer').length,1,'a second explainer waits for the gap');
+  await d.say(['Play restarts with a free kick.',76000,80000]);await d.until(()=>d.bodies.length===5);assert.deepEqual(d.bodies[4].context.explained,['penalty'],'and the unexplained term stays available');
+ }finally{d.close()}
+});
+
+test('the desk holds a routine post straight after a key moment, and refuses a response outside the contract',async()=>{
+ const d=await desk((body,n)=>n===1?result(body,{kind:'key-moment',headline:'Rossi scores',significance:3}):n===2?result(body,{headline:'A throw-in follows'}):result(body,{headline:'Bianchi is booked',significance:2}));
+ try{
+  await d.say(['Rossi scores for the home side.',2000,6000]);await d.until(()=>d.f.host.list().length===1);
+  await d.say(['A throw-in is taken on the left.',8000,12000]);await d.until(()=>d.bodies.length===2);await new Promise(r=>setTimeout(r,60));assert.equal(d.f.host.list().length,1,'routine post held');
+  await d.say(['Bianchi is shown a yellow card.',14000,18000]);await d.until(()=>d.f.host.list().length===2);assert.equal(d.f.host.list()[1].headline,'Bianchi is booked','a notable post is not held');
+ }finally{d.close()}
+ const broken=await desk(body=>{const t=fresh(body);return {text:'A penalty.',model:'deepseek-flash',evidence:[{id:t.id,revision:0,quote:t.text}]}});
+ try{await broken.say(['The referee points to the spot again.',2000,3000]);await broken.until(()=>broken.statuses.includes('Error'));assert.equal(broken.f.host.list().length,0);}finally{broken.close()}
+});
+
+test('a second closing question in a row is dropped in code rather than sent back to the model',async()=>{
+ const d=await desk((body,n)=>result(body,{headline:n===1?'Rossi breaks clear':'Bianchi clears it',significance:2,text:fresh(body).text+(n===1?' Can he finish it?':' Did you think he would?')}));
+ try{
+  await d.say(['Rossi breaks clear of the defence.',2000,6000]);await d.until(()=>d.f.host.list().length===1);assert.ok(d.f.host.list()[0].text.endsWith('Can he finish it?'));
+  await d.say(['Bianchi clears the danger.',8000,12000]);await d.until(()=>d.f.host.list().length===2);
+  assert.equal(d.f.host.list()[1].text,'Bianchi clears the danger.');assert.equal(d.bodies.length,2,'no retry was spent on it');
+ }finally{d.close()}
+});
+
+
+test('editor corrects with canonical fresh source, preserves ordering and refuses stale evidence',async()=>{
+ const correction='Correction: the penalty has been cancelled. Vance was offside, so play restarts with a free kick to the defending side.';
+ const sources=[{id:'new',revision:0,startMs:1000,endMs:2000,text:correction},{id:'old',revision:0,startMs:0,endMs:900,text:'The penalty is awarded.'}];
+ let sent;const generate=adapter(async(_u,o)=>{sent=JSON.parse(o.body);return reply({kind:'correction',headline:'Referee reverses the penalty',text:'The penalty is cancelled because Vance was offside.',significance:3,evidence:[{ref:'2',quote:'the penalty has been cancelled'}],notes:[{op:'open',ref:'2',text:'A detail'}],revises:'p1'})});
+ const result=await generate({transcripts:sources,purpose:'editor',freshRefs:[1]});
+ assert.equal(JSON.parse(sent.messages[1].content).excerpts[1].fresh,true);
+ assert.equal(result.text,correction);assert.equal(result.headline,'Correction');assert.equal(result.kind,'correction');assert.deepEqual(result.evidence,[{id:'new',revision:0,quote:correction}]);assert.deepEqual(result.notes,[]);assert.equal(result.revises,undefined);
+ await assert.rejects(adapter(async()=>reply({kind:'update',headline:'Old news',text:'The penalty is awarded.',significance:1,evidence:[{ref:'1',quote:'The penalty is awarded.'}]}))({transcripts:sources,purpose:'editor',freshRefs:[1]}),{code:'COMMENTARY_POLICY'});
+ assert.throws(()=>validateEditorResult({kind:'update',headline:'Old news',text:'The penalty is awarded.',significance:1,model:'deepseek-flash',evidence:[{id:'old',revision:0,quote:'The penalty is awarded.'}]},sources,[1]),/fresh/);
+ const qualified=[...sources,{id:'later',revision:0,startMs:2000,endMs:3000,text:'However, the referee is still reviewing it.'}];
+ await assert.rejects(generate({transcripts:qualified,purpose:'editor',freshRefs:[1,3]}),{code:'COMMENTARY_POLICY'});
+});

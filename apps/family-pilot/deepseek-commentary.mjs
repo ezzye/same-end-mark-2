@@ -3,6 +3,9 @@ import {COMMENTARY_PROMPT, CLIP_CAPTION_PROMPT} from './commentary-prompts.mjs';
 import {containsNumericalScore} from './numerical-score-policy.mjs';
 import {EVENT_SELECTION_PROMPT} from './event-selection-prompt.mjs';
 import {validateEventSelectionResult} from './event-selection-contract.mjs';
+import {editorPrompt} from './editor-prompts.mjs';
+import {EDITOR_MODEL_KINDS, EDITOR_LIMITS, validateEditorContext, validateEditorFields, validateEditorNotes} from './editor-contract.mjs';
+import {EDITOR_DEFAULT_PROFILE, editorGlossary, glossaryMatches, glossaryQuote} from './editor-glossary.mjs';
 const ENDPOINT = 'https://api.deepseek.com/chat/completions';
 const encoder = new TextEncoder();
 const bytes = value => encoder.encode(value).byteLength;
@@ -31,20 +34,24 @@ function correctionSentence(source, selected) {
 // An empty text and evidence array is the only successful no-update result.
 export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs = 8000 }) {
   if (typeof apiKey !== 'string' || !apiKey || typeof fetchImpl !== 'function' || !Number.isFinite(timeoutMs) || timeoutMs <= 0) throw fail('COMMENTARY_CONFIG');
-  return async function generate({ transcripts, signal, purpose = 'commentary', freshRefs } = {}) {
-    if (!['commentary','clip-caption','event-selection'].includes(purpose)) throw fail('COMMENTARY_INPUT');
-    if (!Array.isArray(transcripts) || transcripts.length < 1 || transcripts.length > (purpose === 'clip-caption' ? 2 : 6) || transcripts.some(segment => !segment || typeof segment.text !== 'string' || !segment.text.trim() || segment.text.length > 500 || !['string', 'number'].includes(typeof segment.id) || !['string', 'number'].includes(typeof segment.revision))) throw fail('COMMENTARY_INPUT');
+  return async function generate({ transcripts, signal, purpose = 'commentary', freshRefs, context } = {}) {
+    if (!['commentary','clip-caption','event-selection','editor'].includes(purpose)) throw fail('COMMENTARY_INPUT');
+    // The Editor's continuity context is unsigned background, never evidence.
+    let editorContext;
+    if (context !== undefined && purpose !== 'editor') throw fail('COMMENTARY_INPUT');
+    if (purpose === 'editor') { try { editorContext = validateEditorContext(context ?? { brief: '', story: [] }); } catch { throw fail('COMMENTARY_INPUT'); } }
+    if (!Array.isArray(transcripts) || transcripts.length < 1 || transcripts.length > (purpose === 'clip-caption' ? 2 : purpose === 'editor' ? EDITOR_LIMITS.excerpts : 6) || transcripts.some(segment => !segment || typeof segment.text !== 'string' || !segment.text.trim() || segment.text.length > 500 || !['string', 'number'].includes(typeof segment.id) || !['string', 'number'].includes(typeof segment.revision))) throw fail('COMMENTARY_INPUT');
     if (new Set(transcripts.map(segment => segment.id)).size !== transcripts.length) throw fail('COMMENTARY_INPUT');
-    if (bytes(transcripts.map(segment => segment.text).join('')) > 6000) throw fail('COMMENTARY_INPUT');
+    if (bytes(transcripts.map(segment => segment.text).join('')) > (purpose === 'editor' ? EDITOR_LIMITS.textBytes : 6000)) throw fail('COMMENTARY_INPUT');
     let freshEntries;
     if (freshRefs !== undefined) {
-      if (purpose !== 'commentary') throw fail('COMMENTARY_INPUT');
+      if (purpose !== 'commentary' && purpose !== 'editor') throw fail('COMMENTARY_INPUT');
       try { validateFreshRefs(freshRefs, transcripts.length); } catch { throw fail('COMMENTARY_INPUT'); }
       freshEntries = new Set(freshRefs.map(ref => transcripts[ref - 1]));
     }
     // Preserve evidence identity while numbering a caller's reversed live excerpts.
     // V1 offsets cannot establish a common recording epoch or semantic continuity.
-    if (purpose === 'commentary' && transcripts.every(segment => Number.isFinite(segment.startMs) && Number.isFinite(segment.endMs))) {
+    if ((purpose === 'commentary' || purpose === 'editor') && transcripts.every(segment => Number.isFinite(segment.startMs) && Number.isFinite(segment.endMs))) {
       transcripts = [...transcripts].sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
     }
     if (signal?.aborted) throw fail('COMMENTARY_ABORTED');
@@ -57,13 +64,14 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
       signal?.addEventListener('abort', onAbort, { once: true });
     });
     const work = async () => {
+      const excerpts = transcripts.map((segment, index) => purpose === 'event-selection' ? { index, text: segment.text } : { ref: String(index + 1), text: segment.text, ...(purpose === 'clip-caption' ? { sampleStartMs: segment.sampleStartMs, sampleEndMs: segment.sampleEndMs } : {}), ...(freshEntries ? { fresh: freshEntries.has(segment) } : {}) });
       const messages = [
-        { role: 'system', content: (purpose === 'event-selection' ? EVENT_SELECTION_PROMPT : purpose === 'clip-caption' ? CLIP_CAPTION_PROMPT : COMMENTARY_PROMPT) },
-        { role: 'user', content: JSON.stringify(transcripts.map((segment, index) => purpose === 'event-selection' ? { index, text: segment.text } : { ref: String(index + 1), text: segment.text, ...(purpose === 'clip-caption' ? { sampleStartMs: segment.sampleStartMs, sampleEndMs: segment.sampleEndMs } : {}), ...(freshEntries ? { fresh: freshEntries.has(segment) } : {}) })) }
+        { role: 'system', content: (purpose === 'editor' ? editorPrompt(editorContext.profile ?? EDITOR_DEFAULT_PROFILE) : purpose === 'event-selection' ? EVENT_SELECTION_PROMPT : purpose === 'clip-caption' ? CLIP_CAPTION_PROMPT : COMMENTARY_PROMPT) },
+        { role: 'user', content: JSON.stringify(purpose === 'editor' ? { brief: editorContext.brief, story: editorContext.story, ...(editorContext.notebook ? { notebook: editorContext.notebook } : {}), ...(editorContext.revise ? { revise: editorContext.revise } : {}), glossary: Object.keys(editorGlossary(editorContext.profile ?? EDITOR_DEFAULT_PROFILE)).filter(term => !(editorContext.explained ?? []).includes(term)), excerpts } : excerpts) }
       ];
       let response;
       try {
-        response = await fetchImpl(ENDPOINT, { method: 'POST', redirect: 'error', signal: controller.signal, headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` }, body: JSON.stringify({ model: 'deepseek-flash', messages, thinking: { type: 'disabled' }, stream: false, max_tokens: 512, response_format: { type: 'json_object' } }) });
+        response = await fetchImpl(ENDPOINT, { method: 'POST', redirect: 'error', signal: controller.signal, headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` }, body: JSON.stringify({ model: 'deepseek-flash', messages, thinking: { type: 'disabled' }, stream: false, max_tokens: purpose === 'editor' ? 768 : 512, response_format: { type: 'json_object' } }) });
       } catch(error) { const detail=['UND_ERR_CONNECT_TIMEOUT','CERT_HAS_EXPIRED','ECONNRESET','ENOTFOUND','UNABLE_TO_VERIFY_LEAF_SIGNATURE'].includes(error?.cause?.code)?error.cause.code:'FETCH_FAILED';throw fail('COMMENTARY_PROVIDER',detail); }
       if(closed){if(response?.body)void response.body.cancel().catch(()=>{});throw fail('COMMENTARY_ABORTED');}
       if (!response?.ok || !response.body?.getReader){if(response?.body)void response.body.cancel().catch(()=>{});throw fail('COMMENTARY_PROVIDER',Number.isInteger(response?.status)?'HTTP_'+response.status:'HTTP_INVALID');}
@@ -92,13 +100,31 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
         output = JSON.parse(choice.message.content);
       } catch { throw fail('COMMENTARY_RESPONSE','BODY_OR_JSON'); }
       if(purpose==='event-selection'){try{return validateEventSelectionResult(output,transcripts)}catch{throw fail('COMMENTARY_RESPONSE','RESULT_SHAPE_OR_LIMIT')}}
+      // Editorial fields are separated first; text and evidence then follow the
+      // unchanged commentary checks. Significance is normalised to the declared
+      // kind rather than spending another provider call on a labelling slip.
+      let editorial, proposed;
+      const usageOf = () => { const usage = {}; for (const [source, target] of [['prompt_tokens', 'promptTokens'], ['completion_tokens', 'completionTokens'], ['prompt_cache_hit_tokens', 'cachedTokens']]) { const value = envelope.usage?.[source]; if (Number.isSafeInteger(value) && value >= 0) usage[target] = value; } return usage; };
+      const profile = editorContext?.profile ?? EDITOR_DEFAULT_PROFILE;
+      if (purpose === 'editor') {
+        const required = ['kind', 'headline', 'text', 'significance', 'evidence'], optional = ['notes', 'explain', 'revises'];
+        if (!output || typeof output !== 'object' || Array.isArray(output) || !required.every(key => Object.hasOwn(output, key)) || Object.keys(output).some(key => !required.includes(key) && !optional.includes(key)) || !EDITOR_MODEL_KINDS.includes(output.kind) || typeof output.headline !== 'string' || !Number.isInteger(output.significance)) throw fail('COMMENTARY_RESPONSE','RESULT_SHAPE_OR_LIMIT');
+        const kind = output.kind, level = Math.min(3, Math.max(1, output.significance));
+        // Optional editorial extras are resolved after the post itself is verified.
+        proposed = { notes: output.notes, explain: output.explain, revises: output.revises };
+        editorial = { kind, headline: output.headline.trim(), significance: kind === 'key-moment' ? 3 : kind === 'correction' ? Math.max(2, level) : Math.min(2, level) };
+        output = { text: output.text, evidence: output.evidence };
+        if (typeof output.text === 'string' && output.text === '') editorial = { kind: 'update', headline: '', significance: 1 };
+        else { try { validateEditorFields(editorial, false); } catch { throw fail('COMMENTARY_RESPONSE','RESULT_SHAPE_OR_LIMIT'); } }
+      }
       if (!exactKeys(output, ['text', 'evidence']) || typeof output.text !== 'string' || output.text.length > (purpose === 'clip-caption' ? 120 : 400) || bytes(output.text) > (purpose === 'clip-caption' ? 240 : 640) || !Array.isArray(output.evidence) || output.evidence.length > 2 || (output.text !== '' && !output.text.trim()) || (output.text === '' ? output.evidence.length !== 0 : output.evidence.length === 0)) throw fail('COMMENTARY_RESPONSE','RESULT_SHAPE_OR_LIMIT');
       const verifiedEvidence = output.evidence.map(item => {
-        if (!exactKeys(item, ['ref', 'quote']) || typeof item.ref !== 'string' || !/^[1-6]$/.test(item.ref) || typeof item.quote !== 'string' || !item.quote.trim() || item.quote.length > 120 || bytes(item.quote) > 160) throw fail('COMMENTARY_RESPONSE');
+        if (!exactKeys(item, ['ref', 'quote']) || typeof item.ref !== 'string' || !(purpose === 'editor' ? /^(?:[1-9]|1[0-2])$/ : /^[1-6]$/).test(item.ref) || typeof item.quote !== 'string' || !item.quote.trim() || item.quote.length > 120 || bytes(item.quote) > 160) throw fail('COMMENTARY_RESPONSE');
         const segment = transcripts[Number(item.ref) - 1];
         if (!segment || !segment.text.includes(item.quote)) throw fail('COMMENTARY_RESPONSE','UNMATCHED_QUOTE');
         return { id: segment.id, revision: segment.revision, quote: item.quote, sourceText: segment.text };
       });
+      if (purpose === 'editor' && output.text && freshEntries && !verifiedEvidence.some(item => [...freshEntries].some(segment => segment.id === item.id && segment.revision === item.revision))) throw fail('COMMENTARY_POLICY');
       let resultText = output.text;
       // In a fresh correction window require a complete correction-bearing
       // sentence in one signed source, with no later apparent qualification.
@@ -112,7 +138,24 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
         // Clip sample array order need not prove chronology; multiple correction
         // samples therefore cannot safely establish which one supersedes another.
         const otherClipCorrection = purpose === 'clip-caption' && transcripts.some(segment => segment !== source && correctionCue.test(segment.text));
-        if (!source || (freshEntries && !freshEntries.has(source)) || !candidate.quote.includes(output.text) || !correctionSentence(source.text, output.text) || laterMayQualify || otherClipCorrection) throw fail('COMMENTARY_POLICY');
+        const validOriginal = source && (!freshEntries || freshEntries.has(source)) && candidate.quote.includes(output.text) && correctionSentence(source.text, output.text) && !laterMayQualify && !otherClipCorrection;
+        if (!validOriginal) {
+          // For the editor only, salvage a paraphrase as the complete signed
+          // source passage. Do not carry over an unsupported model headline,
+          // multiple sources, a potentially qualifying later passage, or extras.
+          const canonical = source?.text.trim();
+          if (purpose !== 'editor' || !source || (freshEntries && !freshEntries.has(source)) || !canonical || canonical.length > 120 || bytes(canonical) > 160 || !correctionSentence(source.text, canonical) || laterMayQualify) throw fail('COMMENTARY_POLICY');
+          resultText = canonical;
+          candidate.quote = canonical;
+          editorial = { kind: 'correction', headline: 'Correction', significance: Math.max(2, editorial.significance) };
+          proposed = {};
+        }
+        if (purpose === 'editor') {
+          // The model's headline can add unsupported details even when the
+          // correction text itself is exact. Use a neutral label and no extras.
+          editorial = { kind: 'correction', headline: 'Correction', significance: Math.max(2, editorial.significance) };
+          proposed = {};
+        }
         // A standalone heading can provide a neutral label only with explicit
         // adjacent signed source/timing and a fresh contrast-bearing sentence.
         const heading = transcripts[transcripts.indexOf(source) - 1];
@@ -151,13 +194,43 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
       }
       // Decline the whole summary, retaining the original signed transcript.
       // Do not silently strip a clause or retry an editorial policy decision.
-      if (containsNumericalScore(resultText)) throw fail('COMMENTARY_POLICY');
-      const usage = {};
-      for (const [source, target] of [['prompt_tokens', 'promptTokens'], ['completion_tokens', 'completionTokens'], ['prompt_cache_hit_tokens', 'cachedTokens']]) {
-        const value = envelope.usage?.[source];
-        if (Number.isSafeInteger(value) && value >= 0) usage[target] = value;
+      // The score policy is a football rule; other profiles keep their numbers.
+      if ((purpose !== 'editor' || profile === 'football') && (containsNumericalScore(resultText) || (editorial && containsNumericalScore(editorial.headline)))) throw fail('COMMENTARY_POLICY');
+      const usage = usageOf();
+      let result = { text: resultText, evidence, model: 'deepseek-flash', usage };
+      if (purpose === 'editor') {
+        // A quote post must be the speakers' exact words; otherwise it is an ordinary update.
+        if (editorial.kind === 'quote' && !verifiedEvidence.some(item => item.sourceText.includes(output.text))) editorial.kind = 'update';
+        // Notebook notes: keep each one that is well formed and bound to a supplied
+        // excerpt, and drop the rest without discarding the post.
+        const notes = [];
+        for (const raw of Array.isArray(proposed.notes) ? proposed.notes.slice(0, EDITOR_LIMITS.notes) : []) {
+          try {
+            const segment = typeof raw?.ref === 'string' && /^(?:[1-9]|1[0-2])$/.test(raw.ref) ? transcripts[Number(raw.ref) - 1] : undefined;
+            if (!segment) continue;
+            const text = value => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : value;
+            const base = { id: segment.id, revision: segment.revision };
+            const note = raw.op === 'person' ? { op: 'person', name: text(raw.name), note: text(raw.note), ...base } : raw.op === 'close' ? { op: 'close', thread: raw.thread, text: text(raw.text), ...base } : { op: raw.op, text: text(raw.text), ...base };
+            validateEditorNotes([note], transcripts);
+            if (profile === 'football' && [note.text, note.note].some(containsNumericalScore)) continue;
+            notes.push(note);
+          } catch { /* an unusable note is not worth a provider retry */ }
+        }
+        // An explanation is vetted glossary wording, offered only when a supplied
+        // excerpt really uses the term and the room has not already been told.
+        let explainer;
+        const term = typeof proposed.explain === 'string' ? proposed.explain.trim().toLowerCase() : '';
+        const entry = term && !(editorContext.explained ?? []).includes(term) ? editorGlossary(profile)[term] : undefined;
+        if (entry) {
+          const order = freshEntries ? [...transcripts].sort((a, b) => Number(freshEntries.has(b)) - Number(freshEntries.has(a))) : transcripts;
+          const segment = order.find(candidate => glossaryMatches(entry, candidate.text));
+          const quote = segment && glossaryQuote(entry, segment.text);
+          if (quote) explainer = { headline: entry.headline, text: entry.text, evidence: [{ id: segment.id, revision: segment.revision, quote }] };
+        }
+        // A developing post replaces an earlier one only if the host offered that post.
+        const revises = typeof proposed.revises === 'string' && /^p[1-4]$/.test(proposed.revises) && output.text !== '' && ['update', 'key-moment'].includes(editorial.kind) && editorContext.story.some(post => post.id === proposed.revises) ? proposed.revises : undefined;
+        result = { ...editorial, ...result, notes, ...(explainer ? { explainer } : {}), ...(revises ? { revises } : {}) };
       }
-      const result = { text: resultText, evidence, model: 'deepseek-flash', usage };
       if (bytes(JSON.stringify(result)) > 8192) throw fail('COMMENTARY_RESPONSE');
       return result;
     };

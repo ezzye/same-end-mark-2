@@ -1,13 +1,15 @@
 import {validateTranscript} from './transcript-contract.mjs';
 const bytes=(s)=>new TextEncoder().encode(s).length;
 const shape=(v,keys)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).sort().join(',')===keys.sort().join(',');
-export function validateCommentaryInput(value,roomId,sourceKey){
- if(!Array.isArray(value)||value.length<1||value.length>6)throw Error('Invalid commentary transcripts');
+/** A bounded, source-signed transcript window. Plain commentary uses the defaults. */
+export function validateTranscriptWindow(value,roomId,sourceKey,{count=6,spanMs=25000,textBytes=6000}={}){
+ if(!Array.isArray(value)||value.length<1||value.length>count)throw Error('Invalid commentary transcripts');
  const seen=new Set();let total=0;
- const entries=value.map(v=>{if(bytes(JSON.stringify(v))>1200)throw Error('Transcript frame too large');const e=validateTranscript(v,roomId,sourceKey);if(e.version==='semk2-transcript/2')throw Error('Transcript requires review');if(seen.has(e.id))throw Error('Duplicate transcript');seen.add(e.id);total+=bytes(e.text);if(total>6000)throw Error('Transcript text too large');return e});
- if(Math.max(...entries.map(e=>e.endMs))-Math.min(...entries.map(e=>e.startMs))>25000)throw Error('Commentary window too long');
+ const entries=value.map(v=>{if(bytes(JSON.stringify(v))>1200)throw Error('Transcript frame too large');const e=validateTranscript(v,roomId,sourceKey);if(e.version==='semk2-transcript/2')throw Error('Transcript requires review');if(seen.has(e.id))throw Error('Duplicate transcript');seen.add(e.id);total+=bytes(e.text);if(total>textBytes)throw Error('Transcript text too large');return e});
+ if(Math.max(...entries.map(e=>e.endMs))-Math.min(...entries.map(e=>e.startMs))>spanMs)throw Error('Commentary window too long');
  return entries;
 }
+export const validateCommentaryInput=(value,roomId,sourceKey)=>validateTranscriptWindow(value,roomId,sourceKey);
 export function validateCommentaryResult(value,transcripts,purpose='commentary'){
  if(purpose!=='commentary'&&purpose!=='clip-caption')throw Error('Invalid AI purpose');const maxChars=purpose==='clip-caption'?120:400,maxBytes=purpose==='clip-caption'?240:640;
  if(!shape(value,['text','evidence','model']))throw Error('Invalid commentary result');const v=value;

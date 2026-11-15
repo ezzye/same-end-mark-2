@@ -81,3 +81,7 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [043 — Newest moments first](043-newest-first-stream.md): released prepend presentation, stable media/reader/editor ownership and explicit return to the top; [scoped source/native/public evidence](../newest-first-release-2026-11-08.md) and remaining acceptance are recorded separately.
 
 - [044 — Persistent room composer](044-persistent-room-composer.md): one continuously available message composer beside desktop content and above the mobile stream; focus, reading and media ownership remain separate.
+
+- [057 — DeepSeek live-desk Editor](057-live-desk-editor.md): implementation candidate, not released. Structured, headline-led AI posts written from signed transcript with the room's running order as background, signed as version 2 commentary and linked to the matching clip; provider, Editor and native evidence remain required.
+
+- [058 — The Editor as a live desk](058-editor-desk.md): implementation candidate, not released. Longer read, notebook, sub-editing with one retry, posts that develop in place, pacing, glossary explainers beside the news, scene, quote and recap posts, key moments so far, and football and general profiles; capture, storage and delivery work is not implemented.
