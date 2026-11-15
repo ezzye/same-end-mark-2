@@ -53,7 +53,7 @@ export function memoryAnomalyEvidence(value,{stage=null,reason=null,uid=null}={}
  const ci=value?.censusIdentity;const census=ci?{...identity(ci),ppid:number(ci.ppid)}:null;
  result.censusIdentity=census&&result.nativeFailure&&census.pid===pid&&census.pid>0&&census.uid!==null&&census.startSec>0&&census.startUsec!==null&&census.startUsec<1000000&&census.ppid!==null?census:null;
  const combined=value?.combinedFailure,phases=['census-size','allocation','census','census-incomplete','census-count','census-identity','census-duplicate','arguments','root-missing','measure-a','measure-b','census-row-a','census-row-b','system-memory','census-changed','clock'];
- const allowedDetails=['identity-before','usage','identity-after','identity-changed','counter-range'],allowedFaults=['none','proc-pidinfo','pid','uid','status','zombie','start'];
+ const allowedDetails=['census','identity-before','usage','identity-after','identity-changed','counter-range'],allowedFaults=['none','proc-pidinfo','pid','uid','status','zombie','start'];
  const retry=value?.reacquisition,ri=retry?.identity,rf=retry?.nativeFailure,re=retry?.childExit;
  result.reacquisition=retry?.kind==='known-owned-exit'&&ri&&Number.isSafeInteger(ri.pid)&&ri.pid>0&&ri.pid<=2147483647&&
   Number.isSafeInteger(ri.uid)&&ri.uid>=0&&ri.uid<=4294967295&&Number.isSafeInteger(ri.startSec)&&ri.startSec>0&&

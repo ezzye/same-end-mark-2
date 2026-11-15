@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {memoryAnomalyEvidence,MAX_DIAGNOSTIC_ROWS,MAX_DIAGNOSTIC_BYTES} from './audio-now-memory-diagnostics.mjs';
 import {createRuntimeCensus} from './owned-runtime-census.mjs';
 import {unavailableCombinedSample} from './owned-process-memory.mjs';
+test('census zombie rejection survives sidecar sanitization',()=>{const combinedFailure={phase:'census-identity',pid:42,errno:0,detail:'census',returned:5,fault:'zombie'};const evidence=memoryAnomalyEvidence({available:false,combinedFailure},{stage:'runtime',uid:501});assert.deepEqual(evidence.combinedFailure,combinedFailure)});
 const uid=501;
 const row={pid:42,uid,startSec:10,startUsec:20,ledgerChargeBytes:100,rssBytes:200,lifetimePeakLedgerBytes:100,userCpuMachTicks:5,systemCpuMachTicks:6};
 const sample={available:true,identityComplete:true,ledgerMetricComplete:true,lifetimePeaksComplete:false,sampleStartMonotonicMs:10.2,sampleEndMonotonicMs:11.4,rows:[row]};

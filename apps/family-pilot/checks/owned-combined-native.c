@@ -7,6 +7,15 @@ struct entry {struct kinfo_proc k; const char *role;};
 struct census {struct entry *v; size_t n;};
 static int cmpentry(const void *a,const void *b){pid_t x=((const struct entry*)a)->k.kp_proc.p_pid,y=((const struct entry*)b)->k.kp_proc.p_pid;return (x>y)-(x<y);}
 static int fail(const char *phase,pid_t p,int error){fprintf(stderr,"combined-sample phase=%s pid=%d errno=%d\n",phase,(int)p,error);return 0;}
+static const char *census_identity_fault(const struct kinfo_proc *k){
+ if(k->kp_proc.p_pid<=0)return "pid";
+ int status=k->kp_proc.p_stat;
+ if(status<SIDL||status>SZOMB)return "status";
+ if(status==SZOMB)return "zombie";
+ if(k->kp_eproc.e_ucred.cr_uid!=getuid())return "uid";
+ if(k->kp_proc.p_starttime.tv_sec<=0||(uint64_t)k->kp_proc.p_starttime.tv_sec>MAX_SAFE||k->kp_proc.p_starttime.tv_usec<0||k->kp_proc.p_starttime.tv_usec>=1000000)return "start";
+ return NULL;
+}
 static int fail_measure(const char *phase,pid_t p,const char *detail,const struct entry *entry){
  int id=!strcmp(detail,"identity-before")||!strcmp(detail,"identity-after");
  int error=id?diag_errno:(!strcmp(detail,"usage")?errno:0);
@@ -29,7 +38,8 @@ static int take_census(const pid_t *seeds,int n,struct census *out){
  out->v=calloc(size,sizeof(*out->v));if(!out->v){free(items);free(selected);return fail("allocation",0,errno);}out->n=size;size_t at=0;
  for(size_t i=0;i<count;i++)if(selected[i]){
   struct kinfo_proc *k=&items[i];pid_t p=k->kp_proc.p_pid;int status=k->kp_proc.p_stat;
-  if(p<=0||status<SIDL||status>SZOMB||status==SZOMB||k->kp_eproc.e_ucred.cr_uid!=getuid()||k->kp_proc.p_starttime.tv_sec<=0||(uint64_t)k->kp_proc.p_starttime.tv_sec>MAX_SAFE||k->kp_proc.p_starttime.tv_usec<0||k->kp_proc.p_starttime.tv_usec>=1000000){free(items);free(selected);return fail("census-identity",p,0);}
+  const char *fault=census_identity_fault(k);
+  if(fault){fprintf(stderr,"combined-sample phase=census-identity pid=%d errno=0 detail=census return=%d fault=%s\n",(int)p,status,fault);free(items);free(selected);return 0;}
   const char *role="unknown";char path[PROC_PIDPATHINFO_MAXSIZE];int r=proc_pidpath(p,path,sizeof(path));if(r>0){const char *base=strrchr(path,'/');base=base?base+1:path;role=strstr(base,"GoogleUpdater")?"updater":"other";}
   out->v[at].k=*k;out->v[at++].role=role;
  }
