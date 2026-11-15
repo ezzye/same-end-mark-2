@@ -32,3 +32,46 @@ test('coordinator binding is immutable, limited, scoped to session and does not 
 test('selected signed item survives bounded churn and is sent before recent posts',()=>{
  const alice=fixture(a),bob=fixture(b),snap=snapshot({id:a,...alice},{id:b,...bob});assert(alice.h.snapshot(snap));assert(bob.h.snapshot(snap));const first=entry(),original=alice.h.create(first);assert(alice.h.remember(original));const ref=`text:${a}:${first.id}`;assert(alice.h.pin(ref));for(let i=0;i<45;i++){const e=entry();e.text=`message ${i}`;assert(alice.h.remember(alice.h.create(e)))}assert(alice.h.retained().length<=40);assert(alice.h.has(ref));bob.select(ref);bob.h.ready(a);alice.h.receive(b,bob.wires.pop()[1]);const offered=alice.wires.filter(([p,r])=>p===b&&JSON.parse(r).type==='member-post/1');assert.equal(offered[0][1],original);assert(offered.length<=9);
 });
+
+test('a shared reply recovers its exact signed parent and uses the remaining history slots for the latest posts', () => {
+ const alice=fixture(a), bob=fixture(b), holder=fixture(c);
+ const directory=snapshot({id:a,...alice},{id:b,...bob},{id:c,...holder});
+ for(const member of [alice,bob,holder])assert(member.h.snapshot(directory));
+
+ const question=entry(a), questionWire=alice.h.create(question);
+ const sameId=entry(b);
+ sameId.id=question.id;
+ const unrelated=bob.h.create(sameId);
+ const answer=entry(b,{kind:'text',author:a,id:question.id});
+ const answerWire=bob.h.create(answer), selected=`text:${b}:${answer.id}`;
+ for(const raw of [questionWire,unrelated,answerWire])assert(holder.h.remember(raw));
+ holder.h.pin(selected);
+
+ const later=[];
+ for(let i=0;i<45;i++){
+  const message=entry(a);
+  message.text=`Later post ${i}`;
+  const raw=alice.h.create(message);
+  assert(holder.h.remember(raw));
+  later.push(raw);
+ }
+ assert.equal(holder.h.retained().length,40);
+ assert.deepEqual(holder.h.pins(),[selected]);
+ assert(holder.h.has(`text:${a}:${question.id}`));
+ holder.h.receive(b,JSON.stringify({type:'member-history-request/1',selected}));
+ const offered=holder.wires.map(([,raw])=>raw);
+ assert.deepEqual(offered,[questionWire,answerWire,...later.slice(-7)]);
+});
+
+test('a reply author who has disabled forwarding serves their selected reply alone', () => {
+ const alice=fixture(a), bob=fixture(b);
+ const directory=snapshot({id:a,...alice},{id:b,...bob});
+ for(const member of [alice,bob])assert(member.h.snapshot(directory));
+ const question=entry(a), answer=entry(b,{kind:'text',author:a,id:question.id});
+ assert(bob.h.remember(alice.h.create(question)));
+ const answerWire=bob.h.create(answer);
+ assert(bob.h.remember(answerWire));
+ bob.relay(false);
+ bob.h.receive(a,JSON.stringify({type:'member-history-request/1',selected:`text:${b}:${answer.id}`}));
+ assert.deepEqual(bob.wires.map(([,raw])=>raw),[answerWire]);
+});

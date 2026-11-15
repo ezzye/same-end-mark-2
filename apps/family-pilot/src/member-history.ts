@@ -2,6 +2,7 @@ import {ed25519} from '@noble/curves/ed25519.js';
 import canonicalize from 'canonicalize';
 import {b64,unb64,verifySourceSignature} from './authority';
 import {validParent, type FeedEntry, type ParentRef} from './room-feed';
+import {memberTextParent} from './member-text-parent';
 
 // Membership bindings arrive only over this room's authenticated coordinator
 // connection. Envelopes cannot nominate their own verification key.
@@ -22,7 +23,18 @@ export function createMemberHistory(o:{roomId:string;selfId:string;role:'host'|'
   const {signature,...unsigned}=v;return verifySourceSignature(signature,encode(unsigned),binding.key);
  };
  function remember(raw:string,persist=true){let v:any;try{if(new TextEncoder().encode(raw).length>4096)return false;v=JSON.parse(raw)}catch{return false}if(!valid(v))return false;const id=ref(v),old=records.get(id);if(old)return old===raw;records.set(id,raw);trim();if(persist)o.persist(raw);return true}
- function trim(){while(records.size>40){const id=[...records.keys()].find(k=>!pins.has(k));if(!id)break;records.delete(id)}}
+ function trim(){
+  if(records.size<=40)return;
+  const keep=new Set(pins);
+  for(const id of pins){
+   const parent=memberTextParent(records.get(id));
+   if(parent)keep.add(parent);
+  }
+  for(const id of records.keys()){
+   if(!keep.has(id))records.delete(id);
+   if(records.size<=40)break;
+  }
+ }
  function request(peerId:string){const selected=o.selected();if(live()&&peer(peerId))o.send(peerId,JSON.stringify({type:'member-history-request/1',selected:typeof selected==='string'&&selected.startsWith('text:')?selected:null}))}
  return {
   key,
@@ -45,7 +57,25 @@ export function createMemberHistory(o:{roomId:string;selfId:string;role:'host'|'
   retained(){return [...records.values()]},
   receive(sender:string,raw:string){if(typeof raw!=='string'||raw.length>4096||new TextEncoder().encode(raw).length>4096)return false;let m:any;try{m=JSON.parse(raw)}catch{return false}if(m?.type==='member-history-request/1'){
     if(!live()||!peer(sender)||!exact(m,['type','selected'])||!(m.selected===null||typeof m.selected==='string'&&/^text:[A-Za-z0-9_-]{16}:[a-f0-9-]{36}$/.test(m.selected)))return true;
-    const t=now(),rate=rates.get(sender);if(rate&&t-rate.at<1000)return true;rates.set(sender,{at:t,n:1});while(rates.size>8)rates.delete(rates.keys().next().value!);const permitted=(raw:string)=>{try{return JSON.parse(raw).author===o.selfId||o.canRelay()}catch{return false}};const candidate=typeof m.selected==='string'?records.get(m.selected):undefined,selected=candidate&&permitted(candidate)?candidate:undefined;if(selected&&typeof m.selected==='string')this.pin(m.selected);const chosen=[...(selected?[selected]:[]),...[...records.values()].filter(permitted).slice(-8).filter(x=>x!==selected)];for(const wire of chosen)o.send(sender,wire);return true;
+    const t=now(),rate=rates.get(sender);
+    if(rate&&t-rate.at<1000)return true;
+    rates.set(sender,{at:t,n:1});
+    while(rates.size>8)rates.delete(rates.keys().next().value!);
+    const permitted=(raw:string)=>o.canRelay()||JSON.parse(raw).author===o.selfId;
+    const selected=records.get(m.selected);
+    const thread:string[]=[];
+    if(selected&&permitted(selected)){
+     this.pin(m.selected);
+     const parentId=memberTextParent(selected);
+     const parent=parentId&&records.get(parentId);
+     // Send context first so a selected reply can appear in its thread on arrival.
+     if(parent&&parent!==selected&&permitted(parent))thread.push(parent);
+     thread.push(selected);
+    }
+    const recent=[...records.values()].filter(permitted).slice(-8)
+     .filter(raw=>!thread.includes(raw)).slice(-(9-thread.length));
+    for(const wire of [...thread,...recent])o.send(sender,wire);
+    return true;
    }
    if(m?.type==='member-history-ready/1'){if(live()&&peer(sender)&&exact(m,['type'])){const t=now(),k='r:'+sender,prior=rates.get(k);if(!prior||t-prior.at>=1000){rates.set(k,{at:t,n:1});while(rates.size>16)rates.delete(rates.keys().next().value!);request(sender)}}return true}
    if(m?.type==='member-history-pin/1'){if(live()&&peer(sender)&&exact(m,['type','ref'])&&typeof m.ref==='string'&&m.ref.startsWith(`text:${sender}:`))this.pin(m.ref);return true}
