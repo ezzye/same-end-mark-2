@@ -10,7 +10,7 @@ function setup(n=2,policy,hooks={}){
  globalThis.URL={createObjectURL(){const x='blob:'+created.length;created.push(x);return x},revokeObjectURL(x){revoked.push(x)}};
  class Video extends EventTarget {classList={add(){},remove(){}};ended=false;src='';play(){return Promise.resolve()}pause(){}load(){}getAttribute(k){return k==='src'?(this.src||null):null}removeAttribute(){this.src=''}}
  const video=new Video(), cards=Array.from({length:n},(_,i)=>({clipId:'c'+i,totalBytes:1024,expiresAtMs:1000000,manifest:{lengthBytes:100}}));let download=async id=>{calls.push(id);return [Uint8Array.of(1)]};
- const viewer=createClipViewer({...hooks,cards:()=>cards,has:id=>hooks.has?.(id)??local,available:id=>hooks.available?.(id)??peers,download:(id,s,onProgress,localOnly)=>download(id,s,onProgress,localOnly),...(policy?{delivery:()=>policy}:{}),current:()=>true,busy:()=>busy,video,status:s=>statuses.push(s),transfer:t=>transfers.push(t),changed:hooks.changed??(()=>{}),now:()=>clock,monotonic:()=>monotonic??clock});
+ const viewer=createClipViewer({...hooks,cards:()=>cards,has:id=>hooks.has?.(id)??local,available:id=>hooks.available?.(id)??peers,download:(id,s,onProgress,localOnly,options)=>download(id,s,onProgress,localOnly,options),...(policy?{delivery:()=>policy}:{}),current:()=>true,busy:()=>busy,video,status:s=>statuses.push(s),transfer:t=>transfers.push(t),changed:hooks.changed??(()=>{}),now:()=>clock,monotonic:()=>monotonic??clock});
  return {viewer,video,cards,calls,statuses,transfers,created,revoked,set download(v){download=v},set peers(v){peers=v},set busy(v){busy=v},set local(v){local=v},set clock(v){clock=v},set monotonic(v){monotonic=v},close(){viewer.stop();globalThis.URL=oldURL}};
 }
 test('held original settles before a cheaper child obtains a fresh grant',async()=>{
@@ -56,4 +56,119 @@ test('manual Get wakes after room busy clears even when automatic viewing is off
   h.viewer.request('c0','get');await tick();assert.equal(h.viewer.manualGetState('c0'),'queued');assert.deepEqual(h.calls,[]);
   h.busy=false;h.viewer.observe();await tick();assert.deepEqual(h.calls,['c0']);assert.equal(h.viewer.manualGetState('c0'),'preparing');
  }finally{h.close()}
+});
+
+test('Get another video preserves the playing or paused selection through retrieval and replacement',async()=>{
+ const b=deferred(), c=deferred(), positions=[], h=setup(3,undefined,{clickOnly:true,prepareOnly:true,localPlaybackCurrent:()=>true,viewingPosition:(...args)=>positions.push(args)});
+ try{
+  h.download=id=>{h.calls.push(id);return id==='c0'?Promise.resolve([Uint8Array.of(1)]):id==='c1'?b.promise:c.promise};
+  h.viewer.request('c0','play');await tick();await tick();assert.equal(h.viewer.selection.clipId,'c0');
+  const url=h.video.src, positionCalls=positions.length;h.video.currentTime=7;h.video.muted=false;h.video.paused=true;
+  h.viewer.request('c1','get');await tick();assert.equal(h.video.src,url);assert.equal(h.video.currentTime,7);assert.equal(h.video.muted,false);assert.deepEqual(h.revoked,[]);assert.deepEqual(h.calls,['c0','c1']);
+  h.viewer.request('c2','get');await tick();assert.equal(h.video.src,url);assert.deepEqual(h.calls,['c0','c1']);b.resolve([Uint8Array.of(2)]);await tick();await tick();assert.deepEqual(h.calls,['c0','c1','c2']);assert.equal(h.video.src,url);
+  c.resolve([Uint8Array.of(3)]);await tick();await tick();assert.equal(h.video.src,url);assert.deepEqual(h.revoked,[]);assert.equal(h.viewer.selection.clipId,'c0');assert.equal(positions.length,positionCalls);
+ }finally{h.close()}
+});
+
+test('Get waits behind a pending deliberate Play without cancelling it',async()=>{
+ const a=deferred(), b=deferred(), h=setup(2,undefined,{clickOnly:true,prepareOnly:true,localPlaybackCurrent:()=>true});
+ try{
+  h.busy=true;h.download=id=>{h.calls.push(id);return id==='c0'?a.promise:b.promise};
+  h.viewer.request('c0','play');h.viewer.request('c1','get');h.busy=false;h.viewer.observe();await tick();assert.deepEqual(h.calls,['c0']);
+  a.resolve([Uint8Array.of(1)]);await tick();await tick();assert.equal(h.viewer.selection.clipId,'c0');assert.deepEqual(h.calls,['c0','c1']);const url=h.video.src;
+  b.resolve([Uint8Array.of(2)]);await tick();assert.equal(h.video.src,url);assert.equal(h.viewer.selection.clipId,'c0');
+ }finally{h.close()}
+});
+
+test('progressive Get cannot mount over a selected video',async()=>{
+ const oldMediaSource=globalThis.MediaSource, b=deferred();let fragment;
+ globalThis.MediaSource=class extends EventTarget {static isTypeSupported(){return true}};
+ const h=setup(2,undefined,{clickOnly:true,prepareOnly:true,localPlaybackCurrent:()=>true,progressive:()=>true});
+ try{
+  h.download=(id,_signal,_progress,_local,options)=>{h.calls.push(id);if(id==='c0')return Promise.resolve([Uint8Array.of(1)]);fragment=options.onVerifiedFragment;return b.promise};
+  h.viewer.request('c0','play');await tick();await tick();const url=h.video.src;
+  h.viewer.request('c1','get');await tick();fragment(Uint8Array.of(2),0,{mime:'video/mp4'});assert.equal(h.video.src,url);assert.deepEqual(h.revoked,[]);
+  b.resolve([Uint8Array.of(2)]);await tick();assert.equal(h.video.src,url);assert.equal(h.viewer.selection.clipId,'c0');
+ }finally{h.close();globalThis.MediaSource=oldMediaSource}
+});
+
+test('explicit Play switches away from an existing player during a queued Get',async()=>{
+ const b=deferred(), h=setup(2,undefined,{clickOnly:true,prepareOnly:true,localPlaybackCurrent:()=>true});
+ try{
+  h.download=id=>{h.calls.push(id);return id==='c0'?Promise.resolve([Uint8Array.of(1)]):b.promise};
+  h.viewer.request('c0','play');await tick();await tick();const url=h.video.src;
+  h.viewer.request('c1','get');await tick();h.viewer.request('c1','play');assert.equal(h.video.src,'');assert.deepEqual(h.revoked,[url]);
+  b.resolve([Uint8Array.of(2)]);await tick();await tick();assert.equal(h.viewer.selection.clipId,'c1');assert.notEqual(h.video.src,url);
+ }finally{h.close()}
+});
+
+test('reentrant Get during admission retains the later request and current player',async()=>{
+ const b=deferred(), c=deferred();let viewer, reentered=false;
+ const h=setup(3,undefined,{clickOnly:true,prepareOnly:true,localPlaybackCurrent:()=>true,retainResumeFor:id=>{if(id==='c1'&&!reentered){reentered=true;viewer.request('c2','get')}}});viewer=h.viewer;
+ try{
+  h.download=id=>{h.calls.push(id);return id==='c0'?Promise.resolve([Uint8Array.of(1)]):id==='c1'?b.promise:c.promise};
+  viewer.request('c0','play');await tick();await tick();const url=h.video.src;
+  viewer.request('c1','get');await tick();assert.equal(viewer.manualGetState('c2'),'queued');assert.deepEqual(h.calls,['c0','c1']);
+  b.resolve([Uint8Array.of(2)]);await tick();await tick();assert.deepEqual(h.calls,['c0','c1','c2']);c.resolve([Uint8Array.of(3)]);await tick();assert.equal(h.video.src,url);assert.equal(viewer.selection.clipId,'c0');
+ }finally{h.close()}
+});
+
+test('Get preempts unrelated automatic preparation when no player needs protection',async()=>{
+ const automatic=deferred(), manual=deferred(), h=setup(2,undefined,{clickOnly:true,prepareOnly:true});let signal;
+ try{
+  h.download=(id,s)=>{h.calls.push(id);if(id==='c1'){signal=s;return automatic.promise}return manual.promise};
+  h.viewer.start('highlights');await tick();assert.deepEqual(h.calls,['c1']);
+  h.viewer.request('c0','get');assert.equal(signal.aborted,true);automatic.reject(Error('cancelled'));await tick();await tick();assert.deepEqual(h.calls,['c1','c0']);manual.resolve([Uint8Array.of(1)]);await tick();
+ }finally{h.close()}
+});
+
+test('Get preempts automatic preparation without invalidating a separate player',async()=>{
+ const automatic=deferred(), manual=deferred();let allowAuto=false, signal;
+ const h=setup(3,undefined,{clickOnly:true,prepareOnly:true,localPlaybackCurrent:()=>true,has:id=>id==='c0',available:id=>id==='c2'?(allowAuto?1:0):0});
+ try{
+  h.download=(id,s)=>{h.calls.push(id);if(id==='c0')return Promise.resolve([Uint8Array.of(1)]);if(id==='c2'){signal=s;return automatic.promise}return manual.promise};
+  h.viewer.start('highlights');h.viewer.request('c0','play');await tick();await tick();const url=h.video.src;
+  allowAuto=true;h.viewer.observe();await tick();assert.deepEqual(h.calls,['c0','c2']);
+  h.viewer.request('c1','get');assert.equal(signal.aborted,true);assert.equal(h.video.src,url);automatic.reject(Error('cancelled'));await tick();await tick();assert.deepEqual(h.calls,['c0','c2','c1']);
+  manual.resolve([Uint8Array.of(1)]);await tick();assert.equal(h.video.src,url);assert.equal(h.viewer.selection.clipId,'c0');
+ }finally{h.close()}
+});
+
+test('cancelling another Get preserves paused playback and suppresses its late completion',async()=>{
+ const b=deferred(), h=setup(2,undefined,{clickOnly:true,prepareOnly:true,localPlaybackCurrent:()=>true});let signal;
+ try{
+  h.download=(id,s)=>{h.calls.push(id);if(id==='c0')return Promise.resolve([Uint8Array.of(1)]);signal=s;return b.promise};
+  h.viewer.request('c0','play');await tick();await tick();const url=h.video.src;h.video.currentTime=4;h.video.muted=false;h.video.paused=true;
+  h.viewer.request('c1','get');await tick();assert.equal(h.viewer.cancelGet(),true);assert.equal(signal.aborted,true);assert.equal(h.video.src,url);assert.equal(h.video.currentTime,4);assert.equal(h.video.muted,false);
+  b.resolve([Uint8Array.of(2)]);await tick();assert.equal(h.video.src,url);assert.equal(h.viewer.selection.clipId,'c0');assert.equal(h.viewer.cancelGet(),false);
+  h.viewer.stop();assert.equal(h.video.src,'');assert.deepEqual(h.revoked,[url]);
+ }finally{h.close()}
+});
+
+test('cancelling queued Get leaves pending deliberate Play intact',async()=>{
+ const a=deferred(), h=setup(2,undefined,{clickOnly:true,prepareOnly:true,localPlaybackCurrent:()=>true});
+ try{h.busy=true;h.download=id=>{h.calls.push(id);return a.promise};h.viewer.request('c0','play');h.viewer.request('c1','get');assert.equal(h.viewer.cancelGet(),true);h.busy=false;h.viewer.observe();await tick();assert.deepEqual(h.calls,['c0']);a.resolve([Uint8Array.of(1)]);await tick();assert.equal(h.viewer.selection.clipId,'c0')}finally{h.close()}
+});
+
+test('cancelled Get is not immediately rediscovered automatically and can be retried manually',async()=>{
+ const first=deferred(), retry=deferred();let signal, enabled=false;
+ const h=setup(2,undefined,{clickOnly:true,prepareOnly:true,localPlaybackCurrent:()=>true,has:id=>id==='c0',available:id=>id==='c1'&&enabled?1:0});
+ try{
+  h.download=(id,s)=>{h.calls.push(id);if(id==='c0')return Promise.resolve([Uint8Array.of(1)]);signal=s;return h.calls.filter(x=>x==='c1').length===1?first.promise:retry.promise};
+  h.viewer.start('highlights');h.viewer.request('c0','play');await tick();await tick();enabled=true;
+  h.viewer.request('c1','get');await tick();assert.equal(h.viewer.cancelGet(),true);assert(signal.aborted);first.reject(Error('cancelled'));await tick();await tick();assert.deepEqual(h.calls,['c0','c1']);
+  h.viewer.request('c1','get');await tick();assert.deepEqual(h.calls,['c0','c1','c1']);retry.resolve([Uint8Array.of(2)]);await tick();
+ }finally{h.close()}
+});
+
+test('Get waits for an in-flight progressively mounted Play and preserves it',async()=>{
+ const oldMediaSource=globalThis.MediaSource,a=deferred(),b=deferred();let fragmentA, signalA;
+ globalThis.MediaSource=class extends EventTarget {static isTypeSupported(){return true}};
+ const h=setup(2,undefined,{clickOnly:true,prepareOnly:true,localPlaybackCurrent:()=>true,progressive:()=>true});
+ try{
+  h.download=(id,s,_progress,_local,options)=>{h.calls.push(id);if(id==='c0'){signalA=s;fragmentA=options.onVerifiedFragment;return a.promise}return b.promise};
+  h.viewer.request('c0','play');await tick();fragmentA(Uint8Array.of(1),0,{mime:'video/mp4'});const url=h.video.src;assert(url);
+  h.video.currentTime=5;h.video.muted=false;h.viewer.request('c1','get');await tick();assert.equal(signalA.aborted,false);assert.deepEqual(h.calls,['c0']);assert.equal(h.video.src,url);
+  a.resolve([Uint8Array.of(1)]);await tick();await tick();assert.deepEqual(h.calls,['c0','c1']);b.resolve([Uint8Array.of(2)]);await tick();assert.equal(h.video.src,url);assert.equal(h.video.currentTime,5);assert.equal(h.video.muted,false);assert.equal(h.viewer.selection.clipId,'c0');
+ }finally{h.close();globalThis.MediaSource=oldMediaSource}
 });
