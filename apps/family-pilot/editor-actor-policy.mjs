@@ -81,29 +81,3 @@ export function actorFallback(transcripts, freshEntries) {
   }
   return undefined;
 }
-
-/** Caption tripwire: a clip caption may not take anything from the background
- * sent with the request. `sources` are the clip's own sampled excerpts; `context`
- * is every background string (notebook names, programme line, sharer's note).
- * Refused: any background word of three letters or more, other than a common
- * function word, that the sources never use; and any capitalised word that is not
- * opening a sentence and that the sources never use. This is lexical. It does not
- * check that a name the clip does use is tied to the right action;
- * hasUnsupportedActorClaim covers a narrow part of that. */
-const FUNCTION_WORDS = new Set('the and for from with into onto that this are was were has have had his her its their our your you not but out off over under after before then than them they who what when where why how all any one two too very just now here there will can may it\'s'.split(' '));
-export function hasNameFromOutsideClip(text, sources, context = []) {
-  if (typeof text !== 'string' || !text.trim()) return false;
-  const words = value => String(value).match(/[\p{L}\p{M}][\p{L}\p{M}'’-]*/gu) ?? [];
-  const bare = word => word.replace(/['’]s$/u, '');
-  const heard = new Set(sources.flatMap(source => words(source)).map(word => bare(word).toLowerCase()));
-  const outside = new Set(context.flatMap(value => words(value)).map(word => bare(word).toLowerCase()).filter(word => word.length >= 3 && !FUNCTION_WORDS.has(word) && !heard.has(word)));
-  for (const sentence of text.split(/(?<=[.!?])\s+/u)) {
-    const tokens = words(sentence);
-    for (let i = 0; i < tokens.length; i++) {
-      const word = bare(tokens[i]), lower = word.toLowerCase();
-      if (outside.has(lower)) return true;
-      if (i > 0 && /^\p{Lu}/u.test(word) && word.length >= 2 && !heard.has(lower)) return true;
-    }
-  }
-  return false;
-}

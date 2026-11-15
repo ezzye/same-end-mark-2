@@ -6,7 +6,6 @@ import canonicalize from 'canonicalize';
 import {createDeepseekCommentary} from '../deepseek-commentary.mjs';
 import {editorCaptionPrompt} from '../editor-prompts.mjs';
 import {CLIP_CAPTION_PROMPT} from '../commentary-prompts.mjs';
-import {hasNameFromOutsideClip} from '../editor-actor-policy.mjs';
 const {build}=createRequire(process.cwd()+'/package.json')('esbuild');
 const server=await build({entryPoints:['infra/commentary-handler.mjs'],bundle:true,platform:'node',format:'esm',write:false});
 const {makeCommentaryHandler}=await import('data:text/javascript;base64,'+Buffer.from(server.outputFiles[0].contents).toString('base64'));
@@ -27,26 +26,40 @@ test('the notebook may spell a name; the clip must establish who acted',async()=
  await assert.rejects(caption(anonymous,'A shot from distance by Rossi finds the net.'),{code:'COMMENTARY_POLICY'},'a name from nowhere');
  await assert.rejects(caption(anonymous,"Okoro's shot from distance finds the net."),{code:'COMMENTARY_POLICY'},'a possessive');
  assert.equal((await caption(anonymous,'A shot from distance finds the net.')).text,'A shot from distance finds the net.');
- assert.equal((await caption(anonymous,'From distance, a shot finds the net.')).text,'From distance, a shot finds the net.','an ordinary word may open the sentence');
+ await assert.rejects(caption(anonymous,'From distance, a shot finds the net.'),{code:'COMMENTARY_POLICY'},'the viewer requires intact wording for a scoring claim');
  const named='Okoro again, from distance. It is in! Okoro scores, and Halden have the lead.';
- assert.equal((await caption(named,'Okoro scores from distance and Halden have the lead.')).text,'Okoro scores from distance and Halden have the lead.','names the clip itself uses are allowed');
+ assert.equal((await caption(named,named)).text,named,'the named account is grounded in the whole sample');
+ await assert.rejects(caption(named,'Okoro scores from distance and Halden have the lead.'),{code:'COMMENTARY_POLICY'},'do not attach a location to a separate scoring clause');
  await assert.rejects(caption(anonymous,'A shot from distance finds the net in the cup tie.'),{code:'COMMENTARY_POLICY'},'the occasion came from the note, not the clip');
  await assert.rejects(caption(anonymous,'A midfielder finds the net from distance.'),{code:'COMMENTARY_POLICY'},'a role from a notebook note');
  await assert.rejects(caption(named,'Vance scores from distance and Halden have the lead.'),{code:'COMMENTARY_POLICY'},'another known name the clip does not use');
  await assert.rejects(caption('Okoro watches. A shot from distance is saved.','Okoro saves a shot from distance.'),{code:'COMMENTARY_POLICY'},'a name in the clip is not thereby the actor');
 });
 
-test('the lexical check itself',()=>{
- const clip=['A shot from distance finds the net.'];
- assert.equal(hasNameFromOutsideClip('A shot from distance finds the net.',clip,['Okoro']),false);
- assert.equal(hasNameFromOutsideClip('okoro shoots.',clip,['Okoro']),true,'case does not hide a known name');
- assert.equal(hasNameFromOutsideClip('The Net is found from distance.',clip,[]),false,'a capitalised word the clip uses');
- assert.equal(hasNameFromOutsideClip('What a finish. Distance is no problem.',clip,[]),false,'sentence openers are not treated as names');
- assert.equal(hasNameFromOutsideClip('A shot finds the net at Wembley.',clip,[]),true);
- assert.equal(hasNameFromOutsideClip('',clip,['Okoro']),false);assert.equal(hasNameFromOutsideClip(undefined,clip,['Okoro']),false);
- assert.equal(hasNameFromOutsideClip('A shot from distance finds the net in the cup tie.',clip,['Cup tie at Harbour Road']),true,'a fact from the programme line is not in the clip either');
- assert.equal(hasNameFromOutsideClip('A shot from distance finds the net.',clip,['A shot from the Halden end']),false,'background words the clip also uses, and function words, are fine');
- assert.equal(hasNameFromOutsideClip('Halden lead.',clip,['Halden host Marsh Town.']),true,'a background word opening the sentence');
+test('keep the actor and recipient in their cited utterance, including qualifications',async()=>{
+ for(const [source,proposed] of [
+  ['Okoro sends the ball to Vance.','Vance sends the ball to Okoro.'],
+  ['Okoro watches as Vance heads the ball.','Okoro heads the ball.'],
+  ['A shot from distance finds the net.','Rossi finds the net.'],
+  ['Oh Koro passes the ball.','Okoro passes the ball.'],
+  ['Does Halden pass to Vance?','Halden passes to Vance.'],
+  ['It looks as if the goalkeeper makes a save.','The goalkeeper saves.'],
+  ['Okoro leaves the ball to Vance.','Okoro leaves the ball.'],
+ ]) await assert.rejects(caption(source,proposed),{code:'COMMENTARY_POLICY'},source);
+ assert.equal((await caption('Well, Okoro plays a pass to Vance.','Okoro passes to Vance.')).text,'Okoro passes to Vance.');
+ assert.equal((await caption('Well, it looks as if Vance plays a pass to Okoro.','It looks as if Vance passes to Okoro.')).text,'It looks as if Vance passes to Okoro.');
+});
+
+test('a claim supported only by an uncited sample is refused',async()=>{
+ const source=sample('Okoro scores from distance.').concat([{id:'c2',revision:0,text:'The crowd celebrates.',sampleStartMs:5000,sampleEndMs:10000}]);
+ const generate=createDeepseekCommentary({apiKey:'k',fetchImpl:async()=>reply({text:source[0].text,evidence:[{ref:'2',quote:source[1].text}]})});
+ await assert.rejects(generate({purpose:'clip-caption',context,transcripts:source}),{code:'COMMENTARY_POLICY'});
+});
+
+test('an Editor caption cites its chosen excerpt without attaching unrelated speech',async()=>{
+ const source=sample('A whistle blows.').concat([{id:'c2',revision:0,text:'People take their seats.',sampleStartMs:5000,sampleEndMs:10000}]);
+ const generate=createDeepseekCommentary({apiKey:'k',fetchImpl:async()=>reply({text:source[0].text,evidence:source.map((s,i)=>({ref:String(i+1),quote:s.text}))})});
+ await assert.rejects(generate({purpose:'clip-caption',context,transcripts:source}),{code:'COMMENTARY_POLICY'});
 });
 
 test('with context the request uses the Editor caption prompt and sends names only; without it nothing changes',async()=>{

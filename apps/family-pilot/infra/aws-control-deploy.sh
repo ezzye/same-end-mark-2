@@ -11,7 +11,7 @@ work="$(mktemp -d "${TMPDIR:-/tmp}/semk2-package.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 npm run build >/dev/null
 ./node_modules/.bin/esbuild infra/aws-control.mjs --bundle --platform=node --format=esm --target=node22 --external:@aws-sdk/client-dynamodb --external:@aws-sdk/client-apigatewaymanagementapi --banner:js="import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" --outfile="$work/aws-control.mjs" >/dev/null
-./node_modules/.bin/esbuild infra/ai-commentary.mjs --bundle --platform=node --format=esm --target=node22 --external:@aws-sdk/* --banner:js="import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" --outfile="$work/ai-commentary.mjs" >/dev/null
+./node_modules/.bin/esbuild infra/ai-commentary.mjs --bundle --platform=node --format=esm --target=node22 --external:@aws-sdk/* --banner:js="import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" --metafile="$work/commentary-meta.json" --outfile="$work/ai-commentary.mjs" >/dev/null
 cp index.html "$work/index.html"
 cp dist/app.js "$work/app.js"
 # Every model part stays below the bounded Function URL response size. The
@@ -36,7 +36,28 @@ for(const [path,asset] of Object.entries(ASR_HTTP_ASSETS)){
  await writeFile(output+path,bytes);
 }
 JS
+# Guard the real deployment bundle: these modules and their relative dependencies
+# must be included in the bundle, not resolved from the developer's checkout.
+node --input-type=module - "$work/commentary-meta.json" <<'JS'
+import {readFile} from 'node:fs/promises';
+const meta=JSON.parse(await readFile(process.argv[2],'utf8'));
+for(const required of ['clip-caption-evidence.mjs','editor-caption-policy.mjs']){
+ if(!Object.hasOwn(meta.inputs,required))throw Error(`Missing commentary bundle input: ${required}`);
+}
+for(const [file,entry] of Object.entries(meta.outputs))for(const dependency of entry.imports||[]){
+ if(dependency.external && (dependency.path.startsWith('.')||dependency.path.startsWith('/')))throw Error(`External local dependency in ${file}: ${dependency.path}`);
+}
+JS
 (cd "$work" && zip -qr control.zip aws-control.mjs ai-commentary.mjs index.html app.js favicon.ico asr fonts photos rendition)
+# Load the actual ZIP member in a fresh directory outside the checkout. No
+# provider call or network access is made by this import-only smoke check.
+mkdir "$work/extracted-smoke"
+unzip -q "$work/control.zip" ai-commentary.mjs -d "$work/extracted-smoke"
+node --input-type=module - "$work/extracted-smoke/ai-commentary.mjs" <<'JS'
+import {pathToFileURL} from 'node:url';
+const gateway=await import(pathToFileURL(process.argv[2]).href);
+if(typeof gateway.handler!=='function')throw Error('Packaged gateway handler is not exported');
+JS
 if [[ "$mode" == "--prepare" ]]; then
   out="${2:-$PWD/infra/aws-control-package.zip}"
   cp "$work/control.zip" "$out"

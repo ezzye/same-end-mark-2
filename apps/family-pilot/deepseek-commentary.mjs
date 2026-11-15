@@ -1,10 +1,12 @@
+import {supportsClipCaption} from './clip-caption-evidence.mjs';
+import {groundedEditorCaption} from './editor-caption-policy.mjs';
 import {validateFreshRefs} from './fresh-refs.mjs';
 import {COMMENTARY_PROMPT, CLIP_CAPTION_PROMPT} from './commentary-prompts.mjs';
 import {containsNumericalScore} from './numerical-score-policy.mjs';
 import {EVENT_SELECTION_PROMPT} from './event-selection-prompt.mjs';
 import {validateEventSelectionResult} from './event-selection-contract.mjs';
 import {editorPrompt, editorCaptionPrompt} from './editor-prompts.mjs';
-import {hasUnsupportedActorClaim,hasUnnamedDelivery,actorFallback,hasNameFromOutsideClip} from './editor-actor-policy.mjs';
+import {hasUnsupportedActorClaim,hasUnnamedDelivery,actorFallback} from './editor-actor-policy.mjs';
 import {EDITOR_MODEL_KINDS, EDITOR_LIMITS, validateEditorContext, validateEditorFields, validateEditorNotes} from './editor-contract.mjs';
 import {EDITOR_DEFAULT_PROFILE, editorGlossary, glossaryMatches, glossaryQuote} from './editor-glossary.mjs';
 const ENDPOINT = 'https://api.deepseek.com/chat/completions';
@@ -225,13 +227,14 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
       // Do not silently strip a clause or retry an editorial policy decision.
       // The score policy is a football rule; other profiles keep their numbers.
       if (((purpose !== 'editor' && !deskCaption) || profile === 'football') && (containsNumericalScore(resultText) || (editorial && containsNumericalScore(editorial.headline)))) throw fail('COMMENTARY_POLICY');
-      // An Editor-voice caption may use context to spell a name, never to supply one: the clip's own
-      // sampled words must contain every name in the caption and tie a named actor to the action.
-      // A refused caption is declined whole and the clip keeps its original caption.
       if (deskCaption && resultText) {
-        const clipWords = transcripts.map(segment => segment.text);
-        const background = [...(editorContext.notebook?.people ?? []).flatMap(person => [person.name, person.note ?? '']), editorContext.notebook?.programme ?? '', editorContext.brief];
-        if (hasNameFromOutsideClip(resultText, clipWords, background) || hasUnsupportedActorClaim('', resultText, clipWords)) throw fail('COMMENTARY_POLICY');
+        const cited = evidence.map(ref => ({
+          quote: ref.quote,
+          transcript: transcripts.find(sample => sample.id === ref.id && sample.revision === ref.revision),
+        }));
+        if (!supportsClipCaption(resultText, cited) || !groundedEditorCaption(resultText, cited, profile)) {
+          throw fail('COMMENTARY_POLICY');
+        }
       }
       const usage = usageOf();
       let result = { text: resultText, evidence, model: 'deepseek-flash', usage };
