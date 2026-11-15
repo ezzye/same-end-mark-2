@@ -41,6 +41,7 @@ try{
  log.landed=landed;assert.equal(landed.body,first);assert.equal(landed.inView,true,'the selected post is on screen');assert.equal(landed.marked,1);assert.equal(landed.share,0,'a member is not offered Share on the sharer\'s AI post');
  log.checks.newcomerTakenToSelectedPost=true;await hasPost(fresh,second);log.checks.restOfRoomAvailable=true;
  assert.equal(await fresh.evaluate(()=>document.querySelector('#shared-post-fallback').hidden),true);
+ assert.deepEqual(await fresh.evaluate(()=>{const box=document.getElementById('stream-video-key-only');return {box:box?.type,checked:box?.checked,bytes:document.getElementById('video-bytes-state')?.textContent}}),{box:'checkbox',checked:false,bytes:''});log.checks.saveDataOffByDefault=true;
  await step('a link to a post that is no longer there still opens the room');
  const missing=new URL(link),mp=new URLSearchParams(missing.hash.slice(1));mp.set('post',`ai:${'Z'.repeat(43)}:${reference.split(':')[2]}`);missing.hash=mp.toString();
  const lateContext=await fox.newContext(),late=await lateContext.newPage();await late.goto(missing.href);await ready(late);await hasPost(late,first);await hasPost(late,second);
