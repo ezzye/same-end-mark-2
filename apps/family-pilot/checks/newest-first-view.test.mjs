@@ -239,7 +239,7 @@ test('social clip retains routine status in details while keeping known context 
  const f=fixture(),state={local:true,available:1,busy:false},manual={...clip,value:{...clip.value,caption:'A supporter describes this moment.'}};
  const api=createTimelineView(f.timeline,new f.Element(),f.latest,()=>state,()=>{});api.setSocialFeed(true);api.setProgrammeTime(()=>'Programme position unknown');api.render([manual]);
  const row=f.timeline.firstElementChild,header=row.children[0],body=row.children[1],details=body.children.find(node=>node.tag==='details'),chipRow=details.children.find(node=>node.className==='arrival-chips'),programme=details.children.find(node=>node.className==='programme-time');
- assert(chipRow);assert.equal(chipRow.children.length,4);assert(chipRow.children.every(node=>!node.hidden));assert.equal(programme.textContent,'Programme position unknown');
+ assert(chipRow);assert.equal(chipRow.children.length,4);assert(chipRow.children.every(node=>!node.hidden));assert.equal(programme.textContent,'Time behind the latest shared sound is unknown.');
  assert(details.children.some(node=>node.textContent.includes('Shared ')&&node.textContent.includes('Original arrival unknown')));assert(details.children.some(node=>node.textContent.includes('Copy on this device')));
  assert.equal(header.children.find(node=>node.className==='card-time').textContent,'');assert.equal(body.children[0].textContent,manual.value.caption);assert.equal(body.children[1],api.mediaTarget({clipId:'one'}));
  api.setProgrammeTime(()=>'Clip ends ≈ 2m behind latest received sound');api.render([manual]);assert.equal(f.timeline.firstElementChild,row);assert.equal(programme.parentElement,header);assert.match(programme.textContent,/2m behind/);

@@ -227,7 +227,13 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const label=clipId?programmeLabel('clip',clipId):undefined;
     let element=programmeLabels.get(item.key);
     if(!element&&label){element=document.createElement('p');element.className='programme-time';row.element.children[0].append(element);programmeLabels.set(item.key,element)}
-    if(element){const parent=socialFeed&&row.type==='clip'&&label==='Programme position unknown'?row.details:row.element.children[0];if(element.parentElement!==parent)parent.append(element);element.hidden=!label;setText(element,label||'')}
+    if(element){
+      const unknownSoundDistance=socialFeed&&row.type==='clip'&&label==='Programme position unknown';
+      const parent=unknownSoundDistance?row.details:row.element.children[0];
+      if(element.parentElement!==parent)parent.append(element);
+      element.hidden=!label;
+      setText(element,unknownSoundDistance?'Time behind the latest shared sound is unknown.':label||'');
+    }
   }
   const viewport=container.ownerDocument?.defaultView;
   const panel=container.closest?.('#session-panel');
