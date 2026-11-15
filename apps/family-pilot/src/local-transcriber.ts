@@ -13,11 +13,20 @@ type Options = {
   onState?: (state: string) => void; onError?: (error: Error) => void;
 };
 const RATE = 16000;
+const MODEL_DOWNLOAD_MS = 10 * 60_000;
+const SHARD_BODY_MS = 120_000;
+const SHARD_IDLE_MS = 30_000;
 let prepared: Uint8Array | undefined, preparing = false;
 // CacheStorage writes cannot be cancelled. Retain the slot until the actual
 // operation settles, even if the requesting source times out or is cancelled.
 let pendingCacheWrite: Promise<void> | undefined;
 const aborted = () => new DOMException('Transcription cancelled.', 'AbortError');
+const timedOut = () => Error('Local transcription preparation timed out.');
+function timeLeft(deadline: number): number {
+  const remaining = deadline - performance.now();
+  if (remaining <= 0) throw timedOut();
+  return Math.ceil(remaining);
+}
 const assertActive = (signal?: AbortSignal) => { if (signal?.aborted) throw aborted(); };
 const sha256 = async (bytes: Uint8Array) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes.buffer as ArrayBuffer))].map(n => n.toString(16).padStart(2, '0')).join('');
 export const localTranscriberPrepared = () => !!prepared;
@@ -31,29 +40,42 @@ async function bounded<T>(promise: Promise<T>, timeout: number, signal?: AbortSi
     assertActive(signal);
     return await Promise.race([promise, new Promise<T>((_, no) => {
       reject = no;
-      timer = setTimeout(() => no(Error('Local transcription preparation timed out.')), timeout);
+      timer = setTimeout(() => no(timedOut()), timeout);
       signal?.addEventListener('abort', cancel, {once: true});
     })]);
   } finally { if (timer) clearTimeout(timer); signal?.removeEventListener('abort', cancel); }
 }
-async function readExact(response: Response, bytes: number, progress: ((received: number) => void) | undefined, signal: AbortSignal, timeout: number): Promise<Uint8Array> {
+async function digestMatches(bytes: Uint8Array, expected: string, deadline: number, signal: AbortSignal): Promise<boolean> {
+  assertActive(signal);
+  const remaining = timeLeft(deadline);
+  const digest = await bounded(sha256(bytes), remaining, signal);
+  timeLeft(deadline);
+  return digest === expected;
+}
+async function readExact(response: Response, bytes: number, progress: ((received: number) => void) | undefined, signal: AbortSignal, deadline: number, idleMs?: number): Promise<Uint8Array> {
   if (!response.ok || !response.body) throw Error('The local transcription model is unavailable.');
   const reader = response.body.getReader();
-  let output: Uint8Array | undefined = new Uint8Array(bytes), received = 0, closed = false;
+  const output = new Uint8Array(bytes);
+  let received = 0;
+  let nextDeadline = idleMs === undefined ? deadline : Math.min(deadline, performance.now() + idleMs);
   try {
-    return await bounded((async () => {
-      while (true) {
-        const next = await reader.read();
-        if (closed || !output) throw aborted();
-        if (next.done) break;
-        if (received + next.value.byteLength > bytes) throw Error('Model download exceeded its size limit.');
-        output.set(next.value, received); received += next.value.byteLength; progress?.(received);
-      }
-      if (received !== bytes) throw Error('Model download was incomplete.');
-      return output;
-    })(), timeout, signal);
+    while (true) {
+      assertActive(signal);
+      const waitMs = timeLeft(nextDeadline);
+      const next = await bounded(reader.read(), waitMs, signal);
+      // A suspended tab can resume a read before its timeout callback runs.
+      timeLeft(nextDeadline);
+      if (next.done) break;
+      if (!next.value.byteLength) continue;
+      if (received + next.value.byteLength > bytes) throw Error('Model download exceeded its size limit.');
+      output.set(next.value, received);
+      received += next.value.byteLength;
+      if (idleMs !== undefined) nextDeadline = Math.min(deadline, performance.now() + idleMs);
+      progress?.(received);
+    }
+    if (received !== bytes) throw Error('Model download was incomplete.');
+    return output;
   } finally {
-    closed = true; output = undefined;
     // Cancellation of a broken cache reader must not hold up the caller.
     void reader.cancel().catch(() => {});
   }
@@ -78,8 +100,9 @@ export async function prepareLocalTranscriber(options: PrepareOptions = {}): Pro
         cache = await bounded(caches.open('same-end-local-asr-v1'), 3000, controller.signal);
         const saved = await bounded(cache.match(key), 3000, controller.signal);
         if (saved) {
-          const bytes = await readExact(saved, ASR_MODEL.bytes, undefined, controller.signal, 5000);
-          if (await sha256(bytes) === ASR_MODEL.sha256) {
+          const cacheDeadline = performance.now() + 5000;
+          const bytes = await readExact(saved, ASR_MODEL.bytes, undefined, controller.signal, cacheDeadline);
+          if (await digestMatches(bytes, ASR_MODEL.sha256, cacheDeadline, controller.signal)) {
             assertActive(controller.signal); prepared = bytes; progress(bytes.byteLength);
             return {modelBytes: bytes.byteLength, fromCache: true};
           }
@@ -88,15 +111,18 @@ export async function prepareLocalTranscriber(options: PrepareOptions = {}): Pro
       } catch { assertActive(controller.signal); cache = undefined; }
     }
     const bytes = new Uint8Array(ASR_MODEL.bytes);
+    const downloadDeadline = performance.now() + MODEL_DOWNLOAD_MS;
     let loaded = 0;
     for (const part of ASR_MODEL.parts) {
       assertActive(controller.signal);
-      const response = await bounded(fetch(part.path, {signal: controller.signal, redirect: 'error', credentials: 'omit'}), 20000, controller.signal);
-      const chunk = await readExact(response, part.bytes, n => progress(loaded + n), controller.signal, 30000);
-      if (await sha256(chunk) !== part.sha256) throw Error('Model download integrity check failed.');
+      const headerMs = Math.min(20_000, timeLeft(downloadDeadline));
+      const response = await bounded(fetch(part.path, {signal: controller.signal, redirect: 'error', credentials: 'omit'}), headerMs, controller.signal);
+      const bodyDeadline = Math.min(downloadDeadline, performance.now() + SHARD_BODY_MS);
+      const chunk = await readExact(response, part.bytes, n => progress(loaded + n), controller.signal, bodyDeadline, SHARD_IDLE_MS);
+      if (!await digestMatches(chunk, part.sha256, downloadDeadline, controller.signal)) throw Error('Model download integrity check failed.');
       bytes.set(chunk, loaded); loaded += chunk.byteLength;
     }
-    if (await sha256(bytes) !== ASR_MODEL.sha256) throw Error('Local model integrity check failed.');
+    if (!await digestMatches(bytes, ASR_MODEL.sha256, downloadDeadline, controller.signal)) throw Error('Local model integrity check failed.');
     assertActive(controller.signal);
     if (cache && !pendingCacheWrite) {
       try {
