@@ -241,3 +241,5 @@ See the [four-minute two-sharer room and saved-post timing checks](sustained-roo
 [Transfer during a coordinator outage](inflight-tracker-20261115.md) records a bounded native trial in which an existing peer supplied verified pieces while the local coordinator was down.
 
 [Selected audio preparation on mobile](selected-audio-preparation-20261115.md) records a controlled stalled-start comparison for SF-02, including the first trusted tap, cancellation and explicit retry. The native iPhone evidence uses simulators.
+
+[Preparing another video while watching](queued-video-20261115.md) records the simultaneous-viewer, reopen and playback-continuity checks for SF-02, SF-03 and SF-07.
