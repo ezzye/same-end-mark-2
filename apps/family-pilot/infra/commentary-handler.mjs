@@ -12,9 +12,8 @@ const exact=(v,keys)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v
 const key=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{43}$/.test(v);
 const roomKey=id=>typeof id==='string'&&/^([0-9]|[12][0-9]|3[0-4])-[A-Za-z0-9_-]{22}$/.test(id)?'ROOM#'+id.split('-')[0]:undefined;
 const matches=(token,digest)=>typeof digest==='string'&&/^[a-f0-9]{64}$/.test(digest)&&timingSafeEqual(Buffer.from(hash(token),'hex'),Buffer.from(digest,'hex'));
-// The daily ceilings are a tripwire for a runaway loop, not a budget: the provider account is prepaid, which bounds spend.
-// Ordinary use is bounded by the 30-second interval and the per-room and per-source counts.
-export const AI_DAY_CEILING=100000;
+// The daily counters apply across rooms. Each reservation counts, including failed provider calls.
+export const AI_DAY_CEILING=100_000;
 const limits={intervalMs:30000,roomRequests:240,sourceRequestsWithPublishers:80,dayRequests:AI_DAY_CEILING};
 export const COMMENTARY_LIMITS=Object.freeze(limits);
 /** Separate text-only endpoint: room control and programme media never await it. */

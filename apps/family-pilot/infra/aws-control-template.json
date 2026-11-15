@@ -75,7 +75,7 @@
       "Default": 100000,
       "MinValue": 0,
       "MaxValue": 100000,
-      "Description": "Shared daily AI request tripwire for public rooms. Set high so that only a runaway loop reaches it; provider spend is bounded by the prepaid account."
+      "Description": "Maximum AI requests reserved across publicly created rooms per UTC day."
     },
     "AudioDeliveryPolicyJson": {
       "Type": "String",
