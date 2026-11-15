@@ -361,7 +361,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const replay=document.createElement('button');replay.type='button';replay.dataset.action='replay';replay.textContent='Show again to the room';replay.addEventListener('click',()=>{if(!replay.hidden&&replay.getAttribute('aria-disabled')!=='true')replayAction?.(card.clipId)});details.append(replay);
     const sourceNote=document.createElement('p');sourceNote.className='small';sourceNote.dataset.sourceNote='';sourceNote.hidden=true;
     if(clipSourceNote(card))body.append(sourceNote);
-    body.append(description,media,details,audioButton);element.append(body);
+    if(socialFeed)body.append(description,details,audioButton,media);else body.append(description,media,details,audioButton);element.append(body);
     return {type:'clip',sourceNote,details,chipRow,detailTime,audioButton,element,eventEvidence,fragments,media,time,original,sample,chips,label,description,provenance,picture,pictureButton,figure,buttons,replay};
   }
   function replayRow(cue:ClipReplay):ReplayRow{
@@ -506,7 +506,11 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     setText(row.original,`Sharer’s original caption: ${clipSourceNote(card)??card.caption}`);let evidence='';try{evidence=eventEvidence(card.clipId)||''}catch{}setText(row.eventEvidence,evidence);row.eventEvidence.hidden=!evidence;
     setText(row.provenance,`${(card.durationMs/1000).toFixed(1)} seconds · ${(card.totalBytes/1048576).toFixed(1)} MiB · ${local?'Copy on this device':available?`${available} ${available===1?'person reports':'people report'} a copy`:'Copy availability unknown'}`);
     if(socialFeed){
-      const body=row.media.parentElement;if(body&&row.buttons.play.parentElement!==body)body.append(row.buttons.play,row.buttons.get,row.audioButton,row.pictureButton);
+      const body=row.media.parentElement;if(body&&row.buttons.play.parentElement!==body){
+        // A late poster grows below the existing actions, keeping their touch targets stable.
+        body.insertBefore(row.details,row.media);
+        for(const button of [row.buttons.play,row.buttons.get,row.audioButton,row.pictureButton])body.insertBefore(button,row.media);
+      }
       const activeAudio=!!sound?.selected,visual=!!poster?.url&&row.picture.complete&&row.picture.naturalWidth>0;
       const kind=activeAudio?'audio':local?'video':sound?.local?'audio':visual?'image':'text';
       setText(row.time,[context,!local&&available===0?'Waiting for a peer to offer this video.':''].filter(Boolean).join(' · '));
