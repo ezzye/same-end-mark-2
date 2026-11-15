@@ -208,7 +208,8 @@ test('social posts keep readable text before media and preserve member attributi
  api.setSocialFeed(true);api.render([clip,message('a')]);
  const chat=f.timeline.children[0],row=f.timeline.children[1],body=row.children[1];
  assert.equal(chat.dataset.initial,'F');assert.equal(chat.children[1].children[0].textContent,'Fan: ');assert.equal(chat.children[1].children[1].textContent,'Message a');
- assert.equal(body.children[0].textContent,'Shared clip');assert.equal(body.children[1],api.mediaTarget({clipId:'one'}));
+ assert.equal(body.children[0].textContent,'Shared clip');const media=api.mediaTarget({clipId:'one'}), play=body.children.find(node=>node.dataset.action==='play');
+ assert(play && media && body.children.indexOf(play)>0 && body.children.indexOf(media)>body.children.indexOf(play));
  assert.equal(calls.length,0,'rendering must not start playback');
 });
 
@@ -241,7 +242,8 @@ test('social clip retains routine status in details while keeping known context 
  const row=f.timeline.firstElementChild,header=row.children[0],body=row.children[1],details=body.children.find(node=>node.tag==='details'),chipRow=details.children.find(node=>node.className==='arrival-chips'),programme=details.children.find(node=>node.className==='programme-time');
  assert(chipRow);assert.equal(chipRow.children.length,4);assert(chipRow.children.every(node=>!node.hidden));assert.equal(programme.textContent,'Time behind the latest shared sound is unknown.');
  assert(details.children.some(node=>node.textContent.includes('Shared ')&&node.textContent.includes('Original arrival unknown')));assert(details.children.some(node=>node.textContent.includes('Copy on this device')));
- assert.equal(header.children.find(node=>node.className==='card-time').textContent,'');assert.equal(body.children[0].textContent,manual.value.caption);assert.equal(body.children[1],api.mediaTarget({clipId:'one'}));
+ assert.equal(header.children.find(node=>node.className==='card-time').textContent,'');assert.equal(body.children[0].textContent,manual.value.caption);const media=api.mediaTarget({clipId:'one'}), play=body.children.find(node=>node.dataset.action==='play');
+ assert(play && media && body.children.indexOf(play)>0 && body.children.indexOf(media)>body.children.indexOf(play));
  api.setProgrammeTime(()=>'Clip ends ≈ 2m behind latest received sound');api.render([manual]);assert.equal(f.timeline.firstElementChild,row);assert.equal(programme.parentElement,header);assert.match(programme.textContent,/2m behind/);
 });
 
