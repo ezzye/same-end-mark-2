@@ -27,6 +27,7 @@ import {archiveRangeQualification} from './archive-range-qualification';
 import {createTransferDashboard,type TransferSnapshot} from './transfer-dashboard';
 import {createHostSoundIntent,forwardOwnHostAudioHead,hostLiveStartReady,hostMonitorSupported} from './host-sound-intent';
 import {displayCaptureOptions} from './display-capture-options';
+import {collectExpiredClips} from './clip-storage';
 import {createClipStorageDefault,createClipStoragePreference} from './clip-storage-default';
 import {createRoomAudioArchive, type RoomArchiveStatus} from './room-audio-archive';
 import {repairArchiveCursor} from './app-audio-archive-repair';
@@ -405,6 +406,11 @@ function renderRetainedSourceChoice() {
   'The sharer has changed the shared sound. You can keep listening to saved commentary, or choose when to switch.';
  renderUsableProgrammeOrientation();
 }
+function cleanUpExpiredClips() {
+ // Storage can be unavailable or blocked by another tab. A later wake or save retries.
+ void collectExpiredClips().catch(() => {});
+}
+cleanUpExpiredClips();
 const storagePreference=createClipStoragePreference();
 let archiveSession:ReturnType<typeof createAudioArchiveSession>|undefined;
 let archiveController:ReturnType<typeof createRoomAudioArchive>|undefined;
@@ -1240,7 +1246,10 @@ function saveDurableAnchor(){
 $<HTMLInputElement>('chat-text').addEventListener('input',event=>{durableViewing?.update('draft',(event.target as HTMLInputElement).value.slice(0,4000))});
 for(const event of ['wheel','touchstart','pointerdown','keydown'] as const)document.addEventListener(event,()=>{durableAnchorTouched=true;pendingDurableAnchor=null},{capture:true,passive:true});
 window.addEventListener('scroll',event=>{if(event.isTrusted&&timelineView.hasSharedPost()){const owned=event.target===document||event.target===window?directorScroll.ownsWindow():event.target===$('room-timeline')&&directorScroll.ownsElement();if(!owned)sharedPostInteractionVersion++;durableAnchorTouched=true;pendingDurableAnchor=null}if(durableAnchorTouched)saveDurableAnchor()},{passive:true,capture:true});
-document.addEventListener('visibilitychange',()=>{if(document.hidden){saveDurableAnchor();void durableViewing?.flush()}});
+document.addEventListener('visibilitychange', () => {
+ if (document.hidden) { saveDurableAnchor(); void durableViewing?.flush(); }
+ else if (document.visibilityState === 'visible') cleanUpExpiredClips();
+});
 let audioStorageFailed=false;
 let publisherVideoStorageFailed=false;
 const publisherVideoStorageMessage='Some videos from other sharers could not be saved on this device. You can retry temporary storage.';
@@ -2658,7 +2667,11 @@ function bindPlayerIntent(){
 }
 bindPlayerIntent();
 document.addEventListener?.('visibilitychange',()=>{rounds.wake();moments.wake();extraMoments.wake();storyConnection.wake();retainedAudio?.tick();if(clipCapture?.startedAt&&performance.now()-clipCapture.startedAt>=180000){cancelClipOperation();clipNotice('Recording exceeded three minutes and was not shared.');renderClips()}if(document.visibilityState!=='visible'){cancelPictureRecovery();pictureWatchdog.reset()}});
-window.addEventListener('pageshow',()=>{transferDashboard?.resume();if(storageOptIn&&!clips.storageEnabled())storageController.external('Temporary clip storage unavailable. Clips use memory only.')});
+window.addEventListener('pageshow', event => {
+ if (event.persisted) cleanUpExpiredClips();
+ transferDashboard?.resume();
+ if (storageOptIn && !clips.storageEnabled()) storageController.external('Temporary clip storage unavailable. Clips use memory only.');
+});
 window.addEventListener('pagehide',()=>{publisherControl?.close();stopExtraEnrichment();extraViewerCredential='';extraExportConsentSource=undefined;$<HTMLInputElement>('publisher-export-opt-in').checked=false;extraStillController.detach();extraAudioController.detach();extraReader.clear();extraMoments.stop();sourceHub?.clear();publisherIdentity={};const durable=durableViewing;idleHostConnection.stop();idleHostOwner=undefined;transferDashboard?.suspend();programme.pause();archiveNetworkClose();const closingOwner=retainedOwner,closingArchive=archiveController;void closingArchive?.close().finally(()=>{if(closingOwner)closingOwner.active=false;if(retainedOwner===closingOwner)retainedOwner=undefined;if(archiveController===closingArchive){archiveController=undefined;archiveScope=undefined;archiveStore=undefined}});if(!closingArchive&&closingOwner)closingOwner.active=false;if(initialRetainedTimer!==undefined){clearTimeout(initialRetainedTimer);initialRetainedTimer=undefined;}retainedSourceChoice?.close();retainedSourceChoice=undefined;sourceChoiceBridge=undefined;void audioSlot.cancel();if(retainedAudio)void retainedAudio.close();retainedAudio=undefined;adaptiveRetainedAudio=undefined;if(modernAudio)void modernAudio.close();modernAudio=undefined;liveAudioRoom?.close();renditionController.detach();localEventProvenance.clear();audioController.detach();audioPlayer.stop();audioAssets.clear();audioStage.clear();pictures.clear();exportPermissions.detach();selectedMediaShare?.authorityChanged();$<HTMLInputElement>('clip-export-opt-in').checked=false;clipReader.clear();clipStillController.detach();stills.clear();matchContextView?.reset();roomMessages.clear();matchRoom.clearLeave();replays.clearLeave();aiRequests.detach();clipCaptionController.detach();clipCaptions.clear();commentaryController.detach();commentary.clear();speechReadiness.clear();stopTranscript();cancelClipOperation();void durable?.flush().finally(()=>{durable.close();clips.clear()});if(!durable)clips.clear();transcripts.clear();clearClipPlayer();cancelRecovery();viewerSessionKey='';captureRequest++;session++;captureCleanup?.();controller.abort();independentSource?.close();void independentViewer?.close().catch(()=>{});independentEngine?.close();engine?.close();ws?.close();syntheticCleanup?.()});
 $('copy-delivery').onclick=async()=>{try{await navigator.clipboard.writeText(healthReport(health));$('copy-delivery-status').textContent='Report copied.'}catch{$('copy-delivery-status').textContent='Copy unavailable. Select the report text to copy it.'}};
 setInterval(()=>{if(role==='viewer'&&roomProfile===CHAT_ROOM_PROFILE)adaptiveRetainedAudio?.tick()},200);

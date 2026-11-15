@@ -17,11 +17,11 @@ async function scope(roomId:string,mediaBytes:number){
  const init=new Uint8Array(128).fill(17),media=new Uint8Array(mediaBytes).fill(29);
  const initDescriptor=await engine.put(putOptions('init',0,init)),mediaDescriptor=await engine.put(putOptions('media',1,media));
  let sequence=0;
- const make=async():Promise<Fixture>=>{
+ const make=async(lifetimeMs=1800000):Promise<Fixture>=>{
   const clipId=randomKey(),manifest={version:'semk2-clip-manifest/1',roomId,sourceKey,clipId,objects:[initDescriptor,mediaDescriptor]},bytes=new TextEncoder().encode(JSON.stringify(manifest));
   const descriptor=await engine.put({kind:'init',track:'muxed',sequence:0,mediaStartMs:0,durationMs:0,mime:CLIP_MANIFEST_MIME,codecConfigId:'clip-manifest/1',bytes});
   const now=Date.now(),issuedAtMs=now-(1000-sequence++);
-  const card=await signClipCard({type:'clip-card',version:'semk2-clip/1',roomId,sourceKey,clipId,caption:'synthetic storage clip',issuedAtMs,expiresAtMs:issuedAtMs+1800000,durationMs:2000,totalBytes:init.length+media.length,objectCount:2,manifest:descriptor},identity.privateKey);
+  const card=await signClipCard({type:'clip-card',version:'semk2-clip/1',roomId,sourceKey,clipId,caption:'synthetic storage clip',issuedAtMs,expiresAtMs:issuedAtMs+lifetimeMs,durationMs:2000,totalBytes:init.length+media.length,objectCount:2,manifest:descriptor},identity.privateKey);
   return {card,items:[{descriptor,bytes},{descriptor:initDescriptor,bytes:init},{descriptor:mediaDescriptor,bytes:media}]};
  };
  return {roomId,sourceKey,engine,make,close:()=>engine.close()};
@@ -82,7 +82,7 @@ async function callbackAfterCommit(){
  const events:{id:string;committed:boolean}[]=[],disk=createClipDisk();state.disks.push(disk);
  let committed=false;await disk.enable({roomId:s.roomId,sourceKey:s.sourceKey,engine:s.engine,current:()=>true,status(){},removed:ids=>{for(const id of ids)events.push({id,committed})}});
  const fifth=await s.make(),native=IDBDatabase.prototype.transaction;let instrumented=false;
- IDBDatabase.prototype.transaction=function(...args:any[]){const tx=Reflect.apply(native,this,args) as IDBTransaction;const names=Array.isArray(args[0])?args[0]:[args[0]];if(!instrumented&&args[1]==='readwrite'&&names.includes('clips')){instrumented=true;tx.addEventListener('complete',()=>{committed=true},{once:true})}return tx};
+ IDBDatabase.prototype.transaction=function(...args:any[]){const tx=Reflect.apply(native,this,args) as IDBTransaction;const names=Array.isArray(args[0])?args[0]:[args[0]];if(!instrumented&&args[1]==='readwrite'&&names.includes('clips-v2')){instrumented=true;tx.addEventListener('complete',()=>{committed=true},{once:true})}return tx};
  try{ok(await disk.save(fifth.card,fifth.items,undefined,[all[0].card.clipId]),'disk save failed')}finally{IDBDatabase.prototype.transaction=native}
  ok(instrumented,'save transaction was not observed');
  ok(events.length===1&&events[0].id===all[1].card.clipId&&events[0].committed,'callback before commit or wrong clip');
@@ -97,7 +97,7 @@ async function rebindAfterCommit(){
   const native=IDBDatabase.prototype.transaction;
   IDBDatabase.prototype.transaction=function(...args:any[]){
    const tx=Reflect.apply(native,this,args) as IDBTransaction;const names=Array.isArray(args[0])?args[0]:[args[0]];
-   if(!hooked&&args[1]==='readwrite'&&names.includes('clips')){hooked=true;tx.addEventListener('complete',()=>{
+   if(!hooked&&args[1]==='readwrite'&&names.includes('clips-v2')){hooked=true;tx.addEventListener('complete',()=>{
     disk.rebind({...c});if(newerWrite)replacement=h.save(x.card,x.items);
    },{once:true})}
    return tx;
@@ -113,7 +113,15 @@ async function rebindAfterCommit(){
 }
 async function globalFull(){
  const scopes:any[]=[],handles:any[]=[],first:Fixture[]=[];
- for(let room=0;room<4;room++){const s=await newScope('global-'+room,8250000),h=await storage(s);scopes.push(s);handles.push(h);for(let n=0;n<4;n++){const f=await s.make();if(n===0)first.push(f);await h.save(f.card,f.items)}}
+ for (let room = 0; room < 4; room++) {
+  const s = await newScope('global-' + room, 8250000), h = await storage(s);
+  scopes.push(s); handles.push(h);
+  for (let n = 0; n < 4; n++) {
+   const f = await s.make(room === 0 && n === 0 ? 60000 : undefined);
+   if (n === 0) first.push(f);
+   await h.save(f.card, f.items);
+  }
+ }
  const racers=await Promise.all([newScope('global-race-a',1500000),newScope('global-race-b',1500000)]),raceHandles=await Promise.all(racers.map(storage)),raceItems=await Promise.all(racers.map(s=>s.make()));
  const race=await Promise.allSettled(raceHandles.map((h,i)=>h.save(raceItems[i].card,raceItems[i].items)));
  ok(race.filter(x=>x.status==='fulfilled').length===1&&race.filter(x=>x.status==='rejected').length===1,'global concurrent saves not serialized');
@@ -121,6 +129,20 @@ async function globalFull(){
  try{await targetStore.save(x.card,x.items)}catch{failed=true}
  ok(failed&&(await targetStore.headers()).length===0,'global quota should reject');
  for(let i=0;i<4;i++){const rows=await handles[i].headers();ok(rows.length===4&&rows.some((r:any)=>r.id===first[i].card.clipId),'other namespace changed');ok(await countParts(scopes[i].roomId,scopes[i].sourceKey,first[i].card.clipId)===3,'other parts changed')}
- for(const h of [...handles,...raceHandles])await h.clear();await targetStore.clear();return {existingNamespaces:4,headersEach:4,globalFailure:true,concurrentOneSucceeded:true};
+ // Advance to the first clip's deadline. Only the new room attempts a save.
+ const realNow = Date.now, expired = first[0].card;
+ try {
+  Date.now = () => expired.expiresAtMs;
+  await targetStore.save(x.card, x.items);
+  ok(await countParts(scopes[0].roomId, scopes[0].sourceKey, expired.clipId) === 0,
+     'expired room still occupies space after quota retry');
+  const saved = await targetStore.read(x.card.clipId, 2, x.items[2].descriptor);
+  ok(saved.bytes.length === x.items[2].bytes.length && saved.bytes.every((b,i) => b === x.items[2].bytes[i]),
+     'replacement clip could not use reclaimed space');
+  ok((await handles[0].headers()).length === 3, 'valid old-room clips lost');
+  for (const h of handles.slice(1)) ok((await h.headers()).length === 4, 'valid room lost clips');
+ } finally { Date.now = realNow; }
+ for(const h of [...handles,...raceHandles])await h.clear();await targetStore.clear();
+ return {existingNamespaces:4,headersEach:4,globalFailure:true,concurrentOneSucceeded:true,expiredSpaceReused:true};
 }
 Object.assign(window,{rollingFixture:{largeRollover,countRollover,callbacksAndRead,callbackAfterCommit,rebindAfterCommit,globalFull,closeAll}});

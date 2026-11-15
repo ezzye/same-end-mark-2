@@ -5,6 +5,9 @@ import { validateClipCard, validateClipManifest, type ClipCard } from './clip-co
 import type { ObjectDescriptor } from './contracts';
 import { CLIP_ROOM_CARD_LIMIT, CLIP_ROOM_RETAINED_BYTES } from './clip-policy';
 export const CLIP_DB_NAME = 'same-end-temporary-clips-v1', CLIP_DISK_CAP = 128 * 1024 * 1024;
+class ClipStorageFull extends Error {
+    constructor() { super('Temporary browser storage is full'); }
+}
 export function fitsClipDiskQuota(total: number, roomCount: number, bytes: number) {
     return Number.isSafeInteger(total)
         && total >= 0
@@ -28,7 +31,7 @@ export function planDiskEvictions(candidates: readonly {id:string;bytes:number;i
         if (protectedSet.has(h.id)) continue;
         selected.push(h.id);count--;roomBytes-=h.bytes;total-=h.bytes;
     }
-    if (count>=CLIP_ROOM_CARD_LIMIT || roomBytes+bytes>CLIP_ROOM_RETAINED_BYTES || total+bytes>CLIP_DISK_CAP) throw Error('Temporary browser storage is full');
+    if (count>=CLIP_ROOM_CARD_LIMIT || roomBytes+bytes>CLIP_ROOM_RETAINED_BYTES || total+bytes>CLIP_DISK_CAP) throw new ClipStorageFull();
     return selected;
 }
 export type DiskPart = {
@@ -76,7 +79,8 @@ function completed(tx: IDBTransaction) {
             clearTimeout(timer);
             resolve();
         };
-        tx.onabort = tx.onerror = () => {
+        // Request errors can bubble before IndexedDB sets the transaction's abort reason.
+        tx.onabort = () => {
             clearTimeout(timer);
             reject(tx.error || Error('Storage transaction failed'));
         };
@@ -156,7 +160,7 @@ function openDatabase(create: boolean, onReady?: (db: IDBDatabase) => void, onVe
             const all = Array.from(names);
             const current = all.length === 3 && ['namespaces-v2','clips-v2','parts-v2'].every(n => names.contains(n));
             const legacy = all.length === 3 && ['namespaces','clips','parts'].every(n => names.contains(n));
-            if (current && !legacy) { ready(db); return; }
+            if (current || (legacy && !create)) { ready(db); return; }
             if (!legacy || current || !create) { db.close(); finish(Error('Temporary browser storage format unavailable')); return; }
             const next = db.version + 1; db.close();
             let upgrade: IDBOpenDBRequest;
@@ -245,15 +249,15 @@ const validHeader = (h: DiskHeader) => !!h
     && h.bytes <= 32 * 1024 * 1024
     && Number.isSafeInteger(h.expiresAtMs)
     && h.expiresAtMs >= 0;
-function validLiveHeader(h: DiskHeader) {
+function validSignedHeader(h: DiskHeader, at = Date.now()) {
     try {
         const scope = JSON.parse(h.ns);
         if (!Array.isArray(scope) || (scope.length !== 2 && scope.length !== 3) || scope.some(x=>typeof x !== 'string'))
             return false;
-        const c = validateClipCard(h.card, scope[0], scope.at(-1));
+        const c = validateClipCard(h.card, scope[0], scope.at(-1), at);
         if (h.family) {
             if (h.family.kind !== 'small-video/1') return false;
-            const e = validateClipRenditionCard(h.family.envelope, scope[0], scope.at(-1), h.family.parent);
+            const e = validateClipRenditionCard(h.family.envelope, scope[0], scope.at(-1), h.family.parent, at);
             if (JSON.stringify(e.child) !== JSON.stringify(c)) return false;
         }
         return c.clipId === h.id && c.expiresAtMs === h.expiresAtMs && h.count === c.objectCount + 1 && h.bytes === c.totalBytes + c.manifest.lengthBytes;
@@ -262,6 +266,59 @@ function validLiveHeader(h: DiskHeader) {
         return false;
     }
 }
+// Only the clip catalogue is read. Range deletion addresses this clip's parts by
+// primary key, including the manifest. It never opens an archive or reads a Blob.
+const EXPIRY_BATCH_SIZE = 16;
+async function collectExpiredClipStorage(): Promise<number> {
+    const db = await openDatabase(false);
+    if (!db) return 0;
+    const legacy = db.objectStoreNames.contains('clips');
+    const clipStore = legacy ? 'clips' : 'clips-v2';
+    const partStore = legacy ? 'parts' : 'parts-v2';
+    let after: IDBValidKey | undefined;
+    let removed = 0;
+    try {
+        for (;;) {
+            const tx = db.transaction([clipStore, partStore], 'readwrite');
+            const done = completed(tx);
+            try {
+                const clips = tx.objectStore(clipStore), parts = tx.objectStore(partStore);
+                const range = after === undefined ? undefined : IDBKeyRange.lowerBound(after, true);
+                const [keys, rows] = await Promise.all([
+                    request(clips.getAllKeys(range, EXPIRY_BATCH_SIZE)),
+                    request(clips.getAll(range, EXPIRY_BATCH_SIZE)),
+                ]);
+                for (const [index, key] of keys.entries()) {
+                    const h: DiskHeader = rows[index];
+                    if (unsupportedHeader(h) || !validHeader(h) || h.expiresAtMs > Date.now()) continue;
+                    // Verify the signed deadline while the card was still valid. A
+                    // mismatched header or an unknown future format must survive.
+                    if (!Array.isArray(key) || key.length !== 2 || key[0] !== h.ns || key[1] !== h.id ||
+                        !validSignedHeader(h, h.expiresAtMs - 1)) continue;
+                    clips.delete(key);
+                    parts.delete(IDBKeyRange.bound(key, [...key, []]));
+                    removed++;
+                }
+                await done;
+                if (keys.length < EXPIRY_BATCH_SIZE) return removed;
+                after = keys[keys.length - 1];
+            } catch (error) {
+                abort(tx);
+                await done.catch(() => {});
+                throw error;
+            }
+            await new Promise(resolve => setTimeout(resolve, 0));
+        }
+    } finally {
+        db.close();
+    }
+}
+
+let expirySweep: Promise<number> | undefined;
+export function collectExpiredClips(): Promise<number> {
+    return expirySweep ??= collectExpiredClipStorage().finally(() => { expirySweep = undefined; });
+}
+
 function deletePartKeys(store: IDBObjectStore, ns: string, id?: string): Promise<void> {
     return new Promise((resolve, reject) => {
         const range = id === undefined ? IDBKeyRange.bound([ns], [ns + '\u0000'], false, true) : IDBKeyRange.bound([ns, id], [ns, id + '\u0000'], false, true);
@@ -354,7 +411,7 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
                         cleanup.push(deletePartKeys(parts, k[0], k[1]));
                     return;
                 }
-                if (h.expiresAtMs <= Date.now() || !validLiveHeader(h)) {
+                if (h.expiresAtMs <= Date.now() || !validSignedHeader(h)) {
                     c.delete();
                     cleanup.push(deletePartKeys(parts, h.ns, h.id));
                 }
@@ -424,7 +481,7 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
                     if (typeof key[1] === 'string') cleanup.push(deletePartKeys(parts, ns, key[1]));
                     return;
                 }
-                if (h.expiresAtMs <= Date.now() || !validLiveHeader(h)) {
+                if (h.expiresAtMs <= Date.now() || !validSignedHeader(h)) {
                     if (protectedSet.has(h.id)) throw Error('Temporary clip is in use');
                     c.delete();cleanup.push(deletePartKeys(parts, ns, h.id));evicted.push(h);
                     return;
@@ -586,7 +643,19 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
     }
     return {
         headers: () => bounded(headers()),
-        save: (card: ClipCard, items: DiskPart[], signal?: AbortSignal, protectedIds?: readonly string[], family?: DiskHeader['family'], receivedAtMs?:number) => bounded(save(card, items, signal, protectedIds, family,receivedAtMs)),
+        async save(card: ClipCard, items: DiskPart[], signal?: AbortSignal, protectedIds?: readonly string[], family?: DiskHeader['family'], receivedAtMs?: number) {
+            const write = () => bounded(save(card, items, signal, protectedIds, family, receivedAtMs));
+            try {
+                return await write();
+            } catch (error) {
+                const quota = error instanceof ClipStorageFull ||
+                    (error instanceof DOMException && error.name === 'QuotaExceededError');
+                if (!quota || signal?.aborted) throw error;
+                // Commit reclamation separately: a failed write rolls back its own deletions.
+                if (await collectExpiredClips() === 0) throw error;
+                return write();
+            }
+        },
         read: (id: string, index: number, expected: ObjectDescriptor, expectedWriteId?: string) => bounded(read(id, index, expected, expectedWriteId)),
         valid: () => bounded(valid()),
         validClip: (id: string, writeId: string) => bounded(validClip(id, writeId)),
