@@ -9,7 +9,7 @@ const {createSelectedMediaShare}=mod.exports;
 class Element {constructor(tag){this.tag=tag;this.children=[];this.listeners={};this.hidden=false;this.value='';this.textContent='';this.open=false;this.style={};this.dataset={};this.isConnected=true}append(...nodes){this.children.push(...nodes)}replaceChildren(...nodes){this.children=[...nodes]}insertBefore(node,before){this.children.splice(this.children.indexOf(before),0,node)}setAttribute(){}removeAttribute(){}addEventListener(type,fn){(this.listeners[type]??=[]).push(fn)}dispatch(type){for(const fn of this.listeners[type]||[])fn()}dispatchEvent(event){this.dispatch(event.type)}showModal(){this.open=true}close(){this.open=false;this.dispatch('close')}focus(){document.activeElement=this}pause(){}play(){this.playCalls=(this.playCalls||0)+1;return Promise.resolve()}click(){this.onclick?.()}}
 let active=[];afterEach(()=>{for(const ui of active)ui.close();active=[]});
 const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
-function fixture(read,initialAllowed=true,onRequest=()=>{},onLink=()=>{}){const body=new Element('body');globalThis.document={body,createElement:t=>new Element(t)};let copied='',shared=0,allowed=initialAllowed;Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:async t=>{copied=t}},share:async()=>{shared++},canShare:()=>true}});const card={roomId:'AAAAAAAAAAAAAAAAAAAAAA',sourceKey:'source',clipId:'clip',durationMs:1000,caption:'My view',manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000};const rep={kind:'video',id:card.clipId,parent:card,binding:{sourceKey:'source',postId:'clip',sha256:'hash'},expiresAtMs:card.expiresAtMs,label:'Video excerpt',mime:'video/mp4',filename:'same-end-clip.mp4',durationMs:card.durationMs};const ui=createSelectedMediaShare({list:()=>[rep],current:c=>c===rep,authorized:()=>allowed,request:()=>{onRequest(()=>{allowed=true});return true},read,link:async(...args)=>{onLink(...args);return directLink}});active.push(ui);ui.open(card);const dialog=body.children[0],button=t=>dialog.children.find(x=>x.tag==='button'&&x.textContent===t);return {ui,card,dialog,button,setAllowed:v=>allowed=v,getCopied:()=>copied,getShared:()=>shared}}
+function fixture(read,initialAllowed=true,onRequest=()=>{},onLink=()=>{},caption){const body=new Element('body');globalThis.document={body,createElement:t=>new Element(t)};let copied='',shared=0,allowed=initialAllowed;Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:async t=>{copied=t}},share:async()=>{shared++},canShare:()=>true}});const card={roomId:'AAAAAAAAAAAAAAAAAAAAAA',sourceKey:'source',clipId:'clip',durationMs:1000,caption:'My view',manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000};const rep={kind:'video',id:card.clipId,parent:card,binding:{sourceKey:'source',postId:'clip',sha256:'hash'},expiresAtMs:card.expiresAtMs,label:'Video excerpt',mime:'video/mp4',filename:'same-end-clip.mp4',durationMs:card.durationMs};const ui=createSelectedMediaShare({caption,list:()=>[rep],current:c=>c===rep,authorized:()=>allowed,request:()=>{onRequest(()=>{allowed=true});return true},read,link:async(...args)=>{onLink(...args);return directLink}});active.push(ui);ui.open(card);const dialog=body.children[0],button=t=>dialog.children.find(x=>x.tag==='button'&&x.textContent===t);return {ui,card,dialog,button,setAllowed:v=>allowed=v,getCopied:()=>copied,getShared:()=>shared}}
 test('shares only selected verified bytes after permission and preserves public link boundary',async()=>{const f=fixture(async()=>[new Uint8Array([1,2])]);f.button('Prepare selected media').click();await tick();assert.equal(f.button('Copy caption').hidden,false);f.button('Copy caption').click();await tick();assert.match(f.getCopied(),/room=AAAAAAAAAAAAAAAAAAAAAA&share=/);assert.doesNotMatch(f.getCopied(),/source=|join=|host=/);f.button('Share file').click();await tick();assert.equal(f.getShared(),1);});
 test('revocation fences preparation and handoff; editing invalidates prepared media',async()=>{let resolve;const f=fixture(()=>new Promise(r=>resolve=r));f.button('Prepare selected media').click();f.setAllowed(false);resolve([new Uint8Array([1])]);await tick();assert.equal(f.button('Share file').hidden,true);assert.equal(f.getShared(),0);});
 test('refuses a bearer invitation in caption',async()=>{const f=fixture(async()=>{throw Error('must not read')});const label=f.dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea');label.children[0].value='https://sameend.com/#room=secret';f.button('Prepare selected media').click();await tick();assert.equal(f.button('Share file').hidden,true);assert.match(f.dialog.children.find(x=>x.tag==='p'&&x.textContent.includes('credentials')).textContent,/credentials/)});
@@ -90,7 +90,7 @@ test('AI share retains accurate provenance across edits, reopen, formats, restor
  assert.equal(input.value,'A shot is saved.');assert.match(attribution().textContent,new RegExp(label));assert.doesNotMatch(attribution().textContent,/Edited/);
  button('Prepare selected media').click();await tick();assert.match(full(),new RegExp(label));assert.equal(full().split(directLink).length,2);const twitterText=(await import('twitter-text')).default;assert.match(fit(),new RegExp(`X: ${twitterText.parseTweet(full()).weightedLength}/280`));const realTimer=globalThis.setTimeout;try{globalThis.setTimeout=(fn,ms,...args)=>realTimer(fn,ms===60000?0:ms,...args);button('Download media').click()}finally{globalThis.setTimeout=realTimer}button('Copy caption').click();button('Share file').click();await tick();assert.equal(copied,full());assert.equal(shared.text,full());assert.equal(shared.files[0].name,'video.mp4');
  input.value='My edited account.';input.dispatch('input');assert.match(attribution().textContent,new RegExp(edited));assert.equal(dialog.children.find(x=>Object.hasOwn(x.dataset,'shareCaption')).hidden,true);currentAI='Later AI result.';ui.close();ui.open(card,'audio');assert.equal(input.value,'My edited account.');assert.match(attribution().textContent,new RegExp('Audio from Member abc12345 · '+edited));button('Prepare selected media').click();await tick();button('Copy caption').click();button('Share file').click();await tick();assert.equal(copied,full());assert.equal(shared.text,full());assert.equal(shared.files[0].name,'audio.mp4');assert.match(full(),new RegExp(edited));assert.equal(full().split(directLink).length,2);assert.match(fit(),new RegExp(`X: ${twitterText.parseTweet(full()).weightedLength}/280`));
- select.value='2';select.dispatch('change');assert.match(attribution().textContent,new RegExp('Image from Member abc12345 · '+edited));input.value='A shot is saved.';input.dispatch('input');assert.doesNotMatch(attribution().textContent,/Edited/);assert.match(attribution().textContent,new RegExp(label));ui.close();ui.open(card,'image');assert.equal(input.value,'A shot is saved.');assert.doesNotMatch(attribution().textContent,/Edited/);button('Prepare selected media').click();await tick();button('Share file').click();await tick();assert.equal(shared.text,full());assert.equal(shared.files[0].name,'image.mp4');assert.match(full(),new RegExp(label));assert.doesNotMatch(full(),/Edited AI/);
+ select.value='2';select.dispatch('change');assert.match(attribution().textContent,new RegExp('Image from Member abc12345 · '+edited));input.value='A shot is saved.';input.dispatch('input');assert.doesNotMatch(attribution().textContent,/Edited/);assert.match(attribution().textContent,new RegExp(label));ui.close();ui.open(card,'image');assert.equal(input.value,'A shot is saved.');assert.doesNotMatch(attribution().textContent,/Edited/);button('Prepare selected media').click();await tick();assert.equal(full(),'');assert(dialog.children.some(x=>x.textContent.includes('source caption changed')));button('Use updated source caption').click();assert.equal(input.value,'Later AI result.');button('Prepare selected media').click();await tick();button('Share file').click();await tick();assert.equal(shared.text,full());assert.equal(shared.files[0].name,'image.mp4');assert.match(full(),new RegExp(label));assert.doesNotMatch(full(),/Edited AI/);
 });
 
 test('source note travels with an authorised excerpt, stays independent of edits and excludes private credentials',async()=>{
@@ -251,4 +251,94 @@ test('file fallback focuses the first available action without stealing focus fr
   ui.authorityChanged();
   assert.equal(prepare.hidden, false);
   assert.equal(document.activeElement, editor);
+});
+
+test('source correction preserves the draft, shows current words, and uses their provenance only by choice', async()=>{
+ const body=new Element('body');globalThis.document={body,createElement:t=>new Element(t)};
+ const card={roomId:'room',sourceKey:'source',clipId:'clip',caption:'',manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000},rep={kind:'video',parent:card,expiresAtMs:card.expiresAtMs,label:'video',mime:'video/mp4',filename:'video.mp4'};
+ let source={text:'A goal was scored.',ai:true},copied='';Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:async t=>copied=t},canShare:()=>true,share:async()=>{}}});
+ const ui=createSelectedMediaShare({list:()=>[rep],current:()=>true,authorized:()=>true,request:()=>true,read:async()=>[Uint8Array.of(1)],link:async()=>directLink,caption:()=>source});active.push(ui);ui.open(card);
+ const d=body.children[0],button=t=>d.children.find(x=>x.tag==='button'&&x.textContent===t),input=d.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea').children[0];
+ input.value='My account';input.dispatch('input');ui.close();source={text:'The keeper made a save.',ai:false,recognition:true};ui.open(card);
+ assert.equal(input.value,'My account');assert(d.children.some(x=>x.textContent.includes('The keeper made a save.')));button('Use updated source caption').click();assert.equal(input.value,source.text);button('Prepare selected media').click();await tick();button('Copy caption').click();await tick();assert.match(copied,/Speech recognition \(uncertain\)/);assert.doesNotMatch(copied,/AI caption|goal/);
+});
+
+test('changed or withdrawn source stops an obsolete unedited caption at handoff', async()=>{
+ for(const [next,action] of [[{text:'A save.',ai:false,recognition:true},'Copy caption'],[undefined,'Share file']]){
+  const body=new Element('body');globalThis.document={body,createElement:t=>new Element(t)};let copied='',shared=0;Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:async t=>copied=t},canShare:()=>true,share:async()=>shared++}});
+  const card={roomId:'room',sourceKey:'source',clipId:'clip',caption:'',manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000},rep={kind:'video',parent:card,expiresAtMs:card.expiresAtMs,label:'video',mime:'video/mp4',filename:'video.mp4'};let source={text:'A goal.',ai:true};
+  const ui=createSelectedMediaShare({list:()=>[rep],current:()=>true,authorized:()=>true,request:()=>true,read:async()=>[Uint8Array.of(1)],link:async()=>directLink,caption:()=>source});active.push(ui);ui.open(card);const d=body.children[0],button=t=>d.children.find(x=>x.tag==='button'&&x.textContent===t);
+  button('Prepare selected media').click();await tick();source=next;button(action).click();await tick();assert.equal(copied,'');assert.equal(shared,0);assert.equal(button('Copy caption').hidden,true);assert(d.children.some(x=>x.textContent.includes(next ? 'Use the updated caption' : 'now unavailable')));ui.close();
+ }
+});
+
+test('a correction during preparation fences the obsolete caption; unsafe updated words still require privacy review', async()=>{
+ const body=new Element('body');globalThis.document={body,createElement:t=>new Element(t)};let resolveRead,source={text:'A goal.',ai:true};
+ const card={roomId:'room',sourceKey:'source',clipId:'clip',caption:'',manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000},rep={kind:'video',parent:card,expiresAtMs:card.expiresAtMs,label:'video',mime:'video/mp4',filename:'video.mp4'};
+ const ui=createSelectedMediaShare({list:()=>[rep],current:()=>true,authorized:()=>true,request:()=>true,read:()=>new Promise(r=>resolveRead=r),link:async()=>directLink,caption:()=>source});active.push(ui);ui.open(card);const d=body.children[0],button=t=>d.children.find(x=>x.tag==='button'&&x.textContent===t);
+ button('Prepare selected media').click();source={text:'A save. https://sameend.com/#room=secret',ai:false,recognition:true};resolveRead([Uint8Array.of(1)]);await tick();assert(button('Copy caption').hidden);assert(d.children.some(x=>x.textContent.includes('source caption changed')));button('Use updated source caption').click();button('Prepare selected media').click();assert(d.children.some(x=>x.textContent.includes('credentials')));assert(button('Copy caption').hidden);
+});
+
+test('source correction does not block downloading the verified media without caption handoff',async()=>{
+ const body=new Element('body');let downloads=0;globalThis.document={body,createElement:t=>{const e=new Element(t);if(t==='a')e.onclick=()=>downloads++;return e}};
+ const card={roomId:'room',sourceKey:'source',clipId:'clip',caption:'',manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000},rep={kind:'video',parent:card,expiresAtMs:card.expiresAtMs,label:'video',mime:'video/mp4',filename:'video.mp4'};let source={text:'A goal.',ai:true};
+ const ui=createSelectedMediaShare({list:()=>[rep],current:()=>true,authorized:()=>true,request:()=>true,read:async()=>[Uint8Array.of(1)],link:async()=>directLink,caption:()=>source});active.push(ui);ui.open(card);const d=body.children[0],button=t=>d.children.find(x=>x.tag==='button'&&x.textContent===t);
+ button('Prepare selected media').click();await tick();source={text:'No, it was a save.',ai:false,recognition:true};const timer=globalThis.setTimeout;try{globalThis.setTimeout=(fn,ms,...args)=>timer(fn,ms===60000?0:ms,...args);button('Download media').click()}finally{globalThis.setTimeout=timer}assert.equal(downloads,1);assert(button('Copy caption').hidden);assert(d.children.some(x=>x.textContent.includes('source caption changed')));
+});
+
+test('production caption selection exposes an accepted same-clip correction at share handoff',async()=>{
+ const bundles=await build({entryPoints:['src/clip-caption-binding.ts','src/clip-caption-room.ts'],bundle:true,platform:'node',format:'cjs',outdir:'test-build',write:false});
+ const load=(output,name)=>{const m=new Module(process.cwd()+'/'+name+'.cjs');m.filename=process.cwd()+'/'+name+'.cjs';m._compile(output.text,m.filename);return m.exports};
+ const {chooseClipDescription,isRecognition}=load(bundles.outputFiles[0],'binding-integration'),{preferIncomingReading}=load(bundles.outputFiles[1],'room-integration');
+ const body=new Element('body');globalThis.document={body,createElement:t=>new Element(t)};let copied='';Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:async t=>copied=t},canShare:()=>true,share:async()=>{}}});
+ const card={roomId:'room',sourceKey:'source',clipId:'clip',durationMs:20000,caption:'',manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000},base={type:'clip-audio-transcript',roomId:'room',sourceKey:'source',clipId:'clip',manifestSha256:'hash',durationMs:20000};
+ const initial={...base,text:'The commentator says it was a goal.',sampleStartMs:0,sampleEndMs:10000,signature:'initial'},corrected={...base,text:'Correction: it was a save, not a goal.',sampleStartMs:10000,sampleEndMs:20000,signature:'correction'},ai={...base,type:'ai-clip-caption',text:initial.text,signature:'ai',evidence:[{transcript:initial,quote:initial.text}]};let recognition=initial;
+ const rep={kind:'video',parent:card,expiresAtMs:card.expiresAtMs,label:'video',mime:'video/mp4',filename:'video.mp4'},caption=c=>{const e=chooseClipDescription(c,ai,[recognition]);return e?{text:e.text,ai:!isRecognition(e),recognition:isRecognition(e)}:undefined};
+ const ui=createSelectedMediaShare({list:()=>[rep],current:()=>true,authorized:()=>true,request:()=>true,read:async()=>[Uint8Array.of(1)],link:async()=>directLink,caption});active.push(ui);ui.open(card);const d=body.children[0],button=t=>d.children.find(x=>x.tag==='button'&&x.textContent===t);button('Prepare selected media').click();await tick();assert(preferIncomingReading({recognition},{recognition:corrected}));recognition=corrected;button('Copy caption').click();await tick();assert.equal(copied,'');assert(d.children.some(x=>x.textContent.includes(corrected.text)));button('Use updated source caption').click();button('Prepare selected media').click();await tick();button('Copy caption').click();await tick();assert.match(copied,/Correction: it was a save, not a goal\.[\s\S]*Speech recognition \(uncertain\)/);
+});
+
+
+test('an incoming correction withdraws the selectable caption before another gesture and preserves an edited draft', async () => {
+  let source = {text: 'The shot went in.', ai: true};
+  const {dialog, ui, button} = fixture(async () => [Uint8Array.of(1)], true, undefined, undefined, () => source);
+  const input = dialog.children.find(el => el.children[0]?.tag === 'textarea').children[0];
+  const caption = dialog.children.find(el => Object.hasOwn(el.dataset, 'shareCaption'));
+  input.value = 'I thought the shot went in.';
+  input.dispatch('input');
+  button('Prepare selected media').click();
+  await tick();
+  assert.equal(caption.hidden, false);
+  input.focus();
+  source = {text: 'Correction: the keeper saved the shot.', ai: false, recognition: true};
+  ui.sourceChanged?.();
+  assert.equal(document.activeElement, input);
+  assert.equal(input.value, 'I thought the shot went in.');
+  assert.equal(caption.textContent, '');
+  assert.equal(caption.hidden, true);
+  assert.equal(button('Copy caption').hidden, true);
+  assert.equal(button('Share file').hidden, true);
+  assert.equal(button('Download media').hidden, false);
+  assert.equal(button('Prepare selected media').hidden, false);
+  assert(dialog.children.some(el => el.textContent.includes(source.text)));
+  button('Prepare selected media').click();
+  await tick();
+  assert.match(caption.textContent, /I thought the shot went in/);
+  assert.match(caption.textContent, /Edited AI caption/);
+  assert.equal(button('Copy caption').hidden, false);
+  ui.sourceChanged?.();
+  assert.equal(caption.hidden, false, 'receiving the same source again does not disturb preparation');
+});
+
+
+test('an omitted long suggestion is not described as a member edit when the source changes', () => {
+  const longSource = {text: 'A long sampled reading. '.repeat(40), ai: false, recognition: true};
+  let source = longSource;
+  const {dialog, ui} = fixture(async () => [Uint8Array.of(1)], true, undefined, undefined, () => source);
+  assert.equal(dialog.children.find(el => el.children[0]?.tag === 'textarea').children[0].value, '');
+  source = {text: 'A shorter correction.', ai: false, recognition: true};
+  ui.sourceChanged();
+  assert(dialog.children.some(el => el.textContent.includes('Use the updated caption')));
+  source = longSource;
+  ui.sourceChanged();
+  assert(dialog.children.some(el => el.textContent.includes('changed back')));
 });
