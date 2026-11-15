@@ -183,3 +183,5 @@ Sizes are estimates, not measurements. Check first whether the sharer's saved pr
 - **15 Nov 2026, share one Editor post (ADR-060 §1, patch 2).** The sharer's link carries `ai:<entry id>:<source key>`; a newcomer is admitted and taken to that card; a missing post leaves the room usable; the source line is added at export outside the editable caption. Newcomer check: `checks/editor-share-newcomer-browser.mjs`.
 
 - **15 Nov 2026, source words (ADR-060 §2, patch 3).** Only excerpts whose exact id and revision a standing Editor post cites are marked, by attribute and an edge line; nothing is dimmed or hidden.
+
+- **15 Nov 2026, Save data (ADR-060 §3, patch 4).** Optional key-moments-only automatic video for a viewer; queued and running routine video is dropped when the choice changes, requests are kept, and received video bytes are counted on the receiver. A measured saving on a real capture is still to do.

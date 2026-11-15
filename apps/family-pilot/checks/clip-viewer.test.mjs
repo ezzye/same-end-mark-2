@@ -609,3 +609,48 @@ test('late restored video position is applied only before movement and never sta
  let saved;const h=setup(1,undefined,{prepareOnly:true,clickOnly:true,localPlaybackCurrent:()=>true,viewingPosition:(_id,_asset,_d,_e,time)=>time===undefined?saved:undefined,programmeReady(){}});h.cards[0].durationMs=30000;h.cards[0].manifest.sha256='a'.repeat(64);h.video.duration=30;h.video.currentTime=0;let plays=0;h.video.play=()=>{plays++;return Promise.resolve()};
  try{h.viewer.request('c0','play');await tick();await tick();h.video.dispatchEvent(new Event('loadedmetadata'));saved=8;h.viewer.restorePosition();assert.equal(h.video.currentTime,8);assert.equal(plays,0)}finally{h.close()}
 });
+
+test('Save data: only eligible posts are prepared, and a change of eligibility drops queued and running automatic work but never a request',async()=>{
+ const local=new Set(),eligible=new Set(['c0','c1','c2']),signals=new Map(),waits=new Map();
+ const h=setup(3,undefined,{prepareOnly:true,clickOnly:true,localPlaybackCurrent:()=>true,has:id=>local.has(id),automatic:card=>eligible.has(card.clipId)});
+ h.download=(id,signal)=>{h.calls.push(id);signals.set(id,signal);const d=deferred();waits.set(id,d);signal.addEventListener('abort',()=>d.reject(new DOMException('Aborted','AbortError')));return d.promise.then(v=>{local.add(id);return v})};
+ const done=id=>waits.get(id).resolve([Uint8Array.of(1)]),settle=async()=>{for(let i=0;i<4;i++)await tick()};
+ try{
+  // Newest first: c2 starts as automatic work.
+  h.viewer.start('highlights');await settle();assert.deepEqual(h.calls,['c2']);
+  // The viewer turns Save data on and c2 is routine: the running automatic transfer is stopped.
+  eligible.clear();eligible.add('c0');h.viewer.recheckAutomatic();await settle();
+  assert.equal(signals.get('c2').aborted,true,'running routine video is stopped');
+  // Only the key-moment clip is prepared next; c1 and c2 are left alone.
+  assert.deepEqual(h.calls,['c2','c0']);done('c0');await settle();h.viewer.observe();await settle();
+  assert.deepEqual(h.calls,['c2','c0'],'no routine video is prepared while the setting is on');assert(local.has('c0')&&!local.has('c1')&&!local.has('c2'));
+  // A deliberate Get of a routine clip is honoured, and a recheck does not cancel it.
+  h.viewer.request('c1','get');await settle();assert.equal(h.calls.at(-1),'c1');h.viewer.recheckAutomatic();await settle();
+  assert.equal(signals.get('c1').aborted,false,'a request the viewer made is preserved');done('c1');await settle();assert(local.has('c1'));
+  // Setting turned off again: the remaining routine clip becomes automatic work once more.
+  eligible.add('c1');eligible.add('c2');const before=h.calls.length;h.viewer.recheckAutomatic();await settle();
+  assert.equal(h.calls.length,before+1);assert.equal(h.calls.at(-1),'c2');assert.equal(signals.get('c2').aborted,false);
+ }finally{h.close()}
+});
+
+test('Save data: automatic work that is only queued is dropped when it stops being eligible',async()=>{
+ const eligible=new Set(['c0','c1']);let busy=true;
+ const h=setup(2,undefined,{prepareOnly:true,clickOnly:true,localPlaybackCurrent:()=>true,automatic:card=>eligible.has(card.clipId)});h.busy=true;
+ try{
+  h.viewer.start('highlights');for(let i=0;i<4;i++)await tick();assert.deepEqual(h.calls,[],'queued behind other work');
+  eligible.clear();h.viewer.recheckAutomatic();h.busy=false;h.viewer.observe();for(let i=0;i<4;i++)await tick();
+  assert.deepEqual(h.calls,[],'the queued routine video never starts');
+  eligible.add('c0');h.viewer.recheckAutomatic();for(let i=0;i<4;i++)await tick();assert.deepEqual(h.calls,['c0']);
+ }finally{h.close()}
+});
+
+test('received video bytes are counted on the receiver, split by automatic work and the viewer\'s requests',async()=>{
+ const local=new Set(),h=setup(2,undefined,{prepareOnly:true,clickOnly:true,localPlaybackCurrent:()=>true,has:id=>local.has(id),automatic:card=>card.clipId==='c1'});
+ h.download=async(id,signal,onProgress)=>{h.calls.push(id);onProgress({clipId:id,verifiedBytes:400,totalBytes:1024,source:'peer',remoteVerifiedBytes:400});onProgress({clipId:id,verifiedBytes:1024,totalBytes:1024,source:id==='c1'?'peer':'local',...(id==='c1'?{remoteVerifiedBytes:1024}:{})});local.add(id);return [Uint8Array.of(1)]};
+ try{
+  assert.deepEqual(h.viewer.receivedPeerBytes(),{automatic:0,manual:0});
+  h.viewer.start('highlights');for(let i=0;i<4;i++)await tick();assert.deepEqual(h.calls,['c1']);assert.deepEqual(h.viewer.receivedPeerBytes(),{automatic:1024,manual:0});
+  h.viewer.request('c0','get');for(let i=0;i<4;i++)await tick();
+  assert.deepEqual(h.viewer.receivedPeerBytes(),{automatic:1024,manual:400},'bytes read from this device\'s own copy are not counted as received');
+ }finally{h.close()}
+});

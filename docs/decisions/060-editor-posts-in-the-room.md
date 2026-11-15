@@ -25,3 +25,15 @@ This replaces the first candidate, which dimmed every passage up to the latest c
 
 Checks: one view test in `checks/newest-first-view.test.mjs` (exact id and revision, skipped and later words unmarked, nothing hidden or dimmed, same elements and focus kept across renders, withdrawal clears the mark, mixed passage); in `checks/editor-share-newcomer-browser.mjs`, cited passages in Chromium are marked, shown and at full opacity. Not measured: scroll position in a real browser while a post arrives (a new card legitimately moves the feed under the existing anchoring rules).
 
+## 3. Save data: video only for key moments
+
+A viewer may tick **Save data: prepare video only for key moments** (off by default, this device only). While it is on, video is prepared without being asked for only for clips whose signed programme position covers words cited by a standing Editor post of the top significance (`src/key-moment-clips.ts`). Get and Play on any post work as before; text, pictures and sound are unaffected. Nothing about publishing changes.
+
+**Rechecking.** The first candidate applied the choice only when picking the next clip, so a routine video already queued was still fetched after the viewer ticked the box. `recheckAutomatic()` in `src/clip-viewer.ts` now runs when the box changes and when Editor posts change while it is ticked. It drops queued automatic work for a post that is no longer eligible, stops a running automatic transfer for such a post, and then looks again, so a clip that has become eligible (the box was cleared, or a key moment was posted about it) is picked up. Only requests whose action is automatic are examined; a Get or Play the viewer asked for is never cancelled.
+
+**Bytes on the receiver.** Network framing, unverified traffic and other room lanes are outside the counter. The viewer counts verified video payload progress reported by its clip downloads on this page, split into automatic preparation and the viewer's own requests (`receivedPeerBytes()`); bytes read from the device's own verified copy are not counted. The totals are shown under the option once any video has arrived, and appear in the test-mode snapshot as `videoPeerBytes`.
+
+Checks: three tests in `checks/clip-viewer.test.mjs` (running routine transfer stopped on recheck, only the eligible clip prepared, a Get preserved through a recheck, routine work resumes when the choice is cleared; queued work dropped before it starts; receiver byte split) and `checks/key-moment-clips.test.mjs`. In the headless browser run the option exists and is off by default.
+
+Not done: a measured saving. That needs a real capture with clips and a receiver on a metered link; the counter above is the instrument for it. Bytes of a stopped transfer that had already arrived are counted and are not refunded.
+
