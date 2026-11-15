@@ -191,7 +191,17 @@ import {validateClipCard,validateClipManifest} from './src/clip-contract';
 import {validateClipRecognition} from './src/clip-caption-room';
 window.__socialValidateRecognition=(card,proof)=>validateClipRecognition(proof,card.roomId,card.sourceKey,card);
 import {validateClipAudioAssetCard} from './src/clip-audio-asset-contract';
-import {validateAudioFragmentCard} from './src/clip-audio-fragment-contract';
+import {AUDIO_FRAGMENT_SIZE,validateAudioFragmentCard} from './src/clip-audio-fragment-contract';
+import {buildObjectInfo} from './src/object-integrity';
+window.__socialExpectedAudioParts=async raw=>{
+ const bytes=new Uint8Array(raw),out=[];
+ for(let offset=0;offset<bytes.length;offset+=AUDIO_FRAGMENT_SIZE){
+  const {info}=await buildObjectInfo(bytes.subarray(offset,offset+AUDIO_FRAGMENT_SIZE));
+  const digest=new Uint8Array(await crypto.subtle.digest('SHA-1',info));
+  out.push(Array.from(digest,x=>x.toString(16).padStart(2,'0')).join(''));
+ }
+ return out;
+};
 import {validateClipStillCard} from './src/clip-still-contract';
 import {validateTranscript} from './src/transcript-room';
 import {validateProgrammePosition} from './src/programme-position';

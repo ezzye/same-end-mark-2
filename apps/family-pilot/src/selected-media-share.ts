@@ -122,18 +122,18 @@ export function createSelectedMediaShare(options: {
     useFull,
     suggestionNote,
     attribution,
+    fit,
+    prepare,
+    native,
+    copy,
+    download,
+    close,
+    status,
     preview,
     image,
     view,
     details,
     fullCaption,
-    fit,
-    status,
-    prepare,
-    download,
-    copy,
-    native,
-    close,
   );
   document.body.append(dialog);
   let previewUrl = "",
@@ -164,6 +164,9 @@ export function createSelectedMediaShare(options: {
     native.disabled = false;
   };
   const clear = () => {
+    const focusOnAction = dialog.open && [download, copy, native].some(button => button === document.activeElement);
+    prepare.hidden = false;
+    if (focusOnAction && !prepare.disabled) prepare.focus({preventScroll: true});
     if (expiryTimer !== undefined) clearTimeout(expiryTimer);
     expiryTimer = undefined;
     if (previewUrl) {
@@ -190,8 +193,17 @@ export function createSelectedMediaShare(options: {
   const linkAllowance = "https://example.com/room";
   const captionWithSource = (text: string) =>
     [shareableNote, text.trim(), attribution.textContent].filter(Boolean).join("\n\n");
-  const attributionFor = (kind: ExportKind, author: string, text: string, ai: boolean, recognition: boolean, edited: boolean) =>
-    `${partialContext ? `Partial ${mediaLabels[kind].toLowerCase()}` : mediaLabels[kind]} from ${author === "the room sharer" ? "the sharer" : author}${text.trim() && ai ? (edited ? " · Edited AI caption from sampled speech (uncertain)" : " · AI caption from sampled speech (uncertain)") : text.trim() && recognition ? (edited ? " · Edited speech recognition (uncertain)" : " · Speech recognition (uncertain)") : ""}.`;
+  const attributionFor = (kind: ExportKind, author: string, text: string, ai: boolean, recognition: boolean, edited: boolean) => {
+    const media = mediaLabels[kind];
+    const sharer = author === "the room sharer";
+    const origin = partialContext && sharer
+      ? `Sharer’s ${media.toLowerCase()}`
+      : `${media} from ${sharer ? "the sharer" : author}`;
+    const context = partialContext ? ", limited context" : "";
+    const provenance = ai ? "AI caption from sampled speech" : recognition ? "Speech recognition" : "";
+    const label = edited && recognition && !ai ? "Edited speech recognition" : edited ? `Edited ${provenance}` : provenance;
+    return `${origin}${context}${text.trim() && provenance ? ` · ${label} (uncertain)` : ""}.`;
+  };
   const update = () => {
     resetHandoff();
     attribution.textContent = selected
@@ -371,6 +383,9 @@ export function createSelectedMediaShare(options: {
           status.textContent = native.hidden
             ? "Attach the downloaded file and paste the copied caption with its room link."
             : "File and room link ready. If your share app leaves out the caption, use Copy caption.";
+          const focusOnPrepare = document.activeElement === prepare;
+          prepare.hidden = true;
+          if (focusOnPrepare) (native.hidden ? copy : native).focus({preventScroll: true});
           watchAuthority();
         } finally {
           if (guard !== undefined) clearTimeout(guard);
