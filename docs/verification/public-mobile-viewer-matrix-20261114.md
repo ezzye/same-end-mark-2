@@ -37,3 +37,20 @@ Chrome recorded zero play calls before the tap on each Android viewer. Both iOS 
 Xcode on the test Mac offered iOS 26.5 and 27.0. Attempts to obtain iOS 17.5, 18.4 and 18.5 returned “not available for download”. An iPhone 13 profile on iOS 26.5 provides no evidence about Safari on iOS 17 or 18.
 
 The test host left, the disposable invitation was removed, the two owned iOS simulator instances were deleted, and the two owned Android debugging forwards were removed. The host browser's cleanup audit returned false. Full browser cleanup remains unverified. Readiness time, smoothness beyond the sampled intervals, physical iPhone behaviour, performance through an entire match and capacity at 100 viewers remain open.
+
+## Public release 3cc1128f, 15 November 2026
+
+A Mac captured a Chrome tab showing generated football action and synthetic speech. The public host loaded the script whose SHA-256 was `3cc1128feae9b7e83b77e7177412315cb1bffbdd755b40c8903493359046e8df`. Android pages reported that script path. Both Safari simulators used the same private room as the first Android checks. The cold cellular measurement used a second ordinary unlisted room and a newly generated post.
+
+| Receiver | Deliberate video playback | Separate recorded audio |
+| --- | --- | --- |
+| iPhone 13 simulator, iOS 26.5 Safari | Moving pitch and player clock from 0:01 to 0:06 | 0:02 to 0:06 |
+| iPhone 18 Pro simulator, iOS 27.0 Safari | Moving pitch and player clock from 0:00 to 0:05 | 0:03 to 0:07 |
+| Android 16 emulator, Chrome 157.0.8103.78 | Get to ready in 17.7 seconds, then 9 to 71 frames | 0.48 to 2.99 seconds, decoded audio bytes increased from 8,660 to 32,343 |
+| Physical Pixel 10 Pro XL, Android 17, Chrome 157.0.8103.51, cellular | Cold Get to ready in 22.1 seconds, then 15 to 78 frames | 0.22 to 2.73 seconds, decoded audio bytes increased from 5,361 to 29,986 |
+
+The first physical-phone debugger target changed during navigation. Reattaching showed playback. On another visit the video was already saved. The fresh-post repeat used a stable target with observation installed before joining. The main peer connection received 1,587,188 additional bytes between Get and ready. This is aggregate ICE candidate-pair traffic. Both Android runs observed zero playback calls before a deliberate selection. The two simulator runs used native Safari screenshots and playback clocks. Initial automated touches sometimes left the screen unchanged. Retrying on the visible control started playback. Physical first-tap reliability is open.
+
+The two iOS versions were the oldest and newest installed on this Mac. Physical iPhones, iOS 18 and earlier, iPads, actual speaker output, network handover, protected content and long sessions fall outside this test. An independent reader checked the screenshots, clocks, Android decoder counters and the scope of the connection measurements.
+
+Both hosts left. The owned iOS devices were deleted, the Android emulator stopped, and the Pixel test tabs and temporary debugger mappings were removed. The first host's automatic guard missed a periodic process census. After verifying the browser exit, absence of its observed processes and open files, and the ownership marker, path and inode of its retained profile, the profile was removed. The second host completed its automatic cleanup.
