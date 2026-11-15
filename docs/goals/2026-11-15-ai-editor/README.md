@@ -185,3 +185,5 @@ Sizes are estimates, not measurements. Check first whether the sharer's saved pr
 - **15 Nov 2026, source words (ADR-060 §2, patch 3).** Only excerpts whose exact id and revision a standing Editor post cites are marked, by attribute and an edge line; nothing is dimmed or hidden.
 
 - **15 Nov 2026, Save data (ADR-060 §3, patch 4).** Optional key-moments-only automatic video for a viewer; queued and running routine video is dropped when the choice changes, requests are kept, and received video bytes are counted on the receiver. A measured saving on a real capture is still to do.
+
+- **15 Nov 2026, capture timing (ADR-061, patch 5).** The contextual recorder bounds media time zero by the pipeline start and the first encoded packet instead of by startup and the first fragment. Component-tested only; the Mac Chrome captures must be repeated. Retention limits unchanged.

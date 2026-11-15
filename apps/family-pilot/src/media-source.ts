@@ -161,8 +161,8 @@ async function startCapturePublisher(stream: MediaStream, options: PublisherOpti
     offset ??= Math.min(packet.timestamp, 0);
     if (Number.isFinite(packet.timestamp) && Number.isFinite(packet.duration)) lastEnd = Math.max(lastEnd, packet.timestamp + packet.duration - offset);
   }; };
-  const observeVideo=packetObserver('video-packet');
-  const v = new MediaStreamVideoTrackSource(video, {...videoConfig, onEncodedPacket: packet => { observeVideo(packet);if(options.onMuxedTimingObject&&!timingFailed){if(videoPackets.length>=512)timingError(Error('Muxed video timing queue exceeded'));else{videoFirst ??= packet.timestamp;videoPackets.push({timestamp:packet.timestamp});}} }}, {frameRate, timestampBase: 'synced-zero'});
+  const observeVideo=packetObserver('video-packet');let originSeen=false;
+  const v = new MediaStreamVideoTrackSource(video, {...videoConfig, onEncodedPacket: packet => { if(!originSeen){originSeen=true;try{options.onMediaOrigin?.('latest')}catch{/* observer */}} observeVideo(packet);if(options.onMuxedTimingObject&&!timingFailed){if(videoPackets.length>=512)timingError(Error('Muxed video timing queue exceeded'));else{videoFirst ??= packet.timestamp;videoPackets.push({timestamp:packet.timestamp});}} }}, {frameRate, timestampBase: 'synced-zero'});
   // Preserve the live input format. Forcing a format transform here activates
   // Mediabunny's five-second batch resampler, starving this live muxed stream.
   const observeAudio = packetObserver('audio-packet');
@@ -216,6 +216,7 @@ async function startCapturePublisher(stream: MediaStream, options: PublisherOpti
   void v.errorPromise.catch(fail); if (a) void a.errorPromise.catch(fail);
   try {
     options.onState('starting', audio ? 'Checking captured audio and video' : 'Checking captured video');
+    try{options.onMediaOrigin?.('earliest')}catch{/* observer */}
     await deadline(output.start(), 15000, 'Encoder start', options.signal);
     if (options.signal.aborted) throw abortReason(options.signal);
     await deadline(startup, 15000, 'Live encoder startup', options.signal);

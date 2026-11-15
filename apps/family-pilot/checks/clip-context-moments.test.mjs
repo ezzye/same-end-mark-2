@@ -265,3 +265,21 @@ test('suspension is idempotent while stopping and can stop a just-restarted enco
  let finish;const h=harness({publisher:async(stream,o)=>{await o.onObject({track:'muxed',mime:'video/mp4; codecs="avc1.42001e, mp4a.40.2"',codecConfigId:'a',kind:'init',sequence:0,mediaStartMs:0,durationMs:0,bytes:new Uint8Array(1)});return {stop:()=>new Promise(r=>finish=r)}}});
  h.controller.start();await tick();const first=h.controller.suspendRecording(),duplicate=h.controller.suspendRecording();await tick();finish();assert.equal(await first,true);assert.equal(await duplicate,true);assert.equal(await h.controller.resumeRecording(),true);await tick();const again=h.controller.suspendRecording();await tick();finish();assert.equal(await again,true);assert.equal(h.chooseCount,1);h.controller.stop();
 });
+
+test('capture origin is bounded by the pipeline start and the first encoded packet, not by encoder preparation and the first fragment',async()=>{
+ // The Mac trial: the first fragment arrived 4.61 s after startup and the recorder fell back.
+ const run=async({prep,first,fragment,hooks=true,throwing=false})=>{
+  const clocks=[],ended=[];let h;
+  h=harness({recordingClock:r=>clocks.push(r),recordingEnded:(id,reason)=>ended.push(reason),publisher:async(_stream,o)=>{
+   h.setTime(prep);if(hooks){o.onMediaOrigin('earliest');if(throwing)o.onMediaOrigin('earliest')}
+   h.setTime(prep+first);if(hooks){o.onMediaOrigin('latest');o.onMediaOrigin('latest')}
+   h.setTime(prep+first+fragment);await o.onObject(h.object(0));return {stop:async()=>{}}}});
+  h.controller.start();await tick();await tick();const result={clocks,ended};h.controller.stop();await tick();return result;
+ };
+ const slow=await run({prep:2100,first:310,fragment:2200});
+ assert.equal(slow.clocks.length,1,'a 4.61 s start no longer loses the retained window');assert.deepEqual(slow.ended.filter(r=>r==='error'),[]);
+ assert.equal(slow.clocks[0].originEarliestMonoMs,1850,'pipeline start less the buffered-frame margin');assert.equal(slow.clocks[0].originLatestMonoMs,2410,'first encoded packet; repeated calls do not move it');
+ const unobserved=await run({prep:2100,first:310,fragment:2200,hooks:false});assert.equal(unobserved.clocks.length,0,'without the observations the old bound still applies');
+ const stalled=await run({prep:500,first:4300,fragment:2000});assert.equal(stalled.clocks.length,0,'a first packet more than four seconds after the pipeline start is still uncertain');
+ const quick=await run({prep:100,first:40,fragment:2000});assert.equal(quick.clocks.length,1);assert.equal(quick.clocks[0].originEarliestMonoMs,0,'the margin never moves the bound before the recording began');assert.equal(quick.clocks[0].originLatestMonoMs,140);
+});

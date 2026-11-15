@@ -70,6 +70,8 @@ export function sourceNoteCaption(note:string, automaticCaption:string){
 }
 
 /** Continuous capture and a bounded local, keyframe-aligned context ring. */
+/** A frame already buffered by the browser may be stamped slightly before the pipeline's start call. */
+const ORIGIN_START_MARGIN_MS=250;
 export function createClipContextMoments(deps:Dependencies) {
   const now=deps.now || (()=>({mono:performance.now(),wall:Date.now()}));
   const set=deps.setTimer || ((fn,delay)=>setTimeout(fn,delay));
@@ -270,7 +272,7 @@ export function createClipContextMoments(deps:Dependencies) {
     r.earliest=now().mono;
     r.recordingRetired=false;r.recording={recordingId:randomKey(),sourceMonoMs:r.source.mono,originEarliestMonoMs:r.earliest};
     const recordingId=r.recording.recordingId;
-    let tap:ExperimentalAudioRemux|undefined;
+    let tap:ExperimentalAudioRemux|undefined,originLatest:number|undefined;
     try{tap=deps.recordingStarted?.({...r.recording})}catch{/* Observer failure must not stop capture. */}
     if(!valid(r)||r.transitioning||r.recordingRetired){try{tap?.cancel()}catch{}return}
     r.audioTap=tap;
@@ -280,11 +282,21 @@ export function createClipContextMoments(deps:Dependencies) {
         if(valid(r)&&!r.transitioning&&!r.recordingRetired&&r.recording?.recordingId===recordingId)
           try{deps.recordingAudioSample!(recordingId,sample)}catch{/* Optional PCM observation cannot stop capture. */}
       }} : {}),
+      // Media time zero was captured after the pipeline began reading the tracks and no later than the first encoded
+      // video packet. Those two observations bound the origin without counting encoder preparation or the wait for the
+      // first two-second fragment, which together exceeded the allowed span on real captures. A frame the browser had
+      // already buffered may slightly precede the start call, hence the margin. Without them the old bounds apply.
+      onMediaOrigin:bound=>{
+        if(!valid(r)||r.transitioning||r.recordingRetired||r.recording?.recordingId!==recordingId||r.ring.length)return;
+        const at=now().mono;if(!Number.isFinite(at))return;
+        if(bound==='earliest'){const tightened=at-ORIGIN_START_MARGIN_MS;if(originLatest===undefined&&tightened>r.earliest!){r.earliest=tightened;r.recording={...r.recording!,originEarliestMonoMs:tightened}}}
+        else if(originLatest===undefined&&at>=r.earliest!)originLatest=at;
+      },
       onObject:async object=>{
         if(!valid(r)||r.transitioning||r.recordingRetired||r.recording?.recordingId!==recordingId)throw new DOMException('Moment cancelled','AbortError');
         if(object.kind==='init'){
           if(r.ring.length||object.sequence!==0){fallback(r,'The capture format changed.');return}
-          const latest=now().mono;r.clock={sourceMonoMs:r.source!.mono,originEarliestMonoMs:r.earliest!,originLatestMonoMs:latest};
+          const latest=originLatest??now().mono;r.clock={sourceMonoMs:r.source!.mono,originEarliestMonoMs:r.earliest!,originLatestMonoMs:latest};
           if(!Number.isFinite(latest)||!Number.isFinite(r.earliest)||latest<r.earliest!||latest-r.earliest!>4000){fallback(r,'The capture clock is uncertain.');return}
           if(r.recording&&!r.recordingRetired){
             r.recording={...r.recording,originLatestMonoMs:latest};
