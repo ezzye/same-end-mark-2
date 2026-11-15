@@ -21,3 +21,13 @@ From `apps/family-pilot`, run `npm run build` and the native Chromium check `nod
 The new client preserves the earliest valid arrival across repeated announcements, concurrent saves and cold restore. Optional source-signed timing stays in a bounded, room-scoped IndexedDB index. The previous production reader accepts the original record schema and preserves this index when it rewrites a post. A damaged proof is discarded while valid content remains available. Legacy media with no recorded arrival can still play. A separate test covers a second publisher’s media-only storage, racing writes and cold restore.
 
 These runs contribute to SF-01, SF-02, SF-05 and SF-07. Each broader acceptance group remains open. Physical iPhone coverage, match-length repeated posting, separate-network multi-sharer departure and independent editorial acceptance require distinct evidence.
+
+## Production check
+
+Source [PR 259](https://github.com/ezzye/same-end-mark-2/pull/259) merged at `14286e5`. The Pages release [e0be377](https://github.com/ezzye/same-end/commit/e0be377cb4b7ef03c0753b29e5c3528f7360ac24) served `/app-a2b0a05d21270660.js`. The public manifest and all 29 assets matched the staged bytes. All 3,943 regression tests passed with zero skips.
+
+On the updated public site, a viewer received and played a generated video. The sole publisher closed. The viewer then closed and reopened at 00:39:01 with no other participant connected. The details still read “Shared 00:38:45 · Arrived 00:38:45 · About 0:00–0:30 into the sharer’s recording”. Playback waited for a fresh tap and the selected player showed the same recording interval.
+
+This public journey used two isolated Chromium contexts on one Mac, the normal public interface, a private unlisted room and generated moving content. The browser verified the candidate digest before room creation. Owned-resource cleanup passed. The older and newer Mobile Safari simulator runs, Android emulator and cellular Pixel tested the preceding release. See the [separate device evidence](https://github.com/ezzye/same-end-mark-2/pull/257).
+
+The public screenshot also revealed a separate live-sound status saying “Programme position unknown” under the known recording interval. The follow-up changes that status to “Time behind the latest shared sound is unknown.” A native reopen check asserts the recording interval and the separate sound-distance label together.

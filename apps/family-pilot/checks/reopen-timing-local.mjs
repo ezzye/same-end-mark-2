@@ -347,6 +347,8 @@ try {
   );
   evidence.after.playerPosition = await viewer.locator('#video-programme-position').innerText();
   assert.equal(evidence.after.playerPosition, detailAfter.split(' · ').at(-1));
+  assert.equal(await restored.locator('details .programme-time').innerText(),
+    'Time behind the latest shared sound is unknown.');
   checks.playerMatchesDetails = true;
   await viewer.screenshot({ path: reportPath + '.viewer.png', fullPage: true });
   checks.noUnexpectedExternalRequests = errors.length === 0;
