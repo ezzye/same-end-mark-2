@@ -255,3 +255,5 @@ See the [four-minute two-sharer room and saved-post timing checks](sustained-roo
 The published follow-up to the [shared-reply recovery check](reopened-member-reply-20261115.md) also held the exact original reply in view during initial history delivery. A subsequent intentional scroll and draft were preserved on a new arrival. This is scoped evidence for SF-03, SF-06 and SF-07.
 
 The [two iPhone simulator and Android emulator checks](mobile-post-preview-20261115.md) cover deliberate playback of the peer-received video and separate audio on the release containing that follow-up.
+
+The [two-sharer resource trial](sustained-room-and-reopened-post-time-20261115.md) records the outstanding match-length gate and measured browser baseline. [Additional-source caption startup](primary-caption-context-20261114.md) records which clip identities reach caption processing when speech model preparation spans several completed clips.

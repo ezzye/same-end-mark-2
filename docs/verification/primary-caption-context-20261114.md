@@ -32,3 +32,7 @@ The independent usability critic read the delivered post and preview. Both displ
 ### Two adjacent source passages
 
 The [matched football-post trial](adjacent-speech-on-a-football-post-20261114.md) extends the single-sample fallback with an optional pair of independently signed passages. The receiver can read both and inspect the source ranges. Eligible DeepSeek captions retain precedence.
+
+## Starting a second source with a cold speech model
+
+A callback-level comparison extracted the actual additional-publisher publication and speech-readiness wiring from the previous release and the candidate. The coordinator, model-ready signal and caption-controller boundary were substituted. For three clips completed before readiness the previous code handed only the last clip to the controller. The candidate handed over the opening clip and the most recent distinct clip. Expired, replaced and cleared-source cases retained their existing authority checks. A focused controller test also exercised a new clip arriving synchronously during that handoff.

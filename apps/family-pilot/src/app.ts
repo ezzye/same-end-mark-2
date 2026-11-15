@@ -1,3 +1,4 @@
+import {createCaptionStartupHandoff} from './caption-startup-handoff';
 import {createRoomIceConfig} from './ice-config';
 import {createManifestDiscovery} from './manifest-discovery';
 import {clipStartupMode,type ClipStartupMode} from './clip-startup-mode';
@@ -1073,7 +1074,7 @@ const stills=createClipStillRoom(card=>{clips.persistPost(card.clipId);renderCli
 const audioAssets=createClipAudioAssets(card=>{clips.persistPost(card.clipId);if(timeline.addAudio(card))timelineView.announce('audio')});
 const extraStillController=createClipStillController(),extraAudioController=createClipAudioAssetController();
 const extraCaptionController=createClipCaptionController(),extraAiRequests=createAiRequestQueue();
-let extraViewerCredential='',extraSpeechSource:TranscriptSource|undefined,extraPendingCaption:ClipCard|undefined;
+let extraViewerCredential='',extraSpeechSource:TranscriptSource|undefined;
 const extraPostCommits=new Map<string,Promise<unknown>>();
 const extraReader=createClipEnrichmentReader((id,signal)=>sourceHub!.audioInput(id,signal),id=>sourceHub?.list().find(c=>c.clipId===id)?.signature);
 const allImages=()=>clipOwners.filterAssets([...stills.list(),...(sourceHub?.images()??[])]);
@@ -1465,15 +1466,21 @@ const moments=createClipContextMoments({recordingStarted:recording=>{activeRecor
 type AdditionalSource={member:string;sourceKey:string;generation:number};
 let extraCaptureSource:AdditionalSource|undefined,extraExportConsentSource:AdditionalSource|undefined;
 function additionalCurrent(){return !!extraCaptureSource&&!!publisherControl?.mayPublish(extraCaptureSource,'',true)&&!!sourceHub&&role==='viewer'&&roomProfile===CHAT_ROOM_PROFILE}
+const extraCaptionStartup = createCaptionStartupHandoff({
+  current: () => additionalCurrent() && $<HTMLInputElement>('publisher-caption-opt-in').checked,
+  ready: () => extraSpeechSource?.track?.readyState === 'live' && !extraSpeechSource.signal.aborted && localTranscriberPrepared(),
+  card: id => sourceHub?.list().find(card => card.clipId === id),
+  enqueue: card => extraCaptionController.enqueue(card),
+});
 const extraSpeechReadiness=createSourceSpeechReadiness<TranscriptSource>({
  wanted:()=>!!$<HTMLInputElement>('publisher-caption-opt-in')?.checked,
  current:source=>additionalCurrent()&&source===extraSpeechSource,
  supported:localTranscriberSupported,prepared:localTranscriberPrepared,
  prepare:(signal,onProgress)=>prepareLocalTranscriber({signal,onProgress}),
  status:text=>{const el=$('publisher-caption-status');if(el)el.textContent=text},
- ready:()=>{if(extraPendingCaption)extraCaptionController.enqueue(extraPendingCaption)}
+ ready:()=>extraCaptionStartup.flush()
 });
-function stopExtraEnrichment(){if(extraCaptureSource)renditionController.detach();extraPostCommits.clear();extraPendingCaption=undefined;extraSpeechSource=undefined;extraSpeechReadiness.clear();extraCaptionController.detach();extraAiRequests.detach()}
+function stopExtraEnrichment(){if(extraCaptureSource)renditionController.detach();extraPostCommits.clear();extraCaptionStartup.clear();extraSpeechSource=undefined;extraSpeechReadiness.clear();extraCaptionController.detach();extraAiRequests.detach()}
 function startExtraEnrichment(source:AdditionalSource){
  const generation=session,current=()=>generation===session&&extraCaptureSource===source&&additionalCurrent();
  attachRenditionPreparation(current,source);
@@ -1496,8 +1503,7 @@ async function publishAdditionalMoment(caption:string,objects:MediaInput[],durat
  renditionController.enqueue(card);
  extraStillController.enqueue(card);extraAudioController.enqueue(card);
  if($<HTMLInputElement>('publisher-caption-opt-in').checked){
-  extraPendingCaption=card;
-  if(extraSpeechSource?.track?.readyState==='live'&&localTranscriberPrepared())extraCaptionController.enqueue(card);
+  extraCaptionStartup.offer(card);
  }
  if(config.publisherPostIndex===1&&control){
   const pending=control.commitPost(source,card).then(()=>{if(current())return hub.refreshCommitted()});
@@ -1512,7 +1518,7 @@ const extraMoments=createClipContextMoments({
  publish:publishAdditionalMoment,
  capacity:()=>({used:sourceHub?.used??0,count:sourceHub?.list().length??0,busy:!!sourceHub?.busy||viewer.busy}),
  current:additionalCurrent,ready:additionalCurrent,
- sourceChanged:source=>{if(extraCaptureSource)renditionController.resetSource();if(!source){$<HTMLInputElement>('publisher-source-note').value='';$<HTMLInputElement>('publisher-source-note').disabled=false}extraPendingCaption=undefined;extraSpeechSource=source;extraCaptionController.resetSource();extraSpeechReadiness.update(source)},
+ sourceChanged:source=>{if(extraCaptureSource)renditionController.resetSource();if(!source){$<HTMLInputElement>('publisher-source-note').value='';$<HTMLInputElement>('publisher-source-note').disabled=false}extraCaptionStartup.clear();extraSpeechSource=source;extraCaptionController.resetSource();extraSpeechReadiness.update(source)},
  changed:text=>{const el=$('publisher-status');if(el)el.textContent=text;renderPublisher();renderClips()}
 });
 const publisherRequestsBox=$('publisher-requests');
@@ -1558,7 +1564,7 @@ function renderPublisher(){
 $('publisher-request').onclick=()=>{void publisherControl?.request().then(()=>{$('publisher-status').textContent='Request sent. The owner must approve before you can share.';renderPublisher()},error=>{$('publisher-status').textContent=error instanceof Error?error.message:'Request failed.'})};
 $('publisher-start').onclick=()=>{const self=publisherControl?.self();if(!self||!publisherControl?.mayPublish(self,'',true)||typeof navigator.mediaDevices?.getDisplayMedia!=='function')return;extraCaptureSource=self;startExtraEnrichment(self);extraStillController.enable(true);extraAudioController.enable(true);extraMoments.start($<HTMLInputElement>('publisher-source-note').value);$<HTMLInputElement>('publisher-source-note').disabled=extraMoments.active;if(!extraMoments.active)$<HTMLInputElement>('publisher-source-note').value='';renderPublisher()};
 $('publisher-caption-retry').onclick=()=>extraSpeechReadiness.update(extraSpeechSource);
-$('publisher-caption-opt-in').onchange=()=>{extraPendingCaption=undefined;extraCaptionController.enable($<HTMLInputElement>('publisher-caption-opt-in').checked);extraSpeechReadiness.update(extraSpeechSource)};
+$('publisher-caption-opt-in').onchange=()=>{extraCaptionStartup.clear();extraCaptionController.enable($<HTMLInputElement>('publisher-caption-opt-in').checked);extraSpeechReadiness.update(extraSpeechSource)};
 $('publisher-stop').onclick=()=>{stopExtraEnrichment();extraStillController.enable(false);extraAudioController.enable(false);extraMoments.stop('Sharing stopped.');extraCaptureSource=undefined;renderPublisher()};
 let transcriptSource:TranscriptSource|undefined,transcriptGeneration=0;
 let transcriptAbortCleanup:(()=>void)|undefined,transcriptActivityStatus='',transcriptPublicationStatus='';
