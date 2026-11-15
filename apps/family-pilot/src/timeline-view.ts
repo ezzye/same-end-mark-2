@@ -9,7 +9,7 @@ import type {MatchUpdate} from './match-contract';
 import {boundClipCaption,isRecognition,type ClipDescription} from './clip-caption-binding';
 import type {CommentaryEntry} from './commentary-room';
 import type {TranscriptEntry} from './transcript-room';
-import {completeTextEnd,correctionLead,type TranscriptPassage} from './transcript-passage';
+import {completeTextEnd,correctionLead,standaloneDecisionCorrection,type TranscriptPassage} from './transcript-passage';
 import {fragmentClip} from './transcript-fragment-placement';
 import {formatRecordingWindow,positionForClip,type ProgrammePosition} from './programme-position';
 import type {ClipCard} from './clip-contract';
@@ -541,7 +541,8 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const suppressed=new Set<string>();
     for(const item of items)if(item.type==='transcript'){
       const full=item.value.members.map(member=>member.text).join(' ');
-      const caution=socialFeed&&(correctionLead(full)||item.value.members.some(transcriptNeedsReview));
+      const standalone=item.value.members.length===1&&standaloneDecisionCorrection(full);
+      const caution=socialFeed&&((correctionLead(full)&&!standalone)||item.value.members.some(transcriptNeedsReview));
       const end=item.value.uncertainStart||caution?0:completeTextEnd(full);let offset=0;
       if(!end)suppressed.add(item.key);
       for(const entry of item.value.members){const start=Math.max(0,Math.min(entry.text.length,end-offset));const text=entry.text.slice(start).trim();if(text)fragments.push({entry,text,...(socialFeed?{clipId:fragmentClip(entry,clips,fragmentPosition)}:{})});offset+=entry.text.length+1}

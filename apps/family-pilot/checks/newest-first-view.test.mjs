@@ -305,3 +305,16 @@ test('another fragment can move while a pending correction stays focused',()=>{
  f.api.setSocialFeed(true);f.api.setFragmentPosition((kind,id)=>kind==='clip'?{roomId:'room',sourceKey:'source',subject:{kind,id,signature:'cs'},recordingId:'r',startMs:0,endMs:10000,uncertaintyMs:0}:id==='b'&&linkB?{roomId:'room',sourceKey:'source',subject:{kind,id,signature:'sb'},recordingId:'r',startMs:1000,endMs:2000,uncertaintyMs:0}:undefined);f.api.render([card,item(a),item(b)]);
  const nodes=n=>[n,...n.children.flatMap(nodes)],control=nodes(content).find(n=>n.dataset.fragmentKey===JSON.stringify(['room','source','a']));control.focus();linkB=true;f.api.render([card,item(a),item(b)]);assert.equal(f.doc.activeElement,control);assert.equal(nodes(content).filter(n=>n.textContent===b.text).length,0);assert.equal(nodes(f.timeline).filter(n=>n.textContent===b.text).length,1);
 });
+
+test('social feed promotes only a complete single explicit correction without duplicating its source',()=>{
+ const f=fixture(),pending=new f.Element('details'),content=new f.Element('div');pending.id='transcript-pending';content.id='transcript-pending-content';pending.append(content);f.timeline.parentElement.append(pending);f.api.setSocialFeed(true);
+ const base={id:'f',roomId:'room',sourceKey:'source',signature:'signed',revision:0,startMs:1000,endMs:2000};
+ const entry=text=>({...base,text});const item=(members,extra={})=>({key:'transcript:f',type:'transcript',value:{members,...extra}});const nodes=n=>[n,...n.children.flatMap(nodes)];
+ for(const text of ['Correction: the referee gave a free kick, not a penalty.','Correction: it was a save, not a goal.','Correction: the umpire called a wide, not a no-ball.']){
+  f.api.render([item([entry(text)])]);const rows=nodes(f.timeline).filter(n=>n.dataset.entryType==='transcript');assert.equal(rows.length,1);assert(!rows[0].hidden);assert(nodes(rows[0]).some(n=>n.textContent===text));assert.equal(content.children.length,0);assert(pending.hidden);assert(nodes(rows[0]).some(n=>n.textContent.includes('may mishear')));
+ }
+ for(const [text,extra,concern] of [['Correction.',{},false],['Correction: he wasn’t.',{},false],['Correction: it was a save, not a',{},false],['Correction: it was a save, not a goal.',{uncertainStart:true},false],['Correction: it was a save, not a goal.',{},true],['Correction: it was a possible save, not a goal.',{},false]]){
+  const e={...entry(text),...(concern?{concern:'repetitive-speech'}:{})};f.api.render([item([e],extra)]);assert(!nodes(f.timeline).some(n=>n.dataset.entryType==='transcript'&&!n.hidden),text);assert(nodes(content).some(n=>n.textContent===text),text);
+ }
+ const first=entry('Correction: it was a save,'),second={...entry('not a goal.'),id:'g',signature:'second',startMs:2000,endMs:3000};f.api.render([item([first,second])]);assert(!nodes(f.timeline).some(n=>n.dataset.entryType==='transcript'&&!n.hidden));assert(nodes(content).some(n=>n.textContent===first.text));assert(nodes(content).some(n=>n.textContent===second.text));
+});

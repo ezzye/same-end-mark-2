@@ -32,3 +32,14 @@ export function canAppendTranscript(passage:TranscriptPassage,next:TranscriptEnt
 
 /** A correction cue signals caution, not an identified earlier claim. */
 export function correctionLead(text:string):boolean {return /^(?:\[\s*(?:silence|music|applause|laughter|noise|inaudible)\s*\]\s*){0,3}(?:correction|clarification|retraction|to clarify|to correct the record|one correction)\b/iu.test(text.trim())}
+
+/** A deliberately narrow standalone form, not a general grammar or truth test.
+ * Both the decision and its explicit contrast must be in the same excerpt. */
+export function standaloneDecisionCorrection(text:string):boolean {
+ // Only a single, whole, explicit contrast with named alternatives qualifies.
+ // Unknown sentence forms stay in fragments; this does not verify the words.
+ const match=/^Correction:\s+(?:it (?:was|is)|(?:the|a|an) [\p{L}-]+(?: [\p{L}-]+){0,2} (?:gave|awarded|called|made|scored|was|is))\s+(?:a|an|the) ([\p{L}-]+(?: [\p{L}-]+){0,3}),\s+not (?:a|an|the) ([\p{L}-]+(?: [\p{L}-]+){0,3})\.$/iu.exec(text.trim());
+ if(!match)return false;
+ const vague=/\b(?:maybe|perhaps|possibly|uncertain|alleged|apparent|possible|suspected|same|other|different|thing|one|something|anything|nothing)\b/iu;
+ return !vague.test(text)&&match[1].toLowerCase()!==match[2].toLowerCase();
+}
