@@ -18,7 +18,7 @@ function fixture({nested=false,wrapReserve=false,persistentComposer,correctTrans
   get firstElementChild(){return this.children[0]}get lastElementChild(){return this.children.at(-1)}get scrollHeight(){return this===timeline?this.children.length*180:400}
   get isConnected(){return this===body||!!this.parentElement?.isConnected}
   contains(n){return this===n||this.children.some(c=>c.contains(n))}
-  closest(selector){if(selector==='#session-panel')return panel;if(selector==='#room-feed')return feed;return null}
+  closest(selector){if(selector==='[hidden]'){let node=this;while(node){if(node.hidden)return node;node=node.parentElement}return null}if(selector==='#session-panel')return panel;if(selector==='#room-feed')return feed;return null}
   matches(selector){return selector==='input, textarea, select'&&this.tag==='input'}
   addEventListener(k,fn){const list=this.listeners.get(k)||[];list.push(fn);this.listeners.set(k,list)}
   setAttribute(k,v){this.attributes[k]=v}getAttribute(k){return this.attributes[k]??null}removeAttribute(k){delete this.attributes[k]}
@@ -353,4 +353,40 @@ test('restoring a signed disclosure on document and nested scrolling keeps it op
   assert.equal(f.api.restoreDurableAnchor(saved.post,saved.asset,saved.offset,true),true);
   assert.equal(details.open,true);assert.equal(f.actions,0);
  }
+});
+
+test('an Editor post links to the one clip whose signed position covers its cited words, and the link never starts playback',()=>{
+ const f=fixture(),card={...clip,value:{...clip.value,roomId:'room',sourceKey:'source',signature:'clip-signature',manifest:{sha256:'hash'}}};
+ const transcript={id:'cited',roomId:'room',sourceKey:'source',signature:'entry-signature',revision:0,text:'The referee points to the spot.',startMs:1200,endMs:2000};
+ const post={key:'commentary:desk',type:'commentary',value:{id:'desk',version:'semk2-commentary/2',kind:'key-moment',headline:'Penalty given',significance:3,text:'The referee points to the spot.',model:'deepseek-flash',revision:0,edited:false,withdrawn:false,evidence:[{transcript,quote:'points to the spot'}]}};
+ const pos=(kind,id)=>kind==='clip'?{roomId:'room',sourceKey:'source',subject:{kind,id,signature:'clip-signature'},recordingId:'r',startMs:0,endMs:5000,uncertaintyMs:0}:{roomId:'room',sourceKey:'source',subject:{kind,id,signature:'entry-signature'},recordingId:'r',startMs:1200,endMs:2000,uncertaintyMs:0};
+ const nodes=n=>[n,...n.children.flatMap(nodes)],link=()=>nodes(f.timeline).find(n=>n.dataset.action==='moment-clip');
+ f.api.setSocialFeed(true);f.api.render([card,post]);f.api.render([card,post]);assert.equal(link().hidden,true,'no position, no link');
+ f.api.setFragmentPosition(pos);f.api.render([card,post]);f.api.render([card,post]);assert.equal(link().hidden,false);assert.equal(link().dataset.clipId,'one');
+ const before=f.actions;for(const listener of link().listeners.get('click'))listener({});assert.equal(f.actions,before,'the link moves the reader; it does not play or fetch');
+ const focused=f.doc.activeElement;assert(focused&&['play','get'].includes(focused.dataset.action));
+ f.api.setFragmentPosition((kind,id)=>kind==='transcript'?{...pos(kind,id),startMs:9000,endMs:9800}:pos(kind,id));f.api.render([card,post]);assert.equal(link().hidden,true,'words outside the clip interval are not linked');
+});
+
+test('Editor source details are available on demand and sharer edits hide the old headline',()=>{
+ const f=fixture(),source={id:'speech',roomId:'room',sourceKey:'publisher',signature:'signed',revision:0,startMs:1200,endMs:2000,text:'The penalty is cancelled.'};
+ const post={key:'commentary:desk',type:'commentary',value:{id:'desk',version:'semk2-commentary/2',kind:'correction',headline:'Correction',significance:3,text:source.text,model:'deepseek-flash',revision:0,edited:false,withdrawn:false,evidence:[{transcript:source,quote:source.text}]}};
+ f.api.render([post]);const row=f.timeline.firstElementChild,nodes=n=>[n,...n.children.flatMap(nodes)],all=()=>nodes(row);
+ const headline=all().find(n=>n.className==='card-headline'),details=all().find(n=>n.tag==='details');
+ assert.equal(headline.hidden,false);assert.equal(headline.textContent,'Correction');assert.equal(details.open,undefined,'details start closed');
+ assert(all().some(n=>n.textContent==='Correction · AI'));assert(all().some(n=>n.textContent.startsWith('From transcript')));
+ assert(details.children.some(n=>/Source offsets 1\.2–2\.0s/.test(n.textContent)));assert(details.children.some(n=>n.textContent==='Provider: DeepSeek'));
+ assert(nodes(details).some(n=>/quote does not verify the claim/.test(n.textContent)));
+ const edited={...post,value:{...post.value,edited:true,text:'The sharer changed the account.'}};f.api.render([edited]);
+ assert.equal(f.timeline.firstElementChild,row);assert.equal(headline.hidden,true);assert.equal(headline.textContent,'');assert(all().some(n=>n.textContent==='AI commentary'));assert(all().some(n=>/Edited by sharer/.test(n.textContent)));assert(all().some(n=>n.textContent==='The sharer changed the account.'));
+});
+
+
+test('recap lookup finds only the matching visible post and does not move focus or scroll',()=>{
+ const f=fixture(),source={id:'speech',roomId:'room',sourceKey:'publisher',signature:'signed',revision:0,startMs:1200,endMs:2000,text:'Correction: the penalty is cancelled.'};
+ const post={key:'commentary:desk',type:'commentary',value:{id:'desk',version:'semk2-commentary/2',kind:'correction',headline:'Correction',significance:3,text:source.text,model:'deepseek-flash',revision:0,edited:false,withdrawn:false,evidence:[{transcript:source,quote:source.text}]}};
+ f.api.render([message('other'),post]);f.input.focus();const before=f.calls,target=f.api.recapTarget('commentary:desk');
+ assert.equal(target,f.timeline.children.find(n=>n.dataset.entryType==='commentary'));assert.equal(f.doc.activeElement,f.input);assert.equal(f.calls,before);
+ assert.equal(f.api.recapTarget('commentary:missing'),undefined);target.hidden=true;assert.equal(f.api.recapTarget('commentary:desk'),undefined,'hidden target is not navigable');target.hidden=false;
+ f.api.render([message('other'),post]);assert.equal(f.api.recapTarget('commentary:desk'),target,'normal rerenders preserve the target');assert.equal(f.doc.activeElement,f.input,'rerender does not steal focus');
 });

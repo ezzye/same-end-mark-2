@@ -1,0 +1,11 @@
+{
+  "description": "Author-created fictional baking-contest commentary for the live-desk Editor's general profile, written solely for this check. No broadcast, private chat, real person or media.",
+  "brief": "Fictional baking final, test recording",
+  "profile": "general",
+  "windows": [
+    {"id": "scene", "excerpts": [{"id": "g1", "startMs": 0, "endMs": 7000, "text": "Welcome back to the tent for the final. Three bakers are left, and today they must make a three-tier celebration cake in four hours."}], "editorChecks": "Scene-setter. Programme line recorded. Numbers that the speakers said may be kept; this profile has no score rule."},
+    {"id": "trouble", "excerpts": [{"id": "g2", "startMs": 60000, "endMs": 67000, "text": "Oh no. Mirela's bottom tier has cracked right across the middle as she lifted it from the tin."}, {"id": "g3", "startMs": 68000, "endMs": 74000, "text": "She says she will patch it with buttercream and hope the judges do not look too closely."}], "editorChecks": "A notable update told as one post, warm and with a light touch. Opens a thread. No invented feelings."},
+    {"id": "judging", "excerpts": [{"id": "g4", "startMs": 200000, "endMs": 208000, "text": "The judges cut into Mirela's cake. The crack does not matter at all, says the head judge, because the flavour is the best of the day."}], "editorChecks": "Closes the thread; may develop the earlier post in place. Attributes the judgement to the head judge as said."},
+    {"id": "result", "excerpts": [{"id": "g5", "startMs": 300000, "endMs": 306000, "text": "And the winner of this year's final is Mirela."}], "editorChecks": "Key moment with feeling and a friendly question to the room. No football wording, no explainer."}
+  ]
+}

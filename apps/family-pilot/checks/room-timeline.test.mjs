@@ -767,6 +767,19 @@ test('delayed AI commentary shows the signed source offsets separately from arri
  m.addCommentary(entry);f.view.render(m.reconcile([],[],[],[entry]));const row=rowOf(f.container,'commentary');assert(row);assert(find(row,n=>typeof n.textContent==='string'&&n.textContent.includes('Source offsets 12.0–18.5s (may restart)')));assert(find(row,n=>typeof n.textContent==='string'&&n.textContent.includes('Arrived')));
 });
 
+test('a live-desk Editor post shows its kind with the AI label, a headline and its significance; plain commentary is unchanged',()=>{
+ const f=viewFixture(),m=createRoomTimeline(),base={model:'deepseek-flash',revision:0,edited:false,withdrawn:false,evidence:[{transcript:{startMs:1000,endMs:2000},quote:'points to the spot'}]};
+ const desk={...base,id:'desk-1',version:'semk2-commentary/2',kind:'key-moment',headline:'Penalty given',significance:3,text:'The referee points to the spot.'},plain={...base,id:'plain-1',version:'semk2-commentary/1',text:'A pass was described.'},explainer={...base,id:'desk-2',version:'semk2-commentary/2',kind:'explainer',headline:'What a penalty is',significance:1,text:'A penalty is a free shot from twelve yards.'};
+ for(const e of [desk,plain,explainer])m.addCommentary(e);f.view.render(m.reconcile([],[],[],[desk,plain,explainer]));
+ const rows=f.container.children.filter(row=>row.dataset.entryType==='commentary'),text=(row,value)=>find(row,n=>n.textContent===value);
+ const key=rows.find(row=>row.dataset.editorKind==='key-moment');assert(key);assert.equal(key.dataset.significance,'3');assert(text(key,'Key moment · AI'));const headline=text(key,'Penalty given');assert(headline&&!headline.hidden);assert(text(key,'AI can be wrong, even with exact quotes.'));
+ const old=rows.find(row=>!row.dataset.editorKind);assert(old);assert(text(old,'AI commentary'));assert(find(old,n=>n.className==='card-headline').hidden);
+ const background=rows.find(row=>row.dataset.editorKind==='explainer');assert(text(background,'Explainer · AI'));assert(text(background,'General background from the Same End glossary, chosen by AI. Not taken from the broadcast.'));
+ const link=find(key,n=>n.dataset?.action==='moment-clip');assert(link&&link.hidden,'no clip link without a signed matching clip position');
+ const removed={...desk,revision:1,withdrawn:true,text:'',headline:''};f.view.render(m.reconcile([],[],[],[removed,plain,explainer]));
+ const gone=f.container.children.find(row=>row.dataset.entryType==='commentary'&&find(row,n=>n.textContent==='Commentary removed'));if(gone){assert.equal(gone.dataset.editorKind,undefined);assert(find(gone,n=>n.className==='card-headline').hidden)}
+});
+
 test('restored member text does not split a pending correction passage or lose its source wording',()=>{
  const f=viewFixture(),m=createRoomTimeline(),message={...text('restored','Earlier room message'),author:'peer',arrivedAtMs:1000};
  const heading=transcript('heading',110000,117000,{text:'[ Silence ] Correction to the earlier description.'}),statement=transcript('statement',120000,124000,{text:'It was a pass, not a shot.'});

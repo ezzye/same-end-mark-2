@@ -1,0 +1,9 @@
+# DeepSeek Editor on Mac, 15 November 2026
+
+The release was integrated on top of d760d50. The earlier [VM runs](editor-desk-provider-run-20261115.md) used a different checkout. These Mac checks used a fictional match. No private room invitations, recordings or member messages are included here.
+
+- TypeScript and build passed. The complete discovered unit suite passed 4,150 tests. A subsequent focused run passed 159 tests including the summary navigation and source disclosures. The documentation and fixture verifier passed.
+- Installed Chrome 156 published signed fixture transcripts in a private room. A second Chrome page at phone width received the signed editorial posts. In the frozen build, the scripted provider passed eleven checks, including an update in place, separate correction, vetted glossary entry, closed summary and reader-initiated navigation to the correction.
+- A preliminary real DeepSeek run in Chrome made five bounded calls. The receiver displayed a key moment and the reversal of the penalty. The model chose a separate key-moment post rather than developing the previous card. An independent reader found repeated build-up and one unsupported judgement. Exact source quotes aid checking; they do not prove every assertion.
+- Firefox 146.0.1 on this Mac reproduced the earlier viewer failure. A transcript arrived but the peer data channels closed and reopened and the first Editor post did not reach the viewer within 75 seconds. This blocks claiming Firefox qualification. The recording of connection transitions does not establish their cause.
+- A viewer can inspect source quotes, recordings' relative offsets, and the AI label. Earlier clients understand version 1 only. Refresh the sharer and viewer pages for version 2 posts. A viewer's key-moment list covers received posts; replay of missed editorial history is a separate feature.
