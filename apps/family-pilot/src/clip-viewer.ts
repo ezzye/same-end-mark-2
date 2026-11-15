@@ -76,7 +76,10 @@ export function createClipViewer(ctx:Context){
  function schedule(){if(scheduled)return;scheduled=true;queueMicrotask(()=>{scheduled=false;pump()})}
  function observe(){
   const observed=current&&card(current.id);if(current&&(!observed||observed.signature!==current.signature)){ctx.programmeEnd?.(current.id,'error');consumed.add(current.id);clearPlayer();say('This clip is no longer available.');notify();}
-  if(!enabled||mode!=='highlights'||suspended||!ctx.current())return;
+  // Manual choices remain valid when automatic viewing is off. Room changes
+  // also wake a manual request that was waiting for another clip operation.
+  if(!enabled||mode!=='highlights'){if(pending&&pending.action!=='auto'&&!suspended&&ctx.current())schedule();return}
+  if(suspended||!ctx.current())return;
   const list=ctx.cards().filter(c=>c.expiresAtMs>now());
   const live=new Set(list.map(c=>c.clipId));for(const id of seen)if(!live.has(id))seen.delete(id);for(const id of consumed)if(!live.has(id))consumed.delete(id);for(const id of failed.keys())if(!live.has(id))failed.delete(id);
   if(ctx.prepareOnly){

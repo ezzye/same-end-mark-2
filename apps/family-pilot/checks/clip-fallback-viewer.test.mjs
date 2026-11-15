@@ -48,3 +48,12 @@ test('manual Get exposes queued and active states, suppresses repeats and permit
   h.viewer.request('c0','get');assert.equal(h.viewer.manualGetState('c0'),'queued');await tick();assert.deepEqual(h.calls,['c0','c0']);assert.equal(h.viewer.manualGetState('c0'),'preparing');second.reject(Error('unavailable'));await tick();assert.equal(h.viewer.manualGetState('c0'),undefined);
  }finally{h.close()}
 });
+
+test('manual Get wakes after room busy clears even when automatic viewing is off',async()=>{
+ const h=setup(1,undefined,{clickOnly:true,prepareOnly:true});
+ try{
+  h.busy=true;h.download=id=>{h.calls.push(id);return new Promise(()=>{})};
+  h.viewer.request('c0','get');await tick();assert.equal(h.viewer.manualGetState('c0'),'queued');assert.deepEqual(h.calls,[]);
+  h.busy=false;h.viewer.observe();await tick();assert.deepEqual(h.calls,['c0']);assert.equal(h.viewer.manualGetState('c0'),'preparing');
+ }finally{h.close()}
+});
