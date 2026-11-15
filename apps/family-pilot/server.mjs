@@ -93,9 +93,29 @@ export function createControlServer(options={}){
  const limit=(req)=>{const key=req.socket.remoteAddress||'unknown',now=Date.now();const old=limiter.get(key)||{at:now,n:0};if(now-old.at>60000){old.at=now;old.n=0}old.n++;limiter.set(key,old);if(limiter.size>10000)limiter.clear();return old.n<=creationLimit};
  const expireRooms=()=>{const now=Date.now();let changed=false;for(const [id,room]of rooms)if(room.expiresAtMs<=now||(room.pendingUntil&&room.pendingUntil<=now)){for(const p of room.members.values())p.ws.close(1008,'Room expired');rooms.delete(id);changed=true};if(changed)persist();for(const [ip,item] of limiter)if(now-item.at>60000)limiter.delete(ip)};
  const reply=(res,status,data)=>{res.writeHead(status,{...security,'Content-Type':'application/json'});res.end(JSON.stringify(data))};
- const aiState=new Map();
+ // Release deduplication records when the corresponding room expires or is removed.
+ const aiRequests=new WeakMap();
  const aiRoomRecord=k=>{const r=rooms.get(k.slice(5));if(!r)return null;const data={roomId:r.roomId,sourceKey:r.sourceKey,profile:r.profile,hostHash:r.hostHash.toString('hex'),expiresAtMs:r.expiresAtMs,started:!r.pendingUntil,publisherRegistry:r.publisherRegistry,members:Object.fromEntries([...r.members].sort(([a],[b])=>a.localeCompare(b)).map(([id,m])=>[id,{id:m.id,role:m.role,ready:true,...(m.sessionHash?{sessionHash:m.sessionHash}:{})}]))};return {version:parseInt(hash(JSON.stringify(data)).toString('hex').slice(0,12),16),data}};
- const aiStore={async get(k){return k.startsWith('ROOM#')?aiRoomRecord(k):aiState.has(k)?structuredClone(aiState.get(k)):null},async transact(ops){if(ops.some(o=>(o.key.startsWith('ROOM#')?aiRoomRecord(o.key):aiState.get(o.key))?.version!==o.expected))return false;for(const o of ops)if(!o.check)aiState.set(o.key,{version:(o.expected??0)+1,data:structuredClone(o.data)});return true}};
+ const readAiRecord=key=>{
+  if(key.startsWith('ROOM#'))return aiRoomRecord(key);
+  const room=rooms.get(key.split('#')[1]);
+  return aiRequests.get(room)?.get(key)??null;
+ };
+ const aiStore={
+  async get(key){return structuredClone(readAiRecord(key))},
+  async transact(ops){
+   if(ops.some(op=>readAiRecord(op.key)?.version!==op.expected))return false;
+   for(const op of ops){
+    if(op.check)continue;
+    const room=rooms.get(op.key.split('#')[1]);
+    if(!room)return false;
+    let requests=aiRequests.get(room);
+    if(!requests){requests=new Map();aiRequests.set(room,requests)}
+    requests.set(op.key,{version:(op.expected??0)+1,data:structuredClone(op.data)});
+   }
+   return true;
+  }
+ };
 
  const directory=makeRoomDirectory({maxPeers,directSecret:createSecret||encode(32),hostAuthorised:(r,t)=>equal(t,r.hostHash),viewerAuthorised:(r,t)=>equal(t,r.viewerHash),list:async()=>{expireRooms();return [...rooms.values()]},mutate:async(id,fn)=>{expireRooms();const room=rooms.get(id);if(!room)throw Error('Room unavailable');fn(room);persist();}});
  const server=http.createServer(async(req,res)=>{
@@ -104,7 +124,8 @@ export function createControlServer(options={}){
    if(!allowed(req))return reply(res,403,{error:'Origin denied'});
    if(req.url==='/api/directory'&&['GET','POST'].includes(req.method)){let body={};if(req.method==='POST'){let size=0;const chunks=[];for await(const chunk of req){size+=chunk.length;if(size>2048)return reply(res,413,{error:'Request too large'});chunks.push(chunk)}try{body=JSON.parse(Buffer.concat(chunks).toString())}catch{return reply(res,400,{error:'Invalid request'})}}const result=await directory(req.method,body);return reply(res,result.status,result.data);}
    if(req.method==='GET'&&req.url==='/health')return reply(res,200,{ok:true,mediaServer:false});
-   if(req.method==='GET'&&req.url==='/api/config'){const built=await renditionAssets;return reply(res,200,{testMode,deliveryPolicy,audioDeliveryPolicy,...(holderLookup?{holderLookup:1}:{}),...(built?{renditionWorker:built.asset}:{}),signalPath:'/signal',viewerResume:true,publisherAuthority:1,memberHistory:1,publisherPostIndex:1,publisherPostPerSource:32,publisherCaptionIndex:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers,...(options.commentaryGenerate?{commentary:{available:true,url:`http://${req.headers.host}/api/commentary`,intervalMs:30000,maxRequests:240,...(options.commentaryEditor===true?{editor:1}:{})}}:{})});}
+ // Older cached pages require these historical wire values to recognise the coordinator.
+   if(req.method==='GET'&&req.url==='/api/config'){const built=await renditionAssets;return reply(res,200,{testMode,deliveryPolicy,audioDeliveryPolicy,...(holderLookup?{holderLookup:1}:{}),...(built?{renditionWorker:built.asset}:{}),signalPath:'/signal',viewerResume:true,publisherAuthority:1,memberHistory:1,publisherPostIndex:1,publisherPostPerSource:32,publisherCaptionIndex:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers,...(options.commentaryGenerate?{commentary:{available:true,url:`http://${req.headers.host}/api/commentary`,requestPolicy:'unmetered',intervalMs:30000,maxRequests:240,...(options.commentaryEditor===true?{editor:1}:{})}}:{})});}
    if(req.method==='POST'&&req.url==='/api/commentary'&&options.commentaryGenerate){
     const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>20000)return reply(res,413,{code:'COMMENTARY_SIZE'});chunks.push(chunk)}
     const endpoint=makeCommentaryHandler({store:aiStore,generate:options.commentaryGenerate,origin:`http://${req.headers.host}`,roomKeyForId:id=>typeof id==='string'&&/^[A-Za-z0-9_-]{22}$/.test(id)?'ROOM#'+id:undefined});

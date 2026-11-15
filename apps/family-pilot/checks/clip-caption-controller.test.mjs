@@ -187,10 +187,29 @@ test('generic failures, invalid success and empty success never retry',async()=>
 test('retry publication is fenced through deadline or source reset while latest work advances',async()=>{
  for(const mode of ['deadline','source']){const clock=retryClock(),f=fixture(),a=f.add('a'),b=f.add('b'),held=deferred();a.expiresAtMs=Date.now()+180000;let aCalls=0,lateFence;f.c.request=async body=>{f.calls.requests.push({body});if(body.transcripts[0].clipId==='a'&&++aCalls===1)throw new CommentaryRetryableError();return {requestId:body.requestId,result:{text:'A chance',evidence:[],model:'deepseek-flash'}}};f.c.publish=async(card,result,proofs,current)=>{if(card.clipId==='a'){lateFence=current;await held.promise;if(current())f.calls.publish.push({card,result,proofs})}else if(current())f.calls.publish.push({card,result,proofs})};try{f.controller.enqueue(a);await tick();await tick();assert(lateFence&&lateFence(),mode);if(mode==='deadline'){f.controller.enqueue(b);await clock.advance(90000)}else{f.controller.resetSource();f.controller.enqueue(b);await tick();await tick()}assert.equal(lateFence(),false,mode);assert.deepEqual(f.calls.publish.map(x=>x.card.clipId),['b'],mode);held.resolve();await tick();await tick();assert.deepEqual(f.calls.publish.map(x=>x.card.clipId),['b'],mode)}finally{held.resolve();f.controller.detach();clock.restore()}}
 });
-test('controller retry and queue share the next 60-second slot without redecoding',async()=>{
- const clock=retryClock(),originalFetch=globalThis.fetch,calls=[],f=fixture(),card=f.add('integrated'),q=createAiRequestQueue();card.expiresAtMs=Date.now()+180000;globalThis.fetch=(url,options)=>{const d=deferred();calls.push({body:JSON.parse(options.body),at:performance.now(),d});return d.promise};const ok=body=>new Response(JSON.stringify(body),{status:200});try{
-  q.attach({url:'https://owned.example/',token:'test',intervalMs:60000,maxRequests:4,current:()=>true});f.c.request=(...args)=>{f.calls.requests.push({purpose:args[2],options:args[4]});return q.request(...args)};await clock.advance(30000);const first=q.request({purpose:'commentary',id:'first'},new AbortController().signal,'commentary');calls[0].d.resolve(ok({}));await first;await tick();f.controller.enqueue(card);await tick();await clock.advance(60000);assert.equal(calls[1].at,90000);const waiting=q.request({purpose:'commentary',id:'waiting'},new AbortController().signal,'commentary').then(value=>({value}),error=>({error}));calls[1].d.resolve(new Response('{"code":"COMMENTARY_FAILED"}',{status:503,headers:{'content-type':'application/json'}}));await tick();await tick();assert(f.calls.statuses.includes('Retrying the clip description once…'),JSON.stringify(f.calls.statuses));assert.deepEqual(f.calls.requests.map(x=>x.options),[undefined,{recovery:true}]);await clock.advance(60000);assert.equal(calls[2].at,150000);assert.equal(calls[2].body.purpose,'clip-caption',JSON.stringify({calls:calls.map(x=>({at:x.at,purpose:x.body.purpose})),opts:f.calls.requests,status:f.calls.statuses}));assert.notEqual(calls[1].body.requestId,calls[2].body.requestId);assert.deepEqual(calls[1].body.transcripts,calls[2].body.transcripts);calls[2].d.resolve(ok({requestId:calls[2].body.requestId,result:{text:'A chance',evidence:[],model:'deepseek-flash'}}));await tick();await tick();assert.equal(f.calls.publish.length,1);assert.equal(f.calls.decode.length,1);assert.equal(f.calls.submitted.length,1);await clock.advance(60000);assert.equal(calls[3].at,210000);assert.equal(calls[3].body.id,'waiting');calls[3].d.resolve(ok({}));assert(!(await waiting).error);
- }finally{f.controller.detach();q.detach();globalThis.fetch=originalFetch;clock.restore()}
+test('a clip retries without redecoding and a waiting commentary also runs without a cooldown',async()=>{
+ const originalFetch=globalThis.fetch,calls=[],f=fixture(),card=f.add('integrated'),q=createAiRequestQueue();
+ globalThis.fetch=(_url,options)=>{const result=deferred();calls.push({body:JSON.parse(options.body),result});return result.promise};
+ const ok=body=>new Response(JSON.stringify(body),{status:200});
+ try{
+  q.attach({url:'https://owned.example/',token:'test',current:()=>true});
+  f.c.request=(...args)=>{f.calls.requests.push({purpose:args[2],options:args[4]});return q.request(...args)};
+  f.controller.enqueue(card);await tick();
+  assert.equal(calls.length,1);assert.equal(calls[0].body.purpose,'clip-caption');
+  const waiting=q.request({purpose:'commentary',id:'waiting'},new AbortController().signal,'commentary');
+  assert.equal(calls.length,1,'one active provider call');
+  calls[0].result.resolve(new Response('{"code":"COMMENTARY_FAILED"}',{status:503,headers:{'content-type':'application/json'}}));
+  await tick();await tick();
+  assert(f.calls.statuses.includes('Retrying the clip description once…'));
+  assert.deepEqual(f.calls.requests.map(x=>x.options),[undefined,{recovery:true}]);
+  const retried=calls[1];assert.equal(retried.body.purpose,'clip-caption');
+  assert.notEqual(calls[0].body.requestId,retried.body.requestId);
+  assert.deepEqual(calls[0].body.transcripts,retried.body.transcripts);
+  retried.result.resolve(ok({requestId:retried.body.requestId,result:{text:'A chance',evidence:[],model:'deepseek-flash'}}));
+  await tick();await tick();
+  assert.equal(f.calls.publish.length,1);assert.equal(f.calls.decode.length,1);assert.equal(f.calls.submitted.length,1);
+  assert.equal(calls[2].body.id,'waiting');calls[2].result.resolve(ok({}));await waiting;
+ }finally{f.controller.detach();q.detach();globalThis.fetch=originalFetch}
 });
 test('only repetitive sampled window is held before proof signing; other sampled speech remains eligible',async()=>{
  const f=fixture(),card=f.add('one');let submitted=0;f.h.decode=async()=>[{startMs:0,endMs:1000,pcm:new Float32Array(16000)},{startMs:1000,endMs:2000,pcm:new Float32Array(16000)}];

@@ -28,7 +28,7 @@ First use: sharing football with family. It must be flexible enough for any vide
 - Only text goes to DeepSeek: signed transcript, the sharer's source note, and the room's recent AI posts. Never audio, video, pictures or member chat. Any new input (for example on-screen text) needs its own opt-in and disclosure update in `apps/family-pilot/index.html`.
 - Every factual claim in a post needs an exact quotation from a signed transcript excerpt. The gateway checks quotations as substrings. A quotation does not prove the claim follows.
 - The Editor cannot see the screen and must not write as if it can.
-- One AI call per 30 seconds per room, 240 per room, shared with clip captions and moment selection (`apps/family-pilot/infra/commentary-handler.mjs`, `COMMENTARY_LIMITS`). Spend calls on better posts, not more posts.
+- The prepaid Editor has no Same End request allowance. Group transcript words into coherent passages and prioritise the most useful posts. Shared media stays peer-to-peer.
 - Media stays peer-to-peer. No media origin, CDN or web seed.
 - Explicit Play only. Nothing the Editor adds may start playback.
 - If DeepSeek fails, transcript and clips continue.
@@ -201,3 +201,5 @@ Capture timing went live in #313. Two Mac Chrome sessions each produced a playab
 The optional local score reader is the final slice. The first Mac trial read five of six generated scores correctly, left one unread and read all six clocks. Real broadcast accuracy and the effect on long-running capture are open. Readings remain in the sharer’s draft until sent. Longer retention, automatic use of the reading by the Editor and reducing routine publication by the sharer remain separate decisions.
 
 - **15 Nov 2026, daily AI ceilings raised (patch on `70431068`).** Owner decision: raise the daily ceilings to support normal room use across a full day. The shared public-room ceiling (was 100, at most 512) and the all-rooms ceiling (was 512) are both 100,000. Unchanged: one AI call per room every 30 seconds, 240 per room, 80 per source when extra publishers are granted. The live stack keeps its previous parameter value unless the release is run with `PUBLIC_AI_DAY_LIMIT=100000`.
+
+- **15 Nov 2026, owner revision.** Remove the daily, room and publisher AI allowances and fixed request spacing. The AI Lambda uses the AWS account’s available concurrency. Signed requests still require an active authorised room and each request ID can reach the provider once. Refresh an older tab to use the new browser scheduler.
