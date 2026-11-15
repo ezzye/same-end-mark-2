@@ -65,3 +65,11 @@ The first automated Safari tap in each initial run did not establish playback. R
 The simulators used the Mac's network. iOS 26.5 was the oldest installed runtime. These checks did not cover iOS 17/18, physical iPhones, phone-speaker audibility, a mobile-data handover, protected broadcasts or match-length playback. The connected Android 17 Pixel had a locked screen and LTE when checked.
 
 The temporary simulators and Android emulator were shut down and the host left the unlisted room. The host cleanup census missed a periodic sample. On follow-up the browser was confirmed to have exited, without remaining owned processes or open profile files. Only its identified temporary profile was removed.
+
+## Physical Pixel on the steady-download release
+
+A Pixel 10 Pro XL running Android 17 and Chrome 157.0.8103.51 followed a private invitation to a new room on `app-ff5e00d7803e1a00.js`. The Mac shared a generated moving pitch and spoken commentary. The phone used its cellular default route before and after the trial. USB carried browser automation. There was no reverse tunnel to the Mac. The active media peer connection reported a host and server-reflexive candidate pair.
+
+The same post offered Get video and Play audio after 14.7 seconds. Downloading the video took about 21.5 seconds after the Get tap. No player started before a deliberate Play. With the video playing unmuted, its clock advanced from 0.477 to 2.988 seconds, rendered frames from 13 to 76 and decoded audio from 7,351 to 30,498 bytes. A subsequent Play audio tap switched to the separate audio. Its clock advanced from 0.327 to 2.844 seconds and decoded bytes from 6,467 to 28,817. At most one unmuted player ran at a time. The separate 30-second audio file had a non-silent signal in 572 of 600 windows. Pause held its position at 28.146 seconds.
+
+The listener was unsure whether they heard either track. Speaker output remains unassessed. This static cellular trial did not exercise a handover or a full match. The fixture used a source note with transcription and AI disabled. The test tab closed and all five original phone tabs remained. The host left the room and its temporary browser exited.
