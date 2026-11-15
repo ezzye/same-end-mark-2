@@ -7,6 +7,8 @@ import type {
   ExportRepresentation,
 } from "./selected-representations";
 
+type SourceCaption = { text: string; ai: boolean; recognition?: boolean };
+
 /** Exports only the exact signed clip selected by the user. Authority and byte
  * verification are supplied by the source-grant manager and clip room. */
 export function createSelectedMediaShare(options: {
@@ -19,7 +21,7 @@ export function createSelectedMediaShare(options: {
     signal: AbortSignal,
   ) => Promise<Uint8Array[]>;
   author?: (card: ClipCard) => string;
-  caption?: (card: ClipCard) => {text:string; ai:boolean; recognition?:boolean} | undefined;
+  caption?: (card: ClipCard) => SourceCaption | undefined;
   link: (roomId: string, signal: AbortSignal, parent: ClipCard) => Promise<string>;
 }) {
   const dialog = document.createElement("dialog");
@@ -50,6 +52,8 @@ export function createSelectedMediaShare(options: {
   useFull.type = "button";
   useFull.textContent = "Use full original caption";
   useFull.hidden = true;
+  const updatedSource = document.createElement("p");
+  updatedSource.style.whiteSpace = "pre-wrap";
   const suggestionNote = document.createElement("p");
   const attribution = document.createElement("p");
   attribution.textContent = "Source: clip supplied by the room sharer.";
@@ -119,6 +123,7 @@ export function createSelectedMediaShare(options: {
     formatNote,
     sourceNote,
     label,
+    updatedSource,
     useFull,
     suggestionNote,
     attribution,
@@ -147,7 +152,7 @@ export function createSelectedMediaShare(options: {
       | { rep: ExportRepresentation; operation: AbortController }
       | undefined,
     prepared:
-      | { rep: ExportRepresentation; file: File; text: string; at: number }
+      | { rep: ExportRepresentation; file: File; text: string; captionReady: boolean; at: number }
       | undefined;
   const drafts = new Map<string, {text:string; ai:boolean;recognition?:boolean;edited?:boolean;original:string}>();
   let draftKey = "", draftAI = false, draftRecognition = false, draftEdited = false, draftOriginal = "", sourceAuthor = "the room sharer";
@@ -188,7 +193,63 @@ export function createSelectedMediaShare(options: {
   };
   const mediaLabels: Record<ExportKind, string> = {video: "Video", audio: "Audio", image: "Image"};
   const inviteLine = "Join our room:";
-  let shareableNote = "", fullOriginal = "", partialContext = false;
+  let shareableNote = "", partialContext = false;
+  let currentCard: ClipCard | undefined;
+  let currentSource: SourceCaption = { text: "", ai: false };
+  const readSource = (card: ClipCard): SourceCaption =>
+    options.caption?.(card) ?? { text: clipSourceNote(card) ? "" : card.caption, ai: false };
+  const matchesDraftSource = () => currentSource.text === draftOriginal &&
+    currentSource.ai === draftAI && !!currentSource.recognition === draftRecognition;
+  const showSource = () => {
+    const changed = !matchesDraftSource();
+    useFull.hidden = !currentSource.text;
+    useFull.textContent = changed ? "Use updated source caption" : "Use full original caption";
+    updatedSource.hidden = !changed;
+    if (!changed) {
+      updatedSource.textContent = "";
+      return;
+    }
+    const origin = currentSource.ai ? "AI caption from sampled speech" :
+      currentSource.recognition ? "speech recognition" : "source";
+    updatedSource.textContent = currentSource.text
+      ? `Updated caption from ${origin}:\n${currentSource.text}`
+      : "The source caption is no longer available.";
+  };
+  const reviewNotice = () => {
+    if (draftEdited) return "The source caption changed. Your edits are kept. Review them before preparing again.";
+    if (!currentSource.text) return "The source caption changed and is now unavailable. Review your words before preparing again.";
+    if (matchesDraftSource()) return "The source caption changed back. Review it before preparing again.";
+    return "The source caption changed. Use the updated caption or edit your words before preparing again.";
+  };
+  const sourceChanged = () => {
+    if (!dialog.open || !currentCard) return false;
+    const next = readSource(currentCard);
+    if (next.text === currentSource.text && next.ai === currentSource.ai &&
+        !!next.recognition === !!currentSource.recognition) return false;
+    currentSource = next;
+    showSource();
+    run++;
+    abort?.abort();
+    if (prepared) {
+      // The file still has its own grant and deadline. Only the caption handoff is obsolete.
+      prepared.captionReady = false;
+      prepared.text = "";
+      prepare.hidden = false;
+      if (document.activeElement === copy || document.activeElement === native)
+        prepare.focus({preventScroll: true});
+      fullCaption.hidden = true;
+      fullCaption.textContent = "";
+      copy.hidden = native.hidden = true;
+    }
+    status.textContent = reviewNotice();
+    return true;
+  };
+  const requireCurrentSource = () => {
+    if (sourceChanged()) return false;
+    if (matchesDraftSource() || draftEdited || !input.value.trim()) return true;
+    status.textContent = reviewNotice();
+    return false;
+  };
   // twitter-text counts valid URLs at X’s transformed URL length.
   const linkAllowance = "https://example.com/room";
   const captionWithSource = (text: string) =>
@@ -222,8 +283,13 @@ export function createSelectedMediaShare(options: {
     update();
   });
   useFull.onclick = () => {
-    input.value = fullOriginal;
+    sourceChanged();
+    draftOriginal = currentSource.text;
+    draftAI = currentSource.ai;
+    draftRecognition = !!currentSource.recognition;
+    input.value = currentSource.text;
     input.dispatchEvent(new Event("input"));
+    showSource();
   };
   let returnFocus: HTMLElement | null = null;
   close.onclick = () => dialog.close();
@@ -235,9 +301,11 @@ export function createSelectedMediaShare(options: {
     abort?.abort();
     abort = undefined;
     selected = undefined;
+    currentCard = undefined;
     clear();
   });
-  const ready = () => {
+  const ready = (withCaption = true) => {
+    if (withCaption && !requireCurrentSource()) return;
     const p = prepared;
     if (
       !p ||
@@ -248,6 +316,10 @@ export function createSelectedMediaShare(options: {
     ) {
       clear();
       status.textContent = expiredNotice();
+      return;
+    }
+    if (withCaption && !p.captionReady) {
+      status.textContent = reviewNotice();
       return;
     }
     return p;
@@ -264,6 +336,7 @@ export function createSelectedMediaShare(options: {
   };
 
   prepare.onclick = () => {
+    if (!requireCurrentSource()) return;
     const rep = selected;
     if (!rep || !options.current(rep)) {
       status.textContent = "This media is no longer available.";
@@ -349,15 +422,17 @@ export function createSelectedMediaShare(options: {
           const parts = await bounded(options.read(rep, operation.signal));
           if (generation !== run || !valid(rep) || input.value.trim() !== text)
             return;
+          if (!requireCurrentSource()) return;
           const link = await bounded(options.link(rep.parent.roomId, operation.signal, rep.parent));
           if (generation !== run || !valid(rep) || input.value.trim() !== text) return;
+          if (!requireCurrentSource()) return;
           const caption = `${captionWithSource(text)}\n${inviteLine} ${link}`;
           const result = twitterText.parseTweet(caption);
           fit.textContent = `X: ${result.weightedLength}/280 weighted characters${result.valid ? "" : " — edit to fit"}`;
           const file = new File(parts as BlobPart[], rep.filename, {
             type: rep.mime,
           });
-          prepared = { rep, file, text: caption, at: Date.now() };
+          prepared = { rep, file, text: caption, captionReady: true, at: Date.now() };
           fullCaption.textContent = caption;
           fullCaption.hidden = false;
           previewUrl = URL.createObjectURL(file);
@@ -403,7 +478,7 @@ export function createSelectedMediaShare(options: {
     })();
   };
   download.onclick = () => {
-    const p = ready();
+    const p = ready(false);
     if (!p) return;
     const url = URL.createObjectURL(p.file),
       a = document.createElement("a");
@@ -411,7 +486,8 @@ export function createSelectedMediaShare(options: {
     a.download = p.file.name;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 60000);
-    status.textContent = "File download started.";
+    sourceChanged();
+    status.textContent = p.captionReady ? "File download started." : `File download started. ${reviewNotice()}`;
   };
   copy.onclick = () => {
     const p = ready();
@@ -419,9 +495,9 @@ export function createSelectedMediaShare(options: {
     void (async () => {
       try {
         await navigator.clipboard.writeText(p.text);
-        if (prepared === p) status.textContent = "Caption copied.";
+        if (prepared === p && p.captionReady) status.textContent = "Caption copied.";
       } catch {
-        if (prepared === p)
+        if (prepared === p && p.captionReady)
           status.textContent =
             "Could not copy. Select and copy the full prepared caption.";
       }
@@ -518,10 +594,10 @@ export function createSelectedMediaShare(options: {
       shareableNote = signedNote && safeOutboundCaption(signedNote) ? `Sharer’s note · ${signedNote}` : "";
       sourceNote.hidden = !signedNote;
       sourceNote.textContent = shareableNote || (signedNote ? "The source note was left out because it may contain a private link or key." : "");
-      const source = options.caption?.(card) ?? {text:signedNote ? "" : card.caption, ai:false};
+      currentCard = card;
+      const source = readSource(card);
+      currentSource = source;
       const saved = drafts.get(draftKey);
-      fullOriginal = saved?.original ?? source.text;
-      useFull.hidden = !fullOriginal;
       // Never extract a prefix: later words may correct or reverse it.
       // Include the complete safe caption alongside a note only when distinct and fitting.
       let suggestion = source.text;
@@ -546,8 +622,9 @@ export function createSelectedMediaShare(options: {
       draftAI = initial.ai;
       draftRecognition = 'recognition' in initial && initial.recognition === true;
       draftOriginal = 'original' in initial && typeof initial.original === 'string' ? initial.original : source.text;
-      draftEdited = 'edited' in initial ? initial.edited === true : initial.text.trim() !== draftOriginal.trim();
+      draftEdited = saved?.edited === true;
       sourceAuthor = options.author?.(card) || "the room sharer";
+      showSource();
       choose();
       update();
       if (!dialog.open) {
@@ -556,6 +633,7 @@ export function createSelectedMediaShare(options: {
       }
       title.focus();
     },
+    sourceChanged,
     authorityChanged() {
       if (pendingAuthority && !valid(pendingAuthority.rep))
         pendingAuthority.operation.abort();
