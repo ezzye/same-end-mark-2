@@ -27,153 +27,92 @@ async function withMocks(fn){const clock=fakeClock(),original=globalThis.fetch,c
 
 async function freshBatch(f,start,text='A shot and the crowd goes wild'){const entry=await f.room.publish(text,start,start+1000);const position=await f.positions.publish('transcript',entry.id,{recordingId:f.ctx.recordingId,startMs:start+100,endMs:start+1100,precision:'estimated',uncertaintyMs:200});return [{entry,position,window:{continuity:7,startMs:start-1000,endMs:start+9000,omittedSegments:0}}]}
 const selector=(q,label)=>(_input,signal,current,onDispatch)=>q.request({id:label},signal,'event-selection',current,{onDispatch});
-test('default pacing replaces queued old windows and shares slots with commentary and captions',()=>withMocks(async({clock,calls})=>{
- const f=await fixture(),q=createAiRequestQueue(),s=createTranscriptEventSelection();q.attach(config({intervalMs:60000,maxRequests:4}));
- const comment=go(q,'comment','commentary');calls[0].deferred.resolve(httpResponse({ok:true}));await comment;await flush();
- await clock.tick(1000);const old=settled(s.select(f.batch,{...f.ctx,retained:()=>performance.now()<60000},selector(q,'old')));
- await clock.tick(36000);const newBatch=await freshBatch(f,37000);const newer=settled(s.select(newBatch,{...f.ctx,retained:()=>performance.now()<96000},selector(q,'newer')));await flush();assert.equal((await old).ok,false);
- const caption=go(q,'caption','clip-caption');await clock.tick(23000);assert.equal(JSON.parse(calls[1].options.body).id,'caption');calls[1].deferred.resolve(httpResponse({ok:true}));await caption;await flush();
- await clock.tick(36000);const latestBatch=await freshBatch(f,96000);const latest=settled(s.select(latestBatch,{...f.ctx,retained:()=>performance.now()<156000},selector(q,'latest')));await flush();assert.equal((await newer).ok,false);
- await clock.tick(24000);assert.equal(JSON.parse(calls[2].options.body).id,'latest');calls[2].deferred.resolve(httpResponse(response));assert.equal((await latest).ok,true);q.detach();
+// Hold a real request in flight so selector admission and stale-evidence checks
+// exercise the production queue without depending on a removed idle cooldown.
+async function blockedQueue(calls){const q=createAiRequestQueue();q.attach(config());const busy=go(q,'busy','commentary');assert.equal(calls.length,1);return {q,async release(){calls[0].deferred.resolve(httpResponse({}));assert.equal((await busy).ok,true);await flush()}}}
+
+test('newer queued selection replaces older work while another purpose is in flight',()=>withMocks(async({clock,calls})=>{
+ const f=await fixture(),s=createTranscriptEventSelection(),b=await blockedQueue(calls);try{
+  const old=settled(s.select(f.batch,f.ctx,selector(b.q,'old')));const newer=settled(s.select(await freshBatch(f,5000,'The referee awards a penalty'),f.ctx,selector(b.q,'newer')));await flush();assert.equal((await old).ok,false);assert.equal(calls.length,1);
+  await b.release();assert.equal(calls.length,2);assert.equal(JSON.parse(calls[1].options.body).id,'newer');calls[1].deferred.resolve(httpResponse({event:null}));assert.equal((await newer).ok,true);assert.equal(performance.now(),0);
+ }finally{b.q.detach()}
 }));
-test('expired queued evidence is rejected before fetch without consuming a request slot',()=>withMocks(async({clock,calls})=>{
- const f=await fixture(),q=createAiRequestQueue(),s=createTranscriptEventSelection();q.attach(config({intervalMs:60000,maxRequests:2}));const comment=go(q,'comment','commentary');calls[0].deferred.resolve(httpResponse({}));await comment;await flush();
- const old=settled(s.select(f.batch,{...f.ctx,retained:()=>performance.now()<60000},selector(q,'expired')));await clock.tick(60000);assert.equal((await old).ok,false);assert.equal(calls.length,1);const caption=go(q,'next','clip-caption');await flush();assert.equal(calls.length,2);assert.equal(JSON.parse(calls[1].options.body).id,'next');calls[1].deferred.resolve(httpResponse({}));assert.equal((await caption).ok,true);q.detach();
+
+test('expired queued evidence never dispatches and a later caption can run',()=>withMocks(async({calls})=>{
+ const f=await fixture(),s=createTranscriptEventSelection(),b=await blockedQueue(calls);try{
+  const old=settled(s.select(f.batch,f.ctx,selector(b.q,'expired')));f.expire();await b.release();assert.equal((await old).ok,false);assert.equal(calls.length,1);
+  const caption=go(b.q,'caption','clip-caption');assert.equal(calls.length,2);calls[1].deferred.resolve(httpResponse({}));assert.equal((await caption).ok,true);
+ }finally{b.q.detach()}
 }));
+
 test('in-flight provider is not aborted by replacements, only newest starts after settlement',async()=>{
  const f=await fixture(),s=createTranscriptEventSelection();let done,signal,starts=[];
  const first=settled(s.select(f.batch,f.ctx,(_i,sig,_current,dispatch)=>{signal=sig;dispatch();starts.push('first');return new Promise(r=>done=r)}));
  const mid=settled(s.select(f.batch,f.ctx,async()=>{starts.push('mid');return response}));const last=settled(s.select(f.batch,f.ctx,async()=>{starts.push('last');return response}));
  assert.equal(signal.aborted,false);assert.equal((await mid).ok,false);assert.deepEqual(starts,['first']);done(response);assert.equal((await first).ok,true);assert.equal((await last).ok,true);assert.deepEqual(starts,['first','last']);
 });
-test('consent, signed correction or room loss at dispatch rejects queued work without fetch',()=>withMocks(async({clock,calls})=>{
- for(const change of ['consent','position','room']){const f=await fixture(),q=createAiRequestQueue(),s=createTranscriptEventSelection();q.attach(config({intervalMs:60000}));const initial=go(q,'initial','commentary');calls.at(-1).deferred.resolve(httpResponse({}));await initial;await flush();let enabled=true;const ctx={...f.ctx,current:()=>enabled};const job=settled(s.select(f.batch,ctx,selector(q,'unwanted')));
- if(change==='consent')enabled=false;else if(change==='room')f.stop();else{const e=f.batch[0].entry;await f.positions.publish('transcript',e.id,{recordingId:f.ctx.recordingId,startMs:1100,endMs:2100,precision:'estimated',uncertaintyMs:200})}
- const count=calls.length;await clock.tick(60000);assert.equal((await job).ok,false);assert.equal(calls.length,count,change);q.detach();}
+
+test('consent, correction, position change or room loss while queued blocks dispatch',()=>withMocks(async({calls})=>{
+ for(const change of ['consent','correction','position','room']){const f=await fixture(),s=createTranscriptEventSelection(),b=await blockedQueue(calls);let enabled=true;try{
+  const job=settled(s.select(f.batch,{...f.ctx,current:()=>enabled},selector(b.q,'unwanted')));
+  if(change==='consent')enabled=false;else if(change==='room')f.stop();else if(change==='correction')await f.room.correct(f.batch[0].entry.id,'The report was corrected');else{const e=f.batch[0].entry;await f.positions.publish('transcript',e.id,{recordingId:f.ctx.recordingId,startMs:1100,endMs:2100,precision:'estimated',uncertaintyMs:200})}
+  await b.release();assert.equal((await job).ok,false,change);assert.equal(calls.length,1,change);
+ }finally{b.q.detach();calls.length=0}}
 }));
 
-test('continuing excerpts do not starve a valid dispatched event under the real queue',()=>withMocks(async({clock,calls})=>{
- const f=await fixture(),q=createAiRequestQueue(),s=createTranscriptEventSelection();q.attach(config({intervalMs:60000,maxRequests:3}));
- const first=settled(s.select(f.batch,f.ctx,selector(q,'first')));await flush();assert.equal(calls.length,1);
- await clock.tick(3000);const second=settled(s.select(await freshBatch(f,5000),f.ctx,selector(q,'second')));
- await clock.tick(3000);const third=settled(s.select(await freshBatch(f,9000),f.ctx,selector(q,'third')));assert.equal((await second).ok,false);
- await clock.tick(3000);calls[0].deferred.resolve(httpResponse(response));assert.equal((await first).ok,true);await flush();assert.equal(calls.length,1);
- await clock.tick(60000);assert.equal(calls.length,2);assert.equal(JSON.parse(calls[1].options.body).id,'third');calls[1].deferred.resolve(httpResponse(response));assert.equal((await third).ok,true);q.detach();
+test('continuing excerpts do not starve a valid dispatched event',()=>withMocks(async({calls})=>{
+ const f=await fixture(),q=createAiRequestQueue(),s=createTranscriptEventSelection();q.attach(config());try{
+  const first=settled(s.select(f.batch,f.ctx,selector(q,'first')));await flush();assert.equal(calls.length,1);
+  const second=settled(s.select(await freshBatch(f,5000),f.ctx,selector(q,'second')));const third=settled(s.select(await freshBatch(f,9000),f.ctx,selector(q,'third')));assert.equal((await second).ok,false);
+  calls[0].deferred.resolve(httpResponse(response));assert.equal((await first).ok,true);await flush();assert.equal(calls.length,2);assert.equal(JSON.parse(calls[1].options.body).id,'third');calls[1].deferred.resolve(httpResponse(response));assert.equal((await third).ok,true);
+ }finally{q.detach()}
 }));
 
-// A cancelled new caller must not cancel work which still has valid evidence.
-test('already-aborted newcomer preserves a valid undispatched selection', async () => {
- const f = await fixture(), selection = createTranscriptEventSelection();
- let finish, activeSignal;
- const older = settled(selection.select(f.batch, f.ctx, (_input, signal) => {
-  activeSignal = signal;
-  return new Promise(resolve => { finish = resolve; });
- }));
- const cancelled = new AbortController();
- cancelled.abort();
- await assert.rejects(selection.select(f.batch, f.ctx, pick, cancelled.signal), /cancelled/);
- assert.equal(activeSignal.aborted, false);
- finish(response);
- const result = await older;
- assert.equal(result.ok, true);
- assert.equal(result.value.evidence[0].transcriptSignature, f.batch[0].entry.signature);
+test('already-aborted newcomer preserves a valid undispatched selection',async()=>{
+ const f=await fixture(),selection=createTranscriptEventSelection();let finish,activeSignal;
+ const older=settled(selection.select(f.batch,f.ctx,(_input,signal)=>{activeSignal=signal;return new Promise(resolve=>{finish=resolve})}));const cancelled=new AbortController();cancelled.abort();await assert.rejects(selection.select(f.batch,f.ctx,pick,cancelled.signal),/cancelled/);assert.equal(activeSignal.aborted,false);finish(response);const result=await older;assert.equal(result.ok,true);assert.equal(result.value.evidence[0].transcriptSignature,f.batch[0].entry.signature);
 });
 
-
-test('important retained speech survives routine arrivals until the ordinary shared slot',()=>withMocks(async({clock,calls})=>{
- const f=await fixture(),q=createAiRequestQueue(),s=createTranscriptEventSelection();q.attach(config({intervalMs:60000}));
- const c=go(q,'comment','commentary');calls[0].deferred.resolve(httpResponse({}));await c;await flush();await clock.tick(25000);
- const important=settled(s.select(await freshBatch(f,25000,'A goal and now two goals to one'),f.ctx,selector(q,'important')));
- await clock.tick(5000);const routine1=settled(s.select(await freshBatch(f,30000,'Players return to the centre'),f.ctx,selector(q,'routine1')));
- await clock.tick(10000);const routine2=settled(s.select(await freshBatch(f,40000,'The teams restart play'),f.ctx,selector(q,'routine2')));assert.equal((await routine1).ok,false);
- await clock.tick(20000);assert.equal(calls.length,2);assert.equal(JSON.parse(calls[1].options.body).id,'important');calls[1].deferred.resolve(httpResponse({event:null}));assert.equal((await important).ok,true);await flush();
- await clock.tick(60000);assert.equal(JSON.parse(calls[2].options.body).id,'routine2');calls[2].deferred.resolve(httpResponse({event:null}));assert.equal((await routine2).ok,true);q.detach();
+test('important pending speech survives routine arrivals and then runs immediately',()=>withMocks(async({calls})=>{
+ const f=await fixture(),s=createTranscriptEventSelection(),b=await blockedQueue(calls);try{
+  const important=settled(s.select(await freshBatch(f,1000,'A goal and now two goals to one'),f.ctx,selector(b.q,'important')));
+  const routine1=settled(s.select(await freshBatch(f,3000,'Players return to the centre'),f.ctx,selector(b.q,'routine1')));
+  const routine2=settled(s.select(await freshBatch(f,5000,'The teams restart play'),f.ctx,selector(b.q,'routine2')));assert.equal((await routine1).ok,false);
+  await b.release();assert.equal(JSON.parse(calls[1].options.body).id,'important');calls[1].deferred.resolve(httpResponse({event:null}));assert.equal((await important).ok,true);await flush();assert.equal(JSON.parse(calls[2].options.body).id,'routine2');calls[2].deferred.resolve(httpResponse({event:null}));assert.equal((await routine2).ok,true);assert.equal(performance.now(),0);
+ }finally{b.q.detach()}
 }));
 
-test('expired high priority yields to retained routine fallback without spending its slot',()=>withMocks(async({clock,calls})=>{
- const f=await fixture(),q=createAiRequestQueue(),s=createTranscriptEventSelection();q.attach(config({intervalMs:60000}));const c=go(q,'comment','commentary');calls[0].deferred.resolve(httpResponse({}));await c;await flush();
- await clock.tick(1000);const high=settled(s.select(await freshBatch(f,1000,'A goal is announced'),{...f.ctx,retained:()=>performance.now()<55000},selector(q,'high')));
- await clock.tick(49000);const fallback=settled(s.select(await freshBatch(f,50000,'The teams restart play'),f.ctx,selector(q,'fallback')));
- await clock.tick(10000);assert.equal((await high).ok,false);assert.equal(calls.length,2);assert.equal(JSON.parse(calls[1].options.body).id,'fallback');calls[1].deferred.resolve(httpResponse({event:null}));assert.equal((await fallback).ok,true);q.detach();
+test('expired important work yields to retained routine fallback',()=>withMocks(async({calls})=>{
+ const f=await fixture(),s=createTranscriptEventSelection(),b=await blockedQueue(calls);let retained=true;try{
+  const high=settled(s.select(await freshBatch(f,1000,'A goal is announced'),{...f.ctx,retained:()=>retained},selector(b.q,'high')));const fallback=settled(s.select(await freshBatch(f,5000,'The teams restart play'),f.ctx,selector(b.q,'fallback')));retained=false;
+  await b.release();assert.equal((await high).ok,false);assert.equal(JSON.parse(calls[1].options.body).id,'fallback');calls[1].deferred.resolve(httpResponse({event:null}));assert.equal((await fallback).ok,true);
+ }finally{b.q.detach()}
 }));
 
-test('stronger passage replaces weaker, invalid newcomer cannot displace it',()=>withMocks(async({clock,calls})=>{
- const f=await fixture(),q=createAiRequestQueue(),s=createTranscriptEventSelection();q.attach(config({intervalMs:60000}));const c=go(q,'comment','commentary');calls[0].deferred.resolve(httpResponse({}));await c;await flush();
- const weak=settled(s.select(await freshBatch(f,1000,'The keeper makes a save'),f.ctx,selector(q,'weak')));await clock.tick(1000);
- const strong=settled(s.select(await freshBatch(f,2000,'The referee awards a penalty'),f.ctx,selector(q,'strong')));await flush();assert.equal((await weak).ok,false);
- const invalid=settled(s.select(await freshBatch(f,3000,'Another goal is reported'),{...f.ctx,current:()=>false},selector(q,'invalid')));assert.equal((await invalid).ok,false);
- await clock.tick(59000);assert.equal(JSON.parse(calls[1].options.body).id,'strong');calls[1].deferred.resolve(httpResponse({event:null}));assert.equal((await strong).ok,true);q.detach();
+test('stronger passage replaces weaker; invalid newcomer cannot displace it',()=>withMocks(async({calls})=>{
+ const f=await fixture(),s=createTranscriptEventSelection(),b=await blockedQueue(calls);try{
+  const weak=settled(s.select(await freshBatch(f,1000,'The keeper makes a save'),f.ctx,selector(b.q,'weak')));const strong=settled(s.select(await freshBatch(f,3000,'The referee awards a penalty'),f.ctx,selector(b.q,'strong')));assert.equal((await weak).ok,false);
+  const invalid=settled(s.select(await freshBatch(f,5000,'Another goal is reported'),{...f.ctx,current:()=>false},selector(b.q,'invalid')));assert.equal((await invalid).ok,false);await b.release();assert.equal(JSON.parse(calls[1].options.body).id,'strong');calls[1].deferred.resolve(httpResponse({event:null}));assert.equal((await strong).ok,true);
+ }finally{b.q.detach()}
 }));
 
-test('corrected or unconsented important passage cannot use priority to dispatch',()=>withMocks(async({clock,calls})=>{
- for(const reason of ['correction','consent']){
-  const f=await fixture(),q=createAiRequestQueue(),s=createTranscriptEventSelection();q.attach(config({intervalMs:60000}));const c=go(q,'comment','commentary');calls.at(-1).deferred.resolve(httpResponse({}));await c;await flush();let consent=true;
-  const b=await freshBatch(f,1000,'A goal is announced');const event=settled(s.select(b,{...f.ctx,current:()=>consent},selector(q,'high')));
-  if(reason==='consent')consent=false;else await f.room.correct(b[0].entry.id,'The announcement was corrected');const count=calls.length;
-  await clock.tick(60000);assert.equal((await event).ok,false);assert.equal(calls.length,count);q.detach();
- }
-}));
-
-test('cancellation from an admission callback cannot resurrect or dispatch the candidate',async()=>{
- const f=await fixture(),s=createTranscriptEventSelection();let calls=0,cancelled=false;
- const ctx={...f.ctx,retained:()=>{if(!cancelled){cancelled=true;s.cancel()}return true}};
- await assert.rejects(s.select(f.batch,ctx,async()=>{calls++;return response}),/cancelled/);
- assert.equal(calls,0);
+test('cancellation from an admission callback cannot resurrect or dispatch a candidate',async()=>{
+ const f=await fixture(),s=createTranscriptEventSelection();let calls=0,cancelled=false;const ctx={...f.ctx,retained:()=>{if(!cancelled){cancelled=true;s.cancel()}return true}};await assert.rejects(s.select(f.batch,ctx,async()=>{calls++;return response}),/cancelled/);assert.equal(calls,0);
 });
 
-test('a reentrant newer selection owns the slot instead of the older admission',async()=>{
- const f=await fixture(),s=createTranscriptEventSelection();let newer,called=false;const starts=[];
- const ctx={...f.ctx,retained:()=>{if(!called){called=true;newer=s.select(f.batch,f.ctx,async()=>{starts.push('newer');return response})}return true}};
- await assert.rejects(s.select(f.batch,ctx,async()=>{starts.push('older');return response}),/cancelled/);
- assert(await newer);assert.deepEqual(starts,['newer']);
+test('a reentrant newer selection owns the slot instead of older admission',async()=>{
+ const f=await fixture(),s=createTranscriptEventSelection();let newer,called=false;const starts=[];const ctx={...f.ctx,retained:()=>{if(!called){called=true;newer=s.select(f.batch,f.ctx,async()=>{starts.push('newer');return response})}return true}};await assert.rejects(s.select(f.batch,ctx,async()=>{starts.push('older');return response}),/cancelled/);assert(await newer);assert.deepEqual(starts,['newer']);
 });
 
-test('strong pending work survives a same-turn routine arrival while an aborted queue slot settles',()=>withMocks(async({clock,calls})=>{
- const f=await fixture(),q=createAiRequestQueue(),s=createTranscriptEventSelection();q.attach(config({intervalMs:60000}));
- const initial=go(q,'comment','commentary');calls[0].deferred.resolve(httpResponse({}));await initial;await flush();
- const low=await freshBatch(f,1000,'The teams restart play'),high=await freshBatch(f,3000,'A goal is announced'),later=await freshBatch(f,5000,'Players return to midfield');
- const first=settled(s.select(low,f.ctx,selector(q,'first')));
- const strong=settled(s.select(high,f.ctx,selector(q,'strong')));
- const routine=settled(s.select(later,f.ctx,selector(q,'routine')));
- await flush();assert.equal((await first).ok,false);assert.equal((await routine).ok,false);
- await clock.tick(60000);assert.equal(calls.length,2);assert.equal(JSON.parse(calls[1].options.body).id,'strong');calls[1].deferred.resolve(httpResponse({event:null}));assert.equal((await strong).ok,true);q.detach();
+for(const recapText of ['Green United and Blue City are level at one goal each.','Green United and Blue City are level at a goal each.','Green United and Blue City are level at a goal apiece.'])test(`retained final-whistle announcement survives later recap: ${recapText}`,()=>withMocks(async({calls})=>{
+ const f=await fixture(),s=createTranscriptEventSelection(),b=await blockedQueue(calls);try{
+  const ending=settled(s.select(await freshBatch(f,1000,'Final whistle. Green United win two goals to one.'),f.ctx,selector(b.q,'ending')));const recap=settled(s.select(await freshBatch(f,3000,recapText),f.ctx,selector(b.q,'recap')));
+  await b.release();assert.equal(JSON.parse(calls[1].options.body).id,'ending');calls[1].deferred.resolve(httpResponse({event:null}));assert.equal((await ending).ok,true);await flush();assert.equal(JSON.parse(calls[2].options.body).id,'recap');calls[2].deferred.resolve(httpResponse({event:null}));assert.equal((await recap).ok,true);
+ }finally{b.q.detach()}
 }));
 
-for(const recapText of [
- 'Green United and Blue City are level at one goal each.',
- 'Green United and Blue City are level at a goal each.',
- 'Green United and Blue City are level at a goal apiece.',
-]) test(`a retained final-whistle announcement survives a later score-only recap: ${recapText}`, () => withMocks(async ({clock,calls}) => {
- const f=await fixture(),queue=createAiRequestQueue(),selection=createTranscriptEventSelection();
- queue.attach(config({intervalMs:60000}));
- try {
-  const initial=go(queue,'comment','commentary');calls[0].deferred.resolve(httpResponse({}));await initial;await flush();
-  await clock.tick(1000);
-  const ending=settled(selection.select(await freshBatch(f,1000,'Final whistle. Green United win two goals to one.'),f.ctx,selector(queue,'ending')));
-  await clock.tick(2000);
-  const recap=settled(selection.select(await freshBatch(f,3000,recapText),f.ctx,selector(queue,'recap')));
-  await clock.tick(57000);
-  assert.equal(calls.length,2);
-  assert.equal(JSON.parse(calls[1].options.body).id,'ending','a score mention alone must not displace the retained announcement');
-  calls[1].deferred.resolve(httpResponse({event:null}));
-  assert.equal((await ending).ok,true);
-  queue.detach();assert.equal((await recap).ok,false);
- } finally {queue.detach()}
-}));
-
-test('a newer explicit action may replace an undispatched ending announcement', () => withMocks(async ({clock,calls}) => {
- const f=await fixture(),queue=createAiRequestQueue(),selection=createTranscriptEventSelection();
- queue.attach(config({intervalMs:60000}));
- try {
-  const initial=go(queue,'comment','commentary');calls[0].deferred.resolve(httpResponse({}));await initial;await flush();
-  await clock.tick(1000);
-  const ending=settled(selection.select(await freshBatch(f,1000,'Final whistle in the earlier match.'),f.ctx,selector(queue,'ending')));
-  await clock.tick(2000);
-  const action=settled(selection.select(await freshBatch(f,3000,'The referee awards a penalty.'),f.ctx,selector(queue,'action')));
-  await flush();assert.equal((await ending).ok,false);
-  await clock.tick(57000);
-  assert.equal(JSON.parse(calls[1].options.body).id,'action');
-  calls[1].deferred.resolve(httpResponse({event:null}));
-  assert.equal((await action).ok,true);
- } finally {queue.detach()}
+test('newer explicit action may replace an undispatched ending',()=>withMocks(async({calls})=>{
+ const f=await fixture(),s=createTranscriptEventSelection(),b=await blockedQueue(calls);try{
+  const ending=settled(s.select(await freshBatch(f,1000,'Final whistle in the earlier match.'),f.ctx,selector(b.q,'ending')));const action=settled(s.select(await freshBatch(f,3000,'The referee awards a penalty.'),f.ctx,selector(b.q,'action')));assert.equal((await ending).ok,false);await b.release();assert.equal(JSON.parse(calls[1].options.body).id,'action');calls[1].deferred.resolve(httpResponse({event:null}));assert.equal((await action).ok,true);
+ }finally{b.q.detach()}
 }));
