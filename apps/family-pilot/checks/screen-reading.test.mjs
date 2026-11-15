@@ -57,7 +57,7 @@ test('the recogniser is not part of the application bundle and every recogniser 
  for(const path of [...Object.values(OCR_RUNTIME),...Object.keys(OCR_HTTP_ASSETS)])assert.match(path,/^\/ocr\//);
  for(const asset of Object.values(OCR_HTTP_ASSETS))if(asset.bytes!==undefined)assert(asset.bytes<4*1024*1024&&/^[a-f0-9]{64}$/.test(asset.sha256));
  const engine=await readFile(new URL('../src/screen-reading-engine.ts',import.meta.url),'utf8'),controller=await readFile(new URL('../src/screen-reading.ts',import.meta.url),'utf8');
- assert.match(engine,/from 'tesseract\.js'/);assert.doesNotMatch(controller,/tesseract|fetch\(|WebSocket|send\(/,'the controller neither loads the recogniser itself nor sends anything');
+ assert.match(engine,/new Worker\(url\)/);assert.doesNotMatch(controller,/tesseract|fetch\(|WebSocket|send\(/,'the controller neither loads the recogniser itself nor sends anything');
  const app=await readFile(new URL('../src/app.ts',import.meta.url),'utf8');assert.doesNotMatch(app,/from '\.\/screen-reading-engine'|from 'tesseract\.js'/,'app.js reaches the engine only by a dynamic import of its own file');
  assert.doesNotMatch(engine,/https?:\/\//,'no remote recogniser or language path');
 });
@@ -70,9 +70,9 @@ test('both host capture entry points reach the accepted stream and teardown clea
 });
 
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject}};
-test('rapid off and on coalesces initialization and adopts the pending worker once',async()=>{
- const setup=deferred();let loads=0,closed=0,reads=0;const c=createScreenReading({changed:()=>{},grab:async()=>new Blob(),load:()=>{loads++;return setup.promise},setTimer:()=>1,clearTimer:()=>{}});
- c.enable(true);c.enable(false);c.enable(true);assert.equal(loads,1);setup.resolve({loadMs:5,recognise:async()=>{reads++;return {text:'HAL 1 - 0 MAR',confidence:80}},close:async()=>{closed++}});await tick();assert.equal(c.state().phase,'watching');assert.equal(reads,1);assert.equal(closed,0);c.enable(false);await tick();assert.equal(closed,1);
+test('rapid off and on cancels pending setup before retry',async()=>{
+ const pending=[];let loads=0,closed=0;const c=createScreenReading({changed:()=>{},grab:async()=>undefined,load:signal=>{loads++;return new Promise((resolve,reject)=>{pending.push({resolve,reject});signal.addEventListener('abort',()=>reject(new DOMException('stopped','AbortError')),{once:true})})},setTimer:()=>1,clearTimer:()=>{}});
+ c.enable(true);c.enable(false);c.enable(true);await tick();assert.equal(loads,2);pending[1].resolve({loadMs:5,recognise:async()=>({text:'',confidence:80}),close:async()=>{closed++}});await tick();assert.equal(c.state().phase,'watching');c.enable(false);await tick();assert.equal(closed,1);
 });
 test('late disabled load closes once; re-enabling waits for termination before a new load',async()=>{
  const setup=deferred(),closing=deferred();let loads=0,closed=0;const c=createScreenReading({changed:()=>{},grab:async()=>undefined,load:()=>{loads++;return loads===1?setup.promise:Promise.resolve({loadMs:1,recognise:async()=>({text:'',confidence:0}),close:async()=>{}})},setTimer:()=>1,clearTimer:()=>{}});
@@ -84,7 +84,7 @@ test('re-enable while a recognition is pending waits for close and ignores late 
 });
 test('failed initialization can be retried but failed termination never permits an overlapping worker',async()=>{
  const setup=deferred();let loads=0;const c=createScreenReading({changed:()=>{},grab:async()=>undefined,load:()=>{loads++;return loads===1?setup.promise:Promise.resolve({loadMs:1,recognise:async()=>({text:'',confidence:0}),close:()=>Promise.reject(Error('close'))})},setTimer:()=>1,clearTimer:()=>{}});
- c.enable(true);c.enable(false);c.enable(true);setup.reject(Error('load'));await tick();assert.equal(loads,1);assert.equal(c.state().phase,'failed');c.enable(false);c.enable(true);await tick();assert.equal(loads,2);assert.equal(c.state().phase,'watching');c.enable(false);c.enable(true);await tick();assert.equal(c.state().phase,'failed');assert.equal(loads,2);
+ c.enable(true);setup.reject(Error('load'));await tick();assert.equal(loads,1);assert.equal(c.state().phase,'failed');c.enable(false);c.enable(true);await tick();assert.equal(loads,2);assert.equal(c.state().phase,'watching');c.enable(false);c.enable(true);await tick();assert.equal(c.state().phase,'failed');assert.equal(loads,2);
 });
 
 test('screen reading preserves draft separation in a single-line input and never overflows the message limit',()=>{

@@ -39,11 +39,11 @@ export function appendScreenReadingDraft(draft:string,reading:ScreenReading,maxL
  return Number.isSafeInteger(maxLength)&&maxLength>=0&&combined.length<=maxLength?combined:undefined;
 }
 
-export function createScreenReading(deps:{grab:()=>Promise<Blob|undefined>;load:()=>Promise<ScreenReadingEngine>;changed:()=>void;now?:()=>number;intervalMs?:number;
+export function createScreenReading(deps:{grab:()=>Promise<Blob|undefined>;load:(signal:AbortSignal)=>Promise<ScreenReadingEngine>;changed:()=>void;now?:()=>number;intervalMs?:number;
  setTimer?:(run:()=>void,ms:number)=>unknown;clearTimer?:(timer:unknown)=>void}) {
  const now=deps.now??(()=>performance.now()),interval=deps.intervalMs??10000,setTimer=deps.setTimer??((run,ms)=>setTimeout(run,ms)),clearTimer=deps.clearTimer??(timer=>clearTimeout(timer as ReturnType<typeof setTimeout>));
  let generation=0,engine:ScreenReadingEngine|undefined,timer:unknown,candidate:ScreenReading['score'];
- let pending:Promise<void>|undefined,closing:Promise<void>|undefined,closeFailed=false;
+ let pending:Promise<void>|undefined,closing:Promise<void>|undefined,closeFailed=false,startup:AbortController|undefined;
  const fresh=():ScreenReadingState=>({enabled:false,phase:'off',metrics:{grabs:0,reads:0,withScore:0,totalReadMs:0,totalGrabMs:0}});
  let state=fresh();
  // Do not start a replacement until termination settles. A failed close leaves
@@ -56,18 +56,20 @@ export function createScreenReading(deps:{grab:()=>Promise<Blob|undefined>;load:
  const stopEngine=()=>{const old=engine;engine=undefined;if(old)void beginClose(old)};
  function ensure(){
   if(!state.enabled||engine||pending)return;
+  const controller=new AbortController();startup=controller;
   const operation=(async()=>{
    if(closing)await closing;
-   if(!state.enabled)return;
+   if(!state.enabled||controller.signal.aborted)return;
    if(closeFailed)throw Error('Previous recogniser did not close');
-   const loaded=await deps.load();
-   if(!state.enabled){
+   const loaded=await deps.load(controller.signal);
+   if(!state.enabled||controller.signal.aborted){
     await beginClose(loaded);return;
    }
    engine=loaded;state.phase='watching';state.metrics.loadMs=loaded.loadMs;deps.changed();void read(generation);
   })();
   pending=operation;
-  void operation.catch(()=>{if(state.enabled){state.phase='failed';deps.changed()}}).finally(()=>{
+  void operation.catch(()=>{if(state.enabled&&!controller.signal.aborted){state.phase='failed';deps.changed()}}).finally(()=>{
+   if(startup===controller)startup=undefined;
    if(pending===operation)pending=undefined;
    if(state.enabled&&!engine&&state.phase!=='failed')ensure();
   });
@@ -102,7 +104,7 @@ export function createScreenReading(deps:{grab:()=>Promise<Blob|undefined>;load:
   enable(on:boolean){
    if(on===state.enabled)return;
    ++generation;if(timer!==undefined){clearTimer(timer);timer=undefined}candidate=undefined;
-   if(!on){stopEngine();state=fresh();deps.changed();return}
+   if(!on){startup?.abort();stopEngine();state=fresh();deps.changed();return}
    state={...fresh(),enabled:true,phase:'loading'};deps.changed();
    ensure();
   }
