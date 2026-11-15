@@ -11,7 +11,22 @@ const fail = (code,safeDetail) => Object.assign(new Error(code), { code, ...(saf
 // This is a scheduling/editorial cue, not an assertion that a correction is true
 // or that two excerpts describe the same event. Unrecognised phrasings remain a
 // limitation of this narrow guard.
-const correctionCue = /\b(?:correction|clarification|retraction|corrected|i (?:meant|was wrong|stand corrected)|rather than|instead of|not (?:a |the )?\w+|no goal|(?:wasn['’]t|isn['’]t|was not|is not)\b|(?:ruled (?:out|offside)|disallowed|overturned|chalked off))\b/iu;
+const correctionCue = /\b(?:actually|correction|clarification|retraction|corrected|i (?:meant|was wrong|stand corrected)|rather than|instead of|not (?:a |the )?\w+|no goal|(?:wasn['’]t|isn['’]t|was not|is not)\b|(?:ruled (?:out|offside)|disallowed|overturned|chalked off))\b/iu;
+const headingOnly = /^(?:correction|clarification|retraction|actually|to clarify|to correct the record)(?:\s+(?:to|of|on|about|regarding)\s+[^.!?]+)?[.!]$/iu;
+const qualifyingLead = /^(?:but|however|though|although|yet|instead|except|unless|if|it|that|this|they|he|she|the (?:decision|call|referee|official|replay|review))\b/iu;
+// Sentence punctuation is a conservative textual boundary, not a guarantee
+// that ASR is complete or accurate. Incomplete or qualifying tails fail closed.
+function correctionSentence(source, selected) {
+  if (!selected || selected !== selected.trim() || !/^[\p{Lu}\p{Lt}]/u.test(selected) || !/[.!](?:["'”’)]*)$/u.test(selected) || headingOnly.test(selected) || !correctionCue.test(selected)) return false;
+  const start = source.indexOf(selected);
+  if (start < 0 || source.indexOf(selected, start + 1) !== -1) return false;
+  if ((start && !/\s/u.test(source[start - 1])) || (start + selected.length < source.length && !/\s/u.test(source[start + selected.length]))) return false;
+  const before = source.slice(0, start).trimEnd();
+  const after = source.slice(start + selected.length).trim();
+  if (before && !/[.!?]["'”’)]*$/u.test(before)) return false;
+  if (after && (!/[.!?]["'”’)]*$/u.test(after) || correctionCue.test(after) || after.split(/(?<=[.!?])\s+/u).some(sentence => qualifyingLead.test(sentence)))) return false;
+  return true;
+}
 
 // An empty text and evidence array is the only successful no-update result.
 export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs = 8000 }) {
@@ -84,14 +99,19 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
         if (!segment || !segment.text.includes(item.quote)) throw fail('COMMENTARY_RESPONSE','UNMATCHED_QUOTE');
         return { id: segment.id, revision: segment.revision, quote: item.quote, sourceText: segment.text };
       });
-      // In a fresh correction window require one complete signed source excerpt,
-      // not a model paraphrase or a selected fragment that can omit negation.
+      // In a fresh correction window require a complete correction-bearing
+      // sentence in one signed source, with no later apparent qualification.
       // Older correction context must not block a later independent fresh update.
       const correctionWindow = transcripts.some(segment => (!freshEntries || freshEntries.has(segment)) && correctionCue.test(segment.text));
       if (output.text && (correctionWindow || correctionCue.test(output.text))) {
         const candidate = verifiedEvidence.length === 1 && verifiedEvidence[0];
         const source = candidate && transcripts.find(segment => segment.id === candidate.id && segment.revision === candidate.revision);
-        if (!source || (freshEntries && !freshEntries.has(source)) || !correctionCue.test(source.text) || output.text !== source.text || source.text !== source.text.trim() || !/^[\p{Lu}\p{Lt}]/u.test(source.text) || !/[.!](?:["'”’)]*)$/u.test(source.text) || source.text.length > 120 || bytes(source.text) > 160) throw fail('COMMENTARY_POLICY');
+        const later = source ? transcripts.slice(transcripts.indexOf(source) + 1) : [];
+        const laterMayQualify = later.some(segment => correctionCue.test(segment.text) || qualifyingLead.test(segment.text.trim()) || !/[.!?]["'”’)]*$/u.test(segment.text.trim()));
+        // Clip sample array order need not prove chronology; multiple correction
+        // samples therefore cannot safely establish which one supersedes another.
+        const otherClipCorrection = purpose === 'clip-caption' && transcripts.some(segment => segment !== source && correctionCue.test(segment.text));
+        if (!source || (freshEntries && !freshEntries.has(source)) || !candidate.quote.includes(output.text) || !correctionSentence(source.text, output.text) || laterMayQualify || otherClipCorrection) throw fail('COMMENTARY_POLICY');
       }
       // Models sometimes cite two exact passages from the same signed source.
       // Validate both first, then retain all declared support within the wire caps.

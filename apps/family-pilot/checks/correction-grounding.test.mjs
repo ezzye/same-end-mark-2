@@ -27,4 +27,22 @@ test('incomplete, overlong and unmatched corrections decline',async()=>{
 test('an invented correction cannot be justified by an ordinary exact quote',async()=>{
  const text='The commentator says the striker was fouled.';
  for(const purpose of ['commentary','clip-caption']) await assert.rejects(run({text:'Correction: the striker was offside, not fouled.',evidence:[{ref:'1',quote:text}]},[s('one',text)],purpose),{code:'COMMENTARY_POLICY'});
+ for(const purpose of ['commentary','clip-caption']) await assert.rejects(run({text:'Actually, the striker was offside.',evidence:[{ref:'1',quote:text}]},[s('one',text)],purpose),{code:'COMMENTARY_POLICY'});
+});
+test('a complete correction sentence can be selected without unrelated following recognition',async()=>{
+ const text='Correction. It was a pass, not a shot. Joe played the ball tomorrow.';
+ const output={text:'It was a pass, not a shot.',evidence:[{ref:'1',quote:'It was a pass, not a shot.'}]};
+ for(const purpose of ['commentary','clip-caption']) {
+  assert.equal((await run(output,[s('one',text)],purpose)).text,output.text);
+  await assert.rejects(run({text:'Correction.',evidence:[{ref:'1',quote:'Correction.'}]},[s('one',text)],purpose),{code:'COMMENTARY_POLICY'});
+ }
+});
+test('later corrections, qualifications and incomplete tails prevent selecting an earlier correction',async()=>{
+ for(const tail of ['Actually, it was a shot.', 'But the decision was overturned.', 'It was later ruled offside.', 'The referee changed the decision.', 'However']) {
+  const text=`It was a pass, not a shot. ${tail}`;
+  await assert.rejects(run({text:'It was a pass, not a shot.',evidence:[{ref:'1',quote:'It was a pass, not a shot.'}]},[s('one',text)]),{code:'COMMENTARY_POLICY'});
+ }
+ const sources=[s('first','It was a pass, not a shot.'),s('second','Actually, it was a shot.')];
+ const first={text:sources[0].text,evidence:[{ref:'1',quote:sources[0].text}]};
+ for(const purpose of ['commentary','clip-caption']) await assert.rejects(run(first,sources,purpose),{code:'COMMENTARY_POLICY'});
 });
