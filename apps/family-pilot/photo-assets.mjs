@@ -16,4 +16,7 @@ export const PHOTO_ASSETS = Object.freeze({
   '/photos/supporters-flags-960.webp': Object.freeze({ bytes: 32858, sha256: '45d96389299be8ae42ccfa61a141bcb9603cc6a2676420c655f398e390dbcea5', mime: 'image/webp' })
 });
 // Every static application asset the page may request besides "/" and app.js.
-export const PAGE_ASSETS = Object.freeze({...FONT_ASSETS, ...PHOTO_ASSETS});
+export const PAGE_ASSETS = Object.freeze({
+  ...FONT_ASSETS, ...PHOTO_ASSETS,
+  '/favicon.ico': Object.freeze({ bytes: 5250, sha256: '8fd003b469e0e3831132761ba4e4d221eae9a0cf235dfb01d43ecd7509f71fbe', mime: 'image/x-icon' }),
+});

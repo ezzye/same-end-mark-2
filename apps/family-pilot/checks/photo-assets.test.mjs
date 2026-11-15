@@ -25,8 +25,19 @@ test('every pinned photo matches its source, is credited and stays a bounded dow
  assert(phone<=200*1024,'phone-sized photos together stay under 200 KiB');
 });
 
-test('page assets are exactly the fonts plus the photos',()=>{
- assert.deepEqual(Object.keys(PAGE_ASSETS).sort(),[...Object.keys(FONT_ASSETS),...Object.keys(PHOTO_ASSETS)].sort());
+test('page assets are the fonts, photos and site icon',()=>{
+ assert.deepEqual(Object.keys(PAGE_ASSETS).sort(),[...Object.keys(FONT_ASSETS),...Object.keys(PHOTO_ASSETS),'/favicon.ico'].sort());
+});
+
+test('browser tab icon includes desktop pixel sizes and is served intact by the coordinator', async () => {
+ const path='/favicon.ico', bytes=await source(path), asset=PAGE_ASSETS[path];
+ assert.equal(bytes.readUInt16LE(2),1);
+ const sizes=Array.from({length:bytes.readUInt16LE(4)},(_,i)=>[bytes[6+i*16],bytes[7+i*16]]);
+ assert.deepEqual(sizes,[[16,16],[32,32],[48,48]]);
+ const response=await adapter(()=>bytes).get(path);
+ assert.equal(response.statusCode,200);
+ assert.equal(response.headers['Content-Type'],asset.mime);
+ assert.equal(createHash('sha256').update(Buffer.from(response.body,'base64')).digest('hex'),asset.sha256);
 });
 
 test('cloud handler serves photos as binary with the page security headers, and nothing else under /photos',async()=>{
