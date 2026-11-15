@@ -54,3 +54,18 @@ The first physical-phone debugger target changed during navigation. Reattaching 
 The two iOS versions were the oldest and newest installed on this Mac. Physical iPhones, iOS 18 and earlier, iPads, actual speaker output, network handover, protected content and long sessions fall outside this test. An independent reader checked the screenshots, clocks, Android decoder counters and the scope of the connection measurements.
 
 Both hosts left. The owned iOS devices were deleted, the Android emulator stopped, and the Pixel test tabs and temporary debugger mappings were removed. The first host's automatic guard missed a periodic process census. After verifying the browser exit, absence of its observed processes and open files, and the ownership marker, path and inode of its retained profile, the profile was removed. The second host completed its automatic cleanup.
+
+## After the coordinator recovery release, 15 November 2026
+
+After PR #262, the Mac and all four receivers repeated the short viewer journey in one fresh private room. The public manifest and all 29 assets matched the staged release. The script SHA-256 was `a903b00d56d4ae00398a2ba9a6c63ec8bec487ae52ffbfbfeacf5bedb13e09ea`. The Android receipts include the loaded script path. The Safari evidence uses native simulator controls and screenshot pairs on this release.
+
+| Receiver | Video | Separate audio |
+| --- | --- | --- |
+| iPhone 13 simulator, iOS 26.5 Safari | Moving picture from 0:01 to 0:06 | Clock from 0:02 to 0:06 |
+| iPhone 18 Pro simulator, iOS 27.0 Safari | Moving picture from 0:01 to 0:06 | First attempt stayed on “Sound is ready to prepare” for over 14 seconds. After Stop audio and Play audio, the clock advanced from 0:04 to 0:08. |
+| Android 16 emulator, Chrome 157.0.8103.78 | Get to ready in 23.3 seconds, then 11 to 74 frames | 0.410 to 2.919 seconds, decoded audio bytes from 7,512 to 31,571 |
+| Physical Pixel 10 Pro XL, Android 17, Chrome 157.0.8103.51, LTE | Get to ready in 23.1 seconds, then 15 to 78 frames | 0.256 to 2.771 seconds, decoded audio bytes from 6,015 to 30,277 |
+
+The Pixel's and emulator's first programmatic playback calls followed deliberate taps. The Pixel selected both direct and TURN-relayed ICE paths. Aggregate connection counters cannot attribute particular clip bytes to a path. On the iPhone 13 simulator, Get shifted while the test was tapping and another touch was needed. The iPhone 18 audio preparation stall is open. Its first tap visibly changed the app's state. Successful playback after retry does not resolve its cause.
+
+This is short playback of synthetic media with a working public coordinator. The separate local outage tests in PR #262, physical iPhone playback, iOS 18 or earlier, speaker listening, long sessions and handovers have distinct evidence requirements. An independent critic checked the device evidence and the limits on network attribution. Both test simulators and the Android emulator were cleaned up. The public host left. Its automatic process census missed a sample; a follow-up verified the owned browser exit and removed its verified test profile.
