@@ -1,0 +1,50 @@
+// A newcomer opens the sharer's link to one Editor post. Scripted gateway, fictional text,
+// two real browser engines on one machine. Not a device, network or editorial acceptance.
+// EDITOR_REPORT=/absolute/private/path.json node checks/editor-share-newcomer-browser.mjs
+import assert from 'node:assert/strict';
+import {writeFile} from 'node:fs/promises';
+import {chromium,firefox} from 'playwright';
+import {createControlServer} from '../server.mjs';
+const reportPath=process.env.EDITOR_REPORT;assert(reportPath?.startsWith('/'),'Set EDITOR_REPORT to a private absolute path');
+const first='The referee points to the spot. It is a penalty.',second='The goalkeeper is ready on the line.';
+const control=createControlServer({testMode:true,iceServers:[],commentaryEditor:true,commentaryGenerate:async({transcripts})=>{const t=transcripts.at(-1);return {kind:'update',headline:t.text===first?'Penalty given':'The goalkeeper waits',significance:2,text:t.text,model:'deepseek-flash',usage:{},notes:[],evidence:[{id:t.id,revision:t.revision,quote:t.text}]}}});
+const log={steps:[],checks:{},passed:false};const step=async name=>{log.steps.push(name);await writeFile(reportPath,JSON.stringify(log,null,2),{mode:0o600})};
+const ready=p=>p.waitForFunction(()=>!!document.querySelector('#chat-status')?.textContent.match(/\d+ chat connection/)&&!document.querySelector('#chat-send')?.disabled,null,{timeout:60000});
+const hasPost=(p,text)=>p.waitForFunction(expected=>[...document.querySelectorAll('#room-timeline li[data-entry-type="commentary"] .card-body')].some(b=>b.textContent===expected),text,{timeout:70000});
+let chrome,fox;
+try{
+ await new Promise(r=>control.server.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+control.server.address().port+'/';delete process.env.DEEPSEEK_API_KEY;
+ chrome=await chromium.launch({...(process.env.PILOT_BROWSER?{executablePath:process.env.PILOT_BROWSER}:{})});fox=await firefox.launch();log.browsers={host:chrome.version(),newcomer:fox.version()};
+ const hostContext=await chrome.newContext();await hostContext.grantPermissions(['clipboard-read','clipboard-write'],{origin:new URL(base).origin}).catch(()=>{});const host=await hostContext.newPage();globalThis.hostPage=host;
+ await step('open room and publish two Editor posts');
+ await host.goto(base);await host.click('#start-chat');await host.waitForFunction(()=>document.querySelector('#invite-output').value);
+ const invite=await host.locator('#invite-output').inputValue(),witness=await chrome.newPage();await witness.goto(base);await witness.locator('#invite-input').fill(invite);await witness.click('#join');await ready(witness);
+ await host.waitForFunction(()=>parseInt(document.querySelector('#chat-status').textContent,10)>=1,null,{timeout:60000});
+ await host.evaluate(async words=>{await sameEndPilotTest.enableFixtureEditor();await sameEndPilotTest.publishFixtureTranscript(words,0,9000)},first);await hasPost(host,first);
+ await host.evaluate(async words=>{await sameEndPilotTest.publishFixtureTranscript(words,45000,52000)},second);await hasPost(host,second);
+ await step('sharer prepares share text for one post');
+ const card=host.locator('#room-timeline > li[data-entry-type="commentary"]',{hasText:'Penalty given'});await card.locator('[data-action="share-editor"]').click();
+ const dialog=host.locator('dialog.selected-share[open]');const draft=await dialog.locator('textarea').inputValue();assert.equal(draft,'Penalty given. '+first);
+ await dialog.locator('textarea').fill('What a moment for the home side.');await dialog.locator('button',{hasText:'Prepare share text'}).click();
+ await host.waitForFunction(()=>!document.querySelector('dialog.selected-share[open] [data-share-caption]').hidden,null,{timeout:20000});
+ const exported=await dialog.locator('[data-share-caption]').textContent();log.exported=exported.replace(/share=[A-Za-z0-9_-]+/,'share=…');
+ assert.match(exported,/^What a moment for the home side\.\n\nAI-written from the commentary; it can be wrong\.\n\nJoin our private watchalong: http/);log.checks.disclosureSurvivesEditing=true;
+ const link=exported.match(/https?:\/\/\S+$/)[0],params=new URLSearchParams(new URL(link).hash.slice(1)),reference=params.get('post');
+ assert.match(reference,/^ai:[A-Za-z0-9_-]{43}:[A-Za-z0-9_-]{43}$/);assert.equal(new URL(link).search,'');log.checks.linkCarriesSignedPostReference=true;
+ await dialog.locator('button',{hasText:'Close'}).click();
+ await step('newcomer opens the link in Firefox');
+ const freshContext=await fox.newContext({viewport:{width:390,height:700}}),fresh=await freshContext.newPage();await fresh.goto(link);await ready(fresh);log.checks.newcomerAdmitted=true;
+ await fresh.waitForFunction(ref=>[...document.querySelectorAll('#room-timeline li[data-entry-type="commentary"]')].some(e=>e.getAttribute('data-shared-post')===ref&&e.getAttribute('aria-current')==='true'),reference,{timeout:70000});
+ const landed=await fresh.evaluate(ref=>{const e=document.querySelector(`#room-timeline li[data-shared-post="${ref}"]`),r=e.getBoundingClientRect();return {headline:e.querySelector('.card-headline,h3,strong')?.textContent,body:e.querySelector('.card-body').textContent,inView:r.top<innerHeight&&r.bottom>0,marked:document.querySelectorAll('#room-timeline li[data-shared-post]').length,share:[...e.querySelectorAll('[data-action="share-editor"]')].filter(b=>!b.hidden).length}},reference);
+ log.landed=landed;assert.equal(landed.body,first);assert.equal(landed.inView,true,'the selected post is on screen');assert.equal(landed.marked,1);assert.equal(landed.share,0,'a member is not offered Share on the sharer\'s AI post');
+ log.checks.newcomerTakenToSelectedPost=true;await hasPost(fresh,second);log.checks.restOfRoomAvailable=true;
+ assert.equal(await fresh.evaluate(()=>document.querySelector('#shared-post-fallback').hidden),true);
+ await step('a link to a post that is no longer there still opens the room');
+ const missing=new URL(link),mp=new URLSearchParams(missing.hash.slice(1));mp.set('post',`ai:${'Z'.repeat(43)}:${reference.split(':')[2]}`);missing.hash=mp.toString();
+ const lateContext=await fox.newContext(),late=await lateContext.newPage();await late.goto(missing.href);await ready(late);await hasPost(late,first);await hasPost(late,second);
+ assert.equal(await late.locator('#room-timeline li[data-shared-post]').count(),0);
+ await late.waitForFunction(()=>!document.querySelector('#shared-post-fallback').hidden,null,{timeout:40000});log.fallback=await late.locator('#shared-post-fallback').textContent();
+ assert.equal(await late.locator('#chat-send').isDisabled(),false);log.checks.missingPostLeavesRoomUsable=true;
+ log.passed=true;
+}catch(error){log.error=String(error?.message??error).slice(0,600);try{log.hostCards=await globalThis.hostPage?.evaluate(()=>[...document.querySelectorAll('#room-timeline li')].map(e=>e.dataset.entryType+': '+e.textContent.slice(0,140)))}catch{}}
+finally{await writeFile(reportPath,JSON.stringify(log,null,2),{mode:0o600});await chrome?.close().catch(()=>{});await fox?.close().catch(()=>{});await new Promise(r=>control.server.close(r));console.log(JSON.stringify({passed:log.passed,checks:log.checks,error:log.error}));process.exit(log.passed?0:1)}

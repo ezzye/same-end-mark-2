@@ -86,3 +86,4 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 
 - [058 — The Editor as a live desk](058-editor-desk.md): implementation candidate, not released. Longer read, notebook, sub-editing with one retry, posts that develop in place, pacing, glossary explainers beside the news, scene, quote and recap posts, key moments so far, and football and general profiles; capture, storage and delivery work is not implemented.
 - [059 — Clip captions in the Editor's voice](059-editor-voice-clip-captions.md): editor clip captions retain the people, roles and qualifications of a complete cited utterance.
+- [060 — Sharing, source words and Save data around Editor posts](060-editor-posts-in-the-room.md): patches, not released. One section per patch.

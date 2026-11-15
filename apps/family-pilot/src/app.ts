@@ -16,6 +16,8 @@ import {createSelectedRepresentations} from './selected-representations';
 import {createExportPermissionRoom} from './export-permission-room';
 import {createSelectedMediaShare} from './selected-media-share';
 import {createSelectedChatShare} from './selected-chat-share';
+import {createSelectedEditorShare} from './selected-editor-share';
+import type {CommentaryEntry} from './commentary-room';
 import {createDurableViewing,type ViewingAnchor} from './durable-viewing-state';
 import {awaitOpenRecoverySocket} from './recovery-socket';
 import {createSocialPlaybackAuthority} from './social-playback-authority';
@@ -42,7 +44,7 @@ import {deriveProgrammeAudioIntent} from './programme-audio-intent';
 import {roomCreationError,shareTabAndCreateRoom} from './share-tab-room';
 import {mountRoomDirectory} from './room-directory';
 import {parsePublicRoomRoute,parseDirectRoomLink,directRoomLink} from './public-room-link';
-import {ownShareReference,clipShareReference} from './shared-post-reference';
+import {ownShareReference,clipShareReference,editorPostReference} from './shared-post-reference';
 import {directViewerSession,clearDirectViewerSession} from './direct-viewer-session';
 import {createTranscriptEventSelection} from './transcript-event-selection';
 import {createLocalEventProvenance} from './local-event-provenance';
@@ -2833,7 +2835,7 @@ async function directLinkControl(action:string,id:string,hostToken:string){
 async function refreshDirectLinkStatus(generation:number,id:string,hostToken:string){
  const epoch=directLinkEpoch;try{const data=await directLinkControl('direct-status',id,hostToken);if(generation===session&&epoch===directLinkEpoch&&role==='host'&&roomId===id)$('direct-links-status').textContent=data.enabled?'Shared post links are enabled. Anyone with a link can join.':'Shared post links are disabled. Existing participants can stay or resume.';}catch{if(generation===session&&epoch===directLinkEpoch)$('direct-links-status').textContent='Could not check shared link settings.';}
 }
-$('direct-links-revoke').onclick=()=>{if(role!=='host'||directLinkRevoking)return;directLinkRevoking=true;directLinkEpoch++;selectedChatShare.close();selectedMediaShare?.close();const generation=session,id=roomId;void (async()=>{try{await directLinkControl('direct-revoke',id,token);if(session===generation)$('direct-links-status').textContent='Shared post links disabled. Existing participants can stay or resume. Previously copied links cannot admit new people.';}catch{if(session===generation)$('direct-links-status').textContent='Could not disable links. Try again.';}finally{directLinkRevoking=false}})()};
+$('direct-links-revoke').onclick=()=>{if(role!=='host'||directLinkRevoking)return;directLinkRevoking=true;directLinkEpoch++;selectedChatShare.close();selectedEditorShare.close();selectedMediaShare?.close();const generation=session,id=roomId;void (async()=>{try{await directLinkControl('direct-revoke',id,token);if(session===generation)$('direct-links-status').textContent='Shared post links disabled. Existing participants can stay or resume. Previously copied links cannot admit new people.';}catch{if(session===generation)$('direct-links-status').textContent='Could not disable links. Try again.';}finally{directLinkRevoking=false}})()};
 $('direct-links-enable').onclick=()=>{if(role!=='host'||directLinkRevoking)return;directLinkRevoking=true;directLinkEpoch++;const generation=session,id=roomId;void (async()=>{try{await directLinkControl('direct-enable',id,token);if(session===generation)$('direct-links-status').textContent='New shared post links enabled. Previously revoked links remain invalid for new people.';}catch{if(session===generation)$('direct-links-status').textContent='Could not enable new links. Try again.';}finally{directLinkRevoking=false}})()};
 mountRoomDirectory({request:async(body?:unknown)=>{const {response,data}=await roomRequest('/api/directory',body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{},new AbortController().signal);if(!response.ok)throw Error(data.error||'Rooms unavailable');return data;},host:()=>role==='host'?{roomId,hostToken:token}:null,join:async(invite:string,title?:string)=>{await ui(()=>joinInvitation(invite,selectedForwarding()));if(role)setUnifiedRoomName(title||'');},onTitle:setUnifiedRoomName});
 // The transfer panel samples only local read-only counters while it is open.
@@ -2914,6 +2916,10 @@ const memberPostAvailability=(entry:Parameters<typeof feed.replayState>[0])=>{if
 const selectedChatShare=createSelectedChatShare({current:entry=>!!role&&feed.entries.includes(entry)&&entry.own,roomId:()=>roomId,availability:memberPostAvailability,link:(id,entry)=>{const state=memberPostAvailability(entry);const post=state==='older'||state==='identity'?undefined:ownShareReference(entry);if(post)memberHistory?.pin(post,true);return makeDirectRoomLink(id,undefined,post)}});
 timelineView.setTextReplayNotice(entry=>{const state=memberPostAvailability(entry);return state==='identity'?'Your connection identity changed. This post cannot be replayed to new participants; copy its text and post again.':state==='older'?'This post is no longer retained for catch-up. Copy its text and post again to offer it.':''});
 timelineView.setShareOwn(entry=>selectedChatShare.open(entry));
+// The sharer may share one of the Editor's standing posts. The link names the signed post, so a newcomer is taken to it.
+const editorShareCurrent=(entry:CommentaryEntry)=>role==='host'&&entry.sourceKey===sourceKey&&!entry.withdrawn&&commentary.list().includes(entry)&&commentary.proofState(entry)!=='stale';
+const selectedEditorShare=createSelectedEditorShare({current:editorShareCurrent,roomId:()=>roomId,link:(id,entry)=>makeDirectRoomLink(id,undefined,editorPostReference(entry))});
+timelineView.setShareEditor({allowed:editorShareCurrent,open:entry=>selectedEditorShare.open(entry)});
 
 const selectedRepresentations=createSelectedRepresentations({
  room:()=>role?{roomId,sourceKey}:undefined,
