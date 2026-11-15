@@ -1,6 +1,6 @@
 # ADR-062 — On-screen text: an optional trial on the sharer's laptop
 
-Status: patch on `63eaa5a` (PR #306), 15 November 2026. Not merged, deployed or released. Component checks and one headless-browser run on generated graphics. **Not run on a real capture or a real broadcast picture.** Off by default; not a candidate for default until accuracy and capture impact are measured on real pictures.
+Optional trial on 15 November 2026. Qualified with generated graphics in the VM and a real captured Chrome tab on the Mac. Broadcast accuracy and long-running impact on capture still need measurement.
 
 ## Owner decision
 
@@ -26,7 +26,7 @@ Yes, as an optional trial on the sharing laptop. Start with the scoreboard and m
 - Score read correctly on four of six boards and the clock on four of six. The two failures were the small-lettered boards (20-pixel type), which read as nothing. No board produced a wrong score.
 - At the captured size the recogniser read nothing; the band is therefore enlarged to about 2,560 pixels wide. Sparse-text segmentation read nothing and was dropped. Three-times enlargement read the small boards but added noise and doubled the time, so it was not adopted.
 
-These are drawn graphics in one font. They say the pipeline works and is cheap, not how well it reads a broadcast.
+On the Mac, the same six generated graphics yielded five correct scores, one unread score, no incorrect score and six correct clocks. Recognition averaged 69 ms. A separate generated scoreboard shared through the Chrome tab picker reached the room’s draft composer. The sharer can review and edit this draft. The first browser run exposed a missing separator after an existing draft. The control now inserts a space and leaves the draft intact if the complete new text would exceed the message limit. The failure and retry cases are covered separately. None of these runs establishes accuracy for broadcast graphics.
 
 ## To measure before any wider use
 
