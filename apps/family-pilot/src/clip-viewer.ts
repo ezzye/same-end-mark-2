@@ -235,6 +235,12 @@ export function createClipViewer(ctx:Context){
   if(active||suspended||held&&!ctx.prepareOnly||!ctx.current()||!pending||ctx.busy?.())return;
   const request=pending;expireAdoptedReplay(request);if(request.action==='auto'&&request.resumable&&!(request.transfer&&ctx.canResumeAsset?ctx.canResumeAsset(request.transfer.clipId):ctx.canResume?.(request.id)??true)){pending=undefined;schedule();return}if(request.action==='auto'&&manualHold&&!ctx.prepareOnly)return;if(request.action==='auto'&&automaticWait?.clipId===request.id&&budgetTimer&&automaticWait.reason!=='representation-preparing')return;if(request.action==='auto'&&(!enabled||mode!=='highlights'||!ctx.prepareOnly&&(paused||blocked||current)))return;
   const c=card(request.id);if(request.replay&&request.replay.expiresAtMs<=now()){pending=undefined;schedule();return}if(!c){pending=undefined;schedule();return}
+  // Eligibility may change while a queued request waits for the transfer slot.
+  if (request.action === 'auto' && ctx.prepareOnly && ctx.automatic && !ctx.automatic(c)) {
+   pending = undefined;
+   schedule();
+   return;
+  }
   // Only after a held original attempt has settled, consider a separately
   // authenticated child. The room fences outstanding piece digests.
   if(request.action==='auto'&&request.fallbackEligible&&!request.fallbackTried&&!automaticHeld&&request.transfer?.clipId===c.clipId){
@@ -312,7 +318,7 @@ export function createClipViewer(ctx:Context){
   const progress=(p:ClipProgress)=>{if(!stillValid()||p.clipId!==asset.clipId||p.totalBytes!==asset.totalBytes||!Number.isSafeInteger(p.verifiedBytes)||p.verifiedBytes<=verified||p.verifiedBytes>asset.totalBytes||(p.source!=='peer'&&p.source!=='local'))return;
    if(request.action==='auto'&&deadlineExceeded())return;
    const earlier=verified;verified=p.verifiedBytes;if(request.action==='auto'&&p.source==='peer')request.resumable=true;lastProgress=clock();const remote=p.remoteVerifiedBytes;
-   // Receiver-side count of video bytes that arrived from peers, by whether the viewer asked for them.
+   // Count verified peer payload progress. Protocol overhead and rejected bytes are excluded.
    if(p.source==='peer'){const fromPeers=typeof remote==='number'&&Number.isSafeInteger(remote)?(remote>peerVerified&&remote<=verified?remote-peerVerified:0):verified-earlier;if(request.action==='auto')peerBytes.automatic+=fromPeers;else peerBytes.manual+=fromPeers}
    if(p.source==='peer'&&typeof remote==='number'&&Number.isSafeInteger(remote)&&remote>peerVerified&&remote<=verified){peerVerified=remote;lastPeerProgress=lastProgress;}progressTransfer=`${p.source==='local'?'Local clip ready':'Piece hashes checked; whole clip verification pending'}: ${(verified/MIB).toFixed(2)} of ${(asset.totalBytes/MIB).toFixed(2)} MiB.`;showTransfer();if(request.action==='auto')armIdle();
   };
