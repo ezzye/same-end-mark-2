@@ -33,7 +33,11 @@ export function screenReadingPost(reading:ScreenReading):string {
  return `Screen reading from my shared screen, not confirmed: ${screenReadingText(reading)}. A replay can show an old score.`;
 }
 
-export function appendScreenReadingDraft(draft:string,reading:ScreenReading):string {return [draft,screenReadingPost(reading)].filter(Boolean).join('\n')}
+/** Text inputs strip newlines. Preserve the existing draft and add only a complete reading that fits. */
+export function appendScreenReadingDraft(draft:string,reading:ScreenReading,maxLength=1000):string|undefined {
+ const addition=screenReadingPost(reading),combined=draft?`${draft} ${addition}`:addition;
+ return Number.isSafeInteger(maxLength)&&maxLength>=0&&combined.length<=maxLength?combined:undefined;
+}
 
 export function createScreenReading(deps:{grab:()=>Promise<Blob|undefined>;load:()=>Promise<ScreenReadingEngine>;changed:()=>void;now?:()=>number;intervalMs?:number;
  setTimer?:(run:()=>void,ms:number)=>unknown;clearTimer?:(timer:unknown)=>void}) {

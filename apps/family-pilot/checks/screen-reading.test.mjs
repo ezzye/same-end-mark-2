@@ -13,7 +13,7 @@ test('a scoreboard and a clock are read narrowly; other text is not a reading',(
  assert.equal(parseScreenReading('12:75'),undefined);assert.equal(parseScreenReading('x'.repeat(5000)),undefined);assert.equal(parseScreenReading(undefined),undefined);
  assert.deepEqual([1280,1920,640,3840,0,NaN].map(screenReadingScale),[2,2560/1920,3,1,1,1]);
  assert.equal(screenReadingText({score:{home:'HAL',homeGoals:1,away:'MAR',awayGoals:0},clock:'34:12'}),'HAL 1–0 MAR · clock 34:12');
- const r={score:{home:'HAL',homeGoals:1,away:'MAR',awayGoals:0}};assert.equal(screenReadingPost(r),'Screen reading from my shared screen, not confirmed: HAL 1–0 MAR. A replay can show an old score.');assert.equal(appendScreenReadingDraft('My unfinished message',r),'My unfinished message\n'+screenReadingPost(r));assert.equal(appendScreenReadingDraft('',r),screenReadingPost(r));
+ const r={score:{home:'HAL',homeGoals:1,away:'MAR',awayGoals:0}};assert.equal(screenReadingPost(r),'Screen reading from my shared screen, not confirmed: HAL 1–0 MAR. A replay can show an old score.');assert.equal(appendScreenReadingDraft('My unfinished message',r),'My unfinished message '+screenReadingPost(r));assert.equal(appendScreenReadingDraft('',r),screenReadingPost(r));
 });
 
 function harness(texts,{fail=false}={}){
@@ -66,7 +66,7 @@ test('turning off during a read discards its late result and shuts down the work
  let finish,closed=0;const c=createScreenReading({changed:()=>{},grab:async()=>new Blob(['frame']),load:async()=>({loadMs:1,recognise:()=>new Promise(r=>finish=r),close:async()=>{closed++}})});c.enable(true);await tick();assert(finish);c.enable(false);finish({text:'HAL 1 - 0 MAR 10:00',confidence:90});await tick();assert.equal(closed,1);assert.equal(c.state().reading,undefined);assert.equal(c.state().phase,'off');
 });
 test('both host capture entry points reach the accepted stream and teardown clears it',async()=>{
- const app=await readFile(new URL('../src/app.ts',import.meta.url),'utf8');assert.match(app,/const selected=homepageCapture;homepageCapture=undefined;[\s\S]*?return checkHostCapture\(selected\?\?await chooseTimedMomentsCapture\(/);assert.match(app,/choose:selectMomentsCapture/);assert.match(app,/captureAccepted:stream=>\{screenReadingTrack=stream\.getVideoTracks\(\)\[0\]/);assert.match(app,/if\(!source\)\{screenReadingTrack=undefined;screenReading\.enable\(false\)/);assert.doesNotMatch(app,/getDisplayMedia\(displayCaptureOptions\(15\)\);screenReadingTrack=/);assert.match(app,/input\.value=appendScreenReadingDraft\(input\.value,reading\)/);
+ const app=await readFile(new URL('../src/app.ts',import.meta.url),'utf8');assert.match(app,/const selected=homepageCapture;homepageCapture=undefined;[\s\S]*?return checkHostCapture\(selected\?\?await chooseTimedMomentsCapture\(/);assert.match(app,/choose:selectMomentsCapture/);assert.match(app,/captureAccepted:stream=>\{screenReadingTrack=stream\.getVideoTracks\(\)\[0\]/);assert.match(app,/if\(!source\)\{screenReadingTrack=undefined;screenReading\.enable\(false\)/);assert.doesNotMatch(app,/getDisplayMedia\(displayCaptureOptions\(15\)\);screenReadingTrack=/);assert.match(app,/const draft=appendScreenReadingDraft\(input\.value,reading,input\.maxLength\)/);assert.match(app,/if\(draft===undefined\)/);
 });
 
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject}};
@@ -85,4 +85,11 @@ test('re-enable while a recognition is pending waits for close and ignores late 
 test('failed initialization can be retried but failed termination never permits an overlapping worker',async()=>{
  const setup=deferred();let loads=0;const c=createScreenReading({changed:()=>{},grab:async()=>undefined,load:()=>{loads++;return loads===1?setup.promise:Promise.resolve({loadMs:1,recognise:async()=>({text:'',confidence:0}),close:()=>Promise.reject(Error('close'))})},setTimer:()=>1,clearTimer:()=>{}});
  c.enable(true);c.enable(false);c.enable(true);setup.reject(Error('load'));await tick();assert.equal(loads,1);assert.equal(c.state().phase,'failed');c.enable(false);c.enable(true);await tick();assert.equal(loads,2);assert.equal(c.state().phase,'watching');c.enable(false);c.enable(true);await tick();assert.equal(c.state().phase,'failed');assert.equal(loads,2);
+});
+
+test('screen reading preserves draft separation in a single-line input and never overflows the message limit',()=>{
+ const r={score:{home:'HAL',homeGoals:1,away:'MAR',awayGoals:0}},post=screenReadingPost(r),draft='Existing unsent message';
+ const result=appendScreenReadingDraft(draft,r);assert.equal(result,draft+' '+post);assert.equal(result.replace(/[\r\n]/g,''),result,'a text input must not remove the separator');
+ const exact='x'.repeat(1000-post.length-1);assert.equal(appendScreenReadingDraft(exact,r).length,1000);assert.equal(appendScreenReadingDraft(exact+'x',r),undefined,'the full existing draft remains unchanged when the complete reading does not fit');
+ assert.equal(appendScreenReadingDraft('',r,post.length),post);assert.equal(appendScreenReadingDraft('',r,post.length-1),undefined);
 });

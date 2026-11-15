@@ -1924,7 +1924,7 @@ $('audio-stop').onclick=()=>{explicitProgrammePause=true;programme.pause();if(pr
 $('stream-audio-jump').onclick=()=>{director.rearm();audioStage.reveal()};
 $('clip-audio-opt-in').onchange=()=>audioController.enable($<HTMLInputElement>('clip-audio-opt-in').checked);
 $('screen-reading-opt-in').onchange=()=>{screenReading.enable(role==='host'&&$<HTMLInputElement>('screen-reading-opt-in').checked)};
-$('screen-reading-use').onclick=()=>{const reading=screenReading.state().reading,input=$<HTMLInputElement>('chat-text');if(!reading||role!=='host')return;input.value=appendScreenReadingDraft(input.value,reading);input.dispatchEvent(new Event('input',{bubbles:true}));input.focus()};
+$('screen-reading-use').onclick=()=>{const reading=screenReading.state().reading,input=$<HTMLInputElement>('chat-text');if(!reading||role!=='host')return;const draft=appendScreenReadingDraft(input.value,reading,input.maxLength);if(draft===undefined){$('screen-reading-status').textContent='There is not enough room in your message for the complete reading. Your message is unchanged.';input.focus();return}input.value=draft;input.dispatchEvent(new Event('input',{bubbles:true}));input.focus()};
 $('stream-video-key-only').onchange=()=>{keyMomentCache=undefined;viewer.recheckAutomatic()};
 $('stream-video-auto').onchange=()=>{
  if($<HTMLInputElement>('stream-video-auto').checked){viewer.releaseManualHold();startStreamWatching()}else stopWatching();
