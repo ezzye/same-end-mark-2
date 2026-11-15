@@ -318,3 +318,20 @@ test('social feed promotes only a complete single explicit correction without du
  }
  const first=entry('Correction: it was a save,'),second={...entry('not a goal.'),id:'g',signature:'second',startMs:2000,endMs:3000};f.api.render([item([first,second])]);assert(!nodes(f.timeline).some(n=>n.dataset.entryType==='transcript'&&!n.hidden));assert(nodes(content).some(n=>n.textContent===first.text));assert(nodes(content).some(n=>n.textContent===second.text));
 });
+
+test('an exact AI-selected correction appears once while its signed transcript is visible',()=>{
+ const f=fixture();
+ const view=createTimelineView(f.timeline,new f.Element(),f.latest,()=>({local:false,available:0,busy:false}),()=>{},undefined,()=>false,undefined,()=> 'current');
+ view.setSocialFeed(true);
+ const text='Correction: it was a save, not a goal.';
+ const proof={id:'speech',roomId:'room',sourceKey:'publisher',signature:'signed-source',revision:0,startMs:0,endMs:1000,text};
+ const original={key:'transcript:speech',type:'transcript',value:{members:[proof]}};
+ const commentary={key:'commentary:ai',type:'commentary',value:{id:'ai',roomId:'room',sourceKey:'publisher',signature:'signed-ai',revision:0,text,evidence:[{transcript:proof,quote:text}],edited:false,withdrawn:false}};
+ const shown=()=>f.timeline.children.filter(el=>!el.hidden).map(el=>el.dataset.entryType);
+ view.render([original,commentary]);assert.deepEqual(shown(),['transcript']);
+ view.render([commentary]);assert.deepEqual(shown(),['commentary']);
+ const revision={...original,value:{members:[{...proof,signature:'signed-revision',revision:1}]}};
+ view.render([revision,commentary]);assert.deepEqual(shown().sort(),['commentary','transcript']);
+ const edited={...commentary,value:{...commentary.value,edited:true}};
+ view.render([original,edited]);assert.deepEqual(shown().sort(),['commentary','transcript']);
+});

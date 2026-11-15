@@ -118,7 +118,17 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
         const heading = transcripts[transcripts.indexOf(source) - 1];
         const contrast = /\b(?:not|rather than|instead of|wasn['’]t|isn['’]t)\b/iu.test(output.text);
         const gap = heading && source.startMs - heading.endMs;
-        if (purpose === 'commentary' && freshEntries?.has(source) && contrast && source.text.trimStart().startsWith(output.text) && heading && typeof source.sourceKey === 'string' && source.sourceKey === heading.sourceKey && /^(?:correction\b|to correct the record\b)/iu.test(heading.text) && headingOnly.test(heading.text) && Number.isSafeInteger(heading.startMs) && Number.isSafeInteger(heading.endMs) && Number.isSafeInteger(source.startMs) && Number.isSafeInteger(source.endMs) && heading.startMs < heading.endMs && source.startMs < source.endMs && gap >= 0 && gap <= 10000 && heading.text.length <= 120 && bytes(heading.text) <= 160) {
+        if (
+          purpose === 'commentary' && freshEntries?.has(source) && contrast &&
+          source.text.trimStart().startsWith(output.text) && heading &&
+          typeof source.sourceKey === 'string' && source.sourceKey === heading.sourceKey &&
+          /^(?:correction\b|to correct the record\b)/iu.test(heading.text) &&
+          headingOnly.test(heading.text) && Number.isSafeInteger(heading.startMs) &&
+          Number.isSafeInteger(heading.endMs) && Number.isSafeInteger(source.startMs) &&
+          Number.isSafeInteger(source.endMs) && heading.startMs < heading.endMs &&
+          source.startMs < source.endMs && gap >= 0 && gap <= 10000 && heading.text.length <= 120 &&
+          bytes(heading.text) <= 160
+        ) {
           resultText = `Transcript correction: ${output.text}`;
           if (resultText.length > 400 || bytes(resultText) > 640) throw fail('COMMENTARY_POLICY');
           verifiedEvidence.push({id:heading.id,revision:heading.revision,quote:heading.text,sourceText:heading.text});
