@@ -243,3 +243,5 @@ See the [four-minute two-sharer room and saved-post timing checks](sustained-roo
 [Selected audio preparation on mobile](selected-audio-preparation-20261115.md) records a controlled stalled-start comparison for SF-02, including the first trusted tap, cancellation and explicit retry. The native iPhone evidence uses simulators.
 
 [Preparing another video while watching](queued-video-20261115.md) records the simultaneous-viewer, reopen and playback-continuity checks for SF-02, SF-03 and SF-07.
+
+[Source-grounded transcript corrections](transcript-corrections-20261115.md) records real provider outputs, an independent editorial review and a signed peer presentation check. The corrected account and its original source wording remain distinguishable.

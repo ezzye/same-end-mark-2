@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createDeepseekCommentary } from '../deepseek-commentary.mjs';
+import './correction-grounding.test.mjs';
 
 const segments = [{ id: 'private-id', revision: 7, text: 'A cross comes in. It is cleared away.', startMs: 100, endMs: 200 }];
 const reply = (content, extra = {}) => new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify(content) } }], ...extra }), { status: 200 });
@@ -181,7 +182,7 @@ test('fresh references follow source entries through ordering without exposing I
 });
 
 test('prompts identify text as the only input and ask for self-contained supported context without forced quotations',async()=>{
- for(const purpose of ['commentary','clip-caption']){let prompt;await generate(async(_u,o)=>{prompt=JSON.parse(o.body).messages[0].content;return reply({text:'',evidence:[]})})({purpose,transcripts:segments});assert.match(prompt,/only receive transcript text/);assert.match(prompt,/never claim to have heard, listened to, seen, or watched/);assert.match(prompt,/never write that the audio says, reports or corrects anything/);if(purpose==='commentary'){assert.match(prompt,/resolve pronouns and include the necessary earlier action/);assert.match(prompt,/clearly label it as a correction/);assert.match(prompt,/rejected claim only as rejected/);assert.match(prompt,/Do not connect an uncertain name, question, identity or role/);assert.match(prompt,/cite the earlier excerpt too/);assert.match(prompt,/do not present the earlier action as new/);assert.match(prompt,/Exact excerpts belong in evidence; the body need not quote them verbatim/);assert.match(prompt,/do not add filler or external football facts/)} }
+ for(const purpose of ['commentary','clip-caption']){let prompt;await generate(async(_u,o)=>{prompt=JSON.parse(o.body).messages[0].content;return reply({text:'',evidence:[]})})({purpose,transcripts:segments});assert.match(prompt,/only receive transcript text/);assert.match(prompt,/never claim to have heard, listened to, seen, or watched/);assert.match(prompt,/never write that the audio says, reports or corrects anything/);if(purpose==='commentary'){assert.match(prompt,/resolve pronouns and include the necessary earlier action/);assert.match(prompt,/preserve the exact wording of a complete source sentence/);assert.match(prompt,/do not add a label or present a rejected claim as fact/);assert.match(prompt,/Do not connect an uncertain name, question, identity or role/);assert.match(prompt,/cite the earlier excerpt too/);assert.match(prompt,/do not present the earlier action as new/);assert.match(prompt,/For ordinary non-correction updates, exact excerpts belong in evidence; the body need not quote them verbatim/);assert.match(prompt,/do not add filler or external football facts/)} }
 });
 
 test('clip model input includes exact sampled ranges without media or authority data',async()=>{

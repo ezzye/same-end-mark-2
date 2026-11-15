@@ -90,7 +90,7 @@ test('expanded short context keeps its signed source and survives actual peer va
  const base={roomId:'short-context-room',sourceKey:identity.publicKey,current:()=>true,peers:()=>['peer'],send:(_peer,raw)=>{wire.push(raw);return true},changed:()=>{}};
  transcripts.attach({...base,privateKey:identity.privateKey});
  const text='A shot is heard. It was ruled out for offside.';await transcripts.publish(text,1000,5000);const signed=transcripts.list()[0];
- const provider=createDeepseekCommentary({apiKey:'fixture-only',fetchImpl:async()=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify({text:'The audio describes a shot ruled out for offside.',evidence:[{ref:'1',quote:'A shot is heard.'}]})}}]}))});
+ const provider=createDeepseekCommentary({apiKey:'fixture-only',fetchImpl:async()=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify({text:'It was ruled out for offside.',evidence:[{ref:'1',quote:'It was ruled out for offside.'}]})}}]}))});
  const {usage,...result}=await provider({transcripts:[signed]});
  assert.deepEqual(result.evidence,[{id:signed.id,revision:signed.revision,quote:text}]);
  wire.length=0;const host=createCommentaryRoom(()=>{}),peer=createCommentaryRoom(()=>{}),context={...base,transcripts:()=>transcripts.list()};

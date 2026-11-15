@@ -9,7 +9,7 @@ import type {MatchUpdate} from './match-contract';
 import {boundClipCaption,isRecognition,type ClipDescription} from './clip-caption-binding';
 import type {CommentaryEntry} from './commentary-room';
 import type {TranscriptEntry} from './transcript-room';
-import {completeTextEnd,correctionLead,type TranscriptPassage} from './transcript-passage';
+import {completeTextEnd,correctionLead,standaloneDecisionCorrection,type TranscriptPassage} from './transcript-passage';
 import {fragmentClip} from './transcript-fragment-placement';
 import {formatRecordingWindow,positionForClip,type ProgrammePosition} from './programme-position';
 import type {ClipCard} from './clip-contract';
@@ -539,11 +539,16 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const fragments:{entry:TranscriptEntry;text:string;clipId?:string}[]=[];
     const clips=items.filter((item):item is Extract<TimelineItem,{type:'clip'}>=>item.type==='clip').map(item=>item.value);
     const suppressed=new Set<string>();
+    const visibleCorrectionSources=new Set<string>();
     for(const item of items)if(item.type==='transcript'){
       const full=item.value.members.map(member=>member.text).join(' ');
-      const caution=socialFeed&&(correctionLead(full)||item.value.members.some(transcriptNeedsReview));
+      const standalone=item.value.members.length===1&&standaloneDecisionCorrection(full);
+      const caution=socialFeed&&((correctionLead(full)&&!standalone)||item.value.members.some(transcriptNeedsReview));
       const end=item.value.uncertainStart||caution?0:completeTextEnd(full);let offset=0;
       if(!end)suppressed.add(item.key);
+      if(socialFeed && standalone && end === full.length && item.value.members[0].signature) {
+        visibleCorrectionSources.add(item.value.members[0].signature);
+      }
       for(const entry of item.value.members){const start=Math.max(0,Math.min(entry.text.length,end-offset));const text=entry.text.slice(start).trim();if(text)fragments.push({entry,text,...(socialFeed?{clipId:fragmentClip(entry,clips,fragmentPosition)}:{})});offset+=entry.text.length+1}
     }
     const activeFragment=document.activeElement as HTMLElement|null;
@@ -570,7 +575,24 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       const unplaced=fragments.filter(part=>!part.clipId),signature=versionOf(unplaced),keys=keysOf(unplaced),focused=pending.contains(activeFragment),membershipChanged=pending.dataset.fragmentKeys!==keys;
       if(!focused||moveFragmentFocus||membershipChanged){if(focused&&!moveFragmentFocus&&membershipChanged)reconcileFragmentFocus=true;if(pending.dataset.version!==signature){pendingContent.replaceChildren(...fragmentNodes(unplaced,focused&&!moveFragmentFocus));pending.dataset.version=signature}pending.dataset.fragmentKeys=keys;pending.hidden=unplaced.length===0}
     }
-    const displayItems=newestFirstMoments(items).filter(item=>!socialFeed||item.type!=='audio'&&item.type!=='image'||!items.some(parent=>parent.type==='clip'&&parent.value.clipId===item.value.clipId&&parent.value.manifest.sha256===item.value.manifestSha256)).filter(item=>item.type!=='transcript'||!suppressed.has(item.key));
+    // Keep a single readable copy when AI selected the entire visible source verbatim.
+    // A separate discussion, an active interaction or the sharer's editing tools still need their own row.
+    if(visibleCorrectionSources.size && !canCorrect()) {
+      const discussed = new Set(replyOptions?.entries().flatMap(entry =>
+        entry.parent?.kind === 'commentary' ? [entry.parent.id] : []) ?? []);
+      for(const item of items) {
+        if(item.type !== 'commentary') continue;
+        const entry = item.value, proof = entry.evidence[0]?.transcript;
+        if(!proof || entry.edited || entry.withdrawn || entry.evidence.length !== 1 ||
+           entry.text !== proof.text || !visibleCorrectionSources.has(proof.signature) ||
+           commentaryState(entry) !== 'current' || discussed.has(entry.id)) continue;
+        const row = rows.get(item.key);
+        const form = replyViews.get(formKey({parent:{kind:'commentary', id:entry.id}, binding:entry.signature}));
+        if(form?.input.value || (activeFragment && row?.element.contains(activeFragment))) continue;
+        suppressed.add(item.key);
+      }
+    }
+    const displayItems=newestFirstMoments(items).filter(item=>!socialFeed||item.type!=='audio'&&item.type!=='image'||!items.some(parent=>parent.type==='clip'&&parent.value.clipId===item.value.clipId&&parent.value.manifest.sha256===item.value.manifestSha256)).filter(item=>!suppressed.has(item.key));
     const beforeKeys=new Set(rows.keys());
     const snapshot=captureTimelineScroll(container,[...rows.values()].map(row=>row.element),preferReaderAnchor,'start');
     const atStart=container.scrollTop<=24;
@@ -601,7 +623,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       else if(item.type==='text'&&row.type==='text'){updateText(row,item.value);let button=shareOwn?row.element.querySelector<HTMLButtonElement>('[data-action=share-own]'):null;if(item.value.own&&shareOwn){if(!button){button=document.createElement('button');button.type='button';button.dataset.action='share-own';button.textContent='Share';row.element.append(button)}const entry=item.value;button.onclick=()=>shareOwn?.(entry)}else button?.remove();}
       else if(item.type==='clip'&&row.type==='clip'){updateClip(row,item.value);let button=shareClip?row.element.querySelector<HTMLButtonElement>('[data-action=share-clip]'):null;if(shareClip){if(!button){button=document.createElement('button');button.type='button';button.dataset.action='share-clip';button.textContent='Share';row.element.append(button)}const card=item.value;button.onclick=()=>{const kind=row!.element.dataset.postFormat;shareClip?.(card,kind==='video'||kind==='audio'||kind==='image'?kind:undefined,kind==='image'?(row!.element.dataset.shareImageId||'unavailable'):undefined)}}else button?.remove();}
       else if(item.type==='replay'&&row.type==='replay')updateReplay(row,item.value);
-      else if(item.type==='commentary'&&row.type==='commentary'){const e=item.value,state=commentaryState(e),stale=state==='stale';const offsets=e.evidence.map(p=>`${(p.transcript.startMs/1000).toFixed(1)}–${(p.transcript.endMs/1000).toFixed(1)}s`).join(', ');setText(row.label,`Written from the transcript; it can be wrong · Source offsets ${offsets} (may restart)${e.edited?' · Edited by sharer':''}${e.withdrawn?' · Removed':stale?' · Stale: transcript corrected':state==='unknown'?' · Current transcript unknown':''}`);setText(row.body,e.withdrawn?'Commentary removed':e.text);row.quotes.replaceChildren(...e.evidence.map(p=>{const q=document.createElement('p');q.textContent=`“${p.quote}” — signed transcript excerpt; this quote does not verify the claim`;return q}));row.edit.hidden=!canCorrect()||e.withdrawn||stale;row.remove.hidden=!canCorrect()||e.withdrawn;}
+      else if(item.type==='commentary'&&row.type==='commentary'){const e=item.value,state=commentaryState(e),stale=state==='stale';const displayedEvidence=[...e.evidence].sort((a,b)=>a.transcript.startMs-b.transcript.startMs);const offsets=displayedEvidence.map(p=>`${(p.transcript.startMs/1000).toFixed(1)}–${(p.transcript.endMs/1000).toFixed(1)}s`).join(', ');setText(row.label,`Written from the transcript; it can be wrong · Source offsets ${offsets} (may restart)${e.edited?' · Edited by sharer':''}${e.withdrawn?' · Removed':stale?' · Stale: transcript corrected':state==='unknown'?' · Current transcript unknown':''}`);setText(row.body,e.withdrawn?'Commentary removed':e.text);row.quotes.replaceChildren(...displayedEvidence.map(p=>{const q=document.createElement('p');q.textContent=`“${p.quote}” — signed transcript excerpt; this quote does not verify the claim`;return q}));row.edit.hidden=!canCorrect()||e.withdrawn||stale;row.remove.hidden=!canCorrect()||e.withdrawn;}
       else if(item.type==='transcript'&&row.type==='transcript'){const result=updateTranscript(row,item.value,active);removedFocus=result.removedFocus||removedFocus;if(result.added&&items.at(-1)?.key===item.key)added=true}
       updateProgrammeLabel(item,row);
       if(mediaUsability&&!socialFeed){

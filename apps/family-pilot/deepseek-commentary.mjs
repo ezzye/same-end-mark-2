@@ -8,6 +8,25 @@ const encoder = new TextEncoder();
 const bytes = value => encoder.encode(value).byteLength;
 const exactKeys = (value, keys) => value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 const fail = (code,safeDetail) => Object.assign(new Error(code), { code, ...(safeDetail?{safeDetail}:{}) });
+// This is a scheduling/editorial cue, not an assertion that a correction is true
+// or that two excerpts describe the same event. Unrecognised phrasings remain a
+// limitation of this narrow guard.
+const correctionCue = /\b(?:actually|correction|clarification|retraction|corrected|i (?:meant|was wrong|stand corrected)|rather than|instead of|not (?:a |the )?\w+|no goal|(?:wasn['’]t|isn['’]t|was not|is not)\b|(?:ruled (?:out|offside)|disallowed|overturned|chalked off))\b/iu;
+const headingOnly = /^(?:correction|clarification|retraction|actually|to clarify|to correct the record)(?:\s+(?:to|of|on|about|regarding)\s+[^.!?]+)?[.!]$/iu;
+const qualifyingLead = /^(?:but|however|though|although|yet|instead|except|unless|if|it|that|this|they|he|she|the (?:decision|call|referee|official|replay|review))\b/iu;
+// Sentence punctuation is a conservative textual boundary, not a guarantee
+// that ASR is complete or accurate. Incomplete or qualifying tails fail closed.
+function correctionSentence(source, selected) {
+  if (!selected || selected !== selected.trim() || !/^[\p{Lu}\p{Lt}]/u.test(selected) || !/[.!](?:["'”’)]*)$/u.test(selected) || headingOnly.test(selected) || !correctionCue.test(selected)) return false;
+  const start = source.indexOf(selected);
+  if (start < 0 || source.indexOf(selected, start + 1) !== -1) return false;
+  if ((start && !/\s/u.test(source[start - 1])) || (start + selected.length < source.length && !/\s/u.test(source[start + selected.length]))) return false;
+  const before = source.slice(0, start).trimEnd();
+  const after = source.slice(start + selected.length).trim();
+  if (before && !/[.!?]["'”’)]*$/u.test(before)) return false;
+  if (after && (!/[.!?]["'”’)]*$/u.test(after) || correctionCue.test(after) || after.split(/(?<=[.!?])\s+/u).some(sentence => qualifyingLead.test(sentence)))) return false;
+  return true;
+}
 
 // An empty text and evidence array is the only successful no-update result.
 export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs = 8000 }) {
@@ -80,6 +99,41 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
         if (!segment || !segment.text.includes(item.quote)) throw fail('COMMENTARY_RESPONSE','UNMATCHED_QUOTE');
         return { id: segment.id, revision: segment.revision, quote: item.quote, sourceText: segment.text };
       });
+      let resultText = output.text;
+      // In a fresh correction window require a complete correction-bearing
+      // sentence in one signed source, with no later apparent qualification.
+      // Older correction context must not block a later independent fresh update.
+      const correctionWindow = transcripts.some(segment => (!freshEntries || freshEntries.has(segment)) && correctionCue.test(segment.text));
+      if (output.text && (correctionWindow || correctionCue.test(output.text))) {
+        const candidate = verifiedEvidence.length === 1 && verifiedEvidence[0];
+        const source = candidate && transcripts.find(segment => segment.id === candidate.id && segment.revision === candidate.revision);
+        const later = source ? transcripts.slice(transcripts.indexOf(source) + 1) : [];
+        const laterMayQualify = later.some(segment => correctionCue.test(segment.text) || qualifyingLead.test(segment.text.trim()) || !/[.!?]["'”’)]*$/u.test(segment.text.trim()));
+        // Clip sample array order need not prove chronology; multiple correction
+        // samples therefore cannot safely establish which one supersedes another.
+        const otherClipCorrection = purpose === 'clip-caption' && transcripts.some(segment => segment !== source && correctionCue.test(segment.text));
+        if (!source || (freshEntries && !freshEntries.has(source)) || !candidate.quote.includes(output.text) || !correctionSentence(source.text, output.text) || laterMayQualify || otherClipCorrection) throw fail('COMMENTARY_POLICY');
+        // A standalone heading can provide a neutral label only with explicit
+        // adjacent signed source/timing and a fresh contrast-bearing sentence.
+        const heading = transcripts[transcripts.indexOf(source) - 1];
+        const contrast = /\b(?:not|rather than|instead of|wasn['’]t|isn['’]t)\b/iu.test(output.text);
+        const gap = heading && source.startMs - heading.endMs;
+        if (
+          purpose === 'commentary' && freshEntries?.has(source) && contrast &&
+          source.text.trimStart().startsWith(output.text) && heading &&
+          typeof source.sourceKey === 'string' && source.sourceKey === heading.sourceKey &&
+          /^(?:correction\b|to correct the record\b)/iu.test(heading.text) &&
+          headingOnly.test(heading.text) && Number.isSafeInteger(heading.startMs) &&
+          Number.isSafeInteger(heading.endMs) && Number.isSafeInteger(source.startMs) &&
+          Number.isSafeInteger(source.endMs) && heading.startMs < heading.endMs &&
+          source.startMs < source.endMs && gap >= 0 && gap <= 10000 && heading.text.length <= 120 &&
+          bytes(heading.text) <= 160
+        ) {
+          resultText = `Transcript correction: ${output.text}`;
+          if (resultText.length > 400 || bytes(resultText) > 640) throw fail('COMMENTARY_POLICY');
+          verifiedEvidence.push({id:heading.id,revision:heading.revision,quote:heading.text,sourceText:heading.text});
+        }
+      }
       // Models sometimes cite two exact passages from the same signed source.
       // Validate both first, then retain all declared support within the wire caps.
       const evidence = [];
@@ -97,13 +151,13 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
       }
       // Decline the whole summary, retaining the original signed transcript.
       // Do not silently strip a clause or retry an editorial policy decision.
-      if (containsNumericalScore(output.text)) throw fail('COMMENTARY_POLICY');
+      if (containsNumericalScore(resultText)) throw fail('COMMENTARY_POLICY');
       const usage = {};
       for (const [source, target] of [['prompt_tokens', 'promptTokens'], ['completion_tokens', 'completionTokens'], ['prompt_cache_hit_tokens', 'cachedTokens']]) {
         const value = envelope.usage?.[source];
         if (Number.isSafeInteger(value) && value >= 0) usage[target] = value;
       }
-      const result = { text: output.text, evidence, model: 'deepseek-flash', usage };
+      const result = { text: resultText, evidence, model: 'deepseek-flash', usage };
       if (bytes(JSON.stringify(result)) > 8192) throw fail('COMMENTARY_RESPONSE');
       return result;
     };
