@@ -16,6 +16,6 @@ test('abort and timeout terminate stalled startup, including stalled language do
  for(const stage of ['load','loadLanguage','initialize'])for(const mode of ['abort','timeout']){const h=start();await reach(h,stage);if(mode==='abort')h.abort.abort();else h.timeout();await assert.rejects(h.pending);assert.equal(h.worker.terminated,1,stage+' '+mode);assert.equal(h.cleared,1)}
 });
 test('worker crash and stop reject pending work and do not terminate twice',async()=>{
- const h=start();await reach(h,'setParameters');h.worker.reply();const engine=await h.pending;const reading=engine.recognise(new Blob(['png']));await tick();h.worker.onerror({preventDefault(){}});await assert.rejects(reading);await engine.close();assert.equal(h.worker.terminated,1);
+ const h=start();await reach(h,'setParameters');h.worker.reply();const engine=await h.pending;const reading=engine.recognise(new Blob(['png']));await tick();h.worker.onerror({preventDefault(){}});await assert.rejects(reading);assert.equal(engine.failure.aborted,true);await engine.close();assert.equal(h.worker.terminated,1);
 });
 test('already aborted setup never constructs a worker',async()=>{const abort=new AbortController();abort.abort();let created=0;await assert.rejects(createScreenReadingEngine(paths,undefined,{signal:abort.signal,makeWorker:()=>{created++;return new FakeWorker()}}));assert.equal(created,0)});

@@ -57,7 +57,7 @@ test('the recogniser is not part of the application bundle and every recogniser 
  for(const path of [...Object.values(OCR_RUNTIME),...Object.keys(OCR_HTTP_ASSETS)])assert.match(path,/^\/ocr\//);
  for(const asset of Object.values(OCR_HTTP_ASSETS))if(asset.bytes!==undefined)assert(asset.bytes<4*1024*1024&&/^[a-f0-9]{64}$/.test(asset.sha256));
  const engine=await readFile(new URL('../src/screen-reading-engine.ts',import.meta.url),'utf8'),controller=await readFile(new URL('../src/screen-reading.ts',import.meta.url),'utf8');
- assert.match(engine,/new Worker\(url\)/);assert.doesNotMatch(controller,/tesseract|fetch\(|WebSocket|send\(/,'the controller neither loads the recogniser itself nor sends anything');
+ assert.match(engine,/new Worker\(paths\.worker\)/);assert.doesNotMatch(controller,/tesseract|fetch\(|WebSocket|send\(/,'the controller neither loads the recogniser itself nor sends anything');
  const app=await readFile(new URL('../src/app.ts',import.meta.url),'utf8');assert.doesNotMatch(app,/from '\.\/screen-reading-engine'|from 'tesseract\.js'/,'app.js reaches the engine only by a dynamic import of its own file');
  assert.doesNotMatch(engine,/https?:\/\//,'no remote recogniser or language path');
 });
@@ -92,4 +92,37 @@ test('screen reading preserves draft separation in a single-line input and never
  const result=appendScreenReadingDraft(draft,r);assert.equal(result,draft+' '+post);assert.equal(result.replace(/[\r\n]/g,''),result,'a text input must not remove the separator');
  const exact='x'.repeat(1000-post.length-1);assert.equal(appendScreenReadingDraft(exact,r).length,1000);assert.equal(appendScreenReadingDraft(exact+'x',r),undefined,'the full existing draft remains unchanged when the complete reading does not fit');
  assert.equal(appendScreenReadingDraft('',r,post.length),post);assert.equal(appendScreenReadingDraft('',r,post.length-1),undefined);
+});
+
+test('an idle worker crash stops sampling, clears the score, and permits an explicit retry', async () => {
+ const failure = new AbortController();
+ let loads = 0, closes = 0, next, cleared = 0;
+ const controller = createScreenReading({
+  changed() {}, grab: async () => new Blob(),
+  load: async () => ({
+   failure: (++loads === 1 ? failure : new AbortController()).signal,
+   loadMs: 0, recognise: async () => ({text: 'HAL 1-0 MAR 34:12', confidence: 95}),
+   close: async () => { closes++ }
+  }),
+  setTimer: fn => { next = fn; return 1 }, clearTimer: () => { cleared++ },
+ });
+ controller.enable(true);
+ await tick();
+ next();
+ await tick();
+ assert.equal(controller.state().reading.clock, '34:12');
+ failure.abort();
+ assert.equal(controller.state().phase, 'failed');
+ assert.equal(controller.state().reading, undefined);
+ assert.equal(closes, 1);
+ assert.equal(cleared, 1);
+ next();
+ await tick();
+ assert.equal(controller.state().phase, 'failed');
+ controller.enable(false);
+ controller.enable(true);
+ await tick();
+ assert.equal(loads, 2);
+ assert.equal(controller.state().phase, 'watching');
+ controller.enable(false);
 });

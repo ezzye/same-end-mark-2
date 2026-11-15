@@ -2,7 +2,7 @@
  * sharer's laptop. Nothing here sends anything. A reading is a screen reading, not a fact: a replay
  * shows an old score perfectly clearly. It reaches the room only if the sharer posts it themselves. */
 export type ScreenReading={score?:{home:string;homeGoals:number;away:string;awayGoals:number};clock?:string};
-export type ScreenReadingEngine={loadMs:number;recognise(image:Blob):Promise<{text:string;confidence:number}>;close():Promise<void>};
+export type ScreenReadingEngine={loadMs:number;failure?:AbortSignal;recognise(image:Blob):Promise<{text:string;confidence:number}>;close():Promise<void>};
 export type ScreenReadingState={enabled:boolean;phase:'off'|'loading'|'watching'|'failed';reading?:ScreenReading&{atMs:number};
  metrics:{loadMs?:number;grabs:number;reads:number;withScore:number;lastReadMs?:number;totalReadMs:number;lastGrabMs?:number;totalGrabMs:number}};
 
@@ -53,7 +53,21 @@ export function createScreenReading(deps:{grab:()=>Promise<Blob|undefined>;load:
   catch{closeFailed=true;closing=Promise.resolve()}
   return closing;
  };
- const stopEngine=()=>{const old=engine;engine=undefined;if(old)void beginClose(old)};
+ const stopEngine=()=>{
+  const old=engine;
+  engine=undefined;
+  old?.failure?.removeEventListener('abort', workerFailed);
+  if(old)void beginClose(old);
+ };
+ function workerFailed(){
+  ++generation;
+  if(timer!==undefined){clearTimer(timer);timer=undefined}
+  candidate=undefined;
+  state.reading=undefined;
+  state.phase='failed';
+  stopEngine();
+  deps.changed();
+ }
  function ensure(){
   if(!state.enabled||engine||pending)return;
   const controller=new AbortController();startup=controller;
@@ -65,7 +79,10 @@ export function createScreenReading(deps:{grab:()=>Promise<Blob|undefined>;load:
    if(!state.enabled||controller.signal.aborted){
     await beginClose(loaded);return;
    }
-   engine=loaded;state.phase='watching';state.metrics.loadMs=loaded.loadMs;deps.changed();void read(generation);
+   engine=loaded;
+   if(loaded.failure?.aborted){workerFailed();return}
+   loaded.failure?.addEventListener('abort',workerFailed,{once:true});
+   state.phase='watching';state.metrics.loadMs=loaded.loadMs;deps.changed();void read(generation);
   })();
   pending=operation;
   void operation.catch(()=>{if(state.enabled&&!controller.signal.aborted){state.phase='failed';deps.changed()}}).finally(()=>{

@@ -35,6 +35,7 @@ export async function createScreenReadingEngine(
   const setTimer = options.setTimer ?? ((callback, delay) => setTimeout(callback, delay));
   const clearTimer = options.clearTimer ?? (timer => clearTimeout(timer as ReturnType<typeof setTimeout>));
   const jobs = new Map<string, PendingJob>();
+  const failure = new AbortController();
   let stopped = false;
   let sequence = 0;
 
@@ -44,6 +45,7 @@ export async function createScreenReadingEngine(
     signal?.removeEventListener('abort', abort);
     worker.onmessage = null;
     worker.onerror = null;
+    worker.onmessageerror = null;
     worker.terminate();
     for (const job of jobs.values()) job.reject(error);
     jobs.clear();
@@ -54,10 +56,17 @@ export async function createScreenReadingEngine(
   }
 
   signal?.addEventListener('abort', abort, {once: true});
+  function workerFailed() {
+    const error = Error('Screen recogniser worker failed');
+    stop(error);
+    failure.abort(error);
+  }
+
   worker.onerror = event => {
     event.preventDefault();
-    stop(Error('Screen recogniser worker failed'));
+    workerFailed();
   };
+  worker.onmessageerror = workerFailed;
   worker.onmessage = event => {
     const {jobId, action, status, data} = event.data ?? {};
     if (status !== 'resolve' && status !== 'reject') return;
@@ -99,6 +108,7 @@ export async function createScreenReadingEngine(
   }
 
   return {
+    failure: failure.signal,
     loadMs: Math.round(performance.now() - started),
     async recognise(image: Blob) {
       const bytes = new Uint8Array(await image.arrayBuffer());
