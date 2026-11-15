@@ -5,18 +5,22 @@ const digest=s=>createHash('sha256').update(s).digest('hex');
 const text=(s,n)=>typeof s==='string'&&s.trim().length>0&&s.length<=n&&!/[\x00-\x1f\x7f]/.test(s);
 const members=r=>r.members instanceof Map?[...r.members.values()]:Object.values(r.members);
 const active=(r,now)=>r&&r.started&&r.expiresAtMs>now&&members(r).some(m=>m.role==='host'&&(m.ready!==false));
-export const approvedViewer=(room,token)=>typeof token==='string'&&token.length===43&&(room.directJoinHash===digest(token)||(room.directoryRequests||[]).some(r=>r.status==='approved'&&r.tokenHash===digest(token)));
+export const approvedListed=(room,token)=>typeof token==='string'&&token.length===43&&room.listing?.listed===true&&room.listing.directConsent===true&&room.directDisabled!==true&&members(room).some(m=>m.role==='host'&&m.ready!==false)&&room.listedJoinHash===digest(token);
+export const approvedViewer=(room,token)=>typeof token==='string'&&token.length===43&&(room.directJoinHash===digest(token)||approvedListed(room,token)||(room.directoryRequests||[]).some(r=>r.status==='approved'&&r.tokenHash===digest(token)));
 export const approvedDirect=(room,token)=>typeof token==='string'&&token.length===43&&room.directJoinHash===digest(token);
 // Bind a resumed session to the direct capability that originally admitted it.
 export const admittedViewerSession=(room,sessionHash,token)=>typeof sessionHash==='string'&&/^[a-f0-9]{64}$/.test(sessionHash)&&typeof token==='string'&&token.length===43&&(room.admittedViewerSessions||[]).some(x=>x.sessionHash===sessionHash&&x.tokenHash===digest(token));
-export function rememberViewerSession(room,sessionHash,token){if(!sessionHash||!approvedDirect(room,token))return;room.admittedViewerSessions ||= [];room.admittedViewerSessions=room.admittedViewerSessions.filter(x=>x.sessionHash!==sessionHash);room.admittedViewerSessions.push({sessionHash,tokenHash:digest(token)});if(room.admittedViewerSessions.length>256)room.admittedViewerSessions.shift();}
-// Only this explicit projection is public. Never expose source keys, tokens or requests.
+export function rememberViewerSession(room,sessionHash,token){if(!sessionHash||!approvedDirect(room,token)&&!approvedListed(room,token))return;room.admittedViewerSessions ||= [];room.admittedViewerSessions=room.admittedViewerSessions.filter(x=>x.sessionHash!==sessionHash);room.admittedViewerSessions.push({sessionHash,tokenHash:digest(token)});if(room.admittedViewerSessions.length>256)room.admittedViewerSessions.shift();}
+// Directory responses expose only the listing-specific admission capability, never private links or request credentials.
 export function makeRoomDirectory({list,mutate,hostAuthorised,viewerAuthorised,directSecret,now=Date.now,maxPeers=8}){
  if(typeof directSecret!=='string'||directSecret.length<16)throw Error('Direct room secret required');
+ const listedToken=r=>createHmac('sha256',directSecret).update('same-end-listed-room-v1\0').update(r.roomId).update('\0'+(r.listingGeneration||0)).update('\0'+(r.directGeneration||0)).digest('base64url');
  const directToken=r=>createHmac('sha256',directSecret).update('same-end-direct-room-v1\0').update(r.roomId).update('\0'+(r.directGeneration||0)).digest('base64url');
  return async function directory(method,body={}){
   try{
-   if(method==='GET')return {status:200,data:{rooms:(await list()).filter(r=>active(r,now())&&r.listing?.listed).map(r=>({roomId:r.roomId,title:r.listing.title,description:r.listing.description,host:r.listing.host,participants:members(r).filter(m=>m.ready!==false).length,capacity:maxPeers,expiresAtMs:r.expiresAtMs}))}};
+   // Listings publish a separate capability only after explicit consent; hiding or disabling invalidates it.
+   const listedShare=r=>{if(r.directDisabled===true||!r.started||r.listing?.directConsent!==true)return;const token=listedToken(r);return r.listedJoinHash===digest(token)?token:undefined};
+   if(method==='GET')return {status:200,data:{rooms:(await list()).filter(r=>active(r,now())&&r.listing?.listed).map(r=>{const share=listedShare(r);return {roomId:r.roomId,title:r.listing.title,description:r.listing.description,host:r.listing.host,participants:members(r).filter(m=>m.ready!==false).length,capacity:maxPeers,expiresAtMs:r.expiresAtMs,...(share?{share}:{})}})}};
    if(method!=='POST'||!body||typeof body!=='object'||Array.isArray(body)||typeof body.roomId!=='string')return {status:400,data:{error:'Invalid directory request'}};
    let result;
    await mutate(body.roomId,r=>{
@@ -27,22 +31,24 @@ export function makeRoomDirectory({list,mutate,hostAuthorised,viewerAuthorised,d
     if(body.action==='direct-create'){
      if(r.directDisabled===true)throw Error('Shared room links are disabled by the host');
      const liveSession=typeof body.viewerSessionKey==='string'&&/^[A-Za-z0-9_-]{43}$/.test(body.viewerSessionKey)&&members(r).some(m=>m.role==='viewer'&&m.ready!==false&&m.sessionHash===digest(body.viewerSessionKey));
-     if(!host&&!liveSession&&!viewerAuthorised(r,body.token)&&!approvedViewer(r,body.token))throw Error('Room membership required');
+     if(!host&&!liveSession&&!viewerAuthorised(r,body.token)&&(!approvedViewer(r,body.token)||approvedListed(r,body.token)))throw Error('Room membership required');
      const token=directToken(r);r.directJoinHash=digest(token);result={token,generation:r.directGeneration||0};
     }else if(body.action==='direct-resolve'){
      const sessionHash=typeof body.viewerSessionKey==='string'&&/^[A-Za-z0-9_-]{43}$/.test(body.viewerSessionKey)?digest(body.viewerSessionKey):undefined;
-     if(!approvedDirect(r,body.token)&&!admittedViewerSession(r,sessionHash,body.token))throw Error('Room link unavailable');
+     if(!approvedDirect(r,body.token)&&!approvedListed(r,body.token)&&!admittedViewerSession(r,sessionHash,body.token))throw Error('Room link unavailable');
      result={sourceKey:r.sourceKey,...(r.profile?{profile:r.profile}:{})};
     }else if(body.action==='direct-revoke'){
-     if(!host)throw Error('Host access required');r.directGeneration=(r.directGeneration||0)+1;r.directDisabled=true;delete r.directJoinHash;result={revoked:true,generation:r.directGeneration};
+     if(!host)throw Error('Host access required');r.directGeneration=(r.directGeneration||0)+1;r.directDisabled=true;delete r.directJoinHash;delete r.listedJoinHash;result={revoked:true,generation:r.directGeneration};
     }else if(body.action==='direct-enable'){
-     if(!host)throw Error('Host access required');r.directDisabled=false;result={enabled:true};
+     if(!host)throw Error('Host access required');r.directDisabled=false;if(r.listing?.listed&&r.listing.directConsent===true&&r.started)r.listedJoinHash=digest(listedToken(r));result={enabled:true};
     }else if(body.action==='direct-status'){
      if(!host)throw Error('Host access required');result={enabled:r.directDisabled!==true};
     }else if(body.action==='listing'){
      if(!host)throw Error('Host approval required');
      if(typeof body.listed!=='boolean'||body.listed&&(!text(body.title,80)||!text(body.description,400)||!text(body.host,60)))throw Error('Add a title, description and host name');
-     r.listing=body.listed?{listed:true,title:body.title.trim(),description:body.description.trim(),host:body.host.trim()}:{listed:false};result={saved:true};
+     r.listingGeneration=(r.listingGeneration||0)+1;delete r.listedJoinHash;r.listing=body.listed?{listed:true,title:body.title.trim(),description:body.description.trim(),host:body.host.trim(),...(body.openDirect===true?{directConsent:true}:{})}:{listed:false};
+     // Explicit consent enables listing-only admission unless shared links are off.
+     const direct=body.listed&&body.openDirect===true&&r.directDisabled!==true&&!!r.started;if(direct)r.listedJoinHash=digest(listedToken(r));result={saved:true,direct};
     }else if(body.action==='request'){
      if(!r.listing?.listed)throw Error('This room is not accepting requests');
      if(!text(body.name,60)||typeof body.message!=='string'||body.message.length>300||/[\x00-\x1f\x7f]/.test(body.message))throw Error('Enter your name and a short message');

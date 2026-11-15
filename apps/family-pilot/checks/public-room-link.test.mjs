@@ -19,12 +19,12 @@ class Element {
  constructor(tag='div'){this.tagName=tag;this.children=[];this.textContent='';this.disabled=false;this.value='';this.elements={namedItem:()=>({checked:false})};}
  append(...nodes){this.children.push(...nodes)} replaceChildren(...nodes){this.children=nodes} setAttribute(){} closest(){return null}
 }
-function setup(search,rooms,hash=''){
+function setup(search,rooms,hash='',options={}){
  const nodes=new Map();globalThis.document={hidden:false,activeElement:null,getElementById:id=>{if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id)},createElement:tag=>new Element(tag)};
- globalThis.location={search,hash,origin:'https://www.sameend.com'};let onHash;globalThis.window={addEventListener:(name,fn)=>{if(name==='hashchange')onHash=fn}};const old=globalThis.setInterval;globalThis.setInterval=()=>0;
+ globalThis.HTMLAnchorElement=Element;globalThis.location=new URL('https://www.sameend.com/'+search+hash);let onHash;globalThis.window={addEventListener:(name,fn)=>{if(name==='hashchange')onHash=fn}};const old=globalThis.setInterval;globalThis.setInterval=()=>0;
  const calls=[],joins=[];let status='pending';
  const request=async body=>{calls.push(body);if(!body)return {rooms};if(body.action==='request')return {id:'request',token:'requester'};if(body.action==='status')return {status,...(status==='approved'?{sourceKey:'source'}:{})};throw Error('unexpected action')};
- mountRoomDirectory({request,host:()=>null,join:async url=>joins.push(url)});globalThis.setInterval=old;
+ mountRoomDirectory({request,host:()=>null,ready:options.ready||(()=>true),canEnter:options.canEnter||(()=>true),join:options.join|| (async url=>joins.push(url))});globalThis.setInterval=old;
  return {nodes,calls,joins,changeHash:value=>{location.hash=value;onHash()},approve:()=>{status='approved'}};
 }
 const room=roomId=>({roomId,title:'Listed room',description:'Description',host:'Host',participants:1,capacity:4});
@@ -62,4 +62,12 @@ test('private links support every reserved pilot slot and reject higher slots',a
   assert.equal(parseDirectRoomLink(url.hash)?.roomId,roomId);
  }
  assert.equal(parseDirectRoomLink('#room=35-'+suffix+'&share='+share),undefined);
+});
+
+test('a delayed direct join is cancelled on navigation or starting another room',async()=>{
+ let ready=false,allowed=true;const f=setup(`?publicRoom=${id}`,[{...room(id),share:'C'.repeat(43)}],'',{ready:()=>ready,canEnter:()=>allowed});await tick();f.changeHash('#other');ready=true;await new Promise(r=>setTimeout(r,300));assert.equal(f.joins.length,0);
+ ready=false;const g=setup(`?publicRoom=${id}`,[{...room(id),share:'C'.repeat(43)}],'',{ready:()=>ready,canEnter:()=>allowed});await tick();allowed=false;ready=true;await new Promise(r=>setTimeout(r,300));assert.equal(g.joins.length,0);
+});
+test('direct card exposes a room-name link and failed automatic entry can be retried',async()=>{
+ let calls=0;const f=setup(`?publicRoom=${id}`,[{...room(id),share:'C'.repeat(43)}],'',{join:async()=>{if(++calls===1)throw Error('temporary')}});await tick();const card=f.nodes.get('directory-rooms').children[0],link=card.children.find(x=>x.tagName==='a');assert.equal(link.href,`https://www.sameend.com/?publicRoom=${id}`);assert.equal(calls,1);await link.onclick({button:0,preventDefault(){}});await tick();assert.equal(calls,2);
 });
