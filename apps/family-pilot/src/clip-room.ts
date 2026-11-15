@@ -10,7 +10,7 @@ import {verifyObjectBytes} from './object-integrity';
 import {createClipResumePool} from './clip-resume-pool';
 import {cheaperSmallClip} from './clip-fallback-policy';
 import {isAudioSafetyHold,isClipReconnect,isAutomaticClipTimeout,isClipResumableError} from './audio-safety-cancellation';
-import {PeerFetchUnavailable,PartialSupplierUnresponsive} from './peer-fetch-errors';
+import {PeerFetchTimeout,PeerFetchUnavailable,PartialSupplierUnresponsive} from './peer-fetch-errors';
 import {fetchFromFragmentSuppliers} from './fragment-fetch';
 import type {MediaInput,ObjectDescriptor,PeerEngine} from './contracts';
 const encoder=new TextEncoder(), decoder=new TextDecoder('utf-8',{fatal:true});
@@ -28,7 +28,7 @@ export function createClipRoom(added?:(card:ClipCard,via?:'peer'|'tracker')=>voi
  const emitAdded=(card:ClipCard,via?:'peer'|'tracker',time:number|null=Date.now())=>{rememberReceipt(card.clipId,time);try{added?.(card,via)}catch{/* Rendering observers cannot undo an accepted clip. */}};
  let ctx:Context|undefined,version=0,busy=false;const disk=createClipDisk();let feed:Awaited<ReturnType<typeof openSocialFeedDisk>>|undefined;let pieceWrites=0,restoringPosts=false,storageEpoch=0;let postStorageFailure:'blocked'|'unavailable'|undefined;const receivedAt=new Map<string,number>();
  function persistPost(id:string){const c=ctx,store=feed,card=cards.get(id);if(!c||!store||!card||!c.current()||restoringPosts)return;const proofs=c.proofs?.(id)??{stills:[]};const record:SocialPostRecord={version:'same-end-local-post/1',parent:card,rendition:renditions.get(id),...proofs,captureSession:null,sourceOrder:null,eventTime:null,receivedAtMs:receivedAt.get(id)??null};void store.savePost(record).catch(()=>{if(ctx===c&&feed===store)c.storageStatus?.('Post context could not be saved. It remains available in this page.')})}
-const syncing=new Map<string,symbol>(), lastSync=new Map<string,{wall:number;mono:number}>();const diskOnly=new Set<string>(), evictedDiskCards=new Map<string,number>();const cards=new Map<string,ClipCard>(),stored=new Map<string,Stored>(),availability=new Map<string,Map<string,{wall:number;mono:number}>>(), pins=new Map<string,Set<symbol>>();let used=0, lastRefresh: {wall:number;mono:number}|undefined;
+const syncing=new Map<string,symbol>(), lastSync=new Map<string,{wall:number;mono:number}>();const diskOnly=new Set<string>(), evictedDiskCards=new Map<string,number>();const cards=new Map<string,ClipCard>(),stored=new Map<string,Stored>(),availability=new Map<string,Map<string,{wall:number;mono:number;direct?:object}>>(), pins=new Map<string,Set<symbol>>();let used=0, lastRefresh: {wall:number;mono:number}|undefined;
  // Partial ownership exists only while the download holds its bounded reservation.
  const fragments=new Map<string,{card:ClipCard;indices:Map<number,ObjectDescriptor>;live:()=>boolean}>();
  const fragmentClaims=new Map<string,Map<string,{indices:Set<number>;at:ReturnType<typeof stamp>}>>();
@@ -309,9 +309,9 @@ const syncing=new Map<string,symbol>(), lastSync=new Map<string,{wall:number;mon
    renditionBroadcast(envelope);if(c.canForward()&&(stored.has(clipId)||(authorized&&disk.has(clipId))))renditionBroadcast({type:'clip-rendition-have',clipIds:[clipId]});notify();return envelope;
   }finally{if(!committed&&ctx===c&&version===v)dropHashes(added);release();finishBusy(c,v)}
  }
- function recordHolder(c:Context,claims:Map<string,ReturnType<typeof stamp>>,card:ClipCard,peer:string,via:'peer'|'tracker'){
+ function recordHolder(c:Context,claims:Map<string,ReturnType<typeof stamp>&{direct?:object}>,card:ClipCard,peer:string,via:'peer'|'tracker'){
   if(!claims.has(card.clipId)&&claims.size>=CLIP_ROOM_CARD_LIMIT)return false;
-  claims.set(card.clipId,stamp());c.holderObserved?.(card,peer,via);return true;
+  claims.set(card.clipId,{...stamp(),direct:via==='peer'?{}:claims.get(card.clipId)?.direct});c.holderObserved?.(card,peer,via);return true;
  }
  function confirmHolder(peer:string,id:string,hash:string){
   const c=ctx,card=asset(id);
@@ -449,6 +449,7 @@ const syncing=new Map<string,symbol>(), lastSync=new Map<string,{wall:number;mon
    // A rejoined full supplier must have supplied a new inventory. A partial
    // supplier may only stand in for this particular signed manifest object.
    const attemptedInventories=new Map(initial.map(peer=>[peer,availability.get(peer)]));
+   const attemptedDirect=new Map(initial.map(peer=>[peer,availability.get(peer)?.get(id)?.direct]));
    const initialPartial=partialSuppliers?.()??[];
    const initialFragmentInventories=new Map(initialPartial.map(peer=>[peer,fragmentClaims.get(peer)]));
    let priorRemote=0;
@@ -492,7 +493,7 @@ const syncing=new Map<string,symbol>(), lastSync=new Map<string,{wall:number;mon
     if(!(error instanceof PeerFetchUnavailable)||refreshed||!objectLease.alive())throw error;
     assertCurrent();
     const alternatives=()=>({
-     complete:suppliers().filter(peer=>attemptedInventories.get(peer)!==availability.get(peer)),
+     complete:suppliers().filter(peer=>{const inventory=availability.get(peer),direct=inventory?.get(id)?.direct;return !attemptedInventories.has(peer)||!!direct&&direct!==attemptedDirect.get(peer)}).sort((a,b)=>Number(attemptedInventories.has(a))-Number(attemptedInventories.has(b))),
      partial:(partialSuppliers?.()??[]).filter(peer=>initialFragmentInventories.get(peer)!==fragmentClaims.get(peer)),
     });
     const offered=()=>{const {complete,partial}=alternatives();return complete.length+partial.length>0};
@@ -500,7 +501,7 @@ const syncing=new Map<string,symbol>(), lastSync=new Map<string,{wall:number;mon
     const started=stamp();
     const limit=Math.min(CLIP_INVENTORY_REFRESH_MS+5_000,card.expiresAtMs-started.wall);
     while(!holders.complete.length&&!holders.partial.length){
-     if(!receivedPayload||elapsed(started)>=limit)throw error;
+     if(!receivedPayload&&!(error instanceof PeerFetchTimeout)||elapsed(started)>=limit)throw error;
      const changed=await waitForHolder(()=>!objectLease.alive()||offered(),signal,started,limit);
      assertCurrent();
      if(!changed||!objectLease.alive())throw error;

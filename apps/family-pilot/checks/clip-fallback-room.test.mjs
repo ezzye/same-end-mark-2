@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import {createHash,webcrypto} from 'node:crypto';
 import {build} from 'esbuild';
 Object.defineProperty(globalThis,'crypto',{configurable:true,value:webcrypto});
-const built=await build({stdin:{contents:`export {createClipRoom} from './src/clip-room';export {createSourceIdentity} from './src/authority';export {buildObjectInfo} from './src/object-integrity';export {markClipResumableError} from './src/audio-safety-cancellation';export {PeerFetchUnavailable} from './src/peer-fetch-errors';export {createClipOwnerBinding} from './src/clip-owner-binding';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
-const {createClipRoom,createSourceIdentity,buildObjectInfo,markClipResumableError,PeerFetchUnavailable,createClipOwnerBinding}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
+const built=await build({stdin:{contents:`export {createClipRoom} from './src/clip-room';export {createSourceIdentity} from './src/authority';export {buildObjectInfo} from './src/object-integrity';export {markClipResumableError} from './src/audio-safety-cancellation';export {PeerFetchUnavailable,PeerFetchTimeout} from './src/peer-fetch-errors';export {createClipOwnerBinding} from './src/clip-owner-binding';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
+const {createClipRoom,createSourceIdentity,buildObjectInfo,markClipResumableError,PeerFetchUnavailable,PeerFetchTimeout,createClipOwnerBinding}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 const digest=(name,b)=>createHash(name).update(b).digest('hex');
 function engine(source){const cache=new Map();return {cache,async put(input){const {bytes,...rest}=input,copy=bytes.slice(),info=await buildObjectInfo(copy),d={...rest,lengthBytes:copy.length,infoHash:digest('sha1',info.info),sha256:digest('sha256',copy)};cache.set(d.infoHash,copy);return d},has:id=>cache.has(id),drop:id=>cache.delete(id),async fetch(d,_peers,_signal,_progress,lease){const bytes=source?.cache.get(d.infoHash);if(!bytes)throw Error('missing source');if(lease)for(let i=0;i<bytes.length;i+=16384)lease.put(i/16384,bytes.slice(i,i+16384));cache.set(d.infoHash,bytes.slice());return bytes.slice()}}}
 const item=(kind,sequence,bytes)=>({kind,track:'muxed',sequence,mediaStartMs:0,durationMs:sequence?2000:0,mime:'video/mp4; codecs="avc1.42E01E"',codecConfigId:'test',bytes});
@@ -252,4 +252,21 @@ test('all holders leaving preserves signed captions and local copies; a returnin
   receiver.clear();
   f.host.clear();
  }
+});
+
+test('manifest timeout permits one retry after the same connected holder directly reoffers the same clip',async t=>{
+ const f=await fixture(20000),receiver=createClipRoom(),e=engine(f.hostEngine),calls=[],failed=Promise.withResolvers();
+ t.after(()=>{receiver.clear();f.host.clear()});
+ receiver.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:e,current:()=>true,peers:()=>['old'],send:()=>true,canForward:()=>true,changed(){}});
+ receiver.receive('old',JSON.stringify(f.parent));const claim=()=>receiver.receive('old',JSON.stringify({type:'clip-have',clipIds:[f.parent.clipId]}));claim();
+ const fetch=e.fetch;e.fetch=async(d,peers,signal,progress,lease)=>{if(d.infoHash!==f.parent.manifest.infoHash)return fetch(d,peers,signal,progress,lease);calls.push([...peers]);if(calls.length===1){failed.resolve();throw new PeerFetchTimeout('metadata')}return fetch(d,peers,signal,progress,lease)};
+ const result=receiver.download(f.parent.clipId,new AbortController().signal);await failed.promise;await new Promise(resolve=>setImmediate(resolve));
+ receiver.confirmHolder('old',f.parent.clipId,f.parent.manifest.sha256);await new Promise(resolve=>setImmediate(resolve));assert.equal(calls.length,1,'tracker confirmation is not a fresh direct offer');
+ claim();const parts=await result;assert.deepEqual(calls,[['old'],['old']]);assert.equal(parts[1].length,20000);assert(receiver.has(f.parent.clipId));
+});
+
+test('a repeated direct offer does not cause more than one timeout retry',async t=>{
+ const f=await fixture(20000),receiver=createClipRoom(),e=engine(f.hostEngine);let calls=0;t.after(()=>{receiver.clear();f.host.clear()});
+ receiver.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:e,current:()=>true,peers:()=>['old'],send:()=>true,canForward:()=>true,changed(){}});receiver.receive('old',JSON.stringify(f.parent));const claim=()=>receiver.receive('old',JSON.stringify({type:'clip-have',clipIds:[f.parent.clipId]}));claim();
+ e.fetch=async()=>{calls++;claim();throw new PeerFetchTimeout('metadata')};await assert.rejects(receiver.download(f.parent.clipId,new AbortController().signal),PeerFetchUnavailable);assert.equal(calls,2);
 });

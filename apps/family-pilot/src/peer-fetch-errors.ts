@@ -7,3 +7,8 @@ export class PeerFetchUnavailable extends Error {
 export class PartialSupplierUnresponsive extends PeerFetchUnavailable {
  constructor(){super('Partial supplier did not acknowledge cancellation');this.name='PartialSupplierUnresponsive'}
 }
+
+/** Bounded transport wait elapsed; phase is diagnostic, not authority to retry. */
+export class PeerFetchTimeout extends PeerFetchUnavailable {
+ constructor(readonly phase:string='unknown'){super('peer timeout');this.name='PeerFetchTimeout'}
+}
