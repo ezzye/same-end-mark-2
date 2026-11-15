@@ -35,6 +35,11 @@ export function createPublisherRegistry({roomId,ownerKey,roomExpiresAtMs,now=Dat
   },
   mayPublish({member,sourceKey,generation,peerId,peerGeneration}){const c=clocks();if(!c||poisoned||!snapshot||!anchor||elapsed(c)>=maxAgeMs||departed.has(peerId)||!Number.isSafeInteger(peerGeneration)||!isPeerCurrent(peerId,member,peerGeneration))return false;const binding=snapshot.active.find(x=>x.peerId===peerId);const record=snapshot.records.find(x=>x.member===member);return !!binding&&publisherMayPublish(record,{roomId,ownerKey,roomExpiresAtMs,member,sourceKey,generation,peerMember:binding.member,now:anchor.serverAt+elapsed(c)});},
   mayPublishSelf({member,sourceKey,generation,peerId,sessionGeneration}){const c=clocks();if(!c||poisoned||!snapshot||!anchor||elapsed(c)>=maxAgeMs||departed.has(peerId)||typeof isSelfCurrent!=='function'||!Number.isSafeInteger(sessionGeneration)||!isSelfCurrent(peerId,member,sessionGeneration))return false;const binding=snapshot.active.find(x=>x.peerId===peerId);const record=snapshot.records.find(x=>x.member===member);return !!binding&&publisherMayPublish(record,{roomId,ownerKey,roomExpiresAtMs,member,sourceKey,generation,peerMember:binding.member,now:anchor.serverAt+elapsed(c)});},
+  selfGrantRemaining({member,sourceKey,generation,peerId,sessionGeneration}){
+   if(!this.mayPublishSelf({member,sourceKey,generation,peerId,sessionGeneration}))return 0;
+   const c=clocks(),record=snapshot?.records.find(r=>r.member===member&&r.sourceKey===sourceKey&&r.generation===generation);
+   return c&&record&&anchor?Math.max(0,Math.min(record.expiresAtMs,roomExpiresAtMs)-(anchor.serverAt+elapsed(c))):0;
+  },
   // Sign and hand off immediately. Coordinator CAS and its 60-second issue-time
   // check remain authoritative if membership or network state changes in transit.
   async submitOwnerRecord({member,sourceKey,action,durationMs,ownerGeneration,isOwnerCurrent,targetPeerId,targetPeerGeneration,sign,submit}){

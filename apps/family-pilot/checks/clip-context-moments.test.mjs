@@ -240,3 +240,28 @@ test('source note belongs to its capture and is not reused on the next capture',
   h.controller.stop();await tick();h.controller.start();await tick();await h.fragments(1,5);await tick();
   assert.match(h.publications.at(-1)[0],/^Recorded moment · /);h.controller.stop();
 });
+
+test('a retained live capture waits for renewed publication authority without another picker',async()=>{
+ let ready=false,current=true;const h=harness({ready:()=>ready,current:()=>current});
+ h.controller.start();await tick();assert.equal(h.controller.canRetainCapture(),true);await h.fragments(1,8);
+ assert.equal(h.publications.length,0);assert.equal(h.chooseCount,1);assert(h.controller.stats().retainedBytes<=6*1024*1024);
+ ready=true;h.controller.wake();await tick();assert.equal(h.publications.length,1);assert.equal(h.chooseCount,1);
+ current=false;h.controller.wake();assert.equal(h.controller.active,false);assert(h.master.getTracks().every(t=>t.readyState==='ended'));
+});
+test('a pending picker is never a retainable active capture',async()=>{
+ let resolve;const h=harness({choose:()=>new Promise(r=>resolve=r)});h.controller.start();assert.equal(h.controller.canRetainCapture(),false);h.controller.stop();resolve(h.master);await tick();assert(h.master.getTracks().every(t=>t.readyState==='ended'));
+});
+
+test('disconnect stops recorder and discards its ring until the same capture is reauthorised',async()=>{
+ let ready=true;const h=harness({ready:()=>ready});h.controller.start();await tick();await h.fragments(1,4);const old=h.options;ready=false;assert.equal(await h.controller.suspendRecording(),true);assert.equal(h.controller.stats().retainedBytes,0);assert.equal(h.chooseCount,1);assert.equal(h.master.getVideoTracks()[0].readyState,'live');
+ await assert.rejects(()=>old.onObject(h.object(5)));assert.equal(await h.controller.resumeRecording(),false);assert.equal(h.calls.length,1);ready=true;assert.equal(await h.controller.resumeRecording(),true);await tick();assert.equal(h.chooseCount,1);assert.equal(h.calls.length,2);assert.equal(h.publications.length,0);await h.fragments(1,5);assert.equal(h.publications.length,1);h.controller.stop();assert(h.master.getTracks().every(t=>t.readyState==='ended'));
+});
+
+test('late authorisation cannot restart a suspended recorder after its session changes',async()=>{
+ let finish;const h=harness({publisher:async(stream,o)=>{await o.onObject({track:'muxed',mime:'video/mp4; codecs="avc1.42001e, mp4a.40.2"',codecConfigId:'a',kind:'init',sequence:0,mediaStartMs:0,durationMs:0,bytes:new Uint8Array(1)});return {stop:()=>new Promise(r=>finish=r)}}});h.controller.start();await tick();const pausing=h.controller.suspendRecording();await tick();let current=true;const resuming=h.controller.resumeRecording(()=>current);current=false;finish();assert.equal(await pausing,true);assert.equal(await resuming,false);assert.equal(h.controller.active,true);h.controller.stop();
+});
+
+test('suspension is idempotent while stopping and can stop a just-restarted encoder',async()=>{
+ let finish;const h=harness({publisher:async(stream,o)=>{await o.onObject({track:'muxed',mime:'video/mp4; codecs="avc1.42001e, mp4a.40.2"',codecConfigId:'a',kind:'init',sequence:0,mediaStartMs:0,durationMs:0,bytes:new Uint8Array(1)});return {stop:()=>new Promise(r=>finish=r)}}});
+ h.controller.start();await tick();const first=h.controller.suspendRecording(),duplicate=h.controller.suspendRecording();await tick();finish();assert.equal(await first,true);assert.equal(await duplicate,true);assert.equal(await h.controller.resumeRecording(),true);await tick();const again=h.controller.suspendRecording();await tick();finish();assert.equal(await again,true);assert.equal(h.chooseCount,1);h.controller.stop();
+});
