@@ -9,11 +9,11 @@ const modules={
  './clip-caption-room':`export const signClipAudioProof=(...args)=>globalThis.__clipTest.sign(...args);export const completeRecognition=text=>/^[A-Z].*[.!?]$/.test(text)&&text.split(/\\s+/).length>=5;`,
  './commentary-contract':`export const validateCommentaryResult=(...args)=>globalThis.__clipTest.validate(...args);`,
 };
-const bundle=await build({stdin:{contents:"export {createClipCaptionController} from './src/clip-caption-controller';export {boundedRequest,CommentaryRetryableError,CommentaryRateLimitError} from './src/ai-request';export {createAiRequestQueue} from './src/ai-request-queue';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'browser',format:'esm',write:false,plugins:[{name:'test-dependencies',setup(b){
+const bundle=await build({stdin:{contents:"export {createClipCaptionController} from './src/clip-caption-controller';export {createCaptionStartupHandoff} from './src/caption-startup-handoff';export {boundedRequest,CommentaryRetryableError,CommentaryRateLimitError} from './src/ai-request';export {createAiRequestQueue} from './src/ai-request-queue';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'browser',format:'esm',write:false,plugins:[{name:'test-dependencies',setup(b){
  b.onResolve({filter:/^\.\//},args=>modules[args.path]?{path:args.path,namespace:'test-module'}:undefined);
  b.onLoad({filter:/.*/,namespace:'test-module'},args=>({contents:modules[args.path],loader:'js'}));
 }}]});
-const {createClipCaptionController,boundedRequest,CommentaryRetryableError,CommentaryRateLimitError,createAiRequestQueue}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+const {createClipCaptionController,createCaptionStartupHandoff,boundedRequest,CommentaryRetryableError,CommentaryRateLimitError,createAiRequestQueue}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject}};
 const makeCard=(id='one')=>({clipId:id,signature:'signed-'+id,manifest:{sha256:'sha-'+id},durationMs:12000,expiresAtMs:Date.now()+60000,objectCount:2,totalBytes:2});
@@ -311,4 +311,62 @@ test('an unsupported scoring claim leaves the signed local reading and makes no 
  f.controller.attach(f.c);f.controller.enable(true);f.controller.enqueue(card);await tick();
  assert.deepEqual(published,[speech]);assert.equal(f.calls.requests.length,1);assert.deepEqual(f.calls.publish,[]);
  f.controller.detach();
+});
+
+
+test('slow preparation preserves first and latest for the real caption controller',async()=>{
+ const f=fixture(),gate=deferred(),first=f.add('first'),middle=f.add('middle'),latest=f.add('latest');
+ const originalRead=f.c.read;f.c.read=async(id,signal)=>{if(id==='first')await gate.promise;return originalRead(id,signal)};
+ let ready=false;const handoff=createCaptionStartupHandoff({ready:()=>ready,current:()=>true,card:id=>f.cards.get(id),enqueue:card=>f.controller.enqueue(card)});
+ handoff.offer(first);handoff.offer(middle);handoff.offer(latest);assert.equal(f.calls.read.length,0);ready=true;handoff.flush();handoff.flush();await tick();
+ gate.resolve();await tick();await tick();assert.deepEqual(f.calls.read.map(x=>x.id),['first','latest']);f.controller.detach();
+});
+
+test('startup handoff checks current signed cards and clears on lifecycle changes',async()=>{
+ for(const kind of ['clear','authority','expired','changed','missing']){
+  const f=fixture(),a=f.add('a'),b=f.add('b');let ready=false,current=true;
+  const q=createCaptionStartupHandoff({ready:()=>ready,current:()=>current,card:id=>f.cards.get(id),enqueue:card=>f.controller.enqueue(card)});
+  q.offer(a);q.offer(b);if(kind==='clear')q.clear();if(kind==='authority')current=false;
+  if(kind==='expired')a.expiresAtMs=Date.now()-1;if(kind==='changed')f.cards.set('a',{...a,signature:'new'});if(kind==='missing')f.cards.delete('a');
+  ready=true;q.flush();await tick();assert.deepEqual(f.calls.read.map(x=>x.id),kind==='clear'||kind==='authority'?[]:['b'],kind);f.controller.detach();
+ }
+});
+
+test('new arrivals replace regular startup pending but preserve focused pending',async()=>{
+ for(const focused of [false,true]){
+  const f=fixture(),gate=deferred(),a=f.add('a'),b=f.add('b'),c=f.add('c'),focus=f.add('focus');
+  const read=f.c.read;f.c.read=async(id,signal)=>{if(id==='a')await gate.promise;return read(id,signal)};
+  let ready=false;const q=createCaptionStartupHandoff({ready:()=>ready,current:()=>true,card:id=>f.cards.get(id),enqueue:card=>f.controller.enqueue(card)});
+  q.offer(a);q.offer(b);ready=true;q.flush();if(focused)f.controller.enqueue(focus,{startMs:0,endMs:1000});q.offer(c);
+  gate.resolve();await tick();await tick();assert.deepEqual(f.calls.read.map(x=>x.id),['a',focused?'focus':'c']);f.controller.detach();
+ }
+});
+
+test('startup generation changes during card lookup cannot send old work',async()=>{
+ const f=fixture(),a=f.add('a'),b=f.add('b');let ready=false,q;
+ q=createCaptionStartupHandoff({ready:()=>ready,current:()=>true,card:id=>{if(id==='a')q.clear();return f.cards.get(id)},enqueue:card=>f.controller.enqueue(card)});
+ q.offer(a);q.offer(b);ready=true;q.flush();await tick();assert.deepEqual(f.calls.read,[]);f.controller.detach();
+});
+
+test('a clip arriving synchronously during speech warm-up stays ahead of older pending work', async () => {
+  const f = fixture();
+  const first = f.add('first'), earlier = f.add('earlier'), newest = f.add('newest');
+  let ready = false;
+  const handoff = createCaptionStartupHandoff({
+    ready: () => ready,
+    current: () => true,
+    card: id => f.cards.get(id),
+    enqueue(card) {
+      f.controller.enqueue(card);
+      if (card === first) handoff.offer(newest);
+    },
+  });
+  handoff.offer(first);
+  handoff.offer(earlier);
+  ready = true;
+  handoff.flush();
+  await tick();
+  await tick();
+  assert.deepEqual(f.calls.read.map(call => call.id), ['first', 'newest']);
+  f.controller.detach();
 });
