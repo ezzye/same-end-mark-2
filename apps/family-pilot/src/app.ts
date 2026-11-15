@@ -1238,7 +1238,7 @@ function saveDurableAnchor(){
 }
 $<HTMLInputElement>('chat-text').addEventListener('input',event=>{durableViewing?.update('draft',(event.target as HTMLInputElement).value.slice(0,4000))});
 for(const event of ['wheel','touchstart','pointerdown','keydown'] as const)document.addEventListener(event,()=>{durableAnchorTouched=true;pendingDurableAnchor=null},{capture:true,passive:true});
-window.addEventListener('scroll',event=>{if(event.isTrusted&&timelineView.hasSharedPost()){sharedPostInteractionVersion++;durableAnchorTouched=true;pendingDurableAnchor=null}if(durableAnchorTouched)saveDurableAnchor()},{passive:true,capture:true});
+window.addEventListener('scroll',event=>{if(event.isTrusted&&timelineView.hasSharedPost()){const owned=event.target===document||event.target===window?directorScroll.ownsWindow():event.target===$('room-timeline')&&directorScroll.ownsElement();if(!owned)sharedPostInteractionVersion++;durableAnchorTouched=true;pendingDurableAnchor=null}if(durableAnchorTouched)saveDurableAnchor()},{passive:true,capture:true});
 document.addEventListener('visibilitychange',()=>{if(document.hidden){saveDurableAnchor();void durableViewing?.flush()}});
 let audioStorageFailed=false;
 let publisherVideoStorageFailed=false;

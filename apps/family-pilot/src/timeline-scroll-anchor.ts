@@ -103,3 +103,19 @@ export function captureExplicitLayoutAnchor(container:HTMLElement,anchor:Element
   view.scrollBy({left:0,top:delta,behavior:'instant'});return view.scrollY;
  };
 }
+
+/** Preserve a visible selected reply even when its DOM node is rebuilt. */
+export function captureSharedReplyAnchor(container:HTMLElement,anchor:Element):((replacement:Element|undefined)=>number|undefined)|undefined {
+ const view=container.ownerDocument.defaultView;if(!view||!anchor.isConnected)return;
+ const rect=anchor.getBoundingClientRect(),bounds=readableViewport(container);
+ if(!rectVisible(rect,bounds.top,bounds.bottom))return;
+ const nested=container.scrollHeight>container.clientHeight&&['auto','scroll','overlay'].includes(view.getComputedStyle(container).overflowY);
+ const position=nested?container.scrollTop:view.scrollY;
+ return replacement=>{
+  if(!replacement?.isConnected||container.ownerDocument.fullscreenElement)return;
+  const current=nested?container.scrollTop:view.scrollY;if(Math.abs(current-position)>1)return;
+  const delta=replacement.getBoundingClientRect().top-rect.top;if(!Number.isFinite(delta)||Math.abs(delta)<1)return;
+  if(nested){container.scrollTop+=delta;return}
+  view.scrollBy({left:0,top:delta,behavior:'instant'});return view.scrollY;
+ };
+}

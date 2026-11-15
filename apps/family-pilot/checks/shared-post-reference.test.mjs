@@ -19,3 +19,11 @@ test('actual durable selection does not replace an already matched shared-post s
 test('qualified clip links bind exact source and signed parent manifest while legacy links remain valid',()=>{
  const card={clipId:clip,sourceKey:'S'.repeat(43),manifest:{sha256:'a'.repeat(64)}},other={...card,sourceKey:'T'.repeat(43)},ref=clipShareReference(card),url=directRoomLink('https://www.sameend.com',room,cap,ref);assert(url.length<512);assert.equal(parseDirectRoomLink(new URL(url).hash).post,ref);assert(matchesSharedClip(ref,card));assert(!matchesSharedClip(ref,other));assert(!matchesSharedClip(ref,{...card,manifest:{sha256:'b'.repeat(64)}}));assert(matchesSharedClip(ref,{clipId:clip,sourceKey:card.sourceKey,manifestSha256:card.manifest.sha256}));assert(matchesSharedClip('clip:'+clip,other));for(const malformed of [ref+':extra',ref.slice(0,-1),ref.replace('a'.repeat(64),'A'.repeat(64))])assert.equal(validSharedPost(malformed),false);
 });
+
+test('only an allowed nested reply reveal starts bounded maintenance and user intent permanently cancels it',()=>{
+ const t=createSharedPostTarget(),a=element(),b=element();a.closest=b.closest=()=>({});let allowed=true,now=1000;const real=Date.now;Date.now=()=>now;try{
+ t.set(ref,()=>allowed);t.update(a);assert.equal(t.maintained(),a);t.update(b);assert.equal(t.maintained(),b);allowed=false;assert.equal(t.maintained(),undefined);allowed=true;assert.equal(t.maintained(),undefined);
+ t.set(ref,()=>true);t.update(a);now+=10001;assert.equal(t.maintained(),undefined);
+ t.set(ref,()=>false);t.update(a);assert.equal(t.maintained(),undefined);
+ }finally{Date.now=real}
+});
