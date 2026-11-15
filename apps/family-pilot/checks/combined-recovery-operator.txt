@@ -1,6 +1,6 @@
-Combined recovery candidate — prepared only, no browser run
+Local two-publisher and tracker restart trial
 
-Run only after independent code/evidence review and the coordinating operator's resource clearance. Work in this isolated worktree, from apps/family-pilot. Dependencies and the application dist must already be present; do not point this at a real coordinator. Reserve a NEW private absolute report pathname (the process refuses to replace an existing report or resource sidecar). Supply the exact installed browser version expected by owned-browser.mjs:
+Run from apps/family-pilot with the installed dependencies and the built application in dist. The harness starts its own loopback coordinator and temporary metadata store. Reserve a NEW private absolute report pathname (the process refuses to replace an existing report or resource sidecar). Supply the exact installed browser version expected by owned-browser.mjs:
 
   PILOT_BROWSER='/absolute/path/to/Chrome executable' \
   PILOT_VERSION='exact browser version' \
