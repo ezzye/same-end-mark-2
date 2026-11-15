@@ -36,7 +36,7 @@ for(const [path,asset] of Object.entries(ASR_HTTP_ASSETS)){
  await writeFile(output+path,bytes);
 }
 JS
-(cd "$work" && zip -qr control.zip aws-control.mjs ai-commentary.mjs index.html app.js asr fonts photos rendition)
+(cd "$work" && zip -qr control.zip aws-control.mjs ai-commentary.mjs index.html app.js favicon.ico asr fonts photos rendition)
 if [[ "$mode" == "--prepare" ]]; then
   out="${2:-$PWD/infra/aws-control-package.zip}"
   cp "$work/control.zip" "$out"

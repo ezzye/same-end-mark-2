@@ -2,8 +2,7 @@ import {build} from 'esbuild';
 import {readFile, mkdir, writeFile, readdir} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {ASR_MODEL, ASR_RUNTIME, ASR_HTTP_ASSETS} from './asr-assets.mjs';
-import {FONT_ASSETS} from './font-assets.mjs';
-import {PHOTO_ASSETS} from './photo-assets.mjs';
+import {PAGE_ASSETS} from './photo-assets.mjs';
 import {RENDITION_WORKER_VERSION} from './rendition-assets.mjs';
 import './scripts/patch-mediabunny.mjs';
 
@@ -37,18 +36,12 @@ for (const [path, asset] of Object.entries(ASR_HTTP_ASSETS)) {
   if (createHash('sha256').update(bytes).digest('hex') !== asset.sha256) throw Error('Pinned transcription runtime changed.');
   await writeFile('dist' + path, bytes);
 }
-// Pinned card-stream typefaces (ADR-035), served from this origin only.
+// The public page, local server and coordinator all serve the same pinned assets.
 await mkdir('dist/fonts', {recursive:true});
-for (const [path, asset] of Object.entries(FONT_ASSETS)) {
-  const bytes = await readFile(new URL('./assets' + path, import.meta.url));
-  if (bytes.length !== asset.bytes || createHash('sha256').update(bytes).digest('hex') !== asset.sha256) throw Error('Pinned font changed.');
-  await writeFile('dist' + path, bytes);
-}
-// Pinned real photographs for the invitation entry (ADR-042).
 await mkdir('dist/photos', {recursive:true});
-for (const [path, asset] of Object.entries(PHOTO_ASSETS)) {
+for (const [path, asset] of Object.entries(PAGE_ASSETS)) {
   const bytes = await readFile(new URL('./assets' + path, import.meta.url));
-  if (bytes.length !== asset.bytes || createHash('sha256').update(bytes).digest('hex') !== asset.sha256) throw Error('Pinned photo changed: ' + path);
+  if (bytes.length !== asset.bytes || createHash('sha256').update(bytes).digest('hex') !== asset.sha256) throw Error('Pinned page asset changed: ' + path);
   await writeFile('dist' + path, bytes);
 }
 for (const [entry, path] of [['src/transcription-worker.ts', ASR_RUNTIME.worker], ['src/transcription-audio-worklet.ts', ASR_RUNTIME.worklet]]) {
