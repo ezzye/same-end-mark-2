@@ -239,3 +239,5 @@ The [phone post-sharing trial](mobile-post-share-20261114.md) follows a source-a
 See the [four-minute two-sharer room and saved-post timing checks](sustained-room-and-reopened-post-time-20261115.md) for repeat-post and zero-peer reopen evidence.
 
 [Transfer during a coordinator outage](inflight-tracker-20261115.md) records a bounded native trial in which an existing peer supplied verified pieces while the local coordinator was down.
+
+[Selected audio preparation on mobile](selected-audio-preparation-20261115.md) records a controlled stalled-start comparison for SF-02, including the first trusted tap, cancellation and explicit retry. The native iPhone evidence uses simulators.
