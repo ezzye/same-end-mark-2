@@ -3,9 +3,11 @@ import {MOMENT_DRAFT_MS,MOMENT_BASELINE_MS,MOMENT_PUBLICATION_LIMIT,MOMENT_PUBLI
 import { isScoreReportCue } from "./score-report-cue";
 import { isGoalEventCue } from "./goal-event-cue";
 import type { MediaInput, Publisher, PublisherOptions } from "./contracts";
-import { CLIP_MAX_AGE, CLIP_MAX_BYTES, CLIP_MAX_OBJECTS } from "./clip-contract";
+import { CLIP_MAX_BYTES, CLIP_MAX_OBJECTS } from "./clip-contract";
 import { ownCaptureTracks, selectCaptureTracks } from "./capture-lifetime";
 import { type RoundClock, roundElapsed } from "./clip-round-schedule";
+
+const DRAFT_MAX_AGE_MS = 30 * 60 * 1000;
 
 export type MomentTranscript = { id: string; startMs: number; endMs: number; text: string };
 type Source = { track?: MediaStreamTrack; startedAt: number; signal: AbortSignal };
@@ -120,7 +122,7 @@ export function createClipMoments(deps: Dependencies) {
     (r.round?.bytes || 0) + r.drafts.reduce((n, x) => n + x.bytes, 0) + r.pending.reduce((n, x) =>
       n + x.bytes, 0) +
     (r.inflight?.bytes || 0);
-  const expired = (d: Draft) => roundElapsed(d.start, now()) >= CLIP_MAX_AGE;
+  const expired = (d: Draft) => roundElapsed(d.start, now()) >= DRAFT_MAX_AGE_MS;
   function prune(r: Run) {
     r.drafts = r.drafts.filter((d) => !expired(d));
     r.pending = r.pending.filter((d) => !expired(d));

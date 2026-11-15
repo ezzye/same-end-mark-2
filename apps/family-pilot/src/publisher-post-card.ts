@@ -1,3 +1,4 @@
+import {ROOM_LIFETIME_MS} from '../room-lifetime.mjs';
 import canonicalize from 'canonicalize';
 import {validateClipCard,type ClipCard} from './clip-contract';
 
@@ -18,7 +19,7 @@ export async function publisherPostCardDigest(card:ClipCard):Promise<string>{
  * Callers must establish both on the current room connection before using it. */
 export async function validateCommittedPublisherCard(value:unknown,entry:CommittedPublisherPost,roomId:string,roomExpiresAtMs:number,now=Date.now()):Promise<ClipCard>{
  const commitment=structuredClone(entry);
- if(!integer(now)||!integer(roomExpiresAtMs)||!commitment||Object.keys(commitment).sort().join(',')!=='cardSha256,clipId,committedAtMs,expiresAtMs,generation,member,sourceKey'||typeof commitment.member!=='string'||!/^[a-f0-9]{64}$/.test(commitment.member)||!key(commitment.sourceKey)||!key(commitment.clipId)||!Number.isSafeInteger(commitment.generation)||commitment.generation<1||commitment.generation>1000000||typeof commitment.cardSha256!=='string'||!/^[a-f0-9]{64}$/.test(commitment.cardSha256)||!integer(commitment.committedAtMs)||!integer(commitment.expiresAtMs)||commitment.committedAtMs>=commitment.expiresAtMs||commitment.committedAtMs>now||commitment.expiresAtMs-commitment.committedAtMs>30*60*1000||commitment.expiresAtMs>roomExpiresAtMs||now>=commitment.expiresAtMs||now>=roomExpiresAtMs)throw Error('Invalid committed post metadata');
+ if(!integer(now)||!integer(roomExpiresAtMs)||!commitment||Object.keys(commitment).sort().join(',')!=='cardSha256,clipId,committedAtMs,expiresAtMs,generation,member,sourceKey'||typeof commitment.member!=='string'||!/^[a-f0-9]{64}$/.test(commitment.member)||!key(commitment.sourceKey)||!key(commitment.clipId)||!Number.isSafeInteger(commitment.generation)||commitment.generation<1||commitment.generation>1000000||typeof commitment.cardSha256!=='string'||!/^[a-f0-9]{64}$/.test(commitment.cardSha256)||!integer(commitment.committedAtMs)||!integer(commitment.expiresAtMs)||commitment.committedAtMs>=commitment.expiresAtMs||commitment.committedAtMs>now||commitment.expiresAtMs-commitment.committedAtMs>ROOM_LIFETIME_MS||commitment.expiresAtMs>roomExpiresAtMs||now>=commitment.expiresAtMs||now>=roomExpiresAtMs)throw Error('Invalid committed post metadata');
  // Own a snapshot before awaiting hashing, so the caller cannot mutate the card
  // between the signature check, digest comparison and returned result.
  const snapshot=structuredClone(value);const card=validateClipCard(snapshot,roomId,commitment.sourceKey,now);

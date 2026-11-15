@@ -1,3 +1,4 @@
+import {ROOM_LIFETIME_MS} from '../room-lifetime.mjs';
 import {publisherMayPublish} from '../publisher-contract.mjs';
 import {validatePublisherPostCommit,validatePublisherCaptionCommit} from '../publisher-post-contract.mjs';
 
@@ -6,7 +7,7 @@ import {validatePublisherPostCommit,validatePublisherCaptionCommit} from '../pub
 // expose a socket, HTTP route, tracker snapshot or grant admission to peers.
 export const PUBLISHER_POST_LIMIT=64;
 export const PUBLISHER_POST_MEMBER_LIMIT=32;
-export const PUBLISHER_POST_MAX_RETAIN_MS=30*60*1000;
+export const PUBLISHER_POST_MAX_RETAIN_MS=ROOM_LIFETIME_MS;
 const integer=n=>Number.isSafeInteger(n)&&n>=0;
 const members=room=>room.members instanceof Map?[...room.members.values()]:Object.values(room.members||{});
 const authenticated=(room,peerId)=>members(room).find(m=>m?.id===peerId&&m.ready!==false&&['host','viewer'].includes(m.role));

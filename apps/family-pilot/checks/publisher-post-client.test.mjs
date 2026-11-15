@@ -16,3 +16,10 @@ test('caption index is negotiated, parent-scoped, revision-fenced and expires wi
  let req=r.beginSync();assert.throws(()=>r.reconcile(snapshot(req.nonce,{captions:[{clipId:key(),captionSha256:'c'.repeat(64)}]})),/caption/);req=r.beginSync();assert.throws(()=>r.reconcile(snapshot(req.nonce,{captions:[{clipId:entry.clipId,captionSha256:'c'.repeat(64),extra:true}]})),/caption/);
  req=r.beginSync();r.reconcile(snapshot(req.nonce));assert.equal(r.caption(entry.clipId).captionSha256,'c'.repeat(64));req=r.beginSync();assert.throws(()=>r.reconcile(snapshot(req.nonce,{captions:[{clipId:entry.clipId,captionSha256:'d'.repeat(64)}]})),/Conflicting/);wall+=30000;mono+=30000;assert.equal(r.caption(entry.clipId),undefined);
 });
+
+test('accepts a room-bound post beyond thirty minutes while rejecting beyond-room expiry',()=>{
+ const f=setup(),r=createPublisherPostRegistry({roomExpiresAtMs:1000000+7200000,now:()=>1000000,monotonic:()=>0});
+ const roomExpiresAtMs=1000000+7200000,entry={...f.entry,expiresAtMs:roomExpiresAtMs};let req=r.beginSync();
+ assert.throws(()=>r.reconcile(f.snapshot(req.nonce,{roomExpiresAtMs,entries:[{...entry,expiresAtMs:roomExpiresAtMs+1}]})),/entry/);
+ req=r.beginSync();assert(r.reconcile(f.snapshot(req.nonce,{roomExpiresAtMs,entries:[entry]})));assert.equal(r.find(entry.clipId).entry.expiresAtMs,roomExpiresAtMs);
+});

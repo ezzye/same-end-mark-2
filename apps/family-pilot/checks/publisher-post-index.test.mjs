@@ -89,7 +89,7 @@ test('expired entries stay expired after durable high-water update and clock rol
 test('one-minute source cadence retains the full thirty-minute window over forty minutes',()=>{
  const f=setup(),accepted=[],refused=[];
  for(let minute=0;minute<40;minute++){
-  const at=f.now+minute*60000,proof=f.proof({expiresAtMs:at+PUBLISHER_POST_MAX_RETAIN_MS});
+  const at=f.now+minute*60000,proof=f.proof({expiresAtMs:at+30*60*1000});
   try{commitPublisherPost(f.room,'publisher',proof,at);accepted.push(minute)}catch(error){assert.match(error.message,/full/);refused.push(minute)}
   const index=readPublisherPostIndex(f.room,'holder',at);assert(index.entries.length<=PUBLISHER_POST_MEMBER_LIMIT);assert(index.entries.every(e=>e.expiresAtMs>at));
  }
@@ -116,6 +116,16 @@ test('a current source commits exactly one caption hash for its committed parent
 });
 
 test('caption metadata remains bounded alongside minute-cadence parent expiry',()=>{
- const f=setup();for(let minute=0;minute<40;minute++){const now=f.now+minute*60000,parent=f.proof({expiresAtMs:now+PUBLISHER_POST_MAX_RETAIN_MS});commitPublisherPost(f.room,'publisher',parent,now);const body={version:'semk2-source-caption/1',roomId:f.room.roomId,member:f.member,sourceKey:f.publisher.publicKey,generation:1,clipId:parent.clipId,cardSha256:parent.cardSha256,captionSha256:hash('caption '+minute),expiresAtMs:parent.expiresAtMs},proof={...body,signature:sign(null,publisherCaptionPayload(body),f.publisher.privateKey).toString('base64url')};commitPublisherCaption(f.room,'publisher',proof,now);const index=readPublisherPostIndex(f.room,'holder',now,true);assert(index.entries.length<=32);assert.equal(index.captions.length,index.entries.length)}
+ const f=setup();for(let minute=0;minute<40;minute++){const now=f.now+minute*60000,parent=f.proof({expiresAtMs:now+30*60*1000});commitPublisherPost(f.room,'publisher',parent,now);const body={version:'semk2-source-caption/1',roomId:f.room.roomId,member:f.member,sourceKey:f.publisher.publicKey,generation:1,clipId:parent.clipId,cardSha256:parent.cardSha256,captionSha256:hash('caption '+minute),expiresAtMs:parent.expiresAtMs},proof={...body,signature:sign(null,publisherCaptionPayload(body),f.publisher.privateKey).toString('base64url')};commitPublisherCaption(f.room,'publisher',proof,now);const index=readPublisherPostIndex(f.room,'holder',now,true);assert(index.entries.length<=32);assert.equal(index.captions.length,index.entries.length)}
  const state=readPublisherPostIndex(f.room,'holder',f.now+39*60000,true);assert.equal(state.entries.length,30);assert.equal(state.captions.length,30);
+});
+
+test('room-bound posts survive grant expiry, exact retries remain authorised, and over-room deadlines fail',()=>{
+ const f=setup(),long=f.proof({expiresAtMs:f.room.expiresAtMs});
+ assert.equal(commitPublisherPost(f.room,'publisher',long,f.now).inserted,true);
+ assert.equal(commitPublisherPost(f.room,'publisher',long,f.now+1).inserted,false);
+ assert.throws(()=>commitPublisherPost(f.room,'publisher',f.proof({expiresAtMs:f.room.expiresAtMs+1}),f.now+2));
+ assert.equal(readPublisherPostIndex(f.room,'holder',f.now+3600001).entries[0].expiresAtMs,f.room.expiresAtMs);
+ assert.throws(()=>commitPublisherPost(f.room,'publisher',long,f.now+3600001),/authority/);
+ assert.throws(()=>readPublisherPostIndex(f.room,'holder',f.room.expiresAtMs),/expired/);
 });

@@ -4,15 +4,15 @@ import {createHash,webcrypto} from 'node:crypto';
 import {build} from 'esbuild';
 import 'fake-indexeddb/auto';
 Object.defineProperty(globalThis,'crypto',{configurable:true,value:webcrypto});
-const built=await build({stdin:{contents:`export {createClipRoom} from './src/clip-room';export {openSocialFeedDisk} from './src/social-feed-disk';export {createSourceIdentity} from './src/authority';export {buildObjectInfo} from './src/object-integrity';export {markClipResumableError} from './src/audio-safety-cancellation';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
-const {createClipRoom,openSocialFeedDisk,createSourceIdentity,buildObjectInfo,markClipResumableError}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
+const built=await build({stdin:{contents:`export {createClipRoom} from './src/clip-room';export {openClipStorage,collectExpiredClips} from './src/clip-storage';export {openSocialFeedDisk} from './src/social-feed-disk';export {createSourceIdentity} from './src/authority';export {buildObjectInfo} from './src/object-integrity';export {markClipResumableError} from './src/audio-safety-cancellation';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
+const {createClipRoom,openClipStorage,collectExpiredClips,openSocialFeedDisk,createSourceIdentity,buildObjectInfo,markClipResumableError}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 const digest=(name,b)=>createHash(name).update(b).digest('hex');
 function engine(source){const cache=new Map();return {cache,async put(input){const {bytes,...rest}=input,copy=bytes.slice(),info=await buildObjectInfo(copy),d={...rest,lengthBytes:copy.length,infoHash:digest('sha1',info.info),sha256:digest('sha256',copy)};cache.set(d.infoHash,copy);return d},has:id=>cache.has(id),drop:id=>cache.delete(id),async fetch(d,_peers,_signal,_progress,lease){const bytes=source?.cache.get(d.infoHash);if(!bytes)throw Error('missing source');lease?.put(0,bytes);cache.set(d.infoHash,bytes.slice());return bytes.slice()}}}
 const item=(kind,sequence,bytes)=>({kind,track:'muxed',sequence,mediaStartMs:0,durationMs:sequence?2000:0,mime:'video/mp4; codecs="avc1.42E01E"',codecConfigId:'test',bytes});
 const items=n=>[item('init',0,Uint8Array.of(1,2)),item('media',1,new Uint8Array(n).fill(3))];
-async function fixture(){
+async function fixture(maxExpiresAtMs){
  const identity=await createSourceIdentity(),host=createClipRoom(),hostEngine=engine(),sent=[];let peers=['old','new'],protectedIds=[];
- host.attach({roomId:'room',sourceKey:identity.publicKey,privateKey:identity.privateKey,engine:hostEngine,current:()=>true,peers:()=>peers,send:(id,raw)=>{sent.push([id,JSON.parse(raw)]);return true},canForward:()=>true,protectedClipIds:()=>protectedIds,changed(){}});
+ host.attach({roomId:'room',maxExpiresAtMs,sourceKey:identity.publicKey,privateKey:identity.privateKey,engine:hostEngine,current:()=>true,peers:()=>peers,send:(id,raw)=>{sent.push([id,JSON.parse(raw)]);return true},canForward:()=>true,protectedClipIds:()=>protectedIds,changed(){}});
  const parent=await host.publish('Moment',items(10000),2000,new AbortController().signal);
  return {identity,host,hostEngine,parent,sent,setPeers(value){peers=value},protect(value){protectedIds=value}};
 }
@@ -193,4 +193,43 @@ test('playable supplier count is a unique fresh union of parent and child peers'
   assert.equal(receiver.availablePlayable(f.parent.clipId),0);receiver.receive('other',JSON.stringify({type:'clip-rendition-have',clipIds:[envelope.child.clipId]}));assert.equal(receiver.availablePlayable(f.parent.clipId),1);
   receiver.forgetPeer('other');assert.equal(receiver.availablePlayable(f.parent.clipId),0);
  }finally{Date.now=clock;receiver.clear();f.host.clear()}
+});
+
+
+test('clips and smaller copies share the fixed room deadline, including when published late', async () => {
+ const realNow = Date.now, start = realNow(), minute = 60000, deadline = start + 240 * minute;
+ let now = start + 12 * minute, f, viewer, reader;
+ Date.now = () => now;
+ try {
+  f = await fixture(deadline);
+  const child = await f.host.publishRendition(f.parent, items(200), 2000, new AbortController().signal);
+  assert.equal(f.parent.expiresAtMs, deadline);
+  assert.equal(child.child.expiresAtMs, deadline);
+
+  await f.host.enableStorage();
+  reader = await openClipStorage('room', f.identity.publicKey);
+  const longHeaders = await reader.headers();
+  assert.deepEqual(longHeaders.map(h=>h.id).sort(), [f.parent.clipId,child.child.clipId].sort());
+  assert(longHeaders.every(h=>h.format === 'clip-room-deadline/1'), 'older tabs must leave long-lived records untouched');
+  now += 31 * minute;
+  assert.equal(await collectExpiredClips(), 0);
+  assert.equal((await reader.headers()).length, 2);
+  viewer = createClipRoom();
+  const context = {roomId:'room', sourceKey:f.identity.publicKey, engine:engine(f.hostEngine),
+   current:()=>true, peers:()=>['host'], send:()=>true, canForward:()=>true, changed(){}};
+  viewer.attach({...context, maxExpiresAtMs:deadline - 1});
+  assert.equal(viewer.ingestDescription(f.parent), false, 'a signed card cannot outlive the receiving room');
+  viewer.attach({...context, maxExpiresAtMs:deadline});
+  assert.equal(viewer.ingestDescription(f.parent), true);
+
+  now = deadline - minute;
+  const late = await f.host.publish('Late moment', items(3000), 2000, new AbortController().signal);
+  assert.equal(late.expiresAtMs, deadline);
+  now = deadline;
+  assert.equal(await collectExpiredClips(), 3);
+  assert.equal((await reader.headers()).length, 0);
+  assert.equal(viewer.list().length, 0);
+  assert.equal(f.host.has(child.child.clipId), false);
+  await assert.rejects(f.host.publish('Too late', items(3000), 2000, new AbortController().signal));
+ } finally { Date.now = realNow; reader?.close(); viewer?.clear(); f?.host.clear(); }
 });
