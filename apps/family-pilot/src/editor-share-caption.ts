@@ -7,7 +7,7 @@ export function editorShareCaption(entry:Pick<CommentaryEntry,'headline'|'text'>
 }
 /** Where the words came from. Added at export, outside the editable caption, so it always leaves with the text. */
 export function editorShareDisclosure(entry:Pick<CommentaryEntry,'kind'>):string {
- return entry.kind==='explainer'?'Background chosen by AI from the Same End glossary.':'AI-written from the commentary; it can be wrong.';
+ return entry.kind==='explainer'?'Background chosen by AI from the Same End glossary.':'From an AI post based on the room transcript. The transcript and AI can be wrong.';
 }
 /** The complete exported text: the sharer's caption, the disclosure, then the room link. */
 export function editorShareText(caption:string,entry:Pick<CommentaryEntry,'kind'>,link:string):string {
