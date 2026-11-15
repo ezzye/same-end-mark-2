@@ -119,7 +119,13 @@ export async function runSelectedExportCase({host, viewer, invite, inputObjects,
     assert(await dialog.locator('[data-share-caption]').isVisible());
     await viewer.evaluate(() => { window.__exportHandoff.copyMode = 'success'; });
     for (const [key, value] of new URLSearchParams(new URL(invite).hash.slice(1))) {
-      if (key !== 'room' && value.length > 16) assert(!text.includes(value), 'private invitation field leaked');
+      if (key === 'room' || value.length <= 16) continue;
+      if (key === 'source' && value === card.sourceKey) {
+        // clip2 identifies its publisher by their public verification key.
+        assert.equal(text.split(value).length - 1, 1, 'source key outside the verified post reference');
+      } else {
+        assert(!text.includes(value), 'private invitation field leaked');
+      }
     }
     const fit = (await dialog.locator('p').allTextContents()).find(text => text.startsWith('X: '));
     assert(fit?.startsWith(`X: ${twitterText.parseTweet(expected).weightedLength}/280`));
