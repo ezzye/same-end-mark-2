@@ -47,7 +47,8 @@ DeepSeek receives signed transcript text, the sharer's source note, recent AI po
 ## Not implemented
 
 - A second model read of key moments (decided against for now: it would delay the post by a slot).
-- Clip captions in the Editor's voice with notebook context; a Share action and share text for AI posts; raw transcript behind a "Source words" disclosure.
+- Clip captions in the Editor's voice with notebook context: see ADR-059 (patch).
+- A Share action that takes a newcomer to the chosen AI post; marking only cited source words; rechecking queued routine video when Save data changes.
 - Reading on-screen text.
 - Keeping stills, sound and more video on the sharer's laptop.
 - Significance-driven delivery, a data-saver setting and fewer routine clips.

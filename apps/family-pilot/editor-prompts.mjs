@@ -1,4 +1,4 @@
-import {SOURCE_CAUTION, QUOTED_SUPPORT, SOURCE_ORDER} from './commentary-prompts.mjs';
+import {SOURCE_CAUTION, QUOTED_SUPPORT, SOURCE_ORDER, CLIP_SOURCE_RULES, JSON_SHAPE} from './commentary-prompts.mjs';
 
 // Editorial guidance for the live-desk Editor. It shapes voice and structure; it
 // is not a semantic validator and cannot guarantee accurate or enjoyable posts.
@@ -34,3 +34,11 @@ export function editorPrompt(profile = 'football') {
 }
 
 export const EDITOR_PROMPT = editorPrompt('football');
+
+const CAPTION_ROLE = "You are the live-desk editor of a private watch-along room, writing the caption for one recorded clip. Use only the supplied transcript excerpts, which were sampled from that clip's own audio. You may also receive \"brief\", a one-line label typed by the sharer, and \"notebook\", your own record of the programme and of names as recognised. They tell you how to spell a name that the clip's own excerpts use, and nothing more. The clip must establish who acted: name a person or a side only if the clip's excerpts name them doing it. If the excerpts give only the action, caption the action.";
+const CAPTION_VOICE = "House style: one short sentence in the voice of a warm, knowledgeable fan telling friends what this clip holds. Lead with the action, never with \"the transcript describes\". Use the speakers' own words for things. No stock hype, no added counts, firsts, superlatives or judgements, no side taken, and no question to the room in a caption.";
+
+/** Clip captions in the Editor's voice. The evidence rules are those of the plain clip caption. */
+export function editorCaptionPrompt(profile = 'football') {
+  return [CAPTION_ROLE, CAPTION_VOICE, profile === 'general' ? GENERAL_CAUTION : SOURCE_CAUTION, CLIP_SOURCE_RULES, QUOTED_SUPPORT, 'If there is no useful evidence, return empty text and evidence.', JSON_SHAPE, 'Text must be at most 120 characters and 240 UTF-8 bytes.'].join(' ');
+}
