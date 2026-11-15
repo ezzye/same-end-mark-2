@@ -406,3 +406,24 @@ test('an Editor post offers Share only where the app allows it, and a shared lin
  // Withdrawn: not a destination, and the rest of the room still renders.
  f.api.setSharedPost(`ai:${id}:${source}`,()=>false);f.api.render([{...post,value:{...value,withdrawn:true,text:'',headline:''}},other]);assert.equal(f.api.hasMatchedSharedPost(),false);assert(card('Play goes on'));
 });
+
+test('source words are marked only for the exact excerpt ids and revisions a standing Editor post cites',()=>{
+ const f=fixture(),source='S'.repeat(43),excerpt=(id,text,startMs,revision=0)=>({id,roomId:'room',sourceKey:source,signature:'sig-'+id+revision,revision,text,startMs,endMs:startMs+800});
+ const cited=excerpt('cited','The referee points to the spot.',1200),skipped=excerpt('skipped','The crowd are on their feet.',400),after=excerpt('after','Play goes on.',5000),revised=excerpt('revised','It is a corner.',9000,1);
+ const value={id:'E'.repeat(43),version:'semk2-commentary/2',kind:'key-moment',headline:'Penalty given',significance:3,updated:false,text:cited.text,model:'deepseek-flash',revision:0,edited:false,withdrawn:false,sourceKey:source,evidence:[{transcript:cited,quote:'points to the spot'},{transcript:{...revised,revision:0,text:'It is a corner kick.'},quote:'It is a corner'}]};
+ const post={key:'commentary:e',type:'commentary',value},row=e=>({key:'transcript:'+e.id,type:'transcript',value:{members:[e]}}),items=[row(skipped),row(cited),row(after),row(revised)];
+ const nodes=n=>[n,...n.children.flatMap(nodes)],card=e=>f.timeline.children.find(r=>r.dataset.entryType==='transcript'&&nodes(r).some(n=>n.dataset.transcriptId===e.id)),member=e=>nodes(card(e)).find(n=>n.dataset.transcriptId===e.id);
+ f.api.render(items);for(const e of [skipped,cited,after,revised])assert.equal(card(e).dataset.cited,undefined,'no Editor post, no marks');
+ f.api.render([...items,post]);
+ assert.equal(card(cited).dataset.cited,'true');assert.equal(member(cited).dataset.cited,'true');assert.equal(member(cited).title,'Cited by an Editor post');
+ assert.equal(card(skipped).dataset.cited,undefined,'earlier words the Editor skipped are not marked');assert.equal(card(after).dataset.cited,undefined);
+ assert.equal(card(revised).dataset.cited,undefined,'the post cited revision 0; revision 1 of that excerpt is not what it cited');
+ for(const e of [skipped,cited,after,revised]){assert.equal(card(e).hidden,false,'source words stay shown');assert.equal(card(e).style.opacity??'','','never dimmed')}
+ // Marking does not replace nodes: the same elements, so focus and position survive.
+ const before=member(cited),focus=nodes(card(after)).find(n=>n.tabIndex===-1||n.tag==='button');f.doc.activeElement=focus;f.api.render([...items,post]);assert.equal(member(cited),before);assert.equal(f.doc.activeElement,focus);
+ // A withdrawn post cites nothing; the marks go and the words remain.
+ f.api.render([...items,{...post,value:{...value,withdrawn:true,text:'',headline:''}}]);assert.equal(card(cited).dataset.cited,undefined);assert.equal(member(cited).dataset.cited,undefined);assert.equal(card(cited).hidden,false);
+ // Two excerpts in one passage: the passage is marked, the uncited excerpt inside it is not.
+ const g=fixture(),joined={key:'transcript:joined',type:'transcript',value:{members:[skipped,cited]}};g.api.render([joined,post]);
+ const all=n=>[n,...n.children.flatMap(all)],m=id=>all(g.timeline).find(n=>n.dataset.transcriptId===id);assert.equal(m('cited').dataset.cited,'true');assert.equal(m('skipped').dataset.cited,undefined);
+});
