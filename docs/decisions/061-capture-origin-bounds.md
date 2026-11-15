@@ -1,23 +1,9 @@
-# ADR-061 — Bounding the capture origin by observation
+# ADR-061 — Conservative capture-origin bounds
 
-Status: patch on `63eaa5a` (PR #306), 15 November 2026. Not merged, deployed or released. Component checks only. **Not run on a real capture**: the Linux VM has no Chrome with an H.264 encoder. The two Mac Chrome captures that showed the fault must be repeated before this is relied on.
+Status: local patch, 15 November 2026. Not merged or deployed. Mac component checks only; native captures and playback still require independent verification.
 
-## Problem
+The previous 250 ms allowance for an already buffered frame had no evidence. This candidate removes it. Each actual `getDisplayMedia` request records a monotonic lower bound *before* the request; the exact returned stream carries that provenance through either the homepage room-creation handoff or the in-room picker. A different, old, or untracked stream is not assigned the bound. The publisher observes the first encoded audio or video packet, which provides an upper bound; absent that observation the first object is the upper bound. If the source cannot be bounded, or its bound exceeds four seconds, the contextual recorder falls back. No retention limit is increased.
 
-The contextual recorder (`src/clip-context-moments.ts`) keeps a retained video window only if it can place media time zero on the capture clock to within four seconds (`CAPTURE_CLOCK_MAX_SPAN_MS`). It took the lower bound before the publisher was created and the upper bound when the first object arrived. That span included encoder preparation, pipeline start and the wait for the first two-second fragment. On the Mac the first fragment arrived 4.61 s after startup, the recorder declared the clock uncertain, fell back, and never established its retained window.
+The lower bound is deliberately conservative: it includes picker time, room setup, encoder preparation and possible buffered media from the granted track. It may therefore cause an ordinary fallback for a slow picker or for a long-lived track reused after reconnect. It does not establish the time of a match action or eliminate browser capture latency. Mediabunny 1.65.0 `synced-zero` uses its first audio/video sample processing time as its internal epoch; encoded packets happen afterward. The capture-track lower bound covers earlier frames, including those present before recording began. W3C's [Media Capture extensions](https://w3c.github.io/mediacapture-extensions/#video-timestamp-concepts) describe a captureTime clock mapping, but its presence is not assumed here.
 
-## Decision
-
-Keep the four-second limit. Measure the origin more closely instead of allowing more uncertainty.
-
-`PublisherOptions.onMediaOrigin` (`src/contracts.ts`) reports two moments from `src/media-source.ts`: `earliest`, immediately before the encoder pipeline starts reading the tracks, after encoder preparation; and `latest`, when the first encoded video packet is seen. Media time zero was captured between them. The recorder uses them as the bounds, less a 250 ms margin on the lower one for a frame the browser had already buffered. The lower bound never moves before the recording began, each bound is taken once, and a publisher that does not report them is handled exactly as before.
-
-A tighter span also reduces the uncertainty carried in signed programme positions, which is derived from the same two bounds.
-
-## Checks
-
-`checks/clip-context-moments.test.mjs`: a start shaped like the Mac trial (2.1 s preparation, first packet 0.31 s later, first fragment 2.2 s after that) keeps its retained window with bounds 1,850 ms and 2,410 ms; the same start without the observations still falls back; a first packet more than four seconds after pipeline start still falls back; the margin does not precede the recording.
-
-## Not established
-
-Whether real Chrome delivers the first encoded packet promptly after `output.start()`; the 250 ms margin against real buffered frames; a playable one-minute history; the memory budget under motion. The existing limits (60 seconds, 6 MiB) are unchanged. Local retention is not extended.
+Component checks cover the 4.61-second fragment arrival example, missing observations and provenance, old prebuffered frames, a late packet, and the unchanged four-second threshold. Picker and retained-track conditions may make a real capture fall back; two real Mac captures must establish whether this candidate actually yields a playable retained window.

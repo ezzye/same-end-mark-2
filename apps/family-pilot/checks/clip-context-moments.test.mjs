@@ -21,7 +21,7 @@ function harness(extra={}){
   const object=(sequence,size=32)=>({...base,kind:sequence?'media':'init',sequence,mediaStartMs:sequence?(sequence-1)*2000:0,durationMs:sequence?2000:0,bytes:new Uint8Array(size)});
   const deps={choose:()=>{chooseCount++;if(master.getTracks().some(t=>t.readyState!=='live'))master=new Stream();return Promise.resolve(master)},publisher:async(stream,o)=>{calls.push(stream);options=o;time+=extra.initDelay||0;await o.onObject(object(0));return {stop:async()=>{if(extra.fallbackMedia && calls.length>1)await o.onObject({...object(1),durationMs:10000})}}},
     publish:async(...args)=>{publications.push(args)},capacity:()=>({used:0,count:0,busy:false}),current:()=>true,ready:()=>true,sourceChanged:x=>sources.push(x),changed:()=>{},
-    now:()=>({mono:time,wall:1_700_000_000_000+time}),setTimer:()=>1,clearTimer:()=>{},
+    captureEarliest:()=>time,now:()=>({mono:time,wall:1_700_000_000_000+time}),setTimer:()=>1,clearTimer:()=>{},
     remux:async objects=>({objects:[...objects],durationMs:objects.at(-1).mediaStartMs+objects.at(-1).durationMs-objects[1].mediaStartMs,sourceStartMs:objects[1].mediaStartMs,sourceEndMs:objects.at(-1).mediaStartMs+objects.at(-1).durationMs}),...extra};
   const controller=createClipContextMoments(deps);
   return {controller,master,publications,calls,sources,object,get options(){return options},get chooseCount(){return chooseCount},setTime:n=>{time=n},
@@ -213,12 +213,12 @@ test('reentrant stop during measured clock notification cannot retain the init',
  h.controller.start();await tick();assert.equal(h.controller.active,false);assert.equal(ends,1);assert.equal(h.publications.length,0);assert.equal(h.controller.stats().retainedBytes,0);
 });
 
-test('room renewal restarts one fresh encoder on retained master with fenced old callbacks',async()=>{
+test('room renewal with an old capture falls back and fences old callbacks',async()=>{
  const starts=[],ends=[],clocks=[];let cancelled=0;
  const h=harness({recordingStarted:r=>{starts.push(r);return {cancel(){cancelled++}}},recordingEnded:(id,why)=>ends.push([id,why]),recordingClock:r=>clocks.push(r)});
  h.controller.start();await tick();const old=h.options,master=h.master;await h.fragments(1,5);h.setTime(20000);
- assert.equal(await h.controller.restartRecording(),true);await tick();assert.equal(h.chooseCount,1);assert.equal(h.calls.length,2);assert(master.getTracks().every(t=>t.readyState==='live'));
- assert.notEqual(starts[0].recordingId,starts[1].recordingId);assert.deepEqual(ends,[[starts[0].recordingId,'error']]);assert.equal(cancelled,1);assert.equal(clocks[1].sourceMonoMs,20000);
+ assert.equal(await h.controller.restartRecording(),true);await tick();assert.equal(h.chooseCount,1);assert.equal(h.calls.length,3);assert(master.getTracks().every(t=>t.readyState==='live'));
+ assert.notEqual(starts[0].recordingId,starts[1].recordingId);assert.deepEqual(ends,[[starts[0].recordingId,'error'],[starts[1].recordingId,'error']]);assert.equal(cancelled,2);assert.equal(clocks.length,1,'old track cannot establish a new four-second bound');
  await assert.rejects(old.onObject(h.object(1)));old.onState('error','old failure');assert.equal(h.controller.active,true);h.controller.stop();assert.equal(ends.length,2);
 });
 test('stop while restart waits for old export prevents new encoder',async()=>{
@@ -254,7 +254,7 @@ test('a pending picker is never a retainable active capture',async()=>{
 
 test('disconnect stops recorder and discards its ring until the same capture is reauthorised',async()=>{
  let ready=true;const h=harness({ready:()=>ready});h.controller.start();await tick();await h.fragments(1,4);const old=h.options;ready=false;assert.equal(await h.controller.suspendRecording(),true);assert.equal(h.controller.stats().retainedBytes,0);assert.equal(h.chooseCount,1);assert.equal(h.master.getVideoTracks()[0].readyState,'live');
- await assert.rejects(()=>old.onObject(h.object(5)));assert.equal(await h.controller.resumeRecording(),false);assert.equal(h.calls.length,1);ready=true;assert.equal(await h.controller.resumeRecording(),true);await tick();assert.equal(h.chooseCount,1);assert.equal(h.calls.length,2);assert.equal(h.publications.length,0);await h.fragments(1,5);assert.equal(h.publications.length,1);h.controller.stop();assert(h.master.getTracks().every(t=>t.readyState==='ended'));
+ await assert.rejects(()=>old.onObject(h.object(5)));assert.equal(await h.controller.resumeRecording(),false);assert.equal(h.calls.length,1);ready=true;assert.equal(await h.controller.resumeRecording(),true);await tick();assert.equal(h.chooseCount,1);assert.equal(h.calls.length,3,'old capture falls back after clock uncertainty');assert.equal(h.publications.length,0);h.controller.stop();assert(h.master.getTracks().every(t=>t.readyState==='ended'));
 });
 
 test('late authorisation cannot restart a suspended recorder after its session changes',async()=>{
@@ -266,20 +266,17 @@ test('suspension is idempotent while stopping and can stop a just-restarted enco
  h.controller.start();await tick();const first=h.controller.suspendRecording(),duplicate=h.controller.suspendRecording();await tick();finish();assert.equal(await first,true);assert.equal(await duplicate,true);assert.equal(await h.controller.resumeRecording(),true);await tick();const again=h.controller.suspendRecording();await tick();finish();assert.equal(await again,true);assert.equal(h.chooseCount,1);h.controller.stop();
 });
 
-test('capture origin is bounded by the pipeline start and the first encoded packet, not by encoder preparation and the first fragment',async()=>{
- // The Mac trial: the first fragment arrived 4.61 s after startup and the recorder fell back.
- const run=async({prep,first,fragment,hooks=true,throwing=false})=>{
+test('capture bounds include picker provenance, prebuffered frames, and delayed fragments',async()=>{
+ const run=async({earliest=0,prep=2100,first=310,fragment=2200,hooks=true})=>{
   const clocks=[],ended=[];let h;
-  h=harness({recordingClock:r=>clocks.push(r),recordingEnded:(id,reason)=>ended.push(reason),publisher:async(_stream,o)=>{
-   h.setTime(prep);if(hooks){o.onMediaOrigin('earliest');if(throwing)o.onMediaOrigin('earliest')}
-   h.setTime(prep+first);if(hooks){o.onMediaOrigin('latest');o.onMediaOrigin('latest')}
+  h=harness({captureEarliest:()=>earliest,recordingClock:r=>clocks.push(r),recordingEnded:(id,reason)=>ended.push(reason),publisher:async(_stream,o)=>{
+   h.setTime(prep);if(hooks)o.onMediaOrigin('earliest');h.setTime(prep+first);if(hooks)o.onMediaOrigin('latest');
    h.setTime(prep+first+fragment);await o.onObject(h.object(0));return {stop:async()=>{}}}});
   h.controller.start();await tick();await tick();const result={clocks,ended};h.controller.stop();await tick();return result;
  };
- const slow=await run({prep:2100,first:310,fragment:2200});
- assert.equal(slow.clocks.length,1,'a 4.61 s start no longer loses the retained window');assert.deepEqual(slow.ended.filter(r=>r==='error'),[]);
- assert.equal(slow.clocks[0].originEarliestMonoMs,1850,'pipeline start less the buffered-frame margin');assert.equal(slow.clocks[0].originLatestMonoMs,2410,'first encoded packet; repeated calls do not move it');
- const unobserved=await run({prep:2100,first:310,fragment:2200,hooks:false});assert.equal(unobserved.clocks.length,0,'without the observations the old bound still applies');
- const stalled=await run({prep:500,first:4300,fragment:2000});assert.equal(stalled.clocks.length,0,'a first packet more than four seconds after the pipeline start is still uncertain');
- const quick=await run({prep:100,first:40,fragment:2000});assert.equal(quick.clocks.length,1);assert.equal(quick.clocks[0].originEarliestMonoMs,0,'the margin never moves the bound before the recording began');assert.equal(quick.clocks[0].originLatestMonoMs,140);
+ const slow=await run({});assert.equal(slow.clocks.length,1);assert.equal(slow.clocks[0].originEarliestMonoMs,0);assert.equal(slow.clocks[0].originLatestMonoMs,2410);
+ assert.equal((await run({hooks:false})).clocks.length,0,'unobserved packet uses the conservative fragment bound');
+ assert.equal((await run({first:4300})).clocks.length,0,'late packet remains uncertain');
+ assert.equal((await run({earliest:-2000})).clocks.length,0,'older prebuffered material expands the bound beyond four seconds');
+ assert.equal((await run({earliest:NaN})).clocks.length,0,'unknown provenance falls back');
 });

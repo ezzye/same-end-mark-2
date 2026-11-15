@@ -161,8 +161,8 @@ async function startCapturePublisher(stream: MediaStream, options: PublisherOpti
     offset ??= Math.min(packet.timestamp, 0);
     if (Number.isFinite(packet.timestamp) && Number.isFinite(packet.duration)) lastEnd = Math.max(lastEnd, packet.timestamp + packet.duration - offset);
   }; };
-  const observeVideo=packetObserver('video-packet');let originSeen=false;
-  const v = new MediaStreamVideoTrackSource(video, {...videoConfig, onEncodedPacket: packet => { if(!originSeen){originSeen=true;try{options.onMediaOrigin?.('latest')}catch{/* observer */}} observeVideo(packet);if(options.onMuxedTimingObject&&!timingFailed){if(videoPackets.length>=512)timingError(Error('Muxed video timing queue exceeded'));else{videoFirst ??= packet.timestamp;videoPackets.push({timestamp:packet.timestamp});}} }}, {frameRate, timestampBase: 'synced-zero'});
+  const observeVideo=packetObserver('video-packet');let originSeen=false;const observeOrigin=()=>{if(!originSeen){originSeen=true;try{options.onMediaOrigin?.('latest')}catch{/* observer */}}};
+  const v = new MediaStreamVideoTrackSource(video, {...videoConfig, onEncodedPacket: packet => { observeOrigin(); observeVideo(packet);if(options.onMuxedTimingObject&&!timingFailed){if(videoPackets.length>=512)timingError(Error('Muxed video timing queue exceeded'));else{videoFirst ??= packet.timestamp;videoPackets.push({timestamp:packet.timestamp});}} }}, {frameRate, timestampBase: 'synced-zero'});
   // Preserve the live input format. Forcing a format transform here activates
   // Mediabunny's five-second batch resampler, starving this live muxed stream.
   const observeAudio = packetObserver('audio-packet');
@@ -179,7 +179,7 @@ async function startCapturePublisher(stream: MediaStream, options: PublisherOpti
         } catch { } finally { try { borrowed?.close(); } catch { } }
       }
     }} : {}),
-    onEncoderConfig: config => trace('audio-config', {sampleRate: config.sampleRate, channels: config.numberOfChannels}), onEncodedPacket: (packet, meta) => { observeAudio(packet); experimentalAudio?.tap(packet, meta); }}, {timestampBase: 'synced-zero'}) : undefined;
+    onEncoderConfig: config => trace('audio-config', {sampleRate: config.sampleRate, channels: config.numberOfChannels}), onEncodedPacket: (packet, meta) => { observeOrigin(); observeAudio(packet); experimentalAudio?.tap(packet, meta); }}, {timestampBase: 'synced-zero'}) : undefined;
   output.addVideoTrack(v, {frameRate}); if (a) output.addAudioTrack(a);
   const abort = () => {
     if(options.onMuxedTimingObject&&!timingDone){timingFailed=true;videoPackets.length=0;videoInspector=undefined;settleTiming({state:'cancelled',detail:'Capture aborted'});}
