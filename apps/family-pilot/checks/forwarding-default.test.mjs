@@ -24,7 +24,7 @@ const stubs={
 };
 
 const source=await readFile('src/app.ts','utf8');
-const connectCall="await connectRoom({roomId:id,token:join,sourceKey:key,profile:mode===INDEPENDENT_AUDIO_PROFILE?INDEPENDENT_AUDIO_PROFILE:mode===CHAT_ROOM_PROFILE?CHAT_ROOM_PROFILE:undefined},'viewer',forwarding,controller.signal,undefined,preserved)";
+const connectCall="await connectRoom(info,'viewer',forwarding,controller.signal,undefined,preserved,prepared)";
 assert.equal(source.split(connectCall).length,2,'viewer connect boundary must match exactly once');
 const app=source.replace(connectCall,'await globalThis.__fixture.connect(forwarding,controller.signal)')
   .replace('if(config.testMode&&roomProfile!==CHAT_ROOM_PROFILE)enableAudioMeasurement();','');

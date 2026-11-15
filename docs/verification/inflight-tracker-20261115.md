@@ -1,0 +1,13 @@
+# An active post download during coordinator loss
+
+In a private generated room, two Chromium contexts on one Mac exchanged a signed video using the app's normal peer channels. The test took the separate local coordinator process offline after two verified 16 KiB video pieces had arrived. It restarted the service from the same persisted room state. The production coordinator was untouched.
+
+Before the change, both peer connections closed and verified media stayed at 32,768 bytes during the observed 25 seconds offline. The viewer completed the post after the service returned. The viewer had to wait for the coordinator even though both browsers remained available.
+
+The updated client keeps a healthy, previously admitted peer path and its shared sender on a transient control disconnect. The next automatic reconnect first obtains a ticket where required and opens a replacement WebSocket. An explicit leave, room expiry, terminal policy closure or definitive recovery admission denial retires the old path. The new session still needs an authenticated welcome. If the replacement socket opens and authentication then stalls, the earlier path may already have been retired. A peer-left delivered by the tracker still removes that peer.
+
+In two qualified candidate runs on the frozen build the transfer progressed from 2 to 48 verified media pieces during a 25.013-second outage in each, adding 753,664 bytes. After reconnect, none of the 49 observed media requests repeated a piece committed by the end of the outage. The viewer's 1,588,971-byte video was reconstructed independently from IndexedDB and matched the generated source SHA-256. It decoded frames after one deliberate Play. Its viewer identity survived the reconnect.
+
+The experiment covers an existing download with healthy, already admitted peers. Separate-network phone playback and native mobile coordinator-outage recovery are different checks. New membership, new negotiation during a partition and immediate delivery of revocations during a partition are outside the experiment.
+
+One earlier harness attempt had an invalid readiness poll. Another changed inputs during its run. A resource sampler timeout invalidated a further attempt. One run saw zero partial records immediately after rejoin and stopped before checking final video bytes. Its cause remains unresolved. The strengthened test records that intermediate state, accounts for all media requests after reconnect and reads the final verified bytes independently. The full regression suite passed 3,952 tests. The test case, acceptance thresholds and local reproduction instructions are in `apps/family-pilot/checks/inflight-tracker-native-browser.md`.

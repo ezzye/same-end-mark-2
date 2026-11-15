@@ -237,3 +237,5 @@ The [phone post-sharing trial](mobile-post-share-20261114.md) follows a source-a
 [Selected video recovery from a partial holder](late-fragment-handover-20261114.md) records two regression cases for same-object supplier discovery, including a returning member, and a separate real WebRTC complete-holder transfer with playable generated media.
 
 See the [four-minute two-sharer room and saved-post timing checks](sustained-room-and-reopened-post-time-20261115.md) for repeat-post and zero-peer reopen evidence.
+
+[Transfer during a coordinator outage](inflight-tracker-20261115.md) records a bounded native trial in which an existing peer supplied verified pieces while the local coordinator was down.
