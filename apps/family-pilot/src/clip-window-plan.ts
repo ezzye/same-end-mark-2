@@ -81,7 +81,7 @@ export function planContextWindow(
 ): ClipWindowPlan {
   const {sourceMonoMs, originEarliestMonoMs: earliest, originLatestMonoMs: latest} = clock;
   if (![sourceMonoMs, earliest, latest, cue.startMs, cue.endMs].every(Number.isFinite) ||
-      earliest < sourceMonoMs || latest < earliest || latest - earliest > CAPTURE_CLOCK_MAX_SPAN_MS ||
+      latest < earliest || latest - earliest > CAPTURE_CLOCK_MAX_SPAN_MS ||
       cue.startMs < 0 || cue.endMs <= cue.startMs || cue.endMs - cue.startMs > 30_000) {
     return {state: 'unavailable', reason: 'clock'};
   }

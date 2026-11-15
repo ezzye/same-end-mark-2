@@ -21,6 +21,7 @@ export type ClipLocalContext = {recordingId?:string; cueMediaStartMs:number; cue
 type ExportResult = Awaited<ReturnType<typeof remuxClipWindow>>;
 type Dependencies = Omit<Base,'publish'> & {
   publish:(caption:string, objects:MediaInput[], duration:number, signal:AbortSignal, context?:ClipLocalContext)=>Promise<unknown>;
+  captureEarliest?:(stream:MediaStream)=>number|undefined;
   recordingStarted?:(recording:CaptureRecording)=>ExperimentalAudioRemux|undefined;
   recordingAudioSample?:(recordingId:string,sample:AudioSample)=>void;
   recordingClock?:(recording:CaptureRecording & {originLatestMonoMs:number})=>void;
@@ -33,7 +34,7 @@ type Job = {objects:readonly MediaInput[]; cue?:Cue; event?:{value:TranscriptEve
 type Session = {
   sourceNote:string; abort:AbortController; childAbort:AbortController; master?:MediaStream; releaseMaster?:()=>void;
   child?:MediaStream; releaseChild?:()=>void; publisher?:Publisher; publisherOperation?:Promise<void>;
-  listeners:Array<()=>void>; source?:RoundClock; earliest?:number; clock?:CaptureMediaClock;
+  listeners:Array<()=>void>; captureEarliest?:number; source?:RoundClock; earliest?:number; clock?:CaptureMediaClock;
   ring:MediaInput[]; cues:Cue[]; ids:Map<string,number>; adjacentScore:ReturnType<typeof createAdjacentScoreCue>; timer?:ReturnType<typeof setTimeout>;
   queue:Job[]; pendingEvent?:{value:TranscriptEvent;current:()=>boolean;key:string;received:RoundClock}; pinned?:Job; output?:MediaInput[]; workOperation?:Promise<void>; baselineDone:boolean; lastSelection:RoundClock;
   recording?:CaptureRecording; audioTap?:ExperimentalAudioRemux; recordingRetired?:boolean; suspended?:boolean; suspendOperation?:Promise<void>;
@@ -267,10 +268,11 @@ export function createClipContextMoments(deps:Dependencies) {
   function startContinuous(r:Session){
     if(!valid(r)||!r.master||!r.source)return;
     const clone=r.master.clone();r.child=clone;r.releaseChild=ownCaptureTracks(clone);
-    r.earliest=now().mono;
-    r.recordingRetired=false;r.recording={recordingId:randomKey(),sourceMonoMs:r.source.mono,originEarliestMonoMs:r.earliest};
+    r.earliest=r.captureEarliest;
+    if(!Number.isFinite(r.earliest)){fallback(r,'The capture clock is uncertain.');return}
+    r.recordingRetired=false;r.recording={recordingId:randomKey(),sourceMonoMs:r.source.mono,originEarliestMonoMs:r.earliest!};
     const recordingId=r.recording.recordingId;
-    let tap:ExperimentalAudioRemux|undefined;
+    let tap:ExperimentalAudioRemux|undefined,originLatest:number|undefined;
     try{tap=deps.recordingStarted?.({...r.recording})}catch{/* Observer failure must not stop capture. */}
     if(!valid(r)||r.transitioning||r.recordingRetired){try{tap?.cancel()}catch{}return}
     r.audioTap=tap;
@@ -280,11 +282,17 @@ export function createClipContextMoments(deps:Dependencies) {
         if(valid(r)&&!r.transitioning&&!r.recordingRetired&&r.recording?.recordingId===recordingId)
           try{deps.recordingAudioSample!(recordingId,sample)}catch{/* Optional PCM observation cannot stop capture. */}
       }} : {}),
+      // A first packet is an upper bound; the lower bound belongs to the selected
+      // track and precedes the getDisplayMedia request, including any buffered frame.
+      onMediaOrigin:bound=>{
+        if(bound!=='latest'||!valid(r)||r.transitioning||r.recordingRetired||r.recording?.recordingId!==recordingId||r.ring.length)return;
+        const at=now().mono;if(originLatest===undefined&&Number.isFinite(at)&&at>=r.earliest!)originLatest=at;
+      },
       onObject:async object=>{
         if(!valid(r)||r.transitioning||r.recordingRetired||r.recording?.recordingId!==recordingId)throw new DOMException('Moment cancelled','AbortError');
         if(object.kind==='init'){
           if(r.ring.length||object.sequence!==0){fallback(r,'The capture format changed.');return}
-          const latest=now().mono;r.clock={sourceMonoMs:r.source!.mono,originEarliestMonoMs:r.earliest!,originLatestMonoMs:latest};
+          const latest=originLatest??now().mono;r.clock={sourceMonoMs:r.source!.mono,originEarliestMonoMs:r.earliest!,originLatestMonoMs:latest};
           if(!Number.isFinite(latest)||!Number.isFinite(r.earliest)||latest<r.earliest!||latest-r.earliest!>4000){fallback(r,'The capture clock is uncertain.');return}
           if(r.recording&&!r.recordingRetired){
             r.recording={...r.recording,originLatestMonoMs:latest};
@@ -359,6 +367,7 @@ export function createClipContextMoments(deps:Dependencies) {
           const ended=()=>{if(run===r)stop('Sharing ended. Automatic moments stopped.')};track.addEventListener('ended',ended,{once:true});r.listeners.push(()=>track.removeEventListener('ended',ended));
         }
         r.source=now();r.lastSelection=r.source;
+        const earliest=deps.captureEarliest?.(stream);r.captureEarliest=Number.isFinite(earliest)&&earliest!<=r.source.mono?earliest:undefined;
         source({track:stream.getAudioTracks()[0],startedAt:r.source.mono,signal:r.abort.signal});
         startContinuous(r);schedule(r);
       }catch(error){stop(error instanceof Error?error.message:'Sharing could not start.')}
