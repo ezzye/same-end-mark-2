@@ -43,10 +43,10 @@ First use: sharing football with family. It must be flexible enough for any vide
 | 1 | Session transcript, notebook, ninety-second window, selection | Built and checked. [ADR-058](../../decisions/058-editor-desk.md) |
 | 2 | Sub-editing with one retry, developing posts, pacing | Built and checked. The second model read of key moments was decided against |
 | 3 | Scene, quote and recap kinds; "Key moments so far" | Built and checked in Chrome. Each summary entry opens its associated received post |
-| 4 | One voice: clip captions, share text, raw transcript behind a disclosure | **Not started** |
-| 5 | Profiles | Football and general built, chosen by the sharer. **Reading on-screen text not started** |
+| 4 | Clip captions, sharing an Editor post and identifying its sources | Released on sameend.com in PRs #308–310 and #312. Cited words stay fully readable in place. |
+| 5 | Profiles | Football and general built, chosen by the sharer. Optional local scoreboard trial in ADR-062 |
 | 6 | Local retention: stills, sound, more video | **Not started** (session transcript done in Phase 1) |
-| 7 | Bandwidth: text-first posts, significance-driven delivery, data saver | **Not started** |
+| 7 | Bandwidth and significance-driven delivery | Viewer Save data released in PR #311 and measured on the public site. Fewer routine clips at the source and human experience comparisons remain open. |
 | — | Two-page browser run (Chromium, real provider) | Chrome and WebKit passed the earlier desktop checks. Firefox recovery now has a [dedicated outage test](../../verification/editor-reconnect-20261115.md). |
 | — | Real capture, local speech recognition and delivery to a physical Android phone | The [first production run](../../verification/editor-desk-mac-release-20261115.md) delivered a signed post. The independent reader flagged a team attribution, addressed by PR #305. |
 
@@ -187,3 +187,15 @@ Sizes are estimates, not measurements. Check first whether the sharer's saved pr
 - **15 Nov 2026, Save data (ADR-060 §3, patch 4).** Optional key-moments-only automatic video for a viewer; queued and running routine video is dropped when the choice changes, requests are kept, and received video bytes are counted on the receiver. A measured saving on a real capture is still to do.
 
 - **15 Nov 2026, capture timing (ADR-061, patch 5).** The contextual recorder bounds media time zero by the selected capture request and the first encoded packet; old or uncertain capture falls back. Component-tested only; the Mac Chrome captures must be repeated. Retention limits unchanged.
+
+- **15 Nov 2026, on-screen text trial (ADR-062, patch 6).** Optional, sharer only, off by default. The recogniser (tesseract.js, pinned, same-origin, 7 MB) loads only when ticked; stills are cropped and read in the page and never sent; a reading is shown to the sharer as unconfirmed and reaches the room only as the sharer's own post. Generated graphics only so far: four of six scores read, none wrong. Real broadcast pictures and capture impact are unmeasured.
+
+### Mac integration and release evidence, 15 November 2026
+
+The original six-patch bundle is a historical input. Use current main for further work. Clip captions were released in #308. The direct Editor-card link, cited source words, viewer data saver and export attribution went live in #309–312. A real Chrome host and Firefox newcomer exercised the private link on the public site. A scripted provider response isolated signing and room delivery. This round did not rate new provider writing or listening quality.
+
+On identical generated material served peer to peer, unrestricted and Save data viewers automatically received 672,947 and 308,219 verified payload bytes respectively. A manual request fetched the remaining 364,728 bytes, and the clip played. Conditions, payload accounting and limits are in [ADR-060](../../decisions/060-editor-posts-in-the-room.md).
+
+Capture timing went live in #313. Two Mac Chrome sessions each produced a playable 30-second clip from the rolling recording. Waiting an extra five seconds in the picker produced a playable short fallback instead. [ADR-061](../../decisions/061-capture-origin-bounds.md) records the measurements.
+
+The optional local score reader is the final slice. The first Mac trial read five of six generated scores correctly, left one unread and read all six clocks. Real broadcast accuracy and the effect on long-running capture are open. Readings remain in the sharer’s draft until sent. Longer retention, automatic use of the reading by the Editor and reducing routine publication by the sharer remain separate decisions.

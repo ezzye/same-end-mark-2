@@ -1,0 +1,128 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';import {build} from 'esbuild';
+const b=await build({entryPoints:['src/screen-reading.ts'],bundle:true,format:'esm',platform:'node',write:false});const {parseScreenReading,screenReadingText,screenReadingPost,appendScreenReadingDraft,createScreenReading,screenReadingScale}=await import('data:text/javascript;base64,'+Buffer.from(b.outputFiles[0].contents).toString('base64'));
+const tick=async()=>{for(let i=0;i<20;i++)await Promise.resolve()};
+
+test('a scoreboard and a clock are read narrowly; other text is not a reading',()=>{
+ assert.deepEqual(parseScreenReading('HAL 1 - 0 MAR  34:12'),{score:{home:'HAL',homeGoals:1,away:'MAR',awayGoals:0},clock:'34:12'});
+ assert.deepEqual(parseScreenReading('HAL 2-2 MAR\n90:00 +4'),{score:{home:'HAL',homeGoals:2,away:'MAR',awayGoals:2},clock:'90:00'});
+ assert.deepEqual(parseScreenReading('LIVE\nHAL 1 0 MAR\n7:05'),{score:{home:'HAL',homeGoals:1,away:'MAR',awayGoals:0},clock:'7:05'});
+ assert.deepEqual(parseScreenReading('hal 3–1 mar'),{score:{home:'HAL',homeGoals:3,away:'MAR',awayGoals:1}});
+ assert.deepEqual(parseScreenReading('34:12'),{clock:'34:12'});assert.deepEqual(parseScreenReading('HAL 1 -0 MAR 34: 12'),{score:{home:'HAL',homeGoals:1,away:'MAR',awayGoals:0},clock:'34:12'},'spacing the recogniser really produced');
+ assert.deepEqual(parseScreenReading('HAL 34:12 MAR'),{clock:'34:12'},'clock digits are never goals');
+ for(const text of ['','HALDEN HOST MARSH TOWN','HAL 10 MAR','HAL 1 - 0','1 - 0','HAL 25 - 0 MAR','HAL 1 - 0 HAL','SHOTS 12 4 TOTAL 9 3 EXTRAS','12:75','2026:11','1:23:45'])assert.equal(parseScreenReading(text)?.score,undefined,text);
+ assert.equal(parseScreenReading('12:75'),undefined);assert.equal(parseScreenReading('x'.repeat(5000)),undefined);assert.equal(parseScreenReading(undefined),undefined);
+ assert.deepEqual([1280,1920,640,3840,0,NaN].map(screenReadingScale),[2,2560/1920,3,1,1,1]);
+ assert.equal(screenReadingText({score:{home:'HAL',homeGoals:1,away:'MAR',awayGoals:0},clock:'34:12'}),'HAL 1–0 MAR · clock 34:12');
+ const r={score:{home:'HAL',homeGoals:1,away:'MAR',awayGoals:0}};assert.equal(screenReadingPost(r),'Screen reading from my shared screen, not confirmed: HAL 1–0 MAR. A replay can show an old score.');assert.equal(appendScreenReadingDraft('My unfinished message',r),'My unfinished message '+screenReadingPost(r));assert.equal(appendScreenReadingDraft('',r),screenReadingPost(r));
+});
+
+function harness(texts,{fail=false}={}){
+ let time=0,loads=0,closed=0,changes=0,pending;const grabbed=[],timers=[];
+ const controller=createScreenReading({intervalMs:10000,now:()=>time,changed:()=>{changes++},setTimer:(run,ms)=>{timers.push({run,ms});return timers.length},clearTimer:id=>{timers[id-1].cancelled=true},
+  grab:async()=>{time+=5;const image={frame:grabbed.length};grabbed.push(image);return texts.length?image:undefined},
+  load:()=>{loads++;return new Promise((resolve,reject)=>{pending={resolve:()=>resolve({loadMs:2300,recognise:async image=>{time+=400;return {text:texts[Math.min(image.frame,texts.length-1)],confidence:80}},close:async()=>{closed++}}),reject}})}});
+ return {controller,grabbed,timers,get loads(){return loads},get closed(){return closed},get changes(){return changes},ready:async()=>{if(fail)pending.reject(Error('no'));else pending.resolve();await tick()},next:async()=>{const t=timers.filter(x=>!x.cancelled&&!x.done)[0];t.done=true;t.run();await tick()}};
+}
+
+test('nothing is loaded until the sharer turns the trial on, and turning it off stops and forgets',async()=>{
+ const h=harness(['HAL 1 - 0 MAR 34:12','HAL 1 - 0 MAR 34:22']);
+ assert.deepEqual(h.controller.state(),{enabled:false,phase:'off',metrics:{grabs:0,reads:0,withScore:0,totalReadMs:0,totalGrabMs:0}});assert.equal(h.loads,0);assert.equal(h.grabbed.length,0);
+ h.controller.enable(true);assert.equal(h.controller.state().phase,'loading');assert.equal(h.loads,1);assert.equal(h.grabbed.length,0,'no frame is taken while the recogniser loads');
+ await h.ready();assert.equal(h.controller.state().phase,'watching');assert.equal(h.controller.state().metrics.loadMs,2300);
+ assert.equal(h.controller.state().reading,undefined,'one frame is not a reading');assert.equal(h.timers.at(-1).ms,10000);
+ await h.next();const s=h.controller.state();assert.deepEqual(s.reading.score,{home:'HAL',homeGoals:1,away:'MAR',awayGoals:0});assert.equal(s.reading.clock,'34:22');
+ assert.deepEqual([s.metrics.grabs,s.metrics.reads,s.metrics.withScore,s.metrics.lastReadMs,s.metrics.totalReadMs,s.metrics.lastGrabMs],[2,2,2,400,800,5]);
+ h.controller.enable(false);assert.equal(h.closed,1,'the recogniser is shut down');assert.deepEqual(h.controller.state(),{enabled:false,phase:'off',metrics:{grabs:0,reads:0,withScore:0,totalReadMs:0,totalGrabMs:0}});
+ assert.equal(h.timers.filter(t=>!t.cancelled&&!t.done).length,0,'no further frames are scheduled');
+});
+
+test('only two consecutive matching scores are shown, with clock from the same frame; absent or changed frames clear stale readings',async()=>{
+ const h=harness(['HAL 1 - 0 MAR 10:00','HAL 1 - 0 MAR 10:10','HAL 7 - 0 MAR 10:20','HAL 1 - 0 MAR 10:30','REPLAY 10:40','HAL 1 - 1 MAR 10:50','HAL 1 - 1 MAR 11:00']);
+ h.controller.enable(true);await h.ready();await h.next();assert.equal(h.controller.state().reading.clock,'10:10');
+ await h.next();assert.equal(h.controller.state().reading,undefined);
+ await h.next();assert.equal(h.controller.state().reading,undefined);
+ await h.next();assert.equal(h.controller.state().reading,undefined);
+ await h.next();assert.equal(h.controller.state().reading,undefined);
+ await h.next();assert.deepEqual([h.controller.state().reading.score.awayGoals,h.controller.state().reading.clock],[1,'11:00']);
+});
+
+test('a recogniser that cannot load is reported, a late load after switching off is closed, and no frame means no read',async()=>{
+ const failed=harness(['x'],{fail:true});failed.controller.enable(true);await failed.ready();assert.equal(failed.controller.state().phase,'failed');assert.equal(failed.grabbed.length,0);
+ const late=harness(['HAL 1 - 0 MAR']);late.controller.enable(true);late.controller.enable(false);await late.ready();assert.equal(late.closed,1);assert.equal(late.controller.state().phase,'off');assert.equal(late.grabbed.length,0);
+ const idle=harness([]);idle.controller.enable(true);await idle.ready();assert.equal(idle.controller.state().metrics.reads,0);assert.equal(idle.controller.state().phase,'watching');
+});
+
+test('the recogniser is not part of the application bundle and every recogniser path is same-origin',async()=>{
+ const {OCR_RUNTIME,OCR_HTTP_ASSETS}=await import('../ocr-assets.mjs');
+ for(const path of [...Object.values(OCR_RUNTIME),...Object.keys(OCR_HTTP_ASSETS)])assert.match(path,/^\/ocr\//);
+ for(const asset of Object.values(OCR_HTTP_ASSETS))if(asset.bytes!==undefined)assert(asset.bytes<4*1024*1024&&/^[a-f0-9]{64}$/.test(asset.sha256));
+ const engine=await readFile(new URL('../src/screen-reading-engine.ts',import.meta.url),'utf8'),controller=await readFile(new URL('../src/screen-reading.ts',import.meta.url),'utf8');
+ assert.match(engine,/new Worker\(paths\.worker\)/);assert.doesNotMatch(controller,/tesseract|fetch\(|WebSocket|send\(/,'the controller neither loads the recogniser itself nor sends anything');
+ const app=await readFile(new URL('../src/app.ts',import.meta.url),'utf8');assert.doesNotMatch(app,/from '\.\/screen-reading-engine'|from 'tesseract\.js'/,'app.js reaches the engine only by a dynamic import of its own file');
+ assert.doesNotMatch(engine,/https?:\/\//,'no remote recogniser or language path');
+});
+
+test('turning off during a read discards its late result and shuts down the worker',async()=>{
+ let finish,closed=0;const c=createScreenReading({changed:()=>{},grab:async()=>new Blob(['frame']),load:async()=>({loadMs:1,recognise:()=>new Promise(r=>finish=r),close:async()=>{closed++}})});c.enable(true);await tick();assert(finish);c.enable(false);finish({text:'HAL 1 - 0 MAR 10:00',confidence:90});await tick();assert.equal(closed,1);assert.equal(c.state().reading,undefined);assert.equal(c.state().phase,'off');
+});
+test('both host capture entry points reach the accepted stream and teardown clears it',async()=>{
+ const app=await readFile(new URL('../src/app.ts',import.meta.url),'utf8');assert.match(app,/const selected=homepageCapture;homepageCapture=undefined;[\s\S]*?return checkHostCapture\(selected\?\?await chooseTimedMomentsCapture\(/);assert.match(app,/choose:selectMomentsCapture/);assert.match(app,/captureAccepted:stream=>\{screenReadingTrack=stream\.getVideoTracks\(\)\[0\]/);assert.match(app,/if\(!source\)\{screenReadingTrack=undefined;screenReading\.enable\(false\)/);assert.doesNotMatch(app,/getDisplayMedia\(displayCaptureOptions\(15\)\);screenReadingTrack=/);assert.match(app,/const draft=appendScreenReadingDraft\(input\.value,reading,input\.maxLength\)/);assert.match(app,/if\(draft===undefined\)/);
+});
+
+const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject}};
+test('rapid off and on cancels pending setup before retry',async()=>{
+ const pending=[];let loads=0,closed=0;const c=createScreenReading({changed:()=>{},grab:async()=>undefined,load:signal=>{loads++;return new Promise((resolve,reject)=>{pending.push({resolve,reject});signal.addEventListener('abort',()=>reject(new DOMException('stopped','AbortError')),{once:true})})},setTimer:()=>1,clearTimer:()=>{}});
+ c.enable(true);c.enable(false);c.enable(true);await tick();assert.equal(loads,2);pending[1].resolve({loadMs:5,recognise:async()=>({text:'',confidence:80}),close:async()=>{closed++}});await tick();assert.equal(c.state().phase,'watching');c.enable(false);await tick();assert.equal(closed,1);
+});
+test('late disabled load closes once; re-enabling waits for termination before a new load',async()=>{
+ const setup=deferred(),closing=deferred();let loads=0,closed=0;const c=createScreenReading({changed:()=>{},grab:async()=>undefined,load:()=>{loads++;return loads===1?setup.promise:Promise.resolve({loadMs:1,recognise:async()=>({text:'',confidence:0}),close:async()=>{}})},setTimer:()=>1,clearTimer:()=>{}});
+ c.enable(true);c.enable(false);setup.resolve({loadMs:5,recognise:async()=>({text:'',confidence:0}),close:()=>{closed++;return closing.promise}});await tick();assert.equal(closed,1);c.enable(true);await tick();assert.equal(loads,1);closing.resolve();await tick();assert.equal(loads,2);assert.equal(c.state().phase,'watching');assert.equal(closed,1);c.enable(false);
+});
+test('re-enable while a recognition is pending waits for close and ignores late errors',async()=>{
+ const result=deferred(),closing=deferred();let loads=0,closed=0,reads=0;const c=createScreenReading({changed:()=>{},grab:async()=>new Blob(),load:async()=>{loads++;return loads===1?{loadMs:1,recognise:()=>result.promise,close:()=>{closed++;return closing.promise}}:{loadMs:1,recognise:async()=>{reads++;return {text:'HAL 1 - 0 MAR',confidence:80}},close:async()=>{}}},setTimer:()=>1,clearTimer:()=>{}});
+ c.enable(true);await tick();c.enable(false);c.enable(true);await tick();assert.equal(loads,1);assert.equal(closed,1);closing.resolve();await tick();assert.equal(loads,2);assert.equal(reads,1);result.reject(Error('late'));await tick();assert.equal(c.state().phase,'watching');assert.equal(c.state().metrics.reads,1);c.enable(false);
+});
+test('failed initialization can be retried but failed termination never permits an overlapping worker',async()=>{
+ const setup=deferred();let loads=0;const c=createScreenReading({changed:()=>{},grab:async()=>undefined,load:()=>{loads++;return loads===1?setup.promise:Promise.resolve({loadMs:1,recognise:async()=>({text:'',confidence:0}),close:()=>Promise.reject(Error('close'))})},setTimer:()=>1,clearTimer:()=>{}});
+ c.enable(true);setup.reject(Error('load'));await tick();assert.equal(loads,1);assert.equal(c.state().phase,'failed');c.enable(false);c.enable(true);await tick();assert.equal(loads,2);assert.equal(c.state().phase,'watching');c.enable(false);c.enable(true);await tick();assert.equal(c.state().phase,'failed');assert.equal(loads,2);
+});
+
+test('screen reading preserves draft separation in a single-line input and never overflows the message limit',()=>{
+ const r={score:{home:'HAL',homeGoals:1,away:'MAR',awayGoals:0}},post=screenReadingPost(r),draft='Existing unsent message';
+ const result=appendScreenReadingDraft(draft,r);assert.equal(result,draft+' '+post);assert.equal(result.replace(/[\r\n]/g,''),result,'a text input must not remove the separator');
+ const exact='x'.repeat(1000-post.length-1);assert.equal(appendScreenReadingDraft(exact,r).length,1000);assert.equal(appendScreenReadingDraft(exact+'x',r),undefined,'the full existing draft remains unchanged when the complete reading does not fit');
+ assert.equal(appendScreenReadingDraft('',r,post.length),post);assert.equal(appendScreenReadingDraft('',r,post.length-1),undefined);
+});
+
+test('an idle worker crash stops sampling, clears the score, and permits an explicit retry', async () => {
+ const failure = new AbortController();
+ let loads = 0, closes = 0, next, cleared = 0;
+ const controller = createScreenReading({
+  changed() {}, grab: async () => new Blob(),
+  load: async () => ({
+   failure: (++loads === 1 ? failure : new AbortController()).signal,
+   loadMs: 0, recognise: async () => ({text: 'HAL 1-0 MAR 34:12', confidence: 95}),
+   close: async () => { closes++ }
+  }),
+  setTimer: fn => { next = fn; return 1 }, clearTimer: () => { cleared++ },
+ });
+ controller.enable(true);
+ await tick();
+ next();
+ await tick();
+ assert.equal(controller.state().reading.clock, '34:12');
+ failure.abort();
+ assert.equal(controller.state().phase, 'failed');
+ assert.equal(controller.state().reading, undefined);
+ assert.equal(closes, 1);
+ assert.equal(cleared, 1);
+ next();
+ await tick();
+ assert.equal(controller.state().phase, 'failed');
+ controller.enable(false);
+ controller.enable(true);
+ await tick();
+ assert.equal(loads, 2);
+ assert.equal(controller.state().phase, 'watching');
+ controller.enable(false);
+});

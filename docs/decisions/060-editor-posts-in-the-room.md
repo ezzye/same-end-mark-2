@@ -1,6 +1,6 @@
 # ADR-060 — Sharing, source words and Save data around Editor posts
 
-Status: patches on `63eaa5a` (PR #306), 15 November 2026, one section per patch. Not merged, deployed or released. Component and headless-browser checks only; no capture, device, listening or editorial acceptance.
+Released on sameend.com on 15 November 2026 in PRs #309, #310, #311 and #312. The public checks used generated material.
 
 ## 1. Share one Editor post
 
@@ -23,7 +23,7 @@ The mark is a `data-cited` attribute, a tooltip on the excerpt and an edge line 
 
 This replaces the first candidate, which dimmed every passage up to the latest cited time and so dimmed passages the Editor had skipped.
 
-Checks: one view test in `checks/newest-first-view.test.mjs` (exact id and revision, skipped and later words unmarked, nothing hidden or dimmed, same elements and focus kept across renders, withdrawal clears the mark, mixed passage); in `checks/editor-share-newcomer-browser.mjs`, cited passages in Chromium are marked, shown and at full opacity. Not measured: scroll position in a real browser while a post arrives (a new card legitimately moves the feed under the existing anchoring rules).
+Checks: one view test in `checks/newest-first-view.test.mjs` (exact id and revision, skipped and later words unmarked, nothing hidden or dimmed, same elements and focus kept across renders, withdrawal clears the mark, mixed passage); in `checks/editor-share-newcomer-browser.mjs`, cited passages in Chromium are marked, shown and at full opacity. Adding the mark in a real browser at 320 and 390 pixels wide preserved row height, scroll position and the focused draft. The mark also requires the room and exact source signature.
 
 ## 3. Save data: video only for key moments
 
@@ -35,5 +35,4 @@ A viewer may tick **Save data: prepare video only for key moments** (off by defa
 
 Checks: three tests in `checks/clip-viewer.test.mjs` (running routine transfer stopped on recheck, only the eligible clip prepared, a Get preserved through a recheck, routine work resumes when the choice is cleared; queued work dropped before it starts; receiver byte split) and `checks/key-moment-clips.test.mjs`. In the headless browser run the option exists and is off by default.
 
-Not done: a measured saving. That needs a real capture with clips and a receiver on a metered link; the counter above is the instrument for it. Bytes of a stopped transfer that had already arrived are counted and are not refunded.
-
+In a live-site test with two fresh viewers of the same generated Mac Chrome tab capture, verified automatic object payload was 672,947 bytes for the unrestricted viewer and 308,219 bytes with Save data. The viewer requested the deferred video and received the same 364,728 bytes by object hash, then played it. The 54% reduction describes that passage. These object payload totals exclude protocol overhead and do not measure a mobile data bill or the effect on viewer enjoyment.

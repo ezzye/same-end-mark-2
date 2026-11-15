@@ -12,6 +12,7 @@ import http from 'node:http';
 import {isDeepStrictEqual} from 'node:util';
 import {readFile} from 'node:fs/promises';
 import {ASR_HTTP_ASSETS} from './asr-assets.mjs';
+import {OCR_HTTP_ASSETS} from './ocr-assets.mjs';
 import {PAGE_ASSETS} from './photo-assets.mjs';
 import {readRenditionAssets} from './scripts/read-rendition-assets.mjs';
 import {makeCommentaryHandler} from './infra/commentary-handler.mjs';
@@ -124,6 +125,11 @@ export function createControlServer(options={}){
    if(req.method==='GET'&&req.url.startsWith('/rendition/')){
     const built=await renditionAssets;if(!built||req.url!==built.asset.path)return reply(res,404,{error:'Not found'});
     res.writeHead(200,{...security,'Content-Type':built.asset.mime,'Cache-Control':'public, max-age=31536000, immutable','Content-Length':built.bytes.length});res.end(built.bytes);return;
+   }
+   if(req.method==='GET'&&Object.hasOwn(OCR_HTTP_ASSETS,req.url)){
+    const asset=OCR_HTTP_ASSETS[req.url],body=await readFile(new URL('./dist'+req.url,import.meta.url));
+    if(asset.bytes!==undefined&&body.length!==asset.bytes)throw Error('Screen-reading asset is incomplete');
+    res.writeHead(200,{...security,'Content-Type':asset.mime,'Content-Length':body.length});res.end(body);return;
    }
    if(req.method==='GET'&&Object.hasOwn(ASR_HTTP_ASSETS,req.url)){
     const asset=ASR_HTTP_ASSETS[req.url],body=await readFile(new URL('./dist'+req.url,import.meta.url));

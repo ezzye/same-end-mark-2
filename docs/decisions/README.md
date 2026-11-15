@@ -88,3 +88,4 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [059 — Clip captions in the Editor's voice](059-editor-voice-clip-captions.md): editor clip captions retain the people, roles and qualifications of a complete cited utterance.
 - [060 — Sharing, source words and Save data around Editor posts](060-editor-posts-in-the-room.md): patches, not released. One section per patch.
 - [061 — Bounding the capture origin by observation](061-capture-origin-bounds.md): patch, not released, not run on a real capture. Capture provenance and the first encoded packet conservatively bound media origin; slow or unknown capture falls back.
+- [062 — On-screen text: an optional trial on the sharer's laptop](062-on-screen-text-trial.md): patch, not released, off by default. Scoreboard and clock read locally; shown to the sharer as an unconfirmed screen reading.

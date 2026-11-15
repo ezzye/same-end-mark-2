@@ -1,0 +1,129 @@
+/** On-screen text trial: read the scoreboard and match clock from the sharer's own screen, on the
+ * sharer's laptop. Nothing here sends anything. A reading is a screen reading, not a fact: a replay
+ * shows an old score perfectly clearly. It reaches the room only if the sharer posts it themselves. */
+export type ScreenReading={score?:{home:string;homeGoals:number;away:string;awayGoals:number};clock?:string};
+export type ScreenReadingEngine={loadMs:number;failure?:AbortSignal;recognise(image:Blob):Promise<{text:string;confidence:number}>;close():Promise<void>};
+export type ScreenReadingState={enabled:boolean;phase:'off'|'loading'|'watching'|'failed';reading?:ScreenReading&{atMs:number};
+ metrics:{loadMs?:number;grabs:number;reads:number;withScore:number;lastReadMs?:number;totalReadMs:number;lastGrabMs?:number;totalGrabMs:number}};
+
+/** Pull a scoreboard and a clock out of recognised text. Deliberately narrow: two short team codes
+ * around two small numbers, and a minutes:seconds clock. Anything else is not a reading. */
+export function parseScreenReading(text:string):ScreenReading|undefined {
+ if(typeof text!=='string'||text.length>4000)return;
+ const flat=text.toUpperCase().replace(/[–—]/g,'-').replace(/[^\S\n]+/g,' ');
+ const reading:ScreenReading={};
+ const clock=/(?<![\d:])(\d{1,3}) ?: ?([0-5]\d)(?![\d:])/.exec(flat);
+ if(clock&&Number(clock[1])<=150)reading.clock=`${Number(clock[1])}:${clock[2]}`;
+ // The clock is removed first so its digits are never taken for goals.
+ const rest=clock?flat.replace(clock[0],' '):flat;
+ const score=/(?<![A-Z0-9])([A-Z]{2,4}) (\d{1,2})(?: ?- ?| )(\d{1,2}) ([A-Z]{2,4})(?![A-Z0-9])/.exec(rest);
+ if(score&&Number(score[2])<=19&&Number(score[3])<=19&&score[1]!==score[4])reading.score={home:score[1],homeGoals:Number(score[2]),away:score[4],awayGoals:Number(score[3])};
+ return reading.score||reading.clock?reading:undefined;
+}
+/** Scoreboard lettering in a 1280-wide picture is too small for the recogniser as captured; in the headless trial it read
+ * nothing at 1x and read correctly at 2x. The band is enlarged to about 2,560 pixels wide, never more than 3x or less than 1x. */
+export function screenReadingScale(frameWidth:number):number {return Number.isFinite(frameWidth)&&frameWidth>0?Math.min(3,Math.max(1,2560/frameWidth)):1}
+const sameScore=(a?:ScreenReading['score'],b?:ScreenReading['score'])=>!!a&&!!b&&a.home===b.home&&a.away===b.away&&a.homeGoals===b.homeGoals&&a.awayGoals===b.awayGoals;
+export function screenReadingText(reading:ScreenReading):string {
+ const score=reading.score?`${reading.score.home} ${reading.score.homeGoals}–${reading.score.awayGoals} ${reading.score.away}`:'';
+ return [score,reading.clock?`clock ${reading.clock}`:''].filter(Boolean).join(' · ');
+}
+/** The words offered to the sharer's own composer. Sending them is the sharer's confirmation. */
+export function screenReadingPost(reading:ScreenReading):string {
+ return `Screen reading from my shared screen, not confirmed: ${screenReadingText(reading)}. A replay can show an old score.`;
+}
+
+/** Text inputs strip newlines. Preserve the existing draft and add only a complete reading that fits. */
+export function appendScreenReadingDraft(draft:string,reading:ScreenReading,maxLength=1000):string|undefined {
+ const addition=screenReadingPost(reading),combined=draft?`${draft} ${addition}`:addition;
+ return Number.isSafeInteger(maxLength)&&maxLength>=0&&combined.length<=maxLength?combined:undefined;
+}
+
+export function createScreenReading(deps:{grab:()=>Promise<Blob|undefined>;load:(signal:AbortSignal)=>Promise<ScreenReadingEngine>;changed:()=>void;now?:()=>number;intervalMs?:number;
+ setTimer?:(run:()=>void,ms:number)=>unknown;clearTimer?:(timer:unknown)=>void}) {
+ const now=deps.now??(()=>performance.now()),interval=deps.intervalMs??10000,setTimer=deps.setTimer??((run,ms)=>setTimeout(run,ms)),clearTimer=deps.clearTimer??(timer=>clearTimeout(timer as ReturnType<typeof setTimeout>));
+ let generation=0,engine:ScreenReadingEngine|undefined,timer:unknown,candidate:ScreenReading['score'];
+ let pending:Promise<void>|undefined,closing:Promise<void>|undefined,closeFailed=false,startup:AbortController|undefined;
+ const fresh=():ScreenReadingState=>({enabled:false,phase:'off',metrics:{grabs:0,reads:0,withScore:0,totalReadMs:0,totalGrabMs:0}});
+ let state=fresh();
+ // Do not start a replacement until termination settles. A failed close leaves
+ // resource ownership uncertain, so no replacement is started on this page.
+ const beginClose=(old:ScreenReadingEngine)=>{
+  try{closing=Promise.resolve(old.close()).catch(()=>{closeFailed=true})}
+  catch{closeFailed=true;closing=Promise.resolve()}
+  return closing;
+ };
+ const stopEngine=()=>{
+  const old=engine;
+  engine=undefined;
+  old?.failure?.removeEventListener('abort', workerFailed);
+  if(old)void beginClose(old);
+ };
+ function workerFailed(){
+  ++generation;
+  if(timer!==undefined){clearTimer(timer);timer=undefined}
+  candidate=undefined;
+  state.reading=undefined;
+  state.phase='failed';
+  stopEngine();
+  deps.changed();
+ }
+ function ensure(){
+  if(!state.enabled||engine||pending)return;
+  const controller=new AbortController();startup=controller;
+  const operation=(async()=>{
+   if(closing)await closing;
+   if(!state.enabled||controller.signal.aborted)return;
+   if(closeFailed)throw Error('Previous recogniser did not close');
+   const loaded=await deps.load(controller.signal);
+   if(!state.enabled||controller.signal.aborted){
+    await beginClose(loaded);return;
+   }
+   engine=loaded;
+   if(loaded.failure?.aborted){workerFailed();return}
+   loaded.failure?.addEventListener('abort',workerFailed,{once:true});
+   state.phase='watching';state.metrics.loadMs=loaded.loadMs;deps.changed();void read(generation);
+  })();
+  pending=operation;
+  void operation.catch(()=>{if(state.enabled&&!controller.signal.aborted){state.phase='failed';deps.changed()}}).finally(()=>{
+   if(startup===controller)startup=undefined;
+   if(pending===operation)pending=undefined;
+   if(state.enabled&&!engine&&state.phase!=='failed')ensure();
+  });
+ }
+ async function read(run:number){
+  timer=undefined;if(run!==generation||!engine)return;
+  if(state.reading){state.reading=undefined;deps.changed()}
+  try{
+   const grabbed=now(),image=await deps.grab();if(run!==generation)return;
+   if(image){
+    state.metrics.grabs++;state.metrics.lastGrabMs=Math.round(now()-grabbed);state.metrics.totalGrabMs+=state.metrics.lastGrabMs;
+    const started=now(),result=await engine.recognise(image);if(run!==generation)return;
+    state.metrics.reads++;state.metrics.lastReadMs=Math.round(now()-started);state.metrics.totalReadMs+=state.metrics.lastReadMs;
+    const parsed=parseScreenReading(result.text);
+    if(parsed?.score){
+     state.metrics.withScore++;
+     // One frame is not enough: a wipe or a graphic in transition can misread. The same score in two
+     // consecutive reads is shown; it is still only a screen reading.
+     if(sameScore(parsed.score,candidate))state.reading={...parsed,atMs:Date.now()};
+     else state.reading=undefined;
+     candidate=parsed.score;
+    }else{candidate=undefined;state.reading=undefined}
+   }
+   else {candidate=undefined;state.reading=undefined}
+  }catch{if(run!==generation)return;candidate=undefined;state.reading=undefined;/* Discard stale readings after a failed frame. */}
+  if(run!==generation)return;
+  deps.changed();timer=setTimer(()=>{void read(run)},interval);
+ }
+ return {
+  state:():ScreenReadingState=>({...state,metrics:{...state.metrics},...(state.reading?{reading:{...state.reading}}:{})}),
+  /** Nothing is fetched or started until this is called with true. */
+  enable(on:boolean){
+   if(on===state.enabled)return;
+   ++generation;if(timer!==undefined){clearTimer(timer);timer=undefined}candidate=undefined;
+   if(!on){startup?.abort();stopEngine();state=fresh();deps.changed();return}
+   state={...fresh(),enabled:true,phase:'loading'};deps.changed();
+   ensure();
+  }
+ };
+}

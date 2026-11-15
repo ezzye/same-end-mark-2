@@ -280,3 +280,9 @@ test('capture bounds include picker provenance, prebuffered frames, and delayed 
  assert.equal((await run({earliest:-2000})).clocks.length,0,'older prebuffered material expands the bound beyond four seconds');
  assert.equal((await run({earliest:NaN})).clocks.length,0,'unknown provenance falls back');
 });
+
+ test('accepted capture callback is fenced against cancelled or ended picker results',async()=>{
+  let finish;const accepted=[];const stream=new Stream();const h=harness({choose:()=>new Promise(r=>finish=r),captureAccepted:s=>accepted.push(s)});h.controller.start();h.controller.stop();finish(stream);await tick();assert.equal(accepted.length,0);assert(stream.getTracks().every(t=>t.readyState==='ended'));
+  const good=harness({captureAccepted:s=>accepted.push(s)});good.controller.start();await tick();assert.equal(accepted.at(-1),good.master);good.controller.stop();
+  const dead=new Stream();dead.getVideoTracks()[0].stop();const bad=harness({choose:async()=>dead,captureAccepted:s=>accepted.push(s)});bad.controller.start();await tick();assert.equal(accepted.length,1);assert(dead.getTracks().every(t=>t.readyState==='ended'));
+ });
