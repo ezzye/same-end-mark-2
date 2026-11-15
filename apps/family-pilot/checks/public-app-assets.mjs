@@ -9,7 +9,7 @@ import {build} from 'esbuild';
 import {ASR_HTTP_ASSETS} from '../asr-assets.mjs';
 import {PAGE_ASSETS} from '../photo-assets.mjs';
 import {validOrigin} from '../infra/frontend-origins.mjs';
-import {renderPagesIndex} from '../scripts/prepare-pages.mjs';
+import {pagesIconPath,renderPagesIndex} from '../scripts/prepare-pages.mjs';
 import {readRenditionAssets} from '../scripts/read-rendition-assets.mjs';
 const hash=b=>createHash('sha256').update(b).digest('hex');
 export async function publicAppAssets({base,pagesDir}={}) {
@@ -27,13 +27,15 @@ export async function publicAppAssets({base,pagesDir}={}) {
  assert.equal(appPath,'/app-'+hash(app).slice(0,16)+'.js');
  assert.equal(await readFile(join(pagesDir,'CNAME'),'utf8'),domain+'\n');assert.equal((await readFile(join(pagesDir,'.nojekyll'))).length,0);
  const index=Buffer.from(renderPagesIndex({template:template.toString('utf8'),controlOrigin,aiOrigin,appPath}));
- const expectedPaths=['/index.html',appPath,rendition.asset.path,...Object.keys(PAGE_ASSETS),...Object.keys(ASR_HTTP_ASSETS)];
+ const pagePaths=Object.keys(PAGE_ASSETS).flatMap(path=>path==='/favicon.ico'?[path,pagesIconPath]:[path]);
+ const expectedPaths=['/index.html',appPath,rendition.asset.path,...pagePaths,...Object.keys(ASR_HTTP_ASSETS)];
  assert(Array.isArray(assets));assert.deepEqual(assets.map(x=>x.path),expectedPaths);
  for(const entry of assets){
   assert.deepEqual(Object.keys(entry).sort(),['bytes','path','sha256']);
-  const bytes=await readFile(join(pagesDir,entry.path));const source=entry.path==='/index.html'?index:entry.path===appPath?app:await readFile(join('dist',entry.path));
+  const sourcePath=entry.path===pagesIconPath?'/favicon.ico':entry.path;
+  const bytes=await readFile(join(pagesDir,entry.path));const source=entry.path==='/index.html'?index:entry.path===appPath?app:await readFile(join('dist',sourcePath));
   assert(bytes.equals(source)&&entry.bytes===bytes.length&&entry.sha256===hash(bytes),'Prepared static asset mismatch');
-  const pin=entry.path===rendition.asset.path?rendition.asset:PAGE_ASSETS[entry.path]||ASR_HTTP_ASSETS[entry.path];if(pin?.bytes!==undefined)assert.equal(bytes.length,pin.bytes);if(pin?.sha256)assert.equal(hash(bytes),pin.sha256);
+  const pin=entry.path===rendition.asset.path?rendition.asset:PAGE_ASSETS[sourcePath]||ASR_HTTP_ASSETS[entry.path];if(pin?.bytes!==undefined)assert.equal(bytes.length,pin.bytes);if(pin?.sha256)assert.equal(hash(bytes),pin.sha256);
  }
  return {base:'https://'+domain+'/',frontendOrigin:'https://'+domain,controlOrigin,aiOrigin,appPath,index,app,...renditionProof,assetPaths:['/',...expectedPaths.filter(p=>p!=='/index.html')],staticMode:true};
 }

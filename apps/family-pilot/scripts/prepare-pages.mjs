@@ -8,12 +8,19 @@ import {PAGE_ASSETS} from '../photo-assets.mjs';
 import {validOrigin} from '../infra/frontend-origins.mjs';
 import {readRenditionAssets} from './read-rendition-assets.mjs';
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
+// Give the public tab icon its own cache identity, including for browsers that
+// visited before the standard /favicon.ico route held an icon.
+export const pagesIconPath = '/favicon-' + PAGE_ASSETS['/favicon.ico'].sha256.slice(0, 16) + '.ico';
+
 export function renderPagesIndex({template,controlOrigin,aiOrigin,appPath}) {
  if(!validOrigin(controlOrigin)||!validOrigin(aiOrigin)||!/^\/app-[a-f0-9]{16}\.js$/.test(appPath))throw Error('Invalid static page configuration');
  const policy="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; connect-src 'self' wss: "+[...new Set([controlOrigin,aiOrigin])].join(' ')+"; img-src 'self' data: blob:; base-uri 'none'; form-action 'self'";
  const escape=s=>s.replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;').replaceAll('>','&gt;');
  const marker='<meta name="same-end-control-origin" content="">';if(template.split(marker).length!==2)throw Error('Control origin marker missing or duplicated');
  let html=template.replace(marker,`<meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="${escape(policy)}"><meta name="same-end-control-origin" content="${escape(controlOrigin)}">`);
+ const iconMarker = 'href="/favicon.ico"';
+ if (html.split(iconMarker).length !== 2) throw Error('Favicon marker missing or duplicated');
+ html = html.replace(iconMarker, `href="${pagesIconPath}"`);
  if(html.split('src="/app.js"').length!==2)throw Error('App script marker missing or duplicated');return html.replace('src="/app.js"',`src="${appPath}"`);
 }
 export async function preparePages({output,controlOrigin,aiOrigin,domain}) {
@@ -30,6 +37,7 @@ export async function preparePages({output,controlOrigin,aiOrigin,domain}) {
   const data=await readFile(join(root,'dist',path));const digest=createHash('sha256').update(data).digest('hex');
   if((asset.bytes!==undefined&&data.length!==asset.bytes)||(asset.sha256&&digest!==asset.sha256))throw Error('Asset integrity failed: '+path);
   entries.push([path,data]);
+  if (path === '/favicon.ico') entries.push([pagesIconPath, data]);
  }
  const manifest=[];for(const [path,data] of entries){await mkdir(dirname(join(target,path)),{recursive:true});await writeFile(join(target,path),data);manifest.push({path,bytes:data.length,sha256:createHash('sha256').update(data).digest('hex')});}
  await writeFile(join(target,'CNAME'),domain+'\n');await writeFile(join(target,'.nojekyll'),'');await writeFile(join(target,'manifest.json'),JSON.stringify({version:1,domain,controlOrigin,aiOrigin,appPath,assets:manifest},null,2)+'\n');
