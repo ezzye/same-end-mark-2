@@ -12,11 +12,14 @@ const exact=(v,keys)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v
 const key=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{43}$/.test(v);
 const roomKey=id=>typeof id==='string'&&/^([0-9]|[12][0-9]|3[0-4])-[A-Za-z0-9_-]{22}$/.test(id)?'ROOM#'+id.split('-')[0]:undefined;
 const matches=(token,digest)=>typeof digest==='string'&&/^[a-f0-9]{64}$/.test(digest)&&timingSafeEqual(Buffer.from(hash(token),'hex'),Buffer.from(digest,'hex'));
-const limits={intervalMs:30000,roomRequests:240,sourceRequestsWithPublishers:80,dayRequests:512};
+// The daily ceilings are a tripwire for a runaway loop, not a budget: the provider account is prepaid, which bounds spend.
+// Ordinary use is bounded by the 30-second interval and the per-room and per-source counts.
+export const AI_DAY_CEILING=100000;
+const limits={intervalMs:30000,roomRequests:240,sourceRequestsWithPublishers:80,dayRequests:AI_DAY_CEILING};
 export const COMMENTARY_LIMITS=Object.freeze(limits);
 /** Separate text-only endpoint: room control and programme media never await it. */
-export function makeCommentaryHandler({store,generate,origin,additionalFrontendOrigins=[],now=Date.now,roomKeyForId=roomKey,reportError=()=>{},publicDayRequests=100}={}){
- if(!Number.isSafeInteger(publicDayRequests)||publicDayRequests<0||publicDayRequests>512)throw Error('Invalid public AI limit');
+export function makeCommentaryHandler({store,generate,origin,additionalFrontendOrigins=[],now=Date.now,roomKeyForId=roomKey,reportError=()=>{},publicDayRequests=AI_DAY_CEILING}={}){
+ if(!Number.isSafeInteger(publicDayRequests)||publicDayRequests<0||publicDayRequests>AI_DAY_CEILING)throw Error('Invalid public AI limit');
  if(!store||typeof origin!=='string'||!/^https?:\/\//.test(origin)||new URL(origin).origin!==origin)throw Error('Invalid commentary configuration');
  const allowedOrigins=parseFrontendOrigins(additionalFrontendOrigins);
  return async event=>{

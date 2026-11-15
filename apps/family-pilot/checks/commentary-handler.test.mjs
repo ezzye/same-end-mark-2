@@ -8,7 +8,7 @@ const built=await build({entryPoints:['infra/commentary-handler.mjs'],bundle:tru
 const {makeCommentaryHandler}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 const pair=generateKeyPairSync('ed25519'),sourceKey=pair.publicKey.export({type:'spki',format:'der'}).subarray(-32).toString('base64url');
 const token=randomBytes(32).toString('base64url'),viewer=randomBytes(32).toString('base64url'),hash=s=>createHash('sha256').update(s).digest('hex'),origin='https://family.example';
-function fixture({clock=Date.UTC(2026,10,4,12),provider,reportError,additionalFrontendOrigins=[],publicDayRequests=100}={}){
+function fixture({clock=Date.UTC(2026,10,4,12),provider,reportError,additionalFrontendOrigins=[],publicDayRequests=100000}={}){
  let time=clock,calls=0,beforeTransact;const map=new Map(),transactions=[];
  const store={async get(k){return map.has(k)?structuredClone(map.get(k)):null},async transact(ops){if(beforeTransact)await beforeTransact();if(ops.some(o=>map.get(o.key)?.version!==o.expected))return false;transactions.push(structuredClone(ops));for(const o of ops)if(!o.check)map.set(o.key,{version:(o.expected??0)+1,data:structuredClone(o.data)});return true}};
  const create=(slot=0)=>{const roomId=slot+'-'+randomBytes(16).toString('base64url');map.set('ROOM#'+slot,{version:1,data:{roomId,sourceKey,profile:'semk2-room/1',started:true,hostHash:hash(token),viewerHash:hash(viewer),expiresAtMs:time+14400000,members:{h:{role:'host',ready:true}}}});return roomId};
@@ -34,7 +34,7 @@ test('provider failure consumes the reservation; a duplicate can never rebill it
 });
 test('room and shared UTC-day limits cannot be bypassed using another request or room',async()=>{
  const f=fixture(),r=f.create(),e=f.event(r);assert.equal((await f.handler(e)).statusCode,200);assert.equal((await f.handler(f.event(r))).statusCode,429);f.setTime(f.time+31000);f.map.set('AI_ROOM#'+r,{version:3,data:{count:240,lastAt:f.time-31000}});assert.equal((await f.handler(f.event(r))).statusCode,429);
- const other=f.create(1);f.map.set('AI_DAY#2026-11-04',{version:1,data:{count:512}});assert.equal((await f.handler(f.event(other))).statusCode,429);assert.equal(f.calls,1);
+ const other=f.create(1);f.map.set('AI_DAY#2026-11-04',{version:1,data:{count:100000}});assert.equal((await f.handler(f.event(other))).statusCode,429);assert.equal(f.calls,1);
 });
 test('day rollover changes only the global bucket and never resets request identity',async()=>{
  const f=fixture({clock:Date.UTC(2026,10,4,23,59,45)}),r=f.create(),e=f.event(r);assert.equal((await f.handler(e)).statusCode,200);f.setTime(f.time+31000);assert.equal((await f.handler(e)).statusCode,409);assert.equal((await f.handler(f.event(r))).statusCode,200);assert(f.map.has('AI_DAY#2026-11-05'));
@@ -174,3 +174,14 @@ test('simultaneous owner and additional publisher both obtain turns, and departu
  if(winner===0)delete r.data.members.v;else delete r.data.members.h;r.version++;f.setTime(f.time+30000);assert.equal((await f.handler(make[winner]())).statusCode,200);assert.equal(f.calls,4);
 });
 test('isolated pilot slots retain the same host authentication',async()=>{for(const slot of [32,33,34]){const f=fixture(),room=f.create(slot),event=f.event(room);assert.equal((await f.handler({...event,headers:{...event.headers,authorization:'Bearer '+viewer}})).statusCode,403);assert.equal((await f.handler(event)).statusCode,200)}const f=fixture(),room=f.create(35);assert.notEqual((await f.handler(f.event(room))).statusCode,200)});
+
+test('daily AI ceilings are a runaway tripwire: ordinary volumes pass, and the configured bound is enforced',async()=>{
+ const {AI_DAY_CEILING}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
+ assert.equal(AI_DAY_CEILING,100000);
+ assert.throws(()=>makeCommentaryHandler({store:{},origin,publicDayRequests:AI_DAY_CEILING+1}),/Invalid public AI limit/);assert.doesNotThrow(()=>makeCommentaryHandler({store:{},origin,publicDayRequests:AI_DAY_CEILING}));
+ const f=fixture(),r=f.create(0);f.map.get('ROOM#0').data.creationClass='public';
+ f.map.set('AI_DAY#2026-11-04',{version:1,data:{count:5000}});f.map.set('AI_PUBLIC_DAY#2026-11-04',{version:1,data:{count:5000}});
+ assert.equal((await f.handler(f.event(r))).statusCode,200,'thousands of requests in a day are ordinary use');
+ const g=fixture(),s=g.create(0);g.map.get('ROOM#0').data.creationClass='public';g.map.set('AI_PUBLIC_DAY#2026-11-04',{version:1,data:{count:AI_DAY_CEILING}});
+ const refused=await g.handler(g.event(s));assert.equal(refused.statusCode,429);assert.deepEqual(JSON.parse(refused.body),{code:'COMMENTARY_PUBLIC_LIMIT'});assert.equal(g.calls,0);
+});

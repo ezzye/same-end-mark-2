@@ -72,10 +72,10 @@
     },
     "PublicAiDayLimit": {
       "Type": "Number",
-      "Default": 100,
+      "Default": 100000,
       "MinValue": 0,
-      "MaxValue": 512,
-      "Description": "Shared daily AI request ceiling for public rooms."
+      "MaxValue": 100000,
+      "Description": "Shared daily AI request tripwire for public rooms. Set high so that only a runaway loop reaches it; provider spend is bounded by the prepaid account."
     },
     "AudioDeliveryPolicyJson": {
       "Type": "String",
