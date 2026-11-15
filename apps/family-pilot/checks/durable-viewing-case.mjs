@@ -7,6 +7,7 @@ import {observation, passiveCheckpoint, requirePost, playPost, assertNoPlaySince
 export async function runDurableViewingCase(ctx) {
  const {host,viewerContext,invite,base,inputObjects,audioBytes,actualPost,asset,prepareVideo,pause,ready,wait,observePage,screenshot,result}=ctx;
  let viewer=ctx.viewer;
+ const expanded=ctx.expanded===true;
  const step=name=>{result.evidence.durableViewingStage=name};
  const audioCaption='Durable trial audio: generated tone and verified post.';
  const videoCaption='Durable trial video: generated moving picture and tone.';
@@ -25,12 +26,15 @@ export async function runDurableViewingCase(ctx) {
  await prepareVideo(viewer,video.clipId);
  step('await-video-post');
  await requirePost(viewer,video.clipId,'video',videoCaption,60000);
+ let secondVideo,secondVideoPosition,secondTime;
+ if(expanded){
  step('publish-second-video');
- const secondVideo=await actualPost(host,viewer,inputObjects,secondVideoCaption);
+ secondVideo=await actualPost(host,viewer,inputObjects,secondVideoCaption);
  await requirePost(viewer,secondVideo.clipId,'text',secondVideoCaption);
  await prepareVideo(viewer,secondVideo.clipId);
  await requirePost(viewer,secondVideo.clipId,'video',secondVideoCaption,60000);
  assert.notEqual(secondVideo.clipId,video.clipId,'video posts must have distinct identities');
+ }
  step('play-audio');
  await playPost(viewer,audio.clipId,'audio');
  await viewer.waitForTimeout(2500);
@@ -45,11 +49,12 @@ export async function runDurableViewingCase(ctx) {
  const videoPause=await pause(viewer,'video');
  let videoPosition=videoPause.second.media.find(x=>x.id==='clip-player').time;
  assert(Number.isFinite(videoPosition)&&videoPosition>=2,'video pause requires at least two seconds of observed playback');
+ if(expanded){
  step('switch-video-posts');
  await playPost(viewer,secondVideo.clipId,'video');
  await viewer.waitForTimeout(6000);
  const secondVideoPause=await pause(viewer,'video');
- let secondVideoPosition=secondVideoPause.second.media.find(x=>x.id==='clip-player').time;
+ secondVideoPosition=secondVideoPause.second.media.find(x=>x.id==='clip-player').time;
  assert(secondVideoPosition>=videoPosition+2,'second video must have a distinct observed position');
  const firstSwitch=await playPost(viewer,video.clipId,'video');
  assert(firstSwitch.active.time>=videoPosition-.4&&firstSwitch.active.time<=videoPosition+4,'first video retains its position on switch');
@@ -59,6 +64,7 @@ export async function runDurableViewingCase(ctx) {
  const secondSwitchPause=await pause(viewer,'video');secondVideoPosition=secondSwitchPause.second.media.find(x=>x.id==='clip-player').time;
  await playPost(viewer,video.clipId,'video');
  const finalVideoPause=await pause(viewer,'video');videoPosition=finalVideoPause.second.media.find(x=>x.id==='clip-player').time;
+ }
  step('mute-selected-video');
  const sound=viewer.locator('#video-sound');
  assert.equal(await sound.getAttribute('aria-pressed'),'true','selected post must start unmuted for this mute test');
@@ -81,7 +87,7 @@ export async function runDurableViewingCase(ctx) {
  },{room:video.roomId,key:video.sourceKey});
  assert(saved?.positions?.some(p=>p.kind==='video'&&p.post===video.clipId));
  assert(saved.positions.some(p=>p.kind==='audio'&&p.post===audio.clipId));
- assert(saved.positions.some(p=>p.kind==='video'&&p.post===secondVideo.clipId));
+ if(expanded)assert(saved.positions.some(p=>p.kind==='video'&&p.post===secondVideo.clipId));
  assert.equal(saved.draft,'Unsent durable trial draft');assert.equal(saved.muted,true);
  assert.equal(saved.selected?.post,video.clipId);assert(saved.anchor?.post,'visible saved post anchor required');
  step('read-anchor-before-close');
@@ -92,7 +98,9 @@ export async function runDurableViewingCase(ctx) {
   if(!row)return null;
   const top=row.getBoundingClientRect().top,maxScroll=Math.max(0,document.documentElement.scrollHeight-innerHeight);
   const desiredScroll=scrollY+top-offset;
-  return {top,offset,scrollY,maxScroll,desiredScroll,reachable:desiredScroll>=-1&&desiredScroll<=maxScroll+1,viewportHeight:innerHeight,documentHeight:document.documentElement.scrollHeight,rows:[...document.querySelectorAll('li[data-entry-type="clip"]')].map(e=>({id:e.dataset.clipId,top:e.getBoundingClientRect().top,height:e.getBoundingClientRect().height,detailsOpen:!!e.querySelector('details[open]')}))};
+  const timeline=document.querySelector('#room-timeline');
+  const inner=timeline?{scrollTop:timeline.scrollTop,scrollHeight:timeline.scrollHeight,clientHeight:timeline.clientHeight,maxScroll:Math.max(0,timeline.scrollHeight-timeline.clientHeight),overflowY:getComputedStyle(timeline).overflowY}:null;
+  return {top,offset,scrollY,maxScroll,desiredScroll,inner,reachable:desiredScroll>=-1&&desiredScroll<=maxScroll+1,viewportHeight:innerHeight,documentHeight:document.documentElement.scrollHeight,rows:[...document.querySelectorAll('li[data-entry-type="clip"]')].map(e=>({id:e.dataset.clipId,top:e.getBoundingClientRect().top,height:e.getBoundingClientRect().height,detailsOpen:!!e.querySelector('details[open]')}))};
  },{id,offset});
  const geometryBefore=await anchorGeometry(viewer,saved.anchor.post,saved.anchor.offset);
  result.evidence.anchorGeometry={before:geometryBefore};
@@ -109,7 +117,7 @@ export async function runDurableViewingCase(ctx) {
  step('join-and-restore');
  await passiveCheckpoint(viewer,'restore durable viewing state',async()=>{
   await viewer.click('#join');await ready(viewer);
-  await wait(viewer,ids=>ids.every(id=>[...document.querySelectorAll('li[data-entry-type="clip"]')].some(e=>e.dataset.clipId===id)),[audio.clipId,video.clipId,secondVideo.clipId],60000);
+  await wait(viewer,ids=>ids.every(id=>[...document.querySelectorAll('li[data-entry-type="clip"]')].some(e=>e.dataset.clipId===id)),[audio.clipId,video.clipId,...(expanded?[secondVideo.clipId]:[])],60000);
   await wait(viewer,()=>document.querySelector('#chat-text')?.value==='Unsent durable trial draft',undefined,20000);
  },1200);
  step('verify-restored-state');
@@ -121,7 +129,8 @@ export async function runDurableViewingCase(ctx) {
  const anchorAfter=await viewer.evaluate(id=>[...document.querySelectorAll('li[data-entry-type="clip"]')].find(e=>e.dataset.clipId===id)?.getBoundingClientRect().top,saved.anchor.post);
  const geometryAfter=await anchorGeometry(viewer,saved.anchor.post,saved.anchor.offset);
  result.evidence.anchorGeometry.after=geometryAfter;
- assert(Number.isFinite(anchorAfter)&&Math.abs(anchorAfter-saved.anchor.offset)<=32,`saved reading anchor must return within 32 CSS px: expected ${saved.anchor.offset}, observed ${anchorAfter}, desired scroll ${geometryAfter?.desiredScroll}, max scroll ${geometryAfter?.maxScroll}, reachable ${geometryAfter?.reachable}`);
+ const anchorPass=Number.isFinite(anchorAfter)&&Math.abs(anchorAfter-saved.anchor.offset)<=32;
+ if(!expanded)assert(anchorPass,'saved reading anchor must return within 32 CSS px');
  assert.notEqual(current.focus,'chat-text');assert.equal(restored.observer.calls.length,0);
  step('resume-video');
  const videoResume=await playPost(viewer,video.clipId,'video');
@@ -129,16 +138,25 @@ export async function runDurableViewingCase(ctx) {
  assert(decodedAudioEvidence(videoResume.before,videoResume.after,'clip-player').qualified,'video audio decode required');
  step('screenshot-restored-video');
  await passiveCheckpoint(viewer,'restored video screenshot',()=>screenshot(viewer,'video',video.clipId),200);
+ if(expanded){
  step('resume-second-video');
  const secondResume=await playPost(viewer,secondVideo.clipId,'video');
- const secondTime=secondResume.active.time;
+ secondTime=secondResume.active.time;
  assert(secondTime>=secondVideoPosition-.4&&secondTime<=secondVideoPosition+4,'second video resumes its own saved position');
+ }
  step('resume-audio');
  const audioResume=await playPost(viewer,audio.clipId,'audio');
  const at=audioResume.active.time;assert(at>=audioPosition-.4&&at<=audioPosition+4,'audio resumes matching saved position');
  assert(decodedAudioEvidence(audioResume.before,audioResume.after,'clip-audio-player').qualified,'audio decode required');
  step('screenshot-restored-audio');
  await passiveCheckpoint(viewer,'restored audio screenshot',()=>screenshot(viewer,'audio',audio.clipId),200);
+ if(expanded){
+ step('playback-positions-complete');
+ result.checks.durableExplicitPlayPositions=true;
+ result.evidence.durableExplicitPlayPositions={videoPosition,secondVideoPosition,audioPosition,videoResumed:vt,secondVideoResumed:secondTime,audioResumed:at,noPlayBeforeAction:restored.observer.calls.length};
+ step('verify-captured-anchor');
+ assert(anchorPass,`saved reading anchor must return within 32 CSS px: expected ${saved.anchor.offset}, observed ${anchorAfter}, desired scroll ${geometryAfter?.desiredScroll}, max scroll ${geometryAfter?.maxScroll}, reachable ${geometryAfter?.reachable}`);
+ }
  step('complete');
  result.checks.durableViewingCloseReopen=true;
  result.evidence.durableViewing={videoPosition,secondVideoPosition,audioPosition,videoResumed:vt,secondVideoResumed:secondTime,audioResumed:at,anchorBefore,anchorSaved:saved.anchor.offset,anchorAfter,selected:saved.selected.post,noPlayBeforeAction:restored.observer.calls.length};
