@@ -68,3 +68,21 @@ test('turning off during a read discards its late result and shuts down the work
 test('both host capture entry points reach the accepted stream and teardown clears it',async()=>{
  const app=await readFile(new URL('../src/app.ts',import.meta.url),'utf8');assert.match(app,/const selected=homepageCapture;homepageCapture=undefined;[\s\S]*?return checkHostCapture\(selected\?\?await chooseTimedMomentsCapture\(/);assert.match(app,/choose:selectMomentsCapture/);assert.match(app,/captureAccepted:stream=>\{screenReadingTrack=stream\.getVideoTracks\(\)\[0\]/);assert.match(app,/if\(!source\)\{screenReadingTrack=undefined;screenReading\.enable\(false\)/);assert.doesNotMatch(app,/getDisplayMedia\(displayCaptureOptions\(15\)\);screenReadingTrack=/);assert.match(app,/input\.value=appendScreenReadingDraft\(input\.value,reading\)/);
 });
+
+const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject}};
+test('rapid off and on coalesces initialization and adopts the pending worker once',async()=>{
+ const setup=deferred();let loads=0,closed=0,reads=0;const c=createScreenReading({changed:()=>{},grab:async()=>new Blob(),load:()=>{loads++;return setup.promise},setTimer:()=>1,clearTimer:()=>{}});
+ c.enable(true);c.enable(false);c.enable(true);assert.equal(loads,1);setup.resolve({loadMs:5,recognise:async()=>{reads++;return {text:'HAL 1 - 0 MAR',confidence:80}},close:async()=>{closed++}});await tick();assert.equal(c.state().phase,'watching');assert.equal(reads,1);assert.equal(closed,0);c.enable(false);await tick();assert.equal(closed,1);
+});
+test('late disabled load closes once; re-enabling waits for termination before a new load',async()=>{
+ const setup=deferred(),closing=deferred();let loads=0,closed=0;const c=createScreenReading({changed:()=>{},grab:async()=>undefined,load:()=>{loads++;return loads===1?setup.promise:Promise.resolve({loadMs:1,recognise:async()=>({text:'',confidence:0}),close:async()=>{}})},setTimer:()=>1,clearTimer:()=>{}});
+ c.enable(true);c.enable(false);setup.resolve({loadMs:5,recognise:async()=>({text:'',confidence:0}),close:()=>{closed++;return closing.promise}});await tick();assert.equal(closed,1);c.enable(true);await tick();assert.equal(loads,1);closing.resolve();await tick();assert.equal(loads,2);assert.equal(c.state().phase,'watching');assert.equal(closed,1);c.enable(false);
+});
+test('re-enable while a recognition is pending waits for close and ignores late errors',async()=>{
+ const result=deferred(),closing=deferred();let loads=0,closed=0,reads=0;const c=createScreenReading({changed:()=>{},grab:async()=>new Blob(),load:async()=>{loads++;return loads===1?{loadMs:1,recognise:()=>result.promise,close:()=>{closed++;return closing.promise}}:{loadMs:1,recognise:async()=>{reads++;return {text:'HAL 1 - 0 MAR',confidence:80}},close:async()=>{}}},setTimer:()=>1,clearTimer:()=>{}});
+ c.enable(true);await tick();c.enable(false);c.enable(true);await tick();assert.equal(loads,1);assert.equal(closed,1);closing.resolve();await tick();assert.equal(loads,2);assert.equal(reads,1);result.reject(Error('late'));await tick();assert.equal(c.state().phase,'watching');assert.equal(c.state().metrics.reads,1);c.enable(false);
+});
+test('failed initialization can be retried but failed termination never permits an overlapping worker',async()=>{
+ const setup=deferred();let loads=0;const c=createScreenReading({changed:()=>{},grab:async()=>undefined,load:()=>{loads++;return loads===1?setup.promise:Promise.resolve({loadMs:1,recognise:async()=>({text:'',confidence:0}),close:()=>Promise.reject(Error('close'))})},setTimer:()=>1,clearTimer:()=>{}});
+ c.enable(true);c.enable(false);c.enable(true);setup.reject(Error('load'));await tick();assert.equal(loads,1);assert.equal(c.state().phase,'failed');c.enable(false);c.enable(true);await tick();assert.equal(loads,2);assert.equal(c.state().phase,'watching');c.enable(false);c.enable(true);await tick();assert.equal(c.state().phase,'failed');assert.equal(loads,2);
+});

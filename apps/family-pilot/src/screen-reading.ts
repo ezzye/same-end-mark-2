@@ -39,9 +39,35 @@ export function createScreenReading(deps:{grab:()=>Promise<Blob|undefined>;load:
  setTimer?:(run:()=>void,ms:number)=>unknown;clearTimer?:(timer:unknown)=>void}) {
  const now=deps.now??(()=>performance.now()),interval=deps.intervalMs??10000,setTimer=deps.setTimer??((run,ms)=>setTimeout(run,ms)),clearTimer=deps.clearTimer??(timer=>clearTimeout(timer as ReturnType<typeof setTimeout>));
  let generation=0,engine:ScreenReadingEngine|undefined,timer:unknown,candidate:ScreenReading['score'];
+ let pending:Promise<void>|undefined,closing:Promise<void>|undefined,closeFailed=false;
  const fresh=():ScreenReadingState=>({enabled:false,phase:'off',metrics:{grabs:0,reads:0,withScore:0,totalReadMs:0,totalGrabMs:0}});
  let state=fresh();
- const stopEngine=()=>{const old=engine;engine=undefined;if(old)void old.close().catch(()=>{})};
+ // Do not start a replacement until termination settles. A failed close leaves
+ // resource ownership uncertain, so no replacement is started on this page.
+ const beginClose=(old:ScreenReadingEngine)=>{
+  try{closing=Promise.resolve(old.close()).catch(()=>{closeFailed=true})}
+  catch{closeFailed=true;closing=Promise.resolve()}
+  return closing;
+ };
+ const stopEngine=()=>{const old=engine;engine=undefined;if(old)void beginClose(old)};
+ function ensure(){
+  if(!state.enabled||engine||pending)return;
+  const operation=(async()=>{
+   if(closing)await closing;
+   if(!state.enabled)return;
+   if(closeFailed)throw Error('Previous recogniser did not close');
+   const loaded=await deps.load();
+   if(!state.enabled){
+    await beginClose(loaded);return;
+   }
+   engine=loaded;state.phase='watching';state.metrics.loadMs=loaded.loadMs;deps.changed();void read(generation);
+  })();
+  pending=operation;
+  void operation.catch(()=>{if(state.enabled){state.phase='failed';deps.changed()}}).finally(()=>{
+   if(pending===operation)pending=undefined;
+   if(state.enabled&&!engine&&state.phase!=='failed')ensure();
+  });
+ }
  async function read(run:number){
   timer=undefined;if(run!==generation||!engine)return;
   if(state.reading){state.reading=undefined;deps.changed()}
@@ -62,7 +88,7 @@ export function createScreenReading(deps:{grab:()=>Promise<Blob|undefined>;load:
     }else{candidate=undefined;state.reading=undefined}
    }
    else {candidate=undefined;state.reading=undefined}
-  }catch{candidate=undefined;state.reading=undefined;/* Discard stale readings after a failed frame. */}
+  }catch{if(run!==generation)return;candidate=undefined;state.reading=undefined;/* Discard stale readings after a failed frame. */}
   if(run!==generation)return;
   deps.changed();timer=setTimer(()=>{void read(run)},interval);
  }
@@ -71,13 +97,10 @@ export function createScreenReading(deps:{grab:()=>Promise<Blob|undefined>;load:
   /** Nothing is fetched or started until this is called with true. */
   enable(on:boolean){
    if(on===state.enabled)return;
-   const run=++generation;if(timer!==undefined){clearTimer(timer);timer=undefined}candidate=undefined;
+   ++generation;if(timer!==undefined){clearTimer(timer);timer=undefined}candidate=undefined;
    if(!on){stopEngine();state=fresh();deps.changed();return}
    state={...fresh(),enabled:true,phase:'loading'};deps.changed();
-   void deps.load().then(loaded=>{
-    if(run!==generation){void loaded.close().catch(()=>{});return}
-    engine=loaded;state.phase='watching';state.metrics.loadMs=loaded.loadMs;deps.changed();void read(run);
-   },()=>{if(run!==generation)return;state.phase='failed';deps.changed()});
+   ensure();
   }
  };
 }
