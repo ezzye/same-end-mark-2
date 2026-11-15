@@ -43,3 +43,9 @@ We repeated the receiver checks after publishing `app-808b9431d414c5be.js`. The 
 On the final release Chrome 157 on Android 16 recorded zero play calls and zero decoded video frames or audio bytes before the explicit Play action. After Get video and Play video, the clock advanced from 0.21 to 2.73 seconds, rendered frames rose from 9 to 72 and decoded audio increased from 5,809 to 28,306 bytes. After the separate Play audio action, the audio clock advanced from 0.47 to 2.98 seconds. The exact playing audio file decoded to a non-silent signal (RMS 0.094).
 
 Safari evidence consists of visible player states, clocks and captured frames. Only the Android run instrumented every play call before user selection. Simulator and emulator results do not establish physical speaker output, older iOS 18 compatibility, cellular handover or protected-programme capture.
+
+### Android pause after previewing a share
+
+The first Android matrix run established playback but left the audio playing during an attempted pause after Share. A focused real-touch test then found the visible Pause button, recorded the click and saw the player stay paused at 2.571 seconds for 1.6 seconds. Another trial starting with only audio did not establish an open media-share dialog.
+
+The matched retest followed Get video, Play video, Play audio and Prepare selected media. The browser showed that the harness's positional selector for the last button actually matched Play muted preview. A verified tap on the labelled Close button dismissed the dialog. The next touch hit Pause this audio. The player remained paused at 3.901 seconds immediately afterward and 1.4 seconds later. The earlier unpaused observation remains recorded. No social post was sent.
