@@ -24,19 +24,29 @@ export function createRoomTimeline() {
   let next = 0, transcriptSequence = 0, lastTranscriptId: string | undefined;
   const textKeys = new Map<FeedEntry,string>();
   const entries = new Map<string,TimelineItem>();
+  // Transcript members have observations independent of their passage row.
+  const discoveries=new Map<string,number>();
+  let discoverySequence=0;
+  const subjectKey=(kind:string,id:string)=>`${kind}:${id}`;
+  const remember=(key:string)=>{discoveries.set(key,++discoverySequence)};
   // At most the same 200 IDs as the authoritative transcript store. Group keys
   // remain stable even when an older member is evicted or corrected.
   const transcriptKeys=new Map<string,string>();
   function removeTranscript(id:string){
     const key=transcriptKeys.get(id);if(!key)return;
-    transcriptKeys.delete(id);const item=entries.get(key);
+    transcriptKeys.delete(id);discoveries.delete(subjectKey('transcript',id));const item=entries.get(key);
     if(item?.type==='transcript'){
       item.value.members=item.value.members.filter(member=>member.id!==id);
       if(!item.value.members.length)entries.delete(key);
     }
   }
   return {
-    addMatch(value:MatchUpdate) {const key=`match:${value.id}`;if(entries.has(key))return false;const old=[...entries.values()].filter(e=>e.type==='match');if(old.length>=60)entries.delete(old[0].key);entries.set(key,{key,type:'match',value});return true;},
+    addMatch(value:MatchUpdate) {
+      const key=`match:${value.id}`;if(entries.has(key))return false;
+      const old=[...entries.values()].filter(e=>e.type==='match');
+      if(old.length>=60){entries.delete(old[0].key);discoveries.delete(old[0].key)}
+      remember(key);entries.set(key,{key,type:'match',value});return true;
+    },
     addText(value:FeedEntry) {
       if (textKeys.has(value)) return false;
       // An authenticated arrival supersedes a display-only restored observation.
@@ -64,8 +74,8 @@ export function createRoomTimeline() {
       const key = `clip:${value.clipId}`;
       if (entries.has(key)) return false;
       const clips=[...entries.values()].filter(item=>item.type==='clip');
-      if (clips.length>=CLIP_ROOM_CARD_LIMIT) entries.delete(clips[0].key);
-      entries.set(key,{key,type:'clip',value});
+      if (clips.length>=CLIP_ROOM_CARD_LIMIT) {entries.delete(clips[0].key);discoveries.delete(clips[0].key)}
+      remember(key);entries.set(key,{key,type:'clip',value});
       return true;
     },
     addAudio(value:ClipAudioAssetCard) {
@@ -113,9 +123,12 @@ export function createRoomTimeline() {
         if(!previouslyVisible&&completeTextEnd(candidate.value.members.map(x=>x.text).join(' '))>0){entries.delete(key);entries.set(key,candidate)}
       }
       else entries.set(key,{key,type:'transcript',value:{members:[value],...(incomplete&&!editorialLead&&!newEditorialLead&&prior?.type==='transcript'&&prior.value.members[0].roomId===value.roomId&&prior.value.members[0].sourceKey===value.sourceKey?{uncertainStart:true}:{})}});
-      lastTranscriptId=value.id;transcriptKeys.set(value.id,key);return true;
+      lastTranscriptId=value.id;transcriptKeys.set(value.id,key);remember(subjectKey('transcript',value.id));return true;
     },
-    addCommentary(value:CommentaryEntry) {const key=`commentary:${value.id}`;if(entries.has(key))return false;entries.set(key,{key,type:'commentary',value});return true;},
+    addCommentary(value:CommentaryEntry) {
+      const key=`commentary:${value.id}`;if(entries.has(key))return false;
+      remember(key);entries.set(key,{key,type:'commentary',value});return true;
+    },
     reconcile(text:readonly FeedEntry[], clips:readonly ClipCard[], transcripts:readonly TranscriptEntry[] = [], commentary:readonly CommentaryEntry[] = [], match:readonly MatchUpdate[] = [], replays:readonly ClipReplay[] = [], images:readonly ClipStillCard[] = [], audio:readonly ClipAudioAssetCard[] = []) {
       const liveText = new Set(text), liveClips = new Map(clips.map(card=>[card.clipId,card])), liveTranscripts=new Map(transcripts.map(entry=>[entry.id,entry]));
       const liveMatch=new Map(match.map(entry=>[entry.id,entry]));
@@ -133,13 +146,13 @@ export function createRoomTimeline() {
         }else if(item.type==='replay'){
           const entry=liveReplays.get(item.value.id),parent=entry&&liveClips.get(entry.clipId);
           if(!entry||!parent||parent.manifest.sha256!==entry.manifestSha256)entries.delete(key);else item.value=entry;
-        }else if(item.type==='match'){const entry=liveMatch.get(item.value.id);if(!entry)entries.delete(key);else item.value=entry;} else if (item.type==='text' && !liveText.has(item.value)) {
+        }else if(item.type==='match'){const entry=liveMatch.get(item.value.id);if(!entry){entries.delete(key);discoveries.delete(key)}else item.value=entry;} else if (item.type==='text' && !liveText.has(item.value)) {
           entries.delete(key);textKeys.delete(item.value);
-        } else if(item.type==='commentary'){const entry=liveCommentary.get(item.value.id);if(!entry)entries.delete(key);else item.value=entry;
+        } else if(item.type==='commentary'){const entry=liveCommentary.get(item.value.id);if(!entry){entries.delete(key);discoveries.delete(key)}else item.value=entry;
         } else if(item.type==='transcript'){for(const member of [...item.value.members]){const entry=liveTranscripts.get(member.id);if(!entry)removeTranscript(member.id);else {const index=item.value.members.findIndex(x=>x.id===member.id);if(index>=0)item.value.members[index]=entry}}
         } else if (item.type==='clip') {
           const card = liveClips.get(item.value.clipId);
-          if (!card) entries.delete(key);
+          if (!card) {entries.delete(key);discoveries.delete(key)}
           else item.value = card;
         }
       }
@@ -160,6 +173,7 @@ export function createRoomTimeline() {
       entries.clear();for(const item of rebuilt)entries.set(item.key,item);
       return rebuilt;
     },
-    clear() { entries.clear();textKeys.clear();transcriptKeys.clear();transcriptSequence=0;lastTranscriptId=undefined;next=0; },
+    discoveryOrder(kind:'transcript'|'clip'|'commentary'|'match',id:string) {return discoveries.get(subjectKey(kind,id));},
+    clear() { entries.clear();textKeys.clear();transcriptKeys.clear();discoveries.clear();discoverySequence=0;transcriptSequence=0;lastTranscriptId=undefined;next=0; },
   };
 }

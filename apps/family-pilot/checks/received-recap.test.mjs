@@ -27,3 +27,48 @@ test('a complete later correction remains attributed even across different trans
   assert.ok(recap.items.some(item=>item.correction&&item.sourceId==='b'&&item.sourceKey==='source'));
   assert.ok(!recap.items.some(item=>item.sourceId==='a'));
 });
+
+test('grouped excerpts keep their individual local discovery order through correction and split',async()=>{
+  const bundle=await build({entryPoints:['src/room-timeline.ts'],bundle:true,platform:'node',format:'esm',write:false});
+  const {createRoomTimeline}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
+  const timeline=createRoomTimeline();
+  const first={...t('first','The attack is moving forward. Some trailing words'),startMs:100,endMs:200};
+  const later={...t('later','The goalkeeper makes a save.'),startMs:200,endMs:300};
+  const note={type:'match-update',roomId:'room',sourceKey:'other',id:'note',revision:0,sequence:1,signature:'signed',issuedAtMs:1,kind:'editorial',editorial:{title:'Match note',text:'A report from the other sharer.',removed:false}};
+  timeline.addTranscript(first);timeline.addMatch(note);timeline.addTranscript(later);
+  const context={discoveryOrder:(kind,id)=>timeline.discoveryOrder?.(kind,id)};
+  let rows=timeline.reconcile([],[],[first,later],[],[note]);
+  assert.equal(rows[0].value.members.length,2);
+  assert.deepEqual(buildReceivedRecap(rows,context).candidates.map(x=>x.sourceId),['note','later']);
+  const corrected={...first,text:'The attack is moving forward.',revision:1};
+  rows=timeline.reconcile([],[],[corrected,later],[],[note]);
+  assert.deepEqual(buildReceivedRecap(rows,context).candidates.map(x=>x.sourceId),['first','note','later']);
+  const split={...later,startMs:20000,endMs:20100,revision:1};
+  rows=timeline.reconcile([],[],[corrected,split],[],[note]);
+  assert.equal(rows.filter(x=>x.type==='transcript').length,2);
+  assert.deepEqual(buildReceivedRecap(rows,context).candidates.map(x=>x.sourceId),['first','note','later']);
+});
+
+test('local observations cover clips, commentary and reports and are pruned with their subjects',async()=>{
+  const bundle=await build({entryPoints:['src/room-timeline.ts'],bundle:true,platform:'node',format:'esm',write:false});
+  const {createRoomTimeline}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
+  const timeline=createRoomTimeline();
+  const card={roomId:'room',sourceKey:'source',clipId:'clip',manifest:{sha256:'hash'},durationMs:1000,issuedAtMs:999};
+  const description={roomId:'room',sourceKey:'source',clipId:'clip',manifestSha256:'hash',durationMs:1000,signature:'signed',type:'ai-clip-caption',evidence:[{}],text:'A complete clip description.'};
+  const proof=t('proof','There is enough spoken material.');
+  const ai={roomId:'room',sourceKey:'source',id:'ai',text:'An AI description of play.',withdrawn:false,evidence:[{transcript:proof,quote:proof.text}]};
+  const note={roomId:'room',sourceKey:'other',id:'note',revision:0,sequence:1,signature:'signed',issuedAtMs:1,kind:'editorial',editorial:{title:'Note',text:'A report from the other sharer.',removed:false}};
+  timeline.addClip(card);timeline.addCommentary(ai);timeline.addMatch(note);
+  const context={description:()=>description,commentaryState:()=> 'current',discoveryOrder:(kind,id)=>timeline.discoveryOrder(kind,id)};
+  const rows=timeline.reconcile([],[card],[],[ai],[note]);
+  assert.deepEqual(buildReceivedRecap(rows,context).candidates.map(x=>x.sourceId),['clip','ai','note']);
+  const original=timeline.discoveryOrder('commentary','ai');
+  assert.equal(timeline.addCommentary({...ai,text:'A revised description of play.'}),false);
+  timeline.reconcile([],[card],[],[{...ai,text:'A revised description of play.'}],[note]);
+  assert.equal(timeline.discoveryOrder('commentary','ai'),original);
+  timeline.reconcile([],[],[],[],[]);
+  for(const [kind,id] of [['clip','clip'],['commentary','ai'],['match','note']])assert.equal(timeline.discoveryOrder(kind,id),undefined);
+  timeline.addMatch(note);
+  assert.ok(timeline.discoveryOrder('match','note')>original);
+  timeline.clear();assert.equal(timeline.discoveryOrder('match','note'),undefined);
+});

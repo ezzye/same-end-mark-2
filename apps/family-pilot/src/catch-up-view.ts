@@ -18,7 +18,7 @@ function clock(ms:number){
   return Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
 }
 
-function detail(entry:RecapExcerpt,source:string){
+function detail(entry:RecapExcerpt,source:string,recordingNumber?:number){
   const provenance=entry.kind==='ai'?(entry.edited?'AI commentary, edited by the sharer':'AI commentary'):
     entry.correction?'Transcript correction, check the original words':
     entry.kind==='transcript'||entry.kind==='clip-transcript'?'Automatic transcript':
@@ -27,7 +27,7 @@ function detail(entry:RecapExcerpt,source:string){
   if(entry.revised)parts.push('Updated');
   if(entry.position){
     const p=entry.position;
-    parts.push(`${p.precision==='estimated'?'Approx. recording':'Recording'} ${clock(p.startMs)}–${clock(p.endMs)}`);
+    parts.push(`Recording ${recordingNumber} · ${p.precision==='estimated'?'approx. ':''}${clock(p.startMs)}–${clock(p.endMs)}`);
   }else if(entry.sourceStartMs!==undefined&&entry.sourceEndMs!==undefined){
     parts.push(`Speech sample ${clock(entry.sourceStartMs)}–${clock(entry.sourceEndMs)}`);
   }
@@ -51,7 +51,11 @@ export function createCatchUpView({opener,dialog,read,target,sourceLabel}:Option
   }
   const rows=new Map<string,{item:RecapExcerpt;node:HTMLLIElement;meta:HTMLElement;body:HTMLElement}>();
 
+  // The number identifies a capture within the open recap, including restarts by one sharer.
+  const recordings=new Map<string,number>();
+  let nextRecording=1;
   const clearRows=()=>{
+    recordings.clear();nextRecording=1;
     rows.clear();list.replaceChildren();status.textContent='';refresh.hidden=true;
   }
   const render=(reselect:boolean)=>{
@@ -66,6 +70,7 @@ export function createCatchUpView({opener,dialog,read,target,sourceLabel}:Option
       lostFocus||=row.node.contains(dialog.ownerDocument.activeElement);
       row.node.remove();rows.delete(id);removed=true;
     }
+    const shownRecordings=new Set<string>();
     for(const item of wanted){
       const id=identity(item);
       let row=rows.get(id);
@@ -80,11 +85,19 @@ export function createCatchUpView({opener,dialog,read,target,sourceLabel}:Option
         };
         node.append(meta,body,jump);list.append(node);row={item,node,meta,body};rows.set(id,row);
       }else if(row.item.text!==item.text)changed=true;
-      const label=detail(item,sourceLabel(item));
+      let recordingNumber:number|undefined;
+      if(item.position){
+        const recording=JSON.stringify([item.sourceKey,item.position.recordingId]);
+        shownRecordings.add(recording);
+        recordingNumber=recordings.get(recording);
+        if(recordingNumber===undefined){recordingNumber=nextRecording++;recordings.set(recording,recordingNumber)}
+      }
+      const label=detail(item,sourceLabel(item),recordingNumber);
       if(row.meta.textContent!==label)row.meta.textContent=label;
       if(row.body.textContent!==item.text)row.body.textContent=item.text;
       row.item=item;
     }
+    for(const recording of recordings.keys())if(!shownRecordings.has(recording))recordings.delete(recording);
     if(reselect){
       // Row reuse preserves the identity of the original post buttons.
       for(const item of wanted)list.append(rows.get(identity(item))!.node);
@@ -94,7 +107,9 @@ export function createCatchUpView({opener,dialog,read,target,sourceLabel}:Option
     const note=!wanted.length?(recap.items.length?'New updates are available.':'No complete match updates have reached this feed yet.'):
       reselect?'':removed?'An update was removed from this selection.':changed?'An update has been corrected.':undefined;
     if(note!==undefined&&status.textContent!==note)status.textContent=note;
-    if(coverage.textContent!==recap.limitation)coverage.textContent=recap.limitation;
+    const clocks=wanted.some(item=>item.position||item.sourceStartMs!==undefined);
+    const description=clocks?recap.limitation+' Each recording has its own clock.':recap.limitation;
+    if(coverage.textContent!==description)coverage.textContent=description;
   }
   opener.onclick=()=>{clearRows();dialog.showModal();render(true)};
   close.onclick=()=>dialog.close();
