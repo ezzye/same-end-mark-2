@@ -828,3 +828,55 @@ test('a draft storage limit leaves the typed reply visible and reports failure',
  const row=rowOf(f.container,'clip','full'),input=find(row,n=>n.tag==='textarea');action(row,'reply').onclick();input.value='Keep my words';input.oninput();
  assert.equal(input.value,'Keep my words');const status=find(row,n=>n.dataset.replyStatus!==undefined);assert.match(status.textContent,/not saved|only.*(?:page|tab)|storage|limit/i);
 });
+
+test('late decoded poster leaves existing same-card actions before the image and preserves their state', () => {
+  globalThis.document = { activeElement: null, createElement: tag => new Node(tag) };
+  const card = {
+    ...clip('stable-poster'), roomId: 'room', sourceKey: 'source',
+    manifest: { sha256: 'hash' }, issuedAtMs: 1000, expiresAtMs: Date.now() + 60000,
+  };
+  const state = { card, available: 1, local: true, busy: false };
+  const sound = { parent: card, available: 1, local: true, selected: false };
+  const container = new Node('ol');
+  const calls = [];
+  const view = createTimelineView(
+    container, new Node(), new Node('button'), () => state,
+    (id, kind) => calls.push([id, kind]),
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    { audioState: () => sound, playAudio: id => calls.push([id, 'audio']) },
+  );
+  view.setSocialFeed(true);
+  const items = [{ key: 'clip:stable-poster', type: 'clip', value: card }];
+  view.render(items);
+
+  const row = container.children[0];
+  const media = view.mediaTarget({ clipId: card.clipId });
+  const image = find(media, node => node.tag === 'img');
+  const figure = find(media, node => node.tag === 'figure');
+  const play = action(row, 'play');
+  const audio = action(row, 'listen');
+  const body = media.parentElement;
+  const player = new Node('audio');
+  media.append(player);
+  audio.focus();
+  const beforeChildren = [...body.children];
+  assert(figure.hidden);
+
+  state.poster = { url: 'blob:verified', width: 640, height: 360 };
+  image.complete = true;
+  image.naturalWidth = 640;
+  view.render(items);
+
+  assert.equal(action(row, 'play'), play);
+  assert.equal(action(row, 'listen'), audio);
+  assert.equal(document.activeElement, audio);
+  assert.equal(player.parentElement, media);
+  assert.equal(view.mediaTarget({ clipId: card.clipId }), media);
+  assert.equal(image.getAttribute('src'), 'blob:verified');
+  assert.equal(figure.hidden, false);
+  assert.deepEqual(body.children, beforeChildren);
+  assert(body.children.indexOf(play) < body.children.indexOf(media));
+  assert(body.children.indexOf(audio) < body.children.indexOf(media));
+  audio.click();
+  assert.deepEqual(calls, [[card.clipId, 'audio']]);
+});

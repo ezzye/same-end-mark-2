@@ -245,3 +245,5 @@ See the [four-minute two-sharer room and saved-post timing checks](sustained-roo
 [Preparing another video while watching](queued-video-20261115.md) records the simultaneous-viewer, reopen and playback-continuity checks for SF-02, SF-03 and SF-07.
 
 [Source-grounded transcript corrections](transcript-corrections-20261115.md) records real provider outputs, an independent editorial review and a signed peer presentation check. The corrected account and its original source wording remain distinguishable.
+
+[Mobile post playback and late preview placement](mobile-post-preview-20261115.md) records the public iPhone and Android receiver checks, the moving Play button and the focused SF-02 comparison.
