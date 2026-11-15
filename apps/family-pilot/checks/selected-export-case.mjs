@@ -135,6 +135,9 @@ export async function runSelectedExportCase({host, viewer, invite, inputObjects,
   result.checks.verifiedSelectedDownloadAndCaption = true;
 
   await passiveCheckpoint(viewer, 'native file handoff and cancellation', async () => {
+    // Start a fresh selection after switching the fixture from fallback to native sharing.
+    await button('Close').click();
+    await initialRow.locator('[data-action="share-clip"]').click();
     await viewer.evaluate(() => Object.defineProperty(navigator, 'canShare', {
       configurable: true, value: data => data.files?.length === 1
     }));
