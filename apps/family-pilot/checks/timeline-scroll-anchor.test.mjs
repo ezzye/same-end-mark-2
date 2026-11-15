@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {build} from 'esbuild';
-const b=await build({entryPoints:['src/timeline-scroll-anchor.ts'],bundle:true,format:'esm',platform:'node',write:false});const {captureTimelineScroll,restoreTimelineScroll,scrollTimelineLatest,captureExplicitLayoutAnchor}=await import('data:text/javascript;base64,'+Buffer.from(b.outputFiles[0].text).toString('base64'));
+const b=await build({entryPoints:['src/timeline-scroll-anchor.ts'],bundle:true,format:'esm',platform:'node',write:false});const {captureTimelineScroll,restoreTimelineScroll,scrollTimelineLatest,captureExplicitLayoutAnchor,captureSharedReplyAnchor}=await import('data:text/javascript;base64,'+Buffer.from(b.outputFiles[0].text).toString('base64'));
 function fixture({surface='document',following=false,focus=false,atBottom=false,smooth=false}={}){
  let y=100,growth=0,scrollCalls=0;const scrollRequests=[];const panel={classList:{contains:()=>following}},viewport={innerHeight:600,get scrollY(){return y},scrollBy(options,delta){scrollCalls++;scrollRequests.push(options);if(!smooth||options?.behavior==='instant')y+=typeof options==='object'?options.top:delta},getComputedStyle:()=>({overflowY:surface==='document'?'visible':'auto',scrollBehavior:smooth?'smooth':'auto'})};
  const doc={defaultView:viewport,body:{},documentElement:{},activeElement:null};
@@ -199,4 +199,12 @@ test('wheel reader intent preserves the nearby visible row when focused floating
  assert.equal(snapshot.anchor,f.marker,'a stale focused floating control must not replace the visible reader after wheel intent');
  f.growth=414;restoreTimelineScroll(snapshot,true,true);
  assert.equal(f.marker.getBoundingClientRect().top,before,'new replay above the reader must preserve its position');
+});
+
+test('selected reply replacement keeps its exact position on either scroll surface and yields to movement',()=>{
+ for(const surface of ['document','element']){
+  const f=fixture({surface}),before=f.marker.getBoundingClientRect().top,restore=captureSharedReplyAnchor(f.container,f.marker);assert.ok(restore);
+  f.growth=120;const replacement={isConnected:true,getBoundingClientRect:()=>f.marker.getBoundingClientRect()};restore(replacement);assert.equal(replacement.getBoundingClientRect().top,before);
+  const next=captureSharedReplyAnchor(f.container,replacement);f.growth+=50;if(surface==='document')f.y+=20;else f.container.scrollTop+=20;const prior=surface==='document'?f.y:f.container.scrollTop;next(replacement);assert.equal(surface==='document'?f.y:f.container.scrollTop,prior);
+ }
 });

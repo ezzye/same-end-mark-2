@@ -20,7 +20,7 @@ import {stillId,type ClipStillCard} from './clip-still-contract';
 import type {ClipAudioAssetCard} from './clip-audio-asset-contract';
 import {clipPresentation,clipMomentTitle,clipMomentReference,clipContextNote,clipSourceNote,displayClipCaption,sharedClipTime} from './clip-presentation';
 import {directorEntryEligible,directorWordCount,directorStillCurrent,type DirectorCandidate} from './stream-director-policy';
-import {captureTimelineScroll,restoreTimelineScroll,scrollTimelineLatest,captureExplicitLayoutAnchor} from './timeline-scroll-anchor';
+import {captureTimelineScroll,restoreTimelineScroll,scrollTimelineLatest,captureExplicitLayoutAnchor,captureSharedReplyAnchor} from './timeline-scroll-anchor';
 
 
 export function timelineParent(item:TimelineItem):ParentRef|undefined {
@@ -598,6 +598,9 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     }
     const displayItems=newestFirstMoments(items).filter(item=>!socialFeed||item.type!=='audio'&&item.type!=='image'||!items.some(parent=>parent.type==='clip'&&parent.value.clipId===item.value.clipId&&parent.value.manifest.sha256===item.value.manifestSha256)).filter(item=>!suppressed.has(item.key));
     const beforeKeys=new Set(rows.keys());
+    let maintainedReply=sharedTarget.maintained();
+    if(maintainedReply&&(editingIntent||mediaFollowing()||(protectSelectedMedia()&&!!selectedMediaAnchor()))){sharedTarget.blockScroll();maintainedReply=undefined}
+    const preserveReply=maintainedReply?captureSharedReplyAnchor(container,maintainedReply):undefined;
     const snapshot=captureTimelineScroll(container,[...rows.values()].map(row=>row.element),preferReaderAnchor,'start');
     const atStart=container.scrollTop<=24;
     const top=container.getBoundingClientRect().top,keys=new Set(displayItems.map(item=>item.key));
@@ -679,6 +682,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     if(removedFocus&&!(fragmentFocusTarget&&document.activeElement===fragmentFocusTarget)&&!(replyFocus?.input.isConnected&&document.activeElement===replyFocus.input)){try{latest.focus({preventScroll:true})}catch{latest.focus()}setText(announce,'An item is no longer available.');}
     const restore=()=>{
       if(preserveMedia){const beforeElement=container.scrollTop,position=preserveMedia();if(position!==undefined)ownedScrollY=position;if(Math.abs(container.scrollTop-beforeElement)>=1)ownedElementScrollTop=container.scrollTop;}
+      else if(preserveReply){/* Restore the exact reply after its replacement is found below. */}
       else if(snapshot){const beforeElement=container.scrollTop,windowPosition=restoreTimelineScroll(snapshot,added,readerIntent||editingIntent);if(windowPosition!==undefined)ownedScrollY=windowPosition;if(Math.abs(container.scrollTop-beforeElement)>=1)ownedElementScrollTop=container.scrollTop;}
       else if(atStart&&added&&!holding)container.scrollTop=0;
       else if(anchor?.isConnected&&before!==undefined)container.scrollTop+=anchor.getBoundingClientRect().top-before;
@@ -695,7 +699,10 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       const item=displayed.find(v=>v.type==='text'&&textPostReference(v.value)===ref);const row=item&&rows.get(item.key);target=row?.element||replyReferences.get(ref);if(target&&!target.isConnected)target=undefined;
     }
     if(target)for(const row of rows.values())if(row.element!==target)row.element.removeAttribute('aria-current');
-    sharedTarget.update(target);updateSharedFallback();
+    const revealed=sharedTarget.update(target);
+    if(revealed&&viewport){ownedScrollY=viewport.scrollY;ownedElementScrollTop=container.scrollTop;directorScroll?.mark()}
+    if(preserveReply&&sharedTarget.maintained()&&!editingIntent&&!mediaFollowing()&&!(protectSelectedMedia()&&selectedMediaAnchor())){const beforeElement=container.scrollTop,position=preserveReply(target);if(position!==undefined)ownedScrollY=position;if(Math.abs(container.scrollTop-beforeElement)>=1)ownedElementScrollTop=container.scrollTop;directorScroll?.mark()}
+    updateSharedFallback();
     for(const [key,element] of replyReferences)if(!element.isConnected)replyReferences.delete(key);
     if(preferReaderAnchor)refreshReaderPath();
     replyFocus=undefined;
