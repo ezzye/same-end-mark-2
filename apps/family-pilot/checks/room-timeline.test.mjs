@@ -24,12 +24,90 @@ test('new entries preserve an older reading position and follow near the top',()
 test('consecutive clips each produce a concise new-item live update',async()=>{const f=viewFixture(),changes=[];let value='';Object.defineProperty(f.announcement,'textContent',{get:()=>value,set:v=>{value=v;changes.push(v)}});f.view.announce('clip');await Promise.resolve();f.view.announce('clip');await Promise.resolve();assert.equal(changes.filter(x=>x==='New clip.').length,2)});
 test('manual clip actions remain available while a peer transfer is busy',()=>{const f=viewFixture(),m=createRoomTimeline(),c=clip('c');m.addClip(c);f.status.busy=true;f.view.render(m.reconcile([],[c]));const row=f.container.children[0],get=action(row,'get'),skip=action(row,'skip'),play=action(row,'play');for(const button of [get,skip,play])assert.equal(button.getAttribute('aria-disabled'),'false');get.click();skip.click();play.click();assert.deepEqual(f.calls,[['c','get'],['c','skip'],['c','play']]);f.status.available=0;f.view.render(m.reconcile([],[c]));assert.equal(get.getAttribute('aria-disabled'),'true');assert.equal(play.getAttribute('aria-disabled'),'true');assert.equal(skip.getAttribute('aria-disabled'),'false');f.status.local=true;f.view.render(m.reconcile([],[c]));assert.equal(play.getAttribute('aria-disabled'),'false');assert.equal(get.getAttribute('aria-disabled'),'true');assert.equal(skip.getAttribute('aria-disabled'),'false');skip.click();assert.deepEqual(f.calls.at(-1),['c','skip'])});
 
-test('a replay is a separate bounded timeline item tied to its original card',()=>{const m=createRoomTimeline(),card={...clip('old'),manifest:{sha256:'a'.repeat(64)},issuedAtMs:1000};const cue={id:'event',clipId:'old',manifestSha256:'a'.repeat(64),issuedAtMs:2000,expiresAtMs:3000};m.addClip(card);assert(m.addReplay(cue));assert.equal(m.addReplay(cue),false);const rows=m.reconcile([],[card],[],[],[],[cue]);assert.deepEqual(rows.map(x=>x.type),['clip','replay']);assert.notEqual(rows[0].key,rows[1].key);assert.equal(m.reconcile([],[{...card,manifest:{sha256:'b'.repeat(64)}}],[],[],[],[cue]).some(x=>x.type==='replay'),false);for(let i=0;i<15;i++)m.addReplay({...cue,id:'e'+i});assert.equal(m.reconcile([],[card],[],[],[],Array.from({length:15},(_,i)=>({...cue,id:'e'+i}))).filter(x=>x.type==='replay').length,12);m.clear();assert.deepEqual(m.reconcile([],[card],[],[],[],[cue]),[])});
-test('replay row uses original caption and first-sharing time, with manual play and focus preserved',()=>{globalThis.document={activeElement:null,createElement:tag=>new Node(tag)};const container=new Node('ol'),announcement=new Node(),latest=new Node('button'),calls=[];const card={...clip('earlier'),caption:'Earlier goal <img src=x onerror=bad>',issuedAtMs:1000,manifest:{sha256:'a'.repeat(64)}};const cue={id:'event',clipId:card.clipId,manifestSha256:card.manifest.sha256,issuedAtMs:5000,expiresAtMs:10000};const view=createTimelineView(container,announcement,latest,()=>({card,available:1,local:true,busy:false,replayAllowed:true}),(id,kind,presentation)=>calls.push([id,kind,presentation]));const m=createRoomTimeline();m.addClip(card);m.addReplay(cue);view.render(m.reconcile([],[card],[],[],[],[cue]));const original=rowOf(container,'clip'),replay=rowOf(container,'replay');assert.equal(original.dataset.entryType,'clip');assert.equal(replay.dataset.entryType,'replay');assert.equal(replay.dataset.parentClipId,card.clipId);assert.equal(replay.children[0].children[0].textContent,'Replay');assert.equal(replay.children[1].children[1].textContent,card.caption);assert.equal(replay.children[1].children[2].textContent,'Caption supplied by the sharer.');assert.match(replay.children[1].children[3].children[1].textContent,/First shared/);const play=action(replay,'play');play.focus();view.render(m.reconcile([],[card],[],[],[],[cue]));assert.equal(rowOf(container,'replay'),replay);assert.equal(document.activeElement,play);play.click();assert.deepEqual(calls,[[card.clipId,'play',cue]]);view.render(m.reconcile([],[card],[],[],[],[]));assert.equal(document.activeElement,latest)});
+test('a replay is a separate bounded timeline item tied to its original card',()=>{const m=createRoomTimeline(),card={...clip('old'),manifest:{sha256:'a'.repeat(64)},issuedAtMs:1000};const cue={id:'event',clipId:'old',manifestSha256:'a'.repeat(64),issuedAtMs:2000,expiresAtMs:Date.now()+60000};m.addClip(card);assert(m.addReplay(cue));assert.equal(m.addReplay(cue),false);const rows=m.reconcile([],[card],[],[],[],[cue]);assert.deepEqual(rows.map(x=>x.type),['clip','replay']);assert.notEqual(rows[0].key,rows[1].key);assert.equal(m.reconcile([],[{...card,manifest:{sha256:'b'.repeat(64)}}],[],[],[],[cue]).some(x=>x.type==='replay'),false);for(let i=0;i<15;i++)m.addReplay({...cue,id:'e'+i});assert.equal(m.reconcile([],[card],[],[],[],Array.from({length:15},(_,i)=>({...cue,id:'e'+i}))).filter(x=>x.type==='replay').length,12);m.clear();assert.deepEqual(m.reconcile([],[card],[],[],[],[cue]),[])});
+test('replay row uses original caption and first-sharing time, with manual play and focus preserved',()=>{globalThis.document={activeElement:null,createElement:tag=>new Node(tag)};const container=new Node('ol'),announcement=new Node(),latest=new Node('button'),calls=[];const card={...clip('earlier'),caption:'Earlier goal <img src=x onerror=bad>',issuedAtMs:1000,manifest:{sha256:'a'.repeat(64)}};const cue={id:'event',clipId:card.clipId,manifestSha256:card.manifest.sha256,issuedAtMs:5000,expiresAtMs:Date.now()+60000};const view=createTimelineView(container,announcement,latest,()=>({card,available:1,local:true,busy:false,replayAllowed:true}),(id,kind,presentation)=>calls.push([id,kind,presentation]));const m=createRoomTimeline();m.addClip(card);m.addReplay(cue);view.render(m.reconcile([],[card],[],[],[],[cue]));const original=rowOf(container,'clip'),replay=rowOf(container,'replay');assert.equal(original.dataset.entryType,'clip');assert.equal(replay.dataset.entryType,'replay');assert.equal(replay.dataset.parentClipId,card.clipId);assert.equal(replay.children[0].children[0].textContent,'Replay');assert.equal(replay.children[1].children[1].textContent,card.caption);assert.equal(replay.children[1].children[2].textContent,'Caption supplied by the sharer.');assert.match(replay.children[1].children[3].children[1].textContent,/First shared/);const play=action(replay,'play');play.focus();view.render(m.reconcile([],[card],[],[],[],[cue]));assert.equal(rowOf(container,'replay'),replay);assert.equal(document.activeElement,play);play.click();assert.deepEqual(calls,[[card.clipId,'play',cue]]);view.render(m.reconcile([],[card],[],[],[],[]));assert.equal(document.activeElement,latest)});
 test('social replay offers Get for a reported copy then Play for the verified local copy',()=>{globalThis.document={activeElement:null,createElement:tag=>new Node(tag)};const container=new Node('ol'),calls=[],card={...clip('earlier'),manifest:{sha256:'a'}},cue={id:'event',clipId:'earlier',manifestSha256:'a',issuedAtMs:5000,expiresAtMs:Date.now()+60000},state={card,available:1,local:false,busy:false};const view=createTimelineView(container,new Node(),new Node('button'),()=>state,(...args)=>calls.push(args));view.setSocialFeed(true);const items=[{key:'replay:event',type:'replay',value:cue}];view.render(items);const row=rowOf(container,'replay'),button=action(row,'play');assert.equal(button.parentElement,row.children[1]);assert.equal(button.textContent,'Get video');assert.match(button.getAttribute('aria-label'),/^Get video:/);button.click();assert.deepEqual(calls,[['earlier','get',undefined]]);state.manualGet='preparing';view.render(items);assert.equal(button.textContent,'Preparing video…');assert.equal(button.getAttribute('aria-disabled'),'true');assert.match(button.getAttribute('aria-label'),/^Preparing video…: earlier/);button.click();assert.equal(calls.length,1);state.manualGet=undefined;view.render(items);assert.equal(button.textContent,'Get video');assert.equal(button.getAttribute('aria-disabled'),'false');state.local=true;view.render(items);assert.equal(rowOf(container,'replay'),row);assert.equal(button.textContent,'Play video');assert.match(button.getAttribute('aria-label'),/^Play video:/);button.click();assert.deepEqual(calls[1],['earlier','play',cue])});
+test('social replay explains a missing holder and advances through request and ready states',()=>{
+ globalThis.document={activeElement:null,createElement:tag=>new Node(tag)};
+ const container=new Node('ol');
+ const calls=[];
+ const now=Date.now();
+ const card={...clip('earlier'),caption:'A saved chance',manifest:{sha256:'a'},issuedAtMs:now-1000,expiresAtMs:now+60000};
+ const cue={id:'event',clipId:card.clipId,manifestSha256:'a',issuedAtMs:now,expiresAtMs:now+60000};
+ const other=text('other','Another post');
+ const state={card,available:0,local:false,busy:false};
+ const view=createTimelineView(container,new Node(),new Node('button'),()=>state,(...args)=>calls.push(args));
+ const model=createRoomTimeline();
+ view.setSocialFeed(true);
+ model.addClip(card);
+ model.addReplay(cue);
+ model.addText(other);
+ const render=(replay=cue)=>view.render(model.reconcile([other],[card],[],[],[],[replay]));
+ render();
+
+ const row=rowOf(container,'replay');
+ const notice=find(row,n=>n.dataset.replayAvailability!==undefined);
+ const caption=find(row,n=>n.tag==='p'&&n.textContent===card.caption);
+ const button=action(row,'play');
+ assert.equal(row.hidden,false);
+ assert(caption);
+ const heading=find(row,n=>n.tag==='strong');
+ assert.equal(heading.hidden,true);
+ assert.equal(row.children[0].children[0].textContent,'Replay');
+ assert.equal(find(row,n=>n.className==='small replay-provenance').textContent,'Caption supplied by the sharer.');
+ assert.equal(notice.textContent,'Waiting for a peer to offer this video.');
+ assert.equal(notice.hidden,false);
+ assert.equal(button.hidden,true);
+ assert(rowOf(container,'text'));
+ assert.deepEqual(calls,[]);
+
+ state.description=bound(card,'A different description');
+ render();
+ assert.equal(heading.hidden,false);
+ assert.equal(heading.textContent,card.caption);
+ assert(find(row,n=>n.tag==='p'&&n.textContent==='A different description'));
+ state.description=undefined;
+ render();
+ assert.equal(heading.hidden,true);
+
+ state.available=1;
+ render();
+ assert.equal(rowOf(container,'replay'),row);
+ assert.equal(notice.hidden,true);
+ assert.equal(button.hidden,false);
+ assert.equal(button.textContent,'Get video');
+ button.click();
+ assert.deepEqual(calls,[[card.clipId,'get',undefined]]);
+
+ state.manualGet='queued';
+ state.available=0;
+ render();
+ assert.equal(notice.hidden,true);
+ assert.equal(button.textContent,'Video queued…');
+ assert.equal(button.getAttribute('aria-disabled'),'true');
+ button.click();
+ assert.equal(calls.length,1);
+
+ state.manualGet=undefined;
+ state.progressiveReady=true;
+ render();
+ assert.equal(button.hidden,false);
+ assert.equal(button.textContent,'Play video');
+ button.click();
+ assert.deepEqual(calls[1],[card.clipId,'play',cue]);
+ state.progressiveReady=false;
+ state.local=true;
+ render();
+ assert.equal(button.textContent,'Play video');
+ assert.equal(notice.hidden,true);
+
+ render({...cue,expiresAtMs:now-1});
+ assert.equal(rowOf(container,'replay'),undefined);
+ assert(rowOf(container,'text'));
+});
 test('only the sharer sees an enabled show-again control and it does not invoke viewer play',()=>{globalThis.document={activeElement:null,createElement:tag=>new Node(tag)};const container=new Node('ol'),announcement=new Node(),latest=new Node('button'),calls=[];let host=false,ready=true;const view=createTimelineView(container,announcement,latest,()=>({available:1,local:true,busy:false,replayAllowed:ready}),()=>assert.fail('viewer action'),undefined,()=>host,undefined,undefined,undefined,undefined,id=>calls.push(id));const m=createRoomTimeline(),c=clip('c');m.addClip(c);view.render(m.reconcile([],[c]));const button=action(container.children[0],'replay');assert.equal(button.hidden,true);button.click();assert.deepEqual(calls,[]);host=true;view.render(m.reconcile([],[c]));assert.equal(button.hidden,false);button.click();assert.deepEqual(calls,['c']);ready=false;view.render(m.reconcile([],[c]));button.click();assert.deepEqual(calls,['c'])});
 
-test('AI replay summary keeps the sharer caption separately labelled and literal',()=>{globalThis.document={activeElement:null,createElement:tag=>new Node(tag)};const container=new Node('ol'),announcement=new Node(),latest=new Node('button');const card={...clip('earlier'),caption:'Original recorded moment <b>literal</b>',issuedAtMs:1000,manifest:{sha256:'a'.repeat(64)}};const cue={id:'event',clipId:card.clipId,manifestSha256:card.manifest.sha256,issuedAtMs:5000,expiresAtMs:10000};const view=createTimelineView(container,announcement,latest,()=>({card,available:1,local:true,busy:false,description:bound(card,'A chance is saved')}),()=>{});const m=createRoomTimeline();m.addReplay(cue);view.render(m.reconcile([],[card],[],[],[],[cue]));const row=container.children[0];const content=row.children[1],provenance=content.children[2],details=content.children[3];assert.equal(content.children[1].textContent,'A chance is saved');assert.equal(provenance.className,'small replay-provenance');assert.match(provenance.textContent,/AI description of sampled clip audio · may be wrong; does not verify the picture/);assert.equal(provenance.parentElement,content);assert.equal(details.contains(provenance),false);assert.equal(!!details.open,false);assert.match(details.children[1].textContent,/First shared.*replay shared/);assert.equal(details.children[2].textContent,'Sharer’s original caption: '+card.caption);assert.equal(details.children[2].hidden,false);assert.equal(action(row,'play').getAttribute('aria-label'),`Play earlier video: ${card.caption} · first shared ${sharedClipTime(card.issuedAtMs)}`)});
+test('AI replay summary keeps the sharer caption separately labelled and literal',()=>{globalThis.document={activeElement:null,createElement:tag=>new Node(tag)};const container=new Node('ol'),announcement=new Node(),latest=new Node('button');const card={...clip('earlier'),caption:'Original recorded moment <b>literal</b>',issuedAtMs:1000,manifest:{sha256:'a'.repeat(64)}};const cue={id:'event',clipId:card.clipId,manifestSha256:card.manifest.sha256,issuedAtMs:5000,expiresAtMs:Date.now()+60000};const view=createTimelineView(container,announcement,latest,()=>({card,available:1,local:true,busy:false,description:bound(card,'A chance is saved')}),()=>{});const m=createRoomTimeline();m.addReplay(cue);view.render(m.reconcile([],[card],[],[],[],[cue]));const row=container.children[0];const content=row.children[1],provenance=content.children[2],details=content.children[3];assert.equal(content.children[1].textContent,'A chance is saved');assert.equal(provenance.className,'small replay-provenance');assert.match(provenance.textContent,/AI description of sampled clip audio · may be wrong; does not verify the picture/);assert.equal(provenance.parentElement,content);assert.equal(details.contains(provenance),false);assert.equal(!!details.open,false);assert.match(details.children[1].textContent,/First shared.*replay shared/);assert.equal(details.children[2].textContent,'Sharer’s original caption: '+card.caption);assert.equal(details.children[2].hidden,false);assert.equal(action(row,'play').getAttribute('aria-label'),`Play earlier video: ${card.caption} · first shared ${sharedClipTime(card.issuedAtMs)}`)});
 
 test('shared media target stays stable across updates and disappears with its card',()=>{const f=viewFixture(),m=createRoomTimeline(),card=clip('c');m.addClip(card);f.view.render(m.reconcile([],[card]));const target=f.view.mediaTarget({clipId:'c'}),player=new Node('video');target.append(player);f.status.local=true;f.view.render(m.reconcile([],[card]));assert.equal(f.view.mediaTarget({clipId:'c'}),target);assert.equal(player.parent,target);assert.equal(action(f.container.children[0],'play').dataset.action,'play');f.view.render(m.reconcile([],[]));assert.equal(f.view.mediaTarget({clipId:'c'}),undefined)});
 test('still cards preserve discovery order, bind to live parent hash, expire and stay bounded',()=>{const m=createRoomTimeline(),cards=Array.from({length:67},(_,i)=>({...clip(String(i)),manifest:{sha256:'a'},issuedAtMs:1})),stills=cards.map(c=>({clipId:c.clipId,manifestSha256:'a',expiresAtMs:Date.now()+10000,issuedAtMs:1,atMs:100,width:2,height:2}));for(const c of cards)m.addClip(c);for(const image of stills)assert(m.addImage(image));assert.equal(m.addImage(stills[66]),false);let list=m.reconcile([],cards,[],[],[],[],stills);assert.equal(list.filter(x=>x.type==='image').length,64);const still=stills[66];list=m.reconcile([],cards.map(c=>c.clipId===still.clipId?{...c,manifest:{sha256:'b'}}:c),[],[],[],[],stills);assert(!list.some(x=>x.type==='image'&&x.value.clipId===still.clipId));const last=stills[65];list=m.reconcile([],cards,[],[],[],[],stills.map(x=>x===last?{...x,expiresAtMs:0}:x));assert(!list.some(x=>x.type==='image'&&x.value.clipId===last.clipId));});

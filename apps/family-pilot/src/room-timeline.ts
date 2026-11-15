@@ -145,7 +145,7 @@ export function createRoomTimeline() {
           if(!entry||!parent||parent.manifest.sha256!==entry.manifestSha256||entry.expiresAtMs<=Date.now())entries.delete(key);else item.value=entry;
         }else if(item.type==='replay'){
           const entry=liveReplays.get(item.value.id),parent=entry&&liveClips.get(entry.clipId);
-          if(!entry||!parent||parent.manifest.sha256!==entry.manifestSha256)entries.delete(key);else item.value=entry;
+          if(!entry||!parent||parent.manifest.sha256!==entry.manifestSha256||entry.expiresAtMs<=Date.now()||parent.expiresAtMs<=Date.now())entries.delete(key);else item.value=entry;
         }else if(item.type==='match'){const entry=liveMatch.get(item.value.id);if(!entry){entries.delete(key);discoveries.delete(key)}else item.value=entry;} else if (item.type==='text' && !liveText.has(item.value)) {
           entries.delete(key);textKeys.delete(item.value);
         } else if(item.type==='commentary'){const entry=liveCommentary.get(item.value.id);if(!entry){entries.delete(key);discoveries.delete(key)}else item.value=entry;
