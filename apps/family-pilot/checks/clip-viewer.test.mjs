@@ -654,3 +654,15 @@ test('received video bytes are counted on the receiver, split by automatic work 
   assert.deepEqual(h.viewer.receivedPeerBytes(),{automatic:1024,manual:400},'bytes read from this device\'s own copy are not counted as received');
  }finally{h.close()}
 });
+
+test('a clip of a valuable moment is prepared before newer routine clips; without one, newest first as before',async()=>{
+ const local=new Set(),key=new Set(['c1']);
+ const h=setup(4,undefined,{prepareOnly:true,clickOnly:true,localPlaybackCurrent:()=>true,has:id=>local.has(id),priority:card=>key.has(card.clipId)});
+ h.download=async id=>{h.calls.push(id);local.add(id);return [Uint8Array.of(1)]};
+ try{
+  h.viewer.start('highlights');for(let i=0;i<12;i++){await tick();h.viewer.observe()}
+  assert.equal(h.calls[0],'c1','the key moment goes first although c3 and c2 are newer');assert.deepEqual(h.calls.slice(1),['c3','c2','c0'],'then the rest, newest first');
+ }finally{h.close()}
+ const plain=setup(3,undefined,{prepareOnly:true,clickOnly:true,localPlaybackCurrent:()=>true,priority:()=>{throw Error('priority failed')}});
+ try{plain.viewer.start('highlights');for(let i=0;i<4;i++)await tick();assert.equal(plain.calls[0],'c2','a failing priority check falls back to newest first')}finally{plain.close()}
+});

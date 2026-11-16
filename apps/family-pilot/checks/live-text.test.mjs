@@ -111,3 +111,15 @@ test('the gist standard accepts a full passage the strict standard would replace
  assert.throws(()=>createDeepseekCommentary({apiKey:'k',standard:'loose'}),{code:'COMMENTARY_CONFIG'});
  const text=await (await import('node:fs/promises')).readFile(new URL('../infra/ai-commentary.mjs',import.meta.url),'utf8');assert.match(text,/standard:process\.env\.EDITOR_STANDARD==='strict'\?'strict':'gist'/,'the deployed gateway uses the gist standard unless told otherwise');
 });
+
+test('each kind of programme names its most valuable moments, and the Editor marks them as key moments',async()=>{
+ const {EDITOR_PROFILES,EDITOR_GLOSSARIES,EDITOR_VALUABLE_MOMENTS}=await import('../editor-glossary.mjs');
+ assert.deepEqual(Object.keys(EDITOR_VALUABLE_MOMENTS).sort(),[...EDITOR_PROFILES].sort());
+ const football=editorPrompt('football'),boxing=editorPrompt('boxing');
+ assert.match(football,/"key-moment": the fresh excerpts clearly describe one of the moments this programme is watched for: a goal, a clear chance to score/);assert.match(football,/These moments get your fullest writing\./);
+ assert.doesNotMatch(football,/notable \(a clear chance/,'a clear chance is no longer merely notable');
+ assert.match(boxing,/The programme is boxing/);assert.match(boxing,/watched for: a knockdown, a knockout, a stoppage, a boxer badly hurt or in real trouble/);assert.doesNotMatch(boxing,/a goal, a clear chance|Describe football actions/);
+ assert.match(boxing,/do not score the fight yourself/);
+ for(const profile of EDITOR_PROFILES)assert(editorPrompt(profile).includes(EDITOR_VALUABLE_MOMENTS[profile].split(',')[0]),profile);
+ assert(Object.keys(EDITOR_GLOSSARIES.boxing).length>=6);assert(EDITOR_GLOSSARIES.boxing.knockdown.match.includes('knockdown'));
+});

@@ -1,0 +1,23 @@
+# ADR-067 — Not all bytes are the same: valuable moments per programme
+
+Status: patch on `2fdbfb4` (PR #325), stacked on ADR-066, 16 November 2026. Not merged, deployed or released. Component checks only.
+
+## Owner decision
+
+Not all bytes are the same. The Editor needs to understand, to some extent, what is happening. For football the video, audio and text around chances and goals are the most valuable; for boxing, knockdowns and knockouts. Boxing is the next programme.
+
+## Decisions
+
+- **Each profile names its valuable moments** (`EDITOR_VALUABLE_MOMENTS` in `editor-glossary.mjs`), and the Editor marks them as key moments, significance 3, with its fullest writing.
+  - Football: a goal, **a clear chance to score** (a shot saved, blocked, off the woodwork or just wide, or a player through on goal), a penalty award, a sending-off, the final whistle. A clear chance was previously only a "notable update".
+  - Boxing: a knockdown, a knockout, a stoppage, a boxer badly hurt or in real trouble, a point deduction, the announcement of the result.
+- **Boxing profile.** A third choice beside Football and Something else. Its own subject line (name the round when known; do not score the fight), kinds, and a vetted glossary of eight entries. The football score rule does not apply to it.
+- **Valuable moments are prepared first.** A viewer's device prepares the clip of a key moment ahead of any routine clip, newest first within each group. This is in addition to the existing option to prepare video for key moments only.
+
+## Not done
+
+What the sharer's laptop cuts, keeps and sends first is unchanged: clips are still made on the existing rules and offered in the existing order; only the viewer's own queue is reordered. Retention is unchanged. The boxing glossary was written from general knowledge and has not been checked against any commission's rules. No boxing commentary has been run through the Editor.
+
+## Checks
+
+`checks/live-text.test.mjs` (profiles, prompts, valuable moments); `checks/editor-desk.test.mjs` (boxing glossary entries within limits); `checks/clip-viewer.test.mjs` (key-moment clip first; fallback when the priority check fails).
