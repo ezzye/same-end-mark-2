@@ -21,3 +21,29 @@ test('late failed restart after leaving does not mark a replacement session inte
  const code=await transform(fixture+source.slice(start,source.indexOf('async function renewStoryConnection(){',start))+`\nexport {retryStoryRecording,calls};export const leave=()=>{session++;role=undefined;ws=undefined};export const complete=()=>done(false);export const interrupted=()=>audioInterrupted;`,{loader:'ts',format:'esm'});
  const f=await import('data:text/javascript;base64,'+Buffer.from(code.code).toString('base64'));const pending=f.retryStoryRecording();f.leave();f.complete();await assert.rejects(pending,{name:'AbortError'});assert.equal(f.interrupted(),false);assert.deepEqual(f.calls,[]);
 });
+
+async function scoreRecovery(){
+ const helperStart=source.indexOf('function syncScreenReading(){'),helperEnd=source.indexOf('function showScreenReading(){',helperStart);
+ const helper=helperStart<0?'':source.slice(helperStart,helperEnd);
+ const change=source.split('\n').find(line=>line.startsWith("$('screen-reading-opt-in').onchange="));assert(change);
+ const fixture=`let session=0,role='host',ws={readyState:1},audioInterrupted=false,transcriptSource;let screenReadingTrack={readyState:'live'},enabled=false,restarts=0;const WebSocket={OPEN:1},storyOwner={};const storyOwnerCurrent=()=>true;const calls=[],elements=new Map();const $=id=>{if(!elements.has(id))elements.set(id,{checked:true});return elements.get(id)};const screenReading={enable:on=>{enabled=on;calls.push(['ocr',on])}};let finish;let deferred=false;const moments={active:true,restartRecording:()=>{restarts++;return deferred?new Promise(resolve=>finish=resolve):Promise.resolve(true)},wake:()=>{}};const make=()=>({enable:()=>{}});const audioController=make(),clipStillController=make(),clipCaptionController=make(),commentaryController=make(),speechReadiness={update:()=>{}},renderProgramme=()=>{};`;
+ const exports=`export {retryStoryRecording};export const state=()=>({enabled,restarts,calls});export const setRole=value=>role=value;export const track=value=>screenReadingTrack=value;export const active=value=>moments.active=value;export const toggle=value=>{$('screen-reading-opt-in').checked=value;$('screen-reading-opt-in').onchange()};export const defer=()=>deferred=true;export const complete=()=>finish(true);`;
+ const built=await transform(fixture+helper+change+'\n'+source.slice(start,source.indexOf('async function renewStoryConnection(){',start))+exports,{loader:'ts',format:'esm'});
+ return import('data:text/javascript;base64,'+Buffer.from(built.code).toString('base64')+'#'+Math.random());
+}
+
+test('same-room recording retry reconciles score opt-in changed while the host role was absent',async()=>{
+ const f=await scoreRecovery();f.setRole(undefined);f.toggle(true);assert.equal(f.state().enabled,false);
+ f.setRole('host');await f.retryStoryRecording();assert.equal(f.state().restarts,1);assert.equal(f.state().enabled,true);
+});
+test('same-room recording retry keeps score opt-out made while the host role was absent',async()=>{
+ const f=await scoreRecovery();f.toggle(true);assert.equal(f.state().enabled,true);f.setRole(undefined);f.toggle(false);f.setRole('host');await f.retryStoryRecording();assert.equal(f.state().enabled,false);
+});
+test('recording retry uses the latest score choice after the recorder settles',async()=>{
+ const f=await scoreRecovery();f.toggle(true);f.defer();const pending=f.retryStoryRecording();f.toggle(false);f.complete();await pending;assert.equal(f.state().enabled,false);
+});
+test('score reading never starts for a nonhost or without an active live capture',async()=>{
+ for(const role of [undefined,'viewer']){const f=await scoreRecovery();f.setRole(role);f.toggle(true);assert.equal(f.state().enabled,false);await assert.rejects(f.retryStoryRecording(),/unavailable/);assert.equal(f.state().restarts,0)}
+ for(const track of [undefined,{readyState:'ended'}]){const f=await scoreRecovery();f.track(track);f.toggle(true);assert.equal(f.state().enabled,false);await f.retryStoryRecording();assert.equal(f.state().enabled,false)}
+ const f=await scoreRecovery();f.active(false);f.toggle(true);assert.equal(f.state().enabled,false);await assert.rejects(f.retryStoryRecording(),/unavailable/);assert.equal(f.state().restarts,0);
+});

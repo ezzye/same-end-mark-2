@@ -1,6 +1,6 @@
-/** On-screen text trial: read the scoreboard and match clock from the sharer's own screen, on the
- * sharer's laptop. Nothing here sends anything. A reading is a screen reading, not a fact: a replay
- * shows an old score perfectly clearly. It reaches the room only if the sharer posts it themselves. */
+/** Opt-in scoreboard and match-clock recognition on the sharer's laptop. This module sends no frames.
+ * The app may attach a time-matched reading to an Editor post or let the sharer add it to a message.
+ * A reading is not a verified match fact: a replay can show an old score perfectly clearly. */
 export type ScreenReading={score?:{home:string;homeGoals:number;away:string;awayGoals:number};clock?:string};
 export type ScreenReadingEngine={loadMs:number;failure?:AbortSignal;recognise(image:Blob):Promise<{text:string;confidence:number}>;close():Promise<void>};
 export type ScreenReadingState={enabled:boolean;phase:'off'|'loading'|'watching'|'failed';reading?:ScreenReading&{atMs:number;sampleMonoMs:number};history:(ScreenReading&{atMs:number;sampleMonoMs:number;confirmed:boolean})[];

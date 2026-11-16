@@ -59,11 +59,11 @@ test('delayed post uses a confirmed event-time frame and rejects score transitio
 });
 
 
-test('the homepage and room both disclose optional score publication',async()=>{
+test('a new host starts with transcript, DeepSeek and disclosed screen scoring enabled',async()=>{
  const html=await readFile('index.html','utf8');
- for(const id of ['entry-score','screen-reading-opt-in']){
+ for(const id of ['entry-transcript','transcript-opt-in','entry-commentary','commentary-opt-in','entry-score','screen-reading-opt-in']){
   const label=html.match(new RegExp('<label><input id="'+id+'"[^>]*>[^<]*</label>'))?.[0];
-  assert.ok(label);assert.doesNotMatch(label,/checked/);assert.match(label,/score in Editor posts/);
+  assert.ok(label,id);assert.match(label,/<input[^>]*\bchecked\b/);if(id.includes('score')||id==='screen-reading-opt-in')assert.match(label,/score in Editor posts/);
  }
  assert.doesNotMatch(html,/reaches the room only if you post it yourself/);
 });
