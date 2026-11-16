@@ -27,7 +27,7 @@ test('paced legitimate frames coalesced in transit are accepted by the updated r
 
 test('receiver closes chat on flood or invalid wire frames without closing its peer connection',async()=>{
  const oldPC=globalThis.RTCPeerConnection,oldPerformance=globalThis.performance;globalThis.RTCPeerConnection=PC;globalThis.performance={now:()=>0};
- try{for(const bad of [new Uint8Array([1]),'é'.repeat(2049)]){const r=await receiver();try{r.chat.onmessage({data:bad});assert.equal(r.chat.readyState,'closed');assert.equal(r.pc.closed,undefined);assert.equal(r.count(),0)}finally{r.engine.close()}}const r=await receiver();try{for(let i=0;i<33;i++)r.chat.onmessage({data:'ok'});assert.equal(r.count(),32);assert.equal(r.chat.readyState,'closed');assert.equal(r.pc.closed,undefined)}finally{r.engine.close()}}finally{globalThis.RTCPeerConnection=oldPC;globalThis.performance=oldPerformance}
+ try{for(const bad of [new Uint8Array([1]),'é'.repeat(2049)]){const r=await receiver();try{r.chat.onmessage({data:bad});assert.equal(r.chat.readyState,'closed');assert.equal(r.pc.closed,undefined);assert.equal(r.count(),0)}finally{r.engine.close()}}const r=await receiver();try{for(let i=0;i<161;i++)r.chat.onmessage({data:'ok'});assert.equal(r.count(),32);assert.equal(r.chat.readyState,'closed');assert.equal(r.pc.closed,undefined)}finally{r.engine.close()}}finally{globalThis.RTCPeerConnection=oldPC;globalThis.performance=oldPerformance}
 });
 
 test('peer loss marks only queued text unsent and respects existing and late acknowledgements',()=>{
@@ -39,7 +39,12 @@ test('recovery clear and invalidation mark queued text unsent; explicit clear is
 });
 
 
-test('a healthy paced replay compressed into one receive burst trips the existing strict guard',async()=>{
- const oldPC=globalThis.RTCPeerConnection,oldPerformance=globalThis.performance;globalThis.RTCPeerConnection=PC;globalThis.performance={now:()=>0};
- const f=fixture();try{for(let i=0;i<40;i++)assert(f.budget.send('peer',JSON.stringify({type:'clip-card',i})));f.advance(3000);assert.equal(f.attempts.length,40);for(let i=1;i<f.attempts.length;i++)assert(f.attempts[i].time-f.attempts[i-1].time>=65);const r=await receiver();try{for(const frame of f.attempts)r.chat.onmessage?.({data:frame.raw});assert.equal(r.count(),32);assert.equal(r.chat.readyState,'closed');assert.equal(r.pc.closed,undefined)}finally{r.engine.close()}}finally{f.budget.clear();globalThis.RTCPeerConnection=oldPC;globalThis.performance=oldPerformance}
+test('a normal 84-frame recovery burst is delivered in order without closing chat',async()=>{
+ const oldPC=globalThis.RTCPeerConnection;globalThis.RTCPeerConnection=PC;pcs=[];let received=[];
+ const engine=createPeerEngine({selfId:'a',roomId:'r',iceServers:[],sendSignal(){},onState(){},chatAllowed:()=>true,onChatMessage:(_id,raw)=>received.push(JSON.parse(raw).i)});
+ try{await engine.connect('b',true);const pc=pcs[0],chat=pc.channels.find(ch=>ch.label==='room-chat-1');chat.onopen();for(let i=0;i<84;i++)chat.onmessage({data:JSON.stringify({type:i%2?'clip-card':'programme-position',i})});assert.equal(received.length,32);assert.equal(chat.readyState,'open');for(let i=0;i<100&&received.length<84;i++)await new Promise(r=>setTimeout(r,50));assert.deepEqual(received,Array.from({length:84},(_,i)=>i));assert.equal(chat.readyState,'open');assert.equal(pc.closed,undefined)}finally{engine.close();globalThis.RTCPeerConnection=oldPC}
 });
+
+test('engine close cancels queued delivery',async()=>{const oldPC=globalThis.RTCPeerConnection;globalThis.RTCPeerConnection=PC;const r=await receiver();try{for(let i=0;i<40;i++)r.chat.onmessage({data:String(i)});assert.equal(r.count(),32);r.engine.close();await new Promise(done=>setTimeout(done,120));assert.equal(r.count(),32)}finally{r.engine.close();globalThis.RTCPeerConnection=oldPC}});
+
+test('closing channel cannot drain its backlog before the close event',async()=>{const oldPC=globalThis.RTCPeerConnection;globalThis.RTCPeerConnection=PC;const r=await receiver();try{for(let i=0;i<40;i++)r.chat.onmessage({data:String(i)});assert.equal(r.count(),32);r.chat.readyState='closing';await new Promise(done=>setTimeout(done,120));assert.equal(r.count(),32)}finally{r.engine.close();globalThis.RTCPeerConnection=oldPC}});

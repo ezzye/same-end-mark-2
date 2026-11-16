@@ -3,7 +3,7 @@ import type {SharedSendHandle} from './shared-send-arbiter';
 import {PeerFetchTimeout,PeerFetchUnavailable,PartialSupplierUnresponsive} from './peer-fetch-errors';
 import {createPeerLinkRepair} from './peer-link-repair';
 import {trace} from './pipeline-trace';
-import {createChatReceiveLimit} from './chat-receive-limit';
+import {createChatReceiveQueue} from './chat-receive-queue';
 import {createChatRateRepairPolicy} from './chat-rate-repair-policy';
 import {buildObjectInfo} from './object-integrity';
 import {fetchPieceWindow} from './piece-window';
@@ -70,7 +70,7 @@ interface Entry<T extends ObjectTrack> { bytes: Uint8Array; info: Uint8Array; ha
 interface Transfer { gen: number; hash: string; wire: any; serving: boolean; pending: Promise<void>; queued: number; failed?: Error; remoteFin: boolean; closeAck: boolean; ownFin: boolean; handshake: boolean; ack: boolean; finished: boolean; releaseServing?:()=>void; clearServingEntry?:()=>void }
 interface QueueJob { run: () => void; reject: (error: Error) => void; signal?: AbortSignal; abort?: () => void }
 interface Slot { channel?: RTCDataChannel; gen: number; transfer?: Transfer; active: boolean; queue: QueueJob[]; retiredAck?:number }
-interface Link { token: object; bytesSent:number;bytesReceived:number; pathEpoch:number; pathMonitor?:RTCIceTransport; senders: Map<RTCDataChannel,SharedSendHandle>; pc: RTCPeerConnection; control?: RTCDataChannel; chat?: RTCDataChannel; chatLimit:ReturnType<typeof createChatReceiveLimit>; slots: [Slot, Slot]; candidates: RTCIceCandidateInit[]; makingOffer: boolean; signalGeneration: number; iceUfrag?: string; oldIceUfrags: Set<string>; iceSuperseded: boolean; closed: boolean; closeCause?:Error; metas: Map<string, {resolve: (v: Uint8Array) => void; reject: (e: Error) => void}>; signalChain: Promise<void>; controlChain:Promise<void>; controlQueued:number }
+interface Link { token: object; bytesSent:number;bytesReceived:number; pathEpoch:number; pathMonitor?:RTCIceTransport; senders: Map<RTCDataChannel,SharedSendHandle>; pc: RTCPeerConnection; control?: RTCDataChannel; chat?: RTCDataChannel; chatQueue?:ReturnType<typeof createChatReceiveQueue>; slots: [Slot, Slot]; candidates: RTCIceCandidateInit[]; makingOffer: boolean; signalGeneration: number; iceUfrag?: string; oldIceUfrags: Set<string>; iceSuperseded: boolean; closed: boolean; closeCause?:Error; metas: Map<string, {resolve: (v: Uint8Array) => void; reject: (e: Error) => void}>; signalChain: Promise<void>; controlChain:Promise<void>; controlQueued:number }
 
 export type ObjectPeerOptions<T extends ObjectTrack = 'muxed'> = Omit<PeerOptions,'loadObject'> & {
  pieceWindow?:number;
@@ -149,7 +149,7 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
   const release=t.releaseServing;t.releaseServing=undefined;
   if(release)void t.pending.then(()=>{try{release()}catch{}},()=>{try{release()}catch{}});
  };
- const stop = (id: string, reason = 'closed', expected?: Link, cause:Error = new Error(reason), repairDelayMs=0) => { const l=links.get(id); if (!l || l.closed || (expected && l !== expected)) return; l.closeCause=cause;l.closed=true;unregisterIcePeer(options.iceServers,l.pc);supplierSelection.reset(l);links.delete(id);if(repair){if(cause instanceof PeerFetchUnavailable && reason!=='archive permission revoked')repair.closed(id,l.token,repairDelayMs);else repair.forget(id);}for(const handle of l.senders.values())handle.close();l.senders.clear();if(l.chat)try{options.onChatState?.(id,false)}catch{} delivery.resetPath(); for (const m of l.metas.values()) m.reject(cause); l.metas.clear(); for (const slot of l.slots) { for (const job of slot.queue.splice(0)) { if(job.abort)job.signal?.removeEventListener('abort',job.abort); job.reject(cause); } failure(slot.transfer,cause); disposeTransfer(slot.transfer); slot.transfer=undefined; try {slot.channel?.close();} catch {} } try {l.chat?.close();l.control?.close();l.pc.close();} catch {} try{options.onLinkClosed?.(id,l.token)}catch{} counters.activePC = Math.max(0,Number(counters.activePC)-1); options.onState(id,'closed',reason); report(); };
+ const stop = (id: string, reason = 'closed', expected?: Link, cause:Error = new Error(reason), repairDelayMs=0) => { const l=links.get(id); if (!l || l.closed || (expected && l !== expected)) return; l.closeCause=cause;l.closed=true;unregisterIcePeer(options.iceServers,l.pc);supplierSelection.reset(l);links.delete(id);if(repair){if(cause instanceof PeerFetchUnavailable && reason!=='archive permission revoked')repair.closed(id,l.token,repairDelayMs);else repair.forget(id);}for(const handle of l.senders.values())handle.close();l.senders.clear();l.chatQueue?.close();l.chatQueue=undefined;if(l.chat)try{options.onChatState?.(id,false)}catch{} delivery.resetPath(); for (const m of l.metas.values()) m.reject(cause); l.metas.clear(); for (const slot of l.slots) { for (const job of slot.queue.splice(0)) { if(job.abort)job.signal?.removeEventListener('abort',job.abort); job.reject(cause); } failure(slot.transfer,cause); disposeTransfer(slot.transfer); slot.transfer=undefined; try {slot.channel?.close();} catch {} } try {l.chat?.close();l.control?.close();l.pc.close();} catch {} try{options.onLinkClosed?.(id,l.token)}catch{} counters.activePC = Math.max(0,Number(counters.activePC)-1); options.onState(id,'closed',reason); report(); };
  const until = async (predicate: () => boolean, l: Link, t?: Transfer, signal?: AbortSignal, ms=TIMEOUT, phase='unknown') => { const end=Date.now()+ms; while (true) { if (signal?.aborted) throw engineAbort(); if (t?.failed) throw t.failed; if (l.closed) throw l.closeCause ?? Error('peer closed'); if (predicate()) return; if (Date.now()>end) throw new PeerFetchTimeout(phase); await wait(10); } };
  const enqueue = <T>(s: Slot, task: () => Promise<T>, signal?: AbortSignal): Promise<T> => {
   ensureOpen(); if(signal?.aborted) return Promise.reject(engineAbort());
@@ -200,7 +200,7 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
     const owned=current();let canRepair=false;
     if(owned&&repair&&!policyHistoryFull&&!policyBlockedPeers.has(id))try{canRepair=repair.canRepair(id,l.token)&&allowRepair?.(id)===true}catch{/* Fail closed without starting repair. */}
     if(owned)try{options.onChatState?.(id,false)}catch{}
-    l.senders.get(ch)?.close();l.senders.delete(ch);if(l.chat===ch)l.chat=undefined;
+    queue.close();if(l.chatQueue===queue)l.chatQueue=undefined;l.senders.get(ch)?.close();l.senders.delete(ch);if(l.chat===ch)l.chat=undefined;
     if(canRepair){
      // Both endpoints retire immediately, so either can accept the other’s
      // replacement. Only the initiator’s retry timer observes the cooldown.
@@ -210,12 +210,11 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
     }
    };
    ch.onerror=()=>{try{ch.close()}catch{}};
-   ch.onmessage=e=>{if(!current())return;if(!l.chatLimit.accept(e.data)){
-     if(l.chatLimit.failure==='rate'){/* The same cooldown applies at both endpoints. */}
-     else if(policyBlockedPeers.size<policyLimit)policyBlockedPeers.add(id);
-     else policyHistoryFull=true;
-     try{ch.close()}catch{}return;
-    }try{options.onChatMessage?.(id,e.data)}catch{}};
+   const queue=createChatReceiveQueue({current:()=>current()&&ch.readyState==='open',deliver:raw=>options.onChatMessage?.(id,raw),reject:cause=>{
+    if(cause!=='rate'){if(policyBlockedPeers.size<policyLimit)policyBlockedPeers.add(id);else policyHistoryFull=true;}
+    try{ch.close()}catch{}
+   }});l.chatQueue=queue;
+   ch.onmessage=e=>queue.receive(e.data);
   } catch {l.senders.get(ch)?.close();l.senders.delete(ch);if(l.chat===ch)l.chat=undefined;try{ch.close()}catch{}}
  };
  const reportDataReady = (id:string,l:Link) => { if(closed||l.closed||links.get(id)!==l)return; const ready=dataChannelsOpen(l); if(ready && repairReady(l))repair?.ready(id,l.token); try{options.onDataReady?.(id,!!ready,l.token)}catch{} };
@@ -291,7 +290,7 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
   const generation=link.signalGeneration;
   return () => !closed && !link.closed && links.get(id)===link && link.signalGeneration===generation;
  };
- const create = (id: string, initiator: boolean) => {if(closed)throw Error('engine closed');if(!id||id===options.selfId||id.length>256)throw Error('invalid peer');let l=links.get(id);if(l)return l; const pc=new RTCPeerConnection({iceServers:currentIceServers(options.iceServers)});registerIcePeer(options.iceServers,pc);l={token:{},bytesSent:0,bytesReceived:0,pathEpoch:0,pc,senders:new Map(),chatLimit:createChatReceiveLimit(),slots:[{gen:0,active:false,queue:[]},{gen:0,active:false,queue:[]}],candidates:[],makingOffer:false,signalGeneration:0,oldIceUfrags:new Set(),iceSuperseded:false,closed:false,metas:new Map(),signalChain:Promise.resolve(),controlChain:Promise.resolve(),controlQueued:0};links.set(id,l);repair?.created(id,l.token);try{options.onLinkCreated?.(id,l.token)}catch{}delivery.resetPath();count('pcCreated');count('activePC'); const link=l;pc.onicecandidate=e=>{
+ const create = (id: string, initiator: boolean) => {if(closed)throw Error('engine closed');if(!id||id===options.selfId||id.length>256)throw Error('invalid peer');let l=links.get(id);if(l)return l; const pc=new RTCPeerConnection({iceServers:currentIceServers(options.iceServers)});registerIcePeer(options.iceServers,pc);l={token:{},bytesSent:0,bytesReceived:0,pathEpoch:0,pc,senders:new Map(),slots:[{gen:0,active:false,queue:[]},{gen:0,active:false,queue:[]}],candidates:[],makingOffer:false,signalGeneration:0,oldIceUfrags:new Set(),iceSuperseded:false,closed:false,metas:new Map(),signalChain:Promise.resolve(),controlChain:Promise.resolve(),controlQueued:0};links.set(id,l);repair?.created(id,l.token);try{options.onLinkCreated?.(id,l.token)}catch{}delivery.resetPath();count('pcCreated');count('activePC'); const link=l;pc.onicecandidate=e=>{
   if(!e.candidate||link.closed||links.get(id)!==link)return;
   try{
    const candidate=e.candidate.toJSON();
