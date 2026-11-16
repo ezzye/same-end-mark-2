@@ -10,7 +10,7 @@ import {ASR_HTTP_ASSETS} from '../asr-assets.mjs';
 import {OCR_HTTP_ASSETS} from '../ocr-assets.mjs';
 import {PAGE_ASSETS} from '../photo-assets.mjs';
 import {validOrigin} from '../infra/frontend-origins.mjs';
-import {pagesIconPath,renderPagesIndex} from '../scripts/prepare-pages.mjs';
+import {pagesIconPath,pagesRetirementWorkerPath,renderPagesIndex} from '../scripts/prepare-pages.mjs';
 import {readRenditionAssets} from '../scripts/read-rendition-assets.mjs';
 const hash=b=>createHash('sha256').update(b).digest('hex');
 export async function publicAppAssets({base,pagesDir}={}) {
@@ -29,12 +29,12 @@ export async function publicAppAssets({base,pagesDir}={}) {
  assert.equal(await readFile(join(pagesDir,'CNAME'),'utf8'),domain+'\n');assert.equal((await readFile(join(pagesDir,'.nojekyll'))).length,0);
  const index=Buffer.from(renderPagesIndex({template:template.toString('utf8'),controlOrigin,aiOrigin,appPath}));
  const pagePaths=Object.keys(PAGE_ASSETS).flatMap(path=>path==='/favicon.ico'?[path,pagesIconPath]:[path]);
- const expectedPaths=['/index.html',appPath,rendition.asset.path,...pagePaths,...Object.keys(ASR_HTTP_ASSETS),...Object.keys(OCR_HTTP_ASSETS)];
+ const expectedPaths=['/index.html',appPath,pagesRetirementWorkerPath,rendition.asset.path,...pagePaths,...Object.keys(ASR_HTTP_ASSETS),...Object.keys(OCR_HTTP_ASSETS)];
  assert(Array.isArray(assets));assert.deepEqual(assets.map(x=>x.path),expectedPaths);
  for(const entry of assets){
   assert.deepEqual(Object.keys(entry).sort(),['bytes','path','sha256']);
   const sourcePath=entry.path===pagesIconPath?'/favicon.ico':entry.path;
-  const bytes=await readFile(join(pagesDir,entry.path));const source=entry.path==='/index.html'?index:entry.path===appPath?app:await readFile(join('dist',sourcePath));
+  const bytes=await readFile(join(pagesDir,entry.path));const source=entry.path==='/index.html'?index:entry.path===appPath?app:entry.path===pagesRetirementWorkerPath?await readFile('pages-retirement-sw.js'):await readFile(join('dist',sourcePath));
   assert(bytes.equals(source)&&entry.bytes===bytes.length&&entry.sha256===hash(bytes),'Prepared static asset mismatch');
   const pin=entry.path===rendition.asset.path?rendition.asset:PAGE_ASSETS[sourcePath]||ASR_HTTP_ASSETS[entry.path]||OCR_HTTP_ASSETS[entry.path];if(pin?.bytes!==undefined)assert.equal(bytes.length,pin.bytes);if(pin?.sha256)assert.equal(hash(bytes),pin.sha256);
  }

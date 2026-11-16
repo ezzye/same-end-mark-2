@@ -12,6 +12,7 @@ const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 // Give the public tab icon its own cache identity, including for browsers that
 // visited before the standard /favicon.ico route held an icon.
 export const pagesIconPath = '/favicon-' + PAGE_ASSETS['/favicon.ico'].sha256.slice(0, 16) + '.ico';
+export const pagesRetirementWorkerPath = '/sw.js';
 
 export function renderPagesIndex({template,controlOrigin,aiOrigin,appPath}) {
  if(!validOrigin(controlOrigin)||!validOrigin(aiOrigin)||!/^\/app-[a-f0-9]{16}\.js$/.test(appPath))throw Error('Invalid static page configuration');
@@ -32,7 +33,8 @@ export async function preparePages({output,controlOrigin,aiOrigin,domain}) {
  const template=await readFile(join(root,'index.html'),'utf8');
  const app=await readFile(join(root,'dist/app.js'));const appPath='/app-'+createHash('sha256').update(app).digest('hex').slice(0,16)+'.js';
  const html=renderPagesIndex({template,controlOrigin,aiOrigin,appPath});
- const entries=[['/index.html',Buffer.from(html)],[appPath,app]];
+ const retirementWorker=await readFile(join(root,'pages-retirement-sw.js'));
+ const entries=[['/index.html',Buffer.from(html)],[appPath,app],[pagesRetirementWorkerPath,retirementWorker]];
  const rendition=await readRenditionAssets(new URL('../dist/',import.meta.url));entries.push([rendition.asset.path,rendition.bytes]);
  for(const [path,asset] of Object.entries({...PAGE_ASSETS,...ASR_HTTP_ASSETS,...OCR_HTTP_ASSETS})){
   const data=await readFile(join(root,'dist',path));const digest=createHash('sha256').update(data).digest('hex');
