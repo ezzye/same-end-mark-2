@@ -17,6 +17,8 @@ test('exported text is the room\'s words and the room link, with nothing added',
  const post={kind:'key-moment',headline:'Penalty given',text:'The referee points to the spot.'},link='https://example.test/#room';
  assert.equal(editorShareCaption(post),'Penalty given. The referee points to the spot.');assert.equal(editorShareCaption({headline:'Penalty given',text:'Penalty given to the home side.'}),'Penalty given to the home side.','the headline is not repeated');
  assert.doesNotMatch(editorShareCaption(post),/AI/,'the editable caption holds only the words');
+ const passage='The referee points to the spot after a tangle in the area. It is a penalty to the home side and the speakers think the decision is right. '+'The winger had already beaten two men on the left before the foul came. '.repeat(3)+'\n\nSecond paragraph here.';const offered=editorShareCaption({headline:'Penalty given',text:passage});
+ assert(offered.startsWith('Penalty given. The referee points to the spot'));assert(offered.length<=250&&/\.$/.test(offered)&&!offered.includes('Second paragraph'),'a passage is offered as its opening, in whole sentences, short enough to post');
  const text=editorShareText('  What a moment.  ',post,link);assert.equal(text,'What a moment.\n\nJoin our private watchalong: '+link);
  assert.doesNotMatch(editorShareText('Offside, explained.',{kind:'explainer'},link),/\bAI\b|glossary|can be wrong/);
 });

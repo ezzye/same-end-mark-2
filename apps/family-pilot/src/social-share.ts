@@ -34,9 +34,9 @@ export function attachSocialShare(options:{dialog:HTMLElement;full:HTMLElement;s
  open.type='button';open.textContent='Post to social';open.dataset.action='social-open';row.className='social-share';row.hidden=true;row.setAttribute('role','group');row.setAttribute('aria-label','Post to a social site');
  const current=()=>options.full.hidden?'':(options.full.textContent||'').trim();
  const clear=()=>{built='';row.hidden=true;row.replaceChildren();if(fileUrl){URL.revokeObjectURL(fileUrl);fileUrl=''}};
- open.onclick=()=>{
+ const build=(quiet:boolean)=>{
   const text=current(),targets=socialTargets(text);clear();
-  if(!targets.length){options.status.textContent='Prepare the share text first, then choose where to post it.';return}
+  if(!targets.length){if(!quiet)options.status.textContent='Prepare the share text first, then choose where to post it.';return}
   built=text;
   for(const target of targets){
    const link=document.createElement('a');link.textContent=target.label;link.href=target.href;link.target='_blank';link.rel='noopener noreferrer';link.dataset.social=target.id;
@@ -49,9 +49,11 @@ export function attachSocialShare(options:{dialog:HTMLElement;full:HTMLElement;s
   }
   const file=options.file?.();
   if(file){const save=document.createElement('a');fileUrl=URL.createObjectURL(file);save.href=fileUrl;save.download=file.name||'same-end-clip';save.textContent='Save the clip file';save.dataset.social='file';row.append(save)}
-  row.hidden=false;options.status.textContent='Choose a site. Its own page opens with your text; nothing is posted until you send it there.';
+  row.hidden=false;if(!quiet)options.status.textContent='Choose a site. Its own page opens with your text; nothing is posted until you send it there.';
  };
+ open.onclick=()=>build(false);
  options.dialog.addEventListener('close',clear);
  options.dialog.append(open,row);
- return {clear};
+ /** show(): offer the sites straight away for text the dialog has just prepared itself (ADR-070). */
+ return {clear,show:()=>build(true)};
 }

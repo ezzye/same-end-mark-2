@@ -29,9 +29,12 @@ try{
  log.folded=folded;assert(folded.every(t=>t.read==='true'&&!t.proseShown&&t.summary==='Read the source words'),'transcript the Editor has written up is folded to source words');log.checks.readTranscriptFoldedBehindEditorCopy=true;
  await step('sharer prepares share text for one post');
  const card=host.locator('#room-timeline > li[data-entry-type="commentary"]',{hasText:'Penalty given'});await card.locator('[data-action="share-editor"]').click();
- const dialog=host.locator('dialog.selected-share[open]');const draft=await dialog.locator('textarea').inputValue();assert.equal(draft,'Penalty given. '+first);
- await dialog.locator('textarea').fill('What a moment for the home side.');await dialog.locator('button',{hasText:'Prepare share text'}).click();
- await host.waitForFunction(()=>!document.querySelector('dialog.selected-share[open] [data-share-caption]').hidden,null,{timeout:20000});
+ const dialog=host.locator('dialog.selected-share[open]');const draft=await dialog.locator('textarea').inputValue();assert(draft.startsWith('Penalty given. The referee points to the spot')&&draft.length<=250&&first.startsWith(draft.slice('Penalty given. '.length)),'the opening of the passage is offered');
+ // One choice to post (ADR-070): the text, its room link and the sites are ready on opening, with nothing pressed.
+ await host.waitForFunction(()=>{const d=document.querySelector('dialog.selected-share[open]'),x=d?.querySelector('.social-share:not([hidden]) a[data-social="x"]');return !!x&&!d.querySelector('[data-share-caption]').hidden},null,{timeout:20000});
+ const firstX=new URL(await dialog.locator('a[data-social="x"]').getAttribute('href'));assert.equal(firstX.origin,'https://x.com');assert(firstX.searchParams.get('text').startsWith(draft));assert.match(firstX.searchParams.get('url'),/#room=.*post=/);log.checks.sitesOfferedOnOpening=true;
+ await dialog.locator('textarea').fill('What a moment for the home side.');
+ await host.waitForFunction(()=>{const d=document.querySelector('dialog.selected-share[open]'),x=d?.querySelector('.social-share:not([hidden]) a[data-social="x"]');return !!x&&new URL(x.href).searchParams.get('text').startsWith('What a moment for the home side.')},null,{timeout:20000});log.checks.sitesFollowAnEdit=true;
  const exported=await dialog.locator('[data-share-caption]').textContent();log.exported=exported.replace(/share=[A-Za-z0-9_-]+/,'share=…');
  assert.match(exported,/^What a moment for the home side\.\n\nJoin our private watchalong: http/);assert.doesNotMatch(exported,/\bAI\b|can be wrong/);log.checks.disclosureSurvivesEditing=true;
  const link=exported.match(/https?:\/\/\S+$/)[0],params=new URLSearchParams(new URL(link).hash.slice(1)),reference=params.get('post');
@@ -40,8 +43,8 @@ try{
  await dialog.locator('[data-action="social-open"]').click();const social=await dialog.locator('.social-share a').evaluateAll(as=>as.map(a=>({id:a.dataset.social,href:a.href,target:a.target,rel:a.rel})));
  log.social=social.map(s=>s.id);assert.deepEqual(social.map(s=>s.id),['x','whatsapp','threads','bluesky','telegram','facebook','instagram','tiktok']);assert(social.every(s=>s.target==='_blank'&&s.rel==='noopener noreferrer'&&s.href.startsWith('https://')));
  const xUrl=new URL(social[0].href);assert.equal(xUrl.searchParams.get('url'),link,'the X post links back to the room at this post');assert.match(xUrl.searchParams.get('text'),/^What a moment for the home side\./);
- await dialog.locator('textarea').fill('Changed after preparing.');const blocked=await dialog.locator('.social-share a[data-social="x"]').evaluate(a=>{const e=new MouseEvent('click',{bubbles:true,cancelable:true});a.dispatchEvent(e);return e.defaultPrevented});
- log.checks.socialLinksCarryRoomLink=true;assert.equal(blocked,true,'a link built from text that has since changed does not open');log.checks.staleSocialLinkRefused=true;
+ await dialog.locator('textarea').fill('Changed after preparing.');const blocked=await host.evaluate(()=>{const d=document.querySelector('dialog.selected-share[open]'),t=d.querySelector('textarea');t.value='Changed again.';t.dispatchEvent(new Event('input',{bubbles:true}));return d.querySelectorAll('.social-share a').length===0&&d.querySelector('.social-share').hidden});
+ log.checks.socialLinksCarryRoomLink=true;assert.equal(blocked,true,'links built from text that has since changed are withdrawn at once');log.checks.staleSocialLinkRefused=true;
  await dialog.locator('button',{hasText:'Close'}).click();
  await step('newcomer opens the link in Firefox');
  const freshContext=await fox.newContext({viewport:{width:390,height:700}}),fresh=await freshContext.newPage();await fresh.goto(link);await ready(fresh);log.checks.newcomerAdmitted=true;
