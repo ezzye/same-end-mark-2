@@ -1,0 +1,64 @@
+import twitterText from 'twitter-text';
+/** One-click handoff of prepared share text to public social sites, from a laptop as well as a phone.
+ * Every target is an ordinary link the person clicks; nothing is posted for them and no social script is loaded.
+ * The room link in the text is what brings people back to the room. */
+export type SocialTarget={id:string;label:string;href:string;copies?:boolean;note?:string};
+
+const LINK=/https?:\/\/\S+$/u;
+/** Split prepared share text into the words and the room link that ends it. */
+export function splitShareText(prepared:string):{body:string;link:string}|undefined {
+ const text=typeof prepared==='string'?prepared.trim():'',match=LINK.exec(text);
+ if(!match)return;let link:URL;try{link=new URL(match[0])}catch{return}
+ if(link.protocol!=='https:'&&link.protocol!=='http:')return;
+ return {body:text.slice(0,match.index).trim(),link:match[0]};
+}
+export function socialTargets(prepared:string):SocialTarget[] {
+ const parts=splitShareText(prepared);if(!parts)return [];
+ const all=encodeURIComponent(prepared.trim()),body=encodeURIComponent(parts.body),link=encodeURIComponent(parts.link);
+ return [
+  {id:'x',label:'X',href:`https://x.com/intent/tweet?text=${body}&url=${link}`},
+  {id:'whatsapp',label:'WhatsApp',href:`https://wa.me/?text=${all}`},
+  {id:'threads',label:'Threads',href:`https://www.threads.net/intent/post?text=${all}`},
+  {id:'bluesky',label:'Bluesky',href:`https://bsky.app/intent/compose?text=${all}`},
+  {id:'telegram',label:'Telegram',href:`https://t.me/share/url?url=${link}&text=${body}`},
+  // These sites take a link or nothing from another page, so the words and link are copied for pasting.
+  {id:'facebook',label:'Facebook',href:`https://www.facebook.com/sharer/sharer.php?u=${link}`,copies:true,note:'Text copied. Facebook opens with the room link; paste the words above it.'},
+  {id:'instagram',label:'Instagram',href:'https://www.instagram.com/',copies:true,note:'Text and link copied. Instagram needs a picture or video: add one, then paste. Links in Instagram captions cannot be tapped.'},
+  {id:'tiktok',label:'TikTok',href:'https://www.tiktok.com/upload',copies:true,note:'Text and link copied. Upload your clip in TikTok, then paste.'},
+ ];
+}
+
+/** Adds "Post to social" to a share dialog. The links are built from the prepared text the dialog is showing at that
+ * moment, and refuse to open if that text has since changed. */
+export function attachSocialShare(options:{dialog:HTMLElement;full:HTMLElement;status:HTMLElement;file?:()=>File|undefined;valid?:()=>boolean}) {
+ const open=document.createElement('button'),row=document.createElement('div');let built='';
+ open.type='button';open.textContent='Post to social';open.dataset.action='social-open';row.className='social-share';row.hidden=true;row.setAttribute('role','group');row.setAttribute('aria-label','Post to a social site');
+ const current=()=>options.full.hidden?'':(options.full.textContent||'').trim();
+ const clear=()=>{built='';row.hidden=true;row.replaceChildren();};
+ const build=(quiet:boolean)=>{
+  const text=current(),targets=socialTargets(text);clear();
+  if(!targets.length){if(!quiet)options.status.textContent='Prepare the share text first, then choose where to post it.';return}
+  built=text;
+  for(const target of targets){
+   const link=document.createElement('button');link.type='button';link.textContent=target.label;link.dataset.social=target.id;
+   if(target.id==='x'&&!twitterText.parseTweet(built).valid){link.disabled=true;link.title='Edit the text to fit X’s 280 weighted character limit.';link.setAttribute('aria-label','X unavailable: edit the text to fit the 280 weighted character limit')}
+   link.onclick=()=>{
+    if(current()!==built||options.valid?.()===false){clear();options.status.textContent='The text changed. Prepare it again, then choose where to post it.';return}
+    window.open(target.href,'_blank','noopener,noreferrer');
+    if(target.copies){
+     const text=built;options.status.textContent=`Opening ${target.label}. Copy the prepared text if needed.`;
+     try{void navigator.clipboard.writeText(text).then(()=>{if(current()===text)options.status.textContent=target.note||'Text copied.'}).catch(()=>{if(current()===text)options.status.textContent='Could not copy. Select and copy the prepared text yourself.'})}
+     catch{options.status.textContent='Could not copy. Select and copy the prepared text yourself.'}
+    }else options.status.textContent=`Opening ${target.label}. Review the post there and send it yourself.`;
+   };
+   row.append(link);
+  }
+  if(options.file){const save=document.createElement('button');save.type='button';save.textContent='Save the clip file';save.dataset.social='file';save.onclick=()=>{if(current()!==built||options.valid?.()===false){clear();options.status.textContent='Permission expired or the text changed. Prepare the share again.';return}const file=options.file?.();if(!file){clear();options.status.textContent='This file is no longer available. Prepare the share again.';return}const url=URL.createObjectURL(file),a=document.createElement('a');a.href=url;a.download=file.name||'same-end-clip';a.click();setTimeout(()=>URL.revokeObjectURL(url),60000)};row.append(save)}
+  row.hidden=false;if(!quiet)options.status.textContent='Choose a site. Review and send your post there; some sites require you to paste the text.';
+ };
+ open.onclick=()=>build(false);
+ options.dialog.addEventListener('close',clear);
+ options.dialog.append(open,row);
+ /** show(): offer the sites straight away for text the dialog has just prepared itself (ADR-070). */
+ return {clear,show:()=>build(true)};
+}

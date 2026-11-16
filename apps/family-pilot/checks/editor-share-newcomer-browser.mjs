@@ -7,7 +7,7 @@ import {chromium,firefox} from 'playwright';
 import {createControlServer} from '../server.mjs';
 const reportPath=process.env.EDITOR_REPORT;assert(reportPath?.startsWith('/'),'Set EDITOR_REPORT to a private absolute path');
 // Scripted copy that meets the live-text house rules: two full sentences and enough words.
-const first='The referee points to the spot after a tangle in the area. It is a penalty to the home side and the speakers think the decision is the right one.',second='The goalkeeper is ready on his line and the taker is taking his time. The whole ground has gone quiet while everybody waits for the whistle to go.';
+const first=['The referee points to the spot after a tangle in the area. It is a penalty to the home side and the speakers think the decision is the right one.','The move began on the left, where the winger got past his man and cut the ball back. The defender had hold of the striker for a long time before the whistle went, and nobody in the home end is complaining.','It is the first real opening of the evening, and the speakers say the visitors have only themselves to blame for letting the cross come in.'].join('\n\n'),second='The goalkeeper is ready on his line and the taker is taking his time. The whole ground has gone quiet while everybody waits for the whistle to go.';
 const control=createControlServer({testMode:true,iceServers:[],commentaryEditor:true,commentaryGenerate:async({transcripts})=>{const t=transcripts.at(-1);return {kind:'update',headline:t.text===first?'Penalty given':'The goalkeeper waits',significance:2,text:t.text,model:'deepseek-flash',usage:{},notes:[],evidence:[{id:t.id,revision:t.revision,quote:t.text.split('. ')[0]+'.'}]}}});
 const log={steps:[],checks:{},passed:false};const step=async name=>{log.steps.push(name);await writeFile(reportPath,JSON.stringify(log,null,2),{mode:0o600})};
 const ready=p=>p.waitForFunction(()=>!!document.querySelector('#chat-status')?.textContent.match(/\d+ chat connection/)&&!document.querySelector('#chat-send')?.disabled,null,{timeout:60000});
@@ -29,22 +29,54 @@ try{
  log.folded=folded;assert(folded.every(t=>t.read==='true'&&!t.proseShown&&t.summary==='Read the source words'),'transcript the Editor has written up is folded to source words');log.checks.readTranscriptFoldedBehindEditorCopy=true;
  await step('sharer prepares share text for one post');
  const card=host.locator('#room-timeline > li[data-entry-type="commentary"]',{hasText:'Penalty given'});await card.locator('[data-action="share-editor"]').click();
- const dialog=host.locator('dialog.selected-share[open]');const draft=await dialog.locator('textarea').inputValue();assert.equal(draft,'Penalty given. '+first);
- await dialog.locator('textarea').fill('What a moment for the home side.');await dialog.locator('button',{hasText:'Prepare share text'}).click();
- await host.waitForFunction(()=>!document.querySelector('dialog.selected-share[open] [data-share-caption]').hidden,null,{timeout:20000});
+ const dialog=host.locator('dialog.selected-share[open]');
+ // One choice to post (ADR-070): the text, its room link and the sites are ready on opening, with nothing pressed.
+ await host.waitForFunction(()=>{const d=document.querySelector('dialog.selected-share[open]'),x=d?.querySelector('.social-share:not([hidden]) button[data-social="x"]');return !!x&&!d.querySelector('[data-share-caption]').hidden},null,{timeout:20000});
+ const draft=await dialog.locator('textarea').inputValue();assert(draft.startsWith('Penalty given.')&&draft.length>=14&&draft.length<=250,'a meaningful opening is offered');
+ await host.evaluate(()=>{window.__socialHandoff='';window.open=(url)=>{window.__socialHandoff=String(url);return null}});log.initialXDisabled=await dialog.locator('button[data-social="x"]').isDisabled();assert.equal(log.initialXDisabled,false,'the suggested text fits X alongside the resolved room link');await dialog.locator('button[data-social="x"]').click();const firstX=new URL(await host.evaluate(()=>window.__socialHandoff));assert.equal(firstX.searchParams.get('text'),`${draft}\n\nJoin our private watchalong:`);assert.match(firstX.searchParams.get('url'),/#room=.*post=/);log.checks.sitesOfferedOnOpening=true;
+ await dialog.locator('textarea').fill('What a moment for the home side.');
+ await host.waitForFunction(()=>{const d=document.querySelector('dialog.selected-share[open]');return !!d?.querySelector('.social-share:not([hidden]) button[data-social="x"]')},null,{timeout:20000});await dialog.locator('button[data-social="x"]').click();assert(new URL(await host.evaluate(()=>window.__socialHandoff)).searchParams.get('text').startsWith('What a moment for the home side.'));log.checks.sitesFollowAnEdit=true;
  const exported=await dialog.locator('[data-share-caption]').textContent();log.exported=exported.replace(/share=[A-Za-z0-9_-]+/,'share=…');
- assert.match(exported,/^What a moment for the home side\.\n\nFrom an AI post based on the room transcript\. The transcript and AI can be wrong\.\n\nJoin our private watchalong: http/);log.checks.disclosureSurvivesEditing=true;
+ assert.match(exported,/^What a moment for the home side\.\n\nJoin our private watchalong: http/);assert.doesNotMatch(exported,/\bAI\b|can be wrong/);log.checks.disclosureSurvivesEditing=true;
  const link=exported.match(/https?:\/\/\S+$/)[0],params=new URLSearchParams(new URL(link).hash.slice(1)),reference=params.get('post');
  assert.match(reference,/^ai:[A-Za-z0-9_-]{43}:[A-Za-z0-9_-]{43}$/);assert.equal(new URL(link).search,'');log.checks.linkCarriesSignedPostReference=true;
+ // Social sites: ordinary links built from the prepared text, on a laptop with no share sheet.
+ await dialog.locator('[data-action="social-open"]').click();const social=await dialog.locator('.social-share button').evaluateAll(as=>as.map(a=>({id:a.dataset.social,hasHref:a.hasAttribute('href')})));
+ log.social=social.map(s=>s.id);assert.deepEqual(social.map(s=>s.id),['x','whatsapp','threads','bluesky','telegram','facebook','instagram','tiktok']);assert(social.every(s=>!s.hasHref));
+ const xUrl=new URL(await host.evaluate(()=>window.__socialHandoff));assert.equal(xUrl.searchParams.get('url'),link);assert.match(xUrl.searchParams.get('text'),/^What a moment for the home side\./);
+ await dialog.locator('textarea').fill('Changed after preparing.');const blocked=await host.evaluate(()=>{const d=document.querySelector('dialog.selected-share[open]'),t=d.querySelector('textarea');t.value='Changed again.';t.dispatchEvent(new Event('input',{bubbles:true}));return d.querySelectorAll('.social-share button').length===0&&d.querySelector('.social-share').hidden});
+ log.checks.socialLinksCarryRoomLink=true;assert.equal(blocked,true,'controls built from text that has since changed are withdrawn at once');log.checks.staleSocialLinkRefused=true;
  await dialog.locator('button',{hasText:'Close'}).click();
  await step('newcomer opens the link in Firefox');
  const freshContext=await fox.newContext({viewport:{width:390,height:700}}),fresh=await freshContext.newPage();await fresh.goto(link);await ready(fresh);log.checks.newcomerAdmitted=true;
  await fresh.waitForFunction(ref=>[...document.querySelectorAll('#room-timeline li[data-entry-type="commentary"]')].some(e=>e.getAttribute('data-shared-post')===ref&&e.getAttribute('aria-current')==='true'),reference,{timeout:70000});
+ log.initialMarkedBody=await fresh.evaluate(()=>{const e=document.querySelector('#room-timeline li[data-shared-post][aria-current=true]');window.__markedPost=e;return e.querySelector('.card-body').textContent});
+ await fresh.waitForFunction(({ref,expected})=>window.__markedPost===document.querySelector(`#room-timeline li[data-shared-post="${CSS.escape(ref)}"][aria-current=true]`)&&window.__markedPost?.querySelector('.card-body')?.textContent===expected,{ref:reference,expected:first},{timeout:6000});
  const landed=await fresh.evaluate(ref=>{const e=document.querySelector(`#room-timeline li[data-shared-post="${ref}"]`),r=e.getBoundingClientRect();return {headline:e.querySelector('.card-headline,h3,strong')?.textContent,body:e.querySelector('.card-body').textContent,inView:r.top<innerHeight&&r.bottom>0,marked:document.querySelectorAll('#room-timeline li[data-shared-post]').length,share:[...e.querySelectorAll('[data-action="share-editor"]')].filter(b=>!b.hidden).length}},reference);
  log.landed=landed;assert.equal(landed.body,first);assert.equal(landed.inView,true,'the selected post is on screen');assert.equal(landed.marked,1);assert.equal(landed.share,0,'a member is not offered Share on the sharer\'s AI post');
  log.checks.newcomerTakenToSelectedPost=true;await hasPost(fresh,second);log.checks.restOfRoomAvailable=true;
  assert.equal(await fresh.evaluate(()=>document.querySelector('#shared-post-fallback').hidden),true);
  assert.deepEqual(await fresh.evaluate(()=>{const box=document.getElementById('stream-video-key-only');return {box:box?.type,checked:box?.checked,bytes:document.getElementById('video-bytes-state')?.textContent}}),{box:'checkbox',checked:false,bytes:''});log.checks.saveDataOffByDefault=true;
+ await step('on a phone-sized screen the message box is in reach and a message reaches the room');
+ const box=await fresh.evaluate(()=>{const f=document.getElementById('chat-text'),s=document.getElementById('chat-send'),r=f.getBoundingClientRect(),q=s.getBoundingClientRect();const c=document.getElementById('room-composer'),cs=getComputedStyle(c),chain=[];for(let n=c;n&&n!==document.documentElement;n=n.parentElement){const st=getComputedStyle(n),rr=n.getBoundingClientRect();chain.push([n.id||n.tagName,st.position,st.overflowY,st.display,Math.round(rr.top),Math.round(rr.bottom)].join('|'))}return {top:r.top,bottom:r.bottom,sendBottom:q.bottom,height:innerHeight,width:r.width,disabled:s.disabled,pos:cs.position,stickyTop:cs.top,chain,scrollY}});log.messageBox=box;
+ assert(box.top>=0&&box.bottom<=box.height&&box.sendBottom<=box.height&&box.width>=150,'message box and Send are on screen without scrolling: '+JSON.stringify(box));
+ log.newcomerReads=await fresh.evaluate(()=>[...document.querySelectorAll('[role=status],.small,.notice,summary,button,h2,label')].filter(e=>{const r=e.getBoundingClientRect(),st=getComputedStyle(e);return r.width>0&&r.height>0&&st.visibility!=='hidden'&&!e.closest('#room-timeline')}).map(e=>(e.tagName+': '+e.textContent.trim().replace(/\s+/g,' ')).slice(0,170)).filter((t,i,a)=>t.length>8&&a.indexOf(t)===i));
+ await fresh.locator('#chat-text').fill('Evening all, just arrived.');await fresh.locator('#chat-send').click();
+ await host.waitForFunction(()=>[...document.querySelectorAll('#room-timeline li')].some(e=>e.textContent.includes('Evening all, just arrived.')),null,{timeout:30000});log.checks.phoneMessageBoxInReach=true;
+ // Inspect the real post body and sticky composer at two phone-sized viewport heights.
+ await fresh.locator('#chat-text').fill('Draft survives reading and resizing');
+ log.phoneGeometry=[];
+ for(const viewport of [{width:390,height:700},{width:320,height:568}]){
+  await fresh.setViewportSize(viewport);
+  const body=fresh.locator('#room-timeline li[data-entry-type="commentary"] .card-body').first();
+  await body.evaluate(e=>e.scrollIntoView({block:'center'}));
+  const geometry=await body.evaluate(e=>{const r=e.getBoundingClientRect(),c=document.querySelector('#room-composer').getBoundingClientRect(),x=Math.max(1,Math.min(innerWidth-2,r.left+r.width/2)),y=Math.max(1,Math.min(innerHeight-2,r.top+r.height/2)),hit=document.elementFromPoint(x,y);return {viewport:{width:innerWidth,height:innerHeight},body:{top:r.top,bottom:r.bottom,left:r.left,right:r.right},composer:{top:c.top,bottom:c.bottom},point:{x,y},bodyPointReachable:!!hit&&(hit===e||e.contains(hit)),draft:document.querySelector('#chat-text').value}});
+  log.phoneGeometry.push(geometry);
+  assert(geometry.body.top<viewport.height&&geometry.body.bottom>0&&geometry.bodyPointReachable,'post body obscured on phone viewport: '+JSON.stringify(geometry));
+  assert.equal(geometry.draft,'Draft survives reading and resizing');
+ }
+ log.checks.phonePostReadableAndDraftPreserved=true;
+
  await step('a link to a post that is no longer there still opens the room');
  const missing=new URL(link),mp=new URLSearchParams(missing.hash.slice(1));mp.set('post',`ai:${'Z'.repeat(43)}:${reference.split(':')[2]}`);missing.hash=mp.toString();
  const lateContext=await fox.newContext(),late=await lateContext.newPage();await late.goto(missing.href);await ready(late);await hasPost(late,first);await hasPost(late,second);

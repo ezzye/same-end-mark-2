@@ -1,0 +1,44 @@
+# Goal: open, easy, useful, entertaining
+
+Set by the owner on 16 November 2026. Same End is a tool for sharing, owned by Unsigned Media Ltd. It is for family
+and friends who find a room link on social media. The room does the sharing.
+
+- **Open.** Any link goes straight into the room. Listed rooms are open to anyone. Chrome, Firefox and Safari; Android
+  and iPhone. A post can be reposted to public social media with a link back to the room.
+- **Easy.** No question is asked of a newcomer. Posting to a social site is one choice. Nothing on a post reads as a
+  warning, a badge or an apology.
+- **Useful.** The writing is the best part: passages of two or three paragraphs, so the gist survives a wrong word,
+  as it does with subtitles. The writing knows what the screen shows and states the score. Not all bytes are the
+  same: in football, chances and goals matter most; in boxing, knockdowns and stoppages. Those get the fullest
+  writing and their clips go first.
+- **Entertaining.** A voice worth staying for and a post worth reposting.
+
+## Owner decisions
+
+1. The text may be wrong the way subtitles may be wrong. It must not invent a decisive event.
+2. No notice about how the writing is produced, on posts or anywhere else for readers.
+3. Member chat never reaches the model. Text read from the sharer's own screen does, as context.
+4. Nothing is posted to a social site for anyone; the person presses send there.
+5. Boxing is the next sport.
+
+## Implementation and qualification
+
+This release starts with the eight patches based on `2fdbfb4`, integrated with the capture and room-recovery changes through `0add8c5`. Real-event acceptance remains open.
+
+| Area | What this increment provides | Remaining evidence or work |
+|---|---|---|
+| Longer writing (ADR-066) | Signed passages up to 1,500 characters. Updated viewers can receive a passage over the bounded peer channel. Older viewers receive a signed short version under the same post ID, including edits and withdrawals. | First-time readers following a full event. |
+| Football and boxing (ADR-067) | Per-sport editing and viewer-side preparation of high-priority clips. Source-backed coverage can survive a declined model rewrite. | Measure missed moments, false alarms, preparation and playback on a weak link. Sender-side cutting, ordering and retention by significance remain open. |
+| Programme graphics (ADR-068) | Confirmed scores, match clocks and supported round graphics in the sampled top band. An event-aligned scoreboard reading can appear in the signed prose. The sharer's settings describe which text goes to the provider. | Lower-third captions, other graphics, real broadcast score and round accuracy. |
+| Room writing (ADR-069) | Room posts and outward text omit repeated AI labels. Signed revisions and quoted source material are retained. | Independent readers judging the result across three events. |
+| Sharing (ADR-065, ADR-070) | Own chat and eligible Editor posts prepare share text on opening. Media exports require source permission and a prepared file. Destination buttons hand off the text or offer a copy/download fallback. Link previews are generic. | Verify real destination composers and someone returning from a deliberate public repost. Completed posting requires a person. |
+| Mobile conversation (ADR-071) | Compact sticky composer. | Physical keyboards, older phones and first-time use. Some connection status and host-option wording remain. |
+| Safari | Earlier simulator trials exercised selected video and a native file handoff. | This release on a physical iPhone through a whole event. |
+
+See the [earlier Safari trial](../../verification/ios-selected-file-20261115.md) for its exact scope. Release evidence for this stack is recorded separately from the earlier trials.
+
+## How we will know
+
+Judged by evenings, not component checks: three real events in a row, one of them boxing, where a friend arrives from
+a social post in ten seconds without help, a reader can follow twenty minutes from text and pictures and has the gist
+right, and most people who joined in the first half stay to the end.

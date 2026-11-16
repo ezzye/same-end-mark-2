@@ -81,7 +81,7 @@ export function createClipCaptionController(){
       // The companion is separately authenticated and only follows the first
       // sample in this job. Missing/omitted or separated windows cannot join.
       if(recognitionPublished&&!qualified&&c.publishPassages&&proofs.length===2&&recognition===proofs[0]&&proofs[0].sampleEndMs===proofs[1].sampleStartMs){await c.publishPassages(card,proofs[0],proofs[1],current);check()}
-      if(qualified||!c.available){c.status(recognitionPublished?'Speech recognition added from sampled clip audio. It may be wrong.':'No speech recognition sample was added. The original clip caption remains available.');return}
+      if(qualified||!c.available){c.status(recognitionPublished?'Speech recognition added from sampled clip audio. It may be wrong.':'No transcript was added. The original clip caption remains available.');return}
       c.status('Caption queued from this clip’s sampled speech…');
       let requestId=randomKey(),data:unknown,result:CommentaryResult|undefined;
       const publishResult=async(value:any,id:string,fence:()=>boolean)=>{
@@ -105,7 +105,7 @@ export function createClipCaptionController(){
         const timer=setTimeout(cancel,Math.max(0,Math.min(90000,card.expiresAtMs-Date.now())));
         let onAbort:()=>void=()=>{};
         try{
-          requestId=randomKey();c.status(error instanceof CommentaryRateLimitError?'Another sharer is using the AI slot. Retrying once…':'Retrying the clip description once…');
+          requestId=randomKey();c.status(error instanceof CommentaryRateLimitError?'Another sharer is writing. Retrying once…':'Retrying the clip description once…');
           if(error instanceof CommentaryRateLimitError){
             const delay=Math.min(61500,error.retryAfterMs+Math.floor(Math.random()*1501));
             await new Promise<void>((resolve,reject)=>{const stop=()=>{clearTimeout(timer);child.signal.removeEventListener('abort',stop);reject(new DOMException('Clip caption retry cancelled.','AbortError'))};const timer=setTimeout(()=>{child.signal.removeEventListener('abort',stop);resolve()},delay);child.signal.addEventListener('abort',stop,{once:true});if(child.signal.aborted)stop()});
@@ -118,17 +118,17 @@ export function createClipCaptionController(){
         }finally{clearTimeout(timer);a.signal.removeEventListener('abort',cancel);child.signal.removeEventListener('abort',onAbort)}
       }
       if(!result)result=await publishResult(data,requestId,current);
-      c.status(result.text?'AI description added from sampled clip audio. It can be wrong.':recognitionPublished?'No supported AI description. Speech recognition from sampled audio remains available and may be wrong.':'No supported AI description. Original clip caption kept.');
+      c.status(result.text?'Caption written from the clip\'s sound.':recognitionPublished?'No caption could be written. The clip\'s transcript remains available.':'No caption could be written. Original clip caption kept.');
     }catch{
-      if(ctx===c&&enabled&&v===generation&&c.current())c.status(recognitionPublished?'AI description unavailable. Speech recognition from sampled audio remains available and may be wrong.':'AI clip description unavailable. Original caption and clip are ready.');
+      if(ctx===c&&enabled&&v===generation&&c.current())c.status(recognitionPublished?'Caption writing unavailable. The clip\'s transcript remains available.':'Caption writing unavailable. Original caption and clip are ready.');
     }finally{
       if(abort===a){abort=undefined;activeJob=undefined}
       if(ctx===c&&enabled&&v===generation)void run();
     }
   }
   return {
-    attach(c:Context){invalidate();ctx=c;enabled=false;c.status(c.available?'AI clip descriptions are off.':'AI clip descriptions unavailable.')},
-    enable(on:boolean){invalidate();enabled=on&&!!ctx&&(ctx.available||!!ctx.publishRecognition);ctx?.status(enabled?(ctx.available?'New clips will use sampled speech recognition and AI descriptions.':'New clips can use sampled speech recognition; AI descriptions are unavailable.'):'Clip speech recognition and AI descriptions are off.')},
+    attach(c:Context){invalidate();ctx=c;enabled=false;c.status(c.available?'Written clip captions are off.':'Written clip captions unavailable.')},
+    enable(on:boolean){invalidate();enabled=on&&!!ctx&&(ctx.available||!!ctx.publishRecognition);ctx?.status(enabled?(ctx.available?'New clips will get a transcript and a written caption.':'New clips can get a transcript; written captions are unavailable.'):'Clip transcripts and written captions are off.')},
     enqueue(card:ClipCard,focus?:ClipAudioFocus){
       const c=ctx,v=generation,initialPending=pending;if(!c||!enabled)return;
       const sourceCurrent=c.current();if(ctx!==c||!enabled||generation!==v||pending!==initialPending)return;

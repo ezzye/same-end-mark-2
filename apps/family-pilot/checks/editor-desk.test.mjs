@@ -49,7 +49,7 @@ test('the prompt is assembled per profile and keeps the shared cautions',()=>{
 
 test('adapter sends context beside numbered excerpts and restores evidence identity',async()=>{
  let options;const result=await adapter(async(_u,o)=>{options=o;return reply(post)})({transcripts:segments,purpose:'editor',freshRefs:[2],context:{brief:'Cup tie, archive',story}});
- const body=JSON.parse(options.body);assert.equal(body.messages[0].content,EDITOR_PROMPT);assert.equal(body.max_tokens,768);
+ const body=JSON.parse(options.body);assert.equal(body.messages[0].content,EDITOR_PROMPT);assert.equal(body.max_tokens,1400);
  assert.deepEqual(JSON.parse(body.messages[1].content),{brief:'Cup tie, archive',story,glossary:Object.keys(EDITOR_GLOSSARIES.football),excerpts:[{ref:'1',text:segments[0].text,fresh:false},{ref:'2',text:segments[1].text,fresh:true}]});
  assert.ok(!options.body.includes('startMs')&&!options.body.includes('secret-key'));
  assert.deepEqual(result,{kind:'key-moment',headline:'From the commentary',significance:3,text:post.text,evidence:[{id:'b',revision:0,quote:segments[1].text},{id:'a',revision:0,quote:segments[0].text}],model:'deepseek-flash',usage:{},notes:[]});
@@ -120,9 +120,9 @@ test('the Editor reads up to twelve excerpts; context is refused outside the Edi
 });
 
 test('every glossary entry is within the post limits, score-free and matchable by its own terms',()=>{
- assert.deepEqual(EDITOR_PROFILES,['football','general']);assert.deepEqual(EDITOR_GLOSSARIES.general,{});
+ assert.deepEqual(EDITOR_PROFILES,['football','boxing','general']);assert.deepEqual(EDITOR_GLOSSARIES.general,{});
  const bytes=t=>new TextEncoder().encode(t).length;
- for(const [key,entry] of Object.entries(EDITOR_GLOSSARIES.football)){
+ for(const [key,entry] of [...Object.entries(EDITOR_GLOSSARIES.football),...Object.entries(EDITOR_GLOSSARIES.boxing)]){
   assert.equal(key,key.toLowerCase().trim());assert.ok(validateEditorFields({kind:'explainer',headline:entry.headline,significance:1},false));
   assert.ok(entry.text.length<=400&&bytes(entry.text)<=640,key);assert.equal(containsNumericalScore(entry.text),false,key);assert.equal(containsNumericalScore(entry.headline),false,key);
   assert.ok(entry.match.length&&entry.match.every(term=>term===term.toLowerCase()&&glossaryMatches(entry,'They mention the '+term+' here.')),key);assert.ok(isGlossaryText(entry.text));
@@ -351,7 +351,7 @@ test('caption context carries the note, profile and notebook names only, and is 
 
 test('live text: a short post is accepted and the score is kept out of model context',async()=>{
  const full='Rossi breaks clear of the defence and bears down on goal. The goalkeeper comes out to meet him and smothers the shot at his feet. The speakers call it a big moment for the home side.';
- let line='Score on screen: HAL 1–0 MAR (34:12).';
+ let line='At 12:34 UTC the scoreboard showed HAL 1–0 MAR with 34:12 on the match clock.';
  const d=await desk((body,n)=>result(body,{headline:'Rossi is denied',significance:2,text:n===1?'Rossi breaks clear.':full}),'football',{liveText:true,scoreLine:()=>line});
  try{
   await d.say(['Rossi breaks clear of the defence.',2000,6000]);await d.until(()=>d.f.host.list().length===1);

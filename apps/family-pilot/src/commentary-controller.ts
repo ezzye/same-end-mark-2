@@ -18,7 +18,7 @@ const KEY_MOMENT_QUIET_MS=40000,MAX_EXPLAINED=24;
 // Explainers are a garnish: at most one every three minutes, and never on the heels of a correction.
 const EXPLAINER_GAP_MS=180000;
 /** What the app supplies for the live-desk Editor: the standing posts, the sharer's note and profile, and a way to replace a post. */
-export type EditorDesk={story:()=>StoryPost[];brief:()=>string;profile:()=>EditorProfile;/** Hold posts to the live-text house rules: full sentences, two to four of them. */liveText?:boolean;/** The score currently read from the sharer's screen, as a ready sentence, or ''. */scoreLine?:(post:EditorPost,snapshot:TranscriptEntry[])=>string;revise:(entryId:string,post:EditorPost,snapshot:TranscriptEntry[],current:()=>boolean)=>Promise<unknown>};
+export type EditorDesk={story:()=>StoryPost[];brief:()=>string;profile:()=>EditorProfile;/** What the sharer's laptop has lately read from the shared picture, as one line, or ''. */screen?:()=>string;/** Hold posts to the live-text house rules: full sentences, two to four of them. */liveText?:boolean;/** The score currently read from the sharer's screen, as a ready sentence, or ''. */scoreLine?:(post:EditorPost,snapshot:TranscriptEntry[])=>string;revise:(entryId:string,post:EditorPost,snapshot:TranscriptEntry[],current:()=>boolean)=>Promise<unknown>};
 const glossaryKey=(headline:string)=>{for(const glossary of Object.values(EDITOR_GLOSSARIES as Record<string,Record<string,{headline:string}>>))for(const [key,entry] of Object.entries(glossary))if(entry.headline===headline)return key};
 type Config={available:boolean;url:string;editorialBatchMs?:number};
 type Context={roomId:string;sourceKey:string;token:string;config:Config;current:()=>boolean;active:()=>boolean;transcripts:()=>TranscriptEntry[];publish:(result:CommentaryResult|EditorPost,snapshot:TranscriptEntry[],current:()=>boolean)=>Promise<unknown>;status:(s:string)=>void;editor?:EditorDesk;request?:(body:unknown,signal:AbortSignal,purpose:'commentary',current?:()=>boolean,options?:{prepare?:()=>unknown})=>Promise<unknown>};
@@ -34,7 +34,7 @@ export function createCommentaryController(){
  let ctx:Context|undefined,enabled=false,generation=0,abort:AbortController|undefined,timer:ReturnType<typeof setTimeout>|undefined,last=0,retryNotBefore=0;const queued=new Map<string,TranscriptEntry>(),queuedAt=new Map<string,number>(),observed=new Map<string,string>();let accepted:TranscriptEntry[]=[],lastResult:CommentaryResult|undefined,omitted=false,phase='Off',correctionFence=-1,correctionEpoch=0;const attempts=new Map<string,number>();let retryJob:{snapshot:TranscriptEntry[];freshIds:Set<string>}|undefined;
  const notebook=createEditorNotebook(),session=createSessionTranscript();let explained:string[]=[],reviseNotes:{key:string;notes:string[]}|undefined,lastKeyAt=-Infinity,lastExplainerAt=-Infinity;
  function resetEditor(){notebook.clear();session.clear();if(ctx)session.reset(ctx.roomId,ctx.sourceKey);explained=[];reviseNotes=undefined;lastKeyAt=-Infinity;lastExplainerAt=-Infinity}
- const status=(c:Context,text:string)=>{phase=text;c.status(omitted?`${text} · Some older excerpts did not receive an AI update.`:text)};
+ const status=(c:Context,text:string)=>{phase=text;c.status(omitted?`${text} · Some older excerpts were not written up.`:text)};
  const markOmitted=(c:Context)=>{omitted=true;status(c,phase)};
  const stopTimer=()=>{if(timer)clearTimeout(timer);timer=undefined};
  function invalidate(){generation++;abort?.abort();abort=undefined;last=performance.now();stopTimer()}
@@ -54,7 +54,7 @@ export function createCommentaryController(){
   // Background only: a faulty context supplier fails this attempt before any provider call.
   let storyIds=new Map<string,string>();
   const firstFresh=()=>snapshot.find(t=>freshIds.has(t.id)&&queued.get(t.id)===t)?.id;
-  const editorBody=()=>{if(!c.editor)return {};const key=firstFresh(),composed=composeEditorContext({brief:c.editor.brief(),story:c.editor.story(),profile:c.editor.profile(),notebook:notebook.context(),revise:reviseNotes&&reviseNotes.key===key?reviseNotes.notes:undefined,explained});storyIds=composed.ids;return {purpose:'editor' as const,context:composed.context}};
+  const editorBody=()=>{if(!c.editor)return {};const key=firstFresh(),composed=composeEditorContext({brief:c.editor.brief(),story:c.editor.story(),profile:c.editor.profile(),screen:(()=>{try{return c.editor!.screen?.()??''}catch{return ''}})(),notebook:notebook.context(),revise:reviseNotes&&reviseNotes.key===key?reviseNotes.notes:undefined,explained});storyIds=composed.ids;return {purpose:'editor' as const,context:composed.context}};
   const owned=()=>ctx===c&&enabled&&v===generation&&!a.signal.aborted;
   const fenced=()=>snapshotCorrectionEpoch!==correctionEpoch||(correctionFence>=0&&snapshot.length>0&&Math.max(...snapshot.map(t=>t.endMs))<=correctionFence);
   const valid=()=>{try{return owned()&&c.current()&&owned()&&c.active()&&owned()&&(!prepared||(currentSnapshot(c,snapshot)&&!fenced()&&!correctionAfter(snapshot,[...queued.values()])))&&owned()}catch{return false}};
@@ -83,7 +83,7 @@ export function createCommentaryController(){
     const latest=desk.story().at(-1);if(latest?.text.trim().endsWith('?')&&post.kind!=='quote'&&post.kind!=='explainer')post.text=dropClosingQuestion(post.text);
     // A developing post is compared with the others, not with the post it replaces.
     const target=r.revises?storyIds.get(r.revises):undefined;
-    const key=firstFresh(),faults=post.text?subedit(post,desk.story().filter(p=>p.entryId!==target),notebook.context().people.map(p=>p.name),{liveText:desk.liveText===true}):[];
+    const key=firstFresh(),faults=post.text?subedit(post,desk.story().filter(p=>p.entryId!==target),notebook.context().people.map(p=>p.name),{liveText:desk.liveText===true,sourceWords:snapshot.filter(t=>freshIds.has(t.id)).reduce((n,t)=>n+(t.text.match(/[\p{L}\p{N}']+/gu)?.length??0),0)}):[];
     // Sub-editing: one more attempt at the same excerpts with the specific notes.
     if(faults.length&&key&&reviseNotes?.key!==key){reviseNotes={key,notes:faults};retryJob={snapshot:[...snapshot],freshIds:new Set(freshIds)};job.state='retryable';status(c,'Waiting');return}
     const failedTwice=faults.length>0;reviseNotes=undefined;job.state='completed';retryJob=undefined;
@@ -95,7 +95,7 @@ export function createCommentaryController(){
      // A developing post replaces the earlier one in place; if that is no longer possible it is published as new.
      // The app, not the model, states the score, and only from the sharer's own screen. Corrections and quotes are the speakers' words and stay untouched.
      let line='';try{line=post.kind==='correction'||post.kind==='quote'?'':desk.scoreLine?.(post,snapshot)??''}catch{line=''}
-     const sent=line?{...post,text:withScoreLine(post.text,line)}:post;
+     const sent=line?{...post,text:withScoreLine(post.text,line,1500,2400)}:post;
      if(target)await desk.revise(target,sent,snapshot,valid);else await c.publish(sent,snapshot,valid);
      if(valid()){if(r.notes?.length)notebook.apply(r.notes);accepted=snapshot;lastResult=post;if(post.significance===3)lastKeyAt=now}else if(ctx===c&&enabled&&v===generation&&c.current()&&c.active())markOmitted(c);
     }else if(!post.text){if(valid()&&r.notes?.length)notebook.apply(r.notes);accepted=[];lastResult=undefined}

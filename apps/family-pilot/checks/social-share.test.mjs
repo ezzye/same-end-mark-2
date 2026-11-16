@@ -1,0 +1,47 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {build} from 'esbuild';
+import Module from 'node:module';
+const b=await build({entryPoints:['src/social-share.ts'],bundle:true,format:'cjs',platform:'node',write:false});const mod=new Module(process.cwd()+'/social-share-test.cjs');mod.filename=process.cwd()+'/social-share-test.cjs';mod._compile(b.outputFiles[0].text,mod.filename);const {socialTargets,splitShareText,attachSocialShare}=mod.exports;
+const link='https://www.sameend.com/#room=R0om&share=Cap&post=ai%3Aabc%3Adef',words='Kane goes close. England press high & win it back.',prepared=`${words}\n\nJoin our private watchalong: ${link}`;
+
+test('prepared share text splits into the words and the room link that ends it',()=>{
+ assert.deepEqual(splitShareText(prepared),{body:`${words}\n\nJoin our private watchalong:`,link});
+ for(const bad of ['','No link here.','ends with ftp://example.test/x',undefined,'javascript:alert(1)'])assert.equal(splitShareText(bad),undefined);
+});
+
+test('every social target is a plain https link carrying the words and the full room link, fragment included',()=>{
+ const targets=socialTargets(prepared),by=Object.fromEntries(targets.map(t=>[t.id,t]));
+ assert.deepEqual(targets.map(t=>t.id),['x','whatsapp','threads','bluesky','telegram','facebook','instagram','tiktok']);
+ for(const t of targets){const u=new URL(t.href);assert.equal(u.protocol,'https:');assert(t.label)}
+ const x=new URL(by.x.href);assert.equal(x.origin+x.pathname,'https://x.com/intent/tweet');assert.equal(x.searchParams.get('url'),link,'the room and post reference survive encoding');assert.equal(x.searchParams.get('text'),`${words}\n\nJoin our private watchalong:`);
+ for(const id of ['whatsapp','threads','bluesky'])assert.equal(new URL(by[id].href).searchParams.get('text'),prepared);
+ assert.equal(new URL(by.telegram.href).searchParams.get('url'),link);assert.equal(new URL(by.facebook.href).searchParams.get('u'),link);
+ for(const id of ['facebook','instagram','tiktok']){assert.equal(by[id].copies,true);assert(by[id].note.includes('copied'))}
+ for(const id of ['x','whatsapp','threads','bluesky','telegram'])assert.equal(by[id].copies,undefined);
+ assert.equal(by.instagram.href,'https://www.instagram.com/');assert.match(by.instagram.note,/cannot be tapped/);
+ assert.deepEqual(socialTargets('No link.'),[],'no room link, no targets');
+});
+
+test('clipboard handoff reports success only after copying and reports unavailable clipboard',async()=>{
+
+ class E {constructor(){this.children=[];this.hidden=false;this.dataset={};this.textContent=''} append(...x){this.children.push(...x)} replaceChildren(...x){this.children=x} setAttribute(){} addEventListener(){} }
+ globalThis.document={createElement:()=>new E()};globalThis.window={open(){}};const dialog=new E(),full=new E(),status=new E();full.textContent=prepared;
+ Object.defineProperty(globalThis,'navigator',{configurable:true,value:{}});
+ const ui=attachSocialShare({dialog,full,status});ui.show();const row=dialog.children.find(x=>x.className==='social-share');
+ row.children.find(x=>x.dataset.social==='instagram').onclick();
+ assert.match(status.textContent,/Could not copy/);
+ let resolve;Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:()=>new Promise(r=>resolve=r)}}});
+ row.children.find(x=>x.dataset.social==='instagram').onclick();
+ assert.doesNotMatch(status.textContent,/copied/i);resolve();await Promise.resolve();assert.match(status.textContent,/copied/i);
+});
+
+test('X control counts the room link, CJK and emoji and withdraws stale handoffs',async()=>{
+
+ class E{constructor(){this.children=[];this.hidden=false;this.dataset={};this.textContent=''}append(...x){this.children.push(...x)}replaceChildren(...x){this.children=x}setAttribute(){}addEventListener(){}}
+ globalThis.document={createElement:()=>new E()};let opened=0;globalThis.window={open(){opened++}};
+ const dialog=new E(),full=new E(),status=new E();full.textContent=`${'a'.repeat(256)} ${link}`;let allowed=true;
+ const social=attachSocialShare({dialog,full,status,valid:()=>allowed});social.show();let row=dialog.children.find(x=>x.className==='social-share'),x=row.children.find(e=>e.dataset.social==='x');
+ assert.equal(x.disabled,undefined);assert.equal('href' in x,false,'no context-menu link can bypass validation');
+ full.textContent=`${'a'.repeat(257)} ${link}`;social.show();x=row.children.find(e=>e.dataset.social==='x');assert.equal(x.disabled,true);
+ full.textContent=`${'a'.repeat(254)} ⚽ ${link}`;social.show();x=row.children.find(e=>e.dataset.social==='x');assert.equal(x.disabled,true);
+ full.textContent=`Moment ${link}`;social.show();x=row.children.find(e=>e.dataset.social==='x');allowed=false;x.onclick();assert.equal(opened,0);assert.equal(row.hidden,true);
+});

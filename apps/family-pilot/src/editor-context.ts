@@ -1,4 +1,5 @@
 import type {CommentaryEntry} from './commentary-room';
+import {isDeskVersion} from './desk-version';
 import {splitScoreLine} from './score-line';
 import {validateEditorContext,type EditorContext,type EditorKind,type EditorProfile} from './commentary-contract';
 import type {NotebookContext} from './editor-notebook';
@@ -16,6 +17,12 @@ export type StoryPost={entryId:string;kind:EditorKind;headline:string;text:strin
  * is never offered for revision by the Editor. A post develops at most once: one
  * already updated is not offered again, so a run of events cannot collapse into a
  * single post. Member chat is never part of this. */
+/** The running order is for continuity, so a long passage is represented by its opening: whole sentences up to the context limit. */
+function storyText(text:string):string {
+ const first=text.split(/\n\s*\n/u)[0].trim();if(first.length<=400&&new TextEncoder().encode(first).length<=640)return first;
+ let kept='';for(const sentence of first.match(/[^.!?]+[.!?]+["'”’)]*\s*/gu)??[]){if((kept+sentence).trim().length>380)break;kept+=sentence}
+ return (kept.trim()||first.slice(0,380)).trim();
+}
 export function editorStory(entries:readonly CommentaryEntry[],state:(entry:CommentaryEntry)=>'current'|'unknown'|'stale'):StoryPost[] {
  const story:StoryPost[]=[];
  for(const entry of entries){
@@ -24,7 +31,7 @@ export function editorStory(entries:readonly CommentaryEntry[],state:(entry:Comm
   if(!standing)continue;
   const kind=entry.kind??'update';
   // The score line is the app's addition, not the Editor's words: it stays out of the running order sent back to the model.
-  story.push({entryId:entry.id,kind,headline:entry.headline??'',text:splitScoreLine(entry.text).body,revisable:current&&entry.version==='semk2-commentary/2'&&!entry.edited&&!entry.updated&&entry.revision<99&&(EDITOR_REVISABLE_KINDS as readonly string[]).includes(kind)});
+  story.push({entryId:entry.id,kind,headline:entry.headline??'',text:storyText(splitScoreLine(entry.text).body),revisable:current&&isDeskVersion(entry.version)&&!entry.edited&&!entry.updated&&entry.revision<99&&(EDITOR_REVISABLE_KINDS as readonly string[]).includes(kind)});
  }
  return story.slice(-STORY_POSTS);
 }
@@ -35,16 +42,20 @@ export function editorBrief(sourceNote:unknown):string {
  return note.length<=BRIEF_CHARS&&!control.test(note)?note:'';
 }
 
-type Parts={brief:string;story:readonly StoryPost[];profile:EditorProfile;notebook?:NotebookContext;revise?:readonly string[];explained?:readonly string[]};
+type Parts={brief:string;story:readonly StoryPost[];profile:EditorProfile;notebook?:NotebookContext;revise?:readonly string[];explained?:readonly string[];screen?:string};
 /** Assemble and bound the context for one request. Revisable posts are given the
  * short ids p1 to p4; `ids` maps those back to the signed posts. If the context is
  * too large the oldest posts are dropped first, then the notebook. */
+/** Screen text is context only: one plain line, control characters removed, within the contract's limit. */
+function screenLine(text:string|undefined):string {
+ return typeof text==='string'?text.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/gu,' ').replace(/\s+/gu,' ').trim().slice(0,300).trim():'';
+}
 export function composeEditorContext(parts:Parts):{context:EditorContext;ids:Map<string,string>} {
  const story=[...parts.story].slice(-STORY_POSTS);let notebook=parts.notebook;
  const emptyNotebook=(n:NotebookContext)=>!n.programme&&!n.people.length&&!n.threads.length&&!n.settled.length;
  for(;;){
   const ids=new Map<string,string>();
-  const context:EditorContext={brief:parts.brief,story:story.map((post,index)=>{const id='p'+(index+1);if(post.revisable)ids.set(id,post.entryId);return {kind:post.kind,headline:post.headline,text:post.text,...(post.revisable?{id}:{})}}),profile:parts.profile,...(notebook&&!emptyNotebook(notebook)?{notebook}:{}),...(parts.revise?.length?{revise:[...parts.revise]}:{}),...(parts.explained?.length?{explained:[...parts.explained]}:{})};
+  const context:EditorContext={brief:parts.brief,story:story.map((post,index)=>{const id='p'+(index+1);if(post.revisable)ids.set(id,post.entryId);return {kind:post.kind,headline:post.headline,text:post.text,...(post.revisable?{id}:{})}}),profile:parts.profile,...(notebook&&!emptyNotebook(notebook)?{notebook}:{}),...(screenLine(parts.screen)?{screen:screenLine(parts.screen)}:{}),...(parts.revise?.length?{revise:[...parts.revise]}:{}),...(parts.explained?.length?{explained:[...parts.explained]}:{})};
   try{return {context:validateEditorContext(context),ids}}catch(error){if(story.length)story.shift();else if(notebook)notebook=undefined;else throw error}
  }
 }

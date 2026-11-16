@@ -119,7 +119,7 @@ test('a single overlong frame is left as transcript and never sent as truncated 
 test('bounded backlog evicts older frames visibly and advances one request at a time',()=>withMocks(async({clock,calls})=>{
  const f=await setup();try{
   for(let i=0;i<55;i++)await f.emit(`A recorded action ${i}.`,i*1000,i*1000+500);
-  assert(f.statuses.some(s=>s.includes('older excerpts did not receive')));
+  assert(f.statuses.some(s=>s.includes('older excerpts were not written up')));
   await clock.tick(0);assert.equal(calls.length,1);const body=JSON.parse(calls[0].options.body);
   assert.equal(body.transcripts[0].startMs,7000);assert.equal(body.transcripts.length,6);assert.equal(body.freshRefs.length,6);
   calls[0].deferred.resolve(response({requestId:body.requestId,result:{text:'',model:'deepseek-flash',evidence:[]}}));await flush();await clock.tick(0);assert.equal(calls.length,2);assert.equal(JSON.parse(calls[1].options.body).transcripts[0].startMs,13000);
@@ -128,7 +128,7 @@ test('bounded backlog evicts older frames visibly and advances one request at a 
 
 test('expired queued excerpts remain raw transcript and are never dispatched',()=>withMocks(async({clock,calls})=>{
  const f=await setup();try{
-  await f.emit('An older action.',0);clock.jump(600000);await clock.tick(0);assert.equal(calls.length,0);assert.equal(f.room.list().length,1);assert(f.statuses.some(s=>s.includes('older excerpts did not receive')));
+  await f.emit('An older action.',0);clock.jump(600000);await clock.tick(0);assert.equal(calls.length,0);assert.equal(f.room.list().length,1);assert(f.statuses.some(s=>s.includes('older excerpts were not written up')));
   await f.emit('A newer action.',1000);await clock.tick(0);assert.equal(calls.length,1);const body=JSON.parse(calls[0].options.body);assert.deepEqual(body.transcripts.map(t=>t.text),['A newer action.']);
   calls[0].deferred.resolve(response({requestId:body.requestId,result:{text:'',model:'deepseek-flash',evidence:[]}}));await flush();
  }finally{f.c.detach();f.q.detach()}
@@ -153,8 +153,8 @@ test('expired backlog warning stays visible during and after a fresh request, th
   const f=await setup();try{
    await f.emit('Old source passage.',0);clock.jump(600000);await f.emit('Fresh source passage.',1000);await clock.tick(0);
    assert.equal(calls.length>=1,true);const call=calls.at(-1),body=JSON.parse(call.options.body);assert.deepEqual(body.transcripts.map(t=>t.text),['Fresh source passage.']);
-   assert.match(f.statuses.at(-1),/^Generating · Some older excerpts did not receive an AI update\.$/);
-   call.deferred.resolve(response({requestId:body.requestId,result:{text:'',model:'deepseek-flash',evidence:[]}}));await flush();assert.match(f.statuses.at(-1),/^Waiting · Some older excerpts did not receive an AI update\.$/);
+   assert.match(f.statuses.at(-1),/^Generating · Some older excerpts were not written up\.$/);
+   call.deferred.resolve(response({requestId:body.requestId,result:{text:'',model:'deepseek-flash',evidence:[]}}));await flush();assert.match(f.statuses.at(-1),/^Waiting · Some older excerpts were not written up\.$/);
    if(clear==='source reset')f.c.resetSource();else f.c.enable(false);
    assert.doesNotMatch(f.statuses.at(-1),/older excerpts/,clear);
   }finally{f.c.detach();f.q.detach()}
@@ -165,8 +165,8 @@ test('overflow during an active request preserves the generating phase and omiss
  const f=await setup();try{
   await f.emit('Initial action.',0,500);await clock.tick(0);assert.equal(calls.length,1);
   for(let i=1;i<=49;i++)await f.emit(`Later action ${i}.`,i*1000,i*1000+500);
-  assert.match(f.statuses.at(-1),/^Generating · Some older excerpts did not receive an AI update\.$/);
-  const body=JSON.parse(calls[0].options.body);calls[0].deferred.resolve(response({requestId:body.requestId,result:{text:'',model:'deepseek-flash',evidence:[]}}));await flush();assert.match(f.statuses.at(-1),/^Waiting · Some older excerpts did not receive an AI update\.$/);
+  assert.match(f.statuses.at(-1),/^Generating · Some older excerpts were not written up\.$/);
+  const body=JSON.parse(calls[0].options.body);calls[0].deferred.resolve(response({requestId:body.requestId,result:{text:'',model:'deepseek-flash',evidence:[]}}));await flush();assert.match(f.statuses.at(-1),/^Waiting · Some older excerpts were not written up\.$/);
  }finally{f.c.detach();f.q.detach()}
 }));
 
@@ -181,13 +181,13 @@ test('recorded spoken timing: failed oldest window, queued correction and later 
   for(let i=3;i<=8;i++)await f.emit(`Earlier source passage ${i}.`,i*10000+257,i*10000+7257);
   await clock.tick(0);assert.equal(calls.length,2);let body=JSON.parse(calls[1].options.body);assert.deepEqual(body.transcripts.map(t=>t.startMs),[257,10257,20257]);calls[1].deferred.reject(Error('injected provider failure'));await flush();
   await f.emit('Correction to the earlier description.',110257,117257);await f.emit('It was a pass, not a shot.',120257,124257);await f.emit('The ball returns to midfield.',150257,157257);
-  await clock.tick(0);assert.equal(calls.length,3,'correction window eventually receives the next shared slot');body=JSON.parse(calls[2].options.body);assert.deepEqual(body.transcripts.map(t=>t.startMs),[110257,120257]);const cited=body.transcripts[1];calls[2].deferred.resolve(response({requestId:body.requestId,result:{text:'A correction describes a pass.',model:'deepseek-flash',evidence:[{id:cited.id,revision:cited.revision,quote:'It was a pass, not a shot.'}]}}));await flush();assert.equal(f.published.length,1);assert(f.statuses.some(s=>s.includes('older excerpts did not receive')));
+  await clock.tick(0);assert.equal(calls.length,3,'correction window eventually receives the next shared slot');body=JSON.parse(calls[2].options.body);assert.deepEqual(body.transcripts.map(t=>t.startMs),[110257,120257]);const cited=body.transcripts[1];calls[2].deferred.resolve(response({requestId:body.requestId,result:{text:'A correction describes a pass.',model:'deepseek-flash',evidence:[{id:cited.id,revision:cited.revision,quote:'It was a pass, not a shot.'}]}}));await flush();assert.equal(f.published.length,1);assert(f.statuses.some(s=>s.includes('older excerpts were not written up')));
   await clock.tick(0);assert.equal(calls.length,4);body=JSON.parse(calls[3].options.body);assert(body.transcripts.some(t=>t.startMs===150257));calls[3].deferred.resolve(response({requestId:body.requestId,result:{text:'',model:'deepseek-flash',evidence:[]}}));await flush();assert.equal(f.room.list().length,12,'raw source transcript stays intact');
  }finally{f.c.detach();f.q.detach()}
 }));
 
 test('failed selected window retries without new arrivals and releases later backlog after two failures',()=>withMocks(async({clock,calls})=>{
- const f=await setup();try{await f.emit('Earlier complete passage.',0,5000);await f.emit('Later independent passage.',40000,45000);await clock.tick(0);let body=JSON.parse(calls[0].options.body);assert.deepEqual(body.transcripts.map(t=>t.startMs),[0]);calls[0].deferred.reject(Error('failure'));await flush();await clock.tick(0);assert.equal(calls.length,2);body=JSON.parse(calls[1].options.body);assert.deepEqual(body.transcripts.map(t=>t.startMs),[0]);calls[1].deferred.reject(Error('failure again'));await flush();await clock.tick(0);assert.equal(calls.length,3);body=JSON.parse(calls[2].options.body);assert.deepEqual(body.transcripts.map(t=>t.startMs),[40000]);assert(f.statuses.some(s=>s.includes('older excerpts did not receive')));calls[2].deferred.resolve(response({requestId:body.requestId,result:{text:'',model:'deepseek-flash',evidence:[]}}));await flush()}finally{f.c.detach();f.q.detach()}
+ const f=await setup();try{await f.emit('Earlier complete passage.',0,5000);await f.emit('Later independent passage.',40000,45000);await clock.tick(0);let body=JSON.parse(calls[0].options.body);assert.deepEqual(body.transcripts.map(t=>t.startMs),[0]);calls[0].deferred.reject(Error('failure'));await flush();await clock.tick(0);assert.equal(calls.length,2);body=JSON.parse(calls[1].options.body);assert.deepEqual(body.transcripts.map(t=>t.startMs),[0]);calls[1].deferred.reject(Error('failure again'));await flush();await clock.tick(0);assert.equal(calls.length,3);body=JSON.parse(calls[2].options.body);assert.deepEqual(body.transcripts.map(t=>t.startMs),[40000]);assert(f.statuses.some(s=>s.includes('older excerpts were not written up')));calls[2].deferred.resolve(response({requestId:body.requestId,result:{text:'',model:'deepseek-flash',evidence:[]}}));await flush()}finally{f.c.detach();f.q.detach()}
 }));
 
 test('timeout releases the slot and retries exact passage without new arrivals, ignoring late result',()=>withMocks(async({clock,calls})=>{
@@ -201,7 +201,7 @@ test('correction arriving while shared slot is busy supersedes only earlier wait
  const f=await setup(0);try{
   const busy=go(f.q,'busy','clip-caption');await f.emit('Earlier claim.',0,4000);await clock.tick(0);
   await f.emit('Correction to the earlier description.',11000,13000);await f.emit('It was a pass, not a shot.',14000,18000);await f.emit('A later independent passage.',50000,53000);
-  calls[0].deferred.resolve(response({}));await busy;await clock.tick(0);assert.equal(calls.length,2);let body=JSON.parse(calls[1].options.body);assert.deepEqual(body.transcripts.map(t=>t.startMs),[11000,14000]);assert(f.statuses.some(s=>s.includes('older excerpts did not receive')));calls[1].deferred.resolve(response({requestId:body.requestId,result:{text:'',model:'deepseek-flash',evidence:[]}}));await flush();await clock.tick(0);body=JSON.parse(calls[2].options.body);assert(body.transcripts.some(t=>t.startMs===50000),JSON.stringify([body.transcripts.map(t=>t.startMs),f.statuses]));calls[2].deferred.resolve(response({requestId:body.requestId,result:{text:'',model:'deepseek-flash',evidence:[]}}));await flush();assert.equal(f.room.list().length,4);
+  calls[0].deferred.resolve(response({}));await busy;await clock.tick(0);assert.equal(calls.length,2);let body=JSON.parse(calls[1].options.body);assert.deepEqual(body.transcripts.map(t=>t.startMs),[11000,14000]);assert(f.statuses.some(s=>s.includes('older excerpts were not written up')));calls[1].deferred.resolve(response({requestId:body.requestId,result:{text:'',model:'deepseek-flash',evidence:[]}}));await flush();await clock.tick(0);body=JSON.parse(calls[2].options.body);assert(body.transcripts.some(t=>t.startMs===50000),JSON.stringify([body.transcripts.map(t=>t.startMs),f.statuses]));calls[2].deferred.resolve(response({requestId:body.requestId,result:{text:'',model:'deepseek-flash',evidence:[]}}));await flush();assert.equal(f.room.list().length,4);
  }finally{f.c.detach();f.q.detach()}
 }));
 
@@ -210,13 +210,13 @@ test('source reset during retry backoff cancels the old job and permits new sour
 }));
 
 test('an overlong correction fences an in-flight claim even though it cannot be model input',()=>withMocks(async({clock,calls})=>{
- const f=await setup();try{await f.emit('A shot is described.',0,4000);await clock.tick(0);const body=JSON.parse(calls[0].options.body),t=body.transcripts[0];await f.emit('Correction to the earlier description.',10000,35001);calls[0].deferred.resolve(response({requestId:body.requestId,result:{text:'A shot is described.',model:'deepseek-flash',evidence:[{id:t.id,revision:t.revision,quote:t.text}]}}));await flush();assert.equal(f.published.length,0);await clock.tick(0);assert.equal(calls.length,1);assert.equal(f.room.list().length,2);assert(f.statuses.some(s=>s.includes('older excerpts did not receive')))}finally{f.c.detach();f.q.detach()}
+ const f=await setup();try{await f.emit('A shot is described.',0,4000);await clock.tick(0);const body=JSON.parse(calls[0].options.body),t=body.transcripts[0];await f.emit('Correction to the earlier description.',10000,35001);calls[0].deferred.resolve(response({requestId:body.requestId,result:{text:'A shot is described.',model:'deepseek-flash',evidence:[{id:t.id,revision:t.revision,quote:t.text}]}}));await flush();assert.equal(f.published.length,0);await clock.tick(0);assert.equal(calls.length,1);assert.equal(f.room.list().length,2);assert(f.statuses.some(s=>s.includes('older excerpts were not written up')))}finally{f.c.detach();f.q.detach()}
 }));
 
 test('correction during signing fences the old publication and reports the missed update',()=>withMocks(async({clock})=>{
  Object.defineProperty(globalThis,'crypto',{configurable:true,value:webcrypto});const identity=await createSourceIdentity(),room=createTranscriptRoom(()=>{});room.attach({roomId:'room',sourceKey:identity.publicKey,privateKey:identity.privateKey,current:()=>true,peers:()=>[],send:()=>true,changed:()=>{}});const signed=deferred(),statuses=[];let published=0,started=false;const c=createCommentaryController();
  c.attach({roomId:'room',sourceKey:identity.publicKey,token:'test',config:{available:true,url:'',editorialBatchMs:0,maxRequests:240},current:()=>true,active:()=>true,transcripts:()=>room.list(),request:async(_body,_signal,_purpose,_current,options)=>{const body=options.prepare(),t=body.transcripts[0];return {requestId:body.requestId,result:{text:'A shot is described.',model:'deepseek-flash',evidence:[{id:t.id,revision:t.revision,quote:t.text}]}}},publish:async(_result,_snapshot,current)=>{started=true;await signed.promise;if(current())published++},status:s=>statuses.push(s)});
- try{c.enable(true);await room.publish('A shot is described.',0,10000);c.observe();await clock.tick(0);assert(started);await room.publish('Correction: it was a pass.',9000,12000);c.observe();signed.resolve();await flush();assert.equal(published,0);assert.match(statuses.at(-1),/^Waiting · Some older excerpts did not receive/)}finally{c.detach()}
+ try{c.enable(true);await room.publish('A shot is described.',0,10000);c.observe();await clock.tick(0);assert(started);await room.publish('Correction: it was a pass.',9000,12000);c.observe();signed.resolve();await flush();assert.equal(published,0);assert.match(statuses.at(-1),/^Waiting · Some older excerpts were not written up/)}finally{c.detach()}
 }));
 
 test('overlapping correction fences earlier in-flight claim and the correction still proceeds',()=>withMocks(async({clock,calls})=>{
@@ -224,7 +224,7 @@ test('overlapping correction fences earlier in-flight claim and the correction s
   await f.emit('Earlier commentary reports a shot.',0,10000);await clock.tick(0);let body=JSON.parse(calls[0].options.body),old=body.transcripts[0];
   await f.emit('Correction: it was a pass.',9000,12000);
   calls[0].deferred.resolve(response({requestId:body.requestId,result:{text:'A shot is reported.',model:'deepseek-flash',evidence:[{id:old.id,revision:old.revision,quote:old.text}]}}));await flush();assert.equal(f.published.length,0,'overlapping correction must fence the older claim');
-  await clock.tick(0);assert.equal(calls.length,2,'correction becomes eligible without any new arrival');body=JSON.parse(calls[1].options.body);assert.deepEqual(body.transcripts.map(t=>t.text),['Correction: it was a pass.']);const corrected=body.transcripts[0];calls[1].deferred.resolve(response({requestId:body.requestId,result:{text:'A correction describes a pass.',model:'deepseek-flash',evidence:[{id:corrected.id,revision:corrected.revision,quote:corrected.text}]}}));await flush();assert.equal(f.published.length,1);assert.equal(f.published[0].current,true);assert(f.statuses.some(s=>s.includes('older excerpts did not receive')));
+  await clock.tick(0);assert.equal(calls.length,2,'correction becomes eligible without any new arrival');body=JSON.parse(calls[1].options.body);assert.deepEqual(body.transcripts.map(t=>t.text),['Correction: it was a pass.']);const corrected=body.transcripts[0];calls[1].deferred.resolve(response({requestId:body.requestId,result:{text:'A correction describes a pass.',model:'deepseek-flash',evidence:[{id:corrected.id,revision:corrected.revision,quote:corrected.text}]}}));await flush();assert.equal(f.published.length,1);assert.equal(f.published[0].current,true);assert(f.statuses.some(s=>s.includes('older excerpts were not written up')));
  }finally{f.c.detach();f.q.detach()}
 }));
 

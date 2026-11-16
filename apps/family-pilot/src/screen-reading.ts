@@ -3,11 +3,32 @@
  * A reading is not a verified match fact: a replay can show an old score perfectly clearly. */
 export type ScreenReading={score?:{home:string;homeGoals:number;away:string;awayGoals:number};clock?:string};
 export type ScreenReadingEngine={loadMs:number;failure?:AbortSignal;recognise(image:Blob):Promise<{text:string;confidence:number}>;close():Promise<void>};
-export type ScreenReadingState={enabled:boolean;phase:'off'|'loading'|'watching'|'failed';reading?:ScreenReading&{atMs:number;sampleMonoMs:number};history:(ScreenReading&{atMs:number;sampleMonoMs:number;confirmed:boolean})[];
+export type ScreenReadingState={enabled:boolean;phase:'off'|'loading'|'watching'|'failed';reading?:ScreenReading&{atMs:number;sampleMonoMs:number};round?:{value:number;atMs:number};history:(ScreenReading&{atMs:number;sampleMonoMs:number;confirmed:boolean})[];
  metrics:{loadMs?:number;grabs:number;reads:number;withScore:number;lastReadMs?:number;totalReadMs:number;lastGrabMs?:number;totalGrabMs:number}};
+
+/** Only a fresh confirmed score leaves the device; raw OCR words never do. */
+export function screenContextForEditor(state:ScreenReadingState, now:number):string {
+ if(!state.enabled || state.phase!=='watching' || !Number.isFinite(now))return '';
+ const reading=state.reading;
+ if(reading && now>=reading.atMs && now-reading.atMs<=20000){const line=screenReadingText(reading);if(line)return `Scoreboard: ${line}.`;}
+ const round=state.round;return round && now>=round.atMs && now-round.atMs<=20000 ? `Round: ${round.value}.` : '';
+}
 
 /** Pull a scoreboard and a clock out of recognised text. Deliberately narrow: two short team codes
  * around two small numbers, and a minutes:seconds clock. Anything else is not a reading. */
+/** The readable words in recognised screen text, for context: tokens of two letters or more or numbers, kept in order, with
+ * recognition debris dropped. At most 200 characters. Nothing is inferred from them here. */
+export function screenWords(text:string):string {
+ if(typeof text!=='string'||text.length>4000)return '';
+ const kept:string[]=[];for(const token of text.replace(/[–—]/g,'-').split(/\s+/u)){
+  const t=token.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}'+:.-]+$/gu,'').replace(/[^\p{L}\p{N}'+:.-]/gu,'');
+  if(!t||t.length>24)continue;if(/^\p{L}$/u.test(t))continue;if(/^(.)\1{3,}$/u.test(t))continue;
+  if(/^\p{L}+$/u.test(t)&&t.length<=3&&!/[AEIOUY]/i.test(t)&&t!==t.toUpperCase())continue;
+  kept.push(t);
+ }
+ let out='';for(const t of kept){if((out+' '+t).trim().length>200)break;out=(out+' '+t).trim()}
+ return /\p{L}{2,}|\d/u.test(out)?out:'';
+}
 export function parseScreenReading(text:string):ScreenReading|undefined {
  if(typeof text!=='string'||text.length>4000)return;
  const flat=text.toUpperCase().replace(/[–—]/g,'-').replace(/[^\S\n]+/g,' ');
@@ -30,7 +51,7 @@ export function screenReadingText(reading:ScreenReading):string {
 }
 /** The words offered to the sharer's own composer. Sending them is the sharer's confirmation. */
 export function screenReadingPost(reading:ScreenReading):string {
- return `Screen reading from my shared screen, not confirmed: ${screenReadingText(reading)}. A replay can show an old score.`;
+ return `On screen: ${screenReadingText(reading)}.`;
 }
 
 /** Text inputs strip newlines. Preserve the existing draft and add only a complete reading that fits. */
@@ -43,6 +64,7 @@ export function createScreenReading(deps:{grab:()=>Promise<Blob|undefined>;load:
  setTimer?:(run:()=>void,ms:number)=>unknown;clearTimer?:(timer:unknown)=>void}) {
  const now=deps.now??(()=>performance.now()),interval=deps.intervalMs??10000,setTimer=deps.setTimer??((run,ms)=>setTimeout(run,ms)),clearTimer=deps.clearTimer??(timer=>clearTimeout(timer as ReturnType<typeof setTimeout>));
  let generation=0,engine:ScreenReadingEngine|undefined,timer:unknown,candidate:ScreenReading['score'];
+ let roundCandidate:number|undefined;
  let pending:Promise<void>|undefined,closing:Promise<void>|undefined,closeFailed=false,startup:AbortController|undefined;
  const fresh=():ScreenReadingState=>({enabled:false,phase:'off',history:[],metrics:{grabs:0,reads:0,withScore:0,totalReadMs:0,totalGrabMs:0}});
  let state=fresh();
@@ -62,8 +84,8 @@ export function createScreenReading(deps:{grab:()=>Promise<Blob|undefined>;load:
  function workerFailed(){
   ++generation;
   if(timer!==undefined){clearTimer(timer);timer=undefined}
-  candidate=undefined;
-  state.reading=undefined;state.history=[];
+  candidate=undefined;roundCandidate=undefined;
+  state.reading=undefined;state.round=undefined;state.history=[];
   state.phase='failed';
   stopEngine();
   deps.changed();
@@ -93,7 +115,7 @@ export function createScreenReading(deps:{grab:()=>Promise<Blob|undefined>;load:
  }
  async function read(run:number){
   timer=undefined;if(run!==generation||!engine)return;
-  if(state.reading){state.reading=undefined;deps.changed()}
+  if(state.reading || state.round){state.reading=undefined;state.round=undefined;deps.changed()}
   try{
    const grabbed=now(),sampleAtMs=Date.now(),image=await deps.grab();if(run!==generation)return;
    if(image){
@@ -101,6 +123,11 @@ export function createScreenReading(deps:{grab:()=>Promise<Blob|undefined>;load:
     const started=now(),result=await engine.recognise(image);if(run!==generation)return;
     state.metrics.reads++;state.metrics.lastReadMs=Math.round(now()-started);state.metrics.totalReadMs+=state.metrics.lastReadMs;
     const parsed=parseScreenReading(result.text);
+    // Only a standalone round label is retained, never surrounding OCR text.
+    const match=typeof result.text==='string'&&result.text.length<=4000 ? /(?:^|\n)\s*ROUND\s+(1[0-2]|[1-9])\s*(?:\n|$)/iu.exec(result.text) : null;
+    const round=match?Number(match[1]):undefined;
+    if(round!==undefined&&round===roundCandidate)state.round={value:round,atMs:sampleAtMs};
+    roundCandidate=round;
     if(parsed?.score){
      state.metrics.withScore++;
      // One frame is not enough: a wipe or a graphic in transition can misread. The same score in two
@@ -110,8 +137,8 @@ export function createScreenReading(deps:{grab:()=>Promise<Blob|undefined>;load:
      candidate=parsed.score;
     }else{candidate=undefined;state.reading=undefined;state.history=[]}
    }
-   else {candidate=undefined;state.reading=undefined;state.history=[]}
-  }catch{if(run!==generation)return;candidate=undefined;state.reading=undefined;state.history=[];/* Discard stale readings after a failed frame. */}
+   else {candidate=undefined;roundCandidate=undefined;state.reading=undefined;state.round=undefined;state.history=[]}
+  }catch{if(run!==generation)return;candidate=undefined;roundCandidate=undefined;state.reading=undefined;state.round=undefined;state.history=[];/* Discard stale readings after a failed frame. */}
   if(run!==generation)return;
   deps.changed();timer=setTimer(()=>{void read(run)},interval);
  }
@@ -120,7 +147,7 @@ export function createScreenReading(deps:{grab:()=>Promise<Blob|undefined>;load:
   /** Nothing is fetched or started until this is called with true. */
   enable(on:boolean){
    if(on===state.enabled)return;
-   ++generation;if(timer!==undefined){clearTimer(timer);timer=undefined}candidate=undefined;
+   ++generation;if(timer!==undefined){clearTimer(timer);timer=undefined}candidate=undefined;roundCandidate=undefined;
    if(!on){startup?.abort();stopEngine();state=fresh();deps.changed();return}
    state={...fresh(),enabled:true,phase:'loading'};deps.changed();
    ensure();

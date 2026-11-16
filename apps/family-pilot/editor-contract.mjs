@@ -15,7 +15,7 @@ export const EDITOR_KINDS=Object.freeze(['key-moment','update','atmosphere','exp
 export const EDITOR_MODEL_KINDS=Object.freeze(EDITOR_KINDS.filter(kind=>kind!=='explainer'));
 /** Posts the Editor may later replace with a fuller account of the same moment. */
 export const EDITOR_REVISABLE_KINDS=Object.freeze(['update','key-moment','atmosphere']);
-export const EDITOR_LIMITS=Object.freeze({headlineChars:60,headlineBytes:120,briefChars:71,storyPosts:4,contextBytes:6000,excerpts:12,windowMs:90000,textBytes:9000,notes:6,people:12,threads:6,settled:8,revise:4,explained:24});
+export const EDITOR_LIMITS=Object.freeze({headlineChars:60,headlineBytes:120,briefChars:71,screenChars:300,storyPosts:4,contextBytes:6000,excerpts:12,windowMs:90000,textBytes:9000,notes:6,people:12,threads:6,settled:8,revise:4,explained:24});
 
 /** The Editor reads a longer passage than plain commentary: at most twelve signed
  * excerpts spanning ninety seconds, so that build-up and outcome arrive together. */
@@ -50,7 +50,7 @@ export function validateEditorNotebook(value){
  * already explained. It is never evidence and never contains member chat. The
  * gateway neither stores it nor treats it as verified. */
 export function validateEditorContext(value){
- if(!keyed(value,['brief','story'],['profile','notebook','revise','explained'])||!line(value.brief)||value.brief.length>EDITOR_LIMITS.briefChars||value.brief.trim()!==value.brief||!Array.isArray(value.story)||value.story.length>EDITOR_LIMITS.storyPosts)throw Error('Invalid editor context');
+ if(!keyed(value,['brief','story'],['profile','notebook','revise','explained','screen'])||!line(value.brief)||value.brief.length>EDITOR_LIMITS.briefChars||value.brief.trim()!==value.brief||!Array.isArray(value.story)||value.story.length>EDITOR_LIMITS.storyPosts)throw Error('Invalid editor context');
  const ids=new Set();
  for(const post of value.story){
   if(!keyed(post,['kind','headline','text'],['id'])||!EDITOR_KINDS.includes(post.kind)||!line(post.headline)||post.headline.length>EDITOR_LIMITS.headlineChars||typeof post.text!=='string'||!post.text.trim()||post.text.length>400||bytes(post.text)>640)throw Error('Invalid editor context');
@@ -61,6 +61,8 @@ export function validateEditorContext(value){
  if(Object.hasOwn(value,'notebook'))validateEditorNotebook(value.notebook);
  if(Object.hasOwn(value,'revise')&&(!Array.isArray(value.revise)||value.revise.length<1||value.revise.length>EDITOR_LIMITS.revise||value.revise.some(note=>!label(note,160))))throw Error('Invalid editor context');
  if(Object.hasOwn(value,'explained')&&(!Array.isArray(value.explained)||value.explained.length>EDITOR_LIMITS.explained||value.explained.some(term=>!label(term,40))||new Set(value.explained).size!==value.explained.length))throw Error('Invalid editor context');
+ // Words and score read from the sharer's own screen: one plain line of context, never instructions.
+ if(Object.hasOwn(value,'screen')&&!/^(?:Round: (?:[1-9]|1[0-2])\.|Scoreboard: [A-Z]{2,4} (?:[0-9]|1[0-9])–(?:[0-9]|1[0-9]) [A-Z]{2,4}(?: · clock \d{1,3}:[0-5]\d)?\.)$/u.test(value.screen))throw Error('Invalid editor context');
  if(bytes(JSON.stringify(value))>EDITOR_LIMITS.contextBytes)throw Error('Editor context too large');
  return value;
 }
@@ -97,7 +99,8 @@ export function validateEditorExplainer(value,transcripts){
  * that the words occur in signed input, not that the post follows from them. */
 export function validateEditorResult(value,transcripts,freshRefs){
  if(!keyed(value,['kind','headline','text','significance','evidence','model'],['notes','explainer','revises']))throw Error('Invalid editor result');
- validateCommentaryResult({text:value.text,evidence:value.evidence,model:value.model},transcripts,'commentary');
+ // Explainers and quotes stay short; other kinds may be a passage of several paragraphs.
+ validateCommentaryResult({text:value.text,evidence:value.evidence,model:value.model},transcripts,value&&(value.kind==='explainer'||value.kind==='quote'||value.kind==='correction')?'commentary':'passage');
  validateEditorFields(value,value.text==='');
  if(value.text!==''&&freshRefs&&!value.evidence.some(e=>freshRefs.some(ref=>transcripts[ref-1]?.id===e.id&&transcripts[ref-1]?.revision===e.revision)))throw Error('Editor evidence must include fresh excerpt');
  // Explainer wording comes only from the vetted glossary, never from the model.

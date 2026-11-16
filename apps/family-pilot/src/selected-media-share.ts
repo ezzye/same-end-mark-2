@@ -1,4 +1,5 @@
 import { safeOutboundCaption } from "./outbound-safe";
+import { attachSocialShare } from "./social-share";
 import twitterText from "twitter-text";
 import { clipContextNote, clipSourceNote } from "./clip-presentation";
 import type { ClipCard } from "./clip-contract";
@@ -140,6 +141,8 @@ export function createSelectedMediaShare(options: {
     details,
     fullCaption,
   );
+  // The clip file is offered beside the social links, for sites that need the video uploaded by hand.
+  const social = attachSocialShare({ dialog, full: fullCaption, status, file: () => prepared?.file, valid: () => !!ready() });
   document.body.append(dialog);
   let previewUrl = "",
     draftRoom = "";
@@ -169,6 +172,7 @@ export function createSelectedMediaShare(options: {
     native.disabled = false;
   };
   const clear = () => {
+    social.clear();
     const focusOnAction = dialog.open && [download, copy, native].some(button => button === document.activeElement);
     prepare.hidden = false;
     if (focusOnAction && !prepare.disabled) prepare.focus({preventScroll: true});
@@ -209,8 +213,8 @@ export function createSelectedMediaShare(options: {
       updatedSource.textContent = "";
       return;
     }
-    const origin = currentSource.ai ? "AI caption from sampled speech" :
-      currentSource.recognition ? "speech recognition" : "source";
+    const origin = currentSource.ai ? "caption" :
+      currentSource.recognition ? "transcript" : "source";
     updatedSource.textContent = currentSource.text
       ? `Updated caption from ${origin}:\n${currentSource.text}`
       : "The source caption is no longer available.";
@@ -239,6 +243,7 @@ export function createSelectedMediaShare(options: {
         prepare.focus({preventScroll: true});
       fullCaption.hidden = true;
       fullCaption.textContent = "";
+      social.clear();
       copy.hidden = native.hidden = true;
     }
     status.textContent = reviewNotice();
@@ -261,9 +266,9 @@ export function createSelectedMediaShare(options: {
       ? `Sharer’s ${media.toLowerCase()}`
       : `${media} from ${sharer ? "the sharer" : author}`;
     const context = partialContext ? ", limited context" : "";
-    const provenance = ai ? "AI caption from sampled speech" : recognition ? "Speech recognition" : "";
-    const label = edited && recognition && !ai ? "Edited speech recognition" : edited ? `Edited ${provenance}` : provenance;
-    return `${origin}${context}${text.trim() && provenance ? ` · ${label} (uncertain)` : ""}.`;
+    const provenance = ai ? "Caption" : recognition ? "Transcript" : "";
+    const label = edited && recognition && !ai ? "Edited transcript" : edited ? `Edited ${provenance}` : provenance;
+    return `${origin}${context}.`;
   };
   const update = () => {
     resetHandoff();
@@ -461,6 +466,7 @@ export function createSelectedMediaShare(options: {
           const focusOnPrepare = document.activeElement === prepare;
           prepare.hidden = true;
           if (focusOnPrepare) (native.hidden ? copy : native).focus({preventScroll: true});
+          social.show();
           watchAuthority();
         } finally {
           if (guard !== undefined) clearTimeout(guard);

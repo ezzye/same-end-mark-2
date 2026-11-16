@@ -282,7 +282,7 @@ test('local recognition is published without an AI provider and omitted speech i
 
 
 test('provider-unavailable status never claims recognition was added when admission refuses',async()=>{
- const f=fixture(),card=f.add('refused');f.c.available=false;f.c.publishRecognition=()=>false;f.h.acquire=()=>({ready:Promise.resolve(),submit(_pcm,cb){cb.result({segments:[{text:'A clear example of recognised speech.',startMs:0,endMs:1000}],omittedSegments:0,adjustedSegments:0})},release(){}});f.controller.attach(f.c);f.controller.enable(true);f.controller.enqueue(card);await tick();assert.equal(f.calls.requests.length,0);assert(f.calls.statuses.some(s=>s==='No speech recognition sample was added. The original clip caption remains available.'));assert(!f.calls.statuses.some(s=>s.startsWith('Speech recognition added')));f.controller.detach();
+ const f=fixture(),card=f.add('refused');f.c.available=false;f.c.publishRecognition=()=>false;f.h.acquire=()=>({ready:Promise.resolve(),submit(_pcm,cb){cb.result({segments:[{text:'A clear example of recognised speech.',startMs:0,endMs:1000}],omittedSegments:0,adjustedSegments:0})},release(){}});f.controller.attach(f.c);f.controller.enable(true);f.controller.enqueue(card);await tick();assert.equal(f.calls.requests.length,0);assert(f.calls.statuses.some(s=>s==='No transcript was added. The original clip caption remains available.'));assert(!f.calls.statuses.some(s=>s.startsWith('Speech recognition added')));f.controller.detach();
 });
 
 test('contiguous local speech preserves buildup and outcome without AI',async()=>{

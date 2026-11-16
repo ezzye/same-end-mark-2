@@ -1,4 +1,5 @@
 import { safeOutboundCaption } from "./outbound-safe";
+import { attachSocialShare } from "./social-share";
 import twitterText from "twitter-text";
 import type { FeedEntry } from "./room-feed";
 
@@ -62,6 +63,7 @@ export function createSelectedChatShare(options: {
     returnFocus = null;
     if (previous?.isConnected && document.activeElement !== previous) previous.focus();
     generation++;
+    clearTimeout(idle);
     selected = undefined;
     fullCaption.textContent = "";
     fullCaption.hidden = true;
@@ -99,6 +101,7 @@ export function createSelectedChatShare(options: {
     native.hidden = true;
     fullCaption.textContent = "";
     fullCaption.hidden = true;
+    social.clear();
     status.textContent = "";
     return ++generation;
   }
@@ -132,6 +135,8 @@ export function createSelectedChatShare(options: {
   prepare.type = "button";
   prepare.textContent = "Prepare share text";
   dialog.insertBefore(prepare, native);
+  const social = attachSocialShare({ dialog, full: fullCaption, status, valid: () => !!selected && options.current(selected) && options.roomId() === preparedRoom && options.availability?.(selected) === preparedAvailability && Date.now() - preparedAt <= 30000 });
+  let idle: ReturnType<typeof setTimeout> | undefined;
   native.hidden = true;
   prepare.onclick = () => {
     void (async () => {
@@ -146,6 +151,7 @@ export function createSelectedChatShare(options: {
         preparedRoom = options.roomId();
         preparedAvailability = selected && options.availability?.(selected);
         preparedAt = Date.now();
+        social.show();
         const parsed = twitterText.parseTweet(prepared);
         fit.textContent = `X: ${parsed.weightedLength}/280 weighted characters${parsed.valid ? "" : " — edit to fit"}`;
         status.textContent =
@@ -160,6 +166,9 @@ export function createSelectedChatShare(options: {
     fullCaption.hidden = true;
     prepared = "";
     native.hidden = true;
+    social.clear();
+    clearTimeout(idle);
+    idle = setTimeout(() => prepare.click(), 700);
   });
   native.onclick = () => {
     const e = selected;
@@ -226,6 +235,8 @@ export function createSelectedChatShare(options: {
         dialog.showModal();
       }
       title.focus();
+      clearTimeout(idle);
+      prepare.click();
     },
     close() {
       if (dialog.open) dialog.close();

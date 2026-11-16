@@ -19,7 +19,7 @@ function clock(ms:number){
 }
 
 function detail(entry:RecapExcerpt,source:string,recordingNumber?:number){
-  const provenance=entry.kind==='ai'?(entry.edited?'AI commentary, edited by the sharer':'AI commentary'):
+  const provenance=entry.kind==='ai'?(entry.edited?'Live text, edited by the sharer':'Live text'):
     entry.correction?'Transcript correction, check the original words':
     entry.kind==='transcript'||entry.kind==='clip-transcript'?'Automatic transcript':
     entry.reportType==='score'?'Reported score':'Editorial note';

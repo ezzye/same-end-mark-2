@@ -1,15 +1,30 @@
+import twitterText from 'twitter-text';
 import type {CommentaryEntry} from './commentary-room';
 
-/** The words offered when the sharer shares one of the Editor's posts. The sharer may edit them. */
-export function editorShareCaption(entry:Pick<CommentaryEntry,'headline'|'text'>):string {
- const headline=(entry.headline??'').trim(),text=entry.text.trim();
- return headline&&!text.toLowerCase().startsWith(headline.toLowerCase())?`${headline}${/[.!?:]$/.test(headline)?'':'.'} ${text}`:text;
+const invitation = 'Join our private watchalong: ';
+
+// X counts each link as one shortened URL. Reserve the invitation and link
+// before choosing copy so that the default is usable even with a long room URL.
+const fits = (caption: string, link: string) =>
+  twitterText.parseTweet(`${caption}\n\n${invitation}${link}`).valid;
+
+export function editorShareCaption(entry: Pick<CommentaryEntry, 'headline' | 'text'>, link = 'https://www.sameend.com/'): string {
+  const first = entry.text.trim().split(/\n\s*\n/u)[0]!.replace(/\s+/gu, ' ').trim();
+  const headline = (entry.headline ?? '').trim();
+  const title = headline && !/[.!?:]$/u.test(headline) ? headline + '.' : headline;
+  if (!first) return title;
+  let caption = first.toLowerCase().startsWith(headline.toLowerCase()) ? '' : title;
+  const sentences = first.match(/[^.!?]+(?:[.!?]+(?:["'”’)\]]+)?(?=\s|$)|$)/gu) ?? [first];
+  for (const sentence of sentences) {
+    const next = [caption, sentence.trim()].filter(Boolean).join(' ');
+    if (!fits(next, link)) break;
+    caption = next;
+  }
+  if (caption) return caption;
+  // An unusually long opening can still be shared under its original headline.
+  return title || first;
 }
-/** Where the words came from. Added at export, outside the editable caption, so it always leaves with the text. */
-export function editorShareDisclosure(entry:Pick<CommentaryEntry,'kind'>):string {
- return entry.kind==='explainer'?'Background chosen by AI from the Same End glossary.':'From an AI post based on the room transcript. The transcript and AI can be wrong.';
-}
-/** The complete exported text: the sharer's caption, the disclosure, then the room link. */
-export function editorShareText(caption:string,entry:Pick<CommentaryEntry,'kind'>,link:string):string {
- return `${caption.trim()}\n\n${editorShareDisclosure(entry)}\n\nJoin our private watchalong: ${link}`;
+
+export function editorShareText(caption: string, _entry: Pick<CommentaryEntry, 'kind'>, link: string): string {
+  return `${caption.trim()}\n\n${invitation}${link}`;
 }

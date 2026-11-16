@@ -7,7 +7,7 @@ export type CommentaryRequest={roomId:string;sourceKey:string;requestId:string;t
 export type ClipCaptionRequest={roomId:string;sourceKey:string;requestId:string;purpose:'clip-caption';transcripts:ClipAudioProof[]};
 export type AIRequest=CommentaryRequest|ClipCaptionRequest;
 export const validateCommentaryInput=(value:unknown,roomId:string,sourceKey:string):TranscriptEntry[]=>input(value,roomId,sourceKey) as TranscriptEntry[];
-export const validateCommentaryResult=(value:unknown,transcripts:(TranscriptEntry|ClipAudioProof)[],purpose:'commentary'|'clip-caption'='commentary'):CommentaryResult=>result(value,transcripts,purpose) as CommentaryResult;
+export const validateCommentaryResult=(value:unknown,transcripts:(TranscriptEntry|ClipAudioProof)[],purpose:'commentary'|'clip-caption'|'passage'='commentary'):CommentaryResult=>result(value,transcripts,purpose) as CommentaryResult;
 import {validateEditorContext as editorContext,validateEditorResult as editorResult,validateEditorFields as editorFields,validateEditorInput as editorInput,EDITOR_LIMITS as editorLimits} from '../editor-contract.mjs';
 import type {NotebookNote,NotebookContext} from './editor-notebook';
 /** Live-desk Editor posts: the same grounded text and quotes, plus an editorial label, headline and significance. */
@@ -17,8 +17,8 @@ export type EditorFields={kind:EditorKind;headline:string;significance:1|2|3};
 export type EditorPost=CommentaryResult&EditorFields;
 /** A gateway result: the post, plus notebook notes, an optional glossary explainer and an optional developing-post reference. */
 export type EditorResult=EditorPost&{notes?:NotebookNote[];explainer?:{headline:string;text:string;evidence:CommentaryEvidence[]};revises?:string};
-export type EditorProfile='football'|'general';
-export type EditorContext={brief:string;story:{kind:EditorKind;headline:string;text:string;id?:string}[];profile?:EditorProfile;notebook?:NotebookContext;revise?:string[];explained?:string[]};
+export type EditorProfile='football'|'boxing'|'general';
+export type EditorContext={brief:string;story:{kind:EditorKind;headline:string;text:string;id?:string}[];profile?:EditorProfile;notebook?:NotebookContext;revise?:string[];explained?:string[];screen?:string};
 export const EDITOR_LIMITS=editorLimits as {excerpts:number;windowMs:number;storyPosts:number};
 export const validateEditorContext=(value:unknown):EditorContext=>editorContext(value) as EditorContext;
 export const validateEditorInput=(value:unknown,roomId:string,sourceKey:string):TranscriptEntry[]=>editorInput(value,roomId,sourceKey) as TranscriptEntry[];
