@@ -28,3 +28,6 @@ readers. Same End is a tool for sharing, owned by Unsigned Media Ltd, and the pa
 
 - Readers can no longer tell from the page that the text is machine-written. The owner accepts this.
 - ADR-059/060's "the disclosure always leaves with the text" is superseded.
+
+
+**Safety revision, not released:** ADR-068 now adds the score as a signed sentence which identifies the scoreboard and sample time. Older labelled and plain score lines remain readable.

@@ -142,7 +142,7 @@ export function createSelectedMediaShare(options: {
     fullCaption,
   );
   // The clip file is offered beside the social links, for sites that need the video uploaded by hand.
-  attachSocialShare({ dialog, full: fullCaption, status, file: () => prepared?.file });
+  const social = attachSocialShare({ dialog, full: fullCaption, status, file: () => prepared?.file, valid: () => !!ready() });
   document.body.append(dialog);
   let previewUrl = "",
     draftRoom = "";
@@ -172,6 +172,7 @@ export function createSelectedMediaShare(options: {
     native.disabled = false;
   };
   const clear = () => {
+    social.clear();
     const focusOnAction = dialog.open && [download, copy, native].some(button => button === document.activeElement);
     prepare.hidden = false;
     if (focusOnAction && !prepare.disabled) prepare.focus({preventScroll: true});
@@ -242,6 +243,7 @@ export function createSelectedMediaShare(options: {
         prepare.focus({preventScroll: true});
       fullCaption.hidden = true;
       fullCaption.textContent = "";
+      social.clear();
       copy.hidden = native.hidden = true;
     }
     status.textContent = reviewNotice();
@@ -464,6 +466,7 @@ export function createSelectedMediaShare(options: {
           const focusOnPrepare = document.activeElement === prepare;
           prepare.hidden = true;
           if (focusOnPrepare) (native.hidden ? copy : native).focus({preventScroll: true});
+          social.show();
           watchAuthority();
         } finally {
           if (guard !== undefined) clearTimeout(guard);

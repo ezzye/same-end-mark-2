@@ -1,3 +1,4 @@
+import twitterText from 'twitter-text';
 /** One-click handoff of prepared share text to public social sites, from a laptop as well as a phone.
  * Every target is an ordinary link the person clicks; nothing is posted for them and no social script is loaded.
  * The room link in the text is what brings people back to the room. */
@@ -29,27 +30,31 @@ export function socialTargets(prepared:string):SocialTarget[] {
 
 /** Adds "Post to social" to a share dialog. The links are built from the prepared text the dialog is showing at that
  * moment, and refuse to open if that text has since changed. */
-export function attachSocialShare(options:{dialog:HTMLElement;full:HTMLElement;status:HTMLElement;file?:()=>File|undefined}) {
- const open=document.createElement('button'),row=document.createElement('div');let built='',fileUrl='';
+export function attachSocialShare(options:{dialog:HTMLElement;full:HTMLElement;status:HTMLElement;file?:()=>File|undefined;valid?:()=>boolean}) {
+ const open=document.createElement('button'),row=document.createElement('div');let built='';
  open.type='button';open.textContent='Post to social';open.dataset.action='social-open';row.className='social-share';row.hidden=true;row.setAttribute('role','group');row.setAttribute('aria-label','Post to a social site');
  const current=()=>options.full.hidden?'':(options.full.textContent||'').trim();
- const clear=()=>{built='';row.hidden=true;row.replaceChildren();if(fileUrl){URL.revokeObjectURL(fileUrl);fileUrl=''}};
+ const clear=()=>{built='';row.hidden=true;row.replaceChildren();};
  const build=(quiet:boolean)=>{
   const text=current(),targets=socialTargets(text);clear();
   if(!targets.length){if(!quiet)options.status.textContent='Prepare the share text first, then choose where to post it.';return}
   built=text;
   for(const target of targets){
-   const link=document.createElement('a');link.textContent=target.label;link.href=target.href;link.target='_blank';link.rel='noopener noreferrer';link.dataset.social=target.id;
-   link.onclick=event=>{
-    if(current()!==built){event.preventDefault();clear();options.status.textContent='The text changed. Prepare it again, then choose where to post it.';return}
-    if(target.copies){try{void navigator.clipboard.writeText(built).catch(()=>{options.status.textContent='Could not copy. Select and copy the prepared text yourself.'})}catch{/* The site still opens. */}}
-    options.status.textContent=target.note||`Opening ${target.label}. Review the post there and send it yourself.`;
+   const link=document.createElement('button');link.type='button';link.textContent=target.label;link.dataset.social=target.id;
+   if(target.id==='x'&&!twitterText.parseTweet(built).valid){link.disabled=true;link.title='Edit the text to fit X’s 280 weighted character limit.';link.setAttribute('aria-label','X unavailable: edit the text to fit the 280 weighted character limit')}
+   link.onclick=()=>{
+    if(current()!==built||options.valid?.()===false){clear();options.status.textContent='The text changed. Prepare it again, then choose where to post it.';return}
+    window.open(target.href,'_blank','noopener,noreferrer');
+    if(target.copies){
+     const text=built;options.status.textContent=`Opening ${target.label}. Copy the prepared text if needed.`;
+     try{void navigator.clipboard.writeText(text).then(()=>{if(current()===text)options.status.textContent=target.note||'Text copied.'}).catch(()=>{if(current()===text)options.status.textContent='Could not copy. Select and copy the prepared text yourself.'})}
+     catch{options.status.textContent='Could not copy. Select and copy the prepared text yourself.'}
+    }else options.status.textContent=`Opening ${target.label}. Review the post there and send it yourself.`;
    };
    row.append(link);
   }
-  const file=options.file?.();
-  if(file){const save=document.createElement('a');fileUrl=URL.createObjectURL(file);save.href=fileUrl;save.download=file.name||'same-end-clip';save.textContent='Save the clip file';save.dataset.social='file';row.append(save)}
-  row.hidden=false;if(!quiet)options.status.textContent='Choose a site. Its own page opens with your text; nothing is posted until you send it there.';
+  if(options.file){const save=document.createElement('button');save.type='button';save.textContent='Save the clip file';save.dataset.social='file';save.onclick=()=>{if(current()!==built||options.valid?.()===false){clear();options.status.textContent='Permission expired or the text changed. Prepare the share again.';return}const file=options.file?.();if(!file){clear();options.status.textContent='This file is no longer available. Prepare the share again.';return}const url=URL.createObjectURL(file),a=document.createElement('a');a.href=url;a.download=file.name||'same-end-clip';a.click();setTimeout(()=>URL.revokeObjectURL(url),60000)};row.append(save)}
+  row.hidden=false;if(!quiet)options.status.textContent='Choose a site. Review and send your post there; some sites require you to paste the text.';
  };
  open.onclick=()=>build(false);
  options.dialog.addEventListener('close',clear);

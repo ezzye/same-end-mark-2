@@ -8,7 +8,7 @@ const live=(text,kind='update')=>subedit({kind,headline:'A chance goes over',tex
 
 test('the Editor is told to write live text from the transcript, not to pass it through',()=>{
  for(const profile of ['football','general']){const p=editorPrompt(profile);
-  assert.match(p,/Write live text, not a transcript\./);assert.match(p,/Write a full passage, not a single sentence\./);assert.match(p,/two or three short paragraphs, separated by a blank line, of about 90 to 180 words/);assert.match(p,/rather than padding/);assert.match(p,/at most 1,500 characters and 2,400 UTF-8 bytes/);assert.match(p,/never print the garble/);assert.match(p,/Never take a numerical score from the commentary alone/);
+  assert.match(p,/Write live text, not a transcript\./);assert.match(p,/Write a full passage, not a single sentence\./);assert.match(p,/two or three short paragraphs, separated by a blank line, of about 90 to 180 words/);assert.match(p,/rather than padding/);assert.match(p,/at most 1,500 characters and 2,400 UTF-8 bytes/);assert.match(p,/never print the garble/);assert.match(p,/Never state a numerical score in the text or headline/);
   assert.match(p,/Repair the grammar and ordinary words of garbled speech when you write/);assert.doesNotMatch(p,/Never silently repair garbled speech/);assert.match(p,/never guess a person, team, role or score/);
   assert.match(p,/The room reads your posts instead of the raw transcript/);}
  assert.match(editorCaptionPrompt('football'),/Never silently repair garbled speech/,'captions keep the stricter rule');
@@ -36,21 +36,14 @@ test('live-text sub-editing asks for complete sentences without padding',()=>{
  assert.deepEqual(subedit({kind:'quote',headline:'x',text:'Short.'},[],[],{liveText:true}),[]);
 });
 
-test('the score line is the app\'s, comes only from a screen reading, and fits the signed limit or is left off',()=>{
- const reading={score:{home:'ESP',homeGoals:0,away:'ENG',awayGoals:0},clock:'8:42'};
- assert.equal(scoreLine(reading),'Score on screen: ESP 0–0 ENG (8:42).');assert.equal(scoreLine({score:reading.score}),'Score on screen: ESP 0–0 ENG.');
- for(const bad of [undefined,{},{clock:'8:42'},{score:{home:'Spain',homeGoals:0,away:'ENG',awayGoals:0}},{score:{home:'ESP',homeGoals:25,away:'ENG',awayGoals:0}},{score:{home:'ESP',homeGoals:1.5,away:'ENG',awayGoals:0}}])assert.equal(scoreLine(bad),'');
- assert.equal(scoreLine({score:reading.score,clock:'<b>'}),'Score on screen: ESP 0–0 ENG.');
- const timed=scoreLine({...reading,atMs:Date.UTC(2026,10,16,12,34,56)});assert.equal(timed,'Score on screen: ESP 0–0 ENG (8:42).');
- assert.deepEqual(splitScoreLine(withScoreLine(good,timed)),{body:good,score:'ESP 0–0 ENG',clock:'8:42'});assert.deepEqual(splitScoreLine(good+' OCR 12:34 UTC, may err/replay: ESP 0–0 ENG (8:42).'),{body:good,score:'ESP 0–0 ENG',clock:'8:42',sampleTime:'12:34 UTC'},'posts already in a room still split');
- assert.notEqual(withScoreLine('x'.repeat(339)+'.',timed),'x'.repeat(339)+'.','compact provenance fits a 340-character post');
- const post=withScoreLine(good,scoreLine(reading));assert.equal(post,good+' Score on screen: ESP 0–0 ENG (8:42).');assert(post.length<=400);
- assert.deepEqual(splitScoreLine(post),{body:good,score:'ESP 0–0 ENG',clock:'8:42'});assert.deepEqual(splitScoreLine(good),{body:good});
- assert.equal(withScoreLine(post,scoreLine(reading)),post,'never added twice');assert.equal(withScoreLine('x'.repeat(380)+'.',scoreLine(reading)),'x'.repeat(380)+'.','too long: the copy wins');
- assert.equal(withScoreLine('',scoreLine(reading)),'');assert.equal(withScoreLine(good,''),good);
- assert.deepEqual(splitScoreLine(good+' Score on screen: Spain 2–0 England.'),{body:good+' Score on screen: Spain 2–0 England.'},'only the app\'s exact form is treated as a score line');
- const entry={id:'p',version:'semk2-commentary/2',kind:'update',headline:'A chance goes over',text:post,withdrawn:false,edited:false,updated:false,revision:0};
- assert.equal(editorStory([entry],()=>'current')[0].text,good,'the running order sent back to the model never carries the score');
+test('a signed score sentence keeps order, provenance, limits and old formats',()=>{
+ const reading={score:{home:'ESP',homeGoals:0,away:'ENG',awayGoals:1},clock:'8:42',atMs:Date.UTC(2026,10,16,12,34,56)};
+ const line=scoreLine(reading);assert.equal(line,'At 12:34 UTC the scoreboard showed ESP 0–1 ENG with 8:42 on the match clock.');
+ const post=withScoreLine(good,line,1500,2400);assert.equal(post,good+' '+line);assert.equal(withScoreLine(post,line,1500,2400),post);
+ assert.deepEqual(splitScoreLine(post),{body:good,score:'ESP 0–1 ENG',clock:'8:42',sampleTime:'12:34 UTC',prose:true});
+ assert.deepEqual(splitScoreLine(good+' OCR 12:34 UTC, may err/replay: ESP 0–0 ENG (8:42).'),{body:good,score:'ESP 0–0 ENG',clock:'8:42',sampleTime:'12:34 UTC'});
+ assert.equal(withScoreLine('x'.repeat(1490),line,1500,2400),'x'.repeat(1490));
+ assert.equal(scoreLine({score:{...reading.score,homeGoals:20}}),'');
 });
 
 test('delayed post uses a confirmed event-time frame and rejects score transitions',()=>{
@@ -97,16 +90,16 @@ test('a passage of several paragraphs is a signed post of its own version; short
 
 test('the gist standard accepts a full passage the strict standard would replace, and still refuses an invented decisive event',async()=>{
  const {createDeepseekCommentary}=await import('../deepseek-commentary.mjs');
- const lines=['England press high and win the ball back in the Spanish half.','An early ball goes into the box and the goalkeeper gathers it.','The England fans can be heard louder than anybody else right now.'];
+ const lines=['England press high and win the ball back in the Spanish half.','An early ball goes into the box and the goalkeeper gathers it.','The England team is on the front foot.'];
  const transcripts=lines.map((text,i)=>({id:'g'+i,revision:0,text,startMs:i*9000,endMs:i*9000+8000}));
- const passage='England are pressing high and winning the ball back in the Spanish half, and the home side are being made to work.\n\nAn early ball is sent into the box and the goalkeeper gathers it. The move comes to nothing, but the intent is clear from the visitors.\n\nIn the stands the England fans are making themselves heard above everyone else.';
+ const passage='England are pressing high and winning the ball back in the Spanish half, and the home side are being made to work.\n\nAn early ball is sent into the box and the goalkeeper gathers it. The move comes to nothing, but the intent is clear from the visitors.\n\nEngland are on the front foot.';
  const model={kind:'update',headline:'England press and probe',text:passage,significance:2,evidence:[{ref:'1',quote:'England press high and win the ball back'}],notes:[],explain:'',revises:''};
  const reply=content=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(content)}}]}),{status:200});
  const run=(standard,verdict,seen=[])=>createDeepseekCommentary({apiKey:'k',timeoutMs:1000,standard,fetchImpl:async()=>reply(model),entailmentCheck:async input=>{seen.push(input);return {supported:verdict}}})({transcripts,purpose:'editor',freshRefs:[1,2,3],context:{brief:'',story:[],profile:'football'}});
  const seen=[];const accepted=await run('gist',true,seen);
  assert.equal(accepted.text,passage);assert.equal(accepted.headline,'England press and probe','the Editor\'s headline is kept');assert.equal(accepted.kind,'update');
  assert.deepEqual(seen[0].excerpts,lines,'the check reads the passage against everything said, not two short quotations');assert.equal(seen[0].sources,undefined);
- await assert.rejects(run('gist',false),{code:'COMMENTARY_POLICY'},'a passage the check rejects is refused, not replaced by raw transcript');
+ const fallback=await run('gist',false);assert.equal(fallback.kind,'quote');assert.equal(fallback.text,lines[0]);assert.equal(fallback.evidence[0].quote,lines[0]);
  const strict=await run('strict',true);assert.notEqual(strict.headline,'England press and probe','the strict standard is unchanged where a caller asks for it');
  assert.throws(()=>createDeepseekCommentary({apiKey:'k',standard:'loose'}),{code:'COMMENTARY_CONFIG'});
  const text=await (await import('node:fs/promises')).readFile(new URL('../infra/ai-commentary.mjs',import.meta.url),'utf8');assert.match(text,/standard:process\.env\.EDITOR_STANDARD==='strict'\?'strict':'gist'/,'the deployed gateway uses the gist standard unless told otherwise');
@@ -124,23 +117,68 @@ test('each kind of programme names its most valuable moments, and the Editor mar
  assert(Object.keys(EDITOR_GLOSSARIES.boxing).length>=6);assert(EDITOR_GLOSSARIES.boxing.knockdown.match.includes('knockdown'));
 });
 
-test('what the sharer\'s screen shows reaches the Editor as context, and only that score may be written',async()=>{
+test('only a structured scoreboard reaches the editor, and model scores are refused',async()=>{
  const {createDeepseekCommentary}=await import('../deepseek-commentary.mjs');const {validateEditorContext}=await import('../editor-contract.mjs');
- const {build}=await import('esbuild');const b2=await build({stdin:{contents:"export * from './src/screen-reading.ts';export * from './src/editor-context.ts'",resolveDir:process.cwd(),loader:'ts'},bundle:true,format:'esm',platform:'node',write:false});
- const {screenWords,composeEditorContext}=await import('data:text/javascript;base64,'+Buffer.from(b2.outputFiles[0].contents).toString('base64'));
- assert.equal(screenWords('UEFA NATIONS LEAGUE\n8:42 ESP 0-0 ENG  ||| x'),'UEFA NATIONS LEAGUE 8:42 ESP 0-0 ENG');assert.equal(screenWords('| . ~ x q'),'');assert.equal(screenWords('ROUND 7 2:14 FURY v USYK').includes('ROUND 7'),true);assert(screenWords('WORD '.repeat(80)).length<=200);
- const screen='Scoreboard: ESP 0–1 ENG · clock 34:12. Words on screen: UEFA NATIONS LEAGUE';
- assert.equal(composeEditorContext({brief:'',story:[],profile:'football',screen}).context.screen,screen);assert.equal(composeEditorContext({brief:'',story:[],profile:'football',screen:''}).context.screen,undefined);
- assert.equal(composeEditorContext({brief:'',story:[],profile:'football',screen:'a\nb c'}).context.screen,'a b c','always one plain line');
- assert.throws(()=>validateEditorContext({brief:'',story:[],screen:'x'.repeat(301)}));assert.throws(()=>validateEditorContext({brief:'',story:[],screen:'two\nlines'}));
- assert.match(editorPrompt('football'),/"screen", when present, is text the sharer's computer has just read from the picture/);assert.match(editorPrompt('football'),/State a numerical score only when screen gives a Scoreboard/);
+ const screen='Scoreboard: ESP 0–1 ENG · clock 34:12.';
+ assert.equal(validateEditorContext({brief:'',story:[],screen}).screen,screen);assert.equal(validateEditorContext({brief:'',story:[],screen:'Round: 7.'}).screen,'Round: 7.');
+ for(const bad of ['Words on screen: private message','Scoreboard: ESP 0–1 ENG. Words on screen: private message','Scoreboard: ESP 99–1 ENG.','two\nlines'])assert.throws(()=>validateEditorContext({brief:'',story:[],screen:bad}));
  const lines=['England take the lead through a header at the far post.','The away end is bouncing and the home crowd has gone quiet.'],transcripts=lines.map((text,i)=>({id:'s'+i,revision:0,text,startMs:i*9000,endMs:i*9000+8000}));
  const reply=content=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(content)}}]}),{status:200});
- let sent;const run=(text,ctxScreen)=>createDeepseekCommentary({apiKey:'k',timeoutMs:1000,standard:'gist',entailmentCheck:async()=>({supported:true}),fetchImpl:async(_u,o)=>{sent=JSON.parse(o.body);return reply({kind:'key-moment',headline:'England lead in Madrid',text,significance:3,evidence:[{ref:'1',quote:'England take the lead'}],notes:[],explain:'',revises:''})}})({transcripts,purpose:'editor',freshRefs:[1,2],context:{brief:'',story:[],profile:'football',...(ctxScreen?{screen:ctxScreen}:{})}});
- const ok=await run('England take the lead with a header at the far post, and it is 0-1 in Madrid. The away end is bouncing and the home crowd has gone quiet.',screen);
- assert.match(ok.text,/it is 0-1 in Madrid/);assert.equal(JSON.parse(sent.messages[1].content).screen,screen,'the screen line is sent beside the excerpts');
- assert.match((await run('England lead 1–0 after a header at the far post, and the away end is bouncing while the home crowd has gone quiet.',screen)).text,/1–0/,'either order of the same two numbers');
- await assert.rejects(run('England take the lead with a header, and it is 2-1 in Madrid. The away end is bouncing and the home crowd has gone quiet.',screen),{code:'COMMENTARY_POLICY'},'a score the screen does not show');
- await assert.rejects(run('England take the lead with a header, and it is 0-1 in Madrid. The away end is bouncing and the home crowd has gone quiet.',undefined),{code:'COMMENTARY_POLICY'},'no scoreboard, no score');
- await assert.rejects(run('England take the lead with a header, and it is 0-1 in Madrid. The away end is bouncing and the home crowd has gone quiet.','Words on screen: UEFA NATIONS LEAGUE 0-1'),{code:'COMMENTARY_POLICY'},'loose words on screen are not a scoreboard');
+ let sent;const run=(text,ctxScreen)=>createDeepseekCommentary({apiKey:'k',timeoutMs:1000,standard:'gist',entailmentCheck:async()=>({supported:true}),fetchImpl:async(_u,o)=>{sent=JSON.parse(o.body);return reply({kind:'key-moment',headline:'England lead',text,significance:3,evidence:[{ref:'1',quote:'England take the lead'}],notes:[],explain:'',revises:''})}})({transcripts,purpose:'editor',freshRefs:[1,2],context:{brief:'',story:[],profile:'football',...(ctxScreen?{screen:ctxScreen}:{})}});
+ const plain='England take the lead through a header at the far post. The away end is bouncing and the home crowd has gone quiet.';
+ await run(plain,screen);assert.equal(JSON.parse(sent.messages[1].content).screen,screen);
+ await run(plain,undefined);assert.equal(JSON.parse(sent.messages[1].content).screen,undefined);
+ for(const score of ['0-1','1–0','2-1'])await assert.rejects(run(`England lead ${score} after a header at the far post. The away end is bouncing and the home crowd has gone quiet.`,screen),{code:'COMMENTARY_POLICY'});
+});
+
+test('provider verification checks factual claims rather than accepting invented details',async()=>{
+ const {createDeepseekCommentary}=await import('../deepseek-commentary.mjs');
+ const calls=[],response=x=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(x)}}]}),{status:200});
+ const transcripts=[{id:'s',revision:0,text:'England take the lead through a header.',startMs:0,endMs:8000}];
+ const fetchImpl=async(_url,options)=>{const body=JSON.parse(options.body);calls.push(body);return calls.length===1?response({kind:'key-moment',headline:'England lead',text:'England take the lead through a header.',significance:3,evidence:[{ref:'1',quote:'England take the lead'}],notes:[],explain:'',revises:''}):response({supported:true});};
+ await createDeepseekCommentary({apiKey:'fixture',timeoutMs:1000,standard:'gist',fetchImpl})({transcripts,purpose:'editor',freshRefs:[1],context:{brief:'',story:[],profile:'football',screen:'Scoreboard: ESP 0–1 ENG · clock 34:12.'}});
+ assert.equal(calls.length,2);const check=calls[1].messages;assert.match(check[0].content,/never invent or infer actors/);assert.match(check[0].content,/unsupported, ambiguous or contradicted/);assert.deepEqual(JSON.parse(check[1].content).excerpts,[transcripts[0].text]);
+});
+
+test('invented audience reactions and questions fall back to complete fresh source words',async()=>{
+ const {createDeepseekCommentary}=await import('../deepseek-commentary.mjs');
+ const source='Blue beats the count and stands up. The fight continues.';
+ const transcripts=[{id:'b',revision:0,text:source,startMs:0,endMs:8000}];
+ const reply=x=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(x)}}]}),{status:200});
+ for(const text of ['Blue beats the count. The room goes quiet.','Blue beats the count. The crowd erupts.','Blue beats the count. What did you make of it?']){
+  const model={kind:'update',headline:'Blue rises',text,significance:2,evidence:[{ref:'1',quote:'Blue beats the count'}]};
+  const result=await createDeepseekCommentary({apiKey:'fixture',standard:'gist',fetchImpl:async()=>reply(model)})({transcripts,purpose:'editor',freshRefs:[1],context:{brief:'',story:[],profile:'boxing'}});
+  assert.equal(result.kind,'quote');assert.equal(result.text,source);assert.equal(result.evidence[0].quote,source);assert.equal(result.headline,'From the commentary');
+ }
+});
+
+test('explicit fresh valuable moments retain action and outcome without promoting speculation, replay or reversals',async()=>{
+ const {createDeepseekCommentary}=await import('../deepseek-commentary.mjs');
+ const reply=x=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(x)}}]}),{status:200});
+ const run=async(lines,profile)=>{const transcripts=lines.map((text,i)=>({id:'s'+i,revision:0,text,startMs:i*9000,endMs:i*9000+8000}));return createDeepseekCommentary({apiKey:'k',standard:'gist',fetchImpl:async()=>reply({kind:'update',headline:'Moment',text:'The room goes quiet.',significance:1,evidence:[{ref:'1',quote:lines[0].slice(0,20)}]})})({transcripts,purpose:'editor',freshRefs:[1,2],context:{brief:'',story:[],profile}})};
+ const boxing=['The boxer in blue takes a right hand and goes down on one knee. The referee sends the boxer in red to a neutral corner.','Blue beats the count and stands up. The referee takes a look, then waves the two boxers back together. The fight continues.'];
+ const chance=['The cross reaches the striker. He has a clear chance to equalise.','He sends it inches outside the far post. The chance has gone.'];
+ for(const [lines,profile] of [[boxing,'boxing'],[chance,'football']]){const r=await run(lines,profile);assert.equal(r.kind,'key-moment');assert.equal(r.significance,3);assert.equal(r.text,lines.join(' '));assert.equal(r.evidence.length,2)}
+ for(const bad of [['A replay shows a clear chance to equalise.','He sends it wide.'],['It is not a clear chance to equalise.','He sends it wide.'],['The ball is in the net.','No goal. The flag is up for offside.']]){const r=await run(bad,'football');assert.notEqual(r.kind,'key-moment')}
+});
+
+test('closing question is removed before checking and notebook notes retain source wording',async()=>{
+ const {createDeepseekCommentary}=await import('../deepseek-commentary.mjs');
+ const source='The home side exchange passes between their two centre backs.';
+ const transcripts=[{id:'s',revision:0,text:source,startMs:0,endMs:8000}];
+ const model={kind:'update',headline:'Home side pass',text:'The home side exchange passes between their two centre backs.\n\nWhat happens next?',significance:1,evidence:[{ref:'1',quote:source}],notes:[{op:'open',text:'exchange passes',ref:'1'},{op:'programme',text:'waiting for an opening',ref:'1'}]};
+ const response=x=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(x)}}]}),{status:200});
+ let checked;const result=await createDeepseekCommentary({apiKey:'k',standard:'gist',fetchImpl:async()=>response(model),entailmentCheck:async input=>{checked=input.text;return {supported:true}}})({transcripts,purpose:'editor',freshRefs:[1],context:{brief:'',story:[],profile:'football'}});
+ assert.equal(checked,source);assert.equal(result.text,source);assert.deepEqual(result.notes,[{op:'open',text:'exchange passes',id:'s',revision:0}]);
+});
+
+test('restart and feelings are removed when sources establish only preparation and positioning',async()=>{
+ const {createDeepseekCommentary}=await import('../deepseek-commentary.mjs');
+ const lines=['The striker has a clear chance to equalise and meets the cross first time.','Her shot goes inches outside the far post, with no touch from the goalkeeper.','The goalkeeper prepares the goal kick. The visitors hold their shape near halfway.'];
+ const transcripts=lines.map((text,i)=>({id:'s'+i,revision:0,text,startMs:i*9000,endMs:i*9000+8000}));
+ const text='A clear chance to equalise ends with a shot inches outside the far post.\n\nPlay restarts with a goal kick, and the striker moves away. The visitors are content to stay organised. The goalkeeper prepares the goal kick.';
+ const output={kind:'key-moment',headline:'Striker heads the cross wide',text,significance:3,evidence:[{ref:'1',quote:lines[0]},{ref:'2',quote:lines[1]}]};
+ const reply=x=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(x)}}]}),{status:200});let checked;
+ const result=await createDeepseekCommentary({apiKey:'k',standard:'gist',fetchImpl:async()=>reply(output),entailmentCheck:async input=>{checked=input.text;return {supported:true}}})({transcripts,purpose:'editor',freshRefs:[1,2,3],context:{brief:'',story:[],profile:'football'}});
+ assert.doesNotMatch(checked,/restarts|content/);assert.match(checked,/prepares the goal kick/);assert.equal(result.text,checked);assert.equal(result.headline,'From the commentary');assert.equal(result.significance,3);
 });

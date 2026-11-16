@@ -31,20 +31,20 @@ try{
  const card=host.locator('#room-timeline > li[data-entry-type="commentary"]',{hasText:'Penalty given'});await card.locator('[data-action="share-editor"]').click();
  const dialog=host.locator('dialog.selected-share[open]');const draft=await dialog.locator('textarea').inputValue();assert(draft.startsWith('Penalty given. The referee points to the spot')&&draft.length<=250&&first.startsWith(draft.slice('Penalty given. '.length)),'the opening of the passage is offered');
  // One choice to post (ADR-070): the text, its room link and the sites are ready on opening, with nothing pressed.
- await host.waitForFunction(()=>{const d=document.querySelector('dialog.selected-share[open]'),x=d?.querySelector('.social-share:not([hidden]) a[data-social="x"]');return !!x&&!d.querySelector('[data-share-caption]').hidden},null,{timeout:20000});
- const firstX=new URL(await dialog.locator('a[data-social="x"]').getAttribute('href'));assert.equal(firstX.origin,'https://x.com');assert(firstX.searchParams.get('text').startsWith(draft));assert.match(firstX.searchParams.get('url'),/#room=.*post=/);log.checks.sitesOfferedOnOpening=true;
+ await host.waitForFunction(()=>{const d=document.querySelector('dialog.selected-share[open]'),x=d?.querySelector('.social-share:not([hidden]) button[data-social="x"]');return !!x&&!d.querySelector('[data-share-caption]').hidden},null,{timeout:20000});
+ await host.evaluate(()=>{window.__socialHandoff='';window.open=(url)=>{window.__socialHandoff=String(url);return null}});await dialog.locator('button[data-social="x"]').click();const firstX=new URL(await host.evaluate(()=>window.__socialHandoff));assert.equal(firstX.origin,'https://x.com');assert(firstX.searchParams.get('text').startsWith(draft));assert.match(firstX.searchParams.get('url'),/#room=.*post=/);log.checks.sitesOfferedOnOpening=true;
  await dialog.locator('textarea').fill('What a moment for the home side.');
- await host.waitForFunction(()=>{const d=document.querySelector('dialog.selected-share[open]'),x=d?.querySelector('.social-share:not([hidden]) a[data-social="x"]');return !!x&&new URL(x.href).searchParams.get('text').startsWith('What a moment for the home side.')},null,{timeout:20000});log.checks.sitesFollowAnEdit=true;
+ await host.waitForFunction(()=>{const d=document.querySelector('dialog.selected-share[open]');return !!d?.querySelector('.social-share:not([hidden]) button[data-social="x"]')},null,{timeout:20000});await dialog.locator('button[data-social="x"]').click();assert(new URL(await host.evaluate(()=>window.__socialHandoff)).searchParams.get('text').startsWith('What a moment for the home side.'));log.checks.sitesFollowAnEdit=true;
  const exported=await dialog.locator('[data-share-caption]').textContent();log.exported=exported.replace(/share=[A-Za-z0-9_-]+/,'share=…');
  assert.match(exported,/^What a moment for the home side\.\n\nJoin our private watchalong: http/);assert.doesNotMatch(exported,/\bAI\b|can be wrong/);log.checks.disclosureSurvivesEditing=true;
  const link=exported.match(/https?:\/\/\S+$/)[0],params=new URLSearchParams(new URL(link).hash.slice(1)),reference=params.get('post');
  assert.match(reference,/^ai:[A-Za-z0-9_-]{43}:[A-Za-z0-9_-]{43}$/);assert.equal(new URL(link).search,'');log.checks.linkCarriesSignedPostReference=true;
  // Social sites: ordinary links built from the prepared text, on a laptop with no share sheet.
- await dialog.locator('[data-action="social-open"]').click();const social=await dialog.locator('.social-share a').evaluateAll(as=>as.map(a=>({id:a.dataset.social,href:a.href,target:a.target,rel:a.rel})));
- log.social=social.map(s=>s.id);assert.deepEqual(social.map(s=>s.id),['x','whatsapp','threads','bluesky','telegram','facebook','instagram','tiktok']);assert(social.every(s=>s.target==='_blank'&&s.rel==='noopener noreferrer'&&s.href.startsWith('https://')));
- const xUrl=new URL(social[0].href);assert.equal(xUrl.searchParams.get('url'),link,'the X post links back to the room at this post');assert.match(xUrl.searchParams.get('text'),/^What a moment for the home side\./);
- await dialog.locator('textarea').fill('Changed after preparing.');const blocked=await host.evaluate(()=>{const d=document.querySelector('dialog.selected-share[open]'),t=d.querySelector('textarea');t.value='Changed again.';t.dispatchEvent(new Event('input',{bubbles:true}));return d.querySelectorAll('.social-share a').length===0&&d.querySelector('.social-share').hidden});
- log.checks.socialLinksCarryRoomLink=true;assert.equal(blocked,true,'links built from text that has since changed are withdrawn at once');log.checks.staleSocialLinkRefused=true;
+ await dialog.locator('[data-action="social-open"]').click();const social=await dialog.locator('.social-share button').evaluateAll(as=>as.map(a=>({id:a.dataset.social,hasHref:a.hasAttribute('href')})));
+ log.social=social.map(s=>s.id);assert.deepEqual(social.map(s=>s.id),['x','whatsapp','threads','bluesky','telegram','facebook','instagram','tiktok']);assert(social.every(s=>!s.hasHref));
+ const xUrl=new URL(await host.evaluate(()=>window.__socialHandoff));assert.equal(xUrl.searchParams.get('url'),link);assert.match(xUrl.searchParams.get('text'),/^What a moment for the home side\./);
+ await dialog.locator('textarea').fill('Changed after preparing.');const blocked=await host.evaluate(()=>{const d=document.querySelector('dialog.selected-share[open]'),t=d.querySelector('textarea');t.value='Changed again.';t.dispatchEvent(new Event('input',{bubbles:true}));return d.querySelectorAll('.social-share button').length===0&&d.querySelector('.social-share').hidden});
+ log.checks.socialLinksCarryRoomLink=true;assert.equal(blocked,true,'controls built from text that has since changed are withdrawn at once');log.checks.staleSocialLinkRefused=true;
  await dialog.locator('button',{hasText:'Close'}).click();
  await step('newcomer opens the link in Firefox');
  const freshContext=await fox.newContext({viewport:{width:390,height:700}}),fresh=await freshContext.newPage();await fresh.goto(link);await ready(fresh);log.checks.newcomerAdmitted=true;
@@ -60,6 +60,20 @@ try{
  log.newcomerReads=await fresh.evaluate(()=>[...document.querySelectorAll('[role=status],.small,.notice,summary,button,h2,label')].filter(e=>{const r=e.getBoundingClientRect(),st=getComputedStyle(e);return r.width>0&&r.height>0&&st.visibility!=='hidden'&&!e.closest('#room-timeline')}).map(e=>(e.tagName+': '+e.textContent.trim().replace(/\s+/g,' ')).slice(0,170)).filter((t,i,a)=>t.length>8&&a.indexOf(t)===i));
  await fresh.locator('#chat-text').fill('Evening all, just arrived.');await fresh.locator('#chat-send').click();
  await host.waitForFunction(()=>[...document.querySelectorAll('#room-timeline li')].some(e=>e.textContent.includes('Evening all, just arrived.')),null,{timeout:30000});log.checks.phoneMessageBoxInReach=true;
+ // Inspect the real post body and sticky composer at two phone-sized viewport heights.
+ await fresh.locator('#chat-text').fill('Draft survives reading and resizing');
+ log.phoneGeometry=[];
+ for(const viewport of [{width:390,height:700},{width:320,height:568}]){
+  await fresh.setViewportSize(viewport);
+  const body=fresh.locator('#room-timeline li[data-entry-type="commentary"] .card-body').first();
+  await body.evaluate(e=>e.scrollIntoView({block:'center'}));
+  const geometry=await body.evaluate(e=>{const r=e.getBoundingClientRect(),c=document.querySelector('#room-composer').getBoundingClientRect(),x=Math.max(1,Math.min(innerWidth-2,r.left+r.width/2)),y=Math.max(1,Math.min(innerHeight-2,r.top+r.height/2)),hit=document.elementFromPoint(x,y);return {viewport:{width:innerWidth,height:innerHeight},body:{top:r.top,bottom:r.bottom,left:r.left,right:r.right},composer:{top:c.top,bottom:c.bottom},point:{x,y},bodyPointReachable:!!hit&&(hit===e||e.contains(hit)),draft:document.querySelector('#chat-text').value}});
+  log.phoneGeometry.push(geometry);
+  assert(geometry.body.top<viewport.height&&geometry.body.bottom>0&&geometry.bodyPointReachable,'post body obscured on phone viewport: '+JSON.stringify(geometry));
+  assert.equal(geometry.draft,'Draft survives reading and resizing');
+ }
+ log.checks.phonePostReadableAndDraftPreserved=true;
+
  await step('a link to a post that is no longer there still opens the room');
  const missing=new URL(link),mp=new URLSearchParams(missing.hash.slice(1));mp.set('post',`ai:${'Z'.repeat(43)}:${reference.split(':')[2]}`);missing.hash=mp.toString();
  const lateContext=await fox.newContext(),late=await lateContext.newPage();await late.goto(missing.href);await ready(late);await hasPost(late,first);await hasPost(late,second);

@@ -1,24 +1,24 @@
 import type {ScreenReading} from './screen-reading';
 
-/** The score the sharer's own screen shows, added by the app to an Editor post as its last sentence.
- * Written plainly (ADR-069); the older labelled forms are still recognised in posts already in a room. */
-const MARK=' Score on screen: ';
-const LINE=/ (?:Score on screen: |(?:Automatic screen reading at (\d{2}:\d{2}:\d{2} UTC), may be wrong or a replay: |OCR (\d{2}:\d{2} UTC), may err\/replay: ))([A-Z]{2,4} \d{1,2}–\d{1,2} [A-Z]{2,4})(?: \((\d{1,3}:[0-5]\d)\))?\.$/u;
+/** A screen reading is a signed sentence, not an assertion of the current score. */
+const LEGACY=/ (?:Score on screen: |(?:Automatic screen reading at (\d{2}:\d{2}:\d{2} UTC), may be wrong or a replay: |OCR (\d{2}:\d{2} UTC), may err\/replay: ))([A-Z]{2,4} \d{1,2}–\d{1,2} [A-Z]{2,4})(?: \((\d{1,3}:[0-5]\d)\))?\.$/u;
+const SENTENCE=/ (?:At (\d{2}:\d{2} UTC) the scoreboard|The scoreboard) showed ([A-Z]{2,4} \d{1,2}–\d{1,2} [A-Z]{2,4})(?: with (\d{1,3}:[0-5]\d) on the match clock)?\.$/u;
 export function scoreLine(reading:(Pick<ScreenReading,'score'|'clock'>&{atMs?:number})|undefined):string {
  const s=reading?.score;if(!s||!/^[A-Z]{2,4}$/.test(s.home)||!/^[A-Z]{2,4}$/.test(s.away)||![s.homeGoals,s.awayGoals].every(n=>Number.isInteger(n)&&n>=0&&n<=19))return '';
- const clock=reading?.clock&&/^\d{1,3}:[0-5]\d$/.test(reading.clock)?` (${reading.clock})`:'';
  if(reading?.atMs!==undefined&&!Number.isFinite(new Date(reading.atMs).getTime()))return '';
- const prefix=MARK.trimStart();
- return `${prefix}${s.home} ${s.homeGoals}–${s.awayGoals} ${s.away}${clock}.`;
+ const clock=reading?.clock&&/^\d{1,3}:[0-5]\d$/.test(reading.clock)?reading.clock:'';
+ const time=Number.isFinite(reading?.atMs)?new Date(reading!.atMs!).toISOString().slice(11,16)+' UTC':'';
+ return `${time?`At ${time} the scoreboard`:'The scoreboard'} showed ${s.home} ${s.homeGoals}–${s.awayGoals} ${s.away}${clock?` with ${clock} on the match clock`:''}.`;
 }
-/** Add the line when it fits the signed text limit; otherwise leave the post as written. */
 export function withScoreLine(text:string,line:string,limit=400,byteLimit=640):string {
- if(!line||!text.trim()||LINE.test(text))return text;
+ if(!line||!text.trim()||LEGACY.test(text)||SENTENCE.test(text))return text;
  const joined=`${text.trimEnd()} ${line}`;return joined.length<=limit&&new TextEncoder().encode(joined).byteLength<=byteLimit?joined:text;
 }
-/** Split a published post into its copy and its score line, for display and for the running order. */
-export function splitScoreLine(text:string):{body:string;score?:string;clock?:string;sampleTime?:string} {
- const m=LINE.exec(text);return m?{body:text.slice(0,m.index).trimEnd(),score:m[3],...(m[4]?{clock:m[4]}:{}),...((m[1]||m[2])?{sampleTime:m[1]||m[2]}:{})}:{body:text};
+/** Keep recognising all earlier signed formats; prose marks the new sentence for in-place display. */
+export function splitScoreLine(text:string):{body:string;score?:string;clock?:string;sampleTime?:string;prose?:boolean} {
+ const sentence=SENTENCE.exec(text);
+ if(sentence)return {body:text.slice(0,sentence.index).trimEnd(),score:sentence[2],...(sentence[3]?{clock:sentence[3]}:{}),...(sentence[1]?{sampleTime:sentence[1]}:{}),prose:true};
+ const m=LEGACY.exec(text);return m?{body:text.slice(0,m.index).trimEnd(),score:m[3],...(m[4]?{clock:m[4]}:{}),...((m[1]||m[2])?{sampleTime:m[1]||m[2]}:{})}:{body:text};
 }
 
 type TimedScore = { sampleMonoMs: number; atMs: number; confirmed: boolean; score?: ScreenReading['score'] };

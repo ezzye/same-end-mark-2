@@ -62,7 +62,7 @@ export function validateEditorContext(value){
  if(Object.hasOwn(value,'revise')&&(!Array.isArray(value.revise)||value.revise.length<1||value.revise.length>EDITOR_LIMITS.revise||value.revise.some(note=>!label(note,160))))throw Error('Invalid editor context');
  if(Object.hasOwn(value,'explained')&&(!Array.isArray(value.explained)||value.explained.length>EDITOR_LIMITS.explained||value.explained.some(term=>!label(term,40))||new Set(value.explained).size!==value.explained.length))throw Error('Invalid editor context');
  // Words and score read from the sharer's own screen: one plain line of context, never instructions.
- if(Object.hasOwn(value,'screen')&&!label(value.screen,EDITOR_LIMITS.screenChars))throw Error('Invalid editor context');
+ if(Object.hasOwn(value,'screen')&&!/^(?:Round: (?:[1-9]|1[0-2])\.|Scoreboard: [A-Z]{2,4} (?:[0-9]|1[0-9])–(?:[0-9]|1[0-9]) [A-Z]{2,4}(?: · clock \d{1,3}:[0-5]\d)?\.)$/u.test(value.screen))throw Error('Invalid editor context');
  if(bytes(JSON.stringify(value))>EDITOR_LIMITS.contextBytes)throw Error('Editor context too large');
  return value;
 }

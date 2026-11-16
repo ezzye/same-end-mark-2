@@ -351,7 +351,7 @@ test('caption context carries the note, profile and notebook names only, and is 
 
 test('live text: a short post is accepted and the score is kept out of model context',async()=>{
  const full='Rossi breaks clear of the defence and bears down on goal. The goalkeeper comes out to meet him and smothers the shot at his feet. The speakers call it a big moment for the home side.';
- let line='Score on screen: HAL 1–0 MAR (34:12).';
+ let line='At 12:34 UTC the scoreboard showed HAL 1–0 MAR with 34:12 on the match clock.';
  const d=await desk((body,n)=>result(body,{headline:'Rossi is denied',significance:2,text:n===1?'Rossi breaks clear.':full}),'football',{liveText:true,scoreLine:()=>line});
  try{
   await d.say(['Rossi breaks clear of the defence.',2000,6000]);await d.until(()=>d.f.host.list().length===1);

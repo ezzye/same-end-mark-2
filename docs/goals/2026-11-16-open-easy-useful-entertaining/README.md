@@ -21,19 +21,21 @@ and friends who find a room link on social media. The room does the sharing.
 4. Nothing is posted to a social site for anyone; the person presses send there.
 5. Boxing is the next sport.
 
-## Progress (patch stack on `2fdbfb4`, not released at the time of writing)
+## Implementation and qualification
 
-| Step | Decision record | State |
+This release starts with the eight patches based on `2fdbfb4`, integrated with the capture and room-recovery changes through `0add8c5`. Real-event acceptance remains open.
+
+| Area | What this increment provides | Remaining evidence or work |
 |---|---|---|
-| Longer writing | ADR-066 | Done: signed passage format, gist standard at the gateway |
-| What matters per programme; boxing profile | ADR-067 | Done in prompt, glossary and viewer queue. Sender-side ordering and retention by significance not done |
-| Screen as context; score in the writing | ADR-068 | Done for the top band of the picture. Lower-third captions not read |
-| The room's writing, without labels | ADR-069 | Done. The sharer's own data notice about DeepSeek is kept |
-| Reposting | ADR-065, ADR-070 | Done: sites offered on opening, opening of a passage offered, card tags. Untried on the real sites |
-| First minute | ADR-071 | Message box in reach on a phone. Status wording and viewer-facing sharer options remain |
-| Safari and iPhone | | Not evaluated. WebKit could not be run in the test machine |
-| A boxing card watched together | | Not done |
-| Measure an evening | | Not done |
+| Longer writing (ADR-066) | Signed passages up to 1,500 characters. Updated viewers can receive a passage over the bounded peer channel. Older viewers receive a signed short version under the same post ID, including edits and withdrawals. | First-time readers following a full event. |
+| Football and boxing (ADR-067) | Per-sport editing and viewer-side preparation of high-priority clips. Source-backed coverage can survive a declined model rewrite. | Measure missed moments, false alarms, preparation and playback on a weak link. Sender-side cutting, ordering and retention by significance remain open. |
+| Programme graphics (ADR-068) | Confirmed scores, match clocks and supported round graphics in the sampled top band. An event-aligned scoreboard reading can appear in the signed prose. The sharer's settings describe which text goes to the provider. | Lower-third captions, other graphics, real broadcast score and round accuracy. |
+| Room writing (ADR-069) | Room posts and outward text omit repeated AI labels. Signed revisions and quoted source material are retained. | Independent readers judging the result across three events. |
+| Sharing (ADR-065, ADR-070) | Own chat and eligible Editor posts prepare share text on opening. Media exports require source permission and a prepared file. Destination buttons hand off the text or offer a copy/download fallback. Link previews are generic. | Verify real destination composers and someone returning from a deliberate public repost. Completed posting requires a person. |
+| Mobile conversation (ADR-071) | Compact sticky composer. | Physical keyboards, older phones and first-time use. Some connection status and host-option wording remain. |
+| Safari | Earlier simulator trials exercised selected video and a native file handoff. | This release on a physical iPhone through a whole event. |
+
+See the [earlier Safari trial](../../verification/ios-selected-file-20261115.md) for its exact scope. Release evidence for this stack is recorded separately from the earlier trials.
 
 ## How we will know
 

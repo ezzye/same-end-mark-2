@@ -13,7 +13,7 @@ export function createSelectedEditorShare(options:{current:(entry:CommentaryEntr
  title.textContent='Share this post';note.textContent='Choose where to post. The link takes anyone who has it into the room at this post. Edit the words first if you like.';
  label.textContent='Caption';input.rows=7;label.append(input);status.setAttribute('role','status');full.dataset.shareCaption='';full.style.whiteSpace='pre-wrap';full.hidden=true;
  for(const button of [copy,prepare,native,close])button.type='button';copy.textContent='Copy caption';prepare.textContent='Prepare share text';native.textContent='Share text';close.textContent='Close';native.hidden=true;
- disclosure.dataset.shareDisclosure='';disclosure.className='small';dialog.append(title,note,label,disclosure,full,fit,status,copy,prepare,native,close);const social=attachSocialShare({dialog,full,status});document.body.append(dialog);
+ disclosure.dataset.shareDisclosure='';disclosure.className='small';dialog.append(title,note,label,disclosure,full,fit,status,copy,prepare,native,close);const social=attachSocialShare({dialog,full,status,valid:()=>!!selected&&options.current(selected)&&options.roomId()===preparedRoom&&Date.now()-preparedAt<=30000});document.body.append(dialog);
  let selected:CommentaryEntry|undefined,generation=0,prepared='',preparedAt=0,preparedRoom='';
  const measure=(text:string,suffix:string)=>{const r=twitterText.parseTweet(text);fit.textContent=`X: ${r.weightedLength}/280 weighted characters${suffix}${r.valid?'':' — edit to fit'}`};
  const reset=()=>{prepared='';native.hidden=true;full.textContent='';full.hidden=true;social.clear()};

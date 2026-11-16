@@ -342,3 +342,16 @@ test('an omitted long suggestion is not described as a member edit when the sour
   ui.sourceChanged();
   assert(dialog.children.some(el => el.textContent.includes('changed back')));
 });
+
+test('social media file is withdrawn on permission loss and guarded at click time',async()=>{
+ const f=fixture(async()=>[Uint8Array.of(1)]);f.button('Prepare selected media').click();await tick();
+ const row=f.dialog.children.find(x=>x.className==='social-share');assert.equal(row.hidden,false);
+ const save=row.children.find(x=>x.dataset.social==='file');assert(save);
+ f.setAllowed(false);save.onclick();
+assert.equal(row.hidden,true);assert.equal(row.children.length,0);
+});
+test('social media file is withdrawn when authority change is reported',async()=>{
+ const f=fixture(async()=>[Uint8Array.of(1)]);f.button('Prepare selected media').click();await tick();
+ const row=f.dialog.children.find(x=>x.className==='social-share');assert(row.children.find(x=>x.dataset.social==='file'));
+ f.setAllowed(false);f.ui.authorityChanged();assert.equal(row.hidden,true);assert.equal(row.children.length,0);
+});
