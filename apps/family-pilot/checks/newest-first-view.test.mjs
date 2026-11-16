@@ -506,3 +506,26 @@ test('open source quotes keep their nodes as posts arrive and reflect revised ev
  assert.equal(b.parentElement,null);
  assert.match(a.textContent,/“First words”/);
 });
+
+test('clip controls read current peer state once per row and refresh their local time on each render',()=>{
+ const f=fixture(),reads=[];
+ let local=false;
+ const api=createTimelineView(f.timeline,new f.Element(),f.latest,id=>{reads.push(id);return {local,available:1,busy:false}},()=>{});
+ const items=['one','two'].map((id,i)=>({key:'clip:'+id,type:'clip',value:{...clip.value,clipId:id,issuedAtMs:Date.UTC(2026,10,16,12,1,i)}}));
+ const playButtons=()=>f.timeline.children.map(row=>row.children.flatMap(function walk(el){return [el,...el.children.flatMap(walk)]}).find(el=>el.dataset.action==='play'));
+ const zone=process.env.TZ;
+ try{
+  process.env.TZ='UTC';api.setSocialFeed(true);api.render(items);
+  assert.deepEqual(reads.sort(),['one','two']);
+  const buttons=playButtons(),labels=buttons.map(b=>b.getAttribute('aria-label'));
+  assert(buttons.every(b=>b.hidden));
+  local=true;process.env.TZ='America/New_York';reads.length=0;
+  api.render(items);
+  assert.deepEqual(reads.sort(),['one','two']);
+  assert(buttons.every(b=>!b.hidden));
+  for(const [i,b] of buttons.entries()){
+   assert.equal(b,playButtons()[i]);
+   assert.notEqual(b.getAttribute('aria-label'),labels[i]);
+  }
+ }finally{if(zone===undefined)delete process.env.TZ;else process.env.TZ=zone}
+});

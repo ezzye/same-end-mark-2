@@ -1,9 +1,11 @@
 import type {ClipCard} from './clip-contract';
 
-export function sharedClipTime(value:number){
+const sharedTimeOptions={hour:'2-digit',minute:'2-digit',second:'2-digit'} as const;
+export function createClipClock(){return new Intl.DateTimeFormat(undefined,sharedTimeOptions)}
+export function sharedClipTime(value:number,clock?:Intl.DateTimeFormat){
  const date=new Date(value);
  if(!Number.isFinite(value)||!Number.isFinite(date.getTime()))return 'time unavailable';
- return date.toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+ return (clock??createClipClock()).format(date);
 }
 
 /** Recognise producer-shaped text, without claiming who created the caption. */
@@ -31,14 +33,14 @@ export function displayClipCaption(caption:string){
 type ClipMoment=Pick<ClipCard,'caption'|'issuedAtMs'>;
 
 /** A shared reference across media cards, not a capture time or match clock. */
-export function clipMomentTitle(card:ClipMoment){
+export function clipMomentTitle(card:ClipMoment,clock?:Intl.DateTimeFormat){
  const info=recordedCaptionInfo(card.caption)||sourceNoteInfo(card.caption);
- return info?`${info.possible?'Possible moment':'Screen clip'} · first shared ${sharedClipTime(card.issuedAtMs)}`:card.caption;
+ return info?`${info.possible?'Possible moment':'Screen clip'} · first shared ${sharedClipTime(card.issuedAtMs,clock)}`:card.caption;
 }
 
 /** Manual captions stay literal in headings; controls also identify their clip. */
-export function clipMomentReference(card:ClipMoment){
- return (recordedCaptionInfo(card.caption)||sourceNoteInfo(card.caption))?clipMomentTitle(card):`${card.caption} · first shared ${sharedClipTime(card.issuedAtMs)}`;
+export function clipMomentReference(card:ClipMoment,clock?:Intl.DateTimeFormat){
+ return (recordedCaptionInfo(card.caption)||sourceNoteInfo(card.caption))?clipMomentTitle(card,clock):`${card.caption} · first shared ${sharedClipTime(card.issuedAtMs,clock)}`;
 }
 
 /** Keep context loss visible even when a later AI description adds useful words. */
