@@ -77,3 +77,22 @@ test('bounded retention evicts oldest and peer verification rate is limited',asy
  assert.equal(r.receive('peer','é'.repeat(2049)),false);
  f.p.clear();r.clear();
 });
+
+test('render snapshot validates once against captured subjects and returns detached records',async()=>{
+ const f=await fixture(),a=add(f,'clip',31),b=add(f,'clip',32);await f.p.publish('clip',a,input());await f.p.publish('clip',b,input());
+ const captured=new Map(f.subjects);captured.set(`clip:${b}`,{...captured.get(`clip:${b}`),signature:sig(99)});let checks=0;
+ const view=f.p.snapshot((kind,id)=>{checks++;return captured.get(`${kind}:${id}`)});assert.equal(checks,2);assert(view.has(`clip:${a}`));assert(!view.has(`clip:${b}`));
+ view.get(`clip:${a}`).subject.signature=sig(98);assert.equal(f.p.get('clip',a).subject.signature,sig(31));assert.equal(f.p.get('clip',b),undefined);
+ f.stop();assert.equal(f.p.snapshot(()=>{throw Error('not called when inactive')}).size,0);f.p.clear();
+});
+
+test('render snapshot drops expired and changed subjects without retaining mutable position values',async()=>{
+ const f=await fixture(),a=add(f,'clip',41),b=add(f,'clip',42),e=await f.p.publish('clip',a,input());await f.p.publish('clip',b,input());
+ const oldNow=Date.now;Date.now=()=>e.expiresAtMs+1;try{assert.equal(f.p.snapshot((kind,id)=>f.subjects.get(`${kind}:${id}`)).size,0)}finally{Date.now=oldNow;f.p.clear()}
+});
+
+test('snapshot does not cross a reentrant room replacement during expiry notification',async()=>{
+ const f=await fixture(),a=add(f,'clip',51);await f.p.publish('clip',a,input());let replaced=false;
+ f.ctx.changed=()=>{if(!replaced){replaced=true;f.p.attach({...f.ctx,roomId:'replacement',changed:()=>{}})}};
+ assert.equal(f.p.snapshot(()=>undefined).size,0);assert(replaced);f.p.clear();
+});

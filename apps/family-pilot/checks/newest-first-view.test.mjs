@@ -467,3 +467,15 @@ test('the Editor\'s copy is the text of the feed: read transcript folds to sourc
  f.api.render(items.map(i=>i===post?{...post,value:{...value,withdrawn:true,text:'',headline:''}}:i));
  assert.equal(clipCopy.hidden,true);assert.equal(tr(cited).dataset.deskRead,undefined);assert.equal(prose(cited).hidden,false);assert.equal(prose(before).hidden,false);
 });
+
+test('position snapshot is lazy, built once per render and refreshed across renders',()=>{
+ const f=fixture(),api=createTimelineView(f.timeline,new f.Element(),f.latest,()=>({local:true,available:1,busy:false}),()=>{});let snapshots=0,lookups=0;
+ api.setSocialFeed(true);api.setFragmentPositionSnapshot(()=>{snapshots++;return()=>{lookups++;return undefined}});
+ api.render([]);assert.equal(snapshots,0,'no clip position needed');api.render([clip]);assert.equal(snapshots,1);assert(lookups>0);api.render([clip]);assert.equal(snapshots,2,'new render takes a fresh snapshot');
+});
+
+test('nested renders use distinct position snapshots and restore the outer snapshot',()=>{
+ const f=fixture(),api=createTimelineView(f.timeline,new f.Element(),f.latest,()=>({local:true,available:1,busy:false}),()=>{});let snapshots=0,nested=false;const seen=[];
+ api.setSocialFeed(true);api.setFragmentPositionSnapshot(()=>{const number=++snapshots;if(!nested){nested=true;api.render([{...clip,value:{...clip.value,clipId:'nested'},key:'clip:nested'}])}return(kind,id)=>{seen.push({number,kind,id});return undefined}});
+ api.render([clip]);assert.equal(snapshots,2);assert(seen.some(x=>x.number===2&&x.id==='nested'));assert(seen.some(x=>x.number===1&&x.id===clip.value.clipId));
+});

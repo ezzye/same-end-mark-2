@@ -5,6 +5,7 @@ import type {ProgrammePosition} from './programme-position';
 /** Conservative placement only: a position describes shared recording time,
  * not semantic agreement or the target of a correction. */
 export function fragmentClip(entry:TranscriptEntry,clips:readonly ClipCard[],position:(kind:'clip'|'transcript',id:string)=>ProgrammePosition|undefined):string|undefined {
+ if(!clips.length)return;
  const transcript=position('transcript',entry.id);
  if(!transcript||transcript.roomId!==entry.roomId||transcript.sourceKey!==entry.sourceKey||transcript.subject.kind!=='transcript'||transcript.subject.id!==entry.id||transcript.subject.signature!==entry.signature)return;
  const matches=clips.filter(card=>{
