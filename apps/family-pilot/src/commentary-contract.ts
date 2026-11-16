@@ -18,7 +18,7 @@ export type EditorPost=CommentaryResult&EditorFields;
 /** A gateway result: the post, plus notebook notes, an optional glossary explainer and an optional developing-post reference. */
 export type EditorResult=EditorPost&{notes?:NotebookNote[];explainer?:{headline:string;text:string;evidence:CommentaryEvidence[]};revises?:string};
 export type EditorProfile='football'|'boxing'|'general';
-export type EditorContext={brief:string;story:{kind:EditorKind;headline:string;text:string;id?:string}[];profile?:EditorProfile;notebook?:NotebookContext;revise?:string[];explained?:string[]};
+export type EditorContext={brief:string;story:{kind:EditorKind;headline:string;text:string;id?:string}[];profile?:EditorProfile;notebook?:NotebookContext;revise?:string[];explained?:string[];screen?:string};
 export const EDITOR_LIMITS=editorLimits as {excerpts:number;windowMs:number;storyPosts:number};
 export const validateEditorContext=(value:unknown):EditorContext=>editorContext(value) as EditorContext;
 export const validateEditorInput=(value:unknown,roomId:string,sourceKey:string):TranscriptEntry[]=>editorInput(value,roomId,sourceKey) as TranscriptEntry[];

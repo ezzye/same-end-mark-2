@@ -8,7 +8,7 @@ const live=(text,kind='update')=>subedit({kind,headline:'A chance goes over',tex
 
 test('the Editor is told to write live text from the transcript, not to pass it through',()=>{
  for(const profile of ['football','general']){const p=editorPrompt(profile);
-  assert.match(p,/Write live text, not a transcript\./);assert.match(p,/Write a full passage, not a single sentence\./);assert.match(p,/two or three short paragraphs, separated by a blank line, of about 90 to 180 words/);assert.match(p,/rather than padding/);assert.match(p,/at most 1,500 characters and 2,400 UTF-8 bytes/);assert.match(p,/never print the garble/);assert.match(p,/Never state a numerical score yourself/);
+  assert.match(p,/Write live text, not a transcript\./);assert.match(p,/Write a full passage, not a single sentence\./);assert.match(p,/two or three short paragraphs, separated by a blank line, of about 90 to 180 words/);assert.match(p,/rather than padding/);assert.match(p,/at most 1,500 characters and 2,400 UTF-8 bytes/);assert.match(p,/never print the garble/);assert.match(p,/Never take a numerical score from the commentary alone/);
   assert.match(p,/Repair the grammar and ordinary words of garbled speech when you write/);assert.doesNotMatch(p,/Never silently repair garbled speech/);assert.match(p,/never guess a person, team, role or score/);
   assert.match(p,/The room reads your posts instead of the raw transcript/);}
  assert.match(editorCaptionPrompt('football'),/Never silently repair garbled speech/,'captions keep the stricter rule');
@@ -122,4 +122,25 @@ test('each kind of programme names its most valuable moments, and the Editor mar
  assert.match(boxing,/do not score the fight yourself/);
  for(const profile of EDITOR_PROFILES)assert(editorPrompt(profile).includes(EDITOR_VALUABLE_MOMENTS[profile].split(',')[0]),profile);
  assert(Object.keys(EDITOR_GLOSSARIES.boxing).length>=6);assert(EDITOR_GLOSSARIES.boxing.knockdown.match.includes('knockdown'));
+});
+
+test('what the sharer\'s screen shows reaches the Editor as context, and only that score may be written',async()=>{
+ const {createDeepseekCommentary}=await import('../deepseek-commentary.mjs');const {validateEditorContext}=await import('../editor-contract.mjs');
+ const {build}=await import('esbuild');const b2=await build({stdin:{contents:"export * from './src/screen-reading.ts';export * from './src/editor-context.ts'",resolveDir:process.cwd(),loader:'ts'},bundle:true,format:'esm',platform:'node',write:false});
+ const {screenWords,composeEditorContext}=await import('data:text/javascript;base64,'+Buffer.from(b2.outputFiles[0].contents).toString('base64'));
+ assert.equal(screenWords('UEFA NATIONS LEAGUE\n8:42 ESP 0-0 ENG  ||| x'),'UEFA NATIONS LEAGUE 8:42 ESP 0-0 ENG');assert.equal(screenWords('| . ~ x q'),'');assert.equal(screenWords('ROUND 7 2:14 FURY v USYK').includes('ROUND 7'),true);assert(screenWords('WORD '.repeat(80)).length<=200);
+ const screen='Scoreboard: ESP 0–1 ENG · clock 34:12. Words on screen: UEFA NATIONS LEAGUE';
+ assert.equal(composeEditorContext({brief:'',story:[],profile:'football',screen}).context.screen,screen);assert.equal(composeEditorContext({brief:'',story:[],profile:'football',screen:''}).context.screen,undefined);
+ assert.equal(composeEditorContext({brief:'',story:[],profile:'football',screen:'a\nb c'}).context.screen,'a b c','always one plain line');
+ assert.throws(()=>validateEditorContext({brief:'',story:[],screen:'x'.repeat(301)}));assert.throws(()=>validateEditorContext({brief:'',story:[],screen:'two\nlines'}));
+ assert.match(editorPrompt('football'),/"screen", when present, is text the sharer's computer has just read from the picture/);assert.match(editorPrompt('football'),/State a numerical score only when screen gives a Scoreboard/);
+ const lines=['England take the lead through a header at the far post.','The away end is bouncing and the home crowd has gone quiet.'],transcripts=lines.map((text,i)=>({id:'s'+i,revision:0,text,startMs:i*9000,endMs:i*9000+8000}));
+ const reply=content=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(content)}}]}),{status:200});
+ let sent;const run=(text,ctxScreen)=>createDeepseekCommentary({apiKey:'k',timeoutMs:1000,standard:'gist',entailmentCheck:async()=>({supported:true}),fetchImpl:async(_u,o)=>{sent=JSON.parse(o.body);return reply({kind:'key-moment',headline:'England lead in Madrid',text,significance:3,evidence:[{ref:'1',quote:'England take the lead'}],notes:[],explain:'',revises:''})}})({transcripts,purpose:'editor',freshRefs:[1,2],context:{brief:'',story:[],profile:'football',...(ctxScreen?{screen:ctxScreen}:{})}});
+ const ok=await run('England take the lead with a header at the far post, and it is 0-1 in Madrid. The away end is bouncing and the home crowd has gone quiet.',screen);
+ assert.match(ok.text,/it is 0-1 in Madrid/);assert.equal(JSON.parse(sent.messages[1].content).screen,screen,'the screen line is sent beside the excerpts');
+ assert.match((await run('England lead 1–0 after a header at the far post, and the away end is bouncing while the home crowd has gone quiet.',screen)).text,/1–0/,'either order of the same two numbers');
+ await assert.rejects(run('England take the lead with a header, and it is 2-1 in Madrid. The away end is bouncing and the home crowd has gone quiet.',screen),{code:'COMMENTARY_POLICY'},'a score the screen does not show');
+ await assert.rejects(run('England take the lead with a header, and it is 0-1 in Madrid. The away end is bouncing and the home crowd has gone quiet.',undefined),{code:'COMMENTARY_POLICY'},'no scoreboard, no score');
+ await assert.rejects(run('England take the lead with a header, and it is 0-1 in Madrid. The away end is bouncing and the home crowd has gone quiet.','Words on screen: UEFA NATIONS LEAGUE 0-1'),{code:'COMMENTARY_POLICY'},'loose words on screen are not a scoreboard');
 });

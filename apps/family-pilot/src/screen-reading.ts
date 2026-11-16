@@ -3,11 +3,24 @@
  * A reading is not a verified match fact: a replay can show an old score perfectly clearly. */
 export type ScreenReading={score?:{home:string;homeGoals:number;away:string;awayGoals:number};clock?:string};
 export type ScreenReadingEngine={loadMs:number;failure?:AbortSignal;recognise(image:Blob):Promise<{text:string;confidence:number}>;close():Promise<void>};
-export type ScreenReadingState={enabled:boolean;phase:'off'|'loading'|'watching'|'failed';reading?:ScreenReading&{atMs:number;sampleMonoMs:number};history:(ScreenReading&{atMs:number;sampleMonoMs:number;confirmed:boolean})[];
+export type ScreenReadingState={enabled:boolean;phase:'off'|'loading'|'watching'|'failed';reading?:ScreenReading&{atMs:number;sampleMonoMs:number};/** Words lately read from the picture, as context for the writing. Not a verified fact. */seen?:{text:string;atMs:number};history:(ScreenReading&{atMs:number;sampleMonoMs:number;confirmed:boolean})[];
  metrics:{loadMs?:number;grabs:number;reads:number;withScore:number;lastReadMs?:number;totalReadMs:number;lastGrabMs?:number;totalGrabMs:number}};
 
 /** Pull a scoreboard and a clock out of recognised text. Deliberately narrow: two short team codes
  * around two small numbers, and a minutes:seconds clock. Anything else is not a reading. */
+/** The readable words in recognised screen text, for context: tokens of two letters or more or numbers, kept in order, with
+ * recognition debris dropped. At most 200 characters. Nothing is inferred from them here. */
+export function screenWords(text:string):string {
+ if(typeof text!=='string'||text.length>4000)return '';
+ const kept:string[]=[];for(const token of text.replace(/[–—]/g,'-').split(/\s+/u)){
+  const t=token.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}'+:.-]+$/gu,'').replace(/[^\p{L}\p{N}'+:.-]/gu,'');
+  if(!t||t.length>24)continue;if(/^\p{L}$/u.test(t))continue;if(/^(.)\1{3,}$/u.test(t))continue;
+  if(/^\p{L}+$/u.test(t)&&t.length<=3&&!/[AEIOUY]/i.test(t)&&t!==t.toUpperCase())continue;
+  kept.push(t);
+ }
+ let out='';for(const t of kept){if((out+' '+t).trim().length>200)break;out=(out+' '+t).trim()}
+ return /\p{L}{2,}|\d/u.test(out)?out:'';
+}
 export function parseScreenReading(text:string):ScreenReading|undefined {
  if(typeof text!=='string'||text.length>4000)return;
  const flat=text.toUpperCase().replace(/[–—]/g,'-').replace(/[^\S\n]+/g,' ');
@@ -101,6 +114,7 @@ export function createScreenReading(deps:{grab:()=>Promise<Blob|undefined>;load:
     const started=now(),result=await engine.recognise(image);if(run!==generation)return;
     state.metrics.reads++;state.metrics.lastReadMs=Math.round(now()-started);state.metrics.totalReadMs+=state.metrics.lastReadMs;
     const parsed=parseScreenReading(result.text);
+    const words=screenWords(result.text);if(words)state.seen={text:words,atMs:sampleAtMs};else if(state.seen&&sampleAtMs-state.seen.atMs>120000)state.seen=undefined;
     if(parsed?.score){
      state.metrics.withScore++;
      // One frame is not enough: a wipe or a graphic in transition can misread. The same score in two

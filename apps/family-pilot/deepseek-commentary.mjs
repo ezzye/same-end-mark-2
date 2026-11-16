@@ -83,7 +83,7 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
       const excerpts = transcripts.map((segment, index) => purpose === 'event-selection' ? { index, text: segment.text } : { ref: String(index + 1), text: segment.text, ...(purpose === 'clip-caption' ? { sampleStartMs: segment.sampleStartMs, sampleEndMs: segment.sampleEndMs } : {}), ...(freshEntries ? { fresh: freshEntries.has(segment) } : {}) });
       const messages = [
         { role: 'system', content: (purpose === 'editor' ? editorPrompt(editorContext.profile ?? EDITOR_DEFAULT_PROFILE) : deskCaption ? editorCaptionPrompt(editorContext.profile ?? EDITOR_DEFAULT_PROFILE) : purpose === 'event-selection' ? EVENT_SELECTION_PROMPT : purpose === 'clip-caption' ? CLIP_CAPTION_PROMPT : COMMENTARY_PROMPT) },
-        { role: 'user', content: JSON.stringify(purpose === 'editor' ? { brief: editorContext.brief, story: editorContext.story, ...(editorContext.notebook ? { notebook: editorContext.notebook } : {}), ...(editorContext.revise ? { revise: editorContext.revise } : {}), glossary: Object.keys(editorGlossary(editorContext.profile ?? EDITOR_DEFAULT_PROFILE)).filter(term => !(editorContext.explained ?? []).includes(term)), excerpts } : deskCaption ? { brief: editorContext.brief, ...(editorContext.notebook ? { notebook: { programme: editorContext.notebook.programme, people: editorContext.notebook.people } } : {}), excerpts } : excerpts) }
+        { role: 'user', content: JSON.stringify(purpose === 'editor' ? { brief: editorContext.brief, ...(editorContext.screen ? { screen: editorContext.screen } : {}), story: editorContext.story, ...(editorContext.notebook ? { notebook: editorContext.notebook } : {}), ...(editorContext.revise ? { revise: editorContext.revise } : {}), glossary: Object.keys(editorGlossary(editorContext.profile ?? EDITOR_DEFAULT_PROFILE)).filter(term => !(editorContext.explained ?? []).includes(term)), excerpts } : deskCaption ? { brief: editorContext.brief, ...(editorContext.notebook ? { notebook: { programme: editorContext.notebook.programme, people: editorContext.notebook.people } } : {}), excerpts } : excerpts) }
       ];
       let response;
       try {
@@ -303,7 +303,11 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
       // Decline the whole summary, retaining the original signed transcript.
       // Do not silently strip a clause or retry an editorial policy decision.
       // The score policy is a football rule; other profiles keep their numbers.
-      if (((purpose !== 'editor' && !deskCaption) || profile === 'football') && (containsNumericalScore(resultText) || (editorial && containsNumericalScore(editorial.headline)))) throw fail('COMMENTARY_POLICY');
+      // The Editor may state the score the sharer's own screen shows, and no other: every score in the text must be the
+      // scoreboard's two numbers. The headline never carries one.
+      const screenScore = purpose === 'editor' ? /Scoreboard: [A-Z]{2,4} (\d{1,2})–(\d{1,2}) [A-Z]{2,4}\b/u.exec(editorContext?.screen ?? '') : null;
+      const scoreChecked = screenScore ? resultText.replace(/(?<![\d:])(\d{1,2})\s?[-–]\s?(\d{1,2})(?![\d:])/gu, (whole, a, b) => (a === screenScore[1] && b === screenScore[2]) || (a === screenScore[2] && b === screenScore[1]) ? ' ' : whole) : resultText;
+      if (((purpose !== 'editor' && !deskCaption) || profile === 'football') && (containsNumericalScore(scoreChecked) || (editorial && containsNumericalScore(editorial.headline)))) throw fail('COMMENTARY_POLICY');
       if (deskCaption && resultText) {
         const cited = evidence.map(ref => ({
           quote: ref.quote,
