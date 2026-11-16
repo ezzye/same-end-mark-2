@@ -313,3 +313,11 @@ test('clone ending before master audio notification does not end picture',async(
 test('reconnect restarts fallback without releasing master picture',async()=>{
  const h=harness({remux:async()=>{throw Error('unsupported')}});h.controller.start();await tick();await h.fragments(1,5);await tick();await tick();assert.equal(h.calls.length,2);const video=h.master.getVideoTracks()[0];assert.equal(await h.controller.restartRecording(),true);await new Promise(r=>setTimeout(r,150));await tick();assert.equal(video.readyState,'live');assert.equal(h.chooseCount,1);assert(h.calls.length>=3);h.controller.stop();
 });
+
+test('slow picker fallback publishes its clip without inventing a bounded source position',async()=>{
+ const clocks=[];const h=harness({captureEarliest:()=>-5000,recordingClock:r=>clocks.push(r)});
+ h.controller.start();await tick();await tick();assert.equal(h.calls.length,2,'uncertain clock enters fallback');assert.equal(clocks.length,0);
+ for(let i=1;i<=5;i++)await h.options.onObject(h.object(i));h.setTime(10000);h.controller.wake();await tick();
+ assert.equal(h.publications.length,1);assert.equal(h.publications[0][4],undefined,'no signed temporal association without a measured common origin');
+ h.controller.stop();
+});

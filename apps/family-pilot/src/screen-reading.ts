@@ -3,7 +3,7 @@
  * shows an old score perfectly clearly. It reaches the room only if the sharer posts it themselves. */
 export type ScreenReading={score?:{home:string;homeGoals:number;away:string;awayGoals:number};clock?:string};
 export type ScreenReadingEngine={loadMs:number;failure?:AbortSignal;recognise(image:Blob):Promise<{text:string;confidence:number}>;close():Promise<void>};
-export type ScreenReadingState={enabled:boolean;phase:'off'|'loading'|'watching'|'failed';reading?:ScreenReading&{atMs:number};
+export type ScreenReadingState={enabled:boolean;phase:'off'|'loading'|'watching'|'failed';reading?:ScreenReading&{atMs:number;sampleMonoMs:number};history:(ScreenReading&{atMs:number;sampleMonoMs:number;confirmed:boolean})[];
  metrics:{loadMs?:number;grabs:number;reads:number;withScore:number;lastReadMs?:number;totalReadMs:number;lastGrabMs?:number;totalGrabMs:number}};
 
 /** Pull a scoreboard and a clock out of recognised text. Deliberately narrow: two short team codes
@@ -44,7 +44,7 @@ export function createScreenReading(deps:{grab:()=>Promise<Blob|undefined>;load:
  const now=deps.now??(()=>performance.now()),interval=deps.intervalMs??10000,setTimer=deps.setTimer??((run,ms)=>setTimeout(run,ms)),clearTimer=deps.clearTimer??(timer=>clearTimeout(timer as ReturnType<typeof setTimeout>));
  let generation=0,engine:ScreenReadingEngine|undefined,timer:unknown,candidate:ScreenReading['score'];
  let pending:Promise<void>|undefined,closing:Promise<void>|undefined,closeFailed=false,startup:AbortController|undefined;
- const fresh=():ScreenReadingState=>({enabled:false,phase:'off',metrics:{grabs:0,reads:0,withScore:0,totalReadMs:0,totalGrabMs:0}});
+ const fresh=():ScreenReadingState=>({enabled:false,phase:'off',history:[],metrics:{grabs:0,reads:0,withScore:0,totalReadMs:0,totalGrabMs:0}});
  let state=fresh();
  // Do not start a replacement until termination settles. A failed close leaves
  // resource ownership uncertain, so no replacement is started on this page.
@@ -63,7 +63,7 @@ export function createScreenReading(deps:{grab:()=>Promise<Blob|undefined>;load:
   ++generation;
   if(timer!==undefined){clearTimer(timer);timer=undefined}
   candidate=undefined;
-  state.reading=undefined;
+  state.reading=undefined;state.history=[];
   state.phase='failed';
   stopEngine();
   deps.changed();
@@ -95,7 +95,7 @@ export function createScreenReading(deps:{grab:()=>Promise<Blob|undefined>;load:
   timer=undefined;if(run!==generation||!engine)return;
   if(state.reading){state.reading=undefined;deps.changed()}
   try{
-   const grabbed=now(),image=await deps.grab();if(run!==generation)return;
+   const grabbed=now(),sampleAtMs=Date.now(),image=await deps.grab();if(run!==generation)return;
    if(image){
     state.metrics.grabs++;state.metrics.lastGrabMs=Math.round(now()-grabbed);state.metrics.totalGrabMs+=state.metrics.lastGrabMs;
     const started=now(),result=await engine.recognise(image);if(run!==generation)return;
@@ -105,18 +105,18 @@ export function createScreenReading(deps:{grab:()=>Promise<Blob|undefined>;load:
      state.metrics.withScore++;
      // One frame is not enough: a wipe or a graphic in transition can misread. The same score in two
      // consecutive reads is shown; it is still only a screen reading.
-     if(sameScore(parsed.score,candidate))state.reading={...parsed,atMs:Date.now()};
-     else state.reading=undefined;
+     const confirmed=sameScore(parsed.score,candidate);state.history=[...state.history,{...parsed,atMs:sampleAtMs,sampleMonoMs:grabbed,confirmed}].filter(r=>sampleAtMs-r.atMs<=300000).slice(-30);
+     if(confirmed)state.reading={...parsed,atMs:sampleAtMs,sampleMonoMs:grabbed};else state.reading=undefined;
      candidate=parsed.score;
-    }else{candidate=undefined;state.reading=undefined}
+    }else{candidate=undefined;state.reading=undefined;state.history=[]}
    }
-   else {candidate=undefined;state.reading=undefined}
-  }catch{if(run!==generation)return;candidate=undefined;state.reading=undefined;/* Discard stale readings after a failed frame. */}
+   else {candidate=undefined;state.reading=undefined;state.history=[]}
+  }catch{if(run!==generation)return;candidate=undefined;state.reading=undefined;state.history=[];/* Discard stale readings after a failed frame. */}
   if(run!==generation)return;
   deps.changed();timer=setTimer(()=>{void read(run)},interval);
  }
  return {
-  state:():ScreenReadingState=>({...state,metrics:{...state.metrics},...(state.reading?{reading:{...state.reading}}:{})}),
+  state:():ScreenReadingState=>({...state,history:state.history.map(r=>({...r})),metrics:{...state.metrics},...(state.reading?{reading:{...state.reading}}:{})}),
   /** Nothing is fetched or started until this is called with true. */
   enable(on:boolean){
    if(on===state.enabled)return;

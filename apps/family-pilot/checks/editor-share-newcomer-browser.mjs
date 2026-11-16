@@ -6,8 +6,9 @@ import {writeFile} from 'node:fs/promises';
 import {chromium,firefox} from 'playwright';
 import {createControlServer} from '../server.mjs';
 const reportPath=process.env.EDITOR_REPORT;assert(reportPath?.startsWith('/'),'Set EDITOR_REPORT to a private absolute path');
-const first='The referee points to the spot. It is a penalty.',second='The goalkeeper is ready on the line.';
-const control=createControlServer({testMode:true,iceServers:[],commentaryEditor:true,commentaryGenerate:async({transcripts})=>{const t=transcripts.at(-1);return {kind:'update',headline:t.text===first?'Penalty given':'The goalkeeper waits',significance:2,text:t.text,model:'deepseek-flash',usage:{},notes:[],evidence:[{id:t.id,revision:t.revision,quote:t.text}]}}});
+// Scripted copy that meets the live-text house rules: two full sentences and enough words.
+const first='The referee points to the spot after a tangle in the area. It is a penalty to the home side and the speakers think the decision is the right one.',second='The goalkeeper is ready on his line and the taker is taking his time. The whole ground has gone quiet while everybody waits for the whistle to go.';
+const control=createControlServer({testMode:true,iceServers:[],commentaryEditor:true,commentaryGenerate:async({transcripts})=>{const t=transcripts.at(-1);return {kind:'update',headline:t.text===first?'Penalty given':'The goalkeeper waits',significance:2,text:t.text,model:'deepseek-flash',usage:{},notes:[],evidence:[{id:t.id,revision:t.revision,quote:t.text.split('. ')[0]+'.'}]}}});
 const log={steps:[],checks:{},passed:false};const step=async name=>{log.steps.push(name);await writeFile(reportPath,JSON.stringify(log,null,2),{mode:0o600})};
 const ready=p=>p.waitForFunction(()=>!!document.querySelector('#chat-status')?.textContent.match(/\d+ chat connection/)&&!document.querySelector('#chat-send')?.disabled,null,{timeout:60000});
 const hasPost=(p,text)=>p.waitForFunction(expected=>[...document.querySelectorAll('#room-timeline li[data-entry-type="commentary"] .card-body')].some(b=>b.textContent===expected),text,{timeout:70000});
@@ -24,6 +25,8 @@ try{
  await host.evaluate(async words=>{await sameEndPilotTest.publishFixtureTranscript(words,45000,52000)},second);await hasPost(host,second);
  const sourceWords=await host.evaluate(()=>[...document.querySelectorAll('#room-timeline > li[data-entry-type="transcript"]')].map(e=>({cited:e.dataset.cited,hidden:e.hidden,opacity:getComputedStyle(e.querySelector('.card-body')).opacity})));
  log.sourceWords=sourceWords;assert(sourceWords.length>=2&&sourceWords.every(w=>w.cited==='true'&&!w.hidden&&w.opacity==='1'),'cited source words are marked, shown and not dimmed');log.checks.citedSourceWordsReadable=true;
+ const folded=await host.evaluate(()=>[...document.querySelectorAll('#room-timeline > li[data-entry-type="transcript"]')].map(e=>({read:e.dataset.deskRead,proseShown:!!e.querySelector('.card-body > p')&&getComputedStyle(e.querySelector('.card-body > p')).display!=='none',label:e.querySelector('.card-header strong, strong')?.textContent,summary:e.querySelector('details > summary')?.textContent})));
+ log.folded=folded;assert(folded.every(t=>t.read==='true'&&!t.proseShown&&t.summary==='Read the source words'),'transcript the Editor has written up is folded to source words');log.checks.readTranscriptFoldedBehindEditorCopy=true;
  await step('sharer prepares share text for one post');
  const card=host.locator('#room-timeline > li[data-entry-type="commentary"]',{hasText:'Penalty given'});await card.locator('[data-action="share-editor"]').click();
  const dialog=host.locator('dialog.selected-share[open]');const draft=await dialog.locator('textarea').inputValue();assert.equal(draft,'Penalty given. '+first);

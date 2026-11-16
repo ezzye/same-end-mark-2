@@ -9,8 +9,10 @@ assert(
   reportPath?.startsWith("/"),
   "Set EDITOR_REPORT to a private absolute path",
 );
-const text = "A pass goes into the box. The goalkeeper makes a save.";
-const next = "The referee blows the final whistle.";
+const text =
+  "A pass goes into the box and the goalkeeper makes a save down to his left. The speakers say it was a fine stop and that the home side should have scored.";
+const next =
+  "The referee blows the final whistle and the players shake hands in the centre circle. The speakers say it was a fair result on the balance of the evening.";
 let calls = 0;
 const control = createControlServer({
   testMode: true,
@@ -28,7 +30,7 @@ const control = createControlServer({
       model: "deepseek-flash",
       usage: {},
       notes: [],
-      evidence: [{ id: t.id, revision: t.revision, quote: t.text }],
+      evidence: [{ id: t.id, revision: t.revision, quote: t.text.split('. ')[0] + '.' }],
     };
   },
 });

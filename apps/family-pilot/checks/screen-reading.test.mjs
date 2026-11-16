@@ -26,13 +26,13 @@ function harness(texts,{fail=false}={}){
 
 test('nothing is loaded until the sharer turns the trial on, and turning it off stops and forgets',async()=>{
  const h=harness(['HAL 1 - 0 MAR 34:12','HAL 1 - 0 MAR 34:22']);
- assert.deepEqual(h.controller.state(),{enabled:false,phase:'off',metrics:{grabs:0,reads:0,withScore:0,totalReadMs:0,totalGrabMs:0}});assert.equal(h.loads,0);assert.equal(h.grabbed.length,0);
+ assert.deepEqual(h.controller.state(),{enabled:false,phase:'off',history:[],metrics:{grabs:0,reads:0,withScore:0,totalReadMs:0,totalGrabMs:0}});assert.equal(h.loads,0);assert.equal(h.grabbed.length,0);
  h.controller.enable(true);assert.equal(h.controller.state().phase,'loading');assert.equal(h.loads,1);assert.equal(h.grabbed.length,0,'no frame is taken while the recogniser loads');
  await h.ready();assert.equal(h.controller.state().phase,'watching');assert.equal(h.controller.state().metrics.loadMs,2300);
  assert.equal(h.controller.state().reading,undefined,'one frame is not a reading');assert.equal(h.timers.at(-1).ms,10000);
  await h.next();const s=h.controller.state();assert.deepEqual(s.reading.score,{home:'HAL',homeGoals:1,away:'MAR',awayGoals:0});assert.equal(s.reading.clock,'34:22');
  assert.deepEqual([s.metrics.grabs,s.metrics.reads,s.metrics.withScore,s.metrics.lastReadMs,s.metrics.totalReadMs,s.metrics.lastGrabMs],[2,2,2,400,800,5]);
- h.controller.enable(false);assert.equal(h.closed,1,'the recogniser is shut down');assert.deepEqual(h.controller.state(),{enabled:false,phase:'off',metrics:{grabs:0,reads:0,withScore:0,totalReadMs:0,totalGrabMs:0}});
+ h.controller.enable(false);assert.equal(h.closed,1,'the recogniser is shut down');assert.deepEqual(h.controller.state(),{enabled:false,phase:'off',history:[],metrics:{grabs:0,reads:0,withScore:0,totalReadMs:0,totalGrabMs:0}});
  assert.equal(h.timers.filter(t=>!t.cancelled&&!t.done).length,0,'no further frames are scheduled');
 });
 

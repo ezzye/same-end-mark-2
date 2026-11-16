@@ -1,4 +1,5 @@
 import type {CommentaryEntry} from './commentary-room';
+import {splitScoreLine} from './score-line';
 import {validateEditorContext,type EditorContext,type EditorKind,type EditorProfile} from './commentary-contract';
 import type {NotebookContext} from './editor-notebook';
 import {EDITOR_REVISABLE_KINDS} from '../editor-contract.mjs';
@@ -22,7 +23,8 @@ export function editorStory(entries:readonly CommentaryEntry[],state:(entry:Comm
   let standing=false,current=false;try{const s=state(entry);standing=s!=='stale';current=s==='current'}catch{standing=false}
   if(!standing)continue;
   const kind=entry.kind??'update';
-  story.push({entryId:entry.id,kind,headline:entry.headline??'',text:entry.text,revisable:current&&entry.version==='semk2-commentary/2'&&!entry.edited&&!entry.updated&&entry.revision<99&&(EDITOR_REVISABLE_KINDS as readonly string[]).includes(kind)});
+  // The score line is the app's addition, not the Editor's words: it stays out of the running order sent back to the model.
+  story.push({entryId:entry.id,kind,headline:entry.headline??'',text:splitScoreLine(entry.text).body,revisable:current&&entry.version==='semk2-commentary/2'&&!entry.edited&&!entry.updated&&entry.revision<99&&(EDITOR_REVISABLE_KINDS as readonly string[]).includes(kind)});
  }
  return story.slice(-STORY_POSTS);
 }
