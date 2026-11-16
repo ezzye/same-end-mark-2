@@ -118,14 +118,14 @@ export function createProgrammePositions() {
     catch {
         return undefined;
     } };
-    function purge() {
+    function purge(subjectSnapshot?: Context['subject']) {
         const c = ctx;
         if (!c)
             return;
         let changed = false;
         for (const [id, e] of entries) {
             try {
-                const subject = subjectFor(c, e.subject.kind, e.subject.id);
+                const subject = subjectSnapshot ? subjectSnapshot(e.subject.kind, e.subject.id) : subjectFor(c, e.subject.kind, e.subject.id);
                 if (!subject || subject.signature !== e.subject.signature || e.expiresAtMs <= Date.now() ||
                     (subject.expiresAtMs !== undefined && (subject.expiresAtMs < e.expiresAtMs || subject.expiresAtMs <= Date.now())) ||
                     (e.subject.kind === 'clip' && (subject.expiresAtMs === undefined || subject.durationMs === undefined)) ||
@@ -183,6 +183,10 @@ export function createProgrammePositions() {
             return undefined; purge(); const e = entries.get(itemKey(kind, id)); return e && JSON.parse(JSON.stringify(e)) as ProgrammePosition; },
         list() { if (!ctx?.current())
             return []; purge(); return [...entries.values()].map(e => JSON.parse(JSON.stringify(e)) as ProgrammePosition); },
+        /** One checked, detached view for one synchronous render. */
+        snapshot(subjects: Context['subject']) { const owner=ctx; if (!owner?.current()) return new Map<string, ProgrammePosition>();
+            purge(subjects); if (ctx!==owner || !owner.current()) return new Map<string, ProgrammePosition>();
+            return new Map([...entries].map(([id,e]) => [id, JSON.parse(JSON.stringify(e)) as ProgrammePosition])); },
         async publish(kind: ProgrammeSubjectKind, id: string, input: PositionInput, signal?: AbortSignal, stillCurrent: () => boolean = () => true) {
             const c = ctx, v = generation, subject = c && subjectFor(c, kind, id);
             if (!c?.privateKey || !c.current() || !subject || !key(id) || !['clip', 'transcript'].includes(kind) || pending >= 4 || signal?.aborted || !stillCurrent())

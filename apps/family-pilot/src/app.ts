@@ -726,9 +726,10 @@ const programme=createProgrammePlayback({clickOnly:true,ports:{
  if(roomProfile===CHAT_ROOM_PROFILE||!retainedAudio&&!retainedSourceSeen)return undefined;
  return {requiresReservation:()=>retainedAudio?!retainedTerminalConsumed(retainedAudio.status()):retainedSourceSeen,pauseCommitted:()=>retainedAudio?.pauseCommitted()??false,previewReservation:(e:PreservedEnvelope)=>retainedAudio?.previewReservation(e)??{ok:false as const},reserve:(e:PreservedEnvelope)=>retainedAudio?.reserve(e)??{ok:false as const}};
 },changed:()=>renderProgramme(),automaticAudioBlocked:recoverBlockedAutomaticSound});
-timelineView.setProgrammeTime((kind,id)=>{
- const ref=programmePositions.get(kind,id),status=activeViewer()?.status();
- if(!ref||!status?.recordingId||typeof status.receivedEdgeMs!=='number')return 'Programme position unknown';
+timelineView.setProgrammeTime((kind,id,position)=>{
+ const status=activeViewer()?.status();
+ if(!status?.recordingId||typeof status.receivedEdgeMs!=='number')return 'Programme position unknown';
+ const ref=position();if(!ref)return 'Programme position unknown';
  const age=formatProgrammeAge(ref,{recordingId:status.recordingId,edgeMs:Math.floor(status.receivedEdgeMs)});
  return age==='Position unknown'?'Programme position unknown':`${kind==='clip'?'Clip ends':'Transcript ends'} ${age}`;
 });
@@ -1027,7 +1028,18 @@ function testEventProvenance(clipId:unknown){
  const clipPosition=programmePositions.get('clip',clipId);
  return {scope:{roomId,sourceKey},card:{clipId:card.clipId,signature:card.signature},current:found!.current,event:structuredClone(event),subjects,clipPosition:clipPosition?structuredClone(clipPosition):null};
 }
-timelineView.setFragmentPosition((kind,id)=>programmePositions.get(kind,id));
+timelineView.setFragmentPositionSnapshot(()=>{
+ const snapshotSession=session;
+ const clipSnapshot=new Map(clips.list().map(card=>[card.clipId,card]));
+ const transcriptSnapshot=new Map(transcripts.list().map(entry=>[entry.id,entry]));
+ if(snapshotSession!==session)return ()=>undefined;
+ const positions=programmePositions.snapshot((kind,id)=>{
+  if(kind==='clip'){const card=clipSnapshot.get(id);return card?{signature:card.signature,expiresAtMs:card.expiresAtMs,durationMs:card.durationMs}:undefined}
+  const entry=transcriptSnapshot.get(id);return entry?{signature:entry.signature,durationMs:entry.endMs-entry.startMs}:undefined;
+ });
+ if(snapshotSession!==session)return ()=>undefined;
+ return (kind,id)=>positions.get(`${kind}:${id}`);
+});
 timelineView.setEventEvidence(id=>{
  const result=localEventProvenance.get(id,{scope:{roomId,sourceKey},subject:key=>transcripts.list().find(t=>t.id===key),position:key=>programmePositions.get('transcript',key)});
  if(!result)return;
