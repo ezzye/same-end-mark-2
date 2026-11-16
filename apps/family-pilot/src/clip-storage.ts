@@ -20,13 +20,13 @@ export function fitsClipDiskQuota(total: number, roomCount: number, bytes: numbe
         && total + bytes <= CLIP_DISK_CAP;
 }
 /** Plan only same-room evictions; caller commits deletions and insertion atomically. */
-export function planDiskEvictions(candidates: readonly {id:string;bytes:number;issuedAtMs:number}[], total: number, bytes: number, protectedIds: readonly string[] = [], otherRoomBytes = 0, otherRoomCount = 0) {
+export function planDiskEvictions(candidates: readonly {id:string;bytes:number;issuedAtMs:number}[], total: number, bytes: number, protectedIds: readonly string[] = [], otherRoomBytes = 0, otherRoomCount = 0, preferredIds: readonly string[] = []) {
     if (!Number.isSafeInteger(total) || total < 0 || !Number.isSafeInteger(bytes) || bytes <= 0 || bytes > CLIP_ROOM_RETAINED_BYTES || candidates.some(x=>!Number.isSafeInteger(x.bytes)||x.bytes<=0||!Number.isSafeInteger(x.issuedAtMs))) throw Error('Invalid temporary storage quota');
     if (!Number.isSafeInteger(otherRoomBytes) || otherRoomBytes < 0 || !Number.isSafeInteger(otherRoomCount) || otherRoomCount < 0) throw Error('Invalid temporary storage quota');
     let count=candidates.length+otherRoomCount, roomBytes=candidates.reduce((n,x)=>n+x.bytes,otherRoomBytes);
     if (!Number.isSafeInteger(roomBytes) || roomBytes>total) throw Error('Invalid temporary storage quota');
-    const selected:string[]=[], protectedSet=new Set(protectedIds);
-    for (const h of [...candidates].sort((a,b)=>a.issuedAtMs-b.issuedAtMs || a.id.localeCompare(b.id))) {
+    const selected:string[]=[], protectedSet=new Set(protectedIds), preferredSet=new Set(preferredIds);
+    for (const h of [...candidates].sort((a,b)=>Number(preferredSet.has(a.id))-Number(preferredSet.has(b.id)) || a.issuedAtMs-b.issuedAtMs || a.id.localeCompare(b.id))) {
         if (count<CLIP_ROOM_CARD_LIMIT && roomBytes+bytes<=CLIP_ROOM_RETAINED_BYTES) break;
         if (protectedSet.has(h.id)) continue;
         selected.push(h.id);count--;roomBytes-=h.bytes;total-=h.bytes;
@@ -430,7 +430,7 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
             throw e;
         }
     }
-    async function save(card: ClipCard, items: DiskPart[], signal?: AbortSignal, protectedIds: readonly string[] = [], family?: DiskHeader['family'], receivedAtMs?:number) {
+    async function save(card: ClipCard, items: DiskPart[], signal?: AbortSignal, protectedIds: readonly string[] = [], family?: DiskHeader['family'], receivedAtMs?:number, preferredIds: readonly string[] = []) {
         ensure();
         if (signal?.aborted)
             throw new DOMException('Cancelled', 'AbortError');
@@ -495,7 +495,7 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
             const bytes = items.reduce((n, x) => n + x.bytes.byteLength, 0);
             if (items.length < 3 || items.length > 97 || bytes !== card.totalBytes + card.manifest.lengthBytes || bytes > CLIP_ROOM_RETAINED_BYTES)
                 throw Error('Invalid temporary clip size');
-            const selected = planDiskEvictions(candidates.map(h=>({id:h.id,bytes:h.bytes,issuedAtMs:h.card.issuedAtMs})), total, bytes, protectedIds, otherRoomBytes, otherRoomCount);
+            const selected = planDiskEvictions(candidates.map(h=>({id:h.id,bytes:h.bytes,issuedAtMs:h.card.issuedAtMs})), total, bytes, protectedIds, otherRoomBytes, otherRoomCount, preferredIds);
             const byId = new Map(candidates.map(h=>[h.id,h]));
             for (const id of selected) {
                 const h=byId.get(id)!;clips.delete([ns,id]);await deletePartKeys(parts,ns,id);assertTransaction(tx);evicted.push(h);
@@ -646,8 +646,9 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
     }
     return {
         headers: () => bounded(headers()),
-        async save(card: ClipCard, items: DiskPart[], signal?: AbortSignal, protectedIds?: readonly string[], family?: DiskHeader['family'], receivedAtMs?: number) {
-            const write = () => bounded(save(card, items, signal, protectedIds, family, receivedAtMs));
+        async save(card: ClipCard, items: DiskPart[], signal?: AbortSignal, protectedIds?: readonly string[], family?: DiskHeader['family'], receivedAtMs?: number, preferredIds: readonly string[] = []) {
+            const snapshot = [...preferredIds];
+            const write = () => bounded(save(card, items, signal, protectedIds, family, receivedAtMs, snapshot));
             try {
                 return await write();
             } catch (error) {

@@ -20,6 +20,7 @@ type Context = {
     sourceKey: string;
     ownerKey?: string;
     acceptStored?: (card: ClipCard, family?: DiskHeader['family']) => Promise<boolean>;
+    preferredClipIds?: () => readonly string[];
     engine: PeerEngine;
     current: () => boolean;
     status: (message: string) => void;
@@ -139,7 +140,10 @@ export function createClipDisk() {
         retainSave(store);
         try {
             current(c, v);
-            const header = committed = await store.save(card, items, signal, [...new Set([...protectedIds,...pins.keys()])], family, receivedAtMs);
+            // Capture preferences before asynchronous storage work, including any quota retry.
+            let preferredIds: readonly string[] = [];
+            try { preferredIds = [...(c.preferredClipIds?.() || [])]; } catch { /* Preference is advisory. */ }
+            const header = committed = await store.save(card, items, signal, [...new Set([...protectedIds,...pins.keys()])], family, receivedAtMs, preferredIds);
             // A same-room rebind can happen while the transaction commits. Reconcile
             // committed evictions by writeId before checking this operation's version.
             const live=context;

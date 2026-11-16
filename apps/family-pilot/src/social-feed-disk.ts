@@ -359,9 +359,17 @@ export async function openSocialFeedDisk(room: string, key: string) {
       throw e;
     }
   }
-  async function savePost(record: SocialPostRecord) {
+  async function savePost(record: SocialPostRecord, displaced: readonly ClipCard[] = []) {
     ensure();
     validateSocialPost(record, room, key);
+    if (displaced.length > MAX_POSTS) throw Error("Too many displaced posts");
+    const remove = new Map<string, string>();
+    for (const card of displaced) {
+      // Expired rows are reclaimed by the normal validation pass below.
+      if (card?.expiresAtMs <= Date.now()) continue;
+      const valid = validateClipCard(card, room, key);
+      if (valid.clipId !== record.parent.clipId) remove.set(valid.clipId, valid.signature);
+    }
     const tx = db.transaction(["state", "posts"], "readwrite"),
       end = done(tx),
       store = tx.objectStore("posts");
@@ -378,6 +386,11 @@ export async function openSocialFeedDisk(room: string, key: string) {
           const valid = readStoredPost(row);
           if (row.id !== valid.parent.clipId)
             throw Error("Saved post identity mismatch");
+          if (remove.get(row.id) === valid.parent.signature) {
+            store.delete([ns, row.id]);
+            removed++;
+            continue;
+          }
           count++;
           const position = positionFor(stateRow.positions, valid.parent);
           if (position && Object.keys(positions).length < MAX_POSTS) { positions[valid.parent.clipId] = position; valid.position = position; }

@@ -308,3 +308,65 @@ test('metadata-only protection retains the listening parent while its video byte
  assert.equal(room.list().length,64);assert(room.list().some(card=>card.clipId===parent.clipId));
  assert.equal(room.has(parent.clipId),false);assert(room.used<=32*1024*1024);room.clear();
 });
+
+test('memory pressure retains a preferred signed clip until its preference is withdrawn', async () => {
+  const identity = await createSourceIdentity();
+  const room = createClipRoom();
+  const preferred = new Set();
+  const sent = [];
+  room.attach({
+    roomId: 'room', sourceKey: identity.publicKey, privateKey: identity.privateKey,
+    engine: engine(), current: () => true, peers: () => ['viewer'],
+    changed() {}, canForward: () => true, preferredClipIds: () => [...preferred],
+    send(_peer, raw) { sent.push(JSON.parse(raw)); return true; },
+  });
+  const publish = seed => {
+    const piece = new Uint8Array(6 * 1024 * 1024);
+    piece[0] = seed;
+    const second = piece.slice();
+    second[0]++;
+    return room.publish('moment', [
+      input('init', 0, [1]),
+      input('media', 1, piece),
+      {...input('media', 2, second), mediaStartMs: 2000},
+    ], 4000, new AbortController().signal);
+  };
+  try {
+    const important = await publish(2);
+    preferred.add(important.clipId);
+    const routine = await publish(4);
+    const next = await publish(6);
+    assert(room.has(important.clipId));
+    assert(!room.has(routine.clipId));
+    assert(room.has(next.clipId));
+    assert(sent.some(m => m.type === 'clip-withdraw' && m.clipIds.includes(routine.clipId)));
+    preferred.clear();
+    await publish(8);
+    assert(!room.has(important.clipId));
+    assert(room.used <= 32 * 1024 * 1024);
+  } finally { room.clear(); }
+});
+
+test('hard metadata protection wins when all eligible sender cards are preferred', async () => {
+  const identity = await createSourceIdentity();
+  const room = createClipRoom();
+  const preferred = [], pinned = [];
+  room.attach({
+    roomId: 'room', sourceKey: identity.publicKey, privateKey: identity.privateKey,
+    engine: engine(), current: () => true, peers: () => [], send: () => true,
+    changed() {}, canForward: () => true, preferredClipIds: () => preferred,
+    protectedMetadataClipIds: () => pinned,
+  });
+  try {
+    for (let i = 0; i < 65; i++) {
+      const card = await room.publish('moment', [input('init',0,[1]),input('media',1,[2,i])],
+        2000, new AbortController().signal);
+      preferred.push(card.clipId);
+      if (i === 0) pinned.push(card.clipId);
+    }
+    assert.equal(room.list().length,64);
+    assert(room.card(preferred[0]));
+    assert.equal(room.card(preferred[1]),undefined);
+    assert(room.card(preferred[64]));
+  } finally { room.clear(); }
+});
