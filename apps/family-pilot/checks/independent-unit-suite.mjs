@@ -93,6 +93,8 @@ export const independentUnitFiles = [
   'clip-window-plan.test.mjs',
   'clip-window-source.test.mjs',
   'clip-context-moments.test.mjs',
+  'mediabunny-video-backpressure.test.mjs',
+  'mediabunny-patch-states.test.mjs',
   'paced-room-snapshot.test.mjs',
   'goal-event-cue.test.mjs',
   'score-report-cue.test.mjs',

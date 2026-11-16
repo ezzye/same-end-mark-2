@@ -9,13 +9,56 @@ const metadata = JSON.parse(await readFile(new URL('package.json', root), 'utf8'
 if (metadata.version !== '1.65.0')
   throw Error('Review the Mediabunny cancellation patch before changing its pinned version.');
 
-function edits(indent, typed, bufferSize = 256) {
+function edits(indent, typed, bufferSize = 256, boundVideo = false) {
   const tab = (depth) => indent.repeat(depth);
   const block = (depth, action) =>
     `${tab(depth)}if (this.closed) {\n${tab(depth + 1)}${action};\n${tab(depth)}}`;
   const clause = typed ? ' ' : `\n${tab(2)}`;
   const probeCatch = `${tab(2)}}${clause}catch (error) {\n${tab(3)}throw codecError ?? error;\n${tab(2)}}${clause}finally {`;
+  const videoEdits = [
+    [
+      `${tab(3)}const now = performance.now();\n${typed ? '\n' : ''}${tab(3)}// Add as many frames as warranted by the elapsed time.`,
+      `${tab(3)}const now = performance.now();\n${tab(3)}if (now - lastFrameTime > 5000) {\n${tab(4)}errored = true;\n${tab(4)}this._abortController?.abort();\n${tab(4)}this._promiseWithResolvers.reject(new Error('Video capture fell more than 5 seconds behind.'));\n${tab(4)}return;\n${tab(3)}}\n${typed ? '\n' : ''}${tab(3)}// Add as many frames as warranted by the elapsed time.`,
+    ],
+    [
+      `${tab(5)}tick();\n${tab(5)}this._lastVideoFrame?.close();`,
+      `${tab(5)}tick();\n${tab(5)}// A newer native picture must never be assigned an older catch-up timestamp.\n${tab(5)}if (captureSignal.aborted || now - lastFrameTime! > 1000 / frameRate) { videoFrame.close(); return; }\n${tab(5)}this._lastVideoFrame?.close();`.replace('lastFrameTime!', typed ? 'lastFrameTime!' : 'lastFrameTime'),
+    ],
+    [
+      `${tab(3)}if (this._encoder.getQueueSize() >= 8) {\n${tab(4)}// Drop frames if the encoder is overloaded`,
+      `${tab(3)}if (pendingVideoAdds >= 1 || this._encoder.getQueueSize() >= 8) {\n${tab(4)}// Drop frames if the encoder is overloaded`,
+    ],
+    [
+      `${tab(2)}let firstVideoFrameTimestamp${typed ? ': number | null' : ''} = null;`,
+      `${tab(2)}const captureSignal = this._abortController.signal;\n${tab(2)}let pendingVideoAdds = 0; // Same End: includes transforms and muxer waits, before native encodeQueueSize.\n${tab(2)}let firstVideoFrameTimestamp${typed ? ': number | null' : ''} = null;`,
+    ],
+    [
+      `${tab(3)}if (!this._lastVideoFrame) {\n${tab(4)}return;\n${tab(3)}}`,
+      `${tab(3)}if (captureSignal.aborted || !this._lastVideoFrame) {\n${tab(4)}return;\n${tab(3)}}`,
+    ],
+    [
+      `${tab(3)}while (now - lastFrameTime > 1000 / frameRate) {`,
+      `${tab(3)}while (now - lastFrameTime > 1000 / frameRate) {\n${tab(4)}// Preserve elapsed timestamp slots; resume catch-up after bounded work settles.\n${tab(4)}if (pendingVideoAdds >= 1 || this._encoder.getQueueSize() >= 8) break;`,
+    ],
+    [
+      `${tab(2)}const onVideoFrame = (videoFrame${typed ? ': VideoFrame' : ''}) => {`,
+      `${tab(2)}const onVideoFrame = (videoFrame${typed ? ': VideoFrame' : ''}) => {\n${tab(3)}if (captureSignal.aborted) { videoFrame.close(); return; }`,
+    ],
+    [
+      `${tab(3)}if (errored) {\n${tab(4)}videoFrame.close();`,
+      `${tab(3)}if (errored || captureSignal.aborted) {\n${tab(4)}videoFrame.close();`,
+    ],
+    [
+      `${tab(3)}void this._encoder.add(sample, true)`,
+      `${tab(3)}pendingVideoAdds++;\n${tab(3)}void this._encoder.add(sample, true)`,
+    ],
+    [
+      `${tab(typed ? 7 : 6)}trackId: this._workerTrackId,\n${tab(typed ? 6 : 5)}});\n${tab(typed ? 5 : 4)}}\n${tab(typed ? 4 : 3)}});\n${tab(2)}};`,
+      `${tab(typed ? 7 : 6)}trackId: this._workerTrackId,\n${tab(typed ? 6 : 5)}});\n${tab(typed ? 5 : 4)}}\n${tab(typed ? 4 : 3)}}).finally(() => { pendingVideoAdds--; });\n${tab(2)}};`,
+    ],
+  ];
   return [
+    ...(boundVideo ? videoEdits : []),
     ...[
       [4, 'break'],
       [3, 'return'],
@@ -69,17 +112,21 @@ const targets = [
     path: 'src/media-source.ts',
     hash: 'cd2e6276e8af6ec06a21eff61874ec5af0a010c1c5914267360e8273982819ab',
     priorHash: '8e64f8885b984f032550a75f5a70adedfc318a7c1eefeec7743a454e090c3e56',
-    patchedHash: 'c08e5d326342eb646ac8c70db9c665ae852d567dab81b379e3cdcc44e4d9bf56',
+    previousHash: 'c08e5d326342eb646ac8c70db9c665ae852d567dab81b379e3cdcc44e4d9bf56',
+    previousChanges: edits('\t', true),
+    patchedHash: '51df1391a5d060610d24f6ef8ceb1947c247b2a99c9b8683939ceb655362309f',
     priorChanges: edits('\t', true, 64),
-    changes: edits('\t', true),
+    changes: edits('\t', true, 256, true),
   },
   {
     path: 'dist/modules/src/media-source.js',
     hash: 'a709d5ae29baedbf1410c0b58aaa88093030d366a0463164ce7454b9da66568a',
     priorHash: 'c10471ad7ac265d34e5a5b467d3b23f7d3cbf11eb6cb36da13ed325946bc0411',
-    patchedHash: '71a3dc03152d9dfffefdf283c3e327a74901bd17642b3ebff97c11a47a5b37cb',
+    previousHash: '71a3dc03152d9dfffefdf283c3e327a74901bd17642b3ebff97c11a47a5b37cb',
+    previousChanges: edits('    ', false),
+    patchedHash: '5729f03cf599859cd070de06a9f41d75cb128a9b88275f019c76473e12e088db',
     priorChanges: edits('    ', false, 64),
-    changes: edits('    ', false),
+    changes: edits('    ', false, 256, true),
   },
 ];
 // The profile adapter intentionally calls one pinned internal pure configuration builder.
@@ -108,11 +155,11 @@ for (const target of targets) {
   const installedHash = createHash('sha256').update(installed).digest('hex');
   const state = installedHash === target.hash ? 'upstream' :
     installedHash === target.priorHash ? 'prior' :
-    installedHash === target.patchedHash ? 'current' : null;
+    installedHash === target.previousHash ? 'previous' : installedHash === target.patchedHash ? 'current' : null;
   if (!state) throw Error(`Unexpected Mediabunny source at ${target.path}; review the patch.`);
   installedStates.add(state);
   let original = installed;
-  const applied = state === 'prior' ? target.priorChanges : state === 'current' ? target.changes : [];
+  const applied = state === 'prior' ? target.priorChanges : state === 'previous' ? target.previousChanges : state === 'current' ? target.changes : [];
   for (const [before, after] of [...applied].reverse()) {
     if (count(original, after) !== 1) throw Error(`Mediabunny patch reversal failed in ${target.path}.`);
     original = original.replace(after, before);
