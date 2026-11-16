@@ -37,3 +37,9 @@ test('peer loss marks only queued text unsent and respects existing and late ack
 test('recovery clear and invalidation mark queued text unsent; explicit clear is silent',()=>{
  for(const mode of ['recovery','invalid','explicit']){const f=fixture(()=>false);assert(f.feed.send('name','hello',['a'],'viewer'));const entry=f.feed.entries[0];if(mode==='recovery')f.budget.clear(true);else if(mode==='invalid'){f.invalidate();f.advance(100)}else f.budget.clear();assert.equal(entry.notSent?.includes('a')??false,mode!=='explicit',mode);f.budget.clear()}
 });
+
+
+test('a healthy paced replay compressed into one receive burst trips the existing strict guard',async()=>{
+ const oldPC=globalThis.RTCPeerConnection,oldPerformance=globalThis.performance;globalThis.RTCPeerConnection=PC;globalThis.performance={now:()=>0};
+ const f=fixture();try{for(let i=0;i<40;i++)assert(f.budget.send('peer',JSON.stringify({type:'clip-card',i})));f.advance(3000);assert.equal(f.attempts.length,40);for(let i=1;i<f.attempts.length;i++)assert(f.attempts[i].time-f.attempts[i-1].time>=65);const r=await receiver();try{for(const frame of f.attempts)r.chat.onmessage?.({data:frame.raw});assert.equal(r.count(),32);assert.equal(r.chat.readyState,'closed');assert.equal(r.pc.closed,undefined)}finally{r.engine.close()}}finally{f.budget.clear();globalThis.RTCPeerConnection=oldPC;globalThis.performance=oldPerformance}
+});
