@@ -116,3 +116,13 @@ test('oversized repair answer cannot promote an unforwarded generation',()=>{
  assert(f.b.inbound('a',nextOffer),'next repair still targets the previous authenticated edge');
  f.a.close();f.b.close();assert.equal(f.time.size,0);
 });
+test('cooldown marks both ends terminal immediately and gates only the initiator timer',()=>{
+ const f=fixture();f.initial();f.a.closed('b',f.aTokens[0],60000);f.b.closed('a',f.bTokens[0],60000);assert.equal(f.time.next(),60000);const offer=f.offers.shift();assert(offer,'initiator sends after cooldown');const answer=f.receiveOffer(offer);assert(answer,'terminal receiver accepts repair despite its own cooldown');assert(f.a.inbound('b',answer));f.ready();assert.equal(f.time.size,0);
+});
+test('cooldown timer remains fenced by membership authority and forgotten generation',()=>{
+ const f=fixture();f.initial();f.a.closed('b',f.aTokens[0],60000);f.b.closed('a',f.bTokens[0],60000);f.disallow();f.time.next();assert.equal(f.offers.length,0,'revoked membership never sends an offer');
+ const g=fixture();g.initial();g.a.closed('b',g.aTokens[0],60000);g.a.forget('b');assert.equal(g.time.size,0,'forget cancels cooldown');
+});
+test('repair eligibility requires current ready reciprocal attempt, not a previous anchor',()=>{
+ const f=fixture();f.initial();const old=f.aTokens[0];assert(f.a.canRepair('b',old));f.a.closed('b',old);assert(!f.a.canRepair('b',old));f.time.next();const token=f.aTokens.at(-1),offer=f.offers.shift();assert(!f.a.canRepair('b',token),'new unready attempt cannot borrow old anchor');const g=fixture();g.initial();g.a.closed('b',g.aTokens[0]);g.time.next();const premature=g.aTokens.at(-1);g.a.ready('b',premature);assert(!g.a.canRepair('b',premature),'local readiness alone is not reciprocal negotiation');g.a.close();g.b.close();f.b.closed('a',f.bTokens[0]);const answer=f.receiveOffer(offer);assert(answer);assert(f.a.inbound('b',answer));f.ready();assert(f.a.canRepair('b',token));assert(!f.a.canRepair('b',old),'stale token cannot retire the replacement');
+});
