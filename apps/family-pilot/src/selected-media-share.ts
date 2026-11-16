@@ -209,8 +209,8 @@ export function createSelectedMediaShare(options: {
       updatedSource.textContent = "";
       return;
     }
-    const origin = currentSource.ai ? "AI caption from sampled speech" :
-      currentSource.recognition ? "speech recognition" : "source";
+    const origin = currentSource.ai ? "caption" :
+      currentSource.recognition ? "transcript" : "source";
     updatedSource.textContent = currentSource.text
       ? `Updated caption from ${origin}:\n${currentSource.text}`
       : "The source caption is no longer available.";
@@ -261,9 +261,9 @@ export function createSelectedMediaShare(options: {
       ? `Sharer’s ${media.toLowerCase()}`
       : `${media} from ${sharer ? "the sharer" : author}`;
     const context = partialContext ? ", limited context" : "";
-    const provenance = ai ? "AI caption from sampled speech" : recognition ? "Speech recognition" : "";
-    const label = edited && recognition && !ai ? "Edited speech recognition" : edited ? `Edited ${provenance}` : provenance;
-    return `${origin}${context}${text.trim() && provenance ? ` · ${label} (uncertain)` : ""}.`;
+    const provenance = ai ? "Caption" : recognition ? "Transcript" : "";
+    const label = edited && recognition && !ai ? "Edited transcript" : edited ? `Edited ${provenance}` : provenance;
+    return `${origin}${context}.`;
   };
   const update = () => {
     resetHandoff();

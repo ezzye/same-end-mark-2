@@ -1,7 +1,7 @@
 import {safeOutboundCaption} from './outbound-safe';
 import twitterText from 'twitter-text';
 import type {CommentaryEntry} from './commentary-room';
-import {editorShareCaption,editorShareDisclosure,editorShareText} from './editor-share-caption';
+import {editorShareCaption,editorShareText} from './editor-share-caption';
 
 /** Deliberate outward sharing of an AI post by the sharer whose screen it came
  * from. Nothing is published automatically: the caption is copied or handed to
@@ -16,7 +16,7 @@ export function createSelectedEditorShare(options:{current:(entry:CommentaryEntr
  let selected:CommentaryEntry|undefined,generation=0,prepared='',preparedAt=0,preparedRoom='';
  const measure=(text:string,suffix:string)=>{const r=twitterText.parseTweet(text);fit.textContent=`X: ${r.weightedLength}/280 weighted characters${suffix}${r.valid?'':' — edit to fit'}`};
  const reset=()=>{prepared='';native.hidden=true;full.textContent='';full.hidden=true};
- input.addEventListener('input',()=>{reset();measure(input.value,' before the source line and room link')});
+ input.addEventListener('input',()=>{reset();measure(input.value,' before the room link')});
  close.onclick=()=>dialog.close();dialog.addEventListener('close',()=>{generation++;selected=undefined;reset()});
  async function payload():Promise<string|undefined>{
   const entry=selected,run=generation,id=options.roomId(),text=input.value.trim();
@@ -31,5 +31,5 @@ export function createSelectedEditorShare(options:{current:(entry:CommentaryEntr
  // Native share needs a fresh user gesture, so the text is prepared first.
  prepare.onclick=()=>{void(async()=>{prepared=(await payload())||'';native.hidden=!prepared||typeof navigator.share!=='function';if(prepared){show(prepared);preparedAt=Date.now();preparedRoom=options.roomId();status.textContent='Text prepared with a shareable room link.'}})()};
  native.onclick=()=>{const entry=selected;if(!entry||!options.current(entry)||!prepared||options.roomId()!==preparedRoom||Date.now()-preparedAt>30000){status.textContent='Prepare the share again.';return}const text=prepared;prepared='';native.hidden=true;try{void navigator.share({text}).then(()=>{if(selected===entry)status.textContent='Handed to share app.'}).catch(error=>{if(selected===entry)status.textContent=error?.name==='AbortError'?'Share cancelled. Your draft is kept.':'Could not open the share app.'})}catch{status.textContent='Sharing is unavailable on this device.'}};
- return {open(entry:CommentaryEntry){if(!options.current(entry))return;generation++;selected=entry;reset();input.value=editorShareCaption(entry);status.textContent='';disclosure.textContent=editorShareDisclosure(entry);measure(input.value,' before the source line and room link');if(!dialog.open)dialog.showModal();input.focus()},close(){if(dialog.open)dialog.close()}};
+ return {open(entry:CommentaryEntry){if(!options.current(entry))return;generation++;selected=entry;reset();input.value=editorShareCaption(entry);status.textContent='';disclosure.textContent='';disclosure.hidden=true;measure(input.value,' before the room link');if(!dialog.open)dialog.showModal();input.focus()},close(){if(dialog.open)dialog.close()}};
 }

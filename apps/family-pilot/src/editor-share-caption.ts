@@ -5,11 +5,7 @@ export function editorShareCaption(entry:Pick<CommentaryEntry,'headline'|'text'>
  const headline=(entry.headline??'').trim(),text=entry.text.trim();
  return headline&&!text.toLowerCase().startsWith(headline.toLowerCase())?`${headline}${/[.!?:]$/.test(headline)?'':'.'} ${text}`:text;
 }
-/** Where the words came from. Added at export, outside the editable caption, so it always leaves with the text. */
-export function editorShareDisclosure(entry:Pick<CommentaryEntry,'kind'>):string {
- return entry.kind==='explainer'?'Background chosen by AI from the Same End glossary.':'From an AI post based on the room transcript. The transcript and AI can be wrong.';
-}
-/** The complete exported text: the sharer's caption, the disclosure, then the room link. */
+/** The complete exported text: the room's words, then the room link. Nothing else is added (ADR-069). */
 export function editorShareText(caption:string,entry:Pick<CommentaryEntry,'kind'>,link:string):string {
- return `${caption.trim()}\n\n${editorShareDisclosure(entry)}\n\nJoin our private watchalong: ${link}`;
+ return `${caption.trim()}\n\nJoin our private watchalong: ${link}`;
 }

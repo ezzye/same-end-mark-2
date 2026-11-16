@@ -91,7 +91,7 @@ try {
       const p2 = window.storyProbe = { captures: [], clones: [], requests: 0, microphone: 0, urls: [], revoked: [], plays: [], received: [], aiArrivals: [], aiArrivalDrops: 0, outgoing: [], leaks: 0, cardEvents: [], captionStatusHistory: [], audio: { worklets: 0, pcmBlocks: 0, frameGaps: 0, droppedSamples: 0, maxGap: 0, workerCount: 0, chunks: 0, minWindowSamples: null, maxWindowSamples: 0, maxRms: 0, ready: 0, results: 0, segments: 0, workerErrors: 0 } };
       document.addEventListener('DOMContentLoaded',()=>{
         const el=document.querySelector('#clip-caption-status');if(!el)return;
-        const record=()=>{const t=el.textContent||'';const outcome=/No usable speech sample|repetitive speech needs review/i.test(t)?'no-usable-or-review':/Reading this clip/i.test(t)?'reading-samples':/Caption queued/i.test(t)?'queued':/AI description added/i.test(t)?'description-added':/No supported AI description/i.test(t)?'no-supported-description':/unavailable/i.test(t)?'unavailable':/New clips will be described/i.test(t)?'enabled':/descriptions are off/i.test(t)?'off':'other';p2.captionStatusHistory.push({at:Date.now(),outcome});if(p2.captionStatusHistory.length>100)p2.captionStatusHistory.shift()};
+        const record=()=>{const t=el.textContent||'';const outcome=/No usable speech sample|repetitive speech needs review/i.test(t)?'no-usable-or-review':/Reading this clip/i.test(t)?'reading-samples':/Caption queued/i.test(t)?'queued':/Caption written from/i.test(t)?'description-added':/No caption could be written/i.test(t)?'no-supported-description':/unavailable/i.test(t)?'unavailable':/New clips will be described/i.test(t)?'enabled':/descriptions are off/i.test(t)?'off':'other';p2.captionStatusHistory.push({at:Date.now(),outcome});if(p2.captionStatusHistory.length>100)p2.captionStatusHistory.shift()};
         new MutationObserver(record).observe(el,{childList:true,subtree:true,characterData:true});record();
       },{once:true});
       const AW = window.AudioWorkletNode, NativeWorker = window.Worker;
@@ -381,7 +381,7 @@ try {
   const observed=(key)=>()=>{observations.aiJointWait[key]=Math.round(performance.now()-runStartedMono)};
   let outcomes;try{
     outcomes=await Promise.allSettled([
-      auto.waitForFunction((id2) => document.querySelector(`li[data-entry-type="clip"][data-clip-id="${id2}"] .card-body`)?.textContent.includes("AI · from audio"), id, {timeout:aiWaitMs}).then(observed('selectedCaptionObservedAtMs')),
+      auto.waitForFunction((id2) => document.querySelector(`li[data-entry-type="clip"][data-clip-id="${id2}"] .card-body`)?.textContent.includes("Caption"), id, {timeout:aiWaitMs}).then(observed('selectedCaptionObservedAtMs')),
       auto.waitForFunction(() => document.querySelectorAll('li[data-entry-type="commentary"]').length >= 2, null, {timeout:aiWaitMs}).then(observed('twoCommentaryObservedAtMs'))
     ]);
   }finally{

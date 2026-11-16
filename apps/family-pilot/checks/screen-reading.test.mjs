@@ -13,7 +13,7 @@ test('a scoreboard and a clock are read narrowly; other text is not a reading',(
  assert.equal(parseScreenReading('12:75'),undefined);assert.equal(parseScreenReading('x'.repeat(5000)),undefined);assert.equal(parseScreenReading(undefined),undefined);
  assert.deepEqual([1280,1920,640,3840,0,NaN].map(screenReadingScale),[2,2560/1920,3,1,1,1]);
  assert.equal(screenReadingText({score:{home:'HAL',homeGoals:1,away:'MAR',awayGoals:0},clock:'34:12'}),'HAL 1–0 MAR · clock 34:12');
- const r={score:{home:'HAL',homeGoals:1,away:'MAR',awayGoals:0}};assert.equal(screenReadingPost(r),'Screen reading from my shared screen, not confirmed: HAL 1–0 MAR. A replay can show an old score.');assert.equal(appendScreenReadingDraft('My unfinished message',r),'My unfinished message '+screenReadingPost(r));assert.equal(appendScreenReadingDraft('',r),screenReadingPost(r));
+ const r={score:{home:'HAL',homeGoals:1,away:'MAR',awayGoals:0}};assert.equal(screenReadingPost(r),'On screen: HAL 1–0 MAR.');assert.equal(appendScreenReadingDraft('My unfinished message',r),'My unfinished message '+screenReadingPost(r));assert.equal(appendScreenReadingDraft('',r),screenReadingPost(r));
 });
 
 function harness(texts,{fail=false}={}){

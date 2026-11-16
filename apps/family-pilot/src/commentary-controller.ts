@@ -34,7 +34,7 @@ export function createCommentaryController(){
  let ctx:Context|undefined,enabled=false,generation=0,abort:AbortController|undefined,timer:ReturnType<typeof setTimeout>|undefined,last=0,retryNotBefore=0;const queued=new Map<string,TranscriptEntry>(),queuedAt=new Map<string,number>(),observed=new Map<string,string>();let accepted:TranscriptEntry[]=[],lastResult:CommentaryResult|undefined,omitted=false,phase='Off',correctionFence=-1,correctionEpoch=0;const attempts=new Map<string,number>();let retryJob:{snapshot:TranscriptEntry[];freshIds:Set<string>}|undefined;
  const notebook=createEditorNotebook(),session=createSessionTranscript();let explained:string[]=[],reviseNotes:{key:string;notes:string[]}|undefined,lastKeyAt=-Infinity,lastExplainerAt=-Infinity;
  function resetEditor(){notebook.clear();session.clear();if(ctx)session.reset(ctx.roomId,ctx.sourceKey);explained=[];reviseNotes=undefined;lastKeyAt=-Infinity;lastExplainerAt=-Infinity}
- const status=(c:Context,text:string)=>{phase=text;c.status(omitted?`${text} · Some older excerpts did not receive an AI update.`:text)};
+ const status=(c:Context,text:string)=>{phase=text;c.status(omitted?`${text} · Some older excerpts were not written up.`:text)};
  const markOmitted=(c:Context)=>{omitted=true;status(c,phase)};
  const stopTimer=()=>{if(timer)clearTimeout(timer);timer=undefined};
  function invalidate(){generation++;abort?.abort();abort=undefined;last=performance.now();stopTimer()}

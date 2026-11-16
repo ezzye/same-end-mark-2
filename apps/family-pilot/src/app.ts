@@ -1042,7 +1042,7 @@ timelineView.setFragmentPositionSnapshot(()=>{
 timelineView.setEventEvidence(id=>{
  const result=localEventProvenance.get(id,{scope:{roomId,sourceKey},subject:key=>transcripts.list().find(t=>t.id===key),position:key=>programmePositions.get('transcript',key)});
  if(!result)return;
- return `Selected on this device from the transcript: ${result.event.evidence.map(ref=>`“${ref.quote}”`).join(' · ')}. ${result.current?'Timing is estimated and the audio may be misheard.':'The transcript or its recording position has since changed or is unavailable.'}`;
+ return `Selected on this device from the transcript: ${result.event.evidence.map(ref=>`“${ref.quote}”`).join(' · ')}. ${result.current?'Timing is estimated.':'The transcript or its recording position has since changed or is unavailable.'}`;
 });
 const aiRequests=createAiRequestQueue();
 const clipCaptionController=createClipCaptionController();
@@ -1424,7 +1424,7 @@ function showScreenReading(){
  const status=document.getElementById('screen-reading-status'),result=document.getElementById('screen-reading-result'),text=document.getElementById('screen-reading-text');if(!status||!result||!text)return;
  const s=screenReading.state(),m=s.metrics,seconds=(ms:number)=>(ms/1000).toFixed(1);
  status.textContent=s.phase==='off'?'':s.phase==='loading'?'Downloading the text recogniser to this laptop…':s.phase==='failed'?'Screen reading stopped. Turn the trial off and on to try again.':typeof (window as any).ImageCapture!=='function'?'This browser cannot take a still from the shared screen, so nothing is being read.':!m.reads?`Recogniser ready in ${seconds(m.loadMs??0)} s. Waiting for a shared screen to read.`:`Reading the top of your shared screen about every 10 seconds, on this laptop. Recogniser ready in ${seconds(m.loadMs??0)} s; last read took ${m.lastReadMs} ms (average ${Math.round(m.totalReadMs/m.reads)} ms over ${m.reads}); a scoreboard was found in ${m.withScore}.`;
- result.hidden=!s.reading;text.textContent=s.reading?`Screen reading, not confirmed: ${screenReadingText(s.reading)}.`:'';
+ result.hidden=!s.reading;text.textContent=s.reading?`On screen: ${screenReadingText(s.reading)}.`:'';
 }
 function showVideoBytes(){
  const el = document.getElementById('video-bytes-state');

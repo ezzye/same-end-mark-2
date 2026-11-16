@@ -63,12 +63,12 @@ try{
  await until(viewer,()=>[...document.querySelectorAll('#room-timeline > li[data-entry-type="commentary"]')].some(r=>r.dataset.editorKind==='correction'&&!r.hidden));
  await viewer.waitForTimeout(1000);
  stage='assert';const seen=report.final=await posts(viewer),hostSeen=report.hostFinal=await posts(host),visible=seen.filter(p=>!p.hidden&&p.kind);
- assert(visible.length>=3,'viewer shows Editor posts');for(const p of visible){assert.match(p.badge,/ · AI$/,'every Editor post keeps its AI label');if(p.kind!=='explainer')assert(p.headline&&!p.headlineHidden,'headline shown');assert(p.body.trim().length>0)}
+ assert(visible.length>=3,'viewer shows Editor posts');for(const p of visible){assert.doesNotMatch(p.badge,/\bAI\b/,'Editor posts carry their kind and nothing else');if(p.kind!=='explainer')assert(p.headline&&!p.headlineHidden,'headline shown');assert(p.body.trim().length>0)}
  checks.labelsAndHeadlines=true;
  const key=visible.find(p=>p.kind==='key-moment');assert(key&&key.significance==='3');checks.keyMoment=true;
  assert(visible.some(p=>p.kind==='correction'));checks.correctionIsItsOwnPost=true;
  checks.updatedInPlace=visible.some(p=>/ · Updated/.test(p.label));if(!real)assert(checks.updatedInPlace,'scripted update should be visible');
- const explainer=visible.find(p=>p.kind==='explainer');checks.explainer=!!explainer;if(!real)assert(explainer,'scripted glossary explainer should be visible');if(explainer){assert(Object.values(EDITOR_GLOSSARIES.football).some(e=>e.text===explainer.body),'explainer is exact glossary wording');assert.match(explainer.caveat,/Same End glossary/)}
+ const explainer=visible.find(p=>p.kind==='explainer');checks.explainer=!!explainer;if(!real)assert(explainer,'scripted glossary explainer should be visible');if(explainer){assert(Object.values(EDITOR_GLOSSARIES.football).some(e=>e.text===explainer.body),'explainer is exact glossary wording');assert.match(explainer.caveat,/General background, not taken from the broadcast/)}
  assert.deepEqual(visible.map(p=>[p.kind,p.headline,p.body]).sort(),hostSeen.filter(p=>!p.hidden&&p.kind).map(p=>[p.kind,p.headline,p.body]).sort(),'viewer and host show the same signed posts');checks.viewerMatchesHost=true;
  const story=await viewer.evaluate(()=>{const root=document.getElementById('story-so-far');return {hidden:root.hidden,open:root.open,summary:document.getElementById('story-so-far-summary').textContent,lines:[...document.querySelectorAll('#story-so-far-list li')].map(li=>li.textContent)}});
  report.storySoFar=story;const correctionHeadline=visible.find(p=>p.kind==='correction').headline;assert(!story.hidden&&story.lines.length>=2&&story.lines.some(l=>l===correctionHeadline||l==='Correction · '+correctionHeadline),'summary contains the correction headline');assert.equal(story.open,false,'the summary stays closed until opened');checks.keyMomentsSoFar=true;

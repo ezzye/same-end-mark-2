@@ -53,7 +53,7 @@ export function clipPresentation(card:ClipCard,description?:string,replay=false,
   heading:replay?'Replay · earlier highlight':'Recorded highlight',
   caption:description||displayClipCaption(card.caption),
   timing:`First shared ${sharedClipTime(card.issuedAtMs)} · times supplied by the sharer${suffix}`,
-  provenance:(description?(recognition?'Speech recognition from sampled clip audio · may be wrong; does not verify the picture.':'AI description of sampled clip audio · may be wrong; does not verify the picture.'):'Caption supplied by the sharer.')+suffix,
+  provenance:(description?(recognition?'From the clip\'s sound.':'Written from the clip\'s sound.'):'Caption supplied by the sharer.')+suffix,
   original:clipSourceNote(card) ?? card.caption,
  };
 }

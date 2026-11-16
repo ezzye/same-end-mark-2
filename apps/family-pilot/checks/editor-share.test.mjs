@@ -13,10 +13,10 @@ test('the room link carries the reference and a newcomer parses the same one bac
  assert.equal(parsed.post,ref);assert.equal(parsed.roomId,room);assert.equal(new URL(link).search,'','nothing about the post reaches a server in the query');
  assert.throws(()=>directRoomLink('https://example.test',room,cap,`ai:${id}`));
 });
-test('exported text always carries where the words came from, whatever the sharer edits',()=>{
+test('exported text is the room\'s words and the room link, with nothing added',()=>{
  const post={kind:'key-moment',headline:'Penalty given',text:'The referee points to the spot.'},link='https://example.test/#room';
  assert.equal(editorShareCaption(post),'Penalty given. The referee points to the spot.');assert.equal(editorShareCaption({headline:'Penalty given',text:'Penalty given to the home side.'}),'Penalty given to the home side.','the headline is not repeated');
  assert.doesNotMatch(editorShareCaption(post),/AI/,'the editable caption holds only the words');
- const text=editorShareText('  What a moment.  ',post,link);assert.equal(text,'What a moment.\n\nFrom an AI post based on the room transcript. The transcript and AI can be wrong.\n\nJoin our private watchalong: '+link);
- assert.equal(editorShareDisclosure({kind:'explainer'}),'Background chosen by AI from the Same End glossary.');assert.match(editorShareText('Offside, explained.',{kind:'explainer'},link),/Background chosen by AI from the Same End glossary\./);
+ const text=editorShareText('  What a moment.  ',post,link);assert.equal(text,'What a moment.\n\nJoin our private watchalong: '+link);
+ assert.doesNotMatch(editorShareText('Offside, explained.',{kind:'explainer'},link),/\bAI\b|glossary|can be wrong/);
 });

@@ -1,14 +1,14 @@
 import type {ScreenReading} from './screen-reading';
 
 /** The score the sharer's own screen shows, added by the app to an Editor post as its last sentence.
- * The model never writes it. It is a screen reading: a replay can show an old score. */
+ * Written plainly (ADR-069); the older labelled forms are still recognised in posts already in a room. */
 const MARK=' Score on screen: ';
 const LINE=/ (?:Score on screen: |(?:Automatic screen reading at (\d{2}:\d{2}:\d{2} UTC), may be wrong or a replay: |OCR (\d{2}:\d{2} UTC), may err\/replay: ))([A-Z]{2,4} \d{1,2}–\d{1,2} [A-Z]{2,4})(?: \((\d{1,3}:[0-5]\d)\))?\.$/u;
 export function scoreLine(reading:(Pick<ScreenReading,'score'|'clock'>&{atMs?:number})|undefined):string {
  const s=reading?.score;if(!s||!/^[A-Z]{2,4}$/.test(s.home)||!/^[A-Z]{2,4}$/.test(s.away)||![s.homeGoals,s.awayGoals].every(n=>Number.isInteger(n)&&n>=0&&n<=19))return '';
  const clock=reading?.clock&&/^\d{1,3}:[0-5]\d$/.test(reading.clock)?` (${reading.clock})`:'';
  if(reading?.atMs!==undefined&&!Number.isFinite(new Date(reading.atMs).getTime()))return '';
- const prefix=Number.isFinite(reading?.atMs)?`OCR ${new Date(reading!.atMs!).toISOString().slice(11,16)} UTC, may err/replay: `:MARK.trimStart();
+ const prefix=MARK.trimStart();
  return `${prefix}${s.home} ${s.homeGoals}–${s.awayGoals} ${s.away}${clock}.`;
 }
 /** Add the line when it fits the signed text limit; otherwise leave the post as written. */

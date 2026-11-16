@@ -41,8 +41,8 @@ test('the score line is the app\'s, comes only from a screen reading, and fits t
  assert.equal(scoreLine(reading),'Score on screen: ESP 0–0 ENG (8:42).');assert.equal(scoreLine({score:reading.score}),'Score on screen: ESP 0–0 ENG.');
  for(const bad of [undefined,{},{clock:'8:42'},{score:{home:'Spain',homeGoals:0,away:'ENG',awayGoals:0}},{score:{home:'ESP',homeGoals:25,away:'ENG',awayGoals:0}},{score:{home:'ESP',homeGoals:1.5,away:'ENG',awayGoals:0}}])assert.equal(scoreLine(bad),'');
  assert.equal(scoreLine({score:reading.score,clock:'<b>'}),'Score on screen: ESP 0–0 ENG.');
- const timed=scoreLine({...reading,atMs:Date.UTC(2026,10,16,12,34,56)});assert.equal(timed,'OCR 12:34 UTC, may err/replay: ESP 0–0 ENG (8:42).');
- assert.deepEqual(splitScoreLine(withScoreLine(good,timed)),{body:good,score:'ESP 0–0 ENG',clock:'8:42',sampleTime:'12:34 UTC'});
+ const timed=scoreLine({...reading,atMs:Date.UTC(2026,10,16,12,34,56)});assert.equal(timed,'Score on screen: ESP 0–0 ENG (8:42).');
+ assert.deepEqual(splitScoreLine(withScoreLine(good,timed)),{body:good,score:'ESP 0–0 ENG',clock:'8:42'});assert.deepEqual(splitScoreLine(good+' OCR 12:34 UTC, may err/replay: ESP 0–0 ENG (8:42).'),{body:good,score:'ESP 0–0 ENG',clock:'8:42',sampleTime:'12:34 UTC'},'posts already in a room still split');
  assert.notEqual(withScoreLine('x'.repeat(339)+'.',timed),'x'.repeat(339)+'.','compact provenance fits a 340-character post');
  const post=withScoreLine(good,scoreLine(reading));assert.equal(post,good+' Score on screen: ESP 0–0 ENG (8:42).');assert(post.length<=400);
  assert.deepEqual(splitScoreLine(post),{body:good,score:'ESP 0–0 ENG',clock:'8:42'});assert.deepEqual(splitScoreLine(good),{body:good});

@@ -43,7 +43,7 @@ export function screenReadingText(reading:ScreenReading):string {
 }
 /** The words offered to the sharer's own composer. Sending them is the sharer's confirmation. */
 export function screenReadingPost(reading:ScreenReading):string {
- return `Screen reading from my shared screen, not confirmed: ${screenReadingText(reading)}. A replay can show an old score.`;
+ return `On screen: ${screenReadingText(reading)}.`;
 }
 
 /** Text inputs strip newlines. Preserve the existing draft and add only a complete reading that fits. */
