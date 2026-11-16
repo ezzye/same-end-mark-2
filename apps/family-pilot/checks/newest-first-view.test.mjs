@@ -479,3 +479,30 @@ test('nested renders use distinct position snapshots and restore the outer snaps
  api.setSocialFeed(true);api.setFragmentPositionSnapshot(()=>{const number=++snapshots;if(!nested){nested=true;api.render([{...clip,value:{...clip.value,clipId:'nested'},key:'clip:nested'}])}return(kind,id)=>{seen.push({number,kind,id});return undefined}});
  api.render([clip]);assert.equal(snapshots,2);assert(seen.some(x=>x.number===2&&x.id==='nested'));assert(seen.some(x=>x.number===1&&x.id===clip.value.clipId));
 });
+
+test('open source quotes keep their nodes as posts arrive and reflect revised evidence in time order',()=>{
+ const f=fixture();
+ const evidence=(quote,startMs)=>({quote,transcript:{id:quote,revision:0,startMs,endMs:startMs+1000}});
+ const first=evidence('First words',1000),second=evidence('Second words',2000);
+ const post={key:'commentary:demo',type:'commentary',value:{id:'demo',text:'The match continues.',evidence:[second,first]}};
+ f.api.render([post]);
+ const details=f.timeline.firstElementChild.children.find(node=>node.tag==='details');
+ const quotes=details.lastElementChild;
+ const [a,b]=quotes.children;
+ assert.match(a.textContent,/“First words”/);
+ assert.match(b.textContent,/“Second words”/);
+ details.open=true;
+ f.api.render([post,message('new')]);
+ assert.deepEqual(quotes.children,[a,b]);
+ assert.equal(details.open,true);
+ const amended={...post,value:{...post.value,evidence:[evidence('Revised words',3000),second]}};
+ f.api.render([amended]);
+ assert.equal(quotes.children[0],a);
+ assert.equal(quotes.children[1],b);
+ assert.match(a.textContent,/“Second words”/);
+ assert.match(b.textContent,/“Revised words”/);
+ f.api.render([{...post,value:{...post.value,evidence:[first]}}]);
+ assert.deepEqual(quotes.children,[a]);
+ assert.equal(b.parentElement,null);
+ assert.match(a.textContent,/“First words”/);
+});

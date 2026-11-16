@@ -25,7 +25,7 @@ function wireParts(e:CommentaryEntry):string[]{
  return parts;
 }
 type Unsigned=Omit<CommentaryEntry,'signature'>;
-type Context={roomId:string;sourceKey:string;privateKey?:CryptoKey;current:()=>boolean;peers:()=>string[];send:(id:string,raw:string)=>boolean;changed:()=>void;transcripts:()=>TranscriptEntry[]};
+type Context={roomId:string;sourceKey:string;privateKey?:CryptoKey;current:()=>boolean;peers:()=>string[];send:(id:string,raw:string)=>boolean;changed:()=>void;transcripts:()=>TranscriptEntry[];transcriptVersion?:()=>number};
 const bytes=(s:string)=>new TextEncoder().encode(s).length;
 const key=(s:unknown)=>typeof s==='string'&&/^[A-Za-z0-9_-]{43}$/.test(s)&&'AEIMQUYcgkosw048'.includes(s[42]);
 const payload=(entry:Unsigned)=>new TextEncoder().encode(canonicalize({domain:entry.version==='semk2-commentary/3'?'same-end.ai-commentary.v3':entry.version==='semk2-commentary/2'?'same-end.ai-commentary.v2':'same-end.ai-commentary.v1',entry})||'');
@@ -46,6 +46,7 @@ export function validateCommentaryEntry(value:unknown,roomId:string,sourceKey:st
 const editorial=(e:CommentaryEntry,withdrawn=false)=>isDeskVersion(e.version)?{kind:e.kind,headline:withdrawn?'':e.headline,significance:e.significance,updated:e.updated}:{};
 export function createCommentaryRoom(added:(entry:CommentaryEntry)=>void){
  let ctx:Context|undefined,version=0,pending=0;const entries=new Map<string,CommentaryEntry>(),seen=new Set<string>(),rates=new Map<string,{at:number;count:number}>();
+ let observedTranscriptVersion:number|undefined;
  const history=new Map<string,{revision:number;canonical:string}>();
  const ackPeers=new Set<string>(),syncPeers=new Set<string>(),passagePeers=new Set<string>();
  const fallbacks=new Map<string,CommentaryEntry>();
@@ -73,7 +74,7 @@ export function createCommentaryRoom(added:(entry:CommentaryEntry)=>void){
   const c=ctx;if(!c?.privateKey||!c.current()||!c.peers().includes(peer))return;
   const proofs:ReplayItem[]=[];
   if(modern){
-   observe(c.transcripts());
+   observeCurrentTranscripts();
    const ids=new Set([...entries.values()].flatMap(e=>e.evidence.map(p=>p.transcript.id)));
    for(const id of ids){
     const h=history.get(id);if(!h||h.revision===0)continue;
@@ -87,9 +88,9 @@ export function createCommentaryRoom(added:(entry:CommentaryEntry)=>void){
  }
  // Current transcript cards and evidence on visible commentary must survive history rotation.
  // Other observations are retained in insertion/revision order up to the fixed limit.
- function observe(transcripts:readonly TranscriptEntry[]){
+ function observe(transcripts:readonly TranscriptEntry[],visible:readonly TranscriptEntry[]=ctx?.transcripts()??[]){
   const pinned=new Set<string>();
-  for(const t of (ctx?.transcripts()??[]).slice(-200))pinned.add(t.id);
+  for(const t of visible.slice(-200))pinned.add(t.id);
   for(const e of entries.values())for(const p of e.evidence)pinned.add(p.transcript.id);
   for(const t of transcripts){
    if(!t||!key(t.id)||!Number.isInteger(t.revision)||t.revision<0||t.revision>99||typeof t.text!=='string'||t.text.length>500)continue;
@@ -99,7 +100,17 @@ export function createCommentaryRoom(added:(entry:CommentaryEntry)=>void){
    if(previous)history.delete(t.id);history.set(t.id,{revision:t.revision,canonical});
   }
  }
- function proofState(e:CommentaryEntry):'current'|'unknown'|'stale'{if(ctx)observe(ctx.transcripts());let unknown=false;for(const p of e.evidence){const h=history.get(p.transcript.id);if(!h){unknown=true;continue}if(h.revision>p.transcript.revision)return 'stale';if(h.revision!==p.transcript.revision||h.canonical!==canonicalize(p.transcript))unknown=true}return unknown?'unknown':'current'}
+ // A transcript revision can change every post that cites it. Only skip walking
+ // the admitted transcript list when its owner confirms the same version.
+ function observeCurrentTranscripts(){
+  if(!ctx)return;
+  const current=ctx.transcriptVersion?.();
+  if(current!==undefined && current===observedTranscriptVersion)return;
+  const visible=ctx.transcripts();
+  observe(visible,visible);
+  observedTranscriptVersion=current;
+ }
+ function proofState(e:CommentaryEntry):'current'|'unknown'|'stale'{observeCurrentTranscripts();let unknown=false;for(const p of e.evidence){const h=history.get(p.transcript.id);if(!h){unknown=true;continue}if(h.revision>p.transcript.revision)return 'stale';if(h.revision!==p.transcript.revision||h.canonical!==canonicalize(p.transcript))unknown=true}return unknown?'unknown':'current'}
  const stale=(e:CommentaryEntry)=>proofState(e)==='stale';
  function validateKnown(e:CommentaryEntry){for(const p of e.evidence){const h=history.get(p.transcript.id);if(h&&h.revision===p.transcript.revision&&h.canonical!==canonicalize(p.transcript))throw Error('Conflicting transcript history')}}
  function apply(e:CommentaryEntry,snapshot=false){const old=entries.get(e.id);if(!old&&(seen.has(e.id)||seen.size>=2000))return false;if(old){
@@ -138,7 +149,7 @@ export function createCommentaryRoom(added:(entry:CommentaryEntry)=>void){
  if((!e.withdrawn&&stale(e))||!apply(e))throw Error('Commentary stale or limit reached');
  if(fallback)fallbacks.set(id,fallback);else fallbacks.delete(id);
  for(const peer of c.peers()){const selected=passagePeers.has(peer)?e:(fallback??e);sendWire(peer,JSON.stringify(selected));if(ackPeers.has(peer))replayQueue.append(peer,postItem(selected,true))}}finally{pending--}}
- return {attach(c:Context){replayQueue.clear();ackPeers.clear();syncPeers.clear();passagePeers.clear();pendingSnapshots.clear();assemblies.clear();controlRates.clear();ctx=c;version++;observe(c.transcripts())},detach(){replayQueue.clear();ackPeers.clear();syncPeers.clear();passagePeers.clear();pendingSnapshots.clear();assemblies.clear();controlRates.clear();ctx=undefined;version++;rates.clear()},clear(){replayQueue.clear();ackPeers.clear();syncPeers.clear();passagePeers.clear();pendingSnapshots.clear();assemblies.clear();controlRates.clear();ctx=undefined;version++;entries.clear();fallbacks.clear();seen.clear();rates.clear();history.clear()},list(){return [...entries.values()]},canSend(raw:string){try{const m=JSON.parse(raw);if(m.type==='ai-commentary'||m.type==='commentary-snapshot/1')return entries.get(m.id)?.signature===m.signature||fallbacks.get(m.id)?.signature===m.signature;if(m.type==='commentary-part/1'){const e=entries.get(m.id);return !!e&&e.version==='semk2-commentary/3'&&e.signature===m.signature&&wireParts(e).includes(raw)}if(m.type==='commentary-proof/1')return history.get(m.transcript?.id)?.canonical===canonicalize(m.transcript);return true}catch{return false}},historySize(){return history.size},stale,proofState,observe,publish(result:CommentaryResult|EditorPost,transcripts:TranscriptEntry[],current:()=>boolean){const valid=isEditorResult(result)?validateEditorResult(result,transcripts):validateCommentaryResult(result,transcripts);if(!valid.text)return Promise.resolve();return issue({...(isEditorResult(valid)?{kind:valid.kind,headline:valid.headline,significance:valid.significance,updated:false}:{}),text:valid.text,model:valid.model,evidence:valid.evidence.map(p=>({transcript:transcripts.find(t=>t.id===p.id&&t.revision===p.revision)!,quote:p.quote})),edited:false,withdrawn:false},undefined,0,current)},/** The Editor replaces its own earlier post with the complete account of the same moment. */
+ return {attach(c:Context){replayQueue.clear();ackPeers.clear();syncPeers.clear();passagePeers.clear();pendingSnapshots.clear();assemblies.clear();controlRates.clear();ctx=c;version++;observedTranscriptVersion=undefined;observeCurrentTranscripts()},detach(){replayQueue.clear();ackPeers.clear();syncPeers.clear();passagePeers.clear();pendingSnapshots.clear();assemblies.clear();controlRates.clear();ctx=undefined;version++;rates.clear()},clear(){replayQueue.clear();ackPeers.clear();syncPeers.clear();passagePeers.clear();pendingSnapshots.clear();assemblies.clear();controlRates.clear();ctx=undefined;version++;entries.clear();fallbacks.clear();seen.clear();rates.clear();history.clear()},list(){return [...entries.values()]},canSend(raw:string){try{const m=JSON.parse(raw);if(m.type==='ai-commentary'||m.type==='commentary-snapshot/1')return entries.get(m.id)?.signature===m.signature||fallbacks.get(m.id)?.signature===m.signature;if(m.type==='commentary-part/1'){const e=entries.get(m.id);return !!e&&e.version==='semk2-commentary/3'&&e.signature===m.signature&&wireParts(e).includes(raw)}if(m.type==='commentary-proof/1')return history.get(m.transcript?.id)?.canonical===canonicalize(m.transcript);return true}catch{return false}},historySize(){return history.size},stale,proofState,observe,observeCurrentTranscripts,publish(result:CommentaryResult|EditorPost,transcripts:TranscriptEntry[],current:()=>boolean){const valid=isEditorResult(result)?validateEditorResult(result,transcripts):validateCommentaryResult(result,transcripts);if(!valid.text)return Promise.resolve();return issue({...(isEditorResult(valid)?{kind:valid.kind,headline:valid.headline,significance:valid.significance,updated:false}:{}),text:valid.text,model:valid.model,evidence:valid.evidence.map(p=>({transcript:transcripts.find(t=>t.id===p.id&&t.revision===p.revision)!,quote:p.quote})),edited:false,withdrawn:false},undefined,0,current)},/** The Editor replaces its own earlier post with the complete account of the same moment. */
   revise(id:string,result:EditorPost,transcripts:TranscriptEntry[],current:()=>boolean){const e=entries.get(id),valid=validateEditorResult(result,transcripts);if(!e||!isDeskVersion(e.version)||e.revision>=99||e.withdrawn||e.edited||e.updated||stale(e)||!valid.text)throw Error('Commentary unavailable');
    // Preserve the whole earlier proof alongside the new one, or decline the combined post.
    const evidence=valid.evidence.map(p=>({transcript:transcripts.find(t=>t.id===p.id&&t.revision===p.revision)!,quote:p.quote}));
@@ -175,5 +186,5 @@ export function createCommentaryRoom(added:(entry:CommentaryEntry)=>void){
   if(!c.privateKey&&syncPeers.has(peer)&&Object.keys(m).sort().join(',')==='id,revision,signature,type'&&key(m.id)&&Number.isInteger(m.revision)&&m.revision>=0&&m.revision<=99&&typeof m.signature==='string'&&m.signature.length<=100)pendingSnapshots.set(peer,m.signature);
   return true;
  }
-const now=Date.now(),rate=rates.get(peer);if(!rate||now-rate.at>=10000)rates.set(peer,{at:now,count:1});else if(++rate.count>40)return true;try{observe(c.transcripts());const e=validateCommentaryEntry(m,c.roomId,c.sourceKey,c.transcripts());validateKnown(e);const snapshot=pendingSnapshots.get(peer)===e.signature;pendingSnapshots.delete(peer);apply(e,snapshot);if(!c.privateKey&&syncPeers.has(peer))c.send(peer,JSON.stringify({type:'commentary-ack/1',id:e.id,revision:e.revision,signature:e.signature}))}catch{}return true},forgetPeer(id:string){replayQueue.stop(id);ackPeers.delete(id);syncPeers.delete(id);passagePeers.delete(id);pendingSnapshots.delete(id);assemblies.delete(id);for(const k of controlRates.keys())if(k.startsWith(id+':'))controlRates.delete(k);rates.delete(id)}};
+const now=Date.now(),rate=rates.get(peer);if(!rate||now-rate.at>=10000)rates.set(peer,{at:now,count:1});else if(++rate.count>40)return true;try{observeCurrentTranscripts();const e=validateCommentaryEntry(m,c.roomId,c.sourceKey,c.transcripts());validateKnown(e);const snapshot=pendingSnapshots.get(peer)===e.signature;pendingSnapshots.delete(peer);apply(e,snapshot);if(!c.privateKey&&syncPeers.has(peer))c.send(peer,JSON.stringify({type:'commentary-ack/1',id:e.id,revision:e.revision,signature:e.signature}))}catch{}return true},forgetPeer(id:string){replayQueue.stop(id);ackPeers.delete(id);syncPeers.delete(id);passagePeers.delete(id);pendingSnapshots.delete(id);assemblies.delete(id);for(const k of controlRates.keys())if(k.startsWith(id+':'))controlRates.delete(k);rates.delete(id)}};
 }

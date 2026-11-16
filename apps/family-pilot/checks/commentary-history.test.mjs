@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import canonicalize from 'canonicalize';
 import {build} from 'esbuild';
-const mod=await build({stdin:{contents:"export * from './src/authority.ts';export * from './src/commentary-room.ts'",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',write:false});
-const {createSourceIdentity,randomKey,b64,createCommentaryRoom}=await import('data:text/javascript;base64,'+Buffer.from(mod.outputFiles[0].contents).toString('base64'));
+const mod=await build({stdin:{contents:"export * from './src/authority.ts';export * from './src/commentary-room.ts';export {createTranscriptRoom} from './src/transcript-room.ts'",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',write:false});
+const {createSourceIdentity,randomKey,b64,createCommentaryRoom,createTranscriptRoom}=await import('data:text/javascript;base64,'+Buffer.from(mod.outputFiles[0].contents).toString('base64'));
 const encode=new TextEncoder();
 test('rolling history retains live and visible proof, detects conflicts and revisions, and is bounded',async()=>{
  const source=await createSourceIdentity();let visible=[],sent=[];
@@ -30,4 +30,41 @@ test('rolling history retains live and visible proof, detects conflicts and revi
  // Unbounded forged canonical strings are not admitted into even an empty history.
  const empty=createCommentaryRoom(()=>{});empty.observe([{...old,id:randomKey(),extra:'x'.repeat(100000)}]);assert.equal(empty.historySize(),0);
  viewer.clear();assert.equal(viewer.historySize(),0);
+});
+
+test('a room reads the transcript list once per change while peer proofs and corrections take effect immediately',async()=>{
+ const source=await createSourceIdentity();
+ const context={roomId:'room',sourceKey:source.publicKey,current:()=>true,peers:()=>[],send:()=>true,changed:()=>{}};
+ const transcripts=createTranscriptRoom(()=>{});
+ transcripts.attach({...context,privateKey:source.privateKey});
+ const commentary=createCommentaryRoom(()=>{});
+ let reads=0;
+ const roomContext={...context,transcripts:()=>{reads++;return transcripts.list()},transcriptVersion:transcripts.transcriptVersion};
+ commentary.attach(roomContext);
+ const line=await transcripts.publish('The ball crosses the line.',100,900);
+ const post={evidence:[{transcript:line,quote:'crosses the line'}]};
+ for(let i=0;i<100;i++)assert.equal(commentary.proofState(post),'current');
+ assert.equal(reads,2,'once on attach and once after the first transcript');
+
+ const corrected=await transcripts.correct(line.id,'The ball crosses the touchline.');
+ assert.equal(commentary.proofState(post),'stale');
+ const revised={evidence:[{transcript:corrected,quote:'the touchline'}]};
+ assert.equal(commentary.proofState(revised),'current');
+ assert.equal(reads,3);
+ const conflicting={evidence:[{transcript:{...corrected,text:'Different words'},quote:'Different'}]};
+ assert.equal(commentary.proofState(conflicting),'unknown');
+
+ // Reconnect proof frames enter the same history independently of the current transcript window.
+ commentary.observe([{...corrected,revision:corrected.revision+1}]);
+ assert.equal(commentary.proofState(revised),'stale');
+ assert.equal(reads,4,'observing a peer proof reads the visible window for retention');
+ commentary.clear();
+ commentary.attach(roomContext);
+ assert.equal(commentary.proofState(revised),'current','fresh attachment observes even the same transcript version');
+ const lastVersion=transcripts.transcriptVersion();
+ transcripts.clear();
+ assert.notEqual(transcripts.transcriptVersion(),lastVersion);
+ commentary.clear();
+ commentary.attach(roomContext);
+ assert.equal(commentary.proofState(revised),'unknown');
 });
