@@ -20,7 +20,7 @@ import type {TimelineItem} from './room-timeline';
 import type {ClipReplay} from './clip-replay-contract';
 import {stillId,type ClipStillCard} from './clip-still-contract';
 import type {ClipAudioAssetCard} from './clip-audio-asset-contract';
-import {clipPresentation,clipMomentTitle,clipMomentReference,clipContextNote,clipSourceNote,displayClipCaption,sharedClipTime} from './clip-presentation';
+import {clipPresentation,clipMomentTitle,clipMomentReference,clipContextNote,clipSourceNote,displayClipCaption,sharedClipTime,createClipClock} from './clip-presentation';
 import {directorEntryEligible,directorWordCount,directorStillCurrent,type DirectorCandidate} from './stream-director-policy';
 import {captureTimelineScroll,restoreTimelineScroll,scrollTimelineLatest,captureExplicitLayoutAnchor,captureSharedReplyAnchor} from './timeline-scroll-anchor';
 
@@ -518,8 +518,10 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     setText(row.receipt,e.own?(e.recipients.length?`Accepted by ${e.accepted.length} of ${e.recipients.length} devices${e.notSent?.length?`; not sent to ${e.notSent.length} connection${e.notSent.length===1?'':'s'}`:''}; not read receipts.`:'Created on this device; no recipients yet.'):'');
     setText(row.receiptDetail,e.own?(notice?notice:e.recipients.length?`Queued for ${e.queued.length} of ${e.recipients.length} connections; accepted by ${e.accepted.length}; ${e.notSent?.length??0} not sent; ${e.queued.filter(peer=>!e.accepted.includes(peer)&&!e.notSent?.includes(peer)).length} not yet confirmed or unknown.`:'Waiting for a participant; this post has not been sent.'):'');row.receiptDetails.hidden=!e.own;
   }
-  function updateClip(row:ClipRow,card:ClipCard){
-    const {receivedAtMs,available,local,busy,manualGet,progressiveReady,description:proposedDescription,picture,momentPicture}=state(card.clipId);
+  function updateClip(row:ClipRow,card:ClipCard,clock:Intl.DateTimeFormat){
+    const clipState=state(card.clipId);
+    const reference=clipMomentReference(card,clock);
+    const {receivedAtMs,available,local,busy,manualGet,progressiveReady,description:proposedDescription,picture,momentPicture}=clipState;
     const captionAvailable=typeof card.caption==='string'&&!!card.caption.trim();
     const description=boundClipCaption(card,proposedDescription),words=!!description;
     const sound=audioOptions?.audioState(card.clipId);
@@ -528,25 +530,25 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     chip('picture',momentPicture?.local?'here':momentPicture?.reported?'reported':'waiting',momentPicture?.local?'Picture · copy here':momentPicture?.reported?'Picture · copy reported':'Picture · not here yet');
     chip('sound',sound?.local?'here':sound?.available?'reported':'waiting',sound?.local?'Sound · copy here':sound?.available?'Sound · copy reported':'Sound · not here yet');
     chip('video',local?'here':available?'reported':'waiting',local?'Video · copy here':available?'Video · copy reported':'Video · not here yet');
-    row.replay.hidden=!canCorrect()||!replayAction;row.replay.setAttribute('aria-disabled',String(!state(card.clipId).replayAllowed||!local&&!available));
+    row.replay.hidden=!canCorrect()||!replayAction;row.replay.setAttribute('aria-disabled',String(!clipState.replayAllowed||!local&&!available));
     row.element.dataset.local=String(local);
     // Peer retrieval is admitted separately. A verified local poster must
     // decode even while its figure is hidden; lazy decoding would deadlock.
     row.picture.loading=socialFeed?'eager':'lazy';
-    row.pictureButton.hidden=!picture;row.pictureButton.setAttribute('aria-disabled',String(!picture?.available||picture.busy||!!picture.url));row.pictureButton.setAttribute('aria-label',`Show picture: ${clipMomentReference(card)}`);const poster=state(card.clipId).poster||(picture?.url?{url:picture.url,width:picture.width||0,height:picture.height||0,id:undefined}:undefined);row.element.dataset.shareImageId=poster?.id||'';renderVideoPoster(row.picture,poster,`Picture from clip: ${clipMomentReference(card)}`);
+    row.pictureButton.hidden=!picture;row.pictureButton.setAttribute('aria-disabled',String(!picture?.available||picture.busy||!!picture.url));row.pictureButton.setAttribute('aria-label',`Show picture: ${reference}`);const poster=clipState.poster||(picture?.url?{url:picture.url,width:picture.width||0,height:picture.height||0,id:undefined}:undefined);row.element.dataset.shareImageId=poster?.id||'';renderVideoPoster(row.picture,poster,`Picture from clip: ${reference}`);
     const fallback=displayClipCaption(card.caption),context=clipContextNote(card);
     const note=clipSourceNote(card);
     row.sourceNote.hidden=!note;setText(row.sourceNote,note?`Sharer’s note · ${note}`:'');
     setText(row.description,description?`${socialFeed&&fallback===card.caption&&fallback.trim()?`${fallback}\n\n`:''}${isRecognition(description)?'From the clip\'s sound':'Caption'}: ${description.text}`:fallback===card.caption||note?'':fallback);const speech=sampledSpeech(description,card);setText(row.sample,description?`${isRecognition(description)?'Transcript':'Caption'} from the clip's sound. Sampled audio ${[...new Set(description.evidence.map(p=>`${(p.transcript.sampleStartMs/1000).toFixed(1)}–${(p.transcript.sampleEndMs/1000).toFixed(1)}s`))].join(', ')} · This does not describe the whole clip.${speech?`\n${speech}`:''}`:'');
-    const title=clipMomentTitle(card);setText(row.label,title);
+    const title=clipMomentTitle(card,clock);setText(row.label,title);
     // Automatic titles already show the first-shared time; manual titles stay literal.
-    const timing=[title===card.caption&&Number.isFinite(card.issuedAtMs)?`First shared ${sharedClipTime(card.issuedAtMs)}`:'',!mediaUsability?(local?'Copy on this device':available?`${available} ${available===1?'person reports':'people report'} a copy`:'Copy availability unknown'):'',context||''].filter(Boolean).join(' · ');setText(row.time,timing);
+    const timing=[title===card.caption&&Number.isFinite(card.issuedAtMs)?`First shared ${sharedClipTime(card.issuedAtMs,clock)}`:'',!mediaUsability?(local?'Copy on this device':available?`${available} ${available===1?'person reports':'people report'} a copy`:'Copy availability unknown'):'',context||''].filter(Boolean).join(' · ');setText(row.time,timing);
     row.detailTime.hidden=!socialFeed;
     if(socialFeed){
       const position=positionForClip(card,fragmentPosition('clip',card.clipId));
-      const arrival=receivedAtMs===undefined?'Original arrival unknown':`Arrived ${sharedClipTime(receivedAtMs)}`;
+      const arrival=receivedAtMs===undefined?'Original arrival unknown':`Arrived ${sharedClipTime(receivedAtMs,clock)}`;
       const window=position?formatRecordingWindow(position):undefined;
-      setText(row.detailTime,[`Shared ${sharedClipTime(card.issuedAtMs)}`,arrival,window].filter(Boolean).join(' · '));
+      setText(row.detailTime,[`Shared ${sharedClipTime(card.issuedAtMs,clock)}`,arrival,window].filter(Boolean).join(' · '));
     }
     const chipParent=socialFeed?row.details:row.element.children[0];if(row.chipRow.parentElement!==chipParent)chipParent.append(row.chipRow);
     setText(row.original,`Sharer’s original caption: ${clipSourceNote(card)??card.caption}`);let evidence='';try{evidence=eventEvidence(card.clipId)||''}catch{}setText(row.eventEvidence,evidence);row.eventEvidence.hidden=!evidence;
@@ -563,7 +565,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       row.figure.hidden=!visual;
       if(title===card.caption)setText(row.label,kind==='video'?'Shared video':kind==='audio'?'Shared audio':kind==='image'?'Shared image':'Shared post');
       row.element.dataset.postFormat=kind;row.element.dataset.readiness=kind==='video'||kind==='audio'?'verified-copy; playback readiness checked on play':kind==='image'?'image loaded':'text';
-      const badge=row.element.querySelector?.('.card-kind');if(badge)setText(badge as HTMLElement,state(card.clipId).authorLabel||'Room sharer');
+      const badge=row.element.querySelector?.('.card-kind');if(badge)setText(badge as HTMLElement,clipState.authorLabel||'Room sharer');
       // Keep the current audio player in place when video arrives, while still
       // offering the viewer an explicit choice to switch to the ready video.
       row.buttons.play.hidden=!local&&!progressiveReady;
@@ -575,7 +577,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       if(!description)setText(row.description,note?'':fallback||'Shared moment');
     }else{if(row.buttons.get.parentElement!==row.details)row.details.append(row.buttons.get);row.buttons.get.textContent='Get clip';row.audioButton.hidden=true;row.buttons.play.hidden=false;row.buttons.get.hidden=false;row.buttons.skip.hidden=false;}
     const disabled:Record<ClipAction,boolean>={get:local||available===0||!!manualGet,skip:false,play:!local&&!progressiveReady&&available===0};
-    for(const kind of ['get','skip','play'] as const){const button=row.buttons[kind],isDisabled=String(disabled[kind]),label=`${kind==='get'?(socialFeed?(manualGet?(manualGet==='queued'?'Video queued…':'Preparing video…'):'Get video'):'Get clip'):kind==='skip'?'Skip':socialFeed?'Play video':'Play'}: ${clipMomentReference(card)}`;if(button.getAttribute('aria-disabled')!==isDisabled)button.setAttribute('aria-disabled',isDisabled);if(button.getAttribute('aria-label')!==label)button.setAttribute('aria-label',label)}
+    for(const kind of ['get','skip','play'] as const){const button=row.buttons[kind],isDisabled=String(disabled[kind]),label=`${kind==='get'?(socialFeed?(manualGet?(manualGet==='queued'?'Video queued…':'Preparing video…'):'Get video'):'Get clip'):kind==='skip'?'Skip':socialFeed?'Play video':'Play'}: ${reference}`;if(button.getAttribute('aria-disabled')!==isDisabled)button.setAttribute('aria-disabled',isDisabled);if(button.getAttribute('aria-label')!==label)button.setAttribute('aria-label',label)}
   }
   let directorItems:readonly TimelineItem[]=[];
   function render(items:readonly TimelineItem[]){
@@ -585,6 +587,8 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     try{if(directorScroll?.write)directorScroll.write(()=>renderItems(items));else renderItems(items)}finally{renderPosition=previous}
   }
   function renderItems(items:readonly TimelineItem[]){
+    // All clip rows in this synchronous render use the same local time settings.
+    let clipClock:Intl.DateTimeFormat|undefined;
     lastItems=items;directorItems=items;
     // Both stores admit verified entries. The signature identifies the complete
     // signed passage even when two different texts claim the same revision.
@@ -695,7 +699,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       else if(item.type==='image'&&row.type==='image'){updateImage(row,item.value);const parent=state(item.value.clipId).card;let button=shareClip?row.element.querySelector<HTMLButtonElement>('[data-action=share-media]'):null;if(shareClip&&parent){if(!button){button=document.createElement('button');button.type='button';button.dataset.action='share-media';button.textContent='Share';row.element.append(button)}const id=stillId(item.value);button.onclick=()=>shareClip?.(parent,'image',id)}else button?.remove();}
       else if(item.type==='match'&&row.type==='match'){const e=item.value;setText(row.label,`${e.kind==='score'?'Score update from the sharer':'Note from the sharer'}${e.revision?' · Corrected':''} · Last received; may be out of date`);setText(row.heading,e.score?`${e.score.home} ${e.score.homeGoals} – ${e.score.awayGoals} ${e.score.away}`:e.editorial?.title||'');setText(row.body,e.score?(e.score.minute===null?'':`Minute reported by sharer: ${e.score.minute}`):e.editorial?.text||'');row.edit.hidden=row.remove.hidden=!canCorrect()||e.kind!=='editorial'||!!e.editorial?.removed;}
       else if(item.type==='text'&&row.type==='text'){updateText(row,item.value);let button=shareOwn?row.element.querySelector<HTMLButtonElement>('[data-action=share-own]'):null;if(item.value.own&&shareOwn){if(!button){button=document.createElement('button');button.type='button';button.dataset.action='share-own';button.textContent='Share';row.element.append(button)}const entry=item.value;button.onclick=()=>shareOwn?.(entry)}else button?.remove();}
-      else if(item.type==='clip'&&row.type==='clip'){updateClip(row,item.value);
+      else if(item.type==='clip'&&row.type==='clip'){updateClip(row,item.value,clipClock??=createClipClock());
         {const post=clipCopy.get(item.value.clipId);let copy=clipCopies.get(row.element);
          if(post&&!copy){copy=document.createElement('div');copy.className='clip-editor-copy';const head=document.createElement('strong'),text=document.createElement('p'),score=document.createElement('p'),caveat=document.createElement('small');score.className='score-line';caveat.hidden=true;copy.append(head,score,text,caveat);clipCopies.set(row.element,copy);const parent=row.description.parentElement;if(parent)parent.insertBefore(copy,row.description);else row.element.append(copy)}
          if(copy){copy.hidden=!post;if(post){const parts=splitScoreLine(post.text),[head,score,text,caveat]=copy.children as unknown as HTMLElement[];setText(head,post.edited?'':post.headline||'');head.hidden=post.edited||!post.headline;setText(score,'');score.hidden=true;setText(text,parts.prose?post.text:parts.body);setText(caveat,post.edited?'Edited by the sharer.':'');caveat.hidden=!post.edited;copy.dataset.editorPost=post.id}
