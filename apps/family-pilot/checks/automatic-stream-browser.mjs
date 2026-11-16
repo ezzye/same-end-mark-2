@@ -192,10 +192,11 @@ try{
  const host=await page(true),viewer=await page(false);
  enter('defaults');
  for(const id of ['stream-video-auto','clip-pictures-auto','transcript-opt-in','commentary-opt-in','clip-caption-opt-in','clip-still-opt-in','clip-audio-opt-in'])assert(await host.locator('#'+id).isChecked(),id);
- await host.waitForFunction(()=>JSON.parse(document.querySelector('#diagnostics').textContent).clipStats?.storageEnabled,null,{timeout:30000});assert(await host.locator('#clip-storage-opt-in').isChecked());checks.defaults=true;
+ checks.defaults=true;
  await host.click('#start-chat');await host.waitForFunction(()=>!!document.querySelector('#invite-output').value,null,{timeout:remaining()});
  await viewer.fill('#invite-input',await host.locator('#invite-output').inputValue());await viewer.click('#join');
  for(const p of [host,viewer])await p.waitForFunction(()=>document.querySelector('#chat-status')?.textContent.startsWith('1 chat connection')&&!document.querySelector('#chat-send').disabled,null,{timeout:remaining()});
+ await host.waitForFunction(()=>{try{return JSON.parse(document.querySelector('#diagnostics').textContent).clipStats?.storageEnabled}catch{return false}},null,{timeout:30000});assert(await host.locator('#clip-storage-opt-in').isChecked());
  assert.deepEqual(observations.modelRequests,{host:0,viewer:0});checks.noEarlyModel=true;
  void sampleAll();sampleTimer=setInterval(()=>void sampleAll(),5000);
  if(shaped){assert(await viewer.locator('#stream-sound').isEnabled());await normalizeMuteThenEnable(viewer);}
