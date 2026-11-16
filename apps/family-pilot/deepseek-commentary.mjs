@@ -272,8 +272,9 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
       // A recogniser can fuse the player's name with "passes" and leave a
       // copula in its place. Verbatim evidence can therefore still be broken
       // copy. Leave the raw words in the transcript when no usable report remains.
+      const strayQuantifier = /(?:^|[.!?]\s+)(?:Much|Such),\s+[A-Z][\p{L}’'-]+\s+[a-z]/u;
       if (purpose === 'editor' && profile === 'football' && editorial?.kind !== 'correction' &&
-          /(?:^|[.!?]\s+)(?:[A-Z][\p{L}’'-]+|He|She) (?:is|was) the ball (?:to|towards?) (?:[A-Z][\p{L}’'-]+|him|her|them)\b[^?!.]*(?:[.!]|$)/u.test(resultText)) {
+          (strayQuantifier.test(resultText) || /(?:^|[.!?]\s+)(?:[A-Z][\p{L}’'-]+|He|She) (?:is|was) the ball (?:to|towards?) (?:[A-Z][\p{L}’'-]+|him|her|them)\b[^?!.]*(?:[.!]|$)/u.test(resultText))) {
         throw fail('COMMENTARY_POLICY');
       }
       // Models sometimes cite two exact passages from the same signed source.

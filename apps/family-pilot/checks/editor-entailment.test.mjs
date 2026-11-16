@@ -116,8 +116,8 @@ test('an uncited missing development is declined instead of publishing a half-tr
 });
 
 test('garbled passing action stays in the raw transcript even when quoted or the verifier approves it',async()=>{
- const source='Marapass is the ball to Joe on the left.';
- for (const kind of ['quote','update']) {
+ const malformed=['Marapass is the ball to Joe on the left.','Much, Mara passes the ball to Joe on the left.'];
+ for (const source of malformed) for (const kind of ['quote','update']) {
   const draft={...post(source,source),kind};
   await assert.rejects(invoke(provider(draft,{supported:true},[]),source,source),e=>e.code==='COMMENTARY_POLICY');
  }
