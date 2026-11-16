@@ -1,5 +1,6 @@
 // The real pinned source, encoder wrapper and transform promise path; native surfaces are fake.
 import test from 'node:test';
+import {build} from 'esbuild';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
@@ -27,7 +28,7 @@ const saved=new Map();
 function install(name,value){if(!saved.has(name))saved.set(name,Object.getOwnPropertyDescriptor(globalThis,name));Object.defineProperty(globalThis,name,{value,writable:true,configurable:true})}
 function restore(){for(const [name,d]of saved){if(d)Object.defineProperty(globalThis,name,d);else delete globalThis[name]}saved.clear()}
 const settle=async()=>{for(let i=0;i<35;i++)await Promise.resolve()};
-function setup(Class=Current,{defer=false,frameRate=25}={}){
+function setup(Class=Current,{defer=false,frameRate=25,process}={}){
  let clock=0,tick,input,live=0,peak=0,transforms=0,closed=false;
  const frames=[],gates=[],accepted=[];
  class Frame{
@@ -51,7 +52,7 @@ function setup(Class=Current,{defer=false,frameRate=25}={}){
   const make=()=>new VideoSample(new Frame({}, {codedWidth:d.width,codedHeight:d.height,timestamp:sample.timestamp*1e6,duration:sample.duration*1e6,picture:sample._data.picture}));
   return defer?new Promise((resolve,reject)=>gates.push({resolve:()=>resolve(make()),reject})):make();
  };
- const encoder=new Encoder(),instance=new Class(new Track(),{codec:'avc',bitrate:420000,keyFrameInterval:2,sizeChangeBehavior:'contain',transform:{width:640,height:360,fit:'contain'}},{frameRate,timestampBase:'synced-zero'});
+ const encoder=new Encoder(),instance=new Class(new Track(),{codec:'avc',bitrate:420000,keyFrameInterval:2,sizeChangeBehavior:'contain',transform:{width:640,height:360,fit:'contain',...(process?{process}:{})}},{frameRate,timestampBase:'synced-zero'});
  instance._connectedTrack={output:{state:'started',_firstMediaStreamTimestamp:null}};instance._encoder.encoderInitialized=true;instance._encoder.encoder=encoder;
  const error=instance.errorPromise;error.catch(()=>{});
  return{instance,error,encoder,gates,accepted,frames,get live(){return live},get peak(){return peak},get transforms(){return transforms},
@@ -141,4 +142,19 @@ test('native encoder rejection stops catch-up and closes its owned transformed f
   await f.instance._start();f.feed(0);await assert.rejects(f.error,e=>e===fault);await settle();
   const before=f.frames.length;f.advance(2000);assert.equal(f.frames.length,before);await f.close();assert.equal(f.live,0);
  }finally{restore()}
+});
+
+test('native timing retains irregular input timestamps without fabricating missing frames',async()=>{
+ try{
+  const f=setup(Current,{frameRate:null});await f.instance._start();
+  for(const [time,picture] of [[1000000,'a'],[1080000,'b'],[7000000,'c']]){f.feed(time,picture);await settle();f.encoder.drain();await settle()}
+  assert.deepEqual(f.accepted.map(x=>x.picture),['a','b','c']);
+  assert.deepEqual(f.accepted.map(x=>x.timestamp),[0,80000,6000000]);
+  await f.close();assert.equal(f.live,0);
+ }finally{restore()}
+});
+
+test('real pinned wrapper applies native cadence before encoding 60fps frames',async()=>{
+ const {createNativeFrameCadence}=await import('data:text/javascript;base64,'+Buffer.from((await build({entryPoints:['src/native-frame-cadence.ts'],bundle:true,platform:'node',format:'esm',write:false})).outputFiles[0].contents).toString('base64'));
+ try{const f=setup(Current,{frameRate:null,process:createNativeFrameCadence(25)});await f.instance._start();for(let i=0;i<60;i++){f.feed(Math.round(i*1e6/60));await settle();f.encoder.drain();await settle()}assert(f.accepted.length<=25);assert(f.accepted.length>15);for(let i=1;i<f.accepted.length;i++)assert(f.accepted[i].timestamp-f.accepted[i-1].timestamp>=40000);await f.close();assert.equal(f.live,0)}finally{restore()}
 });

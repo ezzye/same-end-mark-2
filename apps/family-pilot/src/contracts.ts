@@ -79,6 +79,8 @@ export interface PublisherOptions {
   onObject: (object: MediaInput) => Promise<void>;
   onState: (state: string, detail?: string) => void;
   signal: AbortSignal; width?: number; height?: number; frameRate?: number;
+  /** Use native track timestamps instead of the fixed-rate sampling timer. */
+  videoFrameTiming?: 'native';
   videoBitrate?: number; audioBitrate?: number; fragmentSeconds?: number;
   /** Local opt-in experiment; auxiliary objects are never delivered through onObject. */
   experimentalAudio?: ExperimentalAudioRemux;

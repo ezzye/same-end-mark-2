@@ -70,3 +70,5 @@ test('360p preparation requests and accepts the frame-rate-correct level 3.0',as
     assert.equal(f.encoders[0].state,'closed');
   } finally { f.restore(); }
 });
+
+test('native timing prepares the same configuration the variable-timestamp encoder uses',()=>{const native=programmeEncoderConfig({...profile,variableFrameTiming:true});assert.equal(native.framerate,undefined);assert.equal(native.codec,programmeEncoderConfig(profile).codec);assert(sameProgrammeConfig(native,{...native}));assert(!sameProgrammeConfig(native,{...native,framerate:25}));});

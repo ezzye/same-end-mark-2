@@ -83,20 +83,32 @@ export function createClipAudioAssets(added:(card:ClipAudioAssetCard)=>void=()=>
     dropUnowned(c,f.card.manifest.infoHash);
     for(const i of f.verified)dropUnowned(c,f.objects[i].infoHash);
   }
-  function purge(){
+  // A keyed read validates its own parent and claims immediately. Full sweeps
+  // remain in mutation, inventory and authorization paths and on the room tick.
+  function purge(onlyId?:string){
     const c=ctx;if(!c)return;const now=Date.now(),clock=stamp(),lost:string[]=[];
-    const previousClaims=[...availability.values()].reduce((n,claims)=>n+claims.size,0);
-    for(const [id,card] of cards){
+    const claimsCount=()=>{let n=0;for(const claims of availability.values())n+=onlyId===undefined?claims.size:Number(claims.has(onlyId));return n};
+    const previousClaims=claimsCount();
+    const selected:Iterable<[string,ClipAudioAssetCard]>=onlyId===undefined?cards:(cards.has(onlyId)?[[onlyId,cards.get(onlyId)!]]:[]);
+    for(const [id,card] of selected){
       const parent=currentParent(c,id);
       if(!parent||parent.manifest.sha256!==card.manifestSha256||parent.signature!==parentSignatures.get(id)||parent.expiresAtMs!==card.expiresAtMs||card.expiresAtMs<=now){
         cards.delete(id);fragmentCards.delete(id);releaseFragments(c,id);for(const claims of fragmentClaims.values())claims.delete(id);parentSignatures.delete(id);forgetLocal(id);const had=validLocal.delete(id);for(const claims of availability.values())claims.delete(id);
         if(had){lost.push(id);dropUnowned(c,card.audioDescriptor.infoHash)}
       } else if(validLocal.has(id)&&!c.engine.peek?.(card.audioDescriptor.infoHash)){validLocal.delete(id);lost.push(id)}
     }
-    for(const [peer,claims] of availability){for(const [id,at] of claims)if(!cards.has(id)||elapsed(at,clock)>=CLIP_AVAILABILITY_TTL_MS)claims.delete(id);if(!claims.size)availability.delete(peer)}
-    for(const [peer,claims] of fragmentClaims){for(const [id,claim] of claims)if(!cards.has(id)||elapsed(claim.at,clock)>=CLIP_AVAILABILITY_TTL_MS)claims.delete(id);if(!claims.size)fragmentClaims.delete(peer)}
+    for(const [peer,claims] of availability){
+      if(onlyId===undefined){for(const [id,at] of claims)if(!cards.has(id)||elapsed(at,clock)>=CLIP_AVAILABILITY_TTL_MS)claims.delete(id)}
+      else {const at=claims.get(onlyId);if(at&&(!cards.has(onlyId)||elapsed(at,clock)>=CLIP_AVAILABILITY_TTL_MS))claims.delete(onlyId)}
+      if(!claims.size)availability.delete(peer);
+    }
+    for(const [peer,claims] of fragmentClaims){
+      if(onlyId===undefined){for(const [id,claim] of claims)if(!cards.has(id)||elapsed(claim.at,clock)>=CLIP_AVAILABILITY_TTL_MS)claims.delete(id)}
+      else {const claim=claims.get(onlyId);if(claim&&(!cards.has(onlyId)||elapsed(claim.at,clock)>=CLIP_AVAILABILITY_TTL_MS))claims.delete(onlyId)}
+      if(!claims.size)fragmentClaims.delete(peer);
+    }
     if(lost.length)withdraw(lost);
-    if(lost.length||previousClaims!==[...availability.values()].reduce((n,claims)=>n+claims.size,0))notify();
+    if(lost.length||previousClaims!==claimsCount())notify();
   }
   function accept(card:ClipAudioAssetCard,parent:ClipCard){
     purge();const existing=cards.get(card.clipId);if(existing)return same(existing,card);
@@ -290,8 +302,8 @@ export function createClipAudioAssets(added:(card:ClipAudioAssetCard)=>void=()=>
     inspectLocal(){if(!ctx?.engine.inspectCache)return null;let count=0,bytes=0;for(const card of cards.values())if(card.expiresAtMs>Date.now()&&validLocal.has(card.clipId)&&!!ctx?.engine.inspectCache?.(card.audioDescriptor.infoHash)){count++;bytes+=card.audioDescriptor.lengthBytes}return {count,bytes};},
     restore(card:ClipAudioAssetCard){const c=ctx;if(!c?.current())return;try{const parent=currentParent(c,card.clipId);if(parent)accept(validateClipAudioAssetCard(card,c.roomId,c.sourceKey,parent),parent)}catch{}},
     get busy(){return !!(publishing.size||downloads.size||syncing.size)},
-    list(){purge();return [...cards.values()]},get(id:string){purge();return cards.get(id)},
-    has(id:string){purge();return inCache(id)},available(id:string){purge();return ctx?.peers().filter(peer=>availability.get(peer)?.has(id)).length||0},
+    list(){purge();return [...cards.values()]},get(id:string){purge(id);return cards.get(id)},
+    has(id:string){purge(id);return inCache(id)},available(id:string){purge(id);return ctx?.peers().filter(peer=>availability.get(peer)?.has(id)).length||0},
     ownsObject(hash:string){return fragmentHas(hash)||[...cards.values()].some(card=>card.audioDescriptor.infoHash===hash&&validLocal.has(card.clipId)&&!!ctx?.engine.peek?.(hash))},
     canServeHash(hash:string){purge();return !!ctx?.current()&&!!ctx.canForward()&&(fragmentHas(hash)||[...cards.values()].some(card=>card.audioDescriptor.infoHash===hash&&inCache(card.clipId)))},
     async authorizeObject(hash:string){purge();return !!ctx?.current()&&!!ctx.canForward()&&(fragmentHas(hash)||[...cards.values()].some(card=>card.audioDescriptor.infoHash===hash&&inCache(card.clipId)))},

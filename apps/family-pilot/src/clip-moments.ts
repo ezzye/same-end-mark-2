@@ -24,6 +24,7 @@ type Dependencies = {
   current: () => boolean;
   ready: () => boolean;
   sourceChanged?: (source: Source | undefined) => void;
+  onEncoderFailure?: (detail:string) => void;
   changed: (status: string) => void;
   now?: () => RoundClock;
   setTimer?: (fn: () => void, delay: number) => ReturnType<typeof setTimeout>;
@@ -270,6 +271,7 @@ export function createClipMoments(deps: Dependencies) {
       }
       if (valid(r)) void startRound(r);
     } catch (error) {
+      if(valid(r) && error instanceof Error) deps.onEncoderFailure?.(error.message);
       fail(r, error);
     }
   }
@@ -332,7 +334,7 @@ export function createClipMoments(deps: Dependencies) {
             if (
               valid(r) && r.round === round && !round.finishing &&
               (state === "error" || state === "capture-ended")
-            ) stop(detail || "Sharing ended. Automatic moments stopped.");
+            ) { deps.onEncoderFailure?.(detail || ""); stop(detail || "Sharing ended. Automatic moments stopped."); }
           },
         });
         if (!valid(r) || r.round !== round) {
@@ -346,6 +348,7 @@ export function createClipMoments(deps: Dependencies) {
       }
       wake();
     } catch (error) {
+      if(valid(r) && error instanceof Error) deps.onEncoderFailure?.(error.message);
       fail(r, error);
     }
   }
