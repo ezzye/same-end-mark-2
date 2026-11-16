@@ -96,3 +96,13 @@ test('missing native terminal event rejects after bounded settlement grace and s
  finally{globalThis.setTimeout=native;if(previous)Object.defineProperty(globalThis,'indexedDB',previous);else delete globalThis.indexedDB}
 });
 test('same-owner source namespaces share the original room byte and count ceilings',()=>{const m=1024*1024;assert.deepEqual(planDiskEvictions([{id:'own',bytes:8*m,issuedAtMs:1}],30*m,10*m,[],22*m,1),['own']);assert.throws(()=>planDiskEvictions([],32*m,1,[],32*m,1),/full/);assert.throws(()=>planDiskEvictions([],64,1,[],64,64),/full/)});
+
+test('preferred copies are soft priorities behind hard protections with deterministic turnover',()=>{
+ const m=1024*1024, rows=[{id:'preferred-old',bytes:10*m,issuedAtMs:1},{id:'ordinary-new',bytes:10*m,issuedAtMs:4},{id:'protected',bytes:10*m,issuedAtMs:0}];
+ assert.deepEqual(planDiskEvictions(rows,30*m,12*m,['protected'],0,0,['preferred-old']),['ordinary-new']);
+ assert.deepEqual(planDiskEvictions(rows,30*m,12*m,['protected'],0,0,rows.map(x=>x.id)),['preferred-old']);
+ assert.throws(()=>planDiskEvictions(rows,30*m,12*m,rows.map(x=>x.id),0,0,rows.map(x=>x.id)),/full/);
+ const ties=[{id:'b',bytes:16*m,issuedAtMs:1},{id:'a',bytes:16*m,issuedAtMs:1}];
+ assert.deepEqual(planDiskEvictions(ties,32*m,1,[],0,0,['a','b']),['a']);
+ assert.throws(()=>planDiskEvictions([{id:'own',bytes:1,issuedAtMs:1}],128*m,3,[],0,0,['own']),/full/);
+});

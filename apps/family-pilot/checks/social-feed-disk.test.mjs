@@ -191,3 +191,30 @@ test('damaged or orphaned private positions are removed without losing the post'
  const row=await new Promise((resolve,reject)=>{const tx=db.transaction('state','readonly'),get=tx.objectStore('state').get(ns);get.onsuccess=()=>resolve(get.result);get.onerror=()=>reject(get.error)});assert.equal(row.positions,undefined);
  db.close();store.close();await deleteSocialFeedDisk(f.room,f.identity.publicKey);
 });
+
+
+test('replacement removes exact signed displaced post and position atomically, preserving unrelated data',async()=>{
+ const f=await fixture(),other=await fixture(),store=await open(f),otherStore=await open(other),positions=createProgrammePositions();
+ positions.attach({roomId:f.room,sourceKey:f.identity.publicKey,privateKey:f.identity.privateKey,current:()=>true,peers:()=>[],send:()=>true,changed:()=>{},subject:()=>({signature:f.parent.signature,expiresAtMs:f.parent.expiresAtMs,durationMs:f.parent.durationMs})});
+ const proof=await positions.publish('clip',f.parent.clipId,{recordingId:randomKey(),startMs:0,endMs:20000,precision:'exact',uncertaintyMs:0});
+ await store.savePost({...f.record,position:proof});await otherStore.savePost(other.record);await store.saveViewing({draft:'keep'});
+ const identity=JSON.stringify(f.parent);await store.savePiece(f.parent.clipId,identity,desc,0,new Uint8Array(16384),Date.now()+20000);
+ const {signature,...base}=f.parent,conflict=await signClipCard({...base,caption:'A different signed post'},f.identity.privateKey),next=await signClipCard({...base,clipId:randomKey()},f.identity.privateKey),record={...f.record,parent:next};
+ await store.savePost(record,[conflict]);assert.equal((await store.posts()).length,2,'different signed identity cannot remove the old record');
+ await assert.rejects(store.savePost(record,[{...f.parent,caption:'forged'}]),/signature/i);
+ await store.savePost(record,[f.parent,next]);assert.deepEqual((await store.posts()).map(x=>x.parent.clipId),[next.clipId]);assert.equal((await store.viewing()).draft,'keep');assert.equal((await store.pieces(f.parent.clipId,identity)).length,1);assert.equal((await otherStore.posts()).length,1);
+ const db=await new Promise((resolve,reject)=>{const req=indexedDB.open('same-end-social-feed-v1');req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error)});
+ const row=await new Promise((resolve,reject)=>{const tx=db.transaction('state','readonly'),req=tx.objectStore('state').get(JSON.stringify([f.room,f.identity.publicKey]));req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error)});assert.equal(row.positions,undefined);db.close();
+ await deleteSocialFeedDisk(f.room,f.identity.publicKey);await assert.rejects(store.savePost(record,[f.parent]),/changed/);store.close();otherStore.close();positions.clear();await deleteSocialFeedDisk(other.room,other.identity.publicKey);
+});
+
+test('failed replacement rolls back displaced post and its position',async t=>{
+ const f=await fixture(),store=await open(f),positions=createProgrammePositions();
+ positions.attach({roomId:f.room,sourceKey:f.identity.publicKey,privateKey:f.identity.privateKey,current:()=>true,peers:()=>[],send:()=>true,changed:()=>{},subject:()=>({signature:f.parent.signature,expiresAtMs:f.parent.expiresAtMs,durationMs:f.parent.durationMs})});
+ const proof=await positions.publish('clip',f.parent.clipId,{recordingId:randomKey(),startMs:0,endMs:20000,precision:'exact',uncertaintyMs:0});await store.savePost({...f.record,position:proof});
+ const {signature,...base}=f.parent,next=await signClipCard({...base,clipId:randomKey()},f.identity.privateKey),native=IDBObjectStore.prototype.put;
+ const mock=t.mock.method(IDBObjectStore.prototype,'put',function(value,...args){if(this.name==='posts'&&value.id===next.clipId)throw Error('injected failure');return native.call(this,value,...args)});
+ await assert.rejects(store.savePost({...f.record,parent:next},[f.parent]),/injected failure/);mock.mock.restore();
+ const rows=await store.posts();assert.equal(rows.length,1);assert.deepEqual(rows[0].parent,f.parent);assert.deepEqual(rows[0].position,proof);
+ store.close();positions.clear();await deleteSocialFeedDisk(f.room,f.identity.publicKey);
+});

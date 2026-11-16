@@ -21,3 +21,7 @@ What the sharer's laptop cuts, keeps and sends first is unchanged: clips are sti
 ## Checks
 
 `checks/live-text.test.mjs` (profiles, prompts, valuable moments); `checks/editor-desk.test.mjs` (boxing glossary entries within limits); `checks/clip-viewer.test.mjs` (key-moment clip first; fallback when the priority check fails).
+
+## Follow-up on 16 November 2026
+
+The primary sharer now gives completed clips that match a source-backed key moment preference when making space. The controlled comparison covers card churn, reopening storage and peer playback. Capture timing and the order of outgoing clips remain open. [Retention comparison](../verification/important-clip-retention-20261116.md)

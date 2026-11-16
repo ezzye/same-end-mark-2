@@ -17,7 +17,7 @@ const encoder=new TextEncoder(), decoder=new TextDecoder('utf-8',{fatal:true});
 export type ClipDownloadOptions={startupFirst?:boolean;onVerifiedFragment?:(bytes:Uint8Array,index:number,descriptor:ObjectDescriptor)=>void};
 export type ClipProgress={clipId:string;verifiedBytes:number;totalBytes:number;source:'peer'|'local';remoteVerifiedBytes?:number};
 type Stored={card:ClipCard;items:{descriptor:ObjectDescriptor;bytes:Uint8Array}[]};
-type Context={selfId?:string;holderObserved?:(card:ClipCard,peer:string,via:'peer'|'tracker')=>void;roomId:string;sourceKey:string;storageOwnerKey?:string;mediaOnlyStorage?:boolean;acceptStored?:(card:ClipCard,family?:import('./clip-storage').DiskHeader['family'])=>Promise<boolean>;engine:PeerEngine;privateKey?:CryptoKey;current:()=>boolean;peers:()=>string[];send:(id:string,raw:string)=>boolean;canForward:()=>boolean;changed:()=>void;storageStatus?:(message:string)=>void;maxExpiresAtMs?:number;protectedClipIds?:()=>readonly string[];protectedMetadataClipIds?:()=>readonly string[];keepObject?:(hash:string)=>boolean;proofs?:(id:string)=>Pick<SocialPostRecord,'stills'|'audio'|'caption'|'recognition'|'passages'|'position'>;restoreProofs?:(record:SocialPostRecord)=>void};
+type Context={selfId?:string;holderObserved?:(card:ClipCard,peer:string,via:'peer'|'tracker')=>void;roomId:string;sourceKey:string;storageOwnerKey?:string;mediaOnlyStorage?:boolean;acceptStored?:(card:ClipCard,family?:import('./clip-storage').DiskHeader['family'])=>Promise<boolean>;engine:PeerEngine;privateKey?:CryptoKey;current:()=>boolean;peers:()=>string[];send:(id:string,raw:string)=>boolean;canForward:()=>boolean;changed:()=>void;storageStatus?:(message:string)=>void;maxExpiresAtMs?:number;preferredClipIds?:()=>readonly string[];protectedClipIds?:()=>readonly string[];protectedMetadataClipIds?:()=>readonly string[];keepObject?:(hash:string)=>boolean;proofs?:(id:string)=>Pick<SocialPostRecord,'stills'|'audio'|'caption'|'recognition'|'passages'|'position'>;restoreProofs?:(record:SocialPostRecord)=>void};
 function withinRoomDeadline(card: ClipCard, c: Context) {
  return c.maxExpiresAtMs === undefined || card.expiresAtMs <= c.maxExpiresAtMs;
 }
@@ -30,7 +30,23 @@ export function createClipRoom(added?:(card:ClipCard,via?:'peer'|'tracker')=>voi
  }
  const emitAdded=(card:ClipCard,via?:'peer'|'tracker',time:number|null=Date.now())=>{rememberReceipt(card.clipId,time);try{added?.(card,via)}catch{/* Rendering observers cannot undo an accepted clip. */}};
  let ctx:Context|undefined,version=0,busy=false;const disk=createClipDisk();let feed:Awaited<ReturnType<typeof openSocialFeedDisk>>|undefined;let pieceWrites=0,restoringPosts=false,storageEpoch=0;let postStorageFailure:'blocked'|'unavailable'|undefined;const receivedAt=new Map<string,number>();
- function persistPost(id:string){const c=ctx,store=feed,card=cards.get(id);if(!c||!store||!card||!c.current()||restoringPosts)return;const proofs=c.proofs?.(id)??{stills:[]};const record:SocialPostRecord={version:'same-end-local-post/1',parent:card,rendition:renditions.get(id),...proofs,captureSession:null,sourceOrder:null,eventTime:null,receivedAtMs:receivedAt.get(id)??null};void store.savePost(record).catch(()=>{if(ctx===c&&feed===store)c.storageStatus?.('Post context could not be saved. It remains available in this page.')})}
+ // Retire only the exact local post displaced when a replacement can be
+ // saved. A failed write leaves both the old context and this retry intact.
+ const displacedPosts=new Map<string,ClipCard>();
+ function persistPost(id:string){
+  const c=ctx,store=feed,card=cards.get(id);
+  if(!c||!store||!card||!c.current()||restoringPosts)return;
+  displacedPosts.delete(id);
+  const displaced=[...displacedPosts.values()];
+  const proofs=c.proofs?.(id)??{stills:[]};
+  const record:SocialPostRecord={version:'same-end-local-post/1',parent:card,rendition:renditions.get(id),...proofs,captureSession:null,sourceOrder:null,eventTime:null,receivedAtMs:receivedAt.get(id)??null};
+  void store.savePost(record,displaced).then(()=>{
+   if(feed!==store)return;
+   for(const victim of displaced)if(displacedPosts.get(victim.clipId)===victim)displacedPosts.delete(victim.clipId);
+  }).catch(()=>{
+   if(ctx===c&&feed===store)c.storageStatus?.('Post context could not be saved. It remains available in this page.');
+  });
+ }
 const syncing=new Map<string,symbol>(), lastSync=new Map<string,{wall:number;mono:number}>();const diskOnly=new Set<string>(), evictedDiskCards=new Map<string,number>();const cards=new Map<string,ClipCard>(),stored=new Map<string,Stored>(),availability=new Map<string,Map<string,{wall:number;mono:number;direct?:object}>>(), pins=new Map<string,Set<symbol>>();let used=0, lastRefresh: {wall:number;mono:number}|undefined;
  // Partial ownership exists only while the download holds its bounded reservation.
  const fragments=new Map<string,{card:ClipCard;indices:Map<number,ObjectDescriptor>;live:()=>boolean}>();
@@ -160,24 +176,61 @@ const syncing=new Map<string,symbol>(), lastSync=new Map<string,{wall:number;mon
   for(const [peer,claims] of fragmentClaims){for(const [id,claim] of claims)if(!asset(id)||elapsed(claim.at,clock)>=CLIP_AVAILABILITY_TTL_MS)claims.delete(id);if(!claims.size)fragmentClaims.delete(peer)}
   for(const [peer,claims] of availability){for(const [id,at] of claims)if(!asset(id)||elapsed(at,clock)>=CLIP_AVAILABILITY_TTL_MS)claims.delete(id);if(!claims.size)availability.delete(peer)}
  }
+ // A standing editorial decision can change or be withdrawn. Read it when
+ // reclaiming space; it never grants permission to serve or extends expiry.
+ function preferredIds():Set<string>{
+  const ids=new Set<string>();
+  if(!ctx?.privateKey||!ctx.current())return ids;
+  let ranked:readonly string[];
+  try{ranked=ctx.preferredClipIds?.()??[]}catch{return ids}
+  for(const parent of ranked){
+   if(!cards.has(parent))continue;
+   ids.add(parent);
+   const child=renditions.get(parent)?.child;
+   if(child)ids.add(child.clipId);
+  }
+  return ids;
+ }
  function planMemory(bytes:number,optional=false,replacing?:NonNullable<ReturnType<typeof resume.find>>):string[]{
   if(!Number.isSafeInteger(bytes)||bytes<0||bytes>CLIP_ROOM_RETAINED_BYTES)throw Error('Not enough room in the temporary clip memory');
-  const protectedSet=protectedIds();let remaining=used+(replacing?resume.reservedExcluding(replacing):resume.reserved);const victims:string[]=[];
-  const candidates=[...stored.values()].filter(x=>!protectedSet.has(x.card.clipId)&&(!optional||childParents.has(x.card.clipId))).sort((a,b)=>Number(childParents.has(b.card.clipId))-Number(childParents.has(a.card.clipId))||a.card.issuedAtMs-b.card.issuedAtMs||a.card.clipId.localeCompare(b.card.clipId));
+  let remaining=used+(replacing?resume.reservedExcluding(replacing):resume.reserved);
+  if(remaining+bytes<=CLIP_ROOM_RETAINED_BYTES)return [];
+  const protectedSet=protectedIds(), preferred=preferredIds(), victims:string[]=[];
+  const candidates=[...stored.values()]
+   .filter(x=>!protectedSet.has(x.card.clipId)&&(!optional||childParents.has(x.card.clipId)))
+   .sort((a,b)=>Number(preferred.has(a.card.clipId))-Number(preferred.has(b.card.clipId))
+    ||Number(childParents.has(b.card.clipId))-Number(childParents.has(a.card.clipId))
+    ||a.card.issuedAtMs-b.card.issuedAtMs||a.card.clipId.localeCompare(b.card.clipId));
   for(const item of candidates){if(remaining+bytes<=CLIP_ROOM_RETAINED_BYTES)break;victims.push(item.card.clipId);remaining-=item.items.reduce((n,x)=>n+x.bytes.length,0)}
   if(remaining+bytes>CLIP_ROOM_RETAINED_BYTES)throw Error('Not enough room in the temporary clip memory');
   return victims;
  }
- function optionalVictim(){const held=protectedIds();return [...renditions.entries()].find(([parent,e])=>!held.has(parent)&&!held.has(e.child.clipId))?.[0]}
- function cardVictim(incoming:ClipCard):ClipCard|undefined{
-  if(cards.size+renditions.size<CLIP_ROOM_CARD_LIMIT||optionalVictim())return;
-  const protectedSet=new Set([...protectedIds(),...(ctx?.protectedMetadataClipIds?.()||[])]);
-  const oldest=[...cards.values()].filter(card=>!protectedSet.has(card.clipId)).sort((a,b)=>a.issuedAtMs-b.issuedAtMs||a.clipId.localeCompare(b.clipId))[0];
-  if(!oldest||oldest.issuedAtMs>incoming.issuedAtMs)throw Error('Room clip limit reached');
+ function optionalVictim(held=protectedIds(),preferred=preferredIds()){
+  let fallback:string|undefined;
+  for(const [parent,e] of renditions){
+   if(held.has(parent)||held.has(e.child.clipId))continue;
+   if(!preferred.has(parent))return parent;
+   fallback??=parent;
+  }
+  return fallback;
+ }
+ function slotVictim(incoming:ClipCard):{kind:'rendition';parent:string}|{kind:'card';card:ClipCard}|undefined{
+  if(cards.size+renditions.size<CLIP_ROOM_CARD_LIMIT)return;
+  const held=protectedIds(),preferred=preferredIds();
+  const optional=optionalVictim(held,preferred);
+  if(optional&&!preferred.has(optional))return {kind:'rendition',parent:optional};
+  for(const id of ctx?.protectedMetadataClipIds?.()??[])held.add(id);
+  const oldest=[...cards.values()]
+   .filter(card=>!held.has(card.clipId)&&card.issuedAtMs<=incoming.issuedAtMs)
+   .sort((a,b)=>Number(preferred.has(a.clipId))-Number(preferred.has(b.clipId))
+    ||a.issuedAtMs-b.issuedAtMs||a.clipId.localeCompare(b.clipId))[0];
+  if(optional&&(!oldest||preferred.has(oldest.clipId)))return {kind:'rendition',parent:optional};
+  if(!oldest)throw Error('Room clip limit reached');
   if(disk.has(oldest.clipId)&&evictedDiskCards.size>=256&&!evictedDiskCards.has(oldest.clipId))throw Error('Older browser copies are still being removed');
-  return oldest;
+  return {kind:'card',card:oldest};
  }
  function evictCard(card:ClipCard,retain:ReadonlySet<string>=new Set()){
+  if(feed&&ctx?.privateKey&&displacedPosts.size<CLIP_ROOM_CARD_LIMIT)displacedPosts.set(card.clipId,card);
   clearAssetResume(card);removeRendition(card.clipId,retain);cards.delete(card.clipId);receivedAt.delete(card.clipId);removeMemory(card.clipId,retain);diskOnly.delete(card.clipId);withdraw([card.clipId]);
   for(const set of availability.values())set.delete(card.clipId);
   if(disk.has(card.clipId)){
@@ -185,7 +238,14 @@ const syncing=new Map<string,symbol>(), lastSync=new Map<string,{wall:number;mon
    void disk.discardById(card.clipId).then(()=>{if(ctx===c&&version===v&&!disk.has(card.clipId))evictedDiskCards.delete(card.clipId)}).catch(()=>{if(ctx===c&&version===v)c?.storageStatus?.('An older browser copy could not be removed; it is no longer shown in the room.')});
   }
  }
- function makeCardRoom(incoming:ClipCard,retain:ReadonlySet<string>=new Set()){try{const optional=cards.size+renditions.size>=CLIP_ROOM_CARD_LIMIT?optionalVictim():undefined;const victim=cardVictim(incoming);if(optional)removeRendition(optional,retain);else if(victim)evictCard(victim,retain);return true}catch{return false}}
+ function makeCardRoom(incoming:ClipCard,retain:ReadonlySet<string>=new Set()){
+  try{
+   const victim=slotVictim(incoming);
+   if(victim?.kind==='rendition')removeRendition(victim.parent,retain);
+   if(victim?.kind==='card')evictCard(victim.card,retain);
+   return true;
+  }catch{return false}
+ }
  function pin(id:string){
   const token=Symbol(), active=pins.get(id)||new Set<symbol>();active.add(token);pins.set(id,active);
   return ()=>{const current=pins.get(id);if(!current)return;current.delete(token);if(!current.size)pins.delete(id)};
@@ -248,9 +308,9 @@ const syncing=new Map<string,symbol>(), lastSync=new Map<string,{wall:number;mon
   if(current?.current()&&t!==undefined)retryParents(current,fence,t);
   if(current?.current()&&t!==undefined)for(const [peer,byType] of negotiationRetries){if(!current.peers().includes(peer)){negotiationRetries.delete(peer);continue}for(const [type,retry] of byType){if(retry.nextAt===null){retry.nextAt=t+3000;continue}if(t<retry.nextAt)continue;const raw=JSON.stringify({type});if(!canSend(peer,raw)){byType.delete(type);continue}retry.nextAt=t+3000;const attempts=negotiationAttempts.get(peer)??new Map<string,number>();attempts.set(type,t);negotiationAttempts.set(peer,attempts);if(type==='clip-rendition-hello')awaitingAck.add(peer);if(current.send(peer,raw)&&ctx===current&&version===fence&&current.current()&&negotiationRetries.get(peer)===byType&&byType.get(type)===retry){byType.delete(type);if(type==='clip-rendition-ack'&&renditionPeers.has(peer)){syncing.delete(peer);void announce(peer).catch(()=>{})}}}if(!byType.size)negotiationRetries.delete(peer)}if(current?.current())for(const peer of current.peers()){const previous=lastSync.get(peer);if(!previous||elapsed(previous,clock)>=45000){lastSync.set(peer,clock);void announce(peer).catch(()=>{})}}const before=[...availability.values()].reduce((n,claims)=>n+claims.size,0);purge();if(before!==[...availability.values()].reduce((n,claims)=>n+claims.size,0))notify();if(!lastRefresh||elapsed(lastRefresh,clock)>=CLIP_INVENTORY_REFRESH_MS){lastRefresh=clock;void refreshInventory().catch(()=>{})}}
  function removed(ids:string[]){const gone=ids.filter(id=>!hasLocal(id));for(const id of gone)diskOnly.delete(id);const children=gone.filter(id=>childParents.has(id)),parents=gone.filter(id=>!childParents.has(id));if(parents.length)withdraw(parents);if(children.length)chunks(children,part=>renditionBroadcast({type:'clip-rendition-withdraw',clipIds:part}));if(gone.length)notify()}
- function diskContext(c:Context,v:number){return {roomId:c.roomId,sourceKey:c.sourceKey,ownerKey:c.storageOwnerKey,acceptStored:async(card:ClipCard,family?:import('./clip-storage').DiskHeader['family'])=>
+ function diskContext(c:Context,v:number){return {roomId:c.roomId,sourceKey:c.sourceKey,ownerKey:c.storageOwnerKey,preferredClipIds:()=>[...preferredIds()],acceptStored:async(card:ClipCard,family?:import('./clip-storage').DiskHeader['family'])=>
    withinRoomDeadline(card,c) && (!c.acceptStored || await c.acceptStored(card,family)),engine:c.engine,current:()=>ctx===c&&version===v&&c.current(),status:(message:string)=>{if(ctx===c&&version===v)c.storageStatus?.(message)},released:(hashes:string[])=>{if(ctx===c&&version===v)dropReleased(c,hashes)},removed:(ids:string[])=>{if(ctx===c&&version===v)removed(ids)}}}
- function attach(c:Context){cancelIdleWaiter();const identity=JSON.stringify([c.roomId,c.sourceKey]);if(resumeRoom&&resumeRoom!==identity){feed?.close();feed=undefined;resume.clear();cards.clear();receivedAt.clear();renditions.clear();childParents.clear();stored.clear();availability.clear();pins.clear();diskOnly.clear();evictedDiskCards.clear();used=0;busy=false}resumeRoom=identity;ctx=c;version++;fragments.clear();fragmentClaims.clear();fragmentRates.clear();renditionPeers.clear();helloSent.clear();helloAnswered.clear();negotiationRetries.clear();negotiationAttempts.clear();awaitingAck.clear();syncing.clear();parentRetries.clear();lastSync.clear();lastRefresh=undefined;disk.rebind(diskContext(c,version));purge();notify()}
+ function attach(c:Context){cancelIdleWaiter();const identity=JSON.stringify([c.roomId,c.sourceKey]);if(resumeRoom&&resumeRoom!==identity){feed?.close();feed=undefined;displacedPosts.clear();resume.clear();cards.clear();receivedAt.clear();renditions.clear();childParents.clear();stored.clear();availability.clear();pins.clear();diskOnly.clear();evictedDiskCards.clear();used=0;busy=false}resumeRoom=identity;ctx=c;version++;fragments.clear();fragmentClaims.clear();fragmentRates.clear();renditionPeers.clear();helloSent.clear();helloAnswered.clear();negotiationRetries.clear();negotiationAttempts.clear();awaitingAck.clear();syncing.clear();parentRetries.clear();lastSync.clear();lastRefresh=undefined;disk.rebind(diskContext(c,version));purge();notify()}
  async function restore(){const c=ctx;if(!c)return;const v=version;purge();for(const item of stored.values()){for(const part of item.items){check(c,v);const actual=await c.engine.put({...part.descriptor,bytes:part.bytes});check(c,v);if(actual.infoHash!==part.descriptor.infoHash||actual.sha256!==part.descriptor.sha256)throw Error('Clip restoration failed')}if(!item.items.every(x=>c.engine.has(x.descriptor.infoHash)))throw Error('Clip no longer available')}notify()}
  async function publish(caption:string,objects:MediaInput[],durationMs:number,signal:AbortSignal,ownerCurrent:()=>boolean=()=>true){
   const c=ctx;if(!c?.privateKey||busy)throw Error('Clip capture unavailable');const v=version;const assertCurrent=()=>{check(c,v);if(signal.aborted||!ownerCurrent())throw new DOMException('Clip cancelled','AbortError')};busy=true;notify();const added:string[]=[];let committed=false;try{
@@ -263,13 +323,13 @@ const syncing=new Map<string,symbol>(), lastSync=new Map<string,{wall:number;mon
    const now=Date.now(),unsigned={type:'clip-card' as const,version:'semk2-clip/1' as const,roomId:c.roomId,sourceKey:c.sourceKey,clipId,caption:caption.trim(),issuedAtMs:now,expiresAtMs:c.maxExpiresAtMs ?? now + LEGACY_CLIP_LIFETIME_MS,durationMs,totalBytes:size,objectCount:parts.length,manifest:md};
    const card=await signClipCard(unsigned,c.privateKey);assertCurrent();validateClipCard(card,c.roomId,c.sourceKey);validateClipManifest(manifest,card);
    const all=[{descriptor:md,bytes:manifestBytes},...parts];if(!all.every(x=>c.engine.has(x.descriptor.infoHash)))throw Error('Clip could not be retained');
-   cardVictim(card);
+   slotVictim(card);
    let saved:string|false=false,authorized=false;
    try {
     if(disk.enabled)saved=await disk.save(card,all,signal,[...protectedIds()],undefined,now);
     assertCurrent();authorized=await disk.authorize('');assertCurrent();
     if(saved&&!authorized){await disk.discard(clipId,saved).catch(()=>{});saved=false;assertCurrent()}
-    cardVictim(card);const memoryVictims=saved?[]:planMemory(size+manifestBytes.length);
+    const memoryVictims=saved?[]:planMemory(size+manifestBytes.length);
     assertCurrent();
     const staged=new Set(added);if(!makeCardRoom(card,staged))throw Error('Room clip limit reached');for(const id of memoryVictims)removeMemory(id,staged);
     cards.set(clipId,card);if(saved)diskOnly.add(clipId);
@@ -603,9 +663,9 @@ const syncing=new Map<string,symbol>(), lastSync=new Map<string,{wall:number;mon
    for(const id of c.peers())void announce(id);notify();
   }finally{finishBusy(c,v)}
  }
- function closeStorage(){storageEpoch++;feed?.close();feed=undefined;const ids=[...cards.keys(),...childParents.keys()].filter(id=>disk.has(id));if(ctx)dropReleased(ctx,disk.hashes());disk.close();removed(ids)}
+ function closeStorage(){displacedPosts.clear();storageEpoch++;feed?.close();feed=undefined;const ids=[...cards.keys(),...childParents.keys()].filter(id=>disk.has(id));if(ctx)dropReleased(ctx,disk.hashes());disk.close();removed(ids)}
  async function deleteStorage(roomId:string,sourceKey:string){resume.clear();closeStorage();await Promise.all([deleteClipStorage(roomId,sourceKey,true),deleteSocialFeedDisk(roomId,sourceKey)])}
- async function clearStorage(){resume.clear();const c=ctx;storageEpoch++;feed?.close();feed=undefined;await disk.clear();if(c)await deleteSocialFeedDisk(c.roomId,c.sourceKey);notify()}
+ async function clearStorage(){displacedPosts.clear();resume.clear();const c=ctx;storageEpoch++;feed?.close();feed=undefined;await disk.clear();if(c)await deleteSocialFeedDisk(c.roomId,c.sourceKey);notify()}
  // Local counts only. Sampling the panel must never start disk I/O or peer work.
  function storageSummary(){
   const time=Date.now();
@@ -678,5 +738,5 @@ const syncing=new Map<string,symbol>(), lastSync=new Map<string,{wall:number;mon
  localRepresentation(parentId:string,transferId:string){purge();const parent=cards.get(parentId);if(!parent)return;const transfer=transferId===parentId?parent:renditions.get(parentId)?.child;return transfer?.clipId===transferId?transfer:undefined},
  representationCurrent(parentId:string,transfer:ClipCard){purge();const parent=cards.get(parentId);if(!parent)return false;if(JSON.stringify(parent)===JSON.stringify(transfer))return true;const envelope=renditions.get(parentId);if(!envelope||JSON.stringify(envelope.child)!==JSON.stringify(transfer))return false;try{validateClipRenditionCard(envelope,parent.roomId,parent.sourceKey,parent);return true}catch{return false}},
  firstReceivedAt(id:string){return receivedAt.get(id)},debugSnapshot,storageSummary,saveStoredCaption:disk.saveCaption,storedCaption:disk.storedCaption,viewingStore(){return feed},async durableSnapshot(id:string){const card=asset(id),store=feed;if(!card||!store)return {available:false,pending:pieceWrites,candidates:[]};const rows=await store.pieces(id,resumeIdentity(card));if(feed!==store)return {available:false,pending:pieceWrites,candidates:[]};return {available:true,pending:pieceWrites,candidates:rows.map(row=>({index:row.index,bytes:row.bytes.length,descriptor:row.descriptor,until:row.until}))}},attach,restore,persistPost,publish,publishRendition,receive,canSend,queueExpired,tick,download,readLocal,audioInput,enableStorage,deleteStorage,clearStorage,closeStorage,storageEnabled:()=>disk.enabled,postStorageEnabled:()=>!!feed,postStorageFailure:()=>postStorageFailure,authorizeObject:async(hash:string)=>{const partial=[...fragments].filter(([,f])=>[...f.indices.values()].some(d=>d.infoHash===hash));if(partial.length&&!partial.some(([id])=>partialAllowed(id,hash))&&!referenced(hash)&&!disk.hasHash(hash))return false;return partial.some(([id])=>partialAllowed(id,hash))||await disk.authorize(hash)||[...stored.values()].some(item=>item.items.some(part=>part.descriptor.infoHash===hash))},loadObject:(hash:string)=>disk.load(hash),get diskBytes(){return disk.bytes},ready(id:string){send(id,{type:'clip-hello'});if(!helloSent.has(id)){helloSent.add(id);sendNegotiation(id,'clip-rendition-hello')}else repeatNegotiation(id,'clip-rendition-hello')},forgetPeer(id:string){parentRetries.delete(id);fragmentClaims.delete(id);fragmentRates.delete(id);negotiationRetries.delete(id);negotiationAttempts.delete(id);awaitingAck.delete(id);lastSync.delete(id);syncing.delete(id);renditionPeers.delete(id);helloSent.delete(id);helloAnswered.delete(id);if(availability.delete(id))notify()},/** Current primary metadata only; callers still validate signed card content. */
- card(id:string){const card=cards.get(id);return card&&card.expiresAtMs>Date.now()?card:undefined},available(id:string){purge();if(!ctx||!asset(id))return 0;return ctx.peers().filter(peer=>availability.get(peer)?.has(id)).length},list(){purge();return [...cards.values()]},parentForAsset(id:string){purge();if(!asset(id))return;return childParents.get(id)??id},has(id:string){purge();return !!asset(id)&&hasLocal(id)},get used(){purge();return used},get reservedBytes(){purge();return resume.reserved},reservationFor(id:string){purge();const card=asset(id);return card?resume.find(resumeIdentity(card))?.reserved??0:0},get busy(){return roomBusy()},get suspendable(){return !roomBusy()&&!downloadOwner&&!pins.size&&!disk.pinnedIds().length&&!syncing.size},ownsObject(hash:string){return [...fragments.keys()].some(id=>partialAllowed(id,hash))||[...stored.values()].some(item=>item.items.some(part=>part.descriptor.infoHash===hash))||disk.hasHash(hash)},canServeHash(hash:string){purge();return [...fragments.keys()].some(id=>partialAllowed(id,hash))||[...stored.values()].some(item=>item.items.some(part=>part.descriptor.infoHash===hash))||disk.hasHash(hash)},clear(){cancelIdleWaiter();resume.clear();holderChanged?.();resumeRoom='';version++;ctx=undefined;storageEpoch++;feed?.close();feed=undefined;disk.close();receivedAt.clear();diskOnly.clear();evictedDiskCards.clear();cards.clear();renditions.clear();childParents.clear();renditionPeers.clear();helloSent.clear();helloAnswered.clear();negotiationRetries.clear();negotiationAttempts.clear();awaitingAck.clear();syncing.clear();parentRetries.clear();stored.clear();availability.clear();fragments.clear();fragmentClaims.clear();fragmentRates.clear();Object.assign(fragmentTransfer,{partialObjects:0,partialBytes:0,fallbackObjects:0,fallbackBytes:0});pins.clear();lastSync.clear();lastRefresh=undefined;used=0;busy=false},detach(){cancelIdleWaiter();const previous=ctx;if(previous)version++;ctx=undefined;holderChanged?.();if(previous){const v=version,scope=resumeRoom;disk.rebind({...diskContext(previous,v),current:()=>ctx===undefined&&version===v&&resumeRoom===scope})}availability.clear();fragments.clear();fragmentClaims.clear();fragmentRates.clear();renditionPeers.clear();helloSent.clear();helloAnswered.clear();negotiationRetries.clear();negotiationAttempts.clear();awaitingAck.clear();syncing.clear();parentRetries.clear();lastSync.clear();lastRefresh=undefined;busy=false}};
+ card(id:string){const card=cards.get(id);return card&&card.expiresAtMs>Date.now()?card:undefined},available(id:string){purge();if(!ctx||!asset(id))return 0;return ctx.peers().filter(peer=>availability.get(peer)?.has(id)).length},list(){purge();return [...cards.values()]},parentForAsset(id:string){purge();if(!asset(id))return;return childParents.get(id)??id},has(id:string){purge();return !!asset(id)&&hasLocal(id)},get used(){purge();return used},get reservedBytes(){purge();return resume.reserved},reservationFor(id:string){purge();const card=asset(id);return card?resume.find(resumeIdentity(card))?.reserved??0:0},get busy(){return roomBusy()},get suspendable(){return !roomBusy()&&!downloadOwner&&!pins.size&&!disk.pinnedIds().length&&!syncing.size},ownsObject(hash:string){return [...fragments.keys()].some(id=>partialAllowed(id,hash))||[...stored.values()].some(item=>item.items.some(part=>part.descriptor.infoHash===hash))||disk.hasHash(hash)},canServeHash(hash:string){purge();return [...fragments.keys()].some(id=>partialAllowed(id,hash))||[...stored.values()].some(item=>item.items.some(part=>part.descriptor.infoHash===hash))||disk.hasHash(hash)},clear(){cancelIdleWaiter();resume.clear();holderChanged?.();resumeRoom='';displacedPosts.clear();version++;ctx=undefined;storageEpoch++;feed?.close();feed=undefined;disk.close();receivedAt.clear();diskOnly.clear();evictedDiskCards.clear();cards.clear();renditions.clear();childParents.clear();renditionPeers.clear();helloSent.clear();helloAnswered.clear();negotiationRetries.clear();negotiationAttempts.clear();awaitingAck.clear();syncing.clear();parentRetries.clear();stored.clear();availability.clear();fragments.clear();fragmentClaims.clear();fragmentRates.clear();Object.assign(fragmentTransfer,{partialObjects:0,partialBytes:0,fallbackObjects:0,fallbackBytes:0});pins.clear();lastSync.clear();lastRefresh=undefined;used=0;busy=false},detach(){cancelIdleWaiter();const previous=ctx;if(previous)version++;ctx=undefined;holderChanged?.();if(previous){const v=version,scope=resumeRoom;disk.rebind({...diskContext(previous,v),current:()=>ctx===undefined&&version===v&&resumeRoom===scope})}availability.clear();fragments.clear();fragmentClaims.clear();fragmentRates.clear();renditionPeers.clear();helloSent.clear();helloAnswered.clear();negotiationRetries.clear();negotiationAttempts.clear();awaitingAck.clear();syncing.clear();parentRetries.clear();lastSync.clear();lastRefresh=undefined;busy=false}};
 }

@@ -11,10 +11,10 @@ function engine(source){const cache=new Map();return {cache,async put(input){con
 const item=(kind,sequence,bytes)=>({kind,track:'muxed',sequence,mediaStartMs:0,durationMs:sequence?2000:0,mime:'video/mp4; codecs="avc1.42E01E"',codecConfigId:'test',bytes});
 const items=n=>[item('init',0,Uint8Array.of(1,2)),item('media',1,new Uint8Array(n).fill(3))];
 async function fixture(maxExpiresAtMs){
- const identity=await createSourceIdentity(),host=createClipRoom(),hostEngine=engine(),sent=[];let peers=['old','new'],protectedIds=[];
- host.attach({roomId:'room',maxExpiresAtMs,sourceKey:identity.publicKey,privateKey:identity.privateKey,engine:hostEngine,current:()=>true,peers:()=>peers,send:(id,raw)=>{sent.push([id,JSON.parse(raw)]);return true},canForward:()=>true,protectedClipIds:()=>protectedIds,changed(){}});
+ const identity=await createSourceIdentity(),host=createClipRoom(),hostEngine=engine(),sent=[];let peers=['old','new'],protectedIds=[],preferredIds=[];
+ host.attach({roomId:'room',maxExpiresAtMs,sourceKey:identity.publicKey,privateKey:identity.privateKey,engine:hostEngine,current:()=>true,peers:()=>peers,send:(id,raw)=>{sent.push([id,JSON.parse(raw)]);return true},canForward:()=>true,protectedClipIds:()=>protectedIds,preferredClipIds:()=>preferredIds,changed(){}});
  const parent=await host.publish('Moment',items(10000),2000,new AbortController().signal);
- return {identity,host,hostEngine,parent,sent,setPeers(value){peers=value},protect(value){protectedIds=value}};
+ return {identity,host,hostEngine,parent,sent,setPeers(value){peers=value},protect(value){protectedIds=value},prefer(value){preferredIds=value}};
 }
 const hello=(room,id)=>{room.ready(id);room.receive(id,JSON.stringify({type:'clip-rendition-hello'}));room.receive(id,JSON.stringify({type:'clip-rendition-ack'}))};
 
@@ -90,6 +90,18 @@ test('optional child is evicted before a visible parent and expires with its par
   assert.equal(f.host.list().length,64);assert.equal(f.host.has(envelope.child.clipId),false);assert(f.host.list().some(x=>x.clipId===f.parent.clipId));
  }finally{f.host.clear()}
  const g=await fixture(),clock=Date.now;try{const envelope=await g.host.publishRendition(g.parent,items(200),2000,new AbortController().signal);Date.now=()=>g.parent.expiresAtMs;assert.equal(g.host.has(envelope.child.clipId),false);assert.equal(g.host.list().length,0)}finally{Date.now=clock;g.host.clear()}
+});
+
+test('at the metadata cap a routine family is evicted before a preferred parent’s small rendition',async()=>{
+ const f=await fixture();try{
+  const child=await f.host.publishRendition(f.parent,items(200),2000,new AbortController().signal);f.prefer([f.parent.clipId]);
+  const routine=[];for(let i=0;i<62;i++)routine.push(await f.host.publish('Routine '+i,items(50+i),2000,new AbortController().signal));
+  assert.equal(f.host.list().length,63);assert.equal(f.host.debugSnapshot().totalAssets,64);assert(f.host.has(child.child.clipId));
+  const incoming=await f.host.publish('New moment',items(150),2000,new AbortController().signal);
+  const ids=f.host.list().map(card=>card.clipId);
+  assert.equal(ids.length,63);assert(ids.includes(f.parent.clipId));assert(ids.includes(incoming.clipId));assert(!ids.includes(routine[0].clipId));
+  assert(f.host.has(child.child.clipId));assert.equal(f.host.debugSnapshot().totalAssets,64);
+ }finally{f.host.clear()}
 });
 
 test('cancelled generation cannot commit late rendition objects',async()=>{
