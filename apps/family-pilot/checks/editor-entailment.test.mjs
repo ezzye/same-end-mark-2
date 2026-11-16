@@ -1,0 +1,116 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createDeepseekCommentary} from '../deepseek-commentary.mjs';
+import {validateEditorResult} from '../editor-contract.mjs';
+const envelope=(content,usage={})=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(content)}}],usage}));
+const sample=text=>[{id:'private-id',revision:0,startMs:0,endMs:1000,text}];
+const post=(source,text,headline='An update')=>({kind:'update',headline,text,significance:2,evidence:[{ref:'1',quote:source}],notes:[{op:'open',ref:'1',text:'A model note'}],explain:'',revises:''});
+const context={brief:'private brief',story:[],profile:'football',notebook:{programme:'private notebook',people:[],threads:[],settled:[]}};
+const invoke=(fetchImpl,source,text,options={})=>createDeepseekCommentary({apiKey:'test',fetchImpl,timeoutMs:options.timeoutMs??1000})({transcripts:sample(source),freshRefs:[1],purpose:'editor',context,...(options.signal?{signal:options.signal}:{})});
+function provider(first,verdict,requests){return async(_url,init)=>{const body=JSON.parse(init.body);requests.push({body,signal:init.signal,headers:init.headers});return requests.length===1?envelope(first,{prompt_tokens:10,completion_tokens:3}):verdict instanceof Error?Promise.reject(verdict):envelope(verdict,{prompt_tokens:5,completion_tokens:2})}}
+
+test('unsupported actor and premature warming fall back to cited source; supported paraphrase is retained',async()=>{
+ for(const [source,text] of [['A short corner is taken against Westport.','Westport take a short corner.'],['Ellis is called up to warm up.','Ellis is already warming up.']]){
+  const requests=[];const result=await invoke(provider(post(source,text),{supported:false},requests),source,text);assert.equal(requests.length,source.includes('Westport')?1:2);assert.equal(result.text,source);assert.equal(result.kind,'quote');assert.equal(result.headline,'From the commentary');assert.deepEqual(result.notes,[]);assert.deepEqual(result.usage,source.includes('Westport')?{promptTokens:10,completionTokens:3}:{promptTokens:15,completionTokens:5});
+ }
+ const source='The ball runs out of play.';const text='The ball goes out.';const requests=[];const result=await invoke(provider(post(source,text),{supported:true},requests),source,text);assert.equal(result.text,text);assert.equal(requests.length,2);
+ const checked=requests[1].body;assert.deepEqual(JSON.parse(checked.messages[1].content),{headline:'From the commentary',text,sources:[{quote:source,passage:source}]});assert(!JSON.stringify(checked).includes('private-id'));assert(!JSON.stringify(checked).includes('private brief'));assert(!JSON.stringify(checked).includes('private notebook'));assert.equal(checked.max_tokens,32);assert.equal(requests[1].headers.authorization,'Bearer test');
+});
+
+test('malformed, unavailable or negative verifier never passes the paraphrase',async()=>{
+ const source='The ball runs out of play.',text='The ball goes out.';
+ for(const verdict of [{supported:'true'},{supported:true,extra:1},{},new Error('offline')]){const requests=[];const result=await invoke(provider(post(source,text),verdict,requests),source,text);assert.equal(result.text,source);assert.equal(result.headline,'From the commentary');}
+ const long='The ball runs out of play. '+'Extra words. '.repeat(12);const req=[];await assert.rejects(invoke(provider({...post(long,'The ball goes out.'),evidence:[{ref:'1',quote:'The ball runs out of play.'}]},{supported:false},req),long,'The ball goes out.'),{code:'COMMENTARY_POLICY'});
+});
+
+test('no check for exact quote, explicit correction or empty output',async()=>{
+ const source='The goalkeeper makes the save.';const quoted={...post(source,source),kind:'quote',headline:'Invented headline'};let count=0;const fetch=async()=>{count++;return envelope(quoted)};const result=await invoke(fetch,source,source);assert.equal(count,1);assert.equal(result.headline,'From the commentary');
+ const correction='Correction: it was a corner, not a goal.';count=0;await invoke(async()=>{count++;return envelope({...post(correction,correction),kind:'correction'})},correction,correction);assert.equal(count,1);
+ count=0;await invoke(async()=>{count++;return envelope({kind:'update',headline:'',text:'',significance:1,evidence:[],notes:[],explain:'',revises:''})},source,'');assert.equal(count,1);
+});
+
+test('checker shares cancellation and the original timeout',async()=>{
+ const source='The ball runs out of play.',text='The ball goes out.';let calls=0,checkSignal;const hanging=async(_u,init)=>{calls++;if(calls===1)return envelope(post(source,text));checkSignal=init.signal;return new Promise((_,reject)=>init.signal.addEventListener('abort',()=>reject(Error('aborted')),{once:true}));};
+ await assert.rejects(invoke(hanging,source,text,{timeoutMs:30}),{code:'COMMENTARY_TIMEOUT'});assert.equal(calls,2);assert.equal(checkSignal.aborted,true);
+ calls=0;const controller=new AbortController();const promise=invoke(hanging,source,text,{signal:controller.signal});while(calls<2) await new Promise(resolve=>setTimeout(resolve,0));controller.abort();await assert.rejects(promise,{code:'COMMENTARY_ABORTED'});assert.equal(checkSignal.aborted,true);
+});
+
+test('invalid checker envelopes and other purposes cannot bypass or trigger the check',async()=>{
+ const source='The ball runs out of play.',text='The ball goes out.';
+ for(const bad of [new Response('not json'),new Response('',{status:503}),new Response(JSON.stringify({choices:[{finish_reason:'length',message:{role:'assistant',content:'{"supported":true}'}}]}))]){
+  let count=0;const result=await invoke(async()=>++count===1?envelope(post(source,text)):bad,source,text);assert.equal(count,2);assert.equal(result.text,source);
+ }
+ let count=0;const generate=createDeepseekCommentary({apiKey:'test',fetchImpl:async()=>{count++;return envelope({text:'The ball goes out.',evidence:[{ref:'1',quote:source}]})}});
+ await generate({transcripts:sample(source),purpose:'commentary'});assert.equal(count,1);
+});
+
+test('an unsupported correction label cannot evade the verifier',async()=>{
+ const source='Ellis is called up to warm up.',text='Ellis is already warming up.';const requests=[];const fake={...post(source,text),kind:'correction'};const result=await invoke(provider(fake,{supported:false},requests),source,text);assert.equal(requests.length,2);assert.equal(result.text,source);assert.equal(result.kind,'quote');
+});
+
+test('checker receives matched quotations with full signed passages in signed time order',async()=>{
+ const first={id:'a',revision:0,startMs:0,endMs:900,text:'A corner is awarded. It is not taken yet.'};
+ const second={id:'b',revision:0,startMs:1000,endMs:1900,text:'Ellis is called up to warm up.'};
+ const draft={kind:'update',headline:'Ellis prepares',text:'Ellis is already warming up.',significance:2,evidence:[{ref:'2',quote:'Ellis is called up to warm up.'},{ref:'1',quote:'A corner is awarded.'}],notes:[],explain:'',revises:''};
+ const requests=[];const generate=createDeepseekCommentary({apiKey:'test',fetchImpl:provider(draft,{supported:false},requests)});
+ await generate({transcripts:[second,first],freshRefs:[1,2],purpose:'editor',context});
+ assert.deepEqual(JSON.parse(requests[1].body.messages[1].content).sources,[{quote:'A corner is awarded.',passage:first.text},{quote:second.text,passage:second.text}]);
+});
+test('a partial quotation is checked with its missing context',async()=>{
+ const source='The referee says no. Was the ball over the line?';
+ const draft={...post(source,'Was the ball over the line?'),kind:'quote',evidence:[{ref:'1',quote:'Was the ball over the line?'}]};
+ const requests=[];const result=await invoke(provider(draft,{supported:false},requests),source,draft.text);
+ assert.equal(requests.length,2);assert.deepEqual(JSON.parse(requests[1].body.messages[1].content).sources,[{quote:'Was the ball over the line?',passage:source}]);assert.equal(result.text,source);
+});
+
+test('default combined production timeout is eight seconds',async()=>{
+ const original=globalThis.setTimeout,delays=[];globalThis.setTimeout=(callback,ms,...args)=>{delays.push(ms);return original(callback,ms,...args)};
+ try{const source='The ball runs out of play.',text='The ball goes out.',requests=[];const generate=createDeepseekCommentary({apiKey:'test',fetchImpl:provider(post(source,text),{supported:true},requests)});await generate({transcripts:sample(source),freshRefs:[1],purpose:'editor',context});assert.deepEqual(delays,[8000]);assert.equal(requests.length,2);}finally{globalThis.setTimeout=original;}
+});
+
+test('source-first keeps separate save and corner chronological and refuses invented score',async()=>{
+ const sources=[{id:'a',revision:0,startMs:0,endMs:1000,text:'That is a fine save by the Fenwick goalkeeper. Her fingertips turn the ball over the bar.'},{id:'b',revision:0,startMs:1100,endMs:2000,text:'Mereford have made a bright start. The away team now have a corner.'}];
+ const draft={kind:'update',headline:'Mereford start brightly',text:'Mereford make a bright start, and a corner follows — but the Fenwick goalkeeper is equal to it. A fine save to keep things level early.',significance:2,evidence:sources.map((s,i)=>({ref:String(i+1),quote:s.text})),notes:[],explain:'',revises:''};
+ const requests=[];const generate=createDeepseekCommentary({apiKey:'test',fetchImpl:provider(draft,{supported:true},requests)});
+ const result=await generate({transcripts:sources,freshRefs:[1,2],purpose:'editor',context});assert.equal(requests.length,1);assert.equal(result.text,sources[0].text);assert.equal(result.headline,'A fine save');assert.equal(result.evidence[0].id,'a');
+ const single=[sources[0]];const fake={...draft,headline:'A save',text:'A fine save keeps the score level.',evidence:[{ref:'1',quote:single[0].text}]};const r=[];const one=createDeepseekCommentary({apiKey:'test',fetchImpl:provider(fake,{supported:true},r)});assert.equal((await one({transcripts:single,freshRefs:[1],purpose:'editor',context})).text,single[0].text);
+});
+test('source-first does not transfer passive corner or invent a warm-up instruction',async()=>{
+ const examples=[['The corner is taken short. Westport keep the ball near the flag.','Westport take the corner short.'],['The bench calls to Ellis, who is warming up. Both teams are still playing.','Ellis is called to warm up by the bench while both teams play on.']];
+ for(const [source,text] of examples){const requests=[];const result=await invoke(provider(post(source,text),{supported:true},requests),source,text);assert.equal(requests.length,1);assert.equal(result.text,source);assert.equal(result.kind,'quote');}
+ const source='Ellis warms up by the bench.';const text='Ellis is warming up by the bench.';const requests=[];assert.equal((await invoke(provider(post(source,text),{supported:true},requests),source,text)).text,text);assert.equal(requests.length,2);
+});
+
+test('related fresh cited sources preserve both the development and aftermath as an update',async()=>{
+ const cases=[
+  [['It is not a goal. The ball rolls past the far post and over the line for a goal kick.','The goalkeeper waves the defenders up the pitch before taking the restart.'],'The goalkeeper waves the defenders up the pitch.'],
+  [['It looked as if the ball had crossed the line, but the referee waves play on.','The goalkeeper gathers and takes a breath. No one celebrates.'],'The goalkeeper gathers and takes a breath.'],
+  [['The bench calls to Ellis, who is warming up. Both teams are still playing.','Ellis sits down again. The manager carries on talking to the coaching staff.'],'Ellis sits down again.'],
+ ];
+ for(const [lines,text] of cases){
+  const sources=lines.map((text,i)=>({id:'s'+i,revision:0,startMs:i*2000,endMs:i*2000+1000,text}));
+  const draft={kind:'update',headline:'An update',text,significance:2,evidence:sources.map((s,i)=>({ref:String(i+1),quote:s.text})),notes:[],explain:'',revises:''};
+  const requests=[];const generate=createDeepseekCommentary({apiKey:'test',fetchImpl:provider(draft,{supported:true},requests)});
+  const result=await generate({transcripts:sources,freshRefs:[1,2],purpose:'editor',context});
+  assert.equal(result.kind,'update');assert.equal(result.text,lines.join(' '));assert.deepEqual(result.evidence.map(e=>e.quote),lines);assert.equal(requests.length,1);const {usage,...wire}=result;assert.equal(validateEditorResult(wire,sources,[1,2]).kind,'update');
+ }
+});
+test('unsafe, stale, unlinked or distant passages never join',async()=>{
+ const source='It is not a goal. The ball rolls past the post.';const after='The goalkeeper waves the defenders up the pitch.';
+ const base=[{id:'a',revision:0,startMs:0,endMs:1000,text:source},{id:'b',revision:0,startMs:2000,endMs:3000,text:after}];
+ const draft={kind:'update',headline:'An update',text:'The goalkeeper waves the defenders up the pitch.',significance:2,evidence:base.map((s,i)=>({ref:String(i+1),quote:s.text})),notes:[],explain:'',revises:''};
+ for(const variant of [base.map((s,i)=>i?{...s,startMs:30000,endMs:31000}:s),base.map((s,i)=>i?{...s,text:'The unrelated musicians tune their instruments.'}:s)]){
+  const p={...draft,evidence:variant.map((s,i)=>({ref:String(i+1),quote:s.text}))};const req=[];const gen=createDeepseekCommentary({apiKey:'test',fetchImpl:provider(p,{supported:false},req)});const result=await gen({transcripts:variant,freshRefs:[1,2],purpose:'editor',context});assert.notEqual(result.text,variant.map(s=>s.text).join(' '));
+ }
+});
+
+test('headlines cannot infer a restart or arrive at a location from a trajectory',async()=>{
+ for(const [source,headline] of [['The referee asks the wall to move back. The players take three steps back.','Wall pushed back for the free-kick'],['Mara collects the loose ball and runs towards the corner flag.','Mara at the corner']]){
+  const text=source,requests=[];const draft=post(source,text,headline);const result=await invoke(provider(draft,{supported:true},requests),source,text);assert.equal(result.headline,'From the commentary');assert.equal(result.text,text);
+ }
+});
+test('an uncited missing development is declined instead of publishing a half-truth',async()=>{
+ const sources=[{id:'a',revision:0,startMs:0,endMs:1000,text:'It is not a goal. The ball rolls past the post.'},{id:'b',revision:0,startMs:2000,endMs:3000,text:'The goalkeeper waves the defenders up the pitch.'}];
+ const draft={kind:'update',headline:'An update',text:sources[1].text,significance:1,evidence:[{ref:'2',quote:sources[1].text}],notes:[],explain:'',revises:''};
+ const req=[];const gen=createDeepseekCommentary({apiKey:'test',fetchImpl:provider(draft,{supported:true},req)});await assert.rejects(gen({transcripts:sources,freshRefs:[1,2],purpose:'editor',context}),{code:'COMMENTARY_POLICY'});assert.equal(req.length,1);
+});

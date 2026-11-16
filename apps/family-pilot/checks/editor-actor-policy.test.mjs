@@ -22,16 +22,16 @@ test('named actions require an explicit local relationship in cited text',()=>{
 const response=output=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(output)}}]}));
 const model={kind:'update',headline:'Green United pass',text:'Green United work a pass into the box and the goalkeeper makes the save.',significance:2,evidence:[{ref:'1',quote:'Green United are attacking'},{ref:'2',quote:'goalkeeper makes the save.'}],notes:[{op:'open',text:'An attack',ref:'1'}],revises:'p1',explain:''};
 const segments=[{id:'a',revision:0,startMs:0,endMs:1000,text:'Green United are attacking, a pass into the box, the'},{id:'b',revision:0,startMs:1000,endMs:2000,text:'goalkeeper makes the save.'}];
-const run=(output,transcripts=segments,freshRefs=[2])=>createDeepseekCommentary({apiKey:'test',fetchImpl:async()=>response(output)})({purpose:'editor',transcripts,freshRefs,context:{brief:'',story:[{id:'p1',kind:'update',headline:'Earlier',text:'An earlier post.'}]}});
+const run=(output,transcripts=segments,freshRefs=[2])=>createDeepseekCommentary({apiKey:'test',entailmentCheck:async()=>({supported:true}),fetchImpl:async()=>response(output)})({purpose:'editor',transcripts,freshRefs,context:{brief:'',story:[{id:'p1',kind:'update',headline:'Earlier',text:'An earlier post.'}]}});
 test('unsupported actor uses exact fresh cited words and removes model extras',async()=>{
- const r=await run(model);assert.deepEqual(r,{kind:'update',headline:'From the commentary',significance:1,text:'The goalkeeper makes the save.',evidence:[{id:'a',revision:0,quote:segments[0].text},{id:'b',revision:0,quote:segments[1].text}],model:'deepseek-flash',usage:{},notes:[]});
+ await assert.rejects(run(model),{code:'COMMENTARY_POLICY'},'a mixed event without a complete cited source is declined');
  const headlineOnly={...model,text:'The goalkeeper makes the save.'};assert.equal((await run(headlineOnly)).text,'The goalkeeper makes the save.');
  for(const text of ['Green United send the ball into the area.','A pass from Green United reaches the box.',"United’s ball into the box is saved.",'They feed it through.']) assert.equal((await run({...model,headline:'A delivery',text})).text,'The goalkeeper makes the save.');
  const split=[{...segments[0],text:'Green United attack, a pass'}, {...segments[1],text:'into the box. The goalkeeper makes the save.'}];
  const splitPost={...model,headline:'A delivery',text:'They feed it through.',evidence:[{ref:'1',quote:split[0].text},{ref:'2',quote:split[1].text}]};
  await assert.rejects(run(splitPost,split),{code:'COMMENTARY_POLICY'});
  const explicit=[{...segments[0],text:'Green United work a pass into the box.'},segments[1]];
- const p={...model,evidence:[{ref:'1',quote:explicit[0].text},{ref:'2',quote:explicit[1].text}]};assert.equal((await run(p,explicit)).text,p.text);
+ const p={...model,evidence:[{ref:'1',quote:explicit[0].text},{ref:'2',quote:explicit[1].text}]};await assert.rejects(run(p,explicit),{code:'COMMENTARY_POLICY'},'decline when only fresh cited source is a fragment');
 });
 test('fallback does not take stale or partial evidence',async()=>{
  const long={...segments[1],text:'goalkeeper makes the save. '+ 'More source words. '.repeat(8)};
@@ -58,15 +58,64 @@ test('a complete fresh save is quoted with its original article',async()=>{
 });
 test('the actual fresh two-excerpt input falls back to the complete save regardless of model citation',async()=>{
  const src=[segments[0],{...segments[1],text:'The goalkeeper makes a save.'}];
- for(const evidence of [[{ref:'1',quote:src[0].text},{ref:'2',quote:src[1].text}],[{ref:'1',quote:src[0].text}]]) {
-  const r=await run({...model,evidence},src,[1,2]);
-  assert.equal(r.kind,'quote');assert.equal(r.headline,'From the commentary');assert.equal(r.text,src[1].text);
-  assert.deepEqual(r.evidence,[{id:'b',revision:0,quote:src[1].text}]);assert.deepEqual(r.notes,[]);assert.equal(r.revises,undefined);
- }
+ const evidence=[{ref:'1',quote:src[0].text},{ref:'2',quote:src[1].text}];
+ const r=await run({...model,evidence},src,[1,2]);
+ assert.equal(r.kind,'quote');assert.equal(r.headline,'A save');assert.equal(r.text,src[1].text);
+ assert.deepEqual(r.evidence,[{id:'b',revision:0,quote:src[1].text}]);assert.deepEqual(r.notes,[]);assert.equal(r.revises,undefined);
+ await assert.rejects(run({...model,evidence:[evidence[0]]},src,[1,2]),{code:'COMMENTARY_POLICY'},'an uncited save is not substituted for an unsupported action');
 });
 test('genuine fresh correction takes precedence over delivery fallback',async()=>{
  const src=[segments[0],{...segments[1],text:'Correction: it was a corner, not a goal.'}];
  const p={...model,kind:'correction',headline:'Decision changed',text:'The decision is corrected.',evidence:[{ref:'2',quote:src[1].text}]};
  const r=await run(p,src,[1,2]);assert.equal(r.kind,'correction');assert.equal(r.headline,'Correction');assert.equal(r.text,src[1].text);
  assert.deepEqual(r.evidence,[{id:'b',revision:0,quote:src[1].text}]);
+});
+
+test('invented byline and wrong-side save fall back to complete fresh source, without stripping ordinary negation',async()=>{
+ const src=[{id:'a',revision:0,startMs:0,endMs:1000,text:'The shot is saved by the Spanish goalkeeper. England have made a great start.'}];
+ const base={...model,headline:'A chance',evidence:[{ref:'1',quote:src[0].text}]};
+ for(const text of ["England's fine save follows a great start.",'The ball is pulled back from the byline before the save.']) {
+  const result=await run({...base,text},src,[1]);assert.equal(result.text,src[0].text);assert.equal(result.kind,'quote');assert.equal(result.headline,'From the commentary');assert.deepEqual(result.notes,[]);
+ }
+ const supported=[{...src[0],text:'The ball is pulled back from the byline before the goalkeeper saves.'}];
+ const post={...base,text:'The ball is pulled back from the byline before the goalkeeper saves.',evidence:[{ref:'1',quote:supported[0].text}]};
+ assert.equal((await run(post,supported,[1])).text,post.text);
+ const neg=[{...src[0],text:'The ball does not reach the goalkeeper.'}];
+ const negPost={...base,text:'The ball does not reach the goalkeeper.',evidence:[{ref:'1',quote:neg[0].text}]};
+ assert.equal((await run(negPost,neg,[1])).text,negPost.text);
+});
+
+test('field position and direction require cited support but normal paraphrases remain',async()=>{
+ const src=[{id:'a',revision:0,startMs:0,endMs:1000,text:'The ball runs out of play. Fenwick take the throw-in at the touchline.'}];
+ const base={...model,headline:'Throw-in for Fenwick',text:'Fenwick take the throw-in.',evidence:[{ref:'1',quote:src[0].text}]};
+ for(const patch of [{text:'Fenwick take a throw-in deep.'},{text:'A cross is deflected behind.'}]){
+  const result=await run({...base,...patch},src,[1]);assert.equal(result.kind,'quote');assert.equal(result.text,src[0].text);assert.equal(result.headline,'From the commentary');
+ }
+ const safe={...base,headline:'Throw down the line',text:'The ball goes out and Fenwick take the throw-in.'};
+ const corrected=await run(safe,src,[1]);assert.equal(corrected.headline,'From the commentary');assert.equal(corrected.text,safe.text);
+ assert.equal((await run({...base,text:'The ball goes out and Fenwick take the throw-in.'},src,[1])).text,'The ball goes out and Fenwick take the throw-in.');
+ const supported=[{...src[0],text:'The cross is deflected behind. Fenwick take the throw-in deep.'}];
+ const proper={...base,text:'The cross goes behind. Fenwick take a throw-in deep.',evidence:[{ref:'1',quote:supported[0].text}]};
+ assert.equal((await run(proper,supported,[1])).text,supported[0].text,'separate source events stay in source order');
+ const negative=[{...src[0],text:'The ball did not go behind. Fenwick take a throw-in.'}];
+ await assert.rejects(run({...base,text:'The ball goes behind.',evidence:[{ref:'1',quote:negative[0].text}]},[{...negative[0],text:'The ball did not go behind. Fenwick take a throw-in. '+ 'Extra words. '.repeat(9)}],[1]),{code:'COMMENTARY_POLICY'});
+ const fragment=[{...src[0],text:'But the ball runs out of play.'}];
+ await assert.rejects(run({...base,text:'The cross is deflected behind.',evidence:[{ref:'1',quote:fragment[0].text}]},fragment,[1]),{code:'COMMENTARY_POLICY'});
+});
+test('a team keeper qualifier needs support even when only the headline asserts it',async()=>{
+ const src=[{id:'a',revision:0,startMs:0,endMs:1000,text:'The Spanish goalkeeper makes the save. England make a great start.'}];
+ const base={...model,headline:"England's keeper",text:'A save is made.',evidence:[{ref:'1',quote:src[0].text}]};
+ const result=await run(base,src,[1]);assert.equal(result.text,base.text);assert.equal(result.headline,'From the commentary');
+ const supported=[{...src[0],text:"England's goalkeeper makes the save."}];
+ const post={...base,evidence:[{ref:'1',quote:supported[0].text}]};
+ assert.equal((await run(post,supported,[1])).headline,'From the commentary','headline paraphrases use the neutral label');
+});
+
+test('a ball is not upgraded into a shot and a cited save wins the fallback',async()=>{
+ const src=[{id:'a',revision:0,startMs:0,endMs:1000,text:'It is not a goal. The ball rolls past the far post and over the line for a goal kick.'},{id:'b',revision:0,startMs:1000,endMs:2000,text:'The goalkeeper waves the defenders up the pitch.'}];
+ const post={...model,headline:'Shot past the post',text:'The shot rolls past the far post for a goal kick.',evidence:[{ref:'1',quote:src[0].text}]};
+ const r=await run(post,src,[1,2]);assert.notEqual(r.text,post.text);assert.equal(r.kind,'quote');
+ const saves=[{...src[0],text:'That is a fine save by the Fenwick goalkeeper.'},{...src[1],text:'The away team now have a corner.'}];
+ const savePost={...model,headline:'A fine save',text:'The shot is saved.',evidence:[{ref:'1',quote:saves[0].text},{ref:'2',quote:saves[1].text}]};
+ const result=await run(savePost,saves,[1,2]);assert.equal(result.text,saves[0].text);assert.equal(result.evidence[0].id,'a');
 });

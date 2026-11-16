@@ -17,7 +17,7 @@ const {makeCommentaryHandler}=await import('data:text/javascript;base64,'+Buffer
 
 const segments=[{id:'a',revision:0,text:'Rossi goes down in the area.',startMs:0,endMs:900},{id:'b',revision:0,text:'The referee points to the spot. It is a penalty.',startMs:1000,endMs:2000}];
 const reply=content=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(content)}}]}),{status:200});
-const adapter=fetchImpl=>createDeepseekCommentary({apiKey:'secret-key',fetchImpl,timeoutMs:1000});
+const adapter=fetchImpl=>createDeepseekCommentary({apiKey:'secret-key',fetchImpl,timeoutMs:1000,entailmentCheck:async()=>({supported:true})});
 const post={kind:'key-moment',headline:'Penalty given',text:'The referee points to the spot. Rossi went down in the area and it is a penalty. Was that the right call?',significance:3,evidence:[{ref:'2',quote:'The referee points to the spot.'},{ref:'1',quote:'Rossi goes down in the area.'}]};
 const story=[{kind:'update',headline:'Rossi drives forward',text:'Rossi carries the ball towards the area.'}];
 const penalty=EDITOR_GLOSSARIES.football.penalty;
@@ -52,7 +52,7 @@ test('adapter sends context beside numbered excerpts and restores evidence ident
  const body=JSON.parse(options.body);assert.equal(body.messages[0].content,EDITOR_PROMPT);assert.equal(body.max_tokens,768);
  assert.deepEqual(JSON.parse(body.messages[1].content),{brief:'Cup tie, archive',story,glossary:Object.keys(EDITOR_GLOSSARIES.football),excerpts:[{ref:'1',text:segments[0].text,fresh:false},{ref:'2',text:segments[1].text,fresh:true}]});
  assert.ok(!options.body.includes('startMs')&&!options.body.includes('secret-key'));
- assert.deepEqual(result,{kind:'key-moment',headline:'Penalty given',significance:3,text:post.text,evidence:[{id:'b',revision:0,quote:segments[1].text},{id:'a',revision:0,quote:segments[0].text}],model:'deepseek-flash',usage:{},notes:[]});
+ assert.deepEqual(result,{kind:'key-moment',headline:'From the commentary',significance:3,text:post.text,evidence:[{id:'b',revision:0,quote:segments[1].text},{id:'a',revision:0,quote:segments[0].text}],model:'deepseek-flash',usage:{},notes:[]});
  const notebook={programme:'A cup tie',people:[],threads:[],settled:[]};let sent;
  await adapter(async(_u,o)=>{sent=JSON.parse(o.body);return reply(post)})({transcripts:segments,purpose:'editor',context:{brief:'',story:[],profile:'general',notebook,revise:['Fix it.'],explained:['penalty']}});
  const user=JSON.parse(sent.messages[1].content);assert.equal(sent.messages[0].content,editorPrompt('general'));assert.deepEqual(user.notebook,notebook);assert.deepEqual(user.revise,['Fix it.']);assert.deepEqual(user.glossary,[]);
@@ -65,7 +65,7 @@ test('adapter normalises significance, accepts the empty result and applies the 
  assert.equal((await run({...post,kind:'update',significance:3})).significance,2);
  assert.equal((await run({...post,kind:'recap',headline:'So far',significance:3})).significance,2);
  assert.equal((await run({...post,kind:'correction',headline:'Decision changed',significance:1})).significance,2);
- assert.equal((await run({...post,headline:'  Penalty given '})).headline,'Penalty given');
+ assert.equal((await run({...post,headline:'  Penalty given '})).headline,'From the commentary');
  const longText='The referee has a long look at the monitor at the side of the pitch before he finally turns round and points to the spot for a penalty to the home side.';await assert.rejects(adapter(async()=>reply({kind:'update',headline:'A long look',text:'The referee points to the spot.',significance:1,evidence:[{ref:'1',quote:longText}]}))({transcripts:[{id:'z',revision:0,text:longText}],purpose:'editor'}),{code:'COMMENTARY_RESPONSE'},'an over-long quote is not silently cut and stripped of support');
  assert.deepEqual(await run({kind:'atmosphere',headline:'',text:'',significance:2,evidence:[],notes:[],explain:'',revises:''}),{kind:'update',headline:'',significance:1,text:'',evidence:[],model:'deepseek-flash',usage:{},notes:[]});
  await assert.rejects(run({...post,headline:'Two-one to the visitors'}),{code:'COMMENTARY_POLICY'});
@@ -231,12 +231,12 @@ test('key moments so far lists standing key moments and corrections from signed 
 });
 
 // The host controller as the live desk, with the gateway replaced by a scripted responder.
-async function desk(responder,profile='football'){
+async function desk(responder,profile='football',extra={}){
  const f=await room(),bodies=[],statuses=[],original=globalThis.fetch;
  globalThis.fetch=async(_url,init)=>{const body=JSON.parse(init.body);bodies.push(body);return new Response(JSON.stringify({requestId:body.requestId,result:responder(body,bodies.length)}),{status:200})};
  const c=createCommentaryController();
  c.attach({roomId:'room',sourceKey:f.source.publicKey,token:'t',config:{available:true,url:'https://owned.example/',editorialBatchMs:0,maxRequests:20},current:()=>true,active:()=>true,transcripts:()=>f.transcripts.list(),publish:(result,snapshot,current)=>f.host.publish(result,snapshot,current),status:s=>statuses.push(s),
-  editor:{story:()=>editorStory(f.host.list(),f.host.proofState),brief:()=>'Cup tie, archive',profile:()=>profile,revise:(id,post,snapshot,current)=>f.host.revise(id,post,snapshot,current)}});
+  editor:{story:()=>editorStory(f.host.list(),f.host.proofState),brief:()=>'Cup tie, archive',profile:()=>profile,revise:(id,post,snapshot,current)=>f.host.revise(id,post,snapshot,current),...extra}});
  c.enable(true);
  const until=async condition=>{for(let i=0;i<400&&!condition();i++)await new Promise(r=>setTimeout(r,5));assert.ok(condition(),'timed out')};
  return {f,c,bodies,statuses,until,async say(...lines){for(const [text,start,end] of lines)await f.transcripts.publish(text,start,end);c.observe()},close(){c.detach();globalThis.fetch=original}};
@@ -347,4 +347,38 @@ test('caption context carries the note, profile and notebook names only, and is 
   d.c.enable(false);assert.equal(d.c.captionContext(),undefined,'switched off, captions are plain');
  }finally{d.close()}
  const plain=createCommentaryController();assert.equal(plain.captionContext(),undefined);
+});
+
+test('live text: a short post is accepted and the score is kept out of model context',async()=>{
+ const full='Rossi breaks clear of the defence and bears down on goal. The goalkeeper comes out to meet him and smothers the shot at his feet. The speakers call it a big moment for the home side.';
+ let line='Score on screen: HAL 1–0 MAR (34:12).';
+ const d=await desk((body,n)=>result(body,{headline:'Rossi is denied',significance:2,text:n===1?'Rossi breaks clear.':full}),'football',{liveText:true,scoreLine:()=>line});
+ try{
+  await d.say(['Rossi breaks clear of the defence.',2000,6000]);await d.until(()=>d.f.host.list().length===1);
+  const first=d.f.host.list()[0];assert.equal(first.text,'Rossi breaks clear. '+line);assert.equal(d.bodies.length,1);
+  await d.say(['The goalkeeper is ready on the line.',80000,84000]);await d.until(()=>d.bodies.length===2);
+  assert.equal(d.bodies[1].context.story[0].text,'Rossi breaks clear.','the model is never shown the score line');
+  line='';await d.until(()=>d.f.host.list().length===2||d.bodies.length>=3);
+ }finally{d.close()}
+ const quote=await desk(body=>result(body,{kind:'quote',headline:'On the keeper',significance:2}),'football',{liveText:true,scoreLine:()=>'Score on screen: HAL 1–0 MAR.'});
+ try{await quote.say(['The goalkeeper has been outstanding tonight.',2000,6000]);await quote.until(()=>quote.f.host.list().length===1);assert.equal(quote.f.host.list()[0].text,'The goalkeeper has been outstanding tonight.','a quote stays the speakers\' exact words')}finally{quote.close()}
+});
+
+test('a correction citing two separate excerpts is declined with a policy result', async()=>{
+ const transcripts=[
+  {id:'a',revision:0,text:'The referee initially awards a penalty.',startMs:0,endMs:1000},
+  {id:'b',revision:0,text:'Correction: a corner is awarded instead.',startMs:1100,endMs:2000},
+ ];
+ const output={kind:'correction',headline:'Correction',text:'Correction: a corner is awarded instead.',significance:2,
+  evidence:[{ref:'1',quote:transcripts[0].text},{ref:'2',quote:transcripts[1].text}]};
+ await assert.rejects(run(output,{transcripts}), e=>e.code==='COMMENTARY_POLICY');
+});
+
+test('a two-source extractive update stays an update in the signed peer frame',async()=>{
+ const f=await room();await f.transcripts.publish('It is not a goal. The ball rolls past the post.',2000,3000);await f.transcripts.publish('The goalkeeper waves the defenders up the pitch.',4000,5000);
+ const sources=f.transcripts.list().slice(-2);f.sent.length=0;
+ const draft={kind:'update',headline:'An update',text:sources[1].text,significance:1,evidence:sources.map((t,i)=>({ref:String(i+1),quote:t.text})),notes:[],explain:'',revises:''};
+ const generated=await adapter(async()=>reply(draft))({transcripts:sources,freshRefs:[1,2],purpose:'editor',context:{brief:'',story:[],profile:'football'}});const {usage,...result}=generated;
+ await f.host.publish(result,sources,()=>true);const frame=commentaryFrames(f.sent).at(-1);assert.ok(frame);f.viewer.receive('p',frame);
+ assert.equal(f.viewer.list()[0].kind,'update');assert.equal(f.viewer.list()[0].text,sources.map(t=>t.text).join(' '));assert.equal(f.viewer.list()[0].evidence.length,2);
 });

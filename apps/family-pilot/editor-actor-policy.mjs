@@ -48,6 +48,86 @@ export function hasUnsupportedActorClaim(headline, text, sources) {
   return false;
 }
 
+// Bounded lexical tripwire: actions and their stated locations need support in
+// the same cited sentence. Aliases cover simple inflections, not free inference.
+// This is not an entailment checker; other claims can still be wrong.
+const ACTION_GROUPS = [
+  /\b(?:shot|shots|shoots?|shooting)\b/iu,
+  /\b(?:cross|crosses|crossed|crossing)\b/iu,
+  /\b(?:pass|passes|passed|passing)\b/iu,
+  /\b(?:save|saves|saved|saving)\b/iu,
+  /\b(?:throw(?:[ -]?in)?|throws|threw)\b/iu,
+  /\b(?:corner|corners)\b/iu,
+  /\bgoal[ -]?kick\b/iu,
+];
+const LOCATION_GROUPS = [
+  /\bby[ -]?line\b/iu, /\bdeep\b/iu, /\bbehind\b/iu,
+  /\b(?:down|along) the (?:touch)?line\b/iu,
+  /\b(?:left|right)(?:[ -]hand)? (?:side|wing|flank)\b/iu,
+  /\b(?:near|far) post\b/iu, /\b(?:penalty )?(?:box|area)\b/iu,
+];
+const NEGATION = /\b(?:not|never|no|didn['’]t|doesn['’]t|isn['’]t|wasn['’]t)\b/iu;
+const sentences = text => text.split(/[.!?;]+/u).map(part => part.trim()).filter(Boolean);
+export function hasUnsupportedFootballDetails(text, sources) {
+  const sourceClauses = sources.flatMap(sentences);
+  for (const clause of sentences(text)) {
+    const actions = ACTION_GROUPS.filter(pattern => pattern.test(clause));
+    const locations = LOCATION_GROUPS.filter(pattern => pattern.test(clause));
+    for (const action of actions) {
+      if (!sourceClauses.some(source => action.test(source) && (!NEGATION.test(source) || NEGATION.test(clause)))) return true;
+    }
+    for (const location of locations) {
+      if (!sourceClauses.some(source => location.test(source) && (!actions.length || actions.some(action => action.test(source))) && (!NEGATION.test(source) || NEGATION.test(clause)))) return true;
+    }
+  }
+  return false;
+}
+
+// A source-first fallback for claims whose relationship cannot be inferred from
+// nearby events or from a passive subject. Conservative by design; it trades
+// some useful rewrites for retaining source order and attribution.
+export function needsSourceFirst(headline, text, sources) {
+  const copy = `${headline}. ${text}`;
+  const clauses = sources.flatMap(sentences);
+  const events = ACTION_GROUPS.filter(action => action.test(copy));
+  if (events.length >= 2 && events.some((a,i) => events.slice(i+1).some(b => clauses.some(c => a.test(c)) && clauses.some(c => b.test(c)) && !clauses.some(c => a.test(c) && b.test(c))))) return true;
+  const score = /\b(?:keep(?:s|ing)?|kept|remain(?:s|ed)?|stays?|still|are|is|were|was|things|scores?)\b[^.!?]{0,35}\b(?:level|tied|goalless|scoreless)\b|\b(?:level|tied|goalless|scoreless)\s+(?:score|game|match)\b/iu;
+  if (score.test(copy) && !clauses.some(c => score.test(c))) return true;
+  const calledToWarm = /\bcall(?:ed|s)?\s+(?:[\p{L}'’-]+\s+){0,2}to\s+warm\s+up\b/iu;
+  if (calledToWarm.test(copy) && !clauses.some(c => calledToWarm.test(c))) return true;
+  const cornerActor = /(?<![\p{L}\p{M}'’])([\p{Lu}][\p{L}\p{M}'’.-]*(?:\s+[\p{Lu}][\p{L}\p{M}'’.-]*){0,3})\s+(?:take|takes|took|play|plays|played)\s+(?:a|the|their)\s+(?:short\s+)?corner\b/gu;
+  for (const match of copy.matchAll(cornerActor)) {
+    const actor=escape(match[1]).replace(/\s+/g,String.raw`\s+`);
+    const attributed=rx(String.raw`(?<![\p{L}\p{M}'’])${actor}\s+(?:take|takes|took|play|plays|played)\s+(?:a|the|their)\s+(?:short\s+)?corner\b|\bcorner\b[^.!?]{0,50}\bby\s+${actor}\b`);
+    if (!clauses.some(c => attributed.test(c))) return true;
+  }
+  return false;
+}
+
+export function sourceQuoteHeading(text) {
+  const match=text.match(/\b(?:a|the)\s+(?:(?:fine|great|good|brilliant|excellent)\s+)?save\b/iu);
+  return match ? match[0][0].toUpperCase()+match[0].slice(1) : 'From the commentary';
+}
+
+// Target the observed invented location and a possessive save attributed to a
+// side. These are tripwires, not a general semantic or entailment check.
+export function hasUnsupportedSpecifics(headline, text, sources) {
+  const copy = `${headline}. ${text}`;
+  const keeper = /(?<![\p{L}\p{M}'’])([\p{Lu}][\p{L}\p{M}'’.-]*(?:\s+[\p{Lu}][\p{L}\p{M}'’.-]*){0,3})['’]s\s+(?:[\p{L}-]+\s+){0,2}(?:goalkeeper|keeper)\b/gu;
+  for (const match of copy.matchAll(keeper)) {
+    const actor = escape(match[1]).replace(/\s+/g, String.raw`\s+`);
+    const support = rx(String.raw`(?<![\p{L}\p{M}'’])${actor}['’]s\s+(?:[\p{L}-]+\s+){0,2}(?:goalkeeper|keeper)\b|\b(?:goalkeeper|keeper)\s+for\s+${actor}\b`);
+    if (!sources.some(source => support.test(source))) return true;
+  }
+  const attributedSave = /(?<![\p{L}\p{M}'’])([\p{Lu}][\p{L}\p{M}'’.-]*(?:\s+[\p{Lu}][\p{L}\p{M}'’.-]*){0,3})['’]s\s+(?:[\p{L}-]+\s+){0,3}save\b/gu;
+  for (const match of copy.matchAll(attributedSave)) {
+    const actor = escape(match[1]).replace(/\s+/g, String.raw`\s+`);
+    const support = rx(String.raw`(?<![\p{L}\p{M}'’])${actor}['’]s\s+(?:[\p{L}-]+\s+){0,3}save\b`);
+    if (!sources.some(source => support.test(source))) return true;
+  }
+  return false;
+}
+
 // A nominal delivery does not inherit the actor of a nearby attack. This
 // source-side tripwire intentionally catches any model wording, including
 // pronouns and paraphrases; it is not a general attribution verifier.
@@ -61,23 +141,50 @@ export function hasUnnamedDelivery(sources) {
   return false;
 }
 
+// Join at most two contiguous, fresh, fully cited source passages. There are no
+// invented linking words. Timing and a shared referent are necessary, not proof
+// that every recognition sentence is well formed or correctly transcribed.
+export function extractiveUpdate(transcripts, freshEntries, cited) {
+  if (!freshEntries || cited.length !== 2) return undefined;
+  const bytes=text=>new TextEncoder().encode(text).length;
+  const indices=cited.map(item=>transcripts.findIndex(s=>s.id===item.id && s.revision===item.revision)).sort((a,b)=>a-b);
+  if(indices[0]<0 || indices[1]!==indices[0]+1)return undefined;
+  const [a,b]=indices.map(i=>transcripts[i]);
+  const complete=s=>freshEntries.has(s) && s.text===s.text.trim() && s.text.length<=120 && bytes(s.text)<=160 && /^[\p{Lu}\p{Lt}].*[.!?]["'”’)]*$/u.test(s.text) && !/^(?:and|but|or|because|which|who|so)\b/iu.test(s.text) && !/[\u0000-\u001f\u007f\u2028\u2029]|\[(?:BLANK_AUDIO|NOISE|MUSIC|APPLAUSE)\]|>>|\.{3}|…/iu.test(s.text) && !/\b(?:correction|clarification|retraction|corrected|disallowed|overturned|chalked off|ruled out|no goal)\b/iu.test(s.text);
+  if (!complete(a)||!complete(b) || !Number.isFinite(a.startMs)||!Number.isFinite(a.endMs)||!Number.isFinite(b.startMs)||!Number.isFinite(b.endMs)||a.startMs>=a.endMs||b.startMs>=b.endMs||b.startMs<a.endMs||b.startMs-a.endMs>10000)return undefined;
+  const commonWords=text=>new Set((text.toLowerCase().match(/[\p{L}]{4,}/gu)??[]).filter(w=>!new Set(['that','this','with','from','have','both','they','their','there','then','were','been','will','into','over','made','team','teams','playing','play']).has(w)));
+  const left=commonWords(a.text),right=commonWords(b.text);
+  const linked=[...left].some(w=>right.has(w)) || (/\b(?:ball|goal kick)\b/iu.test(a.text) && /\bgoalkeeper\b/iu.test(b.text));
+  const text=a.text+' '+b.text;if(!linked||text.length>340||bytes(text)>640)return undefined;
+  return {kind:'update',text,evidence:[a,b].map(s=>({id:s.id,revision:s.revision,quote:s.text,sourceText:s.text}))};
+}
+
+// A source-first route also protects specific consequential details that a
+// fluent but incomplete report can omit. These cues are deliberately narrow.
+export function omitsSourceDevelopment(text, sources) {
+  const cues=[/\b(?:not\s+(?:a\s+)?goal|no goal)\b/iu,/\b(?:wave|waves|waved)\s+play\s+on\b/iu,/\bwarm(?:ing)?\s+up\b/iu];
+  return cues.some(cue=>sources.some(s=>cue.test(s)) && !cue.test(text));
+}
+
 /** Choose a whole fresh source excerpt for a neutral fallback. A recognised
  * split "the / goalkeeper ..." may be rejoined only across adjacent timed
  * excerpts, with both retained as proof. Returning nothing means decline. */
-export function actorFallback(transcripts, freshEntries) {
+export function actorFallback(transcripts, freshEntries, cited = [], requireCited = false) {
   const bytes = text => new TextEncoder().encode(text).byteLength;
-  const eligible = segment => (!freshEntries || freshEntries.has(segment)) && segment.text === segment.text.trim() && segment.text.length <= 120 && bytes(segment.text) <= 160 && !/[\u0000-\u001f\u007f\u2028\u2029]/u.test(segment.text);
-  const complete = segment => /^[\p{Lu}\p{Lt}].*[.!?]["'”’)]*$/u.test(segment.text);
+  const eligible = segment => (!freshEntries || freshEntries.has(segment)) && (!requireCited || cited.some(item => item.id === segment.id && item.revision === segment.revision)) && segment.text === segment.text.trim() && segment.text.length <= 120 && bytes(segment.text) <= 160 && !/[\u0000-\u001f\u007f\u2028\u2029]/u.test(segment.text);
+  const complete = segment => /^[\p{Lu}\p{Lt}].*[.!?]["'”’)]*$/u.test(segment.text) && !/^(?:and|but|or|because|which|who|so)\b/iu.test(segment.text) && !/\[(?:BLANK_AUDIO|NOISE|MUSIC|APPLAUSE)\]|>>|\.{3}|…/iu.test(segment.text);
   const proof = segment => ({id:segment.id,revision:segment.revision,quote:segment.text,sourceText:segment.text});
-  // Prefer the latest complete fresh excerpt, independent of which excerpt the
-  // model selected as evidence. Preserve original source wording and identity.
+  // A cited save is more useful than an unrelated later fresh sentence.
+  for (const source of transcripts) {
+    if (eligible(source) && complete(source) && /\b(?:save|saves|saved|saving)\b/iu.test(source.text) && cited.some(item => item.id === source.id && item.revision === source.revision && /\b(?:save|saves|saved|saving)\b/iu.test(item.quote))) return {kind:'quote',text:source.text,evidence:[proof(source)]};
+  }
   for (let i = transcripts.length - 1; i >= 0; i--) {
     const source = transcripts[i];
     if (eligible(source) && complete(source)) return {kind:'quote',text:source.text,evidence:[proof(source)]};
   }
   for (let i = transcripts.length - 1; i > 0; i--) {
     const source = transcripts[i], prior = transcripts[i - 1];
-    if (eligible(source) && /\bthe$/iu.test(prior.text) && /^(?:goalkeeper|keeper)\b[^.!?]*[.!?]$/iu.test(source.text) && Number.isFinite(prior.endMs) && Number.isFinite(source.startMs) && source.startMs >= prior.endMs && source.startMs - prior.endMs <= 10000 && prior.text.length <= 120 && bytes(prior.text) <= 160) return {kind:'update',text:'The '+source.text,evidence:[proof(prior),proof(source)]};
+    if (eligible(source) && (!requireCited || cited.some(item => item.id === prior.id && item.revision === prior.revision)) && /\bthe$/iu.test(prior.text) && /^(?:goalkeeper|keeper)\b[^.!?]*[.!?]$/iu.test(source.text) && Number.isFinite(prior.endMs) && Number.isFinite(source.startMs) && source.startMs >= prior.endMs && source.startMs - prior.endMs <= 10000 && prior.text.length <= 120 && bytes(prior.text) <= 160) return {kind:'update',text:'The '+source.text,evidence:[proof(prior),proof(source)]};
   }
   return undefined;
 }

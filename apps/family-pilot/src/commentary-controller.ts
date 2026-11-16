@@ -1,4 +1,5 @@
 import {correctionAfter,isCorrectionCue,MAX_COMMENTARY_WINDOW_MS} from './commentary-window';
+import {withScoreLine} from './score-line';
 import {editorialWindow,repeatsAcceptedResult} from './commentary-editorial';
 import type {CommentaryResult,EditorResult,EditorPost,EditorProfile} from './commentary-contract';
 import {composeEditorContext,type StoryPost} from './editor-context';
@@ -17,7 +18,7 @@ const KEY_MOMENT_QUIET_MS=40000,MAX_EXPLAINED=24;
 // Explainers are a garnish: at most one every three minutes, and never on the heels of a correction.
 const EXPLAINER_GAP_MS=180000;
 /** What the app supplies for the live-desk Editor: the standing posts, the sharer's note and profile, and a way to replace a post. */
-export type EditorDesk={story:()=>StoryPost[];brief:()=>string;profile:()=>EditorProfile;revise:(entryId:string,post:EditorPost,snapshot:TranscriptEntry[],current:()=>boolean)=>Promise<unknown>};
+export type EditorDesk={story:()=>StoryPost[];brief:()=>string;profile:()=>EditorProfile;/** Hold posts to the live-text house rules: full sentences, two to four of them. */liveText?:boolean;/** The score currently read from the sharer's screen, as a ready sentence, or ''. */scoreLine?:(post:EditorPost,snapshot:TranscriptEntry[])=>string;revise:(entryId:string,post:EditorPost,snapshot:TranscriptEntry[],current:()=>boolean)=>Promise<unknown>};
 const glossaryKey=(headline:string)=>{for(const glossary of Object.values(EDITOR_GLOSSARIES as Record<string,Record<string,{headline:string}>>))for(const [key,entry] of Object.entries(glossary))if(entry.headline===headline)return key};
 type Config={available:boolean;url:string;editorialBatchMs?:number};
 type Context={roomId:string;sourceKey:string;token:string;config:Config;current:()=>boolean;active:()=>boolean;transcripts:()=>TranscriptEntry[];publish:(result:CommentaryResult|EditorPost,snapshot:TranscriptEntry[],current:()=>boolean)=>Promise<unknown>;status:(s:string)=>void;editor?:EditorDesk;request?:(body:unknown,signal:AbortSignal,purpose:'commentary',current?:()=>boolean,options?:{prepare?:()=>unknown})=>Promise<unknown>};
@@ -82,7 +83,7 @@ export function createCommentaryController(){
     const latest=desk.story().at(-1);if(latest?.text.trim().endsWith('?')&&post.kind!=='quote'&&post.kind!=='explainer')post.text=dropClosingQuestion(post.text);
     // A developing post is compared with the others, not with the post it replaces.
     const target=r.revises?storyIds.get(r.revises):undefined;
-    const key=firstFresh(),faults=post.text?subedit(post,desk.story().filter(p=>p.entryId!==target),notebook.context().people.map(p=>p.name)):[];
+    const key=firstFresh(),faults=post.text?subedit(post,desk.story().filter(p=>p.entryId!==target),notebook.context().people.map(p=>p.name),{liveText:desk.liveText===true}):[];
     // Sub-editing: one more attempt at the same excerpts with the specific notes.
     if(faults.length&&key&&reviseNotes?.key!==key){reviseNotes={key,notes:faults};retryJob={snapshot:[...snapshot],freshIds:new Set(freshIds)};job.state='retryable';status(c,'Waiting');return}
     const failedTwice=faults.length>0;reviseNotes=undefined;job.state='completed';retryJob=undefined;
@@ -92,7 +93,10 @@ export function createCommentaryController(){
     const publishable=!!post.text&&post.evidence.some(e=>freshIds.has(e.id))&&!repeatsAcceptedResult(post,lastResult)&&!(failedTwice&&post.significance<3&&post.kind!=='correction')&&!(routine&&now-lastKeyAt<KEY_MOMENT_QUIET_MS);
     if(publishable){
      // A developing post replaces the earlier one in place; if that is no longer possible it is published as new.
-     if(target)await desk.revise(target,post,snapshot,valid);else await c.publish(post,snapshot,valid);
+     // The app, not the model, states the score, and only from the sharer's own screen. Corrections and quotes are the speakers' words and stay untouched.
+     let line='';try{line=post.kind==='correction'||post.kind==='quote'?'':desk.scoreLine?.(post,snapshot)??''}catch{line=''}
+     const sent=line?{...post,text:withScoreLine(post.text,line)}:post;
+     if(target)await desk.revise(target,sent,snapshot,valid);else await c.publish(sent,snapshot,valid);
      if(valid()){if(r.notes?.length)notebook.apply(r.notes);accepted=snapshot;lastResult=post;if(post.significance===3)lastKeyAt=now}else if(ctx===c&&enabled&&v===generation&&c.current()&&c.active())markOmitted(c);
     }else if(!post.text){if(valid()&&r.notes?.length)notebook.apply(r.notes);accepted=[];lastResult=undefined}
     // The glossary explainer follows the news as its own post, once per term per source.

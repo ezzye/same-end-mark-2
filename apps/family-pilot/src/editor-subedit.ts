@@ -22,6 +22,8 @@ export const SUBEDIT_BANNED: readonly string[] = Object.freeze([
   'at the end of the day',
 ]);
 
+/** Room is left for the score line the app may add. */
+export const LIVE_TEXT_MAX = 340;
 const MAX_NOTES = 4;
 const MAX_NOTE_LENGTH = 160;
 
@@ -81,7 +83,7 @@ function textCandidates(text: string): Candidate[] {
   return out;
 }
 
-export function subedit(post: SubeditPost, story: SubeditStory = [], names: readonly string[] = []): string[] {
+export function subedit(post: SubeditPost, story: SubeditStory = [], names: readonly string[] = [], options: {liveText?: boolean} = {}): string[] {
   const p: Partial<SubeditPost> = post !== null && typeof post === 'object' ? post : {};
   if (p.kind === 'explainer' || p.kind === 'quote') return [];
   const headline = str(p.headline);
@@ -116,6 +118,17 @@ export function subedit(post: SubeditPost, story: SubeditStory = [], names: read
       notes.push(`Remove the stock phrase "${phrase}".`);
       stock++;
     }
+  }
+
+  // 2b. Live text, not transcript: complete sentences. A correction is the speakers' own words and is exempt.
+  if (options?.liveText === true && p.kind !== 'correction' && text.trim()) {
+    const body = text.trim().replace(/\s+[^.!?]*\?$/u, m => (/[.!?]/u.test(text.trim().slice(0, -m.length)) ? '' : m)).trim();
+    const sentences = (body.match(/[^.!?]+[.!?]+["'”’)]*/gu) ?? []).map(s => s.trim()).filter(Boolean);
+    if (!/[.!?]["'”’)]*$/u.test(text.trim())) notes.push('End on a complete sentence; the text stops mid-sentence.');
+    if (sentences.some(s => /^\p{Ll}/u.test(s))) notes.push('Every sentence must be complete and start properly; one reads as a fragment.');
+    if (sentences.some(s => /^(?:A|An|The)\s+(?:(?:fine|great|good|brilliant|excellent)\s+)?(?:save|chance|shot|cross)\s+(?:from|by)\s+[^,]+,\s+(?:whose\s+[^,]+|(?:with\s+)?(?:[\p{L}\x27’-]+\s+){0,3}[\p{L}]+ing\s+[^,]+)[.!?]["'”’)]*$/u.test(s))) notes.push('Give the main clause a finite verb; a relative clause alone is not a complete sentence.');
+    if (text.length > LIVE_TEXT_MAX) notes.push(`Shorten the text to under ${LIVE_TEXT_MAX} characters.`);
+    if (/\[(?:BLANK_AUDIO|NOISE|MUSIC|APPLAUSE)\]|>>/iu.test(text)) notes.push('Remove speech-recognition markers; write clean prose.');
   }
 
   // 3. Questions.

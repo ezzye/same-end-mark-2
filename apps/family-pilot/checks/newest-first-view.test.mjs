@@ -365,6 +365,10 @@ test('an Editor post links to the one clip whose signed position covers its cite
  f.api.setFragmentPosition(pos);f.api.render([card,post]);f.api.render([card,post]);assert.equal(link().hidden,false);assert.equal(link().dataset.clipId,'one');
  const before=f.actions;for(const listener of link().listeners.get('click'))listener({});assert.equal(f.actions,before,'the link moves the reader; it does not play or fetch');
  const focused=f.doc.activeElement;assert(focused&&['play','get'].includes(focused.dataset.action));
+ const second={...transcript,id:'other',signature:'other-signature',startMs:9000,endMs:9800};
+ const mixed={...post,value:{...post.value,evidence:[...post.value.evidence,{transcript:second,quote:'points'}]}};
+ f.api.setFragmentPosition((kind,id)=>kind==='transcript'&&id==='other'?{...pos(kind,id),subject:{kind,id,signature:'other-signature'},startMs:9000,endMs:9800}:pos(kind,id));f.api.render([card,mixed]);assert.equal(link().hidden,true,'one matching citation is not enough for a clip link');
+ const cardRow=f.timeline.children.find(r=>r.dataset.entryType==='clip'),copy=nodes(cardRow).find(n=>n.className==='clip-editor-copy');assert(!copy||copy.hidden,'copy and link agree when another citation is elsewhere');
  f.api.setFragmentPosition((kind,id)=>kind==='transcript'?{...pos(kind,id),startMs:9000,endMs:9800}:pos(kind,id));f.api.render([card,post]);assert.equal(link().hidden,true,'words outside the clip interval are not linked');
 });
 
@@ -430,4 +434,36 @@ test('source words are marked only for the exact excerpt ids and revisions a sta
  // Two excerpts in one passage: the passage is marked, the uncited excerpt inside it is not.
  const g=fixture(),joined={key:'transcript:joined',type:'transcript',value:{members:[skipped,cited]}};g.api.render([joined,post]);
  const all=n=>[n,...n.children.flatMap(all)],m=id=>all(g.timeline).find(n=>n.dataset.transcriptId===id);assert.equal(m('cited').dataset.cited,'true');assert.equal(m('skipped').dataset.cited,undefined);
+});
+
+test('the Editor\'s copy is the text of the feed: read transcript folds to source words, the clip carries the post, and the score stands on its own line',()=>{
+ const f=fixture(),card={...clip,value:{...clip.value,roomId:'room',sourceKey:'source',signature:'clip-signature',manifest:{sha256:'hash'}}};
+ const excerpt=(id,text,startMs)=>({id,roomId:'room',sourceKey:'source',signature:'sig-'+id,revision:0,text,startMs,endMs:startMs+800});
+ const before=excerpt('before','wondering past who built trying to pull it back.',200),cited=excerpt('cited','The referee points to the spot.',1200),after=excerpt('after','Play goes on now.',9000);
+ const copy='The referee points to the spot after a tangle in the area. The home side have a penalty and the speakers think it is the right call.',line=' Score on screen: ESP 0–0 ENG (8:42).';
+ const value={id:'desk',version:'semk2-commentary/2',kind:'key-moment',headline:'Penalty given',significance:3,updated:false,text:copy+line,model:'deepseek-flash',revision:0,edited:false,withdrawn:false,sourceKey:'source',roomId:'room',evidence:[{transcript:cited,quote:'points to the spot'}]};
+ const post={key:'commentary:desk',type:'commentary',value},row=e=>({key:'transcript:'+e.id,type:'transcript',value:{members:[e]}});
+ const pos=(kind,id)=>kind==='clip'?{roomId:'room',sourceKey:'source',subject:{kind,id,signature:'clip-signature'},recordingId:'r',startMs:0,endMs:5000,uncertaintyMs:0}:{roomId:'room',sourceKey:'source',subject:{kind,id,signature:'sig-'+id},recordingId:'r',startMs:1200,endMs:2000,uncertaintyMs:0};
+ const nodes=n=>[n,...n.children.flatMap(nodes)],tr=e=>f.timeline.children.find(r=>r.dataset.entryType==='transcript'&&nodes(r).some(n=>n.dataset.transcriptId===e.id)),prose=e=>nodes(tr(e)).find(n=>n.className==='card-body').children[0];
+ const items=[row(before),row(cited),card,post,row(after)];
+ f.api.setSocialFeed(true);f.api.setFragmentPosition(pos);f.api.render(items.filter(i=>i!==post));
+ for(const e of [before,cited,after]){assert.equal(tr(e).dataset.deskRead,undefined);assert.equal(prose(e).hidden,false,'with no Editor post the transcript is the text')}
+ f.api.render(items);f.api.render(items);
+ // Source words at or before the last cited passage fold away; later words the Editor has not reached stay readable.
+ assert.equal(tr(cited).dataset.deskRead,'true');assert.equal(prose(cited).hidden,true);assert.equal(tr(before).dataset.deskRead,undefined,'uncited words remain visible');assert.equal(prose(before).hidden,false);
+ assert.equal(tr(after).dataset.deskRead,undefined);assert.equal(prose(after).hidden,false);
+ assert.equal(tr(cited).hidden,false,'folded, not removed');assert(nodes(tr(cited)).some(n=>n.textContent==='Read the source words'));assert(nodes(tr(cited)).some(n=>n.dataset.transcriptId==='cited'),'the excerpt is still there to open');assert(nodes(tr(cited)).some(n=>/Automatic transcript · may mishear/.test(n.textContent)),'opened source details retain the automatic transcript warning');
+ // The post: copy without the score sentence, score on its own line.
+ const editor=f.timeline.children.find(r=>r.dataset.entryType==='commentary');assert(nodes(editor).some(n=>n.textContent===copy));assert(!nodes(editor).some(n=>n.className==='card-body'&&n.textContent.includes('Score on screen')));
+ const score=nodes(editor).find(n=>n.className==='score-line');assert.equal(score.textContent,'ESP 0–0 ENG · 8:42 · automatic screen reading; may be wrong or from a replay');assert.equal(score.hidden,false);
+ // The clip: the same copy as its text, labelled as AI.
+ const clipRow=f.timeline.children.find(r=>r.dataset.entryType==='clip'),clipCopy=nodes(clipRow).find(n=>n.className==='clip-editor-copy');assert(clipCopy&&!clipCopy.hidden);assert.equal(clipCopy.dataset.editorPost,'desk');
+ assert.deepEqual(clipCopy.children.map(n=>n.textContent),['Penalty given','',copy,'AI-written from the commentary around this clip; it can be wrong.']);
+ // The host's edit must never keep the AI's superseded headline beside the new words.
+ f.api.render(items.map(i=>i===post?{...post,value:{...value,edited:true,text:'The sharer changed the account.'}}:i));
+ assert.equal(clipCopy.children[0].hidden,true);assert.equal(clipCopy.children[0].textContent,'');assert.equal(clipCopy.children[2].textContent,'The sharer changed the account.');assert.match(clipCopy.children[3].textContent,/edited by the sharer/);
+ f.api.render(items);assert.equal(clipCopy.children[0].textContent,'Penalty given');
+ // Withdrawn: the clip loses the copy and the source words come back as text.
+ f.api.render(items.map(i=>i===post?{...post,value:{...value,withdrawn:true,text:'',headline:''}}:i));
+ assert.equal(clipCopy.hidden,true);assert.equal(tr(cited).dataset.deskRead,undefined);assert.equal(prose(cited).hidden,false);assert.equal(prose(before).hidden,false);
 });
