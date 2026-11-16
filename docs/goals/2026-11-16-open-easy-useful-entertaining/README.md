@@ -35,7 +35,7 @@ This release starts with the eight patches based on `2fdbfb4`, integrated with t
 | Mobile conversation (ADR-071) | Compact sticky composer. | Physical keyboards, older phones and first-time use. Some connection status and host-option wording remain. |
 | Safari | Earlier simulator trials exercised selected video and a native file handoff. | This release on a physical iPhone through a whole event. |
 
-See the [earlier Safari trial](../../verification/ios-selected-file-20261115.md) for its exact scope. The [production release and physical Pixel results](../../verification/room-passages-20261116.md) record the two deployed changes and the remaining event and renewal checks.
+See the [earlier Safari trial](../../verification/ios-selected-file-20261115.md) for its exact scope. The [production release and physical Pixel results](../../verification/room-passages-20261116.md) record the two deployed changes and the short mobile trial. A later [100-minute Mac-to-Pixel trial on 5G](../../verification/mac-pixel-natural-renewal-20261116.md) passed natural renewal, fresh playable video and correctly scored Editor posts on the public site.
 
 ## How we will know
 
