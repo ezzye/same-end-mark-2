@@ -40,9 +40,11 @@ type Session = {
   ring:MediaInput[]; cues:Cue[]; ids:Map<string,number>; adjacentScore:ReturnType<typeof createAdjacentScoreCue>; timer?:ReturnType<typeof setTimeout>;
   queue:Job[]; pendingEvent?:{value:TranscriptEvent;current:()=>boolean;key:string;received:RoundClock}; pinned?:Job; output?:MediaInput[]; workOperation?:Promise<void>; baselineDone:boolean; lastSelection:RoundClock;
   recording?:CaptureRecording; audioTap?:ExperimentalAudioRemux; recordingRetired?:boolean; suspended?:boolean; suspendOperation?:Promise<void>;
-  fallback?:ReturnType<typeof createClipMoments>; transitioning:boolean; transitionGeneration:number; baselineRefusal?:'budget'|'missing';
+  fallback?:ReturnType<typeof createClipMoments>; fallbackRestarts:RoundClock[]; fallbackEndTimer?:ReturnType<typeof setTimeout>; fallbackSourceOffsetMs?:number;
+  transitioning:boolean; transitionGeneration:number; baselineRefusal?:'budget'|'missing';
 };
 const LOCAL_LIMIT=6*1024*1024, RING_MS=60000, FRAGMENTS=64, MAX_CUES=2;
+const FALLBACK_RESTART_LIMIT=3, FALLBACK_RESTART_WINDOW_MS=60000, FALLBACK_SETTLE_LIMIT_MS=15000, FALLBACK_COOLDOWN_MS=60000;
 function hintFor(text:string):Hint|undefined {
   if (/\bfinal\s+whistle\b/i.test(text)) return 'final whistle';
   if (/\bred\s+card\b/i.test(text)) return 'red card';
@@ -113,6 +115,7 @@ export function createClipContextMoments(deps:Dependencies) {
   function stop(message='Automatic moments stopped.'){
     const r=run;if(!r)return;run=undefined;
     if(r.timer!==undefined)clear(r.timer);
+    if(r.fallbackEndTimer!==undefined)clear(r.fallbackEndTimer);
     retireRecording(r,'ended');
     r.abort.abort();r.childAbort.abort();
     if(r.fallback){r.fallback.stop();retiredFallbacks.push(r.fallback)}
@@ -146,8 +149,10 @@ export function createClipContextMoments(deps:Dependencies) {
           choose:()=>Promise.resolve(r.master!.clone()),
           sourceChanged:value=>{
             if(!valid(r)||r.fallback!==old)return;
-            if(value)source(value);
-            else if(!r.transitioning && r.fallback)deferFallbackEnd(r);
+            // ASR keeps the original track, signal and epoch across clone swaps.
+            // Only cue offsets need adapting to this child's local draft clock.
+            if(value)r.fallbackSourceOffsetMs=value.startedAt-(r.source?.mono??value.startedAt);
+            else if(!r.transitioning && r.fallback)deferFallbackEnd(r,old);
           },
           publish:async(caption,objects,duration,signal)=>{
             if(!valid(r)||publishing||!reserve())throw Error('Automatic clip allowance reached or publication busy');
@@ -159,15 +164,48 @@ export function createClipContextMoments(deps:Dependencies) {
     })();
   }
   // Clone and master ended notifications need not arrive in the same order.
-  function deferFallbackEnd(r:Session){
+  function deferFallbackEnd(r:Session,old:ReturnType<typeof createClipMoments>){
     r.transitioning=true;const transition=++r.transitionGeneration;
-    setTimeout(()=>{
-      if(!valid(r)||r.transitionGeneration!==transition)return;
+    r.fallbackEndTimer=set(()=>{
+      r.fallbackEndTimer=undefined;
+      if(!valid(r)||r.transitionGeneration!==transition||r.fallback!==old)return;
       r.transitioning=false;
-      if(r.master?.getVideoTracks().some(t=>t.readyState!=='live')){stop('Browser sharing ended. Choose the tab again to resume sharing.');try{deps.captureEnded?.('video')}catch{/* Observer */}}
+      if(!r.master?.getVideoTracks().some(t=>t.readyState==='live')){stop('Browser sharing ended. Choose the tab again to resume sharing.');try{deps.captureEnded?.('video')}catch{/* Observer */}}
       else if(r.master?.getAudioTracks().some(t=>t.readyState!=='live'))recoverSilent(r);
-      else {stop('Recording stopped. Choose the tab again to resume sharing.');try{deps.captureEnded?.('error')}catch{/* Observer */}}
+      else recoverFallback(r,old);
     },100);
+  }
+  // A failed clone/encoder is not revoked browser permission. Keep the original
+  // selection, retire old work before allocating, and bound automatic retries.
+  function recoverFallback(r:Session,old:ReturnType<typeof createClipMoments>){
+    if(!valid(r)||r.fallback!==old||r.transitioning||r.suspended)return;
+    const at=now();r.fallbackRestarts=r.fallbackRestarts.filter(t=>roundElapsed(t,at)<FALLBACK_RESTART_WINDOW_MS);
+    if(r.fallbackRestarts.length>=FALLBACK_RESTART_LIMIT){
+      r.transitioning=true;const transition=++r.transitionGeneration;
+      say('Recording paused after repeated failures. The shared tab stays selected; retrying automatically in a minute.');
+      r.fallbackEndTimer=set(()=>{r.fallbackEndTimer=undefined;if(!valid(r)||r.suspended||r.transitionGeneration!==transition||r.fallback!==old)return;r.transitioning=false;recoverFallback(r,old)},FALLBACK_COOLDOWN_MS);
+      return;
+    }
+    r.fallbackRestarts.push(at);r.transitioning=true;const transition=++r.transitionGeneration;
+    const settled=()=>{
+      r.fallbackEndTimer=undefined;
+      if(!valid(r)||r.suspended||r.transitionGeneration!==transition||r.fallback!==old)return;
+      if(!r.master?.getVideoTracks().some(t=>t.readyState==='live')){stop('Browser sharing ended. Choose the tab again to resume sharing.');try{deps.captureEnded?.('video')}catch{/* Observer */}return}
+      if(r.master.getAudioTracks().some(t=>t.readyState!=='live')){r.transitioning=false;recoverSilent(r);return}
+      const stats=old.stats();
+      if(stats.publisherPending||stats.publishing){
+        if(roundElapsed(at,now())>=FALLBACK_SETTLE_LIMIT_MS){
+          say('Recording cleanup is still pending. The shared tab stays selected; checking again in a minute.');
+          r.fallbackEndTimer=set(settled,FALLBACK_COOLDOWN_MS);return;
+        }
+        r.fallbackEndTimer=set(settled,100);return;
+      }
+      // Discard settled retired owners so repeated recoveries cannot grow a list.
+      for(let i=retiredFallbacks.length-1;i>=0;i--){const s=retiredFallbacks[i].stats();if(!s.picker&&!s.publisherPending&&!s.publishing)retiredFallbacks.splice(i,1)}
+      r.fallback=undefined;r.transitioning=false;
+      fallback(r,'The recording child stopped. Retrying with the selected tab.');
+    };
+    settled();
   }
   // Audio can end while the captured picture is still live. Retire consumers
   // before restarting a silent recorder; never reacquire permission implicitly.
@@ -175,6 +213,7 @@ export function createClipContextMoments(deps:Dependencies) {
     if(!valid(r)||!r.master||!r.master.getVideoTracks().some(t=>t.readyState==='live'))return;
     const ended=r.master.getAudioTracks().filter(t=>t.readyState!=='live');
     if(!ended.length)return;
+    if(r.fallbackEndTimer!==undefined){clear(r.fallbackEndTimer);r.fallbackEndTimer=undefined}
     for(const track of ended)r.master.removeTrack(track);
     if(r.suspended){say('Shared sound ended. Video will continue silently when sharing resumes.');return}
     const old=r.fallback;r.fallback=undefined;r.transitioning=true;const transition=++r.transitionGeneration;
@@ -350,8 +389,14 @@ export function createClipContextMoments(deps:Dependencies) {
     void r.publisherOperation.finally(()=>{r.publisherOperation=undefined});
   }
   function suspendRecording(){
-    const r=run;if(!r||!valid(r)||!r.master||r.fallback)return Promise.resolve(false);
+    const r=run;if(!r||!valid(r)||!r.master)return Promise.resolve(false);
     if(r.suspended)return r.suspendOperation?r.suspendOperation.then(()=>run===r,()=>false):Promise.resolve(true);
+    if(r.fallback){
+      r.suspended=true;r.transitioning=true;++r.transitionGeneration;
+      if(r.timer!==undefined){clear(r.timer);r.timer=undefined}
+      if(r.fallbackEndTimer!==undefined){clear(r.fallbackEndTimer);r.fallbackEndTimer=undefined}
+      r.fallback.stop();return Promise.resolve(true);
+    }
     if(r.transitioning)return Promise.resolve(false);
     r.suspended=true;r.transitioning=true;if(r.timer!==undefined){clear(r.timer);r.timer=undefined}
     retireRecording(r,'ended');r.childAbort.abort();r.releaseChild?.();r.child=undefined;r.releaseChild=undefined;
@@ -362,6 +407,7 @@ export function createClipContextMoments(deps:Dependencies) {
   async function resumeRecording(stillCurrent:()=>boolean=()=>true){
     const r=run;if(!r||!r.suspended)return false;if(r.suspendOperation)await r.suspendOperation;
     if(run!==r||!valid(r)||!stillCurrent()||!deps.ready()||!r.master||r.master.getTracks().some(t=>t.readyState!=='live'))return false;
+    if(r.fallback){r.suspended=false;r.transitioning=false;recoverFallback(r,r.fallback);return true}
     r.suspendOperation=undefined;r.childAbort=new AbortController();r.source=now();r.lastSelection=r.source;r.baselineDone=false;r.suspended=false;r.transitioning=false;
     source({track:r.master.getAudioTracks()[0],startedAt:r.source.mono,signal:r.abort.signal});startContinuous(r);schedule(r);return true;
   }
@@ -394,7 +440,7 @@ export function createClipContextMoments(deps:Dependencies) {
     for(let i=retiredFallbacks.length-1;i>=0;i--){const stats=retiredFallbacks[i].stats();if(!stats.picker&&!stats.publisherPending&&!stats.publishing)retiredFallbacks.splice(i,1)}
     if(run||picker||closing||exporting||publishing||retiredFallbacks.length)return;
     recentlySelected.length=0;
-    const clock=now();const r:Session={sourceNote,abort:new AbortController(),childAbort:new AbortController(),listeners:[],ring:[],cues:[],ids:new Map(),adjacentScore:createAdjacentScoreCue(),queue:[],baselineDone:false,lastSelection:clock,transitioning:false,transitionGeneration:0};run=r;
+    const clock=now();const r:Session={sourceNote,abort:new AbortController(),childAbort:new AbortController(),listeners:[],ring:[],cues:[],ids:new Map(),adjacentScore:createAdjacentScoreCue(),queue:[],baselineDone:false,lastSelection:clock,transitioning:false,transitionGeneration:0,fallbackRestarts:[]};run=r;
     picker=true;let selected:Promise<MediaStream>;
     try{selected=deps.choose()}catch(error){picker=false;stop(error instanceof Error?error.message:'Could not choose a source.');return}
     say('Choose a tab or screen. Sharing stays active until you stop.');
@@ -416,7 +462,7 @@ export function createClipContextMoments(deps:Dependencies) {
     },error=>{picker=false;if(run===r)stop(error instanceof Error?error.message:'Sharing could not start.')});
   }
   function observeTranscript(entry:MomentTranscript){
-    const r=run;if(!r||!valid(r))return;if(r.fallback){r.fallback.observeTranscript(entry);return}
+    const r=run;if(!r||!valid(r))return;if(r.fallback){if(!entry)return;const offset=r.fallbackSourceOffsetMs??0;r.fallback.observeTranscript({...entry,startMs:entry.startMs-offset,endMs:entry.endMs-offset});return}
     if(!r.source||!entry||typeof entry.id!=='string'||!entry.id||entry.id.length>128||typeof entry.text!=='string'||entry.text.length>500||!Number.isFinite(entry.startMs)||!Number.isFinite(entry.endMs)||entry.startMs<0||entry.endMs<=entry.startMs||entry.endMs-entry.startMs>30000){r.adjacentScore.reset();return;}
     const offset=Math.max(0,now().mono-r.source.mono);if(entry.endMs>offset+1000||offset-entry.endMs>30000||r.ids.has(entry.id)){r.adjacentScore.reset();return;}
     r.ids.set(entry.id,offset);while(r.ids.size>256)r.ids.delete(r.ids.keys().next().value!);

@@ -8,10 +8,10 @@ const built=await build({entryPoints:['src/clip-context-moments.ts'],bundle:true
 const {createClipContextMoments}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 class Track extends EventTarget { constructor(kind){super();this.kind=kind;this.readyState='live'} stop(){this.readyState='ended'} }
 class Stream extends EventTarget {
-  constructor(tracks=[new Track('video'),new Track('audio')]){super();this.tracks=tracks}
+  constructor(tracks=[new Track('video'),new Track('audio')]){super();this.tracks=tracks;this.clones=[]}
   getTracks(){return this.tracks} getVideoTracks(){return this.tracks.filter(t=>t.kind==='video')}
   getAudioTracks(){return this.tracks.filter(t=>t.kind==='audio')} removeTrack(t){this.tracks=this.tracks.filter(x=>x!==t)}
-  clone(){return new Stream(this.tracks.map(t=>new Track(t.kind)))}
+  clone(){const child=new Stream(this.tracks.map(t=>new Track(t.kind)));this.clones.push(child);return child}
 }
 globalThis.MediaStream=Stream;
 const tick=async()=>{for(let i=0;i<12;i++)await Promise.resolve()};
@@ -26,6 +26,22 @@ function harness(extra={}){
   const controller=createClipContextMoments(deps);
   return {controller,master,publications,calls,sources,object,get options(){return options},get chooseCount(){return chooseCount},setTime:n=>{time=n},
     async fragments(first,last,size=32){for(let i=first;i<=last;i++){time=i*2000;await options.onObject(object(i,size));await tick()}}};
+}
+
+// Real outer + legacy controllers and track events; only clocks and the encoder
+// boundary are controlled. This exercises the production fallback stop cascade.
+function fallbackHarness(){
+ let mono=0,next=0,stopGate,failStop=false,ready=true,rejectPublish=false;const timers=new Map(),rounds=[],reports=[];
+ const h=harness({captureEarliest:()=>undefined,now:()=>({mono,wall:1700000000000+mono}),changed:s=>reports.push(s),ready:()=>ready,
+  setTimer:(fn,delay)=>{const id=++next;timers.set(id,{fn,at:mono+delay});return id},clearTimer:id=>timers.delete(id),
+  publish:async(...args)=>{if(rejectPublish)throw Error('No receiver is ready');h.publications.push(args)},
+  publisher:async(stream,o)=>{rounds.push({stream,options:o});await o.onObject(h.object(0));return {stop:async()=>{if(stopGate)await stopGate;if(failStop)throw Error('Transient finalization failure');if(!o.signal.aborted){await o.onObject({...h.object(1),durationMs:10000});o.onState('capture-ended','Expected round stop');o.onState('error','Late expected stop')}}}}
+ });
+ return {...h,rounds,reports,get chooseCount(){return h.chooseCount},setReady:v=>ready=v,setRejectPublish:v=>rejectPublish=v,setStopFailure:v=>failStop=v,holdStop:gate=>stopGate=gate,
+  async start(){h.controller.start();await tick();await tick();assert.equal(rounds.length,1)},
+  jump:ms=>{mono+=ms},
+  async advance(ms){await tick();await tick();const target=mono+ms;let steps=0;for(;;){const due=[...timers].filter(([,t])=>t.at<=target).sort((a,b)=>a[1].at-b[1].at)[0];if(!due)break;assert(++steps<2000,'timer loop');mono=Math.max(mono,due[1].at);timers.delete(due[0]);due[1].fn();await tick();await tick()}mono=target;await tick();await tick()},
+  fault(state='error'){rounds.at(-1).options.onState(state,'Transient child failure')},timerCount:()=>timers.size};
 }
 
 test('one gesture and one continuous publisher; first baseline after ten seconds',async()=>{
@@ -81,13 +97,51 @@ test('stop blocks restart until an uncooperative publication settles',async()=>{
   h.controller.start();assert.equal(h.chooseCount,1);finish();await tick();h.controller.start();assert.equal(h.chooseCount,2);await tick();h.controller.stop();
 });
 
-test('terminal fallback failure releases the master and clears the source',async()=>{
-  const h=harness({remux:async()=>{throw Error('unsupported')}});
-  h.controller.start();await tick();await h.fragments(1,5);await tick();await tick();
-  assert.equal(h.calls.length,2);assert(h.controller.active);assert(h.sources.at(-1));
-  h.options.onState('error','Fallback failed.');await new Promise(r=>setTimeout(r,150));await tick();
-  assert.equal(h.controller.active,false);assert.equal(h.sources.at(-1),undefined);
-  assert(h.master.getTracks().every(t=>t.readyState==='ended'));
+test('fallback child failure recovers without releasing the selected original',async()=>{
+ const h=fallbackHarness();await h.start();h.fault();await h.advance(100);
+ assert.equal(h.rounds.length,2);assert.equal(h.chooseCount,1);assert(h.controller.active);assert(h.master.getTracks().every(t=>t.readyState==='live'));assert(h.sources.every(Boolean));h.controller.stop();assert(h.master.getTracks().every(t=>t.readyState==='ended'));
+});
+
+test('a real fallback clone-ended event recovers while original audio and picture remain live',async()=>{
+ const h=fallbackHarness();await h.start();const clone=h.master.clones.at(-1).getAudioTracks()[0];clone.stop();clone.dispatchEvent(new Event('ended'));await h.advance(100);
+ assert.equal(h.rounds.length,2);assert.equal(h.chooseCount,1);assert(h.master.getTracks().every(t=>t.readyState==='live'));h.controller.stop();
+});
+test('normal round stopping ignores expected and late encoder end callbacks, even with no ready peers',async()=>{
+ const h=fallbackHarness();h.setReady(false);await h.start();const old=h.rounds[0].options;await h.advance(10000);
+ assert.equal(h.rounds.length,2);assert(h.controller.active);assert.equal(h.controller.stats().pending,1);assert(h.master.getTracks().every(t=>t.readyState==='live'));
+ old.onState('capture-ended','late old round');old.onState('error','late old round');await h.advance(100);assert.equal(h.rounds.length,2);h.controller.stop();
+});
+test('publication failure only reports failure and does not stop or replace live capture',async()=>{
+ const h=fallbackHarness();h.setRejectPublish(true);await h.start();await h.advance(10000);
+ assert(h.reports.includes('The selected moment could not be shared.'));assert.equal(h.rounds.length,2);assert(h.master.getTracks().every(t=>t.readyState==='live'));assert(h.controller.active);h.controller.stop();
+});
+test('finalization rejection and recording overrun both recover the fallback from the original selection',async()=>{
+ const failed=fallbackHarness();await failed.start();failed.setStopFailure(true);await failed.advance(10000);failed.setStopFailure(false);await failed.advance(100);assert.equal(failed.rounds.length,2);assert(failed.master.getTracks().every(t=>t.readyState==='live'));failed.controller.stop();
+ const overrun=fallbackHarness();await overrun.start();overrun.jump(12000);overrun.controller.wake();await overrun.advance(100);assert.equal(overrun.rounds.length,2);assert(overrun.master.getTracks().every(t=>t.readyState==='live'));overrun.controller.stop();
+});
+test('automatic fallback recovery is capped, retains originals and resumes once after the cooldown',async()=>{
+ const h=fallbackHarness();await h.start();for(let i=0;i<4;i++){h.fault();await h.advance(100)}
+ assert.equal(h.rounds.length,4,'at most three automatic replacements');assert(h.reports.some(s=>s.includes('paused after repeated failures')));assert(h.controller.active);assert(h.master.getTracks().every(t=>t.readyState==='live'));
+ await h.advance(59999);assert.equal(h.rounds.length,4,'no fast retry loop during cooldown');await h.advance(1);assert.equal(h.rounds.length,5,'a new child starts after cooldown');assert.equal(h.sources.length,1,'ASR is not restarted');h.controller.stop();assert(h.master.getTracks().every(t=>t.readyState==='ended'));assert.equal(h.timerCount(),0);assert.equal(h.sources.filter(s=>!s).length,1);
+});
+test('held child cleanup polls slowly, then resumes after late settlement without overlapping encoders',async()=>{
+ let finish;const h=fallbackHarness();await h.start();h.holdStop(new Promise(resolve=>finish=resolve));h.fault();await h.advance(15100);
+ assert.equal(h.rounds.length,1);assert(h.reports.some(s=>s.includes('cleanup is still pending')));assert(h.master.getTracks().every(t=>t.readyState==='live'));await h.advance(60000);assert.equal(h.rounds.length,1);assert.equal(h.timerCount(),1,'only the slow cleanup poll remains');finish();await tick();await h.advance(59999);assert.equal(h.rounds.length,1);await h.advance(1);assert.equal(h.rounds.length,2);assert.equal(h.sources.length,1);h.controller.stop();
+});
+test('suspension cancels a fallback cooldown and only authorised resume can restart recording',async()=>{
+ const h=fallbackHarness();await h.start();for(let i=0;i<4;i++){h.fault();await h.advance(100)}
+ assert.equal(await h.controller.suspendRecording(),true);await h.advance(120000);assert.equal(h.rounds.length,4);assert.equal(h.timerCount(),0);assert(h.master.getTracks().every(t=>t.readyState==='live'));assert.equal(await h.controller.resumeRecording(()=>false),false);assert.equal(h.rounds.length,4);assert.equal(await h.controller.resumeRecording(()=>true),true);await tick();await tick();assert.equal(h.rounds.length,5);assert.equal(h.sources.length,1);h.controller.stop();
+});
+test('fallback replacements retain original ASR track, signal and epoch while cue times rebase to the new child',async()=>{
+ const h=fallbackHarness();await h.start();const original=h.sources[0];assert.equal(original.track,h.master.getAudioTracks()[0]);h.jump(50000);h.fault();await h.advance(100);assert.equal(h.rounds.length,2);assert.equal(h.sources.length,1);assert.equal(original.signal.aborted,false);
+ h.jump(2000);h.controller.observeTranscript({id:'after-recovery',startMs:51100,endMs:52100,text:'A penalty is awarded.'});await h.advance(8000);assert(h.publications.some(p=>p[0].includes('audio hint: penalty')),'original-epoch cue selects the current child round');assert.equal(h.sources.length,1);assert.equal(original.startedAt,0);h.controller.stop();assert.equal(original.signal.aborted,true);assert.equal(h.sources.filter(s=>!s).length,1);
+});
+test('explicit Stop cancels delayed recovery and late callbacks cannot affect a replacement selection',async()=>{
+ const h=fallbackHarness();await h.start();const old=h.rounds[0].options;h.fault();h.controller.stop();await h.advance(1000);assert.equal(h.rounds.length,1);assert(h.master.getTracks().every(t=>t.readyState==='ended'));assert.equal(h.timerCount(),0);
+ h.controller.start();await tick();await tick();assert.equal(h.rounds.length,2);old.onState('capture-ended','late old child');await h.advance(100);assert(h.controller.active);assert.equal(h.rounds.length,2);h.controller.stop();
+});
+test('native original picture end wins over a pending fallback recovery',async()=>{
+ const h=fallbackHarness();await h.start();h.fault();const video=h.master.getVideoTracks()[0];video.stop();video.dispatchEvent(new Event('ended'));await h.advance(1000);assert.equal(h.controller.active,false);assert.equal(h.rounds.length,1);assert(h.master.getTracks().every(t=>t.readyState==='ended'));assert.equal(h.sources.at(-1),undefined);assert.equal(h.timerCount(),0);
 });
 
 test('fallback waits for cancelled export to settle, preserving retained accounting',async()=>{
