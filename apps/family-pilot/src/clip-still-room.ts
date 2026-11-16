@@ -6,7 +6,7 @@ import {validateClipJpeg} from './clip-jpeg';
 import {verifyObjectBytes} from './object-integrity';
 import type {PeerEngine,ObjectDescriptor} from './contracts';
 
-type Context={roomId:string;sourceKey:string;engine:PeerEngine;privateKey?:CryptoKey;current:()=>boolean;peers:()=>string[];send:(id:string,raw:string)=>boolean;canForward:()=>boolean;changed:()=>void;card:(clipId:string)=>ClipCard|undefined;keepObject?:(hash:string)=>boolean};
+type Context={roomId:string;sourceKey:string;engine:PeerEngine;privateKey?:CryptoKey;current:()=>boolean;peers:()=>string[];send:(id:string,raw:string)=>boolean;canForward:()=>boolean;changed:()=>void;card:(clipId:string)=>ClipCard|undefined;cards?:()=>readonly ClipCard[];keepObject?:(hash:string)=>boolean};
 type Stored={descriptor:ObjectDescriptor;bytes:Uint8Array;owner:symbol;engine:WeakRef<PeerEngine>};
 type Pacer={next:number;pending:number;cancel:Set<()=>void>};
 const extra=(id:string)=>id.startsWith('extra:');
@@ -43,7 +43,7 @@ export function createClipStillRoom(added:(card:ClipStillCard)=>void=()=>{}){
  const resourceFull=()=>!ledger||stored.size+ledger.pendingDrops.size+[...ledger.holds.values()].reduce((a,b)=>a+b,0)+ledger.puts.size>=CLIP_ROOM_CARD_LIMIT;
  const notify=()=>{try{ctx?.changed()}catch{}};
  const currentClip=(c:Context,id:string)=>{try{const clip=c.card(id);return clip&&validateClipCard(clip,c.roomId,c.sourceKey)}catch{return undefined}};
- const purge=()=>{const c=ctx;if(!c)return;const now=Date.now();for(const [id,card] of cards){let valid=false;try{const clip=c.card(card.clipId);valid=!!clip&&clip.roomId===c.roomId&&clip.sourceKey===c.sourceKey&&clip.clipId===card.clipId&&clip.signature===clipSignatures.get(id)&&clip.manifest?.sha256===card.manifestSha256&&clip.expiresAtMs>now&&card.expiresAtMs>now}catch{}if(!valid){cards.delete(id);clipSignatures.delete(id);const item=stored.get(id);stored.delete(id);for(const ids of availability.values())ids.delete(id);if(item)dropLater(item.descriptor.infoHash,storedLedger(item))}}};
+ const purge=()=>{const c=ctx;if(!c)return;const now=Date.now();let snapshot:Map<string,ClipCard>|undefined;try{if(c.cards){snapshot=new Map();for(const parent of c.cards())if(!snapshot.has(parent.clipId))snapshot.set(parent.clipId,parent)}}catch{snapshot=undefined}if(ctx!==c)return;for(const [id,card] of cards){let valid=false;try{const clip=snapshot?snapshot.get(card.clipId):c.card(card.clipId);valid=!!clip&&clip.roomId===c.roomId&&clip.sourceKey===c.sourceKey&&clip.clipId===card.clipId&&clip.signature===clipSignatures.get(id)&&clip.manifest?.sha256===card.manifestSha256&&clip.expiresAtMs>now&&card.expiresAtMs>now}catch{}if(!valid){cards.delete(id);clipSignatures.delete(id);const item=stored.get(id);stored.delete(id);for(const ids of availability.values())ids.delete(id);if(item)dropLater(item.descriptor.infoHash,storedLedger(item))}}};
  const check=(c:Context,v:number,clip:ClipCard,signal?:AbortSignal,stillCurrent:()=>boolean=()=>true)=>{if(ctx!==c||version!==v||!c.current()||signal?.aborted||!stillCurrent()||!same(currentClip(c,clip.clipId),clip))throw new DOMException('Still cancelled','AbortError')};
  const send=(id:string,m:unknown)=>{const raw=JSON.stringify(m);return size(raw)<=4096&&!!ctx?.send(id,raw)};
  const broadcast=(m:unknown)=>{for(const peer of ctx?.peers()||[])send(peer,m)};

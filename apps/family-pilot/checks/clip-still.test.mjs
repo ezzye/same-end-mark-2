@@ -182,3 +182,25 @@ test('a missing old engine weak reference never drops the current engine object'
   assert.equal(still.imageDescriptor.infoHash.length,40);
  }finally{room.clear();globalThis.WeakRef=realWeakRef}
 });
+
+test('parent batch performs one checked list per still purge and rejects changed, expired and switched parents',async()=>{
+ const {identity,card:base}=await fixture(),parents=[],room=createClipStillRoom(),eng=engine(new Map());let batches=0,individual=0;
+ const current={value:true};room.attach({...setup(base,eng,identity.privateKey,[]),current:()=>current.value,card:id=>{individual++;return parents.find(x=>x.clipId===id)},cards:()=>{batches++;return parents.slice()}});
+ for(let i=0;i<30;i++){const {signature,...unsigned}=base;const card=await signClipCard({...unsigned,clipId:randomKey()},identity.privateKey);parents.push(card);await room.publish(card,{bytes:jpeg,width:2,height:2,atMs:100},new AbortController().signal)}
+ batches=individual=0;assert.equal(room.list().length,30);assert.equal(batches,1);assert.equal(individual,0);
+ room.attach({...setup(base,eng,identity.privateKey,[]),card:id=>{individual++;return parents.find(x=>x.clipId===id)}});individual=0;for(let i=0;i<30;i++)assert.equal(room.list().length,30);assert.equal(individual,900,'previous per-parent calls across 30 reads');
+ room.attach({...setup(base,eng,identity.privateKey,[]),card:id=>{individual++;return parents.find(x=>x.clipId===id)},cards:()=>{batches++;return parents.slice()}});batches=individual=0;for(let i=0;i<30;i++)assert.equal(room.list().length,30);assert.equal(batches,30,'one current parent snapshot per read');assert.equal(individual,0);
+ const changed=parents[0];parents[0]={...changed,signature:'changed'};parents[1]={...parents[1],expiresAtMs:Date.now()-1};assert.equal(room.list().length,28);
+ parents.splice(0);assert.equal(room.list().length,0);current.value=false;room.clear();
+});
+
+test('a reentrant room switch during parent snapshot does not purge the replacement room',async()=>{
+ const {identity,card}=await fixture(),room=createClipStillRoom(),eng=engine(new Map());let switched=false;const next=setup(card,eng,identity.privateKey,[]);room.attach({...next,cards:()=>{if(!switched){switched=true;room.attach(next)}return []}});
+ await room.publish(card,{bytes:jpeg,width:2,height:2,atMs:100},new AbortController().signal);assert(switched);assert.equal(room.list().length,1);room.clear();
+});
+
+test('failed parent batch falls back to live per-card checks without keeping a removed parent',async()=>{
+ const {identity,card}=await fixture(),room=createClipStillRoom(),eng=engine(new Map());let held=card,lookups=0,broken=false;
+ room.attach({...setup(card,eng,identity.privateKey,[]),card:()=>{lookups++;return held},cards:()=>{if(broken)throw Error('unavailable');return held?[held]:[]}});
+ await room.publish(card,{bytes:jpeg,width:2,height:2,atMs:100},new AbortController().signal);held=undefined;broken=true;lookups=0;assert.equal(room.list().length,0);assert.equal(lookups,1);room.clear();
+});
