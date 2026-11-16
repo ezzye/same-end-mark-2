@@ -1,0 +1,24 @@
+# Mark 2 Pages: obsolete root-worker retirement
+
+16 November 2026. This change addresses a returning browser profile retaining an obsolete root service worker and sometimes displaying an old homepage. It is not evidence of an all-user outage.
+
+Only `apps/family-pilot/scripts/prepare-pages.mjs` ships the retirement script, as `/sw.js`, and pins its exact bytes in the Pages asset manifest. The coordinator application build and Mark 1 are unchanged. The retirement script has only an activation handler, which unregisters its own root registration. It has no `skipWaiting`, message handler, fetch handler, cache operations, client claiming, navigation or reload code. Browser lifecycle therefore keeps the old active worker in control until no old controlled client remains. It does not register a worker for a fresh visitor.
+
+**Correction to the first local proposal:** its unconditional `skipWaiting` was unsafe for an active legacy room relying on service-worker-only media routes. The earlier test proved only document continuity, not continuity of those routes. That proposal is superseded. The first private result, `retirement-browser-result.json`, is retained as evidence of its limited test, not acceptance of the revised approach.
+
+## Verification
+
+- `npm run build`: passed using existing pinned dependencies and local ASR assets, without downloading new assets.
+- `node --test checks/public-app-assets.test.mjs checks/pages-retirement-worker.test.mjs`: 6 passed. Covers normal activation only, root-only unregister, absent forced-activation message handler, no fetch/client/storage access, Pages-only inclusion, content pinning and normal static-policy verification.
+- Revised `node checks/pages-retirement-browser.mjs`: one isolated localhost Chrome case passed. A disposable persistent profile installed a synthetic old root worker, stored localStorage/IndexedDB/cache sentinels, closed, and reopened. The returning root navigation demonstrably came from the worker's old homepage fallback. An open synthetic room continuously fetched an HLS-like manifest and segments provided only by that worker; the HTTP server returned 404 for the same manifest route. Updating `/sw.js` left the retirement worker waiting. Messages asking it to skip waiting or activate had no effect. The old controller, running document, media-route fetches, increasing synthetic position, unsent draft and timer survived. A homepage reload while the room remained open still returned the old worker homepage. After all old controlled pages closed, normal browser activation unregistered the obsolete registration. An ordinary reopen then reached the synthetic Mark 2 directory over the network. Saved draft/position, localStorage, IndexedDB, caches and cache contents remained. With the registration retired, an offline reload failed rather than using the retained old homepage cache.
+
+The browser test used only localhost and synthetic content. Its disposable profile and server were closed afterward. It did not access a production room or alter a physical device. The HLS-like case verifies service-worker fetch continuity and a synthetic advancing position; it is not actual HLS decoding, real media playback or full legacy-room qualification. The test uses an explicit registration update to make discovery deterministic; automatic update discovery timing and real-host delivery/cache headers remain deployment/physical checks.
+
+## Exact active-room and offline limits
+
+- A stale homepage may remain indefinitely while any old controlled tab, installed-app window or room stays open. Reloading that homepage alone is not a migration mechanism while another old controlled client remains. Close all old controlled pages when safe, then reopen the site online. There is no forced close, reload or replacement of an active room.
+- An active room retains the old worker's media behavior while the retirement waits. This change does not repair an already broken room, supply missing media, or qualify network changes inside the old worker.
+- Retirement must first be fetched successfully. If it has not been downloaded while online, an offline browser can continue using the old installed worker. Once downloaded, normal activation can occur when old clients disappear.
+- After retirement there is no service-worker offline navigation or legacy virtual-media fallback. Old cached objects and disk data are retained but are not automatically served by a retired worker. The public homepage must be reached online; preserved cached data alone does not make the new app offline-capable.
+
+The revised browser run was recorded privately outside this repository as `retirement-waiting-browser-result.json`. No external publication, deployment, physical-device action or owner-README change was performed by this slice.
