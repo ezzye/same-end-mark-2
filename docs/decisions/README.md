@@ -93,3 +93,4 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [063 — Listed rooms can be joined from the homepage](063-listed-rooms-open-directly.md): proposed; explicit listing consent, separate revocable listing admission, and an approval path when shared links are off.
 - [067 — Not all bytes are the same](067-what-matters-decides.md): patch, not released. Valuable moments per programme, a boxing profile, and key-moment clips prepared first.
 - [066 — Full passages, held to the standard of subtitles](066-passages-and-the-gist-standard.md): patch, not released. A longer signed post format, a prompt for two or three paragraphs, and a gateway standard that refuses only invented decisive events.
+- [065 — Post to social sites from any device](065-post-to-social-sites.md): patch, not released. Share dialogs offer X, WhatsApp, Threads, Bluesky, Telegram, Facebook, Instagram and TikTok as ordinary links carrying the room link.

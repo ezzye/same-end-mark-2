@@ -36,6 +36,12 @@ try{
  assert.match(exported,/^What a moment for the home side\.\n\nJoin our private watchalong: http/);assert.doesNotMatch(exported,/\bAI\b|can be wrong/);log.checks.disclosureSurvivesEditing=true;
  const link=exported.match(/https?:\/\/\S+$/)[0],params=new URLSearchParams(new URL(link).hash.slice(1)),reference=params.get('post');
  assert.match(reference,/^ai:[A-Za-z0-9_-]{43}:[A-Za-z0-9_-]{43}$/);assert.equal(new URL(link).search,'');log.checks.linkCarriesSignedPostReference=true;
+ // Social sites: ordinary links built from the prepared text, on a laptop with no share sheet.
+ await dialog.locator('[data-action="social-open"]').click();const social=await dialog.locator('.social-share a').evaluateAll(as=>as.map(a=>({id:a.dataset.social,href:a.href,target:a.target,rel:a.rel})));
+ log.social=social.map(s=>s.id);assert.deepEqual(social.map(s=>s.id),['x','whatsapp','threads','bluesky','telegram','facebook','instagram','tiktok']);assert(social.every(s=>s.target==='_blank'&&s.rel==='noopener noreferrer'&&s.href.startsWith('https://')));
+ const xUrl=new URL(social[0].href);assert.equal(xUrl.searchParams.get('url'),link,'the X post links back to the room at this post');assert.match(xUrl.searchParams.get('text'),/^What a moment for the home side\./);
+ await dialog.locator('textarea').fill('Changed after preparing.');const blocked=await dialog.locator('.social-share a[data-social="x"]').evaluate(a=>{const e=new MouseEvent('click',{bubbles:true,cancelable:true});a.dispatchEvent(e);return e.defaultPrevented});
+ log.checks.socialLinksCarryRoomLink=true;assert.equal(blocked,true,'a link built from text that has since changed does not open');log.checks.staleSocialLinkRefused=true;
  await dialog.locator('button',{hasText:'Close'}).click();
  await step('newcomer opens the link in Firefox');
  const freshContext=await fox.newContext({viewport:{width:390,height:700}}),fresh=await freshContext.newPage();await fresh.goto(link);await ready(fresh);log.checks.newcomerAdmitted=true;

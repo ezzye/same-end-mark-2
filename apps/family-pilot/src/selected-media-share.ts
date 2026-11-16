@@ -1,4 +1,5 @@
 import { safeOutboundCaption } from "./outbound-safe";
+import { attachSocialShare } from "./social-share";
 import twitterText from "twitter-text";
 import { clipContextNote, clipSourceNote } from "./clip-presentation";
 import type { ClipCard } from "./clip-contract";
@@ -140,6 +141,8 @@ export function createSelectedMediaShare(options: {
     details,
     fullCaption,
   );
+  // The clip file is offered beside the social links, for sites that need the video uploaded by hand.
+  attachSocialShare({ dialog, full: fullCaption, status, file: () => prepared?.file });
   document.body.append(dialog);
   let previewUrl = "",
     draftRoom = "";

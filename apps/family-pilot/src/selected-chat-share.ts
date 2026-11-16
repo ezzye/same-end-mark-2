@@ -1,4 +1,5 @@
 import { safeOutboundCaption } from "./outbound-safe";
+import { attachSocialShare } from "./social-share";
 import twitterText from "twitter-text";
 import type { FeedEntry } from "./room-feed";
 
@@ -132,6 +133,7 @@ export function createSelectedChatShare(options: {
   prepare.type = "button";
   prepare.textContent = "Prepare share text";
   dialog.insertBefore(prepare, native);
+  attachSocialShare({ dialog, full: fullCaption, status });
   native.hidden = true;
   prepare.onclick = () => {
     void (async () => {
