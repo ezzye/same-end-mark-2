@@ -9,6 +9,7 @@ import {validateCommentaryResult,type CommentaryResult} from './commentary-contr
 
 export type ClipCaptionEntry={type:'ai-clip-caption';version:'semk2-clip-caption/1';roomId:string;sourceKey:string;clipId:string;manifestSha256:string;durationMs:number;text:string;model:'deepseek-flash';evidence:{transcript:ClipAudioProof;quote:string}[];signature:string};
 export type ClipAudioPassages={type:'clip-audio-passages/1';primary:ClipAudioProof;secondary:ClipAudioProof};
+export type ClipCaptionReading={caption?:ClipCaptionEntry;recognition?:ClipAudioProof;passages?:ClipAudioPassages};
 type SampleReading={recognition?:ClipAudioProof;passages?:ClipAudioPassages};
 
 /** Choose one signed reading for both peer arrival and disk reconciliation. */
@@ -62,8 +63,8 @@ export function validateClipCaptionEntry(value:unknown,roomId:string,sourceKey:s
  const {signature,...unsigned}=e;if(!verifySourceSignature(signature,payload(unsigned),sourceKey))throw Error('Caption signature rejected');return e;
 }
 export function createClipCaptionRoom(added:(entry:ClipCaptionEntry)=>void=()=>{},recognitionAdded:(entry:ClipAudioProof)=>void=()=>{}){
- let ctx:Context|undefined,version=0,pending=0;const entries=new Map<string,ClipCaptionEntry>(),recognitions=new Map<string,ClipAudioProof>(),passageEntries=new Map<string,ClipAudioPassages>(),seen=new Set<string>(),rates=new Map<string,{at:number;count:number}>();
- function validCard(c:Context,id:string){const card=c.card(id);if(!card)return;try{return validateClipCard(card,c.roomId,c.sourceKey)}catch{return}}
+ let ctx:Context|undefined,readContext:Pick<Context,'roomId'|'sourceKey'|'card'>|undefined,version=0,pending=0;const entries=new Map<string,ClipCaptionEntry>(),recognitions=new Map<string,ClipAudioProof>(),passageEntries=new Map<string,ClipAudioPassages>(),seen=new Set<string>(),rates=new Map<string,{at:number;count:number}>();
+ function validCard(c:Pick<Context,'roomId'|'sourceKey'|'card'>,id:string){const card=c.card(id);if(!card)return;try{return validateClipCard(card,c.roomId,c.sourceKey)}catch{return}}
  function purge(){const c=ctx;if(!c)return;for(const map of [entries,recognitions])for(const [id,e] of map){const card=validCard(c,id);if(!card||card.manifest.sha256!==e.manifestSha256||card.durationMs!==e.durationMs)map.delete(id)}for(const [id,e] of passageEntries)if(!recognitions.has(id)||JSON.stringify(recognitions.get(id))!==JSON.stringify(e.primary))passageEntries.delete(id)}
  function applyReading(recognition:ClipAudioProof,passages?:ClipAudioPassages){
   purge();
@@ -90,6 +91,19 @@ export function createClipCaptionRoom(added:(entry:ClipCaptionEntry)=>void=()=>{
  }
  const sync=createPacedRoomSnapshot({peers:()=>ctx?.current()?ctx.peers():[],frames:()=>{purge();return [...passageEntries.values(),...recognitions.values(),...entries.values()].reverse().map(e=>JSON.stringify(e))},valid:currentFrame,send:(peer,raw)=>ctx?.send(peer,raw)===true});
  return {
+  /** Live targeted read: retain the same parent signature, binding and time checks
+   * without purging every other caption for each displayed row. */
+  readFor(id:string):ClipCaptionReading{
+   const owner=ctx,c=owner??readContext,v=version;if(!c)return {};
+   const card=validCard(c,id);if(ctx!==owner||version!==v)return {};
+   if(!card){entries.delete(id);recognitions.delete(id);passageEntries.delete(id);return {}}
+   const matches=(e:ClipCaptionEntry|ClipAudioProof)=>e.manifestSha256===card.manifest.sha256&&e.durationMs===card.durationMs;
+   const caption=entries.get(id),recognition=recognitions.get(id);
+   if(caption&&!matches(caption))entries.delete(id);if(recognition&&!matches(recognition))recognitions.delete(id);
+   const passages=passageEntries.get(id);
+   if(passages&&(!recognitions.has(id)||JSON.stringify(recognitions.get(id))!==JSON.stringify(passages.primary)))passageEntries.delete(id);
+   return JSON.parse(JSON.stringify({caption:entries.get(id),recognition:recognitions.get(id),passages:passageEntries.get(id)}));
+  },
   restoreRecognition(entry:ClipAudioProof){const c=ctx;if(!c?.current())return;try{const parent=validCard(c,entry.clipId);if(parent)applyReading(validateClipRecognition(entry,c.roomId,c.sourceKey,parent))}catch{}},
   recognitions(){purge();return [...recognitions.values()]},
   passages(){purge();return [...passageEntries.values()]},
@@ -97,7 +111,7 @@ export function createClipCaptionRoom(added:(entry:ClipCaptionEntry)=>void=()=>{
   publishPassages(card:ClipCard,primary:ClipAudioProof,secondary:ClipAudioProof,stillCurrent:()=>boolean=()=>true){const c=ctx;if(!c?.privateKey||!c.current()||!stillCurrent()||!sameCard(validCard(c,card.clipId),card))return false;try{const e=validateClipAudioPassages({type:'clip-audio-passages/1',primary,secondary},c.roomId,c.sourceKey,card);if(!stillCurrent()||!applyReading(e.primary,e))return false;for(const peer of c.peers())send(peer,JSON.stringify(e));return true}catch{return false}},
   publishRecognition(card:ClipCard,proof:ClipAudioProof,stillCurrent:()=>boolean=()=>true){const c=ctx;if(!c?.privateKey||!c.current()||!stillCurrent()||!sameCard(validCard(c,card.clipId),card))return false;const e=validateClipRecognition(proof,c.roomId,c.sourceKey,card);if(!stillCurrent()||!applyReading(e))return false;for(const peer of c.peers())send(peer,JSON.stringify(e));return true},
   restore(entry:ClipCaptionEntry){const c=ctx;if(!c?.current())return;try{const parent=validCard(c,entry.clipId);if(parent)apply(validateClipCaptionEntry(entry,c.roomId,c.sourceKey,parent))}catch{}},
-  attach(c:Context){sync.clear();ctx=c;version++;purge()},detach(){sync.clear();ctx=undefined;version++;rates.clear()},clear(){sync.clear();ctx=undefined;version++;entries.clear();recognitions.clear();passageEntries.clear();seen.clear();rates.clear()},list(){purge();return [...entries.values()]},
+  attach(c:Context){sync.clear();ctx=c;readContext={roomId:c.roomId,sourceKey:c.sourceKey,card:c.card};version++;purge()},detach(){sync.clear();ctx=undefined;version++;rates.clear()},clear(){sync.clear();ctx=undefined;readContext=undefined;version++;entries.clear();recognitions.clear();passageEntries.clear();seen.clear();rates.clear()},list(){purge();return [...entries.values()]},
   async publish(card:ClipCard,result:CommentaryResult,proofs:ClipAudioProof[],stillCurrent:()=>boolean=()=>true){
    const c=ctx,v=version;
    if(!c?.privateKey||!c.current()||pending>=4||!sameCard(validCard(c,card.clipId),card)||!stillCurrent())throw Error('Clip caption unavailable');

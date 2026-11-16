@@ -283,3 +283,14 @@ test('a saved caption cannot revive an orphaned media header', async () => {
     assert.equal(reopened.captions().length, 0);
   } finally { f.close() }
 });
+
+
+test('targeted caption read preserves restored commitment admission and live revocation',async()=>{
+ const f=await fixture();try{
+  await f.holder.enableStorage();const {card,caption}=await f.publish();await f.holder.refreshCommitted();await f.holder.download(card.clipId,signal());
+  const reopened=f.reopen();await reopened.enableStorage();assert.deepEqual(reopened.captionFor(card).caption,caption);
+  const proof=f.captionProof;f.captionProof=undefined;assert.equal(reopened.captionFor(card).caption,undefined);
+  f.captionProof=proof;assert.deepEqual(reopened.captionFor(card).caption,caption);
+  const detached=reopened.captionFor(card);detached.caption.text='Display copy only';assert.deepEqual(reopened.captionFor(card).caption,caption);
+ }finally{f.close()}
+});
