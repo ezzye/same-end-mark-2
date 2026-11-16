@@ -1597,7 +1597,7 @@ let transcriptActive=false,transcriptStarting=false;
 type StoryOwner={roomId:string;sourceKey:string;privateKey:CryptoKey;token:string;invitation:string;expiresAt:number;deadlineMono:number};
 let storyOwner:StoryOwner|undefined,chatRoomExpiresAt=0,chatRoomDeadlineMono=0;
 function storyOwnerCurrent(owner=storyOwner){return !!owner&&storyOwner===owner&&Date.now()<owner.expiresAt&&performance.now()<owner.deadlineMono;}
-const storyConnection=createStoryConnection({current:()=>!!storyOwner&&moments.active,connected:()=>role==='host'&&ws?.readyState===WebSocket.OPEN,hasParticipants:()=>peers.size>0,renew:renewStoryConnection,ended:text=>{moments.stop(text);message(text,true)},status:text=>{$('moments-connection').textContent=text}});
+const storyConnection=createStoryConnection({current:()=>!!storyOwner&&moments.active,connected:()=>role==='host'&&ws?.readyState===WebSocket.OPEN,hasParticipants:()=>peers.size>0,renew:renewStoryConnection,preserveCapture:true,retryLocal:retryStoryRecording,terminal:error=>error instanceof RoomTicketError&&[401,403,404,410].includes(error.status)&&error.code!=='room-full',ended:text=>{moments.stop(text);message(text,true)},status:text=>{$('moments-connection').textContent=text}});
 let idleHostOwner:StoryOwner|undefined;
 const idleHostConnection=createStoryConnection({current:()=>!!idleHostOwner,connected:()=>role==='host'&&ws?.readyState===WebSocket.OPEN,hasParticipants:()=>peers.size>0,renew:renewIdleHostConnection,ended:()=>{idleHostOwner=undefined;message('Automatic room reconnection stopped. Start a new room to invite people again.',true)},status:()=>message('Reconnecting the private room…'),maxAttempts:8,maxDelayMs:8000});
 function reconnectIdleHost(){if(!sourcePrivate||!roomId||!sourceKey||!token||!chatRoomExpiresAt||Date.now()>=chatRoomExpiresAt||performance.now()>=chatRoomDeadlineMono)return;if(!idleHostOwner){idleHostOwner={roomId,sourceKey,privateKey:sourcePrivate,token,invitation:lastInvitation,expiresAt:chatRoomExpiresAt,deadlineMono:chatRoomDeadlineMono};idleHostConnection.start(chatRoomExpiresAt)}idleHostConnection.lost()}
@@ -2104,11 +2104,11 @@ async function requestRoomTicket(info:RoomConnectionInfo,newRole:'host'|'viewer'
    roomId:info.roomId,token:info.token,sourceKey:info.sourceKey,forwarding,...(config.roomChatVersion===1?{roomChatVersion:1}:{}),
    ...(newRole==='viewer'&&config.viewerResume&&viewerKey?{viewerSessionKey:viewerKey}:{}),...(info.profile?{profile:info.profile}:{})
  })},signal);
- if(!response.ok)throw new RoomTicketError(response.status,data.error||'The room invitation is unavailable');
+ if(!response.ok)throw new RoomTicketError(response.status,data.error||'The room invitation is unavailable',data.code);
  if(typeof data.ticket!=='string'||!data.ticket)throw Error('Missing room connection ticket');
  return data.ticket as string;
 }
-class RoomTicketError extends Error {constructor(readonly status:number,message:string){super(message)}}
+class RoomTicketError extends Error {constructor(readonly status:number,message:string,readonly code?:string){super(message)}}
 
 function retireDeniedRecovery(status:number,expectedRoom:string){
  if(![401,403,404,410].includes(status)||roomId!==expectedRoom)return;
@@ -2134,7 +2134,7 @@ async function withRecoverySocket(info:RoomConnectionInfo,newRole:'host'|'viewer
    if(!sameRoom()||!localSocialPlaybackCurrent())throw new DOMException('Room reconnection cancelled','AbortError');
    await replace({socket,ticket});
  }catch(error){
-   if(error instanceof RoomTicketError&&sameRoom())retireDeniedRecovery(error.status,info.roomId);
+   if(error instanceof RoomTicketError&&sameRoom())if(error.code!=='room-full')retireDeniedRecovery(error.status,info.roomId);
    throw error;
  }finally{if(socket&&ws!==socket)socket.close()}
 }
@@ -2314,7 +2314,7 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
   }
  }), 'Room join').finally(()=>signal.removeEventListener('abort',abortJoin));}catch(error){
   disposeIce();disposeKeepalive();disposeOutgoing();const reason=signal.aborted?abortReason(signal):error;
-  if(reason instanceof RoomTicketError&&preserved&&generation===session&&!leaving)retireDeniedRecovery(reason.status,info.roomId);
+  if(reason instanceof RoomTicketError&&preserved&&generation===session&&!leaving)if(reason.code!=='room-full')retireDeniedRecovery(reason.status,info.roomId);
   if(socket){socket.onopen=null;socket.onmessage=null;socket.onclose=null;socket.onerror=null;socket.close()}
   if(reason instanceof TicketUpgradeError&&newRole==='viewer'&&!retry?.attempted&&!signal.aborted&&generation===session&&!leaving){
    // The next ticket can fail before it owns a socket. Detach this failed
@@ -2589,19 +2589,23 @@ async function restoreHostConnection(owner:StoryOwner,keepStory:boolean){
    if(!current()||session!==expected)throw new DOMException('Room reconnection cancelled','AbortError');
  });
 }
+async function retryStoryRecording(){
+ const owner=storyOwner,expected=session;
+ if(!owner||!storyOwnerCurrent(owner)||!moments.active||role!=='host'||ws?.readyState!==WebSocket.OPEN)throw Error('Room is unavailable');
+ const choices={audio:$<HTMLInputElement>('clip-audio-opt-in').checked,pictures:$<HTMLInputElement>('clip-still-opt-in').checked,captions:$<HTMLInputElement>('clip-caption-opt-in').checked,commentary:$<HTMLInputElement>('commentary-opt-in').checked};
+ const restarted=await moments.restartRecording();
+ if(storyOwner!==owner||!storyOwnerCurrent(owner)||!moments.active||session!==expected||role!=='host'||ws?.readyState!==WebSocket.OPEN)throw new DOMException('Room reconnection cancelled','AbortError');
+ if(!restarted){audioInterrupted=true;renderProgramme();throw Error('Screen recording could not restart after reconnecting.');}
+ audioController.enable(choices.audio);clipStillController.enable(choices.pictures);clipCaptionController.enable(choices.captions);commentaryController.enable(choices.commentary);
+ speechReadiness.update(transcriptSource);moments.wake();
+}
 async function renewStoryConnection(){
  const owner=storyOwner;if(!owner||!moments.active)return;
- const choices={audio:$<HTMLInputElement>('clip-audio-opt-in').checked,pictures:$<HTMLInputElement>('clip-still-opt-in').checked,captions:$<HTMLInputElement>('clip-caption-opt-in').checked,commentary:$<HTMLInputElement>('commentary-opt-in').checked};
  const expected=session+1;
  await restoreHostConnection(owner,true);
  if(storyOwner!==owner||!moments.active||session!==expected)return;
- // The room and its invitation are usable as soon as the host rejoins.
  lastInvitation=owner.invitation;$<HTMLInputElement>('invite-output').value=owner.invitation;
- if(!await moments.restartRecording()){audioInterrupted=true;renderProgramme();throw Error('Screen recording could not restart after reconnecting.');}
- if(storyOwner!==owner||!moments.active||session!==expected)return;
- audioController.enable(choices.audio);clipStillController.enable(choices.pictures);clipCaptionController.enable(choices.captions);commentaryController.enable(choices.commentary);
- speechReadiness.update(transcriptSource);
- moments.wake();
+ await retryStoryRecording();
 }
 // Recovery is viewer-only and uses one in-memory secret for this invitation.
 async function renewIdleHostConnection(){
