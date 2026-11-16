@@ -114,3 +114,14 @@ test('an uncited missing development is declined instead of publishing a half-tr
  const draft={kind:'update',headline:'An update',text:sources[1].text,significance:1,evidence:[{ref:'2',quote:sources[1].text}],notes:[],explain:'',revises:''};
  const req=[];const gen=createDeepseekCommentary({apiKey:'test',fetchImpl:provider(draft,{supported:true},req)});await assert.rejects(gen({transcripts:sources,freshRefs:[1,2],purpose:'editor',context}),{code:'COMMENTARY_POLICY'});assert.equal(req.length,1);
 });
+
+test('garbled passing action stays in the raw transcript even when quoted or the verifier approves it',async()=>{
+ const source='Marapass is the ball to Joe on the left.';
+ for (const kind of ['quote','update']) {
+  const draft={...post(source,source),kind};
+  await assert.rejects(invoke(provider(draft,{supported:true},[]),source,source),e=>e.code==='COMMENTARY_POLICY');
+ }
+ const good='Mara passes the ball to Joe on the left.';
+ const accepted=await invoke(provider(post(good,good),{supported:true},[]),good,good);
+ assert.equal(accepted.text,good);
+});
