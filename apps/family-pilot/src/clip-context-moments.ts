@@ -40,7 +40,7 @@ type Session = {
   ring:MediaInput[]; cues:Cue[]; ids:Map<string,number>; adjacentScore:ReturnType<typeof createAdjacentScoreCue>; timer?:ReturnType<typeof setTimeout>;
   queue:Job[]; pendingEvent?:{value:TranscriptEvent;current:()=>boolean;key:string;received:RoundClock}; pinned?:Job; output?:MediaInput[]; workOperation?:Promise<void>; baselineDone:boolean; lastSelection:RoundClock;
   recording?:CaptureRecording; audioTap?:ExperimentalAudioRemux; recordingRetired?:boolean; suspended?:boolean; suspendOperation?:Promise<void>;
-  fallback?:ReturnType<typeof createClipMoments>; fallbackRestarts:RoundClock[]; fallbackEndTimer?:ReturnType<typeof setTimeout>; fallbackSourceOffsetMs?:number;
+  fallback?:ReturnType<typeof createClipMoments>; fallbackRestarts:RoundClock[]; fallbackEndTimer?:ReturnType<typeof setTimeout>; fallbackSourceOffsetMs?:number; nativeVideoFallback?:boolean;
   transitioning:boolean; transitionGeneration:number; baselineRefusal?:'budget'|'missing';
 };
 const LOCAL_LIMIT=6*1024*1024, RING_MS=60000, FRAGMENTS=64, MAX_CUES=2;
@@ -130,6 +130,7 @@ export function createClipContextMoments(deps:Dependencies) {
   }
   function fallback(r:Session,reason:string){
     if(!valid(r)||r.transitioning||r.fallback)return;
+    if(reason==='Video capture fell more than 5 seconds behind.')r.nativeVideoFallback=true;
     r.transitioning=true;const transition=++r.transitionGeneration;retireRecording(r,'error');r.childAbort.abort();r.releaseChild?.();r.ring=[];r.cues=[];r.queue=[];r.pendingEvent=undefined;
     say(`${reason} Switching to another recording method.`);
     closing++;
@@ -146,6 +147,8 @@ export function createClipContextMoments(deps:Dependencies) {
         if(r.workOperation)await r.workOperation;
         if(!valid(r)||!r.master||r.transitionGeneration!==transition)return;
         const old=createClipMoments({...deps,
+          publisher:(stream,options)=>deps.publisher(stream,{...options,...(r.nativeVideoFallback?{videoFrameTiming:'native' as const}:{})}),
+          onEncoderFailure:detail=>{if(valid(r)&&detail==='Video capture fell more than 5 seconds behind.')r.nativeVideoFallback=true},
           choose:()=>Promise.resolve(r.master!.clone()),
           sourceChanged:value=>{
             if(!valid(r)||r.fallback!==old)return;

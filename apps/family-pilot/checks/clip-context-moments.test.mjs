@@ -375,3 +375,23 @@ test('slow picker fallback publishes its clip without inventing a bounded source
  assert.equal(h.publications.length,1);assert.equal(h.publications[0][4],undefined,'no signed temporal association without a measured common origin');
  h.controller.stop();
 });
+
+test('scheduler backlog chooses native frame timing for fallback and retains it after child retry',async()=>{
+ const h=harness();h.controller.start();await tick();assert.equal(h.options.videoFrameTiming,undefined);
+ h.options.onState('error','Video capture fell more than 5 seconds behind.');await tick();await tick();
+ assert.equal(h.calls.length,2);assert.equal(h.options.videoFrameTiming,'native');assert.equal(h.chooseCount,1);assert(h.master.getTracks().every(t=>t.readyState==='live'));
+ h.controller.stop();assert(h.master.getTracks().every(t=>t.readyState==='ended'));
+});
+
+test('fallback backlog switches subsequent child retries to native timing',async()=>{
+ const h=fallbackHarness();await h.start();assert.equal(h.rounds[0].options.videoFrameTiming,undefined);
+ h.rounds[0].options.onState('error','Video capture fell more than 5 seconds behind.');await h.advance(100);
+ assert.equal(h.rounds[1].options.videoFrameTiming,'native');h.fault();await h.advance(100);assert.equal(h.rounds[2].options.videoFrameTiming,'native');
+ assert.equal(h.chooseCount,1);h.controller.stop();assert(h.master.getTracks().every(t=>t.readyState==='ended'));
+});
+
+test('unsupported native processor fails closed and remains subject to recovery cooldown and Stop',async()=>{
+ const h=fallbackHarness();await h.start();h.rounds[0].options.onState('error','Video capture fell more than 5 seconds behind.');await h.advance(100);
+ for(let i=0;i<3;i++){const child=h.rounds.at(-1);assert.equal(child.options.videoFrameTiming,'native');child.options.onState('error','When no explicit frame rate is set, MediaStreamTrackProcessor is required');await h.advance(100)}
+ assert(h.reports.some(s=>s.includes('paused after repeated failures')));assert.equal(h.chooseCount,1);assert(h.master.getTracks().every(t=>t.readyState==='live'));const n=h.rounds.length;await h.advance(1000);assert.equal(h.rounds.length,n);h.controller.stop();assert(h.master.getTracks().every(t=>t.readyState==='ended'));assert.equal(h.timerCount(),0);
+});

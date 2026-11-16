@@ -24,6 +24,8 @@ export const independentUnitFiles = [
   'avc-level.test.mjs',
   'paced-picture-alignment.test.mjs',
   'experimental-receiver-correction-faults.mjs',
+  'native-frame-cadence.test.mjs',
+  'native-timing-mux.test.mjs',
   'encoder-preparation-faults.mjs',
   'encoder-profile-guard.test.mjs',
   'avc-lower-level-muxer.test.mjs',
