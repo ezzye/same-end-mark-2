@@ -225,3 +225,24 @@ test('an unresponsive partial audio supplier starts the next attempt with a fres
  assert.deepEqual(await f.guest.download(card.clipId,new AbortController().signal),bytes);
  assert(cleanRetry);
 });
+
+test('keyed audio reads validate only their own parent and keep revocation and claim expiry live',async()=>{
+ const f=await setup(),first=await publish(f),parents=new Map([[f.parent.clipId,f.parent]]),cards=[first];
+ const {signature:_p,...parentBase}=f.parent,{signature:_a,...assetBase}=first;
+ for(let i=1;i<30;i++){const parent=await signClipCard({...parentBase,clipId:randomKey()},f.identity.privateKey);parents.set(parent.clipId,parent);cards.push(await signClipAudioAssetCard({...assetBase,clipId:parent.clipId,manifestSha256:parent.manifest.sha256},f.identity.privateKey))}
+ let lookups=0,changed=0;const guest=createClipAudioAssets();guest.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:f.guestEngine,current:()=>true,card:id=>{lookups++;return parents.get(id)},peers:()=>['host'],send:()=>true,changed(){changed++},canForward:()=>true});
+ try{
+  for(const card of cards)guest.receive('host',JSON.stringify(card));for(let i=0;i<cards.length;i+=8)guest.receive('host',JSON.stringify({type:'clip-audio-asset-have',clipIds:cards.slice(i,i+8).map(c=>c.clipId)}));
+  lookups=0;for(const card of cards){assert.equal(guest.get(card.clipId)?.signature,card.signature);assert.equal(guest.available(card.clipId),1);assert.equal(guest.has(card.clipId),false)}
+  assert.equal(lookups,90,'each of 90 reads validates one parent rather than all 30');
+  lookups=0;assert.equal(guest.has('missing'),false);assert.equal(lookups,0,'a missing key does not scan other parents');
+  const victim=cards[5];parents.delete(victim.clipId);assert.equal(guest.get(victim.clipId),undefined);assert.equal(guest.available(victim.clipId),0);assert.equal(guest.canServeHash(victim.audioDescriptor.infoHash),false);
+  const forged=cards[6],oldParent=parents.get(forged.clipId);parents.set(forged.clipId,{...oldParent,caption:'altered without re-signing'});assert.equal(guest.get(forged.clipId),undefined,'mutated parent is revalidated on its next read');
+  const unexpired=cards[7];assert.equal(guest.available(unexpired.clipId),1);const clock=Date.now;try{const t=clock();Date.now=()=>t+30001;const before=changed;assert.equal(guest.available(unexpired.clipId),0,'availability expires on the keyed read');assert(changed>before)}finally{Date.now=clock}
+  assert(Object.isFrozen(guest.get(cards[8].clipId)));assert(Object.isFrozen(guest.get(cards[8].clipId).audioDescriptor));
+ }finally{guest.clear();f.host.clear();f.guest.clear()}
+});
+
+test('keyed read immediately withdraws an evicted local copy',async()=>{
+ const f=await setup(),card=await publish(f);try{f.wires.length=0;f.hostEngine.cache.delete(card.audioDescriptor.infoHash);assert.equal(f.host.has(card.clipId),false);assert(f.wires.some(m=>m.type==='clip-audio-asset-withdraw'&&m.clipIds.includes(card.clipId)));assert.equal(f.host.canServeHash(card.audioDescriptor.infoHash),false)}finally{f.host.clear();f.guest.clear()}
+});
