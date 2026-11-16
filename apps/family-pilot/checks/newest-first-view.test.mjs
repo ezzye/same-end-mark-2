@@ -378,7 +378,7 @@ test('Editor source details are available on demand and sharer edits hide the ol
  f.api.render([post]);const row=f.timeline.firstElementChild,nodes=n=>[n,...n.children.flatMap(nodes)],all=()=>nodes(row);
  const headline=all().find(n=>n.className==='card-headline'),details=all().find(n=>n.tag==='details');
  assert.equal(headline.hidden,false);assert.equal(headline.textContent,'Correction');assert.equal(details.open,undefined,'details start closed');
- assert(all().some(n=>n.textContent==='Correction'));assert(all().some(n=>n.textContent.startsWith('From transcript')));
+ assert(all().some(n=>n.textContent==='Correction'));assert(all().some(n=>n.textContent.startsWith('Room')));
  assert(details.children.some(n=>/Source offsets 1\.2–2\.0s/.test(n.textContent)));assert(!details.children.some(n=>!n.hidden&&/DeepSeek|\bAI\b/.test(n.textContent)));
  assert(nodes(details).some(n=>/quote does not verify the claim/.test(n.textContent)));
  const edited={...post,value:{...post.value,edited:true,text:'The sharer changed the account.'}};f.api.render([edited]);

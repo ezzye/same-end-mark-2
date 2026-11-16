@@ -391,7 +391,7 @@ test('long revisions keep signed legacy fallback and upgraded readers receive ed
   assert.equal(host.list()[0].version,'semk2-commentary/3');
   assert.equal(fresh.list()[0].text,long);
   assert.equal(old.list()[0].version,'semk2-commentary/2');
-  assert.match(old.list()[0].text,/^A goal was scored\. Open a newer version/);
+  assert.match(old.list()[0].text,/^A goal was scored\.$/);
   assert.equal(old.list()[0].id,id);
   await host.edit(id,'A corrected short account.');
   assert.equal(fresh.list()[0].text,'A corrected short account.');
@@ -448,7 +448,7 @@ test('large signed passages cross the real 4 KiB queue and an old reader gets re
   assert.ok(Buffer.byteLength(JSON.stringify(host.list()[0]))>4096);
   assert.ok(frames.some(raw=>JSON.parse(raw).type==='commentary-part/1'));
   assert.ok(frames.every(raw=>Buffer.byteLength(raw)<=4096));
-  assert.equal(modern.list()[0].text,text);assert.match(legacy.list()[0].text,/^A goal was scored\. Open a newer version/);
+  assert.equal(modern.list()[0].text,text);assert.match(legacy.list()[0].text,/^A goal was scored\.$/);
   const parts=frames.filter(raw=>JSON.parse(raw).type==='commentary-part/1');
   const probe=createCommentaryRoom(()=>{});probe.attach({...common,peers:()=>['host'],transcripts:()=>ts,send:()=>true});probe.ready('host');
   const bad=JSON.parse(parts[0]);bad.data=(bad.data[0]==='A'?'B':'A')+bad.data.slice(1);

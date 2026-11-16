@@ -33,3 +33,12 @@ test('a long default opening reserves the invitation and shortened URL using the
   assert(twitterText.parseTweet(editorShareText(caption,entry,link)).valid);
  }
 });
+
+test('default caption includes the weight of the actual prepared URL', async () => {
+ const {default:twitterText}=await import('twitter-text');
+ const link=directRoomLink('http://127.0.0.1:60783',room,cap,ref);
+ const entry={headline:'Penalty given',text:'The home side have a penalty after a challenge in the area. The referee has pointed to the spot.'};
+ const caption=editorShareCaption(entry,link);
+ assert(caption.includes('Penalty given'));
+ assert(twitterText.parseTweet(editorShareText(caption,entry,link)).valid);
+});

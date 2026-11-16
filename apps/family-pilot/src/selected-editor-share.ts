@@ -17,11 +17,11 @@ export function createSelectedEditorShare(options:{current:(entry:CommentaryEntr
  let selected:CommentaryEntry|undefined,generation=0,prepared='',preparedAt=0,preparedRoom='';
  const measure=(text:string,suffix:string)=>{const r=twitterText.parseTweet(text);fit.textContent=`X: ${r.weightedLength}/280 weighted characters${suffix}${r.valid?'':' — edit to fit'}`};
  const reset=()=>{prepared='';native.hidden=true;full.textContent='';full.hidden=true;social.clear()};
- let idle:ReturnType<typeof setTimeout>|undefined;
+ let idle:ReturnType<typeof setTimeout>|undefined,draftEdited=false;
  // The text and its room link are prepared without being asked for, on opening and again after an edit settles,
  // so posting is one choice: the site (ADR-070).
- const ready=async()=>{prepared=(await payload())||'';native.hidden=!prepared||typeof navigator.share!=='function';if(prepared){show(prepared);preparedAt=Date.now();preparedRoom=options.roomId();social.show()}};
- input.addEventListener('input',()=>{reset();measure(input.value,' before the room link');clearTimeout(idle);idle=setTimeout(()=>{void ready()},700)});
+ const ready=async()=>{const stamp=generation,next=await payload();if(stamp!==generation||!next)return;prepared=next;native.hidden=!prepared||typeof navigator.share!=='function';if(prepared){show(prepared);preparedAt=Date.now();preparedRoom=options.roomId();social.show()}};
+ input.addEventListener('input',()=>{generation++;draftEdited=true;reset();measure(input.value,' before the room link');clearTimeout(idle);idle=setTimeout(()=>{void ready()},700)});
  close.onclick=()=>dialog.close();dialog.addEventListener('close',()=>{clearTimeout(idle);generation++;selected=undefined;reset()});
  async function payload():Promise<string|undefined>{
   const entry=selected,run=generation,id=options.roomId(),text=input.value.trim();
@@ -29,12 +29,13 @@ export function createSelectedEditorShare(options:{current:(entry:CommentaryEntr
   if(!safeOutboundCaption(text)){status.textContent='Remove private links, invitation details or credentials before sharing.';return}
   let link:string;try{link=await options.link(id,entry)}catch{status.textContent='Could not prepare a room link. Try again.';return}
   if(run!==generation||selected!==entry||!options.current(entry)||id!==options.roomId()||text!==input.value.trim())return;
-  return editorShareText(text,entry,link);
+  if(!draftEdited)input.value=editorShareCaption(entry,link);
+  return editorShareText(input.value.trim(),entry,link);
  }
  const show=(text:string)=>{full.textContent=text;full.hidden=false;measure(text,'')};
  copy.onclick=()=>{void(async()=>{const text=await payload();if(!text)return;show(text);try{await navigator.clipboard.writeText(text);if(selected)status.textContent='Caption copied.'}catch{status.textContent='Could not copy. Select and copy the full prepared caption.'}})()};
  // Native share needs a fresh user gesture, so the text is prepared first.
  prepare.onclick=()=>{void(async()=>{prepared=(await payload())||'';native.hidden=!prepared||typeof navigator.share!=='function';if(prepared){show(prepared);preparedAt=Date.now();preparedRoom=options.roomId();status.textContent='Text prepared with a shareable room link.'}})()};
  native.onclick=()=>{const entry=selected;if(!entry||!options.current(entry)||!prepared||options.roomId()!==preparedRoom||Date.now()-preparedAt>30000){status.textContent='Prepare the share again.';return}const text=prepared;prepared='';native.hidden=true;try{void navigator.share({text}).then(()=>{if(selected===entry)status.textContent='Handed to share app.'}).catch(error=>{if(selected===entry)status.textContent=error?.name==='AbortError'?'Share cancelled. Your draft is kept.':'Could not open the share app.'})}catch{status.textContent='Sharing is unavailable on this device.'}};
- return {open(entry:CommentaryEntry){if(!options.current(entry))return;generation++;selected=entry;reset();input.value=editorShareCaption(entry);status.textContent='';disclosure.textContent='';disclosure.hidden=true;measure(input.value,' before the room link');if(!dialog.open)dialog.showModal();void ready()},close(){if(dialog.open)dialog.close()}};
+ return {open(entry:CommentaryEntry){if(!options.current(entry))return;generation++;selected=entry;draftEdited=false;reset();input.value=editorShareCaption(entry);status.textContent='';disclosure.textContent='';disclosure.hidden=true;measure(input.value,' before the room link');if(!dialog.open)dialog.showModal();void ready()},close(){if(dialog.open)dialog.close()}};
 }

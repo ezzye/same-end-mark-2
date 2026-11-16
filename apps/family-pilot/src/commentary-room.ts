@@ -10,12 +10,11 @@ import {validateCommentaryResult,validateEditorFields,validateEditorResult,isEdi
 export type CommentaryEntry={type:'ai-commentary';version:'semk2-commentary/1'|'semk2-commentary/2'|'semk2-commentary/3';kind?:EditorKind;headline?:string;significance?:1|2|3;updated?:boolean;roomId:string;sourceKey:string;id:string;revision:number;text:string;model:'deepseek-flash';evidence:{transcript:TranscriptEntry;quote:string}[];edited:boolean;withdrawn:boolean;signature:string};
 const ENTRY_BYTES_PASSAGE=8192;
 const FRAME_BYTES=4096, PART_BYTES=2100, PART_TTL=15000;
-const LEGACY_PASSAGE_NOTICE="Open a newer version of Same End to read the full post.";
-// Only retain a complete opening sentence; avoid presenting a chopped claim as complete.
-function legacyPassage(text:string){
- const match=text.match(/^(.+?[.!?])(?:\s|$)/s),opening=match?.[1]?.trim()??'';
- const candidate=opening?`${opening} ${LEGACY_PASSAGE_NOTICE}`:LEGACY_PASSAGE_NOTICE;
- return candidate.length<=PASSAGE_LIMITS.shortChars&&bytes(candidate)<=PASSAGE_LIMITS.shortBytes?candidate:LEGACY_PASSAGE_NOTICE;
+// Legacy viewers receive a complete, source-signed opening under the same post identity.
+function legacyPassage(text:string, headline?:string){
+ const opening=text.match(/^(.+?[.!?])(?:\s|$)/s)?.[1]?.trim();
+ if(opening && opening.length<=PASSAGE_LIMITS.shortChars && bytes(opening)<=PASSAGE_LIMITS.shortBytes)return opening;
+ return headline?.trim()||'Room update';
 }
 const longText=(text:unknown)=>typeof text==='string'&&(text.length>PASSAGE_LIMITS.shortChars||new TextEncoder().encode(text).length>PASSAGE_LIMITS.shortBytes);
 function wireParts(e:CommentaryEntry):string[]{
@@ -104,9 +103,9 @@ export function createCommentaryRoom(added:(entry:CommentaryEntry)=>void){
  const stale=(e:CommentaryEntry)=>proofState(e)==='stale';
  function validateKnown(e:CommentaryEntry){for(const p of e.evidence){const h=history.get(p.transcript.id);if(h&&h.revision===p.transcript.revision&&h.canonical!==canonicalize(p.transcript))throw Error('Conflicting transcript history')}}
  function apply(e:CommentaryEntry,snapshot=false){const old=entries.get(e.id);if(!old&&(seen.has(e.id)||seen.size>=2000))return false;if(old){
-  // A source-signed v2 notice can be replaced by its full v3 counterpart at
+  // A source-signed v2 opening can be replaced by its full v3 counterpart at
   // the same revision when the viewer's capability handshake completes.
-  if(e.revision===old.revision&&old.version==='semk2-commentary/2'&&e.version==='semk2-commentary/3'&&(old.text===e.text||old.text.endsWith(LEGACY_PASSAGE_NOTICE))&&!old.withdrawn){
+  if(e.revision===old.revision&&old.version==='semk2-commentary/2'&&e.version==='semk2-commentary/3'&&(old.text===e.text||old.text===legacyPassage(e.text,e.headline))&&!old.withdrawn){
    const {version:ov,text:ot,signature:os,...o}=old,{version:nv,text:nt,signature:ns,...n}=e;
    if(canonicalize(o)!==canonicalize(n))return false;
    entries.set(e.id,e);ctx?.changed();return true;
@@ -131,7 +130,7 @@ export function createCommentaryRoom(added:(entry:CommentaryEntry)=>void){
  async function issue(base:Omit<Unsigned,'signature'|'type'|'version'|'roomId'|'sourceKey'|'id'|'revision'>,id=randomKey(),revision=0,stillCurrent:()=>boolean=()=>true){const c=ctx,v=version;if(!c?.privateKey||!c.current()||pending>=8)throw Error('Commentary unavailable');pending++;try{const unsigned:Unsigned={type:'ai-commentary',version:base.headline===undefined?'semk2-commentary/1':entries.get(id)?.version==='semk2-commentary/3'||longText(base.text)?'semk2-commentary/3':'semk2-commentary/2',roomId:c.roomId,sourceKey:c.sourceKey,id,revision,...base};const signature=b64(new Uint8Array(await crypto.subtle.sign('Ed25519',c.privateKey,payload(unsigned))));if(ctx!==c||version!==v||!c.current()||!stillCurrent())return;const e=validateCommentaryEntry({...unsigned,signature},c.roomId,c.sourceKey,c.transcripts());validateKnown(e);
  let fallback:CommentaryEntry|undefined;
  if(e.version==='semk2-commentary/3'){
-  const legacy:Unsigned={...unsigned,version:'semk2-commentary/2',text:e.withdrawn?'':longText(e.text)?legacyPassage(e.text):e.text};
+  const legacy:Unsigned={...unsigned,version:'semk2-commentary/2',text:e.withdrawn?'':longText(e.text)?legacyPassage(e.text,e.headline):e.text};
   const legacySignature=b64(new Uint8Array(await crypto.subtle.sign('Ed25519',c.privateKey,payload(legacy))));
   if(ctx!==c||version!==v||!c.current()||!stillCurrent())return;
   fallback=validateCommentaryEntry({...legacy,signature:legacySignature},c.roomId,c.sourceKey,c.transcripts());
