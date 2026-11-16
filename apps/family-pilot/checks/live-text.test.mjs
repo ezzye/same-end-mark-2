@@ -8,14 +8,19 @@ const live=(text,kind='update')=>subedit({kind,headline:'A chance goes over',tex
 
 test('the Editor is told to write live text from the transcript, not to pass it through',()=>{
  for(const profile of ['football','general']){const p=editorPrompt(profile);
-  assert.match(p,/Write live text, not a transcript\./);assert.match(p,/a single accurate sentence is better/);assert.match(p,/never print the garble/);assert.match(p,/Never state a numerical score yourself/);
+  assert.match(p,/Write live text, not a transcript\./);assert.match(p,/Write a full passage, not a single sentence\./);assert.match(p,/two or three short paragraphs, separated by a blank line, of about 90 to 180 words/);assert.match(p,/rather than padding/);assert.match(p,/at most 1,500 characters and 2,400 UTF-8 bytes/);assert.match(p,/never print the garble/);assert.match(p,/Never state a numerical score yourself/);
   assert.match(p,/Repair the grammar and ordinary words of garbled speech when you write/);assert.doesNotMatch(p,/Never silently repair garbled speech/);assert.match(p,/never guess a person, team, role or score/);
   assert.match(p,/The room reads your posts instead of the raw transcript/);}
  assert.match(editorCaptionPrompt('football'),/Never silently repair garbled speech/,'captions keep the stricter rule');
 });
 
 test('live-text sub-editing asks for complete sentences without padding',()=>{
- assert.deepEqual(live(good),[]);assert.equal(LIVE_TEXT_MAX,340);
+ assert.deepEqual(live(good),[]);assert.equal(LIVE_TEXT_MAX,1400);
+ const rich=(text,sourceWords)=>subedit({kind:'update',headline:'A chance goes over',text},[],[],{liveText:true,sourceWords});
+ assert.match(rich('Spain have the ball.',120).join(' '),/Too thin for what was said\. Write a full passage of two or three short paragraphs/,'plenty was said, one sentence was written');
+ assert.deepEqual(rich('Spain have the ball.',20),[],'little was said: a short post is right');
+ assert.deepEqual(rich(good+'\n\n'+good,400),[],'two paragraphs separated by a blank line');
+ assert.match(rich(good+'\n'+good,400).join(' '),/one blank line and use no other line breaks/);assert.match(rich(good+'\n\n\n'+good,400).join(' '),/one blank line/);
  assert.deepEqual(live('Spain have the ball.'),[],'a short supported sentence does not prompt padding');
  assert.match(live('A fine save from the Fenwick goalkeeper, whose fingertips turn the ball over the bar.').join(' '),/main clause a finite verb/);
  assert.match(live('A fine save from the Fenwick goalkeeper, fingertips turning the ball over the bar.').join(' '),/main clause a finite verb/);
@@ -24,7 +29,7 @@ test('live-text sub-editing asks for complete sentences without padding',()=>{
  assert.match(live('walking past where the basket and the ropes are. The crew go to collect the').join(' '),/stops mid-sentence/);
  assert.match(live('the way they started it. England have settled quickly and are keeping the ball well in midfield, which is exactly what the speakers hoped to see from them tonight.').join(' '),/reads as a fragment/);
  assert.match(live('[NOISE] Spain keep the ball for a long spell in the England half. >> England sit deep and wait, and the speakers say the home side will be happy with that for now.').join(' '),/speech-recognition markers/);
- assert.match(live((good+' ').repeat(2)).join(' '),/under 340 characters/);
+ assert.match(live((good+' ').repeat(8)).join(' '),/under 1400 characters/);
  assert.deepEqual(live(good+' Did anyone see that coming?'),[],'a closing question does not count against the copy');
  assert.deepEqual(live('Correction: it was a corner.','correction'),[],'a correction is the speakers\' own words');
  assert.deepEqual(subedit({kind:'update',headline:'A chance goes over',text:'Spain have the ball.'}),[],'the rules apply only where the desk asks for them');
@@ -66,4 +71,43 @@ test('a new host starts with transcript, DeepSeek and disclosed screen scoring e
   assert.ok(label,id);assert.match(label,/<input[^>]*\bchecked\b/);if(id.includes('score')||id==='screen-reading-opt-in')assert.match(label,/score in Editor posts/);
  }
  assert.doesNotMatch(html,/reaches the room only if you post it yourself/);
+});
+
+test('a passage of several paragraphs is a signed post of its own version; short posts keep the earlier one',async()=>{
+ const {build}=await import('esbuild');
+ const client=await build({stdin:{contents:"export * from './src/transcript-room.ts';export * from './src/authority.ts';export * from './src/commentary-room.ts';export * from './src/editor-context.ts';export * from './src/story-so-far.ts';export * from './src/desk-version.ts'",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
+ const m=await import('data:text/javascript;base64,'+Buffer.from(client.outputFiles[0].contents).toString('base64'));
+ const source=await m.createSourceIdentity(),ctx=extra=>({roomId:'room',sourceKey:source.publicKey,privateKey:source.privateKey,current:()=>true,peers:()=>[],send:()=>true,changed(){},...extra});
+ const transcripts=m.createTranscriptRoom();transcripts.attach(ctx({}));const heard=await transcripts.publish('The referee points to the spot after a tangle in the area.',1000,5000);
+ const host=m.createCommentaryRoom(()=>{});host.attach(ctx({transcripts:()=>transcripts.list()}));
+ const para='The referee points to the spot after a tangle in the area, and the home side have a penalty. The speakers think the decision is the right one and say the defender had hold of his man for a long time before the whistle went.';
+ const passage=[para,para.replace('The referee','Earlier the referee'),para.replace('The referee','In the end the referee')].join('\n\n'),evidence=[{id:heard.id,revision:0,quote:'points to the spot'}];
+ assert(passage.length>400&&passage.length<=1500);
+ await host.publish({kind:'key-moment',headline:'Penalty given',significance:3,text:passage,evidence,model:'deepseek-flash'},transcripts.list(),()=>true);const long=host.list().at(-1);
+ assert.equal(long.version,'semk2-commentary/3');assert.equal(long.text,passage);assert(m.isDeskVersion(long.version));
+ await host.publish({kind:'update',headline:'Play goes on',significance:1,text:para,evidence,model:'deepseek-flash'},transcripts.list(),()=>true);const short=host.list().at(-1);
+ assert.equal(short.version,'semk2-commentary/2','copy that fits the earlier format keeps it, so nothing changes for short posts');
+ // A viewer accepts the passage, and refuses one that is too long, mislabelled or carrying the speakers' own words.
+ assert.equal(m.validateCommentaryEntry(long,'room',source.publicKey).id,long.id);
+ for(const bad of [{...long,text:'x'.repeat(1501)},{...long,text:para},{...long,kind:'quote'},{...long,kind:'explainer'},{...short,text:passage},{...long,version:'semk2-commentary/4'}])assert.throws(()=>m.validateCommentaryEntry(bad,'room',source.publicKey));
+ // Everything that reads Editor posts treats the two versions alike.
+ assert.deepEqual(m.storySoFar([long,short],()=>'current').map(p=>p.headline),['Penalty given']);
+ const story=m.editorStory([long,short],()=>'current');assert.equal(story.length,2);assert(story[0].text.length<=400,'the running order carries the opening of a passage, not all of it');assert(para.startsWith(story[0].text.slice(0,60)));assert.match(story[0].text,/[.!?]$/);
+});
+
+test('the gist standard accepts a full passage the strict standard would replace, and still refuses an invented decisive event',async()=>{
+ const {createDeepseekCommentary}=await import('../deepseek-commentary.mjs');
+ const lines=['England press high and win the ball back in the Spanish half.','An early ball goes into the box and the goalkeeper gathers it.','The England fans can be heard louder than anybody else right now.'];
+ const transcripts=lines.map((text,i)=>({id:'g'+i,revision:0,text,startMs:i*9000,endMs:i*9000+8000}));
+ const passage='England are pressing high and winning the ball back in the Spanish half, and the home side are being made to work.\n\nAn early ball is sent into the box and the goalkeeper gathers it. The move comes to nothing, but the intent is clear from the visitors.\n\nIn the stands the England fans are making themselves heard above everyone else.';
+ const model={kind:'update',headline:'England press and probe',text:passage,significance:2,evidence:[{ref:'1',quote:'England press high and win the ball back'}],notes:[],explain:'',revises:''};
+ const reply=content=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(content)}}]}),{status:200});
+ const run=(standard,verdict,seen=[])=>createDeepseekCommentary({apiKey:'k',timeoutMs:1000,standard,fetchImpl:async()=>reply(model),entailmentCheck:async input=>{seen.push(input);return {supported:verdict}}})({transcripts,purpose:'editor',freshRefs:[1,2,3],context:{brief:'',story:[],profile:'football'}});
+ const seen=[];const accepted=await run('gist',true,seen);
+ assert.equal(accepted.text,passage);assert.equal(accepted.headline,'England press and probe','the Editor\'s headline is kept');assert.equal(accepted.kind,'update');
+ assert.deepEqual(seen[0].excerpts,lines,'the check reads the passage against everything said, not two short quotations');assert.equal(seen[0].sources,undefined);
+ await assert.rejects(run('gist',false),{code:'COMMENTARY_POLICY'},'a passage the check rejects is refused, not replaced by raw transcript');
+ const strict=await run('strict',true);assert.notEqual(strict.headline,'England press and probe','the strict standard is unchanged where a caller asks for it');
+ assert.throws(()=>createDeepseekCommentary({apiKey:'k',standard:'loose'}),{code:'COMMENTARY_CONFIG'});
+ const text=await (await import('node:fs/promises')).readFile(new URL('../infra/ai-commentary.mjs',import.meta.url),'utf8');assert.match(text,/standard:process\.env\.EDITOR_STANDARD==='strict'\?'strict':'gist'/,'the deployed gateway uses the gist standard unless told otherwise');
 });

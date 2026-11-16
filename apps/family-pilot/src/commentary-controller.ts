@@ -83,7 +83,7 @@ export function createCommentaryController(){
     const latest=desk.story().at(-1);if(latest?.text.trim().endsWith('?')&&post.kind!=='quote'&&post.kind!=='explainer')post.text=dropClosingQuestion(post.text);
     // A developing post is compared with the others, not with the post it replaces.
     const target=r.revises?storyIds.get(r.revises):undefined;
-    const key=firstFresh(),faults=post.text?subedit(post,desk.story().filter(p=>p.entryId!==target),notebook.context().people.map(p=>p.name),{liveText:desk.liveText===true}):[];
+    const key=firstFresh(),faults=post.text?subedit(post,desk.story().filter(p=>p.entryId!==target),notebook.context().people.map(p=>p.name),{liveText:desk.liveText===true,sourceWords:snapshot.filter(t=>freshIds.has(t.id)).reduce((n,t)=>n+(t.text.match(/[\p{L}\p{N}']+/gu)?.length??0),0)}):[];
     // Sub-editing: one more attempt at the same excerpts with the specific notes.
     if(faults.length&&key&&reviseNotes?.key!==key){reviseNotes={key,notes:faults};retryJob={snapshot:[...snapshot],freshIds:new Set(freshIds)};job.state='retryable';status(c,'Waiting');return}
     const failedTwice=faults.length>0;reviseNotes=undefined;job.state='completed';retryJob=undefined;

@@ -1,4 +1,5 @@
 import type {ReplyDraft, ViewingAnchor} from './durable-viewing-state';
+import {isDeskVersion} from './desk-version';
 import {splitScoreLine} from './score-line';
 import {createSharedPostTarget,textPostReference,matchesSharedClip,matchesEditorPost} from './shared-post-reference';
 import {readableViewport} from './readable-viewport';
@@ -582,7 +583,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       [entry.roomId, entry.sourceKey, entry.id, entry.revision, entry.signature].join(':');
     const citedExcerpts = new Set<string>();
     for (const item of items) {
-      if (item.type !== 'commentary' || item.value.version !== 'semk2-commentary/2' ||
+      if (item.type !== 'commentary' || !isDeskVersion(item.value.version) ||
           item.value.withdrawn || commentaryState(item.value) === 'stale') continue;
       for (const {transcript} of item.value.evidence) citedExcerpts.add(citationKey(transcript));
     }
@@ -595,7 +596,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const clipForPost=(entry:CommentaryEntry)=>{const ids=entry.evidence.map(proof=>fragmentClip(proof.transcript,clips,fragmentPosition)),id=ids[0];return id&&ids.every(other=>other===id)?id:undefined};
     const clipCopy=new Map<string,CommentaryEntry>();
     if(socialFeed)for(const item of items){
-      if(item.type!=='commentary'||item.value.version!=='semk2-commentary/2'||item.value.withdrawn||item.value.kind==='explainer'||!item.value.text.trim()||commentaryState(item.value)==='stale')continue;
+      if(item.type!=='commentary'||!isDeskVersion(item.value.version)||item.value.withdrawn||item.value.kind==='explainer'||!item.value.text.trim()||commentaryState(item.value)==='stale')continue;
       const id=clipForPost(item.value);
       if(!id)continue;const held=clipCopy.get(id);if(!held||(item.value.significance??1)>=(held.significance??1))clipCopy.set(id,item.value)
     }
@@ -693,7 +694,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
           if(row.description.textContent==='From the shared screen')row.description.hidden=!!post}}let button=shareClip?row.element.querySelector<HTMLButtonElement>('[data-action=share-clip]'):null;if(shareClip){if(!button){button=document.createElement('button');button.type='button';button.dataset.action='share-clip';button.textContent='Share';row.element.append(button)}const card=item.value;button.onclick=()=>{const kind=row!.element.dataset.postFormat;shareClip?.(card,kind==='video'||kind==='audio'||kind==='image'?kind:undefined,kind==='image'?(row!.element.dataset.shareImageId||'unavailable'):undefined)}}else button?.remove();}
       else if(item.type==='replay'&&row.type==='replay')updateReplay(row,item.value);
       else if(item.type==='commentary'&&row.type==='commentary'){const e=item.value,state=commentaryState(e),stale=state==='stale';
-        {let button=editorShareButtons.get(row.element);const offered=!!shareEditor&&!stale&&shareEditor.allowed(e);if(offered&&!button){button=document.createElement('button');button.type='button';button.dataset.action='share-editor';button.textContent='Share';editorShareButtons.set(row.element,button);row.element.append(button)}if(button){button.hidden=!offered;button.onclick=offered?()=>shareEditor?.open(e):null}}const displayedEvidence=[...e.evidence].sort((a,b)=>a.transcript.startMs-b.transcript.startMs);const offsets=displayedEvidence.map(p=>`${(p.transcript.startMs/1000).toFixed(1)}–${(p.transcript.endMs/1000).toFixed(1)}s`).join(', ');const editor=e.version==='semk2-commentary/2';
+        {let button=editorShareButtons.get(row.element);const offered=!!shareEditor&&!stale&&shareEditor.allowed(e);if(offered&&!button){button=document.createElement('button');button.type='button';button.dataset.action='share-editor';button.textContent='Share';editorShareButtons.set(row.element,button);row.element.append(button)}if(button){button.hidden=!offered;button.onclick=offered?()=>shareEditor?.open(e):null}}const displayedEvidence=[...e.evidence].sort((a,b)=>a.transcript.startMs-b.transcript.startMs);const offsets=displayedEvidence.map(p=>`${(p.transcript.startMs/1000).toFixed(1)}–${(p.transcript.endMs/1000).toFixed(1)}s`).join(', ');const editor=isDeskVersion(e.version);
         const status=[e.updated?'Updated':'',e.edited?'Edited by sharer':'',e.withdrawn?'Removed':stale?'Stale: transcript corrected':state==='unknown'?'Source version unconfirmed on this device':''].filter(Boolean);
         const sourceLabel=`Written from the transcript; it can be wrong · Source offsets ${offsets} (may restart)`;
         setText(row.label,[editor?'From transcript':sourceLabel,...status].join(' · '));

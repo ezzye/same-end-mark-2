@@ -1,4 +1,5 @@
 import type {CommentaryEntry} from './commentary-room';
+import {isDeskVersion} from './desk-version';
 import {splitScoreLine} from './score-line';
 import {validateEditorContext,type EditorContext,type EditorKind,type EditorProfile} from './commentary-contract';
 import type {NotebookContext} from './editor-notebook';
@@ -16,6 +17,12 @@ export type StoryPost={entryId:string;kind:EditorKind;headline:string;text:strin
  * is never offered for revision by the Editor. A post develops at most once: one
  * already updated is not offered again, so a run of events cannot collapse into a
  * single post. Member chat is never part of this. */
+/** The running order is for continuity, so a long passage is represented by its opening: whole sentences up to the context limit. */
+function storyText(text:string):string {
+ const first=text.split(/\n\s*\n/u)[0].trim();if(first.length<=400&&new TextEncoder().encode(first).length<=640)return first;
+ let kept='';for(const sentence of first.match(/[^.!?]+[.!?]+["'”’)]*\s*/gu)??[]){if((kept+sentence).trim().length>380)break;kept+=sentence}
+ return (kept.trim()||first.slice(0,380)).trim();
+}
 export function editorStory(entries:readonly CommentaryEntry[],state:(entry:CommentaryEntry)=>'current'|'unknown'|'stale'):StoryPost[] {
  const story:StoryPost[]=[];
  for(const entry of entries){
@@ -24,7 +31,7 @@ export function editorStory(entries:readonly CommentaryEntry[],state:(entry:Comm
   if(!standing)continue;
   const kind=entry.kind??'update';
   // The score line is the app's addition, not the Editor's words: it stays out of the running order sent back to the model.
-  story.push({entryId:entry.id,kind,headline:entry.headline??'',text:splitScoreLine(entry.text).body,revisable:current&&entry.version==='semk2-commentary/2'&&!entry.edited&&!entry.updated&&entry.revision<99&&(EDITOR_REVISABLE_KINDS as readonly string[]).includes(kind)});
+  story.push({entryId:entry.id,kind,headline:entry.headline??'',text:storyText(splitScoreLine(entry.text).body),revisable:current&&isDeskVersion(entry.version)&&!entry.edited&&!entry.updated&&entry.revision<99&&(EDITOR_REVISABLE_KINDS as readonly string[]).includes(kind)});
  }
  return story.slice(-STORY_POSTS);
 }

@@ -97,7 +97,8 @@ export function validateEditorExplainer(value,transcripts){
  * that the words occur in signed input, not that the post follows from them. */
 export function validateEditorResult(value,transcripts,freshRefs){
  if(!keyed(value,['kind','headline','text','significance','evidence','model'],['notes','explainer','revises']))throw Error('Invalid editor result');
- validateCommentaryResult({text:value.text,evidence:value.evidence,model:value.model},transcripts,'commentary');
+ // Explainers and quotes stay short; other kinds may be a passage of several paragraphs.
+ validateCommentaryResult({text:value.text,evidence:value.evidence,model:value.model},transcripts,value&&(value.kind==='explainer'||value.kind==='quote'||value.kind==='correction')?'commentary':'passage');
  validateEditorFields(value,value.text==='');
  if(value.text!==''&&freshRefs&&!value.evidence.some(e=>freshRefs.some(ref=>transcripts[ref-1]?.id===e.id&&transcripts[ref-1]?.revision===e.revision)))throw Error('Editor evidence must include fresh excerpt');
  // Explainer wording comes only from the vetted glossary, never from the model.

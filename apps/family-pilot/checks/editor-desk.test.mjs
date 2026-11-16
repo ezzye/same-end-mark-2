@@ -49,7 +49,7 @@ test('the prompt is assembled per profile and keeps the shared cautions',()=>{
 
 test('adapter sends context beside numbered excerpts and restores evidence identity',async()=>{
  let options;const result=await adapter(async(_u,o)=>{options=o;return reply(post)})({transcripts:segments,purpose:'editor',freshRefs:[2],context:{brief:'Cup tie, archive',story}});
- const body=JSON.parse(options.body);assert.equal(body.messages[0].content,EDITOR_PROMPT);assert.equal(body.max_tokens,768);
+ const body=JSON.parse(options.body);assert.equal(body.messages[0].content,EDITOR_PROMPT);assert.equal(body.max_tokens,1400);
  assert.deepEqual(JSON.parse(body.messages[1].content),{brief:'Cup tie, archive',story,glossary:Object.keys(EDITOR_GLOSSARIES.football),excerpts:[{ref:'1',text:segments[0].text,fresh:false},{ref:'2',text:segments[1].text,fresh:true}]});
  assert.ok(!options.body.includes('startMs')&&!options.body.includes('secret-key'));
  assert.deepEqual(result,{kind:'key-moment',headline:'From the commentary',significance:3,text:post.text,evidence:[{id:'b',revision:0,quote:segments[1].text},{id:'a',revision:0,quote:segments[0].text}],model:'deepseek-flash',usage:{},notes:[]});

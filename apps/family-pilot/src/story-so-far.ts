@@ -1,4 +1,5 @@
 import type {CommentaryEntry} from './commentary-room';
+import {isDeskVersion} from './desk-version';
 
 /** One line of the pinned summary: a signed Editor post's own headline. */
 export type StoryLine={id:string;kind:'key-moment'|'correction';headline:string};
@@ -11,7 +12,7 @@ export type StoryLine={id:string;kind:'key-moment'|'correction';headline:string}
 export function storySoFar(entries:readonly CommentaryEntry[],state:(entry:CommentaryEntry)=>'current'|'unknown'|'stale',limit=6):StoryLine[] {
  const lines:StoryLine[]=[];
  for(const entry of entries){
-  if(entry.version!=='semk2-commentary/2'||entry.withdrawn||entry.edited||!entry.headline||(entry.kind!=='key-moment'&&entry.kind!=='correction'))continue;
+  if(!isDeskVersion(entry.version)||entry.withdrawn||entry.edited||!entry.headline||(entry.kind!=='key-moment'&&entry.kind!=='correction'))continue;
   let standing=false;try{standing=state(entry)!=='stale'}catch{standing=false}
   if(standing)lines.push({id:entry.id,kind:entry.kind,headline:entry.headline});
  }
