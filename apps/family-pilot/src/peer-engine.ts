@@ -102,9 +102,9 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
  const repairReady = (link:Link) => dataChannelsOpen(link) && link.chat?.readyState==='open';
  const allowRepair=options.allowLinkRepair;
  // For the opted-in primary chat link, authority is rechecked at retirement.
- // Malformed frames block repair; rate rejections use a 60-second cooldown
- // and at most twelve reservations per peer in this engine session.
- const policyBlockedPeers=new Set<string>(),ratePolicy=createChatRateRepairPolicy(),rateTimers=new Map<string,ReturnType<typeof setTimeout>>();let policyHistoryFull=false;
+ // Malformed frames block repair. Repairable chat closes share a 60-second
+ // retry cooldown and at most twelve reservations per peer in this session.
+ const policyBlockedPeers=new Set<string>(),ratePolicy=createChatRateRepairPolicy();let policyHistoryFull=false;
  const policyLimit=256;
  const repair = allowRepair && createPeerLinkRepair({
   selfId:options.selfId,
@@ -149,7 +149,7 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
   const release=t.releaseServing;t.releaseServing=undefined;
   if(release)void t.pending.then(()=>{try{release()}catch{}},()=>{try{release()}catch{}});
  };
- const stop = (id: string, reason = 'closed', expected?: Link, cause:Error = new Error(reason)) => { const l=links.get(id); if (!l || l.closed || (expected && l !== expected)) return;const rateTimer=rateTimers.get(id);if(rateTimer!==undefined){clearTimeout(rateTimer);rateTimers.delete(id)} l.closeCause=cause;l.closed=true;unregisterIcePeer(options.iceServers,l.pc);supplierSelection.reset(l);links.delete(id);if(repair){if(cause instanceof PeerFetchUnavailable && reason!=='archive permission revoked')repair.closed(id,l.token);else repair.forget(id);}for(const handle of l.senders.values())handle.close();l.senders.clear();if(l.chat)try{options.onChatState?.(id,false)}catch{} delivery.resetPath(); for (const m of l.metas.values()) m.reject(cause); l.metas.clear(); for (const slot of l.slots) { for (const job of slot.queue.splice(0)) { if(job.abort)job.signal?.removeEventListener('abort',job.abort); job.reject(cause); } failure(slot.transfer,cause); disposeTransfer(slot.transfer); slot.transfer=undefined; try {slot.channel?.close();} catch {} } try {l.chat?.close();l.control?.close();l.pc.close();} catch {} try{options.onLinkClosed?.(id,l.token)}catch{} counters.activePC = Math.max(0,Number(counters.activePC)-1); options.onState(id,'closed',reason); report(); };
+ const stop = (id: string, reason = 'closed', expected?: Link, cause:Error = new Error(reason), repairDelayMs=0) => { const l=links.get(id); if (!l || l.closed || (expected && l !== expected)) return; l.closeCause=cause;l.closed=true;unregisterIcePeer(options.iceServers,l.pc);supplierSelection.reset(l);links.delete(id);if(repair){if(cause instanceof PeerFetchUnavailable && reason!=='archive permission revoked')repair.closed(id,l.token,repairDelayMs);else repair.forget(id);}for(const handle of l.senders.values())handle.close();l.senders.clear();if(l.chat)try{options.onChatState?.(id,false)}catch{} delivery.resetPath(); for (const m of l.metas.values()) m.reject(cause); l.metas.clear(); for (const slot of l.slots) { for (const job of slot.queue.splice(0)) { if(job.abort)job.signal?.removeEventListener('abort',job.abort); job.reject(cause); } failure(slot.transfer,cause); disposeTransfer(slot.transfer); slot.transfer=undefined; try {slot.channel?.close();} catch {} } try {l.chat?.close();l.control?.close();l.pc.close();} catch {} try{options.onLinkClosed?.(id,l.token)}catch{} counters.activePC = Math.max(0,Number(counters.activePC)-1); options.onState(id,'closed',reason); report(); };
  const until = async (predicate: () => boolean, l: Link, t?: Transfer, signal?: AbortSignal, ms=TIMEOUT, phase='unknown') => { const end=Date.now()+ms; while (true) { if (signal?.aborted) throw engineAbort(); if (t?.failed) throw t.failed; if (l.closed) throw l.closeCause ?? Error('peer closed'); if (predicate()) return; if (Date.now()>end) throw new PeerFetchTimeout(phase); await wait(10); } };
  const enqueue = <T>(s: Slot, task: () => Promise<T>, signal?: AbortSignal): Promise<T> => {
   ensureOpen(); if(signal?.aborted) return Promise.reject(engineAbort());
@@ -186,7 +186,7 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
   } finally {if(timer)clearTimeout(timer);}
  };
  const setupChat = (id:string,l:Link,ch:RTCDataChannel) => {
-  const current=()=>!closed&&!l.closed&&links.get(id)===l&&l.chat===ch&&!!options.chatAllowed?.(id);let rateRejected=false;
+  const current=()=>!closed&&!l.closed&&links.get(id)===l&&l.chat===ch&&!!options.chatAllowed?.(id);
   try {
    if(!options.chatAllowed?.(id)||l.chat||!ch.ordered||ch.maxRetransmits!==null||ch.maxPacketLifeTime!==null){ch.close();return;}
    l.chat=ch;
@@ -198,18 +198,20 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
     // bounded link-repair protocol can replace it. Legacy links keep their
     // previous behaviour, and old callbacks cannot close a replacement.
     const owned=current();let canRepair=false;
-    if(owned&&repair&&!policyHistoryFull&&!policyBlockedPeers.has(id))try{canRepair=allowRepair?.(id)===true}catch{/* Fail closed without starting repair. */}
+    if(owned&&repair&&!policyHistoryFull&&!policyBlockedPeers.has(id))try{canRepair=repair.canRepair(id,l.token)&&allowRepair?.(id)===true}catch{/* Fail closed without starting repair. */}
     if(owned)try{options.onChatState?.(id,false)}catch{}
     l.senders.get(ch)?.close();l.senders.delete(ch);if(l.chat===ch)l.chat=undefined;
     if(canRepair){
-     const retire=()=>{rateTimers.delete(id);let allowed=false;try{allowed=!closed&&!l.closed&&links.get(id)===l&&!policyHistoryFull&&!policyBlockedPeers.has(id)&&allowRepair?.(id)===true}catch{}if(allowed)stop(id,'chat closed',l,new PeerFetchUnavailable('chat channel closed'))};
-     if(rateRejected){let delay:number|undefined;try{delay=ratePolicy.reserve(id,performance.now())}catch{}if(delay===undefined){if(policyBlockedPeers.size<policyLimit)policyBlockedPeers.add(id);else policyHistoryFull=true}else if(delay>0){const timer=setTimeout(retire,delay);rateTimers.set(id,timer)}else retire()}
-     else retire();
+     // Both endpoints retire immediately, so either can accept the other’s
+     // replacement. Only the initiator’s retry timer observes the cooldown.
+     let delay:number|undefined;try{delay=ratePolicy.reserve(id,performance.now())}catch{}
+     if(delay===undefined){if(policyBlockedPeers.size<policyLimit)policyBlockedPeers.add(id);else policyHistoryFull=true;stop(id,'chat closed',l,new PeerFetchUnavailable('chat repair allowance exhausted'))}
+     else stop(id,'chat closed',l,new PeerFetchUnavailable('chat channel closed'),delay);
     }
    };
    ch.onerror=()=>{try{ch.close()}catch{}};
    ch.onmessage=e=>{if(!current())return;if(!l.chatLimit.accept(e.data)){
-     if(l.chatLimit.failure==='rate')rateRejected=true;
+     if(l.chatLimit.failure==='rate'){/* The same cooldown applies at both endpoints. */}
      else if(policyBlockedPeers.size<policyLimit)policyBlockedPeers.add(id);
      else policyHistoryFull=true;
      try{ch.close()}catch{}return;

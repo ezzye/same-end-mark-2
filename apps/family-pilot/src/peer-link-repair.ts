@@ -82,10 +82,10 @@ export function createPeerLinkRepair(options:PeerLinkRepairOptions) {
    if(options.selfId<id&&edges.get(id)===edge)armRetry(id,edge);
   },timeout);
  }
- function armRetry(id:string,edge:Edge) {
+ function armRetry(id:string,edge:Edge,minDelayMs=0) {
   clear(edge);
   if(!allowed(id)||!edge.anchor||!edge.terminal||options.selfId>=id||edge.attempts>=maxAttempts||edge.sessionAttempts>=maxSessionAttempts||edge.maxGeneration>=MAX_GENERATION)return;
-  const delay=Math.round(Math.min(4000,500*2**edge.attempts)*(0.8+0.4*Math.min(1,Math.max(0,random()))));
+  const delay=Math.max(minDelayMs,Math.round(Math.min(4000,500*2**edge.attempts)*(0.8+0.4*Math.min(1,Math.max(0,random())))));
   edge.timer=schedule(()=>{
    edge.timer=undefined;
    if(!allowed(id)||edges.get(id)!==edge||!edge.anchor||!edge.terminal||edge.actualReady)return;
@@ -106,6 +106,7 @@ export function createPeerLinkRepair(options:PeerLinkRepairOptions) {
    edge.token=token;edge.terminal=false;edge.actualReady=false;
    if(edge.attempt?.generation)armExpiry(id,edge);
   },
+  canRepair(id:string,token:object) {const edge=edges.get(id);return !!edge&&allowed(id)&&edge.token===token&&!edge.terminal&&!edge.legacy&&edge.actualReady&&!!edge.attempt&&same(edge.anchor,edge.attempt);},
   isRepair(id:string,token?:object) {const edge=edges.get(id);return !!edge&&(!token||edge.token===token)&&!!edge.attempt?.generation;},
   outbound(id:string,data:unknown,token?:object):PeerLinkSignal|null {
    if(!allowed(id)||!data||typeof data!=='object')return null;
@@ -172,7 +173,7 @@ export function createPeerLinkRepair(options:PeerLinkRepairOptions) {
    return null;
   },
   ready(id:string,token:object) {const edge=edges.get(id);if(!allowed(id)||!edge||edge.token!==token||edge.terminal)return;edge.actualReady=true;promote(edge);},
-  closed(id:string,token:object) {const edge=edges.get(id);if(!edge||edge.token!==token||edge.terminal)return;edge.terminal=true;edge.actualReady=false;clear(edge);armRetry(id,edge);},
+  closed(id:string,token:object,minDelayMs=0) {const edge=edges.get(id);if(!edge||edge.token!==token||edge.terminal)return;edge.terminal=true;edge.actualReady=false;clear(edge);const delay=Number.isFinite(minDelayMs)&&minDelayMs>=0&&minDelayMs<=60000?minDelayMs:60000;armRetry(id,edge,delay);},
   forget(id:string) {const edge=edges.get(id);if(edge)clear(edge);edges.delete(id);},
   close() {disposed=true;for(const edge of edges.values())clear(edge);edges.clear();},
  };
