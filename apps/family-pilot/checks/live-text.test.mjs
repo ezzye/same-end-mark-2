@@ -182,3 +182,46 @@ test('restart and feelings are removed when sources establish only preparation a
  const result=await createDeepseekCommentary({apiKey:'k',standard:'gist',fetchImpl:async()=>reply(output),entailmentCheck:async input=>{checked=input.text;return {supported:true}}})({transcripts,purpose:'editor',freshRefs:[1,2,3],context:{brief:'',story:[],profile:'football'}});
  assert.doesNotMatch(checked,/restarts|content/);assert.match(checked,/prepares the goal kick/);assert.equal(result.text,checked);assert.equal(result.headline,'From the commentary');assert.equal(result.significance,3);
 });
+
+test('a sparse single source cannot be padded with invented play, while longer source material stays useful',async()=>{
+ const {createDeepseekCommentary}=await import('../deepseek-commentary.mjs');
+ const reply=x=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(x)}}]}),{status:200});
+ const source='In this fictional match, Mara passes the ball to Joe on the left.';
+ const text='Mara plays the ball out to Joe on the left side. The move is a simple one, a pass to feet wide on the left, and play carries on from there.';
+ const model={kind:'update',headline:'Mara finds Joe on the left',text,significance:1,evidence:[{ref:'1',quote:source}],notes:[]};
+ const segment={id:'event-a',revision:4,text:source,startMs:0,endMs:8000};let checkCalls=0,request;
+ const run=async(transcripts,output)=>createDeepseekCommentary({apiKey:'fixture',standard:'gist',fetchImpl:async(_url,options)=>{request=JSON.parse(options.body);return reply(output)},entailmentCheck:async()=>{checkCalls++;return {supported:true}}})({transcripts,purpose:'editor',freshRefs:transcripts.map((_,i)=>i+1),context:{brief:'',story:[],profile:'football',screen:'Scoreboard: HAL 1–0 MAR · clock 34:12.'}});
+ const paddedSentence=await run([segment],{...model,text:'Mara calmly plays a simple pass to Joe’s feet on the left.'});
+ assert.equal(paddedSentence.text,source);assert.equal(paddedSentence.evidence[0].id,'event-a');assert.equal(checkCalls,0);
+ const result=await run([segment],model);
+ assert.equal(result.text,source);assert.equal(result.kind,'quote');assert.equal(result.headline,'From the commentary');
+ assert.deepEqual(result.evidence,[{id:'event-a',revision:4,quote:source}]);assert.equal(checkCalls,0);
+ assert.equal(JSON.parse(request.messages[1].content).screen,'Scoreboard: HAL 1–0 MAR · clock 34:12.');
+ assert.doesNotMatch(result.text,/to feet|wide|carries on|1–0/);
+ const second={id:'event-b',revision:0,text:'Joe controls the ball and passes back to Mara.',startMs:8001,endMs:16000};
+ const richer='Mara passes to Joe on the left. Joe controls the ball and passes it back to Mara.';
+ const longer=await run([segment,second],{...model,text:richer,evidence:[{ref:'1',quote:source},{ref:'2',quote:second.text}]});
+ assert.equal(longer.text,richer);assert.equal(checkCalls,1);
+ const longSource=source+' Joe controls the ball, sends it back to Mara, and the move continues along the left side before Joe receives it again.';
+ const singleLong={...segment,text:longSource};const singleLongText='Mara passes to Joe on the left. Joe controls the ball and sends it back to Mara.';
+ const longerSingle=await run([singleLong],{...model,text:singleLongText,evidence:[{ref:'1',quote:source}]});assert.equal(longerSingle.text,singleLongText);assert.equal(checkCalls,2);
+ const concise='Mara passes the ball to Joe on the left.';
+ const short=await run([segment],{...model,text:concise});assert.equal(short.text,concise);assert.equal(checkCalls,3);
+ const goal='England take the lead through a header at the far post.';
+ const goalPost=await run([{...segment,text:goal}],{kind:'key-moment',headline:'England lead',text:goal,significance:3,evidence:[{ref:'1',quote:goal}]});
+ assert.equal(goalPost.kind,'key-moment');assert.equal(goalPost.significance,3);assert.equal(goalPost.text,goal);assert.equal(checkCalls,4);
+ const correction='Correction: it was a corner, not a goal.';
+ const corrected=await run([{...segment,text:correction}],{kind:'correction',headline:'Correction',text:correction,significance:2,evidence:[{ref:'1',quote:correction}]});
+ assert.equal(corrected.kind,'correction');assert.equal(corrected.text,correction);assert.equal(corrected.evidence[0].id,'event-a');
+});
+
+test('one fresh clear chance and keeper save is a key moment even when the model labels it an update',async()=>{
+ const {createDeepseekCommentary}=await import('../deepseek-commentary.mjs');
+ const reply=x=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(x)}}]}),{status:200});
+ const run=async text=>{const source={id:'chance',revision:3,text,startMs:0,endMs:8000};const model={kind:'update',headline:'Chance',text,significance:2,evidence:[{ref:'1',quote:text}]};return createDeepseekCommentary({apiKey:'fixture',standard:'gist',fetchImpl:async()=>reply(model),entailmentCheck:async()=>({supported:true})})({transcripts:[source],purpose:'editor',freshRefs:[1],context:{brief:'',story:[],profile:'football',screen:'Scoreboard: HAL 1–0 MAR · clock 34:12.'}})};
+ const line='A clear chance to score and the keeper saves it.';const result=await run(line);
+ assert.equal(result.kind,'key-moment');assert.equal(result.significance,3);assert.equal(result.text,line);assert.deepEqual(result.evidence,[{id:'chance',revision:3,quote:line}]);
+ for(const text of ['A replay shows a clear chance to score and the keeper saves it.','It is not a clear chance to score and the keeper saves it.', 'A clear chance to score from a wide position.']){
+  const result=await run(text);assert.notEqual(result.kind,'key-moment');
+ }
+});
