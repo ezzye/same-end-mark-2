@@ -35,7 +35,7 @@ This release starts with the eight patches based on `2fdbfb4`, integrated with t
 | Mobile conversation (ADR-071) | Compact sticky composer. | Physical keyboards, older phones and first-time use. Some connection status and host-option wording remain. |
 | Safari | Earlier simulator trials exercised selected video and a native file handoff. | This release on a physical iPhone through a whole event. |
 
-See the [earlier Safari trial](../../verification/ios-selected-file-20261115.md) for its exact scope. Release evidence for this stack is recorded separately from the earlier trials.
+See the [earlier Safari trial](../../verification/ios-selected-file-20261115.md) for its exact scope. The [production release and physical Pixel results](../../verification/room-passages-20261116.md) record the two deployed changes and the remaining event and renewal checks.
 
 ## How we will know
 
