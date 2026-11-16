@@ -47,12 +47,23 @@ const GIST_CHECK = 'Check the headline and passage against the excerpts. Recogni
 // Rank only explicit, fresh, non-speculative source sequences; a replay or reversal fails closed.
 function sourceMoment(transcripts,freshEntries,profile) {
  if(!freshEntries)return;
- const fresh=transcripts.filter(s=>freshEntries.has(s));if(fresh.length<2)return;
+ const fresh=transcripts.filter(s=>freshEntries.has(s));if(!fresh.length)return;
  const joined=fresh.map(s=>s.text).join(' ');
  if(/\b(?:replay|replayed|earlier|previously|disallowed|ruled out|no goal|offside|not (?:a )?(?:clear )?(?:chance|knockdown)|did not (?:go down|fall)|didn['’]t (?:go down|fall)|if|would|could|might)\b/iu.test(joined))return;
  const cue=profile==='boxing'?/\b(?:knockdown|knocked down|goes down on one knee|drops to one knee)\b/iu:profile==='football'?/\bclear chance to (?:score|equalise|level)\b/iu:null;
- const outcome=profile==='boxing'?/\bbeats the count\b[\s\S]*\b(?:fight|action) continues\b/iu:/\b(?:wide|outside the (?:far |near )?post|saved|blocked|woodwork)\b/iu;
+ const outcome=profile==='boxing'?/\bbeats the count\b[\s\S]*\b(?:fight|action) continues\b/iu:/\b(?:wide|outside the (?:far |near )?post|saved|blocked|woodwork|(?:keeper|goalkeeper)\s+saves\s+it)\b/iu;
  if(!cue||!cue.test(joined)||!outcome.test(joined))return;
+ // One short, complete fresh football excerpt can carry both the chance and
+ // its outcome. Preserve its exact words and do not infer through negation.
+ if(fresh.length===1){
+  const s=fresh[0];
+  const completedAttempt = /\b(?:(?:keeper|goalkeeper) (?:saves|saved) it|(?:shot|effort|attempt) (?:is |was )?(?:saved|blocked)|(?:goes|flies|shoots|sends it) wide|hits the (?:post|bar|woodwork))\b/iu;
+  if(profile!=='football'||!completedAttempt.test(s.text)||s.text!==s.text.trim()||s.text.length>120||bytes(s.text)>160||
+     !/^\p{Lu}[^.!?]*[.!]["'”’)]*$/u.test(s.text)||
+     /\b(?:not|never|no|neither|nor|without|didn['’]t|doesn['’]t|wasn['’]t|isn['’]t)\b|\[(?:NOISE|MUSIC|BLANK_AUDIO)\]|\.\.\.|…/iu.test(s.text)||containsNumericalScore(s.text))return;
+  return {kind:'key-moment',headline:'Clear chance',significance:3,text:s.text,evidence:[{id:s.id,revision:s.revision,quote:s.text}],model:'deepseek-flash',notes:[]};
+ }
+
  const first=fresh.findIndex(s=>cue.test(s.text));if(first<0||first+1>=fresh.length)return;
  const parts=fresh.slice(first,first+2), text=parts.map(s=>s.text).join(' ');
  if(transcripts.indexOf(parts[1])!==transcripts.indexOf(parts[0])+1 || !Number.isFinite(parts[0].endMs) || !Number.isFinite(parts[1].startMs) || parts[1].startMs<parts[0].endMs || parts[1].startMs-parts[0].endMs>10000)return;
@@ -204,6 +215,27 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
         verifiedEvidence = fallback.evidence;
         editorial = {kind:fallback.kind,headline:sourceFirst ? sourceQuoteHeading(fallback.text) : 'From the commentary',significance:1};
         proposed = {};
+      }
+      // A routine event with only one short complete source sentence has no
+      // surrounding material to support invented elaboration. Keep a verbatim
+      // excerpt if it is already concise; otherwise use the existing whole-source
+      // quotation. Evidence-backed major moments and corrections follow their
+      // existing paths, including sourceMoment for multi-excerpt chances.
+      const sparseSource = transcripts.length === 1 ? transcripts[0].text : '';
+      const priorityCue = /\b(?:goals?|scores?|scored|equalis\w*|lead|chance|penalt(?:y|ies)|red card)\b/iu;
+      const moment = gist ? sourceMoment(transcripts, freshEntries, profile) : undefined;
+      const prioritySource = Boolean(moment) || (editorial?.kind === 'key-moment' && priorityCue.test(sparseSource));
+      const sparseCopy = output.text?.replace(/(?:^|(?<=[.!])\s+)[^.!?]*\?\s*$/u,'').trim() ?? '';
+      if (gist && profile === 'football' && output.text && !correctionWindow && !cue.test(output.text) && !prioritySource &&
+          (sparseSource.match(/[.!?]+(?=\s|$)/gu) ?? []).length === 1 &&
+          !sparseSource.toLocaleLowerCase('en').includes(sparseCopy.toLocaleLowerCase('en'))) {
+        const fallback = actorFallback(transcripts, freshEntries, verifiedEvidence, true);
+        if (fallback?.kind === 'quote' && !containsNumericalScore(fallback.text)) {
+          output.text = fallback.text;
+          verifiedEvidence = fallback.evidence;
+          editorial = {kind:'quote',headline:'From the commentary',significance:1};
+          proposed = {};
+        }
       }
       // Do not turn preparation for a restart into a completed action or attribute a feeling without the words in the source.
       // Drop the whole affected sentence and run all existing evidence checks on the remainder.
@@ -397,10 +429,9 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
         const revises = typeof proposed.revises === 'string' && /^p[1-4]$/.test(proposed.revises) && output.text !== '' && ['update', 'key-moment'].includes(editorial.kind) && editorContext.story.some(post => post.id === proposed.revises) ? proposed.revises : undefined;
         result = { ...editorial, ...result, notes, ...(explainer ? { explainer } : {}), ...(revises ? { revises } : {}) };
       }
-      const moment=purpose==='editor' && standard==='gist' ? sourceMoment(transcripts,freshEntries,profile) : undefined;
       if(moment && ['update','key-moment'].includes(editorial.kind)) {
         const complete=profile==='boxing'?/\b(?:down|knee|knockdown)\b[\s\S]*\b(?:count|continues)\b/iu.test(result.text):/\b(?:chance|equalis|level)\w*\b[\s\S]*\b(?:wide|outside|saved|blocked|woodwork)\b/iu.test(result.text);
-        result=complete?{...result,kind:'key-moment',significance:3}:{...moment,usage};
+        result=complete && moment.evidence.length > 1 ?{...result,kind:'key-moment',significance:3}:{...moment,usage};
       }
       if (bytes(JSON.stringify(result)) > 8192) throw fail('COMMENTARY_RESPONSE');
       return result;
