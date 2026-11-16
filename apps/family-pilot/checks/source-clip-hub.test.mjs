@@ -390,11 +390,13 @@ test('source speech fallback is bound, authorised and replays only from a curren
   assert.equal(p.publishRecognition(source,card,proof,()=>false),false);assert.equal(v.publishRecognition(source,card,proof,()=>true),false);
   assert.equal(p.publishRecognition(source,card,proof,()=>true),true);const frame=wire.find(x=>x.to==='v'&&JSON.parse(x.raw).payload.type==='clip-audio-transcript').raw;
   v.receive('late',frame);v.receive('p',JSON.stringify({...JSON.parse(frame),payload:{...proof,manifestSha256:'f'.repeat(64)}}));assert.equal(v.recognitions().length,0);
-  v.receive('p',frame);assert.equal(v.recognitions()[0].text,proof.text);assert.equal(v.canSend('late',frame),false);
+  v.receive('p',frame);assert.deepEqual(assertCaptionRead(v).recognitions,v.recognitions());assert.equal(v.recognitions()[0].text,proof.text);assert.equal(v.canSend('late',frame),false);
   late.receive('p',frame);assert.equal(late.recognitions().length,0);wire.length=0;late.receive('p',cardRaw);const want=wire.find(x=>x.from==='late'&&x.to==='p'&&JSON.parse(x.raw).payload.type==='clip-caption-want');assert(want);p.receive('late',want.raw);const replay=wire.find(x=>x.from==='p'&&x.to==='late'&&JSON.parse(x.raw).payload.type==='clip-audio-transcript');assert(replay);late.receive('p',replay.raw);assert.equal(late.recognitions().length,1);
-  authorised=false;assert.equal(p.canSend('late',frame),false);assert.equal(p.recognitions().length,0);assert.equal(v.recognitions().length,0);assert.equal(p.publishRecognition(source,card,proof,()=>true),false);authorised=true;p.register({...source,generation:2},identity.privateKey);v.register({...source,generation:2});assert.equal(p.canSend('late',frame),false);assert.equal(p.recognitions().length,0);assert.equal(v.recognitions().length,0);authorised=false;const newViewer=make('v');try{newViewer.receive('p',cardRaw);newViewer.receive('p',frame);assert.equal(newViewer.recognitions().length,0)}finally{newViewer.clear()}
+  authorised=false;assert.equal(p.canSend('late',frame),false);assert.equal(p.recognitions().length,0);assert.equal(v.recognitions().length,0);assertCaptionRead(p);assertCaptionRead(v);assert.equal(p.publishRecognition(source,card,proof,()=>true),false);authorised=true;p.register({...source,generation:2},identity.privateKey);v.register({...source,generation:2});assert.equal(p.canSend('late',frame),false);assert.equal(p.recognitions().length,0);assert.equal(v.recognitions().length,0);authorised=false;const newViewer=make('v');try{newViewer.receive('p',cardRaw);newViewer.receive('p',frame);assert.equal(newViewer.recognitions().length,0)}finally{newViewer.clear()}
  }finally{p.clear();v.clear();late.clear()}
 });
+
+function assertCaptionRead(hub){const rows=hub.list().map(card=>hub.captionFor(card)),view={captions:rows.flatMap(r=>r.caption?[r.caption]:[]),recognitions:rows.flatMap(r=>r.recognition?[r.recognition]:[]),passages:rows.flatMap(r=>r.passages?[r.passages]:[])};assert.deepEqual(view,{captions:hub.captions(),recognitions:hub.recognitions(),passages:hub.passages()});return view}
 
 test('additional publisher passages require current grant and replay in either order',async()=>{
  const identity=await createSourceIdentity(),source={member:'d'.repeat(64),sourceKey:identity.publicKey,generation:1},all=new Map(),wire=[],expiresAtMs=Date.now()+120000;let authorised=true;
@@ -407,9 +409,9 @@ test('additional publisher passages require current grant and replay in either o
  assert.equal(p.publishPassages(source,card,a,b,()=>true),false);assert.equal(p.recognitions().length,0);
  assert(p.publishRecognition(source,card,a,()=>true));assert.equal(p.publishPassages(source,card,{...a,text:'Different signed proof.'},b,()=>true),false);assert.equal(p.passages().length,0);
  assert(p.publishPassages(source,card,a,b,()=>true));const frame=wire.find(x=>x.to==='v'&&JSON.parse(x.raw).payload.type==='clip-audio-passages/1').raw;
- v.receive('late',frame);assert.equal(v.passages().length,0);v.receive('p',frame);assert.equal(v.passages().length,1);assert.equal(v.recognitions().length,1);assert.equal(v.canSend('late',frame),false);
+ v.receive('late',frame);assert.equal(v.passages().length,0);v.receive('p',frame);assertCaptionRead(v);assert.equal(v.passages().length,1);assert.equal(v.recognitions().length,1);assert.equal(v.canSend('late',frame),false);
  late.receive('p',frame);assert.equal(late.passages().length,0);wire.length=0;late.receive('p',cardRaw);const want=wire.find(x=>x.from==='late'&&x.to==='p'&&JSON.parse(x.raw).payload.type==='clip-caption-want');assert(want);p.receive('late',want.raw);const replay=wire.find(x=>x.from==='p'&&x.to==='late'&&JSON.parse(x.raw).payload.type==='clip-audio-passages/1');assert(replay);late.receive('p',replay.raw);assert.equal(late.passages().length,1);
- authorised=false;assert.equal(p.canSend('late',frame),false);assert.equal(v.passages().length,0);assert.equal(p.publishPassages(source,card,a,b,()=>true),false);
+ authorised=false;assert.equal(p.canSend('late',frame),false);assertCaptionRead(p);assertCaptionRead(v);assert.equal(v.passages().length,0);assert.equal(p.publishPassages(source,card,a,b,()=>true),false);
  }finally{p.clear();v.clear();late.clear()}
 });
 

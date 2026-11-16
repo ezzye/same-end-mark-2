@@ -106,6 +106,7 @@ export const independentUnitFiles = [
   'commentary.test.mjs',
   'ai-request-queue.test.mjs',
   'clip-caption.test.mjs',
+  'clip-caption-read.test.mjs',
   'match-room.test.mjs',
   'match-context-view.test.mjs',
   'room-message-budget.test.mjs',
