@@ -162,3 +162,11 @@ test('an admitted reading follows its original grant across disconnect, revocati
   fixture.advance(30001);
   assert(!registry.mayDisplayAccepted(renewed), 'coordinator confirmation has expired');
 });
+
+test('AWS negotiates retained rendition hashes and rejects a holder committing them',async()=>{
+ const {publisherPostPayload,publisherRenditionPayload}=await import('../publisher-post-contract.mjs'),f=setup(),r=await f.create(),session='n'.repeat(43),source=pair(),nonce='A'.repeat(43);await f.join(r,'host',r.hostToken);await f.join(r,'publisher',r.viewerToken,session);await f.join(r,'holder',r.viewerToken,'h'.repeat(43));await f.socket('host',{type:'publisher-authority',record:f.record(r,session,source.publicKey,1)});
+ const post={version:'semk2-source-post/1',roomId:r.roomId,member:digest(session),sourceKey:source.publicKey,generation:1,clipId:Buffer.alloc(32,9).toString('base64url'),cardSha256:digest('exact card'),expiresAtMs:f.now()+120000};await f.socket('publisher',{type:'publisher-post-commit',nonce,proof:{...post,signature:sign(null,publisherPostPayload(post),source.privateKey).toString('base64url')}});assert(f.last('publisher','publisher-post-committed'));f.advance(1001);
+ const {version,...rest}=post,rendition={...rest,version:'semk2-source-rendition/1',renditionSha256:digest('signed rendition')},proof={...rendition,signature:sign(null,publisherRenditionPayload(rendition),source.privateKey).toString('base64url')};await f.socket('holder',{type:'publisher-rendition-commit',nonce,proof});assert(f.last('holder','publisher-post-error'));await f.socket('publisher',{type:'publisher-rendition-commit',nonce,proof});assert.equal(f.last('publisher','publisher-post-committed').revision,2);
+ await f.close('publisher');await f.socket('holder',{type:'publisher-post-sync',nonce,maxPerSource:32,includeRenditions:1});assert.deepEqual(f.last('holder','publisher-post-snapshot').renditions,[{clipId:post.clipId,renditionSha256:rendition.renditionSha256}]);await f.socket('host',{type:'publisher-post-sync',nonce});assert.equal('renditions'in f.last('host','publisher-post-snapshot'),false);
+});
+

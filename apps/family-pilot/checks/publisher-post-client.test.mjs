@@ -30,3 +30,10 @@ test('rendition index is negotiated, parent-scoped, revision-fenced and expires 
  let req=r.beginSync();assert.throws(()=>r.reconcile(snapshot(req.nonce,{renditions:[{clipId:key(),renditionSha256:'c'.repeat(64)}]})),/rendition/);req=r.beginSync();assert.throws(()=>r.reconcile(snapshot(req.nonce,{renditions:[{clipId:entry.clipId,renditionSha256:'c'.repeat(64),extra:true}]})),/rendition/);
  req=r.beginSync();r.reconcile(snapshot(req.nonce));assert.equal(r.rendition(entry.clipId).renditionSha256,'c'.repeat(64));req=r.beginSync();assert.throws(()=>r.reconcile(snapshot(req.nonce,{renditions:[{clipId:entry.clipId,renditionSha256:'d'.repeat(64)}]})),/Conflicting/);wall+=30000;mono+=30000;assert.equal(r.rendition(entry.clipId),undefined);
 });
+
+test('suspended rendition proof fails closed while preserving revision conflict fence',()=>{
+ const f=setup(),r=createPublisherPostRegistry({roomExpiresAtMs:f.expires,now:()=>1000000,monotonic:()=>0,maxPerSource:32,includeRenditions:true});
+ let req=r.beginSync();r.reconcile(f.snapshot(req.nonce,{renditions:[{clipId:f.entry.clipId,renditionSha256:'c'.repeat(64)}]}));assert(r.rendition(f.entry.clipId));r.suspend();assert.equal(r.rendition(f.entry.clipId),undefined);
+ req=r.beginSync();assert.throws(()=>r.reconcile(f.snapshot(req.nonce,{renditions:[{clipId:f.entry.clipId,renditionSha256:'d'.repeat(64)}]})),/Conflicting/);assert.equal(r.rendition(f.entry.clipId),undefined);
+ req=r.beginSync();r.reconcile(f.snapshot(req.nonce,{renditions:[{clipId:f.entry.clipId,renditionSha256:'c'.repeat(64)}]}));assert(r.rendition(f.entry.clipId));
+});
