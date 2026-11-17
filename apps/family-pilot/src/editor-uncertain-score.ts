@@ -18,12 +18,23 @@ const sentences=(s:string)=>(s.match(/[^.!?]+[.!?]+/gu)??[]).map(x=>x.trim());
 // direct scoring call followed by the damaged tally. A keyword somewhere in
 // a question, a replay, or a longer discussion is insufficient.
 const scoringCall = /^(?:goal\s*[-–—!:,]\s*)?(the (home|away) (?:team|side) (?:has|have) (?:just )?scored)(?:\s*[,;]\s*the ball is in the net)?\s*[,;]\s*(?:the (?:home|away) (?:team|side)|they) (?:needs?|leads?) (?:one|two|three|four|five|[1-5]) mill[.!]?$/iu;
+// A bare need for another goal does not say whether the side was behind.
+const oneMoreCall = /^(?:goal\s*[-–—!:,]\s*)?(the (home|away) (?:team|side) (?:has|have) (?:just )?scored)(?:\s*[,;.]?\s*the ball is in the net)?\s*[,;.]\s*(?:the (?:home|away) (?:team|side)|they) needs? one more[.!]?$/iu;
+const relativeScore = /\b(?:pull(?:s|ed)? one back|pull(?:s|ed)? a goal back|reduc(?:e|es|ed) (?:the )?(?:deficit|arrears)|halv(?:e|es|ed) the deficit|equalis(?:e|es|ed)|equaliz(?:e|es|ed)|level(?:s|led)? (?:the score|the match)|draw(?:s|n)? level|trail(?:s|ed|ing)?|(?:is|are|were|was|fell|falls?) behind|come(?:s)? from behind|takes? the lead|took the lead|cut(?:s)? the deficit)\b/iu;
 const celebration = /^(?:(the referee points to the cent(?:re|er) circle)[.,;]\s*)?(the (home|away) (?:team|side) celebrates? (?:its|their) goal)[.!]?$/iu;
 const retrospective = /\b(?:replay|flashback|yesterday|last (?:season|week|match)|if|unless)\b/iu;
 export const goalDecisionPending = (text:string) =>
  deniedGoal.test(text)||/\b(?:VAR|offside|under review|checking|flag (?:is )?up|does(?:n['’]t| not) count)\b/iu.test(text);
 
-function groundedScoringCall(post: EditorPost, snapshot: TranscriptEntry[], freshIds: Set<string>) {
+const clauses=(s:string)=>(s.match(/[^.!?]+[.!?]+|[^.!?]+$/gu)??[]).map(x=>x.trim());
+const normalized=(s:string)=>s.replace(/[.!?]+$/u,'').trim().toLowerCase();
+
+function infersScorePosition(post:EditorPost) {
+ const quoted=post.evidence.flatMap(e=>clauses(e.quote)).map(normalized);
+ return [post.headline,...clauses(post.text)].some(s=>relativeScore.test(s)&&!quoted.includes(normalized(s)));
+}
+
+function groundedScoringCall(post: EditorPost, snapshot: TranscriptEntry[], freshIds: Set<string>, callPattern = scoringCall) {
  if (post.kind !== 'key-moment' || snapshot.some(t => retrospective.test(t.text) || goalDecisionPending(t.text))) return;
  const latest = snapshot.at(-1);
  if (!latest || !freshIds.has(latest.id)) return;
@@ -34,7 +45,7 @@ function groundedScoringCall(post: EditorPost, snapshot: TranscriptEntry[], fres
  const reaction = celebration.exec(latest.text);
  const call = reaction ? snapshot.at(-2) : latest;
  if (!call || (reaction && (latest.startMs < call.endMs || latest.startMs - call.endMs > MAX_COMMENTARY_WINDOW_MS))) return;
- const scored = scoringCall.exec(call.text);
+ const scored = callPattern.exec(call.text);
  if (!scored || !citation(call)?.includes(scored[1])) return;
  const side = scored[2].toLowerCase();
  const team = side === 'home' ? 'Home team' : 'Away team';
@@ -49,7 +60,35 @@ function groundedScoringCall(post: EditorPost, snapshot: TranscriptEntry[], fres
 /** Protect reader-facing copy; signed source transcript remains untouched. */
 export function protectUncertainScore(post:EditorPost,profile:EditorProfile,snapshot:TranscriptEntry[],freshIds:Set<string>):{post:EditorPost;guarded:boolean;recoveredGoal?:boolean} {
  const cited=post.evidence.map(e=>snapshot.find(t=>t.id===e.id&&t.revision===e.revision)?.text??e.quote);
- if(profile!=='football'||!post.text||!cited.some(s=>uncertainScore.test(s)))return {post,guarded:false};
+ if(profile!=='football'||!post.text)return {post,guarded:false};
+ // Restrict recovery to an unsupported relationship in reader-facing copy.
+ // Literal 'needs one more' and signed score relationships remain intact.
+ const ambiguous = cited.some(s=>oneMoreCall.test(s));
+ // Only complete, cited sentences can support a score relationship. A word
+ // elsewhere in a full transcript may describe a different side or action.
+ if(ambiguous && infersScorePosition(post)){
+  const confirmed=groundedScoringCall(post,snapshot,freshIds,oneMoreCall);
+  if(confirmed)return {guarded:true,recoveredGoal:true,post:{...post,...confirmed}};
+  // Without a cited direct call, do not manufacture a goal to replace it.
+  const pending=snapshot.some(t=>goalDecisionPending(t.text));
+  const citedScorers=new Set(post.evidence.flatMap(e=>{
+   const entry=snapshot.find(t=>t.id===e.id&&t.revision===e.revision);
+   const call=entry&&oneMoreCall.exec(entry.text);
+   return call&&e.quote.includes(call[1])?[call[2].toLowerCase()]:[];
+  }));
+  const unsafeSentence=(sentence:string)=>{
+   if(relativeScore.test(sentence))return true;
+   if(!goalClaim.test(sentence))return false;
+   if(confirmedDenial(sentence)&&post.evidence.some(e=>sentences(e.quote).includes(sentence)))return false;
+   const side=/^(?:the )?(home|away) (?:team|side) (?:has |have )?scored[.!]?$/iu.exec(sentence)?.[1].toLowerCase();
+   return pending||!side||!citedScorers.has(side);
+  };
+  // Never splice a quotation: omit it whole when a pending decision makes
+  // its affirmative goal unsafe, otherwise keep its exact contiguous text.
+  const text=post.kind==='quote' ? (pending&&goalClaim.test(post.text)?'':post.text) : clauses(post.text).filter(s=>!unsafeSentence(s)).join(' ');
+  return {guarded:true,post:{...post,headline:unsafeSentence(post.headline)?'From the commentary':post.headline,text}};
+ }
+ if(!cited.some(s=>uncertainScore.test(s)))return {post,guarded:false};
  const denied=post.kind==='correction'||cited.some(s=>sentences(s).some(confirmedDenial)||isCorrectionCue(s));
  const fresh=post.evidence.filter(e=>freshIds.has(e.id));
  const quoted=fresh.flatMap(e=>sentences(e.quote));

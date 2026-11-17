@@ -223,3 +223,5 @@ The [boxing replay trial](../../verification/boxing-replay-20261117.md) compares
 - **17 November, uncertain spoken score.** Kept the supported goal when a signed recogniser excerpt mangled the score. Verified the Editor body and its attached video on the published site. [Observed text and review](../../verification/editor-score-speech-20261117.md).
 
 - **17 November, standalone scoring calls.** When the signed words establish the home or away side has scored but the spoken tally is garbled, the Editor can report the goal without guessing a score. A subsequent review or disallowance reaching the same passage takes precedence while the post is being prepared.
+
+- **17 November, score position.** The physical viewer exposed a separate inference. “Needs one more” can follow a goal without establishing that a team was behind. For that class of call, the Editor checks deficit or lead wording against its citations before posting.

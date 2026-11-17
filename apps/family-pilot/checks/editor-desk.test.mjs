@@ -10,8 +10,8 @@ import {validateEditorContext,validateEditorResult,validateEditorFields,validate
 import {EDITOR_GLOSSARIES,EDITOR_PROFILES,glossaryMatches,glossaryQuote,isGlossaryText} from '../editor-glossary.mjs';
 import {containsNumericalScore} from '../numerical-score-policy.mjs';
 const {build}=createRequire(process.cwd()+'/package.json')('esbuild');
-const client=await build({stdin:{contents:"export * from './src/transcript-room.ts';export * from './src/authority.ts';export * from './src/commentary-contract.ts';export * from './src/commentary-room.ts';export * from './src/commentary-controller.ts';export * from './src/commentary-gather.ts';export * from './src/editor-ad-policy.ts';export * from './src/editor-context.ts';export * from './src/story-so-far.ts'",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',write:false});
-const {createTranscriptRoom,createSourceIdentity,createCommentaryRoom,createCommentaryController,isUrgentCommentary,hostEditorGather,isSharerEditorAdvertising,editorStory,editorBrief,composeEditorContext,storySoFar,validateCommentaryEntry}=await import('data:text/javascript;base64,'+Buffer.from(client.outputFiles[0].contents).toString('base64'));
+const client=await build({stdin:{contents:"export * from './src/transcript-room.ts';export * from './src/authority.ts';export * from './src/commentary-contract.ts';export * from './src/commentary-room.ts';export * from './src/commentary-controller.ts';export * from './src/commentary-gather.ts';export * from './src/editor-ad-policy.ts';export * from './src/editor-uncertain-score.ts';export * from './src/editor-context.ts';export * from './src/story-so-far.ts'",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',write:false});
+const {protectUncertainScore,createTranscriptRoom,createSourceIdentity,createCommentaryRoom,createCommentaryController,isUrgentCommentary,hostEditorGather,isSharerEditorAdvertising,editorStory,editorBrief,composeEditorContext,storySoFar,validateCommentaryEntry}=await import('data:text/javascript;base64,'+Buffer.from(client.outputFiles[0].contents).toString('base64'));
 const server=await build({entryPoints:['infra/commentary-handler.mjs'],bundle:true,platform:'node',format:'esm',write:false});
 const {makeCommentaryHandler}=await import('data:text/javascript;base64,'+Buffer.from(server.outputFiles[0].contents).toString('base64'));
 
@@ -599,4 +599,88 @@ test('a later signed ruling can overtake the provider before a recovered goal is
    assert(d.f.host.list().every(e=>e.headline!=='Home team scores'));
   }finally{release();d.close()}
  }
+});
+
+test('an ambiguous one-more tail does not establish a comeback in either surface',async()=>{
+ const call='Goal - The Home Team has scored the ball is in the net. The Home Team needs one more.';
+ const reaction='The referee points to the centre circle, the home team celebrates its goal.';
+ for(const [headline,text] of [
+  ['The home team pull one back','The home team have scored.'],
+  ['Home team score','The home team pull one back.'],
+ ]){
+  const d=await desk(body=>fresh(body).text.includes('attack down')?result(body,{kind:'update',headline:'The attack'}):result(body,{kind:'key-moment',significance:3,headline,text,evidence:body.transcripts.filter(t=>t.text===call||t.text===reaction).reverse().map(t=>({id:t.id,revision:t.revision,quote:t.text}))}));
+  try{await d.say(['The home team attack down the right.',1000,3000]);await d.until(()=>d.f.host.list().length===1);
+   await d.say([call,4000,7000]);await d.until(()=>d.f.host.list().length===2);
+   assert.equal(d.f.host.list()[1].headline,'Home team scores');assert.equal(d.f.host.list()[1].text,'The home team has scored.');
+   await d.say([reaction,9000,12000]);await d.until(()=>d.f.host.list().length===3);
+   assert.equal(d.f.host.list()[2].headline,'Home team celebrates its goal');
+  }finally{d.close()}
+ }
+});
+
+test('literal need for another goal and explicitly backed score relationships survive',async()=>{
+ for(const [call,headline,text] of [
+  ['Goal - The Home Team has scored the ball is in the net. The Home Team needs one more.','Home team score','The home team need one more goal.'],
+  ['Goal - The Home Team has scored the ball is in the net. The Home Team needs one more. They pull one back.','Home team pull one back','The home team pull one back.'],
+ ]){
+  const d=await desk(body=>result(body,{kind:'key-moment',significance:3,headline,text}));
+  try{await d.say([call,1000,7000]);await d.until(()=>d.f.host.list().length===1);assert.equal(d.f.host.list()[0].headline,headline);assert.equal(d.f.host.list()[0].text,text)}finally{d.close()}
+ }
+});
+
+test('one-more recovery uses the scoring side and respects citations and quotes',async()=>{
+ const call='Goal - The away side has scored the ball is in the net. The Home Team needs one more.';
+ const d=await desk(body=>result(body,{kind:'key-moment',headline:'Home team pull one back',significance:3,text:'The home team pull one back.'}));
+ try{await d.say([call,1000,7000]);await d.until(()=>d.f.host.list().length===1);assert.equal(d.f.host.list()[0].headline,'Away team scores');assert.equal(d.f.host.list()[0].text,'The away team has scored.')}finally{d.close()}
+ const partial=await desk(body=>result(body,{kind:'key-moment',headline:'Home team pull one back',significance:3,text:'The home team pull one back.',evidence:[{id:fresh(body).id,revision:0,quote:'The Home Team needs one more.'}]}));
+ try{await partial.say([call,1000,7000]);await partial.until(()=>partial.bodies.length>0&&partial.statuses.at(-1)==='Waiting');assert.equal(partial.f.host.list().length,0)}finally{partial.close()}
+ const quote=await desk(body=>result(body,{kind:'quote',headline:'Away side pull one back',significance:2,text:call}));
+ try{await quote.say([call,1000,7000]);await quote.until(()=>quote.f.host.list().length===1);assert.equal(quote.f.host.list()[0].text,call);assert.equal(quote.f.host.list()[0].headline,'From the commentary')}finally{quote.close()}
+});
+
+test('a later ruling overtakes an ambiguous one-more goal before signing',async()=>{
+ const call='Goal - The Home Team has scored the ball is in the net. The Home Team needs one more.';
+ for(const ruling of ['The goal is disallowed.','VAR is checking whether it counts.']){
+  let release;const wait=new Promise(done=>{release=done});
+  const d=await desk(async(body,n)=>{if(n===1){await wait;return result(body,{kind:'key-moment',headline:'Home team pull one back',significance:3,text:'The home team pull one back.'})}return result(body,{kind:'update',headline:'The decision',text:ruling})});
+  try{await d.say([call,1000,7000]);await d.until(()=>d.bodies.length===1);await d.say([ruling,6500,12000]);release();await d.until(()=>d.f.host.list().some(p=>p.text===ruling));assert(d.f.host.list().every(p=>p.headline!=='Home team scores'))}finally{release();d.close()}
+ }
+});
+
+test('one-more fallback handles a ruling already in the snapshot without splicing quotes',()=>{
+ const call='Goal - The Home Team has scored the ball is in the net. The Home Team needs one more.';
+ const t=(id,text)=>({id,revision:0,text,startMs:1000,endMs:7000});
+ const evidence=[{id:'a',revision:0,quote:call}];
+ for(const decision of ['VAR is checking whether it counts.','The goal was overturned.']){
+  const snapshot=[t('a',call),t('b',decision)];
+  const p={kind:'key-moment',headline:'Home team pull one back',text:'The home team scored. They pull one back. Play pauses.',significance:3,evidence};
+  const result=protectUncertainScore(p,'football',snapshot,new Set(['a','b'])).post;
+  assert.equal(result.text,'Play pauses.');assert.equal(result.headline,'From the commentary');
+  const quote={...p,kind:'quote',text:call};
+  assert.equal(protectUncertainScore(quote,'football',snapshot,new Set(['a','b'])).post.text,'');
+ }
+});
+
+test('score-position guard requires complete cited wording and ignores running behind a defender',()=>{
+ const call='Goal - The Home Team has scored the ball is in the net. The Home Team needs one more.';
+ const snapshot=[{id:'a',revision:0,text:call,startMs:1000,endMs:7000},{id:'b',revision:0,text:'The away team pull one back. A forward runs behind the defender.',startMs:8000,endMs:9000}];
+ const evidence=[{id:'a',revision:0,quote:call},{id:'b',revision:0,quote:'A forward runs behind the defender.'}];
+ const base={kind:'key-moment',significance:3,evidence};
+ for(const claim of ['The home team pull one back.','The home team takes the lead.','The home team cuts the deficit.']){
+  const p={...base,headline:'The goal',text:'The home team scored. '+claim};
+  assert.equal(protectUncertainScore(p,'football',snapshot,new Set(['a','b'])).post.text,'The home team scored.');
+ }
+ const run={...base,headline:'A run',text:'A forward runs behind the defender.'};
+ assert.equal(protectUncertainScore(run,'football',snapshot,new Set(['a','b'])).post.text,run.text);
+ const supported={...base,headline:'The away team pull one back',text:'The away team pull one back.',evidence:[evidence[0],{id:'b',revision:0,quote:'The away team pull one back.'}]};
+ assert.equal(protectUncertainScore(supported,'football',snapshot,new Set(['a','b'])).post.text,supported.text);
+});
+
+test('a tail-only citation cannot keep an invented scorer in the remaining sentence',()=>{
+ const source='Goal - The away side has scored the ball is in the net. The home team needs one more.';
+ const t={id:'a',revision:0,text:source,startMs:1000,endMs:7000};
+ const evidence=[{id:'a',revision:0,quote:'The home team needs one more.'}];
+ const p={kind:'key-moment',headline:'Home team pull one back',text:'The home team has scored. Play pauses.',significance:3,evidence};
+ const out=protectUncertainScore(p,'football',[t],new Set(['a'])).post;
+ assert.equal(out.headline,'From the commentary');assert.equal(out.text,'Play pauses.');
 });
