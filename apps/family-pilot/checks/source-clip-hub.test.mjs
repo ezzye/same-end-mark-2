@@ -5,8 +5,8 @@ import {build} from 'esbuild';
 import {makeCommentaryHandler} from '../infra/commentary-handler.mjs';
 import {publisherPayload} from '../publisher-contract.mjs';
 Object.defineProperty(globalThis,'crypto',{configurable:true,value:webcrypto});
-const built=await build({stdin:{contents:`export {createSourceClipHub} from './src/source-clip-hub';export {createSourceIdentity} from './src/authority';export {buildObjectInfo} from './src/object-integrity';export {createClipAudioAssets} from './src/clip-audio-assets';export {signClipCard} from './src/clip-contract';export {randomKey} from './src/authority';export {signClipAudioProof} from './src/clip-caption-room';export {publisherPostCardDigest,publisherCaptionDigest} from './src/publisher-post-card';export {markClipResumableError} from './src/audio-safety-cancellation';export {createClipCaptionController} from './src/clip-caption-controller';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'test-audio-inspector',setup(b){b.onResolve({filter:/^\.\/clip-audio$/},()=>({path:'decode',namespace:'caption-stub'}));b.onResolve({filter:/^\.\/local-transcriber$/},()=>({path:'speech',namespace:'caption-stub'}));b.onLoad({filter:/.*/,namespace:'caption-stub'},args=>({contents:args.path==='decode'?'export const decodeClipAudio=(...args)=>globalThis.__captionPipeline.decode(...args)':'export const localTranscriberPrepared=()=>true;export const acquireLocalSpeechLease=(...args)=>globalThis.__captionPipeline.acquire(...args)',loader:'js'}));b.onResolve({filter:/^\.\/clip-audio-asset-source$/},()=>({path:'inspector',namespace:'test'}));b.onLoad({filter:/.*/,namespace:'test'},()=>({contents:'export const inspectClipAudioAsset=async()=>({durationMs:2000})',loader:'js'}))}}]});
-const {createSourceClipHub,createSourceIdentity,buildObjectInfo,createClipAudioAssets,signClipCard,randomKey,signClipAudioProof,createClipCaptionController,publisherPostCardDigest,publisherCaptionDigest,markClipResumableError}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
+const built=await build({stdin:{contents:`export {createSourceClipHub} from './src/source-clip-hub';export {createSourceIdentity} from './src/authority';export {buildObjectInfo} from './src/object-integrity';export {createClipAudioAssets} from './src/clip-audio-assets';export {signClipAudioAssetCard} from './src/clip-audio-asset-contract';export {signClipCard} from './src/clip-contract';export {randomKey} from './src/authority';export {signClipAudioProof} from './src/clip-caption-room';export {publisherPostCardDigest,publisherCaptionDigest,publisherAudioDigest} from './src/publisher-post-card';export {markClipResumableError} from './src/audio-safety-cancellation';export {createClipCaptionController} from './src/clip-caption-controller';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'test-audio-inspector',setup(b){b.onResolve({filter:/^\.\/clip-audio$/},()=>({path:'decode',namespace:'caption-stub'}));b.onResolve({filter:/^\.\/local-transcriber$/},()=>({path:'speech',namespace:'caption-stub'}));b.onLoad({filter:/.*/,namespace:'caption-stub'},args=>({contents:args.path==='decode'?'export const decodeClipAudio=(...args)=>globalThis.__captionPipeline.decode(...args)':'export const localTranscriberPrepared=()=>true;export const acquireLocalSpeechLease=(...args)=>globalThis.__captionPipeline.acquire(...args)',loader:'js'}));b.onResolve({filter:/^\.\/clip-audio-asset-source$/},()=>({path:'inspector',namespace:'test'}));b.onLoad({filter:/.*/,namespace:'test'},()=>({contents:'export const inspectClipAudioAsset=async()=>{await globalThis.__sourceAudioGate?.();return {durationMs:2000}}',loader:'js'}))}}]});
+const {createSourceClipHub,createSourceIdentity,buildObjectInfo,createClipAudioAssets,signClipAudioAssetCard,signClipCard,randomKey,signClipAudioProof,createClipCaptionController,publisherPostCardDigest,publisherCaptionDigest,publisherAudioDigest,markClipResumableError}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 const digest=(name,b)=>createHash(name).update(b).digest('hex');
 const input=(kind,sequence,bytes)=>({kind,track:'muxed',sequence,mediaStartMs:0,durationMs:sequence?2000:0,mime:'video/mp4; codecs="avc1.42E01E"',codecConfigId:'test',bytes});
 const items=n=>[input('init',0,Uint8Array.of(1,2)),input('media',1,new Uint8Array(n).fill(3))];
@@ -604,4 +604,69 @@ test('capture capacity ignores an unrelated source read but preserves local oper
   const pendingPost=ha.publish(sources[0],'Moment',items(19),2000,new AbortController().signal);await putSeen;assert.equal(ha.captureCapacity(sources[0]).busy,true);releasePut();const card=await pendingPost;assert.equal(ha.sourceFor(card.clipId).member,sources[0].member);assert.equal(ha.captureCapacity(sources[0]).busy,false);
   allowed=false;await assert.rejects(ha.publish(sources[0],'Revoked',items(20),2000,new AbortController().signal),/authorization/);assert.equal(ha.captureCapacity({...sources[0],generation:2}).busy,true);releaseRead();await pendingRead;
  }finally{releaseRead?.();releasePut?.();ha.clear();hb.clear()}
+});
+
+
+test('saved additional-publisher audio needs exact current committed child and survives source departure',async()=>{
+ const identity=await createSourceIdentity(),source={member:'a'.repeat(64),sourceKey:identity.publicKey,generation:1},all=new Map(),expiresAtMs=Date.now()+120000,signal=new AbortController().signal;let proof,audioProof,grant=true,forward=true;
+ const common={roomId:'room',expiresAtMs,current:()=>true,peers:()=>['newcomer'],send:()=>true,canForward:()=>forward,changed(){},added(){},committed:()=>proof,committedAudio:()=>audioProof,mayDisplayAccepted:s=>grant&&s.generation===1};
+ const producer=createSourceClipHub({...common,peers:()=>[],mayPublish:(_s,_p,local)=>local,engine:engine(all)}),holder=createSourceClipHub({...common,mayPublish:()=>false,engine:engine(all)});producer.register(source,identity.privateKey);await holder.enableStorage();
+ try{const parent=await producer.publish(source,'saved',items(5),2000,signal),bytes=Uint8Array.of(1,2,3),audio=await producer.publishAudio(source,parent,{bytes,durationMs:2000},signal,()=>true),now=Date.now();
+  proof={entry:{...source,clipId:parent.clipId,cardSha256:await publisherPostCardDigest(parent),committedAtMs:now,expiresAtMs:parent.expiresAtMs},now};audioProof={...proof,audioSha256:await publisherAudioDigest(audio)};
+  const correct=audioProof;audioProof=undefined;assert.equal(await holder.restoreSavedAudio(parent,audio,bytes,source,()=>true),false);
+  audioProof={...correct,audioSha256:'0'.repeat(64)};assert.equal(await holder.restoreSavedAudio(parent,audio,bytes,source,()=>true),false);
+  audioProof={...correct,entry:{...correct.entry,generation:2}};assert.equal(await holder.restoreSavedAudio(parent,audio,bytes,source,()=>true),false);
+  audioProof={...correct,now:parent.expiresAtMs};assert.equal(await holder.restoreSavedAudio(parent,audio,bytes,source,()=>true),false);
+  audioProof=correct;const {signature,...unsigned}=audio;const resigned=await signClipAudioAssetCard({...unsigned,manifestSha256:'f'.repeat(64)},identity.privateKey);assert.equal(await holder.restoreSavedAudio(parent,resigned,bytes,source,()=>true),false,'re-signed cross-parent child is not the committed child');
+  assert.equal(await holder.restoreSavedAudio(parent,audio,bytes,{...source,generation:2},()=>true),false,'new grant cannot restore old audio');
+  assert.equal(await holder.restoreSavedAudio(parent,audio,bytes,source,()=>true),true);assert.deepEqual([...await holder.readLocalAudio(parent.clipId,signal,()=>true)],[1,2,3]);
+  assert.equal(await holder.authorizeObject(audio.audioDescriptor.infoHash),true);grant=false;assert.equal(await holder.authorizeObject(audio.audioDescriptor.infoHash),false);assert.equal(holder.audioHasLocal(parent.clipId),false);grant=true;
+  audioProof=undefined;assert.equal(await holder.authorizeObject(audio.audioDescriptor.infoHash),false);audioProof=correct;forward=false;assert.equal(await holder.authorizeObject(audio.audioDescriptor.infoHash),false);
+ }finally{producer.clear();holder.clear()}
+});
+
+
+test('returned audio holder introduces exact committed parent and audio to newcomer',async()=>{
+ const identity=await createSourceIdentity(),source={member:'b'.repeat(64),sourceKey:identity.publicKey,generation:1},all=new Map(),hubs=new Map(),wire=[],expiresAtMs=Date.now()+120000,signal=new AbortController().signal;let proof,audioProof,peers=['p','h'],forward=true;
+ const make=who=>{const e=engine(all);all.set(who,e);const h=createSourceClipHub({roomId:'room',expiresAtMs,engine:e,current:()=>true,peers:()=>peers.filter(x=>x!==who),send:(to,raw)=>(wire.push({who,to,raw}),true),canForward:()=>forward,mayPublish:(_s,p,local)=>local?who==='p':p==='p',mayDisplayAccepted:()=>true,committed:()=>proof,committedAudio:()=>audioProof,changed(){},added(){}});hubs.set(who,h);return h};
+ const producer=make('p');let holder=make('h'),newcomer;producer.register(source,identity.privateKey);await holder.enableStorage();
+ const drain=async()=>{for(let i=0;i<80;i++){while(wire.length){const x=wire.shift();if(peers.includes(x.who)&&peers.includes(x.to))hubs.get(x.to)?.receive(x.who,x.raw)}for(const x of hubs.values())x.tick();await new Promise(r=>setTimeout(r,20))}};
+ try{const parent=await producer.publish(source,'a retained moment',items(5),2000,signal),bytes=Uint8Array.of(1,2,3),audio=await producer.publishAudio(source,parent,{bytes,durationMs:2000},signal,()=>true),now=Date.now();proof={entry:{...source,clipId:parent.clipId,cardSha256:await publisherPostCardDigest(parent),committedAtMs:now,expiresAtMs:parent.expiresAtMs},now};audioProof={...proof,audioSha256:await publisherAudioDigest(audio)};
+  peers=['h'];producer.clear();assert(await holder.restoreSavedAudio(parent,audio,bytes,source,()=>true));peers=['h','n'];newcomer=make('n');newcomer.discover([proof.entry]);newcomer.ready('h');holder.ready('n');await drain();
+  assert.equal(newcomer.list().length,1);assert.equal(newcomer.audios().length,1);assert.equal(newcomer.audioAvailable(parent.clipId),1);assert.deepEqual([...await newcomer.audioDownload(parent.clipId,signal)], [...bytes]);
+ }finally{producer.clear();holder.clear();newcomer?.clear()}
+});
+
+
+test('rebind during saved source audio inspection prevents stale restoration',async()=>{
+ const identity=await createSourceIdentity(),source={member:'c'.repeat(64),sourceKey:identity.publicKey,generation:1},all=new Map(),expiresAtMs=Date.now()+120000,signal=new AbortController().signal;let proof,audioProof;
+ const common={roomId:'room',expiresAtMs,current:()=>true,peers:()=>[],send:()=>true,canForward:()=>true,changed(){},added(){},committed:()=>proof,committedAudio:()=>audioProof,mayDisplayAccepted:()=>true};
+ const producer=createSourceClipHub({...common,mayPublish:(_s,_p,local)=>local,engine:engine(all)}),opts={...common,mayPublish:()=>false,engine:engine(all)},holder=createSourceClipHub(opts);producer.register(source,identity.privateKey);await holder.enableStorage();
+ try{const parent=await producer.publish(source,'saved',items(5),2000,signal),bytes=Uint8Array.of(1,2,3),audio=await producer.publishAudio(source,parent,{bytes,durationMs:2000},signal,()=>true),now=Date.now();proof={entry:{...source,clipId:parent.clipId,cardSha256:await publisherPostCardDigest(parent),committedAtMs:now,expiresAtMs:parent.expiresAtMs},now};audioProof={...proof,audioSha256:await publisherAudioDigest(audio)};
+  let release,enter;const started=new Promise(r=>enter=r);globalThis.__sourceAudioGate=()=>{enter();return new Promise(r=>release=r)};const pending=holder.restoreSavedAudio(parent,audio,bytes,source,()=>true);await started;await holder.rebind(opts);release();assert.equal(await pending,false);assert.equal(holder.audioHasLocal(parent.clipId),false);
+ }finally{delete globalThis.__sourceAudioGate;producer.clear();holder.clear()}
+});
+
+test('portable whole audio and a different active fragmented post retain separate object authority',async()=>{
+ const identity=await createSourceIdentity(),source={member:'d'.repeat(64),sourceKey:identity.publicKey,generation:1},all=new Map(),wire=[],expiresAtMs=Date.now()+120000,signal=new AbortController().signal;let grant=true,proof,audioProof;
+ for(const who of ['p','h'])all.set(who,engine(all));
+ const make=who=>createSourceClipHub({roomId:'room',expiresAtMs,engine:all.get(who),current:()=>true,peers:()=>[who==='p'?'h':'p'],send:(to,raw)=>(wire.push({who,to,raw}),true),canForward:()=>true,mayPublish:(_s,p,local)=>local?who==='p':p==='p',mayDisplayAccepted:()=>grant,committed:id=>proof?.entry.clipId===id?proof:undefined,committedAudio:id=>audioProof?.entry.clipId===id?audioProof:undefined,changed(){},added(){}});
+ const producer=make('p'),holder=make('h');producer.register(source,identity.privateKey);holder.register(source);await holder.enableStorage();
+ const deliver=()=>{for(const m of wire.splice(0))if(m.who==='p'&&m.to==='h')holder.receive('p',m.raw)};
+ try{
+  const bytesA=Uint8Array.from({length:135000},(_,i)=>i%251),bytesB=Uint8Array.from({length:135000},(_,i)=>(i*7+3)%251);
+  const a=await producer.publish(source,'A',items(5),2000,signal);deliver();const aa=await producer.publishAudio(source,a,{bytes:bytesA,durationMs:2000},signal,()=>true);
+  const frameA=wire.map(x=>JSON.parse(x.raw)).find(x=>x.payload?.type==='clip-audio-fragment-card'&&x.payload.clipId===a.clipId);assert(frameA);deliver();await holder.audioDownload(a.clipId,signal);
+  const now=Date.now();proof={entry:{...source,clipId:a.clipId,cardSha256:await publisherPostCardDigest(a),committedAtMs:now,expiresAtMs:a.expiresAtMs},now};audioProof={...proof,audioSha256:await publisherAudioDigest(aa)};assert(await holder.restoreSavedAudio(a,aa,bytesA,source,()=>true));
+  const b=await producer.publish(source,'B',items(6),2000,signal);deliver();await producer.publishAudio(source,b,{bytes:bytesB,durationMs:2000},signal,()=>true);
+  const frameB=wire.map(x=>JSON.parse(x.raw)).find(x=>x.payload?.type==='clip-audio-fragment-card'&&x.payload.clipId===b.clipId);assert(frameB);deliver();await holder.audioDownload(b.clipId,signal);
+  const manifestA=frameA.payload.manifest.infoHash,manifestB=frameB.payload.manifest.infoHash;
+  const bManifest=JSON.parse(new TextDecoder().decode(all.get('h').cache.get(manifestB))),pieceB=bManifest.objects[0].infoHash;
+  assert.equal(await holder.authorizeObject(aa.audioDescriptor.infoHash),true,'portable exact whole object remains authorised');
+  assert.equal(await holder.authorizeObject(manifestA),false,'uncommitted portable fragment manifest stays blocked');
+  assert.equal(await holder.authorizeObject(manifestB),true,'other active post fragment manifest remains available');
+  assert.equal(await holder.authorizeObject(pieceB),true,'other active post verified fragment remains available');
+  assert.equal(await holder.authorizeObject('f'.repeat(40)),false,'unassociated hash cannot be served');
+  grant=false;assert.equal(await holder.authorizeObject(manifestB),false,'revoked source cannot serve a fragment');assert.equal(await holder.authorizeObject(aa.audioDescriptor.infoHash),false,'revoked source cannot serve the portable whole');
+ }finally{producer.clear();holder.clear()}
 });

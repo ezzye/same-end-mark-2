@@ -42,3 +42,22 @@ export function validatePublisherRenditionCommit(record,roomId,roomExpiresAtMs){
  if(!verifySourceSignature(signature,publisherRenditionPayload(unsigned),record.sourceKey))throw Error('Publisher rendition signature rejected');
  return record;
 }
+
+// Exact audio asset envelope commitment under the same parent and grant.
+const audioFields=['version','roomId','member','sourceKey','generation','clipId','cardSha256','audioSha256','expiresAtMs','signature'];
+export function publisherAudioPayload(record){
+ return new TextEncoder().encode(canonicalize({domain:'same-end.publisher-audio-commit.v1',record})||'');
+}
+export function validatePublisherAudioCommit(record,roomId,roomExpiresAtMs){
+ const validShape=record&&typeof record==='object'&&!Array.isArray(record)&&
+  Object.keys(record).length===audioFields.length&&audioFields.every(k=>Object.hasOwn(record,k));
+ if(!validShape||record.version!=='semk2-source-audio/1'||record.roomId!==roomId||
+    typeof record.member!=='string'||!/^[a-f0-9]{64}$/.test(record.member)||!key(record.sourceKey)||
+    !int(record.generation)||record.generation<1||record.generation>1000000||!key(record.clipId)||
+    typeof record.cardSha256!=='string'||!/^[a-f0-9]{64}$/.test(record.cardSha256)||
+    typeof record.audioSha256!=='string'||!/^[a-f0-9]{64}$/.test(record.audioSha256)||
+    !int(record.expiresAtMs)||record.expiresAtMs>roomExpiresAtMs)throw Error('Invalid publisher audio commitment');
+ const {signature,...unsigned}=record;
+ if(!verifySourceSignature(signature,publisherAudioPayload(unsigned),record.sourceKey))throw Error('Publisher audio signature rejected');
+ return record;
+}

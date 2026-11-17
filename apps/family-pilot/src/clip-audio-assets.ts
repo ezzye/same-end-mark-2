@@ -323,6 +323,15 @@ export function createClipAudioAssets(added:(card:ClipAudioAssetCard)=>void=()=>
     list(){purge();return [...cards.values()]},get(id:string){purge(id);return cards.get(id)},
     has(id:string){purge(id);return inCache(id)},available(id:string){purge(id);return ctx?.peers().filter(peer=>availability.get(peer)?.has(id)).length||0},
     ownsObject(hash:string){return fragmentHas(hash)||[...cards.values()].some(card=>card.audioDescriptor.infoHash===hash&&validLocal.has(card.clipId)&&!!ctx?.engine.peek?.(hash))},
+    // Only associations which actually own a verified local object are exposed.
+    // The caller must independently authorize each parent and representation.
+    objectAssociations(hash:string):Array<{clipId:string;kind:'whole'|'fragment'}>{
+      purge();const c=ctx;if(!c?.current()||!c.engine.peek?.(hash))return [];
+      const result:Array<{clipId:string;kind:'whole'|'fragment'}>=[];
+      for(const card of cards.values())if(card.audioDescriptor.infoHash===hash&&inCache(card.clipId))result.push({clipId:card.clipId,kind:'whole'});
+      for(const [id,f] of fragments){if(!fragmentLive(id))continue;if(f.manifestReady&&f.card.manifest.infoHash===hash||[...f.verified].some(i=>f.objects[i].infoHash===hash))result.push({clipId:id,kind:'fragment'})}
+      return result;
+    },
     canServeHash(hash:string){purge();return !!ctx?.current()&&!!ctx.canForward()&&(fragmentHas(hash)||[...cards.values()].some(card=>card.audioDescriptor.infoHash===hash&&inCache(card.clipId)))},
     async authorizeObject(hash:string){purge();return !!ctx?.current()&&!!ctx.canForward()&&(fragmentHas(hash)||[...cards.values()].some(card=>card.audioDescriptor.infoHash===hash&&inCache(card.clipId)))},
   };

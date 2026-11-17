@@ -37,3 +37,17 @@ test('suspended rendition proof fails closed while preserving revision conflict 
  req=r.beginSync();assert.throws(()=>r.reconcile(f.snapshot(req.nonce,{renditions:[{clipId:f.entry.clipId,renditionSha256:'d'.repeat(64)}]})),/Conflicting/);assert.equal(r.rendition(f.entry.clipId),undefined);
  req=r.beginSync();r.reconcile(f.snapshot(req.nonce,{renditions:[{clipId:f.entry.clipId,renditionSha256:'c'.repeat(64)}]}));assert(r.rendition(f.entry.clipId));
 });
+
+test('audio index is negotiated, parent-scoped, revision-fenced and expires with freshness',()=>{
+ let wall=1000000,mono=0;const expires=wall+600000,entry={member:'a'.repeat(64),sourceKey:key(),generation:1,clipId:key(),cardSha256:'b'.repeat(64),committedAtMs:wall,expiresAtMs:wall+120000},r=createPublisherPostRegistry({roomExpiresAtMs:expires,now:()=>wall,monotonic:()=>mono,maxPerSource:32,includeAudio:true});
+ const snapshot=(nonce,extra={})=>({type:'publisher-post-snapshot',nonce,revision:1,asOfMs:wall,roomExpiresAtMs:expires,entries:[entry],audio:[{clipId:entry.clipId,audioSha256:'c'.repeat(64)}],...extra});
+ let req=r.beginSync();assert.throws(()=>r.reconcile(snapshot(req.nonce,{audio:[{clipId:key(),audioSha256:'c'.repeat(64)}]})),/audio/);req=r.beginSync();assert.throws(()=>r.reconcile(snapshot(req.nonce,{audio:[{clipId:entry.clipId,audioSha256:'c'.repeat(64),extra:true}]})),/audio/);
+ req=r.beginSync();r.reconcile(snapshot(req.nonce));assert.equal(r.audio(entry.clipId).audioSha256,'c'.repeat(64));req=r.beginSync();assert.throws(()=>r.reconcile(snapshot(req.nonce,{audio:[{clipId:entry.clipId,audioSha256:'d'.repeat(64)}]})),/Conflicting/);wall+=30000;mono+=30000;assert.equal(r.audio(entry.clipId),undefined);
+});
+
+test('suspended audio proof fails closed while preserving revision conflict fence',()=>{
+ const f=setup(),r=createPublisherPostRegistry({roomExpiresAtMs:f.expires,now:()=>1000000,monotonic:()=>0,maxPerSource:32,includeAudio:true});
+ let req=r.beginSync();r.reconcile(f.snapshot(req.nonce,{audio:[{clipId:f.entry.clipId,audioSha256:'c'.repeat(64)}]}));assert(r.audio(f.entry.clipId));r.suspend();assert.equal(r.audio(f.entry.clipId),undefined);
+ req=r.beginSync();assert.throws(()=>r.reconcile(f.snapshot(req.nonce,{audio:[{clipId:f.entry.clipId,audioSha256:'d'.repeat(64)}]})),/Conflicting/);assert.equal(r.audio(f.entry.clipId),undefined);
+ req=r.beginSync();r.reconcile(f.snapshot(req.nonce,{audio:[{clipId:f.entry.clipId,audioSha256:'c'.repeat(64)}]}));assert(r.audio(f.entry.clipId));
+});
