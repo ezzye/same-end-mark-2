@@ -54,3 +54,6 @@ highlights, the best bits, fewer and better.
   cue that arrives a minute after the event needs a longer rolling recording than the present sixty seconds.
 - The cause of a transfer that stops has not been found; this record makes the stop visible and bounded.
 - Measured on generated sound and scripted transcripts only. No real match, advert break or weak link.
+
+
+A sharer-side Editor check also withholds signed speech segments containing recognised promotion from generated posts and quotations. A segment that combines a sponsor message and match action is withheld as a whole from Editor copy; its original transcript remains unchanged, and separate sporting excerpts remain eligible. A suspect generated response is retried once, then any omission is shown in the Editor status. The deployed gateway's existing advertising thresholds are unchanged by this client check.

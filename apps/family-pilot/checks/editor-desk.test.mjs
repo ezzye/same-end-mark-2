@@ -10,8 +10,8 @@ import {validateEditorContext,validateEditorResult,validateEditorFields,validate
 import {EDITOR_GLOSSARIES,EDITOR_PROFILES,glossaryMatches,glossaryQuote,isGlossaryText} from '../editor-glossary.mjs';
 import {containsNumericalScore} from '../numerical-score-policy.mjs';
 const {build}=createRequire(process.cwd()+'/package.json')('esbuild');
-const client=await build({stdin:{contents:"export * from './src/transcript-room.ts';export * from './src/authority.ts';export * from './src/commentary-contract.ts';export * from './src/commentary-room.ts';export * from './src/commentary-controller.ts';export * from './src/commentary-gather.ts';export * from './src/editor-context.ts';export * from './src/story-so-far.ts'",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',write:false});
-const {createTranscriptRoom,createSourceIdentity,createCommentaryRoom,createCommentaryController,isUrgentCommentary,hostEditorGather,editorStory,editorBrief,composeEditorContext,storySoFar,validateCommentaryEntry}=await import('data:text/javascript;base64,'+Buffer.from(client.outputFiles[0].contents).toString('base64'));
+const client=await build({stdin:{contents:"export * from './src/transcript-room.ts';export * from './src/authority.ts';export * from './src/commentary-contract.ts';export * from './src/commentary-room.ts';export * from './src/commentary-controller.ts';export * from './src/commentary-gather.ts';export * from './src/editor-ad-policy.ts';export * from './src/editor-context.ts';export * from './src/story-so-far.ts'",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',write:false});
+const {createTranscriptRoom,createSourceIdentity,createCommentaryRoom,createCommentaryController,isUrgentCommentary,hostEditorGather,isSharerEditorAdvertising,editorStory,editorBrief,composeEditorContext,storySoFar,validateCommentaryEntry}=await import('data:text/javascript;base64,'+Buffer.from(client.outputFiles[0].contents).toString('base64'));
 const server=await build({entryPoints:['infra/commentary-handler.mjs'],bundle:true,platform:'node',format:'esm',write:false});
 const {makeCommentaryHandler}=await import('data:text/javascript;base64,'+Buffer.from(server.outputFiles[0].contents).toString('base64'));
 
@@ -444,12 +444,29 @@ test('sponsor break quotes are not sent or signed and later sport is retained',a
  }finally{d.close()}
 });
 test('editor advertising recognition distinguishes broadcast promotions from team names',async()=>{
- const {isEditorAdvertising}=await import('../ad-cues.mjs');
- for(const text of ['This programme is brought to you by Meadow Foods.','We are taking an advertising break.','We are taking an advertising break, this programme is brought to you by Meadow Foods.'])assert.equal(isEditorAdvertising(text),true,text);
- for(const text of ['United take a free kick near the box.','The sponsor United Airlines is shown beside the team name.','The team sponsor is United Foods.'])assert.equal(isEditorAdvertising(text),false,text);
+ for(const text of ['This programme is brought to you by Meadow Foods.','We are taking an advertising break.','We are taking an advertising break, this programme is brought to you by Meadow Foods.'])assert.equal(isSharerEditorAdvertising(text),true,text);
+ for(const text of ['United take a free kick near the box.','The sponsor United Airlines is shown beside the team name.','The team sponsor is United Foods.'])assert.equal(isSharerEditorAdvertising(text),false,text);
 });
 test('rejected ad output does not discard another fresh sports excerpt',async()=>{
  const d=await desk((body,n)=>{if(n!==1)return result(body);const t=body.transcripts[body.freshRefs[0]-1];return {kind:'update',headline:'Programme',significance:1,text:'This programme is brought to you by Meadow Foods.',model:'deepseek-flash',evidence:[{id:t.id,revision:t.revision,quote:t.text}]}});try{
   await d.say(['The referee signals a throw.',1000,3000],['United take a free kick near the box.',4000,7000]);await d.until(()=>d.f.host.list().length===1);assert(d.bodies.length>=2);assert.equal(d.f.host.list()[0].text,'United take a free kick near the box.');assert(d.f.host.list().every(p=>!p.text.includes('Meadow Foods')));
+ }finally{d.close()}
+});
+test('sharer-only strict filtering leaves shipped gateway ad thresholds unchanged',async()=>{
+ const {adCueScore,isEditorAdvertising}=await import('../ad-cues.mjs');
+ for(const [text,score,eligible] of [['This programme is brought to you by Meadow Foods.',2,false],['We are taking an advertising break.',0,false],['Free delivery, terms and conditions apply.',4,true],['United take a free kick.',0,false]]){assert.equal(adCueScore(text),score,text);assert.equal(isEditorAdvertising(text),eligible,text)}
+ let sent;const line='This programme is brought to you by Meadow Foods.';
+ const writer=createDeepseekCommentary({apiKey:'secret',standard:'gist',fetchImpl:async(_url,init)=>{sent=JSON.parse(init.body);return reply({kind:'quote',headline:'Sponsor',text:line,significance:1,evidence:[{ref:'1',quote:line}]})}});
+ await writer({transcripts:[{id:'ad',revision:0,text:line,startMs:0,endMs:2000}],freshRefs:[1],purpose:'editor'});assert.equal(JSON.parse(sent.messages[1].content).excerpts[0].text,line,'existing gateway still admits a single strong cue');
+});
+test('repeated invented ad output retries once and visibly reports an omission',async()=>{
+ const d=await desk(body=>result(body,{text:'This programme is brought to you by Meadow Foods.'}));try{
+  await d.say(['United take a free kick near the box.',1000,3000]);await d.until(()=>d.statuses.some(s=>s.includes('Some older excerpts were not written up')));await new Promise(r=>setTimeout(r,30));assert.equal(d.bodies.length,2);assert.equal(d.f.host.list().length,0);assert(d.f.transcripts.list().some(t=>t.text.includes('free kick')));
+ }finally{d.close()}
+});
+test('a mixed signed sponsor and sport segment stays raw while a separate sport segment progresses',async()=>{
+ const d=await desk(body=>result(body));try{
+  const mixed='United win a free kick, and this programme is brought to you by Meadow Foods.';await d.say([mixed,1000,4000],['The defender heads the next ball clear.',5000,8000]);await d.until(()=>d.f.host.list().length===1);
+  assert(d.f.transcripts.list().some(t=>t.text===mixed));assert(d.bodies[0].transcripts.every(t=>t.text!==mixed));assert.equal(d.f.host.list()[0].text,'The defender heads the next ball clear.');
  }finally{d.close()}
 });

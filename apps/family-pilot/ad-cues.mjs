@@ -4,7 +4,6 @@ const STRONG = [
   /\brepresentative a ?p ?r\b/i, /\bwhile stocks last\b/i, /\b(?:eighteen|18) ?(?:plus|\+)(?: only)?\b/i,
   /\bdownload (?:the|our) (?:free )?app\b/i, /\b(?:order|book|buy|shop|apply|switch|subscribe|sign up) (?:now|today|online)\b/i,
   /\bdot com\b/i, /\bdot co dot u ?k\b/i, /\b[a-z0-9-]+\.(?:com|co\.uk|org)\b/i, /\bsearch (?:for )?[a-z' ]{2,30} (?:online|today|now)\b/i,
-  /\b(?:advertising|commercial) break\b/i,
   /\b(?:proud |official )?(?:sponsors?|partners?) of\b/i, /\bsponsored by\b/i, /\bin association with\b/i, /\bbrought to you by\b/i,
   /\bfree delivery\b/i, /\bhalf price\b/i, /\b(?:sale|offer) (?:now on|ends|must end)\b/i, /\bavailable (?:now|in stores?|online|at your)\b/i,
   /\b(?:new|brand new) series\b/i, /\bcoming soon\b/i, /\bstream(?:ing)? (?:it )?now\b/i, /\bonly (?:on|at|in cinemas)\b/i,
@@ -23,5 +22,5 @@ export function adCueScore(text) {
   return Math.min(4, score);
 }
 
-/** One strong advertising phrase is enough to exclude Editor copy. */
-export const isEditorAdvertising = text => adCueScore(text) >= 2;
+/** Conservative filter for Editor evidence; a lone sponsor mention stays eligible. */
+export const isEditorAdvertising = text => adCueScore(text) >= 3;
