@@ -1,6 +1,6 @@
 import {isSharerEditorAdvertising} from './editor-ad-policy';
 import {isGoalEventCue} from './goal-event-cue';
-import {protectUncertainScore} from './editor-uncertain-score';
+import {goalDecisionPending,protectUncertainScore} from './editor-uncertain-score';
 import {correctionAfter,isCorrectionCue,MAX_COMMENTARY_WINDOW_MS} from './commentary-window';
 import {withScoreLine} from './score-line';
 import {editorialWindow,repeatsAcceptedResult} from './commentary-editorial';
@@ -77,9 +77,16 @@ export function createCommentaryController(){
   let storyIds=new Map<string,string>();
   const firstFresh=()=>snapshot.find(t=>freshIds.has(t.id)&&queued.get(t.id)===t)?.id;
   const editorBody=()=>{if(!c.editor)return {};const key=firstFresh(),composed=composeEditorContext({brief:c.editor.brief(),story:c.editor.story(),profile:c.editor.profile(),screen:(()=>{try{return c.editor!.screen?.()??''}catch{return ''}})(),notebook:notebook.context(),revise:reviseNotes&&reviseNotes.key===key?reviseNotes.notes:undefined,explained});storyIds=composed.ids;return {purpose:'editor' as const,context:composed.context}};
+  let recoveredFrom:number|undefined;
+  const rulingOvertookGoal=()=>{
+   const start=recoveredFrom;
+   // Recognition windows may overlap. A ruling that reaches into the scoring
+   // call also supersedes it, even if the new words started before it ended.
+   return start!==undefined&&session.list().some(t=>t.endMs>start&&goalDecisionPending(t.text));
+  };
   const owned=()=>ctx===c&&enabled&&v===generation&&!a.signal.aborted;
   const fenced=()=>snapshotCorrectionEpoch!==correctionEpoch||(correctionFence>=0&&snapshot.length>0&&Math.max(...snapshot.map(t=>t.endMs))<=correctionFence);
-  const valid=()=>{try{return owned()&&c.current()&&owned()&&c.active()&&owned()&&(!prepared||(currentSnapshot(c,snapshot)&&!fenced()&&!correctionAfter(snapshot,[...queued.values()])))&&owned()}catch{return false}};
+  const valid=()=>{try{return owned()&&c.current()&&owned()&&c.active()&&owned()&&(!prepared||(currentSnapshot(c,snapshot)&&!fenced()&&!correctionAfter(snapshot,[...queued.values()])&&!rulingOvertookGoal()))&&owned()}catch{return false}};
   const prepare=()=>{
    if(!valid())return;
    pruneQueued(c);const captured=[...queued.values()];
@@ -101,6 +108,7 @@ export function createCommentaryController(){
    if(c.editor){
     const desk=c.editor,r=validateEditorResult(data.result,snapshot) as EditorResult;
     const protectedResult=protectUncertainScore({kind:r.kind,headline:r.headline,significance:r.significance,text:r.text,evidence:r.evidence,model:r.model},desk.profile(),snapshot,freshIds);
+    if(protectedResult.recoveredGoal)recoveredFrom=snapshot.at(-1)?.startMs;
     const post:EditorPost=protectedResult.post;
     const unsafeEvidence=(e:{id:string;revision:number})=>isSharerEditorAdvertising(snapshot.find(t=>t.id===e.id&&t.revision===e.revision)?.text);
     if(post.text&&(isSharerEditorAdvertising(post.text)||isSharerEditorAdvertising(post.headline)||post.evidence.some(unsafeEvidence))){
@@ -120,7 +128,7 @@ export function createCommentaryController(){
     const now=performance.now(),routine=post.significance===1&&post.kind!=='correction';
     // A second style failure is published only when the substance matters more than the style.
     const publishable=!!post.text&&post.evidence.some(e=>freshIds.has(e.id))&&!repeatsAcceptedResult(post,lastResult)&&!(failedTwice&&post.significance<3&&post.kind!=='correction')&&!(routine&&now-lastKeyAt<KEY_MOMENT_QUIET_MS);
-    if(publishable){
+    if(publishable&&valid()){
      // A developing post replaces the earlier one in place; if that is no longer possible it is published as new.
      // The app, not the model, states the score, and only from the sharer's own screen. Corrections and quotes are the speakers' words and stay untouched.
      let line='';try{line=post.kind==='correction'||post.kind==='quote'?'':desk.scoreLine?.(post,snapshot)??''}catch{line=''}
