@@ -44,7 +44,7 @@ export function scoreEditorEvents(fixture, run, review) {
     }
     if (o.status === 'failed') totals.failed++;
     if (o.status === 'empty') totals.empty++;
-    let covered = false, priority = false, assertions = 0;
+    let covered = false, priority = false, assertions = 0, supportedAssertions = 0;
     for (const [index, p] of o.posts.entries()) {
       required(typeof p.headline === 'string' && typeof p.text === 'string' && p.text.trim() &&
         typeof p.kind === 'string' && [1,2,3].includes(p.significance), 'Invalid post for '+id);
@@ -56,7 +56,8 @@ export function scoreEditorEvents(fixture, run, review) {
       if (!j.newGoal) continue;
       assertions++; totals.newGoalPosts++;
       if (sample.expected !== 'new-goal' || !j.supported) { totals.falseGoalPosts++; continue; }
-      if (assertions > 1) totals.duplicateGoalPosts++;
+      supportedAssertions++;
+      if (supportedAssertions > 1) totals.duplicateGoalPosts++;
       totals.supportedNewGoalPosts++;
       const clear = j.headlineClear && j.bodyClear;
       covered ||= clear;

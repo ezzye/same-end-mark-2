@@ -23,4 +23,8 @@ test('requires every input, its digest, and independent judgements of the exact 
   const twice=structuredClone(run);twice.observations[0].posts.push(post);
   const duplicates=scoreEditorEvents(fixture,twice,[...review,{...review[0],id:reviewKey('a',post,1)}]).totals;
   assert.deepEqual([duplicates.clearGoals,duplicates.duplicateGoalPosts,duplicates.newGoalPosts],[1,1,3]);
+  const firstUnsupported = review.map(j => j.id === review[0].id ? {...j,supported:false} : j);
+  const corrected = scoreEditorEvents(fixture,twice,[...firstUnsupported,{...review[0],id:reviewKey('a',post,1)}]).totals;
+  assert.equal(corrected.duplicateGoalPosts,0);
+  assert.equal(corrected.supportedNewGoalPosts,1);
 });
