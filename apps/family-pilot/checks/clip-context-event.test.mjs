@@ -20,7 +20,7 @@ function harness(extra={}){
   const base={track:'muxed',mime:'video/mp4; codecs="avc1.42001e, mp4a.40.2"',codecConfigId:'a'};
   const object=(sequence,size=32)=>({...base,kind:sequence?'media':'init',sequence,mediaStartMs:sequence?(sequence-1)*2000:0,durationMs:sequence?2000:0,bytes:new Uint8Array(size)});
   const deps={captureEarliest:()=>time,choose:()=>{chooseCount++;if(master.getTracks().some(t=>t.readyState!=='live'))master=new Stream();return Promise.resolve(master)},publisher:async(stream,o)=>{calls.push(stream);options=o;time+=extra.initDelay||0;await o.onObject(object(0));return {stop:async()=>{if(extra.fallbackMedia && calls.length>1)await o.onObject({...object(1),durationMs:10000})}}},
-    publish:async(...args)=>{publications.push(args)},capacity:()=>({used:0,count:0,busy:false}),current:()=>true,ready:()=>true,sourceChanged:x=>sources.push(x),changed:()=>{},
+    publish:async(...args)=>{publications.push(args);return true},capacity:()=>({used:0,count:0,busy:false}),current:()=>true,ready:()=>true,sourceChanged:x=>sources.push(x),changed:()=>{},
     now:()=>({mono:time,wall:1_700_000_000_000+time}),setTimer:()=>1,clearTimer:()=>{},
     remux:async objects=>({objects:[...objects],durationMs:objects.at(-1).mediaStartMs+objects.at(-1).durationMs-objects[1].mediaStartMs,sourceStartMs:objects[1].mediaStartMs,sourceEndMs:objects.at(-1).mediaStartMs+objects.at(-1).durationMs}),...extra};
   const controller=createClipContextMoments(deps);
@@ -85,4 +85,36 @@ test('exported follow-through trimmed beyond rounding is labelled partial while 
  }});h.controller.start();await tick();await h.fragments(1,25);trim=true;
  const event={recordingId:recording,startMs:20000,endMs:26000,uncertaintyMs:0,transcriptStartMs:20000,transcriptEndMs:26000,evidence:[{transcriptSignature:'trimmed-context'}]};
  assert(h.controller.offerEvent(event,()=>true));await tick();const selected=h.publications.filter(p=>p[4]?.event);assert.equal(selected.length,1);assert.equal(selected[0][4].coverage,'partial');assert.match(selected[0][0],/partial context/);assert(selected[0][4].sourceStartMs<=20000&&selected[0][4].sourceEndMs>=26000);h.controller.stop();
+});
+
+test('event and local hint arbitrate the same interval in either order, but retain close separate incidents',async()=>{
+ for(const eventFirst of [false,true]){let recording,ready=false;const h=harness({recordingStarted:r=>recording=r.recordingId,ready:()=>ready});h.controller.start();await tick();await h.fragments(1,15);
+ const event={recordingId:recording,startMs:12000,endMs:13000,uncertaintyMs:0,transcriptStartMs:12000,transcriptEndMs:13000,evidence:[{transcriptSignature:'shared'}]};
+ const hint=()=>h.controller.observeTranscript({id:'hint',startMs:12000,endMs:13000,text:'A penalty is awarded'});
+ if(eventFirst){assert(h.controller.offerEvent(event,()=>true));hint()}else{hint();assert(h.controller.offerEvent(event,()=>true))}
+ ready=true;h.controller.wake();await tick();h.controller.wake();await tick();assert.equal(h.publications.filter(p=>p[4]?.event||p[4]?.hint).length,1);h.controller.stop();}
+});
+
+test('a baseline that covers the cue but not its desired context does not suppress it',async()=>{
+ let recording;const h=harness({recordingStarted:r=>recording=r.recordingId});h.controller.start();await tick();await h.fragments(1,15);
+ const event={recordingId:recording,startMs:2000,endMs:3000,uncertaintyMs:0,transcriptStartMs:2000,transcriptEndMs:3000,evidence:[{transcriptSignature:'covered'}]};
+ assert(h.controller.offerEvent(event,()=>true));h.setTime(45000);h.controller.wake();await tick();assert.equal(h.publications.filter(p=>p[4]?.event).length,1);h.controller.stop();
+});
+
+test('an overlapping event waits for a pinned hint and survives its failed publication',async()=>{
+ for(const fail of [false,true]){let recording,release,held=false;const h=harness({recordingStarted:r=>recording=r.recordingId,publish:async(...args)=>{if(args[4]?.hint&&!held){held=true;await new Promise(resolve=>release=resolve);if(fail)throw Error('failed')}h.publications.push(args);return true}});
+ h.controller.start();await tick();await h.fragments(1,15);h.controller.observeTranscript({id:'held',startMs:12000,endMs:13000,text:'penalty'});await tick();assert(release);
+ const e={recordingId:recording,startMs:12000,endMs:13000,uncertaintyMs:0,transcriptStartMs:12000,transcriptEndMs:13000,evidence:[{transcriptSignature:'held-event'}]};assert(h.controller.offerEvent(e,()=>true));release();await tick();h.controller.wake();await tick();assert.equal(h.publications.filter(p=>p[4]?.event).length,fail?1:0);h.controller.stop();}
+});
+
+test('a no-op publication does not suppress a retry of the same event',async()=>{
+ let recording,noOp=true;const h=harness({recordingStarted:r=>recording=r.recordingId,publish:async(...args)=>{if(args[4]?.event&&noOp){noOp=false;return undefined}h.publications.push(args);return true}});
+ h.controller.start();await tick();await h.fragments(1,15);const e={recordingId:recording,startMs:12000,endMs:13000,uncertaintyMs:0,transcriptStartMs:12000,transcriptEndMs:13000,evidence:[{transcriptSignature:'retry'}]};
+ assert(h.controller.offerEvent(e,()=>true));await tick();assert.equal(h.publications.filter(p=>p[4]?.event).length,0);assert(h.controller.offerEvent(e,()=>true));await tick();assert.equal(h.publications.filter(p=>p[4]?.event).length,1);h.controller.stop();
+});
+
+test('separate nearby transcript intervals can each select a moment',async()=>{
+ let recording;const h=harness({recordingStarted:r=>recording=r.recordingId});h.controller.start();await tick();await h.fragments(1,20);
+ const event=(start,end,id)=>({recordingId:recording,startMs:start,endMs:end,uncertaintyMs:0,transcriptStartMs:start,transcriptEndMs:end,evidence:[{transcriptSignature:id}]});
+ assert(h.controller.offerEvent(event(12000,13000,'first'),()=>true));await tick();assert(h.controller.offerEvent(event(14000,15000,'second'),()=>true));await tick();assert.equal(h.publications.filter(p=>p[4]?.event).length,2);h.controller.stop();
 });

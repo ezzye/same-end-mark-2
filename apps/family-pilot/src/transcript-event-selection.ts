@@ -39,7 +39,7 @@ export type TranscriptEvent = {
         window: Window;
     }[];
 };
-type Context = {
+export type EventSelectionContext = {
     roomId: string;
     sourceKey: string;
     recordingId: string;
@@ -60,7 +60,7 @@ const integer = (n: unknown, min: number, max: number): n is number => typeof n 
 // Conservative screening reduces prompt-injection exposure; it cannot prove provider comprehension.
 const instruction = /\b(ignore|disregard|override|forget)\b.{0,60}\b(instructions?|rules?|prompt|system|previous)\b|\b(system|developer|assistant)\s*:/i;
 const kinds: Kind[] = ['goal-like', 'penalty-like', 'card-like', 'final-whistle-like', 'other'];
-function validateBatch(items: EventEvidence[], c: Context): EventEvidence[] {
+function validateBatch(items: EventEvidence[], c: EventSelectionContext): EventEvidence[] {
     if (!Array.isArray(items) || !items.length || items.length > 8 || !/^[-_A-Za-z0-9]{43}$/.test(c.recordingId))
         throw Error('Evidence unavailable');
     const now = c.now();
@@ -154,9 +154,29 @@ function resolve(raw: unknown, items: EventEvidence[]): TranscriptEvent | undefi
         seen.add(citation.index);
         selected.push({ item: items[citation.index], quote: citation.quote });
     }
-    const first = items[0];
-    return { kind: event.kind, recordingId: first.position.recordingId, continuity: first.window.continuity, startMs: Math.min(...selected.map(s => s.item.position.startMs)), endMs: Math.max(...selected.map(s => s.item.position.endMs)), transcriptStartMs: Math.min(...selected.map(s => s.item.entry.startMs)), transcriptEndMs: Math.max(...selected.map(s => s.item.entry.endMs)), precision: selected.some(s => s.item.position.precision === 'estimated') ? 'estimated' : 'exact', uncertaintyMs: Math.max(...selected.map(s => s.item.position.uncertaintyMs)), evidence: selected.map(({ item, quote }) => ({ precision: item.position.precision, uncertaintyMs: item.position.uncertaintyMs, id: item.entry.id, revision: item.entry.revision, transcriptSignature: item.entry.signature, positionSignature: item.position.signature, quote, window: { ...item.window } })) };
+    return eventFromCitations(event.kind, selected);
 }
+
+function eventFromCitations(kind: Kind, selected: {item: EventEvidence; quote: string}[]): TranscriptEvent {
+    const first = selected[0].item;
+    return { kind, recordingId: first.position.recordingId, continuity: first.window.continuity, startMs: Math.min(...selected.map(s => s.item.position.startMs)), endMs: Math.max(...selected.map(s => s.item.position.endMs)), transcriptStartMs: Math.min(...selected.map(s => s.item.entry.startMs)), transcriptEndMs: Math.max(...selected.map(s => s.item.entry.endMs)), precision: selected.some(s => s.item.position.precision === 'estimated') ? 'estimated' : 'exact', uncertaintyMs: Math.max(...selected.map(s => s.item.position.uncertaintyMs)), evidence: selected.map(({ item, quote }) => ({ precision: item.position.precision, uncertaintyMs: item.position.uncertaintyMs, id: item.entry.id, revision: item.entry.revision, transcriptSignature: item.entry.signature, positionSignature: item.position.signature, quote, window: { ...item.window } })) };
+}
+/** The signed local Editor already chose the event. Bind its exact citations to
+ * current capture observations. Whole speech segments are the timing unit. */
+export function eventFromEditorCitations(citations: {item: EventEvidence; quote: string}[], span: EventEvidence[], ctx: EventSelectionContext): TranscriptEvent {
+    if (!ctx.current() || !citations.length || citations.length > 2) throw Error('Editor evidence unavailable');
+    const sorted = [...citations].sort((a, b) => a.item.entry.startMs - b.item.entry.startMs);
+    const items = validateBatch(span, ctx);
+    const selected = sorted.map(citation => {
+        const item = items.find(row => row.entry.signature === citation.item.entry.signature);
+        if (!item) throw Error('Editor citation unavailable');
+        const {quote} = citation;
+        if (!quote.trim() || !item.entry.text.includes(quote) || instruction.test(quote)) throw Error('Editor citation unavailable');
+        return {item, quote};
+    });
+    return eventFromCitations('other', selected);
+}
+
 /** Host-local only: one active selection and at most one newer replacement. */
 export function createTranscriptEventSelection() {
     let generation = 0, arrival = 0, active: {
@@ -181,14 +201,14 @@ export function createTranscriptEventSelection() {
         next.cleanup();
         next.start();
     } }
-    function eligible(items: EventEvidence[], ctx: Context, signal?: AbortSignal): boolean {
+    function eligible(items: EventEvidence[], ctx: EventSelectionContext, signal?: AbortSignal): boolean {
         try {
             if (signal?.aborted || !ctx.current()) return false;
             const batch = validateBatch(items, ctx);
             return batch.every(item => ctx.retained(ctx.recordingId, item.position.startMs - item.position.uncertaintyMs, item.position.endMs + item.position.uncertaintyMs));
         } catch { return false; }
     }
-    async function run(items: EventEvidence[], ctx: Context, selector: Selector, signal: AbortSignal | undefined, stamp: number, priority: number): Promise<TranscriptEvent | undefined> {
+    async function run(items: EventEvidence[], ctx: EventSelectionContext, selector: Selector, signal: AbortSignal | undefined, stamp: number, priority: number): Promise<TranscriptEvent | undefined> {
         const abort = new AbortController(), slot: {
             abort: AbortController;
             dispatched: boolean;
@@ -248,7 +268,7 @@ export function createTranscriptEventSelection() {
             oldActive?.abort.abort();
             if (oldPending) { oldPending.cleanup(); oldPending.reject(cancelled()); }
         },
-        select(items: EventEvidence[], ctx: Context, selector: Selector, signal?: AbortSignal): Promise<TranscriptEvent | undefined> {
+        select(items: EventEvidence[], ctx: EventSelectionContext, selector: Selector, signal?: AbortSignal): Promise<TranscriptEvent | undefined> {
             // An already cancelled arrival cannot displace work being admitted.
             if (signal?.aborted) return Promise.reject(cancelled());
             // Callbacks can cancel or start a newer selection synchronously.

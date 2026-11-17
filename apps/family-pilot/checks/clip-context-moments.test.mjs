@@ -20,7 +20,7 @@ function harness(extra={}){
   const base={track:'muxed',mime:'video/mp4; codecs="avc1.42001e, mp4a.40.2"',codecConfigId:'a'};
   const object=(sequence,size=32)=>({...base,kind:sequence?'media':'init',sequence,mediaStartMs:sequence?(sequence-1)*2000:0,durationMs:sequence?2000:0,bytes:new Uint8Array(size)});
   const deps={choose:()=>{chooseCount++;if(master.getTracks().some(t=>t.readyState!=='live'))master=new Stream();return Promise.resolve(master)},publisher:async(stream,o)=>{calls.push(stream);options=o;time+=extra.initDelay||0;await o.onObject(object(0));return {stop:async()=>{if(extra.fallbackMedia && calls.length>1)await o.onObject({...object(1),durationMs:10000})}}},
-    publish:async(...args)=>{publications.push(args)},capacity:()=>({used:0,count:0,busy:false}),current:()=>true,ready:()=>true,sourceChanged:x=>sources.push(x),changed:()=>{},
+    publish:async(...args)=>{publications.push(args);return true},capacity:()=>({used:0,count:0,busy:false}),current:()=>true,ready:()=>true,sourceChanged:x=>sources.push(x),changed:()=>{},
     captureEarliest:()=>time,now:()=>({mono:time,wall:1_700_000_000_000+time}),setTimer:()=>1,clearTimer:()=>{},
     remux:async objects=>({objects:[...objects],durationMs:objects.at(-1).mediaStartMs+objects.at(-1).durationMs-objects[1].mediaStartMs,sourceStartMs:objects[1].mediaStartMs,sourceEndMs:objects.at(-1).mediaStartMs+objects.at(-1).durationMs}),...extra};
   const controller=createClipContextMoments(deps);
@@ -34,7 +34,7 @@ function fallbackHarness(){
  let mono=0,next=0,stopGate,failStop=false,ready=true,rejectPublish=false;const timers=new Map(),rounds=[],reports=[];
  const h=harness({captureEarliest:()=>undefined,now:()=>({mono,wall:1700000000000+mono}),changed:s=>reports.push(s),ready:()=>ready,
   setTimer:(fn,delay)=>{const id=++next;timers.set(id,{fn,at:mono+delay});return id},clearTimer:id=>timers.delete(id),
-  publish:async(...args)=>{if(rejectPublish)throw Error('No receiver is ready');h.publications.push(args)},
+  publish:async(...args)=>{if(rejectPublish)throw Error('No receiver is ready');h.publications.push(args);return true},
   publisher:async(stream,o)=>{rounds.push({stream,options:o});await o.onObject(h.object(0));return {stop:async()=>{if(stopGate)await stopGate;if(failStop)throw Error('Transient finalization failure');if(!o.signal.aborted){await o.onObject({...h.object(1),durationMs:10000});o.onState('capture-ended','Expected round stop');o.onState('error','Late expected stop')}}}}
  });
  return {...h,rounds,reports,get chooseCount(){return h.chooseCount},setReady:v=>ready=v,setRejectPublish:v=>rejectPublish=v,setStopFailure:v=>failStop=v,holdStop:gate=>stopGate=gate,

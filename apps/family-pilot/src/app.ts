@@ -114,6 +114,7 @@ import {createClipCaptionController} from './clip-caption-controller';
 import {createClipCaptionRoom} from './clip-caption-room';
 import {createAiRequestQueue} from './ai-request-queue';
 import {createCommentaryRoom} from './commentary-room';
+import {createEditorClipSource} from './editor-clip-source';
 import {createCommentaryController} from './commentary-controller';
 import {editorStory,editorBrief} from './editor-context';
 import {storySoFar} from './story-so-far';
@@ -1005,7 +1006,8 @@ function writeStreamControls(){
 const transcripts=createTranscriptRoom(entry=>{if(timeline.addTranscript(entry))timelineView.announce('transcript')});
 // Reuse one signer queue across source changes; cancellation must not create parallel signing.
 const transcriptPublisher=createLiveTranscriptPublisher();
-const commentary=createCommentaryRoom(entry=>{timeline.addCommentary(entry)});
+let editorClipSource:ReturnType<typeof createEditorClipSource>|undefined;
+const commentary=createCommentaryRoom(entry=>{timeline.addCommentary(entry)},entry=>editorClipSource?.issued(entry));
 const commentaryController=createCommentaryController();
 const transcriptEventSelection=createTranscriptEventSelection();
 const localEventProvenance=createLocalEventProvenance();
@@ -1663,7 +1665,7 @@ async function selectMomentsCapture(){
  return checkHostCapture(selected??await chooseTimedMomentsCapture());
 }
 let captureEndedKind:'video'|'error'|undefined;
-const moments=createClipContextMoments({captureEnded:kind=>{captureEndedKind=kind;renderClips()},captureEarliest,captureAccepted:stream=>{captureEndedKind=undefined;renderClips();screenReading.enable(false);screenReadingTrack=stream.getVideoTracks()[0];syncScreenReading()},recordingStarted:recording=>{activeRecordingId=recording.recordingId;audioInterrupted=false;captureAudioFailure=undefined;return undefined},recordingClock:recording=>{recordingClocks.set(recording.recordingId,recording);while(recordingClocks.size>64)recordingClocks.delete(recordingClocks.keys().next().value!)},recordingEnded:(id)=>{if(activeRecordingId===id)activeRecordingId=undefined},choose:selectMomentsCapture,publisher:startPublisher,publish:(caption,objects,duration,signal,context)=>{const owner=storyOwner;return publishClip(caption,objects,duration,signal,()=>storyOwnerCurrent(owner)&&(!context?.eventCurrent||context.eventCurrent()),context)},capacity:()=>({used:clips.used,count:clips.list().length,busy:clips.busy||viewer.busy}),current:storyOwnerCurrent,ready:matchCurrent,sourceChanged:source=>{momentsSourceNote.sourceChanged(!!source);renditionController.resetSource();hostRenditionAudioGate.reset();if(!source)hostSoundIntent.cancel();const sound=$('moments-audio-status');if(sound)sound.textContent=source?(!hostMonitorAllowed?'Local sound is available when sharing a browser tab. Screen and window sharing continue for other people without local sound.':source.track?'Browser tab selected. Posts are prepared from the shared picture and sound.':'No tab sound was shared. Video clips will be silent; stop and choose a tab with Share tab audio to include sound.'):'';changeTranscriptSource(source);if(!source){screenReadingTrack=undefined;screenReading.enable(false);$<HTMLInputElement>('moments-source-note').disabled=false;storyConnection.stop();storyOwner=undefined}},changed:text=>{const e=$('moments-status');if(e)e.textContent=text;renderClips()}});
+const moments=createClipContextMoments({retainedFragment:()=>editorClipSource?.retry(),captureEnded:kind=>{captureEndedKind=kind;renderClips()},captureEarliest,captureAccepted:stream=>{captureEndedKind=undefined;renderClips();screenReading.enable(false);screenReadingTrack=stream.getVideoTracks()[0];syncScreenReading()},recordingStarted:recording=>{activeRecordingId=recording.recordingId;audioInterrupted=false;captureAudioFailure=undefined;return undefined},recordingClock:recording=>{recordingClocks.set(recording.recordingId,recording);while(recordingClocks.size>64)recordingClocks.delete(recordingClocks.keys().next().value!)},recordingEnded:(id)=>{if(activeRecordingId===id)activeRecordingId=undefined},choose:selectMomentsCapture,publisher:startPublisher,publish:(caption,objects,duration,signal,context)=>{const owner=storyOwner;return publishClip(caption,objects,duration,signal,()=>storyOwnerCurrent(owner)&&(!context?.eventCurrent||context.eventCurrent()),context)},capacity:()=>({used:clips.used,count:clips.list().length,busy:clips.busy||viewer.busy}),current:storyOwnerCurrent,ready:matchCurrent,sourceChanged:source=>{momentsSourceNote.sourceChanged(!!source);renditionController.resetSource();hostRenditionAudioGate.reset();if(!source)hostSoundIntent.cancel();const sound=$('moments-audio-status');if(sound)sound.textContent=source?(!hostMonitorAllowed?'Local sound is available when sharing a browser tab. Screen and window sharing continue for other people without local sound.':source.track?'Browser tab selected. Posts are prepared from the shared picture and sound.':'No tab sound was shared. Video clips will be silent; stop and choose a tab with Share tab audio to include sound.'):'';changeTranscriptSource(source);if(!source){screenReadingTrack=undefined;screenReading.enable(false);$<HTMLInputElement>('moments-source-note').disabled=false;storyConnection.stop();storyOwner=undefined}},changed:text=>{const e=$('moments-status');if(e)e.textContent=text;renderClips()}});
 type AdditionalSource={member:string;sourceKey:string;generation:number};
 let extraCaptureSource:AdditionalSource|undefined,extraExportConsentSource:AdditionalSource|undefined;
 let extraCaptureRoom:{roomId:string;sourceKey:string;wallDeadline:number;monoDeadline:number}|undefined,extraCaptureSuspended=false,extraCaptureTimer:ReturnType<typeof setTimeout>|undefined;
@@ -1847,7 +1849,7 @@ function enableHostEnrichment(){
  commentaryController.enable($<HTMLInputElement>('commentary-opt-in').checked);
 }
 
-function stopTranscript(){localScoreEvidence.clear();transcriptEventSelection.cancel();moments.resetTranscriptContext();transcriptGeneration++;transcriptAbortCleanup?.();transcriptAbortCleanup=undefined;transcriptPublisher.stop();roomMessages.discardTranscripts({preserveCorrections:true});transcriptPublicationStatus='';transcriptActive=false;transcriptStarting=false;commentaryController.resetSource();transcriptLifetime.stop()}
+function stopTranscript(){editorClipSource?.clear();editorClipSource=undefined;localScoreEvidence.clear();transcriptEventSelection.cancel();moments.resetTranscriptContext();transcriptGeneration++;transcriptAbortCleanup?.();transcriptAbortCleanup=undefined;transcriptPublisher.stop();roomMessages.discardTranscripts({preserveCorrections:true});transcriptPublicationStatus='';transcriptActive=false;transcriptStarting=false;commentaryController.resetSource();transcriptLifetime.stop()}
 async function startTranscript(source:TranscriptSource){
  stopTranscript();
  const generation=transcriptGeneration,roomSession=session;
@@ -1858,6 +1860,14 @@ async function startTranscript(source:TranscriptSource){
  const current=()=>generation===transcriptGeneration&&session===roomSession&&transcriptEnabled()&&!source.signal.aborted;
  const scoreScope={roomId,sourceKey,session:roomSession,source,startedAt:source.startedAt};localScoreEvidence.begin(scoreScope);
  const cueContext=createTranscriptCueContext();
+ const selectionContext=(recordingId:string, enabled:()=>boolean)=>({roomId,sourceKey,recordingId,current:enabled,
+  subject:(id:string)=>transcripts.list().find(t=>t.id===id),position:(id:string)=>programmePositions.get('transcript',id),
+  retained:(id:string,start:number,end:number)=>moments.retainsEvent(id,start,end),now:()=>Date.now()});
+ if(config.commentary?.editor===1)editorClipSource=createEditorClipSource({
+  context:recordingId=>selectionContext(recordingId,()=>current()&&activeRecordingId===recordingId&&!!config.commentary?.available&&$<HTMLInputElement>('commentary-opt-in').checked),
+  standing:post=>post.roomId===roomId&&post.sourceKey===sourceKey&&commentary.list().some(entry=>entry.signature===post.signature),
+  offer:(event,valid)=>moments.offerEvent(event,valid),
+ });
  const sourceEnded=()=>{if(generation===transcriptGeneration&&session===roomSession){stopTranscript();transcriptStatus('Transcription stopped when the shared source ended.')}};
  source.signal.addEventListener('abort',sourceEnded,{once:true});
  transcriptAbortCleanup=()=>source.signal.removeEventListener('abort',sourceEnded);
@@ -1880,9 +1890,8 @@ async function startTranscript(source:TranscriptSource){
    if(!item?.entry||!item.position)return;
    const enabled=()=>current()&&validWindow()&&!!config.commentary?.available&&$<HTMLInputElement>('commentary-opt-in').checked&&activeRecordingId===item.id&&!source.signal.aborted;
    if(!enabled())return;
-   const ctx={roomId:item.entry.roomId,sourceKey:item.entry.sourceKey,recordingId:item.id,current:enabled,
-    subject:(id:string)=>transcripts.list().find(t=>t.id===id),position:(id:string)=>programmePositions.get('transcript',id),
-    retained:(id:string,start:number,end:number)=>moments.retainsEvent(id,start,end),now:()=>Date.now()};
+   if(editorClipSource){editorClipSource.observe({entry:item.entry,position:item.position,window},validWindow);return}
+   const ctx=selectionContext(item.id,enabled);
    void transcriptEventSelection.select([{entry:item.entry,position:item.position,window}],ctx,async(_input,signal,stillValid,onDispatch)=>{
     const requestId=randomKey();
     const response=await aiRequests.request({purpose:'event-selection',roomId:item.entry.roomId,sourceKey:item.entry.sourceKey,requestId,transcripts:[item.entry]},signal,'event-selection',stillValid,{onDispatch}) as {requestId?:unknown;result?:unknown};
@@ -2042,7 +2051,7 @@ const videoPauseCurrent=$<HTMLButtonElement>('watch-pause-current');if(videoPaus
 const audioPauseCurrent=$<HTMLButtonElement>('audio-pause-current');if(audioPauseCurrent)audioPauseCurrent.onclick=()=>{explicitProgrammePause=true;director.veto();programme.pause();if(audioPlayer.hasReleasedAutomatic)audioPlayer.stop();else audioPlayer.pause()};
 $('watch-resume').onclick=()=>{clearRetainedClipCue();director.rearm();audioPlayer.stop();clipStage.follow();viewer.resume();clipStage.reveal()};
 $('clip-caption-opt-in').onchange=()=>{clipCaptionController.enable($<HTMLInputElement>('clip-caption-opt-in').checked);speechReadiness.update(transcriptSource)};
-$('commentary-opt-in').onchange=()=>{transcriptEventSelection.cancel();commentaryController.enable($<HTMLInputElement>('commentary-opt-in').checked)};
+$('commentary-opt-in').onchange=()=>{editorClipSource?.clear();transcriptEventSelection.cancel();commentaryController.enable($<HTMLInputElement>('commentary-opt-in').checked)};
 $('transcript-opt-in').onchange=()=>{stopTranscript();speechReadiness.update(transcriptSource);if(!transcriptEnabled())transcriptStatus('Automatic live transcription is off.');else if(!transcriptSource)transcriptStatus('Share a tab with sound to start automatic transcription.');};
 // Entry choices mirror the existing controls; their defaults remain authoritative.
 for(const [entryId,actualId] of [['entry-transcript','transcript-opt-in'],['entry-commentary','commentary-opt-in'],['entry-captions','clip-caption-opt-in'],['entry-score','screen-reading-opt-in']]){
