@@ -19,3 +19,7 @@ An independent editor read the two card images. The added text makes the evidenc
 The first rehearsal stopped when the test observer ran during navigation. In the controlled comparison, the first harness served scripts without an explicit character encoding, which altered how the test recognised the stock label. A subsequent launch used the wrong working directory. These attempts are retained alongside the corrected runs. None establishes a product failure.
 
 Private working evidence is in `work/clip-speech-delivery-n17` under the project workspace. `arrival-order-final.json` is the renderer comparison; `replay-results.json` is the local recognition run. `proof-journey-retry.json` and its separate validation are the pre-release room. `public-words.json` and `public-words-signatures.json` describe the published room. Reports with room-local diagnostics stay outside the repository.
+
+## Subsequent physical phone check
+
+The short Pixel 5G follow-up passed on the published app. The selected goal transcript arrived after its parent card and was visible before opening details. Both clips played through explicit actions, and two-way chat passed. The detailed scope and remaining editorial findings are recorded in [the physical Pixel receipt](pixel-clip-words-20261117.md).
