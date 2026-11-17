@@ -45,3 +45,12 @@ During qualification, the separate provider release PR #392 reached main. The cu
 The owner subsequently requested no further capture tests for now. The native retry had already finished when that reply was handled. No physical phone or public capture repeat was run after that instruction. The native survival result belongs to the earlier candidate bytes above; it must not be presented as a capture run of the integrated or deployed bundle. The narrow release is tracked in [PR #391](https://github.com/ezzye/same-end-mark-2/pull/391). This frontend-only cue increment does not redeploy the AWS gateway or change the concurrent provider release.
 
 SF-05 remains open for the distinct physical-device/separate-network fresh-survivor journey, broader departures/recovery, resource profiles and endurance. The prepared public-phone harness is not a test result. Prior failures above remain failures; the narrow local gate now has an additional passing run. Private receipts are under the operator workspace `work/natural-goal-cue-n17` and contain no public programme-media origin.
+
+
+## Published increment
+
+PR #391 merged as `dab401e2677d7f654aba254a3326c26d429bc2ec`. The frontend was published on the authorised `mark2-live` branch as `b3ddb303a2e525523ce8516793341436d0e75a9a`, with app `/app-689a0edee747b4c5.js`. The live manifest, all 38 asset hashes and MIME types, retained previous app, public creation and control capabilities were verified. The first manifest read occurred before propagation and failed; that attempt was preserved before the later complete readback passed.
+
+A separate two-context check loaded the exact released HTML and app bytes from `www.sameend.com`, created an unlisted room from the homepage, joined using its private link and exchanged messages in both directions. Its resource and owned-browser cleanup passed. This was text-only and did not use the Pixel, capture a tab, or repeat media playback. The updated provider release from PRs #392/#393 was preserved; this increment changed only the frontend deployment.
+
+The native cue/survival evidence above remains scoped to the earlier candidate; the integrated release passed 2,195 automated tests, TypeScript/build/document checks and the published text-room flow. Further capture and phone tests remain held following the owner's instruction. This release is progress toward SF-05, not completion of the full goal.
