@@ -78,7 +78,7 @@ try {
         const source = parts.map(s => Uint8Array.from(atob(s), c => c.charCodeAt(0))), wire = fixture.installClipResumeWireObserver(), identity = await fixture.createSourceIdentity(), hostRoom = fixture.createClipRoom(), readerRoom = fixture.createClipRoom(), policy = new fixture.AdaptiveDeliveryPolicy(), sink = policy.generationSink();
         const shape = fixture.createSharedFifoShaper({ rate: 21000, burst: 32768, queueLimit: 524288, nativeLimit: 65536, maxFrame: 32768 }), realPC = window.RTCPeerConnection;
         let sourcePc, pcCount = 0;
-        
+
         window.RTCPeerConnection = new Proxy(realPC, { construct(target, args, newTarget) { const pc = Reflect.construct(target, args, newTarget); if (++pcCount % 2 === 0) {
                 sourcePc = pc;
                 const create = pc.createDataChannel.bind(pc);
