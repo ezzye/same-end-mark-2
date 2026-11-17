@@ -612,7 +612,7 @@ export function createClipViewer(ctx:Context){
   manualGetProgress(id:string){return active?.request.id===id&&active.request.action!=='auto'&&!active.abort.signal.aborted?active.fraction:undefined},
   /** The last deliberate attempt to get this video gave up. Cleared by trying again or by the video arriving. */
   manualGetFailed(id:string){if(manualFailed.has(id)&&ctx.has(id))manualFailed.delete(id);return manualFailed.has(id)},
-  manualGetState(id:string){if(pending?.id===id&&pending.action==='get'||deferredGet?.id===id)return 'queued' as const;if(active?.request.id===id&&active.request.action==='get'&&!active.abort.signal.aborted)return 'preparing' as const;return undefined},
+  manualGetState(id:string){if(pending?.id===id&&pending.action!=='auto'||deferredGet?.id===id)return 'queued' as const;if(active?.request.id===id&&active.request.action!=='auto'&&!active.abort.signal.aborted)return 'preparing' as const;return undefined},
   get selection(){const selected=current||active?.request;return selected?{clipId:selected.id,...(selected.presentation?{replayId:selected.presentation.id,replayIssuedAtMs:selected.presentation.issuedAtMs}:{})}:undefined},
   // Preparation is a transfer, not a request to display a player. Keep it
   // in selection for transfer ownership, but only present deliberate playback.
