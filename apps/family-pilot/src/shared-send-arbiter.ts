@@ -4,6 +4,7 @@ type Payload = string | Uint8Array;
 type Job = {
   payload: Payload;
   bytes: number;
+  preferred: boolean;
   deadline: number;
   current: () => boolean;
   resolve: () => void;
@@ -18,7 +19,7 @@ type Entry = {
   lastNative: number;
 };
 export interface SharedSendHandle {
-  send(payload: Payload, current: () => boolean): Promise<void>;
+  send(payload: Payload, current: () => boolean, preferred?: boolean): Promise<void>;
   trySend(payload: Payload, current: () => boolean): boolean;
   close(): void;
 }
@@ -42,6 +43,9 @@ export function createSharedSendArbiter(): SharedSendArbiter {
   const entries = new Set<Entry>();
   const lastPeer: Record<SendClass, string | undefined> = {essential: undefined, optional: undefined};
   const lastChannel = new Map<string, Entry>();
+  // Separate rotation preserves ordinary fairness even during preferred turns.
+  let lastPreferredPeer: string | undefined, preferTurn = true;
+  const lastPreferredChannel = new Map<string, Entry>();
   // Native bytes on a retired channel cannot be proved delivered. Keep their
   // last known upper bound for this whole session, including channel churn.
   let closed = false, count = 0, pending = 0, retiredNative = 0;
@@ -90,17 +94,25 @@ export function createSharedSendArbiter(): SharedSendArbiter {
       }
     }
   }
-  function choose(kind: SendClass, available: number): Entry | undefined {
-    const eligible = [...entries].filter(entry => entry.kind === kind && entry.queue.length > 0 && entry.queue[0].bytes <= available);
-    if (!eligible.length) return undefined;
-    // Rotate through every eligible peer, then rotate that peer's channel heads.
-    const peers = [...new Set(eligible.map(entry => entry.peer))];
-    const previous = peers.indexOf(lastPeer[kind] ?? '');
-    const peer = peers[(previous + 1) % peers.length];
-    const channels = eligible.filter(entry => entry.peer === peer);
-    const key = `${kind}:${peer}`;
-    const priorChannel = channels.indexOf(lastChannel.get(key)!);
-    return channels[(priorChannel + 1) % channels.length];
+  function choose(kind: SendClass, available: number, preferred = false): Entry | undefined {
+    const registered = [...entries].filter(entry => entry.kind === kind);
+    const eligible = new Set(registered.filter(entry => entry.queue.length > 0 && entry.queue[0].bytes <= available && (!preferred || entry.queue[0].preferred)));
+    if (!eligible.size) return undefined;
+    // Keep cursor positions in the registered order even while their queues
+    // are empty or cannot fit. Skipping them must not restart rotation.
+    const peers = [...new Set(registered.map(entry => entry.peer))];
+    const previous = peers.indexOf((preferred ? lastPreferredPeer : lastPeer[kind]) ?? '');
+    for (let offset = 1; offset <= peers.length; offset++) {
+      const peer = peers[(previous + offset) % peers.length];
+      const channels = registered.filter(entry => entry.peer === peer);
+      const key = `${kind}:${peer}`;
+      const prior = channels.indexOf((preferred ? lastPreferredChannel : lastChannel).get(key)!);
+      for (let step = 1; step <= channels.length; step++) {
+        const entry = channels[(prior + step) % channels.length];
+        if (eligible.has(entry)) return entry;
+      }
+    }
+    return undefined;
   }
   function pump() {
     if (closed) return;
@@ -110,7 +122,9 @@ export function createSharedSendArbiter(): SharedSendArbiter {
       const used = nativeBytes();
       if (!Number.isFinite(used) || !Number.isFinite(retiredNative) || used + retiredNative + pending > MAX_TOTAL) break;
       const essentialWaiting = [...entries].some(entry => entry.kind === 'essential' && entry.queue.length > 0);
-      const entry = essentialWaiting ? choose('essential', MAX_NATIVE - used) : choose('optional', MAX_OPTIONAL_NATIVE - used);
+      const available = MAX_OPTIONAL_NATIVE - used;
+      const preferred = !essentialWaiting && preferTurn ? choose('optional', available, true) : undefined;
+      const entry = essentialWaiting ? choose('essential', MAX_NATIVE - used) : preferred ?? choose('optional', available);
       if (!entry) break;
       const job = entry.queue[0];
       remove(entry, job);
@@ -118,8 +132,14 @@ export function createSharedSendArbiter(): SharedSendArbiter {
         if (!isCurrent(entry, job)) throw Error('send no longer current');
         sendNative(entry.channel, job.payload);
         entry.lastNative += job.bytes;
-        lastPeer[entry.kind] = entry.peer;
-        lastChannel.set(`${entry.kind}:${entry.peer}`, entry);
+        if (preferred) {
+          lastPreferredPeer = entry.peer;
+          lastPreferredChannel.set(`${entry.kind}:${entry.peer}`, entry);
+        } else {
+          lastPeer[entry.kind] = entry.peer;
+          lastChannel.set(`${entry.kind}:${entry.peer}`, entry);
+        }
+        if (entry.kind === 'optional') preferTurn = !preferred;
         job.resolve();
       } catch (error) {
         job.reject(error instanceof Error ? error : Error('send failed'));
@@ -149,11 +169,12 @@ export function createSharedSendArbiter(): SharedSendArbiter {
         } catch { retiredNative = Infinity; }
         entries.delete(entry);
         for (const [key, value] of lastChannel) if (value === entry) lastChannel.delete(key);
+        for (const [key, value] of lastPreferredChannel) if (value === entry) lastPreferredChannel.delete(key);
         if (!count && timer !== undefined) { clearTimeout(timer); timer = undefined; }
       };
       return {
         close,
-        send(payload, isStillCurrent) {
+        send(payload, isStillCurrent, preferred = false) {
           const n = bytes(payload);
           const buffered = nativeBytes();
           if (closed || entry.closed || !Number.isFinite(buffered) || !Number.isSafeInteger(n) || n <= 0 ||
@@ -165,7 +186,7 @@ export function createSharedSendArbiter(): SharedSendArbiter {
           try { snapshot = typeof payload === 'string' ? payload : new Uint8Array(payload); }
           catch { return Promise.reject(Error('sender payload unavailable')); }
           return new Promise<void>((resolve, reject) => {
-            entry.queue.push({payload: snapshot, bytes: n, deadline: Date.now() + QUEUE_TIMEOUT_MS, current: isStillCurrent, resolve, reject});
+            entry.queue.push({payload: snapshot, bytes: n, preferred: kind === 'optional' && preferred === true, deadline: Date.now() + QUEUE_TIMEOUT_MS, current: isStillCurrent, resolve, reject});
             count++;
             pending += n;
             pump();
@@ -196,6 +217,7 @@ export function createSharedSendArbiter(): SharedSendArbiter {
       }
       entries.clear();
       lastChannel.clear();
+      lastPreferredChannel.clear();
     }
   };
 }

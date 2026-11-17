@@ -23,6 +23,7 @@ test('hidden signed child shares storage and sends only to capability peers',asy
   f.host.ready('old');f.host.ready('old');assert.equal(f.sent.filter(([id,m])=>id==='old'&&m.type==='clip-rendition-hello').length,1);
   hello(f.host,'new');const before=f.host.used,child=await f.host.publishRendition(f.parent,items(200),2000,new AbortController().signal);
   assert.deepEqual(f.host.list().map(c=>c.clipId),[f.parent.clipId]);assert(f.host.used>before);assert.equal(f.host.has(child.child.clipId),true);
+  assert.deepEqual(f.host.clipAssociations(child.child.manifest.infoHash).map(c=>c.clipId),[f.parent.clipId]);
   assert.equal(f.host.representation(f.parent.clipId,true).clipId,f.parent.clipId,'local original is free');
   assert(f.host.representationCurrent(f.parent.clipId,child.child));assert(!f.host.representationCurrent(f.parent.clipId,{...child.child,caption:'other'}));
   assert.equal(f.sent.some(([id,m])=>id==='old'&&m.type==='clip-rendition-card'),false);assert(f.sent.some(([id,m])=>id==='new'&&m.type==='clip-rendition-card'));

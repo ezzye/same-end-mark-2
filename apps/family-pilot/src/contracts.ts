@@ -31,6 +31,8 @@ export interface PeerDeliveryObservation {
 export interface PeerOptions {
   selfId: string; roomId: string; iceServers: RTCIceServer[];
   sharedSender?: SharedSendArbiter;
+  /** Local-only advisory classification, captured once per accepted serving transfer. */
+  preferUploadObject?: (hash:string,peerId:string)=>boolean;
   chatAllowed?: (peerId:string)=>boolean;
   onChatState?: (peerId:string,ready:boolean)=>void;
   onChatMessage?: (peerId:string,raw:string)=>void;

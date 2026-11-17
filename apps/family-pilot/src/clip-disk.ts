@@ -353,6 +353,11 @@ export function createClipDisk() {
             if(!item)return undefined;
             // Index-only observation: this does not read or verify disk payloads.
             return {validNow:!revoked&&item.card.expiresAtMs>Date.now(),indexed:true,descriptors:item.descriptors.slice(0,97).map(d=>({kind:d.kind,infoHash:d.infoHash,sha256:d.sha256})),truncated:item.descriptors.length>97};
+        }, clipAssociations(hash: string): ClipCard[] {
+            if (revoked) return [];
+            return [...entries.values()]
+                .filter(x => x.card.expiresAtMs > Date.now() && x.descriptors.some(d => d.infoHash === hash))
+                .map(x => x.family?.parent ?? x.card);
         }, hasHash(hash: string) {
             return !revoked && [...entries.values()].some(x => x.card.expiresAtMs > Date.now() && x.descriptors.some(d => d.infoHash === hash));
         }, hashes() {

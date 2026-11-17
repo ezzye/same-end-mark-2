@@ -29,3 +29,9 @@ The primary sharer now gives completed clips that match a source-backed key mome
 ## Source cuts for editorial key moments, 17 November 2026
 
 The primary host can use the signed Editor decision and its observed speech intervals to select a cut from its retained recording. This connects the sport-specific editorial choice to capture. Ongoing playback, the recording budget and explicit viewer Play are preserved. [Capture comparison and remaining limits](../verification/editor-key-moment-capture-20261117.md)
+
+## Sending competing clip objects, 17 November 2026
+
+A sharer or eligible forwarding peer can give an immutable clip object an extra sending turn when a current, unedited signed key-moment post supports every locally servable clip using those bytes. Use the signed source, recording position and card identity. Ambiguous shared headers, ordinary clips and unavailable or withdrawn evidence fall back to ordinary scheduling. The peer determines priority locally when it accepts the transfer.
+
+Keep essential traffic first. Alternate a preferred optional turn with a fair turn across all eligible peers. Retain channel order, buffer caps and existing transfer permissions. Receiver intent stays local. The protocol adds no field and does not change when viewers can play. The disk-read queue and an already started transfer keep their existing ordering. See the [matched comparison](../verification/key-moment-uplink-20261117.md).
