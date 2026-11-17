@@ -91,7 +91,7 @@ test('event and local hint arbitrate the same interval in either order, but reta
  for(const eventFirst of [false,true]){let recording,ready=false;const h=harness({recordingStarted:r=>recording=r.recordingId,ready:()=>ready});h.controller.start();await tick();await h.fragments(1,15);
  const event={recordingId:recording,startMs:12000,endMs:13000,uncertaintyMs:0,transcriptStartMs:12000,transcriptEndMs:13000,evidence:[{transcriptSignature:'shared'}]};
  const hint=()=>h.controller.observeTranscript({id:'hint',startMs:12000,endMs:13000,text:'A penalty is awarded'});
- if(eventFirst){assert(h.controller.offerEvent(event,()=>true));hint()}else{hint();assert(h.controller.offerEvent(event,()=>true))}
+ if(eventFirst){assert(h.controller.offerEvent(event,()=>true));hint()}else{hint();assert.equal(h.controller.offerEvent(event,()=>true),false,'a pending local hint cannot be displaced by later Editor evidence')}
  ready=true;h.controller.wake();await tick();h.controller.wake();await tick();assert.equal(h.publications.filter(p=>p[4]?.event||p[4]?.hint).length,1);h.controller.stop();}
 });
 
@@ -117,4 +117,12 @@ test('separate nearby transcript intervals can each select a moment',async()=>{
  let recording;const h=harness({recordingStarted:r=>recording=r.recordingId});h.controller.start();await tick();await h.fragments(1,20);
  const event=(start,end,id)=>({recordingId:recording,startMs:start,endMs:end,uncertaintyMs:0,transcriptStartMs:start,transcriptEndMs:end,evidence:[{transcriptSignature:id}]});
  assert(h.controller.offerEvent(event(12000,13000,'first'),()=>true));await tick();assert(h.controller.offerEvent(event(14000,15000,'second'),()=>true));await tick();assert.equal(h.publications.filter(p=>p[4]?.event).length,2);h.controller.stop();
+});
+
+test('an invalidated Editor offer cannot steal a separately selected local cue',async()=>{
+ let recording,ready=false,valid=true;const h=harness({recordingStarted:r=>recording=r.recordingId,ready:()=>ready});h.controller.start();await tick();await h.fragments(1,10);
+ h.controller.observeTranscript({id:'independent',startMs:17000,endMs:18000,text:'Goal for United!'});
+ const event={recordingId:recording,startMs:17000,endMs:18000,uncertaintyMs:0,transcriptStartMs:17000,transcriptEndMs:18000,evidence:[{transcriptSignature:'candidate'}]};
+ assert.equal(h.controller.offerEvent(event,()=>valid),false);valid=false;ready=true;await h.fragments(11,17);await tick();
+ const selected=h.publications.filter(p=>p[4]?.hint||p[4]?.event);assert.equal(selected.length,1);assert.equal(selected[0][4].hint,'goal');assert.equal(selected[0][4].event,undefined);h.controller.stop();
 });

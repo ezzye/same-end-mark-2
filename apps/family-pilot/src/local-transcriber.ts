@@ -12,6 +12,8 @@ type Options = {
   track: MediaStreamTrack; sourceStartedAt: number; signal?: AbortSignal;
   onSegment: (segment: Segment, evidence: SpeechWindowEvidence) => void;
   onState?: (state: string) => void; onError?: (error: Error) => void;
+  /** Each block of the shared sound as it is heard, with its time in the programme. For local listening only. */
+  onPcm?: (block: Float32Array, startMs: number) => void;
 };
 const RATE = 16000;
 const MODEL_DOWNLOAD_MS = 10 * 60_000;
@@ -219,6 +221,7 @@ export async function createLocalTranscriber(options: Options): Promise<{stop():
         const block = new Float32Array(m.pcm);
         if (anchor === undefined) anchor = Math.max(0, performance.now() - options.sourceStartedAt - block.length / 16) - m.frame / 16;
         if (expectedFrame !== undefined && m.frame !== expectedFrame) { boundaries.reset(); continuity++; state('behind'); }
+        if (options.onPcm) { try { options.onPcm(block, anchor + m.frame / 16); } catch { /* A listener cannot stop transcription. */ } }
         boundaries.push(block,m.frame);
         expectedFrame = m.frame + block.length;
         node!.port.postMessage({type: 'credit'});

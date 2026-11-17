@@ -1,7 +1,6 @@
 import {createAdjacentScoreCue} from './adjacent-score-cue';
-import {MOMENT_DRAFT_MS,MOMENT_BASELINE_MS,MOMENT_PUBLICATION_LIMIT,MOMENT_PUBLICATION_WINDOW_MS} from './clip-policy';
-import { isScoreReportCue } from "./score-report-cue";
-import { isGoalEventCue } from "./goal-event-cue";
+import {MOMENT_DRAFT_MS,ROUTINE_PACING,type ClipPacing} from './clip-policy';
+import {momentSpeechHint} from './moment-speech-hint';
 import type { MediaInput, Publisher, PublisherOptions } from "./contracts";
 import { CLIP_MAX_BYTES, CLIP_MAX_OBJECTS } from "./clip-contract";
 import { ownCaptureTracks, selectCaptureTracks } from "./capture-lifetime";
@@ -19,6 +18,7 @@ type Dependencies = {
     objects: MediaInput[],
     duration: number,
     signal: AbortSignal,
+    stillCurrent?:()=>boolean,
   ) => Promise<unknown>;
   capacity: () => { used: number; count: number; busy: boolean };
   current: () => boolean;
@@ -26,11 +26,12 @@ type Dependencies = {
   sourceChanged?: (source: Source | undefined) => void;
   onEncoderFailure?: (detail:string) => void;
   changed: (status: string) => void;
+  pacing?: ClipPacing;
   now?: () => RoundClock;
   setTimer?: (fn: () => void, delay: number) => ReturnType<typeof setTimeout>;
   clearTimer?: (id: ReturnType<typeof setTimeout>) => void;
 };
-type Hint = "score" | "goal" | "penalty" | "red card" | "final whistle";
+type Hint = "score" | "goal" | "penalty" | "red card" | "final whistle" | "excitement";
 type Draft = {
   start: RoundClock;
   end: RoundClock;
@@ -74,23 +75,12 @@ const MIB = 1024 * 1024,
   ROUND = MOMENT_DRAFT_MS,
   OVERRUN = ROUND + 2000,
   MAX_DRAFT_BYTES = 3 * MIB - 65536,
-  INTERVAL = MOMENT_BASELINE_MS,
   COOLDOWN = 60000;
-const hintFor = (text: string): Hint | undefined =>
-  /\bfinal\s+whistle\b/i.test(text)
-    ? "final whistle"
-    : /\bred\s+card\b/i.test(text)
-    ? "red card"
-    : /\bpenalt(?:y|ies)\b/i.test(text)
-    ? "penalty"
-    : isGoalEventCue(text)
-    ? "goal"
-    : isScoreReportCue(text)
-    ? "score"
-    : undefined;
-
 /** Local draft ring; only selected drafts are submitted to the room. */
 export function createClipMoments(deps: Dependencies) {
+  const pacing = deps.pacing ?? ROUTINE_PACING, INTERVAL = pacing.baselineMs;
+  const adBreak = () => { try { return pacing.suppressed?.() === true } catch { return false } };
+  const blocked = (start:number,end:number) => { try { return pacing.blocked?.(start,end) === true } catch { return true } };
   const now = deps.now || (() => ({ mono: performance.now(), wall: Date.now() }));
   const set = deps.setTimer || ((fn, delay) => setTimeout(fn, delay)),
     clear = deps.clearTimer || ((id) => clearTimeout(id));
@@ -167,7 +157,7 @@ export function createClipMoments(deps: Dependencies) {
   function select(r: Run, draft: Draft, reason: "baseline" | Hint) {
     prune(r);
     if (
-      !valid(r) || expired(draft) || r.pending.length >= 2 ||
+      !valid(r) || expired(draft) || blocked(draft.startOffset,draft.endOffset) || r.pending.length >= 2 ||
       reason !== "baseline" && lastEventSelection &&
         roundElapsed(lastEventSelection, now()) < COOLDOWN
     ) return false;
@@ -190,15 +180,17 @@ export function createClipMoments(deps: Dependencies) {
   }
   function pump(r: Run) {
     if (!valid(r) || pendingPublication || r.inflight) return;
+    if (adBreak()) { r.pending.length = 0; if (r.round) r.round.hint = undefined; return; }
     prune(r);
     if (!r.pending.length || !deps.ready()) return;
     const clock = now();
-    attempts = attempts.filter((t) => roundElapsed(t, clock) < MOMENT_PUBLICATION_WINDOW_MS);
-    if (attempts.length >= MOMENT_PUBLICATION_LIMIT) {
+    attempts = attempts.filter((t) => roundElapsed(t, clock) < pacing.windowMs);
+    if (attempts.length >= pacing.limit) {
       say("Waiting for the next automatic clip allowance. Cards and chat continue.");
       return;
     }
     const capacity = deps.capacity(), draft = r.pending[0];
+    if(blocked(draft.startOffset,draft.endOffset)){r.pending.shift();pump(r);return;}
     if (
       capacity.busy || draft.bytes + 65536 > CLIP_MAX_BYTES
     ) return;
@@ -211,7 +203,7 @@ export function createClipMoments(deps: Dependencies) {
     const caption = `Recorded moment · ${stamp}${suffix}`.slice(0, 120);
     void (async () => {
       try {
-        await deps.publish(caption, draft.objects, draft.duration, r.abort.signal);
+        await deps.publish(caption, draft.objects, draft.duration, r.abort.signal,()=>valid(r)&&!adBreak()&&!blocked(draft.startOffset,draft.endOffset));
         if (valid(r)) say("Recorded moment shared. Audio hints may be wrong.");
       } catch {
         if (valid(r)) say("The selected moment could not be shared.");
@@ -265,8 +257,8 @@ export function createClipMoments(deps: Dependencies) {
       r.round = undefined;
       r.drafts.push(draft);
       prune(r);
-      const selectedByHint = draft.hint && select(r, draft, draft.hint);
-      if (!selectedByHint && (!r.firstQueued || roundElapsed(r.lastBaseline, end) >= INTERVAL)) {
+      const selectedByHint = !adBreak() && draft.hint && select(r, draft, draft.hint);
+      if (!selectedByHint && !adBreak() && (!r.firstQueued ? !r.source || roundElapsed(r.source, end) >= Math.max(pacing.openingHoldMs, pacing.firstBaselineMs ?? 0) : roundElapsed(r.lastBaseline, end) >= INTERVAL)) {
         select(r, draft, "baseline");
       }
       if (valid(r)) void startRound(r);
@@ -467,13 +459,16 @@ export function createClipMoments(deps: Dependencies) {
     if (entry.endMs > offset + 1000 || offset - entry.endMs > 30000 || r.ids.has(entry.id)) { r.adjacentScore.reset(); return; }
     r.ids.set(entry.id, offset);
     while (r.ids.size > 256) r.ids.delete(r.ids.keys().next().value!);
-    const individual = hintFor(entry.text);
+    const individual = momentSpeechHint(entry.text);
     const suppressed = r.adjacentScore.suppressIndividual(entry, offset);
     const combined = r.adjacentScore.observe(entry, offset, !!individual);
     if (suppressed && (!individual || individual === "score" || individual === "goal")) return;
     const hint = individual || (combined ? "score" : undefined);
-    if (!hint) return;
+    if (!hint || adBreak()) return;
     if (combined) entry = combined;
+    selectInterval(r,entry,hint,offset);
+  }
+  function selectInterval(r:Run,entry:{startMs:number;endMs:number},hint:Hint,offset:number) {
     prune(r);
     let best: { overlap: number; draft?: Draft; round?: Round } | undefined;
     const consider = (start: number, end: number, candidate: { draft?: Draft; round?: Round }) => {
@@ -487,7 +482,7 @@ export function createClipMoments(deps: Dependencies) {
       const endOffset = round.finishing && round.finishStarted
         ? Math.min(
           round.startOffset + OVERRUN,
-          Math.max(round.startOffset, round.finishStarted.mono - r.source.mono),
+          Math.max(round.startOffset, round.finishStarted.mono - r.source!.mono),
         )
         : offset;
       consider(round.startOffset, endOffset, { round });
@@ -500,10 +495,15 @@ export function createClipMoments(deps: Dependencies) {
     stop,
     wake,
     observeTranscript,
+    observeExcitement(startMs:number,endMs:number){
+      const r=run;if(!r||!valid(r)||!r.source||adBreak()||!Number.isFinite(startMs)||!Number.isFinite(endMs)||startMs<0||endMs<=startMs||endMs-startMs>30000)return false;
+      const offset=Math.max(0,now().mono-r.source.mono);if(endMs>offset+1000||offset-endMs>30000)return false;
+      selectInterval(r,{startMs,endMs},'excitement',offset);return true;
+    },
     resetTranscriptContext(){run?.adjacentScore.reset()},
     stats() {
       const r = run;
-      attempts = attempts.filter((t) => roundElapsed(t, now()) < MOMENT_PUBLICATION_WINDOW_MS);
+      attempts = attempts.filter((t) => roundElapsed(t, now()) < pacing.windowMs);
       return {
         active: !!r,
         picker: pendingPicker,

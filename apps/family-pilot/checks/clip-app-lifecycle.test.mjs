@@ -295,6 +295,15 @@ test('app resets adjacent cues before discontinuous or incomplete speech while s
  assert(!JSON.stringify(published).includes('continuity'));f.api.stopTranscript();
 });
 
+test('separated sound windows reset adjacency without invalidating earlier evidence; unsafe input still revokes it',async()=>{
+ const f=await fixture({defaults:true}),state=globalThis.__clip;await f.api.startTranscript({track:f.track,startedAt:performance.now(),signal:new AbortController().signal});
+ let invalidations=0;const publisher=f.api.transcriptPublisher,original=publisher.invalidateEvidence;publisher.invalidateEvidence=()=>{invalidations++;original()};
+ const options=state.transcriberOptions,e=(start,continuity=0,extra={})=>({continuity,startMs:start,endMs:start+5000,omittedSegments:0,...extra});
+ options.onSegment({text:'First valid passage.',startMs:100,endMs:1000},e(0));options.onSegment({text:'Next separate passage.',startMs:8100,endMs:9000},e(8000));assert.equal(invalidations,0,'a normal gap cannot revoke an earlier independently signed passage');
+ options.onSegment({text:'New capture continuity.',startMs:13100,endMs:14000},e(13000,1));assert.equal(invalidations,1,'changed PCM continuity is fenced');
+ options.onSegment({text:'Uncertain words.',startMs:18100,endMs:19000},e(18000,1,{omittedSegments:1}));assert.equal(invalidations,2,'omitted words are fenced');options.onState('behind');assert.equal(invalidations,3,'lost input is fenced');f.api.stopTranscript();
+});
+
 test('Retry does not restart preparation, starting or active recognizer, but works after failure',async()=>{
  const f=await fixture({defaults:true}),state=globalThis.__clip,preparing=defer(),starting=defer();let prepares=0;state.prepared=false;state.prepareSpeech=()=>{prepares++;return preparing.promise};
  const source={track:{readyState:'live'},signal:new AbortController().signal,startedAt:0};f.api.changeTranscriptSource(source);await tick();assert.equal(prepares,1);

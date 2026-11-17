@@ -61,7 +61,13 @@ function replyTargets(item:TimelineItem):ReplyTarget[] {
 }
 
 export type ClipAction='get'|'skip'|'play';
-export type ClipState={receivedAtMs?:number;authorLabel?:string;available:number;local:boolean;busy:boolean;manualGet?:'queued'|'preparing';progressiveReady?:boolean;card?:ClipCard;replayAllowed?:boolean;description?:ClipDescription;picture?:{url?:string;width?:number;height?:number;available:boolean;busy:boolean};poster?:{url:string;width:number;height:number;id?:string};momentPicture?:{local:boolean;reported:boolean}};
+/** What the video button says: waiting its turn, how far it has got, that it did not arrive, or the plain offer. */
+export function getVideoLabel(state:'queued'|'preparing'|undefined,progress?:number,failed?:boolean):string {
+ if(state==='queued')return 'Video queued…';
+ if(state==='preparing')return typeof progress==='number'&&progress>0&&progress<1?`Preparing video… ${Math.max(1,Math.min(99,Math.round(progress*100)))}%`:'Preparing video…';
+ return failed?'Video did not arrive · Try again':'Get video';
+}
+export type ClipState={receivedAtMs?:number;authorLabel?:string;available:number;local:boolean;busy:boolean;manualGet?:'queued'|'preparing';/** Verified share of a chosen video so far, 0 to 1. */manualProgress?:number;/** The last deliberate attempt gave up. */manualFailed?:boolean;progressiveReady?:boolean;card?:ClipCard;replayAllowed?:boolean;description?:ClipDescription;picture?:{url?:string;width?:number;height?:number;available:boolean;busy:boolean};poster?:{url:string;width:number;height:number;id?:string};momentPicture?:{local:boolean;reported:boolean}};
 export type AudioState={parent?:ClipCard;description?:ClipDescription;available:number;local:boolean;busy:boolean;selected?:boolean};
 export type TimelineAudioOptions={audioState:(id:string)=>AudioState;playAudio:(id:string)=>void};
 export type ProgrammeTimeProvider=(kind:'clip'|'transcript',id:string,position:()=>ProgrammePosition|undefined)=>string|undefined;
@@ -451,8 +457,8 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const body=row.media.parentElement;
     if(socialFeed&&body&&row.play.parentElement!==body)body.append(row.play);
     else if(!socialFeed&&row.play.parentElement!==row.original.parentElement)row.original.parentElement?.append(row.play);
-    row.play.hidden=socialFeed&&(!card||!value.local&&!value.progressiveReady&&!value.available&&!value.manualGet);
-    const replayAction=!socialFeed||value.local||value.progressiveReady?'Play video':value.manualGet?(value.manualGet==='queued'?'Video queued…':'Preparing video…'):'Get video';
+    row.play.hidden=socialFeed&&(!card||!value.local&&!value.progressiveReady&&!value.available&&!value.manualGet&&!value.manualFailed);
+    const replayAction=!socialFeed||value.local||value.progressiveReady?'Play video':getVideoLabel(value.manualGet,value.manualProgress,value.manualFailed);
     row.play.textContent=replayAction;
     row.play.setAttribute('aria-disabled',String(!card||!value.local&&!value.progressiveReady&&(!value.available||!!value.manualGet)));
     row.play.setAttribute('aria-label',`${socialFeed?`${replayAction}: earlier`:'Play earlier video:'} ${card?clipMomentReference(card):'recorded clip'}`);
@@ -523,7 +529,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   function updateClip(row:ClipRow,card:ClipCard,clock:Intl.DateTimeFormat){
     const clipState=state(card.clipId);
     const reference=clipMomentReference(card,clock);
-    const {receivedAtMs,available,local,busy,manualGet,progressiveReady,description:proposedDescription,picture,momentPicture}=clipState;
+    const {receivedAtMs,available,local,busy,manualGet,manualProgress,manualFailed,progressiveReady,description:proposedDescription,picture,momentPicture}=clipState;
     const captionAvailable=typeof card.caption==='string'&&!!card.caption.trim();
     const description=boundClipCaption(card,proposedDescription),words=!!description;
     const sound=audioOptions?.audioState(card.clipId);
@@ -575,11 +581,11 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       row.pictureButton.hidden=kind!=='image';
       row.audioButton.setAttribute('aria-disabled',String(!!sound?.busy||!sound?.local&&!sound?.available));
       row.pictureButton.textContent=row.figure.classList?.contains('picture-expanded')?'Close image':'Open image';row.pictureButton.setAttribute('aria-disabled',String(!visual));
-      row.buttons.get.textContent=manualGet?(manualGet==='queued'?'Video queued…':'Preparing video…'):'Get video';row.buttons.get.hidden=local||!!progressiveReady||!available&&!manualGet;row.buttons.skip.hidden=true;
+      row.buttons.get.textContent=getVideoLabel(manualGet,manualProgress,manualFailed);row.buttons.get.hidden=local||!!progressiveReady||!available&&!manualGet&&!manualFailed;row.buttons.skip.hidden=true;
       if(!description)setText(row.description,note?'':fallback||'Shared moment');
     }else{if(row.buttons.get.parentElement!==row.details)row.details.append(row.buttons.get);row.buttons.get.textContent='Get clip';row.audioButton.hidden=true;row.buttons.play.hidden=false;row.buttons.get.hidden=false;row.buttons.skip.hidden=false;}
     const disabled:Record<ClipAction,boolean>={get:local||available===0||!!manualGet,skip:false,play:!local&&!progressiveReady&&available===0};
-    for(const kind of ['get','skip','play'] as const){const button=row.buttons[kind],isDisabled=String(disabled[kind]),label=`${kind==='get'?(socialFeed?(manualGet?(manualGet==='queued'?'Video queued…':'Preparing video…'):'Get video'):'Get clip'):kind==='skip'?'Skip':socialFeed?'Play video':'Play'}: ${reference}`;if(button.getAttribute('aria-disabled')!==isDisabled)button.setAttribute('aria-disabled',isDisabled);if(button.getAttribute('aria-label')!==label)button.setAttribute('aria-label',label)}
+    for(const kind of ['get','skip','play'] as const){const button=row.buttons[kind],isDisabled=String(disabled[kind]),label=`${kind==='get'?(socialFeed?getVideoLabel(manualGet,manualProgress,manualFailed):'Get clip'):kind==='skip'?'Skip':socialFeed?'Play video':'Play'}: ${reference}`;if(button.getAttribute('aria-disabled')!==isDisabled)button.setAttribute('aria-disabled',isDisabled);if(button.getAttribute('aria-label')!==label)button.setAttribute('aria-label',label)}
   }
   let directorItems:readonly TimelineItem[]=[];
   function render(items:readonly TimelineItem[]){

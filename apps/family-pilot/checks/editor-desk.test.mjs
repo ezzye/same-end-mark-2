@@ -10,8 +10,8 @@ import {validateEditorContext,validateEditorResult,validateEditorFields,validate
 import {EDITOR_GLOSSARIES,EDITOR_PROFILES,glossaryMatches,glossaryQuote,isGlossaryText} from '../editor-glossary.mjs';
 import {containsNumericalScore} from '../numerical-score-policy.mjs';
 const {build}=createRequire(process.cwd()+'/package.json')('esbuild');
-const client=await build({stdin:{contents:"export * from './src/transcript-room.ts';export * from './src/authority.ts';export * from './src/commentary-contract.ts';export * from './src/commentary-room.ts';export * from './src/commentary-controller.ts';export * from './src/editor-context.ts';export * from './src/story-so-far.ts'",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',write:false});
-const {createTranscriptRoom,createSourceIdentity,createCommentaryRoom,createCommentaryController,editorStory,editorBrief,composeEditorContext,storySoFar,validateCommentaryEntry}=await import('data:text/javascript;base64,'+Buffer.from(client.outputFiles[0].contents).toString('base64'));
+const client=await build({stdin:{contents:"export * from './src/transcript-room.ts';export * from './src/authority.ts';export * from './src/commentary-contract.ts';export * from './src/commentary-room.ts';export * from './src/commentary-controller.ts';export * from './src/commentary-gather.ts';export * from './src/editor-context.ts';export * from './src/story-so-far.ts'",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',write:false});
+const {createTranscriptRoom,createSourceIdentity,createCommentaryRoom,createCommentaryController,isUrgentCommentary,hostEditorGather,editorStory,editorBrief,composeEditorContext,storySoFar,validateCommentaryEntry}=await import('data:text/javascript;base64,'+Buffer.from(client.outputFiles[0].contents).toString('base64'));
 const server=await build({entryPoints:['infra/commentary-handler.mjs'],bundle:true,platform:'node',format:'esm',write:false});
 const {makeCommentaryHandler}=await import('data:text/javascript;base64,'+Buffer.from(server.outputFiles[0].contents).toString('base64'));
 
@@ -381,4 +381,58 @@ test('a two-source extractive update stays an update in the signed peer frame',a
  const generated=await adapter(async()=>reply(draft))({transcripts:sources,freshRefs:[1,2],purpose:'editor',context:{brief:'',story:[],profile:'football'}});const {usage,...result}=generated;
  await f.host.publish(result,sources,()=>true);const frame=commentaryFrames(f.sent).at(-1);assert.ok(frame);f.viewer.receive('p',frame);
  assert.equal(f.viewer.list()[0].kind,'update');assert.equal(f.viewer.list()[0].text,sources.map(t=>t.text).join(' '));assert.equal(f.viewer.list()[0].evidence.length,2);
+});
+
+// ADR-072: the desk gathers before it writes.
+test('the desk gathers material before writing, and writes at once on a decisive cue, a full passage of words, a hurry or the time limit',async()=>{
+ const wait=ms=>new Promise(r=>setTimeout(r,ms));
+ const d=await desk(body=>result(body),'football',{gather:{words:40,maxMs:400}});
+ try{
+  await d.say(['The home side keep the ball in midfield.',1000,5000]);await wait(120);assert.equal(d.bodies.length,0,'eight words are not yet a passage');
+  await d.say(['They work it out to the left and back again.',6000,10000]);await wait(120);assert.equal(d.bodies.length,0,'still gathering');
+  await d.until(()=>d.bodies.length===1);assert.equal(d.bodies[0].freshRefs.length,2,'after the wait the two excerpts go together');await d.until(()=>d.f.host.list().length===1);
+  await d.say(['A long ball forward is headed clear by the centre half and the visitors build again from the back with patience.',11000,17000],['The crowd are quiet for now while both sides feel their way into this second half of the match tonight.',18000,24000]);
+  await d.until(()=>d.bodies.length===2);assert.equal(d.bodies[1].freshRefs.length,2,'enough words: written without waiting for the limit');await d.until(()=>d.f.host.list().length===2);
+  const before=Date.now();await d.say(['It is a goal for the home side.',25000,28000]);await d.until(()=>d.bodies.length===3);assert(Date.now()-before<300,'a decisive cue is written at once');await d.until(()=>d.f.host.list().length===3);
+  await d.say(['The restart is taken short.',29000,31000]);await wait(60);assert.equal(d.bodies.length,3);d.c.hurry();await d.until(()=>d.bodies.length===4);
+ }finally{d.close()}
+ const plain=await desk(body=>result(body));try{await plain.say(['The home side keep the ball.',1000,5000]);await plain.until(()=>plain.bodies.length===1);plain.c.hurry()}finally{plain.close()}
+});
+
+
+test('ordinary sports phrasing does not hurry the live desk; actual decisions do',()=>{
+ for(const phrase of ['A goal kick for United','No shot on goal so far','The ball enters the penalty area','Three minutes of stoppage time','There was no red card','If they win a penalty','The scores are level','The scores were level','Last season, United score','No goal for United','They did not score'])assert.equal(isUrgentCommentary(phrase),false,phrase);
+ for(const phrase of ['Goal for United!','Rossi scores!','No chance for the keeper, United score','A penalty is awarded','The referee gives a penalty','Penalty!','Penalty for United','A red card for the defender','The final whistle','Correction: the goal was disallowed'])assert.equal(isUrgentCommentary(phrase),true,phrase);
+});
+test('production host gathers, while the scripted fixture remains immediate',async()=>{
+ assert.deepEqual(hostEditorGather(false),{words:110,maxMs:75000});assert.equal(hostEditorGather(true),undefined);
+ const d=await desk(body=>result(body),'football',{gather:hostEditorGather(false)});try{
+  await d.say(['The goalkeeper takes a goal kick.',1000,3000],['The ball travels into the penalty area.',4000,7000],['There has been no shot on goal.',8000,11000],['We are in stoppage time.',12000,15000]);await new Promise(r=>setTimeout(r,80));assert.equal(d.bodies.length,0);
+  await d.say(['Goal for United!',16000,18000]);await d.until(()=>d.bodies.length===1);assert.equal(d.bodies[0].freshRefs.length,5);
+ }finally{d.close()}
+});
+
+test('recognised ad-only editor input declines before provider; mixed input retains match evidence',async()=>{
+ let calls=0, sent;
+ const writer=createDeepseekCommentary({apiKey:'secret',standard:'gist',fetchImpl:async(_url,init)=>{calls++;sent=JSON.parse(init.body);return reply({kind:'quote',headline:'A free kick',text:'United win a free kick near the box.',significance:1,evidence:[{ref:'1',quote:'United win a free kick near the box.'}]})}});
+ const ad={id:'ad',revision:0,text:'Free delivery, terms and conditions apply.',startMs:0,endMs:1000};
+ const match={id:'match',revision:0,text:'United win a free kick near the box.',startMs:2000,endMs:3000};
+ const empty=await writer({transcripts:[ad],freshRefs:[1],purpose:'editor'});assert.equal(empty.text,'');assert.deepEqual(empty.evidence,[]);assert.equal(calls,0);
+ const post=await writer({transcripts:[ad,match],freshRefs:[1,2],purpose:'editor'});assert.equal(post.text,match.text);assert(post.evidence.every(e=>e.id==='match'));assert.deepEqual(JSON.parse(sent.messages[1].content).excerpts.map(x=>x.text),[match.text]);
+ const sponsor={id:'sponsor',revision:0,text:'The sponsor United Airlines is shown beside the team name.',startMs:4000,endMs:5000};assert.equal((await writer({transcripts:[sponsor],freshRefs:[1],purpose:'editor'})).text!=='',true);
+});
+
+test('production editor desk excludes ad evidence but dispatches match excerpts',async()=>{
+ const d=await desk(body=>result(body));try{
+  await d.say(['Free delivery, terms and conditions apply.',1000,3000]);await new Promise(r=>setTimeout(r,60));assert.equal(d.bodies.length,0);
+  await d.say(['United take a free kick near the box.',4000,7000]);await d.until(()=>d.f.host.list().length===1);assert(d.bodies[0].transcripts.every(t=>!t.text.includes('Free delivery')));assert.match(d.f.host.list()[0].text,/free kick/);
+ }finally{d.close()}
+});
+test('gist fallback cannot recover a recognised ad from a mixed source window',async()=>{
+ const ads={id:'ad',revision:0,text:'Free delivery, terms and conditions apply.',startMs:0,endMs:1000},match={id:'match',revision:0,text:'United take a free kick near the box.',startMs:2000,endMs:3000};
+ const writer=createDeepseekCommentary({apiKey:'secret',standard:'gist',fetchImpl:async()=>reply({wrong:'shape'})});
+ const post=await writer({transcripts:[ads,match],freshRefs:[1,2],purpose:'editor'});assert.equal(post.text,match.text);assert(post.evidence.every(e=>e.id==='match'));
+});
+test('the host rejects ad copy returned by an older gateway',async()=>{
+ const d=await desk(body=>result(body,{text:'Free delivery, terms and conditions apply.'}));try{await d.say(['United take a free kick near the box.',1000,3000]);await d.until(()=>d.bodies.length===1);await new Promise(r=>setTimeout(r,60));assert.equal(d.f.host.list().length,0)}finally{d.close()}
 });

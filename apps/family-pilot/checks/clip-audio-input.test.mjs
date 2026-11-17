@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import {webcrypto,createHash} from 'node:crypto';
 import {build} from 'esbuild';
 Object.defineProperty(globalThis,'crypto',{configurable:true,value:webcrypto});
-const built=await build({stdin:{contents:"export {createClipRoom} from './src/clip-room';export {createClipViewer} from './src/clip-viewer';export {AdaptiveDeliveryPolicy} from './src/adaptive-delivery';export {createSourceIdentity} from './src/authority';export {buildObjectInfo} from './src/object-integrity';export {markClipResumableError,markClipReconnect,markAutomaticClipTimeout} from './src/audio-safety-cancellation';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
-const {createClipRoom,createClipViewer,AdaptiveDeliveryPolicy,createSourceIdentity,buildObjectInfo,markClipResumableError,markClipReconnect,markAutomaticClipTimeout}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
+const built=await build({stdin:{contents:"export {createClipRoom} from './src/clip-room';export {createClipViewer} from './src/clip-viewer';export {AdaptiveDeliveryPolicy} from './src/adaptive-delivery';export {createSourceIdentity} from './src/authority';export {buildObjectInfo} from './src/object-integrity';export {markClipResumableError,markClipReconnect,markAutomaticClipTimeout,markManualClipStall} from './src/audio-safety-cancellation';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
+const {createClipRoom,createClipViewer,AdaptiveDeliveryPolicy,createSourceIdentity,buildObjectInfo,markClipResumableError,markClipReconnect,markAutomaticClipTimeout,markManualClipStall}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 const hash=(algorithm,bytes)=>createHash(algorithm).update(bytes).digest('hex');
 async function fixture(){
  const identity=await createSourceIdentity(),cache=new Map();let gate;
@@ -163,9 +163,9 @@ test('focused fresh clip waits for corrupt displaced transfer and digest drain, 
 });
 
 
-test('automatic timeout keeps verified pieces only when the engine classifies the cancellation',async()=>{
- for(const classified of [true,false]){const f=await fixture(),receiver=createClipRoom(),requested=[];let interrupted=false;const ac=new AbortController();
-  const engine={has:()=>true,drop(){},async fetch(d,_peers,signal,_progress,lease){const original=f.cache.get(d.infoHash).bytes;let bytes=lease.get(0);if(!bytes){requested.push(d.infoHash);bytes=original.slice();assert(lease.put(0,bytes))}if(d.kind==='media'&&!interrupted){interrupted=true;assert(markAutomaticClipTimeout(signal));ac.abort();const e=new DOMException('timeout','AbortError');if(classified)markClipResumableError(e);throw e}return bytes.slice()}};
+test('automatic timeout and manual stall retain verified pieces only when the engine classifies cancellation',async()=>{
+ for(const [markTimeout,classified] of [[markAutomaticClipTimeout,true],[markAutomaticClipTimeout,false],[markManualClipStall,true],[markManualClipStall,false]]){const f=await fixture(),receiver=createClipRoom(),requested=[];let interrupted=false;const ac=new AbortController();
+  const engine={has:()=>true,drop(){},async fetch(d,_peers,signal,_progress,lease){const original=f.cache.get(d.infoHash).bytes;let bytes=lease.get(0);if(!bytes){requested.push(d.infoHash);bytes=original.slice();assert(lease.put(0,bytes))}if(d.kind==='media'&&!interrupted){interrupted=true;assert(markTimeout(signal));ac.abort();const e=new DOMException('timeout','AbortError');if(classified)markClipResumableError(e);throw e}return bytes.slice()}};
   receiver.attach({roomId:'room',sourceKey:f.card.sourceKey,engine,current:()=>true,peers:()=>['peer'],send:()=>true,canForward:()=>true,changed(){}});receiver.receive('peer',JSON.stringify(f.card));receiver.receive('peer',JSON.stringify({type:'clip-have',clipIds:[f.card.clipId]}));
   try{await assert.rejects(receiver.download(f.card.clipId,ac.signal));assert.equal(receiver.canResume(f.card.clipId),classified);assert.equal(receiver.canServeHash(f.card.manifest.infoHash),false);const before=requested.length;const result=await receiver.download(f.card.clipId,new AbortController().signal);assert.deepEqual(result.map(x=>[...x]),[[1,2],[3,4,5]]);assert.equal(requested.length===before,classified)}finally{receiver.clear();f.room.clear()}
  }

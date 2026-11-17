@@ -1,3 +1,4 @@
+import {isEditorAdvertising} from './ad-cues.mjs';
 import {supportsClipCaption} from './clip-caption-evidence.mjs';
 import {PASSAGE_LIMITS} from './commentary-contract.mjs';
 import {groundedEditorCaption} from './editor-caption-policy.mjs';
@@ -7,7 +8,7 @@ import {containsNumericalScore} from './numerical-score-policy.mjs';
 import {EVENT_SELECTION_PROMPT} from './event-selection-prompt.mjs';
 import {validateEventSelectionResult} from './event-selection-contract.mjs';
 import {editorPrompt, editorCaptionPrompt} from './editor-prompts.mjs';
-import {hasUnsupportedActorClaim,hasUnsupportedSpecifics,hasUnsupportedFootballDetails,hasUnsupportedScoreState,needsSourceFirst,sourceQuoteHeading,extractiveUpdate,omitsSourceDevelopment,hasUnnamedDelivery,actorFallback} from './editor-actor-policy.mjs';
+import {hasUnsupportedActorClaim,hasUnsupportedSpecifics,hasUnsupportedFootballDetails,hasUnsupportedRefereeDetail,hasUnsupportedScoreState,needsSourceFirst,sourceQuoteHeading,extractiveUpdate,omitsSourceDevelopment,hasUnnamedDelivery,actorFallback} from './editor-actor-policy.mjs';
 import {EDITOR_MODEL_KINDS, EDITOR_LIMITS, validateEditorContext, validateEditorFields, validateEditorNotes} from './editor-contract.mjs';
 import {EDITOR_DEFAULT_PROFILE, editorGlossary, glossaryMatches, glossaryQuote} from './editor-glossary.mjs';
 const ENDPOINT = 'https://api.deepseek.com/chat/completions';
@@ -215,6 +216,14 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
       try { validateFreshRefs(freshRefs, transcripts.length); } catch { throw fail('COMMENTARY_INPUT'); }
       freshEntries = new Set(freshRefs.map(ref => transcripts[ref - 1]));
     }
+    if (signal?.aborted) throw fail('COMMENTARY_ABORTED');
+    // Exclude recognised ad excerpts before prompting or any extractive fallback.
+    // Signed segments stay intact: a contaminated segment is not silently trimmed.
+    if(purpose==='editor'){
+      const eligible=transcripts.filter(segment=>!isEditorAdvertising(segment.text));
+      if(!eligible.some(segment=>!freshEntries||freshEntries.has(segment)))return {kind:'update',headline:'',significance:1,text:'',evidence:[],model:'deepseek-flash',usage:{},notes:[]};
+      transcripts=eligible;
+    }
     // Preserve evidence identity while numbering a caller's reversed live excerpts.
     // V1 offsets cannot establish a common recording epoch or semantic continuity.
     if ((purpose === 'commentary' || purpose === 'editor') && transcripts.every(segment => Number.isFinite(segment.startMs) && Number.isFinite(segment.endMs))) {
@@ -339,6 +348,12 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
       // Corrections retain the stricter correction policy below, even when the
       // same window also contains an ambiguous delivery.
       const gist = standard === 'gist' && purpose === 'editor';
+      if(gist&&profile==='football'&&output.text&&hasUnsupportedRefereeDetail(`${editorial.headline}. ${output.text}`,verifiedEvidence.map(item=>item.quote))){
+        const fallback=actorFallback(transcripts,freshEntries,verifiedEvidence,true);
+        if(!fallback||fallback.kind!=='quote')throw fail('COMMENTARY_POLICY');
+        output.text=fallback.text;verifiedEvidence=fallback.evidence;
+        editorial={kind:'quote',headline:'From the commentary',significance:1};proposed={};
+      }
       if (gist && profile === 'football' && output.text && hasUnsupportedScoreState(`${editorial.headline}. ${output.text}`, verifiedEvidence.map(item => item.quote))) {
         // Preserve the cited moment only when the complete, bounded source
         // passage is available. Never retain the invented headline or extras.
@@ -605,6 +620,7 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
           else result={...framed,...(sourceReplay?{headline:'Looking back'}:{}),usage};
         }
       }
+      if(purpose==='editor'&&(isEditorAdvertising(result.text)||isEditorAdvertising(result.headline)||result.evidence.some(e=>isEditorAdvertising(transcripts.find(t=>t.id===e.id&&t.revision===e.revision)?.text))))throw fail('COMMENTARY_POLICY');
       if (bytes(JSON.stringify(result)) > 8192) throw fail('COMMENTARY_RESPONSE');
       return result;
     };

@@ -1,3 +1,5 @@
+import {isEditorAdvertising} from '../ad-cues.mjs';
+import {isGoalEventCue} from './goal-event-cue';
 import {correctionAfter,isCorrectionCue,MAX_COMMENTARY_WINDOW_MS} from './commentary-window';
 import {withScoreLine} from './score-line';
 import {editorialWindow,repeatsAcceptedResult} from './commentary-editorial';
@@ -17,8 +19,23 @@ const MAX_PENDING_FRAMES=48,MAX_PENDING_AGE_MS=10*60*1000;
 const KEY_MOMENT_QUIET_MS=40000,MAX_EXPLAINED=24;
 // Explainers are a garnish: at most one every three minutes, and never on the heels of a correction.
 const EXPLAINER_GAP_MS=180000;
+// Words that mean the room should hear now, not when the passage is full.
+export function isUrgentCommentary(text:string):boolean {
+ if(typeof text!=='string'||!text.trim()||text.length>2000)return false;
+ if(isCorrectionCue(text))return true;
+ return text.split(/[.!?;]+/u).some(part=>{
+  if(/\b(?:earlier|previously|yesterday|last (?:match|game|week|month|season|year)|years? ago|this season|previous seasons?|history)\b/i.test(part))return false;
+  return part.split(/,/u).some(clause=>{
+  const sentence=clause.trim();if(!sentence)return false;
+  if(/\b(?:no|not|never|without|would|could|might|may|if|unless|denied|disallowed)\b|n['’]t\b/i.test(sentence))return false;
+  if(isGoalEventCue(sentence+'!')||/\b(?:score|scores(?!\s+(?:are|were|remain|remained|stand|stood)\b)|equalis(?:es|ed)|equaliz(?:es|ed))\b/i.test(sentence))return true;
+  if(/^penalty$/i.test(sentence)||/\b(?:penalty for|(?:it is|it's|that is|that's) a penalty)\b/i.test(sentence))return true;
+  return /\b(?:penalty (?:is |has been )?(?:awarded|given|scored|saved|missed)|(?:awards?|gives?|concedes?|wins?) (?:a |the )?penalty|red card|sent off|sending off|final whistle|full[- ]time|half[- ]time|knock(?:s|ed)? (?:him |her )?(?:down|out)|knockdowns?|knockouts?|(?:fight|bout) (?:is |was |has been )?stopped|stoppage (?:wins?|victory)|waves? it off|counted out|the winner)\b/i.test(sentence);
+  });
+ });
+}
 /** What the app supplies for the live-desk Editor: the standing posts, the sharer's note and profile, and a way to replace a post. */
-export type EditorDesk={story:()=>StoryPost[];brief:()=>string;profile:()=>EditorProfile;/** What the sharer's laptop has lately read from the shared picture, as one line, or ''. */screen?:()=>string;/** Hold posts to the live-text house rules: full sentences, two to four of them. */liveText?:boolean;/** The score currently read from the sharer's screen, as a ready sentence, or ''. */scoreLine?:(post:EditorPost,snapshot:TranscriptEntry[])=>string;revise:(entryId:string,post:EditorPost,snapshot:TranscriptEntry[],current:()=>boolean)=>Promise<unknown>};
+export type EditorDesk={story:()=>StoryPost[];brief:()=>string;profile:()=>EditorProfile;/** What the sharer's laptop has lately read from the shared picture, as one line, or ''. */screen?:()=>string;/** Hold posts to the live-text house rules: full sentences, two to four of them. */liveText?:boolean;/** Gather this many fresh words, or wait this long, before writing; a decisive cue is written at once (ADR-072). */gather?:{words:number;maxMs:number};/** The score currently read from the sharer's screen, as a ready sentence, or ''. */scoreLine?:(post:EditorPost,snapshot:TranscriptEntry[])=>string;revise:(entryId:string,post:EditorPost,snapshot:TranscriptEntry[],current:()=>boolean)=>Promise<unknown>};
 const glossaryKey=(headline:string)=>{for(const glossary of Object.values(EDITOR_GLOSSARIES as Record<string,Record<string,{headline:string}>>))for(const [key,entry] of Object.entries(glossary))if(entry.headline===headline)return key};
 type Config={available:boolean;url:string;editorialBatchMs?:number};
 type Context={roomId:string;sourceKey:string;token:string;config:Config;current:()=>boolean;active:()=>boolean;transcripts:()=>TranscriptEntry[];publish:(result:CommentaryResult|EditorPost,snapshot:TranscriptEntry[],current:()=>boolean)=>Promise<unknown>;status:(s:string)=>void;editor?:EditorDesk;request?:(body:unknown,signal:AbortSignal,purpose:'commentary',current?:()=>boolean,options?:{prepare?:()=>unknown})=>Promise<unknown>};
@@ -41,14 +58,18 @@ export function createCommentaryController(){
  function currentSnapshot(c:Context,snapshot:TranscriptEntry[]){const now=c.transcripts();return snapshot.every(t=>{const n=now.find(x=>x.id===t.id);return !!n&&JSON.stringify(n)===JSON.stringify(t)})}
  function removeQueued(id:string){queued.delete(id);queuedAt.delete(id);attempts.delete(id)}
  function pruneQueued(c:Context){const now=performance.now(),live=new Map(c.transcripts().map(t=>[t.id,JSON.stringify(t)]));let removed=0;for(const [id,t] of queued){const at=queuedAt.get(id);if(at===undefined||now-at>=MAX_PENDING_AGE_MS||live.get(id)!==JSON.stringify(t)){removeQueued(id);removed++}}if(removed)markOmitted(c)}
- function schedule(){const c=ctx;if(!c||!enabled||!c.current()||!c.active()||abort||timer||!queued.size)return;const delay=Math.max(0,retryNotBefore-performance.now(),last+(c.config.editorialBatchMs??0)-performance.now());timer=setTimeout(()=>{timer=undefined;void run()},delay)}
+ // A passage needs material. The desk waits until the fresh excerpts hold enough words, or the oldest has waited
+ // long enough, and writes at once when one of them carries a decisive cue or a correction.
+ function gatherDelay(c:Context){const g=c.editor?.gather;if(!g||retryJob||urgent)return 0;const now=performance.now();let words=0,oldest=now;for(const [id,t] of queued){if(isUrgentCommentary(t.text))return 0;words+=t.text.trim().split(/\s+/u).filter(Boolean).length;oldest=Math.min(oldest,queuedAt.get(id)??now)}return words>=g.words?0:Math.max(0,oldest+g.maxMs-now)}
+ let gathering=false,urgent=false;
+ function schedule(){const c=ctx;if(!c||!enabled||!c.current()||!c.active()||abort||!queued.size)return;const priority=urgent||[...queued.values()].some(t=>isUrgentCommentary(t.text));if(timer){if(!gathering&&!priority)return;stopTimer()}const wait=gatherDelay(c),delay=Math.max(0,retryNotBefore-performance.now(),priority?0:last+(c.config.editorialBatchMs??0)-performance.now(),wait);gathering=wait>0;timer=setTimeout(()=>{timer=undefined;gathering=false;urgent=false;void run()},delay)}
  async function run(){
   const c=ctx;if(!c||!enabled||!c.current()||!c.active()||abort||!queued.size)return;
   pruneQueued(c);if(!queued.size)return;
   const v=generation,a=abort=new AbortController(),requestId=randomKey();
   const limits=c.editor?{frames:EDITOR_LIMITS.excerpts,spanMs:EDITOR_LIMITS.windowMs}:undefined,validateInput=c.editor?validateEditorInput:validateCommentaryInput;
   // The Editor may read earlier, already handled excerpts of this source as context, never from before a correction.
-  const availableAccepted=()=>(c.editor?session.list().filter(t=>!queued.has(t.id)&&t.startMs>correctionFence&&!transcriptNeedsReview(t)&&t.endMs-t.startMs<=MAX_COMMENTARY_WINDOW_MS):accepted).filter(t=>currentSnapshot(c,[t]));
+  const availableAccepted=()=>(c.editor?session.list().filter(t=>!queued.has(t.id)&&t.startMs>correctionFence&&!transcriptNeedsReview(t)&&(!c.editor||!isEditorAdvertising(t.text))&&t.endMs-t.startMs<=MAX_COMMENTARY_WINDOW_MS):accepted).filter(t=>currentSnapshot(c,[t]));
   let snapshot=editorialWindow(availableAccepted(),[...queued.values()],limits),freshIds=new Set(queued.keys()),prepared=false,snapshotCorrectionEpoch=correctionEpoch;
   const job:{state:'queued'|'inflight'|'retryable'|'completed'|'superseded'}={state:'queued'};
   // Background only: a faulty context supplier fails this attempt before any provider call.
@@ -79,6 +100,7 @@ export function createCommentaryController(){
    if(c.editor){
     const desk=c.editor,r=validateEditorResult(data.result,snapshot) as EditorResult;
     const post:EditorPost={kind:r.kind,headline:r.headline,significance:r.significance,text:r.text,evidence:r.evidence,model:r.model};
+    if(post.text&&(isEditorAdvertising(post.text)||isEditorAdvertising(post.headline)||post.evidence.some(e=>isEditorAdvertising(snapshot.find(t=>t.id===e.id&&t.revision===e.revision)?.text)))){for(const t of snapshot)if(freshIds.has(t.id)&&queued.get(t.id)===t)removeQueued(t.id);retryJob=undefined;status(c,'Waiting');return}
     // The room is asked a question at most every other post; a second one in a row is dropped, not sent back.
     const latest=desk.story().at(-1);if(latest?.text.trim().endsWith('?')&&post.kind!=='quote'&&post.kind!=='explainer')post.text=dropClosingQuestion(post.text);
     // A developing post is compared with the others, not with the post it replaces.
@@ -114,7 +136,9 @@ export function createCommentaryController(){
     if(job.state==='completed')markOmitted(c);status(c,'Error')}}}
   finally{clearTimeout(timeout);if(abort===a)abort=undefined;if(ctx===c&&enabled&&v===generation){last=performance.now();stopTimer();schedule()}}
  }
- return {/** Background for a clip caption in the Editor's voice: the sharer's note, the profile and the names the notebook holds, for spelling only. Undefined when the desk is off. */
+ return {/** Something is happening now (the sound of the programme says so): write up what has been gathered without waiting for more. */
+  hurry(){if(!ctx?.editor?.gather||!enabled||!queued.size)return;urgent=true;schedule()},
+  /** Background for a clip caption in the Editor's voice: the sharer's note, the profile and the names the notebook holds, for spelling only. Undefined when the desk is off. */
   captionContext(){const c=ctx;if(!c?.editor||!enabled)return;try{const n=notebook.context();return composeEditorContext({brief:c.editor.brief(),story:[],profile:c.editor.profile(),notebook:{programme:n.programme,people:n.people,threads:[],settled:[]}}).context}catch{return}},
   attach(c:Context){invalidate();ctx=c;retryNotBefore=0;resetEditor();enabled=false;omitted=false;last=0;queued.clear();queuedAt.clear();attempts.clear();retryJob=undefined;correctionFence=-1;correctionEpoch=0;observed.clear();accepted=[];lastResult=undefined;status(c,c.config.available?'Off':'Unavailable')},enable(on:boolean){invalidate();retryNotBefore=0;resetEditor();enabled=on;omitted=false;queued.clear();queuedAt.clear();attempts.clear();retryJob=undefined;correctionFence=-1;correctionEpoch=0;observed.clear();accepted=[];lastResult=undefined;last=performance.now();const c=ctx;if(!c)return;if(!on){status(c,'Off');return}if(!c.config.available){enabled=false;status(c,'Unavailable');return}for(const t of c.transcripts())observed.set(t.id,JSON.stringify(t));status(c,'Waiting')},observe(){const c=ctx;if(!c||!enabled)return;if(c.editor)session.observe(c.transcripts());for(const t of c.transcripts()){const raw=JSON.stringify(t),old=observed.get(t.id);if(old===raw)continue;observed.set(t.id,raw);
   // A new or revised cue fences old work, even when noisy or overlong. It
@@ -125,6 +149,6 @@ export function createCommentaryController(){
   if(cue){correctionEpoch++;retryJob=undefined;if(t.startMs>=correctionFence){correctionFence=t.startMs;let removed=0;for(const [id,prior] of queued)if(id!==t.id&&prior.startMs<=correctionFence){removeQueued(id);removed++}if(removed)markOmitted(c)}accepted=[];lastResult=undefined}
   if(old!==undefined){removeQueued(t.id);notebook.forget(t.id);accepted=[];lastResult=undefined;invalidate();status(c,'Waiting')}else if(c.active()){
   if(t.startMs<correctionFence||(!cue&&t.startMs===correctionFence)){markOmitted(c);continue}
-  if(transcriptNeedsReview(t)||t.endMs-t.startMs>MAX_COMMENTARY_WINDOW_MS)continue;
+  if(transcriptNeedsReview(t)||t.endMs-t.startMs>MAX_COMMENTARY_WINDOW_MS||c.editor&&isEditorAdvertising(t.text))continue;
   if(queued.size>=MAX_PENDING_FRAMES){removeQueued(queued.keys().next().value!);markOmitted(c)}queued.set(t.id,t);queuedAt.set(t.id,performance.now())}}if(observed.size>2000){const keep=new Set(c.transcripts().map(t=>t.id));for(const id of observed.keys())if(!keep.has(id))observed.delete(id)}schedule()},resetSource(){invalidate();retryNotBefore=0;resetEditor();omitted=false;queued.clear();queuedAt.clear();attempts.clear();retryJob=undefined;correctionFence=-1;correctionEpoch=0;observed.clear();accepted=[];lastResult=undefined;for(const t of ctx?.transcripts()||[])observed.set(t.id,JSON.stringify(t));last=performance.now();if(ctx)status(ctx,enabled?'Waiting':'Off')},detach(){invalidate();enabled=false;omitted=false;ctx=undefined;resetEditor();queued.clear();queuedAt.clear();attempts.clear();retryJob=undefined;correctionFence=-1;correctionEpoch=0;observed.clear();accepted=[];lastResult=undefined}};
 }
