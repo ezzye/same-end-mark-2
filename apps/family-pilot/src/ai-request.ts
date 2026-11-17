@@ -3,6 +3,9 @@ const RESPONSE_LIMIT=12*1024, ERROR_LIMIT=512;
 export class CommentaryRetryableError extends Error {
  constructor(){super('AI request failed.');this.name='CommentaryRetryableError'}
 }
+export class CommentaryUnavailableError extends Error {
+ constructor(){super('AI unavailable for this session. Local transcripts, clips and chat can continue.');this.name='CommentaryUnavailableError'}
+}
 export class CommentaryRateLimitError extends Error {
  constructor(readonly retryAfterMs:number){super('AI room is busy.');this.name='CommentaryRateLimitError'}
 }
@@ -22,7 +25,7 @@ export async function boundedRequest(url:string,init:RequestInit,signal:AbortSig
   if(!response.body)throw Error('Response body missing');
   reader=response.body.getReader();let size=0;const chunks:Uint8Array[]=[];
   try{while(true){const part=await reader.read();if(signal.aborted)throw Error('Request cancelled');if(part.done)break;size+=part.value.byteLength;if(size>limit)throw Error('Response too large');chunks.push(part.value)}
-   const joined=new Uint8Array(size);let offset=0;for(const chunk of chunks){joined.set(chunk,offset);offset+=chunk.byteLength}const text=new TextDecoder('utf-8',{fatal:true}).decode(joined);if(exactFailure&&!/^\s*\{\s*"code"\s*:\s*"COMMENTARY_FAILED"\s*\}\s*$/.test(text))throw Error('Invalid failure response');return JSON.parse(text);
+   const joined=new Uint8Array(size);let offset=0;for(const chunk of chunks){joined.set(chunk,offset);offset+=chunk.byteLength}const text=new TextDecoder('utf-8',{fatal:true}).decode(joined);if(exactFailure&&!/^\s*\{\s*"code"\s*:\s*"(?:COMMENTARY_FAILED|COMMENTARY_UNAVAILABLE)"\s*\}\s*$/.test(text))throw Error('Invalid failure response');return JSON.parse(text);
   }catch(e){cancel();throw e}finally{try{reader.releaseLock()}catch{}reader=undefined}
  };
  const work=(async()=>{
@@ -36,6 +39,7 @@ export async function boundedRequest(url:string,init:RequestInit,signal:AbortSig
    }else if(response.status===503&&/^application\/json(?:;\s*charset=utf-8)?$/i.test(response.headers.get('content-type')||'')){
     let body:unknown;try{body=await readJson(response,ERROR_LIMIT,true)}catch{throw Error('Request failed')}
     if(body&&typeof body==='object'&&!Array.isArray(body)&&Object.keys(body).length===1&&(body as {code?:unknown}).code==='COMMENTARY_FAILED')throw new CommentaryRetryableError();
+    if(body&&typeof body==='object'&&!Array.isArray(body)&&Object.keys(body).length===1&&(body as {code?:unknown}).code==='COMMENTARY_UNAVAILABLE')throw new CommentaryUnavailableError();
    }else try{void response.body?.cancel().catch(()=>{})}catch{}
    throw Error('Request failed');
   }

@@ -7,7 +7,7 @@ import {validateClipCard,type ClipCard} from './clip-contract';
 import {clipAudioPayload,validateClipAudioProof,validateClipCaptionInput,type ClipAudioProof} from './clip-caption-contract';
 import {validateCommentaryResult,type CommentaryResult} from './commentary-contract';
 
-export type ClipCaptionEntry={type:'ai-clip-caption';version:'semk2-clip-caption/1';roomId:string;sourceKey:string;clipId:string;manifestSha256:string;durationMs:number;text:string;model:'deepseek-flash';evidence:{transcript:ClipAudioProof;quote:string}[];signature:string};
+export type ClipCaptionEntry={type:'ai-clip-caption';version:'semk2-clip-caption/1';roomId:string;sourceKey:string;clipId:string;manifestSha256:string;durationMs:number;text:string;model:'deepseek-flash'|'gpt-6-luna';evidence:{transcript:ClipAudioProof;quote:string}[];signature:string};
 export type ClipAudioPassages={type:'clip-audio-passages/1';primary:ClipAudioProof;secondary:ClipAudioProof};
 export type ClipCaptionReading={caption?:ClipCaptionEntry;recognition?:ClipAudioProof;passages?:ClipAudioPassages};
 type SampleReading={recognition?:ClipAudioProof;passages?:ClipAudioPassages};
@@ -57,7 +57,7 @@ export function validateClipAudioPassages(value:unknown,roomId:string,sourceKey:
 /** The card and proofs must match; signatures attest to the sharer, not to the content's truth. */
 export function validateClipCaptionEntry(value:unknown,roomId:string,sourceKey:string,card:ClipCard):ClipCaptionEntry{
  validateClipCard(card,roomId,sourceKey);const e=value as ClipCaptionEntry;
- if(!e||typeof e!=='object'||Array.isArray(e)||Object.keys(e).sort().join(',')!==['type','version','roomId','sourceKey','clipId','manifestSha256','durationMs','text','model','evidence','signature'].sort().join(',')||e.type!=='ai-clip-caption'||e.version!=='semk2-clip-caption/1'||e.roomId!==roomId||e.sourceKey!==sourceKey||e.clipId!==card.clipId||e.manifestSha256!==card.manifest.sha256||e.durationMs!==card.durationMs||typeof e.text!=='string'||!e.text.trim()||e.model!=='deepseek-flash'||!Array.isArray(e.evidence)||e.evidence.length<1||e.evidence.length>2||bytes(JSON.stringify(e))>4096)throw Error('Invalid clip caption');
+ if(!e||typeof e!=='object'||Array.isArray(e)||Object.keys(e).sort().join(',')!==['type','version','roomId','sourceKey','clipId','manifestSha256','durationMs','text','model','evidence','signature'].sort().join(',')||e.type!=='ai-clip-caption'||e.version!=='semk2-clip-caption/1'||e.roomId!==roomId||e.sourceKey!==sourceKey||e.clipId!==card.clipId||e.manifestSha256!==card.manifest.sha256||e.durationMs!==card.durationMs||typeof e.text!=='string'||!e.text.trim()||!['deepseek-flash','gpt-6-luna'].includes(e.model)||!Array.isArray(e.evidence)||e.evidence.length<1||e.evidence.length>2||bytes(JSON.stringify(e))>4096)throw Error('Invalid clip caption');
  const proofs=e.evidence.map(p=>{if(!p||typeof p!=='object'||Array.isArray(p)||Object.keys(p).sort().join(',')!=='quote,transcript')throw Error('Invalid caption evidence');return validateClipAudioProof(p.transcript,roomId,sourceKey,binding(card))});
  validateClipCaptionInput(proofs,roomId,sourceKey);validateCommentaryResult({text:e.text,model:e.model,evidence:e.evidence.map(p=>({id:p.transcript.id,revision:p.transcript.revision,quote:p.quote}))},proofs,'clip-caption');
  const {signature,...unsigned}=e;if(!verifySourceSignature(signature,payload(unsigned),sourceKey))throw Error('Caption signature rejected');return e;

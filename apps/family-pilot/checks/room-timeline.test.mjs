@@ -768,6 +768,12 @@ test('delayed AI commentary shows the signed source offsets separately from arri
  m.addCommentary(entry);f.view.render(m.reconcile([],[],[],[entry]));const row=rowOf(f.container,'commentary');assert(row);assert(find(row,n=>typeof n.textContent==='string'&&n.textContent.includes('Source offsets 12.0–18.5s (may restart)')));assert(find(row,n=>typeof n.textContent==='string'&&n.textContent.includes('Arrived')));
 });
 
+test('signed provider label follows a revised commentary post',()=>{
+ const f=viewFixture(),m=createRoomTimeline(),entry={id:'provider',version:'semk2-commentary/2',text:'A pass.',kind:'update',headline:'Pass',significance:1,model:'deepseek-flash',revision:0,edited:false,withdrawn:false,evidence:[{transcript:{startMs:1000,endMs:2000},quote:'pass'}]};
+ m.addCommentary(entry);f.view.render(m.reconcile([],[],[],[entry]));let row=rowOf(f.container,'commentary');assert(find(row,n=>n.textContent==='Written with DeepSeek Flash'));
+ const revised={...entry,revision:1,updated:true,model:'gpt-6-luna',text:'Another pass.'};f.view.render(m.reconcile([],[],[],[revised]));row=rowOf(f.container,'commentary');assert(find(row,n=>n.textContent==='Written with OpenAI GPT-6 Luna'));assert(!find(row,n=>n.textContent==='Written with DeepSeek Flash'));
+});
+
 test('a live-desk Editor post shows its kind, a headline and its significance; plain commentary is unchanged',()=>{
  const f=viewFixture(),m=createRoomTimeline(),base={model:'deepseek-flash',revision:0,edited:false,withdrawn:false,evidence:[{transcript:{startMs:1000,endMs:2000},quote:'points to the spot'}]};
  const desk={...base,id:'desk-1',version:'semk2-commentary/2',kind:'key-moment',headline:'Penalty given',significance:3,text:'The referee points to the spot.'},plain={...base,id:'plain-1',version:'semk2-commentary/1',text:'A pass was described.'},explainer={...base,id:'desk-2',version:'semk2-commentary/2',kind:'explainer',headline:'What a penalty is',significance:1,text:'A penalty is a free shot from twelve yards.'};
