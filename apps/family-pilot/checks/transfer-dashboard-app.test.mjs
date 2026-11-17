@@ -12,16 +12,17 @@ test('pageshow resumes the panel and checks expired clips when restoring a cache
  const start = src.indexOf("window.addEventListener('pageshow',");
  const end = src.indexOf("window.addEventListener('pagehide',", start);
  assert(start >= 0 && end > start);
- let onPageShow, resumes = 0, sweeps = 0;
+ let onPageShow, resumes = 0, sweeps = 0, startupResumes = 0;
  const window = {addEventListener(name, callback) { assert.equal(name, 'pageshow'); onPageShow = callback; }};
- new Function('window', 'transferDashboard', 'storageOptIn', 'clips', 'storageController', 'cleanUpExpiredClips', src.slice(start, end))(
+ new Function('window', 'transferDashboard', 'storageOptIn', 'clips', 'storageController', 'cleanUpExpiredClips', 'role', 'controller', 'startupConfig', src.slice(start, end))(
   window, {resume: () => resumes++}, true, {storageEnabled: () => true},
-  {external: () => assert.fail('storage is available')}, () => sweeps++
+  {external: () => assert.fail('storage is available')}, () => sweeps++, null, {signal: {aborted: true}}, {resume: () => startupResumes++}
  );
  onPageShow({persisted: false});
  onPageShow({persisted: true});
  assert.equal(resumes, 2);
  assert.equal(sweeps, 1);
+ assert.equal(startupResumes, 1);
 });
 
-test('actual app skips optional panel initialization when either markup element is missing',async()=>{const begin=src.indexOf("const transferPanel=$<HTMLDetailsElement>('transfer-dashboard')"),finish=src.indexOf("\nvoid(async()=>",begin);assert(begin>=0&&finish>begin);const code=src.slice(begin,finish),out=await build({stdin:{contents:`let transferDashboard;const $=id=>globalThis.__dashboardElements[id];const document={visibilityState:'visible'},readTransferSnapshot=()=>({});const createTransferDashboard=opts=>{globalThis.__dashboardCreated=opts;return {}};${code}`,loader:'ts'},write:false,platform:'node',format:'esm'});const data='data:text/javascript;base64,'+Buffer.from(out.outputFiles[0].contents).toString('base64');try{for(const [i,elements] of [{},{'transfer-dashboard':{}},{'transfer-dashboard-values':{}},{'transfer-dashboard':{},'transfer-dashboard-values':{}}].entries()){globalThis.__dashboardElements=elements;delete globalThis.__dashboardCreated;await import(data+'#'+i);assert.equal(!!globalThis.__dashboardCreated,i===3);if(i===3){assert.equal(globalThis.__dashboardCreated.panel,elements['transfer-dashboard']);assert.equal(globalThis.__dashboardCreated.output,elements['transfer-dashboard-values'])}}}finally{delete globalThis.__dashboardElements;delete globalThis.__dashboardCreated}});
+test('actual app skips optional panel initialization when either markup element is missing',async()=>{const begin=src.indexOf("const transferPanel=$<HTMLDetailsElement>('transfer-dashboard')"),finish=src.indexOf("\nconst startupConfig=",begin);assert(begin>=0&&finish>begin);const code=src.slice(begin,finish),out=await build({stdin:{contents:`let transferDashboard;const $=id=>globalThis.__dashboardElements[id];const document={visibilityState:'visible'},readTransferSnapshot=()=>({});const createTransferDashboard=opts=>{globalThis.__dashboardCreated=opts;return {}};${code}`,loader:'ts'},write:false,platform:'node',format:'esm'});const data='data:text/javascript;base64,'+Buffer.from(out.outputFiles[0].contents).toString('base64');try{for(const [i,elements] of [{},{'transfer-dashboard':{}},{'transfer-dashboard-values':{}},{'transfer-dashboard':{},'transfer-dashboard-values':{}}].entries()){globalThis.__dashboardElements=elements;delete globalThis.__dashboardCreated;await import(data+'#'+i);assert.equal(!!globalThis.__dashboardCreated,i===3);if(i===3){assert.equal(globalThis.__dashboardCreated.panel,elements['transfer-dashboard']);assert.equal(globalThis.__dashboardCreated.output,elements['transfer-dashboard-values'])}}}finally{delete globalThis.__dashboardElements;delete globalThis.__dashboardCreated}});
