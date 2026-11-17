@@ -115,12 +115,30 @@
           {
             "AttributeName": "pk",
             "AttributeType": "S"
+          },
+          {
+            "AttributeName": "listedDirectory",
+            "AttributeType": "S"
           }
         ],
         "KeySchema": [
           {
             "AttributeName": "pk",
             "KeyType": "HASH"
+          }
+        ],
+        "GlobalSecondaryIndexes": [
+          {
+            "IndexName": "ListedRooms",
+            "KeySchema": [
+              {
+                "AttributeName": "listedDirectory",
+                "KeyType": "HASH"
+              }
+            ],
+            "Projection": {
+              "ProjectionType": "KEYS_ONLY"
+            }
           }
         ],
         "TimeToLiveSpecification": {
@@ -176,6 +194,15 @@
                       "State",
                       "Arn"
                     ]
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "dynamodb:Query"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "${State.Arn}/index/ListedRooms"
                   }
                 },
                 {

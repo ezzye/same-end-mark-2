@@ -18,6 +18,7 @@ import {PAGE_ASSETS} from '../photo-assets.mjs';
 import {readRenditionAssets} from '../scripts/read-rendition-assets.mjs';
 import {makeStateStore} from './state-store.mjs';
 import {makePublicAdmission} from './public-admission.mjs';
+import {roomStorageKey as keyForRoom,standaloneRoomId} from '../room-storage-key.mjs';
 import {validateHead, validSignal, validSignalV2, shouldAcceptHeadV2} from '../server.mjs';
 import {PROFILE_V2,validateHeadV2,validateHeadTransitionV2,validateWelcomeCapacityV2,validSourceKeyV2} from '../protocol-v2.mjs';
 const random=n=>randomBytes(n).toString('base64url');
@@ -30,7 +31,6 @@ const safeKey=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{43}$/.test(s);
 const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Permissions-Policy':'camera=(), microphone=(), display-capture=(self)','Content-Security-Policy':"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; connect-src 'self' wss:; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"};
 const response=(statusCode,body,extra={})=>({statusCode,headers:{...headers,...extra},body:typeof body==='string'?body:JSON.stringify(body)});
 const normalize=h=>Object.fromEntries(Object.entries(h||{}).map(([k,v])=>[k.toLowerCase(),v]));
-const keyForRoom=id=>/^([0-9]|[12][0-9]|3[0-4])-[A-Za-z0-9_-]{22}$/.test(id||'')?`ROOM#${id.split('-')[0]}`:null;
 const available=(room,now)=>room&&room.expiresAtMs>now&&(!room.pendingUntil||room.pendingUntil>now);
 const copy=x=>structuredClone(x);
 
@@ -48,11 +48,24 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
  const security=ai?{...headers,'Content-Security-Policy':headers['Content-Security-Policy'].replace("connect-src 'self' wss:","connect-src 'self' wss: "+new URL(ai.url).origin)}:headers;
  const answerBase=(status,body,extra={})=>({...response(status,body,extra),headers:{...security,...extra}});
  async function getRoom(id){const key=keyForRoom(id);if(!key)return null;const item=await store.get(key);return item?.data?.roomId===id?item:null;}
- const relayGate=async room=>{if(!/^3[2-4]-/.test(room.roomId))return null;try{const gate=await store.get('DESCRIPTION-PILOT');return descriptionAllowed(gate?.data,room,now())?gate:null}catch{return null}};
+ const relayGate=async room=>{if(!/^ROOM#3[2-4]$/.test(keyForRoom(room.roomId)))return null;try{const gate=await store.get('DESCRIPTION-PILOT');return descriptionAllowed(gate?.data,room,now())?gate:null}catch{return null}};
  const skipWrite=Symbol('skipWrite');
- const roomWrite=(item,room)=>({key:keyForRoom(room.roomId),expected:item.version,data:room,expiresAtMs:room.expiresAtMs});
+ const roomWrite=(item,room)=>({key:keyForRoom(room.roomId),expected:item?.version,data:room,expiresAtMs:room.expiresAtMs,...(standaloneRoomId(room.roomId)&&room.listing?.listed===true?{listedDirectory:true}:{})});
  async function mutateRoom(id,fn){for(let attempt=0;attempt<8;attempt++){const item=await getRoom(id);if(!item||!available(item.data,now()))throw Error('Room unavailable');const room=copy(item.data);const result=fn(room);if(result===skipWrite)return {room,result:false};if(await store.transact([roomWrite(item,room)]))return {room,result};}throw Error('Concurrent room update');}
- const directory=makeRoomDirectory({now,directSecret:secret,hostAuthorised:(r,t)=>equal(t,r.hostHash),viewerAuthorised:(r,t)=>equal(t,r.viewerHash),mutate:mutateRoom,list:async()=>{const items=await Promise.all(Array.from({length:32},(_,i)=>store.get('ROOM#'+i)));return items.filter(Boolean).map(i=>i.data);}});
+ async function directoryRooms(){
+  const rooms=new Map();
+  const read=async keys=>Promise.all(keys.map(async key=>{
+   if(rooms.has(key))return;
+   const room=(await store.get(key))?.data;
+   // The index is eventually consistent. Only the current, exact base record
+   // can authorise discovery. Restricted pilot rows never enter this list.
+   if(available(room,now())&&room.listing?.listed===true&&keyForRoom(room.roomId)===key)rooms.set(key,room);
+  }));
+  for(let offset=0;offset<32;offset+=16)await read(Array.from({length:16},(_,index)=>'ROOM#'+(offset+index)));
+  for await(const keys of store.listedRoomKeys?.()??[])await read(keys.filter(key=>typeof key==='string'&&key.startsWith('ROOM#')&&standaloneRoomId(key.slice(5))));
+  return [...rooms.values()];
+ }
+ const directory=makeRoomDirectory({now,directSecret:secret,hostAuthorised:(r,t)=>equal(t,r.hostHash),viewerAuthorised:(r,t)=>equal(t,r.viewerHash),mutate:mutateRoom,list:directoryRooms});
  async function removeConnection(id,expected,quiet=false){const c=await store.get(`CONN#${id}`);if(!c||expected&&(c.version!==expected.version||c.data.memberId!==expected.memberId||c.data.roomId!==expected.roomId))return;for(let attempt=0;attempt<8;attempt++){const item=await getRoom(c.data.roomId);if(!item){await store.transact([{key:`CONN#${id}`,expected:c.version,remove:true}]);return;}const room=copy(item.data),member=room.members[id];if(expected&&member?.id!==expected.memberId)return;delete room.members[id];if(member?.ready)room.membershipRevision=(room.membershipRevision||0)+1;if(room.started&&Object.keys(room.members).length===0&&room.profile!==CHAT_ROOM_PROFILE)room.expiresAtMs=now()-1;if(await store.transact([roomWrite(item,room),{key:`CONN#${id}`,expected:c.version,remove:true}])){if(member?.ready){const message={type:'peer-left',id:member.id,revision:room.membershipRevision};if(quiet)return {room,message};await broadcast(room,message,id)}return;}}}
  async function send(id,value){try{await post(id,JSON.stringify(value));}catch(e){if(e?.name==='GoneException'||e?.$metadata?.httpStatusCode===410)await removeConnection(id);else throw e;}}
  async function broadcast(room,message,except){await Promise.all(Object.entries(room.members).filter(([id,m])=>id!==except&&m.ready).map(([id])=>send(id,message)));}
@@ -97,24 +110,34 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
    if(!(exact(body,['sourceKey'])&&body.profile===undefined||exactV2(body,['sourceKey','profile'])&&[PROFILE_V2,CHAT_ROOM_PROFILE].includes(body.profile))||!safeKey(body.sourceKey)||body.profile!==undefined&&!validSourceKeyV2(body.sourceKey))return answer(400,{error:'Invalid source key'});
    if(isPublic&&!admission.hasTrustedAddress(event.requestContext?.http?.sourceIp))return answer(403,{error:'Room creation unavailable'});
    const nowMs=now(),hostToken=random(32),viewerToken=random(32);
-   const denied=code=>{
+   const denied=()=>{
     const candidate=event.requestContext?.requestId;
     const requestId=typeof candidate==='string'&&/^[A-Za-z0-9_=-]{1,128}$/.test(candidate)?candidate:undefined;
-    const error=code==='room-capacity'?'All room slots are currently in use. Please try again later.':'Room creation is busy. Please try again shortly.';
+    const code='contention',error='Room creation is busy. Please try again shortly.';
     const reasons=[code],record={event:'public-admission-denied',...(requestId?{requestId}:{}),reasons,time:new Date(nowMs).toISOString()};
     try{logAdmission(record)}catch{} // Diagnostics must not change the admission decision.
     return answer(429,{error,code,reasons,...(requestId?{requestId}:{})});
    };
-   // Retry optimistic conflicts without giving two requests the same room slot.
-   let attemptedLastScan=false;
-   for(let attempt=0;attempt<8;attempt++){attemptedLastScan=false;for(let slot=isPilot?32:0;slot<(isPilot?35:32);slot++){
-    const key=`ROOM#${slot}`,old=await store.get(key);if(old&&available(old.data,nowMs))continue;
-    attemptedLastScan=true;
-    const roomId=`${slot}-${random(16)}`,expiresAtMs=nowMs+ROOM_LIFETIME_MS,room={roomId,hostHash:hash(hostToken),viewerHash:hash(viewerToken),sourceKey:body.sourceKey,...(body.profile?{profile:body.profile}:{}),...(isPublic?{creationClass:'public'}:{}),expiresAtMs,pendingUntil:nowMs+120000,members:{},head:null,lastHeadSequence:-1,epochId:null};
-    const op={key,expected:old?.version,data:room,expiresAtMs};
-    if(await store.transact([op]))return answer(201,{roomId,hostToken,viewerToken,sourceKey:body.sourceKey,expiresAtMs,...(body.profile?{profile:body.profile}:{})});
-   }}
-   if(isPublic)return denied(attemptedLastScan?'contention':'room-capacity');
+   const expiresAtMs=nowMs+ROOM_LIFETIME_MS;
+   const reserveRoom=async(roomId,old)=>{
+    const room={roomId,hostHash:hash(hostToken),viewerHash:hash(viewerToken),sourceKey:body.sourceKey,...(body.profile?{profile:body.profile}:{}),...(isPublic?{creationClass:'public'}:{}),expiresAtMs,pendingUntil:nowMs+120000,members:{},head:null,lastHeadSequence:-1,epochId:null};
+    if(await store.transact([roomWrite(old,room)]))return answer(201,{roomId,hostToken,viewerToken,sourceKey:body.sourceKey,expiresAtMs,...(body.profile?{profile:body.profile}:{})});
+   };
+   for(let attempt=0;attempt<8;attempt++){
+    if(!isPilot){
+     // A conditional put prevents even a random ID collision from overwriting a room.
+     const created=await reserveRoom(random(16));
+     if(created)return created;
+     continue;
+    }
+    for(let slot=32;slot<35;slot++){
+     const old=await store.get(`ROOM#${slot}`);
+     if(old&&available(old.data,nowMs))continue;
+     const created=await reserveRoom(`${slot}-${random(16)}`,old);
+     if(created)return created;
+    }
+   }
+   if(isPublic)return denied();
    return answer(429,{error:'Room creation is busy. Please try again later.'});
   }
   if(method==='POST'&&path==='/api/socket-ticket'){
@@ -258,9 +281,9 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
 
 let cached;
 async function production(){
- const [{DynamoDBClient,GetItemCommand,TransactWriteItemsCommand},{ApiGatewayManagementApiClient,PostToConnectionCommand,DeleteConnectionCommand}]=await Promise.all([import('@aws-sdk/client-dynamodb'),import('@aws-sdk/client-apigatewaymanagementapi')]);
+ const [{DynamoDBClient,GetItemCommand,TransactWriteItemsCommand,QueryCommand},{ApiGatewayManagementApiClient,PostToConnectionCommand,DeleteConnectionCommand}]=await Promise.all([import('@aws-sdk/client-dynamodb'),import('@aws-sdk/client-apigatewaymanagementapi')]);
  const db=new DynamoDBClient({}),api=new ApiGatewayManagementApiClient({endpoint:process.env.WS_ENDPOINT}),table=process.env.TABLE_NAME;
- const store=makeStateStore({db,table,GetItemCommand,TransactWriteItemsCommand});
+ const store=makeStateStore({db,table,GetItemCommand,TransactWriteItemsCommand,QueryCommand});
  const turnProvider=process.env.PILOT_TURN_CHANNEL_ARN?await makeKinesisTurnProvider(process.env.PILOT_TURN_CHANNEL_ARN):undefined;
  const renditionAssets=await readRenditionAssets(new URL('./',import.meta.url)).catch(()=>undefined);
  return makeAdapter({store,renditionAssets,turnProvider,holderLookup:process.env.PILOT_HOLDER_LOOKUP==='1',publicCreation:process.env.PUBLIC_CREATION_ENABLED==='true',publicIdentitySecret:process.env.PUBLIC_IDENTITY_SECRET,additionalFrontendOrigins:process.env.ADDITIONAL_FRONTEND_ORIGINS||'[]',commentary:process.env.PILOT_COMMENTARY_URL?{url:process.env.PILOT_COMMENTARY_URL,available:process.env.PILOT_COMMENTARY_ENABLED==='true'}:undefined,secret:process.env.PILOT_CREATE_SECRET,signalUrl:process.env.SIGNAL_URL,iceServers:JSON.parse(process.env.PILOT_ICE_SERVERS||'[]'),post:(id,data,options)=>api.send(new PostToConnectionCommand({ConnectionId:id,Data:Buffer.from(data)}),options),disconnect:id=>api.send(new DeleteConnectionCommand({ConnectionId:id})),readAsset:path=>readFile(new URL(path==='/'?'./index.html':'./app.js',import.meta.url),'utf8'),readTranscriptionAsset:path=>readFile(new URL('.'+path,import.meta.url)),readFontAsset:path=>readFile(new URL('.'+path,import.meta.url))});

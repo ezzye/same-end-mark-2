@@ -69,7 +69,7 @@ export function validSignalV2(data){
 }
 
 export function createControlServer(options={}){
- const rooms=new Map(),limiter=new Map();
+ const rooms=new Map();
  const holderLookup=options.holderLookup??process.env.PILOT_HOLDER_LOOKUP==='1';
  const renditionAssets=readRenditionAssets(new URL('./dist/',import.meta.url)).catch(()=>undefined);
  const deliveryPolicy=options.deliveryPolicy!==undefined?deliverySettings(options.deliveryPolicy):deliverySettingsFromJson(process.env.PILOT_DELIVERY_POLICY_JSON);
@@ -78,11 +78,11 @@ export function createControlServer(options={}){
  const createSecret=options.createSecret??process.env.PILOT_CREATE_SECRET;
  if(!testMode && (typeof createSecret!=='string'||createSecret.length<16))throw Error('PILOT_CREATE_SECRET of at least 16 characters is required');
  const createHashValue=createSecret?hash(createSecret):null;
- const maxRooms=options.maxRooms??32, maxPeers=options.maxPeers??8;
+ const maxRooms=options.maxRooms??Infinity, maxPeers=options.maxPeers??8;
  const snapshot=localRoomSnapshot(options.stateFile??process.env.PILOT_STATE_FILE,createSecret,maxRooms);
  for(const room of snapshot?.load()??[])rooms.set(room.roomId,room);
  let storageFailed=false;const persist=()=>{if(storageFailed)throw Error('Local room storage unavailable');try{snapshot?.save(rooms)}catch(error){storageFailed=true;throw error}};
- const pendingTtlMs=options.pendingTtlMs??120000, creationLimit=options.creationLimit??8;
+ const pendingTtlMs=options.pendingTtlMs??120000;
  const maxPendingSockets=options.maxPendingSockets??64, maxPendingPerIp=options.maxPendingPerIp??16;
  let pendingSockets=0; const pendingByIp=new Map();
  const iceServers=options.iceServers??JSON.parse(process.env.PILOT_ICE_SERVERS||'[{"urls":"stun:stun.l.google.com:19302"}]');
@@ -90,8 +90,7 @@ export function createControlServer(options={}){
  const security={ 'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Cache-Control':'no-store','Permissions-Policy':'camera=(), microphone=(), display-capture=(self)','Content-Security-Policy':"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; connect-src 'self' ws: wss:; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"};
  const isLoopback=req=>['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
  const allowed=(req)=>{const address=server.address();if(!address||typeof address==='string')return false;const port=address.port;const host=req.headers.host;if(typeof host!=='string')return false;const validHosts=new Set([`127.0.0.1:${port}`,`localhost:${port}`,`[::1]:${port}`]);for(const origin of allowedOrigins){try{validHosts.add(new URL(origin).host)}catch{}}if(!validHosts.has(host))return false;const origin=req.headers.origin;if(!origin)return true;return allowedOrigins.has(origin)||((host===`127.0.0.1:${port}`||host===`localhost:${port}`||host===`[::1]:${port}`)&&origin===`http://${host}`);};
- const limit=(req)=>{const key=req.socket.remoteAddress||'unknown',now=Date.now();const old=limiter.get(key)||{at:now,n:0};if(now-old.at>60000){old.at=now;old.n=0}old.n++;limiter.set(key,old);if(limiter.size>10000)limiter.clear();return old.n<=creationLimit};
- const expireRooms=()=>{const now=Date.now();let changed=false;for(const [id,room]of rooms)if(room.expiresAtMs<=now||(room.pendingUntil&&room.pendingUntil<=now)){for(const p of room.members.values())p.ws.close(1008,'Room expired');rooms.delete(id);changed=true};if(changed)persist();for(const [ip,item] of limiter)if(now-item.at>60000)limiter.delete(ip)};
+ const expireRooms=()=>{const now=Date.now();let changed=false;for(const [id,room]of rooms)if(room.expiresAtMs<=now||(room.pendingUntil&&room.pendingUntil<=now)){for(const p of room.members.values())p.ws.close(1008,'Room expired');rooms.delete(id);changed=true};if(changed)persist()};
  const reply=(res,status,data)=>{res.writeHead(status,{...security,'Content-Type':'application/json'});res.end(JSON.stringify(data))};
  // Release deduplication records when the corresponding room expires or is removed.
  const aiRequests=new WeakMap();
@@ -133,7 +132,7 @@ export function createControlServer(options={}){
    }
    if(req.method==='POST'&&req.url==='/api/rooms'){
     const trustedTest=testMode&&isLoopback(req);if(!trustedTest&&(!createHashValue||!equal(req.headers['x-create-key'],createHashValue)))return reply(res,403,{error:'Host access key required'});
-    expireRooms();if(!limit(req)||rooms.size>=maxRooms)return reply(res,429,{error:'Please retry later'});
+    expireRooms();if(rooms.size>=maxRooms)return reply(res,429,{error:'Please retry later'});
     let bytes=0;const chunks=[];for await(const chunk of req){bytes+=chunk.length;if(bytes>2048)return reply(res,413,{error:'Request too large'});chunks.push(chunk)}
     const body=JSON.parse(Buffer.concat(chunks).toString());if(!(exact(body,['sourceKey'])&&body.profile===undefined||exactV2(body,['sourceKey','profile'])&&[PROFILE_V2,CHAT_ROOM_PROFILE].includes(body.profile))||!safeKey(body.sourceKey)||body.profile!==undefined&&!validSourceKeyV2(body.sourceKey))return reply(res,400,{error:'A valid source key is required'});expireRooms();if(rooms.size>=maxRooms)return reply(res,429,{error:'Please retry later'});
     const roomId=encode(16),hostToken=encode(32),viewerToken=encode(32),expiresAtMs=Date.now()+ROOM_LIFETIME_MS;

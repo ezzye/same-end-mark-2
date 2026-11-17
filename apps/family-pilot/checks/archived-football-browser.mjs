@@ -12,6 +12,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { launchOwnedBrowser } from "./owned-browser.mjs";
 import { checkAiAudioPresentation } from "./caption-presentation-assertions.mjs";
+import { roomStorageKey } from "../room-storage-key.mjs";
 import { ASR_HTTP_ASSETS } from "../asr-assets.mjs";
 import { FONT_ASSETS } from "../font-assets.mjs";
 import { validateTranscript } from "../transcript-contract.mjs";
@@ -292,7 +293,7 @@ async function run() {
             assert(Buffer.byteLength(raw) <= 2e4 && /^application\/json(?:;\s*charset=utf-8)?$/i.test(headers["content-type"] || ""), "AI content type or size");
             const body = JSON.parse(raw), keys = Object.keys(body || {}).sort().join(",");
             assert(body && typeof body === "object" && !Array.isArray(body) && ["requestId,roomId,sourceKey,transcripts", "purpose,requestId,roomId,sourceKey,transcripts"].includes(keys), "AI top-level shape");
-            assert(typeof body.roomId === "string" && /^([0-9]|[12][0-9]|3[01])-[A-Za-z0-9_-]{22}$/.test(body.roomId) && typeof body.sourceKey === "string" && /^[A-Za-z0-9_-]{43}$/.test(body.sourceKey) && typeof body.requestId === "string" && /^[A-Za-z0-9_-]{43}$/.test(body.requestId), "AI identity shape");
+            assert(typeof body.roomId === "string" && roomStorageKey(body.roomId) && !/^ROOM#3[2-4]$/.test(roomStorageKey(body.roomId)) && typeof body.sourceKey === "string" && /^[A-Za-z0-9_-]{43}$/.test(body.sourceKey) && typeof body.requestId === "string" && /^[A-Za-z0-9_-]{43}$/.test(body.requestId), "AI identity shape");
             const purpose = Object.hasOwn(body, "purpose") ? body.purpose : "commentary";
             assert(typeof purpose === "string" && ["commentary", "clip-caption"].includes(purpose));
             const validated = purpose === "commentary" ? validateCommentaryInput(body.transcripts, body.roomId, body.sourceKey) : validateClipCaptionInput(body.transcripts, body.roomId, body.sourceKey);

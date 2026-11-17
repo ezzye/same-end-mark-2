@@ -1,3 +1,4 @@
+import {roomStorageKey} from '../room-storage-key.mjs';
 import test from 'node:test';import assert from 'node:assert/strict';import {generateKeyPairSync,sign,createHash} from 'node:crypto';
 import {publisherPayload} from '../publisher-contract.mjs';import {makeAdapter} from '../infra/aws-control.mjs';
 const pair=()=>{const {publicKey,privateKey}=generateKeyPairSync('ed25519');return {publicKey:publicKey.export({format:'der',type:'spki'}).subarray(-32).toString('base64url'),privateKey}};
@@ -23,7 +24,7 @@ test('recreated coordinator reconciles durable metadata and a stable link across
  for(let i=0;i<3;i++){await f.close(i?'holder-'+(i-1):'holder-return');f.restart();f.advance(1001);const id='holder-'+i;const fresh=await f.join(r,id,token,holder);assert.notEqual(fresh,first);await f.socket(id,{type:'publisher-post-sync',nonce,maxPerSource:32,includeCaptions:1});snap=f.last(id,'publisher-post-snapshot');assert.equal(snap.entries.length,1);assert.equal(snap.captions.length,1)}
  await f.join(r,'new-holder',token,'c'.repeat(43));await f.socket('new-holder',{type:'publisher-post-sync',nonce,maxPerSource:32,includeCaptions:1});assert.equal(f.last('new-holder','publisher-post-snapshot').entries.length,1);
  // Tracker stores commitments, not the content they commit to or media bytes.
- const catalogue=f.db.get('ROOM#0').data.publisherPostIndex;assert.deepEqual(Object.keys(catalogue.entries[0]).sort(),['cardSha256','clipId','committedAtMs','expiresAtMs','generation','member','sourceKey']);assert.deepEqual(Object.keys(catalogue.captions[0]).sort(),['captionSha256','clipId']);assert(!JSON.stringify([...f.db.values()]).includes(token));
+ const catalogue=f.db.get(roomStorageKey(r.roomId)).data.publisherPostIndex;assert.deepEqual(Object.keys(catalogue.entries[0]).sort(),['cardSha256','clipId','committedAtMs','expiresAtMs','generation','member','sourceKey']);assert.deepEqual(Object.keys(catalogue.captions[0]).sort(),['captionSha256','clipId']);assert(!JSON.stringify([...f.db.values()]).includes(token));
  f.advance(120001);await f.socket('new-holder',{type:'publisher-sync'});const registry=f.last('new-holder','publisher-snapshot');assert(!registry.active.some(x=>x.member===digest(author)));await f.socket('new-holder',{type:'publisher-post-commit',nonce,proof:post});assert(f.last('new-holder','publisher-post-error'));await f.socket('new-holder',{type:'publisher-post-sync',nonce,maxPerSource:32,includeCaptions:1});snap=f.last('new-holder','publisher-post-snapshot');assert.deepEqual(snap.entries,[]);assert.deepEqual(snap.captions,[]);
  assert.equal((await f.http('/api/directory',{action:'direct-resolve',roomId:r.roomId,token})).statusCode,200);
 });
@@ -43,14 +44,14 @@ test('full-room probe removes only confirmed gone sockets and bounds concurrent 
  let probes=0,release,started;const gate=new Promise(resolve=>release=resolve),seen=new Promise(resolve=>started=resolve);
  f.setPostHook(async(id,m)=>{if(m.type!=='pong')return;probes++;if(id==='v0'){started();await gate;const e=Error('gone');e.name='GoneException';throw e}if(id==='v1')throw Error('transient')});
  const req={roomId:r.roomId,token:r.viewerToken,sourceKey:f.owner.publicKey,forwarding:true,profile:r.profile,roomChatVersion:1,viewerSessionKey:'z'.repeat(43)};
- const first=f.http('/api/socket-ticket',req);await seen;const others=await Promise.all(Array.from({length:5},()=>f.http('/api/socket-ticket',req)));assert(others.every(x=>x.statusCode===403));release();assert.equal((await first).statusCode,200);assert.equal(probes,8);const members=f.db.get('ROOM#0').data.members;assert(!members.v0);assert(members.v1&&members.host&&members.v2);
+ const first=f.http('/api/socket-ticket',req);await seen;const others=await Promise.all(Array.from({length:5},()=>f.http('/api/socket-ticket',req)));assert(others.every(x=>x.statusCode===403));release();assert.equal((await first).statusCode,200);assert.equal(probes,8);const members=f.db.get(roomStorageKey(r.roomId)).data.members;assert(!members.v0);assert(members.v1&&members.host&&members.v2);
 });
 
 test('delayed Gone cannot delete a newer same-session replacement',async()=>{
  const f=setup(),r=await f.create();await f.join(r,'host',r.hostToken);for(let i=0;i<7;i++)await f.join(r,'v'+i,r.viewerToken,String(i).repeat(43));
  let release,started;const gate=new Promise(resolve=>release=resolve),seen=new Promise(resolve=>started=resolve);f.setPostHook(async(id,m)=>{if(id==='v0'&&m.type==='pong'){started();await gate;const e=Error('gone');e.name='GoneException';throw e}});
  const req={roomId:r.roomId,token:r.viewerToken,sourceKey:f.owner.publicKey,forwarding:true,profile:r.profile,roomChatVersion:1,viewerSessionKey:'z'.repeat(43)};
- const pending=f.http('/api/socket-ticket',req);await seen;await f.join(r,'new-v0',r.viewerToken,'0'.repeat(43));release();assert.equal((await pending).statusCode,403);assert(f.db.get('ROOM#0').data.members['new-v0']);assert(f.db.has('CONN#new-v0'));
+ const pending=f.http('/api/socket-ticket',req);await seen;await f.join(r,'new-v0',r.viewerToken,'0'.repeat(43));release();assert.equal((await pending).statusCode,403);assert(f.db.get(roomStorageKey(r.roomId)).data.members['new-v0']);assert(f.db.has('CONN#new-v0'));
 });
 
 test('unauthorized callers cannot cause probes; timeouts keep live capacity and cooldown is enforced',async()=>{
@@ -58,7 +59,7 @@ test('unauthorized callers cannot cause probes; timeouts keep live capacity and 
  f.setPostHook(async(_id,m,opt)=>{if(m.type==='pong'){probes++;await new Promise(resolve=>opt.abortSignal.addEventListener('abort',()=>{aborted++;resolve()},{once:true}))}});
  const req={roomId:r.roomId,token:r.viewerToken,sourceKey:f.owner.publicKey,forwarding:true,profile:r.profile,roomChatVersion:1,viewerSessionKey:'z'.repeat(43)};
  assert.equal((await f.http('/api/socket-ticket',{...req,token:'invalid'})).statusCode,403);assert.equal(probes,0);
- assert.equal((await f.http('/api/socket-ticket',req)).statusCode,403);assert.equal(probes,8);assert.equal(aborted,8);assert.equal(Object.keys(f.db.get('ROOM#0').data.members).length,8);
+ assert.equal((await f.http('/api/socket-ticket',req)).statusCode,403);assert.equal(probes,8);assert.equal(aborted,8);assert.equal(Object.keys(f.db.get(roomStorageKey(r.roomId)).data.members).length,8);
  assert.equal((await f.http('/api/socket-ticket',req)).statusCode,403);assert.equal(probes,8);
 });
 
