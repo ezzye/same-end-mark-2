@@ -24,8 +24,9 @@ and Post are on screen without scrolling, and a message sent from there reaches 
 
 - "N chat connections ready" and similar status lines are relied on by about fifty browser checks that need real
   Chrome capture; rewording them belongs with a run of those checks on the Mac.
-- A viewer who scrolls to the foot of the room still meets the sharer's options (clip captions, source note, model
-  download). Folding those away for viewers is a layout decision for the owner.
+
 ## Follow-up on 17 November
 
 On iOS 26.5 Safari a new post could move the card being read below the software keyboard while the draft and insertion point survived. Same End now compensates from the recorded absolute document position when a new row shifts the reading anchor. See the [matched keyboard and incoming-post trial](../verification/iphone-room-composer-20261117.md).
+
+The early layout exposed source settings to guests. The [viewer and sharer control check](../verification/viewer-sharing-controls-20261117.md) follows a member from viewing through approval and withdrawal, including the browser capability check and the settings shown before capture.
