@@ -74,8 +74,10 @@ export function restoreTimelineScroll(snapshot:Snapshot,added:boolean,readerInte
  }else if(anchor?.isConnected&&anchorTop!==undefined){delta=anchor.getBoundingClientRect().top-anchorTop}
  if(!Number.isFinite(delta)||Math.abs(delta)<1)return;
  if(surface==='element'){container.scrollTop+=delta;return}
- // Compensation is synchronous even when the page requests smooth navigation.
- viewport.scrollBy({left:0,top:delta,behavior:'instant'});return viewport.scrollY;
+ // Safari can apply scrollBy from the layout viewport after the keyboard has
+ // panned the visual viewport. Use the captured page position as the absolute
+ // baseline so that collapsing that offset does not move the reader backwards.
+ viewport.scrollTo({left:viewport.scrollX,top:position+delta,behavior:'instant'});return viewport.scrollY;
 }
 
 /** Explicit Latest uses the actual scroll surface; it is a user-requested move. */

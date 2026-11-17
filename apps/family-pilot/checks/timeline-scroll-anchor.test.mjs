@@ -1,7 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {build} from 'esbuild';
 const b=await build({entryPoints:['src/timeline-scroll-anchor.ts'],bundle:true,format:'esm',platform:'node',write:false});const {captureTimelineScroll,restoreTimelineScroll,scrollTimelineLatest,captureExplicitLayoutAnchor,captureSharedReplyAnchor}=await import('data:text/javascript;base64,'+Buffer.from(b.outputFiles[0].text).toString('base64'));
 function fixture({surface='document',following=false,focus=false,atBottom=false,smooth=false}={}){
- let y=100,growth=0,scrollCalls=0;const scrollRequests=[];const panel={classList:{contains:()=>following}},viewport={innerHeight:600,get scrollY(){return y},scrollBy(options,delta){scrollCalls++;scrollRequests.push(options);if(!smooth||options?.behavior==='instant')y+=typeof options==='object'?options.top:delta},getComputedStyle:()=>({overflowY:surface==='document'?'visible':'auto',scrollBehavior:smooth?'smooth':'auto'})};
+ let y=100,growth=0,scrollCalls=0;const scrollRequests=[];const panel={classList:{contains:()=>following}},viewport={innerHeight:600,scrollX:0,get scrollY(){return y},scrollTo(options){scrollCalls++;scrollRequests.push(options);if(!smooth||options?.behavior==='instant')y=options.top},scrollBy(options,delta){scrollCalls++;scrollRequests.push(options);if(!smooth||options?.behavior==='instant')y+=typeof options==='object'?options.top:delta},getComputedStyle:()=>({overflowY:surface==='document'?'visible':'auto',scrollBehavior:smooth?'smooth':'auto'})};
  const doc={defaultView:viewport,body:{},documentElement:{},activeElement:null};
  const container={ownerDocument:doc,scrollHeight:surface==='document'?800:1000,clientHeight:surface==='document'?800:400,scrollTop:surface==='document'?0:(atBottom?600:100),closest:()=>panel,getBoundingClientRect(){return {top:surface==='document'?-y:0,bottom:surface==='document'?(atBottom?590:1000)+growth-y+100:400,height:surface==='document'?800+growth:400}}};
  const pos=(top,height)=>({isConnected:true,getBoundingClientRect(){const offset=surface==='document'?y:container.scrollTop;return {top:top+growth-offset,bottom:top+growth-offset+height,height}}});
@@ -157,7 +157,7 @@ test('document compensation and explicit anchors finish synchronously under smoo
   f.growth=120;const position=restore();
   assert.equal(f.marker.getBoundingClientRect().top,before,'compensation must not be queued as a smooth animation');
   assert.equal(position,220,'the returned position must already describe the completed correction');
-  assert.deepEqual(f.scrollRequests,[{left:0,top:120,behavior:'instant'}]);
+  assert.deepEqual(f.scrollRequests,[{left:0,top:explicit?120:220,behavior:'instant'}]);
  }
 });
 
@@ -207,4 +207,16 @@ test('selected reply replacement keeps its exact position on either scroll surfa
   f.growth=120;const replacement={isConnected:true,getBoundingClientRect:()=>f.marker.getBoundingClientRect()};restore(replacement);assert.equal(replacement.getBoundingClientRect().top,before);
   const next=captureSharedReplyAnchor(f.container,replacement);f.growth+=50;if(surface==='document')f.y+=20;else f.container.scrollTop+=20;const prior=surface==='document'?f.y:f.container.scrollTop;next(replacement);assert.equal(surface==='document'?f.y:f.container.scrollTop,prior);
  }
+});
+
+
+test('keyboard-panned Safari restores from visual page position, not layout scroll offset',()=>{
+ const f=fixture();f.y=502;f.viewport.visualViewport={offsetTop:337,height:377,width:390,offsetLeft:0};
+ // Model the observed jump if a relative correction uses the layout offset.
+ f.viewport.scrollBy=options=>{f.y=f.y-337+options.top};
+ let growth=0;f.marker.getBoundingClientRect=()=>({top:759+growth-f.y,bottom:941+growth-f.y,height:182});
+ const before=f.marker.getBoundingClientRect().top,snapshot=captureTimelineScroll(f.container,[f.marker],false,'start');
+ growth=119;restoreTimelineScroll(snapshot,true,true);
+ assert.equal(f.y,621);assert.equal(f.marker.getBoundingClientRect().top,before);
+ assert.deepEqual(f.scrollRequests,[{left:0,top:621,behavior:'instant'}]);
 });
