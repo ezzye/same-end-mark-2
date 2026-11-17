@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash,generateKeyPairSync,randomBytes,sign} from 'node:crypto';
 import {publisherPayload} from '../publisher-contract.mjs';
-import {publisherPostPayload,publisherCaptionPayload,validatePublisherPostCommit} from '../publisher-post-contract.mjs';
+import {publisherPostPayload,publisherCaptionPayload,publisherRenditionPayload,validatePublisherPostCommit} from '../publisher-post-contract.mjs';
 import {applyPublisherRecord} from '../infra/publisher-registry.mjs';
-import {commitPublisherPost,commitPublisherCaption,readPublisherPostIndex,PUBLISHER_POST_LIMIT,PUBLISHER_POST_MEMBER_LIMIT,PUBLISHER_POST_MAX_RETAIN_MS,publisherPostSnapshotFor} from '../infra/publisher-post-index.mjs';
+import {commitPublisherPost,commitPublisherCaption,commitPublisherRendition,readPublisherPostIndex,PUBLISHER_POST_LIMIT,PUBLISHER_POST_MEMBER_LIMIT,PUBLISHER_POST_MAX_RETAIN_MS,publisherPostSnapshotFor} from '../infra/publisher-post-index.mjs';
 
 const pair=()=>{const {publicKey,privateKey}=generateKeyPairSync('ed25519');return {publicKey:publicKey.export({format:'der',type:'spki'}).subarray(-32).toString('base64url'),privateKey}};
 const key=()=>randomBytes(32).toString('base64url');
@@ -128,4 +128,22 @@ test('room-bound posts survive grant expiry, exact retries remain authorised, an
  assert.equal(readPublisherPostIndex(f.room,'holder',f.now+3600001).entries[0].expiresAtMs,f.room.expiresAtMs);
  assert.throws(()=>commitPublisherPost(f.room,'publisher',long,f.now+3600001),/authority/);
  assert.throws(()=>readPublisherPostIndex(f.room,'holder',f.room.expiresAtMs),/expired/);
+});
+
+
+test('rendition commitment is immutable, parent-bound, negotiated and survives departure but not revocation of new writes',()=>{
+ const f=setup(),parent=f.proof();commitPublisherPost(f.room,'publisher',parent,f.now);
+ const proof=(extra={})=>{const unsigned={version:'semk2-source-rendition/1',roomId:f.room.roomId,member:f.member,sourceKey:f.publisher.publicKey,generation:1,clipId:parent.clipId,cardSha256:parent.cardSha256,renditionSha256:hash('signed envelope'),expiresAtMs:parent.expiresAtMs,...extra};return {...unsigned,signature:sign(null,publisherRenditionPayload(unsigned),f.publisher.privateKey).toString('base64url')}};
+ assert.throws(()=>commitPublisherRendition(f.room,'publisher',proof({cardSha256:hash('other')}),f.now),/parent/);
+ assert.throws(()=>commitPublisherRendition(f.room,'holder',proof(),f.now),/authority/);
+ assert.throws(()=>commitPublisherRendition(f.room,'publisher',{...proof(),renditionSha256:hash('tamper')},f.now),/signature/);
+ assert.equal(commitPublisherRendition(f.room,'publisher',proof(),f.now).inserted,true);
+ assert.equal(commitPublisherRendition(f.room,'publisher',proof(),f.now+1).inserted,false);
+ assert.throws(()=>commitPublisherRendition(f.room,'publisher',proof({renditionSha256:hash('other')}),f.now+2),/conflict/);
+ const legacy=readPublisherPostIndex(f.room,'holder',f.now+3,true);assert.equal(legacy.renditions,undefined);
+ const snapshot=readPublisherPostIndex(f.room,'holder',f.now+4,true,true);assert.deepEqual(snapshot.renditions,[{clipId:parent.clipId,renditionSha256:hash('signed envelope')}]);
+ applyPublisherRecord(f.room,f.record(2,'revoke'),f.now+5);delete f.room.members.publisher;
+ assert.throws(()=>commitPublisherRendition(f.room,'publisher',proof(),f.now+6),/authority/);
+ assert.deepEqual(readPublisherPostIndex(f.room,'holder',f.now+6,true,true).renditions,snapshot.renditions);
+ assert.equal(readPublisherPostIndex(f.room,'holder',parent.expiresAtMs,true,true).renditions.length,0);
 });

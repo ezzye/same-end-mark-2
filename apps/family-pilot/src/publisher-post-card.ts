@@ -31,3 +31,8 @@ export async function validateCommittedPublisherCard(value:unknown,entry:Committ
 export async function publisherCaptionDigest(caption:unknown):Promise<string>{
  const canonical=canonicalize(caption);if(!canonical)throw Error('Invalid committed caption');const bytes=new TextEncoder().encode(canonical);if(bytes.byteLength>4096)throw Error('Committed caption too large');return hex(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)));
 }
+
+/** Canonical hash of the complete signed rendition envelope. */
+export async function publisherRenditionDigest(envelope:unknown):Promise<string>{
+ const canonical=canonicalize(envelope);if(!canonical)throw Error('Invalid committed rendition');const bytes=new TextEncoder().encode(canonical);if(bytes.byteLength>4096)throw Error('Committed rendition too large');return hex(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)));
+}

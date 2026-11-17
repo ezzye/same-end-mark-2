@@ -23,3 +23,10 @@ test('accepts a room-bound post beyond thirty minutes while rejecting beyond-roo
  assert.throws(()=>r.reconcile(f.snapshot(req.nonce,{roomExpiresAtMs,entries:[{...entry,expiresAtMs:roomExpiresAtMs+1}]})),/entry/);
  req=r.beginSync();assert(r.reconcile(f.snapshot(req.nonce,{roomExpiresAtMs,entries:[entry]})));assert.equal(r.find(entry.clipId).entry.expiresAtMs,roomExpiresAtMs);
 });
+
+test('rendition index is negotiated, parent-scoped, revision-fenced and expires with freshness',()=>{
+ let wall=1000000,mono=0;const expires=wall+600000,entry={member:'a'.repeat(64),sourceKey:key(),generation:1,clipId:key(),cardSha256:'b'.repeat(64),committedAtMs:wall,expiresAtMs:wall+120000},r=createPublisherPostRegistry({roomExpiresAtMs:expires,now:()=>wall,monotonic:()=>mono,maxPerSource:32,includeRenditions:true});
+ const snapshot=(nonce,extra={})=>({type:'publisher-post-snapshot',nonce,revision:1,asOfMs:wall,roomExpiresAtMs:expires,entries:[entry],renditions:[{clipId:entry.clipId,renditionSha256:'c'.repeat(64)}],...extra});
+ let req=r.beginSync();assert.throws(()=>r.reconcile(snapshot(req.nonce,{renditions:[{clipId:key(),renditionSha256:'c'.repeat(64)}]})),/rendition/);req=r.beginSync();assert.throws(()=>r.reconcile(snapshot(req.nonce,{renditions:[{clipId:entry.clipId,renditionSha256:'c'.repeat(64),extra:true}]})),/rendition/);
+ req=r.beginSync();r.reconcile(snapshot(req.nonce));assert.equal(r.rendition(entry.clipId).renditionSha256,'c'.repeat(64));req=r.beginSync();assert.throws(()=>r.reconcile(snapshot(req.nonce,{renditions:[{clipId:entry.clipId,renditionSha256:'d'.repeat(64)}]})),/Conflicting/);wall+=30000;mono+=30000;assert.equal(r.rendition(entry.clipId),undefined);
+});
