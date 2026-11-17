@@ -10,3 +10,25 @@ test('committed source video restores from disk after its publisher leaves and p
  const p=make('p');let h=make('h');const drain=async()=>{for(let i=0;i<20;i++){while(wire.length){const x=wire.shift();if(x.to==='h')h.receive(x.who,x.raw);if(x.to==='p')p.receive(x.who,x.raw)}await pause()}};
  try{p.register(source,id.privateKey);h.register(source);await h.enableStorage();p.ready('h');h.ready('p');await drain();const card=await p.publish(source,'A moment',[input('init',0,Uint8Array.of(1,2)),input('media',1,Uint8Array.of(3,4,5))],2000,new AbortController().signal);await drain();const now=Date.now();proof={entry:{...source,clipId:card.clipId,cardSha256:await publisherPostCardDigest(card),committedAtMs:now,expiresAtMs:card.expiresAtMs},now};h.discover([proof.entry]);await h.refreshCommitted();while(h.busy)await pause();const nativePut=IDBObjectStore.prototype.put;IDBObjectStore.prototype.put=function(...args){if(this.name==='clips-v2')throw new DOMException('quota','QuotaExceededError');return nativePut.apply(this,args)};try{await h.download(card.clipId,new AbortController().signal)}finally{IDBObjectStore.prototype.put=nativePut}assert(failures>0,'save failure must be reported');assert(h.storedClipStatus(card.clipId)?.card?.memory);assert.equal(h.storedClipStatus(card.clipId)?.card?.disk,null);await h.enableStorage();assert(h.storedClipStatus(card.clipId)?.card?.disk,'explicit Retry saves the verified memory copy');h.clear();p.clear();peers=['h'];h=make('h');h.register(source,undefined,true);const saved=proof;proof=undefined;await h.enableStorage();assert.equal(h.list().length,0);proof=saved;h.discover([proof.entry]);for(let i=0;i<100&&!h.has(card.clipId);i++)await pause();assert.equal(h.has(card.clipId),true);assert(h.storedClipStatus(card.clipId)?.card?.disk);assert.deepEqual([...((await h.readLocal(card.clipId,new AbortController().signal,()=>true))[1])],[3,4,5]);}finally{p.clear();h.clear()}
 });
+
+test('a known retained source card refused before disk restore is offered after restore',async()=>{
+ const owner=await createSourceIdentity(),id=await createSourceIdentity(),source={member:'b'.repeat(64),sourceKey:id.publicKey,generation:1},roomId='durable-return-race',expiresAtMs=Date.now()+120000,engines=new Map(),wire=[];let proof,peers=['p','h'],authorised=true;
+ const make=who=>{const e=engine(engines);engines.set(who,e);return createSourceClipHub({roomId,ownerKey:owner.publicKey,expiresAtMs,engine:e,current:()=>true,peers:()=>peers.filter(x=>x!==who),send:(to,raw)=>(wire.push({who,to,raw}),true),canForward:()=>true,mayPublish:(_s,peer,local)=>authorised&&(local?who==='p':peer==='p'),committed:()=>proof,changed(){},added(){}})};
+ const p=make('p');let h=make('h'),n;const frame=payload=>JSON.stringify({type:'source-clip/1',source,payload});
+ try{
+  p.register(source,id.privateKey);h.register(source);await h.enableStorage();
+  const card=await p.publish(source,'Saved source',[input('init',0,Uint8Array.of(1,2)),input('media',1,Uint8Array.of(3,4,5))],2000,new AbortController().signal);
+  h.receive('p',frame(card));h.receive('p',frame({type:'clip-have',clipIds:[card.clipId]}));
+  const now=Date.now();proof={entry:{...source,clipId:card.clipId,cardSha256:await publisherPostCardDigest(card),committedAtMs:now,expiresAtMs:card.expiresAtMs},now};
+  h.discover([proof.entry]);await h.refreshCommitted();await h.download(card.clipId,new AbortController().signal);assert(h.storedClipStatus(card.clipId)?.card?.disk);
+  h.clear();h=make('h');h.register(source);h.receive('p',frame(card));assert(h.list().some(x=>x.clipId===card.clipId));assert.equal(h.has(card.clipId),false);
+  await h.refreshCommitted();authorised=false;peers=['h','n'];n=make('n');n.discover([proof.entry]);wire.length=0;
+  h.receive('n',frame({type:'clip-hello'})); // Parent send is refused: no local copy yet.
+  assert.equal(wire.some(x=>x.who==='h'&&JSON.parse(x.raw).type==='source-retained/1'),false);
+  await h.enableStorage();assert(h.has(card.clipId));
+  for(let i=0;i<70;i++){while(wire.length){const x=wire.shift();if(x.to==='n')n.receive(x.who,x.raw)}if(n.available(card.clipId))break;await pause()}
+  assert(n.list().some(x=>x.clipId===card.clipId),'newcomer receives committed parent after the copy is restored');
+  assert.equal(n.available(card.clipId),1,'newcomer receives holder availability');
+  assert.deepEqual([...((await h.readLocal(card.clipId,new AbortController().signal,()=>true))[1])],[3,4,5]);
+ }finally{p.clear();h.clear();n?.clear()}
+});

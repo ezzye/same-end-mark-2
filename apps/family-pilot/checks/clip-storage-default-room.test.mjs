@@ -35,6 +35,70 @@ test('upload hint resolves only known retained clip descriptors after cold stora
  }finally{restored?.clear();f.room.clear()}
 });
 
+test('cold restore during an existing announcement offers every restored card to the newcomer',async()=>{
+ const f=await setup();let holder,viewer;
+ try{
+  await f.room.enableStorage();
+  const first=await f.room.publish('Already known',[input('init',0,[1,2]),input('media',1,[3,4])],2000,new AbortController().signal);
+  const restored=await f.room.publish('Restored during hello',[input('init',0,[5,6]),input('media',1,[7,8])],2000,new AbortController().signal);
+  f.room.clear();
+  holder=createClipRoom();viewer=createClipRoom();const sent=[];
+  viewer.attach({...f.context,engine:makeEngine(),peers:()=>['holder'],send:()=>true});
+  holder.attach({...f.context,engine:makeEngine(),privateKey:undefined,peers:()=>['viewer'],send:(_id,raw)=>{sent.push(JSON.parse(raw));viewer.receive('holder',raw);return true}});
+  holder.receive('viewer',JSON.stringify(first));
+  holder.receive('viewer',JSON.stringify({type:'clip-hello'}));
+  holder.tick(); // Starts the 45-second periodic metadata clock while hello is in flight.
+  await holder.enableStorage();
+  await new Promise(r=>setTimeout(r,900));
+  assert(holder.has(restored.clipId),'returning holder restored its complete disk copy');
+  assert(viewer.list().some(card=>card.clipId===restored.clipId),'newcomer receives the restored post without waiting for periodic refresh');
+  assert.equal(viewer.available(restored.clipId),1,'newcomer sees the returning holder');
+  assert.equal(sent.filter(m=>m.type==='clip-card'&&m.clipId===first.clipId).length,1,'follow-up does not replay the existing catalogue');
+  assert.equal(sent.filter(m=>m.type==='clip-card'&&m.clipId===restored.clipId).length,1,'restored post is sent once');
+  const count=sent.length;await holder.enableStorage();await new Promise(r=>setTimeout(r,350));
+  assert.equal(sent.length,count,'an unchanged storage rescan emits no duplicate announcement');
+ }finally{viewer?.clear();holder?.clear();f.room.clear()}
+});
+
+test('restore follow-up respects forwarding choice and does not outlive its peer',async()=>{
+ const f=await setup();let holder;
+ try{
+  await f.room.enableStorage();
+  const first=await f.room.publish('Known',[input('init',0,[1,2]),input('media',1,[3,4])],2000,new AbortController().signal);
+  const restored=await f.room.publish('Saved',[input('init',0,[5,6]),input('media',1,[7,8])],2000,new AbortController().signal);
+  f.room.clear();let peers=['viewer'];const sent=[];
+  holder=createClipRoom();holder.attach({...f.context,engine:makeEngine(),privateKey:undefined,peers:()=>peers,canForward:()=>false,send:(_id,raw)=>{sent.push(JSON.parse(raw));return true}});
+  holder.receive('viewer',JSON.stringify(first));holder.receive('viewer',JSON.stringify({type:'clip-hello'}));
+  await holder.enableStorage();peers=[];holder.forgetPeer('viewer');
+  await new Promise(r=>setTimeout(r,600));
+  assert.equal(sent.some(m=>m.type==='clip-have'||m.type==='clip-rendition-have'),false,'disabled forwarding never claims media availability');
+  assert.equal(sent.some(m=>m.type==='clip-card'&&m.clipId===restored.clipId),false,'queued restore is dropped when peer leaves');
+ }finally{holder?.clear();f.room.clear()}
+});
+
+test('rejoining the same peer id does not inherit the prior restore follow-up',async()=>{
+ const f=await setup();let holder;
+ try{
+  await f.room.enableStorage();const first=await f.room.publish('Known',[input('init',0,[1]),input('media',1,[2])],2000,new AbortController().signal);const saved=await f.room.publish('Saved',[input('init',0,[3]),input('media',1,[4])],2000,new AbortController().signal);f.room.clear();
+  let peers=['viewer'];const sent=[];holder=createClipRoom();holder.attach({...f.context,engine:makeEngine(),privateKey:undefined,peers:()=>peers,send:(_id,raw)=>(sent.push(JSON.parse(raw)),true)});
+  holder.receive('viewer',JSON.stringify(first));holder.receive('viewer',JSON.stringify({type:'clip-hello'}));await holder.enableStorage();peers=[];holder.forgetPeer('viewer');sent.length=0;peers=['viewer'];holder.receive('viewer',JSON.stringify({type:'clip-hello'}));
+  await new Promise(r=>setTimeout(r,850));
+  assert.equal(sent.filter(m=>m.type==='clip-card'&&m.clipId===first.clipId).length,1);
+  assert.equal(sent.filter(m=>m.type==='clip-card'&&m.clipId===saved.clipId).length,1);
+ }finally{holder?.clear();f.room.clear()}
+});
+
+test('forwarding disabled during disk authorization prevents availability advertisement',async()=>{
+ const f=await setup();let holder;
+ try{
+  await f.room.enableStorage();const card=await f.room.publish('Saved',[input('init',0,[1]),input('media',1,[2])],2000,new AbortController().signal);f.room.clear();
+  let forward=true;const sent=[];holder=createClipRoom();holder.attach({...f.context,engine:makeEngine(),privateKey:undefined,peers:()=>[],canForward:()=>forward,send:(_id,raw)=>(sent.push(JSON.parse(raw)),true)});await holder.enableStorage();
+  const gate=defer();f.store.setValidGate(gate);holder.attach({...f.context,engine:makeEngine(),privateKey:undefined,peers:()=>['viewer'],canForward:()=>forward,send:(_id,raw)=>(sent.push(JSON.parse(raw)),true)});
+  holder.receive('viewer',JSON.stringify({type:'clip-hello'}));await new Promise(r=>setTimeout(r,300));forward=false;gate.resolve();await new Promise(r=>setTimeout(r,50));
+  assert(sent.some(m=>m.type==='clip-card'&&m.clipId===card.clipId));assert.equal(sent.some(m=>m.type==='clip-have'||m.type==='clip-rendition-have'),false);
+ }finally{holder?.clear();f.room.clear()}
+});
+
 test('shared init and media across primary and additional sources remain routine; sole cold key clip is preferred',async()=>{
  const f=await setup(),identity=await createSourceIdentity(),source={member:'a'.repeat(64),sourceKey:identity.publicKey,generation:1};let hub,restored;
  try{
