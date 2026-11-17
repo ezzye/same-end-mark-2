@@ -52,3 +52,5 @@ right, and most people who joined in the first half stay to the end.
 The [boxing replay trial](../../verification/boxing-replay-20261117.md) compares actual gateway output and signed room cards for a replay and a fresh knockdown. A boxing evening with friends remains an open acceptance check.
 
 The [second-sharer approval trial](../../verification/second-sharer-approval-20261117.md) follows the viewer’s permission message through approval, withdrawal and room changes. Joining a room and choosing to contribute another screen remain separate actions. A [viewer and sharer control trial](../../verification/viewer-sharing-controls-20261117.md) covers the settings exposed to guests, approved contributors and the host.
+
+[Following a correction in Catch up](../../verification/recap-corrections-20261117.md) records a received penalty cancellation that survives six later notes. The public Editor post omitted the reason and restart; these arrived in a separate transcript beginning mid-sentence. Keeping an explanation together when its source evidence supports it remains an editorial qualification gap.
