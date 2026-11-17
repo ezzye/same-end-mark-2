@@ -1,6 +1,6 @@
 # ADR-075: Saved pictures can return with a peer
 
-Date: 17 November 2026. Status: implementation under release verification.
+Date: 17 November 2026. Status: released and verified within the evidence scope below.
 
 Still pictures from the room owner and authorised additional publishers are saved by the existing temporary-storage default. Primary and extra pictures retain their exact signed parent and source binding. They use the existing room-owned viewing store with a separately bounded 128-image / 6 MiB global allowance, plus existing per-page admission limits. Storage remains optional and deletion invalidates pending writes and fetches. No programme media is uploaded to the coordinator.
 
