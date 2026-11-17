@@ -1692,15 +1692,30 @@ const extraCaptionStartup = createCaptionStartupHandoff({
   card: id => sourceHub?.list().find(card => card.clipId === id),
   enqueue: card => extraCaptionController.enqueue(card),
 });
+const extraAdBreak=createAdBreak(),extraTranscriptLifetime=createTranscriptLifetime();
+let extraTranscriptGeneration=0;
+const extraExcitement=createAudioExcitement({onEvent:event=>{if(!extraAdBreak.active(performance.now()))extraMoments.observeExcitement(event.startMs,event.endMs)}});
+function stopExtraLocalHighlights(){extraTranscriptGeneration++;extraTranscriptLifetime.stop();extraAdBreak.reset();extraExcitement.reset();extraMoments?.resetTranscriptContext()}
+async function startExtraLocalHighlights(source:TranscriptSource){
+ stopExtraLocalHighlights();const generation=extraTranscriptGeneration,roomSession=session,track=source.track;
+ const current=()=>generation===extraTranscriptGeneration&&roomSession===session&&source===extraSpeechSource&&!source.signal.aborted&&track?.readyState==='live'&&additionalCurrent()&&$<HTMLInputElement>('publisher-caption-opt-in').checked;
+ if(!track||!current())return;const cues=createTranscriptCueContext();
+ try{await extraTranscriptLifetime.start(source.signal,signal=>createLocalTranscriber({track,sourceStartedAt:source.startedAt,signal,
+  onPcm:(block,startMs)=>{if(current())extraExcitement.push(block,startMs)},
+  onSegment:(segment,evidence)=>{if(!current())return;const cue=cues.observe(evidence);if(cue.reset)extraMoments.resetTranscriptContext();extraAdBreak.observe(segment.text,performance.now());if(cue.usable)extraMoments.observeTranscript({id:`extra:${generation}:${segment.startMs}:${segment.endMs}`,...segment})},
+  onState:state=>{if(current()&&(state==='behind'||state==='incomplete')){cues.reset();extraMoments.resetTranscriptContext()}},
+  onError:()=>{if(current())stopExtraLocalHighlights()}
+ }));}catch{if(current())stopExtraLocalHighlights()}
+}
 const extraSpeechReadiness=createSourceSpeechReadiness<TranscriptSource>({
  wanted:()=>!!$<HTMLInputElement>('publisher-caption-opt-in')?.checked,
  current:source=>additionalCurrent()&&source===extraSpeechSource,
  supported:localTranscriberSupported,prepared:localTranscriberPrepared,
  prepare:(signal,onProgress)=>prepareLocalTranscriber({signal,onProgress}),
  status:text=>{const el=$('publisher-caption-status');if(el)el.textContent=text},
- ready:()=>extraCaptionStartup.flush()
+ ready:source=>{extraCaptionStartup.flush();void startExtraLocalHighlights(source)}
 });
-function stopExtraEnrichment(){if(extraCaptureSource)renditionController.detach();extraPostCommits.clear();extraCaptionStartup.clear();extraSpeechSource=undefined;extraSpeechReadiness.clear();extraCaptionController.detach();extraAiRequests.detach()}
+function stopExtraEnrichment(){stopExtraLocalHighlights();if(extraCaptureSource)renditionController.detach();extraPostCommits.clear();extraCaptionStartup.clear();extraSpeechSource=undefined;extraSpeechReadiness.clear();extraCaptionController.detach();extraAiRequests.detach()}
 function startExtraEnrichment(source:AdditionalSource){
  const generation=session,current=()=>generation===session&&extraCaptureSource===source&&additionalCurrent();
  attachRenditionPreparation(current,source);
@@ -1733,12 +1748,12 @@ async function publishAdditionalMoment(caption:string,objects:MediaInput[],durat
  }
  return card;
 }
-const extraMoments=createClipContextMoments({pacing:HIGHLIGHT_PACING,
+const extraMoments=createClipContextMoments({pacing:{...HIGHLIGHT_PACING,suppressed:()=>extraAdBreak.active(performance.now())},
  captureEarliest,choose:chooseTimedMomentsCapture,publisher:startPublisher,
  publish:publishAdditionalMoment,
  capacity:()=>({used:sourceHub?.used??0,count:sourceHub?.list().length??0,busy:!!sourceHub?.busy||viewer.busy}),
  current:extraCaptureCurrent,ready:additionalCurrent,
- sourceChanged:source=>{publisherSourceNote.sourceChanged(!!source);if(extraCaptureSource)renditionController.resetSource();if(!source){if(extraCaptureTimer!==undefined)clearTimeout(extraCaptureTimer);extraCaptureTimer=undefined;extraCaptureSource=undefined;extraCaptureRoom=undefined;extraCaptureSuspended=false;$<HTMLInputElement>('publisher-source-note').disabled=false}extraCaptionStartup.clear();extraSpeechSource=source;extraCaptionController.resetSource();extraSpeechReadiness.update(source)},
+ sourceChanged:source=>{stopExtraLocalHighlights();publisherSourceNote.sourceChanged(!!source);if(extraCaptureSource)renditionController.resetSource();if(!source){if(extraCaptureTimer!==undefined)clearTimeout(extraCaptureTimer);extraCaptureTimer=undefined;extraCaptureSource=undefined;extraCaptureRoom=undefined;extraCaptureSuspended=false;$<HTMLInputElement>('publisher-source-note').disabled=false}extraCaptionStartup.clear();extraSpeechSource=source;extraCaptionController.resetSource();extraSpeechReadiness.update(source)},
  changed:text=>{const el=$('publisher-status');if(el)el.textContent=text;renderPublisher();renderClips()}
 });
 // Retain only the user's existing track while reconnecting. No encoder or
@@ -1839,7 +1854,7 @@ const momentsSourceNote=bindSourceNote($<HTMLInputElement>('moments-source-note'
 const publisherSourceNote=bindSourceNote($<HTMLInputElement>('publisher-source-note'),$('publisher-source-note-help'));
 $('publisher-start').onclick=()=>{if(!publisherSourceNote.check())return;const self=publisherControl?.self();if(!self||!publisherControl?.mayPublish(self,'',true)||typeof navigator.mediaDevices?.getDisplayMedia!=='function')return;const remaining=publisherControl?.retentionMs(self)??0;if(!joinedRoom||remaining<=0)return;extraCaptureSource=self;extraCaptureRoom={...joinedRoom,wallDeadline:Date.now()+remaining,monoDeadline:performance.now()+remaining};extraCaptureSuspended=false;startExtraEnrichment(self);extraStillController.enable(true);extraAudioController.enable(true);extraMoments.start($<HTMLInputElement>('publisher-source-note').value);$<HTMLInputElement>('publisher-source-note').disabled=extraMoments.active;renderPublisher()};
 $('publisher-caption-retry').onclick=()=>extraSpeechReadiness.update(extraSpeechSource);
-$('publisher-caption-opt-in').onchange=()=>{extraCaptionStartup.clear();extraCaptionController.enable($<HTMLInputElement>('publisher-caption-opt-in').checked);extraSpeechReadiness.update(extraSpeechSource)};
+$('publisher-caption-opt-in').onchange=()=>{stopExtraLocalHighlights();extraCaptionStartup.clear();extraCaptionController.enable($<HTMLInputElement>('publisher-caption-opt-in').checked);extraSpeechReadiness.update(extraSpeechSource)};
 $('publisher-stop').onclick=()=>{stopExtraEnrichment();extraStillController.enable(false);extraAudioController.enable(false);extraMoments.stop('Sharing stopped.');extraCaptureSource=undefined;extraCaptureRoom=undefined;renderPublisher()};
 let transcriptSource:TranscriptSource|undefined,transcriptGeneration=0;
 let transcriptAbortCleanup:(()=>void)|undefined,transcriptActivityStatus='',transcriptPublicationStatus='';

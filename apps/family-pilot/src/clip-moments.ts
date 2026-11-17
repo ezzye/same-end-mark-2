@@ -31,7 +31,7 @@ type Dependencies = {
   setTimer?: (fn: () => void, delay: number) => ReturnType<typeof setTimeout>;
   clearTimer?: (id: ReturnType<typeof setTimeout>) => void;
 };
-type Hint = "score" | "goal" | "penalty" | "red card" | "final whistle";
+type Hint = "score" | "goal" | "penalty" | "red card" | "final whistle" | "excitement";
 type Draft = {
   start: RoundClock;
   end: RoundClock;
@@ -477,6 +477,9 @@ export function createClipMoments(deps: Dependencies) {
     const hint = individual || (combined ? "score" : undefined);
     if (!hint || adBreak()) return;
     if (combined) entry = combined;
+    selectInterval(r,entry,hint,offset);
+  }
+  function selectInterval(r:Run,entry:{startMs:number;endMs:number},hint:Hint,offset:number) {
     prune(r);
     let best: { overlap: number; draft?: Draft; round?: Round } | undefined;
     const consider = (start: number, end: number, candidate: { draft?: Draft; round?: Round }) => {
@@ -490,7 +493,7 @@ export function createClipMoments(deps: Dependencies) {
       const endOffset = round.finishing && round.finishStarted
         ? Math.min(
           round.startOffset + OVERRUN,
-          Math.max(round.startOffset, round.finishStarted.mono - r.source.mono),
+          Math.max(round.startOffset, round.finishStarted.mono - r.source!.mono),
         )
         : offset;
       consider(round.startOffset, endOffset, { round });
@@ -503,6 +506,11 @@ export function createClipMoments(deps: Dependencies) {
     stop,
     wake,
     observeTranscript,
+    observeExcitement(startMs:number,endMs:number){
+      const r=run;if(!r||!valid(r)||!r.source||adBreak()||!Number.isFinite(startMs)||!Number.isFinite(endMs)||startMs<0||endMs<=startMs||endMs-startMs>30000)return false;
+      const offset=Math.max(0,now().mono-r.source.mono);if(endMs>offset+1000||offset-endMs>30000)return false;
+      selectInterval(r,{startMs,endMs},'excitement',offset);return true;
+    },
     resetTranscriptContext(){run?.adjacentScore.reset()},
     stats() {
       const r = run;
