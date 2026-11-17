@@ -226,20 +226,19 @@ test('one fresh clear chance and keeper save is a key moment even when the model
  }
 });
 
-test('fresh narrated break shot and near miss survives a quote or empty model response',async()=>{
+test('near miss ranking follows cited fresh evidence and preserves meaningful skips',async()=>{
  const {createDeepseekCommentary}=await import('../deepseek-commentary.mjs');
- const line='Marr races clear and strikes the ball. It flashes just wide of the post.';
- const source={id:'near',revision:0,text:line,startMs:5000,endMs:12000};
  const reply=x=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(x)}}]}),{status:200});
- const quote=t=>({kind:'quote',headline:'From the commentary',text:t,significance:1,evidence:[{ref:'1',quote:t}]});
- const run=(output,transcripts=[source],freshRefs=[1],story=[],profile='football')=>createDeepseekCommentary({apiKey:'fixture',standard:'gist',fetchImpl:async()=>reply(output),entailmentCheck:async()=>({supported:true})})({transcripts,purpose:'editor',freshRefs,context:{brief:'',story,profile}});
- for(const response of [quote(line),{kind:'update',headline:'',text:'',significance:1,evidence:[]}]){const result=await run(response);assert.equal(result.kind,'key-moment');assert.equal(result.text,line);assert.deepEqual(result.evidence,[{id:'near',revision:0,quote:line}]);assert.equal(result.significance,3)}
- const prior={kind:'key-moment',headline:'Clear chance',text:line};assert.equal((await run(quote(line),[source],[1],[prior])).text,'');
- const old={...source,id:'old',startMs:0,endMs:4000};const q={...quote(line),evidence:[{ref:'2',quote:line}]};assert.notEqual((await run(q,[old,source],[2])).kind,'key-moment');
- for(const text of ['If Marr races clear and strikes the ball. It flashes just wide of the post.','A replay shows Marr races clear and strikes the ball. It flashes just wide of the post.','Marr does not race clear and strike the ball. It flashes just wide of the post.','Marr races clear and strikes the ball. It might flash just wide of the post.','Marr races clear. Jo strikes the ball. It flashes just wide of the post.','Marr races clear and strikes the ball. It flashes just wide of the post. The referee disallows the goal.','Marr races clear and strikes the ball. It flashes just wide of the post']){
-  const result=await run(quote(text),[{...source,text}]);assert.notEqual(result.kind,'key-moment',text);
- }
- assert.notEqual((await run(quote(line),[source],[1],[],'general')).kind,'key-moment');
- const qualifier={id:'qualifier',revision:0,text:'A replay follows.',startMs:0,endMs:4000};assert.notEqual((await run(q,[qualifier,source],[2])).kind,'key-moment');
- const correction={id:'correction',revision:0,text:'Correction: it was a pass, not a shot.',startMs:12000,endMs:15000};assert.notEqual((await run(quote(line),[source,correction],[1,2])).kind,'key-moment');
+ const line='Marr races clear and strikes the ball. It flashes just wide of the post.';
+ const a={id:'chance',revision:0,text:line,startMs:1000,endMs:7000},b={id:'other',revision:0,text:'The goalkeeper holds the ball.',startMs:8000,endMs:10000};
+ const invoke=(model,transcripts=[a],refs=[1],check=async()=>({supported:true}),story=[])=>createDeepseekCommentary({apiKey:'fixture',standard:'gist',fetchImpl:async()=>reply(model),entailmentCheck:check})({transcripts,purpose:'editor',freshRefs:refs,context:{brief:'',story,profile:'football'}});
+ const output=(text,ref='1')=>({kind:'update',headline:'A chance',text,significance:2,evidence:[{ref,quote:ref==='1'?line:b.text}]});
+ assert.equal((await invoke(output(line))).kind,'key-moment');
+ const other=await invoke(output(b.text,'2'),[a,b],[1,2]);assert.notEqual(other.kind,'key-moment');assert(other.evidence.some(e=>e.id==='other'));
+ let checked=0;const rejected=await invoke(output('Marr scores a stunning goal.'),[a],[1],async()=>{checked++;return {supported:false}});assert(checked>0);assert.equal(rejected.kind,'key-moment');assert.equal(rejected.text,line);
+ const skip={kind:'update',headline:'',text:'',significance:1,evidence:[]};assert.equal((await invoke(skip)).text,'');
+ for(const text of ['Jo breaks clear and shoots. The shot flies narrowly wide of the far post.','Mara runs through on goal and hits a shot just wide of the post.']){const source={...a,text};const model={kind:'quote',headline:'From the commentary',text,significance:1,evidence:[{ref:'1',quote:text}]};const r=await invoke(model,[source]);assert.equal(r.kind,'key-moment',text)}
+ for(const text of ['No races clear and strikes the ball. It flashes just wide of the post.','If runs clear and hits the ball. It goes wide of the post.','If Marr races clear and strikes the ball. It flashes just wide of the post.','A replay shows Marr races clear and strikes the ball. It flashes just wide of the post.','Marr does not race clear and strike the ball. It flashes just wide of the post.','Marr races clear and strikes the ball. It might flash just wide of the post.','Marr races clear. Jo strikes the ball. It flashes just wide of the post.','Marr races clear and strikes the ball. It flashes just wide of the post. The referee disallows the goal.','Marr races clear and strikes the ball. It flashes just wide of the post']){const source={...a,text};const model={kind:'quote',headline:'From the commentary',text,significance:1,evidence:[{ref:'1',quote:text}]};assert.notEqual((await invoke(model,[source])).kind,'key-moment')}
+ const story=[{kind:'key-moment',headline:'Previous event',text:line}];assert.equal((await invoke(output(line),[a],[1],async()=>({supported:true}),story)).kind,'key-moment','old story text alone cannot identify this timed incident');
+ const old={...a,id:'earlier',startMs:0,endMs:500};const model={kind:'quote',headline:'From the commentary',text:line,significance:1,evidence:[{ref:'2',quote:line}]};assert.equal((await invoke(model,[old,a],[2])).kind,'key-moment','independently timed evidence can repeat words');
 });
