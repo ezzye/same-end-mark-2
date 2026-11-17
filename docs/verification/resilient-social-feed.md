@@ -275,3 +275,5 @@ The [abrupt owner-closure trials](mobile-surviving-publisher-20261115.md#abrupt-
 [Homepage and invitation recovery](startup-recovery-20261117.md) records SF-03 and SF-07 evidence. The released app retried an interrupted settings read, opened a member's shared post, restored a cached homepage and let two viewers play a new highlight from a deliberately shared tab. The earlier timeout at the Share button had no configuration trace and its cause remains unknown.
 
 [Reading a received correction in Catch up](recap-corrections-20261117.md) records the SF-06 comparison after a reversal and six later notes, independent narrow-screen review and public release checks.
+
+[A complete referee ruling](decision-passage-20261117.md) adds SF-06 evidence for a correction, its reason and the restart in one received post.

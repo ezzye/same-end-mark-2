@@ -42,6 +42,7 @@ First use: sharing football with family. It must be flexible enough for any vide
 | 0 | House style; glossary explainers; provider runs and tuning | Done for author-created text. [Provider record](../../verification/editor-desk-provider-run-20261115.md) |
 | 1 | Session transcript, notebook, ninety-second window, selection | Built and checked. [ADR-058](../../decisions/058-editor-desk.md) |
 | 2 | Sub-editing with one retry, developing posts, pacing | Built and checked. The second model read of key moments was decided against |
+| Corrections | Ruling, reason and restart from one signed source | [Matched capture, real provider and release evidence](../../verification/decision-passage-20261117.md) |
 | 3 | Scene, quote and recap kinds; "Key moments so far" | Built and checked in Chrome. Each summary entry opens its associated received post |
 | 4 | Clip captions, sharing an Editor post and identifying its sources | Released on sameend.com in PRs #308–310 and #312. Cited words stay fully readable in place. |
 | 5 | Profiles | Football and general built, chosen by the sharer. Optional local scoreboard trial in ADR-062 |
@@ -215,3 +216,5 @@ The optional local score reader is the final slice. The first Mac trial read fiv
 - **16 Nov 2026, the goal "open, easy, useful, entertaining" (ADR-066 to ADR-071, patches on `2fdbfb4`).** See `docs/goals/2026-11-16-open-easy-useful-entertaining/`. Passages of up to 1,500 characters in a new signed format (`semk2-commentary/3`); the gateway holds the Editor to the gist of what was said and refuses only an invented decisive event (`EDITOR_STANDARD=strict` restores the old rule). Valuable moments per programme, a boxing profile and glossary, key-moment clips prepared first. Words read from the sharer's screen reach the Editor as `screen`; in football the Editor may write a score only when it is the scoreboard's. AI badges, caveats, provider lines and the line on shared text are removed. Share opens with the text, link and sites ready. The message box stays on screen on a phone. Changes the gateway Lambda and the site. Not run against the provider since the screen context was added; not tried on real capture, a phone, Safari or the social sites.
 
 The [boxing replay trial](../../verification/boxing-replay-20261117.md) compares actual gateway output and signed room cards for a replay and a fresh knockdown. A boxing evening with friends remains an open acceptance check.
+
+17 November 2026 — [A complete referee ruling](../../verification/decision-passage-20261117.md) records the speech-window and evidence-quote fixes, their effect on the received post and outstanding qualification.
