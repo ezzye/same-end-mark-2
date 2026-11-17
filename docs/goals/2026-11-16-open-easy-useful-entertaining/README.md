@@ -50,3 +50,5 @@ right, and most people who joined in the first half stay to the end.
 [Reading scores and rounds at either edge](../../verification/lower-score-and-round-20261117.md) covers local football and boxing graphic recognition, an adversarial ticker correction and a native captured tab passing a sharer-approved observation to a viewing peer. Accuracy on a real boxing card and an evening with returning friends remain open.
 
 The [boxing replay trial](../../verification/boxing-replay-20261117.md) compares actual gateway output and signed room cards for a replay and a fresh knockdown. A boxing evening with friends remains an open acceptance check.
+
+The [second-sharer approval trial](../../verification/second-sharer-approval-20261117.md) follows the viewer’s permission message through approval, withdrawal and room changes. Joining a room and choosing to contribute another screen remain separate actions.

@@ -3,6 +3,7 @@ import {createRoomIceConfig} from './ice-config';
 import {createManifestDiscovery} from './manifest-discovery';
 import {clipStartupMode,type ClipStartupMode} from './clip-startup-mode';
 import {createPublisherRequestView} from './publisher-request-view';
+import {createPublisherStatus} from './publisher-status';
 import {createUnifiedEntry} from './unified-entry';
 import {updateMountedWatchStatus} from './social-player-status';
 import {createClipOwnerBinding} from './clip-owner-binding';
@@ -1787,6 +1788,7 @@ const publisherAction=async(request:{member:string;sourceKey:string;peerId:strin
  return action==='grant'?grant?.peerId===request.peerId:!grant;
 };
 const publisherStatus=(text:string)=>{$('publisher-status').textContent=text};
+const publisherStatusState=createPublisherStatus(()=>$('publisher-status').textContent??'',publisherStatus);
 const publisherRequestView=createPublisherRequestView(publisherRequestsBox,{
  label:r=>`Member ${r.member.slice(0,8)} requests screen sharing. `,button:'Approve sharing',approve:true,
  action:r=>publisherAction(r,'grant'),success:'Sharing approved.',status:publisherStatus
@@ -1802,8 +1804,9 @@ function renderPublisher(){
  const requests=visible&&role==='host'?publisherControl!.requests():[];
  panel.classList.toggle('hidden',!visible);
  if(shortcut)shortcut.hidden=!visible || role!=='viewer'&&!requests.length;
- if(!visible){publisherRequestView.clear();publisherGrantView.clear();return}
+ if(!visible){publisherStatusState.update({viewer:false,authorized:false,active:extraMoments.active});publisherRequestView.clear();publisherGrantView.clear();return}
  const self=publisherControl?.self(),authorized=!!self&&!!publisherControl?.mayPublish(self,'',true);
+ publisherStatusState.update({control:publisherControl,viewer:role==='viewer',authorized,active:extraMoments.active});
  $('publisher-caption-controls').classList.toggle('hidden',role!=='viewer');
  $('publisher-request').classList.toggle('hidden',role!=='viewer'||authorized||extraMoments.active);
  $('publisher-start').classList.toggle('hidden',role!=='viewer'||!authorized||extraMoments.active);
@@ -1817,7 +1820,7 @@ function renderPublisher(){
  publisherRequestView.update(requests);
  publisherGrantView.update(role==='host'?publisherControl?.grants()??[]:[]);
 }
-$('publisher-request').onclick=()=>{void publisherControl?.request().then(()=>{$('publisher-status').textContent='Request sent. The owner must approve before you can share.';renderPublisher()},error=>{$('publisher-status').textContent=error instanceof Error?error.message:'Request failed.'})};
+$('publisher-request').onclick=()=>{void publisherStatusState.request()};
 const homepageSourceNote=bindSourceNote($<HTMLInputElement>('homepage-source-note'),$('homepage-source-note-help'));
 const momentsSourceNote=bindSourceNote($<HTMLInputElement>('moments-source-note'),$('moments-source-note-help'));
 const publisherSourceNote=bindSourceNote($<HTMLInputElement>('publisher-source-note'),$('publisher-source-note-help'));

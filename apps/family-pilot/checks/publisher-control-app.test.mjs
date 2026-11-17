@@ -29,3 +29,24 @@ test('publisher control commits an exact signed card and confirms it through fre
  host=createPublisherControl({...base,selfId:'owner',viewerKey:'',ownerPrivate:owner.privateKey,send:m=>send('owner',m)});viewer=createPublisherControl({...base,identityState:state,selfId:'viewer',viewerKey,send:m=>send('viewer',m),onPostIndex:entries=>lastEntries=entries});
  try{await tick();await viewer.request();await tick();await host.decide(host.requests()[0]);const source=viewer.self(),card=await signClipCard({type:'clip-card',version:'semk2-clip/1',roomId:'room',sourceKey:source.sourceKey,clipId:randomKey(),caption:'test',issuedAtMs:Date.now(),expiresAtMs:Date.now()+60000,durationMs:2000,totalBytes:5,objectCount:2,manifest:{kind:'init',track:'muxed',sequence:0,mediaStartMs:0,durationMs:0,mime:'application/vnd.same-end.clip+json',codecConfigId:'clip-manifest/1',lengthBytes:100,infoHash:'a'.repeat(40),sha256:'b'.repeat(64)}},state.identity.privateKey);const confirmed=await viewer.commitPost(source,card);assert.equal(confirmed.entry.clipId,card.clipId);assert.equal(lastEntries.length,1);assert.equal(viewer.post(card.clipId).entry.generation,1);const proof=await signClipAudioProof({type:'clip-audio-transcript',version:'semk2-clip-audio/1',roomId:'room',sourceKey:source.sourceKey,clipId:card.clipId,manifestSha256:card.manifest.sha256,durationMs:card.durationMs,sampleStartMs:0,sampleEndMs:2000,id:randomKey(),revision:0,text:'A shot and a goal.'},state.identity.privateKey,card);const captions=createClipCaptionRoom();captions.attach({roomId:'room',sourceKey:source.sourceKey,privateKey:state.identity.privateKey,current:()=>true,peers:()=>[],send:()=>true,changed(){},card:()=>card});const entry=await captions.publish(card,{text:'A shot is described.',model:'deepseek-flash',evidence:[{id:proof.id,revision:0,quote:'shot'}]},[proof]);const committedCaption=await viewer.commitCaption(source,card,entry);assert.equal(committedCaption.entry.clipId,card.clipId);assert.equal(viewer.caption(card.clipId).captionSha256,committedCaption.captionSha256);captions.clear();await host.decide({member,sourceKey:source.sourceKey,peerId:'viewer'},'revoke');assert.equal(viewer.mayPublish(source,'',true),false);await assert.rejects(viewer.commitPost(source,card),/authority/)}finally{host.close();viewer.close()}
 });
+
+test('idle watchdog notifies the view when its grant expires',async()=>{
+ const realNow=Date.now;let offset=0;Date.now=()=>realNow()+offset;
+ const owner=await createSourceIdentity(),viewerKey='z'.repeat(43),member=createHash('sha256').update(viewerKey).digest('hex'),now=Date.now();
+ const room={roomId:'room',sourceKey:owner.publicKey,expiresAtMs:now+120000,membershipRevision:2,members:{owner:{id:'owner',role:'host',ready:true},viewer:{id:'viewer',role:'viewer',ready:true,sessionHash:member}}};
+ let host,viewer,changes=0,revoked=0;const send=(id,m)=>{
+  if(m.type==='publisher-sync')queueMicrotask(()=>({host,viewer}[id])?.receive({...publisherSnapshot(room,Date.now()),syncNonce:m.nonce}));
+  if(m.type==='publisher-request')queueMicrotask(()=>host.receive({type:'publisher-request',member,peerId:'viewer',sourceKey:m.sourceKey}));
+  if(m.type==='publisher-authority'){applyPublisherRecord(room,m.record,Date.now());queueMicrotask(()=>{for(const c of [host,viewer])c.receive(publisherSnapshot(room,Date.now()))})}
+ };
+ const base={roomId:'room',ownerKey:owner.publicKey,expiresAtMs:room.expiresAtMs,sessionGeneration:1,current:()=>true,peerCurrent:()=>true,changed(){},onSources(){},onRevoked(){}};
+ host=createPublisherControl({...base,selfId:'owner',viewerKey:'',ownerPrivate:owner.privateKey,send:m=>send('host',m)});
+ viewer=createPublisherControl({...base,selfId:'viewer',viewerKey,send:m=>send('viewer',m),changed:()=>changes++,onRevoked:()=>revoked++});
+ try{
+  await tick();await viewer.request();await tick();await host.decide(host.requests()[0]);const self=viewer.self();assert(viewer.mayPublish(self,'',true));
+  const priorChanges=changes,priorRevoked=revoked;offset=121000;
+  await new Promise(resolve=>setTimeout(resolve,1100));
+  assert.equal(viewer.mayPublish(self,'',true),false);assert(revoked>priorRevoked);assert(changes>priorChanges);
+  const once=changes;await new Promise(resolve=>setTimeout(resolve,1000));assert.equal(changes,once,'unchanged expiry is not reported repeatedly');
+ }finally{host.close();viewer.close();Date.now=realNow}
+});
