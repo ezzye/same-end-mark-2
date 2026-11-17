@@ -191,7 +191,23 @@ test('failed selected window retries without new arrivals and releases later bac
 }));
 
 test('timeout releases the slot and retries exact passage without new arrivals, ignoring late result',()=>withMocks(async({clock,calls})=>{
- const f=await setup();try{await f.emit('The goalkeeper catches the ball.',0,4000);await clock.tick(0);const first=JSON.parse(calls[0].options.body),cited=first.transcripts[0];await clock.tick(12000);assert.equal(f.published.length,0);calls[0].deferred.resolve(response({requestId:first.requestId,result:{text:'The goalkeeper catches the ball.',model:'deepseek-flash',evidence:[{id:cited.id,revision:cited.revision,quote:cited.text}]}}));await flush();await clock.tick(0);assert.equal(calls.length,2);const second=JSON.parse(calls[1].options.body);assert.deepEqual(second.transcripts.map(t=>t.id),[cited.id]);calls[1].deferred.resolve(response({requestId:second.requestId,result:{text:'The goalkeeper catches the ball.',model:'deepseek-flash',evidence:[{id:cited.id,revision:cited.revision,quote:cited.text}]}}));await flush();assert.equal(f.published.length,1);assert.equal(f.published[0].current,true)}finally{f.c.detach();f.q.detach()}
+ const f=await setup();try{
+  await f.emit('The goalkeeper catches the ball.',0,4000);await clock.tick(0);
+  const first=JSON.parse(calls[0].options.body),cited=first.transcripts[0];
+  // ADR-074 allows the gateway's provider fallback to finish within 21 seconds.
+  await clock.tick(20999);
+  assert.equal(calls.length,1,'do not retry before the provider deadline');
+  assert.equal(calls[0].options.signal.aborted,false);
+  assert.equal(f.published.length,0);
+  await clock.tick(1);
+  assert.equal(calls[0].options.signal.aborted,true,'abort the expired request');
+  assert.equal(calls.length,2,'retry the passage at the deadline without new arrivals');
+  calls[0].deferred.resolve(response({requestId:first.requestId,result:{text:'The goalkeeper catches the ball.',model:'deepseek-flash',evidence:[{id:cited.id,revision:cited.revision,quote:cited.text}]}}));
+  await flush();assert.equal(f.published.length,0,'ignore a late response from the timed-out request');
+  const second=JSON.parse(calls[1].options.body);assert.deepEqual(second.transcripts.map(t=>t.id),[cited.id]);
+  calls[1].deferred.resolve(response({requestId:second.requestId,result:{text:'The goalkeeper catches the ball.',model:'deepseek-flash',evidence:[{id:cited.id,revision:cited.revision,quote:cited.text}]}}));
+  await flush();assert.equal(f.published.length,1);assert.equal(f.published[0].current,true);
+ }finally{f.c.detach();f.q.detach()}
 }));
 test('ordinary new frames during backoff do not change the failed retry window',()=>withMocks(async({clock,calls})=>{
  const f=await setup();try{await f.emit('First complete passage.',0,4000);await clock.tick(0);const first=JSON.parse(calls[0].options.body);calls[0].deferred.reject(Error('temporary'));await flush();await f.emit('Another complete passage.',5000,9000);await clock.tick(0);const next=JSON.parse(calls[1].options.body);assert.deepEqual(next.transcripts.map(t=>t.id),first.transcripts.map(t=>t.id));calls[1].deferred.resolve(response({requestId:next.requestId,result:{text:'',model:'deepseek-flash',evidence:[]}}));await flush();await clock.tick(0);const later=JSON.parse(calls[2].options.body);assert(later.transcripts.some(t=>t.startMs===5000));calls[2].deferred.resolve(response({requestId:later.requestId,result:{text:'',model:'deepseek-flash',evidence:[]}}));await flush()}finally{f.c.detach();f.q.detach()}

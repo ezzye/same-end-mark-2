@@ -52,6 +52,12 @@ test('cue waits for post-context and spans fragment boundaries',async()=>{
   const h=harness();h.controller.start();await tick();await h.fragments(1,13);h.setTime(26000);h.controller.observeTranscript({id:'a',startMs:23800,endMs:24200,text:'Goal for United!'});await tick();assert.equal(h.publications.length,1);
   await h.fragments(14,19);assert.equal(h.publications.length,1);await h.fragments(20,20);await tick();assert.equal(h.publications.length,2);const ctx=h.publications[1][4];assert.equal(ctx.hint,'goal');assert.equal(ctx.coverage,'complete');assert(ctx.sourceStartMs<=8800&&ctx.sourceEndMs>=39200);h.controller.stop();
 });
+test('native goal announcement selects a bounded clip from its source recording',async()=>{
+  let recording;const h=harness({recordingStarted:r=>recording=r.recordingId});h.controller.start();await tick();await h.fragments(1,13);
+  h.controller.observeTranscript({id:'native-goal',startMs:23800,endMs:24200,text:'Goal, the red team scored again. After the owner left, the red team scored a fresh goal, the ball is in the net.'});
+  await h.fragments(14,20);await tick();const selected=h.publications.filter(p=>p[4]?.hint==='goal');assert.equal(selected.length,1);
+  const context=selected[0][4];assert.equal(context.recordingId,recording);assert.equal(context.cueMediaStartMs,23800);assert.equal(context.cueMediaEndMs,24200);assert(context.sourceStartMs<=23800&&context.sourceEndMs>=24200);assert(selected[0][2]<=40000);h.controller.stop();
+});
 test('missing context is not joined and partial post wait eventually resolves',async()=>{
   const h=harness();h.controller.start();await tick();await h.fragments(1,7);h.controller.observeTranscript({id:'a',startMs:12000,endMs:13000,text:'Goal for United!'});await h.fragments(8,9);h.setTime(30000);h.controller.wake();await tick();assert.equal(h.publications.at(-1)[4].coverage,'partial');h.controller.stop();
   const g=harness();g.controller.start();await tick();await g.fragments(1,4);await g.fragments(6,8);g.controller.observeTranscript({id:'b',startMs:7000,endMs:11000,text:'Goal for United!'});g.setTime(31000);g.controller.wake();await tick();assert(!g.publications.some(p=>p[4]?.hint==='goal'));g.controller.stop();
@@ -415,7 +421,7 @@ test('highlight pacing: a spoken cue or a rise in the sound cuts a clip at once,
 });
 test('highlight pacing: nothing is cut during an advertising break, and at most four clips in ten minutes',async()=>{
   let ads=true;const h=harness({pacing:{...HIGHLIGHTS,openingHoldMs:0,firstBaselineMs:0,suppressed:()=>ads}});h.controller.start();await tick();await h.fragments(1,13);h.setTime(26000);
-  h.controller.observeTranscript({id:'a',startMs:23800,endMs:24200,text:'Goal for United!'});assert.equal(h.controller.observeExcitement(20000,25000),false);await h.fragments(14,30);await tick();
+  h.controller.observeTranscript({id:'a',startMs:23800,endMs:24200,text:'Goal, the red team scored again. After the owner left, the red team scored a fresh goal, the ball is in the net.'});assert.equal(h.controller.observeExcitement(20000,25000),false);await h.fragments(14,30);await tick();
   assert.equal(h.publications.length,0,'no routine clip, no cue clip and no surge clip from a break');
   ads=false;await h.fragments(31,32);await tick();assert.equal(h.publications.length,1,'clips resume when the programme does');
   const capped=harness({pacing:{...HIGHLIGHTS,openingHoldMs:0,firstBaselineMs:0}});capped.controller.start();await tick();await capped.fragments(1,5);await tick();

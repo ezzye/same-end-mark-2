@@ -287,3 +287,5 @@ The [abrupt owner-closure trials](mobile-surviving-publisher-20261115.md#abrupt-
 [Two native publishers and creator departure](surviving-publisher-20261117.md) records two successful initial peer plays and a still-failed fresh-post gate. The observed goal phrasing was not selected; this does not establish a transport or authority failure. SF-05 remains open.
 
 [Proportionate Editor detail](editor-cited-detail-20261117.md) records PR #389, independent reviews, real-provider and public native-capture evidence, and the remaining recognition/quality limits. SF-06 remains open.
+
+The [unchanged-fixture native retry](surviving-publisher-20261117.md#unchanged-fixture-native-retry) subsequently passed the local fresh-survivor gate after the natural goal cue fix: three deliberate peer plays, a fresh post about 38 seconds after creator departure, preserved pause/draft/mute, and 2.491 GiB peak with no swap growth. This does not qualify a physical phone or separate network. The owner held further capture tests, and the concurrent provider integration was regression-tested separately. SF-05 remains open.

@@ -16,8 +16,18 @@ export function isGoalEventCue(text: string): boolean {
     /\b(?:has|have)\s+scored\s+(?:\d+|twenty|thirty|forty|fifty|hundred)\s+goals\b/.test(s)
   ) return false;
 
-  return /\bgoal\s+for\s+[a-z]/.test(s) ||
-    /\b(?:has|have|just)\s+scored\b/.test(s) ||
-    /\bwhat\s+a\s+goal\b/.test(s) ||
-    /(?:^|[.!?]\s*)goal\s*!/.test(s);
+  // Check conditions only in the announcement clause, not later analysis.
+  const conditional = /\b(?:if|unless|whether|would|could|might|may|should|will|hope|hoped|wish|wished|imagine|suppose|perhaps|possibly)\b|\b(?:didn|wasn|weren|hasn|haven|isn|aren|won|wouldn|couldn|shouldn)'t\b/;
+
+  // A standalone ASR announcement needs an affirmative scoring clause; a
+  // bare mention of a goal or a past-tense score alone is insufficient.
+  const natural = s.match(/(?:^|[.!?]\s*)goal\s*[,.:;…—–-]+\s*(?:they|he|she|[a-z]+|the (?:[a-z]+ ){0,3}(?:team|side|club))\s+scored\b(?!\s+(?:a\s+(?:great\s+)?deal|points?\s+on)\b)[^.!?]*/);
+  if (natural && !conditional.test(natural[0])) return true;
+
+  return (s.match(/[^.!?]+[.!?]?/g) || []).some(clause => !conditional.test(clause) && (
+    /\bgoal\s+for\s+[a-z]/.test(clause) ||
+    /\b(?:has|have|just)\s+scored\b/.test(clause) ||
+    /\bwhat\s+a\s+goal\b/.test(clause) ||
+    /^\s*goal\s*!/.test(clause)
+  ));
 }
