@@ -243,3 +243,49 @@ test('near miss ranking follows cited fresh evidence and preserves meaningful sk
  const story=[{kind:'key-moment',headline:'Previous event',text:line}];assert.equal((await invoke(output(line),[a],[1],async()=>({supported:true}),story)).kind,'key-moment','old story text alone cannot identify this timed incident');
  const old={...a,id:'earlier',startMs:0,endMs:500};const model={kind:'quote',headline:'From the commentary',text:line,significance:1,evidence:[{ref:'2',quote:line}]};assert.equal((await invoke(model,[old,a],[2])).kind,'key-moment','independently timed evidence can repeat words');
 });
+
+test('boxing replay and slip cannot become a fresh knockdown, including recovery',async()=>{
+ const {createDeepseekCommentary}=await import('../deepseek-commentary.mjs');
+ const reply=x=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(x)}}]}),{status:200});
+ const run=async(lines,model, fresh=lines.map((_,i)=>i+1),starts=lines.map((_,i)=>i*9000))=>{const transcripts=lines.map((text,i)=>({id:'b'+i,revision:0,text,startMs:starts[i],endMs:starts[i]+8000}));return createDeepseekCommentary({apiKey:'k',standard:'gist',fetchImpl:async()=>reply(model(lines)),entailmentCheck:async()=>({supported:true})})({transcripts,purpose:'editor',freshRefs:fresh,context:{brief:'',story:[],profile:'boxing'}})};
+ const live=['Blue is knocked down by the right hand.','Blue beats the count and the fight continues.'];
+ const replay=['Let us look at that knockdown again.','Blue beats the count and the fight continues.'];
+ const suggested=lines=>({kind:'key-moment',headline:'Knockdown and count',text:live.join(' '),significance:3,evidence:[{ref:'1',quote:lines[0]}]});
+ const recovered=lines=>({kind:'update',headline:'Moment',text:'The room goes quiet.',significance:1,evidence:[{ref:'1',quote:lines[0]}]});
+ for(const model of [suggested,recovered]){
+  const bad=await run(replay,model);assert.notEqual(bad.kind,'key-moment');assert.notEqual(bad.text,live.join(' '));
+  const good=await run(live,model);assert.equal(good.kind,'key-moment');assert.equal(good.text,live.join(' '));assert.deepEqual(good.evidence.map(e=>e.quote),live);
+ }
+ const slip=['Blue is knocked down by the right hand.','The referee calls it a slip, not a knockdown.'];
+ assert.notEqual((await run(slip,suggested)).kind,'key-moment');
+ const hypothetical=['If Blue is knocked down, the referee will count.','Blue beats the count and the fight continues.'];
+ assert.notEqual((await run(hypothetical,suggested)).kind,'key-moment');
+ const retrospective=lines=>({kind:'update',headline:'Looking back',text:'They look again at the earlier knockdown.',significance:1,evidence:[{ref:'1',quote:lines[0]}]});
+ assert.equal((await run(replay,retrospective)).text,'They look again at the earlier knockdown.');
+ const later=[...replay,...live];const result=await run(later,lines=>({...suggested(lines),evidence:[{ref:'3',quote:lines[2]}]}));assert.equal(result.kind,'key-moment');assert.equal(result.text,live.join(' '));assert.equal(result.evidence[0].id,'b2');
+ const again=['Blue is knocked down again by the right hand.','Blue beats the count and the fight continues.'];const againResult=await run(again,lines=>({...suggested(lines),text:lines.join(' ')}));assert.equal(againResult.kind,'key-moment');assert.equal(againResult.text,again.join(' '));
+ const adjacent=['Here is a replay.','Blue is knocked down by the right hand.','Blue beats the count and the fight continues.'];const adjacentResult=await run(adjacent,lines=>({...suggested(lines),evidence:[{ref:'2',quote:lines[1]}]}),[2,3]);assert.notEqual(adjacentResult.kind,'key-moment');
+ const neutral=lines=>({kind:'quote',headline:'From the commentary',text:lines[1],significance:1,evidence:[{ref:'2',quote:lines[1]}]});
+ for(const model of [suggested,recovered,neutral]){const r=await run(replay,model);assert.equal(r.kind,'update');assert.equal(r.text,replay.join(' '));assert.deepEqual(r.evidence.map(e=>e.quote),replay);}
+ const negative=['Blue was not knocked down by the right hand.','Blue beats the count and the fight continues.'];const neg=await run(negative,suggested);assert.notEqual(neg.kind,'key-moment');assert.equal(neg.text,negative.join(' '));
+ const previous=['Blue is knocked down by the right hand.','Blue beats the count and the fight continues, although that was the previous round.'];assert.notEqual((await run(previous,suggested)).kind,'key-moment');
+ const different=['Blue is knocked down by the right hand.','Red beats the count and the fight continues.'];for(const model of [recovered,suggested])assert.notEqual((await run(different,model)).kind,'key-moment');
+ const misleading=lines=>({kind:'update',headline:'Blue beats the count',text:'Blue is up. They are looking back at the earlier knockdown.',significance:2,evidence:[{ref:'1',quote:lines[0]},{ref:'2',quote:lines[1]}]});const framedReplay=await run(replay,misleading);assert.equal(framedReplay.headline,'Looking back');assert.equal(framedReplay.text,replay.join(' '));assert.deepEqual(framedReplay.evidence.map(e=>e.quote),replay);
+ const clearlyPast=await run(replay,retrospective);assert.equal(clearlyPast.headline,'Looking back');assert.equal(clearlyPast.text,'They look again at the earlier knockdown.');
+ const distant=['Here is a replay.',...live];const distantResult=await run(distant,lines=>({...suggested(lines),evidence:[{ref:'2',quote:lines[1]}]}),[2,3],[0,120000,129000]);assert.equal(distantResult.kind,'key-moment');assert.equal(distantResult.text,live.join(' '));
+ const late=[...live,'The referee calls it a slip, not a knockdown.'];const lateResult=await run(late,suggested,[1,2,3],[0,9000,120000]);assert.equal(lateResult.kind,'key-moment');assert.equal(lateResult.text,live.join(' '));
+ const prefix=['Here is a replay.',...live];const countOnly=lines=>({kind:'quote',headline:'From the commentary',text:lines[2],significance:1,evidence:[{ref:'3',quote:lines[2]}]});const prefixed=await run(prefix,countOnly,[2,3]);assert.equal(prefixed.text,prefix.slice(0,2).join(' '));assert.deepEqual(prefixed.evidence.map(e=>e.quote),prefix.slice(0,2));
+ const back=['That was a replay. Back live now.',...live];const backResult=await run(back,lines=>({...suggested(lines),evidence:[{ref:'2',quote:lines[1]}]}),[2,3]);assert.equal(backResult.kind,'key-moment');assert.equal(backResult.text,live.join(' '));
+ const crowd=['Earlier the crowd was loud.',...live];const crowdResult=await run(crowd,lines=>({...suggested(lines),evidence:[{ref:'2',quote:lines[1]}]}),[2,3]);assert.equal(crowdResult.kind,'key-moment');assert.equal(crowdResult.text,live.join(' '));
+ const exclaim=['A knockdown!','Blue beats the count and the fight continues.'];const exclaimed=await run(exclaim,recovered);assert.equal(exclaimed.kind,'key-moment');assert.equal(exclaimed.text,exclaim.join(' '));
+ const pronoun=['Blue is knocked down by the right hand.','He beats the count and the fight continues.'];assert.equal((await run(pronoun,recovered)).kind,'key-moment');
+ const unrelated=['Blue is knocked down by the right hand. If the crowd is loud, the bell may be hard to hear.','Blue beats the count and the fight continues.'];assert.equal((await run(unrelated,recovered)).text,unrelated.join(' '));
+ for(const qualified of [
+  ['Blue is not actually knocked down by the right hand.','Blue beats the count and the fight continues.'],
+  ['Blue is knocked down by the right hand, or at least that is what the commentator thought.','Blue beats the count and the fight continues.']
+ ])for(const model of [suggested,recovered,neutral]){const r=await run(qualified,model);assert.equal(r.kind,'update');assert.equal(r.text,qualified.join(' '));assert.deepEqual(r.evidence.map(e=>e.quote),qualified);}
+ const broken=()=>({kind:'update',headline:'Moment',text:'Blue is down.',significance:1,evidence:[{ref:'1',quote:'words not in the source'}]});
+ for(const qualified of [replay,['Blue is not actually knocked down by the right hand.','Blue beats the count and the fight continues.'],['Blue is knocked down by the right hand, or at least that is what the commentator thought.','Blue beats the count and the fight continues.']]){const r=await run(qualified,broken);assert.equal(r.kind,'update');assert.equal(r.text,qualified.join(' '));assert.deepEqual(r.evidence.map(e=>e.quote),qualified);}
+ const noise=['Blue is knocked down by the right hand. [NOISE]','Blue beats the count and the fight continues.'];await assert.rejects(run(noise,suggested),{code:'COMMENTARY_POLICY'});
+ const correction=['Correction: the referee called it a slip, not a knockdown.'];const corrected=await run(correction,lines=>({kind:'correction',headline:'Correction',text:lines[0],significance:2,evidence:[{ref:'1',quote:lines[0]}]}));assert.equal(corrected.kind,'correction');assert.equal(corrected.text,correction[0]);
+});
