@@ -69,3 +69,22 @@ test('scope and clock invalidation clear pending reads before they complete',asy
 test('expiry aborts a stalled local read without waiting for it to settle',async()=>{
  const h=rig();try{h.card.expiresAtMs=1005;h.read=()=>new Promise(()=>{});h.viewer.restorePausedLocal('one','manifest');await new Promise(r=>setTimeout(r,15));assert.equal(h.viewer.pausedPreviewStatus.state,'unavailable');assert.equal(h.reads[0].signal.aborted,true)}finally{h.close()}
 });
+
+test('paused restore uses the exact saved copy even when the normal choice differs',async()=>{
+ const child={clipId:'child',expiresAtMs:100000,durationMs:1000,signature:'signed-child',manifest:{sha256:'child-hash',lengthBytes:1},totalBytes:1};
+ let exactAvailable=true;
+ const h=rig({representation:()=>child,localRepresentationByHash:(_id,hash)=>hash==='manifest'?h.card:exactAvailable&&hash==='child-hash'?child:undefined,has:id=>id==='one'||id==='child'});
+ try{
+  h.viewer.restorePausedLocal('one','manifest');await tick();
+  assert.equal(h.reads[0]?.assetId,'one','original hash still selects original');assert.equal(h.plays,0);assert.equal(h.remote,0);
+ }finally{h.close()}
+ const j=rig({representation:()=>j.card,localRepresentationByHash:(_id,hash)=>exactAvailable&&hash==='child-hash'?child:undefined,has:id=>id==='one'||id==='child'});
+ try{
+  j.viewer.restorePausedLocal('one','child-hash');await tick();
+  assert.equal(j.reads[0]?.assetId,'child','child hash selects child despite normal original preference');assert.equal(j.plays,0);assert.equal(j.remote,0);
+ }finally{j.close()}
+ const k=rig({representation:()=>child,localRepresentationByHash:()=>undefined,has:id=>id==='one'||id==='child'});
+ try{
+  k.viewer.restorePausedLocal('one','missing-hash');await tick();assert.equal(k.reads.length,0);assert.equal(k.plays,0);assert.equal(k.remote,0);assert.equal(k.viewer.pausedPreviewStatus.state,'unavailable');
+ }finally{k.close()}
+});
