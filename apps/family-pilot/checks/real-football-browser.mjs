@@ -19,6 +19,7 @@ import {allowedRenditionCodeRequest,readBrowserRenditionCode} from './rendition-
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const hashPattern = /^[0-9a-f]{64}$/;
 const caption = 'Recorded football excerpt';
+const readyMode=process.env.PILOT_VIDEO_READY==='1';
 const durationMs = Number(process.env.PILOT_FOOTBALL_DURATION_MS);
 const {PILOT_FOOTBALL_WAV:wavPath, PILOT_FOOTBALL_MP4:mp4Path, PILOT_FOOTBALL_WAV_SHA256:wavSha, PILOT_FOOTBALL_MP4_SHA256:mp4Sha,
   PILOT_REPORT:reportPath, PILOT_BROWSER:executablePath, PILOT_VERSION:version} = process.env;
@@ -34,7 +35,7 @@ assert(outputDir !== sourceRoot && !outputDir.startsWith(sourceRoot + sep), 'Kee
 const destination = await open(reportPath,'wx',0o600);
 const started = performance.now();
 const report = {schema:'same-end-real-recorded-football-v1', passed:false, durationMs,
-  scope:'Pre-cut PCM through production local speech model and worker, with test-only publication into normal signed room paths and production transcript publication pacing. Clip-relative audio clock. One Mac and browser process, separate contexts. Live capture, audio worklet, live ASR scheduling, sampled-clip captioner, provider calls, semantic accuracy and physical-device acceptance were outside this run. Browser output muted; no human listening.',
+  scope:readyMode?'Private recorded fixture; separate production sender decode qualification and test-only signed publication, followed by ordinary receiver Get and explicit Play. One Mac, separate browser contexts; no capture, provider, physical-device or human-listening evidence.': 'Pre-cut PCM through production local speech model and worker, with test-only publication into normal signed room paths and production transcript publication pacing. Clip-relative audio clock. One Mac and browser process, separate contexts. Live capture, audio worklet, live ASR scheduling, sampled-clip captioner, provider calls, semantic accuracy and physical-device acceptance were outside this run. Browser output muted; no human listening.',
   checks:{}, events:[], network:{entries:[], blocked:0, deniedSocket:0}, inputFreeze:null, speech:null, signed:null, playback:null, cleanup:{}};
 let stage, paths, before, owner, control, timer, host, viewer;
 const stageReached = name => {
@@ -145,7 +146,7 @@ try {
   const staticPaths = [...Object.keys(PAGE_ASSETS),...Object.keys(ASR_HTTP_ASSETS)];
   const fixture = await build({entryPoints:['checks/real-football-fixture.ts'],bundle:true,write:false,format:'iife',platform:'browser',target:'chrome120',metafile:true});
   const script = fixture.outputFiles[0].text;
-  paths = [...new Set([...await walk('src'),...await walk('infra'),...Object.keys(fixture.metafile.inputs),
+  paths = [...new Set([...await walk('src'),...await walk('infra'),...Object.keys(fixture.metafile.inputs).filter(path=>!path.startsWith("(disabled):")),
     ...(await readdir('.')).filter(name => /\.(mjs|mts|json)$/.test(name)),...staticPaths.map(path => 'dist'+path),...OWNED_RESOURCE_INPUTS,...rendition.inputPaths,
     'index.html','dist/app.js','checks/real-football-browser.mjs','checks/observed-preview-blobs.mjs','checks/social-feed-journey-observer.mjs',
     'checks/recognition-network-policy.mjs','node_modules/esbuild/bin/esbuild',wavPath,mp4Path,await realpath(executablePath),await realpath(process.execPath)].map(path => resolve(path)))].sort();
@@ -194,9 +195,10 @@ try {
 
   stageReached('recognize-recorded-audio');
   host = await makePage(false);
-  report.speech = await timeout(host.evaluate(encoded => window.__realFootball.recognize(encoded),pcm.toString('base64')),115000);
+  if(!readyMode){report.speech = await timeout(host.evaluate(encoded => window.__realFootball.recognize(encoded),pcm.toString('base64')),115000);
   assert(report.speech.released && report.speech.windows.some(w => w.segments.some(s => s.text.trim())), 'The model produced no recognizable words.');
-  report.checks.recordedAudioRecognized=true;
+  report.checks.recordedAudioRecognized=true;}
+  else {await timeout(host.evaluate(({parts,durationMs})=>window.__realFootball.qualify(parts,durationMs),{parts:parts.map(part=>part.toString('base64')),durationMs}),20000);report.checks.senderDecodeQualification=true;}
 
   stageReached('join-room');
   viewer=await makePage(true);
@@ -230,7 +232,7 @@ try {
   const openDetails=async () => {
     if (!await details.evaluate(element=>element.open)) await details.locator('summary').click();
   };
-  try {
+  if(!readyMode) try {
     stageReached('sign-recognized-words');
     const signed=await timeout(host.evaluate(async ({windows,card,recording}) => {
       const fixture=window.sameEndPilotTest;
@@ -306,6 +308,15 @@ try {
       },card.clipId),2000).catch(()=>null)};
   }
 
+  if(readyMode){
+    stageReached('announced-only');
+    await wait(viewer, id => {const r=[...document.querySelectorAll('li[data-entry-type="clip"]')].find(x=>x.dataset.clipId===id);return r?.querySelector('[data-action="get"]')?.getAttribute('aria-disabled')==='false'},card.clipId);
+    const announced=await row.evaluate(r=>({playHidden:r.querySelector('[data-action="play"]').hidden,getHidden:r.querySelector('[data-action="get"]').hidden,caption:r.innerText.includes('Recorded football excerpt')}));
+    assert(announced.playHidden&&!announced.getHidden&&announced.caption,'Announced-only row must retain words and Get without offering Play');
+    await assertNoPlaySinceNavigation(viewer);report.checks.announcedOnlyNoPlay=true;
+    const shot=await viewer.screenshot({fullPage:true,mask:[viewer.locator('#invite-input,#invite-output,textarea,a[href*="#room="]')],maskColor:'#222'});
+    await writeFile(reportPath+'.announced.png',shot,{flag:'wx',mode:0o600});
+  }
   stageReached('peer-video-and-playback');
   await openDetails();
   const get=row.locator('[data-action="get"]');
@@ -314,6 +325,7 @@ try {
     return row?.querySelector('[data-action="get"]')?.getAttribute('aria-disabled')==='false';
   },card.clipId);
   await get.click();
+  if(readyMode){await timeout(new Promise(resolve=>setTimeout(resolve,8000)),9000);report.afterGet=await viewer.evaluate(id=>{const row=[...document.querySelectorAll('li[data-entry-type="clip"]')].find(r=>r.dataset.clipId===id),get=row?.querySelector('[data-action="get"]'),play=row?.querySelector('[data-action="play"]');return {format:row?.dataset.postFormat,getText:get?.textContent,getDisabled:get?.getAttribute('aria-disabled'),playHidden:play?.hidden,transfer:document.querySelector('#watch-transfer')?.textContent,status:document.querySelector('#stream-status')?.textContent}},card.clipId);}
   await requirePost(viewer,card.clipId,'video',caption,60000);
   await assertNoPlaySinceNavigation(viewer);
   report.checks.noPlaybackBeforeExplicitPlay=true;
@@ -325,7 +337,7 @@ try {
   report.playback={bytes:blob.bytes,sha256:blob.sha256,playedAfterTrustedClick:playing.nativeCall.outcome==='resolved',
     frames:playing.active.frames,timeSeconds:playing.active.time,aacDecoder:decodedAudioEvidence(playing.before,playing.after,'clip-player')};
   assert(report.playback.playedAfterTrustedClick && report.playback.aacDecoder.qualified,'Native playing video and decoded audio evidence are required.');
-  stageReached('play-whole-recorded-post');
+  if(!readyMode){stageReached('play-whole-recorded-post');
   report.playback.wholeClip=await timeout(viewer.evaluate(() => new Promise((resolve,reject) => {
     const video=document.querySelector('#clip-player');let maxPosition=video.currentTime,done=false;
     const stop=()=>{clearInterval(sample);clearTimeout(deadline);video.removeEventListener('ended',ended)};
@@ -335,6 +347,18 @@ try {
     video.addEventListener('ended',ended,{once:true});if(video.ended)ended();
   })),105000);
   assert(report.playback.wholeClip.ended && report.playback.wholeClip.maxPosition>=durationMs/1000-2,'The whole recorded post must play through.');
+  }
+  if(readyMode){
+    stageReached('viewer-dashboard');
+    const playingShot=await viewer.screenshot({fullPage:true,mask:[viewer.locator('#invite-input,#invite-output,textarea,a[href*="#room="]')],maskColor:'#222'});await writeFile(reportPath+'.playing.png',playingShot,{flag:'wx',mode:0o600});report.screenshot={bytes:playingShot.length,sha256:sha(playingShot)};
+    await viewer.bringToFront();await viewer.evaluate(()=>{let node=document.querySelector('#transfer-dashboard')?.parentElement;for(;node;node=node.parentElement)if(node instanceof HTMLDetailsElement)node.open=true});await viewer.locator('#transfer-dashboard > summary').click();
+    await wait(viewer,()=>/[1-9]\d* showed moving picture/.test(document.querySelector('#transfer-dashboard-values')?.innerText||''),null,15000);
+    report.viewerDashboard=await viewer.locator('#transfer-dashboard-values').innerText();
+    stageReached('host-dashboard');
+    await host.bringToFront();await host.evaluate(()=>{let node=document.querySelector('#transfer-dashboard')?.parentElement;for(;node;node=node.parentElement)if(node instanceof HTMLDetailsElement)node.open=true});await host.locator('#transfer-dashboard > summary').click();
+    await wait(host,()=>/[1-9]\d* showed moving picture/.test(document.querySelector('#transfer-dashboard-values')?.innerText||''),null,15000);
+    report.hostDashboard=await host.locator('#transfer-dashboard-values').innerText();
+  }
   report.checks.recordedVideoPlayedFromPeer=true;
   const counters=await Promise.all([host,viewer].map(page=>page.evaluate(()=>window.__recordedWire.captures)));
   assert(counters.every(c=>!c.display&&!c.microphone), 'A capture request was attempted.');
@@ -342,7 +366,8 @@ try {
 } catch (error) {
   // Browser errors can contain URLs, room credentials or words. Keep only a
   // fixed stage and error name. Assertions identify the checkpoint in source.
-  report.failure={stage,error:error?.name||'Error'};
+  report.failure={stage,error:error?.name||'Error',...(stage==='freeze-inputs'?{missing:error?.path?.split('/').slice(-2).join('/'),detail:String(error?.message||'').replace(/\/Users\/[^ ]+/g,'[local path]').slice(0,240)}:{})};
+  if(readyMode&&stage.endsWith('dashboard')){const page=stage==='viewer-dashboard'?viewer:host;report.dashboardFailure=await timeout(page.evaluate(()=>({panelOpen:document.querySelector('#transfer-dashboard')?.open,text:document.querySelector('#transfer-dashboard-values')?.innerText,player:window.sameEndPilotTest?.sharedLinkState?.().viewer})),2000).catch(()=>null)}
   if (stage==='recognize-recorded-audio' && host && !host.isClosed()) report.speech=await timeout(host.evaluate(()=>window.__realFootball.speechState()),2000).catch(()=>null);
 } finally {
   clearTimeout(timer);
@@ -352,7 +377,7 @@ try {
   }
   if (control) report.cleanup.server=await timeout(control.close(),10000).then(()=>true,()=>false);
   if (before) report.cleanup.inputsUnchanged=await fingerprint().then(after=>JSON.stringify(after)===JSON.stringify(before),()=>false);
-  report.passed=Object.keys(report.checks).length===7 && !report.failure && !report.signedFailure && !report.deadlineReached && report.cleanup.browser && report.cleanup.server && report.cleanup.inputsUnchanged &&
+  report.passed=Object.keys(report.checks).length===(readyMode?7:7) && !report.failure && !report.signedFailure && !report.deadlineReached && report.cleanup.browser && report.cleanup.server && report.cleanup.inputsUnchanged &&
     !report.network.blocked && !report.network.deniedSocket && !report.network.overflow;
   try { await destination.writeFile(JSON.stringify(report,null,2)+'\n');await destination.sync(); } finally { await destination.close(); }
   process.stdout.write(JSON.stringify({passed:report.passed,checks:report.checks,cleanup:report.cleanup,failure:report.failure,signedFailure:report.signedFailure})+'\n');

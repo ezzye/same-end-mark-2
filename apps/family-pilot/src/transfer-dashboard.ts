@@ -2,7 +2,7 @@
 export type TransferCounters={bytesSent?:number|string;bytesReceived?:number|string;objectsVerified?:number|string;integrityRejected?:number|string};
 export type TransferSource={identity:object|undefined;counters:TransferCounters|undefined};
 export type TransferSnapshot={
- skippedConnectionOptions?:number;
+ skippedConnectionOptions?:number;videoReports?:[string,string][];
  now:number;room:'connected'|'connecting'|'disconnected'|'not in room';peerTotal:number;peerConnected:number;chatReady:number;
  media:TransferSource;audio:TransferSource;peerActivity:{label:string;state:string;channels:{label:string;source:TransferSource}[]}[];queue:{frames:number;bytes:number;lastFailure:string|null};retry:{attempts:number;running:boolean;pending:boolean}|null;
  recording:{identity:string|null;active:boolean;picker:boolean;track:string|null;latestMs:number|null;publishing:boolean;pending:number;failure:boolean}|null;
@@ -34,6 +34,7 @@ export function createTransferReport(){
   const clips=s.clips?`${s.clips.known}${s.clips.truncated?'+':''} known clips · ${s.clips.memoryComplete} complete in memory · ${s.clips.diskIndexed} indexed saved copies (${bytes(s.clips.indexedBytes)}) · storage ${s.clips.storageEnabled?'open':'unavailable or off'}`:'Unavailable';
   const failures:Record<string,string>={'queue-full':'queue full','expired':'message expired','peer-limit':'peer limit','clock':'clock unavailable','invalidated':'message no longer current'};const failure=s.queue.lastFailure?(failures[s.queue.lastFailure]??'unknown'):null;
   const rows:Array<[string,string]>=[['Room coordinator',s.room],['Peers',`${s.peerConnected} connected of ${s.peerTotal} known · ${s.chatReady} chat-ready`],['Clip and picture transfer',wire('media',s.media,s.now)],['Programme sound transfer',wire('audio',s.audio,s.now)],['Main object transfers',s.media.counters?`${number(s.media.counters.objectsVerified)??'Unknown'} received objects verified · ${number(s.media.counters.integrityRejected)??'Unknown'} rejected for integrity`:'Unavailable'],['Local message queue',`${s.queue.frames} waiting (${bytes(s.queue.bytes)}) · queued does not mean delivered${failure?` · latest issue: ${failure}`:''}`],['Reconnect',s.retry?`${s.retry.running?'Trying':s.retry.pending?'Waiting to retry':'Idle'} · ${s.retry.attempts} attempts`:'Not applicable'],['Recording',rec],['Sound publication',publication],['Sound playback',playback],['Clips on this device',clips],['Sound clips in memory',s.soundClips?`${s.soundClips.count} locally verified when admitted (${bytes(s.soundClips.bytes)})`:'Unavailable'],['Saved programme sound',s.archive?`${s.archive.readiness} · position ${s.archive.position}${s.archive.gap?' · gaps reported':''}`:'Count and size unavailable']];
+  if(s.videoReports)rows.push(...s.videoReports);
   if(s.skippedConnectionOptions)rows.push(['Connection options',`${s.skippedConnectionOptions} connection ${s.skippedConnectionOptions===1?'option':'options'} skipped in this session.`]);
   for(const [i,peer] of s.peerActivity.slice(0,8).entries()){const values=peer.channels.slice(0,3).map((channel,j)=>`${channel.label}: ${wire(`peer-${i}-${j}`,channel.source,s.now)}`);rows.push([peer.label,`${peer.state} · ${values.length?values.join(' | '):'No transfer counters available'}`])}return rows;
  }};

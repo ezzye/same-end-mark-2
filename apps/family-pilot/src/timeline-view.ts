@@ -74,7 +74,7 @@ export type ProgrammeTimeProvider=(kind:'clip'|'transcript',id:string,position:(
 type AudioRow={type:'audio';element:HTMLLIElement;media:HTMLElement;heading:HTMLElement;description:HTMLElement;timing:HTMLElement;availability:HTMLElement;original:HTMLElement;provenance:HTMLElement;button:HTMLButtonElement};
 type TextRow={type:'text';element:HTMLLIElement;who:HTMLElement;body:HTMLElement;receipt:HTMLElement;receiptDetail:HTMLElement;receiptDetails:HTMLElement;replayNotice:HTMLElement};
 type ClipRow={sourceNote:HTMLElement;details:HTMLDetailsElement;chipRow:HTMLElement;detailTime:HTMLElement;audioButton:HTMLButtonElement;type:'clip';eventEvidence:HTMLElement;fragments:HTMLElement;media:HTMLElement;time:HTMLElement;original:HTMLElement;sample:HTMLElement;chips:Record<'words'|'picture'|'sound'|'video',HTMLElement>;element:HTMLLIElement;label:HTMLElement;description:HTMLElement;provenance:HTMLElement;picture:HTMLImageElement;pictureButton:HTMLButtonElement;figure:HTMLElement;buttons:Record<ClipAction,HTMLButtonElement>;replay:HTMLButtonElement};
-type ReplayRow={type:'replay';media:HTMLElement;element:HTMLLIElement;heading:HTMLElement;body:HTMLElement;availability:HTMLElement;timing:HTMLElement;provenance:HTMLElement;original:HTMLElement;play:HTMLButtonElement;picture:HTMLImageElement;pictureButton:HTMLButtonElement;figure:HTMLElement};
+type ReplayRow={type:'replay';media:HTMLElement;element:HTMLLIElement;heading:HTMLElement;body:HTMLElement;availability:HTMLElement;timing:HTMLElement;provenance:HTMLElement;original:HTMLElement;play:HTMLButtonElement;get:HTMLButtonElement;picture:HTMLImageElement;pictureButton:HTMLButtonElement;figure:HTMLElement};
 type TranscriptMemberRow={fullText:string;element:HTMLElement;gap:HTMLElement;time:HTMLElement;body:HTMLElement;details:HTMLDetailsElement;offset:HTMLElement;correct:HTMLButtonElement};
 type TranscriptRow={type:'transcript';element:HTMLLIElement;label:HTMLElement;body:HTMLElement;prose:HTMLElement;details:HTMLDetailsElement;reviewActive:boolean;members:Map<string,TranscriptMemberRow>};
 type CommentaryRow={type:'commentary';element:HTMLLIElement;label:HTMLElement;badge:HTMLElement;headline:HTMLElement;sourceOffsets:HTMLElement;clip:HTMLButtonElement;body:HTMLElement;quotes:HTMLElement;caveat:HTMLElement;edit:HTMLButtonElement;remove:HTMLButtonElement};
@@ -392,19 +392,19 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     return {type:'clip',sourceNote,details,chipRow,detailTime,audioButton,element,eventEvidence,fragments,media,time,original,sample,chips,label,description,provenance,picture,pictureButton,figure,buttons,replay};
   }
   function replayRow(cue:ClipReplay):ReplayRow{
-    const element=document.createElement('li'),heading=document.createElement('strong'),body=document.createElement('p'),timing=document.createElement('p'),provenance=document.createElement('small'),play=document.createElement('button'),pictureButton=document.createElement('button'),figure=document.createElement('figure'),picture=document.createElement('img'),original=document.createElement('p'),content=document.createElement('div'),media=document.createElement('div'),details=document.createElement('details'),summary=document.createElement('summary');
+    const element=document.createElement('li'),heading=document.createElement('strong'),body=document.createElement('p'),timing=document.createElement('p'),provenance=document.createElement('small'),play=document.createElement('button'),get=document.createElement('button'),pictureButton=document.createElement('button'),figure=document.createElement('figure'),picture=document.createElement('img'),original=document.createElement('p'),content=document.createElement('div'),media=document.createElement('div'),details=document.createElement('details'),summary=document.createElement('summary');
     element.dataset.entryType='replay';element.dataset.replayId=cue.id;stamp(element,cue.issuedAtMs);element.dataset.parentClipId=cue.clipId;header(element,'Replay',heading);content.className='card-body';media.className='card-media';summary.textContent='Replay details';
-    play.type=pictureButton.type='button';play.dataset.action='play';play.textContent='Play video';pictureButton.dataset.action='replay-picture';pictureButton.textContent='Show picture';picture.className='clip-picture';picture.loading='lazy';picture.decoding='async';figure.className='video-placeholder';figure.dataset.videoPlaceholder='';figure.hidden=false;picture.dataset.videoPoster='';picture.hidden=false;figure.append(picture);
-    play.addEventListener('click',()=>{if(play.getAttribute('aria-disabled')!=='true'){const local=!socialFeed||state(cue.clipId).local||state(cue.clipId).progressiveReady;action(cue.clipId,local?'play':'get',local?cue:undefined)}});pictureButton.addEventListener('click',()=>{if(pictureButton.getAttribute('aria-disabled')!=='true')pictureAction?.(cue.clipId)});
+    play.type=get.type=pictureButton.type='button';get.dataset.action='get';play.dataset.action='play';play.textContent='Play video';pictureButton.dataset.action='replay-picture';pictureButton.textContent='Show picture';picture.className='clip-picture';picture.loading='lazy';picture.decoding='async';figure.className='video-placeholder';figure.dataset.videoPlaceholder='';figure.hidden=false;picture.dataset.videoPoster='';picture.hidden=false;figure.append(picture);
+    play.addEventListener('click',()=>{if(!play.hidden&&play.getAttribute('aria-disabled')!=='true')action(cue.clipId,'play',cue)});get.addEventListener('click',()=>{if(!get.hidden&&get.getAttribute('aria-disabled')!=='true')action(cue.clipId,'get')});pictureButton.addEventListener('click',()=>{if(pictureButton.getAttribute('aria-disabled')!=='true')pictureAction?.(cue.clipId)});
     const availability=document.createElement('p');
     availability.className='small';
     availability.dataset.replayAvailability='';
     provenance.className='small replay-provenance';
     media.append(figure);
-    details.append(summary,timing,original,pictureButton,play);
+    details.append(summary,timing,original,pictureButton,play,get);
     content.append(media,body,provenance,details,availability);
     element.append(content);
-    return {type:'replay',element,media,heading,body,availability,timing,provenance,original,play,pictureButton,picture,figure};
+    return {type:'replay',element,media,heading,body,availability,timing,provenance,original,play,get,pictureButton,picture,figure};
   }
   function audioRow(card:ClipAudioAssetCard):AudioRow {
     const element=document.createElement('li'),heading=document.createElement('strong'),body=document.createElement('div'),media=document.createElement('div'),description=document.createElement('p'),availability=document.createElement('p'),button=document.createElement('button'),details=document.createElement('details'),summary=document.createElement('summary'),timing=document.createElement('p'),provenance=document.createElement('p'),original=document.createElement('p');
@@ -451,17 +451,21 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const bound=card?boundClipCaption(card,value.description):undefined;const text=card?clipPresentation(card,bound?.text,true,!!bound&&isRecognition(bound)):undefined;
     setText(row.body,withSourceNote(card,text?text.caption:'Earlier clip is unavailable.'));setText(row.timing,text?`${text.timing} · replay shared ${sharedClipTime(cue.issuedAtMs)}`:'');setText(row.provenance,text?.provenance||'');row.original.hidden=!text;setText(row.original,text?`Sharer’s original caption: ${text.original}`:'');
     row.heading.hidden=!!(socialFeed&&row.heading.textContent&&row.heading.textContent===row.body.textContent);
-    const waiting=!!(socialFeed&&card&&text?.caption.trim()&&!value.local&&!value.progressiveReady&&!value.available&&!value.manualGet);
+    const waiting=!!(socialFeed&&card&&text?.caption.trim()&&!value.local&&!value.available&&!value.manualGet);
     setText(row.availability,waiting?'Waiting for a peer to offer this video.':'');
     row.availability.hidden=!waiting;
     const body=row.media.parentElement;
-    if(socialFeed&&body&&row.play.parentElement!==body)body.append(row.play);
-    else if(!socialFeed&&row.play.parentElement!==row.original.parentElement)row.original.parentElement?.append(row.play);
-    row.play.hidden=socialFeed&&(!card||!value.local&&!value.progressiveReady&&!value.available&&!value.manualGet&&!value.manualFailed);
-    const replayAction=!socialFeed||value.local||value.progressiveReady?'Play video':getVideoLabel(value.manualGet,value.manualProgress,value.manualFailed);
-    row.play.textContent=replayAction;
-    row.play.setAttribute('aria-disabled',String(!card||!value.local&&!value.progressiveReady&&(!value.available||!!value.manualGet)));
-    row.play.setAttribute('aria-label',`${socialFeed?`${replayAction}: earlier`:'Play earlier video:'} ${card?clipMomentReference(card):'recorded clip'}`);
+    if(socialFeed&&body&&row.play.parentElement!==body){body.append(row.play,row.get)}
+    else if(!socialFeed&&row.play.parentElement!==row.original.parentElement)row.original.parentElement?.append(row.play,row.get);
+    const ready=!!card&&value.local;
+    row.play.hidden=!ready;
+    row.play.textContent='Play video';
+    row.play.setAttribute('aria-disabled',String(!ready));
+    row.play.setAttribute('aria-label',`${socialFeed?'Play video: earlier':'Play earlier video:'} ${card?clipMomentReference(card):'recorded clip'}`);
+    row.get.hidden=!card||ready||!value.available&&!value.manualGet&&!value.manualFailed;
+    row.get.textContent=getVideoLabel(value.manualGet,value.manualProgress,value.manualFailed);
+    row.get.setAttribute('aria-disabled',String(!card||!value.available||!!value.manualGet));
+    row.get.setAttribute('aria-label',`${row.get.textContent}: earlier ${card?clipMomentReference(card):'recorded clip'}`);
     row.pictureButton.setAttribute('aria-label',`Show earlier picture: ${card?clipMomentReference(card):'recorded clip'}`);
     row.pictureButton.hidden=!value.picture;
     row.pictureButton.setAttribute('aria-disabled',String(!value.picture?.available||value.picture.busy||!!value.picture.url));
@@ -529,7 +533,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   function updateClip(row:ClipRow,card:ClipCard,clock:Intl.DateTimeFormat){
     const clipState=state(card.clipId);
     const reference=clipMomentReference(card,clock);
-    const {receivedAtMs,available,local,busy,manualGet,manualProgress,manualFailed,progressiveReady,description:proposedDescription,picture,momentPicture}=clipState;
+    const {receivedAtMs,available,local,busy,manualGet,manualProgress,manualFailed,description:proposedDescription,picture,momentPicture}=clipState;
     const captionAvailable=typeof card.caption==='string'&&!!card.caption.trim();
     const description=boundClipCaption(card,proposedDescription),words=!!description;
     const sound=audioOptions?.audioState(card.clipId);
@@ -576,15 +580,15 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       const badge=row.element.querySelector?.('.card-kind');if(badge)setText(badge as HTMLElement,clipState.authorLabel||'Room sharer');
       // Keep the current audio player in place when video arrives, while still
       // offering the viewer an explicit choice to switch to the ready video.
-      row.buttons.play.hidden=!local&&!progressiveReady;
+      row.buttons.play.hidden=!local;
       row.audioButton.hidden=!sound?.local||activeAudio;
       row.pictureButton.hidden=kind!=='image';
       row.audioButton.setAttribute('aria-disabled',String(!!sound?.busy||!sound?.local&&!sound?.available));
       row.pictureButton.textContent=row.figure.classList?.contains('picture-expanded')?'Close image':'Open image';row.pictureButton.setAttribute('aria-disabled',String(!visual));
-      row.buttons.get.textContent=getVideoLabel(manualGet,manualProgress,manualFailed);row.buttons.get.hidden=local||!!progressiveReady||!available&&!manualGet&&!manualFailed;row.buttons.skip.hidden=true;
+      row.buttons.get.textContent=getVideoLabel(manualGet,manualProgress,manualFailed);row.buttons.get.hidden=local||!available&&!manualGet&&!manualFailed;row.buttons.skip.hidden=true;
       if(!description)setText(row.description,note?'':fallback||'Shared moment');
-    }else{if(row.buttons.get.parentElement!==row.details)row.details.append(row.buttons.get);row.buttons.get.textContent='Get clip';row.audioButton.hidden=true;row.buttons.play.hidden=false;row.buttons.get.hidden=false;row.buttons.skip.hidden=false;}
-    const disabled:Record<ClipAction,boolean>={get:local||available===0||!!manualGet,skip:false,play:!local&&!progressiveReady&&available===0};
+    }else{if(row.buttons.get.parentElement!==row.details)row.details.append(row.buttons.get);row.buttons.get.textContent='Get clip';row.audioButton.hidden=true;row.buttons.play.hidden=!local;row.buttons.get.hidden=local;row.buttons.skip.hidden=false;}
+    const disabled:Record<ClipAction,boolean>={get:local||available===0||!!manualGet,skip:false,play:!local};
     for(const kind of ['get','skip','play'] as const){const button=row.buttons[kind],isDisabled=String(disabled[kind]),label=`${kind==='get'?(socialFeed?getVideoLabel(manualGet,manualProgress,manualFailed):'Get clip'):kind==='skip'?'Skip':socialFeed?'Play video':'Play'}: ${reference}`;if(button.getAttribute('aria-disabled')!==isDisabled)button.setAttribute('aria-disabled',isDisabled);if(button.getAttribute('aria-label')!==label)button.setAttribute('aria-label',label)}
   }
   let directorItems:readonly TimelineItem[]=[];

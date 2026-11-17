@@ -1,3 +1,4 @@
+import {qualifyClipDecode} from './clip-decode-qualification';
 import {AppendOnlyStreamTarget,BlobSource,Conversion,EncodedPacketSink,Input,MP4,Mp4OutputFormat,Output} from 'mediabunny';
 import {validateClipCard,validateClipManifest,type ClipCard} from './clip-contract';
 import {verifyObjectBytes} from './object-integrity';
@@ -100,6 +101,7 @@ async function run(parent:ClipCard,manifest:Uint8Array,parts:Uint8Array[]){
   if(finalVideos.length!==1||finalAudio.length!==inputAudio.length)throw Error('Final tracks changed');
   await videoClock(inputVideos[0],finalVideos[0],origin);
   if(finalAudio.length){failurePhase='audio';await copiedAudio(inputAudio[0],finalAudio[0],origin)}
+  failurePhase='inspect';await qualifyClipDecode(verified.objects,abort.signal);check();
   pipelineSettled=true;failurePhase='benefit';
   const size=verified.objects.reduce((n,item)=>n+item.bytes.length,0);
   if(size>LIMIT||Math.abs(verified.durationMs-parent.durationMs)>250)throw Error('Invalid verified output');

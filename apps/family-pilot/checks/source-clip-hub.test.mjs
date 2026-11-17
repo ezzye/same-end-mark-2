@@ -593,7 +593,8 @@ test('additional publication is fenced if its local source interval becomes unsa
 test('capture capacity ignores an unrelated source read but preserves local operation and grant fences',async()=>{
  const a=await createSourceIdentity(),b=await createSourceIdentity(),sources=[{member:'a'.repeat(64),sourceKey:a.publicKey,generation:1},{member:'b'.repeat(64),sourceKey:b.publicKey,generation:1}];
  const all=new Map(),wire=[],ea=engine(all),eb=engine(all);all.set('a',ea);all.set('b',eb);let allowed=true,releaseRead,enteredRead,releasePut,enteredPut;
- const make=(id,e)=>createSourceClipHub({roomId:'room',expiresAtMs:Date.now()+120000,engine:e,current:()=>true,peers:()=>[id==='a'?'b':'a'],send:(to,raw)=>{wire.push({from:id,to,raw});return true},canForward:()=>true,mayPublish:(s,peer,local)=>allowed&&(local?id===s.member[0]:peer===s.member[0]),changed(){},added(){}});
+ const expiresAtMs=Date.now()+120000;
+ const make=(id,e)=>createSourceClipHub({roomId:'room',expiresAtMs,engine:e,current:()=>true,peers:()=>[id==='a'?'b':'a'],send:(to,raw)=>{wire.push({from:id,to,raw});return true},canForward:()=>true,mayPublish:(s,peer,local)=>allowed&&(local?id===s.member[0]:peer===s.member[0]),changed(){},added(){}});
  const ha=make('a',ea),hb=make('b',eb);for(const s of sources){ha.register(s,s===sources[0]?a.privateKey:undefined);hb.register(s,s===sources[1]?b.privateKey:undefined)}
  const drain=()=>{let n=0;while(wire.length){if(++n>1000)throw Error('message loop');const m=wire.shift();(m.to==='a'?ha:hb).receive(m.from,m.raw)}};
  try{

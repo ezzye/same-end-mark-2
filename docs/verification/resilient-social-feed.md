@@ -293,3 +293,5 @@ The [unchanged-fixture native retry](surviving-publisher-20261117.md#unchanged-f
 [Private recorded-football qualification](real-recorded-football-20261117.md) adds a capture-free real-media SF-01/SF-02/SF-06 check: local recognition, paced signed words, P2P video played on request to its end, and independent review of actual provider output. The technical journey passed after correcting two test assumptions; editorial quality failed. Live capture, devices, source listening and the full goal remain open.
 
 [First-touch attribution in football commentary](football-first-touch-20261117.md) extends SF-06 with a paired regression and a real DeepSeek post observed in a private local peer room. Full editorial qualification remains open.
+
+[Video availability and measured Play](video-playback-readiness-20261117.md) records the distinction between a holder advertisement, a complete local copy, and a viewer actually presenting moving frames after choosing Play. SF-01, SF-02 and physical-device acceptance remain open.
