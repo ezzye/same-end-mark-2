@@ -8,7 +8,7 @@ Use the included OpenAI API credit alongside prepaid DeepSeek, stop OpenAI befor
 
 Use GPT-6 Luna (`gpt-6-luna`, standard tier, reasoning off) for clip captions and event selection, with DeepSeek Flash as its availability fallback. Keep DeepSeek Flash for commentary and the Editor. The initial live Luna Editor sample was factually cautious but under-prioritized a penalty and omitted an offside-check development; the independent [Editor review](../verification/openai-editor-20261117.md) holds that role pending qualification. The shared OpenAI adapter supports the Editor for bounded evaluation, but production routing does not send that work to it.
 
-Existing prompts, source checks, corrections and glossary rules remain unchanged. Existing opted-in text inputs can go to either provider. Media and member chat are never provider inputs. The current screen-reading opt-in and disclosure remain in place. Signed posts identify the actual provider.
+Existing prompts, source checks, corrections and glossary rules remain unchanged. Existing opted-in text inputs can go to either provider. Media and member chat are never provider inputs. The current screen-reading opt-in and disclosure remain in place. Signed records retain the actual provider internally. The accepted ADR-069 presentation remains: no provider line on reader posts; sharer settings disclose both destinations.
 
 ## Spending controls
 
@@ -34,7 +34,7 @@ Normal subscription-authenticated Codex remains available. Linking the benefit r
 
 The original dirty checkout was 539 commits behind current main. It was preserved, and the integration was ported surgically onto current source `40dd4b6`. The stale artifacts were not deployed. TypeScript, build and all 2,192 current component tests passed. Additional changed timeout and routing checks passed after the final adjustments. Documentation/schema checks passed. The actual packaged Lambda module passed an import smoke check. Independent budget/IAM review found no additional blocker after the queue timeout correction.
 
-A local two-page Chrome fixture delivered signed Luna-labelled posts, including revisions, at phone viewport width. It used scripted output, one machine and no captured media. Real-provider output was separately read. Physical devices, separate networks, audio listening and owner acceptance are not established by these checks. See the Editor review for failures as well as successes. Release hashes and final live checks belong in the verification record.
+A local two-page Chrome fixture delivered signed Luna posts, including revisions, at phone viewport width. A proposed visible provider label was removed before release to preserve ADR-069. It used scripted output, one machine and no captured media. Real-provider output was separately read. Physical devices, separate networks, audio listening and owner acceptance are not established by these checks. See the Editor review for failures as well as successes. Release hashes and final live checks belong in the verification record.
 
 ## Sources checked 17 November 2026
 
