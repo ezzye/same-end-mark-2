@@ -41,3 +41,8 @@ export async function publisherRenditionDigest(envelope:unknown):Promise<string>
 export async function publisherAudioDigest(envelope:unknown):Promise<string>{
  const canonical=canonicalize(envelope);if(!canonical)throw Error('Invalid committed audio');const bytes=new TextEncoder().encode(canonical);if(bytes.byteLength>4096)throw Error('Committed audio too large');return hex(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)));
 }
+
+/** Canonical hash of the complete signed still asset card. */
+export async function publisherStillDigest(envelope:unknown):Promise<string>{
+ const canonical=canonicalize(envelope);if(!canonical)throw Error('Invalid committed still');const bytes=new TextEncoder().encode(canonical);if(bytes.byteLength>4096)throw Error('Committed still too large');return hex(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)));
+}

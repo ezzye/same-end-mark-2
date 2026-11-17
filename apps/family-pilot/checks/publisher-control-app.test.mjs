@@ -97,3 +97,11 @@ test('idle watchdog notifies the view when its grant expires',async()=>{
   const once=changes;await new Promise(resolve=>setTimeout(resolve,1000));assert.equal(changes,once,'unchanged expiry is not reported repeatedly');
  }finally{host.close();viewer.close();Date.now=realNow}
 });
+test('still snapshots negotiate independently and a rejected refresh invalidates its proof',async()=>{
+ const owner=await createSourceIdentity(),source=await createSourceIdentity(),now=Date.now(),expiresAtMs=now+120000,entry={member:'a'.repeat(64),sourceKey:source.publicKey,generation:1,clipId:randomKey(),cardSha256:'b'.repeat(64),committedAtMs:now,expiresAtMs:now+60000};
+ let control,rejectPrimary=false;const requests=[];
+ control=createPublisherControl({roomId:'room',ownerKey:owner.publicKey,expiresAtMs,selfId:'viewer',sessionGeneration:1,viewerKey:'',postIndex:true,stillIndex:true,current:()=>true,peerCurrent:()=>true,changed(){},onSources(){},onRevoked(){},send(m){
+  if(m.type!=='publisher-post-sync')return;requests.push(m);queueMicrotask(()=>control.receive(rejectPrimary&&m.includeStills==='primary'?{type:'publisher-post-error',nonce:m.nonce}:{type:'publisher-post-snapshot',nonce:m.nonce,revision:1,asOfMs:Date.now(),roomExpiresAtMs:expiresAtMs,entries:[entry],...(m.includeStills?{stills:[{clipId:entry.clipId,stillSha256:(m.includeStills==='primary'?'c':'d').repeat(64)}]}:{})}));
+ }});
+ try{const deadline=Date.now()+5000;while(!control.still(entry.clipId,'extra')&&Date.now()<deadline)await tick();assert.equal(control.still(entry.clipId)?.stillSha256,'c'.repeat(64));assert.equal(control.still(entry.clipId,'extra')?.stillSha256,'d'.repeat(64));assert.deepEqual(requests.map(m=>m.includeStills??'post'),['post','primary','extra']);rejectPrimary=true;control.receive({type:'publisher-post-changed'});const stop=Date.now()+4000;while(control.still(entry.clipId)&&Date.now()<stop)await tick();assert.equal(control.still(entry.clipId),undefined)}finally{control.close()}
+});

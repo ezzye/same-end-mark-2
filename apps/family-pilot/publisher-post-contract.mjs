@@ -61,3 +61,23 @@ export function validatePublisherAudioCommit(record,roomId,roomExpiresAtMs){
  if(!verifySourceSignature(signature,publisherAudioPayload(unsigned),record.sourceKey))throw Error('Publisher audio signature rejected');
  return record;
 }
+
+// Exact still card envelope commitment under the same parent and grant.
+const stillFields=['version','roomId','member','sourceKey','generation','clipId','cardSha256','variant','stillSha256','expiresAtMs','signature'];
+export function publisherStillPayload(record){
+ return new TextEncoder().encode(canonicalize({domain:'same-end.publisher-still-commit.v1',record})||'');
+}
+export function validatePublisherStillCommit(record,roomId,roomExpiresAtMs){
+ const validShape=record&&typeof record==='object'&&!Array.isArray(record)&&
+  Object.keys(record).length===stillFields.length&&stillFields.every(k=>Object.hasOwn(record,k));
+ if(!validShape||record.version!=='semk2-source-still/1'||record.roomId!==roomId||
+    typeof record.member!=='string'||!/^[a-f0-9]{64}$/.test(record.member)||!key(record.sourceKey)||
+    !int(record.generation)||record.generation<1||record.generation>1000000||!key(record.clipId)||
+    typeof record.cardSha256!=='string'||!/^[a-f0-9]{64}$/.test(record.cardSha256)||
+    !['primary','extra'].includes(record.variant)||
+    typeof record.stillSha256!=='string'||!/^[a-f0-9]{64}$/.test(record.stillSha256)||
+    !int(record.expiresAtMs)||record.expiresAtMs>roomExpiresAtMs)throw Error('Invalid publisher still commitment');
+ const {signature,...unsigned}=record;
+ if(!verifySourceSignature(signature,publisherStillPayload(unsigned),record.sourceKey))throw Error('Publisher still signature rejected');
+ return record;
+}
