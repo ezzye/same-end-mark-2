@@ -713,10 +713,19 @@ const syncing=new Map<string,symbol>(), lastSync=new Map<string,{wall:number;mon
   const parent=cards.get(parentId);if(!parent)return;
   const child=renditions.get(parentId)?.child;
   if(!child)return parent;
-  for(const card of [parent,child])if(resume.find(resumeIdentity(card)))return card;
   const offered=(id:string)=>!!ctx&&ctx.peers().some(peer=>availability.get(peer)?.has(id));
   const parentLocal=hasLocal(parentId),childLocal=hasLocal(child.clipId);
   const parentOffered=offered(parentId),childOffered=offered(child.clipId);
+  const partial=[parent,child].find(card=>resume.find(resumeIdentity(card)));
+  if(partial){
+   // A complete copy plays immediately. Otherwise retain the exact partial
+   // while its supplier is reachable, or no usable alternate can be staged.
+   if(parentLocal)return parent;
+   if(childLocal)return child;
+   const other=partial===parent?child:parent;
+   if(offered(partial.clipId)||!offered(other.clipId)||!canStageAsset(other.clipId))return partial;
+   return other;
+  }
   if(preferSmall&&parent.totalBytes+parent.manifest.lengthBytes>3*1024*1024&&(childLocal||childOffered))return child;
   if(!parentLocal&&!childLocal&&parentOffered&&childOffered&&feed){
    const parentSaved=feed.estimatedSavedBytes(parentId,resumeIdentity(parent));
@@ -735,6 +744,16 @@ const syncing=new Map<string,symbol>(), lastSync=new Map<string,{wall:number;mon
  },
  hasPlayable(parentId:string){purge();if(!cards.has(parentId))return false;return familyCards(parentId).some(card=>hasLocal(card.clipId))},
  availablePlayable(parentId:string){purge();if(!ctx||!cards.has(parentId))return 0;const ids=familyCards(parentId).map(card=>card.clipId);return new Set(ctx.peers().filter(peer=>ids.some(id=>availability.get(peer)?.has(id)))).size},
+ localRepresentationByHash(parentId:string,hash:string){
+  purge();const parent=cards.get(parentId);if(!parent)return;
+  const child=renditions.get(parentId)?.child;
+  for(const card of [parent,child]){
+   if(!card||card.manifest.sha256!==hash||!hasLocal(card.clipId))continue;
+   if(card===parent)return card;
+   const envelope=renditions.get(parentId);
+   try{if(!envelope)return;validateClipRenditionCard(envelope,parent.roomId,parent.sourceKey,parent);return card}catch{return}
+  }
+ },
  localRepresentation(parentId:string,transferId:string){purge();const parent=cards.get(parentId);if(!parent)return;const transfer=transferId===parentId?parent:renditions.get(parentId)?.child;return transfer?.clipId===transferId?transfer:undefined},
  representationCurrent(parentId:string,transfer:ClipCard){purge();const parent=cards.get(parentId);if(!parent)return false;if(JSON.stringify(parent)===JSON.stringify(transfer))return true;const envelope=renditions.get(parentId);if(!envelope||JSON.stringify(envelope.child)!==JSON.stringify(transfer))return false;try{validateClipRenditionCard(envelope,parent.roomId,parent.sourceKey,parent);return true}catch{return false}},
  firstReceivedAt(id:string){return receivedAt.get(id)},debugSnapshot,storageSummary,saveStoredCaption:disk.saveCaption,storedCaption:disk.storedCaption,viewingStore(){return feed},async durableSnapshot(id:string){const card=asset(id),store=feed;if(!card||!store)return {available:false,pending:pieceWrites,candidates:[]};const rows=await store.pieces(id,resumeIdentity(card));if(feed!==store)return {available:false,pending:pieceWrites,candidates:[]};return {available:true,pending:pieceWrites,candidates:rows.map(row=>({index:row.index,bytes:row.bytes.length,descriptor:row.descriptor,until:row.until}))}},attach,restore,persistPost,publish,publishRendition,receive,canSend,queueExpired,tick,download,readLocal,audioInput,enableStorage,deleteStorage,clearStorage,closeStorage,storageEnabled:()=>disk.enabled,postStorageEnabled:()=>!!feed,postStorageFailure:()=>postStorageFailure,authorizeObject:async(hash:string)=>{const partial=[...fragments].filter(([,f])=>[...f.indices.values()].some(d=>d.infoHash===hash));if(partial.length&&!partial.some(([id])=>partialAllowed(id,hash))&&!referenced(hash)&&!disk.hasHash(hash))return false;return partial.some(([id])=>partialAllowed(id,hash))||await disk.authorize(hash)||[...stored.values()].some(item=>item.items.some(part=>part.descriptor.infoHash===hash))},loadObject:(hash:string)=>disk.load(hash),get diskBytes(){return disk.bytes},ready(id:string){send(id,{type:'clip-hello'});if(!helloSent.has(id)){helloSent.add(id);sendNegotiation(id,'clip-rendition-hello')}else repeatNegotiation(id,'clip-rendition-hello')},forgetPeer(id:string){parentRetries.delete(id);fragmentClaims.delete(id);fragmentRates.delete(id);negotiationRetries.delete(id);negotiationAttempts.delete(id);awaitingAck.delete(id);lastSync.delete(id);syncing.delete(id);renditionPeers.delete(id);helloSent.delete(id);helloAnswered.delete(id);if(availability.delete(id))notify()},/** Current primary metadata only; callers still validate signed card content. */

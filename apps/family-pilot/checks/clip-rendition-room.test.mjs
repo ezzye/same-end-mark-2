@@ -61,6 +61,96 @@ test('original resumable progress remains selected after the smaller child appea
  }finally{receiver.clear();f.host.clear()}
 });
 
+test('a departed partial holder does not hide a reachable alternate and can resume on reconnect',async()=>{
+ for(const partialIsParent of [true,false]){
+  const f=await fixture(),receiver=createClipRoom(),e=engine(f.hostEngine);let peers=['partial','alternate'],fail=true,resumedPiece=false;
+  try{
+   const envelope=await f.host.publishRendition(f.parent,items(200),2000,new AbortController().signal);
+   const partial=partialIsParent?f.parent:envelope.child,alternate=partialIsParent?envelope.child:f.parent;
+   const fetch=e.fetch;e.fetch=async(d,ids,signal,progress,lease)=>{if(d.kind==='media'&&!fail&&lease?.get(0))resumedPiece=true;const data=await fetch(d,ids,signal,progress,lease);if(d.kind==='media'&&fail){fail=false;const error=Error('hold');markClipResumableError(error);throw error}return data};
+   receiver.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:e,current:()=>true,peers:()=>peers,send:()=>true,canForward:()=>true,changed(){}});
+   hello(receiver,'partial');hello(receiver,'alternate');receiver.receive('partial',JSON.stringify(f.parent));receiver.receive('partial',JSON.stringify(envelope));
+   const have=(peer,card)=>receiver.receive(peer,JSON.stringify({type:card===f.parent?'clip-have':'clip-rendition-have',clipIds:[card.clipId]}));
+   have('partial',partial);await assert.rejects(receiver.download(partial.clipId,new AbortController().signal));assert(receiver.canResumeAsset(partial.clipId));
+   have('alternate',alternate);assert.equal(receiver.representation(f.parent.clipId,false).clipId,partial.clipId,'healthy partial keeps its preference');
+   peers=['alternate'];receiver.forgetPeer('partial');assert.equal(receiver.available(partial.clipId),0);
+   assert.equal(receiver.representation(f.parent.clipId,false).clipId,alternate.clipId,'reachable alternate wins after holder leaves');
+   assert(receiver.canResumeAsset(partial.clipId),'selection preserves resumable bytes');
+   peers=[];receiver.forgetPeer('alternate');assert.equal(receiver.representation(f.parent.clipId,false).clipId,partial.clipId,'retain partial when neither is offered');
+   peers=['partial'];hello(receiver,'partial');assert.equal(receiver.available(partial.clipId),0,'reconnect requires a fresh offer');have('partial',partial);
+   assert.equal(receiver.representation(f.parent.clipId,false).clipId,partial.clipId);await receiver.download(partial.clipId,new AbortController().signal);
+   assert(receiver.has(partial.clipId));assert(resumedPiece,'reconnected transfer reused retained media bytes');
+  }finally{receiver.clear();f.host.clear()}
+ }
+});
+
+test('a complete local alternate is selected over an unavailable partial',async()=>{
+ for(const partialIsParent of [true,false]){
+  const f=await fixture(),receiver=createClipRoom(),e=engine(f.hostEngine);let peers=['host'],fail=false;
+  try{
+   const envelope=await f.host.publishRendition(f.parent,items(200),2000,new AbortController().signal);
+   const partial=partialIsParent?f.parent:envelope.child,local=partialIsParent?envelope.child:f.parent;
+   const fetch=e.fetch;e.fetch=async(d,ids,signal,progress,lease)=>{const data=await fetch(d,ids,signal,progress,lease);if(d.kind==='media'&&fail){fail=false;const error=Error('hold');markClipResumableError(error);throw error}return data};
+   receiver.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:e,current:()=>true,peers:()=>peers,send:()=>true,canForward:()=>true,changed(){}});hello(receiver,'host');
+   receiver.receive('host',JSON.stringify(f.parent));receiver.receive('host',JSON.stringify(envelope));
+   for(const card of [partial,local])receiver.receive('host',JSON.stringify({type:card===f.parent?'clip-have':'clip-rendition-have',clipIds:[card.clipId]}));
+   await receiver.download(local.clipId,new AbortController().signal);fail=true;await assert.rejects(receiver.download(partial.clipId,new AbortController().signal));
+   peers=[];receiver.forgetPeer('host');assert(receiver.canResumeAsset(partial.clipId));assert(receiver.has(local.clipId));
+   assert.equal(receiver.representation(f.parent.clipId,false).clipId,local.clipId);assert(receiver.canResumeAsset(partial.clipId));
+   assert.equal((await receiver.download(local.clipId,new AbortController().signal,undefined,true))[1].length,local.totalBytes-2);
+  }finally{receiver.clear();f.host.clear()}
+ }
+});
+
+test('reachable alternate completes after a partial holder leaves',async()=>{
+ for(const partialIsParent of [true,false]){
+  const f=await fixture(),receiver=createClipRoom(),e=engine(f.hostEngine);let peers=['old','new'],fail=true;
+  try{
+   const envelope=await f.host.publishRendition(f.parent,items(200),2000,new AbortController().signal),partial=partialIsParent?f.parent:envelope.child,alternate=partialIsParent?envelope.child:f.parent;
+   const fetch=e.fetch;e.fetch=async(d,ids,signal,progress,lease)=>{const data=await fetch(d,ids,signal,progress,lease);if(d.kind==='media'&&fail){fail=false;const error=Error('hold');markClipResumableError(error);throw error}return data};
+   receiver.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:e,current:()=>true,peers:()=>peers,send:()=>true,canForward:()=>true,changed(){}});hello(receiver,'old');hello(receiver,'new');
+   receiver.receive('old',JSON.stringify(f.parent));receiver.receive('old',JSON.stringify(envelope));
+   for(const [peer,card] of [['old',partial],['new',alternate]])receiver.receive(peer,JSON.stringify({type:card===f.parent?'clip-have':'clip-rendition-have',clipIds:[card.clipId]}));
+   await assert.rejects(receiver.download(partial.clipId,new AbortController().signal));peers=['new'];receiver.forgetPeer('old');
+   const selected=receiver.representation(f.parent.clipId,false);assert.equal(selected.clipId,alternate.clipId);assert(receiver.canResumeAsset(partial.clipId));
+   const bytes=await receiver.download(selected.clipId,new AbortController().signal);assert.equal(bytes[1].length,alternate.totalBytes-2);assert(receiver.has(alternate.clipId));
+  }finally{receiver.clear();f.host.clear()}
+ }
+});
+
+test('selection changes do not take ownership from an in-flight transfer',async()=>{
+ const f=await fixture(),receiver=createClipRoom(),e=engine(f.hostEngine);let peers=['partial','alternate'],release,started;
+ const gate=new Promise(r=>{release=r}),seen=new Promise(r=>{started=r});
+ try{
+  const envelope=await f.host.publishRendition(f.parent,items(200),2000,new AbortController().signal);
+  const fetch=e.fetch;e.fetch=async(d,ids,signal,progress,lease)=>{const data=await fetch(d,ids,signal,progress,lease);if(d.kind==='media'){started();await gate}return data};
+  receiver.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:e,current:()=>true,peers:()=>peers,send:()=>true,canForward:()=>true,changed(){}});hello(receiver,'partial');hello(receiver,'alternate');
+  receiver.receive('partial',JSON.stringify(f.parent));receiver.receive('partial',JSON.stringify(envelope));
+  receiver.receive('partial',JSON.stringify({type:'clip-have',clipIds:[f.parent.clipId]}));receiver.receive('alternate',JSON.stringify({type:'clip-rendition-have',clipIds:[envelope.child.clipId]}));
+  const operation=receiver.download(f.parent.clipId,new AbortController().signal);await seen;
+  peers=['alternate'];receiver.forgetPeer('partial');assert.equal(receiver.representation(f.parent.clipId,false).clipId,envelope.child.clipId);
+  assert.equal(receiver.busy,true);assert(receiver.canResumeAsset(f.parent.clipId));release();
+  const result=await operation;assert.equal(result[1].length,10000);assert(receiver.has(f.parent.clipId));assert.equal(receiver.busy,false);
+ }finally{release();receiver.clear();f.host.clear()}
+});
+
+test('exact local representation lookup requires the requested complete signed copy',async()=>{
+ const f=await fixture(),receiver=createClipRoom(),e=engine(f.hostEngine);
+ try{
+  const envelope=await f.host.publishRendition(f.parent,items(200),2000,new AbortController().signal),child=envelope.child;
+  receiver.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:e,current:()=>true,peers:()=>['host'],send:()=>true,canForward:()=>true,changed(){}});hello(receiver,'host');
+  receiver.receive('host',JSON.stringify(f.parent));receiver.receive('host',JSON.stringify(envelope));
+  for(const card of [f.parent,child])receiver.receive('host',JSON.stringify({type:card===f.parent?'clip-have':'clip-rendition-have',clipIds:[card.clipId]}));
+  await receiver.download(f.parent.clipId,new AbortController().signal);
+  assert.equal(receiver.localRepresentationByHash(f.parent.clipId,child.manifest.sha256),undefined,'another complete copy cannot satisfy this hash');
+  await receiver.download(child.clipId,new AbortController().signal);
+  assert.equal(receiver.localRepresentationByHash(f.parent.clipId,f.parent.manifest.sha256)?.clipId,f.parent.clipId);
+  assert.equal(receiver.localRepresentationByHash(f.parent.clipId,child.manifest.sha256)?.clipId,child.clipId);
+  assert.equal(receiver.localRepresentationByHash(f.parent.clipId,'missing'),undefined);
+  receiver.detach();assert.equal(receiver.localRepresentationByHash(f.parent.clipId,child.manifest.sha256)?.clipId,child.clipId,'local lookup also works offline');
+ }finally{receiver.clear();f.host.clear()}
+});
+
 test('reopening chooses the offered video with less left to download when the original is nearly saved',async()=>{
  const f=await fixture(), receiver=createClipRoom();
  const envelope=await f.host.publishRendition(f.parent,items(200),2000,new AbortController().signal),child=envelope.child;
