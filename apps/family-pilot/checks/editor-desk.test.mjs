@@ -10,8 +10,8 @@ import {validateEditorContext,validateEditorResult,validateEditorFields,validate
 import {EDITOR_GLOSSARIES,EDITOR_PROFILES,glossaryMatches,glossaryQuote,isGlossaryText} from '../editor-glossary.mjs';
 import {containsNumericalScore} from '../numerical-score-policy.mjs';
 const {build}=createRequire(process.cwd()+'/package.json')('esbuild');
-const client=await build({stdin:{contents:"export * from './src/transcript-room.ts';export * from './src/authority.ts';export * from './src/commentary-contract.ts';export * from './src/commentary-room.ts';export * from './src/commentary-controller.ts';export * from './src/editor-context.ts';export * from './src/story-so-far.ts'",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',write:false});
-const {createTranscriptRoom,createSourceIdentity,createCommentaryRoom,createCommentaryController,editorStory,editorBrief,composeEditorContext,storySoFar,validateCommentaryEntry}=await import('data:text/javascript;base64,'+Buffer.from(client.outputFiles[0].contents).toString('base64'));
+const client=await build({stdin:{contents:"export * from './src/transcript-room.ts';export * from './src/authority.ts';export * from './src/commentary-contract.ts';export * from './src/commentary-room.ts';export * from './src/commentary-controller.ts';export * from './src/commentary-gather.ts';export * from './src/editor-context.ts';export * from './src/story-so-far.ts'",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',write:false});
+const {createTranscriptRoom,createSourceIdentity,createCommentaryRoom,createCommentaryController,isUrgentCommentary,hostEditorGather,editorStory,editorBrief,composeEditorContext,storySoFar,validateCommentaryEntry}=await import('data:text/javascript;base64,'+Buffer.from(client.outputFiles[0].contents).toString('base64'));
 const server=await build({entryPoints:['infra/commentary-handler.mjs'],bundle:true,platform:'node',format:'esm',write:false});
 const {makeCommentaryHandler}=await import('data:text/javascript;base64,'+Buffer.from(server.outputFiles[0].contents).toString('base64'));
 
@@ -397,4 +397,17 @@ test('the desk gathers material before writing, and writes at once on a decisive
   await d.say(['The restart is taken short.',29000,31000]);await wait(60);assert.equal(d.bodies.length,3);d.c.hurry();await d.until(()=>d.bodies.length===4);
  }finally{d.close()}
  const plain=await desk(body=>result(body));try{await plain.say(['The home side keep the ball.',1000,5000]);await plain.until(()=>plain.bodies.length===1);plain.c.hurry()}finally{plain.close()}
+});
+
+
+test('ordinary sports phrasing does not hurry the live desk; actual decisions do',()=>{
+ for(const phrase of ['A goal kick for United','No shot on goal so far','The ball enters the penalty area','Three minutes of stoppage time','There was no red card','If they win a penalty'])assert.equal(isUrgentCommentary(phrase),false,phrase);
+ for(const phrase of ['Goal for United!','Rossi scores!','A penalty is awarded','The referee gives a penalty','Penalty!','Penalty for United','A red card for the defender','The final whistle','Correction: the goal was disallowed'])assert.equal(isUrgentCommentary(phrase),true,phrase);
+});
+test('production host gathers, while the scripted fixture remains immediate',async()=>{
+ assert.deepEqual(hostEditorGather(false),{words:110,maxMs:75000});assert.equal(hostEditorGather(true),undefined);
+ const d=await desk(body=>result(body),'football',{gather:hostEditorGather(false)});try{
+  await d.say(['The goalkeeper takes a goal kick.',1000,3000],['The ball travels into the penalty area.',4000,7000],['There has been no shot on goal.',8000,11000],['We are in stoppage time.',12000,15000]);await new Promise(r=>setTimeout(r,80));assert.equal(d.bodies.length,0);
+  await d.say(['Goal for United!',16000,18000]);await d.until(()=>d.bodies.length===1);assert.equal(d.bodies[0].freshRefs.length,5);
+ }finally{d.close()}
 });

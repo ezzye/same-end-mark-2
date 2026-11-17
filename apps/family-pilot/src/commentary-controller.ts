@@ -1,3 +1,4 @@
+import {isGoalEventCue} from './goal-event-cue';
 import {correctionAfter,isCorrectionCue,MAX_COMMENTARY_WINDOW_MS} from './commentary-window';
 import {withScoreLine} from './score-line';
 import {editorialWindow,repeatsAcceptedResult} from './commentary-editorial';
@@ -18,7 +19,17 @@ const KEY_MOMENT_QUIET_MS=40000,MAX_EXPLAINED=24;
 // Explainers are a garnish: at most one every three minutes, and never on the heels of a correction.
 const EXPLAINER_GAP_MS=180000;
 // Words that mean the room should hear now, not when the passage is full.
-const URGENT_CUE=/\b(?:goals?|scor(?:es|ed|er)|equali[sz]er?s?|penalt(?:y|ies)|red card|sent off|sending off|final whistle|full[- ]time|half[- ]time|knock(?:s|ed)? (?:him |her )?(?:down|out)|knockdowns?|knockouts?|stoppage|stopped the fight|waves? it off|counted out|the winner)\b/i;
+export function isUrgentCommentary(text:string):boolean {
+ if(typeof text!=='string'||!text.trim()||text.length>2000)return false;
+ if(isCorrectionCue(text))return true;
+ return text.split(/[.!?;]+/u).some(part=>{
+  const sentence=part.trim();if(!sentence)return false;
+  if(/\b(?:no|not|never|without|would|could|might|may|if|unless|denied|disallowed)\b|n['’]t\b/i.test(sentence))return false;
+  if(isGoalEventCue(sentence+'!')||/\b(?:scores?|equalis(?:es|ed)|equaliz(?:es|ed))\b/i.test(sentence))return true;
+  if(/^penalty$/i.test(sentence)||/\b(?:penalty for|(?:it is|it's|that is|that's) a penalty)\b/i.test(sentence))return true;
+  return /\b(?:penalty (?:is |has been )?(?:awarded|given|scored|saved|missed)|(?:awards?|gives?|concedes?|wins?) (?:a |the )?penalty|red card|sent off|sending off|final whistle|full[- ]time|half[- ]time|knock(?:s|ed)? (?:him |her )?(?:down|out)|knockdowns?|knockouts?|(?:fight|bout) (?:is |was |has been )?stopped|stoppage (?:wins?|victory)|waves? it off|counted out|the winner)\b/i.test(sentence);
+ });
+}
 /** What the app supplies for the live-desk Editor: the standing posts, the sharer's note and profile, and a way to replace a post. */
 export type EditorDesk={story:()=>StoryPost[];brief:()=>string;profile:()=>EditorProfile;/** What the sharer's laptop has lately read from the shared picture, as one line, or ''. */screen?:()=>string;/** Hold posts to the live-text house rules: full sentences, two to four of them. */liveText?:boolean;/** Gather this many fresh words, or wait this long, before writing; a decisive cue is written at once (ADR-072). */gather?:{words:number;maxMs:number};/** The score currently read from the sharer's screen, as a ready sentence, or ''. */scoreLine?:(post:EditorPost,snapshot:TranscriptEntry[])=>string;revise:(entryId:string,post:EditorPost,snapshot:TranscriptEntry[],current:()=>boolean)=>Promise<unknown>};
 const glossaryKey=(headline:string)=>{for(const glossary of Object.values(EDITOR_GLOSSARIES as Record<string,Record<string,{headline:string}>>))for(const [key,entry] of Object.entries(glossary))if(entry.headline===headline)return key};
@@ -45,9 +56,9 @@ export function createCommentaryController(){
  function pruneQueued(c:Context){const now=performance.now(),live=new Map(c.transcripts().map(t=>[t.id,JSON.stringify(t)]));let removed=0;for(const [id,t] of queued){const at=queuedAt.get(id);if(at===undefined||now-at>=MAX_PENDING_AGE_MS||live.get(id)!==JSON.stringify(t)){removeQueued(id);removed++}}if(removed)markOmitted(c)}
  // A passage needs material. The desk waits until the fresh excerpts hold enough words, or the oldest has waited
  // long enough, and writes at once when one of them carries a decisive cue or a correction.
- function gatherDelay(c:Context){const g=c.editor?.gather;if(!g||retryJob||urgent)return 0;const now=performance.now();let words=0,oldest=now;for(const [id,t] of queued){if(URGENT_CUE.test(t.text)||isCorrectionCue(t.text))return 0;words+=t.text.trim().split(/\s+/u).filter(Boolean).length;oldest=Math.min(oldest,queuedAt.get(id)??now)}return words>=g.words?0:Math.max(0,oldest+g.maxMs-now)}
+ function gatherDelay(c:Context){const g=c.editor?.gather;if(!g||retryJob||urgent)return 0;const now=performance.now();let words=0,oldest=now;for(const [id,t] of queued){if(isUrgentCommentary(t.text))return 0;words+=t.text.trim().split(/\s+/u).filter(Boolean).length;oldest=Math.min(oldest,queuedAt.get(id)??now)}return words>=g.words?0:Math.max(0,oldest+g.maxMs-now)}
  let gathering=false,urgent=false;
- function schedule(){const c=ctx;if(!c||!enabled||!c.current()||!c.active()||abort||!queued.size)return;const priority=urgent||[...queued.values()].some(t=>URGENT_CUE.test(t.text)||isCorrectionCue(t.text));if(timer){if(!gathering&&!priority)return;stopTimer()}const wait=gatherDelay(c),delay=Math.max(0,retryNotBefore-performance.now(),priority?0:last+(c.config.editorialBatchMs??0)-performance.now(),wait);gathering=wait>0;timer=setTimeout(()=>{timer=undefined;gathering=false;urgent=false;void run()},delay)}
+ function schedule(){const c=ctx;if(!c||!enabled||!c.current()||!c.active()||abort||!queued.size)return;const priority=urgent||[...queued.values()].some(t=>isUrgentCommentary(t.text));if(timer){if(!gathering&&!priority)return;stopTimer()}const wait=gatherDelay(c),delay=Math.max(0,retryNotBefore-performance.now(),priority?0:last+(c.config.editorialBatchMs??0)-performance.now(),wait);gathering=wait>0;timer=setTimeout(()=>{timer=undefined;gathering=false;urgent=false;void run()},delay)}
  async function run(){
   const c=ctx;if(!c||!enabled||!c.current()||!c.active()||abort||!queued.size)return;
   pruneQueued(c);if(!queued.size)return;
