@@ -739,6 +739,15 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
   purge();const card=asset(id);if(!card)return false;if(hasLocal(id)||resume.find(resumeIdentity(card)))return true;
   try{planMemory(card.totalBytes+card.manifest.lengthBytes,childParents.has(id));return true}catch{return false}
  }
+ // Decode recovery may use a different viable child even if the parent is local.
+ function recoveryChild(parentId:string){
+  purge();const parent=cards.get(parentId),envelope=renditions.get(parentId),c=ctx;if(!parent||!envelope||!c)return;
+  const child=envelope.child;
+  try{validateClipRenditionCard(envelope,c.roomId,c.sourceKey,parent)}catch{return}
+  if(child.clipId===parent.clipId||child.manifest.sha256===parent.manifest.sha256||child.totalBytes+child.manifest.lengthBytes>=parent.totalBytes+parent.manifest.lengthBytes)return;
+  if(!(hasLocal(child.clipId)||c.peers().some(peer=>availability.get(peer)?.has(child.clipId)))||!canStageAsset(child.clipId))return;
+  return child;
+ }
  function fallbackChild(parentId:string){
   purge();if(downloadOwner?.timedOut)return;if(roomBusy()||downloadOwner)return {waitMs:250};
   const parent=cards.get(parentId),envelope=renditions.get(parentId),c=ctx;if(!parent||!envelope||!c||hasLocal(parentId))return;
@@ -748,7 +757,7 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
   const original=resume.find(resumeIdentity(parent))?.snapshot(),partial=resume.find(resumeIdentity(child))?.snapshot();
   if(canStageAsset(child.clipId)&&cheaperSmallClip(parent,child,original,partial,available))return child;
  }
- return {ingestDescription(value:unknown){const c=ctx;return !!c&&acceptCard(value,c,'tracker')},directoryEntries,confirmHolder,rendition(parentId:string){purge();return renditions.get(parentId)},fallbackChild,canStageAsset,canResumeAsset(id:string){const card=asset(id);return !!card&&!!resume.find(resumeIdentity(card))},canResume(id:string){return familyHasResume(id)},discardResume(id?:string){if(!id||familyHasResume(id))resume.clear()},retainResumeFor(id:string){if(!familyHasResume(id))resume.clear()},
+ return {ingestDescription(value:unknown){const c=ctx;return !!c&&acceptCard(value,c,'tracker')},directoryEntries,confirmHolder,rendition(parentId:string){purge();return renditions.get(parentId)},fallbackChild,recoveryChild,canStageAsset,canResumeAsset(id:string){const card=asset(id);return !!card&&!!resume.find(resumeIdentity(card))},canResume(id:string){return familyHasResume(id)},discardResume(id?:string){if(!id||familyHasResume(id))resume.clear()},retainResumeFor(id:string){if(!familyHasResume(id))resume.clear()},
  representation(parentId:string,preferSmall:boolean){
   purge();
   const parent=cards.get(parentId);if(!parent)return;

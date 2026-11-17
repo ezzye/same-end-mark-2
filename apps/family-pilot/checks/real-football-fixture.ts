@@ -1,3 +1,4 @@
+import {qualifyClipDecode} from '../src/clip-decode-qualification';
 import {repetitiveSpeech} from '../speech-concern.mjs';
 import {validateClipCard, type ClipCard} from '../src/clip-contract';
 import {prepareLocalTranscriber, acquireLocalSpeechLease} from '../src/local-transcriber';
@@ -104,4 +105,4 @@ function verify(card: ClipCard, expected: {roomId:string; sourceKey:string}, pos
   return true;
 }
 
-if (typeof window !== 'undefined') Object.assign(window, {__realFootball:{clipObjects, recognize, publishRecognizedWindows, verify, speechState:() => state}});
+if (typeof window !== 'undefined') Object.assign(window, {__realFootball:{clipObjects, qualify:async (parts:string[],durationMs:number)=>qualifyClipDecode(clipObjects(parts,durationMs),new AbortController().signal), recognize, publishRecognizedWindows, verify, speechState:() => state}});
