@@ -19,7 +19,7 @@ function clock(ms:number){
 }
 
 function detail(entry:RecapExcerpt,source:string,recordingNumber?:number){
-  const provenance=entry.kind==='ai'?(entry.edited?'Live text, edited by the sharer':'Live text'):
+  const provenance=entry.kind==='ai'?(entry.edited?'Live text, edited by the sharer':entry.correction?'Live text correction':'Live text'):
     entry.correction?'Transcript correction, check the original words':
     entry.kind==='transcript'||entry.kind==='clip-transcript'?'Automatic transcript':
     entry.reportType==='score'?'Reported score':'Editorial note';
@@ -49,14 +49,15 @@ export function createCatchUpView({opener,dialog,read,target,sourceLabel}:Option
     if(opener)opener.hidden=true;
     return {sync(){},clear(){}};
   }
-  const rows=new Map<string,{item:RecapExcerpt;node:HTMLLIElement;meta:HTMLElement;body:HTMLElement}>();
+  const rows=new Map<string,{item:RecapExcerpt;node:HTMLLIElement;meta:HTMLElement;body:HTMLElement;jump:HTMLButtonElement}>();
 
   // The number identifies a capture within the open recap, including restarts by one sharer.
   const recordings=new Map<string,number>();
   let nextRecording=1;
+  let changeNotice='';
   const clearRows=()=>{
     recordings.clear();nextRecording=1;
-    rows.clear();list.replaceChildren();status.textContent='';refresh.hidden=true;
+    rows.clear();list.replaceChildren();status.textContent='';refresh.hidden=true;changeNotice='';
   }
   const render=(reselect:boolean)=>{
     if(!dialog.open)return;
@@ -83,7 +84,7 @@ export function createCatchUpView({opener,dialog,read,target,sourceLabel}:Option
           if(!element){status.textContent='This post is no longer available.';return}
           dialog.close();element.tabIndex=-1;element.focus({preventScroll:true});element.scrollIntoView({block:'center',behavior:'instant'});
         };
-        node.append(meta,body,jump);list.append(node);row={item,node,meta,body};rows.set(id,row);
+        node.append(meta,body,jump);list.append(node);row={item,node,meta,body,jump};rows.set(id,row);
       }else if(row.item.text!==item.text)changed=true;
       let recordingNumber:number|undefined;
       if(item.position){
@@ -103,17 +104,30 @@ export function createCatchUpView({opener,dialog,read,target,sourceLabel}:Option
       for(const item of wanted)list.append(rows.get(identity(item))!.node);
     }
     refresh.hidden=!recap.items.some(item=>!ids.has(identity(item)));
+    const correctionAvailable=recap.items.some(item=>item.correction&&!ids.has(identity(item)));
     if(lostFocus)(refresh.hidden?close:refresh).focus({preventScroll:true});
-    const note=!wanted.length?(recap.items.length?'New updates are available.':'No complete match updates have reached this feed yet.'):
-      reselect?'':removed?'An update was removed from this selection.':changed?'An update has been corrected.':undefined;
-    if(note!==undefined&&status.textContent!==note)status.textContent=note;
+    if(reselect)changeNotice='';
+    else if(removed)changeNotice='An update was removed from this selection.';
+    else if(changed)changeNotice='An update has changed.';
+    const note=correctionAvailable?'A correction is available. Select Show latest updates to see it.':
+      !wanted.length?(recap.items.length?'New updates are available.':'No complete match updates have reached this feed yet.'):
+      changeNotice;
+    if(status.textContent!==note)status.textContent=note;
     const clocks=wanted.some(item=>item.position||item.sourceStartMs!==undefined);
     const description=clocks?recap.limitation+' Each recording has its own clock.':recap.limitation;
     if(coverage.textContent!==description)coverage.textContent=description;
   }
   opener.onclick=()=>{clearRows();dialog.showModal();render(true)};
   close.onclick=()=>dialog.close();
-  refresh.onclick=()=>{render(true);close.focus({preventScroll:true})};
+  refresh.onclick=()=>{
+    const recap=read();
+    const selected=new Set(rows.keys());
+    const pending=recap.items.find(item=>item.correction&&!selected.has(identity(item)));
+    render(true);
+    const jump=pending&&rows.get(identity(pending))?.jump;
+    if(jump){jump.focus({preventScroll:true});jump.scrollIntoView({block:'center',behavior:'instant'})}
+    else close.focus({preventScroll:true});
+  };
   dialog.addEventListener('close',()=>{if(!dialog.open)clearRows()});
   return {sync:()=>render(false),clear:()=>{if(dialog.open)dialog.close();clearRows()}};
 }
