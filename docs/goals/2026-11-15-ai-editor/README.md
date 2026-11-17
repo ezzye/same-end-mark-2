@@ -241,3 +241,5 @@ The [boxing replay trial](../../verification/boxing-replay-20261117.md) compares
 ### 17 November — private recorded football, actual two-provider qualification
 
 [Recorded-football evidence](../../verification/real-recorded-football-20261117.md): both existing live provider routes and the persistent credit configuration were verified. Six real generation attempts used actual local recognition; an accepted scene was independently rejected for an unsupported detail, and later caption/Editor replies failed validation. No raw media was sent to providers. The separate signed-media/transcript browser journey passed, but provider output was not part of that delivered stream. Editorial acceptance stays open; this increment changes tests and evidence only.
+
+- **17 November, first-touch attribution.** A [saved-match replay and private peer-room trial](../../verification/football-first-touch-20261117.md) reproduced an invented touch, checked a targeted fix and delivered one independently reviewed post. Its match context was thin.

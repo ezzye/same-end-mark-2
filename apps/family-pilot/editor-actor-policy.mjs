@@ -98,6 +98,24 @@ export function hasUnsupportedRefereeDetail(text,sources){
  return sentences(text).some(clause=>official.test(clause)&&details.some(detail=>detail.test(clause)&&!source.some(item=>official.test(item)&&detail.test(item)&&!/(?:\bno\s+(?:clear|unobstructed|perfect)\b|\b(?:not|never|didn['’]t)\b[^.!?]{0,30}\b(?:clear|unobstructed|perfect)\b|\bnot\s+without\b|\b(?:would|could|might|may|if)\b)/iu.test(item))));
 }
 
+// A first touch cannot be inferred from a named player or from a later touch.
+// Preserve only a complete, unchanged cited source sentence, also requiring it
+// to be the entire signed passage. This conservative boundary prevents a short
+// quotation from dropping upstream context, negation or an uncertain identity.
+export function hasUnsupportedFirstTouch(copy, evidence) {
+  const firstTouch = /\b(?:(?:first(?:\s+ever)?|initial)\s+touch(?:es)?|touch(?:es|ed)?\s+(?:the\s+)?ball\s+for\s+the\s+first\s+time)\b/iu;
+  const normalize = text => text.trim().replace(/\s+/gu,' ').toLocaleLowerCase('en');
+  const claims = copy.match(/[^.!?;]+[.!?;]?/gu) ?? [];
+  return claims.some(claim => {
+    if (!firstTouch.test(claim)) return false;
+    const candidate=normalize(claim);
+    return !evidence.some(({quote,sourceText}) => {
+      const source=normalize(sourceText);
+      return normalize(quote)===source && candidate===source && /^[^.!?;]+[.!?]$/u.test(source);
+    });
+  });
+}
+
 export function hasUnsupportedFootballDetails(text, sources) {
   if(hasUnsupportedRefereeDetail(text,sources))return true;
   const sourceClauses = sources.flatMap(sentences);
