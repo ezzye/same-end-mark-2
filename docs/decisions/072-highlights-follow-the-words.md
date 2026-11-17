@@ -53,7 +53,6 @@ highlights, the best bits, fewer and better.
   reading its text. A local vision model would be a trial of its own, like the on-screen text trial (ADR-062), and a
   cue that arrives a minute after the event needs a longer rolling recording than the present sixty seconds.
 - The cause of a transfer that stops has not been found; this record makes the stop visible and bounded.
-- Measured on generated sound and scripted transcripts only. No real match, advert break or weak link.
-
+- Measured with generated programme audio and real browser tab capture. Separate browser peers exercised a shaped transfer failure and retry, and an ordinary viewer fetched an earlier clip during a generated break. Real broadcast and household measurements remain outstanding. [Release evidence](../verification/highlight-pacing-20261117.md).
 
 A sharer-side Editor check also withholds signed speech segments containing recognised promotion from generated posts and quotations. A segment that combines a sponsor message and match action is withheld as a whole from Editor copy; its original transcript remains unchanged, and separate sporting excerpts remain eligible. A suspect generated response is retried once, then any omission is shown in the Editor status. The deployed gateway's existing advertising thresholds are unchanged by this client check.
