@@ -29,15 +29,18 @@ export function createInviteEntry() {
   };
 }
 
-export type SwarmView = { connected: number; participants: number };
+export type SwarmView = { connected: number; participants: number; missedOption?: boolean };
 
 /**
  * Text for the "who is sharing" line. Only connected peer links and the
  * room's membership are counted; neither says anything about media delivery.
  */
-export function swarmLabel({ connected, participants }: SwarmView): string {
+export function swarmLabel({ connected, participants, missedOption }: SwarmView): string {
   const others = Math.max(0, participants - 1);
   if (!others) return 'Waiting for others to join';
   const people = `${others} other${others === 1 ? '' : 's'} in the room`;
-  return connected ? `${people} · connected to ${connected} peer${connected === 1 ? '' : 's'}` : `${people} · finding a peer connection`;
+  const connection = connected ? `${people} · connected to ${connected} peer${connected === 1 ? '' : 's'}` : `${people} · finding a peer connection`;
+  if (!missedOption) return connection;
+  return connected ? connection + ' · Some connection options were missed. You can keep using the room.'
+    : connection + ' · Some connection options were missed. If you stay disconnected, try rejoining.';
 }
