@@ -1,13 +1,13 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {webcrypto} from 'node:crypto';import {build} from 'esbuild';
 globalThis.crypto??=webcrypto;
-const out=await build({stdin:{contents:"export * from './src/transcript-event-selection';export * from './src/programme-position';export * from './src/transcript-room';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
-const {createTranscriptEventSelection,createTranscriptRoom,createProgrammePositions}=await import('data:text/javascript;base64,'+Buffer.from(out.outputFiles[0].text).toString('base64'));
+const out=await build({stdin:{contents:"export * from './src/editor-clip-source';export * from './src/commentary-room';export * from './src/transcript-event-selection';export * from './src/programme-position';export * from './src/transcript-room';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
+const {createEditorClipSource,createCommentaryRoom,createTranscriptEventSelection,createTranscriptRoom,createProgrammePositions}=await import('data:text/javascript;base64,'+Buffer.from(out.outputFiles[0].text).toString('base64'));
 const id=n=>Buffer.alloc(32,n).toString('base64url');
 async function fixture(){
  const keys=await crypto.subtle.generateKey({name:'Ed25519'},true,['sign','verify']),sourceKey=Buffer.from(await crypto.subtle.exportKey('raw',keys.publicKey)).toString('base64url'),recordingId=id(4);let current=true,retained=true;
  const room=createTranscriptRoom(()=>{}),positions=createProgrammePositions();const base={roomId:'r',sourceKey,privateKey:keys.privateKey,current:()=>current,peers:()=>[],send:()=>true,changed:()=>{}};room.attach(base);positions.attach({...base,subject:(kind,key)=>{const e=room.list().find(e=>e.id===key);return e?{signature:e.signature}:undefined}});
  const one=await room.publish('A shot and the crowd goes wild',1000,2000),two=await room.publish('The referee points to the spot',3000,4000);const pos=async e=>positions.publish('transcript',e.id,{recordingId,startMs:e.startMs+100,endMs:e.endMs+100,precision:'estimated',uncertaintyMs:200});const p1=await pos(one),p2=await pos(two),window={continuity:7,startMs:0,endMs:10000,omittedSegments:0};
- const batch=[{entry:one,position:p1,window},{entry:two,position:p2,window}];const ctx={roomId:'r',sourceKey,recordingId,current:()=>current,subject:id=>room.list().find(e=>e.id===id),position:id=>positions.get('transcript',id),retained:()=>retained,now:()=>Date.now()};return {batch,ctx,room,positions,stop:()=>current=false,expire:()=>retained=false};
+ const batch=[{entry:one,position:p1,window},{entry:two,position:p2,window}];const ctx={roomId:'r',sourceKey,recordingId,current:()=>current,subject:id=>room.list().find(e=>e.id===id),position:id=>positions.get('transcript',id),retained:()=>retained,now:()=>Date.now()};return {batch,ctx,room,positions,base,stop:()=>current=false,expire:()=>retained=false};
 }
 const response={event:{kind:'goal-like',evidence:[{index:0,quote:'crowd goes wild'}]}};
 const pick=async()=>response;
@@ -17,3 +17,108 @@ test('gaps, omissions, changed recording and tampered signed positions fail befo
 test('revision, restart, cancellation and lost retention fence asynchronous results',async()=>{for(const action of ['revision','restart','cancel','late']){const f=await fixture(),s=createTranscriptEventSelection();let finish;const task=s.select(f.batch,f.ctx,()=>new Promise(r=>finish=r));if(action==='revision')await f.room.correct(f.batch[0].entry.id,'The corrected commentary says another thing');if(action==='restart')f.stop();if(action==='cancel')s.cancel();if(action==='late')f.expire();finish(response);await assert.rejects(task)}});
 test('superseded in-flight request retains its slot until settlement, then latest starts',async()=>{const f=await fixture(),s=createTranscriptEventSelection();let finish,started=0;const pending=s.select(f.batch,f.ctx,()=>new Promise(r=>finish=r));const newer=s.select(f.batch,f.ctx,async()=>{started++;return response});assert.equal(started,0);finish(response);await assert.rejects(pending);assert(await newer);assert.equal(started,1)});
 test('individually signed positions with inconsistent source offsets are rejected',async()=>{const f=await fixture(),e=f.batch[1].entry;const p=await f.positions.publish('transcript',e.id,{recordingId:f.ctx.recordingId,startMs:13100,endMs:14100,precision:'estimated',uncertaintyMs:200});await assert.rejects(createTranscriptEventSelection().select([f.batch[0],{...f.batch[1],position:p}],f.ctx,pick),/clock/)});
+
+
+async function editorCutFixture(accept = () => true) {
+  const f = await fixture();
+  const offers = [];
+  let validWindow = true;
+  const cutter = createEditorClipSource({
+    context: () => f.ctx,
+    standing: post => desk.list().includes(post),
+    offer: (event, current) => { if (!accept()) return false; offers.push({event, current}); return true; },
+  });
+  const desk = createCommentaryRoom(() => {}, post => cutter.issued(post));
+  desk.attach({...f.base, transcripts: () => f.room.list()});
+  const post = {
+    kind: 'key-moment', headline: 'The referee points to the spot', significance: 3,
+    text: 'A shot draws a roar from the crowd. The referee points to the spot.',
+    model: 'deepseek-flash',
+    // The Editor may cite the outcome first. Recording order remains authoritative.
+    evidence: [...f.batch].reverse().map(({entry}) => ({id:entry.id, revision:entry.revision, quote:entry.text})),
+  };
+  return {...f, offers, desk, cutter, post,
+    publish: (value=post) => desk.publish(value, f.room.list(), () => true),
+    observe: row => cutter.observe(row, () => validWindow),
+    invalidate: () => {validWindow = false;},
+  };
+}
+
+test('a locally signed Editor post waits for both observed source positions and cuts in recording order', async () => {
+  const f = await editorCutFixture();
+  f.observe(f.batch[0]);
+  await f.publish();
+  assert.equal(f.offers.length, 0);
+  f.observe(f.batch[1]);
+  assert.equal(f.offers.length, 1);
+  const {event,current} = f.offers[0];
+  assert.equal(current(), true);
+  assert.deepEqual([event.recordingId,event.startMs,event.endMs], [f.ctx.recordingId,1100,4100]);
+  assert.deepEqual(event.evidence.map(e => e.id), f.batch.map(x => x.entry.id));
+  f.observe(f.batch[1]);
+  assert.equal(f.offers.length, 1);
+  await f.desk.remove(f.desk.list()[0].id);
+  assert.equal(current(), false);
+});
+
+test('only a standing highest-significance key moment triggers the editor cut', async () => {
+  const f = await editorCutFixture();
+  f.batch.forEach(f.observe);
+  await f.publish({...f.post, kind:'update', significance:2});
+  assert.equal(f.offers.length, 0);
+  await f.publish();
+  assert.equal(f.offers.length, 1);
+  f.invalidate();
+  assert.equal(f.offers[0].current(), false);
+});
+
+test('capture restarts, discontinuous observations and corrected source words fence editor cuts', async () => {
+  const f = await editorCutFixture();
+  f.observe(f.batch[0]);
+  f.observe({...f.batch[1], window:{...f.batch[1].window, continuity:8}});
+  await f.publish();
+  assert.equal(f.offers.length, 0);
+  f.cutter.clear();
+  f.batch.forEach(f.observe);
+  await f.publish();
+  assert.equal(f.offers.length, 1);
+  await f.room.correct(f.batch[0].entry.id, 'The crowd noise was from earlier.');
+  assert.equal(f.offers[0].current(), false);
+  f.cutter.clear();
+  assert.equal(f.offers[0].current(), false);
+});
+
+test('fresh recorder capacity retries a signed key moment even after the commentary falls silent', async () => {
+  let ready = false;
+  const f = await editorCutFixture(() => ready);
+  f.batch.forEach(f.observe);
+  await f.publish();
+  assert.equal(f.offers.length, 0);
+  ready = true;
+  f.cutter.retry();
+  assert.equal(f.offers.length, 1);
+  f.cutter.retry();
+  assert.equal(f.offers.length, 1);
+});
+
+test('two cited windows retain their own bounds across intervening observed speech', async () => {
+  const f = await editorCutFixture();
+  const [first] = f.batch;
+  const middle = await f.room.publish('Players move across the pitch.', 11000,13000);
+  const last = await f.room.publish('The keeper tips the ball wide.', 20500,21800);
+  const observeAt = async (entry, startMs) => {
+    const position = await f.positions.publish('transcript',entry.id,{
+      recordingId:f.ctx.recordingId, startMs:entry.startMs+100, endMs:entry.endMs+100,precision:'estimated',uncertaintyMs:200,
+    });
+    f.observe({entry,position,window:{...first.window,startMs,endMs:startMs+10000}});
+  };
+  f.observe(first);
+  await observeAt(middle,10000);
+  await observeAt(last,20000);
+  await f.publish({...f.post, evidence:[first.entry,last].map(entry=>({id:entry.id,revision:entry.revision,quote:entry.text}))});
+  assert.equal(f.offers.length,1);
+  assert.deepEqual(f.offers[0].event.evidence.map(e=>e.id),[first.entry.id,last.id]);
+  assert.deepEqual([f.offers[0].event.transcriptStartMs,f.offers[0].event.transcriptEndMs],[1000,21800]);
+  await f.room.correct(middle.id,'This was earlier in the game.');
+  assert.equal(f.offers[0].current(),false);
+});

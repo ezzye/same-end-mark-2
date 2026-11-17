@@ -25,3 +25,7 @@ What the sharer's laptop cuts, keeps and sends first is unchanged: clips are sti
 ## Follow-up on 16 November 2026
 
 The primary sharer now gives completed clips that match a source-backed key moment preference when making space. The controlled comparison covers card churn, reopening storage and peer playback. Capture timing and the order of outgoing clips remain open. [Retention comparison](../verification/important-clip-retention-20261116.md)
+
+## Source cuts for editorial key moments, 17 November 2026
+
+The primary host can use the signed Editor decision and its observed speech intervals to select a cut from its retained recording. This connects the sport-specific editorial choice to capture. Ongoing playback, the recording budget and explicit viewer Play are preserved. [Capture comparison and remaining limits](../verification/editor-key-moment-capture-20261117.md)
