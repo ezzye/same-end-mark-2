@@ -90,7 +90,16 @@ export function hasUnsupportedScoreState(copy, citations) {
     }));
   });
 }
+/** Narrow checks for invented observations about the referee's view or decisiveness. */
+export function hasUnsupportedRefereeDetail(text,sources){
+ const official=/\b(?:referee|ref|official)\b/iu;
+ const details=[/\b(?:a |the )?(?:clear|unobstructed|perfect) (?:view|sight|line of sight)\b/iu,/\bwithout (?:any )?hesitation\b|\b(?:did not|didn['’]t|never) hesitate\b/iu];
+ const source= sources.flatMap(sentences);
+ return sentences(text).some(clause=>official.test(clause)&&details.some(detail=>detail.test(clause)&&!source.some(item=>official.test(item)&&detail.test(item)&&!/(?:\bno\s+(?:clear|unobstructed|perfect)\b|\b(?:not|never|didn['’]t)\b[^.!?]{0,30}\b(?:clear|unobstructed|perfect)\b|\bnot\s+without\b|\b(?:would|could|might|may|if)\b)/iu.test(item))));
+}
+
 export function hasUnsupportedFootballDetails(text, sources) {
+  if(hasUnsupportedRefereeDetail(text,sources))return true;
   const sourceClauses = sources.flatMap(sentences);
   for (const clause of sentences(text)) {
     const actions = ACTION_GROUPS.filter(pattern => pattern.test(clause));

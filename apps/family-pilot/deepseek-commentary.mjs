@@ -8,7 +8,7 @@ import {containsNumericalScore} from './numerical-score-policy.mjs';
 import {EVENT_SELECTION_PROMPT} from './event-selection-prompt.mjs';
 import {validateEventSelectionResult} from './event-selection-contract.mjs';
 import {editorPrompt, editorCaptionPrompt} from './editor-prompts.mjs';
-import {hasUnsupportedActorClaim,hasUnsupportedSpecifics,hasUnsupportedFootballDetails,hasUnsupportedScoreState,needsSourceFirst,sourceQuoteHeading,extractiveUpdate,omitsSourceDevelopment,hasUnnamedDelivery,actorFallback} from './editor-actor-policy.mjs';
+import {hasUnsupportedActorClaim,hasUnsupportedSpecifics,hasUnsupportedFootballDetails,hasUnsupportedRefereeDetail,hasUnsupportedScoreState,needsSourceFirst,sourceQuoteHeading,extractiveUpdate,omitsSourceDevelopment,hasUnnamedDelivery,actorFallback} from './editor-actor-policy.mjs';
 import {EDITOR_MODEL_KINDS, EDITOR_LIMITS, validateEditorContext, validateEditorFields, validateEditorNotes} from './editor-contract.mjs';
 import {EDITOR_DEFAULT_PROFILE, editorGlossary, glossaryMatches, glossaryQuote} from './editor-glossary.mjs';
 const ENDPOINT = 'https://api.deepseek.com/chat/completions';
@@ -348,6 +348,12 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
       // Corrections retain the stricter correction policy below, even when the
       // same window also contains an ambiguous delivery.
       const gist = standard === 'gist' && purpose === 'editor';
+      if(gist&&profile==='football'&&output.text&&hasUnsupportedRefereeDetail(`${editorial.headline}. ${output.text}`,verifiedEvidence.map(item=>item.quote))){
+        const fallback=actorFallback(transcripts,freshEntries,verifiedEvidence,true);
+        if(!fallback||fallback.kind!=='quote')throw fail('COMMENTARY_POLICY');
+        output.text=fallback.text;verifiedEvidence=fallback.evidence;
+        editorial={kind:'quote',headline:'From the commentary',significance:1};proposed={};
+      }
       if (gist && profile === 'football' && output.text && hasUnsupportedScoreState(`${editorial.headline}. ${output.text}`, verifiedEvidence.map(item => item.quote))) {
         // Preserve the cited moment only when the complete, bounded source
         // passage is available. Never retain the invented headline or extras.

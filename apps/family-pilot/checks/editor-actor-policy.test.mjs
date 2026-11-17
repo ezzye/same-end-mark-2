@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {hasUnsupportedActorClaim} from '../editor-actor-policy.mjs';
+import {hasUnsupportedActorClaim,hasUnsupportedRefereeDetail,hasUnsupportedFootballDetails} from '../editor-actor-policy.mjs';
 import {createDeepseekCommentary} from '../deepseek-commentary.mjs';
 
 const guard=(headline,text,...sources)=>hasUnsupportedActorClaim(headline,text,sources);
@@ -118,4 +118,19 @@ test('a ball is not upgraded into a shot and a cited save wins the fallback',asy
  const saves=[{...src[0],text:'That is a fine save by the Fenwick goalkeeper.'},{...src[1],text:'The away team now have a corner.'}];
  const savePost={...model,headline:'A fine save',text:'The shot is saved.',evidence:[{ref:'1',quote:saves[0].text},{ref:'2',quote:saves[1].text}]};
  const result=await run(savePost,saves,[1,2]);assert.equal(result.text,saves[0].text);assert.equal(result.evidence[0].id,'a');
+});
+
+test('gist cannot add the referee view or certainty without cited support',async()=>{
+ const clean='The referee points to the spot and awards a penalty.';
+ for(const phrase of ['The referee had a clear view and awards a penalty.','The referee awards a penalty without hesitation.']){
+  assert(hasUnsupportedRefereeDetail(phrase,[clean]));assert(hasUnsupportedFootballDetails(phrase,[clean]));
+  const sources=[{id:'a',revision:0,startMs:0,endMs:2000,text:clean},{id:'b',revision:0,startMs:3000,endMs:5000,text:'The players gather around the referee.'}];
+  const output={kind:'key-moment',headline:'Penalty awarded',text:phrase,significance:3,evidence:[{ref:'1',quote:clean}],notes:[],revises:'',explain:''};
+  const writer=createDeepseekCommentary({apiKey:'test',standard:'gist',entailmentCheck:async()=>({supported:true}),fetchImpl:async()=>response(output)});
+  const post=await writer({purpose:'editor',transcripts:sources,freshRefs:[1,2]});assert(!/clear view|without hesitation/i.test(post.text));assert.equal(post.text,clean);
+ }
+ assert(hasUnsupportedRefereeDetail('The referee had a clear view.', ['The referee did not have a clear view.']));
+ const explicit='The referee had a clear view and awarded a penalty without hesitation.';assert.equal(hasUnsupportedRefereeDetail(explicit,[explicit]),false);
+ const writer=createDeepseekCommentary({apiKey:'test',standard:'gist',entailmentCheck:async()=>({supported:true}),fetchImpl:async()=>response({kind:'key-moment',headline:'Penalty awarded',text:explicit,significance:3,evidence:[{ref:'1',quote:explicit}]})});
+ const post=await writer({purpose:'editor',transcripts:[{id:'a',revision:0,startMs:0,endMs:2000,text:explicit}],freshRefs:[1]});assert.equal(post.text,explicit);
 });
