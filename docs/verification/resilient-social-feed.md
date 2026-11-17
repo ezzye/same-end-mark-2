@@ -279,3 +279,5 @@ The [abrupt owner-closure trials](mobile-surviving-publisher-20261115.md#abrupt-
 [A complete referee ruling](decision-passage-20261117.md) adds SF-06 evidence for a correction, its reason and the restart in one received post.
 
 [Keeping received words when a sharer leaves](retained-source-words-20261117.md) extends SF-02 and SF-03 coverage to an already received second-sharer clip, playback with a mobile chat draft, and withdrawal of the original grant.
+
+[A returning holder serves a saved clip](returned-holder-catalogue-20261117.md) extends SF-03 and SF-04 with a newcomer arriving while the complete copy is offline and a timed discovery comparison after a cold disk restore.
