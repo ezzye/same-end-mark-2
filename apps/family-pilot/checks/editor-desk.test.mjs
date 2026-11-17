@@ -524,3 +524,18 @@ test('hypothetical and unrelated rulings do not become goal corrections',async()
   try{await d.say([source,2000,7000]);await d.until(()=>d.f.host.list().length===1);assert.notEqual(d.f.host.list()[0].kind,'correction');assert.doesNotMatch(d.f.host.list()[0].text,/ruled out|overturned/)}finally{d.close()}
  }
 });
+
+test('a guarded quote remains contiguous and is accepted by the signed host and viewer',async()=>{
+ const source='Goal - The Home Team has scored. The Home Team needs one mill. The ball is in the net.';
+ const d=await desk(body=>result(body,{kind:'quote',headline:'The commentary',significance:2,text:source}));
+ try{
+  await d.say([source,2000,7000]);await d.until(()=>d.f.host.list().length===1);
+  const host=d.f.host.list()[0],frame=commentaryFrames(d.f.sent).at(-1);
+  assert.equal(host.kind,'quote');assert.equal(host.headline,'The commentary');assert.equal(host.significance,2);
+  assert.equal(host.text,'Goal - The Home Team has scored.');assert(source.includes(host.text));
+  assert.equal(host.evidence[0].quote,source);assert.ok(frame);
+  d.f.viewer.receive('p',frame);
+  assert.equal(d.f.viewer.list().length,1);assert.equal(d.f.viewer.list()[0].text,host.text);
+  assert.equal(d.f.viewer.list()[0].kind,'quote');assert.equal(d.f.viewer.list()[0].evidence[0].quote,source);
+ }finally{d.close()}
+});

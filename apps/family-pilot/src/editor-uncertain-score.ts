@@ -42,6 +42,10 @@ export function protectUncertainScore(post:EditorPost,profile:EditorProfile,snap
   const parts=paragraph.match(/[^.!?]+[.!?]+|[^.!?]+$/gu)??[];
   return parts.map(s=>s.trim()).filter(s=>s&&!unsafe(s)&&!(unsupportedGoal&&goalClaim.test(s))).join(' ');
  }).filter(Boolean).join('\n\n');
- const text=safeCopy||goal||'';
+ // A quote must remain one contiguous verbatim passage from its source.
+ // Joining safe sentences across a removed clause would fabricate a quote.
+ const text=post.kind==='quote'
+  ? quoted.find(s=>post.text.includes(s)&&!unsafe(s)&&!(unsupportedGoal&&goalClaim.test(s)))??''
+  : safeCopy||goal||'';
  return {guarded:true,post:{...post,headline:unsafe(post.headline)||unsupportedGoal?'From the commentary':post.headline,text}};
 }
