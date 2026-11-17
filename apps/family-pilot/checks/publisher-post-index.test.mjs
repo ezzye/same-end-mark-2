@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash,generateKeyPairSync,randomBytes,sign} from 'node:crypto';
 import {publisherPayload} from '../publisher-contract.mjs';
-import {publisherPostPayload,publisherCaptionPayload,publisherRenditionPayload,validatePublisherPostCommit} from '../publisher-post-contract.mjs';
+import {publisherPostPayload,publisherCaptionPayload,publisherRenditionPayload,publisherAudioPayload,validatePublisherPostCommit} from '../publisher-post-contract.mjs';
 import {applyPublisherRecord} from '../infra/publisher-registry.mjs';
-import {commitPublisherPost,commitPublisherCaption,commitPublisherRendition,readPublisherPostIndex,PUBLISHER_POST_LIMIT,PUBLISHER_POST_MEMBER_LIMIT,PUBLISHER_POST_MAX_RETAIN_MS,publisherPostSnapshotFor} from '../infra/publisher-post-index.mjs';
+import {commitPublisherPost,commitPublisherCaption,commitPublisherRendition,commitPublisherAudio,readPublisherPostIndex,PUBLISHER_POST_LIMIT,PUBLISHER_POST_MEMBER_LIMIT,PUBLISHER_POST_MAX_RETAIN_MS,publisherPostSnapshotFor} from '../infra/publisher-post-index.mjs';
 
 const pair=()=>{const {publicKey,privateKey}=generateKeyPairSync('ed25519');return {publicKey:publicKey.export({format:'der',type:'spki'}).subarray(-32).toString('base64url'),privateKey}};
 const key=()=>randomBytes(32).toString('base64url');
@@ -154,4 +154,24 @@ test('maximum negotiated snapshots fit a 32 KiB frame independently',()=>{
  const captions=entries.map(e=>({clipId:e.clipId,captionSha256:'f'.repeat(64)}));const renditions=entries.map(e=>({clipId:e.clipId,renditionSha256:'f'.repeat(64)}));
  for(const extra of [{captions},{renditions}])assert(Buffer.byteLength(JSON.stringify({...base,...extra}),'utf8')<32768);
  assert(Buffer.byteLength(JSON.stringify({...base,captions,renditions}),'utf8')>32768);
+});
+
+
+test('audio commitment is signed, parent-bound, grant-bound, durable and bounded',()=>{
+ const f=setup(),parent=f.proof();commitPublisherPost(f.room,'publisher',parent,f.now);
+ const body={version:'semk2-source-audio/1',roomId:f.room.roomId,member:f.member,sourceKey:f.publisher.publicKey,generation:1,clipId:parent.clipId,cardSha256:parent.cardSha256,audioSha256:hash('exact signed audio'),expiresAtMs:parent.expiresAtMs};
+ const signed=(extra={})=>{const b={...body,...extra};return {...b,signature:sign(null,publisherAudioPayload(b),f.publisher.privateKey).toString('base64url')}};
+ for(const bad of [signed({roomId:key()}),signed({clipId:key()}),signed({cardSha256:hash('wrong')}),signed({generation:2}),signed({member:hash('wrong grant')}),signed({expiresAtMs:f.now}),{...signed(),audioSha256:hash('tampered')},{...signed(),extra:true}])assert.throws(()=>commitPublisherAudio(f.room,'publisher',bad,f.now));
+ assert.throws(()=>commitPublisherAudio(f.room,'holder',signed(),f.now));
+ assert.equal(commitPublisherAudio(f.room,'publisher',signed(),f.now).inserted,true);assert.equal(commitPublisherAudio(f.room,'publisher',signed(),f.now+1).inserted,false);assert.throws(()=>commitPublisherAudio(f.room,'publisher',signed({audioSha256:hash('different')}),f.now+2),/conflict/);
+ assert.equal(readPublisherPostIndex(f.room,'holder',f.now+3).audio,undefined);
+ const restored=JSON.parse(JSON.stringify(f.room));applyPublisherRecord(restored,f.record(2,'revoke'),f.now+4);delete restored.members.publisher;
+ const snapshot=readPublisherPostIndex(restored,'holder',f.now+5,false,false,true);assert.deepEqual(snapshot.audio,[{clipId:parent.clipId,audioSha256:body.audioSha256}]);assert.throws(()=>commitPublisherAudio(restored,'publisher',signed(),f.now+5),/authority/);
+ assert.equal(readPublisherPostIndex(restored,'holder',parent.expiresAtMs,false,false,true).audio.length,0);
+});
+
+test('audio index rejects orphan, duplicate and excessive metadata and fits bounded frame',()=>{
+ const f=setup(),parent=f.proof();commitPublisherPost(f.room,'publisher',parent,f.now);
+ for(const audio of [[{clipId:key(),audioSha256:hash('x')}],[{clipId:parent.clipId,audioSha256:hash('x')},{clipId:parent.clipId,audioSha256:hash('y')}],[{clipId:parent.clipId,audioSha256:'wrong'}]]){const room=structuredClone(f.room);room.publisherPostIndex.audio=audio;assert.throws(()=>readPublisherPostIndex(room,'holder',f.now,false,false,true),/unavailable/)}
+ const max=Number.MAX_SAFE_INTEGER,entries=Array.from({length:64},()=>({member:'f'.repeat(64),sourceKey:key(),generation:1000000,clipId:key(),cardSha256:'f'.repeat(64),expiresAtMs:max,committedAtMs:max-1}));const audio=entries.map(e=>({clipId:e.clipId,audioSha256:'f'.repeat(64)}));assert(Buffer.byteLength(JSON.stringify({type:'publisher-post-snapshot',nonce:key(),revision:max,roomExpiresAtMs:max,asOfMs:max-1,entries,audio}))<32768);
 });
