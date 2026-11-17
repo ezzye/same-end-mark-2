@@ -5,7 +5,7 @@ const out=await build({entryPoints:['src/timeline-view.ts'],bundle:true,platform
 const {createTimelineView,configureRoomControls}=await import('data:text/javascript;base64,'+Buffer.from(out.outputFiles[0].text).toString('base64'));
 
 // Layout arithmetic is deterministic fixture geometry, not native browser output.
-function fixture({nested=false,wrapReserve=false,persistentComposer,correctTranscript}={}){
+function fixture({nested=false,wrapReserve=false,persistentComposer,correctTranscript,clipState}={}){
  let y=0,reflow=0,selected,reader,scrollCalls=0,actions=0;const events=new Map(),all=[];
  const view={innerWidth:persistentComposer==='top'?390:1000,innerHeight:700,get scrollY(){return y},scrollTo({top}){y=top;scrollCalls++},scrollBy(options,delta){y+=typeof options==='object'?(options.top??0):(delta??0);scrollCalls++},getComputedStyle(node){return {overflowY:node===timeline&&nested?'auto':'visible',display:node.hidden?'none':'block',visibility:'visible',opacity:'1',position:node===composer&&persistentComposer?'sticky':'static',top:persistentComposer==='side'?'40px':'0px'}},addEventListener(k,fn){const list=events.get(k)||[];list.push(fn);events.set(k,list)}};
  const doc={defaultView:view,activeElement:null,fullscreenElement:null,createElement:t=>new Element(t),getElementById:id=>all.find(n=>n.id===id)||null,querySelector:q=>q==='#room-feed .composer'?composer:null,elementFromPoint:()=>reader||null};
@@ -27,7 +27,7 @@ function fixture({nested=false,wrapReserve=false,persistentComposer,correctTrans
  }
  const body=new Element(),panel=new Element(),feed=new Element(),timeline=new Element('ol'),composer=new Element(),input=new Element('input'),latest=new Element('button'),announcement=new Element();doc.body=body;doc.documentElement=body;panel.id='session-panel';feed.id='room-feed';timeline.id='room-timeline';if(nested)timeline.clientHeight=100;composer.className='composer';if(persistentComposer)composer.id='room-composer';latest.id='timeline-latest';body.append(panel);panel.append(feed);if(persistentComposer)feed.append(composer,timeline,latest,announcement);else feed.append(timeline,latest,composer,announcement);composer.append(input);
  globalThis.document=doc;
- const api=createTimelineView(timeline,announcement,latest,()=>({local:true,available:1,busy:false}),()=>{actions++},correctTranscript,()=>!!correctTranscript);
+ const api=createTimelineView(timeline,announcement,latest,clipState??(()=>({local:true,available:1,busy:false})),()=>{actions++},correctTranscript,()=>!!correctTranscript);
  const emit=(type,event={})=>{for(const listener of events.get(type)||[])listener({target:timeline,...event})};
  return {api,doc,panel,timeline,input,latest,Element,emit,get y(){return y},set y(v){y=v},set reflow(v){reflow=v},get calls(){return scrollCalls},get actions(){return actions},set reader(v){reader=v},set player(v){selected=v}};
 }
@@ -438,7 +438,8 @@ test('source words are marked only for the exact excerpt ids and revisions a sta
 });
 
 test('the Editor\'s copy is the text of the feed: read transcript folds to source words, the clip carries the post, and the score stands on its own line',()=>{
- const f=fixture(),card={...clip,value:{...clip.value,roomId:'room',sourceKey:'source',signature:'clip-signature',manifest:{sha256:'hash'}}};
+ const card={...clip,value:{...clip.value,caption:'Recorded moment · about 2026-11-17T13:57:00Z · partial context',roomId:'room',sourceKey:'source',signature:'clip-signature',manifest:{sha256:'hash'}}};
+ let description;const f=fixture({clipState:()=>({local:true,available:1,busy:false,description})});
  const excerpt=(id,text,startMs)=>({id,roomId:'room',sourceKey:'source',signature:'sig-'+id,revision:0,text,startMs,endMs:startMs+800});
  const before=excerpt('before','wondering past who built trying to pull it back.',200),cited=excerpt('cited','The referee points to the spot.',1200),after=excerpt('after','Play goes on now.',9000);
  const copy='The referee points to the spot after a tangle in the area. The home side have a penalty and the speakers think it is the right call.',line=' Score on screen: ESP 0–0 ENG (8:42).';
@@ -460,6 +461,14 @@ test('the Editor\'s copy is the text of the feed: read transcript folds to sourc
  // The clip: the same copy as its text, labelled as AI.
  const clipRow=f.timeline.children.find(r=>r.dataset.entryType==='clip'),clipCopy=nodes(clipRow).find(n=>n.className==='clip-editor-copy');assert(clipCopy&&!clipCopy.hidden);assert.equal(clipCopy.dataset.editorPost,'desk');
  assert.deepEqual(clipCopy.children.map(n=>n.textContent),['Penalty given','',copy,'']);
+ // The same card receives its signed audio transcript after its Editor post.
+ const speech=nodes(clipRow).find(n=>n.textContent==='From the shared screen');
+ assert(speech.hidden);
+ const words='The referee points to the spot and gives the penalty.';
+ description={type:'clip-audio-transcript',roomId:'room',sourceKey:'source',clipId:card.value.clipId,manifestSha256:'hash',durationMs:card.value.durationMs,signature:'signed-sample',text:words,evidence:[{transcript:{text:words,sampleStartMs:0,sampleEndMs:3000}}]};
+ f.api.render(items);assert.match(speech.textContent,/From the clip's sound: The referee/);assert.equal(speech.hidden,false,'late words must be visible alongside the Editor post');
+ description=undefined;f.api.render(items);assert.equal(speech.hidden,true,'the generic label stays hidden when the reading is removed');
+
  // The host's edit must never keep the AI's superseded headline beside the new words.
  f.api.render(items.map(i=>i===post?{...post,value:{...value,edited:true,text:'The sharer changed the account.'}}:i));
  assert.equal(clipCopy.children[0].hidden,true);assert.equal(clipCopy.children[0].textContent,'');assert.equal(clipCopy.children[2].textContent,'The sharer changed the account.');assert.match(clipCopy.children[3].textContent,/Edited by the sharer/);
