@@ -37,6 +37,8 @@ This release starts with the eight patches based on `2fdbfb4`, integrated with t
 
 See the [earlier Safari trial](../../verification/ios-selected-file-20261115.md) for its exact scope. The [production release and physical Pixel results](../../verification/room-passages-20261116.md) record the two deployed changes and the short mobile trial. A later [100-minute Mac-to-Pixel trial on 5G](../../verification/mac-pixel-natural-renewal-20261116.md) passed natural renewal, fresh playable video and correctly scored Editor posts on the public site.
 
+The [17 November cellular trial](../../verification/editor-key-moment-capture-20261117.md#gateway-repair-and-physical-recheck) verified that a Pixel could follow the Editor post to the specific 38-second clip and play it over 5G. The Mac captured a fictional chance. Whole-event acceptance remains open.
+
 ## How we will know
 
 Judged by evenings, not component checks: three real events in a row, one of them boxing, where a friend arrives from
