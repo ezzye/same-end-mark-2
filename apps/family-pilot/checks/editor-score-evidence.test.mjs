@@ -31,5 +31,8 @@ test('source-reported non-numeric score state survives while ordinary chance wor
 test('unsupported score headline is removed even when the body is accurate',async()=>{
  const source='Mara races clear and strikes the ball. It flashes just wide of the post.';
  const result=await run(source,source,'The match stays goalless');
- assert.equal(result.headline,'From the commentary');assert.equal(result.text,source);
+ assert.equal(result.headline,'Clear chance');assert.equal(result.text,source);
+ const routine='The defender rolls the ball back to the goalkeeper.';
+ const update=await run(routine,routine,'The match stays goalless');
+ assert.equal(update.headline,'From the commentary');assert.equal(update.text,routine);
 });
