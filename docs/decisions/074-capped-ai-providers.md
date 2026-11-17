@@ -1,6 +1,6 @@
 # ADR-074: Capped OpenAI and prepaid DeepSeek
 
-Date: 17 November 2026. Status: implementation qualified locally; release verification in progress.
+Date: 17 November 2026. Status: released and verified within the scope recorded below.
 
 ## Owner request and provider decision
 
