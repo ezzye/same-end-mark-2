@@ -59,6 +59,7 @@ async function fixture() {
   const expiresAtMs = Date.now() + 120000;
   const engines = new Map(), wire = [];
   let peers = ['publisher', 'holder'], parentProof, captionProof;
+  const parents=new Map(),captions=new Map();let latestClip;
   let holder;
 
   function makeHub(who, ownerKey = owner.publicKey) {
@@ -70,7 +71,7 @@ async function fixture() {
       send: (to, raw) => (wire.push({who, to, raw}), true),
       canForward: () => true,
       mayPublish: (_source, peer, local) => local ? who === 'publisher' : peer === 'publisher',
-      committed: () => parentProof, committedCaption: () => captionProof,
+      committed: id => parents.get(id), committedCaption: id => captions.get(id),
       changed() {}, added() {},
     });
   }
@@ -87,7 +88,7 @@ async function fixture() {
       if (message.to === 'publisher') publisher.receive(message.who, message.raw);
     }
   }
-  async function publish() {
+  async function publish(captionText = 'A shot is described.') {
     const card = await publisher.publish(source, 'Original', [
       input('init', 0, Uint8Array.of(1, 2)), input('media', 1, Uint8Array.of(3, 4, 5)),
     ], 2000, signal());
@@ -99,7 +100,7 @@ async function fixture() {
       id: randomKey(), revision: 0, text: 'A shot and a goal.',
     }, publisherIdentity.privateKey, card);
     const caption = await publisher.publishCaption(source, card, {
-      text: 'A shot is described.', model: 'deepseek-flash',
+      text: captionText, model: 'deepseek-flash',
       evidence: [{id: speech.id, revision: 0, quote: 'shot'}],
     }, [speech], () => true);
     drain();
@@ -108,6 +109,7 @@ async function fixture() {
       committedAtMs: now, expiresAtMs: card.expiresAtMs};
     parentProof = {entry, now};
     captionProof = {entry, now, captionSha256: await publisherCaptionDigest(caption)};
+    latestClip=card.clipId;parents.set(latestClip,parentProof);captions.set(latestClip,captionProof);
     return {card, caption};
   }
   function reopen() {
@@ -142,7 +144,8 @@ async function fixture() {
     owner, source, publisher, publish, drain, reopen, header,
     get holder() {return holder},
     get captionProof() {return captionProof},
-    set captionProof(value) {captionProof = value},
+    set captionProof(value) {captionProof = value;if(value)captions.set(latestClip,value);else captions.delete(latestClip)},
+    setCaptionProof(id,value){if(value)captions.set(id,value);else captions.delete(id)},
     close() {publisher.clear(); holder.clear()},
   };
 }
@@ -206,6 +209,31 @@ test('media received before caption is updated when the caption commitment arriv
     await reopened.enableStorage();
     assert.deepEqual(reopened.captions(), [caption]);
   } finally { f.close() }
+});
+
+test('first caption commitment arriving during another caption reconciliation is saved',async()=>{
+ const f=await fixture();
+ try{
+  await f.holder.enableStorage();
+  const first=await f.publish('First description.'),firstProof=f.captionProof;f.setCaptionProof(first.card.clipId,undefined);
+  const second=await f.publish('Second description.');
+  await f.holder.refreshCommitted();await f.holder.download(first.card.clipId,signal());await f.holder.download(second.card.clipId,signal());
+  assert.equal((await f.header(first.card)).caption,undefined);assert.deepEqual((await f.header(second.card)).caption,second.caption);
+  const digest=crypto.subtle.digest.bind(crypto.subtle);let count=0,release,entered;
+  const gate=new Promise(r=>release=r),started=new Promise(r=>entered=r);
+  Object.defineProperty(crypto.subtle,'digest',{configurable:true,value:async(algorithm,data)=>{
+   if(new TextDecoder().decode(data).includes('Second description.')&&++count===2){entered();await gate}
+   return digest(algorithm,data);
+  }});
+  try{
+   const oldRefresh=f.holder.refreshCommitted();await started;
+   f.setCaptionProof(first.card.clipId,firstProof);const newRefresh=f.holder.refreshCommitted();
+   release();await Promise.all([oldRefresh,newRefresh]);
+   assert.deepEqual((await f.header(first.card)).caption,first.caption,'the incoming first commitment is reconciled');
+  }finally{release();delete crypto.subtle.digest}
+  const reopened=f.reopen();await reopened.enableStorage();
+  assert.deepEqual(reopened.captionFor(first.card).caption,first.caption,'the exact committed caption survives the holder reopening');
+ }finally{f.close()}
 });
 
 for (const change of ['close storage', 'replace commitment']) {
