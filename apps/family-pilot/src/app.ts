@@ -1799,23 +1799,28 @@ const publisherGrantView=createPublisherRequestView(publisherGrantsBox,{
 });
 function renderPublisher(){
  const panel=$('publisher-panel');if(!panel)return;
- const visible=!!publisherControl&&roomProfile===CHAT_ROOM_PROFILE||extraCaptureSuspended&&extraMoments.active;
+ const canOfferSharing=role==='host'||typeof navigator.mediaDevices?.getDisplayMedia==='function';
+ const visible=(!!publisherControl&&roomProfile===CHAT_ROOM_PROFILE&&canOfferSharing)||extraMoments.active;
  const shortcut=$<HTMLButtonElement>('unified-add-tab');
- const requests=visible&&role==='host'?publisherControl!.requests():[];
+ const requests=visible&&role==='host'?publisherControl?.requests()??[]:[];
  panel.classList.toggle('hidden',!visible);
  if(shortcut)shortcut.hidden=!visible || role!=='viewer'&&!requests.length;
  if(!visible){publisherStatusState.update({viewer:false,authorized:false,active:extraMoments.active});publisherRequestView.clear();publisherGrantView.clear();return}
  const self=publisherControl?.self(),authorized=!!self&&!!publisherControl?.mayPublish(self,'',true);
  publisherStatusState.update({control:publisherControl,viewer:role==='viewer',authorized,active:extraMoments.active});
- $('publisher-caption-controls').classList.toggle('hidden',role!=='viewer');
+ const settings=$('publisher-caption-controls');
+ const canConfigure=role==='viewer'&&authorized;
+ const moveSettingsFocus=!canConfigure&&role==='viewer'&&!settings.classList.contains('hidden')&&settings.contains(document.activeElement);
+ settings.classList.toggle('hidden',!canConfigure);
  $('publisher-request').classList.toggle('hidden',role!=='viewer'||authorized||extraMoments.active);
  $('publisher-start').classList.toggle('hidden',role!=='viewer'||!authorized||extraMoments.active);
  $('publisher-stop').classList.toggle('hidden',!extraMoments.active||role!=='viewer'&&!extraCaptureSuspended);
+ if(moveSettingsFocus)$(extraMoments.active?'publisher-stop':'publisher-request').focus({preventScroll:true});
  if(shortcut){
   shortcut.disabled=role==='viewer'&&extraMoments.active;
   shortcut.textContent=role==='host'
     ? (requests.length>1?`Review ${requests.length} sharing requests`:'Review sharing request')
-    : (authorized?'Share your screen':'Request to share your screen');
+    : (authorized?'Set up screen sharing':'Request to share your screen');
  }
  publisherRequestView.update(requests);
  publisherGrantView.update(role==='host'?publisherControl?.grants()??[]:[]);
@@ -3061,9 +3066,10 @@ document.getElementById('unified-add-tab')?.addEventListener?.('click',()=>{
  controls.open=true;
  const self=publisherControl.self();
  if(self&&publisherControl.mayPublish(self,'',true)){
-  if(!publisherSourceNote.check())return;
-  $('publisher-start').click();
- }else $('publisher-request').click();
+  $('publisher-heading').focus();
+  return;
+ }
+ $('publisher-request').click();
  $('publisher-status').focus();
 });
 const memberPostAvailability=(entry:Parameters<typeof feed.replayState>[0])=>{if(feed.isSigned(entry)){if(entry.author!==selfId)return 'identity';const ref=ownShareReference(entry);return ref&&memberHistory?.has(ref)?'eligible':'older'}return feed.replayState(entry,selfId)};
