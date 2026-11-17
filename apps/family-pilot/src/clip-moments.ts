@@ -192,6 +192,7 @@ export function createClipMoments(deps: Dependencies) {
   }
   function pump(r: Run) {
     if (!valid(r) || pendingPublication || r.inflight) return;
+    if (adBreak()) { r.pending.length = 0; if (r.round) r.round.hint = undefined; return; }
     prune(r);
     if (!r.pending.length || !deps.ready()) return;
     const clock = now();
@@ -267,8 +268,8 @@ export function createClipMoments(deps: Dependencies) {
       r.round = undefined;
       r.drafts.push(draft);
       prune(r);
-      const selectedByHint = draft.hint && select(r, draft, draft.hint);
-      if (!selectedByHint && !adBreak() && (!r.firstQueued ? !r.source || roundElapsed(r.source, end) >= pacing.openingHoldMs : roundElapsed(r.lastBaseline, end) >= INTERVAL)) {
+      const selectedByHint = !adBreak() && draft.hint && select(r, draft, draft.hint);
+      if (!selectedByHint && !adBreak() && (!r.firstQueued ? !r.source || roundElapsed(r.source, end) >= Math.max(pacing.openingHoldMs, pacing.firstBaselineMs ?? 0) : roundElapsed(r.lastBaseline, end) >= INTERVAL)) {
         select(r, draft, "baseline");
       }
       if (valid(r)) void startRound(r);

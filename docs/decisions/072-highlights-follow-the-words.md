@@ -39,7 +39,7 @@ highlights, the best bits, fewer and better.
 
 ## Consequences
 
-- A room opened in its first two minutes has words and pictures and no video. That is intended.
+- In the first two minutes, genuine highlight cues may produce video; routine clips wait until ten minutes without a clip.
 - The sound cue can be wrong: music, a replay with crowd sound and a loud advert also rise. The ten-minute limit
   bounds the cost. It runs only while local transcription is on, because that is where the samples come from.
 - The advertising judgement is made from English phrases. It will miss breaks that say none of them and can take a

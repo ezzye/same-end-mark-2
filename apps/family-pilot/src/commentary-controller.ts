@@ -47,7 +47,7 @@ export function createCommentaryController(){
  // long enough, and writes at once when one of them carries a decisive cue or a correction.
  function gatherDelay(c:Context){const g=c.editor?.gather;if(!g||retryJob||urgent)return 0;const now=performance.now();let words=0,oldest=now;for(const [id,t] of queued){if(URGENT_CUE.test(t.text)||isCorrectionCue(t.text))return 0;words+=t.text.trim().split(/\s+/u).filter(Boolean).length;oldest=Math.min(oldest,queuedAt.get(id)??now)}return words>=g.words?0:Math.max(0,oldest+g.maxMs-now)}
  let gathering=false,urgent=false;
- function schedule(){const c=ctx;if(!c||!enabled||!c.current()||!c.active()||abort||!queued.size)return;if(timer){if(!gathering)return;stopTimer()}const wait=gatherDelay(c),delay=Math.max(0,retryNotBefore-performance.now(),last+(c.config.editorialBatchMs??0)-performance.now(),wait);gathering=wait>0;timer=setTimeout(()=>{timer=undefined;gathering=false;urgent=false;void run()},delay)}
+ function schedule(){const c=ctx;if(!c||!enabled||!c.current()||!c.active()||abort||!queued.size)return;const priority=urgent||[...queued.values()].some(t=>URGENT_CUE.test(t.text)||isCorrectionCue(t.text));if(timer){if(!gathering&&!priority)return;stopTimer()}const wait=gatherDelay(c),delay=Math.max(0,retryNotBefore-performance.now(),priority?0:last+(c.config.editorialBatchMs??0)-performance.now(),wait);gathering=wait>0;timer=setTimeout(()=>{timer=undefined;gathering=false;urgent=false;void run()},delay)}
  async function run(){
   const c=ctx;if(!c||!enabled||!c.current()||!c.active()||abort||!queued.size)return;
   pruneQueued(c);if(!queued.size)return;
