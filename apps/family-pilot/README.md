@@ -12,7 +12,7 @@ At [www.sameend.com](https://www.sameend.com/), the primary action is **Share a 
 
 The homepage, host controls, invitation entry and room stream use the same photographic broadcast design. Photos are pinned same-origin application assets with credits; they depict atmosphere, not a live/private programme preview. See the [site-wide design release record](../../docs/sitewide-design-release-2026-11-08.md) and [directory contract](docs/room-directory.md). A public listing, membership count or connection does not establish playback.
 
-On the public site, **Share a tab** creates an unlisted room when capacity is available. There is no per-address daily room allowance. The coordinator admits up to three successful public starts per address in a rolling ten minutes and 100 across the service per UTC day. A timed refusal includes the next eligible time. The 32-room pool is shared with private hosts. Existing invitations and joining a room do not consume a creation allowance.
+On the public site, **Share a tab** and **Start without a tab** each create a new unlisted room. Public starts have no per-address or daily allowance. Each ordinary room has its own record. Existing invitations keep working. See the [room creation and directory notes](../../docs/verification/open-room-creation-20261117.md).
 
 ## Legacy live-casting profile
 
