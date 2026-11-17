@@ -32,3 +32,10 @@ test('chat supporter badges use the shown name only',async()=>{
  assert.equal(supporterInitial('  émile'),'É');assert.equal(supporterInitial('🙂 Sam'),'S');assert.equal(supporterInitial('!!'),'?');assert.equal(supporterInitial('You'),'Y');
  assert.equal(supporterHue('Sam'),supporterHue(' sam '));for(const n of ['A','Bea','Chen','Dara','Eli','Fola'])assert(supporterHue(n)>=0&&supporterHue(n)<6);
 });
+
+test('a missed connection option suggests rejoining only when there is no connected peer',()=>{
+ assert.doesNotMatch(swarmLabel({connected:1,participants:3,missedOption:true}),/rejoin/i);
+ assert.match(swarmLabel({connected:1,participants:3,missedOption:true}),/keep using the room/);
+ assert.match(swarmLabel({connected:0,participants:2,missedOption:true}),/stay disconnected, try rejoining/);
+ assert.equal(swarmLabel({connected:0,participants:1,missedOption:true}),'Waiting for others to join');
+});

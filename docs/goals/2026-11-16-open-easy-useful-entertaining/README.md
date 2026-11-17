@@ -39,6 +39,8 @@ See the [earlier Safari trial](../../verification/ios-selected-file-20261115.md)
 
 The [17 November cellular trial](../../verification/editor-key-moment-capture-20261117.md#gateway-repair-and-physical-recheck) verified that a Pixel could follow the Editor post to the specific 38-second clip and play it over 5G. The Mac captured a fictional chance. Whole-event acceptance remains open.
 
+A [three-member connection trial](../../verification/three-member-connection-updates-20261117.md) covers signalled join bursts, current playback and two-way conversation during a newcomer’s arrival. Mobile-network and real-event qualification remain separate.
+
 ## How we will know
 
 Judged by evenings, not component checks: three real events in a row, one of them boxing, where a friend arrives from

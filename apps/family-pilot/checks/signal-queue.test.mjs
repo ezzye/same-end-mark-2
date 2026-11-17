@@ -8,7 +8,7 @@ const {createSignalQueue, classifyUntypedMessage, SIGNAL_BUSY, GATEWAY_ERROR, GA
 
 function fixture({throwAt = Infinity} = {}) {
   let time = 0, nextId = 0, attempts = 0, valid = true;
-  const timers = new Map(), sent = [], errors = [];
+  const timers = new Map(), sent = [], errors = [], details = [];
   const controller = new AbortController();
   const queue = createSignalQueue({
     signal: controller.signal,
@@ -17,7 +17,7 @@ function fixture({throwAt = Infinity} = {}) {
       if (++attempts === throwAt) throw Error('private detail');
       sent.push([time, JSON.parse(wire)]);
     },
-    error: message => errors.push(message),
+    error: (message, detail) => { errors.push(message); details.push(detail); },
     now: () => time,
     schedule: (fn, delay) => {
       const id = ++nextId;
@@ -27,7 +27,7 @@ function fixture({throwAt = Infinity} = {}) {
     cancel: id => timers.delete(id),
   });
   return {
-    queue, sent, errors, controller,
+    queue, sent, errors, details, controller,
     advance(ms) {
       const end = time + ms;
       while (true) {
@@ -115,6 +115,96 @@ test('count, UTF-8 byte and individual payload limits report busy', () => {
   bytes.queue.enqueue('a', {candidate:'é'.repeat(16000)}, () => true);
   bytes.queue.enqueue('a', {get description() { throw Error('private'); }}, () => true);
   assert.equal(bytes.errors.length, before + 2);
+});
+
+test('a new description displaces queued lower-priority candidates at capacity', () => {
+  const f = fixture();
+  for (let i = 0; i < 65; i++) f.queue.enqueue('peer', {candidate:ice('host', String(i + 1))}, () => true);
+  f.queue.enqueue('peer', {description:{type:'offer', sdp:'fresh'}}, () => true);
+  f.advance(500);
+  assert.equal(f.sent[1][1].data.description.sdp, 'fresh');
+  assert.ok(f.details.some(d => d?.kind==='candidate-drop' && d.reason==='evicted' && d.to==='peer'));
+});
+
+test('a routed candidate displaces a queued host candidate, but not a description', () => {
+  const f=fixture();
+  for(let i=0;i<65;i++)f.queue.enqueue('peer',{candidate:ice('host',String(i+1))},()=>true);
+  f.queue.enqueue('peer',{candidate:ice('relay','99')},()=>true);
+  f.advance(500);
+  assert.equal(f.sent[1][1].data.candidate.candidate,ice('relay','99').candidate);
+  assert.ok(f.details.some(d=>d?.kind==='candidate-drop'&&d.reason==='evicted'));
+  const descriptions=fixture();
+  for(let i=0;i<65;i++)descriptions.queue.enqueue('peer',{description:{type:'offer',sdp:String(i)}},()=>true);
+  descriptions.queue.enqueue('peer',{candidate:ice('relay','100')},()=>true);
+  descriptions.advance(500);
+  assert.equal(descriptions.sent[1][1].data.description.sdp,'1');
+  assert.equal(descriptions.details.at(-1)?.kind,'candidate-drop');
+});
+
+test('stale jobs free capacity before admitting a fresh description', () => {
+  const f=fixture();let current=true;
+  f.queue.enqueue('peer',{candidate:'first'},()=>true);
+  for(let i=0;i<64;i++)f.queue.enqueue('old',{candidate:String(i)},()=>current);
+  current=false;
+  const before=f.errors.length;
+  f.queue.enqueue('new',{description:{type:'offer',sdp:'fresh'}},()=>true);
+  f.advance(500);
+  assert.equal(f.sent[1][1].to,'new');
+  assert.equal(f.errors.length,before);
+});
+
+test('equal-priority destinations take turns while each destination stays FIFO',()=>{
+  const f=fixture();
+  for(const [to,n] of [['a',1],['a',2],['b',1],['b',2]])f.queue.enqueue(to,{candidate:String(n)},()=>true);
+  f.advance(1500);
+  assert.deepEqual(f.sent.map(([,m])=>[m.to,m.data.candidate]),[['a','1'],['b','1'],['a','2'],['b','2']]);
+});
+
+test('three waiting destinations each get a turn without disturbing their own order',()=>{
+  const f=fixture();
+  for(const [to,n] of [['a',1],['a',2],['a',3],['b',1],['b',2],['c',1],['c',2]])f.queue.enqueue(to,{candidate:String(n)},()=>true);
+  f.advance(3000);
+  assert.deepEqual(f.sent.map(([,m])=>[m.to,m.data.candidate]),[['a','1'],['b','1'],['c','1'],['a','2'],['b','2'],['c','2'],['a','3']]);
+});
+
+test('impossible byte admission leaves lower-priority jobs intact',()=>{
+  const f=fixture();
+  for(let i=0;i<64;i++)f.queue.enqueue('peer',{description:{type:'offer',sdp:String(i).padEnd(7900,'x')}},()=>true);
+  f.queue.enqueue('candidate-peer',{candidate:'small'},()=>true);
+  const before=f.details.length;
+  f.queue.enqueue('peer',{description:{type:'offer',sdp:'y'.repeat(25000)}},()=>true);
+  assert.deepEqual(f.details.slice(before).map(d=>d?.reason),['capacity']);
+  assert.equal(f.details.at(-1)?.signalKind,'description');
+});
+
+test('a stale incoming description cannot evict current candidates',()=>{
+  const f=fixture();
+  for(let i=0;i<65;i++)f.queue.enqueue('peer',{candidate:String(i)},()=>true);
+  const before=f.details.length;
+  f.queue.enqueue('stale',{description:{type:'offer',sdp:'old'}},()=>false);
+  assert.equal(f.details.length,before);
+  f.advance(500);
+  assert.equal(f.sent[1][1].data.candidate,'1');
+});
+
+test('admission evicts the newest candidate from the worst class first',()=>{
+  const f=fixture();
+  for(let i=0;i<65;i++)f.queue.enqueue(`peer-${i}`,{candidate:String(i)},()=>true);
+  f.queue.enqueue('description-peer',{description:{type:'offer',sdp:'fresh'}},()=>true);
+  assert.equal(f.details.at(-1)?.reason,'evicted');
+  assert.equal(f.details.at(-1)?.to,'peer-64');
+});
+
+test('hard details distinguish lost descriptions and socket send failures',()=>{
+  const full=fixture();
+  for(let i=0;i<65;i++)full.queue.enqueue('peer',{description:{type:'offer',sdp:String(i)}},()=>true);
+  full.queue.enqueue('peer',{description:{type:'offer',sdp:'blocked'}},()=>true);
+  assert.ok(full.details.some(d=>d?.kind==='hard'&&d.reason==='capacity'&&d.signalKind==='description'));
+  const send=fixture({throwAt:2});
+  send.queue.enqueue('peer',{candidate:'first'},()=>true);
+  send.queue.enqueue('peer',{candidate:'second'},()=>true);
+  send.advance(500);
+  assert.deepEqual(send.details,[{kind:'hard',reason:'send',signalKind:'candidate',to:'peer'}]);
 });
 
 test('stale member, session, abort and late callbacks cannot send', () => {
@@ -209,4 +299,29 @@ test('stale routed candidates are discarded and queued hosts can expire visibly'
   assert.equal(f.sent.some(([,m])=>m.data.candidate?.candidate===ice('srflx','8').candidate),false);
   assert.equal(f.sent.some(([,m])=>m.data.candidate?.candidate===ice('host','1').candidate),false);
   assert.ok(f.errors.includes(SIGNAL_BUSY));
+});
+
+test('coalesces only an identical pending ICE update for the same destination and lane',()=>{
+  const f=fixture(),candidate={...ice('host'),sdpMid:'0',usernameFragment:'ufrag'};
+  f.queue.enqueue('a',{description:{type:'offer'}},()=>true);
+  for(let i=0;i<50;i++)f.queue.enqueue('a',{candidate},()=>true);
+  f.queue.enqueue('b',{candidate},()=>true);
+  f.queue.enqueue('a',{track:'audio',signal:{candidate}},()=>true);
+  f.queue.enqueue('a',{candidate:{...candidate,sdpMid:'1'}},()=>true);
+  f.queue.enqueue('a',{candidate:{...candidate,usernameFragment:'next'}},()=>true);
+  f.advance(5000);
+  assert.equal(f.sent.length,6);
+  assert.deepEqual(f.errors,[]);
+  f.queue.enqueue('a',{candidate},()=>true);
+  assert.equal(f.sent.length,7);
+});
+
+test('the current producer owns a coalesced pending candidate',()=>{
+  const f=fixture(),candidate={...ice('host'),usernameFragment:'stable'};
+  f.queue.enqueue('a',{},()=>true);
+  let firstCurrent=true;
+  f.queue.enqueue('a',{candidate},()=>firstCurrent);
+  f.queue.enqueue('a',{candidate},()=>true);
+  firstCurrent=false;
+  f.advance(500);assert.equal(f.sent.length,2);
 });

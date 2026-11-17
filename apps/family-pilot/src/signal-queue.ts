@@ -37,12 +37,18 @@ function isRoutedCandidate(value: unknown): boolean {
   return kind==='srflx' || kind==='prflx' || kind==='relay';
 }
 
-type Job = {wire: string; bytes: number; priority: number; created: number; current: () => boolean};
+export type SignalQueueErrorDetail = {
+  kind: 'candidate-drop' | 'hard';
+  reason: 'expired' | 'capacity' | 'evicted' | 'oversize' | 'serialize' | 'send' | 'internal';
+  signalKind: 'description' | 'candidate' | 'other';
+  to?: string;
+};
+type Job = {wire: string; bytes: number; priority: number; created: number; current: () => boolean; to: string; signalKind: SignalQueueErrorDetail['signalKind']};
 type Options = {
   signal: AbortSignal;
   current: () => boolean;
   send: (wire: string) => void;
-  error: (message: string) => void;
+  error: (message: string, detail?: SignalQueueErrorDetail) => void;
   now?: () => number;
   schedule?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
   cancel?: (id: ReturnType<typeof setTimeout>) => void;
@@ -57,8 +63,30 @@ export function createSignalQueue(options: Options) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let lastSent = -Infinity;
   let closed = false;
-
-  const reportBusy = () => { try { options.error(SIGNAL_BUSY); } catch { /* UI callbacks cannot escape timers. */ } };
+  const lastDestination = new Map<number,string>();
+  const moveDestinationToBack = (priority:number,to:string) => {
+    const same = jobs.filter(job => job.priority === priority && job.to === to);
+    if (same.length) jobs = jobs.filter(job => job.priority !== priority || job.to !== to).concat(same);
+  };
+  const reportBusy = (reason: SignalQueueErrorDetail['reason'], job?: Pick<Job, 'signalKind' | 'to'>) => {
+    const signalKind = job?.signalKind ?? 'other';
+    const detail: SignalQueueErrorDetail = {
+      kind: signalKind === 'candidate' && (reason === 'expired' || reason === 'capacity' || reason === 'evicted') ? 'candidate-drop' : 'hard',
+      reason, signalKind, to: job?.to,
+    };
+    try { options.error(SIGNAL_BUSY, detail); }
+    catch { /* UI callbacks cannot escape timers. */ }
+  };
+  const prune = (time: number) => {
+    const expired: Job[] = [];
+    jobs = jobs.filter(job => {
+      if (!jobIsCurrent(job)) { pendingBytes -= job.bytes; return false; }
+      if (time - job.created >= MAX_AGE_MS) { pendingBytes -= job.bytes; expired.push(job); return false; }
+      return true;
+    });
+    if (!jobs.length && timer !== undefined) { cancel(timer); timer = undefined; }
+    for (const job of expired) reportBusy('expired', job);
+  };
   const dispose = () => {
     if (closed) return;
     closed = true;
@@ -68,7 +96,7 @@ export function createSignalQueue(options: Options) {
     pendingBytes = 0;
     options.signal.removeEventListener('abort', dispose);
   };
-  const jobIsCurrent = (job: Job) => {
+  const jobIsCurrent = (job: Pick<Job, 'current'>) => {
     try { return options.current() && job.current(); } catch { return false; }
   };
   const pump = () => {
@@ -78,13 +106,7 @@ export function createSignalQueue(options: Options) {
     try {
       if (!options.current()) { dispose(); return; }
       const time = now();
-      let expired = false;
-      jobs = jobs.filter(job => {
-        if (!jobIsCurrent(job)) { pendingBytes -= job.bytes; return false; }
-        if (time - job.created >= MAX_AGE_MS) { pendingBytes -= job.bytes; expired = true; return false; }
-        return true;
-      });
-      if (expired) reportBusy();
+      prune(time);
       if (!jobs.length) return;
       const delay = Math.max(0, SEND_INTERVAL_MS - (time - lastSent));
       if (delay > 0) {
@@ -92,22 +114,25 @@ export function createSignalQueue(options: Options) {
         timer = schedule(pump, Math.min(delay, expiry));
         return;
       }
-      // Stable within each class: descriptions, routed ICE, then other signals.
+      // Serve descriptions first, then routed ICE. Within each class take turns by peer.
       const best = Math.min(...jobs.map(job => job.priority));
-      const priorityIndex = jobs.findIndex(job => job.priority === best);
-      const job = jobs.splice(priorityIndex, 1)[0];
+      const job = jobs.splice(jobs.findIndex(job => job.priority === best), 1)[0];
       pendingBytes -= job.bytes;
       try {
         options.send(job.wire);
         lastSent = now();
+        lastDestination.set(best,job.to);
       } catch {
         // The socket's outcome is unknown. Do not retry or send later jobs.
         dispose();
-        reportBusy();
+        reportBusy('send', job);
         return;
       }
+      // Rotate this destination behind every other waiting destination in the
+      // same class. Its own jobs retain their original order.
+      moveDestinationToBack(best,job.to);
       if (jobs.length) timer = schedule(pump, Math.max(0, SEND_INTERVAL_MS - (now() - lastSent)));
-    } catch { dispose(); reportBusy(); }
+    } catch { dispose(); reportBusy('internal'); }
   };
   options.signal.addEventListener('abort', dispose, {once: true});
   if (options.signal.aborted) dispose();
@@ -118,18 +143,54 @@ export function createSignalQueue(options: Options) {
       if (closed) return;
       try {
         const wire = JSON.stringify({type: 'signal', to, data});
-        const bytes = new TextEncoder().encode(wire).length;
-        if (bytes > MAX_MESSAGE_BYTES || jobs.length >= MAX_PENDING || pendingBytes + bytes > MAX_PENDING_BYTES) {
-          reportBusy();
+        const bytes = wire.length > MAX_MESSAGE_BYTES ? wire.length : new TextEncoder().encode(wire).length;
+        if (bytes > MAX_MESSAGE_BYTES) {
+          if (jobIsCurrent({current})) reportBusy('oversize', {signalKind:'other',to});
           return;
         }
         const value = JSON.parse(wire).data as {description?: unknown; candidate?:unknown; signal?:{description?:unknown; candidate?:unknown}} | null;
         const description = !!(value?.description || value?.signal?.description);
         const routed = isRoutedCandidate(value?.candidate) || isRoutedCandidate(value?.signal?.candidate);
-        jobs.push({wire, bytes, priority:description?0:routed?1:2, created:now(), current});
+        const signalKind = description?'description':value?.candidate || value?.signal?.candidate?'candidate':'other';
+        const priority = description?0:routed?1:2;
+        const incoming: Job = {wire, bytes, priority, created:now(), current, to, signalKind};
+        prune(incoming.created);
+        if (!jobIsCurrent(incoming)) return;
+        // The wire includes the destination, media lane and the full ICE record.
+        // Keep the original deadline; only the latest producer may send this copy.
+        const ice = (value?.candidate ?? value?.signal?.candidate) as {candidate?:unknown} | undefined;
+        if (signalKind === 'candidate' && typeof ice?.candidate === 'string' && ice.candidate.startsWith('candidate:')) {
+          const pending = jobs.find(job => job.wire === wire);
+          if (pending) {
+            pending.current = current;
+            return;
+          }
+        }
+        if (jobs.length >= MAX_PENDING || pendingBytes + bytes > MAX_PENDING_BYTES) {
+          // Plan the whole admission first. Prefer dropping newest jobs in the
+          // worst lower-priority class, preserving older equal-priority work.
+          const eligible = jobs.map((job, index) => ({job, index}))
+            .filter(({job}) => job.priority > priority)
+            .sort((a,b) => b.job.priority - a.job.priority || b.index - a.index);
+          const victims: typeof eligible = [];
+          let remainingCount = jobs.length, remainingBytes = pendingBytes;
+          for (const candidate of eligible) {
+            if (remainingCount < MAX_PENDING && remainingBytes + bytes <= MAX_PENDING_BYTES) break;
+            victims.push(candidate);
+            remainingCount--;
+            remainingBytes -= candidate.job.bytes;
+          }
+          if (remainingCount >= MAX_PENDING || remainingBytes + bytes > MAX_PENDING_BYTES) { reportBusy('capacity', incoming); return; }
+          for (const {index} of [...victims].sort((a,b) => b.index - a.index)) jobs.splice(index,1);
+          pendingBytes = remainingBytes;
+          for (const {job} of victims) reportBusy('evicted',job);
+        }
+        jobs.push(incoming);
         pendingBytes += bytes;
+        const previous = lastDestination.get(priority);
+        if (previous && previous !== to) moveDestinationToBack(priority,previous);
         if (timer === undefined) pump();
-      } catch { reportBusy(); }
+      } catch { reportBusy('serialize', {signalKind:'other',to}); }
     },
   };
 }
