@@ -142,7 +142,7 @@ export function createSelectedMediaShare(options: {
     fullCaption,
   );
   // The clip file is offered beside the social links, for sites that need the video uploaded by hand.
-  const social = attachSocialShare({ dialog, full: fullCaption, status, file: () => prepared?.file, valid: () => !!ready() });
+  const social = attachSocialShare({ dialog, full: fullCaption, status, mediaKind: () => prepared?.rep.kind, valid: () => !!ready() });
   document.body.append(dialog);
   let previewUrl = "",
     draftRoom = "";

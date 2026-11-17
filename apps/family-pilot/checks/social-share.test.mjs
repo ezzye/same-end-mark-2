@@ -45,3 +45,30 @@ test('X control counts the room link, CJK and emoji and withdraws stale handoffs
  full.textContent=`${'a'.repeat(254)} ⚽ ${link}`;social.show();x=row.children.find(e=>e.dataset.social==='x');assert.equal(x.disabled,true);
  full.textContent=`Moment ${link}`;social.show();x=row.children.find(e=>e.dataset.social==='x');allowed=false;x.onclick();assert.equal(opened,0);assert.equal(row.hidden,true);
 });
+
+
+test('media guidance is visible before X opens and stale selections cannot open',()=>{
+ class E{constructor(){this.children=[];this.hidden=false;this.dataset={};this.textContent=''}append(...x){this.children.push(...x)}replaceChildren(...x){this.children=x}setAttribute(){}addEventListener(){}}
+ globalThis.document={createElement:()=>new E()};let opened=0;globalThis.window={open(){opened++}};
+ const dialog=new E(),full=new E(),status=new E();full.textContent=prepared;let kind='video',allowed=true;
+ const social=attachSocialShare({dialog,full,status,mediaKind:()=>kind,valid:()=>allowed});social.show();const row=dialog.children.find(x=>x.className==='social-share');
+ assert.match(row.children[0].textContent,/words and room link only.*Download media first.*attach.*if accepted/);
+ const old=row.children.find(x=>x.dataset.social==='x');assert.equal(old.textContent,'Open X');
+ kind='image';social.show();assert.match(row.children[0].textContent,/image/);status.textContent='New handoff';old.onclick();assert.equal(opened,0);assert.equal(row.hidden,false);assert.equal(status.textContent,'New handoff');
+ row.children.find(x=>x.dataset.social==='x').onclick();assert.equal(opened,1);
+ allowed=false;row.children.find(x=>x.dataset.social==='x').onclick();assert.equal(opened,1);assert.equal(row.hidden,true);
+ allowed=true;kind='audio';social.show();assert.match(row.children[0].textContent,/Audio is link-only/);assert.doesNotMatch(row.children[0].textContent,/Download/);
+ row.children.find(x=>x.dataset.social==='x').onclick();assert.equal(opened,2);
+});
+
+
+test('obsolete clipboard results cannot overwrite the newer handoff status',async()=>{
+ class E{constructor(){this.children=[];this.hidden=false;this.dataset={};this.textContent=''}append(...x){this.children.push(...x)}replaceChildren(...x){this.children=x}setAttribute(){}addEventListener(){}}
+ globalThis.document={createElement:()=>new E()};let opened=0;globalThis.window={open(){opened++}};
+ const dialog=new E(),full=new E(),status=new E();full.textContent=prepared;let resolve,reject;
+ Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:()=>new Promise((a,b)=>{resolve=a;reject=b})}}});
+ const social=attachSocialShare({dialog,full,status});social.show();const row=dialog.children.find(x=>x.className==='social-share');
+ row.children.find(x=>x.dataset.social==='instagram').onclick();social.show();status.textContent='New share';resolve();await Promise.resolve();assert.equal(status.textContent,'New share');assert.equal(row.hidden,false);
+ row.children.find(x=>x.dataset.social==='instagram').onclick();social.show();status.textContent='New share again';reject(new Error('failed'));await Promise.resolve();await Promise.resolve();assert.equal(status.textContent,'New share again');assert.equal(row.hidden,false);
+ row.children.find(x=>x.dataset.social==='x').onclick();assert.equal(opened,3);assert.match(status.textContent,/Opening X/);
+});
