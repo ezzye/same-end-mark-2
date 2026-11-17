@@ -233,7 +233,7 @@ test('key moments so far lists standing key moments and corrections from signed 
 // The host controller as the live desk, with the gateway replaced by a scripted responder.
 async function desk(responder,profile='football',extra={}){
  const f=await room(),bodies=[],statuses=[],original=globalThis.fetch;
- globalThis.fetch=async(_url,init)=>{const body=JSON.parse(init.body);bodies.push(body);return new Response(JSON.stringify({requestId:body.requestId,result:responder(body,bodies.length)}),{status:200})};
+ globalThis.fetch=async(_url,init)=>{const body=JSON.parse(init.body);bodies.push(body);return new Response(JSON.stringify({requestId:body.requestId,result:await responder(body,bodies.length)}),{status:200})};
  const c=createCommentaryController();
  c.attach({roomId:'room',sourceKey:f.source.publicKey,token:'t',config:{available:true,url:'https://owned.example/',editorialBatchMs:0,maxRequests:20},current:()=>true,active:()=>true,transcripts:()=>f.transcripts.list(),publish:(result,snapshot,current)=>f.host.publish(result,snapshot,current),status:s=>statuses.push(s),
   editor:{story:()=>editorStory(f.host.list(),f.host.proofState),brief:()=>'Cup tie, archive',profile:()=>profile,revise:(id,post,snapshot,current)=>f.host.revise(id,post,snapshot,current),...extra}});
@@ -538,4 +538,65 @@ test('a guarded quote remains contiguous and is accepted by the signed host and 
   assert.equal(d.f.viewer.list().length,1);assert.equal(d.f.viewer.list()[0].text,host.text);
   assert.equal(d.f.viewer.list()[0].kind,'quote');assert.equal(d.f.viewer.list()[0].evidence[0].quote,source);
  }finally{d.close()}
+});
+
+test('a phone reader gets the goal in the signed post when only the cross survived score cleanup', async () => {
+ const call = 'Goal - The Home Team has scored, the ball is in the net, the Home Team needs one mill.';
+ const reaction = 'The referee points to the centre circle, the home team celebrates its goal.';
+ const bodyOnly = 'It follows an attack down the right, with a cross into the penalty area.';
+ const d = await desk(body => result(body, {
+  kind:'key-moment', significance:3, headline:'From the commentary', text:bodyOnly,
+  evidence:body.transcripts.filter(t=>t.text===call||t.text===reaction).reverse().map(t=>({id:t.id,revision:t.revision,quote:t.text})),
+ }));
+ try {
+  await d.say([call,1000,7000]);await d.until(()=>d.f.host.list().length===1);
+  assert.equal(d.f.host.list()[0].text,'The home team has scored.');
+  await d.say([reaction,9000,14000]);await d.until(()=>d.f.host.list().length===2);
+  for(const frame of commentaryFrames(d.f.sent))d.f.viewer.receive('p',frame);
+  await d.until(()=>d.f.viewer.list().length===2);
+  const [goal,followUp]=d.f.viewer.list();
+  assert.equal(goal.headline,'Home team scores');assert.equal(goal.text,'The home team has scored.');
+  assert.equal(followUp.headline,'Home team celebrates its goal');
+  assert.equal(followUp.text,'The home team celebrates its goal. The referee points to the centre circle.');
+  assert.deepEqual(followUp.evidence.map(e=>e.quote),[reaction,call]);
+ } finally {d.close()}
+});
+
+test('the confirmed side comes from the scoring clause, independent of the damaged tally or model attribution', async () => {
+ const call='Goal – The away side has scored, the Home Team needs one mill.';
+ const d=await desk(body=>result(body,{kind:'key-moment',significance:3,headline:'Home team scores',text:'The away team has scored through Smith from a penalty.'}));
+ try {
+  await d.say([call,2000,6500]);await d.until(()=>d.f.host.list().length===1);
+  const [p]=d.f.host.list();assert.equal(p.headline,'Away team scores');assert.equal(p.text,'The away team has scored.');assert.equal(p.evidence[0].quote,call);
+ } finally {d.close()}
+});
+
+test('a damaged tally does not establish a new goal during discussion or when the cited words omit the action',async()=>{
+ const call='The home team has scored, the ball is in the net, the home team needs one mill.';
+ for(const [words,quote] of [
+  ['On the replay, '+call],['If '+call],['Yesterday '+call],
+  [call+' VAR is checking whether it counts.'],[call,'the home team needs one mill.'],
+ ]){
+  const d=await desk(body=>result(body,{kind:'key-moment',significance:3,headline:'From the commentary',text:'The players wait on the field.',evidence:[{id:fresh(body).id,revision:fresh(body).revision,quote:quote??words}]}));
+  try{await d.say([words,1000,7000]);await d.until(()=>d.bodies.length>0&&d.statuses.at(-1)==='Waiting');
+   assert(d.f.host.list().every(p=>!/(?:scores|has scored|celebrates its goal)/i.test(p.headline+' '+p.text)));
+  }finally{d.close()}
+ }
+});
+
+test('a later signed ruling can overtake the provider before a recovered goal is signed',async()=>{
+ const call='Goal - The home team has scored, the ball is in the net, the home team needs one mill.';
+ for(const [ruling,start] of [['The goal is disallowed.',8000],['The goal is disallowed.',6500],['VAR is checking whether it counts.',6500]]){
+  let release;const wait=new Promise(done=>{release=done});
+  const d=await desk(async(body,n)=>{
+   if(n===1){await wait;return result(body,{kind:'key-moment',significance:3,headline:'From the commentary',text:'The attack started on the right.'})}
+   return result(body,{kind:'update',significance:2,headline:'The decision',text:ruling});
+  });
+  try{
+   await d.say([call,1000,7000]);await d.until(()=>d.bodies.length===1);
+   await d.say([ruling,start,12000]);release();
+   await d.until(()=>d.f.host.list().some(e=>e.text===ruling));
+   assert(d.f.host.list().every(e=>e.headline!=='Home team scores'));
+  }finally{release();d.close()}
+ }
 });

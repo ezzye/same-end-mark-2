@@ -1,5 +1,5 @@
 import {isGoalEventCue} from './goal-event-cue';
-import {isCorrectionCue} from './commentary-window';
+import {isCorrectionCue,MAX_COMMENTARY_WINDOW_MS} from './commentary-window';
 import type {EditorPost,EditorProfile} from './commentary-contract';
 import type {TranscriptEntry} from './transcript-room';
 
@@ -14,8 +14,40 @@ const goalClaim = /\b(?:goal|scor(?:e|es|ed)|ball (?:is |in )?(?:in )?the net)\b
 const unsafe=(s:string)=>damagedCopy.test(s)||scoreClaim.test(s);
 const sentences=(s:string)=>(s.match(/[^.!?]+[.!?]+/gu)??[]).map(x=>x.trim());
 
+// Recover a complete action only when the signed utterance consists of a
+// direct scoring call followed by the damaged tally. A keyword somewhere in
+// a question, a replay, or a longer discussion is insufficient.
+const scoringCall = /^(?:goal\s*[-–—!:,]\s*)?(the (home|away) (?:team|side) (?:has|have) (?:just )?scored)(?:\s*[,;]\s*the ball is in the net)?\s*[,;]\s*(?:the (?:home|away) (?:team|side)|they) (?:needs?|leads?) (?:one|two|three|four|five|[1-5]) mill[.!]?$/iu;
+const celebration = /^(?:(the referee points to the cent(?:re|er) circle)[.,;]\s*)?(the (home|away) (?:team|side) celebrates? (?:its|their) goal)[.!]?$/iu;
+const retrospective = /\b(?:replay|flashback|yesterday|last (?:season|week|match)|if|unless)\b/iu;
+export const goalDecisionPending = (text:string) =>
+ deniedGoal.test(text)||/\b(?:VAR|offside|under review|checking|flag (?:is )?up|does(?:n['’]t| not) count)\b/iu.test(text);
+
+function groundedScoringCall(post: EditorPost, snapshot: TranscriptEntry[], freshIds: Set<string>) {
+ if (post.kind !== 'key-moment' || snapshot.some(t => retrospective.test(t.text) || goalDecisionPending(t.text))) return;
+ const latest = snapshot.at(-1);
+ if (!latest || !freshIds.has(latest.id)) return;
+ const citation = (t: TranscriptEntry) => post.evidence.find(e => e.id === t.id && e.revision === t.revision)?.quote;
+
+ // Treat a celebration as follow-up only to the immediately preceding call
+ // from this source. An old scoring call cannot turn an unrelated post into news.
+ const reaction = celebration.exec(latest.text);
+ const call = reaction ? snapshot.at(-2) : latest;
+ if (!call || (reaction && (latest.startMs < call.endMs || latest.startMs - call.endMs > MAX_COMMENTARY_WINDOW_MS))) return;
+ const scored = scoringCall.exec(call.text);
+ if (!scored || !citation(call)?.includes(scored[1])) return;
+ const side = scored[2].toLowerCase();
+ const team = side === 'home' ? 'Home team' : 'Away team';
+ if (!reaction) return {headline: team + ' scores', text: 'The ' + team.toLowerCase() + ' has scored.'};
+
+ const words = citation(latest);
+ if (reaction[3].toLowerCase() !== side || !words?.includes(reaction[2])) return;
+ const restart = reaction[1] && words.includes(reaction[1]) ? ' The referee points to the centre circle.' : '';
+ return {headline: team + ' celebrates its goal', text: 'The ' + team.toLowerCase() + ' celebrates its goal.' + restart};
+}
+
 /** Protect reader-facing copy; signed source transcript remains untouched. */
-export function protectUncertainScore(post:EditorPost,profile:EditorProfile,snapshot:TranscriptEntry[],freshIds:Set<string>):{post:EditorPost;guarded:boolean} {
+export function protectUncertainScore(post:EditorPost,profile:EditorProfile,snapshot:TranscriptEntry[],freshIds:Set<string>):{post:EditorPost;guarded:boolean;recoveredGoal?:boolean} {
  const cited=post.evidence.map(e=>snapshot.find(t=>t.id===e.id&&t.revision===e.revision)?.text??e.quote);
  if(profile!=='football'||!post.text||!cited.some(s=>uncertainScore.test(s)))return {post,guarded:false};
  const denied=post.kind==='correction'||cited.some(s=>sentences(s).some(confirmedDenial)||isCorrectionCue(s));
@@ -36,6 +68,10 @@ export function protectUncertainScore(post:EditorPost,profile:EditorProfile,snap
   }
   return {guarded:true,post:{...post,text:''}};
  }
+ // This exact class of compound recognition has a usable outcome but no
+ // reliable tally. Keep only what its signed clauses support on both surfaces.
+ const confirmed=groundedScoringCall(post,snapshot,freshIds);
+ if(confirmed)return {guarded:true,recoveredGoal:true,post:{...post,...confirmed}};
  const unsupportedGoal=!goal&&(goalClaim.test(post.text)||goalClaim.test(post.headline));
  if(!unsafe(post.text)&&!unsafe(post.headline)&&!unsupportedGoal)return {post,guarded:false};
  const safeCopy=post.text.split(/\n\s*\n/u).map(paragraph=>{
