@@ -28,3 +28,17 @@ test('nothing in the first ten seconds, one event per incident, a long roar is c
  const two=run([[40,{}],[5,{crowd:0.2}],[70,{}],[5,{crowd:0.2}],[10,{}]]);assert.equal(two.events.length,2);
  const listener=createAudioExcitement({onEvent(){throw Error('listener')}});listener.push(new Float32Array(100),0);listener.push(new Float32Array(N),NaN);listener.push([],0);const clock={sample:0};feed(listener,clock,40,{});feed(listener,clock,5,{crowd:0.2});feed(listener,clock,5,{crowd:0,voice:0});assert.equal(listener.stats().events,1,'a throwing listener and silence do not break it');
 });
+
+
+test('ordinary speech returning over a quiet bed does not create repeated highlights',()=>{
+ const {events}=run([[30,{crowd:.003,voice:0}],[8,{crowd:.003,voice:.04}],[45,{crowd:.003,voice:0}],[8,{crowd:.003,voice:.04}],[45,{crowd:.003,voice:0}],[8,{crowd:.003,voice:.04}],[10,{crowd:.003,voice:0}]]);assert.deepEqual(events,[]);
+});
+test('after quiet-bed speech, a crowd roar and whistle still yield a single moment',()=>{
+ const {events}=run([[30,{crowd:.003,voice:0}],[12,{crowd:.003,voice:.04}],[4,{crowd:.2,voice:.04}],[.6,{crowd:.2,voice:.04,whistle:.5}],[10,{crowd:.003,voice:.04}]]);assert.equal(events.length,1);assert.equal(events[0].endedBy,'whistle');
+});
+test('ordinary voices returning after silence do not spend the acoustic allowance',()=>{
+ const normal=run([[25,{crowd:.004,voice:0}],[8,{crowd:.004,voice:.04,f0:115}],[70,{crowd:.004,voice:0}],[8,{crowd:.004,voice:.04,f0:165}],[10,{crowd:.004,voice:0}]]);assert.deepEqual(normal.events,[]);
+});
+test('reset discards the previous source speech baseline',()=>{
+ const events=[],listener=createAudioExcitement({onEvent:e=>events.push(e)});let clock={sample:0};feed(listener,clock,20,{crowd:.003,voice:0});feed(listener,clock,12,{crowd:.003,voice:.09});listener.reset();clock={sample:0};feed(listener,clock,30,{crowd:.003,voice:0});feed(listener,clock,10,{crowd:.003,voice:.02});feed(listener,clock,5,{crowd:.2,voice:.02});feed(listener,clock,10,{crowd:.003,voice:.02});assert.equal(events.length,1);assert(events[0].startMs>=39000&&events[0].startMs<42000);
+});

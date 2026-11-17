@@ -1,3 +1,4 @@
+import {roundElapsed, type RoundClock} from './clip-round-schedule';
 /** Retained room payloads; engine caches, capture drafts and active players have separate bounds. */
 export const CLIP_ROOM_RETAINED_BYTES = 32 * 1024 * 1024;
 export const CLIP_ROOM_CARD_LIMIT = 64;
@@ -14,9 +15,18 @@ export const MOMENT_PUBLICATION_WINDOW_MS = 300_000;
  * baselineMs: a routine clip only after this long with no clip at all. openingHoldMs: no routine clip this soon after
  * capture starts, so the words lead. limit per windowMs bounds every kind of clip. suppressed(): true during an
  * advertising break, when nothing is cut. */
-export type ClipPacing = {baselineMs:number; openingHoldMs:number; limit:number; windowMs:number; firstBaselineMs?:number; suppressed?:()=>boolean; blocked?:(startMs:number,endMs:number)=>boolean};
+export type ClipPacing = {baselineMs:number; openingHoldMs:number; limit:number; windowMs:number; firstBaselineMs?:number; lowPriorityLimit?:number; suppressed?:()=>boolean; blocked?:(startMs:number,endMs:number)=>boolean};
 /** The original cadence: a clip at once, then one a minute. Kept as the default for callers that pass no pacing. */
 export const ROUTINE_PACING:ClipPacing = {baselineMs:MOMENT_BASELINE_MS, openingHoldMs:0, limit:MOMENT_PUBLICATION_LIMIT, windowMs:MOMENT_PUBLICATION_WINDOW_MS};
 /** Highlights (ADR-072): clips are the best bits and follow the words. Events cut a clip; a quiet spell gets one
  * routine clip every ten minutes; nothing routine in the first two minutes; at most four clips in ten minutes. */
-export const HIGHLIGHT_PACING:ClipPacing = {baselineMs:600_000, openingHoldMs:120_000, limit:4, windowMs:600_000, firstBaselineMs:600_000};
+export const HIGHLIGHT_PACING:ClipPacing = {baselineMs:600_000, openingHoldMs:120_000, limit:4, windowMs:600_000, firstBaselineMs:600_000, lowPriorityLimit:2};
+
+/** Shared across continuous and fallback capture, including recorder restarts. */
+export function createClipPublicationBudget(pacing:ClipPacing,now:()=>RoundClock){
+ let entries:RoundClock[]=[];
+ const prune=()=>{const clock=now();entries=entries.filter(at=>roundElapsed(at,clock)<pacing.windowMs)};
+ const canReserve=(low:boolean)=>{prune();return entries.length<pacing.limit&&(!low||pacing.lowPriorityLimit===undefined||entries.length<pacing.lowPriorityLimit)};
+ return {canReserve,reserve(low:boolean){if(!canReserve(low))return false;entries.push(now());return true},count(){prune();return entries.length}};
+}
+export type ClipPublicationBudget=ReturnType<typeof createClipPublicationBudget>;

@@ -29,6 +29,7 @@ export function createAudioExcitement(options:ExcitementOptions) {
   const rate=options.rate??16000;
   let first:number|undefined,base:number|undefined,short:number|undefined,whistleRun=0,lastWhistle=-Infinity,cooldownUntil=-Infinity;
   let pitches:{at:number;hz:number}[]=[],basePitch=0,pitchChecked=-Infinity;
+  let voiceLevels:{at:number;db:number}[]=[],voiceBase:number|undefined;
   let rising:{since:number;last:number}|undefined,surge:{start:number;last:number;level:number;pitch:number}|undefined,events=0,whistles=0;
   const close=(endMs:number,endedBy:ExcitementEvent['endedBy'])=>{
     const s=surge!;surge=undefined;rising=undefined;cooldownUntil=endMs+COOLDOWN_MS;events++;
@@ -50,10 +51,16 @@ export function createAudioExcitement(options:ExcitementOptions) {
       const whistle=total>0&&narrow/total>=WHISTLE_SHARE&&db>=base-10;whistleRun=whistle?whistleRun+1:0;
       const blown=whistleRun===WHISTLE_BLOCKS&&at-lastWhistle>3000;if(blown){lastWhistle=at;whistles++}
       const voiced=whistle?0:pitchHz(block,rate);if(voiced){pitches.push({at,hz:voiced});}
-      if(at-pitchChecked>=1000){pitchChecked=at;pitches=pitches.filter(p=>at-p.at<=60_000);if(!surge&&!rising){const old=pitches.filter(p=>at-p.at>3000).map(p=>p.hz);if(old.length>=12)basePitch=median(old)}}
+      // A returning voice should be compared with previous speech, not with a quiet
+      // crowd bed. Seed the first voiced block; hold this reference during a surge.
+      voiceLevels=voiceLevels.filter(v=>at-v.at<=60_000);
+      if(voiced&&!surge&&!rising){voiceLevels.push({at,db});if(voiceBase===undefined)voiceBase=db;}
+
+      if(at-pitchChecked>=1000){pitchChecked=at;pitches=pitches.filter(p=>at-p.at<=60_000);if(!surge&&!rising){const old=pitches.filter(p=>at-p.at>3000).map(p=>p.hz);if(old.length>=12)basePitch=median(old);if(voiceLevels.length>=8)voiceBase=median(voiceLevels.map(v=>v.db))}}
       const recent=pitches.filter(p=>at-p.at<=2000).map(p=>p.hz),pitchRise=basePitch&&recent.length>=5?median(recent)/basePitch:1;
       if(at-first<WARM_UP_MS)return;
-      const rise=short-base,hot=rise>=RISE_DB||(pitchRise>=PITCH_RISE&&rise>=RISE_WITH_PITCH_DB);
+      const reference=voiced&&voiceBase!==undefined?Math.max(base,voiceBase):base;
+      const rise=short-reference,hot=rise>=RISE_DB||(pitchRise>=PITCH_RISE&&rise>=RISE_WITH_PITCH_DB);
       if(surge){
         if(hot){surge.last=at;surge.level=Math.max(surge.level,rise);surge.pitch=Math.max(surge.pitch,pitchRise)}
         if(blown&&at-surge.start>=OPEN_MS)close(at,'whistle');
@@ -65,7 +72,7 @@ export function createAudioExcitement(options:ExcitementOptions) {
       if(hot){rising=rising?{since:rising.since,last:at}:{since:startMs,last:at};if(at-rising.since>=OPEN_MS)surge={start:rising.since,last:at,level:rise,pitch:pitchRise}}
       else if(rising&&at-rising.last>GAP_MS)rising=undefined;
     },
-    reset(){first=base=short=undefined;whistleRun=0;lastWhistle=cooldownUntil=pitchChecked=-Infinity;pitches=[];basePitch=0;rising=surge=undefined},
+    reset(){first=base=short=undefined;whistleRun=0;lastWhistle=cooldownUntil=pitchChecked=-Infinity;pitches=[];voiceLevels=[];voiceBase=undefined;basePitch=0;rising=surge=undefined},
     stats(){return {events,whistles,surging:!!surge,baseDb:base===undefined?null:Math.round(base*10)/10,basePitchHz:Math.round(basePitch)}},
   };
 }

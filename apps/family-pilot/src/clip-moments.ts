@@ -1,5 +1,5 @@
 import {createAdjacentScoreCue} from './adjacent-score-cue';
-import {MOMENT_DRAFT_MS,ROUTINE_PACING,type ClipPacing} from './clip-policy';
+import {MOMENT_DRAFT_MS,ROUTINE_PACING,createClipPublicationBudget,type ClipPacing,type ClipPublicationBudget} from './clip-policy';
 import {momentSpeechHint} from './moment-speech-hint';
 import type { MediaInput, Publisher, PublisherOptions } from "./contracts";
 import { CLIP_MAX_BYTES, CLIP_MAX_OBJECTS } from "./clip-contract";
@@ -27,6 +27,7 @@ type Dependencies = {
   onEncoderFailure?: (detail:string) => void;
   changed: (status: string) => void;
   pacing?: ClipPacing;
+  budget?: ClipPublicationBudget;
   now?: () => RoundClock;
   setTimer?: (fn: () => void, delay: number) => ReturnType<typeof setTimeout>;
   clearTimer?: (id: ReturnType<typeof setTimeout>) => void;
@@ -82,6 +83,7 @@ export function createClipMoments(deps: Dependencies) {
   const adBreak = () => { try { return pacing.suppressed?.() === true } catch { return false } };
   const blocked = (start:number,end:number) => { try { return pacing.blocked?.(start,end) === true } catch { return true } };
   const now = deps.now || (() => ({ mono: performance.now(), wall: Date.now() }));
+  const budget=deps.budget??createClipPublicationBudget(pacing,now);
   const set = deps.setTimer || ((fn, delay) => setTimeout(fn, delay)),
     clear = deps.clearTimer || ((id) => clearTimeout(id));
   let run: Run | undefined,
@@ -89,7 +91,6 @@ export function createClipMoments(deps: Dependencies) {
     pendingPublication = false,
     pendingPicker = false,
     lastEventSelection: RoundClock | undefined,
-    attempts: RoundClock[] = [],
     detachedInflightBytes = 0;
   function valid(r: Run) {
     if (run !== r || r.abort.signal.aborted) return false;
@@ -156,20 +157,24 @@ export function createClipMoments(deps: Dependencies) {
   }
   function select(r: Run, draft: Draft, reason: "baseline" | Hint) {
     prune(r);
+    const low=reason === "baseline" || reason === "excitement";
+    if (pacing.lowPriorityLimit!==undefined && !budget.canReserve(low)) return false;
+    if (!valid(r) || expired(draft) || blocked(draft.startOffset,draft.endOffset))return false;
+    if (!low && r.pending.length >= 2){const i=r.pending.findIndex(d=>!d.hint||d.hint==="excitement");if(i>=0)r.pending.splice(i,1)}
     if (
-      !valid(r) || expired(draft) || blocked(draft.startOffset,draft.endOffset) || r.pending.length >= 2 ||
-      reason !== "baseline" && lastEventSelection &&
+      r.pending.length >= 2 ||
+      reason!=="baseline" && pacing.lowPriorityLimit===undefined && lastEventSelection &&
         roundElapsed(lastEventSelection, now()) < COOLDOWN
     ) return false;
     const index = r.drafts.indexOf(draft);
     if (index < 0) return false;
     r.drafts.splice(index, 1);
     draft.hint = reason === "baseline" ? undefined : reason;
-    r.pending.push(draft);
+    if(low)r.pending.push(draft);else r.pending.unshift(draft);
     r.firstQueued = true;
     // A selected event replaces this periodic beat; it does not add a second cadence.
     r.lastBaseline = now();
-    if (reason !== "baseline") lastEventSelection = now();
+    if (!low || pacing.lowPriorityLimit===undefined && reason!=="baseline") lastEventSelection = now();
     say(
       reason === "baseline"
         ? "A recorded moment is queued for the room."
@@ -184,8 +189,10 @@ export function createClipMoments(deps: Dependencies) {
     prune(r);
     if (!r.pending.length || !deps.ready()) return;
     const clock = now();
-    attempts = attempts.filter((t) => roundElapsed(t, clock) < pacing.windowMs);
-    if (attempts.length >= pacing.limit) {
+    while(pacing.lowPriorityLimit!==undefined && r.pending.length && (!r.pending[0].hint || r.pending[0].hint === "excitement") && !budget.canReserve(true))r.pending.shift();
+    if(!r.pending.length)return;
+    const low=!r.pending[0].hint || r.pending[0].hint === "excitement";
+    if (!budget.canReserve(low)) {
       say("Waiting for the next automatic clip allowance. Cards and chat continue.");
       return;
     }
@@ -197,7 +204,7 @@ export function createClipMoments(deps: Dependencies) {
     r.pending.shift();
     r.inflight = draft;
     pendingPublication = true;
-    attempts.push(clock);
+    if(!budget.reserve(low)){r.inflight=undefined;pendingPublication=false;return}
     const stamp = new Date(draft.start.wall).toISOString().replace(".000Z", "Z");
     const suffix = `${draft.hint ? ` · audio hint: ${draft.hint}` : ""}${draft.partial ? " · partial clip" : ""}`;
     const caption = `Recorded moment · ${stamp}${suffix}`.slice(0, 120);
@@ -487,7 +494,7 @@ export function createClipMoments(deps: Dependencies) {
         : offset;
       consider(round.startOffset, endOffset, { round });
     }
-    if (best?.round) best.round.hint = hint;
+    if (best?.round) {if(hint!=="excitement"||!best.round.hint||best.round.hint==="excitement")best.round.hint = hint;}
     else if (best?.draft) select(r, best.draft, hint);
   }
   return {
@@ -496,14 +503,13 @@ export function createClipMoments(deps: Dependencies) {
     wake,
     observeTranscript,
     observeExcitement(startMs:number,endMs:number){
-      const r=run;if(!r||!valid(r)||!r.source||adBreak()||!Number.isFinite(startMs)||!Number.isFinite(endMs)||startMs<0||endMs<=startMs||endMs-startMs>30000)return false;
+      const r=run;if(!r||!valid(r)||!r.source||adBreak()||!budget.canReserve(true)||!Number.isFinite(startMs)||!Number.isFinite(endMs)||startMs<0||endMs<=startMs||endMs-startMs>30000)return false;
       const offset=Math.max(0,now().mono-r.source.mono);if(endMs>offset+1000||offset-endMs>30000)return false;
       selectInterval(r,{startMs,endMs},'excitement',offset);return true;
     },
     resetTranscriptContext(){run?.adjacentScore.reset()},
     stats() {
       const r = run;
-      attempts = attempts.filter((t) => roundElapsed(t, now()) < pacing.windowMs);
       return {
         active: !!r,
         picker: pendingPicker,
@@ -513,7 +519,7 @@ export function createClipMoments(deps: Dependencies) {
         activeBytes: r?.round?.bytes || 0,
         publishing: pendingPublication,
         publisherPending: pendingPublisher,
-        publicationReservations: attempts.length,
+        publicationReservations: budget.count(),
       };
     },
     get active() {

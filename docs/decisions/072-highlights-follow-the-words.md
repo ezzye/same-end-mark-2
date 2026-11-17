@@ -18,7 +18,9 @@ highlights, the best bits, fewer and better.
 1. **Clips are highlights.** On the sharer's laptop a clip is cut when something signals a moment: a spoken cue, the
    Editor's key moment, or the sound of the programme (below). A routine clip is cut only after ten minutes with no
    clip at all, and never in the first two minutes of a capture. At most four clips in any ten minutes
-   (`HIGHLIGHT_PACING`). Fewer clips also means each one stays within the room's retained storage far longer and the
+   (`HIGHLIGHT_PACING`). Routine and sound-only clips can use at most the first two reservations in that rolling window;
+   the remaining slots are reserved for spoken or signed decisions. A decision can use any free slot. The allowance is
+   shared by the continuous and fallback recorders and survives a recorder restart. Fewer clips also means each one stays within the room's retained storage far longer and the
    sharer's uplink is free to serve the ones people ask for.
 2. **The sound of the programme is a cue.** `src/audio-excitement.ts` listens, on the sharer's laptop, to the same
    16 kHz samples the local transcriber already receives: the level against a slow baseline (the crowd), the pitch of
@@ -40,7 +42,7 @@ highlights, the best bits, fewer and better.
 
 - In the first two minutes, genuine highlight cues may produce video; routine clips wait until ten minutes without a clip.
 - The sound cue can be wrong: music, a replay with crowd sound and a loud advert also rise. The ten-minute limit
-  bounds the cost. It runs only while local transcription is on, because that is where the samples come from.
+  bounds the cost. Sound-only and routine choices stop when the reserved decision slots are reached. It runs only while local transcription is on, because that is where the samples come from.
 - The advertising judgement uses local English transcription. It can miss ads, detect them after an earlier clip was already shared, or mistake programme speech for an ad. Source-time exclusion covers only material detected before publication; it is not a guarantee of ad-free clips. It is unavailable when local transcription is off or lacks shared audio.
 - A slow but moving transfer is never given up on; only one that has stopped.
 
@@ -52,3 +54,6 @@ highlights, the best bits, fewer and better.
   cue that arrives a minute after the event needs a longer rolling recording than the present sixty seconds.
 - The cause of a transfer that stops has not been found; this record makes the stop visible and bounded.
 - Measured on generated sound and scripted transcripts only. No real match, advert break or weak link.
+
+
+A sharer-side Editor check also withholds signed speech segments containing recognised promotion from generated posts and quotations. A segment that combines a sponsor message and match action is withheld as a whole from Editor copy; its original transcript remains unchanged, and separate sporting excerpts remain eligible. A suspect generated response is retried once, then any omission is shown in the Editor status. The deployed gateway's existing advertising thresholds are unchanged by this client check.
