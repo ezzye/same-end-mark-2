@@ -31,3 +31,11 @@ The check matched both exact quotations and both source identifiers for each rec
 The production build and type check succeeded. All 1,985 application tests and 76 directory tests passed. The focused regression includes normal and recovery paths, separated cues and timing, a slip, negation, conflicting boxers, doubt, an explicit return to live action and the affirmative case.
 
 These generated excerpts do not measure editorial performance during real boxing, speech recognition quality, clip playback, score accuracy or human enjoyment.
+
+## Public release
+
+[PR #353](https://github.com/ezzye/same-end-mark-2/pull/353) merged as `b823f828`. On 17 November the existing AWS stack completed its update. The package assembled from source `f774f594` differed from the running archive only in the bundled AI handler. Both functions reported the expected package hash. The preceding archive was retained for rollback. The public Pages application remained `a3df5011`. The www.sameend.com manifest, viewer script digest and live room and commentary capability were checked after deployment.
+
+Two new signed requests went through the advertised production gateway to real DeepSeek in an unlisted generated room. The replay returned HTTP 200, ordinary update 1, **Looking back**. The fresh incident returned HTTP 200, key moment 3, **Knockdown and count**. Both returned the exact two-sentence bodies in the final candidate table and the two corresponding source references. This public check compared gateway responses. The separate Mac two-page check observed the rendered cards.
+
+The physical Pixel was available over USB with a cellular route but Android reported its screen locked at preflight. This round did not establish mobile join, frame advancement or audible output. The [earlier completed Mac-to-Pixel renewal trial](mac-pixel-natural-renewal-20261116.md) is separate evidence.
