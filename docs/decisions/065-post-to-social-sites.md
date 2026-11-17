@@ -43,3 +43,7 @@ The room link in a public post lets anyone who sees it join that room, up to the
 ## Checks
 
 `checks/social-share.test.mjs` (link formats; the full room link, fragment and post reference included, survives encoding; no link, no targets). `checks/editor-share-newcomer-browser.mjs`: in Chromium the dialog offers the eight sites as new-tab links without referrer, the X link carries the room link for the selected post, and a link built from text that has since changed does not open.
+
+## Selected files in the X composer, 17 November 2026
+
+For a prepared image or video, the social destinations explain that the person can use the existing permission-checked Download media action before attaching the file in X. Selecting X only prepares the words and room link. A separate audio file can be reached through the room link. The duplicate file-download control has been removed. Old destination buttons and delayed clipboard results cannot replace a newer prepared selection. [Composer and selected-file evidence](../verification/x-selected-video-20261117.md).

@@ -30,30 +30,39 @@ export function socialTargets(prepared:string):SocialTarget[] {
 
 /** Adds "Post to social" to a share dialog. The links are built from the prepared text the dialog is showing at that
  * moment, and refuse to open if that text has since changed. */
-export function attachSocialShare(options:{dialog:HTMLElement;full:HTMLElement;status:HTMLElement;file?:()=>File|undefined;valid?:()=>boolean}) {
- const open=document.createElement('button'),row=document.createElement('div');let built='';
+export function attachSocialShare(options:{dialog:HTMLElement;full:HTMLElement;status:HTMLElement;mediaKind?:()=>"video"|"image"|"audio"|undefined;valid?:()=>boolean}) {
+ const open=document.createElement('button'),row=document.createElement('div');let built='',generation=0;
  open.type='button';open.textContent='Post to social';open.dataset.action='social-open';row.className='social-share';row.hidden=true;row.setAttribute('role','group');row.setAttribute('aria-label','Post to a social site');
  const current=()=>options.full.hidden?'':(options.full.textContent||'').trim();
- const clear=()=>{built='';row.hidden=true;row.replaceChildren();};
+ const clear=()=>{generation++;built='';row.hidden=true;row.replaceChildren();};
  const build=(quiet:boolean)=>{
   const text=current(),targets=socialTargets(text);clear();
   if(!targets.length){if(!quiet)options.status.textContent='Prepare the share text first, then choose where to post it.';return}
   built=text;
+  const version=generation;
+  const kind=options.mediaKind?.();
+  if(kind){
+   const guidance=document.createElement('p');
+   guidance.textContent=kind==='audio'
+    ? 'X opens with your words and room link only. Audio is link-only here.'
+    : `X opens with your words and room link only. To include the ${kind}, use Download media first, then attach the saved file in X if accepted.`;
+   row.append(guidance);
+  }
   for(const target of targets){
-   const link=document.createElement('button');link.type='button';link.textContent=target.label;link.dataset.social=target.id;
+   const link=document.createElement('button');link.type='button';link.textContent=target.id==='x'&&kind?'Open X':target.label;link.dataset.social=target.id;
    if(target.id==='x'&&!twitterText.parseTweet(built).valid){link.disabled=true;link.title='Edit the text to fit X’s 280 weighted character limit.';link.setAttribute('aria-label','X unavailable: edit the text to fit the 280 weighted character limit')}
    link.onclick=()=>{
+    if(version!==generation)return;
     if(current()!==built||options.valid?.()===false){clear();options.status.textContent='The text changed. Prepare it again, then choose where to post it.';return}
     window.open(target.href,'_blank','noopener,noreferrer');
     if(target.copies){
      const text=built;options.status.textContent=`Opening ${target.label}. Copy the prepared text if needed.`;
-     try{void navigator.clipboard.writeText(text).then(()=>{if(current()===text)options.status.textContent=target.note||'Text copied.'}).catch(()=>{if(current()===text)options.status.textContent='Could not copy. Select and copy the prepared text yourself.'})}
+     try{void navigator.clipboard.writeText(text).then(()=>{if(version===generation&&current()===text)options.status.textContent=target.note||'Text copied.'}).catch(()=>{if(version===generation&&current()===text)options.status.textContent='Could not copy. Select and copy the prepared text yourself.'})}
      catch{options.status.textContent='Could not copy. Select and copy the prepared text yourself.'}
     }else options.status.textContent=`Opening ${target.label}. Review the post there and send it yourself.`;
    };
    row.append(link);
   }
-  if(options.file){const save=document.createElement('button');save.type='button';save.textContent='Save the clip file';save.dataset.social='file';save.onclick=()=>{if(current()!==built||options.valid?.()===false){clear();options.status.textContent='Permission expired or the text changed. Prepare the share again.';return}const file=options.file?.();if(!file){clear();options.status.textContent='This file is no longer available. Prepare the share again.';return}const url=URL.createObjectURL(file),a=document.createElement('a');a.href=url;a.download=file.name||'same-end-clip';a.click();setTimeout(()=>URL.revokeObjectURL(url),60000)};row.append(save)}
   row.hidden=false;if(!quiet)options.status.textContent='Choose a site. Review and send your post there; some sites require you to paste the text.';
  };
  open.onclick=()=>build(false);
