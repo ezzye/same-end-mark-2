@@ -23,3 +23,11 @@ The full standard suite passed 2,211 tests with no skips. The three focused dura
 The independent adversarial critic reviewed commitments, current grants, queue/send checks, asynchronous restoration and mixed object associations. No remaining code blocker was identified. Unit inspection stubs do not establish real decoding; the actual browser run above supplies that evidence.
 
 This is generated tone, original parent text and local peer connections. It does not qualify a separate AI-caption recovery path, real capture, separate networks, physical speaker audibility, speech recognition, Editor quality, a whole event or owner acceptance. Capture and physical-phone trials remain paused at the owner's request. The full social-feed acceptance matrix remains open. Release verification is recorded after deployment.
+
+## Published release
+
+[PR #399](https://github.com/ezzye/same-end-mark-2/pull/399) merged as `3ce03b88dd88d4372a7099268fb01a06c40a2efa`. Pages commit `c810837e2e5416745531366ed2ae057425c90899` publishes `app-f9028785dac22ca3.js`. The manifest, all 38 assets and their hashes, the previous fingerprinted app and public service capabilities were verified. Initial reads during distribution saw the previous manifest; the subsequent complete check passed.
+
+The existing AWS stack completed its update. Both Lambda code hashes match package SHA-256 `16513e04c527b070243924004b0c8842ebe8eb958f37c00d987e7cb1e9aa8d6e`. The template and all parameters except the package key were preserved; function and dependent URL/integration physical identities were verified unchanged. The deployment helper initially tried to parse the successful execute command's empty output as JSON. No second execute was attempted: stack events and both package hashes confirmed completion.
+
+Two ordinary Chrome contexts loaded the exact public files, created and directly joined a private room, exchanged messages in both directions, approved an additional publisher through the UI, and checked the conversation layout. The live coordinator advertises `publisherAudioIndex:1` with test mode disabled. Resource checks and cleanup passed. This public check was text and permission only; the four-context generated audio recovery is the pre-release test above. No real capture, phone, speaker-listening or separate-network claim was added.
