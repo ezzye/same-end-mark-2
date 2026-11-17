@@ -2,7 +2,7 @@ import type {ClipAudioProof} from './clip-caption-contract';
 import type {TranscriptEntry} from './transcript-room';
 import {validateCommentaryInput as input,validateCommentaryResult as result} from '../commentary-contract.mjs';
 export type CommentaryEvidence={id:string;revision:number;quote:string};
-export type CommentaryResult={text:string;evidence:CommentaryEvidence[];model:'deepseek-flash'};
+export type CommentaryResult={text:string;evidence:CommentaryEvidence[];model:'deepseek-flash'|'gpt-6-luna'};
 export type CommentaryRequest={roomId:string;sourceKey:string;requestId:string;transcripts:TranscriptEntry[];freshRefs?:number[];purpose?:'commentary'};
 export type ClipCaptionRequest={roomId:string;sourceKey:string;requestId:string;purpose:'clip-caption';transcripts:ClipAudioProof[]};
 export type AIRequest=CommentaryRequest|ClipCaptionRequest;

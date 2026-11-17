@@ -176,3 +176,8 @@ test('simultaneous owner and authorised publisher can each send without a shared
  assert.equal(f.calls,4);
 });
 test('isolated pilot slots retain the same host authentication',async()=>{for(const slot of [32,33,34]){const f=fixture(),room=f.create(slot),event=f.event(room);assert.equal((await f.handler({...event,headers:{...event.headers,authorization:'Bearer '+viewer}})).statusCode,403);assert.equal((await f.handler(event)).statusCode,200)}const f=fixture(),room=f.create(35);assert.notEqual((await f.handler(f.event(room))).statusCode,200)});
+
+test('exhausted providers return exact non-retryable unavailable and keep the room intact',async()=>{
+ const f=fixture({provider:()=>{throw Object.assign(Error('funds'),{code:'COMMENTARY_UNAVAILABLE'})}}),room=f.create(),before=structuredClone(f.map.get('ROOM#0'));
+ const result=await f.handler(f.event(room));assert.equal(result.statusCode,503);assert.equal(result.body,'{"code":"COMMENTARY_UNAVAILABLE"}');assert.deepEqual(f.map.get('ROOM#0'),before);assert.equal(f.calls,1);
+});

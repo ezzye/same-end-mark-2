@@ -82,6 +82,28 @@
       "MaxLength": 1024,
       "AllowedPattern": "(|arn:[a-z0-9-]+:kinesisvideo:[a-z0-9-]+:[0-9]{12}:channel/[a-zA-Z0-9_.-]+/[0-9]+)",
       "Description": "Optional same-region existing Kinesis signaling channel ARN for temporary TURN credentials."
+    },
+    "OpenaiKey": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "MaxLength": 512,
+      "Description": "Optional server-only OpenAI project credential; free credit grant must be verified separately."
+    },
+    "OpenaiCreditGrantJson": {
+      "Type": "String",
+      "Default": "",
+      "MaxLength": 1024,
+      "Description": "Verified grant id, startMs, endMs and budgetMicroUsd (max 190000000). No automatic reset."
+    },
+    "OpenaiFreeCreditsOnly": {
+      "Type": "String",
+      "Default": "false",
+      "AllowedValues": [
+        "false",
+        "true"
+      ],
+      "Description": "Enable only after checking free balance, no Auto Recharge, and no unrelated usage of this allowance."
     }
   },
   "Resources": {
@@ -272,7 +294,7 @@
             },
             "PILOT_COMMENTARY_ENABLED": {
               "Fn::If": [
-                "HasDeepseekKey",
+                "HasAiKey",
                 "true",
                 "false"
               ]
@@ -492,7 +514,9 @@
                   "Condition": {
                     "ForAllValues:StringLike": {
                       "dynamodb:LeadingKeys": [
-                        "AI_REQ#*"
+                        "AI_REQ#*",
+                        "AI_CREDIT_GRANT#*",
+                        "AI_PROVIDER_OPENAI#*"
                       ]
                     }
                   }
@@ -559,6 +583,15 @@
             },
             "ADDITIONAL_FRONTEND_ORIGINS": {
               "Ref": "AdditionalFrontendOrigins"
+            },
+            "OPENAI_API_KEY": {
+              "Ref": "OpenaiKey"
+            },
+            "OPENAI_CREDIT_GRANT_JSON": {
+              "Ref": "OpenaiCreditGrantJson"
+            },
+            "OPENAI_FREE_CREDITS_ONLY": {
+              "Ref": "OpenaiFreeCreditsOnly"
             }
           }
         }
@@ -634,6 +667,28 @@
             },
             ""
           ]
+        }
+      ]
+    },
+    "HasOpenaiKey": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "OpenaiKey"
+            },
+            ""
+          ]
+        }
+      ]
+    },
+    "HasAiKey": {
+      "Fn::Or": [
+        {
+          "Condition": "HasDeepseekKey"
+        },
+        {
+          "Condition": "HasOpenaiKey"
         }
       ]
     }

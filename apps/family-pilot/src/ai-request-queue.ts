@@ -1,8 +1,11 @@
-import {boundedRequest,CommentaryRetryableError,CommentaryPublicLimitError,CommentaryRateLimitError} from './ai-request';
+import {boundedRequest,CommentaryRetryableError,CommentaryPublicLimitError,CommentaryRateLimitError,CommentaryUnavailableError} from './ai-request';
 
 type Purpose='commentary'|'clip-caption'|'event-selection';
 type Config={url:string;token:string;current:()=>boolean;scope?:string;onPublicLimit?:()=>void};
 type Job={body:unknown;purpose:Purpose;signal:AbortSignal;current:()=>boolean;recovery:boolean;onDispatch?:()=>void;prepare?:()=>unknown;resolve:(v:unknown)=>void;reject:(e:Error)=>void;cancel:()=>void};
+// Shared by the host and additional sharer queues for this room during this page session.
+const unavailableRooms=new Set<string>();
+const roomScope=(scope?:string)=>scope?.split(':',1)[0];
 const cancelled=()=>new DOMException('AI request cancelled.','AbortError');
 
 /** One shared, text-only gateway. Alternate waiting purposes so a dense feed cannot starve commentary. */
@@ -20,6 +23,7 @@ export function createAiRequestQueue(){
   }
   function pumpOnce(){
     const c=config,v=generation;if(!c||running||!pending.size)return;
+    if(roomScope(c.scope)&&unavailableRooms.has(roomScope(c.scope)!)){for(const job of pending.values()){remove(job);job.reject(new CommentaryUnavailableError())}pending.clear();return}
     if(!valid(c.current)){if(config===c&&generation===v)detach();return}
     if(config!==c||generation!==v||running||!pending.size)return;
     const purposes:Purpose[]=['commentary','clip-caption','event-selection'];const index=lastPurpose?purposes.indexOf(lastPurpose):-1;const next=purposes.map((_,i)=>purposes[(index+1+i)%purposes.length]).find(purpose=>pending.has(purpose));
@@ -48,14 +52,14 @@ export function createAiRequestQueue(){
     eventAfterRecoveryCommentary=!!forced;
     running=job;const a=abort=new AbortController();lastPurpose=job.purpose;lastCaptionWasRecovery=job.purpose==='clip-caption'&&job.recovery;
     try{job.onDispatch?.()}catch{/* diagnostic observer cannot undo an admitted request */}
-    const timeout=setTimeout(()=>a.abort(),12000);
+    const timeout=setTimeout(()=>a.abort(),21000);
     const stillCurrent=()=>{
       if(v!==generation||config!==c||job.signal.aborted||!valid(c.current))return false;
       if(v!==generation||config!==c||job.signal.aborted||!valid(job.current))return false;
       return v===generation&&config===c&&!job.signal.aborted;
     };
     void boundedRequest(c.url,{method:'POST',headers:{Authorization:'Bearer '+c.token,'Content-Type':'application/json'},body,credentials:'omit',redirect:'error'},a.signal)
-      .then(value=>{if(stillCurrent())job.resolve(value);else job.reject(cancelled())},error=>{if(!stillCurrent())job.reject(cancelled());else {if(error instanceof CommentaryPublicLimitError)try{c.onPublicLimit?.()}catch{}job.reject(error instanceof CommentaryRetryableError||error instanceof CommentaryPublicLimitError||error instanceof CommentaryRateLimitError?error:Error('AI request unavailable.'))}})
+      .then(value=>{if(stillCurrent())job.resolve(value);else job.reject(cancelled())},error=>{if(!stillCurrent())job.reject(cancelled());else {if(error instanceof CommentaryUnavailableError&&roomScope(c.scope))unavailableRooms.add(roomScope(c.scope)!);if(error instanceof CommentaryPublicLimitError)try{c.onPublicLimit?.()}catch{}job.reject(error instanceof CommentaryRetryableError||error instanceof CommentaryPublicLimitError||error instanceof CommentaryRateLimitError||error instanceof CommentaryUnavailableError?error:Error('AI request unavailable.'))}})
       .finally(()=>{clearTimeout(timeout);remove(job);if(v!==generation)return;running=undefined;abort=undefined;pump()});
   }
   function detach(){
@@ -66,6 +70,7 @@ export function createAiRequestQueue(){
   return {attach(c:Config){detach();if(!c.scope||c.scope!==budgetScope){lastPurpose=undefined;lastCaptionWasRecovery=false;eventAfterRecoveryCommentary=false}budgetScope=c.scope;config={...c}},detach,
     request(body:unknown,signal:AbortSignal,purpose:Purpose,current:()=>boolean=()=>true,options:{recovery?:boolean;onDispatch?:()=>void;prepare?:()=>unknown}={}):Promise<unknown>{
       const c=config,v=generation;if(!c||signal.aborted)return Promise.reject(cancelled());
+      if(roomScope(c.scope)&&unavailableRooms.has(roomScope(c.scope)!))return Promise.reject(new CommentaryUnavailableError());
       const currentConfig=valid(c.current);
       if(!currentConfig||signal.aborted||config!==c||generation!==v)return Promise.reject(cancelled());
       return new Promise((resolve,reject)=>{
