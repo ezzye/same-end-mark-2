@@ -42,6 +42,7 @@ First use: sharing football with family. It must be flexible enough for any vide
 | 0 | House style; glossary explainers; provider runs and tuning | Done for author-created text. [Provider record](../../verification/editor-desk-provider-run-20261115.md) |
 | 1 | Session transcript, notebook, ninety-second window, selection | Built and checked. [ADR-058](../../decisions/058-editor-desk.md) |
 | 2 | Sub-editing with one retry, developing posts, pacing | Built and checked. The second model read of key moments was decided against |
+| Speech and scores | A damaged spoken football score can be withheld while the goal remains in the post | [Published capture and scope](../../verification/editor-score-speech-20261117.md) |
 | Corrections | Ruling, reason and restart from one signed source | [Matched capture, real provider and release evidence](../../verification/decision-passage-20261117.md) |
 | 3 | Scene, quote and recap kinds; "Key moments so far" | Built and checked in Chrome. Each summary entry opens its associated received post |
 | 4 | Clip captions, sharing an Editor post and identifying its sources | Released on sameend.com in PRs #308–310 and #312. Cited words stay fully readable in place. |
@@ -218,3 +219,5 @@ The optional local score reader is the final slice. The first Mac trial read fiv
 The [boxing replay trial](../../verification/boxing-replay-20261117.md) compares actual gateway output and signed room cards for a replay and a fresh knockdown. A boxing evening with friends remains an open acceptance check.
 
 17 November 2026 — [A complete referee ruling](../../verification/decision-passage-20261117.md) records the speech-window and evidence-quote fixes, their effect on the received post and outstanding qualification.
+
+- **17 November, uncertain spoken score.** Kept the supported goal when a signed recogniser excerpt mangled the score. Verified the Editor body and its attached video on the published site. [Observed text and review](../../verification/editor-score-speech-20261117.md).
