@@ -22,6 +22,23 @@ test('only signed, matching, ready hosts may request commentary; media and viewe
  assert.equal(f.calls,0);const good=await f.handler(e);assert.equal(good.statusCode,200);assert(!('usage'in JSON.parse(good.body).result));assert.equal(f.calls,1);
  assert(f.transactions[0].every(o=>!JSON.stringify(o.data||{}).includes('Green')));
 });
+test('Editor accepts a standalone room only at its exact storage key',async()=>{
+ const f=fixture({provider:({transcripts:[sample]})=>({
+  kind:'update',headline:'Match update',significance:1,text:sample.text,
+  model:'deepseek-flash',evidence:[{id:sample.id,revision:sample.revision,quote:sample.text}]
+ })});
+ f.create();
+ const roomId=randomBytes(16).toString('base64url'),storageKey='ROOM#'+roomId,legacy=f.map.get('ROOM#0');
+ const row={...legacy,data:{...legacy.data,creationClass:'public',roomId}};
+ f.map.set(storageKey,row);
+ const request=()=>{const event=f.event(roomId);return {...event,body:JSON.stringify({...JSON.parse(event.body),purpose:'editor',freshRefs:[1]})}};
+ const accepted=await f.handler(request());
+ assert.equal(accepted.statusCode,200);
+ assert.equal(f.transactions[0][0].key,storageKey);
+ f.map.set(storageKey,legacy);
+ assert.equal((await f.handler(request())).statusCode,403);
+ assert.equal(f.calls,1);
+});
 test('origin preflight permits precisely the required headers and no wildcard',async()=>{
  const f=fixture(),e={rawPath:'/',requestContext:{http:{method:'OPTIONS'}},headers:{origin,'access-control-request-method':'POST','access-control-request-headers':'authorization, content-type'}};const ok=await f.handler(e);assert.equal(ok.statusCode,204);assert.equal(ok.headers['Access-Control-Allow-Origin'],origin);assert.equal((await f.handler({...e,headers:{...e.headers,'access-control-request-headers':'x-unknown'}})).statusCode,403);
 });

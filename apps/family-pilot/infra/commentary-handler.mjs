@@ -7,13 +7,13 @@ import {validateClipCaptionInput} from '../clip-caption-contract.mjs';
 import {validateEditorContext,validateEditorInput,validateEditorResult} from '../editor-contract.mjs';
 import {publisherMayPublish} from '../publisher-contract.mjs';
 import {CHAT_ROOM_PROFILE} from '../room-profile.mjs';
+import {roomStorageKey} from '../room-storage-key.mjs';
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const exact=(v,keys)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const key=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{43}$/.test(v);
-const roomKey=id=>typeof id==='string'&&/^([0-9]|[12][0-9]|3[0-4])-[A-Za-z0-9_-]{22}$/.test(id)?'ROOM#'+id.split('-')[0]:undefined;
 const matches=(token,digest)=>typeof digest==='string'&&/^[a-f0-9]{64}$/.test(digest)&&timingSafeEqual(Buffer.from(hash(token),'hex'),Buffer.from(digest,'hex'));
 /** Separate text-only endpoint: room control and programme media never await it. */
-export function makeCommentaryHandler({store,generate,origin,additionalFrontendOrigins=[],now=Date.now,roomKeyForId=roomKey,reportError=()=>{}}={}){
+export function makeCommentaryHandler({store,generate,origin,additionalFrontendOrigins=[],now=Date.now,roomKeyForId=roomStorageKey,reportError=()=>{}}={}){
  if(!store||typeof origin!=='string'||!/^https?:\/\//.test(origin)||new URL(origin).origin!==origin)throw Error('Invalid commentary configuration');
  const allowedOrigins=parseFrontendOrigins(additionalFrontendOrigins);
  return async event=>{
