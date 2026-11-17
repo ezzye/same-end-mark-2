@@ -32,3 +32,34 @@ The production Editor returned a routine lead update for the goal, a general com
 The baseline described England taking the lead. The source reviewer judged a figurative paraphrase unsupported. The final candidate fell back to the recogniser's exact sentence about England striking first. In a narrow Chromium viewer its signed post arrived over the peer connection with the headline “From the commentary”. A football fan could infer the goal, but the card gave a reader no clear outcome or indication of its importance. The reviewer recommended holding the change. One prompt-only attempt also missed the priority, and an intermediate candidate produced no goal post. No provider rerolls were used to turn the final failure into a pass.
 
 The scoring tool and its tests are suitable for regression work. The proposed runtime change stays outside the release. The next editorial change should verify the outcome independently of any rejected embellishment, then be scored on another incident, including disallowed goals, before release. The recording, recognised words, provider replies and screenshots remain in private workspace evidence.
+
+## Two independently labelled football matches
+
+The second match was held back from the implementer. An independent reader labelled a live scoring incident, its replay and a commercial before listening to recognised words or viewing any Editor output. On the Foxborough–Nipmuc recording the score moved from 0–1 to 0–2. The local windows were 1214–1246 and 1249–1278 seconds. The third window was 33–63 seconds of a separate commercial reel. The score changed after the scoring window. Neither its value nor the observer's description was supplied to the Editor.
+
+The comparison enrolled six windows across the earlier and held-back recordings. Each arm used the same frozen recognised words, neutral programme title and its own earlier posts from that programme. A separate commercial started with an empty story. The baseline for the earlier match was reused after verifying the recognised-input digest. All other provider runs were limited to one attempt per window and arm. The full results count empty responses and gateway failures separately. Production-byte speech recognition ran offline on the Mac; actual video bytes stayed local. The public service received only generated material in its device-playback check.
+
+The held-back baseline implied a goal and added that the move looked planned. The reviewer found that detail unsupported. Neither match met the baseline gate for an explicit, grounded goal in both headline and body at key-moment priority. The two replays yielded no fresh goal and both commercials were withheld.
+
+| Reader measure | Baseline | Frozen candidate |
+| --- | --- | --- |
+| Clear, source-supported goal in headline and body at key-moment priority | 0/2 | 1/2 |
+| Replay announced as an additional goal | 0/2 | 0/2 |
+| Commercial withheld | 2/2 | 2/2 |
+| Provider or policy failures among six requests | 1 | 0 |
+
+On the studied match the verifier rejected the whole draft but independently recognised the goal. A real Mac Chromium viewer at phone width received the signed key-moment post “Opening goal for England” and its signed source over a private peer connection. The browser check replayed the actual provider response and did not call the provider again. The independent reviewers found the headline clear and the body repetitive. No runtime was released.
+
+On the other match the recognised excited speech gave a garbled description of the changed tally. The first provider response returned an empty draft. The candidate did not nominate a signed scoring clause for the independent check and the viewer had no post for that goal. That miss counts against coverage. The replay and commercial stayed empty. A critic also found that the proposed fallback could assign an own goal to the wrong side. A later local revision tightened attribution and legacy verdict handling. It has no fresh independent live-match qualification.
+
+### Repeating the score-reader measurement
+
+Run `npm run build` in `apps/family-pilot`, then run `node checks/recorded-scoreboard-browser.mjs` with `PILOT_BROWSER`, `PILOT_VERSION`, `PILOT_SCORE_FIXTURE` and `PILOT_REPORT`. The executable, JSON fixture and new report use absolute paths. Keep the report in a private directory. The check needs local FFmpeg and the pinned Chrome executable. Its browser reads frames and the bundled OCR assets over loopback. The receipt contains observed scores, frame hashes and timing. It omits the pictures and raw OCR text.
+
+A fixture contains a `samples` array. Each sample names a unique `id`, recording `file` and offset in `seconds`. Paths in the fixture can be relative to that file. To check the expected board, supply an `expected` object with `home`, `homeGoals`, `away` and `awayGoals`. Use `null` for a frame on which no score should be reported. Omitting the field records an observation without awarding accuracy credit. An entirely unlabelled run records an observations-only verdict and exits with status 2. Label samples before inspecting OCR. A wrong or missed labelled board gives a failing exit status.
+
+The real sample positions were 1303, 1308, 1316 and 1323 seconds on the first match and 1219, 1230, 1242, 1254, 1265 and 1273 on the second. The later samples include the delayed board after the replay. The stock reader returned zero complete scores on ten frames. It could not corroborate the second goal. These are per-frame observations with two broadcasts; they do not measure sustained accuracy or the correctness of a live score transition.
+
+The operator check also ran a previously verified scoreboard graphic encoded losslessly and a blank frame. It read the former correctly and withheld on the latter. The report separated those two labelled controls from the ten sampled real frames. A separately generated compressed board went unread, and a deliberately mislabelled lossless board was rejected. That challenge returned exit status 1. A run with no expected values returned status 2. All three final receipts confirmed browser cleanup and zero unexpected network requests.
+
+The held provider comparison used local candidate `09112ca24954`. The later attribution hardening `cd6df324ea32` passed 2,285 local tests. Its provider and peer qualification has not been repeated. Both receipts belong to experimental code outside the production release.
