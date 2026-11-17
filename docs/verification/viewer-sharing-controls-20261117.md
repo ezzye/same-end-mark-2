@@ -25,3 +25,11 @@ A separate local run enabled outside sharing for a fictional canvas only and lef
 Type checking and the build completed. All 2,001 standard tests and all 76 directory tests passed. The focused application regressions cover the approved shortcut, source-note validation on Start, loss of an idle grant and the absence of screen capture support.
 
 During a local coordinator interruption, the additional sharer's generated capture track remained live, its coordinator socket had closed and the Stop button remained visible. Pressing Stop ended the track. After reconnection, Stop was hidden and the capture call count remained one. The browser resource audit passed.
+
+## Verified public release
+
+[PR #359](https://github.com/ezzye/same-end-mark-2/pull/359) merged as `a0a642a6`. Pages release `71c6578d` served `/app-eed88334c809d761.js` at [Same End](https://www.sameend.com/). All 38 public assets matched the staged manifest, the previous app remained accessible and the existing coordinator passed its configuration and origin checks. No service deployment was needed.
+
+The host, capable viewer and viewer with the capture API deliberately removed all loaded the new public script. A new or pending guest saw the request controls. An approved guest used the feed shortcut, saw the settings heading receive focus, edited the note and switched off captions. Export was off by default. The host's separate source settings remained available. After withdrawal the guest's source settings disappeared and focus returned to the visible Request button. The other viewer posted chat without a screen-sharing panel or shortcut. The viewer received a message and retained a draft. No public capture was requested. All three browser contexts closed, with no page errors and a passing resource audit.
+
+This public trial used Chromium contexts on a Mac. The physical Pixel was on cellular but locked. Local generated-capture results cover stopping and withdrawal; this release check did not run a new physical-device recording or a family event.
