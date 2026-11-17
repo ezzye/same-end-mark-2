@@ -589,3 +589,19 @@ test('additional publication is fenced if its local source interval becomes unsa
  const hub=createSourceClipHub({roomId:'room',expiresAtMs:Date.now()+120000,engine:e,current:()=>true,peers:()=>[],send:()=>true,canForward:()=>true,mayPublish:()=>true,changed(){},added(){}});hub.register(source,identity.privateKey);
  try{const original=e.put;let once=true;e.put=async input=>{const result=await original(input);if(once){once=false;entered();await gate}return result};const pending=hub.publish(source,'Pending',items(9),2000,new AbortController().signal,()=>current);await seen;current=false;release();await assert.rejects(pending,/cancelled/i);assert.equal(hub.list().length,0)}finally{release?.();hub.clear()}
 });
+
+test('capture capacity ignores an unrelated source read but preserves local operation and grant fences',async()=>{
+ const a=await createSourceIdentity(),b=await createSourceIdentity(),sources=[{member:'a'.repeat(64),sourceKey:a.publicKey,generation:1},{member:'b'.repeat(64),sourceKey:b.publicKey,generation:1}];
+ const all=new Map(),wire=[],ea=engine(all),eb=engine(all);all.set('a',ea);all.set('b',eb);let allowed=true,releaseRead,enteredRead,releasePut,enteredPut;
+ const make=(id,e)=>createSourceClipHub({roomId:'room',expiresAtMs:Date.now()+120000,engine:e,current:()=>true,peers:()=>[id==='a'?'b':'a'],send:(to,raw)=>{wire.push({from:id,to,raw});return true},canForward:()=>true,mayPublish:(s,peer,local)=>allowed&&(local?id===s.member[0]:peer===s.member[0]),changed(){},added(){}});
+ const ha=make('a',ea),hb=make('b',eb);for(const s of sources){ha.register(s,s===sources[0]?a.privateKey:undefined);hb.register(s,s===sources[1]?b.privateKey:undefined)}
+ const drain=()=>{let n=0;while(wire.length){if(++n>1000)throw Error('message loop');const m=wire.shift();(m.to==='a'?ha:hb).receive(m.from,m.raw)}};
+ try{
+  ha.ready('b');hb.ready('a');drain();const remote=await hb.publish(sources[1],'Earlier',items(18),2000,new AbortController().signal);drain();
+  const fetch=ea.fetch,readGate=new Promise(r=>releaseRead=r),readSeen=new Promise(r=>enteredRead=r);ea.fetch=async (...args)=>{enteredRead();await readGate;return fetch(...args)};
+  const pendingRead=ha.download(remote.clipId,new AbortController().signal);await readSeen;assert.equal(ha.busy,true);assert.equal(ha.captureCapacity(sources[0]).busy,false);
+  const put=ea.put,putGate=new Promise(r=>releasePut=r),putSeen=new Promise(r=>enteredPut=r);let once=true;ea.put=async value=>{if(once){once=false;enteredPut();await putGate}return put(value)};
+  const pendingPost=ha.publish(sources[0],'Moment',items(19),2000,new AbortController().signal);await putSeen;assert.equal(ha.captureCapacity(sources[0]).busy,true);releasePut();const card=await pendingPost;assert.equal(ha.sourceFor(card.clipId).member,sources[0].member);assert.equal(ha.captureCapacity(sources[0]).busy,false);
+  allowed=false;await assert.rejects(ha.publish(sources[0],'Revoked',items(20),2000,new AbortController().signal),/authorization/);assert.equal(ha.captureCapacity({...sources[0],generation:2}).busy,true);releaseRead();await pendingRead;
+ }finally{releaseRead?.();releasePut?.();ha.clear();hb.clear()}
+});
