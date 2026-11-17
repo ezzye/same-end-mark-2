@@ -271,3 +271,5 @@ The [abrupt owner-closure trials](mobile-surviving-publisher-20261115.md#abrupt-
 [Returning to an explicitly played post](explicit-post-bookmarks-20261115.md) records the SF-02/SF-03 interrupted-selection regression, the saved video and audio component evidence and the expanded-post reading-anchor failure on rejoin.
 
 [Recovery using a different signed copy](clip-holder-recovery-20261117.md) adds scoped SF-03 and SF-04 evidence. After loss of the original supplier, an offered smaller copy was retrieved and played on request. Removing every complete holder left the verified partial in place. The public room playback trial and the controlled peer departure were run separately.
+
+[Homepage and invitation recovery](startup-recovery-20261117.md) records SF-03 and SF-07 evidence. The released app retried an interrupted settings read, opened a member's shared post, restored a cached homepage and let two viewers play a new highlight from a deliberately shared tab. The earlier timeout at the Share button had no configuration trace and its cause remains unknown.
