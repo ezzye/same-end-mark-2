@@ -66,3 +66,5 @@ The [second-sharer approval trial](../../verification/second-sharer-approval-202
 [A returning holder serves a saved clip](../../verification/returned-holder-catalogue-20261117.md) records whether a newcomer could play the saved video and which words reached the room with it.
 
 [When only the smaller video remains](../../verification/returned-small-holder-20261117.md) follows a newcomer who joins while the last saved copy is offline and a viewer who returns with only the lower-bandwidth movie.
+
+[Football scoreboard qualification](../../verification/football-score-ribbons-20261117.md) covers 19 correct readings across 21 readable positions in a new saved-match trial, two misses and the signed score received by a second browser. Stacked and half-time-only graphics still need qualification.
