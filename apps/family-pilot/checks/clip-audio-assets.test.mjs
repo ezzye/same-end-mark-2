@@ -246,3 +246,92 @@ test('keyed audio reads validate only their own parent and keep revocation and c
 test('keyed read immediately withdraws an evicted local copy',async()=>{
  const f=await setup(),card=await publish(f);try{f.wires.length=0;f.hostEngine.cache.delete(card.audioDescriptor.infoHash);assert.equal(f.host.has(card.clipId),false);assert(f.wires.some(m=>m.type==='clip-audio-asset-withdraw'&&m.clipIds.includes(card.clipId)));assert.equal(f.host.canServeHash(card.audioDescriptor.infoHash),false)}finally{f.host.clear();f.guest.clear()}
 });
+
+test('verified restored audio is reseeded for connected peers',async()=>{
+ const f=await setup(),card=await publish(f),bytes=Uint8Array.of(1,2,3),sent=[];
+ try{
+  f.guest.detach();f.guest.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:f.guestEngine,current:()=>true,card:()=>f.parent,changed(){},canForward:()=>true,peers:()=>['host'],send:(_p,raw)=>{sent.push(JSON.parse(raw));return true}});
+  await f.guest.restoreLocal(card,bytes,()=>true);
+  assert(f.guest.has(card.clipId));assert(f.guest.canServeHash(card.audioDescriptor.infoHash));
+  assert(sent.some(m=>m.type==='clip-audio-asset-have'&&m.clipIds.includes(card.clipId)));
+ }finally{f.guest.clear();f.host.clear()}
+});
+
+test('restore keeps verified local playback when peer cache cannot retain audio',async()=>{
+ const f=await setup(),card=await publish(f),sent=[];
+ try{
+  f.guest.detach();f.guest.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:f.guestEngine,current:()=>true,card:()=>f.parent,changed(){},canForward:()=>true,peers:()=>['host'],send:(_p,raw)=>{sent.push(JSON.parse(raw));return true}});
+  f.guestEngine.put=async()=>{throw Error('cache full')};
+  await f.guest.restoreLocal(card,Uint8Array.of(1,2,3),()=>true);
+  assert.deepEqual([...await f.guest.readLocal(card.clipId,new AbortController().signal,()=>true)],[1,2,3]);
+  assert.equal(f.guest.has(card.clipId),false);assert.equal(f.guest.canServeHash(card.audioDescriptor.infoHash),false);assert(!sent.some(m=>m.type==='clip-audio-asset-have'));
+ }finally{f.guest.clear();f.host.clear()}
+});
+
+test('restored audio is advertised only when forwarding is permitted',async()=>{
+ const f=await setup(),card=await publish(f);try{
+  f.forward=false;await f.guest.restoreLocal(card,Uint8Array.of(1,2,3),()=>true);
+  assert(f.guest.has(card.clipId));assert.equal(f.guest.canServeHash(card.audioDescriptor.infoHash),false);
+  assert.equal(f.guest.canSend('host',JSON.stringify({type:'clip-audio-asset-have',clipIds:[card.clipId]})),false);
+  f.forward=true;assert(f.guest.canServeHash(card.audioDescriptor.infoHash));
+ }finally{f.guest.clear();f.host.clear()}
+});
+
+test('restore fences delayed cache writes after revoke, detach, parent loss or local opt-out',async()=>{
+ for(const action of ['revoke','detach','parent','optout']){
+  const f=await setup(),card=await publish(f),sent=[],put=f.guestEngine.put.bind(f.guestEngine);let allowed=true,enter,release;
+  const entered=new Promise(r=>enter=r),gate=new Promise(r=>release=r);
+  try{
+   let parentLive=true;
+   f.guest.detach();f.guest.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:f.guestEngine,current:()=>true,card:id=>parentLive&&id===f.parent.clipId?f.parent:undefined,changed(){},canForward:()=>true,peers:()=>['host'],send:(_p,raw)=>{sent.push(JSON.parse(raw));return true}});
+   f.guestEngine.put=async input=>{const result=await put(input);enter();await gate;return result};
+   const pending=f.guest.restoreLocal(card,Uint8Array.of(1,2,3),()=>allowed);await entered;
+   if(action==='revoke')allowed=false;else if(action==='detach')f.guest.detach();else if(action==='parent')parentLive=false;else {allowed=false;f.guest.clearLocal();allowed=true}
+   release();await assert.rejects(pending,{name:'AbortError'});
+   assert.equal(f.guest.canServeHash(card.audioDescriptor.infoHash),false,action);assert(!sent.some(m=>m.type==='clip-audio-asset-have'),action);
+   if(action==='optout')assert.equal(f.guest.hasLocal(card.clipId),false);
+  }finally{f.guest.clear();f.host.clear()}
+ }
+});
+
+test('delayed restored audio cannot drop a replacement or shared cache object',async()=>{
+ for(const replacement of [true,false]){
+  const f=await setup(),card=await publish(f),put=f.guestEngine.put.bind(f.guestEngine);let enter,release;
+  const entered=new Promise(r=>enter=r),gate=new Promise(r=>release=r);
+  try{
+   f.guest.detach();f.guest.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:f.guestEngine,current:()=>true,card:()=>f.parent,changed(){},canForward:()=>true,peers:()=>[],send:()=>true,keepObject:()=>!replacement});
+   f.guestEngine.put=async input=>{const result=await put(input);enter();await gate;return result};let allowed=true;
+   const pending=f.guest.restoreLocal(card,Uint8Array.of(1,2,3),()=>allowed);await entered;
+   let target=f.guestEngine;if(replacement){f.guest.detach();target=engine();f.guest.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:target,current:()=>true,card:()=>f.parent,changed(){},canForward:()=>true,peers:()=>[],send:()=>true});target.cache.set(card.audioDescriptor.infoHash,Uint8Array.of(8))}else allowed=false;
+   release();await assert.rejects(pending,{name:'AbortError'});assert(target.cache.has(card.audioDescriptor.infoHash));
+  }finally{f.guest.clear();f.host.clear()}
+ }
+});
+
+test('invalid restored audio cannot populate the peer cache',async()=>{
+ const f=await setup(),card=await publish(f);try{
+  await assert.rejects(f.guest.restoreLocal({...card,signature:'A'.repeat(86)},Uint8Array.of(1,2,3),()=>true));
+  await assert.rejects(f.guest.restoreLocal(card,Uint8Array.of(2,2,3),()=>true));
+  assert.equal(f.guestEngine.cache.size,0);assert.equal(f.guest.canServeHash(card.audioDescriptor.infoHash),false);
+ }finally{f.guest.clear();f.host.clear()}
+});
+
+test('restore remains playable when put resolves without retaining the object',async()=>{
+ const f=await setup(),card=await publish(f);try{
+  const put=f.guestEngine.put.bind(f.guestEngine);f.guestEngine.put=async input=>{const result=await put(input);f.guestEngine.cache.delete(result.infoHash);return result};
+  await f.guest.restoreLocal(card,Uint8Array.of(1,2,3),()=>true);
+  assert(f.guest.hasLocal(card.clipId));assert.equal(f.guest.has(card.clipId),false);assert.equal(f.guest.canServeHash(card.audioDescriptor.infoHash),false);
+ }finally{f.guest.clear();f.host.clear()}
+});
+
+
+test('a stale restore cannot discard a concurrent successful same-hash restore',async()=>{
+ const f=await setup(),card=await publish(f),put=f.guestEngine.put.bind(f.guestEngine);let enter,release,calls=0,allowed=true;
+ const entered=new Promise(r=>enter=r),gate=new Promise(r=>release=r);
+ try{
+  f.guestEngine.put=async input=>{const result=await put(input);if(++calls===1){enter();await gate}return result};
+  const stale=f.guest.restoreLocal(card,Uint8Array.of(1,2,3),()=>allowed);await entered;
+  await f.guest.restoreLocal(card,Uint8Array.of(1,2,3),()=>true);allowed=false;release();await assert.rejects(stale,{name:'AbortError'});
+  assert(f.guestEngine.cache.has(card.audioDescriptor.infoHash));assert(f.guest.has(card.clipId));assert(f.guest.canServeHash(card.audioDescriptor.infoHash));
+ }finally{f.guest.clear();f.host.clear()}
+});

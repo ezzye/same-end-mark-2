@@ -282,11 +282,29 @@ export function createClipAudioAssets(added:(card:ClipAudioAssetCard)=>void=()=>
     publish,download,receive,canSend,tick,getFragmentCard(id:string){purge();return fragmentCards.get(id)},fragmentStats(){return {...fragmentCounters}},
     localSnapshot(){const c=localContext;if(!c)return [];return [...localBytes].flatMap(([id,bytes])=>{const card=cards.get(id),parent=currentParent(c,id);return card&&parent&&card.expiresAtMs>Date.now()&&parent.signature===parentSignatures.get(id)?[{parent,card,bytes:bytes.slice()}]:[]})},
     async restoreLocal(card:ClipAudioAssetCard,bytes:Uint8Array,authorised:()=>boolean){
-      const c=ctx,v=version,parent=c&&currentParent(c,card.clipId);if(!c||!parent||!c.current()||!authorised())throw aborted();
-      const valid=()=>ctx===c&&version===v&&c.current()&&authorised()&&same(currentParent(c,card.clipId),parent)&&card.expiresAtMs>Date.now();
+      const c=ctx,v=version,lv=localVersion,parent=c&&currentParent(c,card.clipId);if(!c||!parent||!c.current()||!authorised())throw aborted();
+      const valid=()=>ctx===c&&version===v&&localVersion===lv&&c.current()&&authorised()&&same(currentParent(c,card.clipId),parent)&&card.expiresAtMs>Date.now();
       validateClipAudioAssetCard(card,c.roomId,c.sourceKey,parent);const copy=bytes.slice();if(!await verifyObjectBytes(copy,card.audioDescriptor)||!valid())throw aborted();
       const inspected=await inspectClipAudioAsset(copy,parent.durationMs,new AbortController().signal);if(!valid()||Math.abs(inspected.durationMs-card.durationMs)>50)throw aborted();
       if(!accept(card,parent)||!valid())throw aborted();retainLocal(card.clipId,copy);notify();
+      // A verified local copy remains playable even if the bounded peer cache is full.
+      // Hold its known hash across the asynchronous put so concurrent owners can
+      // neither discard it nor inherit stale forwarding authority.
+      const descriptor=card.audioDescriptor,token=Symbol();let committed=false;
+      holdHash(descriptor.infoHash,token);
+      try{
+        let stored:ObjectDescriptor;
+        try{stored=await c.engine.put({kind:descriptor.kind,track:descriptor.track,sequence:descriptor.sequence,mediaStartMs:descriptor.mediaStartMs,durationMs:descriptor.durationMs,mime:descriptor.mime,codecConfigId:descriptor.codecConfigId,bytes:copy})}
+        catch{if(!valid())throw aborted();return}
+        if(!valid()||!same(cards.get(card.clipId),card))throw aborted();
+        if(!same(stored,descriptor))throw Error('Restored audio descriptor mismatch');
+        if(!c.engine.peek?.(descriptor.infoHash))return;
+        validLocal.add(card.clipId);committed=true;
+        if(c.canForward())broadcast({type:'clip-audio-asset-have',clipIds:[card.clipId]});notify();
+      }finally{
+        releaseHash(descriptor.infoHash,token);
+        if(ctx===c&&version===v&&!committed)dropUnowned(c,descriptor.infoHash);
+      }
     },
     clearLocal(){localVersion++;localBytes.clear();localSize=0},
     hasLocal(id:string){const c=localContext,card=cards.get(id),parent=c&&currentParent(c,id);return !!c&&!!card&&!!parent&&parent.signature===parentSignatures.get(id)&&parent.manifest.sha256===card.manifestSha256&&parent.expiresAtMs===card.expiresAtMs&&card.expiresAtMs>Date.now()&&localBytes.has(id)},
