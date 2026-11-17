@@ -269,3 +269,5 @@ The [physical Android receiver](mobile-post-preview-20261115.md#physical-pixel-o
 The [abrupt owner-closure trials](mobile-surviving-publisher-20261115.md#abrupt-owner-tab-closure-on-mobile-data) add SF-02, SF-04 and SF-05 evidence. A cellular viewer resumed the surviving member’s already prepared post. In a separate local room the viewer first played the departed owner’s saved video, then deliberately played a new post containing a picture introduced on the surviving sharer’s tab after closure. Fresh-post playback after this disruption on cellular remains open.
 
 [Returning to an explicitly played post](explicit-post-bookmarks-20261115.md) records the SF-02/SF-03 interrupted-selection regression, the saved video and audio component evidence and the expanded-post reading-anchor failure on rejoin.
+
+[Recovery using a different signed copy](clip-holder-recovery-20261117.md) adds scoped SF-03 and SF-04 evidence. After loss of the original supplier, an offered smaller copy was retrieved and played on request. Removing every complete holder left the verified partial in place. The public room playback trial and the controlled peer departure were run separately.
