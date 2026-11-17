@@ -130,6 +130,11 @@ provider=os.environ.get('DEEPSEEK_API_KEY','')
 if provider: params.append({'ParameterKey':'DeepseekKey','ParameterValue':provider})
 elif 'DeepseekKey' in previous: params.append({'ParameterKey':'DeepseekKey','UsePreviousValue':True})
 else: params.append({'ParameterKey':'DeepseekKey','ParameterValue':''})
+# Preserve explicit grant configuration; never manufacture a fresh monthly allowance.
+for name,env in [('OpenaiKey','OPENAI_API_KEY'),('OpenaiCreditGrantJson','OPENAI_CREDIT_GRANT_JSON'),('OpenaiFreeCreditsOnly','OPENAI_FREE_CREDITS_ONLY')]:
+ value=os.environ.get(env)
+ if value is not None: params.append({'ParameterKey':name,'ParameterValue':value})
+ elif name in previous: params.append({'ParameterKey':name,'UsePreviousValue':True})
 fd=os.open(out,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
 with os.fdopen(fd,'w') as f: json.dump(params,f)
 PY

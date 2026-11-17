@@ -233,3 +233,7 @@ The [boxing replay trial](../../verification/boxing-replay-20261117.md) compares
 - **17 November, goal headline tripwire (local patch).** A bounded provider replay prompted narrow protection for unsupported “score from the right/left” and “crosses into the net” relations. Each must be present in one cited quote; qualified and correction cases are left to existing policies. See ADR-073.
 
 - **17 November, cited-detail release.** PR #389 published the frontend and gateway after independent code, editorial and design review, real-provider comparison and a passing two-peer browser check. The public native-capture correction also reached its peer and recap. The recognised word “Clay” remains a verbatim-correction readability limitation; a fully polished match and this increment on a physical phone remain unqualified. [Release and evidence](../../verification/editor-cited-detail-20261117.md).
+
+### 17 November 2026 — bounded second provider
+
+[ADR-074](../../decisions/074-capped-ai-providers.md) adds the owner-approved OpenAI credit benefit, a dedicated key and a durable reservation cap. Independent reading held Luna out of the Editor role: DeepSeek retains commentary/Editor; Luna is being qualified for captions and moment selection, with prepaid DeepSeek fallback and explicit no-AI behavior. Current-source tests passed; live release verification is recorded separately. No media or room chat is added to provider inputs. The original dirty checkout remains preserved.
