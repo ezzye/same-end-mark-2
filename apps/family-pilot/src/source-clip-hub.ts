@@ -72,15 +72,49 @@ export function createSourceClipHub(initial:Options){
   return !closed&&Date.now()<options.expiresAtMs&&!!admission&&!!parent&&
     admission.expiresAtMs>Date.now()&&admission.signature===parent.signature&&sameGrant(admission,sourceOf(c));
  }
- const liveAdmissions=()=>{for(const [id,a] of admissions)if(a.expiresAtMs<=Date.now()||!storagePending.size&&!find(id)){admissions.delete(id);portable.delete(id);portableCaptions.delete(id)}};
+ // Preserve pending admissions until their storage scan adds the cards.
+ function liveAdmissions(){
+  for(const [id,admission] of admissions){
+   if(admission.expiresAtMs>Date.now()&&(storagePending.size||find(id)))continue;
+   admissions.delete(id);portable.delete(id);portableCaptions.delete(id);portableRenditions.delete(id);
+  }
+ }
+ // A fresh grant permits retained sharing after departure. Revocation or a
+ // later generation removes that permission.
  const grantCurrent=(source:Source)=>options.mayDisplayAccepted?.(source)!==false;
- const eligible=(card:ClipCard,source:Source)=>{const proof=options.committed?.(card.clipId),cached=portable.get(card.clipId),a=admissions.get(card.clipId);return grantCurrent(source)&&!!proof&&!!cached&&!!a&&sameGrant(a,source)&&proof.entry.member===source.member&&proof.entry.sourceKey===source.sourceKey&&proof.entry.generation===source.generation&&proof.entry.expiresAtMs===card.expiresAtMs&&proof.entry.cardSha256===cached.hash&&cached.signature===card.signature};
- const renditionProof=(card:ClipCard,source:Source,envelope:ClipRenditionCard,hash:string,parentHash=portable.get(card.clipId)?.hash)=>{const parent=options.committed?.(card.clipId),proof=options.committedRendition?.(card.clipId);return grantCurrent(source)&&!!parent&&!!proof&&current()&&card.expiresAtMs>Date.now()&&proof.now<card.expiresAtMs&&sameGrant(proof.entry,source)&&JSON.stringify(proof.entry)===JSON.stringify(parent.entry)&&proof.entry.clipId===card.clipId&&proof.entry.cardSha256===parentHash&&proof.renditionSha256===hash&&envelope.parentClipId===card.clipId};
- const eligibleRendition=(card:ClipCard,source:Source,envelope:ClipRenditionCard)=>{const saved=portableRenditions.get(card.clipId);return !!saved&&saved.envelope===JSON.stringify(envelope)&&eligible(card,source)&&renditionProof(card,source,envelope,saved.hash)};
- const localFamily=(c:Context,card:ClipCard,source:Source)=>{if(c.room.has(card.clipId))return true;const envelope=c.room.rendition(card.clipId);return !!envelope&&c.room.has(envelope.child.clipId)&&eligibleRendition(card,source,envelope)};
- const roomHashAllowed=(c:Context,hash:string)=>c.room.clipAssociations(hash).some(card=>{const a=admissions.get(card.clipId);if(!a||!grantCurrent(a))return false;const envelope=c.room.rendition(card.clipId);return !portableRenditions.has(card.clipId)||!!envelope&&eligibleRendition(card,a,envelope)});
- // A retained parent proves its publisher and grant. A new child descriptor
- // still needs to come from that publisher while the grant is live.
+ function eligible(card:ClipCard,source:Source){
+  const proof=options.committed?.(card.clipId),cached=portable.get(card.clipId),admission=admissions.get(card.clipId);
+  return grantCurrent(source)&&!!proof&&!!cached&&!!admission&&sameGrant(admission,source)&&
+   sameGrant(proof.entry,source)&&proof.entry.expiresAtMs===card.expiresAtMs&&
+   proof.entry.cardSha256===cached.hash&&cached.signature===card.signature;
+ }
+ function renditionProof(card:ClipCard,source:Source,envelope:ClipRenditionCard,hash:string,parentHash=portable.get(card.clipId)?.hash){
+  const parent=options.committed?.(card.clipId),proof=options.committedRendition?.(card.clipId);
+  return grantCurrent(source)&&!!parent&&!!proof&&current()&&card.expiresAtMs>Date.now()&&
+   proof.now<card.expiresAtMs&&sameGrant(proof.entry,source)&&
+   JSON.stringify(proof.entry)===JSON.stringify(parent.entry)&&proof.entry.clipId===card.clipId&&
+   proof.entry.cardSha256===parentHash&&proof.renditionSha256===hash&&envelope.parentClipId===card.clipId;
+ }
+ function eligibleRendition(card:ClipCard,source:Source,envelope:ClipRenditionCard){
+  const saved=portableRenditions.get(card.clipId);
+  return !!saved&&saved.envelope===JSON.stringify(envelope)&&eligible(card,source)&&renditionProof(card,source,envelope,saved.hash);
+ }
+ function localFamily(c:Context,card:ClipCard,source:Source){
+  if(c.room.has(card.clipId))return true;
+  const envelope=c.room.rendition(card.clipId);
+  return !!envelope&&c.room.has(envelope.child.clipId)&&eligibleRendition(card,source,envelope);
+ }
+ // A child recovered through the index needs its exact commitment; original bytes do not.
+ function roomHashAllowed(c:Context,hash:string){
+  return c.room.representationAssociations(hash).some(({parent,representation})=>{
+   const admission=admissions.get(parent.clipId);
+   if(!admission||!grantCurrent(admission))return false;
+   if(representation.clipId===parent.clipId||!portableRenditions.has(parent.clipId))return true;
+   const envelope=c.room.rendition(parent.clipId);
+   return !!envelope&&eligibleRendition(parent,admission,envelope);
+  });
+ }
+ // A holder may introduce only the exact child committed by the publisher.
  function outboundRenditionSource(c:Context,peer:string,payload:ReturnType<Context['room']['rendition']>){
   if(!payload)return;
   const parent=c.room.list().find(card=>card.clipId===payload.parentClipId);
@@ -175,8 +209,16 @@ export function createSourceClipHub(initial:Options){
     const attempt=epoch;
     await refreshPortable();
     if(attempt!==epoch||!current())continue;
-    for(const c of contexts.values())for(const card of c.room.list()){const envelope=c.room.rendition(card.clipId),a=admissions.get(card.clipId);if(envelope&&a)try{const hash=await publisherRenditionDigest(envelope);if(renditionProof(card,a,envelope,hash))portableRenditions.set(card.clipId,{hash,envelope:JSON.stringify(envelope)})}catch{}}
-    if(storageWanted&&options.committedRendition)for(const [k,c] of contexts){const ids=new Set([...(storageCards.get(k)??[]),...c.room.list().map(card=>card.clipId)]);const marker=JSON.stringify([...ids].map(id=>{const proof=options.committedRendition?.(id);return [id,proof?.entry,proof?.renditionSha256]}).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))));if(renditionStorageIndex.get(k)!==marker){renditionStorageIndex.set(k,marker);startStorage(c,true)}}
+    for(const c of contexts.values())for(const card of c.room.list()){
+     const envelope=c.room.rendition(card.clipId),admission=admissions.get(card.clipId);
+     if(!envelope||!admission)continue;
+     try{const hash=await publisherRenditionDigest(envelope);if(renditionProof(card,admission,envelope,hash))portableRenditions.set(card.clipId,{hash,envelope:JSON.stringify(envelope)})}catch{/* Optional metadata cannot block the parent. */}
+    }
+    if(storageWanted&&options.committedRendition)for(const [key,c] of contexts){
+     const ids=new Set([...(storageCards.get(key)??[]),...c.room.list().map(card=>card.clipId)]);
+     const marker=JSON.stringify([...ids].map(id=>{const proof=options.committedRendition?.(id);return [id,proof?.entry,proof?.renditionSha256]}).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))));
+     if(renditionStorageIndex.get(key)!==marker){renditionStorageIndex.set(key,marker);startStorage(c,true)}
+    }
     if(storageWanted&&options.committedRendition)await Promise.all([...storagePending.values()]);
     await refreshPortableCaptions();
     if(attempt!==epoch||!current())continue;
@@ -332,9 +374,9 @@ export function createSourceClipHub(initial:Options){
    const proof=options.committed?.(m.payload.clipId);if(!proof||!grantCurrent(m.source)||!sameGrant(proof.entry,m.source)||pendingRetained.size>=8||pendingRetained.has(m.payload.clipId)||m.payload.type!=='clip-card')return true;
    const id=m.payload.clipId,attempt=epoch;pendingRetained.add(id);let timer:ReturnType<typeof setTimeout>;const deadline=new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(Error('Retained validation timed out')),5000)});void Promise.race([validateCommittedPublisherCard(m.payload,proof.entry,options.roomId,options.expiresAtMs,proof.now),deadline]).then(card=>{
     const still=options.committed?.(id),old=admissions.get(id),owner=assetContext(id);if(attempt!==epoch||!current()||!options.peers().includes(peer)||!grantCurrent(m.source)||!still||JSON.stringify(still.entry)!==JSON.stringify(proof.entry)||owner===null||owner&&owner!==c||old&&(old.signature!==card.signature||!sameGrant(old,m.source)))return;
-    if(!c){try{register(m.source,undefined,true);c=contexts.get(key(m.source))}catch{return}}if(!c)return;bind(c);
+    const newContext=!c;if(!c){try{register(m.source,undefined,true);c=contexts.get(key(m.source))}catch{return}}if(!c)return;bind(c);
     if(!old)admissions.set(id,{...m.source,peerId:peer,clipId:id,signature:card.signature,expiresAtMs:card.expiresAtMs});
-    c.room.receive(peer,JSON.stringify(card));if(!c.room.list().some(x=>x.clipId===id&&x.signature===card.signature)){if(!old)admissions.delete(id);return}portable.set(id,{signature:card.signature,hash:proof.entry.cardSha256});requestRetainedCaption(peer,id);c.room.ready(peer);const delayed=delayedRenditions.get(id);if(delayed){delayedRenditions.delete(id);queueMicrotask(()=>receive(delayed.peer,delayed.raw))}for(const [sender,raw] of pendingHaves.get(id)??[])if(options.peers().includes(sender))c.room.receive(sender,raw);
+    c.room.receive(peer,JSON.stringify(card));if(!c.room.list().some(x=>x.clipId===id&&x.signature===card.signature)){if(!old)admissions.delete(id);return}portable.set(id,{signature:card.signature,hash:proof.entry.cardSha256});requestRetainedCaption(peer,id);if(newContext)c.room.ready(peer);const delayed=delayedRenditions.get(id);if(delayed){delayedRenditions.delete(id);queueMicrotask(()=>receive(delayed.peer,delayed.raw))}for(const [sender,raw] of pendingHaves.get(id)??[])if(options.peers().includes(sender))c.room.receive(sender,raw);
    }).catch(()=>{}).finally(()=>{clearTimeout(timer);pendingRetained.delete(id);pendingHaves.delete(id);delayedRenditions.delete(id)});return true;
   }
   if(m.type==='source-clip/1'&&m.payload.type==='clip-have'&&Array.isArray(m.payload.clipIds)&&m.payload.clipIds.length<=12&&m.payload.clipIds.every((id:unknown)=>typeof id==='string'&&id.length<=64)){for(const id of m.payload.clipIds)if(pendingRetained.has(id)){const claims=pendingHaves.get(id)??new Map<string,string>();if(claims.size<8)claims.set(peer,JSON.stringify(m.payload));pendingHaves.set(id,claims)}}
@@ -561,6 +603,6 @@ export function createSourceClipHub(initial:Options){
   hasLocalPublisher(){return [...contexts.values()].some(c=>c.local)},
   ownsObject(hash:string){return [...contexts.values()].some(c=>c.room.ownsObject(hash)||c.stills.ownsObject(hash)||c.audio.ownsObject(hash))},
   get used(){return [...contexts.values()].reduce((n,c)=>n+c.room.used,0)},get busy(){return [...contexts.values()].some(c=>c.room.busy)},
-  clear(){cancelStorageWaiters();closed=true;epoch++;storageWanted=false;storageEpoch++;if(helloTimer)clearTimeout(helloTimer);helloTimer=undefined;waitingHellos.clear();pool.clear();for(const c of contexts.values()){c.stills.clear();c.audio.clear();c.captions.clear();c.exports.detach();c.room.clear()}contexts.clear();admissions.clear();portable.clear();portableCaptions.clear();portableRenditions.clear();pendingRenditions.clear();delayedRenditions.clear();renditionStorageIndex.clear();restoredCaptions.clear();pendingCaptions.clear();discoveries.clear();pendingRetained.clear();pendingHaves.clear()}
+  clear(){cancelStorageWaiters();closed=true;epoch++;storageWanted=false;storageEpoch++;if(helloTimer)clearTimeout(helloTimer);helloTimer=undefined;waitingHellos.clear();pool.clear();for(const c of contexts.values()){c.stills.clear();c.audio.clear();c.captions.clear();c.exports.detach();c.room.clear()}contexts.clear();admissions.clear();portable.clear();portableCaptions.clear();portableRenditions.clear();pendingRenditions.clear();delayedRenditions.clear();renditionStorageIndex.clear();storageCards.clear();restoredCaptions.clear();pendingCaptions.clear();discoveries.clear();pendingRetained.clear();pendingHaves.clear()}
  };
 }
