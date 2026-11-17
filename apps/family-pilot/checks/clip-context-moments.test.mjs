@@ -474,3 +474,19 @@ test('queued sound-only clips cannot occupy both slots needed by a spoken decisi
  h.controller.observeTranscript({id:'goal-behind-queue',startMs:58000,endMs:59000,text:'Goal! United have scored.'});await h.fragments(31,38);ready=true;h.controller.wake();await tick();h.controller.wake();await tick();
  assert(h.publications.some(p=>p[4]?.hint==='goal'),'low-priority queued work did not prevent the goal');assert(h.publications.length<=2);h.controller.stop();
 });
+
+test('spoken goal replaces a queued sound cue while a separate low export consumes the second slot',async()=>{
+ let release,hold=false;const h=harness({pacing:{...HIGHLIGHTS,lowPriorityLimit:2},remux:async objects=>{if(hold){hold=false;await new Promise(resolve=>release=resolve)}return {objects:[...objects],durationMs:objects.at(-1).mediaStartMs+objects.at(-1).durationMs-objects[1].mediaStartMs,sourceStartMs:objects[1].mediaStartMs,sourceEndMs:objects.at(-1).mediaStartMs+objects.at(-1).durationMs}}});
+ h.controller.start();await tick();await h.fragments(1,15);h.controller.observeTranscript({id:'first',startMs:12000,endMs:13000,text:'Penalty awarded.'});await h.fragments(16,17);assert.equal(h.controller.stats().publicationReservations,1);
+ hold=true;assert(h.controller.observeExcitement(30000,32000));await h.fragments(18,24);assert(release,'a separate low export is held');assert(h.controller.observeExcitement(46000,47000));await h.fragments(25,31);
+ h.controller.observeTranscript({id:'later-goal',startMs:46000,endMs:47000,text:'Goal! The home team has scored.'});release();await tick();h.controller.wake();await tick();
+ const hints=h.publications.map(p=>p[4]?.hint);assert.deepEqual(hints,['penalty','excitement','goal']);assert.equal(h.controller.stats().publicationReservations,3);h.controller.stop();
+});
+
+test('an overlapping spoken goal waits for pinned sound and survives only when it fails',async()=>{
+ for(const fail of [false,true]){let release,held=false;const h=harness({pacing:{...HIGHLIGHTS,lowPriorityLimit:2},publish:async(...args)=>{if(args[4]?.hint==='excitement'&&!held){held=true;await new Promise(resolve=>release=resolve);if(fail)throw Error('controlled failure')}h.publications.push(args);return true}});
+  h.controller.start();await tick();await h.fragments(1,15);assert(h.controller.observeExcitement(28000,29000));await h.fragments(16,23);assert(release);
+  h.controller.observeTranscript({id:'spoken',startMs:28000,endMs:29000,text:'Goal! United have scored.'});release();await tick();h.controller.wake();await tick();
+  assert.equal(h.publications.filter(p=>p[4]?.hint==='goal').length,fail?1:0);assert.equal(h.publications.filter(p=>p[4]?.hint==='excitement').length,fail?0:1);h.controller.stop();
+ }
+});

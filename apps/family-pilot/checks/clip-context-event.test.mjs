@@ -126,3 +126,10 @@ test('an invalidated Editor offer cannot steal a separately selected local cue',
  assert.equal(h.controller.offerEvent(event,()=>valid),false);valid=false;ready=true;await h.fragments(11,17);await tick();
  const selected=h.publications.filter(p=>p[4]?.hint||p[4]?.event);assert.equal(selected.length,1);assert.equal(selected[0][4].hint,'goal');assert.equal(selected[0][4].event,undefined);h.controller.stop();
 });
+
+test('signed decision replaces an overlapping sound-only cue while preserving other signed decisions',async()=>{
+ let recording,ready=false;const h=harness({recordingStarted:r=>recording=r.recordingId,ready:()=>ready,pacing:{baselineMs:600000,openingHoldMs:120000,firstBaselineMs:600000,windowMs:600000,limit:4,lowPriorityLimit:2}});h.controller.start();await tick();await h.fragments(1,15);
+ assert(h.controller.observeExcitement(28000,29000));const event={recordingId:recording,startMs:28000,endMs:29000,uncertaintyMs:0,transcriptStartMs:28000,transcriptEndMs:29000,evidence:[{transcriptSignature:'signed-goal'}]};
+ assert(h.controller.offerEvent(event,()=>true),'signed evidence supersedes a waiting sound-only candidate');assert.equal(h.controller.offerEvent({...event,evidence:[{transcriptSignature:'duplicate'}]},()=>true),false,'a pending signed event cannot be displaced');
+ await h.fragments(16,23);ready=true;h.controller.wake();await tick();assert.equal(h.publications.filter(p=>p[4]?.event).length,1);assert.equal(h.publications.filter(p=>p[4]?.hint==='excitement').length,0);h.controller.stop();
+});

@@ -338,7 +338,7 @@ export function createClipContextMoments(deps:Dependencies) {
     // A local hint already waiting for this moment owns its selection. Replacing
     // it with an Editor event could lose the hint if that event is later revised,
     // withdrawn or loses evidence while its post-roll is still being gathered.
-    if(r.ids.has(key)||alreadyShared(r,interval)||r.cues.some(c=>overlap(c.entry,interval))||r.queue.some(j=>j.cue&&overlap(j.cue.entry,interval)||j.event&&overlap(jobCue(j)!,interval)))return false;
+    if(r.ids.has(key)||alreadyShared(r,interval)||r.cues.some(c=>c.hint!=='excitement'&&overlap(c.entry,interval))||r.queue.some(j=>!lowJob(j)&&!!jobCue(j)&&overlap(jobCue(j)!,interval)))return false;
     const result=planContextWindow(safeRing(r),{startMs:value.transcriptStartMs,endMs:value.transcriptEndMs},r.clock,false);
     if(result.state==='unavailable'){say('The audio suggestion is no longer available in the retained recording.');return false}
     makeRoomForEvent(r,eventCue(value));
@@ -555,10 +555,17 @@ export function createClipContextMoments(deps:Dependencies) {
     if(suppressed&&(!individual||individual==='score'||individual==='goal'))return;
     const hint=individual||(combined?'score':undefined);if(!hint||adBreak())return;if(combined)entry=combined;
     const interval={startMs:entry.startMs,endMs:entry.endMs};
+    // A spoken decision may replace an overlapping sound-only cue or queued
+    // export; signed and other spoken decisions keep their precedence.
+    const higher=[...r.cues.filter(c=>c.hint!=='excitement').map(c=>c.entry),...r.queue.filter(j=>!lowJob(j)).map(jobCue).filter((c):c is SourceInterval=>!!c),...(r.pendingEvent?[eventCue(r.pendingEvent.value)]:[])];
+    if(alreadyShared(r,interval)||higher.some(c=>overlap(interval,c)))return;
+    r.cues=r.cues.filter(c=>c.hint!=='excitement'||!overlap(c.entry,interval));
+    r.queue=r.queue.filter(j=>!lowJob(j)||!jobCue(j)||!overlap(jobCue(j)!,interval));
     if(r.cues.length>=MAX_CUES){const i=r.cues.findIndex(c=>c.hint==='excitement');if(i>=0)r.cues.splice(i,1)}
-    const existing=[...r.cues.map(c=>({startMs:c.entry.startMs,endMs:c.entry.endMs})),...r.queue.map(jobCue).filter((c):c is SourceInterval=>!!c),...(r.pendingEvent?[eventCue(r.pendingEvent.value)]:[])];
-    if(alreadyShared(r,interval)||existing.some(c=>overlap(interval,c))||r.cues.length>=MAX_CUES)return;
-    r.cues.push({entry,hint,received:now()});wake();
+    if(r.cues.length>=MAX_CUES)return;
+    // A pinned export retains ownership: success suppresses the duplicate;
+    // failure leaves the spoken cue available for selection.
+    r.cues.unshift({entry,hint,received:now()});wake();
   }
   /** A rise in the crowd or the commentator's voice, heard locally (ADR-072), asks for a clip of that stretch the way a spoken cue does. */
   function observeExcitement(startMs:number,endMs:number){
