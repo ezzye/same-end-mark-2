@@ -7,7 +7,7 @@ import {containsNumericalScore} from './numerical-score-policy.mjs';
 import {EVENT_SELECTION_PROMPT} from './event-selection-prompt.mjs';
 import {validateEventSelectionResult} from './event-selection-contract.mjs';
 import {editorPrompt, editorCaptionPrompt} from './editor-prompts.mjs';
-import {hasUnsupportedActorClaim,hasUnsupportedSpecifics,hasUnsupportedFootballDetails,needsSourceFirst,sourceQuoteHeading,extractiveUpdate,omitsSourceDevelopment,hasUnnamedDelivery,actorFallback} from './editor-actor-policy.mjs';
+import {hasUnsupportedActorClaim,hasUnsupportedSpecifics,hasUnsupportedFootballDetails,hasUnsupportedScoreState,needsSourceFirst,sourceQuoteHeading,extractiveUpdate,omitsSourceDevelopment,hasUnnamedDelivery,actorFallback} from './editor-actor-policy.mjs';
 import {EDITOR_MODEL_KINDS, EDITOR_LIMITS, validateEditorContext, validateEditorFields, validateEditorNotes} from './editor-contract.mjs';
 import {EDITOR_DEFAULT_PROFILE, editorGlossary, glossaryMatches, glossaryQuote} from './editor-glossary.mjs';
 const ENDPOINT = 'https://api.deepseek.com/chat/completions';
@@ -189,6 +189,17 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
       // Corrections retain the stricter correction policy below, even when the
       // same window also contains an ambiguous delivery.
       const gist = standard === 'gist' && purpose === 'editor';
+      if (gist && profile === 'football' && output.text && hasUnsupportedScoreState(`${editorial.headline}. ${output.text}`, verifiedEvidence.map(item => item.quote))) {
+        // Preserve the cited moment only when the complete, bounded source
+        // passage is available. Never retain the invented headline or extras.
+        const cited = verifiedEvidence.length === 1 ? verifiedEvidence[0] : undefined;
+        const source = cited?.sourceText?.trim();
+        if (!source || cited.quote !== source || source.length > 400 || bytes(source) > 640 ||
+            !/^[\p{Lu}\p{Lt}]/u.test(source) || !/[.!]["'”’)]*$/u.test(source)) throw fail('COMMENTARY_POLICY');
+        output.text = source;
+        editorial.headline = 'From the commentary';
+        proposed = {};
+      }
       const cue = purpose === 'editor' && editorial?.kind !== 'correction' ? strongCorrectionCue : correctionCue;
       const correctionWindow = transcripts.some(segment => (!freshEntries || freshEntries.has(segment)) && cue.test(segment.text));
       // A model label alone is not a correction and cannot bypass checking.
@@ -204,7 +215,7 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
       const missingFreshDevelopment = purpose === 'editor' && profile === 'football' && output.text && omitsSourceDevelopment(output.text, freshSources);
       const missingCitedDevelopment = purpose === 'editor' && profile === 'football' && output.text && omitsSourceDevelopment(output.text, verifiedEvidence.map(item => item.sourceText));
       if (missingFreshDevelopment && !missingCitedDevelopment && !correctionWindow && !cue.test(output.text)) throw fail('COMMENTARY_POLICY');
-      const sourceFirst = !gist && purpose === 'editor' && profile === 'football' && output.text && (needsSourceFirst(editorial.headline, output.text, verifiedEvidence.map(item => item.sourceText)) || missingCitedDevelopment);
+      const sourceFirst = !gist && purpose === 'editor' && profile === 'football' && output.text && (hasUnsupportedScoreState(`${editorial.headline}. ${output.text}`, verifiedEvidence.map(item => item.quote)) || needsSourceFirst(editorial.headline, output.text, verifiedEvidence.map(item => item.sourceText)) || missingCitedDevelopment);
       let sourceExtractive = false;
       if (!gist && purpose === 'editor' && profile === 'football' && output.text && !correctionWindow && !cue.test(output.text) && (unnamedDelivery || hasUnsupportedActorClaim('', output.text, verifiedEvidence.map(item => item.sourceText)) || hasUnsupportedSpecifics('', output.text, verifiedEvidence.map(item => item.quote)) || unsupportedFootballDetails || sourceFirst) ) {
         const combined = extractiveUpdate(transcripts, freshEntries, verifiedEvidence);
