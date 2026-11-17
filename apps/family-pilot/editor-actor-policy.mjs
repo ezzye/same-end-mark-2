@@ -68,6 +68,28 @@ const LOCATION_GROUPS = [
 ];
 const NEGATION = /\b(?:not|never|no|didn['’]t|doesn['’]t|isn['’]t|wasn['’]t)\b/iu;
 const sentences = text => text.split(/[.!?;]+/u).map(part => part.trim()).filter(Boolean);
+// Narrow tripwire for score-state assertions, not a general fact checker.
+// Require the same expression in a cited quotation; a scoreboard reading is
+// separately qualified by the app and is not evidence for the Editor's prose.
+export function hasUnsupportedScoreState(copy, citations) {
+  const patterns = [
+    /\b(?:it|the (?:match|game|score)|things|the teams?)\s+(?:is|are|remains?|stays?|still|was|were)\s+(?:still\s+)?(?:goalless|scoreless|level|tied)\b/giu,
+    /\b(?:no change (?:to|in) the score|(?:the score|nothing on the board) (?:remains? unchanged|stays? the same|(?:has )?not changed|does not change|changes))\b/giu,
+    /\b(?:the (?:match|game|teams?) (?:is|are) )?(?:still )?waiting for (?:the first |a )goal\b/giu,
+    /\b(?:as close as (?:it|they|the (?:match|game)) (?:has|have) come|(?:the )?closest (?:chance|(?:it|they) (?:has|have) come))\s+to (?:a )?goal\b/giu,
+    /\bno goals? (?:has|have) been scored(?: yet)?\b|\bneither (?:side|team) (?:has|have) scored(?: yet)?\b/giu,
+  ];
+  const normalize = s => s.toLocaleLowerCase('en').replace(/\s+/gu,' ').trim();
+  const sourceSentences = citations.flatMap(source => source.match(/[^.!?;]+[.!?;]?/gu) ?? []).map(normalize);
+  const qualified = /\b(?:if|unless|provided|should|would|could|might|may|not|never|isn['’]t|doesn['’]t|didn['’]t|only)\b|\?/iu;
+  return sentences(copy).some(sentence => {
+    const text=normalize(sentence);
+    return patterns.some(pattern => [...sentence.matchAll(pattern)].some(match => {
+      const phrase=normalize(match[0]);
+      return !sourceSentences.some(source => (!source.endsWith('?') && source.replace(/[.!?;]+$/u,'') === text) || (source.includes(phrase) && !qualified.test(source)));
+    }));
+  });
+}
 export function hasUnsupportedFootballDetails(text, sources) {
   const sourceClauses = sources.flatMap(sentences);
   for (const clause of sentences(text)) {
