@@ -1,7 +1,7 @@
 import {createHmac} from 'node:crypto';
 import test from 'node:test';import assert from 'node:assert/strict';import {makeAdapter} from '../infra/aws-control.mjs';
 const sourceKey='A'.repeat(43),origin='https://example.lambda-url.eu-west-2.on.aws',secret='S'.repeat(43);
-function fixture(options={}){let time=options.clock??Date.now(),hook,postHook;const db=new Map(),sent=[],disconnected=[];const store={async get(k){return structuredClone(db.get(k)||null)},async transact(ops){if(hook)await hook(ops);if(ops.some(o=>(db.get(o.key)?.version)!==o.expected))return false;for(const o of ops)if(o.check)continue;else if(o.remove)db.delete(o.key);else db.set(o.key,{version:(o.expected??0)+1,data:structuredClone(o.data)});return true}};const run=makeAdapter({store,secret,...options.adapter,signalUrl:'wss://example.execute-api.eu-west-2.amazonaws.com/pilot',post:async(id,data)=>{const value=JSON.parse(data);if(postHook)await postHook(id,value);sent.push([id,value])},disconnect:async id=>disconnected.push(id),readAsset:async()=>'<html></html>',now:()=>time});const http=async(path,body,extra={})=>run({rawPath:path,requestContext:{domainName:new URL(origin).host,http:{method:body?'POST':'GET',...(options.sourceIp?{sourceIp:options.sourceIp}:{})}},headers:{origin,...extra},...(body?{body:JSON.stringify(body)}:{})});const create=async()=>{const r=await http('/api/rooms',{sourceKey},{'x-create-key':secret});return JSON.parse(r.body)};const ticket=async(room,token)=>{const r=await http('/api/socket-ticket',{roomId:room.roomId,token,sourceKey,forwarding:true});return JSON.parse(r.body).ticket};const connect=async(id,t)=>run({requestContext:{routeKey:'$connect',connectionId:id},headers:{origin,'sec-websocket-protocol':`semk2, ${t}`}});const message=async(id,m)=>run({requestContext:{routeKey:'$default',connectionId:id},body:JSON.stringify(m)});const auth=(id,r,t)=>message(id,{type:'auth',roomId:r.roomId,token:t,sourceKey,forwarding:true});return {db,sent,disconnected,run,http,create,ticket,connect,message,auth,setHook:x=>hook=x,setPostHook:x=>postHook=x,advance:ms=>time+=ms,setTime:t=>time=t}}
+function fixture(options={}){let time=options.clock??Date.now(),hook,postHook;const db=new Map(),sent=[],disconnected=[];const store={async get(k){options.onGet?.(k);return structuredClone(db.get(k)||null)},async transact(ops){if(hook)await hook(ops);if(ops.some(o=>(db.get(o.key)?.version)!==o.expected))return false;for(const o of ops)if(o.check)continue;else if(o.remove)db.delete(o.key);else db.set(o.key,{version:(o.expected??0)+1,data:structuredClone(o.data)});return true}};const run=makeAdapter({store,secret,...options.adapter,signalUrl:'wss://example.execute-api.eu-west-2.amazonaws.com/pilot',post:async(id,data)=>{const value=JSON.parse(data);if(postHook)await postHook(id,value);sent.push([id,value])},disconnect:async id=>disconnected.push(id),readAsset:async()=>'<html></html>',now:()=>time});const http=async(path,body,extra={})=>run({rawPath:path,requestContext:{domainName:new URL(origin).host,http:{method:body?'POST':'GET',...(options.sourceIp?{sourceIp:options.sourceIp}:{})}},headers:{origin,...extra},...(body?{body:JSON.stringify(body)}:{})});const create=async()=>{const r=await http('/api/rooms',{sourceKey},{'x-create-key':secret});return JSON.parse(r.body)};const ticket=async(room,token)=>{const r=await http('/api/socket-ticket',{roomId:room.roomId,token,sourceKey,forwarding:true});return JSON.parse(r.body).ticket};const connect=async(id,t)=>run({requestContext:{routeKey:'$connect',connectionId:id},headers:{origin,'sec-websocket-protocol':`semk2, ${t}`}});const message=async(id,m)=>run({requestContext:{routeKey:'$default',connectionId:id},body:JSON.stringify(m)});const auth=(id,r,t)=>message(id,{type:'auth',roomId:r.roomId,token:t,sourceKey,forwarding:true});return {db,sent,disconnected,run,http,create,ticket,connect,message,auth,setHook:x=>hook=x,setPostHook:x=>postHook=x,advance:ms=>time+=ms,setTime:t=>time=t}}
 
 test('ticket single use, origin, token and room capacity are enforced atomically',async()=>{const f=fixture(),room=await f.create();assert.equal((await f.http('/api/socket-ticket',{roomId:room.roomId,sourceKey,token:'bad'})).statusCode,403);const t=await f.ticket(room,room.hostToken);assert.equal((await f.connect('h',t)).statusCode,200);assert.equal((await f.connect('replay',t)).statusCode,403);await f.auth('h',room,room.hostToken);assert.equal(f.sent.at(-1)[1].type,'welcome');const tickets=await Promise.all(Array.from({length:8},()=>f.ticket(room,room.viewerToken)));const results=await Promise.all(tickets.map((t,i)=>f.connect(`v${i}`,t)));assert.equal(results.filter(x=>x.statusCode===200).length,7);const other=await f.ticket(room,room.hostToken);assert.equal(other,undefined);});
 
@@ -116,23 +116,26 @@ test('v2 chat ticket rejects missing and extra fields',async()=>{
 test('chat room tickets bind profile and capability, and head is prohibited',async()=>{const f=fixture(),profile='semk2-room/1';assert.equal(JSON.parse((await f.http('/api/config',undefined,{},'GET')).body).chatRoomProfile,profile);const r=JSON.parse((await f.http('/api/rooms',{sourceKey,profile},{'x-create-key':secret})).body),base={roomId:r.roomId,token:r.hostToken,sourceKey,forwarding:true,profile};for(const bad of [base,{...base,roomChatVersion:2},{...base,roomChatVersion:1,extra:1},{...base,profile:'unknown',roomChatVersion:1}])assert.equal((await f.http('/api/socket-ticket',bad)).statusCode,400);const good={...base,roomChatVersion:1},ticket=JSON.parse((await f.http('/api/socket-ticket',good)).body).ticket;assert.equal((await f.connect('h',ticket)).statusCode,200);assert.equal((await f.message('h',{type:'auth',...good,profile:'independent-audio-v2'})).statusCode,403);const ticket2=JSON.parse((await f.http('/api/socket-ticket',good)).body).ticket;assert.equal((await f.connect('h2',ticket2)).statusCode,200);assert.equal((await f.message('h2',{type:'auth',...good})).statusCode,200);assert.equal(f.sent.find(([id,m])=>id==='h2'&&m.type==='welcome')[1].head,null);assert.equal((await f.message('h2',{type:'head',head:{}})).statusCode,403)});
 
 const publicOptions={adapter:{publicCreation:true,publicIdentitySecret:'I'.repeat(43)},sourceIp:'192.0.2.10'};
-test('public denial reports the actual rolling window reset and bounded request correlation',async()=>{
- const logs=[],start=Date.UTC(2026,10,4,23,55),f=fixture({...publicOptions,clock:start,adapter:{...publicOptions.adapter,logAdmission:x=>logs.push(x)}});
- const call=id=>f.run({rawPath:'/api/rooms',requestContext:{requestId:id,domainName:new URL(origin).host,http:{method:'POST',sourceIp:publicOptions.sourceIp}},headers:{origin},body:JSON.stringify({sourceKey})});
- for(let i=0;i<3;i++){assert.equal((await call('req-123=')).statusCode,201);f.advance(1000)}
- const before=structuredClone([...f.db]),r=await call('req-123='),body=JSON.parse(r.body);
- assert.equal(r.statusCode,429);assert.equal(body.code,'address-window');assert.deepEqual(body.reasons,['address-window']);assert.equal(body.retryAt,new Date(start+600000).toISOString());assert.match(body.error,/2026-11-05T00:05:00\.000Z \(UTC\)/);assert.equal(r.headers['Retry-After'],'597');assert.equal(body.requestId,'req-123=');assert.deepEqual([...f.db],before);
- assert.deepEqual(logs[0],{event:'public-admission-denied',requestId:'req-123=',reasons:['address-window'],time:new Date(start+3000).toISOString(),retryAt:body.retryAt});
- assert(!JSON.stringify(logs).includes(publicOptions.sourceIp));assert(!JSON.stringify(logs).includes(sourceKey));
- const bad=JSON.parse((await call('unsafe request id')).body);assert.equal(bad.requestId,undefined);assert.equal(logs[1].requestId,undefined);
- f.setTime(start+600000);assert.equal((await call('req-next')).statusCode,201);
-});
-test('overlapping burst and service-wide limits report the later retry time',async()=>{
- const start=Date.UTC(2026,10,4,12),logs=[],f=fixture({...publicOptions,clock:start,adapter:{...publicOptions.adapter,logAdmission:x=>logs.push(x)}});
- for(let i=0;i<3;i++)assert.equal((await f.http('/api/rooms',{sourceKey})).statusCode,201);
- f.db.set('PUBLIC_DAY#2026-11-04',{version:1,data:{count:100}});
- const before=structuredClone([...f.db]),r=await f.http('/api/rooms',{sourceKey}),body=JSON.parse(r.body);
- assert.equal(r.statusCode,429);assert.deepEqual(body.reasons,['address-window','global-day']);assert.equal(body.code,'address-window');assert.equal(body.retryAt,'2026-11-05T00:00:00.000Z');assert.match(body.error,/2026-11-05T00:00:00\.000Z \(UTC\)/);assert.equal(r.headers['Retry-After'],String((Date.UTC(2026,10,5)-start)/1000));assert.deepEqual([...f.db],before);assert.deepEqual(logs[0].reasons,body.reasons);
+test('public creation ignores exhausted and malformed legacy frequency records',async()=>{
+ const start=Date.UTC(2026,10,4,12),day='2026-11-04',reads=[],writes=[];
+ const f=fixture({...publicOptions,clock:start,onGet:key=>reads.push(key)});
+ const digest=createHmac('sha256',publicOptions.adapter.publicIdentitySecret).update(day+'\0'+publicOptions.sourceIp).digest('hex');
+ const records=[
+  ['PUBLIC_DAY#'+day,{version:2,data:{count:100}}],
+  ['PUBLIC_IP_WINDOW#'+day+'#'+digest,{version:4,data:{times:[start-3000,start-2000,start-1000]}}],
+  ['PUBLIC_IP_DAY#'+day+'#'+digest,{version:10,data:{count:10}}],
+ ];
+ for(const [key,value] of records)f.db.set(key,structuredClone(value));
+ f.setHook(ops=>writes.push(...ops.map(op=>op.key)));
+ for(let i=0;i<5;i++)assert.equal((await f.http('/api/rooms',{sourceKey})).statusCode,201);
+ for(const [key,value] of records)assert.deepEqual(f.db.get(key),value);
+ const global=f.db.get('PUBLIC_DAY#'+day);
+ global.data.count='corrupt';
+ assert.equal((await f.http('/api/rooms',{sourceKey})).statusCode,201);
+ assert.equal(global.data.count,'corrupt');
+ assert(reads.length>0&&reads.every(key=>key.startsWith('ROOM#')));
+ assert.equal(writes.length,6);
+ assert(writes.every(key=>key.startsWith('ROOM#')));
 });
 test('public capacity and transaction contention have distinct untimed denials',async()=>{
  const logs=[],options={...publicOptions,clock:Date.UTC(2026,10,4,12),adapter:{...publicOptions.adapter,logAdmission:x=>logs.push(x)}},full=fixture(options);
@@ -152,50 +155,16 @@ test('anonymous creation is opt-in, requires AWS identity, and cannot downgrade 
  const owner=await f.http('/api/rooms',{sourceKey},{'x-create-key':secret});assert.equal(owner.statusCode,201);assert.equal(f.db.get('ROOM#1').data.creationClass,undefined);
  assert.throws(()=>fixture({adapter:{publicCreation:true,publicIdentitySecret:secret}}));
 });
-test('concurrent public admissions enforce rolling IP and atomic room quotas',async()=>{
- const f=fixture({...publicOptions,clock:Date.UTC(2026,10,4,12)});
- const responses=await Promise.all(Array.from({length:12},()=>f.http('/api/rooms',{sourceKey})));
- assert.equal(responses.filter(x=>x.statusCode===201).length,3);assert.equal([...f.db.keys()].filter(k=>k.startsWith('ROOM#')).length,3);
- assert.equal(f.db.get('PUBLIC_DAY#2026-11-04').data.count,3);
- f.advance(599999);assert.equal((await f.http('/api/rooms',{sourceKey})).statusCode,429);f.advance(1);assert.equal((await f.http('/api/rooms',{sourceKey})).statusCode,201);
-});
-test('rolling ten-minute admission survives midnight and day limits expire logically',async()=>{
- const f=fixture({...publicOptions,clock:Date.UTC(2026,10,4,23,59,59)});
- for(let i=0;i<3;i++)assert.equal((await f.http('/api/rooms',{sourceKey})).statusCode,201);
- f.advance(1000);assert.equal((await f.http('/api/rooms',{sourceKey})).statusCode,429);
- f.advance(599000);assert.equal((await f.http('/api/rooms',{sourceKey})).statusCode,201);
-});
-test('public daily and global limits remain atomic despite different rooms and addresses',async()=>{
- const f=fixture({...publicOptions,clock:Date.UTC(2026,10,4,12)});f.db.set('PUBLIC_DAY#2026-11-04',{version:1,data:{count:99}});
- const responses=await Promise.all(Array.from({length:8},()=>f.http('/api/rooms',{sourceKey})));
- assert.equal(responses.filter(x=>x.statusCode===201).length,1);assert.equal(f.db.get('PUBLIC_DAY#2026-11-04').data.count,100);assert.equal([...f.db.keys()].filter(k=>k.startsWith('ROOM#')).length,1);
- assert.equal((await f.http('/api/rooms',{sourceKey},{'x-create-key':secret})).statusCode,201);
- f.advance(86400000);assert.equal((await f.http('/api/rooms',{sourceKey})).statusCode,201);
-});
-test('a returning public host can start again after ten rooms without modifying legacy address-day records',async()=>{
- const day='2026-11-04',f=fixture({...publicOptions,clock:Date.UTC(2026,10,4,6)});
- const create=()=>f.http('/api/rooms',{sourceKey});
- for(let i=0;i<10;i++){assert.equal((await create()).statusCode,201);f.advance(600000)}
- assert(![...f.db.keys()].some(k=>k.startsWith('PUBLIC_IP_DAY#')));
- // Model a host who already reached the old cap before the coordinator was updated.
- const digest=createHmac('sha256',publicOptions.adapter.publicIdentitySecret).update(day+'\0'+publicOptions.sourceIp).digest('hex');
- const legacyKey='PUBLIC_IP_DAY#'+day+'#'+digest,legacy={version:10,data:{count:10}};
- f.db.set(legacyKey,structuredClone(legacy));
- assert.equal((await create()).statusCode,201);assert.deepEqual(f.db.get(legacyKey),legacy);
- assert.equal(f.db.get('PUBLIC_DAY#'+day).data.count,11);
-});
-
-test('global creation quota is shared across independent AWS source addresses',async()=>{
- const f=fixture({...publicOptions,clock:Date.UTC(2026,10,4,12)});f.db.set('PUBLIC_DAY#2026-11-04',{version:1,data:{count:99}});
- const call=ip=>f.run({rawPath:'/api/rooms',requestContext:{domainName:new URL(origin).host,http:{method:'POST',sourceIp:ip}},headers:{origin},body:JSON.stringify({sourceKey})});
- const results=await Promise.all(['192.0.2.10','192.0.2.11','2001:db8::1'].map(call));assert.equal(results.filter(r=>r.statusCode===201).length,1);assert.equal(f.db.get('PUBLIC_DAY#2026-11-04').data.count,100);
-});
-test('equivalent network addresses share rolling limits and corrupt quota metadata fails closed',async()=>{
+test('concurrent public creation across trusted addresses assigns unique room slots',async()=>{
  const f=fixture({...publicOptions,clock:Date.UTC(2026,10,4,12)});
  const call=ip=>f.run({rawPath:'/api/rooms',requestContext:{domainName:new URL(origin).host,http:{method:'POST',sourceIp:ip}},headers:{origin},body:JSON.stringify({sourceKey})});
- for(let i=0;i<3;i++)assert.equal((await call('2001:db8::1')).statusCode,201);
- assert.equal((await call('2001:0db8:0:0:0:0:0:1')).statusCode,429);assert.equal((await call('not-an-ip')).statusCode,403);
- f.db.get('PUBLIC_DAY#2026-11-04').data.count='corrupt';assert.equal((await call('192.0.2.12')).statusCode,503);
+ const addresses=['192.0.2.10','192.0.2.11','2001:db8::1','2001:0db8:0:0:0:0:0:1'];
+ const results=await Promise.all(Array.from({length:12},(_,index)=>call(addresses[index%addresses.length])));
+ assert(results.every(r=>r.statusCode===201));
+ assert.equal(new Set(results.map(r=>JSON.parse(r.body).roomId.split('-')[0])).size,12);
+ assert.equal(f.db.size,12);
+ assert.equal((await call('not-an-ip')).statusCode,403);
+ assert.equal((await call('fe80::1%zone')).statusCode,403);
 });
 
 test('public room class survives host ticket, socket join and ready membership updates',async()=>{
