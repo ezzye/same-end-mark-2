@@ -401,7 +401,7 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
    purge();let claims=fragmentClaims.get(peer);if(!claims){claims=new Map();fragmentClaims.set(peer,claims)}claims.set(card.clipId,{indices:new Set<number>(m.indices),at:stamp()});notify();return true;
   }
   if(m.type==='clip-hello'&&Object.keys(m).length===1){void announce(peer);return true}
-  if(m.type==='clip-rendition-hello'&&Object.keys(m).length===1){if(!helloAnswered.has(peer)){helloAnswered.add(peer);sendNegotiation(peer,'clip-rendition-ack')}else repeatNegotiation(peer,'clip-rendition-ack');return true}
+  if(m.type==='clip-rendition-hello'&&Object.keys(m).length===1){if(!helloAnswered.has(peer)){helloAnswered.add(peer);sendNegotiation(peer,'clip-rendition-ack')}else repeatNegotiation(peer,'clip-rendition-ack');if(helloSent.has(peer)&&!renditionPeers.has(peer)){renditionPeers.add(peer);syncing.delete(peer);void announce(peer).catch(()=>{})}return true}
   if(m.type==='clip-rendition-ack'&&Object.keys(m).length===1){if(helloSent.has(peer)&&awaitingAck.delete(peer)){renditionPeers.add(peer);syncing.delete(peer);void announce(peer).catch(()=>{})}return true}
   if(m.type==='clip-rendition-card'){
    if(!renditionPeers.has(peer)&&!(helloSent.has(peer)&&helloAnswered.has(peer)))return true;

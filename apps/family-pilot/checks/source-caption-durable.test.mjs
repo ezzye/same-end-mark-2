@@ -10,7 +10,7 @@ const bundle = await build({
     contents: `
       export {createSourceClipHub} from './src/source-clip-hub';
       export {createSourceIdentity, randomKey} from './src/authority';
-      export {publisherPostCardDigest, publisherCaptionDigest} from './src/publisher-post-card';
+      export {publisherPostCardDigest, publisherCaptionDigest, publisherRenditionDigest} from './src/publisher-post-card';
       export {signClipAudioProof} from './src/clip-caption-room';
       export {buildObjectInfo} from './src/object-integrity';
     `,
@@ -19,7 +19,7 @@ const bundle = await build({
   bundle: true, platform: 'node', format: 'esm', write: false,
 });
 const {createSourceClipHub, createSourceIdentity, randomKey, publisherPostCardDigest,
-  publisherCaptionDigest, signClipAudioProof, buildObjectInfo} = await import(
+  publisherCaptionDigest, publisherRenditionDigest, signClipAudioProof, buildObjectInfo} = await import(
     'data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].contents).toString('base64')
   );
 
@@ -51,14 +51,14 @@ const input = (kind, sequence, bytes) => ({
   mime: 'video/mp4; codecs="avc1.42E01E"', codecConfigId: 'test', bytes,
 });
 
-async function fixture() {
+async function fixture(renditionIndex=false) {
   const owner = await createSourceIdentity();
   const publisherIdentity = await createSourceIdentity();
   const source = {member: 'a'.repeat(64), sourceKey: publisherIdentity.publicKey, generation: 1};
   const roomId = 'caption-' + randomKey();
   const expiresAtMs = Date.now() + 120000;
   const engines = new Map(), wire = [];
-  let peers = ['publisher', 'holder'], parentProof, captionProof;
+  let peers = ['publisher', 'holder'], parentProof, captionProof, renditionProof;
   const parents=new Map(),captions=new Map();let latestClip;
   let holder;
 
@@ -72,6 +72,7 @@ async function fixture() {
       canForward: () => true,
       mayPublish: (_source, peer, local) => local ? who === 'publisher' : peer === 'publisher',
       committed: id => parents.get(id), committedCaption: id => captions.get(id),
+      committedRendition: renditionIndex ? id => renditionProof?.entry.clipId===id ? renditionProof : undefined : undefined,
       changed() {}, added() {},
     });
   }
@@ -142,6 +143,7 @@ async function fixture() {
   }
   return {
     owner, source, publisher, publish, drain, reopen, header,
+    async small(card) { publisher.ready('holder'); holder.ready('publisher'); drain(); const envelope=await publisher.publishRendition(source,card,[input('init',0,Uint8Array.of(7)),input('media',1,Uint8Array.of(9))],2000,signal(),()=>true); drain(); renditionProof={...parentProof,renditionSha256:await publisherRenditionDigest(envelope)}; return envelope; },
     get holder() {return holder},
     get captionProof() {return captionProof},
     set captionProof(value) {captionProof = value;if(value)captions.set(latestClip,value);else captions.delete(latestClip)},
@@ -321,4 +323,23 @@ test('targeted caption read preserves restored commitment admission and live rev
   f.captionProof=proof;assert.deepEqual(reopened.captionFor(card).caption,caption);
   const detached=reopened.captionFor(card);detached.caption.text='Display copy only';assert.deepEqual(reopened.captionFor(card).caption,caption);
  }finally{f.close()}
+});
+
+
+test('committed caption follows a verified small-only copy across a return', async () => {
+ const f=await fixture(true);
+ try {
+  await f.holder.enableStorage(); const {card,caption}=await f.publish(); const small=await f.small(card);
+  f.holder.discover([f.captionProof.entry]); await f.holder.refreshCommitted();
+  const proof=f.captionProof; f.captionProof=undefined;
+  await f.holder.download(small.child.clipId,signal()); await f.holder.refreshCommitted();
+  assert.equal((await f.header(small.child)).caption,undefined);
+  f.captionProof=proof; await f.holder.refreshCommitted();
+  assert.deepEqual((await f.header(small.child)).caption,caption);
+  assert.equal(f.holder.has(card.clipId),false);
+  const reopened=f.reopen(); await reopened.enableStorage(); await reopened.refreshCommitted();
+  assert.equal(reopened.has(small.child.clipId),true);
+  assert.deepEqual(reopened.captionFor(card).caption,caption);
+  f.captionProof=undefined; assert.equal(reopened.captionFor(card).caption,undefined);
+ } finally { f.close(); }
 });
