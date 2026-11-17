@@ -401,8 +401,8 @@ test('the desk gathers material before writing, and writes at once on a decisive
 
 
 test('ordinary sports phrasing does not hurry the live desk; actual decisions do',()=>{
- for(const phrase of ['A goal kick for United','No shot on goal so far','The ball enters the penalty area','Three minutes of stoppage time','There was no red card','If they win a penalty'])assert.equal(isUrgentCommentary(phrase),false,phrase);
- for(const phrase of ['Goal for United!','Rossi scores!','A penalty is awarded','The referee gives a penalty','Penalty!','Penalty for United','A red card for the defender','The final whistle','Correction: the goal was disallowed'])assert.equal(isUrgentCommentary(phrase),true,phrase);
+ for(const phrase of ['A goal kick for United','No shot on goal so far','The ball enters the penalty area','Three minutes of stoppage time','There was no red card','If they win a penalty','The scores are level','The scores were level','Last season, United score','No goal for United','They did not score'])assert.equal(isUrgentCommentary(phrase),false,phrase);
+ for(const phrase of ['Goal for United!','Rossi scores!','No chance for the keeper, United score','A penalty is awarded','The referee gives a penalty','Penalty!','Penalty for United','A red card for the defender','The final whistle','Correction: the goal was disallowed'])assert.equal(isUrgentCommentary(phrase),true,phrase);
 });
 test('production host gathers, while the scripted fixture remains immediate',async()=>{
  assert.deepEqual(hostEditorGather(false),{words:110,maxMs:75000});assert.equal(hostEditorGather(true),undefined);

@@ -23,11 +23,14 @@ export function isUrgentCommentary(text:string):boolean {
  if(typeof text!=='string'||!text.trim()||text.length>2000)return false;
  if(isCorrectionCue(text))return true;
  return text.split(/[.!?;]+/u).some(part=>{
-  const sentence=part.trim();if(!sentence)return false;
+  if(/\b(?:earlier|previously|yesterday|last (?:match|game|week|month|season|year)|years? ago|this season|previous seasons?|history)\b/i.test(part))return false;
+  return part.split(/,/u).some(clause=>{
+  const sentence=clause.trim();if(!sentence)return false;
   if(/\b(?:no|not|never|without|would|could|might|may|if|unless|denied|disallowed)\b|n['’]t\b/i.test(sentence))return false;
-  if(isGoalEventCue(sentence+'!')||/\b(?:scores?|equalis(?:es|ed)|equaliz(?:es|ed))\b/i.test(sentence))return true;
+  if(isGoalEventCue(sentence+'!')||/\b(?:score|scores(?!\s+(?:are|were|remain|remained|stand|stood)\b)|equalis(?:es|ed)|equaliz(?:es|ed))\b/i.test(sentence))return true;
   if(/^penalty$/i.test(sentence)||/\b(?:penalty for|(?:it is|it's|that is|that's) a penalty)\b/i.test(sentence))return true;
   return /\b(?:penalty (?:is |has been )?(?:awarded|given|scored|saved|missed)|(?:awards?|gives?|concedes?|wins?) (?:a |the )?penalty|red card|sent off|sending off|final whistle|full[- ]time|half[- ]time|knock(?:s|ed)? (?:him |her )?(?:down|out)|knockdowns?|knockouts?|(?:fight|bout) (?:is |was |has been )?stopped|stoppage (?:wins?|victory)|waves? it off|counted out|the winner)\b/i.test(sentence);
+  });
  });
 }
 /** What the app supplies for the live-desk Editor: the standing posts, the sharer's note and profile, and a way to replace a post. */
