@@ -110,9 +110,9 @@ export async function createScreenReadingEngine(
   return {
     failure: failure.signal,
     loadMs: Math.round(performance.now() - started),
-    async recognise(image: Blob) {
+    async recognise(image: Blob, options: {tessedit_pageseg_mode?: string; tessedit_char_whitelist?: string} = {}) {
       const bytes = new Uint8Array(await image.arrayBuffer());
-      const result = await runJob('recognize', {image: bytes, options: {}, output: {text: true}});
+      const result = await runJob('recognize', {image: bytes, options, output: {text: true}});
       const {text, confidence} = result as {text: string; confidence: number};
       return {text, confidence};
     },

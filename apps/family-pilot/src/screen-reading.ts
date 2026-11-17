@@ -1,8 +1,18 @@
 /** Opt-in scoreboard and match-clock recognition on the sharer's laptop. This module sends no frames.
  * The app may attach a time-matched reading to an Editor post or let the sharer add it to a message.
  * A reading is not a verified match fact: a replay can show an old score perfectly clearly. */
+import {inspectScoreStrips, readScoreStrip} from './score-strip';
+
 export type ScreenReading={score?:{home:string;homeGoals:number;away:string;awayGoals:number};clock?:string};
-export type ScreenReadingEngine={loadMs:number;failure?:AbortSignal;recognise(image:Blob):Promise<{text:string;confidence:number}>;close():Promise<void>};
+export type ScreenReadingEngine={loadMs:number;failure?:AbortSignal;recognise(image:Blob,parameters?:{tessedit_pageseg_mode?:string;tessedit_char_whitelist?:string}):Promise<{text:string;confidence:number}>;close():Promise<void>};
+type Edge = 'top'|'bottom';
+type ScreenReadingDecision = {reading?:ScreenReading;round?:number;edge?:Edge;roundEdge?:Edge;layout?:string};
+export type ScreenReadingCrops = {
+  top: Blob;
+  bottom: Blob;
+  strips?: {edge: Edge; blob: Blob}[];
+  splitEdges?: Edge[];
+};
 export type ScreenReadingState={enabled:boolean;phase:'off'|'loading'|'watching'|'failed';reading?:ScreenReading&{atMs:number;sampleMonoMs:number};round?:{value:number;atMs:number};history:(ScreenReading&{atMs:number;sampleMonoMs:number;confirmed:boolean})[];
  metrics:{loadMs?:number;grabs:number;reads:number;withScore:number;lastReadMs?:number;totalReadMs:number;lastGrabMs?:number;totalGrabMs:number}};
 
@@ -39,28 +49,80 @@ export function screenWords(text:string):string {
 }
 const clockPattern = /(?<![\d:])(\d{1,3}) *: *([0-5]\d)(?![\d:])/g;
 const boardPattern = /(?<![A-Z0-9])([A-Z]{2,4}) (\d{1,2})(?: *- *| )(\d{1,2}) ([A-Z]{2,4})(?![A-Z0-9])/g;
+const observedBoardPattern = /(?<![A-Z0-9])([A-Z]{2,12}) ?(\d{1,2})(?: *- *| )(\d{1,2}) ?([A-Z]{2,12})(?![A-Z0-9])/g;
+const stageLabel = /^(?:PERIOD|HALF|QTR|QUARTER|ROUND|CLOCK|LIVE)$/;
+const replayCue = /^(?:(?:INSTANT|ACTION|VIDEO|SLOW[- ]MOTION) +REPLAY\b|REPLAY(?:[ .!:-]*$| *[:|]| +(?:ANGLE\b|\d{1,3} *: *[0-5]\d)))/;
+const contextCue = /\b(?:STATS|STATISTICS|TICKER|OTHER MATCHES|(?:LIVE|LATEST|OTHER|FINAL|PREVIOUS) (?:SCORES|RESULTS)|SCORE UPDATE|RESULTS ROUNDUP|LEADING SCORERS|THE SCORE IS|LATEST|MORE NEWS|RECAP|POSSESSION|SHOTS ON TARGET|CORNERS|CORNER KICKS|EXPECTED GOALS)\b/;
+const contextHeading = /^(?:(?:MATCH|TEAM|PLAYER|LIVE|HALF[- ]TIME|FULL[- ]TIME) +)?(?:STATS|STATISTICS|TICKER|RECAP)\b|^(?:(?:LIVE|LATEST|OTHER|FINAL|PREVIOUS) (?:SCORES|RESULTS)|OTHER MATCHES|SCORE UPDATE|RESULTS ROUNDUP|LEADING SCORERS)\b/;
+const metricCue = /^(?:BALL POSSESSION|POSSESSION|TOTAL SHOTS|SHOTS(?: ON TARGET)?|CORNERS|CORNER KICKS|FOULS(?: COMMITTED)?|EXPECTED GOALS|SAVES)(?:[ .:]*$|[ :]+\d)/;
+const roundPattern = /(?:^|\n) *ROUND +(1[0-2]|[1-9]) *(?=\n|$)/g;
+
+function scoreFields(match: RegExpMatchArray): NonNullable<ScreenReading['score']> {
+ return {home:match[1],homeGoals:Number(match[2]),away:match[4],awayGoals:Number(match[3])};
+}
+
+function surroundingScoreText(flat: string, match: RegExpMatchArray) {
+ const start=flat.lastIndexOf('\n',match.index)+1, end=flat.indexOf('\n',match.index);
+ return flat.slice(start,end<0?flat.length:end).replace(match[0],'').replace(clockPattern,'').trim();
+}
+
+const admissibleScoreContext = (text: string) => /^(?:(?:LIVE(?: +\+ *\d{1,2})?)|\+ *\d{1,2})?$/.test(text);
 
 function inspectBand(text:string) {
  const flat=text.toUpperCase().replace(/[–—]/g,'-').replace(/[^\S\n]+/g,' ');
  const clocks=[...flat.matchAll(clockPattern)];
  const withoutClocks=flat.replace(clockPattern,m=>' '.repeat(m.length));
- return {flat,clocks,boards:[...withoutClocks.matchAll(boardPattern)]};
+ const lines=flat.split('\n').map(line=>line.trim());
+ const observed=[...withoutClocks.matchAll(observedBoardPattern)].flatMap(match=>{
+  const score=scoreFields(match);
+  if(stageLabel.test(score.home)||stageLabel.test(score.away))return [];
+  const surrounding=surroundingScoreText(flat,match);
+  return [{score,qualified:admissibleScoreContext(surrounding),context:contextCue.test(surrounding)||/\bREPLAY\b/.test(surrounding)}];
+ });
+ return {flat,clocks,observed,boards:[...withoutClocks.matchAll(boardPattern)],
+  rounds:[...flat.matchAll(roundPattern)].map(match=>Number(match[1])),
+  replay:lines.some(line=>replayCue.test(line)),
+  context:lines.some(line=>metricCue.test(line)||(line.length<=48&&contextHeading.test(line))),
+ };
+}
+
+type BandEvidence = ReturnType<typeof inspectBand> & {edge:Edge;confidence?:number};
+function scoreConflicts(bands: BandEvidence[], edge: Edge, reading: ScreenReading, localized: boolean) {
+ const score=reading.score;
+ if(!score)return false;
+ const clocks=new Set(reading.clock?[reading.clock]:[]);
+ for(const band of bands){
+  if(band.rounds.length||band.replay||band.observed.length>1||band.clocks.length>1)return true;
+  if(band.context&&(band.edge===edge||band.observed.length))return true;
+  const clock=band.clocks[0];
+  if(clock&&Number(clock[1])<=150)clocks.add(`${Number(clock[1])}:${clock[2]}`);
+  if(clocks.size>1)return true;
+  for(const observed of band.observed){
+   if(observed.context)return true;
+   const fromSameCropBand=localized&&edge===band.edge;
+   if(sameScore(observed.score,score)&&(observed.qualified||fromSameCropBand))continue;
+   // Uncut OCR can garble one team amid picture detail. A noisy mismatch
+   // may be ignored only beside a local reading, with both totals and the
+   // other team still agreeing. An isolated score always counts as evidence.
+   const partial=observed.score.homeGoals===score.homeGoals&&observed.score.awayGoals===score.awayGoals&&
+    (observed.score.home===score.home||observed.score.away===score.away);
+   if(!observed.qualified&&fromSameCropBand&&(band.confidence??100)<55&&partial)continue;
+   return true;
+  }
+ }
+ return false;
 }
 
 export function parseScreenReading(text:string):ScreenReading|undefined {
  if(typeof text!=='string'||text.length>4000)return;
- const {flat,clocks,boards}=inspectBand(text);
- if(boards.length>1||clocks.length>1)return;
+ const {flat,clocks,boards,replay,context}=inspectBand(text);
+ if(boards.length>1||clocks.length>1||replay)return;
  const s=boards[0], c=clocks[0], reading:ScreenReading={};
- if(s && Number(s[2])<=19 && Number(s[3])<=19 && s[1]!==s[4]){
+ if(s && Number(s[2])<=19 && Number(s[3])<=19 && s[1]!==s[4] && !stageLabel.test(s[1]) && !stageLabel.test(s[4])){
   // A board may be next to its clock or on its own line. Words alongside
   // the score can be headlines or ticker text and must not become a result.
-  const lineStart=flat.lastIndexOf('\n',s.index)+1;
-  const newline=flat.indexOf('\n',s.index);
-  const line=flat.slice(lineStart,newline<0?flat.length:newline);
-  const surrounding=line.replace(s[0],'').replace(clockPattern,'').trim();
-  if(surrounding && !/^\+ *\d{1,2}$/.test(surrounding))return;
-  reading.score={home:s[1],homeGoals:Number(s[2]),away:s[4],awayGoals:Number(s[3])};
+  if(context||!admissibleScoreContext(surroundingScoreText(flat,s)))return;
+  reading.score=scoreFields(s);
  }
  if(c && Number(c[1])<=150){
   const between=s?flat.slice(Math.min(c.index+c[0].length,s.index+s[0].length),Math.max(c.index,s.index)):'';
@@ -88,36 +150,90 @@ export function screenReadingCropSize(width:number,height:number):{width:number;
  if(!Number.isFinite(scale)||scale<=0)return;
  return {width:Math.max(1,Math.floor(width*scale)),height:Math.max(1,Math.floor(band*scale))};
 }
-/** Crop both bands from one frame, using one bounded canvas. Caller owns and closes the frame. */
-export async function cropScreenReadingFrame(frame:ImageBitmap):Promise<{top:Blob;bottom:Blob}|undefined> {
+/** Take both bands and localised fields from one frame. Caller owns and closes the frame. */
+export async function cropScreenReadingFrame(frame:ImageBitmap):Promise<ScreenReadingCrops|undefined> {
  const size=screenReadingCropSize(frame.width,frame.height);if(!size)return;
  const band=Math.max(1,Math.round(frame.height*.28)),canvas=document.createElement('canvas');canvas.width=size.width;canvas.height=size.height;
  const context=canvas.getContext('2d');if(!context)return;
- const crop=async(y:number)=>{context.drawImage(frame,0,y,frame.width,band,0,0,size.width,size.height);return new Promise<Blob|undefined>(resolve=>canvas.toBlob(blob=>resolve(blob??undefined),'image/png'))};
- const top=await crop(0),bottom=await crop(frame.height-band);return top&&bottom?{top,bottom}:undefined;
+ const png=(source:HTMLCanvasElement)=>new Promise<Blob|undefined>(resolve=>source.toBlob(blob=>resolve(blob??undefined),'image/png'));
+ const local=document.createElement('canvas');
+ const scale=Math.min(1,960/frame.width,360/band);
+ local.width=Math.max(1,Math.round(frame.width*scale));
+ local.height=Math.max(1,Math.round(band*scale));
+ const localContext=local.getContext('2d',{willReadFrequently:true});
+ const strips:NonNullable<ScreenReadingCrops['strips']>=[];
+ const splitEdges:Edge[]=[];
+ const crop=async(edge:Edge,y:number)=>{
+  if(localContext&&local.width>=320&&local.height>=38){
+   localContext.drawImage(frame,0,y,frame.width,band,0,0,local.width,local.height);
+   const pixels=localContext.getImageData(0,0,local.width,local.height);
+   const {ribbon:strip,splitGraphic}=inspectScoreStrips(pixels);
+   if(splitGraphic)splitEdges.push(edge);
+   if(strip){
+    const sample=document.createElement('canvas'), factor=Math.min(4,Math.sqrt(512000/(strip.width*strip.height)));
+    sample.width=Math.floor(strip.width*factor);sample.height=Math.floor(strip.height*factor);
+    const sampleContext=sample.getContext('2d');
+    if(sampleContext){
+     sampleContext.imageSmoothingQuality='high';
+     const xScale=frame.width/local.width,yScale=band/local.height;
+     sampleContext.drawImage(frame,strip.x*xScale,y+strip.y*yScale,strip.width*xScale,strip.height*yScale,0,0,sample.width,sample.height);
+     const blob=await png(sample);if(blob)strips.push({edge,blob});
+    }
+   }
+  }
+  context.drawImage(frame,0,y,frame.width,band,0,0,size.width,size.height);
+  return png(canvas);
+ };
+ const top=await crop('top',0),bottom=await crop('bottom',frame.height-band);
+ return top&&bottom?{top,bottom,strips,splitEdges}:undefined;
 }
 /** Decide from same-frame strips; only structured, bounded fields leave this function. */
-export function decideScreenReading(topText:string,bottomText?:string):{reading?:ScreenReading;round?:number;edge?:'top'|'bottom';roundEdge?:'top'|'bottom'} {
- const topReading=parseScreenReading(topText),lower=bottomText===undefined?{}:parseLowerScreenReading(bottomText);
- // Ambiguous top graphics must not be hidden by an otherwise plausible lower band.
- if(typeof topText!=='string'||topText.length>4000)return {};
- const upper=inspectBand(topText);
- if(upper.clocks.length>1||upper.boards.length>1||upper.boards.length && !topReading?.score)return {};
+export function decideScreenReading(topText:string,bottomText?:string):ScreenReadingDecision {
+ if(typeof topText!=='string'||topText.length>4000||bottomText!==undefined&&(typeof bottomText!=='string'||bottomText.length>4000))return {};
+ const bands:BandEvidence[]=[{...inspectBand(topText),edge:'top'},{...inspectBand(bottomText??''),edge:'bottom'}];
+ if(bands.some(band=>band.replay||band.clocks.length>1||band.observed.length>1))return {};
+ const topReading=parseScreenReading(topText), lower=parseLowerScreenReading(bottomText??'');
+ const edge=topReading?.score?'top':'bottom', reading=edge==='top'?topReading:lower.reading;
+ if(reading?.score)return scoreConflicts(bands,edge,reading,false)?{}:{reading,edge};
+ const rounds=new Set(bands.flatMap(band=>band.rounds));
+ if(rounds.size>1||bands.some(band=>band.observed.length))return {};
+ const round=bands[0].rounds[0]??lower.round;
+ return round===undefined?{}:{round,roundEdge:bands[0].rounds.length?'top':'bottom'};
+}
 
- const match=typeof topText==='string'&&topText.length<=4000 ? /(?:^|\n)\s*ROUND\s+(1[0-2]|[1-9])\s*(?=\n|$)/giu : undefined;
- const rounds=match?[...topText.matchAll(match)].map(m=>Number(m[1])):[];
- if(lower.round!==undefined)rounds.push(lower.round);
- const distinctRounds=[...new Set(rounds)];
- // Even rejected lower-third text can expose a conflicting graphic. Do not let
- // a valid top graphic conceal multiple round labels or another board.
- const lowerText=typeof bottomText==='string'&&bottomText.length<=4000?bottomText.toUpperCase().replace(/[–—]/g,'-'):'';
- const lowerRounds=[...lowerText.matchAll(/(?:^|\n)\s*ROUND\s+(1[0-2]|[1-9])\s*(?=\n|$)/g)].map(m=>Number(m[1]));
- const lowerBoards=inspectBand(lowerText).boards;
- if(new Set([...rounds,...lowerRounds]).size>1 || lowerBoards.length>1 || (topReading?.score&&lowerBoards.length&&!lower.reading))return {};
- if((topReading?.score||lower.reading?.score)&&distinctRounds.length)return {};
- const conflict=!!(topReading?.score&&lower.reading?.score&&!sameScore(topReading.score,lower.reading.score)) || !!(topReading?.clock&&lower.reading?.clock&&topReading.clock!==lower.reading.clock) || distinctRounds.length>1;
- if(conflict)return {};
- return {reading:topReading?.score?topReading:lower.reading,round:distinctRounds[0],edge:topReading?.score?'top':'bottom',roundEdge:rounds.length>(lower.round===undefined?0:1)?'top':'bottom'};
+/** Shared by live capture and the recorded browser check. The generation fence runs between OCR jobs. */
+export async function readScreenReadingFrame(image:Blob|ScreenReadingCrops, engine:ScreenReadingEngine, current=()=>true):Promise<ScreenReadingDecision> {
+ const crops='top' in image?image:undefined;
+ if(!current())return {};
+ const top=await engine.recognise(crops?crops.top:image as Blob);
+ if(!current())return {};
+ const bottom=crops?await engine.recognise(crops.bottom):undefined;
+ if(!current())return {};
+ if(typeof top.text!=='string'||top.text.length>4000||bottom&&(typeof bottom.text!=='string'||bottom.text.length>4000))return {};
+ const bands:BandEvidence[]=[
+  {...inspectBand(top.text),edge:'top',confidence:top.confidence},
+  {...inspectBand(bottom?.text??''),edge:'bottom',confidence:bottom?.confidence},
+ ];
+ if(bands.some(band=>band.replay))return {};
+ const broad=decideScreenReading(top.text,bottom?.text);
+ const evidence:{reading:ScreenReading;edge:Edge;layout:string;localized:boolean}[]=[];
+ if(broad.reading?.score&&broad.edge)evidence.push({reading:broad.reading,edge:broad.edge,layout:'line',localized:false});
+
+ for(const {edge,blob} of crops?.strips??[]){
+  const reading=await readScoreStrip(blob,{recognise:(bitmap,parameters)=>current()?engine.recognise(bitmap,parameters):Promise.resolve({text:'',confidence:0})});
+  if(!current())return {};
+  if(reading?.score)evidence.push({reading,edge,layout:'line',localized:true});
+ }
+ if(!evidence.length)return broad;
+ const strongest=evidence.find(item=>item.reading.clock)??evidence[0];
+ if(evidence.some(({reading})=>!sameScore(reading.score,strongest.reading.score) ||
+   !!reading.clock&&!!strongest.reading.clock&&reading.clock!==strongest.reading.clock))return {};
+
+ const {edge,layout,reading}=strongest;
+ if(crops?.splitEdges?.some(other=>other!==edge))return {};
+ const localized=evidence.some(item=>item.edge===edge&&item.localized);
+ if(scoreConflicts(bands,edge,reading,localized))return {};
+ return {edge,layout,reading};
 }
 /** Scoreboard lettering in a 1280-wide picture is too small for the recogniser as captured; in the headless trial it read
  * nothing at 1x and read correctly at 2x. The band is enlarged to about 2,560 pixels wide, never more than 3x or less than 1x. */
@@ -139,11 +255,12 @@ export function appendScreenReadingDraft(draft:string,reading:ConfirmedGraphic,m
  return Number.isSafeInteger(maxLength)&&maxLength>=0&&combined.length<=maxLength?combined:undefined;
 }
 
-export function createScreenReading(deps:{grab:()=>Promise<Blob|{top:Blob;bottom:Blob}|undefined>;load:(signal:AbortSignal)=>Promise<ScreenReadingEngine>;changed:()=>void;now?:()=>number;intervalMs?:number;
+export function createScreenReading(deps:{grab:()=>Promise<Blob|ScreenReadingCrops|undefined>;load:(signal:AbortSignal)=>Promise<ScreenReadingEngine>;changed:()=>void;now?:()=>number;intervalMs?:number;captureIdentity?:()=>unknown;
  setTimer?:(run:()=>void,ms:number)=>unknown;clearTimer?:(timer:unknown)=>void}) {
  const now=deps.now??(()=>performance.now()),interval=Math.max(10000,deps.intervalMs??10000),setTimer=deps.setTimer??((run,ms)=>setTimeout(run,ms)),clearTimer=deps.clearTimer??(timer=>clearTimeout(timer as ReturnType<typeof setTimeout>));
  let generation=0,engine:ScreenReadingEngine|undefined,timer:unknown,candidate:ScreenReading['score'];
- let roundCandidate:number|undefined, candidateEdge:string|undefined,roundEdge:string|undefined;
+ let roundCandidate:number|undefined, candidateEdge:string|undefined, candidateLayout:string|undefined,roundEdge:string|undefined;
+ let candidateCapture:unknown;
  let pending:Promise<void>|undefined,closing:Promise<void>|undefined,closeFailed=false,startup:AbortController|undefined;
  const fresh=():ScreenReadingState=>({enabled:false,phase:'off',history:[],metrics:{grabs:0,reads:0,withScore:0,totalReadMs:0,totalGrabMs:0}});
  let state=fresh();
@@ -196,25 +313,28 @@ export function createScreenReading(deps:{grab:()=>Promise<Blob|{top:Blob;bottom
   timer=undefined;if(run!==generation||!engine)return;
   if(state.reading || state.round){state.reading=undefined;state.round=undefined;deps.changed()}
   try{
+   const capture=deps.captureIdentity?.();
+   const isCurrent=()=>run===generation&&deps.captureIdentity?.()===capture;
    const grabbed=now(),sampleAtMs=Date.now(),image=await deps.grab();if(run!==generation)return;
-   if(image){
+   if(image&&isCurrent()){
     state.metrics.grabs++;state.metrics.lastGrabMs=Math.round(now()-grabbed);state.metrics.totalGrabMs+=state.metrics.lastGrabMs;
     const started=now();
-    const strips=typeof image==='object'&&'top' in image?[image.top,image.bottom]:[image as Blob];
-    const results:{text:string;confidence:number}[]=[];
-    for(const strip of strips){results.push(await engine.recognise(strip));if(run!==generation)return;}
+    const {reading:parsed,round,edge,roundEdge:sampleRoundEdge,layout}=await readScreenReadingFrame(image,engine,isCurrent);
+    if(run!==generation)return;
+    if(!isCurrent())throw Error('Scoreboard capture changed');
     state.metrics.reads++;
     state.metrics.lastReadMs=Math.round(now()-started);state.metrics.totalReadMs+=state.metrics.lastReadMs;
-    const {reading:parsed,round,edge,roundEdge:sampleRoundEdge}=decideScreenReading(results[0].text,results[1]?.text);
+    if(candidateCapture!==capture){candidate=undefined;roundCandidate=undefined;state.history=[]}
+    candidateCapture=capture;
     if(round!==undefined&&round===roundCandidate&&sampleRoundEdge===roundEdge)state.round={value:round,atMs:sampleAtMs};
     roundCandidate=round;roundEdge=sampleRoundEdge;
     if(parsed?.score){
      state.metrics.withScore++;
      // One frame is not enough: a wipe or a graphic in transition can misread. The same score in two
      // consecutive reads is shown; it is still only a screen reading.
-     const confirmed=sameScore(parsed.score,candidate)&&edge===candidateEdge;state.history=[...state.history,{...parsed,atMs:sampleAtMs,sampleMonoMs:grabbed,confirmed}].filter(r=>sampleAtMs-r.atMs<=300000).slice(-30);
+     const confirmed=sameScore(parsed.score,candidate)&&edge===candidateEdge&&layout===candidateLayout;state.history=[...state.history,{...parsed,atMs:sampleAtMs,sampleMonoMs:grabbed,confirmed}].filter(r=>sampleAtMs-r.atMs<=300000).slice(-30);
      if(confirmed)state.reading={...parsed,atMs:sampleAtMs,sampleMonoMs:grabbed};else state.reading=undefined;
-     candidate=parsed.score;candidateEdge=edge;
+     candidate=parsed.score;candidateEdge=edge;candidateLayout=layout;
     }else{candidate=undefined;state.reading=undefined;state.history=[]}
    }
    else {candidate=undefined;roundCandidate=undefined;state.reading=undefined;state.round=undefined;state.history=[]}

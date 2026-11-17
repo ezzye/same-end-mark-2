@@ -19,3 +19,17 @@ test('worker crash and stop reject pending work and do not terminate twice',asyn
  const h=start();await reach(h,'setParameters');h.worker.reply();const engine=await h.pending;const reading=engine.recognise(new Blob(['png']));await tick();h.worker.onerror({preventDefault(){}});await assert.rejects(reading);assert.equal(engine.failure.aborted,true);await engine.close();assert.equal(h.worker.terminated,1);
 });
 test('already aborted setup never constructs a worker',async()=>{const abort=new AbortController();abort.abort();let created=0;await assert.rejects(createScreenReadingEngine(paths,undefined,{signal:abort.signal,makeWorker:()=>{created++;return new FakeWorker()}}));assert.equal(created,0)});
+
+test('word segmentation settings apply only to the requested image',async()=>{
+ const h=start();
+ await reach(h,'setParameters');h.worker.reply();
+ const engine=await h.pending;
+ const word={tessedit_pageseg_mode:'7',tessedit_char_whitelist:'ABCDEFGHIJKLMNOPQRSTUVWXYZ'};
+ for(const parameters of [word,undefined]){
+  const reading=engine.recognise(new Blob(['frame']),parameters);
+  await tick();
+  assert.deepEqual(h.worker.messages.at(-1).payload.options,parameters??{});
+  h.worker.reply('resolve',{text:'PERIOD',confidence:90});await reading;
+ }
+ await engine.close();
+});

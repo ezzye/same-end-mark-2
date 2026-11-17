@@ -74,8 +74,7 @@ try {
       let crops;
       try {crops = await window.api.cropScreenReadingFrame(bitmap);} finally {bitmap.close();}
       if (!crops) throw Error('Frame could not be sampled');
-      const top = await window.reader.recognise(crops.top), bottom = await window.reader.recognise(crops.bottom);
-      const decision = window.api.decideScreenReading(top.text,bottom.text);
+      const decision = await window.api.readScreenReadingFrame(crops,window.reader);
       return {score:decision.reading?.score ?? null, ms:Math.round(performance.now()-start)};
     });
     const e = sample.expected;

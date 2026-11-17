@@ -52,6 +52,8 @@ const cases = [
     expected: 'NOR 1-1 SOU 45:00',
     light: true,
   },
+  { id: 'adjacent-stat-caption', top: 'NOR 1 - 1 SOU', qualifier: 'CORNERS', light: true, expected: null },
+  { id: 'adjacent-replay-caption', top: 'NOR 1 - 1 SOU', qualifier: 'REPLAY', light: true, expected: null },
   { id: 'lower-round-4', bottom: 'ROUND 4', expected: 'ROUND 4' },
   { id: 'lower-round-9', bottom: 'ROUND 9', expected: 'ROUND 9', light: true },
   {
@@ -179,23 +181,40 @@ try {
           };
           draw(test.top, 36);
           draw(test.bottom, 620);
+          if (test.qualifier) {
+            // The dark label belongs to the statistic/replay but sits outside the light ribbon.
+            c.fillStyle='#18232a';
+            c.fillRect(40,84,210,41);
+            c.fillStyle='white';
+            c.fillText(test.qualifier,54,88);
+          }
           const bitmap = await createImageBitmap(frame),
             grabStart = performance.now(),
             crops = await api.cropScreenReadingFrame(bitmap),
             grabMs = performance.now() - grabStart;
           bitmap.close();
           if (!crops) throw Error('production crop failed');
-          const start = performance.now(),
-            top = await engine.recognise(crops.top),
-            topMs = performance.now() - start,
-            bottomStart = performance.now(),
-            bottom = await engine.recognise(crops.bottom),
-            bottomMs = performance.now() - bottomStart;
+          // Measure the production reader once. Keep its band observations
+          // for comparison with the earlier top-only scorer.
+          const observed = new Map();
+          const start = performance.now();
+          const decision = await api.readScreenReadingFrame(crops, {
+            async recognise(blob, parameters) {
+              const began = performance.now();
+              const reading = await engine.recognise(blob, parameters);
+              if (blob === crops.top || blob === crops.bottom) {
+                observed.set(blob, {...reading, ms: performance.now() - began});
+              }
+              return reading;
+            },
+          });
+          const readMs = performance.now() - start;
+          const top = observed.get(crops.top) ?? {text: '', ms: 0};
+          const bottom = observed.get(crops.bottom) ?? {text: '', ms: 0};
           const old = api.parseScreenReading(top.text),
             round = /(?:^|\n)\s*ROUND\s+(1[0-2]|[1-9])\s*(?:\n|$)/iu.exec(
               top.text,
             );
-          const decision = api.decideScreenReading(top.text, bottom.text);
           result.push({
             id: test.id,
             topText: top.text.trim().replace(/\s+/g, ' '),
@@ -203,8 +222,9 @@ try {
             old: { reading: old, round: round ? Number(round[1]) : undefined },
             decision,
             grabMs: Math.round(grabMs),
-            topMs: Math.round(topMs),
-            bottomMs: Math.round(bottomMs),
+            topMs: Math.round(top.ms),
+            bottomMs: Math.round(bottom.ms),
+            readMs: Math.round(readMs),
             frame: frame.toDataURL('image/png'),
           });
         }
@@ -273,7 +293,7 @@ try {
     newPass: log.samples.filter((x) => x.newPass).length,
     oldTotalMs: log.samples.reduce((n, x) => n + x.topMs, 0),
     newTotalMs: log.samples.reduce(
-      (n, x) => n + x.grabMs + x.topMs + x.bottomMs,
+      (n, x) => n + x.grabMs + x.readMs,
       0,
     ),
     grabTotalMs: log.samples.reduce((n, x) => n + x.grabMs, 0),
