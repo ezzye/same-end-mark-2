@@ -297,3 +297,5 @@ The [unchanged-fixture native retry](surviving-publisher-20261117.md#unchanged-f
 [Video availability and measured Play](video-playback-readiness-20261117.md) records the distinction between a holder advertisement, a complete local copy, and a viewer actually presenting moving frames after choosing Play. SF-01, SF-02 and physical-device acceptance remain open.
 
 The [three-window real-football Editor check](decisive-football-editor-20261117.md) records a missed goal classification, replay and commercial controls, and the decision to hold the experimental runtime.
+
+[Room creation and invitation continuity](open-room-creation-20261117.md) records the removal of both creation-frequency quotas and the fixed room pool. The public cutover retained an old invitation, admitted a viewer through a newly listed room and delivered a signed, playable post in a separate unlisted room. Cross-network recovery and multi-sharer editorial quality remain separate acceptance gates.
