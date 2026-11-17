@@ -668,15 +668,36 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
    }
    // A paced announcement may have snapshotted cards before disk restoration.
    // Coalesce only newly restored metadata or copies into a follow-up pass.
-   const changed=new Set([...cards].filter(([id])=>!before.has(id)||before.get(id)!==(renditions.get(id)?.child.clipId??null)).map(([id])=>id));
-   const gained=new Set([...cards.keys(),...childParents.keys()].filter(id=>hasLocal(id)&&!localBefore.has(id)).map(family));
+   const changed = new Set<string>();
+   for (const cardId of cards.keys()) {
+    const renditionId = renditions.get(cardId)?.child.clipId ?? null;
+    if (before.get(cardId) !== renditionId) changed.add(cardId);
+   }
+   const gained = new Set<string>();
+   for (const clipId of [...cards.keys(), ...childParents.keys()]) {
+    if (hasLocal(clipId) && !localBefore.has(clipId)) gained.add(family(clipId));
+   }
    for(const id of c.peers()){
     // A retained source may have refused its known parent while it had no
     // local copy. Retry only those previously refused cards when bytes arrive.
-    const delta=new Set([...changed,...[...gained].filter(card=>parentRetries.get(id)?.has(card))]);
-    if(!delta.size)continue;
-    if(syncing.has(id)){const pending=restoreAnnouncements.get(id)??new Set<string>();for(const card of pending)if(!cards.has(card))pending.delete(card);for(const card of delta)if(cards.has(card)&&pending.size<CLIP_ROOM_CARD_LIMIT)pending.add(card);restoreAnnouncements.set(id,pending)}
-    else void announce(id,delta).catch(()=>{});
+    const delta = new Set(changed);
+    const refused = parentRetries.get(id);
+    for (const cardId of gained) {
+     if (refused?.has(cardId)) delta.add(cardId);
+    }
+    if (!delta.size) continue;
+    if (!syncing.has(id)) {
+     void announce(id, delta).catch(() => {});
+     continue;
+    }
+    const pending = restoreAnnouncements.get(id) ?? new Set<string>();
+    for (const cardId of pending) {
+     if (!cards.has(cardId)) pending.delete(cardId);
+    }
+    for (const cardId of delta) {
+     if (cards.has(cardId) && pending.size < CLIP_ROOM_CARD_LIMIT) pending.add(cardId);
+    }
+    restoreAnnouncements.set(id, pending);
    }
    // Existing metadata can gain a disk copy without needing its card replayed.
    // Inventory refresh is bounded and checks forwarding consent and storage.
