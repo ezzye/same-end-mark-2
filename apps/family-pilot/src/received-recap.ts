@@ -4,6 +4,7 @@ import type {CommentaryEntry} from './commentary-room';
 import type {ProgrammePosition} from './programme-position';
 import {completeTextEnd,correctionLead} from './transcript-passage';
 import {transcriptNeedsReview} from '../speech-concern.mjs';
+import {isDeskVersion} from './desk-version';
 
 /** Presentation of already admitted data, not signature verification or proof of coverage. */
 export type RecapExcerpt = {
@@ -48,8 +49,11 @@ export function buildReceivedRecap(items:readonly TimelineItem[], context:RecapC
     }else if(item.type==='commentary'){
       const e=item.value;
       if(e.withdrawn||context.commentaryState?.(e)!=='current'||!complete(e.text)||!e.evidence.length||e.evidence.some(p=>p.transcript.roomId!==e.roomId||p.transcript.sourceKey!==e.sourceKey))continue;
-      const value:RecapExcerpt={key:item.key,kind:'ai',text:e.text.trim(),sourceKey:e.sourceKey,sourceId:e.id,captureSession:null,edited:e.edited};
-      candidatesWithEvidence.push({value,order:context.discoveryOrder?.('commentary',e.id),evidence:e.evidence.map(p=>identity(p.transcript.roomId,p.transcript.sourceKey,p.transcript.id))});
+      // Match the main feed: an edited post no longer carries its original
+      // signed Editor classification, even though its text remains usable.
+      const correction=isDeskVersion(e.version)&&!e.edited&&e.kind==='correction';
+      const value:RecapExcerpt={key:item.key,kind:'ai',text:e.text.trim(),sourceKey:e.sourceKey,sourceId:e.id,captureSession:null,edited:e.edited,correction};
+      candidatesWithEvidence.push({value,order:context.discoveryOrder?.('commentary',e.id),evidence:e.edited?undefined:e.evidence.map(p=>identity(p.transcript.roomId,p.transcript.sourceKey,p.transcript.id))});
     }else if(item.type==='match'){
       const e=item.value;
       if(!e.signature||!e.sourceKey||!e.roomId||!e.id)continue;

@@ -15,7 +15,7 @@ test('keeps current score and two sources in discovery order while superseding o
 test('only a position bound to this exact accepted transcript supplies a recording identity',()=>{const entry=t('id','This source said a sentence.');const rows=[row('k',entry)];const position={type:'programme-position',version:'semk2-programme-position/1',roomId:'room',sourceKey:'source',subject:{kind:'transcript',id:'id',signature:'admitted'},recordingId:'recording',startMs:1000,endMs:2000,precision:'estimated',uncertaintyMs:100,issuedAtMs:1,expiresAtMs:999999,signature:'signed'};let item=buildReceivedRecap(rows,{fragmentPosition:()=>position}).items[0];assert.equal(item.captureSession,'recording');assert.equal(item.position.uncertaintyMs,100);assert.equal(item.sourceStartMs,100);item=buildReceivedRecap(rows,{fragmentPosition:()=>({...position,subject:{...position.subject,signature:'different'}})}).items[0];assert.equal(item.captureSession,null);assert.equal(item.position,undefined)});
 test('a delayed older score cannot supersede a higher authority sequence',()=>{const score=(id,sequence,goals)=>({type:'match',key:id,value:{type:'match-update',roomId:'r',sourceKey:'source',id,sequence,revision:0,signature:'s',issuedAtMs:sequence,kind:'score',score:{home:'A',away:'B',homeGoals:goals,awayGoals:0,minute:20},editorial:null}});const result=buildReceivedRecap([score('new',12,2),score('late',4,1)]);assert.deepEqual(result.candidates.map(x=>x.sourceId),['new'])});
 test('bound model description must be complete to its end',()=>{const card={roomId:'r',sourceKey:'s',clipId:'c',manifest:{sha256:'hash'},durationMs:1000,issuedAtMs:1};const description={roomId:'r',sourceKey:'s',clipId:'c',manifestSha256:'hash',durationMs:1000,signature:'signed',type:'ai-clip-caption',evidence:[{}],text:'A complete sentence. An unfinished'};const items=[{type:'clip',key:'clip:c',value:card}];assert.equal(buildReceivedRecap(items,{description:()=>description}).items.length,0);description.text='A complete sentence.';assert.equal(buildReceivedRecap(items,{description:()=>description}).items[0].kind,'ai')});
-test('current commentary replaces its explicitly linked transcript evidence in selection',()=>{const proof=t('proof','There is enough spoken material.');const commentary={type:'ai-commentary',roomId:'room',sourceKey:'source',id:'ai',text:'An AI description of play.',revision:0,withdrawn:false,edited:true,evidence:[{transcript:proof,quote:proof.text}]};const result=buildReceivedRecap([row('transcript',proof),{type:'commentary',key:'ai',value:commentary}],{commentaryState:()=> 'current'});assert.deepEqual(result.items.map(x=>x.sourceId),['ai']);assert.equal(result.items[0].edited,true)});
+test('current commentary replaces its explicitly linked transcript evidence in selection',()=>{const proof=t('proof','There is enough spoken material.');const commentary={type:'ai-commentary',roomId:'room',sourceKey:'source',id:'ai',text:'An AI description of play.',revision:0,withdrawn:false,edited:false,evidence:[{transcript:proof,quote:proof.text}]};const result=buildReceivedRecap([row('transcript',proof),{type:'commentary',key:'ai',value:commentary}],{commentaryState:()=> 'current'});assert.deepEqual(result.items.map(x=>x.sourceId),['ai']);assert.equal(result.items[0].edited,false);const edited=buildReceivedRecap([row('transcript',proof),{type:'commentary',key:'ai',value:{...commentary,edited:true}}],{commentaryState:()=> 'current'});assert.deepEqual(edited.candidates.map(x=>x.sourceId),['proof','ai'])});
 test('uncertain starts and repetitive recognition are excluded',()=>{const repeated=Array(3).fill('these eight repeated words make this sentence rather repetitive').join(' ')+'.';const rows=[{type:'transcript',key:'uncertain',value:{uncertainStart:true,members:[t('a','A complete but uncertain beginning.')]}},row('repeat',t('b',repeated))];assert.equal(buildReceivedRecap(rows).items.length,0)});
 
 test('a complete later correction remains attributed even across different transcript IDs',()=>{
@@ -71,4 +71,28 @@ test('local observations cover clips, commentary and reports and are pruned with
   timeline.addMatch(note);
   assert.ok(timeline.discoveryOrder('match','note')>original);
   timeline.clear();assert.equal(timeline.discoveryOrder('match','note'),undefined);
+});
+
+test('current signed Editor correction survives later routine posts while keeping score and another source',()=>{
+  const proof=t('proof','The referee has ruled the goal out for offside.');
+  const correction={type:'ai-commentary',version:'semk2-commentary/2',roomId:'room',sourceKey:'source',id:'correction',revision:0,text:'The goal was ruled out for offside.',kind:'correction',headline:'Goal ruled out',edited:false,withdrawn:false,evidence:[{transcript:proof,quote:proof.text}]};
+  const score={type:'match',key:'score',value:{roomId:'room',sourceKey:'source',id:'score',revision:0,sequence:1,signature:'signed',issuedAtMs:1,kind:'score',score:{home:'A',away:'B',homeGoals:0,awayGoals:0,minute:20}}};
+  const items=[row('proof',proof),{type:'commentary',key:'commentary:correction',value:correction},score,row('other',t('other','An account from another source.',0,'other')),...Array.from({length:6},(_,i)=>row('later'+i,t('later'+i,'A routine complete account of play.')))];
+  const result=buildReceivedRecap(items,{commentaryState:()=> 'current'});
+  assert.deepEqual(result.items.map(x=>x.sourceId),['correction','score','other','later4','later5']);
+  assert.equal(result.items[0].correction,true);
+  assert.equal(result.items[0].sourceKey,'source');
+  assert(!result.candidates.some(x=>x.sourceId==='proof'));
+  for(const state of ['stale','unknown'])assert(!buildReceivedRecap(items,{commentaryState:()=>state}).candidates.some(x=>x.sourceId==='correction'));
+  const withPost=post=>buildReceivedRecap([{type:'commentary',key:'commentary:correction',value:post}],{commentaryState:()=> 'current'});
+  assert.equal(withPost({...correction,withdrawn:true}).items.length,0);
+  assert.notEqual(withPost({...correction,edited:true}).items[0].correction,true);
+  assert.notEqual(withPost({...correction,version:'semk2-commentary/1'}).items[0].correction,true);
+});
+
+test('a transcript correction remains visible when cited by an Editor correction',()=>{
+ const proof=t('proof','Correction: the goal was ruled out for offside.');
+ const post={type:'ai-commentary',version:'semk2-commentary/2',roomId:'room',sourceKey:'source',id:'editor',text:'The goal was ruled out for offside.',kind:'correction',edited:false,withdrawn:false,evidence:[{transcript:proof,quote:proof.text}]};
+ const result=buildReceivedRecap([row('proof',proof),{type:'commentary',key:'commentary:editor',value:post}],{commentaryState:()=> 'current'});
+ assert.deepEqual(result.candidates.map(x=>x.sourceId),['proof','editor']);
 });
