@@ -1,5 +1,5 @@
 import {createAdjacentScoreCue} from './adjacent-score-cue';
-import {MOMENT_DRAFT_MS,MOMENT_BASELINE_MS,MOMENT_PUBLICATION_LIMIT,MOMENT_PUBLICATION_WINDOW_MS} from './clip-policy';
+import {MOMENT_DRAFT_MS,ROUTINE_PACING,type ClipPacing} from './clip-policy';
 import { isScoreReportCue } from "./score-report-cue";
 import { isGoalEventCue } from "./goal-event-cue";
 import type { MediaInput, Publisher, PublisherOptions } from "./contracts";
@@ -26,6 +26,7 @@ type Dependencies = {
   sourceChanged?: (source: Source | undefined) => void;
   onEncoderFailure?: (detail:string) => void;
   changed: (status: string) => void;
+  pacing?: ClipPacing;
   now?: () => RoundClock;
   setTimer?: (fn: () => void, delay: number) => ReturnType<typeof setTimeout>;
   clearTimer?: (id: ReturnType<typeof setTimeout>) => void;
@@ -74,7 +75,6 @@ const MIB = 1024 * 1024,
   ROUND = MOMENT_DRAFT_MS,
   OVERRUN = ROUND + 2000,
   MAX_DRAFT_BYTES = 3 * MIB - 65536,
-  INTERVAL = MOMENT_BASELINE_MS,
   COOLDOWN = 60000;
 const hintFor = (text: string): Hint | undefined =>
   /\bfinal\s+whistle\b/i.test(text)
@@ -91,6 +91,8 @@ const hintFor = (text: string): Hint | undefined =>
 
 /** Local draft ring; only selected drafts are submitted to the room. */
 export function createClipMoments(deps: Dependencies) {
+  const pacing = deps.pacing ?? ROUTINE_PACING, INTERVAL = pacing.baselineMs;
+  const adBreak = () => { try { return pacing.suppressed?.() === true } catch { return false } };
   const now = deps.now || (() => ({ mono: performance.now(), wall: Date.now() }));
   const set = deps.setTimer || ((fn, delay) => setTimeout(fn, delay)),
     clear = deps.clearTimer || ((id) => clearTimeout(id));
@@ -193,8 +195,8 @@ export function createClipMoments(deps: Dependencies) {
     prune(r);
     if (!r.pending.length || !deps.ready()) return;
     const clock = now();
-    attempts = attempts.filter((t) => roundElapsed(t, clock) < MOMENT_PUBLICATION_WINDOW_MS);
-    if (attempts.length >= MOMENT_PUBLICATION_LIMIT) {
+    attempts = attempts.filter((t) => roundElapsed(t, clock) < pacing.windowMs);
+    if (attempts.length >= pacing.limit) {
       say("Waiting for the next automatic clip allowance. Cards and chat continue.");
       return;
     }
@@ -266,7 +268,7 @@ export function createClipMoments(deps: Dependencies) {
       r.drafts.push(draft);
       prune(r);
       const selectedByHint = draft.hint && select(r, draft, draft.hint);
-      if (!selectedByHint && (!r.firstQueued || roundElapsed(r.lastBaseline, end) >= INTERVAL)) {
+      if (!selectedByHint && !adBreak() && (!r.firstQueued ? !r.source || roundElapsed(r.source, end) >= pacing.openingHoldMs : roundElapsed(r.lastBaseline, end) >= INTERVAL)) {
         select(r, draft, "baseline");
       }
       if (valid(r)) void startRound(r);
@@ -472,7 +474,7 @@ export function createClipMoments(deps: Dependencies) {
     const combined = r.adjacentScore.observe(entry, offset, !!individual);
     if (suppressed && (!individual || individual === "score" || individual === "goal")) return;
     const hint = individual || (combined ? "score" : undefined);
-    if (!hint) return;
+    if (!hint || adBreak()) return;
     if (combined) entry = combined;
     prune(r);
     let best: { overlap: number; draft?: Draft; round?: Round } | undefined;
@@ -503,7 +505,7 @@ export function createClipMoments(deps: Dependencies) {
     resetTranscriptContext(){run?.adjacentScore.reset()},
     stats() {
       const r = run;
-      attempts = attempts.filter((t) => roundElapsed(t, now()) < MOMENT_PUBLICATION_WINDOW_MS);
+      attempts = attempts.filter((t) => roundElapsed(t, now()) < pacing.windowMs);
       return {
         active: !!r,
         picker: pendingPicker,

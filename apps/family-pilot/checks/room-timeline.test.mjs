@@ -984,3 +984,10 @@ test('source words for a verbatim Editor correction include the full signed ruli
  m.addCommentary(edited);f.view.render(m.reconcile([],[],[],[edited]));
  assert(!find(row,n=>n.textContent===`“${copy}” — signed transcript`));
 });
+
+test('the video button says how far a chosen video has got, and that it did not arrive',async()=>{
+ const {build}=await import('esbuild');const b=await build({entryPoints:['src/timeline-view.ts'],bundle:true,format:'esm',platform:'node',write:false});const {getVideoLabel}=await import('data:text/javascript;base64,'+Buffer.from(b.outputFiles[0].contents).toString('base64'));
+ assert.equal(getVideoLabel(undefined),'Get video');assert.equal(getVideoLabel('queued',0.5),'Video queued…');assert.equal(getVideoLabel('preparing'),'Preparing video…');assert.equal(getVideoLabel('preparing',0),'Preparing video…');
+ assert.equal(getVideoLabel('preparing',0.004),'Preparing video… 1%');assert.equal(getVideoLabel('preparing',0.416),'Preparing video… 42%');assert.equal(getVideoLabel('preparing',0.999),'Preparing video… 99%');assert.equal(getVideoLabel('preparing',1),'Preparing video…');
+ assert.equal(getVideoLabel(undefined,undefined,true),'Video did not arrive · Try again');assert.equal(getVideoLabel('preparing',0.5,true),'Preparing video… 50%','a new attempt in progress replaces the mark');
+});

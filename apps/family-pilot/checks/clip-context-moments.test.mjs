@@ -395,3 +395,31 @@ test('unsupported native processor fails closed and remains subject to recovery 
  for(let i=0;i<3;i++){const child=h.rounds.at(-1);assert.equal(child.options.videoFrameTiming,'native');child.options.onState('error','When no explicit frame rate is set, MediaStreamTrackProcessor is required');await h.advance(100)}
  assert(h.reports.some(s=>s.includes('paused after repeated failures')));assert.equal(h.chooseCount,1);assert(h.master.getTracks().every(t=>t.readyState==='live'));const n=h.rounds.length;await h.advance(1000);assert.equal(h.rounds.length,n);h.controller.stop();assert(h.master.getTracks().every(t=>t.readyState==='ended'));assert.equal(h.timerCount(),0);
 });
+
+// ADR-072: clips are highlights that follow the words.
+const HIGHLIGHTS={baselineMs:600000,openingHoldMs:120000,limit:4,windowMs:600000};
+test('highlight pacing: nothing routine in the first two minutes, then one clip, then none for a quiet ten minutes',async()=>{
+  const h=harness({pacing:HIGHLIGHTS});h.controller.start();await tick();await h.fragments(1,59);assert.equal(h.publications.length,0,'the words lead: no clip in the first two minutes');
+  await h.fragments(60,61);await tick();assert.equal(h.publications.length,1,'one routine clip once the hold has passed');
+  await h.fragments(62,355);await tick();assert.equal(h.publications.length,1,'no clip a minute: nothing more for ten quiet minutes');
+  await h.fragments(356,362);await tick();assert.equal(h.publications.length,2,'a quiet spell still gets one');h.controller.stop();
+});
+test('highlight pacing: a spoken cue or a rise in the sound cuts a clip at once, inside the opening hold',async()=>{
+  const h=harness({pacing:HIGHLIGHTS});h.controller.start();await tick();await h.fragments(1,13);h.setTime(26000);
+  h.controller.observeTranscript({id:'a',startMs:23800,endMs:24200,text:'Goal for United!'});await h.fragments(14,20);await tick();
+  assert.equal(h.publications.length,1);assert.equal(h.publications[0][4].hint,'goal');
+  await h.fragments(21,40);h.setTime(80000);assert.equal(h.controller.observeExcitement(74000,79000),true);await h.fragments(41,48);await tick();
+  assert.equal(h.publications.length,2);assert.equal(h.publications[1][4].hint,'excitement');assert.match(h.publications[1][0],/ · Audio suggests a possible moment/);
+  const c=h.publications[1][4];assert(c.cueMediaStartMs<=74000&&c.cueMediaEndMs>=79000,'the clip covers the surge');
+  assert.equal(h.controller.observeExcitement(74500,78000),false,'the same stretch is not cut twice');
+  for(const bad of [[NaN,1],[5,5],[-1,10],[0,40000],[500000,501000]])assert.equal(h.controller.observeExcitement(...bad),false);h.controller.stop();
+});
+test('highlight pacing: nothing is cut during an advertising break, and at most four clips in ten minutes',async()=>{
+  let ads=true;const h=harness({pacing:{...HIGHLIGHTS,openingHoldMs:0,suppressed:()=>ads}});h.controller.start();await tick();await h.fragments(1,13);h.setTime(26000);
+  h.controller.observeTranscript({id:'a',startMs:23800,endMs:24200,text:'Goal for United!'});assert.equal(h.controller.observeExcitement(20000,25000),false);await h.fragments(14,30);await tick();
+  assert.equal(h.publications.length,0,'no routine clip, no cue clip and no surge clip from a break');
+  ads=false;await h.fragments(31,32);await tick();assert.equal(h.publications.length,1,'clips resume when the programme does');
+  const capped=harness({pacing:{...HIGHLIGHTS,openingHoldMs:0}});capped.controller.start();await tick();await capped.fragments(1,5);await tick();
+  for(let i=0;i<6;i++){const at=60000+i*70000,last=Math.floor(at/2000)+12;await capped.fragments(capped.next??6,last);capped.next=last+1;capped.setTime(at);capped.controller.observeTranscript({id:'g'+i,startMs:at-2200,endMs:at-1800,text:'Goal for United!'});await capped.fragments(capped.next,capped.next+9);capped.next+=10;await tick()}
+  assert.equal(capped.publications.length,4,'four in ten minutes, however many cues');capped.controller.stop();h.controller.stop();
+});

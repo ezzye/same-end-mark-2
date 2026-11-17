@@ -4,7 +4,7 @@ import {CONTEXT_PADDING_MS, planBaselineWindow, planContextWindow, type CaptureM
 import {remuxClipWindow} from './clip-window-source';
 import {sourceWindowContains,type SourceInterval} from './clip-window-coverage';
 import {roundElapsed, type RoundClock} from './clip-round-schedule';
-import {MOMENT_BASELINE_MS, MOMENT_DRAFT_MS, MOMENT_PUBLICATION_LIMIT, MOMENT_PUBLICATION_WINDOW_MS} from './clip-policy';
+import {MOMENT_DRAFT_MS, ROUTINE_PACING} from './clip-policy';
 import {isGoalEventCue} from './goal-event-cue';
 import {isScoreReportCue} from './score-report-cue';
 import {ownCaptureTracks} from './capture-lifetime';
@@ -15,7 +15,7 @@ import type {AudioSample} from 'mediabunny';
 import {randomKey} from './authority';
 
 type Base = Parameters<typeof createClipMoments>[0];
-type Hint = 'goal' | 'score' | 'penalty' | 'red card' | 'final whistle';
+type Hint = 'goal' | 'score' | 'penalty' | 'red card' | 'final whistle' | 'excitement';
 export type CaptureRecording = {recordingId:string; sourceMonoMs:number; originEarliestMonoMs:number; originLatestMonoMs?:number};
 export type ClipLocalContext = {recordingId?:string; cueMediaStartMs:number; cueMediaEndMs:number; sourceStartMs:number; sourceEndMs:number; coverage:'complete'|'partial'; hint?:Hint; eventCurrent?:()=>boolean; event?:TranscriptEvent};
 type ExportResult = Awaited<ReturnType<typeof remuxClipWindow>>;
@@ -85,12 +85,14 @@ export function createClipContextMoments(deps:Dependencies) {
   let run:Session|undefined, picker=false, publishing=false, exporting=false, closing=0;
   let attempts:RoundClock[]=[];
   let detachedBytes=0;
+  const pacing=deps.pacing??ROUTINE_PACING;
+  const adBreak=()=>{try{return pacing.suppressed?.()===true}catch{return false}};
   const retiredFallbacks:Array<ReturnType<typeof createClipMoments>>=[];
 
   const say=(message:string)=>{try{deps.changed(message)}catch{/* UI is an observer */}};
   const source=(value:Parameters<NonNullable<Base['sourceChanged']>>[0])=>{try{deps.sourceChanged?.(value)}catch{/* observer */}};
-  const pruneAttempts=()=>{const clock=now();attempts=attempts.filter(t=>roundElapsed(t,clock)<MOMENT_PUBLICATION_WINDOW_MS)};
-  const reserve=()=>{pruneAttempts();if(attempts.length>=MOMENT_PUBLICATION_LIMIT)return false;attempts.push(now());return true};
+  const pruneAttempts=()=>{const clock=now();attempts=attempts.filter(t=>roundElapsed(t,clock)<pacing.windowMs)};
+  const reserve=()=>{pruneAttempts();if(attempts.length>=pacing.limit)return false;attempts.push(now());return true};
   const valid=(r:Session)=>run===r&&!r.abort.signal.aborted&&deps.current();
   // Logical union of retained MediaInput payloads. This is not peak browser,
   // encoder or remuxer allocation, which is accounted for separately.
@@ -304,7 +306,7 @@ export function createClipContextMoments(deps:Dependencies) {
       else if(result.reason==='clock'||result.reason==='input')fallback(r,'The capture clock or format could not be verified.');
       else say('The audio hint could not be covered by the retained recording.');
     }
-    if(!r.pendingEvent && !r.cues.length && r.queue.length<2 && (!r.baselineDone || roundElapsed(r.lastSelection,clock)>=MOMENT_BASELINE_MS)){
+    if(!r.pendingEvent && !r.cues.length && r.queue.length<2 && !adBreak() && (!r.baselineDone ? !!r.source&&roundElapsed(r.source,clock)>=pacing.openingHoldMs : roundElapsed(r.lastSelection,clock)>=pacing.baselineMs)){
       const result=planBaselineWindow(r.ring,!r.baselineDone);
       if(result.state==='ready'){r.baselineRefusal=undefined;queue(r,{objects:result.objects,coverage:result.coverage,requested:{startMs:result.requestedStartMs,endMs:result.requestedEndMs},cueStart:result.cueMediaStartMs,cueEnd:result.cueMediaEndMs,at:clock});}
       else if(result.state==='unavailable' && (result.reason==='budget'||result.reason==='missing') && r.baselineRefusal!==result.reason){
@@ -322,7 +324,7 @@ export function createClipContextMoments(deps:Dependencies) {
     const media=r.ring.slice(1);let cursor=startMs;for(let i=0;i<media.length;i++){const item=media[i];if(end(item)<=cursor)continue;if(item.mediaStartMs>cursor+5)return false;cursor=end(item);if(cursor>=endMs)return true}return false;
   }
   function offerEvent(value:TranscriptEvent,current:()=>boolean){
-    const r=run;if(!value||!Array.isArray(value.evidence)||!value.evidence.length||value.evidence.length>12||!Number.isSafeInteger(value.startMs)||!Number.isSafeInteger(value.endMs)||!Number.isSafeInteger(value.uncertaintyMs)||value.uncertaintyMs<0||value.uncertaintyMs>10000||!retainsEvent(value.recordingId,value.startMs-value.uncertaintyMs,value.endMs+value.uncertaintyMs)||!r||!valid(r)||!r.clock||r.fallback||r.transitioning||r.recordingRetired||r.recording?.recordingId!==value.recordingId||r.pendingEvent)return false;
+    const r=run;if(!value||!Array.isArray(value.evidence)||!value.evidence.length||value.evidence.length>12||!Number.isSafeInteger(value.startMs)||!Number.isSafeInteger(value.endMs)||!Number.isSafeInteger(value.uncertaintyMs)||value.uncertaintyMs<0||value.uncertaintyMs>10000||!retainsEvent(value.recordingId,value.startMs-value.uncertaintyMs,value.endMs+value.uncertaintyMs)||!r||!valid(r)||!r.clock||r.fallback||r.transitioning||r.recordingRetired||r.recording?.recordingId!==value.recordingId||r.pendingEvent||adBreak())return false;
     try{if(!current())return false}catch{return false}
     const key=value.evidence.map(e=>e.transcriptSignature).join(':');if(r.ids.has(key)||alreadyShared(r,eventCue(value))||r.queue.some(j=>j.event&&overlap(jobCue(j)!,eventCue(value))))return false;
     const result=planContextWindow(r.ring,{startMs:value.transcriptStartMs,endMs:value.transcriptEndMs},r.clock,false);
@@ -332,7 +334,7 @@ export function createClipContextMoments(deps:Dependencies) {
   }
   function pump(r:Session){
     if(!valid(r)||r.transitioning||r.fallback||exporting||publishing||!r.queue.length||!deps.ready()||deps.capacity().busy)return;
-    pruneAttempts();if(attempts.length>=MOMENT_PUBLICATION_LIMIT){schedule(r,1000);return}
+    pruneAttempts();if(attempts.length>=pacing.limit){schedule(r,1000);return}
     const job=r.queue.shift()!;if(!eventCurrent(r,job)){say('The audio suggestion is no longer available in the retained recording.');schedule(r,1);return}r.pinned=job;exporting=true;
     const operation=(async()=>{
       try{
@@ -355,7 +357,7 @@ export function createClipContextMoments(deps:Dependencies) {
         if(!evict(r)) {say('A moment was skipped because local memory is full.');return}
         if(!reserve())return;
         const coverage = job.coverage === 'partial' || !sourceWindowContains(actual,job.requested) || (!job.cue && result.durationMs < MOMENT_DRAFT_MS - 100) ? 'partial' : 'complete';
-        const suffix=`${job.event?' · Audio suggests a possible moment':''}${job.cue?` · audio hint: ${job.cue.hint}`:''}${coverage==='partial'?' · partial context':''}`;
+        const suffix=`${job.event?' · Audio suggests a possible moment':''}${job.cue?(job.cue.hint==='excitement'?' · Audio suggests a possible moment':` · audio hint: ${job.cue.hint}`):''}${coverage==='partial'?' · partial context':''}`;
         // Capture media zero is only known within the measured interval. Use
         // its midpoint and label the wall-clock time as an approximation.
         if(!r.source||!r.clock||!Number.isFinite(result.sourceStartMs))throw Error('Capture clock unavailable.');
@@ -529,13 +531,22 @@ export function createClipContextMoments(deps:Dependencies) {
     r.ids.set(entry.id,offset);while(r.ids.size>256)r.ids.delete(r.ids.keys().next().value!);
     const individual=hintFor(entry.text),suppressed=r.adjacentScore.suppressIndividual(entry,offset),combined=r.adjacentScore.observe(entry,offset,!!individual);
     if(suppressed&&(!individual||individual==='score'||individual==='goal'))return;
-    const hint=individual||(combined?'score':undefined);if(!hint)return;if(combined)entry=combined;
+    const hint=individual||(combined?'score':undefined);if(!hint||adBreak())return;if(combined)entry=combined;
     const interval={startMs:entry.startMs,endMs:entry.endMs};
     const existing=[...r.cues.map(c=>({startMs:c.entry.startMs,endMs:c.entry.endMs})),...r.queue.map(jobCue).filter((c):c is SourceInterval=>!!c),...(r.pendingEvent?[eventCue(r.pendingEvent.value)]:[])];
     if(alreadyShared(r,interval)||existing.some(c=>overlap(interval,c))||r.cues.length>=MAX_CUES)return;
     r.cues.push({entry,hint,received:now()});wake();
   }
-  return {start,stop,wake,restartRecording,suspendRecording,resumeRecording,canRetainCapture:()=>!!run?.master&&!picker&&!run.fallback&&(!run.transitioning||!!run.suspended)&&run.master.getVideoTracks().some(t=>t.readyState==='live')&&run.master.getTracks().every(t=>t.readyState==='live'),observeTranscript,offerEvent,retainsEvent,inspect(){const last=run?.ring.at(-1);return {active:!!run,picker,publishing,publisherPending:!!closing,pending:run?.queue.length??0,latestMs:last&&last.kind==='media'?last.mediaStartMs+last.durationMs:null}},resetTranscriptContext(){run?.adjacentScore.reset();run?.fallback?.resetTranscriptContext()},stats(){
+  /** A rise in the crowd or the commentator's voice, heard locally (ADR-072), asks for a clip of that stretch the way a spoken cue does. */
+  function observeExcitement(startMs:number,endMs:number){
+    const r=run;if(!r||!valid(r)||r.fallback||!r.source||adBreak()||!Number.isFinite(startMs)||!Number.isFinite(endMs)||startMs<0||endMs<=startMs||endMs-startMs>30000)return false;
+    const offset=Math.max(0,now().mono-r.source.mono);if(endMs>offset+1000||offset-endMs>30000)return false;
+    const interval={startMs,endMs};
+    const existing=[...r.cues.map(c=>({startMs:c.entry.startMs,endMs:c.entry.endMs})),...r.queue.map(jobCue).filter((c):c is SourceInterval=>!!c),...(r.pendingEvent?[eventCue(r.pendingEvent.value)]:[])];
+    if(alreadyShared(r,interval)||existing.some(c=>overlap(interval,c))||r.cues.length>=MAX_CUES)return false;
+    r.cues.push({entry:{id:`excitement:${Math.round(startMs)}`,startMs,endMs,text:''},hint:'excitement',received:now()});wake();return true;
+  }
+  return {start,stop,wake,observeExcitement,restartRecording,suspendRecording,resumeRecording,canRetainCapture:()=>!!run?.master&&!picker&&!run.fallback&&(!run.transitioning||!!run.suspended)&&run.master.getVideoTracks().some(t=>t.readyState==='live')&&run.master.getTracks().every(t=>t.readyState==='live'),observeTranscript,offerEvent,retainsEvent,inspect(){const last=run?.ring.at(-1);return {active:!!run,picker,publishing,publisherPending:!!closing,pending:run?.queue.length??0,latestMs:last&&last.kind==='media'?last.mediaStartMs+last.durationMs:null}},resetTranscriptContext(){run?.adjacentScore.reset();run?.fallback?.resetTranscriptContext()},stats(){
     pruneAttempts();
     const legacy=run?.fallback?.stats();
     const retiredBytes=retiredFallbacks.reduce((sum,old)=>sum+old.stats().retainedBytes,0);

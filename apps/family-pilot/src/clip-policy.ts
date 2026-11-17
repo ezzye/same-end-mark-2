@@ -9,3 +9,14 @@ export const MOMENT_DRAFT_MS = 30_000;
 export const MOMENT_BASELINE_MS = 60_000;
 export const MOMENT_PUBLICATION_LIMIT = 6;
 export const MOMENT_PUBLICATION_WINDOW_MS = 300_000;
+
+/** How often the sharer's laptop offers clips to the room.
+ * baselineMs: a routine clip only after this long with no clip at all. openingHoldMs: no routine clip this soon after
+ * capture starts, so the words lead. limit per windowMs bounds every kind of clip. suppressed(): true during an
+ * advertising break, when nothing is cut. */
+export type ClipPacing = {baselineMs:number; openingHoldMs:number; limit:number; windowMs:number; suppressed?:()=>boolean};
+/** The original cadence: a clip at once, then one a minute. Kept as the default for callers that pass no pacing. */
+export const ROUTINE_PACING:ClipPacing = {baselineMs:MOMENT_BASELINE_MS, openingHoldMs:0, limit:MOMENT_PUBLICATION_LIMIT, windowMs:MOMENT_PUBLICATION_WINDOW_MS};
+/** Highlights (ADR-072): clips are the best bits and follow the words. Events cut a clip; a quiet spell gets one
+ * routine clip every ten minutes; nothing routine in the first two minutes; at most four clips in ten minutes. */
+export const HIGHLIGHT_PACING:ClipPacing = {baselineMs:600_000, openingHoldMs:120_000, limit:4, windowMs:600_000};

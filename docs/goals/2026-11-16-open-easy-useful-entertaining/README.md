@@ -41,6 +41,10 @@ The [17 November cellular trial](../../verification/editor-key-moment-capture-20
 
 A [three-member connection trial](../../verification/three-member-connection-updates-20261117.md) covers signalled join bursts, current playback and two-way conversation during a newcomer’s arrival. Mobile-network and real-event qualification remain separate.
 
+## First impressions: highlights follow the words (ADR-072, 17 November)
+
+The owner's reading of the released room: too much shared too early, text posts too short, clips routine rather than eventful, advertising clipped, and Get video sometimes ending in nothing. [ADR-072](../../decisions/072-highlights-follow-the-words.md) changes the sharer's pacing: clips are cut on events (a spoken cue, the Editor's key moment, or a rise in the crowd or the commentator's voice, closed by the whistle), a routine clip only after ten quiet minutes and never in the first two, at most four in ten minutes, none from an advertising break; the Editor gathers about 110 words or 75 seconds before writing unless something decisive is said; a chosen video shows its progress and says when it has not arrived. Checked with generated sound, scripted transcripts and unit tests only. Open: a real match and advert break; the cause of transfers that stop; the owner's picture cues (the goal in shot, players celebrating), which need a local vision model and a longer rolling recording.
+
 ## How we will know
 
 Judged by evenings, not component checks: three real events in a row, one of them boxing, where a friend arrives from

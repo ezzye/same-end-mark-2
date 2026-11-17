@@ -382,3 +382,19 @@ test('a two-source extractive update stays an update in the signed peer frame',a
  await f.host.publish(result,sources,()=>true);const frame=commentaryFrames(f.sent).at(-1);assert.ok(frame);f.viewer.receive('p',frame);
  assert.equal(f.viewer.list()[0].kind,'update');assert.equal(f.viewer.list()[0].text,sources.map(t=>t.text).join(' '));assert.equal(f.viewer.list()[0].evidence.length,2);
 });
+
+// ADR-072: the desk gathers before it writes.
+test('the desk gathers material before writing, and writes at once on a decisive cue, a full passage of words, a hurry or the time limit',async()=>{
+ const wait=ms=>new Promise(r=>setTimeout(r,ms));
+ const d=await desk(body=>result(body),'football',{gather:{words:40,maxMs:400}});
+ try{
+  await d.say(['The home side keep the ball in midfield.',1000,5000]);await wait(120);assert.equal(d.bodies.length,0,'eight words are not yet a passage');
+  await d.say(['They work it out to the left and back again.',6000,10000]);await wait(120);assert.equal(d.bodies.length,0,'still gathering');
+  await d.until(()=>d.bodies.length===1);assert.equal(d.bodies[0].freshRefs.length,2,'after the wait the two excerpts go together');await d.until(()=>d.f.host.list().length===1);
+  await d.say(['A long ball forward is headed clear by the centre half and the visitors build again from the back with patience.',11000,17000],['The crowd are quiet for now while both sides feel their way into this second half of the match tonight.',18000,24000]);
+  await d.until(()=>d.bodies.length===2);assert.equal(d.bodies[1].freshRefs.length,2,'enough words: written without waiting for the limit');await d.until(()=>d.f.host.list().length===2);
+  const before=Date.now();await d.say(['It is a goal for the home side.',25000,28000]);await d.until(()=>d.bodies.length===3);assert(Date.now()-before<300,'a decisive cue is written at once');await d.until(()=>d.f.host.list().length===3);
+  await d.say(['The restart is taken short.',29000,31000]);await wait(60);assert.equal(d.bodies.length,3);d.c.hurry();await d.until(()=>d.bodies.length===4);
+ }finally{d.close()}
+ const plain=await desk(body=>result(body));try{await plain.say(['The home side keep the ball.',1000,5000]);await plain.until(()=>plain.bodies.length===1);plain.c.hurry()}finally{plain.close()}
+});

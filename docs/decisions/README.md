@@ -93,6 +93,7 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [063 — Listed rooms can be joined from the homepage](063-listed-rooms-open-directly.md): proposed; explicit listing consent, separate revocable listing admission, and an approval path when shared links are off.
 - [067 — Not all bytes are the same](067-what-matters-decides.md): patch, not released. Valuable moments per programme, a boxing profile, and key-moment clips prepared first.
 - [066 — Full passages, held to the standard of subtitles](066-passages-and-the-gist-standard.md): patch, not released. A longer signed post format, a prompt for two or three paragraphs, and a gateway standard that refuses only invented decisive events.
+- [072 — Highlights follow the words](072-highlights-follow-the-words.md): patch, not released. Clips cut on events, not every minute; the sound of the programme as a cue; the desk gathers before writing; no clips from advertising; a chosen video arrives or says it has not.
 - [071 — The message box stays in reach on a phone](071-message-box-in-reach-on-a-phone.md): patch, not released. Sticky compact composer below 920 px.
 - [070 — One choice to post](070-one-choice-to-post.md): patch, not released. Share text and sites are ready on opening; a passage is offered as its opening; card tags for pasted links.
 - [069 — The room's writing, without labels](069-the-rooms-writing-without-labels.md): patch, not released. No AI badges, caveats or provider lines on posts, captions, transcripts or shared text.
