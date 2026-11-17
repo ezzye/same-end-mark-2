@@ -35,3 +35,12 @@ The frontend publication is `3308dbfb2368c363f61461ad992e74de42cc32d8` on `ezzye
 ## Pending Latest during persistent typing
 
 The current candidate permits the pending Latest control to use its existing obstacle-checked full or compact placement while a persistent composer is being edited. Ordinary inline editing remains protected, and an unplaceable or unmeasurable control retains its in-flow fallback. This change follows a local failed trial in which the pending control was offscreen during persistent typing; fresh source and native qualification are required.
+
+
+## Room settings remain beside the conversation (17 November 2026)
+
+The current desktop design places conversation to the right of the stream. Room settings had become a following sibling of the entire feed, so scrolling through a long settings panel moved the sticky composer out of its containing block. This was reproduced on current main in Chrome 157, including an empty room.
+
+Keep the settings disclosure inside the stream column, after the timeline. The existing feed grid therefore contains both the posts and settings, while the original composer remains mounted in its own sticky column. There is no fixed overlay, duplicate input, runtime reparenting, permanent spacer or nested scroller. On narrow screens, the same composer remains above the settings. Room controls have a small native focus-scroll margin so keyboard navigation can reveal the full field at a short viewport edge.
+
+The [layout and peer-room verification](../verification/composer-room-settings-20261117.md) records the original failure, ordinary keyboard navigation, incoming-post preservation and the independent usability review. Physical keyboard/device and screen capture qualification remain separate.
