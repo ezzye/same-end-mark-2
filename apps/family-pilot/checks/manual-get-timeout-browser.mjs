@@ -79,7 +79,7 @@ try {
         const shape = fixture.createSharedFifoShaper({ rate: 21000, burst: 32768, queueLimit: 524288, nativeLimit: 65536, maxFrame: 32768 }), realPC = window.RTCPeerConnection;
         let sourcePc, pcCount = 0;
         
-        window.RTCPeerConnection = new Proxy(realPC, { construct(target, args, newTarget) { const pc = Reflect.construct(target, args, newTarget); if (++pcCount === 2) {
+        window.RTCPeerConnection = new Proxy(realPC, { construct(target, args, newTarget) { const pc = Reflect.construct(target, args, newTarget); if (++pcCount % 2 === 0) {
                 sourcePc = pc;
                 const create = pc.createDataChannel.bind(pc);
                 pc.createDataChannel = (...xs) => { const ch = create(...xs); let p = ch, desc; while (p && !desc) {
@@ -96,25 +96,25 @@ try {
             } return pc; } });
         const pump = setInterval(() => shape.pump(), 10), health = setInterval(() => policy.setLiveAudio({ required: true, atMs: performance.now(), bufferSeconds: 2, stalled: false }), 500);
         let host, reader, hostReady = false, readerReady = false, hostChat = false, readerChat = false, enabled = true;
-        const retained = [], attempts = [], signals = [], statuses = [], abortObservations = []; let mediaHash, stallAt, rendered, view;
+        const retained = [], attempts = [], signals = [], statuses = [], abortObservations = [], peerStates = [], announcements = []; let mediaHash, stallAt, rendered, view;
         let ticks;
         let viewer, diagnostic = { stage: "setup" }, output = {};
         try {
             const opts = id => ({ selfId: id, roomId: 'room', iceServers: [], chatAllowed: () => true, onChatState: (_peer, ready) => { if (id === 'a')
                     hostChat = ready;
                 else
-                    readerChat = ready; }, onChatMessage: (peer, raw) => { (id === 'a' ? hostRoom : readerRoom).receive(peer, raw); }, onDelivery: id === 'b' ? e => sink.consume(e) : undefined, sendSignal: (_peer, data, current) => queueMicrotask(() => { if (current())
+                    readerChat = ready; peerStates.push({at:performance.now(),side:id,chat:ready}); if(rendered)queueMicrotask(rendered); }, onChatMessage: (peer, raw) => { if(id==='b' && raw.includes('clip-have'))announcements.push({at:performance.now(),raw}); (id === 'a' ? hostRoom : readerRoom).receive(peer, raw); }, onDelivery: id === 'b' ? e => sink.consume(e) : undefined, sendSignal: (_peer, data, current) => queueMicrotask(() => { if (current())
                     void (id === 'a' ? reader : host).handleSignal(id, data).catch(e => signals.push(e.name)); }), onState: (_id, state) => { if (id === 'a')
                     hostReady = state === 'connected';
                 else
-                    readerReady = state === 'connected'; } });
+                    readerReady = state === 'connected'; peerStates.push({at:performance.now(),side:id,state}); } });
             // The receiving PC is constructed first; the initiating source is second.
             host = fixture.createPeerEngine(opts('a'));
             reader = fixture.createPeerEngine(opts('b'));
             const wrapped = new Proxy(reader, { get(t, k) { if (k !== 'fetch')
                     return t[k]; return (d, peers, signal, progress, lease) => t.fetch(d, peers, signal, progress, lease && { ...lease, put(index, data) { const ok = lease.put(index, data); if (ok)
                         { retained.push({ at: performance.now(), hash: d.infoHash, index, bytes: data.slice() }); if (d.infoHash === mediaHash && !stallAt) { stallAt = performance.now(); shape.setRate(1); } } return ok; } }); } });
-            const context = (engine, hostSide) => ({ roomId: 'room', sourceKey: identity.publicKey, ...(hostSide ? { privateKey: identity.privateKey } : {}), engine, current: () => enabled, peers: () => [hostSide ? 'b' : 'a'], send: (peer, raw) => engine.sendChat(peer, raw), canForward: () => hostSide, changed() { } });
+            const context = (engine, hostSide) => ({ roomId: 'room', sourceKey: identity.publicKey, ...(hostSide ? { privateKey: identity.privateKey } : {}), engine, current: () => enabled, peers: () => hostSide ? (hostChat ? ['b'] : []) : (readerChat ? ['a'] : []), send: (peer, raw) => engine.sendChat(peer, raw), canForward: () => hostSide, changed() { } });
             hostRoom.attach(context(host, true));
             readerRoom.attach(context(wrapped, false));
             const mime = 'video/mp4; codecs="avc1.42E01E"', objects = source.map((bytes, i) => ({ kind: i ? 'media' : 'init', track: 'muxed', sequence: i, mediaStartMs: 0, durationMs: i ? 4000 : 0, mime, codecConfigId: 'generated', bytes }));
@@ -143,24 +143,39 @@ try {
             const progressText=button().textContent, progressAt=performance.now();assert(video.paused&&!video.currentSrc,'Get unexpectedly started a player');
             await wait(()=>viewer.manualGetFailed(card.clipId),55000);const failedAt=performance.now();await wait(()=>attempts[0].result!==null,18000);await wait(()=>/Try again/.test(button()?.textContent||''),5000);
             const firstDurationMs=failedAt-stallAt, failedText=button().textContent, retainedAtEnd=retained.filter(x=>x.hash===media.infoHash&&x.at<failedAt), resumable=readerRoom.canResume(card.clipId);
-            diagnostic={stage:'failed',progressText,failedText,firstDurationMs,attempts,statuses,abortObservations,retainedIndexes:retainedAtEnd.map(x=>x.index),resumable,shape:shape.stats(),wire:wire.snapshot()};
+            diagnostic={stage:'failed',progressText,failedText,firstDurationMs,attempts,statuses,abortObservations,retainedIndexes:retainedAtEnd.map(x=>x.index),resumable,peerStates,announcements,shape:shape.stats(),wire:wire.snapshot()};
             const lastProgressAt=attempts[0].progress.filter(p=>p.verified>0).at(-1)?.at;
             const timeoutPath=attempts[0].result==='PeerFetchTimeout'?'peer-timeout':attempts[0].result==='AbortError'&&abortObservations.length&&failedAt-lastProgressAt>=39000?'manual-no-progress':undefined;
             diagnostic.timeoutPath=timeoutPath;
             assert(timeoutPath&&firstDurationMs<53000,'neither peer timeout nor manual no-progress timeout observed');assert(resumable&&retainedAtEnd.length>0,'no verified pieces retained');
             assert(video.paused&&!video.currentSrc,'stall started playback');
-            // A lower-level timeout does not abort the outer signal. Restore the link in both paths.
+            // The production room only offers connected chat peers. Restoring
+            // bandwidth cannot revive a closed RTC link: re-establish it and
+            // observe a fresh holder announcement before allowing Retry.
             shape.setRate(10000000);await wait(()=>shape.stats().queuedBytes===0&&shape.stats().nativeBufferedBytes===0,15000);
-            const lossBeforeRetry=shape.stats();
+            const disconnected=!(hostReady&&readerReady&&hostChat&&readerChat);let reconnected=false;
+            if(disconnected){
+              await wait(()=>!hostChat&&!readerChat,10000);rendered();
+              diagnostic={...diagnostic,stage:'disconnected',peerStates,available:readerRoom.available(card.clipId),retryDisabled:button()?.getAttribute('aria-disabled')};
+              assert(readerRoom.available(card.clipId)===0&&visible(button())&&button().getAttribute('aria-disabled')==='true','disconnected peer was offered as retryable');
+              const announcementCount=announcements.length;host.closePeer('b');reader.closePeer('a');
+              await reader.connect('a',false);await host.connect('b',true);
+              await wait(()=>hostReady&&readerReady&&hostChat&&readerChat,20000);
+              hostRoom.ready('b');readerRoom.ready('a');hostRoom.tick();readerRoom.tick();
+              await wait(()=>announcements.length>announcementCount&&readerRoom.available(card.clipId)===1,15000);reconnected=true;
+            }
+            rendered();const lossBeforeRetry=shape.stats(),beforeRetry={at:performance.now(),hostReady,readerReady,hostChat,readerChat,available:readerRoom.available(card.clipId),reconnected,pcCount,announcements:announcements.length,retryDisabled:button()?.getAttribute('aria-disabled')};
+            diagnostic={...diagnostic,stage:'retry-ready',beforeRetry,peerStates,announcements,shape:lossBeforeRetry};
             assert(visible(button())&&button().getAttribute('aria-disabled')==='false','retry unavailable');button().click();
-            await wait(()=>attempts.length===2,10000);await wait(()=>attempts[1].result!==null,90000);await wait(()=>readerRoom.has(card.clipId),5000);rendered();
-            assert(attempts[1].result==='complete','retry failed');assert(video.paused&&!video.currentSrc,'Get retry autoplayed');
+            await wait(()=>attempts.length===2,10000);await wait(()=>attempts[1].result!==null,90000);
+            diagnostic={...diagnostic,stage:'retry-settled',attempts,peerStates,announcements,available:readerRoom.available(card.clipId),resumable:readerRoom.canResume(card.clipId),wire:wire.snapshot()};
+            assert(attempts[1].result==='complete','retry failed: '+attempts[1].result);await wait(()=>readerRoom.has(card.clipId),5000);rendered();assert(video.paused&&!video.currentSrc,'Get retry autoplayed');
             assert(document.querySelector('[data-action="play"]')&&!document.querySelector('[data-action="play"]').hidden,'ready Play control missing');
             const snap=wire.snapshot(), prior=new Set(retainedAtEnd.map(p=>p.index)), opens=snap.events.filter(x=>x.type==='open'&&x.direction==='outgoing'&&x.openPhase==='attempt-2'&&x.hash===media.infoHash), requests=opens.flatMap(o=>snap.events.filter(x=>x.type==='request'&&x.openId===o.openId));
             assert(opens.length===1&&requests.length>0&&requests.every(x=>!prior.has(x.index)),'retry requested retained pieces');
             const verified=retainedAtEnd.every(p=>{const expected=source[1].subarray(p.index*16384,(p.index+1)*16384);return expected.length===p.bytes.length&&expected.every((v,i)=>v===p.bytes[i])});
             assert(verified&&!snap.errors.length&&!signals.length,'integrity, wire observer or signalling failure');
-            const report={progressText,progressAt,failedText,firstDurationMs,timeoutPath,lastProgressAt,lossBeforeRetry,resumableAfterTimeout:resumable,retainedIndexes:[...prior],secondRequests:requests.map(x=>x.index),outputHashes:attempts[1].outputHashes,sourceHashes:attempts[1].sourceHashes,attemptCount:attempts.length,noAutoplay:video.paused&&!video.currentSrc,sourceSha256,card,manifest,attempts,statuses,abortObservations,wireErrors:snap.errors,signals,shape:shape.stats()};
+            const report={progressText,progressAt,failedText,firstDurationMs,timeoutPath,lastProgressAt,lossBeforeRetry,beforeRetry,peerStates,announcements,resumableAfterTimeout:resumable,retainedIndexes:[...prior],secondRequests:requests.map(x=>x.index),outputHashes:attempts[1].outputHashes,sourceHashes:attempts[1].sourceHashes,attemptCount:attempts.length,noAutoplay:video.paused&&!video.currentSrc,sourceSha256,card,manifest,attempts,statuses,abortObservations,wireErrors:snap.errors,signals,shape:shape.stats()};
             diagnostic={stage:'complete',...report};output=report;return output;
         }
         catch (error) {
