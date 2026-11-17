@@ -22,3 +22,7 @@ This explains a plausible selection failure before publication. It does **not** 
 Resource checks passed with 391 paired observations, a 2,738,090,424-byte peak (2.550 GiB), zero swap growth and normal pressure. Sampling, browser, sampler and owned temporary-directory cleanup passed. The independent critic reviewed the failed gate and its diagnosis. Listening and a physical-device survival test were not performed.
 
 Private raw reports, scripts, native-frame probes and the selector replay remain under the operator workspace `work/surviving-publisher-n17`; they are not public media or committed room invitations. The separately released [Editor increment](editor-cited-detail-20261117.md) does not resolve this gate.
+
+## Natural announcement follow-up
+
+A local follow-up recognizes a standalone punctuated “Goal” followed by an affirmative scoring clause, including the unchanged Room 11 recognition text. Focused tests exercise its selection from the same recording with bounded clip context, misleading near misses, explicit replay and the advertising-break gate. This is a speech hint, not proof of a goal. The matcher remains deliberately conservative and other natural phrasings may be missed. The older “goal for” pattern can also match non-sporting language; the separate advertising-break gate still applies. No change has been made to pacing, resource limits or playback intent. Local tests do not close the survival gate; fresh native capture, peer delivery, playback and resource evidence remain necessary.
