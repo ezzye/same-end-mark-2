@@ -971,3 +971,16 @@ test('late decoded poster leaves existing same-card actions before the image and
   audio.click();
   assert.deepEqual(calls, [[card.clipId, 'audio']]);
 });
+
+test('source words for a verbatim Editor correction include the full signed ruling and restart',()=>{
+ const f=viewFixture(),m=createRoomTimeline();
+ const copy='Correction. The penalty has been cancelled. The forward was offside before the foul. Play restarts with a free kick for the defending side.';
+ const evidence=[{transcript:{startMs:1000,endMs:9000,text:copy},quote:'The penalty has been cancelled.'}];
+ const entry={version:'semk2-commentary/2',id:'full-ruling',text:copy,kind:'correction',headline:'Correction',significance:2,model:'deepseek-flash',revision:0,edited:false,withdrawn:false,evidence};
+ m.addCommentary(entry);f.view.render(m.reconcile([],[],[],[entry]));
+ const row=rowOf(f.container,'commentary');
+ assert(find(row,n=>n.textContent===`“${copy}” — signed transcript`));
+ const edited={...entry,edited:true,text:'Revised by the sharer.',revision:1};
+ m.addCommentary(edited);f.view.render(m.reconcile([],[],[],[edited]));
+ assert(!find(row,n=>n.textContent===`“${copy}” — signed transcript`));
+});

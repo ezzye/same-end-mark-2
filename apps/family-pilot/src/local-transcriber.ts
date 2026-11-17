@@ -2,6 +2,7 @@ import {repetitiveSpeech} from '../speech-concern.mjs';
 import {ASR_MODEL, ASR_RUNTIME} from '../asr-assets.mjs';
 import {createSharedSpeechWorker, type SpeechLease} from './shared-speech-worker';
 import {createSpeechBoundaries} from './speech-boundaries';
+import {speechWindowSilent} from './speech-silence';
 
 type Segment = {text: string; startMs: number; endMs: number};
 /** Local evidence only; never added to the published transcript wire format. */
@@ -199,8 +200,7 @@ export async function createLocalTranscriber(options: Options): Promise<{stop():
   };
   const boundaries = createSpeechBoundaries(({pcm, startSample}) => {
     // Preserve the fixed-window silence policy; R92 did not gate candidate windows.
-    let energy=0; for(const value of pcm) energy+=value*value;
-    if(Math.sqrt(energy/pcm.length)>=0.002) enqueue(pcm,Math.max(0,anchor!+startSample/16));
+    if(!speechWindowSilent(pcm)) enqueue(pcm,Math.max(0,anchor!+startSample/16));
   });
   try {
     state('preparing');

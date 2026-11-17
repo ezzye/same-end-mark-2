@@ -87,11 +87,13 @@ function sampledSpeech(description:ClipDescription|undefined,card:ClipCard){
  }
  return [...samples].map(([text,ranges])=>`Transcript · ${ranges.join(', ')}: ${text}`).join('\n');
 }
-function updateSourceQuotes(container:HTMLElement, evidence:CommentaryEntry['evidence']){
+function updateSourceQuotes(container:HTMLElement, evidence:CommentaryEntry['evidence'], correctionBody?:string){
   for(const [index,proof] of evidence.entries()){
     const existing=container.children[index] as HTMLElement|undefined;
     const paragraph=existing ?? document.createElement('p');
-    setText(paragraph,`“${proof.quote}” — signed transcript excerpt; this quote does not verify the claim`);
+    const whole=correctionBody!==undefined && correctionBody===proof.transcript.text?.trim();
+    const label=whole?`“${correctionBody}” — signed transcript`:`“${proof.quote}” — signed transcript excerpt; this quote does not verify the claim`;
+    setText(paragraph,label);
     if(!existing)container.append(paragraph);
   }
   while(container.children.length>evidence.length)container.children[container.children.length-1].remove();
@@ -717,7 +719,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
         const desk=editor&&!e.edited&&!e.withdrawn&&!!e.kind,kind=desk?e.kind!:undefined;setText(row.badge,kind?EDITOR_KIND_LABEL[kind]:'Live text');setText(row.headline,desk?e.headline||'':'');row.headline.hidden=!desk||!e.headline;if(kind){row.element.dataset.editorKind=kind;row.element.dataset.significance=String(e.significance)}else{delete row.element.dataset.editorKind;delete row.element.dataset.significance}
         setText(row.caveat,kind==='explainer'?'General background, not taken from the broadcast.':'');row.caveat.hidden=kind!=='explainer';
         const momentClip=socialFeed&&!e.withdrawn&&!stale?clipForPost(e):undefined,momentRow=momentClip?rows.get(`clip:${momentClip}`):undefined;if(momentClip&&momentRow?.type==='clip'&&!momentRow.element.hidden){row.clip.dataset.clipId=momentClip;row.clip.hidden=false}else{delete row.clip.dataset.clipId;row.clip.hidden=true}
-        updateSourceQuotes(row.quotes,displayedEvidence);row.edit.hidden=!canCorrect()||e.withdrawn||stale;row.remove.hidden=!canCorrect()||e.withdrawn;}
+        updateSourceQuotes(row.quotes,displayedEvidence,kind==='correction'&&!stale&&displayedEvidence.length===1?splitScoreLine(e.text).body:undefined);row.edit.hidden=!canCorrect()||e.withdrawn||stale;row.remove.hidden=!canCorrect()||e.withdrawn;}
       else if(item.type==='transcript'&&row.type==='transcript'){const result=updateTranscript(row,item.value,active);removedFocus=result.removedFocus||removedFocus;if(result.added&&items.at(-1)?.key===item.key)added=true;
         let hasCitation = false;
         for (const entry of item.value.members) {

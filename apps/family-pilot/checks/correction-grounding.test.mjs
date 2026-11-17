@@ -61,3 +61,54 @@ test('formatting replay of earlier actual provider result with synthetic source 
   [{...input[0],text:'An unrelated heading.'},input[1]],
  ]) assert.equal((await run(candidate,changed,'commentary',[2])).text,candidate.text);
 });
+
+const decision='Correction. The penalty has been cancelled. The forward was offside before the foul. Play restarts with a free kick for the defending side.';
+function editor(text, quote, refs=[1], transcripts=[s('ruling',decision)], check=async()=>({supported:true})){
+ const generate=createDeepseekCommentary({
+  apiKey:'test',standard:'gist',entailmentCheck:check,
+  fetchImpl:async()=>response({kind:'correction',headline:'Referee decision',significance:2,text,evidence:[{ref:'1',quote}]}),
+ });
+ return generate({transcripts,purpose:'editor',freshRefs:refs,context:{brief:'',story:[],profile:'football'}});
+}
+
+test('a full Editor correction can cite a shorter quote from its one signed source',async()=>{
+ for(const quote of [decision,'The penalty has been cancelled.','Correction.']){
+  const result=await editor(decision,quote);
+  assert.equal(result.kind,'correction');
+  assert.equal(result.headline,'Correction');
+  assert.equal(result.text,decision);
+  assert.equal(result.evidence.length,1);
+  const ref=result.evidence[0];
+  assert.equal(ref.id,'ruling');assert.equal(ref.revision,0);
+  assert.ok(decision.includes(ref.quote)&&ref.quote.includes('penalty'));
+  assert.ok(ref.quote.length<=120&&new TextEncoder().encode(ref.quote).length<=160);
+  validateCommentaryResult({text:result.text,evidence:result.evidence,model:result.model},[s('ruling',decision)]);
+ }
+});
+
+test('a long correction cannot borrow different words, a different decision or stale evidence',async()=>{
+ const separate=[s('ruling','Correction. The penalty has been cancelled.'),s('elsewhere','At another ground the forward was offside. Play restarts with a free kick for the defending side.')];
+ for(const check of [
+  ()=>editor(decision.replace('was offside','was not offside'),decision),
+  ()=>editor(decision,decision,[2],[s('ruling',decision),s('later','Another decision has just been reported.')]),
+  ()=>editor(decision,decision,[1,2],[s('ruling',decision),s('later','But the referee is now overturning that decision.')]),
+ ]){
+  await assert.rejects(check);
+ }
+ // Gist recovery may still quote the separately identified incident, with its own source.
+ const fallback=await editor(decision,decision,[1,2],separate);
+ assert.equal(fallback.kind,'quote');
+ assert.equal(fallback.text,separate[1].text);
+ assert.deepEqual(fallback.evidence.map(e=>e.id),[separate[1].id]);
+});
+
+test('a passage from two matches in one signed excerpt must pass the same-incident check',async()=>{
+ const mixed='Correction. The penalty has been cancelled. In the other match the forward was offside before the foul. That game restarts with a free kick.';
+ const check=async input=>{
+  assert.equal(input.text,mixed);
+  assert.equal(input.sources.length,1);
+  assert.equal(input.sources[0].passage,mixed);
+  return {supported:false};
+ };
+ await assert.rejects(editor(mixed,mixed,[1],[s('two-matches',mixed)],check),{code:'COMMENTARY_POLICY',safeDetail:'UNRELATED_CORRECTION'});
+});
