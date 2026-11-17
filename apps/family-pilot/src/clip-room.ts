@@ -401,7 +401,7 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
    purge();let claims=fragmentClaims.get(peer);if(!claims){claims=new Map();fragmentClaims.set(peer,claims)}claims.set(card.clipId,{indices:new Set<number>(m.indices),at:stamp()});notify();return true;
   }
   if(m.type==='clip-hello'&&Object.keys(m).length===1){void announce(peer);return true}
-  if(m.type==='clip-rendition-hello'&&Object.keys(m).length===1){if(!helloAnswered.has(peer)){helloAnswered.add(peer);sendNegotiation(peer,'clip-rendition-ack')}else repeatNegotiation(peer,'clip-rendition-ack');return true}
+  if(m.type==='clip-rendition-hello'&&Object.keys(m).length===1){if(!helloAnswered.has(peer)){helloAnswered.add(peer);sendNegotiation(peer,'clip-rendition-ack')}else repeatNegotiation(peer,'clip-rendition-ack');if(helloSent.has(peer)&&!renditionPeers.has(peer)){renditionPeers.add(peer);syncing.delete(peer);void announce(peer).catch(()=>{})}return true}
   if(m.type==='clip-rendition-ack'&&Object.keys(m).length===1){if(helloSent.has(peer)&&awaitingAck.delete(peer)){renditionPeers.add(peer);syncing.delete(peer);void announce(peer).catch(()=>{})}return true}
   if(m.type==='clip-rendition-card'){
    if(!renditionPeers.has(peer)&&!(helloSent.has(peer)&&helloAnswered.has(peer)))return true;
@@ -804,5 +804,11 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
   for(const [id,item] of stored)if(item.items.some(part=>part.descriptor.infoHash===hash))add(id);
   for(const [id,f] of fragments)if(partialAllowed(id,hash)&&[...f.indices.values()].some(d=>d.infoHash===hash))add(id);
   result.push(...disk.clipAssociations(hash));return result;
+ },representationAssociations(hash:string):Array<{parent:ClipCard;representation:ClipCard}>{
+  purge();const result:Array<{parent:ClipCard;representation:ClipCard}>=[];
+  const add=(id:string)=>{const parent=cards.get(childParents.get(id)??id),representation=asset(id);if(parent&&representation&&parent.expiresAtMs>Date.now())result.push({parent,representation})};
+  for(const [id,item] of stored)if(item.items.some(part=>part.descriptor.infoHash===hash))add(id);
+  for(const [id,f] of fragments)if(partialAllowed(id,hash)&&[...f.indices.values()].some(d=>d.infoHash===hash))add(id);
+  result.push(...disk.representationAssociations(hash));return result;
  },ownsObject(hash:string){return [...fragments.keys()].some(id=>partialAllowed(id,hash))||[...stored.values()].some(item=>item.items.some(part=>part.descriptor.infoHash===hash))||disk.hasHash(hash)},canServeHash(hash:string){purge();return [...fragments.keys()].some(id=>partialAllowed(id,hash))||[...stored.values()].some(item=>item.items.some(part=>part.descriptor.infoHash===hash))||disk.hasHash(hash)},clear(){cancelIdleWaiter();resume.clear();holderChanged?.();resumeRoom='';displacedPosts.clear();version++;ctx=undefined;storageEpoch++;feed?.close();feed=undefined;disk.close();receivedAt.clear();diskOnly.clear();evictedDiskCards.clear();cards.clear();renditions.clear();childParents.clear();renditionPeers.clear();helloSent.clear();helloAnswered.clear();negotiationRetries.clear();negotiationAttempts.clear();awaitingAck.clear();syncing.clear();restoreAnnouncements.clear();parentRetries.clear();stored.clear();availability.clear();fragments.clear();fragmentClaims.clear();fragmentRates.clear();Object.assign(fragmentTransfer,{partialObjects:0,partialBytes:0,fallbackObjects:0,fallbackBytes:0});pins.clear();lastSync.clear();lastRefresh=undefined;used=0;busy=false},detach(){cancelIdleWaiter();const previous=ctx;if(previous)version++;ctx=undefined;holderChanged?.();if(previous){const v=version,scope=resumeRoom;disk.rebind({...diskContext(previous,v),current:()=>ctx===undefined&&version===v&&resumeRoom===scope})}availability.clear();fragments.clear();fragmentClaims.clear();fragmentRates.clear();renditionPeers.clear();helloSent.clear();helloAnswered.clear();negotiationRetries.clear();negotiationAttempts.clear();awaitingAck.clear();syncing.clear();restoreAnnouncements.clear();parentRetries.clear();lastSync.clear();lastRefresh=undefined;busy=false}};
 }

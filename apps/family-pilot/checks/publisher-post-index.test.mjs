@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash,generateKeyPairSync,randomBytes,sign} from 'node:crypto';
 import {publisherPayload} from '../publisher-contract.mjs';
-import {publisherPostPayload,publisherCaptionPayload,validatePublisherPostCommit} from '../publisher-post-contract.mjs';
+import {publisherPostPayload,publisherCaptionPayload,publisherRenditionPayload,validatePublisherPostCommit} from '../publisher-post-contract.mjs';
 import {applyPublisherRecord} from '../infra/publisher-registry.mjs';
-import {commitPublisherPost,commitPublisherCaption,readPublisherPostIndex,PUBLISHER_POST_LIMIT,PUBLISHER_POST_MEMBER_LIMIT,PUBLISHER_POST_MAX_RETAIN_MS,publisherPostSnapshotFor} from '../infra/publisher-post-index.mjs';
+import {commitPublisherPost,commitPublisherCaption,commitPublisherRendition,readPublisherPostIndex,PUBLISHER_POST_LIMIT,PUBLISHER_POST_MEMBER_LIMIT,PUBLISHER_POST_MAX_RETAIN_MS,publisherPostSnapshotFor} from '../infra/publisher-post-index.mjs';
 
 const pair=()=>{const {publicKey,privateKey}=generateKeyPairSync('ed25519');return {publicKey:publicKey.export({format:'der',type:'spki'}).subarray(-32).toString('base64url'),privateKey}};
 const key=()=>randomBytes(32).toString('base64url');
@@ -100,7 +100,7 @@ test('one-minute source cadence retains the full thirty-minute window over forty
 test('a full index fits a bounded snapshot and legacy readers receive the latest eight per source',()=>{
  const f=setup(),other=pair(),member=hash('second viewer'),grant={version:'semk2-publisher/1',roomId:f.room.roomId,member,sourceKey:other.publicKey,generation:1,action:'grant',issuedAtMs:f.now,expiresAtMs:f.now+3600000};f.room.members.other={id:'other',role:'viewer',ready:true,sessionHash:member};applyPublisherRecord(f.room,{...grant,signature:sign(null,publisherPayload(grant),f.owner.privateKey).toString('base64url')},f.now);
  for(let i=0;i<32;i++){commitPublisherPost(f.room,'publisher',f.proof(),f.now+i);const body={version:'semk2-source-post/1',roomId:f.room.roomId,member,sourceKey:other.publicKey,generation:1,clipId:key(),cardSha256:hash('other '+i),expiresAtMs:f.now+120000};commitPublisherPost(f.room,'other',{...body,signature:sign(null,publisherPostPayload(body),other.privateKey).toString('base64url')},f.now+i)}
- const full=readPublisherPostIndex(f.room,'holder',f.now+32),legacy=publisherPostSnapshotFor(full,undefined);assert.equal(full.entries.length,64);assert.equal(legacy.entries.length,16);for(const who of [f.member,member])assert.deepEqual(legacy.entries.filter(e=>e.member===who),full.entries.filter(e=>e.member===who).slice(-8));assert.equal(legacy.revision,full.revision);assert(Buffer.byteLength(JSON.stringify({type:'publisher-post-snapshot',nonce:key(),...full}))<32768);assert.equal(publisherPostSnapshotFor(full,32).entries.length,64);const withCaptions={...full,captions:full.entries.map(e=>({clipId:e.clipId,captionSha256:'f'.repeat(64)}))};assert(Buffer.byteLength(JSON.stringify({type:'publisher-post-snapshot',nonce:key(),...withCaptions}))<32768);
+ const full=readPublisherPostIndex(f.room,'holder',f.now+32),legacy=publisherPostSnapshotFor(full,undefined);assert.equal(full.entries.length,64);assert.equal(legacy.entries.length,16);for(const who of [f.member,member])assert.deepEqual(legacy.entries.filter(e=>e.member===who),full.entries.filter(e=>e.member===who).slice(-8));assert.equal(legacy.revision,full.revision);assert(Buffer.byteLength(JSON.stringify({type:'publisher-post-snapshot',nonce:key(),...full}))<32768);assert.equal(publisherPostSnapshotFor(full,32).entries.length,64);const withCaptions={...full,captions:full.entries.map(e=>({clipId:e.clipId,captionSha256:'f'.repeat(64)}))};assert(Buffer.byteLength(JSON.stringify({type:'publisher-post-snapshot',nonce:key(),...withCaptions}))<32768);const withRenditions={...full,renditions:full.entries.map(e=>({clipId:e.clipId,renditionSha256:'f'.repeat(64)}))};assert(Buffer.byteLength(JSON.stringify({type:'publisher-post-snapshot',nonce:key(),...withRenditions}))<32768);
 });
 
 
@@ -128,4 +128,30 @@ test('room-bound posts survive grant expiry, exact retries remain authorised, an
  assert.equal(readPublisherPostIndex(f.room,'holder',f.now+3600001).entries[0].expiresAtMs,f.room.expiresAtMs);
  assert.throws(()=>commitPublisherPost(f.room,'publisher',long,f.now+3600001),/authority/);
  assert.throws(()=>readPublisherPostIndex(f.room,'holder',f.room.expiresAtMs),/expired/);
+});
+
+
+test('rendition commitment is immutable, parent-bound, negotiated and survives departure but not revocation of new writes',()=>{
+ const f=setup(),parent=f.proof();commitPublisherPost(f.room,'publisher',parent,f.now);
+ const proof=(extra={})=>{const unsigned={version:'semk2-source-rendition/1',roomId:f.room.roomId,member:f.member,sourceKey:f.publisher.publicKey,generation:1,clipId:parent.clipId,cardSha256:parent.cardSha256,renditionSha256:hash('signed envelope'),expiresAtMs:parent.expiresAtMs,...extra};return {...unsigned,signature:sign(null,publisherRenditionPayload(unsigned),f.publisher.privateKey).toString('base64url')}};
+ assert.throws(()=>commitPublisherRendition(f.room,'publisher',proof({cardSha256:hash('other')}),f.now),/parent/);
+ assert.throws(()=>commitPublisherRendition(f.room,'holder',proof(),f.now),/authority/);
+ assert.throws(()=>commitPublisherRendition(f.room,'publisher',{...proof(),renditionSha256:hash('tamper')},f.now),/signature/);
+ assert.equal(commitPublisherRendition(f.room,'publisher',proof(),f.now).inserted,true);
+ assert.equal(commitPublisherRendition(f.room,'publisher',proof(),f.now+1).inserted,false);
+ assert.throws(()=>commitPublisherRendition(f.room,'publisher',proof({renditionSha256:hash('other')}),f.now+2),/conflict/);
+ const legacy=readPublisherPostIndex(f.room,'holder',f.now+3,true);assert.equal(legacy.renditions,undefined);
+ const snapshot=readPublisherPostIndex(f.room,'holder',f.now+4,true,true);assert.deepEqual(snapshot.renditions,[{clipId:parent.clipId,renditionSha256:hash('signed envelope')}]);
+ applyPublisherRecord(f.room,f.record(2,'revoke'),f.now+5);delete f.room.members.publisher;
+ assert.throws(()=>commitPublisherRendition(f.room,'publisher',proof(),f.now+6),/authority/);
+ assert.deepEqual(readPublisherPostIndex(f.room,'holder',f.now+6,true,true).renditions,snapshot.renditions);
+ assert.equal(readPublisherPostIndex(f.room,'holder',parent.expiresAtMs,true,true).renditions.length,0);
+});
+
+test('maximum negotiated snapshots fit a 32 KiB frame independently',()=>{
+ const max=Number.MAX_SAFE_INTEGER,entries=Array.from({length:64},(_,i)=>({member:'f'.repeat(64),sourceKey:key(),generation:1000000,clipId:key(),cardSha256:'f'.repeat(64),expiresAtMs:max,committedAtMs:max-1}));
+ const base={type:'publisher-post-snapshot',nonce:key(),revision:max,roomExpiresAtMs:max,asOfMs:max-1,entries};
+ const captions=entries.map(e=>({clipId:e.clipId,captionSha256:'f'.repeat(64)}));const renditions=entries.map(e=>({clipId:e.clipId,renditionSha256:'f'.repeat(64)}));
+ for(const extra of [{captions},{renditions}])assert(Buffer.byteLength(JSON.stringify({...base,...extra}),'utf8')<32768);
+ assert(Buffer.byteLength(JSON.stringify({...base,captions,renditions}),'utf8')>32768);
 });
