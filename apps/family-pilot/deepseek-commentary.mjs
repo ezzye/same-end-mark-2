@@ -73,6 +73,25 @@ function sourceMoment(transcripts,freshEntries,profile) {
  return {kind:'key-moment',headline:profile==='boxing'?'Knockdown and count':'Clear chance',significance:3,text,evidence,model:'deepseek-flash',notes:[]};
 }
 
+// Preserve one complete, fresh account of a single named player taking a shot
+// after breaking clear. This deliberately narrow grammar never joins incidents.
+function sourceNearMiss(transcripts,freshEntries,profile,story) {
+ if(profile!=='football'||!freshEntries)return;
+ const fresh=transcripts.filter(s=>freshEntries.has(s));
+ const pattern=/^[\p{Lu}][\p{L}’'-]* (?:races|breaks|runs) clear and (?:strikes|shoots|hits) the ball\. It (?:flashes|flies|goes) (?:just |narrowly )?wide of the (?:near |far )?post\.$/u;
+ const candidates=fresh.filter(s=>pattern.test(s.text)&&s.text.length<=120&&bytes(s.text)<=160);
+ if(candidates.length!==1)return;
+ const item=candidates[0];
+ const idx=transcripts.indexOf(item),prior=transcripts[idx-1];
+ if((prior&&/\b(?:replay|replayed|earlier|previously|correction|actually|instead|if|would|could|might)\b/iu.test(prior.text))||fresh.some(s=>s!==item&&/\b(?:replay|replayed|earlier|previously|correction|actually|instead|not|never|no|if|would|could|might)\b/iu.test(s.text)))return;
+ const norm=x=>x.normalize('NFKC').replace(/\s+/gu,' ').trim().toLocaleLowerCase('en');const text=norm(item.text);
+ // Story context carries no evidence IDs, so only exact repetition establishes
+ // a duplicate here; a similar paraphrase does not prove incident identity.
+ if(story.some(p=>norm(p.text).includes(text)))return {duplicate:true};
+ if(transcripts.some(s=>s!==item&&norm(s.text)===text))return;
+ return {kind:'key-moment',headline:'Clear chance',significance:3,text:item.text,evidence:[{id:item.id,revision:item.revision,quote:item.text}],model:'deepseek-flash',notes:[]};
+}
+
 export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs = 8000, entailmentCheck, standard = 'strict' }) {
   if (typeof apiKey !== 'string' || !apiKey || typeof fetchImpl !== 'function' || !Number.isFinite(timeoutMs) || timeoutMs <= 0 || (entailmentCheck !== undefined && typeof entailmentCheck !== 'function') || (standard !== 'strict' && standard !== 'gist')) throw fail('COMMENTARY_CONFIG');
   return async function generate({ transcripts, signal, purpose = 'commentary', freshRefs, context } = {}) {
@@ -172,6 +191,11 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
         return { id: segment.id, revision: segment.revision, quote: item.quote, sourceText: segment.text };
       });
       if (purpose === 'editor' && output.text && freshEntries && !verifiedEvidence.some(item => [...freshEntries].some(segment => segment.id === item.id && segment.revision === item.revision))) throw fail('COMMENTARY_POLICY');
+      if(purpose==='editor'&&standard==='gist'&&(editorial.kind==='quote'||output.text==='')){
+        const nearMiss=sourceNearMiss(transcripts,freshEntries,profile,editorContext.story);
+        if(nearMiss?.duplicate)return {kind:'update',headline:'',significance:1,text:'',evidence:[],model:'deepseek-flash',usage:usageOf(),notes:[]};
+        if(nearMiss)return {...nearMiss,usage:usageOf()};
+      }
       // This tripwire covers only certain named football actions. It cannot
       // establish general truth: exact ASR itself can be incomplete or wrong.
       // On a hit, retain one complete fresh source verbatim, with a neutral label

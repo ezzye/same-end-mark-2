@@ -225,3 +225,21 @@ test('one fresh clear chance and keeper save is a key moment even when the model
   const result=await run(text);assert.notEqual(result.kind,'key-moment');
  }
 });
+
+test('fresh narrated break shot and near miss survives a quote or empty model response',async()=>{
+ const {createDeepseekCommentary}=await import('../deepseek-commentary.mjs');
+ const line='Marr races clear and strikes the ball. It flashes just wide of the post.';
+ const source={id:'near',revision:0,text:line,startMs:5000,endMs:12000};
+ const reply=x=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(x)}}]}),{status:200});
+ const quote=t=>({kind:'quote',headline:'From the commentary',text:t,significance:1,evidence:[{ref:'1',quote:t}]});
+ const run=(output,transcripts=[source],freshRefs=[1],story=[],profile='football')=>createDeepseekCommentary({apiKey:'fixture',standard:'gist',fetchImpl:async()=>reply(output),entailmentCheck:async()=>({supported:true})})({transcripts,purpose:'editor',freshRefs,context:{brief:'',story,profile}});
+ for(const response of [quote(line),{kind:'update',headline:'',text:'',significance:1,evidence:[]}]){const result=await run(response);assert.equal(result.kind,'key-moment');assert.equal(result.text,line);assert.deepEqual(result.evidence,[{id:'near',revision:0,quote:line}]);assert.equal(result.significance,3)}
+ const prior={kind:'key-moment',headline:'Clear chance',text:line};assert.equal((await run(quote(line),[source],[1],[prior])).text,'');
+ const old={...source,id:'old',startMs:0,endMs:4000};const q={...quote(line),evidence:[{ref:'2',quote:line}]};assert.notEqual((await run(q,[old,source],[2])).kind,'key-moment');
+ for(const text of ['If Marr races clear and strikes the ball. It flashes just wide of the post.','A replay shows Marr races clear and strikes the ball. It flashes just wide of the post.','Marr does not race clear and strike the ball. It flashes just wide of the post.','Marr races clear and strikes the ball. It might flash just wide of the post.','Marr races clear. Jo strikes the ball. It flashes just wide of the post.','Marr races clear and strikes the ball. It flashes just wide of the post. The referee disallows the goal.','Marr races clear and strikes the ball. It flashes just wide of the post']){
+  const result=await run(quote(text),[{...source,text}]);assert.notEqual(result.kind,'key-moment',text);
+ }
+ assert.notEqual((await run(quote(line),[source],[1],[],'general')).kind,'key-moment');
+ const qualifier={id:'qualifier',revision:0,text:'A replay follows.',startMs:0,endMs:4000};assert.notEqual((await run(q,[qualifier,source],[2])).kind,'key-moment');
+ const correction={id:'correction',revision:0,text:'Correction: it was a pass, not a shot.',startMs:12000,endMs:15000};assert.notEqual((await run(quote(line),[source,correction],[1,2])).kind,'key-moment');
+});
