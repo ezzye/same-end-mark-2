@@ -191,6 +191,15 @@ async function main(){
   for(const viewport of declaredScope==='peers'?[]:[{width:1280,height:900},{width:390,height:844}]){
    const context=await owner.browser.newContext({viewport});contexts.push(context);const page=await context.newPage();currentPage=page;page.setDefaultTimeout(10000);page.on('pageerror',()=>errors.push('component page error'));
    await page.goto('http://127.0.0.1:'+fixtureServer.address().port+'/');await page.evaluate(()=>document.fonts.ready);await page.evaluate(()=>window.fixture.prepareMedia());
+   if(viewport.width===390)await run('phone-play-tap-after-composer-edit',async()=>{
+    await page.evaluate(()=>window.fixture.reset(true));await focusDraft(page,'tap');
+    const play=page.locator('#room-timeline [data-action="play"]').first();await play.evaluate(e=>e.scrollIntoView({block:'center',behavior:'instant'}));await settleScroll(page);
+    const before=await play.boundingBox();assert(before);const x=before.x+before.width/2,y=before.y+before.height/2;
+    await page.evaluate(()=>{window.__playTapCount=0;document.querySelector('#room-timeline [data-action="play"]').addEventListener('click',()=>window.__playTapCount++)});
+    await page.mouse.move(x,y);await page.mouse.down();const during=await play.boundingBox();assert(during);assert(Math.abs(during.y-before.y)<=2,'composer blur must not move the play target during a tap');await page.mouse.up();
+    assert.equal(await page.evaluate(()=>window.__playTapCount),1,'the original play control receives the trusted click');assert.equal(await page.locator('#chat-text').inputValue(),'Synthetic draft survives composer updates');
+    return {before,during,clicks:1};
+   });
    await run(viewport.width+'-reader-composer-middle-and-end',async()=>{
     await page.evaluate(()=>window.fixture.reset(true));const draft=await focusDraft(page,'reader');await readOlder(page);const before=await page.evaluate(()=>window.fixture.save('reader'));stuck(before);draftPreserved(before,draft);await page.evaluate(()=>window.fixture.prepend(2));await settle(page);const after=await snap(page);stable(after);draftPreserved(after,before);assert(after.order[0].startsWith('text:arrival-'));assert.equal(after.latest.count,2,'an older visible passage must report the two new entries');assert(!intersects(after.latest.rect,after.saved.rect),'Latest must not cover readable passage text');await evidence(page,viewport.width+'-reader');
     await page.evaluate(()=>document.querySelector('#room-timeline').lastElementChild.scrollIntoView({block:'end',behavior:'instant'}));await settleScroll(page);const end=await snap(page);stuck(end);draftPreserved(end,before);await evidence(page,viewport.width+'-end');const latest=await latestRevealsFirst(page);assert.equal(latest.input.value,before.input.value);assert.equal(latest.composer.name,before.composer.name);return {before,after,end,latest};

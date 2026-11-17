@@ -53,3 +53,10 @@ test('score timestamps use their own in-flow line while ordinary timestamps use 
  const score=rule('#room-timeline li.story-card[data-match-kind="score"]>.stream-time'),spine=rule('#room-timeline .stream-time');
  assert.match(score,/position\s*:\s*static/);assert.match(score,/display\s*:\s*block/);assert.match(score,/color\s*:\s*#fff/);assert.match(spine,/position\s*:\s*absolute/);
 });
+
+
+test('mobile composer focus changes do not remove its name row from document flow',()=>{
+ assert.match(html,/body\.room-story #room-feed \.composer \.composer-name\{order:3;grid-column:1\/-1\}/);
+ assert.doesNotMatch(html,/\.composer:not\(:focus-within\)\s+\.composer-name\s*\{[^}]*display\s*:\s*none/);
+ assert.equal((html.match(/id="chat-name"/g)||[]).length,1);
+});
