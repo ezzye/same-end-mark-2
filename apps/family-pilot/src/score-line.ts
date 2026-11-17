@@ -2,13 +2,13 @@ import type {ScreenReading} from './screen-reading';
 
 /** A screen reading is a signed sentence, not an assertion of the current score. */
 const LEGACY=/ (?:Score on screen: |(?:Automatic screen reading at (\d{2}:\d{2}:\d{2} UTC), may be wrong or a replay: |OCR (\d{2}:\d{2} UTC), may err\/replay: ))([A-Z]{2,4} \d{1,2}–\d{1,2} [A-Z]{2,4})(?: \((\d{1,3}:[0-5]\d)\))?\.$/u;
-const SENTENCE=/ (?:At (\d{2}:\d{2} UTC) the scoreboard|The scoreboard) showed ([A-Z]{2,4} \d{1,2}–\d{1,2} [A-Z]{2,4})(?: with (\d{1,3}:[0-5]\d) on the match clock)?\.$/u;
+const SENTENCE=/ (?:At (\d{2}:\d{2} UTC) the scoreboard|The scoreboard) showed ([A-Z]{2,4} \d{1,2}–\d{1,2} [A-Z]{2,4})(?: with (\d{1,3}:[0-5]\d) on (?:screen|the match clock))?\.$/u;
 export function scoreLine(reading:(Pick<ScreenReading,'score'|'clock'>&{atMs?:number})|undefined):string {
  const s=reading?.score;if(!s||!/^[A-Z]{2,4}$/.test(s.home)||!/^[A-Z]{2,4}$/.test(s.away)||![s.homeGoals,s.awayGoals].every(n=>Number.isInteger(n)&&n>=0&&n<=19))return '';
  if(reading?.atMs!==undefined&&!Number.isFinite(new Date(reading.atMs).getTime()))return '';
  const clock=reading?.clock&&/^\d{1,3}:[0-5]\d$/.test(reading.clock)?reading.clock:'';
  const time=Number.isFinite(reading?.atMs)?new Date(reading!.atMs!).toISOString().slice(11,16)+' UTC':'';
- return `${time?`At ${time} the scoreboard`:'The scoreboard'} showed ${s.home} ${s.homeGoals}–${s.awayGoals} ${s.away}${clock?` with ${clock} on the match clock`:''}.`;
+ return `${time?`At ${time} the scoreboard`:'The scoreboard'} showed ${s.home} ${s.homeGoals}–${s.awayGoals} ${s.away}${clock?` with ${clock} on screen`:''}.`;
 }
 export function withScoreLine(text:string,line:string,limit=400,byteLimit=640):string {
  if(!line||!text.trim()||LEGACY.test(text)||SENTENCE.test(text))return text;

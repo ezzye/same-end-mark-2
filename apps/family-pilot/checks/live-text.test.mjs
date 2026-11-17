@@ -38,7 +38,8 @@ test('live-text sub-editing asks for complete sentences without padding',()=>{
 
 test('a signed score sentence keeps order, provenance, limits and old formats',()=>{
  const reading={score:{home:'ESP',homeGoals:0,away:'ENG',awayGoals:1},clock:'8:42',atMs:Date.UTC(2026,10,16,12,34,56)};
- const line=scoreLine(reading);assert.equal(line,'At 12:34 UTC the scoreboard showed ESP 0–1 ENG with 8:42 on the match clock.');
+ const line=scoreLine(reading);assert.equal(line,'At 12:34 UTC the scoreboard showed ESP 0–1 ENG with 8:42 on screen.');
+ assert.equal(splitScoreLine('Existing text. '+line.replace('on screen','on the match clock')).clock,'8:42');
  const post=withScoreLine(good,line,1500,2400);assert.equal(post,good+' '+line);assert.equal(withScoreLine(post,line,1500,2400),post);
  assert.deepEqual(splitScoreLine(post),{body:good,score:'ESP 0–1 ENG',clock:'8:42',sampleTime:'12:34 UTC',prose:true});
  assert.deepEqual(splitScoreLine(good+' OCR 12:34 UTC, may err/replay: ESP 0–0 ENG (8:42).'),{body:good,score:'ESP 0–0 ENG',clock:'8:42',sampleTime:'12:34 UTC'});
@@ -61,7 +62,7 @@ test('a new host starts with transcript, DeepSeek and disclosed screen scoring e
  const html=await readFile('index.html','utf8');
  for(const id of ['entry-transcript','transcript-opt-in','entry-commentary','commentary-opt-in','entry-score','screen-reading-opt-in']){
   const label=html.match(new RegExp('<label><input id="'+id+'"[^>]*>[^<]*</label>'))?.[0];
-  assert.ok(label,id);assert.match(label,/<input[^>]*\bchecked\b/);if(id.includes('score')||id==='screen-reading-opt-in')assert.match(label,/score in Editor posts/);
+  assert.ok(label,id);assert.match(label,/<input[^>]*\bchecked\b/);if(id.includes('score')||id==='screen-reading-opt-in')assert.match(label,/Read the score or round on this laptop for Editor posts/);
  }
  assert.doesNotMatch(html,/reaches the room only if you post it yourself/);
 });

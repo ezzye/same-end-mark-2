@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';import {build} from 'esbuild';
-const b=await build({entryPoints:['src/screen-reading.ts'],bundle:true,format:'esm',platform:'node',write:false});const {parseScreenReading,screenReadingText,screenReadingPost,appendScreenReadingDraft,createScreenReading,screenReadingScale,screenContextForEditor}=await import('data:text/javascript;base64,'+Buffer.from(b.outputFiles[0].contents).toString('base64'));
+const b=await build({entryPoints:['src/screen-reading.ts'],bundle:true,format:'esm',platform:'node',write:false});const {parseScreenReading,screenReadingText,screenReadingPost,currentScreenGraphic,appendScreenReadingDraft,createScreenReading,screenReadingScale,screenContextForEditor}=await import('data:text/javascript;base64,'+Buffer.from(b.outputFiles[0].contents).toString('base64'));
 const tick=async()=>{for(let i=0;i<20;i++)await Promise.resolve()};
 
 test('a scoreboard and a clock are read narrowly; other text is not a reading',()=>{
@@ -13,7 +13,7 @@ test('a scoreboard and a clock are read narrowly; other text is not a reading',(
  assert.equal(parseScreenReading('12:75'),undefined);assert.equal(parseScreenReading('x'.repeat(5000)),undefined);assert.equal(parseScreenReading(undefined),undefined);
  assert.deepEqual([1280,1920,640,3840,0,NaN].map(screenReadingScale),[2,2560/1920,3,1,1,1]);
  assert.equal(screenReadingText({score:{home:'HAL',homeGoals:1,away:'MAR',awayGoals:0},clock:'34:12'}),'HAL 1–0 MAR · clock 34:12');
- const r={score:{home:'HAL',homeGoals:1,away:'MAR',awayGoals:0}};assert.equal(screenReadingPost(r),'On screen: HAL 1–0 MAR.');assert.equal(appendScreenReadingDraft('My unfinished message',r),'My unfinished message '+screenReadingPost(r));assert.equal(appendScreenReadingDraft('',r),screenReadingPost(r));
+ const r={score:{home:'HAL',homeGoals:1,away:'MAR',awayGoals:0}};assert.equal(screenReadingPost(r),'The shared picture showed HAL 1–0 MAR.');assert.equal(appendScreenReadingDraft('My unfinished message',r),'My unfinished message '+screenReadingPost(r));assert.equal(appendScreenReadingDraft('',r),screenReadingPost(r));
 });
 
 function harness(texts,{fail=false}={}){
@@ -140,4 +140,43 @@ test('only matching standalone round labels become bounded context and disappear
  await h.next();assert.equal(h.controller.state().round.value,7);assert.match(screenContextForEditor(h.controller.state(),Date.now()),/^Round: 7\.$/);
  await h.next();assert.equal(h.controller.state().round,undefined);await h.next();assert.equal(h.controller.state().round,undefined);await h.next();assert.equal(h.controller.state().round,undefined);
  h.controller.enable(false);assert.equal(h.controller.state().round,undefined);
+});
+
+test('lower graphic requires an isolated score with its own clock or standalone round, and rejects conflicts',async()=>{
+ const {parseLowerScreenReading,decideScreenReading,screenReadingCropSize}=await import('data:text/javascript;base64,'+Buffer.from(b.outputFiles[0].contents).toString('base64'));
+ const board={score:{home:'HAL',homeGoals:1,away:'MAR',awayGoals:0},clock:'34:12'};
+ assert.deepEqual(parseLowerScreenReading('HAL 1-0 MAR 34:12'),{reading:board});
+ assert.deepEqual(parseLowerScreenReading('ROUND 7'),{round:7});
+ for(const text of ['HAL 1-0 MAR','HAL 1-0 MAR 34:12 MORE NEWS','GOAL HAL 1-0 MAR 34:12','ROUND 7\nprivate message','ROUND 13','HAL 1-0 MAR 34:12\nXYZ 2-1 ABC'])assert.deepEqual(parseLowerScreenReading(text),{},text);
+ assert.deepEqual(decideScreenReading('HAL 2-0 MAR 34:12','HAL 1-0 MAR 34:12'),{});
+ assert.deepEqual(decideScreenReading('HAL 1-0 MAR 34:13','HAL 1-0 MAR 34:12'),{});
+ assert.deepEqual(decideScreenReading('HAL 2-0 MAR\nXYZ 1-0 ABC','HAL 1-0 MAR 34:12'),{});
+ for (const text of ['LATEST HAL 1 - 0 MAR 34:12 MORE NEWS','THE SCORE IS HAL 1 - 0 MAR 34:12 TODAY']) {
+  assert.deepEqual(decideScreenReading(text,''),{});
+ }
+ assert.deepEqual(decideScreenReading('ROUND 3','HAL 1 - 0 MAR 34:12'),{});
+ assert.deepEqual(decideScreenReading('ROUND 3','ROUND 7'),{});
+ assert.deepEqual(decideScreenReading('34:55','HAL 1-0 MAR 34:12'),{});
+ assert.equal(decideScreenReading('34:12','HAL 1-0 MAR 34:12').reading.clock,'34:12');
+ for(const [w,h] of [[1920,1080],[1,1e12],[1e12,1],[1e9,1e9]]) {const size=screenReadingCropSize(w,h);assert(size.width<=2560&&size.height<=2048&&size.width*size.height<=4000000)}
+});
+
+test('two same-edge samples confirm, switching edge or a miss resets and no raw words survive',async()=>{
+ const samples=[['','HAL 1-0 MAR 34:12'],['','HAL 1-0 MAR 34:22'],['HAL 1-0 MAR 34:32',''],['','HAL 1-0 MAR 34:42'],['',''],['','ROUND 7'],['','ROUND 7']];
+ let index=0,active=0,maxActive=0,timer,grabs=0,reads=0;
+ const c=createScreenReading({changed(){},setTimer:fn=>(timer=fn,1),clearTimer(){},grab:async()=>{grabs++;return {top:{text:samples[index][0]},bottom:{text:samples[index++][1]}}},load:async()=>({loadMs:0,close:async()=>{},recognise:async blob=>{active++;maxActive=Math.max(active,maxActive);await Promise.resolve();active--;reads++;return {text:blob.text,confidence:90}}})});
+ c.enable(true);await tick();assert.equal(c.state().reading,undefined);timer();await tick();assert.equal(c.state().reading.clock,'34:22');
+ timer();await tick();assert.equal(c.state().reading,undefined);timer();await tick();assert.equal(c.state().reading,undefined);timer();await tick();assert.equal(c.state().history.length,0);
+ timer();await tick();assert.equal(c.state().round,undefined);timer();await tick();assert.equal(c.state().round.value,7);
+ assert.equal(grabs,7);assert.equal(reads,14);assert.equal(maxActive,1);assert.doesNotMatch(JSON.stringify(c.state()),/private|ROUND 7/);c.enable(false);assert.equal(c.state().round,undefined);
+});
+
+test('the host can add a fresh round to a draft without sending it or overwriting existing text',()=>{
+ const s={enabled:true,phase:'watching',round:{value:3,atMs:1000},history:[],metrics:{}};
+ const round=currentScreenGraphic(s,2000);
+ assert.equal(screenReadingText(round),'Round 3');
+ assert.equal(appendScreenReadingDraft('Good footwork.',round),'Good footwork. The shared picture showed Round 3.');
+ assert.equal(appendScreenReadingDraft('Good footwork.',round,15),undefined);
+ assert.equal(currentScreenGraphic(s,21001),undefined);
+ assert.equal(currentScreenGraphic({...s,enabled:false},2000),undefined);
 });
