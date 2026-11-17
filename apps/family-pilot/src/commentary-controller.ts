@@ -1,5 +1,6 @@
 import {isSharerEditorAdvertising} from './editor-ad-policy';
 import {isGoalEventCue} from './goal-event-cue';
+import {protectUncertainScore} from './editor-uncertain-score';
 import {correctionAfter,isCorrectionCue,MAX_COMMENTARY_WINDOW_MS} from './commentary-window';
 import {withScoreLine} from './score-line';
 import {editorialWindow,repeatsAcceptedResult} from './commentary-editorial';
@@ -99,7 +100,8 @@ export function createCommentaryController(){
    if(!data||Object.keys(data).sort().join(',')!=='requestId,result'||data.requestId!==requestId)throw Error('Invalid response');
    if(c.editor){
     const desk=c.editor,r=validateEditorResult(data.result,snapshot) as EditorResult;
-    const post:EditorPost={kind:r.kind,headline:r.headline,significance:r.significance,text:r.text,evidence:r.evidence,model:r.model};
+    const protectedResult=protectUncertainScore({kind:r.kind,headline:r.headline,significance:r.significance,text:r.text,evidence:r.evidence,model:r.model},desk.profile(),snapshot,freshIds);
+    const post:EditorPost=protectedResult.post;
     const unsafeEvidence=(e:{id:string;revision:number})=>isSharerEditorAdvertising(snapshot.find(t=>t.id===e.id&&t.revision===e.revision)?.text);
     if(post.text&&(isSharerEditorAdvertising(post.text)||isSharerEditorAdvertising(post.headline)||post.evidence.some(unsafeEvidence))){
      // Retry the same signed source once; if the model repeats the mistake the
@@ -109,8 +111,8 @@ export function createCommentaryController(){
     // The room is asked a question at most every other post; a second one in a row is dropped, not sent back.
     const latest=desk.story().at(-1);if(latest?.text.trim().endsWith('?')&&post.kind!=='quote'&&post.kind!=='explainer')post.text=dropClosingQuestion(post.text);
     // A developing post is compared with the others, not with the post it replaces.
-    const target=r.revises?storyIds.get(r.revises):undefined;
-    const key=firstFresh(),faults=post.text?subedit(post,desk.story().filter(p=>p.entryId!==target),notebook.context().people.map(p=>p.name),{liveText:desk.liveText===true,sourceWords:snapshot.filter(t=>freshIds.has(t.id)).reduce((n,t)=>n+(t.text.match(/[\p{L}\p{N}']+/gu)?.length??0),0)}):[];
+    const target=!protectedResult.guarded&&r.revises?storyIds.get(r.revises):undefined;
+    const key=firstFresh(),faults=post.text&&!protectedResult.guarded?subedit(post,desk.story().filter(p=>p.entryId!==target),notebook.context().people.map(p=>p.name),{liveText:desk.liveText===true,sourceWords:snapshot.filter(t=>freshIds.has(t.id)).reduce((n,t)=>n+(t.text.match(/[\p{L}\p{N}']+/gu)?.length??0),0)}):[];
     // Sub-editing: one more attempt at the same excerpts with the specific notes.
     if(faults.length&&key&&reviseNotes?.key!==key){reviseNotes={key,notes:faults};retryJob={snapshot:[...snapshot],freshIds:new Set(freshIds)};job.state='retryable';status(c,'Waiting');return}
     const failedTwice=faults.length>0;reviseNotes=undefined;job.state='completed';retryJob=undefined;
@@ -124,10 +126,10 @@ export function createCommentaryController(){
      let line='';try{line=post.kind==='correction'||post.kind==='quote'?'':desk.scoreLine?.(post,snapshot)??''}catch{line=''}
      const sent=line?{...post,text:withScoreLine(post.text,line,1500,2400)}:post;
      if(target)await desk.revise(target,sent,snapshot,valid);else await c.publish(sent,snapshot,valid);
-     if(valid()){if(r.notes?.length)notebook.apply(r.notes);accepted=snapshot;lastResult=post;if(post.significance===3)lastKeyAt=now}else if(ctx===c&&enabled&&v===generation&&c.current()&&c.active())markOmitted(c);
-    }else if(!post.text){if(valid()&&r.notes?.length)notebook.apply(r.notes);accepted=[];lastResult=undefined}
+     if(valid()){if(!protectedResult.guarded&&r.notes?.length)notebook.apply(r.notes);accepted=snapshot;lastResult=post;if(post.significance===3)lastKeyAt=now}else if(ctx===c&&enabled&&v===generation&&c.current()&&c.active())markOmitted(c);
+    }else if(!post.text){if(valid()&&!protectedResult.guarded&&r.notes?.length)notebook.apply(r.notes);accepted=[];lastResult=undefined}
     // The glossary explainer follows the news as its own post, once per term per source.
-    if(r.explainer&&!isSharerEditorAdvertising(r.explainer.text)&&!isSharerEditorAdvertising(r.explainer.headline)&&!r.explainer.evidence.some(unsafeEvidence)&&post.kind!=='correction'&&now-lastExplainerAt>=EXPLAINER_GAP_MS&&valid()){const term=glossaryKey(r.explainer.headline);if(term&&!explained.includes(term)){lastExplainerAt=now;explained=[...explained,term].slice(-MAX_EXPLAINED);await c.publish({kind:'explainer',headline:r.explainer.headline,significance:1,text:r.explainer.text,evidence:r.explainer.evidence,model:r.model},snapshot,valid).catch(()=>{})}}
+    if(!protectedResult.guarded&&r.explainer&&!isSharerEditorAdvertising(r.explainer.text)&&!isSharerEditorAdvertising(r.explainer.headline)&&!r.explainer.evidence.some(unsafeEvidence)&&post.kind!=='correction'&&now-lastExplainerAt>=EXPLAINER_GAP_MS&&valid()){const term=glossaryKey(r.explainer.headline);if(term&&!explained.includes(term)){lastExplainerAt=now;explained=[...explained,term].slice(-MAX_EXPLAINED);await c.publish({kind:'explainer',headline:r.explainer.headline,significance:1,text:r.explainer.text,evidence:r.explainer.evidence,model:r.model},snapshot,valid).catch(()=>{})}}
     if(ctx===c&&enabled&&v===generation&&c.current()&&c.active())status(c,'Waiting');
     return;
    }

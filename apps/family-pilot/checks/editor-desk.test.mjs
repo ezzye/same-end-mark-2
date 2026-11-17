@@ -470,3 +470,72 @@ test('a mixed signed sponsor and sport segment stays raw while a separate sport 
   assert(d.f.transcripts.list().some(t=>t.text===mixed));assert(d.bodies[0].transcripts.every(t=>t.text!==mixed));assert.equal(d.f.host.list()[0].text,'The defender heads the next ball clear.');
  }finally{d.close()}
 });
+
+test('the sharer protects a goal from uncertain score speech even when the provider quotes it',async()=>{
+ const source='Goal - The Home Team has scored. The ball is in the net. The Home Team needs one mill.';
+ const d=await desk(body=>result(body,{kind:'key-moment',headline:'Home team need a mill',significance:3,text:'The home team have the ball in the net. The home team need a mill.'}),'football',{liveText:true});
+ try{await d.say([source,2000,7000]);await d.until(()=>d.f.host.list().length===1);const post=d.f.host.list()[0];assert.equal(post.text,'The home team have the ball in the net.');assert.equal(post.headline,'From the commentary');assert.equal(post.evidence[0].quote,source);assert.equal(d.bodies.length,1)}finally{d.close()}
+});
+
+test('the uncertain score protection respects names and other profiles and does not invent a goal',async()=>{
+ for(const [profile,source] of [['football','The team needs one Mill to complete the lineup.'],['football','The mill needs one repair before reopening.'],['general','The team needs one mill.']]){
+  const d=await desk(body=>result(body,{kind:'key-moment',headline:'An update',significance:3}),profile);
+  try{await d.say([source,2000,7000]);await d.until(()=>d.f.host.list().length===1);assert.equal(d.f.host.list()[0].text,source)}finally{d.close()}
+ }
+ const source='The Home Team needs one mill.';const d=await desk(body=>result(body,{kind:'key-moment',headline:'A goal',significance:3,text:'The home team score.'}));
+ try{await d.say([source,2000,7000]);await d.until(()=>d.bodies.length>0&&d.statuses.filter(s=>s==='Waiting').length>=2);assert.equal(d.f.host.list().length,0)}finally{d.close()}
+});
+
+test('a partial citation still triggers protection and a guarded result does not revise an earlier post',async()=>{
+ const source='Goal - The Home Team has scored. The ball is in the net. The Home Team needs one mill.';
+ const d=await desk((body,n)=>n===1?result(body,{kind:'key-moment',headline:'First attack',significance:3}):result(body,{kind:'key-moment',headline:'One nil',significance:3,text:'The home team score one nil.',revises:'p1',evidence:[{id:fresh(body).id,revision:fresh(body).revision,quote:'Goal - The Home Team has scored.'}]}));
+ try{await d.say(['The home side mounts an attack.',2000,6000]);await d.until(()=>d.f.host.list().length===1);await d.say([source,8000,12000]);await d.until(()=>d.f.host.list().length===2);const posts=d.f.host.list();assert.equal(posts[0].text,'The home side mounts an attack.');assert.equal(posts[1].text,'Goal - The Home Team has scored.');assert.equal(posts[1].evidence[0].quote,'Goal - The Home Team has scored.')}finally{d.close()}
+});
+
+test('noisy score speech retains clean copy and removes score claims in text and headline',async()=>{
+ const source='Goal - The Home Team has scored. The ball is in the net. The Home Team needs one mill.';
+ for(const [headline,text,expected] of [
+  ['The breakthrough','The home team have scored. The ball is in the net.','The home team have scored. The ball is in the net.'],
+  ['Home team lead 1–0','The home team score. They lead 1–0.','The home team score.'],
+  ['Goal','The home team score. The home team need a mill.','The home team score.']]){
+  const d=await desk(body=>result(body,{kind:'key-moment',headline,significance:3,text}));
+  try{await d.say([source,2000,7000]);await d.until(()=>d.f.host.list().length===1);const p=d.f.host.list()[0];assert.equal(p.text,expected);assert(!/1–0|mill/.test(p.headline))}finally{d.close()}
+ }
+});
+
+test('a disallowed or corrected goal is not restored by the fallback',async()=>{
+ for(const suffix of ['The goal is disallowed.','Correction: the goal was ruled out.','The goal was chalked off.']){
+  const source=`Goal - The Home Team has scored. The Home Team needs one mill. ${suffix} The defender clears the ball.`;
+  const d=await desk(body=>result(body,{kind:'update',headline:'Goal 1–0',significance:2,text:'The home team score one nil.',evidence:[{id:fresh(body).id,revision:0,quote:'Goal - The Home Team has scored.'}]}));
+  try{await d.say([source,2000,7000]);await d.until(()=>d.f.host.list().length===1);const p=d.f.host.list()[0];assert.match(p.text,/disallowed|ruled out|chalked off/i);assert.equal(p.kind,'correction');assert.equal(p.headline,'Correction')}finally{d.close()}
+ }
+});
+
+test('trimming damaged copy retains unaffected paragraphs',async()=>{
+ const source='Goal - The Home Team has scored. The ball is in the net. The Home Team needs one mill.';
+ const d=await desk(body=>result(body,{kind:'key-moment',headline:'Goal',significance:3,text:'The home team have scored.\n\nThe home team need a mill.\n\nThe ball is in the net.'}));
+ try{await d.say([source,2000,7000]);await d.until(()=>d.f.host.list().length===1);assert.equal(d.f.host.list()[0].text,'The home team have scored.\n\nThe ball is in the net.')}finally{d.close()}
+});
+
+test('hypothetical and unrelated rulings do not become goal corrections',async()=>{
+ for(const tail of ['The goal could be ruled out.','An appeal was overturned.']){
+  const source=`Goal - The Home Team has scored. The Home Team needs one mill. ${tail}`;
+  const d=await desk(body=>result(body,{kind:'key-moment',headline:'Goal',significance:3,text:'The home team score. The home team need a mill.',evidence:[{id:fresh(body).id,revision:0,quote:'Goal - The Home Team has scored.'}]}));
+  try{await d.say([source,2000,7000]);await d.until(()=>d.f.host.list().length===1);assert.notEqual(d.f.host.list()[0].kind,'correction');assert.doesNotMatch(d.f.host.list()[0].text,/ruled out|overturned/)}finally{d.close()}
+ }
+});
+
+test('a guarded quote remains contiguous and is accepted by the signed host and viewer',async()=>{
+ const source='Goal - The Home Team has scored. The Home Team needs one mill. The ball is in the net.';
+ const d=await desk(body=>result(body,{kind:'quote',headline:'The commentary',significance:2,text:source}));
+ try{
+  await d.say([source,2000,7000]);await d.until(()=>d.f.host.list().length===1);
+  const host=d.f.host.list()[0],frame=commentaryFrames(d.f.sent).at(-1);
+  assert.equal(host.kind,'quote');assert.equal(host.headline,'The commentary');assert.equal(host.significance,2);
+  assert.equal(host.text,'Goal - The Home Team has scored.');assert(source.includes(host.text));
+  assert.equal(host.evidence[0].quote,source);assert.ok(frame);
+  d.f.viewer.receive('p',frame);
+  assert.equal(d.f.viewer.list().length,1);assert.equal(d.f.viewer.list()[0].text,host.text);
+  assert.equal(d.f.viewer.list()[0].kind,'quote');assert.equal(d.f.viewer.list()[0].evidence[0].quote,source);
+ }finally{d.close()}
+});
