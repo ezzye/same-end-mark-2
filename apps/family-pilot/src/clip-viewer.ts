@@ -5,7 +5,7 @@ import type {ClipProgress} from './clip-room';
 import type {ObjectDescriptor} from './contracts';
 import {createClipProgressiveSource} from './clip-progressive-source';
 import type {AdaptiveDeliveryPolicy,VideoContinuation} from './adaptive-delivery';
-import {markAudioSafetyHold,markClipReconnect,markAutomaticClipTimeout} from './audio-safety-cancellation';
+import {markAudioSafetyHold,markClipReconnect,markAutomaticClipTimeout,markManualClipStall} from './audio-safety-cancellation';
 
 type Mode='pictures'|'highlights';
 type ReplayCue={id:string;clipId:string;issuedAtMs:number;expiresAtMs:number};
@@ -299,8 +299,8 @@ export function createClipViewer(ctx:Context){
   const timedOut=(reason:'idle'|'total'|'probe')=>{if(!stillValid()||request.action!=='auto'||!markAutomaticClipTimeout(abort.signal))return;timeout=true;timeoutReason=reason;if(!policy)failed.set(c.clipId,momentAvailability(c.clipId));abort.abort();progressTransfer='';showTransfer();say(reason==='idle'?'Highlight stopped making verified progress for 45 seconds. Pictures and chat continue; try it manually.':reason==='probe'?'Highlight delivery probe timed out. Pictures and chat continue; try it manually.':'Highlight exceeded the five-minute automatic limit. Pictures and chat continue; try it manually.')};
   // A chosen video that makes no verified progress is given up on, and the card says so (ADR-072). Before this a
   // deliberate Get had no time limit and could show "Preparing video…" for as long as the room stayed open.
-  const manualStalled=()=>{if(!stillValid()||request.action==='auto'||active?.abort!==abort)return;manualFailed.add(c.clipId);abort.abort();progressTransfer='';showTransfer();say('The video did not arrive: nobody connected is sending it at the moment. Try again shortly.');notify()};
-  const armIdle=()=>{if(!active||active.abort!==abort)return;clearTimeout(active.idleTimer);const timerGeneration=++idleGeneration;active.idleTimer=setTimeout(()=>{if(timerGeneration!==idleGeneration)return;if(request.action==='auto')timedOut('idle');else manualStalled()},request.action==='auto'?45000:MANUAL_STALL_MS)};active.rearm=armIdle;
+  const manualStalled=()=>{if(!stillValid()||request.action==='auto'||active?.abort!==abort||!markManualClipStall(abort.signal))return;manualFailed.add(c.clipId);abort.abort();progressTransfer='';showTransfer();say('The video stopped arriving. Try again when a participant has a copy.');notify()};
+  const armIdle=()=>{if(!active||active.abort!==abort)return;clearTimeout(active.idleTimer);const timerGeneration=++idleGeneration;active.idleTimer=setTimeout(()=>{if(timerGeneration!==idleGeneration)return;if(request.action==='auto')timedOut('idle');else manualStalled()},request.action==='auto'?45000:MANUAL_STALL_MS)};active.rearm=()=>{lastProgress=clock();armIdle()};
   const extendProbe=()=>{
    // A signed smaller copy may be little larger than the original 256 KiB
    // evidence floor. Require its real quarter-progress (and at least one
@@ -325,6 +325,7 @@ export function createClipViewer(ctx:Context){
   const armExpiry=()=>{if(!active||active.abort!==abort)return;active.expiryTimer=setTimeout(()=>{if(active?.abort!==abort||stamp!==epoch||abort.signal.aborted)return;if(c.expiresAtMs>now()&&(!request.replay||request.replay.expiresAtMs>now())){armExpiry();return}abort.abort();progressTransfer='';showTransfer();say('Clip or replay expired before retrieval finished.')},Math.max(0,Math.min(c.expiresAtMs,request.replay?.expiresAtMs??c.expiresAtMs)-now()))};armExpiry();
   const progress=(p:ClipProgress)=>{if(!stillValid()||p.clipId!==asset.clipId||p.totalBytes!==asset.totalBytes||!Number.isSafeInteger(p.verifiedBytes)||p.verifiedBytes<=verified||p.verifiedBytes>asset.totalBytes||(p.source!=='peer'&&p.source!=='local'))return;
    if(request.action==='auto'&&deadlineExceeded())return;
+   if(request.action!=='auto'&&elapsed(lastProgress)>=MANUAL_STALL_MS){manualStalled();return}
    const earlier=verified;verified=p.verifiedBytes;if(request.action==='auto'&&p.source==='peer')request.resumable=true;lastProgress=clock();const remote=p.remoteVerifiedBytes;
    // Count verified peer payload progress. Protocol overhead and rejected bytes are excluded.
    if(p.source==='peer'){const fromPeers=typeof remote==='number'&&Number.isSafeInteger(remote)?(remote>peerVerified&&remote<=verified?remote-peerVerified:0):verified-earlier;if(request.action==='auto')peerBytes.automatic+=fromPeers;else peerBytes.manual+=fromPeers}

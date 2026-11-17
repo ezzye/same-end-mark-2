@@ -2,8 +2,8 @@ import type {ObjectFetchProgress, ObjectResumeLease} from './contracts';
 import {PeerFetchUnavailable,PartialSupplierUnresponsive} from './peer-fetch-errors';
 import {isCleanPeerFetchAbort,markPartialSupplierDeadline} from './peer-fetch-abort';
 import {
-  isAudioSafetyHold, isClipReconnect, isAutomaticClipTimeout,
-  markAudioSafetyHold, markClipReconnect, markAutomaticClipTimeout,
+  isAudioSafetyHold, isClipReconnect, isAutomaticClipTimeout, isManualClipStall,
+  markAudioSafetyHold, markClipReconnect, markAutomaticClipTimeout, markManualClipStall,
 } from './audio-safety-cancellation';
 
 /** An attempt is abandoned for weak progress only when another source remains. */
@@ -65,6 +65,7 @@ export async function fetchFromFragmentSuppliers<D extends {lengthBytes:number}>
       if (isAudioSafetyHold(signal)) markAudioSafetyHold(child.signal);
       if (isClipReconnect(signal)) markClipReconnect(child.signal);
       if (isAutomaticClipTimeout(signal)) markAutomaticClipTimeout(child.signal);
+      if (isManualClipStall(signal)) markManualClipStall(child.signal);
       child.abort();
     };
     signal.addEventListener('abort',cancelParent,{once:true});

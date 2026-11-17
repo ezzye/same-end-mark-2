@@ -18,3 +18,8 @@ export function isAutomaticClipTimeout(signal:AbortSignal|undefined){return !!si
 const resumableErrors=new WeakSet<object>();
 export function markClipResumableError(error:object){resumableErrors.add(error)}
 export function isClipResumableError(error:unknown){return !!error&&typeof error==='object'&&resumableErrors.has(error)}
+
+// A deliberate retrieval that stalled can safely resume verified pieces, subject to the same integrity checks.
+const manualStalls=new WeakSet<AbortSignal>();
+export function markManualClipStall(signal:AbortSignal){if(signal.aborted)return false;manualStalls.add(signal);return true}
+export function isManualClipStall(signal:AbortSignal|undefined){return !!signal&&manualStalls.has(signal)}

@@ -673,7 +673,7 @@ test('a deliberate Get that makes no verified progress gives up after forty seco
  h.viewer.request('c0','get');await tick();assert.equal(h.viewer.manualGetState('c0'),'preparing');assert.equal(h.viewer.manualGetProgress('c0'),undefined);assert.equal(stalls.length,1,'the watch starts with the request');
  progress({clipId:'c0',totalBytes:1024,verifiedBytes:256,source:'peer'});assert.equal(h.viewer.manualGetProgress('c0'),0.25);assert.equal(stalls.length,2,'progress restarts the watch');
  stalls[0]();assert.equal(signal.aborted,false,'a superseded watch does nothing');
- stalls[1]();assert.equal(signal.aborted,true);assert.match(h.statuses.at(-1),/The video did not arrive/);first.reject(Error('aborted'));await tick();
+ stalls[1]();assert.equal(signal.aborted,true);assert.match(h.statuses.at(-1),/The video stopped arriving/);first.reject(Error('aborted'));await tick();
  assert.equal(h.viewer.manualGetState('c0'),undefined);assert.equal(h.viewer.manualGetFailed('c0'),true);assert.equal(h.viewer.manualGetProgress('c0'),undefined);
  h.download=async id=>{h.calls.push(id);return [Uint8Array.of(1)]};h.viewer.request('c0','get');assert.equal(h.viewer.manualGetFailed('c0'),false,'asking again clears the mark');await tick();assert(h.statuses.at(-1).includes('Clip ready'));assert.deepEqual(h.calls,['c0','c0']);
 }finally{globalThis.setTimeout=native;h.close()}});
@@ -682,3 +682,15 @@ test('a Get that the transfer refuses is marked on the post, and an automatic tr
  const stalls=[];globalThis.setTimeout=(fn,ms,...args)=>{if(ms===40000){stalls.push(fn);return 800}return native(fn,ms,...args)};const d=deferred();let signal;h.download=(_id,s)=>{signal=s;return d.promise};
  h.viewer.start('highlights');await tick();assert.equal(stalls.length,0,'an automatic transfer keeps its own 45 second rule');h.viewer.request('c0','get');assert.equal(stalls.length,1);stalls[0]();assert.equal(signal.aborted,true);d.reject(Error('aborted'));await tick();assert.equal(h.viewer.manualGetFailed('c0'),true);
 }finally{globalThis.setTimeout=native;h.close()}});
+
+test('manual progress watch ignores repeated and unrelated reports and uses elapsed time after timer delays',async()=>{
+ const h=setup(1),t=fakeTimers(h);try{const d=deferred();let signal,progress;h.download=(_id,s,p)=>{signal=s;progress=p;return d.promise};h.viewer.request('c0','get');await tick();
+ for(let i=1;i<=5;i++){t.advance(30000);progress({clipId:'c0',verifiedBytes:i,totalBytes:1024,source:'peer'});assert.equal(signal.aborted,false,'slow verified progress keeps the chosen transfer alive')}
+ t.advance(30000);progress({clipId:'other',verifiedBytes:100,totalBytes:1024,source:'peer'});progress({clipId:'c0',verifiedBytes:5,totalBytes:1024,source:'peer'});t.advance(10000);assert.equal(signal.aborted,true,'unrelated or repeated reports do not reset the deadline');d.reject(Error('aborted'));await tick();assert.equal(h.viewer.manualGetFailed('c0'),true);assert.equal(h.created.length,0);
+ }finally{h.close();t.restore()}
+});
+test('late verified report cannot revive a stalled manual transfer when its timer is delayed',async()=>{
+ const h=setup(1);try{const d=deferred();let signal,progress;h.download=(_id,s,p)=>{signal=s;progress=p;return d.promise};h.viewer.request('c0','get');await tick();h.clock=41001;progress({clipId:'c0',verifiedBytes:1,totalBytes:1024,source:'peer'});assert.equal(signal.aborted,true);d.reject(Error('aborted'));await tick();assert.equal(h.viewer.manualGetFailed('c0'),true);assert.equal(h.created.length,0)}finally{h.close()}
+});
+
+test('a pending deliberate Play stalls and cannot autoplay after timeout',async()=>{const h=setup(1),t=fakeTimers(h);try{const d=deferred();let signal;h.download=(_id,s)=>{signal=s;return d.promise};h.viewer.request('c0','play');await tick();t.advance(40000);assert.equal(signal.aborted,true);d.resolve([Uint8Array.of(1)]);await tick();assert.equal(h.created.length,0);assert.equal(h.viewer.manualGetFailed('c0'),true)}finally{h.close();t.restore()}});

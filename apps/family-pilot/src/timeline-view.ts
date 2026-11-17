@@ -457,7 +457,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const body=row.media.parentElement;
     if(socialFeed&&body&&row.play.parentElement!==body)body.append(row.play);
     else if(!socialFeed&&row.play.parentElement!==row.original.parentElement)row.original.parentElement?.append(row.play);
-    row.play.hidden=socialFeed&&(!card||!value.local&&!value.progressiveReady&&!value.available&&!value.manualGet);
+    row.play.hidden=socialFeed&&(!card||!value.local&&!value.progressiveReady&&!value.available&&!value.manualGet&&!value.manualFailed);
     const replayAction=!socialFeed||value.local||value.progressiveReady?'Play video':getVideoLabel(value.manualGet,value.manualProgress,value.manualFailed);
     row.play.textContent=replayAction;
     row.play.setAttribute('aria-disabled',String(!card||!value.local&&!value.progressiveReady&&(!value.available||!!value.manualGet)));
@@ -581,7 +581,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       row.pictureButton.hidden=kind!=='image';
       row.audioButton.setAttribute('aria-disabled',String(!!sound?.busy||!sound?.local&&!sound?.available));
       row.pictureButton.textContent=row.figure.classList?.contains('picture-expanded')?'Close image':'Open image';row.pictureButton.setAttribute('aria-disabled',String(!visual));
-      row.buttons.get.textContent=getVideoLabel(manualGet,manualProgress,manualFailed);row.buttons.get.hidden=local||!!progressiveReady||!available&&!manualGet;row.buttons.skip.hidden=true;
+      row.buttons.get.textContent=getVideoLabel(manualGet,manualProgress,manualFailed);row.buttons.get.hidden=local||!!progressiveReady||!available&&!manualGet&&!manualFailed;row.buttons.skip.hidden=true;
       if(!description)setText(row.description,note?'':fallback||'Shared moment');
     }else{if(row.buttons.get.parentElement!==row.details)row.details.append(row.buttons.get);row.buttons.get.textContent='Get clip';row.audioButton.hidden=true;row.buttons.play.hidden=false;row.buttons.get.hidden=false;row.buttons.skip.hidden=false;}
     const disabled:Record<ClipAction,boolean>={get:local||available===0||!!manualGet,skip:false,play:!local&&!progressiveReady&&available===0};
