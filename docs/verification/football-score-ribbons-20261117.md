@@ -26,3 +26,11 @@ Earlier room attempts timed out while waiting for a reading and while comparing 
 ## Scope
 
 Browser capture, rendering conditions and scoreboard designs vary. Further evidence is needed on different competitions and sustained physical-device sessions. A capture switch that retains the same track object may not be distinguishable from an ordinary change in the picture. Two clear readings can still be readings of a replay. The tests establish a screen observation, rather than an official current score.
+
+## Production check
+
+PR #413 merged at `84d20528a23f`. GitHub Pages published `c1faaa5d22db` to www.sameend.com. The public manifest and all 39 assets matched the staged bytes. The previous app bundle remained available. The coordinator still matched the package released with PR #409.
+
+Two independent Chrome contexts used the public homepage to create an ordinary unlisted room and join it through its private link. The source supplied a fictional moving canvas and silence at the browser capture boundary. The host enabled screen reading, received two matching samples, put the reading in the composer and pressed Post. The receiver rendered “The shared picture showed HAL 1–0 MAR · clock 34:12.” Verification against the coordinator's member key succeeded and a changed message failed verification.
+
+The first public run delivered the score but the test blocked three requests. Its directory filter omitted the host's read-only invitation review and direct-link status checks. The repeat allowed those reads, kept listing writes blocked, and passed with zero blocked requests, provider calls or transcription downloads. Both owned browser contexts closed. This run used one Mac and a fictional scoreboard. It did not exercise the native share picker, a physical phone or a whole match.
