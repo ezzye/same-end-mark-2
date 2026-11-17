@@ -8,7 +8,7 @@ import {containsNumericalScore} from './numerical-score-policy.mjs';
 import {EVENT_SELECTION_PROMPT} from './event-selection-prompt.mjs';
 import {validateEventSelectionResult} from './event-selection-contract.mjs';
 import {editorPrompt, editorCaptionPrompt} from './editor-prompts.mjs';
-import {hasUnsupportedActorClaim,hasUnsupportedSpecifics,hasUnsupportedFootballDetails,hasUnsupportedRefereeDetail,hasUnsupportedScoreState,needsSourceFirst,sourceQuoteHeading,extractiveUpdate,omitsSourceDevelopment,hasUnnamedDelivery,actorFallback,unsupportedGoalHeadlineRelation} from './editor-actor-policy.mjs';
+import {hasUnsupportedActorClaim,hasUnsupportedSpecifics,hasUnsupportedFootballDetails,hasUnsupportedFirstTouch,hasUnsupportedRefereeDetail,hasUnsupportedScoreState,needsSourceFirst,sourceQuoteHeading,extractiveUpdate,omitsSourceDevelopment,hasUnnamedDelivery,actorFallback,unsupportedGoalHeadlineRelation} from './editor-actor-policy.mjs';
 import {EDITOR_MODEL_KINDS, EDITOR_LIMITS, validateEditorContext, validateEditorFields, validateEditorNotes} from './editor-contract.mjs';
 import {EDITOR_DEFAULT_PROFILE, editorGlossary, glossaryMatches, glossaryQuote} from './editor-glossary.mjs';
 const PROVIDERS = Object.freeze({deepseek:{endpoint:'https://api.deepseek.com/chat/completions',model:'deepseek-flash'},openai:{endpoint:'https://api.openai.com/v1/chat/completions',model:'gpt-6-luna'}});
@@ -353,6 +353,8 @@ export function createProviderCommentary(provider, { apiKey, fetchImpl = fetch, 
       // Corrections retain the stricter correction policy below, even when the
       // same window also contains an ambiguous delivery.
       const gist = standard === 'gist' && purpose === 'editor';
+      // Do not quote uncertain recognition as a fallback for an invented touch.
+      if (purpose === 'editor' && profile === 'football' && output.text && hasUnsupportedFirstTouch(`${editorial.headline}. ${output.text}`, verifiedEvidence)) throw fail('COMMENTARY_POLICY','UNSUPPORTED_FIRST_TOUCH');
       if(gist&&profile==='football'&&output.text&&hasUnsupportedRefereeDetail(`${editorial.headline}. ${output.text}`,verifiedEvidence.map(item=>item.quote))){
         const fallback=actorFallback(transcripts,freshEntries,verifiedEvidence,true);
         if(!fallback||fallback.kind!=='quote')throw fail('COMMENTARY_POLICY');
@@ -638,7 +640,7 @@ export function createProviderCommentary(provider, { apiKey, fetchImpl = fetch, 
       if(provider==='openai' && error===reservationError)throw error;
       // Salvage only whole, fresh source words as a neutral signed quotation.
       const recoverable=(error?.code==='COMMENTARY_RESPONSE' && ['RESULT_SHAPE_OR_LIMIT','EVIDENCE_SHAPE','UNMATCHED_QUOTE','SUPPORT_TOO_WIDE'].includes(error.safeDetail)) || error?.safeDetail==='UNSUPPORTED_AUDIENCE_REACTION' || (error?.code==='COMMENTARY_POLICY' && transcripts.some(s=>freshEntries?.has(s)&&strongCorrectionCue.test(s.text)));
-      if(purpose==='editor' && standard==='gist' && freshEntries && recoverable && error.safeDetail!=='UNRELATED_CORRECTION' && !closed && !signal?.aborted){
+      if(purpose==='editor' && standard==='gist' && freshEntries && recoverable && error.safeDetail!=='UNRELATED_CORRECTION' && error.safeDetail!=='UNSUPPORTED_FIRST_TOUCH' && !closed && !signal?.aborted){
         const moment=citedSourceMoment(transcripts,freshEntries,editorContext?.profile ?? EDITOR_DEFAULT_PROFILE,selectedEvidence);
         if(moment)return {...moment,model,usage:fallbackUsage};
         if((editorContext?.profile ?? EDITOR_DEFAULT_PROFILE)==='boxing') {

@@ -134,3 +134,35 @@ test('gist cannot add the referee view or certainty without cited support',async
  const writer=createDeepseekCommentary({apiKey:'test',standard:'gist',entailmentCheck:async()=>({supported:true}),fetchImpl:async()=>response({kind:'key-moment',headline:'Penalty awarded',text:explicit,significance:3,evidence:[{ref:'1',quote:explicit}]})});
  const post=await writer({purpose:'editor',transcripts:[{id:'a',revision:0,startMs:0,endMs:2000,text:explicit}],freshRefs:[1]});assert.equal(post.text,explicit);
 });
+
+test('first-touch claims require cited touch, attribution and debut evidence in gist mode',async()=>{
+ const generate=async(source,text,headline='Early play',quote=source)=>{
+  const output={kind:'update',headline,text,significance:1,evidence:[{ref:'1',quote}],notes:[],revises:'',explain:''};
+  const writer=createDeepseekCommentary({apiKey:'test',standard:'gist',entailmentCheck:async()=>({supported:true}),fetchImpl:async()=>response(output)});
+  return writer({purpose:'editor',transcripts:[{id:'a',revision:0,startMs:0,endMs:2000,text:source}],freshRefs:[1]});
+ };
+ for(const [source,text] of [
+  ['They are starting quickly here with Zelmik.','Zelmik has his first touch of the ball.'],
+  ['Zelmik has a touch of the ball.','Zelmik has his first touch of the ball.'],
+  ['Zelmik has his first touch of the ball.','Zelmik has his first touch on his debut.'],
+  ['Zelmik may have had his first touch.','Zelmik has his first touch.'],
+  ['Zelmik has his first touch of the ball.','Orven has his first touch of the ball.'],
+  ['Orven passes to Zelmik for his first touch.','Orven has his first touch.'],
+  ['Orven passes to Zelmik for his first touch.','Zelmik has his first touch.'],
+  ['Orven takes his first touch. Zelmik makes his debut.','Orven takes his first touch on his debut.'],
+  ['Zelmik did not have his first touch.','Zelmik had his first touch.'],
+ ]) await assert.rejects(generate(source,text),{code:'COMMENTARY_POLICY'});
+ await assert.rejects(generate('They are starting quickly with Zelmik.','The side start quickly.','Zelmik’s first touch'),{code:'COMMENTARY_POLICY'});
+ await assert.rejects(generate('Zelmik has his first touch. He moves forward.','Zelmik has his first touch.','Early play','He moves forward.'),{code:'COMMENTARY_POLICY'});
+ await assert.rejects(generate('Zelmik did not have his first touch.','Zelmik had his first touch.','Early play','his first touch.'),{code:'COMMENTARY_POLICY'});
+ await assert.rejects(generate('Zelmik did not touch the ball. Zelmik has his first touch.','Zelmik has his first touch.','Early play','Zelmik has his first touch.'),{code:'COMMENTARY_POLICY'});
+ for(const source of [
+  'Zelmik takes his first touch of the ball.',
+  'Zelmik takes his first touch on his debut.',
+  'Orven passes to Zelmik for his first touch.',
+  'Zelmik touches the ball for the first time.',
+  'Zelmik has his first ever touch.',
+  'Zelmik has his first touch, but not his last.',
+ ]) assert.equal((await generate(source,source)).text,source);
+
+});
