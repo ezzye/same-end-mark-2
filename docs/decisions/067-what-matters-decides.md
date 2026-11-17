@@ -35,3 +35,7 @@ The primary host can use the signed Editor decision and its observed speech inte
 A sharer or eligible forwarding peer can give an immutable clip object an extra sending turn when a current, unedited signed key-moment post supports every locally servable clip using those bytes. Use the signed source, recording position and card identity. Ambiguous shared headers, ordinary clips and unavailable or withdrawn evidence fall back to ordinary scheduling. The peer determines priority locally when it accepts the transfer.
 
 Keep essential traffic first. Alternate a preferred optional turn with a fair turn across all eligible peers. Retain channel order, buffer caps and existing transfer permissions. Receiver intent stays local. The protocol adds no field and does not change when viewers can play. The disk-read queue and an already started transfer keep their existing ordering. See the [matched comparison](../verification/key-moment-uplink-20261117.md).
+
+## Boxing replays, 17 November 2026
+
+A replay of a knockdown should be readable as a replay from its headline. A fresh knockdown and count supported by the adjacent source words can receive highlight priority. Preserve any slip decision, negation or uncertainty that qualifies the action. [Source cases and qualification](../verification/boxing-replay-20261117.md)

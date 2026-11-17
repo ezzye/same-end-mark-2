@@ -48,3 +48,5 @@ a social post in ten seconds without help, a reader can follow twenty minutes fr
 right, and most people who joined in the first half stay to the end.
 
 [Reading scores and rounds at either edge](../../verification/lower-score-and-round-20261117.md) covers local football and boxing graphic recognition, an adversarial ticker correction and a native captured tab passing a sharer-approved observation to a viewing peer. Accuracy on a real boxing card and an evening with returning friends remain open.
+
+The [boxing replay trial](../../verification/boxing-replay-20261117.md) compares actual gateway output and signed room cards for a replay and a fresh knockdown. A boxing evening with friends remains an open acceptance check.
