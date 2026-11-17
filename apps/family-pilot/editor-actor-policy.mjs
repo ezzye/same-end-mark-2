@@ -77,10 +77,18 @@ export function hasUnsupportedScoreState(copy, citations) {
     /\b(?:no change (?:to|in) the score|(?:the score|nothing on the board) (?:remains? unchanged|stays? the same|(?:has )?not changed|does not change|changes))\b/giu,
     /\b(?:the (?:match|game|teams?) (?:is|are) )?(?:still )?waiting for (?:the first |a )goal\b/giu,
     /\b(?:as close as (?:it|they|the (?:match|game)) (?:has|have) come|(?:the )?closest (?:chance|(?:it|they) (?:has|have) come))\s+to (?:a )?goal\b/giu,
+    /\bno goals? (?:has|have) been scored(?: yet)?\b|\bneither (?:side|team) (?:has|have) scored(?: yet)?\b/giu,
   ];
   const normalize = s => s.toLocaleLowerCase('en').replace(/\s+/gu,' ').trim();
-  const sources = citations.map(normalize);
-  return patterns.some(pattern => [...copy.matchAll(pattern)].some(match => !sources.some(source => source.includes(normalize(match[0])))));
+  const sourceSentences = citations.flatMap(source => source.match(/[^.!?;]+[.!?;]?/gu) ?? []).map(normalize);
+  const qualified = /\b(?:if|unless|provided|should|would|could|might|may|not|never|isn['’]t|doesn['’]t|didn['’]t|only)\b|\?/iu;
+  return sentences(copy).some(sentence => {
+    const text=normalize(sentence);
+    return patterns.some(pattern => [...sentence.matchAll(pattern)].some(match => {
+      const phrase=normalize(match[0]);
+      return !sourceSentences.some(source => (!source.endsWith('?') && source.replace(/[.!?;]+$/u,'') === text) || (source.includes(phrase) && !qualified.test(source)));
+    }));
+  });
 }
 export function hasUnsupportedFootballDetails(text, sources) {
   const sourceClauses = sources.flatMap(sentences);

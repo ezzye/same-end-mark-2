@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createDeepseekCommentary} from '../deepseek-commentary.mjs';
+import {hasUnsupportedScoreState} from '../editor-actor-policy.mjs';
 const envelope=value=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(value)}}]}));
 const context={brief:'',story:[],profile:'football',notebook:{programme:'',people:[],threads:[],settled:[]}};
 async function run(source,text,headline='A chance goes wide'){
@@ -10,9 +11,17 @@ async function run(source,text,headline='A chance goes wide'){
 }
 test('gist cannot add unreported score state or score comparisons to a genuine chance',async()=>{
  const source='Mara races clear and strikes the ball. It flashes just wide of the post.';
- for(const addition of ['It stays goalless.','There is no change to the score.','Nothing on the board changes.','The game is still waiting for a goal.','That is as close as it has come to a goal.','The teams remain level.']){
+ for(const addition of ['It stays goalless.','There is no change to the score.','Nothing on the board changes.','The game is still waiting for a goal.','That is as close as it has come to a goal.','The teams remain level.','No goals have been scored yet.','Neither side has scored.']){
   const result=await run(source,`${source} ${addition}`);assert(!result.text.includes(addition),addition);assert.match(result.text,/wide of the post/);assert.equal(result.kind,'key-moment');
  }
+});
+test('conditional and negated source cannot authorise an unconditional score claim',async()=>{
+ for(const source of ['If it stays goalless, extra time follows.','It stays goalless only if the goal is disallowed.','It does not stay goalless.']){
+  assert.equal(hasUnsupportedScoreState('It stays goalless.',[source]),true,source);
+  const result=await run(source,'It stays goalless.');assert.equal(result.text,source);
+ }
+ assert.equal(hasUnsupportedScoreState('It stays goalless.',['It stays goalless?']),true);
+ const source='If it stays goalless, extra time follows.';const exact=await run(source,source);assert.equal(exact.text,source);
 });
 test('source-reported non-numeric score state survives while ordinary chance wording is not blocked',async()=>{
  const source='Mara shoots just wide. The match remains goalless.';
