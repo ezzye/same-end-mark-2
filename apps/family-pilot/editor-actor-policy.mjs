@@ -219,3 +219,22 @@ export function actorFallback(transcripts, freshEntries, cited = [], requireCite
   }
   return undefined;
 }
+
+// Narrow headline tripwire: two observed ways a scoring headline can merge a
+// cross or direction with a goal. Each relationship must occur in one cited
+// quotation; this is not a general semantic or causation check. Leave qualified
+// and retrospective accounts to their existing handling, never relabel them Goal.
+export function unsupportedGoalHeadlineRelation(headline, quotes) {
+  if (typeof headline !== 'string' || !Array.isArray(quotes)) return false;
+  const source = quotes.filter(q => typeof q === 'string');
+  const qualified = /\b(?:not|never|no|disallowed|cancelled|canceled|overturned|replay|replayed|earlier|previously|might|may|could|would)\b|\?/iu;
+  if (qualified.test(headline) || source.some(q => qualified.test(q))) return false;
+  if (!source.some(q => /\b(?:goal|scor(?:e|es|ed))\b/iu.test(q))) return false;
+  const direction = /\bscor(?:e|es|ed)\b[^.!?]{0,45}\bfrom (?:the )?(right|left)\b/iu.exec(headline)?.[1]?.toLowerCase();
+  if (direction && !source.some(q => {
+    const match = /\bscor(?:e|es|ed)\b[^.!?]{0,45}\bfrom (?:the )?(right|left)\b/iu.exec(q);
+    return match?.[1]?.toLowerCase() === direction;
+  })) return true;
+  const crossIntoNet = /\b(?:ball )?cross(?:es|ed)\b[^.!?]{0,35}\binto (?:the )?net\b/iu;
+  return crossIntoNet.test(headline) && !source.some(q => crossIntoNet.test(q));
+}

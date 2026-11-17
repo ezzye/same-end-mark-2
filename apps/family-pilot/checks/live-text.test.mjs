@@ -8,7 +8,7 @@ const live=(text,kind='update')=>subedit({kind,headline:'A chance goes over',tex
 
 test('the Editor is told to write live text from the transcript, not to pass it through',()=>{
  for(const profile of ['football','general']){const p=editorPrompt(profile);
-  assert.match(p,/Write live text, not a transcript\./);assert.match(p,/Write a full passage, not a single sentence\./);assert.match(p,/two or three short paragraphs, separated by a blank line, of about 90 to 180 words/);assert.match(p,/rather than padding/);assert.match(p,/at most 1,500 characters and 2,400 UTF-8 bytes/);assert.match(p,/never print the garble/);assert.match(p,/Never state a numerical score in the text or headline/);
+  assert.match(p,/Write live text, not a transcript\./);assert.match(p,/Choose its length to fit the distinct facts supported by the quotations you cite/);assert.match(p,/Never repeat the same action in different words to fill space/);assert.match(p,/do not merge separate actions/);assert.match(p,/at most 1,500 characters and 2,400 UTF-8 bytes/);assert.match(p,/never print the garble/);assert.match(p,/Never state a numerical score in the text or headline/);
   assert.match(p,/Repair the grammar and ordinary words of garbled speech when you write/);assert.doesNotMatch(p,/Never silently repair garbled speech/);assert.match(p,/never guess a person, team, role or score/);
   assert.match(p,/The room reads your posts instead of the raw transcript/);}
  assert.match(editorCaptionPrompt('football'),/Never silently repair garbled speech/,'captions keep the stricter rule');
@@ -16,9 +16,8 @@ test('the Editor is told to write live text from the transcript, not to pass it 
 
 test('live-text sub-editing asks for complete sentences without padding',()=>{
  assert.deepEqual(live(good),[]);assert.equal(LIVE_TEXT_MAX,1400);
- const rich=(text,sourceWords)=>subedit({kind:'update',headline:'A chance goes over',text},[],[],{liveText:true,sourceWords});
- assert.match(rich('Spain have the ball.',120).join(' '),/Too thin for what was said\. Write a full passage of two or three short paragraphs/,'plenty was said, one sentence was written');
- assert.deepEqual(rich('Spain have the ball.',20),[],'little was said: a short post is right');
+ const rich=text=>subedit({kind:'update',headline:'A chance goes over',text},[],[],{liveText:true});
+ assert.deepEqual(rich('Spain have the ball.'),[],'a short complete account is not forced longer by repeated source words');
  assert.deepEqual(rich(good+'\n\n'+good,400),[],'two paragraphs separated by a blank line');
  assert.match(rich(good+'\n'+good,400).join(' '),/one blank line and use no other line breaks/);assert.match(rich(good+'\n\n\n'+good,400).join(' '),/one blank line/);
  assert.deepEqual(live('Spain have the ball.'),[],'a short supported sentence does not prompt padding');
@@ -89,7 +88,7 @@ test('a passage of several paragraphs is a signed post of its own version; short
  const story=m.editorStory([long,short],()=>'current');assert.equal(story.length,2);assert(story[0].text.length<=400,'the running order carries the opening of a passage, not all of it');assert(para.startsWith(story[0].text.slice(0,60)));assert.match(story[0].text,/[.!?]$/);
 });
 
-test('the gist standard accepts a full passage the strict standard would replace, and still refuses an invented decisive event',async()=>{
+test('the live-text verifier receives cited quotations and refusal falls back to source words',async()=>{
  const {createDeepseekCommentary}=await import('../deepseek-commentary.mjs');
  const lines=['England press high and win the ball back in the Spanish half.','An early ball goes into the box and the goalkeeper gathers it.','The England team is on the front foot.'];
  const transcripts=lines.map((text,i)=>({id:'g'+i,revision:0,text,startMs:i*9000,endMs:i*9000+8000}));
@@ -99,7 +98,7 @@ test('the gist standard accepts a full passage the strict standard would replace
  const run=(standard,verdict,seen=[])=>createDeepseekCommentary({apiKey:'k',timeoutMs:1000,standard,fetchImpl:async()=>reply(model),entailmentCheck:async input=>{seen.push(input);return {supported:verdict}}})({transcripts,purpose:'editor',freshRefs:[1,2,3],context:{brief:'',story:[],profile:'football'}});
  const seen=[];const accepted=await run('gist',true,seen);
  assert.equal(accepted.text,passage);assert.equal(accepted.headline,'England press and probe','the Editor\'s headline is kept');assert.equal(accepted.kind,'update');
- assert.deepEqual(seen[0].excerpts,lines,'the check reads the passage against everything said, not two short quotations');assert.equal(seen[0].sources,undefined);
+ assert.deepEqual(seen[0].sources,[{quote:model.evidence[0].quote,passage:lines[0]}],'the check sees the cited quote and its context, not uncited excerpts');assert.equal(seen[0].excerpts,undefined);
  const fallback=await run('gist',false);assert.equal(fallback.kind,'quote');assert.equal(fallback.text,lines[0]);assert.equal(fallback.evidence[0].quote,lines[0]);
  const strict=await run('strict',true);assert.notEqual(strict.headline,'England press and probe','the strict standard is unchanged where a caller asks for it');
  assert.throws(()=>createDeepseekCommentary({apiKey:'k',standard:'loose'}),{code:'COMMENTARY_CONFIG'});
@@ -138,7 +137,7 @@ test('provider verification checks factual claims rather than accepting invented
  const transcripts=[{id:'s',revision:0,text:'England take the lead through a header.',startMs:0,endMs:8000}];
  const fetchImpl=async(_url,options)=>{const body=JSON.parse(options.body);calls.push(body);return calls.length===1?response({kind:'key-moment',headline:'England lead',text:'England take the lead through a header.',significance:3,evidence:[{ref:'1',quote:'England take the lead'}],notes:[],explain:'',revises:''}):response({supported:true});};
  await createDeepseekCommentary({apiKey:'fixture',timeoutMs:1000,standard:'gist',fetchImpl})({transcripts,purpose:'editor',freshRefs:[1],context:{brief:'',story:[],profile:'football',screen:'Scoreboard: ESP 0–1 ENG · clock 34:12.'}});
- assert.equal(calls.length,2);const check=calls[1].messages;assert.match(check[0].content,/never invent or infer actors/);assert.match(check[0].content,/unsupported, ambiguous or contradicted/);assert.deepEqual(JSON.parse(check[1].content).excerpts,[transcripts[0].text]);
+ assert.equal(calls.length,2);const check=calls[1].messages;assert.match(check[0].content,/never invent or infer actors/);assert.match(check[0].content,/unsupported, ambiguous or contradicted/);assert.deepEqual(JSON.parse(check[1].content).sources,[{quote:'England take the lead',passage:transcripts[0].text}]);assert.match(check[0].content,/never support for a claim absent from its quotation/);
 });
 
 test('invented audience reactions and questions fall back to complete fresh source words',async()=>{
@@ -288,4 +287,30 @@ test('boxing replay and slip cannot become a fresh knockdown, including recovery
  for(const qualified of [replay,['Blue is not actually knocked down by the right hand.','Blue beats the count and the fight continues.'],['Blue is knocked down by the right hand, or at least that is what the commentator thought.','Blue beats the count and the fight continues.']]){const r=await run(qualified,broken);assert.equal(r.kind,'update');assert.equal(r.text,qualified.join(' '));assert.deepEqual(r.evidence.map(e=>e.quote),qualified);}
  const noise=['Blue is knocked down by the right hand. [NOISE]','Blue beats the count and the fight continues.'];await assert.rejects(run(noise,suggested),{code:'COMMENTARY_POLICY'});
  const correction=['Correction: the referee called it a slip, not a knockdown.'];const corrected=await run(correction,lines=>({kind:'correction',headline:'Correction',text:lines[0],significance:2,evidence:[{ref:'1',quote:lines[0]}]}));assert.equal(corrected.kind,'correction');assert.equal(corrected.text,correction[0]);
+});
+
+test('goal headline relations need support in one cited quotation, independently of verifier verdict',async()=>{
+ const {createDeepseekCommentary}=await import('../deepseek-commentary.mjs');
+ const reply=x=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(x)}}]}),{status:200});
+ const run=async(headline,lines,text='The home team scores. The ball is in the net.')=>{
+  const transcripts=lines.map((text,i)=>({id:'goal'+i,revision:0,text,startMs:i*9000,endMs:i*9000+8000}));let checked;
+  const model={kind:'key-moment',headline,text,significance:3,evidence:lines.map((quote,i)=>({ref:String(i+1),quote})),notes:[],explain:'',revises:''};
+  const result=await createDeepseekCommentary({apiKey:'fixture',standard:'gist',timeoutMs:1000,fetchImpl:async()=>reply(model),entailmentCheck:async input=>{checked=input;return {supported:true}}})({transcripts,purpose:'editor',freshRefs:lines.map((_,i)=>i+1),context:{brief:'',story:[],profile:'football'}});
+  return {result,checked};
+ };
+ const split=['The home team attacks down the right, across comes into the penalty area.','Goal - The Home Team has scored. The ball is in the net. The Home Team needs one more.'];
+ for(const headline of ['Home team score from the right','Ball crosses into net']){const {result,checked}=await run(headline,split);assert.equal(result.headline,'Goal');assert.equal(checked.headline,'Goal');assert.equal(result.text,'The home team scores. The ball is in the net.');assert.deepEqual(result.evidence.map(e=>e.quote),split);}
+ for(const [headline,source] of [['Home team score from the right','The home team scores from the right. The ball is in the net.'],['Ball crosses into net','The ball crosses into the net. Goal for the home team.']]){const {result}=await run(headline,[source]);assert.equal(result.headline,headline);}
+});
+
+test('goal headline tripwire leaves negated and replay accounts to their existing policies',async()=>{
+ const {unsupportedGoalHeadlineRelation:guard}=await import('../editor-actor-policy.mjs');
+ assert.equal(guard('Goal not scored from the right',['The goal was not scored from the right.']),false);
+ assert.equal(guard('Replay: ball crosses into net',['A replay shows the ball crosses into the net.']),false);
+ assert.equal(guard('Home team score from the right',['The attack comes from the right.','The goal was disallowed.']),false);
+ assert.equal(guard('Home team score from the right',['The attack comes from the right.','The home team scores.']),true);
+ assert.equal(guard('Home team score from the right',['The home team scores from the left.']),true);
+ assert.equal(guard('Home team score from the left',['The home team scores from the right.']),true);
+ assert.equal(guard('Home team score from the right',['The home team scores from the right.']),false);
+ assert.equal(guard('Home team score from the left',['The home team scores from the left.']),false);
 });

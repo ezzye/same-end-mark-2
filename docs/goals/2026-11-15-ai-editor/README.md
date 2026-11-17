@@ -227,3 +227,7 @@ The [boxing replay trial](../../verification/boxing-replay-20261117.md) compares
 - **17 November, score position.** The physical viewer exposed a separate inference. “Needs one more” can follow a goal without establishing that a team was behind. For that class of call, the Editor checks deficit or lead wording against its citations before posting.
 
 [Standalone scoring calls and the 5G viewer](../../verification/standalone-goal-after-score-cleanup-20261117.md) records both releases, the ruling race and the public phone results.
+
+- **17 November, cited detail without padding (local patch).** Removed the transcript word-count minimum, asked the Editor to size a coherent account to distinct cited facts and avoid ambiguous headlines, and passed cited quotations and their context to the live-text verifier. See [ADR-073](../../decisions/073-cited-detail-without-padding.md). Real-provider comparison, independent editorial reading, device checks and release remain open.
+
+- **17 November, goal headline tripwire (local patch).** A bounded provider replay prompted narrow protection for unsupported “score from the right/left” and “crosses into the net” relations. Each must be present in one cited quote; qualified and correction cases are left to existing policies. See ADR-073.

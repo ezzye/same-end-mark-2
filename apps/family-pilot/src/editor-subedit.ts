@@ -83,7 +83,7 @@ function textCandidates(text: string): Candidate[] {
   return out;
 }
 
-export function subedit(post: SubeditPost, story: SubeditStory = [], names: readonly string[] = [], options: {liveText?: boolean; sourceWords?: number} = {}): string[] {
+export function subedit(post: SubeditPost, story: SubeditStory = [], names: readonly string[] = [], options: {liveText?: boolean} = {}): string[] {
   const p: Partial<SubeditPost> = post !== null && typeof post === 'object' ? post : {};
   if (p.kind === 'explainer' || p.kind === 'quote') return [];
   const headline = str(p.headline);
@@ -128,9 +128,6 @@ export function subedit(post: SubeditPost, story: SubeditStory = [], names: read
     if (sentences.some(s => /^\p{Ll}/u.test(s))) notes.push('Every sentence must be complete and start properly; one reads as a fragment.');
     if (sentences.some(s => /^(?:A|An|The)\s+(?:(?:fine|great|good|brilliant|excellent)\s+)?(?:save|chance|shot|cross)\s+(?:from|by)\s+[^,]+,\s+(?:whose\s+[^,]+|(?:with\s+)?(?:[\p{L}\x27’-]+\s+){0,3}[\p{L}]+ing\s+[^,]+)[.!?]["'”’)]*$/u.test(s))) notes.push('Give the main clause a finite verb; a relative clause alone is not a complete sentence.');
     if (text.length > LIVE_TEXT_MAX) notes.push(`Shorten the text to under ${LIVE_TEXT_MAX} characters.`);
-    // A lone sentence leaves the reader lost when one word is wrong. Where the source words are plentiful, ask for a passage.
-    const source = Number.isFinite(options?.sourceWords) ? Number(options.sourceWords) : 0;
-    if (p.kind !== 'recap' && source >= 50 && wordsOf(body).length < Math.min(60, Math.floor(source * 0.5))) notes.push('Too thin for what was said. Write a full passage of two or three short paragraphs separated by a blank line: what happened, the build-up and detail, and what the speakers made of it.');
     if (/[^\n]\n[^\n]/u.test(text) || /\n{3,}/u.test(text)) notes.push('Separate paragraphs with one blank line and use no other line breaks.');
     if (/\[(?:BLANK_AUDIO|NOISE|MUSIC|APPLAUSE)\]|>>/iu.test(text)) notes.push('Remove speech-recognition markers; write clean prose.');
   }
