@@ -521,3 +521,66 @@ test('additional publisher must introduce a fragment manifest before a holder ca
  assert.deepEqual(await viewer.audioDownload(parent.clipId,signal),bytes);
  assert(reads.includes(card.payload.manifest.infoHash));
 });
+
+test('a viewer keeps admitted words when the sharer leaves and rejects further speech from that peer', async () => {
+  const identity = await createSourceIdentity();
+  const source = {member: 'c'.repeat(64), sourceKey: identity.publicKey, generation: 1};
+  const engines = new Map(), wire = [], links = new Set(['publisher','viewer']);
+  const expiresAtMs = Date.now() + 120000;
+  let grant = 1;
+  for (const id of links) engines.set(id, engine(engines));
+  function hub(id) {
+    const result = createSourceClipHub({
+      roomId: 'room', expiresAtMs, engine: engines.get(id), current: () => true,
+      peers: () => [...links].filter(peer => peer !== id),
+      send(to,raw) { wire.push({from:id,to,raw}); return true; },
+      canForward: () => true, changed() {}, added() {},
+      mayPublish: (s,peer,local) => grant === s.generation && links.has('publisher') &&
+        (local ? id === 'publisher' : peer === 'publisher'),
+      mayDisplayAccepted: s => grant === s.generation
+    });
+    result.register(source, id === 'publisher' ? identity.privateKey : undefined);
+    return result;
+  }
+  function sent(type) {
+    return wire.find(m => m.to === 'viewer' && JSON.parse(m.raw).payload.type === type).raw;
+  }
+  const publisher = hub('publisher'), viewer = hub('viewer');
+  try {
+    const card = await publisher.publish(source, 'Original', items(9), 2000, new AbortController().signal);
+    viewer.receive('publisher', sent('clip-card'));
+    const reading = await signClipAudioProof({
+      type: 'clip-audio-transcript', version: 'semk2-clip-audio/1', roomId: 'room',
+      sourceKey: source.sourceKey, clipId: card.clipId, manifestSha256: card.manifest.sha256,
+      durationMs: card.durationMs, sampleStartMs: 0, sampleEndMs: 2000,
+      id: randomKey(), revision: 0, text: 'A shot and a goal.'
+    }, identity.privateKey, card);
+    assert(publisher.publishRecognition(source, card, reading, () => true));
+    const frame = sent('clip-audio-transcript');
+    viewer.receive('publisher', frame);
+    assert.equal(viewer.recognitions().length, 1);
+
+    links.delete('publisher');
+    viewer.forgetPeer('publisher');
+    assert.equal(viewer.recognitions()[0].text, reading.text);
+    assert.equal(viewer.captionFor(card).recognition.text, reading.text);
+    const {signature, ...unsigned} = reading;
+    const revised = await signClipAudioProof({...unsigned, revision: 1, text: 'An unseen correction.'}, identity.privateKey, card);
+    viewer.receive('publisher', JSON.stringify({...JSON.parse(frame), payload: revised}));
+    assert.equal(viewer.recognitions()[0].text, reading.text);
+
+    links.add('publisher');
+    assert.equal(viewer.recognitions().length, 1);
+    links.delete('publisher');
+    grant = 2;
+    assert.equal(viewer.recognitions().length, 0);
+    assert.equal(viewer.captionFor(card).recognition, undefined);
+    links.add('publisher');
+    viewer.register({...source, generation: 2});
+    viewer.receive('publisher', frame);
+    assert.equal(viewer.recognitions().length, 0);
+  } finally {
+    publisher.clear();
+    viewer.clear();
+  }
+});
