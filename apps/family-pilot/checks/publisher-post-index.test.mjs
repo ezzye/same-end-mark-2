@@ -152,7 +152,8 @@ test('maximum negotiated snapshots fit a 32 KiB frame independently',()=>{
  const max=Number.MAX_SAFE_INTEGER,entries=Array.from({length:64},(_,i)=>({member:'f'.repeat(64),sourceKey:key(),generation:1000000,clipId:key(),cardSha256:'f'.repeat(64),expiresAtMs:max,committedAtMs:max-1}));
  const base={type:'publisher-post-snapshot',nonce:key(),revision:max,roomExpiresAtMs:max,asOfMs:max-1,entries};
  const captions=entries.map(e=>({clipId:e.clipId,captionSha256:'f'.repeat(64)}));const renditions=entries.map(e=>({clipId:e.clipId,renditionSha256:'f'.repeat(64)}));
- for(const extra of [{captions},{renditions}])assert(Buffer.byteLength(JSON.stringify({...base,...extra}),'utf8')<32768);
+ const renditionsV2=entries.map(e=>({clipId:e.clipId,renditionSha256:'f'.repeat(64)}));
+ for(const extra of [{captions},{renditions},{renditionsV2}])assert(Buffer.byteLength(JSON.stringify({...base,...extra}),'utf8')<32768);
  assert(Buffer.byteLength(JSON.stringify({...base,captions,renditions}),'utf8')>32768);
 });
 
@@ -196,4 +197,17 @@ test('still index rejects orphan, duplicate and excessive metadata and fits boun
  const f=setup(),parent=f.proof();commitPublisherPost(f.room,'publisher',parent,f.now);
  for(const still of [[{clipId:key(),stillSha256:hash('x')}],[{clipId:parent.clipId,stillSha256:hash('x')},{clipId:parent.clipId,stillSha256:hash('y')}],[{clipId:parent.clipId,stillSha256:'wrong'}]]){const room=structuredClone(f.room);room.publisherPostIndex.stillsPrimary=still;assert.throws(()=>readPublisherPostIndex(room,'holder',f.now,false,false,false,'primary'),/unavailable/)}
  const max=Number.MAX_SAFE_INTEGER,entries=Array.from({length:64},()=>({member:'f'.repeat(64),sourceKey:key(),generation:1000000,clipId:key(),cardSha256:'f'.repeat(64),expiresAtMs:max,committedAtMs:max-1}));const stills=entries.map(e=>({clipId:e.clipId,stillSha256:'f'.repeat(64)}));assert(Buffer.byteLength(JSON.stringify({type:'publisher-post-snapshot',nonce:key(),revision:max,roomExpiresAtMs:max,asOfMs:max-1,entries,stills}))<32768);
+});
+
+test('v2 rendition slots append independently without changing the v1 commitment',()=>{
+ const f=setup(),parent=f.proof();commitPublisherPost(f.room,'publisher',parent,f.now);
+ const proof=(version,profile,digest)=>{const unsigned={version,roomId:f.room.roomId,member:f.member,sourceKey:f.publisher.publicKey,generation:1,clipId:parent.clipId,cardSha256:parent.cardSha256,renditionSha256:hash(digest),expiresAtMs:parent.expiresAtMs,...(profile?{profile}:{})};return {...unsigned,signature:sign(null,publisherRenditionPayload(unsigned),f.publisher.privateKey).toString('base64url')}};
+ const v1=proof('semk2-source-rendition/1',null,'legacy'),tiny=proof('semk2-source-rendition/2','tiny','tiny'),medium=proof('semk2-source-rendition/2','medium','medium');
+ for(const p of [v1,tiny,medium])assert.equal(commitPublisherRendition(f.room,'publisher',p,f.now).inserted,true);
+ assert.equal(commitPublisherRendition(f.room,'publisher',tiny,f.now).inserted,false);
+ assert.throws(()=>commitPublisherRendition(f.room,'publisher',proof('semk2-source-rendition/2','tiny','other'),f.now),/conflict/);
+ assert.throws(()=>commitPublisherRendition(f.room,'publisher',proof('semk2-source-rendition/2','small','small'),f.now),/conflict/);
+ const legacy=readPublisherPostIndex(f.room,'holder',f.now,false,true);assert.equal(legacy.renditionsV2,undefined);assert.equal(legacy.renditions[0].renditionSha256,hash('legacy'));
+ const extended=readPublisherPostIndex(f.room,'holder',f.now,false,'ladder-tiny/2');assert.deepEqual(extended.renditionsV2.map(x=>x.renditionSha256),[hash('tiny')]);assert.equal(extended.renditions,undefined);assert.equal(readPublisherPostIndex(f.room,'holder',f.now,false,'ladder-medium/2').renditionsV2.length,1);
+ assert.equal(readPublisherPostIndex(f.room,'holder',parent.expiresAtMs,false,'ladder-tiny/2').renditionsV2.length,0);
 });

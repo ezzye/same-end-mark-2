@@ -105,3 +105,12 @@ test('still snapshots negotiate independently and a rejected refresh invalidates
  }});
  try{const deadline=Date.now()+5000;while(!control.still(entry.clipId,'extra')&&Date.now()<deadline)await tick();assert.equal(control.still(entry.clipId)?.stillSha256,'c'.repeat(64));assert.equal(control.still(entry.clipId,'extra')?.stillSha256,'d'.repeat(64));assert.deepEqual(requests.map(m=>m.includeStills??'post'),['post','primary','extra']);rejectPrimary=true;control.receive({type:'publisher-post-changed'});const stop=Date.now()+4000;while(control.still(entry.clipId)&&Date.now()<stop)await tick();assert.equal(control.still(entry.clipId),undefined)}finally{control.close()}
 });
+
+test('ladder snapshots use three bounded negotiated reads and expose separate fresh proofs',async()=>{
+ const owner=await createSourceIdentity(),source=await createSourceIdentity(),now=Date.now(),expiresAtMs=now+120000,entry={member:'a'.repeat(64),sourceKey:source.publicKey,generation:1,clipId:randomKey(),cardSha256:'b'.repeat(64),committedAtMs:now,expiresAtMs:now+60000};
+ let control;const requests=[];const digests={tiny:'c'.repeat(64),small:'d'.repeat(64),medium:'e'.repeat(64)};
+ control=createPublisherControl({roomId:'room',ownerKey:owner.publicKey,expiresAtMs,selfId:'viewer',sessionGeneration:1,viewerKey:'',postIndex:true,renditionIndex:true,ladderIndex:true,current:()=>true,peerCurrent:()=>true,changed(){},onSources(){},onRevoked(){},send(m){
+  if(m.type!=='publisher-post-sync')return;requests.push(m);const profile=typeof m.includeRenditions==='string'?m.includeRenditions.slice(7,-2):undefined;queueMicrotask(()=>control.receive({type:'publisher-post-snapshot',nonce:m.nonce,revision:1,asOfMs:Date.now(),roomExpiresAtMs:expiresAtMs,entries:[entry],...(m.includeRenditions===1?{renditions:[]}:profile?{renditionsV2:[{clipId:entry.clipId,renditionSha256:digests[profile]}]}:{})}));
+ }});
+ try{const deadline=Date.now()+8500;while(!control.rendition(entry.clipId,'medium')&&Date.now()<deadline)await tick();for(const name of ['tiny','small','medium'])assert.equal(control.rendition(entry.clipId,name)?.renditionSha256,digests[name]);assert.deepEqual(requests.map(m=>m.includeRenditions??'post'),['post',1,'ladder-tiny/2','ladder-small/2','ladder-medium/2'])}finally{control.close()}
+});

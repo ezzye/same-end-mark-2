@@ -19,15 +19,15 @@ export async function publicAppAssets({base,pagesDir}={}) {
  const renditionProof={renditionPath:rendition.asset.path,renditionSha256:rendition.asset.sha256};
  if(!pagesDir){const origin=new URL(base).origin;return {base,frontendOrigin:origin,controlOrigin:origin,aiOrigin:null,appPath:'/app.js',index:template,app,...renditionProof,assetPaths:['/', '/app.js',rendition.asset.path,...Object.keys(PAGE_ASSETS),...Object.keys(ASR_HTTP_ASSETS),...Object.keys(OCR_HTTP_ASSETS)],staticMode:false};}
  const manifest=JSON.parse(await readFile(join(pagesDir,'manifest.json'),'utf8'));
- assert.deepEqual(Object.keys(manifest).sort(),['aiOrigin','appPath','assets','controlOrigin','domain','version']);
- const {domain,controlOrigin,aiOrigin,appPath,assets}=manifest;
+ assert.deepEqual(Object.keys(manifest).sort(),['aiOrigin','appPath','assets','controlOrigin','domain','version',...(manifest.mediaLadderOrigin?['mediaLadderOrigin']:[])].sort());
+ const {domain,controlOrigin,aiOrigin,appPath,assets,mediaLadderOrigin}=manifest;
  assert.equal(manifest.version,1);assert(typeof domain==='string'&&validOrigin('https://'+domain)&&!domain.includes(':'));
  assert(validOrigin(controlOrigin)&&validOrigin(aiOrigin));
  assert.equal(controlOrigin,new URL(base).origin,'Control origin differs from deployment');
  assert.equal('https://'+domain,process.env.PILOT_PAGES_ORIGIN||'https://www.sameend.com','Frontend origin differs from expected domain');
  assert.equal(appPath,'/app-'+hash(app).slice(0,16)+'.js');
  assert.equal(await readFile(join(pagesDir,'CNAME'),'utf8'),domain+'\n');assert.equal((await readFile(join(pagesDir,'.nojekyll'))).length,0);
- const index=Buffer.from(renderPagesIndex({template:template.toString('utf8'),controlOrigin,aiOrigin,appPath}));
+ const index=Buffer.from(renderPagesIndex({template:template.toString('utf8'),controlOrigin,aiOrigin,appPath,mediaLadderOrigin}));
  const pagePaths=Object.keys(PAGE_ASSETS).flatMap(path=>path==='/favicon.ico'?[path,pagesIconPath]:[path]);
  const expectedPaths=['/index.html',appPath,pagesRetirementWorkerPath,rendition.asset.path,...pagePaths,...Object.keys(ASR_HTTP_ASSETS),...Object.keys(OCR_HTTP_ASSETS)];
  assert(Array.isArray(assets));assert.deepEqual(assets.map(x=>x.path),expectedPaths);
