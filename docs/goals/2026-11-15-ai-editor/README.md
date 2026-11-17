@@ -237,3 +237,7 @@ The [boxing replay trial](../../verification/boxing-replay-20261117.md) compares
 ### 17 November 2026 — bounded second provider
 
 [ADR-074](../../decisions/074-capped-ai-providers.md) adds the owner-approved OpenAI credit benefit, a dedicated key and a durable reservation cap. Independent reading held Luna out of the Editor role: DeepSeek retains commentary/Editor; Luna is qualified on the recorded fictional cases for captions and moment selection, with prepaid DeepSeek fallback and explicit no-AI behavior. Current-source tests passed; [live release verification](../../verification/capped-openai-release-20261117.md) records the deployed hashes, successful guarded production caption, private-room cleanup, and pre-existing desktop qualification gap. No media or room chat is added to provider inputs. The original dirty checkout remains preserved.
+
+### 17 November — private recorded football, actual two-provider qualification
+
+[Recorded-football evidence](../../verification/real-recorded-football-20261117.md): both existing live provider routes and the persistent credit configuration were verified. Six real generation attempts used actual local recognition; an accepted scene was independently rejected for an unsupported detail, and later caption/Editor replies failed validation. No raw media was sent to providers. The separate signed-media/transcript browser journey passed, but provider output was not part of that delivered stream. Editorial acceptance stays open; this increment changes tests and evidence only.
