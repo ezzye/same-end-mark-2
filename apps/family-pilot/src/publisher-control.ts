@@ -109,14 +109,20 @@ export function createPublisherControl(o:Options){
  }
  function mayPublish(source:Source,peer:string,local:boolean){if(!live())return false;const q={...source,peerId:local?o.selfId:peer};return local?registry.mayPublishSelf({...q,sessionGeneration:o.sessionGeneration}):registry.mayPublish({...q,peerGeneration:o.sessionGeneration})}
  function membership(revision:number,departed?:string){if(!live())return;if(departed){registry.peerLeft(departed,revision);bindings.delete(departed);for(const [m,r] of requests)if(r.peerId===departed)requests.delete(m)}else registry.membershipChanged(revision);schedule(1200);signal()}
- let reportedInvalidGrant='';
- const watchdog=setInterval(()=>{if(!live())return;const record=snapshot?.records?.find((r:any)=>r.member===member&&r.sourceKey===identity?.publicKey&&r.action==='grant');
+ let reportedInvalidGrant='',displayState='';
+ const watchdog=setInterval(()=>{
+  if(!live())return;
+  // Snapshot changes signal separately. Detect grants expiring between them,
+  // including a remote sharer whose caption is visible on this device.
+  const visible=(snapshot?.records??[]).filter((r:Source)=>registry.mayDisplayAccepted(r)).map((r:Source)=>r.member).join(',');
+  if(visible!==displayState){displayState=visible;signal()}
+  const record=snapshot?.records?.find((r:any)=>r.member===member&&r.sourceKey===identity?.publicKey&&r.action==='grant');
   if(record&&!mayPublish({member,sourceKey:record.sourceKey,generation:record.generation},'',true)){o.onRevoked();const key=`${record.member}:${record.sourceKey}:${record.generation}`;if(reportedInvalidGrant!==key){reportedInvalidGrant=key;signal()}}
   else reportedInvalidGrant='';
  },1000);
  function close(){closed=true;requests.clear();bindings.clear();snapshot=undefined;clearInterval(watchdog);if(refreshTimer!==undefined)clearTimeout(refreshTimer);if(postTimer!==undefined)clearTimeout(postTimer);postRegistry?.clear();if(postPending){clearTimeout(postPending.timer);postPending.reject(Error('Post index closed'));postPending=undefined}for(const p of postCommits.values()){clearTimeout(p.timer);p.reject(Error('Post commit closed'))}postCommits.clear();if(pendingSync){clearTimeout(pendingSync.timer);pendingSync.reject(Error('Publisher connection closed'));pendingSync=undefined}registry.clear();signal()}
  schedule(0);schedulePost(0);
- return {receive,request,decide,mayPublish,membership,close,isCurrent:live,retentionMs:(source:Source)=>registry.selfGrantRemaining({...source,peerId:o.selfId,sessionGeneration:o.sessionGeneration}),peerFor:(source:Source)=>{const peer=snapshot?.active?.find((x:any)=>x.member===source.member)?.peerId;return typeof peer==='string'&&mayPublish(source,peer,false)?peer:undefined},commitPost,commitCaption,caption:(id:string)=>postRegistry?.caption(id),post:(id:string)=>postRegistry?.find(id),postEntries:()=>postRegistry?.entries()??[],requests:()=>[...requests.values()],grants:()=>snapshot?.records?.filter((r:any)=>r.action==='grant').map((r:any)=>({member:r.member,sourceKey:r.sourceKey,peerId:snapshot.active.find((a:any)=>a.member===r.member)?.peerId??''}))??[],self:()=>{const r=snapshot?.records?.find((r:any)=>r.member===member&&r.sourceKey===identity?.publicKey&&r.action==='grant');return r?{member,sourceKey:r.sourceKey,generation:r.generation}:undefined}};
+ return {receive,request,decide,mayPublish,mayDisplayAccepted:(source:Source)=>live()&&registry.mayDisplayAccepted(source),membership,close,isCurrent:live,retentionMs:(source:Source)=>registry.selfGrantRemaining({...source,peerId:o.selfId,sessionGeneration:o.sessionGeneration}),peerFor:(source:Source)=>{const peer=snapshot?.active?.find((x:any)=>x.member===source.member)?.peerId;return typeof peer==='string'&&mayPublish(source,peer,false)?peer:undefined},commitPost,commitCaption,caption:(id:string)=>postRegistry?.caption(id),post:(id:string)=>postRegistry?.find(id),postEntries:()=>postRegistry?.entries()??[],requests:()=>[...requests.values()],grants:()=>snapshot?.records?.filter((r:any)=>r.action==='grant').map((r:any)=>({member:r.member,sourceKey:r.sourceKey,peerId:snapshot.active.find((a:any)=>a.member===r.member)?.peerId??''}))??[],self:()=>{const r=snapshot?.records?.find((r:any)=>r.member===member&&r.sourceKey===identity?.publicKey&&r.action==='grant');return r?{member,sourceKey:r.sourceKey,generation:r.generation}:undefined}};
 }
 
 /** Reject duplicate or reordered deltas before they can fence publisher leases. */

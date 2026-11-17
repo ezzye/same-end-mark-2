@@ -122,3 +122,43 @@ test('AWS negotiates retained caption hashes and rejects a holder committing the
  const {version,...rest}=post,caption={...rest,version:'semk2-source-caption/1',captionSha256:digest('signed caption')},proof={...caption,signature:sign(null,publisherCaptionPayload(caption),source.privateKey).toString('base64url')};await f.socket('holder',{type:'publisher-caption-commit',nonce,proof});assert(f.last('holder','publisher-post-error'));await f.socket('publisher',{type:'publisher-caption-commit',nonce,proof});assert.equal(f.last('publisher','publisher-post-committed').revision,2);
  await f.close('publisher');await f.socket('holder',{type:'publisher-post-sync',nonce,maxPerSource:32,includeCaptions:1});assert.deepEqual(f.last('holder','publisher-post-snapshot').captions,[{clipId:post.clipId,captionSha256:caption.captionSha256}]);await f.socket('host',{type:'publisher-post-sync',nonce});assert.equal('captions'in f.last('host','publisher-post-snapshot'),false);
 });
+
+test('an admitted reading follows its original grant across disconnect, revocation and rejoin', async () => {
+  const {applyPublisherRecord, publisherSnapshot} = await import('../infra/publisher-registry.mjs');
+  const fixture = setup(), now = fixture.now(), publisher = pair();
+  const session = 'k'.repeat(43), member = digest(session);
+  const room = {
+    roomId: 'room', sourceKey: fixture.owner.publicKey, expiresAtMs: now + 300000,
+    members: {x: {id: 'peer', role: 'viewer', ready: true, sessionHash: member}}, membershipRevision: 1
+  };
+  const registry = createPublisherRegistry({
+    roomId: room.roomId, ownerKey: room.sourceKey, roomExpiresAtMs: room.expiresAtMs,
+    now: fixture.now, monotonic: fixture.now, isPeerCurrent: () => true
+  });
+  const source = {member, sourceKey: publisher.publicKey, generation: 1};
+  applyPublisherRecord(room, fixture.record(room, session, publisher.publicKey, 1), now);
+  sync(registry, publisherSnapshot(room, now));
+  assert(registry.mayDisplayAccepted(source));
+
+  registry.peerLeft('peer', 2);
+  assert(!registry.mayDisplayAccepted(source), 'wait for the updated membership snapshot');
+  delete room.members.x;
+  room.membershipRevision = 2;
+  registry.reconcile(publisherSnapshot(room, now + 1));
+  assert(registry.mayDisplayAccepted(source));
+  assert(!registry.mayPublish({...source, peerId: 'peer', peerGeneration: 1}));
+
+  applyPublisherRecord(room, fixture.record(room, session, publisher.publicKey, 2, 'revoke'), now);
+  registry.reconcile(publisherSnapshot(room, now + 2));
+  assert(!registry.mayDisplayAccepted(source));
+
+  room.members.x = {id: 'new-peer', role: 'viewer', ready: true, sessionHash: member};
+  room.membershipRevision = 3;
+  const renewed = {...source, generation: 3};
+  applyPublisherRecord(room, fixture.record(room, session, publisher.publicKey, 3), now);
+  registry.reconcile(publisherSnapshot(room, now + 3));
+  assert(!registry.mayDisplayAccepted(source), 'a later grant does not revive the earlier reading');
+  assert(registry.mayDisplayAccepted(renewed));
+  fixture.advance(30001);
+  assert(!registry.mayDisplayAccepted(renewed), 'coordinator confirmation has expired');
+});

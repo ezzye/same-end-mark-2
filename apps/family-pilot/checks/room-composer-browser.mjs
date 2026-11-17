@@ -90,7 +90,7 @@ const bundle=()=>build({stdin:{contents:fixtureSource,resolveDir:process.cwd(),s
 async function main(){
  const declaredScope=process.env.PILOT_COMPOSER_SCOPE??'all';
  assert(['all','components','peers'].includes(declaredScope),'PILOT_COMPOSER_SCOPE must be all, components or peers');
- const expectedCases=declaredScope==='components'?8:declaredScope==='peers'?2:10;
+ const expectedCases=declaredScope==='components'?9:declaredScope==='peers'?2:11;
  const executablePath=process.env.PILOT_BROWSER,version=process.env.PILOT_VERSION,reportPath=process.env.PILOT_REPORT;
  assert(executablePath?.startsWith('/')&&/^\d+\.\d+\.\d+\.\d+$/.test(version||'')&&reportPath?.startsWith('/'),'absolute browser/report and exact version required');
  try{await access(reportPath);throw Error('PILOT_REPORT must be fresh')}catch(e){if(e.code!=='ENOENT')throw e}
@@ -131,10 +131,10 @@ async function main(){
   assert(s.composer.feed.scrollWidth<=s.composer.feed.clientWidth+2,'feed must not overflow horizontally');
   for(const rect of s.composer.fieldRects)assert(rect&&rect.width>0&&rect.height>0&&rect.left>=-1&&rect.right<=s.viewport.width+1&&rect.top>=-1&&rect.bottom<=s.viewport.height+1,'name, message and Send controls must all be fully visible');
   assert(s.composer.sameFields,'responsive composer must keep the original name/message nodes');
-  if(s.viewport.width>=1100){assert.equal(s.composer.feed.display,'grid');assert(Math.abs(s.composer.rect.width-200)<=2,'desktop composer must use the 200px side column');assert(s.composer.rect.right<=s.composer.stream.left-8,'desktop composer must sit beside the stream')}
+  if(s.viewport.width>=920){assert.equal(s.composer.feed.display,'grid');assert(Math.abs(s.composer.rect.width-Math.max(250,s.composer.feed.rect.width*.31))<=2,'desktop composer must use its 31% side column, at least 250px');assert(s.composer.rect.left>=s.composer.stream.right+8,'desktop composer must sit to the right of the stream')}
   else assert(s.composer.rect.left>=s.composer.feed.rect.left-2&&s.composer.rect.right<=s.composer.feed.rect.right+2,'mobile composer must fit its feed');
   for(let i=0;i<s.composer.fieldRects.length;i++)for(let j=i+1;j<s.composer.fieldRects.length;j++)assert(!intersects(s.composer.fieldRects[i],s.composer.fieldRects[j]),'composer controls must not overlap');
-  if(s.latest.floating){const r=s.latest.rect;assert(r&&r.left>=-1&&r.right<=s.viewport.width+1&&r.top>=-1&&r.bottom<=s.viewport.height+1,'floating Latest must be fully inside the viewport');assert(!intersects(r,s.composer.rect),'Latest must not cover the composer');if(s.viewport.width<1100)assert(r.top>=s.composer.rect.bottom-1,'mobile Latest must remain below the top composer');}
+  if(s.latest.floating){const r=s.latest.rect;assert(r&&r.left>=-1&&r.right<=s.viewport.width+1&&r.top>=-1&&r.bottom<=s.viewport.height+1,'floating Latest must be fully inside the viewport');assert(!intersects(r,s.composer.rect),'Latest must not cover the composer');if(s.viewport.width<920)assert(r.top>=s.composer.rect.bottom-1,'mobile Latest must remain below the top composer');}
  };
  const stuck=s=>{controlsVisible(s);assert.equal(s.composer.position,'sticky','composer must use its sticky in-flow layout');assert(Math.abs(s.composer.rect.top-parseFloat(s.composer.stickyTop))<=2,'scrolled composer must remain at its computed top offset')};
  const draftPreserved=(s,before)=>{controlsVisible(s);assert.equal(s.focus,'chat-text');assert.equal(s.input.value,before.input.value);assert.equal(s.composer.name,before.composer.name);assert.deepEqual(s.input.selection,before.input.selection)};
@@ -191,6 +191,15 @@ async function main(){
   for(const viewport of declaredScope==='peers'?[]:[{width:1280,height:900},{width:390,height:844}]){
    const context=await owner.browser.newContext({viewport});contexts.push(context);const page=await context.newPage();currentPage=page;page.setDefaultTimeout(10000);page.on('pageerror',()=>errors.push('component page error'));
    await page.goto('http://127.0.0.1:'+fixtureServer.address().port+'/');await page.evaluate(()=>document.fonts.ready);await page.evaluate(()=>window.fixture.prepareMedia());
+   if(viewport.width===390)await run('phone-play-tap-after-composer-edit',async()=>{
+    await page.evaluate(()=>window.fixture.reset(true));await page.locator('#room-timeline [data-entry-type=clip] details summary').click();await focusDraft(page,'tap');
+    const play=page.locator('#room-timeline [data-action="play"]').first();await play.evaluate(e=>e.scrollIntoView({block:'center',behavior:'instant'}));await settleScroll(page);
+    const before=await play.boundingBox();assert(before&&before.width>0&&before.height>0,'play must be visible before the tap');const x=before.x+before.width/2,y=before.y+before.height/2;
+    await page.evaluate(()=>{window.__playTapCount=0;document.querySelector('#room-timeline [data-action="play"]').addEventListener('click',()=>window.__playTapCount++)});
+    await page.mouse.move(x,y);await page.mouse.down();const during=await play.boundingBox();assert(during);assert(Math.abs(during.y-before.y)<=2,'composer blur must not move the play target during a tap');await page.mouse.up();
+    assert.equal(await page.evaluate(()=>window.__playTapCount),1,'the original play control receives the trusted click');assert.equal(await page.locator('#chat-text').inputValue(),'Synthetic draft survives composer updates');
+    return {before,during,clicks:1};
+   });
    await run(viewport.width+'-reader-composer-middle-and-end',async()=>{
     await page.evaluate(()=>window.fixture.reset(true));const draft=await focusDraft(page,'reader');await readOlder(page);const before=await page.evaluate(()=>window.fixture.save('reader'));stuck(before);draftPreserved(before,draft);await page.evaluate(()=>window.fixture.prepend(2));await settle(page);const after=await snap(page);stable(after);draftPreserved(after,before);assert(after.order[0].startsWith('text:arrival-'));assert.equal(after.latest.count,2,'an older visible passage must report the two new entries');assert(!intersects(after.latest.rect,after.saved.rect),'Latest must not cover readable passage text');await evidence(page,viewport.width+'-reader');
     await page.evaluate(()=>document.querySelector('#room-timeline').lastElementChild.scrollIntoView({block:'end',behavior:'instant'}));await settleScroll(page);const end=await snap(page);stuck(end);draftPreserved(end,before);await evidence(page,viewport.width+'-end');const latest=await latestRevealsFirst(page);assert.equal(latest.input.value,before.input.value);assert.equal(latest.composer.name,before.composer.name);return {before,after,end,latest};

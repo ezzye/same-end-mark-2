@@ -34,6 +34,20 @@ export function createPublisherRegistry({roomId,ownerKey,roomExpiresAtMs,now=Dat
    revision=value.revision;membershipRevision=value.membershipRevision;membershipFloor=Math.max(membershipFloor,membershipRevision);snapshot=structuredClone(value);return true;
   },
   mayPublish({member,sourceKey,generation,peerId,peerGeneration}){const c=clocks();if(!c||poisoned||!snapshot||!anchor||elapsed(c)>=maxAgeMs||departed.has(peerId)||!Number.isSafeInteger(peerGeneration)||!isPeerCurrent(peerId,member,peerGeneration))return false;const binding=snapshot.active.find(x=>x.peerId===peerId);const record=snapshot.records.find(x=>x.member===member);return !!binding&&publisherMayPublish(record,{roomId,ownerKey,roomExpiresAtMs,member,sourceKey,generation,peerMember:binding.member,now:anchor.serverAt+elapsed(c)});},
+  // Displaying an already admitted signed reading does not require a live
+  // publisher peer. It does require a fresh coordinator grant and a snapshot
+  // at least as recent as the last observed membership change.
+  mayDisplayAccepted({member,sourceKey,generation}){
+   const c=clocks();
+   if(!c||poisoned||!snapshot||!anchor||membershipRevision<membershipFloor)return false;
+   const age=elapsed(c),at=anchor.serverAt+age;
+   if(age>=maxAgeMs||at>=roomExpiresAtMs)return false;
+   // reconcile verifies every signature before taking a private snapshot. A
+   // feed render can consult the same record for many already received clips.
+   const record=snapshot.records.find(r=>r.member===member);
+   return !!record&&record.action==='grant'&&record.sourceKey===sourceKey&&record.generation===generation&&
+    record.issuedAtMs<=at&&at<record.expiresAtMs;
+  },
   mayPublishSelf({member,sourceKey,generation,peerId,sessionGeneration}){const c=clocks();if(!c||poisoned||!snapshot||!anchor||elapsed(c)>=maxAgeMs||departed.has(peerId)||typeof isSelfCurrent!=='function'||!Number.isSafeInteger(sessionGeneration)||!isSelfCurrent(peerId,member,sessionGeneration))return false;const binding=snapshot.active.find(x=>x.peerId===peerId);const record=snapshot.records.find(x=>x.member===member);return !!binding&&publisherMayPublish(record,{roomId,ownerKey,roomExpiresAtMs,member,sourceKey,generation,peerMember:binding.member,now:anchor.serverAt+elapsed(c)});},
   selfGrantRemaining({member,sourceKey,generation,peerId,sessionGeneration}){
    if(!this.mayPublishSelf({member,sourceKey,generation,peerId,sessionGeneration}))return 0;

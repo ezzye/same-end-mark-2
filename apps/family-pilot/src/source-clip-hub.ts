@@ -24,6 +24,7 @@ type Options = {
  // This callback must consult the current authenticated coordinator registry and
  // actual peer/session generation. It is never inferred from an envelope.
  mayPublish:(source:Source,peer:string,local:boolean)=>boolean;
+ mayDisplayAccepted?:(source:Source)=>boolean;
  resolveExport?:(binding:ExportBinding)=>boolean; exportConsent?:(source:Source)=>boolean; publisherPeer?:(source:Source)=>string|undefined; keepObject?:(hash:string)=>boolean; otherAssets?:()=>{count:number;bytes:number}; changed:()=>void; added:(card:ClipCard,source:Source)=>void;
  restoreCandidate?:()=>void;
  retainAudio?:(parent:ClipCard,card:import('./clip-audio-asset-contract').ClipAudioAssetCard,bytes:Uint8Array,source:Source)=>void;
@@ -172,6 +173,7 @@ export function createSourceClipHub(initial:Options){
   const admission=admissions.get(id);
   if(!admission||admission.expiresAtMs<=Date.now()||!sameGrant(admission,sourceOf(c))||
      admission.signature!==(parents?parents.get(id):c.room.list().find(card=>card.clipId===id))?.signature)return false;
+  if(options.mayDisplayAccepted)return options.mayDisplayAccepted(sourceOf(admission));
   if(c.local)return options.mayPublish(admission,'',true);
   const peer=options.publisherPeer?.(admission)??admission.peerId;
   return options.peers().includes(peer)&&options.mayPublish(admission,peer,false);
