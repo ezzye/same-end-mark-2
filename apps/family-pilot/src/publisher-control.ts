@@ -20,7 +20,7 @@ export function createPublisherControl(o:Options){
  let closed=false,snapshot:any,bindings=new Map<string,string>(),requests=new Map<string,Request>(),identity:Awaited<ReturnType<typeof createSourceIdentity>>|undefined=o.identityState?.identity,member=o.identityState?.member??'',pendingSync:{nonce:string;resolve:()=>void;reject:(e:Error)=>void;timer:ReturnType<typeof setTimeout>}|undefined;
  let postPending:{nonce:string;promise:Promise<void>;resolve:()=>void;reject:(e:Error)=>void;timer:ReturnType<typeof setTimeout>;registry:ReturnType<typeof createPublisherPostRegistry>}|undefined,postTimer:ReturnType<typeof setTimeout>|undefined,lastPostSync=-Infinity,postChangeVersion=0,postHandledVersion=0,postRetryVersion=0,postRetryCount=0,postRefreshRunning=false;const postCommits=new Map<string,{resolve:()=>void;reject:(e:Error)=>void;timer:ReturnType<typeof setTimeout>}>();
  let lastCommitSent=-Infinity;
- const postRegistry=o.postIndex?createPublisherPostRegistry({roomExpiresAtMs:o.expiresAtMs,maxPerSource:o.captionIndex?32:o.postPerSource??8,includeCaptions:o.captionIndex===true}):undefined;
+ const postRegistry=o.postIndex?createPublisherPostRegistry({roomExpiresAtMs:o.expiresAtMs,maxPerSource:o.captionIndex||o.renditionIndex?32:o.postPerSource??8,includeCaptions:o.captionIndex===true}):undefined;
  const renditionRegistry=o.postIndex&&o.renditionIndex?createPublisherPostRegistry({roomExpiresAtMs:o.expiresAtMs,maxPerSource:32,includeRenditions:true}):undefined;
  let chain=Promise.resolve(),requesting=false,lastRequest=-Infinity,lastSync=-Infinity,refreshTimer:ReturnType<typeof setTimeout>|undefined,waiters=new Set<()=>void>();
  const live=()=>!closed&&o.current();
@@ -65,7 +65,6 @@ export function createPublisherControl(o:Options){
  let postSyncRun:Promise<void>|undefined;
  function syncPosts():Promise<void>{
   if(!live()||!postRegistry)return Promise.reject(Error('Post index unavailable'));if(postSyncRun)return postSyncRun;
-  renditionRegistry?.suspend();
   postSyncRun=syncIndex(postRegistry,false).then(()=>renditionRegistry?syncRenditions():undefined).finally(()=>{postSyncRun=undefined});
   return postSyncRun;
  }
@@ -74,40 +73,49 @@ export function createPublisherControl(o:Options){
   if(!live())return Promise.reject(Error('Post index unavailable'));if(postPending)return postPending.promise.then(()=>syncIndex(target,renditions));
   const delay=Math.max(0,1100-(performance.now()-lastPostSync));if(delay)return new Promise((resolve,reject)=>setTimeout(()=>{void syncIndex(target,renditions).then(resolve,reject)},delay));
   const m=target.beginSync();lastPostSync=performance.now();let resolve!:()=>void,reject!:(e:Error)=>void;const promise=new Promise<void>((ok,no)=>{resolve=ok;reject=no});
-  const timer=setTimeout(()=>{if(postPending?.nonce===m.nonce){postPending=undefined;reject(Error('Post index timed out'))}},5000);postPending={nonce:m.nonce,promise,resolve,reject,timer,registry:target};try{o.send(renditions?{...m,maxPerSource:32,includeRenditions:1}:o.captionIndex?{...m,maxPerSource:32,includeCaptions:1}:o.postPerSource===32?{...m,maxPerSource:32}:m)}catch{clearTimeout(timer);postPending=undefined;reject(Error('Post index unavailable'))}return promise;
+  const timer=setTimeout(()=>{if(postPending?.nonce===m.nonce){postPending=undefined;reject(Error('Post index timed out'))}},5000);postPending={nonce:m.nonce,promise,resolve,reject,timer,registry:target};try{o.send(renditions?{...m,maxPerSource:32,includeRenditions:1}:o.captionIndex?{...m,maxPerSource:32,includeCaptions:1}:o.postPerSource===32||o.renditionIndex?{...m,maxPerSource:32}:m)}catch{clearTimeout(timer);postPending=undefined;reject(Error('Post index unavailable'))}return promise;
+ }
+ /** Commit acknowledgements are nonce-correlated; the serialized caller confirms
+  * the resulting signed digest in a fresh authenticated index afterwards. */
+ async function sendCommit(type:string,proof:object,label:string):Promise<void>{
+  if(postCommits.size)throw Error(`Publisher ${label} busy`);
+  const nonce=randomKey();
+  await new Promise<void>((resolve,reject)=>{
+   const timer=setTimeout(()=>{postCommits.delete(nonce);reject(Error(`Publisher ${label} commit timed out`))},5000);
+   postCommits.set(nonce,{resolve,reject,timer});
+   try{lastCommitSent=performance.now();o.send({type,nonce,proof})}
+   catch{clearTimeout(timer);postCommits.delete(nonce);reject(Error(`Publisher ${label} commit unavailable`))}
+  });
+ }
+ async function signCommit(key:CryptoKey,payload:Uint8Array):Promise<string>{
+  return b64(new Uint8Array(await crypto.subtle.sign('Ed25519',key,new Uint8Array(payload))));
  }
  async function commitPostNow(source:Source,card:ClipCard){
   if(!postRegistry||!identity||!live()||postCommits.size>=1||source.member!==member||source.sourceKey!==identity.publicKey||card.roomId!==o.roomId||card.sourceKey!==source.sourceKey||!mayPublish(source,'',true))throw Error('Publisher post authority unavailable');
   const own=identity,original=card;card=validateClipCard(structuredClone(card),o.roomId,source.sourceKey);const cardSha256=await publisherPostCardDigest(card);if(!live()||own!==identity||!mayPublish(source,'',true)||JSON.stringify(original)!==JSON.stringify(card))throw Error('Publisher post cancelled');
   const unsigned={version:'semk2-source-post/1',roomId:o.roomId,...source,clipId:card.clipId,cardSha256,expiresAtMs:card.expiresAtMs};
-  const signature=b64(new Uint8Array(await crypto.subtle.sign('Ed25519',own.privateKey,new Uint8Array(publisherPostPayload(unsigned)))));if(!live()||own!==identity||!mayPublish(source,'',true)||JSON.stringify(original)!==JSON.stringify(card))throw Error('Publisher post cancelled');
-  if(postCommits.size>=1)throw Error('Publisher post busy');const nonce=randomKey();await new Promise<void>((resolve,reject)=>{const timer=setTimeout(()=>{postCommits.delete(nonce);reject(Error('Publisher post commit timed out'))},5000);postCommits.set(nonce,{resolve,reject,timer});try{lastCommitSent=performance.now();o.send({type:'publisher-post-commit',nonce,proof:{...unsigned,signature}})}catch{clearTimeout(timer);postCommits.delete(nonce);reject(Error('Publisher post commit unavailable'))}});
+  const signature=await signCommit(own.privateKey,publisherPostPayload(unsigned));if(!live()||own!==identity||!mayPublish(source,'',true)||JSON.stringify(original)!==JSON.stringify(card))throw Error('Publisher post cancelled');
+  await sendCommit('publisher-post-commit',{...unsigned,signature},'post');
   if(!live())throw Error('Publisher post cancelled');await syncPosts();const found=postRegistry.find(card.clipId);if(!found||found.entry.member!==source.member||found.entry.sourceKey!==source.sourceKey||found.entry.generation!==source.generation||found.entry.cardSha256!==cardSha256)throw Error('Publisher post was not confirmed');return found;
  }
  async function commitCaptionNow(source:Source,card:ClipCard,entry:ClipCaptionEntry,stillCurrent:()=>boolean=()=>true){
   if(!o.captionIndex||!postRegistry||!identity||!live()||!stillCurrent()||source.member!==member||source.sourceKey!==identity.publicKey||!mayPublish(source,'',true))throw Error('Publisher caption authority unavailable');
-  const deadline=performance.now()+6000;while(postCommits.size&&performance.now()<deadline&&live()&&stillCurrent()&&mayPublish(source,'',true))await new Promise(resolve=>setTimeout(resolve,250));
-  if(postCommits.size||!live()||!stillCurrent()||!mayPublish(source,'',true))throw Error('Publisher caption busy');
-  if(postCommits.size||!live()||!stillCurrent()||!mayPublish(source,'',true))throw Error('Publisher caption cancelled');
   if(!postRegistry.find(card.clipId))await syncPosts();
   const own=identity,original=entry,parent=validateClipCard(structuredClone(card),o.roomId,source.sourceKey),snapshot=validateClipCaptionEntry(structuredClone(entry),o.roomId,source.sourceKey,parent),cardSha256=await publisherPostCardDigest(parent),captionSha256=await publisherCaptionDigest(snapshot),indexed=postRegistry.find(parent.clipId);
   if(!live()||!stillCurrent()||own!==identity||!mayPublish(source,'',true)||JSON.stringify(original)!==JSON.stringify(snapshot)||!indexed||indexed.entry.cardSha256!==cardSha256||indexed.entry.member!==source.member||indexed.entry.generation!==source.generation)throw Error('Publisher caption cancelled');
   const unsigned={version:'semk2-source-caption/1',roomId:o.roomId,...source,clipId:parent.clipId,cardSha256,captionSha256,expiresAtMs:parent.expiresAtMs};
-  const signature=b64(new Uint8Array(await crypto.subtle.sign('Ed25519',own.privateKey,new Uint8Array(publisherCaptionPayload(unsigned)))));if(!live()||!stillCurrent()||own!==identity||!mayPublish(source,'',true)||JSON.stringify(original)!==JSON.stringify(snapshot))throw Error('Publisher caption cancelled');
-  if(postCommits.size>=1||!stillCurrent())throw Error('Publisher caption busy');const nonce=randomKey();await new Promise<void>((resolve,reject)=>{const timer=setTimeout(()=>{postCommits.delete(nonce);reject(Error('Publisher caption commit timed out'))},5000);postCommits.set(nonce,{resolve,reject,timer});try{lastCommitSent=performance.now();o.send({type:'publisher-caption-commit',nonce,proof:{...unsigned,signature}})}catch{clearTimeout(timer);postCommits.delete(nonce);reject(Error('Publisher caption commit unavailable'))}});
+  const signature=await signCommit(own.privateKey,publisherCaptionPayload(unsigned));if(!live()||!stillCurrent()||own!==identity||!mayPublish(source,'',true)||JSON.stringify(original)!==JSON.stringify(snapshot))throw Error('Publisher caption cancelled');
+  await sendCommit('publisher-caption-commit',{...unsigned,signature},'caption');
   if(!live()||!stillCurrent())throw Error('Publisher caption cancelled');await syncPosts();const found=postRegistry.caption(parent.clipId);if(!found||found.captionSha256!==captionSha256||found.entry.cardSha256!==cardSha256)throw Error('Publisher caption was not confirmed');return found;
  }
  async function commitRenditionNow(source:Source,card:ClipCard,entry:ClipRenditionCard,stillCurrent:()=>boolean=()=>true){
   if(!o.renditionIndex||!postRegistry||!renditionRegistry||!identity||!live()||!stillCurrent()||source.member!==member||source.sourceKey!==identity.publicKey||!mayPublish(source,'',true))throw Error('Publisher rendition authority unavailable');
-  const deadline=performance.now()+6000;while(postCommits.size&&performance.now()<deadline&&live()&&stillCurrent()&&mayPublish(source,'',true))await new Promise(resolve=>setTimeout(resolve,250));
-  if(postCommits.size||!live()||!stillCurrent()||!mayPublish(source,'',true))throw Error('Publisher rendition busy');
-  if(postCommits.size||!live()||!stillCurrent()||!mayPublish(source,'',true))throw Error('Publisher rendition cancelled');
   if(!postRegistry.find(card.clipId))await syncPosts();
   const own=identity,original=entry,parent=validateClipCard(structuredClone(card),o.roomId,source.sourceKey),snapshot=validateClipRenditionCard(structuredClone(entry),o.roomId,source.sourceKey,parent),cardSha256=await publisherPostCardDigest(parent),renditionSha256=await publisherRenditionDigest(snapshot),indexed=postRegistry.find(parent.clipId);
   if(!live()||!stillCurrent()||own!==identity||!mayPublish(source,'',true)||JSON.stringify(original)!==JSON.stringify(snapshot)||!indexed||indexed.entry.cardSha256!==cardSha256||indexed.entry.member!==source.member||indexed.entry.generation!==source.generation)throw Error('Publisher rendition cancelled');
   const unsigned={version:'semk2-source-rendition/1',roomId:o.roomId,...source,clipId:parent.clipId,cardSha256,renditionSha256,expiresAtMs:parent.expiresAtMs};
-  const signature=b64(new Uint8Array(await crypto.subtle.sign('Ed25519',own.privateKey,new Uint8Array(publisherRenditionPayload(unsigned)))));if(!live()||!stillCurrent()||own!==identity||!mayPublish(source,'',true)||JSON.stringify(original)!==JSON.stringify(snapshot))throw Error('Publisher rendition cancelled');
-  if(postCommits.size>=1||!stillCurrent())throw Error('Publisher rendition busy');const nonce=randomKey();await new Promise<void>((resolve,reject)=>{const timer=setTimeout(()=>{postCommits.delete(nonce);reject(Error('Publisher rendition commit timed out'))},5000);postCommits.set(nonce,{resolve,reject,timer});try{lastCommitSent=performance.now();o.send({type:'publisher-rendition-commit',nonce,proof:{...unsigned,signature}})}catch{clearTimeout(timer);postCommits.delete(nonce);reject(Error('Publisher rendition commit unavailable'))}});
+  const signature=await signCommit(own.privateKey,publisherRenditionPayload(unsigned));if(!live()||!stillCurrent()||own!==identity||!mayPublish(source,'',true)||JSON.stringify(original)!==JSON.stringify(snapshot))throw Error('Publisher rendition cancelled');
+  await sendCommit('publisher-rendition-commit',{...unsigned,signature},'rendition');
   if(!live()||!stillCurrent())throw Error('Publisher rendition cancelled');await syncPosts();const found=renditionRegistry?.rendition(parent.clipId);if(!found||found.renditionSha256!==renditionSha256||found.entry.cardSha256!==cardSha256)throw Error('Publisher rendition was not confirmed');return found;
  }
  // Bound and serialize the whole operation, including hashing/signing. The shared
@@ -139,7 +147,7 @@ export function createPublisherControl(o:Options){
  }
  function receive(message:any){
   if(!live())return false;
-  if(message?.type==='publisher-post-snapshot'&&postRegistry){const p=postPending;if(!p||p.nonce!==message.nonce)return true;try{p.registry.reconcile(message);postPending=undefined;clearTimeout(p.timer);o.onPostIndex?.(postRegistry.entries());p.resolve()}catch{postPending=undefined;clearTimeout(p.timer);p.reject(Error('Post index rejected'))}return true}
+  if(message?.type==='publisher-post-snapshot'&&postRegistry){const p=postPending;if(!p||p.nonce!==message.nonce)return true;try{p.registry.reconcile(message);postPending=undefined;clearTimeout(p.timer);o.onPostIndex?.(postRegistry.entries());p.resolve()}catch{if(p.registry===renditionRegistry)p.registry.suspend();postPending=undefined;clearTimeout(p.timer);p.reject(Error('Post index rejected'))}return true}
   if(message?.type==='publisher-post-changed'&&postRegistry){postChangeVersion++;if(!postRefreshRunning)schedulePost(0);return true}
   if(message?.type==='publisher-post-committed'||message?.type==='publisher-post-error'){const p=postCommits.get(message.nonce);if(p){postCommits.delete(message.nonce);clearTimeout(p.timer);message.type==='publisher-post-committed'?p.resolve():p.reject(Error('Publisher post rejected'))}else if(message.type==='publisher-post-error'){const q=postPending;if(q&&q.nonce===message.nonce){postPending=undefined;clearTimeout(q.timer);q.reject(Error('Post index rejected'))}}return true}
   if(message?.type==='publisher-snapshot'){update(message);return true}

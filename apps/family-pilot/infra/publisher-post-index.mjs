@@ -70,13 +70,30 @@ export function commitPublisherCaption(room,peerId,proof,now){
  const changed=!old||entries.length!==index.entries.length;room.publisherPostIndex={revision:index.revision+(changed?1:0),observedAtMs:now,entries,captions,renditions:(index.renditions??[]).filter(c=>entries.some(e=>e.clipId===c.clipId))};return {revision:room.publisherPostIndex.revision,inserted:!old};
 }
 
+/** Commit one exact signed rendition digest under an existing parent grant. */
 export function commitPublisherRendition(room,peerId,proof,now){
- roomCurrent(room,now);validatePublisherRenditionCommit(proof,room.roomId,room.expiresAtMs);
- const peer=authenticated(room,peerId),grant=room.publisherRegistry?.records?.[proof.member],index=room.publisherPostIndex;
- if(!peer||peer.role!=='viewer'||peer.sessionHash!==proof.member||!publisherMayPublish(grant,{roomId:room.roomId,ownerKey:room.sourceKey,roomExpiresAtMs:room.expiresAtMs,member:proof.member,sourceKey:proof.sourceKey,generation:proof.generation,peerMember:peer.sessionHash,now})||!validLedger(index,room)||index.observedAtMs>now)throw Error('Current publisher authority required');
- const parent=index.entries.find(e=>e.clipId===proof.clipId);if(!parent||parent.member!==proof.member||parent.sourceKey!==proof.sourceKey||parent.generation!==proof.generation||parent.cardSha256!==proof.cardSha256||parent.expiresAtMs!==proof.expiresAtMs||now>=parent.expiresAtMs)throw Error('Committed parent required');
- const entries=index.entries.filter(e=>e.expiresAtMs>now),renditions=(index.renditions??[]).filter(c=>entries.some(e=>e.clipId===c.clipId)),old=renditions.find(c=>c.clipId===proof.clipId);
+ roomCurrent(room,now);
+ validatePublisherRenditionCommit(proof,room.roomId,room.expiresAtMs);
+ const peer=authenticated(room,peerId);
+ const grant=room.publisherRegistry?.records?.[proof.member];
+ const index=room.publisherPostIndex;
+ const authority={roomId:room.roomId,ownerKey:room.sourceKey,roomExpiresAtMs:room.expiresAtMs,
+  member:proof.member,sourceKey:proof.sourceKey,generation:proof.generation,peerMember:peer?.sessionHash,now};
+ if(!peer||peer.role!=='viewer'||peer.sessionHash!==proof.member||
+    !publisherMayPublish(grant,authority)||!validLedger(index,room)||index.observedAtMs>now)
+  throw Error('Current publisher authority required');
+ const parent=index.entries.find(e=>e.clipId===proof.clipId);
+ if(!parent||parent.member!==proof.member||parent.sourceKey!==proof.sourceKey||
+    parent.generation!==proof.generation||parent.cardSha256!==proof.cardSha256||
+    parent.expiresAtMs!==proof.expiresAtMs||now>=parent.expiresAtMs)
+  throw Error('Committed parent required');
+ const entries=index.entries.filter(e=>e.expiresAtMs>now);
+ const renditions=(index.renditions??[]).filter(r=>entries.some(e=>e.clipId===r.clipId));
+ const old=renditions.find(r=>r.clipId===proof.clipId);
  if(old&&old.renditionSha256!==proof.renditionSha256)throw Error('Rendition commitment conflict');
  if(!old)renditions.push({clipId:proof.clipId,renditionSha256:proof.renditionSha256});
- const changed=!old||entries.length!==index.entries.length;room.publisherPostIndex={revision:index.revision+(changed?1:0),observedAtMs:now,entries,renditions,captions:(index.captions??[]).filter(c=>entries.some(e=>e.clipId===c.clipId))};return {revision:room.publisherPostIndex.revision,inserted:!old};
+ const changed=!old||entries.length!==index.entries.length;
+ const captions=(index.captions??[]).filter(c=>entries.some(e=>e.clipId===c.clipId));
+ room.publisherPostIndex={revision:index.revision+(changed?1:0),observedAtMs:now,entries,renditions,captions};
+ return {revision:room.publisherPostIndex.revision,inserted:!old};
 }

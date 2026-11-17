@@ -23,9 +23,22 @@ export function validatePublisherCaptionCommit(record,roomId,roomExpiresAtMs){
  const {signature,...unsigned}=record;if(!verifySourceSignature(signature,publisherCaptionPayload(unsigned),record.sourceKey))throw Error('Publisher caption signature rejected');return record;
 }
 
+// Only the canonical digest of the exact signed envelope is sent to the
+// coordinator. It is bound to an existing parent and the current grant.
 const renditionFields=['version','roomId','member','sourceKey','generation','clipId','cardSha256','renditionSha256','expiresAtMs','signature'];
-export const publisherRenditionPayload=record=>new TextEncoder().encode(canonicalize({domain:'same-end.publisher-rendition-commit.v1',record})||'');
+export function publisherRenditionPayload(record){
+ return new TextEncoder().encode(canonicalize({domain:'same-end.publisher-rendition-commit.v1',record})||'');
+}
 export function validatePublisherRenditionCommit(record,roomId,roomExpiresAtMs){
- if(!record||typeof record!=='object'||Array.isArray(record)||Object.keys(record).length!==renditionFields.length||!renditionFields.every(k=>Object.hasOwn(record,k))||record.version!=='semk2-source-rendition/1'||record.roomId!==roomId||typeof record.member!=='string'||!/^[a-f0-9]{64}$/.test(record.member)||!key(record.sourceKey)||!int(record.generation)||record.generation<1||record.generation>1000000||!key(record.clipId)||typeof record.cardSha256!=='string'||!/^[a-f0-9]{64}$/.test(record.cardSha256)||typeof record.renditionSha256!=='string'||!/^[a-f0-9]{64}$/.test(record.renditionSha256)||!int(record.expiresAtMs)||record.expiresAtMs>roomExpiresAtMs)throw Error('Invalid publisher rendition commitment');
- const {signature,...unsigned}=record;if(!verifySourceSignature(signature,publisherRenditionPayload(unsigned),record.sourceKey))throw Error('Publisher rendition signature rejected');return record;
+ const validShape=record&&typeof record==='object'&&!Array.isArray(record)&&
+  Object.keys(record).length===renditionFields.length&&renditionFields.every(k=>Object.hasOwn(record,k));
+ if(!validShape||record.version!=='semk2-source-rendition/1'||record.roomId!==roomId||
+    typeof record.member!=='string'||!/^[a-f0-9]{64}$/.test(record.member)||!key(record.sourceKey)||
+    !int(record.generation)||record.generation<1||record.generation>1000000||!key(record.clipId)||
+    typeof record.cardSha256!=='string'||!/^[a-f0-9]{64}$/.test(record.cardSha256)||
+    typeof record.renditionSha256!=='string'||!/^[a-f0-9]{64}$/.test(record.renditionSha256)||
+    !int(record.expiresAtMs)||record.expiresAtMs>roomExpiresAtMs)throw Error('Invalid publisher rendition commitment');
+ const {signature,...unsigned}=record;
+ if(!verifySourceSignature(signature,publisherRenditionPayload(unsigned),record.sourceKey))throw Error('Publisher rendition signature rejected');
+ return record;
 }
