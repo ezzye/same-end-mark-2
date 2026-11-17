@@ -20,7 +20,7 @@ import {createSelectedEditorShare} from './selected-editor-share';
 import {keyMomentClips} from './key-moment-clips';
 import {scoreLine,scoreSampleForEvent} from './score-line';
 import {createLocalScoreEvidence} from './local-score-evidence';
-import {createScreenReading,screenReadingText,screenContextForEditor as safeScreenContext,appendScreenReadingDraft,screenReadingScale,type ScreenReadingEngine} from './screen-reading';
+import {createScreenReading,currentScreenGraphic,screenReadingText,screenContextForEditor as safeScreenContext,appendScreenReadingDraft,cropScreenReadingFrame,type ScreenReadingEngine} from './screen-reading';
 import {OCR_RUNTIME} from '../ocr-assets.mjs';
 import type {CommentaryEntry} from './commentary-room';
 import {createDurableViewing,type ViewingAnchor} from './durable-viewing-state';
@@ -1408,15 +1408,10 @@ function downloadVerifiedLocalVideo(postId:string,assetId:string,signal:AbortSig
 // On-screen text trial (sharer opt-in). The recogniser is fetched on first use; frames stay on this laptop.
 // The app can add a time-matched reading to Editor posts, labelled as an automatic screen reading.
 let screenReadingTrack:MediaStreamTrack|undefined;
-async function grabScoreboardStrip():Promise<Blob|undefined>{
+async function grabScoreboardStrip():Promise<{top:Blob;bottom:Blob}|undefined>{
  const track=screenReadingTrack,Capture=(window as any).ImageCapture;if(!track||track.readyState!=='live'||!moments.active||typeof Capture!=='function')return;
  const frame:ImageBitmap=await new Capture(track).grabFrame();
- try{
-  // Scoreboards and clocks sit in the top band of a broadcast picture; a narrow band keeps the read quick.
-  const height=Math.max(1,Math.round(frame.height*0.28)),scale=screenReadingScale(frame.width),canvas=document.createElement('canvas');canvas.width=Math.round(frame.width*scale);canvas.height=Math.round(height*scale);
-  const context=canvas.getContext('2d');if(!context)return;context.drawImage(frame,0,0,frame.width,height,0,0,canvas.width,canvas.height);
-  return await new Promise<Blob|undefined>(resolve=>canvas.toBlob(blob=>resolve(blob??undefined),'image/png'));
- }finally{frame.close()}
+ try{return await cropScreenReadingFrame(frame)}finally{frame.close()}
 }
 const screenReading=createScreenReading({grab:grabScoreboardStrip,changed:showScreenReading,load:async(signal):Promise<ScreenReadingEngine>=>{const url=(path:string)=>new URL(path,location.origin).href,engineUrl=url(OCR_RUNTIME.engine);const module=await import(engineUrl);return module.createScreenReadingEngine({worker:url(OCR_RUNTIME.worker),core:url(OCR_RUNTIME.core),lang:url(OCR_RUNTIME.lang)},undefined,{signal})}});
 function syncScreenReading(){
@@ -1425,8 +1420,9 @@ function syncScreenReading(){
 function showScreenReading(){
  const status=document.getElementById('screen-reading-status'),result=document.getElementById('screen-reading-result'),text=document.getElementById('screen-reading-text');if(!status||!result||!text)return;
  const s=screenReading.state(),m=s.metrics,seconds=(ms:number)=>(ms/1000).toFixed(1);
- status.textContent=s.phase==='off'?'':s.phase==='loading'?'Downloading the text recogniser to this laptop…':s.phase==='failed'?'Screen reading stopped. Turn the trial off and on to try again.':typeof (window as any).ImageCapture!=='function'?'This browser cannot take a still from the shared screen, so nothing is being read.':!m.reads?`Recogniser ready in ${seconds(m.loadMs??0)} s. Waiting for a shared screen to read.`:`Reading the top of your shared screen about every 10 seconds, on this laptop. Recogniser ready in ${seconds(m.loadMs??0)} s; last read took ${m.lastReadMs} ms (average ${Math.round(m.totalReadMs/m.reads)} ms over ${m.reads}); a scoreboard was found in ${m.withScore}.`;
- result.hidden=!s.reading;text.textContent=s.reading?`On screen: ${screenReadingText(s.reading)}.`:'';
+ status.textContent=s.phase==='off'?'':s.phase==='loading'?'Downloading the text recogniser to this laptop…':s.phase==='failed'?'Screen reading stopped. Turn the trial off and on to try again.':typeof (window as any).ImageCapture!=='function'?'This browser cannot take a still from the shared screen, so nothing is being read.':!m.reads?`Recogniser ready in ${seconds(m.loadMs??0)} s. Waiting for a shared screen to read.`:`Checking the top and bottom of the shared picture about every 10 seconds on this laptop. Recogniser ready in ${seconds(m.loadMs??0)} s; last read took ${m.lastReadMs} ms (average ${Math.round(m.totalReadMs/m.reads)} ms over ${m.reads}); ${m.withScore} of those pictures contained a recognisable score.`;
+ const graphic=currentScreenGraphic(s,Date.now());
+ result.hidden=!graphic;text.textContent=graphic?`On screen: ${screenReadingText(graphic)}.`:'';
 }
 function showVideoBytes(){
  const el = document.getElementById('video-bytes-state');
@@ -1980,7 +1976,7 @@ $('audio-stop').onclick=()=>{explicitProgrammePause=true;programme.pause();if(pr
 $('stream-audio-jump').onclick=()=>{director.rearm();audioStage.reveal()};
 $('clip-audio-opt-in').onchange=()=>audioController.enable($<HTMLInputElement>('clip-audio-opt-in').checked);
 $('screen-reading-opt-in').onchange=()=>{syncScreenReading()};
-$('screen-reading-use').onclick=()=>{const reading=screenReading.state().reading,input=$<HTMLInputElement>('chat-text');if(!reading||role!=='host')return;const draft=appendScreenReadingDraft(input.value,reading,input.maxLength);if(draft===undefined){$('screen-reading-status').textContent='There is not enough room in your message for the complete reading. Your message is unchanged.';input.focus();return}input.value=draft;input.dispatchEvent(new Event('input',{bubbles:true}));input.focus()};
+$('screen-reading-use').onclick=()=>{const reading=currentScreenGraphic(screenReading.state(),Date.now()),input=$<HTMLInputElement>('chat-text');if(!reading||role!=='host')return;const draft=appendScreenReadingDraft(input.value,reading,input.maxLength);if(draft===undefined){$('screen-reading-status').textContent='There is not enough room in your message for the complete reading. Your message is unchanged.';input.focus();return}input.value=draft;input.dispatchEvent(new Event('input',{bubbles:true}));input.focus()};
 $('stream-video-key-only').onchange=()=>{keyMomentCache=undefined;viewer.recheckAutomatic()};
 $('stream-video-auto').onchange=()=>{
  if($<HTMLInputElement>('stream-video-auto').checked){viewer.releaseManualHold();startStreamWatching()}else stopWatching();

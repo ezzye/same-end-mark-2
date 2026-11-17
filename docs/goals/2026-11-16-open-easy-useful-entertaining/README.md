@@ -46,3 +46,5 @@ A [three-member connection trial](../../verification/three-member-connection-upd
 Judged by evenings, not component checks: three real events in a row, one of them boxing, where a friend arrives from
 a social post in ten seconds without help, a reader can follow twenty minutes from text and pictures and has the gist
 right, and most people who joined in the first half stay to the end.
+
+[Reading scores and rounds at either edge](../../verification/lower-score-and-round-20261117.md) covers local football and boxing graphic recognition, an adversarial ticker correction and a native captured tab passing a sharer-approved observation to a viewing peer. Accuracy on a real boxing card and an evening with returning friends remain open.
