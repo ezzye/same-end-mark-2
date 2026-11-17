@@ -1,3 +1,4 @@
+import {isEditorAdvertising} from './ad-cues.mjs';
 import {supportsClipCaption} from './clip-caption-evidence.mjs';
 import {PASSAGE_LIMITS} from './commentary-contract.mjs';
 import {groundedEditorCaption} from './editor-caption-policy.mjs';
@@ -214,6 +215,14 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
       if (purpose !== 'commentary' && purpose !== 'editor') throw fail('COMMENTARY_INPUT');
       try { validateFreshRefs(freshRefs, transcripts.length); } catch { throw fail('COMMENTARY_INPUT'); }
       freshEntries = new Set(freshRefs.map(ref => transcripts[ref - 1]));
+    }
+    if (signal?.aborted) throw fail('COMMENTARY_ABORTED');
+    // Exclude recognised ad excerpts before prompting or any extractive fallback.
+    // Signed segments stay intact: a contaminated segment is not silently trimmed.
+    if(purpose==='editor'){
+      const eligible=transcripts.filter(segment=>!isEditorAdvertising(segment.text));
+      if(!eligible.some(segment=>!freshEntries||freshEntries.has(segment)))return {kind:'update',headline:'',significance:1,text:'',evidence:[],model:'deepseek-flash',usage:{},notes:[]};
+      transcripts=eligible;
     }
     // Preserve evidence identity while numbering a caller's reversed live excerpts.
     // V1 offsets cannot establish a common recording epoch or semantic continuity.
@@ -605,6 +614,7 @@ export function createDeepseekCommentary({ apiKey, fetchImpl = fetch, timeoutMs 
           else result={...framed,...(sourceReplay?{headline:'Looking back'}:{}),usage};
         }
       }
+      if(purpose==='editor'&&(isEditorAdvertising(result.text)||isEditorAdvertising(result.headline)||result.evidence.some(e=>isEditorAdvertising(transcripts.find(t=>t.id===e.id&&t.revision===e.revision)?.text))))throw fail('COMMENTARY_POLICY');
       if (bytes(JSON.stringify(result)) > 8192) throw fail('COMMENTARY_RESPONSE');
       return result;
     };

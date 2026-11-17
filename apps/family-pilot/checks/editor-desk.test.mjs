@@ -411,3 +411,28 @@ test('production host gathers, while the scripted fixture remains immediate',asy
   await d.say(['Goal for United!',16000,18000]);await d.until(()=>d.bodies.length===1);assert.equal(d.bodies[0].freshRefs.length,5);
  }finally{d.close()}
 });
+
+test('recognised ad-only editor input declines before provider; mixed input retains match evidence',async()=>{
+ let calls=0, sent;
+ const writer=createDeepseekCommentary({apiKey:'secret',standard:'gist',fetchImpl:async(_url,init)=>{calls++;sent=JSON.parse(init.body);return reply({kind:'quote',headline:'A free kick',text:'United win a free kick near the box.',significance:1,evidence:[{ref:'1',quote:'United win a free kick near the box.'}]})}});
+ const ad={id:'ad',revision:0,text:'Free delivery, terms and conditions apply.',startMs:0,endMs:1000};
+ const match={id:'match',revision:0,text:'United win a free kick near the box.',startMs:2000,endMs:3000};
+ const empty=await writer({transcripts:[ad],freshRefs:[1],purpose:'editor'});assert.equal(empty.text,'');assert.deepEqual(empty.evidence,[]);assert.equal(calls,0);
+ const post=await writer({transcripts:[ad,match],freshRefs:[1,2],purpose:'editor'});assert.equal(post.text,match.text);assert(post.evidence.every(e=>e.id==='match'));assert.deepEqual(JSON.parse(sent.messages[1].content).excerpts.map(x=>x.text),[match.text]);
+ const sponsor={id:'sponsor',revision:0,text:'The sponsor United Airlines is shown beside the team name.',startMs:4000,endMs:5000};assert.equal((await writer({transcripts:[sponsor],freshRefs:[1],purpose:'editor'})).text!=='',true);
+});
+
+test('production editor desk excludes ad evidence but dispatches match excerpts',async()=>{
+ const d=await desk(body=>result(body));try{
+  await d.say(['Free delivery, terms and conditions apply.',1000,3000]);await new Promise(r=>setTimeout(r,60));assert.equal(d.bodies.length,0);
+  await d.say(['United take a free kick near the box.',4000,7000]);await d.until(()=>d.f.host.list().length===1);assert(d.bodies[0].transcripts.every(t=>!t.text.includes('Free delivery')));assert.match(d.f.host.list()[0].text,/free kick/);
+ }finally{d.close()}
+});
+test('gist fallback cannot recover a recognised ad from a mixed source window',async()=>{
+ const ads={id:'ad',revision:0,text:'Free delivery, terms and conditions apply.',startMs:0,endMs:1000},match={id:'match',revision:0,text:'United take a free kick near the box.',startMs:2000,endMs:3000};
+ const writer=createDeepseekCommentary({apiKey:'secret',standard:'gist',fetchImpl:async()=>reply({wrong:'shape'})});
+ const post=await writer({transcripts:[ads,match],freshRefs:[1,2],purpose:'editor'});assert.equal(post.text,match.text);assert(post.evidence.every(e=>e.id==='match'));
+});
+test('the host rejects ad copy returned by an older gateway',async()=>{
+ const d=await desk(body=>result(body,{text:'Free delivery, terms and conditions apply.'}));try{await d.say(['United take a free kick near the box.',1000,3000]);await d.until(()=>d.bodies.length===1);await new Promise(r=>setTimeout(r,60));assert.equal(d.f.host.list().length,0)}finally{d.close()}
+});

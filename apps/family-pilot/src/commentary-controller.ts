@@ -1,3 +1,4 @@
+import {isEditorAdvertising} from '../ad-cues.mjs';
 import {isGoalEventCue} from './goal-event-cue';
 import {correctionAfter,isCorrectionCue,MAX_COMMENTARY_WINDOW_MS} from './commentary-window';
 import {withScoreLine} from './score-line';
@@ -68,7 +69,7 @@ export function createCommentaryController(){
   const v=generation,a=abort=new AbortController(),requestId=randomKey();
   const limits=c.editor?{frames:EDITOR_LIMITS.excerpts,spanMs:EDITOR_LIMITS.windowMs}:undefined,validateInput=c.editor?validateEditorInput:validateCommentaryInput;
   // The Editor may read earlier, already handled excerpts of this source as context, never from before a correction.
-  const availableAccepted=()=>(c.editor?session.list().filter(t=>!queued.has(t.id)&&t.startMs>correctionFence&&!transcriptNeedsReview(t)&&t.endMs-t.startMs<=MAX_COMMENTARY_WINDOW_MS):accepted).filter(t=>currentSnapshot(c,[t]));
+  const availableAccepted=()=>(c.editor?session.list().filter(t=>!queued.has(t.id)&&t.startMs>correctionFence&&!transcriptNeedsReview(t)&&(!c.editor||!isEditorAdvertising(t.text))&&t.endMs-t.startMs<=MAX_COMMENTARY_WINDOW_MS):accepted).filter(t=>currentSnapshot(c,[t]));
   let snapshot=editorialWindow(availableAccepted(),[...queued.values()],limits),freshIds=new Set(queued.keys()),prepared=false,snapshotCorrectionEpoch=correctionEpoch;
   const job:{state:'queued'|'inflight'|'retryable'|'completed'|'superseded'}={state:'queued'};
   // Background only: a faulty context supplier fails this attempt before any provider call.
@@ -99,6 +100,7 @@ export function createCommentaryController(){
    if(c.editor){
     const desk=c.editor,r=validateEditorResult(data.result,snapshot) as EditorResult;
     const post:EditorPost={kind:r.kind,headline:r.headline,significance:r.significance,text:r.text,evidence:r.evidence,model:r.model};
+    if(post.text&&(isEditorAdvertising(post.text)||isEditorAdvertising(post.headline)||post.evidence.some(e=>isEditorAdvertising(snapshot.find(t=>t.id===e.id&&t.revision===e.revision)?.text)))){for(const t of snapshot)if(freshIds.has(t.id)&&queued.get(t.id)===t)removeQueued(t.id);retryJob=undefined;status(c,'Waiting');return}
     // The room is asked a question at most every other post; a second one in a row is dropped, not sent back.
     const latest=desk.story().at(-1);if(latest?.text.trim().endsWith('?')&&post.kind!=='quote'&&post.kind!=='explainer')post.text=dropClosingQuestion(post.text);
     // A developing post is compared with the others, not with the post it replaces.
@@ -147,6 +149,6 @@ export function createCommentaryController(){
   if(cue){correctionEpoch++;retryJob=undefined;if(t.startMs>=correctionFence){correctionFence=t.startMs;let removed=0;for(const [id,prior] of queued)if(id!==t.id&&prior.startMs<=correctionFence){removeQueued(id);removed++}if(removed)markOmitted(c)}accepted=[];lastResult=undefined}
   if(old!==undefined){removeQueued(t.id);notebook.forget(t.id);accepted=[];lastResult=undefined;invalidate();status(c,'Waiting')}else if(c.active()){
   if(t.startMs<correctionFence||(!cue&&t.startMs===correctionFence)){markOmitted(c);continue}
-  if(transcriptNeedsReview(t)||t.endMs-t.startMs>MAX_COMMENTARY_WINDOW_MS)continue;
+  if(transcriptNeedsReview(t)||t.endMs-t.startMs>MAX_COMMENTARY_WINDOW_MS||c.editor&&isEditorAdvertising(t.text))continue;
   if(queued.size>=MAX_PENDING_FRAMES){removeQueued(queued.keys().next().value!);markOmitted(c)}queued.set(t.id,t);queuedAt.set(t.id,performance.now())}}if(observed.size>2000){const keep=new Set(c.transcripts().map(t=>t.id));for(const id of observed.keys())if(!keep.has(id))observed.delete(id)}schedule()},resetSource(){invalidate();retryNotBefore=0;resetEditor();omitted=false;queued.clear();queuedAt.clear();attempts.clear();retryJob=undefined;correctionFence=-1;correctionEpoch=0;observed.clear();accepted=[];lastResult=undefined;for(const t of ctx?.transcripts()||[])observed.set(t.id,JSON.stringify(t));last=performance.now();if(ctx)status(ctx,enabled?'Waiting':'Off')},detach(){invalidate();enabled=false;omitted=false;ctx=undefined;resetEditor();queued.clear();queuedAt.clear();attempts.clear();retryJob=undefined;correctionFence=-1;correctionEpoch=0;observed.clear();accepted=[];lastResult=undefined}};
 }
