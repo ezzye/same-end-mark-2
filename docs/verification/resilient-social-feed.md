@@ -283,3 +283,7 @@ The [abrupt owner-closure trials](mobile-surviving-publisher-20261115.md#abrupt-
 [A returning holder serves a saved clip](returned-holder-catalogue-20261117.md) extends SF-03 and SF-04 with a newcomer arriving while the complete copy is offline and a timed discovery comparison after a cold disk restore.
 
 [When only the smaller saved file survives](returned-small-holder-20261117.md) extends SF-03 and SF-04 to an additional sharer’s smaller rendition and a viewer who rejoins with just that file.
+
+[Two native publishers and creator departure](surviving-publisher-20261117.md) records two successful initial peer plays and a still-failed fresh-post gate. The observed goal phrasing was not selected; this does not establish a transport or authority failure. SF-05 remains open.
+
+[Proportionate Editor detail](editor-cited-detail-20261117.md) records PR #389, independent reviews, real-provider and public native-capture evidence, and the remaining recognition/quality limits. SF-06 remains open.
