@@ -148,9 +148,11 @@ test('verified partial object is served before completion; ordered result and ca
   assert(messages.length >= 1);
   const first = helperE.calls.find((x) => x.d.infoHash !== f.card.manifest.infoHash).d;
   assert(helper.canServeHash(first.infoHash));
+  assert.deepEqual(helper.clipAssociations(first.infoHash).map(card=>card.clipId),[f.card.clipId]);
   assert(await helper.authorizeObject(first.infoHash));
   forward = false;
   assert.equal(helper.canServeHash(first.infoHash), false);
+  assert.equal(helper.clipAssociations(first.infoHash).length,0);
   assert.equal(await helper.authorizeObject(first.infoHash), false);
   forward = true;
   const result = await receiver.download(f.card.clipId, new AbortController().signal);

@@ -39,7 +39,7 @@ const guarded = (p, ms) => cap(Promise.race([p, stopped]), ms);
 try {
   const bundle = await build({
     stdin: {
-      contents: "export {createClipRoom} from './src/clip-room';export {createSourceIdentity} from './src/authority';export {createPeerEngine} from './src/peer-engine';export {keyMomentClips} from './src/key-moment-clips';export {createTranscriptRoom,validateTranscript} from './src/transcript-room';export {createCommentaryRoom,validateCommentaryEntry} from './src/commentary-room';export {createProgrammePositions,validateProgrammePosition} from './src/programme-position';export {randomKey} from './src/authority';",
+      contents: "export {createClipRoom} from './src/clip-room';export {createSourceIdentity} from './src/authority';export {createPeerEngine} from './src/peer-engine';export {keyMomentClips} from './src/key-moment-clips';export {preferUploadObject} from './src/upload-object-priority';export {createSharedSendArbiter} from './src/shared-send-arbiter';export {createTranscriptRoom,validateTranscript} from './src/transcript-room';export {createCommentaryRoom,validateCommentaryEntry} from './src/commentary-room';export {createProgrammePositions,validateProgrammePosition} from './src/programme-position';export {randomKey} from './src/authority';",
       resolveDir: process.cwd(),
       loader: "ts"
     },
@@ -105,7 +105,8 @@ try {
   const launch = launchResourceBrowser({
     executablePath,
     version,
-    label: "preferred-retention"
+    label: "preferred-retention",
+    autoplayPolicy: "document-user-activation-required"
   });
   try {
     owned = await cap(launch, 55e3);
@@ -171,6 +172,19 @@ try {
     const transcriptRoom = fixture.createTranscriptRoom(() => {
     }), commentary = fixture.createCommentaryRoom(() => {
     }), positions = fixture.createProgrammePositions();
+    // The init fragment is identical across posts. A valid MP4 free box gives
+    // the highlight its own media bytes without altering the picture or sound.
+    const media = new Uint8Array(objects[1].bytes.length + 8);
+    media.set(objects[1].bytes);
+    media.set([0, 0, 0, 8, 102, 114, 101, 101], objects[1].bytes.length);
+    const highlightObjects = [objects[0], {...objects[1], bytes: media}];
+    const labels = new Map(), uploadDecisions = [], diskLoads = [];
+    const sender = fixture.createSharedSendArbiter();
+    const prefer = hash => fixture.preferUploadObject({
+      entries: commentary.list(), proofState: commentary.proofState,
+      clips: rooms.a.list(), position: (kind, id) => positions.get(kind, id),
+      associations: rooms.a.clipAssociations(hash), otherServable: false,
+    });
     const peerLists = { a: [], r: [] };
     for (const id of ids) rooms[id] = fixture.createClipRoom();
     for (const id of ids) engines[id] = fixture.createPeerEngine({
@@ -179,7 +193,15 @@ try {
       iceServers: [],
       chatAllowed: () => true,
       canServe: () => true,
-      loadObject: (hash) => rooms[id].loadObject(hash),
+      ...(id === "a" ? {sharedSender:sender, preferUploadObject(hash) {
+        const preferred=prefer(hash);
+        uploadDecisions.push({part:labels.get(hash)??"manifest",preferred,parents:new Set(rooms.a.clipAssociations(hash).map(c=>c.clipId)).size});
+        return preferred;
+      }} : {}),
+      loadObject: (hash) => {
+        if (id === "a") diskLoads.push(labels.get(hash)??"manifest");
+        return rooms[id].loadObject(hash);
+      },
       authorizeObject: (hash) => rooms[id].authorizeObject(hash),
       sendSignal: (to, data, current) => queueMicrotask(() => {
         if (current()) void engines[to].handleSignal(id, data).catch((e) => signalErrors.push(e.name));
@@ -194,6 +216,13 @@ try {
       },
       onChatMessage: (peer, raw) => rooms[id].receive(peer, raw)
     });
+    const publish = engines.a.put.bind(engines.a);
+    engines.a.put = async input => {
+      const desc = await publish(input);
+      if(input.kind==="init" && input.mime===objects[0].mime)labels.set(desc.infoHash,"sharedInit");
+      if(input.kind==="media")labels.set(desc.infoHash,input.bytes.length===media.length?"keyMedia":"routineMedia");
+      return desc;
+    };
     const subject = (kind, id) => {
       if (kind === "clip") {
         const card = rooms.a.card(id);
@@ -236,7 +265,7 @@ try {
       if (!i) firstRoutine = card;
     }
     assert2(rooms.a.list().length === 64, "initial ordinary cards missing");
-    const important = await rooms.a.publish("Generated late key moment", objects, 2e3, new AbortController().signal);
+    const important = await rooms.a.publish("Generated late key moment", highlightObjects, 2e3, new AbortController().signal);
     const transcript = await transcriptRoom.publish("The fictional home side scores a goal.", 500, 1500);
     fixture.validateTranscript(transcript, "retention-test", identity.publicKey);
     await commentary.publish({ kind: "key-moment", headline: "Fictional home goal", significance: 3, text: "The fictional home side scores a goal.", model: "deepseek-flash", evidence: [{ id: transcript.id, revision: transcript.revision, quote: transcript.text }] }, [transcript], () => true);
@@ -276,6 +305,14 @@ try {
     assert2(reopened.preferred, "key moment unavailable after reopening storage");
     assert2(reopened.ordinaryVisible, "recent ordinary post missing after reopening storage");
     assert2(JSON.stringify(restoredPosition) === JSON.stringify(clipPosition), "exact signed source position not restored");
+    const keyHash = [...labels.entries()].find(([,part]) => part === "keyMedia")?.[0];
+    assert2(keyHash && !prefer(keyHash), "missing transcript position still granted upload preference");
+    positions.restore(transcriptPosition);
+    assert2(prefer(keyHash), "restored signed evidence did not recover upload preference");
+    const initHash = [...labels].find(([,part])=>part==="sharedInit")?.[0];
+    const sharedBy = new Set(rooms.a.clipAssociations(initHash).map(card=>card.clipId));
+    assert2(sharedBy.has(important.clipId) && sharedBy.has(lastRoutine.clipId) && !prefer(initHash),
+      "retained recent ordinary and important media must share a routine init");
     rooms.r.attach(context("r"));
     peerLists.a = ["r"];
     peerLists.r = ["a"];
@@ -292,7 +329,16 @@ try {
     document.body.appendChild(video);
     const url = URL.createObjectURL(new Blob(parts, { type: "video/mp4" }));
     video.src = url;
-    await video.play();
+    const play = document.createElement("button");
+    play.textContent="Play received clip";
+    play.id="play-received";
+    document.body.append(play);
+    assert2(video.paused && video.currentTime === 0, "unexpected playback before Play");
+    await new Promise((resolve,reject)=>play.addEventListener("click",event=>{
+      if(!event.isTrusted){reject(Error("untrusted Play"));return}
+      video.play().then(resolve,reject);
+    },{once:true}));
+    play.remove();
     await wait(() => video.currentTime > 0.25 && video.videoWidth > 0, 15e3);
     const decoded = { currentTime: video.currentTime, width: video.videoWidth, height: video.videoHeight, frames: video.getVideoPlaybackQuality().totalVideoFrames };
     assert2(decoded.frames > 0, "no decoded frames");
@@ -306,9 +352,15 @@ try {
       engines[id].close();
       rooms[id].clear();
     }
-    return { generatedMediaBytes: bytes.length, parts: parts.map((x) => x.length), afterChurn, reopened, decoded, progress, signalErrors, signedClassification: true, lateAfterInitialOrdinaryCards: 64, sourcePositionExact: true };
+    sender.close();
+    assert2(diskLoads.includes("keyMedia") && diskLoads.includes("sharedInit"), "source bytes were not recovered from disk");
+    assert2(uploadDecisions.some(x=>x.part==="keyMedia"&&x.preferred), "serving the key media used routine priority");
+    assert2(uploadDecisions.some(x=>x.part==="sharedInit"&&!x.preferred), "common init did not fall back to ordinary");
+    assert2(!uploadDecisions.some(x=>x.part==="sharedInit"&&x.preferred), "common init received a preferred turn");
+    return { uploadDecisions, diskLoads, generatedMediaBytes: bytes.length, parts: parts.map((x) => x.length), afterChurn, reopened, decoded, progress, signalErrors, signedClassification: true, lateAfterInitialOrdinaryCards: 64, sourcePositionExact: true };
   }, mediaBase64);
-  observations = await guarded(evaluation, 18e4);
+  const pressPlay = page.locator("#play-received").click({timeout:170000});
+  [observations] = await guarded(Promise.all([evaluation,pressPlay]),18e4);
   const after = await inputHashes();
   assert.deepEqual(after, before, "inputs changed during run");
   observations.inputHashes = before;
@@ -318,6 +370,7 @@ try {
     "retainedAfterChurn",
     "reopenedFromIndexedDB",
     "freshPeerFetch",
+    "signedUploadAndCommonInit",
     "decodedPlayback"
   ])
     check[k] = true;
@@ -402,6 +455,7 @@ try {
       "retainedAfterChurn",
       "reopenedFromIndexedDB",
       "freshPeerFetch",
+    "signedUploadAndCommonInit",
       "decodedPlayback"
     ].every((k) => check[k] === true) && audit?.passed === true && Object.values(cleanup).every(Boolean),
     scope: "Two real WebRTC peer engines and clip rooms in one guarded Chrome page; generated playable video. Production key-moment matching uses signed and validated fictional transcript, Editor post, and programme positions; no model was called. IndexedDB and normal peer fetch. No full UI, physical-device or separate-network acceptance.",
