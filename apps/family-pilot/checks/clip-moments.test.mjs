@@ -167,3 +167,10 @@ test('sequential capture skips an ad-crossing draft and resumes on a clean draft
 test('sequential draft publication currentness changes if late ad evidence overlaps it',async()=>{
  let blocked=false,current;const h=setup({pacing:{baselineMs:600000,openingHoldMs:0,firstBaselineMs:0,limit:4,windowMs:600000,blocked:(a,b)=>blocked&&a<10000&&b>0},publish:async(_caption,_objects,_duration,_signal,valid)=>{current=valid}});try{await h.start();await h.round();assert(current());blocked=true;assert.equal(current(),false)}finally{h.close()}
 });
+
+test('fallback drafts do not treat locations or goal kicks as scores; a later goal and a penalty award remain eligible',async()=>{
+ for(const phrase of ['The ball travels into the penalty area.','The striker enters the penalty box.','The pass reaches the penalty spot.','The player stands at the penalty spot.','A goal kick for United.','A shot on goal is saved.']){
+  const h=setup({pacing:{baselineMs:600000,openingHoldMs:120000,firstBaselineMs:600000,windowMs:600000,limit:4}});try{await h.start();h.time+=5000;h.cue('ordinary',phrase);h.time+=5000;h.moments.wake();await tick();await tick();assert.equal(h.published.length,0,phrase);h.time+=5000;h.cue('goal','Goal! The home team has scored.');h.time+=5000;h.moments.wake();await tick();await tick();assert.equal(h.published.length,1,phrase);assert.match(h.published[0].caption,/audio hint: goal/)}finally{h.close()}
+ }
+ const h=setup({pacing:{baselineMs:600000,openingHoldMs:120000,firstBaselineMs:600000,windowMs:600000,limit:4}});try{await h.start();h.time+=5000;h.cue('decision','The referee points to the spot.');h.time+=5000;h.moments.wake();await tick();await tick();assert.equal(h.published.length,1);assert.match(h.published[0].caption,/audio hint: penalty/)}finally{h.close()}
+});

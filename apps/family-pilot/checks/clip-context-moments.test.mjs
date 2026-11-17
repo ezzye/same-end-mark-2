@@ -436,3 +436,12 @@ test('known ad fragments are excluded from post-break cue padding and late ad cu
 test('new ad evidence arriving during remux rejects the overlapping exported range',async()=>{
  let finish,ads=false;const h=harness({pacing:{...HIGHLIGHTS,firstBaselineMs:0,openingHoldMs:0,blocked:(a,b)=>ads&&a<8000&&b>4000},remux:objects=>new Promise(resolve=>{finish=()=>resolve({objects:[...objects],durationMs:objects.at(-1).mediaStartMs+objects.at(-1).durationMs-objects[1].mediaStartMs,sourceStartMs:objects[1].mediaStartMs,sourceEndMs:objects.at(-1).mediaStartMs+objects.at(-1).durationMs})})});h.controller.start();await tick();await h.fragments(1,5);assert(finish);ads=true;finish();await tick();assert.equal(h.publications.length,0);h.controller.stop();
 });
+
+test('ordinary penalty-area and goal-kick language does not cut a clip; later goals and penalty awards still do',async()=>{
+ for(const phrase of ['The home team attacks down the right, across comes into the penalty area.','The ball travels into the penalty box.','The pass reaches the penalty spot.','The forward stands near the penalty spot.','A goal kick for United.','A shot on goal is saved.']){
+  const h=harness({pacing:{baselineMs:600000,openingHoldMs:120000,firstBaselineMs:600000,windowMs:600000,limit:4}});h.controller.start();await tick();await h.fragments(1,15);
+  h.controller.observeTranscript({id:'ordinary',startMs:24000,endMs:29000,text:phrase});await h.fragments(16,23);assert.equal(h.publications.length,0,phrase);
+  h.controller.observeTranscript({id:'goal',startMs:40000,endMs:45000,text:'Goal! The home team has scored.'});await h.fragments(24,31);await tick();assert.equal(h.publications.length,1,phrase);assert.equal(h.publications[0][4].hint,'goal');h.controller.stop();
+ }
+ const h=harness({pacing:{baselineMs:600000,openingHoldMs:120000,firstBaselineMs:600000,windowMs:600000,limit:4}});h.controller.start();await tick();await h.fragments(1,15);h.controller.observeTranscript({id:'decision',startMs:24000,endMs:29000,text:'Inside the penalty area, the referee points to the penalty spot.'});await h.fragments(16,23);await tick();assert.equal(h.publications.length,1);assert.equal(h.publications[0][4].hint,'penalty');h.controller.stop();
+});

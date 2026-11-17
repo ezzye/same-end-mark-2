@@ -1,7 +1,6 @@
 import {createAdjacentScoreCue} from './adjacent-score-cue';
 import {MOMENT_DRAFT_MS,ROUTINE_PACING,type ClipPacing} from './clip-policy';
-import { isScoreReportCue } from "./score-report-cue";
-import { isGoalEventCue } from "./goal-event-cue";
+import {momentSpeechHint} from './moment-speech-hint';
 import type { MediaInput, Publisher, PublisherOptions } from "./contracts";
 import { CLIP_MAX_BYTES, CLIP_MAX_OBJECTS } from "./clip-contract";
 import { ownCaptureTracks, selectCaptureTracks } from "./capture-lifetime";
@@ -77,19 +76,6 @@ const MIB = 1024 * 1024,
   OVERRUN = ROUND + 2000,
   MAX_DRAFT_BYTES = 3 * MIB - 65536,
   COOLDOWN = 60000;
-const hintFor = (text: string): Hint | undefined =>
-  /\bfinal\s+whistle\b/i.test(text)
-    ? "final whistle"
-    : /\bred\s+card\b/i.test(text)
-    ? "red card"
-    : /\bpenalt(?:y|ies)\b/i.test(text)
-    ? "penalty"
-    : isGoalEventCue(text)
-    ? "goal"
-    : isScoreReportCue(text)
-    ? "score"
-    : undefined;
-
 /** Local draft ring; only selected drafts are submitted to the room. */
 export function createClipMoments(deps: Dependencies) {
   const pacing = deps.pacing ?? ROUTINE_PACING, INTERVAL = pacing.baselineMs;
@@ -473,7 +459,7 @@ export function createClipMoments(deps: Dependencies) {
     if (entry.endMs > offset + 1000 || offset - entry.endMs > 30000 || r.ids.has(entry.id)) { r.adjacentScore.reset(); return; }
     r.ids.set(entry.id, offset);
     while (r.ids.size > 256) r.ids.delete(r.ids.keys().next().value!);
-    const individual = hintFor(entry.text);
+    const individual = momentSpeechHint(entry.text);
     const suppressed = r.adjacentScore.suppressIndividual(entry, offset);
     const combined = r.adjacentScore.observe(entry, offset, !!individual);
     if (suppressed && (!individual || individual === "score" || individual === "goal")) return;

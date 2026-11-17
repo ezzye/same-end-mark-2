@@ -5,8 +5,7 @@ import {remuxClipWindow} from './clip-window-source';
 import {sourceWindowContains,type SourceInterval} from './clip-window-coverage';
 import {roundElapsed, type RoundClock} from './clip-round-schedule';
 import {MOMENT_DRAFT_MS, ROUTINE_PACING} from './clip-policy';
-import {isGoalEventCue} from './goal-event-cue';
-import {isScoreReportCue} from './score-report-cue';
+import {momentSpeechHint} from './moment-speech-hint';
 import {ownCaptureTracks} from './capture-lifetime';
 import type {MediaInput, Publisher} from './contracts';
 import type {TranscriptEvent} from './transcript-event-selection';
@@ -47,13 +46,6 @@ type Session = {
 };
 const LOCAL_LIMIT=6*1024*1024, RING_MS=60000, FRAGMENTS=64, MAX_CUES=2;
 const FALLBACK_RESTART_LIMIT=3, FALLBACK_RESTART_WINDOW_MS=60000, FALLBACK_SETTLE_LIMIT_MS=15000, FALLBACK_COOLDOWN_MS=60000;
-function hintFor(text:string):Hint|undefined {
-  if (/\bfinal\s+whistle\b/i.test(text)) return 'final whistle';
-  if (/\bred\s+card\b/i.test(text)) return 'red card';
-  if (/\bpenalt(?:y|ies)\b/i.test(text)) return 'penalty';
-  if (isGoalEventCue(text)) return 'goal';
-  if (isScoreReportCue(text)) return 'score';
-}
 function end(o:MediaInput){return o.mediaStartMs+o.durationMs}
 function release(stream:MediaStream){for(const track of stream.getTracks())track.stop()}
 
@@ -556,7 +548,7 @@ export function createClipContextMoments(deps:Dependencies) {
     if(!r.source||!entry||typeof entry.id!=='string'||!entry.id||entry.id.length>128||typeof entry.text!=='string'||entry.text.length>500||!Number.isFinite(entry.startMs)||!Number.isFinite(entry.endMs)||entry.startMs<0||entry.endMs<=entry.startMs||entry.endMs-entry.startMs>30000){r.adjacentScore.reset();return;}
     const offset=Math.max(0,now().mono-r.source.mono);if(entry.endMs>offset+1000||offset-entry.endMs>30000||r.ids.has(entry.id)){r.adjacentScore.reset();return;}
     r.ids.set(entry.id,offset);while(r.ids.size>256)r.ids.delete(r.ids.keys().next().value!);
-    const individual=hintFor(entry.text),suppressed=r.adjacentScore.suppressIndividual(entry,offset),combined=r.adjacentScore.observe(entry,offset,!!individual);
+    const individual=momentSpeechHint(entry.text),suppressed=r.adjacentScore.suppressIndividual(entry,offset),combined=r.adjacentScore.observe(entry,offset,!!individual);
     if(suppressed&&(!individual||individual==='score'||individual==='goal'))return;
     const hint=individual||(combined?'score':undefined);if(!hint||adBreak())return;if(combined)entry=combined;
     const interval={startMs:entry.startMs,endMs:entry.endMs};
