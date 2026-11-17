@@ -4,6 +4,26 @@ Object.defineProperty(globalThis,'crypto',{configurable:true,value:webcrypto});
 const built=await build({stdin:{contents:`export {createPublisherControl,applyPublisherMembershipDelta} from './src/publisher-control';export {createSourceIdentity,randomKey} from './src/authority';export {signClipCard} from './src/clip-contract';export {signClipAudioProof,createClipCaptionRoom} from './src/clip-caption-room';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
 const {createPublisherControl,applyPublisherMembershipDelta,createSourceIdentity,randomKey,signClipCard,signClipAudioProof,createClipCaptionRoom}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 const tick=()=>new Promise(r=>setTimeout(r,20));
+test('a committed caption notification during an older snapshot requests a fresh rate-limited snapshot',async()=>{
+ const owner=await createSourceIdentity(),source=await createSourceIdentity(),now=Date.now(),expiresAtMs=now+120000,entry={member:'a'.repeat(64),sourceKey:source.publicKey,generation:1,clipId:randomKey(),cardSha256:'b'.repeat(64),committedAtMs:now,expiresAtMs:now+60000};
+ let control,first,revision=0;const sends=[],postTimers=[];const realSetTimeout=globalThis.setTimeout;
+ globalThis.setTimeout=(fn,ms,...args)=>{if(new Error().stack?.includes('schedulePost'))postTimers.push(ms);return realSetTimeout(fn,ms,...args)};
+ control=createPublisherControl({roomId:'room',ownerKey:owner.publicKey,expiresAtMs,selfId:'viewer',sessionGeneration:1,viewerKey:'',postIndex:true,captionIndex:true,current:()=>true,peerCurrent:()=>true,changed(){},onSources(){},onRevoked(){},send(m){
+  if(m.type!=='publisher-post-sync')return;
+  sends.push(Date.now());const snapshot={type:'publisher-post-snapshot',nonce:m.nonce,revision,asOfMs:Date.now(),roomExpiresAtMs:expiresAtMs,entries:revision?[entry]:[],captions:revision?[{clipId:entry.clipId,captionSha256:'c'.repeat(64)}]:[]};
+  if(!first)first=snapshot;else queueMicrotask(()=>control.receive(snapshot));
+ }});
+ try{
+  while(!first)await tick();revision=1;control.receive({type:'publisher-post-changed'});
+  await new Promise(r=>setTimeout(r,1300));control.receive(first);
+  const deadline=Date.now()+1800;while(!control.caption(entry.clipId)&&Date.now()<deadline)await tick();
+  assert.equal(control.caption(entry.clipId)?.captionSha256,'c'.repeat(64));
+  assert.equal(sends.length,2,'notification produces exactly one follow-up snapshot');
+  assert(sends[1]-sends[0]>=1000,'coordinator read rate remains respected');
+  await new Promise(r=>setTimeout(r,250));assert.equal(sends.length,2,'no polling loop after catching up');
+  assert.equal(postTimers.at(-1),20000,'normal periodic schedule resumes after catch-up');
+ }finally{control.close();globalThis.setTimeout=realSetTimeout}
+});
 test('app coordinator requests, confirms signed grant, binds self, then revokes',async()=>{
  const owner=await createSourceIdentity(),viewerKey='x'.repeat(43),member=createHash('sha256').update(viewerKey).digest('hex'),now=Date.now(),room={roomId:'room',sourceKey:owner.publicKey,expiresAtMs:now+120000,membershipRevision:2,members:{owner:{id:'owner',role:'host',ready:true},viewer:{id:'viewer',role:'viewer',ready:true,sessionHash:member}}};
  let host,viewer,revoked=0;const send=(id,m)=>{if(m.type==='publisher-sync'){queueMicrotask(()=>({host,owner:host,viewer}[id]).receive({...publisherSnapshot(room,Date.now()),syncNonce:m.nonce}));return}if(m.type==='publisher-request'){queueMicrotask(()=>host.receive({type:'publisher-request',member,peerId:'viewer',sourceKey:m.sourceKey}));return}if(m.type==='publisher-authority'){applyPublisherRecord(room,m.record,Date.now());queueMicrotask(()=>{for(const c of [host,viewer])c.receive(publisherSnapshot(room,Date.now()))})}};
