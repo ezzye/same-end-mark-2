@@ -72,3 +72,29 @@ CORS; enable cloud processing only after private acceptance. All temporary
 benchmark AWS resources were deleted with an absence check. Production rollout,
 a real persisted-phone reopening journey, and owner quality acceptance remain
 separate from the evidence above.
+
+## Follow-up: complete upload-to-phone first-picture measurement
+
+A later private physical-Android follow-up completed the previously missing
+stopwatch. Eighteen accepted trials compared original, on-demand cloud tiny,
+and publisher-prepared tiny, with three repeats at each of 0.8 and 2 Mbps
+application-layer RTC payload pacing. The same phone monotonic clock started
+in its touch handler before cloud preparation and stopped at its first rendered
+video frame. This included browser S3 upload, the actual queued Lambda worker,
+return download, import/signing and P2P startup. Capture and room joining were
+excluded. Test control used a USB CDP bridge; media used direct WebRTC on cellular.
+
+At 0.8 Mbps, median first picture was 3.51 s original, 3.99 s new cloud conversion,
+and 1.72 s prepared tiny. The original had median 9.26 s of post-start waiting;
+both tiny paths had none. Median playback end from tap was 32.99 s original,
+24.13 s new cloud conversion and 21.85 s prepared tiny. At 2 Mbps, first-picture
+medians were 2.33 s, 3.19 s and 1.31 s respectively, with no observed buffering.
+Cloud preparation delayed first picture in all six matched pairs.
+
+All trials checked full media hashes, rendered frames, nonzero decoded audio and
+playback completion. Fresh phone pages received prepared tiny over P2P, so this
+was not local replay. No phone S3 requests occurred. All six Lambda invocations
+and cleanup were accounted for; all temporary resources were verified absent.
+Private evidence is in the sibling `first-view/evidence` directory. The standalone
+HTML follow-up includes all trials, stage timings, limitations and cost. This
+closes the narrow end-to-end timing gap, not full production/device qualification.
