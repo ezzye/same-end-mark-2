@@ -445,3 +445,32 @@ test('ordinary penalty-area and goal-kick language does not cut a clip; later go
  }
  const h=harness({pacing:{baselineMs:600000,openingHoldMs:120000,firstBaselineMs:600000,windowMs:600000,limit:4}});h.controller.start();await tick();await h.fragments(1,15);h.controller.observeTranscript({id:'decision',startMs:24000,endMs:29000,text:'Inside the penalty area, the referee points to the penalty spot.'});await h.fragments(16,23);await tick();assert.equal(h.publications.length,1);assert.equal(h.publications[0][4].hint,'penalty');h.controller.stop();
 });
+
+test('a real decision and repeated sound surges leave room for the later goal',async()=>{
+ const pacing={...HIGHLIGHTS,lowPriorityLimit:2};const h=harness({pacing});h.controller.start();await tick();await h.fragments(1,21);
+ h.controller.observeTranscript({id:'penalty',startMs:40000,endMs:41000,text:'Penalty awarded to the home team.'});await h.fragments(22,27);
+ h.controller.observeExcitement(50000,52000);await h.fragments(28,65);
+ h.controller.observeExcitement(114000,116000);await h.fragments(66,114);
+ h.controller.observeExcitement(225000,227000);await h.fragments(115,116);
+ h.controller.observeTranscript({id:'goal',startMs:230000,endMs:231000,text:'Goal! The home team has scored.'});await h.fragments(117,126);await tick();
+ const hints=h.publications.map(p=>p[4]?.hint);assert(hints.includes('penalty'));assert(hints.includes('goal'));assert(hints.filter(x=>x==='excitement').length<=1,'only low-priority slots before the reserve threshold may be used');assert(h.publications.length<=4);h.controller.stop();
+});
+
+test('the shared rolling allowance keeps the final two slots for spoken decisions across mixed ordering',async()=>{
+ const b=await build({stdin:{contents:"export {createClipPublicationBudget,HIGHLIGHT_PACING} from './src/clip-policy'",resolveDir:process.cwd(),loader:'ts'},bundle:true,format:'esm',platform:'node',write:false});const {createClipPublicationBudget,HIGHLIGHT_PACING}=await import('data:text/javascript;base64,'+Buffer.from(b.outputFiles[0].contents).toString('base64'));
+ for(const sequence of [[false,true],[true,false]]){let time=0;const budget=createClipPublicationBudget(HIGHLIGHT_PACING,()=>({mono:time,wall:time}));for(const low of sequence)assert(budget.reserve(low));assert.equal(budget.reserve(true),false);assert(budget.reserve(false));assert(budget.reserve(false));assert.equal(budget.reserve(false),false);time=600000;assert(budget.reserve(true),'rolling window releases expired reservations')}
+});
+
+test('continuous capture and its fallback share reservations after switching recorders',async()=>{
+ const h=harness({pacing:{...HIGHLIGHTS,lowPriorityLimit:2},fallbackMedia:true});h.controller.start();await tick();await h.fragments(1,15);
+ h.controller.observeTranscript({id:'one',startMs:12000,endMs:13000,text:'Penalty awarded.'});await h.fragments(16,17);await tick();assert.equal(h.controller.stats().publicationReservations,1);
+ h.controller.observeTranscript({id:'two',startMs:30000,endMs:31000,text:'Goal! The home team has scored.'});await h.fragments(18,25);await tick();assert.equal(h.controller.stats().publicationReservations,2);
+ h.options.onState('error','controlled encoder failure');await tick();await tick();assert(h.calls.length>=2,'fallback starts using the original capture');assert.equal(h.controller.stats().publicationReservations,2,'fallback did not reset or double-charge the allowance');
+ assert.equal(h.controller.observeExcitement(48000,49000),false,'fallback cannot use the reserved decision slots');h.controller.stop();
+});
+
+test('queued sound-only clips cannot occupy both slots needed by a spoken decision',async()=>{
+ let ready=false;const h=harness({pacing:{...HIGHLIGHTS,lowPriorityLimit:2},ready:()=>ready});h.controller.start();await tick();await h.fragments(1,11);assert(h.controller.observeExcitement(20000,21000));await h.fragments(12,21);assert(h.controller.observeExcitement(40000,41000));await h.fragments(22,30);
+ h.controller.observeTranscript({id:'goal-behind-queue',startMs:58000,endMs:59000,text:'Goal! United have scored.'});await h.fragments(31,38);ready=true;h.controller.wake();await tick();h.controller.wake();await tick();
+ assert(h.publications.some(p=>p[4]?.hint==='goal'),'low-priority queued work did not prevent the goal');assert(h.publications.length<=2);h.controller.stop();
+});

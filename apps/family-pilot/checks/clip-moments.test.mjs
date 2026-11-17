@@ -174,3 +174,11 @@ test('fallback drafts do not treat locations or goal kicks as scores; a later go
  }
  const h=setup({pacing:{baselineMs:600000,openingHoldMs:120000,firstBaselineMs:600000,windowMs:600000,limit:4}});try{await h.start();h.time+=5000;h.cue('decision','The referee points to the spot.');h.time+=5000;h.moments.wake();await tick();await tick();assert.equal(h.published.length,1);assert.match(h.published[0].caption,/audio hint: penalty/)}finally{h.close()}
 });
+
+test('highlight fallback permits distinct penalty and goal while keeping low-priority reserve',async()=>{
+ const pacing={baselineMs:600000,openingHoldMs:120000,firstBaselineMs:600000,windowMs:600000,limit:4,lowPriorityLimit:2},h=setup({pacing});try{
+  await h.start();h.time+=5000;h.cue('penalty','Penalty awarded.');h.time+=5000;h.moments.wake();await tick();await tick();assert.equal(h.published.length,1);
+  h.time+=5000;h.cue('goal','Goal! The home team has scored.');h.time+=5000;h.moments.wake();await tick();await tick();assert.equal(h.published.length,2,'a goal is not blocked by the old sixty-second event cooldown');assert.match(h.published[1].caption,/audio hint: goal/);
+  assert.equal(h.moments.observeExcitement(19000,20000),false,'the reserved portion is no longer available to sound-only work');
+ }finally{h.close()}
+});

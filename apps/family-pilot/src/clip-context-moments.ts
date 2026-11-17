@@ -4,7 +4,7 @@ import {CONTEXT_PADDING_MS, planBaselineWindow, planContextWindow, type CaptureM
 import {remuxClipWindow} from './clip-window-source';
 import {sourceWindowContains,type SourceInterval} from './clip-window-coverage';
 import {roundElapsed, type RoundClock} from './clip-round-schedule';
-import {MOMENT_DRAFT_MS, ROUTINE_PACING} from './clip-policy';
+import {MOMENT_DRAFT_MS, ROUTINE_PACING, createClipPublicationBudget} from './clip-policy';
 import {momentSpeechHint} from './moment-speech-hint';
 import {ownCaptureTracks} from './capture-lifetime';
 import type {MediaInput, Publisher} from './contracts';
@@ -75,7 +75,6 @@ export function createClipContextMoments(deps:Dependencies) {
   const clear=deps.clearTimer || (id=>clearTimeout(id));
   const remux=deps.remux || remuxClipWindow;
   let run:Session|undefined, picker=false, publishing=false, exporting=false, closing=0;
-  let attempts:RoundClock[]=[];
   let detachedBytes=0;
   const pacing=deps.pacing??ROUTINE_PACING;
   const adBreak=()=>{try{return pacing.suppressed?.()===true}catch{return false}};
@@ -84,8 +83,8 @@ export function createClipContextMoments(deps:Dependencies) {
 
   const say=(message:string)=>{try{deps.changed(message)}catch{/* UI is an observer */}};
   const source=(value:Parameters<NonNullable<Base['sourceChanged']>>[0])=>{try{deps.sourceChanged?.(value)}catch{/* observer */}};
-  const pruneAttempts=()=>{const clock=now();attempts=attempts.filter(t=>roundElapsed(t,clock)<pacing.windowMs)};
-  const reserve=()=>{pruneAttempts();if(attempts.length>=pacing.limit)return false;attempts.push(now());return true};
+  const budget=createClipPublicationBudget(pacing,now);
+  const lowJob=(job:Job)=>!job.event&&(!job.cue||job.cue.hint==='excitement');
   const valid=(r:Session)=>run===r&&!r.abort.signal.aborted&&deps.current();
   // Logical union of retained MediaInput payloads. This is not peak browser,
   // encoder or remuxer allocation, which is accounted for separately.
@@ -143,7 +142,7 @@ export function createClipContextMoments(deps:Dependencies) {
         // so keep ownership and wait for its real settlement before allocating.
         if(r.workOperation)await r.workOperation;
         if(!valid(r)||!r.master||r.transitionGeneration!==transition)return;
-        const old=createClipMoments({...deps,
+        const old=createClipMoments({...deps,budget,
           pacing:{...pacing,blocked:(start,end)=>{const offset=r.fallbackSourceOffsetMs??0;return blocked(start+offset,end+offset)}},
           publisher:(stream,options)=>deps.publisher(stream,{...options,...(r.nativeVideoFallback?{videoFrameTiming:'native' as const}:{})}),
           onEncoderFailure:detail=>{if(valid(r)&&detail==='Video capture fell more than 5 seconds behind.')r.nativeVideoFallback=true},
@@ -156,7 +155,7 @@ export function createClipContextMoments(deps:Dependencies) {
             else if(!r.transitioning && r.fallback)deferFallbackEnd(r,old);
           },
           publish:async(caption,objects,duration,signal,stillCurrent)=>{
-            if(!valid(r)||publishing||!reserve())throw Error('Automatic clip allowance reached or publication busy');
+            if(!valid(r)||publishing)throw Error('Automatic clip allowance reached or publication busy');
             publishing=true;try{return await deps.publish(sourceNoteCaption(r.sourceNote,caption),objects,duration,signal,undefined,stillCurrent)}finally{publishing=false}
           }
         });
@@ -289,6 +288,8 @@ export function createClipContextMoments(deps:Dependencies) {
     r.cues=r.cues.filter(c=>roundElapsed(c.received,clock)<30000);
     if(r.pendingEvent&&roundElapsed(r.pendingEvent.received,clock)>=30000)r.pendingEvent=undefined;
     r.queue=r.queue.filter(j=>roundElapsed(j.at,clock)<30000);
+    // A queued sound-only/routine job must not prevent a spoken decision entering the bounded queue.
+    if((r.pendingEvent||r.cues.some(c=>c.hint!=='excitement'))&&r.queue.length>=2){const i=r.queue.findIndex(lowJob);if(i>=0)r.queue.splice(i,1)}
     if(r.pendingEvent&&r.queue.length<2){
       const pending=r.pendingEvent;const interval=eventCue(pending.value);let usable=false;try{usable=r.recording?.recordingId===pending.value.recordingId&&!r.recordingRetired&&retainsEvent(pending.value.recordingId,pending.value.startMs-pending.value.uncertaintyMs,pending.value.endMs+pending.value.uncertaintyMs)&&pending.current()}catch{}
       if(alreadyShared(r,interval)){r.pendingEvent=undefined}
@@ -313,7 +314,7 @@ export function createClipContextMoments(deps:Dependencies) {
       else if(result.reason==='clock'||result.reason==='input')fallback(r,'The capture clock or format could not be verified.');
       else say('The audio hint could not be covered by the retained recording.');
     }
-    if(!r.pendingEvent && !r.cues.length && !r.queue.length && !r.pinned && !adBreak() && (!r.baselineDone ? !!r.source&&roundElapsed(r.source,clock)>=Math.max(pacing.openingHoldMs,pacing.firstBaselineMs??0) : roundElapsed(r.lastSelection,clock)>=pacing.baselineMs)){
+    if(budget.canReserve(true) && !r.pendingEvent && !r.cues.length && !r.queue.length && !r.pinned && !adBreak() && (!r.baselineDone ? !!r.source&&roundElapsed(r.source,clock)>=Math.max(pacing.openingHoldMs,pacing.firstBaselineMs??0) : roundElapsed(r.lastSelection,clock)>=pacing.baselineMs)){
       const result=safe.length>=2?planBaselineWindow(safe,!r.baselineDone&&!pacing.blocked):{state:'wait' as const,untilMediaMs:0};
       if(result.state==='ready'){r.baselineRefusal=undefined;queue(r,{objects:result.objects,coverage:result.coverage,requested:{startMs:result.requestedStartMs,endMs:result.requestedEndMs},cueStart:result.cueMediaStartMs,cueEnd:result.cueMediaEndMs,at:clock});}
       else if(result.state==='unavailable' && (result.reason==='budget'||result.reason==='missing') && r.baselineRefusal!==result.reason){
@@ -345,7 +346,9 @@ export function createClipContextMoments(deps:Dependencies) {
   }
   function pump(r:Session){
     if(!valid(r)||r.transitioning||r.fallback||exporting||publishing||!r.queue.length||!deps.ready()||deps.capacity().busy||adBreak())return;
-    pruneAttempts();if(attempts.length>=pacing.limit){schedule(r,1000);return}
+    r.queue=r.queue.filter(job=>!lowJob(job)||budget.canReserve(true));
+    if(!r.queue.length)return;
+    if(!budget.canReserve(lowJob(r.queue[0]))){schedule(r,1000);return}
     const job=r.queue.shift()!;if(!eventCurrent(r,job)){say('The audio suggestion is no longer available in the retained recording.');schedule(r,1);return}r.pinned=job;exporting=true;
     const operation=(async()=>{
       try{
@@ -368,7 +371,7 @@ export function createClipContextMoments(deps:Dependencies) {
         }
         r.output=result.objects;
         if(!evict(r)) {say('A moment was skipped because local memory is full.');return}
-        if(!reserve())return;
+        if(!budget.reserve(lowJob(job)))return;
         const coverage = job.coverage === 'partial' || !sourceWindowContains(actual,job.requested) || (!job.cue && result.durationMs < MOMENT_DRAFT_MS - 100) ? 'partial' : 'complete';
         const suffix=`${job.event?' · Audio suggests a possible moment':''}${job.cue?(job.cue.hint==='excitement'?' · Audio suggests a possible moment':` · audio hint: ${job.cue.hint}`):''}${coverage==='partial'?' · partial context':''}`;
         // Capture media zero is only known within the measured interval. Use
@@ -552,13 +555,14 @@ export function createClipContextMoments(deps:Dependencies) {
     if(suppressed&&(!individual||individual==='score'||individual==='goal'))return;
     const hint=individual||(combined?'score':undefined);if(!hint||adBreak())return;if(combined)entry=combined;
     const interval={startMs:entry.startMs,endMs:entry.endMs};
+    if(r.cues.length>=MAX_CUES){const i=r.cues.findIndex(c=>c.hint==='excitement');if(i>=0)r.cues.splice(i,1)}
     const existing=[...r.cues.map(c=>({startMs:c.entry.startMs,endMs:c.entry.endMs})),...r.queue.map(jobCue).filter((c):c is SourceInterval=>!!c),...(r.pendingEvent?[eventCue(r.pendingEvent.value)]:[])];
     if(alreadyShared(r,interval)||existing.some(c=>overlap(interval,c))||r.cues.length>=MAX_CUES)return;
     r.cues.push({entry,hint,received:now()});wake();
   }
   /** A rise in the crowd or the commentator's voice, heard locally (ADR-072), asks for a clip of that stretch the way a spoken cue does. */
   function observeExcitement(startMs:number,endMs:number){
-    const r=run;if(!r||!valid(r)||r.suspended||r.transitioning||!r.source||adBreak()||!Number.isFinite(startMs)||!Number.isFinite(endMs)||startMs<0||endMs<=startMs||endMs-startMs>30000)return false;
+    const r=run;if(!r||!valid(r)||r.suspended||r.transitioning||!r.source||adBreak()||!budget.canReserve(true)||!Number.isFinite(startMs)||!Number.isFinite(endMs)||startMs<0||endMs<=startMs||endMs-startMs>30000)return false;
     const offset=Math.max(0,now().mono-r.source.mono);if(endMs>offset+1000||offset-endMs>30000)return false;
     if(r.fallback){const offset=r.fallbackSourceOffsetMs??0;return r.fallback.observeExcitement(startMs-offset,endMs-offset)}
     const interval={startMs,endMs};
@@ -567,7 +571,6 @@ export function createClipContextMoments(deps:Dependencies) {
     r.cues.push({entry:{id:`excitement:${Math.round(startMs)}`,startMs,endMs,text:''},hint:'excitement',received:now()});wake();return true;
   }
   return {start,stop,wake,observeExcitement,restartRecording,suspendRecording,resumeRecording,canRetainCapture:()=>!!run?.master&&!picker&&!run.fallback&&(!run.transitioning||!!run.suspended)&&run.master.getVideoTracks().some(t=>t.readyState==='live')&&run.master.getTracks().every(t=>t.readyState==='live'),observeTranscript,offerEvent,retainsEvent,inspect(){const last=run?.ring.at(-1);return {active:!!run,picker,publishing,publisherPending:!!closing,pending:run?.queue.length??0,latestMs:last&&last.kind==='media'?last.mediaStartMs+last.durationMs:null}},resetTranscriptContext(){run?.adjacentScore.reset();run?.fallback?.resetTranscriptContext()},stats(){
-    pruneAttempts();
     const legacy=run?.fallback?.stats();
     const retiredBytes=retiredFallbacks.reduce((sum,old)=>sum+old.stats().retainedBytes,0);
     return {active:!!run,picker,drafts:(run?.ring.length?1:0)+(legacy?.drafts||0),
@@ -575,6 +578,6 @@ export function createClipContextMoments(deps:Dependencies) {
       retainedBytes:(run?retained(run):detachedBytes)+(legacy?.retainedBytes||0)+retiredBytes,
       activeBytes:(run?.ring.reduce((n,o)=>n+o.bytes.byteLength,0)||0)+(legacy?.activeBytes||0),
       publishing:publishing||!!legacy?.publishing,publisherPending:!!closing||!!legacy?.publisherPending,
-      publicationReservations:attempts.length};
+      publicationReservations:budget.count()};
   },get active(){return !!run}};
 }
