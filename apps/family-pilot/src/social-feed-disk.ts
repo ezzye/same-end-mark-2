@@ -1,3 +1,6 @@
+import {validateClipJpeg} from './clip-jpeg';
+import {verifyObjectBytes} from './object-integrity';
+import {CLIP_STILL_MAX_BYTES} from './clip-still-contract';
 import {earliestReceipt, receiptTime} from './post-receipt-time';
 import {memberTextParent} from './member-text-parent';
 import { parentKey, type FeedEntry } from "./room-feed";
@@ -647,7 +650,7 @@ export async function openSocialFeedDisk(room: string, key: string) {
     if(!(bytes instanceof Uint8Array)||bytes.length!==audio.audioDescriptor.lengthBytes||bytes.length>3*1024*1024)throw Error('Invalid audio bytes');
     const tx=db.transaction(['state','audio'],'readwrite'),end=done(tx),store=tx.objectStore('audio');
     try{await state(tx.objectStore('state'),ns,epoch);const rows=await req(store.getAll());let total=0,count=0;
-      for(const row of rows){if(!Number.isSafeInteger(row.until)||row.until<=Date.now()){store.delete([row.ns,row.id,row.sourceKey]);continue}if(row.ns===ns&&row.id===parent.clipId&&row.sourceKey===parent.sourceKey)continue;total+=row.bytes instanceof Uint8Array?row.bytes.length:32*1024*1024;count++}
+      for(const row of rows){if(typeof row.id==='string'&&row.id.startsWith('still:'))continue;if(!Number.isSafeInteger(row.until)||row.until<=Date.now()){store.delete([row.ns,row.id,row.sourceKey]);continue}if(row.ns===ns&&row.id===parent.clipId&&row.sourceKey===parent.sourceKey)continue;total+=row.bytes instanceof Uint8Array?row.bytes.length:32*1024*1024;count++}
       if(total+bytes.length>32*1024*1024||count>=256)throw Error('Audio storage full');
       store.put({ns,id:parent.clipId,sourceKey:parent.sourceKey,parent,audio,source,bytes:bytes.slice(),until:parent.expiresAtMs});await end;
     }catch(e){abort(tx);await end.catch(()=>{});throw e}
@@ -655,9 +658,34 @@ export async function openSocialFeedDisk(room: string, key: string) {
   async function savedAudio(){
     ensure();const tx=db.transaction(['state','audio'],'readwrite'),end=done(tx),store=tx.objectStore('audio');
     try{await state(tx.objectStore('state'),ns,epoch);const rows=await req(store.getAll()),out:{parent:ClipCard;audio:ClipAudioAssetCard;bytes:Uint8Array;source?:{member:string;sourceKey:string;generation:number}}[]=[];
-      for(const row of rows){if(row.ns!==ns)continue;try{const parent=validateClipCard(row.parent,room,row.sourceKey),audio=validateClipAudioAssetCard(row.audio,room,row.sourceKey,parent);if(row.id!==parent.clipId||row.until!==parent.expiresAtMs||!(row.bytes instanceof Uint8Array)||row.bytes.length!==audio.audioDescriptor.lengthBytes||row.bytes.length>3*1024*1024)throw Error('Invalid audio');if(row.source&&(!/^[a-f0-9]{64}$/.test(row.source.member)||row.source.sourceKey!==row.sourceKey||!Number.isSafeInteger(row.source.generation)||row.source.generation<1))throw Error('Invalid source');out.push({parent,audio,bytes:row.bytes,source:row.source})}catch{store.delete([row.ns,row.id,row.sourceKey])}}
+      for(const row of rows){if(row.ns!==ns||typeof row.id==='string'&&row.id.startsWith('still:'))continue;try{const parent=validateClipCard(row.parent,room,row.sourceKey),audio=validateClipAudioAssetCard(row.audio,room,row.sourceKey,parent);if(row.id!==parent.clipId||row.until!==parent.expiresAtMs||!(row.bytes instanceof Uint8Array)||row.bytes.length!==audio.audioDescriptor.lengthBytes||row.bytes.length>3*1024*1024)throw Error('Invalid audio');if(row.source&&(!/^[a-f0-9]{64}$/.test(row.source.member)||row.source.sourceKey!==row.sourceKey||!Number.isSafeInteger(row.source.generation)||row.source.generation<1))throw Error('Invalid source');out.push({parent,audio,bytes:row.bytes,source:row.source})}catch{store.delete([row.ns,row.id,row.sourceKey])}}
       await end;return out;
     }catch(e){abort(tx);await end.catch(()=>{});throw e}
+  }
+  type StillSource = {member:string;sourceKey:string;generation:number};
+  const validStillSource = (source:StillSource|undefined,key:string) => !source || (!!source && Object.keys(source).sort().join(',')==='generation,member,sourceKey' && /^[a-f0-9]{64}$/.test(source.member) && source.sourceKey===key && Number.isSafeInteger(source.generation) && source.generation>=1);
+  async function validateStillBytes(parent:ClipCard,card:ClipStillCard,bytes:Uint8Array,source?:StillSource) {
+    validateClipCard(parent,room,parent.sourceKey);validateClipStillCard(card,room,parent.sourceKey,parent);
+    if(!validStillSource(source,parent.sourceKey)||!(bytes instanceof Uint8Array)||bytes.length>CLIP_STILL_MAX_BYTES)throw Error('Invalid still data');
+    validateClipJpeg(bytes,{width:card.width,height:card.height});
+    if(!await verifyObjectBytes(bytes,card.imageDescriptor))throw Error('Invalid still integrity');
+  }
+  async function saveStill(parent:ClipCard,card:ClipStillCard,bytes:Uint8Array,source?:StillSource) {
+    ensure();if(!(bytes instanceof Uint8Array))throw Error('Invalid still data');const copy=bytes.slice();await validateStillBytes(parent,card,copy,source);ensure();
+    const tx=db.transaction(['state','audio'],'readwrite'),end=done(tx),store=tx.objectStore('audio');
+    try{await state(tx.objectStore('state'),ns,epoch);const rows=await req(store.getAll());let count=0,total=0,id=`still:${stillId(card)}`;
+      for(const row of rows){if(typeof row.id!=='string'||!row.id.startsWith('still:'))continue;if(!Number.isSafeInteger(row.until)||row.until<=Date.now()){store.delete([row.ns,row.id,row.sourceKey]);continue}if(row.ns===ns&&row.id===id&&row.sourceKey===parent.sourceKey)continue;count++;total+=row.bytes instanceof Uint8Array?row.bytes.length:6*1024*1024}
+      if(count>=128||total+copy.length>6*1024*1024)throw Error('Still storage full');
+      store.put({ns,id,sourceKey:parent.sourceKey,parent,card,source,bytes:copy,until:card.expiresAtMs});await end;
+    }catch(e){abort(tx);await end.catch(()=>{});throw e}
+  }
+  async function savedStills(){
+    ensure();const tx=db.transaction(['state','audio'],'readonly'),end=done(tx);
+    let rows:any[];try{await state(tx.objectStore('state'),ns,epoch);rows=await req(tx.objectStore('audio').getAll());await end}catch(e){abort(tx);await end.catch(()=>{});throw e}
+    const out:{parent:ClipCard;card:ClipStillCard;bytes:Uint8Array;source?:StillSource}[]=[];
+    for(const row of rows){if(row.ns!==ns||typeof row.id!=='string'||!row.id.startsWith('still:'))continue;try{if(row.id!==`still:${stillId(row.card)}`||row.sourceKey!==row.parent.sourceKey||row.until!==row.card.expiresAtMs)throw Error('Invalid still binding');await validateStillBytes(row.parent,row.card,row.bytes,row.source);out.push({parent:row.parent,card:row.card,bytes:row.bytes.slice(),source:row.source})}catch{/* untrusted or expired row */}}
+    ensure();const check=db.transaction('state','readonly'),checked=done(check);try{await state(check.objectStore('state'),ns,epoch);await checked}catch(e){abort(check);await checked.catch(()=>{});throw e}
+    return out.sort((a,b)=>Number(a.card.version.endsWith('/2'))-Number(b.card.version.endsWith('/2')));
   }
   // Viewing data shares the same deletion generation as the signed post cache.
   async function viewing() {
@@ -772,6 +800,8 @@ export async function openSocialFeedDisk(room: string, key: string) {
     savePost,
     saveAudio,
     savedAudio,
+    saveStill,
+    savedStills,
     pieces,
     savePiece,
     removePieces,

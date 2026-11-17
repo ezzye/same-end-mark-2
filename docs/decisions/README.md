@@ -103,3 +103,5 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [073 — Cited detail without padding](073-cited-detail-without-padding.md): local patch; proportionate standalone writing and quotation-based live-text verification.
 
 - [ADR-074: Capped OpenAI and prepaid DeepSeek](074-capped-ai-providers.md).
+
+- [ADR-075: Saved pictures can return with a peer](075-retained-still-images.md).

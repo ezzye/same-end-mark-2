@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash,generateKeyPairSync,randomBytes,sign} from 'node:crypto';
 import {publisherPayload} from '../publisher-contract.mjs';
-import {publisherPostPayload,publisherCaptionPayload,publisherRenditionPayload,publisherAudioPayload,validatePublisherPostCommit} from '../publisher-post-contract.mjs';
+import {publisherPostPayload,publisherCaptionPayload,publisherRenditionPayload,publisherAudioPayload,publisherStillPayload,validatePublisherPostCommit} from '../publisher-post-contract.mjs';
 import {applyPublisherRecord} from '../infra/publisher-registry.mjs';
-import {commitPublisherPost,commitPublisherCaption,commitPublisherRendition,commitPublisherAudio,readPublisherPostIndex,PUBLISHER_POST_LIMIT,PUBLISHER_POST_MEMBER_LIMIT,PUBLISHER_POST_MAX_RETAIN_MS,publisherPostSnapshotFor} from '../infra/publisher-post-index.mjs';
+import {commitPublisherPost,commitPublisherCaption,commitPublisherRendition,commitPublisherAudio,commitPublisherStill,readPublisherPostIndex,PUBLISHER_POST_LIMIT,PUBLISHER_POST_MEMBER_LIMIT,PUBLISHER_POST_MAX_RETAIN_MS,publisherPostSnapshotFor} from '../infra/publisher-post-index.mjs';
 
 const pair=()=>{const {publicKey,privateKey}=generateKeyPairSync('ed25519');return {publicKey:publicKey.export({format:'der',type:'spki'}).subarray(-32).toString('base64url'),privateKey}};
 const key=()=>randomBytes(32).toString('base64url');
@@ -174,4 +174,26 @@ test('audio index rejects orphan, duplicate and excessive metadata and fits boun
  const f=setup(),parent=f.proof();commitPublisherPost(f.room,'publisher',parent,f.now);
  for(const audio of [[{clipId:key(),audioSha256:hash('x')}],[{clipId:parent.clipId,audioSha256:hash('x')},{clipId:parent.clipId,audioSha256:hash('y')}],[{clipId:parent.clipId,audioSha256:'wrong'}]]){const room=structuredClone(f.room);room.publisherPostIndex.audio=audio;assert.throws(()=>readPublisherPostIndex(room,'holder',f.now,false,false,true),/unavailable/)}
  const max=Number.MAX_SAFE_INTEGER,entries=Array.from({length:64},()=>({member:'f'.repeat(64),sourceKey:key(),generation:1000000,clipId:key(),cardSha256:'f'.repeat(64),expiresAtMs:max,committedAtMs:max-1}));const audio=entries.map(e=>({clipId:e.clipId,audioSha256:'f'.repeat(64)}));assert(Buffer.byteLength(JSON.stringify({type:'publisher-post-snapshot',nonce:key(),revision:max,roomExpiresAtMs:max,asOfMs:max-1,entries,audio}))<32768);
+});
+
+test('still commitment is signed, parent-bound, grant-bound, durable and bounded',()=>{
+ const f=setup(),parent=f.proof();commitPublisherPost(f.room,'publisher',parent,f.now);
+ const body={version:'semk2-source-still/1',roomId:f.room.roomId,member:f.member,sourceKey:f.publisher.publicKey,generation:1,clipId:parent.clipId,cardSha256:parent.cardSha256,variant:'primary',stillSha256:hash('exact signed still'),expiresAtMs:parent.expiresAtMs};
+ const signed=(extra={})=>{const b={...body,...extra};return {...b,signature:sign(null,publisherStillPayload(b),f.publisher.privateKey).toString('base64url')}};
+ for(const bad of [signed({roomId:key()}),signed({clipId:key()}),signed({cardSha256:hash('wrong')}),signed({generation:2}),signed({member:hash('wrong grant')}),signed({expiresAtMs:f.now}),{...signed(),stillSha256:hash('tampered')},{...signed(),extra:true}])assert.throws(()=>commitPublisherStill(f.room,'publisher',bad,f.now));
+ assert.throws(()=>commitPublisherStill(f.room,'holder',signed(),f.now));
+ assert.equal(commitPublisherStill(f.room,'publisher',signed(),f.now).inserted,true);assert.equal(commitPublisherStill(f.room,'publisher',signed(),f.now+1).inserted,false);assert.throws(()=>commitPublisherStill(f.room,'publisher',signed({stillSha256:hash('different')}),f.now+2),/conflict/);
+ assert.equal(readPublisherPostIndex(f.room,'holder',f.now+3).stills,undefined);
+ assert.throws(()=>commitPublisherStill(f.room,'publisher',signed({variant:'extra'}),f.now+3),/variant conflict/);
+ assert.equal(commitPublisherStill(f.room,'publisher',signed({variant:'extra',stillSha256:hash('extra')}),f.now+3).inserted,true);
+ assert.deepEqual(readPublisherPostIndex(f.room,'holder',f.now+3,false,false,false,'extra').stills,[{clipId:parent.clipId,stillSha256:hash('extra')}]);
+ const restored=JSON.parse(JSON.stringify(f.room));applyPublisherRecord(restored,f.record(2,'revoke'),f.now+4);delete restored.members.publisher;
+ const snapshot=readPublisherPostIndex(restored,'holder',f.now+5,false,false,false,'primary');assert.deepEqual(snapshot.stills,[{clipId:parent.clipId,stillSha256:body.stillSha256}]);assert.throws(()=>commitPublisherStill(restored,'publisher',signed(),f.now+5),/authority/);
+ assert.equal(readPublisherPostIndex(restored,'holder',parent.expiresAtMs,false,false,false,'primary').stills.length,0);
+});
+
+test('still index rejects orphan, duplicate and excessive metadata and fits bounded frame',()=>{
+ const f=setup(),parent=f.proof();commitPublisherPost(f.room,'publisher',parent,f.now);
+ for(const still of [[{clipId:key(),stillSha256:hash('x')}],[{clipId:parent.clipId,stillSha256:hash('x')},{clipId:parent.clipId,stillSha256:hash('y')}],[{clipId:parent.clipId,stillSha256:'wrong'}]]){const room=structuredClone(f.room);room.publisherPostIndex.stillsPrimary=still;assert.throws(()=>readPublisherPostIndex(room,'holder',f.now,false,false,false,'primary'),/unavailable/)}
+ const max=Number.MAX_SAFE_INTEGER,entries=Array.from({length:64},()=>({member:'f'.repeat(64),sourceKey:key(),generation:1000000,clipId:key(),cardSha256:'f'.repeat(64),expiresAtMs:max,committedAtMs:max-1}));const stills=entries.map(e=>({clipId:e.clipId,stillSha256:'f'.repeat(64)}));assert(Buffer.byteLength(JSON.stringify({type:'publisher-post-snapshot',nonce:key(),revision:max,roomExpiresAtMs:max,asOfMs:max-1,entries,stills}))<32768);
 });

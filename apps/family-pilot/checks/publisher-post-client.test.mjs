@@ -51,3 +51,21 @@ test('suspended audio proof fails closed while preserving revision conflict fenc
  req=r.beginSync();assert.throws(()=>r.reconcile(f.snapshot(req.nonce,{audio:[{clipId:f.entry.clipId,audioSha256:'d'.repeat(64)}]})),/Conflicting/);assert.equal(r.audio(f.entry.clipId),undefined);
  req=r.beginSync();r.reconcile(f.snapshot(req.nonce,{audio:[{clipId:f.entry.clipId,audioSha256:'c'.repeat(64)}]}));assert(r.audio(f.entry.clipId));
 });
+
+test('still index is negotiated, parent-scoped, revision-fenced and expires with freshness',()=>{
+ let wall=1000000,mono=0;const expires=wall+600000,entry={member:'a'.repeat(64),sourceKey:key(),generation:1,clipId:key(),cardSha256:'b'.repeat(64),committedAtMs:wall,expiresAtMs:wall+120000},r=createPublisherPostRegistry({roomExpiresAtMs:expires,now:()=>wall,monotonic:()=>mono,maxPerSource:32,includeStills:'primary'});
+ const snapshot=(nonce,extra={})=>({type:'publisher-post-snapshot',nonce,revision:1,asOfMs:wall,roomExpiresAtMs:expires,entries:[entry],stills:[{clipId:entry.clipId,stillSha256:'c'.repeat(64)}],...extra});
+ let req=r.beginSync();assert.throws(()=>r.reconcile(snapshot(req.nonce,{stills:[{clipId:key(),stillSha256:'c'.repeat(64)}]})),/still/);req=r.beginSync();assert.throws(()=>r.reconcile(snapshot(req.nonce,{stills:[{clipId:entry.clipId,stillSha256:'c'.repeat(64),extra:true}]})),/still/);
+ req=r.beginSync();r.reconcile(snapshot(req.nonce));assert.equal(r.still(entry.clipId).stillSha256,'c'.repeat(64));req=r.beginSync();assert.throws(()=>r.reconcile(snapshot(req.nonce,{stills:[{clipId:entry.clipId,stillSha256:'d'.repeat(64)}]})),/Conflicting/);wall+=30000;mono+=30000;assert.equal(r.still(entry.clipId),undefined);
+});
+
+test('suspended still proof fails closed while preserving revision conflict fence',()=>{
+ const f=setup(),r=createPublisherPostRegistry({roomExpiresAtMs:f.expires,now:()=>1000000,monotonic:()=>0,maxPerSource:32,includeStills:'primary'});
+ let req=r.beginSync();r.reconcile(f.snapshot(req.nonce,{stills:[{clipId:f.entry.clipId,stillSha256:'c'.repeat(64)}]}));assert(r.still(f.entry.clipId));r.suspend();assert.equal(r.still(f.entry.clipId),undefined);
+ req=r.beginSync();assert.throws(()=>r.reconcile(f.snapshot(req.nonce,{stills:[{clipId:f.entry.clipId,stillSha256:'d'.repeat(64)}]})),/Conflicting/);assert.equal(r.still(f.entry.clipId),undefined);
+ req=r.beginSync();r.reconcile(f.snapshot(req.nonce,{stills:[{clipId:f.entry.clipId,stillSha256:'c'.repeat(64)}]}));assert(r.still(f.entry.clipId));
+});
+test('still proof expires during a timed-out refresh',()=>{
+ let wall=1000000,mono=0;const expires=wall+120000,entry={member:'a'.repeat(64),sourceKey:key(),generation:1,clipId:key(),cardSha256:'b'.repeat(64),committedAtMs:wall,expiresAtMs:wall+60000},r=createPublisherPostRegistry({roomExpiresAtMs:expires,now:()=>wall,monotonic:()=>mono,maxPerSource:32,includeStills:'extra'});
+ let req=r.beginSync();const snap=n=>({type:'publisher-post-snapshot',nonce:n,revision:1,asOfMs:1000000,roomExpiresAtMs:expires,entries:[entry],stills:[{clipId:entry.clipId,stillSha256:'c'.repeat(64)}]});r.reconcile(snap(req.nonce));req=r.beginSync();wall+=30000;mono+=30000;assert.throws(()=>r.reconcile(snap(req.nonce)),/timed out/);assert.equal(r.still(entry.clipId),undefined);
+});

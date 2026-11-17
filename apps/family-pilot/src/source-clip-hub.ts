@@ -6,9 +6,9 @@ import type {CommentaryResult} from './commentary-contract';
 import type {ClipAudioProof} from './clip-caption-contract';
 import {createClipStillRoom} from './clip-still-room';
 import {createClipAudioAssets} from './clip-audio-assets';
-import {stillId,stillParentId} from './clip-still-contract';
+import {stillId,stillParentId,validateClipStillCard,type ClipStillCard} from './clip-still-contract';
 import {validateClipCard,type ClipCard} from './clip-contract';
-import {publisherPostCardDigest,publisherCaptionDigest,publisherRenditionDigest,publisherAudioDigest,validateCommittedPublisherCard,type CommittedPublisherPost} from './publisher-post-card';
+import {publisherPostCardDigest,publisherCaptionDigest,publisherRenditionDigest,publisherAudioDigest,publisherStillDigest,validateCommittedPublisherCard,type CommittedPublisherPost} from './publisher-post-card';
 import type {MediaInput,PeerEngine} from './contracts';
 import {CLIP_ROOM_CARD_LIMIT,CLIP_ROOM_RETAINED_BYTES} from './clip-policy';
 import {createSourceClipBudget} from './source-clip-budget';
@@ -29,6 +29,8 @@ type Options = {
  resolveExport?:(binding:ExportBinding)=>boolean; exportConsent?:(source:Source)=>boolean; publisherPeer?:(source:Source)=>string|undefined; keepObject?:(hash:string)=>boolean; otherAssets?:()=>{count:number;bytes:number}; changed:()=>void; added:(card:ClipCard,source:Source)=>void;
  restoreCandidate?:()=>void;
  retainAudio?:(parent:ClipCard,card:import('./clip-audio-asset-contract').ClipAudioAssetCard,bytes:Uint8Array,source:Source)=>void;
+ retainStill?:(parent:ClipCard,card:ClipStillCard,bytes:Uint8Array,source:Source)=>void;
+ committedStill?:(id:string,variant:'primary'|'extra')=>{entry:CommittedPublisherPost;stillSha256:string;now:number}|undefined;
  committedAudio?:(id:string)=>{entry:CommittedPublisherPost;audioSha256:string;now:number}|undefined;
  committedRendition?:(id:string)=>{entry:CommittedPublisherPost;renditionSha256:string;now:number}|undefined;
  committed?:(id:string)=>{entry:CommittedPublisherPost;now:number}|undefined; committedCaption?:(id:string)=>{entry:CommittedPublisherPost;captionSha256:string;now:number}|undefined;
@@ -51,6 +53,7 @@ export function createSourceClipHub(initial:Options){
  const storageCards=new Map<string,string[]>();
  const delayedRenditions=new Map<string,{peer:string;raw:string}>();
  const portableAudio=new Map<string,{hash:string;card:string}>(),pendingAudio=new Set<string>(),delayedAudio=new Map<string,{peer:string;raw:string;at:number}>();
+ const portableStills=new Map<string,{hash:string;card:string}>(),pendingStills=new Map<string,symbol>(),delayedStills=new Map<string,{peer:string;raw:string;at:number}>();
  const portableRenditions=new Map<string,{hash:string;envelope:string}>(),pendingRenditions=new Set<string>(),renditionStorageIndex=new Map<string,string>();
  let closed=false,epoch=0,captionReservations=0,refreshing:Promise<void>|undefined,refreshRequested=false,storageWanted=false,storageEpoch=0;const storagePending=new Map<Context,Promise<void>>(),storageRescan=new Set<Context>(),storageFailures=new Set<Context>(),storageIndex=new Map<string,string>();const assetReservations=new Map<symbol,number>();
  // Shared across source contexts and existing owner assets, not a per-source budget.
@@ -79,6 +82,7 @@ export function createSourceClipHub(initial:Options){
   for(const [id,admission] of admissions){
    if(admission.expiresAtMs>Date.now()&&(storagePending.size||find(id)))continue;
    admissions.delete(id);portable.delete(id);portableCaptions.delete(id);portableRenditions.delete(id);portableAudio.delete(id);
+   for(const image of portableStills.keys())if(stillParentId(image)===id)portableStills.delete(image);
   }
  }
  // A fresh grant permits retained sharing after departure. Revocation or a
@@ -125,9 +129,40 @@ export function createSourceClipHub(initial:Options){
  }
  function localFamily(c:Context,card:ClipCard,source:Source){
   if(c.room.has(card.clipId))return true;
+  if(c.stills.list().some(image=>image.clipId===card.clipId&&c.stills.has(stillId(image))&&eligibleStill(c,image)))return true;
   if(c.audio.has(card.clipId)&&eligibleAudio(c,card.clipId))return true;
   const envelope=c.room.rendition(card.clipId);
   return !!envelope&&c.room.has(envelope.child.clipId)&&eligibleRendition(card,source,envelope);
+ }
+ const stillVariant=(card:ClipStillCard)=>card.version==='semk2-clip-still/2'?'extra' as const:'primary' as const;
+ function stillProof(parent:ClipCard,source:Source,card:ClipStillCard,hash:string){
+  const committed=options.committed?.(parent.clipId),proof=options.committedStill?.(parent.clipId,stillVariant(card));
+  return current()&&grantCurrent(source)&&card.expiresAtMs>Date.now()&&!!committed&&!!proof&&proof.now<card.expiresAtMs&&
+   sameGrant(proof.entry,source)&&JSON.stringify(proof.entry)===JSON.stringify(committed.entry)&&
+   proof.entry.cardSha256===portable.get(parent.clipId)?.hash&&proof.entry.expiresAtMs===parent.expiresAtMs&&
+   proof.stillSha256===hash&&card.clipId===parent.clipId&&card.manifestSha256===parent.manifest.sha256;
+ }
+ function eligibleStill(c:Context,card:ClipStillCard){
+  const parent=c.room.card(card.clipId),source=admissions.get(card.clipId),saved=portableStills.get(stillId(card));
+  return !!parent&&!!source&&!!saved&&saved.card===JSON.stringify(card)&&eligible(parent,source)&&stillProof(parent,source,card,saved.hash);
+ }
+ function imageAllowed(c:Context,card:ClipStillCard){
+  const admission=admissions.get(card.clipId);
+  return current()&&!!admission&&admittedAudioParent(c,card.clipId)&&grantCurrent(admission)&&(!portableStills.has(stillId(card))||eligibleStill(c,card));
+ }
+ function stillHashAllowed(c:Context,hash:string){
+  return c.stills.objectAssociations(hash).some(({id,clipId})=>{
+   const admission=admissions.get(clipId),card=c.stills.list().find(x=>stillId(x)===id);
+   return !!admission&&!!card&&admittedAudioParent(c,clipId)&&grantCurrent(admission)&&(!portableStills.has(id)||eligibleStill(c,card));
+  });
+ }
+ function portableStillMessageAllowed(c:Context,payload:any){
+  if(payload.type==='clip-still-card'||payload.type==='clip-still-v2-card')return !portableStills.has(stillId(payload));
+  const ids=payload.type==='clip-still-have'?payload.clipIds:payload.type==='clip-still-v2-have'?payload.imageIds:[];
+  return Array.isArray(ids)&&ids.every((id:string)=>!portableStills.has(id)||c.stills.list().some(card=>stillId(card)===id&&eligibleStill(c,card)));
+ }
+ function replayDelayedStills(){
+  for(const [id,item] of [...delayedStills]){delayedStills.delete(id);if(Date.now()-item.at<15000&&options.peers().includes(item.peer))receive(item.peer,item.raw)}
  }
  // A child recovered through the index needs its exact commitment; original bytes do not.
  function roomHashAllowed(c:Context,hash:string){
@@ -239,6 +274,11 @@ export function createSourceClipHub(initial:Options){
      if(!envelope||!admission)continue;
      try{const hash=await publisherRenditionDigest(envelope);if(renditionProof(card,admission,envelope,hash))portableRenditions.set(card.clipId,{hash,envelope:JSON.stringify(envelope)})}catch{/* Optional metadata cannot block the parent. */}
     }
+    for(const c of contexts.values())for(const image of c.stills.list()){
+     const parent=c.room.card(image.clipId),admission=admissions.get(image.clipId);
+     if(!parent||!admission)continue;
+     try{const hash=await publisherStillDigest(image);if(attempt===epoch&&admissions.get(image.clipId)===admission&&stillProof(parent,admission,image,hash))portableStills.set(stillId(image),{hash,card:JSON.stringify(image)})}catch{/* Optional image metadata cannot block the parent. */}
+    }
     if(storageWanted&&options.committedRendition)for(const [key,c] of contexts){
      const ids=new Set([...(storageCards.get(key)??[]),...c.room.list().map(card=>card.clipId)]);
      const marker=JSON.stringify([...ids].map(id=>{const proof=options.committedRendition?.(id);return [id,proof?.entry,proof?.renditionSha256]}).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))));
@@ -296,11 +336,16 @@ export function createSourceClipHub(initial:Options){
    if(payload.type==='clip-audio-fragment-card'&&portableAudio.has(payload.clipId))return false;
    if(payload.type==='clip-audio-fragment-have'&&portableAudio.has(payload.clipId))return false;
    if(payload.type==='clip-audio-asset-have'&&payload.clipIds.some((id:string)=>portableAudio.has(id)&&!eligibleAudio(c,id)))return false;
+   if((payload.type==='clip-still-card'||payload.type==='clip-still-v2-card')&&portableStills.has(stillId(payload))){
+    if(!(c.local||options.canForward())||!eligibleStill(c,payload)||!c.stills.has(stillId(payload)))return false;
+    return options.send(peer,JSON.stringify({type:'source-retained-still/1',source:sourceOf(admissions.get(payload.clipId)!),payload}));
+   }
+   if(!portableStillMessageAllowed(c,payload))return false;
    return options.send(peer,JSON.stringify({type:'source-asset/1',source:sourceOf(c),payload}));};
   const common={selfId:options.selfId,roomId:options.roomId,sourceKey:c.sourceKey,engine:options.engine,privateKey:c.privateKey,current,peers:options.peers,send:assetSend,canForward:()=>c.local||options.canForward(),changed:options.changed,card:(id:string)=>c.room.list().find(x=>x.clipId===id)};
   const keepOther=(hash:string)=>!!options.keepObject?.(hash)||[...contexts.values()].some(x=>x.room.ownsObject(hash)||x.audio.ownsObject(hash)||x!==c&&x.stills.ownsObject(hash));
   c.captions.attach({roomId:options.roomId,sourceKey:c.sourceKey,privateKey:c.privateKey,current,peers:options.peers,changed:options.changed,card:id=>c.room.card(id),send:(peer,raw)=>{if(!current())return false;let payload:any;try{payload=JSON.parse(raw)}catch{return false}if(!captionTypes.has(payload?.type))return false;if(payload.type==='clip-audio-passages/1'){const id=payload.primary?.clipId,accepted=c.captions.passages().find(e=>e.primary.clipId===id),admitted=admissions.get(id);return !!accepted&&JSON.stringify(accepted)===JSON.stringify(payload)&&!!admitted&&c.local&&sameGrant(admitted,sourceOf(c))&&options.mayPublish(sourceOf(c),peer,true)&&options.send(peer,JSON.stringify({type:'source-caption/1',source:sourceOf(c),payload}))}if(payload.type==='clip-audio-transcript'){const accepted=c.captions.recognitions().find(e=>e.clipId===payload.clipId),admitted=admissions.get(payload.clipId);return !!accepted&&JSON.stringify(accepted)===JSON.stringify(payload)&&!!admitted&&c.local&&sameGrant(admitted,sourceOf(c))&&options.mayPublish(sourceOf(c),peer,true)&&options.send(peer,JSON.stringify({type:'source-caption/1',source:sourceOf(c),payload}))}if(payload.type==='ai-clip-caption'){const accepted=c.captions.list().find(e=>e.clipId===payload.clipId),admitted=admissions.get(payload.clipId);if(!accepted||JSON.stringify(accepted)!==JSON.stringify(payload)||!admitted)return false;if(c.local&&sameGrant(admitted,sourceOf(c))&&options.mayPublish(sourceOf(c),peer,true))return options.send(peer,JSON.stringify({type:'source-caption/1',source:sourceOf(c),payload}));if((c.local||options.canForward())&&localFamily(c,c.room.card(payload.clipId)!,admitted)&&eligibleCaption(accepted,admitted))return options.send(peer,JSON.stringify({type:'source-retained-caption/1',source:{member:admitted.member,sourceKey:admitted.sourceKey,generation:admitted.generation},payload}));return false}return options.send(peer,JSON.stringify({type:'source-caption/1',source:sourceOf(c),payload}))}});
-  c.stills.attach({...common,cards:()=>c.room.list(),keepObject:keepOther});c.audio.attach({...common,card:id=>c.room.card(id),retained:(parent,card,bytes)=>{const admission=admissions.get(parent.clipId);if(admission&&admission.signature===parent.signature)options.retainAudio?.(parent,card,bytes,{member:admission.member,sourceKey:admission.sourceKey,generation:admission.generation})},keepObject:(hash:string)=>!!options.keepObject?.(hash)||[...contexts.values()].some(x=>x.room.ownsObject(hash)||x.stills.ownsObject(hash)||x.audio.ownsObject(hash))});
+  c.stills.attach({...common,cards:()=>c.room.list(),keepObject:keepOther,retained:(parent,card,bytes)=>{const admission=admissions.get(parent.clipId);if(admission&&admission.signature===parent.signature)options.retainStill?.(parent,card,bytes,sourceOf(admission))}});c.audio.attach({...common,card:id=>c.room.card(id),retained:(parent,card,bytes)=>{const admission=admissions.get(parent.clipId);if(admission&&admission.signature===parent.signature)options.retainAudio?.(parent,card,bytes,{member:admission.member,sourceKey:admission.sourceKey,generation:admission.generation})},keepObject:(hash:string)=>!!options.keepObject?.(hash)||[...contexts.values()].some(x=>x.room.ownsObject(hash)||x.stills.ownsObject(hash)||x.audio.ownsObject(hash))});
   c.room.attach({selfId:options.selfId,holderObserved:options.holderObserved,roomId:options.roomId,sourceKey:c.sourceKey,engine:options.engine,privateKey:c.privateKey,
    current,peers:options.peers,canForward:()=>c.local||options.canForward(),changed:options.changed,maxExpiresAtMs:options.expiresAtMs,
    storageOwnerKey:options.ownerKey,mediaOnlyStorage:true,storageStatus:message=>{if(/unavailable|full|could not|failed|blocked|changed/i.test(message)){storageFailures.add(c);options.onStorageFailure?.()}},acceptStored:async (card,family)=>{
@@ -383,9 +428,33 @@ export function createSourceClipHub(initial:Options){
   storageRescan.delete(c);storageFailures.delete(c);const attempt=storageEpoch;const task=c.room.enableStorage().then(async()=>{if(storageWanted&&attempt===storageEpoch&&current()){options.changed();await reconcileStoredCaptions()}}).catch(()=>{if(storageWanted&&attempt===storageEpoch){storageFailures.add(c);options.onStorageFailure?.()}}).finally(()=>{if(storagePending.get(c)===task)storagePending.delete(c);if(storageWanted&&attempt===storageEpoch&&storageRescan.delete(c))startStorage(c,true)});storagePending.set(c,task);
  }
  function receive(peer:string,raw:string){
-  if(typeof raw!=='string'||new TextEncoder().encode(raw).length>4096)return false;let m:any;try{m=JSON.parse(raw)}catch{return false}if(m?.type!=='source-clip/1'&&m?.type!=='source-asset/1'&&m?.type!=='source-retained/1'&&m?.type!=='source-caption/1'&&m?.type!=='source-export/1'&&m?.type!=='source-retained-caption/1'&&m?.type!=='source-retained-caption-want/1'&&m?.type!=='source-retained-audio/1')return false;
+  if(typeof raw!=='string'||new TextEncoder().encode(raw).length>4096)return false;let m:any;try{m=JSON.parse(raw)}catch{return false}if(m?.type!=='source-clip/1'&&m?.type!=='source-asset/1'&&m?.type!=='source-retained/1'&&m?.type!=='source-caption/1'&&m?.type!=='source-export/1'&&m?.type!=='source-retained-caption/1'&&m?.type!=='source-retained-caption-want/1'&&m?.type!=='source-retained-audio/1'&&m?.type!=='source-retained-still/1')return false;
   if(!current()||!options.peers().includes(peer)||Object.keys(m).sort().join(',')!=='payload,source,type'||!m.source||Object.keys(m.source).sort().join(',')!=='generation,member,sourceKey'||!validSource(m.source))return true;
   let c=contexts.get(key(m.source));if(!m.payload)return true;
+  if(m.type==='source-retained-still/1'){
+   if(m.payload?.type!=='clip-still-card'&&m.payload?.type!=='clip-still-v2-card')return true;
+   let id:string;try{id=stillId(m.payload)}catch{return true}
+   const parent=c?.room.card(m.payload.clipId),admission=admissions.get(m.payload.clipId),proof=options.committedStill?.(m.payload.clipId,stillVariant(m.payload));
+   if(typeof id!=='string')return true;
+   if(!proof||!admission||!parent||m.payload.version==='semk2-clip-still/2'&&!c?.stills.list().some(x=>x.clipId===m.payload.clipId&&x.version==='semk2-clip-still/1')){
+    for(const [key,item] of delayedStills)if(Date.now()-item.at>=15000)delayedStills.delete(key);
+    if(!delayedStills.has(id)&&delayedStills.size>=8)delayedStills.delete(delayedStills.keys().next().value!);
+    delayedStills.set(id,{peer,raw,at:Date.now()});return true;
+   }
+   if(!c||!pool.acquire(c)||!sameGrant(admission,m.source)||!eligible(parent,admission)||pendingStills.size>=8||pendingStills.has(id))return true;
+   if(portableStills.get(id)?.card===JSON.stringify(m.payload)&&eligibleStill(c,m.payload))return true;
+   const context=c,attempt=epoch,token=Symbol(),snapshot=structuredClone(m.payload);pendingStills.set(id,token);
+   void publisherStillDigest(snapshot).then(hash=>{
+    const latest=options.committedStill?.(snapshot.clipId,stillVariant(snapshot));
+    if(epoch!==attempt||!current()||!options.peers().includes(peer)||admissions.get(snapshot.clipId)!==admission||!latest||JSON.stringify(latest.entry)!==JSON.stringify(proof.entry)||!stillProof(parent,admission,snapshot,hash))return;
+    validateClipStillCard(snapshot,options.roomId,context.sourceKey,parent);
+    if(!context.stills.list().some(x=>stillId(x)===id)&&(assetRoom().count>=64||assetRoom().bytes+snapshot.imageDescriptor.lengthBytes>32*1024*1024))return;
+    // Restore validates the exact signed descriptor; it does not grant bytes or
+    // claim availability. Separate peer-have messages still drive downloading.
+    context.stills.restore(snapshot);
+    if(context.stills.list().some(x=>JSON.stringify(x)===JSON.stringify(snapshot))){portableStills.set(id,{hash,card:JSON.stringify(snapshot)});options.restoreCandidate?.();context.stills.ready(peer);context.stills.request(peer,id);options.changed();queueMicrotask(replayDelayedStills)}
+   }).catch(()=>{}).finally(()=>{if(pendingStills.get(id)===token)pendingStills.delete(id)});return true;
+  }
   if(m.type==='source-retained-audio/1'){
    const id=m.payload?.clipId,proof=options.committedAudio?.(id),admission=admissions.get(id),parent=c?.room.card(id);
    if(typeof id!=='string'||m.payload?.type!=='clip-audio-asset-card')return true;
@@ -417,7 +486,7 @@ export function createSourceClipHub(initial:Options){
     const still=options.committed?.(id),old=admissions.get(id),owner=assetContext(id);if(attempt!==epoch||!current()||!options.peers().includes(peer)||!grantCurrent(m.source)||!still||JSON.stringify(still.entry)!==JSON.stringify(proof.entry)||owner===null||owner&&owner!==c||old&&(old.signature!==card.signature||!sameGrant(old,m.source)))return;
     const newContext=!c;if(!c){try{register(m.source,undefined,true);c=contexts.get(key(m.source))}catch{return}}if(!c)return;bind(c);
     if(!old)admissions.set(id,{...m.source,peerId:peer,clipId:id,signature:card.signature,expiresAtMs:card.expiresAtMs});
-    c.room.receive(peer,JSON.stringify(card));if(!c.room.list().some(x=>x.clipId===id&&x.signature===card.signature)){if(!old)admissions.delete(id);return}portable.set(id,{signature:card.signature,hash:proof.entry.cardSha256});requestRetainedCaption(peer,id);const pendingAudioCard=delayedAudio.get(id);if(pendingAudioCard){delayedAudio.delete(id);queueMicrotask(()=>receive(pendingAudioCard.peer,pendingAudioCard.raw))}if(newContext)c.room.ready(peer);const delayed=delayedRenditions.get(id);if(delayed){delayedRenditions.delete(id);queueMicrotask(()=>receive(delayed.peer,delayed.raw))}for(const [sender,raw] of pendingHaves.get(id)??[])if(options.peers().includes(sender))c.room.receive(sender,raw);
+    c.room.receive(peer,JSON.stringify(card));if(!c.room.list().some(x=>x.clipId===id&&x.signature===card.signature)){if(!old)admissions.delete(id);return}portable.set(id,{signature:card.signature,hash:proof.entry.cardSha256});requestRetainedCaption(peer,id);queueMicrotask(replayDelayedStills);const pendingAudioCard=delayedAudio.get(id);if(pendingAudioCard){delayedAudio.delete(id);queueMicrotask(()=>receive(pendingAudioCard.peer,pendingAudioCard.raw))}if(newContext)c.room.ready(peer);const delayed=delayedRenditions.get(id);if(delayed){delayedRenditions.delete(id);queueMicrotask(()=>receive(delayed.peer,delayed.raw))}for(const [sender,raw] of pendingHaves.get(id)??[])if(options.peers().includes(sender))c.room.receive(sender,raw);
    }).catch(()=>{}).finally(()=>{clearTimeout(timer);pendingRetained.delete(id);pendingHaves.delete(id);delayedRenditions.delete(id)});return true;
   }
   if(m.type==='source-clip/1'&&m.payload.type==='clip-have'&&Array.isArray(m.payload.clipIds)&&m.payload.clipIds.length<=12&&m.payload.clipIds.every((id:unknown)=>typeof id==='string'&&id.length<=64)){for(const id of m.payload.clipIds)if(pendingRetained.has(id)){const claims=pendingHaves.get(id)??new Map<string,string>();if(claims.size<8)claims.set(peer,JSON.stringify(m.payload));pendingHaves.set(id,claims)}}
@@ -460,7 +529,7 @@ export function createSourceClipHub(initial:Options){
     if(!previous){const length=m.payload.type==='clip-audio-asset-card'?m.payload.audioDescriptor?.lengthBytes:m.payload.imageDescriptor?.lengthBytes;if(!Number.isSafeInteger(length)||length<1||assetRoom().bytes+length>32*1024*1024)return true;}
     if(previous&&JSON.stringify(previous)!==JSON.stringify(m.payload))return true;
    }
-   (m.payload.type.startsWith('clip-audio-')?c.audio:c.stills).receive(peer,JSON.stringify(m.payload));if(m.payload.type==='clip-audio-asset-card'&&c.audio.get(m.payload.clipId)?.signature===m.payload.signature)options.restoreCandidate?.();return true;
+   (m.payload.type.startsWith('clip-audio-')?c.audio:c.stills).receive(peer,JSON.stringify(m.payload));if(m.payload.type==='clip-audio-asset-card'&&c.audio.get(m.payload.clipId)?.signature===m.payload.signature||m.payload.type.startsWith('clip-still-')&&isAssetCard(m.payload.type))options.restoreCandidate?.();return true;
   }
   if(!types.has(m.payload.type))return true;
   if(m.payload.type==='clip-fragments'){
@@ -516,10 +585,10 @@ export function createSourceClipHub(initial:Options){
    for(const k of [...storageIndex.keys()])if(!grouped.has(k)){storageIndex.delete(k);storageCards.delete(k);renditionStorageIndex.delete(k)}
    for(const id of discoveries.values()){const proof=options.committed?.(id);if(proof){const {member,sourceKey,generation}=proof.entry;for(const peer of options.peers())options.send(peer,JSON.stringify({type:'source-clip/1',source:{member,sourceKey,generation},payload:{type:'clip-hello'}}))}}
   },
-  refreshCommitted:async()=>{await refreshCommitted();for(const [id,item] of [...delayedAudio]){delayedAudio.delete(id);if(options.peers().includes(item.peer))receive(item.peer,item.raw)}},
-  detach(){cancelStorageWaiters();delayedRenditions.clear();delayedAudio.clear();epoch++;if(helloTimer)clearTimeout(helloTimer);helloTimer=undefined;waitingHellos.clear();pool.detachAll();for(const c of contexts.values()){c.room.detach();c.stills.detach();c.audio.detach();c.captions.detach();c.exports.detach();c.bound=false}},
-  async rebind(next:Options){if(next.roomId!==options.roomId||next.ownerKey!==options.ownerKey||next.expiresAtMs!==options.expiresAtMs||closed)throw Error('Source room changed');cancelStorageWaiters();delayedRenditions.clear();delayedAudio.clear();epoch++;if(helloTimer)clearTimeout(helloTimer);helloTimer=undefined;waitingHellos.clear();pool.detachAll();for(const c of contexts.values()){c.room.detach();c.stills.detach();c.audio.detach();c.captions.detach();c.exports.detach();c.bound=false}options=next;for(const c of contexts.values()){bind(c);await c.room.restore();if(c.active&&!pool.acquire(c))throw Error('Source restore busy')}},
-  canSend(peer:string,raw:string){try{const m=JSON.parse(raw),c=contexts.get(key(m.source));if(m.type==='source-retained-audio/1')return current()&&options.peers().includes(peer)&&!!c&&(c.local||options.canForward())&&m.payload?.type==='clip-audio-asset-card'&&sameGrant(c,m.source)&&eligibleAudio(c,m.payload.clipId)&&c.audio.has(m.payload.clipId)&&JSON.stringify(c.audio.get(m.payload.clipId))===JSON.stringify(m.payload)&&c.audio.canSend(peer,JSON.stringify(m.payload));if(m.type==='source-retained-caption-want/1'){const a=admissions.get(m.payload?.clipId),proof=options.committedCaption?.(m.payload?.clipId);return !!a&&!!proof&&sameGrant(a,m.source)&&sameGrant(proof.entry,m.source)&&m.payload?.type==='clip-caption-want'&&Object.keys(m.payload).length===2}if(m.type==='source-retained-caption/1'){const a=admissions.get(m.payload?.clipId);return !!c&&!!a&&(c.local||options.canForward())&&localFamily(c,c.room.card(m.payload.clipId)!,a)&&sameGrant(a,m.source)&&eligibleCaption(m.payload,a)&&c.captions.canSend(peer,JSON.stringify(m.payload))}if(m.type==='source-retained/1')return !!c&&(c.local||options.canForward())&&m.payload?.type==='clip-card'&&localFamily(c,m.payload,m.source)&&eligible(m.payload,m.source)&&c.room.canSend(peer,JSON.stringify(m.payload));if(m.type==='source-export/1')return !!c&&sameGrant(c,m.source)&&exportTypes.has(m.payload?.type)&&c.exports.canSend(peer,JSON.stringify(m.payload));if(m.type==='source-caption/1')return !!c&&sameGrant(c,m.source)&&captionTypes.has(m.payload?.type)&&(!['clip-audio-transcript','clip-audio-passages/1'].includes(m.payload.type)||(()=>{const id=m.payload.type==='clip-audio-transcript'?m.payload.clipId:m.payload.primary?.clipId;return c.local&&!!admissions.get(id)&&sameGrant(admissions.get(id)!,m.source)&&options.mayPublish(m.source,peer,true)})())&&(m.payload.type!=='ai-clip-caption'||!c.local||!!admissions.get(m.payload.clipId)&&sameGrant(admissions.get(m.payload.clipId)!,m.source)&&options.mayPublish(m.source,peer,true))&&c.captions.canSend(peer,JSON.stringify(m.payload));if(m.type==='source-asset/1')return !!c&&sameGrant(c,m.source)&&assetTypes.has(m.payload?.type)&&!(m.payload.type==='clip-audio-asset-card'&&portableAudio.has(m.payload.clipId))&&!(m.payload.type.startsWith('clip-audio-fragment-')&&portableAudio.has(m.payload.clipId))&&!(m.payload.type==='clip-audio-asset-have'&&m.payload.clipIds?.some((id:string)=>portableAudio.has(id)&&!eligibleAudio(c,id)))&&(m.payload.type.startsWith('clip-audio-')?c.audio:c.stills).canSend(peer,JSON.stringify(m.payload));if(!c&&m.type==='source-clip/1'&&m.payload?.type==='clip-hello'&&Object.keys(m.payload).length===1){const id=discoveries.get(key(m.source)),proof=id&&options.committed?.(id);return !!proof&&sameGrant(proof.entry,m.source)}if(m.type==='source-clip/1'&&m.payload?.type==='clip-rendition-have'){return !!c&&Array.isArray(m.payload.clipIds)&&m.payload.clipIds.every((id:string)=>{const parent=c.room.parentForAsset(id),card=parent&&c.room.card(parent),a=parent&&admissions.get(parent),envelope=parent&&c.room.rendition(parent);return !!a&&!!card&&grantCurrent(a)&&(!portableRenditions.has(parent!)||!!envelope&&eligibleRendition(card,a,envelope))})&&c.room.canSend(peer,JSON.stringify(m.payload))}if(m.type==='source-clip/1'&&m.payload?.type==='clip-rendition-card'){
+  refreshCommitted:async()=>{await refreshCommitted();replayDelayedStills();for(const [id,item] of [...delayedAudio]){delayedAudio.delete(id);if(options.peers().includes(item.peer))receive(item.peer,item.raw)}},
+  detach(){cancelStorageWaiters();delayedRenditions.clear();delayedAudio.clear();delayedStills.clear();pendingStills.clear();epoch++;if(helloTimer)clearTimeout(helloTimer);helloTimer=undefined;waitingHellos.clear();pool.detachAll();for(const c of contexts.values()){c.room.detach();c.stills.detach();c.audio.detach();c.captions.detach();c.exports.detach();c.bound=false}},
+  async rebind(next:Options){if(next.roomId!==options.roomId||next.ownerKey!==options.ownerKey||next.expiresAtMs!==options.expiresAtMs||closed)throw Error('Source room changed');cancelStorageWaiters();delayedRenditions.clear();delayedAudio.clear();delayedStills.clear();pendingStills.clear();epoch++;if(helloTimer)clearTimeout(helloTimer);helloTimer=undefined;waitingHellos.clear();pool.detachAll();for(const c of contexts.values()){c.room.detach();c.stills.detach();c.audio.detach();c.captions.detach();c.exports.detach();c.bound=false}options=next;for(const c of contexts.values()){bind(c);await c.room.restore();if(c.active&&!pool.acquire(c))throw Error('Source restore busy')}},
+  canSend(peer:string,raw:string){try{const m=JSON.parse(raw),c=contexts.get(key(m.source));if(m.type==='source-retained-still/1')return current()&&options.peers().includes(peer)&&!!c&&(c.local||options.canForward())&&['clip-still-card','clip-still-v2-card'].includes(m.payload?.type)&&sameGrant(c,m.source)&&eligibleStill(c,m.payload)&&c.stills.has(stillId(m.payload))&&c.stills.canSend(peer,JSON.stringify(m.payload));if(m.type==='source-retained-audio/1')return current()&&options.peers().includes(peer)&&!!c&&(c.local||options.canForward())&&m.payload?.type==='clip-audio-asset-card'&&sameGrant(c,m.source)&&eligibleAudio(c,m.payload.clipId)&&c.audio.has(m.payload.clipId)&&JSON.stringify(c.audio.get(m.payload.clipId))===JSON.stringify(m.payload)&&c.audio.canSend(peer,JSON.stringify(m.payload));if(m.type==='source-retained-caption-want/1'){const a=admissions.get(m.payload?.clipId),proof=options.committedCaption?.(m.payload?.clipId);return !!a&&!!proof&&sameGrant(a,m.source)&&sameGrant(proof.entry,m.source)&&m.payload?.type==='clip-caption-want'&&Object.keys(m.payload).length===2}if(m.type==='source-retained-caption/1'){const a=admissions.get(m.payload?.clipId);return !!c&&!!a&&(c.local||options.canForward())&&localFamily(c,c.room.card(m.payload.clipId)!,a)&&sameGrant(a,m.source)&&eligibleCaption(m.payload,a)&&c.captions.canSend(peer,JSON.stringify(m.payload))}if(m.type==='source-retained/1')return !!c&&(c.local||options.canForward())&&m.payload?.type==='clip-card'&&localFamily(c,m.payload,m.source)&&eligible(m.payload,m.source)&&c.room.canSend(peer,JSON.stringify(m.payload));if(m.type==='source-export/1')return !!c&&sameGrant(c,m.source)&&exportTypes.has(m.payload?.type)&&c.exports.canSend(peer,JSON.stringify(m.payload));if(m.type==='source-caption/1')return !!c&&sameGrant(c,m.source)&&captionTypes.has(m.payload?.type)&&(!['clip-audio-transcript','clip-audio-passages/1'].includes(m.payload.type)||(()=>{const id=m.payload.type==='clip-audio-transcript'?m.payload.clipId:m.payload.primary?.clipId;return c.local&&!!admissions.get(id)&&sameGrant(admissions.get(id)!,m.source)&&options.mayPublish(m.source,peer,true)})())&&(m.payload.type!=='ai-clip-caption'||!c.local||!!admissions.get(m.payload.clipId)&&sameGrant(admissions.get(m.payload.clipId)!,m.source)&&options.mayPublish(m.source,peer,true))&&c.captions.canSend(peer,JSON.stringify(m.payload));if(m.type==='source-asset/1')return !!c&&sameGrant(c,m.source)&&assetTypes.has(m.payload?.type)&&portableStillMessageAllowed(c,m.payload)&&!(m.payload.type==='clip-audio-asset-card'&&portableAudio.has(m.payload.clipId))&&!(m.payload.type.startsWith('clip-audio-fragment-')&&portableAudio.has(m.payload.clipId))&&!(m.payload.type==='clip-audio-asset-have'&&m.payload.clipIds?.some((id:string)=>portableAudio.has(id)&&!eligibleAudio(c,id)))&&(m.payload.type.startsWith('clip-audio-')?c.audio:c.stills).canSend(peer,JSON.stringify(m.payload));if(!c&&m.type==='source-clip/1'&&m.payload?.type==='clip-hello'&&Object.keys(m.payload).length===1){const id=discoveries.get(key(m.source)),proof=id&&options.committed?.(id);return !!proof&&sameGrant(proof.entry,m.source)}if(m.type==='source-clip/1'&&m.payload?.type==='clip-rendition-have'){return !!c&&Array.isArray(m.payload.clipIds)&&m.payload.clipIds.every((id:string)=>{const parent=c.room.parentForAsset(id),card=parent&&c.room.card(parent),a=parent&&admissions.get(parent),envelope=parent&&c.room.rendition(parent);return !!a&&!!card&&grantCurrent(a)&&(!portableRenditions.has(parent!)||!!envelope&&eligibleRendition(card,a,envelope))})&&c.room.canSend(peer,JSON.stringify(m.payload))}if(m.type==='source-clip/1'&&m.payload?.type==='clip-rendition-card'){
    const source=c&&outboundRenditionSource(c,peer,m.payload);
    return !!c&&!!source&&sameGrant(source,m.source)&&c.room.canSend(peer,JSON.stringify(m.payload));
   }return !!c&&sameGrant(c,m.source)&&m.type==='source-clip/1'&&types.has(m.payload?.type)&&(m.payload.type!=='clip-card'||c.local&&!!admissions.get(m.payload.clipId)&&sameGrant(admissions.get(m.payload.clipId)!,m.source)&&options.mayPublish(m.source,peer,true))&&c.room.canSend(peer,JSON.stringify(m.payload))}catch{return false}},
@@ -556,6 +625,36 @@ export function createSourceClipHub(initial:Options){
    if(!c||!valid())throw Error('Local source clip unavailable');
    return c.room.readLocal(transferId,signal,valid);
   },
+  localStillSnapshot(){return [...contexts.values()].flatMap(c=>c.stills.localSnapshot().flatMap(item=>{const a=admissions.get(item.parent.clipId);return a&&a.signature===item.parent.signature&&(!portableStills.has(stillId(item.card))||eligibleStill(c,item.card))?[{...item,source:{member:a.member,sourceKey:a.sourceKey,generation:a.generation}}]:[]}))},
+  async restoreSavedStill(parent:ClipCard,card:ClipStillCard,bytes:Uint8Array,source:Source,authorised:()=>boolean){
+   const attempt=epoch,storageAttempt=storageEpoch,id=parent.clipId,proof=options.committedStill?.(id,stillVariant(card)),parentProof=options.committed?.(id);
+   // Legacy coordinators retain the previous, strictly live-source admission path.
+   if(!proof||!parentProof){
+    const c=find(id),admission=admissions.get(id);
+    const live=()=>!!admission&&(admission.peerId==='self'?options.mayPublish(source,'',true):options.peers().includes(admission.peerId)&&options.mayPublish(source,admission.peerId,false));
+    const valid=()=>epoch===attempt&&storageAttempt===storageEpoch&&storageWanted&&current()&&authorised()&&!!c&&!!admission&&admissions.get(id)===admission&&sameGrant(admission,source)&&admission.signature===parent.signature&&live()&&JSON.stringify(c.room.card(id))===JSON.stringify(parent)&&JSON.stringify(c.stills.list().find(x=>stillId(x)===stillId(card)))===JSON.stringify(card);
+    if(!c||!valid())return false;try{await c.stills.restoreLocal(card,bytes,valid);return valid()&&c.stills.hasLocal(stillId(card))}catch{return false}
+   }
+   if(!sameGrant(proof.entry,source)||JSON.stringify(proof.entry)!==JSON.stringify(parentProof.entry)||!grantCurrent(source))return false;
+   const cached=find(id);if(storageWanted&&authorised()&&cached&&cached.stills.objectAssociations(card.imageDescriptor.infoHash).some(row=>row.id===stillId(card))&&eligibleStill(cached,card))return true;
+   const parentSnapshot=structuredClone(parent),imageSnapshot=structuredClone(card),proofSnapshot=JSON.stringify(proof.entry);
+   const validProof=()=>{const latest=options.committedStill?.(id,stillVariant(card)),p=options.committed?.(id);return epoch===attempt&&storageAttempt===storageEpoch&&storageWanted&&current()&&authorised()&&grantCurrent(source)&&!!latest&&!!p&&latest.now<imageSnapshot.expiresAtMs&&JSON.stringify(latest.entry)===proofSnapshot&&JSON.stringify(p.entry)===proofSnapshot&&latest.stillSha256===proof.stillSha256};
+   try{
+    const validated=await validateCommittedPublisherCard(parentSnapshot,proof.entry,options.roomId,options.expiresAtMs,proof.now);validateClipStillCard(imageSnapshot,options.roomId,source.sourceKey,validated);const hash=await publisherStillDigest(imageSnapshot);
+    if(!validProof()||hash!==proof.stillSha256)return false;
+    let c=contexts.get(key(source));const owner=assetContext(id),old=admissions.get(id);
+    if(owner===null||owner&&owner!==c||old&&(!sameGrant(old,source)||old.signature!==validated.signature))return false;
+    if(!c){register(source,undefined,true);c=contexts.get(key(source))}if(!c||!pool.acquire(c)||!sameGrant(c,source))return false;
+    const context=c;if(!context.stills.list().some(x=>stillId(x)===stillId(imageSnapshot))&&(assetRoom().count>=64||assetRoom().bytes+bytes.length>32*1024*1024))return false;if(!old)admissions.set(id,{...source,peerId:'',clipId:id,signature:validated.signature,expiresAtMs:validated.expiresAtMs});
+    const admission=admissions.get(id)!;portable.set(id,{signature:validated.signature,hash:proof.entry.cardSha256});
+    if(!context.room.restoreMetadata(validated,validProof)){if(!old)admissions.delete(id);portable.delete(id);return false}
+    portableStills.set(stillId(imageSnapshot),{hash,card:JSON.stringify(imageSnapshot)});
+    const valid=()=>validProof()&&admissions.get(id)===admission&&context.room.card(id)?.signature===validated.signature&&stillProof(validated,source,imageSnapshot,hash);
+    await context.stills.restoreLocal(imageSnapshot,bytes,valid);if(!valid()||!eligibleStill(context,imageSnapshot)||!context.stills.hasLocal(stillId(imageSnapshot)))return false;
+    void reconcileStoredCaptions();for(const peer of options.peers()){context.room.ready(peer);context.stills.ready(peer)}options.changed();queueMicrotask(replayDelayedStills);return true;
+   }catch{return false}
+  },
+  clearLocalStills(){for(const c of contexts.values())c.stills.clearLocal()},
   localAudioSnapshot(){return [...contexts.values()].flatMap(c=>c.audio.localSnapshot().flatMap(item=>{const a=admissions.get(item.parent.clipId);return a&&a.signature===item.parent.signature&&(!portableAudio.has(item.parent.clipId)||eligibleAudio(c,item.parent.clipId))?[{...item,source:{member:a.member,sourceKey:a.sourceKey,generation:a.generation}}]:[]}))},
   async restoreSavedAudio(parent:ClipCard,card:import('./clip-audio-asset-contract').ClipAudioAssetCard,bytes:Uint8Array,source:Source,authorised:()=>boolean){
    const attempt=epoch,storageAttempt=storageEpoch,id=parent.clipId,proof=options.committedAudio?.(id),parentProof=options.committed?.(id);
@@ -649,24 +748,32 @@ export function createSourceClipHub(initial:Options){
   async audioInput(id:string,signal:AbortSignal){const c=find(id);if(!c||!pool.acquire(c))throw Error('Source clip unavailable');const card=c.room.list().find(x=>x.clipId===id)!;const engine=options.engine,release=clipBudget.reserve(c.room.has(id)?0:Math.max(0,card.totalBytes+card.manifest.lengthBytes-c.room.reservationFor(id)));try{return await c.room.audioInput(id,signal)}finally{releaseAfterDigests(release,engine)}},
   async publishStill(source:Source,card:ClipCard,input:Parameters<ReturnType<typeof createClipStillRoom>['publish']>[1],signal:AbortSignal,valid:()=>boolean,isExtra=false){const c=contexts.get(key(source));const currentGrant=()=>current()&&!!c&&c.local&&sameGrant(c,source)&&options.mayPublish(source,'',true)&&valid();if(!c||!currentGrant()||admissions.get(card.clipId)?.generation!==source.generation)throw Error('Publisher authorization unavailable');const release=reserveAsset(input.bytes.length);try{return await c.stills.publish(card,input,signal,currentGrant,isExtra)}finally{release()}},
   async publishAudio(source:Source,card:ClipCard,input:Parameters<ReturnType<typeof createClipAudioAssets>['publish']>[1],signal:AbortSignal,valid:()=>boolean){const c=contexts.get(key(source));const currentGrant=()=>current()&&!!c&&c.local&&sameGrant(c,source)&&options.mayPublish(source,'',true)&&valid();if(!c||!currentGrant()||admissions.get(card.clipId)?.generation!==source.generation)throw Error('Publisher authorization unavailable');const release=reserveAsset(input.bytes.length);try{return await c.audio.publish(card,input,signal,currentGrant)}finally{release()}},
-  images(){return [...contexts.values()].flatMap(c=>c.stills.list())},imageHas(id:string){return find(stillParentId(id))?.stills.has(id)??false},imageAvailable(id:string){return find(stillParentId(id))?.stills.available(id)??0},imageDownload(id:string,signal:AbortSignal,localOnly=false){const c=find(stillParentId(id));if(!c||!pool.acquire(c))throw Error('Source picture unavailable');return c.stills.download(id,signal,localOnly)},
+  images(){return [...contexts.values()].flatMap(c=>c.stills.list().filter(card=>imageAllowed(c,card)))},
+  imageHas(id:string){const c=find(stillParentId(id)),card=c?.stills.list().find(x=>stillId(x)===id);return !!c&&!!card&&imageAllowed(c,card)&&c.stills.has(id)},
+  imageHasLocal(id:string){const c=find(stillParentId(id)),card=c?.stills.list().find(x=>stillId(x)===id);return !!c&&!!card&&imageAllowed(c,card)&&c.stills.hasLocal(id)},
+  imageAvailable(id:string){const c=find(stillParentId(id)),card=c?.stills.list().find(x=>stillId(x)===id);return c&&card&&imageAllowed(c,card)?c.stills.available(id):0},
+  async imageDownload(id:string,signal:AbortSignal,localOnly=false){
+   const c=find(stillParentId(id)),card=c?.stills.list().find(x=>stillId(x)===id),attempt=epoch;
+   const valid=()=>epoch===attempt&&!!c&&!!card&&imageAllowed(c,card)&&c.stills.list().includes(card);
+   if(!c||!valid()||!pool.acquire(c))throw Error('Source picture unavailable');const result=await c.stills.download(id,signal,localOnly,valid);if(!valid())throw Error('Source picture unavailable');return result;
+  },
   audios(){return [...contexts.values()].flatMap(c=>c.audio.list().filter(card=>admittedAudioParent(c,card.clipId)&&(!portableAudio.has(card.clipId)||eligibleAudio(c,card.clipId))))},audioHas(id:string){const c=find(id);return !!c&&(!portableAudio.has(id)||eligibleAudio(c,id))&&c.audio.has(id)},audioAvailable(id:string){const c=find(id);return c&&(!portableAudio.has(id)||eligibleAudio(c,id))?c.audio.available(id):0},async audioDownload(id:string,signal:AbortSignal,localOnly=false){const c=find(id),attempt=epoch;if(!c||!pool.acquire(c)||portableAudio.has(id)&&!eligibleAudio(c,id))throw Error('Source audio unavailable');const result=await c.audio.download(id,signal,localOnly);if(attempt!==epoch||portableAudio.has(id)&&!eligibleAudio(c,id))throw Error('Source audio unavailable');return result},
   clipAssociations(hash:string){
    if(!current())return [];
    return [...contexts.values()].filter(c=>(c.local||options.canForward())&&roomHashAllowed(c,hash)).flatMap(c=>c.room.clipAssociations(hash));
   },
   hasOtherServableObject(hash:string){
-   return current()&&[...contexts.values()].some(c=>(c.local||options.canForward())&&(c.stills.canServeHash(hash)||c.audio.canServeHash(hash)&&audioHashAllowed(c,hash)));
+   return current()&&[...contexts.values()].some(c=>(c.local||options.canForward())&&(c.stills.canServeHash(hash)&&stillHashAllowed(c,hash)||c.audio.canServeHash(hash)&&audioHashAllowed(c,hash)));
   },
-  canServeHash(hash:string){if(!current())return false;return [...contexts.values()].some(c=>(c.local||options.canForward())&&(c.room.ownsObject(hash)||c.stills.ownsObject(hash)||c.audio.ownsObject(hash))&&pool.acquire(c)&&(c.room.canServeHash(hash)&&roomHashAllowed(c,hash)||c.stills.canServeHash(hash)||c.audio.canServeHash(hash)&&audioHashAllowed(c,hash)))},
-  async authorizeObject(hash:string){if(!current())return false;for(const c of contexts.values())if((c.local||options.canForward())&&(c.room.ownsObject(hash)||c.stills.ownsObject(hash)||c.audio.ownsObject(hash))&&pool.acquire(c)){if(c.room.canServeHash(hash)&&roomHashAllowed(c,hash)&&await c.room.authorizeObject(hash)&&roomHashAllowed(c,hash))return true;if(c.stills.canServeHash(hash)&&await c.stills.authorizeObject(hash))return true;if(c.audio.canServeHash(hash)&&audioHashAllowed(c,hash)&&await c.audio.authorizeObject(hash)&&audioHashAllowed(c,hash))return true};return false},
-  async loadObject(hash:string){if(!current())return undefined;for(const c of contexts.values())if((c.local||options.canForward())&&(c.room.ownsObject(hash)||c.stills.ownsObject(hash))&&pool.acquire(c)){for(const room of [c.room,c.stills])if(room.canServeHash(hash)&&(room!==c.room||roomHashAllowed(c,hash))){const result=await room.loadObject(hash);if(result&&(room!==c.room||roomHashAllowed(c,hash)))return result}}return undefined},
+  canServeHash(hash:string){if(!current())return false;return [...contexts.values()].some(c=>(c.local||options.canForward())&&(c.room.ownsObject(hash)||c.stills.ownsObject(hash)||c.audio.ownsObject(hash))&&pool.acquire(c)&&(c.room.canServeHash(hash)&&roomHashAllowed(c,hash)||c.stills.canServeHash(hash)&&stillHashAllowed(c,hash)||c.audio.canServeHash(hash)&&audioHashAllowed(c,hash)))},
+  async authorizeObject(hash:string){if(!current())return false;for(const c of contexts.values())if((c.local||options.canForward())&&(c.room.ownsObject(hash)||c.stills.ownsObject(hash)||c.audio.ownsObject(hash))&&pool.acquire(c)){if(c.room.canServeHash(hash)&&roomHashAllowed(c,hash)&&await c.room.authorizeObject(hash)&&roomHashAllowed(c,hash))return true;if(c.stills.canServeHash(hash)&&stillHashAllowed(c,hash)&&await c.stills.authorizeObject(hash)&&stillHashAllowed(c,hash))return true;if(c.audio.canServeHash(hash)&&audioHashAllowed(c,hash)&&await c.audio.authorizeObject(hash)&&audioHashAllowed(c,hash))return true};return false},
+  async loadObject(hash:string){if(!current())return undefined;for(const c of contexts.values())if((c.local||options.canForward())&&(c.room.ownsObject(hash)||c.stills.ownsObject(hash))&&pool.acquire(c)){for(const room of [c.room,c.stills])if(room.canServeHash(hash)&&(room===c.room?roomHashAllowed(c,hash):stillHashAllowed(c,hash))){const result=await room.loadObject(hash);if(result&&(room===c.room?roomHashAllowed(c,hash):stillHashAllowed(c,hash)))return result}}return undefined},
   hasLocalPublisher(){return [...contexts.values()].some(c=>c.local)},
   ownsObject(hash:string){return [...contexts.values()].some(c=>c.room.ownsObject(hash)||c.stills.ownsObject(hash)||c.audio.ownsObject(hash))},
   // Capture shares its own source room with publication and serving. Unrelated
   // source reads use separate rooms; shared byte reservations remain enforced.
   captureCapacity(source:Source|undefined){const c=source&&contexts.get(key(source));return {used:[...contexts.values()].reduce((n,x)=>n+x.room.used,0),count:[...contexts.values()].reduce((n,x)=>n+x.room.list().length,0),busy:!c||!c.local||!sameGrant(c,source!)||!!c.publishing||c.room.busy}},
   get used(){return [...contexts.values()].reduce((n,c)=>n+c.room.used,0)},get busy(){return [...contexts.values()].some(c=>c.room.busy)},
-  clear(){cancelStorageWaiters();closed=true;epoch++;storageWanted=false;storageEpoch++;if(helloTimer)clearTimeout(helloTimer);helloTimer=undefined;waitingHellos.clear();pool.clear();for(const c of contexts.values()){c.stills.clear();c.audio.clear();c.captions.clear();c.exports.detach();c.room.clear()}contexts.clear();admissions.clear();portable.clear();portableCaptions.clear();portableRenditions.clear();pendingRenditions.clear();delayedRenditions.clear();portableAudio.clear();pendingAudio.clear();delayedAudio.clear();renditionStorageIndex.clear();storageCards.clear();restoredCaptions.clear();pendingCaptions.clear();discoveries.clear();pendingRetained.clear();pendingHaves.clear()}
+  clear(){cancelStorageWaiters();closed=true;epoch++;storageWanted=false;storageEpoch++;if(helloTimer)clearTimeout(helloTimer);helloTimer=undefined;waitingHellos.clear();pool.clear();for(const c of contexts.values()){c.stills.clear();c.audio.clear();c.captions.clear();c.exports.detach();c.room.clear()}contexts.clear();admissions.clear();portable.clear();portableCaptions.clear();portableRenditions.clear();pendingRenditions.clear();delayedRenditions.clear();portableAudio.clear();pendingAudio.clear();delayedAudio.clear();portableStills.clear();pendingStills.clear();delayedStills.clear();renditionStorageIndex.clear();storageCards.clear();restoredCaptions.clear();pendingCaptions.clear();discoveries.clear();pendingRetained.clear();pendingHaves.clear()}
  };
 }
