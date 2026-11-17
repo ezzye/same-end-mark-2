@@ -99,3 +99,5 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [069 — The room's writing, without labels](069-the-rooms-writing-without-labels.md): patch, not released. No AI badges, caveats or provider lines on posts, captions, transcripts or shared text.
 - [068 — The screen is context for the writing](068-the-screen-is-context-for-the-writing.md): patch, not released. Words read from the shared picture reach the Editor; only the scoreboard's score may be written.
 - [065 — Post to social sites from any device](065-post-to-social-sites.md): patch, not released. Share dialogs offer X, WhatsApp, Threads, Bluesky, Telegram, Facebook, Instagram and TikTok as ordinary links carrying the room link.
+
+- [073 — Cited detail without padding](073-cited-detail-without-padding.md): local patch; proportionate standalone writing and quotation-based live-text verification.
