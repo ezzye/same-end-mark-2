@@ -1,6 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {build} from 'esbuild';
 const built=await build({entryPoints:['src/screen-reading-engine.ts'],bundle:true,platform:'node',format:'esm',write:false});
-const {createScreenReadingEngine}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
+const {createScreenReadingEngine,confidentScreenWords}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 const paths={worker:'https://local.test/ocr/worker.js',core:'https://local.test/ocr/core',lang:'https://local.test/ocr/lang'};
 const tick=async()=>{for(let i=0;i<15;i++)await Promise.resolve()};
 class FakeWorker {constructor(){this.messages=[];this.terminated=0;this.onmessage=null;this.onerror=null}postMessage(m){this.messages.push(m)}terminate(){this.terminated++}reply(status='resolve',data={}){const m=this.messages.at(-1);this.onmessage?.({data:{jobId:m.jobId,action:m.action,status,data}})}}
@@ -32,4 +32,12 @@ test('word segmentation settings apply only to the requested image',async()=>{
   h.worker.reply('resolve',{text:'PERIOD',confidence:90});await reading;
  }
  await engine.close();
+});
+
+test('broad OCR confidence never connects words separated by a weak token or a new line',()=>{
+ const word=(page,line,text,confidence)=>['5',page,1,1,line,1,10,10,8,8,confidence,text].join('\t');
+ const data=[word(1,1,'HAL',80),word(1,1,'1-0',12),word(1,1,'MAR',78),word(1,2,'2-1',97),word(1,2,'GST',86),word(2,2,'LATE',89)].join('\n');
+ const lines=confidentScreenWords(data).trim().split('\n').map(line=>line.trim()).filter(Boolean);
+ assert.deepEqual(lines,['HAL','MAR','2-1 GST','LATE']);
+ assert.equal(confidentScreenWords('x'.repeat(256001)),undefined);
 });

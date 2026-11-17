@@ -1,16 +1,18 @@
 /** Opt-in scoreboard and match-clock recognition on the sharer's laptop. This module sends no frames.
  * The app may attach a time-matched reading to an Editor post or let the sharer add it to a message.
  * A reading is not a verified match fact: a replay can show an old score perfectly clearly. */
-import {inspectScoreStrips, readScoreStrip} from './score-strip';
+import {inspectScoreStrips, readScoreStrip, type ScoreStripBox} from './score-strip';
 
 export type ScreenReading={score?:{home:string;homeGoals:number;away:string;awayGoals:number};clock?:string};
-export type ScreenReadingEngine={loadMs:number;failure?:AbortSignal;recognise(image:Blob,parameters?:{tessedit_pageseg_mode?:string;tessedit_char_whitelist?:string}):Promise<{text:string;confidence:number}>;close():Promise<void>};
+export type ScreenReadingEngine={loadMs:number;failure?:AbortSignal;recognise(image:Blob,parameters?:{tessedit_pageseg_mode?:string;tessedit_char_whitelist?:string}):Promise<{text:string;confidence:number;reliable?:string}>;close():Promise<void>};
 type Edge = 'top'|'bottom';
-type ScreenReadingDecision = {reading?:ScreenReading;round?:number;edge?:Edge;roundEdge?:Edge;layout?:string};
+type Region = {edge:Edge; frameWidth:number; frameHeight:number; box:ScoreStripBox};
+export type ScoreRibbonHint = Region & {leftLabel:string; rightLabel:string};
+type ScreenReadingDecision = {hint?:ScoreRibbonHint;reading?:ScreenReading;round?:number;edge?:Edge;roundEdge?:Edge;layout?:string};
 export type ScreenReadingCrops = {
   top: Blob;
   bottom: Blob;
-  strips?: {edge: Edge; blob: Blob}[];
+  strips?: {region:Region; blob:Blob; prior?:ScoreRibbonHint}[];
   splitEdges?: Edge[];
 };
 export type ScreenReadingState={enabled:boolean;phase:'off'|'loading'|'watching'|'failed';reading?:ScreenReading&{atMs:number;sampleMonoMs:number};round?:{value:number;atMs:number};history:(ScreenReading&{atMs:number;sampleMonoMs:number;confirmed:boolean})[];
@@ -86,18 +88,25 @@ function inspectBand(text:string) {
  };
 }
 
-type BandEvidence = ReturnType<typeof inspectBand> & {edge:Edge;confidence?:number};
+type BandEvidence = ReturnType<typeof inspectBand> & {edge:Edge;confidence?:number;reliable?:string};
 function scoreConflicts(bands: BandEvidence[], edge: Edge, reading: ScreenReading, localized: boolean) {
  const score=reading.score;
  if(!score)return false;
  const clocks=new Set(reading.clock?[reading.clock]:[]);
  for(const band of bands){
-  if(band.rounds.length||band.replay||band.observed.length>1||band.clocks.length>1)return true;
+  const localBand=localized&&edge===band.edge;
+  const reliable=localBand && (band.confidence??100)<35 && band.reliable!==undefined
+   ? inspectBand(band.reliable).observed : undefined;
+  // On busy crowd pictures, unrelated low-confidence words and numbers can
+  // accidentally form a score. Always keep isolated scores and known qualifiers.
+  const observedScores=reliable?band.observed.filter(item=>item.qualified||item.context||
+    reliable.some(word=>sameScore(word.score,item.score))):band.observed;
+  if(band.rounds.length||band.replay||observedScores.length>1||band.clocks.length>1)return true;
   if(band.context&&(band.edge===edge||band.observed.length))return true;
   const clock=band.clocks[0];
   if(clock&&Number(clock[1])<=150)clocks.add(`${Number(clock[1])}:${clock[2]}`);
   if(clocks.size>1)return true;
-  for(const observed of band.observed){
+  for(const observed of observedScores){
    if(observed.context)return true;
    const fromSameCropBand=localized&&edge===band.edge;
    if(sameScore(observed.score,score)&&(observed.qualified||fromSameCropBand))continue;
@@ -150,8 +159,28 @@ export function screenReadingCropSize(width:number,height:number):{width:number;
  if(!Number.isFinite(scale)||scale<=0)return;
  return {width:Math.max(1,Math.floor(width*scale)),height:Math.max(1,Math.floor(band*scale))};
 }
+// Reuse only a recent location whose current pixels still form a light panel.
+// A bright extension beyond either end may carry a qualifier such as "corners".
+function stillLooksLikeRibbon(pixels:ImageData,box:ScoreStripBox):boolean {
+ const {x,y,width,height}=box;
+ if(x<0||y<0||width<8||height<4||x+width>pixels.width||y+height>pixels.height)return false;
+ const bright=(column:number,row:number)=>{
+  if(column<0||column>=pixels.width)return false;
+  const i=(row*pixels.width+column)*4;
+  const r=pixels.data[i],g=pixels.data[i+1],b=pixels.data[i+2];
+  return Math.min(r,g,b)>151&&Math.max(r,g,b)-Math.min(r,g,b)<60;
+ };
+ let interior=0,count=0,left=0,right=0,edgeCount=0;
+ for(let row=y+Math.floor(height*.2);row<y+height*.8;row+=2){
+  for(let column=x+2;column<x+width-2;column+=3){if(bright(column,row))interior++;count++}
+  if(bright(x-5,row))left++;
+  if(bright(x+width+4,row))right++;
+  edgeCount++;
+ }
+ return count>0&&interior/count>=.35&&left<edgeCount*.8&&right<edgeCount*.8;
+}
 /** Take both bands and localised fields from one frame. Caller owns and closes the frame. */
-export async function cropScreenReadingFrame(frame:ImageBitmap):Promise<ScreenReadingCrops|undefined> {
+export async function cropScreenReadingFrame(frame:ImageBitmap,hint?:ScoreRibbonHint):Promise<ScreenReadingCrops|undefined> {
  const size=screenReadingCropSize(frame.width,frame.height);if(!size)return;
  const band=Math.max(1,Math.round(frame.height*.28)),canvas=document.createElement('canvas');canvas.width=size.width;canvas.height=size.height;
  const context=canvas.getContext('2d');if(!context)return;
@@ -167,9 +196,14 @@ export async function cropScreenReadingFrame(frame:ImageBitmap):Promise<ScreenRe
   if(localContext&&local.width>=320&&local.height>=38){
    localContext.drawImage(frame,0,y,frame.width,band,0,0,local.width,local.height);
    const pixels=localContext.getImageData(0,0,local.width,local.height);
-   const {ribbon:strip,splitGraphic}=inspectScoreStrips(pixels);
-   if(splitGraphic)splitEdges.push(edge);
-   if(strip){
+   const found=inspectScoreStrips(pixels);
+   if(found.splitGraphic || ('ambiguous' in found && found.ambiguous))splitEdges.push(edge);
+   const candidates:{box:ScoreStripBox;prior?:ScoreRibbonHint}[]=[];
+   if(found.ribbon)candidates.push({box:found.ribbon});
+   if(hint?.edge===edge && hint.frameWidth===frame.width && hint.frameHeight===frame.height &&
+      (!found.ribbon || !(Object.keys(hint.box) as (keyof ScoreStripBox)[]).every(k=>hint.box[k]===found.ribbon![k])) &&
+      stillLooksLikeRibbon(pixels,hint.box))candidates.push({box:hint.box,prior:hint});
+   for(const {box:strip,prior} of candidates){
     const sample=document.createElement('canvas'), factor=Math.min(4,Math.sqrt(512000/(strip.width*strip.height)));
     sample.width=Math.floor(strip.width*factor);sample.height=Math.floor(strip.height*factor);
     const sampleContext=sample.getContext('2d');
@@ -177,7 +211,7 @@ export async function cropScreenReadingFrame(frame:ImageBitmap):Promise<ScreenRe
      sampleContext.imageSmoothingQuality='high';
      const xScale=frame.width/local.width,yScale=band/local.height;
      sampleContext.drawImage(frame,strip.x*xScale,y+strip.y*yScale,strip.width*xScale,strip.height*yScale,0,0,sample.width,sample.height);
-     const blob=await png(sample);if(blob)strips.push({edge,blob});
+     const blob=await png(sample);if(blob)strips.push({region:{edge,frameWidth:frame.width,frameHeight:frame.height,box:strip},blob,prior});
     }
    }
   }
@@ -204,25 +238,28 @@ export function decideScreenReading(topText:string,bottomText?:string):ScreenRea
 /** Shared by live capture and the recorded browser check. The generation fence runs between OCR jobs. */
 export async function readScreenReadingFrame(image:Blob|ScreenReadingCrops, engine:ScreenReadingEngine, current=()=>true):Promise<ScreenReadingDecision> {
  const crops='top' in image?image:undefined;
- if(!current())return {};
+ if(!current()||crops?.splitEdges?.length)return {};
  const top=await engine.recognise(crops?crops.top:image as Blob);
  if(!current())return {};
  const bottom=crops?await engine.recognise(crops.bottom):undefined;
  if(!current())return {};
  if(typeof top.text!=='string'||top.text.length>4000||bottom&&(typeof bottom.text!=='string'||bottom.text.length>4000))return {};
  const bands:BandEvidence[]=[
-  {...inspectBand(top.text),edge:'top',confidence:top.confidence},
-  {...inspectBand(bottom?.text??''),edge:'bottom',confidence:bottom?.confidence},
+  {...inspectBand(top.text),edge:'top',confidence:top.confidence,reliable:top.reliable},
+  {...inspectBand(bottom?.text??''),edge:'bottom',confidence:bottom?.confidence,reliable:bottom?.reliable},
  ];
  if(bands.some(band=>band.replay))return {};
  const broad=decideScreenReading(top.text,bottom?.text);
- const evidence:{reading:ScreenReading;edge:Edge;layout:string;localized:boolean}[]=[];
+ const evidence:{reading:ScreenReading;edge:Edge;layout:string;localized:boolean;hint?:ScoreRibbonHint}[]=[];
  if(broad.reading?.score&&broad.edge)evidence.push({reading:broad.reading,edge:broad.edge,layout:'line',localized:false});
 
- for(const {edge,blob} of crops?.strips??[]){
+ for(const {region,blob,prior} of crops?.strips??[]){
   const reading=await readScoreStrip(blob,{recognise:(bitmap,parameters)=>current()?engine.recognise(bitmap,parameters):Promise.resolve({text:'',confidence:0})});
   if(!current())return {};
-  if(reading?.score)evidence.push({reading,edge,layout:'line',localized:true});
+  const score=reading?.score;
+  if(score && (!prior || (score.home===prior.leftLabel && score.away===prior.rightLabel))){
+   evidence.push({reading,edge:region.edge,layout:'line',localized:true,hint:{...region,leftLabel:score.home,rightLabel:score.away}});
+  }
  }
  if(!evidence.length)return broad;
  const strongest=evidence.find(item=>item.reading.clock)??evidence[0];
@@ -230,10 +267,9 @@ export async function readScreenReadingFrame(image:Blob|ScreenReadingCrops, engi
    !!reading.clock&&!!strongest.reading.clock&&reading.clock!==strongest.reading.clock))return {};
 
  const {edge,layout,reading}=strongest;
- if(crops?.splitEdges?.some(other=>other!==edge))return {};
  const localized=evidence.some(item=>item.edge===edge&&item.localized);
  if(scoreConflicts(bands,edge,reading,localized))return {};
- return {edge,layout,reading};
+ return {edge,layout,reading,hint:evidence.find(item=>item.edge===edge&&item.hint)?.hint};
 }
 /** Scoreboard lettering in a 1280-wide picture is too small for the recogniser as captured; in the headless trial it read
  * nothing at 1x and read correctly at 2x. The band is enlarged to about 2,560 pixels wide, never more than 3x or less than 1x. */
@@ -255,12 +291,13 @@ export function appendScreenReadingDraft(draft:string,reading:ConfirmedGraphic,m
  return Number.isSafeInteger(maxLength)&&maxLength>=0&&combined.length<=maxLength?combined:undefined;
 }
 
-export function createScreenReading(deps:{grab:()=>Promise<Blob|ScreenReadingCrops|undefined>;load:(signal:AbortSignal)=>Promise<ScreenReadingEngine>;changed:()=>void;now?:()=>number;intervalMs?:number;captureIdentity?:()=>unknown;
+export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<Blob|ScreenReadingCrops|undefined>;load:(signal:AbortSignal)=>Promise<ScreenReadingEngine>;changed:()=>void;now?:()=>number;intervalMs?:number;captureIdentity?:()=>unknown;
  setTimer?:(run:()=>void,ms:number)=>unknown;clearTimer?:(timer:unknown)=>void}) {
  const now=deps.now??(()=>performance.now()),interval=Math.max(10000,deps.intervalMs??10000),setTimer=deps.setTimer??((run,ms)=>setTimeout(run,ms)),clearTimer=deps.clearTimer??(timer=>clearTimeout(timer as ReturnType<typeof setTimeout>));
  let generation=0,engine:ScreenReadingEngine|undefined,timer:unknown,candidate:ScreenReading['score'];
  let roundCandidate:number|undefined, candidateEdge:string|undefined, candidateLayout:string|undefined,roundEdge:string|undefined;
  let candidateCapture:unknown;
+ let ribbonHint:{region:ScoreRibbonHint;at:number}|undefined;
  let pending:Promise<void>|undefined,closing:Promise<void>|undefined,closeFailed=false,startup:AbortController|undefined;
  const fresh=():ScreenReadingState=>({enabled:false,phase:'off',history:[],metrics:{grabs:0,reads:0,withScore:0,totalReadMs:0,totalGrabMs:0}});
  let state=fresh();
@@ -315,17 +352,21 @@ export function createScreenReading(deps:{grab:()=>Promise<Blob|ScreenReadingCro
   try{
    const capture=deps.captureIdentity?.();
    const isCurrent=()=>run===generation&&deps.captureIdentity?.()===capture;
-   const grabbed=now(),sampleAtMs=Date.now(),image=await deps.grab();if(run!==generation)return;
+   const grabbed=now(),sampleAtMs=Date.now();
+   const recent=candidateCapture===capture && ribbonHint && grabbed-ribbonHint.at<=25000 ? ribbonHint.region : undefined;
+   ribbonHint=undefined;
+   const image=await deps.grab(recent);if(run!==generation)return;
    if(image&&isCurrent()){
     state.metrics.grabs++;state.metrics.lastGrabMs=Math.round(now()-grabbed);state.metrics.totalGrabMs+=state.metrics.lastGrabMs;
     const started=now();
-    const {reading:parsed,round,edge,roundEdge:sampleRoundEdge,layout}=await readScreenReadingFrame(image,engine,isCurrent);
+    const {reading:parsed,round,edge,roundEdge:sampleRoundEdge,layout,hint}=await readScreenReadingFrame(image,engine,isCurrent);
     if(run!==generation)return;
     if(!isCurrent())throw Error('Scoreboard capture changed');
     state.metrics.reads++;
     state.metrics.lastReadMs=Math.round(now()-started);state.metrics.totalReadMs+=state.metrics.lastReadMs;
     if(candidateCapture!==capture){candidate=undefined;roundCandidate=undefined;state.history=[]}
     candidateCapture=capture;
+    if(hint)ribbonHint={region:hint,at:grabbed};
     if(round!==undefined&&round===roundCandidate&&sampleRoundEdge===roundEdge)state.round={value:round,atMs:sampleAtMs};
     roundCandidate=round;roundEdge=sampleRoundEdge;
     if(parsed?.score){
@@ -347,7 +388,7 @@ export function createScreenReading(deps:{grab:()=>Promise<Blob|ScreenReadingCro
   /** Nothing is fetched or started until this is called with true. */
   enable(on:boolean){
    if(on===state.enabled)return;
-   ++generation;if(timer!==undefined){clearTimer(timer);timer=undefined}candidate=undefined;roundCandidate=undefined;
+   ++generation;ribbonHint=undefined;if(timer!==undefined){clearTimer(timer);timer=undefined}candidate=undefined;roundCandidate=undefined;
    if(!on){startup?.abort();stopEngine();state=fresh();deps.changed();return}
    state={...fresh(),enabled:true,phase:'loading'};deps.changed();
    ensure();

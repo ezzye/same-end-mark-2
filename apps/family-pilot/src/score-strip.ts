@@ -14,7 +14,11 @@ type StripReader = {
   ) => Promise<{ text: string; confidence: number }>;
 };
 
-type BandRibbons = { ribbon?: ScoreStripBox; splitGraphic: boolean };
+type BandRibbons = {
+  ribbon?: ScoreStripBox;
+  splitGraphic: boolean;
+  ambiguous?: true;
+};
 
 // A light label on each side of a dark, inked cell is a second possible score
 // graphic. Its totals are unknown. It can veto a conflicting edge but never
@@ -59,6 +63,151 @@ function hasSplitGraphic(
   return false;
 }
 
+type Span = { start: number; end: number };
+
+function straightRibbon(
+  mask: Uint8Array,
+  width: number,
+  height: number,
+): ScoreStripBox | 'ambiguous' | undefined {
+  const topEdges: Span[][] = Array.from({ length: height }, () => []);
+  const bottomEdges: Span[][] = Array.from({ length: height }, () => []);
+  const gapLimit = Math.max(1, Math.round(width * 0.004));
+  const minWidth = Math.ceil(width * 0.08),
+    maxWidth = Math.floor(width * 0.52);
+  for (let y = 2; y < height - 2; y++) {
+    const row = y * width;
+    for (let x = 1; x < width - 1;) {
+      if (!mask[row + x]) {
+        x++;
+        continue;
+      }
+      const start = x;
+      let end = x + 1,
+        lit = 1;
+      for (x++; x < width && x - end <= gapLimit; x++) {
+        if (!mask[row + x]) continue;
+        end = x + 1;
+        lit++;
+      }
+      const length = end - start;
+      if (
+        start === 1 ||
+        end >= width - 1 ||
+        length < minWidth ||
+        length > maxWidth ||
+        lit < length * 0.85
+      )
+        continue;
+      let above = 0,
+        below = 0;
+      for (let col = start; col < end; col++) {
+        if (!mask[row + col]) continue;
+        if (!mask[row - width + col] && !mask[row - 2 * width + col]) above++;
+        if (!mask[row + width + col] && !mask[row + 2 * width + col]) below++;
+      }
+      if (above >= length * 0.62) topEdges[y].push({ start, end });
+      if (below >= length * 0.62) bottomEdges[y].push({ start, end });
+    }
+  }
+  const minHeight = Math.max(4, Math.ceil(width * 0.009));
+  const maxHeight = Math.floor(width * 0.075);
+  let selected: ScoreStripBox | undefined;
+
+  function panel(top: Span, bottom: Span, y: number, h: number) {
+    const tolerance = Math.max(2, Math.round(h * 0.38));
+    const leftShift = Math.abs(top.start - bottom.start),
+      rightShift = Math.abs(top.end - bottom.end);
+    const shared =
+      Math.min(top.end, bottom.end) - Math.max(top.start, bottom.start);
+    if (
+      Math.min(leftShift, rightShift) > tolerance ||
+      Math.max(leftShift, rightShift) > h ||
+      shared < Math.max(top.end - top.start, bottom.end - bottom.start) * 0.8
+    )
+      return;
+    let left = Math.min(top.start, bottom.start),
+      right = Math.max(top.end, bottom.end);
+    const extent = (edge: number, direction: number) => {
+      let last = edge;
+      for (let x = edge + direction; x > 0 && x < width - 1; x += direction) {
+        if (Math.abs(x - last) > gapLimit + 1) break;
+        let count = 0;
+        for (let row = y; row < y + h; row++) count += mask[row * width + x];
+        if (count >= Math.max(2, h * 0.25)) last = x;
+        if (Math.abs(last - edge) > h) return;
+      }
+      // Two aligned edges continuing just across a wider gap could enclose
+      // another word on the ribbon. The crop must contain it or abstain.
+      let aligned = 0;
+      for (let step = gapLimit + 2; step <= Math.ceil(h * 0.5); step++) {
+        const x = last + direction * step;
+        if (x < 1 || x >= width - 1) break;
+        aligned =
+          mask[y * width + x] && mask[(y + h - 1) * width + x]
+            ? aligned + 1
+            : 0;
+        if (aligned >= 3) return;
+      }
+      return last;
+    };
+    // The lit rows delimit the graphic, and the intervening columns
+    // retain its fringes and any words outside the narrowest edge.
+    const extendedLeft = extent(left, -1),
+      extendedRight = extent(right - 1, 1);
+    if (extendedLeft === undefined || extendedRight === undefined) return;
+    left = extendedLeft;
+    right = extendedRight + 1;
+    const w = right - left;
+    if (w < minWidth || w > maxWidth || w / h < 3.4 || w / h > 24) return;
+    let area = 0,
+      sustained = 0;
+    for (let row = y; row < y + h; row++) {
+      let count = 0;
+      for (let x = left; x < right; x++) count += mask[row * width + x];
+      area += count;
+      if (count >= w * 0.3) sustained++;
+    }
+    if (sustained < h * 0.8 || area < w * h * 0.43 || area > w * h * 0.97)
+      return;
+    return { x: left, y, width: w, height: h };
+  }
+
+  for (let y = 2; y < height - minHeight; y++) {
+    for (const top of topEdges[y]) {
+      for (let h = minHeight; h <= maxHeight && y + h <= height - 2; h++) {
+        for (const bottom of bottomEdges[y + h - 1]) {
+          const box = panel(top, bottom, y, h);
+          if (!box) continue;
+          if (!selected) {
+            selected = box;
+            continue;
+          }
+          const x = Math.min(selected.x, box.x),
+            start = Math.min(selected.y, box.y);
+          const right = Math.max(
+            selected.x + selected.width,
+            box.x + box.width,
+          );
+          const end = Math.max(
+            selected.y + selected.height,
+            box.y + box.height,
+          );
+          // Multiple edge rows on the same surface use their whole union.
+          // Different surfaces provide no safe choice of ribbon.
+          if (
+            right - x > Math.max(selected.width, box.width) + 3 ||
+            end - start > Math.max(selected.height, box.height) + 2
+          )
+            return 'ambiguous';
+          selected = { x, y: start, width: right - x, height: end - start };
+        }
+      }
+    }
+  }
+  return selected;
+}
+
 export function inspectScoreStrips(image: Pixels): BandRibbons {
   const { width, height, data } = image;
   if (
@@ -84,6 +233,7 @@ export function inspectScoreStrips(image: Pixels): BandRibbons {
         mask[y * w + x] = 1;
     }
   const queue = new Int32Array(mask.length);
+  const light = mask.slice();
   let candidate: ScoreStripBox | undefined;
   let multiple = false;
   let bridged: ScoreStripBox | undefined;
@@ -185,11 +335,25 @@ export function inspectScoreStrips(image: Pixels): BandRibbons {
       else bridged = box;
     }
   }
+  const splitGraphic = hasSplitGraphic(plaques, image, stride);
+  if (multiple || (!candidate && multipleBridged))
+    return { splitGraphic, ambiguous: true };
+  if (candidate || bridged)
+    return { ribbon: candidate ?? bridged, splitGraphic };
+  if (splitGraphic) return { splitGraphic };
+  const straight = straightRibbon(light, w, h);
+  if (straight === 'ambiguous') return { splitGraphic, ambiguous: true };
+  if (!straight) return { splitGraphic };
+  const x = Math.max(0, (straight.x - 1) * stride);
+  const y = Math.max(0, (straight.y - 1) * stride);
   return {
-    ribbon: multiple
-      ? undefined
-      : (candidate ?? (multipleBridged ? undefined : bridged)),
-    splitGraphic: hasSplitGraphic(plaques, image, stride),
+    ribbon: {
+      x,
+      y,
+      width: Math.min(width, (straight.x + straight.width + 1) * stride) - x,
+      height: Math.min(height, (straight.y + straight.height + 1) * stride) - y,
+    },
+    splitGraphic,
   };
 }
 
@@ -286,7 +450,30 @@ export async function readScoreStrip(blob: Blob, engine: StripReader) {
     const { text, confidence } = await engine.recognise(cleaned, {
       tessedit_pageseg_mode: '7',
     });
-    return confidence >= 62 ? parseScoreStrip(text) : undefined;
+    const first = parseScoreStrip(text);
+    if (!first || confidence < 50) return;
+    if (confidence >= 62) return first;
+    // Binarisation sometimes joins a digit to a letter. Require a second
+    // complete, higher-confidence reading from the original colour pixels.
+    ctx.drawImage(bitmap, 12, 10);
+    const original = await new Promise<Blob | null>((ready) =>
+      canvas.toBlob(ready, 'image/png'),
+    );
+    if (!original) return;
+    const other = await engine.recognise(original, {
+      tessedit_pageseg_mode: '7',
+      tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789- ',
+    });
+    const second = parseScoreStrip(other.text);
+    if (
+      other.confidence >= 70 &&
+      second &&
+      second.score.home === first.score.home &&
+      second.score.away === first.score.away &&
+      second.score.homeGoals === first.score.homeGoals &&
+      second.score.awayGoals === first.score.awayGoals
+    )
+      return first;
   } finally {
     bitmap.close();
   }

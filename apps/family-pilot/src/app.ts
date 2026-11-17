@@ -29,7 +29,7 @@ import {createLocalScoreEvidence} from './local-score-evidence';
 import {createAdBreak} from './ad-break';
 import {createAudioExcitement} from './audio-excitement';
 import {HIGHLIGHT_PACING} from './clip-policy';
-import {createScreenReading,currentScreenGraphic,screenReadingText,screenContextForEditor as safeScreenContext,appendScreenReadingDraft,cropScreenReadingFrame,type ScreenReadingEngine} from './screen-reading';
+import {createScreenReading,currentScreenGraphic,screenReadingText,screenContextForEditor as safeScreenContext,appendScreenReadingDraft,cropScreenReadingFrame,type ScoreRibbonHint,type ScreenReadingEngine} from './screen-reading';
 import {OCR_RUNTIME} from '../ocr-assets.mjs';
 import type {CommentaryEntry} from './commentary-room';
 import {createDurableViewing,type ViewingAnchor} from './durable-viewing-state';
@@ -1463,10 +1463,10 @@ function downloadVerifiedLocalVideo(postId:string,assetId:string,signal:AbortSig
 // On-screen text trial (sharer opt-in). The recogniser is fetched on first use; frames stay on this laptop.
 // The app can add a time-matched reading to Editor posts, labelled as an automatic screen reading.
 let screenReadingTrack:MediaStreamTrack|undefined;
-async function grabScoreboardStrip():Promise<{top:Blob;bottom:Blob}|undefined>{
+async function grabScoreboardStrip(hint?:ScoreRibbonHint):Promise<{top:Blob;bottom:Blob}|undefined>{
  const track=screenReadingTrack,Capture=(window as any).ImageCapture;if(!track||track.readyState!=='live'||!moments.active||typeof Capture!=='function')return;
  const frame:ImageBitmap=await new Capture(track).grabFrame();
- try{return await cropScreenReadingFrame(frame)}finally{frame.close()}
+ try{return await cropScreenReadingFrame(frame,hint)}finally{frame.close()}
 }
 const screenReading=createScreenReading({grab:grabScoreboardStrip,captureIdentity:()=>screenReadingTrack,changed:showScreenReading,load:async(signal):Promise<ScreenReadingEngine>=>{const url=(path:string)=>new URL(path,location.origin).href,engineUrl=url(OCR_RUNTIME.engine);const module=await import(engineUrl);return module.createScreenReadingEngine({worker:url(OCR_RUNTIME.worker),core:url(OCR_RUNTIME.core),lang:url(OCR_RUNTIME.lang)},undefined,{signal})}});
 function syncScreenReading(){
