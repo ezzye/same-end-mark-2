@@ -56,3 +56,5 @@ The [second-sharer approval trial](../../verification/second-sharer-approval-202
 [Following a correction in Catch up](../../verification/recap-corrections-20261117.md) records a received penalty cancellation that survives six later notes. The public Editor post omitted the reason and restart; these arrived in a separate transcript beginning mid-sentence. Keeping an explanation together when its source evidence supports it remains an editorial qualification gap.
 
 [Following a complete ruling](../../verification/decision-passage-20261117.md) compares the previously split decision and restart with one source-grounded correction.
+
+[When an additional sharer leaves](../../verification/retained-source-words-20261117.md) records whether a viewer can keep reading and play a saved clip from a phone-width feed while a chat draft is open. It also records a comparison of genuine “Clay” and “Play” in the local recognizer.

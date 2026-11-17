@@ -79,3 +79,5 @@ We used the shipped JavaScript and WebAssembly recogniser on the same Mac with t
 | [base.en q5_1](https://huggingface.co/ggerganov/whisper.cpp/blob/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.en-q5_1.bin) | 59,721,011 | 6 | 10.50 s | 8 pass, 2 fail |
 
 Both produced “Gulfo” for the goal announcement. The larger model lost the header in another scene. Both conveyed the retrospective passages and the final winner and score correctly. Moving the start of the goal sample by two seconds also failed to recover the goal wording with the shipped recogniser. The independent Editor compared text with the fixtures. No listener assessment or accuracy estimate for real matches or phone-side inference is available. We kept the shipped weights. A useful next comparison would include held-out speakers, crowd noise and decisive actions.
+
+The later [additional-sharer departure check](retained-source-words-20261117.md) updates the handling of already received sampled speech while the original sharing grant remains confirmed.
